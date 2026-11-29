@@ -5302,6 +5302,7 @@ function CollectOrphanedPackagePaths(
 var
   NewArchives: TStringArray;
   i: Integer;
+  Kept: Boolean;
 
   function NewLockKeepsPackage(const AName: string): Boolean;
   var k: Integer;
@@ -5352,6 +5353,11 @@ begin
         ANewLock[i].SrcKind, ANewLock[i].Version);
   for i := 0 to High(AOldLock) do
   begin
+    Kept := NewLockKeepsPackage(AOldLock[i].Name);
+    { A package that left the lock through a hand edit keeps its module
+      and archive under plain install; `remove` drops it. No path is
+      derived from its name, so it is not validated either. }
+    if (not Kept) and (AScope = opsReplacedArchives) then Continue;
     { The names steer WipeDir/DeleteFile under .lwpt/. lwpt.lock is
       machine-written, but it sits on disk and is committed — a
       crafted key like "../.." must never become a deletion path.
@@ -5362,11 +5368,8 @@ begin
         'lockfile contains unsafe package key "%s"; refusing to prune',
         [AOldLock[i].Name]);
 
-    if not NewLockKeepsPackage(AOldLock[i].Name) then
+    if not Kept then
     begin
-      { A package that left the lock through a hand edit keeps its module
-        and archive under plain install; `remove` drops it. }
-      if AScope = opsReplacedArchives then Continue;
       AddPath(IncludeTrailingPathDelimiter(AModulesRoot) + AOldLock[i].Name);
       Inc(Result);
     end;

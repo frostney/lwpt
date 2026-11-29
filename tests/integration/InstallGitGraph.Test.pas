@@ -46,6 +46,7 @@ type
     procedure TestInstallAfterManifestEditPrunesReplacedArchive;
     procedure TestUnchangedReinstallPrunesNothing;
     procedure TestInstallAfterManifestRemovalKeepsPackage;
+    procedure TestInstallIgnoresUnsafeKeyThatLeftTheLock;
     procedure TestInstallPruneFailureRollsBack;
     procedure TestInterruptedInstallPruneIsRepaired;
     procedure TestVerifiedArchiveCacheReusesLockedBytesAcrossProjects;
@@ -1706,6 +1707,37 @@ begin
     + '/.lwpt/archives/shared-v1.0.0.tar.gz')).ToBe(ArchiveHash);
 end;
 
+procedure TInstallGitGraph.TestInstallIgnoresUnsafeKeyThatLeftTheLock;
+var
+  Root, LockText, Body, ArchiveHash: string;
+  Start, Stop: Integer;
+  Run: TLwptResult;
+begin
+  Root := FScratch + '/install-unsafe-key';
+  PrepareVersionBump(Root, '1.0.0');
+  { A crafted key in the committed lock never becomes a deletion path.
+    Plain install derives no path for a package that left the lock, so
+    such a key is dropped from the rewritten lock as before (ADR-0054). }
+  LockText := ReadBinaryFile(Root + '/lwpt.lock');
+  Start := Pos('[package.shared]', LockText);
+  Expect<Boolean>(Start > 0).ToBe(True);
+  Body := Copy(LockText, Start + Length('[package.shared]'), MaxInt);
+  Stop := Pos(#10'[', Body);
+  if Stop > 0 then Body := Copy(Body, 1, Stop);
+  WriteTextFile(Root + '/lwpt.lock',
+    LockText + #10'[package."../escape"]' + Body);
+  ArchiveHash := SHA256File(Root + '/.lwpt/archives/shared-v1.0.0.tar.gz');
+
+  Run := RunInstall(Root, ['install']);
+  DumpRunFailure('install with an unsafe key that left the lock', Run, 0);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  Expect<Integer>(Pos('escape', ReadBinaryFile(Root + '/lwpt.lock')))
+    .ToBe(0);
+  Expect<Integer>(Pos('pruned ', Run.Stdout)).ToBe(0);
+  Expect<string>(SHA256File(Root
+    + '/.lwpt/archives/shared-v1.0.0.tar.gz')).ToBe(ArchiveHash);
+end;
+
 procedure TInstallGitGraph.TestInstallPruneFailureRollsBack;
 var
   Root, ManifestText, LockText, CfgText, ModuleHash, ArchiveHash: string;
@@ -1840,6 +1872,8 @@ begin
     TestUnchangedReinstallPrunesNothing);
   Test('plain install keeps a dependency removed from the manifest by hand',
     TestInstallAfterManifestRemovalKeepsPackage);
+  Test('plain install derives no path from an unsafe key that left the lock',
+    TestInstallIgnoresUnsafeKeyThatLeftTheLock);
   Test('a failure after plain install pruned rolls every path back',
     TestInstallPruneFailureRollsBack);
   Test('repair restores what an interrupted plain install pruned',
