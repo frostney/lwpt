@@ -1043,7 +1043,9 @@ end;
   nested repositories, each with a test program that fails if it ever runs:
   a nested checkout (its own `.git` directory), a linked worktree (a `.git`
   file), and a submodule-like checkout holding one of the project's unit
-  roots. No ignore rule hides any of them. Returns the project root. }
+  roots. No ignore rule of the project hides any of them; the checkout's
+  own `.gitignore` ignores its program, which must not change the reason a
+  selector inside it is refused. Returns the project root. }
 function WriteNestedRepositoriesProject(const AScratch: string): string;
 var
   Top: string;
@@ -1059,6 +1061,7 @@ begin
     'units = ["source", "vendor/lib/source"]'#10);
   WriteNestedTestProgram(Result + '/source/App.Test.pas', 'App.Test', False);
   ForceDirectories(Result + '/checkout/.git');
+  WriteTextFile(Result + '/checkout/.gitignore', '*.Test.pas'#10);
   WriteNestedTestProgram(Result + '/checkout/tests/Checkout.Test.pas',
     'Checkout.Test', True);
   WriteTextFile(Result + '/linked/.git',

@@ -669,7 +669,7 @@ subdirectory of a larger repository (such as a workspace member under
 nested repository of the project's worktree is not walked; a unit root outside
 that worktree is walked, but not into nested repositories below it. A file or
 directory selector inside a nested repository fails before `[pretest]` and
-names the outermost one:
+names the outermost one, ahead of any ignore rule that also matches:
 
 ```text
 lwpt test: test selector "scratch/main/tests/Probe.Test.pas" is in the nested Git repository "scratch/main"; test discovery skips nested repositories, submodules and linked worktrees

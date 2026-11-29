@@ -348,6 +348,15 @@ begin
     end;
     if MatchCount = 0 then
     begin
+      { Discovery stops at a nested repository before it judges any
+        ignore rule, so the boundary is the reason reported for a path
+        inside one, and no ignore file below it is read. }
+      if not IsGlob and AIgnore.FindNestedRepository(FullPath, Repository)
+      then
+        raise ELWPTError.CreateFmt(
+          'test selector "%s" is in the nested Git repository "%s"; test '
+          + 'discovery skips nested repositories, submodules and linked '
+          + 'worktrees', [Selector, Repository]);
       { A selector narrows discovery and never widens it, so naming an
         ignored path is refused with the pattern that ignores it. }
       if not IsGlob and AIgnore.FindRule(FullPath, IsDirectory, Rule) then
@@ -355,14 +364,6 @@ begin
           'test selector "%s" is ignored by %s:%d (%s); test discovery '
           + 'skips Git-ignored paths', [Selector, Rule.Source, Rule.Line,
           Rule.Pattern]);
-      { Discovery stops at a nested repository, so a path inside one is
-        not in the inventory either. }
-      if not IsGlob and AIgnore.FindNestedRepository(FullPath, Repository)
-      then
-        raise ELWPTError.CreateFmt(
-          'test selector "%s" is in the nested Git repository "%s"; test '
-          + 'discovery skips nested repositories, submodules and linked '
-          + 'worktrees', [Selector, Repository]);
       if IsGlob then
         raise ELWPTError.CreateFmt(
           'test selector "%s" matched no discovered test files', [Selector])
