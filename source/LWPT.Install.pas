@@ -5313,18 +5313,40 @@ var
     Result := False;
   end;
 
+  { True when one directory lists two entries named exactly A and B.
+    Links, dangling ones included, are listed as entries and never
+    followed. A case-insensitive filesystem can never list both. }
+  function DistinctEntries(const A, B: string): Boolean;
+  var Entries: TLWPTDirectoryEntries; k: Integer; FoundA, FoundB: Boolean;
+  begin
+    Result := False;
+    if ExtractFilePath(A) <> ExtractFilePath(B) then Exit;
+    FoundA := False;
+    FoundB := False;
+    Entries := ListDirectoryEntries(ExtractFileDir(A), '*',
+      faAnyFile or faSymLink);
+    for k := 0 to High(Entries) do
+    begin
+      if Entries[k].Name = ExtractFileName(A) then FoundA := True;
+      if Entries[k].Name = ExtractFileName(B) then FoundB := True;
+    end;
+    Result := FoundA and FoundB;
+  end;
+
   procedure AddPath(const APath: string);
   var k, n: Integer;
   begin
     if APath = '' then Exit;
-    { Case-distinct lock keys can name one file on a case-insensitive
+    { Case-distinct lock keys can name one entry on a case-insensitive
       filesystem. Retaining it twice would journal it once with its bytes
       and once as absent, and crash recovery could then delete what it had
-      just restored. }
+      just restored. A case variant is a separate path only when its
+      directory lists both names; otherwise it is either the same entry
+      or absent, and skipping it removes nothing that exists. }
     for k := 0 to High(APaths) do
       if (APaths[k] = APath)
          or (SameText(APaths[k], APath)
-             and PathsReferToSameObject(APaths[k], APath)) then
+             and not DistinctEntries(APaths[k], APath)) then
         Exit;
     n := Length(APaths);
     SetLength(APaths, n + 1);

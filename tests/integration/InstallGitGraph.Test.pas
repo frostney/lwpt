@@ -50,6 +50,7 @@ type
     procedure TestInstallPruneFailureRollsBack;
     procedure TestInterruptedInstallPruneIsRepaired;
     procedure TestInterruptedPruneOfAliasedArchiveIsRepaired;
+    procedure TestInterruptedPruneOfAliasedLinkIsRepaired;
     procedure TestVerifiedArchiveCacheReusesLockedBytesAcrossProjects;
     procedure TestOfflineCommittedArchiveRestoresProjectState;
     procedure TestOfflineMissPreservesCommittedState;
@@ -1856,6 +1857,49 @@ begin
     + '/.lwpt/archives/shared-v1.0.0.tar.gz')).ToBe(ArchiveHash);
 end;
 
+{$IFDEF UNIX}
+procedure TInstallGitGraph.TestInterruptedPruneOfAliasedLinkIsRepaired;
+const Target = '/nonexistent/lwpt-dangling-archive-target';
+var
+  Root, LockText, Body, LinkPath: string;
+  Info: BaseUnix.Stat;
+  Run: TLwptResult;
+begin
+  Root := FScratch + '/install-prune-alias-link';
+  PrepareVersionBump(Root, '1.0.0');
+  { The aliased archive entry is a dangling link: following it finds no
+    object, so only the directory entries tell the two spellings apart.
+    Repair must bring back the link itself. }
+  LinkPath := Root + '/.lwpt/archives/shared-v1.0.0.tar.gz';
+  SysUtils.DeleteFile(LinkPath);
+  Expect<Integer>(FpSymlink(PChar(Target), PChar(LinkPath))).ToBe(0);
+  LockText := ReadBinaryFile(Root + '/lwpt.lock');
+  Body := LockTableBody(LockText, '[package.shared]');
+  Expect<Boolean>(Body <> '').ToBe(True);
+  WriteTextFile(Root + '/lwpt.lock', LockText + #10'[package.Shared]' + Body);
+  BumpSharedPinByHand(Root);
+
+  Run := RunLwptTesting(['install'], Root,
+    [PROJECT_NAME + '_TEST_GIT_FIXTURE_DIR=' + FFixtureRoot,
+     PROJECT_NAME + '_CACHE_DIR=' + FCacheRoot,
+     PROJECT_NAME + '_TEST_HALT_AFTER_ORPHAN_PRUNE=1']);
+  DumpRunFailure('halt a prune of an aliased link', Run, 90);
+  Expect<Integer>(Run.ExitCode).ToBe(90);
+  Expect<Boolean>(FpLstat(PChar(LinkPath), Info) = 0).ToBe(False);
+
+  Run := RunInstall(Root, ['repair']);
+  DumpRunFailure('repair a prune of an aliased link', Run, 0);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  Expect<Boolean>(FpLstat(PChar(LinkPath), Info) = 0).ToBe(True);
+  Expect<Boolean>(FpS_ISLNK(Info.st_mode)).ToBe(True);
+  Expect<string>(FpReadLink(LinkPath)).ToBe(Target);
+end;
+{$ELSE}
+procedure TInstallGitGraph.TestInterruptedPruneOfAliasedLinkIsRepaired;
+begin
+end;
+{$ENDIF}
+
 procedure TInstallGitGraph.TestDeepProjectRootExtractsArchive;
 { Issue #309: archives were opened through paszlib's gzopen, whose
   shortstring path truncated anything over 255 characters, so every
@@ -1926,6 +1970,14 @@ begin
     TestInterruptedInstallPruneIsRepaired);
   Test('repair restores an archive two lock keys alias after a halted prune',
     TestInterruptedPruneOfAliasedArchiveIsRepaired);
+  {$IFDEF UNIX}
+  Test('repair restores a dangling archive link two lock keys alias',
+    TestInterruptedPruneOfAliasedLinkIsRepaired);
+  {$ELSE}
+  Skip('repair restores a dangling archive link two lock keys alias',
+    TestInterruptedPruneOfAliasedLinkIsRepaired,
+    'the fixture uses Unix symbolic links');
+  {$ENDIF}
   Test('verified archive objects are reused across projects from lock identity',
     TestVerifiedArchiveCacheReusesLockedBytesAcrossProjects);
   Test('offline restores missing modules and cfg from the committed archive',

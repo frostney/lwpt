@@ -97,10 +97,12 @@ Plain `install` reuses the mutation transaction's pruning step
 - Each archive is copied into the transaction's rollback root under
   `.lwpt/tmp/` and validated before it is deleted, and a `.rollback` marker
   records where it came from.
-- Paths are collected once per filesystem object: two lock keys that differ
+- Paths are collected once per directory entry: two lock keys that differ
   only in case can name one archive on a case-insensitive filesystem, and
   journaling it twice, once with its bytes and once as absent, would let
-  recovery restore it and then delete it again.
+  recovery restore it and then delete it again. A case variant counts as a
+  separate path only when its directory lists both names. The listing
+  never follows links, so a dangling archive link is deduplicated too.
 - A failure later in the transaction restores the archive with the lockfile,
   cfg and modules. A crash leaves the rollback root uncommitted and the
   install lock file behind. A later install refuses that lock; `lwpt repair`
