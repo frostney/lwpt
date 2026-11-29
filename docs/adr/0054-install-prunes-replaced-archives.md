@@ -59,8 +59,9 @@ all of these hold:
 
 1. The package is in both locks (names compared case-insensitively, as the
    rest of the diff does).
-2. The path is the archive the previous lock entry referenced. Local-path
-   entries have no archive and contribute nothing.
+2. The path is the archive the previous lock entry referenced, and it exists
+   (a link counts and is never followed). Local-path and workspace entries
+   have no archive and contribute nothing.
 3. No entry of the new lock refers to that path. A path that a new entry
    names under a different spelling on a case-insensitive filesystem, or
    that another package's new entry reuses, is kept, exactly as in
@@ -102,7 +103,9 @@ Plain `install` reuses the mutation transaction's pruning step
   journaling it twice, once with its bytes and once as absent, would let
   recovery restore it and then delete it again. A case variant counts as a
   separate path only when its directory lists both names. The listing
-  never follows links, so a dangling archive link is deduplicated too.
+  never follows links, so a dangling archive link is deduplicated too, and
+  an absent case variant is never collected, so it cannot hide the real
+  archive on a case-sensitive filesystem.
 - A failure later in the transaction restores the archive with the lockfile,
   cfg and modules. A crash leaves the rollback root uncommitted and the
   install lock file behind. A later install refuses that lock; `lwpt repair`

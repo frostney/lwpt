@@ -51,6 +51,8 @@ type
     procedure TestInterruptedInstallPruneIsRepaired;
     procedure TestInterruptedPruneOfAliasedArchiveIsRepaired;
     procedure TestInterruptedPruneOfAliasedLinkIsRepaired;
+    procedure TestUnchangedWorkspaceInstallPrunesNothing;
+    procedure TestAbsentCaseVariantDoesNotHideReplacedArchive;
     procedure TestVerifiedArchiveCacheReusesLockedBytesAcrossProjects;
     procedure TestOfflineCommittedArchiveRestoresProjectState;
     procedure TestOfflineMissPreservesCommittedState;
@@ -1900,6 +1902,75 @@ begin
 end;
 {$ENDIF}
 
+procedure TInstallGitGraph.TestUnchangedWorkspaceInstallPrunesNothing;
+var
+  Root, LocalSentinel, WorkspaceSentinel, LocalBytes, WorkspaceBytes: string;
+  Run: TLwptResult;
+begin
+  FCacheRoot := FScratch + '/unchanged-workspace-cache';
+  Root := FScratch + '/unchanged-workspace';
+  WriteRoot(Root + '/local-dep', 'local-dep', '');
+  WriteRoot(Root + '/packages/workspace-dep', 'workspace-dep', '');
+  ForceDirectories(Root + '/source');
+  WriteTextFile(Root + '/source/main.pas',
+    'program main;'#10 + '{$mode delphi}{$H+}'#10 + 'begin end.'#10);
+  WriteTextFile(Root + '/lwpt.toml',
+    '[package]'#10 + 'name = "unchanged-workspace"'#10
+    + 'version = "1.0.0"'#10 + 'units = ["source"]'#10
+    + '[dependencies]'#10 + 'local-dep = "./local-dep"'#10
+    + 'workspace-dep = "workspace:^1.0.0"'#10
+    + '[workspaces]'#10 + 'include = ["packages/*"]'#10);
+  Run := RunInstall(Root, ['install']);
+  DumpRunFailure('local/workspace seed', Run, 0);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  { Local and workspace entries have no archive. Files named as if they
+    did are archives no lock refers to, which plain install keeps. }
+  LocalSentinel := Root + '/.lwpt/archives/local-dep-ref.tar.gz';
+  WorkspaceSentinel := Root + '/.lwpt/archives/workspace-dep-ref.tar.gz';
+  WriteTextFile(LocalSentinel, 'local');
+  WriteTextFile(WorkspaceSentinel, 'workspace');
+  LocalBytes := ReadBinaryFile(LocalSentinel);
+  WorkspaceBytes := ReadBinaryFile(WorkspaceSentinel);
+
+  Run := RunInstall(Root, ['install']);
+  DumpRunFailure('unchanged local/workspace re-install', Run, 0);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  Expect<Integer>(Pos('pruned ', Run.Stdout)).ToBe(0);
+  Expect<string>(ReadBinaryFile(LocalSentinel)).ToBe(LocalBytes);
+  Expect<string>(ReadBinaryFile(WorkspaceSentinel)).ToBe(WorkspaceBytes);
+end;
+
+procedure TInstallGitGraph.TestAbsentCaseVariantDoesNotHideReplacedArchive;
+var Root, LockText, Body: string; Start: Integer; Run: TLwptResult;
+begin
+  Root := FScratch + '/install-absent-variant-first';
+  PrepareVersionBump(Root, '1.0.0');
+  { A stale lock lists a case variant before the real entry. On a
+    case-sensitive filesystem its archive path does not exist and must
+    not hide the real archive the bump replaces. }
+  LockText := ReadBinaryFile(Root + '/lwpt.lock');
+  Body := LockTableBody(LockText, '[package.shared]');
+  Expect<Boolean>(Body <> '').ToBe(True);
+  Start := Pos('[package.shared]', LockText);
+  WriteTextFile(Root + '/lwpt.lock', Copy(LockText, 1, Start - 1)
+    + '[package.Shared]' + Body + #10 + Copy(LockText, Start, MaxInt));
+  Expect<Boolean>(Pos('[package.Shared]', ReadBinaryFile(Root + '/lwpt.lock'))
+    < Pos('[package.shared]', ReadBinaryFile(Root + '/lwpt.lock')))
+    .ToBe(True);
+  BumpSharedPinByHand(Root);
+
+  Run := RunInstall(Root, ['install']);
+  DumpRunFailure('install past an absent case variant', Run, 0);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  Expect<Boolean>(FileExists(Root + '/.lwpt/archives/shared-v1.0.0.tar.gz'))
+    .ToBe(False);
+  Expect<Boolean>(FileExists(Root + '/.lwpt/archives/shared-v1.1.0.tar.gz'))
+    .ToBe(True);
+  Run := RunInstall(Root, ['install', '--frozen']);
+  DumpRunFailure('verify past an absent case variant', Run, 0);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+end;
+
 procedure TInstallGitGraph.TestDeepProjectRootExtractsArchive;
 { Issue #309: archives were opened through paszlib's gzopen, whose
   shortstring path truncated anything over 255 characters, so every
@@ -1970,6 +2041,10 @@ begin
     TestInterruptedInstallPruneIsRepaired);
   Test('repair restores an archive two lock keys alias after a halted prune',
     TestInterruptedPruneOfAliasedArchiveIsRepaired);
+  Test('an unchanged install with local and workspace dependencies prunes '
+    + 'nothing', TestUnchangedWorkspaceInstallPrunesNothing);
+  Test('an absent case variant listed first does not hide the replaced '
+    + 'archive', TestAbsentCaseVariantDoesNotHideReplacedArchive);
   {$IFDEF UNIX}
   Test('repair restores a dangling archive link two lock keys alias',
     TestInterruptedPruneOfAliasedLinkIsRepaired);

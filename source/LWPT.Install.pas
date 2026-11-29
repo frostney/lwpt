@@ -5337,12 +5337,17 @@ var
   var k, n: Integer;
   begin
     if APath = '' then Exit;
+    { Only an existing entry, a link included and never followed, is
+      pruned. An absent path has nothing to remove, and collecting it
+      first could hide an existing case variant below. }
+    if not (LongPathFileExists(APath) or LongPathDirectoryExists(APath)
+            or IsDirSymlinkOrJunction(APath)) then
+      Exit;
     { Case-distinct lock keys can name one entry on a case-insensitive
       filesystem. Retaining it twice would journal it once with its bytes
       and once as absent, and crash recovery could then delete what it had
       just restored. A case variant is a separate path only when its
-      directory lists both names; otherwise it is either the same entry
-      or absent, and skipping it removes nothing that exists. }
+      directory lists both names. }
     for k := 0 to High(APaths) do
       if (APaths[k] = APath)
          or (SameText(APaths[k], APath)
@@ -5356,7 +5361,9 @@ var
   procedure AddUnusedArchive(const AOldEntry: TResolved);
   var OldArchive, NewArchive: string;
   begin
-    if AOldEntry.SrcKind = skLocal then Exit;
+    { Local and workspace entries have no archive (publication writes
+      none for them), so no path is derived from their versions. }
+    if AOldEntry.SrcKind in [skLocal, skWorkspace] then Exit;
     OldArchive := ArchivePathForRef(AArchivesRoot, AOldEntry.Name,
       AOldEntry.SrcKind, AOldEntry.Version);
     for NewArchive in NewArchives do
@@ -5377,7 +5384,7 @@ begin
   if AScope = opsNone then Exit;
   SetLength(NewArchives, Length(ANewLock));
   for i := 0 to High(ANewLock) do
-    if ANewLock[i].SrcKind <> skLocal then
+    if not (ANewLock[i].SrcKind in [skLocal, skWorkspace]) then
       NewArchives[i] := ArchivePathForRef(AArchivesRoot, ANewLock[i].Name,
         ANewLock[i].SrcKind, ANewLock[i].Version);
   for i := 0 to High(AOldLock) do
