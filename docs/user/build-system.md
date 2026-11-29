@@ -609,9 +609,9 @@ runs; with selectors every match runs, without path-derived groups or skips. See
 [ADR-0034](../adr/0034-freeze-test-selection-before-pretest.md).
 
 Discovery walks the manifest's unit roots and the project root for
-`*.Test.pas` files. It skips every `.lwpt/`, `build/` and `.git/` directory
-and every path that the project's Git ignore rules ignore, such as scratch
-reproductions under an ignored `.agent/`. LWPT reads those rules itself and
+`*.Test.pas` files. It skips every `.lwpt/`, `build/` and `.git/` directory,
+every nested Git repository, and every path that the project's Git ignore
+rules ignore, such as scratch reproductions under an ignored `.agent/`. LWPT reads those rules itself and
 never runs `git`, so they apply in a project that is not a Git checkout too:
 
 - every `.gitignore` from the enclosing worktree root down to the path's own
@@ -656,6 +656,24 @@ To run such a program, re-include it with a negated pattern
 (`!scratch/Repro.Test.pas`, with `scratch/*` rather than `scratch/` above it)
 or move it. A test program that a generator writes into an ignored directory is
 not discovered either.
+
+Discovery also stops at a nested Git repository, as Git does: a directory,
+other than the project root and the directories above it, that holds its own
+`.git` directory or `.git` file. That covers a nested checkout (a scratch
+clone, a copy someone ran `git init` in), a submodule, and a linked worktree
+placed inside the project. Their tests belong to that repository and run from
+its own root. The project's own worktree is unaffected: a project whose root
+is a checkout, a submodule or a linked worktree, and a project in a
+subdirectory of a larger repository (such as a workspace member under
+`packages/<name>/`), discover their own tests as before. A unit root inside a
+nested repository of the project's worktree is not walked; a unit root outside
+that worktree is walked, but not into nested repositories below it. A file or
+directory selector inside a nested repository fails before `[pretest]` and
+names the outermost one, ahead of any ignore rule that also matches:
+
+```text
+lwpt test: test selector "scratch/main/tests/Probe.Test.pas" is in the nested Git repository "scratch/main"; test discovery skips nested repositories, submodules and linked worktrees
+```
 
 Once `[pretest]` has finished, the invocation's compiler inputs must hold
 still. Before any program compiles or reuses a cached executable, `lwpt test`
