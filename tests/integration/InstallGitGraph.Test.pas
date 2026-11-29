@@ -43,7 +43,11 @@ type
     procedure TestInRangeUpdatePrunesReplacedArchive;
     procedure TestUpdateKeepsArchiveAfterDependencyCaseChange;
     procedure TestUpdateKeepsArchiveClaimedByReplacementPackage;
-    procedure TestInstallAfterManifestEditKeepsReplacedArchive;
+    procedure TestInstallAfterManifestEditPrunesReplacedArchive;
+    procedure TestUnchangedReinstallPrunesNothing;
+    procedure TestInstallAfterManifestRemovalKeepsPackage;
+    procedure TestInstallPruneFailureRollsBack;
+    procedure TestInterruptedInstallPruneIsRepaired;
     procedure TestVerifiedArchiveCacheReusesLockedBytesAcrossProjects;
     procedure TestOfflineCommittedArchiveRestoresProjectState;
     procedure TestOfflineMissPreservesCommittedState;
@@ -1621,14 +1625,20 @@ begin
   Expect<Integer>(Run.ExitCode).ToBe(0);
 end;
 
-procedure TInstallGitGraph.TestInstallAfterManifestEditKeepsReplacedArchive;
-var Root, ManifestPath: string; Run: TLwptResult;
+procedure BumpSharedPinByHand(const ARoot: string);
+var ManifestPath: string;
+begin
+  ManifestPath := ARoot + '/lwpt.toml';
+  WriteTextFile(ManifestPath, StringReplace(ReadBinaryFile(ManifestPath),
+    'fixture/shared@1.0.0', 'fixture/shared@1.1.0', []));
+end;
+
+procedure TInstallGitGraph.TestInstallAfterManifestEditPrunesReplacedArchive;
+var Root: string; Run: TLwptResult;
 begin
   Root := FScratch + '/install-after-edit';
   PrepareVersionBump(Root, '1.0.0');
-  ManifestPath := Root + '/lwpt.toml';
-  WriteTextFile(ManifestPath, StringReplace(ReadBinaryFile(ManifestPath),
-    'fixture/shared@1.0.0', 'fixture/shared@1.1.0', []));
+  BumpSharedPinByHand(Root);
 
   Run := RunInstall(Root, ['install']);
   DumpRunFailure('install after a hand-edited pin', Run, 0);
@@ -1638,7 +1648,134 @@ begin
   Expect<Boolean>(FileExists(Root + '/.lwpt/archives/shared-v1.1.0.tar.gz'))
     .ToBe(True);
   Expect<Boolean>(FileExists(Root + '/.lwpt/archives/shared-v1.0.0.tar.gz'))
-    .ToBe(True);
+    .ToBe(False);
+  Expect<Boolean>(Pos('shared-v1.0.0.tar.gz', Run.Stdout) > 0).ToBe(True);
+  Run := RunInstall(Root, ['install', '--frozen']);
+  DumpRunFailure('verify the hand-bumped pin', Run, 0);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+end;
+
+procedure TInstallGitGraph.TestUnchangedReinstallPrunesNothing;
+var
+  Root, LockText, CfgText, ModuleHash, ArchiveHash, Stranded,
+    StrandedBytes: string;
+  Run: TLwptResult;
+begin
+  Root := FScratch + '/unchanged-reinstall';
+  PrepareVersionBump(Root, '1.0.0');
+  { An archive no lock refers to was stranded before this install. Plain
+    install prunes only what its own lock diff replaces (ADR-0054). }
+  Stranded := Root + '/.lwpt/archives/shared-v0.9.0.tar.gz';
+  WriteTextFile(Stranded, 'stranded');
+  StrandedBytes := ReadBinaryFile(Stranded);
+  LockText := ReadBinaryFile(Root + '/lwpt.lock');
+  CfgText := ReadBinaryFile(Root + '/lwpt.cfg');
+  ModuleHash := HashTree(Root + '/.lwpt/modules/shared');
+  ArchiveHash := SHA256File(Root + '/.lwpt/archives/shared-v1.0.0.tar.gz');
+
+  Run := RunInstall(Root, ['install']);
+  DumpRunFailure('unchanged re-install', Run, 0);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  Expect<Integer>(Pos('pruned ', Run.Stdout)).ToBe(0);
+  Expect<string>(ReadBinaryFile(Root + '/lwpt.lock')).ToBe(LockText);
+  Expect<string>(ReadBinaryFile(Root + '/lwpt.cfg')).ToBe(CfgText);
+  Expect<string>(HashTree(Root + '/.lwpt/modules/shared')).ToBe(ModuleHash);
+  Expect<string>(SHA256File(Root
+    + '/.lwpt/archives/shared-v1.0.0.tar.gz')).ToBe(ArchiveHash);
+  Expect<string>(ReadBinaryFile(Stranded)).ToBe(StrandedBytes);
+end;
+
+procedure TInstallGitGraph.TestInstallAfterManifestRemovalKeepsPackage;
+var Root, ModuleHash, ArchiveHash: string; Run: TLwptResult;
+begin
+  Root := FScratch + '/install-after-removal';
+  PrepareVersionBump(Root, '1.0.0');
+  ModuleHash := HashTree(Root + '/.lwpt/modules/shared');
+  ArchiveHash := SHA256File(Root + '/.lwpt/archives/shared-v1.0.0.tar.gz');
+  WriteRoot(Root, 'version-bump', '');
+
+  Run := RunInstall(Root, ['install']);
+  DumpRunFailure('install after removing a dependency by hand', Run, 0);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  Expect<Integer>(Pos('[package.shared]',
+    ReadBinaryFile(Root + '/lwpt.lock'))).ToBe(0);
+  Expect<Integer>(Pos('pruned ', Run.Stdout)).ToBe(0);
+  { Dropping a dependency's committed state is `remove`'s job. }
+  Expect<string>(HashTree(Root + '/.lwpt/modules/shared')).ToBe(ModuleHash);
+  Expect<string>(SHA256File(Root
+    + '/.lwpt/archives/shared-v1.0.0.tar.gz')).ToBe(ArchiveHash);
+end;
+
+procedure TInstallGitGraph.TestInstallPruneFailureRollsBack;
+var
+  Root, ManifestText, LockText, CfgText, ModuleHash, ArchiveHash: string;
+  Run: TLwptResult;
+begin
+  Root := FScratch + '/install-prune-failure';
+  PrepareVersionBump(Root, '1.0.0');
+  BumpSharedPinByHand(Root);
+  ManifestText := ReadBinaryFile(Root + '/lwpt.toml');
+  LockText := ReadBinaryFile(Root + '/lwpt.lock');
+  CfgText := ReadBinaryFile(Root + '/lwpt.cfg');
+  ModuleHash := HashTree(Root + '/.lwpt/modules/shared');
+  ArchiveHash := SHA256File(Root + '/.lwpt/archives/shared-v1.0.0.tar.gz');
+
+  Run := RunLwptTesting(['install'], Root,
+    [PROJECT_NAME + '_TEST_GIT_FIXTURE_DIR=' + FFixtureRoot,
+     PROJECT_NAME + '_CACHE_DIR=' + FCacheRoot,
+     PROJECT_NAME + '_TEST_FAIL_AFTER_ORPHAN_RETAIN=1']);
+  Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
+  Expect<Boolean>(Pos('injected failure after orphan retention',
+    Run.Stdout + Run.Stderr) > 0).ToBe(True);
+  Expect<string>(ReadBinaryFile(Root + '/lwpt.toml')).ToBe(ManifestText);
+  Expect<string>(ReadBinaryFile(Root + '/lwpt.lock')).ToBe(LockText);
+  Expect<string>(ReadBinaryFile(Root + '/lwpt.cfg')).ToBe(CfgText);
+  Expect<string>(HashTree(Root + '/.lwpt/modules/shared')).ToBe(ModuleHash);
+  Expect<string>(SHA256File(Root
+    + '/.lwpt/archives/shared-v1.0.0.tar.gz')).ToBe(ArchiveHash);
+end;
+
+procedure TInstallGitGraph.TestInterruptedInstallPruneIsRepaired;
+var
+  Root, LockText, CfgText, ModuleHash, ArchiveHash: string;
+  Run: TLwptResult;
+begin
+  Root := FScratch + '/install-prune-crash';
+  PrepareVersionBump(Root, '1.0.0');
+  BumpSharedPinByHand(Root);
+  LockText := ReadBinaryFile(Root + '/lwpt.lock');
+  CfgText := ReadBinaryFile(Root + '/lwpt.cfg');
+  ModuleHash := HashTree(Root + '/.lwpt/modules/shared');
+  ArchiveHash := SHA256File(Root + '/.lwpt/archives/shared-v1.0.0.tar.gz');
+
+  { The process dies after pruning and before the commit marker. }
+  Run := RunLwptTesting(['install'], Root,
+    [PROJECT_NAME + '_TEST_GIT_FIXTURE_DIR=' + FFixtureRoot,
+     PROJECT_NAME + '_CACHE_DIR=' + FCacheRoot,
+     PROJECT_NAME + '_TEST_HALT_AFTER_ORPHAN_PRUNE=1']);
+  Expect<Integer>(Run.ExitCode).ToBe(90);
+  Expect<Boolean>(FileExists(Root + '/.lwpt/archives/shared-v1.0.0.tar.gz'))
+    .ToBe(False);
+
+  Run := RunInstall(Root, ['repair']);
+  DumpRunFailure('repair an interrupted pruning install', Run, 0);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  Expect<string>(ReadBinaryFile(Root + '/lwpt.lock')).ToBe(LockText);
+  Expect<string>(ReadBinaryFile(Root + '/lwpt.cfg')).ToBe(CfgText);
+  Expect<string>(HashTree(Root + '/.lwpt/modules/shared')).ToBe(ModuleHash);
+  Expect<string>(SHA256File(Root
+    + '/.lwpt/archives/shared-v1.0.0.tar.gz')).ToBe(ArchiveHash);
+  Expect<Boolean>(FileExists(Root + '/.lwpt/archives/shared-v1.1.0.tar.gz'))
+    .ToBe(False);
+
+  Run := RunInstall(Root, ['install']);
+  DumpRunFailure('install again after repair', Run, 0);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  Expect<Boolean>(FileExists(Root + '/.lwpt/archives/shared-v1.0.0.tar.gz'))
+    .ToBe(False);
+  Run := RunInstall(Root, ['install', '--frozen']);
+  DumpRunFailure('verify after repair and install', Run, 0);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
 end;
 
 procedure TInstallGitGraph.TestDeepProjectRootExtractsArchive;
@@ -1697,8 +1834,16 @@ begin
     + 'dependency case', TestUpdateKeepsArchiveAfterDependencyCaseChange);
   Test('an update keeps an archive pathname claimed by a replacement package',
     TestUpdateKeepsArchiveClaimedByReplacementPackage);
-  Test('plain install after a manifest edit keeps the replaced archive',
-    TestInstallAfterManifestEditKeepsReplacedArchive);
+  Test('plain install after a hand-edited pin prunes the replaced archive',
+    TestInstallAfterManifestEditPrunesReplacedArchive);
+  Test('an unchanged re-install prunes nothing, stranded archives included',
+    TestUnchangedReinstallPrunesNothing);
+  Test('plain install keeps a dependency removed from the manifest by hand',
+    TestInstallAfterManifestRemovalKeepsPackage);
+  Test('a failure after plain install pruned rolls every path back',
+    TestInstallPruneFailureRollsBack);
+  Test('repair restores what an interrupted plain install pruned',
+    TestInterruptedInstallPruneIsRepaired);
   Test('verified archive objects are reused across projects from lock identity',
     TestVerifiedArchiveCacheReusesLockedBytesAcrossProjects);
   Test('offline restores missing modules and cfg from the committed archive',

@@ -208,7 +208,7 @@ The dependency name defaults to the repo / path basename (`horse` here); pass `-
 horse = "HashLoad/horse@^4.0.0"   # see ADR-0009 for the full source-spec syntax
 ```
 
-— then run `./build/lwpt install`. The inverse is `./build/lwpt remove horse`, which deletes the manifest entry, regenerates `lwpt.lock` + `lwpt.cfg`, and prunes `.lwpt/modules/horse/` + its cached archive (see [ADR-0019](../adr/0019-add-remove-subcommands.md)).
+— then run `./build/lwpt install`. Changing the version the same way and running `./build/lwpt install` replaces the module and prunes the superseded archive (see [ADR-0054](../adr/0054-install-prunes-replaced-archives.md)). The inverse is `./build/lwpt remove horse`, which deletes the manifest entry, regenerates `lwpt.lock` + `lwpt.cfg`, and prunes `.lwpt/modules/horse/` + its cached archive (see [ADR-0019](../adr/0019-add-remove-subcommands.md)). Deleting the entry by hand and running `./build/lwpt install` keeps both.
 
 `.lwpt/modules/horse/` and `.lwpt/archives/horse-<resolved-tag>.tar.gz` (named after the tag the `^4.0.0` range resolved to) are committed because of zero-install (ADR-0002). The next contributor's `git clone` doesn't need to run `lwpt install` — `./build/lwpt build` reads the already-committed `lwpt.cfg` and compiles directly.
 
