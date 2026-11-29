@@ -15,6 +15,7 @@ uses
   LWPT.BuildRequest,
   LWPT.CompilerDriver,
   LWPT.Core,
+  LWPT.HookRuns,
   LWPT.Manifest;
 
 { Exit code of a finished TProcess, tolerant of which call reaped it.
@@ -52,12 +53,22 @@ function  HookIsStale(const AHook: THook;
   const AProjectRoot: string): Boolean; overload;
 function  HookIsStale(const AHook: THook; const AProjectRoot: string;
   out AInputDigest: string): Boolean; overload;
+{ Registers a run of AHook's output that is about to start (#442), or
+  returns nil for a hook that keeps no record: an ungated hook, or a
+  postbuild output retargeted to its session's private candidate. The
+  command's environment must carry the result's ChildEnvironment. Raises
+  when the run cannot be registered. The caller frees the result. }
+function  BeginHookRun(const AHook: THook;
+  const AProjectRoot: string): TLWPTHookRun;
 { Records that AHook just succeeded on inputs with AInputDigest (taken
   before it ran), together with the content of the output it left. The
   record is staged through ATmpRoot, the project's temporary root (the
-  manifest's resolved tmp-dir). }
+  manifest's resolved tmp-dir). ARun, the run BeginHookRun registered, is
+  finished after the output is read, and nothing is recorded when another
+  run of the same output overlapped it. }
 procedure RecordHookRun(const AHook: THook;
-  const AProjectRoot, ATmpRoot, AInputDigest: string);
+  const AProjectRoot, ATmpRoot, AInputDigest: string;
+  ARun: TLWPTHookRun = nil);
 function  RunUserTask(const ATask: THook;
   const AProjectRoot, ATmpRoot: string): Integer;
 procedure RunHooks(const APhase: string; const AHooks: THookArray;
@@ -437,14 +448,20 @@ end;
   lives below the default sessions directory, which repair never sweeps
   (repair reclaims only session directories). A lost record only makes the
   hook run once more. }
-function HookRunRecordPath(const AHook: THook;
+function HookRunStatePrefix(const AHook: THook;
   const AProjectRoot: string): string;
 var
   Key: string;
 begin
   Key := HookTextDigest(HookRecordPath(AHook.Output));
   Result := ResolveProjectPath(AProjectRoot, HOOK_RUN_RECORD_DIR) + '/'
-    + Copy(Key, Length('sha256:') + 1, 32) + '.record';
+    + Copy(Key, Length('sha256:') + 1, 32);
+end;
+
+function HookRunRecordPath(const AHook: THook;
+  const AProjectRoot: string): string;
+begin
+  Result := HookRunStatePrefix(AHook, AProjectRoot) + '.record';
 end;
 
 { The declaration the record was made for. A changed command, argument,
@@ -488,6 +505,19 @@ function HookGetFileType(AHandle: THandle): LongWord; stdcall;
 
 const
   HOOK_FILE_TYPE_DISK = 1;
+
+type
+  { BY_HANDLE_FILE_INFORMATION; FILETIME fields are two DWORDs each. }
+  THookFileInformation = packed record
+    FileAttributes: LongWord;
+    CreationTime, LastAccessTime, LastWriteTime: QWord;
+    VolumeSerialNumber, FileSizeHigh, FileSizeLow, NumberOfLinks,
+      FileIndexHigh, FileIndexLow: LongWord;
+  end;
+
+function HookGetFileInformationByHandle(AHandle: THandle;
+  out AInformation: THookFileInformation): LongBool; stdcall;
+  external 'kernel32' name 'GetFileInformationByHandle';
 {$ENDIF}
 
 type
@@ -590,6 +620,201 @@ begin
     {$ENDIF}
     CloseHookRegularFile(HookFile);
   end;
+end;
+
+{ True when the regular file at APath has more than one name (hard link),
+  or when that cannot be established. Another name can be another hook's
+  output, whose runs this output's runs do not see. }
+function HookFileHasOtherNames(const APath: string): Boolean;
+var
+  HookFile: THookRegularFile;
+  {$IFDEF UNIX}
+  Info: Stat;
+  {$ENDIF}
+  {$IFDEF MSWINDOWS}
+  Information: THookFileInformation;
+  {$ENDIF}
+begin
+  Result := True;
+  if not OpenHookRegularFile(APath, HookFile) then Exit;
+  try
+    {$IFDEF UNIX}
+    if FpFStat(HookFile.Descriptor, Info) = 0 then
+      Result := Info.st_nlink > 1;
+    {$ENDIF}
+    {$IFDEF MSWINDOWS}
+    if HookGetFileInformationByHandle(HookFile.Stream.Handle, Information)
+    then
+      Result := Information.NumberOfLinks > 1;
+    {$ENDIF}
+  finally
+    CloseHookRegularFile(HookFile);
+  end;
+end;
+
+{ The path a write to APath reaches: a symbolic link in the last component
+  is followed to what it names, even when that does not exist yet, so a
+  hook whose output is a link to another hook's output shares its runs.
+  Links in the directories above are covered by the directory identity.
+  On Windows a linked output is refused instead. }
+function HookOutputCoordinationPath(const APath: string): string;
+{$IFDEF UNIX}
+const
+  MAX_LINKS = 32;
+var
+  Buffer: array[0..4095] of Char;
+  Count: ssize_t;
+  Hops: Integer;
+  Target: string;
+begin
+  Result := APath;
+  for Hops := 1 to MAX_LINKS do
+  begin
+    if not IsDirSymlinkOrJunction(Result) then Exit;
+    Count := FpReadLink(PChar(Result), @Buffer[0], SizeOf(Buffer));
+    if (Count <= 0) or (Count = SizeOf(Buffer)) then Break;
+    SetString(Target, PAnsiChar(@Buffer[0]), Count);
+    if not IsAbsoluteFilesystemPath(Target) then
+      Target := IncludeTrailingPathDelimiter(ExtractFileDir(Result)) + Target;
+    Result := ExpandFileName(Target);
+  end;
+  raise ELWPTError.CreateFmt('could not follow the links of output %s',
+    [APath]);
+end;
+{$ENDIF}
+{$IFDEF MSWINDOWS}
+begin
+  if IsDirSymlinkOrJunction(APath) then
+    raise ELWPTError.CreateFmt(
+      'a staleness-gated output must not be a link: %s', [APath]);
+  Result := APath;
+end;
+{$ENDIF}
+
+{ A key for the run registry: the first 32 hex digits of its digest. }
+function HookRunRegistryKey(const AText: string): string;
+begin
+  Result := Copy(HookTextDigest(AText), Length('sha256:') + 1, 32);
+end;
+
+{$IFDEF UNIX}
+function HookRealPath(APath, AResolved: PAnsiChar): PAnsiChar; cdecl;
+  {$IFDEF LINUX}
+  external 'c' name 'realpath';
+  {$ELSE}
+  external name 'realpath';
+  {$ENDIF}
+{$ENDIF}
+{$IFDEF MSWINDOWS}
+function HookCreateFileW(AFileName: PWideChar; ADesiredAccess,
+  AShareMode: LongWord; ASecurityAttributes: Pointer;
+  ACreationDisposition, AFlagsAndAttributes: LongWord;
+  ATemplateFile: THandle): THandle; stdcall;
+  external 'kernel32' name 'CreateFileW';
+function HookGetFinalPathNameByHandleW(AHandle: THandle; ABuffer: PWideChar;
+  ALength, AFlags: LongWord): LongWord; stdcall;
+  external 'kernel32' name 'GetFinalPathNameByHandleW';
+{$ENDIF}
+
+{ ADirectory with every link along it resolved, or '' when it cannot be
+  resolved (it does not exist, or the platform call fails). }
+function HookResolvedDirectory(const ADirectory: string): string;
+{$IFDEF UNIX}
+var
+  Buffer: array[0..4095] of AnsiChar;
+begin
+  Result := '';
+  if HookRealPath(PAnsiChar(AnsiString(ADirectory)), @Buffer[0]) <> nil then
+    Result := string(PAnsiChar(@Buffer[0]));
+end;
+{$ENDIF}
+{$IFDEF MSWINDOWS}
+const
+  OPEN_EXISTING_HOOK = 3;
+  FILE_SHARE_ALL_HOOK = 7;
+  FILE_FLAG_BACKUP_SEMANTICS_HOOK = $02000000;
+var
+  Handle: THandle;
+  Buffer: array[0..32767] of WideChar;
+  Count: LongWord;
+begin
+  Result := '';
+  Handle := HookCreateFileW(PWideChar(UnicodeString(ADirectory)), 0,
+    FILE_SHARE_ALL_HOOK, nil, OPEN_EXISTING_HOOK,
+    FILE_FLAG_BACKUP_SEMANTICS_HOOK, 0);
+  if Handle = THandle(-1) then Exit;
+  try
+    Count := HookGetFinalPathNameByHandleW(Handle, @Buffer[0],
+      Length(Buffer), 0);
+    if (Count > 0) and (Count < Length(Buffer)) then
+      SetString(Result, PWideChar(@Buffer[0]), Count);
+  finally
+    FileClose(Handle);
+  end;
+end;
+{$ENDIF}
+
+{ A registry key's text, folded to lower case where the filesystem usually
+  ignores case. }
+function HookFoldedPath(const APath: string): string;
+begin
+  Result := APath;
+  {$IF DEFINED(MSWINDOWS) OR DEFINED(DARWIN)}
+  Result := LowerCase(Result);
+  {$ENDIF}
+end;
+
+{ The output's in-flight runs live in hook-runs/active/<key>.runs/,
+  registered under the short lock <key>.lock (see LWPT.HookRuns). Unlike the
+  record's key, which follows the declared spelling, each run registers
+  under three keys, and runs that share any of them see each other:
+  - the output's normalised path, so spellings such as out.inc and
+    ./out.inc meet even while a command replaces the output's directory
+    or link;
+  - the file's identity (its parent directory's identity and its name), so
+    a path through a linked directory or a linked output meets the file it
+    reaches;
+  - the path with every link resolved, so a path through a linked
+    directory still meets the real path after a command replaces the
+    directory it reaches.
+  An output that already has another name (a hard link) when its run
+  registers keeps no record for that whole run, even if the other name is
+  removed before the run finishes. }
+function BeginHookRun(const AHook: THook;
+  const AProjectRoot: string): TLWPTHookRun;
+var
+  Active, LinkedPath, OutputPath, Resolved: string;
+  Keys: array[0..2] of string;
+  Directories, Guards: array[0..2] of string;
+  i: Integer;
+begin
+  if (AHook.Output = '') or (Length(AHook.Inputs) = 0)
+    or AHook.SessionPrivateOutput then Exit(nil);
+  Active := ResolveProjectPath(AProjectRoot, HOOK_RUN_RECORD_DIR)
+    + '/active/';
+  OutputPath := ResolveProjectPath(AProjectRoot, AHook.Output);
+  LinkedPath := HookOutputCoordinationPath(OutputPath);
+  Keys[0] := 'path-' + HookRunRegistryKey(HookFoldedPath(
+    ExpandFileName(OutputPath)));
+  { BuildOutputIdentity creates the parent directory, which the resolved
+    path below needs. }
+  Keys[1] := 'file-' + HookRunRegistryKey(BuildOutputIdentity(LinkedPath));
+  Resolved := HookResolvedDirectory(ExtractFileDir(ExpandFileName(
+    LinkedPath)));
+  if Resolved = '' then
+    raise ELWPTError.CreateFmt(
+      'could not resolve the directory of output %s', [OutputPath]);
+  Keys[2] := 'real-' + HookRunRegistryKey(HookFoldedPath(
+    IncludeTrailingPathDelimiter(Resolved) + ExtractFileName(LinkedPath)));
+  for i := 0 to High(Keys) do
+  begin
+    Directories[i] := Active + Keys[i] + '.runs';
+    Guards[i] := Active + Keys[i] + '.lock';
+  end;
+  Result := TLWPTHookRun.Create(Directories, Guards,
+    GetEnvironmentVariable(HOOK_RUN_ANCESTORS_ENV));
+  if FileExists(OutputPath) and HookFileHasOtherNames(OutputPath) then
+    Result.KeepNoRecord;
 end;
 
 { A regular file's whole content, for the small run records. }
@@ -784,21 +1009,35 @@ begin
 end;
 
 procedure RecordHookRun(const AHook: THook;
-  const AProjectRoot, ATmpRoot, AInputDigest: string);
+  const AProjectRoot, ATmpRoot, AInputDigest: string; ARun: TLWPTHookRun);
 var
   Lines: TStringList;
   OutputDigest, RecordPath: string;
+  InputsUnchanged: Boolean;
 begin
   if (AHook.Output = '') or (Length(AHook.Inputs) = 0)
-    or (AInputDigest = '') or AHook.SessionPrivateOutput then Exit;
+    or (AInputDigest = '') or AHook.SessionPrivateOutput then
+  begin
+    if ARun <> nil then ARun.Finish;
+    Exit;
+  end;
   OutputDigest := HookFileDigest(
     ResolveProjectPath(AProjectRoot, AHook.Output));
-  if OutputDigest = '' then Exit;
   { Inputs whose digest after the command differs from the one taken
     before it may or may not have reached the output, so nothing is
     recorded. Two snapshots cannot see a change that was reverted while
     the command ran. }
-  if CurrentHookInputsDigest(AHook, AProjectRoot) <> AInputDigest then Exit;
+  { An output with another name may be written through it by a run that
+    registered under that name, unseen by this one. }
+  InputsUnchanged := (OutputDigest <> '')
+    and not HookFileHasOtherNames(
+      ResolveProjectPath(AProjectRoot, AHook.Output))
+    and (CurrentHookInputsDigest(AHook, AProjectRoot) = AInputDigest);
+  { The run finishes only after the output is read: another run of this
+    output that wrote it before then has overlapped this one, and the
+    output may be its generation, from other inputs. }
+  if (ARun <> nil) and not ARun.Finish then Exit;
+  if not InputsUnchanged then Exit;
   RecordPath := HookRunRecordPath(AHook, AProjectRoot);
   Lines := TStringList.Create;
   try
@@ -923,6 +1162,22 @@ begin
   end;
 end;
 
+{ AEnvironment plus the registered run's ancestry for the command. }
+function RunEnvironment(const AEnvironment: array of string;
+  ARun: TLWPTHookRun): TStringArray;
+var
+  i: Integer;
+begin
+  Result := nil;
+  SetLength(Result, Length(AEnvironment));
+  for i := 0 to High(AEnvironment) do Result[i] := AEnvironment[i];
+  if ARun <> nil then
+  begin
+    SetLength(Result, Length(Result) + 1);
+    Result[High(Result)] := ARun.ChildEnvironment;
+  end;
+end;
+
 procedure RunHooksWithEnvironment(const APhase: string;
   const AHooks: THookArray; const AProjectRoot, ATmpRoot: string;
   const AEnvironment: array of string);
@@ -930,6 +1185,7 @@ var
   i, Code: Integer;
   H: THook;
   InputDigest, RunnableError: string;
+  Run: TLWPTHookRun;
 begin
   if Length(AHooks) = 0 then Exit;
   for i := 0 to High(AHooks) do
@@ -944,18 +1200,23 @@ begin
 
     WriteLn('  [', APhase, '] ', H.Name);
 
-    Code := RunRunnableWithEnvironment(H, RunnableError, AProjectRoot,
-      AEnvironment);
-    if RunnableError <> '' then
-      raise ELWPTError.CreateFmt(
-        '[%s] %s: %s while running %s',
-        [APhase, H.Name, RunnableError, H.Runnable.Command]);
+    Run := BeginHookRun(H, AProjectRoot);
+    try
+      Code := RunRunnableWithEnvironment(H, RunnableError, AProjectRoot,
+        RunEnvironment(AEnvironment, Run));
+      if RunnableError <> '' then
+        raise ELWPTError.CreateFmt(
+          '[%s] %s: %s while running %s',
+          [APhase, H.Name, RunnableError, H.Runnable.Command]);
 
-    if Code <> 0 then
-      raise ELWPTError.CreateFmt(
-        '[%s] %s: command exited %d while running %s',
-        [APhase, H.Name, Code, H.Runnable.Command]);
-    RecordHookRun(H, AProjectRoot, ATmpRoot, InputDigest);
+      if Code <> 0 then
+        raise ELWPTError.CreateFmt(
+          '[%s] %s: command exited %d while running %s',
+          [APhase, H.Name, Code, H.Runnable.Command]);
+      RecordHookRun(H, AProjectRoot, ATmpRoot, InputDigest, Run);
+    finally
+      Run.Free;
+    end;
   end;
 end;
 
@@ -969,11 +1230,18 @@ function RunUserTask(const ATask: THook;
   const AProjectRoot, ATmpRoot: string): Integer;
 var
   InputDigest, TaskError: string;
+  Run: TLWPTHookRun;
 begin
   if not HookIsStale(ATask, AProjectRoot, InputDigest) then Exit(0);
-  Result := RunRunnableWithEnvironment(ATask, TaskError, AProjectRoot, []);
-  if (Result = 0) and (TaskError = '') then
-    RecordHookRun(ATask, AProjectRoot, ATmpRoot, InputDigest);
+  Run := BeginHookRun(ATask, AProjectRoot);
+  try
+    Result := RunRunnableWithEnvironment(ATask, TaskError, AProjectRoot,
+      RunEnvironment([], Run));
+    if (Result = 0) and (TaskError = '') then
+      RecordHookRun(ATask, AProjectRoot, ATmpRoot, InputDigest, Run);
+  finally
+    Run.Free;
+  end;
   if TaskError <> '' then
   begin
     WriteLn(ErrOutput, PROGRAM_NAME, ' run: ', TaskError, '.');
