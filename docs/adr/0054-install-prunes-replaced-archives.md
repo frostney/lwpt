@@ -14,16 +14,17 @@ that rule.
 - Every install transaction that resolves online, plain `lwpt install`
   included, deletes the archive of a package that stays in the lock when the
   new lock no longer refers to the archive the previous lock referenced.
-  A hand-edited version bump followed by `lwpt install` therefore leaves the
-  same `.lwpt/archives/` as `lwpt add <source@new-version>`.
+  A hand-edited version bump followed by `lwpt install` therefore removes
+  the bumped package's old archive, as `lwpt add <source@new-version>` does.
+  Unlike `add`, it keeps the module and archive of any package the bump
+  drops from the lock, such as a transitive dependency no longer required.
 - Plain `install` deletes nothing else. It never removes a module tree, never
   removes anything of a package that left the lock, and never removes an
   archive that no lock diff names.
 - The deletion uses `add`'s path: it runs under the install lock, after the
   lockfile and cfg are written and before the transaction commits, and each
   deleted archive is first retained in the transaction's crash journal. A
-  failure rolls it back; a crash leaves it for `lwpt repair` or the next
-  install to restore.
+  failure rolls it back; after a crash, `lwpt repair` restores it.
 
 ## Context
 
@@ -96,10 +97,16 @@ Plain `install` reuses the mutation transaction's pruning step
 - Each archive is copied into the transaction's rollback root under
   `.lwpt/tmp/` and validated before it is deleted, and a `.rollback` marker
   records where it came from.
+- Paths are collected once per filesystem object: two lock keys that differ
+  only in case can name one archive on a case-insensitive filesystem, and
+  journaling it twice, once with its bytes and once as absent, would let
+  recovery restore it and then delete it again.
 - A failure later in the transaction restores the archive with the lockfile,
-  cfg and modules. A crash leaves the rollback root uncommitted; `lwpt repair`
-  and the start of the next non-frozen install restore every journaled path,
-  the pruned archive included.
+  cfg and modules. A crash leaves the rollback root uncommitted and the
+  install lock file behind. A later install refuses that lock; `lwpt repair`
+  takes it over once its owner is provably dead
+  ([ADR-0053](0053-install-lock-ownership-and-reclamation.md)) and restores
+  every journaled path, the pruned archive included.
 
 ### Modes
 

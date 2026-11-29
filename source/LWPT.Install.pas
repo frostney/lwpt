@@ -5317,8 +5317,15 @@ var
   var k, n: Integer;
   begin
     if APath = '' then Exit;
+    { Case-distinct lock keys can name one file on a case-insensitive
+      filesystem. Retaining it twice would journal it once with its bytes
+      and once as absent, and crash recovery could then delete what it had
+      just restored. }
     for k := 0 to High(APaths) do
-      if APaths[k] = APath then Exit;
+      if (APaths[k] = APath)
+         or (SameText(APaths[k], APath)
+             and PathsReferToSameObject(APaths[k], APath)) then
+        Exit;
     n := Length(APaths);
     SetLength(APaths, n + 1);
     APaths[n] := APath;

@@ -49,6 +49,7 @@ type
     procedure TestInstallIgnoresUnsafeKeyThatLeftTheLock;
     procedure TestInstallPruneFailureRollsBack;
     procedure TestInterruptedInstallPruneIsRepaired;
+    procedure TestInterruptedPruneOfAliasedArchiveIsRepaired;
     procedure TestVerifiedArchiveCacheReusesLockedBytesAcrossProjects;
     procedure TestOfflineCommittedArchiveRestoresProjectState;
     procedure TestOfflineMissPreservesCommittedState;
@@ -1626,6 +1627,18 @@ begin
   Expect<Integer>(Run.ExitCode).ToBe(0);
 end;
 
+{ The key/value lines of one lock table, up to the next table header. }
+function LockTableBody(const ALockText, AHeader: string): string;
+var Start, Stop: Integer;
+begin
+  Result := '';
+  Start := Pos(AHeader, ALockText);
+  if Start = 0 then Exit;
+  Result := Copy(ALockText, Start + Length(AHeader), MaxInt);
+  Stop := Pos(#10'[', Result);
+  if Stop > 0 then Result := Copy(Result, 1, Stop);
+end;
+
 procedure BumpSharedPinByHand(const ARoot: string);
 var ManifestPath: string;
 begin
@@ -1710,7 +1723,6 @@ end;
 procedure TInstallGitGraph.TestInstallIgnoresUnsafeKeyThatLeftTheLock;
 var
   Root, LockText, Body, ArchiveHash: string;
-  Start, Stop: Integer;
   Run: TLwptResult;
 begin
   Root := FScratch + '/install-unsafe-key';
@@ -1719,11 +1731,8 @@ begin
     Plain install derives no path for a package that left the lock, so
     such a key is dropped from the rewritten lock as before (ADR-0054). }
   LockText := ReadBinaryFile(Root + '/lwpt.lock');
-  Start := Pos('[package.shared]', LockText);
-  Expect<Boolean>(Start > 0).ToBe(True);
-  Body := Copy(LockText, Start + Length('[package.shared]'), MaxInt);
-  Stop := Pos(#10'[', Body);
-  if Stop > 0 then Body := Copy(Body, 1, Stop);
+  Body := LockTableBody(LockText, '[package.shared]');
+  Expect<Boolean>(Body <> '').ToBe(True);
   WriteTextFile(Root + '/lwpt.lock',
     LockText + #10'[package."../escape"]' + Body);
   ArchiveHash := SHA256File(Root + '/.lwpt/archives/shared-v1.0.0.tar.gz');
@@ -1810,6 +1819,43 @@ begin
   Expect<Integer>(Run.ExitCode).ToBe(0);
 end;
 
+procedure TInstallGitGraph.TestInterruptedPruneOfAliasedArchiveIsRepaired;
+var
+  Root, LockText, Body, ArchiveHash: string;
+  Run: TLwptResult;
+begin
+  Root := FScratch + '/install-prune-alias-crash';
+  PrepareVersionBump(Root, '1.0.0');
+  { A stale lock with case-distinct keys names shared-v1.0.0.tar.gz twice
+    on a case-insensitive filesystem. The prune must journal the file
+    once, or repair restores it and then deletes it again. }
+  LockText := ReadBinaryFile(Root + '/lwpt.lock');
+  Body := LockTableBody(LockText, '[package.shared]');
+  Expect<Boolean>(Body <> '').ToBe(True);
+  WriteTextFile(Root + '/lwpt.lock', LockText + #10'[package.Shared]' + Body);
+  LockText := ReadBinaryFile(Root + '/lwpt.lock');
+  ArchiveHash := SHA256File(Root + '/.lwpt/archives/shared-v1.0.0.tar.gz');
+  BumpSharedPinByHand(Root);
+
+  Run := RunLwptTesting(['install'], Root,
+    [PROJECT_NAME + '_TEST_GIT_FIXTURE_DIR=' + FFixtureRoot,
+     PROJECT_NAME + '_CACHE_DIR=' + FCacheRoot,
+     PROJECT_NAME + '_TEST_HALT_AFTER_ORPHAN_PRUNE=1']);
+  DumpRunFailure('halt a prune of an aliased archive', Run, 90);
+  Expect<Integer>(Run.ExitCode).ToBe(90);
+  Expect<Boolean>(FileExists(Root + '/.lwpt/archives/shared-v1.0.0.tar.gz'))
+    .ToBe(False);
+
+  Run := RunInstall(Root, ['repair']);
+  DumpRunFailure('repair a prune of an aliased archive', Run, 0);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  Expect<string>(ReadBinaryFile(Root + '/lwpt.lock')).ToBe(LockText);
+  Expect<Boolean>(FileExists(Root + '/.lwpt/archives/shared-v1.0.0.tar.gz'))
+    .ToBe(True);
+  Expect<string>(SHA256File(Root
+    + '/.lwpt/archives/shared-v1.0.0.tar.gz')).ToBe(ArchiveHash);
+end;
+
 procedure TInstallGitGraph.TestDeepProjectRootExtractsArchive;
 { Issue #309: archives were opened through paszlib's gzopen, whose
   shortstring path truncated anything over 255 characters, so every
@@ -1878,6 +1924,8 @@ begin
     TestInstallPruneFailureRollsBack);
   Test('repair restores what an interrupted plain install pruned',
     TestInterruptedInstallPruneIsRepaired);
+  Test('repair restores an archive two lock keys alias after a halted prune',
+    TestInterruptedPruneOfAliasedArchiveIsRepaired);
   Test('verified archive objects are reused across projects from lock identity',
     TestVerifiedArchiveCacheReusesLockedBytesAcrossProjects);
   Test('offline restores missing modules and cfg from the committed archive',
