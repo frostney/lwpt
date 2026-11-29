@@ -67,7 +67,7 @@ type
     FId: string;
     FRegistries: array of TLWPTHookRunRegistry;
     FAncestors: TStringList;
-    FFinished: Boolean;
+    FFinished, FNoRecord: Boolean;
     function IsAncestor(const AId: string): Boolean;
     procedure Register(var ARegistry: TLWPTHookRunRegistry);
     procedure Release(var ARegistry: TLWPTHookRunRegistry);
@@ -84,6 +84,9 @@ type
       an ancestor run still run when it registered. Never raises: a failure
       counts as an overlap, which only keeps the output stale. }
     function Finish: Boolean;
+    { Makes Finish refuse the record for this run whatever else happens,
+      for a run whose own state already rules a record out. }
+    procedure KeepNoRecord;
     { NAME=value for the command's environment. }
     function ChildEnvironment: string;
     property Id: string read FId;
@@ -404,6 +407,12 @@ begin
   { Every registry is finished, even after one has refused the record. }
   for i := 0 to High(FRegistries) do
     if not FinishRegistry(FRegistries[i]) then Result := False;
+  if FNoRecord then Result := False;
+end;
+
+procedure TLWPTHookRun.KeepNoRecord;
+begin
+  FNoRecord := True;
 end;
 
 function TLWPTHookRun.ChildEnvironment: string;

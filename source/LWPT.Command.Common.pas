@@ -464,91 +464,6 @@ begin
   Result := HookRunStatePrefix(AHook, AProjectRoot) + '.record';
 end;
 
-{ The output's in-flight runs live in hook-runs/active/<key>.runs/,
-  registered under the short lock <key>.lock (see LWPT.HookRuns). Unlike the
-  record's key, which follows the declared spelling, each run registers
-  under two keys: the output's normalised path, so spellings such as
-  out.inc and ./out.inc meet even while a command replaces the output's
-  directory or link, and the file's identity, so a path through a linked
-  directory or a linked output meets the file it reaches. Runs that share
-  either key see each other. }
-{ The path a write to APath reaches: a symbolic link in the last component
-  is followed to what it names, even when that does not exist yet, so a
-  hook whose output is a link to another hook's output shares its runs.
-  Links in the directories above are covered by the directory identity.
-  On Windows a linked output is refused instead. }
-function HookOutputCoordinationPath(const APath: string): string;
-{$IFDEF UNIX}
-const
-  MAX_LINKS = 32;
-var
-  Buffer: array[0..4095] of Char;
-  Count: ssize_t;
-  Hops: Integer;
-  Target: string;
-begin
-  Result := APath;
-  for Hops := 1 to MAX_LINKS do
-  begin
-    if not IsDirSymlinkOrJunction(Result) then Exit;
-    Count := FpReadLink(PChar(Result), @Buffer[0], SizeOf(Buffer));
-    if (Count <= 0) or (Count = SizeOf(Buffer)) then Break;
-    SetString(Target, PAnsiChar(@Buffer[0]), Count);
-    if not IsAbsoluteFilesystemPath(Target) then
-      Target := IncludeTrailingPathDelimiter(ExtractFileDir(Result)) + Target;
-    Result := ExpandFileName(Target);
-  end;
-  raise ELWPTError.CreateFmt('could not follow the links of output %s',
-    [APath]);
-end;
-{$ENDIF}
-{$IFDEF MSWINDOWS}
-begin
-  if IsDirSymlinkOrJunction(APath) then
-    raise ELWPTError.CreateFmt(
-      'a staleness-gated output must not be a link: %s', [APath]);
-  Result := APath;
-end;
-{$ENDIF}
-
-{ A key for the run registry: the first 32 hex digits of its digest. }
-function HookRunRegistryKey(const AText: string): string;
-begin
-  Result := Copy(HookTextDigest(AText), Length('sha256:') + 1, 32);
-end;
-
-function BeginHookRun(const AHook: THook;
-  const AProjectRoot: string): TLWPTHookRun;
-var
-  Active, OutputPath, PathName: string;
-  Keys: array[0..1] of string;
-  Directories, Guards: array[0..1] of string;
-  i: Integer;
-begin
-  if (AHook.Output = '') or (Length(AHook.Inputs) = 0)
-    or AHook.SessionPrivateOutput then Exit(nil);
-  Active := ResolveProjectPath(AProjectRoot, HOOK_RUN_RECORD_DIR)
-    + '/active/';
-  OutputPath := ResolveProjectPath(AProjectRoot, AHook.Output);
-  { The normalised path stays the same while a command replaces the
-    output's directory or link; the file identity reaches the same file
-    through another path. }
-  PathName := ExpandFileName(OutputPath);
-  {$IF DEFINED(MSWINDOWS) OR DEFINED(DARWIN)}
-  PathName := LowerCase(PathName);
-  {$ENDIF}
-  Keys[0] := 'path-' + HookRunRegistryKey(PathName);
-  Keys[1] := 'file-' + HookRunRegistryKey(BuildOutputIdentity(
-    HookOutputCoordinationPath(OutputPath)));
-  for i := 0 to High(Keys) do
-  begin
-    Directories[i] := Active + Keys[i] + '.runs';
-    Guards[i] := Active + Keys[i] + '.lock';
-  end;
-  Result := TLWPTHookRun.Create(Directories, Guards,
-    GetEnvironmentVariable(HOOK_RUN_ANCESTORS_ENV));
-end;
-
 { The declaration the record was made for. A changed command, argument,
   input expression or output makes an older record inapplicable. Every
   field is length-prefixed, so no field can spell another. }
@@ -732,6 +647,171 @@ begin
   finally
     CloseHookRegularFile(HookFile);
   end;
+end;
+
+{ The path a write to APath reaches: a symbolic link in the last component
+  is followed to what it names, even when that does not exist yet, so a
+  hook whose output is a link to another hook's output shares its runs.
+  Links in the directories above are covered by the directory identity.
+  On Windows a linked output is refused instead. }
+function HookOutputCoordinationPath(const APath: string): string;
+{$IFDEF UNIX}
+const
+  MAX_LINKS = 32;
+var
+  Buffer: array[0..4095] of Char;
+  Count: ssize_t;
+  Hops: Integer;
+  Target: string;
+begin
+  Result := APath;
+  for Hops := 1 to MAX_LINKS do
+  begin
+    if not IsDirSymlinkOrJunction(Result) then Exit;
+    Count := FpReadLink(PChar(Result), @Buffer[0], SizeOf(Buffer));
+    if (Count <= 0) or (Count = SizeOf(Buffer)) then Break;
+    SetString(Target, PAnsiChar(@Buffer[0]), Count);
+    if not IsAbsoluteFilesystemPath(Target) then
+      Target := IncludeTrailingPathDelimiter(ExtractFileDir(Result)) + Target;
+    Result := ExpandFileName(Target);
+  end;
+  raise ELWPTError.CreateFmt('could not follow the links of output %s',
+    [APath]);
+end;
+{$ENDIF}
+{$IFDEF MSWINDOWS}
+begin
+  if IsDirSymlinkOrJunction(APath) then
+    raise ELWPTError.CreateFmt(
+      'a staleness-gated output must not be a link: %s', [APath]);
+  Result := APath;
+end;
+{$ENDIF}
+
+{ A key for the run registry: the first 32 hex digits of its digest. }
+function HookRunRegistryKey(const AText: string): string;
+begin
+  Result := Copy(HookTextDigest(AText), Length('sha256:') + 1, 32);
+end;
+
+{$IFDEF UNIX}
+function HookRealPath(APath, AResolved: PAnsiChar): PAnsiChar; cdecl;
+  {$IFDEF LINUX}
+  external 'c' name 'realpath';
+  {$ELSE}
+  external name 'realpath';
+  {$ENDIF}
+{$ENDIF}
+{$IFDEF MSWINDOWS}
+function HookCreateFileW(AFileName: PWideChar; ADesiredAccess,
+  AShareMode: LongWord; ASecurityAttributes: Pointer;
+  ACreationDisposition, AFlagsAndAttributes: LongWord;
+  ATemplateFile: THandle): THandle; stdcall;
+  external 'kernel32' name 'CreateFileW';
+function HookGetFinalPathNameByHandleW(AHandle: THandle; ABuffer: PWideChar;
+  ALength, AFlags: LongWord): LongWord; stdcall;
+  external 'kernel32' name 'GetFinalPathNameByHandleW';
+{$ENDIF}
+
+{ ADirectory with every link along it resolved, or '' when it cannot be
+  resolved (it does not exist, or the platform call fails). }
+function HookResolvedDirectory(const ADirectory: string): string;
+{$IFDEF UNIX}
+var
+  Buffer: array[0..4095] of AnsiChar;
+begin
+  Result := '';
+  if HookRealPath(PAnsiChar(AnsiString(ADirectory)), @Buffer[0]) <> nil then
+    Result := string(PAnsiChar(@Buffer[0]));
+end;
+{$ENDIF}
+{$IFDEF MSWINDOWS}
+const
+  OPEN_EXISTING_HOOK = 3;
+  FILE_SHARE_ALL_HOOK = 7;
+  FILE_FLAG_BACKUP_SEMANTICS_HOOK = $02000000;
+var
+  Handle: THandle;
+  Buffer: array[0..32767] of WideChar;
+  Count: LongWord;
+begin
+  Result := '';
+  Handle := HookCreateFileW(PWideChar(UnicodeString(ADirectory)), 0,
+    FILE_SHARE_ALL_HOOK, nil, OPEN_EXISTING_HOOK,
+    FILE_FLAG_BACKUP_SEMANTICS_HOOK, 0);
+  if Handle = THandle(-1) then Exit;
+  try
+    Count := HookGetFinalPathNameByHandleW(Handle, @Buffer[0],
+      Length(Buffer), 0);
+    if (Count > 0) and (Count < Length(Buffer)) then
+      SetString(Result, PWideChar(@Buffer[0]), Count);
+  finally
+    FileClose(Handle);
+  end;
+end;
+{$ENDIF}
+
+{ A registry key's text, folded to lower case where the filesystem usually
+  ignores case. }
+function HookFoldedPath(const APath: string): string;
+begin
+  Result := APath;
+  {$IF DEFINED(MSWINDOWS) OR DEFINED(DARWIN)}
+  Result := LowerCase(Result);
+  {$ENDIF}
+end;
+
+{ The output's in-flight runs live in hook-runs/active/<key>.runs/,
+  registered under the short lock <key>.lock (see LWPT.HookRuns). Unlike the
+  record's key, which follows the declared spelling, each run registers
+  under three keys, and runs that share any of them see each other:
+  - the output's normalised path, so spellings such as out.inc and
+    ./out.inc meet even while a command replaces the output's directory
+    or link;
+  - the file's identity (its parent directory's identity and its name), so
+    a path through a linked directory or a linked output meets the file it
+    reaches;
+  - the path with every link resolved, so a path through a linked
+    directory still meets the real path after a command replaces the
+    directory it reaches.
+  An output that already has another name (a hard link) when its run
+  registers keeps no record for that whole run, even if the other name is
+  removed before the run finishes. }
+function BeginHookRun(const AHook: THook;
+  const AProjectRoot: string): TLWPTHookRun;
+var
+  Active, LinkedPath, OutputPath, Resolved: string;
+  Keys: array[0..2] of string;
+  Directories, Guards: array[0..2] of string;
+  i: Integer;
+begin
+  if (AHook.Output = '') or (Length(AHook.Inputs) = 0)
+    or AHook.SessionPrivateOutput then Exit(nil);
+  Active := ResolveProjectPath(AProjectRoot, HOOK_RUN_RECORD_DIR)
+    + '/active/';
+  OutputPath := ResolveProjectPath(AProjectRoot, AHook.Output);
+  LinkedPath := HookOutputCoordinationPath(OutputPath);
+  Keys[0] := 'path-' + HookRunRegistryKey(HookFoldedPath(
+    ExpandFileName(OutputPath)));
+  { BuildOutputIdentity creates the parent directory, which the resolved
+    path below needs. }
+  Keys[1] := 'file-' + HookRunRegistryKey(BuildOutputIdentity(LinkedPath));
+  Resolved := HookResolvedDirectory(ExtractFileDir(ExpandFileName(
+    LinkedPath)));
+  if Resolved = '' then
+    raise ELWPTError.CreateFmt(
+      'could not resolve the directory of output %s', [OutputPath]);
+  Keys[2] := 'real-' + HookRunRegistryKey(HookFoldedPath(
+    IncludeTrailingPathDelimiter(Resolved) + ExtractFileName(LinkedPath)));
+  for i := 0 to High(Keys) do
+  begin
+    Directories[i] := Active + Keys[i] + '.runs';
+    Guards[i] := Active + Keys[i] + '.lock';
+  end;
+  Result := TLWPTHookRun.Create(Directories, Guards,
+    GetEnvironmentVariable(HOOK_RUN_ANCESTORS_ENV));
+  if FileExists(OutputPath) and HookFileHasOtherNames(OutputPath) then
+    Result.KeepNoRecord;
 end;
 
 { A regular file's whole content, for the small run records. }

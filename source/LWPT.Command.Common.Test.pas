@@ -80,6 +80,8 @@ type
     procedure TestLinkedOutputSharesRunsWithItsTarget;
     procedure TestHardLinkedOutputIsNotRecorded;
     procedure TestRemovedOutputLinkKeepsRunsTogether;
+    procedure TestLinkedDirectoryReplacedMidRunKeepsRunsTogether;
+    procedure TestHardLinkRemovedMidRunIsNotRecorded;
     {$ENDIF}
     procedure TestReplacedOutputDirectoryKeepsRunsTogether;
     {$IFDEF UNIX}
@@ -386,8 +388,9 @@ begin
   finally
     FindClose(Search);
   end;
-  { One registry for the output's path and one for its file identity. }
-  Expect<Integer>(RunsDirectories).ToBe(2);
+  { One registry each for the output's path, its file identity and its
+    link-resolved path. }
+  Expect<Integer>(RunsDirectories).ToBe(3);
 end;
 
 { The record follows the declared spelling, but the runs follow the file:
@@ -515,6 +518,67 @@ begin
   finally
     First.Free;
   end;
+end;
+
+{ One hook reaches its output through a linked directory, another through
+  the real one. A command replaces the real directory between the two
+  registrations: the paths differ and so do the directory identities, but
+  the link-resolved paths still match. }
+procedure THookStalenessTests.TestLinkedDirectoryReplacedMidRunKeepsRunsTogether;
+var
+  ThroughLink, Direct: THook;
+  First, Second: TLWPTHookRun;
+  Real: string;
+begin
+  Real := IncludeTrailingPathDelimiter(FRoot) + 'real';
+  ForceDirectories(Real);
+  Expect<Integer>(FpSymlink(PChar(Real),
+    PChar(IncludeTrailingPathDelimiter(FRoot) + 'alias'))).ToBe(0);
+  ThroughLink := GatedHook(['lwpt.toml']);
+  ThroughLink.Output := 'alias/' + OutputName;
+  Direct := GatedHook(['lwpt.toml']);
+  Direct.Output := 'real/' + OutputName;
+  First := BeginHookRun(ThroughLink, FRoot);
+  try
+    Expect<Boolean>(RenameFile(Real, Real + '.old')).ToBe(True);
+    Expect<Boolean>(CreateDir(Real)).ToBe(True);
+    Second := BeginHookRun(Direct, FRoot);
+    try
+      Expect<Boolean>(Second.Finish).ToBe(False);
+    finally
+      Second.Free;
+    end;
+    Expect<Boolean>(First.Finish).ToBe(False);
+  finally
+    First.Free;
+  end;
+end;
+
+{ An output that has a second name when its run starts may be written
+  through that name by a run registered under it. The other run can remove
+  that name before this run finishes, so the final link count alone would
+  miss it: the run keeps no record for its whole life. }
+procedure THookStalenessTests.TestHardLinkRemovedMidRunIsNotRecorded;
+var
+  Hook: THook;
+  InputDigest, SecondName: string;
+  Run: TLWPTHookRun;
+begin
+  Hook := GatedHook(['lwpt.toml']);
+  WriteStamped(OutputName, OutputNanoseconds);
+  WriteStamped('lwpt.toml', OlderSeconds, OlderNanoseconds);
+  SecondName := IncludeTrailingPathDelimiter(FRoot) + 'second-name.out';
+  Expect<Integer>(FpLink(PChar(IncludeTrailingPathDelimiter(FRoot)
+    + OutputName), PChar(SecondName))).ToBe(0);
+  HookIsStale(Hook, FRoot, InputDigest);
+  Run := BeginHookRun(Hook, FRoot);
+  try
+    Expect<Boolean>(DeleteFile(SecondName)).ToBe(True);
+    RecordHookRun(Hook, FRoot, TMP_DIR, InputDigest, Run);
+  finally
+    Run.Free;
+  end;
+  Expect<Boolean>(HookIsStale(Hook, FRoot)).ToBe(True);
 end;
 
 { An output that is a symbolic link to another hook's output is written
@@ -740,6 +804,10 @@ begin
     TestHardLinkedOutputIsNotRecorded);
   Test('removing an output link mid-run keeps runs together',
     TestRemovedOutputLinkKeepsRunsTogether);
+  Test('replacing a linked directory''s target mid-run keeps runs together',
+    TestLinkedDirectoryReplacedMidRunKeepsRunsTogether);
+  Test('an output hard link removed mid-run is still not recorded',
+    TestHardLinkRemovedMidRunIsNotRecorded);
   {$ENDIF}
   Test('replacing the output directory mid-run keeps runs together',
     TestReplacedOutputDirectoryKeepsRunsTogether);

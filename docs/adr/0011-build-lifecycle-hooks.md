@@ -183,15 +183,17 @@ while the earlier run's marker is live. A run's command receives the IDs of
 its enclosing runs in `LWPT_HOOK_RUN_ANCESTORS`, so a nested LWPT run for
 the same output and its ancestor do not flag each other; the nested run
 keeps no record while that ancestor still runs, since the ancestor's
-command may write the output after it. Each run registers under two keys,
-neither of them the declared spelling: the output's normalised path, which
-survives a command that replaces the output's directory or link, and the
+command may write the output after it. Each run registers under three
+keys, none of them the declared spelling: the output's normalised path,
+which survives a command that replaces the output's directory or link; the
 file's identity (its parent directory's filesystem identity and its name,
 after following a symbolic link in the last component on Unix), which
-reaches the same file through another path. Runs that share either key see
-each other; Windows refuses a gated output that is a link, and an
-output with more than one hard link keeps no record. Because no run
-waits for another, the deadlocks that ruled out a per-output lock across
+reaches the same file through another path; and the path with every link
+resolved, which survives a command that replaces the directory a linked
+directory reaches. Runs that share any key see each other. Windows
+refuses a gated output that is a link, and an output with more than one
+hard link, at the start or the end of a run, keeps no record for that run.
+Because no run waits for another, the deadlocks that ruled out a per-output lock across
 the command, a nested delegation and a build holding the only worker,
 cannot occur. A run that cannot register fails rather than run unseen by
 the others, and so does one that cannot list the other runs or whose
