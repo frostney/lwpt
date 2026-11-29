@@ -242,7 +242,9 @@ begin
 end;
 
 { Walks ADir for *.Test.pas files, pruning the built-in toolkit and Git
-  directories and every path the project's Git ignore rules ignore. }
+  directories, every nested Git repository (a nested checkout, submodule or
+  linked worktree, which Git does not descend into either), and every path
+  the project's Git ignore rules ignore. }
 procedure CollectTestFiles(const ADir: string; AList: TStringList;
   const AIgnore: TLWPTGitIgnore);
 var
@@ -258,6 +260,7 @@ begin
       if (Search.Attr and faDirectory) <> 0 then
       begin
         if not IsExcludedDir(Search.Name)
+           and not AIgnore.IsNestedRepository(Path)
            and not AIgnore.IsIgnored(Path, True) then
           CollectTestFiles(Path, AList, AIgnore);
       end
@@ -287,7 +290,7 @@ procedure SelectTestFiles(const AProjectRoot: string;
   const ASelected: TStringList; const AIgnore: TLWPTGitIgnore);
 var
   Rule: TLWPTIgnoreRule;
-  Canonical, FullPath, RelativePath, Selector: string;
+  Canonical, FullPath, RelativePath, Repository, Selector: string;
   i, j, MatchCount: Integer;
   IsDirectory, IsFile, IsGlob: Boolean;
 begin
@@ -352,6 +355,14 @@ begin
           'test selector "%s" is ignored by %s:%d (%s); test discovery '
           + 'skips Git-ignored paths', [Selector, Rule.Source, Rule.Line,
           Rule.Pattern]);
+      { Discovery stops at a nested repository, so a path inside one is
+        not in the inventory either. }
+      if not IsGlob and AIgnore.FindNestedRepository(FullPath, Repository)
+      then
+        raise ELWPTError.CreateFmt(
+          'test selector "%s" is in the nested Git repository "%s"; test '
+          + 'discovery skips nested repositories, submodules and linked '
+          + 'worktrees', [Selector, Repository]);
       if IsGlob then
         raise ELWPTError.CreateFmt(
           'test selector "%s" matched no discovered test files', [Selector])
@@ -2155,6 +2166,7 @@ var
   Cache: TLWPTBuildCache;
   CacheContext: TLWPTTestCacheContext;
   Ignore: TLWPTGitIgnore;
+  NestedRepository: string;
 begin
   StartedAt := GetTickCount64;
   Passed := 0;
@@ -2187,7 +2199,11 @@ begin
       Tests := TStringList.Create;
       Ignore := TLWPTGitIgnore.Create(ProjectRoot);
       for i := 0 to High(Man.Units) do
-        CollectTestFiles(Man.Units[i], DiscoveredTests, Ignore);
+        { A unit root inside a nested repository belongs to that
+          repository's tests, which its own project runs. }
+        if not Ignore.FindNestedRepository(Man.Units[i], NestedRepository)
+        then
+          CollectTestFiles(Man.Units[i], DiscoveredTests, Ignore);
       CollectTestFiles('.', DiscoveredTests, Ignore);
       for i := 0 to DiscoveredTests.Count - 1 do
         DiscoveredTests[i] := ExpandFileName(DiscoveredTests[i]);

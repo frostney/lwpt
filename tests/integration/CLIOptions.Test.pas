@@ -92,6 +92,9 @@ type
     procedure TestDiscoverySkipsGitIgnoredPaths;
     procedure TestDiscoverySkipsIgnoredPathsInSiblingUnitRoot;
     procedure TestSelectorNamingIgnoredPathIsRefused;
+    procedure TestDiscoverySkipsNestedRepositories;
+    procedure TestProjectWithGitFileDiscoversOwnTests;
+    procedure TestSelectorInNestedRepositoryIsRefused;
     procedure TestInventorySkipsHooksAndTestBodies;
     procedure TestCommittedInventoryMismatchFailsActionably;
     procedure TestInventoryFailureReportsExitCodeAndOutput;
@@ -1021,6 +1024,126 @@ begin
     'tests/.gitignore:1 (Local.Test.pas)');
 end;
 
+procedure WriteNestedTestProgram(const APath, AName: string;
+  const AFails: Boolean);
+var
+  Body: string;
+begin
+  if AFails then
+    Body := '  WriteLn(''nested program ran'');'#10 + '  Halt(1);'#10
+  else
+    Body := '  WriteLn(''own program ran'');'#10;
+  WriteTextFile(APath,
+    'program ' + AName + ';'#10 +
+    '{$mode delphi}{$H+}'#10 +
+    'begin'#10 + Body + 'end.'#10);
+end;
+
+{ A workspace-member-like project below its worktree's top that holds three
+  nested repositories, each with a test program that fails if it ever runs:
+  a nested checkout (its own `.git` directory), a linked worktree (a `.git`
+  file), and a submodule-like checkout holding one of the project's unit
+  roots. No ignore rule hides any of them. Returns the project root. }
+function WriteNestedRepositoriesProject(const AScratch: string): string;
+var
+  Top: string;
+begin
+  Top := AScratch + '/nested-repos-worktree';
+  Result := Top + '/packages/app';
+  ForceDirectories(Top + '/.git');
+  ForceDirectories(Result + '/source');
+  WriteTextFile(Result + '/lwpt.toml',
+    '[package]'#10 +
+    'name = "nested-repos"'#10 +
+    'version = "0.0.0"'#10 +
+    'units = ["source", "vendor/lib/source"]'#10);
+  WriteNestedTestProgram(Result + '/source/App.Test.pas', 'App.Test', False);
+  ForceDirectories(Result + '/checkout/.git');
+  WriteNestedTestProgram(Result + '/checkout/tests/Checkout.Test.pas',
+    'Checkout.Test', True);
+  WriteTextFile(Result + '/linked/.git',
+    'gitdir: ../../../.git/worktrees/linked'#10);
+  WriteNestedTestProgram(Result + '/linked/tests/Linked.Test.pas',
+    'Linked.Test', True);
+  WriteTextFile(Result + '/vendor/lib/.git',
+    'gitdir: ../../../../.git/modules/lib'#10);
+  WriteNestedTestProgram(Result + '/vendor/lib/source/Lib.Test.pas',
+    'Lib.Test', True);
+end;
+
+procedure TCLIOptionsE2E.TestDiscoverySkipsNestedRepositories;
+var
+  ProjectPath: string;
+  R: TLwptResult;
+begin
+  ProjectPath := WriteNestedRepositoriesProject(FScratch);
+  R := RunLwpt(['test', '--jobs=1'], ProjectPath);
+  DumpRunFailure('discovery skips nested repositories', R, 0);
+  Expect<Integer>(R.ExitCode).ToBe(0);
+  Expect<Boolean>(Pos('discovered 1 test file(s)', R.Stdout) > 0).ToBe(True);
+  Expect<Boolean>(Pos(NativeDisplayPath('source/App.Test.pas') + ' ... pass',
+    R.Stdout) > 0).ToBe(True);
+  Expect<Integer>(Pos('nested program ran', R.Stdout + R.Stderr)).ToBe(0);
+  Expect<Integer>(Pos('Checkout.Test.pas', R.Stdout)).ToBe(0);
+  Expect<Integer>(Pos('Linked.Test.pas', R.Stdout)).ToBe(0);
+  Expect<Integer>(Pos('Lib.Test.pas', R.Stdout)).ToBe(0);
+end;
+
+procedure TCLIOptionsE2E.TestProjectWithGitFileDiscoversOwnTests;
+var
+  ProjectPath: string;
+  R: TLwptResult;
+begin
+  { A project that is itself a submodule or linked worktree: its own `.git`
+    file makes it the worktree top, never a nested repository. }
+  ProjectPath := FScratch + '/git-file-project';
+  ForceDirectories(ProjectPath + '/source');
+  WriteTextFile(ProjectPath + '/.git', 'gitdir: ../.git/modules/project'#10);
+  WriteTextFile(ProjectPath + '/lwpt.toml',
+    '[package]'#10 +
+    'name = "git-file-project"'#10 +
+    'version = "0.0.0"'#10 +
+    'units = ["source"]'#10);
+  WriteNestedTestProgram(ProjectPath + '/tests/Own.Test.pas', 'Own.Test',
+    False);
+  ForceDirectories(ProjectPath + '/scratch/main/.git');
+  WriteNestedTestProgram(ProjectPath + '/scratch/main/tests/Copy.Test.pas',
+    'Copy.Test', True);
+  R := RunLwpt(['test', '--jobs=1'], ProjectPath);
+  DumpRunFailure('a project with a .git file discovers its own tests', R, 0);
+  Expect<Integer>(R.ExitCode).ToBe(0);
+  Expect<Boolean>(Pos('discovered 1 test file(s)', R.Stdout) > 0).ToBe(True);
+  Expect<Boolean>(Pos(NativeDisplayPath('tests/Own.Test.pas') + ' ... pass',
+    R.Stdout) > 0).ToBe(True);
+  Expect<Integer>(Pos('nested program ran', R.Stdout + R.Stderr)).ToBe(0);
+end;
+
+procedure TCLIOptionsE2E.TestSelectorInNestedRepositoryIsRefused;
+var
+  ProjectPath: string;
+
+  procedure ExpectRefused(const ASelector, ARepository: string);
+  var
+    R: TLwptResult;
+  begin
+    R := RunLwpt(['test', ASelector, '--jobs=1'], ProjectPath);
+    Expect<Boolean>(R.ExitCode <> 0).ToBe(True);
+    Expect<Boolean>(Pos('test selector "' + ASelector
+      + '" is in the nested Git repository "' + ARepository
+      + '"; test discovery skips nested repositories, submodules and '
+      + 'linked worktrees', R.Stderr) > 0).ToBe(True);
+    Expect<Integer>(Pos('test session:', R.Stdout)).ToBe(0);
+    Expect<Integer>(Pos('nested program ran', R.Stdout + R.Stderr)).ToBe(0);
+  end;
+
+begin
+  ProjectPath := WriteNestedRepositoriesProject(FScratch);
+  ExpectRefused('checkout/tests/Checkout.Test.pas', 'checkout');
+  ExpectRefused('checkout', 'checkout');
+  ExpectRefused('linked/tests', 'linked');
+  ExpectRefused('vendor/lib/source/Lib.Test.pas', 'vendor/lib');
+end;
+
 procedure WriteInventoryProbe(const AProjectPath: string);
 begin
   WriteTextFile(AProjectPath + '/source/Inventory.Test.pas',
@@ -1227,6 +1350,12 @@ begin
     TestDiscoverySkipsIgnoredPathsInSiblingUnitRoot);
   Test('a selector naming a Git-ignored path is refused with its rule',
     TestSelectorNamingIgnoredPathIsRefused);
+  Test('test discovery skips nested repositories, submodules and worktrees',
+    TestDiscoverySkipsNestedRepositories);
+  Test('a project with its own .git file discovers its own tests',
+    TestProjectWithGitFileDiscoversOwnTests);
+  Test('a selector in a nested repository is refused',
+    TestSelectorInNestedRepositoryIsRefused);
   Test('test inventory skips hooks and registered test bodies',
     TestInventorySkipsHooksAndTestBodies);
   Test('committed inventory mismatches fail with expected and actual counts',

@@ -67,6 +67,7 @@ type
     procedure TestProjectWithoutGitReadsItsOwnFiles;
     procedure TestReportsDecidingRule;
     procedure TestUnreadableIgnoreFileFails;
+    procedure TestNestedRepositoriesAreBoundaries;
   end;
 
 function C(const APath: string; const AIgnored: Boolean): TIgnoreCase;
@@ -681,6 +682,73 @@ begin
     C('kept', False)], True);
 end;
 
+procedure TGitIgnoreTests.TestNestedRepositoriesAreBoundaries;
+var
+  Top, Project, Repository: string;
+  Matcher: TLWPTGitIgnore;
+
+  procedure ExpectInside(const APath, AExpected: string);
+  begin
+    Expect<Boolean>(Matcher.FindNestedRepository(Project + PathDelim
+      + NativePath(APath), Repository)).ToBe(True);
+    Expect<string>(Repository).ToBe(AExpected);
+  end;
+
+  procedure ExpectOutside(const APath: string);
+  begin
+    Expect<Boolean>(Matcher.FindNestedRepository(Project + PathDelim
+      + NativePath(APath), Repository)).ToBe(False);
+    Expect<string>(Repository).ToBe('');
+  end;
+
+begin
+  { The project is a member below its worktree's top. A `.git` directory
+    or `.git` file below it, or beside it in the same worktree, starts a
+    nested repository; the outermost one is reported. }
+  Top := NewWorktree('nested-repositories');
+  Project := Top + PathDelim + 'packages' + PathDelim + 'app';
+  ForceDirectories(Project + '/checkout/.git');
+  ForceDirectories(Project + '/checkout/inner/.git');
+  WriteRaw(Project + '/linked/.git', 'gitdir: /elsewhere'#10);
+  WriteRaw(Top + '/packages/shared/.git', 'gitdir: /elsewhere'#10);
+  ForceDirectories(Project + '/plain/tests');
+  Matcher := TLWPTGitIgnore.Create(Project);
+  try
+    ExpectInside('checkout', 'checkout');
+    ExpectInside('checkout/tests/A.Test.pas', 'checkout');
+    ExpectInside('checkout/inner/B.Test.pas', 'checkout');
+    ExpectInside('linked/tests', 'linked');
+    ExpectInside('../shared/source', '../shared');
+    ExpectOutside('plain/tests/C.Test.pas');
+    ExpectOutside('');
+    ExpectOutside('..');
+    ExpectOutside('../../..');
+    Expect<Boolean>(Matcher.IsNestedRepository(Project + '/checkout'))
+      .ToBe(True);
+    Expect<Boolean>(Matcher.IsNestedRepository(Project + '/linked'))
+      .ToBe(True);
+    Expect<Boolean>(Matcher.IsNestedRepository(Project + '/plain'))
+      .ToBe(False);
+    { The worktree top holds `.git`, but it is the project's own. }
+    Expect<Boolean>(Matcher.IsNestedRepository(Top)).ToBe(False);
+  finally
+    Matcher.Free;
+  end;
+  { A project that is itself the top of its worktree is not nested. }
+  Matcher := TLWPTGitIgnore.Create(Project + PathDelim + 'checkout');
+  try
+    Expect<Boolean>(Matcher.IsNestedRepository(Project + '/checkout'))
+      .ToBe(False);
+    Expect<Boolean>(Matcher.FindNestedRepository(Project + '/checkout/x',
+      Repository)).ToBe(False);
+    Expect<Boolean>(Matcher.FindNestedRepository(Project + '/checkout/inner',
+      Repository)).ToBe(True);
+    Expect<string>(Repository).ToBe('inner');
+  finally
+    Matcher.Free;
+  end;
+end;
+
 procedure TGitIgnoreTests.TestProjectWithoutGitReadsItsOwnFiles;
 var
   Project, Candidate, Expected: string;
@@ -853,6 +921,8 @@ begin
   Test('reports the deciding rule', TestReportsDecidingRule);
   Test('an ignore file that cannot be read or inspected fails',
     TestUnreadableIgnoreFileFails);
+  Test('nested repositories are boundaries, the project''s own top is not',
+    TestNestedRepositoriesAreBoundaries);
 end;
 
 begin

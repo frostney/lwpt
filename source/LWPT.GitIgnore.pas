@@ -17,6 +17,12 @@
   `core.ignorecase` is false). A tracked file that matches a pattern is
   ignored too, because the index is never read.
 
+  A directory other than the project root and its ancestors that holds its
+  own `.git` directory or `.git` file is a nested repository: a nested
+  checkout, a submodule or a linked worktree. Git never descends into one,
+  so callers that walk the project stop at it; IsNestedRepository and
+  FindNestedRepository report one.
+
   The project root itself, and every directory above it, is never ignored,
   and neither is a path outside the top. Every other path below the top,
   including one in a sibling of the project root such as a unit root
@@ -87,6 +93,17 @@ type
       an ignored parent directory. }
     function FindRule(const APath: string; const AIsDirectory: Boolean;
       out ARule: TLWPTIgnoreRule): Boolean;
+    { True when ADirectory is a nested repository: a directory other than
+      the project root and its ancestors that holds its own `.git`
+      directory or `.git` file, such as a nested checkout, a submodule or a
+      linked worktree. Git treats one as the boundary of another repository
+      and never descends into it. }
+    function IsNestedRepository(const ADirectory: string): Boolean;
+    { True when APath is a nested repository below Top or lies inside one,
+      with ARepository set to the outermost one, relative to the project
+      root with `/` separators. A path outside Top is never inside one. }
+    function FindNestedRepository(const APath: string;
+      out ARepository: string): Boolean;
     { The directory whose `.gitignore` is the top of the rules: the
       enclosing Git worktree root, or the project root. }
     property Top: string read FTop;
@@ -624,6 +641,17 @@ begin
     + 'exclude';
 end;
 
+{ True when ADirectory holds a `.git` directory or `.git` file, which makes
+  it the top of a Git worktree: a checkout, a submodule or a linked
+  worktree. }
+function HoldsGitEntry(const ADirectory: string): Boolean;
+var
+  GitPath: string;
+begin
+  GitPath := IncludeTrailingPathDelimiter(ADirectory) + '.git';
+  Result := DirectoryExists(GitPath) or FileExists(GitPath);
+end;
+
 function FindWorktreeTop(const AProjectRoot: string): string;
 var
   Candidate, Parent: string;
@@ -631,8 +659,7 @@ begin
   Candidate := AProjectRoot;
   while True do
   begin
-    if DirectoryExists(IncludeTrailingPathDelimiter(Candidate) + '.git')
-       or FileExists(IncludeTrailingPathDelimiter(Candidate) + '.git') then
+    if HoldsGitEntry(Candidate) then
       Exit(Candidate);
     Parent := ExcludeTrailingPathDelimiter(ExtractFileDir(Candidate));
     if (Parent = '') or (Parent = Candidate)
@@ -834,6 +861,42 @@ begin
        and DirectoryIgnored(Copy(Relative, 1, I - 1), ARule) then
       Exit(True);
   Result := MatchOwn(Relative, AIsDirectory, ARule);
+end;
+
+function TLWPTGitIgnore.IsNestedRepository(
+  const ADirectory: string): Boolean;
+var
+  Full: string;
+begin
+  Full := ExcludeTrailingPathDelimiter(ExpandFileName(ADirectory));
+  Result := not PathContains(Full, FProjectRoot) and HoldsGitEntry(Full);
+end;
+
+function TLWPTGitIgnore.FindNestedRepository(const APath: string;
+  out ARepository: string): Boolean;
+var
+  Relative, Prefix: string;
+  I: Integer;
+begin
+  ARepository := '';
+  if not RelativeToTop(APath, Relative) then Exit(False);
+  { Judge each directory from the top down, so the outermost nested
+    repository is the one reported. The project root and its ancestors
+    are the project's own worktree, never a nested one. }
+  for I := 1 to Length(Relative) + 1 do
+    if (I > Length(Relative)) or (Relative[I] = '/') then
+    begin
+      Prefix := Copy(Relative, 1, I - 1);
+      if not IsProjectOrAbove(Prefix)
+         and HoldsGitEntry(IncludeTrailingPathDelimiter(FTop)
+           + NativePath(Prefix)) then
+      begin
+        ARepository := DisplayPath(IncludeTrailingPathDelimiter(FTop)
+          + NativePath(Prefix));
+        Exit(True);
+      end;
+    end;
+  Result := False;
 end;
 
 end.
