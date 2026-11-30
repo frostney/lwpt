@@ -43,7 +43,16 @@ type
     procedure TestInRangeUpdatePrunesReplacedArchive;
     procedure TestUpdateKeepsArchiveAfterDependencyCaseChange;
     procedure TestUpdateKeepsArchiveClaimedByReplacementPackage;
-    procedure TestInstallAfterManifestEditKeepsReplacedArchive;
+    procedure TestInstallAfterManifestEditPrunesReplacedArchive;
+    procedure TestUnchangedReinstallPrunesNothing;
+    procedure TestInstallAfterManifestRemovalKeepsPackage;
+    procedure TestInstallIgnoresUnsafeKeyThatLeftTheLock;
+    procedure TestInstallPruneFailureRollsBack;
+    procedure TestInterruptedInstallPruneIsRepaired;
+    procedure TestInterruptedPruneOfAliasedArchiveIsRepaired;
+    procedure TestInterruptedPruneOfAliasedLinkIsRepaired;
+    procedure TestUnchangedWorkspaceInstallPrunesNothing;
+    procedure TestAbsentCaseVariantDoesNotHideReplacedArchive;
     procedure TestVerifiedArchiveCacheReusesLockedBytesAcrossProjects;
     procedure TestOfflineCommittedArchiveRestoresProjectState;
     procedure TestOfflineMissPreservesCommittedState;
@@ -1621,14 +1630,32 @@ begin
   Expect<Integer>(Run.ExitCode).ToBe(0);
 end;
 
-procedure TInstallGitGraph.TestInstallAfterManifestEditKeepsReplacedArchive;
-var Root, ManifestPath: string; Run: TLwptResult;
+{ The key/value lines of one lock table, up to the next table header. }
+function LockTableBody(const ALockText, AHeader: string): string;
+var Start, Stop: Integer;
+begin
+  Result := '';
+  Start := Pos(AHeader, ALockText);
+  if Start = 0 then Exit;
+  Result := Copy(ALockText, Start + Length(AHeader), MaxInt);
+  Stop := Pos(#10'[', Result);
+  if Stop > 0 then Result := Copy(Result, 1, Stop);
+end;
+
+procedure BumpSharedPinByHand(const ARoot: string);
+var ManifestPath: string;
+begin
+  ManifestPath := ARoot + '/lwpt.toml';
+  WriteTextFile(ManifestPath, StringReplace(ReadBinaryFile(ManifestPath),
+    'fixture/shared@1.0.0', 'fixture/shared@1.1.0', []));
+end;
+
+procedure TInstallGitGraph.TestInstallAfterManifestEditPrunesReplacedArchive;
+var Root: string; Run: TLwptResult;
 begin
   Root := FScratch + '/install-after-edit';
   PrepareVersionBump(Root, '1.0.0');
-  ManifestPath := Root + '/lwpt.toml';
-  WriteTextFile(ManifestPath, StringReplace(ReadBinaryFile(ManifestPath),
-    'fixture/shared@1.0.0', 'fixture/shared@1.1.0', []));
+  BumpSharedPinByHand(Root);
 
   Run := RunInstall(Root, ['install']);
   DumpRunFailure('install after a hand-edited pin', Run, 0);
@@ -1638,7 +1665,310 @@ begin
   Expect<Boolean>(FileExists(Root + '/.lwpt/archives/shared-v1.1.0.tar.gz'))
     .ToBe(True);
   Expect<Boolean>(FileExists(Root + '/.lwpt/archives/shared-v1.0.0.tar.gz'))
+    .ToBe(False);
+  Expect<Boolean>(Pos('shared-v1.0.0.tar.gz', Run.Stdout) > 0).ToBe(True);
+  Run := RunInstall(Root, ['install', '--frozen']);
+  DumpRunFailure('verify the hand-bumped pin', Run, 0);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+end;
+
+procedure TInstallGitGraph.TestUnchangedReinstallPrunesNothing;
+var
+  Root, LockText, CfgText, ModuleHash, ArchiveHash, Stranded,
+    StrandedBytes: string;
+  Run: TLwptResult;
+begin
+  Root := FScratch + '/unchanged-reinstall';
+  PrepareVersionBump(Root, '1.0.0');
+  { An archive no lock refers to was stranded before this install. Plain
+    install prunes only what its own lock diff replaces (ADR-0054). }
+  Stranded := Root + '/.lwpt/archives/shared-v0.9.0.tar.gz';
+  WriteTextFile(Stranded, 'stranded');
+  StrandedBytes := ReadBinaryFile(Stranded);
+  LockText := ReadBinaryFile(Root + '/lwpt.lock');
+  CfgText := ReadBinaryFile(Root + '/lwpt.cfg');
+  ModuleHash := HashTree(Root + '/.lwpt/modules/shared');
+  ArchiveHash := SHA256File(Root + '/.lwpt/archives/shared-v1.0.0.tar.gz');
+
+  Run := RunInstall(Root, ['install']);
+  DumpRunFailure('unchanged re-install', Run, 0);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  Expect<Integer>(Pos('pruned ', Run.Stdout)).ToBe(0);
+  Expect<string>(ReadBinaryFile(Root + '/lwpt.lock')).ToBe(LockText);
+  Expect<string>(ReadBinaryFile(Root + '/lwpt.cfg')).ToBe(CfgText);
+  Expect<string>(HashTree(Root + '/.lwpt/modules/shared')).ToBe(ModuleHash);
+  Expect<string>(SHA256File(Root
+    + '/.lwpt/archives/shared-v1.0.0.tar.gz')).ToBe(ArchiveHash);
+  Expect<string>(ReadBinaryFile(Stranded)).ToBe(StrandedBytes);
+end;
+
+procedure TInstallGitGraph.TestInstallAfterManifestRemovalKeepsPackage;
+var Root, ModuleHash, ArchiveHash: string; Run: TLwptResult;
+begin
+  Root := FScratch + '/install-after-removal';
+  PrepareVersionBump(Root, '1.0.0');
+  ModuleHash := HashTree(Root + '/.lwpt/modules/shared');
+  ArchiveHash := SHA256File(Root + '/.lwpt/archives/shared-v1.0.0.tar.gz');
+  WriteRoot(Root, 'version-bump', '');
+
+  Run := RunInstall(Root, ['install']);
+  DumpRunFailure('install after removing a dependency by hand', Run, 0);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  Expect<Integer>(Pos('[package.shared]',
+    ReadBinaryFile(Root + '/lwpt.lock'))).ToBe(0);
+  Expect<Integer>(Pos('pruned ', Run.Stdout)).ToBe(0);
+  { Dropping a dependency's committed state is `remove`'s job. }
+  Expect<string>(HashTree(Root + '/.lwpt/modules/shared')).ToBe(ModuleHash);
+  Expect<string>(SHA256File(Root
+    + '/.lwpt/archives/shared-v1.0.0.tar.gz')).ToBe(ArchiveHash);
+end;
+
+procedure TInstallGitGraph.TestInstallIgnoresUnsafeKeyThatLeftTheLock;
+var
+  Root, LockText, Body, ArchiveHash: string;
+  Run: TLwptResult;
+begin
+  Root := FScratch + '/install-unsafe-key';
+  PrepareVersionBump(Root, '1.0.0');
+  { A crafted key in the committed lock never becomes a deletion path.
+    Plain install derives no path for a package that left the lock, so
+    such a key is dropped from the rewritten lock as before (ADR-0054). }
+  LockText := ReadBinaryFile(Root + '/lwpt.lock');
+  Body := LockTableBody(LockText, '[package.shared]');
+  Expect<Boolean>(Body <> '').ToBe(True);
+  WriteTextFile(Root + '/lwpt.lock',
+    LockText + #10'[package."../escape"]' + Body);
+  ArchiveHash := SHA256File(Root + '/.lwpt/archives/shared-v1.0.0.tar.gz');
+
+  Run := RunInstall(Root, ['install']);
+  DumpRunFailure('install with an unsafe key that left the lock', Run, 0);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  Expect<Integer>(Pos('escape', ReadBinaryFile(Root + '/lwpt.lock')))
+    .ToBe(0);
+  Expect<Integer>(Pos('pruned ', Run.Stdout)).ToBe(0);
+  Expect<string>(SHA256File(Root
+    + '/.lwpt/archives/shared-v1.0.0.tar.gz')).ToBe(ArchiveHash);
+end;
+
+procedure TInstallGitGraph.TestInstallPruneFailureRollsBack;
+var
+  Root, ManifestText, LockText, CfgText, ModuleHash, ArchiveHash: string;
+  Run: TLwptResult;
+begin
+  Root := FScratch + '/install-prune-failure';
+  PrepareVersionBump(Root, '1.0.0');
+  BumpSharedPinByHand(Root);
+  ManifestText := ReadBinaryFile(Root + '/lwpt.toml');
+  LockText := ReadBinaryFile(Root + '/lwpt.lock');
+  CfgText := ReadBinaryFile(Root + '/lwpt.cfg');
+  ModuleHash := HashTree(Root + '/.lwpt/modules/shared');
+  ArchiveHash := SHA256File(Root + '/.lwpt/archives/shared-v1.0.0.tar.gz');
+
+  Run := RunLwptTesting(['install'], Root,
+    [PROJECT_NAME + '_TEST_GIT_FIXTURE_DIR=' + FFixtureRoot,
+     PROJECT_NAME + '_CACHE_DIR=' + FCacheRoot,
+     PROJECT_NAME + '_TEST_FAIL_AFTER_ORPHAN_RETAIN=1']);
+  Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
+  Expect<Boolean>(Pos('injected failure after orphan retention',
+    Run.Stdout + Run.Stderr) > 0).ToBe(True);
+  Expect<string>(ReadBinaryFile(Root + '/lwpt.toml')).ToBe(ManifestText);
+  Expect<string>(ReadBinaryFile(Root + '/lwpt.lock')).ToBe(LockText);
+  Expect<string>(ReadBinaryFile(Root + '/lwpt.cfg')).ToBe(CfgText);
+  Expect<string>(HashTree(Root + '/.lwpt/modules/shared')).ToBe(ModuleHash);
+  Expect<string>(SHA256File(Root
+    + '/.lwpt/archives/shared-v1.0.0.tar.gz')).ToBe(ArchiveHash);
+end;
+
+procedure TInstallGitGraph.TestInterruptedInstallPruneIsRepaired;
+var
+  Root, LockText, CfgText, ModuleHash, ArchiveHash: string;
+  Run: TLwptResult;
+begin
+  Root := FScratch + '/install-prune-crash';
+  PrepareVersionBump(Root, '1.0.0');
+  BumpSharedPinByHand(Root);
+  LockText := ReadBinaryFile(Root + '/lwpt.lock');
+  CfgText := ReadBinaryFile(Root + '/lwpt.cfg');
+  ModuleHash := HashTree(Root + '/.lwpt/modules/shared');
+  ArchiveHash := SHA256File(Root + '/.lwpt/archives/shared-v1.0.0.tar.gz');
+
+  { The process dies after pruning and before the commit marker. }
+  Run := RunLwptTesting(['install'], Root,
+    [PROJECT_NAME + '_TEST_GIT_FIXTURE_DIR=' + FFixtureRoot,
+     PROJECT_NAME + '_CACHE_DIR=' + FCacheRoot,
+     PROJECT_NAME + '_TEST_HALT_AFTER_ORPHAN_PRUNE=1']);
+  Expect<Integer>(Run.ExitCode).ToBe(90);
+  Expect<Boolean>(FileExists(Root + '/.lwpt/archives/shared-v1.0.0.tar.gz'))
+    .ToBe(False);
+
+  Run := RunInstall(Root, ['repair']);
+  DumpRunFailure('repair an interrupted pruning install', Run, 0);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  Expect<string>(ReadBinaryFile(Root + '/lwpt.lock')).ToBe(LockText);
+  Expect<string>(ReadBinaryFile(Root + '/lwpt.cfg')).ToBe(CfgText);
+  Expect<string>(HashTree(Root + '/.lwpt/modules/shared')).ToBe(ModuleHash);
+  Expect<string>(SHA256File(Root
+    + '/.lwpt/archives/shared-v1.0.0.tar.gz')).ToBe(ArchiveHash);
+  Expect<Boolean>(FileExists(Root + '/.lwpt/archives/shared-v1.1.0.tar.gz'))
+    .ToBe(False);
+
+  Run := RunInstall(Root, ['install']);
+  DumpRunFailure('install again after repair', Run, 0);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  Expect<Boolean>(FileExists(Root + '/.lwpt/archives/shared-v1.0.0.tar.gz'))
+    .ToBe(False);
+  Run := RunInstall(Root, ['install', '--frozen']);
+  DumpRunFailure('verify after repair and install', Run, 0);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+end;
+
+procedure TInstallGitGraph.TestInterruptedPruneOfAliasedArchiveIsRepaired;
+var
+  Root, LockText, Body, ArchiveHash: string;
+  Run: TLwptResult;
+begin
+  Root := FScratch + '/install-prune-alias-crash';
+  PrepareVersionBump(Root, '1.0.0');
+  { A stale lock with case-distinct keys names shared-v1.0.0.tar.gz twice
+    on a case-insensitive filesystem. The prune must journal the file
+    once, or repair restores it and then deletes it again. }
+  LockText := ReadBinaryFile(Root + '/lwpt.lock');
+  Body := LockTableBody(LockText, '[package.shared]');
+  Expect<Boolean>(Body <> '').ToBe(True);
+  WriteTextFile(Root + '/lwpt.lock', LockText + #10'[package.Shared]' + Body);
+  LockText := ReadBinaryFile(Root + '/lwpt.lock');
+  ArchiveHash := SHA256File(Root + '/.lwpt/archives/shared-v1.0.0.tar.gz');
+  BumpSharedPinByHand(Root);
+
+  Run := RunLwptTesting(['install'], Root,
+    [PROJECT_NAME + '_TEST_GIT_FIXTURE_DIR=' + FFixtureRoot,
+     PROJECT_NAME + '_CACHE_DIR=' + FCacheRoot,
+     PROJECT_NAME + '_TEST_HALT_AFTER_ORPHAN_PRUNE=1']);
+  DumpRunFailure('halt a prune of an aliased archive', Run, 90);
+  Expect<Integer>(Run.ExitCode).ToBe(90);
+  Expect<Boolean>(FileExists(Root + '/.lwpt/archives/shared-v1.0.0.tar.gz'))
+    .ToBe(False);
+
+  Run := RunInstall(Root, ['repair']);
+  DumpRunFailure('repair a prune of an aliased archive', Run, 0);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  Expect<string>(ReadBinaryFile(Root + '/lwpt.lock')).ToBe(LockText);
+  Expect<Boolean>(FileExists(Root + '/.lwpt/archives/shared-v1.0.0.tar.gz'))
     .ToBe(True);
+  Expect<string>(SHA256File(Root
+    + '/.lwpt/archives/shared-v1.0.0.tar.gz')).ToBe(ArchiveHash);
+end;
+
+{$IFDEF UNIX}
+procedure TInstallGitGraph.TestInterruptedPruneOfAliasedLinkIsRepaired;
+const Target = '/nonexistent/lwpt-dangling-archive-target';
+var
+  Root, LockText, Body, LinkPath: string;
+  Info: BaseUnix.Stat;
+  Run: TLwptResult;
+begin
+  Root := FScratch + '/install-prune-alias-link';
+  PrepareVersionBump(Root, '1.0.0');
+  { The aliased archive entry is a dangling link: following it finds no
+    object, so only the directory entries tell the two spellings apart.
+    Repair must bring back the link itself. }
+  LinkPath := Root + '/.lwpt/archives/shared-v1.0.0.tar.gz';
+  SysUtils.DeleteFile(LinkPath);
+  Expect<Integer>(FpSymlink(PChar(Target), PChar(LinkPath))).ToBe(0);
+  LockText := ReadBinaryFile(Root + '/lwpt.lock');
+  Body := LockTableBody(LockText, '[package.shared]');
+  Expect<Boolean>(Body <> '').ToBe(True);
+  WriteTextFile(Root + '/lwpt.lock', LockText + #10'[package.Shared]' + Body);
+  BumpSharedPinByHand(Root);
+
+  Run := RunLwptTesting(['install'], Root,
+    [PROJECT_NAME + '_TEST_GIT_FIXTURE_DIR=' + FFixtureRoot,
+     PROJECT_NAME + '_CACHE_DIR=' + FCacheRoot,
+     PROJECT_NAME + '_TEST_HALT_AFTER_ORPHAN_PRUNE=1']);
+  DumpRunFailure('halt a prune of an aliased link', Run, 90);
+  Expect<Integer>(Run.ExitCode).ToBe(90);
+  Expect<Boolean>(FpLstat(PChar(LinkPath), Info) = 0).ToBe(False);
+
+  Run := RunInstall(Root, ['repair']);
+  DumpRunFailure('repair a prune of an aliased link', Run, 0);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  Expect<Boolean>(FpLstat(PChar(LinkPath), Info) = 0).ToBe(True);
+  Expect<Boolean>(FpS_ISLNK(Info.st_mode)).ToBe(True);
+  Expect<string>(FpReadLink(LinkPath)).ToBe(Target);
+end;
+{$ELSE}
+procedure TInstallGitGraph.TestInterruptedPruneOfAliasedLinkIsRepaired;
+begin
+end;
+{$ENDIF}
+
+procedure TInstallGitGraph.TestUnchangedWorkspaceInstallPrunesNothing;
+var
+  Root, LocalSentinel, WorkspaceSentinel, LocalBytes, WorkspaceBytes: string;
+  Run: TLwptResult;
+begin
+  FCacheRoot := FScratch + '/unchanged-workspace-cache';
+  Root := FScratch + '/unchanged-workspace';
+  WriteRoot(Root + '/local-dep', 'local-dep', '');
+  WriteRoot(Root + '/packages/workspace-dep', 'workspace-dep', '');
+  ForceDirectories(Root + '/source');
+  WriteTextFile(Root + '/source/main.pas',
+    'program main;'#10 + '{$mode delphi}{$H+}'#10 + 'begin end.'#10);
+  WriteTextFile(Root + '/lwpt.toml',
+    '[package]'#10 + 'name = "unchanged-workspace"'#10
+    + 'version = "1.0.0"'#10 + 'units = ["source"]'#10
+    + '[dependencies]'#10 + 'local-dep = "./local-dep"'#10
+    + 'workspace-dep = "workspace:^1.0.0"'#10
+    + '[workspaces]'#10 + 'include = ["packages/*"]'#10);
+  Run := RunInstall(Root, ['install']);
+  DumpRunFailure('local/workspace seed', Run, 0);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  { Local and workspace entries have no archive. Files named as if they
+    did are archives no lock refers to, which plain install keeps. }
+  LocalSentinel := Root + '/.lwpt/archives/local-dep-ref.tar.gz';
+  WorkspaceSentinel := Root + '/.lwpt/archives/workspace-dep-ref.tar.gz';
+  WriteTextFile(LocalSentinel, 'local');
+  WriteTextFile(WorkspaceSentinel, 'workspace');
+  LocalBytes := ReadBinaryFile(LocalSentinel);
+  WorkspaceBytes := ReadBinaryFile(WorkspaceSentinel);
+
+  Run := RunInstall(Root, ['install']);
+  DumpRunFailure('unchanged local/workspace re-install', Run, 0);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  Expect<Integer>(Pos('pruned ', Run.Stdout)).ToBe(0);
+  Expect<string>(ReadBinaryFile(LocalSentinel)).ToBe(LocalBytes);
+  Expect<string>(ReadBinaryFile(WorkspaceSentinel)).ToBe(WorkspaceBytes);
+end;
+
+procedure TInstallGitGraph.TestAbsentCaseVariantDoesNotHideReplacedArchive;
+var Root, LockText, Body: string; Start: Integer; Run: TLwptResult;
+begin
+  Root := FScratch + '/install-absent-variant-first';
+  PrepareVersionBump(Root, '1.0.0');
+  { A stale lock lists a case variant before the real entry. On a
+    case-sensitive filesystem its archive path does not exist and must
+    not hide the real archive the bump replaces. }
+  LockText := ReadBinaryFile(Root + '/lwpt.lock');
+  Body := LockTableBody(LockText, '[package.shared]');
+  Expect<Boolean>(Body <> '').ToBe(True);
+  Start := Pos('[package.shared]', LockText);
+  WriteTextFile(Root + '/lwpt.lock', Copy(LockText, 1, Start - 1)
+    + '[package.Shared]' + Body + #10 + Copy(LockText, Start, MaxInt));
+  Expect<Boolean>(Pos('[package.Shared]', ReadBinaryFile(Root + '/lwpt.lock'))
+    < Pos('[package.shared]', ReadBinaryFile(Root + '/lwpt.lock')))
+    .ToBe(True);
+  BumpSharedPinByHand(Root);
+
+  Run := RunInstall(Root, ['install']);
+  DumpRunFailure('install past an absent case variant', Run, 0);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  Expect<Boolean>(FileExists(Root + '/.lwpt/archives/shared-v1.0.0.tar.gz'))
+    .ToBe(False);
+  Expect<Boolean>(FileExists(Root + '/.lwpt/archives/shared-v1.1.0.tar.gz'))
+    .ToBe(True);
+  Run := RunInstall(Root, ['install', '--frozen']);
+  DumpRunFailure('verify past an absent case variant', Run, 0);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
 end;
 
 procedure TInstallGitGraph.TestDeepProjectRootExtractsArchive;
@@ -1697,8 +2027,32 @@ begin
     + 'dependency case', TestUpdateKeepsArchiveAfterDependencyCaseChange);
   Test('an update keeps an archive pathname claimed by a replacement package',
     TestUpdateKeepsArchiveClaimedByReplacementPackage);
-  Test('plain install after a manifest edit keeps the replaced archive',
-    TestInstallAfterManifestEditKeepsReplacedArchive);
+  Test('plain install after a hand-edited pin prunes the replaced archive',
+    TestInstallAfterManifestEditPrunesReplacedArchive);
+  Test('an unchanged re-install prunes nothing, stranded archives included',
+    TestUnchangedReinstallPrunesNothing);
+  Test('plain install keeps a dependency removed from the manifest by hand',
+    TestInstallAfterManifestRemovalKeepsPackage);
+  Test('plain install derives no path from an unsafe key that left the lock',
+    TestInstallIgnoresUnsafeKeyThatLeftTheLock);
+  Test('a failure after plain install pruned rolls every path back',
+    TestInstallPruneFailureRollsBack);
+  Test('repair restores what an interrupted plain install pruned',
+    TestInterruptedInstallPruneIsRepaired);
+  Test('repair restores an archive two lock keys alias after a halted prune',
+    TestInterruptedPruneOfAliasedArchiveIsRepaired);
+  Test('an unchanged install with local and workspace dependencies prunes '
+    + 'nothing', TestUnchangedWorkspaceInstallPrunesNothing);
+  Test('an absent case variant listed first does not hide the replaced '
+    + 'archive', TestAbsentCaseVariantDoesNotHideReplacedArchive);
+  {$IFDEF UNIX}
+  Test('repair restores a dangling archive link two lock keys alias',
+    TestInterruptedPruneOfAliasedLinkIsRepaired);
+  {$ELSE}
+  Skip('repair restores a dangling archive link two lock keys alias',
+    TestInterruptedPruneOfAliasedLinkIsRepaired,
+    'the fixture uses Unix symbolic links');
+  {$ENDIF}
   Test('verified archive objects are reused across projects from lock identity',
     TestVerifiedArchiveCacheReusesLockedBytesAcrossProjects);
   Test('offline restores missing modules and cfg from the committed archive',

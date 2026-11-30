@@ -2296,9 +2296,22 @@ begin
   end;
 end;
 
+type
+  { What a transaction's lockfile diff may prune. Manifest mutations
+    (`add`, `remove`, `update`) prune the full diff (ADR-0019, ADR-0039).
+    Plain `install` prunes only the replaced archives of packages that stay
+    in the lock (ADR-0054). Frozen, offline and schema-upgrade transactions
+    prune nothing. }
+  TOrphanPruneScope = (
+    opsNone,
+    opsReplacedArchives,
+    opsLockDiff
+  );
+
 function CollectOrphanedPackagePaths(
   const AOldLock, ANewLock: array of TResolved;
   const AModulesRoot, AArchivesRoot: string;
+  const AScope: TOrphanPruneScope;
   out APaths: TStringArray): Integer; forward;
 
 function CanonicalDependencyIdentity(const ADep: TDependency;
@@ -5019,12 +5032,13 @@ end;
 procedure RetainOrphanedPackagePaths(
   const AOldLock, ANewLock: array of TResolved;
   const AModulesRoot, AArchivesRoot, ATmpRoot: string;
+  const AScope: TOrphanPruneScope;
   out ARollbacks: TPathRollbackArray);
 var Paths: TStringArray; i, n: Integer; Backup: string;
 begin
   ARollbacks := nil;
   CollectOrphanedPackagePaths(AOldLock, ANewLock,
-    AModulesRoot, AArchivesRoot, Paths);
+    AModulesRoot, AArchivesRoot, AScope, Paths);
   for i := 0 to High(Paths) do
   begin
     Backup := '';
@@ -5274,16 +5288,21 @@ begin
     end;
 end;
 
-{ Lockfile-diff pruning (ADR-0019, ADR-0039). Compare the old and new
-  lock entries. Removed packages lose their module trees. An old
-  archive can be removed only when the new lock no longer uses it. }
+{ Lockfile-diff pruning (ADR-0019, ADR-0039, ADR-0054). Compare the old
+  and new lock entries. Under opsLockDiff, removed packages lose their
+  module trees and archives. Under opsReplacedArchives, a removed package
+  keeps everything, and only a package in both locks can lose its old
+  archive. Either way an old archive is removed only when the new lock no
+  longer uses it. }
 function CollectOrphanedPackagePaths(
   const AOldLock, ANewLock: array of TResolved;
   const AModulesRoot, AArchivesRoot: string;
+  const AScope: TOrphanPruneScope;
   out APaths: TStringArray): Integer;
 var
   NewArchives: TStringArray;
   i: Integer;
+  Kept: Boolean;
 
   function NewLockKeepsPackage(const AName: string): Boolean;
   var k: Integer;
@@ -5294,12 +5313,46 @@ var
     Result := False;
   end;
 
+  { True when one directory lists two entries named exactly A and B.
+    Links, dangling ones included, are listed as entries and never
+    followed. A case-insensitive filesystem can never list both. }
+  function DistinctEntries(const A, B: string): Boolean;
+  var Entries: TLWPTDirectoryEntries; k: Integer; FoundA, FoundB: Boolean;
+  begin
+    Result := False;
+    if ExtractFilePath(A) <> ExtractFilePath(B) then Exit;
+    FoundA := False;
+    FoundB := False;
+    Entries := ListDirectoryEntries(ExtractFileDir(A), '*',
+      faAnyFile or faSymLink);
+    for k := 0 to High(Entries) do
+    begin
+      if Entries[k].Name = ExtractFileName(A) then FoundA := True;
+      if Entries[k].Name = ExtractFileName(B) then FoundB := True;
+    end;
+    Result := FoundA and FoundB;
+  end;
+
   procedure AddPath(const APath: string);
   var k, n: Integer;
   begin
     if APath = '' then Exit;
+    { Only an existing entry, a link included and never followed, is
+      pruned. An absent path has nothing to remove, and collecting it
+      first could hide an existing case variant below. }
+    if not (LongPathFileExists(APath) or LongPathDirectoryExists(APath)
+            or IsDirSymlinkOrJunction(APath)) then
+      Exit;
+    { Case-distinct lock keys can name one entry on a case-insensitive
+      filesystem. Retaining it twice would journal it once with its bytes
+      and once as absent, and crash recovery could then delete what it had
+      just restored. A case variant is a separate path only when its
+      directory lists both names. }
     for k := 0 to High(APaths) do
-      if APaths[k] = APath then Exit;
+      if (APaths[k] = APath)
+         or (SameText(APaths[k], APath)
+             and not DistinctEntries(APaths[k], APath)) then
+        Exit;
     n := Length(APaths);
     SetLength(APaths, n + 1);
     APaths[n] := APath;
@@ -5308,7 +5361,9 @@ var
   procedure AddUnusedArchive(const AOldEntry: TResolved);
   var OldArchive, NewArchive: string;
   begin
-    if AOldEntry.SrcKind = skLocal then Exit;
+    { Local and workspace entries have no archive (publication writes
+      none for them), so no path is derived from their versions. }
+    if AOldEntry.SrcKind in [skLocal, skWorkspace] then Exit;
     OldArchive := ArchivePathForRef(AArchivesRoot, AOldEntry.Name,
       AOldEntry.SrcKind, AOldEntry.Version);
     for NewArchive in NewArchives do
@@ -5326,13 +5381,19 @@ var
 begin
   APaths := nil;
   Result := 0;
+  if AScope = opsNone then Exit;
   SetLength(NewArchives, Length(ANewLock));
   for i := 0 to High(ANewLock) do
-    if ANewLock[i].SrcKind <> skLocal then
+    if not (ANewLock[i].SrcKind in [skLocal, skWorkspace]) then
       NewArchives[i] := ArchivePathForRef(AArchivesRoot, ANewLock[i].Name,
         ANewLock[i].SrcKind, ANewLock[i].Version);
   for i := 0 to High(AOldLock) do
   begin
+    Kept := NewLockKeepsPackage(AOldLock[i].Name);
+    { A package that left the lock through a hand edit keeps its module
+      and archive under plain install; `remove` drops it. No path is
+      derived from its name, so it is not validated either. }
+    if (not Kept) and (AScope = opsReplacedArchives) then Continue;
     { The names steer WipeDir/DeleteFile under .lwpt/. lwpt.lock is
       machine-written, but it sits on disk and is committed — a
       crafted key like "../.." must never become a deletion path.
@@ -5343,7 +5404,7 @@ begin
         'lockfile contains unsafe package key "%s"; refusing to prune',
         [AOldLock[i].Name]);
 
-    if not NewLockKeepsPackage(AOldLock[i].Name) then
+    if not Kept then
     begin
       AddPath(IncludeTrailingPathDelimiter(AModulesRoot) + AOldLock[i].Name);
       Inc(Result);
@@ -5357,7 +5418,7 @@ function PruneOrphanedPackages(const AOldLock, ANewLock: array of TResolved;
 var Paths: TStringArray; i: Integer;
 begin
   Result := CollectOrphanedPackagePaths(AOldLock, ANewLock,
-    AModulesRoot, AArchivesRoot, Paths);
+    AModulesRoot, AArchivesRoot, opsLockDiff, Paths);
   for i := 0 to High(Paths) do
     if LongPathFileExists(Paths[i]) or LongPathDirectoryExists(Paths[i])
        or IsDirSymlinkOrJunction(Paths[i]) then
@@ -6589,16 +6650,18 @@ begin
 end;
 
 { Add, remove and update prune orphaned module trees and archives by
-  comparing the old and new locks (ADR-0019, ADR-0039). The lockfile
-  snapshot, rollback retention, pruning and any manifest write all run
-  under the cross-process install lock. An in-range update prunes with
-  nil AManifestLines, so there is no manifest publication to roll back.
+  comparing the old and new locks (ADR-0019, ADR-0039); plain install
+  prunes only the replaced archives of packages that stay in the lock
+  (ADR-0054). The lockfile snapshot, rollback retention, pruning and any
+  manifest write all run under the cross-process install lock and the
+  transaction's crash journal. An in-range update prunes with nil
+  AManifestLines, so there is no manifest publication to roll back.
   AAcceptMovedTags lets resolution re-pin a locked tag that the host now
   advertises at a different commit (`install --accept-moved-tags`). }
 function RunInstallTransactionCore(const AContext: TManifestContext;
   const AMode: TInstallTransactionMode;
   const AManifestLines: TStringList;
-  const APruneOrphans: Boolean;
+  const APruneScope: TOrphanPruneScope;
   const AAcceptMovedTags: Boolean): TInstallTransactionResult;
 var
   Man : TManifest;
@@ -7021,11 +7084,14 @@ begin
       WriteLn(LWPT.Core.LOCKFILE, ' is current (', Length(Resolved),
               ' packages); wrote ', CfgPath);
 
-    if APruneOrphans then
+    if APruneScope <> opsNone then
     begin
       RetainOrphanedPackagePaths(OldLock, Resolved, ModulesRoot,
-        ArchivesRoot, RollbackRoot, OrphanRollbacks);
+        ArchivesRoot, RollbackRoot, APruneScope, OrphanRollbacks);
       {$IFDEF INSTALL_TESTING}
+      { Leaves the journaled orphan copies for crash-recovery tests. }
+      if TestSeamValue('HALT_AFTER_ORPHAN_PRUNE') = '1' then
+        TerminateAbruptlyForTesting(90);
       if TestSeamValue('FAIL_AFTER_ORPHAN_RETAIN') = '1' then
         raise EExtractError.Create(
           'injected failure after orphan retention');
@@ -7097,8 +7163,16 @@ begin
 end;
 
 function RunInstallTransaction(const AContext: TManifestContext; const AMode: TInstallTransactionMode; const AAcceptMovedTags: Boolean): TInstallTransactionResult;
+var PruneScope: TOrphanPruneScope;
 begin
-  Result := RunInstallTransactionCore(AContext, AMode, nil, False,
+  { Only an ordinary online install can change the lock, so only it can
+    replace an archive. Frozen verification writes nothing; offline restore
+    and the schema upgrade keep every locked selection (ADR-0054). }
+  if AMode = itmMaterialize then
+    PruneScope := opsReplacedArchives
+  else
+    PruneScope := opsNone;
+  Result := RunInstallTransactionCore(AContext, AMode, nil, PruneScope,
     AAcceptMovedTags);
 end;
 
@@ -7122,7 +7196,7 @@ end;
 function RunManifestMutationTransaction(const AContext: TManifestContext; const AManifestLines: TStringList): TInstallTransactionResult;
 begin
   Result := RunInstallTransactionCore(AContext, itmMaterialize, AManifestLines,
-    True, False);
+    opsLockDiff, False);
 end;
 
 end.

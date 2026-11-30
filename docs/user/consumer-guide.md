@@ -248,7 +248,9 @@ from. Upgrade in this order, in one commit:
    chosen version. Both commands replace the installed module and remove
    the superseded archive. If the newer tag fits the existing constraint,
    `lwpt update` leaves `lwpt.toml` untouched. A plain `lwpt install` after
-   editing `lwpt.toml` by hand keeps the old archive in `.lwpt/archives/`.
+   editing a version in `lwpt.toml` by hand also replaces the module and
+   removes the superseded archive
+   ([ADR-0054](../adr/0054-install-prunes-replaced-archives.md)).
 4. Run `lwpt install --frozen`, and `lwpt agents` if the project keeps the
    generated `AGENTS.md` block, then commit `lwpt.toml`, `lwpt.lock`,
    `lwpt.cfg`, and `.lwpt/`.
