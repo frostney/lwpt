@@ -2173,6 +2173,48 @@ begin
   if Entries > 0 then Inc(AReport.IncompleteEntriesRemoved);
 end;
 
+{ Unlinks, without following, every link at a path a lifecycle control
+  file is written through: the staging directory, the index, and every
+  directory and file of the manifests tree. Writers refuse such links, so
+  without this a link the user left there would stop repair for good. }
+procedure RemoveLifecycleLinks(const ACacheRoot: string;
+  var AReport: TLWPTCacheRepairReport);
+
+  procedure UnlinkIfLink(const APath: string);
+  begin
+    if not IsDirSymlinkOrJunction(APath) then Exit;
+    WipeDir(APath);
+    Inc(AReport.IncompleteEntriesRemoved);
+  end;
+
+  procedure RemoveLinksBelow(const ADirectory: string);
+  var
+    Entries: TLWPTDirectoryEntries;
+    Index: Integer;
+    Path: string;
+  begin
+    Entries := ListDirectoryEntries(ADirectory, '*', faAnyFile or faSymLink);
+    for Index := 0 to High(Entries) do
+    begin
+      Path := IncludeTrailingPathDelimiter(ADirectory) + Entries[Index].Name;
+      if IsDirSymlinkOrJunction(Path) then
+        UnlinkIfLink(Path)
+      else if LongPathDirectoryExists(Path) then
+        RemoveLinksBelow(Path);
+    end;
+  end;
+
+var
+  Manifests: string;
+begin
+  Manifests := IncludeTrailingPathDelimiter(LifecycleRoot(ACacheRoot))
+    + 'manifests';
+  UnlinkIfLink(LifecycleTemporaryRoot(ACacheRoot));
+  UnlinkIfLink(IndexPath(ACacheRoot));
+  UnlinkIfLink(Manifests);
+  if LongPathDirectoryExists(Manifests) then RemoveLinksBelow(Manifests);
+end;
+
 function PrepareInternalRoot(const APath: string;
   var AReport: TLWPTCacheRepairReport): Boolean;
 begin
@@ -2257,6 +2299,7 @@ begin
     BuildRootSafe := PrepareInternalRoot(BuildRoot, Result);
     if PrepareInternalRoot(LifecycleRoot(CacheRoot), Result) then
     begin
+      RemoveLifecycleLinks(CacheRoot, Result);
       RemoveResidue(LifecycleTemporaryRoot(CacheRoot), Result);
       { Repair changes bytes without keeping the usage ledger; budget
         enforcement below measures the tree and writes a fresh one. }

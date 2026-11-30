@@ -29,7 +29,7 @@ program	*	source/LWPT.ArchiveNormalize.Test.pas	7	50
 program	*	source/LWPT.BuildRequest.Test.pas	1	12
 program	*	source/LWPT.BuildCache.Test.pas	1	14
 program	*	source/LWPT.CacheLifecycle.Test.pas	1	26
-program	unix/*	source/LWPT.CacheLifecycle.Test.pas	1	36
+program	unix/*	source/LWPT.CacheLifecycle.Test.pas	1	37
 program	*	source/LWPT.BuildSession.Test.pas	2	60
 program	windows/*	source/LWPT.BuildSession.Test.pas	2	48
 program	*	source/LWPT.CacheTrust.Test.pas	1	10

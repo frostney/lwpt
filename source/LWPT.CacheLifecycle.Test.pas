@@ -66,6 +66,7 @@ type
     procedure TestRepairFailsClosedWhenReferenceCannotBeDeleted;
     {$IFDEF UNIX}
     procedure TestRepairUnlinksCacheShardsWithoutFollowingThem;
+    procedure TestRepairUnlinksLifecycleLinks;
     procedure TestLinkedLedgerIsNeitherTrustedNorFollowed;
     procedure TestLinkedLifecycleRootIsNotFollowed;
     procedure TestLinkedLifecycleRootGetsNoIndex;
@@ -431,6 +432,48 @@ begin
 end;
 
 {$IFDEF UNIX}
+procedure TCacheLifecycleContract.TestRepairUnlinksLifecycleLinks;
+var
+  Digest, IndexOutside, ManifestsOutside: string;
+  Report: TLWPTCacheRepairReport;
+  Store: TLWPTImmutableObjectStore;
+begin
+  { Control files refuse links, so repair must remove links on their paths
+    rather than stop on them: here the manifests tree and the index. }
+  Store := TLWPTImmutableObjectStore.Create(
+    FCacheRoot + '/dependency-archives', FCacheRoot,
+    DEPENDENCY_ARCHIVE_NAMESPACE);
+  try
+    Digest := WriteObject('linked-lifecycle', 'linked-lifecycle-object',
+      Store);
+  finally
+    Store.Free;
+  end;
+  ManifestsOutside := FScratch + '/outside-manifests-tree';
+  ForceDirectories(ManifestsOutside);
+  IndexOutside := FScratch + '/outside-index-file';
+  WriteTextFile(IndexOutside, 'outside-index-must-survive');
+  WipeDir(FCacheRoot + '/lifecycle/manifests');
+  SysUtils.DeleteFile(FCacheRoot + '/lifecycle/index');
+  if (FpSymlink(PChar(ManifestsOutside),
+        PChar(FCacheRoot + '/lifecycle/manifests')) <> 0)
+     or (FpSymlink(PChar(IndexOutside),
+        PChar(FCacheRoot + '/lifecycle/index')) <> 0) then
+    raise Exception.Create('failed to link the lifecycle fixtures');
+  Report := RepairSharedCache(FCacheRoot);
+  Expect<Boolean>(Report.IncompleteEntriesRemoved >= 2).ToBe(True);
+  Expect<Boolean>(IsDirSymlinkOrJunction(FCacheRoot + '/lifecycle/manifests'))
+    .ToBe(False);
+  Expect<Boolean>(IsDirSymlinkOrJunction(FCacheRoot + '/lifecycle/index'))
+    .ToBe(False);
+  Expect<Boolean>(CacheBytes(ManifestsOutside) = 0).ToBe(True);
+  Expect<string>(Trim(ReadBinaryFile(IndexOutside)))
+    .ToBe('outside-index-must-survive');
+  { The rebuilt control state names the object again. }
+  Expect<Boolean>(FileExists(ManifestFile(DEPENDENCY_ARCHIVE_NAMESPACE,
+    Digest))).ToBe(True);
+end;
+
 procedure TCacheLifecycleContract.
   TestRepairUnlinksCacheShardsWithoutFollowingThem;
 var
@@ -2152,6 +2195,8 @@ begin
     TestLinkedManifestShardIsNotDebited);
   Test('repair unlinks cache shards without following them',
     TestRepairUnlinksCacheShardsWithoutFollowingThem);
+  Test('repair unlinks lifecycle links instead of stopping on them',
+    TestRepairUnlinksLifecycleLinks);
   {$ENDIF}
   Test('repair reclaims abandoned and preserves live producer leases',
     TestRepairReclaimsAbandonedAndPreservesLiveLease);

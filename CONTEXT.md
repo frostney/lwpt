@@ -322,8 +322,11 @@ project state).
 A shared cache root that no other user can change: on Unix, the user's own
 directory (links resolved), writable by no other user, below directories that
 belong to the user or root and that others cannot write unless they are
-sticky, holding nothing others own or can write. A root others can enter is
-checked in full and then made owner-only. LWPT uses only a trusted
+sticky. When others can enter it, nothing in it at any depth may be another
+user's or writable by others, and LWPT then makes it owner-only; in an
+owner-only root, no entry directly in it may be another user's. What lies
+deeper in a root that was ever open cannot be vouched for, so a refused root
+is emptied, not only tightened. LWPT uses only a trusted
 root; any other is reported and treated as an unavailable cache, and `lwpt
 repair` leaves it unchanged (ADR-0036 amendment). On Windows nothing is
 checked; the profile directory's access list stands in for it.
