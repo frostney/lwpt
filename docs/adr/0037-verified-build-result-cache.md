@@ -1,5 +1,7 @@
 # Cache verified build results by neutral fingerprint
 
+> **Amended 2026-11-30 ([#479](https://github.com/frostney/lwpt/issues/479)):** lookup and storage use a cache root only when no other user can change it; any other root is an unavailable cache, so builds and tests compile uncached. [ADR-0036](0036-per-user-dependency-archive-cas.md)'s amendment holds the rule.
+
 ## Status
 
 Accepted.

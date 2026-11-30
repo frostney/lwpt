@@ -16,6 +16,8 @@ uses
   SysUtils,
 
   LWPT.CacheTrust,
+  LWPT.Core,
+  LWPT.ObjectStore,
   TestingPascalLibrary,
   Tests.Scratch;
 
@@ -44,7 +46,13 @@ type
     procedure TestAncestorMustBeOwnedByTheUserOrRoot;
     procedure TestAncestorMayBeOpenOnlyWhenSticky;
     procedure TestChildMustBeOwnedAndPrivate;
+    procedure TestEnclosedChildNeedsOnlyItsOwner;
+    procedure TestRootEnterableByOthers;
     {$IFDEF UNIX}
+    procedure TestPrivateGroupHasFixedAnswers;
+    procedure TestMissingMiddleDirectoryUnderOpenParentIsNotCreated;
+    procedure TestStoreUsesTheResolvedRoot;
+    procedure TestOpenChildOfEnclosedRootIsAccepted;
     procedure TestMissingRootIsCreatedOwnerOnly;
     procedure TestWorldWritableRootIsRefused;
     procedure TestGroupWritableRootOfASharedGroupIsRefused;
@@ -91,6 +99,7 @@ begin
   FpChmod(FScratch + '/open', &700);
   FpChmod(FScratch + '/world-root', &700);
   FpChmod(FScratch + '/group-root', &700);
+  FpChmod(FScratch + '/enclosed/build-results', &700);
   {$ENDIF}
   RecursiveDelete(FScratch);
 end;
@@ -118,7 +127,7 @@ begin
   Expect<string>(Problem(Entry(USER_ID, SHARED_GROUP_ID, &1777), ctrRoot))
     .ToBe('it is writable by other users (mode 1777)');
   Expect<string>(Problem(Entry(USER_ID, SHARED_GROUP_ID, &775), ctrRoot))
-    .ToBe('it is writable by group 20, which has members other than you '
+    .ToBe('it is writable by group 20, which is not your private group '
       + '(mode 0775)');
 end;
 
@@ -155,8 +164,8 @@ begin
     .ToBe('its parent directory /cache is writable by other users '
       + '(mode 0777) and not sticky');
   Expect<string>(Problem(Entry(0, SHARED_GROUP_ID, &775), ctrAncestor))
-    .ToBe('its parent directory /cache is writable by group 20, which has '
-      + 'members other than you (mode 0775) and not sticky');
+    .ToBe('its parent directory /cache is writable by group 20, which is '
+      + 'not your private group (mode 0775) and not sticky');
   { In a sticky directory such as /tmp only an entry's owner may rename
     or remove it. }
   Expect<string>(Problem(Entry(0, 0, &1777), ctrAncestor)).ToBe('');
@@ -180,6 +189,34 @@ begin
   Expect<string>(Problem(Entry(OTHER_USER_ID, SHARED_GROUP_ID, &777, False,
     True), ctrChild)).ToBe('its entry /cache is owned by uid 502, not by '
       + 'you (uid 501)');
+end;
+
+procedure TCacheTrustContract.TestEnclosedChildNeedsOnlyItsOwner;
+begin
+  { No other user can reach an entry of a root only the user can enter,
+    so a umask of 000 leaves nothing to refuse there; a foreign owner is
+    still left over from a time the root was open. }
+  Expect<string>(Problem(Entry(USER_ID, SHARED_GROUP_ID, &777),
+    ctrEnclosedChild)).ToBe('');
+  Expect<string>(Problem(Entry(OTHER_USER_ID, SHARED_GROUP_ID, &700),
+    ctrEnclosedChild)).ToBe('its entry /cache is owned by uid 502, not by '
+      + 'you (uid 501)');
+end;
+
+procedure TCacheTrustContract.TestRootEnterableByOthers;
+begin
+  Expect<Boolean>(CacheRootEnterableByOthers(
+    Entry(USER_ID, SHARED_GROUP_ID, &700), USER_ID, PrivateGroupForTest))
+    .ToBe(False);
+  Expect<Boolean>(CacheRootEnterableByOthers(
+    Entry(USER_ID, SHARED_GROUP_ID, &701), USER_ID, PrivateGroupForTest))
+    .ToBe(True);
+  Expect<Boolean>(CacheRootEnterableByOthers(
+    Entry(USER_ID, SHARED_GROUP_ID, &750), USER_ID, PrivateGroupForTest))
+    .ToBe(True);
+  Expect<Boolean>(CacheRootEnterableByOthers(
+    Entry(USER_ID, PRIVATE_GROUP_ID, &770), USER_ID, PrivateGroupForTest))
+    .ToBe(False);
 end;
 
 {$IFDEF UNIX}
@@ -211,10 +248,18 @@ end;
 
 procedure TCacheTrustContract.TestMissingRootIsCreatedOwnerOnly;
 var
+  PreviousMask: TMode;
   Root: string;
 begin
   Root := FScratch + '/created/cache';
-  Expect<string>(TrustProblem(Root)).ToBe('');
+  { Under umask 000 only the requested mode decides: a regression to an
+    ordinary mkdir would leave the root 0777, not 0700. }
+  PreviousMask := FpUmask(0);
+  try
+    Expect<string>(TrustProblem(Root)).ToBe('');
+  finally
+    FpUmask(PreviousMask);
+  end;
   Expect<Boolean>(DirectoryExists(Root)).ToBe(True);
   Expect<Cardinal>(ModeOf(Root)).ToBe(&700);
   { An existing private root stays as it is. }
@@ -242,12 +287,18 @@ begin
     raise Exception.Create('fixture: cannot stat the group root');
   { The verdict follows the group database: refused unless the
     directory's group has this user as its only member. }
+  {$IFDEF DARWIN}
+  { New directories take their parent's group on Darwin, here staff, which
+    every local account shares and which is named after none of them. }
+  Expect<Boolean>(CacheGroupIsPrivate(Cardinal(Info.st_gid),
+    Cardinal(FpGetEUid))).ToBe(False);
+  {$ENDIF}
   if CacheGroupIsPrivate(Cardinal(Info.st_gid), Cardinal(FpGetEUid)) then
     Expect<string>(TrustProblem(Root)).ToBe('')
   else
     Expect<string>(TrustProblem(Root)).ToBe('shared cache root ' + Root
       + ' is not trusted: it is writable by group '
-      + IntToStr(Info.st_gid) + ', which has members other than you '
+      + IntToStr(Info.st_gid) + ', which is not your private group '
       + '(mode 0770)');
 end;
 
@@ -289,16 +340,78 @@ procedure TCacheTrustContract.TestOpenChildIsRefused;
 var
   Root: string;
 begin
-  { A root tightened after it was open can still hold what others put in
-    it then. }
+  { In a root others can still enter, an entry left open to them is as
+    open as the root would be. }
   Root := FScratch + '/tightened';
-  MakeDirectory(Root, &700);
+  MakeDirectory(Root, &755);
   MakeDirectory(Root + '/build-results', &777);
   Expect<string>(TrustProblem(Root)).ToBe('shared cache root ' + Root
     + ' is not trusted: its entry ' + Root + '/build-results is writable by '
     + 'other users (mode 0777)');
-  FpChmod(Root + '/build-results', &700);
+  FpChmod(Root + '/build-results', &755);
   Expect<string>(TrustProblem(Root)).ToBe('');
+end;
+
+procedure TCacheTrustContract.TestOpenChildOfEnclosedRootIsAccepted;
+var
+  Root: string;
+begin
+  { What LWPT itself creates under umask 000 in its owner-only root. }
+  Root := FScratch + '/enclosed';
+  MakeDirectory(Root, &700);
+  MakeDirectory(Root + '/build-results', &777);
+  Expect<string>(TrustProblem(Root)).ToBe('');
+  FpChmod(Root + '/build-results', &700);
+end;
+
+procedure TCacheTrustContract.TestPrivateGroupHasFixedAnswers;
+const
+  MISSING_ID = 2147483646;
+begin
+  Expect<Boolean>(CacheGroupIsPrivate(MISSING_ID, Cardinal(FpGetEUid)))
+    .ToBe(False);
+  Expect<Boolean>(CacheGroupIsPrivate(Cardinal(FpGetEGid), MISSING_ID))
+    .ToBe(False);
+  { The superuser's group is never another account's private group. }
+  if FpGetEUid <> 0 then
+    Expect<Boolean>(CacheGroupIsPrivate(0, Cardinal(FpGetEUid)))
+      .ToBe(False);
+end;
+
+procedure TCacheTrustContract.
+  TestMissingMiddleDirectoryUnderOpenParentIsNotCreated;
+begin
+  MakeDirectory(FScratch + '/open', &777);
+  Expect<string>(TrustProblem(FScratch + '/open/a/b/cache'))
+    .ToBe('shared cache root ' + FScratch + '/open/a/b/cache is not '
+      + 'trusted: its parent directory ' + FScratch + '/open is writable by '
+      + 'other users (mode 0777) and not sticky');
+  Expect<Boolean>(DirectoryExists(FScratch + '/open/a')).ToBe(False);
+  FpChmod(FScratch + '/open', &700);
+end;
+
+procedure TCacheTrustContract.TestStoreUsesTheResolvedRoot;
+var
+  Link, Store, Target: string;
+  Objects: TLWPTImmutableObjectStore;
+begin
+  { Whoever owns a link along the configured spelling could re-point it
+    after the check, so everything works below the resolved path. }
+  Target := FScratch + '/resolved-target';
+  MakeDirectory(Target, &700);
+  Link := FScratch + '/resolved-link';
+  if FpSymlink(PChar(Target), PChar(Link)) <> 0 then
+    raise Exception.Create('fixture: cannot link the cache root');
+  Expect<string>(TrustedCacheRoot(Link)).ToBe(ResolvedRealPath(Target));
+  Store := DependencyArchiveStoreRoot(Link);
+  Objects := TLWPTImmutableObjectStore.Create(Store, Link,
+    DEPENDENCY_ARCHIVE_NAMESPACE);
+  try
+    Expect<string>(Objects.Root).ToBe(
+      DependencyArchiveStoreRoot(ResolvedRealPath(Target)));
+  finally
+    Objects.Free;
+  end;
 end;
 {$ENDIF}
 
@@ -317,6 +430,10 @@ begin
     TestAncestorMayBeOpenOnlyWhenSticky);
   Test('an entry in the root must be the user''s and private',
     TestChildMustBeOwnedAndPrivate);
+  Test('an entry of an owner-only root needs only the user as owner',
+    TestEnclosedChildNeedsOnlyItsOwner);
+  Test('a root is enterable by others through other or shared-group search',
+    TestRootEnterableByOthers);
   {$IFDEF UNIX}
   Test('a missing root is created owner-only',
     TestMissingRootIsCreatedOwnerOnly);
@@ -328,8 +445,16 @@ begin
     TestOpenParentIsRefusedAndStickyParentAccepted);
   Test('a linked root is checked where the link leads',
     TestLinkedRootIsCheckedWhereItLeads);
-  Test('an entry left open to others in the root is refused',
+  Test('an entry left open in a root others can enter is refused',
     TestOpenChildIsRefused);
+  Test('an open entry of an owner-only root is accepted',
+    TestOpenChildOfEnclosedRootIsAccepted);
+  Test('the private-group predicate refuses unknown and superuser groups',
+    TestPrivateGroupHasFixedAnswers);
+  Test('nothing is created below an open parent, however deep the root',
+    TestMissingMiddleDirectoryUnderOpenParentIsNotCreated);
+  Test('the object store works below the resolved root',
+    TestStoreUsesTheResolvedRoot);
   {$ENDIF}
 end;
 

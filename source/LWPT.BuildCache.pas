@@ -13,6 +13,7 @@ uses
 
   LWPT.BuildResultManifest,
   LWPT.CacheLifecycle,
+  LWPT.CacheTrust,
   LWPT.Core,
   LWPT.ObjectStore,
   LWPT.ProducerLease;
@@ -102,16 +103,21 @@ begin
 end;
 
 constructor TLWPTBuildCache.Create(const ACacheRoot: string);
+var
+  CacheRoot: string;
 begin
   inherited Create;
-  FRoot := BuildResultCacheRoot(ACacheRoot);
-  FCacheLifecycle := TLWPTCacheLifecycle.Create(ACacheRoot,
+  { Everything below works on the resolved, trusted root, so a link along
+    the configured spelling cannot be re-pointed after the check. }
+  CacheRoot := TrustedCacheRoot(ACacheRoot);
+  FRoot := BuildResultCacheRoot(CacheRoot);
+  FCacheLifecycle := TLWPTCacheLifecycle.Create(CacheRoot,
     BUILD_RESULT_NAMESPACE);
   FObjects := TLWPTImmutableObjectStore.Create(
-    IncludeTrailingPathDelimiter(FRoot) + 'objects', ACacheRoot,
+    IncludeTrailingPathDelimiter(FRoot) + 'objects', CacheRoot,
     BUILD_RESULT_NAMESPACE);
   FProducerLeases := TLWPTProducerLeaseCoordinator.Create(
-    ProducerLeaseRoot(ACacheRoot));
+    ProducerLeaseRoot(CacheRoot));
 end;
 
 constructor TLWPTBuildCache.CreateDefault;

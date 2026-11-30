@@ -103,20 +103,34 @@ var
   First, Second: TLwptResult;
   {$IFDEF UNIX}
   Info: BaseUnix.Stat;
+  PreviousMask: TMode;
   {$ENDIF}
 begin
   ProjectRoot := FScratch + '/created-project';
   CacheRoot := FScratch + '/created-cache/lwpt';
   WriteProject(ProjectRoot, 'created');
-  First := RunLwpt(['build', '--verbose'], ProjectRoot,
-    CacheEnvironment(CacheRoot));
+  {$IFDEF UNIX}
+  { Under umask 000 only LWPT's requested modes decide: the root must still
+    be 0700, and the world-writable entries LWPT then makes inside it must
+    not get the cache refused on the next run. }
+  PreviousMask := FpUmask(0);
+  try
+  {$ENDIF}
+    First := RunLwpt(['build', '--verbose'], ProjectRoot,
+      CacheEnvironment(CacheRoot));
+    Second := RunLwpt(['build', '--verbose'], ProjectRoot,
+      CacheEnvironment(CacheRoot));
+  {$IFDEF UNIX}
+  finally
+    FpUmask(PreviousMask);
+  end;
+  {$ENDIF}
   RequireSuccess('first build', First);
   Expect<Boolean>(Pos('cache stored:', First.Stdout) > 0).ToBe(True);
   Expect<Boolean>(Pos('not trusted', First.Stderr) = 0).ToBe(True);
-  Second := RunLwpt(['build', '--verbose'], ProjectRoot,
-    CacheEnvironment(CacheRoot));
   RequireSuccess('second build', Second);
   Expect<Boolean>(Pos('cache hit:', Second.Stdout) > 0).ToBe(True);
+  Expect<Boolean>(Pos('not trusted', Second.Stderr) = 0).ToBe(True);
   {$IFDEF UNIX}
   if FpLStat(CacheRoot, Info) <> 0 then
     Fail('the cache root was not created');
@@ -162,6 +176,21 @@ begin
       else
         Result := ADirectory + '/' + Search.Name;
       if Result <> '' then Exit;
+    until FindNext(Search) <> 0;
+  finally
+    FindClose(Search);
+  end;
+end;
+
+function HasAnyEntry(const ADirectory: string): Boolean;
+var
+  Search: TSearchRec;
+begin
+  Result := False;
+  if FindFirst(ADirectory + '/*', faAnyFile, Search) <> 0 then Exit;
+  try
+    repeat
+      if (Search.Name <> '.') and (Search.Name <> '..') then Exit(True);
     until FindNext(Search) <> 0;
   finally
     FindClose(Search);
@@ -225,20 +254,28 @@ end;
 procedure TCacheTrust.TestPlantedResultInOpenRootIsNotPublished;
 var
   CacheRoot, Executable, ProjectRoot: string;
-  Populate, Planted: TLwptResult;
+  Control, Populate, Planted: TLwptResult;
 begin
   ProjectRoot := FScratch + '/planted-project';
   CacheRoot := FScratch + '/planted-cache';
   WriteProject(ProjectRoot, 'genuine');
   Populate := RunLwpt(['build'], ProjectRoot, CacheEnvironment(CacheRoot));
   RequireSuccess('populating build', Populate);
-  { The root is opened to other users, and one of them swaps in a
-    consistent result of its own. }
+  PlantBuildResult(CacheRoot, FScratch);
+  Executable := ExpectedExe(ProjectRoot + '/build/hello');
+  { Control: in the user's own private root the planted result is a
+    consistent hit, so only the root's trust can keep it out below. }
+  SysUtils.DeleteFile(Executable);
+  Control := RunLwpt(['build', '--verbose'], ProjectRoot,
+    CacheEnvironment(CacheRoot));
+  RequireSuccess('build with the planted result in a private root',
+    Control);
+  Expect<Boolean>(Pos('cache hit:', Control.Stdout) > 0).ToBe(True);
+  Expect<string>(Trim(RunOutput(Executable))).ToBe('PLANTED');
+  { The same root, opened to other users. }
   if FpChmod(CacheRoot, &777) <> 0 then
     raise Exception.Create('fixture: cannot open the cache root');
   try
-    PlantBuildResult(CacheRoot, FScratch);
-    Executable := ExpectedExe(ProjectRoot + '/build/hello');
     SysUtils.DeleteFile(Executable);
     Planted := RunLwpt(['build', '--verbose'], ProjectRoot,
       CacheEnvironment(CacheRoot));
@@ -289,8 +326,8 @@ begin
     + 'unavailable: shared cache root ' + CacheRoot + ' is not trusted',
     Installed.Stderr) > 0).ToBe(True);
   Expect<Boolean>(FileExists(ProjectRoot + '/lwpt.lock')).ToBe(True);
-  { Nothing was created in the root. }
-  Expect<string>(FindOnlyFile(CacheRoot)).ToBe('');
+  { Nothing was created in the root, not even a directory. }
+  Expect<Boolean>(HasAnyEntry(CacheRoot)).ToBe(False);
 end;
 
 procedure TCacheTrust.TestRepairLeavesOpenRootUnchanged;

@@ -697,14 +697,6 @@ begin
   Result := Copy(HookTextDigest(AText), Length('sha256:') + 1, 32);
 end;
 
-{$IFDEF UNIX}
-function HookRealPath(APath, AResolved: PAnsiChar): PAnsiChar; cdecl;
-  {$IFDEF LINUX}
-  external 'c' name 'realpath';
-  {$ELSE}
-  external name 'realpath';
-  {$ENDIF}
-{$ENDIF}
 {$IFDEF MSWINDOWS}
 function HookCreateFileW(AFileName: PWideChar; ADesiredAccess,
   AShareMode: LongWord; ASecurityAttributes: Pointer;
@@ -720,12 +712,8 @@ function HookGetFinalPathNameByHandleW(AHandle: THandle; ABuffer: PWideChar;
   resolved (it does not exist, or the platform call fails). }
 function HookResolvedDirectory(const ADirectory: string): string;
 {$IFDEF UNIX}
-var
-  Buffer: array[0..4095] of AnsiChar;
 begin
-  Result := '';
-  if HookRealPath(PAnsiChar(AnsiString(ADirectory)), @Buffer[0]) <> nil then
-    Result := string(PAnsiChar(@Buffer[0]));
+  Result := ResolvedRealPath(ADirectory);
 end;
 {$ENDIF}
 {$IFDEF MSWINDOWS}

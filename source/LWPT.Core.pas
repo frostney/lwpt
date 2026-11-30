@@ -458,6 +458,20 @@ function  ReadLockfileSchemaVersion(const APath: string): Integer;
   drops nothing a per-call sweep would see. }
 procedure AppendProcessEnvironment(const ATarget: TStrings);
 
+{ One terminal-safe line of at most AMaximumLength characters. The value is
+  read as UTF-8: C0 controls and DEL become spaces, while C1 control code
+  points (U+0080..U+009F, which some terminals treat like ESC sequences) and
+  bytes that are not well-formed UTF-8 become '?'. Truncation keeps whole
+  characters and fits the trailing '...' inside the limit. }
+function BoundedSingleLine(const AValue: string;
+  const AMaximumLength: Integer): string;
+
+{$IFDEF UNIX}
+{ APath with every link along it resolved (realpath(3)), or '' when it
+  cannot be resolved, for example because it does not exist. }
+function ResolvedRealPath(const APath: string): string;
+{$ENDIF}
+
 implementation
 
 uses
@@ -3822,6 +3836,131 @@ begin
     Entries.Free;
   end;
 end;
+
+{ The length in bytes of the well-formed UTF-8 character starting at
+  AIndex, or 0 when the bytes there are not one (RFC 3629: no overlong
+  forms, surrogates, or code points above U+10FFFF). }
+function UTF8CharacterLength(const AValue: string;
+  const AIndex: Integer): Integer;
+var
+  Lead, SecondMinimum, SecondMaximum, i: Integer;
+begin
+  Result := 0;
+  Lead := Ord(AValue[AIndex]);
+  SecondMinimum := $80;
+  SecondMaximum := $BF;
+  case Lead of
+    $C2..$DF: Result := 2;
+    $E0:
+      begin
+        Result := 3;
+        SecondMinimum := $A0;
+      end;
+    $E1..$EC, $EE, $EF: Result := 3;
+    $ED:
+      begin
+        Result := 3;
+        SecondMaximum := $9F;
+      end;
+    $F0:
+      begin
+        Result := 4;
+        SecondMinimum := $90;
+      end;
+    $F1..$F3: Result := 4;
+    $F4:
+      begin
+        Result := 4;
+        SecondMaximum := $8F;
+      end;
+  else
+    Exit;
+  end;
+  if AIndex + Result - 1 > Length(AValue) then Exit(0);
+  if (Ord(AValue[AIndex + 1]) < SecondMinimum)
+     or (Ord(AValue[AIndex + 1]) > SecondMaximum) then
+    Exit(0);
+  for i := AIndex + 2 to AIndex + Result - 1 do
+    if (Ord(AValue[i]) < $80) or (Ord(AValue[i]) > $BF) then Exit(0);
+end;
+
+{ One terminal-safe line of at most AMaximumLength characters. The value is
+  read as UTF-8: C0 controls and DEL become spaces, while C1 control code
+  points (U+0080..U+009F, which some terminals treat like ESC sequences) and
+  bytes that are not well-formed UTF-8 become '?'. Truncation keeps whole
+  characters and fits the trailing '...' inside the limit. }
+function BoundedSingleLine(const AValue: string;
+  const AMaximumLength: Integer): string;
+const
+  Ellipsis = '...';
+var
+  CharacterCount, CharacterLength, Index, KeepCharacters, KeepBytes: Integer;
+  Character: string;
+begin
+  Result := '';
+  if AMaximumLength <= Length(Ellipsis) then
+    KeepCharacters := AMaximumLength
+  else
+    KeepCharacters := AMaximumLength - Length(Ellipsis);
+  KeepBytes := 0;
+  CharacterCount := 0;
+  Index := 1;
+  while Index <= Length(AValue) do
+  begin
+    if Ord(AValue[Index]) < $80 then
+    begin
+      CharacterLength := 1;
+      if (Ord(AValue[Index]) < 32) or (Ord(AValue[Index]) = 127) then
+        Character := ' '
+      else
+        Character := AValue[Index];
+    end
+    else
+    begin
+      CharacterLength := UTF8CharacterLength(AValue, Index);
+      if CharacterLength = 0 then
+      begin
+        CharacterLength := 1;
+        Character := '?';
+      end
+      else if (CharacterLength = 2) and (Ord(AValue[Index]) = $C2)
+        and (Ord(AValue[Index + 1]) <= $9F) then
+        Character := '?'
+      else
+        Character := Copy(AValue, Index, CharacterLength);
+    end;
+    Result := Result + Character;
+    Inc(CharacterCount);
+    if CharacterCount = KeepCharacters then KeepBytes := Length(Result);
+    { One character past the limit decides truncation; stop there so a
+      megabyte-long line costs no more than a short one. }
+    if CharacterCount > AMaximumLength then Break;
+    Inc(Index, CharacterLength);
+  end;
+  if CharacterCount > AMaximumLength then
+  begin
+    Result := Copy(Result, 1, KeepBytes);
+    if AMaximumLength > Length(Ellipsis) then Result := Result + Ellipsis;
+  end;
+end;
+
+{$IFDEF UNIX}
+function CRealPath(APath, AResolved: PAnsiChar): PAnsiChar; cdecl;
+  {$IFDEF LINUX}
+  external 'c' name 'realpath';
+  {$ELSE}
+  external name 'realpath';
+  {$ENDIF}
+
+function ResolvedRealPath(const APath: string): string;
+var
+  Buffer: array[0..4095] of AnsiChar;
+begin
+  Result := '';
+  if CRealPath(PAnsiChar(AnsiString(APath)), @Buffer[0]) <> nil then
+    Result := string(PAnsiChar(@Buffer[0]));
+end;
+{$ENDIF}
 
 initialization
   {$IFDEF LWPT_SHA256_INSTRUCTIONS}
