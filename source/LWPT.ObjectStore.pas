@@ -13,6 +13,7 @@ uses
   SysUtils,
 
   LWPT.CacheLifecycle,
+  LWPT.CacheTrust,
   LWPT.Core;
 
 const
@@ -285,20 +286,31 @@ end;
 constructor TLWPTImmutableObjectStore.Create(const ARoot, ACacheRoot,
   ANamespace: string);
 var
-  CacheRoot, NamespaceRoot: string;
+  CacheRoot, NamespaceRoot, TrustedRoot: string;
 begin
   inherited Create;
   if ARoot = '' then
     raise ELWPTObjectStoreError.Create('object-store root cannot be empty');
   FRoot := NormalizeRoot(ARoot);
   CacheRoot := NormalizeRoot(ACacheRoot);
+  { The store works below the resolved, trusted root from here on, so a
+    link along the configured spelling cannot be re-pointed later. }
+  if Copy(FRoot, 1, Length(CacheRoot) + 1)
+     <> IncludeTrailingPathDelimiter(CacheRoot) then
+    raise ELWPTObjectStoreError.CreateFmt(
+      'object-store root %s is not below the shared cache root %s',
+      [FRoot, CacheRoot]);
+  TrustedRoot := TrustedCacheRoot(CacheRoot);
+  FRoot := IncludeTrailingPathDelimiter(TrustedRoot)
+    + Copy(FRoot, Length(CacheRoot) + 2, MaxInt);
+  CacheRoot := TrustedRoot;
   NamespaceRoot := IncludeTrailingPathDelimiter(CacheRoot) + ANamespace;
   if IsDirSymlinkOrJunction(NamespaceRoot)
      or IsDirSymlinkOrJunction(FRoot) then
     raise ELWPTObjectStoreError.Create(
       'shared-cache namespace roots must not be links');
   FNamespaceRoot := NamespaceRoot;
-  FCacheLifecycle := TLWPTCacheLifecycle.Create(ACacheRoot, ANamespace);
+  FCacheLifecycle := TLWPTCacheLifecycle.Create(CacheRoot, ANamespace);
 end;
 
 destructor TLWPTImmutableObjectStore.Destroy;

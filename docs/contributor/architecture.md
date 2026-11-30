@@ -256,6 +256,21 @@ installs are not supported.
   proceed independently, and owner death releases the guard for takeover.
   Heartbeat age is diagnostic rather than authority, preserving a healthy
   long-running producer.
+- **Cache trust:** `LWPT.CacheTrust` decides whether the shared cache root may
+  be used. `TrustedCacheRoot` returns the resolved path every reader and
+  writer then uses: the build cache, the object store and the lifecycle take
+  it in their constructors, and repair's entry points take it too. On Unix
+  the root must be the effective user's own directory that no other user can
+  write, and its ancestors must belong to the user or root and be closed to
+  others unless sticky; the user's private group does not count as others.
+  A root others can enter has its whole tree checked and is then made
+  `0700`; in an owner-only root only the owners of its direct entries are
+  checked. A root it creates is `0700`, below checked directories only. An
+  untrusted root raises
+  `ELWPTCacheTrustError`, which `build`, `test` and `install` report as an
+  unavailable cache and `repair` reports while leaving the root untouched
+  ([ADR-0036](../adr/0036-per-user-dependency-archive-cas.md) amendment).
+  Windows relies on the profile directory's access list.
 - **Cache lifecycle:** `LWPT.CacheLifecycle` owns one aggregate per-user object
   budget across dependency archives and build results. It records a monotonic
   deterministic LRU index, protects admission and materialization with

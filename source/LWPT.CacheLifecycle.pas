@@ -10,6 +10,7 @@ uses
   Classes,
   SysUtils,
 
+  LWPT.CacheTrust,
   LWPT.Core,
   LWPT.ProducerLease;
 
@@ -467,35 +468,6 @@ begin
   AEntries.Insert(Low, AName + '=' + AValue);
 end;
 
-procedure WriteIndex(const ACacheRoot: string; const ASequence: Int64;
-  const AEntries: TStringList);
-var
-  Index: Integer;
-  Lines: TStringList;
-begin
-  {$IFDEF OBJECTSTORE_TESTING}
-  Inc(CacheLifecycleIndexPassCount);
-  {$ENDIF}
-  Lines := TStringList.Create;
-  try
-    Lines.LineBreak := #10;
-    Lines.Add('schema=' + IntToStr(CACHE_INDEX_SCHEMA));
-    Lines.Add('sequence=' + IntToStr(ASequence));
-    AEntries.Sort;
-    { Each entry is already its name, the separator and its value. }
-    for Index := 0 to AEntries.Count - 1 do
-      Lines.Add('entry.' + AEntries[Index]);
-    ForceDirectories(LifecycleTemporaryRoot(ACacheRoot));
-    { One write of the whole text: TStrings.SaveToStream writes each line
-      and each line break separately, two system calls per index entry on
-      every access. }
-    AtomicWriteBytes(IndexPath(ACacheRoot),
-      LifecycleTemporaryRoot(ACacheRoot), BytesOf(Lines.Text));
-  finally
-    Lines.Free;
-  end;
-end;
-
 function IndexByteSize(const ASequence: Int64;
   const AEntries: TStringList): Int64;
 var
@@ -552,6 +524,57 @@ begin
     Directory := Parent;
   end;
   Result := False;
+end;
+
+{ True when the lifecycle temporary root, any directory between the cache
+  root and APath, or APath itself is a link. Control files are published by
+  path, so a linked lifecycle directory would carry the write outside the
+  cache. }
+function LifecycleWriteHasLink(const ACacheRoot, APath: string): Boolean;
+begin
+  Result := IsDirSymlinkOrJunction(LifecycleTemporaryRoot(ACacheRoot))
+    or HasLinkedAncestor(ACacheRoot, APath)
+    or IsDirSymlinkOrJunction(APath);
+end;
+
+{ Raises when LifecycleWriteHasLink. Writers check before they create the
+  directories and again before the rename. }
+procedure RequireUnlinkedLifecycleWrite(const ACacheRoot, APath: string);
+begin
+  if LifecycleWriteHasLink(ACacheRoot, APath) then
+    raise ELWPTCacheLifecycleError.CreateFmt(
+      'shared-cache lifecycle path must not contain a link: %s', [APath]);
+end;
+
+procedure WriteIndex(const ACacheRoot: string; const ASequence: Int64;
+  const AEntries: TStringList);
+var
+  Index: Integer;
+  Lines: TStringList;
+begin
+  {$IFDEF OBJECTSTORE_TESTING}
+  Inc(CacheLifecycleIndexPassCount);
+  {$ENDIF}
+  Lines := TStringList.Create;
+  try
+    Lines.LineBreak := #10;
+    Lines.Add('schema=' + IntToStr(CACHE_INDEX_SCHEMA));
+    Lines.Add('sequence=' + IntToStr(ASequence));
+    AEntries.Sort;
+    { Each entry is already its name, the separator and its value. }
+    for Index := 0 to AEntries.Count - 1 do
+      Lines.Add('entry.' + AEntries[Index]);
+    RequireUnlinkedLifecycleWrite(ACacheRoot, IndexPath(ACacheRoot));
+    ForceDirectories(LifecycleTemporaryRoot(ACacheRoot));
+    RequireUnlinkedLifecycleWrite(ACacheRoot, IndexPath(ACacheRoot));
+    { One write of the whole text: TStrings.SaveToStream writes each line
+      and each line break separately, two system calls per index entry on
+      every access. }
+    AtomicWriteBytes(IndexPath(ACacheRoot),
+      LifecycleTemporaryRoot(ACacheRoot), BytesOf(Lines.Text));
+  finally
+    Lines.Free;
+  end;
 end;
 
 { The bytes a walk of ACacheRoot counts for the file APath: its size, or
@@ -759,7 +782,11 @@ begin
       raise ELWPTCacheLifecycleError.Create(
         'cache usage ledger exceeds its fixed size');
     Lines.Add('pad=' + StringOfChar('0', Padding));
+    { Like an untrusted ledger, a linked staging path is never written:
+      admissions then measure. }
+    if LifecycleWriteHasLink(ACacheRoot, LedgerPath(ACacheRoot)) then Exit;
     ForceDirectories(LifecycleTemporaryRoot(ACacheRoot));
+    if LifecycleWriteHasLink(ACacheRoot, LedgerPath(ACacheRoot)) then Exit;
     AtomicWriteText(LedgerPath(ACacheRoot),
       LifecycleTemporaryRoot(ACacheRoot), Lines);
   finally
@@ -801,9 +828,13 @@ begin
     Lines.Add('digest=' + LowerCase(ADigest));
     Lines.Add('size=' + IntToStr(ASize));
     Lines.Add('object=' + AObjectPath);
+    RequireUnlinkedLifecycleWrite(ACacheRoot, ManifestPath(ACacheRoot,
+      ANamespace, ADigest));
     ForceDirectories(ExtractFileDir(ManifestPath(ACacheRoot,
       ANamespace, ADigest)));
     ForceDirectories(LifecycleTemporaryRoot(ACacheRoot));
+    RequireUnlinkedLifecycleWrite(ACacheRoot, ManifestPath(ACacheRoot,
+      ANamespace, ADigest));
     AtomicWriteText(ManifestPath(ACacheRoot, ANamespace, ADigest),
       LifecycleTemporaryRoot(ACacheRoot), Lines);
   finally
@@ -1513,7 +1544,12 @@ begin
     for Index := 0 to AEntries.Count - 1 do
       if not ARemoved[Index] then Kept.Add(AEntries[Index]);
     if Kept.Count = 0 then
-      SysUtils.DeleteFile(IndexPath(ACacheRoot))
+    begin
+      { Removed by path too: through a linked lifecycle directory it is
+        left alone, as DropLedger leaves a ledger. }
+      if not LifecycleWriteHasLink(ACacheRoot, IndexPath(ACacheRoot)) then
+        SysUtils.DeleteFile(IndexPath(ACacheRoot));
+    end
     else
       WriteIndex(ACacheRoot, ASequence, Kept);
   finally
@@ -1712,7 +1748,9 @@ var
   Budget: Int64;
 begin
   inherited Create;
-  FCacheRoot := ExcludeTrailingPathDelimiter(ExpandFileName(ACacheRoot));
+  { Every later access uses the resolved root, so no link along the
+    configured spelling can be re-pointed after the check. }
+  FCacheRoot := TrustedCacheRoot(ACacheRoot);
   FNamespace := ANamespace;
   Budget := ResolveCacheMaxBytes;
   if Budget < 0 then
@@ -1802,7 +1840,12 @@ begin
     Index := Entries.IndexOfName(Key(ADigest));
     if Index >= 0 then Entries.Delete(Index);
     if Entries.Count = 0 then
-      SysUtils.DeleteFile(IndexPath(FCacheRoot))
+    begin
+      { Removed by path too: through a linked lifecycle directory it is
+        left alone, as DropLedger leaves a ledger. }
+      if not LifecycleWriteHasLink(FCacheRoot, IndexPath(FCacheRoot)) then
+        SysUtils.DeleteFile(IndexPath(FCacheRoot));
+    end
     else
       WriteIndex(FCacheRoot, Sequence, Entries);
     AccountLedger(FCacheRoot, LedgerTrusted, Ledger,
@@ -2130,6 +2173,48 @@ begin
   if Entries > 0 then Inc(AReport.IncompleteEntriesRemoved);
 end;
 
+{ Unlinks, without following, every link at a path a lifecycle control
+  file is written through: the staging directory, the index, and every
+  directory and file of the manifests tree. Writers refuse such links, so
+  without this a link the user left there would stop repair for good. }
+procedure RemoveLifecycleLinks(const ACacheRoot: string;
+  var AReport: TLWPTCacheRepairReport);
+
+  procedure UnlinkIfLink(const APath: string);
+  begin
+    if not IsDirSymlinkOrJunction(APath) then Exit;
+    WipeDir(APath);
+    Inc(AReport.IncompleteEntriesRemoved);
+  end;
+
+  procedure RemoveLinksBelow(const ADirectory: string);
+  var
+    Entries: TLWPTDirectoryEntries;
+    Index: Integer;
+    Path: string;
+  begin
+    Entries := ListDirectoryEntries(ADirectory, '*', faAnyFile or faSymLink);
+    for Index := 0 to High(Entries) do
+    begin
+      Path := IncludeTrailingPathDelimiter(ADirectory) + Entries[Index].Name;
+      if IsDirSymlinkOrJunction(Path) then
+        UnlinkIfLink(Path)
+      else if LongPathDirectoryExists(Path) then
+        RemoveLinksBelow(Path);
+    end;
+  end;
+
+var
+  Manifests: string;
+begin
+  Manifests := IncludeTrailingPathDelimiter(LifecycleRoot(ACacheRoot))
+    + 'manifests';
+  UnlinkIfLink(LifecycleTemporaryRoot(ACacheRoot));
+  UnlinkIfLink(IndexPath(ACacheRoot));
+  UnlinkIfLink(Manifests);
+  if LongPathDirectoryExists(Manifests) then RemoveLinksBelow(Manifests);
+end;
+
 function PrepareInternalRoot(const APath: string;
   var AReport: TLWPTCacheRepairReport): Boolean;
 begin
@@ -2154,9 +2239,10 @@ begin
   Result := 0;
   ALeasesReclaimed := 0;
   CacheRoot := ExcludeTrailingPathDelimiter(ExpandFileName(ACacheRoot));
+  if not DirectoryExists(CacheRoot) then Exit;
+  CacheRoot := TrustedCacheRoot(CacheRoot);
   DependencyRoot := IncludeTrailingPathDelimiter(CacheRoot)
     + DEPENDENCY_NAMESPACE;
-  if not DirectoryExists(CacheRoot) then Exit;
   ALeasesReclaimed := RepairProducerLeases(CacheRoot, LivePreserved);
   Report := Default(TLWPTCacheRepairReport);
   Coordinator := TLWPTProducerLeaseCoordinator.Create(
@@ -2190,7 +2276,7 @@ var
   InitialBytes, Reclaimed, Sequence: Int64;
 begin
   Result := Default(TLWPTCacheRepairReport);
-  CacheRoot := ExcludeTrailingPathDelimiter(ExpandFileName(ACacheRoot));
+  CacheRoot := TrustedCacheRoot(ACacheRoot);
   DependencyRoot := IncludeTrailingPathDelimiter(CacheRoot)
     + DEPENDENCY_NAMESPACE;
   BuildRoot := IncludeTrailingPathDelimiter(CacheRoot) + BUILD_NAMESPACE;
@@ -2213,6 +2299,7 @@ begin
     BuildRootSafe := PrepareInternalRoot(BuildRoot, Result);
     if PrepareInternalRoot(LifecycleRoot(CacheRoot), Result) then
     begin
+      RemoveLifecycleLinks(CacheRoot, Result);
       RemoveResidue(LifecycleTemporaryRoot(CacheRoot), Result);
       { Repair changes bytes without keeping the usage ledger; budget
         enforcement below measures the tree and writes a fresh one. }
