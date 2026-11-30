@@ -199,4 +199,11 @@ cannot occur. A run that cannot register fails rather than run unseen by
 the others, and so does one that cannot list the other runs or whose
 coordination state is a link; the short lock is opened without following
 links. If the LWPT process is killed while its command keeps running,
-its marker dies with it, and other runs no longer see that command.
+its marker dies with it, and other runs no longer see that command. Since
+[#478](https://github.com/frostney/lwpt/issues/478), LWPT ends a command it
+runs under `--silent` when it receives SIGINT or SIGTERM, or Ctrl-C or
+Ctrl-Break on Windows ([ADR-0025](0025-cascading-process-tree-cancellation.md)),
+so the command does not outlive an interrupted LWPT. That still happens when
+LWPT is killed outright (SIGKILL, `TerminateProcess`), and when a signal sent
+to LWPT's process alone leaves a command without `--silent` running in LWPT's
+process group.

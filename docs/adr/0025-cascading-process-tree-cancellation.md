@@ -62,6 +62,8 @@ Forwarding is installed only on the `build` and `test` dispatch paths, before
 either command can create a managed tree. Commands such as `--version`, help,
 format, and install do not create the pipe or forwarding thread and cannot fail
 because those resources are unavailable.
+The 2026-11-30 amendment below extends this to every command that starts a
+managed tree.
 
 Every managed tree receives a random 128-bit channel token and two inherited
 anonymous pipes. The child-to-parent status pipe carries one bounded
@@ -200,3 +202,40 @@ instead of disguising the error as successful cleanup.
   malformed, token-mismatched, failed, and late acknowledgements fail closed
   and trigger owner-local hard escalation; arbitrary child programs retain the
   ordinary group/job cancellation path without an acknowledgement requirement.
+
+## Amendment — 2026-11-30: every command that starts a managed tree forwards
+
+Silent mode ([#149](https://github.com/frostney/lwpt/pull/149)) runs hooks and
+run tasks as managed trees in `install`, `add`, `remove`, `update` and `run`,
+and `health --hotspots` ([#138](https://github.com/frostney/lwpt/pull/138))
+runs its Git queries as managed trees. Neither installed forwarding, so SIGINT
+or SIGTERM, or Ctrl-C on Windows, ended LWPT and left the tree running: on
+Unix the terminal's SIGINT never reaches the tree's own process group, and on
+Windows the Job Object has no kill-on-close
+([#478](https://github.com/frostney/lwpt/issues/478)).
+
+The rule that forwarding is in place before a command can create a managed
+tree now holds for every command:
+
+- `build` and `test` still install forwarding as they dispatch. On Windows
+  that also restores Ctrl-C delivery before their first hook runs.
+- The LWPT executable enables installation on first use as it starts. Every
+  other command then installs forwarding in `TLWPTProcessTree.Execute`,
+  immediately before its first managed tree spawns, under the
+  process-handle guard that every spawn holds. The guard makes concurrent
+  first spawns install once and keeps any fork from copying the signal pipe
+  before it is close-on-exec. A failed installation fails that spawn, so no
+  managed tree runs without forwarding.
+- A command that starts no managed tree still creates no pipe or forwarding
+  thread, so `--version`, help, `format`, and an `install` without silent
+  hooks cannot fail because those resources are unavailable.
+- Programs that link the unit without enabling installation on first use,
+  such as in-process test programs, keep the signal dispositions they set.
+- A nested LWPT that installs on first use sends its hello frame just before
+  its first managed spawn instead of at startup. Until then it owns no tree
+  that its parent would wait for.
+
+Hooks and run tasks without `--silent` stay unmanaged in LWPT's own process
+group and console. A terminal Ctrl-C reaches them directly, but a signal to
+LWPT's process alone does not, and nothing can end any command when LWPT is
+killed outright (SIGKILL, `TerminateProcess`).
