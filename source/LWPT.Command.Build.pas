@@ -1612,7 +1612,14 @@ begin
         try
           Cache := TLWPTBuildCache.CreateDefault;
         except
-          on E: Exception do Cache := nil;
+          { ADR-0036: an unavailable cache, an untrusted root included,
+            is a warning and an uncached run, never a failure. }
+          on E: Exception do
+          begin
+            Cache := nil;
+            WriteLn(ErrOutput, 'warning: shared build cache is unavailable: ',
+              E.Message, '; building without it');
+          end;
         end;
       CompilerSelection := TLWPTCompilerSelection.Create(Man,
         ExtractFileDir(ExpandFileName(AManifestPath)), ACompilerHost);

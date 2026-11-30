@@ -68,6 +68,8 @@ type
     procedure TestRepairUnlinksCacheShardsWithoutFollowingThem;
     procedure TestLinkedLedgerIsNeitherTrustedNorFollowed;
     procedure TestLinkedLifecycleRootIsNotFollowed;
+    procedure TestLinkedLifecycleRootGetsNoIndex;
+    procedure TestLinkedLifecycleRootGetsNoManifest;
     procedure TestLinkedManifestIsNotDebited;
     procedure TestLinkedManifestShardIsNotDebited;
     {$ENDIF}
@@ -1761,6 +1763,75 @@ begin
   Expect<Boolean>(FileExists(Kept)).ToBe(True);
 end;
 
+procedure TCacheLifecycleContract.TestLinkedLifecycleRootGetsNoIndex;
+var
+  Lifecycle: TLWPTCacheLifecycle;
+  Mutation: TObject;
+  Outside: string;
+  Raised: Boolean;
+begin
+  { The index is published by path: with the lifecycle root linked
+    elsewhere, touching an object must not write an index, or the
+    temporary root it is staged in, at the link's target. }
+  Outside := FScratch + '/outside-index';
+  ForceDirectories(Outside);
+  ForceDirectories(FCacheRoot);
+  if FpSymlink(PChar(Outside), PChar(FCacheRoot + '/lifecycle')) <> 0 then
+    raise Exception.Create('failed to link the lifecycle fixture');
+  Lifecycle := TLWPTCacheLifecycle.Create(FCacheRoot,
+    DEPENDENCY_ARCHIVE_NAMESPACE);
+  Mutation := Lifecycle.AcquireMutation;
+  Raised := False;
+  try
+    try
+      Lifecycle.TouchObjectLocked('sha256:' + StringOfChar('d', 64));
+    except
+      on E: ELWPTCacheLifecycleError do
+        Raised := Pos('must not contain a link', E.Message) > 0;
+    end;
+  finally
+    Mutation.Free;
+    Lifecycle.Free;
+  end;
+  Expect<Boolean>(Raised).ToBe(True);
+  Expect<Boolean>(FileExists(Outside + '/index')).ToBe(False);
+  Expect<Boolean>(DirectoryExists(Outside + '/tmp')).ToBe(False);
+end;
+
+procedure TCacheLifecycleContract.TestLinkedLifecycleRootGetsNoManifest;
+var
+  Lifecycle: TLWPTCacheLifecycle;
+  Mutation: TObject;
+  Outside: string;
+  Raised: Boolean;
+begin
+  { An object's control manifest is published by path too. }
+  Outside := FScratch + '/outside-manifests';
+  ForceDirectories(Outside);
+  ForceDirectories(FCacheRoot);
+  if FpSymlink(PChar(Outside), PChar(FCacheRoot + '/lifecycle')) <> 0 then
+    raise Exception.Create('failed to link the lifecycle fixture');
+  Lifecycle := TLWPTCacheLifecycle.Create(FCacheRoot,
+    DEPENDENCY_ARCHIVE_NAMESPACE);
+  Mutation := Lifecycle.AcquireMutation;
+  Raised := False;
+  try
+    try
+      RecordFabricatedObject(Lifecycle, FCacheRoot + '/dependency-archives',
+        'e', 100);
+    except
+      on E: ELWPTCacheLifecycleError do
+        Raised := Pos('must not contain a link', E.Message) > 0;
+    end;
+  finally
+    Mutation.Free;
+    Lifecycle.Free;
+  end;
+  Expect<Boolean>(Raised).ToBe(True);
+  Expect<Boolean>(DirectoryExists(Outside + '/manifests')).ToBe(False);
+  Expect<Boolean>(FileExists(Outside + '/index')).ToBe(False);
+end;
+
 procedure TCacheLifecycleContract.TestLinkedManifestIsNotDebited;
 var
   Digest, Manifest, Outside: string;
@@ -1963,6 +2034,10 @@ begin
     TestLinkedLedgerIsNeitherTrustedNorFollowed);
   Test('a linked lifecycle root is not followed by the ledger',
     TestLinkedLifecycleRootIsNotFollowed);
+  Test('a linked lifecycle root gets no index written through it',
+    TestLinkedLifecycleRootGetsNoIndex);
+  Test('a linked lifecycle root gets no object manifest written through it',
+    TestLinkedLifecycleRootGetsNoManifest);
   Test('removing a linked manifest debits none of its target',
     TestLinkedManifestIsNotDebited);
   Test('a manifest below a linked shard debits nothing',

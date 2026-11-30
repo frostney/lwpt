@@ -313,9 +313,19 @@ directory) that every project on the machine shares. One aggregate byte budget
 (`LWPT_CACHE_MAX_BYTES`) covers all of its namespaces; admission evicts least
 recently used objects, and `lwpt repair` is its only maintenance path. Its
 paths never enter committed state, and its absence is never a correctness
-failure.
+failure. A root another user owns or can change counts as absent (see
+**Trusted cache root**).
 *Avoid*: "global cache", "store" alone, "archives" (archives are committed
 project state).
+
+**Trusted cache root**:
+A shared cache root that no other user can change: on Unix, the user's own
+directory, writable by no other user, below directories that belong to the
+user or root and that others cannot write unless they are sticky, holding
+only the user's own private entries. LWPT uses only a trusted root; any
+other is reported and treated as an unavailable cache, and `lwpt repair`
+leaves it unchanged (ADR-0036 amendment).
+*Avoid*: "safe cache", "secure cache dir", "cache permissions check".
 
 **Usage ledger**:
 The shared cache's `lifecycle/usage` control file: the byte total the last

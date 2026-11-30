@@ -10,6 +10,7 @@ uses
   Classes,
   SysUtils,
 
+  LWPT.CacheTrust,
   LWPT.Core,
   LWPT.ProducerLease;
 
@@ -467,6 +468,24 @@ begin
   AEntries.Insert(Low, AName + '=' + AValue);
 end;
 
+{ Raises unless the lifecycle root, its temporary root, every directory
+  between the cache root and APath, and APath itself are free of links: a
+  control file is published by path, so a linked lifecycle directory would
+  carry the write outside the cache. Callers check before they create the
+  directories and again before the rename. }
+function HasLinkedAncestor(const ACacheRoot, APath: string): Boolean;
+  forward;
+
+procedure RequireUnlinkedLifecycleWrite(const ACacheRoot, APath: string);
+begin
+  if IsDirSymlinkOrJunction(LifecycleRoot(ACacheRoot))
+     or IsDirSymlinkOrJunction(LifecycleTemporaryRoot(ACacheRoot))
+     or HasLinkedAncestor(ACacheRoot, APath)
+     or IsDirSymlinkOrJunction(APath) then
+    raise ELWPTCacheLifecycleError.CreateFmt(
+      'shared-cache lifecycle path must not contain a link: %s', [APath]);
+end;
+
 procedure WriteIndex(const ACacheRoot: string; const ASequence: Int64;
   const AEntries: TStringList);
 var
@@ -485,7 +504,9 @@ begin
     { Each entry is already its name, the separator and its value. }
     for Index := 0 to AEntries.Count - 1 do
       Lines.Add('entry.' + AEntries[Index]);
+    RequireUnlinkedLifecycleWrite(ACacheRoot, IndexPath(ACacheRoot));
     ForceDirectories(LifecycleTemporaryRoot(ACacheRoot));
+    RequireUnlinkedLifecycleWrite(ACacheRoot, IndexPath(ACacheRoot));
     { One write of the whole text: TStrings.SaveToStream writes each line
       and each line break separately, two system calls per index entry on
       every access. }
@@ -801,9 +822,13 @@ begin
     Lines.Add('digest=' + LowerCase(ADigest));
     Lines.Add('size=' + IntToStr(ASize));
     Lines.Add('object=' + AObjectPath);
+    RequireUnlinkedLifecycleWrite(ACacheRoot, ManifestPath(ACacheRoot,
+      ANamespace, ADigest));
     ForceDirectories(ExtractFileDir(ManifestPath(ACacheRoot,
       ANamespace, ADigest)));
     ForceDirectories(LifecycleTemporaryRoot(ACacheRoot));
+    RequireUnlinkedLifecycleWrite(ACacheRoot, ManifestPath(ACacheRoot,
+      ANamespace, ADigest));
     AtomicWriteText(ManifestPath(ACacheRoot, ANamespace, ADigest),
       LifecycleTemporaryRoot(ACacheRoot), Lines);
   finally
@@ -1713,6 +1738,7 @@ var
 begin
   inherited Create;
   FCacheRoot := ExcludeTrailingPathDelimiter(ExpandFileName(ACacheRoot));
+  RequireTrustedCacheRoot(FCacheRoot);
   FNamespace := ANamespace;
   Budget := ResolveCacheMaxBytes;
   if Budget < 0 then
@@ -2157,6 +2183,7 @@ begin
   DependencyRoot := IncludeTrailingPathDelimiter(CacheRoot)
     + DEPENDENCY_NAMESPACE;
   if not DirectoryExists(CacheRoot) then Exit;
+  RequireTrustedCacheRoot(CacheRoot);
   ALeasesReclaimed := RepairProducerLeases(CacheRoot, LivePreserved);
   Report := Default(TLWPTCacheRepairReport);
   Coordinator := TLWPTProducerLeaseCoordinator.Create(
@@ -2194,6 +2221,7 @@ begin
   DependencyRoot := IncludeTrailingPathDelimiter(CacheRoot)
     + DEPENDENCY_NAMESPACE;
   BuildRoot := IncludeTrailingPathDelimiter(CacheRoot) + BUILD_NAMESPACE;
+  RequireTrustedCacheRoot(CacheRoot);
   InitialBytes := DirectoryBytes(CacheRoot);
   Result.BudgetBytes := ResolveCacheMaxBytes;
   Result.AbandonedLeasesReclaimed := RepairProducerLeases(CacheRoot,

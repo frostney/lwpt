@@ -191,7 +191,15 @@ for safe takeover, while heartbeat age alone cannot displace a live long-running
 compile. The default root is the platform cache location documented in
 [ADR-0036](../adr/0036-per-user-dependency-archive-cas.md), and
 `LWPT_CACHE_DIR` relocates the shared root for both dependency and build
-namespaces. `LWPT_CACHE_MAX_BYTES` sets one aggregate per-user byte budget for
+namespaces. LWPT uses a root only when no other user can change it: on Unix
+the root must be your own directory, writable by no other user, inside
+directories that belong to you or root and that others cannot write unless
+they are sticky, as `/tmp` is. Otherwise `build`, `test` and `install` warn
+with the root and the reason and run without the cache, and `repair` leaves
+the root unchanged; point `LWPT_CACHE_DIR` at a private directory, or tighten
+the one named (for example `chmod 700`). A root LWPT creates is owner-only.
+On Windows an override must allow writes only to you, SYSTEM and
+Administrators, as the default location does. `LWPT_CACHE_MAX_BYTES` sets one aggregate per-user byte budget for
 all regular files in that shared cache tree (10 GiB by default); projects
 cannot raise or partition it through `lwpt.toml`. Normal admission applies
 deterministic least-recently-used eviction and skips caching when an object

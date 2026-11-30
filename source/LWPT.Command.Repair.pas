@@ -17,6 +17,7 @@ uses
 
   LWPT.BuildSession,
   LWPT.CacheLifecycle,
+  LWPT.CacheTrust,
   LWPT.Core,
   LWPT.Install,
   LWPT.InstallLock,
@@ -118,12 +119,21 @@ begin
       ' without network access or version changes');
     { The upgrade reads the per-user archive store before the shared-cache
       step below: give it the same link safety that step gives. }
-    Removed := RemoveDependencyArchiveLinks(ResolveCacheRoot,
-      LeasesReclaimed);
-    if (Removed > 0) or (LeasesReclaimed > 0) then
-      WriteLn('repair: reclaimed ', LeasesReclaimed, ' abandoned producer ',
-        'lease(s) and removed ', Removed, ' linked or malformed per-user ',
-        'archive-store entr', Plural(Removed), ' before the upgrade');
+    try
+      Removed := RemoveDependencyArchiveLinks(ResolveCacheRoot,
+        LeasesReclaimed);
+      if (Removed > 0) or (LeasesReclaimed > 0) then
+        WriteLn('repair: reclaimed ', LeasesReclaimed, ' abandoned ',
+          'producer lease(s) and removed ', Removed, ' linked or malformed ',
+          'per-user archive-store entr', Plural(Removed),
+          ' before the upgrade');
+    except
+      { The upgrade's install then finds the archive store unavailable
+        too, and re-derives every module from the project's own state. }
+      on E: ELWPTCacheTrustError do
+        WriteLn(ErrOutput, 'warning: ', E.Message,
+          '; leaving it unchanged');
+    end;
     RunInstallTransaction(ACtx, itmSchemaUpgrade);
     Result := True;
   end
@@ -182,6 +192,8 @@ var
   WorkerLines : TStringList;
   WorkerSnapshot : TLWPTWorkerBudgetSnapshot;
   CacheReport: TLWPTCacheRepairReport;
+  CacheRepaired: Boolean;
+  CacheSummary: string;
   Reclaimed, i : Integer;
   RetiredRemoved, RetiredInUse : Integer;
 begin
@@ -249,34 +261,56 @@ begin
     WorkerLines.Free;
   end;
 
-  CacheReport := RepairSharedCache(ResolveCacheRoot);
-  WriteLn('repair: shared cache ', CacheReport.BytesAfter, ' byte(s) after ',
-    'repair; budget ', CacheReport.BudgetBytes, ' byte(s), reclaimed ',
-    CacheReport.BytesReclaimed, ' byte(s)');
-  WriteLn('repair: removed ', CacheReport.CorruptObjectsRemoved,
-    ' corrupt shared-cache object(s), ',
-    CacheReport.IncompleteEntriesRemoved, ' incomplete area(s), and ',
-    CacheReport.AbandonedLeasesReclaimed,
-    ' abandoned producer lease(s)');
-  WriteLn('repair: preserved ', CacheReport.LiveObjectsPreserved,
-    ' live shared-cache object(s) and ', CacheReport.LiveLeasesPreserved,
-    ' live producer lease(s)');
-  if CacheReport.IndexRebuilt then
-    WriteLn('repair: rebuilt the shared-cache LRU index from verified ',
-      'object manifests')
-  else
-    WriteLn('repair: verified the shared-cache LRU index');
+  { An untrusted root is left exactly as it is: repairing it would delete
+    or rewrite state another user controls (ADR-0036). }
+  CacheRepaired := False;
+  try
+    CacheReport := RepairSharedCache(ResolveCacheRoot);
+    CacheRepaired := True;
+  except
+    on E: ELWPTCacheTrustError do
+      WriteLn(ErrOutput, 'warning: ', E.Message,
+        '; skipping shared-cache recovery and leaving it unchanged');
+  end;
+  if CacheRepaired then
+  begin
+    WriteLn('repair: shared cache ', CacheReport.BytesAfter,
+      ' byte(s) after repair; budget ', CacheReport.BudgetBytes,
+      ' byte(s), reclaimed ', CacheReport.BytesReclaimed, ' byte(s)');
+    WriteLn('repair: removed ', CacheReport.CorruptObjectsRemoved,
+      ' corrupt shared-cache object(s), ',
+      CacheReport.IncompleteEntriesRemoved, ' incomplete area(s), and ',
+      CacheReport.AbandonedLeasesReclaimed,
+      ' abandoned producer lease(s)');
+    WriteLn('repair: preserved ', CacheReport.LiveObjectsPreserved,
+      ' live shared-cache object(s) and ', CacheReport.LiveLeasesPreserved,
+      ' live producer lease(s)');
+    if CacheReport.IndexRebuilt then
+      WriteLn('repair: rebuilt the shared-cache LRU index from verified ',
+        'object manifests')
+    else
+      WriteLn('repair: verified the shared-cache LRU index');
+  end;
 
   ReportRegistryDocumentStore;
 
-  if Upgraded then
-    WriteLn('repair complete. Project install recovery, per-user shared-cache '
-      + 'recovery, and the ', LOCKFILE, ' schema upgrade completed; commit ',
-      LOCKFILE, '.')
+  if CacheRepaired then
+    CacheSummary := 'per-user shared-cache recovery'
   else
+    CacheSummary := 'per-user shared-cache recovery skipped for an '
+      + 'untrusted root';
+  if Upgraded then
+    WriteLn('repair complete. Project install recovery, ', CacheSummary,
+      ', and the ', LOCKFILE, ' schema upgrade completed; commit ',
+      LOCKFILE, '.')
+  else if CacheRepaired then
     WriteLn('repair complete. Project install recovery and per-user '
       + 'shared-cache recovery completed; committed project state changed '
-      + 'only if an interrupted install was rolled back.');
+      + 'only if an interrupted install was rolled back.')
+  else
+    WriteLn('repair complete. Project install recovery completed, ',
+      CacheSummary, '; committed project state changed only if an ',
+      'interrupted install was rolled back.');
 end;
 
 end.
