@@ -202,8 +202,10 @@ links. If the LWPT process is killed while its command keeps running,
 its marker dies with it, and other runs no longer see that command. Since
 [#478](https://github.com/frostney/lwpt/issues/478), LWPT ends a command it
 runs under `--silent` when it receives SIGINT or SIGTERM, or Ctrl-C or
-Ctrl-Break on Windows ([ADR-0025](0025-cascading-process-tree-cancellation.md)),
-so the command does not outlive an interrupted LWPT. That still happens when
-LWPT is killed outright (SIGKILL, `TerminateProcess`), and when a signal sent
-to LWPT's process alone leaves a command without `--silent` running in LWPT's
-process group.
+Ctrl-Break on Windows ([ADR-0025](0025-cascading-process-tree-cancellation.md)).
+A command can still outlive LWPT in two ways. A `--silent` command keeps
+running when LWPT ends by a signal or console event it does not forward:
+SIGKILL, SIGHUP when its terminal closes, SIGQUIT, `TerminateProcess`, or a
+console close, logoff or shutdown. A command without `--silent` keeps running
+in LWPT's process group when a signal reaches LWPT's process alone, or when
+LWPT is killed outright.

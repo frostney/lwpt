@@ -8,10 +8,11 @@
 
   This program doubles as that command: run with ChildArgument and "hold",
   it publishes its PID, ignores Ctrl-C and Ctrl-Break on Windows, and sleeps
-  far longer than any check below. Each test sends the interrupt only to the
-  LWPT process it started, then requires that LWPT ended the command. The
-  command's PID comes from its own payload, and the test stops only that
-  PID and the LWPT process it started. }
+  far longer than any check below. Each test interrupts only processes it
+  started: LWPT's own process group or PID on Unix, a console of its own on
+  Windows. It then requires that LWPT ended the command. Cleanup stops the
+  command by the PID from its own payload only while that command is known
+  to run, and otherwise only the processes the test started. }
 program ManagedTreeInterrupt.Test;
 
 {$mode delphi}{$H+}
@@ -80,8 +81,7 @@ type
 
 function TomlString(const AValue: string): string;
 begin
-  Result := '"' + StringReplace(StringReplace(AValue, '\', '\\',
-    [rfReplaceAll]), '"', '\"', [rfReplaceAll]) + '"';
+  Result := '"' + TomlEscape(AValue) + '"';
 end;
 
 {$IFDEF MSWINDOWS}
@@ -156,10 +156,12 @@ begin
   Result := not ProcessIsLive(APID);
 end;
 
-function HoldCommand(const APIDFile: string): string;
+{ The command and args keys, joined by ASeparator: ', ' inside an inline
+  table, a line ending in a section. }
+function HoldCommand(const APIDFile, ASeparator: string): string;
 begin
   Result := 'command = ' + TomlString(ExpandFileName(ParamStr(0)))
-    + ', args = [' + TomlString(ChildArgument) + ', "hold", '
+    + ASeparator + 'args = [' + TomlString(ChildArgument) + ', "hold", '
     + TomlString(APIDFile) + ']';
 end;
 
@@ -187,9 +189,7 @@ begin
     + 'version = "0.0.0"' + LineEnding
     + LineEnding
     + '[hold]' + LineEnding
-    + 'command = ' + TomlString(ExpandFileName(ParamStr(0))) + LineEnding
-    + 'args = [' + TomlString(ChildArgument) + ', "hold", '
-    + TomlString(FPIDFile) + ']' + LineEnding);
+    + HoldCommand(FPIDFile, LineEnding) + LineEnding);
 end;
 
 procedure TManagedTreeInterrupt.WriteHookProject;
@@ -200,7 +200,7 @@ begin
     + 'version = "0.0.0"' + LineEnding
     + LineEnding
     + '[postinstall]' + LineEnding
-    + 'hold = { ' + HoldCommand(FPIDFile) + ' }' + LineEnding);
+    + 'hold = { ' + HoldCommand(FPIDFile, ', ') + ' }' + LineEnding);
 end;
 
 function TManagedTreeInterrupt.ChildEnvironment: TStringArray;
@@ -223,7 +223,7 @@ var
   Argument, Output, Errors: string;
   HoldPID: Integer;
   Lwpt: TProcess;
-  Exited: Boolean;
+  Exited, Gone: Boolean;
 begin
   HoldPID := -1;
   Output := '';
@@ -252,7 +252,10 @@ begin
         + Output + Errors);
     { The raw wait status: LWPT ends with the signal it received. }
     Expect<Integer>(Lwpt.ExitStatus).ToBe(ASignal);
-    Expect<Boolean>(WaitUntilGone(HoldPID)).ToBe(True);
+    Gone := WaitUntilGone(HoldPID);
+    { A PID that is gone may already name another process. }
+    if Gone then HoldPID := -1;
+    Expect<Boolean>(Gone).ToBe(True);
   finally
     TerminateProcessID(HoldPID);
     if Lwpt.Running then TerminateChildProcess(Lwpt);
@@ -322,6 +325,8 @@ begin
     if not WaitForChildExit(Lwpt, ExitMilliseconds) then Exit(6);
     if DWORD(Lwpt.ExitStatus) <> ControlExitCode then Exit(7);
     if not WaitUntilGone(HoldPID) then Exit(8);
+    { A PID that is gone may already name another process. }
+    HoldPID := -1;
     Result := 0;
   finally
     TerminateProcessID(HoldPID);
@@ -330,13 +335,14 @@ begin
   end;
 end;
 
+{ The controller stops the command it found running. If the controller
+  itself has to be ended, its Job Object takes LWPT and the command with
+  it. }
 procedure TManagedTreeInterrupt.TestCtrlCEndsSilentRunTask;
 var
   Controller: TProcess;
-  HoldPID: Integer;
 begin
   WriteRunTaskProject;
-  HoldPID := -1;
   Controller := TProcess.Create(nil);
   try
     Controller.Executable := ExpandFileName(ParamStr(0));
@@ -350,11 +356,8 @@ begin
     if not WaitForChildExit(Controller,
       QWord(StartupMilliseconds + 2 * ExitMilliseconds)) then
       Fail('the console controller did not exit');
-    if PayloadIsReadable(FPIDFile) then
-      HoldPID := StrToInt(Trim(ReadPayloadText(FPIDFile)));
     Expect<Integer>(Controller.ExitStatus).ToBe(0);
   finally
-    TerminateProcessID(HoldPID);
     if Controller.Running then TerminateChildProcess(Controller);
     Controller.Free;
   end;

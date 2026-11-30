@@ -231,11 +231,14 @@ tree now holds for every command:
   hooks cannot fail because those resources are unavailable.
 - Programs that link the unit without enabling installation on first use,
   such as in-process test programs, keep the signal dispositions they set.
-- A nested LWPT that installs on first use sends its hello frame just before
-  its first managed spawn instead of at startup. Until then it owns no tree
-  that its parent would wait for.
+- A nested LWPT other than `build` or `test` now sends its hello frame just
+  before its first managed spawn, where it previously sent none. Until then
+  it owns no tree that its parent would wait for.
 
-Hooks and run tasks without `--silent` stay unmanaged in LWPT's own process
-group and console. A terminal Ctrl-C reaches them directly, but a signal to
-LWPT's process alone does not, and nothing can end any command when LWPT is
-killed outright (SIGKILL, `TerminateProcess`).
+Forwarding still covers only SIGINT and SIGTERM, and Ctrl-C and Ctrl-Break on
+Windows. When LWPT ends any other way (SIGKILL, SIGHUP when its terminal
+closes, SIGQUIT, `TerminateProcess`, or a console close, logoff or shutdown),
+a managed tree can keep running, for every command. Hooks and run tasks
+without `--silent` stay unmanaged in LWPT's own process group and console. A
+terminal Ctrl-C reaches them directly, but a signal to LWPT's process alone
+does not.
