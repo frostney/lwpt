@@ -91,6 +91,12 @@ type
   end;
 
 procedure InstallProcessTreeSignalForwarding;
+{ Makes every later managed tree install signal forwarding immediately before
+  it spawns, if nothing has installed it yet, so a command that starts a
+  managed tree ends it when it is interrupted or terminated. The program
+  calls it once at startup; in-process test programs that start trees
+  without it keep the signal dispositions they set. }
+procedure InstallProcessTreeSignalForwardingOnFirstTree;
 { Spawns under LWPT.Core's process-handle inheritance guard. Like
   TLWPTProcessTree.Execute, it makes the parent's ends of the child's pipes
   close-on-exec before releasing the guard, so no later spawn inherits them. }
@@ -266,6 +272,9 @@ var
   ActiveProcessTrees: TList;
   ActiveProcessTreesCriticalSection: TRTLCriticalSection;
   SignalForwardingInstalled: Boolean = False;
+  { Set at program startup, before any thread runs; read under the
+    process-handle setup guard. }
+  SignalForwardingOnFirstTree: Boolean = False;
   { Shutdown handshake between the asynchronous signal or console-control
     handlers, the forwarder threads, and unit finalization; see
     AdmitForwardingHandler. A forwarder sets ForwardingInProgress once it has
@@ -1280,6 +1289,10 @@ begin
     FPC cannot restrict inheritance to an explicit descriptor/handle list. }
   BeginProcessHandleSetup;
   try
+    { Under the guard every spawn holds, so concurrent first trees install
+      once and no fork copies the signal pipe before it is close-on-exec. }
+    if SignalForwardingOnFirstTree and not SignalForwardingInstalled then
+      InstallProcessTreeSignalForwarding;
     CreateAcknowledgementChannels;
     try
       MarkManagedChild;
@@ -2337,6 +2350,12 @@ begin
   AForwarder.Start;
 end;
 
+procedure InstallProcessTreeSignalForwardingOnFirstTree;
+begin
+  SignalForwardingOnFirstTree := True;
+  ReadWriteBarrier;
+end;
+
 procedure InstallProcessTreeSignalForwarding;
 {$IFDEF UNIX}
 var
@@ -2528,6 +2547,10 @@ var
   Sentinel: LongInt;
   {$ENDIF}
 begin
+  { A tree started during finalization must not install forwarding again.
+    No lock: shutdown keeps every wait bounded. }
+  SignalForwardingOnFirstTree := False;
+  ReadWriteBarrier;
   if not SignalForwardingInstalled then Exit;
   { Admit no further handler. Once the count drains, every admitted handler
     has queued its wake-up, and shutdown's wake-ups follow them. A handler
