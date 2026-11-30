@@ -873,6 +873,11 @@ var
   VersionFlag : TTopLevelFlag;
   RunCommand : TSubcommand;
 begin
+  { Build and test install forwarding as they dispatch. Every other command
+    installs it as it starts its first managed tree (a hook or run task under
+    --silent, a health Git query), so an interrupted command ends that tree
+    instead of leaving it running (ADR-0025). }
+  InstallProcessTreeSignalForwardingOnFirstTree;
   Registry := TSubcommandRegistry.Create;
   OutputRenderer := TLWPTOutputRenderer.Create;
   SetActiveOutputRenderer(OutputRenderer);
