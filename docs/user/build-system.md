@@ -193,16 +193,21 @@ compile. The default root is the platform cache location documented in
 `LWPT_CACHE_DIR` relocates the shared root for both dependency and build
 namespaces. LWPT uses a root only when no other user can change it. On Unix
 the root, with any links resolved, must be your own directory, writable by no
-other user; the directories above it must belong to you or root, and others
-must not be able to write them unless they are sticky, as `/tmp` is; and the
-entries directly in it must be yours (and, if others can enter the root, not
-writable by them). Group write counts only for a group other than your own
-private group. Otherwise `build`, `test` and `install` warn with the root and
-the reason and run without the cache, and `repair` leaves the root unchanged;
-point `LWPT_CACHE_DIR` at a private directory, or fix the path the warning
-names (for example `chmod 700` on the root). A root LWPT creates is
-owner-only. Windows runs no such check: an override there must allow writes
-only to you, SYSTEM and Administrators, as the default location does. `LWPT_CACHE_MAX_BYTES` sets one aggregate per-user byte budget for
+other user, and the directories above it must belong to you or root, and
+others must not be able to write them unless they are sticky, as `/tmp` is.
+Group write counts only for a group other than your own private group. When
+others can enter the root, as they can a `0755` root an earlier LWPT release
+created, everything in it must be yours and closed to them, and LWPT then
+makes the root `0700`; in an owner-only root, the entries directly in it must
+be yours. Otherwise `build`, `test` and `install` warn with the root and the
+reason and run without the cache, and `repair` leaves the root unchanged.
+Fix the path the warning names and empty the root, or point `LWPT_CACHE_DIR`
+at a fresh private directory: the cache is disposable, and what others could
+change in it cannot be vouched for. On Unix, a root LWPT creates is
+owner-only (`0700`). Windows runs no such check: an override there must
+allow writes only to you, SYSTEM and Administrators, as the default location
+does. `build` and `test` warn, with the reason, whenever the cache cannot be
+opened. `LWPT_CACHE_MAX_BYTES` sets one aggregate per-user byte budget for
 all regular files in that shared cache tree (10 GiB by default); projects
 cannot raise or partition it through `lwpt.toml`. Normal admission applies
 deterministic least-recently-used eviction and skips caching when an object

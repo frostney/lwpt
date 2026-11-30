@@ -48,7 +48,10 @@ type
     procedure TestChildMustBeOwnedAndPrivate;
     procedure TestEnclosedChildNeedsOnlyItsOwner;
     procedure TestRootEnterableByOthers;
+    procedure TestPrivateGroupRecords;
     {$IFDEF UNIX}
+    procedure TestOpenNestedDirectoryOfEnterableRootIsRefused;
+    procedure TestEnterableRootIsMadePrivate;
     procedure TestPrivateGroupHasFixedAnswers;
     procedure TestMissingMiddleDirectoryUnderOpenParentIsNotCreated;
     procedure TestStoreUsesTheResolvedRoot;
@@ -100,6 +103,7 @@ begin
   FpChmod(FScratch + '/world-root', &700);
   FpChmod(FScratch + '/group-root', &700);
   FpChmod(FScratch + '/enclosed/build-results', &700);
+  FpChmod(FScratch + '/enterable-open/build-results/refs/sha256/ab', &755);
   {$ENDIF}
   RecursiveDelete(FScratch);
 end;
@@ -219,6 +223,42 @@ begin
     .ToBe(False);
 end;
 
+procedure TCacheTrustContract.TestPrivateGroupRecords;
+const
+  NO_MEMBERS: array[0..0] of string = ('');
+var
+  Empty: array of string;
+  OnlyUser, WithOther: array of Cardinal;
+begin
+  SetLength(Empty, 0);
+  SetLength(OnlyUser, 1);
+  OnlyUser[0] := USER_ID;
+  SetLength(WithOther, 2);
+  WithOther[0] := USER_ID;
+  WithOther[1] := OTHER_USER_ID;
+  { The user's primary group, named like the user, nobody else in it. }
+  Expect<Boolean>(CacheGroupRecordsArePrivate(PRIVATE_GROUP_ID, USER_ID,
+    'alice', PRIVATE_GROUP_ID, 'alice', ['alice'], OnlyUser)).ToBe(True);
+  Expect<Boolean>(CacheGroupRecordsArePrivate(PRIVATE_GROUP_ID, USER_ID,
+    'alice', PRIVATE_GROUP_ID, 'alice', Empty, OnlyUser)).ToBe(True);
+  { Not the user's primary group. }
+  Expect<Boolean>(CacheGroupRecordsArePrivate(PRIVATE_GROUP_ID, USER_ID,
+    'alice', SHARED_GROUP_ID, 'alice', Empty, OnlyUser)).ToBe(False);
+  { A shared primary group such as staff or users: another name. }
+  Expect<Boolean>(CacheGroupRecordsArePrivate(SHARED_GROUP_ID, USER_ID,
+    'alice', SHARED_GROUP_ID, 'staff', Empty, OnlyUser)).ToBe(False);
+  { Another supplementary member. }
+  Expect<Boolean>(CacheGroupRecordsArePrivate(PRIVATE_GROUP_ID, USER_ID,
+    'alice', PRIVATE_GROUP_ID, 'alice', ['alice', 'bob'], OnlyUser))
+    .ToBe(False);
+  { Another account whose primary group it is. }
+  Expect<Boolean>(CacheGroupRecordsArePrivate(PRIVATE_GROUP_ID, USER_ID,
+    'alice', PRIVATE_GROUP_ID, 'alice', Empty, WithOther)).ToBe(False);
+  { No user name to compare with. }
+  Expect<Boolean>(CacheGroupRecordsArePrivate(PRIVATE_GROUP_ID, USER_ID,
+    '', PRIVATE_GROUP_ID, '', NO_MEMBERS, OnlyUser)).ToBe(False);
+end;
+
 {$IFDEF UNIX}
 function TCacheTrustContract.TrustProblem(const APath: string): string;
 begin
@@ -262,6 +302,8 @@ begin
   end;
   Expect<Boolean>(DirectoryExists(Root)).ToBe(True);
   Expect<Cardinal>(ModeOf(Root)).ToBe(&700);
+  { A missing parent is never made open to others, whatever the umask. }
+  Expect<Cardinal>(ModeOf(FScratch + '/created')).ToBe(&755);
   { An existing private root stays as it is. }
   Expect<string>(TrustProblem(Root)).ToBe('');
 end;
@@ -352,6 +394,38 @@ begin
   Expect<string>(TrustProblem(Root)).ToBe('');
 end;
 
+procedure TCacheTrustContract.TestOpenNestedDirectoryOfEnterableRootIsRefused;
+var
+  Nested, Root: string;
+begin
+  { Others can enter a 0755 root, so a shard LWPT once made 0777 under
+    umask 000 is open to them however deep it lies. }
+  Root := FScratch + '/enterable-open';
+  MakeDirectory(Root, &755);
+  MakeDirectory(Root + '/build-results/refs/sha256', &755);
+  Nested := Root + '/build-results/refs/sha256/ab';
+  MakeDirectory(Nested, &777);
+  Expect<string>(TrustProblem(Root)).ToBe('shared cache root ' + Root
+    + ' is not trusted: its entry ' + Nested + ' is writable by other users '
+    + '(mode 0777)');
+  { A refused root is left as it was. }
+  Expect<Cardinal>(ModeOf(Root)).ToBe(&755);
+  FpChmod(Nested, &755);
+end;
+
+procedure TCacheTrustContract.TestEnterableRootIsMadePrivate;
+var
+  Root: string;
+begin
+  { Every root an older LWPT made under umask 022 is 0755. Once its whole
+    tree is vouched for, it is closed for good. }
+  Root := FScratch + '/enterable-closed';
+  MakeDirectory(Root, &755);
+  MakeDirectory(Root + '/build-results/refs/sha256/ab', &755);
+  Expect<string>(TrustProblem(Root)).ToBe('');
+  Expect<Cardinal>(ModeOf(Root)).ToBe(&700);
+end;
+
 procedure TCacheTrustContract.TestOpenChildOfEnclosedRootIsAccepted;
 var
   Root: string;
@@ -434,6 +508,8 @@ begin
     TestEnclosedChildNeedsOnlyItsOwner);
   Test('a root is enterable by others through other or shared-group search',
     TestRootEnterableByOthers);
+  Test('a private group is the user''s own primary group with no one else',
+    TestPrivateGroupRecords);
   {$IFDEF UNIX}
   Test('a missing root is created owner-only',
     TestMissingRootIsCreatedOwnerOnly);
@@ -449,6 +525,10 @@ begin
     TestOpenChildIsRefused);
   Test('an open entry of an owner-only root is accepted',
     TestOpenChildOfEnclosedRootIsAccepted);
+  Test('an open directory at any depth of a root others can enter is '
+    + 'refused', TestOpenNestedDirectoryOfEnterableRootIsRefused);
+  Test('a root others can enter is made owner-only once its tree is '
+    + 'vouched for', TestEnterableRootIsMadePrivate);
   Test('the private-group predicate refuses unknown and superuser groups',
     TestPrivateGroupHasFixedAnswers);
   Test('nothing is created below an open parent, however deep the root',

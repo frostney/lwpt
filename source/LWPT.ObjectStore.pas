@@ -295,11 +295,14 @@ begin
   CacheRoot := NormalizeRoot(ACacheRoot);
   { The store works below the resolved, trusted root from here on, so a
     link along the configured spelling cannot be re-pointed later. }
-  TrustedRoot := TrustedCacheRoot(CacheRoot);
   if Copy(FRoot, 1, Length(CacheRoot) + 1)
-     = IncludeTrailingPathDelimiter(CacheRoot) then
-    FRoot := IncludeTrailingPathDelimiter(TrustedRoot)
-      + Copy(FRoot, Length(CacheRoot) + 2, MaxInt);
+     <> IncludeTrailingPathDelimiter(CacheRoot) then
+    raise ELWPTObjectStoreError.CreateFmt(
+      'object-store root %s is not below the shared cache root %s',
+      [FRoot, CacheRoot]);
+  TrustedRoot := TrustedCacheRoot(CacheRoot);
+  FRoot := IncludeTrailingPathDelimiter(TrustedRoot)
+    + Copy(FRoot, Length(CacheRoot) + 2, MaxInt);
   CacheRoot := TrustedRoot;
   NamespaceRoot := IncludeTrailingPathDelimiter(CacheRoot) + ANamespace;
   if IsDirSymlinkOrJunction(NamespaceRoot)

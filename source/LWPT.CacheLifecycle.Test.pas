@@ -72,6 +72,7 @@ type
     procedure TestLinkedLifecycleRootGetsNoManifest;
     procedure TestLinkedLifecycleStagingGetsNothing;
     procedure TestLinkedManifestsDirectoryGetsNoManifest;
+    procedure TestLinkedLifecycleStagingGetsNoLedger;
     procedure TestLinkedManifestIsNotDebited;
     procedure TestLinkedManifestShardIsNotDebited;
     {$ENDIF}
@@ -1902,6 +1903,37 @@ begin
   Expect<Boolean>(CacheBytes(Outside) = 0).ToBe(True);
 end;
 
+procedure TCacheLifecycleContract.TestLinkedLifecycleStagingGetsNoLedger;
+var
+  Lifecycle: TLWPTCacheLifecycle;
+  Mutation: TObject;
+  Outside: string;
+begin
+  { The usage ledger is staged in lifecycle/tmp too. With an index in place
+    and no ledger, a budget check measures and records a ledger, unless the
+    staging directory is a link, when it records none. }
+  Outside := FScratch + '/outside-ledger-staging';
+  ForceDirectories(Outside);
+  Lifecycle := TLWPTCacheLifecycle.Create(FCacheRoot,
+    DEPENDENCY_ARCHIVE_NAMESPACE);
+  Mutation := Lifecycle.AcquireMutation;
+  try
+    RecordFabricatedObject(Lifecycle, FCacheRoot + '/dependency-archives',
+      'b', 100);
+    SysUtils.DeleteFile(FCacheRoot + '/lifecycle/usage');
+    WipeDir(FCacheRoot + '/lifecycle/tmp');
+    if FpSymlink(PChar(Outside), PChar(FCacheRoot + '/lifecycle/tmp')) <> 0
+    then
+      raise Exception.Create('failed to link the lifecycle staging fixture');
+    Expect<Boolean>(Lifecycle.MakeRoomLocked(0)).ToBe(True);
+  finally
+    Mutation.Free;
+    Lifecycle.Free;
+  end;
+  Expect<Boolean>(FileExists(FCacheRoot + '/lifecycle/usage')).ToBe(False);
+  Expect<Boolean>(CacheBytes(Outside) = 0).ToBe(True);
+end;
+
 procedure TCacheLifecycleContract.TestLinkedManifestIsNotDebited;
 var
   Digest, Manifest, Outside: string;
@@ -2112,6 +2144,8 @@ begin
     + 'it', TestLinkedLifecycleStagingGetsNothing);
   Test('a linked manifests directory gets no object manifest written '
     + 'through it', TestLinkedManifestsDirectoryGetsNoManifest);
+  Test('a linked lifecycle staging directory gets no usage ledger written '
+    + 'through it', TestLinkedLifecycleStagingGetsNoLedger);
   Test('removing a linked manifest debits none of its target',
     TestLinkedManifestIsNotDebited);
   Test('a manifest below a linked shard debits nothing',

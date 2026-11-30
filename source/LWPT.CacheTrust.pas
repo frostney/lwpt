@@ -15,10 +15,16 @@
     or root, and is writable by no other user unless it is sticky (as `/tmp`
     is), because whoever can rename an ancestor's entries can swap the whole
     root;
-  - every entry directly inside the root is owned by the effective user,
-    and, when other users can enter the root, no such entry is writable by
-    another user. LWPT creates everything below the root itself, so a
-    foreign entry there can only be left from a time the root was open.
+  - when other users can enter the root, every entry below it, at any
+    depth, must be owned by the effective user and writable by no other
+    user; LWPT then makes the root owner-only (0700), so nothing below it
+    is reachable by anyone else again, whatever modes a permissive umask
+    gives what LWPT creates there later;
+  - in an owner-only root, every entry directly inside it must be owned by
+    the effective user: LWPT creates everything below the root itself, so a
+    foreign entry there is left from a time the root was open. Content
+    deeper in a root that was ever open to others cannot be vouched for;
+    such a root should be emptied.
 
   "Writable by another user" means the world-write bit, or the group-write
   bit for a group other than the user's private group. A user private group
@@ -100,6 +106,16 @@ function TrustedCacheRoot(const ACacheRoot: string): string;
 
 { TrustedCacheRoot for a caller that already holds the path it will use. }
 procedure RequireTrustedCacheRoot(const ACacheRoot: string);
+
+{ The private-group rule on records already read from the group and
+  password databases: AGroupID is AUserID's primary group (AUserPrimaryGroup)
+  and is named AUserName, every listed supplementary member is AUserName,
+  and no other account (APrimaryMemberIDs, the users whose primary group it
+  is) has it as its primary group. }
+function CacheGroupRecordsArePrivate(const AGroupID, AUserID: Cardinal;
+  const AUserName: string; const AUserPrimaryGroup: Cardinal;
+  const AGroupName: string; const AMembers: array of string;
+  const APrimaryMemberIDs: array of Cardinal): Boolean;
 
 {$IFDEF UNIX}
 { The default predicate, from the C library's group and password
@@ -219,6 +235,23 @@ begin
   end;
 end;
 
+function CacheGroupRecordsArePrivate(const AGroupID, AUserID: Cardinal;
+  const AUserName: string; const AUserPrimaryGroup: Cardinal;
+  const AGroupName: string; const AMembers: array of string;
+  const APrimaryMemberIDs: array of Cardinal): Boolean;
+var
+  Index: Integer;
+begin
+  Result := False;
+  if (AUserName = '') or (AUserPrimaryGroup <> AGroupID)
+     or (AGroupName <> AUserName) then Exit;
+  for Index := 0 to High(AMembers) do
+    if AMembers[Index] <> AUserName then Exit;
+  for Index := 0 to High(APrimaryMemberIDs) do
+    if APrimaryMemberIDs[Index] <> AUserID then Exit;
+  Result := True;
+end;
+
 procedure Refuse(const ARoot, AReason: string);
 begin
   { The reason can name an entry another user chose the name of. }
@@ -266,36 +299,46 @@ procedure CEndPwEnt; cdecl;
 function CacheGroupIsPrivate(const AGroupID, AUserID: Cardinal): Boolean;
 var
   Group: PCGroup;
+  GroupName, UserName: string;
   Member: PPAnsiCharArray;
+  Members: array of string;
+  PrimaryMemberIDs: array of Cardinal;
   User: PCPasswdPrefix;
-  UserName: AnsiString;
+  UserPrimaryGroup: Cardinal;
 begin
   Result := False;
   User := CGetPwUid(AUserID);
   if User = nil then Exit;
-  if User^.pw_gid <> AGroupID then Exit;
-  UserName := AnsiString(User^.pw_name);
+  UserName := string(AnsiString(User^.pw_name));
+  UserPrimaryGroup := User^.pw_gid;
   Group := CGetGrGid(AGroupID);
   if Group = nil then Exit;
-  if AnsiString(Group^.gr_name) <> UserName then Exit;
+  GroupName := string(AnsiString(Group^.gr_name));
+  SetLength(Members, 0);
   Member := Group^.gr_mem;
   if Member <> nil then
     while Member^ <> nil do
     begin
-      if AnsiString(Member^) <> UserName then Exit;
+      SetLength(Members, Length(Members) + 1);
+      Members[High(Members)] := string(AnsiString(Member^));
       Inc(Member);
     end;
+  SetLength(PrimaryMemberIDs, 0);
   CSetPwEnt;
   try
     repeat
       User := CGetPwEnt;
-      if (User <> nil) and (User^.pw_gid = AGroupID)
-         and (User^.pw_uid <> AUserID) then Exit;
+      if (User <> nil) and (User^.pw_gid = AGroupID) then
+      begin
+        SetLength(PrimaryMemberIDs, Length(PrimaryMemberIDs) + 1);
+        PrimaryMemberIDs[High(PrimaryMemberIDs)] := User^.pw_uid;
+      end;
     until User = nil;
   finally
     CEndPwEnt;
   end;
-  Result := True;
+  Result := CacheGroupRecordsArePrivate(AGroupID, AUserID, UserName,
+    UserPrimaryGroup, GroupName, Members, PrimaryMemberIDs);
 end;
 
 var
@@ -362,8 +405,10 @@ begin
   until False;
 end;
 
+{ The entries directly in an owner-only root: no other user can reach
+  them, so only an owner left from a time the root was open matters. }
 procedure CheckChildren(const ARoot, AResolved: string;
-  const ARole: TLWPTCacheTrustRole; const AUserID: Cardinal);
+  const AUserID: Cardinal);
 var
   Entry: TLWPTCacheTrustEntry;
   Problem: string;
@@ -378,9 +423,39 @@ begin
       if (Search.Name = '.') or (Search.Name = '..') then Continue;
       if not ReadEntry(IncludeTrailingPathDelimiter(AResolved)
            + Search.Name, Entry) then Continue;
-      Problem := CacheTrustEntryProblem(Entry, ARole, AUserID,
+      Problem := CacheTrustEntryProblem(Entry, ctrEnclosedChild, AUserID,
         MemoizedGroupIsPrivate);
       if Problem <> '' then Refuse(ARoot, Problem);
+    until FindNext(Search) <> 0;
+  finally
+    SysUtils.FindClose(Search);
+  end;
+end;
+
+{ Checks every entry below AResolved, without following links, against the
+  rule for a root other users can enter: each must be the user's and
+  writable by no other user. }
+procedure CheckTree(const ARoot, ADirectory: string;
+  const AUserID: Cardinal);
+var
+  Entry: TLWPTCacheTrustEntry;
+  Path, Problem: string;
+  Search: TSearchRec;
+begin
+  {$WARN SYMBOL_PLATFORM OFF}
+  if FindFirst(IncludeTrailingPathDelimiter(ADirectory) + '*',
+       faAnyFile or faSymLink, Search) <> 0 then Exit;
+  {$WARN SYMBOL_PLATFORM ON}
+  try
+    repeat
+      if (Search.Name = '.') or (Search.Name = '..') then Continue;
+      Path := IncludeTrailingPathDelimiter(ADirectory) + Search.Name;
+      if not ReadEntry(Path, Entry) then Continue;
+      Problem := CacheTrustEntryProblem(Entry, ctrChild, AUserID,
+        MemoizedGroupIsPrivate);
+      if Problem <> '' then Refuse(ARoot, Problem);
+      if Entry.IsDirectory and not Entry.IsLink then
+        CheckTree(ARoot, Path, AUserID);
     until FindNext(Search) <> 0;
   finally
     SysUtils.FindClose(Search);
@@ -436,7 +511,6 @@ end;
 
 function TrustedCacheRoot(const ACacheRoot: string): string;
 var
-  ChildRole: TLWPTCacheTrustRole;
   Entry: TLWPTCacheTrustEntry;
   Problem, Root: string;
   UserID: Cardinal;
@@ -458,10 +532,17 @@ begin
   if Problem <> '' then Refuse(Root, Problem);
   CheckAncestors(Root, Result, False, UserID);
   if CacheRootEnterableByOthers(Entry, UserID, MemoizedGroupIsPrivate) then
-    ChildRole := ctrChild
+  begin
+    { Others can reach the whole tree, and a directory LWPT created under a
+      permissive umask may be open to them. Vouch for every entry once,
+      then close the root so nothing below it is reachable again. }
+    CheckTree(Root, Result, UserID);
+    if FpChmod(Result, &700) <> 0 then
+      Refuse(Root, 'it cannot be made private ('
+        + SysErrorMessage(fpgeterrno) + ')');
+  end
   else
-    ChildRole := ctrEnclosedChild;
-  CheckChildren(Root, Result, ChildRole, UserID);
+    CheckChildren(Root, Result, UserID);
 end;
 {$ELSE}
 function TrustedCacheRoot(const ACacheRoot: string): string;

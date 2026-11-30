@@ -47,6 +47,9 @@ type
     procedure TestPlantedResultInOpenRootIsNotPublished;
     procedure TestTestAndInstallRunUncachedInOpenRoot;
     procedure TestRepairLeavesOpenRootUnchanged;
+    procedure TestRepairUpgradeLeavesOpenRootUnchanged;
+    procedure TestEnterableRootIsClosedAndCaches;
+    procedure TestOpenNestedShardIsRefused;
     {$ENDIF}
   end;
 
@@ -323,8 +326,9 @@ begin
   Expect<Boolean>(Pos('plain ran', Tested.Stdout) > 0).ToBe(True);
   RequireSuccess('install with an open cache root', Installed);
   Expect<Boolean>(Pos('warning: per-user dependency archive cache is '
-    + 'unavailable: shared cache root ' + CacheRoot + ' is not trusted',
-    Installed.Stderr) > 0).ToBe(True);
+    + 'unavailable: shared cache root ' + CacheRoot + ' is not trusted: it is '
+    + 'writable by other users (mode 0777); continuing with project-owned '
+    + 'archives', Installed.Stderr) > 0).ToBe(True);
   Expect<Boolean>(FileExists(ProjectRoot + '/lwpt.lock')).ToBe(True);
   { Nothing was created in the root, not even a directory. }
   Expect<Boolean>(HasAnyEntry(CacheRoot)).ToBe(False);
@@ -359,6 +363,106 @@ begin
   Expect<Boolean>(FileExists(Residue)).ToBe(True);
   Expect<Boolean>(DirectoryExists(CacheRoot + '/lifecycle')).ToBe(False);
 end;
+
+procedure TCacheTrust.TestRepairUpgradeLeavesOpenRootUnchanged;
+var
+  CacheRoot, ProjectRoot, Residue: string;
+  Repaired: TLwptResult;
+begin
+  { The schema-v3 upgrade cleans the archive store before it reads it;
+    with an open root it must leave the root alone and still upgrade. }
+  ProjectRoot := FScratch + '/upgrade-project';
+  CacheRoot := FScratch + '/upgrade-cache';
+  WriteProject(ProjectRoot, 'upgrade');
+  WriteTextFile(ProjectRoot + '/lwpt.lock', 'version = 3');
+  Residue := CacheRoot + '/dependency-archives/tmp/residue';
+  WriteTextFile(Residue, 'left by someone else');
+  if FpChmod(CacheRoot, &777) <> 0 then
+    raise Exception.Create('fixture: cannot open the cache root');
+  try
+    Repaired := RunLwpt(['repair'], ProjectRoot,
+      CacheEnvironment(CacheRoot));
+  finally
+    FpChmod(CacheRoot, &700);
+  end;
+  RequireSuccess('upgrading repair with an open cache root', Repaired);
+  Expect<Boolean>(Pos('warning: shared cache root ' + CacheRoot
+    + ' is not trusted: it is writable by other users (mode 0777); leaving '
+    + 'it unchanged', Repaired.Stderr) > 0).ToBe(True);
+  Expect<Boolean>(Pos('version = 4', ReadText(ProjectRoot + '/lwpt.lock'))
+    = 1).ToBe(True);
+  Expect<Boolean>(FileExists(Residue)).ToBe(True);
+  Expect<Boolean>(DirectoryExists(CacheRoot + '/lifecycle')).ToBe(False);
+end;
+
+function ModeOf(const APath: string): Cardinal;
+var
+  Info: BaseUnix.Stat;
+begin
+  if FpLStat(APath, Info) <> 0 then
+    raise Exception.CreateFmt('fixture: cannot stat %s', [APath]);
+  Result := Cardinal(Info.st_mode) and &7777;
+end;
+
+procedure TCacheTrust.TestEnterableRootIsClosedAndCaches;
+var
+  CacheRoot, ProjectRoot: string;
+  First, Second: TLwptResult;
+  PreviousMask: TMode;
+begin
+  { A 0755 root, as an older LWPT made it under umask 022. Under umask 000
+    the directories LWPT makes inside are open to everyone, so the root
+    must be closed before they are made, and the cache still hits. }
+  ProjectRoot := FScratch + '/enterable-project';
+  CacheRoot := FScratch + '/enterable-cache';
+  WriteProject(ProjectRoot, 'enterable');
+  ForceDirectories(CacheRoot);
+  if FpChmod(CacheRoot, &755) <> 0 then
+    raise Exception.Create('fixture: cannot set the cache root mode');
+  PreviousMask := FpUmask(0);
+  try
+    First := RunLwpt(['build', '--verbose'], ProjectRoot,
+      CacheEnvironment(CacheRoot));
+    Second := RunLwpt(['build', '--verbose'], ProjectRoot,
+      CacheEnvironment(CacheRoot));
+  finally
+    FpUmask(PreviousMask);
+  end;
+  RequireSuccess('first build in a 0755 root', First);
+  RequireSuccess('second build in a 0755 root', Second);
+  Expect<Cardinal>(ModeOf(CacheRoot)).ToBe(&700);
+  Expect<Boolean>(Pos('not trusted', First.Stderr + Second.Stderr) = 0)
+    .ToBe(True);
+  Expect<Boolean>(Pos('cache hit:', Second.Stdout) > 0).ToBe(True);
+end;
+
+procedure TCacheTrust.TestOpenNestedShardIsRefused;
+var
+  CacheRoot, Executable, ProjectRoot, Shard: string;
+  Built: TLwptResult;
+begin
+  { What an older LWPT left under umask 000 in a 0755 root: a shard others
+    can write, deep below entries that are not open themselves. }
+  ProjectRoot := FScratch + '/shard-project';
+  CacheRoot := FScratch + '/shard-cache';
+  WriteProject(ProjectRoot, 'shard');
+  Shard := CacheRoot + '/build-results/refs/sha256/ab';
+  ForceDirectories(Shard);
+  if (FpChmod(CacheRoot, &755) <> 0) or (FpChmod(Shard, &777) <> 0) then
+    raise Exception.Create('fixture: cannot set the cache modes');
+  try
+    Built := RunLwpt(['build'], ProjectRoot, CacheEnvironment(CacheRoot));
+  finally
+    FpChmod(Shard, &755);
+  end;
+  RequireSuccess('build with an open shard', Built);
+  Expect<Boolean>(Pos('shared cache root ' + CacheRoot + ' is not trusted: '
+    + 'its entry ' + Shard + ' is writable by other users (mode 0777); '
+    + 'building without it', Built.Stderr) > 0).ToBe(True);
+  Executable := ExpectedExe(ProjectRoot + '/build/hello');
+  Expect<string>(Trim(RunOutput(Executable))).ToBe('shard');
+  Expect<Cardinal>(ModeOf(CacheRoot)).ToBe(&755);
+end;
 {$ENDIF}
 
 procedure TCacheTrust.SetupTests;
@@ -372,6 +476,12 @@ begin
     TestTestAndInstallRunUncachedInOpenRoot);
   Test('repair leaves an open cache root unchanged',
     TestRepairLeavesOpenRootUnchanged);
+  Test('repair''s schema upgrade leaves an open cache root unchanged',
+    TestRepairUpgradeLeavesOpenRootUnchanged);
+  Test('a root others can enter is closed and still caches under umask 000',
+    TestEnterableRootIsClosedAndCaches);
+  Test('an open shard below a root others can enter is refused',
+    TestOpenNestedShardIsRefused);
   {$ENDIF}
 end;
 

@@ -468,11 +468,6 @@ begin
   AEntries.Insert(Low, AName + '=' + AValue);
 end;
 
-{ Raises unless the lifecycle root, its temporary root, every directory
-  between the cache root and APath, and APath itself are free of links: a
-  control file is published by path, so a linked lifecycle directory would
-  carry the write outside the cache. Callers check before they create the
-  directories and again before the rename. }
 function IndexByteSize(const ASequence: Int64;
   const AEntries: TStringList): Int64;
 var
@@ -1549,7 +1544,12 @@ begin
     for Index := 0 to AEntries.Count - 1 do
       if not ARemoved[Index] then Kept.Add(AEntries[Index]);
     if Kept.Count = 0 then
-      SysUtils.DeleteFile(IndexPath(ACacheRoot))
+    begin
+      { Removed by path too: through a linked lifecycle directory it is
+        left alone, as DropLedger leaves a ledger. }
+      if not LifecycleWriteHasLink(ACacheRoot, IndexPath(ACacheRoot)) then
+        SysUtils.DeleteFile(IndexPath(ACacheRoot));
+    end
     else
       WriteIndex(ACacheRoot, ASequence, Kept);
   finally
@@ -1840,7 +1840,12 @@ begin
     Index := Entries.IndexOfName(Key(ADigest));
     if Index >= 0 then Entries.Delete(Index);
     if Entries.Count = 0 then
-      SysUtils.DeleteFile(IndexPath(FCacheRoot))
+    begin
+      { Removed by path too: through a linked lifecycle directory it is
+        left alone, as DropLedger leaves a ledger. }
+      if not LifecycleWriteHasLink(FCacheRoot, IndexPath(FCacheRoot)) then
+        SysUtils.DeleteFile(IndexPath(FCacheRoot));
+    end
     else
       WriteIndex(FCacheRoot, Sequence, Entries);
     AccountLedger(FCacheRoot, LedgerTrusted, Ledger,
