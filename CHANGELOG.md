@@ -43,8 +43,6 @@ All notable changes to LWPT are documented in this file. The format follows [Kee
 
 ### Documentation
 
-- docs(changelog): note hook run records and session pruning in 0.10.1
-- docs(changelog): complete the 0.10.1 upgrade notes
 - docs: correct drift found while preparing the next release (#483)
 
 ### Internal
