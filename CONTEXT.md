@@ -32,6 +32,10 @@ The exact validated, include/exclude-filtered tree that the install transaction 
 The committed `.tar.gz` at `.lwpt/archives/<dep>-<safe-ref>.tar.gz` that produced a module. Source of truth for hash verification on `lwpt install --frozen`. Per ADR-0002 Z-both, archives live alongside extracted modules so a tampered modules tree is detectable.
 *Avoid*: "tarball" (acceptable in prose, but on disk it's an archive), "cache" (a cache is regenerable; archives are committed).
 
+**Replaced-archive pruning**:
+The deletion, inside an online *Install transaction*, of the archive that the previous lock referenced for a package that stays in the lock when the new lock refers to a different one. Plain `lwpt install` does it too, not only `add` (ADR-0054). It deletes nothing else: no module tree, and nothing of a package that left the lock. The deleted archive is journaled first, so a failure rolls it back and `lwpt repair` restores it after a crash.
+*Avoid*: "garbage collection", "cleanup" alone.
+
 **Source kind**:
 Where LWPT fetches a dependency from, named by its source string. One of `githost` (default host `github`; the `gitlab:` / `bitbucket:` prefixes or a custom `[sources.<name>]` host select the others), `url` (any `https://...` tarball), `local` (path or `local:` prefix), `workspace` (the [`workspace:` protocol](#workspace-protocol)), or `registry` (`registry:[<alias>/]<package>`, selected from a *Registry snapshot* through the root `[registries]` table). Auto-discovered workspaces enter the graph as `local` dependencies. See ADR-0009 and ADR-0051.
 *Avoid*: "protocol" (HTTPS is the protocol; the source kind is the URL-template + ref semantics), "repository type".
@@ -81,7 +85,7 @@ The curated set of FPC packages made available to a LWPT CI build target. Plural
 *Avoid*: "unit slice", "package slice", "exact RTL units", "completeness bug", "cross-compiled FPC" when the target uses a native FPC package layout.
 
 **Toolkit state**:
-Everything under `.lwpt/` at a project's root. `modules/` and `archives/` are committed zero-install state, including `archives/registry-proofs/`, the signed registry documents that prove each locked registry selection (a set derived from the lock). `tmp/` is the gitignored install workspace and rollback journal; `sessions/` is gitignored invocation-private compiler staging. `install.lock` is the install concurrency file, and `session-roots` records identity-verified relocated session namespaces for repair. The gitignored `workers/` is the worker-budget fallback when the per-user state directory is unwritable, and `registry/` is the default data directory of `lwpt registry`. Every published module is a *Module snapshot*, including local and workspace sources.
+Everything under `.lwpt/` at a project's root. `modules/` and `archives/` are committed zero-install state, including `archives/registry-proofs/`, the signed registry documents that prove each locked registry selection (a set derived from the lock). `tmp/` is the gitignored install workspace and rollback journal; `sessions/` is gitignored invocation-private compiler staging, and its `hook-runs/` directory holds the run records and in-flight markers of staleness-gated hooks and run tasks. `install.lock` is the install concurrency file, and `session-roots` records identity-verified relocated session namespaces for repair. The gitignored `workers/` is the worker-budget fallback when the per-user state directory is unwritable, and `registry/` is the default data directory of `lwpt registry`. Every published module is a *Module snapshot*, including local and workspace sources.
 *Avoid*: "node_modules" (npm-specific naming), "vendor dir" alone (`packages/` is the monorepo-internal "where packages live" — see *Package (graduated)*; `.lwpt/modules/` is the per-project installed-tree location, NOT a vendor dir in the historical Delphi/FreePascal sense).
 
 **Monorepo**:
@@ -248,7 +252,9 @@ contract also carries artifacts and dependency metadata).
 A root-owned runnable command with one or more lifecycle attachment points. An
 optional paired `inputs`/`output` declaration applies shared literal/glob
 staleness evaluation: every expression must match, a missing or older output
-runs, and a fresh output skips. Bare-string shorthand `"tools/generate"` means
+runs, and a fresh output skips only when the run record in
+`.lwpt/sessions/hook-runs/` also agrees (the declaration, the inputs' content
+and the output's content match the last successful run). Bare-string shorthand `"tools/generate"` means
 the direct no-argument command `{ command = "tools/generate" }`. Hooks run
 sequentially in insertion order, inherit the caller environment, and stop the
 phase on the first non-zero exit.
@@ -268,6 +274,14 @@ inventory is frozen before `[pretest]`; the hook may prepare a program's inputs
 but cannot add programs to the current invocation.
 *Avoid*: "test suite" (one program may register several suites), "test case"
 (a program contains cases), "test target" (target means an output platform).
+
+**Test discovery**:
+The walk that finds *Test programs*: the manifest's unit roots and the project root, for `*.Test.pas`. It skips `.lwpt/`, `build/` and `.git/` directories, nested Git repositories, and every path the project's Git ignore rules ignore. LWPT reads those rules itself and never runs `git` (ADR-0034, amended). A selector that names a skipped path fails before `[pretest]`.
+*Avoid*: "test scan", "test collection".
+
+**Test input record**:
+The content of the fixed set of compiler inputs that `lwpt test` records once `[pretest]` has finished, and checks again for every program before it runs. When anything changed, that program is reported as `VOID` with the first changed path, pending and running programs are cancelled, the whole run's results are void, and the command exits 1. Content decides, not timestamps. `lwpt build` has no such record.
+*Avoid*: "test snapshot", "test lock".
 
 **Test selector**:
 A project-root-relative positional argument to `lwpt test` that selects test
@@ -293,8 +307,8 @@ ownership and repair remain bound to exactly one project.
 A user-declared root-manifest callable addressed by `lwpt run <name>`. Any
 otherwise-unknown top-level section containing `command` becomes a task, such
 as `[deploy] command = "tools/deploy"`. It reuses the hook command and optional
-staleness fields. Its arguments are manifest-defined only, a fresh task skips
-successfully, and a child exit code is propagated exactly. Reserved built-in
+staleness fields and its run record. Its arguments are manifest-defined only,
+a fresh task skips successfully, and a child exit code is propagated exactly. Reserved built-in
 subcommand names hard-error. Dependency tasks are dropped without execution.
 *Avoid*: "run-script" or "script" (commands include binaries and explicit
 interpreters), "recipe" (Just-specific).
@@ -327,8 +341,9 @@ belong to the user or root and that others cannot write unless they are
 sticky. When others can enter it, nothing in it at any depth may be another
 user's or writable by others, and LWPT then makes it owner-only; in an
 owner-only root, no entry directly in it may be another user's. What lies
-deeper in a root that was ever open cannot be vouched for, so a refused root
-is emptied, not only tightened. LWPT uses only a trusted
+deeper in a root that was ever open cannot be vouched for, so the user
+should empty a refused root or use a fresh one, not only tighten its mode. LWPT
+never empties it. LWPT uses only a trusted
 root; any other is reported and treated as an unavailable cache, and `lwpt
 repair` leaves it unchanged (ADR-0036 amendment). On Windows nothing is
 checked; the profile directory's access list stands in for it.

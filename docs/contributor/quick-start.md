@@ -350,7 +350,12 @@ install's validated rollback snapshot from it. It then cleans abandoned or
 failed sessions
 from the default and identity-verified historical build-session roots, then
 reclaims abandoned per-user worker requests and reports the remaining budget
-state. Live build/test sessions are retained. It also reports the per-user
+state. Live build/test sessions are retained. It deletes retired executable
+images (`.lwpt-retired-*.tmp`) that a Windows build left beside a declared
+build output. It repairs the per-user shared cache: it removes corrupt objects,
+incomplete areas and abandoned producer leases, rebuilds or verifies the LRU
+index, and reports the sizes. A cache root that is not trusted is left
+unchanged, with a warning. It also reports the per-user
 registry document store's size, live and evictable documents, and budget, and
 removes nothing there.
 Repair never touches the last successfully published build output. It

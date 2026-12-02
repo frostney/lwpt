@@ -139,7 +139,7 @@ Do **not** use `--no-verify` unless a maintainer explicitly authorises it on the
 | `LWPT_FPC_UNIT_PATHS` | Path-separator-delimited unit directories appended as `-Fu`/`-Fi` to every compile (CI uses it for non-standard FPC installs; see the prose below) | unset |
 | `LWPT_COMPILER_TIMEOUT_MS` | Positive per-process compiler timeout in milliseconds, for each compile and each capability probe | 30 minutes |
 | `LWPT_HEARTBEAT_INTERVAL_MS` | Diagnostic tuning knob: build/test heartbeat interval; values are clamped to the default ceiling | `30000` |
-| `PATH` | Must contain `fpc`, `instantfpc`, `lefthook`; `git` too for `lwpt health --hotspots`, the only command that runs it | system default |
+| `PATH` | Must contain `fpc`, `instantfpc`, `lefthook`; `git` too for `lwpt health` hotspot enrichment (`--hotspots`, or a configured `max-hotspot-score`), the only command that runs it | system default |
 | `LWPT_BUILD_ENTRY` | Per-entry postbuild hook context: selected build-entry name | supplied by LWPT |
 | `LWPT_BUILD_OUTPUT` | Per-entry postbuild hook context: session-private candidate path; transform this file before publication | supplied by LWPT |
 | `LWPT_BUILD_PUBLIC_OUTPUT` | Per-entry postbuild hook context: requested manifest output path | supplied by LWPT |
@@ -362,7 +362,10 @@ captures a schema-versioned, compiler-neutral publication fingerprint covering
 the selected compiler identity, executable, and live version; the requested
 build-entry source/output/mode plus target-tuple dimensions; the previous public-output content; and
 the manifest, cfg, lockfile, implicit source directory,
-source/include/resource paths, and installed modules.
+source/include/resource paths, installed modules, the profile's command file
+and declared `inputs`, and the search directories and response files that the
+compile's arguments name. The exact lists are in
+[`build-system.md`](../user/build-system.md).
 
 After compilation succeeds, LWPT acquires a short lock derived from the public
 output path. A keyed in-process critical section complements the OS-held
@@ -374,8 +377,10 @@ the resolved build-session root and declared build outputs, follows workspace di
 links with physical cycle detection, and content-hashes directories from
 `LWPT_FPC_UNIT_PATHS`; explicit file inputs remain hashed even if also listed
 as outputs. A current candidate is replaced with one same-filesystem
-atomic rename. Failed and stale candidates never become public and remain
-below the session for diagnosis. `--clean` means fresh session staging plus a
+atomic rename. Failed and stale candidates never become public. They remain
+below the session for diagnosis until a later build or test of the same entry
+or program supersedes them (`PruneSupersededJobs`; see
+[`build-system.md`](../user/build-system.md)). `--clean` means fresh session staging plus a
 forced compiler rebuild; it does not sweep `build/`, delete the running LWPT
 executable, or remove another process's output.
 
@@ -406,7 +411,7 @@ different paths cannot collide after sanitisation.
 Each session holds an OS owner guard from before it becomes visible until final
 state is written. Successful completion removes compiler jobs but retains stable job logs; `lwpt repair` removes only unlocked sessions and
 conservatively retains live guards even when their state file is malformed.
-Repair also deletes retired executable images (`.lwpt-retired-*.tmp`) that a
+Repair also recovers the shared cache, and deletes retired executable images (`.lwpt-retired-*.tmp`) that a
 Windows build publication left beside a declared build output because the
 replaced image was still running; images still in use stay and are reported.
 It never follows or removes links and skips, with a message, any output

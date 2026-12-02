@@ -37,7 +37,7 @@ LWPT_ENABLE_NETWORK=1 ./build/lwpt test 'tests/e2e/Install*.Test.pas'
 
 Quote globs so LWPT—not the shell—matches them consistently. Multiple selectors form a deduplicated union and each must match at least one discovered test program. Discovery skips Git-ignored paths, so scratch programs under an ignored `.agent/` never run, and a selector naming an ignored file or directory fails with the pattern that ignores it. Discovery does not enter nested Git repositories either (a nested checkout, a submodule or a linked worktree below the project), and a selector inside one fails and names it. Discovery and selection freeze before `[pretest]`; the hook can prepare inputs for selected programs but cannot add programs to the current invocation.
 
-Live-network behavior is also repository policy. LWPT's network-touching test programs self-skip unless `LWPT_ENABLE_NETWORK=1`; the PR and full-matrix workflows set that variable only on their explicit E2E-path invocation. Other projects choose their own paths, environment, and `lwpt run` tasks without teaching the generic runner those categories.
+Live-network behavior is also repository policy. LWPT's network-touching test programs self-skip unless `LWPT_ENABLE_NETWORK=1`; `ci.yml` sets that variable only on its explicit E2E-path steps. Other projects choose their own paths, environment, and `lwpt run` tasks without teaching the generic runner those categories.
 
 ## Compiled-test reuse
 
@@ -358,7 +358,7 @@ value without running test bodies or lifecycle hooks. Projects may opt into
 continuous verification by committing `tests/test-inventory.tsv`: ordinary
 `lwpt test` runs then compare each successful executable's protocol record with
 the platform-specific rule selected from that file, and `lwpt test --inventory`
-applies the same comparison to its inventory-only records. The PR gate runs
+applies the same comparison to its inventory-only records. `ci.yml` runs
 both on Linux. The root inventory names
 the six native CI platforms explicitly and uses `*`, `unix/*`, and OS-specific
 rules for shared registrations.

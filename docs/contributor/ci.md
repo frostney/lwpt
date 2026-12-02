@@ -195,7 +195,7 @@ Each runner installs FPC natively (`brew`, `apt`, or the pinned official Windows
 2. **`lwpt install --frozen`** — the committed lockfile matches the committed trees, and every local and workspace module still matches the snapshot re-derived from its source. It runs *before* the plain install, so regeneration cannot mask lock drift. On Windows this verifies a POSIX-written lockfile on a CRLF-defaulting, word-sorting host.
 3. **`lwpt install`** — workspace auto-discovery + symlink/junction creation
 4. **`lwpt test <ordinary paths> --bail=0`** — the repository's co-located and integration programs; compiles them via the runner's FPC (on Windows, the leg's compiler from the table below), runs them concurrently, and runs the full queue so one run reports every failing program (a first-failure bail hid independent intermittent failures behind separate reruns, #299)
-5. **`lwpt test <E2E paths> --bail=0`** — with `LWPT_ENABLE_NETWORK=1` set in the job environment, the repository's E2E programs run on every platform (Q23 decision: surface platform-specific HTTP / TLS / wire-format regressions that offline mocking misses)
+5. **`lwpt test <E2E paths> --bail=0`** — with `LWPT_ENABLE_NETWORK=1` set in that step's environment, the repository's E2E programs run on every platform (Q23 decision: surface platform-specific HTTP / TLS / wire-format regressions that offline mocking misses)
 
 The official FPC 3.2.2 Windows distribution's native compiler is i386, so both Windows legs install its `i386-win32` base and differ in the compiler that `LWPT_FPC` publishes for test programs:
 
@@ -237,7 +237,7 @@ helper bounded by `timeout --foreground`, and the script itself runs under a
 `smoke.sh --collect`, then writes container logs, `docker inspect` output
 including health history, and data-volume listings (never signing seeds or
 tokens) even when the smoke was killed, and the job uploads them as
-`registry-container-smoke`. [`registry-deployment.md`](../user/registry-deployment.md) is the operator
+`registry-container-smoke` when a step failed. [`registry-deployment.md`](../user/registry-deployment.md) is the operator
 guide.
 
 **Native stage** (`native`, `ubuntu-latest`, 20-minute ceiling, skipped in
@@ -318,7 +318,7 @@ Each archive contains a single top-level directory `lwpt-<version>-<display>/` w
 
 - The `lwpt` binary (or `lwpt.exe` on Windows)
 - `README.md`, `CONTEXT.md`, `CONTRIBUTING.md`, `AGENTS.md`
-- `docs/{quick-start,architecture,build-system}.md`
+- `docs/contributor/quick-start.md`, `docs/contributor/architecture.md` and `docs/user/build-system.md`
 
 #### Install scripts
 
@@ -346,7 +346,7 @@ The scripts mirror the shape of [GocciaScript's installers](https://gocciascript
 
 ## Triggers (summary)
 
-- `ci.yml`: `pull_request`, `push` to `main`, `workflow_dispatch`
+- `ci.yml`: `pull_request`, `push` to `main`, `workflow_dispatch`, and `workflow_call` (from `diagnostic.yml` only)
 - `release.yml`: `push` of a `v?N.N.N` or `v?N.N.N-*` tag
 - `toolchain.yml`: invoked by `ci.yml` and `release.yml` via `workflow_call`; also `workflow_dispatch` for manual cache warming and a weekly `schedule` cron (Mondays 05:00 UTC) that keeps the default-branch cache warm
 
@@ -381,10 +381,11 @@ A bump invalidates the cache on the next workflow run; the toolchain rebuild tak
 
 ## Adding a new target
 
-1. Add the target to the matrix in `toolchain.yml`'s `build_target` invocations + `ci.yml`'s `build` matrix.
-2. Map it to a GitHub Actions runner in `ci.yml`'s `test` matrix.
-3. Bump `CACHE_VERSION` in `toolchain.yml`.
-4. Update the targets table above.
+1. Add the target to `toolchain.yml`'s `build_target` invocations.
+2. In `ci.yml`'s `validate-inputs` job, add it to the `BUILD` and `TEST` JSON matrices, in both the default list and the single-target diagnostic branch, and to the diagnostic allow-lists above them. The `TEST` entry maps it to a GitHub Actions runner. A target with native tests also goes in `diagnostic.yml`'s `diagnostic_target` choices, or the diagnostic dispatch cannot select it.
+3. In `release.yml`, add it to the build matrix with its `cpu`, `os` and `display` name, and to the `DISPLAY` map and the `targets` array in the "Package per-target archives" step. A target missing from `targets` is built but silently never packaged.
+4. Bump `CACHE_VERSION` in `toolchain.yml`.
+5. Update the targets table above.
 
 ## Live-network E2E exercise
 

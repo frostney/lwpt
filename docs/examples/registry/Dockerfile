@@ -7,8 +7,8 @@
 # compiles LWPT; `./build/lwpt build` remains the only way LWPT builds
 # itself. The operating guide is docs/user/registry-deployment.md.
 #
-# The defaults below pin the latest release and its published SHA-256
-# digests, so `docker build -t lwpt-registry docs/examples/registry` works
+# The defaults below pin one release and its published SHA-256
+# digests (see the ARG lines), so `docker build -t lwpt-registry docs/examples/registry` works
 # as is. To use another release, override all three (the digests are in the
 # release's lwpt-<version>-checksums.txt):
 #

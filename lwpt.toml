@@ -68,9 +68,10 @@ lwpt-testing = { command = "build/lwpt", args = ["build", "lwpt-testing"] }
 # project code.
 #
 # No exclude entries: per ADR-0017, the root owns formatting by
-# default. Each workspace package can override by declaring its own
-# `[format]` section in its `packages/<name>/lwpt.toml`; absent such
-# a section, the root's canonical style applies recursively.
+# default. The root formats a workspace package only through the
+# `packages/**` include globs below, and would leave one out through
+# its own `[format].exclude`. A package's own `[format]` section
+# applies only when `lwpt format` runs inside that package.
 [format]
 include = [
   "tests/integration/*.pas",
