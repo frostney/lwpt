@@ -139,7 +139,7 @@ Do **not** use `--no-verify` unless a maintainer explicitly authorises it on the
 | `LWPT_FPC_UNIT_PATHS` | Path-separator-delimited unit directories appended as `-Fu`/`-Fi` to every compile (CI uses it for non-standard FPC installs; see the prose below) | unset |
 | `LWPT_COMPILER_TIMEOUT_MS` | Positive per-process compiler timeout in milliseconds, for each compile and each capability probe | 30 minutes |
 | `LWPT_HEARTBEAT_INTERVAL_MS` | Diagnostic tuning knob: build/test heartbeat interval; values are clamped to the default ceiling | `30000` |
-| `PATH` | Must contain `fpc`, `instantfpc`, `lefthook`; `git` too for `lwpt health --hotspots`, the only command that runs it | system default |
+| `PATH` | Must contain `fpc`, `instantfpc`, `lefthook`; `git` too for `lwpt health` hotspot enrichment (`--hotspots`, or a configured `max-hotspot-score`), the only command that runs it | system default |
 | `LWPT_BUILD_ENTRY` | Per-entry postbuild hook context: selected build-entry name | supplied by LWPT |
 | `LWPT_BUILD_OUTPUT` | Per-entry postbuild hook context: session-private candidate path; transform this file before publication | supplied by LWPT |
 | `LWPT_BUILD_PUBLIC_OUTPUT` | Per-entry postbuild hook context: requested manifest output path | supplied by LWPT |
