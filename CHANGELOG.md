@@ -1,6 +1,52 @@
 # Changelog
 
 All notable changes to LWPT are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the GitHub Release notes are published from the matching section below.
+## [0.10.1] - 2026-12-02
+
+### Upgrade notes
+
+- **Reusable results miss once.** The build and test-executable cache fingerprints now also hash every search directory the compile receives and the files a compiler profile's command reads, so the first `lwpt build` and `lwpt test` after upgrading recompile and store new entries (#450, #482).
+- **Declare what a compiler wrapper reads.** A profile whose `command` is a script in the project counts that script automatically; files it reads that no argument names (a linker order file, a toolchain lock) go in the new `[compiler.profiles.<name>].inputs`, or a change to them alone still reuses the old result. See `docs/user/build-system.md` (#482).
+- **Shared cache root must be yours.** On Unix, a cache root (`LWPT_CACHE_DIR` or the default) that another user can change is refused: `build` and `test` warn and compile without it, `install` uses project archives, and `repair` leaves it alone. Empty or replace a refused root. A `0755` root from an earlier release is tightened to `0700` (#481).
+- **Test discovery follows Git.** `lwpt test` skips Git-ignored paths and nested Git repositories (scratch checkouts, submodules, linked worktrees); a selector inside a nested repository is refused (#454, #475).
+- **Plain `lwpt install` prunes the replaced archive.** After a hand-edited version bump, the old archive leaves `.lwpt/archives/`, as with `add` and `update`; commit the deletion (#477, #459).
+- **A test run whose inputs change mid-run is void.** The program that notices reports `VOID` with the changed file, pending and running programs are cancelled, and `lwpt test` exits 1 (#445).
+
+### Bug Fixes
+
+- fix(cache): hash files a compiler profile's command reads (#482)
+- fix(cache): refuse a shared cache root another user can change (#481)
+- fix(process-tree): end managed trees when any command is interrupted (#480)
+- fix(install): prune the archive a plain install replaces (#477)
+- fix(hooks): keep no record for overlapping runs of one gated output (#472)
+- fix(test): stop test discovery at nested Git repositories (#475)
+- fix: speed up SHA-256 verification on Windows (#471)
+- fix(core): speed up SHA-256 verification on Linux (#468)
+- fix(build): keep FPC capability probe timings in session logs (#462)
+- fix(cache): never follow a link below the shared cache root (#465)
+- fix(registry): keep checkpoint reads independent of lease heartbeats (#464)
+- fix(install): speed up dependency tree verification on macOS (#461)
+- fix(install): prune replaced archives on in-range updates (#459)
+- fix(repair): speed up shared-cache hashing on macOS (#458)
+- fix(registry): keep serve's error output on standard error on macOS (#452)
+- fix(test): fingerprint every search directory the compile receives (#450)
+- fix(repair): upgrade a v3 lock before shared-cache recovery and name every file to restore (#453)
+- fix(test): skip Git-ignored paths in test discovery (#454)
+- fix(process): keep a child's pipe ends out of concurrently spawned siblings (#449)
+- fix(test): void a run whose compiler inputs change after it starts (#445)
+- fix(hooks): regenerate an output that no longer matches its last run (#443)
+- fix(test): remove a program's superseded binary from older retained sessions (#439)
+- fix(build): give compiler probes the compile deadline instead of a fixed 30 s (#441)
+- fix(workers): waiting for a worker slot no longer rewrites coordinator state on every poll (#438)
+
+### Documentation
+
+- docs: correct drift found while preparing the next release (#483)
+
+### Internal
+
+- test: report loopback fixture startup failures promptly (#470)
+- test(cache): count hit and admission work instead of timing it so a loaded runner cannot fail the 20 000-object case (#447)
 ## [0.10.0] - 2026-11-12
 
 ### Upgrade notes
