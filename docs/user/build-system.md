@@ -184,9 +184,12 @@ A compiler profile's command can read files that no argument names, such as
 a wrapper script that adds a linker option naming an order file. LWPT cannot
 see those reads, so the profile declares them in `inputs`, and the build and
 test fingerprints hash each one, as does the test run's input record below.
-The command itself counts too when `command` names a file inside the
-project. A program found on `PATH`, or a compiler installed outside the
-project, is covered by its live version instead:
+The command itself counts too when it names a file inside the project, whether
+the profile's `command` or, for a profile without one, the command an
+embedding host registered for its driver. A program found on `PATH`, or a
+compiler installed outside the project, is covered by its live version
+instead. A wrapper script outside the project is not covered by anything: list
+it in `inputs` by its absolute path.
 
 ```toml
 [compiler.profiles.pinned]
@@ -197,7 +200,8 @@ inputs = ["tools/app.order", "toolchain.lock"]
 
 Each entry is a project-relative or absolute path to a file or directory, and
 a directory covers everything below it except declared outputs and build
-sessions. Patterns are refused: name each path. A path that does not exist is
+sessions. An entry with `*`, `?`, `[` or `{` is refused as a pattern, even
+where a file's name holds that character: name each path. A path that does not exist is
 recorded as missing, so creating it later changes the fingerprint too. A
 change to any of them makes the next build or test compile again instead of
 reusing an older result, without `--no-cache` or `--clean`. An undeclared
@@ -362,7 +366,7 @@ identity/version. Build-request schema
 v2 adds the `extra_arguments` array. The canonical TOML serialization is
 embedded in a separate publication fingerprint. That fingerprint also covers
 the selected compiler command, configured prefix arguments, and live version,
-the previous public-output content, the implicit source directory, declared
+the profile's command file and declared `inputs`, the previous public-output content, the implicit source directory, declared
 unit/include/resource inputs, the search directories and response files that
 the compile's arguments name (as the cache fingerprint above reads them),
 manifest, cfg, lockfile, and installed module contents. After compilation it

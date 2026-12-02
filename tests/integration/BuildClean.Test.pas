@@ -31,6 +31,7 @@ uses
   TestingPascalLibrary,
   Tests.CompilerWrapper,
   Tests.LwptSubprocess,
+  Tests.ProcessSupport,
   Tests.Scratch;
 
 type
@@ -39,6 +40,7 @@ type
     FScratch: string;
     procedure WipeOutputs;
     procedure PlantDecoys;
+    procedure RequireAppPrints(const ALabel, ARoot, AExpected: string);
     function RequireReusedBuild(const ALabel, ARoot: string;
       const AEnvironment: array of string): string;
     procedure RequireChangedBuild(const ALabel, ARoot, ABefore: string;
@@ -339,6 +341,20 @@ begin
     + 'end.'#10);
 end;
 
+{ The published executable must print AExpected: the define the compiler
+  command derived from a file only it reads reached the build. }
+procedure TBuildClean.RequireAppPrints(const ALabel, ARoot,
+  AExpected: string);
+var
+  Output: string;
+begin
+  Expect<Integer>(RunChildCommand(ARoot,
+    ExpectedExe(ARoot + '/build/app'), [], Output)).ToBe(0);
+  if Trim(Output) <> AExpected then
+    Fail(ALabel + ': build/app printed "' + Trim(Output) + '", expected "'
+      + AExpected + '"');
+end;
+
 { Builds ARoot twice and requires the second build to reuse the first
   result; returns the published executable's bytes. }
 function TBuildClean.RequireReusedBuild(const ALabel, ARoot: string;
@@ -390,10 +406,16 @@ begin
     '"' + WRAPPER_SCRIPT_FILE + '", "' + WRAPPER_LAYOUT_FILE + '"'));
   WriteLayoutWrapper(ProjectRoot, 'ONE');
   Before := RequireReusedBuild('declared input', ProjectRoot, Environment);
+  RequireAppPrints('declared input', ProjectRoot, 'one');
   WriteTextFile(ProjectRoot + '/' + WRAPPER_LAYOUT_FILE, 'TWO'#10);
   RequireChangedBuild('declared input', ProjectRoot, Before, Environment);
+  RequireAppPrints('declared input', ProjectRoot, 'two');
 end;
 
+{ Unix only: the wrapper is a POSIX sh script run directly as the command,
+  the shape #474 reports. Windows runs no script as a command without an
+  interpreter; there the declared-input test above covers the fingerprint,
+  and LWPT.CompilerRegistry.Test pins which commands count as inputs. }
 {$IFDEF UNIX}
 procedure TBuildClean.TestCompilerCommandFileInvalidatesResult;
 var
@@ -424,8 +446,10 @@ begin
     + 'command = "tools/fpc"'#10);
   WriteWrapper('ONE');
   Before := RequireReusedBuild('command file', ProjectRoot, Environment);
+  RequireAppPrints('command file', ProjectRoot, 'one');
   WriteWrapper('TWO');
   RequireChangedBuild('command file', ProjectRoot, Before, Environment);
+  RequireAppPrints('command file', ProjectRoot, 'two');
 end;
 {$ENDIF}
 

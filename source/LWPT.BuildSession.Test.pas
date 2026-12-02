@@ -55,6 +55,7 @@ type
     procedure TestCacheFingerprintIgnoresSessionAndPublicArtifactBytes;
     procedure TestCacheFingerprintCoversCompilerTargetInputsAndEnvironment;
     procedure TestCacheFingerprintCoversPrerequisiteOutputs;
+    procedure TestFingerprintsCoverCompilerCommandInputs;
     procedure TestCacheFingerprintSeparatesOperationIdentity;
     procedure TestFingerprintsCoverArgumentSearchInputs;
     procedure TestOptionFileLookupCoversEveryCandidate;
@@ -425,6 +426,50 @@ begin
     CFG_FILE, LOCKFILE, MODULES_DIR, Request);
 
   Expect<Boolean>(Changed <> Baseline).ToBe(True);
+end;
+
+procedure TLWPTBuildSessionTests.TestFingerprintsCoverCompilerCommandInputs;
+var
+  CacheBaseline, PublicationBaseline: string;
+  Request: TLWPTBuildPublicationRequest;
+begin
+  { A file only the compiler command reads, such as a linker order file a
+    wrapper names, and a declared directory: an edit to either changes
+    both the reusable-result and the publication fingerprint. }
+  ResetScratch;
+  WriteText(FScratch + '/' + MANIFEST_FILE, '[package]'#10'name = "app"');
+  WriteText(FScratch + '/source/app.pas', 'begin end.');
+  WriteText(FScratch + '/tools/app.order', '_first');
+  WriteText(FScratch + '/toolchain/fpc.cfg', '-O1');
+  Request := BasicRequest;
+  SetLength(Request.CompilerCommandInputs, 2);
+  Request.CompilerCommandInputs[0] := 'tools/app.order';
+  Request.CompilerCommandInputs[1] := 'toolchain';
+  CacheBaseline := CaptureBuildCacheFingerprint(FScratch, MANIFEST_FILE,
+    CFG_FILE, LOCKFILE, MODULES_DIR, Request);
+  PublicationBaseline := CaptureBuildPublicationFingerprint(FScratch,
+    MANIFEST_FILE, CFG_FILE, LOCKFILE, MODULES_DIR, Request);
+
+  WriteText(FScratch + '/tools/app.order', '_second');
+  Expect<Boolean>(CaptureBuildCacheFingerprint(FScratch, MANIFEST_FILE,
+    CFG_FILE, LOCKFILE, MODULES_DIR, Request) <> CacheBaseline).ToBe(True);
+  Expect<Boolean>(CaptureBuildPublicationFingerprint(FScratch,
+    MANIFEST_FILE, CFG_FILE, LOCKFILE, MODULES_DIR, Request)
+    <> PublicationBaseline).ToBe(True);
+  WriteText(FScratch + '/tools/app.order', '_first');
+
+  WriteText(FScratch + '/toolchain/fpc.cfg', '-O2');
+  Expect<Boolean>(CaptureBuildCacheFingerprint(FScratch, MANIFEST_FILE,
+    CFG_FILE, LOCKFILE, MODULES_DIR, Request) <> CacheBaseline).ToBe(True);
+  Expect<Boolean>(CaptureBuildPublicationFingerprint(FScratch,
+    MANIFEST_FILE, CFG_FILE, LOCKFILE, MODULES_DIR, Request)
+    <> PublicationBaseline).ToBe(True);
+  WriteText(FScratch + '/toolchain/fpc.cfg', '-O1');
+
+  { Restored content gives the baseline back: the inputs are hashed by
+    content, not by when they were written. }
+  Expect<string>(CaptureBuildCacheFingerprint(FScratch, MANIFEST_FILE,
+    CFG_FILE, LOCKFILE, MODULES_DIR, Request)).ToBe(CacheBaseline);
 end;
 
 procedure TLWPTBuildSessionTests.TestInputSnapshotNamesChangedFiles;
@@ -2270,6 +2315,8 @@ begin
     TestCacheFingerprintCoversCompilerTargetInputsAndEnvironment);
   Test('cache fingerprints cover prerequisite outputs',
     TestCacheFingerprintCoversPrerequisiteOutputs);
+  Test('fingerprints cover the compiler command''s inputs',
+    TestFingerprintsCoverCompilerCommandInputs);
   Test('fingerprints cover search inputs that compiler arguments name',
     TestFingerprintsCoverArgumentSearchInputs);
   Test('option-file lookup reads every candidate and names unbounded ones',

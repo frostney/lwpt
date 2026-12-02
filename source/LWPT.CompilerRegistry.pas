@@ -47,6 +47,11 @@ type
     FProjectRoot: string;
     FHost: TLWPTCompilerHost;
     FDrivers: TList;
+    { The command a profile runs: its own, or else the embedding host's
+      command for its driver, whose index ACommandIndex gives (-1 when
+      the host's command is not used). }
+    function SelectedCommand(const AProfile: TLWPTCompilerProfile;
+      out ACommandIndex: Integer): string;
     function CreateDriver(const AProfile: TLWPTCompilerProfile):
       TLWPTCompilerDriver;
     function FindManifestProfile(const AName: string;
@@ -199,27 +204,35 @@ end;
 function ProfileCacheInputs(const AProjectRoot, ACommand: string;
   const AInputs: TStringArray): TStringArray;
 var
-  Command, Root: string;
   i, Count: Integer;
 begin
   SetLength(Result, 0);
-  Command := ResolveConfiguredCommand(AProjectRoot, ACommand);
-  Root := IncludeTrailingPathDelimiter(ExpandFileName(AProjectRoot));
-  if (Command <> ACommand) or IsAbsoluteFilesystemPath(ACommand) then
-    {$IFDEF MSWINDOWS}
-    if SameText(Copy(Command, 1, Length(Root)), Root) then
-    {$ELSE}
-    if Copy(Command, 1, Length(Root)) = Root then
-    {$ENDIF}
-    begin
-      SetLength(Result, 1);
-      Result[0] := ACommand;
-    end;
+  if ((ResolveConfiguredCommand(AProjectRoot, ACommand) <> ACommand)
+      or IsAbsoluteFilesystemPath(ACommand))
+     and PathWithinRoot(ResolveConfiguredCommand(AProjectRoot, ACommand),
+       AProjectRoot) then
+  begin
+    SetLength(Result, 1);
+    Result[0] := ACommand;
+  end;
   for i := 0 to High(AInputs) do
   begin
     Count := Length(Result);
     SetLength(Result, Count + 1);
     Result[Count] := AInputs[i];
+  end;
+end;
+
+function TLWPTCompilerSelection.SelectedCommand(
+  const AProfile: TLWPTCompilerProfile; out ACommandIndex: Integer): string;
+begin
+  ACommandIndex := -1;
+  Result := AProfile.Runnable.Command;
+  if (Result = '') and Assigned(FHost) then
+  begin
+    ACommandIndex := FHost.FindCommand(AProfile.Driver);
+    if ACommandIndex >= 0 then
+      Result := FHost.FCommands[ACommandIndex].Runnable.Command;
   end;
 end;
 
@@ -230,14 +243,10 @@ var
   CommandIndex: Integer;
 begin
   CommandPath := ResolveConfiguredCommand(FProjectRoot,
-    AProfile.Runnable.Command);
+    SelectedCommand(AProfile, CommandIndex));
 
-  CommandIndex := -1;
-  if Assigned(FHost) then CommandIndex := FHost.FindCommand(AProfile.Driver);
-  if (CommandIndex >= 0) and (CommandPath = '') then
+  if CommandIndex >= 0 then
   begin
-    CommandPath := ResolveConfiguredCommand(FProjectRoot,
-      FHost.FCommands[CommandIndex].Runnable.Command);
     VersionConstraint := AProfile.VersionConstraint;
     if VersionConstraint = '*' then
       VersionConstraint := FHost.FCommands[CommandIndex].VersionConstraint;
@@ -297,7 +306,7 @@ function TLWPTCompilerSelection.DriverFor(
 var
   DriverEntry: TDriverEntry;
   Profile: TLWPTCompilerProfile;
-  Command, ProfileName: string;
+  ProfileName: string;
   CommandIndex, i: Integer;
 begin
   ProfileName := ResolveProfileName(ABuildEntryProfile);
@@ -322,17 +331,8 @@ begin
     if not Assigned(DriverEntry.Driver) then
       raise ELWPTCompilerDriverError.CreateFmt(
         'compiler command "%s" returned no driver', [Profile.Driver]);
-    { The command CreateDriver runs: the profile's, or else the embedding
-      host's command for its driver. }
-    Command := Profile.Runnable.Command;
-    if (Command = '') and Assigned(FHost) then
-    begin
-      CommandIndex := FHost.FindCommand(Profile.Driver);
-      if CommandIndex >= 0 then
-        Command := FHost.FCommands[CommandIndex].Runnable.Command;
-    end;
     DriverEntry.Driver.ConfigureCacheInputs(ProfileCacheInputs(FProjectRoot,
-      Command, Profile.Inputs));
+      SelectedCommand(Profile, CommandIndex), Profile.Inputs));
     FDrivers.Add(DriverEntry);
     Result := DriverEntry.Driver;
   except

@@ -54,6 +54,7 @@ type
     procedure TestDeclaredRootOutputsDoNotVoidRun;
     procedure TestFlagMacroSearchDirectoryEditVoidsRun;
     procedure TestProfileIncludeDirectoryEditVoidsRun;
+    procedure TestDeclaredCompilerInputEditVoidsRun;
     procedure TestEqualsPrefixedSearchDirectoryEditVoidsRun;
     procedure TestResponseFileIncludeDirectoryEditVoidsRun;
     {$IFDEF UNIX}
@@ -598,6 +599,34 @@ begin
     .ToBe(True);
 end;
 
+procedure TTestInputChange.TestDeclaredCompilerInputEditVoidsRun;
+var
+  ProjectRoot: string;
+  Run: TLwptResult;
+begin
+  ProjectRoot := FScratch + '/declared-compiler-input';
+  { A file the compiler profile declares as read by its command, which no
+    compiler argument names, is watched like the arguments' inputs. }
+  WriteProject(ProjectRoot, SHARED_ONE, 'TWO', 'tools/layout.txt');
+  WriteTextFile(ProjectRoot + '/tools/layout.txt', 'ONE'#10);
+  WriteTextFile(ProjectRoot + '/lwpt.toml',
+      '[package]'#10
+    + 'name = "test-input-change-fixture"'#10
+    + 'version = "0.0.0"'#10
+    + 'units = ["source"]'#10
+    + '[compiler]'#10
+    + 'default = "pinned"'#10
+    + '[compiler.profiles.pinned]'#10
+    + 'driver = "fpc"'#10
+    + 'inputs = ["tools/layout.txt"]'#10);
+  Run := RunLwpt(['test', '--jobs=1', '--no-cache'], ProjectRoot,
+    Environment(FScratch + '/declared-compiler-input-cache'));
+  RequireExit('declared compiler input run', Run, 1);
+  Expect<Boolean>(Contains('tests/B.Test.pas ... VOID (compiler inputs '
+    + 'changed after this test run started (tools/layout.txt)', Run.Stdout))
+    .ToBe(True);
+end;
+
 procedure TTestInputChange.TestEqualsPrefixedSearchDirectoryEditVoidsRun;
 var
   ProjectRoot: string;
@@ -803,6 +832,8 @@ begin
     TestFlagMacroSearchDirectoryEditVoidsRun);
   Test('an include directory named by the compiler profile is watched',
     TestProfileIncludeDirectoryEditVoidsRun);
+  Test('a file the compiler profile declares as an input is watched',
+    TestDeclaredCompilerInputEditVoidsRun);
   Test('a search entry spelled as FPC resolves it is watched',
     TestEqualsPrefixedSearchDirectoryEditVoidsRun);
   Test('an include directory named inside a response file is watched',

@@ -114,6 +114,8 @@ function BuildResultErrorMessage(const AResult: TLWPTBuildResult): string;
 procedure ValidateReportedArtifacts(const ACompilerID: string;
   const ARequest: TLWPTBuildRequest; const AResult: TLWPTBuildResult;
   const AErrorContext: string = '');
+{ True when APath, expanded, lies below ARoot (never for an empty root). }
+function PathWithinRoot(const APath, ARoot: string): Boolean;
 
 implementation
 

@@ -2346,14 +2346,16 @@ const
     ''#10 +
     '[compiler.profiles.native]'#10 +
     'driver = "fpc"'#10;
-  PATTERN_INPUT =
+  PATTERN_INPUT_HEAD =
     '[package]'#10 +
     'name = "pattern-input"'#10 +
     'version = "1.0.0"'#10 +
     ''#10 +
     '[compiler.profiles.native]'#10 +
-    'driver = "fpc"'#10 +
-    'inputs = ["tools/*.order"]'#10;
+    'driver = "fpc"'#10;
+  PATTERN_INPUTS: array[0..3] of string = (
+    'tools/*.order', 'tools/app?.order', 'tools/[ab].order',
+    'tools/{a,b}.order');
   EMPTY_INPUT =
     '[package]'#10 +
     'name = "empty-input"'#10 +
@@ -2362,14 +2364,18 @@ const
     '[compiler.profiles.native]'#10 +
     'driver = "fpc"'#10 +
     'inputs = [""]'#10;
+var
+  i: Integer;
 begin
-  ExpectManifestLoadError(
-    WriteManifest('compiler-profile-pattern-input', PATTERN_INPUT),
-    '[compiler.profiles.native] inputs entry "tools/*.order" is a pattern',
-    Self);
+  for i := 0 to High(PATTERN_INPUTS) do
+    ExpectManifestLoadError(
+      WriteManifest('compiler-profile-pattern-input-' + IntToStr(i),
+        PATTERN_INPUT_HEAD + 'inputs = ["' + PATTERN_INPUTS[i] + '"]'#10),
+      '[compiler.profiles.native] inputs entry "' + PATTERN_INPUTS[i]
+        + '" is a pattern', Self);
   ExpectManifestLoadError(
     WriteManifest('compiler-profile-empty-input', EMPTY_INPUT),
-    'inputs', Self);
+    'inputs[0] must not be empty', Self);
   ExpectManifestLoadError(
     WriteManifest('unknown-compiler-default', UNKNOWN_DEFAULT),
     '[compiler] default names undeclared compiler profile "typo"', Self);
