@@ -33,6 +33,7 @@ type
     procedure TestLakonProfileSelectsBuiltInAdapter;
     procedure TestBlaiseProfileSelectsBuiltInDriver;
     procedure TestConfiguredArgumentsPrecedeAdapterArguments;
+    procedure TestCacheInputsNameCommandFileAndDeclaredInputs;
   end;
 
 function TLWPTCompilerRegistryTests.Profile(const AName, ADriver,
@@ -43,6 +44,52 @@ begin
   Result.Driver := ADriver;
   Result.Runnable.Command := ACommand;
   Result.VersionConstraint := '*';
+end;
+
+procedure TLWPTCompilerRegistryTests.
+  TestCacheInputsNameCommandFileAndDeclaredInputs;
+var
+  Host: TLWPTCompilerHost;
+  Inputs: TStringArray;
+  Manifest: TManifest;
+  Selection: TLWPTCompilerSelection;
+begin
+  Manifest := Default(TManifest);
+  Manifest.CompilerDefault := 'wrapped';
+  SetLength(Manifest.CompilerProfiles, 3);
+  Manifest.CompilerProfiles[0] := Profile('wrapped', 'fpc', 'tools/fpc');
+  SetLength(Manifest.CompilerProfiles[0].Inputs, 2);
+  Manifest.CompilerProfiles[0].Inputs[0] := 'tools/app.order';
+  Manifest.CompilerProfiles[0].Inputs[1] := 'toolchain.lock';
+  { A command found on PATH is not a file the fingerprint can name. }
+  Manifest.CompilerProfiles[1] := Profile('path', 'fpc', 'fpc');
+  { With no command of its own, the profile runs the host's. }
+  Manifest.CompilerProfiles[2] := Profile('hosted', 'embedded', '');
+  Host := TLWPTCompilerHost.Create;
+  try
+    Host.RegisterCommand('embedded', 'tools/host-driver', [], '*');
+    Selection := TLWPTCompilerSelection.Create(Manifest, GetCurrentDir, Host);
+    try
+      Inputs := Selection.DriverFor('').CacheInputs;
+      Expect<Integer>(Length(Inputs)).ToBe(3);
+      Expect<string>(Inputs[0]).ToBe('tools/fpc');
+      Expect<string>(Inputs[1]).ToBe('tools/app.order');
+      Expect<string>(Inputs[2]).ToBe('toolchain.lock');
+      Expect<Integer>(Length(Selection.DriverFor('path').CacheInputs))
+        .ToBe(0);
+      Inputs := Selection.DriverFor('hosted').CacheInputs;
+      Expect<Integer>(Length(Inputs)).ToBe(1);
+      Expect<string>(Inputs[0]).ToBe('tools/host-driver');
+      { The implicit FPC profile runs fpc from PATH and reads nothing
+        more. }
+      Expect<Integer>(Length(Selection.DriverFor('fpc').CacheInputs))
+        .ToBe(0);
+    finally
+      Selection.Free;
+    end;
+  finally
+    Host.Free;
+  end;
 end;
 
 procedure TLWPTCompilerRegistryTests.TestSelectionPrecedence;
@@ -326,6 +373,8 @@ begin
     TestBlaiseProfileSelectsBuiltInDriver);
   Test('configured compiler arguments precede adapter arguments',
     TestConfiguredArgumentsPrecedeAdapterArguments);
+  Test('cache inputs name the command file and the declared inputs',
+    TestCacheInputsNameCommandFileAndDeclaredInputs);
 end;
 
 begin

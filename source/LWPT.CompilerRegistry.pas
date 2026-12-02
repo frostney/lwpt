@@ -191,6 +191,29 @@ begin
       + ACommand);
 end;
 
+{ What a profile's fingerprints hash beyond the compile's arguments: its
+  command, when that names a file rather than a program found on PATH, and
+  its declared inputs, each as the manifest spells it. }
+function ProfileCacheInputs(const ACommand: string;
+  const AInputs: TStringArray): TStringArray;
+var
+  i, Count: Integer;
+begin
+  SetLength(Result, 0);
+  if (ACommand <> '') and (IsAbsoluteFilesystemPath(ACommand)
+     or (Pos('/', ACommand) > 0) or (Pos('\', ACommand) > 0)) then
+  begin
+    SetLength(Result, 1);
+    Result[0] := ACommand;
+  end;
+  for i := 0 to High(AInputs) do
+  begin
+    Count := Length(Result);
+    SetLength(Result, Count + 1);
+    Result[Count] := AInputs[i];
+  end;
+end;
+
 function TLWPTCompilerSelection.CreateDriver(
   const AProfile: TLWPTCompilerProfile): TLWPTCompilerDriver;
 var
@@ -265,8 +288,8 @@ function TLWPTCompilerSelection.DriverFor(
 var
   DriverEntry: TDriverEntry;
   Profile: TLWPTCompilerProfile;
-  ProfileName: string;
-  i: Integer;
+  Command, ProfileName: string;
+  CommandIndex, i: Integer;
 begin
   ProfileName := ResolveProfileName(ABuildEntryProfile);
   for i := 0 to FDrivers.Count - 1 do
@@ -290,6 +313,17 @@ begin
     if not Assigned(DriverEntry.Driver) then
       raise ELWPTCompilerDriverError.CreateFmt(
         'compiler command "%s" returned no driver', [Profile.Driver]);
+    { The command CreateDriver runs: the profile's, or else the embedding
+      host's command for its driver. }
+    Command := Profile.Runnable.Command;
+    if (Command = '') and Assigned(FHost) then
+    begin
+      CommandIndex := FHost.FindCommand(Profile.Driver);
+      if CommandIndex >= 0 then
+        Command := FHost.FCommands[CommandIndex].Runnable.Command;
+    end;
+    DriverEntry.Driver.ConfigureCacheInputs(ProfileCacheInputs(Command,
+      Profile.Inputs));
     FDrivers.Add(DriverEntry);
     Result := DriverEntry.Driver;
   except

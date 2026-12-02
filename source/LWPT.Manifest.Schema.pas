@@ -88,6 +88,7 @@ type
     msfCompilerCommand,
     msfCompilerArgs,
     msfCompilerVersion,
+    msfCompilerInputs,
     msfCompilerExecutable,
     msfCompilerScript,
     msfVersionOutput,
@@ -508,6 +509,11 @@ const
       DefaultValue: MANIFEST_DEFAULT_COMPILER_VERSION; Scope: mscRootOnly;
       InvalidPolicy: mipError; NonEmpty: True;
       Description: 'Compiler version constraint.'),
+    (Name: 'inputs'; ValueKind: mvkStringArray; Requirement: mrOptional;
+      DefaultValue: 'empty'; Scope: mscRootOnly; InvalidPolicy: mipError;
+      NonEmpty: True;
+      Description: 'Files and directories the command reads that the '
+        + 'reusable-result fingerprint must cover.'),
     (Name: 'executable'; ValueKind: mvkAny; Requirement: mrOptional;
       DefaultValue: ''; Scope: mscRootOnly;
       InvalidPolicy: mipDomainError;

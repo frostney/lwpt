@@ -47,6 +47,7 @@ type
     FCommandArguments: LWPT.Core.TStringArray;
     FCommandOverride: string;
     FCommandWorkingDirectory: string;
+    FCacheInputs: LWPT.Core.TStringArray;
     FProbeLogger: TLWPTCompilerProbeLogger;
   protected
     function ConfiguredCommand(const ADefault: string): string;
@@ -65,6 +66,13 @@ type
     function InvocationArguments(
       const AArguments: LWPT.Core.TStringArray): LWPT.Core.TStringArray;
     function WorkingDirectory: string;
+    { Files and directories the configured command reads that LWPT cannot
+      find in its arguments: a command given as a path, such as a wrapper
+      script, and the profile's declared inputs, as the manifest spells
+      them. Reusable-result fingerprints hash each one. Set once, before
+      the driver is shared with workers. }
+    procedure ConfigureCacheInputs(const AInputs: LWPT.Core.TStringArray);
+    function CacheInputs: LWPT.Core.TStringArray;
     function CompilerID: string; virtual; abstract;
     function VersionConstraint: string; virtual;
     function CreateBuildRequest(const ASource, AArtifact: string):
@@ -121,6 +129,17 @@ begin
   FCommandWorkingDirectory := AWorkingDirectory;
   SetLength(FCommandArguments, Length(AArguments));
   for i := 0 to High(AArguments) do FCommandArguments[i] := AArguments[i];
+end;
+
+procedure TLWPTCompilerDriver.ConfigureCacheInputs(
+  const AInputs: LWPT.Core.TStringArray);
+begin
+  FCacheInputs := Copy(AInputs, 0, Length(AInputs));
+end;
+
+function TLWPTCompilerDriver.CacheInputs: LWPT.Core.TStringArray;
+begin
+  Result := Copy(FCacheInputs, 0, Length(FCacheInputs));
 end;
 
 function TLWPTCompilerDriver.WorkingDirectory: string;

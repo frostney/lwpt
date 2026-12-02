@@ -248,6 +248,7 @@ Generated from the same immutable structural registry used by manifest validatio
   - `command`: string; optional; default: `driver default`; invalid values are errors. Direct compiler command.
   - `args`: array of strings; optional; default: `empty`; invalid values are errors. Ordered command arguments.
   - `version`: string; optional; default: `*`; invalid values are errors. Compiler version constraint.
+  - `inputs`: array of strings; optional; default: `empty`; invalid values are errors. Files and directories the command reads that the reusable-result fingerprint must cover.
   - `executable`: retired; optional; invalid values are errors. Retired; use command and args.
   - `script`: retired; optional; invalid values are errors. Retired; use command and args.
 - `[version]` — table; all manifests; invalid values are ignored as absent; unknown keys are ignored. Generated version-include settings.

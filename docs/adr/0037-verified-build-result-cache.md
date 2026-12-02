@@ -1,5 +1,7 @@
 # Cache verified build results by neutral fingerprint
 
+> **Amended 2026-12-02:** a compiler profile's command can read files no argument names, such as an order file that a wrapper script hands to the linker, and a hit then reused a result built from the old file. The build and test fingerprints now also hash the profile's `command` when it names a file, and each file or directory the profile lists in `inputs`; see the [build-system contract](../user/build-system.md).
+>
 > **Amended 2026-11-30 ([#479](https://github.com/frostney/lwpt/issues/479)):** lookup and storage use a cache root only when no other user can change it; any other root is an unavailable cache, so builds and tests compile uncached. Builds and tests also warn, with the reason, whenever the cache cannot be opened, rather than missing silently. [ADR-0036](0036-per-user-dependency-archive-cas.md)'s amendment holds the rule.
 
 ## Status

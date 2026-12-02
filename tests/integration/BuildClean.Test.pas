@@ -29,6 +29,7 @@ uses
 
   LWPT.ObjectStore,
   TestingPascalLibrary,
+  Tests.CompilerWrapper,
   Tests.LwptSubprocess,
   Tests.Scratch;
 
@@ -38,6 +39,10 @@ type
     FScratch: string;
     procedure WipeOutputs;
     procedure PlantDecoys;
+    function RequireReusedBuild(const ALabel, ARoot: string;
+      const AEnvironment: array of string): string;
+    procedure RequireChangedBuild(const ALabel, ARoot, ABefore: string;
+      const AEnvironment: array of string);
   protected
     procedure BeforeAll; override;
   public
@@ -49,8 +54,10 @@ type
     procedure TestPrerequisiteOutputChangeInvalidatesDependentResult;
     procedure TestFlagSearchDirectoryInvalidatesResult;
     procedure TestUnboundedSearchEntryBuildsWithoutReuse;
+    procedure TestDeclaredCompilerInputInvalidatesResult;
     {$IFDEF UNIX}
     procedure TestCleanDoesNotFollowSymlinkedDirs;
+    procedure TestCompilerCommandFileInvalidatesResult;
     {$ENDIF}
   end;
 
@@ -310,6 +317,118 @@ begin
   end;
 end;
 
+{ A project in ARoot with one build entry, app, compiled through the
+  compiler section ACompiler, whose executable writes "one" or "two" by the
+  define the compiler receives. }
+procedure WriteLayoutProject(const ARoot, ACompiler: string);
+begin
+  WriteTextFile(ARoot + '/lwpt.toml',
+      '[package]'#10
+    + 'name = "buildlayout"'#10
+    + 'version = "0.0.0"'#10
+    + 'units = ["src"]'#10
+    + ACompiler
+    + #10
+    + '[build]'#10
+    + 'app = { source = "src/app.pas", output = "build/app" }'#10);
+  WriteTextFile(ARoot + '/src/app.pas',
+      'program app;'#10
+    + 'begin'#10
+    + '{$IFDEF ONE} WriteLn(''one''); {$ENDIF}'#10
+    + '{$IFDEF TWO} WriteLn(''two''); {$ENDIF}'#10
+    + 'end.'#10);
+end;
+
+{ Builds ARoot twice and requires the second build to reuse the first
+  result; returns the published executable's bytes. }
+function TBuildClean.RequireReusedBuild(const ALabel, ARoot: string;
+  const AEnvironment: array of string): string;
+var
+  Seed, Hit: TLwptResult;
+begin
+  Seed := RunLwpt(['build', '--verbose'], ARoot, AEnvironment);
+  Expect<Integer>(Seed.ExitCode).ToBe(0);
+  Expect<Boolean>(Pos('cache stored:', Seed.Stdout) > 0).ToBe(True);
+  Hit := RunLwpt(['build', '--verbose'], ARoot, AEnvironment);
+  Expect<Integer>(Hit.ExitCode).ToBe(0);
+  if Pos('cache hit:', Hit.Stdout) = 0 then
+    Fail(ALabel + ': an unchanged rebuild did not reuse the result:'#10
+      + Hit.Stdout + Hit.Stderr);
+  Result := ReadBinaryFile(ExpectedExe(ARoot + '/build/app'));
+end;
+
+{ After an edit only the compiler command sees, the next build must compile
+  again and publish a different executable than ABefore. }
+procedure TBuildClean.RequireChangedBuild(const ALabel, ARoot,
+  ABefore: string;
+  const AEnvironment: array of string);
+var
+  Changed: TLwptResult;
+begin
+  Changed := RunLwpt(['build', '--verbose'], ARoot, AEnvironment);
+  Expect<Integer>(Changed.ExitCode).ToBe(0);
+  if Pos('cache hit:', Changed.Stdout) > 0 then
+    Fail(ALabel + ': the build reused a result from before the edit:'#10
+      + Changed.Stdout);
+  Expect<Boolean>(ReadBinaryFile(ExpectedExe(ARoot + '/build/app'))
+    = ABefore).ToBe(False);
+end;
+
+procedure TBuildClean.TestDeclaredCompilerInputInvalidatesResult;
+var
+  Environment: array of string;
+  ProjectRoot, Before: string;
+begin
+  { The wrapper reads tools/layout.txt, which no compiler argument names;
+    declaring it makes a change to it alone rebuild the executable. }
+  ProjectRoot := FScratch + '/declared-input';
+  RecursiveDelete(ProjectRoot);
+  RecursiveDelete(FScratch + '/declared-input-cache');
+  SetLength(Environment, 1);
+  Environment[0] := CACHE_DIR_ENV + '=' + FScratch + '/declared-input-cache';
+  WriteLayoutProject(ProjectRoot, LayoutWrapperCompilerSection(
+    '"' + WRAPPER_SCRIPT_FILE + '", "' + WRAPPER_LAYOUT_FILE + '"'));
+  WriteLayoutWrapper(ProjectRoot, 'ONE');
+  Before := RequireReusedBuild('declared input', ProjectRoot, Environment);
+  WriteTextFile(ProjectRoot + '/' + WRAPPER_LAYOUT_FILE, 'TWO'#10);
+  RequireChangedBuild('declared input', ProjectRoot, Before, Environment);
+end;
+
+{$IFDEF UNIX}
+procedure TBuildClean.TestCompilerCommandFileInvalidatesResult;
+var
+  Environment: array of string;
+  ProjectRoot, Before: string;
+
+  procedure WriteWrapper(const ADefine: string);
+  begin
+    WriteTextFile(ProjectRoot + '/tools/fpc',
+      '#!/bin/sh'#10'exec ''' + TestCompilerExecutable + ''' -d' + ADefine
+      + ' "$@"'#10);
+    Expect<Integer>(fpChmod(ProjectRoot + '/tools/fpc', &755)).ToBe(0);
+  end;
+
+begin
+  { A profile command given as a path is an input itself: editing the
+    wrapper script, and nothing else, rebuilds the executable. }
+  ProjectRoot := FScratch + '/command-file';
+  RecursiveDelete(ProjectRoot);
+  RecursiveDelete(FScratch + '/command-file-cache');
+  SetLength(Environment, 1);
+  Environment[0] := CACHE_DIR_ENV + '=' + FScratch + '/command-file-cache';
+  WriteLayoutProject(ProjectRoot,
+      '[compiler]'#10
+    + 'default = "wrapped"'#10
+    + '[compiler.profiles.wrapped]'#10
+    + 'driver = "fpc"'#10
+    + 'command = "tools/fpc"'#10);
+  WriteWrapper('ONE');
+  Before := RequireReusedBuild('command file', ProjectRoot, Environment);
+  WriteWrapper('TWO');
+  RequireChangedBuild('command file', ProjectRoot, Before, Environment);
+end;
+{$ENDIF}
+
 { Clean must not traverse build/ at all, including through a symlink.
   Unix only because Windows symlink creation needs privileges. Compiled
   out rather than an empty body: the test runner counts a test that runs
@@ -353,6 +472,12 @@ begin
     TestFlagSearchDirectoryInvalidatesResult);
   Test('a search entry no fixed directory holds builds without reuse',
     TestUnboundedSearchEntryBuildsWithoutReuse);
+  Test('a declared compiler-profile input invalidates the result',
+    TestDeclaredCompilerInputInvalidatesResult);
+  {$IFDEF UNIX}
+  Test('a compiler command given as a path invalidates the result',
+    TestCompilerCommandFileInvalidatesResult);
+  {$ENDIF}
 end;
 
 begin

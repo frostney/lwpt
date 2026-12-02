@@ -736,6 +736,7 @@ begin
   CfgPath := ResolveCfgFile(AMan);
   ModulesPath := ResolveModulesDir(AMan);
   Request.CompilerExecutable := ADriver.ExecutableName;
+  Request.CompilerCommandInputs := ADriver.CacheInputs;
   Request.CompilerArguments := ADriver.InvocationArguments([]);
   Request.ManifestContentHash := AManifestContentHash;
   Request.PublicOutput := OutBin;

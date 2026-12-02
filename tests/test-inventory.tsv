@@ -45,7 +45,7 @@ program	*	source/LWPT.CompilerDriver.External.Test.pas	1	11
 program	*	source/LWPT.CompilerDriver.FPC.Test.pas	1	24
 program	windows/*	source/LWPT.CompilerDriver.FPC.Test.pas	1	23
 program	*	source/LWPT.CompilerDriver.Lakon.Test.pas	1	17
-program	*	source/LWPT.CompilerRegistry.Test.pas	1	11
+program	*	source/LWPT.CompilerRegistry.Test.pas	1	12
 program	*	source/LWPT.Core.Test.pas	24	185
 program	linux/aarch64	source/LWPT.Core.Test.pas	24	188
 program	linux/x86_64	source/LWPT.Core.Test.pas	24	188
@@ -110,8 +110,8 @@ program	*	tests/e2e/RegistryPublish.E2E.Test.pas	1	10
 program	*	tests/e2e/RegistryPublishHostile.E2E.Test.pas	1	8
 program	*	tests/integration/AddRemove.Test.pas	1	8
 program	*	tests/integration/Agents.Test.pas	1	15
-program	*	tests/integration/BuildClean.Test.pas	1	8
-program	windows/*	tests/integration/BuildClean.Test.pas	1	7
+program	*	tests/integration/BuildClean.Test.pas	1	10
+program	windows/*	tests/integration/BuildClean.Test.pas	1	8
 program	*	tests/integration/BuildEntries.Test.pas	1	14
 program	darwin/*	tests/integration/BuildEntries.Test.pas	1	15
 program	windows/*	tests/integration/BuildEntries.Test.pas	1	13
@@ -152,8 +152,8 @@ program	*	tests/integration/Scratch.Test.pas	1	6
 program	windows/*	tests/integration/Scratch.Test.pas	1	7
 program	*	tests/integration/StampVersion.Test.pas	1	6
 program	*	tests/integration/TCPRelay.Test.pas	1	9
-program	*	tests/integration/TestCache.Test.pas	1	21
-program	windows/*	tests/integration/TestCache.Test.pas	1	19
+program	*	tests/integration/TestCache.Test.pas	1	22
+program	windows/*	tests/integration/TestCache.Test.pas	1	20
 program	*	tests/integration/TestFlags.Test.pas	1	3
 program	*	tests/integration/TestInputChange.Test.pas	1	16
 program	windows/*	tests/integration/TestInputChange.Test.pas	1	13

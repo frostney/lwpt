@@ -15,8 +15,8 @@ uses
 
 const
   BUILD_SESSION_SCHEMA_VERSION = 1;
-  BUILD_PUBLICATION_FINGERPRINT_SCHEMA_VERSION = 2;
-  BUILD_CACHE_FINGERPRINT_SCHEMA_VERSION = 3;
+  BUILD_PUBLICATION_FINGERPRINT_SCHEMA_VERSION = 3;
+  BUILD_CACHE_FINGERPRINT_SCHEMA_VERSION = 4;
   BUILD_CACHE_OPERATION_BUILD_ENTRY = 'build-entry';
   BUILD_CACHE_OPERATION_TEST_PROGRAM = 'test-program';
   BUILD_SESSIONS_DIR = LWPT_DIR + '/sessions';
@@ -41,6 +41,9 @@ type
     PublicOutput: string;
     Environment: TStringArray;
     CompilerImplicitInputs: TStringArray;
+    { What the compiler command reads that its arguments do not name: the
+      selected driver's CacheInputs. }
+    CompilerCommandInputs: TStringArray;
     WorkspacePaths: TStringArray;
     PrerequisiteOutputs: TStringArray;
     HookDefinition: TStringArray;
@@ -1674,6 +1677,8 @@ begin
     AddField(Fields, 'manifest.parsed-hash', ARequest.ManifestContentHash);
     AddPathArray(Fields, AProjectRoot, 'sources',
       ARequest.BuildRequest.Inputs.Sources, EmptyPaths, Digests);
+    AddPathArray(Fields, AProjectRoot, 'compiler-command-inputs',
+      ARequest.CompilerCommandInputs, ARequest.ExcludedPaths, Digests);
     SourceDirectory := ExtractFileDir(
       RootedPath(AProjectRoot, ARequest.BuildRequest.Inputs.EntryPoint));
     AddField(Fields, 'source-directory', SourceDirectory);
@@ -1776,6 +1781,8 @@ begin
       ARequest.BuildRequest.Inputs.Sources, EmptyPaths, Digests);
     AddPathArray(Fields, AProjectRoot, 'compiler-implicit-inputs',
       ARequest.CompilerImplicitInputs, ARequest.ExcludedPaths, Digests);
+    AddPathArray(Fields, AProjectRoot, 'compiler-command-inputs',
+      ARequest.CompilerCommandInputs, ARequest.ExcludedPaths, Digests);
     { Cache identity must survive an equivalent checkout at another absolute
       path. Content is still read relative to the concrete project root. }
     SourceDirectory := ExtractFileDir(

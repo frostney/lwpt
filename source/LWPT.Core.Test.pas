@@ -1998,6 +1998,7 @@ const
     'command = "custom-fpc"'#10 +
     'args = ["--wrapped", "", "fpc"]'#10 +
     'version = "^3.2.0"'#10 +
+    'inputs = ["tools/app.order", "toolchain"]'#10 +
     ''#10 +
     '[build]'#10 +
     'source = "source/app.pas"'#10 +
@@ -2014,6 +2015,9 @@ begin
   Expect<string>(Man.CompilerProfiles[0].Runnable.Args[0]).ToBe('--wrapped');
   Expect<string>(Man.CompilerProfiles[0].Runnable.Args[1]).ToBe('');
   Expect<string>(Man.CompilerProfiles[0].VersionConstraint).ToBe('^3.2.0');
+  Expect<Integer>(Length(Man.CompilerProfiles[0].Inputs)).ToBe(2);
+  Expect<string>(Man.CompilerProfiles[0].Inputs[0]).ToBe('tools/app.order');
+  Expect<string>(Man.CompilerProfiles[0].Inputs[1]).ToBe('toolchain');
   Expect<string>(Man.BuildEntries[0].CompilerProfile).ToBe('native');
 end;
 
@@ -2342,7 +2346,30 @@ const
     ''#10 +
     '[compiler.profiles.native]'#10 +
     'driver = "fpc"'#10;
+  PATTERN_INPUT =
+    '[package]'#10 +
+    'name = "pattern-input"'#10 +
+    'version = "1.0.0"'#10 +
+    ''#10 +
+    '[compiler.profiles.native]'#10 +
+    'driver = "fpc"'#10 +
+    'inputs = ["tools/*.order"]'#10;
+  EMPTY_INPUT =
+    '[package]'#10 +
+    'name = "empty-input"'#10 +
+    'version = "1.0.0"'#10 +
+    ''#10 +
+    '[compiler.profiles.native]'#10 +
+    'driver = "fpc"'#10 +
+    'inputs = [""]'#10;
 begin
+  ExpectManifestLoadError(
+    WriteManifest('compiler-profile-pattern-input', PATTERN_INPUT),
+    '[compiler.profiles.native] inputs entry "tools/*.order" is a pattern',
+    Self);
+  ExpectManifestLoadError(
+    WriteManifest('compiler-profile-empty-input', EMPTY_INPUT),
+    'inputs', Self);
   ExpectManifestLoadError(
     WriteManifest('unknown-compiler-default', UNKNOWN_DEFAULT),
     '[compiler] default names undeclared compiler profile "typo"', Self);

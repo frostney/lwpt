@@ -180,6 +180,30 @@ the invocation's private session and follows the same postbuild, live-probe,
 fingerprint revalidation, and atomic-publication path as a newly compiled
 artifact.
 
+A compiler profile's command can read files that no argument names, such as
+a wrapper script that adds a linker option naming an order file. LWPT cannot
+see those reads, so the profile declares them in `inputs`, and the build and
+test fingerprints hash each one, as does the test run's input record below.
+The command itself counts too when `command` names a file rather than a
+program found on `PATH`:
+
+```toml
+[compiler.profiles.pinned]
+driver = "fpc"
+command = "tools/fpc"           # hashed: a path, not a PATH lookup
+inputs = ["tools/app.order", "toolchain.lock"]
+```
+
+Each entry is a project-relative or absolute path to a file or directory, and
+a directory covers everything below it except declared outputs and build
+sessions. Patterns are refused: name each path. A path that does not exist is
+recorded as missing, so creating it later changes the fingerprint too. A
+change to any of them makes the next build or test compile again instead of
+reusing an older result, without `--no-cache` or `--clean`. An undeclared
+read stays invisible, so list everything the command reads that its arguments
+do not name. That includes the script of a profile whose `command` is
+`instantfpc` and whose first argument is the script.
+
 Successful, current builds publish an immutable artifact object and result
 manifest only after public-output publication succeeds. Failed, cancelled,
 stale, or postbuild-failed candidates never enter the reusable store. Corrupt
@@ -700,7 +724,8 @@ cache fingerprint covers (manifest, cfg, lockfile, installed modules, unit,
 include, and workspace paths, `LWPT_FPC_UNIT_PATHS`, project-root files, and
 each selected program's source file and directory), including the unit,
 include, object, and library directories and the response files that the cfg
-file, `[test]` flags, or the selected compiler profile's `args` name. Those
+file, `[test]` flags, or the selected compiler profile's `args` name, and the
+profile's command file and declared `inputs`. Those
 options are read as FPC 3.2 reads them: entries split at `;`, and outside
 Windows also at `:`; Pascal quotes removed; and a leading `=` read against an empty sysroot, except in
 `-Fl`, whose `=` entries are watched below every `-XR` sysroot those options

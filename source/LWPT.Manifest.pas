@@ -34,6 +34,10 @@ type
     Driver: string;
     Runnable: TLWPTRunnableCommand;
     VersionConstraint: string;
+    { Files and directories the command reads beyond what LWPT sees in its
+      arguments, such as a file a wrapper script hands to the linker. The
+      reusable-result fingerprints hash them. }
+    Inputs: TStringArray;
   end;
   TLWPTCompilerProfileArray = array of TLWPTCompilerProfile;
 
@@ -901,6 +905,22 @@ procedure ReadValidatedNonEmptyStringArray(ANode: TTOMLNode;
   const AKey: string; var AValues: TStringArray);
 begin
   ReadValidatedStringArray(ANode, AKey, AValues);
+end;
+
+{ A profile input is a literal path: the fingerprint hashes the file or the
+  directory tree it names, and does not expand a wildcard. }
+procedure ValidateCompilerProfileInputs(const AProfileName: string;
+  const AInputs: TStringArray);
+var
+  i: Integer;
+begin
+  for i := 0 to High(AInputs) do
+    if (Pos('*', AInputs[i]) > 0) or (Pos('?', AInputs[i]) > 0)
+       or (Pos('[', AInputs[i]) > 0) or (Pos('{', AInputs[i]) > 0) then
+      raise EManifestError.CreateFmt(
+        '[compiler.profiles.%s] inputs entry "%s" is a pattern; name each '
+        + 'file or directory the command reads (a directory covers '
+        + 'everything below it)', [AProfileName, AInputs[i]]);
 end;
 
 function HasAnyKey(ANode: TTOMLNode; const AKeys: array of string): string;
@@ -2080,6 +2100,9 @@ begin
               CompilerProfile.Runnable.Args);
             CompilerProfile.VersionConstraint := TomlStr(ProfileNode,
               'version', MANIFEST_DEFAULT_COMPILER_VERSION);
+            ReadValidatedStringArray(ProfileNode, 'inputs',
+              CompilerProfile.Inputs);
+            ValidateCompilerProfileInputs(Pair.Key, CompilerProfile.Inputs);
             if CompilerProfile.Name = '' then
               raise EManifestError.Create(
                 '[compiler.profiles] profile name must not be empty');
