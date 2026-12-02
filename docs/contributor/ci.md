@@ -195,7 +195,7 @@ Each runner installs FPC natively (`brew`, `apt`, or the pinned official Windows
 2. **`lwpt install --frozen`** — the committed lockfile matches the committed trees, and every local and workspace module still matches the snapshot re-derived from its source. It runs *before* the plain install, so regeneration cannot mask lock drift. On Windows this verifies a POSIX-written lockfile on a CRLF-defaulting, word-sorting host.
 3. **`lwpt install`** — workspace auto-discovery + symlink/junction creation
 4. **`lwpt test <ordinary paths> --bail=0`** — the repository's co-located and integration programs; compiles them via the runner's FPC (on Windows, the leg's compiler from the table below), runs them concurrently, and runs the full queue so one run reports every failing program (a first-failure bail hid independent intermittent failures behind separate reruns, #299)
-5. **`lwpt test <E2E paths> --bail=0`** — with `LWPT_ENABLE_NETWORK=1` set in the job environment, the repository's E2E programs run on every platform (Q23 decision: surface platform-specific HTTP / TLS / wire-format regressions that offline mocking misses)
+5. **`lwpt test <E2E paths> --bail=0`** — with `LWPT_ENABLE_NETWORK=1` set in that step's environment, the repository's E2E programs run on every platform (Q23 decision: surface platform-specific HTTP / TLS / wire-format regressions that offline mocking misses)
 
 The official FPC 3.2.2 Windows distribution's native compiler is i386, so both Windows legs install its `i386-win32` base and differ in the compiler that `LWPT_FPC` publishes for test programs:
 
@@ -237,7 +237,7 @@ helper bounded by `timeout --foreground`, and the script itself runs under a
 `smoke.sh --collect`, then writes container logs, `docker inspect` output
 including health history, and data-volume listings (never signing seeds or
 tokens) even when the smoke was killed, and the job uploads them as
-`registry-container-smoke`. [`registry-deployment.md`](../user/registry-deployment.md) is the operator
+`registry-container-smoke` when a step failed. [`registry-deployment.md`](../user/registry-deployment.md) is the operator
 guide.
 
 **Native stage** (`native`, `ubuntu-latest`, 20-minute ceiling, skipped in
@@ -346,7 +346,7 @@ The scripts mirror the shape of [GocciaScript's installers](https://gocciascript
 
 ## Triggers (summary)
 
-- `ci.yml`: `pull_request`, `push` to `main`, `workflow_dispatch`
+- `ci.yml`: `pull_request`, `push` to `main`, `workflow_dispatch`, and `workflow_call` (from `diagnostic.yml` only)
 - `release.yml`: `push` of a `v?N.N.N` or `v?N.N.N-*` tag
 - `toolchain.yml`: invoked by `ci.yml` and `release.yml` via `workflow_call`; also `workflow_dispatch` for manual cache warming and a weekly `schedule` cron (Mondays 05:00 UTC) that keeps the default-branch cache warm
 
