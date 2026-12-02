@@ -1,5 +1,10 @@
 # Select compiler drivers through root-owned profiles
 
+> **Amended 2026-12-02 ([#474](https://github.com/frostney/lwpt/issues/474)):** a profile may also list `inputs`, the files and
+> directories its command reads that no argument names. The reusable-result
+> fingerprints hash them and a command file inside the project; see
+> [ADR-0037](./0037-verified-build-result-cache.md)'s amendment.
+>
 > **Amended 2026-11-25:** the 30-second probe deadline below is superseded.
 > Each probe process now gets the compile's per-process deadline; see
 > [the amendment](#amendment--2026-11-25).

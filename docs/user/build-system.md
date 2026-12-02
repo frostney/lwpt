@@ -180,6 +180,39 @@ the invocation's private session and follows the same postbuild, live-probe,
 fingerprint revalidation, and atomic-publication path as a newly compiled
 artifact.
 
+A compiler profile's command can read files that no argument names, such as
+a wrapper script that adds a linker option naming an order file. LWPT cannot
+see those reads, so the profile declares them in `inputs`, and the build and
+test fingerprints hash each one, as does the test run's input record below.
+The command itself counts too when it names a file inside the project, whether
+the profile's `command` or, for a profile without one, the command an
+embedding host registered for its driver. A program found on `PATH`, or a
+compiler installed outside the project, is covered by its live version
+instead. For a wrapper script outside the project, only the live version is
+covered, not the script's content: list it in `inputs` by its absolute path.
+
+```toml
+[compiler.profiles.pinned]
+driver = "fpc"
+command = "tools/fpc"           # hashed: a file inside the project
+inputs = ["tools/app.order", "toolchain.lock"]
+```
+
+Each entry is a project-relative or absolute path to a file or directory, and
+a directory covers everything below it except declared outputs and build
+sessions. An entry with `*`, `?`, `[` or `{` is refused as a pattern, even
+where a file's name holds that character: name each path. A path that does not exist is
+recorded as missing, so creating it later changes the fingerprint too. Name
+only what the command reads: a broad directory such as the project root (`.`)
+also covers `.git/` and LWPT's own working state, which change on their own,
+so builds stop reusing results and a test run is voided whenever Git or LWPT
+writes there. A
+change to any of them makes the next build or test compile again instead of
+reusing an older result, without `--no-cache` or `--clean`. An undeclared
+read stays invisible, so list everything the command reads that its arguments
+do not name. That includes the script of a profile whose `command` is
+`instantfpc` and whose first argument is the script.
+
 Successful, current builds publish an immutable artifact object and result
 manifest only after public-output publication succeeds. Failed, cancelled,
 stale, or postbuild-failed candidates never enter the reusable store. Corrupt
@@ -337,7 +370,7 @@ identity/version. Build-request schema
 v2 adds the `extra_arguments` array. The canonical TOML serialization is
 embedded in a separate publication fingerprint. That fingerprint also covers
 the selected compiler command, configured prefix arguments, and live version,
-the previous public-output content, the implicit source directory, declared
+the profile's command file and declared `inputs`, the previous public-output content, the implicit source directory, declared
 unit/include/resource inputs, the search directories and response files that
 the compile's arguments name (as the cache fingerprint above reads them),
 manifest, cfg, lockfile, and installed module contents. After compilation it
@@ -700,8 +733,9 @@ cache fingerprint covers (manifest, cfg, lockfile, installed modules, unit,
 include, and workspace paths, `LWPT_FPC_UNIT_PATHS`, project-root files, and
 each selected program's source file and directory), including the unit,
 include, object, and library directories and the response files that the cfg
-file, `[test]` flags, or the selected compiler profile's `args` name. Those
-options are read as FPC 3.2 reads them: entries split at `;`, and outside
+file, `[test]` flags, or the selected compiler profile's `args` name. It also
+records the profile's command file and declared `inputs`. The options in the
+cfg file, flags and `args` are read as FPC 3.2 reads them: entries split at `;`, and outside
 Windows also at `:`; Pascal quotes removed; and a leading `=` read against an empty sysroot, except in
 `-Fl`, whose `=` entries are watched below every `-XR` sysroot those options
 set and below none. Before that, FPC's macros are replaced: an environment

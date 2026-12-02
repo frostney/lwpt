@@ -12,6 +12,7 @@ uses
   SysUtils,
 
   TestingPascalLibrary,
+  Tests.CompilerWrapper,
   Tests.LwptSubprocess,
   Tests.Scratch,
 
@@ -74,6 +75,7 @@ type
     procedure TestUnboundedSearchEntryIsNeverReused;
     procedure TestExhaustedMacroExpansionIsNeverReused;
     procedure TestRepeatedIncludeUnderNewDirectoryInvalidates;
+    procedure TestDeclaredCompilerInputInvalidatesFingerprint;
     {$IFDEF UNIX}
     procedure TestFifoInUnitDirectoryDoesNotHangCachedRun;
     procedure TestConfigurationSwappedForFifoDoesNotHangCachedRun;
@@ -847,6 +849,23 @@ begin
   Expect<Boolean>(Pos('SEARCH V=2', Rerun.Stdout) > 0).ToBe(True);
 end;
 
+procedure TTestCache.TestDeclaredCompilerInputInvalidatesFingerprint;
+var
+  ProjectRoot: string;
+begin
+  ProjectRoot := FScratch + '/declared-compiler-input';
+  { The profile's wrapper defines TWO from a file that no compiler argument
+    names; only its declaration brings that file into the fingerprint. }
+  WriteSearchProject(ProjectRoot,
+    LayoutWrapperCompilerSection('"' + WRAPPER_SCRIPT_FILE + '", "'
+      + WRAPPER_LAYOUT_FILE + '"'),
+    '{$IFDEF TWO}const V = 2;{$ELSE}const V = 1;{$ENDIF}'#10,
+    WRAPPER_LAYOUT_FILE, 'ONE'#10);
+  WriteLayoutWrapper(ProjectRoot, 'ONE');
+  RequireEditRecompiles('declared-compiler-input', ProjectRoot,
+    ProjectRoot + '/' + WRAPPER_LAYOUT_FILE, 'TWO'#10, []);
+end;
+
 procedure TTestCache.TestFlagUnitDirectoryInvalidatesFingerprint;
 var
   ProjectRoot: string;
@@ -1142,6 +1161,8 @@ begin
     TestExhaustedMacroExpansionIsNeverReused);
   Test('a file included again after #CFGDIR invalidates the fingerprint',
     TestRepeatedIncludeUnderNewDirectoryInvalidates);
+  Test('a declared compiler-profile input invalidates the fingerprint',
+    TestDeclaredCompilerInputInvalidatesFingerprint);
   {$IFDEF UNIX}
   Test('a FIFO in a unit directory neither hangs nor defeats the cache',
     TestFifoInUnitDirectoryDoesNotHangCachedRun);

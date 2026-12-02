@@ -605,7 +605,7 @@ const
   CONFIGURATION_CAPTURE_ATTEMPTS = 3;
 var
   ConfigurationContent, ConfigurationState, Recorded, SourceDirectory: string;
-  Directories, OptionFiles, OptionFileStates: TStringArray;
+  CommandInputs, Directories, OptionFiles, OptionFileStates: TStringArray;
   Attempt, i: Integer;
   Coherent: Boolean;
 begin
@@ -633,6 +633,8 @@ begin
     AddPath(FCacheContext.ModulesPath);
     for i := 0 to High(FCacheContext.CompilerImplicitInputs) do
       AddPath(FCacheContext.CompilerImplicitInputs[i]);
+    CommandInputs := FCompilerDriver.CacheInputs;
+    for i := 0 to High(CommandInputs) do AddPath(CommandInputs[i]);
     for i := 0 to High(FCacheContext.WorkspacePaths) do
       AddPath(FCacheContext.WorkspacePaths[i]);
     for i := 0 to High(Directories) do AddPath(Directories[i]);
@@ -1189,6 +1191,7 @@ begin
     PublicationRequest := Default(TLWPTBuildPublicationRequest);
     PublicationRequest.BuildRequest := NeutralRequest;
     PublicationRequest.CompilerExecutable := FCompilerDriver.ExecutableName;
+    PublicationRequest.CompilerCommandInputs := FCompilerDriver.CacheInputs;
     PublicationRequest.CompilerArguments :=
       FCompilerDriver.InvocationArguments(FCompilerDriver.BuildArguments(
         NeutralRequest, PascalSourceCompilerInvocationOptions(

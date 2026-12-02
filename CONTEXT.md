@@ -216,7 +216,9 @@ not install one), "compiler wrapper".
 
 **Compiler profile**:
 A named root-manifest `[compiler.profiles.<name>]` entry that selects a
-compiler driver plus an optional runnable command and version constraint.
+compiler driver plus an optional runnable command, version constraint, and
+`inputs`: the files and directories the command reads that no argument names,
+which the build and test fingerprints hash.
 `[compiler].default` names the project profile and a build entry's `compiler`
 overrides it; dependency manifests can neither declare nor select one.
 *Avoid*: "toolchain", "compiler config", "executable" / "script" (retired
