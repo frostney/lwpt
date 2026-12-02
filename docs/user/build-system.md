@@ -733,9 +733,9 @@ cache fingerprint covers (manifest, cfg, lockfile, installed modules, unit,
 include, and workspace paths, `LWPT_FPC_UNIT_PATHS`, project-root files, and
 each selected program's source file and directory), including the unit,
 include, object, and library directories and the response files that the cfg
-file, `[test]` flags, or the selected compiler profile's `args` name, and the
-profile's command file and declared `inputs`. Those
-options are read as FPC 3.2 reads them: entries split at `;`, and outside
+file, `[test]` flags, or the selected compiler profile's `args` name. It also
+records the profile's command file and declared `inputs`. The options in the
+cfg file, flags and `args` are read as FPC 3.2 reads them: entries split at `;`, and outside
 Windows also at `:`; Pascal quotes removed; and a leading `=` read against an empty sysroot, except in
 `-Fl`, whose `=` entries are watched below every `-XR` sysroot those options
 set and below none. Before that, FPC's macros are replaced: an environment
