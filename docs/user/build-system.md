@@ -81,8 +81,7 @@ the command reference.
 
 ## Self-host
 
-LWPT's own `lwpt.toml` registers itself with two build entries (excerpt; the
-version tracks the current release):
+LWPT's own `lwpt.toml` registers itself with two build entries (excerpt):
 
 ```toml
 [package]
@@ -106,12 +105,12 @@ rebuilds `lwpt-testing` before every `lwpt test`.
 FPC driver produces:
 
 - `-Sh` (Delphi-compatible string handling; objfpc/delphi-safe)
-- `-FE .lwpt/sessions/<session>/jobs/lwpt-<mode>/bin`
-- `-FU .lwpt/sessions/<session>/jobs/lwpt-<mode>/units`
+- `-FE .lwpt/sessions/<session>/jobs/lwpt-<mode>-<12 hex>/bin`
+- `-FU .lwpt/sessions/<session>/jobs/lwpt-<mode>-<12 hex>/units`
 - `@lwpt.cfg` (the cfg emitted by `lwpt install`; lists `-Fu source` since `units = ["source"]`)
 - `-Fu source` (also added explicitly from `Man.Units`; redundant with the cfg but harmless)
 - The driver's dev-mode flags (or release flags when `--mode release`)
-- `-o .lwpt/sessions/<session>/jobs/lwpt-<mode>/bin/lwpt`
+- `-o .lwpt/sessions/<session>/jobs/lwpt-<mode>-<12 hex>/bin/lwpt`
 - `source/lwpt.pas`
 
 After FPC exits successfully, LWPT revalidates the build publication
