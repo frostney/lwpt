@@ -10,7 +10,8 @@ All notable changes to LWPT are documented in this file. The format follows [Kee
 - **Shared cache root must be yours.** On Unix, a cache root (`LWPT_CACHE_DIR` or the default) that another user can change is refused: `build` and `test` warn and compile without it, `install` uses project archives, and `repair` leaves it alone. Fix the path the warning names and empty the root, or point `LWPT_CACHE_DIR` at a fresh private directory; emptying alone does not help while the root's owner or mode, or a directory above it, is wrong. A `0755` root from an earlier release whose contents are yours is tightened to `0700` (#481).
 - **Test discovery skips what Git ignores.** `lwpt test` skips paths the project's ignore files match and nested Git repositories (scratch checkouts, submodules, linked worktrees), and a selector naming such a path is refused. It reads the ignore files, not Git's index, so a tracked test program that matches an ignore pattern stops running: re-include it with a `!` pattern or move it (#454, #475).
 - **A test run whose inputs change mid-run is void.** The program that notices reports `VOID` with the changed file, pending and running programs are cancelled, and `lwpt test` exits 1. A test or profile driver that writes scratch files into a project-root file or a selected program's source directory now voids the run: write them to a temporary directory instead (#445).
-- **Staleness-gated outputs on Windows must be real files.** A hook or run task whose `output` is a symbolic link or junction fails before its command runs (#472).
+- **Staleness-gated hooks run until they have a run record.** A hook or run task with `inputs` and `output` now skips only when a successful run in this checkout recorded its definition, inputs and output, kept under `.lwpt/sessions/hook-runs/`. The first command that reaches it after upgrading, and the first in a fresh clone, therefore runs it even when the committed output is newer than every input, so its command must be available. An output that cannot keep a record, such as one two runs produced at once, runs again next time. On Windows, an `output` that is a symbolic link or junction fails before the command runs (#443, #472).
+- **Older sessions' staging is pruned.** When a build or test finishes, pass or fail, it removes the executables, units and candidates of each entry or test program it staged from every older inactive session; logs, `failure.txt` and the session state stay. Copy anything you need from an earlier failed session before running again (#439).
 - **Plain `lwpt install` prunes the replaced archive.** After a hand-edited version bump, the old archive leaves `.lwpt/archives/`, as with `add` and `update`; commit the deletion (#477, #459).
 
 ### Bug Fixes
@@ -42,6 +43,7 @@ All notable changes to LWPT are documented in this file. The format follows [Kee
 
 ### Documentation
 
+- docs(changelog): complete the 0.10.1 upgrade notes
 - docs: correct drift found while preparing the next release (#483)
 
 ### Internal
