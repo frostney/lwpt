@@ -135,7 +135,7 @@ Sections currently supported:
 | Any other top-level section with a `command` field | A user-declared run task callable via `lwpt run <name>` per [ADR-0013](../adr/0013-run-subcommand-and-build-rename.md) |
 | `[version]` | optional version-baking: writes a generated `.inc` with `<prefix>_VERSION` + `<prefix>_BUILD_DATE` |
 | `[lwpt]` | toolkit-state overrides (`modules-dir`, `archives-dir`, `tmp-dir`, `sessions-dir`, `cfg-file`). Defaults match the constants in `LWPT.Core`; `sessions-dir` is overridden by `LWPT_SESSION_DIR` |
-| `[format]` | `include = [...]` adds format-scope globs; `exclude = [...]` subtracts them. Toolkit state (root `.lwpt/**`, redirected toolkit paths, and only the project-owned namespace below a shared `sessions-dir` base) is excluded by default unless an explicit include matches it (ADR-0028). Workspace packages are included by the root walk by default and opt out via their own `[format]` section |
+| `[format]` | `include = [...]` adds format-scope globs; `exclude = [...]` subtracts them. Toolkit state (root `.lwpt/**`, redirected toolkit paths, and only the project-owned namespace below a shared `sessions-dir` base) is excluded by default unless an explicit include matches it (ADR-0028). Workspace packages are formatted by the root only because its `[format].include` lists them; the root leaves one out through its own `[format].exclude`. `lwpt format` run inside a package uses that package's manifest |
 | `[test]` | test runner and compiler policy: `bail` (a non-negative failure count; `0`, the default, runs the full queue; `--bail` overrides it) and root-only ordered `flags` passed to every test-program compile. See [`testing.md`](./testing.md). |
 | `[analysis]` | shared analysis source scope only: `include = [...]` adds Pascal source globs on top of `[package].units` and exact `[build]` sources; `exclude = [...]` subtracts them. Workspaces inherit the root configuration unless they declare their own `[analysis]` table. Command-specific thresholds and policy do not live here. |
 | `[health]` | optional strict maxima for routine/file cyclomatic and cognitive complexity plus the separate `0..100` hotspot score. Workspaces inherit root limits unless they declare their own table. See [`health.md`](../user/health.md). |
@@ -473,8 +473,8 @@ package set, the divergence vs GocciaScript's older copies, the bootstrap
 chicken-and-egg story, and the graduation roadmap. The Hard Constraint in
 `AGENTS.md` is "Packages own their contents" — each package owns its versioning,
 lifecycle hooks, tests, and public surface. Formatting is the explicit exception:
-the root manifest formats workspace packages by default, and a package opts out
-by declaring its own `[format]` section.
+the root manifest formats workspace packages through its own `[format].include`
+globs, and leaves one out through its own `[format].exclude`.
 
 ## ADR-0006 contract status
 
