@@ -56,7 +56,7 @@ var
 begin
   Manifest := Default(TManifest);
   Manifest.CompilerDefault := 'wrapped';
-  SetLength(Manifest.CompilerProfiles, 3);
+  SetLength(Manifest.CompilerProfiles, 6);
   Manifest.CompilerProfiles[0] := Profile('wrapped', 'fpc', 'tools/fpc');
   SetLength(Manifest.CompilerProfiles[0].Inputs, 2);
   Manifest.CompilerProfiles[0].Inputs[0] := 'tools/app.order';
@@ -65,6 +65,14 @@ begin
   Manifest.CompilerProfiles[1] := Profile('path', 'fpc', 'fpc');
   { With no command of its own, the profile runs the host's. }
   Manifest.CompilerProfiles[2] := Profile('hosted', 'embedded', '');
+  { An installed compiler outside the project keeps the fingerprint its
+    live version gives it, however the path is spelled. }
+  Manifest.CompilerProfiles[3] := Profile('system', 'fpc',
+    ExtractFileDir(ExpandFileName(GetCurrentDir)) + '/toolchain/fpc');
+  Manifest.CompilerProfiles[4] := Profile('escaping', 'fpc',
+    '../toolchain/fpc');
+  Manifest.CompilerProfiles[5] := Profile('absolute', 'fpc',
+    IncludeTrailingPathDelimiter(GetCurrentDir) + 'tools/fpc');
   Host := TLWPTCompilerHost.Create;
   try
     Host.RegisterCommand('embedded', 'tools/host-driver', [], '*');
@@ -80,6 +88,14 @@ begin
       Inputs := Selection.DriverFor('hosted').CacheInputs;
       Expect<Integer>(Length(Inputs)).ToBe(1);
       Expect<string>(Inputs[0]).ToBe('tools/host-driver');
+      Expect<Integer>(Length(Selection.DriverFor('system').CacheInputs))
+        .ToBe(0);
+      Expect<Integer>(Length(Selection.DriverFor('escaping').CacheInputs))
+        .ToBe(0);
+      Inputs := Selection.DriverFor('absolute').CacheInputs;
+      Expect<Integer>(Length(Inputs)).ToBe(1);
+      Expect<string>(Inputs[0]).ToBe(
+        IncludeTrailingPathDelimiter(GetCurrentDir) + 'tools/fpc');
       { The implicit FPC profile runs fpc from PATH and reads nothing
         more. }
       Expect<Integer>(Length(Selection.DriverFor('fpc').CacheInputs))

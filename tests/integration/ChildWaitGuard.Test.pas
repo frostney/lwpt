@@ -130,6 +130,11 @@ begin
     'tpayloadhandoffguard.testunrelatedpidusespass fixture checkafterexit',
     'child', 'Synthetic source the payload guard feeds its own scanner as '
     + 'a passing case; it is never compiled or run.');
+  Allow('tests/support/Tests.CompilerWrapper.pas', RuleRunCommand,
+    'writelayoutwrapper fixture <main>', 'executeprocess',
+    'The compiler-profile wrapper the cache tests write: LWPT runs it as '
+    + 'the compiler command under the compile''s per-process deadline, and '
+    + 'it only hands the compiler''s exit status back, as exec would.');
 end;
 
 function AllowanceMatches(const AAllowance: TChildWaitAllowance;

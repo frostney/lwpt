@@ -192,20 +192,29 @@ begin
 end;
 
 { What a profile's fingerprints hash beyond the compile's arguments: its
-  command, when that names a file rather than a program found on PATH, and
-  its declared inputs, each as the manifest spells it. }
-function ProfileCacheInputs(const ACommand: string;
+  command, when that names a file inside the project (a wrapper script,
+  say) rather than a program found on PATH or a compiler installed
+  elsewhere, whose live version the fingerprint already covers; and its
+  declared inputs. Each is spelled as the manifest spells it. }
+function ProfileCacheInputs(const AProjectRoot, ACommand: string;
   const AInputs: TStringArray): TStringArray;
 var
+  Command, Root: string;
   i, Count: Integer;
 begin
   SetLength(Result, 0);
-  if (ACommand <> '') and (IsAbsoluteFilesystemPath(ACommand)
-     or (Pos('/', ACommand) > 0) or (Pos('\', ACommand) > 0)) then
-  begin
-    SetLength(Result, 1);
-    Result[0] := ACommand;
-  end;
+  Command := ResolveConfiguredCommand(AProjectRoot, ACommand);
+  Root := IncludeTrailingPathDelimiter(ExpandFileName(AProjectRoot));
+  if (Command <> ACommand) or IsAbsoluteFilesystemPath(ACommand) then
+    {$IFDEF MSWINDOWS}
+    if SameText(Copy(Command, 1, Length(Root)), Root) then
+    {$ELSE}
+    if Copy(Command, 1, Length(Root)) = Root then
+    {$ENDIF}
+    begin
+      SetLength(Result, 1);
+      Result[0] := ACommand;
+    end;
   for i := 0 to High(AInputs) do
   begin
     Count := Length(Result);
@@ -322,8 +331,8 @@ begin
       if CommandIndex >= 0 then
         Command := FHost.FCommands[CommandIndex].Runnable.Command;
     end;
-    DriverEntry.Driver.ConfigureCacheInputs(ProfileCacheInputs(Command,
-      Profile.Inputs));
+    DriverEntry.Driver.ConfigureCacheInputs(ProfileCacheInputs(FProjectRoot,
+      Command, Profile.Inputs));
     FDrivers.Add(DriverEntry);
     Result := DriverEntry.Driver;
   except

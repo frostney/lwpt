@@ -184,13 +184,14 @@ A compiler profile's command can read files that no argument names, such as
 a wrapper script that adds a linker option naming an order file. LWPT cannot
 see those reads, so the profile declares them in `inputs`, and the build and
 test fingerprints hash each one, as does the test run's input record below.
-The command itself counts too when `command` names a file rather than a
-program found on `PATH`:
+The command itself counts too when `command` names a file inside the
+project. A program found on `PATH`, or a compiler installed outside the
+project, is covered by its live version instead:
 
 ```toml
 [compiler.profiles.pinned]
 driver = "fpc"
-command = "tools/fpc"           # hashed: a path, not a PATH lookup
+command = "tools/fpc"           # hashed: a file inside the project
 inputs = ["tools/app.order", "toolchain.lock"]
 ```
 
