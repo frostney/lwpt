@@ -16,7 +16,7 @@ lwpt build     compile manifest build entries   [--mode dev|release] [--clean] [
 lwpt format    format uses-clauses + identifiers   [--check]
 lwpt duplication report manifest-scoped Pascal token clones   [--json]
 lwpt test      discover, compile and run *.Test.pas files   [--jobs N] [--bail N]
-lwpt repair    reclaim install, build-session, and worker-lease residue, and upgrade a v3 lockfile to v4
+lwpt repair    recover project and shared-cache residue, and upgrade a v3 lockfile to v4
 lwpt registry  run a self-hosted registry origin or verified mirror, or publish to one   <init|sync|verify|rotate-key|publish|issue-token|revoke-token|serve>
 lwpt run       invoke a user-declared run task (or alias a subcommand)
 lwpt health    report Pascal complexity and optional Git hotspots   [--json] [--hotspots]
