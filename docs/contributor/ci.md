@@ -382,7 +382,7 @@ A bump invalidates the cache on the next workflow run; the toolchain rebuild tak
 ## Adding a new target
 
 1. Add the target to `toolchain.yml`'s `build_target` invocations.
-2. In `ci.yml`'s `validate-inputs` job, add it to the `BUILD` and `TEST` JSON matrices, in both the default list and the single-target diagnostic branch, and to the diagnostic allow-lists above them. The `TEST` entry maps it to a GitHub Actions runner.
+2. In `ci.yml`'s `validate-inputs` job, add it to the `BUILD` and `TEST` JSON matrices, in both the default list and the single-target diagnostic branch, and to the diagnostic allow-lists above them. The `TEST` entry maps it to a GitHub Actions runner. A target with native tests also goes in `diagnostic.yml`'s `diagnostic_target` choices, or the diagnostic dispatch cannot select it.
 3. In `release.yml`, add it to the build matrix with its `cpu`, `os` and `display` name, and to the `DISPLAY` map and the `targets` array in the "Package per-target archives" step. A target missing from `targets` is built but silently never packaged.
 4. Bump `CACHE_VERSION` in `toolchain.yml`.
 5. Update the targets table above.

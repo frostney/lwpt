@@ -280,7 +280,7 @@ The walk that finds *Test programs*: the manifest's unit roots and the project r
 *Avoid*: "test scan", "test collection".
 
 **Test input record**:
-The content of the fixed set of compiler inputs that `lwpt test` records once `[pretest]` has finished, and checks again for every program before it runs. When anything changed, that program is reported as `VOID` with the first changed path, the other programs are cancelled, and the command exits 1. Content decides, not timestamps. `lwpt build` has no such record.
+The content of the fixed set of compiler inputs that `lwpt test` records once `[pretest]` has finished, and checks again for every program before it runs. When anything changed, that program is reported as `VOID` with the first changed path, pending and running programs are cancelled, the whole run's results are void, and the command exits 1. Content decides, not timestamps. `lwpt build` has no such record.
 *Avoid*: "test snapshot", "test lock".
 
 **Test selector**:
