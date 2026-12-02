@@ -8,7 +8,7 @@ Platform support tiers, the per-platform TLS backend story, the release process,
 - **TLS is platform-native in both directions on Windows and macOS.** Clients use SChannel on Windows, Secure Transport on macOS, and OpenSSL on Linux per [ADR-0016](../adr/0016-tls-backend-per-platform.md). Server accept uses native SChannel on Windows per [ADR-0033](../adr/0033-schannel-server-tls-accept-on-windows.md), runtime-loaded OpenSSL on Unix-not-Darwin per [ADR-0024](../adr/0024-openssl-server-tls-accept.md), and two native Apple implementations on macOS: Network.framework by default on macOS 26 and newer, and the HTTPClient Secure Transport backend on macOS 15 and older per [ADR-0043](../adr/0043-self-hosted-registry-origin.md).
 - **Windows has no OpenSSL relationship at all.** Neither direction links, loads, or requires OpenSSL, so Windows server consumers have no DLL prerequisite and `i386-win32` supports server accept like every other target.
 - **The three Windows CI guards fail closed on OpenSSL linkage.** They inspect normal and delay imports, imported symbol families regardless of DLL name, and static-link inputs; canaries prove the parser sees both a prohibited fixture and real system imports.
-- **No codesigning for v1.** macOS users see the "unidentified developer" warning; documented workaround is `xattr -d com.apple.quarantine ./lwpt`. Promote to Apple Developer ID + notarisation only on demonstrated demand.
+- **No codesigning for v1.** macOS users see the "unidentified developer" warning; the workaround (described below) is `xattr -d com.apple.quarantine ./lwpt`. Promote to Apple Developer ID + notarisation only on demonstrated demand.
 - **Release artefacts come from CI.** Tag → `release.yml` → cross-build on macos-latest → package → GitHub Releases. No hand-built releases; ever.
 
 ## Platform tier matrix
@@ -125,9 +125,11 @@ lwpt-<version>-windows-x64.zip
     ├── CONTRIBUTING.md
     ├── AGENTS.md
     └── docs/
-        ├── quick-start.md
-        ├── architecture.md
-        └── build-system.md
+        ├── contributor/
+        │   ├── quick-start.md
+        │   └── architecture.md
+        └── user/
+            └── build-system.md
 ```
 
 Server accept has the same story per [ADR-0033](../adr/0033-schannel-server-tls-accept-on-windows.md): `AcceptSecurityContext` from `secur32.dll` terminates TLS and `crypt32.dll` imports the PKCS#12 identity, both operating-system components. The private key is imported into the invoking user's CNG key-storage provider (`PKCS12_ALWAYS_CNG_KSP | CRYPT_USER_KEYSET`) because SChannel runs server key operations in lsass and cannot use an ephemeral in-process key; each identity snapshot owns its container and deletes it via `NCryptDeleteKey` when its last reference is released. The bundle's intermediates are published into the current user's Intermediate Certification Authorities store for as long as the snapshot lives and withdrawn when it is released, because SChannel builds the outgoing certificate flight from the Windows stores rather than from an in-process one. Each snapshot adds and owns an exact duplicate store entry, so retiring one snapshot cannot withdraw another snapshot's issuer or a user-installed entry. Nothing is ever written to a root store, and the credential is built from the caller's bundle alone rather than from the Windows trust store. A hard kill can leave the snapshot's CNG key container and non-root issuer entries behind; ordinary teardown and reload remove them. On Windows 10 version 1809 / Server 2019 and newer, `SCH_CREDENTIALS` version 5 disables protocols below TLS 1.2 while leaving the ceiling to SChannel, so Windows 11 / Server 2022 and newer can negotiate TLS 1.3. Older supported hosts use `SCHANNEL_CRED` version 4 pinned to TLS 1.2. LWPT no longer import-links, runtime-loads, or requires OpenSSL anywhere on Windows.
@@ -174,7 +176,7 @@ macOS marks downloads from GitHub Releases with the `com.apple.quarantine` exten
 xattr -d com.apple.quarantine ./lwpt
 ```
 
-…then run normally. Documented in [`quick-start.md`](./quick-start.md) and reiterated in every macOS release note.
+…then run normally. Neither [`quick-start.md`](./quick-start.md) nor the release notes mention it yet.
 
 #### Codesigning policy (v1)
 

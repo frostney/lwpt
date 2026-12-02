@@ -318,7 +318,7 @@ Each archive contains a single top-level directory `lwpt-<version>-<display>/` w
 
 - The `lwpt` binary (or `lwpt.exe` on Windows)
 - `README.md`, `CONTEXT.md`, `CONTRIBUTING.md`, `AGENTS.md`
-- `docs/{quick-start,architecture,build-system}.md`
+- `docs/contributor/quick-start.md`, `docs/contributor/architecture.md` and `docs/user/build-system.md`
 
 #### Install scripts
 
@@ -381,10 +381,11 @@ A bump invalidates the cache on the next workflow run; the toolchain rebuild tak
 
 ## Adding a new target
 
-1. Add the target to the matrix in `toolchain.yml`'s `build_target` invocations + `ci.yml`'s `build` matrix.
-2. Map it to a GitHub Actions runner in `ci.yml`'s `test` matrix.
-3. Bump `CACHE_VERSION` in `toolchain.yml`.
-4. Update the targets table above.
+1. Add the target to `toolchain.yml`'s `build_target` invocations.
+2. In `ci.yml`'s `validate-inputs` job, add it to the `BUILD` and `TEST` JSON matrices, in both the default list and the single-target diagnostic branch, and to the diagnostic allow-lists above them. The `TEST` entry maps it to a GitHub Actions runner.
+3. In `release.yml`, add it to the build matrix with its `cpu`, `os` and `display` name, and to the `DISPLAY` map and the `targets` array in the "Package per-target archives" step. A target missing from `targets` is built but silently never packaged.
+4. Bump `CACHE_VERSION` in `toolchain.yml`.
+5. Update the targets table above.
 
 ## Live-network E2E exercise
 
