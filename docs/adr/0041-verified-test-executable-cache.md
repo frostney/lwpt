@@ -1,6 +1,6 @@
 # Cache verified test executables without caching execution
 
-> **Amended 2026-12-02:** the test-executable fingerprint also hashes a compiler profile's command file inside the project and each file or directory the profile lists in `inputs`, and the test run's input record watches them; see [ADR-0037](./0037-verified-build-result-cache.md)'s amendment.
+> **Amended 2026-12-02 ([#474](https://github.com/frostney/lwpt/issues/474)):** the test-executable fingerprint also hashes a compiler profile's command file inside the project and each file or directory the profile lists in `inputs`, and the test run's input record watches them; see [ADR-0037](./0037-verified-build-result-cache.md)'s amendment.
 
 ## Status
 

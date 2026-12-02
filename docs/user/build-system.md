@@ -188,8 +188,8 @@ The command itself counts too when it names a file inside the project, whether
 the profile's `command` or, for a profile without one, the command an
 embedding host registered for its driver. A program found on `PATH`, or a
 compiler installed outside the project, is covered by its live version
-instead. A wrapper script outside the project is not covered by anything: list
-it in `inputs` by its absolute path.
+instead. For a wrapper script outside the project, only the live version is
+covered, not the script's content: list it in `inputs` by its absolute path.
 
 ```toml
 [compiler.profiles.pinned]
@@ -202,7 +202,11 @@ Each entry is a project-relative or absolute path to a file or directory, and
 a directory covers everything below it except declared outputs and build
 sessions. An entry with `*`, `?`, `[` or `{` is refused as a pattern, even
 where a file's name holds that character: name each path. A path that does not exist is
-recorded as missing, so creating it later changes the fingerprint too. A
+recorded as missing, so creating it later changes the fingerprint too. Name
+only what the command reads: a broad directory such as the project root (`.`)
+also covers `.git/` and LWPT's own working state, which change on their own,
+so builds stop reusing results and a test run is voided whenever Git or LWPT
+writes there. A
 change to any of them makes the next build or test compile again instead of
 reusing an older result, without `--no-cache` or `--clean`. An undeclared
 read stays invisible, so list everything the command reads that its arguments

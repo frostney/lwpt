@@ -56,7 +56,7 @@ var
 begin
   Manifest := Default(TManifest);
   Manifest.CompilerDefault := 'wrapped';
-  SetLength(Manifest.CompilerProfiles, 6);
+  SetLength(Manifest.CompilerProfiles, 7);
   Manifest.CompilerProfiles[0] := Profile('wrapped', 'fpc', 'tools/fpc');
   SetLength(Manifest.CompilerProfiles[0].Inputs, 2);
   Manifest.CompilerProfiles[0].Inputs[0] := 'tools/app.order';
@@ -73,6 +73,9 @@ begin
     '../toolchain/fpc');
   Manifest.CompilerProfiles[5] := Profile('absolute', 'fpc',
     IncludeTrailingPathDelimiter(GetCurrentDir) + 'tools/fpc');
+  { A backslash names a path on every platform, as Windows spells it. }
+  Manifest.CompilerProfiles[6] := Profile('backslash', 'fpc',
+    'tools\fpc.exe');
   Host := TLWPTCompilerHost.Create;
   try
     Host.RegisterCommand('embedded', 'tools/host-driver', [], '*');
@@ -96,6 +99,9 @@ begin
       Expect<Integer>(Length(Inputs)).ToBe(1);
       Expect<string>(Inputs[0]).ToBe(
         IncludeTrailingPathDelimiter(GetCurrentDir) + 'tools/fpc');
+      Inputs := Selection.DriverFor('backslash').CacheInputs;
+      Expect<Integer>(Length(Inputs)).ToBe(1);
+      Expect<string>(Inputs[0]).ToBe('tools\fpc.exe');
       { The implicit FPC profile runs fpc from PATH and reads nothing
         more. }
       Expect<Integer>(Length(Selection.DriverFor('fpc').CacheInputs))
@@ -103,6 +109,28 @@ begin
     finally
       Selection.Free;
     end;
+    {$IFDEF MSWINDOWS}
+    { Windows: a drive-letter path on the project's drive counts, in any
+      case; one on another drive, or beside the project, does not. }
+    SetLength(Manifest.CompilerProfiles, 3);
+    Manifest.CompilerProfiles[0] := Profile('upper', 'fpc',
+      UpperCase(IncludeTrailingPathDelimiter(GetCurrentDir)) + 'TOOLS\FPC.EXE');
+    Manifest.CompilerProfiles[1] := Profile('other-drive', 'fpc',
+      'Q:\toolchain\fpc.exe');
+    Manifest.CompilerProfiles[2] := Profile('beside', 'fpc',
+      ExcludeTrailingPathDelimiter(GetCurrentDir) + '-sibling\fpc.exe');
+    Selection := TLWPTCompilerSelection.Create(Manifest, GetCurrentDir, Host);
+    try
+      Expect<Integer>(Length(Selection.DriverFor('upper').CacheInputs))
+        .ToBe(1);
+      Expect<Integer>(Length(Selection.DriverFor('other-drive').CacheInputs))
+        .ToBe(0);
+      Expect<Integer>(Length(Selection.DriverFor('beside').CacheInputs))
+        .ToBe(0);
+    finally
+      Selection.Free;
+    end;
+    {$ENDIF}
   finally
     Host.Free;
   end;

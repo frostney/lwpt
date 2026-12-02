@@ -52,7 +52,10 @@ type
       the host's command is not used). }
     function SelectedCommand(const AProfile: TLWPTCompilerProfile;
       out ACommandIndex: Integer): string;
-    function CreateDriver(const AProfile: TLWPTCompilerProfile):
+    { ACommand is the command the driver runs, as SelectedCommand gives
+      it. }
+    function CreateDriver(const AProfile: TLWPTCompilerProfile;
+      out ACommand: string):
       TLWPTCompilerDriver;
     function FindManifestProfile(const AName: string;
       out AProfile: TLWPTCompilerProfile): Boolean;
@@ -204,13 +207,13 @@ end;
 function ProfileCacheInputs(const AProjectRoot, ACommand: string;
   const AInputs: TStringArray): TStringArray;
 var
+  Resolved: string;
   i, Count: Integer;
 begin
   SetLength(Result, 0);
-  if ((ResolveConfiguredCommand(AProjectRoot, ACommand) <> ACommand)
-      or IsAbsoluteFilesystemPath(ACommand))
-     and PathWithinRoot(ResolveConfiguredCommand(AProjectRoot, ACommand),
-       AProjectRoot) then
+  Resolved := ResolveConfiguredCommand(AProjectRoot, ACommand);
+  if ((Resolved <> ACommand) or IsAbsoluteFilesystemPath(ACommand))
+     and PathWithinRoot(Resolved, AProjectRoot) then
   begin
     SetLength(Result, 1);
     Result[0] := ACommand;
@@ -237,13 +240,14 @@ begin
 end;
 
 function TLWPTCompilerSelection.CreateDriver(
-  const AProfile: TLWPTCompilerProfile): TLWPTCompilerDriver;
+  const AProfile: TLWPTCompilerProfile; out ACommand: string):
+  TLWPTCompilerDriver;
 var
   CommandPath, VersionConstraint: string;
   CommandIndex: Integer;
 begin
-  CommandPath := ResolveConfiguredCommand(FProjectRoot,
-    SelectedCommand(AProfile, CommandIndex));
+  ACommand := SelectedCommand(AProfile, CommandIndex);
+  CommandPath := ResolveConfiguredCommand(FProjectRoot, ACommand);
 
   if CommandIndex >= 0 then
   begin
@@ -306,8 +310,8 @@ function TLWPTCompilerSelection.DriverFor(
 var
   DriverEntry: TDriverEntry;
   Profile: TLWPTCompilerProfile;
-  ProfileName: string;
-  CommandIndex, i: Integer;
+  Command, ProfileName: string;
+  i: Integer;
 begin
   ProfileName := ResolveProfileName(ABuildEntryProfile);
   for i := 0 to FDrivers.Count - 1 do
@@ -327,12 +331,12 @@ begin
   DriverEntry := TDriverEntry.Create;
   try
     DriverEntry.ProfileName := ProfileName;
-    DriverEntry.Driver := CreateDriver(Profile);
+    DriverEntry.Driver := CreateDriver(Profile, Command);
     if not Assigned(DriverEntry.Driver) then
       raise ELWPTCompilerDriverError.CreateFmt(
         'compiler command "%s" returned no driver', [Profile.Driver]);
     DriverEntry.Driver.ConfigureCacheInputs(ProfileCacheInputs(FProjectRoot,
-      SelectedCommand(Profile, CommandIndex), Profile.Inputs));
+      Command, Profile.Inputs));
     FDrivers.Add(DriverEntry);
     Result := DriverEntry.Driver;
   except
