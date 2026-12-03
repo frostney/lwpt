@@ -93,7 +93,7 @@ const
     'packages/httpclient/source/fixtures/localhost-wrong-purpose-identity.p12';
   PKCS12_PASSPHRASE = 'test-only';
   UTF8_PKCS12_PASSPHRASE = 'pässword';
-  SCRATCH_DIRECTORY = 'build/tests/tmp/transport-security';
+  SCRATCH_ROOT = 'build/tests/tmp/transport-security';
   CLIENT_REQUEST = 'hello from the memory-BIO client';
   SERVER_RESPONSE = 'hello from TransportSecurity server';
   DARWIN_SKIP_REASON =
@@ -522,12 +522,23 @@ begin
   end;
 end;
 
+{ FPC's Unix TProcess.Terminate waits without a deadline, so the owner is
+  killed through the native primitive and reaped with a bounded wait. }
 procedure StopDarwinStaleKeychainOwner(var AOwner: TProcess);
+const
+  STALE_KEYCHAIN_OWNER_STOP_MILLISECONDS = 10000;
 begin
   if AOwner = nil then Exit;
   try
-    AOwner.Terminate(0);
-    AOwner.WaitOnExit;
+    if AOwner.Running then
+    begin
+      if (FpKill(AOwner.ProcessID, SIGKILL) <> 0)
+        and (FpGetErrNo <> ESysESRCH) then
+        raise Exception.Create('Could not stop stale-keychain fixture owner');
+      if not AOwner.WaitOnExit(STALE_KEYCHAIN_OWNER_STOP_MILLISECONDS)
+        and AOwner.Running then
+        raise Exception.Create('Stale-keychain fixture owner did not stop');
+    end;
   finally
     FreeAndNil(AOwner);
   end;
@@ -594,6 +605,13 @@ end;
     property Operations: LongInt read GetOperations;
   end;
   {$ENDIF}
+
+{ This program's own scratch directory: copies of it that run at once, such
+  as two lwpt test runs in one checkout, never share a link or FIFO fixture. }
+function ScratchDirectory: string;
+begin
+  Result := SCRATCH_ROOT + '/' + IntToStr(GetProcessID);
+end;
 
 function CaptureContextError(const APath: string;
   const APassphrase: UnicodeString): string;
@@ -691,8 +709,8 @@ var
   LinkDirectory: string;
   LinkTarget: string;
 begin
-  ForceDirectories(SCRATCH_DIRECTORY);
-  LinkDirectory := SCRATCH_DIRECTORY + '/identity-junction-preflight';
+  ForceDirectories(ScratchDirectory);
+  LinkDirectory := ScratchDirectory + '/identity-junction-preflight';
   LinkTarget := ExtractFileDir(ExpandFileName(PKCS12_PATH));
   RemoveWindowsJunctionIfPresent(LinkDirectory);
   Result := TryCreateWindowsJunction(LinkDirectory, LinkTarget);
@@ -2860,7 +2878,7 @@ var
   ErrorMessage: string;
   MissingPath: string;
 begin
-  MissingPath := SCRATCH_DIRECTORY + '/private/identity-does-not-exist.p12';
+  MissingPath := ScratchDirectory + '/private/identity-does-not-exist.p12';
   ErrorMessage := CaptureContextError(MissingPath, 'secret-passphrase');
   Expect<Boolean>(Pos('does not exist', ErrorMessage) > 0).ToBe(True);
   Expect<Boolean>(Pos(MissingPath, ErrorMessage) = 0).ToBe(True);
@@ -3367,10 +3385,14 @@ var
   GarbagePath: string;
 begin
   Context := nil;
-  ForceDirectories(SCRATCH_DIRECTORY);
-  GarbagePath := SCRATCH_DIRECTORY + '/garbage-identity.p12';
+  ForceDirectories(ScratchDirectory);
+  GarbagePath := ScratchDirectory + '/garbage-identity.p12';
   WriteTextFile(GarbagePath, 'not a PKCS#12 bundle');
-  ErrorMessage := CaptureContextError(GarbagePath, PKCS12_PASSPHRASE);
+  try
+    ErrorMessage := CaptureContextError(GarbagePath, PKCS12_PASSPHRASE);
+  finally
+    SysUtils.DeleteFile(GarbagePath);
+  end;
   Expect<Boolean>(Pos('verify the bundle and passphrase',
     ErrorMessage) > 0).ToBe(True);
   Expect<Boolean>(Pos(GarbagePath, ErrorMessage) = 0).ToBe(True);
@@ -3401,16 +3423,20 @@ var
 {$ENDIF}
 begin
   {$IFDEF TRANSPORT_SECURITY_SERVER}
-  ForceDirectories(SCRATCH_DIRECTORY);
-  OversizedPath := SCRATCH_DIRECTORY + '/oversized-private-identity.p12';
-  Identity := TFileStream.Create(OversizedPath, fmCreate);
-  try
-    Identity.Size := OVERSIZED_PKCS12_LENGTH;
-  finally
-    Identity.Free;
-  end;
+  ForceDirectories(ScratchDirectory);
+  OversizedPath := ScratchDirectory + '/oversized-private-identity.p12';
   Passphrase := 'oversized-secret-passphrase';
-  ErrorMessage := CaptureContextError(OversizedPath, Passphrase);
+  try
+    Identity := TFileStream.Create(OversizedPath, fmCreate);
+    try
+      Identity.Size := OVERSIZED_PKCS12_LENGTH;
+    finally
+      Identity.Free;
+    end;
+    ErrorMessage := CaptureContextError(OversizedPath, Passphrase);
+  finally
+    SysUtils.DeleteFile(OversizedPath);
+  end;
   Expect<Boolean>(Pos('16 MiB limit', ErrorMessage) > 0).ToBe(True);
   Expect<Boolean>(Pos(OversizedPath, ErrorMessage) = 0).ToBe(True);
   Expect<Boolean>(Pos(Passphrase, ErrorMessage) = 0).ToBe(True);
@@ -3473,8 +3499,8 @@ begin
   Context := TTransportSecurityServerContext.Create(PKCS12_PATH,
     PKCS12_PASSPHRASE);
   CloseTransportSecurityServerContext(Context);
-  ForceDirectories(SCRATCH_DIRECTORY);
-  LinkPath := SCRATCH_DIRECTORY + '/identity-link.p12';
+  ForceDirectories(ScratchDirectory);
+  LinkPath := ScratchDirectory + '/identity-link.p12';
   SysUtils.DeleteFile(LinkPath);
   if fpSymlink(PChar(ExpandFileName(PKCS12_PATH)), PChar(LinkPath)) <> 0 then
     raise Exception.Create('Failed to create PKCS#12 symlink fixture');
@@ -3486,7 +3512,7 @@ begin
     SysUtils.DeleteFile(LinkPath);
   end;
 
-  LinkDirectory := SCRATCH_DIRECTORY + '/identity-parent';
+  LinkDirectory := ScratchDirectory + '/identity-parent';
   SysUtils.DeleteFile(LinkDirectory);
   if fpSymlink(PChar(ExtractFileDir(ExpandFileName(PKCS12_PATH))),
      PChar(LinkDirectory)) <> 0 then
@@ -3500,7 +3526,7 @@ begin
     SysUtils.DeleteFile(LinkDirectory);
   end;
 
-  FifoPath := SCRATCH_DIRECTORY + '/identity-fifo.p12';
+  FifoPath := ScratchDirectory + '/identity-fifo.p12';
   SysUtils.DeleteFile(FifoPath);
   if fpMkFifo(PChar(FifoPath), &600) <> 0 then
     raise Exception.Create('Failed to create PKCS#12 FIFO fixture');
@@ -3513,8 +3539,8 @@ begin
   end;
   {$ENDIF}
   {$IFDEF MSWINDOWS}
-  ForceDirectories(SCRATCH_DIRECTORY);
-  LinkDirectory := SCRATCH_DIRECTORY + '/identity-parent-junction';
+  ForceDirectories(ScratchDirectory);
+  LinkDirectory := ScratchDirectory + '/identity-parent-junction';
   LinkTarget := ExtractFileDir(ExpandFileName(PKCS12_PATH));
   RemoveWindowsJunctionIfPresent(LinkDirectory);
   if not TryCreateWindowsJunction(LinkDirectory, LinkTarget) then
@@ -5998,4 +6024,7 @@ begin
     'TransportSecurity: TLS server accept'));
   TestRunnerProgram.Run;
   ExitCode := TestResultToExitCode;
+  { Each test removes its own fixtures; an empty directory is all that is
+    left. }
+  RemoveDir(ScratchDirectory);
 end.
