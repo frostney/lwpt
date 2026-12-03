@@ -16,7 +16,7 @@ known-good-route skills under [`ORCHESTRATION.md`](../../ORCHESTRATION.md), per
 | `release.yml` | tag push (`v?N.N.N`, `v?N.N.N-*`) | Cross-build → protected approval → package → publish GitHub Release |
 | `delphi-native.yml` | `workflow_dispatch` | Optional Delphi 12+ Win64 smoke on a licensed self-hosted runner; never a required gate |
 | `lwpt-update.yml` | `workflow_call`, manual | Update git-host dependencies and open or refresh one bot-owned pull request |
-| `update-project-skills.yml` | weekly `schedule`, `workflow_dispatch` | Refresh the locked known-good-route skills and open or update one draft pull request; never merges |
+| `update-project-skills.yml` | weekly `schedule`, `workflow_dispatch` | Refresh every locked project skill and open or update one draft pull request; never merges |
 
 Trigger split:
 
