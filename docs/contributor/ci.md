@@ -1,7 +1,8 @@
 # CI
 
-Six GitHub Actions workflows provide the build-once/test-natively matrix, the
-release pipeline, and the reusable LWPT dependency updater. Workflows that
+Seven GitHub Actions workflows provide the build-once/test-natively matrix, the
+release pipeline, the reusable LWPT dependency updater, and the weekly skills
+refresh. Workflows that
 execute pull-request code have read-only permissions. Delivery itself (waiting
 for CI, converging review, merging, and verifying integration) belongs to the
 known-good-route skills under [`ORCHESTRATION.md`](../../ORCHESTRATION.md), per
@@ -15,6 +16,7 @@ known-good-route skills under [`ORCHESTRATION.md`](../../ORCHESTRATION.md), per
 | `release.yml` | tag push (`v?N.N.N`, `v?N.N.N-*`) | Cross-build → protected approval → package → publish GitHub Release |
 | `delphi-native.yml` | `workflow_dispatch` | Optional Delphi 12+ Win64 smoke on a licensed self-hosted runner; never a required gate |
 | `lwpt-update.yml` | `workflow_call`, manual | Update git-host dependencies and open or refresh one bot-owned pull request |
+| `update-project-skills.yml` | weekly `schedule`, `workflow_dispatch` | Refresh every locked project skill and open or update one draft pull request; never merges |
 
 Trigger split:
 
