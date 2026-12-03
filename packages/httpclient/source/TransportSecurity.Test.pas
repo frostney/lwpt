@@ -2506,7 +2506,7 @@ begin
         True);
       ExpectCheck(Self, 'recovery race: replacement kept at the stale path',
         FileExists(OriginalPath), True);
-      ExpectCheck(Self, 'recovery race: quarantined stale keychain preserved',
+      ExpectCheck(Self, 'recovery race: displaced stale keychain preserved',
         FileExists(PreservedPath), True);
     finally
       CloseTransportSecurityServerContext(Context);
