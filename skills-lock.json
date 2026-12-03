@@ -53,7 +53,7 @@
       "source": "frostney/known-good-route",
       "sourceType": "github",
       "skillPath": "delivery-wait/SKILL.md",
-      "computedHash": "d20752b75189d0aae3b5dc429140e86137a1d2b090ce68bcbcec335f0bd97fff"
+      "computedHash": "32fb78971ba54eb39dff97a7816781144a2444df72b6efa0f3e4f4898f35f1f4"
     },
     "diagnosing-bugs": {
       "source": "mattpocock/skills",
@@ -101,7 +101,7 @@
       "source": "frostney/known-good-route",
       "sourceType": "github",
       "skillPath": "maintain-project-skills/SKILL.md",
-      "computedHash": "52d9eaf3d1e9a07b32711a753889a54f62ccdbd20c84565a6e75d32ee0f17717"
+      "computedHash": "d4e16e6f2da19a5cf7baa52b02245c93d74cf0d6b7597cbf2a49f31f6607ba90"
     },
     "milestone-rush": {
       "source": "frostney/known-good-route",
