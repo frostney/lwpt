@@ -500,6 +500,77 @@ begin
   end;
 end;
 
+{ Every process that creates a Secure Transport server context first removes
+  each stale keychain in the temporary directory whose owner PID is dead: other
+  test programs in the same run, other copies of this one, and the registry all
+  do. A fixture named for a PID that is really dead, or for one that sibling
+  processes share (such as their parent), is removed by whichever process gets
+  there first. So a stale-keychain fixture is owned by a child process that its
+  test starts: the child stays alive while the fixture exists, every other
+  process sees a live owner and skips the file, and only this process treats
+  the owner as dead, through the recovery seam. }
+function StartDarwinStaleKeychainOwner: TProcess;
+begin
+  Result := TProcess.Create(nil);
+  try
+    Result.Executable := '/bin/sleep';
+    Result.Parameters.Add('3600');
+    Result.Execute;
+  except
+    Result.Free;
+    raise;
+  end;
+end;
+
+procedure StopDarwinStaleKeychainOwner(var AOwner: TProcess);
+begin
+  if AOwner = nil then Exit;
+  try
+    AOwner.Terminate(0);
+    AOwner.WaitOnExit;
+  finally
+    FreeAndNil(AOwner);
+  end;
+end;
+
+{ A recoverable name (secure-transport-server-<pid>-<32 lowercase hex>
+  .keychain) owned by AOwner, with a fresh random suffix so fixtures never share
+  a path, within a run or across runs. }
+function DarwinStaleKeychainFixturePath(const AOwner: TProcess): string;
+var
+  Nonce: TGUID;
+  NonceText: string;
+begin
+  if CreateGUID(Nonce) <> 0 then
+    raise Exception.Create('Could not create stale-keychain fixture nonce');
+  NonceText := LowerCase(GUIDToString(Nonce));
+  NonceText := StringReplace(NonceText, '{', '', []);
+  NonceText := StringReplace(NonceText, '}', '', []);
+  NonceText := StringReplace(NonceText, '-', '', [rfReplaceAll]);
+  Result := IncludeTrailingPathDelimiter(GetTempDir)
+    + 'secure-transport-server-' + IntToStr(AOwner.ProcessID) + '-'
+    + NonceText + '.keychain';
+end;
+
+{ Fails with ACheck named, so a failure says which check it was. }
+procedure ExpectCheck(const ASuite: TTestSuite; const ACheck: string;
+  const AActual, AExpected: Boolean); overload;
+begin
+  if AActual <> AExpected then
+    ASuite.Fail(Format('%s: got %s, expected %s',
+      [ACheck, BoolToStr(AActual, True), BoolToStr(AExpected, True)]));
+  Expect<Boolean>(AActual).ToBe(AExpected);
+end;
+
+procedure ExpectCheck(const ASuite: TTestSuite; const ACheck: string;
+  const AActual, AExpected: Int64); overload;
+begin
+  if AActual <> AExpected then
+    ASuite.Fail(Format('%s: got %d, expected %d',
+      [ACheck, AActual, AExpected]));
+  Expect<Int64>(AActual).ToBe(AExpected);
+end;
+
 {$ENDIF}
 
   {$IFDEF TRANSPORT_SECURITY_OPENSSL}
@@ -2262,13 +2333,12 @@ end;
 
 procedure TTransportSecurityServerTests.TestDarwinSecureTransportServerLifecycle;
 {$IFDEF DARWIN}
-const
-  TEST_DEAD_OWNER_PID = 2147483647;
 var
   Connection: TTransportSecurityConnection;
   Context: TTransportSecurityServerContext;
   KeychainsBefore: Integer;
   LinkCreationRefused: Boolean;
+  StaleKeychainOwner: TProcess;
   StaleKeychainPath: string;
   SymlinkTargetPath: string;
   TargetByte: Byte;
@@ -2280,74 +2350,86 @@ begin
   KeychainsBefore := DarwinTemporaryServerKeychainCount;
   Context := nil;
   FillChar(Connection, SizeOf(Connection), 0);
-  StaleKeychainPath := IncludeTrailingPathDelimiter(GetTempDir)
-    + 'secure-transport-server-' + IntToStr(TEST_DEAD_OWNER_PID)
-    + '-00000000000000000000000000000000.keychain';
-  SysUtils.DeleteFile(StaleKeychainPath);
-  SymlinkTargetPath := StaleKeychainPath + '.target';
-  SysUtils.DeleteFile(SymlinkTargetPath);
-  CreateExclusiveDarwinTestFile(SymlinkTargetPath);
-  if FpSymlink(PChar(SymlinkTargetPath), PChar(StaleKeychainPath)) <> 0 then
-    raise Exception.Create('Could not create stale-keychain symlink fixture');
-  LinkCreationRefused := False;
+  StaleKeychainOwner := StartDarwinStaleKeychainOwner;
   try
+    StaleKeychainPath := DarwinStaleKeychainFixturePath(StaleKeychainOwner);
+    SymlinkTargetPath := StaleKeychainPath + '.target';
+    CreateExclusiveDarwinTestFile(SymlinkTargetPath);
+    if FpSymlink(PChar(SymlinkTargetPath), PChar(StaleKeychainPath)) <> 0 then
+      raise Exception.Create('Could not create stale-keychain symlink fixture');
+    LinkCreationRefused := False;
     try
-      CreateExclusiveDarwinTestFile(StaleKeychainPath, $a5);
-    except
-      on E: Exception do LinkCreationRefused := True;
-    end;
-    Expect<Boolean>(LinkCreationRefused).ToBe(True);
-    TargetStream := TFileStream.Create(SymlinkTargetPath, fmOpenRead);
-    try
-      Expect<Int64>(TargetStream.Size).ToBe(1);
-      TargetStream.ReadBuffer(TargetByte, SizeOf(TargetByte));
-      Expect<Integer>(TargetByte).ToBe($5a);
+      try
+        CreateExclusiveDarwinTestFile(StaleKeychainPath, $a5);
+      except
+        on E: Exception do LinkCreationRefused := True;
+      end;
+      ExpectCheck(Self, 'exclusive fixture creation refuses a symlink',
+        LinkCreationRefused, True);
+      TargetStream := TFileStream.Create(SymlinkTargetPath, fmOpenRead);
+      try
+        ExpectCheck(Self, 'symlink target size after refused creation',
+          TargetStream.Size, 1);
+        TargetStream.ReadBuffer(TargetByte, SizeOf(TargetByte));
+        ExpectCheck(Self, 'symlink target byte after refused creation',
+          TargetByte, $5a);
+      finally
+        TargetStream.Free;
+      end;
     finally
-      TargetStream.Free;
+      SysUtils.DeleteFile(StaleKeychainPath);
+      SysUtils.DeleteFile(SymlinkTargetPath);
+    end;
+    TransportSecurityTestForceSecureTransportRecoveryDeadOwnerPID(
+      StaleKeychainOwner.ProcessID);
+    try
+      CreateExclusiveDarwinTestFile(StaleKeychainPath);
+      Context := TTransportSecurityServerContext.Create(PKCS12_PATH,
+        PKCS12_PASSPHRASE);
+      ExpectCheck(Self, 'Create removes the stale keychain',
+        FileExists(StaleKeychainPath), False);
+      CreateExclusiveDarwinTestFile(StaleKeychainPath);
+      TransportSecurityTestForceSecureTransportRecoveryUnlinkRace(True);
+      Context.Reload(PKCS12_PATH, PKCS12_PASSPHRASE);
+      ExpectCheck(Self,
+        'Reload tolerates a stale keychain unlinked during recovery',
+        FileExists(StaleKeychainPath), False);
+      ExpectCheck(Self, 'server backend available after Reload',
+        TransportSecurityServerBackendAvailable, True);
+      BeginTransportSecurityServer(Connection, Context);
+      ExpectCheck(Self, 'connection inactive after begin', Connection.Active,
+        False);
+      State := TransportSecurityServerHandshake(Connection);
+      ExpectCheck(Self, 'handshake without client input wants read',
+        Ord(State), Ord(tssWantRead));
+      ExpectCheck(Self, 'connection inactive after first handshake step',
+        Connection.Active, False);
+    finally
+      TransportSecurityTestForceSecureTransportRecoveryDeadOwnerPID(0);
+      TransportSecurityTestForceSecureTransportRecoveryUnlinkRace(False);
+      AbortTransportSecurityServer(Connection);
+      CloseTransportSecurityServerContext(Context);
+      SysUtils.DeleteFile(StaleKeychainPath);
     end;
   finally
-    SysUtils.DeleteFile(StaleKeychainPath);
-    SysUtils.DeleteFile(SymlinkTargetPath);
+    StopDarwinStaleKeychainOwner(StaleKeychainOwner);
   end;
-  TransportSecurityTestForceSecureTransportRecoveryDeadOwnerPID(
-    TEST_DEAD_OWNER_PID);
-  try
-    CreateExclusiveDarwinTestFile(StaleKeychainPath);
-    Context := TTransportSecurityServerContext.Create(PKCS12_PATH,
-      PKCS12_PASSPHRASE);
-    Expect<Boolean>(FileExists(StaleKeychainPath)).ToBe(False);
-    CreateExclusiveDarwinTestFile(StaleKeychainPath);
-    TransportSecurityTestForceSecureTransportRecoveryUnlinkRace(True);
-    Context.Reload(PKCS12_PATH, PKCS12_PASSPHRASE);
-    Expect<Boolean>(FileExists(StaleKeychainPath)).ToBe(False);
-    Expect<Boolean>(TransportSecurityServerBackendAvailable).ToBe(True);
-    BeginTransportSecurityServer(Connection, Context);
-    Expect<Boolean>(Connection.Active).ToBe(False);
-    State := TransportSecurityServerHandshake(Connection);
-    Expect<Integer>(Ord(State)).ToBe(Ord(tssWantRead));
-    Expect<Boolean>(Connection.Active).ToBe(False);
-  finally
-    TransportSecurityTestForceSecureTransportRecoveryDeadOwnerPID(0);
-    TransportSecurityTestForceSecureTransportRecoveryUnlinkRace(False);
-    AbortTransportSecurityServer(Connection);
-    CloseTransportSecurityServerContext(Context);
-    SysUtils.DeleteFile(StaleKeychainPath);
-  end;
-  Expect<Integer>(DarwinTemporaryServerKeychainCount).ToBe(KeychainsBefore);
+  ExpectCheck(Self, 'temporary keychains left by this process after close',
+    DarwinTemporaryServerKeychainCount, KeychainsBefore);
   {$ENDIF}
 end;
 
 procedure TTransportSecurityServerTests.
   TestDarwinSecureTransportReplacementRacesNeverUnlinkReplacements;
 {$IFDEF DARWIN}
-const
-  TEST_DEAD_OWNER_PID = 2147483647;
 var
   ABARaceStage: Integer;
   Context: TTransportSecurityServerContext;
   FailedClosed: Boolean;
   ImportRaceStage: Integer;
   OriginalPath, PreservedPath, StalePath: string;
+  StaleKeychainOwner: TProcess;
+  StageName: string;
 {$ENDIF}
 begin
   {$IFDEF DARWIN}
@@ -2370,9 +2452,11 @@ begin
     end;
     TransportSecurityTestSecureTransportReplacementRacePaths(OriginalPath,
       PreservedPath);
-    Expect<Boolean>(FailedClosed).ToBe(True);
-    Expect<Boolean>(FileExists(OriginalPath)).ToBe(True);
-    Expect<Boolean>(FileExists(PreservedPath)).ToBe(False);
+    ExpectCheck(Self, 'close race: close fails closed', FailedClosed, True);
+    ExpectCheck(Self, 'close race: replacement kept at the keychain path',
+      FileExists(OriginalPath), True);
+    ExpectCheck(Self, 'close race: displaced keychain removed',
+      FileExists(PreservedPath), False);
   finally
     Context := nil;
     TransportSecurityTestForceSecureTransportReplacementRace(False, False);
@@ -2381,79 +2465,16 @@ begin
     SysUtils.DeleteFile(PreservedPath);
   end;
 
-  StalePath := IncludeTrailingPathDelimiter(GetTempDir)
-    + 'secure-transport-server-' + IntToStr(TEST_DEAD_OWNER_PID)
-    + '-00000000000000000000000000000001.keychain';
-  SysUtils.DeleteFile(StalePath);
-  CreateExclusiveDarwinTestFile(StalePath);
-  FailedClosed := False;
-  OriginalPath := '';
-  PreservedPath := '';
-  TransportSecurityTestForceSecureTransportRecoveryDeadOwnerPID(
-    TEST_DEAD_OWNER_PID);
-  TransportSecurityTestForceSecureTransportReplacementRace(False, True);
+  StaleKeychainOwner := StartDarwinStaleKeychainOwner;
   try
-    try
-      Context := TTransportSecurityServerContext.Create(PKCS12_PATH,
-        PKCS12_PASSPHRASE);
-    except
-      on E: ETransportSecurityError do FailedClosed := True;
-    end;
-    TransportSecurityTestSecureTransportReplacementRacePaths(OriginalPath,
-      PreservedPath);
-    Expect<Boolean>(FailedClosed).ToBe(True);
-    Expect<Boolean>(FileExists(OriginalPath)).ToBe(True);
-    Expect<Boolean>(FileExists(PreservedPath)).ToBe(True);
-  finally
-    CloseTransportSecurityServerContext(Context);
-    TransportSecurityTestForceSecureTransportReplacementRace(False, False);
-    TransportSecurityTestForceSecureTransportRecoveryDeadOwnerPID(0);
-    SysUtils.DeleteFile(OriginalPath);
-    SysUtils.DeleteFile(PreservedPath);
-    SysUtils.DeleteFile(StalePath);
-  end;
-
-  for ImportRaceStage := 0 to 2 do
-  begin
-    Context := nil;
+    StalePath := DarwinStaleKeychainFixturePath(StaleKeychainOwner);
+    CreateExclusiveDarwinTestFile(StalePath);
     FailedClosed := False;
     OriginalPath := '';
     PreservedPath := '';
-    TransportSecurityTestForceSecureTransportImportReplacementRace(
-      ImportRaceStage = 0, ImportRaceStage = 1, ImportRaceStage = 2);
-    try
-      try
-        Context := TTransportSecurityServerContext.Create(PKCS12_PATH,
-          PKCS12_PASSPHRASE);
-      except
-        on E: ETransportSecurityError do
-        begin
-          FailedClosed := E.Message =
-            'Temporary TLS keychain storage changed identity during import';
-        end;
-      end;
-      TransportSecurityTestSecureTransportReplacementRacePaths(OriginalPath,
-        PreservedPath);
-      Expect<Boolean>(FailedClosed).ToBe(True);
-      Expect<Boolean>(FileExists(OriginalPath)).ToBe(True);
-      Expect<Boolean>(FileExists(PreservedPath)).ToBe(True);
-    finally
-      CloseTransportSecurityServerContext(Context);
-      TransportSecurityTestForceSecureTransportImportReplacementRace(False,
-        False, False);
-      SysUtils.DeleteFile(OriginalPath);
-      SysUtils.DeleteFile(PreservedPath);
-    end;
-  end;
-
-  for ABARaceStage := 0 to 1 do
-  begin
-    Context := nil;
-    FailedClosed := False;
-    OriginalPath := '';
-    PreservedPath := '';
-    TransportSecurityTestForceSecureTransportBindABARace(True,
-      ABARaceStage);
+    TransportSecurityTestForceSecureTransportRecoveryDeadOwnerPID(
+      StaleKeychainOwner.ProcessID);
+    TransportSecurityTestForceSecureTransportReplacementRace(False, True);
     try
       try
         Context := TTransportSecurityServerContext.Create(PKCS12_PATH,
@@ -2463,84 +2484,164 @@ begin
       end;
       TransportSecurityTestSecureTransportReplacementRacePaths(OriginalPath,
         PreservedPath);
-      Expect<Boolean>(FailedClosed).ToBe(True);
-      Expect<Boolean>(FileExists(OriginalPath)).ToBe(True);
-      Expect<Boolean>(FileExists(PreservedPath)).ToBe(False);
+      ExpectCheck(Self, 'recovery race: Create fails closed', FailedClosed,
+        True);
+      ExpectCheck(Self, 'recovery race: replacement kept at the stale path',
+        FileExists(OriginalPath), True);
+      ExpectCheck(Self, 'recovery race: quarantined stale keychain preserved',
+        FileExists(PreservedPath), True);
+    finally
+      CloseTransportSecurityServerContext(Context);
+      TransportSecurityTestForceSecureTransportReplacementRace(False, False);
+      TransportSecurityTestForceSecureTransportRecoveryDeadOwnerPID(0);
+      SysUtils.DeleteFile(OriginalPath);
+      SysUtils.DeleteFile(PreservedPath);
+      SysUtils.DeleteFile(StalePath);
+    end;
+
+    for ImportRaceStage := 0 to 2 do
+    begin
+      StageName := Format('import race stage %d: ', [ImportRaceStage]);
+      Context := nil;
+      FailedClosed := False;
+      OriginalPath := '';
+      PreservedPath := '';
+      TransportSecurityTestForceSecureTransportImportReplacementRace(
+        ImportRaceStage = 0, ImportRaceStage = 1, ImportRaceStage = 2);
+      try
+        try
+          Context := TTransportSecurityServerContext.Create(PKCS12_PATH,
+            PKCS12_PASSPHRASE);
+        except
+          on E: ETransportSecurityError do
+          begin
+            FailedClosed := E.Message =
+              'Temporary TLS keychain storage changed identity during import';
+          end;
+        end;
+        TransportSecurityTestSecureTransportReplacementRacePaths(OriginalPath,
+          PreservedPath);
+        ExpectCheck(Self, StageName
+          + 'Create fails closed with the identity-change error',
+          FailedClosed, True);
+        ExpectCheck(Self, StageName + 'replacement kept at the keychain path',
+          FileExists(OriginalPath), True);
+        ExpectCheck(Self, StageName + 'displaced keychain preserved',
+          FileExists(PreservedPath), True);
+      finally
+        CloseTransportSecurityServerContext(Context);
+        TransportSecurityTestForceSecureTransportImportReplacementRace(False,
+          False, False);
+        SysUtils.DeleteFile(OriginalPath);
+        SysUtils.DeleteFile(PreservedPath);
+      end;
+    end;
+
+    for ABARaceStage := 0 to 1 do
+    begin
+      StageName := Format('bind ABA race stage %d: ', [ABARaceStage]);
+      Context := nil;
+      FailedClosed := False;
+      OriginalPath := '';
+      PreservedPath := '';
+      TransportSecurityTestForceSecureTransportBindABARace(True,
+        ABARaceStage);
+      try
+        try
+          Context := TTransportSecurityServerContext.Create(PKCS12_PATH,
+            PKCS12_PASSPHRASE);
+        except
+          on E: ETransportSecurityError do FailedClosed := True;
+        end;
+        TransportSecurityTestSecureTransportReplacementRacePaths(OriginalPath,
+          PreservedPath);
+        ExpectCheck(Self, StageName + 'Create fails closed', FailedClosed,
+          True);
+        ExpectCheck(Self, StageName + 'restored keychain kept at its path',
+          FileExists(OriginalPath), True);
+        ExpectCheck(Self, StageName + 'no displaced keychain left behind',
+          FileExists(PreservedPath), False);
+      finally
+        CloseTransportSecurityServerContext(Context);
+        TransportSecurityTestForceSecureTransportBindABARace(False, 0);
+        SysUtils.DeleteFile(OriginalPath);
+        SysUtils.DeleteFile(PreservedPath);
+      end;
+    end;
+
+    StalePath := DarwinStaleKeychainFixturePath(StaleKeychainOwner);
+    CreateExclusiveDarwinTestFile(StalePath);
+    Context := nil;
+    FailedClosed := False;
+    OriginalPath := '';
+    PreservedPath := '';
+    TransportSecurityTestForceSecureTransportRecoveryDeadOwnerPID(
+      StaleKeychainOwner.ProcessID);
+    TransportSecurityTestForceSecureTransportBindABARace(True, 0);
+    try
+      try
+        Context := TTransportSecurityServerContext.Create(PKCS12_PATH,
+          PKCS12_PASSPHRASE);
+      except
+        on E: ETransportSecurityError do FailedClosed := True;
+      end;
+      TransportSecurityTestSecureTransportReplacementRacePaths(OriginalPath,
+        PreservedPath);
+      ExpectCheck(Self, 'recovery bind ABA race: Create fails closed',
+        FailedClosed, True);
+      ExpectCheck(Self, 'recovery bind ABA race: stale keychain kept',
+        FileExists(StalePath), True);
+      ExpectCheck(Self, 'recovery bind ABA race: race was injected',
+        OriginalPath <> '', True);
+      ExpectCheck(Self,
+        'recovery bind ABA race: no displaced keychain left behind',
+        FileExists(PreservedPath), False);
     finally
       CloseTransportSecurityServerContext(Context);
       TransportSecurityTestForceSecureTransportBindABARace(False, 0);
+      TransportSecurityTestForceSecureTransportRecoveryDeadOwnerPID(0);
       SysUtils.DeleteFile(OriginalPath);
       SysUtils.DeleteFile(PreservedPath);
+      SysUtils.DeleteFile(StalePath);
     end;
-  end;
 
-  StalePath := IncludeTrailingPathDelimiter(GetTempDir)
-    + 'secure-transport-server-' + IntToStr(TEST_DEAD_OWNER_PID)
-    + '-00000000000000000000000000000003.keychain';
-  SysUtils.DeleteFile(StalePath);
-  CreateExclusiveDarwinTestFile(StalePath);
-  Context := nil;
-  FailedClosed := False;
-  OriginalPath := '';
-  PreservedPath := '';
-  TransportSecurityTestForceSecureTransportRecoveryDeadOwnerPID(
-    TEST_DEAD_OWNER_PID);
-  TransportSecurityTestForceSecureTransportBindABARace(True, 0);
-  try
+    StalePath := DarwinStaleKeychainFixturePath(StaleKeychainOwner);
+    CreateExclusiveDarwinTestFile(StalePath);
+    Context := nil;
+    FailedClosed := False;
+    OriginalPath := '';
+    PreservedPath := '';
+    TransportSecurityTestForceSecureTransportRecoveryDeadOwnerPID(
+      StaleKeychainOwner.ProcessID);
+    TransportSecurityTestForceSecureTransportFinalUnlinkReplacementRace(True);
     try
-      Context := TTransportSecurityServerContext.Create(PKCS12_PATH,
-        PKCS12_PASSPHRASE);
-    except
-      on E: ETransportSecurityError do FailedClosed := True;
+      try
+        Context := TTransportSecurityServerContext.Create(PKCS12_PATH,
+          PKCS12_PASSPHRASE);
+      except
+        on E: ETransportSecurityError do
+          FailedClosed := True;
+      end;
+      TransportSecurityTestSecureTransportReplacementRacePaths(OriginalPath,
+        PreservedPath);
+      ExpectCheck(Self, 'final unlink race: Create fails closed',
+        FailedClosed, True);
+      ExpectCheck(Self, 'final unlink race: replacement kept at the stale path',
+        FileExists(OriginalPath), True);
+      ExpectCheck(Self,
+        'final unlink race: no displaced keychain left behind',
+        FileExists(PreservedPath), False);
+    finally
+      CloseTransportSecurityServerContext(Context);
+      TransportSecurityTestForceSecureTransportFinalUnlinkReplacementRace(
+        False);
+      TransportSecurityTestForceSecureTransportRecoveryDeadOwnerPID(0);
+      SysUtils.DeleteFile(OriginalPath);
+      SysUtils.DeleteFile(PreservedPath);
+      SysUtils.DeleteFile(StalePath);
     end;
-    TransportSecurityTestSecureTransportReplacementRacePaths(OriginalPath,
-      PreservedPath);
-    Expect<Boolean>(FailedClosed).ToBe(True);
-    Expect<Boolean>(FileExists(StalePath)).ToBe(True);
-    Expect<Boolean>(OriginalPath <> '').ToBe(True);
-    Expect<Boolean>(FileExists(PreservedPath)).ToBe(False);
   finally
-    CloseTransportSecurityServerContext(Context);
-    TransportSecurityTestForceSecureTransportBindABARace(False, 0);
-    TransportSecurityTestForceSecureTransportRecoveryDeadOwnerPID(0);
-    SysUtils.DeleteFile(OriginalPath);
-    SysUtils.DeleteFile(PreservedPath);
-    SysUtils.DeleteFile(StalePath);
-  end;
-
-  StalePath := IncludeTrailingPathDelimiter(GetTempDir)
-    + 'secure-transport-server-' + IntToStr(TEST_DEAD_OWNER_PID)
-    + '-00000000000000000000000000000002.keychain';
-  SysUtils.DeleteFile(StalePath);
-  CreateExclusiveDarwinTestFile(StalePath);
-  Context := nil;
-  FailedClosed := False;
-  OriginalPath := '';
-  PreservedPath := '';
-  TransportSecurityTestForceSecureTransportRecoveryDeadOwnerPID(
-    TEST_DEAD_OWNER_PID);
-  TransportSecurityTestForceSecureTransportFinalUnlinkReplacementRace(True);
-  try
-    try
-      Context := TTransportSecurityServerContext.Create(PKCS12_PATH,
-        PKCS12_PASSPHRASE);
-    except
-      on E: ETransportSecurityError do
-        FailedClosed := True;
-    end;
-    TransportSecurityTestSecureTransportReplacementRacePaths(OriginalPath,
-      PreservedPath);
-    Expect<Boolean>(FailedClosed).ToBe(True);
-    Expect<Boolean>(FileExists(OriginalPath)).ToBe(True);
-    Expect<Boolean>(FileExists(PreservedPath)).ToBe(False);
-  finally
-    CloseTransportSecurityServerContext(Context);
-    TransportSecurityTestForceSecureTransportFinalUnlinkReplacementRace(
-      False);
-    TransportSecurityTestForceSecureTransportRecoveryDeadOwnerPID(0);
-    SysUtils.DeleteFile(OriginalPath);
-    SysUtils.DeleteFile(PreservedPath);
-    SysUtils.DeleteFile(StalePath);
+    StopDarwinStaleKeychainOwner(StaleKeychainOwner);
   end;
   {$ENDIF}
 end;
