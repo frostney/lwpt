@@ -710,20 +710,27 @@ var
   LinkTarget: string;
 begin
   ForceDirectories(ScratchDirectory);
-  LinkDirectory := ScratchDirectory + '/identity-junction-preflight';
-  LinkTarget := ExtractFileDir(ExpandFileName(PKCS12_PATH));
-  RemoveWindowsJunctionIfPresent(LinkDirectory);
-  Result := TryCreateWindowsJunction(LinkDirectory, LinkTarget);
-  if not Result then
-  begin
+  { Suite setup runs this before an inventory-only run halts, which skips the
+    program's own removal, so the preflight removes the empty directory it
+    made. RemoveDir leaves a directory that still holds a junction. }
+  try
+    LinkDirectory := ScratchDirectory + '/identity-junction-preflight';
+    LinkTarget := ExtractFileDir(ExpandFileName(PKCS12_PATH));
     RemoveWindowsJunctionIfPresent(LinkDirectory);
-    Exit;
+    Result := TryCreateWindowsJunction(LinkDirectory, LinkTarget);
+    if not Result then
+    begin
+      RemoveWindowsJunctionIfPresent(LinkDirectory);
+      Exit;
+    end;
+    if not Windows.RemoveDirectoryW(
+       PWideChar(UnicodeString(LinkDirectory))) then
+      raise Exception.CreateFmt(
+        'Failed to clean up PKCS#12 junction preflight (%d)',
+        [Windows.GetLastError]);
+  finally
+    RemoveDir(ScratchDirectory);
   end;
-  if not Windows.RemoveDirectoryW(
-     PWideChar(UnicodeString(LinkDirectory))) then
-    raise Exception.CreateFmt(
-      'Failed to clean up PKCS#12 junction preflight (%d)',
-      [Windows.GetLastError]);
 end;
 {$ENDIF}
 
