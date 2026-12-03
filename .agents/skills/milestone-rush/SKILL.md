@@ -120,9 +120,11 @@ work-item deliveries and the release at the verified milestone boundary.
    CI service supports safe cancellation; record otherwise unavoidable waste.
    A later head, PR base, topology, or review change invalidates the proof;
    the base branch moving on does not.
-7. Integrate continuously rather than waiting for a batch: merge each PR or
-   stack as soon as it is ready under `git-workflow`'s merge rules. After
-   every squash merge, re-pull milestone scope and default-branch
+7. Integrate continuously rather than waiting for a batch: merge each PR, or
+   each native stack, whose work items all resolve to `merged` as soon as it
+   is ready under `git-workflow`'s merge rules. A stack that holds an item
+   the person kept to merge waits for them, while independent work goes on.
+   After every squash merge, re-pull milestone scope and default-branch
    state; merge the updated remote base only into remaining branches that
    `git-workflow` says need it, and rerun their applicable gates. Review and
    CI evidence is valid only for the current PR head.
@@ -162,7 +164,8 @@ Unsupported passive waiting required by repository policy blocks spawning.
   and verify that every in-scope item is delivered and closed with evidence; no
   milestone PR, required check, review thread, or active review-tool pass
   remains pending; and the synced default branch passes the applicable full
-  project gate. A failure resumes execution.
+  project gate. A watcher or CI result for that exact revision is that
+  evidence; do not run the gate again. A failure resumes execution.
 - Run the event-ledger `validate` and `summarize` commands for the current
   `runId` before closure. Any invalid closure evidence the event-ledger
   reference lists blocks closure until corrected or explicitly marked
@@ -176,8 +179,8 @@ Unsupported passive waiting required by repository policy blocks spawning.
   path requires a concrete decision, not an invented publisher or an assumed
   successful release.
 - Close the milestone only after its required release outcome is verified.
-  Remove only clean, merged worktrees created by this run; preserve and report
-  every other worktree.
+  [Remove merged worktrees](../git-workflow/SKILL.md#remove-merged-worktrees)
+  and report every worktree kept.
 
 ## Report
 

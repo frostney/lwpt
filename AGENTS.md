@@ -28,6 +28,7 @@ These would silently corrupt the project if violated.
 - **`lwpt.lock` is machine-written, schema v4.** Never hand-edit. The schema records the verbatim manifest source string, the resolver's chosen ref (tag/SHA), the actual archive URL, the extracted tree's framed digest (`computedHash = "sha256-tree2:<hex>"`: per file, a length-prefixed, strictly validated UTF-8 path (malformed UTF-16 names on Windows are rejected, never replaced), the normalized content length, and the normalized content's SHA-256, in the cross-platform `TreeHashPathCompare` order, with CRLF→LF normalization for NUL-free files), and the cached-archive sha256. Registry entries add `registryOrigin` and `registryRecord`, and one `[registry."<identity>"]` table per origin records the pinned key id, the selection proof's checkpoint, and the recorded accepted state and clock floor; a byte-identical lock is never rewritten ([ADR-0051](./docs/adr/0051-registry-dependency-sources.md)). `--frozen` re-hashes the archive + tree, compares both to the stored hashes, and refuses any link inside an installed module; for registry entries, `--frozen` and `--offline` also verify the committed selection proof from the manifest pin, and `--frozen` re-derives the module tree from the proof-authenticated archive, because `computedHash` is unsigned. For local and workspace entries, `--frozen` re-derives the module tree from its source path under the dependency's include/exclude policy, because a stale committed copy and a stale `computedHash` agree with each other; a missing source fails. v1 and v2 lockfiles fail to load with a clear migration hint. A v3 lockfile is a hard error too: every command that reads the lock (`install`, `add`, `remove`, `update`, `outdated`, `--frozen`, `--offline`) refuses it and changes nothing, pointing to `lwpt repair`, the only command that upgrades v3 to v4 — without network and without changing dependency versions, by re-deriving every module from its archive or source and never trusting the v3 tree hash. Corrupt lockfile → delete + re-run `lwpt install` to regenerate. See [ADR-0008](./docs/adr/0008-lockfile-schema-v2-archive-hash.md) (v1→v2 archiveHash split), [ADR-0009](./docs/adr/0009-source-syntax-and-tag-resolution.md) (v2→v3 source-syntax refactor), and [ADR-0052](./docs/adr/0052-lockfile-schema-v4-framed-tree-digest.md) (v3→v4 framed tree digest). Any further schema break requires an ADR that ships a machine migration from the previous schema; "delete the lockfile and reinstall" is not a migration.
 - **Subcommand surface is frozen.** Adding a new subcommand requires an ADR. Current set: `install`, `add` + `remove` ([ADR-0019](./docs/adr/0019-add-remove-subcommands.md) — manifest-editing frontends to the install transaction; install-before-write ordering and lockfile-diff pruning are part of their contract), `outdated` + `update` ([ADR-0039](./docs/adr/0039-outdated-update-subcommands.md) — Dependabot-equivalent for git-host deps; `update` rewrites constraints then runs the install transaction), `build`, `format`, `duplication` and `health` ([ADR-0006](./docs/adr/0006-stack-contracts-deferred-from-v1.md), with health's shipped contract in [`docs/user/health.md`](./docs/user/health.md)), `test`, `repair`, `init` ([ADR-0010](./docs/adr/0010-init-subcommand.md)), the `registry init|sync|verify|rotate-key|publish|issue-token|revoke-token|serve` family ([ADR-0043](./docs/adr/0043-self-hosted-registry-origin.md), [ADR-0045](./docs/adr/0045-verified-registry-mirror.md), [ADR-0049](./docs/adr/0049-registry-remote-publication.md)), `run` ([ADR-0013](./docs/adr/0013-run-subcommand-and-build-rename.md)), and `agents` ([ADR-0027](./docs/adr/0027-agents-subcommand.md) — writes/verifies the marker-fenced command reference in `AGENTS.md`; the generated block below is its dogfooded output). An earlier `export` subcommand was retired per [ADR-0015](./docs/adr/0015-drop-export-testing-becomes-workspace-package.md) when the testing framework graduated to `packages/testing/`.
 - **No new external dependencies** in the LWPT binary distribution. Contributor / CI tooling (when those workstreams land) is separate; documented in [`docs/contributor/tooling.md`](./docs/contributor/tooling.md).
+- **ADRs are append-only.** When a decision changes, write a new ADR that references the old one and keep the old one (`docs/README.md`, "Decision records"). This overrides the installed `domain-modeling` skill's "delete the old ADR".
 
 ## Runtime / Commands
 
@@ -294,3 +295,26 @@ Generated from the same immutable structural registry used by manifest validatio
   - `script`: retired; optional; invalid values are errors. Retired; use command and args.
 
 <!-- lwpt:agents:end -->
+
+<!-- known-good-route:agents:begin -->
+
+## Agent skills
+
+Generated from the `metadata.agents-role` and `metadata.agents-text` of the skills installed in `.agents/skills`. Edit outside the `known-good-route:agents` markers only.
+
+Delivery (`ORCHESTRATION.md`): entry points that develop, review, test or publish a change continue through `/deliver` to the `merged` endpoint. A defaulted setting gives way to a default stated in the person's standing global agent instructions.
+
+- Always apply `agent-writing`: Write replies, reports, PR and issue text, and docs that give the answer first, in plain words, define or drop any label the reader has not seen, and keep the evidence; a correction re-runs its check first.
+- Start with `/code-review`: Review a PR, branch, or worktree for evidence-backed findings.
+- Start with `/create-issue`: File a project-aligned GitHub issue from a short description.
+- Start with `/create-pr`: Publish the current change as a pull request and bring it to ready for review.
+- Start with `/create-release`: Prepare or publish a release through the repository's release workflow.
+- Start with `/deliver`: Carry one feature, bug, issue, branch, or PR to its verified delivery endpoint.
+- Start with `/implement`: Develop an issue or idea until its requirements are verified.
+- Start with `/milestone-rush`: Complete one confirmed milestone, from its work items to its release.
+- Start with `/roadmap-review`: Turn current project evidence into a verified version plan.
+- Start with `/run-retro`: Review a workstream and agree process improvements.
+- Start with `/test-against-spec`: Test a change against its requirements through the real interface.
+- Start with `/update-pr`: Push new changes to an existing pull request and refresh its metadata.
+
+<!-- known-good-route:agents:end -->
