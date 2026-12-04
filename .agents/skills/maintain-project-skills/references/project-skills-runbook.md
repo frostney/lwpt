@@ -23,17 +23,18 @@ consumer owns only its thin caller and generated project inventory.
   artifact read and repository write capabilities (`actions: read`,
   `contents: write`, `pull-requests: write`); the report job gets
   `issues: write` for the blocked-refresh issue.
-- Know what gates the pull request. A pull request opened with the workflow's
-  token gets its `pull_request` runs created but held with `action_required`
-  (GitHub's documented behavior), and a required check does not report until
-  someone approves them: **Approve workflows to run** in the merge box, or
-  `gh api -X POST repos/<owner>/<repo>/actions/runs/<run id>/approve` (list the
-  held runs with `gh run list --branch <pr-branch> --json databaseId,event,conclusion`).
-  Where no run is created, close and reopen the pull request, whose `reopened`
-  event by a person starts them. Starting CI with `workflow_dispatch` does not
-  replace that: GitHub shows the dispatched run's checks on the head commit, but
-  does not evaluate them for the pull request, so they do not satisfy a required
-  status check.
+- Pass a GitHub App's ID as `app-id` and its private key as the
+  `app-private-key` secret, so the publish job pushes and opens the pull
+  request as the App and its `pull_request` runs start at once. Install the
+  App on the repository with **Contents** and **Pull requests** set to read
+  and write; the job asks for no more. Without them the workflow's own token
+  publishes, and GitHub holds the pull request's runs with `action_required`
+  until someone approves them: **Approve workflows to run** in the merge box,
+  or `gh api -X POST repos/<owner>/<repo>/actions/runs/<run id>/approve` (list
+  the held runs with `gh run list --branch <pr-branch> --json databaseId,event,conclusion`).
+  Starting CI with `workflow_dispatch` does not replace that: GitHub shows the
+  dispatched run's checks on the head commit, but does not evaluate them for
+  the pull request, so they do not satisfy a required status check.
 - Pin the reusable workflow by its full 40-character SHA. When upgrading, read
   the KGR diff between the old and proposed pins, verify the new revision is on
   the default branch, and change only the pin and inputs justified by that diff.
@@ -65,9 +66,14 @@ jobs:
       skills-root: "."
       skills-cli-version: "1.5.23"
       pr-branch: "automation/update-agent-skills"
+      app-id: ${{ vars.SKILLS_APP_ID }}
+    secrets:
+      app-private-key: ${{ secrets.SKILLS_APP_PRIVATE_KEY }}
 ```
 
 Replace the placeholder with the merged KGR revision's full 40-character SHA.
+The variable and secret names are the caller's own; any names work as long as
+both values reach the reusable workflow.
 For a nested Paddy inventory, keep the caller at the same root path and replace
 only the relevant `with` block:
 
@@ -79,6 +85,7 @@ only the relevant `with` block:
       normalize-lock-hashes: true
       pr-branch: "automation/update-paddy-agent-skills"
       pr-title: "chore(paddy): refresh project Agent Skills"
+      app-id: ${{ vars.SKILLS_APP_ID }}
 ```
 
 To fail a consumer's CI when its `AGENTS.md` skills block no longer matches
@@ -106,6 +113,10 @@ jobs:
 | `pr-branch` | `automation/update-agent-skills` | Branch dedicated to generated skill changes. |
 | `pr-title` | `chore(skills): refresh project Agent Skills` | Commit and draft PR title. |
 | `pr-body` | generated ownership summary | Draft PR body. |
+| `app-id` | `""` | Client ID or numeric App ID of the GitHub App that publishes; give it with the `app-private-key` secret, or neither. |
+
+The one secret, `app-private-key`, is that App's private key. Only the publish
+job receives it.
 
 Treat hash normalization as opt-in maintenance for known stale CLI hashes, not
 as a general repair for manually edited inventory. A fresh `find-skills` install
@@ -146,9 +157,21 @@ already select it.
 - Changes outside generated scope: inspect the CLI's output and caller root.
   The workflow intentionally rejects package locks, helper copies, and other
   collateral files.
+- App token failure (the publish job's "Create the App token" step): check
+  that the App is installed on the repository with **Contents** and **Pull
+  requests** set to read and write, and that the caller passes that App's ID
+  and a current private key; the step's log carries GitHub's answer.
 - Publish permission failure: inspect the thin caller for `actions: read`,
   `contents: write`, `issues: write`, and `pull-requests: write`; then check
-  repository Actions policy and whether Actions may create pull requests. Do not
+  repository Actions policy and whether Actions may create pull requests
+  (`gh api repos/<owner>/<repo>/actions/permissions/workflow --jq .can_approve_pull_request_reviews`
+  must print `true` for the publish job to create a new pull request with the
+  workflow's own token; it otherwise fails with "GitHub Actions is not
+  permitted to create or approve pull requests". An existing pull request is
+  updated without it, and a caller that passes App credentials does not need
+  it). Turning it
+  on is a repository setting, so it belongs to the repository's owner, and an
+  organization policy can hold it off until it is changed there. Do not
   broaden the read-only refresh job.
 - Blocked-refresh issue: a run that fails opens one issue in the consumer,
   titled `Project Agent Skills refresh is blocked (<pr-branch>)`, with the
@@ -156,9 +179,11 @@ already select it.
   deleted or renamed upstream skill is the usual cause: follow the migration
   above. The issue needs repository issues to be enabled.
 - A required check does not report on the pull request: list the branch's
-  runs; a `pull_request` run with `action_required` is held for approval.
-  Approve it as above. A green dispatched run does not clear the requirement,
-  and the merge refuses with "Required status check is expected".
+  runs; a `pull_request` run with `action_required` is held for approval
+  because the workflow's own token published it. Approve it as above, and pass
+  App credentials so the next refresh is not held. A green dispatched run does
+  not clear the requirement, and the merge refuses with "Required status check
+  is expected".
 - Existing branch ownership failure: preserve the foreign changes and select a
   dedicated automation branch. Never force-push or delete work to satisfy the
   updater.
