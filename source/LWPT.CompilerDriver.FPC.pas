@@ -25,6 +25,7 @@ type
     FDefaultTargetError: string;
     FDefaultTargetProbed: Boolean;
     FDefaultVersion: string;
+    FDefaultBuildIdentity: string;
     FProbeCache: TList;
     FProbeCriticalSection: TRTLCriticalSection;
     function FindProbe(const ATarget: TLWPTTarget): Integer;
@@ -84,6 +85,11 @@ const
   FPC_PROBE_VERSION_FLAG = '-iV';
   FPC_PROBE_OS_FLAG = '-iTO';
   FPC_PROBE_PROCESSOR_FLAG = '-iTP';
+  { -iV gives only the release (3.2.4), which every build of it shares;
+    -iW adds the build suffix (3.2.4-rc2+3) and -iD the date the compiler
+    was built, so the build identity tells those builds apart. }
+  FPC_PROBE_FULL_VERSION_FLAG = '-iW';
+  FPC_PROBE_BUILD_DATE_FLAG = '-iD';
   FPC_SHARED_STRING_FLAG = '-Sh';
   FPC_RELEASE_OPTIMIZATION_FLAG = '-O4';
   FPC_RELEASE_STRIP_FLAG = '-Xs';
@@ -290,8 +296,20 @@ begin
   if LineEnd > 0 then Result := Trim(Copy(Result, 1, LineEnd - 1));
 end;
 
+{ The probe prints its answers in argument order: version, OS, processor,
+  then the full version and build date that make up the build identity.
+  Those last two are optional, so a wrapper that answers only the first
+  three still probes; its build identity is then empty. A fourth field
+  counts only when it starts with the version, as FPC's full version does,
+  so a notice such a wrapper prints after its answers never becomes one. }
 function ParseProbeOutput(const AOutput: string; out AVersion,
-  AOperatingSystem, AProcessor: string): Boolean;
+  AOperatingSystem, AProcessor, ABuildIdentity: string): Boolean;
+const
+  VERSION_FIELD = 0;
+  OPERATING_SYSTEM_FIELD = 1;
+  PROCESSOR_FIELD = 2;
+  FULL_VERSION_FIELD = 3;
+  BUILD_DATE_FIELD = 4;
 var
   Fields: TStringList;
   Normalized: string;
@@ -300,6 +318,7 @@ begin
   AVersion := '';
   AOperatingSystem := '';
   AProcessor := '';
+  ABuildIdentity := '';
   Normalized := StringReplace(Trim(AOutput), #13, ' ', [rfReplaceAll]);
   Normalized := StringReplace(Normalized, #10, ' ', [rfReplaceAll]);
   Fields := TStringList.Create;
@@ -307,18 +326,22 @@ begin
     Fields.Delimiter := ' ';
     Fields.StrictDelimiter := True;
     Fields.DelimitedText := Normalized;
-    FieldIndex := 0;
-    while (FieldIndex < Fields.Count) and (Fields[FieldIndex] = '') do
-      Inc(FieldIndex);
-    if FieldIndex < Fields.Count then AVersion := Fields[FieldIndex];
-    Inc(FieldIndex);
-    while (FieldIndex < Fields.Count) and (Fields[FieldIndex] = '') do
-      Inc(FieldIndex);
-    if FieldIndex < Fields.Count then AOperatingSystem := Fields[FieldIndex];
-    Inc(FieldIndex);
-    while (FieldIndex < Fields.Count) and (Fields[FieldIndex] = '') do
-      Inc(FieldIndex);
-    if FieldIndex < Fields.Count then AProcessor := Fields[FieldIndex];
+    for FieldIndex := Fields.Count - 1 downto 0 do
+      if Fields[FieldIndex] = '' then Fields.Delete(FieldIndex);
+    if Fields.Count > PROCESSOR_FIELD then
+    begin
+      AVersion := Fields[VERSION_FIELD];
+      AOperatingSystem := Fields[OPERATING_SYSTEM_FIELD];
+      AProcessor := Fields[PROCESSOR_FIELD];
+    end;
+    if (Fields.Count > FULL_VERSION_FIELD) and (AVersion <> '')
+      and (Copy(Fields[FULL_VERSION_FIELD], 1, Length(AVersion)) = AVersion)
+    then
+    begin
+      ABuildIdentity := Fields[FULL_VERSION_FIELD];
+      if Fields.Count > BUILD_DATE_FIELD then
+        ABuildIdentity := ABuildIdentity + ' ' + Fields[BUILD_DATE_FIELD];
+    end;
   finally
     Fields.Free;
   end;
@@ -588,6 +611,8 @@ begin
     Arguments.Add(FPC_PROBE_VERSION_FLAG);
     Arguments.Add(FPC_PROBE_OS_FLAG);
     Arguments.Add(FPC_PROBE_PROCESSOR_FLAG);
+    Arguments.Add(FPC_PROBE_FULL_VERSION_FLAG);
+    Arguments.Add(FPC_PROBE_BUILD_DATE_FLAG);
     SetLength(Result, Arguments.Count);
     for ArgumentIndex := 0 to Arguments.Count - 1 do
       Result[ArgumentIndex] := Arguments[ArgumentIndex];
@@ -837,7 +862,8 @@ begin
             + '" failed (exit ' + IntToStr(ExitCode) + '): '
             + FirstOutputLine(Output)
         else if not ParseProbeOutput(Output, FDefaultVersion,
-          FDefaultTarget.OS, FDefaultTarget.Architecture) then
+          FDefaultTarget.OS, FDefaultTarget.Architecture,
+          FDefaultBuildIdentity) then
           FDefaultTargetError := 'probe via "' + FExecutableName
             + '" returned incomplete capability output: '
             + FirstOutputLine(Output);
@@ -851,6 +877,7 @@ begin
         Capabilities := DefaultCompilerCapabilities;
         Capabilities.CompilerID := FPC_COMPILER_ID;
         Capabilities.VersionIdentity := FDefaultVersion;
+        Capabilities.BuildIdentity := FDefaultBuildIdentity;
         SetLength(Capabilities.Targets, 1);
         Capabilities.Targets[0] := FDefaultTarget;
         SetLength(Capabilities.OutputKinds, 2);
@@ -887,8 +914,8 @@ function TLWPTFPCCompilerDriver.ProbeCapabilities(
   const ATarget: TLWPTTarget; const ARefresh: Boolean):
   TLWPTCompilerCapabilities;
 var
-  ActualOperatingSystem, ActualProcessor, ErrorMessage, Output,
-    Version: string;
+  ActualOperatingSystem, ActualProcessor, BuildIdentity, ErrorMessage,
+    Output, Version: string;
   CacheIndex, ExitCode: Integer;
   Arguments: LWPT.Core.TStringArray;
   DefaultTargetAvailable, DispatchRequired, TargetSatisfied: Boolean;
@@ -922,6 +949,7 @@ begin
       if (not ARefresh) and DefaultTargetAvailable then
       begin
         Version := FDefaultVersion;
+        BuildIdentity := FDefaultBuildIdentity;
         ActualOperatingSystem := FDefaultTarget.OS;
         ActualProcessor := FDefaultTarget.Architecture;
         TargetSatisfied :=
@@ -935,7 +963,7 @@ begin
           ExitCode := ExecuteProbe(Arguments, Output);
           TargetSatisfied := (ExitCode = 0)
             and ParseProbeOutput(Output, Version, ActualOperatingSystem,
-              ActualProcessor)
+              ActualProcessor, BuildIdentity)
             and EquivalentOperatingSystem(ATarget, ActualOperatingSystem)
             and EquivalentProcessor(ATarget.Architecture, ActualProcessor);
         except
@@ -952,7 +980,7 @@ begin
             + '" failed (exit ' + IntToStr(ExitCode) + '): '
             + FirstOutputLine(Output)
         else if not ParseProbeOutput(Output, Version,
-          ActualOperatingSystem, ActualProcessor) then
+          ActualOperatingSystem, ActualProcessor, BuildIdentity) then
           ErrorMessage := 'probe via "' + FExecutableName
             + '" returned incomplete capability output: '
             + FirstOutputLine(Output)
@@ -971,6 +999,7 @@ begin
         Result := DefaultCompilerCapabilities;
         Result.CompilerID := FPC_COMPILER_ID;
         Result.VersionIdentity := Version;
+        Result.BuildIdentity := BuildIdentity;
         SetLength(Result.Targets, 1);
         Result.Targets[0].OS := ATarget.OS;
         Result.Targets[0].Architecture := ATarget.Architecture;

@@ -362,7 +362,7 @@ end;
 procedure TLWPTBuildSessionTests.
   TestCacheFingerprintCoversCompilerTargetInputsAndEnvironment;
 var
-  Baseline, Changed: string;
+  Baseline, Changed, PublicationBaseline: string;
   Request: TLWPTBuildPublicationRequest;
 begin
   ResetScratch;
@@ -387,6 +387,21 @@ begin
     CFG_FILE, LOCKFILE, MODULES_DIR, Request);
   Expect<Boolean>(Changed <> Baseline).ToBe(True);
   Request.BuildRequest.Compiler.VersionIdentity := '1.0.0';
+
+  { Another build of the same release: only the build identity differs,
+    and both fingerprints tell the builds apart. }
+  PublicationBaseline := CaptureBuildPublicationFingerprint(FScratch,
+    MANIFEST_FILE, CFG_FILE, LOCKFILE, MODULES_DIR, Request);
+  Request.BuildRequest.Compiler.BuildIdentity := '1.0.0-rc2+3 2026/12/01';
+  Changed := CaptureBuildCacheFingerprint(FScratch, MANIFEST_FILE,
+    CFG_FILE, LOCKFILE, MODULES_DIR, Request);
+  Expect<Boolean>(Changed <> Baseline).ToBe(True);
+  Expect<Boolean>(CaptureBuildPublicationFingerprint(FScratch,
+    MANIFEST_FILE, CFG_FILE, LOCKFILE, MODULES_DIR, Request)
+    <> PublicationBaseline).ToBe(True);
+  Request.BuildRequest.Compiler.BuildIdentity := '';
+  Expect<string>(CaptureBuildCacheFingerprint(FScratch, MANIFEST_FILE,
+    CFG_FILE, LOCKFILE, MODULES_DIR, Request)).ToBe(Baseline);
 
   Request.BuildRequest.Target.Architecture := 'other-arch';
   Changed := CaptureBuildCacheFingerprint(FScratch, MANIFEST_FILE,

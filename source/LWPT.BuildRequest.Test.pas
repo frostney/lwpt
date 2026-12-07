@@ -26,6 +26,7 @@ type
     procedure TestTargetTupleWorksAcrossCompatibleCompilers;
     procedure TestCompilerCanAdvertiseMultipleTargets;
     procedure TestCompatibilityRejectsUnsupportedDimensions;
+    procedure TestCompatibilityRejectsChangedBuildIdentity;
     procedure TestNormalisedBuildResultValidates;
     procedure TestProbeRequestRoundTrips;
     procedure TestBuildResultRoundTrips;
@@ -261,6 +262,33 @@ begin
   Expect<string>(Reason).ToBe('output kind is not supported');
 end;
 
+procedure TLWPTBuildRequestTests.TestCompatibilityRejectsChangedBuildIdentity;
+var
+  Request: TLWPTBuildRequest;
+  Capabilities: TLWPTCompilerCapabilities;
+  Reason, Serialized: string;
+begin
+  Request := FixtureRequest;
+  Capabilities := NativeCapabilities('fpc', '3.2.2');
+  Capabilities.BuildIdentity := '3.2.2-rc2+3 2026/12/01';
+  { A request without a build identity accepts any build of its version. }
+  Expect<Boolean>(BuildRequestIsCompatible(
+    Request, Capabilities, Reason)).ToBe(True);
+  Request.Compiler.BuildIdentity := '3.2.2-rc2+3 2026/12/01';
+  Expect<Boolean>(BuildRequestIsCompatible(
+    Request, Capabilities, Reason)).ToBe(True);
+  { The compiler that answers now is another build of the same version. }
+  Request.Compiler.BuildIdentity := '3.2.2-rc2+1 2026/10/23';
+  Expect<Boolean>(BuildRequestIsCompatible(
+    Request, Capabilities, Reason)).ToBe(False);
+  Expect<string>(Reason).ToBe('compiler build identity changed from '
+    + '"3.2.2-rc2+1 2026/10/23" to "3.2.2-rc2+3 2026/12/01"');
+  { The build identity stays out of the versioned request document. }
+  Serialized := SerializeBuildRequest(Request);
+  Request.Compiler.BuildIdentity := '';
+  Expect<string>(Serialized).ToBe(SerializeBuildRequest(Request));
+end;
+
 procedure TLWPTBuildRequestTests.TestNormalisedBuildResultValidates;
 var
   BuildResult: TLWPTBuildResult;
@@ -359,6 +387,8 @@ begin
     TestTargetTupleWorksAcrossCompatibleCompilers);
   Test('one compiler advertises native and cross targets',
     TestCompilerCanAdvertiseMultipleTargets);
+  Test('a changed compiler build identity is incompatible',
+    TestCompatibilityRejectsChangedBuildIdentity);
   Test('unsupported compatibility dimensions are explicit',
     TestCompatibilityRejectsUnsupportedDimensions);
   Test('normalised diagnostics, artifacts, and dependencies validate',

@@ -199,6 +199,7 @@ begin
     Capabilities := ADriver.ProbeCapabilities(ARequest.Target, True);
     EnsureBuildRequestCompatible(ARequest, Capabilities);
     ARequest.Compiler.VersionIdentity := Capabilities.VersionIdentity;
+    ARequest.Compiler.BuildIdentity := Capabilities.BuildIdentity;
 
     Arguments := ADriver.InvocationArguments(ADriver.BuildArguments(ARequest,
       PascalSourceCompilerInvocationOptions(AConfigurationFile)));
