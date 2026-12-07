@@ -3,7 +3,7 @@
 > **Amended 2026-11-25:** the 30-second probe deadline below is superseded.
 > Each probe process now gets the compile's per-process deadline; see
 > [the amendment](#amendment--2026-11-25).
-
+>
 > **Amended 2026-12-07:** the probe also asks for `-iW -iD`, the compiler's
 > build; see [the amendment](#amendment--2026-12-07).
 
