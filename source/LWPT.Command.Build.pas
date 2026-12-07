@@ -787,6 +787,7 @@ begin
   EnsureBuildRequestCompatible(Request.BuildRequest, Capabilities);
   Request.BuildRequest.Compiler.VersionIdentity :=
     Capabilities.VersionIdentity;
+  Request.BuildRequest.Compiler.BuildIdentity := Capabilities.BuildIdentity;
   CacheRequest := NeutralBuildCacheRequest(Request.BuildRequest, OutBin);
   Request.CompilerArguments := ADriver.InvocationArguments(
     ADriver.BuildArguments(CacheRequest,

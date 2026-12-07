@@ -359,7 +359,7 @@ shallow bases are recommended for dependable FPC path-budget relief. Each
 compiler
 invocation receives private executable and unit-output directories. A build
 captures a schema-versioned, compiler-neutral publication fingerprint covering
-the selected compiler identity, executable, and live version; the requested
+the selected compiler identity, executable, live version, and reported build; the requested
 build-entry source/output/mode plus target-tuple dimensions; the previous public-output content; and
 the manifest, cfg, lockfile, implicit source directory,
 source/include/resource paths, installed modules, the profile's command file

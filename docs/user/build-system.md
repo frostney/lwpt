@@ -147,8 +147,10 @@ artefacts, and the currently running LWPT executable remain untouched.
 
 Without `--clean` or `--no-cache`, LWPT first captures a versioned neutral
 cache fingerprint. It covers source and resource content, resolved lockfile and
-module state, workspace inputs, the compiler driver identity, executable and
-live version, the target tuple, effective translated arguments, hooks, and
+module state, workspace inputs, the compiler driver identity, executable,
+live version and the build of the compiler that reports it (for FPC, the
+full version with its build suffix and the build date, from `-iW -iD`, so
+3.2.4-rc2+1 and 3.2.4-rc2+3 differ although both report 3.2.4), the target tuple, effective translated arguments, hooks, and
 compiler-relevant environment. It also covers the content of every search
 directory the compile receives: the manifest's units and includes, and the
 unit, include, object, and library directories (`-Fu`, `-Fi`, `-Fo`, `-Fl`,
@@ -368,7 +370,8 @@ target OS/architecture/ABI/environment tuple, and requested compiler
 identity/version. Build-request schema
 v2 adds the `extra_arguments` array. The canonical TOML serialization is
 embedded in a separate publication fingerprint. That fingerprint also covers
-the selected compiler command, configured prefix arguments, and live version,
+the selected compiler command, configured prefix arguments, live version, and
+the build the compiler reports,
 the profile's command file and declared `inputs`, the previous public-output content, the implicit source directory, declared
 unit/include/resource inputs, the search directories and response files that
 the compile's arguments name (as the cache fingerprint above reads them),
@@ -454,20 +457,20 @@ FPC_TARGET_CPU=aarch64 ./build/lwpt build --mode release
 ```
 
 With neither target environment variable set, the request uses the target
-reported by the compiler's bare `-iV -iTO -iTP` probe and compilation stays
+reported by the compiler's bare `-iV -iTO -iTP -iW -iD` probe and compilation stays
 bare. `FPC_TARGET_CPU` and `FPC_TARGET_OS` replace their corresponding default
 dimensions; the completed explicit request is validated strictly. The driver
 adds `-P<value>` and `-T<value>` only when the bare compiler target does not
 satisfy that request. The standard FPC target values apply
 (`x86_64`, `aarch64`, `i386`, `arm`, `darwin`, `linux`, and the values reported
 by `fpc -h`). Before compiling, the driver runs the requested dispatch with
-`-iV -iTO -iTP`, validates the returned version/target through
+`-iV -iTO -iTP -iW -iD`, validates the returned version, build and target through
 `BuildRequestIsCompatible`, and caches that result for the invocation. A
 missing `ppcross*` compiler or unsupported target fails with a message naming
 FPC and the requested tuple; LWPT never falls back to the host compiler. The
 publish step refreshes the probe and repeats the complete compatibility check;
-a changed compiler identity/version, target, output kind, or mode during
-compilation withholds the candidate.
+a changed compiler identity/version, compiler build (`-iW -iD`), target,
+output kind, or mode during compilation withholds the candidate.
 
 ## Lakon compiler profile
 

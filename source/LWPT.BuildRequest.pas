@@ -35,6 +35,9 @@ type
     ID: string;
     VersionConstraint: string;
     VersionIdentity: string;
+    { The selected compiler's full build identity, from its capabilities.
+      It stays in this process: no versioned document carries it. }
+    BuildIdentity: string;
   end;
 
   TLWPTTarget = record
@@ -115,6 +118,11 @@ type
     SchemaVersion: Integer;
     CompilerID: string;
     VersionIdentity: string;
+    { What the compiler reports about its own build beyond VersionIdentity,
+      which constraints compare and which two builds of one release share
+      (FPC: its full version and build date). Empty when the driver has no
+      such report. Not part of the version-1 capabilities document. }
+    BuildIdentity: string;
     Targets: TLWPTTargetArray;
     OutputKinds: TStringArray;
     Modes: TStringArray;
@@ -788,6 +796,12 @@ begin
     and (ARequest.Compiler.VersionIdentity
       <> ACapabilities.VersionIdentity) then
     AReason := 'compiler version identity is not supported'
+  else if (ARequest.Compiler.BuildIdentity <> '')
+    and (ARequest.Compiler.BuildIdentity
+      <> ACapabilities.BuildIdentity) then
+    AReason := 'compiler build identity changed from "'
+      + ARequest.Compiler.BuildIdentity + '" to "'
+      + ACapabilities.BuildIdentity + '"'
   else if (ARequest.Compiler.VersionConstraint <> '') then
   begin
     try

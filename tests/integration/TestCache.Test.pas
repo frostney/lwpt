@@ -76,6 +76,7 @@ type
     procedure TestExhaustedMacroExpansionIsNeverReused;
     procedure TestRepeatedIncludeUnderNewDirectoryInvalidates;
     procedure TestDeclaredCompilerInputInvalidatesFingerprint;
+    procedure TestCompilerBuildChangeInvalidatesFingerprint;
     {$IFDEF UNIX}
     procedure TestFifoInUnitDirectoryDoesNotHangCachedRun;
     procedure TestConfigurationSwappedForFifoDoesNotHangCachedRun;
@@ -866,6 +867,22 @@ begin
     ProjectRoot + '/' + WRAPPER_LAYOUT_FILE, 'TWO'#10, []);
 end;
 
+procedure TTestCache.TestCompilerBuildChangeInvalidatesFingerprint;
+var
+  ProjectRoot: string;
+begin
+  ProjectRoot := FScratch + '/compiler-build';
+  { The wrapper declares no inputs and stays the same on disk; only the
+    build it reports for the compiler (-iW) follows tools/layout.txt, as a
+    shim's does when its target is relinked to another build. }
+  WriteSearchProject(ProjectRoot, LayoutWrapperCompilerSection(''),
+    '{$IFDEF TWO}const V = 2;{$ELSE}const V = 1;{$ENDIF}'#10,
+    WRAPPER_LAYOUT_FILE, 'ONE'#10);
+  WriteLayoutWrapper(ProjectRoot, 'ONE', True);
+  RequireEditRecompiles('compiler-build', ProjectRoot,
+    ProjectRoot + '/' + WRAPPER_LAYOUT_FILE, 'TWO'#10, []);
+end;
+
 procedure TTestCache.TestFlagUnitDirectoryInvalidatesFingerprint;
 var
   ProjectRoot: string;
@@ -1163,6 +1180,8 @@ begin
     TestRepeatedIncludeUnderNewDirectoryInvalidates);
   Test('a declared compiler-profile input invalidates the fingerprint',
     TestDeclaredCompilerInputInvalidatesFingerprint);
+  Test('another build of the compiler invalidates the fingerprint',
+    TestCompilerBuildChangeInvalidatesFingerprint);
   {$IFDEF UNIX}
   Test('a FIFO in a unit directory neither hangs nor defeats the cache',
     TestFifoInUnitDirectoryDoesNotHangCachedRun);

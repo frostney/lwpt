@@ -15,8 +15,8 @@ uses
 
 const
   BUILD_SESSION_SCHEMA_VERSION = 1;
-  BUILD_PUBLICATION_FINGERPRINT_SCHEMA_VERSION = 3;
-  BUILD_CACHE_FINGERPRINT_SCHEMA_VERSION = 4;
+  BUILD_PUBLICATION_FINGERPRINT_SCHEMA_VERSION = 4;
+  BUILD_CACHE_FINGERPRINT_SCHEMA_VERSION = 5;
   BUILD_CACHE_OPERATION_BUILD_ENTRY = 'build-entry';
   BUILD_CACHE_OPERATION_TEST_PROGRAM = 'test-program';
   BUILD_SESSIONS_DIR = LWPT_DIR + '/sessions';
@@ -1672,6 +1672,8 @@ begin
     ValidateBuildRequest(ARequest.BuildRequest);
     AddField(Fields, 'build-request',
       SerializeBuildRequest(ARequest.BuildRequest));
+    AddField(Fields, 'compiler.build-identity',
+      ARequest.BuildRequest.Compiler.BuildIdentity);
     AddField(Fields, 'compiler.executable', ARequest.CompilerExecutable);
     AddStringArray(Fields, 'compiler.arguments', ARequest.CompilerArguments);
     AddField(Fields, 'manifest.parsed-hash', ARequest.ManifestContentHash);
@@ -1774,6 +1776,10 @@ begin
     NeutralRequest := NeutralBuildCacheRequest(ARequest.BuildRequest,
       ARequest.PublicOutput);
     AddField(Fields, 'build-request', SerializeBuildRequest(NeutralRequest));
+    { The versioned request carries only the release (3.2.4), which every
+      build of it shares; the build identity tells those builds apart. }
+    AddField(Fields, 'compiler.build-identity',
+      NeutralRequest.Compiler.BuildIdentity);
     AddField(Fields, 'compiler.executable', ARequest.CompilerExecutable);
     AddStringArray(Fields, 'compiler.arguments', ARequest.CompilerArguments);
     AddField(Fields, 'manifest.parsed-hash', ARequest.ManifestContentHash);

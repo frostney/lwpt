@@ -57,6 +57,7 @@ type
     procedure TestFlagSearchDirectoryInvalidatesResult;
     procedure TestUnboundedSearchEntryBuildsWithoutReuse;
     procedure TestDeclaredCompilerInputInvalidatesResult;
+    procedure TestCompilerBuildChangeInvalidatesResult;
     {$IFDEF UNIX}
     procedure TestCleanDoesNotFollowSymlinkedDirs;
     procedure TestCompilerCommandFileInvalidatesResult;
@@ -412,6 +413,30 @@ begin
   RequireAppPrints('declared input', ProjectRoot, 'two');
 end;
 
+procedure TBuildClean.TestCompilerBuildChangeInvalidatesResult;
+var
+  Environment: array of string;
+  ProjectRoot, Before: string;
+begin
+  { The profile's command stays the same on disk and declares no inputs,
+    so nothing LWPT hashes changes; only the build the compiler reports
+    does, as when a shim's target is relinked from 3.2.4-rc2+1 to rc2+3.
+    The old result was built by the other compiler and must not be
+    reused. }
+  ProjectRoot := FScratch + '/compiler-build';
+  RecursiveDelete(ProjectRoot);
+  RecursiveDelete(FScratch + '/compiler-build-cache');
+  SetLength(Environment, 1);
+  Environment[0] := CACHE_DIR_ENV + '=' + FScratch + '/compiler-build-cache';
+  WriteLayoutProject(ProjectRoot, LayoutWrapperCompilerSection(''));
+  WriteLayoutWrapper(ProjectRoot, 'ONE', True);
+  Before := RequireReusedBuild('compiler build', ProjectRoot, Environment);
+  RequireAppPrints('compiler build', ProjectRoot, 'one');
+  WriteTextFile(ProjectRoot + '/' + WRAPPER_LAYOUT_FILE, 'TWO'#10);
+  RequireChangedBuild('compiler build', ProjectRoot, Before, Environment);
+  RequireAppPrints('compiler build', ProjectRoot, 'two');
+end;
+
 { Unix only: the wrapper is a POSIX sh script run directly as the command,
   the shape #474 reports. Windows runs no script as a command without an
   interpreter; there the declared-input test above covers the fingerprint,
@@ -498,6 +523,8 @@ begin
     TestUnboundedSearchEntryBuildsWithoutReuse);
   Test('a declared compiler-profile input invalidates the result',
     TestDeclaredCompilerInputInvalidatesResult);
+  Test('another build of the compiler invalidates the result',
+    TestCompilerBuildChangeInvalidatesResult);
   {$IFDEF UNIX}
   Test('a compiler command given as a path invalidates the result',
     TestCompilerCommandFileInvalidatesResult);
