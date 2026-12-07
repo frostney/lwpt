@@ -156,7 +156,15 @@ already select it.
 - Deleted or renamed upstream entry: follow the source-evidence migration above.
 - Changes outside generated scope: inspect the CLI's output and caller root.
   The workflow intentionally rejects package locks, helper copies, and other
-  collateral files.
+  collateral files. The refresh job isolates the `skills` CLI in a temporary
+  workspace staging only `.agents/skills` and `skills-lock.json` (see
+  [docs/project-skills-updates.md](https://github.com/frostney/known-good-route/blob/main/docs/project-skills-updates.md))
+  so directories the CLI detects as another agent's (such as `agent/`) do not
+  cause stray writes. An older consumer that still hits this needs its reusable
+  workflow ref updated under [Add or upgrade a caller](#add-or-upgrade-a-caller).
+  If a run fails with `Skills CLI wrote outside ... isolated workspace`, pin
+  `skills-cli-version` back to the last verified version and report the
+  regression upstream (or check self-hosted runner configuration).
 - App token failure (the publish job's "Create the App token" step): check
   that the App is installed on the repository with **Contents** and **Pull
   requests** set to read and write, and that the caller passes that App's ID
