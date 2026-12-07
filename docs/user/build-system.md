@@ -150,7 +150,8 @@ cache fingerprint. It covers source and resource content, resolved lockfile and
 module state, workspace inputs, the compiler driver identity, executable,
 live version and the build of the compiler that reports it (for FPC, the
 full version with its build suffix and the build date, from `-iW -iD`, so
-3.2.4-rc2+1 and 3.2.4-rc2+3 differ although both report 3.2.4), the target tuple, effective translated arguments, hooks, and
+3.2.4-rc2+1 and 3.2.4-rc2+3 differ although both report 3.2.4), the target
+tuple, effective translated arguments, hooks, and
 compiler-relevant environment. It also covers the content of every search
 directory the compile receives: the manifest's units and includes, and the
 unit, include, object, and library directories (`-Fu`, `-Fi`, `-Fo`, `-Fl`,
@@ -190,7 +191,8 @@ the profile's `command` or, for a profile without one, the command an
 embedding host registered for its driver. A program found on `PATH`, or a
 compiler installed outside the project, is covered by its live version and
 the build it reports instead. For a wrapper script outside the project, only
-the live version and reported build are covered, not the script's content: list it in `inputs` by its absolute path.
+the live version and reported build are covered, not the script's content: list
+it in `inputs` by its absolute path.
 
 ```toml
 [compiler.profiles.pinned]
@@ -457,7 +459,8 @@ FPC_TARGET_CPU=aarch64 ./build/lwpt build --mode release
 ```
 
 With neither target environment variable set, the request uses the target
-reported by the compiler's bare `-iV -iTO -iTP -iW -iD` probe and compilation stays
+reported by the compiler's bare `-iV -iTO -iTP -iW -iD` probe and compilation
+stays
 bare. `FPC_TARGET_CPU` and `FPC_TARGET_OS` replace their corresponding default
 dimensions; the completed explicit request is validated strictly. The driver
 adds `-P<value>` and `-T<value>` only when the bare compiler target does not
@@ -465,7 +468,8 @@ satisfy that request. The standard FPC target values apply
 (`x86_64`, `aarch64`, `i386`, `arm`, `darwin`, `linux`, and the values reported
 by `fpc -h`). Before compiling, the driver runs the requested dispatch with
 `-iV -iTO -iTP -iW -iD`, validates the returned version and target through
-`BuildRequestIsCompatible`, records the build it reports, and caches that result for the invocation. A
+`BuildRequestIsCompatible`, records the build it reports, and caches that
+result for the invocation. A
 missing `ppcross*` compiler or unsupported target fails with a message naming
 FPC and the requested tuple; LWPT never falls back to the host compiler. The
 publish step refreshes the probe and repeats the complete compatibility check;
