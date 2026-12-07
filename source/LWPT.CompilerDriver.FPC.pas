@@ -299,13 +299,21 @@ end;
 { The probe prints its answers in argument order: version, OS, processor,
   then the full version and build date that make up the build identity.
   Those last two are optional, so a wrapper that answers only the first
-  three still probes; its build identity is then empty. }
+  three still probes; its build identity is then empty. A fourth field
+  counts only when it starts with the version, as FPC's full version does,
+  so a notice such a wrapper prints after its answers never becomes one. }
 function ParseProbeOutput(const AOutput: string; out AVersion,
   AOperatingSystem, AProcessor, ABuildIdentity: string): Boolean;
+const
+  VERSION_FIELD = 0;
+  OPERATING_SYSTEM_FIELD = 1;
+  PROCESSOR_FIELD = 2;
+  FULL_VERSION_FIELD = 3;
+  BUILD_DATE_FIELD = 4;
 var
   Fields: TStringList;
   Normalized: string;
-  BuildFields, FieldIndex: Integer;
+  FieldIndex: Integer;
 begin
   AVersion := '';
   AOperatingSystem := '';
@@ -318,31 +326,21 @@ begin
     Fields.Delimiter := ' ';
     Fields.StrictDelimiter := True;
     Fields.DelimitedText := Normalized;
-    FieldIndex := 0;
-    while (FieldIndex < Fields.Count) and (Fields[FieldIndex] = '') do
-      Inc(FieldIndex);
-    if FieldIndex < Fields.Count then AVersion := Fields[FieldIndex];
-    Inc(FieldIndex);
-    while (FieldIndex < Fields.Count) and (Fields[FieldIndex] = '') do
-      Inc(FieldIndex);
-    if FieldIndex < Fields.Count then AOperatingSystem := Fields[FieldIndex];
-    Inc(FieldIndex);
-    while (FieldIndex < Fields.Count) and (Fields[FieldIndex] = '') do
-      Inc(FieldIndex);
-    if FieldIndex < Fields.Count then AProcessor := Fields[FieldIndex];
-    Inc(FieldIndex);
-    { The full version and the build date, and nothing after them. }
-    BuildFields := 0;
-    while (FieldIndex < Fields.Count) and (BuildFields < 2) do
+    for FieldIndex := Fields.Count - 1 downto 0 do
+      if Fields[FieldIndex] = '' then Fields.Delete(FieldIndex);
+    if Fields.Count > PROCESSOR_FIELD then
     begin
-      if Fields[FieldIndex] <> '' then
-      begin
-        if ABuildIdentity <> '' then
-          ABuildIdentity := ABuildIdentity + ' ';
-        ABuildIdentity := ABuildIdentity + Fields[FieldIndex];
-        Inc(BuildFields);
-      end;
-      Inc(FieldIndex);
+      AVersion := Fields[VERSION_FIELD];
+      AOperatingSystem := Fields[OPERATING_SYSTEM_FIELD];
+      AProcessor := Fields[PROCESSOR_FIELD];
+    end;
+    if (Fields.Count > FULL_VERSION_FIELD) and (AVersion <> '')
+      and (Copy(Fields[FULL_VERSION_FIELD], 1, Length(AVersion)) = AVersion)
+    then
+    begin
+      ABuildIdentity := Fields[FULL_VERSION_FIELD];
+      if Fields.Count > BUILD_DATE_FIELD then
+        ABuildIdentity := ABuildIdentity + ' ' + Fields[BUILD_DATE_FIELD];
     end;
   finally
     Fields.Free;

@@ -188,9 +188,9 @@ test fingerprints hash each one, as does the test run's input record below.
 The command itself counts too when it names a file inside the project, whether
 the profile's `command` or, for a profile without one, the command an
 embedding host registered for its driver. A program found on `PATH`, or a
-compiler installed outside the project, is covered by its live version
-instead. For a wrapper script outside the project, only the live version is
-covered, not the script's content: list it in `inputs` by its absolute path.
+compiler installed outside the project, is covered by its live version and
+the build it reports instead. For a wrapper script outside the project, only
+the live version and reported build are covered, not the script's content: list it in `inputs` by its absolute path.
 
 ```toml
 [compiler.profiles.pinned]
@@ -464,8 +464,8 @@ adds `-P<value>` and `-T<value>` only when the bare compiler target does not
 satisfy that request. The standard FPC target values apply
 (`x86_64`, `aarch64`, `i386`, `arm`, `darwin`, `linux`, and the values reported
 by `fpc -h`). Before compiling, the driver runs the requested dispatch with
-`-iV -iTO -iTP -iW -iD`, validates the returned version, build and target through
-`BuildRequestIsCompatible`, and caches that result for the invocation. A
+`-iV -iTO -iTP -iW -iD`, validates the returned version and target through
+`BuildRequestIsCompatible`, records the build it reports, and caches that result for the invocation. A
 missing `ppcross*` compiler or unsupported target fails with a message naming
 FPC and the requested tuple; LWPT never falls back to the host compiler. The
 publish step refreshes the probe and repeats the complete compatibility check;

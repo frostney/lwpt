@@ -269,14 +269,22 @@ end;
 
 function TMockFPCCompilerDriver.ExecuteProbe(
   const AArguments: LWPT.Core.TStringArray; out AOutput: string): Integer;
+var
+  Dispatched: Boolean;
+  I: Integer;
 begin
   Inc(FProbeCount);
   FLastArguments := Copy(AArguments, 0, Length(AArguments));
-  { A bare probe asks only for the five fields; dispatch adds flags before
-    them. }
-  if (Length(AArguments) > 5) and (FDispatchedProbeOutput <> '') then
+  { A dispatched probe names its processor (-P) or operating system (-T);
+    the probe's own -i flags never start that way. }
+  Dispatched := False;
+  for I := 0 to High(AArguments) do
+    if (Copy(AArguments[I], 1, 2) = '-P')
+      or (Copy(AArguments[I], 1, 2) = '-T') then
+      Dispatched := True;
+  if Dispatched and (FDispatchedProbeOutput <> '') then
     AOutput := FDispatchedProbeOutput
-  else if (Length(AArguments) = 5) and (FBareProbeOutput <> '') then
+  else if (not Dispatched) and (FBareProbeOutput <> '') then
     AOutput := FBareProbeOutput
   else
     AOutput := FProbeOutput;
@@ -511,6 +519,27 @@ begin
     Capabilities := Driver.ProbeCapabilities(Target, True);
     Expect<string>(Capabilities.VersionIdentity).ToBe('3.2.4');
     Expect<string>(Capabilities.BuildIdentity).ToBe('');
+    { A notice such a wrapper prints after its answers is no build: a full
+      version starts with the version. }
+    Driver.ProbeOutput := FixtureProbeOutput('3.2.4', Target)
+      + ' using cached toolchain';
+    Capabilities := Driver.ProbeCapabilities(Target, True);
+    Expect<string>(Capabilities.VersionIdentity).ToBe('3.2.4');
+    Expect<string>(Capabilities.BuildIdentity).ToBe('');
+  finally
+    Driver.Free;
+  end;
+  { The default target's probe records the build too, and a later probe of
+    that target reuses it without asking again. }
+  Driver := TMockFPCCompilerDriver.Create('mock-fpc');
+  try
+    Driver.ProbeOutput := FixtureProbeOutput('3.2.4', Target)
+      + ' 3.2.4-rc2+3 2026/12/01';
+    Target := Driver.DefaultTarget;
+    Capabilities := Driver.ProbeCapabilities(Target);
+    Expect<Integer>(Driver.ProbeCount).ToBe(1);
+    Expect<string>(Capabilities.BuildIdentity).ToBe(
+      '3.2.4-rc2+3 2026/12/01');
   finally
     Driver.Free;
   end;
