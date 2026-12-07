@@ -44,9 +44,10 @@ procedure WriteLayoutWrapper(const AProjectRoot, AInitialDefine: string;
 var
   Probe: string;
 begin
-  { The answers come from the compiler that built the wrapper, which is the
-    test compiler, so they match what it would print, but for -iW's build
-    suffix. }
+  { The answers come from the compiler instantfpc built the wrapper with,
+    usually but not always the test compiler that compiles (LWPT_FPC or FPC
+    can name another one). No test through this wrapper constrains the
+    version, so only -iW's build suffix matters. }
   Probe := '';
   if AReportsBuild then
     Probe := '  Probe := '''';'#10
