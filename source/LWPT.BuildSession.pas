@@ -296,27 +296,10 @@ const
   F_UNLCK_LWPT = F_UNLCK;
   {$ENDIF}
   {$ENDIF}
-  {$IFDEF UNIX}
-  { FPC's BaseUnix has no O_NOFOLLOW on Darwin; values as in
-    LWPT.Registry.Filesystem. }
-  {$IFDEF LINUX}
-  {$IFDEF CPUAARCH64}
-  O_NOFOLLOW_LWPT = $00008000;
-  {$ELSE}
-  O_NOFOLLOW_LWPT = $00020000;
-  {$ENDIF}
-  {$ELSE}
-  {$IFDEF DARWIN}
-  O_NOFOLLOW_LWPT = $00000100;
-  {$ELSE}
-  O_NOFOLLOW_LWPT = O_NOFOLLOW;
-  {$ENDIF}
-  {$ENDIF}
-  {$ENDIF}
+  {$I LWPT.FileFlags.inc}
   {$IFDEF MSWINDOWS}
   LOCKFILE_EXCLUSIVE_LOCK_LWPT = $00000002;
   LOCKFILE_FAIL_IMMEDIATELY_LWPT = $00000001;
-  FILE_FLAG_OPEN_REPARSE_POINT_SESSION_LWPT = $00200000;
   {$ENDIF}
 
 var
@@ -813,23 +796,33 @@ begin
      WorstLength - COMPILER_PATH_LIMIT]);
 end;
 
-function SamePath(const AFirst, ASecond: string): Boolean;
+function SameExpandedPath(const AFirst, ASecond: string): Boolean;
 begin
   {$IFDEF MSWINDOWS}
-  Result := SameText(ExpandFileName(AFirst), ExpandFileName(ASecond));
+  Result := SameText(AFirst, ASecond);
   {$ELSE}
-  Result := ExpandFileName(AFirst) = ExpandFileName(ASecond);
+  Result := AFirst = ASecond;
   {$ENDIF}
 end;
 
-function PathIsExcluded(const AProjectRoot, APath: string;
-  const AExcludedPaths: TStringArray): Boolean;
+function SamePath(const AFirst, ASecond: string): Boolean;
+begin
+  Result := SameExpandedPath(ExpandFileName(AFirst), ExpandFileName(ASecond));
+end;
+
+{ Search paths are rooted once per walk. Expand each candidate only once,
+  even when the project declares many separate outputs. }
+function PathIsExcluded(const APath: string;
+  const ARootedExclusions: TStringArray): Boolean;
 var
+  Candidate: string;
   i: Integer;
 begin
-  for i := 0 to High(AExcludedPaths) do
-    if (AExcludedPaths[i] <> '')
-       and SamePath(APath, RootedPath(AProjectRoot, AExcludedPaths[i])) then
+  if Length(ARootedExclusions) = 0 then Exit(False);
+  Candidate := ExpandFileName(APath);
+  for i := 0 to High(ARootedExclusions) do
+    if (ARootedExclusions[i] <> '')
+       and SameExpandedPath(Candidate, ARootedExclusions[i]) then
       Exit(True);
   Result := False;
 end;
@@ -955,7 +948,7 @@ end;
   ARoot, joined by LF. The cache hashes this text; an input snapshot keeps it
   so a change can be named by file. }
 function InputDirectoryListing(const AProjectRoot, ARoot: string;
-  const AExcludedPaths: TStringArray; const ASnapshot: Boolean;
+  const ARootedExclusions: TStringArray; const ASnapshot: Boolean;
   const ADigests: TFPStringHashTable): string;
 var
   Files, VisitedDirectories: TStringList;
@@ -970,7 +963,6 @@ var
     Attr, i: Integer;
   begin
     if PathContains(SessionsRoot, ADir) then Exit;
-    if PathIsExcluded(AProjectRoot, ADir, AExcludedPaths) then Exit;
     Identity := DirectoryIdentity(ADir);
     if (Identity <> '') and (Identity = SessionsIdentity) then Exit;
     if (Identity <> '') and (VisitedDirectories.IndexOf(Identity) >= 0) then
@@ -1005,7 +997,7 @@ var
           SysUtils.FindClose(Search);
         end;
         Relative := ARelative + Entries[i];
-        if PathIsExcluded(AProjectRoot, Full, AExcludedPaths) then Continue;
+        if PathIsExcluded(Full, ARootedExclusions) then Continue;
         if (Attr and faSymLink) <> 0 then
         begin
           if DirectoryExists(Full) then
@@ -1054,6 +1046,8 @@ function PathState(const AProjectRoot, APath: string;
   const ADigests: TFPStringHashTable): string;
 var
   Full, Listing: string;
+  RootedExclusions: TStringArray;
+  ExclusionIndex: Integer;
 begin
   Full := RootedPath(AProjectRoot, APath);
   if Full = '' then Exit('<none>');
@@ -1062,10 +1056,14 @@ begin
     not invalidate another target. }
   if FileExists(Full) then
     Exit('file:' + InputFileContent(Full, ASnapshot, ADigests));
-  if PathIsExcluded(AProjectRoot, Full, AExcludedPaths) then Exit('<excluded>');
+  SetLength(RootedExclusions, Length(AExcludedPaths));
+  for ExclusionIndex := 0 to High(AExcludedPaths) do
+    RootedExclusions[ExclusionIndex] := RootedPath(AProjectRoot,
+      AExcludedPaths[ExclusionIndex]);
+  if PathIsExcluded(Full, RootedExclusions) then Exit('<excluded>');
   if DirectoryExists(Full) then
   begin
-    Listing := InputDirectoryListing(AProjectRoot, Full, AExcludedPaths,
+    Listing := InputDirectoryListing(AProjectRoot, Full, RootedExclusions,
       ASnapshot, ADigests);
     if ASnapshot then Exit('tree:' + Listing);
     Exit('tree:' + TextHash(Listing));
@@ -2138,7 +2136,7 @@ begin
     {$IFDEF UNIX}
     OpenFlags := O_RDWR or O_CREAT;
     { A refused link fails the open (ELOOP) before anything is written. }
-    if FRefuseLinks then OpenFlags := OpenFlags or O_NOFOLLOW_LWPT;
+    if FRefuseLinks then OpenFlags := OpenFlags or NoFollowFlag;
     FDescriptor := OpenProtectedDescriptor(FPath, OpenFlags, &644);
     if FDescriptor < 0 then
       raise EConcurrencyError.CreateFmt(
@@ -2168,7 +2166,7 @@ begin
       refused link be recognised before anything is written. }
     if FRefuseLinks then
       OpenAttributes := OpenAttributes
-        or FILE_FLAG_OPEN_REPARSE_POINT_SESSION_LWPT;
+        or OpenReparsePoint;
     FHandle := Windows.CreateFileW(PWideChar(WindowsExtendedPath(FPath)),
       Windows.GENERIC_READ or Windows.GENERIC_WRITE,
       Windows.FILE_SHARE_READ or Windows.FILE_SHARE_WRITE, nil,
