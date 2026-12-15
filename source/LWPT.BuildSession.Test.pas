@@ -502,14 +502,17 @@ begin
   Paths[1] := 'source/';
   Paths[2] := FScratch + '/source';
   Paths[3] := MANIFEST_FILE;
-  SetLength(Excluded, 1);
-  Excluded[0] := 'source/out';
+  SetLength(Excluded, 3);
+  Excluded[0] := '';
+  Excluded[1] := 'source/./ignored/../out';
+  Excluded[2] := FScratch + '/source/temporary.txt';
   Snapshot := CaptureInputSnapshot(FScratch, Paths, Excluded);
   Expect<Integer>(Length(Snapshot.Paths)).ToBe(2);
   Expect<string>(FirstChangedInput(FScratch, Snapshot, Excluded)).ToBe('');
 
   WriteText(FScratch + '/source/a.pas', 'unit a; interface implementation end.');
   WriteText(FScratch + '/source/out/generated.txt', 'second');
+  WriteText(FScratch + '/source/temporary.txt', 'excluded file');
   Expect<string>(FirstChangedInput(FScratch, Snapshot, Excluded)).ToBe('');
 
   WriteText(FScratch + '/source/a.pas', 'unit a; interface const V = 1; '
@@ -526,6 +529,21 @@ begin
   WriteText(FScratch + '/' + MANIFEST_FILE, '[package]'#10'name = "other"');
   Expect<string>(FirstChangedInput(FScratch, Snapshot, Excluded))
     .ToBe(ExpandFileName(FScratch + '/' + MANIFEST_FILE));
+
+  { An empty exclusion must never resolve to the project directory. }
+  SetLength(Paths, 1);
+  Paths[0] := '.';
+  SetLength(Excluded, 1);
+  Excluded[0] := '';
+  Snapshot := CaptureInputSnapshot(FScratch, Paths, Excluded);
+  WriteText(FScratch + '/new.inc', 'const V = 1;');
+  Expect<string>(FirstChangedInput(FScratch, Snapshot, Excluded))
+    .ToBe(ExpandFileName(FScratch) + PathDelim + 'new.inc');
+
+  Excluded[0] := FScratch;
+  Snapshot := CaptureInputSnapshot(FScratch, Paths, Excluded);
+  WriteText(FScratch + '/new.inc', 'const V = 2;');
+  Expect<string>(FirstChangedInput(FScratch, Snapshot, Excluded)).ToBe('');
 end;
 
 procedure TLWPTBuildSessionTests.TestCaptureInputFileMatchesSnapshot;
