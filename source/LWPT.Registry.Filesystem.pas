@@ -26,37 +26,7 @@ uses
   {$ENDIF}
 
 const
-  {$IFDEF UNIX}
-  {$IFDEF LINUX}
-  AT_SYMLINK_NOFOLLOW_LWPT = $00000100;
-  { Linux AArch64 overrides the asm-generic directory and no-follow bits. }
-  {$IFDEF CPUAARCH64}
-  O_DIRECTORY_LWPT = $00004000;
-  O_NOFOLLOW_LWPT = $00008000;
-  {$ELSE}
-  O_DIRECTORY_LWPT = $00010000;
-  O_NOFOLLOW_LWPT = $00020000;
-  {$ENDIF}
-  O_NONBLOCK_LWPT = $00000800;
-  {$ELSE}
-  {$IFDEF DARWIN}
-  AT_SYMLINK_NOFOLLOW_LWPT = $00000020;
-  O_DIRECTORY_LWPT = $00100000;
-  O_NOFOLLOW_LWPT = $00000100;
-  O_NONBLOCK_LWPT = $00000004;
-  {$ELSE}
-  AT_SYMLINK_NOFOLLOW_LWPT = AT_SYMLINK_NOFOLLOW;
-  O_DIRECTORY_LWPT = O_DIRECTORY;
-  O_NOFOLLOW_LWPT = O_NOFOLLOW;
-  O_NONBLOCK_LWPT = O_NONBLOCK;
-  {$ENDIF}
-  {$ENDIF}
-  {$ENDIF}
-  {$IFDEF MSWINDOWS}
-  FILE_FLAG_BACKUP_SEMANTICS_LWPT = $02000000;
-  FILE_FLAG_OPEN_REPARSE_POINT_LWPT = $00200000;
-  FILE_READ_ATTRIBUTES_LWPT = $00000080;
-  {$ENDIF}
+  {$I LWPT.FileFlags.inc}
 
 type
   {$IFDEF MSWINDOWS}
@@ -99,8 +69,8 @@ begin
   if (APath = '') or (APath[1] <> '/') then
     raise ELWPTRegistryFileOpenError.Create(
       'registry file path must be absolute');
-  CurrentDescriptor := FpOpen(PChar('/'), O_RDONLY or O_DIRECTORY_LWPT
-    or O_NONBLOCK_LWPT);
+  CurrentDescriptor := FpOpen(PChar('/'), O_RDONLY or DirectoryFlag
+    or NonBlockingFlag);
   if CurrentDescriptor < 0 then
     raise ELWPTRegistryFileOpenError.Create(
       'registry filesystem root could not be opened safely');
@@ -123,7 +93,7 @@ begin
         Inc(Position);
       IsFinal := Position > Length(APath);
       if RegistryFileStatusAt(CurrentDescriptor, PChar(Component), LinkInfo,
-        AT_SYMLINK_NOFOLLOW_LWPT) <> 0 then
+        NoFollowStatusFlag) <> 0 then
         raise ELWPTRegistryFileOpenError.Create(
           'registry file component could not be inspected safely');
       if (LinkInfo.st_mode and S_IFMT) = S_IFLNK then
@@ -134,15 +104,15 @@ begin
         if (LinkInfo.st_mode and S_IFMT) <> S_IFREG then
           raise ELWPTRegistryFileOpenError.Create(
             'registry file is not a regular file');
-        OpenFlags := O_RDONLY or O_NOFOLLOW_LWPT or O_NONBLOCK_LWPT;
+        OpenFlags := O_RDONLY or NoFollowFlag or NonBlockingFlag;
       end
       else
       begin
         if (LinkInfo.st_mode and S_IFMT) <> S_IFDIR then
           raise ELWPTRegistryFileOpenError.Create(
             'registry file parent is not a directory');
-        OpenFlags := O_RDONLY or O_NOFOLLOW_LWPT or O_NONBLOCK_LWPT
-          or O_DIRECTORY_LWPT;
+        OpenFlags := O_RDONLY or NoFollowFlag or NonBlockingFlag
+          or DirectoryFlag;
       end;
       NextDescriptor := RegistryOpenAt(CurrentDescriptor, PChar(Component),
         OpenFlags);
@@ -236,9 +206,9 @@ begin
       if ComponentEnd > Length(ExpectedPath) then Break;
       ParentPath := Copy(ExpectedPath, 1, ComponentEnd - 1);
       ParentHandle := Windows.CreateFileW(PWideChar(ParentPath),
-        FILE_READ_ATTRIBUTES_LWPT, Windows.FILE_SHARE_READ, nil,
-        Windows.OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS_LWPT
-          or FILE_FLAG_OPEN_REPARSE_POINT_LWPT, 0);
+        ReadAttributes, Windows.FILE_SHARE_READ, nil,
+        Windows.OPEN_EXISTING, BackupSemantics
+          or OpenReparsePoint, 0);
       if ParentHandle = THandle(Windows.INVALID_HANDLE_VALUE) then
         raise ELWPTRegistryFileOpenError.Create(
           'registry file parent could not be opened safely');
@@ -259,7 +229,7 @@ begin
     Handle := Windows.CreateFileW(PWideChar(ExpectedPath),
       Windows.GENERIC_READ, Windows.FILE_SHARE_READ or Windows.FILE_SHARE_WRITE
         or Windows.FILE_SHARE_DELETE, nil, Windows.OPEN_EXISTING,
-      FILE_FLAG_OPEN_REPARSE_POINT_LWPT, 0);
+      OpenReparsePoint, 0);
     if Handle = THandle(Windows.INVALID_HANDLE_VALUE) then
       raise ELWPTRegistryFileOpenError.Create(
         'registry file could not be opened safely');
