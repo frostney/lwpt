@@ -52,6 +52,12 @@ type
     ExcludedPaths: TStringArray;
   end;
 
+  { The reusable address and the publication precondition are derived from
+    the same reads. A compile with an empty Cache key is never stored. }
+  TLWPTBuildFingerprints = record
+    Publication, Cache, CacheBypass: string;
+  end;
+
   TLWPTBuildPublicationResult = (bprPublished, bprStale);
 
   { Raised by CaptureBuildCacheFingerprint when the compile's arguments may
@@ -120,6 +126,10 @@ function BuildSessionsProjectRoot(const AProjectRoot,
   extension. Return only root files, in a stable checkout-relative order. }
 function ProjectRootCompilerInputs(const AProjectRoot: string;
   const AExcludedPaths: TStringArray): TStringArray;
+function CaptureBuildFingerprints(
+  const AProjectRoot, AManifestPath, ACfgPath, ALockPath,
+  AModulesPath: string;
+  const ARequest: TLWPTBuildPublicationRequest): TLWPTBuildFingerprints;
 function CaptureBuildPublicationFingerprint(
   const AProjectRoot, AManifestPath, ACfgPath, ALockPath,
   AModulesPath: string;
@@ -1663,18 +1673,39 @@ function ProjectRootCompilerInputs(const AProjectRoot: string;
   const AExcludedPaths: TStringArray): TStringArray;
 var
   Entries: TStringList;
-  FullPath: string;
-  Search: TSearchRec;
   FileIndex: Integer;
+  {$IFDEF UNIX}
+  Directory: pDir;
+  Entry: pDirent;
+  Info: BaseUnix.Stat;
+  {$ELSE}
+  Handle: THandle;
+  Data: TWin32FindDataW;
+  {$ENDIF}
+  Error: Integer;
 
-  function IsOutput(const APath: string): Boolean;
-  var OutputIndex: Integer;
+  procedure Refuse(const AError: Integer);
   begin
-    for OutputIndex := 0 to High(AExcludedPaths) do
-      if (AExcludedPaths[OutputIndex] <> '') and SameFileName(APath,
-        RootedPath(AProjectRoot, AExcludedPaths[OutputIndex])) then
-        Exit(True);
-    Result := False;
+    raise ELWPTError.CreateFmt('cannot finish listing compiler inputs in "%s": %s',
+      [AProjectRoot, SysErrorMessage(AError)]);
+  end;
+
+  procedure Add(const AName: string);
+  var FullPath: string;
+  begin
+    if (AName = '.') or (AName = '..') or (AName = '.git') then Exit;
+    FullPath := IncludeTrailingPathDelimiter(AProjectRoot) + AName;
+    if PathIsExcluded(AProjectRoot, FullPath, AExcludedPaths) then Exit;
+    {$IFDEF UNIX}
+    if FpStat(PChar(FullPath), Info) <> 0 then
+    begin
+      Error := FpGetErrno;
+      if Error = ESysENOENT then Exit;
+      Refuse(Error);
+    end;
+    if fpS_ISDIR(Info.st_mode) then Exit;
+    {$ENDIF}
+    Entries.Add(AName);
   end;
 
 begin
@@ -1682,117 +1713,56 @@ begin
   Entries := TStringList.Create;
   Entries.CaseSensitive := True;
   try
-    if FindFirst(IncludeTrailingPathDelimiter(AProjectRoot) + '*',
-      faAnyFile or faSymLink, Search) = 0 then
+    { A partial enumeration cannot prove that a new file did not shadow
+      an older include. Distinguish end-of-directory from read errors. }
+    {$IFDEF UNIX}
+    Directory := FpOpenDir(PChar(AProjectRoot));
+    if Directory = nil then Refuse(FpGetErrno);
     try
       repeat
-        if (Search.Name = '.') or (Search.Name = '..')
-           or (Search.Name = '.git')
-           or ((Search.Attr and faDirectory) <> 0) then Continue;
-        FullPath := IncludeTrailingPathDelimiter(AProjectRoot) + Search.Name;
-        if not FileExists(FullPath) or IsOutput(ExpandFileName(FullPath)) then Continue;
-        Entries.Add(Search.Name);
-      until FindNext(Search) <> 0;
+        FpSetErrno(0);
+        Entry := FpReadDir(Directory^);
+        if Entry = nil then
+        begin
+          Error := FpGetErrno;
+          if Error <> 0 then Refuse(Error);
+          Break;
+        end;
+        Add(StrPas(PChar(@Entry^.d_name[0])));
+      until False;
     finally
-      SysUtils.FindClose(Search);
+      FpCloseDir(Directory^);
     end;
+    {$ELSE}
+    Handle := FindFirstFileW(PWideChar(UnicodeString(
+      IncludeTrailingPathDelimiter(AProjectRoot) + '*')), Data);
+    if Handle = INVALID_HANDLE_VALUE then
+    begin
+      Error := GetLastError;
+      if Error = ERROR_FILE_NOT_FOUND then Exit;
+      Refuse(Error);
+    end;
+    try
+      repeat
+        if (Data.dwFileAttributes and FILE_ATTRIBUTE_DIRECTORY) = 0 then
+          Add(string(UnicodeString(PWideChar(@Data.cFileName[0]))));
+        if not FindNextFileW(Handle, Data) then
+        begin
+          Error := GetLastError;
+          if Error <> ERROR_NO_MORE_FILES then Refuse(Error);
+          Break;
+        end;
+      until False;
+    finally
+      Windows.FindClose(Handle);
+    end;
+    {$ENDIF}
     Entries.Sort;
     SetLength(Result, Entries.Count);
     for FileIndex := 0 to Entries.Count - 1 do
       Result[FileIndex] := Entries[FileIndex];
   finally
     Entries.Free;
-  end;
-end;
-
-function CaptureBuildPublicationFingerprint(
-  const AProjectRoot, AManifestPath, ACfgPath, ALockPath,
-  AModulesPath: string;
-  const ARequest: TLWPTBuildPublicationRequest): string;
-var
-  Digests: TFPStringHashTable;
-  Fields: TStringList;
-  EmptyPaths, ReadFiles, ReadStates: TStringArray;
-  ManifestFingerprint, SourceDirectory, Unbounded: string;
-begin
-  SetLength(EmptyPaths, 0);
-  Digests := TFPStringHashTable.Create;
-  Fields := TStringList.Create;
-  try
-    AddField(Fields, 'schema',
-      IntToStr(BUILD_PUBLICATION_FINGERPRINT_SCHEMA_VERSION));
-    ValidateBuildRequest(ARequest.BuildRequest);
-    AddField(Fields, 'build-request',
-      SerializeBuildRequest(ARequest.BuildRequest));
-    AddField(Fields, 'compiler.build-identity',
-      ARequest.BuildRequest.Compiler.BuildIdentity);
-    AddField(Fields, 'compiler.executable', ARequest.CompilerExecutable);
-    AddStringArray(Fields, 'compiler.arguments', ARequest.CompilerArguments);
-    AddField(Fields, 'manifest.parsed-hash', ARequest.ManifestContentHash);
-    AddPathArray(Fields, AProjectRoot, 'sources',
-      ARequest.BuildRequest.Inputs.Sources, EmptyPaths, Digests);
-    { Enumerate again at publication. A new include may shadow an existing
-      search path even when every previously recorded file is unchanged. }
-    if ARequest.SearchesProjectRoot then
-      AddPathArray(Fields, AProjectRoot, 'compiler-implicit-inputs',
-        ProjectRootCompilerInputs(AProjectRoot, ARequest.ExcludedPaths),
-        ARequest.ExcludedPaths, Digests);
-    AddPathArray(Fields, AProjectRoot, 'compiler-command-inputs',
-      ARequest.CompilerCommandInputs, ARequest.ExcludedPaths, Digests);
-    SourceDirectory := ExtractFileDir(
-      RootedPath(AProjectRoot, ARequest.BuildRequest.Inputs.EntryPoint));
-    AddField(Fields, 'source-directory', SourceDirectory);
-    AddField(Fields, 'source-directory.content',
-      PathFingerprint(AProjectRoot, SourceDirectory,
-        ARequest.ExcludedPaths, Digests));
-    AddField(Fields, 'output', ARequest.PublicOutput);
-    AddField(Fields, 'output.previous',
-      PathFingerprint(AProjectRoot, ARequest.PublicOutput, EmptyPaths,
-        Digests));
-    AddStringArray(Fields, 'environment', ARequest.Environment);
-    AddStringArray(Fields, 'excluded-paths', ARequest.ExcludedPaths);
-    AddPathArray(Fields, AProjectRoot, 'unit-paths',
-      ARequest.BuildRequest.Inputs.UnitPaths, ARequest.ExcludedPaths,
-      Digests);
-    AddPathArray(Fields, AProjectRoot, 'include-paths',
-      ARequest.BuildRequest.Inputs.IncludePaths, ARequest.ExcludedPaths,
-      Digests);
-    { Publication hashes what it can bound; only a reusable result needs
-      every input. }
-    AddPathArray(Fields, AProjectRoot, 'compiler-search-inputs',
-      CompilerArgumentInputs(AProjectRoot, ARequest, ReadFiles, ReadStates,
-        Unbounded), ARequest.ExcludedPaths, Digests);
-    RequireOptionFilesUnchanged(AProjectRoot, ReadFiles, ReadStates,
-      Digests);
-    AddPathArray(Fields, AProjectRoot, 'workspace-paths',
-      ARequest.WorkspacePaths, ARequest.ExcludedPaths, Digests);
-    AddPathArray(Fields, AProjectRoot, 'prerequisite-outputs',
-      ARequest.PrerequisiteOutputs, EmptyPaths, Digests);
-    AddPathArray(Fields, AProjectRoot, 'resources',
-      ARequest.BuildRequest.Inputs.Resources, ARequest.ExcludedPaths,
-      Digests);
-    AddStringArray(Fields, 'hook-definition', ARequest.HookDefinition);
-    AddPathArray(Fields, AProjectRoot, 'hook-inputs',
-      ARequest.HookInputs, ARequest.ExcludedPaths, Digests);
-    ManifestFingerprint := PathFingerprint(
-      AProjectRoot, AManifestPath, EmptyPaths, Digests);
-    if ManifestFingerprint <> 'file:' + ARequest.ManifestContentHash then
-      raise ELWPTParsedManifestChanged.Create(
-        'manifest changed after it was parsed');
-    AddField(Fields, 'manifest', ManifestFingerprint);
-    AddField(Fields, 'cfg',
-      PathFingerprint(AProjectRoot, ACfgPath, EmptyPaths, Digests));
-    AddField(Fields, 'lock',
-      PathFingerprint(AProjectRoot, ALockPath, EmptyPaths, Digests));
-    AddField(Fields, 'modules', PathFingerprint(AProjectRoot, AModulesPath,
-      ARequest.ExcludedPaths, Digests));
-    { Same invariant as InputDirectoryListing: the fold separator is
-      pinned, never inherited from the platform. }
-    Fields.LineBreak := #10;
-    Result := TextHash(Fields.Text);
-  finally
-    Fields.Free;
-    Digests.Free;
   end;
 end;
 
@@ -1809,54 +1779,58 @@ begin
   Result.Outputs.ResourceDirectory := NEUTRAL_SESSION_ROOT + '/resources';
 end;
 
-function CaptureBuildCacheFingerprint(
+function CaptureIdentities(
   const AProjectRoot, AManifestPath, ACfgPath, ALockPath,
-  AModulesPath: string;
-  const ARequest: TLWPTBuildPublicationRequest;
-  const AOperation: string): string;
+  AModulesPath: string; const ARequest: TLWPTBuildPublicationRequest;
+  const AOperation: string; const AForPublication: Boolean): TLWPTBuildFingerprints;
 var
-  EmptyPaths, ReadFiles, ReadStates, SearchInputs: TStringArray;
+  EmptyPaths, ReadFiles, ReadStates, SearchInputs, Implicit: TStringArray;
   Fields: TStringList;
-  ManifestFingerprint, SourceDirectory, Unbounded: string;
+  ManifestFingerprint, SourceDirectory, Unbounded, Key, State, Shared: string;
   NeutralRequest: TLWPTBuildRequest;
   Digests: TFPStringHashTable;
+  i: Integer;
 begin
-  SetLength(EmptyPaths, 0);
+  Result := Default(TLWPTBuildFingerprints);
+  ValidateBuildRequest(ARequest.BuildRequest);
+  EmptyPaths := nil;
   Digests := TFPStringHashTable.Create;
   Fields := TStringList.Create;
   try
-    if AOperation = '' then
-      raise ELWPTError.Create('cache operation identity must not be empty');
-    AddField(Fields, 'schema',
-      IntToStr(BUILD_CACHE_FINGERPRINT_SCHEMA_VERSION));
-    AddField(Fields, 'operation', AOperation);
-    ValidateBuildRequest(ARequest.BuildRequest);
-    NeutralRequest := NeutralBuildCacheRequest(ARequest.BuildRequest,
-      ARequest.PublicOutput);
-    AddField(Fields, 'build-request', SerializeBuildRequest(NeutralRequest));
-    { The versioned request carries only the release (3.2.4), which every
-      build of it shares; the build identity tells those builds apart. }
     AddField(Fields, 'compiler.build-identity',
-      NeutralRequest.Compiler.BuildIdentity);
+      ARequest.BuildRequest.Compiler.BuildIdentity);
     AddField(Fields, 'compiler.executable', ARequest.CompilerExecutable);
     AddStringArray(Fields, 'compiler.arguments', ARequest.CompilerArguments);
     AddField(Fields, 'manifest.parsed-hash', ARequest.ManifestContentHash);
     AddPathArray(Fields, AProjectRoot, 'sources',
       ARequest.BuildRequest.Inputs.Sources, EmptyPaths, Digests);
     if ARequest.SearchesProjectRoot then
-      AddPathArray(Fields, AProjectRoot, 'compiler-implicit-inputs',
-        ProjectRootCompilerInputs(AProjectRoot, ARequest.ExcludedPaths),
-        ARequest.ExcludedPaths, Digests)
+      { Re-enumerate at publication, including previously absent inputs. }
+      Implicit := ProjectRootCompilerInputs(AProjectRoot, ARequest.ExcludedPaths)
     else
-      { Tests use the selection-wide snapshot captured after pretest. }
-      AddPathArray(Fields, AProjectRoot, 'compiler-implicit-inputs',
-        ARequest.CompilerImplicitInputs, ARequest.ExcludedPaths, Digests);
+      { Tests use their selection-wide snapshot captured after pretest. }
+      Implicit := ARequest.CompilerImplicitInputs;
+    AddField(Fields, 'compiler-implicit-inputs.count', IntToStr(Length(Implicit)));
+    for i := 0 to High(Implicit) do
+    begin
+      Key := 'compiler-implicit-inputs.' + IntToStr(i);
+      AddField(Fields, Key + '.path', Implicit[i]);
+      State := PathState(AProjectRoot, Implicit[i], ARequest.ExcludedPaths,
+        True, Digests);
+      AddField(Fields, Key + '.content', State);
+      if (Copy(State, 1, 15) = 'file:unreadable') or
+         (Copy(State, 1, 13) = 'file:special:') or (State = 'missing') then
+        Result.CacheBypass := 'unverified compiler input ' + Implicit[i];
+    end;
     AddPathArray(Fields, AProjectRoot, 'compiler-command-inputs',
       ARequest.CompilerCommandInputs, ARequest.ExcludedPaths, Digests);
     { Cache identity must survive an equivalent checkout at another absolute
       path. Content is still read relative to the concrete project root. }
-    SourceDirectory := ExtractFileDir(
-      ARequest.BuildRequest.Inputs.EntryPoint);
+    SourceDirectory := ExtractFileDir(ARequest.BuildRequest.Inputs.EntryPoint);
+    { An entry directly in the working directory has its siblings in
+      Implicit. Other adapters still need the source directory walk. }
+    if (SourceDirectory = '') and not ARequest.SearchesProjectRoot
+       and (Length(Implicit) = 0) then SourceDirectory := '.';
     AddField(Fields, 'source-directory', SourceDirectory);
     AddField(Fields, 'source-directory.content',
       PathFingerprint(AProjectRoot, SourceDirectory,
@@ -1872,9 +1846,9 @@ begin
     SearchInputs := CompilerArgumentInputs(AProjectRoot, ARequest,
       ReadFiles, ReadStates, Unbounded);
     if Unbounded <> '' then
-      raise ELWPTUnboundedCompilerInputs.Create('the compiler may read '
+      Result.CacheBypass := 'the compiler may read '
         + 'inputs that ' + Unbounded + ' names and that no fixed directory '
-        + 'holds, so its result is not reused');
+        + 'holds, so its result is not reused';
     AddPathArray(Fields, AProjectRoot, 'compiler-search-inputs',
       SearchInputs, ARequest.ExcludedPaths, Digests);
     RequireOptionFilesUnchanged(AProjectRoot, ReadFiles, ReadStates,
@@ -1902,11 +1876,68 @@ begin
     AddField(Fields, 'modules', PathFingerprint(AProjectRoot, AModulesPath,
       ARequest.ExcludedPaths, Digests));
     Fields.LineBreak := #10;
-    Result := TextHash(Fields.Text);
+    Shared := TextHash(Fields.Text);
+    if AForPublication then
+    begin
+      Fields.Clear;
+      AddField(Fields, 'schema', IntToStr(BUILD_PUBLICATION_FINGERPRINT_SCHEMA_VERSION));
+      AddField(Fields, 'inputs', Shared);
+      AddField(Fields, 'build-request', SerializeBuildRequest(ARequest.BuildRequest));
+      AddField(Fields, 'output.previous',
+        PathFingerprint(AProjectRoot, ARequest.PublicOutput, EmptyPaths, Digests));
+      AddStringArray(Fields, 'excluded-paths', ARequest.ExcludedPaths);
+      Result.Publication := TextHash(Fields.Text);
+    end;
+    if (AOperation <> '') and (Result.CacheBypass = '') then
+    begin
+      Fields.Clear;
+      AddField(Fields, 'schema', IntToStr(BUILD_CACHE_FINGERPRINT_SCHEMA_VERSION));
+      AddField(Fields, 'inputs', Shared);
+      AddField(Fields, 'operation', AOperation);
+      NeutralRequest := NeutralBuildCacheRequest(ARequest.BuildRequest,
+        ARequest.PublicOutput);
+      AddField(Fields, 'build-request', SerializeBuildRequest(NeutralRequest));
+      Result.Cache := TextHash(Fields.Text);
+    end;
   finally
     Fields.Free;
     Digests.Free;
   end;
+end;
+
+function CaptureBuildFingerprints(
+  const AProjectRoot, AManifestPath, ACfgPath, ALockPath,
+  AModulesPath: string;
+  const ARequest: TLWPTBuildPublicationRequest): TLWPTBuildFingerprints;
+begin
+  Result := CaptureIdentities(AProjectRoot, AManifestPath, ACfgPath,
+    ALockPath, AModulesPath, ARequest, BUILD_CACHE_OPERATION_BUILD_ENTRY, True);
+end;
+
+function CaptureBuildPublicationFingerprint(
+  const AProjectRoot, AManifestPath, ACfgPath, ALockPath,
+  AModulesPath: string;
+  const ARequest: TLWPTBuildPublicationRequest): string;
+begin
+  Result := CaptureIdentities(AProjectRoot, AManifestPath, ACfgPath,
+    ALockPath, AModulesPath, ARequest, '', True).Publication;
+end;
+
+function CaptureBuildCacheFingerprint(
+  const AProjectRoot, AManifestPath, ACfgPath, ALockPath,
+  AModulesPath: string;
+  const ARequest: TLWPTBuildPublicationRequest;
+  const AOperation: string): string;
+var
+  Captured: TLWPTBuildFingerprints;
+begin
+  if AOperation = '' then
+    raise ELWPTError.Create('cache operation identity must not be empty');
+  Captured := CaptureIdentities(AProjectRoot, AManifestPath, ACfgPath,
+    ALockPath, AModulesPath, ARequest, AOperation, False);
+  if Captured.CacheBypass <> '' then
+    raise ELWPTUnboundedCompilerInputs.Create(Captured.CacheBypass);
+  Result := Captured.Cache;
 end;
 
 function ProcessIsAlive(APID: LongInt): Boolean;

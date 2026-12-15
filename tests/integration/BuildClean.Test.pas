@@ -27,6 +27,7 @@ uses
   Classes,
   SysUtils,
 
+  LWPT.Core,
   LWPT.ObjectStore,
   TestingPascalLibrary,
   Tests.CompilerWrapper,
@@ -57,6 +58,7 @@ type
     procedure TestFlagSearchDirectoryInvalidatesResult;
     procedure TestProjectRootIncludeInvalidatesResult;
     procedure TestLateRootInputBlocksPublication;
+    procedure TestUnselectedCrossTarget;
     procedure TestUnboundedSearchEntryBuildsWithoutReuse;
     procedure TestDeclaredCompilerInputInvalidatesResult;
     procedure TestCompilerBuildChangeInvalidatesResult;
@@ -255,10 +257,10 @@ end;
 
 { A project in its own directory with one build entry, app, whose [build]
   flags are AFlags and whose include Value.inc lives in incs/. }
-function WriteFlagProject(const ARoot, AFlags: string): string;
+procedure WriteFlagManifest(const ARoot, AFlags: string;
+  const AExtra: string = ''; const ASibling: string = '');
 begin
-  RecursiveDelete(ARoot);
-  WriteTextFile(ARoot + '/lwpt.toml',
+  WriteTextFile(ARoot + '/' + MANIFEST_FILE,
       '[package]'#10
     + 'name = "buildflagsearch"'#10
     + 'version = "0.0.0"'#10
@@ -266,7 +268,13 @@ begin
     + #10
     + '[build]'#10
     + 'app = { source = "src/app.pas", output = "build/app", flags = ['
-    + AFlags + '] }'#10);
+    + AFlags + ']' + AExtra + ' }'#10 + ASibling);
+end;
+
+function WriteFlagProject(const ARoot, AFlags: string): string;
+begin
+  RecursiveDelete(ARoot);
+  WriteFlagManifest(ARoot, AFlags);
   WriteTextFile(ARoot + '/src/app.pas',
     'program app;'#10'{$I Value.inc}'#10'begin WriteLn(V); end.'#10);
   WriteTextFile(ARoot + '/incs/Value.inc', 'const V = 1;'#10);
@@ -314,6 +322,30 @@ begin
   RequireAppPrints('after edit', Root, '2');
 end;
 
+procedure TBuildClean.TestUnselectedCrossTarget;
+var
+  Root: string;
+  Run: TLwptResult;
+begin
+  Root := WriteFlagProject(FScratch + '/sibling', '');
+  WriteFlagManifest(Root, '', '',
+    'other = { source = "src/other.pas", output = "tool", '
+    + 'target = { os = "win64", architecture = "x86_64" } }'#10);
+  WriteTextFile(Root + '/src/app.pas',
+    'program app;'#10'{$I tool}'#10'begin WriteLn(V); end.'#10);
+  WriteTextFile(Root + '/tool', 'const V = 1;'#10);
+  Run := RunLwpt(['build', 'app'], Root);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  RequireAppPrints('extensionless include', Root, '1');
+  WriteTextFile(Root + '/tool.exe', 'other target output');
+  Run := RunLwpt(['build', 'app', '--verbose'], Root);
+  Expect<Boolean>(Pos('cache hit:', Run.Stdout) > 0).ToBe(True);
+  WriteTextFile(Root + '/tool', 'const V = 2;'#10);
+  Run := RunLwpt(['build', 'app'], Root);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  RequireAppPrints('edited extensionless include', Root, '2');
+end;
+
 procedure TBuildClean.TestLateRootInputBlocksPublication;
 var
   Root: string;
@@ -324,12 +356,9 @@ begin
   Run := RunLwpt(['build'], Root);
   Expect<Integer>(Run.ExitCode).ToBe(0);
   WriteTextFile(Root + '/Value.inc', 'const V = 2;'#10);
-  WriteTextFile(Root + '/lwpt.toml',
-    '[package]'#10'name = "buildflagsearch"'#10'version = "0.0.0"'#10
-    + 'units = ["src"]'#10'[build]'#10
-    + 'app = { source = "src/app.pas", output = "build/app", '
-    + 'postbuild = { edit = { command = "instantfpc", '
-    + 'args = ["tools/edit.pas"] } } }'#10);
+  WriteFlagManifest(Root, '',
+    ', postbuild = { edit = { command = "instantfpc", '
+    + 'args = ["tools/edit.pas"] } }');
   WriteTextFile(Root + '/tools/edit.pas',
     'program edit;'#10'var F: Text;'#10
     + 'begin Assign(F, ''new.input''); Rewrite(F); '
@@ -568,6 +597,8 @@ begin
     TestFlagSearchDirectoryInvalidatesResult);
   Test('an include in the project root invalidates a cached build',
     TestProjectRootIncludeInvalidatesResult);
+  Test('a Windows sibling excludes only its target executable',
+    TestUnselectedCrossTarget);
   Test('a new project-root input prevents publication without the cache',
     TestLateRootInputBlocksPublication);
   Test('a search entry no fixed directory holds builds without reuse',

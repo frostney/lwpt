@@ -2124,7 +2124,8 @@ begin
       CacheContext.ManifestContentHash := ManifestContentHash;
       CacheContext.ConfigurationPath := ResolveCfgFile(Man);
       CacheContext.ModulesPath := ModulesRoot;
-      AddDeclaredOutputs(Man, CacheContext.ExcludedPaths);
+      AddDeclaredOutputs(Man, '', CompilerDriver.CreateBuildRequest('',
+        '').Target.OS, CacheContext.ExcludedPaths);
       n := Length(CacheContext.ExcludedPaths);
       SetLength(CacheContext.ExcludedPaths, n + 1);
       CacheContext.ExcludedPaths[n] := Session.SessionsRoot;

@@ -282,10 +282,7 @@ begin
   Result.Inputs.EntryPoint := ASource;
   SetLength(Result.Inputs.Sources, 1);
   Result.Inputs.Sources[0] := ASource;
-  Result.Outputs.Artifact := AArtifact;
-  if IsWindowsOperatingSystem(Result.Target.OS)
-     and (ExtractFileExt(Result.Outputs.Artifact) = '') then
-    Result.Outputs.Artifact := Result.Outputs.Artifact + '.exe';
+  Result.Outputs.Artifact := TargetArtifactPath(AArtifact, Result.Target.OS);
 end;
 
 function FirstOutputLine(const AOutput: string): string;

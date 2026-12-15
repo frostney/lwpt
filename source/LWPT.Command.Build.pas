@@ -112,6 +112,7 @@ type
     FManifest: TManifest;
     FManifestContentHash: string;
     FEntry: TLWPTBuildEntry;
+    FPublished: TStringArray;
     FRelease: Boolean;
     FClean: Boolean;
     FSession: TLWPTBuildSession;
@@ -137,7 +138,8 @@ type
   public
     constructor Create(const AManifestPath: string;
       const AManifest: TManifest; const AManifestContentHash: string;
-      const AEntry: TLWPTBuildEntry; const ARelease, AClean: Boolean;
+      const AEntry: TLWPTBuildEntry; const ACompiled: TLWPTCompiledEntryArray;
+      const ARelease, AClean: Boolean;
       const ASession: TLWPTBuildSession;
       const AWorkerSession: TLWPTWorkerBudgetSession;
       const ALease: TLWPTWorkerLease;
@@ -563,33 +565,27 @@ function FindBuildEntryIndex(const AEntries: array of TLWPTBuildEntry;
   const AName: string): Integer; forward;
 
 procedure AddPrerequisiteOutputs(const AMan: TManifest;
-  const AEntry: TLWPTBuildEntry; var APaths: TStringArray);
+  const AEntry: TLWPTBuildEntry; const APublished: TStringArray;
+  var APaths: TStringArray);
 var
   DependencyIndex, i: Integer;
-  OutputPath: string;
 begin
   SetLength(APaths, Length(AEntry.Depends));
   for i := 0 to High(AEntry.Depends) do
   begin
     DependencyIndex := FindBuildEntryIndex(AMan.BuildEntries,
       AEntry.Depends[i]);
-    if DependencyIndex < 0 then Continue;
-    OutputPath := AMan.BuildEntries[DependencyIndex].Output;
-    if OutputPath = '' then
-      OutputPath := ChangeFileExt(
-        AMan.BuildEntries[DependencyIndex].Source, '');
-    {$IFDEF MSWINDOWS}
-    if (OutputPath <> '') and (ExtractFileExt(OutputPath) = '') then
-      OutputPath := OutputPath + '.exe';
-    {$ENDIF}
-    APaths[i] := OutputPath;
+    if (DependencyIndex < 0) or (APublished[DependencyIndex] = '') then
+      raise ELWPTError.Create('missing published prerequisite ' + AEntry.Depends[i]);
+    APaths[i] := APublished[DependencyIndex];
   end;
 end;
 
 { Compile one build entry. Returns True on success. }
 function BuildOneEntry(const AManifestPath: string; const AMan: TManifest;
   const AManifestContentHash: string;
-  const T: TLWPTBuildEntry; ARelease, AClean: Boolean;
+  const T: TLWPTBuildEntry; const APublished: TStringArray;
+  ARelease, AClean: Boolean;
   ASession: TLWPTBuildSession; AWorkerSession: TLWPTWorkerBudgetSession;
   var AWorkerLease: TLWPTWorkerLease; ACompiler: TLWPTCompilerProcess;
   ADriver: TLWPTCompilerDriver; ACache: TLWPTBuildCache;
@@ -609,21 +605,21 @@ var
   Failure: TLWPTCompilerFailure;
   Request: TLWPTBuildPublicationRequest;
   CacheRequest: TLWPTBuildRequest;
+  Initial: TLWPTBuildFingerprints;
   ScanDirs: LWPT.Core.TStringArray;
   LastProgressAt, WaitNow, WaitStartedAt: QWord;
   ReleasingWorkerForWait: Boolean;
 
   function RevalidateWaitedFingerprint: Boolean;
+  var
+    Current: TLWPTBuildFingerprints;
   begin
-    Result := CaptureBuildCacheFingerprint(ProjectRoot,
-      AManifestPath, CfgPath, LOCKFILE, ModulesPath, Request)
-      = CacheFingerprint;
-    if not Result then Exit;
-    { An equivalent producer may have changed only the public output while
-      this invocation waited. Refresh that publication precondition after
-      proving all reusable-result inputs still address the same object. }
-    Fingerprint := CaptureBuildPublicationFingerprint(ProjectRoot,
-      AManifestPath, CfgPath, LOCKFILE, ModulesPath, Request);
+    { An equivalent producer may have changed the previous output while
+      we waited. Never pair a new baseline with a key from another scan. }
+    Current := CaptureBuildFingerprints(ProjectRoot, AManifestPath,
+      CfgPath, LOCKFILE, ModulesPath, Request);
+    Result := Current.Cache = CacheFingerprint;
+    if Result then Fingerprint := Current.Publication;
   end;
 
   function AcceptCachedResult(const ADiagnostic: string): Boolean;
@@ -748,14 +744,19 @@ begin
   SetLength(Request.WorkspacePaths, Length(AMan.Workspaces));
   for i := 0 to High(AMan.Workspaces) do
     Request.WorkspacePaths[i] := AMan.Workspaces[i].Path;
-  AddPrerequisiteOutputs(AMan, T, Request.PrerequisiteOutputs);
+  AddPrerequisiteOutputs(AMan, T, APublished, Request.PrerequisiteOutputs);
   AddHookPublicationInputs(T.PostBuild, Request);
   AddHookPublicationInputs(AMan.PostBuild, Request);
   ACompiled.PostBuild := RetargetPostBuildHooks(T.PostBuild,
     OutBin, CandidateBin);
   AppendCompilerEnvironmentSearchPaths(Request.BuildRequest.Inputs.UnitPaths,
     Request.BuildRequest.Inputs.IncludePaths);
-  AddDeclaredOutputs(AMan, Request.ExcludedPaths);
+  Request.ExcludedPaths := Copy(APublished, 0, Length(APublished));
+  if T.HasTarget then
+    AddDeclaredOutputs(AMan, T.CompilerProfile, '', Request.ExcludedPaths)
+  else
+    AddDeclaredOutputs(AMan, T.CompilerProfile, Request.BuildRequest.Target.OS,
+      Request.ExcludedPaths);
   i := Length(Request.ExcludedPaths);
   SetLength(Request.ExcludedPaths, i + 1);
   Request.ExcludedPaths[i] := ASession.SessionsRoot;
@@ -778,16 +779,10 @@ begin
   AppendUnitDirsFromCfg(ResolveCfgFile(AMan), ScanDirs);
   EnsureCompilerPathBudget(UnitOutDir, BinDir,
     LongestCompiledBaseNameLength(ScanDirs, T.Source));
-  Fingerprint := CaptureBuildPublicationFingerprint(ProjectRoot,
-    AManifestPath, CfgPath, LOCKFILE, ModulesPath, Request);
-  { A compile whose inputs no fixed path holds has no reusable address: it
-    compiles, and its result is not stored. }
-  try
-    CacheFingerprint := CaptureBuildCacheFingerprint(ProjectRoot,
-      AManifestPath, CfgPath, LOCKFILE, ModulesPath, Request);
-  except
-    on E: ELWPTUnboundedCompilerInputs do CacheFingerprint := '';
-  end;
+  Initial := CaptureBuildFingerprints(ProjectRoot, AManifestPath,
+    CfgPath, LOCKFILE, ModulesPath, Request);
+  Fingerprint := Initial.Publication;
+  CacheFingerprint := Initial.Cache;
 
   if not AUseCache then CacheReason := 'disabled'
   else if AClean then CacheReason := 'clean'
@@ -896,6 +891,7 @@ begin
         FreeAndNil(ACompiled.ProducerLease);
         if not Assigned(AWorkerLease) then
           if not ReacquireWorkerLease then Exit(False);
+        CacheFingerprint := '';
         CacheReason := 'unavailable';
       end;
     end
@@ -967,12 +963,15 @@ end;
 
 constructor TLWPTBuildJob.Create(const AManifestPath: string;
   const AManifest: TManifest; const AManifestContentHash: string;
-  const AEntry: TLWPTBuildEntry; const ARelease, AClean: Boolean;
+  const AEntry: TLWPTBuildEntry; const ACompiled: TLWPTCompiledEntryArray;
+  const ARelease, AClean: Boolean;
   const ASession: TLWPTBuildSession;
   const AWorkerSession: TLWPTWorkerBudgetSession;
   const ALease: TLWPTWorkerLease;
   const ADriver: TLWPTCompilerDriver; const ACache: TLWPTBuildCache;
   const AUseCache, AVerbose: Boolean);
+var
+  i: Integer;
 begin
   inherited Create(True);
   FreeOnTerminate := False;
@@ -980,6 +979,8 @@ begin
   FManifest := AManifest;
   FManifestContentHash := AManifestContentHash;
   FEntry := AEntry;
+  SetLength(FPublished, Length(ACompiled));
+  for i := 0 to High(ACompiled) do FPublished[i] := ACompiled[i].OutBin;
   FRelease := ARelease;
   FClean := AClean;
   FSession := ASession;
@@ -1027,7 +1028,7 @@ begin
   try
     try
       FSucceeded := BuildOneEntry(FManifestPath, FManifest,
-        FManifestContentHash, FEntry, FRelease, FClean, FSession,
+        FManifestContentHash, FEntry, FPublished, FRelease, FClean, FSession,
         FWorkerSession, FLease, FCompiler, FDriver, FCache, FUseCache,
         FVerbose, FCompiled, FBuildResult, FOutput, FFailureOutput,
         FCompilerExitCode);
@@ -1766,7 +1767,7 @@ begin
                   Man.BuildEntries[i].PreBuild, ProjectRoot,
                   ResolveTmpDir(Man));
                 Jobs[i] := TLWPTBuildJob.Create(AManifestPath, Man,
-                  ManifestContentHash, Man.BuildEntries[i], ARelease, AClean,
+                  ManifestContentHash, Man.BuildEntries[i], Compiled, ARelease, AClean,
                   Session, WorkerSession, Lease, EntryDrivers[i], Cache,
                   AUseCache, AVerbose);
                 Lease := nil;

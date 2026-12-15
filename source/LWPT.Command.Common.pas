@@ -41,7 +41,7 @@ function  CreatePascalCompilerProcess(const ASrcFile: string;
   const ADriver: TLWPTCompilerDriver;
   const AConfigurationFile: string = CFG_FILE): TProcess;
 procedure AddDeclaredOutputs(const AMan: TManifest;
-  var APaths: TStringArray);
+  const AProfile, ADefaultOS: string; var APaths: TStringArray);
 procedure AppendCompilerEnvironmentSearchPaths(
   var AUnitPaths, AIncludePaths: TStringArray);
 { True when AHook must run: it declares no staleness gate (inputs plus
@@ -106,24 +106,34 @@ begin
 end;
 
 procedure AddDeclaredOutputs(const AMan: TManifest;
-  var APaths: TStringArray);
+  const AProfile, ADefaultOS: string; var APaths: TStringArray);
 var
-  i, Count: Integer;
-  OutputPath: string;
+  i: Integer;
+  Entry: TLWPTBuildEntry;
+  OutputPath, TargetOS, Profile, Active: string;
 begin
+  Active := AProfile;
+  if Active = '' then Active := AMan.CompilerDefault;
+  SetLength(APaths, Length(AMan.BuildEntries));
   for i := 0 to High(AMan.BuildEntries) do
   begin
-    OutputPath := AMan.BuildEntries[i].Output;
-    if OutputPath = '' then
-      OutputPath := ChangeFileExt(AMan.BuildEntries[i].Source, '');
-    {$IFDEF MSWINDOWS}
-    if (OutputPath <> '') and (ExtractFileExt(OutputPath) = '') then
-      OutputPath := OutputPath + '.exe';
-    {$ENDIF}
-    if OutputPath = '' then Continue;
-    Count := Length(APaths);
-    SetLength(APaths, Count + 1);
-    APaths[Count] := OutputPath;
+    { A published prerequisite already carries its actual driver output. }
+    if APaths[i] <> '' then Continue;
+    Entry := AMan.BuildEntries[i];
+    OutputPath := Entry.Output;
+    if OutputPath = '' then OutputPath := ChangeFileExt(Entry.Source, '');
+    if Entry.HasTarget then TargetOS := Entry.Target.OS
+    else
+    begin
+      Profile := Entry.CompilerProfile;
+      if Profile = '' then Profile := AMan.CompilerDefault;
+      TargetOS := '';
+      if SameText(Active, Profile) then TargetOS := ADefaultOS;
+      { Never run a different, unselected profile to guess its suffix.
+        When that suffix is unknown, retain both possible inputs. }
+      if (TargetOS = '') and (ExtractFileExt(OutputPath) = '') then Continue;
+    end;
+    APaths[i] := TargetArtifactPath(OutputPath, TargetOS);
   end;
 end;
 

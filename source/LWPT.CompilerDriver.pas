@@ -107,6 +107,7 @@ type
       AStandardError: string): string; virtual;
   end;
 
+function TargetArtifactPath(const AOutput, ATargetOS: string): string;
 function BuildCompilerInvocationOptions(const AConfigurationFile: string;
   const AForceRebuild: Boolean): TLWPTCompilerInvocationOptions;
 function PascalSourceCompilerInvocationOptions(
@@ -206,6 +207,13 @@ begin
   Result := '*';
 end;
 
+function TargetArtifactPath(const AOutput, ATargetOS: string): string;
+begin
+  Result := AOutput;
+  if (Result <> '') and IsWindowsOperatingSystem(ATargetOS)
+     and (ExtractFileExt(Result) = '') then Result := Result + '.exe';
+end;
+
 function TLWPTCompilerDriver.CreateBuildRequest(const ASource,
   AArtifact: string): TLWPTBuildRequest;
 begin
@@ -224,10 +232,7 @@ begin
   Result.Inputs.EntryPoint := ASource;
   SetLength(Result.Inputs.Sources, 1);
   Result.Inputs.Sources[0] := ASource;
-  Result.Outputs.Artifact := AArtifact;
-  if IsWindowsOperatingSystem(Result.Target.OS)
-     and (ExtractFileExt(Result.Outputs.Artifact) = '') then
-    Result.Outputs.Artifact := Result.Outputs.Artifact + '.exe';
+  Result.Outputs.Artifact := TargetArtifactPath(AArtifact, Result.Target.OS);
 end;
 
 function TLWPTCompilerDriver.BuildStandardInput(
