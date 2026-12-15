@@ -1,0 +1,192 @@
+{ Exercise project discovery through the installed CLI alone. }
+program Selection.E2E.Test;
+
+{$mode delphi}{$H+}
+
+uses
+  SysUtils,
+
+  TestingPascalLibrary,
+  Tests.LwptSubprocess,
+  Tests.Scratch;
+
+type
+  TLWPTSelectionTests = class(TTestSuite)
+  private
+    FRoot, FName, FManifest, FCache: string;
+    procedure WriteProject(const AContents: string);
+    function Invoke(const AArgs: array of string): string;
+    procedure Refuse(const AArgs: array of string; const AReason: string);
+    procedure CheckNoWrites;
+  protected
+    procedure BeforeEach; override;
+  public
+    procedure SetupTests; override;
+    procedure TestBuild;
+    procedure TestDiscovery;
+    procedure TestEmpty;
+    procedure TestBadRequest;
+    procedure TestTasks;
+  end;
+
+const
+  Project = '[package]'#10'name = "demo"'#10'version = "1.0.0"'#10
+    + 'units = ["src"]'#10;
+  Graph = '[build]'#10
+    + 'tools = { source = "src/tools.pas", output = "build/tools" }'#10
+    + 'app = { source = "src/main.pas", output = "build/demo", depends = ["tools"] }'#10
+    + 'extra = "src/extra.pas"'#10;
+  Hooks = '[prebuild]'#10'prep = "missing-prebuild-command"'#10
+    + '[postbuild]'#10'publish = "missing-postbuild-command"'#10
+    + '[pretest]'#10'prepare = "missing-pretest-command"'#10
+    + '[posttest]'#10'report = "missing-posttest-command"'#10;
+
+procedure TLWPTSelectionTests.BeforeEach;
+begin
+  FName := ChangeFileExt(ExtractFileName(LwptBinaryPath), '');
+  FRoot := CreateScratchRoot('selection') + '/demo';
+  FManifest := FRoot + '/' + FName + '.toml';
+  FCache := ExtractFileDir(FRoot) + '/cache';
+  ForceDirectories(FRoot + '/src');
+  WriteProject(Graph + Hooks);
+end;
+
+procedure TLWPTSelectionTests.WriteProject(const AContents: string);
+begin
+  WriteTextFile(FManifest, Project + AContents);
+end;
+
+function TLWPTSelectionTests.Invoke(const AArgs: array of string): string;
+var Run: TLwptResult;
+begin
+  Run := RunLwpt(AArgs, FRoot, [UpperCase(FName) + '_FPC=absent-compiler',
+    UpperCase(FName) + '_CACHE_DIR=' + FCache]);
+  if Run.ExitCode <> 0 then WriteLn(StdErr, Run.Stderr);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  Result := Trim(Run.Stdout);
+end;
+
+procedure TLWPTSelectionTests.Refuse(const AArgs: array of string;
+  const AReason: string);
+var Run: TLwptResult;
+begin
+  Run := RunLwpt(AArgs, FRoot);
+  Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
+  Expect<string>(Run.Stdout).ToBe('');
+  Expect<Boolean>(Pos(AReason, Run.Stderr) > 0).ToBe(True);
+end;
+
+procedure TLWPTSelectionTests.CheckNoWrites;
+begin
+  Expect<Boolean>(DirectoryExists(FRoot + '/build')).ToBe(False);
+  Expect<Boolean>(DirectoryExists(FRoot + '/.' + FName)).ToBe(False);
+  Expect<Boolean>(DirectoryExists(FCache)).ToBe(False);
+  Expect<Boolean>(FileExists(FRoot + '/' + FName + '.lock')).ToBe(False);
+end;
+
+procedure TLWPTSelectionTests.TestBuild;
+var Text: string;
+begin
+  Text := Invoke(['build', 'APP', '--list', '--json']);
+  Expect<string>(Text).ToBe('{"schema":"' + FName + '.selection","version":1,'
+    + '"kind":"build","prebuild":["prep"],"postbuild":["publish"],"entries":['
+    + '{"name":"tools","requested":false,"source":"src/tools.pas",'
+    + '"outputBase":"build/tools","compilerProfile":"host default",'
+    + '"target":"driver default","prebuild":[],"postbuild":[],"depends":[]},'
+    + '{"name":"app","requested":true,"source":"src/main.pas",'
+    + '"outputBase":"build/demo","compilerProfile":"host default",'
+    + '"target":"driver default","prebuild":[],"postbuild":[],"depends":["tools"]}]}');
+  Expect<string>(Invoke(['run', 'build', '--list', '--json', 'app', 'app']))
+    .ToBe(Text);
+  Text := Invoke(['build', '--list', 'app']);
+  Expect<Boolean>(Pos('prerequisite', Text) > 0).ToBe(True);
+  Expect<Boolean>(Pos('needs tools', Text) > 0).ToBe(True);
+  Expect<Boolean>(Pos('prep', Text) > 0).ToBe(True);
+  Expect<Integer>(Pos('extra', Text)).ToBe(0);
+  WriteProject(StringReplace(Graph, 'depends = ["tools"]',
+    'target = { os = "linux", architecture = "x86_64", abi = "gnu", '
+    + 'environment = "custom" }', []));
+  Text := Invoke(['build', '--list', 'app']);
+  Expect<Boolean>(Pos('linux/x86_64 abi=gnu environment=custom', Text) > 0)
+    .ToBe(True);
+  CheckNoWrites;
+end;
+
+procedure TLWPTSelectionTests.TestDiscovery;
+var Text: string;
+begin
+  WriteTextFile(FRoot + '/src/b.Test.pas', 'deliberately invalid');
+  WriteTextFile(FRoot + '/src/nested/a.Test.pas', 'deliberately invalid');
+  WriteTextFile(FRoot + '/hidden/missed.Test.pas', 'ignored');
+  WriteTextFile(FRoot + '/.gitignore', 'hidden/');
+  ForceDirectories(FRoot + '/child/.git');
+  WriteTextFile(FRoot + '/child/other.Test.pas', 'other project');
+  Text := Invoke(['test', '--list', '--json']);
+  Expect<string>(Text).ToBe('{"schema":"' + FName + '.selection","version":1,'
+    + '"kind":"test","pretest":["prepare"],"posttest":["report"],'
+    + '"discovered":2,"programs":["src/b.Test.pas","src/nested/a.Test.pas"]}');
+  Expect<string>(Invoke(['test', 'src', 'src/b.Test.pas', '--list', '--json']))
+    .ToBe(Text);
+  Text := Invoke(['test', 'src/*.Test.pas', '--list']);
+  Expect<Boolean>(Pos('1 of 2', Text) > 0).ToBe(True);
+  Expect<Integer>(Pos('nested/a', Text)).ToBe(0);
+  Refuse(['test', '--list', 'hidden/missed.Test.pas'], 'ignored');
+  Refuse(['test', '--list', 'child/other.Test.pas'], 'nested');
+  WriteTextFile(FRoot + '/src/new.Test.pas', 'new file');
+  Expect<Boolean>(Pos('src/new.Test.pas', Invoke(['test', '--list'])) > 0).ToBe(True);
+  CheckNoWrites;
+end;
+
+procedure TLWPTSelectionTests.TestEmpty;
+begin
+  Expect<string>(Invoke(['test', '--list', '--json'])).ToBe(
+    '{"schema":"' + FName + '.selection","version":1,"kind":"test",'
+    + '"pretest":["prepare"],"posttest":["report"],"discovered":0,"programs":[]}');
+  Refuse(['test', '--list', '--json', 'src/*.Test.pas'], 'matched no');
+  CheckNoWrites;
+end;
+
+procedure TLWPTSelectionTests.TestBadRequest;
+begin
+  Refuse(['build', '--list', '--json', 'tools', 'typo'], 'typo');
+  Refuse(['build', '--json'], '--list');
+  Refuse(['test', '--json'], '--list');
+  Refuse(['test', '--list', '--silent'], '--silent');
+  Refuse(['build', '--list', '--clean'], '--clean');
+  Refuse(['test', '--list', '--inventory'], '--inventory');
+  Refuse(['test', '--list', '--jobs', '1'], '--jobs');
+  Refuse(['build', '--list', '--mode', 'dev'], '--mode');
+  WriteProject(StringReplace(Graph, 'output = "build/tools"',
+    'depends = ["app"]', []));
+  Refuse(['build', '--list', '--json', 'extra'], 'cycle');
+  CheckNoWrites;
+end;
+
+procedure TLWPTSelectionTests.TestTasks;
+var Text: string;
+begin
+  WriteProject('[smoke]'#10'command = "instantfpc"'#10
+    + 'args = ["scripts/smoke.pas", "private-argument"]'#10
+    + '[check]'#10'command = "instantfpc"'#10
+    + 'args = ["scripts/check.pas", "another-argument"]'#10);
+  Text := Invoke(['run']);
+  Expect<Boolean>(Pos('smoke.pas', Text) > 0).ToBe(True);
+  Expect<Boolean>(Pos('check.pas', Text) > 0).ToBe(True);
+  Expect<Integer>(Pos('argument', Text)).ToBe(0);
+  CheckNoWrites;
+end;
+
+procedure TLWPTSelectionTests.SetupTests;
+begin
+  Test('list declared outputs and distinguish prerequisites', TestBuild);
+  Test('discovery honors scope, overlaps and new files', TestDiscovery);
+  Test('no matching files is valid only without a selector', TestEmpty);
+  Test('reject invalid selections without partial output', TestBadRequest);
+  Test('list script names without arbitrary arguments', TestTasks);
+end;
+
+begin
+  TestRunnerProgram.AddSuite(TLWPTSelectionTests.Create('offline discovery'));
+  TestRunnerProgram.Run;
+  ExitCode := TestResultToExitCode;
+end.

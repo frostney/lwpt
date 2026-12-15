@@ -28,6 +28,9 @@ function CmdTest(const AManifestPath: string;
   const ACompilerHost: TLWPTCompilerHost;
   const AUseCache: Boolean = True): Integer; overload;
 
+function ListTests(const AManifestPath: string;
+  const ASelectors: TStrings; AJSON: Boolean): Integer;
+
 implementation
 
 uses
@@ -38,6 +41,7 @@ uses
   LWPT.BuildCache,
   LWPT.BuildSession,
   LWPT.Command.Common,
+  LWPT.Command.Selection,
   LWPT.CompilerDriver,
   LWPT.Core,
   LWPT.GitIgnore,
@@ -2029,6 +2033,55 @@ begin
     + 'changed after it started (' + AVoidedInput + ')';
 end;
 
+procedure ChooseTests(const AManifest: TManifest; const AProjectRoot: string;
+  const ASelectors: TStrings; ADiscovered, ATests: TStringList);
+var
+  Ignore: TLWPTGitIgnore;
+  NestedRepository: string;
+  i: Integer;
+begin
+  Ignore := TLWPTGitIgnore.Create(AProjectRoot);
+  try
+    for i := 0 to High(AManifest.Units) do
+      if not Ignore.FindNestedRepository(AManifest.Units[i], NestedRepository) then
+        CollectTestFiles(AManifest.Units[i], ADiscovered, Ignore);
+    CollectTestFiles('.', ADiscovered, Ignore);
+    for i := 0 to ADiscovered.Count - 1 do
+      ADiscovered[i] := ExpandFileName(ADiscovered[i]);
+    ADiscovered.Sort;
+    for i := ADiscovered.Count - 1 downto 1 do
+      if ADiscovered[i] = ADiscovered[i - 1] then ADiscovered.Delete(i);
+    SelectTestFiles(AProjectRoot, ADiscovered, ASelectors, ATests, Ignore);
+  finally
+    Ignore.Free;
+  end;
+end;
+
+function ListTests(const AManifestPath: string;
+  const ASelectors: TStrings; AJSON: Boolean): Integer;
+var
+  Man: TManifest;
+  ProjectRoot: string;
+  DiscoveredTests, Tests: TStringList;
+  i: Integer;
+begin
+  Man := LoadManifest(AManifestPath);
+  ProjectRoot := ExtractFileDir(ExpandFileName(AManifestPath));
+  DiscoveredTests := TStringList.Create;
+  Tests := nil;
+  try
+    Tests := TStringList.Create;
+    ChooseTests(Man, ProjectRoot, ASelectors, DiscoveredTests, Tests);
+    for i := 0 to Tests.Count - 1 do
+      Tests[i] := TestRelativePath(ProjectRoot, Tests[i]);
+    ShowTestSelection(Man, DiscoveredTests.Count, Tests, AJSON);
+    Result := 0;
+  finally
+    Tests.Free;
+    DiscoveredTests.Free;
+  end;
+end;
+
 function CmdTest(const AManifestPath: string;
   const AJobs, ABail: Integer; const AVerbose, AInventory: Boolean;
   const ASelectors: TStrings; const AUseCache: Boolean): Integer;
@@ -2060,8 +2113,6 @@ var
   StartedAt: QWord;
   Cache: TLWPTBuildCache;
   CacheContext: TLWPTTestCacheContext;
-  Ignore: TLWPTGitIgnore;
-  NestedRepository: string;
 begin
   StartedAt := GetTickCount64;
   Passed := 0;
@@ -2072,7 +2123,6 @@ begin
   VoidedInput := '';
   CompilerSelection := nil;
   DiscoveredTests := nil;
-  Ignore := nil;
   Tests := nil;
   Cache := nil;
   CacheContext := Default(TLWPTTestCacheContext);
@@ -2092,27 +2142,7 @@ begin
         invocation after the user-visible scope has been resolved. }
       DiscoveredTests := TStringList.Create;
       Tests := TStringList.Create;
-      Ignore := TLWPTGitIgnore.Create(ProjectRoot);
-      for i := 0 to High(Man.Units) do
-        { A unit root inside a nested repository belongs to that
-          repository's tests, which its own project runs. }
-        if not Ignore.FindNestedRepository(Man.Units[i], NestedRepository)
-        then
-          CollectTestFiles(Man.Units[i], DiscoveredTests, Ignore);
-      CollectTestFiles('.', DiscoveredTests, Ignore);
-      for i := 0 to DiscoveredTests.Count - 1 do
-        DiscoveredTests[i] := ExpandFileName(DiscoveredTests[i]);
-      DiscoveredTests.Sort;
-      i := DiscoveredTests.Count - 1;
-      while i > 0 do
-      begin
-        if DiscoveredTests[i] = DiscoveredTests[i - 1] then
-          DiscoveredTests.Delete(i);
-        Dec(i);
-      end;
-      SelectTestFiles(ProjectRoot, DiscoveredTests, ASelectors, Tests,
-        Ignore);
-
+      ChooseTests(Man, ProjectRoot, ASelectors, DiscoveredTests, Tests);
       CompilerSelection := TLWPTCompilerSelection.Create(Man, ProjectRoot,
         ACompilerHost);
       CompilerDriver := CompilerSelection.DriverFor('');
@@ -2304,7 +2334,6 @@ begin
   finally
     Tests.Free;
     DiscoveredTests.Free;
-    Ignore.Free;
     Cache.Free;
     CompilerSelection.Free;
     if not AInventory then

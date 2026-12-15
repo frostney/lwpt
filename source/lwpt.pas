@@ -150,7 +150,7 @@ var
 function PrepareCommandOutput(const ACommandName: string;
   const AOptions: TOptionArray): string;
 var
-  HasAdopt, HasSilent, HasVerbose, HasYes: Boolean;
+  HasAdopt, HasList, HasSilent, HasVerbose, HasYes: Boolean;
   OptionIndex: Integer;
 begin
   Result := '';
@@ -158,6 +158,7 @@ begin
   HasVerbose := False;
   HasYes := False;
   HasAdopt := False;
+  HasList := False;
   for OptionIndex := 0 to High(AOptions) do
     if AOptions[OptionIndex].Present then
       if SameText(AOptions[OptionIndex].LongName, 'silent') then
@@ -166,8 +167,12 @@ begin
         HasVerbose := True
       else if SameText(AOptions[OptionIndex].LongName, 'yes') then
         HasYes := True
+      else if SameText(AOptions[OptionIndex].LongName, 'list') then
+        HasList := True
       else if SameText(AOptions[OptionIndex].LongName, 'adopt') then
         HasAdopt := True;
+  if HasSilent and HasList then
+    Exit('--silent cannot be combined with --list');
   if HasSilent and HasVerbose then
     Exit('--silent cannot be combined with --verbose');
   if not HasSilent then Exit;
@@ -286,10 +291,35 @@ begin
   end;
 end;
 
+{ Listing never accepts execution flags, including explicitly supplied
+  defaults. Validate before constructing any compiler or build session. }
+procedure SelectionOptions(const AOptions: TOptionArray;
+  out AList, AJSON: Boolean);
+var
+  i: Integer;
+  Other: string;
+begin
+  AList := False;
+  AJSON := False;
+  Other := '';
+  for i := 0 to High(AOptions) do
+    if AOptions[i].Present then
+    begin
+      if SameText(AOptions[i].LongName, 'list') then AList := True
+      else if SameText(AOptions[i].LongName, 'json') then AJSON := True
+      else if Other = '' then Other := AOptions[i].LongName;
+    end;
+  if AJSON and not AList then
+    raise ELWPTError.Create('--json requires --list');
+  if AList and (Other <> '') then
+    raise ELWPTError.Create('--list cannot be combined with --' + Other);
+end;
+
 { --- build -------------------------------------------------------------- }
 function HandleBuild(const APositionals: TStringList;
   const AOptions: TOptionArray): Integer;
 var
+  List, JSON: Boolean;
   Release, Clean, JobsPresent, UseCache, Verbose : Boolean;
   Jobs : Integer;
   ModeVal : string;
@@ -343,6 +373,8 @@ begin
   for i := 0 to APositionals.Count - 1 do
     EntryNames[i] := APositionals[i];
   try
+    SelectionOptions(AOptions, List, JSON);
+    if List then Exit(ListBuild(MANIFEST_FILE, EntryNames, JSON));
     InstallProcessTreeSignalForwarding;
     Result := CmdBuild(MANIFEST_FILE, EntryNames, Release, Clean, Jobs,
       Verbose, UseCache, nil);
@@ -412,6 +444,7 @@ end;
 function HandleTest(const APositionals: TStringList;
   const AOptions: TOptionArray): Integer;
 var
+  List, JSON: Boolean;
   Inventory, UseCache, Verbose : Boolean;
   Jobs, Bail, i : Integer;
 begin
@@ -453,6 +486,8 @@ begin
       end;
     end;
   try
+    SelectionOptions(AOptions, List, JSON);
+    if List then Exit(ListTests(MANIFEST_FILE, APositionals, JSON));
     InstallProcessTreeSignalForwarding;
     Result := CmdTest(MANIFEST_FILE, Jobs, Bail, Verbose, Inventory,
       APositionals, UseCache);
@@ -936,7 +971,7 @@ begin
       '[name ...]',
       @HandleUpdate, UpdateOpts));
 
-    SetLength(BuildOpts, 5);
+    SetLength(BuildOpts, 7);
     BuildOpts[0] := TStringOption.Create('mode',
       'Build mode: dev (default) or release');
     BuildOpts[1] := TFlagOption.Create('clean',
@@ -947,10 +982,14 @@ begin
       'Replay successful build-entry logs');
     BuildOpts[4] := TFlagOption.Create('no-cache',
       'Compile without reading or writing reusable build results');
+    BuildOpts[5] := TFlagOption.Create('list',
+      'Show entries and prerequisites without compiling or running hooks');
+    BuildOpts[6] := TFlagOption.Create('json',
+      'With --list, print one versioned JSON object');
     Registry.Add(TSubcommand.Create('build',
       'Compile manifest build entries',
       '[entry...] [--mode dev|release] [--clean] [--jobs N] [--verbose] '
-        + '[--no-cache]',
+        + '[--no-cache] [--list [--json]]',
       @HandleBuild, BuildOpts));
 
     SetLength(FormatOpts, 1);
@@ -967,7 +1006,7 @@ begin
       'Report manifest-scoped Pascal token clones', '[--json]',
       @HandleDuplication, DuplicationOpts));
 
-    SetLength(TestOpts, 5);
+    SetLength(TestOpts, 7);
     TestOpts[0] := TIntegerOption.Create('jobs',
       'Maximum concurrent test programs (default: shared machine budget)');
     TestOpts[1] := TIntegerOption.Create('bail',
@@ -978,10 +1017,14 @@ begin
       'Emit registered suites and cases as deterministic JSON without running tests');
     TestOpts[4] := TFlagOption.Create('no-cache',
       'Compile without reading or writing reusable test executables');
+    TestOpts[5] := TFlagOption.Create('list',
+      'Show matching files without compiling, running hooks or running tests');
+    TestOpts[6] := TFlagOption.Create('json',
+      'With --list, print one versioned JSON object');
     Registry.Add(TSubcommand.Create('test',
       'Discover and run *.Test.pas files',
       '[selector...] [--jobs N] [--bail N] [--verbose] '
-        + '[--inventory] [--no-cache]',
+        + '[--inventory] [--no-cache] [--list [--json]]',
       @HandleTest, TestOpts));
 
     SetLength(RepairOpts, 0);
@@ -1053,8 +1096,8 @@ begin
 
     SetLength(RunOpts, 0);
     RunCommand := TSubcommand.Create('run',
-      'Invoke a user-declared run task (or a built-in subcommand by name)',
-      '<task-name> | <subcommand> [subcommand-args...]',
+      'List tasks and aliases with no arguments, or run one by name',
+      '[<task-name> | <subcommand> [subcommand-args...]]',
       @HandleRun, RunOpts);
     RunCommand.AliasesSubcommands := True;
     Registry.Add(RunCommand);

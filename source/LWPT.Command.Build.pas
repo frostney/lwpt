@@ -68,6 +68,9 @@ function CmdBuild(const AManifestPath: string;
   const AJobs: Integer; const AVerbose, AUseCache: Boolean;
   const ACompilerHost: TLWPTCompilerHost): Integer; overload;
 
+function ListBuild(const AManifestPath: string;
+  const AEntryNames: array of string; AJSON: Boolean): Integer;
+
 implementation
 
 uses
@@ -75,6 +78,7 @@ uses
   LWPT.BuildRequest,
   LWPT.BuildSession,
   LWPT.Command.Common,
+  LWPT.Command.Selection,
   LWPT.CompilerDriver,
   LWPT.Observability,
   LWPT.ProducerLease,
@@ -1292,6 +1296,52 @@ begin
   Result := False;
 end;
 
+function ChooseBuild(const AManifestPath: string; const AManifest: TManifest;
+  const AEntryNames: array of string; var ASelected: TLWPTBooleanArray): Integer;
+var
+  i: Integer;
+  First, Second: string;
+begin
+  if Length(AManifest.BuildEntries) = 0 then
+  begin
+    WriteLn(ErrOutput, 'no [build] entries defined in ', AManifestPath);
+    Exit(1);
+  end;
+
+  { Report every typo before any hook, probe, compile or listing. }
+  Result := 0;
+  for i := 0 to High(AEntryNames) do
+    if FindBuildEntryIndex(AManifest.BuildEntries, AEntryNames[i]) < 0 then
+    begin
+      WriteLn(ErrOutput, 'no build entry named "', AEntryNames[i], '" in ',
+        AManifestPath);
+      Inc(Result);
+    end;
+  if Result > 0 then Exit;
+
+  ValidateBuildGraph(AManifest.BuildEntries);
+  SelectBuildEntryClosure(AManifest.BuildEntries, AEntryNames, ASelected);
+  if FindArtefactDirCollision(AManifest.BuildEntries, First, Second) then
+  begin
+    WriteLn(ErrOutput, 'build entries "', First, '" and "', Second,
+      '" map to the same session job directory ', BuildEntryJobSegment(First),
+      ' — rename one');
+    Exit(1);
+  end;
+end;
+
+function ListBuild(const AManifestPath: string;
+  const AEntryNames: array of string; AJSON: Boolean): Integer;
+var
+  Man: TManifest;
+  Selected: TLWPTBooleanArray;
+begin
+  Man := LoadManifest(AManifestPath);
+  if ChooseBuild(AManifestPath, Man, AEntryNames, Selected) <> 0 then Exit(1);
+  ShowBuildSelection(Man, Selected, AEntryNames, AJSON);
+  Result := 0;
+end;
+
 function CmdBuild(const AManifestPath: string;
   const AEntryNames: array of string; const ARelease, AClean: Boolean;
   const AJobs: Integer): Integer;
@@ -1323,10 +1373,9 @@ function CmdBuild(const AManifestPath: string;
   const ACompilerHost: TLWPTCompilerHost): Integer;
 var
   Man : TManifest;
-  i, j, Built, Failed, Skipped, Unknown, SelectedCount, MaxJobs, Running,
+  i, Built, Failed, Skipped, SelectedCount, MaxJobs, Running,
     Completed : Integer;
-  Matched : Boolean;
-  ModeStr, CollA, CollB, DependencyName, ProjectRoot : string;
+  ModeStr, DependencyName, ProjectRoot : string;
   ManifestContentHash: string;
   Session: TLWPTBuildSession;
   WorkerSession: TLWPTWorkerBudgetSession;
@@ -1609,6 +1658,8 @@ begin
         raise EManifestError.CreateFmt(
           'manifest not found at %s', [AManifestPath]);
       Man := LoadManifestSnapshot(AManifestPath, ManifestContentHash);
+      Failed := ChooseBuild(AManifestPath, Man, AEntryNames, Selected);
+      if Failed > 0 then Exit(1);
       ProjectRoot := ExtractFileDir(ExpandFileName(AManifestPath));
       if AUseCache then
         try
@@ -1626,40 +1677,6 @@ begin
       CompilerSelection := TLWPTCompilerSelection.Create(Man,
         ExtractFileDir(ExpandFileName(AManifestPath)), ACompilerHost);
 
-      if Length(Man.BuildEntries) = 0 then
-      begin
-        WriteLn(ErrOutput, 'no [build] entries defined in ', AManifestPath);
-        Inc(Failed);
-        Exit(1);
-      end;
-
-  { Validate every requested name BEFORE any hook or compile runs —
-    a typo in one of several names must not half-build the list. }
-  Unknown := 0;
-  for j := 0 to High(AEntryNames) do
-  begin
-    Matched := False;
-    for i := 0 to High(Man.BuildEntries) do
-      if SameText(AEntryNames[j], Man.BuildEntries[i].Name) then
-      begin
-        Matched := True;
-        Break;
-      end;
-    if not Matched then
-    begin
-      WriteLn(ErrOutput, 'no build entry named "', AEntryNames[j], '" in ',
-        AManifestPath);
-      Inc(Unknown);
-    end;
-  end;
-      if Unknown > 0 then
-      begin
-        Failed := Unknown;
-        Exit(1);
-      end;
-
-  ValidateBuildGraph(Man.BuildEntries);
-  SelectBuildEntryClosure(Man.BuildEntries, AEntryNames, Selected);
   SetLength(EntryDrivers, Length(Man.BuildEntries));
   for i := 0 to High(Man.BuildEntries) do
     if Selected[i] then
@@ -1678,15 +1695,6 @@ begin
   WriteLn('build entries: ', ModeStr);
   if AVerbose then
     WriteLn('discovered ', SelectedCount, ' build entry(s)');
-
-  if FindArtefactDirCollision(Man.BuildEntries, CollA, CollB) then
-  begin
-    WriteLn(ErrOutput, 'build entries "', CollA, '" and "', CollB,
-      '" map to the same session job directory ', BuildEntryJobSegment(CollA),
-      ' — rename one');
-    Inc(Failed);
-    Exit(1);
-  end;
 
   if ARelease then ModeStr := 'release' else ModeStr := 'dev';
   MaxJobs := SelectedCount;
