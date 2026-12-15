@@ -253,6 +253,7 @@ type
       to [package].units; exclude subtracts from the resolved set. }
     FormatIncludes      : array of string;
     FormatExcludes      : array of string;
+    FormatSortUses      : Boolean;
     { [analysis] owns only the shared source scope. Command-specific
       thresholds and policy remain in their command sections. A workspace
       that declares this section replaces the root defaults; otherwise the
@@ -2220,6 +2221,8 @@ begin
     FmtNode := TomlGet(Root, 'format');
     if TomlIsTable(FmtNode) then
     begin
+      if TomlGet(FmtNode, 'sort-uses') <> nil then
+        Result.FormatSortUses := TomlGet(FmtNode, 'sort-uses').ScalarText = 'true';
       ExclArr := TomlGet(FmtNode, 'include');
       if TomlIsArray(ExclArr) then
         for i := 0 to ExclArr.Items.Count - 1 do

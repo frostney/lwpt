@@ -289,8 +289,14 @@ changed, restore it together with any archive the message names.
 | Check complexity and duplication | `lwpt health`, `lwpt duplication` | [Health thresholds](health.md), [duplication](../contributor/tooling.md#duplication-analysis) |
 | Keep agent commands current | `lwpt agents`, `lwpt agents --check` | [Generated reference](../adr/0027-agents-subcommand.md) |
 
-The formatter handles uses clauses and identifiers; it does not reflow arbitrary
-procedure bodies. Write readable Pascal and configure health/duplication limits
+The formatter preserves the order of Pascal `uses` clauses by default. Order can
+affect initialization and which declaration a name resolves to. Projects that
+want the previous grouping and sorting behavior can set `sort-uses = true`
+under `[format]`. Review the diff and run the tests before adopting it. Both
+`format` and `format --check` read the same setting. Identifier casing and
+whitespace checks still apply.
+
+Write readable Pascal and configure health/duplication limits
 appropriate to the project. Run the selected checks through your existing hooks
 and CI. Keep focused tests available during development and use the full suite
 at your project's acceptance points. Custom domain logic belongs behind these

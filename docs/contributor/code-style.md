@@ -52,6 +52,14 @@ The reasoning is in [ADR-0001](../adr/0001-program-name-as-constant.md).
 
 ## Uses clauses
 
+Keep the authored order when it affects initialization or name lookup. By
+default, `lwpt format` and `lwpt format --check` preserve unit order and grouping.
+Set `sort-uses = true` in `[format]` to opt into the previous regrouping and
+alphabetisation pass. It can change program behavior. With sorting enabled,
+pin order-sensitive clauses with a comment and run the program after formatting.
+
+Our preferred layout for independent units follows.
+
 - **One unit per line.** Alphabetised within groups. Blank line between groups.
 - **Group order:**
   1. System / RTL units (`SysUtils`, `Classes`, `zstream`, `Process`).
@@ -59,13 +67,13 @@ The reasoning is in [ADR-0001](../adr/0001-program-name-as-constant.md).
   3. Namespaced project units (`LWPT.Core`, `LWPT.Manifest`, `LWPT.Formatter`, `CLI.Subcommands`, `CLI.Prompts`).
   4. Relative-path units (rare in LWPT; reserve for future submodules).
 
-`lwpt format` enforces all of this. Example after formatting:
+For example, an author can group units like this.
 
 ```pascal
 uses
   Classes,
-  SysUtils,
   Process,
+  SysUtils,
 
   CLI.Options,
   CLI.Subcommands,
@@ -131,7 +139,7 @@ Two known limits err on the side of leaving a parameter as it is:
 
 Parameter renaming is heuristic and token-based; a move to syntax-tree-based renaming is tracked separately.
 
-**A uses clause that carries a compiler directive or a comment is left exactly as written.** Reordering across `{$IFDEF}` would change which units a build sees, and a comment inside a uses clause exists to pin a position — see the `cthreads, { must come first so TThread has a driver }` clauses in the test programs. The formatter therefore treats any clause containing `{$…}`, `//`, `{ … }`, or `(* … *)` as author-owned and emits it verbatim; grouping and alphabetisation are on you in those clauses. A clause that no semicolon closes before the next declaration or the end of the file, or that has more code after its semicolon on the same line, is also emitted as written, as is one whose unit entry spans lines. Entries are split at comma tokens, so a comma inside an `in 'path'` string stays in its entry. Sorting can change which unit a name resolves to when two units declare it; such a clause needs a comment to pin its order. Everything else the formatter does (trailing whitespace, line endings, identifier casing) still applies to the rest of the file.
+**Even with sorting enabled, the sorting pass skips a uses clause that carries a compiler directive or a comment.** Reordering across `{$IFDEF}` would change which units a build sees, and a comment inside a uses clause exists to pin a position — see the `cthreads, { must come first so TThread has a driver }` clauses in the test programs. The formatter therefore treats any clause containing `{$…}`, `//`, `{ … }`, or `(* … *)` as author-owned and emits it verbatim; grouping and alphabetisation are on you in those clauses. A clause that no semicolon closes before the next declaration or the end of the file, or that has more code after its semicolon on the same line, is also emitted as written, as is one whose unit entry spans lines. Entries are split at comma tokens, so a comma inside an `in 'path'` string stays in its entry. Sorting can change which unit a name resolves to when two units declare it; such a clause needs a comment to pin its order. Everything else the formatter does (trailing whitespace, line endings, identifier casing) still applies to the rest of the file.
 
 What the formatter does *not* do (today):
 

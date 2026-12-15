@@ -584,9 +584,7 @@ begin
   WriteTextFile(FScratch + '/source/hello.pas',
     'program hello;'#10 +
     '{$mode delphi}{$H+}'#10 +
-    'uses'#10 +
-    '  SysUtils,'#10 +
-    '  Classes;'#10 +
+    'procedure lowerCaseName; begin end;'#10 +
     'begin'#10 +
     '  WriteLn(''hello e2e'');'#10 +
     'end.'#10);

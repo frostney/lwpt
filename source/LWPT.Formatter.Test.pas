@@ -60,7 +60,7 @@ type
     procedure TestDirectiveClauseStaysVerbatim;
     procedure TestCommentedClauseIsIdempotent;
     procedure TestCheckAgreesWithRewrite;
-    procedure TestUncommentedClauseIsStillSorted;
+    procedure TestUncommentedClauseSortsOnlyOnRequest;
   end;
 
   { Issue #301: prose inside a comment whose line began with `function`
@@ -242,11 +242,12 @@ begin
   end;
 end;
 
-function FormatAndRead(const ASuffix, ASource: string): string;
-var Path: string;
+function FormatAndRead(const ASuffix, ASource: string;
+  const ASortUses: Boolean = False): string;
+var Path, SkipReason: string;
 begin
   Path := WriteTempPas(ASuffix, ASource);
-  FormatFile(Path, rmFormat);
+  FormatFile(Path, rmFormat, SkipReason, ASortUses);
   Result := ReadFile(Path);
 end;
 
@@ -301,17 +302,17 @@ end;
    requires a unit's file to carry. ADefine selects a conditional branch
    for one more compile of the result. *)
 procedure ExpectFormats(const AName, AInput, AExpected: string;
-  const ADefine: string = '');
+  const ADefine: string = ''; const ASortUses: Boolean = False);
 var
-  Path, Original, Formatted: string;
+  Path, Original, Formatted, SkipReason: string;
 begin
   Path := WriteTempPas(AName, AInput);
   Original := ReadFile(Path);
   Expect<Boolean>(CompilesWithFPC(Path)).ToBe(True);
-  FormatFile(Path, rmFormat);
+  FormatFile(Path, rmFormat, SkipReason, ASortUses);
   Formatted := ReadFile(Path);
   Expect<string>(Formatted).ToBe(AExpected);
-  FormatFile(Path, rmFormat);
+  FormatFile(Path, rmFormat, SkipReason, ASortUses);
   Expect<string>(ReadFile(Path)).ToBe(Formatted);
   { An unchanged file was already proven to compile above. }
   if Formatted <> Original then
@@ -703,11 +704,11 @@ const
 function FormatLeavesFileUnchanged(const ASuffix, ASource: string;
   out AAfter: string): Boolean;
 var
-  Path, Before: string;
+  Path, Before, SkipReason: string;
 begin
   Path   := WriteTempPas(ASuffix, ASource);
   Before := ReadFile(Path);
-  FormatFile(Path, rmFormat);
+  FormatFile(Path, rmFormat, SkipReason, True);
   AAfter := ReadFile(Path);
   Result := AAfter = Before;
 end;
@@ -798,12 +799,12 @@ begin
   Expect<Boolean>(FormatFile(Path, rmFormat)).ToBe(False);
 end;
 
-procedure TFormatUsesComments.TestUncommentedClauseIsStillSorted;
+procedure TFormatUsesComments.TestUncommentedClauseSortsOnlyOnRequest;
 var Formatted: string;
 begin
-  { The passthrough must stay scoped to commented clauses — an ordinary
-    clause is still regrouped and alphabetised. }
-  Formatted := FormatAndRead('uses-uncommented', USES_UNCOMMENTED);
+  Formatted := FormatAndRead('uses-default', USES_UNCOMMENTED);
+  Expect<Boolean>(Pos('SysUtils', Formatted) < Pos('Classes', Formatted)).ToBe(True);
+  Formatted := FormatAndRead('uses-uncommented', USES_UNCOMMENTED, True);
   Expect<Boolean>(Contains(Formatted,
     'uses' + LineEnding + '  Classes,' + LineEnding + '  SysUtils;'))
     .ToBe(True);
@@ -812,7 +813,7 @@ end;
 procedure TFormatUsesComments.TestMarkersInsideStringLiteralsAreNotComments;
 var Formatted: string;
 begin
-  Formatted := FormatAndRead('uses-markers-in-string', USES_MARKERS_IN_STRING);
+  Formatted := FormatAndRead('uses-markers-in-string', USES_MARKERS_IN_STRING, True);
 
   { Grouped and alphabetised — proof the clause was NOT diverted to the
     verbatim path by the `{` and `//` inside the two path literals. }
@@ -860,8 +861,8 @@ begin
     TestCommentedClauseIsIdempotent);
   Test('--check agrees with the rewrite on a commented clause',
     TestCheckAgreesWithRewrite);
-  Test('uncommented clause is still grouped and alphabetised',
-    TestUncommentedClauseIsStillSorted);
+  Test('uncommented clause is grouped and alphabetised only on request',
+    TestUncommentedClauseSortsOnlyOnRequest);
 end;
 
 { ───────── TFormatCommentsAndStrings ───────── }
@@ -1268,7 +1269,7 @@ begin
     '',
     '  CommaUnit in ''' + UnitPath + ''';',
     'begin',
-    'end.']));
+    'end.']), '', True);
 end;
 
 procedure TFormatCommentsAndStrings.TestShebangScriptIsStillFormatted;
@@ -3290,6 +3291,7 @@ const
     + '  SysUtils,'#10
     + '  Classes;'#10#10
     + 'implementation'#10#10
+    + 'procedure lowerCaseName; begin end;'#10
     + 'end.'#10;
   ALREADY_FORMATTED =
     'unit Good;'#10#10

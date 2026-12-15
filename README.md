@@ -236,6 +236,8 @@ prefix = "APP"   # generates APP_VERSION, APP_BUILD_DATE
 # cfg-file     = "lwpt.cfg"
 
 [format]
+# Keep authored uses order. Set true to restore grouping and sorting.
+sort-uses = false
 # include = additive glob list on top of [package].units;
 # exclude = glob list subtracted from the resolved set.
 # Plain dir names are top-level shorthand; recursion via ** is explicit.
