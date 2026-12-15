@@ -5,11 +5,12 @@ import hashlib
 import io
 from pathlib import Path
 import re
-import struct
+import posixpath
 import tarfile
 from urllib.parse import quote, unquote, urlsplit
 import zipfile
 
+from release_images import identify
 from targets import TARGETS, matrices
 
 
@@ -19,7 +20,11 @@ DOCUMENTS = (
     "docs/contributor/quick-start.md", "docs/contributor/architecture.md",
     "docs/user/build-system.md", "docs/user/consumer-guide.md",
 )
-LINK = re.compile(r"(?<=\]\()[^()\s]+(?=\))|(?<=\]: )\S+")
+# Recognise single-line inline links (including titles) and reference
+# definitions. Fail on unsupported destinations instead of skipping them.
+START = re.compile(r"\]\(|^ {0,3}\[[^]\n]+\]:[ \t]*", re.M)
+DESTINATION = re.compile(r"""[ \t]*(?:<([^<>\n]+)>|((?:[^\s()<>]|\([^()\n]*\))+))"""
+                         r"""(?:[ \t]+(?:"[^"]*"|'[^']*'|\([^()]*\)))?[ \t]*""")
 REPO = "https://github.com/frostney/lwpt"
 RAW = "https://raw.githubusercontent.com/frostney/lwpt"
 
@@ -29,24 +34,74 @@ def require(condition, reason):
         raise ValueError(reason)
 
 
+def lines(text):
+    """Yield each source line and whether it belongs to a fenced code block."""
+    fence = None
+    for line in text.splitlines(keepends=True):
+        if fence:
+            if fence.fullmatch(line.strip()):
+                fence = None
+            yield line, True
+        else:
+            match = re.match(r"^ {0,3}(`{3,}|~{3,})", line)
+            if match:
+                marker = match[1]
+                fence = re.compile(marker[0] + "{%d,}" % len(marker))
+            yield line, bool(match)
+
+
+def anchors(path):
+    result = set()
+    for line, code in lines(path.read_text(encoding="utf-8")):
+        if code:
+            continue
+        result.update(re.findall(r'<a (?:id|name)="([^"]+)"', line))
+        match = re.match(r"^ {0,3}#{1,6}\s+(.+?)\s*$", line)
+        if match:
+            heading = re.sub(r"\[([^]]+)\]\([^)]+\)", r"\1", match[1])
+            base = re.sub(r"[^\w -]", "", heading.lower()).strip().replace(" ", "-")
+            slug = base
+            suffix = 0
+            while slug in result:
+                suffix += 1
+                slug = f"{base}-{suffix}"
+            result.add(slug)
+    return result
+
+
+def rewrite(text, name, resolve):
+    result = []
+    for line, code in lines(text):
+        start = 0
+        if not code:
+            for marker in START.finditer(line):
+                match = DESTINATION.match(line, marker.end())
+                require(match and (line[match.end():].startswith(")") if marker[0] == "]("
+                                   else not line[match.end():].strip()),
+                        f"{name}: unsupported Markdown destination: {line.strip()}")
+                left, right = match.span(1 if match[1] else 2)
+                result.extend([line[start:left], resolve(line[left:right])])
+                start = right
+        result.append(line[start:])
+    return "".join(result)
+
+
 def documents(root, revision):
     """Keep bundled links local. Pin other project links to the release commit."""
     require(re.fullmatch(r"[a-f0-9]{40}", revision), "expected the release commit SHA")
     root = root.resolve()
     result = {}
 
-    def resolve(match):
-        link = match.group()
+    def resolve(link):
         parts = urlsplit(link)
-        project_link = False
         if parts.scheme or parts.netloc:
             for prefix in (f"{RAW}/main/", f"{REPO}/blob/main/", f"{REPO}/tree/main/"):
                 if link.startswith(prefix):
                     dest = (root / unquote(urlsplit(link[len(prefix):]).path)).resolve()
-                    project_link = True
                     break
             else:
-                require(parts.scheme == "https" and parts.netloc,
+                require(parts.scheme == "https" and parts.hostname
+                        and not any(char.isspace() for char in link) and parts.port != 0,
                         f"{name}: unsupported external URL {link}")
                 return link
         else:
@@ -54,44 +109,24 @@ def documents(root, revision):
         path = dest.relative_to(root).as_posix()
         require(dest.exists(), f"{name}: missing target {link}")
         if parts.fragment:
-            anchors = set(re.findall(r'<a (?:id|name)="([^"]+)"', dest.read_text(encoding="utf-8")))
-            for h in re.findall(r"^#{1,6} (.+)$", dest.read_text(encoding="utf-8"), re.M):
-                anchors.add(re.sub(r"[^\w -]", "", h.lower()).replace(" ", "-"))
-            require(unquote(parts.fragment) in anchors, f"{name}: missing anchor {link}")
-        if project_link:
-            return link.replace("/main/", f"/{revision}/", 1)
+            require(dest.is_file() and unquote(parts.fragment) in anchors(dest),
+                    f"{name}: missing anchor {link}")
+        suffix = parts._replace(scheme="", netloc="", path="").geturl()
         if path in DOCUMENTS:
-            return link
+            if not parts.path:
+                return link
+            return quote(posixpath.relpath(path, posixpath.dirname(name))) + suffix
+        if link.startswith(f"{RAW}/main/"):
+            return f"{RAW}/{revision}/{quote(path)}" + suffix
         kind = "tree" if dest.is_dir() else "blob"
-        return f"{REPO}/{kind}/{revision}/{quote(path)}" + link[len(parts.path):]
+        return f"{REPO}/{kind}/{revision}/{quote(path)}" + suffix
 
     for name in DOCUMENTS:
         source = root / name
         text = source.read_text(encoding="utf-8")
         require(text.strip(), f"empty document: {name}")
-        result[name] = LINK.sub(resolve, text).encode("utf-8")
+        result[name] = rewrite(text, name, resolve).encode("utf-8")
     return result
-
-
-def identify(binary):
-    """Reject truncated headers, objects and mismatched CPU/format pairs."""
-    if len(binary) >= 64 and binary.startswith(b"\x7fELF\x02\x01"):
-        kind, cpu = struct.unpack_from("<HH", binary, 16)
-        if kind in (2, 3):  # ET_EXEC or a position-independent image
-            return {62: "x86_64-linux", 183: "aarch64-linux"}.get(cpu)
-    if len(binary) >= 32 and binary.startswith(b"\xcf\xfa\xed\xfe"):
-        cpu, _, kind = struct.unpack_from("<III", binary, 4)
-        if kind == 2:  # MH_EXECUTE
-            return {0x01000007: "x86_64-darwin", 0x0100000C: "aarch64-darwin"}.get(cpu)
-    if len(binary) >= 64 and binary.startswith(b"MZ"):
-        offset = struct.unpack_from("<I", binary, 60)[0]
-        if offset + 26 <= len(binary) and binary[offset:offset + 4] == b"PE\0\0":
-            cpu, sections = struct.unpack_from("<HH", binary, offset + 4)
-            size, flags, magic = struct.unpack_from("<HHH", binary, offset + 20)
-            if (sections and flags & 2 and not flags & 0x2000
-                    and size >= 2 and offset + 24 + size <= len(binary)):
-                return {(0x8664, 0x20B): "x86_64-win64", (0x14C, 0x10B): "i386-win32"}.get((cpu, magic))
-    return None
 
 
 def binary_name(target):

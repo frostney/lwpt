@@ -1,6 +1,9 @@
 """Exercise the release boundary with tiny platform-specific fixtures."""
 
 import hashlib
+import io
+import os
+import subprocess
 from pathlib import Path
 import struct
 import tarfile
@@ -26,16 +29,26 @@ EXPECTED = {
 
 
 def stub(name):
+    """An in-bounds entry point and one executable, file-backed segment."""
     cpu, system = name.split("-")
     if system == "linux":
         machine = 62 if cpu == "x86_64" else 183
-        return b"\x7fELF\x02\x01" + bytes(10) + struct.pack("<HH", 2, machine) + bytes(44)
+        ident = b"\x7fELF\x02\x01\x01" + bytes(9)
+        header = struct.pack("<HHIQQQI6H", 2, machine, 1, 0x1000, 64, 0,
+                             0, 64, 56, 1, 0, 0, 0)
+        load = struct.pack("<II6Q", 1, 5, 120, 0x1000, 0, 4, 4, 1)
+        return ident + header + load + bytes(4)
     if system == "darwin":
         machine = 0x01000007 if cpu == "x86_64" else 0x0100000C
-        return b"\xcf\xfa\xed\xfe" + struct.pack("<III", machine, 0, 2) + bytes(16)
-    machine, magic = (0x8664, 0x20B) if cpu == "x86_64" else (0x14C, 0x10B)
-    return (b"MZ" + bytes(58) + struct.pack("<I", 64) + b"PE\0\0"
-            + struct.pack("<HHIIIHHH", machine, 1, 0, 0, 0, 2, 2, magic))
+        header = struct.pack("<8I", 0xFEEDFACF, machine, 0, 2, 2, 96, 0, 0)
+        load = struct.pack("<II16s4Q4I", 0x19, 72, b"__TEXT", 0, 132, 0, 132, 5, 5, 0, 0)
+        return header + load + struct.pack("<IIQQ", 0x80000028, 24, 128, 0) + bytes(4)
+    machine, magic, size = (0x8664, 0x20B, 240) if cpu == "x86_64" else (0x14C, 0x10B, 224)
+    header = (b"MZ" + bytes(58) + struct.pack("<I", 64) + b"PE\0\0"
+              + struct.pack("<HHIIIHH", machine, 1, 0, 0, 0, size, 2))
+    optional = struct.pack("<H14xI", magic, 0x1000) + bytes(size - 20)
+    section = struct.pack("<8sIIII12xI", b".text", 4, 0x1000, 4, 128 + size, 0x60000020)
+    return header + optional + section + bytes(4)
 
 
 class Archives(unittest.TestCase):
@@ -58,6 +71,8 @@ class Archives(unittest.TestCase):
         release.package(self.artifacts, self.dist, VERSION, REVISION)
 
     def test_matrices(self):
+        self.assertEqual({t.name: release.archive_name(t, VERSION).split(VERSION + "-")[1]
+                          for t in TARGETS}, EXPECTED)
         full = matrices()
         self.assertFalse(full["diagnostic"])
         for key in ("build-matrix", "test-matrix"):
@@ -85,7 +100,12 @@ class Archives(unittest.TestCase):
             self.assertIn("docs/user/consumer-guide.md", text)
             self.assertIn(REVISION, text)
             self.assertIn("fpc @lwpt.cfg source/hello.pas", text)
-            self.assertIn(folder + "llms.txt", tar.getnames())
+            index = tar.extractfile(folder + "llms.txt").read().decode()
+            for link in ("docs/user/consumer-guide.md", "README.md",
+                         "docs/contributor/quick-start.md#common-errors",
+                         "docs/user/build-system.md", "docs/contributor/quick-start.md", "AGENTS.md"):
+                self.assertIn(f"]({link})", index)
+            self.assertIn(f"/{REVISION}/docs/README.md", index)
 
     def test_invalid_checksums_and_stray_publication_files(self):
         self.package()
@@ -108,9 +128,12 @@ class Archives(unittest.TestCase):
             header = stub(name)
             with self.subTest(name=name):
                 self.assertEqual(release.identify(header), name)
-                self.assertIsNone(release.identify(header[:-1]))
+                for limit in (1, 32, 64, 90, len(header) - 1):
+                    self.assertIsNone(release.identify(header[:limit]))
                 changed = bytearray(header)
                 if name.endswith("linux"):
+                    changed[16] = 3  # Shared object without a program interpreter.
+                    self.assertIsNone(release.identify(changed))
                     changed[16] = 1  # relocatable object
                 elif name.endswith("darwin"):
                     changed[12] = 1  # Mach-O object
@@ -166,6 +189,52 @@ class Archives(unittest.TestCase):
             readme.write_text(f"[broken]({link})")
             with self.assertRaisesRegex(ValueError, "missing"):
                 release.documents(self.root, REVISION)
+
+    def test_titles_external_urls_and_fenced_headings(self):
+        for name in release.DOCUMENTS:
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("# Present\n```sh\n# Fake\n```\n")
+        readme = self.root / "README.md"
+        for line in ('[broken](missing.md "Guide")', '[broken](<missing.md>)',
+                     '[reference]:missing.md "Guide"', '[guide](CONTEXT.md#fake)',
+                     '[broken](https://:443/help)', '[broken](https://example.org:bad/)',
+                     '[broken](https://example.org:99999/)'):
+            with self.subTest(line=line):
+                readme.write_text(line)
+                with self.assertRaises(ValueError):
+                    release.documents(self.root, REVISION)
+        readme.write_text(f'[guide]({release.RAW}/main/CONTEXT.md?x=1#present "Guide")')
+        self.assertEqual(release.documents(self.root, REVISION)["README.md"],
+                         b'[guide](CONTEXT.md?x=1#present "Guide")')
+
+    def test_starter_requires_success_as_well_as_output(self):
+        script = Path(__file__).with_name("release-starter.sh").resolve()
+        self.dist.mkdir()
+        folder = f"lwpt-{VERSION}-linux-x64"
+        with tarfile.open(self.dist / (folder + ".tar.gz"), "w:gz") as tar:
+            text = (f'#!/bin/sh\nif [ "$1" = --version ]; then echo "lwpt {VERSION}"; '
+                    'exit "$VERSION_EXIT"; fi\n'
+                    'if [ "$1" = build ]; then mkdir build; cp source/hello build/hello; fi\n').encode()
+            member = tarfile.TarInfo(folder + "/lwpt")
+            member.mode, member.size = 0o755, len(text)
+            tar.addfile(member, io.BytesIO(text))
+        compiler = self.root / "fpc"
+        compiler.write_text("""#!/bin/sh
+mkdir source
+cat > source/hello <<'END'
+#!/bin/sh
+echo 'hello from hello'
+exit "$PROGRAM_EXIT"
+END
+chmod +x source/hello
+""")
+        compiler.chmod(0o755)
+        for version, program in ((0, 0), (8, 0), (0, 9)):
+            env = dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"],
+                       VERSION_EXIT=str(version), PROGRAM_EXIT=str(program))
+            result = subprocess.run(["bash", script, VERSION], cwd=self.root, env=env)
+            self.assertEqual(result.returncode, version or program)
 
 
 if __name__ == "__main__":

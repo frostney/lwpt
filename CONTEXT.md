@@ -15,7 +15,7 @@ The machine-written schema-v4 record at `lwpt.lock` of every resolved dependency
 *Avoid*: "snapshot" (see *Module snapshot* and *Registry snapshot*), "freeze file", "version pin". A pin is a manifest entry; the lockfile is the resolved graph.
 
 **Cfg**:
-The FPC response fragment at `lwpt.cfg` listing `-Fu` and `-Fi` paths. Emitted by `lwpt install`; consumed by `fpc @lwpt.cfg main.pas` directly and by every other LWPT subcommand. The through-line that makes the package manager the foundation for the rest of the toolkit.
+The FPC response fragment at `lwpt.cfg` listing `-Fu` and `-Fi` paths. Emitted by `lwpt install`; consumed by `fpc @lwpt.cfg <program>.pas` directly and by every other LWPT subcommand. The through-line that makes the package manager the foundation for the rest of the toolkit. See the [starter program](docs/user/consumer-guide.md#scaffold-a-cli-with-a-native-test) for a runnable example.
 *Avoid*: "search paths file", "fpc args", "config" alone (it's never just "config" — always "cfg").
 
 ### Dependency graph
@@ -73,7 +73,7 @@ The project's `.lwpt/install.lock`, shared by the *install transaction* and `lwp
 *Avoid*: "stale lock" for a lock whose owner is not proven dead, "PID file" (the PID is diagnostic only).
 
 **Zero-install**:
-The default property of every LWPT project: after `git clone`, `fpc @lwpt.cfg main.pas` builds the project without running `lwpt install` first. Achieved by committing `.lwpt/modules/` and `.lwpt/archives/`. See ADR-0002.
+The default property of every LWPT project: after `git clone`, `fpc @lwpt.cfg <program>.pas` builds the project without running `lwpt install` first. Achieved by committing `.lwpt/modules/` and `.lwpt/archives/`. See ADR-0002.
 *Avoid*: "checked-in deps" (Yarn's term), "vendored" (retired per ADR-0017 — see *Vendored*).
 
 **Bootstrap**:

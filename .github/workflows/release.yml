@@ -236,16 +236,7 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends fp-compiler
-          work=$(mktemp -d)
-          tar -xzf "dist/lwpt-$VERSION-linux-x64.tar.gz" -C "$work"
-          exe="$work/lwpt-$VERSION-linux-x64/lwpt"
-          test "$("$exe" --version)" = "lwpt $VERSION"
-          mkdir "$work/hello"
-          cd "$work/hello"
-          "$exe" init --yes
-          "$exe" install
-          fpc @lwpt.cfg source/hello.pas
-          test "$(./source/hello)" = "hello from hello"
+          bash .github/ci/release-starter.sh "$VERSION"
 
       - name: Extract release notes from CHANGELOG.md
         run: |

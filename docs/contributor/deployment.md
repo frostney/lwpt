@@ -114,23 +114,7 @@ these errors:
 
 ### Windows: SChannel clients and SChannel servers
 
-Outbound HTTPS calls into Windows' Security Service Provider Interface (SSPI) directly via the `Windows` unit and the SChannel constants in `TransportSecurity.pas`. Running LWPT as a client therefore has no third-party DLL prerequisite. The Windows release archive contains exactly:
-
-```text
-lwpt-<version>-windows-x64.zip
-└── lwpt-<version>-windows-x64/
-    ├── lwpt.exe
-    ├── README.md
-    ├── CONTEXT.md
-    ├── CONTRIBUTING.md
-    ├── AGENTS.md
-    └── docs/
-        ├── contributor/
-        │   ├── quick-start.md
-        │   └── architecture.md
-        └── user/
-            └── build-system.md
-```
+Outbound HTTPS calls into Windows' Security Service Provider Interface (SSPI) directly via the `Windows` unit and the SChannel constants in `TransportSecurity.pas`. Running LWPT as a client therefore has no third-party DLL prerequisite. The Windows archives contain `lwpt.exe` and the [shared documentation set](./ci.md#release-artefact-naming).
 
 Server accept has the same story per [ADR-0033](../adr/0033-schannel-server-tls-accept-on-windows.md): `AcceptSecurityContext` from `secur32.dll` terminates TLS and `crypt32.dll` imports the PKCS#12 identity, both operating-system components. The private key is imported into the invoking user's CNG key-storage provider (`PKCS12_ALWAYS_CNG_KSP | CRYPT_USER_KEYSET`) because SChannel runs server key operations in lsass and cannot use an ephemeral in-process key; each identity snapshot owns its container and deletes it via `NCryptDeleteKey` when its last reference is released. The bundle's intermediates are published into the current user's Intermediate Certification Authorities store for as long as the snapshot lives and withdrawn when it is released, because SChannel builds the outgoing certificate flight from the Windows stores rather than from an in-process one. Each snapshot adds and owns an exact duplicate store entry, so retiring one snapshot cannot withdraw another snapshot's issuer or a user-installed entry. Nothing is ever written to a root store, and the credential is built from the caller's bundle alone rather than from the Windows trust store. A hard kill can leave the snapshot's CNG key container and non-root issuer entries behind; ordinary teardown and reload remove them. On Windows 10 version 1809 / Server 2019 and newer, `SCH_CREDENTIALS` version 5 disables protocols below TLS 1.2 while leaving the ceiling to SChannel, so Windows 11 / Server 2022 and newer can negotiate TLS 1.3. Older supported hosts use `SCHANNEL_CRED` version 4 pinned to TLS 1.2. LWPT no longer import-links, runtime-loads, or requires OpenSSL anywhere on Windows.
 
@@ -140,7 +124,7 @@ Server accept has the same story per [ADR-0033](../adr/0033-schannel-server-tls-
 
 ### macOS: Secure Transport and Network.framework (no Homebrew dependency)
 
-The `Darwin` client branch of `TransportSecurity.pas` calls into Apple's SecureTransport framework, which is built into every macOS install. No `brew install openssl@3`, no `DYLD_LIBRARY_PATH` shenanigans, no library version pinning. macOS release archives bundle no libraries: like every release archive, they contain the binary (without the `.exe` suffix) plus the bundled documentation (`README.md`, `CONTEXT.md`, `CONTRIBUTING.md`, `AGENTS.md`, and a `docs/` subset).
+The `Darwin` client branch of `TransportSecurity.pas` calls into Apple's SecureTransport framework, which is built into every macOS install. No `brew install openssl@3`, no `DYLD_LIBRARY_PATH` shenanigans, no library version pinning. macOS archives contain `lwpt` and the [shared documentation set](./ci.md#release-artefact-naming). They bundle no libraries.
 
 Darwin implements `TTransportSecurityServerContext` with the public Secure
 Transport server API and the same feed/drain state-machine contract used by
