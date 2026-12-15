@@ -40,6 +40,7 @@ procedure CmdRemove(const AManifestPath: string;
 
 var
   Ctx : TManifestContext;
+  Mutation: TManifestMutation;
   Lines : TStringList;
   Res : TInstallTransactionResult;
   i, j, k : Integer;
@@ -48,13 +49,11 @@ begin
     raise EManifestError.Create(
       'remove needs at least one dependency name');
 
-  Ctx := LoadManifestContext(AManifestPath);
-  { A v3 lock is refused before hooks or any other change (ADR-0052). }
-  RequireProjectLockfileSchema(Ctx);
+  Ctx := LoadMutationContext(AManifestPath, Mutation);
 
   Lines := TStringList.Create;
   try
-    LoadManifestLines(Ctx.Path, Lines);
+    SetManifestLines(Mutation.Content, Lines);
 
     for i := 0 to High(ANames) do
     begin
@@ -89,7 +88,7 @@ begin
       WriteLn('removing ', ANames[i]);
     RunHooks('preinstall', Ctx.Manifest.PreInstall, Ctx.ProjectRoot,
       ResolveTmpDir(Ctx.Manifest));
-    Res := RunManifestMutationTransaction(Ctx, Lines);
+    Res := RunManifestMutationTransaction(Ctx, Mutation, Lines);
     RunHooks('postinstall', Ctx.Manifest.PostInstall, Ctx.ProjectRoot,
       ResolveTmpDir(Ctx.Manifest));
 

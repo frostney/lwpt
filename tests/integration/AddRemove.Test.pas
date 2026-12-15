@@ -54,6 +54,8 @@ type
     procedure TestRemovePrunesModulesButKeepsLocalSource;
     procedure TestRemoveFailureRollsBackManifestAndCommittedGraph;
     procedure TestRemoveUnknownNameFails;
+    procedure TestConcurrentAddKeepsWinningEdit;
+    procedure TestRemoveRefusesChangedLock;
   end;
 
 function TAddRemoveE2E.ReadFileText(const APath: string): string;
@@ -283,6 +285,62 @@ begin
   Expect<Boolean>(Pos('no dependency named', R.Stderr) > 0).ToBe(True);
 end;
 
+procedure TAddRemoveE2E.TestConcurrentAddKeepsWinningEdit;
+var
+  R: TLwptResult;
+  Manifest: string;
+begin
+  { The hook completes the second writer while the first has a plan but
+    no lock. No sleeps, timing assumptions or network calls. }
+  WriteTextFile(FScratch + '/vendor/second/lwpt.toml',
+    '[package]'#10'name = "second"'#10'version = "1.0.0"'#10);
+  WriteTextFile(FScratch + '/lwpt.toml', ReadFileText(FScratch + '/lwpt.toml')
+    + '[preinstall]'#10
+    + 'edit = { command = "' + StringReplace(StringReplace(ExpandFileName(ParamStr(0)),
+      '\', '\\', [rfReplaceAll]), '"', '\"', [rfReplaceAll])
+    + '", args = ["--nested-add"] }'#10);
+  R := RunLwpt(['add', './vendor/leaf'], FScratch,
+    ['NESTED_LWPT=' + LwptBinaryPath]);
+  Expect<Boolean>(R.ExitCode <> 0).ToBe(True);
+  Expect<Boolean>(Pos('changed while planning', R.Stderr) > 0).ToBe(True);
+  Expect<Boolean>(Pos('retry', R.Stderr) > 0).ToBe(True);
+  Manifest := ReadFileText(FScratch + '/lwpt.toml');
+  Expect<Boolean>(Pos('second = "./vendor/second"', Manifest) > 0).ToBe(True);
+  Expect<Integer>(Pos('leaf = ', Manifest)).ToBe(0);
+  Expect<Boolean>(DirectoryExists(FScratch + '/.lwpt/modules/second')).ToBe(True);
+  Expect<Boolean>(DirectoryExists(FScratch + '/.lwpt/modules/leaf')).ToBe(False);
+  R := RunLwpt(['install', '--frozen'], FScratch);
+  Expect<Integer>(R.ExitCode).ToBe(0);
+end;
+
+procedure TAddRemoveE2E.TestRemoveRefusesChangedLock;
+var
+  R: TLwptResult;
+  Manifest, CfgHash: string;
+begin
+  R := RunLwpt(['add', './vendor/leaf'], FScratch);
+  Expect<Integer>(R.ExitCode).ToBe(0);
+  Manifest := ReadFileText(FScratch + '/lwpt.toml') + '[preinstall]'#10
+    + 'edit = { command = "instantfpc", args = ["touch-lock.pas"] }'#10;
+  WriteTextFile(FScratch + '/lwpt.toml', Manifest);
+  WriteTextFile(FScratch + '/touch-lock.pas',
+    'program touchlock;'#10
+    + 'var F: Text;'#10
+    + 'begin Assign(F, ''lwpt.lock''); Append(F); '
+    + 'WriteLn(F, ''# concurrent edit''); Close(F); end.'#10);
+  CfgHash := SHA256File(FScratch + '/lwpt.cfg');
+  R := RunLwpt(['remove', 'leaf'], FScratch);
+  Expect<Boolean>(R.ExitCode <> 0).ToBe(True);
+  Expect<Boolean>(Pos('lwpt.lock changed while planning', R.Stderr) > 0).ToBe(True);
+  Expect<Boolean>(Pos('# concurrent edit', ReadFileText(FScratch + '/lwpt.lock'))
+    > 0).ToBe(True);
+  Expect<string>(SHA256File(FScratch + '/lwpt.cfg')).ToBe(CfgHash);
+  Expect<Boolean>(FileExists(FScratch + '/.lwpt/modules/leaf/source/Leaf.pas'))
+    .ToBe(True);
+  Expect<Boolean>(Pos('leaf = ', ReadFileText(FScratch + '/lwpt.toml')) > 0)
+    .ToBe(True);
+end;
+
 procedure TAddRemoveE2E.SetupTests;
 begin
   Test('add writes the manifest entry, lockfile, and modules tree',
@@ -301,9 +359,29 @@ begin
     TestRemoveFailureRollsBackManifestAndCommittedGraph);
   Test('removing an unknown name is a hard error',
     TestRemoveUnknownNameFails);
+  Test('a winning add survives an overlapping writer and frozen verification',
+    TestConcurrentAddKeepsWinningEdit);
+  Test('a changed lock stops remove before pruning or publication',
+    TestRemoveRefusesChangedLock);
+end;
+
+procedure RunOverlappingWriter;
+var R: TLwptResult;
+begin
+  if FileExists('entered') then Exit;
+  WriteTextFile(ExpandFileName('entered'), 'yes');
+  SetLwptBinaryPath(GetEnvironmentVariable('NESTED_LWPT'));
+  R := RunLwpt(['add', './vendor/second'], GetCurrentDir);
+  if R.ExitCode <> 0 then WriteLn(StdErr, R.Stdout, R.Stderr);
+  ExitCode := R.ExitCode;
 end;
 
 begin
+  if ParamStr(1) = '--nested-add' then
+  begin
+    RunOverlappingWriter;
+    Halt(ExitCode);
+  end;
   TestRunnerProgram.AddSuite(
     TAddRemoveE2E.Create('lwpt add/remove: subprocess'));
   TestRunnerProgram.Run;

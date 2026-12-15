@@ -48,13 +48,12 @@ var
   Ctx : TManifestContext;
   Dep : TDependency;
   Name, Action : string;
+  Mutation: TManifestMutation;
   Lines : TStringList;
   Replaced : Boolean;
   i, Slot : Integer;
 begin
-  Ctx := LoadManifestContext(AManifestPath);
-  { A v3 lock is refused before hooks or any other change (ADR-0052). }
-  RequireProjectLockfileSchema(Ctx);
+  Ctx := LoadMutationContext(AManifestPath, Mutation);
 
   Dep := Default(TDependency);
   { Pre-name the dep so parse errors read "dependency "<something>"";
@@ -80,7 +79,7 @@ begin
 
   Lines := TStringList.Create;
   try
-    LoadManifestLines(Ctx.Path, Lines);
+    SetManifestLines(Mutation.Content, Lines);
     SetDependencyLine(Lines, Name, ASpec, Replaced);
     { A direct dep that exists in the parsed manifest but has no
       editable line is declared in a form the textual editor can't
@@ -114,7 +113,7 @@ begin
     WriteLn('adding ', Name, ' = "', ASpec, '"');
     RunHooks('preinstall', Ctx.Manifest.PreInstall, Ctx.ProjectRoot,
       ResolveTmpDir(Ctx.Manifest));
-    RunManifestMutationTransaction(Ctx, Lines);
+    RunManifestMutationTransaction(Ctx, Mutation, Lines);
     RunHooks('postinstall', Ctx.Manifest.PostInstall, Ctx.ProjectRoot,
       ResolveTmpDir(Ctx.Manifest));
     WriteLn(Action, ' ', Name, ' in ', MANIFEST_FILE);

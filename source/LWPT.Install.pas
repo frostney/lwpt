@@ -48,6 +48,14 @@ type
   end;
   TResolvedArray = array of TResolved;
 
+  { A dependency edit plans outside the install lock. The manifest bytes
+    feed both the parser and the text editor. An absent lock hashes to the
+    empty string, which differs from the digest of an empty file. }
+  TManifestMutation = record
+    Content, ManifestHash, LockHash: string;
+    Lock: TResolvedArray;
+  end;
+
   TInstallTransactionMode = (
     itmMaterialize,
     itmFrozenVerify,
@@ -157,8 +165,12 @@ function  RunInstallTransaction(const AContext: TManifestContext; const AMode: T
 { The lock gate every lock-reading command runs before it changes anything
   (ADR-0052): a v3 lock is refused with LockfileSchemaV3Message. }
 procedure RequireProjectLockfileSchema(const AContext: TManifestContext);
+function  LoadMutationContext(const APath: string;
+  out AMutation: TManifestMutation): TManifestContext;
 { Always prune by lockfile diff. Nil lines leave the manifest untouched. }
-function  RunManifestMutationTransaction(const AContext: TManifestContext; const AManifestLines: TStringList): TInstallTransactionResult;
+function  RunManifestMutationTransaction(const AContext: TManifestContext;
+  const AMutation: TManifestMutation;
+  const AManifestLines: TStringList): TInstallTransactionResult;
 procedure RecoverInterruptedInstall(const AContext: TManifestContext);
 
 implementation
@@ -1858,8 +1870,8 @@ end;
   hashes for verification. Rejects v1 lockfiles with a clear migration
   hint; the user runs `lwpt install` (no --frozen) to regenerate.
   =========================================================================== }
-function LoadLockfile(const APath: string;
-  const AAcceptSchemaV3: Boolean): TResolvedArray;
+function ParseLockfile(const APath: string;
+  const AAcceptSchemaV3: Boolean; const ASnapshot: TStream): TResolvedArray;
 var
   SL : TStringList;
   Parser : TTOMLParser;
@@ -1869,7 +1881,7 @@ var
   Entry : TResolved;
   Empty : TCustomSourceArray;
 begin
-  if not LongPathFileExists(APath) then
+  if (ASnapshot = nil) and not LongPathFileExists(APath) then
     raise ELockfileError.CreateFmt(
       'lockfile not found at %s. Run `' + PROGRAM_NAME
       + ' install` to generate it.',
@@ -1879,7 +1891,10 @@ begin
   Parser := TTOMLParser.Create;
   Root := nil;
   try
-    LoadProtectedStrings(SL, APath);
+    if ASnapshot = nil then
+      LoadProtectedStrings(SL, APath)
+    else
+      SL.LoadFromStream(ASnapshot);
     try
       Root := Parser.ParseDocument(SL.Text);
     except
@@ -6658,10 +6673,58 @@ end;
   AManifestLines, so there is no manifest publication to roll back.
   AAcceptMovedTags lets resolution re-pin a locked tag that the host now
   advertises at a different commit (`install --accept-moved-tags`). }
+function LoadLockfile(const APath: string;
+  const AAcceptSchemaV3: Boolean): TResolvedArray;
+begin
+  Result := ParseLockfile(APath, AAcceptSchemaV3, nil);
+end;
+
+function LoadMutationContext(const APath: string;
+  out AMutation: TManifestMutation): TManifestContext;
+var
+  LockPath: string;
+  Stream: TLWPTProtectedFileStream;
+  Snapshot: TMemoryStream;
+begin
+  Result := LoadManifestContext(APath, AMutation.Content, AMutation.ManifestHash);
+  LockPath := ResolveProjectPath(Result.ProjectRoot, LWPT.Core.LOCKFILE);
+  AMutation.Lock := nil;
+  AMutation.LockHash := '';
+  { Refuse an old lock before running hooks (ADR-0052). A planned update
+    and its lock fingerprint must describe the same bytes. }
+  if not LongPathFileExists(LockPath) then Exit;
+  Snapshot := TMemoryStream.Create;
+  try
+    Stream := OpenProtectedFileStream(LockPath, fmOpenRead or fmShareDenyNone);
+    try
+      Snapshot.LoadFromStream(Stream);
+    finally
+      Stream.Free;
+    end;
+    AMutation.LockHash := SHA256Stream(Snapshot);
+    AMutation.Lock := ParseLockfile(LockPath, False, Snapshot);
+  finally
+    Snapshot.Free;
+  end;
+end;
+
+procedure RequireCurrentMutation(const AMutation: TManifestMutation;
+  const AManifestPath, ALockfilePath: string);
+begin
+  if SHA256File(AManifestPath) <> AMutation.ManifestHash then
+    raise EManifestError.CreateFmt(
+      '%s changed while planning this edit. Review the changes and retry.',
+      [AManifestPath]);
+  if SHA256File(ALockfilePath) <> AMutation.LockHash then
+    raise ELockfileError.CreateFmt(
+      '%s changed while planning this edit. Review the changes and retry.',
+      [ALockfilePath]);
+end;
+
 function RunInstallTransactionCore(const AContext: TManifestContext;
   const AMode: TInstallTransactionMode;
   const AManifestLines: TStringList;
-  const APruneScope: TOrphanPruneScope;
+  const APruneScope: TOrphanPruneScope; const AMutation: TManifestMutation;
   const AAcceptMovedTags: Boolean): TInstallTransactionResult;
 var
   Man : TManifest;
@@ -6749,6 +6812,10 @@ begin
       if RecoveryFailures <> '' then
         raise EExtractError.Create('could not recover interrupted install:'
           + LineEnding + RecoveryFailures);
+      { Recovery may itself restore an older document. Validate under the
+        writer lock before staging anything or taking rollback copies. }
+      if APruneScope = opsLockDiff then
+        RequireCurrentMutation(AMutation, ManifestPath, LockfilePath);
       if LongPathDirectoryExists(TmpRoot) then WipeDir(TmpRoot);
       LongPathForceDirectories(TmpRoot);
       RollbackRoot := MakeTmpPath(TmpRoot, 'install-transaction');
@@ -7173,7 +7240,7 @@ begin
   else
     PruneScope := opsNone;
   Result := RunInstallTransactionCore(AContext, AMode, nil, PruneScope,
-    AAcceptMovedTags);
+    Default(TManifestMutation), AAcceptMovedTags);
 end;
 
 procedure RequireProjectLockfileSchema(const AContext: TManifestContext);
@@ -7193,10 +7260,12 @@ begin
       + LineEnding + Failures);
 end;
 
-function RunManifestMutationTransaction(const AContext: TManifestContext; const AManifestLines: TStringList): TInstallTransactionResult;
+function RunManifestMutationTransaction(const AContext: TManifestContext;
+  const AMutation: TManifestMutation;
+  const AManifestLines: TStringList): TInstallTransactionResult;
 begin
   Result := RunInstallTransactionCore(AContext, itmMaterialize, AManifestLines,
-    opsLockDiff, False);
+    opsLockDiff, AMutation, False);
 end;
 
 end.
