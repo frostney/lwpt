@@ -813,23 +813,33 @@ begin
      WorstLength - COMPILER_PATH_LIMIT]);
 end;
 
-function SamePath(const AFirst, ASecond: string): Boolean;
+function SameExpandedPath(const AFirst, ASecond: string): Boolean;
 begin
   {$IFDEF MSWINDOWS}
-  Result := SameText(ExpandFileName(AFirst), ExpandFileName(ASecond));
+  Result := SameText(AFirst, ASecond);
   {$ELSE}
-  Result := ExpandFileName(AFirst) = ExpandFileName(ASecond);
+  Result := AFirst = ASecond;
   {$ENDIF}
 end;
 
-function PathIsExcluded(const AProjectRoot, APath: string;
-  const AExcludedPaths: TStringArray): Boolean;
+function SamePath(const AFirst, ASecond: string): Boolean;
+begin
+  Result := SameExpandedPath(ExpandFileName(AFirst), ExpandFileName(ASecond));
+end;
+
+{ Search paths are rooted once per walk. Expand each candidate only once,
+  even when the project declares many separate outputs. }
+function PathIsExcluded(const APath: string;
+  const ARootedExclusions: TStringArray): Boolean;
 var
+  Candidate: string;
   i: Integer;
 begin
-  for i := 0 to High(AExcludedPaths) do
-    if (AExcludedPaths[i] <> '')
-       and SamePath(APath, RootedPath(AProjectRoot, AExcludedPaths[i])) then
+  if Length(ARootedExclusions) = 0 then Exit(False);
+  Candidate := ExpandFileName(APath);
+  for i := 0 to High(ARootedExclusions) do
+    if (ARootedExclusions[i] <> '')
+       and SameExpandedPath(Candidate, ARootedExclusions[i]) then
       Exit(True);
   Result := False;
 end;
@@ -955,7 +965,7 @@ end;
   ARoot, joined by LF. The cache hashes this text; an input snapshot keeps it
   so a change can be named by file. }
 function InputDirectoryListing(const AProjectRoot, ARoot: string;
-  const AExcludedPaths: TStringArray; const ASnapshot: Boolean;
+  const ARootedExclusions: TStringArray; const ASnapshot: Boolean;
   const ADigests: TFPStringHashTable): string;
 var
   Files, VisitedDirectories: TStringList;
@@ -970,7 +980,7 @@ var
     Attr, i: Integer;
   begin
     if PathContains(SessionsRoot, ADir) then Exit;
-    if PathIsExcluded(AProjectRoot, ADir, AExcludedPaths) then Exit;
+    if PathIsExcluded(ADir, ARootedExclusions) then Exit;
     Identity := DirectoryIdentity(ADir);
     if (Identity <> '') and (Identity = SessionsIdentity) then Exit;
     if (Identity <> '') and (VisitedDirectories.IndexOf(Identity) >= 0) then
@@ -1005,7 +1015,7 @@ var
           SysUtils.FindClose(Search);
         end;
         Relative := ARelative + Entries[i];
-        if PathIsExcluded(AProjectRoot, Full, AExcludedPaths) then Continue;
+        if PathIsExcluded(Full, ARootedExclusions) then Continue;
         if (Attr and faSymLink) <> 0 then
         begin
           if DirectoryExists(Full) then
@@ -1054,6 +1064,8 @@ function PathState(const AProjectRoot, APath: string;
   const ADigests: TFPStringHashTable): string;
 var
   Full, Listing: string;
+  RootedExclusions: TStringArray;
+  i: Integer;
 begin
   Full := RootedPath(AProjectRoot, APath);
   if Full = '' then Exit('<none>');
@@ -1062,10 +1074,13 @@ begin
     not invalidate another target. }
   if FileExists(Full) then
     Exit('file:' + InputFileContent(Full, ASnapshot, ADigests));
-  if PathIsExcluded(AProjectRoot, Full, AExcludedPaths) then Exit('<excluded>');
+  SetLength(RootedExclusions, Length(AExcludedPaths));
+  for i := 0 to High(AExcludedPaths) do
+    RootedExclusions[i] := RootedPath(AProjectRoot, AExcludedPaths[i]);
+  if PathIsExcluded(Full, RootedExclusions) then Exit('<excluded>');
   if DirectoryExists(Full) then
   begin
-    Listing := InputDirectoryListing(AProjectRoot, Full, AExcludedPaths,
+    Listing := InputDirectoryListing(AProjectRoot, Full, RootedExclusions,
       ASnapshot, ADigests);
     if ASnapshot then Exit('tree:' + Listing);
     Exit('tree:' + TextHash(Listing));
