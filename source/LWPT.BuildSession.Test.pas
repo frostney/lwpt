@@ -528,6 +528,16 @@ begin
   WriteText(FScratch + '/' + MANIFEST_FILE, '[package]'#10'name = "other"');
   Expect<string>(FirstChangedInput(FScratch, Snapshot, Excluded))
     .ToBe(ExpandFileName(FScratch + '/' + MANIFEST_FILE));
+
+  { An empty exclusion must never resolve to the project directory. }
+  SetLength(Paths, 1);
+  Paths[0] := '.';
+  SetLength(Excluded, 1);
+  Excluded[0] := '';
+  Snapshot := CaptureInputSnapshot(FScratch, Paths, Excluded);
+  WriteText(FScratch + '/new.inc', 'const V = 1;');
+  Expect<string>(FirstChangedInput(FScratch, Snapshot, Excluded))
+    .ToBe(ExpandFileName(FScratch) + PathDelim + 'new.inc');
 end;
 
 procedure TLWPTBuildSessionTests.TestCaptureInputFileMatchesSnapshot;

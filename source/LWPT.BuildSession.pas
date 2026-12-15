@@ -980,7 +980,6 @@ var
     Attr, i: Integer;
   begin
     if PathContains(SessionsRoot, ADir) then Exit;
-    if PathIsExcluded(ADir, ARootedExclusions) then Exit;
     Identity := DirectoryIdentity(ADir);
     if (Identity <> '') and (Identity = SessionsIdentity) then Exit;
     if (Identity <> '') and (VisitedDirectories.IndexOf(Identity) >= 0) then
@@ -1065,7 +1064,7 @@ function PathState(const AProjectRoot, APath: string;
 var
   Full, Listing: string;
   RootedExclusions: TStringArray;
-  i: Integer;
+  ExclusionIndex: Integer;
 begin
   Full := RootedPath(AProjectRoot, APath);
   if Full = '' then Exit('<none>');
@@ -1075,8 +1074,9 @@ begin
   if FileExists(Full) then
     Exit('file:' + InputFileContent(Full, ASnapshot, ADigests));
   SetLength(RootedExclusions, Length(AExcludedPaths));
-  for i := 0 to High(AExcludedPaths) do
-    RootedExclusions[i] := RootedPath(AProjectRoot, AExcludedPaths[i]);
+  for ExclusionIndex := 0 to High(AExcludedPaths) do
+    RootedExclusions[ExclusionIndex] := RootedPath(AProjectRoot,
+      AExcludedPaths[ExclusionIndex]);
   if PathIsExcluded(Full, RootedExclusions) then Exit('<excluded>');
   if DirectoryExists(Full) then
   begin
