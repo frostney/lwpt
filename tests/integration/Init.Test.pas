@@ -374,7 +374,7 @@ begin
   ForceDirectories(Root);
   ForceDirectories(Outside);
   WriteRawFileText(Outside + '/linked.pas', 'keep');
-  Command := GetEnvironmentVariable('COMSPEC');
+  Command := SysUtils.GetEnvironmentVariable('COMSPEC');
   if Command = '' then Command := 'cmd.exe';
   Proc := TProcess.Create(nil);
   try
