@@ -163,8 +163,9 @@ function  ExtractArchive(const AArchivePath, ADest: string; const ASubDir: strin
 procedure VerifyAgainstLockfile(const AResolved: array of TResolved; const ALockEntries: array of TResolved);
 function  PruneOrphanedPackages(const AOldLock, ANewLock: array of TResolved; const AModulesRoot, AArchivesRoot: string): Integer;
 function  RunInstallTransaction(const AContext: TManifestContext; const AMode: TInstallTransactionMode; const AAcceptMovedTags: Boolean = False): TInstallTransactionResult;
-{ The lock gate every lock-reading command runs before it changes anything
-  (ADR-0052): a v3 lock is refused with LockfileSchemaV3Message. }
+{ Direct schema preflight for commands without a planned mutation.
+  Mutation snapshots use ParseLockfile, which runs the same
+  CheckLockfileSchema gate before hooks (ADR-0052). }
 procedure RequireProjectLockfileSchema(const AContext: TManifestContext);
 function  LoadMutationContext(const APath: string;
   out AMutation: TLWPTManifestMutation): TManifestContext;
@@ -6714,9 +6715,10 @@ end;
 { Add, remove and update prune orphaned module trees and archives by
   comparing the old and new locks (ADR-0019, ADR-0039); plain install
   prunes only the replaced archives of packages that stay in the lock
-  (ADR-0054). The lockfile snapshot, rollback retention, pruning and any
-  manifest write all run under the cross-process install lock and the
-  transaction's crash journal. An in-range update prunes with nil
+  (ADR-0054). Mutation commands capture the old lock before hooks.
+  Under the writer lock we validate that snapshot after recovery, then
+  retain rollback state, prune and publish through the transaction's
+  crash journal. An in-range update prunes with nil
   AManifestLines, so there is no manifest publication to roll back.
   AAcceptMovedTags lets resolution re-pin a locked tag that the host now
   advertises at a different commit (`install --accept-moved-tags`). }
@@ -6779,7 +6781,20 @@ begin
     v3 lock leaves every file as it was (ADR-0052). Only the upgrade reads
     v3. }
   if not Upgrade then
-    RequireCurrentLockfileSchema(LockfilePath)
+  begin
+    try
+      RequireCurrentLockfileSchema(LockfilePath);
+    except
+      on E: ELockfileError do
+      begin
+        { Preserve the agreed legacy migration message. For an intervening
+          partial write, report the conflict before suggesting any repair. }
+        if AMutation.Planned and (E.Message <> LockfileSchemaV3Message) then
+          RequireCurrentMutation(AMutation, ManifestPath, LockfilePath);
+        raise;
+      end;
+    end;
+  end
   else if ReadLockfileSchemaVersion(LockfilePath) <> LOCKFILE_SCHEMA_V3 then
     raise ELockfileError.CreateFmt(
       'internal: the schema upgrade needs a schema-v3 %s at %s',

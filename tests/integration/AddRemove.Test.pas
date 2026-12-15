@@ -35,7 +35,11 @@ uses
   Tests.LwptSubprocess,
   Tests.Scratch;
 
-const NestedBinary = PROJECT_NAME + '_NESTED_BINARY';
+const
+  NestedBinary = PROJECT_NAME + '_NESTED_BINARY';
+  NestedAdd = '--nested-add';
+  TouchLock = '--touch-lock';
+  StageSentinel = TMP_DIR + '/before-staging';
 
 type
   TAddRemoveE2E = class(TTestSuite)
@@ -299,7 +303,7 @@ begin
   WriteTextFile(FScratch + '/' + MANIFEST_FILE,
     ReadFileText(FScratch + '/' + MANIFEST_FILE) + '[preinstall]'#10
     + 'edit = { command = "' + TomlEscape(ExpandFileName(ParamStr(0)))
-    + '", args = ["--nested-add"] }'#10);
+    + '", args = ["' + NestedAdd + '"] }'#10);
   R := RunLwpt(['add', './vendor/leaf'], FScratch,
     [NestedBinary + '=' + LwptBinaryPath]);
   Expect<Boolean>(R.ExitCode <> 0).ToBe(True);
@@ -332,12 +336,14 @@ begin
   Expect<Integer>(R.ExitCode).ToBe(0);
   Manifest := ReadFileText(FScratch + '/' + MANIFEST_FILE) + '[preinstall]'#10
     + 'edit = { command = "' + TomlEscape(ExpandFileName(ParamStr(0)))
-    + '", args = ["--touch-lock"] }'#10;
+    + '", args = ["' + TouchLock + '"] }'#10;
   WriteTextFile(FScratch + '/' + MANIFEST_FILE, Manifest);
   CfgHash := SHA256File(FScratch + '/' + CFG_FILE);
   R := RunLwpt(['remove', 'leaf'], FScratch);
   Expect<Boolean>(R.ExitCode <> 0).ToBe(True);
   Expect<Boolean>(Pos(LOCKFILE + ' changed while planning', R.Stderr) > 0).ToBe(True);
+  Expect<string>(Trim(ReadBinaryFile(FScratch + '/' + StageSentinel)))
+    .ToBe('untouched');
   Expect<Boolean>(Pos('# concurrent edit', ReadFileText(FScratch + '/' + LOCKFILE))
     > 0).ToBe(True);
   Expect<string>(SHA256File(FScratch + '/' + CFG_FILE)).ToBe(CfgHash);
@@ -386,13 +392,14 @@ begin
 end;
 
 begin
-  if ParamStr(1) = '--touch-lock' then
+  if ParamStr(1) = TouchLock then
   begin
+    WriteTextFile(ExpandFileName(StageSentinel), 'untouched');
     WriteTextFile(ExpandFileName(LOCKFILE),
       ReadBinaryFile(LOCKFILE) + '# concurrent edit'#10);
     Halt(0);
   end;
-  if ParamStr(1) = '--nested-add' then
+  if ParamStr(1) = NestedAdd then
   begin
     RunOverlappingWriter;
     Halt(ExitCode);

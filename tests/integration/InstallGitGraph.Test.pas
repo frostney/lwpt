@@ -85,6 +85,7 @@ type
   end;
 
 const
+  EditManifest = '--edit-manifest';
   PARENT_A_COMMIT = '1111111111111111111111111111111111111111';
   PARENT_B_COMMIT = '2222222222222222222222222222222222222222';
   PARENT_C_COMMIT = '3333333333333333333333333333333333333333';
@@ -1550,7 +1551,7 @@ begin
   ManifestPath := Root + '/' + MANIFEST_FILE;
   Manifest := ReadBinaryFile(ManifestPath) + '[preinstall]'#10
     + 'edit = { command = "' + TomlEscape(ExpandFileName(ParamStr(0)))
-    + '", args = ["--edit-manifest"] }'#10;
+    + '", args = ["' + EditManifest + '"] }'#10;
   WriteTextFile(ManifestPath, Manifest);
   Manifest := ReadBinaryFile(ManifestPath);
   ModulePath := Root + '/' + MODULES_DIR + '/shared/' + MANIFEST_FILE;
@@ -2167,7 +2168,7 @@ begin
 end;
 
 begin
-  if ParamStr(1) = '--edit-manifest' then
+  if ParamStr(1) = EditManifest then
   begin
     WriteTextFile(ExpandFileName(MANIFEST_FILE),
       ReadBinaryFile(MANIFEST_FILE) + '# retained'#10);
