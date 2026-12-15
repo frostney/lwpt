@@ -35,6 +35,12 @@ uses
   Tests.LwptSubprocess,
   Tests.Scratch;
 
+const
+  NestedBinary = PROJECT_NAME + '_NESTED_BINARY';
+  NestedAdd = '--nested-add';
+  TouchLock = '--touch-lock';
+  StageSentinel = TMP_DIR + '/before-staging';
+
 type
   TAddRemoveE2E = class(TTestSuite)
   private
@@ -54,6 +60,8 @@ type
     procedure TestRemovePrunesModulesButKeepsLocalSource;
     procedure TestRemoveFailureRollsBackManifestAndCommittedGraph;
     procedure TestRemoveUnknownNameFails;
+    procedure TestConcurrentAddKeepsWinningEdit;
+    procedure TestRemoveRefusesChangedLock;
   end;
 
 function TAddRemoveE2E.ReadFileText(const APath: string): string;
@@ -283,6 +291,68 @@ begin
   Expect<Boolean>(Pos('no dependency named', R.Stderr) > 0).ToBe(True);
 end;
 
+procedure TAddRemoveE2E.TestConcurrentAddKeepsWinningEdit;
+var
+  R: TLwptResult;
+  Manifest: string;
+begin
+  { The hook completes the second writer while the first has a plan but
+    no lock. No sleeps, timing assumptions or network calls. }
+  WriteTextFile(FScratch + '/vendor/second/' + MANIFEST_FILE,
+    '[package]'#10'name = "second"'#10'version = "1.0.0"'#10);
+  WriteTextFile(FScratch + '/' + MANIFEST_FILE,
+    ReadFileText(FScratch + '/' + MANIFEST_FILE) + '[preinstall]'#10
+    + 'edit = { command = "' + TomlEscape(ExpandFileName(ParamStr(0)))
+    + '", args = ["' + NestedAdd + '"] }'#10);
+  R := RunLwpt(['add', './vendor/leaf'], FScratch,
+    [NestedBinary + '=' + LwptBinaryPath]);
+  Expect<Boolean>(R.ExitCode <> 0).ToBe(True);
+  Expect<Boolean>(Pos('changed while planning', R.Stderr) > 0).ToBe(True);
+  Expect<Boolean>(Pos('retry', R.Stderr) > 0).ToBe(True);
+  Manifest := ReadFileText(FScratch + '/' + MANIFEST_FILE);
+  Expect<Boolean>(Pos('second = "./vendor/second"', Manifest) > 0).ToBe(True);
+  Expect<Integer>(Pos('leaf = ', Manifest)).ToBe(0);
+  Expect<Boolean>(DirectoryExists(FScratch + '/' + MODULES_DIR + '/second')).ToBe(True);
+  Expect<Boolean>(DirectoryExists(FScratch + '/' + MODULES_DIR + '/leaf')).ToBe(False);
+  Expect<string>(SHA256File(FScratch + '/' + CFG_FILE))
+    .ToBe(Trim(ReadFileText(FScratch + '/winning-cfg')));
+  R := RunLwpt(['install', '--frozen'], FScratch);
+  Expect<Integer>(R.ExitCode).ToBe(0);
+  R := RunLwpt(['add', './vendor/leaf'], FScratch, [NestedBinary + '=' + LwptBinaryPath]);
+  Expect<Integer>(R.ExitCode).ToBe(0);
+  Manifest := ReadFileText(FScratch + '/' + MANIFEST_FILE);
+  Expect<Boolean>(Pos('second = "./vendor/second"', Manifest) > 0).ToBe(True);
+  Expect<Boolean>(Pos('leaf = "./vendor/leaf"', Manifest) > 0).ToBe(True);
+  R := RunLwpt(['install', '--frozen'], FScratch);
+  Expect<Integer>(R.ExitCode).ToBe(0);
+end;
+
+procedure TAddRemoveE2E.TestRemoveRefusesChangedLock;
+var
+  R: TLwptResult;
+  Manifest, CfgHash: string;
+begin
+  R := RunLwpt(['add', './vendor/leaf'], FScratch);
+  Expect<Integer>(R.ExitCode).ToBe(0);
+  Manifest := ReadFileText(FScratch + '/' + MANIFEST_FILE) + '[preinstall]'#10
+    + 'edit = { command = "' + TomlEscape(ExpandFileName(ParamStr(0)))
+    + '", args = ["' + TouchLock + '"] }'#10;
+  WriteTextFile(FScratch + '/' + MANIFEST_FILE, Manifest);
+  CfgHash := SHA256File(FScratch + '/' + CFG_FILE);
+  R := RunLwpt(['remove', 'leaf'], FScratch);
+  Expect<Boolean>(R.ExitCode <> 0).ToBe(True);
+  Expect<Boolean>(Pos(LOCKFILE + ' changed while planning', R.Stderr) > 0).ToBe(True);
+  Expect<string>(Trim(ReadBinaryFile(FScratch + '/' + StageSentinel)))
+    .ToBe('untouched');
+  Expect<Boolean>(Pos('# concurrent edit', ReadFileText(FScratch + '/' + LOCKFILE))
+    > 0).ToBe(True);
+  Expect<string>(SHA256File(FScratch + '/' + CFG_FILE)).ToBe(CfgHash);
+  Expect<Boolean>(FileExists(FScratch + '/' + MODULES_DIR + '/leaf/source/Leaf.pas'))
+    .ToBe(True);
+  Expect<Boolean>(Pos('leaf = ', ReadFileText(FScratch + '/' + MANIFEST_FILE)) > 0)
+    .ToBe(True);
+end;
+
 procedure TAddRemoveE2E.SetupTests;
 begin
   Test('add writes the manifest entry, lockfile, and modules tree',
@@ -301,9 +371,39 @@ begin
     TestRemoveFailureRollsBackManifestAndCommittedGraph);
   Test('removing an unknown name is a hard error',
     TestRemoveUnknownNameFails);
+  Test('a winning add survives an overlapping writer and frozen verification',
+    TestConcurrentAddKeepsWinningEdit);
+  Test('a changed lock stops remove before pruning or publication',
+    TestRemoveRefusesChangedLock);
+end;
+
+procedure RunOverlappingWriter;
+var R: TLwptResult;
+begin
+  if FileExists('entered') then Exit;
+  WriteTextFile(ExpandFileName('entered'), 'yes');
+  SetLwptBinaryPath(GetEnvironmentVariable(NestedBinary));
+  R := RunLwpt(['add', './vendor/second'], GetCurrentDir);
+  if R.ExitCode = 0 then
+    WriteTextFile(ExpandFileName('winning-cfg'), SHA256File(CFG_FILE))
+  else
+    WriteLn(StdErr, R.Stdout, R.Stderr);
+  ExitCode := R.ExitCode;
 end;
 
 begin
+  if ParamStr(1) = TouchLock then
+  begin
+    WriteTextFile(ExpandFileName(StageSentinel), 'untouched');
+    WriteTextFile(ExpandFileName(LOCKFILE),
+      ReadBinaryFile(LOCKFILE) + '# concurrent edit'#10);
+    Halt(0);
+  end;
+  if ParamStr(1) = NestedAdd then
+  begin
+    RunOverlappingWriter;
+    Halt(ExitCode);
+  end;
   TestRunnerProgram.AddSuite(
     TAddRemoveE2E.Create('lwpt add/remove: subprocess'));
   TestRunnerProgram.Run;
