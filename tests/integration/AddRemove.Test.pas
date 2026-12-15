@@ -35,6 +35,8 @@ uses
   Tests.LwptSubprocess,
   Tests.Scratch;
 
+const NestedBinary = PROJECT_NAME + '_NESTED_BINARY';
+
 type
   TAddRemoveE2E = class(TTestSuite)
   private
@@ -292,23 +294,31 @@ var
 begin
   { The hook completes the second writer while the first has a plan but
     no lock. No sleeps, timing assumptions or network calls. }
-  WriteTextFile(FScratch + '/vendor/second/lwpt.toml',
+  WriteTextFile(FScratch + '/vendor/second/' + MANIFEST_FILE,
     '[package]'#10'name = "second"'#10'version = "1.0.0"'#10);
-  WriteTextFile(FScratch + '/lwpt.toml', ReadFileText(FScratch + '/lwpt.toml')
-    + '[preinstall]'#10
-    + 'edit = { command = "' + StringReplace(StringReplace(ExpandFileName(ParamStr(0)),
-      '\', '\\', [rfReplaceAll]), '"', '\"', [rfReplaceAll])
+  WriteTextFile(FScratch + '/' + MANIFEST_FILE,
+    ReadFileText(FScratch + '/' + MANIFEST_FILE) + '[preinstall]'#10
+    + 'edit = { command = "' + TomlEscape(ExpandFileName(ParamStr(0)))
     + '", args = ["--nested-add"] }'#10);
   R := RunLwpt(['add', './vendor/leaf'], FScratch,
-    ['NESTED_LWPT=' + LwptBinaryPath]);
+    [NestedBinary + '=' + LwptBinaryPath]);
   Expect<Boolean>(R.ExitCode <> 0).ToBe(True);
   Expect<Boolean>(Pos('changed while planning', R.Stderr) > 0).ToBe(True);
   Expect<Boolean>(Pos('retry', R.Stderr) > 0).ToBe(True);
-  Manifest := ReadFileText(FScratch + '/lwpt.toml');
+  Manifest := ReadFileText(FScratch + '/' + MANIFEST_FILE);
   Expect<Boolean>(Pos('second = "./vendor/second"', Manifest) > 0).ToBe(True);
   Expect<Integer>(Pos('leaf = ', Manifest)).ToBe(0);
-  Expect<Boolean>(DirectoryExists(FScratch + '/.lwpt/modules/second')).ToBe(True);
-  Expect<Boolean>(DirectoryExists(FScratch + '/.lwpt/modules/leaf')).ToBe(False);
+  Expect<Boolean>(DirectoryExists(FScratch + '/' + MODULES_DIR + '/second')).ToBe(True);
+  Expect<Boolean>(DirectoryExists(FScratch + '/' + MODULES_DIR + '/leaf')).ToBe(False);
+  Expect<string>(SHA256File(FScratch + '/' + CFG_FILE))
+    .ToBe(Trim(ReadFileText(FScratch + '/winning-cfg')));
+  R := RunLwpt(['install', '--frozen'], FScratch);
+  Expect<Integer>(R.ExitCode).ToBe(0);
+  R := RunLwpt(['add', './vendor/leaf'], FScratch, [NestedBinary + '=' + LwptBinaryPath]);
+  Expect<Integer>(R.ExitCode).ToBe(0);
+  Manifest := ReadFileText(FScratch + '/' + MANIFEST_FILE);
+  Expect<Boolean>(Pos('second = "./vendor/second"', Manifest) > 0).ToBe(True);
+  Expect<Boolean>(Pos('leaf = "./vendor/leaf"', Manifest) > 0).ToBe(True);
   R := RunLwpt(['install', '--frozen'], FScratch);
   Expect<Integer>(R.ExitCode).ToBe(0);
 end;
@@ -320,24 +330,20 @@ var
 begin
   R := RunLwpt(['add', './vendor/leaf'], FScratch);
   Expect<Integer>(R.ExitCode).ToBe(0);
-  Manifest := ReadFileText(FScratch + '/lwpt.toml') + '[preinstall]'#10
-    + 'edit = { command = "instantfpc", args = ["touch-lock.pas"] }'#10;
-  WriteTextFile(FScratch + '/lwpt.toml', Manifest);
-  WriteTextFile(FScratch + '/touch-lock.pas',
-    'program touchlock;'#10
-    + 'var F: Text;'#10
-    + 'begin Assign(F, ''lwpt.lock''); Append(F); '
-    + 'WriteLn(F, ''# concurrent edit''); Close(F); end.'#10);
-  CfgHash := SHA256File(FScratch + '/lwpt.cfg');
+  Manifest := ReadFileText(FScratch + '/' + MANIFEST_FILE) + '[preinstall]'#10
+    + 'edit = { command = "' + TomlEscape(ExpandFileName(ParamStr(0)))
+    + '", args = ["--touch-lock"] }'#10;
+  WriteTextFile(FScratch + '/' + MANIFEST_FILE, Manifest);
+  CfgHash := SHA256File(FScratch + '/' + CFG_FILE);
   R := RunLwpt(['remove', 'leaf'], FScratch);
   Expect<Boolean>(R.ExitCode <> 0).ToBe(True);
-  Expect<Boolean>(Pos('lwpt.lock changed while planning', R.Stderr) > 0).ToBe(True);
-  Expect<Boolean>(Pos('# concurrent edit', ReadFileText(FScratch + '/lwpt.lock'))
+  Expect<Boolean>(Pos(LOCKFILE + ' changed while planning', R.Stderr) > 0).ToBe(True);
+  Expect<Boolean>(Pos('# concurrent edit', ReadFileText(FScratch + '/' + LOCKFILE))
     > 0).ToBe(True);
-  Expect<string>(SHA256File(FScratch + '/lwpt.cfg')).ToBe(CfgHash);
-  Expect<Boolean>(FileExists(FScratch + '/.lwpt/modules/leaf/source/Leaf.pas'))
+  Expect<string>(SHA256File(FScratch + '/' + CFG_FILE)).ToBe(CfgHash);
+  Expect<Boolean>(FileExists(FScratch + '/' + MODULES_DIR + '/leaf/source/Leaf.pas'))
     .ToBe(True);
-  Expect<Boolean>(Pos('leaf = ', ReadFileText(FScratch + '/lwpt.toml')) > 0)
+  Expect<Boolean>(Pos('leaf = ', ReadFileText(FScratch + '/' + MANIFEST_FILE)) > 0)
     .ToBe(True);
 end;
 
@@ -370,13 +376,22 @@ var R: TLwptResult;
 begin
   if FileExists('entered') then Exit;
   WriteTextFile(ExpandFileName('entered'), 'yes');
-  SetLwptBinaryPath(GetEnvironmentVariable('NESTED_LWPT'));
+  SetLwptBinaryPath(GetEnvironmentVariable(NestedBinary));
   R := RunLwpt(['add', './vendor/second'], GetCurrentDir);
-  if R.ExitCode <> 0 then WriteLn(StdErr, R.Stdout, R.Stderr);
+  if R.ExitCode = 0 then
+    WriteTextFile(ExpandFileName('winning-cfg'), SHA256File(CFG_FILE))
+  else
+    WriteLn(StdErr, R.Stdout, R.Stderr);
   ExitCode := R.ExitCode;
 end;
 
 begin
+  if ParamStr(1) = '--touch-lock' then
+  begin
+    WriteTextFile(ExpandFileName(LOCKFILE),
+      ReadBinaryFile(LOCKFILE) + '# concurrent edit'#10);
+    Halt(0);
+  end;
   if ParamStr(1) = '--nested-add' then
   begin
     RunOverlappingWriter;

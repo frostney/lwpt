@@ -48,7 +48,7 @@ var
   Ctx : TManifestContext;
   Dep : TDependency;
   Name, Action : string;
-  Mutation: TManifestMutation;
+  Mutation: TLWPTManifestMutation;
   Lines : TStringList;
   Replaced : Boolean;
   i, Slot : Integer;

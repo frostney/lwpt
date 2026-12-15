@@ -38,7 +38,7 @@ type
     procedure TestPreservesTrailingCommentPastEscapedQuote;
   end;
 
-  TSetManifestLinesSuite = class(TTestSuite)
+  TLWPTSetManifestLinesSuite = class(TTestSuite)
   public
     procedure SetupTests; override;
     procedure TestDetectsCrlfStyle;
@@ -344,7 +344,7 @@ end;
 
 { --- SetManifestLines ----------------------------------------------------- }
 
-procedure TSetManifestLinesSuite.TestDetectsCrlfStyle;
+procedure TLWPTSetManifestLinesSuite.TestDetectsCrlfStyle;
 var
   SL: TStringList;
 begin
@@ -359,7 +359,7 @@ begin
   end;
 end;
 
-procedure TSetManifestLinesSuite.TestDetectsLfStyle;
+procedure TLWPTSetManifestLinesSuite.TestDetectsLfStyle;
 var
   SL: TStringList;
 begin
@@ -373,7 +373,7 @@ begin
   end;
 end;
 
-procedure TSetManifestLinesSuite.SetupTests;
+procedure TLWPTSetManifestLinesSuite.SetupTests;
 begin
   Test('a CRLF manifest round-trips as CRLF', TestDetectsCrlfStyle);
   Test('an LF manifest round-trips as LF', TestDetectsLfStyle);
@@ -659,7 +659,7 @@ begin
   TestRunnerProgram.AddSuite(
     TDeriveDependencyNameSuite.Create(PROJECT_NAME + '.ManifestEdit: DeriveDependencyName'));
   TestRunnerProgram.AddSuite(
-    TSetManifestLinesSuite.Create(PROJECT_NAME + '.ManifestEdit: SetManifestLines'));
+    TLWPTSetManifestLinesSuite.Create(PROJECT_NAME + '.ManifestEdit: SetManifestLines'));
   TestRunnerProgram.AddSuite(
     TSetDependencyVersionSuite.Create(PROJECT_NAME + '.ManifestEdit: SetDependencyVersionConstraint'));
   TestRunnerProgram.Run;

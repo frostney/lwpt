@@ -29,7 +29,7 @@ procedure CmdUpdate(const AManifestPath: string;
   const ANames: array of string);
 var
   Ctx: TManifestContext;
-  Mutation: TManifestMutation;
+  Mutation: TLWPTManifestMutation;
   Entries, Selected, Planned: TOutdatedEntryArray;
   Lines: TStringList;
   NewConstraint: string;

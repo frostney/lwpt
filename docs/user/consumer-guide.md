@@ -263,6 +263,15 @@ from step 2. A changed version requirement that the locked version still
 satisfies is reported only once the archives are back, so if `lwpt.toml`
 changed, restore it together with any archive the message names.
 
+## Retry a dependency edit
+
+If `lwpt add`, `lwpt remove` or `lwpt update` reports that a file changed
+while planning the edit, inspect `lwpt.toml` and `lwpt.lock`. A second
+command, an editor or a preinstall hook may have changed them. The command
+stops before replacing installed packages or generated search paths. Keep
+the changes you want, then rerun the command. If a hook rewrites one of
+these files on every run, move that edit to a separate step first.
+
 ## Choose the existing capability
 
 | Need | LWPT capability | Reference |

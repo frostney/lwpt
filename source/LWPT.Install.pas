@@ -51,7 +51,8 @@ type
   { A dependency edit plans outside the install lock. The manifest bytes
     feed both the parser and the text editor. An absent lock hashes to the
     empty string, which differs from the digest of an empty file. }
-  TManifestMutation = record
+  TLWPTManifestMutation = record
+    Planned: Boolean;
     Content, ManifestHash, LockHash: string;
     Lock: TResolvedArray;
   end;
@@ -166,10 +167,10 @@ function  RunInstallTransaction(const AContext: TManifestContext; const AMode: T
   (ADR-0052): a v3 lock is refused with LockfileSchemaV3Message. }
 procedure RequireProjectLockfileSchema(const AContext: TManifestContext);
 function  LoadMutationContext(const APath: string;
-  out AMutation: TManifestMutation): TManifestContext;
+  out AMutation: TLWPTManifestMutation): TManifestContext;
 { Always prune by lockfile diff. Nil lines leave the manifest untouched. }
 function  RunManifestMutationTransaction(const AContext: TManifestContext;
-  const AMutation: TManifestMutation;
+  const AMutation: TLWPTManifestMutation;
   const AManifestLines: TStringList): TInstallTransactionResult;
 procedure RecoverInterruptedInstall(const AContext: TManifestContext);
 
@@ -1968,6 +1969,12 @@ begin
   finally
     Root.Free;
   end;
+end;
+
+function LoadLockfile(const APath: string;
+  const AAcceptSchemaV3: Boolean): TResolvedArray;
+begin
+  Result := ParseLockfile(APath, AAcceptSchemaV3, nil);
 end;
 
 { ===========================================================================
@@ -6664,23 +6671,8 @@ begin
     Result := ELockfileError.Create(SchemaUpgradeArchivesMessage(Missing));
 end;
 
-{ Add, remove and update prune orphaned module trees and archives by
-  comparing the old and new locks (ADR-0019, ADR-0039); plain install
-  prunes only the replaced archives of packages that stay in the lock
-  (ADR-0054). The lockfile snapshot, rollback retention, pruning and any
-  manifest write all run under the cross-process install lock and the
-  transaction's crash journal. An in-range update prunes with nil
-  AManifestLines, so there is no manifest publication to roll back.
-  AAcceptMovedTags lets resolution re-pin a locked tag that the host now
-  advertises at a different commit (`install --accept-moved-tags`). }
-function LoadLockfile(const APath: string;
-  const AAcceptSchemaV3: Boolean): TResolvedArray;
-begin
-  Result := ParseLockfile(APath, AAcceptSchemaV3, nil);
-end;
-
 function LoadMutationContext(const APath: string;
-  out AMutation: TManifestMutation): TManifestContext;
+  out AMutation: TLWPTManifestMutation): TManifestContext;
 var
   LockPath: string;
   Stream: TLWPTProtectedFileStream;
@@ -6688,6 +6680,7 @@ var
 begin
   Result := LoadManifestContext(APath, AMutation.Content, AMutation.ManifestHash);
   LockPath := ResolveProjectPath(Result.ProjectRoot, LWPT.Core.LOCKFILE);
+  AMutation.Planned := True;
   AMutation.Lock := nil;
   AMutation.LockHash := '';
   { Refuse an old lock before running hooks (ADR-0052). A planned update
@@ -6708,23 +6701,29 @@ begin
   end;
 end;
 
-procedure RequireCurrentMutation(const AMutation: TManifestMutation;
+procedure RequireCurrentMutation(const AMutation: TLWPTManifestMutation;
   const AManifestPath, ALockfilePath: string);
+const Conflict = '%s changed while planning this edit. Review the changes and retry.';
 begin
   if SHA256File(AManifestPath) <> AMutation.ManifestHash then
-    raise EManifestError.CreateFmt(
-      '%s changed while planning this edit. Review the changes and retry.',
-      [AManifestPath]);
+    raise EManifestError.CreateFmt(Conflict, [AManifestPath]);
   if SHA256File(ALockfilePath) <> AMutation.LockHash then
-    raise ELockfileError.CreateFmt(
-      '%s changed while planning this edit. Review the changes and retry.',
-      [ALockfilePath]);
+    raise ELockfileError.CreateFmt(Conflict, [ALockfilePath]);
 end;
 
+{ Add, remove and update prune orphaned module trees and archives by
+  comparing the old and new locks (ADR-0019, ADR-0039); plain install
+  prunes only the replaced archives of packages that stay in the lock
+  (ADR-0054). The lockfile snapshot, rollback retention, pruning and any
+  manifest write all run under the cross-process install lock and the
+  transaction's crash journal. An in-range update prunes with nil
+  AManifestLines, so there is no manifest publication to roll back.
+  AAcceptMovedTags lets resolution re-pin a locked tag that the host now
+  advertises at a different commit (`install --accept-moved-tags`). }
 function RunInstallTransactionCore(const AContext: TManifestContext;
   const AMode: TInstallTransactionMode;
   const AManifestLines: TStringList;
-  const APruneScope: TOrphanPruneScope; const AMutation: TManifestMutation;
+  const APruneScope: TOrphanPruneScope; const AMutation: TLWPTManifestMutation;
   const AAcceptMovedTags: Boolean): TInstallTransactionResult;
 var
   Man : TManifest;
@@ -6814,7 +6813,7 @@ begin
           + LineEnding + RecoveryFailures);
       { Recovery may itself restore an older document. Validate under the
         writer lock before staging anything or taking rollback copies. }
-      if APruneScope = opsLockDiff then
+      if AMutation.Planned then
         RequireCurrentMutation(AMutation, ManifestPath, LockfilePath);
       if LongPathDirectoryExists(TmpRoot) then WipeDir(TmpRoot);
       LongPathForceDirectories(TmpRoot);
@@ -6839,9 +6838,12 @@ begin
     { A prior lock supplies content identity for cache lookup and a safe
       offline selection fallback. Mutation flows also use the same snapshot
       for their orphan diff after WriteLock replaces it. }
-    OldLock := nil;
-    if LongPathFileExists(LockfilePath) then
-      OldLock := LoadLockfile(LockfilePath, Upgrade);
+    if AMutation.Planned then
+      OldLock := AMutation.Lock
+    else if LongPathFileExists(LockfilePath) then
+      OldLock := LoadLockfile(LockfilePath, Upgrade)
+    else
+      OldLock := nil;
     if Offline and not LongPathFileExists(LockfilePath) then
       raise ELockfileError.CreateFmt(
         '[offline] lockfile not found at %s. Run `' + PROGRAM_NAME
@@ -7240,7 +7242,7 @@ begin
   else
     PruneScope := opsNone;
   Result := RunInstallTransactionCore(AContext, AMode, nil, PruneScope,
-    Default(TManifestMutation), AAcceptMovedTags);
+    Default(TLWPTManifestMutation), AAcceptMovedTags);
 end;
 
 procedure RequireProjectLockfileSchema(const AContext: TManifestContext);
@@ -7261,7 +7263,7 @@ begin
 end;
 
 function RunManifestMutationTransaction(const AContext: TManifestContext;
-  const AMutation: TManifestMutation;
+  const AMutation: TLWPTManifestMutation;
   const AManifestLines: TStringList): TInstallTransactionResult;
 begin
   Result := RunInstallTransactionCore(AContext, itmMaterialize, AManifestLines,

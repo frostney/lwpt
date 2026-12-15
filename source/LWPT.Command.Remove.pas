@@ -40,7 +40,7 @@ procedure CmdRemove(const AManifestPath: string;
 
 var
   Ctx : TManifestContext;
-  Mutation: TManifestMutation;
+  Mutation: TLWPTManifestMutation;
   Lines : TStringList;
   Res : TInstallTransactionResult;
   i, j, k : Integer;

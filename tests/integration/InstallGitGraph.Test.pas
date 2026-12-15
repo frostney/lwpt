@@ -40,6 +40,7 @@ type
     procedure TestLateConstraintIsIncludedInTerminalConflict;
     procedure TestMixedTagSHAUsesImmutableFetchAndFrozenIdentity;
     procedure TestSecondRoundReusesRefAndCandidateCaches;
+    procedure TestInRangeUpdateRefusesManifestEdit;
     procedure TestInRangeUpdatePrunesReplacedArchive;
     procedure TestUpdateKeepsArchiveAfterDependencyCaseChange;
     procedure TestUpdateKeepsArchiveClaimedByReplacementPackage;
@@ -1538,6 +1539,39 @@ begin
     + 'units = ["source"]'#10 + ANewDependencies);
 end;
 
+procedure TInstallGitGraph.TestInRangeUpdateRefusesManifestEdit;
+var
+  Root, ManifestPath, Manifest, ModulePath, ArchivePath: string;
+  OldLock, OldCfg, OldModule, OldArchive: string;
+  Run: TLwptResult;
+begin
+  Root := FScratch + '/in-range-conflict';
+  PrepareVersionBump(Root, '^1.0.0');
+  ManifestPath := Root + '/' + MANIFEST_FILE;
+  Manifest := ReadBinaryFile(ManifestPath) + '[preinstall]'#10
+    + 'edit = { command = "' + TomlEscape(ExpandFileName(ParamStr(0)))
+    + '", args = ["--edit-manifest"] }'#10;
+  WriteTextFile(ManifestPath, Manifest);
+  Manifest := ReadBinaryFile(ManifestPath);
+  ModulePath := Root + '/' + MODULES_DIR + '/shared/' + MANIFEST_FILE;
+  ArchivePath := Root + '/' + ARCHIVES_DIR + '/shared-v1.0.0.tar.gz';
+  OldLock := ReadBinaryFile(Root + '/' + LOCKFILE);
+  OldCfg := ReadBinaryFile(Root + '/' + CFG_FILE);
+  OldModule := ReadBinaryFile(ModulePath);
+  OldArchive := ReadBinaryFile(ArchivePath);
+
+  Run := RunInstall(Root, ['update', 'shared']);
+  Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
+  Expect<Boolean>(Pos(MANIFEST_FILE + ' changed while planning', Run.Stderr) > 0)
+    .ToBe(True);
+  Expect<string>(ReadBinaryFile(ManifestPath))
+    .ToBe(Manifest + '# retained' + LineEnding);
+  Expect<string>(ReadBinaryFile(Root + '/' + LOCKFILE)).ToBe(OldLock);
+  Expect<string>(ReadBinaryFile(Root + '/' + CFG_FILE)).ToBe(OldCfg);
+  Expect<string>(ReadBinaryFile(ModulePath)).ToBe(OldModule);
+  Expect<string>(ReadBinaryFile(ArchivePath)).ToBe(OldArchive);
+end;
+
 procedure TInstallGitGraph.TestInRangeUpdatePrunesReplacedArchive;
 const ManifestTime = 1700000000;
 var
@@ -2021,6 +2055,8 @@ begin
   Test('a changed transitive constraint forces round two while ref and '
     + 'unchanged-candidate caches are reused',
     TestSecondRoundReusesRefAndCandidateCaches);
+  Test('a manifest-only change stops an in-range update before pruning',
+    TestInRangeUpdateRefusesManifestEdit);
   Test('an in-range update prunes the replaced archive and keeps the '
     + 'manifest untouched', TestInRangeUpdatePrunesReplacedArchive);
   Test('an update keeps an archive still referenced under a different '
@@ -2131,6 +2167,12 @@ begin
 end;
 
 begin
+  if ParamStr(1) = '--edit-manifest' then
+  begin
+    WriteTextFile(ExpandFileName(MANIFEST_FILE),
+      ReadBinaryFile(MANIFEST_FILE) + '# retained'#10);
+    Halt(0);
+  end;
   TestRunnerProgram.AddSuite(TInstallGitGraph.Create(
     'install: deterministic git graph'));
   TestRunnerProgram.Run;
