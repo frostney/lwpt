@@ -91,6 +91,9 @@ jobs:
           key: ${{ needs.toolchain.outputs.cache-key }}
           fail-on-cache-miss: true
 
+      - name: Configure the restored compiler for this checkout and SDK
+        run: .github/ci/configure-cross-fpc.sh
+
       - name: Stamp release version from tag
         if: github.ref_type == 'tag'
         run: |
@@ -103,166 +106,21 @@ jobs:
           # fires here; we regenerate Version.inc explicitly. A manual
           # invocation without a tag keeps the committed (manifest)
           # version. See docs/contributor/ci.md "Release version stamping".
-          #
-          # This is a NATIVE host compile: the cross toolchain in
-          # fpc-cross/ cannot link a host binary on this macOS runner
-          # (ld: library 'c' not found under the current Xcode linker),
-          # so use a host-linkable FPC — the same treatment as the
-          # Windows TLS-linkage checker below. The cache-prefix PATH
-          # export happens inside the cross-compile step, so brew's
-          # instantfpc is unshadowed here.
-          brew list fpc >/dev/null 2>&1 || brew install fpc
           echo "=== Stamping release version from tag ${GITHUB_REF_NAME} ==="
           LWPT_VERSION_OVERRIDE="${GITHUB_REF_NAME#v}" instantfpc scripts/stamp-version.pas
 
       - name: Cross-compile lwpt
+        run: .github/ci/compile-target.sh "${{ matrix.cpu }}" "${{ matrix.os }}"
+
+      - name: Verify stamped binary on the native target
+        if: matrix.native && github.ref_type == 'tag'
         run: |
           set -euo pipefail
-          PREFIX="$PWD/fpc-cross"
-          export PATH="$PREFIX/bin:$PWD/cross-binutils/bin:$PATH"
-
-          CPU="${{ matrix.cpu }}"
-          OS="${{ matrix.os }}"
-          TARGET="${CPU}-${OS}"
-          NATIVE="${{ matrix.native }}"
-
-          echo "Target: ${TARGET}"
-
-          if [ "$NATIVE" = "true" ]; then
-            CROSS_FPC="$PREFIX/lib/fpc/${FPC_VERSION}/ppca64"
-          else
-            case "$CPU" in
-              x86_64)  CROSS_FPC="$PREFIX/lib/fpc/${FPC_VERSION}/ppcrossx64" ;;
-              i386)    CROSS_FPC="$PREFIX/lib/fpc/${FPC_VERSION}/ppcross386" ;;
-              aarch64) CROSS_FPC="$PREFIX/lib/fpc/${FPC_VERSION}/ppca64" ;;
-            esac
-          fi
-
-          EXTRA_FLAGS=""
-          case "$OS" in
-            linux)
-              LIBDIR=$(find "$PWD/cross-libs/${CPU}-linux" -name "libc.so" -exec dirname {} \; | head -1)
-              if [ -z "$LIBDIR" ]; then echo "::error::libc.so not found in cross-libs/${CPU}-linux"; exit 1; fi
-              EXTRA_FLAGS="-XP${CPU}-linux- -Fl${LIBDIR}"
-              ;;
-            win32|win64)
-              EXTRA_FLAGS="-Xm"
-              ;;
-            darwin)
-              SDK_ROOT="$(xcrun --show-sdk-path)"
-              SDK_LIB="${SDK_ROOT}/usr/lib"
-              SDK_FRAMEWORKS="${SDK_ROOT}/System/Library/Frameworks"
-              EXTRA_FLAGS="-Fl${SDK_LIB} -k-F${SDK_FRAMEWORKS}"
-              ;;
-          esac
-
-          RTL_DIR="$PREFIX/lib/fpc/${FPC_VERSION}/units/${TARGET}/rtl"
-          RTL_EXTRA_DIR="$PREFIX/lib/fpc/${FPC_VERSION}/units/${TARGET}/rtl-extra"
-          OBJPAS_DIR="$PREFIX/lib/fpc/${FPC_VERSION}/units/${TARGET}/rtl-objpas"
-          GEN_DIR="$PREFIX/lib/fpc/${FPC_VERSION}/units/${TARGET}/rtl-generics"
-          FCL_DIR="$PREFIX/lib/fpc/${FPC_VERSION}/units/${TARGET}/fcl-process"
-          PASZLIB_DIR="$PREFIX/lib/fpc/${FPC_VERSION}/units/${TARGET}/paszlib"
-          HASH_DIR="$PREFIX/lib/fpc/${FPC_VERSION}/units/${TARGET}/hash"
-          FCL_BASE_SRC="$PREFIX/share/fpcsrc/packages/fcl-base/src"
-          FCL_NET_SRC="$PREFIX/share/fpcsrc/packages/fcl-net/src"
-          OPENSSL_SRC="$PREFIX/share/fpcsrc/packages/openssl/src"
-          HASH_FLAGS=""
-          if [ -d "$HASH_DIR" ]; then
-            HASH_FLAGS="-Fu${HASH_DIR}"
-            echo "hash units: $(find "$HASH_DIR" -maxdepth 1 -name '*.ppu' | wc -l | tr -d ' ') .ppu files"
-          fi
-          RTL_EXTRA_FLAGS=""
-          if [ -d "$RTL_EXTRA_DIR" ]; then
-            RTL_EXTRA_FLAGS="-Fu${RTL_EXTRA_DIR}"
-            echo "rtl-extra units: $(find "$RTL_EXTRA_DIR" -maxdepth 1 -name '*.ppu' | wc -l | tr -d ' ') .ppu files"
-          fi
-
-          require_dir() {
-            local dir="$1"
-            if [ ! -d "$dir" ]; then
-              echo "::error::Missing directory for ${TARGET}: ${dir}"
-              exit 1
-            fi
-          }
-
-          require_unit() {
-            local dir="$1"
-            local unit="$2"
-            if [ ! -f "$dir/${unit}.ppu" ]; then
-              echo "::error::Missing ${unit}.ppu in ${dir} for ${TARGET}"
-              exit 1
-            fi
-          }
-
-          require_dir "$PASZLIB_DIR"
-          PASZLIB_COUNT="$(find "$PASZLIB_DIR" -maxdepth 1 -name '*.ppu' | wc -l | tr -d ' ')"
-          echo "paszlib units: ${PASZLIB_COUNT} .ppu files"
-          for unit in strutils dateutils variants; do
-            require_unit "$OBJPAS_DIR" "$unit"
-          done
-          for unit in generics.collections generics.defaults; do
-            require_unit "$GEN_DIR" "$unit"
-          done
-          for unit in process pipes; do
-            require_unit "$FCL_DIR" "$unit"
-          done
-          # zdeflate backs the canonical tar.gz writer (ADR-0049); zinflate
-          # backs the gzip and zip readers.
-          for unit in zstream zdeflate zinflate; do
-            require_unit "$PASZLIB_DIR" "$unit"
-          done
-          if [ ! -f "$PASZLIB_DIR/crc.ppu" ] && [ ! -f "$HASH_DIR/crc.ppu" ]; then
-            echo "::error::Missing crc.ppu in paszlib/hash unit dirs for ${TARGET}"
+          reported=$(build/lwpt --version)
+          expected="lwpt ${GITHUB_REF_NAME#v}"
+          if [[ $reported != "$expected" ]]; then
+            echo "::error::Release binary reported '$reported', expected '$expected'"
             exit 1
-          fi
-          case "$OS" in
-            win32|win64) require_unit "$RTL_DIR" winsock2 ;;
-            *)
-              if [ ! -f "$RTL_DIR/sockets.ppu" ] && [ ! -f "$RTL_EXTRA_DIR/sockets.ppu" ]; then
-                echo "::error::Missing sockets.ppu in rtl/rtl-extra unit dirs for ${TARGET}"
-                exit 1
-              fi
-              ;;
-          esac
-
-          mkdir -p build/compiled
-
-          # Release-grade build: -O4 -dPRODUCTION -Xs -CX -XX -B.
-          # Same flag set as ci.yml's build stage, so a tagged commit's
-          # binary equals what CI produces — single artefact provenance.
-          # Keep both in sync.
-          echo "=== Building lwpt for ${TARGET} (release) ==="
-          # shellcheck disable=SC2086  # $EXTRA_FLAGS is intentionally word-split
-          "$CROSS_FPC" -T"${OS}" -O4 -dPRODUCTION -Xs -CX -XX -B \
-            -Sh \
-            -Fusource -Fisource \
-            -Fupackages/httpclient/source -Fipackages/httpclient/source \
-            -Fupackages/cli/source        -Fipackages/cli/source \
-            -Fupackages/semver/source     -Fipackages/semver/source \
-            -Fupackages/toml/source       -Fipackages/toml/source \
-            -Fupackages/testing/source    -Fipackages/testing/source \
-            -Fu"$RTL_DIR" $RTL_EXTRA_FLAGS -Fu"$OBJPAS_DIR" -Fu"$GEN_DIR" -Fu"$FCL_DIR" -Fu"$PASZLIB_DIR" $HASH_FLAGS \
-            -Fu"$FCL_BASE_SRC" -Fu"$FCL_NET_SRC" -Fu"$OPENSSL_SRC" \
-            -FU"build/compiled" -FE"build" \
-            $EXTRA_FLAGS \
-            -dFPC_SOFT_FPUX80 \
-            source/lwpt.pas
-
-          ls -la build/
-
-          # Validate stamp-from-tag on the native target (the only one
-          # executable on this build host). Version.inc is shared across
-          # all targets, so a correct native stamp proves it for the
-          # whole matrix. Guarded to tag pushes; skipped for cross
-          # targets (can't run a foreign binary) + manual dispatch.
-          if [ "$NATIVE" = "true" ] && [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
-            REPORTED="$(build/lwpt --version | head -1)"
-            EXPECTED="lwpt ${GITHUB_REF_NAME#v}"
-            echo "version check: reported='${REPORTED}' expected='${EXPECTED}'"
-            if [ "$REPORTED" != "$EXPECTED" ]; then
-              echo "::error::Release binary version mismatch: got '${REPORTED}', expected '${EXPECTED}' — stamp-from-tag failed"
-              exit 1
-            fi
           fi
 
       - name: Stage + strip binary
@@ -319,11 +177,6 @@ jobs:
         if: matrix.os == 'win64' || matrix.os == 'win32'
         run: |
           set -euo pipefail
-          # The checker is a HOST InstantFPC program that only reads the
-          # already-built PE + map. The cross toolchain in fpc-cross/ cannot
-          # link a host binary on this macOS runner (ld: library 'c' not
-          # found), so use a host-linkable FPC (brew puts instantfpc on PATH).
-          brew list fpc >/dev/null 2>&1 || brew install fpc
           instantfpc packages/httpclient/scripts/check-windows-tls-imports.pas \
             --self-test
           instantfpc packages/httpclient/scripts/check-windows-tls-imports.pas \
@@ -359,7 +212,7 @@ jobs:
           VERSION="${TAG#v}"
 
           # Pre-release iff the version contains a hyphen (`-rc.1`, `-alpha`).
-          if echo "$VERSION" | grep -q -- '-'; then
+          if [[ "$VERSION" == *-* ]]; then
             PRERELEASE=true
           else
             PRERELEASE=false
