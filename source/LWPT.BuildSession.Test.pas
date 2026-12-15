@@ -538,6 +538,11 @@ begin
   WriteText(FScratch + '/new.inc', 'const V = 1;');
   Expect<string>(FirstChangedInput(FScratch, Snapshot, Excluded))
     .ToBe(ExpandFileName(FScratch) + PathDelim + 'new.inc');
+
+  Excluded[0] := FScratch;
+  Snapshot := CaptureInputSnapshot(FScratch, Paths, Excluded);
+  WriteText(FScratch + '/new.inc', 'const V = 2;');
+  Expect<string>(FirstChangedInput(FScratch, Snapshot, Excluded)).ToBe('');
 end;
 
 procedure TLWPTBuildSessionTests.TestCaptureInputFileMatchesSnapshot;
