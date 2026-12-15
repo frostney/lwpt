@@ -1,0 +1,172 @@
+"""Exercise the release boundary with tiny platform-specific fixtures."""
+
+import hashlib
+from pathlib import Path
+import struct
+import tarfile
+import tempfile
+import unittest
+import warnings
+import zipfile
+
+import release_archives as release
+from targets import TARGETS, matrices
+
+
+VERSION = "0.10.1-rc.1"
+REVISION = "a" * 40
+EXPECTED = {
+    "aarch64-darwin": "macos-arm64.tar.gz",
+    "x86_64-darwin": "macos-x64.tar.gz",
+    "x86_64-linux": "linux-x64.tar.gz",
+    "aarch64-linux": "linux-arm64.tar.gz",
+    "x86_64-win64": "windows-x64.zip",
+    "i386-win32": "windows-x86.zip",
+}
+
+
+def stub(name):
+    cpu, system = name.split("-")
+    if system == "linux":
+        machine = 62 if cpu == "x86_64" else 183
+        return b"\x7fELF\x02\x01" + bytes(10) + struct.pack("<HH", 2, machine) + bytes(44)
+    if system == "darwin":
+        machine = 0x01000007 if cpu == "x86_64" else 0x0100000C
+        return b"\xcf\xfa\xed\xfe" + struct.pack("<III", machine, 0, 2) + bytes(16)
+    machine, magic = (0x8664, 0x20B) if cpu == "x86_64" else (0x14C, 0x10B)
+    return (b"MZ" + bytes(58) + struct.pack("<I", 64) + b"PE\0\0"
+            + struct.pack("<HHIIIHHH", machine, 1, 0, 0, 0, 2, 2, magic))
+
+
+class Archives(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.dist = self.root / "dist"
+        self.artifacts = self.root / "artifacts"
+        for name in EXPECTED:
+            binary = self.binary(name)
+            binary.parent.mkdir(parents=True)
+            binary.write_bytes(stub(name))
+
+    def binary(self, name):
+        return (self.artifacts / f"lwpt-release-{name}"
+                / ("lwpt.exe" if name.endswith(("win32", "win64")) else "lwpt"))
+
+    def package(self):
+        release.package(self.artifacts, self.dist, VERSION, REVISION)
+
+    def test_matrices(self):
+        full = matrices()
+        self.assertFalse(full["diagnostic"])
+        for key in ("build-matrix", "test-matrix"):
+            self.assertCountEqual([job["target"] for job in full[key]["include"]], EXPECTED)
+            one = matrices("x86_64-win64")[key]["include"]
+            self.assertEqual([job["target"] for job in one], ["x86_64-win64"])
+            self.assertNotIn("bootstrap-check", one[0])
+        with self.assertRaises(ValueError):
+            matrices("unknown")
+
+    def test_complete_release_and_checksums(self):
+        self.package()
+        prefix = f"lwpt-{VERSION}-"
+        sums = (self.dist / (prefix + "checksums.txt")).read_text().splitlines()
+        self.assertEqual(len(sums), 6)
+        self.assertCountEqual([line.split()[1] for line in sums],
+                              [prefix + suffix for suffix in EXPECTED.values()])
+        for line in sums:
+            digest, name = line.split("  ")
+            self.assertEqual(digest, hashlib.sha256((self.dist / name).read_bytes()).hexdigest())
+        with tarfile.open(self.dist / (prefix + EXPECTED["x86_64-linux"])) as tar:
+            folder = prefix + "linux-x64/"
+            self.assertEqual(tar.getmember(folder + "lwpt").mode, 0o755)
+            text = tar.extractfile(folder + "README.md").read().decode()
+            self.assertIn("docs/user/consumer-guide.md", text)
+            self.assertIn(REVISION, text)
+            self.assertIn("fpc @lwpt.cfg source/hello.pas", text)
+            self.assertIn(folder + "llms.txt", tar.getnames())
+
+    def test_invalid_checksums_and_stray_publication_files(self):
+        self.package()
+        path = self.dist / f"lwpt-{VERSION}-checksums.txt"
+        original = path.read_text()
+        first, rest = original.split("\n", 1)
+        for message, data in (("missing", rest), ("duplicate", original + first),
+                              ("incorrect", "0" * 64 + original[64:])):
+            with self.subTest(message=message):
+                path.write_text(data)
+                with self.assertRaisesRegex(ValueError, message):
+                    release.verify_distribution(self.dist, VERSION)
+        path.write_text(original)
+        (self.dist / "lwpt-unexpected.zip").touch()
+        with self.assertRaisesRegex(ValueError, "unexpected"):
+            release.verify_distribution(self.dist, VERSION)
+
+    def test_truncated_headers_and_non_executables(self):
+        for name in EXPECTED:
+            header = stub(name)
+            with self.subTest(name=name):
+                self.assertEqual(release.identify(header), name)
+                self.assertIsNone(release.identify(header[:-1]))
+                changed = bytearray(header)
+                if name.endswith("linux"):
+                    changed[16] = 1  # relocatable object
+                elif name.endswith("darwin"):
+                    changed[12] = 1  # Mach-O object
+                else:
+                    changed[87] = 0x20  # DLL
+                self.assertIsNone(release.identify(changed))
+
+    def test_empty_binary(self):
+        self.binary("aarch64-darwin").write_bytes(b"")
+        with self.assertRaisesRegex(ValueError, "wrong architecture"):
+            self.package()
+
+    def test_missing_win32(self):
+        missing = self.binary("i386-win32")
+        missing.unlink()
+        missing.parent.rmdir()
+        with self.assertRaisesRegex(ValueError, "i386-win32"):
+            self.package()
+
+    def test_wrong_architecture(self):
+        self.binary("x86_64-linux").write_bytes(stub("aarch64-linux"))
+        with self.assertRaisesRegex(ValueError, "wrong architecture"):
+            self.package()
+
+    def test_extra_binary(self):
+        self.binary("x86_64-win64").with_name("lwpt").write_bytes(b"unexpected")
+        with self.assertRaisesRegex(ValueError, "expected only"):
+            self.package()
+
+    def test_duplicate_or_missing_zip_entry(self):
+        target = next(t for t in TARGETS if t.name == "i386-win32")
+        path = self.root / "fixture.zip"
+        members = {"lwpt.exe": stub(target.name), "README.md": b""}
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr("lwpt.exe", members["lwpt.exe"])
+        with self.assertRaisesRegex(ValueError, "missing"):
+            release.verify_archive(path, members, "lwpt.exe", target)
+        with warnings.catch_warnings(), zipfile.ZipFile(path, "a") as archive:
+            warnings.simplefilter("ignore", UserWarning)
+            archive.writestr("lwpt.exe", members["lwpt.exe"])
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            release.verify_archive(path, members, "lwpt.exe", target)
+
+    def test_missing_local_link_or_heading(self):
+        for name in release.DOCUMENTS:
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("# Present\n")
+        readme = self.root / "README.md"
+        for link in ("missing.md", "CONTEXT.md#absent",
+                     release.RAW + "/main/missing.md",
+                     release.REPO + "/blob/main/CONTEXT.md#absent"):
+            readme.write_text(f"[broken]({link})")
+            with self.assertRaisesRegex(ValueError, "missing"):
+                release.documents(self.root, REVISION)
+
+
+if __name__ == "__main__":
+    unittest.main()

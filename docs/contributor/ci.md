@@ -303,11 +303,16 @@ Triggers on tags matching `v?N.N.N` or `v?N.N.N-*` (e.g. `0.1.0`, `0.1.0-rc.1` �
 The pipeline runs:
 
 1. **`toolchain`** — reuses `toolchain.yml` via `workflow_call`. Cache hit ⇒ instant; cold ⇒ ~30 min rebuild on `macos-latest`.
-2. **`build`** — six-target matrix, identical to `ci.yml`'s `build` stage, so the tagged binary equals the CI-validated binary.
-3. **`publish`** — waits for approval through the protected `release`
-   environment, packages each target as an archive, generates SHA-256
-   checksums, extracts that tag's notes from the committed `CHANGELOG.md`, and
-   creates the GitHub Release with all archives + the checksums file attached.
+2. **`targets` and `build`** use [the same six targets](../../.github/ci/targets.py)
+   and compiler script as CI. Release builds stamp the tag's version.
+3. **`publish`** waits for approval through the protected `release`
+   environment. The [packaging script](../../.github/ci/release_archives.py)
+   requires one binary for each target. It reopens each archive to check
+   every member, the executable header and architecture, and Unix execute
+   permissions. It then checks the exact archive names and one SHA-256
+   digest per archive. The job extracts the Linux x64 build and runs the
+   starter from the consumer guide. Only then does it publish the archives,
+   checksums and release notes from `CHANGELOG.md`.
 4. **`install-smoke`** — runs `scripts/install.sh` against the published
    release and checks the reported version.
 5. **`registry-container-smoke`** — builds the example registry image from
@@ -330,8 +335,21 @@ The pipeline runs:
 Each archive contains a single top-level directory `lwpt-<version>-<display>/` with:
 
 - The `lwpt` binary (or `lwpt.exe` on Windows)
-- `README.md`, `CONTEXT.md`, `CONTRIBUTING.md`, `AGENTS.md`
-- `docs/contributor/quick-start.md`, `docs/contributor/architecture.md` and `docs/user/build-system.md`
+- `README.md`, `CONTEXT.md`, `CONTRIBUTING.md`, `AGENTS.md` and `llms.txt`
+- `docs/contributor/quick-start.md` and `docs/contributor/architecture.md`
+- `docs/user/build-system.md` and `docs/user/consumer-guide.md`
+
+The packager checks relative links and heading anchors against the checkout.
+Links within that set of files stay local. Other project links point at the
+release commit. Third-party links must use HTTPS. The offline package checks
+do not depend on third-party site availability.
+
+Run `python3 -m unittest discover -s .github/ci -p test_release_archives.py`
+to exercise the archive fixtures. To inspect a local release, place the six
+build outputs under `artifacts/lwpt-release-<target>/` and run
+`python3 .github/ci/release_archives.py 0.10.1 "$(git rev-parse HEAD)"`
+from a clean checkout without a `dist/` directory. This writes local
+archives and checksums without publishing a release.
 
 #### Install scripts
 
@@ -404,8 +422,11 @@ CI again on the same ref and confirm the cache hit and six native test jobs.
 ## Adding a new target
 
 1. Add the target to `toolchain.yml`'s `build_target` invocations.
-2. In `ci.yml`'s `validate-inputs` job, add it to the `BUILD` and `TEST` JSON matrices, in both the default list and the single-target diagnostic branch, and to the diagnostic allow-lists above them. The `TEST` entry maps it to a GitHub Actions runner. A target with native tests also goes in `diagnostic.yml`'s `diagnostic_target` choices, or the diagnostic dispatch cannot select it.
-3. In `release.yml`, add it to the build matrix with its `cpu`, `os` and `display` name, and to the `DISPLAY` map and the `targets` array in the "Package per-target archives" step. A target missing from `targets` is built but silently never packaged.
+2. Add its build and test settings, installer and archive name to
+   [targets.py](../../.github/ci/targets.py). Adjust the target count and
+   extend the architecture checks and release fixtures.
+3. Update the diagnostic allowlist in `ci.yml` and `diagnostic.yml` if the
+   target supports a diagnostic slice. Check both install scripts.
 4. Check that the changed toolchain recipe builds cold and restores on a second run.
 5. Update the targets table above.
 

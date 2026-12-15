@@ -2,8 +2,9 @@
 
 A small, dependency-light toolkit for FreePascal / Delphi projects.
 One executable, fifteen command families, driven by a single `lwpt.toml`
-manifest. Zero-install by default — `git clone && fpc @lwpt.cfg`
-builds a project without running `lwpt install` first.
+manifest. After cloning a project with committed dependencies, give FPC
+the response file and your entry point. For the [starter](docs/user/consumer-guide.md#scaffold-a-cli-with-a-native-test),
+`fpc @lwpt.cfg source/hello.pas` builds the program without an install step.
 
 ```text
 lwpt init      scaffold a new project or adopt an existing manifest   [--adopt]

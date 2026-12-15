@@ -39,8 +39,21 @@ jobs:
   toolchain:
     uses: ./.github/workflows/toolchain.yml
 
+  targets:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      build-matrix: ${{ steps.route.outputs.build-matrix }}
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+      - id: route
+        run: python3 .github/ci/targets.py >> "$GITHUB_OUTPUT"
+
   build:
-    needs: toolchain
+    needs: [targets, toolchain]
     runs-on: macos-latest
     env:
       # Sourced from toolchain.yml (the single source of truth) so the
@@ -48,33 +61,7 @@ jobs:
       FPC_VERSION: ${{ needs.toolchain.outputs.fpc-version }}
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - target: aarch64-darwin
-            cpu: aarch64
-            os: darwin
-            display: macos-arm64
-            native: true
-          - target: x86_64-darwin
-            cpu: x86_64
-            os: darwin
-            display: macos-x64
-          - target: x86_64-linux
-            cpu: x86_64
-            os: linux
-            display: linux-x64
-          - target: aarch64-linux
-            cpu: aarch64
-            os: linux
-            display: linux-arm64
-          - target: x86_64-win64
-            cpu: x86_64
-            os: win64
-            display: windows-x64
-          - target: i386-win32
-            cpu: i386
-            os: win32
-            display: windows-x86
+      matrix: ${{ fromJSON(needs.targets.outputs.build-matrix) }}
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
@@ -234,97 +221,31 @@ jobs:
           path: artifacts/
           pattern: lwpt-release-*
 
-      - name: Package per-target archives
+      - name: Package and verify the complete release
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
         run: |
           set -euo pipefail
-          VERSION="${{ steps.ver.outputs.version }}"
+          python3 .github/ci/release_archives.py "$VERSION" "$GITHUB_SHA"
+          (cd dist && sha256sum --strict --check "lwpt-$VERSION-checksums.txt")
 
-          declare -A DISPLAY=(
-            ["aarch64-darwin"]="macos-arm64"
-            ["x86_64-darwin"]="macos-x64"
-            ["x86_64-linux"]="linux-x64"
-            ["aarch64-linux"]="linux-arm64"
-            ["x86_64-win64"]="windows-x64"
-            ["i386-win32"]="windows-x86"
-          )
-
-          targets=("aarch64-darwin" "x86_64-darwin" "x86_64-linux" "aarch64-linux" "x86_64-win64" "i386-win32")
-
-          mkdir -p dist
-
-          for target in "${targets[@]}"; do
-            artefact_dir="artifacts/lwpt-release-${target}"
-            if [ ! -d "$artefact_dir" ]; then
-              echo "::warning::Skipping $target (no artefact present)"
-              continue
-            fi
-
-            display="${DISPLAY[$target]}"
-            archive_base="lwpt-${VERSION}-${display}"
-            pkg_dir="dist/${archive_base}"
-            mkdir -p "$pkg_dir"
-
-            # Binary (Windows ships .exe, Unix ships extension-less).
-            if [ -f "$artefact_dir/lwpt.exe" ]; then
-              cp "$artefact_dir/lwpt.exe" "$pkg_dir/"
-            elif [ -f "$artefact_dir/lwpt" ]; then
-              cp "$artefact_dir/lwpt" "$pkg_dir/"
-              chmod +x "$pkg_dir/lwpt"
-            else
-              echo "::error::No lwpt binary inside $artefact_dir"
-              exit 1
-            fi
-
-            # Bundle docs the installer scripts and humans alike will look at.
-            for f in README.md CONTEXT.md CONTRIBUTING.md AGENTS.md; do
-              if [ -f "$f" ]; then cp "$f" "$pkg_dir/"; fi
-            done
-            # Keep the user/ and contributor/ layout so the bundled
-            # README.md, CONTRIBUTING.md and quick start links resolve.
-            mkdir -p "$pkg_dir/docs/contributor" "$pkg_dir/docs/user"
-            cp docs/contributor/quick-start.md "$pkg_dir/docs/contributor/" 2>/dev/null || true
-            cp docs/contributor/architecture.md "$pkg_dir/docs/contributor/" 2>/dev/null || true
-            cp docs/user/build-system.md "$pkg_dir/docs/user/" 2>/dev/null || true
-
-            cd dist
-            # Format per target: zip for Windows, tar.gz for Unix.
-            # Match the target's suffix anchored ("-win64" / "-win32")
-            # rather than the substring "win" — `*win*` accidentally
-            # matches `darwin` because "darwin" contains "win", which
-            # earlier produced .zip artefacts on macOS instead of the
-            # expected .tar.gz the install scripts download.
-            case "$target" in
-              *-win64|*-win32) zip -qr "${archive_base}.zip" "${archive_base}" ;;
-              *)               tar -czf "${archive_base}.tar.gz" "${archive_base}" ;;
-            esac
-            cd ..
-
-            rm -rf "$pkg_dir"
-          done
-
-          echo ""
-          echo "=== Release archives ==="
-          ls -la dist/
-
-      - name: Generate SHA-256 checksums
+      - name: Build and run the starter with the packaged Linux executable
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
         run: |
           set -euo pipefail
-          cd dist
-          sums_tmp="$(mktemp)"
-          # Globs are restricted to the archive extensions so the checksums
-          # file (lwpt-<v>-checksums.txt) is never hashed against itself.
-          if command -v sha256sum >/dev/null 2>&1; then
-            sha256sum lwpt-*.tar.gz lwpt-*.zip > "$sums_tmp" 2>/dev/null || true
-          else
-            shasum -a 256 lwpt-*.tar.gz lwpt-*.zip > "$sums_tmp" 2>/dev/null || true
-          fi
-          if [ ! -s "$sums_tmp" ]; then
-            echo "::error::No archives found to checksum in dist/"
-            ls -la
-            exit 1
-          fi
-          mv "$sums_tmp" "lwpt-${{ steps.ver.outputs.version }}-checksums.txt"
-          cat "lwpt-${{ steps.ver.outputs.version }}-checksums.txt"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fp-compiler
+          work=$(mktemp -d)
+          tar -xzf "dist/lwpt-$VERSION-linux-x64.tar.gz" -C "$work"
+          exe="$work/lwpt-$VERSION-linux-x64/lwpt"
+          test "$("$exe" --version)" = "lwpt $VERSION"
+          mkdir "$work/hello"
+          cd "$work/hello"
+          "$exe" init --yes
+          "$exe" install
+          fpc @lwpt.cfg source/hello.pas
+          test "$(./source/hello)" = "hello from hello"
 
       - name: Extract release notes from CHANGELOG.md
         run: |
