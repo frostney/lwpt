@@ -2125,8 +2125,8 @@ begin
       CacheContext.ConfigurationPath := ResolveCfgFile(Man);
       CacheContext.ModulesPath := ModulesRoot;
       if Length(Man.BuildEntries) > 0 then
-        AddDeclaredOutputs(Man, '', CompilerDriver.DefaultArtifactOS(TestTarget),
-          CacheContext.ExcludedPaths);
+        AddDeclaredOutputs(Man, CompilerSelection, '',
+          CompilerDriver.DefaultArtifactOS(TestTarget), CacheContext.ExcludedPaths);
       n := Length(CacheContext.ExcludedPaths);
       SetLength(CacheContext.ExcludedPaths, n + 1);
       CacheContext.ExcludedPaths[n] := Session.SessionsRoot;

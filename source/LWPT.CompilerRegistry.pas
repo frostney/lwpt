@@ -59,8 +59,8 @@ type
       TLWPTCompilerDriver;
     function FindManifestProfile(const AName: string;
       out AProfile: TLWPTCompilerProfile): Boolean;
-    function ResolveProfileName(const ABuildEntryProfile: string): string;
   public
+    function ResolveProfileName(const ABuildEntryProfile: string): string;
     constructor Create(const AManifest: TManifest;
       const AProjectRoot: string; const AHost: TLWPTCompilerHost = nil);
     destructor Destroy; override;

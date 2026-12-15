@@ -14,6 +14,7 @@ uses
 
   LWPT.BuildRequest,
   LWPT.CompilerDriver,
+  LWPT.CompilerRegistry,
   LWPT.Core,
   LWPT.HookRuns,
   LWPT.Manifest;
@@ -41,7 +42,8 @@ function  CreatePascalCompilerProcess(const ASrcFile: string;
   const ADriver: TLWPTCompilerDriver;
   const AConfigurationFile: string = CFG_FILE): TProcess;
 procedure AddDeclaredOutputs(const AMan: TManifest;
-  const AProfile, ADefaultOS: string; var APaths: TStringArray);
+  const ASelection: TLWPTCompilerSelection; const AProfile, ADefaultOS: string;
+  var APaths: TStringArray);
 procedure AppendCompilerEnvironmentSearchPaths(
   var AUnitPaths, AIncludePaths: TStringArray);
 { True when AHook must run: it declares no staleness gate (inputs plus
@@ -106,18 +108,18 @@ begin
 end;
 
 procedure AddDeclaredOutputs(const AMan: TManifest;
-  const AProfile, ADefaultOS: string; var APaths: TStringArray);
+  const ASelection: TLWPTCompilerSelection; const AProfile, ADefaultOS: string;
+  var APaths: TStringArray);
 var
   i: Integer;
   Entry: TLWPTBuildEntry;
   OutputPath, TargetOS, Profile, Active: string;
 begin
-  Active := AProfile;
-  if Active = '' then Active := AMan.CompilerDefault;
+  Active := ASelection.ResolveProfileName(AProfile);
   SetLength(APaths, Length(AMan.BuildEntries));
   for i := 0 to High(AMan.BuildEntries) do
   begin
-    { Every selected entry already carries its resolved driver output. }
+    { Jobs already dispatched carry their actual driver outputs. }
     if APaths[i] <> '' then Continue;
     Entry := AMan.BuildEntries[i];
     OutputPath := Entry.Output;
@@ -125,11 +127,10 @@ begin
     if Entry.HasTarget then TargetOS := Entry.Target.OS
     else
     begin
-      Profile := Entry.CompilerProfile;
-      if Profile = '' then Profile := AMan.CompilerDefault;
+      Profile := ASelection.ResolveProfileName(Entry.CompilerProfile);
       TargetOS := '';
       if SameText(Active, Profile) then TargetOS := ADefaultOS;
-      { Never run a different, unselected profile to guess its suffix.
+      { Never probe another profile or a blocked entry to guess its suffix.
         When that suffix is unknown, retain both possible inputs. }
       if (TargetOS = '') and (ExtractFileExt(OutputPath) = '') then Continue;
     end;
