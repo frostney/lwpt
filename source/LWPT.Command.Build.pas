@@ -69,7 +69,7 @@ function CmdBuild(const AManifestPath: string;
   const ACompilerHost: TLWPTCompilerHost): Integer; overload;
 
 function ListBuild(const AManifestPath: string;
-  const AEntryNames: array of string; AJSON: Boolean): Integer;
+  const AEntryNames: array of string; const AJSON: Boolean): Integer;
 
 implementation
 
@@ -571,9 +571,7 @@ var
 begin
   for i := 0 to High(AMan.BuildEntries) do
   begin
-    OutputPath := AMan.BuildEntries[i].Output;
-    if OutputPath = '' then
-      OutputPath := ChangeFileExt(AMan.BuildEntries[i].Source, '');
+    OutputPath := DeclaredOutputBase(AMan.BuildEntries[i]);
     {$IFDEF MSWINDOWS}
     if (OutputPath <> '') and (ExtractFileExt(OutputPath) = '') then
       OutputPath := OutputPath + '.exe';
@@ -600,10 +598,7 @@ begin
     DependencyIndex := FindBuildEntryIndex(AMan.BuildEntries,
       AEntry.Depends[i]);
     if DependencyIndex < 0 then Continue;
-    OutputPath := AMan.BuildEntries[DependencyIndex].Output;
-    if OutputPath = '' then
-      OutputPath := ChangeFileExt(
-        AMan.BuildEntries[DependencyIndex].Source, '');
+    OutputPath := DeclaredOutputBase(AMan.BuildEntries[DependencyIndex]);
     {$IFDEF MSWINDOWS}
     if (OutputPath <> '') and (ExtractFileExt(OutputPath) = '') then
       OutputPath := OutputPath + '.exe';
@@ -714,9 +709,7 @@ begin
     Exit(False);
 
   Request := Default(TLWPTBuildPublicationRequest);
-  OutBin := T.Output;
-  if OutBin = '' then
-    OutBin := ChangeFileExt(T.Source, '');
+  OutBin := DeclaredOutputBase(T);
   if T.HasTarget then
     Request.BuildRequest := ADriver.CreateBuildRequestForTarget(T.Source,
       OutBin, T.Target)
@@ -1331,7 +1324,7 @@ begin
 end;
 
 function ListBuild(const AManifestPath: string;
-  const AEntryNames: array of string; AJSON: Boolean): Integer;
+  const AEntryNames: array of string; const AJSON: Boolean): Integer;
 var
   Man: TManifest;
   Selected: TLWPTBooleanArray;

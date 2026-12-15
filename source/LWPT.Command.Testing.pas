@@ -29,11 +29,14 @@ function CmdTest(const AManifestPath: string;
   const AUseCache: Boolean = True): Integer; overload;
 
 function ListTests(const AManifestPath: string;
-  const ASelectors: TStrings; AJSON: Boolean): Integer;
+  const ASelectors: TStrings; const AJSON: Boolean): Integer;
 
 implementation
 
 uses
+  {$IFDEF UNIX}
+  BaseUnix,
+  {$ENDIF}
   Process,
   SysUtils,
 
@@ -250,29 +253,55 @@ end;
 procedure CollectTestFiles(const ADir: string; AList: TStringList;
   const AIgnore: TLWPTGitIgnore);
 var
-  Search: TSearchRec;
-  Base, Path: string;
+  Base: string;
+  {$IFDEF UNIX}
+  Directory: pDir;
+  Entry: pDirent;
+  Attr: LongInt;
+  Name: string;
+  {$ELSE}
+  Entry: TLWPTDirectoryEntry;
+  {$ENDIF}
+
+  procedure Visit(const AName: string; const AAttr: LongInt);
+  var Path: string;
+  begin
+    Path := Base + AName;
+    if (AAttr and faDirectory) <> 0 then
+    begin
+      if not IsExcludedDir(AName)
+         and not AIgnore.IsNestedRepository(Path)
+         and not AIgnore.IsIgnored(Path, True) then
+        CollectTestFiles(Path, AList, AIgnore);
+    end
+    else if IsTestSourcePath(AName) and not AIgnore.IsIgnored(Path, False) then
+      AList.Add(Path);
+  end;
+
 begin
-  Base := IncludeTrailingPathDelimiter(ExpandFileName(ADir));
-  if FindFirst(Base + '*', faAnyFile, Search) <> 0 then Exit;
+  Base := IncludeTrailingPathDelimiter(ADir);
+  {$IFDEF UNIX}
+  { FindFirst trims through the last backslash in a Unix name in FPC
+    3.2.2. Read native directory entries without changing the process-wide
+    directory separator set. }
+  Directory := FpOpenDir(PChar(ADir));
+  if Directory = nil then Exit;
   try
     repeat
-      if (Search.Name = '.') or (Search.Name = '..') then Continue;
-      Path := Base + Search.Name;
-      if (Search.Attr and faDirectory) <> 0 then
-      begin
-        if not IsExcludedDir(Search.Name)
-           and not AIgnore.IsNestedRepository(Path)
-           and not AIgnore.IsIgnored(Path, True) then
-          CollectTestFiles(Path, AList, AIgnore);
-      end
-      else if IsTestSourcePath(Search.Name)
-        and not AIgnore.IsIgnored(Path, False) then
-        AList.Add(Path);
-    until FindNext(Search) <> 0;
+      Entry := FpReadDir(Directory^);
+      if Entry = nil then Break;
+      Name := StrPas(PChar(@Entry^.d_name[0]));
+      if (Name = '.') or (Name = '..') then Continue;
+      Attr := FileGetAttr(Base + Name);
+      if Attr <> -1 then Visit(Name, Attr);
+    until False;
   finally
-    FindClose(Search);
+    FpCloseDir(Directory^);
   end;
+  {$ELSE}
+  for Entry in ListDirectoryEntries(ADir, '*', faAnyFile) do
+    Visit(Entry.Name, Entry.Attr);
+  {$ENDIF}
 end;
 
 function SelectorEscapesProject(const ASelector: string): Boolean; inline;
@@ -281,10 +310,26 @@ begin
 end;
 
 function TestRelativePath(const AProjectRoot, ATestPath: string): string;
+var
+  Prefix: string;
 begin
-  Result := ExtractRelativePath(
-    IncludeTrailingPathDelimiter(AProjectRoot), ATestPath);
-  Result := CanonicalPathGlob(Result);
+  Prefix := IncludeTrailingPathDelimiter(AProjectRoot);
+  { ExtractRelativePath can drop a prefix ending in a literal backslash on
+    Unix and compares directory names without case. Walk back only as far
+    as a sibling unit root needs and keep the actual filename bytes. }
+  {$IFDEF UNIX}
+  Result := '';
+  while (Length(Prefix) > 1) and (Copy(ATestPath, 1, Length(Prefix)) <> Prefix) do
+  begin
+    Delete(Prefix, Length(Prefix), 1);
+    SetLength(Prefix, LastDelimiter('/', Prefix));
+    Result := Result + '../';
+  end;
+  Result := Result + Copy(ATestPath, Length(Prefix) + 1, MaxInt);
+  {$ELSE}
+  Result := CanonicalTreeHashPath(ExtractRelativePath(Prefix, ATestPath),
+    PathDelim);
+  {$ENDIF}
 end;
 
 procedure SelectTestFiles(const AProjectRoot: string;
@@ -380,8 +425,7 @@ begin
   end;
   { Match the complete-discovery path's established case-insensitive
     deterministic order after exact-path deduplication. }
-  ASelected.CaseSensitive := False;
-  ASelected.Sort;
+  ASelected.CustomSort(@TreeHashPathCompare);
 end;
 
 procedure CopyCurrentEnvironment(AEnvironment: TStrings);
@@ -1872,8 +1916,7 @@ begin
   Separator := '';
   for i := 0 to High(FJobs) do
   begin
-    DisplayPath := CanonicalPathGlob(ExtractRelativePath(
-      IncludeTrailingPathDelimiter(AProjectRoot), FJobs[i].Source));
+    DisplayPath := TestRelativePath(AProjectRoot, FJobs[i].Source);
     if FJobs[i].Status <> tjsPassed then
       raise ELWPTError.CreateFmt(
         'test inventory failed for "%s": %s',
@@ -1902,8 +1945,7 @@ begin
     SeenPaths.CaseSensitive := True;
     for i := 0 to High(FJobs) do
     begin
-      DisplayPath := CanonicalPathGlob(ExtractRelativePath(
-        IncludeTrailingPathDelimiter(AProjectRoot), FJobs[i].Source));
+      DisplayPath := TestRelativePath(AProjectRoot, FJobs[i].Source);
       SeenPaths.Add(DisplayPath);
       if not FExpectedInventory.Resolve(DisplayPath, OSName, Architecture,
         ExpectedSuites, ExpectedCases) then
@@ -1967,9 +2009,7 @@ var
 begin
   for i := 0 to High(AMan.BuildEntries) do
   begin
-    OutputPath := AMan.BuildEntries[i].Output;
-    if OutputPath = '' then
-      OutputPath := ChangeFileExt(AMan.BuildEntries[i].Source, '');
+    OutputPath := DeclaredOutputBase(AMan.BuildEntries[i]);
     {$IFDEF MSWINDOWS}
     if (OutputPath <> '') and (ExtractFileExt(OutputPath) = '') then
       OutputPath := OutputPath + '.exe';
@@ -2034,21 +2074,27 @@ begin
 end;
 
 procedure ChooseTests(const AManifest: TManifest; const AProjectRoot: string;
-  const ASelectors: TStrings; ADiscovered, ATests: TStringList);
+  const ASelectors: TStrings; const ADiscovered, ATests: TStringList);
 var
   Ignore: TLWPTGitIgnore;
-  NestedRepository: string;
+  NestedRepository, UnitRoot: string;
   i: Integer;
 begin
   Ignore := TLWPTGitIgnore.Create(AProjectRoot);
   try
+    { One project walk enforces every ancestor's exclusions. Starting a
+      second walk inside build/ or an ignored parent would bypass them.
+      A declared sibling unit directory still needs its own walk. }
+    CollectTestFiles(AProjectRoot, ADiscovered, Ignore);
     for i := 0 to High(AManifest.Units) do
-      if not Ignore.FindNestedRepository(AManifest.Units[i], NestedRepository) then
-        CollectTestFiles(AManifest.Units[i], ADiscovered, Ignore);
-    CollectTestFiles('.', ADiscovered, Ignore);
-    for i := 0 to ADiscovered.Count - 1 do
-      ADiscovered[i] := ExpandFileName(ADiscovered[i]);
-    ADiscovered.Sort;
+    begin
+      UnitRoot := ResolveProjectPath(AProjectRoot, AManifest.Units[i]);
+      if PathContains(AProjectRoot, UnitRoot) then Continue;
+      if not IsExcludedDir(ExtractFileName(ExcludeTrailingPathDelimiter(UnitRoot)))
+         and not Ignore.FindNestedRepository(UnitRoot, NestedRepository) then
+        CollectTestFiles(UnitRoot, ADiscovered, Ignore);
+    end;
+    ADiscovered.CustomSort(@TreeHashPathCompare);
     for i := ADiscovered.Count - 1 downto 1 do
       if ADiscovered[i] = ADiscovered[i - 1] then ADiscovered.Delete(i);
     SelectTestFiles(AProjectRoot, ADiscovered, ASelectors, ATests, Ignore);
@@ -2058,7 +2104,7 @@ begin
 end;
 
 function ListTests(const AManifestPath: string;
-  const ASelectors: TStrings; AJSON: Boolean): Integer;
+  const ASelectors: TStrings; const AJSON: Boolean): Integer;
 var
   Man: TManifest;
   ProjectRoot: string;

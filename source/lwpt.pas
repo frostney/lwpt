@@ -983,13 +983,13 @@ begin
     BuildOpts[4] := TFlagOption.Create('no-cache',
       'Compile without reading or writing reusable build results');
     BuildOpts[5] := TFlagOption.Create('list',
-      'Show entries and prerequisites without compiling or running hooks');
+      'List entries and prerequisites without setup. Accepts entry names and --json only');
     BuildOpts[6] := TFlagOption.Create('json',
       'With --list, print one versioned JSON object');
     Registry.Add(TSubcommand.Create('build',
       'Compile manifest build entries',
-      '[entry...] [--mode dev|release] [--clean] [--jobs N] [--verbose] '
-        + '[--no-cache] [--list [--json]]',
+      '[entry...] [--list [--json] | [--mode dev|release] [--clean] [--jobs N] [--verbose] '
+        + '[--no-cache]]',
       @HandleBuild, BuildOpts));
 
     SetLength(FormatOpts, 1);
@@ -1018,13 +1018,13 @@ begin
     TestOpts[4] := TFlagOption.Create('no-cache',
       'Compile without reading or writing reusable test executables');
     TestOpts[5] := TFlagOption.Create('list',
-      'Show matching files without compiling, running hooks or running tests');
+      'List matching files without setup. Accepts selectors and --json only');
     TestOpts[6] := TFlagOption.Create('json',
       'With --list, print one versioned JSON object');
     Registry.Add(TSubcommand.Create('test',
       'Discover and run *.Test.pas files',
-      '[selector...] [--jobs N] [--bail N] [--verbose] '
-        + '[--inventory] [--no-cache] [--list [--json]]',
+      '[selector...] [--list [--json] | [--jobs N] [--bail N] [--verbose] '
+        + '[--inventory] [--no-cache]]',
       @HandleTest, TestOpts));
 
     SetLength(RepairOpts, 0);

@@ -71,7 +71,10 @@ confirm a source will compile or predict what a hook might generate.
   Each entry shows its name, source, declared output base, compiler profile,
   target, hook names and direct dependencies. Entries selected only as
   prerequisites have `requested: false`. Output suffixes and defaults
-  can depend on the compiler and remain unresolved.
+  can depend on the compiler and remain unresolved. An unresolved
+  `compilerProfile` or `target` is `null`. An explicit target is an object
+  with `os`, `architecture`, `abi` and `environment` strings. An empty
+  ABI or environment means the entry omitted that qualifier.
 - `test` includes `pretest`, `posttest`, the full `discovered` count and
   the selected `programs` as unique project-relative paths. An empty
   unfiltered project returns an empty array. Use `test --inventory` to
@@ -134,7 +137,7 @@ lwpt-testing = { source = "source/lwpt.pas",
 The `lwpt-testing` entry compiles the test-seam binary
 ([ADR-0044](../adr/0044-test-seams-only-in-test-builds.md)); the manifest's
 `[prebuild]` hook stamps `source/Version.inc` and its `[pretest]` hook
-rebuilds `lwpt-testing` before every `lwpt test`.
+rebuilds `lwpt-testing` before test execution. Listing skips both hooks.
 
 `./build/lwpt build` first probes and validates the requested target, then the
 FPC driver produces:
@@ -379,7 +382,7 @@ LWPT's own `lwpt.toml` is the reference: two build entries, `lwpt` and `lwpt-tes
 
 ## Session staging and public outputs
 
-Every `lwpt build` and `lwpt test` invocation creates a unique build-session
+Each build or test execution creates a unique build-session
 directory. The storage root is selected in this order: `LWPT_SESSION_DIR`,
 `[lwpt].sessions-dir`, then `.lwpt/sessions/`. The default remains
 `.lwpt/sessions/s-<pid>-<timestamp>-<counter>-<n>/` (PID and

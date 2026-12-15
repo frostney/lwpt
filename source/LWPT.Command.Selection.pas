@@ -12,12 +12,13 @@ uses
 
   LWPT.Manifest;
 
+function ListingText(const AValue: string): string;
 function ScriptName(const AHook: THook): string;
 procedure ShowBuildSelection(const AManifest: TManifest;
   const ASelected: array of Boolean; const ARequested: array of string;
-  AJSON: Boolean);
+  const AJSON: Boolean);
 procedure ShowTestSelection(const AManifest: TManifest;
-  ADiscovered: Integer; APrograms: TStrings; AJSON: Boolean);
+  const ADiscovered: Integer; const APrograms: TStrings; const AJSON: Boolean);
 
 implementation
 
@@ -29,6 +30,26 @@ uses
 
 const
   SelectionHeader = '{"schema":"' + PROGRAM_NAME + '.selection","version":1';
+
+function ListingText(const AValue: string): string;
+begin
+  Result := BoundedSingleLine(AValue, Length(AValue));
+end;
+
+function ProfileJSON(const AProfile: string): string;
+begin
+  if AProfile = '' then Exit('null');
+  Result := JSONString(AProfile);
+end;
+
+function TargetJSON(const AEntry: TLWPTBuildEntry): string;
+begin
+  if not AEntry.HasTarget then Exit('null');
+  Result := '{"os":' + JSONString(AEntry.Target.OS)
+    + ',"architecture":' + JSONString(AEntry.Target.Architecture)
+    + ',"abi":' + JSONString(AEntry.Target.ABI)
+    + ',"environment":' + JSONString(AEntry.Target.Environment) + '}';
+end;
 
 function HookNames(const AHooks: THookArray): string;
 var
@@ -47,11 +68,11 @@ var
   Launcher, Script: string;
 begin
   Result := '';
-  Launcher := ExtractFileName(AHook.RawCommand);
+  Launcher := ExtractFileName(AHook.Runnable.Command);
   if not (SameText(Launcher, 'instantfpc') or SameText(Launcher, 'instantfpc.exe'))
-     or (Length(AHook.RawArgs) = 0) then Exit;
-  if Copy(AHook.RawArgs[0], 1, 1) = '-' then Exit;
-  Script := ExtractFileName(AHook.RawArgs[0]);
+     or (Length(AHook.Runnable.Args) = 0) then Exit;
+  if Copy(AHook.Runnable.Args[0], 1, 1) = '-' then Exit;
+  Script := ExtractFileName(AHook.Runnable.Args[0]);
   if SameText(ExtractFileExt(Script), '.pas') or
      SameText(ExtractFileExt(Script), '.pp') then Result := Script;
 end;
@@ -66,9 +87,9 @@ begin
   for i := 0 to High(AHooks) do
   begin
     if i > 0 then Write(', ');
-    Write(AHooks[i].Name);
+    Write(ListingText(AHooks[i].Name));
     Script := ScriptName(AHooks[i]);
-    if Script <> '' then Write(' (', Script, ')');
+    if Script <> '' then Write(' (', ListingText(Script), ')');
   end;
   WriteLn;
 end;
@@ -85,7 +106,7 @@ end;
 
 procedure ShowBuildSelection(const AManifest: TManifest;
   const ASelected: array of Boolean; const ARequested: array of string;
-  AJSON: Boolean);
+  const AJSON: Boolean);
 var
   Entry: TLWPTBuildEntry;
   Base, Profile, Target, Separator: string;
@@ -97,7 +118,7 @@ begin
       ',"postbuild":', HookNames(AManifest.PostBuild), ',"entries":[')
   else
   begin
-    WriteLn(AManifest.Name, ' | declared outputs');
+    WriteLn(ListingText(AManifest.Name), ' | declared outputs');
     ShowHooks('  prebuild', AManifest.PreBuild);
   end;
   Separator := '';
@@ -106,26 +127,15 @@ begin
     if not ASelected[i] then Continue;
     Entry := AManifest.BuildEntries[i];
     Requested := IsRequested(Entry.Name, ARequested);
-    Base := Entry.Output;
-    if Base = '' then Base := ChangeFileExt(Entry.Source, '');
+    Base := DeclaredOutputBase(Entry);
     Profile := Entry.CompilerProfile;
     if Profile = '' then Profile := AManifest.CompilerDefault;
-    if Profile = '' then Profile := 'host default';
-    if Entry.HasTarget then
-    begin
-      Target := Entry.Target.OS + '/' + Entry.Target.Architecture;
-      if Entry.Target.ABI <> '' then Target := Target + ' abi=' + Entry.Target.ABI;
-      if Entry.Target.Environment <> '' then
-        Target := Target + ' environment=' + Entry.Target.Environment;
-    end
-    else
-      Target := 'driver default';
     if AJSON then
     begin
       Write(Separator, '{"name":', JSONString(Entry.Name),
         ',"requested":', LowerCase(BoolToStr(Requested, True)),
         ',"source":', JSONString(Entry.Source), ',"outputBase":', JSONString(Base),
-        ',"compilerProfile":', JSONString(Profile), ',"target":', JSONString(Target),
+        ',"compilerProfile":', ProfileJSON(Profile), ',"target":', TargetJSON(Entry),
         ',"prebuild":', HookNames(Entry.PreBuild),
         ',"postbuild":', HookNames(Entry.PostBuild),
         ',"depends":', SerializeStringArray(Entry.Depends), '}');
@@ -133,10 +143,22 @@ begin
     end
     else
     begin
-      Write('  ', Entry.Name, '   ', Entry.Source, ' -> ', Base,
-        '  [', Profile, ' | ', Target, ']');
+      if Profile = '' then Profile := 'host default';
+      if Entry.HasTarget then
+      begin
+        Target := Entry.Target.OS + '/' + Entry.Target.Architecture;
+        if Entry.Target.ABI <> '' then Target := Target + ' abi=' + Entry.Target.ABI;
+        if Entry.Target.Environment <> '' then
+          Target := Target + ' environment=' + Entry.Target.Environment;
+      end
+      else
+        Target := 'driver default';
+      Write('  ', ListingText(Entry.Name), '   ', ListingText(Entry.Source),
+        ' -> ', ListingText(Base), '  [', ListingText(Profile),
+        ' | ', ListingText(Target), ']');
       if not Requested then Write('  (prerequisite)');
-      for j := 0 to High(Entry.Depends) do Write('  needs ', Entry.Depends[j]);
+      for j := 0 to High(Entry.Depends) do
+        Write('  needs ', ListingText(Entry.Depends[j]));
       WriteLn;
       ShowHooks('    prebuild', Entry.PreBuild);
       ShowHooks('    postbuild', Entry.PostBuild);
@@ -147,11 +169,15 @@ begin
 end;
 
 procedure ShowTestSelection(const AManifest: TManifest;
-  ADiscovered: Integer; APrograms: TStrings; AJSON: Boolean);
+  const ADiscovered: Integer; const APrograms: TStrings; const AJSON: Boolean);
 var i: Integer;
 begin
   if AJSON then
   begin
+    for i := 0 to APrograms.Count - 1 do
+      if not IsWellFormedTreePath(APrograms[i]) then
+        raise ELWPTError.Create('test path is not valid UTF-8: '
+          + EscapeTreePath(APrograms[i]));
     Write(SelectionHeader, ',"kind":"test","pretest":', HookNames(AManifest.PreTest),
       ',"posttest":', HookNames(AManifest.PostTest),
       ',"discovered":', ADiscovered, ',"programs":[');
@@ -166,7 +192,7 @@ begin
   begin
     WriteLn(APrograms.Count, ' of ', ADiscovered, ' test programs selected');
     ShowHooks('  pretest', AManifest.PreTest);
-    for i := 0 to APrograms.Count - 1 do WriteLn('  ', APrograms[i]);
+    for i := 0 to APrograms.Count - 1 do WriteLn('  ', ListingText(APrograms[i]));
     ShowHooks('  posttest', AManifest.PostTest);
   end;
 end;

@@ -55,9 +55,10 @@ begin
     else
       for i := 0 to High(Man.RunTasks) do
       begin
-        Write('  ', Man.RunTasks[i].Name, '  ', Man.RunTasks[i].Runnable.Command);
+        Write('  ', ListingText(Man.RunTasks[i].Name), '  ',
+          ListingText(Man.RunTasks[i].Runnable.Command));
         Script := ScriptName(Man.RunTasks[i]);
-        if Script <> '' then Write(' ', Script);
+        if Script <> '' then Write(' ', ListingText(Script));
         WriteLn;
       end;
     WriteLn;

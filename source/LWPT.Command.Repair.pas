@@ -64,9 +64,7 @@ begin
     Directories.Duplicates := dupIgnore;
     for i := 0 to High(ACtx.Manifest.BuildEntries) do
     begin
-      OutputPath := ACtx.Manifest.BuildEntries[i].Output;
-      if OutputPath = '' then
-        OutputPath := ChangeFileExt(ACtx.Manifest.BuildEntries[i].Source, '');
+      OutputPath := DeclaredOutputBase(ACtx.Manifest.BuildEntries[i]);
       if OutputPath = '' then Continue;
       Directories.Add(ExtractFileDir(
         ResolveRepairPath(ACtx.ProjectRoot, OutputPath)));

@@ -15,6 +15,7 @@ type
   private
     FRoot, FName, FManifest, FCache: string;
     procedure WriteProject(const AContents: string);
+    function Query(const AArgs: array of string): TLwptResult;
     function Invoke(const AArgs: array of string): string;
     procedure Refuse(const AArgs: array of string; const AReason: string);
     procedure CheckNoWrites;
@@ -27,6 +28,8 @@ type
     procedure TestEmpty;
     procedure TestBadRequest;
     procedure TestTasks;
+    procedure TestPaths;
+    procedure TestPrivateArguments;
   end;
 
 const
@@ -56,11 +59,18 @@ begin
   WriteTextFile(FManifest, Project + AContents);
 end;
 
+function TLWPTSelectionTests.Query(const AArgs: array of string): TLwptResult;
+begin
+  Result := RunLwpt(AArgs, FRoot, [UpperCase(FName) + '_FPC=absent-compiler',
+    UpperCase(FName) + '_CACHE_DIR=' + FCache]);
+  Expect<Integer>(Pos('private-argument', Result.Stderr)).ToBe(0);
+  Expect<Integer>(Pos('private-argument', Result.Stdout)).ToBe(0);
+end;
+
 function TLWPTSelectionTests.Invoke(const AArgs: array of string): string;
 var Run: TLwptResult;
 begin
-  Run := RunLwpt(AArgs, FRoot, [UpperCase(FName) + '_FPC=absent-compiler',
-    UpperCase(FName) + '_CACHE_DIR=' + FCache]);
+  Run := Query(AArgs);
   if Run.ExitCode <> 0 then WriteLn(StdErr, Run.Stderr);
   Expect<Integer>(Run.ExitCode).ToBe(0);
   Result := Trim(Run.Stdout);
@@ -70,7 +80,7 @@ procedure TLWPTSelectionTests.Refuse(const AArgs: array of string;
   const AReason: string);
 var Run: TLwptResult;
 begin
-  Run := RunLwpt(AArgs, FRoot);
+  Run := Query(AArgs);
   Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
   Expect<string>(Run.Stdout).ToBe('');
   Expect<Boolean>(Pos(AReason, Run.Stderr) > 0).ToBe(True);
@@ -91,11 +101,11 @@ begin
   Expect<string>(Text).ToBe('{"schema":"' + FName + '.selection","version":1,'
     + '"kind":"build","prebuild":["prep"],"postbuild":["publish"],"entries":['
     + '{"name":"tools","requested":false,"source":"src/tools.pas",'
-    + '"outputBase":"build/tools","compilerProfile":"host default",'
-    + '"target":"driver default","prebuild":[],"postbuild":[],"depends":[]},'
+    + '"outputBase":"build/tools","compilerProfile":null,'
+    + '"target":null,"prebuild":[],"postbuild":[],"depends":[]},'
     + '{"name":"app","requested":true,"source":"src/main.pas",'
-    + '"outputBase":"build/demo","compilerProfile":"host default",'
-    + '"target":"driver default","prebuild":[],"postbuild":[],"depends":["tools"]}]}');
+    + '"outputBase":"build/demo","compilerProfile":null,'
+    + '"target":null,"prebuild":[],"postbuild":[],"depends":["tools"]}]}');
   Expect<string>(Invoke(['run', 'build', '--list', '--json', 'app', 'app']))
     .ToBe(Text);
   Text := Invoke(['build', '--list', 'app']);
@@ -106,6 +116,9 @@ begin
   WriteProject(StringReplace(Graph, 'depends = ["tools"]',
     'target = { os = "linux", architecture = "x86_64", abi = "gnu", '
     + 'environment = "custom" }', []));
+  Text := Invoke(['build', '--list', '--json', 'app']);
+  Expect<Boolean>(Pos('"target":{"os":"linux","architecture":"x86_64",'
+    + '"abi":"gnu","environment":"custom"}', Text) > 0).ToBe(True);
   Text := Invoke(['build', '--list', 'app']);
   Expect<Boolean>(Pos('linux/x86_64 abi=gnu environment=custom', Text) > 0)
     .ToBe(True);
@@ -168,11 +181,66 @@ begin
   WriteProject('[smoke]'#10'command = "instantfpc"'#10
     + 'args = ["scripts/smoke.pas", "private-argument"]'#10
     + '[check]'#10'command = "instantfpc"'#10
-    + 'args = ["scripts/check.pas", "another-argument"]'#10);
+    + 'args = ["scripts/{package.name}.pas", "another-argument"]'#10);
   Text := Invoke(['run']);
   Expect<Boolean>(Pos('smoke.pas', Text) > 0).ToBe(True);
-  Expect<Boolean>(Pos('check.pas', Text) > 0).ToBe(True);
+  Expect<Boolean>(Pos('demo.pas', Text) > 0).ToBe(True);
   Expect<Integer>(Pos('argument', Text)).ToBe(0);
+  CheckNoWrites;
+end;
+
+procedure TLWPTSelectionTests.TestPaths;
+var
+  Text: string;
+begin
+  WriteTextFile(FRoot + '/build/generated/stale.Test.pas', 'skip');
+  WriteTextFile(FRoot + '/src/A.Test.pas', 'a');
+  WriteTextFile(FRoot + '/src/nested/other.Test.pas', 'other');
+  WriteTextFile(FManifest, StringReplace(Project, '["src"]',
+    '["src","src/nested","build/generated"]', []));
+  Text := Invoke(['test', '--list', '--json']);
+  Expect<Boolean>(Pos('"discovered":2', Text) > 0).ToBe(True);
+  Expect<Integer>(Pos('stale', Text)).ToBe(0);
+  {$IFDEF UNIX}
+  if not FileExists(FRoot + '/src/a.Test.pas') then
+  begin
+    WriteTextFile(FRoot + '/src/a.Test.pas', 'different');
+    Text := Invoke(['test', '--list', '--json', 'src', 'src/*.Test.pas']);
+    Expect<Boolean>(Pos('"discovered":3', Text) > 0).ToBe(True);
+    Expect<Boolean>(Pos('"src/A.Test.pas","src/a.Test.pas"', Text) > 0)
+      .ToBe(True);
+  end;
+  WriteTextFile(FRoot + '/src/one\two.Test.pas', 'backslash');
+  try
+    WriteTextFile(FRoot + '/src/one/two.Test.pas', 'directory');
+    WriteTextFile(FRoot + '/src/first'#10'second.Test.pas', 'line');
+    Text := Invoke(['test', '--list', '--json']);
+    Expect<Boolean>(Pos('src/one\\two.Test.pas', Text) > 0).ToBe(True);
+    Expect<Boolean>(Pos('src/one/two.Test.pas', Text) > 0).ToBe(True);
+    Expect<Boolean>(Pos('src/first\nsecond.Test.pas', Text) > 0).ToBe(True);
+    Text := Invoke(['test', '--list']);
+    Expect<Boolean>(Pos('src/first second.Test.pas', Text) > 0).ToBe(True);
+  finally
+    { FPC 3.2.2 FindFirst loses the prefix during generic cleanup. }
+    DeleteFile(FRoot + '/src/one\two.Test.pas');
+  end;
+  {$ENDIF}
+  {$IFDEF LINUX}
+  WriteTextFile(FRoot + '/src/bad' + AnsiChar($FF) + '.Test.pas', 'bytes');
+  Refuse(['test', '--list', '--json'], 'UTF-8');
+  {$ENDIF}
+end;
+
+procedure TLWPTSelectionTests.TestPrivateArguments;
+begin
+  WriteProject(Graph + '[late]'#10'command = "instantfpc"'#10
+    + 'args = ["scripts/smoke.pas", "private-argument{"]'#10);
+  Refuse(['run'], 'args[1]');
+  Refuse(['test', '--list', '--json'], 'unterminated placeholder');
+  Refuse(['build', '--list', '--json'], 'near position');
+  WriteProject('[late]'#10'command = "instantfpc"'#10
+    + 'args = ["scripts/smoke.pas", "{private-argument}"]'#10);
+  Refuse(['run'], 'unknown placeholder');
   CheckNoWrites;
 end;
 
@@ -182,6 +250,8 @@ begin
   Test('discovery honors scope, overlaps and new files', TestDiscovery);
   Test('no matching files is valid only without a selector', TestEmpty);
   Test('reject invalid selections without partial output', TestBadRequest);
+  Test('unit roots preserve exclusions and distinct path bytes', TestPaths);
+  Test('malformed argument diagnostics omit the value', TestPrivateArguments);
   Test('list script names without arbitrary arguments', TestTasks);
 end;
 

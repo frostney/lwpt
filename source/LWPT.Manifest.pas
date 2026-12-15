@@ -335,6 +335,7 @@ function  DefaultRegistryAlias(const AMan: TManifest;
   default), or an actionable EManifestError. }
 function  RegistryAliasFor(const AMan: TManifest;
   const ADep: TDependency): string;
+function DeclaredOutputBase(const AEntry: TLWPTBuildEntry): string;
 function  LoadManifest(const APath: string): TManifest; overload;
 function  LoadManifest(const APath: string; AIsRoot: Boolean): TManifest; overload;
 function  LoadManifestSnapshot(const APath: string;
@@ -351,6 +352,12 @@ uses
   OrderedStringMap,
   Platform,
   Semver;
+
+function DeclaredOutputBase(const AEntry: TLWPTBuildEntry): string;
+begin
+  Result := AEntry.Output;
+  if Result = '' then Result := ChangeFileExt(AEntry.Source, '');
+end;
 
 function SourceKindToStr(K: TSourceKind): string;
 begin
@@ -1160,7 +1167,8 @@ begin
 end;
 
 function ExpandPlaceholders(const AInput: string;
-  const ACtx: TPlaceholderCtx; const AFieldPath: string): string;
+  const ACtx: TPlaceholderCtx; const AFieldPath: string;
+  const APrivateValue: Boolean = False): string;
 var
   i, n: Integer;
   Key, Value, Buf: string;
@@ -1188,12 +1196,15 @@ begin
       CloseIdx := PosEx('}', AInput, i + 1);
       if CloseIdx = 0 then
         raise EManifestError.CreateFmt(
-          '%s: unterminated placeholder near position %d in "%s". '
-          + 'Use {{ to escape a literal "{".',
-          [AFieldPath, i, AInput]);
+          '%s: unterminated placeholder near position %d. '
+          + 'Use {{ to escape a literal "{".', [AFieldPath, i]);
       Key := Copy(AInput, i + 1, CloseIdx - i - 1);
       if not ResolvePlaceholder(Key, ACtx, Value) then
       begin
+        if APrivateValue then
+          raise EManifestError.CreateFmt(
+            '%s: unknown placeholder near position %d. Available here: %s.',
+            [AFieldPath, i, PlaceholderNamespace(ACtx)]);
         if (not ACtx.HasItemName)
            and (Copy(Key, 1, 5) = 'item.') then
           raise EManifestError.CreateFmt(
@@ -1218,11 +1229,13 @@ begin
 end;
 
 procedure ExpandStringArray(var A: array of string;
-  const ACtx: TPlaceholderCtx; const AFieldPath: string);
+  const ACtx: TPlaceholderCtx; const AFieldPath: string;
+  const APrivateValue: Boolean = False);
 var i: Integer;
 begin
   for i := 0 to High(A) do
-    A[i] := ExpandPlaceholders(A[i], ACtx, AFieldPath + '[' + IntToStr(i) + ']');
+    A[i] := ExpandPlaceholders(A[i], ACtx,
+      AFieldPath + '[' + IntToStr(i) + ']', APrivateValue);
 end;
 
 procedure ExpandHookArray(var AHooks: THookArray;
@@ -1238,7 +1251,7 @@ begin
       AHooks[i].Runnable.Command, ACtx, HookPath + '.command');
     AHooks[i].Output := ExpandPlaceholders(AHooks[i].Output, ACtx,
       HookPath + '.output');
-    ExpandStringArray(AHooks[i].Runnable.Args, ACtx, HookPath + '.args');
+    ExpandStringArray(AHooks[i].Runnable.Args, ACtx, HookPath + '.args', True);
     ExpandStringArray(AHooks[i].Inputs, ACtx, HookPath + '.inputs');
   end;
 end;
