@@ -153,7 +153,7 @@ diagnostic on the same ref cancels the prior run. The scheduling probe lives at
 
 ### `toolchain.yml` — cross-FPC toolchain build
 
-Runs on `macos-latest`. Seeds native `aarch64-darwin` from Homebrew's FPC 3.2.2 install, then builds the cross-compilation toolchain and FPC packages slice needed for the non-native build targets:
+Runs on `macos-latest`. Seeds native `aarch64-darwin` from the pinned FPC 3.2.2 bottle, then builds the cross-compilation toolchain and FPC packages slice needed for the non-native build targets:
 
 | Target | CPU | OS |
 | --- | --- | --- |
@@ -166,13 +166,13 @@ Runs on `macos-latest`. Seeds native `aarch64-darwin` from Homebrew's FPC 3.2.2 
 
 The build steps:
 
-1. Install native FPC via Homebrew (`brew install fpc`) — the seed compiler.
+1. Install and exercise the same verified FPC bottle as the native macOS test job. Verify the matching source, Linux startup patch, binutils and cross libraries against the SHA-256 values in [fetch-cross-inputs.sh](../../.github/ci/fetch-cross-inputs.sh) before extracting them.
 2. Build GNU binutils 2.44 for the two Linux targets (`x86_64-linux`, `aarch64-linux`).
-3. Download Linux crosslibs from `LongDirtyAnimAlf/fpcupdeluxe` (Ubuntu 22.04 amd64, Ubuntu 18.04 aarch64).
+3. Seed the native units and host tools in the cache prefix. The verified cross libraries supply Ubuntu 22.04 amd64 and Ubuntu 18.04 aarch64 link inputs.
 4. Compile soft-float units (`softfpu`, `ufloatx80`, `sfpux80`) for the native RTL.
 5. Build cross-compilers `ppcrossx64` (x86_64 → for x86_64-darwin and x86_64-linux) and `ppcross386` (i386 → for i386-win32) by compiling `pp.pas` directly with the native `ppca64`.
 6. Build the per-target FPC packages slice LWPT needs for the non-native targets: `rtl`, `rtl-objpas` (variants/strutils/dateutils), `rtl-generics` (Generics.Collections), `fcl-process` (Process), `paszlib` (ZStream), and the platform-appropriate socket package coverage (Sockets on Unix/Darwin, WinSock2 on Windows). Native `aarch64-darwin` keeps Homebrew's package layout, including `hash/crc.ppu` for `ZStream`'s dependency closure and `rtl-extra/sockets.ppu` for socket APIs.
-7. Save the lot — `fpc-cross/`, `cross-binutils/`, `cross-libs/` — under the cache key `lwpt-fpc-cross-3.2.2-macos-arm64-v5`.
+7. Save the lot — `fpc-cross/`, `cross-binutils/`, `cross-libs/` — under the cache key `lwpt-fpc-cross-<fpc>-macos-arm64-<sdk>-<recipe>`.
 
 The whole job is `if: steps.cache-check.outputs.cache-hit != 'true'`-gated. On a cache hit, the workflow exits in seconds with `Toolchain already cached — nothing to build.`.
 
@@ -279,7 +279,7 @@ single required check, so the ruleset names one stable context. In a
 diagnostic slice it is skipped, and its check is named
 `diagnose / delivery-admission`, which the ruleset does not accept.
 
-Cache economics: the toolchain cache key (`lwpt-fpc-cross-<fpc>-macos-arm64-<n>`) has no branch component, and GitHub Actions lets PR runs restore caches created on the base branch — so PR runs hit the toolchain that `ci.yml` pushes to `main` keep warm, and the `toolchain` job is a seconds-long cache lookup. On eviction, the PR run rebuilds the toolchain (~30 min) into its own cache scope (not shared across PRs); a weekly `schedule` cron on `toolchain.yml` re-warms the default-branch copy so that window is bounded even when `main` is quiet.
+Cache economics: the toolchain cache key (`lwpt-fpc-cross-<fpc>-macos-arm64-<sdk>-<recipe>`) has no branch component, and GitHub Actions lets PR runs restore caches created on the base branch — so PR runs hit the toolchain that `ci.yml` pushes to `main` keep warm, and the `toolchain` job is a seconds-long cache lookup. On eviction, the PR run rebuilds the toolchain (~30 min) into its own cache scope (not shared across PRs); a weekly `schedule` cron on `toolchain.yml` re-warms the default-branch copy so that window is bounded even when `main` is quiet.
 
 #### Why the full matrix on every PR?
 
@@ -378,23 +378,26 @@ and runs the resulting executable. It does not run on pull requests, pushes,
 tags, or schedules and cannot consume hosted-runner minutes while no licensed
 runner is available.
 
-## When to bump `CACHE_VERSION`
+## Updating the cross compiler
 
-Bump `toolchain.yml`'s `CACHE_VERSION` env var (currently `v5`) when:
+The key includes the FPC version, SDK build and a digest of the workflow
+and its three installation scripts. Changes to pins, patches or build flags
+in those files force a cold build. Ordinary project changes reuse the cache.
+Update the source, patch and matching native bottle pins together. Compare
+hashes with the publisher's records before updating.
 
-- FPC version changes (`FPC_VERSION` lives **only** in `toolchain.yml`; `ci.yml` and `release.yml` consume it via the workflow's `fpc-version` output, so one edit covers all consumers)
-- A new target is added to the matrix
-- The FPC packages slice is rescoped (e.g. when a future LWPT change requires a package not in the current set)
-- Toolchain scripts themselves change in a way that affects the binary content of the cache
-
-A bump invalidates the cache on the next workflow run; the toolchain rebuild takes ~30 minutes on macos-latest. Pure consumer changes (LWPT source edits, package additions inside `packages/`, manifest tweaks) do not require a cache bump — the cached cross-toolchain is reused as-is.
+On every restore, [configure-cross-fpc.sh](../../.github/ci/configure-cross-fpc.sh)
+regenerates the unit and SDK paths and checks the compiler version. The
+release version stamp and Windows TLS checks use InstantFPC from that same
+installation. Verify a new recipe in a full six-target CI run, then dispatch
+CI again on the same ref and confirm the cache hit and six native test jobs.
 
 ## Adding a new target
 
 1. Add the target to `toolchain.yml`'s `build_target` invocations.
 2. In `ci.yml`'s `validate-inputs` job, add it to the `BUILD` and `TEST` JSON matrices, in both the default list and the single-target diagnostic branch, and to the diagnostic allow-lists above them. The `TEST` entry maps it to a GitHub Actions runner. A target with native tests also goes in `diagnostic.yml`'s `diagnostic_target` choices, or the diagnostic dispatch cannot select it.
 3. In `release.yml`, add it to the build matrix with its `cpu`, `os` and `display` name, and to the `DISPLAY` map and the `targets` array in the "Package per-target archives" step. A target missing from `targets` is built but silently never packaged.
-4. Bump `CACHE_VERSION` in `toolchain.yml`.
+4. Check that the changed toolchain recipe builds cold and restores on a second run.
 5. Update the targets table above.
 
 ## Live-network E2E exercise

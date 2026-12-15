@@ -1,11 +1,7 @@
 name: Build Cross-Compilation Toolchain
 
-# Mirrors GocciaScript's toolchain.yml (the upstream of LWPT's vendored
-# units). One macos-latest job that seeds the native aarch64-darwin FPC
-# from Homebrew, compiles the cross-FPC toolchain for the non-native
-# matrix targets, and caches the result by CACHE_VERSION. Bump
-# CACHE_VERSION when changing the toolchain shape; leaves the cached
-# blob until then.
+# Seed all six targets with the verified macOS compiler. The cache key
+# covers the recipe, input digests and SDK build.
 
 on:
   workflow_dispatch:
@@ -29,16 +25,30 @@ env:
   # of carrying their own copy, so a bump here propagates everywhere.
   FPC_VERSION: "3.2.2"
   BINUTILS_VERSION: "2.44"
-  CACHE_VERSION: "v5"
 
 jobs:
   build:
     runs-on: macos-latest
     outputs:
-      cache-key: lwpt-fpc-cross-${{ env.FPC_VERSION }}-macos-arm64-${{ env.CACHE_VERSION }}
+      cache-key: ${{ steps.recipe.outputs.key }}
       fpc-version: ${{ env.FPC_VERSION }}
 
     steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Identify toolchain inputs
+        id: recipe
+        env:
+          RECIPE: ${{ hashFiles('.github/workflows/toolchain.yml', '.github/ci/install-macos-fpc.sh', '.github/ci/fetch-cross-inputs.sh', '.github/ci/configure-cross-fpc.sh') }}
+        run: |
+          set -euo pipefail
+          : "${RECIPE:?missing toolchain recipe}"
+          sdk=$(xcrun --show-sdk-build-version)
+          echo "key=lwpt-fpc-cross-$FPC_VERSION-macos-arm64-$sdk-$RECIPE" >> "$GITHUB_OUTPUT"
+
       - name: Check cache
         id: cache-check
         uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
@@ -47,7 +57,7 @@ jobs:
             fpc-cross
             cross-binutils
             cross-libs
-          key: lwpt-fpc-cross-${{ env.FPC_VERSION }}-macos-arm64-${{ env.CACHE_VERSION }}
+          key: ${{ steps.recipe.outputs.key }}
           lookup-only: true
 
       - name: Skip if cached
@@ -56,30 +66,28 @@ jobs:
 
       - name: Install native FPC
         if: steps.cache-check.outputs.cache-hit != 'true'
-        run: |
-          brew install fpc
-          installed=$(fpc -iV)
-          if [ "$installed" != "$FPC_VERSION" ]; then
-            echo "::error::Expected FPC $FPC_VERSION but Homebrew installed $installed"
-            exit 1
-          fi
+        run: .github/ci/install-macos-fpc.sh aarch64-darwin
 
-      - name: Extract FPC sources
+      - name: Verify and extract the cross build inputs
         if: steps.cache-check.outputs.cache-hit != 'true'
         run: |
-          brew unpack --patch fpc --destdir=.
-          mv fpc-* fpc-source
+          set -euo pipefail
+          installed=$(fpc -iV)
+          if [ "$installed" != "$FPC_VERSION" ]; then
+            echo "::error::Expected FPC $FPC_VERSION, installed $installed"
+            exit 1
+          fi
+          .github/ci/fetch-cross-inputs.sh
 
       - name: Build GNU Binutils for Linux targets
         if: steps.cache-check.outputs.cache-hit != 'true'
         run: |
-          curl -L "https://ftp.gnu.org/gnu/binutils/binutils-${BINUTILS_VERSION}.tar.bz2" | tar xj
           NCPU=$(sysctl -n hw.ncpu)
 
           for target in x86_64-linux aarch64-linux; do
             mkdir "build-binutils-${target}"
             cd "build-binutils-${target}"
-            ../binutils-${BINUTILS_VERSION}/configure \
+            "../binutils-${BINUTILS_VERSION}/configure" \
               --target="${target}" \
               --prefix="$PWD/../cross-binutils" \
               --with-system-zlib \
@@ -95,32 +103,18 @@ jobs:
             cd ..
           done
 
-      - name: Download Linux cross-libraries
-        if: steps.cache-check.outputs.cache-hit != 'true'
-        run: |
-          CROSSLIB_BASE="https://github.com/LongDirtyAnimAlf/fpcupdeluxe/releases/download/crosslibs_all"
-          mkdir -p cross-libs
-
-          curl -sL "$CROSSLIB_BASE/Linux_AMD64_Ubuntu_2204.zip" -o /tmp/linux-x64.zip
-          mkdir -p cross-libs/x86_64-linux
-          unzip -qo /tmp/linux-x64.zip -d cross-libs/x86_64-linux
-
-          curl -sL "$CROSSLIB_BASE/Linux_AArch64_Ubuntu_1804.zip" -o /tmp/linux-arm64.zip
-          mkdir -p cross-libs/aarch64-linux
-          unzip -qo /tmp/linux-arm64.zip -d cross-libs/aarch64-linux
-
       - name: Set up prefix with native FPC
         if: steps.cache-check.outputs.cache-hit != 'true'
         run: |
           PREFIX="$PWD/fpc-cross"
-          BREW_FPC_LIB="$(brew --prefix)/lib/fpc/${FPC_VERSION}"
+          NATIVE_LIB="$(dirname "$(command -v fpc)")/../lib/fpc/${FPC_VERSION}"
 
           mkdir -p "$PREFIX/bin" "$PREFIX/lib/fpc/${FPC_VERSION}" "$PREFIX/lib/fpc/etc" "$PREFIX/share/fpcsrc/packages"
 
-          cp "$(which instantfpc)" "$PREFIX/bin/"
-          cp "$(which fpcres)" "$PREFIX/bin/"
-          cp "$BREW_FPC_LIB/ppca64" "$PREFIX/lib/fpc/${FPC_VERSION}/"
-          cp -r "$BREW_FPC_LIB/units" "$PREFIX/lib/fpc/${FPC_VERSION}/"
+          cp "$(command -v instantfpc)" "$PREFIX/bin/"
+          cp "$(command -v fpcres)" "$PREFIX/bin/"
+          cp "$NATIVE_LIB/ppca64" "$PREFIX/lib/fpc/${FPC_VERSION}/"
+          cp -R "$NATIVE_LIB/units" "$PREFIX/lib/fpc/${FPC_VERSION}/"
           chmod -R u+w "$PREFIX/lib/fpc/${FPC_VERSION}/units"
 
           # Keep official package sources available for cross builds.
@@ -159,6 +153,7 @@ jobs:
           # TExtended80Rec which doesn't exist on aarch64 (extended = 8 bytes).
           # The x86_64 version already has the guard; apply the same fix to i386.
           cd fpc-source/compiler/i386
+          # shellcheck disable=SC2016  # Pascal directives use literal dollar signs.
           sed -i.bak 's/   bestrealrec = TExtended80Rec;/{$ifdef FPC_HAS_TYPE_EXTENDED}\n   bestrealrec = TExtended80Rec;\n{$else}\n   bestrealrec = TDoubleRec;\n{$endif}/' cpuinfo.pas
 
       - name: Build cross-compilers
@@ -194,7 +189,6 @@ jobs:
         if: steps.cache-check.outputs.cache-hit != 'true'
         run: |
           PREFIX="$PWD/fpc-cross"
-          SDK_LIB="$(xcrun --show-sdk-path)/usr/lib"
 
           # Create fpc wrapper that dispatches to the correct cross-compiler.
           # The stock fpc driver searches PATH for ppc<suffix> before checking
@@ -203,7 +197,7 @@ jobs:
           cat > "$PREFIX/bin/fpc" << 'WRAPPER'
           #!/bin/bash
           SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-          FPC_LIB="$SCRIPT_DIR/../lib/fpc/3.2.2"
+          FPC_LIB="$SCRIPT_DIR/../lib/fpc/@VERSION@"
           target_cpu=""
           pass_args=()
           print_binary=false
@@ -230,14 +224,10 @@ jobs:
           fi
           exec "$(get_compiler)" "${pass_args[@]}"
           WRAPPER
-          sed -i '' 's/^          //' "$PREFIX/bin/fpc"
+          sed -i '' "s/@VERSION@/$FPC_VERSION/" "$PREFIX/bin/fpc"
           chmod +x "$PREFIX/bin/fpc"
 
-          cat > "$PREFIX/lib/fpc/etc/fpc.cfg" << FPCCONFIG
-          -Fu$PREFIX/lib/fpc/\$fpcversion/units/\$fpctarget/*
-          -Fl${SDK_LIB}
-          FPCCONFIG
-          sed -i '' 's/^          //' "$PREFIX/lib/fpc/etc/fpc.cfg"
+          .github/ci/configure-cross-fpc.sh
 
       - name: Create cross-compiler wrappers for make
         if: steps.cache-check.outputs.cache-hit != 'true'
@@ -272,7 +262,7 @@ jobs:
 
           build_target() {
             local cpu="$1" os="$2"
-            local extra_opts="${3:-}"
+            shift 2
             local target="${cpu}-${os}"
 
             echo ""
@@ -302,35 +292,36 @@ jobs:
                 ;;
             esac
 
-            local pkg_extra_flags=""
+            local -a pkg_extra_flags=(-dFPC_SOFT_FPUX80)
             local binutilsprefix=""
-            for opt in $extra_opts; do
+            for opt in "$@"; do
               case "$opt" in
                 BINUTILSPREFIX=*) binutilsprefix="${opt#BINUTILSPREFIX=}" ;;
-                CROSSOPT=*)       pkg_extra_flags="${opt#CROSSOPT=}" ;;
+                CROSSOPT=*)       pkg_extra_flags+=("${opt#CROSSOPT=}") ;;
               esac
             done
             if [ -n "$binutilsprefix" ]; then
-              pkg_extra_flags="$pkg_extra_flags -XP${binutilsprefix}"
+              pkg_extra_flags+=("-XP${binutilsprefix}")
             fi
 
             make rtl PP="$wrapper" CPU_TARGET="$cpu" OS_TARGET="$os" \
-              OPT="-dFPC_SOFT_FPUX80" $extra_opts
+              OPT="-dFPC_SOFT_FPUX80" "$@"
 
             local rtl_dir="$PREFIX/lib/fpc/${FPC_VERSION}/units/${target}/rtl"
             mkdir -p "$rtl_dir"
-            cp rtl/units/${target}/* "$rtl_dir/"
+            cp "rtl/units/${target}"/* "$rtl_dir/"
 
-            local varutils_src varutils_fi process_fi
+            local varutils_src process_fi
+            local -a varutils_fi
             case "$os" in
               win32|win64)
                 varutils_src="packages/rtl-objpas/src/win/varutils.pp"
-                varutils_fi="-Fipackages/rtl-objpas/src/inc -Fipackages/rtl-objpas/src/win"
+                varutils_fi=(-Fipackages/rtl-objpas/src/inc -Fipackages/rtl-objpas/src/win)
                 process_fi="-Fipackages/fcl-process/src/win"
                 ;;
               *)
                 varutils_src="packages/rtl-objpas/src/common/varutils.pp"
-                varutils_fi="-Fipackages/rtl-objpas/src/inc"
+                varutils_fi=(-Fipackages/rtl-objpas/src/inc)
                 process_fi="-Fipackages/fcl-process/src/unix"
                 ;;
             esac
@@ -340,12 +331,12 @@ jobs:
             local objpas_dir="$PREFIX/lib/fpc/${FPC_VERSION}/units/${target}/rtl-objpas"
             mkdir -p "$objpas_dir"
 
-            "$cross_fpc" -T"${os}" -O2 -dFPC_SOFT_FPUX80 $pkg_extra_flags \
+            "$cross_fpc" -T"${os}" -O2 "${pkg_extra_flags[@]}" \
               -Fu"$rtl_dir" -Fu"$objpas_dir" -FU"$objpas_dir" \
-              $varutils_fi "$varutils_src"
+              "${varutils_fi[@]}" "$varutils_src"
 
             for unit in variants strutils dateutils; do
-              "$cross_fpc" -T"${os}" -O2 -dFPC_SOFT_FPUX80 $pkg_extra_flags \
+              "$cross_fpc" -T"${os}" -O2 "${pkg_extra_flags[@]}" \
                 -Fu"$rtl_dir" -Fu"$objpas_dir" -FU"$objpas_dir" \
                 "packages/rtl-objpas/src/inc/${unit}.pp"
             done
@@ -358,7 +349,7 @@ jobs:
                         generics.helpers generics.memoryexpanders generics.collections; do
               local src="packages/rtl-generics/src/${unit}.pas"
               if [ -f "$src" ]; then
-                "$cross_fpc" -T"${os}" -O2 -dFPC_SOFT_FPUX80 $pkg_extra_flags \
+                "$cross_fpc" -T"${os}" -O2 "${pkg_extra_flags[@]}" \
                   -Fu"$rtl_dir" -Fu"$objpas_dir" -Fu"$gen_dir" -FU"$gen_dir" "$src"
               fi
             done
@@ -367,19 +358,18 @@ jobs:
             echo "--- fcl-process for ${target} ---"
             local fcl_dir="$PREFIX/lib/fpc/${FPC_VERSION}/units/${target}/fcl-process"
             mkdir -p "$fcl_dir"
-            "$cross_fpc" -T"${os}" -O2 -dFPC_SOFT_FPUX80 $pkg_extra_flags \
+            "$cross_fpc" -T"${os}" -O2 "${pkg_extra_flags[@]}" \
               -Fu"$rtl_dir" -FU"$fcl_dir" \
-              $process_fi "packages/fcl-process/src/pipes.pp"
-            "$cross_fpc" -T"${os}" -O2 -dFPC_SOFT_FPUX80 $pkg_extra_flags \
+              "$process_fi" "packages/fcl-process/src/pipes.pp"
+            "$cross_fpc" -T"${os}" -O2 "${pkg_extra_flags[@]}" \
               -Fu"$rtl_dir" -Fu"$fcl_dir" -FU"$fcl_dir" \
-              $process_fi "packages/fcl-process/src/process.pp"
+              "$process_fi" "packages/fcl-process/src/process.pp"
 
             # paszlib (ZStream — used by LWPT.Core to gunzip archives)
             echo "--- paszlib for ${target} ---"
             local paszlib_dir="$PREFIX/lib/fpc/${FPC_VERSION}/units/${target}/paszlib"
             mkdir -p "$paszlib_dir"
-            # shellcheck disable=SC2086  # $pkg_extra_flags is intentionally word-split
-            "$cross_fpc" -T"${os}" -O2 -dFPC_SOFT_FPUX80 $pkg_extra_flags \
+            "$cross_fpc" -T"${os}" -O2 "${pkg_extra_flags[@]}" \
               -Fu"$rtl_dir" -Fu"$paszlib_dir" -Fupackages/hash/src -FU"$paszlib_dir" \
               "packages/paszlib/src/zstream.pp"
 
@@ -389,7 +379,7 @@ jobs:
             case "$os" in
               linux)
                 if [ ! -f "$rtl_dir/sockets.ppu" ]; then
-                  "$cross_fpc" -T"${os}" -O2 -dFPC_SOFT_FPUX80 $pkg_extra_flags \
+                  "$cross_fpc" -T"${os}" -O2 "${pkg_extra_flags[@]}" \
                     -Fu"$rtl_dir" -FU"$rtl_dir" \
                     -Fi"${rtl_extra}/inc" -Fi"${rtl_extra}/linux" \
                     "${rtl_extra}/unix/sockets.pp"
@@ -397,7 +387,7 @@ jobs:
                 ;;
               darwin)
                 if [ ! -f "$rtl_dir/sockets.ppu" ]; then
-                  "$cross_fpc" -T"${os}" -O2 -dFPC_SOFT_FPUX80 $pkg_extra_flags \
+                  "$cross_fpc" -T"${os}" -O2 "${pkg_extra_flags[@]}" \
                     -Fu"$rtl_dir" -FU"$rtl_dir" \
                     -Fi"${rtl_extra}/inc" -Fi"${rtl_extra}/bsd" -Fi"${rtl_extra}/darwin" \
                     "${rtl_extra}/unix/sockets.pp"
@@ -405,7 +395,7 @@ jobs:
                 ;;
               win32|win64)
                 if [ ! -f "$rtl_dir/winsock2.ppu" ]; then
-                  "$cross_fpc" -T"${os}" -O2 -dFPC_SOFT_FPUX80 $pkg_extra_flags \
+                  "$cross_fpc" -T"${os}" -O2 "${pkg_extra_flags[@]}" \
                     -Fu"$rtl_dir" -FU"$rtl_dir" \
                     "${rtl_extra}/win/winsock2.pp"
                 fi
@@ -419,12 +409,12 @@ jobs:
           # Linux x86_64
           LIBDIR=$(find "$GITHUB_WORKSPACE/cross-libs/x86_64-linux" -name "libc.so" -exec dirname {} \; | head -1)
           if [ -z "$LIBDIR" ]; then echo "::error::libc.so not found in cross-libs/x86_64-linux"; exit 1; fi
-          build_target x86_64 linux "CROSSOPT=-Fl${LIBDIR} BINUTILSPREFIX=x86_64-linux-"
+          build_target x86_64 linux "CROSSOPT=-Fl${LIBDIR}" "BINUTILSPREFIX=x86_64-linux-"
 
           # Linux aarch64
           LIBDIR=$(find "$GITHUB_WORKSPACE/cross-libs/aarch64-linux" -name "libc.so" -exec dirname {} \; | head -1)
           if [ -z "$LIBDIR" ]; then echo "::error::libc.so not found in cross-libs/aarch64-linux"; exit 1; fi
-          build_target aarch64 linux "CROSSOPT=-Fl${LIBDIR} BINUTILSPREFIX=aarch64-linux-"
+          build_target aarch64 linux "CROSSOPT=-Fl${LIBDIR}" "BINUTILSPREFIX=aarch64-linux-"
 
           # Windows x86_64
           build_target x86_64 win64
@@ -440,4 +430,4 @@ jobs:
             fpc-cross
             cross-binutils
             cross-libs
-          key: lwpt-fpc-cross-${{ env.FPC_VERSION }}-macos-arm64-${{ env.CACHE_VERSION }}
+          key: ${{ steps.recipe.outputs.key }}

@@ -195,6 +195,9 @@ jobs:
           key: ${{ needs.toolchain.outputs.cache-key }}
           fail-on-cache-miss: true
 
+      - name: Configure the restored compiler for this checkout and SDK
+        run: .github/ci/configure-cross-fpc.sh
+
       - name: Cross-compile lwpt
         run: |
           set -euo pipefail
@@ -219,21 +222,21 @@ jobs:
           fi
 
           # Linker flags per target.
-          EXTRA_FLAGS=""
+          EXTRA_FLAGS=()
           case "$OS" in
             linux)
               LIBDIR=$(find "$PWD/cross-libs/${CPU}-linux" -name "libc.so" -exec dirname {} \; | head -1)
               if [ -z "$LIBDIR" ]; then echo "::error::libc.so not found in cross-libs/${CPU}-linux"; exit 1; fi
-              EXTRA_FLAGS="-XP${CPU}-linux- -Fl${LIBDIR}"
+              EXTRA_FLAGS=("-XP${CPU}-linux-" "-Fl${LIBDIR}")
               ;;
             win32|win64)
-              EXTRA_FLAGS="-Xm"
+              EXTRA_FLAGS=("-Xm")
               ;;
             darwin)
               SDK_ROOT="$(xcrun --show-sdk-path)"
               SDK_LIB="${SDK_ROOT}/usr/lib"
               SDK_FRAMEWORKS="${SDK_ROOT}/System/Library/Frameworks"
-              EXTRA_FLAGS="-Fl${SDK_LIB} -k-F${SDK_FRAMEWORKS}"
+              EXTRA_FLAGS=("-Fl${SDK_LIB}" "-k-F${SDK_FRAMEWORKS}")
               ;;
           esac
 
@@ -248,14 +251,14 @@ jobs:
           FCL_BASE_SRC="$PREFIX/share/fpcsrc/packages/fcl-base/src"
           FCL_NET_SRC="$PREFIX/share/fpcsrc/packages/fcl-net/src"
           OPENSSL_SRC="$PREFIX/share/fpcsrc/packages/openssl/src"
-          HASH_FLAGS=""
+          COMPRESSION_FLAGS=("-Fu$PASZLIB_DIR")
           if [ -d "$HASH_DIR" ]; then
-            HASH_FLAGS="-Fu${HASH_DIR}"
+            COMPRESSION_FLAGS+=("-Fu${HASH_DIR}")
             echo "hash units: $(find "$HASH_DIR" -maxdepth 1 -name '*.ppu' | wc -l | tr -d ' ') .ppu files"
           fi
-          RTL_EXTRA_FLAGS=""
+          RTL_FLAGS=("-Fu$RTL_DIR")
           if [ -d "$RTL_EXTRA_DIR" ]; then
-            RTL_EXTRA_FLAGS="-Fu${RTL_EXTRA_DIR}"
+            RTL_FLAGS+=("-Fu${RTL_EXTRA_DIR}")
             echo "rtl-extra units: $(find "$RTL_EXTRA_DIR" -maxdepth 1 -name '*.ppu' | wc -l | tr -d ' ') .ppu files"
           fi
 
@@ -276,7 +279,7 @@ jobs:
             fi
           }
 
-          echo "RTL units: $(ls "$RTL_DIR"/*.ppu 2>/dev/null | wc -l) .ppu files"
+          echo "RTL units: $(find "$RTL_DIR" -maxdepth 1 -name '*.ppu' | wc -l) .ppu files"
           require_dir "$OBJPAS_DIR"
           require_dir "$GEN_DIR"
           require_dir "$FCL_DIR"
@@ -331,10 +334,10 @@ jobs:
             -Fupackages/semver/source     -Fipackages/semver/source \
             -Fupackages/toml/source       -Fipackages/toml/source \
             -Fupackages/testing/source    -Fipackages/testing/source \
-            -Fu"$RTL_DIR" $RTL_EXTRA_FLAGS -Fu"$OBJPAS_DIR" -Fu"$GEN_DIR" -Fu"$FCL_DIR" -Fu"$PASZLIB_DIR" $HASH_FLAGS \
+            "${RTL_FLAGS[@]}" -Fu"$OBJPAS_DIR" -Fu"$GEN_DIR" -Fu"$FCL_DIR" "${COMPRESSION_FLAGS[@]}" \
             -Fu"$FCL_BASE_SRC" -Fu"$FCL_NET_SRC" -Fu"$OPENSSL_SRC" \
             -FU"build/compiled" -FE"build" \
-            $EXTRA_FLAGS \
+            "${EXTRA_FLAGS[@]}" \
             -dFPC_SOFT_FPUX80 \
             source/lwpt.pas
 
@@ -346,11 +349,6 @@ jobs:
         if: matrix.os == 'win64' || matrix.os == 'win32'
         run: |
           set -euo pipefail
-          # The checker is a HOST InstantFPC program that only reads the
-          # already-built PE + map. The cross toolchain in fpc-cross/ cannot
-          # link a host binary on this macOS runner (ld: library 'c' not
-          # found), so use a host-linkable FPC (brew puts instantfpc on PATH).
-          brew list fpc >/dev/null 2>&1 || brew install fpc
           instantfpc packages/httpclient/scripts/check-windows-tls-imports.pas \
             --self-test
           instantfpc packages/httpclient/scripts/check-windows-tls-imports.pas \
