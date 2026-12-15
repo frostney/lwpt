@@ -57,6 +57,8 @@ type
   public
     procedure SetupTests; override;
     procedure TestPrebuildCommandRuns;
+    procedure TestInstantFPCCacheOwnership;
+    procedure TestInstantFPCOverride;
     procedure TestBareStringDoesNotSelectInstantFPC;
     procedure TestPrebuildStalenessGateSkipsSecondRun;
     procedure TestPrebuildRegeneratesReplacedOutput;
@@ -143,6 +145,60 @@ begin
   R := RunLwpt(['build'], FScratch);
   Expect<Integer>(R.ExitCode).ToBe(0);
   Expect<Boolean>(SentinelExists('sentinel-prebuild.txt')).ToBe(True);
+end;
+
+procedure THooksE2E.TestInstantFPCCacheOwnership;
+var
+  Shared, First, Second: string;
+  R: TLwptResult;
+begin
+  SetupScratchProject('[first]'#10
+    + 'command = "instantfpc"'#10
+    + 'args = ["scripts/stamp.pas", "a", "0"]'#10
+    + '[second]'#10
+    + 'command = "instantfpc"'#10
+    + 'args = ["scripts/stamp.pas", "b", "7"]'#10);
+  Shared := FScratch + '/shared-cache';
+  ForceDirectories(Shared);
+  WriteTextFile(Shared + '/stamp.pas', 'keep');
+  WriteTextFile(FScratch + '/scripts/stamp.pas',
+    'program stamp; uses SysUtils; var F: Text; begin'#10
+    + '  Assign(F, ParamStr(1)); Rewrite(F);'#10
+    + '  WriteLn(F, GetEnvironmentVariable(''INSTANTFPCCACHE'')); Close(F);'#10
+    + '  Halt(StrToInt(ParamStr(2)));'#10
+    + 'end.'#10);
+
+  R := RunLwpt(['run', 'first'], FScratch, ['INSTANTFPCCACHE=' + Shared]);
+  Expect<Integer>(R.ExitCode).ToBe(0);
+  First := Trim(ReadBinaryFile(FScratch + '/a'));
+  Expect<Boolean>((First <> '') and (First <> Shared)).ToBe(True);
+  Expect<Boolean>(DirectoryExists(First)).ToBe(False);
+
+  R := RunLwpt(['run', 'second', '--silent'], FScratch,
+    ['INSTANTFPCCACHE=' + Shared]);
+  Expect<Boolean>(R.ExitCode <> 0).ToBe(True);
+  Second := Trim(ReadBinaryFile(FScratch + '/b'));
+  Expect<Boolean>((Second <> '') and (Second <> First)).ToBe(True);
+  Expect<Boolean>(DirectoryExists(Second)).ToBe(False);
+  Expect<string>(Trim(ReadBinaryFile(Shared + '/stamp.pas'))).ToBe('keep');
+end;
+
+procedure THooksE2E.TestInstantFPCOverride;
+var
+  R: TLwptResult;
+begin
+  SetupScratchProject('[prebuild]'#10
+    + 'stamp = { command = "instantfpc", args = ["scripts/stamp.pas"] }'#10);
+  WriteSentinelScript(FScratch + '/scripts/stamp.pas', 'via-path');
+  R := RunLwpt(['build'], FScratch,
+    ['LWPT_INSTANTFPC=' + ExpandFileName(ParamStr(0))]);
+  Expect<Integer>(R.ExitCode).ToBe(0);
+  {$IFDEF MSWINDOWS}
+  Expect<Boolean>(SentinelExists('via-override')).ToBe(True);
+  Expect<Boolean>(SentinelExists('via-path')).ToBe(False);
+  {$ELSE}
+  Expect<Boolean>(SentinelExists('via-path')).ToBe(True);
+  {$ENDIF}
 end;
 
 procedure THooksE2E.TestBareStringDoesNotSelectInstantFPC;
@@ -512,6 +568,10 @@ procedure THooksE2E.SetupTests;
 begin
   Test('[prebuild] direct command runs before lwpt build',
     TestPrebuildCommandRuns);
+  Test('InstantFPC run tasks own separate caches through success and failure',
+    TestInstantFPCCacheOwnership);
+  Test('a bare InstantFPC hook honors the Windows executable override',
+    TestInstantFPCOverride);
   Test('bare-string hook is direct and does not select InstantFPC',
     TestBareStringDoesNotSelectInstantFPC);
   Test('[prebuild] staleness gate skips the second run when output is fresh',
@@ -539,6 +599,13 @@ begin
 end;
 
 begin
+  {$IFDEF MSWINDOWS}
+  if (ParamCount = 1) and (ParamStr(1) = 'scripts/stamp.pas') then
+  begin
+    WriteTextFile('via-override', 'ok');
+    Halt(0);
+  end;
+  {$ENDIF}
   TestRunnerProgram.AddSuite(THooksE2E.Create('lifecycle hooks: subprocess'));
   TestRunnerProgram.Run;
   ExitCode := TestResultToExitCode;

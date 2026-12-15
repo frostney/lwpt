@@ -70,7 +70,8 @@ uses
   SysUtils,
 
   LWPT.ProcessRunner,
-  LWPT.ProcessTree;
+  LWPT.ProcessTree,
+  LWPT.ToolProcess;
 
 const
   FPC_PROCESSOR_X86 = 'x86';
@@ -708,7 +709,7 @@ var
 begin
   AOutput := '';
   OutputOverflowed := False;
-  CompilerProcess := TProcess.Create(nil);
+  CompilerProcess := TLWPTToolProcess.Create(nil);
   ProcessTree := nil;
   TerminationThread := nil;
   LogTiming := Assigned(ProbeLogger);

@@ -647,6 +647,16 @@ build-foo = { command = "instantfpc",
               output = "source/Foo.inc" }
 ```
 
+InstantFPC normally shares a cache by script filename. LWPT gives each
+InstantFPC hook, run task and FPC profile invocation its own temporary
+`INSTANTFPCCACHE`, then removes it when the process finishes. Two projects
+can run different `scripts/stamp.pas` files concurrently. Output freshness
+still follows the hook's declared inputs and output.
+
+On Windows, a hook or task naming `instantfpc` or `instantfpc.exe` uses
+`LWPT_INSTANTFPC` when set. Set it to the executable path without quoting
+the value. Otherwise LWPT searches `PATH`. Explicit paths keep their meaning.
+
 `lwpt build` (and `lwpt test`, for `[pretest]`) walks each hook before the phase runs. Every input expression is a project-relative literal or LWPT glob and must match at least one file. A missing output, any match that is not older than the output, or inputs or an output whose content differs from the record of the last successful run runs the command; otherwise it skips. Run tasks with `inputs` and `output` use the same gate. Commands containing a path resolve from the project root, bare names use inherited `PATH`, and arguments are passed directly without shell or interpreter inference. Pascal hooks therefore select `instantfpc` explicitly, as LWPT's own stamping hook does on every supported platform.
 
 The gate compares last-write times at the filesystem's full resolution: `stat`'s nanosecond field on Linux and macOS, and the raw UTC `FILETIME` (100-nanosecond ticks) on Windows. It does not use `FileAge`'s whole-second (Unix) or 2-second local DOS (Windows) times, which made an input edited in the same tick as the output's last write look as old as the output, so the edit was skipped ([#367](https://github.com/frostney/lwpt/issues/367)). An input whose time equals the output's counts as stale. At full resolution equal times are rare. On filesystems that keep coarse timestamps (FAT, some network filesystems, and HFS+ at one second), a later edit can carry the output's exact time. Running in that case means an edit is never missed. The cost is that the command re-runs until its output is strictly newer than every input. That is usually one extra run, but it repeats while the equality persists: for example, when several invocations land in one coarse tick, or when a generator skips rewriting an unchanged output or preserves its time.

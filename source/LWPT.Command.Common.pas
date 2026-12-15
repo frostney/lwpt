@@ -87,7 +87,8 @@ uses
   LWPT.CompilerDriver.FPC,
   LWPT.OutputRenderer,
   LWPT.ProcessRunner,
-  LWPT.ProcessTree;
+  LWPT.ProcessTree,
+  LWPT.ToolProcess;
 
 procedure CaptureSilentProcessChunk(const AData: RawByteString;
   const AStandardError: Boolean);
@@ -152,7 +153,7 @@ var
 begin
   if not Assigned(ADriver) then
     raise ELWPTCompilerDriverError.Create('compiler driver is required');
-  Result := TProcess.Create(nil);
+  Result := TLWPTToolProcess.Create(nil);
   try
     if ABuildRoot <> '' then
       BuildDir := IncludeTrailingPathDelimiter(ABuildRoot)
@@ -295,6 +296,11 @@ begin
   { TProcess.Executable does not apply PATH or PATHEXT when it passes an
     application name directly to CreateProcess. Search only the inherited
     PATH (never the implicit current directory), without involving a shell. }
+  if IsInstantFPCCommand(ACommand) then
+  begin
+    Result := GetEnvironmentVariable(PROJECT_NAME + '_INSTANTFPC');
+    if Result <> '' then Exit;
+  end;
   SearchPath := GetEnvironmentVariable('PATH');
   Result := FileSearch(ACommand, SearchPath, [sfoStripQuotes]);
   if (Result = '') and (ExtractFileExt(ACommand) = '') then
@@ -1056,7 +1062,8 @@ function RunRunnableWithEnvironment(const AHook: THook;
   out AError: string; const AProjectRoot: string;
   const AEnvironment: array of string): Integer;
 var
-  P: TProcess;
+  P: TLWPTToolProcess;
+  Tree: TLWPTProcessTree;
   InheritedEnvironment: TStringList;
   i, j, SeparatorAt: Integer;
   Existing, ExistingName, ExtraName: string;
@@ -1066,8 +1073,9 @@ var
   ProcessRunner: TLWPTDuplexProcessRunner;
 begin
   AError := '';
-  P := TProcess.Create(nil);
+  P := TLWPTToolProcess.Create(nil);
   try
+    P.InstantFPC := IsInstantFPCCommand(ExtractFileName(AHook.Runnable.Command));
     P.Executable := ResolveRunnableCommand(AProjectRoot,
       AHook.Runnable.Command);
     P.CurrentDirectory := AProjectRoot;
@@ -1131,6 +1139,17 @@ begin
           end;
         finally
           ProcessRunner.Free;
+        end;
+      end
+      else if P.InstantFPC then
+      begin
+        Tree := TLWPTProcessTree.Create(P);
+        try
+          Tree.Execute;
+          P.WaitOnExit;
+          Result := NormalisedExitCode(P);
+        finally
+          Tree.Free;
         end;
       end
       else

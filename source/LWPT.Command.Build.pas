@@ -79,6 +79,7 @@ uses
   LWPT.Observability,
   LWPT.ProducerLease,
   LWPT.ProgressReporter,
+  LWPT.ToolProcess,
   LWPT.WorkerBudget;
 
 const
@@ -224,7 +225,7 @@ var
 begin
   AStandardOutput := '';
   AStandardError := '';
-  P := TProcess.Create(nil);
+  P := TLWPTToolProcess.Create(nil);
   Runner := nil;
   try
     if FExecutable <> '' then
