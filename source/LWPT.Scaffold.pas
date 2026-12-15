@@ -41,6 +41,7 @@ type
     constructor Create(const AProjectRoot: string);
     destructor Destroy; override;
     procedure EnsureDirectory(const APath: string);
+    function ReserveInput(const APath: string): string;
     function Reserve(const APath: string; AExisted: Boolean;
       AAppend: Boolean = False; AReadOnly: Boolean = False): TStream;
     procedure CheckReservations(const ALast: TStream = nil);
@@ -332,6 +333,14 @@ begin
   {$IF defined(INSTALL_TESTING) and defined(UNIX)}
   if Assigned(ScaffoldTestHook) then ScaffoldTestHook(Full, ssReserved);
   {$ENDIF}
+end;
+
+function TLWPTScaffoldFiles.ReserveInput(const APath: string): string;
+begin
+  { Reserve opens the leaf last. Use the bytes CheckReservations will
+    compare with the opened file, including at commit. }
+  Reserve(APath, True, False, True);
+  Result := FItems[High(FItems)].Original;
 end;
 
 procedure TLWPTScaffoldFiles.CheckReservations(const ALast: TStream);

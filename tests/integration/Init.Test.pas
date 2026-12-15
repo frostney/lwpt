@@ -59,6 +59,8 @@ type
     procedure TestSecondInitWithoutForceRejects;
     procedure TestSecondInitWithForceOverwrites;
     procedure TestExistingProgram;
+    procedure TestFromRejectsUnsafeSources;
+    procedure TestFromPreservesState;
     procedure TestScaffoldConflicts;
     procedure TestLinkedScaffold;
     procedure TestHardLinkRollback;
@@ -839,6 +841,90 @@ begin
   Expect<Integer>(Count).ToBe(1);
 end;
 
+procedure TInitCommand.TestFromRejectsUnsafeSources;
+const
+  Original = 'program userapp; begin end.';
+var
+  Root, Entry: string;
+
+  procedure Refuse(const AArgs: array of string);
+  var R: TLwptResult;
+  begin
+    R := RunLwpt(AArgs, Root, [], 5000);
+    Expect<Boolean>(R.TimedOut).ToBe(False);
+    Expect<Boolean>(R.ExitCode <> 0).ToBe(True);
+    Expect<Boolean>(FileExists(Root + '/' + MANIFEST_FILE)).ToBe(False);
+    Expect<string>(ReadRawFileText(Root + '/.gitignore')).ToBe('keep');
+    Expect<string>(ReadRawFileText(Entry)).ToBe(Original);
+  end;
+
+begin
+  Root := ExtractFileDir(FScratch) + '/from-conflict';
+  Entry := Root + '/src/main.pas';
+  ForceDirectories(Root + '/src');
+  WriteRawFileText(Entry, Original);
+  WriteRawFileText(Root + '/.gitignore', 'keep');
+  WriteRawFileText(Root + '/src/part.pas',
+    'unit part; interface implementation end.');
+  WriteRawFileText(Root + '/src/name.txt', Original);
+  ForceDirectories(Root + '/build');
+  WriteRawFileText(Root + '/build/main.pas', Original);
+  Refuse(['init', '--from', 'src/main.pas', '--adopt']);
+  Refuse(['init', '--force', '--from', 'src/main.pas']);
+  Refuse(['init', '--from', 'src/missing.pas']);
+  Refuse(['init', '--from', 'src/name.txt']);
+  Refuse(['init', '--from', 'src/part.pas']);
+  Refuse(['init', '--from', 'src/../src/main.pas']);
+  Refuse(['init', '--from', Entry]);
+  Refuse(['init', '--from', 'build/main.pas']);
+  Refuse(['init', '--from', '']);
+  {$IFDEF UNIX}
+  Expect<Integer>(FpSymlink(PChar(Entry), PChar(Root + '/link.pas'))).ToBe(0);
+  Refuse(['init', '--from', 'link.pas']);
+  Expect<Boolean>(SysUtils.DeleteFile(Root + '/link.pas')).ToBe(True);
+  {$ENDIF}
+  MakeHardLink(Entry, Root + '/alias.pas');
+  Refuse(['init', '--from', 'alias.pas']);
+end;
+
+procedure TInitCommand.TestFromPreservesState;
+const
+  Original = #$EF#$BB#$BF'(* header *)'#13#10'{$mode objfpc}'#13#10
+    + 'program original; begin end.';
+var
+  Root, Entry, Manifest, Ignore: string;
+  R: TLwptResult;
+begin
+  Root := ExtractFileDir(FScratch) + '/from-preserve';
+  Entry := Root + '/my sources/cli.pas';
+  ForceDirectories(ExtractFileDir(Entry));
+  WriteRawFileText(Entry, Original);
+  WriteRawFileText(Root + '/.gitignore', 'keep');
+  R := RunLwpt(['init', '--silent', '--from', './my sources/cli.pas'],
+    Root, [PROJECT_NAME + '_FPC=no-compiler-here']);
+  if R.ExitCode <> 0 then Fail(R.Stderr);
+  Expect<Integer>(Pos(PROGRAM_NAME + ' init: completed in ', R.Stdout)).ToBe(1);
+  Expect<Integer>(Pos('preserved', R.Stdout)).ToBe(0);
+  Expect<string>(ReadRawFileText(Entry)).ToBe(Original);
+  Manifest := ReadRawFileText(Root + '/' + MANIFEST_FILE);
+  Expect<Boolean>(Pos('units = ["my sources"]', Manifest) > 0).ToBe(True);
+  Expect<Boolean>(Pos('cli = { source = "my sources/cli.pas"', Manifest) > 0)
+    .ToBe(True);
+  Ignore := ReadRawFileText(Root + '/.gitignore');
+  Expect<Boolean>(Pos('keep', Ignore) = 1).ToBe(True);
+  Expect<Boolean>(Pos('build/', Ignore) > 0).ToBe(True);
+  Expect<Boolean>(FileExists(Root + '/' + LOCKFILE)).ToBe(False);
+  Expect<Boolean>(DirectoryExists(Root + '/build')).ToBe(False);
+  R := RunLwpt(['init', '--from', 'my sources/cli.pas'], Root);
+  Expect<Boolean>(R.ExitCode <> 0).ToBe(True);
+  Expect<Boolean>(Pos('--adopt', R.Stderr) > 0).ToBe(True);
+  R := RunLwpt(['init', '--adopt'], Root);
+  Expect<Integer>(R.ExitCode).ToBe(0);
+  Expect<string>(ReadRawFileText(Entry)).ToBe(Original);
+  Expect<string>(ReadRawFileText(Root + '/' + MANIFEST_FILE)).ToBe(Manifest);
+  Expect<string>(ReadRawFileText(Root + '/.gitignore')).ToBe(Ignore);
+end;
+
 procedure TInitCommand.TestAdoptPreservesManifestAndAddsMissingScaffold;
 var
   AdoptScratch, ManifestBefore, ManifestAfter: string;
@@ -1150,6 +1236,10 @@ begin
     TestSecondInitWithForceOverwrites);
   Test('init protects an existing program and ignore rules unless forced',
     TestExistingProgram);
+  Test('init --from rejects conflicting options and unsafe sources before writing',
+    TestFromRejectsUnsafeSources);
+  Test('init --from preserves source bytes and works with offline adoption',
+    TestFromPreservesState);
   Test('init preflights the source directory, program and ignore file',
     TestScaffoldConflicts);
   Test('existing .gitignore entries are not duplicated on re-init',

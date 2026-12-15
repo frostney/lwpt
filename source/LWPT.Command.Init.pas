@@ -8,6 +8,7 @@ unit LWPT.Command.Init;
 interface
 
 procedure CmdInit(AYes, AForce, AAdopt: Boolean);
+procedure CmdInitFrom(const ASource: string);
 
 implementation
 
@@ -19,8 +20,11 @@ uses
   SysUtils,
 
   CLI.Prompts,
+  LWPT.Analysis.Pascal,
+  LWPT.Analysis.Scope,
   LWPT.BuildSession,
   LWPT.Command.Build,
+  LWPT.Command.Common,
   LWPT.Command.Install,
   LWPT.Core,
   LWPT.GitIgnore,
@@ -281,30 +285,108 @@ begin
     CheckDependencyPath(APath, AManifest);
 end;
 
-procedure AdoptExistingProject(const ACWD: string);
+function DefaultProjectName(const ACWD: string): string;
+begin
+  Result := ExtractFileName(ExcludeTrailingPathDelimiter(ACWD));
+  if not ValidPackageName(Result) then Result := PROGRAM_NAME + '-project';
+end;
+
+function ProjectProgramPath(const APath: string): string;
+var
+  Part: string;
+  i: Integer;
+begin
+  Result := CanonicalTreeHashPath(APath, PathDelim);
+  while Copy(Result, 1, 2) = './' do Delete(Result, 1, 2);
+  if (Trim(Result) = '') or not IsWellFormedTreePath(Result)
+     or IsAbsoluteFilesystemPath(Result) or (Pos(':', Result) <> 0)
+     or (Pos('\', Result) <> 0) then
+    raise EManifestError.Create('--from requires a project-relative program path');
+  for i := 1 to Length(Result) do
+    if Result[i] in [#0..#31, #127] then
+      raise EManifestError.Create('--from path contains a control character');
+  for Part in Result.Split(['/']) do
+    if (Part = '') or (Part = '.') or (Part = '..')
+       or SameText(Part, '.git') or SameText(Part, LWPT_DIR)
+       or SameText(Part, DEFAULT_BUILD_DIR) then
+      raise EManifestError.Create(
+        '--from requires a project-relative program outside generated directories');
+  if not IsPascalAnalysisSource(Result) or SameText(ExtractFileExt(Result), '.inc') then
+    raise EManifestError.Create('--from expects a .pas, .pp, .lpr or .dpr program');
+end;
+
+function ProgramManifest(const ACWD, ASource: string;
+  const AFiles: TLWPTScaffoldFiles): string;
+var
+  Contents, Entry, UnitDir: string;
+  Tokens: TLWPTPascalTokenArray;
+  i: Integer;
+begin
+  CheckDestination(ACWD, ASource, True);
+  if not FileExists(ASource) then
+    raise EManifestError.CreateFmt('no program at "%s"', [ASource]);
+  Contents := AFiles.ReserveInput(ASource);
+  if Copy(Contents, 1, 3) = #$EF#$BB#$BF then Delete(Contents, 1, 3);
+  Tokens := TokenizePascal(Contents, ASource);
+  i := 0;
+  while (i < Length(Tokens)) and (Tokens[i].Kind = ptDirective) do Inc(i);
+  if (i = Length(Tokens)) or not SameText(Tokens[i].Text, 'program') then
+    raise EManifestError.CreateFmt(
+      '--from expects a Pascal program declaration in "%s"', [ASource]);
+  Entry := ChangeFileExt(ExtractFileName(ASource), '');
+  if not ValidPackageName(Entry) then Entry := 'app';
+  UnitDir := CanonicalTreeHashPath(ExtractFileDir(ASource), PathDelim);
+  if UnitDir = '' then UnitDir := '.';
+  Result := '[package]' + LineEnding
+    + 'name = "' + DefaultProjectName(ACWD) + '"' + LineEnding
+    + 'version = "' + DEFAULT_VERSION + '"' + LineEnding
+    + 'units = ["' + TomlEscape(UnitDir) + '"]' + LineEnding + LineEnding
+    + '[build]' + LineEnding
+    + Entry + ' = { source = "' + TomlEscape(ASource)
+    + '", output = "' + DEFAULT_BUILD_DIR + '/' + Entry + '" }' + LineEnding;
+end;
+
+procedure AdoptExistingProject(const ACWD, ASource: string);
 var
   Man: TManifest;
   UnitPaths, BuildDirs: TStringArray;
   Present: array of Boolean;
-  UnitDir, ManifestHash: string;
+  UnitDir, ManifestHash, Generated: string;
   Files: TLWPTScaffoldFiles;
   Ignore, ManifestStream: TStream;
-  HadIgnore: Boolean;
+  HadIgnore, Creating: Boolean;
   i: Integer;
 begin
-  if not FileExists(MANIFEST_FILE) then
+  Creating := ASource <> '';
+  if Creating and FileExists(MANIFEST_FILE) then
+    raise EManifestError.CreateFmt(
+      'cannot use --from with an existing %s. Use --adopt to keep it.',
+      [MANIFEST_FILE]);
+  if not Creating and not FileExists(MANIFEST_FILE) then
     raise EManifestError.CreateFmt(
       'cannot adopt without an existing %s in %s',
       [MANIFEST_FILE, ACWD]);
-  CheckDestination(ACWD, MANIFEST_FILE, True);
+  CheckDestination(ACWD, MANIFEST_FILE, not Creating);
   CheckIgnoreFile(ACWD);
   HadIgnore := FileExists('.gitignore');
   Files := TLWPTScaffoldFiles.Create(ACWD);
   try
-    ManifestStream := Files.Reserve(MANIFEST_FILE, True, False, True);
-    Man := LoadManifestSnapshot(MANIFEST_FILE, ManifestHash);
-    if SHA256Stream(ManifestStream) <> ManifestHash then
-      raise EManifestError.Create('manifest changed during adoption');
+    if Creating then
+    begin
+      Generated := ProgramManifest(ACWD, ASource, Files);
+      Man := ParseManifestContent(MANIFEST_FILE, Generated, True);
+      if (Length(Man.BuildEntries) <> 1)
+         or (Man.BuildEntries[0].Source <> ASource) then
+        raise EManifestError.Create('cannot preserve the --from path in the manifest');
+      ManifestStream := Files.Reserve(MANIFEST_FILE, False);
+    end
+    else
+    begin
+      ManifestStream := Files.Reserve(MANIFEST_FILE, True, False, True);
+      Man := LoadManifestSnapshot(MANIFEST_FILE, ManifestHash);
+      if SHA256Stream(ManifestStream) <> ManifestHash then
+        raise EManifestError.Create('manifest changed during adoption');
+    end;
     Files.CheckReservations;
     SetLength(UnitPaths, Length(Man.Units));
     SetLength(Present, Length(Man.Units));
@@ -337,7 +419,7 @@ begin
     CheckScaffoldWrite('.gitignore', Man);
     Ignore := Files.Reserve('.gitignore', HadIgnore, True);
     WriteLn('adopting existing ', PROJECT_NAME, ' project in ', ACWD);
-    WriteLn('  preserved ', MANIFEST_FILE);
+    if not Creating then WriteLn('  preserved ', MANIFEST_FILE);
     for i := 0 to High(UnitPaths) do
     begin
       UnitDir := Man.Units[i];
@@ -355,10 +437,23 @@ begin
     end;
     Files.CheckReservations;
     EnsureGitignoreEntries(Files, Ignore, BuildDirs, True, HadIgnore);
+    if Creating then Files.Replace(ManifestStream, Generated);
     Files.Commit;
+    if Creating then
+    begin
+      WriteLn('  preserved ', ASource);
+      WriteLn('  created ', MANIFEST_FILE, ' with build entry ',
+        Man.BuildEntries[0].Name);
+      WriteLn('next: `', PROGRAM_NAME, ' install` then `', PROGRAM_NAME, ' build`.');
+    end;
   finally
     Files.Free;
   end;
+end;
+
+procedure CmdInitFrom(const ASource: string);
+begin
+  AdoptExistingProject(GetCurrentDir, ProjectProgramPath(ASource));
 end;
 
 procedure ScaffoldProject(const ARoot, AName, AVersion, ASourceDir,
@@ -422,7 +517,7 @@ begin
     if AForce then
       raise EManifestError.Create(
         '--adopt and --force cannot be used together');
-    AdoptExistingProject(CWD);
+    AdoptExistingProject(CWD, '');
     Exit;
   end;
 
@@ -430,8 +525,7 @@ begin
 
   { Defaults derived from the CWD basename. Stripping a trailing
     path delimiter handles "/Users/foo/myproj/" → "myproj". }
-  Name := ExtractFileName(ExcludeTrailingPathDelimiter(CWD));
-  if (Name = '') or not ValidPackageName(Name) then Name := 'lwpt-project';
+  Name := DefaultProjectName(CWD);
   Version   := DEFAULT_VERSION;
   SourceDir := DEFAULT_SOURCE_DIR;
   BuildDir  := DEFAULT_BUILD_DIR;

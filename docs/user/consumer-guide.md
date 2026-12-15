@@ -31,6 +31,33 @@ The example below uses released **0.8.0** packages. Documentation on `main` can
 describe newer commands; installed help and release tags identify the version
 you are using. Update dependency pins deliberately and regenerate the lockfile.
 
+## Use an existing Pascal program
+
+From the project root, point LWPT at the program you already run.
+
+```sh
+lwpt init --from src/main.pas
+lwpt install
+lwpt build main
+./build/main
+```
+
+On Windows, run `.\build\main.exe`. The first command only adds a manifest
+and missing ignore rules. It needs no compiler and never runs your program.
+Use a project-relative `.pas`, `.pp`, `.lpr` or `.dpr` file with an explicit
+`program` declaration. Keep it outside `build/`, `.git/` and `.lwpt/`.
+Linked paths and parent traversal are refused.
+
+The new package uses the directory name when valid. The source directory
+becomes the unit search path. The filename stem names the build entry and
+its output under `build/`. For a stem outside the package-name grammar,
+LWPT uses `app`. Edit the manifest to add other unit paths, GUI settings
+or compiler-specific flags. Initialization only checks the declaration.
+The first build checks the rest of the source.
+
+If you already have a manifest, use `lwpt init --adopt`. The `--from`
+option cannot be combined with `--adopt` or `--force`.
+
 ## Scaffold a CLI with a native test
 
 ```sh
@@ -274,7 +301,7 @@ changed, restore it together with any archive the message names.
 
 | Need | LWPT capability | Reference |
 | --- | --- | --- |
-| Initialize or adopt a project | `lwpt init`, `lwpt init --adopt` | `lwpt init --help` |
+| Initialize or adopt a project | `lwpt init`, `lwpt init --adopt`, `lwpt init --from src/main.pas` | `lwpt init --help` |
 | Resolve, add, or remove dependencies | `lwpt install`, `lwpt add`, `lwpt remove` | [Manifest and packages](../../README.md#manifest) |
 | Find and apply newer git-host dependency versions | `lwpt outdated`, `lwpt update` | [Outdated and update](../adr/0039-outdated-update-subcommands.md) |
 | Consume packages from a self-hosted registry | `registry:` dependencies and a root `[registries]` table | [Registry dependencies](../adr/0051-registry-dependency-sources.md) |
