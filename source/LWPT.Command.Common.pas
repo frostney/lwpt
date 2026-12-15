@@ -294,6 +294,9 @@ begin
   end;
 
   {$IFDEF WINDOWS}
+  { A drive-relative command already selects a path. Never replace it
+    with an override or search for it on other drives. }
+  if ExtractFileDrive(ACommand) <> '' then Exit(ACommand);
   { TProcess.Executable does not apply PATH or PATHEXT when it passes an
     application name directly to CreateProcess. Search only the inherited
     PATH (never the implicit current directory), without involving a shell. }
@@ -312,8 +315,7 @@ begin
   end;
   if Result = '' then Result := ACommand;
   {$ELSE}
-  { Leave Unix lookup to execvp so a non-executable entry does not mask a
-    later executable with the same name in PATH. }
+  { TProcess checks the current directory, then searches PATH. }
   Result := ACommand;
   {$ENDIF}
 end;

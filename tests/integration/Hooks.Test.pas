@@ -39,11 +39,17 @@ program Hooks.Test;
 {$mode delphi}{$H+}
 
 uses
+  {$IFDEF UNIX}
+  BaseUnix,
+  {$ENDIF}
   Classes,
   Process,
   SysUtils,
 
   LWPT.BuildSession,
+  {$IFDEF MSWINDOWS}
+  LWPT.Command.Common,
+  {$ENDIF}
   LWPT.Core,
   LWPT.WorkerBudget,
   TestingPascalLibrary,
@@ -184,10 +190,27 @@ begin
     + 'args = ["\"--set-cache=shared\"", "scripts/argument.pas"]'#10);
   R := RunLwpt(['run', 'quoted'], FScratch);
   Expect<Boolean>(Pos('literal quotes', R.Stderr) > 0).ToBe(True);
+  SetupScratchProject('[tab]'#10
+    + 'command = "instantfpc"'#10
+    + 'args = ["\t--set-cache=shared", "scripts/argument.pas"]'#10);
+  R := RunLwpt(['run', 'tab'], FScratch);
+  Expect<Boolean>(Pos('control characters', R.Stderr) > 0).ToBe(True);
   Expect<Boolean>(DirectoryExists(FScratch + '/shared')).ToBe(False);
   {$ENDIF}
   {$IFDEF UNIX}
   Compiler := ExeSearch('instantfpc', GetEnvironmentVariable('PATH'));
+  Expect<Boolean>(Compiler <> '').ToBe(True);
+  { The local executable wins even when the PATH search has no match.
+    Give both spellings the same identity on case-sensitive hosts too. }
+  SetupScratchProject('[local]'#10'command = "InstantFPC"'#10
+    + 'args = ["--set-cache=shared", "scripts/argument.pas"]'#10);
+  Expect<Integer>(FpSymlink(PChar(Compiler),
+    PChar(FScratch + '/InstantFPC'))).ToBe(0);
+  if not FileExists(FScratch + '/instantfpc') then
+    Expect<Integer>(FpSymlink(PChar(Compiler),
+      PChar(FScratch + '/instantfpc'))).ToBe(0);
+  R := RunLwpt(['run', 'local'], FScratch, ['PATH=' + FScratch + '/scripts']);
+  Expect<Boolean>(Pos('remove --set-cache', R.Stderr) > 0).ToBe(True);
   Variant := ExtractFilePath(Compiler) + 'InstantFPC';
   if (Compiler <> '') and PathsReferToSameObject(Compiler, Variant) then
   begin
@@ -284,8 +307,9 @@ begin
     First.CurrentDirectory := FScratch + '/one';
     First.Options := [poUsePipes, poStderrToOutPut];
     First.Parameters.Add('build');
+    First.Parameters.Add('--silent');
     ConfigureProcessEnvironment(First, Environment);
-    ExecuteOwnedChild(First, True);
+    ExecuteOwnedChild(First);
     Started := GetTickCount64;
     while not PayloadIsReadable(FScratch + '/one/cache-path') do
     begin
@@ -738,6 +762,9 @@ begin
   {$IFDEF MSWINDOWS}
   if (ParamCount = 1) and (ParamStr(1) = 'scripts/stamp.pas') then
   begin
+    { This child runs with a conflicting override in its environment. }
+    if ResolveRunnableCommand(GetCurrentDir, 'C:instantfpc.exe')
+       <> 'C:instantfpc.exe' then Halt(1);
     WriteTextFile(ExpandFileName('via-override'), 'ok');
     Halt(0);
   end;

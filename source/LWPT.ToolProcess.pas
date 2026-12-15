@@ -56,8 +56,10 @@ begin
   if not SameText(Name, 'instantfpc') then Exit;
   { Preserve a distinct mixed-case executable on a case-sensitive volume. }
   Selected := ACommand;
-  if Selected = Name then
-    Selected := ExeSearch(Name, GetEnvironmentVariable('PATH'));
+  { TProcess checks its own working directory first, before changing
+    to CurrentDirectory in the child. Match that order for both forms. }
+  if not FileExists(Selected) then
+    Selected := ExeSearch(ACommand, GetEnvironmentVariable('PATH'));
   if Selected <> '' then
     Result := PathsReferToSameObject(Selected,
       ExtractFilePath(Selected) + 'instantfpc');
@@ -67,6 +69,9 @@ end;
 function TLWPTToolProcess.ScriptName: string;
 var
   Index, Separator: Integer;
+  {$IFDEF MSWINDOWS}
+  CharacterIndex: Integer;
+  {$ENDIF}
   Argument, Part: string;
 begin
   Result := '';
@@ -79,6 +84,11 @@ begin
     {$IFDEF MSWINDOWS}
     { Windows strips embedded quoting when forming ParamStr. A quoted
       cache option must not become a script boundary in our parser. }
+    { FPC also treats unquoted control characters as argument separators. }
+    for CharacterIndex := 1 to Length(Argument) do
+      if Argument[CharacterIndex] < ' ' then
+        raise ELWPTError.Create('remove control characters from InstantFPC '
+          + 'options and the script path.');
     if Pos('"', Argument) <> 0 then
       raise ELWPTError.Create('remove literal quotes from InstantFPC options '
         + 'and the script path. Pass each as one argument.');

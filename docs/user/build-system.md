@@ -656,7 +656,8 @@ these caches under the active session, including a relocated session.
 Commands outside a session use a private directory under the system's
 temporary directory. Leave `--set-cache` out of the InstantFPC options.
 Pass options and the script path as separate arguments without literal
-quotes on Windows. Arguments after the script name go to the script unchanged.
+quotes or control characters on Windows. Arguments after the script name
+go to the script unchanged.
 
 On Windows, a hook or task naming `instantfpc` or `instantfpc.exe` uses
 `LWPT_INSTANTFPC` when set. Set it to the executable path without quoting
@@ -664,7 +665,7 @@ the value. Otherwise LWPT searches `PATH`. Explicit paths and compiler
 profile commands keep their own lookup rules. See the [environment variable
 reference](../contributor/tooling.md).
 
-`lwpt build` (and `lwpt test`, for `[pretest]`) walks each hook before the phase runs. Every input expression is a project-relative literal or LWPT glob and must match at least one file. A missing output, any match that is not older than the output, or inputs or an output whose content differs from the record of the last successful run runs the command; otherwise it skips. Run tasks with `inputs` and `output` use the same gate. Commands containing a path resolve from the project root, bare names use inherited `PATH` except for the Windows InstantFPC override above, and arguments are passed directly without shell or interpreter inference. Pascal hooks therefore select `instantfpc` explicitly, as LWPT's own stamping hook does on every supported platform.
+`lwpt build` (and `lwpt test`, for `[pretest]`) walks each hook before the phase runs. Every input expression is a project-relative literal or LWPT glob and must match at least one file. A missing output, any match that is not older than the output, or inputs or an output whose content differs from the record of the last successful run runs the command; otherwise it skips. Run tasks with `inputs` and `output` use the same gate. Commands containing a path resolve from the project root, bare names follow the host lookup rules described above (on Unix, the current directory first and then `PATH`), and arguments are passed directly without shell or interpreter inference. Pascal hooks therefore select `instantfpc` explicitly, as LWPT's own stamping hook does on every supported platform.
 
 The gate compares last-write times at the filesystem's full resolution: `stat`'s nanosecond field on Linux and macOS, and the raw UTC `FILETIME` (100-nanosecond ticks) on Windows. It does not use `FileAge`'s whole-second (Unix) or 2-second local DOS (Windows) times, which made an input edited in the same tick as the output's last write look as old as the output, so the edit was skipped ([#367](https://github.com/frostney/lwpt/issues/367)). An input whose time equals the output's counts as stale. At full resolution equal times are rare. On filesystems that keep coarse timestamps (FAT, some network filesystems, and HFS+ at one second), a later edit can carry the output's exact time. Running in that case means an edit is never missed. The cost is that the command re-runs until its output is strictly newer than every input. That is usually one extra run, but it repeats while the equality persists: for example, when several invocations land in one coarse tick, or when a generator skips rewriting an unchanged output or preserves its time.
 
