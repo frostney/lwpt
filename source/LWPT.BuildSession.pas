@@ -1694,7 +1694,7 @@ begin
         Entries.Add(Search.Name);
       until FindNext(Search) <> 0;
     finally
-      FindClose(Search);
+      SysUtils.FindClose(Search);
     end;
     Entries.Sort;
     SetLength(Result, Entries.Count);
