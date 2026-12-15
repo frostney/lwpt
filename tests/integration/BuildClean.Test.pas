@@ -55,6 +55,8 @@ type
     procedure TestNoCacheBypassesReusableBuildResult;
     procedure TestPrerequisiteOutputChangeInvalidatesDependentResult;
     procedure TestFlagSearchDirectoryInvalidatesResult;
+    procedure TestProjectRootIncludeInvalidatesResult;
+    procedure TestLateRootInputBlocksPublication;
     procedure TestUnboundedSearchEntryBuildsWithoutReuse;
     procedure TestDeclaredCompilerInputInvalidatesResult;
     procedure TestCompilerBuildChangeInvalidatesResult;
@@ -295,6 +297,51 @@ begin
   Expect<Boolean>(Pos('cache hit:', Changed.Stdout) = 0).ToBe(True);
 end;
 
+procedure TBuildClean.TestProjectRootIncludeInvalidatesResult;
+var
+  Root, Before: string;
+  Environment: array of string;
+begin
+  Root := WriteFlagProject(FScratch + '/root-include', '');
+  RecursiveDelete(FScratch + '/root-include-cache');
+  SetLength(Environment, 1);
+  Environment[0] := CACHE_DIR_ENV + '=' + FScratch + '/root-include-cache';
+  WriteTextFile(Root + '/Value.inc', 'const V = 1;'#10);
+  Before := RequireReusedBuild('root include', Root, Environment);
+  RequireAppPrints('before edit', Root, '1');
+  WriteTextFile(Root + '/Value.inc', 'const V = 2;'#10);
+  RequireChangedBuild('root include', Root, Before, Environment);
+  RequireAppPrints('after edit', Root, '2');
+end;
+
+procedure TBuildClean.TestLateRootInputBlocksPublication;
+var
+  Root: string;
+  Run: TLwptResult;
+begin
+  Root := WriteFlagProject(FScratch + '/late-root', '');
+  WriteTextFile(Root + '/Value.inc', 'const V = 1;'#10);
+  Run := RunLwpt(['build'], Root);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  WriteTextFile(Root + '/Value.inc', 'const V = 2;'#10);
+  WriteTextFile(Root + '/lwpt.toml',
+    '[package]'#10'name = "buildflagsearch"'#10'version = "0.0.0"'#10
+    + 'units = ["src"]'#10'[build]'#10
+    + 'app = { source = "src/app.pas", output = "build/app", '
+    + 'postbuild = { edit = { command = "instantfpc", '
+    + 'args = ["tools/edit.pas"] } } }'#10);
+  WriteTextFile(Root + '/tools/edit.pas',
+    'program edit;'#10'var F: Text;'#10
+    + 'begin Assign(F, ''new.input''); Rewrite(F); '
+    + 'WriteLn(F, ''new''); Close(F); end.'#10);
+  Run := RunLwpt(['build', '--no-cache'], Root);
+  Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
+  Expect<Boolean>(Pos('inputs changed during compilation', Run.Stdout
+    + Run.Stderr) > 0).ToBe(True);
+  Expect<Boolean>(FileExists(Root + '/new.input')).ToBe(True);
+  RequireAppPrints('failed publication', Root, '1');
+end;
+
 procedure TBuildClean.TestUnboundedSearchEntryBuildsWithoutReuse;
 var
   Environment: array of string;
@@ -519,6 +566,10 @@ begin
     TestPrerequisiteOutputChangeInvalidatesDependentResult);
   Test('an include directory named by build flags invalidates the result',
     TestFlagSearchDirectoryInvalidatesResult);
+  Test('an include in the project root invalidates a cached build',
+    TestProjectRootIncludeInvalidatesResult);
+  Test('a new project-root input prevents publication without the cache',
+    TestLateRootInputBlocksPublication);
   Test('a search entry no fixed directory holds builds without reuse',
     TestUnboundedSearchEntryBuildsWithoutReuse);
   Test('a declared compiler-profile input invalidates the result',

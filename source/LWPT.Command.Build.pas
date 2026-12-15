@@ -559,28 +559,6 @@ begin
   Result := BuildSessionPathKey(AEntryName);
 end;
 
-procedure AddDeclaredOutputs(const AMan: TManifest;
-  var APaths: TStringArray);
-var
-  i, Count: Integer;
-  OutputPath: string;
-begin
-  for i := 0 to High(AMan.BuildEntries) do
-  begin
-    OutputPath := AMan.BuildEntries[i].Output;
-    if OutputPath = '' then
-      OutputPath := ChangeFileExt(AMan.BuildEntries[i].Source, '');
-    {$IFDEF MSWINDOWS}
-    if (OutputPath <> '') and (ExtractFileExt(OutputPath) = '') then
-      OutputPath := OutputPath + '.exe';
-    {$ENDIF}
-    if OutputPath = '' then Continue;
-    Count := Length(APaths);
-    SetLength(APaths, Count + 1);
-    APaths[Count] := OutputPath;
-  end;
-end;
-
 function FindBuildEntryIndex(const AEntries: array of TLWPTBuildEntry;
   const AName: string): Integer; forward;
 
@@ -736,6 +714,7 @@ begin
   CfgPath := ResolveCfgFile(AMan);
   ModulesPath := ResolveModulesDir(AMan);
   Request.CompilerExecutable := ADriver.ExecutableName;
+  Request.SearchesProjectRoot := ADriver.SearchesProjectRoot;
   Request.CompilerCommandInputs := ADriver.CacheInputs;
   Request.CompilerArguments := ADriver.InvocationArguments([]);
   Request.ManifestContentHash := AManifestContentHash;

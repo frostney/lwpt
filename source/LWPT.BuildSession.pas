@@ -15,8 +15,8 @@ uses
 
 const
   BUILD_SESSION_SCHEMA_VERSION = 1;
-  BUILD_PUBLICATION_FINGERPRINT_SCHEMA_VERSION = 4;
-  BUILD_CACHE_FINGERPRINT_SCHEMA_VERSION = 5;
+  BUILD_PUBLICATION_FINGERPRINT_SCHEMA_VERSION = 5;
+  BUILD_CACHE_FINGERPRINT_SCHEMA_VERSION = 6;
   BUILD_CACHE_OPERATION_BUILD_ENTRY = 'build-entry';
   BUILD_CACHE_OPERATION_TEST_PROGRAM = 'test-program';
   BUILD_SESSIONS_DIR = LWPT_DIR + '/sessions';
@@ -40,6 +40,7 @@ type
     ManifestContentHash: string;
     PublicOutput: string;
     Environment: TStringArray;
+    SearchesProjectRoot: Boolean;
     CompilerImplicitInputs: TStringArray;
     { What the compiler command reads that its arguments do not name: the
       selected driver's CacheInputs. }
@@ -115,6 +116,10 @@ function ResolveBuildSessionsRoot(const AProjectRoot,
 function BuildSessionsProjectRoot(const AProjectRoot,
   AConfiguredRoot: string): string;
 
+{ FPC can resolve an include from its working directory irrespective of
+  extension. Return only root files, in a stable checkout-relative order. }
+function ProjectRootCompilerInputs(const AProjectRoot: string;
+  const AExcludedPaths: TStringArray): TStringArray;
 function CaptureBuildPublicationFingerprint(
   const AProjectRoot, AManifestPath, ACfgPath, ALockPath,
   AModulesPath: string;
@@ -1627,9 +1632,8 @@ begin
 end;
 
 { The option files that CompilerArgumentInputs derived search inputs from
-  must still hold the bytes it read, which the fingerprint has just hashed:
-  otherwise those inputs and the hash describe different versions, and the
-  cache steps aside. }
+  must match both the hash in the fingerprint and a fresh read. A root
+  scan can already have memoized an option file before parsing its paths. }
 procedure RequireOptionFilesUnchanged(const AProjectRoot: string;
   const AReadFiles, AReadStates: TStringArray;
   const ADigests: TFPStringHashTable);
@@ -1638,7 +1642,9 @@ var
 begin
   for i := 0 to High(AReadFiles) do
     if not InputStateMatchesCapture(PathFingerprint(AProjectRoot,
-         AReadFiles[i], nil, ADigests), AReadStates[i]) then
+         AReadFiles[i], nil, ADigests), AReadStates[i])
+       or not InputStateMatchesCapture(PathFingerprint(AProjectRoot,
+         AReadFiles[i], nil, nil), AReadStates[i]) then
       raise ELWPTError.Create('compiler option file ' + AReadFiles[i]
         + ' changed while it was fingerprinted');
 end;
@@ -1651,6 +1657,52 @@ begin
   AddField(AFields, AName + '.count', IntToStr(Length(AValues)));
   for i := 0 to High(AValues) do
     AddField(AFields, AName + '.' + IntToStr(i), AValues[i]);
+end;
+
+function ProjectRootCompilerInputs(const AProjectRoot: string;
+  const AExcludedPaths: TStringArray): TStringArray;
+var
+  Entries: TStringList;
+  FullPath: string;
+  Search: TSearchRec;
+  FileIndex: Integer;
+
+  function IsOutput(const APath: string): Boolean;
+  var OutputIndex: Integer;
+  begin
+    for OutputIndex := 0 to High(AExcludedPaths) do
+      if (AExcludedPaths[OutputIndex] <> '') and SameFileName(APath,
+        RootedPath(AProjectRoot, AExcludedPaths[OutputIndex])) then
+        Exit(True);
+    Result := False;
+  end;
+
+begin
+  Result := nil;
+  Entries := TStringList.Create;
+  Entries.CaseSensitive := True;
+  try
+    if FindFirst(IncludeTrailingPathDelimiter(AProjectRoot) + '*',
+      faAnyFile or faSymLink, Search) = 0 then
+    try
+      repeat
+        if (Search.Name = '.') or (Search.Name = '..')
+           or (Search.Name = '.git')
+           or ((Search.Attr and faDirectory) <> 0) then Continue;
+        FullPath := IncludeTrailingPathDelimiter(AProjectRoot) + Search.Name;
+        if not FileExists(FullPath) or IsOutput(ExpandFileName(FullPath)) then Continue;
+        Entries.Add(Search.Name);
+      until FindNext(Search) <> 0;
+    finally
+      FindClose(Search);
+    end;
+    Entries.Sort;
+    SetLength(Result, Entries.Count);
+    for FileIndex := 0 to Entries.Count - 1 do
+      Result[FileIndex] := Entries[FileIndex];
+  finally
+    Entries.Free;
+  end;
 end;
 
 function CaptureBuildPublicationFingerprint(
@@ -1679,6 +1731,12 @@ begin
     AddField(Fields, 'manifest.parsed-hash', ARequest.ManifestContentHash);
     AddPathArray(Fields, AProjectRoot, 'sources',
       ARequest.BuildRequest.Inputs.Sources, EmptyPaths, Digests);
+    { Enumerate again at publication. A new include may shadow an existing
+      search path even when every previously recorded file is unchanged. }
+    if ARequest.SearchesProjectRoot then
+      AddPathArray(Fields, AProjectRoot, 'compiler-implicit-inputs',
+        ProjectRootCompilerInputs(AProjectRoot, ARequest.ExcludedPaths),
+        ARequest.ExcludedPaths, Digests);
     AddPathArray(Fields, AProjectRoot, 'compiler-command-inputs',
       ARequest.CompilerCommandInputs, ARequest.ExcludedPaths, Digests);
     SourceDirectory := ExtractFileDir(
@@ -1785,8 +1843,14 @@ begin
     AddField(Fields, 'manifest.parsed-hash', ARequest.ManifestContentHash);
     AddPathArray(Fields, AProjectRoot, 'sources',
       ARequest.BuildRequest.Inputs.Sources, EmptyPaths, Digests);
-    AddPathArray(Fields, AProjectRoot, 'compiler-implicit-inputs',
-      ARequest.CompilerImplicitInputs, ARequest.ExcludedPaths, Digests);
+    if ARequest.SearchesProjectRoot then
+      AddPathArray(Fields, AProjectRoot, 'compiler-implicit-inputs',
+        ProjectRootCompilerInputs(AProjectRoot, ARequest.ExcludedPaths),
+        ARequest.ExcludedPaths, Digests)
+    else
+      { Tests use the selection-wide snapshot captured after pretest. }
+      AddPathArray(Fields, AProjectRoot, 'compiler-implicit-inputs',
+        ARequest.CompilerImplicitInputs, ARequest.ExcludedPaths, Digests);
     AddPathArray(Fields, AProjectRoot, 'compiler-command-inputs',
       ARequest.CompilerCommandInputs, ARequest.ExcludedPaths, Digests);
     { Cache identity must survive an equivalent checkout at another absolute

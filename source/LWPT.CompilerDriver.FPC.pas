@@ -40,6 +40,7 @@ type
     constructor Create(const AExecutableName: string = '';
       const AVersionConstraint: string = '*');
     destructor Destroy; override;
+    function SearchesProjectRoot: Boolean; override;
     function CompilerID: string; override;
     function VersionConstraint: string; override;
     function CreateBuildRequest(const ASource, AArtifact: string):
@@ -566,6 +567,11 @@ begin
   FVersionConstraint := AVersionConstraint;
   FProbeCache := TList.Create;
   InitCriticalSection(FProbeCriticalSection);
+end;
+
+function TLWPTFPCCompilerDriver.SearchesProjectRoot: Boolean;
+begin
+  Result := True;
 end;
 
 function TLWPTFPCCompilerDriver.CompilerID: string;

@@ -251,13 +251,13 @@ begin
     + ' or FileExists(''build/tinybin.exe'') then Halt(2);'#10
     + '  Lines := TStringList.Create;'#10
     + '  try Lines.Add(''ok''); '
-    + 'Lines.SaveToFile(''sentinel-postbuild.txt'');'#10
+    + 'Lines.SaveToFile(''scripts/sentinel-postbuild.txt'');'#10
     + '  finally Lines.Free; end;'#10
     + 'end.'#10);
 
   R := RunLwpt(['build'], FScratch);
   Expect<Integer>(R.ExitCode).ToBe(0);
-  Expect<Boolean>(SentinelExists('sentinel-postbuild.txt')).ToBe(True);
+  Expect<Boolean>(SentinelExists('scripts/sentinel-postbuild.txt')).ToBe(True);
 end;
 
 procedure THooksE2E.TestEntryPostbuildUsesPrivateCandidate;
@@ -329,7 +329,7 @@ begin
     + '  Lines := TStringList.Create;'#10
     + '  try'#10
     + '    Lines.Add(ParamStr(1));'#10
-    + '    Lines.SaveToFile(''postbuild-ran.txt'');'#10
+    + '    Lines.SaveToFile(''scripts/postbuild-ran.txt'');'#10
     + '  finally'#10
     + '    Lines.Free;'#10
     + '  end;'#10
@@ -338,7 +338,7 @@ begin
   R := RunLwpt(['build'], FScratch);
 
   Expect<Integer>(R.ExitCode).ToBe(0);
-  Expect<Boolean>(SentinelExists('postbuild-ran.txt')).ToBe(True);
+  Expect<Boolean>(SentinelExists('scripts/postbuild-ran.txt')).ToBe(True);
   Entries := TStringList.Create;
   try
     if FindFirst(FScratch + '/.lwpt/sessions/hook-runs/*', faAnyFile,

@@ -145,6 +145,12 @@ already includes it) to force recompilation. The last successful executable,
 another live session, legacy `build/targets/` directories, source-adjacent
 artefacts, and the currently running LWPT executable remain untouched.
 
+FPC also looks for includes in the project root. LWPT checks the files
+there before compilation and again before publishing, even with `--no-cache`.
+An include can have any extension, so put logs and postbuild markers in a
+separate directory. Declared build outputs are excluded from this implicit
+search. A named input still counts when it is also an output.
+
 Without `--clean` or `--no-cache`, LWPT first captures a versioned neutral
 cache fingerprint. It covers source and resource content, resolved lockfile and
 module state, workspace inputs, the compiler driver identity, executable,

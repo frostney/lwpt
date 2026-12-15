@@ -73,6 +73,9 @@ type
       the driver is shared with workers. }
     procedure ConfigureCacheInputs(const AInputs: LWPT.Core.TStringArray);
     function CacheInputs: LWPT.Core.TStringArray;
+    { Whether the compiler implicitly searches its working directory for
+      inputs even when no argument names it. }
+    function SearchesProjectRoot: Boolean; virtual;
     function CompilerID: string; virtual; abstract;
     function VersionConstraint: string; virtual;
     function CreateBuildRequest(const ASource, AArtifact: string):
@@ -142,6 +145,11 @@ end;
 function TLWPTCompilerDriver.CacheInputs: LWPT.Core.TStringArray;
 begin
   Result := Copy(FCacheInputs, 0, Length(FCacheInputs));
+end;
+
+function TLWPTCompilerDriver.SearchesProjectRoot: Boolean;
+begin
+  Result := False;
 end;
 
 function TLWPTCompilerDriver.WorkingDirectory: string;
