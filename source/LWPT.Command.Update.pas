@@ -29,22 +29,16 @@ procedure CmdUpdate(const AManifestPath: string;
   const ANames: array of string);
 var
   Ctx: TManifestContext;
-  Lock: TResolvedArray;
+  Mutation: TLWPTManifestMutation;
   Entries, Selected, Planned: TOutdatedEntryArray;
   Lines: TStringList;
-  LockPath, NewConstraint: string;
+  NewConstraint: string;
   i, j, N: Integer;
   NeedManifestWrite: Boolean;
 begin
-  Ctx := LoadManifestContext(AManifestPath);
-  { A v3 lock is refused before hooks or any other change (ADR-0052). }
-  RequireProjectLockfileSchema(Ctx);
-  SetLength(Lock, 0);
-  LockPath := IncludeTrailingPathDelimiter(Ctx.ProjectRoot) + LOCKFILE;
-  if LongPathFileExists(LockPath) then
-    Lock := LoadLockfile(LockPath);
+  Ctx := LoadMutationContext(AManifestPath, Mutation);
 
-  Entries := CollectOutdated(Ctx.Manifest, Lock, @ListRemoteRefs);
+  Entries := CollectOutdated(Ctx.Manifest, Mutation.Lock, @ListRemoteRefs);
   if Length(ANames) > 0 then
     Selected := FilterNamedEntries(Entries, ANames)
   else
@@ -69,7 +63,7 @@ begin
 
   Lines := TStringList.Create;
   try
-    LoadManifestLines(Ctx.Path, Lines);
+    SetManifestLines(Mutation.Content, Lines);
     NeedManifestWrite := False;
     for i := 0 to High(Planned) do
     begin
@@ -108,9 +102,9 @@ begin
     RunHooks('preinstall', Ctx.Manifest.PreInstall, Ctx.ProjectRoot,
       ResolveTmpDir(Ctx.Manifest));
     if NeedManifestWrite then
-      RunManifestMutationTransaction(Ctx, Lines)
+      RunManifestMutationTransaction(Ctx, Mutation, Lines)
     else
-      RunManifestMutationTransaction(Ctx, nil);
+      RunManifestMutationTransaction(Ctx, Mutation, nil);
     RunHooks('postinstall', Ctx.Manifest.PostInstall, Ctx.ProjectRoot,
       ResolveTmpDir(Ctx.Manifest));
     WriteLn('updated ', IntToStr(Length(Planned)), ' dependenc',

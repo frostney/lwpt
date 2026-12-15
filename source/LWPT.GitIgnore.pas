@@ -115,6 +115,10 @@ type
 function GitWildMatch(const APattern, AText: string;
   const APathname: Boolean = True): Boolean;
 
+{ Normalize a single LF-delimited pattern without discarding significant
+  leading spaces. Empty results are comments or empty lines. }
+function IgnorePatternLine(const ALine: string; const AFirst: Boolean): string;
+
 implementation
 
 uses
@@ -415,30 +419,31 @@ begin
   if LastSpace > 0 then SetLength(Result, LastSpace - 1);
 end;
 
+function IgnorePatternLine(const ALine: string; const AFirst: Boolean): string;
+begin
+  Result := ALine;
+  if AFirst and (Copy(Result, 1, Length(UTF8_BOM)) = UTF8_BOM) then
+    Delete(Result, 1, Length(UTF8_BOM));
+  if (Result = '') or (Result[1] = '#') then Exit('');
+  if Result[Length(Result)] = #13 then SetLength(Result, Length(Result) - 1);
+  { Git treats a pattern as a C string, ending at a NUL byte. }
+  if Pos(#0, Result) > 0 then SetLength(Result, Pos(#0, Result) - 1);
+  Result := TrimTrailingSpaces(Result);
+end;
+
 procedure ParseIgnoreText(const AText, ASource: string;
   const AFile: TIgnoreFile);
 var
   Lines: TStringArray;
-  Body, Line, Text: string;
+  Body, Line: string;
   I, Count: Integer;
   Pattern: TIgnorePattern;
 begin
-  Text := AText;
-  if Copy(Text, 1, Length(UTF8_BOM)) = UTF8_BOM then
-    Delete(Text, 1, Length(UTF8_BOM));
-  Lines := Text.Split([#10]);
+  Lines := AText.Split([#10]);
   Count := Length(Lines);
-  { A final newline ends the last line rather than starting another. }
-  if (Count > 0) and (Text <> '') and (Text[Length(Text)] = #10) then
-    Dec(Count);
   for I := 0 to Count - 1 do
   begin
-    Line := Lines[I];
-    if (Line = '') or (Line[1] = '#') then Continue;
-    if Line[Length(Line)] = #13 then SetLength(Line, Length(Line) - 1);
-    { Git handles each pattern as a C string, which ends at a NUL byte. }
-    if Pos(#0, Line) > 0 then SetLength(Line, Pos(#0, Line) - 1);
-    Line := TrimTrailingSpaces(Line);
+    Line := IgnorePatternLine(Lines[I], I = 0);
     if Line = '' then Continue;
 
     Pattern := Default(TIgnorePattern);
