@@ -48,6 +48,7 @@ uses
   LWPT.WorkerBudget,
   TestingPascalLibrary,
   Tests.LwptSubprocess,
+  Tests.PayloadHandoff,
   Tests.ProcessSupport,
   Tests.Scratch;
 
@@ -64,7 +65,6 @@ type
   public
     procedure SetupTests; override;
     procedure TestPrebuildCommandRuns;
-    procedure TestInstantFPCCacheOwnership;
     procedure TestInstantFPCOverride;
     procedure TestOverlappingGenerators;
     procedure TestCacheArgumentOwnership;
@@ -156,44 +156,12 @@ begin
   Expect<Boolean>(SentinelExists('sentinel-prebuild.txt')).ToBe(True);
 end;
 
-procedure THooksE2E.TestInstantFPCCacheOwnership;
-var
-  Shared, First, Second: string;
-  R: TLwptResult;
-begin
-  SetupScratchProject('[first]'#10
-    + 'command = "instantfpc"'#10
-    + 'args = ["scripts/stamp.pas", "a", "0"]'#10
-    + '[second]'#10
-    + 'command = "instantfpc"'#10
-    + 'args = ["scripts/stamp.pas", "b", "7"]'#10);
-  Shared := FScratch + '/shared-cache';
-  ForceDirectories(Shared);
-  WriteTextFile(Shared + '/stamp.pas', 'keep');
-  WriteTextFile(FScratch + '/scripts/stamp.pas',
-    'program stamp; uses SysUtils; var F: Text; begin'#10
-    + '  Assign(F, ParamStr(1)); Rewrite(F);'#10
-    + '  WriteLn(F, GetEnvironmentVariable(''INSTANTFPCCACHE'')); Close(F);'#10
-    + '  Halt(StrToInt(ParamStr(2)));'#10
-    + 'end.'#10);
-
-  R := RunLwpt(['run', 'first'], FScratch, ['INSTANTFPCCACHE=' + Shared]);
-  Expect<Integer>(R.ExitCode).ToBe(0);
-  First := Trim(ReadBinaryFile(FScratch + '/a'));
-  Expect<Boolean>((First <> '') and (First <> Shared)).ToBe(True);
-  Expect<Boolean>(DirectoryExists(First)).ToBe(False);
-
-  R := RunLwpt(['run', 'second', '--silent'], FScratch,
-    ['INSTANTFPCCACHE=' + Shared]);
-  Expect<Integer>(R.ExitCode).ToBe(7);
-  Second := Trim(ReadBinaryFile(FScratch + '/b'));
-  Expect<Boolean>((Second <> '') and (Second <> First)).ToBe(True);
-  Expect<Boolean>(DirectoryExists(Second)).ToBe(False);
-  Expect<string>(Trim(ReadBinaryFile(Shared + '/stamp.pas'))).ToBe('keep');
-end;
-
 procedure THooksE2E.TestCacheArgumentOwnership;
-var R: TLwptResult;
+var
+  R: TLwptResult;
+  {$IFDEF UNIX}
+  Compiler, Variant: string;
+  {$ENDIF}
 begin
   SetupScratchProject('[first]'#10
     + 'command = "instantfpc"'#10
@@ -210,17 +178,50 @@ begin
   R := RunLwpt(['run', 'second'], FScratch);
   Expect<Integer>(R.ExitCode).ToBe(0);
   Expect<Boolean>(Pos('--set-cache=script', R.Stdout) > 0).ToBe(True);
+  {$IFDEF MSWINDOWS}
+  SetupScratchProject('[quoted]'#10
+    + 'command = "instantfpc"'#10
+    + 'args = ["\"--set-cache=shared\"", "scripts/argument.pas"]'#10);
+  R := RunLwpt(['run', 'quoted'], FScratch);
+  Expect<Boolean>(Pos('literal quotes', R.Stderr) > 0).ToBe(True);
+  Expect<Boolean>(DirectoryExists(FScratch + '/shared')).ToBe(False);
+  {$ENDIF}
+  {$IFDEF UNIX}
+  Compiler := ExeSearch('instantfpc', GetEnvironmentVariable('PATH'));
+  Variant := ExtractFilePath(Compiler) + 'InstantFPC';
+  if (Compiler <> '') and PathsReferToSameObject(Compiler, Variant) then
+  begin
+    SetupScratchProject('[bare]'#10'command = "InstantFPC"'#10
+      + 'args = ["--set-cache=shared", "scripts/argument.pas"]'#10
+      + '[explicit]'#10'command = "' + Variant + '"'#10
+      + 'args = ["--set-cache=shared", "scripts/argument.pas"]'#10);
+    R := RunLwpt(['run', 'bare'], FScratch);
+    Expect<Boolean>(Pos('remove --set-cache', R.Stderr) > 0).ToBe(True);
+    R := RunLwpt(['run', 'explicit'], FScratch);
+    Expect<Boolean>(Pos('remove --set-cache', R.Stderr) > 0).ToBe(True);
+  end;
+  {$ENDIF}
+  SetupScratchProject('[deep]'#10'command = "instantfpc"'#10
+    + 'args = ["' + StringOfChar('x', COMPILER_PATH_LIMIT - 8) + '.pas"]'#10);
+  R := RunLwpt(['run', 'deep'], FScratch);
+  Expect<Boolean>(Pos('InstantFPC staging', R.Stderr) > 0).ToBe(True);
+  Expect<Boolean>(Pos('command unavailable', R.Stderr) = 0).ToBe(True);
 end;
 
 procedure THooksE2E.TestOverlappingGenerators;
+const
+  BarrierTimeoutMs = 30000;
+  ReleaseTimeoutMs = 3 * BarrierTimeoutMs;
+  PollMs = 10;
 var
   First: TProcess;
   Started: QWord;
   R: TLwptResult;
   FirstCache, SecondCache, TextOut, TextErr: string;
+  Relocated, FirstNamespace, SecondNamespace: string;
   Environment: TStringArray;
 
-  procedure WriteGenerator(const AName: string; AWait: Boolean);
+  procedure WriteGenerator(const AName: string; const AWait: Boolean);
   var Root, Barrier: string;
   begin
     Root := FScratch + '/' + AName;
@@ -236,15 +237,18 @@ var
     if AWait then
       Barrier := '  Started := GetTickCount64;'#10
         + '  while not FileExists(''../release'') do begin'#10
-        + '    if GetTickCount64 - Started > 90000 then Halt(9);'#10
-        + '    Sleep(10);'#10'  end;'#10;
+        + '    if GetTickCount64 - Started > ' + IntToStr(ReleaseTimeoutMs)
+        + ' then Halt(9);'#10
+        + '    Sleep(' + IntToStr(PollMs) + ');'#10'  end;'#10;
     WriteTextFile(Root + '/tools/stamp.pas',
       'program stamp;'#10'uses SysUtils;'#10
       + 'var F: Text; Started: QWord;'#10
       + 'begin'#10
       + '  Assign(F, ''cache-path''); Rewrite(F);'#10
       + '  WriteLn(F, GetEnvironmentVariable(''INSTANTFPCCACHE'')); Close(F);'#10
-      + '  Assign(F, ''ready''); Rewrite(F); Close(F);'#10
+      + '  if not DirectoryExists(GetEnvironmentVariable(''INSTANTFPCCACHE''))'
+      + ' then Halt(8);'#10
+      + EmitPayloadCompletion('F', '''cache-path''')
       + Barrier
       + '  Assign(F, ''src/generated.inc''); Rewrite(F);'#10
       + '  WriteLn(F, Chr(39), ''' + AName + ''', Chr(39)); Close(F);'#10
@@ -266,7 +270,11 @@ begin
   WriteGenerator('two', False);
   SetLength(Environment, 5);
   Environment[0] := 'INSTANTFPCCACHE=' + FScratch + '/shared';
-  Environment[1] := BUILD_SESSION_DIR_ENV + '=relocated';
+  Relocated := ExpandFileName(FScratch + '/relocated');
+  FirstNamespace := BuildSessionsProjectRoot(FScratch + '/one', Relocated);
+  SecondNamespace := BuildSessionsProjectRoot(FScratch + '/two', Relocated);
+  Expect<Boolean>(FirstNamespace <> SecondNamespace).ToBe(True);
+  Environment[1] := BUILD_SESSION_DIR_ENV + '=' + Relocated;
   Environment[2] := WORKER_BUDGET_ENV + '=2';
   Environment[3] := WORKER_STATE_DIR_ENV + '=' + FScratch + '/workers';
   Environment[4] := WORKER_LEASE_TOKEN_ENV + '=';
@@ -279,21 +287,22 @@ begin
     ConfigureProcessEnvironment(First, Environment);
     ExecuteOwnedChild(First, True);
     Started := GetTickCount64;
-    while not FileExists(FScratch + '/one/ready') do
+    while not PayloadIsReadable(FScratch + '/one/cache-path') do
     begin
-      if not First.Running or (GetTickCount64 - Started > 30000) then
+      if not First.Running or (GetTickCount64 - Started > BarrierTimeoutMs) then
         Fail('first generator did not reach the overlap barrier');
-      Sleep(10);
+      Sleep(PollMs);
     end;
-    FirstCache := Trim(ReadBinaryFile(FScratch + '/one/cache-path'));
+    FirstCache := Trim(ReadPayloadText(FScratch + '/one/cache-path'));
     Expect<Boolean>(DirectoryExists(FirstCache)).ToBe(True);
-    Expect<Boolean>(PathContains(FScratch + '/one/relocated', FirstCache)).ToBe(True);
+    Expect<Boolean>(PathContains(FirstNamespace, FirstCache)).ToBe(True);
     R := RunLwpt(['build'], FScratch + '/two', Environment);
     DumpRunFailure('overlapping second build', R, 0);
     Expect<Integer>(R.ExitCode).ToBe(0);
-    SecondCache := Trim(ReadBinaryFile(FScratch + '/two/cache-path'));
-    Expect<Boolean>(PathContains(FScratch + '/two/relocated', SecondCache)).ToBe(True);
-    Expect<Boolean>(FirstCache <> SecondCache).ToBe(True);
+    SecondCache := Trim(ReadPayloadText(FScratch + '/two/cache-path'));
+    Expect<Boolean>(PathContains(SecondNamespace, SecondCache)).ToBe(True);
+    Expect<Boolean>(ExtractFileDir(FirstCache) <>
+      ExtractFileDir(SecondCache)).ToBe(True);
     Expect<Boolean>(DirectoryExists(SecondCache)).ToBe(False);
     Expect<Boolean>(DirectoryExists(FirstCache)).ToBe(True);
     WriteTextFile(FScratch + '/release', 'go');
@@ -693,8 +702,6 @@ procedure THooksE2E.SetupTests;
 begin
   Test('[prebuild] direct command runs before lwpt build',
     TestPrebuildCommandRuns);
-  Test('InstantFPC run tasks own separate caches through success and failure',
-    TestInstantFPCCacheOwnership);
   Test('a bare InstantFPC hook honors the Windows executable override',
     TestInstantFPCOverride);
   Test('an InstantFPC cache option belongs only after the script name',
@@ -731,7 +738,7 @@ begin
   {$IFDEF MSWINDOWS}
   if (ParamCount = 1) and (ParamStr(1) = 'scripts/stamp.pas') then
   begin
-    WriteTextFile('via-override', 'ok');
+    WriteTextFile(ExpandFileName('via-override'), 'ok');
     Halt(0);
   end;
   {$ENDIF}

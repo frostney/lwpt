@@ -655,7 +655,8 @@ still follows the hook's declared inputs and output. Builds and tests put
 these caches under the active session, including a relocated session.
 Commands outside a session use a private directory under the system's
 temporary directory. Leave `--set-cache` out of the InstantFPC options.
-Arguments after the script name go to the script unchanged.
+Pass options and the script path as separate arguments without literal
+quotes on Windows. Arguments after the script name go to the script unchanged.
 
 On Windows, a hook or task naming `instantfpc` or `instantfpc.exe` uses
 `LWPT_INSTANTFPC` when set. Set it to the executable path without quoting

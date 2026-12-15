@@ -257,11 +257,12 @@ begin
   Result := True;
 end;
 
-procedure Refuse(const ARoot, AReason: string);
+procedure Refuse(const ARoot, AReason: string;
+  const AResource: string = 'shared cache root');
 begin
   { The reason can name an entry another user chose the name of. }
   raise ELWPTCacheTrustError.Create(BoundedSingleLine(
-    'shared cache root ' + ARoot + ' is not trusted: ' + AReason,
+    AResource + ' ' + ARoot + ' is not trusted: ' + AReason,
     MAXIMUM_REASON_LENGTH));
 end;
 
@@ -385,7 +386,8 @@ end;
 { Checks AResolved, a path without links, as an ancestor when
   AIncludeSelf, and every directory above it. }
 procedure CheckAncestors(const ARoot, AResolved: string;
-  const AIncludeSelf: Boolean; const AUserID: Cardinal);
+  const AIncludeSelf: Boolean; const AUserID: Cardinal;
+  const AResource: string = 'shared cache root');
 var
   Current, Parent, Problem: string;
   Entry: TLWPTCacheTrustEntry;
@@ -400,10 +402,10 @@ begin
   repeat
     if not ReadEntry(Current, Entry) then
       Refuse(ARoot, 'its parent directory ' + Current
-        + ' cannot be inspected');
+        + ' cannot be inspected', AResource);
     Problem := CacheTrustEntryProblem(Entry, ctrAncestor, AUserID,
       MemoizedGroupIsPrivate);
-    if Problem <> '' then Refuse(ARoot, Problem);
+    if Problem <> '' then Refuse(ARoot, Problem, AResource);
     Parent := ExtractFileDir(Current);
     if (Parent = '') or (Parent = Current) then Break;
     Current := Parent;
@@ -565,10 +567,12 @@ begin
   Result := ExcludeTrailingPathDelimiter(ExpandFileName(APath));
   {$IFDEF UNIX}
   Result := ResolvedRealPath(Result);
-  if Result = '' then Refuse(APath, 'the temporary directory cannot be resolved');
+  if Result = '' then
+    Refuse(APath, 'its path cannot be resolved', 'temporary directory');
   SetLength(GroupMemoIDs, 0);
   SetLength(GroupMemoAnswers, 0);
-  CheckAncestors(APath, Result, True, Cardinal(FpGetEUid));
+  CheckAncestors(APath, Result, True, Cardinal(FpGetEUid),
+    'temporary directory');
   {$ENDIF}
 end;
 

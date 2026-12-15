@@ -1076,7 +1076,9 @@ begin
   P := TLWPTToolProcess.Create(nil);
   try
     P.SessionRoot := ASessionRoot;
-    P.InstantFPC := IsInstantFPCCommand(ExtractFileName(AHook.Runnable.Command));
+    {$IFDEF WINDOWS}
+    P.InstantFPC := IsInstantFPCCommand(AHook.Runnable.Command);
+    {$ENDIF}
     P.Executable := ResolveRunnableCommand(AProjectRoot,
       AHook.Runnable.Command);
     P.CurrentDirectory := AProjectRoot;
@@ -1149,6 +1151,11 @@ begin
         Result := NormalisedExitCode(P);
       end;
     except
+      on E: ELWPTError do
+      begin
+        AError := 'command preparation failed (' + E.Message + ')';
+        Exit(1);
+      end;
       on E: Exception do
       begin
         AError := 'command unavailable (' + E.Message + ')';
