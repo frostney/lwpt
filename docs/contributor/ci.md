@@ -199,6 +199,9 @@ native program before the job puts the compiler on the path. To update the pins,
 use the bottle digests in the [pinned Homebrew formula](https://github.com/Homebrew/homebrew-core/blob/94c30bd1ad2d70aee21702e42d84ec7519a277c8/Formula/f/fpc.rb)
 as a guide and run both macOS jobs with the new digests.
 
+The Intel macOS test job has a 35-minute limit. Other target jobs retain
+20 minutes. Every target runs the same ordinary and end-to-end groups.
+
 Each runner installs FPC natively (the pinned macOS bottle, `apt`, or the pinned official Windows distribution through `.github/ci/install-windows-fpc.sh <target>`), then the `aarch64-darwin` leg runs a cold `bootstrap.sh` build with native FPC and the `x86_64-win64` leg runs a one-off `bootstrap.bat` cold-build smoke through both the direct-`fpc` fallback and the InstantFPC path, rebuilds LWPT twice with the InstantFPC-bootstrapped `build\lwpt.exe` (each rebuild replaces the running image), and deletes `build/` again so the rest of the stage still validates the downloaded cross-built artefact. Every native test-matrix job has a 20-minute ceiling, containing a stalled test process without treating the bound as a root-cause fix. The Windows installer verifies the download's SHA-256 and retries only the download. Tests themselves are never retried. After setup, every runner downloads the cross-built `lwpt` binary and runs the full pipeline:
 
 1. **Sanity** — `lwpt --help` (does the binary even load?)
@@ -380,6 +383,11 @@ runner is available.
 
 ## Updating the cross compiler
 
+Both workflows invoke [compile-target.sh](../../.github/ci/compile-target.sh)
+with the target CPU, OS and native marker. It owns the compiler flags, unit
+search paths and target-specific linker options. The release job also
+verifies the version on the native binary.
+
 The key includes the FPC version, SDK build and a digest of the workflow
 and its three installation scripts. Changes to pins, patches or build flags
 in those files force a cold build. Ordinary project changes reuse the cache.
@@ -387,7 +395,8 @@ Update the source, patch and matching native bottle pins together. Compare
 hashes with the publisher's records before updating.
 
 On every restore, [configure-cross-fpc.sh](../../.github/ci/configure-cross-fpc.sh)
-regenerates the unit and SDK paths and checks the compiler version. The
+regenerates the unit and SDK paths and checks that both executables are
+ready and the compiler version matches. The
 release version stamp and Windows TLS checks use InstantFPC from that same
 installation. Verify a new recipe in a full six-target CI run, then dispatch
 CI again on the same ref and confirm the cache hit and six native test jobs.

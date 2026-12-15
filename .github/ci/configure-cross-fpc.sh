@@ -4,6 +4,12 @@
 set -euo pipefail
 
 prefix="$PWD/fpc-cross"
+for tool in fpc instantfpc; do
+  if [[ ! -f "$prefix/bin/$tool" || ! -x "$prefix/bin/$tool" ]]; then
+    echo "Restored toolchain is missing executable $tool" >&2
+    exit 1
+  fi
+done
 sdk=$(xcrun --show-sdk-path)
 cat > "$prefix/lib/fpc/etc/fpc.cfg" <<CONFIG
 -Fu$prefix/lib/fpc/\$fpcversion/units/\$fpctarget/*
