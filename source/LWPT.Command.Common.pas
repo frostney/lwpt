@@ -72,10 +72,10 @@ procedure RecordHookRun(const AHook: THook;
 function  RunUserTask(const ATask: THook;
   const AProjectRoot, ATmpRoot: string): Integer;
 procedure RunHooks(const APhase: string; const AHooks: THookArray;
-  const AProjectRoot, ATmpRoot: string);
+  const AProjectRoot, ATmpRoot: string; const ASessionRoot: string = '');
 procedure RunHooksWithEnvironment(const APhase: string;
   const AHooks: THookArray; const AProjectRoot, ATmpRoot: string;
-  const AEnvironment: array of string);
+  const AEnvironment: array of string; const ASessionRoot: string = '');
 
 implementation
 
@@ -155,6 +155,7 @@ begin
     raise ELWPTCompilerDriverError.Create('compiler driver is required');
   Result := TLWPTToolProcess.Create(nil);
   try
+    TLWPTToolProcess(Result).SessionRoot := ADriver.SessionRoot;
     if ABuildRoot <> '' then
       BuildDir := IncludeTrailingPathDelimiter(ABuildRoot)
         + SourceBuildKey(ASrcFile)
@@ -1060,10 +1061,9 @@ end;
 
 function RunRunnableWithEnvironment(const AHook: THook;
   out AError: string; const AProjectRoot: string;
-  const AEnvironment: array of string): Integer;
+  const AEnvironment: array of string; const ASessionRoot: string): Integer;
 var
   P: TLWPTToolProcess;
-  Tree: TLWPTProcessTree;
   InheritedEnvironment: TStringList;
   i, j, SeparatorAt: Integer;
   Existing, ExistingName, ExtraName: string;
@@ -1075,6 +1075,7 @@ begin
   AError := '';
   P := TLWPTToolProcess.Create(nil);
   try
+    P.SessionRoot := ASessionRoot;
     P.InstantFPC := IsInstantFPCCommand(ExtractFileName(AHook.Runnable.Command));
     P.Executable := ResolveRunnableCommand(AProjectRoot,
       AHook.Runnable.Command);
@@ -1141,17 +1142,6 @@ begin
           ProcessRunner.Free;
         end;
       end
-      else if P.InstantFPC then
-      begin
-        Tree := TLWPTProcessTree.Create(P);
-        try
-          Tree.Execute;
-          P.WaitOnExit;
-          Result := NormalisedExitCode(P);
-        finally
-          Tree.Free;
-        end;
-      end
       else
       begin
         ExecuteUnmanagedProcess(P);
@@ -1188,7 +1178,7 @@ end;
 
 procedure RunHooksWithEnvironment(const APhase: string;
   const AHooks: THookArray; const AProjectRoot, ATmpRoot: string;
-  const AEnvironment: array of string);
+  const AEnvironment: array of string; const ASessionRoot: string);
 var
   i, Code: Integer;
   H: THook;
@@ -1211,7 +1201,7 @@ begin
     Run := BeginHookRun(H, AProjectRoot);
     try
       Code := RunRunnableWithEnvironment(H, RunnableError, AProjectRoot,
-        RunEnvironment(AEnvironment, Run));
+        RunEnvironment(AEnvironment, Run), ASessionRoot);
       if RunnableError <> '' then
         raise ELWPTError.CreateFmt(
           '[%s] %s: %s while running %s',
@@ -1229,9 +1219,10 @@ begin
 end;
 
 procedure RunHooks(const APhase: string; const AHooks: THookArray;
-  const AProjectRoot, ATmpRoot: string);
+  const AProjectRoot, ATmpRoot: string; const ASessionRoot: string);
 begin
-  RunHooksWithEnvironment(APhase, AHooks, AProjectRoot, ATmpRoot, []);
+  RunHooksWithEnvironment(APhase, AHooks, AProjectRoot, ATmpRoot, [],
+    ASessionRoot);
 end;
 
 function RunUserTask(const ATask: THook;
@@ -1244,7 +1235,7 @@ begin
   Run := BeginHookRun(ATask, AProjectRoot);
   try
     Result := RunRunnableWithEnvironment(ATask, TaskError, AProjectRoot,
-      RunEnvironment([], Run));
+      RunEnvironment([], Run), '');
     if (Result = 0) and (TaskError = '') then
       RecordHookRun(ATask, AProjectRoot, ATmpRoot, InputDigest, Run);
   finally

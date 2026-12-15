@@ -1,6 +1,8 @@
 { Hooks.Test — pins lifecycle-hook execution semantics (ADR-0011).
 
-  Thirteen assertions:
+  The fixtures also verify concurrent same-named generators, per-session
+  cache ownership, task exit status and the Windows executable override.
+  Lifecycle checks:
     1. [prebuild] hook (bare-string shorthand) runs before `lwpt build`.
     2. A bare `.pas` command receives no implicit InstantFPC treatment.
     3. [prebuild] hook with inputs/output (the staleness gate) skips
@@ -30,7 +32,7 @@
 
   Each test uses sentinel files in a scratch dir as the observable
   side-effect. Hook scripts are tiny InstantFPC programs that touch
-  the sentinel and exit cleanly. }
+  the sentinel and return the fixture's requested status. }
 
 program Hooks.Test;
 
@@ -38,10 +40,15 @@ program Hooks.Test;
 
 uses
   Classes,
+  Process,
   SysUtils,
 
+  LWPT.BuildSession,
+  LWPT.Core,
+  LWPT.WorkerBudget,
   TestingPascalLibrary,
   Tests.LwptSubprocess,
+  Tests.ProcessSupport,
   Tests.Scratch;
 
 type
@@ -59,6 +66,8 @@ type
     procedure TestPrebuildCommandRuns;
     procedure TestInstantFPCCacheOwnership;
     procedure TestInstantFPCOverride;
+    procedure TestOverlappingGenerators;
+    procedure TestCacheArgumentOwnership;
     procedure TestBareStringDoesNotSelectInstantFPC;
     procedure TestPrebuildStalenessGateSkipsSecondRun;
     procedure TestPrebuildRegeneratesReplacedOutput;
@@ -176,11 +185,127 @@ begin
 
   R := RunLwpt(['run', 'second', '--silent'], FScratch,
     ['INSTANTFPCCACHE=' + Shared]);
-  Expect<Boolean>(R.ExitCode <> 0).ToBe(True);
+  Expect<Integer>(R.ExitCode).ToBe(7);
   Second := Trim(ReadBinaryFile(FScratch + '/b'));
   Expect<Boolean>((Second <> '') and (Second <> First)).ToBe(True);
   Expect<Boolean>(DirectoryExists(Second)).ToBe(False);
   Expect<string>(Trim(ReadBinaryFile(Shared + '/stamp.pas'))).ToBe('keep');
+end;
+
+procedure THooksE2E.TestCacheArgumentOwnership;
+var R: TLwptResult;
+begin
+  SetupScratchProject('[first]'#10
+    + 'command = "instantfpc"'#10
+    + 'args = ["--set-cache=shared", "scripts/argument.pas"]'#10
+    + '[second]'#10
+    + 'command = "instantfpc"'#10
+    + 'args = ["scripts/argument.pas", "--set-cache=script"]'#10);
+  WriteTextFile(FScratch + '/scripts/argument.pas',
+    'program argument; begin WriteLn(ParamStr(1)); end.'#10);
+  R := RunLwpt(['run', 'first'], FScratch);
+  Expect<Boolean>(R.ExitCode <> 0).ToBe(True);
+  Expect<Boolean>(Pos('remove --set-cache', R.Stderr + R.Stdout) > 0).ToBe(True);
+  Expect<Boolean>(DirectoryExists(FScratch + '/shared')).ToBe(False);
+  R := RunLwpt(['run', 'second'], FScratch);
+  Expect<Integer>(R.ExitCode).ToBe(0);
+  Expect<Boolean>(Pos('--set-cache=script', R.Stdout) > 0).ToBe(True);
+end;
+
+procedure THooksE2E.TestOverlappingGenerators;
+var
+  First: TProcess;
+  Started: QWord;
+  R: TLwptResult;
+  FirstCache, SecondCache, TextOut, TextErr: string;
+  Environment: TStringArray;
+
+  procedure WriteGenerator(const AName: string; AWait: Boolean);
+  var Root, Barrier: string;
+  begin
+    Root := FScratch + '/' + AName;
+    WriteTextFile(Root + '/' + MANIFEST_FILE,
+      '[package]'#10'name = "generator"'#10'version = "1.0.0"'#10
+      + 'units = ["src"]'#10'[build]'#10
+      + 'app = { source = "src/app.pas", output = "build/app" }'#10
+      + '[prebuild]'#10
+      + 'stamp = { command = "instantfpc", args = ["tools/stamp.pas"] }'#10);
+    WriteTextFile(Root + '/src/app.pas',
+      'program app; begin WriteLn({$I generated.inc}); end.'#10);
+    Barrier := '';
+    if AWait then
+      Barrier := '  Started := GetTickCount64;'#10
+        + '  while not FileExists(''../release'') do begin'#10
+        + '    if GetTickCount64 - Started > 90000 then Halt(9);'#10
+        + '    Sleep(10);'#10'  end;'#10;
+    WriteTextFile(Root + '/tools/stamp.pas',
+      'program stamp;'#10'uses SysUtils;'#10
+      + 'var F: Text; Started: QWord;'#10
+      + 'begin'#10
+      + '  Assign(F, ''cache-path''); Rewrite(F);'#10
+      + '  WriteLn(F, GetEnvironmentVariable(''INSTANTFPCCACHE'')); Close(F);'#10
+      + '  Assign(F, ''ready''); Rewrite(F); Close(F);'#10
+      + Barrier
+      + '  Assign(F, ''src/generated.inc''); Rewrite(F);'#10
+      + '  WriteLn(F, Chr(39), ''' + AName + ''', Chr(39)); Close(F);'#10
+      + 'end.'#10);
+  end;
+
+  procedure CheckOutput(const AName: string);
+  var Output: string;
+  begin
+    Expect<Integer>(RunChildCommand(FScratch + '/' + AName,
+      ExpectedExe(FScratch + '/' + AName + '/build/app'), [], Output)).ToBe(0);
+    Expect<string>(Trim(Output)).ToBe(AName);
+  end;
+
+begin
+  RecursiveDelete(FScratch);
+  ForceDirectories(FScratch + '/shared');
+  WriteGenerator('one', True);
+  WriteGenerator('two', False);
+  SetLength(Environment, 5);
+  Environment[0] := 'INSTANTFPCCACHE=' + FScratch + '/shared';
+  Environment[1] := BUILD_SESSION_DIR_ENV + '=relocated';
+  Environment[2] := WORKER_BUDGET_ENV + '=2';
+  Environment[3] := WORKER_STATE_DIR_ENV + '=' + FScratch + '/workers';
+  Environment[4] := WORKER_LEASE_TOKEN_ENV + '=';
+  First := TProcess.Create(nil);
+  try
+    First.Executable := ExpectedExe(LwptBinaryPath);
+    First.CurrentDirectory := FScratch + '/one';
+    First.Options := [poUsePipes, poStderrToOutPut];
+    First.Parameters.Add('build');
+    ConfigureProcessEnvironment(First, Environment);
+    ExecuteOwnedChild(First, True);
+    Started := GetTickCount64;
+    while not FileExists(FScratch + '/one/ready') do
+    begin
+      if not First.Running or (GetTickCount64 - Started > 30000) then
+        Fail('first generator did not reach the overlap barrier');
+      Sleep(10);
+    end;
+    FirstCache := Trim(ReadBinaryFile(FScratch + '/one/cache-path'));
+    Expect<Boolean>(DirectoryExists(FirstCache)).ToBe(True);
+    Expect<Boolean>(PathContains(FScratch + '/one/relocated', FirstCache)).ToBe(True);
+    R := RunLwpt(['build'], FScratch + '/two', Environment);
+    DumpRunFailure('overlapping second build', R, 0);
+    Expect<Integer>(R.ExitCode).ToBe(0);
+    SecondCache := Trim(ReadBinaryFile(FScratch + '/two/cache-path'));
+    Expect<Boolean>(PathContains(FScratch + '/two/relocated', SecondCache)).ToBe(True);
+    Expect<Boolean>(FirstCache <> SecondCache).ToBe(True);
+    Expect<Boolean>(DirectoryExists(SecondCache)).ToBe(False);
+    Expect<Boolean>(DirectoryExists(FirstCache)).ToBe(True);
+    WriteTextFile(FScratch + '/release', 'go');
+    if FinishChild(First, TextOut, TextErr, CHILD_COMPLETION_TIMEOUT_MILLISECONDS,
+      'first generator') <> 0 then Fail(TextOut + TextErr);
+  finally
+    ReapChild(First, 0);
+    First.Free;
+  end;
+  Expect<Boolean>(DirectoryExists(FirstCache)).ToBe(False);
+  CheckOutput('one');
+  CheckOutput('two');
 end;
 
 procedure THooksE2E.TestInstantFPCOverride;
@@ -191,7 +316,7 @@ begin
     + 'stamp = { command = "instantfpc", args = ["scripts/stamp.pas"] }'#10);
   WriteSentinelScript(FScratch + '/scripts/stamp.pas', 'via-path');
   R := RunLwpt(['build'], FScratch,
-    ['LWPT_INSTANTFPC=' + ExpandFileName(ParamStr(0))]);
+    [PROJECT_NAME + '_INSTANTFPC=' + ExpandFileName(ParamStr(0))]);
   Expect<Integer>(R.ExitCode).ToBe(0);
   {$IFDEF MSWINDOWS}
   Expect<Boolean>(SentinelExists('via-override')).ToBe(True);
@@ -572,6 +697,10 @@ begin
     TestInstantFPCCacheOwnership);
   Test('a bare InstantFPC hook honors the Windows executable override',
     TestInstantFPCOverride);
+  Test('an InstantFPC cache option belongs only after the script name',
+    TestCacheArgumentOwnership);
+  Test('overlapping generators use separate caches in relocated sessions',
+    TestOverlappingGenerators);
   Test('bare-string hook is direct and does not select InstantFPC',
     TestBareStringDoesNotSelectInstantFPC);
   Test('[prebuild] staleness gate skips the second run when output is fresh',

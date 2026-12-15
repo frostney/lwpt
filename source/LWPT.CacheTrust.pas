@@ -95,6 +95,11 @@ function CacheRootEnterableByOthers(const AEntry: TLWPTCacheTrustEntry;
   const AUserID: Cardinal;
   const APrivateGroup: TLWPTCachePrivateGroupPredicate): Boolean;
 
+{ Resolve an existing parent for a private temporary child. Check the
+  ancestor policy without changing its permissions or inspecting siblings.
+  Call only before launching workers, as for TrustedCacheRoot. }
+function TrustedTemporaryParent(const APath: string): string;
+
 { The path every reader and writer of the shared cache must use for
   ACacheRoot: on Unix the root with every link resolved, created owner-only
   when it is missing; on Windows the expanded path, unchecked and not
@@ -554,6 +559,18 @@ begin
     the root is created where it is first written, as before. }
 end;
 {$ENDIF}
+
+function TrustedTemporaryParent(const APath: string): string;
+begin
+  Result := ExcludeTrailingPathDelimiter(ExpandFileName(APath));
+  {$IFDEF UNIX}
+  Result := ResolvedRealPath(Result);
+  if Result = '' then Refuse(APath, 'the temporary directory cannot be resolved');
+  SetLength(GroupMemoIDs, 0);
+  SetLength(GroupMemoAnswers, 0);
+  CheckAncestors(APath, Result, True, Cardinal(FpGetEUid));
+  {$ENDIF}
+end;
 
 procedure RequireTrustedCacheRoot(const ACacheRoot: string);
 begin

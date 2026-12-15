@@ -679,7 +679,7 @@ function TLWPTFPCCompilerDriver.ExecuteProbe(
 var
   ArgumentIndex, BytesRead: Integer;
   Buffer: array[0..PROCESS_OUTPUT_BUFFER_SIZE - 1] of Byte;
-  CompilerProcess: TProcess;
+  CompilerProcess: TLWPTToolProcess;
   ProcessTree: TLWPTProcessTree;
   StartedAt, TimeoutMilliseconds: QWord;
   TerminationThread: TLWPTFPCProbeTerminationThread;
@@ -710,6 +710,7 @@ begin
   AOutput := '';
   OutputOverflowed := False;
   CompilerProcess := TLWPTToolProcess.Create(nil);
+  CompilerProcess.SessionRoot := SessionRoot;
   ProcessTree := nil;
   TerminationThread := nil;
   LogTiming := Assigned(ProbeLogger);
