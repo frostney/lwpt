@@ -19,18 +19,20 @@ uses
   Classes,
   {$IFDEF MSWINDOWS}
   Process,
-  Windows,
   {$ENDIF}
   StrUtils,
   SysUtils,
+  {$IFDEF MSWINDOWS}
+  Windows,
+  {$ENDIF}
 
   LWPT.Core,
   LWPT.Scaffold,
   TestingPascalLibrary,
+  Tests.LwptSubprocess,
   {$IFDEF MSWINDOWS}
   Tests.ProcessSupport,
   {$ENDIF}
-  Tests.LwptSubprocess,
   Tests.Scratch;
 
 type
@@ -57,6 +59,10 @@ type
     procedure TestLinkedScaffold;
     procedure TestHardLinkRollback;
     procedure TestReplacementDuringRollback;
+    procedure TestContentRollback;
+    procedure TestInterveningEdit;
+    procedure TestProtectedUnitDirectories;
+    procedure TestReadOnlyIgnore;
     procedure TestExistingGitignoreIsNotDuplicated;
     procedure TestAdoptPreservesManifestAndAddsMissingScaffold;
     procedure TestAdoptUsesDeclaredBuildOutputDirectories;
@@ -270,10 +276,10 @@ end;
 
 procedure TInitCommand.TestExistingProgram;
 const
-  ORIGINAL = 'program custom; begin end.'#13#10
+  OriginalProgram = 'program custom; begin end.'#13#10
     + '{ An intentionally long original program, with a trailer that must be '
     + 'absent after replacement. }'#13#10;
-  IGNORE = '# keep these exact bytes';
+  IgnoreBytes = '# keep these exact bytes';
 var
   Root, Entry: string;
   R: TLwptResult;
@@ -281,14 +287,14 @@ begin
   Root := ExtractFileDir(FScratch) + '/custom';
   ForceDirectories(Root + '/source');
   Entry := Root + '/source/custom.pas';
-  WriteRawFileText(Entry, ORIGINAL);
-  WriteRawFileText(Root + '/.gitignore', IGNORE);
+  WriteRawFileText(Entry, OriginalProgram);
+  WriteRawFileText(Root + '/.gitignore', IgnoreBytes);
 
   R := RunLwpt(['init', '--yes'], Root);
   Expect<Boolean>(R.ExitCode <> 0).ToBe(True);
   Expect<Boolean>(Pos('custom.pas', R.Stdout + R.Stderr) > 0).ToBe(True);
-  Expect<string>(ReadRawFileText(Entry)).ToBe(ORIGINAL);
-  Expect<string>(ReadRawFileText(Root + '/.gitignore')).ToBe(IGNORE);
+  Expect<string>(ReadRawFileText(Entry)).ToBe(OriginalProgram);
+  Expect<string>(ReadRawFileText(Root + '/.gitignore')).ToBe(IgnoreBytes);
   Expect<Boolean>(FileExists(Root + '/' + MANIFEST_FILE)).ToBe(False);
 
   R := RunLwpt(['init', '--yes', '--force'], Root);
@@ -297,7 +303,7 @@ begin
     'program custom;' + LineEnding + LineEnding + '{$mode delphi}{$H+}'
     + LineEnding + LineEnding + 'begin' + LineEnding
     + '  WriteLn(''hello from custom'');' + LineEnding + 'end.' + LineEnding);
-  Expect<Boolean>(Pos(IGNORE, ReadFileText(Root + '/.gitignore')) = 1).ToBe(True);
+  Expect<Boolean>(Pos(IgnoreBytes, ReadFileText(Root + '/.gitignore')) = 1).ToBe(True);
 end;
 
 procedure TInitCommand.TestScaffoldConflicts;
@@ -318,7 +324,7 @@ begin
   Expect<Boolean>(R.ExitCode <> 0).ToBe(True);
   Expect<string>(ReadRawFileText(Root + '/source')).ToBe('keep');
   Expect<Boolean>(FileExists(Root + '/' + MANIFEST_FILE)).ToBe(False);
-  Expect<Boolean>(DeleteFile(Root + '/source')).ToBe(True);
+  Expect<Boolean>(SysUtils.DeleteFile(Root + '/source')).ToBe(True);
 
   ForceDirectories(Root + '/source/blocked.pas');
   WriteRawFileText(Root + '/' + MANIFEST_FILE, '# keep');
@@ -344,7 +350,7 @@ begin
   Expect<Boolean>(R.ExitCode <> 0).ToBe(True);
   Expect<string>(ReadRawFileText(Outside + '/linked.pas')).ToBe('keep');
   Expect<Boolean>(FileExists(Root + '/' + MANIFEST_FILE)).ToBe(False);
-  Expect<Boolean>(DeleteFile(Root + '/source')).ToBe(True);
+  Expect<Boolean>(SysUtils.DeleteFile(Root + '/source')).ToBe(True);
   Expect<Integer>(FpSymlink(PChar(Outside + '/absent'), PChar(Root + '/.gitignore'))).ToBe(0);
   R := RunLwpt(['init', '--yes'], Root);
   Expect<Boolean>(R.ExitCode <> 0).ToBe(True);
@@ -426,7 +432,7 @@ begin
   R := RunLwpt(['init', '--yes', '--force'], Root);
   Expect<Boolean>(R.ExitCode <> 0).ToBe(True);
   Expect<string>(ReadRawFileText(Root + '/source/alias.pas')).ToBe('original');
-  Expect<Boolean>(DeleteFile(IgnorePath)).ToBe(True);
+  Expect<Boolean>(SysUtils.DeleteFile(IgnorePath)).ToBe(True);
   MakeHardLink(ManifestPath, IgnorePath);
   R := RunLwpt(['init', '--adopt'], Root);
   Expect<Boolean>(R.ExitCode <> 0).ToBe(True);
@@ -438,7 +444,7 @@ end;
 procedure TInitCommand.TestReplacementDuringRollback;
 var
   Root, Target, Parent: string;
-  Files: TScaffoldFiles;
+  Files: TLWPTScaffoldFiles;
 begin
   { Keep the deliberate cleanup diagnostics separate from the test
     runner's buffered inventory record when stdout and stderr share a pipe. }
@@ -447,13 +453,14 @@ begin
   ForceDirectories(Root);
   Parent := Root + '/nested';
   Target := Parent + '/original.pas';
-  Files := TScaffoldFiles.Create(Root);
+  Files := TLWPTScaffoldFiles.Create(Root);
   try
     Files.Reserve(Target, False);
     {$IFDEF UNIX}
     Expect<Boolean>(RenameFile(Parent, Parent + '-moved')).ToBe(True);
     ForceDirectories(Parent);
-    WriteRawFileText(Target, 'replacement');
+    Expect<Boolean>(RenameFile(Parent + '-moved/original.pas', Target)).ToBe(True);
+    WriteRawFileText(Parent + '-moved/original.pas', 'replacement');
     {$ELSE}
     { Windows denies replacement while the handle is open. }
     Expect<Boolean>(RenameFile(Target, Target + '.moved')).ToBe(False);
@@ -462,10 +469,158 @@ begin
     Files.Free;
   end;
   {$IFDEF UNIX}
-  Expect<string>(ReadRawFileText(Target)).ToBe('replacement');
+  Expect<string>(ReadRawFileText(Parent + '-moved/original.pas')).ToBe('replacement');
+  Expect<Boolean>(FileExists(Target)).ToBe(True);
   {$ELSE}
   Expect<Boolean>(DirectoryExists(Parent)).ToBe(False);
   {$ENDIF}
+end;
+
+procedure TInitCommand.TestContentRollback;
+var
+  Root, SourcePath, IgnorePath: string;
+  Files: TLWPTScaffoldFiles;
+  SourceStream, IgnoreStream: TStream;
+begin
+  Root := ExtractFileDir(FScratch) + '/rollback';
+  ForceDirectories(Root);
+  SourcePath := Root + '/original.pas';
+  IgnorePath := Root + '/.gitignore';
+  WriteRawFileText(SourcePath, 'prior'#13#10'program');
+  WriteRawFileText(IgnorePath, 'prior rules');
+  Files := TLWPTScaffoldFiles.Create(Root);
+  try
+    SourceStream := Files.Reserve(SourcePath, True);
+    IgnoreStream := Files.Reserve(IgnorePath, True, True);
+    Files.Replace(SourceStream, 'new');
+    Files.Append(IgnoreStream, #10'added'#10);
+    { Simulate failure after both writes, before Commit. }
+  finally
+    Files.Free;
+  end;
+  Expect<string>(ReadRawFileText(SourcePath)).ToBe('prior'#13#10'program');
+  Expect<string>(ReadRawFileText(IgnorePath)).ToBe('prior rules');
+end;
+
+procedure TInitCommand.TestInterveningEdit;
+var
+  Root, SourcePath, NewPath, IgnorePath: string;
+  Files: TLWPTScaffoldFiles;
+  SourceStream, NewStream, IgnoreStream: TStream;
+  {$IFDEF UNIX}
+  Refused: Boolean;
+
+  { Simulate an ordinary editor that does not take FPC's advisory lock. }
+  procedure SaveInPlace(const APath, AText: string);
+  var Handle: cint;
+  begin
+    Handle := FpOpen(PChar(APath), O_WRONLY or O_TRUNC);
+    if Handle < 0 then RaiseLastOSError;
+    try
+      Expect<Int64>(FpWrite(Handle, AText[1], Length(AText))).ToBe(Length(AText));
+    finally
+      FpClose(Handle);
+    end;
+  end;
+  {$ENDIF}
+begin
+  Flush(Output);
+  Root := ExtractFileDir(FScratch) + '/edited';
+  ForceDirectories(Root);
+  SourcePath := Root + '/original.pas';
+  NewPath := Root + '/new.pas';
+  IgnorePath := Root + '/.gitignore';
+  WriteRawFileText(SourcePath, 'prior');
+  WriteRawFileText(IgnorePath, '# rules');
+  Files := TLWPTScaffoldFiles.Create(Root);
+  try
+    SourceStream := Files.Reserve(SourcePath, True);
+    IgnoreStream := Files.Reserve(IgnorePath, True, True);
+    NewStream := Files.Reserve(NewPath, False);
+    Files.Replace(SourceStream, 'scaffold');
+    Files.Append(IgnoreStream, #10'added'#10);
+    {$IFDEF UNIX}
+    SaveInPlace(SourcePath, 'new edit');
+    SaveInPlace(NewPath, 'another editor');
+    SaveInPlace(IgnorePath, '# user rules');
+    Refused := False;
+    try
+      Files.Replace(NewStream, 'scaffold');
+    except
+      on EManifestError do Refused := True;
+    end;
+    Expect<Boolean>(Refused).ToBe(True);
+    {$ELSE}
+    Expect<Boolean>(FileOpen(NewPath, fmOpenWrite or fmShareDenyNone) =
+      THandle(-1)).ToBe(True);
+    Files.Replace(NewStream, 'scaffold');
+    {$ENDIF}
+  finally
+    Files.Free;
+  end;
+  {$IFDEF UNIX}
+  Expect<string>(ReadRawFileText(SourcePath)).ToBe('new edit');
+  Expect<string>(ReadRawFileText(NewPath)).ToBe('another editor');
+  Expect<string>(ReadRawFileText(IgnorePath)).ToBe('# user rules');
+  {$ELSE}
+  Expect<string>(ReadRawFileText(SourcePath)).ToBe('prior');
+  Expect<Boolean>(FileExists(NewPath)).ToBe(False);
+  {$ENDIF}
+end;
+
+procedure TInitCommand.TestProtectedUnitDirectories;
+var
+  Root: string;
+  R: TLwptResult;
+
+  procedure Refuse(const ADir, ASettings: string);
+  begin
+    WriteRawFileText(Root + '/' + MANIFEST_FILE,
+      '[package]'#10'name = "protected"'#10'version = "1.0.0"'#10
+      + 'units = ["' + ADir + '/new"]'#10 + ASettings);
+    R := RunLwpt(['init', '--adopt'], Root);
+    Expect<Boolean>(R.ExitCode <> 0).ToBe(True);
+    Expect<Boolean>(Pos('installed dependencies', R.Stderr) > 0).ToBe(True);
+    Expect<Boolean>(DirectoryExists(Root + '/' + ADir)).ToBe(False);
+    Expect<Boolean>(FileExists(Root + '/.gitignore')).ToBe(False);
+  end;
+
+begin
+  Root := ExtractFileDir(FScratch) + '/protected';
+  ForceDirectories(Root);
+  Refuse(MODULES_DIR, '');
+  Refuse(ARCHIVES_DIR, '');
+  Refuse('vendor', '[' + PROGRAM_NAME + ']'#10'modules-dir = "vendor"'#10);
+  Refuse('packed', '[' + PROGRAM_NAME + ']'#10'archives-dir = "packed"'#10);
+end;
+
+procedure TInitCommand.TestReadOnlyIgnore;
+var
+  Root, Path, Before: string;
+  R: TLwptResult;
+begin
+  Root := ExtractFileDir(FScratch) + '/unchanged';
+  ForceDirectories(Root);
+  R := RunLwpt(['init', '--yes'], Root);
+  Expect<Integer>(R.ExitCode).ToBe(0);
+  Path := Root + '/.gitignore';
+  Before := ReadRawFileText(Path);
+  {$IFDEF UNIX}
+  Expect<Integer>(FpChmod(Path, &444)).ToBe(0);
+  {$ELSE}
+  Expect<Integer>(FileSetAttr(Path, faReadOnly)).ToBe(0);
+  {$ENDIF}
+  try
+    R := RunLwpt(['init', '--adopt'], Root);
+    Expect<Integer>(R.ExitCode).ToBe(0);
+    Expect<string>(ReadRawFileText(Path)).ToBe(Before);
+  finally
+    {$IFDEF UNIX}
+    FpChmod(Path, &644);
+    {$ELSE}
+    FileSetAttr(Path, 0);
+    {$ENDIF}
+  end;
 end;
 
 procedure TInitCommand.TestExistingGitignoreIsNotDuplicated;
@@ -843,6 +998,12 @@ begin
     TestHardLinkRollback);
   Test('rollback preserves a replacement at the reserved path',
     TestReplacementDuringRollback);
+  Test('a late failure restores overwritten contents and appended rules',
+    TestContentRollback);
+  Test('in-place edits survive conflicting writes and rollback', TestInterveningEdit);
+  Test('adoption cannot create installed module or archive paths',
+    TestProtectedUnitDirectories);
+  Test('a complete ignore file can remain read-only', TestReadOnlyIgnore);
   {$IFDEF UNIX}
   Test('init --adopt refuses a symlinked units-directory parent',
     TestAdoptRejectsSymlinkedUnitParent);

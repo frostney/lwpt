@@ -136,7 +136,7 @@ begin
   end;
 end;
 
-procedure EnsureGitignoreEntries(const AStream: TStream;
+procedure EnsureGitignoreEntries(AFiles: TLWPTScaffoldFiles; AStream: TStream;
   const ABuildDirs: array of string; AReport, AExisted: Boolean);
 var
   Wanted: TStringArray;
@@ -193,11 +193,7 @@ begin
         Appendix := Appendix + Wanted[i] + LineEnding;
       end;
     end;
-    if Appendix <> '' then
-    begin
-      AStream.Seek(0, soEnd);
-      AStream.WriteBuffer(Appendix[1], Length(Appendix));
-    end;
+    AFiles.Append(AStream, Appendix);
     if AReport then
       for i := 0 to High(Wanted) do
         if Missing[i] then
@@ -234,76 +230,6 @@ begin
   ABuildDirs[Count] := RelativeDir;
 end;
 
-procedure AdoptExistingProject(const ACWD: string);
-var
-  Man: TManifest;
-  UnitPaths, BuildDirs: TStringArray;
-  UnitDir: string;
-  Files: TScaffoldFiles;
-  Ignore: TStream;
-  HadIgnore: Boolean;
-  i: Integer;
-begin
-  if not FileExists(MANIFEST_FILE) then
-    raise EManifestError.CreateFmt(
-      'cannot adopt without an existing %s in %s',
-      [MANIFEST_FILE, ACWD]);
-  if DirectoryExists('.gitignore') then
-    raise EManifestError.Create(
-      'cannot update .gitignore because that path is a directory');
-  ValidateWritePath(ACWD, ExpandFileName('.gitignore'), '.gitignore');
-  if PathsReferToSameObject(MANIFEST_FILE, '.gitignore') then
-    raise EManifestError.Create('the manifest and .gitignore must be distinct files');
-
-  Man := LoadManifest(MANIFEST_FILE);
-  SetLength(UnitPaths, Length(Man.Units));
-  for i := 0 to High(Man.Units) do
-  begin
-    if Trim(Man.Units[i]) = '' then
-      raise EManifestError.Create(
-        '[package].units contains an empty directory path');
-    UnitPaths[i] := ExpandFileName(Man.Units[i]);
-    if FileExists(UnitPaths[i]) then
-      raise EManifestError.CreateFmt(
-        '[package].units path "%s" is a file, not a directory',
-        [Man.Units[i]]);
-    if not DirectoryExists(UnitPaths[i]) then
-      ValidateWritePath(ACWD, UnitPaths[i],
-        '[package].units path "' + Man.Units[i] + '"');
-  end;
-  for i := 0 to High(Man.BuildEntries) do
-    AddBuildOutputDirectory(ACWD, Man.BuildEntries[i].Output, BuildDirs);
-  if Length(BuildDirs) = 0 then
-  begin
-    SetLength(BuildDirs, 1);
-    BuildDirs[0] := DEFAULT_BUILD_DIR;
-  end;
-
-  HadIgnore := FileExists('.gitignore');
-  Files := TScaffoldFiles.Create(ACWD);
-  try
-    Ignore := Files.Reserve('.gitignore', HadIgnore, True);
-    WriteLn('adopting existing ', PROJECT_NAME, ' project in ', ACWD);
-    WriteLn('  preserved ', MANIFEST_FILE);
-    for i := 0 to High(UnitPaths) do
-    begin
-      UnitDir := Man.Units[i];
-      if DirectoryExists(UnitPaths[i]) then
-        WriteLn('  found unit directory ', UnitDir)
-      else
-      begin
-        Files.EnsureDirectory(UnitPaths[i]);
-        WriteLn('  created unit directory ', UnitDir);
-      end;
-    end;
-    Files.CheckReservations;
-    EnsureGitignoreEntries(Ignore, BuildDirs, True, HadIgnore);
-    Files.Commit;
-  finally
-    Files.Free;
-  end;
-end;
-
 procedure CheckDestination(const ARoot, APath: string; AAllowExisting: Boolean);
 {$IFDEF UNIX}
 var Info: BaseUnix.Stat;
@@ -322,36 +248,124 @@ begin
       [APath]);
 end;
 
+procedure CheckIgnoreFile(const ARoot: string);
+begin
+  CheckDestination(ARoot, '.gitignore', True);
+  if PathsReferToSameObject(MANIFEST_FILE, '.gitignore') then
+    raise EManifestError.Create('the manifest and .gitignore must be distinct files');
+end;
+
+procedure CheckDependencyPath(const APath, AModules, AArchives: string);
+begin
+  if PathContains(ExpandFileName(AModules), APath)
+     or PathContains(ExpandFileName(AArchives), APath) then
+    raise EManifestError.CreateFmt(
+      'cannot initialize "%s" inside installed dependencies', [APath]);
+end;
+
+procedure AdoptExistingProject(const ACWD: string);
+var
+  Man: TManifest;
+  UnitPaths, BuildDirs: TStringArray;
+  UnitDir, ManifestHash: string;
+  Files: TLWPTScaffoldFiles;
+  Ignore, ManifestStream: TStream;
+  HadIgnore: Boolean;
+  i: Integer;
+begin
+  if not FileExists(MANIFEST_FILE) then
+    raise EManifestError.CreateFmt(
+      'cannot adopt without an existing %s in %s',
+      [MANIFEST_FILE, ACWD]);
+  CheckDestination(ACWD, MANIFEST_FILE, True);
+  CheckIgnoreFile(ACWD);
+  HadIgnore := FileExists('.gitignore');
+  Files := TLWPTScaffoldFiles.Create(ACWD);
+  try
+    ManifestStream := Files.Reserve(MANIFEST_FILE, True, False, True);
+    Man := LoadManifestSnapshot(MANIFEST_FILE, ManifestHash);
+    if SHA256Stream(ManifestStream) <> ManifestHash then
+      raise EManifestError.Create('manifest changed during adoption');
+    Files.CheckReservations;
+    SetLength(UnitPaths, Length(Man.Units));
+    for i := 0 to High(Man.Units) do
+    begin
+      if Trim(Man.Units[i]) = '' then
+        raise EManifestError.Create(
+          '[package].units contains an empty directory path');
+      UnitPaths[i] := ExpandFileName(Man.Units[i]);
+      if FileExists(UnitPaths[i]) then
+        raise EManifestError.CreateFmt(
+          '[package].units path "%s" is a file, not a directory',
+          [Man.Units[i]]);
+      if not DirectoryExists(UnitPaths[i]) then
+      begin
+        ValidateWritePath(ACWD, UnitPaths[i],
+          '[package].units path "' + Man.Units[i] + '"');
+        CheckDependencyPath(UnitPaths[i], MODULES_DIR, ARCHIVES_DIR);
+        CheckDependencyPath(UnitPaths[i], ResolveModulesDir(Man),
+          ResolveArchivesDir(Man));
+      end;
+    end;
+    for i := 0 to High(Man.BuildEntries) do
+      AddBuildOutputDirectory(ACWD, Man.BuildEntries[i].Output, BuildDirs);
+    if Length(BuildDirs) = 0 then
+    begin
+      SetLength(BuildDirs, 1);
+      BuildDirs[0] := DEFAULT_BUILD_DIR;
+    end;
+
+    Ignore := Files.Reserve('.gitignore', HadIgnore, True);
+    WriteLn('adopting existing ', PROJECT_NAME, ' project in ', ACWD);
+    WriteLn('  preserved ', MANIFEST_FILE);
+    for i := 0 to High(UnitPaths) do
+    begin
+      UnitDir := Man.Units[i];
+      if DirectoryExists(UnitPaths[i]) then
+        WriteLn('  found unit directory ', UnitDir)
+      else
+      begin
+        Files.EnsureDirectory(UnitPaths[i]);
+        WriteLn('  created unit directory ', UnitDir);
+      end;
+    end;
+    Files.CheckReservations;
+    EnsureGitignoreEntries(Files, Ignore, BuildDirs, True, HadIgnore);
+    Files.Commit;
+  finally
+    Files.Free;
+  end;
+end;
+
 procedure ScaffoldProject(const ARoot, AName, AVersion, ASourceDir,
   ABuildDir, AEntryName, AEntryPath: string; AForce: Boolean);
 var
-  Files: TScaffoldFiles;
+  Files: TLWPTScaffoldFiles;
   ManifestStream, EntryStream, IgnoreStream: TStream;
   HadManifest, HadEntry, HadIgnore: Boolean;
 begin
   CheckDestination(ARoot, MANIFEST_FILE, AForce);
   CheckDestination(ARoot, AEntryPath, AForce);
-  CheckDestination(ARoot, '.gitignore', True);
+  CheckIgnoreFile(ARoot);
+  CheckDependencyPath(AEntryPath, MODULES_DIR, ARCHIVES_DIR);
   if PathContains(ExpandFileName(MANIFEST_FILE), AEntryPath)
      or PathContains(ExpandFileName('.gitignore'), AEntryPath) then
     raise EManifestError.Create('the source directory overlaps a scaffold file');
   if PathsReferToSameObject(AEntryPath, MANIFEST_FILE)
-     or PathsReferToSameObject(AEntryPath, '.gitignore')
-     or PathsReferToSameObject(MANIFEST_FILE, '.gitignore') then
+     or PathsReferToSameObject(AEntryPath, '.gitignore') then
     raise EManifestError.Create('the manifest, program and .gitignore must be distinct files');
   HadManifest := AForce and FileExists(MANIFEST_FILE);
   HadEntry := AForce and FileExists(AEntryPath);
   HadIgnore := FileExists('.gitignore');
-  Files := TScaffoldFiles.Create(ARoot);
+  Files := TLWPTScaffoldFiles.Create(ARoot);
   try
     ManifestStream := Files.Reserve(MANIFEST_FILE, HadManifest);
     EntryStream := Files.Reserve(AEntryPath, HadEntry);
     IgnoreStream := Files.Reserve('.gitignore', HadIgnore, True);
+    EnsureGitignoreEntries(Files, IgnoreStream, [ABuildDir], False, HadIgnore);
     Files.Replace(ManifestStream, ScaffoldManifest(AName, AVersion,
       ASourceDir, ABuildDir, AEntryName));
     Files.Replace(EntryStream, HelloProgram(AEntryName));
-    Files.CheckReservations;
-    EnsureGitignoreEntries(IgnoreStream, [ABuildDir], False, HadIgnore);
     Files.Commit;
   finally
     Files.Free;
