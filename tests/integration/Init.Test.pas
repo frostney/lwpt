@@ -26,7 +26,11 @@ uses
   Windows,
   {$ENDIF}
 
+  {$IF defined(INSTALL_TESTING) and defined(UNIX)}
+  LWPT.Command.Init,
+  {$ENDIF}
   LWPT.Core,
+  LWPT.GitIgnore,
   LWPT.Scaffold,
   TestingPascalLibrary,
   Tests.LwptSubprocess,
@@ -63,6 +67,7 @@ type
     procedure TestInterveningEdit;
     procedure TestProtectedUnitDirectories;
     procedure TestReadOnlyIgnore;
+    procedure TestIgnoreLineBoundaries;
     procedure TestExistingGitignoreIsNotDuplicated;
     procedure TestAdoptPreservesManifestAndAddsMissingScaffold;
     procedure TestAdoptUsesDeclaredBuildOutputDirectories;
@@ -406,10 +411,40 @@ begin
     raise Exception.Create('could not create hard link fixture');
 end;
 
+procedure TInitCommand.TestIgnoreLineBoundaries;
+var
+  Root, Prior, After: string;
+  Ignore: TLWPTGitIgnore;
+  Run: TLwptResult;
+begin
+  Root := ExtractFileDir(FScratch) + '/ignore-boundaries';
+  ForceDirectories(Root);
+  Prior := ' build/'#10'notes/'#13;
+  WriteRawFileText(Root + '/.gitignore', Prior);
+  Run := RunLwpt(['init', '--yes'], Root);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  After := ReadRawFileText(Root + '/.gitignore');
+  Expect<Integer>(Pos(Prior + #10 + GITIGNORE_LINE, After)).ToBe(1);
+  Ignore := TLWPTGitIgnore.Create(Root);
+  try
+    Expect<Boolean>(Ignore.IsIgnored(Root + '/notes', True)).ToBe(True);
+    Expect<Boolean>(Ignore.IsIgnored(Root + '/build', True)).ToBe(True);
+    Expect<Boolean>(Ignore.IsIgnored(Root + '/ build', True)).ToBe(True);
+    Expect<Boolean>(Ignore.IsIgnored(Root + '/' + TMP_DIR, True)).ToBe(True);
+  finally
+    Ignore.Free;
+  end;
+end;
+
 procedure TInitCommand.TestHardLinkRollback;
 var
   Root, Other, ManifestPath, IgnorePath: string;
   R: TLwptResult;
+  {$IFDEF UNIX}
+  Files: TLWPTScaffoldFiles;
+  LongEntry: string;
+  Refused: Boolean;
+  {$ENDIF}
 begin
   Root := ExtractFileDir(FScratch) + '/alias';
   ForceDirectories(Root);
@@ -425,6 +460,30 @@ begin
   Expect<Boolean>(FileExists(ManifestPath)).ToBe(False);
   Expect<Boolean>(DirectoryExists(Root + '/source')).ToBe(False);
 
+  {$IFDEF UNIX}
+  LongEntry := Root + '/source/' + StringOfChar('a', 250) + '.pas';
+  Files := TLWPTScaffoldFiles.Create(Root);
+  try
+    Files.Reserve(LongEntry, False);
+    Refused := False;
+    try
+      Files.Reserve(IgnorePath, True, True);
+    except
+      on EManifestError do Refused := True;
+    end;
+    Expect<Boolean>(Refused).ToBe(True);
+  finally
+    Files.Free;
+  end;
+  Expect<Boolean>(DirectoryExists(Root + '/source')).ToBe(False);
+  Files := TLWPTScaffoldFiles.Create(Root);
+  try
+    Files.Reserve(LongEntry, False);
+  finally
+    Files.Free;
+  end;
+  Expect<Boolean>(DirectoryExists(Root + '/source')).ToBe(False);
+  {$ENDIF}
   ForceDirectories(Root + '/source');
   WriteRawFileText(ManifestPath, '[package]'#10'name = "alias"'#10
     + 'version = "1.0.0"'#10'units = ["src"]'#10);
@@ -502,6 +561,42 @@ begin
   Expect<string>(ReadRawFileText(IgnorePath)).ToBe('prior rules');
 end;
 
+{$IF defined(INSTALL_TESTING) and defined(UNIX)}
+var
+  InterruptedPath: string;
+
+procedure SaveDuringCheck(const APath: string; const AStage: TLWPTScaffoldStage);
+var
+  Handle: cint;
+const
+  Saved = 'editor saved';
+begin
+  if (AStage <> ssChecked) or (ExtractFileName(APath) <> '.gitignore') then Exit;
+  Handle := FpOpen(PChar(InterruptedPath), O_WRONLY or O_TRUNC);
+  if Handle < 0 then RaiseLastOSError;
+  try
+    if FpWrite(Handle, Saved[1], Length(Saved)) <> Length(Saved) then
+      RaiseLastOSError;
+  finally
+    FpClose(Handle);
+  end;
+end;
+
+procedure SubstituteDirectory(const APath: string; const AStage: TLWPTScaffoldStage);
+begin
+  if AStage <> ssDirectoryCreated then Exit;
+  if not RenameFile(APath, APath + '-moved') or not CreateDir(APath) then
+    raise Exception.Create('directory substitution failed');
+end;
+
+procedure RemoveFoundUnit(const APath: string; const AStage: TLWPTScaffoldStage);
+begin
+  if (AStage = ssReserved) and (ExtractFileName(APath) = '.gitignore')
+     and not RemoveDir(InterruptedPath) then
+    raise Exception.Create('cannot remove adoption fixture');
+end;
+{$ENDIF}
+
 procedure TInitCommand.TestInterveningEdit;
 var
   Root, SourcePath, NewPath, IgnorePath: string;
@@ -566,12 +661,53 @@ begin
   Expect<string>(ReadRawFileText(SourcePath)).ToBe('prior');
   Expect<Boolean>(FileExists(NewPath)).ToBe(False);
   {$ENDIF}
+  {$IF defined(INSTALL_TESTING) and defined(UNIX)}
+  InterruptedPath := Root + '/during.pas';
+  Files := TLWPTScaffoldFiles.Create(Root);
+  try
+    NewStream := Files.Reserve(InterruptedPath, False);
+    Files.Reserve(IgnorePath, True, True);
+    Refused := False;
+    ScaffoldTestHook := SaveDuringCheck;
+    try
+      Files.Replace(NewStream, 'new program');
+    except
+      on EManifestError do Refused := True;
+    end;
+    Expect<Boolean>(Refused).ToBe(True);
+  finally
+    ScaffoldTestHook := nil;
+    Files.Free;
+  end;
+  Expect<string>(ReadRawFileText(InterruptedPath)).ToBe('editor saved');
+
+  Files := TLWPTScaffoldFiles.Create(Root);
+  try
+    Refused := False;
+    ScaffoldTestHook := SubstituteDirectory;
+    try
+      Files.EnsureDirectory(Root + '/substitute');
+    except
+      on EManifestError do Refused := True;
+    end;
+    Expect<Boolean>(Refused).ToBe(True);
+  finally
+    ScaffoldTestHook := nil;
+    Files.Free;
+  end;
+  Expect<Boolean>(DirectoryExists(Root + '/substitute')).ToBe(True);
+  Expect<Boolean>(DirectoryExists(Root + '/substitute-moved')).ToBe(True);
+  {$ENDIF}
 end;
 
 procedure TInitCommand.TestProtectedUnitDirectories;
 var
   Root: string;
   R: TLwptResult;
+  {$IF defined(INSTALL_TESTING) and defined(UNIX)}
+  Prior: string;
+  Refused: Boolean;
+  {$ENDIF}
 
   procedure Refuse(const ADir, ASettings: string);
   begin
@@ -592,6 +728,48 @@ begin
   Refuse(ARCHIVES_DIR, '');
   Refuse('vendor', '[' + PROGRAM_NAME + ']'#10'modules-dir = "vendor"'#10);
   Refuse('packed', '[' + PROGRAM_NAME + ']'#10'archives-dir = "packed"'#10);
+  ForceDirectories(Root + '/source');
+  WriteRawFileText(Root + '/source/protected.pas', 'installed');
+  WriteRawFileText(Root + '/' + MANIFEST_FILE,
+    '[package]'#10'name = "protected"'#10'version = "1.0.0"'#10
+    + '[' + PROGRAM_NAME + ']'#10'modules-dir = "source"'#10);
+  R := RunLwpt(['init', '--force', '--yes'], Root);
+  Expect<Boolean>(Pos('installed dependencies', R.Stderr) > 0).ToBe(True);
+  Expect<string>(ReadRawFileText(Root + '/source/protected.pas')).ToBe('installed');
+  ForceDirectories(Root + '/' + MODULES_DIR);
+  if DirectoryExists(Root + '/' + UpperCase(MODULES_DIR)) then
+  begin
+    WriteRawFileText(Root + '/' + MANIFEST_FILE,
+      '[package]'#10'name = "protected"'#10'version = "1.0.0"'#10
+      + 'units = ["' + UpperCase(MODULES_DIR) + '/child"]'#10);
+    R := RunLwpt(['init', '--adopt'], Root);
+    Expect<Boolean>(Pos('installed dependencies', R.Stderr) > 0).ToBe(True);
+    Expect<Boolean>(DirectoryExists(Root + '/' + MODULES_DIR + '/child')).ToBe(False);
+  end;
+  {$IF defined(INSTALL_TESTING) and defined(UNIX)}
+  InterruptedPath := Root + '/present';
+  ForceDirectories(InterruptedPath);
+  WriteRawFileText(Root + '/' + MANIFEST_FILE,
+    '[package]'#10'name = "protected"'#10'version = "1.0.0"'#10
+    + 'units = ["present"]'#10);
+  Prior := GetCurrentDir;
+  Refused := False;
+  try
+    SetCurrentDir(Root);
+    ScaffoldTestHook := RemoveFoundUnit;
+    try
+      CmdInit(False, False, True);
+    except
+      on E: EManifestError do Refused := Pos('disappeared', E.Message) > 0;
+    end;
+  finally
+    ScaffoldTestHook := nil;
+    SetCurrentDir(Prior);
+  end;
+  Expect<Boolean>(Refused).ToBe(True);
+  Expect<Boolean>(DirectoryExists(InterruptedPath)).ToBe(False);
+  Expect<Boolean>(FileExists(Root + '/.gitignore')).ToBe(False);
+  {$ENDIF}
 end;
 
 procedure TInitCommand.TestReadOnlyIgnore;
@@ -1003,6 +1181,8 @@ begin
   Test('in-place edits survive conflicting writes and rollback', TestInterveningEdit);
   Test('adoption cannot create installed module or archive paths',
     TestProtectedUnitDirectories);
+  Test('ignore appends keep leading spaces and complete a final CR',
+    TestIgnoreLineBoundaries);
   Test('a complete ignore file can remain read-only', TestReadOnlyIgnore);
   {$IFDEF UNIX}
   Test('init --adopt refuses a symlinked units-directory parent',

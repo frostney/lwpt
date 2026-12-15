@@ -43,11 +43,18 @@ type
     procedure EnsureDirectory(const APath: string);
     function Reserve(const APath: string; AExisted: Boolean;
       AAppend: Boolean = False; AReadOnly: Boolean = False): TStream;
-    procedure CheckReservations;
+    procedure CheckReservations(const ALast: TStream = nil);
     procedure Replace(AStream: TStream; const AText: string);
     procedure Append(AStream: TStream; const AText: string);
     procedure Commit;
   end;
+
+{$IF defined(INSTALL_TESTING) and defined(UNIX)}
+type
+  TLWPTScaffoldStage = (ssDirectoryCreated, ssChecked, ssReserved);
+var
+  ScaffoldTestHook: procedure(const APath: string; const AStage: TLWPTScaffoldStage);
+{$ENDIF}
 
 implementation
 
@@ -185,6 +192,9 @@ begin
           WriteLn(StdErr, 'warning: inspect new directory "', APath, '"');
           Refuse;
         end;
+        {$IFDEF INSTALL_TESTING}
+        if Assigned(ScaffoldTestHook) then ScaffoldTestHook(APath, ssDirectoryCreated);
+        {$ENDIF}
       end;
     end
     else
@@ -260,12 +270,16 @@ begin
   FItems[Result].Path := APath;
   FItems[Result].Parent := AParent;
   FItems[Result].Directory := ADirectory;
-  FItems[Result].Created := ACreate;
-  if not StillOurs(Result) then Refuse;
   {$IFDEF UNIX}
+  { A replacement opened between mkdir and openat is never ours to
+    roll back, even when the name now points at that same handle. }
   if (not ACreate or CreatedDirectory) and (AParent >= 0) then
     if (FpFStat(Handle, Opened) <> 0) or (Before.st_dev <> Opened.st_dev)
        or (Before.st_ino <> Opened.st_ino) then Refuse;
+  {$ENDIF}
+  FItems[Result].Created := ACreate;
+  if not StillOurs(Result) then Refuse;
+  {$IFDEF UNIX}
   { Serialize read/append and forced replacement with other init writers.
     O_APPEND additionally preserves unrelated appends between read and write. }
   if not ADirectory then
@@ -315,15 +329,34 @@ begin
   Parent := DirectoryIndex(ExtractFileDir(Full));
   Index := OpenItem(Full, Parent, False, not AExisted, AAppend, AReadOnly);
   Result := FItems[Index].Stream;
+  {$IF defined(INSTALL_TESTING) and defined(UNIX)}
+  if Assigned(ScaffoldTestHook) then ScaffoldTestHook(Full, ssReserved);
+  {$ENDIF}
 end;
 
-procedure TLWPTScaffoldFiles.CheckReservations;
-var i: Integer;
-begin
-  for i := 0 to High(FItems) do
-    if not StillOurs(i) then
+procedure TLWPTScaffoldFiles.CheckReservations(const ALast: TStream);
+var
+  i, Last: Integer;
+
+  procedure Verify(const AIndex: Integer);
+  begin
+    if not StillOurs(AIndex) then
       raise EManifestError.CreateFmt('"%s" changed during initialization',
-        [FItems[i].Path]);
+        [FItems[AIndex].Path]);
+  end;
+
+begin
+  Last := -1;
+  for i := 0 to High(FItems) do
+    if FItems[i].Stream = ALast then Last := i
+    else
+    begin
+      Verify(i);
+      {$IF defined(INSTALL_TESTING) and defined(UNIX)}
+      if Assigned(ScaffoldTestHook) then ScaffoldTestHook(FItems[i].Path, ssChecked);
+      {$ENDIF}
+    end;
+  if Last >= 0 then Verify(Last);
 end;
 
 procedure TLWPTScaffoldFiles.WriteContents(AStream: TStream;
@@ -331,10 +364,12 @@ procedure TLWPTScaffoldFiles.WriteContents(AStream: TStream;
 var
   i, Written: Integer;
 begin
-  CheckReservations;
   for i := 0 to High(FItems) do
     if FItems[i].Stream = AStream then
     begin
+      { Check the target last. Other reservations may be large, and
+        editors need not participate in advisory locking on Unix. }
+      CheckReservations(AStream);
       if AAppend then
         AStream.Seek(0, soEnd)
       else
@@ -383,7 +418,8 @@ begin
     faAnyFile or faSymLink)) <> 0) then Exit;
   Parent := FItems[Item.Parent].Stream.Handle;
   Leaf := ExtractFileName(Item.Path);
-  Folder := MakeSiblingTmpPath(Item.Path, 'rollback');
+  { A legal leaf can already fill a complete filesystem component. }
+  Folder := MakeSiblingTmpPath(ExtractFilePath(Item.Path) + '.init', 'rollback');
   Temporary := ExtractFileName(Folder);
   if MakeDirectoryAt(Parent, PChar(Temporary), &700) <> 0 then Exit;
   try
