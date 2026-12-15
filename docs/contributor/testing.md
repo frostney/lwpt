@@ -342,7 +342,7 @@ The mock server is **necessary** for the byte-truncation regression — only by 
 
 ### Test-flavoured binary
 
-Every `LWPT_TEST_*` seam in the toolkit — `LWPT_TEST_ARCHIVE_ORIGIN`, `LWPT_TEST_ARCHIVE_TIMEOUT_MS`, the file-backed git fixture `LWPT_TEST_GIT_FIXTURE_DIR`, and the install fault-injection variables — is compiled only when `INSTALL_TESTING` is defined, together with every fault branch behind it ([ADR-0044](../adr/0044-test-seams-only-in-test-builds.md)). A release binary, and `./build/lwpt` itself, ignore them. The root manifest's `lwpt-testing` build entry compiles `build/lwpt-testing` with that define, and a `[pretest]` hook runs `./build/lwpt build lwpt-testing` before every `lwpt test`, so the build cache keeps it current. `[test].flags` carries the same define for programs that link the install units in process.
+Every `LWPT_TEST_*` seam in the toolkit — `LWPT_TEST_ARCHIVE_ORIGIN`, `LWPT_TEST_ARCHIVE_TIMEOUT_MS`, the file-backed git fixture `LWPT_TEST_GIT_FIXTURE_DIR`, and the install fault-injection variables — is compiled only when `INSTALL_TESTING` is defined, together with every fault branch behind it ([ADR-0044](../adr/0044-test-seams-only-in-test-builds.md)). A release binary, and `./build/lwpt` itself, ignore them. The root manifest's `lwpt-testing` build entry compiles `build/lwpt-testing` with that define, and a `[pretest]` hook runs `./build/lwpt build lwpt-testing` before test execution (listing and inventory skip this hook), so the build cache keeps it current. `[test].flags` carries the same define for programs that link the install units in process.
 
 A run that sets a seam variable spawns the test binary through `RunLwptTesting` from `Tests.LwptSubprocess`; every other run in the same program keeps spawning `./build/lwpt`. The one exception is a compile-time test behavior that has no variable: the test build accepts plain-HTTP `localhost` registry contacts (`AllowLocalhostContacts` in `LWPT.Registry.Consumer`), so registry install tests such as `InstallRegistry.Test.pas` and `RegistryGraph.E2E.Test.pas` use `RunLwptTesting` without setting a seam variable. `tests/test-seam-markers.txt` lists the `LWPT_TEST_` prefix and every fault name, and `release.yml` refuses to publish a binary that contains any of them. `tests/integration/TestSeamIsolation.Test.pas` runs representative seams (the git fixture directory, the archive-origin override, and one install fault) against both binaries: the test-flavoured binary proves the variable takes effect, and `./build/lwpt` proves it is ignored. It also checks that every listed marker is present in the test build and absent from `./build/lwpt`. A new seam therefore needs its name in the marker file.
 
@@ -527,7 +527,7 @@ inventory never touches the network.
   the shared worker budget. `[test] bail = N` supplies the project default,
   and `--bail=N` overrides it. Compile and runtime failures both count;
   reaching a positive threshold terminates and reaps active children.
-- **Test-artefact placement** — every `lwpt test` invocation owns a unique
+- **Test-artefact placement** — each test execution or compiled inventory owns a unique
   resolved project-owned build-session directory. Each test program receives a
   private `-FE`, `-FU`, and executable path below that session. Successful
   sessions discard private compiler jobs and hooks but retain stable logs and

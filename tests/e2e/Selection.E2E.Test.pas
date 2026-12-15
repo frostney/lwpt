@@ -122,6 +122,21 @@ begin
   Text := Invoke(['build', '--list', 'app']);
   Expect<Boolean>(Pos('linux/x86_64 abi=gnu environment=custom', Text) > 0)
     .ToBe(True);
+  WriteProject('[compiler]'#10'default = "native"'#10
+    + '[compiler.profiles.native]'#10'driver = "fpc"'#10
+    + '[compiler.profiles.debug]'#10'driver = "fpc"'#10
+    + '[build]'#10'extra = "src/extra.pas"'#10
+    + 'app = { source = "src/app.pas", compiler = "debug", '
+    + 'prebuild = { generate = { command = "tool", args = ["private-argument"] } }, '
+    + 'postbuild = { strip = "tool" } }'#10);
+  Text := Invoke(['build', '--list', '--json']);
+  Expect<Boolean>(Pos('"outputBase":"src/extra","compilerProfile":"native"',
+    Text) > 0).ToBe(True);
+  Expect<Boolean>(Pos('"compilerProfile":"debug","target":null,'
+    + '"prebuild":["generate"],"postbuild":["strip"]', Text) > 0).ToBe(True);
+  Text := Invoke(['build', '--list']);
+  Expect<Boolean>(Pos('generate', Text) > 0).ToBe(True);
+  Expect<Boolean>(Pos('strip', Text) > 0).ToBe(True);
   CheckNoWrites;
 end;
 
@@ -201,6 +216,15 @@ begin
   Text := Invoke(['test', '--list', '--json']);
   Expect<Boolean>(Pos('"discovered":2', Text) > 0).ToBe(True);
   Expect<Integer>(Pos('stale', Text)).ToBe(0);
+  WriteTextFile(FRoot + '/../shared/valid.Test.pas', 'ok');
+  WriteTextFile(FRoot + '/../shared/build/tmp/missed.Test.pas', 'skip');
+  WriteTextFile(FManifest, StringReplace(Project, '["src"]',
+    '["../shared","../shared/build/tmp","build/generated"]', []));
+  Text := Invoke(['test', '--list', '--json']);
+  Expect<Boolean>(Pos('"discovered":3', Text) > 0).ToBe(True);
+  Expect<Boolean>(Pos('../shared/valid.Test.pas', Text) > 0).ToBe(True);
+  Expect<Integer>(Pos('missed', Text)).ToBe(0);
+  WriteTextFile(FManifest, Project);
   {$IFDEF UNIX}
   if not FileExists(FRoot + '/src/a.Test.pas') then
   begin
@@ -220,6 +244,12 @@ begin
     Expect<Boolean>(Pos('src/first\nsecond.Test.pas', Text) > 0).ToBe(True);
     Text := Invoke(['test', '--list']);
     Expect<Boolean>(Pos('src/first second.Test.pas', Text) > 0).ToBe(True);
+    Text := Invoke(['test', '--list', '--json', 'src/one\two.Test.pas']);
+    Expect<Boolean>(Pos('"programs":["src/one\\two.Test.pas"]', Text) > 0)
+      .ToBe(True);
+    Text := Invoke(['test', '--list', '--json', 'src/one/two.Test.pas']);
+    Expect<Boolean>(Pos('"programs":["src/one/two.Test.pas"]', Text) > 0)
+      .ToBe(True);
   finally
     { FPC 3.2.2 FindFirst loses the prefix during generic cleanup. }
     DeleteFile(FRoot + '/src/one\two.Test.pas');
@@ -241,6 +271,11 @@ begin
   WriteProject('[late]'#10'command = "instantfpc"'#10
     + 'args = ["scripts/smoke.pas", "{private-argument}"]'#10);
   Refuse(['run'], 'unknown placeholder');
+  WriteProject('[late]'#10'command = "instantfpc"'#10
+    + 'args = ["scripts/smoke.pas", private-argument]'#10);
+  Refuse(['run'], 'invalid TOML');
+  Refuse(['test', '--list', '--json'], 'invalid TOML');
+  Refuse(['build', '--list', '--json'], 'invalid TOML');
   CheckNoWrites;
 end;
 

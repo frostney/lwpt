@@ -1114,6 +1114,8 @@ end;
   Syntax: single {ident} braces; doubled {{ }} escapes to a literal { }.
   Unknown placeholder name is a manifest-load error with the field path,
   the unknown name, and the available namespace listed in the message.
+  In a task argument use its index and position instead of quoting any
+  part of the private value (ADR-0055).
   =========================================================================== }
 type
   { Placeholder namespace (ADR-0012, revised by ADR-0013):
@@ -1738,7 +1740,16 @@ begin
   Parser := TTOMLParser.Create;
   Root := nil;
   try
-    Root := Parser.ParseDocument(AContent);
+    try
+      Root := Parser.ParseDocument(AContent);
+    except
+      { Parse errors can include complete bare argument values. The
+        parser has no safe field or offset until parsing succeeds. }
+      on ETOMLLimitError do raise;
+      on ETOMLParseError do
+        raise EManifestError.CreateFmt(
+          'invalid TOML in "%s". Check quoting and table syntax.', [APath]);
+    end;
   finally
     Parser.Free;
   end;

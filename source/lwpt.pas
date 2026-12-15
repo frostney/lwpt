@@ -898,6 +898,15 @@ begin
   Result := 0;
 end;
 
+procedure AddListingUsage(const AName, ASelectors: string);
+var Command: TSubcommand;
+begin
+  { Registration appends shared execution flags, including --silent.
+    Wrap that complete form so none of them apply to listing. }
+  Command := Registry.Find(AName);
+  Command.UsageArg := ASelectors + ' [--list [--json] | ' + Command.UsageArg + ']';
+end;
+
 { --- registration -------------------------------------------------------- }
 const
   PROGRAM_DESCRIPTION = 'lightweight Pascal toolkit';
@@ -988,9 +997,10 @@ begin
       'With --list, print one versioned JSON object');
     Registry.Add(TSubcommand.Create('build',
       'Compile manifest build entries',
-      '[entry...] [--list [--json] | [--mode dev|release] [--clean] [--jobs N] [--verbose] '
-        + '[--no-cache]]',
+      '[--mode dev|release] [--clean] [--jobs N] [--verbose] '
+        + '[--no-cache]',
       @HandleBuild, BuildOpts));
+    AddListingUsage('build', '[entry...]');
 
     SetLength(FormatOpts, 1);
     FormatOpts[0] := TFlagOption.Create('check',
@@ -1023,9 +1033,10 @@ begin
       'With --list, print one versioned JSON object');
     Registry.Add(TSubcommand.Create('test',
       'Discover and run *.Test.pas files',
-      '[selector...] [--list [--json] | [--jobs N] [--bail N] [--verbose] '
-        + '[--inventory] [--no-cache]]',
+      '[--jobs N] [--bail N] [--verbose] '
+        + '[--inventory] [--no-cache]',
       @HandleTest, TestOpts));
+    AddListingUsage('test', '[selector...]');
 
     SetLength(RepairOpts, 0);
     Registry.Add(TSubcommand.Create('repair',

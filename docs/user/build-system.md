@@ -74,7 +74,7 @@ confirm a source will compile or predict what a hook might generate.
   can depend on the compiler and remain unresolved. An unresolved
   `compilerProfile` or `target` is `null`. An explicit target is an object
   with `os`, `architecture`, `abi` and `environment` strings. An empty
-  ABI or environment means the entry omitted that qualifier.
+  ABI or environment means that qualifier is unspecified.
 - `test` includes `pretest`, `posttest`, the full `discovered` count and
   the selected `programs` as unique project-relative paths. An empty
   unfiltered project returns an empty array. Use `test --inventory` to

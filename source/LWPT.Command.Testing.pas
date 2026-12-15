@@ -351,6 +351,25 @@ begin
   for i := 0 to ASelectors.Count - 1 do
   begin
     Selector := ASelectors[i];
+    {$IFDEF UNIX}
+    { Try a listed name literally before interpreting a backslash as a
+      portable separator. Only an in-project discovery can match here. }
+    if Pos('\', Selector) <> 0 then
+    begin
+      Canonical := Selector;
+      while Copy(Canonical, 1, 2) = './' do Delete(Canonical, 1, 2);
+      if (Copy(Canonical, 1, 1) <> '/') and not SelectorEscapesProject(Canonical) then
+      begin
+        FullPath := IncludeTrailingPathDelimiter(AProjectRoot) + Canonical;
+        j := ADiscovered.IndexOf(FullPath);
+        if j >= 0 then
+        begin
+          if ASelected.IndexOf(ADiscovered[j]) < 0 then ASelected.Add(ADiscovered[j]);
+          Continue;
+        end;
+      end;
+    end;
+    {$ENDIF}
     Canonical := CanonicalPathGlob(Selector);
     while Copy(Canonical, 1, 2) = './' do Delete(Canonical, 1, 2);
     if Canonical = '' then
@@ -2073,11 +2092,33 @@ begin
     + 'changed after it started (' + AVoidedInput + ')';
 end;
 
+function CanWalkUnitRoot(const AProjectRoot, AUnitRoot: string;
+  const AIgnore: TLWPTGitIgnore): Boolean;
+var
+  Current, Parent: string;
+begin
+  { The project walk already covers descendants. For a sibling root,
+    check each directory below the common ancestor, even when a unit
+    declaration points directly inside an excluded directory. }
+  if PathContains(AProjectRoot, AUnitRoot) then Exit(False);
+  Current := ExcludeTrailingPathDelimiter(AUnitRoot);
+  while (Current <> '') and not PathContains(Current, AProjectRoot) do
+  begin
+    if IsExcludedDir(ExtractFileName(Current))
+       or AIgnore.IsNestedRepository(Current)
+       or AIgnore.IsIgnored(Current, True) then Exit(False);
+    Parent := ExtractFileDir(Current);
+    if Parent = Current then Break;
+    Current := Parent;
+  end;
+  Result := True;
+end;
+
 procedure ChooseTests(const AManifest: TManifest; const AProjectRoot: string;
   const ASelectors: TStrings; const ADiscovered, ATests: TStringList);
 var
   Ignore: TLWPTGitIgnore;
-  NestedRepository, UnitRoot: string;
+  UnitRoot: string;
   i: Integer;
 begin
   Ignore := TLWPTGitIgnore.Create(AProjectRoot);
@@ -2085,13 +2126,12 @@ begin
     { One project walk enforces every ancestor's exclusions. Starting a
       second walk inside build/ or an ignored parent would bypass them.
       A declared sibling unit directory still needs its own walk. }
+    ADiscovered.CaseSensitive := True;
     CollectTestFiles(AProjectRoot, ADiscovered, Ignore);
     for i := 0 to High(AManifest.Units) do
     begin
       UnitRoot := ResolveProjectPath(AProjectRoot, AManifest.Units[i]);
-      if PathContains(AProjectRoot, UnitRoot) then Continue;
-      if not IsExcludedDir(ExtractFileName(ExcludeTrailingPathDelimiter(UnitRoot)))
-         and not Ignore.FindNestedRepository(UnitRoot, NestedRepository) then
+      if CanWalkUnitRoot(AProjectRoot, UnitRoot, Ignore) then
         CollectTestFiles(UnitRoot, ADiscovered, Ignore);
     end;
     ADiscovered.CustomSort(@TreeHashPathCompare);
