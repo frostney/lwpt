@@ -15,9 +15,6 @@ uses
   {$IFDEF UNIX}
   BaseUnix,
   {$ENDIF}
-  {$IFDEF MSWINDOWS}
-  Windows,
-  {$ENDIF}
   Classes,
   SysUtils,
 
@@ -28,6 +25,7 @@ uses
   LWPT.Core,
   LWPT.Manifest,
   LWPT.Registry.Store,
+  LWPT.Scaffold,
   LWPT.WorkerBudget;
 
 const
@@ -43,49 +41,8 @@ const
   existing manifest or program unless --force is passed. Adoption preserves
   that manifest and is therefore mutually exclusive with --force.
   =========================================================================== }
-{ Reserve new files before writing. A file that appears after preflight
-  belongs to someone else, even if it appeared between two init calls. }
-function CreateScaffoldFile(const APath: string): TLWPTProtectedFileStream;
-var
-  Handle: THandle;
-begin
-  {$IFDEF UNIX}
-  Handle := OpenProtectedDescriptor(APath, O_WRONLY or O_CREAT or O_EXCL, &666);
-  if Handle = -1 then
-  {$ENDIF}
-  {$IFDEF MSWINDOWS}
-  Handle := Windows.CreateFileW(PWideChar(WindowsExtendedPath(APath)),
-    GENERIC_WRITE, 0, nil, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, 0);
-  if Handle = THandle(INVALID_HANDLE_VALUE) then
-  {$ENDIF}
-    raise EManifestError.CreateFmt(
-      'could not create "%s" exclusively: %s', [APath, SysErrorMessage(GetLastOSError)]);
-  Result := TLWPTProtectedFileStream.Create(Handle);
-end;
-
-{ Only roll back files reserved by this invocation. On Unix the name may
-  have been replaced while the descriptor was open. On Windows the new
-  file stays exclusively open until we close the handle. }
-procedure DiscardScaffoldFile(const APath: string;
-  var AStream: TLWPTProtectedFileStream);
-{$IFDEF UNIX}
-var Opened, Current: BaseUnix.Stat;
-{$ENDIF}
-begin
-  if not Assigned(AStream) then Exit;
-  {$IFDEF UNIX}
-  if (FpFStat(AStream.Handle, Opened) = 0) and (FpLstat(APath, Current) = 0)
-     and (Opened.st_dev = Current.st_dev) and (Opened.st_ino = Current.st_ino) then
-    SysUtils.DeleteFile(APath);
-  {$ENDIF}
-  FreeAndNil(AStream);
-  {$IFDEF MSWINDOWS}
-  SysUtils.DeleteFile(APath);
-  {$ENDIF}
-end;
-
-procedure WriteScaffoldManifest(AStream: TStream; const AName, AVersion,
-  ASourceDir, ABuildDir, AEntryName: string);
+function ScaffoldManifest(const AName, AVersion,
+  ASourceDir, ABuildDir, AEntryName: string): string;
 var SL: TStringList;
 begin
   SL := TStringList.Create;
@@ -111,8 +68,7 @@ begin
     SL.Add('');
     SL.Add('# [sources]   — custom git-host prefixes; see ADR-0009.');
     SL.Add('# gitea = { archive = "https://git.example.com/{user}/{repository}/archive/{ref}.tar.gz", git = "https://git.example.com/{user}/{repository}.git" }');
-    AStream.Size := 0;
-    SL.SaveToStream(AStream);
+    Result := SL.Text;
   finally
     SL.Free;
   end;
@@ -138,7 +94,7 @@ begin
     Result := '_' + Result;
 end;
 
-procedure WriteHelloProgram(AStream: TStream; const AEntryName: string);
+function HelloProgram(const AEntryName: string): string;
 var SL: TStringList;
 begin
   SL := TStringList.Create;
@@ -150,32 +106,9 @@ begin
     SL.Add('begin');
     SL.Add('  WriteLn(''hello from ' + AEntryName + ''');');
     SL.Add('end.');
-    AStream.Size := 0;
-    SL.SaveToStream(AStream);
+    Result := SL.Text;
   finally
     SL.Free;
-  end;
-end;
-
-procedure AppendText(const APath, AText: string; AExisting: Boolean);
-var
-  Stream: TLWPTProtectedFileStream;
-begin
-  if AText = '' then Exit;
-  if AExisting then
-    Stream := OpenProtectedFileStream(APath, fmOpenReadWrite or fmShareDenyWrite)
-  else
-    Stream := CreateScaffoldFile(APath);
-  try
-    try
-      Stream.Seek(0, soEnd);
-      Stream.WriteBuffer(AText[1], Length(AText));
-    except
-      if not AExisting then DiscardScaffoldFile(APath, Stream);
-      raise;
-    end;
-  finally
-    Stream.Free;
   end;
 end;
 
@@ -203,7 +136,7 @@ begin
   end;
 end;
 
-procedure EnsureGitignoreEntries(const APath: string;
+procedure EnsureGitignoreEntries(const AStream: TStream;
   const ABuildDirs: array of string; AReport, AExisted: Boolean);
 var
   Wanted: TStringArray;
@@ -212,7 +145,6 @@ var
   i, j: Integer;
   HasEntry, NeedsLineEnding: Boolean;
   Appendix: string;
-  Stream: TFileStream;
   LastByte: Byte;
 begin
   SetLength(Wanted, 6 + Length(ABuildDirs));
@@ -229,21 +161,16 @@ begin
   SetLength(Missing, Length(Wanted));
   SL := TStringList.Create;
   try
-    if AExisted then SL.LoadFromFile(APath);
+    if AExisted then SL.LoadFromStream(AStream);
     Appendix := '';
     NeedsLineEnding := False;
     if AExisted then
     begin
-      Stream := TFileStream.Create(APath, fmOpenRead or fmShareDenyNone);
-      try
-        if Stream.Size > 0 then
-        begin
-          Stream.Seek(-1, soEnd);
-          Stream.ReadBuffer(LastByte, 1);
-          NeedsLineEnding := not (LastByte in [10, 13]);
-        end;
-      finally
-        Stream.Free;
+      if AStream.Size > 0 then
+      begin
+        AStream.Seek(-1, soEnd);
+        AStream.ReadBuffer(LastByte, 1);
+        NeedsLineEnding := not (LastByte in [10, 13]);
       end;
     end
     else
@@ -266,7 +193,11 @@ begin
         Appendix := Appendix + Wanted[i] + LineEnding;
       end;
     end;
-    AppendText(APath, Appendix, AExisted);
+    if Appendix <> '' then
+    begin
+      AStream.Seek(0, soEnd);
+      AStream.WriteBuffer(Appendix[1], Length(Appendix));
+    end;
     if AReport then
       for i := 0 to High(Wanted) do
         if Missing[i] then
@@ -308,6 +239,9 @@ var
   Man: TManifest;
   UnitPaths, BuildDirs: TStringArray;
   UnitDir: string;
+  Files: TScaffoldFiles;
+  Ignore: TStream;
+  HadIgnore: Boolean;
   i: Integer;
 begin
   if not FileExists(MANIFEST_FILE) then
@@ -318,6 +252,8 @@ begin
     raise EManifestError.Create(
       'cannot update .gitignore because that path is a directory');
   ValidateWritePath(ACWD, ExpandFileName('.gitignore'), '.gitignore');
+  if PathsReferToSameObject(MANIFEST_FILE, '.gitignore') then
+    raise EManifestError.Create('the manifest and .gitignore must be distinct files');
 
   Man := LoadManifest(MANIFEST_FILE);
   SetLength(UnitPaths, Length(Man.Units));
@@ -343,23 +279,29 @@ begin
     BuildDirs[0] := DEFAULT_BUILD_DIR;
   end;
 
-  WriteLn('adopting existing ', PROJECT_NAME, ' project in ', ACWD);
-  WriteLn('  preserved ', MANIFEST_FILE);
-  for i := 0 to High(UnitPaths) do
-  begin
-    UnitDir := Man.Units[i];
-    if DirectoryExists(UnitPaths[i]) then
-      WriteLn('  found unit directory ', UnitDir)
-    else
+  HadIgnore := FileExists('.gitignore');
+  Files := TScaffoldFiles.Create(ACWD);
+  try
+    Ignore := Files.Reserve('.gitignore', HadIgnore, True);
+    WriteLn('adopting existing ', PROJECT_NAME, ' project in ', ACWD);
+    WriteLn('  preserved ', MANIFEST_FILE);
+    for i := 0 to High(UnitPaths) do
     begin
-      if not ForceDirectories(UnitPaths[i])
-         or not DirectoryExists(UnitPaths[i]) then
-        raise EManifestError.CreateFmt(
-          'failed to create [package].units directory "%s"', [UnitDir]);
-      WriteLn('  created unit directory ', UnitDir);
+      UnitDir := Man.Units[i];
+      if DirectoryExists(UnitPaths[i]) then
+        WriteLn('  found unit directory ', UnitDir)
+      else
+      begin
+        Files.EnsureDirectory(UnitPaths[i]);
+        WriteLn('  created unit directory ', UnitDir);
+      end;
     end;
+    Files.CheckReservations;
+    EnsureGitignoreEntries(Ignore, BuildDirs, True, HadIgnore);
+    Files.Commit;
+  finally
+    Files.Free;
   end;
-  EnsureGitignoreEntries('.gitignore', BuildDirs, True, FileExists('.gitignore'));
 end;
 
 procedure CheckDestination(const ARoot, APath: string; AAllowExisting: Boolean);
@@ -380,38 +322,19 @@ begin
       [APath]);
 end;
 
-procedure CreateSourceDirectories(const APath: string; ACreated: TStrings);
-begin
-  if DirectoryExists(APath) then Exit;
-  if FileExists(APath) or (ExtractFileDir(APath) = APath) then
-    raise EManifestError.CreateFmt('cannot create source directory "%s"', [APath]);
-  CreateSourceDirectories(ExtractFileDir(APath), ACreated);
-  if not CreateDir(APath) then
-    raise EManifestError.CreateFmt('cannot create source directory "%s"', [APath]);
-  ACreated.Add(APath);
-end;
-
 procedure ScaffoldProject(const ARoot, AName, AVersion, ASourceDir,
   ABuildDir, AEntryName, AEntryPath: string; AForce: Boolean);
 var
-  ManifestStream, EntryStream: TLWPTProtectedFileStream;
+  Files: TScaffoldFiles;
+  ManifestStream, EntryStream, IgnoreStream: TStream;
   HadManifest, HadEntry, HadIgnore: Boolean;
-  CreatedDirs: TStringList;
-  i: Integer;
-
-  function Reserve(const APath: string; AExisted: Boolean): TLWPTProtectedFileStream;
-  begin
-    ValidateWritePath(ARoot, APath, APath);
-    if AExisted and AForce then
-      Result := OpenProtectedFileStream(APath, fmOpenWrite or fmShareDenyWrite)
-    else
-      Result := CreateScaffoldFile(APath);
-  end;
-
 begin
   CheckDestination(ARoot, MANIFEST_FILE, AForce);
   CheckDestination(ARoot, AEntryPath, AForce);
   CheckDestination(ARoot, '.gitignore', True);
+  if PathContains(ExpandFileName(MANIFEST_FILE), AEntryPath)
+     or PathContains(ExpandFileName('.gitignore'), AEntryPath) then
+    raise EManifestError.Create('the source directory overlaps a scaffold file');
   if PathsReferToSameObject(AEntryPath, MANIFEST_FILE)
      or PathsReferToSameObject(AEntryPath, '.gitignore')
      or PathsReferToSameObject(MANIFEST_FILE, '.gitignore') then
@@ -419,29 +342,19 @@ begin
   HadManifest := AForce and FileExists(MANIFEST_FILE);
   HadEntry := AForce and FileExists(AEntryPath);
   HadIgnore := FileExists('.gitignore');
-  ManifestStream := nil;
-  EntryStream := nil;
-  CreatedDirs := TStringList.Create;
+  Files := TScaffoldFiles.Create(ARoot);
   try
-    try
-      CreateSourceDirectories(ExtractFileDir(AEntryPath), CreatedDirs);
-      ManifestStream := Reserve(MANIFEST_FILE, HadManifest);
-      EntryStream := Reserve(AEntryPath, HadEntry);
-      WriteScaffoldManifest(ManifestStream, AName, AVersion,
-        ASourceDir, ABuildDir, AEntryName);
-      WriteHelloProgram(EntryStream, AEntryName);
-      EnsureGitignoreEntries('.gitignore', [ABuildDir], False, HadIgnore);
-    except
-      if not HadEntry then DiscardScaffoldFile(AEntryPath, EntryStream);
-      if not HadManifest then DiscardScaffoldFile(MANIFEST_FILE, ManifestStream);
-      for i := CreatedDirs.Count - 1 downto 0 do
-        RemoveDir(CreatedDirs[i]);
-      raise;
-    end;
+    ManifestStream := Files.Reserve(MANIFEST_FILE, HadManifest);
+    EntryStream := Files.Reserve(AEntryPath, HadEntry);
+    IgnoreStream := Files.Reserve('.gitignore', HadIgnore, True);
+    Files.Replace(ManifestStream, ScaffoldManifest(AName, AVersion,
+      ASourceDir, ABuildDir, AEntryName));
+    Files.Replace(EntryStream, HelloProgram(AEntryName));
+    Files.CheckReservations;
+    EnsureGitignoreEntries(IgnoreStream, [ABuildDir], False, HadIgnore);
+    Files.Commit;
   finally
-    EntryStream.Free;
-    ManifestStream.Free;
-    CreatedDirs.Free;
+    Files.Free;
   end;
 end;
 

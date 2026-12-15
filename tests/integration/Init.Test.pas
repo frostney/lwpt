@@ -17,10 +17,19 @@ uses
   BaseUnix,
   {$ENDIF}
   Classes,
+  {$IFDEF MSWINDOWS}
+  Process,
+  Windows,
+  {$ENDIF}
   StrUtils,
   SysUtils,
 
+  LWPT.Core,
+  LWPT.Scaffold,
   TestingPascalLibrary,
+  {$IFDEF MSWINDOWS}
+  Tests.ProcessSupport,
+  {$ENDIF}
   Tests.LwptSubprocess,
   Tests.Scratch;
 
@@ -46,6 +55,8 @@ type
     procedure TestExistingProgram;
     procedure TestScaffoldConflicts;
     procedure TestLinkedScaffold;
+    procedure TestHardLinkRollback;
+    procedure TestReplacementDuringRollback;
     procedure TestExistingGitignoreIsNotDuplicated;
     procedure TestAdoptPreservesManifestAndAddsMissingScaffold;
     procedure TestAdoptUsesDeclaredBuildOutputDirectories;
@@ -259,7 +270,9 @@ end;
 
 procedure TInitCommand.TestExistingProgram;
 const
-  ORIGINAL = 'program custom; begin end.'#13#10;
+  ORIGINAL = 'program custom; begin end.'#13#10
+    + '{ An intentionally long original program, with a trailer that must be '
+    + 'absent after replacement. }'#13#10;
   IGNORE = '# keep these exact bytes';
 var
   Root, Entry: string;
@@ -276,11 +289,14 @@ begin
   Expect<Boolean>(Pos('custom.pas', R.Stdout + R.Stderr) > 0).ToBe(True);
   Expect<string>(ReadRawFileText(Entry)).ToBe(ORIGINAL);
   Expect<string>(ReadRawFileText(Root + '/.gitignore')).ToBe(IGNORE);
-  Expect<Boolean>(FileExists(Root + '/lwpt.toml')).ToBe(False);
+  Expect<Boolean>(FileExists(Root + '/' + MANIFEST_FILE)).ToBe(False);
 
   R := RunLwpt(['init', '--yes', '--force'], Root);
   Expect<Integer>(R.ExitCode).ToBe(0);
-  Expect<Boolean>(Pos('hello from custom', ReadFileText(Entry)) > 0).ToBe(True);
+  Expect<string>(ReadRawFileText(Entry)).ToBe(
+    'program custom;' + LineEnding + LineEnding + '{$mode delphi}{$H+}'
+    + LineEnding + LineEnding + 'begin' + LineEnding
+    + '  WriteLn(''hello from custom'');' + LineEnding + 'end.' + LineEnding);
   Expect<Boolean>(Pos(IGNORE, ReadFileText(Root + '/.gitignore')) = 1).ToBe(True);
 end;
 
@@ -294,21 +310,21 @@ begin
   R := RunLwpt(['init', '--yes'], Root);
   Expect<Boolean>(R.ExitCode <> 0).ToBe(True);
   Expect<Boolean>(DirectoryExists(Root + '/source')).ToBe(False);
-  Expect<Boolean>(FileExists(Root + '/lwpt.toml')).ToBe(False);
+  Expect<Boolean>(FileExists(Root + '/' + MANIFEST_FILE)).ToBe(False);
   Expect<Boolean>(RemoveDir(Root + '/.gitignore')).ToBe(True);
 
   WriteRawFileText(Root + '/source', 'keep');
   R := RunLwpt(['init', '--yes'], Root);
   Expect<Boolean>(R.ExitCode <> 0).ToBe(True);
   Expect<string>(ReadRawFileText(Root + '/source')).ToBe('keep');
-  Expect<Boolean>(FileExists(Root + '/lwpt.toml')).ToBe(False);
+  Expect<Boolean>(FileExists(Root + '/' + MANIFEST_FILE)).ToBe(False);
   Expect<Boolean>(DeleteFile(Root + '/source')).ToBe(True);
 
   ForceDirectories(Root + '/source/blocked.pas');
-  WriteRawFileText(Root + '/lwpt.toml', '# keep');
+  WriteRawFileText(Root + '/' + MANIFEST_FILE, '# keep');
   R := RunLwpt(['init', '--yes', '--force'], Root);
   Expect<Boolean>(R.ExitCode <> 0).ToBe(True);
-  Expect<string>(ReadRawFileText(Root + '/lwpt.toml')).ToBe('# keep');
+  Expect<string>(ReadRawFileText(Root + '/' + MANIFEST_FILE)).ToBe('# keep');
   Expect<Boolean>(FileExists(Root + '/.gitignore')).ToBe(False);
 end;
 
@@ -327,19 +343,130 @@ begin
   R := RunLwpt(['init', '--yes', '--force'], Root);
   Expect<Boolean>(R.ExitCode <> 0).ToBe(True);
   Expect<string>(ReadRawFileText(Outside + '/linked.pas')).ToBe('keep');
-  Expect<Boolean>(FileExists(Root + '/lwpt.toml')).ToBe(False);
+  Expect<Boolean>(FileExists(Root + '/' + MANIFEST_FILE)).ToBe(False);
   Expect<Boolean>(DeleteFile(Root + '/source')).ToBe(True);
   Expect<Integer>(FpSymlink(PChar(Outside + '/absent'), PChar(Root + '/.gitignore'))).ToBe(0);
   R := RunLwpt(['init', '--yes'], Root);
   Expect<Boolean>(R.ExitCode <> 0).ToBe(True);
   Expect<Boolean>(FileExists(Outside + '/absent')).ToBe(False);
   Expect<Boolean>(DirectoryExists(Root + '/source')).ToBe(False);
-  Expect<Boolean>(FileExists(Root + '/lwpt.toml')).ToBe(False);
+  Expect<Boolean>(FileExists(Root + '/' + MANIFEST_FILE)).ToBe(False);
 end;
 {$ELSE}
+var
+  Root, Outside, Command: string;
+  Proc: TProcess;
+  R: TLwptResult;
 begin
+  Root := ExtractFileDir(FScratch) + '/linked';
+  Outside := ExtractFileDir(FScratch) + '/other';
+  ForceDirectories(Root);
+  ForceDirectories(Outside);
+  WriteRawFileText(Outside + '/linked.pas', 'keep');
+  Command := GetEnvironmentVariable('COMSPEC');
+  if Command = '' then Command := 'cmd.exe';
+  Proc := TProcess.Create(nil);
+  try
+    Proc.Executable := Command;
+    Proc.Parameters.Add('/C');
+    Proc.Parameters.Add('mklink /J "' + NativePath(Root + '/source')
+      + '" "' + NativePath(Outside) + '"');
+    Proc.Execute;
+    Expect<Integer>(FinishChild(Proc, CHILD_COMPLETION_TIMEOUT_MILLISECONDS,
+      'mklink')).ToBe(0);
+  finally
+    Proc.Free;
+  end;
+  R := RunLwpt(['init', '--yes', '--force'], Root);
+  Expect<Boolean>(R.ExitCode <> 0).ToBe(True);
+  Expect<string>(ReadRawFileText(Outside + '/linked.pas')).ToBe('keep');
+  Expect<Boolean>(FileExists(Root + '/' + MANIFEST_FILE)).ToBe(False);
 end;
 {$ENDIF}
+
+{$IFDEF MSWINDOWS}
+function LinkFixture(ANew, AExisting: PWideChar; AReserved: Pointer): BOOL;
+  stdcall; external 'kernel32' name 'CreateHardLinkW';
+{$ENDIF}
+
+procedure MakeHardLink(const AExisting, ANew: string);
+begin
+  {$IFDEF UNIX}
+  if FpLink(PChar(AExisting), PChar(ANew)) <> 0 then
+  {$ELSE}
+  if not LinkFixture(PWideChar(WindowsExtendedPath(ANew)),
+    PWideChar(WindowsExtendedPath(AExisting)), nil) then
+  {$ENDIF}
+    raise Exception.Create('could not create hard link fixture');
+end;
+
+procedure TInitCommand.TestHardLinkRollback;
+var
+  Root, Other, ManifestPath, IgnorePath: string;
+  R: TLwptResult;
+begin
+  Root := ExtractFileDir(FScratch) + '/alias';
+  ForceDirectories(Root);
+  Other := Root + '/unrelated.txt';
+  ManifestPath := Root + '/' + MANIFEST_FILE;
+  IgnorePath := Root + '/.gitignore';
+  WriteRawFileText(Other, '# keep');
+  MakeHardLink(Other, IgnorePath);
+  { The last reservation fails after creating the manifest and program. }
+  R := RunLwpt(['init', '--yes'], Root);
+  Expect<Boolean>(R.ExitCode <> 0).ToBe(True);
+  Expect<string>(ReadRawFileText(Other)).ToBe('# keep');
+  Expect<Boolean>(FileExists(ManifestPath)).ToBe(False);
+  Expect<Boolean>(DirectoryExists(Root + '/source')).ToBe(False);
+
+  ForceDirectories(Root + '/source');
+  WriteRawFileText(ManifestPath, '[package]'#10'name = "alias"'#10
+    + 'version = "1.0.0"'#10'units = ["src"]'#10);
+  WriteRawFileText(Root + '/source/alias.pas', 'original');
+  R := RunLwpt(['init', '--yes', '--force'], Root);
+  Expect<Boolean>(R.ExitCode <> 0).ToBe(True);
+  Expect<string>(ReadRawFileText(Root + '/source/alias.pas')).ToBe('original');
+  Expect<Boolean>(DeleteFile(IgnorePath)).ToBe(True);
+  MakeHardLink(ManifestPath, IgnorePath);
+  R := RunLwpt(['init', '--adopt'], Root);
+  Expect<Boolean>(R.ExitCode <> 0).ToBe(True);
+  Expect<Boolean>(DirectoryExists(Root + '/src')).ToBe(False);
+  Expect<string>(ReadRawFileText(ManifestPath)).ToBe(
+    '[package]'#10'name = "alias"'#10'version = "1.0.0"'#10'units = ["src"]'#10);
+end;
+
+procedure TInitCommand.TestReplacementDuringRollback;
+var
+  Root, Target, Parent: string;
+  Files: TScaffoldFiles;
+begin
+  { Keep the deliberate cleanup diagnostics separate from the test
+    runner's buffered inventory record when stdout and stderr share a pipe. }
+  Flush(Output);
+  Root := ExtractFileDir(FScratch) + '/substitution';
+  ForceDirectories(Root);
+  Parent := Root + '/nested';
+  Target := Parent + '/original.pas';
+  Files := TScaffoldFiles.Create(Root);
+  try
+    Files.Reserve(Target, False);
+    {$IFDEF UNIX}
+    Expect<Boolean>(RenameFile(Parent, Parent + '-moved')).ToBe(True);
+    ForceDirectories(Parent);
+    WriteRawFileText(Target, 'replacement');
+    {$ELSE}
+    { Windows denies replacement while the handle is open. }
+    Expect<Boolean>(RenameFile(Target, Target + '.moved')).ToBe(False);
+    {$ENDIF}
+  finally
+    Files.Free;
+  end;
+  {$IFDEF UNIX}
+  Expect<string>(ReadRawFileText(Target)).ToBe('replacement');
+  {$ELSE}
+  Expect<Boolean>(DirectoryExists(Parent)).ToBe(False);
+  {$ENDIF}
+end;
 
 procedure TInitCommand.TestExistingGitignoreIsNotDuplicated;
 var R: TLwptResult; GI: string; Count: Integer;
@@ -710,16 +837,18 @@ begin
     TestAdoptRejectsUnitFileConflictWithoutWriting);
   Test('init --adopt refuses to create a missing external unit directory',
     TestAdoptRejectsMissingExternalUnitDirectory);
-  {$IFDEF UNIX}
   Test('init refuses to follow links even with --force',
     TestLinkedScaffold);
+  Test('hard links block writes and roll back new scaffold files',
+    TestHardLinkRollback);
+  Test('rollback preserves a replacement at the reserved path',
+    TestReplacementDuringRollback);
+  {$IFDEF UNIX}
   Test('init --adopt refuses a symlinked units-directory parent',
     TestAdoptRejectsSymlinkedUnitParent);
   Test('init --adopt refuses a symlinked .gitignore',
     TestAdoptRejectsSymlinkedGitignore);
   {$ELSE}
-  Skip('init refuses to follow links even with --force',
-    TestLinkedScaffold, 'symlink fixture requires a Unix host');
   Skip('init --adopt refuses a symlinked units-directory parent',
     TestAdoptRejectsSymlinkedUnitParent,
     'symlink fixture requires a Unix host');
