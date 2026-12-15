@@ -28,10 +28,8 @@ run-name: >-
 #           Per-target artefacts are the lwpt binary itself; tests
 #           compile at run time on the native runner (Q22=b).
 #
-#   test:   Per-platform native runners — install FPC via the
-#           platform's package manager, download the cross-built lwpt
-#           binary, then run the
-#           full pipeline:
+#   test:   Provision the target's native compiler, download the
+#           cross-built lwpt binary, then run the full pipeline:
 #             ./build/lwpt install --frozen
 #             ./build/lwpt install
 #             ./build/lwpt test <ordinary paths> --bail=0
@@ -134,11 +132,11 @@ jobs:
             case "$DIAGNOSTIC_TARGET" in
               aarch64-darwin)
                 BUILD='{"include":[{"target":"aarch64-darwin","cpu":"aarch64","os":"darwin","native":true}]}'
-                TEST='{"include":[{"target":"aarch64-darwin","runner":"macos-latest","fpc-install":"brew"}]}'
+                TEST='{"include":[{"target":"aarch64-darwin","runner":"macos-latest","fpc-install":"macos"}]}'
                 ;;
               x86_64-darwin)
                 BUILD='{"include":[{"target":"x86_64-darwin","cpu":"x86_64","os":"darwin"}]}'
-                TEST='{"include":[{"target":"x86_64-darwin","runner":"macos-15-intel","fpc-install":"brew"}]}'
+                TEST='{"include":[{"target":"x86_64-darwin","runner":"macos-15-intel","fpc-install":"macos"}]}'
                 ;;
               x86_64-linux)
                 BUILD='{"include":[{"target":"x86_64-linux","cpu":"x86_64","os":"linux"}]}'
@@ -156,7 +154,7 @@ jobs:
           else
             DIAGNOSTIC=false
             BUILD='{"include":[{"target":"aarch64-darwin","cpu":"aarch64","os":"darwin","native":true},{"target":"x86_64-darwin","cpu":"x86_64","os":"darwin"},{"target":"x86_64-linux","cpu":"x86_64","os":"linux"},{"target":"aarch64-linux","cpu":"aarch64","os":"linux"},{"target":"x86_64-win64","cpu":"x86_64","os":"win64"},{"target":"i386-win32","cpu":"i386","os":"win32"}]}'
-            TEST='{"include":[{"target":"aarch64-darwin","runner":"macos-latest","fpc-install":"brew","bootstrap-check":true},{"target":"x86_64-darwin","runner":"macos-15-intel","fpc-install":"brew"},{"target":"x86_64-linux","runner":"ubuntu-latest","fpc-install":"apt"},{"target":"aarch64-linux","runner":"ubuntu-24.04-arm","fpc-install":"apt"},{"target":"x86_64-win64","runner":"windows-latest","fpc-install":"official","bootstrap-check":true},{"target":"i386-win32","runner":"windows-latest","fpc-install":"official"}]}'
+            TEST='{"include":[{"target":"aarch64-darwin","runner":"macos-latest","fpc-install":"macos","bootstrap-check":true},{"target":"x86_64-darwin","runner":"macos-15-intel","fpc-install":"macos"},{"target":"x86_64-linux","runner":"ubuntu-latest","fpc-install":"apt"},{"target":"aarch64-linux","runner":"ubuntu-24.04-arm","fpc-install":"apt"},{"target":"x86_64-win64","runner":"windows-latest","fpc-install":"official","bootstrap-check":true},{"target":"i386-win32","runner":"windows-latest","fpc-install":"official"}]}'
           fi
           {
             echo "diagnostic=$DIAGNOSTIC"
@@ -403,11 +401,9 @@ jobs:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
-      - name: Install FPC (brew)
-        if: matrix.fpc-install == 'brew'
-        run: |
-          brew install fpc
-          fpc -iV
+      - name: Install and exercise the pinned macOS compiler
+        if: matrix.fpc-install == 'macos'
+        run: .github/ci/install-macos-fpc.sh "${{ matrix.target }}"
 
       - name: Install FPC (apt)
         if: matrix.fpc-install == 'apt'
@@ -425,7 +421,7 @@ jobs:
           LWPT_WINDOWS_TEST_TARGET: ${{ matrix.target }}
         run: .github/ci/install-windows-fpc.sh "$LWPT_WINDOWS_TEST_TARGET"
 
-      # The README's macOS path: a cold bootstrap.sh build with brew FPC.
+      # The README's macOS path: a cold bootstrap.sh build with native FPC.
       # build/ is removed again so the rest of the job validates the
       # downloaded cross-built artefact.
       - name: bootstrap.sh (macOS cold build)
