@@ -16,7 +16,7 @@ const
   LegacyMode = '--replace-v3';
 
 type
-  TDependencyEdits = class(TTestSuite)
+  TLWPTDependencyEdits = class(TTestSuite)
   private
     FRoot, FManifest, FLock, FOriginal, FConfig, FModule: string;
     function InterruptRemove(const AMode: string): TLwptResult;
@@ -26,12 +26,11 @@ type
     procedure TestLegacyLock;
   end;
 
-function TDependencyEdits.InterruptRemove(const AMode: string): TLwptResult;
+function TLWPTDependencyEdits.InterruptRemove(const AMode: string): TLwptResult;
 var
   Run: TLwptResult;
   Name, Manifest, Config, Child: string;
 begin
-  SetLwptBinaryPath(ExpandFileName('build/lwpt'));
   Name := ChangeFileExt(ExtractFileName(LwptBinaryPath), '');
   FRoot := CreateScratchRoot('edit' + AMode);
   FManifest := FRoot + '/' + Name + '.toml';
@@ -45,7 +44,8 @@ begin
   Expect<Integer>(Run.ExitCode).ToBe(0);
   FOriginal := ReadBinaryFile(FLock);
   Config := ReadBinaryFile(FConfig);
-  Child := StringReplace(ExpandFileName(ParamStr(0)), '\', '/', [rfReplaceAll]);
+  Child := StringReplace(StringReplace(ExpandFileName(ParamStr(0)),
+    '\', '\\', [rfReplaceAll]), '"', '\"', [rfReplaceAll]);
   Manifest := ReadBinaryFile(FManifest) + '[preinstall]'#10
     + 'edit = { command = "' + Child + '", args = ["'
     + AMode + '", "' + Name + '.lock"] }'#10;
@@ -58,7 +58,7 @@ begin
   Expect<Boolean>(FileExists(FModule)).ToBe(True);
 end;
 
-procedure TDependencyEdits.TestTruncatedLock;
+procedure TLWPTDependencyEdits.TestTruncatedLock;
 var
   Run: TLwptResult;
 begin
@@ -76,7 +76,7 @@ begin
   Expect<Integer>(Run.ExitCode).ToBe(0);
 end;
 
-procedure TDependencyEdits.TestLegacyLock;
+procedure TLWPTDependencyEdits.TestLegacyLock;
 var
   Run: TLwptResult;
 begin
@@ -86,7 +86,7 @@ begin
   Expect<Boolean>(Pos('repair', Run.Stderr) > 0).ToBe(True);
 end;
 
-procedure TDependencyEdits.SetupTests;
+procedure TLWPTDependencyEdits.SetupTests;
 begin
   Test('an interrupted lock write permits a fresh retry', TestTruncatedLock);
   Test('a replacement v3 lock keeps upgrade instructions', TestLegacyLock);
@@ -103,7 +103,7 @@ begin
       WriteTextFile(ExpandFileName(ParamStr(2)), '');
     Halt(0);
   end;
-  TestRunnerProgram.AddSuite(TDependencyEdits.Create('dependency edits'));
+  TestRunnerProgram.AddSuite(TLWPTDependencyEdits.Create('dependency edits'));
   TestRunnerProgram.Run;
   ExitCode := TestResultToExitCode;
 end.
