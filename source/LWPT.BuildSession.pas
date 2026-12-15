@@ -1326,6 +1326,15 @@ begin
   end;
 end;
 
+function UnverifiedInputFile(const AState: string): Boolean;
+const
+  Special = 'file:special:';
+  Unreadable = 'file:unreadable';
+begin
+  Result := (Copy(AState, 1, Length(Special)) = Special)
+    or (Copy(AState, 1, Length(Unreadable)) = Unreadable);
+end;
+
 function InputStateMatchesCapture(const ARecorded,
   ACaptured: string): Boolean;
 begin
@@ -1333,8 +1342,7 @@ begin
     the file is still no regular file that could be read. }
   if ACaptured = '' then
     Exit((Copy(ARecorded, 1, 5) <> 'file:')
-      or (Copy(ARecorded, 1, 13) = 'file:special:')
-      or (Copy(ARecorded, 1, 15) = 'file:unreadable'));
+      or UnverifiedInputFile(ARecorded));
   if ACaptured = 'missing' then Exit(Copy(ARecorded, 1, 5) <> 'file:');
   Result := ARecorded = ACaptured;
 end;
@@ -1843,8 +1851,7 @@ begin
       State := PathState(AProjectRoot, Implicit[i], ARequest.ExcludedPaths,
         True, Digests);
       AddField(Fields, Key + '.content', State);
-      if (Copy(State, 1, 15) = 'file:unreadable') or
-         (Copy(State, 1, 13) = 'file:special:') or (State = 'missing') then
+      if UnverifiedInputFile(State) or (State = 'missing') then
         Result.CacheBypass := 'unverified compiler input ' + Implicit[i];
     end;
     AddPathArray(Fields, AProjectRoot, 'compiler-command-inputs',
@@ -1852,10 +1859,11 @@ begin
     { Cache identity must survive an equivalent checkout at another absolute
       path. Content is still read relative to the concrete project root. }
     SourceDirectory := ExtractFileDir(ARequest.BuildRequest.Inputs.EntryPoint);
-    { An entry directly in the working directory has its siblings in
-      Implicit. Other adapters still need the source directory walk. }
-    if (SourceDirectory = '') and not ARequest.SearchesProjectRoot
-       and (Length(Implicit) = 0) then SourceDirectory := '.';
+    { Both app.pas and ./app.pas may include nested files. The implicit
+      root list is shallow, so builds also need the source-directory walk.
+      Test requests retain their separate selection-wide capture. }
+    if (SourceDirectory = '') and (ARequest.SearchesProjectRoot
+       or (Length(Implicit) = 0)) then SourceDirectory := '.';
     AddField(Fields, 'source-directory', SourceDirectory);
     AddField(Fields, 'source-directory.content',
       PathFingerprint(AProjectRoot, SourceDirectory,

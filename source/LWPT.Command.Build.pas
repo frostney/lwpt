@@ -87,6 +87,11 @@ const
   BUILD_PUBLIC_OUTPUT_ENV = PROJECT_NAME + '_BUILD_PUBLIC_OUTPUT';
 
 type
+  TLWPTEntryPlan = record
+    Request: TLWPTBuildRequest;
+    Error: string;
+  end;
+
   TLWPTCompiledEntry = record
     Name: string;
     CandidateBin: string;
@@ -112,7 +117,8 @@ type
     FManifest: TManifest;
     FManifestContentHash: string;
     FEntry: TLWPTBuildEntry;
-    FPublished: TStringArray;
+    FPlan: TLWPTEntryPlan;
+    FSelectedOutputs: TStringArray;
     FRelease: Boolean;
     FClean: Boolean;
     FSession: TLWPTBuildSession;
@@ -138,7 +144,8 @@ type
   public
     constructor Create(const AManifestPath: string;
       const AManifest: TManifest; const AManifestContentHash: string;
-      const AEntry: TLWPTBuildEntry; const ACompiled: TLWPTCompiledEntryArray;
+      const AEntry: TLWPTBuildEntry; const APlan: TLWPTEntryPlan;
+      const ASelectedOutputs: TStringArray;
       const ARelease, AClean: Boolean;
       const ASession: TLWPTBuildSession;
       const AWorkerSession: TLWPTWorkerBudgetSession;
@@ -564,8 +571,30 @@ end;
 function FindBuildEntryIndex(const AEntries: array of TLWPTBuildEntry;
   const AName: string): Integer; forward;
 
+function PlanBuildEntry(const T: TLWPTBuildEntry;
+  const ADriver: TLWPTCompilerDriver): TLWPTEntryPlan;
+var
+  OutBin: string;
+begin
+  Result := Default(TLWPTEntryPlan);
+  try
+    OutBin := T.Output;
+    if OutBin = '' then
+      OutBin := ChangeFileExt(T.Source, '');
+    if T.HasTarget then
+      Result.Request := ADriver.CreateBuildRequestForTarget(T.Source,
+        OutBin, T.Target)
+    else
+      Result.Request := ADriver.CreateBuildRequest(T.Source, OutBin);
+  except
+    { Report a failed target probe on its own job, preserving independent
+      builds and the scheduler's normal failure and blocking policies. }
+    on E: Exception do Result.Error := E.Message;
+  end;
+end;
+
 procedure AddPrerequisiteOutputs(const AMan: TManifest;
-  const AEntry: TLWPTBuildEntry; const APublished: TStringArray;
+  const AEntry: TLWPTBuildEntry; const ASelectedOutputs: TStringArray;
   var APaths: TStringArray);
 var
   DependencyIndex, i: Integer;
@@ -575,16 +604,17 @@ begin
   begin
     DependencyIndex := FindBuildEntryIndex(AMan.BuildEntries,
       AEntry.Depends[i]);
-    if (DependencyIndex < 0) or (APublished[DependencyIndex] = '') then
+    if (DependencyIndex < 0) or (ASelectedOutputs[DependencyIndex] = '') then
       raise ELWPTError.Create('missing published prerequisite ' + AEntry.Depends[i]);
-    APaths[i] := APublished[DependencyIndex];
+    APaths[i] := ASelectedOutputs[DependencyIndex];
   end;
 end;
 
 { Compile one build entry. Returns True on success. }
 function BuildOneEntry(const AManifestPath: string; const AMan: TManifest;
   const AManifestContentHash: string;
-  const T: TLWPTBuildEntry; const APublished: TStringArray;
+  const T: TLWPTBuildEntry; const APlan: TLWPTEntryPlan;
+  const ASelectedOutputs: TStringArray;
   ARelease, AClean: Boolean;
   ASession: TLWPTBuildSession; AWorkerSession: TLWPTWorkerBudgetSession;
   var AWorkerLease: TLWPTWorkerLease; ACompiler: TLWPTCompilerProcess;
@@ -684,14 +714,8 @@ begin
     Exit(False);
 
   Request := Default(TLWPTBuildPublicationRequest);
-  OutBin := T.Output;
-  if OutBin = '' then
-    OutBin := ChangeFileExt(T.Source, '');
-  if T.HasTarget then
-    Request.BuildRequest := ADriver.CreateBuildRequestForTarget(T.Source,
-      OutBin, T.Target)
-  else
-    Request.BuildRequest := ADriver.CreateBuildRequest(T.Source, OutBin);
+  if APlan.Error <> '' then raise ELWPTError.Create(APlan.Error);
+  Request.BuildRequest := APlan.Request;
   OutBin := Request.BuildRequest.Outputs.Artifact;
   { Every invocation writes compiler outputs below its unique session.
     The public output path is touched only by PublishBuildArtifact after
@@ -744,14 +768,14 @@ begin
   SetLength(Request.WorkspacePaths, Length(AMan.Workspaces));
   for i := 0 to High(AMan.Workspaces) do
     Request.WorkspacePaths[i] := AMan.Workspaces[i].Path;
-  AddPrerequisiteOutputs(AMan, T, APublished, Request.PrerequisiteOutputs);
+  AddPrerequisiteOutputs(AMan, T, ASelectedOutputs, Request.PrerequisiteOutputs);
   AddHookPublicationInputs(T.PostBuild, Request);
   AddHookPublicationInputs(AMan.PostBuild, Request);
   ACompiled.PostBuild := RetargetPostBuildHooks(T.PostBuild,
     OutBin, CandidateBin);
   AppendCompilerEnvironmentSearchPaths(Request.BuildRequest.Inputs.UnitPaths,
     Request.BuildRequest.Inputs.IncludePaths);
-  Request.ExcludedPaths := Copy(APublished, 0, Length(APublished));
+  Request.ExcludedPaths := Copy(ASelectedOutputs, 0, Length(ASelectedOutputs));
   if T.HasTarget then
     AddDeclaredOutputs(AMan, T.CompilerProfile, '', Request.ExcludedPaths)
   else
@@ -963,15 +987,14 @@ end;
 
 constructor TLWPTBuildJob.Create(const AManifestPath: string;
   const AManifest: TManifest; const AManifestContentHash: string;
-  const AEntry: TLWPTBuildEntry; const ACompiled: TLWPTCompiledEntryArray;
+  const AEntry: TLWPTBuildEntry; const APlan: TLWPTEntryPlan;
+  const ASelectedOutputs: TStringArray;
   const ARelease, AClean: Boolean;
   const ASession: TLWPTBuildSession;
   const AWorkerSession: TLWPTWorkerBudgetSession;
   const ALease: TLWPTWorkerLease;
   const ADriver: TLWPTCompilerDriver; const ACache: TLWPTBuildCache;
   const AUseCache, AVerbose: Boolean);
-var
-  i: Integer;
 begin
   inherited Create(True);
   FreeOnTerminate := False;
@@ -979,8 +1002,8 @@ begin
   FManifest := AManifest;
   FManifestContentHash := AManifestContentHash;
   FEntry := AEntry;
-  SetLength(FPublished, Length(ACompiled));
-  for i := 0 to High(ACompiled) do FPublished[i] := ACompiled[i].OutBin;
+  FPlan := APlan;
+  FSelectedOutputs := ASelectedOutputs;
   FRelease := ARelease;
   FClean := AClean;
   FSession := ASession;
@@ -1028,7 +1051,8 @@ begin
   try
     try
       FSucceeded := BuildOneEntry(FManifestPath, FManifest,
-        FManifestContentHash, FEntry, FPublished, FRelease, FClean, FSession,
+        FManifestContentHash, FEntry, FPlan, FSelectedOutputs, FRelease, FClean,
+        FSession,
         FWorkerSession, FLease, FCompiler, FDriver, FCache, FUseCache,
         FVerbose, FCompiled, FBuildResult, FOutput, FFailureOutput,
         FCompilerExitCode);
@@ -1323,6 +1347,8 @@ var
   PublicationResult: TLWPTBuildPublicationResult;
   CompilerSelection: TLWPTCompilerSelection;
   EntryDrivers: array of TLWPTCompilerDriver;
+  Plans: array of TLWPTEntryPlan;
+  SelectedOutputs: TStringArray;
   CurrentCompilerCapabilities: TLWPTCompilerCapabilities;
   WholePostBuild: THookArray;
   HookEnvironment: array of string;
@@ -1691,6 +1717,17 @@ begin
     GenerateVersionInclude(
       ExtractFileDir(ExpandFileName(AManifestPath)), Man);
 
+    { Establish selected outputs once, before any worker snapshots inputs.
+      Publication order and worker timing cannot change these exclusions. }
+    SetLength(Plans, Length(Man.BuildEntries));
+    SetLength(SelectedOutputs, Length(Man.BuildEntries));
+    for i := 0 to High(Man.BuildEntries) do
+      if Selected[i] then
+      begin
+        Plans[i] := PlanBuildEntry(Man.BuildEntries[i], EntryDrivers[i]);
+        SelectedOutputs[i] := Plans[i].Request.Outputs.Artifact;
+      end;
+
     Running := 0;
     Completed := 0;
     HasEdges := SelectedGraphHasEdges(Man.BuildEntries, Selected);
@@ -1767,7 +1804,8 @@ begin
                   Man.BuildEntries[i].PreBuild, ProjectRoot,
                   ResolveTmpDir(Man));
                 Jobs[i] := TLWPTBuildJob.Create(AManifestPath, Man,
-                  ManifestContentHash, Man.BuildEntries[i], Compiled, ARelease, AClean,
+                  ManifestContentHash, Man.BuildEntries[i], Plans[i],
+                  SelectedOutputs, ARelease, AClean,
                   Session, WorkerSession, Lease, EntryDrivers[i], Cache,
                   AUseCache, AVerbose);
                 Lease := nil;

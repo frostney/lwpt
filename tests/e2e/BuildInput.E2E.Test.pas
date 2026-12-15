@@ -40,7 +40,6 @@ var
   end;
 
 begin
-  SetLwptBinaryPath(ExpandFileName('build/lwpt'));
   Name := ChangeFileExt(ExtractFileName(LwptBinaryPath), '');
   Root := CreateScratchRoot('build-input') + '/demo';
   WriteTextFile(Root + '/' + Name + '.toml',

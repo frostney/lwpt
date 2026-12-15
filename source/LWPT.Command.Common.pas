@@ -117,7 +117,7 @@ begin
   SetLength(APaths, Length(AMan.BuildEntries));
   for i := 0 to High(AMan.BuildEntries) do
   begin
-    { A published prerequisite already carries its actual driver output. }
+    { Every selected entry already carries its resolved driver output. }
     if APaths[i] <> '' then Continue;
     Entry := AMan.BuildEntries[i];
     OutputPath := Entry.Output;

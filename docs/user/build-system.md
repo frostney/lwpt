@@ -184,8 +184,8 @@ different versions. Every input is read without blocking, and only a regular fil
 kind, such as a FIFO, is recorded by its type and mode, so it can neither hang
 the fingerprint nor make it change from run to run. An input that cannot be
 read makes the cache step aside for that compile. A root file that cannot
-be opened contributes its metadata to the publication check. An incomplete
-directory listing stops publication. The cache key and publication check
+be opened contributes its metadata to the publication check. An incomplete listing of
+implicit project-root inputs stops publication. The cache key and publication check
 share one input capture and the latter runs again before replacement.
 A verified hit is copied into
 the invocation's private session and follows the same postbuild, live-probe,

@@ -76,6 +76,7 @@ type
     { Whether the compiler implicitly searches its working directory for
       inputs even when no argument names it. }
     function SearchesProjectRoot: Boolean; virtual;
+    function DefaultArtifactOS(const ADefault: TLWPTTarget): string; virtual;
     function CompilerID: string; virtual; abstract;
     function VersionConstraint: string; virtual;
     function CreateBuildRequest(const ASource, AArtifact: string):
@@ -146,6 +147,12 @@ end;
 function TLWPTCompilerDriver.CacheInputs: LWPT.Core.TStringArray;
 begin
   Result := Copy(FCacheInputs, 0, Length(FCacheInputs));
+end;
+
+function TLWPTCompilerDriver.DefaultArtifactOS(
+  const ADefault: TLWPTTarget): string;
+begin
+  Result := ADefault.OS;
 end;
 
 function TLWPTCompilerDriver.SearchesProjectRoot: Boolean;

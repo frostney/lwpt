@@ -41,6 +41,7 @@ type
       const AVersionConstraint: string = '*');
     destructor Destroy; override;
     function SearchesProjectRoot: Boolean; override;
+    function DefaultArtifactOS(const ADefault: TLWPTTarget): string; override;
     function CompilerID: string; override;
     function VersionConstraint: string; override;
     function CreateBuildRequest(const ASource, AArtifact: string):
@@ -258,6 +259,13 @@ begin
   Result := ADriver.CreateBuildRequest(ASource, AArtifact);
 end;
 
+function TLWPTFPCCompilerDriver.DefaultArtifactOS(
+  const ADefault: TLWPTTarget): string;
+begin
+  Result := SysUtils.GetEnvironmentVariable('FPC_TARGET_OS');
+  if Result = '' then Result := ADefault.OS;
+end;
+
 function TLWPTFPCCompilerDriver.CreateBuildRequest(const ASource,
   AArtifact: string): TLWPTBuildRequest;
 var
@@ -266,7 +274,7 @@ begin
   Result := DefaultBuildRequest;
   Result.Compiler.ID := FPC_COMPILER_ID;
   Result.Compiler.VersionConstraint := FVersionConstraint;
-  Result.Target.OS := SysUtils.GetEnvironmentVariable('FPC_TARGET_OS');
+  Result.Target.OS := DefaultArtifactOS(Result.Target);
   Result.Target.Architecture := SysUtils.GetEnvironmentVariable(
     'FPC_TARGET_CPU');
   if (Result.Target.OS = '') or (Result.Target.Architecture = '') then
@@ -1151,10 +1159,9 @@ begin
     SetLength(Result.Artifacts, 1);
     Result.Artifacts[0].Kind := ARequest.OutputKind;
     Result.Artifacts[0].Path := ARequest.Outputs.Artifact;
-    if IsWindowsOperatingSystem(ARequest.Target.OS)
-       and (ARequest.OutputKind = BUILD_OUTPUT_EXECUTABLE)
-       and (ExtractFileExt(Result.Artifacts[0].Path) = '') then
-      Result.Artifacts[0].Path := Result.Artifacts[0].Path + '.exe';
+    if ARequest.OutputKind = BUILD_OUTPUT_EXECUTABLE then
+      Result.Artifacts[0].Path := TargetArtifactPath(ARequest.Outputs.Artifact,
+        ARequest.Target.OS);
   end;
   ValidateBuildResult(Result);
 end;
