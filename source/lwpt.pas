@@ -1043,7 +1043,7 @@ begin
     InitOpts[0] := TFlagOption.Create('yes',
       'Skip prompts and use defaults derived from the directory name');
     InitOpts[1] := TFlagOption.Create('force',
-      'Overwrite an existing lwpt.toml without asking');
+      'Overwrite the manifest and starter program without asking');
     InitOpts[2] := TFlagOption.Create('adopt',
       'Fill in missing scaffold around an existing manifest without modifying it');
     Registry.Add(TSubcommand.Create('init',

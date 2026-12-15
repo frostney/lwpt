@@ -43,6 +43,9 @@ type
     procedure TestInitYesEntryRunsAfterInstallAndBuild;
     procedure TestSecondInitWithoutForceRejects;
     procedure TestSecondInitWithForceOverwrites;
+    procedure TestExistingProgram;
+    procedure TestScaffoldConflicts;
+    procedure TestLinkedScaffold;
     procedure TestExistingGitignoreIsNotDuplicated;
     procedure TestAdoptPreservesManifestAndAddsMissingScaffold;
     procedure TestAdoptUsesDeclaredBuildOutputDirectories;
@@ -253,6 +256,90 @@ begin
   Expect<Boolean>(After <> Before).ToBe(True);
   Expect<Boolean>(Pos('tampered', After) = 0).ToBe(True);
 end;
+
+procedure TInitCommand.TestExistingProgram;
+const
+  ORIGINAL = 'program custom; begin end.'#13#10;
+  IGNORE = '# keep these exact bytes';
+var
+  Root, Entry: string;
+  R: TLwptResult;
+begin
+  Root := ExtractFileDir(FScratch) + '/custom';
+  ForceDirectories(Root + '/source');
+  Entry := Root + '/source/custom.pas';
+  WriteRawFileText(Entry, ORIGINAL);
+  WriteRawFileText(Root + '/.gitignore', IGNORE);
+
+  R := RunLwpt(['init', '--yes'], Root);
+  Expect<Boolean>(R.ExitCode <> 0).ToBe(True);
+  Expect<Boolean>(Pos('custom.pas', R.Stdout + R.Stderr) > 0).ToBe(True);
+  Expect<string>(ReadRawFileText(Entry)).ToBe(ORIGINAL);
+  Expect<string>(ReadRawFileText(Root + '/.gitignore')).ToBe(IGNORE);
+  Expect<Boolean>(FileExists(Root + '/lwpt.toml')).ToBe(False);
+
+  R := RunLwpt(['init', '--yes', '--force'], Root);
+  Expect<Integer>(R.ExitCode).ToBe(0);
+  Expect<Boolean>(Pos('hello from custom', ReadFileText(Entry)) > 0).ToBe(True);
+  Expect<Boolean>(Pos(IGNORE, ReadFileText(Root + '/.gitignore')) = 1).ToBe(True);
+end;
+
+procedure TInitCommand.TestScaffoldConflicts;
+var
+  Root: string;
+  R: TLwptResult;
+begin
+  Root := ExtractFileDir(FScratch) + '/blocked';
+  ForceDirectories(Root + '/.gitignore');
+  R := RunLwpt(['init', '--yes'], Root);
+  Expect<Boolean>(R.ExitCode <> 0).ToBe(True);
+  Expect<Boolean>(DirectoryExists(Root + '/source')).ToBe(False);
+  Expect<Boolean>(FileExists(Root + '/lwpt.toml')).ToBe(False);
+  Expect<Boolean>(RemoveDir(Root + '/.gitignore')).ToBe(True);
+
+  WriteRawFileText(Root + '/source', 'keep');
+  R := RunLwpt(['init', '--yes'], Root);
+  Expect<Boolean>(R.ExitCode <> 0).ToBe(True);
+  Expect<string>(ReadRawFileText(Root + '/source')).ToBe('keep');
+  Expect<Boolean>(FileExists(Root + '/lwpt.toml')).ToBe(False);
+  Expect<Boolean>(DeleteFile(Root + '/source')).ToBe(True);
+
+  ForceDirectories(Root + '/source/blocked.pas');
+  WriteRawFileText(Root + '/lwpt.toml', '# keep');
+  R := RunLwpt(['init', '--yes', '--force'], Root);
+  Expect<Boolean>(R.ExitCode <> 0).ToBe(True);
+  Expect<string>(ReadRawFileText(Root + '/lwpt.toml')).ToBe('# keep');
+  Expect<Boolean>(FileExists(Root + '/.gitignore')).ToBe(False);
+end;
+
+procedure TInitCommand.TestLinkedScaffold;
+{$IFDEF UNIX}
+var
+  Root, Outside: string;
+  R: TLwptResult;
+begin
+  Root := ExtractFileDir(FScratch) + '/linked';
+  Outside := ExtractFileDir(FScratch) + '/other';
+  ForceDirectories(Root);
+  ForceDirectories(Outside);
+  WriteRawFileText(Outside + '/linked.pas', 'keep');
+  Expect<Integer>(FpSymlink(PChar(Outside), PChar(Root + '/source'))).ToBe(0);
+  R := RunLwpt(['init', '--yes', '--force'], Root);
+  Expect<Boolean>(R.ExitCode <> 0).ToBe(True);
+  Expect<string>(ReadRawFileText(Outside + '/linked.pas')).ToBe('keep');
+  Expect<Boolean>(FileExists(Root + '/lwpt.toml')).ToBe(False);
+  Expect<Boolean>(DeleteFile(Root + '/source')).ToBe(True);
+  Expect<Integer>(FpSymlink(PChar(Outside + '/absent'), PChar(Root + '/.gitignore'))).ToBe(0);
+  R := RunLwpt(['init', '--yes'], Root);
+  Expect<Boolean>(R.ExitCode <> 0).ToBe(True);
+  Expect<Boolean>(FileExists(Outside + '/absent')).ToBe(False);
+  Expect<Boolean>(DirectoryExists(Root + '/source')).ToBe(False);
+  Expect<Boolean>(FileExists(Root + '/lwpt.toml')).ToBe(False);
+end;
+{$ELSE}
+begin
+end;
+{$ENDIF}
 
 procedure TInitCommand.TestExistingGitignoreIsNotDuplicated;
 var R: TLwptResult; GI: string; Count: Integer;
@@ -601,6 +688,10 @@ begin
     TestSecondInitWithoutForceRejects);
   Test('re-running with --force overwrites the existing manifest',
     TestSecondInitWithForceOverwrites);
+  Test('init protects an existing program and ignore rules unless forced',
+    TestExistingProgram);
+  Test('init preflights the source directory, program and ignore file',
+    TestScaffoldConflicts);
   Test('existing .gitignore entries are not duplicated on re-init',
     TestExistingGitignoreIsNotDuplicated);
   Test('init --adopt preserves the manifest and adds missing scaffold',
@@ -620,11 +711,15 @@ begin
   Test('init --adopt refuses to create a missing external unit directory',
     TestAdoptRejectsMissingExternalUnitDirectory);
   {$IFDEF UNIX}
+  Test('init refuses to follow links even with --force',
+    TestLinkedScaffold);
   Test('init --adopt refuses a symlinked units-directory parent',
     TestAdoptRejectsSymlinkedUnitParent);
   Test('init --adopt refuses a symlinked .gitignore',
     TestAdoptRejectsSymlinkedGitignore);
   {$ELSE}
+  Skip('init refuses to follow links even with --force',
+    TestLinkedScaffold, 'symlink fixture requires a Unix host');
   Skip('init --adopt refuses a symlinked units-directory parent',
     TestAdoptRejectsSymlinkedUnitParent,
     'symlink fixture requires a Unix host');

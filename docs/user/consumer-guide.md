@@ -39,8 +39,13 @@ cd hello
 lwpt init --yes
 ```
 
-Initialization creates a minimal program, manifest, and ignore rules. Add the
-capabilities your project needs; initializing alone does not configure testing,
+Initialization creates a minimal program, manifest, and ignore rules.
+If the manifest or starter program already exists, initialization stops before
+changing the project. Use `init --adopt` to keep an existing manifest. Use
+`init --force` only if you intend to replace both the manifest and starter program.
+Existing ignore rules are kept.
+
+Add the capabilities your project needs; initializing alone does not configure testing,
 quality thresholds, or project hooks.
 
 Replace `lwpt.toml` with:
