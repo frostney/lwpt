@@ -7,20 +7,15 @@ export PATH="$PREFIX/bin:$PWD/cross-binutils/bin:$PATH"
 CPU=$1
 OS=$2
 TARGET="${CPU}-${OS}"
-NATIVE=$3
 
 echo "Target: ${TARGET}"
 
-if [ "$NATIVE" = "true" ]; then
-  CROSS_FPC="$PREFIX/lib/fpc/${FPC_VERSION}/ppca64"
-else
-  case "$CPU" in
-    x86_64)  CROSS_FPC="$PREFIX/lib/fpc/${FPC_VERSION}/ppcrossx64" ;;
-    i386)    CROSS_FPC="$PREFIX/lib/fpc/${FPC_VERSION}/ppcross386" ;;
-    aarch64) CROSS_FPC="$PREFIX/lib/fpc/${FPC_VERSION}/ppca64" ;;
-    *) echo "Unknown CPU: $CPU" >&2; exit 1 ;;
-  esac
-fi
+case "$CPU" in
+  x86_64)  CROSS_FPC="$PREFIX/lib/fpc/${FPC_VERSION}/ppcrossx64" ;;
+  i386)    CROSS_FPC="$PREFIX/lib/fpc/${FPC_VERSION}/ppcross386" ;;
+  aarch64) CROSS_FPC="$PREFIX/lib/fpc/${FPC_VERSION}/ppca64" ;;
+  *) echo "Unknown CPU: $CPU" >&2; exit 1 ;;
+esac
 
 # Linker flags per target.
 EXTRA_FLAGS=()

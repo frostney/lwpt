@@ -199,7 +199,7 @@ jobs:
         run: .github/ci/configure-cross-fpc.sh
 
       - name: Cross-compile lwpt
-        run: .github/ci/compile-target.sh "${{ matrix.cpu }}" "${{ matrix.os }}" "${{ matrix.native }}"
+        run: .github/ci/compile-target.sh "${{ matrix.cpu }}" "${{ matrix.os }}"
 
       - name: Check Windows TLS linkage (native SChannel, no OpenSSL)
         if: matrix.os == 'win64' || matrix.os == 'win32'
@@ -241,7 +241,7 @@ jobs:
       - validate-inputs
       - build
     # Slow Intel runners can reach the old limit while still completing
-    # ordinary tests. Leave time for the full E2E group on that host.
+    # ordinary tests. See #498 for the timing comparison and investigation.
     timeout-minutes: ${{ matrix.target == 'x86_64-darwin' && 35 || 20 }}
     strategy:
       fail-fast: false

@@ -110,7 +110,7 @@ jobs:
           LWPT_VERSION_OVERRIDE="${GITHUB_REF_NAME#v}" instantfpc scripts/stamp-version.pas
 
       - name: Cross-compile lwpt
-        run: .github/ci/compile-target.sh "${{ matrix.cpu }}" "${{ matrix.os }}" "${{ matrix.native }}"
+        run: .github/ci/compile-target.sh "${{ matrix.cpu }}" "${{ matrix.os }}"
 
       - name: Verify stamped binary on the native target
         if: matrix.native && github.ref_type == 'tag'

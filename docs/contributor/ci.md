@@ -199,10 +199,10 @@ native program before the job puts the compiler on the path. To update the pins,
 use the bottle digests in the [pinned Homebrew formula](https://github.com/Homebrew/homebrew-core/blob/94c30bd1ad2d70aee21702e42d84ec7519a277c8/Formula/f/fpc.rb)
 as a guide and run both macOS jobs with the new digests.
 
-The Intel macOS test job has a 35-minute limit. Other target jobs retain
-20 minutes. Every target runs the same ordinary and end-to-end groups.
+The Intel macOS test job has a 35-minute limit while [#498](https://github.com/frostney/lwpt/issues/498)
+investigates slow runs. Other target jobs retain 20 minutes. Every target runs the same ordinary and end-to-end groups.
 
-Each runner installs FPC natively (the pinned macOS bottle, `apt`, or the pinned official Windows distribution through `.github/ci/install-windows-fpc.sh <target>`), then the `aarch64-darwin` leg runs a cold `bootstrap.sh` build with native FPC and the `x86_64-win64` leg runs a one-off `bootstrap.bat` cold-build smoke through both the direct-`fpc` fallback and the InstantFPC path, rebuilds LWPT twice with the InstantFPC-bootstrapped `build\lwpt.exe` (each rebuild replaces the running image), and deletes `build/` again so the rest of the stage still validates the downloaded cross-built artefact. Every native test-matrix job has a 20-minute ceiling, containing a stalled test process without treating the bound as a root-cause fix. The Windows installer verifies the download's SHA-256 and retries only the download. Tests themselves are never retried. After setup, every runner downloads the cross-built `lwpt` binary and runs the full pipeline:
+Each runner installs FPC natively (the pinned macOS bottle, `apt`, or the pinned official Windows distribution through `.github/ci/install-windows-fpc.sh <target>`), then the `aarch64-darwin` leg runs a cold `bootstrap.sh` build with native FPC and the `x86_64-win64` leg runs a one-off `bootstrap.bat` cold-build smoke through both the direct-`fpc` fallback and the InstantFPC path, rebuilds LWPT twice with the InstantFPC-bootstrapped `build\lwpt.exe` (each rebuild replaces the running image), and deletes `build/` again so the rest of the stage still validates the downloaded cross-built artefact. The Windows installer verifies the download's SHA-256 and retries only the download. Tests themselves are never retried. After setup, every runner downloads the cross-built `lwpt` binary and runs the full pipeline:
 
 1. **Sanity** — `lwpt --help` (does the binary even load?)
 2. **`lwpt install --frozen`** — the committed lockfile matches the committed trees, and every local and workspace module still matches the snapshot re-derived from its source. It runs *before* the plain install, so regeneration cannot mask lock drift. On Windows this verifies a POSIX-written lockfile on a CRLF-defaulting, word-sorting host.
@@ -384,7 +384,7 @@ runner is available.
 ## Updating the cross compiler
 
 Both workflows invoke [compile-target.sh](../../.github/ci/compile-target.sh)
-with the target CPU, OS and native marker. It owns the compiler flags, unit
+with the target CPU and OS. It owns the compiler flags, unit
 search paths and target-specific linker options. The release job also
 verifies the version on the native binary.
 
