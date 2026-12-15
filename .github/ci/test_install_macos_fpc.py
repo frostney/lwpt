@@ -37,6 +37,14 @@ class MacOSCompilerTest(unittest.TestCase):
         self.assertFalse((self.root / "arguments").exists())
         self.assertFalse(self.path.exists())
 
+    def test_unavailable_bottle_never_builds_from_source(self):
+        self.stub("curl", "exit 22")
+        self.stub("brew", 'touch "$RUNNER_TEMP/brew-called"; exit 1')
+        result = self.install("x86_64-darwin")
+        self.assertEqual(result.returncode, 22)
+        for name in ("brew-called", "unpacked", "github-path"):
+            self.assertFalse((self.root / name).exists(), name)
+
     def test_each_cpu_has_its_own_pin_and_corrupt_download_stops_before_tar(self):
         urls = set()
         for target in ("x86_64-darwin", "aarch64-darwin"):
@@ -62,11 +70,11 @@ case "$1" in
     -iTO) echo darwin ;;
     smoke.pas)
         echo '#!/bin/bash' > smoke
-        echo 'echo native compiler ready; exit "$NATIVE"' >> smoke
+        echo 'echo "${NATIVE_MESSAGE-native compiler ready}"; exit "$NATIVE"' >> smoke
         chmod +x smoke ;;
 esac
 FPC
-printf '#!/bin/bash\necho native compiler ready\nexit "$INSTANT"\n' >bin/instantfpc
+printf '#!/bin/bash\necho "${INSTANT_MESSAGE-native compiler ready}"\nexit "$INSTANT"\n' >bin/instantfpc
 printf '#!/bin/bash\nexit 0\n' >bin/fpcmkcfg
 chmod +x bin/*
 """)
@@ -80,6 +88,11 @@ chmod +x bin/*
         self.assertFalse(self.path.exists())
         self.assertNotEqual(self.install("x86_64-darwin", CPU_EXIT="1", **values).returncode, 0)
         self.assertFalse(self.path.exists())
+        for message in ("NATIVE_MESSAGE", "INSTANT_MESSAGE"):
+            result = self.install("x86_64-darwin", **values, **{message: "unexpected"})
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Native smoke failed", result.stderr)
+            self.assertFalse(self.path.exists())
         ok = self.install("x86_64-darwin", **values)
         self.assertEqual(ok.returncode, 0, ok.stderr)
         self.assertTrue((Path(self.path.read_text().strip()) / "fpc").is_file())
