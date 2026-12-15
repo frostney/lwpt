@@ -29,7 +29,7 @@ class MacOSCompilerTest(unittest.TestCase):
             [str(INSTALL), target],
             env=dict(os.environ, RUNNER_TEMP=str(self.root), GITHUB_PATH=str(self.path),
                      PATH=f"{self.root}{os.pathsep}{os.environ['PATH']}", **values),
-            capture_output=True, text=True, check=False,
+            capture_output=True, text=True, check=False, timeout=30,
         )
 
     def test_unknown_target_never_downloads(self):
@@ -58,7 +58,7 @@ cat >bin/fpc <<'FPC'
 #!/bin/bash
 case "$1" in
     -iV) echo "$VERSION" ;;
-    -iTP) echo x86_64 ;;
+    -iTP) echo x86_64; exit "${CPU_EXIT:-0}" ;;
     -iTO) echo darwin ;;
     smoke.pas)
         echo '#!/bin/bash' > smoke
@@ -77,6 +77,8 @@ chmod +x bin/*
             self.assertFalse(self.path.exists())
         values = dict(VERSION="3.2.2", NATIVE="0", INSTANT="0")
         self.assertNotEqual(self.install("aarch64-darwin", **values).returncode, 0)
+        self.assertFalse(self.path.exists())
+        self.assertNotEqual(self.install("x86_64-darwin", CPU_EXIT="1", **values).returncode, 0)
         self.assertFalse(self.path.exists())
         ok = self.install("x86_64-darwin", **values)
         self.assertEqual(ok.returncode, 0, ok.stderr)

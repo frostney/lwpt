@@ -5,6 +5,7 @@ set -euo pipefail
 
 # Homebrew/homebrew-core@94c30bd1ad2d70aee21702e42d84ec7519a277c8
 # Formula/f/fpc.rb, 3.2.2_1 (arm64_sequoia and sonoma).
+expected_version=3.2.2
 target=${1:?expected aarch64-darwin or x86_64-darwin}
 case "$target" in
   aarch64-darwin) digest=075f0b14b19da5236d2bb421450d1b86fb816bc62a9bb0adaf97404662f9ab02 ;;
@@ -16,6 +17,7 @@ prefix=$(mktemp -d "${RUNNER_TEMP:?}/lwpt-fpc.XXXXXXXX")
 cd "$prefix"
 # GHCR accepts this anonymous pull token for public Homebrew bottles.
 curl --fail --show-error --silent --location --retry 3 \
+  --connect-timeout 30 --max-time 120 --retry-max-time 240 \
   -H 'Authorization: Bearer QQ==' \
   "https://ghcr.io/v2/homebrew/core/fpc/blobs/sha256:$digest" -o bottle.tar.gz
 printf '%s  bottle.tar.gz\n' "$digest" | shasum -a 256 -c -
@@ -26,9 +28,11 @@ rm bottle.tar.gz
 # InstantFPC must find the freshly installed compiler on PATH.
 export PATH="$prefix/bin:$PATH"
 version=$(bin/fpc -iV)
-actual="$(bin/fpc -iTP)-$(bin/fpc -iTO)"
-if [[ $version != 3.2.2 || $actual != "$target" ]]; then
-  echo "Expected FPC 3.2.2 for $target, got $version for $actual" >&2
+cpu=$(bin/fpc -iTP)
+os=$(bin/fpc -iTO)
+actual="$cpu-$os"
+if [[ $version != "$expected_version" || $actual != "$target" ]]; then
+  echo "Expected FPC $expected_version for $target, got $version for $actual" >&2
   exit 1
 fi
 bin/fpcmkcfg -p -d "basepath=$prefix/lib/fpc/$version" -o "$prefix/etc/fpc.cfg"
@@ -36,7 +40,9 @@ sdk=$(xcrun --show-sdk-path)
 echo "-Fl$sdk/usr/lib" >> etc/fpc.cfg
 cat > smoke.pas <<'PASCAL'
 program smoke;
-uses SysUtils, Process;
+uses
+  Process,
+  SysUtils;
 begin
   WriteLn('native compiler ready')
 end.

@@ -28,10 +28,8 @@ run-name: >-
 #           Per-target artefacts are the lwpt binary itself; tests
 #           compile at run time on the native runner (Q22=b).
 #
-#   test:   Per-platform native runners — install FPC via the
-#           platform's package manager, download the cross-built lwpt
-#           binary, then run the
-#           full pipeline:
+#   test:   Provision the target's native compiler, download the
+#           cross-built lwpt binary, then run the full pipeline:
 #             ./build/lwpt install --frozen
 #             ./build/lwpt install
 #             ./build/lwpt test <ordinary paths> --bail=0
