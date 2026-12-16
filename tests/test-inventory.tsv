@@ -65,6 +65,7 @@ program	*	source/LWPT.Impact.Test.pas	1	6
 program	*	source/LWPT.TarWriter.Test.pas	1	11
 program	*	source/LWPT.Zip.Test.pas	3	24
 program	*	source/LWPT.Health.Test.pas	1	11
+program	*	source/LWPT.History.Test.pas	1	5
 program	*	source/LWPT.HookRuns.Test.pas	1	14
 program	windows/*	source/LWPT.HookRuns.Test.pas	1	9
 program	*	source/LWPT.SHA1.Test.pas	1	2
@@ -107,7 +108,7 @@ program	*	tests/e2e/BuildRun.E2E.Test.pas	1	6
 program	*	tests/e2e/DependencyEdit.E2E.Test.pas	1	2
 program	*	tests/e2e/Development.E2E.Test.pas	1	1
 program	*	tests/e2e/FormatOrder.E2E.Test.pas	1	2
-program	*	tests/e2e/HealthGit.E2E.Test.pas	1	5
+program	*	tests/e2e/HealthGit.E2E.Test.pas	1	7
 program	*	tests/e2e/Init.E2E.Test.pas	1	2
 program	*	tests/e2e/PackageFiles.E2E.Test.pas	1	6
 program	*	tests/e2e/InstantFPC.E2E.Test.pas	1	1
