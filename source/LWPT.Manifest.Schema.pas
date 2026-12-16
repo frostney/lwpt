@@ -19,6 +19,7 @@ type
   TLWPTManifestSchemaSection = (
     mssPackage,
     mssDependencies,
+    mssDevDependencies,
     mssDependencyEntry,
     mssSources,
     mssSourceEntry,
@@ -49,6 +50,7 @@ type
     msfPackageVersion,
     msfPackageUnits,
     msfDependencyEntry,
+    msfDevelopmentEntry,
     msfDependencySource,
     msfDependencyVersion,
     msfDependencyInclude,
@@ -223,6 +225,12 @@ const
       InvalidPolicy: mipIgnoreAsAbsent; UnknownKeyPolicy: mukIgnore;
       FirstField: msfDependencyEntry; LastField: msfDependencyEntry;
       Description: 'Named dependency declarations.'),
+    (Path: '[dev-dependencies]'; TopLevelNames: 'dev-dependencies'; Shape: 'table';
+      Scope: mscAllManifests;
+      InvalidPolicy: mipError; UnknownKeyPolicy: mukIgnore;
+      FirstField: msfDevelopmentEntry; LastField: msfDevelopmentEntry;
+      Description: 'Like [dependencies], included for the current project and '
+        + 'its discovered workspaces only. Tools contribute regular dependencies.'),
     (Path: '[dependencies].<name>'; TopLevelNames: '';
       Shape: 'string or inline table';
       Scope: mscAllManifests; InvalidPolicy: mipLegacyPassThrough;
@@ -369,6 +377,10 @@ const
       DefaultValue: ''; Scope: mscAllManifests;
       InvalidPolicy: mipLegacyPassThrough; NonEmpty: False;
       Description: 'Bare `<source>@<version>` shorthand or an inline table.'),
+    (Name: '<name>'; ValueKind: mvkStringOrTable; Requirement: mrOptional;
+      DefaultValue: ''; Scope: mscAllManifests;
+      InvalidPolicy: mipError; NonEmpty: False;
+      Description: 'Development source or an inline dependency table.'),
     (Name: 'source'; ValueKind: mvkString; Requirement: mrRequiredDomain;
       DefaultValue: ''; Scope: mscAllManifests;
       InvalidPolicy: mipDomainError;
@@ -665,10 +677,10 @@ const
       NonEmpty: False; Description: 'Retired; use command and args.')
   );
 
-  RESERVED_TASK_NAMES: array[0..23] of string = (
+  RESERVED_TASK_NAMES: array[0..24] of string = (
     'install', 'add', 'remove', 'outdated', 'update', 'build', 'format',
     'test', 'repair', 'init', 'run', 'agents', 'health', 'duplication',
-    'package', 'dependencies', 'sources', 'workspaces', 'version',
+    'package', 'dependencies', 'dev-dependencies', 'sources', 'workspaces', 'version',
     PROGRAM_NAME, 'analysis', 'compiler', 'generated', 'registries');
 
 function ManifestSchemaSection(
@@ -901,6 +913,25 @@ begin
   Result := nil;
 end;
 
+procedure ValidateDependencySection(const ARoot: TTOMLNode;
+  const ASection: TLWPTManifestSchemaSection; const AIsRoot: Boolean);
+var
+  Section: string;
+  Node: TTOMLNode;
+  Pair: TTOMLNodeMap.TKeyValuePair;
+begin
+  Section := MANIFEST_SECTIONS[ASection].TopLevelNames;
+  Node := ValidateSectionNode(ARoot, Section, ASection, AIsRoot);
+  if not TomlIsTable(Node) then Exit;
+  for Pair in Node.Children do
+    if TomlIsTable(Pair.Value) then
+      ValidateTableFields(Pair.Value, mssDependencyEntry,
+        Section + '.' + Pair.Key, AIsRoot)
+    else
+      ValidateFieldValue(Pair.Value, MANIFEST_SECTIONS[ASection].FirstField,
+        Section + '.' + Pair.Key, AIsRoot);
+end;
+
 procedure ValidatePathPolicies(const ANode: TTOMLNode;
   const ASection: TLWPTManifestSchemaSection; const APath: string;
   const AIsRoot: Boolean);
@@ -973,13 +1004,8 @@ begin
         ValidateTableFields(Pair.Value, mssRegistryEntry,
           'registries.' + Pair.Key, AIsRoot);
 
-  Node := ValidateSectionNode(ARoot, 'dependencies', mssDependencies,
-    AIsRoot);
-  if TomlIsTable(Node) then
-    for Pair in Node.Children do
-      if TomlIsTable(Pair.Value) then
-        ValidateTableFields(Pair.Value, mssDependencyEntry,
-          'dependencies.' + Pair.Key, AIsRoot);
+  ValidateDependencySection(ARoot, mssDependencies, AIsRoot);
+  ValidateDependencySection(ARoot, mssDevDependencies, AIsRoot);
 
   Node := ValidateSectionNode(ARoot, 'workspaces', mssWorkspaces, AIsRoot);
   ValidateTableFields(Node, mssWorkspaces, 'workspaces', AIsRoot);

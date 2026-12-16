@@ -504,6 +504,7 @@ type
     procedure SetupTests; override;
     procedure TestSiblingOfBareFilenameStaysRelative;
     procedure TestMoveFileReplacesExistingBareDestination;
+    procedure TestConditionalRollback;
     procedure TestMoveDirReplacesExistingBareDestination;
     procedure TestRetiredExecutableSweepMatchesOnlyRetiredImages;
     procedure TestRetiredExecutableSweepStaysInsideOwnerRoot;
@@ -5655,6 +5656,35 @@ begin
   Expect<Integer>(CountDirEntries('.')).ToBe(1);
 end;
 
+procedure TAtomicMoveBareDestination.TestConditionalRollback;
+var
+  Backup, Expected, Marker, Proposed: string;
+  Changed: Boolean;
+begin
+  WriteBareFile('manifest', 'initial');
+  WriteBareFile('incoming.tmp', 'publish');
+  Expected := SHA256File('manifest');
+  Proposed := SHA256File('incoming.tmp');
+  Expect<Boolean>(AtomicRetainPath('manifest', FScratch, 'manifest',
+    Backup, Proposed)).ToBe(True);
+  Expect<Boolean>(AtomicMoveFileIfUnchanged('incoming.tmp', 'manifest',
+    Proposed, Changed)).ToBe(False);
+  Expect<Boolean>(Changed).ToBe(True);
+  Expect<string>(ReadBareFile('manifest')).ToBe('initial');
+  Expect<Boolean>(AtomicMoveFileIfUnchanged('incoming.tmp', 'manifest',
+    Expected, Changed)).ToBe(True);
+  Marker := ReadBareFile(Backup + '.rollback');
+  WriteBareFile(Backup + '.rollback', StringReplace(Marker, Proposed,
+    StringOfChar('x', Length(Proposed)), []));
+  Expect<Boolean>(AtomicRestorePath(Backup, 'manifest')).ToBe(False);
+  Expect<string>(ReadBareFile('manifest')).ToBe('publish');
+  Expect<string>(ReadBareFile(Backup)).ToBe('initial');
+  Expect<Boolean>(FileExists(Backup + '.rollback')).ToBe(True);
+  WriteBareFile(Backup + '.rollback', Marker);
+  Expect<Boolean>(AtomicRestorePath(Backup, 'manifest')).ToBe(True);
+  Expect<string>(ReadBareFile('manifest')).ToBe('initial');
+end;
+
 procedure TAtomicMoveBareDestination.TestMoveDirReplacesExistingBareDestination;
 begin
   ForceDirectories('destdir');
@@ -5986,7 +6016,8 @@ end;
 procedure TAtomicMoveBareDestination.
   TestMoveFileReplacesExistingAcrossFilesystems;
 var
-  CrossScratch, SourcePath, DestinationPath: string;
+  CrossScratch, SourcePath, DestinationPath, Backup: string;
+  Changed: Boolean;
   SourceInfo, DestinationInfo: BaseUnix.Stat;
 begin
   CrossScratch := IncludeTrailingPathDelimiter(FCrossDeviceBase)
@@ -6001,9 +6032,14 @@ begin
     Expect<Integer>(FpStat(DestinationPath, DestinationInfo)).ToBe(0);
     Expect<Boolean>(SourceInfo.st_dev <> DestinationInfo.st_dev).ToBe(True);
 
-    Expect<Boolean>(AtomicMoveFile(SourcePath, DestinationPath)).ToBe(True);
-
+    Expect<Boolean>(AtomicRetainPath(DestinationPath, CrossScratch, 'manifest',
+      Backup, SHA256File(SourcePath))).ToBe(True);
+    Expect<Boolean>(AtomicMoveFileIfUnchanged(SourcePath, DestinationPath,
+      SHA256File(DestinationPath), Changed)).ToBe(True);
+    Expect<Boolean>(Changed).ToBe(False);
     Expect<string>(ReadBareFile(DestinationPath)).ToBe('fresh');
+    Expect<Boolean>(AtomicRestorePath(Backup, DestinationPath)).ToBe(True);
+    Expect<string>(ReadBareFile(DestinationPath)).ToBe('stale');
     Expect<Boolean>(FileExists(SourcePath)).ToBe(False);
     { The EXDEV copy is staged beside the destination and leaves no sibling. }
     Expect<Integer>(CountDirEntries(FScratch)).ToBe(1);
@@ -6026,6 +6062,7 @@ begin
     TestSiblingOfBareFilenameStaysRelative);
   Test('bare-filename destination with existing file is replaced',
     TestMoveFileReplacesExistingBareDestination);
+  Test('malformed publication marker retains recovery evidence', TestConditionalRollback);
   Test('bare-dirname destination with existing directory is replaced',
     TestMoveDirReplacesExistingBareDestination);
   Test('retired-image sweep removes only retired executable images',

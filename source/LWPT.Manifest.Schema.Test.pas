@@ -144,6 +144,11 @@ var
   end;
 
 begin
+  Expect<string>(ManifestInvalidPolicyText(ManifestSchemaField(
+    ManifestSchemaSection(mssDevDependencies).FirstField).InvalidPolicy))
+    .ToBe('invalid values are errors');
+  ExpectLoadError('[package]'#10'name = "project"'#10
+    + '[dev-dependencies]'#10'bad = 42'#10, 'string or table');
   ForceDirectories(FScratch + '/packages/member');
   WriteManifest('packages/member/' + PROGRAM_NAME,
     '[package]'#10'name = "member"'#10'version = "1.0.0"'#10);
@@ -168,6 +173,11 @@ begin
     + '[workspaces]'#10'include = ["packages/*"]'#10));
   CheckDeclaration('member', dsUnspecified);
   CheckDeclaration('explicit', dsDependencies);
+  ForceDirectories(FScratch + '/packages/second');
+  WriteManifest('packages/second/' + PROGRAM_NAME,
+    '[package]'#10'name = "Member"'#10'version = "1.0.0"'#10);
+  ExpectLoadError('[package]'#10'name = "project"'#10
+    + '[workspaces]'#10'include = ["packages/*"]'#10, 'duplicate name');
 end;
 
 procedure TManifestSchemaTests.TestKnownAndReservedNamesPreserveCaseRules;

@@ -9,7 +9,7 @@ the response file and your entry point. For the [starter](docs/user/consumer-gui
 ```text
 lwpt init      start a project or adopt a manifest or program         [--adopt | --from <program>]
 lwpt install   resolve + fetch dependencies, write lwpt.lock + lwpt.cfg
-lwpt add       add a dependency to lwpt.toml + install it   [--name <name>]
+lwpt add       add a dependency and install it   [--name <name>] [--dev]
 lwpt remove    remove dependencies from lwpt.toml + prune their modules
 lwpt outdated  compare locked git-host deps to advertised tags   [--json]
 lwpt update    bump constraints + reinstall newer git-host deps   [name ...]
@@ -19,6 +19,7 @@ lwpt format    format identifiers and whitespace   [--check]
 lwpt duplication report manifest-scoped Pascal token clones   [--json]
 lwpt test      discover, compile and run *.Test.pas files   [--jobs N] [--bail N]
 lwpt test --list    inspect selected test programs before setup   [--json]
+lwpt test --report <file>    save command status, jobs and failed paths as JSON
 lwpt repair    recover project and shared-cache residue, and upgrade a v3 lockfile to v4
 lwpt registry  run a self-hosted registry origin or verified mirror, or publish to one   <init|sync|verify|rotate-key|publish|issue-token|revoke-token|serve>
 lwpt run       list tasks and aliases, or invoke one by name
@@ -150,6 +151,10 @@ horse-no-tests = { source = "HashLoad/horse", version = "^4.0.0", exclude = ["te
 mylib        = "gitea:team/mylib@^1.0.0"                # uses the [sources.gitea] entry below
 json         = "registry:json@^1.2.0"                   # signed registry record (ADR-0051); see [registries] below
 
+[dev-dependencies]
+# The library author needs this package for tests. Consumers can choose their own.
+testing = { source = "frostney/lwpt", version = "0.8.0", include = ["packages/testing/**"] }
+
 [sources]
 # Per-project custom prefix definitions. Each entry is an inline
 # table with `archive` + `git` URL templates. Placeholders are
@@ -258,7 +263,10 @@ Source kinds: `skGitHost` (default `github`, with `gitlab:` / `bitbucket:` / any
 
 For a consumer dependency manifest and a runnable example, start with the
 [consumer guide](docs/user/consumer-guide.md#scaffold-a-cli-with-a-native-test).
-The workspace auto-discovery below describes LWPT’s own monorepo.
+Declare test tools under [`[dev-dependencies]`](docs/user/consumer-guide.md#choose-who-needs-a-package)
+to keep them out of a library consumer's install. Upgrade local and CI copies of
+the CLI before moving a declaration. The workspace example below describes
+LWPT’s own monorepo.
 
 `TestingPascalLibrary` lives in the `testing` workspace package and is
 auto-discovered via `[workspaces] include = ["packages/*"]` in the
@@ -301,6 +309,8 @@ runtime failures, terminates and reaps active children, and leaves later
 programs unstarted; zero runs the complete queue. The project default is
 configured with `[test] bail = N` and defaults to zero. Results are printed
 in source-path order, and the command exits 1 if any test or compile fails.
+Use `lwpt test --report build/results.json` to keep a [machine-readable
+result](docs/user/build-system.md#save-test-results) alongside terminal output.
 
 Every subcommand accepts a long-only `--silent` option after the command name.
 On success it suppresses progress and child output and prints only the final

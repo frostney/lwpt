@@ -33,6 +33,7 @@ function  NormalisedExitCode(const AProcess: TProcess): Integer;
 function  IsAbsoluteFilesystemPath(const APath: string): Boolean;
 function  PatternHasGlob(const APattern: string): Boolean;
 function  ResolveProjectPath(const AProjectRoot, APath: string): string;
+function  ResolvedDirectory(const ADirectory: string): string;
 function  ResolveRunnableCommand(const AProjectRoot,
   ACommand: string): string;
 
@@ -754,7 +755,7 @@ function HookGetFinalPathNameByHandleW(AHandle: THandle; ABuffer: PWideChar;
 
 { ADirectory with every link along it resolved, or '' when it cannot be
   resolved (it does not exist, or the platform call fails). }
-function HookResolvedDirectory(const ADirectory: string): string;
+function ResolvedDirectory(const ADirectory: string): string;
 {$IFDEF UNIX}
 begin
   Result := ResolvedRealPath(ADirectory);
@@ -771,7 +772,7 @@ var
   Count: LongWord;
 begin
   Result := '';
-  Handle := HookCreateFileW(PWideChar(UnicodeString(ADirectory)), 0,
+  Handle := HookCreateFileW(PWideChar(WindowsExtendedPath(ADirectory)), 0,
     FILE_SHARE_ALL_HOOK, nil, OPEN_EXISTING_HOOK,
     FILE_FLAG_BACKUP_SEMANTICS_HOOK, 0);
   if Handle = THandle(-1) then Exit;
@@ -831,7 +832,7 @@ begin
   { BuildOutputIdentity creates the parent directory, which the resolved
     path below needs. }
   Keys[1] := 'file-' + HookRunRegistryKey(BuildOutputIdentity(LinkedPath));
-  Resolved := HookResolvedDirectory(ExtractFileDir(ExpandFileName(
+  Resolved := ResolvedDirectory(ExtractFileDir(ExpandFileName(
     LinkedPath)));
   if Resolved = '' then
     raise ELWPTError.CreateFmt(
