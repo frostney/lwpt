@@ -26,6 +26,7 @@ type
     function Invoke(const AArgs: array of string): TLwptResult;
     function Query(const AArgs: array of string): string;
     procedure Reject(const AArgs: array of string);
+    procedure CheckExecutable(const AExpected: string);
   protected
     procedure BeforeEach; override;
   public
@@ -38,6 +39,8 @@ type
     procedure TestStandalone;
     procedure TestPartial;
     procedure TestCompiler;
+    procedure TestStagedIncludes;
+    procedure TestForwardingOrder;
     procedure TestCompilerSeparators;
     procedure TestOpenClause;
     procedure TestPaths;
@@ -45,6 +48,15 @@ type
   end;
 
 const
+  {$IFDEF MSWINDOWS}
+  Qualifier = 'Windows';
+  {$ELSE}
+  {$IFDEF DARWIN}
+  Qualifier = 'Darwin';
+  {$ELSE}
+  Qualifier = 'Unix';
+  {$ENDIF}
+  {$ENDIF}
   PackageHeader = '[package]'#10'name = "demo"'#10'version = "1.0.0"'#10
     + 'units = ["src"]'#10;
   BuildHeader = '[build]'#10'app = "main.pas"'#10;
@@ -244,19 +256,8 @@ begin
 end;
 
 procedure TLWPTDependencyTests.TestCompiler;
-const
-  {$IFDEF MSWINDOWS}
-  Qualifier = 'Windows';
-  {$ELSE}
-  {$IFDEF DARWIN}
-  Qualifier = 'Darwin';
-  {$ELSE}
-  Qualifier = 'Unix';
-  {$ENDIF}
-  {$ENDIF}
 var
   Doc, Searched: TJSONData;
-  Run: TLwptResult;
   Text: string;
 begin
   Put(FTool + '.toml', PackageHeader + '[build]'#10
@@ -295,12 +296,67 @@ begin
   finally
     Doc.Free;
   end;
+  CheckExecutable('1234');
+end;
+
+procedure TLWPTDependencyTests.CheckExecutable(const AExpected: string);
+var
+  Run: TLwptResult;
+  Text: string;
+begin
   { Each winner contributes a distinct digit. A competing file contributes zero. }
   Run := RunLwpt(['build', 'app', '--no-cache'], FRoot,
     [UpperCase(FTool) + '_CACHE_DIR=' + FRoot + '/cache']);
   if Run.ExitCode <> 0 then Fail(Run.Stdout + Run.Stderr);
   Expect<Integer>(RunChildCommand(FRoot, ExpectedExe(FRoot + '/build/app'), [], Text)).ToBe(0);
-  Expect<string>(Trim(Text)).ToBe('1234');
+  Expect<string>(Trim(Text)).ToBe(AExpected);
+end;
+
+procedure TLWPTDependencyTests.TestStagedIncludes;
+var
+  Text: string;
+begin
+  Put(FTool + '.toml', '[package]'#10'name = "demo"'#10'version = "1.0.0"'#10
+    + 'units = ["lib"]'#10'[build]'#10
+    + 'app = { source = "src/main.pas", output = "build/app", flags = ["-Filate"] }'#10);
+  Put('src/main.pas', 'program Demo; uses Greeting, Other; begin writeln(VG, VI) end.');
+  Put('src/Greeting.pas', 'unit Greeting; interface const VG = 0; implementation end.');
+  Put('src/Greeting.' + Qualifier + '.pas',
+    'unit Greeting; interface const VG = 1; implementation end.');
+  Put('lib/Other.pas', 'unit Other; interface {$I value.inc} implementation end.');
+  Put('src/value.inc', 'const VI = 2;');
+  Put('late/value.inc', 'const VI = 0;');
+  Text := Query(['deps', 'app', '--json']);
+  Expect<Boolean>(Pos('"src/value.inc"', Text) > 0).ToBe(True);
+  Expect<Integer>(Pos('"late/value.inc"', Text)).ToBe(0);
+  CheckExecutable('12');
+end;
+
+procedure TLWPTDependencyTests.TestForwardingOrder;
+var
+  Run: TLwptResult;
+begin
+  Put(FTool + '.toml', PackageHeader + '[build]'#10
+    + 'app = { source = "main.pas", output = "build/app" }'#10);
+  Put('main.pas', 'program Demo; uses Greeting, Clock; {$I value.inc} '
+    + 'begin writeln(VG, VC, VI) end.');
+  Put(FTool + '.cfg', '-Fufirst'#10'-Fifirst'#10'-Fusecond'#10'-Fisecond'#10
+    + '-Fu.' + FTool + '/variants/installed'#10);
+  ForceDirectories(FRoot + '/.' + FTool + '/variants/installed');
+  Put('first/Greeting.pas', 'unit Greeting; interface const VG = 4; implementation end.');
+  Put('second/Greeting.pas', 'unit Greeting; interface const VG = 0; implementation end.');
+  Put('second/Greeting.' + Qualifier + '.pas',
+    'unit Greeting; interface const VG = 0; implementation end.');
+  Put('first/Clock.pas', 'unit Clock; interface const VC = 0; implementation end.');
+  Put('second/Clock.pas', 'unit Clock; interface const VC = 5; implementation end.');
+  Put('first/value.inc', 'const VI = 0;');
+  Put('second/value.inc', 'const VI = 6;');
+  Run := RunLwpt(['deps', 'app', '--json'], FRoot);
+  if Run.ExitCode <> 0 then Fail(Run.Stderr);
+  Expect<Boolean>(Pos('"first/Greeting.pas"', Run.Stdout) > 0).ToBe(True);
+  Expect<Boolean>(Pos('"second/Clock.pas"', Run.Stdout) > 0).ToBe(True);
+  Expect<Boolean>(Pos('"second/value.inc"', Run.Stdout) > 0).ToBe(True);
+  CheckExecutable('456');
 end;
 
 procedure TLWPTDependencyTests.TestCompilerSeparators;
@@ -317,6 +373,22 @@ begin
   Text := Query(['deps', 'app', '--json']);
   Expect<Boolean>(Pos('"src/early/Winner.pas"', Text) > 0).ToBe(True);
   Expect<Boolean>(Pos('"src/early/value.inc"', Text) > 0).ToBe(True);
+  {$IFDEF UNIX}
+  Put(FTool + '.toml', '[package]'#10'name = "demo"'#10'version = "1.0.0"'#10
+    + 'units = [''src\early'']'#10 + BuildHeader);
+  Put(FTool + '.cfg', '');
+  Put('main.pas', 'program P; uses Clock; begin end.');
+  Expect<Integer>(FpMkDir(PChar(FRoot + '/src\early'), &700)).ToBe(0);
+  try
+    Put('src\early/Clock.pas', 'unit Clock; interface implementation end.');
+    Text := Query(['deps', 'app', '--json']);
+    Expect<Boolean>(Pos('"name":"Clock","path":null', Text) > 0).ToBe(True);
+    Expect<Integer>(Pos('src\\early', Text)).ToBe(0);
+  finally
+    FpUnlink(PChar(FRoot + '/src\early/Clock.pas'));
+    FpRmDir(PChar(FRoot + '/src\early'));
+  end;
+  {$ENDIF}
 end;
 
 procedure TLWPTDependencyTests.TestOpenClause;
@@ -392,6 +464,17 @@ begin
 end;
 
 procedure TLWPTDependencyTests.TestConfiguration;
+{$IFDEF UNIX}
+  procedure RejectInvalidTarget(const AVariable: string);
+  var
+    Run: TLwptResult;
+  begin
+    Run := RunLwpt(['deps', 'main.pas', '--json'], FRoot, [AVariable + '=bad'#$FF]);
+    Expect<Integer>(Run.ExitCode).ToBe(1);
+    Expect<string>(Run.Stdout).ToBe('');
+    Expect<Boolean>(Pos('compiler target is not valid UTF-8', Run.Stderr) > 0).ToBe(True);
+  end;
+{$ENDIF}
 var
   Text, Other: string;
 begin
@@ -412,6 +495,8 @@ begin
     Expect<Boolean>(Pos('"' + Other + '"', Text) > 0).ToBe(True);
   end;
   {$IFDEF UNIX}
+  RejectInvalidTarget('FPC_TARGET_OS');
+  RejectInvalidTarget('FPC_TARGET_CPU');
   Put(FTool + '.cfg', '#IFDEF ' + #$FF + #10'#ENDIF'#10);
   Text := Query(['deps', 'app', '--json']);
   Expect<Integer>(Pos(#$FF, Text)).ToBe(0);
@@ -427,6 +512,8 @@ end;
 
 procedure TLWPTDependencyTests.SetupTests;
 begin
+  Test('restore the entry directory when staging transitive includes', TestStagedIncludes);
+  Test('separate installed family priority from ordinary response order', TestForwardingOrder);
   Test('read compiler path separators on every platform', TestCompilerSeparators);
   Test('flag open clauses and bound alias traversal', TestOpenClause);
   Test('compare the selected files and search order with a real FPC build', TestCompiler);

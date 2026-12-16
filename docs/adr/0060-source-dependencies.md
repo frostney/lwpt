@@ -41,6 +41,12 @@ creates a build session. A compiler adapter without a static search model
 reports a partial result. Generated files reflect the working tree at the
 time of the query.
 
+Use the translated FPC search operands once. When an entry moves to a
+private directory, account for the original unit and include roots without
+creating that directory. A generated forwarding unit follows the selected
+family's priority. Ordinary units and includes follow FPC's response-file
+order, even when the same configuration also supplied a forwarding view.
+
 Scan both `uses` sections and recursive includes with the shared tokenizer.
 A queue permits cycles. Cache token references within this command, keeping
 uses fragments and ordinary files separate. Resolve names again for each

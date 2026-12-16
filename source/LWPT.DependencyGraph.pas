@@ -19,6 +19,7 @@ type
   TLWPTDependencyInputs = record
     Kind, Name, Entry, EntryPath, Profile, Uncertain: string;
     Configurations, CompilerInputs, Prerequisites, Generated: TStringArray;
+    ForwardingPaths: TStringArray;
     View: TLWPTUnitView;
     AssumedTarget: Boolean;
   end;
@@ -315,6 +316,7 @@ var
   I: Integer;
   Directory, Ext, Name: string;
   View: ^TLWPTUnitView;
+  Paths: LWPT.Core.TStringArray;
 begin
   Name := AEdge.Reference.Name;
   for Directory in FUnits do
@@ -341,12 +343,22 @@ begin
       + AEdge.Reference.ExplicitPath);
   end;
   View := @FGraph.Inputs.View;
+  for I := 0 to High(View^.Families) do
+    if SameText(Name, View^.Families[I].Name) then
+    begin
+      { The staged forwarding file precedes ordinary response options.
+        Record the directories that decided the family winner. }
+      Paths := FGraph.Inputs.ForwardingPaths;
+      if Length(Paths) = 0 then Paths := View^.Paths;
+      for Directory in Paths do
+      begin
+        if ExpandFileName(Directory) = View^.Families[I].Directory then Break;
+        AppendUnique(AEdge.Searched, DependencyPath(Directory));
+      end;
+      Exit(Find(AEdge, View^.Families[I].Directory, View^.Selection[I]));
+    end;
   for Directory in FUnits do
   begin
-    for I := 0 to High(View^.Families) do
-      if (Directory = View^.Families[I].Directory)
-        and SameText(Name, View^.Families[I].Name) then
-        Exit(Find(AEdge, Directory, View^.Selection[I]));
     for Ext in Extensions do
     begin
       Result := Find(AEdge, Directory, Name + Ext);

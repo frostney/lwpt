@@ -52,6 +52,12 @@ begin
   for Hook in AHooks do Append(AInputs.Generated, DependencyPath(Hook.Output));
 end;
 
+procedure CheckTargetText(const AValue: string);
+begin
+  if (AValue <> '') and not IsWellFormedTreePath(AValue) then
+    raise ELWPTError.Create('compiler target is not valid UTF-8: ' + EscapeTreePath(AValue));
+end;
+
 function TargetFor(const ADriver: TLWPTCompilerDriver; const AEntry: TLWPTBuildEntry;
   out AAssumed: Boolean): TLWPTTarget;
 begin
@@ -69,11 +75,20 @@ procedure DescribeSearch(const ADriver: TLWPTCompilerDriver;
 var
   Args: LWPT.Core.TStringArray;
   Files: TLWPTOptionFiles;
+  Logical, Staged: TLWPTBuildRequest;
+  Effective: TLWPTUnitView;
   Name: string;
 begin
+  Logical := ARequest;
   if ADriver is TLWPTFPCCompilerDriver then
+  begin
     Args := ADriver.InvocationArguments(
-      TLWPTFPCCompilerDriver(ADriver).InputArguments(ARequest, AOptions))
+      TLWPTFPCCompilerDriver(ADriver).InputArguments(ARequest, AOptions));
+    { FPC has translated every request root into a compiler option.
+      Appending its raw spelling can introduce a different Unix path. }
+    Logical.Inputs.UnitPaths := nil;
+    Logical.Inputs.IncludePaths := nil;
+  end
   else
   begin
     AInputs.Uncertain := 'search order is not described by ' + ADriver.CompilerID;
@@ -85,15 +100,32 @@ begin
       Append(AInputs.Configurations, DependencyPath(Name));
   for Name in ADriver.CacheInputs do Append(AInputs.CompilerInputs, DependencyPath(Name));
   try
-    AInputs.View := ResolveUnitView(ARequest, ADriver.SearchesProjectRoot, Args, Files);
+    AInputs.View := ResolveUnitView(Logical, ADriver.SearchesProjectRoot, Args, Files);
   except
     on E: EManifestError do
     begin
       { Preserve the known search roots when the adapter cannot choose
         a sibling. A consumer must not narrow on this partial view. }
       AInputs.Uncertain := E.Message;
-      AInputs.View := UnitSearchView(ARequest, ADriver.SearchesProjectRoot, Args, Files);
+      AInputs.View := UnitSearchView(Logical, ADriver.SearchesProjectRoot, Args, Files);
     end;
+  end;
+  if (ADriver is TLWPTFPCCompilerDriver) and (AInputs.View.RelocateEntry
+    or AInputs.View.HasInstalledView) then
+  begin
+    { Keep the chosen forwarding units. Reconstruct ordinary compiler
+      lookups with the same implicit paths that staging restores. }
+    AInputs.ForwardingPaths := AInputs.View.Paths;
+    if AInputs.View.RelocateEntry then
+    begin
+      Staged := ARequest;
+      RestoreImplicitPaths(AInputs.View, Staged);
+      Args := ADriver.InvocationArguments(
+        TLWPTFPCCompilerDriver(ADriver).InputArguments(Staged, AOptions));
+    end;
+    Effective := UnitSearchView(Logical, ADriver.SearchesProjectRoot, Args, Files, False);
+    AInputs.View.Paths := Effective.Paths;
+    AInputs.View.Search := Effective.Search;
   end;
   if AInputs.View.Search.Unreadable <> '' then
     raise ELWPTError.Create('cannot read compiler configuration '
@@ -120,6 +152,10 @@ begin
   Driver := ASelection.DriverFor(AEntry.CompilerProfile);
   Result.Profile := ASelection.ResolveProfileName(AEntry.CompilerProfile);
   Target := TargetFor(Driver, AEntry, Result.AssumedTarget);
+  CheckTargetText(Target.OS);
+  CheckTargetText(Target.Architecture);
+  CheckTargetText(Target.ABI);
+  CheckTargetText(Target.Environment);
   Request := Driver.CreateBuildRequestForTarget(AEntry.Source, DeclaredOutputBase(AEntry),
     Target);
   Config := ResolveCfgFile(AManifest);
