@@ -27,7 +27,8 @@ the matching archive from [LWPT releases](https://github.com/frostney/lwpt/relea
 placing its executable on `PATH`. See the [platform support](../contributor/deployment.md)
 reference for supported targets.
 
-The example below uses released **0.8.0** packages. Documentation on `main` can
+[The CLI and native test example](#scaffold-a-cli-with-a-native-test) uses
+released **0.8.0** packages. Documentation on `main` can
 describe newer commands; installed help and release tags identify the version
 you are using. Update dependency pins deliberately and regenerate the lockfile.
 
