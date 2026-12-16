@@ -283,7 +283,8 @@ begin
     APreview^.RequiresMigration := False;
   end
   else if not FHasAuthorRules and (Length(FIncludes) = 0)
-    and (Length(FExcludes) = 0) and (FSkipped = nil) then Exit;
+    and (Length(FExcludes) = 0)
+    and ((FSkipped = nil) or (FSkipped.Count = 0)) then Exit;
   Walk(ARoot, '');
   { Every omitted payload must correspond to a file that was actually
     removed from this snapshot. Never publish an empty placeholder if
@@ -310,11 +311,17 @@ var
       CopyDirTree(ASource, ATarget);
       Exit;
     end;
-    { Compare native names byte for byte, including non-UTF-8 POSIX
-      names. The default table allocates 196613 buckets per dependency. }
-    Skipped := TFPStringHashTable.CreateWith(1021, RSHash);
     Hint := TLWPTPackageFilter.Create(ASource, AIncludes, AExcludes);
     try
+      if not Hint.FHasAuthorRules and (Length(AIncludes) = 0)
+        and (Length(AExcludes) = 0) then
+      begin
+        CopyDirTree(ASource, ATarget);
+        Exit;
+      end;
+      { Compare native names byte for byte, including non-UTF-8 POSIX
+        names. The default table allocates 196613 buckets per dependency. }
+      Skipped := TFPStringHashTable.CreateWith(1021, RSHash);
       Hint.FSkipped := Skipped;
       CopyDirTree(ASource, ATarget, Hint.CopyContents);
     finally

@@ -259,6 +259,13 @@ type
     TFileStream's share modes, except as OpenProtectedFileStream describes
     for shared reads. }
   TLWPTProtectedFileStream = class(THandleStream)
+  private
+    { Only regular files are eligible for payload omission. On Unix,
+      remember what the existing descriptor check established. }
+    {$IFDEF UNIX}
+    FRegular: Boolean;
+    {$ENDIF}
+    function RegularFile: Boolean;
   public
     destructor Destroy; override;
   end;
@@ -934,7 +941,8 @@ begin
   end;
 end;
 
-function CopyFileData(const ASrc, ADst: string; const AContents: Boolean): Boolean;
+function CopyFileData(const ASrc, ADst, ARelative: string;
+  const ACopyContents: TLWPTCopyContents): Boolean;
 var SrcS, DstS: TLWPTProtectedFileStream;
 begin
   Result := False;
@@ -944,7 +952,9 @@ begin
     try
       DstS := OpenProtectedFileStream(ADst, fmCreate);
       try
-        if AContents and (SrcS.Size > 0) then DstS.CopyFrom(SrcS, SrcS.Size);
+        if (not Assigned(ACopyContents) or not SrcS.RegularFile
+          or ACopyContents(ARelative)) and (SrcS.Size > 0) then
+          DstS.CopyFrom(SrcS, SrcS.Size);
       finally
         DstS.Free;
       end;
@@ -959,7 +969,7 @@ end;
 
 function CopyFileContent(const ASrc, ADst: string): Boolean;
 begin
-  Result := CopyFileData(ASrc, ADst, True);
+  Result := CopyFileData(ASrc, ADst, '', nil);
 end;
 
 { True when AChild sits inside (or is) the directory AParent. Both
@@ -1080,8 +1090,8 @@ procedure CopyDirTree(const ASrc, ADst: string;
       end
       else if (Entries[i].Attr and faDirectory) <> 0 then
         CopyRec(S + Name, D + Name, ARelative + Name + '/')
-      else if not CopyFileData(S + Name, D + Name,
-        not Assigned(ACopyContents) or ACopyContents(ARelative + Name)) then
+      else if not CopyFileData(S + Name, D + Name, ARelative + Name,
+        ACopyContents) then
         raise EExtractError.CreateFmt(
           'failed to copy "%s" to "%s"', [S + Name, D + Name]);
     end;
@@ -2658,6 +2668,18 @@ begin
   end;
   {$ENDIF}
   Result := TLWPTProtectedFileStream.Create(Handle);
+  {$IFDEF UNIX}
+  Result.FRegular := FpS_ISREG(Info.st_mode);
+  {$ENDIF}
+end;
+
+function TLWPTProtectedFileStream.RegularFile: Boolean;
+begin
+  {$IFDEF UNIX}
+  Result := FRegular;
+  {$ELSE}
+  Result := Windows.GetFileType(Handle) = FILE_TYPE_DISK;
+  {$ENDIF}
 end;
 
 {$IFDEF UNIX}

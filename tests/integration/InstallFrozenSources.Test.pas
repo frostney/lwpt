@@ -14,6 +14,9 @@ program InstallFrozenSources.Test;
 {$mode delphi}{$H+}
 
 uses
+  {$IFDEF UNIX}
+  BaseUnix,
+  {$ENDIF}
   Classes,
   SysUtils,
 
@@ -33,6 +36,8 @@ type
   TInstallFrozenSources = class(TTestSuite)
   private
     FOriginalDirectory, FScratch: string;
+    FVisited: string;
+    function ObserveFile(const AName: string): Boolean;
     procedure WritePackage(const ADirectory, AName, AManifestSuffix: string);
     function NewWorkspaceProject(const AName: string): string;
     function NewFilteredProject(const AName: string): string;
@@ -49,6 +54,8 @@ type
     procedure SetupTests; override;
     procedure TestAuthorSelection;
     procedure TestCopyPolicy;
+    procedure TestExactControlFile;
+    procedure TestRegularOnly;
     {$IFDEF INSTALL_TESTING}
     procedure TestStagedSelectionChange;
     {$ENDIF}
@@ -366,6 +373,61 @@ begin
 end;
 {$ENDIF}
 
+procedure TInstallFrozenSources.TestExactControlFile;
+var
+  Source, Target: string;
+begin
+  Source := FScratch + '/case-input';
+  Target := FScratch + '/case-output';
+  ForceDirectories(Source + '/empty');
+  WriteTextFile(Source + '/.LWPTIGNORE', 'empty/**');
+  CopyPackageTree(Source, Target, nil, nil, nil, 'sample');
+  Expect<Boolean>(FileExists(Target + '/.LWPTIGNORE')).ToBe(True);
+  Expect<Boolean>(DirectoryExists(Target + '/empty')).ToBe(True);
+end;
+
+function TInstallFrozenSources.ObserveFile(const AName: string): Boolean;
+begin
+  FVisited := FVisited + AName;
+  Result := False;
+end;
+
+procedure TInstallFrozenSources.TestRegularOnly;
+var
+  Source: string;
+  {$IFDEF UNIX}
+  Pipe: LongInt;
+  Failure: string;
+  {$ENDIF}
+begin
+  Source := FScratch + '/types-input';
+  WriteTextFile(Source + '/regular', 'content');
+  FVisited := '';
+  CopyDirTree(Source, FScratch + '/types-output', ObserveFile);
+  Expect<string>(FVisited).ToBe('regular');
+  {$IFDEF UNIX}
+  Source := FScratch + '/fifo-input';
+  ForceDirectories(Source);
+  Expect<Integer>(FpMkfifo(Source + '/pipe', &600)).ToBe(0);
+  { Hold both ends open so the ordinary file open cannot block. }
+  Failure := '';
+  Pipe := FpOpen(Source + '/pipe', O_RDWR or O_NONBLOCK);
+  Expect<Boolean>(Pipe >= 0).ToBe(True);
+  try
+    try
+      CopyDirTree(Source, FScratch + '/fifo-output', ObserveFile);
+    except
+      { Seeking in a pipe can fail. It must never reach the filter. }
+      on E: EExtractError do Failure := E.Message;
+    end;
+  finally
+    FpClose(Pipe);
+  end;
+  Expect<Boolean>((Failure = '') or (Pos('pipe', Failure) > 0)).ToBe(True);
+  Expect<string>(FVisited).ToBe('regular');
+  {$ENDIF}
+end;
+
 procedure TInstallFrozenSources.TestCopyPolicy;
 var
   Includes, Excludes: LWPT.Core.TStringArray;
@@ -555,6 +617,8 @@ end;
 
 procedure TInstallFrozenSources.SetupTests;
 begin
+  Test('require the exact rules filename to prune empty directories', TestExactControlFile);
+  Test('offer only regular files to the content filter', TestRegularOnly);
   Test('skip only excluded payloads and match copy-then-prune hashes', TestCopyPolicy);
   {$IFDEF INSTALL_TESTING}
   Test('never keep empty files when the staged selection changes', TestStagedSelectionChange);
