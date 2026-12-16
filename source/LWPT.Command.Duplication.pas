@@ -17,6 +17,7 @@ uses
   LWPT.Analysis.JSON,
   LWPT.Analysis.Scope,
   LWPT.Duplication,
+  LWPT.Manifest,
   LWPT.OutputRenderer;
 
 function CmdDuplication(const AManifestPath: string;
@@ -29,10 +30,12 @@ var
 begin
   Scope := ResolveAnalysisScope(AManifestPath);
   Report := AnalyzeDuplication(Scope);
+  Scope.Files := Report.Files;
   if AJSON then
   begin
     Metadata := AnalysisMetadataFromScope('duplication',
       DUPLICATION_REPORT_SCHEMA_VERSION, Scope);
+    AddPathConfiguration(Metadata, Scope, acDuplication);
     for ConfigurationIndex := 0 to High(Report.Configurations) do
     begin
       AddAnalysisConfigurationValue(Metadata,

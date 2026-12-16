@@ -52,6 +52,7 @@ type
     Path: string;
     RegionName: string;
     LimitName: string;
+    Pattern: string;
     Observed: Double;
     Limit: Double;
   end;

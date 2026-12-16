@@ -8,7 +8,8 @@ interface
 
 uses
   LWPT.Analysis.Scope,
-  LWPT.Core;
+  LWPT.Core,
+  LWPT.Manifest;
 
 const
   ANALYSIS_ENVELOPE_SCHEMA = PROGRAM_NAME + '.analysis';
@@ -36,6 +37,8 @@ type
     Diagnostics: TStringArray;
   end;
 
+procedure AddPathConfiguration(var AMetadata: TLWPTAnalysisMetadata;
+  const AScope: TLWPTAnalysisScope; const ACommand: TLWPTAnalysisCommand);
 procedure AddAnalysisConfigurationValue(var AMetadata: TLWPTAnalysisMetadata;
   const AProjectName, AName, AValue: string);
 procedure AddAnalysisDiagnostic(var AMetadata: TLWPTAnalysisMetadata;
@@ -220,6 +223,40 @@ begin
   DiagnosticCount := Length(AMetadata.Diagnostics);
   SetLength(AMetadata.Diagnostics, DiagnosticCount + 1);
   AMetadata.Diagnostics[DiagnosticCount] := AMessage;
+end;
+
+procedure AddProjectRules(var AMetadata: TLWPTAnalysisMetadata;
+  const AProject: TLWPTAnalysisProject; const APolicy: TLWPTAnalysisPolicy);
+var
+  Index: Integer;
+  Setting: TLWPTAnalysisSetting;
+  Prefix, Value: string;
+begin
+  for Index := 0 to High(APolicy.Rules) do
+  begin
+    { Metadata is sorted by key. Preserve declaration order explicitly. }
+    Prefix := AMetadata.CommandName + '.paths[' + IntToStr(Index) + '].';
+    AddAnalysisConfigurationValue(AMetadata, AProject.Name,
+      Prefix + 'pattern', APolicy.Rules[Index].Pattern);
+    for Setting := Low(Setting) to High(Setting) do
+      if APolicy.Rules[Index].Values[Setting] >= 0 then
+      begin
+        if Setting = alsExclude then
+          Value := LowerCase(BoolToStr(APolicy.Rules[Index].Values[Setting] = 1, True))
+        else Value := IntToStr(APolicy.Rules[Index].Values[Setting]);
+        AddAnalysisConfigurationValue(AMetadata, AProject.Name,
+          Prefix + AnalysisSettingName(Setting), Value);
+      end;
+  end;
+end;
+
+procedure AddPathConfiguration(var AMetadata: TLWPTAnalysisMetadata;
+  const AScope: TLWPTAnalysisScope; const ACommand: TLWPTAnalysisCommand);
+var
+  Project: TLWPTAnalysisProject;
+begin
+  for Project in AScope.Projects do
+    AddProjectRules(AMetadata, Project, Project.Configuration.Policies[ACommand]);
 end;
 
 function AnalysisMetadataFromScope(const ACommandName: string;

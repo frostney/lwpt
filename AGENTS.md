@@ -268,14 +268,26 @@ Generated from the same immutable structural registry used by manifest validatio
   - `include`: array of strings; optional; default: `empty`; invalid values are errors. Analysis-scope additions.
   - `exclude`: array of strings; optional; default: `empty`; invalid values are errors. Analysis-scope subtraction.
 - `[health]` — table; all manifests; invalid values are errors; unknown keys are errors. Optional complexity and hotspot limits.
+  - `paths`: table; optional; default: `unset`; invalid values are errors. Patterns start at the declaring manifest. The last match per field wins among folders and globs.
   - `max-routine-cyclomatic`: integer; optional; default: `unset`; invalid values are errors. Non-negative routine cyclomatic limit.
   - `max-routine-cognitive`: integer; optional; default: `unset`; invalid values are errors. Non-negative routine cognitive limit.
   - `max-file-cyclomatic`: integer; optional; default: `unset`; invalid values are errors. Non-negative file cyclomatic limit.
   - `max-file-cognitive`: integer; optional; default: `unset`; invalid values are errors. Non-negative file cognitive limit.
   - `max-hotspot-score`: integer; optional; default: `unset`; invalid values are errors. Integer hotspot limit from 0 to 100.
+- `[health.paths."<pattern>"]` — table; all manifests; invalid values are errors; unknown keys are errors. Per-file overrides for health. A literal file wins over a matching folder or glob.
+  - `max-routine-cyclomatic`: integer; optional; default: `inherit`; invalid values are errors. Non-negative routine cyclomatic limit.
+  - `max-routine-cognitive`: integer; optional; default: `inherit`; invalid values are errors. Non-negative routine cognitive limit.
+  - `max-file-cyclomatic`: integer; optional; default: `inherit`; invalid values are errors. Non-negative file cyclomatic limit.
+  - `max-file-cognitive`: integer; optional; default: `inherit`; invalid values are errors. Non-negative file cognitive limit.
+  - `max-hotspot-score`: integer; optional; default: `inherit`; invalid values are errors. Integer hotspot limit from 0 to 100.
+  - `exclude`: boolean; optional; default: `inherit`; invalid values are errors. Omit matching files from this command only.
 - `[duplication]` — table; all manifests; invalid values are errors; unknown keys are ignored. Token-clone floor and optional percentage limit.
-  - `minimum-tokens`: integer; optional; default: `100`; invalid values are errors. Clone floor; minimum accepted value is 25.
+  - `paths`: table; optional; default: `unset`; invalid values are errors. Patterns start at the declaring manifest. The last match per field wins among folders and globs.
   - `maximum-percent`: integer; optional; default: `unset`; invalid values are errors. Integer duplication limit from 0 to 100.
+  - `minimum-tokens`: integer; optional; default: `100`; invalid values are errors. Clone floor; minimum accepted value is 25.
+- `[duplication.paths."<pattern>"]` — table; all manifests; invalid values are errors; unknown keys are errors. Per-file clone floor and exclusion. The percentage remains project-wide.
+  - `minimum-tokens`: integer; optional; default: `inherit`; invalid values are errors. Clone floor; minimum accepted value is 25.
+  - `exclude`: boolean; optional; default: `inherit`; invalid values are errors. Omit matching files from this command only.
 - `[test]` — table; all manifests; invalid values are ignored as absent; unknown keys are ignored. Test compiler and scheduler policy.
   - `bail`: integer; optional; default: `0`; invalid values are errors. Non-negative failure count; zero runs the full queue.
   - `flags`: array of strings; optional; default: `empty`; root manifest only; invalid values are errors. Ordered test compiler arguments.

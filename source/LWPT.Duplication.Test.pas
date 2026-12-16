@@ -35,6 +35,7 @@ type
     procedure TestRepetitiveSourceCompletesWithinPracticalBound;
     procedure TestGroupsMaximalNonOverlappingOccurrences;
     procedure TestConfiguredMinimumIncludesExactBoundary;
+    procedure TestPerPathMinimumAndRatio;
     procedure TestThresholdIsOptionalAndStrictlyExceeded;
     procedure TestManifestRejectsMinimumBelowFloor;
     procedure TestManifestRejectsNonIntegerMinimum;
@@ -312,6 +313,49 @@ begin
   Expect<Boolean>(Report.ThresholdFailed).ToBe(False);
 end;
 
+procedure TDuplicationTests.TestPerPathMinimumAndRatio;
+var
+  Baseline, Report: TLWPTDuplicationReport;
+begin
+  CreateProject('base', '[duplication]'#10'minimum-tokens = 25'#10,
+    [BODY_ONE, BODY_TWO, BODY_ONE]);
+  Baseline := RunProject('base');
+  CreateProject('limited',
+    '[duplication]'#10'minimum-tokens = 200'#10'maximum-percent = 0'#10
+    + '[duplication.paths."source/program1.lpr"]'#10'minimum-tokens = 1000'#10
+    + '[duplication.paths."source"]'#10'minimum-tokens = 25'#10
+    + '[duplication.paths."source/program4.lpr"]'#10'exclude = true'#10,
+    [BODY_ONE, BODY_TWO, BODY_ONE, BODY_TWO]);
+  Report := RunProject('limited');
+  Expect<Integer>(Length(Report.Files)).ToBe(3);
+  Expect<Integer>(Length(Report.Groups)).ToBe(1);
+  Expect<Integer>(Length(Report.Groups[0].Occurrences)).ToBe(2);
+  Expect<string>(Report.Groups[0].Occurrences[0].FileName).ToBe(
+    'source/program2.lpr');
+  Expect<Int64>(Report.TotalTokens).ToBe(Baseline.TotalTokens);
+  Expect<Int64>(Report.DuplicateTokens).ToBe(Report.Groups[0].TokenCount);
+  Expect<Boolean>(Report.ThresholdFailed).ToBe(True);
+  Expect<Boolean>(Pos(' of ' + IntToStr(Report.TotalTokens) + ' tokens',
+    Report.Diagnostics[0]) > 0).ToBe(True);
+  Expect<Boolean>(Pos('minimum-tokens 25', DuplicationReportHuman(Report)) > 0)
+    .ToBe(True);
+  Expect<Boolean>(Pos('"rule":"source"', DuplicationReportJSON(Report)) > 0)
+    .ToBe(True);
+
+  CreateProject('cross', '[duplication.paths."source/program1.lpr"]'#10
+    + 'minimum-tokens = 25'#10'[duplication.paths."source/nested"]'#10
+    + 'minimum-tokens = 25'#10, [BODY_ONE]);
+  ForceDirectories(ProjectPath('cross') + '/source/nested');
+  WriteText(ProjectPath('cross') + '/source/nested/other.lpr', BODY_TWO);
+  Report := RunProject('cross');
+  Expect<Integer>(Length(Report.Groups)).ToBe(1);
+  Expect<Integer>(Length(Report.Groups[0].Occurrences)).ToBe(2);
+  CreateProject('huge', '[duplication.paths."source"]'#10
+    + 'minimum-tokens = 2147483647'#10, [BODY_ONE, BODY_TWO]);
+  Report := RunProject('huge');
+  Expect<Integer>(Length(Report.Groups)).ToBe(0);
+end;
+
 procedure TDuplicationTests.TestManifestRejectsMinimumBelowFloor;
 var
   Raised: Boolean;
@@ -520,6 +564,8 @@ begin
     TestRepetitiveSourceCompletesWithinPracticalBound);
   Test('groups maximal non-overlapping occurrences deterministically',
     TestGroupsMaximalNonOverlappingOccurrences);
+  Test('applies each occurrence minimum and counts only included files',
+    TestPerPathMinimumAndRatio);
   Test('includes matches exactly at the configured minimum',
     TestConfiguredMinimumIncludesExactBoundary);
   Test('is report-only unless a strict maximum is configured',

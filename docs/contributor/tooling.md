@@ -449,8 +449,29 @@ percentage is strictly greater than that value. Without a maximum it is
 report-only. Root settings are inherited by workspaces; a workspace's own
 `[duplication]` table replaces them. The root maximum gates the complete scope,
 while workspace maxima also gate duplication internal to that package.
-`[analysis].include` and `[analysis].exclude` remain the single source-selection
-policy shared with `lwpt health`.
+The two commands first select the same files using `[analysis]`. Then
+each command applies its own path rules.
+
+```toml
+[duplication.paths."src/adapters"]
+minimum-tokens = 50
+
+[duplication.paths."src/generated/**"]
+exclude = true
+```
+
+Paths follow the [health matching and inheritance rules](../user/health.md#limits-for-a-file-or-folder).
+Each occurrence has to reach its own `minimum-tokens`, including occurrences
+in different folders. LWPT compares all included files together. It shows a
+matching path rule and its minimum beside the occurrence. In JSON, each
+occurrence has `minimumTokens` and `rule`, which is empty for a project default.
+The envelope lists the included files and the ordered rules in `configuration`.
+
+An excluded file contributes neither duplicate nor total tokens. Raising a
+minimum leaves all tokens in the denominator while removing matches below
+that minimum from the numerator. A failing diagnostic reports both counts.
+`maximum-percent` is a project setting. Putting it inside a path rule is an
+error. Duplication exclusions leave `lwpt health` unchanged.
 
 Human output is the default. `--json` writes the versioned shared analysis
 envelope plus a duplication-owned payload containing effective project policy,

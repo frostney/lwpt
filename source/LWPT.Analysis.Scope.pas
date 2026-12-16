@@ -7,15 +7,21 @@ unit LWPT.Analysis.Scope;
 interface
 
 uses
-  LWPT.Core;
+  LWPT.Core,
+  LWPT.Manifest;
 
 type
   TLWPTAnalysisConfiguration = record
     Includes: TStringArray;
     Excludes: TStringArray;
+    Policies: array[TLWPTAnalysisCommand] of TLWPTAnalysisPolicy;
+    FromRoot: set of TLWPTAnalysisCommand;
   end;
 
   TLWPTAnalysisFile = record
+    ProjectIndex: Integer;
+    Values: TLWPTAnalysisValues;
+    Patterns: array[TLWPTAnalysisSetting] of string;
     ProjectName: string;
     AbsolutePath: string;
     ProjectRelativePath: string;
@@ -42,6 +48,8 @@ type
     Files: TLWPTAnalysisFileArray;
   end;
 
+function CommandFiles(const AScope: TLWPTAnalysisScope;
+  const ACommand: TLWPTAnalysisCommand): TLWPTAnalysisFileArray;
 function ResolveAnalysisScope(const AManifestPath: string):
   TLWPTAnalysisScope;
 function IsPascalAnalysisSource(const APath: string): Boolean;
@@ -52,8 +60,7 @@ uses
   Classes,
   SysUtils,
 
-  LWPT.BuildSession,
-  LWPT.Manifest;
+  LWPT.BuildSession;
 
 function IsPascalAnalysisSource(const APath: string): Boolean;
 var
@@ -80,8 +87,18 @@ end;
 
 function EffectiveConfiguration(const ARoot, AProject: TManifest;
   const AIsRoot: Boolean): TLWPTAnalysisConfiguration;
+var
+  Command: TLWPTAnalysisCommand;
 begin
   Result := Default(TLWPTAnalysisConfiguration);
+  for Command := Low(Command) to High(Command) do
+    if AIsRoot or AProject.AnalysisPolicies[Command].Configured then
+      Result.Policies[Command] := AProject.AnalysisPolicies[Command]
+    else
+    begin
+      Include(Result.FromRoot, Command);
+      Result.Policies[Command] := ARoot.AnalysisPolicies[Command];
+    end;
   if AIsRoot or AProject.AnalysisConfigured then
   begin
     Result.Includes := CopyStrings(AProject.AnalysisIncludes);
@@ -120,6 +137,57 @@ begin
   Result := not PatternHasGlob(CleanPattern)
     and (Copy(ARelativePath, 1, Length(CleanPattern) + 1)
       = CleanPattern + '/');
+end;
+
+procedure ApplyRules(var AFile: TLWPTAnalysisFile;
+  const APolicy: TLWPTAnalysisPolicy; const AInherited: Boolean);
+var
+  Exact: set of TLWPTAnalysisSetting;
+  IsExact: Boolean;
+  Path: string;
+  Rule: TLWPTAnalysisPathRule;
+  Setting: TLWPTAnalysisSetting;
+begin
+  AFile.Values := APolicy.Defaults;
+  if AInherited then Path := AFile.RootRelativePath
+  else Path := AFile.ProjectRelativePath;
+  Exact := [];
+  for Rule in APolicy.Rules do
+  begin
+    if not PatternMatches(Path, Rule.Pattern) then Continue;
+    IsExact := not PatternHasGlob(Rule.Pattern)
+      and (StringReplace(Rule.Pattern, '\', '/', [rfReplaceAll]) = Path);
+    { Each field is independent. A later folder can supply a different
+      limit without undoing an exact filename's exception. }
+    for Setting := Low(Setting) to High(Setting) do
+      if (Rule.Values[Setting] >= 0) and (IsExact or not (Setting in Exact)) then
+      begin
+        AFile.Values[Setting] := Rule.Values[Setting];
+        AFile.Patterns[Setting] := Rule.Pattern;
+        if IsExact then Include(Exact, Setting);
+      end;
+  end;
+end;
+
+function CommandFiles(const AScope: TLWPTAnalysisScope;
+  const ACommand: TLWPTAnalysisCommand): TLWPTAnalysisFileArray;
+var
+  Count, FileIndex: Integer;
+  Item: TLWPTAnalysisFile;
+begin
+  Result := nil;
+  SetLength(Result, Length(AScope.Files));
+  Count := 0;
+  for FileIndex := 0 to High(AScope.Files) do
+  begin
+    Item := AScope.Files[FileIndex];
+    with AScope.Projects[Item.ProjectIndex].Configuration do
+      ApplyRules(Item, Policies[ACommand], ACommand in FromRoot);
+    if Item.Values[alsExclude] = 1 then Continue;
+    Result[Count] := Item;
+    Inc(Count);
+  end;
+  SetLength(Result, Count);
 end;
 
 function MatchesAny(const ARelativePath: string;
@@ -352,6 +420,7 @@ begin
         end;
       end;
       if OwnerIndex <> ProjectIndex then Continue;
+      AScope.Projects[ProjectIndex].Files[FileIndex].ProjectIndex := ProjectIndex;
       AScope.Projects[ProjectIndex].Files[KeepCount] :=
         AScope.Projects[ProjectIndex].Files[FileIndex];
       Inc(KeepCount);
