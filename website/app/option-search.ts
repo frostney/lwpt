@@ -1,10 +1,16 @@
 import type { StaticOptions } from 'fumadocs-core/search/client'
 
 function options(text: string) {
-  // A pasted argument can itself contain double hyphens (test--output.json).
   const flags = new Set<string>()
-  for (const [, flag] of text.matchAll(/(?:^|[\s([{"'`,|])(--[a-z][a-z0-9-]*)(?![\w-])/gi))
-    flags.add(flag.toLowerCase())
+  // Docs join options with slashes. Skip paths and file extensions in
+  // pasted arguments, while allowing a period at the end of a sentence.
+  for (const [, group] of text.matchAll(/(?:^|[\s([{"'`,|])(--[\w./-]+)/g)) {
+    for (const token of group.split('/')) {
+      const flag = /^(--[a-z][a-z0-9-]*)\.?$/i.exec(token)?.[1]
+      if (!flag) break
+      flags.add(flag.toLowerCase())
+    }
+  }
   return flags
 }
 

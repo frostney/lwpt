@@ -31,10 +31,27 @@ test('match whole options, including several in one query', async () => {
 })
 
 test('filenames with double hyphens do not add options', async () => {
-  for (const query of ['test --report test--output.json', 'test --report=ci--tests.json'])
+  for (const query of ['test --report test--output.json', 'test --report=ci--tests.json',
+    'test --report="--output.json"', 'test --report "build/results --ci.json"'])
     assert.equal((await results(query, [...notes, guide]))[0], guide.url)
-  for (const word of ['test--report', 'logs/--report', '--report_file'])
+  for (const word of ['test--report', 'logs/--report', '--report_file', '"--output.json"', 'build/results --ci.json'])
     assert.equal(optionSearch(word), undefined)
+})
+
+test('a slash between options preserves both names in the index', async () => {
+  const reference = { title: 'Architecture', url: '/docs/contributor/architecture/',
+    content: 'Verify with --key-id/--public-key.' }
+  const prose = { title: 'Public key', url: '/docs/user/keys/', content: 'The public key' }
+  for (const query of ['--public-key', '--key-id --public-key'])
+    assert.equal((await results(query, [prose, reference]))[0], reference.url)
+})
+
+test('relevance still orders guides that share an option', async () => {
+  const specific = { title: 'Test report', url: '/docs/user/report/', content: 'test --report' }
+  const indexes = [guide, specific]
+  const usual = await results('test --report', indexes, {})
+  assert.deepEqual(usual, [specific.url, guide.url])
+  assert.deepEqual(await results('test --report', indexes), usual)
 })
 
 test('ordinary words and unknown options keep the standard ranking', async () => {
