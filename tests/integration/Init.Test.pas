@@ -858,6 +858,17 @@ var
     Expect<string>(ReadRawFileText(Entry)).ToBe(Original);
   end;
 
+  procedure RefuseSearchDirectory(const AName: string);
+  var
+    Path: string;
+  begin
+    Path := AName + '/main.pas';
+    ForceDirectories(Root + '/' + AName);
+    WriteRawFileText(Root + '/' + Path, Original);
+    Refuse(['init', '--from', Path]);
+    Expect<string>(ReadRawFileText(Root + '/' + Path)).ToBe(Original);
+  end;
+
 begin
   Root := ExtractFileDir(FScratch) + '/from-conflict';
   Entry := Root + '/src/main.pas';
@@ -867,6 +878,19 @@ begin
   WriteRawFileText(Root + '/src/part.pas',
     'unit part; interface implementation end.');
   WriteRawFileText(Root + '/src/name.txt', Original);
+  WriteRawFileText(Root + '/' + LWPT_DIR, 'existing file');
+  Refuse(['init', '--from', 'src/main.pas']);
+  Expect<string>(ReadRawFileText(Root + '/' + LWPT_DIR)).ToBe('existing file');
+  Expect<Boolean>(SysUtils.DeleteFile(Root + '/' + LWPT_DIR)).ToBe(True);
+  {$IFDEF UNIX}
+  Expect<Integer>(FpSymlink(PChar(Root + '/src'), PChar(Root + '/' + LWPT_DIR))).ToBe(0);
+  Refuse(['init', '--from', 'src/main.pas']);
+  Expect<Integer>(FpUnlink(PChar(Root + '/' + LWPT_DIR))).ToBe(0);
+  RefuseSearchDirectory('src*wildcard');
+  {$ENDIF}
+  RefuseSearchDirectory('src;extras');
+  RefuseSearchDirectory('=sources');
+  RefuseSearchDirectory('src$FPCTARGET');
   WriteRawFileText(Root + '/build', 'unrelated file');
   Refuse(['init', '--from', 'src/main.pas']);
   Expect<string>(ReadRawFileText(Root + '/build')).ToBe('unrelated file');

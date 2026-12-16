@@ -380,6 +380,21 @@ begin
   if not TakeSymbol(';') then Reject;
 end;
 
+{ The manifest can round-trip a directory that -Fu and -Fi would split
+  or reinterpret. Reuse the compiler input reader before writing files. }
+procedure CheckProgramUnitPath(const AUnitDir: string);
+var
+  Paths: TStringArray;
+  Unbounded: string;
+begin
+  Paths := nil;
+  Unbounded := '';
+  AppendCompilerSearchDirectories(['-Fu' + AUnitDir], Paths, Unbounded);
+  if (Unbounded <> '') or (Length(Paths) <> 1) or (Paths[0] <> AUnitDir) then
+    raise EManifestError.CreateFmt(
+      '--from cannot use "%s" as a literal compiler search directory', [AUnitDir]);
+end;
+
 function ProgramManifest(const ACWD, ASource: string;
   const AFiles: TLWPTScaffoldFiles): string;
 var
@@ -395,6 +410,7 @@ begin
   if not ValidPackageName(Entry) or (Entry[1] = '-') then Entry := 'app';
   UnitDir := CanonicalTreeHashPath(ExtractFileDir(ASource), PathDelim);
   if UnitDir = '' then UnitDir := '.';
+  CheckProgramUnitPath(UnitDir);
   Result := ManifestBody(DefaultProjectName(ACWD), DEFAULT_VERSION, UnitDir,
     Entry, ASource, DEFAULT_BUILD_DIR + '/' + Entry);
 end;
@@ -419,6 +435,15 @@ begin
   Executable := Executable + '.exe';
   {$ENDIF}
   RequireFilePath(Executable);
+end;
+
+procedure CheckProjectDirectory(const AProjectRoot, ADirectory: string;
+  const AFiles: TLWPTScaffoldFiles);
+begin
+  ValidateWritePath(AProjectRoot, ADirectory, 'project directory');
+  if FileExists(ADirectory) then
+    raise EManifestError.CreateFmt('project directory "%s" is a file', [ADirectory]);
+  if DirectoryExists(ADirectory) then AFiles.EnsureDirectory(ADirectory);
 end;
 
 procedure AdoptExistingProject(const ACWD, ASource: string);
@@ -453,12 +478,8 @@ begin
       if (Length(Man.BuildEntries) <> 1)
          or (Man.BuildEntries[0].Source <> ASource) then
         raise EManifestError.Create('cannot preserve the --from path in the manifest');
-      ValidateWritePath(ACWD, DEFAULT_BUILD_DIR, 'build output directory');
-      if FileExists(DEFAULT_BUILD_DIR) then
-        raise EManifestError.CreateFmt('build output directory "%s" is a file',
-          [DEFAULT_BUILD_DIR]);
-      if DirectoryExists(DEFAULT_BUILD_DIR) then
-        Files.EnsureDirectory(DEFAULT_BUILD_DIR);
+      CheckProjectDirectory(ACWD, DEFAULT_BUILD_DIR, Files);
+      CheckProjectDirectory(ACWD, LWPT_DIR, Files);
       CheckProgramDestinations(Man.BuildEntries[0]);
     end
     else

@@ -46,7 +46,9 @@ On Windows, run `.\build\main.exe`. The first command only adds a manifest
 and missing ignore rules. It needs no compiler and never runs your program.
 Use a project-relative `.pas`, `.pp`, `.lpr` or `.dpr` file with an explicit
 `program` declaration. Keep it outside `build/`, `.git/` and `.lwpt/`.
-Linked paths and parent traversal are refused.
+Use a literal source directory. For example, `src;extras` names two
+compiler search paths. LWPT refuses such directories, linked paths and
+parent traversal. Existing `build/` and `.lwpt/` must be ordinary directories.
 
 The new package uses the directory name when valid. The source directory
 becomes the unit search path. The filename stem names the build entry and
