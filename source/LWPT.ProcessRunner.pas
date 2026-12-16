@@ -52,12 +52,16 @@ type
       AAcknowledgementDeadline: QWord);
     procedure Cancel;
     procedure CompleteCancel;
+    { For an owner cancelling before Communicate starts. }
+    procedure CancelAndReap;
     property UsedStandardInputWriter: Boolean
       read FUsedStandardInputWriter;
   end;
 
+function ManagedProcessRunning(const AProcess: TProcess): Boolean;
 function DefaultProcessRunOptions(const AOperationName: string):
   TLWPTProcessRunOptions;
+procedure CancelProcessAndReap(AProcess: TProcess; ATree: TLWPTProcessTree);
 
 implementation
 
@@ -452,6 +456,17 @@ begin
   end;
 end;
 
+function ManagedProcessRunning(const AProcess: TProcess): Boolean;
+begin
+  {$IFDEF MSWINDOWS}
+  { An exited process may legitimately return STILL_ACTIVE (259). Check
+    the handle and let TProcess preserve the actual exit code on success. }
+  Result := not AProcess.WaitOnExit(0);
+  {$ELSE}
+  Result := AProcess.Running;
+  {$ENDIF}
+end;
+
 function DefaultProcessRunOptions(const AOperationName: string):
   TLWPTProcessRunOptions;
 begin
@@ -547,14 +562,98 @@ begin
   end;
 end;
 
+{ A Unix process group can include a zombie until the direct child is
+  reaped. Join the tree concurrently with the owner's pipe drain and
+  Running checks, including cancellation before communication starts. }
+function TerminateAndDrain(AProcess: TProcess; ATree: TLWPTProcessTree;
+  const AOptions: TLWPTProcessRunOptions;
+  var AStandardOutput, AStandardError: string;
+  var AOutputExceeded, AErrorExceeded: Boolean): string;
+var
+  TerminationThread: TLWPTProcessTerminationThread;
+  DirectChildDeadline: QWord;
+
+  procedure Drain;
+  begin
+    if not (poUsePipes in AProcess.Options) then Exit;
+    DrainPipe(AProcess.Output, AStandardOutput,
+      AOptions.MaximumStandardOutputBytes, AOutputExceeded,
+      AOptions.OnOutputChunk, False, AOptions.DiscardCapturedOutput);
+    if AOptions.SeparateStandardError then
+      DrainPipe(AProcess.Stderr, AStandardError,
+        AOptions.MaximumStandardErrorBytes, AErrorExceeded,
+        AOptions.OnOutputChunk, True, AOptions.DiscardCapturedOutput);
+  end;
+
+begin
+  Result := '';
+  TerminationThread := TLWPTProcessTerminationThread.Create(ATree);
+  try
+    TerminationThread.StartTermination;
+    while ManagedProcessRunning(AProcess) do
+    begin
+      Drain;
+      if TerminationThread.IsDone then
+      begin
+        Result := TerminationThread.ErrorMessage;
+        { One direct fallback, bounded even when tree termination failed. }
+        try
+          ATree.TryTerminateDirectChild;
+        except
+          on E: Exception do
+            if Result = '' then Result := E.Message;
+        end;
+        DirectChildDeadline := GetTickCount64
+          + PROCESS_RUNNER_DIRECT_CHILD_EXIT_MILLISECONDS;
+        while ManagedProcessRunning(AProcess) and (GetTickCount64 < DirectChildDeadline) do
+        begin
+          Drain;
+          Sleep(PROCESS_RUNNER_POLL_MILLISECONDS);
+        end;
+        if ManagedProcessRunning(AProcess) then
+          raise ELWPTProcessRunnerError.Create(
+            'direct child remained live after process-tree termination');
+        Break;
+      end;
+      Sleep(PROCESS_RUNNER_POLL_MILLISECONDS);
+    end;
+    TerminationThread.WaitForCompletion;
+    if Result = '' then Result := TerminationThread.ErrorMessage;
+  finally
+    TerminationThread.Free;
+  end;
+end;
+
+procedure CancelProcessAndReap(AProcess: TProcess; ATree: TLWPTProcessTree);
+var
+  Options: TLWPTProcessRunOptions;
+  IgnoredOutput, IgnoredError, Failure: string;
+  OutputExceeded, ErrorExceeded: Boolean;
+begin
+  Options := DefaultProcessRunOptions('cancellation');
+  Options.DiscardCapturedOutput := True;
+  Options.SeparateStandardError := not (poStderrToOutPut in AProcess.Options);
+  OutputExceeded := False;
+  ErrorExceeded := False;
+  Failure := TerminateAndDrain(AProcess, ATree, Options, IgnoredOutput,
+    IgnoredError, OutputExceeded, ErrorExceeded);
+  if Failure <> '' then
+    raise ELWPTProcessRunnerError.Create(
+      'could not terminate process tree: ' + Failure);
+end;
+
+procedure TLWPTDuplexProcessRunner.CancelAndReap;
+begin
+  if FStarted then CancelProcessAndReap(FProcess, FProcessTree);
+end;
+
 function TLWPTDuplexProcessRunner.Communicate(
   const AStandardInput: string; const AOptions: TLWPTProcessRunOptions;
   out AStandardOutput, AStandardError: string): Integer;
 var
   FailureMessage, TerminationFailure: string;
-  DirectChildDeadline, StartedAt: QWord;
+  StartedAt: QWord;
   StandardErrorExceeded, StandardOutputExceeded: Boolean;
-  TerminationThread: TLWPTProcessTerminationThread;
   TimedOut: Boolean;
   WriterAbandoned: Boolean;
   Writer: TLWPTPipeWriter;
@@ -571,7 +670,6 @@ begin
   StandardErrorExceeded := False;
   WriterAbandoned := False;
   Writer := nil;
-  TerminationThread := nil;
   try
     if AStandardInput <> '' then
       try
@@ -608,7 +706,7 @@ begin
             FailureMessage := 'could not close original standard-input '
               + 'handle: ' + E.Message;
       end;
-      while FProcess.Running do
+      while ManagedProcessRunning(FProcess) do
       begin
         if FailureMessage <> '' then Break;
         DrainPipe(FProcess.Output, AStandardOutput,
@@ -644,58 +742,9 @@ begin
       if TimedOut or (FailureMessage <> '') then
       begin
         if Assigned(Writer) then Writer.RequestCancellation;
-        TerminationThread := TLWPTProcessTerminationThread.Create(
-          FProcessTree);
-        TerminationThread.StartTermination;
-        while FProcess.Running do
-        begin
-          DrainPipe(FProcess.Output, AStandardOutput,
-            AOptions.MaximumStandardOutputBytes, StandardOutputExceeded,
-            AOptions.OnOutputChunk, False, AOptions.DiscardCapturedOutput);
-          if AOptions.SeparateStandardError then
-            DrainPipe(FProcess.Stderr, AStandardError,
-              AOptions.MaximumStandardErrorBytes, StandardErrorExceeded,
-              AOptions.OnOutputChunk, True, AOptions.DiscardCapturedOutput);
-          if TerminationThread.IsDone then
-          begin
-            TerminationFailure := TerminationThread.ErrorMessage;
-            { Terminate normally leaves no direct child. If it returned an
-              error while that child is still live, make one direct bounded
-              fallback instead of polling forever. The writer was already
-              cancelled and closes stdin after its bounded join. }
-            try
-              FProcess.Terminate(1);
-            except
-              on E: Exception do
-                if TerminationFailure = '' then
-                  TerminationFailure := E.Message;
-            end;
-            DirectChildDeadline := GetTickCount64
-              + PROCESS_RUNNER_DIRECT_CHILD_EXIT_MILLISECONDS;
-            while FProcess.Running
-              and (GetTickCount64 < DirectChildDeadline) do
-            begin
-              DrainPipe(FProcess.Output, AStandardOutput,
-                AOptions.MaximumStandardOutputBytes,
-                StandardOutputExceeded, AOptions.OnOutputChunk, False,
-                AOptions.DiscardCapturedOutput);
-              if AOptions.SeparateStandardError then
-                DrainPipe(FProcess.Stderr, AStandardError,
-                  AOptions.MaximumStandardErrorBytes,
-                  StandardErrorExceeded, AOptions.OnOutputChunk, True,
-                  AOptions.DiscardCapturedOutput);
-              Sleep(PROCESS_RUNNER_POLL_MILLISECONDS);
-            end;
-            if FProcess.Running then
-              raise ELWPTProcessRunnerError.Create(
-                'direct child remained live after process-tree termination');
-            Break;
-          end;
-          Sleep(PROCESS_RUNNER_POLL_MILLISECONDS);
-        end;
-        TerminationThread.WaitForCompletion;
-        if TerminationFailure = '' then
-          TerminationFailure := TerminationThread.ErrorMessage;
+        TerminationFailure := TerminateAndDrain(FProcess, FProcessTree,
+          AOptions, AStandardOutput, AStandardError, StandardOutputExceeded,
+          StandardErrorExceeded);
       end;
       DrainPipe(FProcess.Output, AStandardOutput,
         AOptions.MaximumStandardOutputBytes, StandardOutputExceeded,
@@ -704,7 +753,7 @@ begin
         DrainPipe(FProcess.Stderr, AStandardError,
           AOptions.MaximumStandardErrorBytes, StandardErrorExceeded,
           AOptions.OnOutputChunk, True, AOptions.DiscardCapturedOutput);
-      if not FProcess.Running then FProcess.WaitOnExit;
+      { The final poll or cancellation has already reaped the child. }
     finally
       if Assigned(Writer) then
         WriterAbandoned := not Writer.CancelAndJoin;
@@ -727,7 +776,6 @@ begin
         'could not write process standard input: ' + Writer.ErrorMessage);
     Result := NormalisedExitCode(FProcess);
   finally
-    TerminationThread.Free;
     if WriterAbandoned then
     begin
       QuarantinePipeWriter(Writer);

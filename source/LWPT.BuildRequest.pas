@@ -132,6 +132,8 @@ function DefaultBuildRequest: TLWPTBuildRequest;
 function DefaultBuildResult: TLWPTBuildResult;
 function DefaultCompilerCapabilities: TLWPTCompilerCapabilities;
 function DefaultCompilerProbeRequest: TLWPTCompilerProbeRequest;
+function TargetRunsOnHost(const ATarget: TLWPTTarget;
+  const AHostOS, AHostArchitecture: string): Boolean;
 function IsWindowsOperatingSystem(const AOS: string): Boolean;
 procedure ValidateCompilerProbeRequest(
   const ARequest: TLWPTCompilerProbeRequest);
@@ -162,6 +164,29 @@ uses
 
   Semver,
   TOML;
+
+function TargetRunsOnHost(const ATarget: TLWPTTarget;
+  const AHostOS, AHostArchitecture: string): Boolean;
+var
+  OSMatches, ArchitectureMatches: Boolean;
+begin
+  OSMatches := SameText(ATarget.OS, AHostOS)
+    or (IsWindowsOperatingSystem(ATarget.OS)
+        and IsWindowsOperatingSystem(AHostOS));
+  ArchitectureMatches := SameText(ATarget.Architecture,
+    AHostArchitecture)
+    or ((SameText(ATarget.Architecture, 'i386')
+         or SameText(ATarget.Architecture, 'x86'))
+        and (SameText(AHostArchitecture, 'i386')
+             or SameText(AHostArchitecture, 'x86')))
+    { WOW64 makes a 32-bit Windows executable a native-runnable host
+      artifact on 64-bit x86 Windows. }
+    or (OSMatches and IsWindowsOperatingSystem(AHostOS)
+        and (SameText(ATarget.Architecture, 'i386')
+             or SameText(ATarget.Architecture, 'x86'))
+        and SameText(AHostArchitecture, 'x86_64'));
+  Result := OSMatches and ArchitectureMatches;
+end;
 
 function IsWindowsOperatingSystem(const AOS: string): Boolean;
 begin

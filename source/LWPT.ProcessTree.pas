@@ -75,11 +75,12 @@ type
       AAcknowledgementDeadline: QWord);
     procedure WaitForForwardedTermination(const ADeadline,
       AFinalReapDeadline: QWord);
-    procedure TryTerminateDirectChild;
     {$IFDEF MSWINDOWS}
     procedure TerminateCreatedProcess;
     {$ENDIF}
   public
+    { Non-waiting fallback only. The caller owns the reap deadline. }
+    procedure TryTerminateDirectChild;
     class procedure NewTerminationDeadlines(out ADescendantDeadline,
       AAcknowledgementDeadline: QWord); static;
     constructor Create(const AProcess: TProcess);

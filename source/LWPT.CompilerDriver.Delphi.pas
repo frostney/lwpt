@@ -31,6 +31,7 @@ type
       const AVersionConstraint: string = '*');
     function CompilerID: string; override;
     function VersionConstraint: string; override;
+    function ConfiguredTarget: TLWPTTarget; override;
     function DefaultTarget: TLWPTTarget; override;
     function ProbeCapabilities(const ATarget: TLWPTTarget;
       const ARefresh: Boolean = False): TLWPTCompilerCapabilities; override;
@@ -277,6 +278,11 @@ begin
 end;
 
 function TLWPTDelphiCompilerDriver.DefaultTarget: TLWPTTarget;
+begin
+  Result := ConfiguredTarget;
+end;
+
+function TLWPTDelphiCompilerDriver.ConfiguredTarget: TLWPTTarget;
 begin
   Result := ExecutableTarget;
 end;

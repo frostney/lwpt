@@ -87,6 +87,9 @@ type
       TLWPTBuildRequest; virtual;
     function CreateBuildRequestForTarget(const ASource, AArtifact: string;
       const ATarget: TLWPTTarget): TLWPTBuildRequest; virtual;
+    { Return only statically known dimensions. A probe may depend on
+      generated tools and must wait for normal worker admission. }
+    function ConfiguredTarget: TLWPTTarget; virtual;
     function DefaultTarget: TLWPTTarget; virtual; abstract;
     function ProbeCapabilities(const ATarget: TLWPTTarget;
       const ARefresh: Boolean = False): TLWPTCompilerCapabilities; virtual;
@@ -151,6 +154,11 @@ end;
 function TLWPTCompilerDriver.CacheInputs: LWPT.Core.TStringArray;
 begin
   Result := Copy(FCacheInputs, 0, Length(FCacheInputs));
+end;
+
+function TLWPTCompilerDriver.ConfiguredTarget: TLWPTTarget;
+begin
+  Result := Default(TLWPTTarget);
 end;
 
 function TLWPTCompilerDriver.DefaultArtifactOS(
