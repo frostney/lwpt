@@ -145,6 +145,16 @@ already includes it) to force recompilation. The last successful executable,
 another live session, legacy `build/targets/` directories, source-adjacent
 artefacts, and the currently running LWPT executable remain untouched.
 
+FPC also looks for includes in the project root. LWPT checks the files
+there before compilation and again before publishing, even with `--no-cache`.
+An include can have any extension, so put logs and postbuild markers in a
+separate directory. This implicit search excludes declared outputs whose
+final paths are known. LWPT uses explicit targets, already resolved jobs and
+the active profile's default target when available. It never runs a blocked
+or unselected compiler to guess a suffix. When the suffix remains unknown,
+both possible names remain inputs. A named input still counts when it is
+also an output.
+
 Without `--clean` or `--no-cache`, LWPT first captures a versioned neutral
 cache fingerprint. It covers source and resource content, resolved lockfile and
 module state, workspace inputs, the compiler driver identity, executable,
@@ -177,7 +187,11 @@ aside the same way, because those directories and the hash would describe
 different versions. Every input is read without blocking, and only a regular file is hashed: a file of another
 kind, such as a FIFO, is recorded by its type and mode, so it can neither hang
 the fingerprint nor make it change from run to run. An input that cannot be
-read makes the cache step aside for that compile. A verified hit is copied into
+read makes the cache step aside for that compile. A root file that cannot
+be opened contributes its metadata to the publication check. An incomplete listing of
+implicit project-root inputs stops publication. The cache key and publication check
+share one input capture and the latter runs again before replacement.
+A verified hit is copied into
 the invocation's private session and follows the same postbuild, live-probe,
 fingerprint revalidation, and atomic-publication path as a newly compiled
 artifact.
@@ -202,7 +216,7 @@ inputs = ["tools/app.order", "toolchain.lock"]
 ```
 
 Each entry is a project-relative or absolute path to a file or directory, and
-a directory covers everything below it except declared outputs and build
+a directory covers everything below it except known output paths and build
 sessions. An entry with `*`, `?`, `[` or `{` is refused as a pattern, even
 where a file's name holds that character: name each path. A path that does not exist is
 recorded as missing, so creating it later changes the fingerprint too. Name
@@ -383,8 +397,8 @@ postbuild, live compiler refresh, fingerprint revalidation, and atomic
 publication. Publication takes a short output-specific lock, combining an
 in-process critical section with an OS-held lock, and captures the same
 fingerprint again. Search-root
-hashing excludes the resolved build-session root and all declared build
-outputs, so a project
+hashing excludes the resolved build-session root and known build output
+paths, so a project
 that declares `units = ["."]` tracks compiler inputs without treating private
 staging or another entry's publication as an input. Explicit file inputs are
 still hashed when they are also declared outputs. Workspace-package
@@ -775,7 +789,7 @@ counted and every `#CFGDIR` candidate read. Each option file, and each
 candidate's absence, must still hold when the record is taken, or the record
 is taken again. A file a program reads
 from outside this set, such as `{$I ../elsewhere/Value.inc}`, is not watched.
-Session staging and declared build outputs, including outputs at the project
+Session staging and known build outputs, including outputs at the project
 root, are excluded, and each path is hashed once. A file that appears at the
 project root also counts as a change. The cfg file is read once for the
 record, without blocking, and must be a regular file; otherwise the command

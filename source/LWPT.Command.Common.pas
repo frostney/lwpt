@@ -14,6 +14,7 @@ uses
 
   LWPT.BuildRequest,
   LWPT.CompilerDriver,
+  LWPT.CompilerRegistry,
   LWPT.Core,
   LWPT.HookRuns,
   LWPT.Manifest;
@@ -40,6 +41,9 @@ function  CreatePascalCompilerProcess(const ASrcFile: string;
   out ARequest: TLWPTBuildRequest; const ABuildRoot: string;
   const ADriver: TLWPTCompilerDriver;
   const AConfigurationFile: string = CFG_FILE): TProcess;
+procedure AddDeclaredOutputs(const AMan: TManifest;
+  const ASelection: TLWPTCompilerSelection; const AProfile, ADefaultOS: string;
+  var APaths: TStringArray);
 procedure AppendCompilerEnvironmentSearchPaths(
   var AUnitPaths, AIncludePaths: TStringArray);
 { True when AHook must run: it declares no staleness gate (inputs plus
@@ -102,6 +106,37 @@ begin
   Result := AProcess.ExitCode;
   if (Result = 0) and (AProcess.ExitStatus <> 0) then
     Result := AProcess.ExitStatus;
+end;
+
+procedure AddDeclaredOutputs(const AMan: TManifest;
+  const ASelection: TLWPTCompilerSelection; const AProfile, ADefaultOS: string;
+  var APaths: TStringArray);
+var
+  i: Integer;
+  Entry: TLWPTBuildEntry;
+  OutputPath, TargetOS, Profile, Active: string;
+begin
+  Active := ASelection.ResolveProfileName(AProfile);
+  SetLength(APaths, Length(AMan.BuildEntries));
+  for i := 0 to High(AMan.BuildEntries) do
+  begin
+    { Jobs already dispatched carry their actual driver outputs. }
+    if APaths[i] <> '' then Continue;
+    Entry := AMan.BuildEntries[i];
+    OutputPath := Entry.Output;
+    if OutputPath = '' then OutputPath := ChangeFileExt(Entry.Source, '');
+    if Entry.HasTarget then TargetOS := Entry.Target.OS
+    else
+    begin
+      Profile := ASelection.ResolveProfileName(Entry.CompilerProfile);
+      TargetOS := '';
+      if SameText(Active, Profile) then TargetOS := ADefaultOS;
+      { Never probe another profile or a blocked entry to guess its suffix.
+        When that suffix is unknown, retain both possible inputs. }
+      if (TargetOS = '') and (ExtractFileExt(OutputPath) = '') then Continue;
+    end;
+    APaths[i] := TargetArtifactPath(OutputPath, TargetOS);
+  end;
 end;
 
 procedure AppendCompilerEnvironmentSearchPaths(
