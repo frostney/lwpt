@@ -27,6 +27,7 @@ uses
   Classes,
   SysUtils,
 
+  LWPT.BuildSession,
   LWPT.ObjectStore,
   TestingPascalLibrary,
   Tests.CompilerWrapper,
@@ -401,8 +402,10 @@ begin
   ProjectRoot := FScratch + '/declared-input';
   RecursiveDelete(ProjectRoot);
   RecursiveDelete(FScratch + '/declared-input-cache');
-  SetLength(Environment, 1);
+  SetLength(Environment, 3);
   Environment[0] := CACHE_DIR_ENV + '=' + FScratch + '/declared-input-cache';
+  Environment[1] := BUILD_SESSION_DIR_ENV + '=' + FScratch + '/relocated';
+  Environment[2] := WRAPPER_LOG_ENV + '=' + FScratch + '/wrapper-log';
   WriteLayoutProject(ProjectRoot, LayoutWrapperCompilerSection(
     '"' + WRAPPER_SCRIPT_FILE + '", "' + WRAPPER_LAYOUT_FILE + '"'));
   WriteLayoutWrapper(ProjectRoot, 'ONE');
@@ -411,6 +414,7 @@ begin
   WriteTextFile(ProjectRoot + '/' + WRAPPER_LAYOUT_FILE, 'TWO'#10);
   RequireChangedBuild('declared input', ProjectRoot, Before, Environment);
   RequireAppPrints('declared input', ProjectRoot, 'two');
+  CheckWrapperCaches(ProjectRoot, FScratch + '/relocated', FScratch + '/wrapper-log');
 end;
 
 procedure TBuildClean.TestCompilerBuildChangeInvalidatesResult;
