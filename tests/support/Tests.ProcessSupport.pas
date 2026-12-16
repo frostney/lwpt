@@ -8,7 +8,8 @@
   process.inc in FPC 3.2.2) all hang a test program until CI's job bound
   when a child never exits. ChildWaitGuard.Test enforces the rule.
 
-  The waits here poll TProcess.Running, a nonblocking status query that also
+  On Windows use a zero-timeout handle wait because 259 is a valid exit.
+  Unix waits poll TProcess.Running, a nonblocking status query that also
   reaps an exited child on Unix. That reap stores the raw waitpid(2) status,
   so read the result with ChildProcessExitCode, never ExitStatus alone: on
   Unix ExitStatus then holds the raw status (an exit code shifted left by
@@ -404,21 +405,17 @@ begin
   Result := nil;
 end;
 
-{ What is left of ATimeoutMilliseconds since AStartedAt; zero once spent. }
-function RemainingMilliseconds(const AStartedAt,
-  ATimeoutMilliseconds: QWord): DWord;
-var
-  Elapsed: QWord;
+function ChildIsRunning(AProcess: TProcess): Boolean;
 begin
-  Elapsed := GetTickCount64 - AStartedAt;
-  if Elapsed >= ATimeoutMilliseconds then Exit(0);
-  if ATimeoutMilliseconds - Elapsed > High(DWord) then Exit(High(DWord));
-  Result := DWord(ATimeoutMilliseconds - Elapsed);
+  { Exit code 259 is also STILL_ACTIVE. Only the handle tells whether a
+    Windows child exited. WaitOnExit records the code when signalled. }
+  {$IFDEF MSWINDOWS}
+  Result := not AProcess.WaitOnExit(0);
+  {$ELSE}
+  Result := AProcess.Running;
+  {$ENDIF}
 end;
 
-{ Polls Running, draining when ADrain, until the child exits or the
-  allowance passes, then (Windows) waits for the handle rundown within what
-  remains of it. }
 function PollChildExit(AProcess: TProcess; const ADrain: Boolean;
   var AStdout, AStderr: string; const ATimeoutMilliseconds: QWord): Boolean;
 var
@@ -427,20 +424,14 @@ begin
   { A child that was never started has nothing to wait for. }
   if AProcess.ProcessID <= 0 then Exit(True);
   StartedAt := GetTickCount64;
-  while AProcess.Running
+  while ChildIsRunning(AProcess)
     and (GetTickCount64 - StartedAt < ATimeoutMilliseconds) do
   begin
     if ADrain then DrainChildPipes(AProcess, AStdout, AStderr);
     Sleep(ProcessPollMilliseconds);
   end;
   if ADrain then DrainChildPipes(AProcess, AStdout, AStderr);
-  Result := not AProcess.Running;
-  {$IFDEF MSWINDOWS}
-  { The handle is signalled only after the exited child's rundown. }
-  if Result then
-    Result := AProcess.WaitOnExit(RemainingMilliseconds(StartedAt,
-      ATimeoutMilliseconds));
-  {$ENDIF}
+  Result := not ChildIsRunning(AProcess);
 end;
 
 function WaitForChildExit(AProcess: TProcess;
@@ -604,14 +595,11 @@ begin
   StartedAt := GetTickCount64;
   repeat
     DrainChildPipes(AProcess, AStdout, AStderr);
-    Result := not JobHasActiveProcesses(AJob) and not AProcess.Running;
+    Result := not JobHasActiveProcesses(AJob) and not ChildIsRunning(AProcess);
     if Result or (GetTickCount64 - StartedAt >= ATimeoutMilliseconds) then
       Break;
     Sleep(ProcessPollMilliseconds);
   until False;
-  if Result then
-    Result := AProcess.WaitOnExit(RemainingMilliseconds(StartedAt,
-      ATimeoutMilliseconds));
 end;
 {$ENDIF}
 
