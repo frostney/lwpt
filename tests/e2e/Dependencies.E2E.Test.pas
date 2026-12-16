@@ -38,6 +38,8 @@ type
     procedure TestStandalone;
     procedure TestPartial;
     procedure TestCompiler;
+    procedure TestCompilerSeparators;
+    procedure TestOpenClause;
     procedure TestPaths;
     procedure TestConfiguration;
   end;
@@ -63,6 +65,7 @@ end;
 function TLWPTDependencyTests.Invoke(const AArgs: array of string): TLwptResult;
 begin
   Result := RunLwpt(AArgs, FRoot, [UpperCase(FTool) + '_FPC=absent-compiler',
+    'FPC_TARGET_OS=', 'FPC_TARGET_CPU=',
     UpperCase(FTool) + '_CACHE_DIR=' + FRoot + '/cache']);
   Expect<Boolean>(DirectoryExists(FRoot + '/build')).ToBe(False);
   Expect<Boolean>(DirectoryExists(FRoot + '/.' + FTool)).ToBe(False);
@@ -213,7 +216,7 @@ procedure TLWPTDependencyTests.TestStandalone;
 var
   Text: string;
 begin
-  Expect<Boolean>(DeleteFile(FRoot + '/' + FTool + '.toml')).ToBe(True);
+  Expect<Boolean>(SysUtils.DeleteFile(FRoot + '/' + FTool + '.toml')).ToBe(True);
   Put('local.lpr', 'program Demo; uses LocalUnit; begin end.');
   Put('LocalUnit.pas', 'unit LocalUnit; interface implementation end.');
   Text := Query(['deps', 'local.lpr']);
@@ -252,7 +255,7 @@ const
   {$ENDIF}
   {$ENDIF}
 var
-  Doc: TJSONData;
+  Doc, Searched: TJSONData;
   Run: TLwptResult;
   Text: string;
 begin
@@ -281,7 +284,9 @@ begin
     Expect<string>(Doc.GetPath('targets[0].references[1].path').AsString).ToBe('early/B.pas');
     Expect<string>(Doc.GetPath('targets[0].references[1].searched[0]').AsString).ToBe('.');
     Expect<string>(Doc.GetPath('targets[0].references[1].searched[1]').AsString).ToBe('src');
-    Expect<string>(Doc.GetPath('targets[0].references[1].searched[2]').AsString).ToBe('early');
+    Searched := Doc.GetPath('targets[0].references[1].searched');
+    Expect<Boolean>(Searched.Count >= 3).ToBe(True);
+    Expect<string>(Searched.Items[Searched.Count - 1].AsString).ToBe('early');
     Expect<string>(Doc.GetPath('targets[0].references[2].path').AsString)
       .ToBe('src/Greeting.' + Qualifier + '.pas');
     Expect<string>(Doc.GetPath('targets[0].references[3].path').AsString)
@@ -296,6 +301,51 @@ begin
   if Run.ExitCode <> 0 then Fail(Run.Stdout + Run.Stderr);
   Expect<Integer>(RunChildCommand(FRoot, ExpectedExe(FRoot + '/build/app'), [], Text)).ToBe(0);
   Expect<string>(Trim(Text)).ToBe('1234');
+end;
+
+procedure TLWPTDependencyTests.TestCompilerSeparators;
+var
+  Text: string;
+begin
+  Put('main.pas', 'program P; uses Winner; {$I value.inc} begin end.');
+  { FPC searches response-file options last to first. }
+  Put(FTool + '.cfg', '-Fulate'#10'-Filate'#10'-Fusrc\early'#10'-Fisrc\early');
+  Put('src/early/Winner.pas', 'unit Winner; interface implementation end.');
+  Put('src/early/value.inc', 'const Digit = 9;');
+  Put('late/Winner.pas', 'unit Winner; interface implementation end.');
+  Put('late/value.inc', 'const Digit = 0;');
+  Text := Query(['deps', 'app', '--json']);
+  Expect<Boolean>(Pos('"src/early/Winner.pas"', Text) > 0).ToBe(True);
+  Expect<Boolean>(Pos('"src/early/value.inc"', Text) > 0).ToBe(True);
+end;
+
+procedure TLWPTDependencyTests.TestOpenClause;
+var
+  Text: string;
+  {$IFDEF UNIX}
+  Doc: TJSONData;
+  {$ENDIF}
+begin
+  Put('main.pas', 'program P; {$I start.inc} Clock; begin end.');
+  Put('start.inc', 'uses ');
+  Text := Query(['deps', 'app', '--json']);
+  Expect<Boolean>(Pos('uses clause crosses a file boundary', Text) > 0).ToBe(True);
+  {$IFDEF UNIX}
+  Put('start.inc', '{$I alias/start.inc}');
+  Expect<Integer>(FpSymlink('.', PChar(FRoot + '/alias'))).ToBe(0);
+  try
+    Text := Query(['deps', 'app', '--json']);
+    Expect<Boolean>(Pos('filesystem alias cycle', Text) > 0).ToBe(True);
+    Doc := GetJSON(Text);
+    try
+      Expect<Integer>(Doc.GetPath('targets[0].references').Count).ToBe(2);
+    finally
+      Doc.Free;
+    end;
+  finally
+    FpUnlink(PChar(FRoot + '/alias'));
+  end;
+  {$ENDIF}
 end;
 
 procedure TLWPTDependencyTests.TestPaths;
@@ -330,10 +380,14 @@ begin
   end;
   Put('src/one/two.Test.pas', 'program Other; begin end.');
   Put('src/one\two.Test.pas', 'program Literal; {$I literal.inc} begin end.');
-  Put('src/literal.inc', '');
-  Text := Query(['deps', 'src/one\two.Test.pas', '--json']);
-  Expect<Boolean>(Pos('src/literal.inc', Text) > 0).ToBe(True);
-  Expect<Integer>(Pos('src/one/two.Test.pas', Text)).ToBe(0);
+  try
+    Put('src/literal.inc', '');
+    Text := Query(['deps', 'src/one\two.Test.pas', '--json']);
+    Expect<Boolean>(Pos('src/literal.inc', Text) > 0).ToBe(True);
+    Expect<Integer>(Pos('src/one/two.Test.pas', Text)).ToBe(0);
+  finally
+    FpUnlink(PChar(FRoot + '/src/one\two.Test.pas'));
+  end;
   {$ENDIF}
 end;
 
@@ -358,6 +412,10 @@ begin
     Expect<Boolean>(Pos('"' + Other + '"', Text) > 0).ToBe(True);
   end;
   {$IFDEF UNIX}
+  Put(FTool + '.cfg', '#IFDEF ' + #$FF + #10'#ENDIF'#10);
+  Text := Query(['deps', 'app', '--json']);
+  Expect<Integer>(Pos(#$FF, Text)).ToBe(0);
+  Expect<Boolean>(Pos('conditional symbol', Text) > 0).ToBe(True);
   Expect<Integer>(FpMkFifo(PChar(FRoot + '/pipe.cfg'), &600)).ToBe(0);
   Put(FTool + '.cfg', '#IFDEF NEVER_DEFINED'#10'#INCLUDE pipe.cfg'#10'#ENDIF'#10);
   Text := Query(['deps', 'app', '--json']);
@@ -369,6 +427,8 @@ end;
 
 procedure TLWPTDependencyTests.SetupTests;
 begin
+  Test('read compiler path separators on every platform', TestCompilerSeparators);
+  Test('flag open clauses and bound alias traversal', TestOpenClause);
   Test('compare the selected files and search order with a real FPC build', TestCompiler);
   Test('preserve native path identity and emit UTF-8', TestPaths);
   Test('check active configuration reads and resolution limits', TestConfiguration);

@@ -71,6 +71,7 @@ type
   TLWPTDependencyVisit = record
     Path: string;
     Fragment, IsInclude: Boolean;
+    Parent: Integer;
   end;
 
   TLWPTDependencyTrace = class
@@ -79,8 +80,11 @@ type
     FFiles, FVisited, FWarnings: TStringList;
     FUnits, FIncludes: LWPT.Core.TStringArray;
     FQueue: array of TLWPTDependencyVisit;
-    FCount, FEdges: Integer;
+    FCount, FEdges, FCurrent: Integer;
     FGraph: TLWPTDependencyGraph;
+    procedure Warn(const AMessage: string);
+    function RepeatsAncestor(const APath: string;
+      const AFragment, AInclude: Boolean): Boolean;
     procedure Enqueue(const APath: string; const AFragment, AInclude: Boolean);
     function Find(var AEdge: TLWPTDependencyEdge; const ADir, AName: string): string;
     function FindUnit(var AEdge: TLWPTDependencyEdge): string;
@@ -200,6 +204,11 @@ begin
   {$ENDIF}
 end;
 
+function ParseKey(const APath: string; const AFragment, AInclude: Boolean): string;
+begin
+  Result := Char(Ord(AFragment) + Ord(AInclude) * 2 + 1) + APath;
+end;
+
 function TLWPTDependencyIndex.References(const APath: string;
   const AFragment, AInclude: Boolean): TLWPTSourceReferences;
 var
@@ -208,7 +217,7 @@ var
   Cache: TLWPTCachedReferences;
   Defines: LWPT.Core.TStringArray;
 begin
-  Key := Char(Ord(AFragment) + Ord(AInclude) * 2 + 1) + APath;
+  Key := ParseKey(APath, AFragment, AInclude);
   if FSources.Find(Key, Index) then
     Exit(TLWPTCachedReferences(FSources.Objects[Index]).Value);
   if CaptureInputFile(FRoot, APath, Content) = 'missing' then
@@ -237,18 +246,51 @@ begin
   inherited Destroy;
 end;
 
+procedure TLWPTDependencyTrace.Warn(const AMessage: string);
+begin
+  if IsWellFormedTreePath(AMessage) then FWarnings.Add(AMessage)
+  else FWarnings.Add(EscapeTreePath(AMessage));
+end;
+
+function TLWPTDependencyTrace.RepeatsAncestor(const APath: string;
+  const AFragment, AInclude: Boolean): Boolean;
+var
+  Ancestor: Integer;
+  Visit: TLWPTDependencyVisit;
+begin
+  Ancestor := FCurrent;
+  while Ancestor >= 0 do
+  begin
+    Visit := FQueue[Ancestor];
+    if (AFragment = Visit.Fragment) and (AInclude = Visit.IsInclude)
+      and PathsReferToSameObject(APath, Visit.Path)
+      and PathsReferToSameObject(ExtractFileDir(APath), ExtractFileDir(Visit.Path)) then
+      Exit(True);
+    Ancestor := Visit.Parent;
+  end;
+  Result := False;
+end;
+
 procedure TLWPTDependencyTrace.Enqueue(const APath: string; const AFragment, AInclude: Boolean);
 var
   Key: string;
 begin
-  Key := Char(Ord(AFragment) + Ord(AInclude) * 2 + 1) + APath;
+  Key := ParseKey(APath, AFragment, AInclude);
   if FVisited.IndexOf(Key) >= 0 then Exit;
   { Keep distinct spellings for relative includes and flag filesystem aliases. }
   if IsDirSymlinkOrJunction(APath) or IsDirSymlinkOrJunction(ExtractFileDir(APath)) then
-    FWarnings.Add(FIndex.Display(APath) + ': filesystem alias');
+    Warn(FIndex.Display(APath) + ': filesystem alias');
   FVisited.Add(Key);
   FFiles.Add(FIndex.Display(APath));
+  { Two names for a file can have different relative includes. Stop
+    only if both the source and its directory recur on this branch. }
+  if RepeatsAncestor(APath, AFragment, AInclude) then
+  begin
+    Warn(FIndex.Display(APath) + ': filesystem alias cycle');
+    Exit;
+  end;
   if FCount = Length(FQueue) then SetLength(FQueue, FCount * 2 + 16);
+  FQueue[FCount].Parent := FCurrent;
   FQueue[FCount].Path := APath;
   FQueue[FCount].Fragment := AFragment;
   FQueue[FCount].IsInclude := AInclude;
@@ -281,7 +323,7 @@ begin
     if Result <> '' then
     begin
       AppendUnique(FGraph.Inputs.CompilerInputs, FIndex.Display(Result));
-      FWarnings.Add('precompiled unit in search path: ' + FIndex.Display(Result));
+      Warn('precompiled unit in search path: ' + FIndex.Display(Result));
       Break;
     end;
   end;
@@ -295,7 +337,7 @@ begin
         ChangeFileExt(AEdge.Reference.ExplicitPath, Ext));
       if Result <> '' then Exit;
     end;
-    FWarnings.Add(AEdge.Source + ': explicit unit path not found: '
+    Warn(AEdge.Source + ': explicit unit path not found: '
       + AEdge.Reference.ExplicitPath);
   end;
   View := @FGraph.Inputs.View;
@@ -310,7 +352,7 @@ begin
       Result := Find(AEdge, Directory, Name + Ext);
       if Result <> '' then
       begin
-        if Ext = '.p' then FWarnings.Add(AEdge.Source + ': mode-specific .p unit');
+        if Ext = '.p' then Warn(AEdge.Source + ': mode-specific .p unit');
         Exit;
       end;
     end;
@@ -353,7 +395,7 @@ begin
   if not IsWellFormedTreePath(ARef.Name) or ((ARef.ExplicitPath <> '')
     and not IsWellFormedTreePath(ARef.ExplicitPath)) then
   begin
-    FWarnings.Add(FIndex.Display(AFrom) + ': invalid reference spelling');
+    Warn(FIndex.Display(AFrom) + ': invalid reference spelling');
     Exit;
   end;
   Edge := Default(TLWPTDependencyEdge);
@@ -367,7 +409,7 @@ begin
     Enqueue(Full, ARef.InUses, ARef.Kind = rkInclude);
   end
   else if ARef.Kind = rkInclude then
-    FWarnings.Add(Edge.Source + ': unresolved include "' + ARef.Name + '"');
+    Warn(Edge.Source + ': unresolved include "' + ARef.Name + '"');
   if FEdges = Length(FGraph.Edges) then SetLength(FGraph.Edges, 16 + FEdges * 2);
   FGraph.Edges[FEdges] := Edge;
   Inc(FEdges);
@@ -383,12 +425,12 @@ begin
   except
     on E: ELWPTPascalAnalysisError do
     begin
-      FWarnings.Add(E.Message);
+      Warn(E.Message);
       Exit;
     end;
   end;
   if Refs.Uncertain <> '' then
-    FWarnings.Add(DependencyPath(AVisit.Path) + ': ' + Refs.Uncertain);
+    Warn(DependencyPath(AVisit.Path) + ': ' + Refs.Uncertain);
   for Ref in Refs.Items do Follow(AVisit.Path, Ref);
 end;
 
@@ -400,12 +442,12 @@ var
 begin
   FGraph.Inputs := AInputs;
   if AInputs.View.Search.DynamicInclude <> '' then
-    FWarnings.Add('dynamic include search path');
+    Warn('dynamic include search path');
   if AInputs.View.Search.DynamicUnit <> '' then
-    FWarnings.Add('dynamic unit search path');
-  if AInputs.Uncertain <> '' then FWarnings.Add(AInputs.Uncertain);
+    Warn('dynamic unit search path');
+  if AInputs.Uncertain <> '' then Warn(AInputs.Uncertain);
   if AInputs.View.Search.Uncertain <> '' then
-    FWarnings.Add(AInputs.View.Search.Uncertain);
+    Warn(AInputs.View.Search.Uncertain);
   for Path in AInputs.View.Paths do
     if Path <> '' then AppendUnique(FUnits, ExpandFileName(Path));
   AppendUnique(FIncludes, GetCurrentDir);
@@ -413,12 +455,14 @@ begin
     if Path <> '' then AppendUnique(FIncludes, ExpandFileName(Path));
   for Path in AInputs.View.Request.Inputs.IncludePaths do
     if Path <> '' then AppendUnique(FIncludes, ExpandFileName(Path));
+  FCurrent := -1;
   Enqueue(AInputs.EntryPath, False, False);
   Next := 0;
   while Next < FCount do
   begin
     { The queue can grow as this source is read. Never retain a pointer
       into it or recurse on the program's dependency depth. }
+    FCurrent := Next;
     Current := FQueue[Next];
     Visit(Current);
     Inc(Next);

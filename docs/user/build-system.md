@@ -117,7 +117,10 @@ to select known `IFDEF` and `IFNDEF` arms. Unknown symbols and complex
 conditions keep both arms. An include can change definitions, so later
 guards can widen again. The option applies to source inspection only.
 Check `target.assumed` for a host default and `uncertainties` for search
-inputs the query cannot reproduce. Runtime files, system compiler
+inputs the query cannot reproduce. An include that opens or continues a
+`uses` clause can hide names across that boundary. The query flags these
+fragments and limits a single name to 256 conditional alternatives.
+Runtime files, system compiler
 configuration and precompiled units can change what a build or test
 actually reads. Keep running the full checks. See
 [ADR-0060](../adr/0060-source-dependencies.md) for the contract.

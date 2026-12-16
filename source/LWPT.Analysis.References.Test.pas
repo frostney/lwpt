@@ -19,6 +19,8 @@ type
     procedure Defines;
     procedure Fragments;
     procedure GuardedFiles;
+    procedure DottedNames;
+    procedure ByteOrderMark;
     procedure IndependentGuards;
   end;
 
@@ -138,8 +140,51 @@ begin
   Expect<string>(Assumptions[1]).ToBe('Y');
 end;
 
+procedure TLWPTReferenceTests.DottedNames;
+const
+  Text = 'uses {$ifdef NS}Vendor.{$endif}Clock, '
+    + 'Other{$ifdef NS}.Date{$endif}, Platform.{$ifopt R+}A{$else}B{$endif};';
+var
+  Refs: TLWPTSourceReferences;
+begin
+  Refs := SourceReferences(Text, 'main.pas', nil, False);
+  Expect<string>(Refs.Uncertain).ToBe('');
+  Expect<Integer>(Length(Refs.Items)).ToBe(6);
+  Expect<string>(Refs.Items[0].Name).ToBe('Vendor.Clock');
+  Expect<string>(Refs.Items[1].Name).ToBe('Clock');
+  Expect<string>(Refs.Items[2].Name).ToBe('Other.Date');
+  Expect<string>(Refs.Items[3].Name).ToBe('Other');
+  Expect<string>(Refs.Items[4].Name).ToBe('Platform.A');
+  Expect<string>(Refs.Items[5].Name).ToBe('Platform.B');
+  Refs := SourceReferences(Text, 'main.pas', ['NS'], False);
+  Expect<Integer>(Length(Refs.Items)).ToBe(4);
+  Expect<string>(Refs.Items[0].Name).ToBe('Vendor.Clock');
+  Expect<string>(Refs.Items[1].Name).ToBe('Other.Date');
+  Refs := SourceReferences('uses A' + StringReplace(StringOfChar('!', 15), '!',
+    '{$ifdef X}.P{$else}.Q{$endif}', [rfReplaceAll]) + ';', 'main.pas', nil, False);
+  Expect<Boolean>(Pos('too many conditional', Refs.Uncertain) > 0).ToBe(True);
+end;
+
+procedure TLWPTReferenceTests.ByteOrderMark;
+const
+  BOM = #$EF#$BB#$BF;
+var
+  Refs: TLWPTSourceReferences;
+begin
+  Refs := SourceReferences(BOM + 'uses Clock; begin end.', 'main.pas', nil, False);
+  Expect<string>(Refs.Items[0].Name).ToBe('Clock');
+  Expect<Integer>(Refs.Items[0].Line).ToBe(1);
+  Refs := SourceReferences(BOM + 'Clock, Widget', 'list.inc', nil, True);
+  Expect<string>(Refs.Items[0].Name).ToBe('Clock');
+  Expect<string>(Refs.Items[1].Name).ToBe('Widget');
+  Refs := SourceReferences('uses', 'start.inc', nil, False);
+  Expect<Boolean>(Pos('file boundary', Refs.Uncertain) > 0).ToBe(True);
+end;
+
 procedure TLWPTReferenceTests.SetupTests;
 begin
+  Test('retain alternative dotted names through conditionals', DottedNames);
+  Test('read UTF-8 programs and flag open include boundaries', ByteOrderMark);
   Test('carry pending explicit paths through conditional arms', GuardedFiles);
   Test('preserve independent assumptions through substitutions', IndependentGuards);
   Test('preserve spelling, line and explicit path across both sections', Sections);

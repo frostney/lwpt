@@ -227,6 +227,9 @@ procedure AppendSearchEntries(const AEntries: string;
     Count, Position: Integer;
     Rest: string;
   begin
+    { FPC treats a backslash as a separator even when the surrounding
+      query is preserving literal Unix directory entries. }
+    if Pos('\', APath) > 0 then APath := StringReplace(APath, '\', '/', [rfReplaceAll]);
     if AEffective then
     begin
       if (Pos(UNKNOWN_SEARCH_SEGMENT, APath) > 0) or (Pos('$', APath) > 0) then
@@ -242,9 +245,7 @@ procedure AppendSearchEntries(const AEntries: string;
     for Position := 1 to Length(APath) do
       if APath[Position] in ['*', '?', '$', UNKNOWN_SEARCH_SEGMENT] then
       begin
-        { FPC reads "\" as a separator on every platform. }
-        Rest := '/' + StringReplace(Copy(APath, Position, MaxInt), '\', '/',
-          [rfReplaceAll]) + '/';
+        Rest := '/' + Copy(APath, Position, MaxInt) + '/';
         if AExactOnly or (Pos('/../', Rest) > 0) then
         begin
           AUnbounded := True;
