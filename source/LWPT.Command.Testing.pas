@@ -61,6 +61,18 @@ uses
   Platform,
   TestingPascalLibrary.Protocol;
 
+const
+  PhaseManifest = 'manifest';
+  PhaseSelection = 'selection';
+  PhaseSetup = 'setup';
+  PhasePretest = 'pretest';
+  PhaseInventory = 'inventory';
+  PhaseStaging = 'staging';
+  PhaseScheduler = 'scheduler';
+  PhaseResults = 'results';
+  PhasePosttest = 'posttest';
+  PhaseCleanup = 'cleanup';
+
 function TestTargetRunsOnHost(const ATarget: TLWPTTarget;
   const AHostOS, AHostArchitecture: string): Boolean;
 var
@@ -248,7 +260,7 @@ end;
   linked worktree, which Git does not descend into either), and every path
   the project's Git ignore rules ignore. }
 procedure CollectTestFiles(const ADir: string; AList: TStringList;
-  const AIgnore: TLWPTGitIgnore; const ARequireExactNames: Boolean);
+  const AIgnore: TLWPTGitIgnore);
 var
   Base: string;
   {$IFDEF UNIX}
@@ -271,7 +283,7 @@ var
       if not IsExcludedDir(AName)
          and not AIgnore.IsNestedRepository(Path)
          and not AIgnore.IsIgnored(Path, True) then
-        CollectTestFiles(Path, AList, AIgnore, ARequireExactNames);
+        CollectTestFiles(Path, AList, AIgnore);
     end
     else if IsTestSourcePath(AName) and not AIgnore.IsIgnored(Path, False) then
       AList.Add(Path);
@@ -303,22 +315,10 @@ begin
   try
     repeat
       if (Entry.Name = '.') or (Entry.Name = '..') then Continue;
-      if DefaultSystemCodePage = CP_UTF8 then
-      begin
-        if not StrictUTF16ToUTF8(Entry.Name, UTF8Name) then
-          raise ELWPTError.Create('test path cannot be represented as UTF-8: '
-            + EscapeUTF16Name(Entry.Name));
-        Name := UTF8Name;
-      end
-      else
-      begin
-        Name := string(Entry.Name);
-        if ARequireExactNames and (UnicodeString(Name) <> Entry.Name)
-          and ((Entry.Attr and faDirectory <> 0)
-            or IsTestSourcePath(Name)) then
-          raise ELWPTError.Create('test path cannot be represented by the current code page: '
-            + EscapeUTF16Name(Entry.Name));
-      end;
+      if not StrictUTF16ToUTF8(Entry.Name, UTF8Name) then
+        raise ELWPTError.Create('test path cannot be represented as UTF-8: '
+          + EscapeUTF16Name(Entry.Name));
+      Name := UTF8Name;
       Visit(Name, Entry.Attr);
     until SysUtils.FindNext(Entry) <> 0;
   finally
@@ -1960,7 +1960,7 @@ var
   Log: string;
 begin
   AReport.VoidedInput := FVoidedInput;
-  if FInternalError <> '' then AReport.ErrorPhase := 'scheduler';
+  if FInternalError <> '' then AReport.ErrorPhase := PhaseScheduler;
   for i := 0 to High(FJobs) do
   begin
     Log := '';
@@ -2087,8 +2087,7 @@ begin
 end;
 
 procedure ChooseTests(const AManifest: TManifest; const AProjectRoot: string;
-  const ASelectors: TStrings; const ADiscovered, ATests: TStringList;
-  const ARequireExactNames: Boolean);
+  const ASelectors: TStrings; const ADiscovered, ATests: TStringList);
 var
   Ignore: TLWPTGitIgnore;
   UnitRoot: string;
@@ -2100,12 +2099,12 @@ begin
       second walk inside build/ or an ignored parent would bypass them.
       A declared sibling unit directory still needs its own walk. }
     ADiscovered.CaseSensitive := True;
-    CollectTestFiles(AProjectRoot, ADiscovered, Ignore, ARequireExactNames);
+    CollectTestFiles(AProjectRoot, ADiscovered, Ignore);
     for i := 0 to High(AManifest.Units) do
     begin
       UnitRoot := ResolveProjectPath(AProjectRoot, AManifest.Units[i]);
       if CanWalkUnitRoot(AProjectRoot, UnitRoot, Ignore) then
-        CollectTestFiles(UnitRoot, ADiscovered, Ignore, ARequireExactNames);
+        CollectTestFiles(UnitRoot, ADiscovered, Ignore);
     end;
     ADiscovered.CustomSort(@TreeHashPathCompare);
     for i := ADiscovered.Count - 1 downto 1 do
@@ -2115,6 +2114,66 @@ begin
     Ignore.Free;
   end;
 end;
+
+{ Discovery on Windows needs the exact entry names until both ignore
+  and selection rules have run. Convert only the selected paths back to
+  the runner's native code page before any compiler or worker starts.
+  A report and a plain run must select the very same programs. }
+procedure ChooseRunnableTests(const AManifest: TManifest; const AProjectRoot: string;
+  const ASelectors: TStrings; const ADiscovered, ATests: TStringList);
+{$IFDEF MSWINDOWS}
+var
+  AnsiPage, FilePage, RTLPage: TSystemCodePage;
+  WideRoot: UnicodeString;
+  Units, Selectors, Selected: array of UnicodeString;
+  DiscoveryManifest: TManifest;
+  Choices: TStringList;
+  i: Integer;
+  NativeName: string;
+begin
+  WideRoot := UnicodeString(AProjectRoot);
+  SetLength(Units, Length(AManifest.Units));
+  for i := 0 to High(Units) do Units[i] := UnicodeString(AManifest.Units[i]);
+  if Assigned(ASelectors) then
+  begin
+    SetLength(Selectors, ASelectors.Count);
+    for i := 0 to High(Selectors) do Selectors[i] := UnicodeString(ASelectors[i]);
+  end;
+  AnsiPage := DefaultSystemCodePage;
+  FilePage := DefaultFileSystemCodePage;
+  RTLPage := DefaultRTLFileSystemCodePage;
+  Choices := TStringList.Create;
+  try
+    SetMultiByteConversionCodePage(CP_UTF8);
+    SetMultiByteFileSystemCodePage(CP_UTF8);
+    SetMultiByteRTLFileSystemCodePage(CP_UTF8);
+    DiscoveryManifest := Default(TManifest);
+    SetLength(DiscoveryManifest.Units, Length(Units));
+    for i := 0 to High(Units) do DiscoveryManifest.Units[i] := string(Units[i]);
+    for i := 0 to High(Selectors) do Choices.Add(string(Selectors[i]));
+    ChooseTests(DiscoveryManifest, string(WideRoot), Choices, ADiscovered, ATests);
+    SetLength(Selected, ATests.Count);
+    for i := 0 to ATests.Count - 1 do Selected[i] := UnicodeString(ATests[i]);
+  finally
+    SetMultiByteRTLFileSystemCodePage(RTLPage);
+    SetMultiByteFileSystemCodePage(FilePage);
+    SetMultiByteConversionCodePage(AnsiPage);
+    Choices.Free;
+  end;
+  for i := 0 to High(Selected) do
+  begin
+    NativeName := string(Selected[i]);
+    if UnicodeString(NativeName) <> Selected[i] then
+      raise ELWPTError.Create('selected test path cannot be represented by the current code page: '
+        + EscapeUTF16Name(Selected[i]));
+    ATests[i] := NativeName;
+  end;
+end;
+{$ELSE}
+begin
+  ChooseTests(AManifest, AProjectRoot, ASelectors, ADiscovered, ATests);
+end;
+{$ENDIF}
 
 function WriteTestList(const AManifestPath: string;
   const ASelectors: TStrings; const AJSON: Boolean): Integer;
@@ -2130,7 +2189,7 @@ begin
   Tests := nil;
   try
     Tests := TStringList.Create;
-    ChooseTests(Man, ProjectRoot, ASelectors, DiscoveredTests, Tests, True);
+    ChooseTests(Man, ProjectRoot, ASelectors, DiscoveredTests, Tests);
     for i := 0 to Tests.Count - 1 do
       Tests[i] := TestRelativePath(ProjectRoot, Tests[i]);
     ShowTestSelection(Man, DiscoveredTests.Count, Tests, AJSON);
@@ -2214,6 +2273,21 @@ var
   StartedAt: QWord;
   Cache: TLWPTBuildCache;
   CacheContext: TLWPTTestCacheContext;
+
+  procedure FinishTests(ASuccess: Boolean; const ADetail: string);
+  var
+    WarningIndex: Integer;
+  begin
+    AReport.Phase := PhasePosttest;
+    if not AInventory then
+      RunHooks('posttest', Man.PostTest, ProjectRoot, ResolveTmpDir(Man), Session.SessionRoot);
+    AReport.Phase := PhaseCleanup;
+    Session.Finish(ASuccess, ADetail);
+    for WarningIndex := 0 to Session.CleanupWarnings.Count - 1 do
+      WriteLn(ErrOutput, PROGRAM_NAME, ' test: warning: ',
+        Session.CleanupWarnings[WarningIndex]);
+  end;
+
 begin
   StartedAt := GetTickCount64;
   Passed := 0;
@@ -2230,9 +2304,9 @@ begin
   try
     try
       Result := 1;
-      AReport.Phase := 'manifest';
-      Man := LoadManifestSnapshot(AManifestPath, ManifestContentHash);
-      AReport.ProtectState(Man);
+      AReport.Phase := PhaseManifest;
+      Man := LoadManifestSnapshot(AManifestPath, ManifestContentHash,
+        AReport.ProtectState);
       if ABail < 0 then EffectiveBail := Man.TestBail
       else EffectiveBail := ABail;
       ProjectRoot := ExtractFileDir(ExpandFileName(AManifestPath));
@@ -2245,16 +2319,15 @@ begin
         invocation after the user-visible scope has been resolved. }
       DiscoveredTests := TStringList.Create;
       Tests := TStringList.Create;
-      AReport.Phase := 'selection';
-      ChooseTests(Man, ProjectRoot, ASelectors, DiscoveredTests, Tests,
-        AReport.Enabled);
+      AReport.Phase := PhaseSelection;
+      ChooseRunnableTests(Man, ProjectRoot, ASelectors, DiscoveredTests, Tests);
       if AReport.Enabled then
       begin
         AReport.Select(Tests.Count);
         for i := 0 to Tests.Count - 1 do
           AReport.Prepare(i, TestRelativePath(ProjectRoot, Tests[i]));
       end;
-      AReport.Phase := 'setup';
+      AReport.Phase := PhaseSetup;
       CompilerSelection := TLWPTCompilerSelection.Create(Man, ProjectRoot,
         ACompilerHost);
       CompilerDriver := CompilerSelection.DriverFor('');
@@ -2277,9 +2350,9 @@ begin
         begin
           WriteLn('test session: ', Session.SessionID, ' (',
             Session.SessionReference, ')');
-          AReport.Phase := 'pretest';
+          AReport.Phase := PhasePretest;
           RunHooks('pretest', Man.PreTest, ProjectRoot, ResolveTmpDir(Man), Session.SessionRoot);
-          AReport.Phase := 'setup';
+          AReport.Phase := PhaseSetup;
         end;
 
     ModulesRoot := ResolveModulesDir(Man);
@@ -2304,7 +2377,7 @@ begin
       begin
         if InventoryPath <> '' then
         begin
-          AReport.Phase := 'inventory';
+          AReport.Phase := PhaseInventory;
           ExpectedInventory := TLWPTTestInventory.Create(InventoryPath);
           try
             ExpectedInventory.ValidatePlatform(Platform.GetBuildOS,
@@ -2322,11 +2395,7 @@ begin
         else
           WriteLn('no *.Test.pas files found');
         Result := 0;
-        AReport.Phase := 'posttest';
-        if not AInventory then
-          RunHooks('posttest', Man.PostTest, ProjectRoot, ResolveTmpDir(Man), Session.SessionRoot);
-        AReport.Phase := 'cleanup';
-        Session.Finish(True);
+        FinishTests(True, '');
         Exit;
       end;
 
@@ -2339,14 +2408,8 @@ begin
           BuildSessionPathKey(CollisionFirst), ' — rename one');
         Result := 1;
         Inc(Failed);
-        AReport.ErrorPhase := 'staging';
-        { Mirror the other exit paths: posttest cleanup/reporting hooks
-          run even when the scheduler never starts. }
-        AReport.Phase := 'posttest';
-        if not AInventory then
-          RunHooks('posttest', Man.PostTest, ProjectRoot, ResolveTmpDir(Man), Session.SessionRoot);
-        AReport.Phase := 'cleanup';
-        Session.Finish(False, 'test staging key collision');
+        AReport.ErrorPhase := PhaseStaging;
+        FinishTests(False, 'test staging key collision');
         Exit;
       end;
 
@@ -2393,7 +2456,7 @@ begin
         else
           WriteLn('discovered ', Tests.Count, ' test file(s)');
       end;
-      AReport.Phase := 'scheduler';
+      AReport.Phase := PhaseScheduler;
       Scheduler := TTestScheduler.Create(Tests, UnitPaths,
         Man.TestFlags, Session.ProgramJobsRoot('tests'), AJobs, EffectiveBail,
         Session,
@@ -2424,9 +2487,9 @@ begin
           WriteLn(ErrOutput, PROGRAM_NAME, ' test: compiler inputs changed ',
             'after this test run started (', VoidedInput, '); its results ',
             'are void; rerun ', PROGRAM_NAME, ' test');
-        AReport.Phase := 'inventory';
+        AReport.Phase := PhaseInventory;
         Scheduler.ValidateInventory(ProjectRoot);
-        AReport.Phase := 'results';
+        AReport.Phase := PhaseResults;
         if AInventory then
         begin
           WriteLn(Scheduler.InventoryJSON(ProjectRoot));
@@ -2447,16 +2510,10 @@ begin
         Result := 0
       else
         Result := 1;
-    AReport.Phase := 'posttest';
-    if not AInventory then RunHooks('posttest', Man.PostTest, ProjectRoot, ResolveTmpDir(Man), Session.SessionRoot);
-    AReport.Phase := 'cleanup';
-    Session.Finish(Result = 0, IntToStr(Failed) + ' failed, '
-      + IntToStr(CompileFailed) + ' did not compile, '
-      + IntToStr(Cancelled) + ' cancelled' + RunVoidSummary(Voided,
-        VoidedInput));
-    for i := 0 to Session.CleanupWarnings.Count - 1 do
-      WriteLn(ErrOutput, PROGRAM_NAME, ' test: warning: ',
-        Session.CleanupWarnings[i]);
+      FinishTests(Result = 0, IntToStr(Failed) + ' failed, '
+        + IntToStr(CompileFailed) + ' did not compile, '
+        + IntToStr(Cancelled) + ' cancelled' + RunVoidSummary(Voided,
+          VoidedInput));
       finally
         Session.Free;
       end;
@@ -2496,7 +2553,7 @@ begin
     except
       on E: Exception do
       begin
-        if E is ELWPTTestInventoryError then Report.ErrorPhase := 'inventory'
+        if E is ELWPTTestInventoryError then Report.ErrorPhase := PhaseInventory
         else Report.ErrorPhase := Report.Phase;
         try
           Report.Publish(1);

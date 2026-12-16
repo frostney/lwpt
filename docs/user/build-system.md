@@ -89,7 +89,10 @@ options fail with diagnostics on stderr and leave stdout empty.
 Run `lwpt test --report build/results.json --bail=0` to record the complete
 queue. Selectors, `--jobs`, `--bail`, `--no-cache` and output options work as
 usual. The report is separate from terminal output. Use `--list` and
-`--inventory` in separate invocations.
+`--inventory` in separate invocations. Keep the report under `build/`
+or another directory outside compiler inputs. A file in the project root
+or a unit directory can force recompilation on the next run. Publishing it
+during a concurrent run can also invalidate that run's input snapshot.
 
 Read the command status first. A posttest hook can fail after every test
 passed. Inspect `commandError` and the terminal diagnostic in that case.

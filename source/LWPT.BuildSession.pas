@@ -410,6 +410,7 @@ end;
 function BuildSessionPathKey(const AValue: string): string;
 var
   BaseName, Digest: string;
+  i: Integer;
 begin
   { Keys sit inside compiler staging paths that must stay within
     COMPILER_PATH_LIMIT, so the readable prefix and the digest are both
@@ -417,7 +418,11 @@ begin
     between the handful of keys inside one session implausible. }
   BaseName := SanitisePathSegment(ChangeFileExt(ExtractFileName(AValue), ''));
   if BaseName = '' then BaseName := 'job';
+  { Avoid splitting a UTF-8 or native multibyte character in a path
+    used by logs and reports. The digest still covers the full name. }
   if Length(BaseName) > 16 then SetLength(BaseName, 16);
+  for i := 1 to Length(BaseName) do
+    if Ord(BaseName[i]) >= 128 then BaseName[i] := '_';
   Digest := TextHash(AValue);
   Result := BaseName + '-' + Copy(Digest, 8, 12);
 end;

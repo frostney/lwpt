@@ -4,12 +4,24 @@ program TestReport.E2E.Test;
 {$mode delphi}{$H+}
 
 uses
+  {$IFDEF UNIX}
+  BaseUnix,
+  {$ELSE}
+  Process,
+  Windows,
+  {$ENDIF}
   SysUtils,
 
   fpjson,
   jsonparser,
+  {$IFDEF MSWINDOWS}
+  LWPT.Core,
+  {$ENDIF}
   TestingPascalLibrary,
   Tests.LwptSubprocess,
+  {$IFDEF MSWINDOWS}
+  Tests.ProcessSupport,
+  {$ENDIF}
   Tests.Scratch;
 
 type
@@ -29,6 +41,7 @@ type
     procedure TestPublication;
     procedure TestSelection;
     procedure TestReservedPaths;
+    procedure TestUnicodeSelection;
     procedure TestReplacement;
   end;
 
@@ -188,13 +201,67 @@ begin
   Run := RunLwpt(['test', '--inventory', '--report', Report], FRoot);
   Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
   Expect<string>(ReadBinaryFile(FPath)).ToBe(Before);
+  WriteTextFile(FRoot + '/bad-sessions', 'ordinary file');
+  Run := RunLwpt(['test', '--report', Report, First], FRoot,
+    [UpperCase(FTool) + '_SESSION_DIR=' + FRoot + '/bad-sessions']);
+  CheckReport(Run, 1);
+  Expect<string>(FDocument.GetPath('commandError').AsString).ToBe('setup');
+  Expect<string>(Trim(ReadBinaryFile(FRoot + '/bad-sessions'))).ToBe('ordinary file');
   Before := ReadBinaryFile(FRoot + '/' + Second);
   Run := RunLwpt(['test', '--report', Second], FRoot);
   Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
   Expect<string>(ReadBinaryFile(FRoot + '/' + Second)).ToBe(Before);
 end;
 
+procedure TLWPTTestReports.TestUnicodeSelection;
+var
+  Run: TLwptResult;
+  {$IFDEF UNIX}
+  Name: string;
+  {$ELSE}
+  WideName: UnicodeString;
+  Handle: THandle;
+  {$ENDIF}
+begin
+  {$IFDEF UNIX}
+  { A three-byte character straddles the log stem byte budget. }
+  Name := 'src/' + StringOfChar('a', 15) + #$E7#$8C#$AB'.Test.pas';
+  WriteTextFile(FRoot + '/' + Name, Good);
+  Run := RunLwpt(['test', '--report', Report, Name], FRoot);
+  CheckReport(Run, 0);
+  { fpjson.AsString may transcode to the host ANSI page. Compare the
+    filename bytes in the serialized UTF-8 document itself. }
+  Expect<Boolean>(Pos('"path":"' + Name + '"', ReadBinaryFile(FPath)) > 0).ToBe(True);
+  Expect<string>(FDocument.GetPath('jobs[0].status').AsString).ToBe('passed');
+  Expect<Boolean>(not FDocument.GetPath('jobs[0].log').IsNull).ToBe(True);
+  {$ELSE}
+  WideName := UnicodeString(FRoot) + '\src\extra' + WideChar($732B)
+    + WideChar($0442) + '.Test.pas';
+  Handle := CreateFileW(PWideChar(WideName), GENERIC_WRITE, 0, nil,
+    CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
+  if Handle = INVALID_HANDLE_VALUE then Fail('cannot create Unicode test name');
+  CloseHandle(Handle);
+  try
+    Run := RunLwpt(['test', '--report', Report, First], FRoot);
+    CheckReport(Run, 0);
+    CheckJob(0, First, 'passed');
+    WriteTextFile(FRoot + '/.gitignore', 'src/extra*'#10);
+    Run := RunLwpt(['test', '--report', Report], FRoot);
+    CheckReport(Run, 0);
+    Expect<Integer>(FDocument.GetPath('jobs').Count).ToBe(2);
+  finally
+    DeleteFileW(PWideChar(WideName));
+  end;
+  {$ENDIF}
+end;
+
 procedure TLWPTTestReports.TestReservedPaths;
+var
+  Run: TLwptResult;
+  Target, Alias: string;
+  {$IFDEF MSWINDOWS}
+  Proc: TProcess;
+  {$ENDIF}
 
   procedure Reject(const APath: string);
   var
@@ -221,6 +288,37 @@ begin
   Reject('tmp/report.json');
   Reject('project.cfg');
   Reject('.' + FTool + '/modules/other');
+  Target := FRoot + '/vendor/pkg/src';
+  ForceDirectories(Target);
+  Alias := FRoot + '/alias';
+  {$IFDEF UNIX}
+  Expect<Integer>(FpSymlink(PChar(Target), PChar(Alias))).ToBe(0);
+  {$ELSE}
+  Proc := TProcess.Create(nil);
+  try
+    Proc.Executable := SysUtils.GetEnvironmentVariable('COMSPEC');
+    if Proc.Executable = '' then Proc.Executable := 'cmd.exe';
+    Proc.Parameters.Add('/C');
+    Proc.Parameters.Add('mklink /J "' + NativePath(Alias)
+      + '" "' + NativePath(Target) + '"');
+    Proc.Execute;
+    Expect<Integer>(FinishChild(Proc, CHILD_COMPLETION_TIMEOUT_MILLISECONDS,
+      'mklink')).ToBe(0);
+  finally
+    Proc.Free;
+  end;
+  {$ENDIF}
+  Reject('alias/missing/report.json');
+  Expect<Boolean>(DirectoryExists(Target + '/missing')).ToBe(False);
+  WriteTextFile(FManifest, Project + '[' + FTool + ']'#10
+    + 'modules-dir = "vendor"'#10'cfg-file = "project.cfg"'#10
+    + '[test]'#10'bail = -1'#10);
+  Reject('vendor/failed.json');
+  Reject('project.cfg');
+  Reject('alias/error.json');
+  Run := RunLwpt(['test', '--report', Report], FRoot);
+  CheckReport(Run, 1);
+  Expect<string>(FDocument.GetPath('commandError').AsString).ToBe('manifest');
 end;
 
 procedure TLWPTTestReports.TestReplacement;
@@ -282,6 +380,7 @@ end;
 
 procedure TLWPTTestReports.SetupTests;
 begin
+  Test('reporting preserves Unicode selection and log references', TestUnicodeSelection);
   Test('reports real failures and cancellation in discovery order', TestFailures);
   Test('reports hook and manifest errors separately', TestHooks);
   Test('withholds rerun paths when inputs changed', TestVoided);

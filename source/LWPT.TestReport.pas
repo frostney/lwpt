@@ -23,7 +23,7 @@ type
       HasProcessResult: Boolean;
     end;
   private
-    FPath, FSession, FVoidedInput, FSessionsRoot: string;
+    FPath, FSession, FVoidedInput, FProjectRoot: string;
     FPrevious: RawByteString;
     FProtected: array of string;
     FJobs: array of TLWPTResult;
@@ -56,6 +56,7 @@ uses
 
   LWPT.Analysis.JSON,
   LWPT.BuildSession,
+  LWPT.Command.Common,
   LWPT.Core;
 
 const
@@ -166,6 +167,7 @@ constructor TLWPTTestReport.Create(const APath: string);
 begin
   inherited Create;
   if APath = '' then Exit;
+  FProjectRoot := GetCurrentDir;
   FPath := ExpandFileName(APath);
   ProtectState(Default(TManifest));
   CheckDestination(True);
@@ -177,8 +179,6 @@ begin
 end;
 
 procedure TLWPTTestReport.ProtectState(const AManifest: TManifest);
-var
-  Root: string;
 
   procedure Protect(const APath: string);
   var
@@ -186,14 +186,11 @@ var
   begin
     Index := Length(FProtected);
     SetLength(FProtected, Index + 1);
-    FProtected[Index] := ExpandFileName(APath);
+    FProtected[Index] := ResolveProjectPath(FProjectRoot, APath);
   end;
 
 begin
   if not Enabled then Exit;
-  Root := GetCurrentDir;
-  FSessionsRoot := BuildSessionsProjectRoot(Root, ResolveBuildSessionsRoot(
-    Root, ResolveSessionsDir(AManifest), Root));
   Protect(LWPT_DIR);
   Protect(MANIFEST_FILE);
   Protect(LWPT.Core.LOCKFILE);
@@ -201,14 +198,41 @@ begin
   Protect(ResolveArchivesDir(AManifest));
   Protect(ResolveTmpDir(AManifest));
   Protect(ResolveCfgFile(AManifest));
-  Protect(FSessionsRoot);
+  Protect(BuildSessionsProjectRoot(FProjectRoot, ResolveBuildSessionsRoot(
+    FProjectRoot, ResolveSessionsDir(AManifest), FProjectRoot)));
   CheckProjectPaths;
+end;
+
+{ Follow links in all existing ancestors. A new destination or a
+  configured directory may have several missing path components. }
+function PhysicalPath(const APath: string): string;
+var
+  Current, Suffix, Parent: string;
+begin
+  Current := APath;
+  Suffix := '';
+  while not LongPathDirectoryExists(Current) do
+  begin
+    Parent := ExtractFileDir(Current);
+    if (Parent = '') or (Parent = Current) then Break;
+    Suffix := PathDelim + ExtractFileName(Current) + Suffix;
+    Current := Parent;
+  end;
+  Result := ResolvedDirectory(Current);
+  if Result = '' then
+    raise ELWPTError.CreateFmt('--report cannot resolve directory "%s"', [Current]);
+  Result := ExcludeTrailingPathDelimiter(Result) + Suffix;
 end;
 
 procedure TLWPTTestReport.CheckProjectPaths;
 var
-  Current, Parent, Root: string;
+  Current, Parent, Root, Destination: string;
 begin
+  Destination := PhysicalPath(FPath);
+  for Root in FProtected do
+    if PathContains(LowerCase(PhysicalPath(Root)), LowerCase(Destination)) then
+      raise ELWPTError.CreateFmt(
+        '--report cannot write toolkit state at "%s"', [FPath]);
   Current := FPath;
   repeat
     for Root in FProtected do
@@ -301,10 +325,28 @@ begin
   FJobs[AIndex].Log := ALog;
 end;
 
+{ Escape UTF-8 bytes. A backslash byte can be the second byte of a
+  native character on Windows. Keep the encoded bytes through the
+  builder and the final stream write. }
+function ReportString(const AValue: string): string;
+{$IFDEF MSWINDOWS}
+var
+  Bytes: RawByteString;
+begin
+  Bytes := UTF8Encode(UnicodeString(AValue));
+  SetCodePage(Bytes, DefaultSystemCodePage, False);
+  Result := JSONString(Bytes);
+end;
+{$ELSE}
+begin
+  Result := JSONString(AValue);
+end;
+{$ENDIF}
+
 function OptionalString(const AValue: string): string;
 begin
   if AValue = '' then Result := 'null'
-  else Result := JSONString(AValue);
+  else Result := ReportString(AValue);
 end;
 
 function TLWPTTestReport.Document(const AExitCode: Integer): string;
@@ -319,25 +361,26 @@ begin
     for Job in FJobs do
     begin
       Code := 'null';
-      if Job.HasProcessResult and (Job.Status in [tjsPassed, tjsCompileFailed, tjsRunFailed]) then
+      if Job.HasProcessResult
+         and (Job.Status in [tjsPassed, tjsCompileFailed, tjsRunFailed, tjsWorkerError]) then
         Code := IntToStr(Job.ExitCode);
       Log := '';
       if (Job.Log <> '') and LongPathFileExists(Job.Log) then Log := Job.Log;
       if Items.Length > 0 then Items.Append(',');
-      Items.Append('{"path":' + JSONString(Job.Path)
-        + ',"status":' + JSONString(Labels[Job.Status]) + ',"exitCode":' + Code
+      Items.Append('{"path":' + ReportString(Job.Path)
+        + ',"status":' + ReportString(Labels[Job.Status]) + ',"exitCode":' + Code
         + ',"log":' + OptionalString(Log) + '}');
       if (FVoidedInput = '') and (Job.Status in [tjsCompileFailed, tjsRunFailed]) then
       begin
         if Failures.Length > 0 then Failures.Append(',');
-        Failures.Append(JSONString(Job.Path));
+        Failures.Append(ReportString(Job.Path));
       end;
     end;
     if FVoidedInput <> '' then State := 'void'
     else if AExitCode <> 0 then State := 'failed'
     else State := 'passed';
     Result := ReportPrefix + '"session":' + OptionalString(FSession)
-      + ',"status":' + JSONString(State) + ',"exitCode":' + IntToStr(AExitCode)
+      + ',"status":' + ReportString(State) + ',"exitCode":' + IntToStr(AExitCode)
       + ',"commandError":' + OptionalString(ErrorPhase)
       + ',"voidedInput":' + OptionalString(FVoidedInput)
       + ',"jobs":[' + Items.ToString + '],"failedPaths":[' + Failures.ToString + ']}';
@@ -356,13 +399,7 @@ var
   Published: Boolean;
 begin
   if not Enabled then Exit;
-  { The runner uses native paths. Serialize them as UTF-8 without changing
-    the process code page or applying a second conversion during I/O. }
-  {$IFDEF MSWINDOWS}
-  Contents := UTF8Encode(UnicodeString(Document(AExitCode) + #10));
-  {$ELSE}
   Contents := Document(AExitCode) + #10;
-  {$ENDIF}
   if not IsWellFormedTreePath(Contents) then
     raise ELWPTError.Create('test result cannot be represented as UTF-8');
   CheckProjectPaths;
@@ -377,7 +414,7 @@ begin
     Lock := nil;
     try
       if FPrevious <> '' then
-        Lock := AcquireShortLock(BuildPublicationLockPath(FSessionsRoot, FPath));
+        Lock := AcquireBuildCoordinationLock(FProjectRoot);
       CheckProjectPaths;
       CheckDestination(False);
       if FPrevious <> '' then Published := AtomicReplaceFile(Staged, FPath)

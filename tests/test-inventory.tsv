@@ -68,6 +68,7 @@ program	*	source/LWPT.SHA1.Test.pas	1	2
 program	*	source/LWPT.TestArtifactSet.Test.pas	1	9
 program	windows/*	source/LWPT.TestArtifactSet.Test.pas	1	7
 program	*	source/LWPT.TestInventory.Test.pas	1	7
+program	*	source/LWPT.TestReport.Test.pas	1	2
 program	*	source/LWPT.Manifest.Schema.Test.pas	1	8
 program	*	source/LWPT.ManifestEdit.Test.pas	5	31
 program	*	source/LWPT.Observability.Test.pas	1	6
@@ -114,7 +115,7 @@ program	*	tests/e2e/RegistryPublication.E2E.Test.pas	1	7
 program	*	tests/e2e/RegistryPublish.E2E.Test.pas	1	10
 program	*	tests/e2e/RegistryPublishHostile.E2E.Test.pas	1	8
 program	*	tests/e2e/Selection.E2E.Test.pas	1	7
-program	*	tests/e2e/TestReport.E2E.Test.pas	1	7
+program	*	tests/e2e/TestReport.E2E.Test.pas	1	8
 program	*	tests/integration/AddRemove.Test.pas	1	10
 program	*	tests/integration/Agents.Test.pas	1	15
 program	*	tests/integration/BuildClean.Test.pas	1	18
