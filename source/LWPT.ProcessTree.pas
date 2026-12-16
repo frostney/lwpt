@@ -96,6 +96,8 @@ type
 procedure SetProcessEnvironmentEntry(const AEnvironment: TStrings;
   const AName, AValue: string);
 procedure InstallProcessTreeSignalForwarding;
+{ The observer calls this only for an executing watch cycle. }
+procedure CancelWatchedProcesses;
 { Makes every later managed tree install signal forwarding immediately before
   it spawns, if nothing has installed it yet, so a command that starts a
   managed tree ends it when it is interrupted or terminated. The program
@@ -222,6 +224,7 @@ function IsolateChildProcessGroup(const APID: LongInt;
 implementation
 
 uses
+  LWPT.WatchState,
   {$IFDEF UNIX}
   BaseUnix
   {$ENDIF}
@@ -1293,6 +1296,7 @@ begin
     FPC cannot restrict inheritance to an explicit descriptor/handle list. }
   BeginProcessHandleSetup;
   try
+    CheckWatchCancellation;
     { Under the guard every spawn holds, so concurrent first trees install
       once and no fork copies the signal pipe before it is close-on-exec. }
     if SignalForwardingOnFirstTree and not SignalForwardingInstalled then
@@ -1924,6 +1928,20 @@ begin
     raise EOSError.Create(FirstFailure);
 end;
 
+procedure CancelWatchedProcesses;
+begin
+  if not Watching then Exit;
+  { An in-flight spawn finishes registering before the sweep. A later
+    spawn observes cancellation while still holding the same guard. }
+  BeginProcessHandleSetup;
+  try
+    InvalidateWatchCycle;
+  finally
+    EndProcessHandleSetup;
+  end;
+  TerminateRegisteredProcessTrees(True);
+end;
+
 procedure ReportForwardingFailure(const AMessage: string);
 var
   OutputLine: string;
@@ -2185,6 +2203,11 @@ begin
     forwarded, first. Shutdown never calls Terminate, which would make a
     forwarder that has not started yet skip Execute and its queued signal. }
   if ReceivedSignal = ForwarderStopSentinel then Exit;
+  if Watching and not InheritedManagedProcessTree then
+  begin
+    RequestWatchStop;
+    Exit;
+  end;
   CommitToForwarding;
   IncomingCancellationDeadlines(DescendantDeadline,
     AcknowledgementDeadline);
@@ -2311,6 +2334,11 @@ begin
       flag, which cannot keep a not-yet-started forwarder out of Execute. }
     if Terminated or ForwardingStopped then Exit;
   until False;
+  if Watching and not InheritedManagedProcessTree then
+  begin
+    RequestWatchStop;
+    Exit;
+  end;
   CommitToForwarding;
   try
     TerminateRegisteredProcessTrees(InheritedManagedProcessTree);

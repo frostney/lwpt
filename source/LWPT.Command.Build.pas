@@ -101,6 +101,7 @@ uses
   LWPT.ProgressReporter,
   LWPT.ToolProcess,
   LWPT.UnitView,
+  LWPT.WatchState,
   LWPT.WorkerBudget,
   Platform;
 
@@ -890,8 +891,14 @@ begin
   ValidateBuildRequest(Request.BuildRequest);
   { A cached default-target discovery never substitutes for live validation
     of the concrete operation. }
-  Capabilities := ADriver.ProbeCapabilities(Request.BuildRequest.Target, True);
-  EnsureBuildRequestCompatible(Request.BuildRequest, Capabilities);
+  try
+    Capabilities := ADriver.ProbeCapabilities(Request.BuildRequest.Target, True);
+    EnsureBuildRequestCompatible(Request.BuildRequest, Capabilities);
+    MarkWatchReady;
+  except
+    MarkWatchSetupError;
+    raise;
+  end;
   Request.BuildRequest.Compiler.VersionIdentity :=
     Capabilities.VersionIdentity;
   Request.BuildRequest.Compiler.BuildIdentity := Capabilities.BuildIdentity;
@@ -1710,6 +1717,7 @@ var
           RequireRunnableBuild(PublicationRequest.BuildRequest);
           EntryReceipt := Receipt;
         end;
+        CheckWatchCancellation;
         PublicationResult := PublishBuildArtifact(
           Compiled[AIndex].ProjectRoot, Compiled[AIndex].CandidateBin,
           Compiled[AIndex].OutBin, Compiled[AIndex].Fingerprint,
@@ -1924,6 +1932,7 @@ begin
       try
         while Completed < SelectedCount do
         begin
+          CheckWatchCancellation;
           MadeProgress := False;
           AwaitingCapacity := False;
 
@@ -1944,6 +1953,7 @@ begin
 
           for i := 0 to High(Man.BuildEntries) do
           begin
+            CheckWatchCancellation;
             if Running >= MaxJobs then Break;
             if (States[i] <> besPending)
                or not DependenciesSucceeded(Man.BuildEntries[i], Man.BuildEntries,
@@ -1996,6 +2006,7 @@ begin
             except
               on E: Exception do
               begin
+                MarkWatchSetupError;
                 States[i] := besFailed;
                 CompilerExitCodes[i] := ObservabilityInternalErrorExitCode;
                 Errors[i] := E.Message;
@@ -2135,7 +2146,9 @@ begin
   end;
       if (Result = 0) and ARun then
       begin
+        CheckWatchCancellation;
         Result := RunPublishedBuild(Receipt, AArguments, AForwardedTail);
+        MarkWatchProgramExit;
         ProgramStarted := True;
       end;
     except

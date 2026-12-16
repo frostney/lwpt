@@ -107,7 +107,8 @@ uses
   LWPT.ProcessRunner,
   LWPT.ProcessTree,
   LWPT.ProgramProcess,
-  LWPT.ToolProcess;
+  LWPT.ToolProcess,
+  LWPT.WatchState;
 
 procedure CaptureSilentProcessChunk(const AData: RawByteString;
   const AStandardError: Boolean);
@@ -261,8 +262,13 @@ begin
     ValidateBuildRequest(ARequest);
     { A cached discovery result may shape the request, but every concrete
       compile revalidates live capabilities immediately before translation. }
-    Capabilities := ADriver.ProbeCapabilities(ARequest.Target, True);
-    EnsureBuildRequestCompatible(ARequest, Capabilities);
+    try
+      Capabilities := ADriver.ProbeCapabilities(ARequest.Target, True);
+      EnsureBuildRequestCompatible(ARequest, Capabilities);
+    except
+      MarkWatchSetupError;
+      raise;
+    end;
     ARequest.Compiler.VersionIdentity := Capabilities.VersionIdentity;
     ARequest.Compiler.BuildIdentity := Capabilities.BuildIdentity;
 

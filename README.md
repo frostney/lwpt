@@ -17,9 +17,11 @@ lwpt build --list   inspect entries and prerequisites before setup   [--json]
 lwpt deps      trace Pascal units and includes   <entry|test|file>... [--define NAME] [--json]
 lwpt affected  explain compiler readers and suggested targets   --changed src/main.pas [--json]
 lwpt build app --run -- --port 8080    build and run one host executable
+lwpt build app --watch       rebuild the selected graph after a save
 lwpt format    format identifiers and whitespace   [--check]
 lwpt duplication report manifest-scoped Pascal token clones   [--json]
 lwpt test      discover, compile and run *.Test.pas files   [--jobs N] [--bail N]
+lwpt test --watch            run the selection again after a save
 lwpt test --list    inspect selected test programs before setup   [--json]
 lwpt test --report <file>    save command status, jobs and failed paths as JSON
 lwpt repair    recover project and shared-cache residue, and upgrade a v3 lockfile to v4

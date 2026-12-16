@@ -58,6 +58,9 @@ type
     FScratch, FProject, FPIDFile: string;
     procedure WriteRunTaskProject;
     procedure WriteHookProject;
+    {$IFDEF MSWINDOWS}
+    procedure CheckConsoleInterrupt(const AWatch: Boolean);
+    {$ENDIF}
     function ChildEnvironment: TStringArray;
     {$IFDEF UNIX}
     procedure InterruptAndExpectTreeEnded(const AArguments: array of string;
@@ -68,6 +71,7 @@ type
     procedure AfterEach; override;
   public
     procedure SetupTests; override;
+    procedure TestInterruptWatch;
     {$IFDEF UNIX}
     procedure TestGroupSIGINTEndsSilentRunTask;
     procedure TestGroupSIGINTEndsSilentInstallHook;
@@ -250,8 +254,12 @@ begin
     if not Exited then
       Fail('LWPT did not exit after signal ' + IntToStr(ASignal) + ': '
         + Output + Errors);
-    { The raw wait status: LWPT ends with the signal it received. }
-    Expect<Integer>(Lwpt.ExitStatus).ToBe(ASignal);
+    { Watch joins its workers and exits normally with 130. One-shot
+      commands end with the signal they received. }
+    if Lwpt.Parameters.IndexOf('--watch') >= 0 then
+      Expect<Integer>(ChildProcessExitCode(Lwpt)).ToBe(130)
+    else
+      Expect<Integer>(Lwpt.ExitStatus).ToBe(ASignal);
     Gone := WaitUntilGone(HoldPID);
     { A PID that is gone may already name another process. }
     if Gone then HoldPID := -1;
@@ -296,7 +304,7 @@ end;
   5 the event could not be sent; 6 LWPT did not exit; 7 LWPT exited with
   another code; 8 the command still runs. }
 function RunController(const ALwpt, AProject, APIDFile,
-  ACacheDir: string): Integer;
+  ACacheDir: string; const AWatch: Boolean): Integer;
 var
   HoldPID: Integer;
   Lwpt: TProcess;
@@ -312,9 +320,17 @@ begin
   try
     Lwpt.Executable := ALwpt;
     Lwpt.CurrentDirectory := AProject;
-    Lwpt.Parameters.Add('run');
+    if AWatch then
+    begin
+      Lwpt.Parameters.Add('build');
+      Lwpt.Parameters.Add('--watch');
+    end
+    else
+    begin
+      Lwpt.Parameters.Add('run');
+      Lwpt.Parameters.Add('hold');
+    end;
     Lwpt.Parameters.Add('--silent');
-    Lwpt.Parameters.Add('hold');
     ConfigureProcessEnvironment(Lwpt,
       [PROJECT_NAME + '_CACHE_DIR=' + ACacheDir]);
     Lwpt.Execute;
@@ -323,7 +339,11 @@ begin
     if not Windows.GenerateConsoleCtrlEvent(Windows.CTRL_C_EVENT, 0) then
       Exit(5);
     if not WaitForChildExit(Lwpt, ExitMilliseconds) then Exit(6);
-    if DWORD(Lwpt.ExitStatus) <> ControlExitCode then Exit(7);
+    if AWatch then
+    begin
+      if ChildProcessExitCode(Lwpt) <> 130 then Exit(7);
+    end
+    else if DWORD(Lwpt.ExitStatus) <> ControlExitCode then Exit(7);
     if not WaitUntilGone(HoldPID) then Exit(8);
     { A PID that is gone may already name another process. }
     HoldPID := -1;
@@ -338,11 +358,10 @@ end;
 { The controller stops the command it found running. If the controller
   itself has to be ended, its Job Object takes LWPT and the command with
   it. }
-procedure TManagedTreeInterrupt.TestCtrlCEndsSilentRunTask;
+procedure TManagedTreeInterrupt.CheckConsoleInterrupt(const AWatch: Boolean);
 var
   Controller: TProcess;
 begin
-  WriteRunTaskProject;
   Controller := TProcess.Create(nil);
   try
     Controller.Executable := ExpandFileName(ParamStr(0));
@@ -351,6 +370,7 @@ begin
     Controller.Parameters.Add(FProject);
     Controller.Parameters.Add(FPIDFile);
     Controller.Parameters.Add(FScratch + '/cache');
+    if AWatch then Controller.Parameters.Add('--watch');
     Controller.Options := [poNewConsole];
     ExecuteOwnedChild(Controller);
     if not WaitForChildExit(Controller,
@@ -362,10 +382,30 @@ begin
     Controller.Free;
   end;
 end;
+procedure TManagedTreeInterrupt.TestCtrlCEndsSilentRunTask;
+begin
+  WriteRunTaskProject;
+  CheckConsoleInterrupt(False);
+end;
 {$ENDIF}
+
+procedure TManagedTreeInterrupt.TestInterruptWatch;
+begin
+  WriteTextFile(FProject + '/main.pas', 'program Demo; begin end.');
+  WriteTextFile(FProject + '/' + PROGRAM_NAME + '.toml',
+    '[package]'#10'name = "watch"'#10'version = "1.0.0"'#10
+    + '[build]'#10'app = "main.pas"'#10'[prebuild]'#10
+    + 'hold = { ' + HoldCommand(FPIDFile, ', ') + ' }'#10);
+  {$IFDEF UNIX}
+  InterruptAndExpectTreeEnded(['build', '--silent', '--watch'], SIGINT, True);
+  {$ELSE}
+  CheckConsoleInterrupt(True);
+  {$ENDIF}
+end;
 
 procedure TManagedTreeInterrupt.SetupTests;
 begin
+  Test('Ctrl-C joins the active watch cycle and ends its hook', TestInterruptWatch);
   {$IFDEF UNIX}
   Test('SIGINT to the process group ends a silent run task',
     TestGroupSIGINTEndsSilentRunTask);
@@ -388,7 +428,8 @@ begin
     Halt(RunHold(ParamStr(3)));
   {$IFDEF MSWINDOWS}
   if (ParamCount >= 5) and (ParamStr(1) = ControllerArgument) then
-    Halt(RunController(ParamStr(2), ParamStr(3), ParamStr(4), ParamStr(5)));
+    Halt(RunController(ParamStr(2), ParamStr(3), ParamStr(4), ParamStr(5),
+      ParamStr(6) = '--watch'));
   {$ENDIF}
   TestRunnerProgram.AddSuite(TManagedTreeInterrupt.Create(
     'interrupted commands end their managed process trees'));

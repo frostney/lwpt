@@ -312,6 +312,70 @@ noninteractive runs, `--silent` suppresses successful output and replays
 bounded diagnostics on failure. The `run build` alias accepts the same
 arguments and keeps ordinary task lookup intact.
 
+## Watch a project
+
+Run the first cycle immediately and wait for edits, even through a pipe.
+
+```sh
+lwpt build app --watch
+lwpt build app --watch --run -- --port 8080
+lwpt test tests --watch --jobs 4 --bail=0
+lwpt test --watch --silent --report build/latest.json
+```
+
+Replace `app` and `tests` with your entry and selectors. Leave them out
+to watch the whole command. Use `--list` or `--inventory` separately.
+The ordinary cache, job, mode, clean, bail and verbosity settings apply
+to each cycle where the command supports them.
+
+**On a save.** LWPT compares file content, so replacing a file with the
+same timestamp still works. A burst of edits settles for 160 ms. The
+observer normally waits 400 ms between scans and up to 1.6 seconds for
+more expensive scans. These are implementation defaults. A file changed
+and restored between scans can go unnoticed.
+
+- A build uses the [impact graph](#inspect-the-impact-of-a-change) to
+  select affected entries and their selected dependents. The ordinary
+  build command still includes their prerequisites. Configuration
+  changes, uncertainty and interrupted work repeat the original selection.
+- A test cycle rediscovers the original selectors, including added and
+  removed programs. It reruns every selected test because another
+  program may read an edited source file or fixture at runtime.
+  Verified executables may skip compilation. Execution stays fresh.
+- With `--run`, select one host-runnable entry. A relevant change stops
+  the running process tree before the next build. A broken build leaves
+  it stopped. The next successful build publishes and launches the new
+  program with the same arguments. A program exit, even a nonzero exit,
+  ends that cycle and leaves the watcher available for another save.
+
+**What to expect.** Normal output appends the cycle number, trigger,
+command output and result, followed by the idle scope. `--silent` keeps
+one result line per cycle and bounded diagnostics on failure. For example,
+a save during a slow test and a subsequent passing run can produce
+
+```text
+lwpt test watch #1 cancelled
+lwpt test watch #2 passed
+```
+
+A report path holds the latest published test report. Wait for the
+cycle result before reading it. A cancelled cycle can be superseded.
+Invalid initial arguments, manifest, selectors or compiler setup end the
+command. After startup a temporary syntax error, failed compile or failed
+test can be fixed on the next save. Press Ctrl-C to end the watch (exit
+130). A failure to observe inputs or stop work safely ends the watch.
+
+**Keep outputs separate.** Put scratch data under `build/` or outside
+the project. Declare hook outputs and keep report files outside source
+directories. LWPT watches the project and declared input roots, including
+installed modules, local dependencies, compiler configuration and search
+paths. The project scan skips Git-ignored paths, private tool state and
+the top-level `build/` directory. Explicit input roots can still bring
+ignored sources into scope. Published binaries, hook outputs, session
+directories, caches and the report itself are excluded. A test that writes
+into an input can keep triggering new cycles. Run a fresh command for
+changes outside the observed paths, including environment changes.
+
 ## Self-host
 
 LWPT's own `lwpt.toml` registers itself with two build entries (excerpt):

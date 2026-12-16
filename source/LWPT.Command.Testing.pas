@@ -69,6 +69,7 @@ uses
   LWPT.TestArtifactSet,
   LWPT.TestInventory,
   LWPT.TestReport,
+  LWPT.WatchState,
   LWPT.WorkerBudget,
   Platform,
   TestingPascalLibrary.Protocol;
@@ -855,7 +856,7 @@ begin
   AIndex := -1;
   EnterCriticalSection(FCriticalSection);
   try
-    if FCancelled then Exit;
+    if FCancelled or WatchCancelled then Exit;
     while FNextIndex <= High(FJobs) do
     begin
       if Length(FClaimOrder) = 0 then AIndex := FNextIndex
@@ -1822,6 +1823,7 @@ begin
   end;
   try
     repeat
+      CheckWatchCancellation;
       while NextProgressEvent(Event) do
         if not FInventory then PrintProgressEvent(Event);
       if AllJobsTerminal then Break;
@@ -2384,6 +2386,7 @@ begin
             + 'target is "%s/%s" but host is "%s/%s"',
             [TestTarget.OS, TestTarget.Architecture, Platform.GetBuildOS,
              Platform.GetBuildArch]);
+        MarkWatchReady;
         if not AInventory then
         begin
           WriteLn('test session: ', Session.SessionID, ' (',

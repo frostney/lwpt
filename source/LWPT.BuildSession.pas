@@ -133,6 +133,8 @@ type
     property SessionsRoot: string read FSessionsRoot;
   end;
 
+{ One file at a time for interruptible polling. Never block on a FIFO. }
+function SnapshotFileState(const APath: string): string;
 function ResolveBuildSessionsRoot(const AProjectRoot,
   AManifestSessionsDir, AEnvironmentBase: string): string;
 function BuildSessionsProjectRoot(const AProjectRoot,
@@ -770,6 +772,11 @@ begin
     end;
   {$ENDIF}
   if ADigests <> nil then ADigests.Add(APath, Result);
+end;
+
+function SnapshotFileState(const APath: string): string;
+begin
+  Result := InputFileContent(APath, True, nil);
 end;
 
 { The sorted "<length>:<relative path>=<content>" entries of every file below

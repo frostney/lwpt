@@ -1,0 +1,110 @@
+{ One command owns all foreground workers in a watch cycle. Reset the
+  cancellation flag only after the command, observer and jobs have joined. }
+unit LWPT.WatchState;
+
+{$I Shared.inc}
+{$J-}
+
+interface
+
+procedure BeginWatch;
+procedure EndWatch;
+procedure BeginWatchCycle;
+procedure MarkWatchReady;
+procedure MarkWatchSetupError;
+procedure MarkWatchProgramExit;
+procedure RequestWatchStop;
+procedure InvalidateWatchCycle;
+procedure CheckWatchCancellation;
+function Watching: Boolean;
+function WatchReady: Boolean;
+function WatchStopping: Boolean;
+function WatchCancelled: Boolean;
+function WatchProgramExited: Boolean;
+
+implementation
+
+uses
+  LWPT.Core;
+
+var
+  Active, Stopping, Stale, Ready, SetupError, ProgramExit: LongInt;
+
+function Watching: Boolean;
+begin
+  Result := InterlockedCompareExchange(Active, 0, 0) <> 0;
+end;
+
+function WatchStopping: Boolean;
+begin
+  Result := InterlockedCompareExchange(Stopping, 0, 0) <> 0;
+end;
+
+function WatchCancelled: Boolean;
+begin
+  Result := (InterlockedCompareExchange(Stale, 0, 0) <> 0) or WatchStopping;
+end;
+
+function WatchReady: Boolean;
+begin
+  Result := (InterlockedCompareExchange(Ready, 0, 0) <> 0)
+    and (InterlockedCompareExchange(SetupError, 0, 0) = 0);
+end;
+
+function WatchProgramExited: Boolean;
+begin
+  Result := InterlockedCompareExchange(ProgramExit, 0, 0) <> 0;
+end;
+
+procedure BeginWatch;
+begin
+  InterlockedExchange(Stopping, 0);
+  InterlockedExchange(Active, 1);
+end;
+
+procedure EndWatch;
+begin
+  InterlockedExchange(Active, 0);
+  InterlockedExchange(Stopping, 0);
+  InterlockedExchange(Stale, 0);
+end;
+
+procedure BeginWatchCycle;
+begin
+  InterlockedExchange(Ready, 0);
+  InterlockedExchange(ProgramExit, 0);
+  InterlockedExchange(SetupError, 0);
+  InterlockedExchange(Stale, 0);
+end;
+
+procedure MarkWatchReady;
+begin
+  if Watching then InterlockedExchange(Ready, 1);
+end;
+
+procedure MarkWatchSetupError;
+begin
+  if Watching then InterlockedExchange(SetupError, 1);
+end;
+
+procedure MarkWatchProgramExit;
+begin
+  if Watching then InterlockedExchange(ProgramExit, 1);
+end;
+
+procedure RequestWatchStop;
+begin
+  InterlockedExchange(Stopping, 1);
+end;
+
+procedure InvalidateWatchCycle;
+begin
+  InterlockedExchange(Stale, 1);
+end;
+
+procedure CheckWatchCancellation;
+begin
+  if WatchCancelled then raise ELWPTError.Create('watch cycle cancelled');
+end;
+
+end.

@@ -15,7 +15,8 @@ uses
   LWPT.Manifest;
 
 function DependencyGraphs(const AManifest: TManifest; const ASelectors: TStrings;
-  const ADefines: TStringArray; const AForImpact: Boolean = False): TLWPTDependencyGraphs;
+  const ADefines: TStringArray; const AForImpact: Boolean = False;
+  const AKind: string = ''): TLWPTDependencyGraphs;
 
 implementation
 
@@ -217,7 +218,8 @@ begin
 end;
 
 function DependencyGraphs(const AManifest: TManifest; const ASelectors: TStrings;
-  const ADefines: LWPT.Core.TStringArray; const AForImpact: Boolean): TLWPTDependencyGraphs;
+  const ADefines: LWPT.Core.TStringArray; const AForImpact: Boolean;
+  const AKind: string): TLWPTDependencyGraphs;
 var
   AllTargets: Boolean;
   Selection: TLWPTCompilerSelection;
@@ -270,11 +272,19 @@ begin
     Files.Duplicates := dupIgnore;
     Files.Sorted := True;
     Builds := nil;
-    Classify(AManifest, ASelectors, Builds, Selectors, Files);
-    if (Length(Builds) > 0) or (AllTargets and (Length(AManifest.BuildEntries) > 0)) then
+    { A watcher already knows which command owns the selectors. A test
+      directory may share its name with a build entry. }
+    if AKind = 'build' then
+    begin
+      for Path in ASelectors do Append(Builds, Path);
+    end
+    else if AKind = 'test' then Selectors.Assign(ASelectors)
+    else Classify(AManifest, ASelectors, Builds, Selectors, Files);
+    if (AKind <> 'test') and ((Length(Builds) > 0)
+      or (AllTargets and (Length(AManifest.BuildEntries) > 0))) then
       if ChooseBuild(MANIFEST_FILE, AManifest, Builds, Selected) <> 0 then
         raise ELWPTError.Create('invalid build selection');
-    if AllTargets or (Selectors.Count > 0) then
+    if (AKind <> 'build') and (AllTargets or (Selectors.Count > 0)) then
       ChooseRunnableTests(AManifest, GetCurrentDir, Selectors, Discovered, Tests);
     Count := 0;
     SetLength(Result, Length(Selected) + Tests.Count + Files.Count);

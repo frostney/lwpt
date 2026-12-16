@@ -373,6 +373,15 @@ Within one process, `fcntl` record locks are released when any descriptor of the
 
 Before publication, old committed paths are copied and content-validated below one pending transaction directory in `.lwpt/tmp/`; they are not removed merely to create a backup. Paths the transaction prunes, such as an archive the new lock replaces ([ADR-0054](../adr/0054-install-prunes-replaced-archives.md)), are retained there the same way before they are removed. Retention preserves the exact object type, including raw symlink or junction target data instead of copying through links. Successful publication writes a committed marker before discarding those copies. After a crash, `lwpt repair` takes over the dead owner's install lock and, while it holds it, restores every pending entry before its ordinary tmp sweep. Rollback validates backups before touching the current path, catches each restore exception independently, attempts all later restores, retains failed evidence, and reports aggregate failures alongside the original error. Frozen verification neither performs recovery nor cleans tmp, keeping failure paths read-only for lockfile, cfg, and modules state.
 
+## Repeated builds and tests
+
+Use [watch mode](../user/build-system.md#watch-a-project) during editing.
+Each cycle owns an ordinary build or test invocation. Worker limits still
+apply. A cancelled cycle drains its workers and releases their leases
+before starting the next invocation. The watcher keeps its snapshots in
+memory. Repeated runs can leave the same session logs as one-shot runs.
+Stop the watch before using `lwpt repair` to clear old diagnostics.
+
 ## Build sessions and publication
 
 Build and test sessions are project-owned and process-owned. They use

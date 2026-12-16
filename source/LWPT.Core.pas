@@ -191,6 +191,8 @@ const
   RetiredExecutablePrefix = '.' + PROGRAM_NAME + '-retired-';
 
 function  MakeTmpPath(const ATmpRoot, AHint: string): string;
+{ Recognize this process's staging files during observation, never for deletion. }
+function  IsOwnTempName(const AName: string): Boolean;
 function  MakeSiblingTmpPath(const APath, ATag: string): string;
 procedure WipeDir(const APath: string);
 function  AtomicMoveFile(const ASrc, ADst: string): Boolean;
@@ -1784,6 +1786,19 @@ begin
             + IntToStr(Int64(Sequence)) + TmpPathExtension;
   until (not LongPathFileExists(Result))
     and (not LongPathDirectoryExists(Result));
+end;
+
+function IsOwnTempName(const AName: string): Boolean;
+var
+  Stamp: string;
+begin
+  Result := False;
+  if Copy(AName, Length(AName) - Length(TmpPathExtension) + 1, MaxInt)
+    <> TmpPathExtension then Exit;
+  Stamp := EncodeBase36(TmpPathStartedAt);
+  Result := (Pos(TmpPathDelimiter + ProcessIdStr + TmpPathDelimiter + Stamp
+    + TmpPathDelimiter, AName) > 0) or (Pos('.r-' + ProcessIdStr + '-' + Stamp
+    + '-', AName) = 1);
 end;
 
 function MakeSiblingTmpPath(const APath, ATag: string): string;
