@@ -69,6 +69,7 @@ type
   public
     { Release this guard immediately after starting the process. }
     function AcquireLaunchGuard: TObject;
+    property ProjectRoot: string read FProjectRoot;
     property Output: string read FOutput;
   end;
 

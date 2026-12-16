@@ -41,6 +41,7 @@ type
       const AVersionConstraint: string = '*');
     destructor Destroy; override;
     function SearchesProjectRoot: Boolean; override;
+    function ConfiguredTarget: TLWPTTarget;
     function DefaultArtifactOS(const ADefault: TLWPTTarget): string; override;
     function CompilerID: string; override;
     function VersionConstraint: string; override;
@@ -260,10 +261,17 @@ begin
   Result := ADriver.CreateBuildRequest(ASource, AArtifact);
 end;
 
+function TLWPTFPCCompilerDriver.ConfiguredTarget: TLWPTTarget;
+begin
+  Result := Default(TLWPTTarget);
+  Result.OS := SysUtils.GetEnvironmentVariable('FPC_TARGET_OS');
+  Result.Architecture := SysUtils.GetEnvironmentVariable('FPC_TARGET_CPU');
+end;
+
 function TLWPTFPCCompilerDriver.DefaultArtifactOS(
   const ADefault: TLWPTTarget): string;
 begin
-  Result := SysUtils.GetEnvironmentVariable('FPC_TARGET_OS');
+  Result := ConfiguredTarget.OS;
   if Result = '' then Result := ADefault.OS;
 end;
 
@@ -275,9 +283,7 @@ begin
   Result := DefaultBuildRequest;
   Result.Compiler.ID := FPC_COMPILER_ID;
   Result.Compiler.VersionConstraint := FVersionConstraint;
-  Result.Target.OS := DefaultArtifactOS(Result.Target);
-  Result.Target.Architecture := SysUtils.GetEnvironmentVariable(
-    'FPC_TARGET_CPU');
+  Result.Target := ConfiguredTarget;
   if (Result.Target.OS = '') or (Result.Target.Architecture = '') then
   begin
     CompilerDefaultTarget := Self.DefaultTarget;

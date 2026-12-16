@@ -252,9 +252,7 @@ Source kinds: `skGitHost` (default `github`, with `gitlab:` / `bitbucket:` / any
 
 ## Run a built program
 
-Use `lwpt build app --run -- --port 8080` to build the prerequisites and
-launch `app` from the project root. Everything after `--` goes to the
-program. See [build and run](docs/user/build-system.md#build-and-run).
+See [build and run](docs/user/build-system.md#build-and-run) for program arguments and exit codes.
 
 ## Writing tests
 

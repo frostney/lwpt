@@ -651,14 +651,14 @@ begin
     + 'exec ''' + TestCompilerExecutable + ''' "$@"'#10;
   WriteTextFile(Root + '/tools/template', Wrapper);
   Expect<Integer>(fpChmod(Root + '/tools/template', &755)).ToBe(0);
-  Run := RunLwpt(['build', 'app', '--no-cache'], Root);
+  Run := RunLwpt(['build', 'app', '--no-cache', '--run'], Root);
   if Run.ExitCode <> 0 then Fail(Run.Stdout + Run.Stderr);
   Expect<Boolean>(FileExists(Root + '/tools/probed')).ToBe(True);
   RequireAppPrints('wrapper from prebuild', Root, '1');
   { Leave the compiler installed so any premature probe would be visible. }
   Expect<Boolean>(DeleteFile(Root + '/tools/probed')).ToBe(True);
   WriteTextFile(Root + '/src/tool.pas', 'not Pascal');
-  Run := RunLwpt(['build', 'app', '--no-cache'], Root);
+  Run := RunLwpt(['build', 'app', '--no-cache', '--run'], Root);
   Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
   Expect<Boolean>(Pos('blocked', Run.Stdout + Run.Stderr) > 0).ToBe(True);
   Expect<Boolean>(FileExists(Root + '/tools/probed')).ToBe(False);

@@ -75,7 +75,7 @@ procedure RecordHookRun(const AHook: THook;
   const AProjectRoot, ATmpRoot, AInputDigest: string;
   ARun: TLWPTHookRun = nil);
 function RunPublishedBuild(const AReceipt: TLWPTPublishedBuild;
-  const AProjectRoot: string; const AArgs: array of string): Integer;
+  const AArgs: array of string): Integer;
 function  RunUserTask(const ATask: THook;
   const AProjectRoot, ATmpRoot: string): Integer;
 procedure RunHooks(const APhase: string; const AHooks: THookArray;
@@ -1098,20 +1098,14 @@ begin
   end;
 end;
 
-{ Hooks and launched programs inherit the terminal. Silent mode uses the
-  existing bounded capture and process-tree supervision. A publication
-  guard covers process creation only, never the child's lifetime. }
-function RunForeground(const P: TProcess; const AOperation: string;
-  const AReceipt: TLWPTPublishedBuild): Integer;
+function RunForeground(const P: TProcess; const AOperation: string): Integer;
 var
-  Guard: TObject;
   CapturedError, CapturedOutput: string;
   ChildFailed: Boolean;
   ProcessOptions: TLWPTProcessRunOptions;
   ProcessRunner: TLWPTDuplexProcessRunner;
 begin
   ProcessRunner := nil;
-  Guard := nil;
   ChildFailed := True;
   try
     if SilentOutputActive then
@@ -1124,13 +1118,8 @@ begin
       BeginSilentChildOperation;
     end;
     try
-      if Assigned(AReceipt) then Guard := AReceipt.AcquireLaunchGuard;
-      try
-        if Assigned(ProcessRunner) then ProcessRunner.Start(ProcessOptions)
-        else ExecuteUnmanagedProcess(P);
-      finally
-        Guard.Free;
-      end;
+      if Assigned(ProcessRunner) then ProcessRunner.Start(ProcessOptions)
+      else ExecuteUnmanagedProcess(P);
       if Assigned(ProcessRunner) then
         Result := ProcessRunner.Communicate('', ProcessOptions, CapturedOutput,
           CapturedError)
@@ -1149,21 +1138,27 @@ begin
 end;
 
 function RunPublishedBuild(const AReceipt: TLWPTPublishedBuild;
-  const AProjectRoot: string; const AArgs: array of string): Integer;
+  const AArgs: array of string): Integer;
 var
-  P: TProcess;
-  i: Integer;
+  Running: TLWPTRunningProgram;
+  Capture: TLWPTProcessOutputHandler;
 begin
-  P := TLWPTProgramProcess.Create(nil);
+  Result := 1;
+  Capture := nil;
+  if SilentOutputActive then
+  begin
+    Capture := @CaptureSilentProcessChunk;
+    BeginSilentChildOperation;
+  end;
   try
-    P.Executable := AReceipt.Output;
-    P.CurrentDirectory := AProjectRoot;
-    for i := 0 to High(AArgs) do P.Parameters.Add(AArgs[i]);
-    Flush(Output);
-    Flush(ErrOutput);
-    Result := RunForeground(P, 'built program "' + P.Executable + '"', AReceipt);
+    Running := TLWPTRunningProgram.Create(AReceipt, AArgs, Capture);
+    try
+      Result := Running.Wait;
+    finally
+      Running.Free;
+    end;
   finally
-    P.Free;
+    if Assigned(Capture) then FinishSilentChildOperation(Result <> 0);
   end;
 end;
 
@@ -1226,7 +1221,7 @@ begin
     for j := 0 to High(AHook.Runnable.Args) do
       P.Parameters.Add(AHook.Runnable.Args[j]);
     try
-      Result := RunForeground(P, 'runnable "' + AHook.Name + '"', nil);
+      Result := RunForeground(P, 'runnable "' + AHook.Name + '"');
     except
       on E: ELWPTError do
       begin

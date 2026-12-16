@@ -8,6 +8,7 @@ uses
   {$IFDEF UNIX}
   BaseUnix,
   {$ENDIF}
+  Classes,
   SysUtils,
 
   TestingPascalLibrary,
@@ -41,11 +42,12 @@ const
   ProgramText = 'program Demo;'#10'{$mode delphi}{$H+}'#10
     + 'uses SysUtils; var Marker: Text; i: Integer; begin'#10
     + '  Assign(Marker, ''ran.txt''); Rewrite(Marker);'#10
-    + '  WriteLn(Marker, ExtractFileName(ParamStr(0))); Close(Marker);'#10
+    + '  WriteLn(Marker, ExpandFileName(ParamStr(0))); Close(Marker);'#10
     + '  WriteLn(''child stdout: '', GetEnvironmentVariable(''RUN_SENTINEL''));'#10
     + '  for i := 1 to ParamCount do WriteLn(i, ''=['', ParamStr(i), '']'');'#10
     + '  WriteLn(StdErr, ''child stderr'');'#10
     + '  if ParamStr(1) = ''--fail'' then Halt(23);'#10
+    + '  if ParamStr(1) = ''--127'' then Halt(127);'#10
     + 'end.'#10;
 
 procedure TLWPTBuildRun.BeforeEach;
@@ -88,7 +90,8 @@ begin
     'two words', '--', '--silent', '--help'], FRoot, ['RUN_SENTINEL=from parent']);
   if Run.ExitCode <> 0 then Fail(Run.Stdout + Run.Stderr);
   Expect<Boolean>(FileExists(ExpectedExe(FRoot + '/build/tools'))).ToBe(True);
-  Expect<string>(Trim(ReadBinaryFile(FRoot + '/ran.txt'))).ToBe(ExpectedExe('public'));
+  Expect<string>(Trim(ReadBinaryFile(FRoot + '/ran.txt'))).ToBe(
+    ExpandFileName(ExpectedExe(FRoot + '/build/public')));
   Expect<Boolean>(Pos('child stdout: from parent', Run.Stdout) > 0).ToBe(True);
   Expect<Boolean>(Pos('child stderr', Run.Stderr) > 0).ToBe(True);
   Expect<Boolean>(Pos('1=[--port]', Run.Stdout) > 0).ToBe(True);
@@ -137,6 +140,9 @@ begin
   if Run.ExitCode <> 0 then Fail(Run.Stdout + Run.Stderr);
   Expect<Boolean>(FileExists(FRoot + '/ran.txt')).ToBe(True);
   Expect<Integer>(Pos('child std', Run.Stdout + Run.Stderr)).ToBe(0);
+  Run := RunLwpt(['build', '--run', '--', '--127'], FRoot);
+  Expect<Integer>(Run.ExitCode).ToBe(127);
+  Expect<Boolean>(Pos('program exit 127', Run.Stdout) > 0).ToBe(True);
   Run := RunLwpt(['run', 'build', 'app', '--run', '--', '--fail'], FRoot);
   Expect<Integer>(Run.ExitCode).ToBe(23);
   Expect<Boolean>(Pos('1=[--fail]', Run.Stdout) > 0).ToBe(True);
@@ -164,6 +170,28 @@ begin
   if Pos('host executable', Run.Stderr) = 0 then Fail(Run.Stdout + Run.Stderr);
   Expect<Boolean>(FileExists(ExpectedExe(FRoot + '/build/tools'))).ToBe(False);
   Expect<Boolean>(FileExists(ExpectedExe(FRoot + '/build/public'))).ToBe(False);
+
+  Install('App = { source = "src/main.pas", output = "build/first" }'#10
+    + SingleEntry);
+  Run := RunLwpt(['build', 'App', '--run'], FRoot);
+  NoLaunch(Run);
+  Expect<Boolean>(Pos('cannot distinguish', Run.Stderr) > 0).ToBe(True);
+  NoLaunch(RunLwpt(['build', 'app', '--run'], FRoot));
+  Install('app = { output = "build/public", depends = ["tools"] }'#10
+    + 'tools = "src/tools.pas"'#10);
+  NoLaunch(RunLwpt(['build', 'app', '--run'], FRoot));
+  Expect<Boolean>(FileExists(ExpectedExe(FRoot + '/build/tools'))).ToBe(False);
+
+  Install(SingleEntry);
+  WriteTextFile(FRoot + '/src/main.pas', 'library demo; begin end.');
+  Run := RunLwpt(['build', 'app', '--run'], FRoot);
+  NoLaunch(Run);
+  if Pos('found library', Run.Stderr) = 0 then Fail(Run.Stdout + Run.Stderr);
+  WriteTextFile(FRoot + '/src/main.pas', 'unit main; interface implementation end.');
+  Run := RunLwpt(['build', 'app', '--run'], FRoot);
+  NoLaunch(Run);
+  if Pos('found unit', Run.Stderr) = 0 then Fail(Run.Stdout + Run.Stderr);
+  Expect<Boolean>(FileExists(ExpectedExe(FRoot + '/build/public'))).ToBe(False);
 end;
 
 procedure TLWPTBuildRun.TestBuildFailure;
@@ -184,15 +212,29 @@ end;
 
 procedure TLWPTBuildRun.TestReplacedOutput;
 var
-  Run: TLwptResult;
   SelfPath: string;
+
+  procedure Reject(const AMode, AMessage: string);
+  var
+    Run: TLwptResult;
+  begin
+    Install(Graph + '[postbuild]'#10'swap = { command = "'
+      + SelfPath + '", args = ["' + AMode + '"] }'#10);
+    Run := RunLwpt(['build', 'app', '--run'], FRoot);
+    NoLaunch(Run);
+    if Pos(AMessage, Run.Stderr) = 0 then Fail(Run.Stdout + Run.Stderr);
+    Expect<Boolean>(Pos('RESULT FAIL', Run.Stdout) > 0).ToBe(True);
+    Expect<Integer>(Pos('RESULT PASS', Run.Stdout)).ToBe(0);
+    Expect<Integer>(Pos('program exit', Run.Stdout)).ToBe(0);
+  end;
+
 begin
   SelfPath := StringReplace(ExpandFileName(ParamStr(0)), '\', '\\', [rfReplaceAll]);
-  Install(Graph + '[postbuild]'#10'swap = { command = "'
-    + SelfPath + '", args = ["--replace"] }'#10);
-  Run := RunLwpt(['build', 'app', '--run'], FRoot);
-  NoLaunch(Run);
-  if Pos('changed before launch', Run.Stderr) = 0 then Fail(Run.Stdout + Run.Stderr);
+  Reject('--identical', 'changed before launch');
+  Reject('--mutate', 'changed before launch');
+  {$IFDEF UNIX}
+  Reject('--no-exec', 'could not execute');
+  {$ENDIF}
 end;
 
 procedure TLWPTBuildRun.SetupTests;
@@ -227,16 +269,57 @@ begin
 end;
 {$ENDIF}
 
+procedure ChangeOutput(const AMode: string);
+var
+  Path: string;
+  Source, Target: TFileStream;
+  Extra: Byte;
+begin
+  Path := ExpectedExe('build/public');
+  if AMode = '--identical' then
+  begin
+    if not RenameFile(Path, Path + '.old') then Halt(2);
+    Source := TFileStream.Create(Path + '.old', fmOpenRead);
+    try
+      Target := TFileStream.Create(Path, fmCreate);
+      try
+        Target.CopyFrom(Source, Source.Size);
+      finally
+        Target.Free;
+      end;
+    finally
+      Source.Free;
+    end;
+    {$IFDEF UNIX}
+    if FpChmod(Path, &755) <> 0 then Halt(3);
+    {$ENDIF}
+  end
+  else if AMode = '--mutate' then
+  begin
+    Target := TFileStream.Create(Path, fmOpenReadWrite);
+    try
+      Target.Position := Target.Size;
+      Extra := 0;
+      Target.WriteBuffer(Extra, 1);
+    finally
+      Target.Free;
+    end;
+  end
+  {$IFDEF UNIX}
+  else if AMode = '--no-exec' then
+  begin
+    if FpChmod(Path, &644) <> 0 then Halt(4);
+  end
+  {$ENDIF}
+  else Exit;
+  Halt(0);
+end;
+
 begin
   {$IFDEF UNIX}
   if (ParamCount = 2) and (ParamStr(1) = '--relay') then Relay;
   {$ENDIF}
-  if (ParamCount = 1) and (ParamStr(1) = '--replace') then
-  begin
-    if not SysUtils.DeleteFile(ExpectedExe('build/public')) then Halt(2);
-    if not RenameFile(ExpectedExe('build/tools'), ExpectedExe('build/public')) then Halt(3);
-    Halt(0);
-  end;
+  if ParamCount = 1 then ChangeOutput(ParamStr(1));
   TestRunnerProgram.AddSuite(TLWPTBuildRun.Create('build --run'));
   TestRunnerProgram.Run;
   ExitCode := TestResultToExitCode;
