@@ -206,6 +206,27 @@ procedure StartBoundedTransportSecurity(
   const ATimeoutMilliseconds: Integer);
 procedure TransportSecurityClearDeadline(
   var AConnection: TTransportSecurityConnection);
+{ Bounded read on an established blocking client connection. Requires an active
+  client connection with no session deadline armed (clear any opening deadline
+  with TransportSecurityClearDeadline first). ATimeoutMilliseconds = 0 performs
+  a nonblocking poll; a positive value waits up to that many monotonic
+  milliseconds across partial TLS records and control records. Buffered
+  plaintext and buffered complete ciphertext records return immediately even
+  when the underlying socket is not readable. On timeout or empty poll, returns
+  0 with ATimedOut = True while preserving TLS and partial record state; on
+  authenticated peer close (close_notify), returns 0 with ATimedOut = False; on
+  unauthenticated EOF, truncated records, transport or TLS failure, or invalid
+  arguments, raises ETransportSecurityError. Rejects negative timeouts and
+  active session deadlines without changing socket mode on every platform. On
+  Unix, also rejects an already-nonblocking socket without changing its mode;
+  on Windows, WinSock2 provides no query for FIONBIO, so (matching
+  StartBoundedTransportSecurity) the caller must pass a blocking socket. Every
+  return path after mode acquisition restores blocking mode and clears the
+  per-read deadline. }
+function TransportSecurityReadBounded(
+  var AConnection: TTransportSecurityConnection; var ABuffer: array of Byte;
+  const ALength: Integer; const ATimeoutMilliseconds: Integer;
+  out ATimedOut: Boolean): Integer;
 { The zero-valued options record: system trust, full verification, no client
   certificate. }
 function DefaultTransportSecurityClientOptions: TTransportSecurityClientOptions;
@@ -282,10 +303,18 @@ procedure AbortTransportSecurityServer(
 procedure TransportSecurityTestRequireClientCertificate(
   var AConnection: TTransportSecurityConnection;
   const AClientAnchors: TBytes);
+{ Test-only seam: emit one valid non-application / zero-plaintext TLS record
+  from an established server connection (TLS 1.3 KeyUpdate on OpenSSL, 0-byte
+  encrypted record on SChannel) so bounded-read tests can verify native-loop
+  and poll-budget bounds. }
+procedure TransportSecurityTestQueueServerNonApplicationRecord(
+  var AConnection: TTransportSecurityConnection);
 {$ENDIF}
 {$ENDIF}
 {$IFDEF TRANSPORT_SECURITY_SECURE_TRANSPORT_SERVER}
 {$IFNDEF PRODUCTION}
+procedure TransportSecurityTestSetSecureTransportMaxReadBytes(
+  const AMaxBytes: PtrUInt);
 procedure TransportSecurityTestForceSecureTransportCleanupFileFailure(
   const AEnabled: Boolean);
 procedure TransportSecurityTestForceSecureTransportRecoveryUnlinkRace(
@@ -470,7 +499,17 @@ function TransportNanoseconds(AClockID: Integer): QWord; cdecl;
   external 'c' name 'clock_gettime_nsec_np';
 {$ENDIF}
 
+{$IFDEF MSWINDOWS}
+var
+  TransportPerfFrequency: Int64 = 0;
+{$ENDIF}
+
 function TransportTicks(const ATemporary: Boolean): QWord; inline;
+{$IFDEF MSWINDOWS}
+var
+  Counter: Int64;
+  CountValue, FrequencyValue: QWord;
+{$ENDIF}
 begin
   {$IFDEF DARWIN}
   { FPC 3.2.2 uses wall time for GetTickCount64 here. Only the relative
@@ -478,6 +517,16 @@ begin
     the caller and must stay in the GetTickCount64 time domain. }
   if ATemporary then
     Exit(TransportNanoseconds(CLOCK_UPTIME_RAW_ID) div 1000000);
+  {$ENDIF}
+  {$IFDEF MSWINDOWS}
+  if ATemporary and (TransportPerfFrequency > 0) and
+     QueryPerformanceCounter(Counter) and (Counter >= 0) then
+  begin
+    CountValue := QWord(Counter);
+    FrequencyValue := QWord(TransportPerfFrequency);
+    Exit((CountValue div FrequencyValue) * 1000 +
+      ((CountValue mod FrequencyValue) * 1000) div FrequencyValue);
+  end;
   {$ENDIF}
   Result := GetTickCount64;
 end;
@@ -500,12 +549,22 @@ begin
     Result := 1;
 end;
 
-procedure WaitForTransportSocket(
+type
+  TTransportReadWaitMode = (
+    trwmUnbounded,
+    trwmRaiseTimeout,
+    trwmReturnTimeout,
+    trwmNonBlockingPoll
+  );
+
+function TryWaitForTransportSocket(
   const AConnection: TTransportSecurityConnection;
-  const ARead, AWrite: Boolean);
+  const ARead, AWrite: Boolean): Boolean;
 {$IFDEF UNIX}
 var
   Descriptor: TPollFd;
+  NowTick, RemainingTick: QWord;
+  Remaining: Integer;
   Ready: Integer;
 {$ENDIF}
 {$IFDEF MSWINDOWS}
@@ -513,6 +572,7 @@ var
   ReadSet, WriteSet: TFDSet;
   ReadSetPointer, WriteSetPointer: PFDSet;
   Timeout: TTimeVal;
+  NowTick, RemainingTick: QWord;
   Ready: Integer;
   Remaining: Integer;
 {$ENDIF}
@@ -530,11 +590,31 @@ begin
   if AWrite then
     Descriptor.events := Descriptor.events or POLLOUT;
   repeat
+    NowTick := TransportTicks(AConnection.RestoreBlocking);
+    if (AConnection.Deadline = 0) or (NowTick >= AConnection.Deadline) then
+      Exit(False);
+    RemainingTick := AConnection.Deadline - NowTick;
+    if RemainingTick > QWord(High(Integer)) then
+      Remaining := High(Integer)
+    else
+      Remaining := Integer(RemainingTick);
+    if Remaining < 1 then
+      Remaining := 1;
     Descriptor.revents := 0;
-    Ready := fpPoll(@Descriptor, 1, RemainingTransportMilliseconds(AConnection));
+    Ready := fpPoll(@Descriptor, 1, Remaining);
   until (Ready >= 0) or (fpgeterrno <> ESysEINTR);
   {$ENDIF}
   {$IFDEF MSWINDOWS}
+  NowTick := TransportTicks(AConnection.RestoreBlocking);
+  if (AConnection.Deadline = 0) or (NowTick >= AConnection.Deadline) then
+    Exit(False);
+  RemainingTick := AConnection.Deadline - NowTick;
+  if RemainingTick > QWord(High(Integer)) then
+    Remaining := High(Integer)
+  else
+    Remaining := Integer(RemainingTick);
+  if Remaining < 1 then
+    Remaining := 1;
   FillChar(ReadSet, SizeOf(ReadSet), 0);
   FillChar(WriteSet, SizeOf(WriteSet), 0);
   ReadSetPointer := nil;
@@ -551,18 +631,52 @@ begin
     WriteSet.fd_array[0] := AConnection.Socket;
     WriteSetPointer := @WriteSet;
   end;
-  Remaining := RemainingTransportMilliseconds(AConnection);
   Timeout.tv_sec := Remaining div 1000;
   Timeout.tv_usec := (Remaining mod 1000) * 1000;
   Ready := WinSock2.select(0, ReadSetPointer, WriteSetPointer, nil,
     @Timeout);
   {$ENDIF}
   if Ready = 0 then
-    RaiseTransportDeadline(AConnection);
+    Exit(False);
   if Ready < 0 then
     raise ETransportSecurityError.Create('TLS socket readiness wait failed');
-  if TransportTicks(AConnection.RestoreBlocking) >= AConnection.Deadline then
+  Result := TransportTicks(AConnection.RestoreBlocking) < AConnection.Deadline;
+end;
+
+procedure WaitForTransportSocket(
+  const AConnection: TTransportSecurityConnection;
+  const ARead, AWrite: Boolean);
+begin
+  if not TryWaitForTransportSocket(AConnection, ARead, AWrite) then
     RaiseTransportDeadline(AConnection);
+end;
+
+function WaitForTransportRead(
+  const AConnection: TTransportSecurityConnection;
+  const ARead, AWrite: Boolean; const AWaitMode: TTransportReadWaitMode;
+  out ATimedOut: Boolean): Boolean;
+begin
+  ATimedOut := False;
+  case AWaitMode of
+    trwmUnbounded:
+      Result := True;
+    trwmRaiseTimeout:
+      begin
+        WaitForTransportSocket(AConnection, ARead, AWrite);
+        Result := True;
+      end;
+    trwmNonBlockingPoll:
+      begin
+        ATimedOut := True;
+        Result := False;
+      end;
+    trwmReturnTimeout:
+      begin
+        Result := TryWaitForTransportSocket(AConnection, ARead, AWrite);
+        if not Result then
+          ATimedOut := True;
+      end;
+  end;
 end;
 
 procedure SendSocketAll(
@@ -893,6 +1007,7 @@ const
   ERR_SSL_WOULD_BLOCK = -9803;
   ERR_SSL_CLOSED_GRACEFUL = -9805;
   ERR_SSL_CLOSED_ABORT = -9806;
+  ERR_SSL_CLOSED_NO_NOTIFY = -9816;
   { errSSLPeerAuthCompleted: SSLHandshake paused after the peer's certificate
     arrived because a kSSLSessionOptionBreakOn*Auth option is set. }
   ERR_SSL_PEER_AUTH_COMPLETED = -9841;
@@ -924,6 +1039,11 @@ type
     Context: SSLContextRef;
     WantRead: Boolean;
     WantWrite: Boolean;
+    SocketProgressed: Boolean;
+    ReadWaitMode: TTransportReadWaitMode;
+    ReadDeadline: QWord;
+    ReadRestoreBlocking: Boolean;
+    PollSocketReads: Integer;
     { Imported client identity (temporary keychain plus certificate array);
       nil without ClientPkcs12. }
     ClientIdentity: TSecureTransportServerSnapshot;
@@ -1011,6 +1131,9 @@ end;
 function SSLRead(AContext: SSLContextRef; AData: Pointer;
   ADataLength: PtrUInt; var AProcessed: PtrUInt): OSStatus; cdecl;
   external name 'SSLRead';
+function SSLGetBufferedReadSize(AContext: SSLContextRef;
+  var ABufferSize: PtrUInt): OSStatus; cdecl;
+  external name 'SSLGetBufferedReadSize';
 function SSLWrite(AContext: SSLContextRef; AData: Pointer;
   ADataLength: PtrUInt; var AProcessed: PtrUInt): OSStatus; cdecl;
   external name 'SSLWrite';
@@ -1150,6 +1273,7 @@ var
   SecureTransportTestNetworkFetchCalled: Boolean;
   SecureTransportTestAnchorPassFetch: TTransportSecurityTestNetworkFetch;
   SecureTransportTestFallbackPassFetch: TTransportSecurityTestNetworkFetch;
+  SecureTransportTestMaxReadBytes: PtrUInt;
   {$ENDIF}
 
 procedure ResolveSecureTransportServerSymbols;
@@ -1966,16 +2090,42 @@ end;
 
 function SecureTransportSocketRead(AConnection: SSLConnectionRef;
   AData: Pointer; var ADataLength: PtrUInt): OSStatus; cdecl;
+const
+  MAX_POLL_SOCKET_READS = 64;
 var
   Data: TSecureTransportData;
   RequestedLength: PtrUInt;
   ReadCount: Integer;
 begin
   Data := TSecureTransportData(AConnection);
+  if (Data.ReadWaitMode in [trwmReturnTimeout, trwmRaiseTimeout]) and
+     (Data.ReadDeadline <> 0) and
+     (TransportTicks(Data.ReadRestoreBlocking) >= Data.ReadDeadline) then
+  begin
+    ADataLength := 0;
+    Data.WantRead := True;
+    Exit(ERR_SSL_WOULD_BLOCK);
+  end;
+  if Data.ReadWaitMode = trwmNonBlockingPoll then
+  begin
+    Inc(Data.PollSocketReads);
+    if Data.PollSocketReads > MAX_POLL_SOCKET_READS then
+    begin
+      ADataLength := 0;
+      Data.WantRead := True;
+      Exit(ERR_SSL_WOULD_BLOCK);
+    end;
+  end;
   RequestedLength := ADataLength;
+  {$IFNDEF PRODUCTION}
+  if (SecureTransportTestMaxReadBytes > 0) and
+     (ADataLength > SecureTransportTestMaxReadBytes) then
+    ADataLength := SecureTransportTestMaxReadBytes;
+  {$ENDIF}
   ReadCount := SocketReceive(Data.Socket, AData, ADataLength);
   if ReadCount > 0 then
   begin
+    Data.SocketProgressed := True;
     ADataLength := ReadCount;
     if PtrUInt(ReadCount) = RequestedLength then
       Result := ERR_SEC_SUCCESS
@@ -1987,8 +2137,12 @@ begin
   end
   else if ReadCount = 0 then
   begin
+    { Report raw transport EOF as unauthenticated closure so Secure Transport
+      cannot propagate a mid-record body truncation as errSSLClosedGraceful.
+      Authenticated close_notify alerts are still decrypted and returned by
+      SSLRead as ERR_SSL_CLOSED_GRACEFUL. }
     ADataLength := 0;
-    Result := ERR_SSL_CLOSED_GRACEFUL;
+    Result := ERR_SSL_CLOSED_NO_NOTIFY;
   end
   else
   begin
@@ -2432,27 +2586,100 @@ begin
 end;
 
 function ReadSecureTransport(var AConnection: TTransportSecurityConnection;
-  var ABuffer: array of Byte; const ALength: Integer): Integer;
+  var ABuffer: array of Byte; const ALength: Integer;
+  const AWaitMode: TTransportReadWaitMode; out ATimedOut: Boolean): Integer;
+const
+  MAX_IDLE_WOULD_BLOCK_RETRIES = 8;
+  MAX_POLL_SOCKET_READS = 64;
 var
+  Buffered: PtrUInt;
   Data: TSecureTransportData;
+  IdleRetries: Integer;
   Processed: PtrUInt;
+  ReadLength: Integer;
   Status: OSStatus;
 begin
+  ATimedOut := False;
   Data := TSecureTransportData(AConnection.BackendData);
-  Processed := 0;
-  repeat
-    Data.WantRead := False;
-    Data.WantWrite := False;
-    Status := SSLRead(Data.Context, @ABuffer[0], ALength, Processed);
-    if (Status = ERR_SSL_WOULD_BLOCK) and (Processed = 0) and
-       (AConnection.Deadline <> 0) then
-      WaitForTransportSocket(AConnection, Data.WantRead,
-        Data.WantWrite);
-  until (Status <> ERR_SSL_WOULD_BLOCK) or (Processed > 0);
-  if (Status <> ERR_SEC_SUCCESS) and (Status <> ERR_SSL_CLOSED_GRACEFUL) and
-     (Status <> ERR_SSL_WOULD_BLOCK) then
-    raise ETransportSecurityError.CreateFmt('%s: %d', [TLS_READ_ERROR, Status]);
-  Result := Processed;
+  ReadLength := ALength;
+  Data.ReadWaitMode := AWaitMode;
+  Data.ReadDeadline := AConnection.Deadline;
+  Data.ReadRestoreBlocking := AConnection.RestoreBlocking;
+  Data.PollSocketReads := 0;
+  try
+    Buffered := 0;
+    if (SSLGetBufferedReadSize(Data.Context, Buffered) = ERR_SEC_SUCCESS) and
+       (Buffered > 0) then
+    begin
+      if Buffered < PtrUInt(ReadLength) then
+        ReadLength := Integer(Buffered);
+      Processed := 0;
+      Status := SSLRead(Data.Context, @ABuffer[0], ReadLength, Processed);
+      if Processed > 0 then
+        Exit(Processed);
+      if Status = ERR_SSL_CLOSED_GRACEFUL then
+        Exit(0);
+      if (Status <> ERR_SEC_SUCCESS) and (Status <> ERR_SSL_WOULD_BLOCK) then
+        raise ETransportSecurityError.CreateFmt('%s: %d', [TLS_READ_ERROR, Status]);
+      ReadLength := ALength;
+    end;
+
+    Processed := 0;
+    IdleRetries := 0;
+    repeat
+      Data.WantRead := False;
+      Data.WantWrite := False;
+      Data.SocketProgressed := False;
+      Status := SSLRead(Data.Context, @ABuffer[0], ReadLength, Processed);
+      if (Status = ERR_SSL_WOULD_BLOCK) and (Processed = 0) then
+      begin
+        if (AWaitMode = trwmReturnTimeout) and
+           (TransportTicks(AConnection.RestoreBlocking) >= AConnection.Deadline) then
+        begin
+          ATimedOut := True;
+          Exit(0);
+        end;
+        if (AWaitMode = trwmRaiseTimeout) and
+           (TransportTicks(AConnection.RestoreBlocking) >= AConnection.Deadline) then
+          RaiseTransportDeadline(AConnection);
+        if (AWaitMode = trwmNonBlockingPoll) and
+           (Data.PollSocketReads > MAX_POLL_SOCKET_READS) then
+        begin
+          ATimedOut := True;
+          Exit(0);
+        end;
+        if Data.SocketProgressed or (not Data.WantRead and not Data.WantWrite) then
+        begin
+          if Data.SocketProgressed then
+            IdleRetries := 0
+          else
+          begin
+            Inc(IdleRetries);
+            if (AWaitMode = trwmNonBlockingPoll) and
+               (IdleRetries >= MAX_IDLE_WOULD_BLOCK_RETRIES) then
+            begin
+              ATimedOut := True;
+              Exit(0);
+            end;
+          end;
+          Continue;
+        end;
+        IdleRetries := 0;
+        if not WaitForTransportRead(AConnection, Data.WantRead, Data.WantWrite,
+             AWaitMode, ATimedOut) then
+          Exit(0);
+      end;
+    until (Status <> ERR_SSL_WOULD_BLOCK) or (Processed > 0);
+    if (Status <> ERR_SEC_SUCCESS) and (Status <> ERR_SSL_CLOSED_GRACEFUL) and
+       (Status <> ERR_SSL_WOULD_BLOCK) then
+      raise ETransportSecurityError.CreateFmt('%s: %d', [TLS_READ_ERROR, Status]);
+    Result := Processed;
+  finally
+    Data.ReadWaitMode := trwmUnbounded;
+    Data.ReadDeadline := 0;
+    Data.ReadRestoreBlocking := False;
+    Data.PollSocketReads := 0;
+  end;
 end;
 
 function WriteSecureTransport(var AConnection: TTransportSecurityConnection;
@@ -3439,8 +3666,11 @@ type
   TSSLSetBIO = procedure(ASSL: PSSL; AReadBIO, AWriteBIO: Pointer); cdecl;
 
 const
+  SSL_CTRL_MODE = 33;
+  SSL_CTRL_CLEAR_MODE = 78;
   SSL_CTRL_SET_MIN_PROTO_VERSION = 123;
   SSL_CTRL_CHAIN_CERT = 89;
+  SSL_MODE_AUTO_RETRY = $00000004;
   SSL_OP_NO_RENEGOTIATION = LongInt(1) shl 30;
   TLS1_2_VERSION = $0303;
   BIO_C_SET_BUF_MEM_EOF_RETURN = 130;
@@ -4979,40 +5209,116 @@ begin
   end;
 end;
 
-function ReadOpenSSL(var AConnection: TTransportSecurityConnection;
-  var ABuffer: array of Byte; const ALength: Integer): Integer;
+function PollOpenSSLSocketReady(
+  const AConnection: TTransportSecurityConnection;
+  const ARead, AWrite: Boolean): Boolean;
 var
+  Descriptor: TPollFd;
+  Ready: Integer;
+begin
+  Descriptor.fd := AConnection.Socket;
+  Descriptor.events := 0;
+  if ARead then
+    Descriptor.events := POLLIN;
+  if AWrite then
+    Descriptor.events := Descriptor.events or POLLOUT;
+  repeat
+    Descriptor.revents := 0;
+    Ready := fpPoll(@Descriptor, 1, 0);
+  until (Ready >= 0) or (fpgeterrno <> ESysEINTR);
+  if Ready < 0 then
+    raise ETransportSecurityError.Create('TLS socket readiness poll failed');
+  Result := Ready > 0;
+end;
+
+function ReadOpenSSL(var AConnection: TTransportSecurityConnection;
+  var ABuffer: array of Byte; const ALength: Integer;
+  const AWaitMode: TTransportReadWaitMode; out ATimedOut: Boolean): Integer;
+const
+  MAX_POLL_NONAPP_RETRIES = 16;
+var
+  ClearedAutoRetry: Boolean;
   Data: TOpenSSLData;
   ErrorCode: Integer;
+  NonAppRetries: Integer;
+  SavedMode: PtrInt;
 begin
+  ATimedOut := False;
   Data := TOpenSSLData(AConnection.BackendData);
-  repeat
-    ErrClearError;
-    Result := SslRead(Data.SSL, @ABuffer[0], ALength);
-    if Result > 0 then
-      Exit;
-
-    ErrorCode := SslGetError(Data.SSL, Result);
-    case ErrorCode of
-      SSL_ERROR_ZERO_RETURN:
-        begin
-          Result := 0;
-          Exit;
-        end;
-      SSL_ERROR_WANT_READ,
-      SSL_ERROR_WANT_WRITE:
-        begin
-          if AConnection.Deadline <> 0 then
-            WaitForTransportSocket(AConnection,
-              ErrorCode = SSL_ERROR_WANT_READ,
-              ErrorCode = SSL_ERROR_WANT_WRITE);
-          Continue;
-        end;
-    else
-      raise ETransportSecurityError.CreateFmt('%s: %d',
-        [TLS_READ_ERROR, ErrorCode]);
+  ClearedAutoRetry := False;
+  NonAppRetries := 0;
+  if AWaitMode <> trwmUnbounded then
+  begin
+    { Disable SSL_MODE_AUTO_RETRY during bounded reads and nonblocking polls so
+      non-application TLS records (such as NewSessionTicket or KeyUpdate) yield
+      SSL_ERROR_WANT_READ instead of looping internally past the caller's
+      deadline. OpenSSL still drains any already-buffered rbuf records before
+      returning WANT_READ. }
+    SavedMode := SslCtrl(Data.SSL, SSL_CTRL_MODE, 0, nil);
+    if (SavedMode and SSL_MODE_AUTO_RETRY) <> 0 then
+    begin
+      SslCtrl(Data.SSL, SSL_CTRL_CLEAR_MODE, SSL_MODE_AUTO_RETRY, nil);
+      ClearedAutoRetry := True;
     end;
-  until False;
+  end;
+  try
+    repeat
+      ErrClearError;
+      Result := SslRead(Data.SSL, @ABuffer[0], ALength);
+      if Result > 0 then
+        Exit;
+
+      ErrorCode := SslGetError(Data.SSL, Result);
+      case ErrorCode of
+        SSL_ERROR_ZERO_RETURN:
+          begin
+            Result := 0;
+            Exit;
+          end;
+        SSL_ERROR_WANT_READ,
+        SSL_ERROR_WANT_WRITE:
+          begin
+            if (AWaitMode = trwmReturnTimeout) and
+               (TransportTicks(AConnection.RestoreBlocking) >= AConnection.Deadline) then
+            begin
+              ATimedOut := True;
+              Exit(0);
+            end;
+            if (AWaitMode = trwmRaiseTimeout) and
+               (TransportTicks(AConnection.RestoreBlocking) >= AConnection.Deadline) then
+              RaiseTransportDeadline(AConnection);
+            if AWaitMode = trwmNonBlockingPoll then
+            begin
+              if (NonAppRetries < MAX_POLL_NONAPP_RETRIES) and
+                 PollOpenSSLSocketReady(AConnection,
+                   ErrorCode = SSL_ERROR_WANT_READ,
+                   ErrorCode = SSL_ERROR_WANT_WRITE) then
+              begin
+                Inc(NonAppRetries);
+                Continue;
+              end;
+              ATimedOut := True;
+              Exit(0);
+            end;
+            if not WaitForTransportRead(AConnection,
+                 ErrorCode = SSL_ERROR_WANT_READ,
+                 ErrorCode = SSL_ERROR_WANT_WRITE,
+                 AWaitMode, ATimedOut) then
+            begin
+              Result := 0;
+              Exit;
+            end;
+            Continue;
+          end;
+      else
+        raise ETransportSecurityError.CreateFmt('%s: %d',
+          [TLS_READ_ERROR, ErrorCode]);
+      end;
+    until False;
+  finally
+    if ClearedAutoRetry then
+      SslCtrl(Data.SSL, SSL_CTRL_MODE, SSL_MODE_AUTO_RETRY, nil);
+  end;
 end;
 
 function WriteOpenSSL(var AConnection: TTransportSecurityConnection;
@@ -5520,6 +5826,7 @@ type
     EncryptedInput: TBytes;
     DecryptedInput: TBytes;
     DecryptedOffset: Integer;
+    PeerClosed: Boolean;
     { Owned client identity (a TSChannelServerCredentialData whose persisted
       CNG key is deleted and published issuers withdrawn on release); nil
       without ClientPkcs12. }
@@ -5668,16 +5975,25 @@ end;
 
 function ReceiveIntoBuffer(
   const AConnection: TTransportSecurityConnection;
-  var ABuffer: TBytes): Integer;
+  var ABuffer: TBytes; const AWaitMode: TTransportReadWaitMode;
+  out ATimedOut: Boolean): Integer;
 var
   Temporary: array[0..8191] of Byte;
 begin
+  ATimedOut := False;
   repeat
     Result := SocketReceive(AConnection.Socket, @Temporary[0],
       Length(Temporary));
     if (Result < 0) and TransportSocketWouldBlock and
-       (AConnection.Deadline <> 0) then
-      WaitForTransportSocket(AConnection, True, False)
+       (AWaitMode <> trwmUnbounded) then
+    begin
+      if not WaitForTransportRead(AConnection, True, False,
+           AWaitMode, ATimedOut) then
+      begin
+        Result := 0;
+        Exit;
+      end;
+    end
     else
       Break;
   until False;
@@ -5823,7 +6139,13 @@ var
   ExistingContext: PCtxtHandle;
   ReceiveCount: Integer;
   RequestFlags: LongWord;
+  HandshakeWaitMode: TTransportReadWaitMode;
+  IgnoredTimeout: Boolean;
 begin
+  if AConnection.Deadline <> 0 then
+    HandshakeWaitMode := trwmRaiseTimeout
+  else
+    HandshakeWaitMode := trwmUnbounded;
   Data := TSChannelData.Create;
   FillChar(Data.Credential, SizeOf(Data.Credential), 0);
   FillChar(Data.Context, SizeOf(Data.Context), 0);
@@ -5904,7 +6226,7 @@ begin
       if Status = SEC_E_INCOMPLETE_MESSAGE then
       begin
         ReceiveCount := ReceiveIntoBuffer(AConnection,
-          Data.EncryptedInput);
+          Data.EncryptedInput, HandshakeWaitMode, IgnoredTimeout);
         if ReceiveCount <= 0 then
           RaiseSChannelClientHandshakeClosed(LongWord(Status), ReceiveCount,
             (RequestFlags and ISC_REQ_USE_SUPPLIED_CREDS) <> 0);
@@ -5945,7 +6267,7 @@ begin
         if Length(Data.EncryptedInput) = 0 then
         begin
           ReceiveCount := ReceiveIntoBuffer(AConnection,
-            Data.EncryptedInput);
+            Data.EncryptedInput, HandshakeWaitMode, IgnoredTimeout);
           if ReceiveCount <= 0 then
             RaiseSChannelClientHandshakeClosed(LongWord(Status),
               ReceiveCount,
@@ -6050,7 +6372,10 @@ begin
 end;
 
 function ReadSChannel(var AConnection: TTransportSecurityConnection;
-  var ABuffer: array of Byte; const ALength: Integer): Integer;
+  var ABuffer: array of Byte; const ALength: Integer;
+  const AWaitMode: TTransportReadWaitMode; out ATimedOut: Boolean): Integer;
+const
+  MAX_POLL_NONAPP_RETRIES = 16;
 var
   Data: TSChannelData;
   Available: Integer;
@@ -6062,7 +6387,11 @@ var
   ReceiveCount: Integer;
   ExtraInput: TBytes;
   ContextExpired: Boolean;
+  LoopStarted: Boolean;
+  PollEmptyDecrypts: Integer;
 begin
+  ATimedOut := False;
+  PollEmptyDecrypts := 0;
   Data := TSChannelData(AConnection.BackendData);
 
   Available := Length(Data.DecryptedInput) - Data.DecryptedOffset;
@@ -6078,20 +6407,34 @@ begin
     end;
     Exit;
   end;
+  if Data.PeerClosed then
+    Exit(0);
 
+  LoopStarted := False;
   while True do
   begin
     if Length(Data.EncryptedInput) = 0 then
     begin
-      ReceiveCount := ReceiveIntoBuffer(AConnection, Data.EncryptedInput);
-      if ReceiveCount < 0 then
-        raise ETransportSecurityError.Create(TLS_READ_ERROR);
-      if ReceiveCount = 0 then
+      if LoopStarted then
       begin
-        Result := 0;
-        Exit;
+        if (AWaitMode = trwmReturnTimeout) and
+           (TransportTicks(AConnection.RestoreBlocking) >= AConnection.Deadline) then
+        begin
+          ATimedOut := True;
+          Exit(0);
+        end;
+        if (AWaitMode = trwmRaiseTimeout) and
+           (TransportTicks(AConnection.RestoreBlocking) >= AConnection.Deadline) then
+          RaiseTransportDeadline(AConnection);
       end;
+      ReceiveCount := ReceiveIntoBuffer(AConnection, Data.EncryptedInput,
+        AWaitMode, ATimedOut);
+      if ATimedOut then
+        Exit(0);
+      if ReceiveCount <= 0 then
+        raise ETransportSecurityError.Create(TLS_READ_ERROR);
     end;
+    LoopStarted := True;
 
     FillChar(Buffers, SizeOf(Buffers), 0);
     Buffers[0].BufferType := SECBUFFER_DATA;
@@ -6109,19 +6452,28 @@ begin
       @QualityOfProtection);
     if Status = SEC_E_INCOMPLETE_MESSAGE then
     begin
-      ReceiveCount := ReceiveIntoBuffer(AConnection, Data.EncryptedInput);
-      if ReceiveCount < 0 then
-        raise ETransportSecurityError.Create(TLS_READ_ERROR);
-      if ReceiveCount = 0 then
+      if (AWaitMode = trwmReturnTimeout) and
+         (TransportTicks(AConnection.RestoreBlocking) >= AConnection.Deadline) then
       begin
-        Result := 0;
-        Exit;
+        ATimedOut := True;
+        Exit(0);
       end;
+      if (AWaitMode = trwmRaiseTimeout) and
+         (TransportTicks(AConnection.RestoreBlocking) >= AConnection.Deadline) then
+        RaiseTransportDeadline(AConnection);
+      ReceiveCount := ReceiveIntoBuffer(AConnection, Data.EncryptedInput,
+        AWaitMode, ATimedOut);
+      if ATimedOut then
+        Exit(0);
+      if ReceiveCount <= 0 then
+        raise ETransportSecurityError.Create(TLS_READ_ERROR);
       Continue;
     end;
     if Status = SEC_I_RENEGOTIATE then
       raise ETransportSecurityError.Create('SChannel renegotiation is not supported');
     ContextExpired := Status = SEC_I_CONTEXT_EXPIRED;
+    if ContextExpired then
+      Data.PeerClosed := True;
     if (Status <> SEC_E_OK) and not ContextExpired then
       raise ETransportSecurityError.CreateFmt('%s: 0x%x',
         [TLS_READ_ERROR, LongWord(Status)]);
@@ -6156,6 +6508,11 @@ begin
       Result := Min(Available, ALength);
       Move(Data.DecryptedInput[0], ABuffer[0], Result);
       Data.DecryptedOffset := Result;
+      if Data.DecryptedOffset >= Length(Data.DecryptedInput) then
+      begin
+        SetLength(Data.DecryptedInput, 0);
+        Data.DecryptedOffset := 0;
+      end;
       Exit;
     end;
 
@@ -6164,6 +6521,25 @@ begin
       Result := 0;
       Exit;
     end;
+
+    if AWaitMode = trwmNonBlockingPoll then
+    begin
+      Inc(PollEmptyDecrypts);
+      if PollEmptyDecrypts >= MAX_POLL_NONAPP_RETRIES then
+      begin
+        ATimedOut := True;
+        Exit(0);
+      end;
+    end;
+    if (AWaitMode = trwmReturnTimeout) and
+       (TransportTicks(AConnection.RestoreBlocking) >= AConnection.Deadline) then
+    begin
+      ATimedOut := True;
+      Exit(0);
+    end;
+    if (AWaitMode = trwmRaiseTimeout) and
+       (TransportTicks(AConnection.RestoreBlocking) >= AConnection.Deadline) then
+      RaiseTransportDeadline(AConnection);
   end;
 end;
 
@@ -9673,6 +10049,8 @@ type
     ACallback: Pointer); cdecl;
   TOpenSSLStoreNew = function: Pointer; cdecl;
   TOpenSSLStoreFree = procedure(AStore: Pointer); cdecl;
+  TOpenSSLKeyUpdate = function(ASSL: PSSL; AUpdateType: LongInt): LongInt; cdecl;
+  TOpenSSLDoHandshake = function(ASSL: PSSL): LongInt; cdecl;
 {$ENDIF}
 
 procedure TransportSecurityTestRequireClientCertificate(
@@ -9765,6 +10143,98 @@ begin
   Data.RequireClientCertificate := True;
   {$ENDIF}
 end;
+
+procedure TransportSecurityTestQueueServerNonApplicationRecord(
+  var AConnection: TTransportSecurityConnection);
+{$IFDEF TRANSPORT_SECURITY_OPENSSL}
+var
+  Data: TOpenSSLServerData;
+  DoHandshake: TOpenSSLDoHandshake;
+  KeyUpdate: TOpenSSLKeyUpdate;
+begin
+  if AConnection.Backend <> TSB_OPENSSL_SERVER then
+    raise ETransportSecurityError.Create(
+      'Expected an active OpenSSL server connection');
+  Data := OpenSSLServerData(AConnection);
+  if not Assigned(Data) or not Data.HandshakeDone then
+    raise ETransportSecurityError.Create(
+      'OpenSSL server handshake is not complete');
+  KeyUpdate := TOpenSSLKeyUpdate(GetProcedureAddress(SSLLibHandle,
+    'SSL_key_update'));
+  DoHandshake := TOpenSSLDoHandshake(GetProcedureAddress(SSLLibHandle,
+    'SSL_do_handshake'));
+  if not Assigned(KeyUpdate) or not Assigned(DoHandshake) then
+    raise ETransportSecurityError.Create(
+      'OpenSSL runtime does not provide SSL_key_update');
+  if KeyUpdate(Data.SSL, 0) <> 1 then
+    raise ETransportSecurityError.Create('SSL_key_update failed');
+  if DoHandshake(Data.SSL) <> 1 then
+    raise ETransportSecurityError.Create(
+      'SSL_do_handshake after key update failed');
+  if not CollectOpenSSLServerCiphertext(Data) then
+    raise ETransportSecurityError.Create(
+      'Failed to collect OpenSSL KeyUpdate ciphertext');
+end;
+{$ELSE}
+{$IFDEF TRANSPORT_SECURITY_SCHANNEL_SERVER}
+var
+  BufferDescriptor: TSecBufferDesc;
+  Buffers: array[0..3] of TSecBuffer;
+  Data: TSChannelServerData;
+  MessageLength: Integer;
+  Status: SECURITY_STATUS;
+begin
+  if AConnection.Backend <> TSB_SCHANNEL_SERVER then
+    raise ETransportSecurityError.Create(
+      'Expected an active SChannel server connection');
+  Data := SChannelServerData(AConnection);
+  if not Assigned(Data) or not Data.HandshakeDone then
+    raise ETransportSecurityError.Create(
+      'SChannel server handshake is not complete');
+  if SChannelServerPendingCiphertext(Data) > 0 then
+    raise ETransportSecurityError.Create(
+      'Drain pending SChannel server ciphertext first');
+  MessageLength := Integer(Data.StreamSizes.cbHeader) +
+    Integer(Data.StreamSizes.cbTrailer);
+  SetLength(Data.RecordBuffer, MessageLength);
+  Data.RecordOffset := 0;
+  FillChar(Buffers, SizeOf(Buffers), 0);
+  Buffers[0].BufferType := SECBUFFER_STREAM_HEADER;
+  Buffers[0].cbBuffer := Data.StreamSizes.cbHeader;
+  Buffers[0].pvBuffer := @Data.RecordBuffer[0];
+  Buffers[1].BufferType := SECBUFFER_DATA;
+  Buffers[1].cbBuffer := 0;
+  Buffers[1].pvBuffer := @Data.RecordBuffer[Data.StreamSizes.cbHeader];
+  Buffers[2].BufferType := SECBUFFER_STREAM_TRAILER;
+  Buffers[2].cbBuffer := Data.StreamSizes.cbTrailer;
+  Buffers[2].pvBuffer := @Data.RecordBuffer[Data.StreamSizes.cbHeader];
+  Buffers[3].BufferType := SECBUFFER_EMPTY;
+  FillChar(BufferDescriptor, SizeOf(BufferDescriptor), 0);
+  BufferDescriptor.ulVersion := SECBUFFER_VERSION;
+  BufferDescriptor.cBuffers := 4;
+  BufferDescriptor.pBuffers := @Buffers[0];
+  Status := EncryptMessage(@Data.Context, 0, @BufferDescriptor, 0);
+  if Status <> SEC_E_OK then
+  begin
+    SetLength(Data.RecordBuffer, 0);
+    Data.RecordOffset := 0;
+    raise ETransportSecurityError.CreateFmt(
+      'EncryptMessage for empty TLS record failed: 0x%x', [LongWord(Status)]);
+  end;
+  MessageLength := Integer(Buffers[0].cbBuffer) +
+    Integer(Buffers[1].cbBuffer) + Integer(Buffers[2].cbBuffer);
+  SetLength(Data.RecordBuffer, MessageLength);
+  if not FlushSChannelServerRecord(Data) then
+    raise ETransportSecurityError.Create(
+      'SChannel server output buffer is full');
+end;
+{$ELSE}
+begin
+  raise ETransportSecurityError.Create(
+    'Non-application record test seam is not supported on this backend');
+end;
+{$ENDIF}
+{$ENDIF}
 {$ENDIF}
 {$ENDIF}
 
@@ -9958,6 +10428,12 @@ begin
   SecureTransportTestFallbackPassFetch := tstnfNotEvaluated;
 end;
 
+procedure TransportSecurityTestSetSecureTransportMaxReadBytes(
+  const AMaxBytes: PtrUInt);
+begin
+  SecureTransportTestMaxReadBytes := AMaxBytes;
+end;
+
 procedure TransportSecurityTestSecureTransportTrustPasses(
   out AAnchorPass, AFallbackPass: TTransportSecurityTestNetworkFetch);
 begin
@@ -10089,6 +10565,8 @@ function TransportSecurityRead(var AConnection: TTransportSecurityConnection;
   var ABuffer: array of Byte; const ALength: Integer): Integer;
 var
   ReadLength: Integer;
+  TimedOut: Boolean;
+  WaitMode: TTransportReadWaitMode;
 begin
   ReadLength := ALength;
   if ReadLength > Length(ABuffer) then
@@ -10101,21 +10579,102 @@ begin
 
   if AConnection.RestoreBlocking then
     RemainingTransportMilliseconds(AConnection);
+  if AConnection.Deadline <> 0 then
+    WaitMode := trwmRaiseTimeout
+  else
+    WaitMode := trwmUnbounded;
   case AConnection.Backend of
     {$IFDEF DARWIN}
     TSB_SECURE_TRANSPORT:
-      Result := ReadSecureTransport(AConnection, ABuffer, ReadLength);
+      Result := ReadSecureTransport(AConnection, ABuffer, ReadLength,
+        WaitMode, TimedOut);
     {$ENDIF}
     {$IFDEF MSWINDOWS}
     TSB_SCHANNEL:
-      Result := ReadSChannel(AConnection, ABuffer, ReadLength);
+      Result := ReadSChannel(AConnection, ABuffer, ReadLength,
+        WaitMode, TimedOut);
     {$ENDIF}
     {$IFDEF TRANSPORT_SECURITY_OPENSSL}
     TSB_OPENSSL:
-      Result := ReadOpenSSL(AConnection, ABuffer, ReadLength);
+      Result := ReadOpenSSL(AConnection, ABuffer, ReadLength,
+        WaitMode, TimedOut);
     {$ENDIF}
   else
     Result := 0;
+  end;
+end;
+
+function TransportSecurityReadBounded(
+  var AConnection: TTransportSecurityConnection; var ABuffer: array of Byte;
+  const ALength: Integer; const ATimeoutMilliseconds: Integer;
+  out ATimedOut: Boolean): Integer;
+var
+  ReadLength: Integer;
+  WaitMode: TTransportReadWaitMode;
+begin
+  ATimedOut := False;
+  if ATimeoutMilliseconds < 0 then
+    raise ETransportSecurityError.Create(
+      'Expected a non-negative TLS read timeout');
+  if not AConnection.Active or not Assigned(AConnection.BackendData) then
+    Exit(0);
+  if not (AConnection.Backend in [TSB_OPENSSL, TSB_SECURE_TRANSPORT,
+       TSB_SCHANNEL]) then
+    Exit(0);
+  if (AConnection.Deadline <> 0) or AConnection.RestoreBlocking then
+    raise ETransportSecurityError.Create(
+      'Cannot bound a TLS read while a session deadline is active');
+
+  ReadLength := ALength;
+  if ReadLength > Length(ABuffer) then
+    ReadLength := Length(ABuffer);
+  if ReadLength <= 0 then
+    Exit(0);
+
+  if ATimeoutMilliseconds = 0 then
+    WaitMode := trwmNonBlockingPoll
+  else
+    WaitMode := trwmReturnTimeout;
+
+  SetClientBlocking(AConnection.Socket, False);
+  try
+    AConnection.RestoreBlocking := True;
+    if WaitMode = trwmReturnTimeout then
+    begin
+      AConnection.Deadline := TransportTicks(True) +
+        QWord(ATimeoutMilliseconds);
+      AConnection.TimeoutMilliseconds := QWord(ATimeoutMilliseconds);
+    end
+    else
+    begin
+      AConnection.Deadline := 0;
+      AConnection.TimeoutMilliseconds := 0;
+    end;
+
+    case AConnection.Backend of
+      {$IFDEF DARWIN}
+      TSB_SECURE_TRANSPORT:
+        Result := ReadSecureTransport(AConnection, ABuffer, ReadLength,
+          WaitMode, ATimedOut);
+      {$ENDIF}
+      {$IFDEF MSWINDOWS}
+      TSB_SCHANNEL:
+        Result := ReadSChannel(AConnection, ABuffer, ReadLength,
+          WaitMode, ATimedOut);
+      {$ENDIF}
+      {$IFDEF TRANSPORT_SECURITY_OPENSSL}
+      TSB_OPENSSL:
+        Result := ReadOpenSSL(AConnection, ABuffer, ReadLength,
+          WaitMode, ATimedOut);
+      {$ENDIF}
+    else
+      Result := 0;
+    end;
+  finally
+    AConnection.Deadline := 0;
+    AConnection.TimeoutMilliseconds := 0;
+    AConnection.RestoreBlocking := False;
+    SetClientBlocking(AConnection.Socket, True);
   end;
 end;
 
@@ -10151,6 +10710,10 @@ end;
 initialization
   {$IFDEF TRANSPORT_SECURITY_SECURE_TRANSPORT_SERVER}
   InitCriticalSection(SecureTransportServerSymbolLock);
+  {$ENDIF}
+  {$IFDEF MSWINDOWS}
+  if not QueryPerformanceFrequency(TransportPerfFrequency) then
+    TransportPerfFrequency := 0;
   {$ENDIF}
 
 finalization

@@ -48,6 +48,22 @@ The existing `StartTransportSecurity` overloads keep the caller's socket
 mode and whole-request deadline. On Unix, interrupted socket calls retry
 within the original budget.
 
+Once an established blocking client connection has no session deadline armed
+(after `TransportSecurityClearDeadline` or after an unbounded
+`StartTransportSecurity`), `TransportSecurityReadBounded(Connection, Buffer,
+Length, TimeoutMilliseconds, TimedOut)` bounds one read to a monotonic timeout
+(`0` for a nonblocking poll). It drains buffered plaintext and buffered complete
+ciphertext records before waiting on the socket, preserves partial TLS record
+and session state when `TimedOut` is `True`, distinguishes authenticated peer
+close (`0` bytes with `TimedOut = False`) from timeout (`0` bytes with
+`TimedOut = True`) and unauthenticated EOF, truncated records, or transport
+errors (`ETransportSecurityError`). Negative timeouts and active session
+deadlines are rejected on every platform without changing socket mode; Unix also
+rejects an already-nonblocking socket without changing its mode, while Windows
+WinSock2 exposes no `FIONBIO` query so the caller must supply a blocking socket
+as with `StartBoundedTransportSecurity`. Every return path after mode
+acquisition restores blocking mode and clears the per-read deadline.
+
 Contexts expose the same byte and path inputs through `Reload`. A replacement is completely parsed and validated before an atomic swap. Each accepted connection retains an immutable reference-counted snapshot, so an old identity remains alive until its last connection closes; a failed reload leaves the current snapshot active. The listener must stop and join all paths that can call `BeginTransportSecurityServer` or `Reload` before closing the context holder; established connections may continue through their retained snapshots. `BeginTransportSecurityServer` gives each connection a capacity-gated read memory BIO and bounded write-side memory BIO pair. Encrypted-input and encrypted-output capacities are independent: each defaults to 64 KiB and is configurable from 17–256 KiB; input also uses a configurable low watermark that defaults to half. `TransportSecurityFeedCiphertext` accepts only the prefix that fits, while `TransportSecurityServerInputFlow` exposes buffered, accepted, and consumed counts plus hysteretic backpressure. `TransportSecurityServerOutputFlow` exposes exact capacity, pending bytes, and remaining bytes across retained output and the BIO. `Active` remains false until the handshake authenticates. The transport feeds receive completions, steps one operation at a time, and drains the retained ciphertext queue before any later protocol operation. Returned ciphertext spans remain stable until consumed, and WANT-write plaintext is retained inside the connection for a nil, zero-length resume call. Reads distinguish peer `close_notify` as `tssPeerClosed`. Graceful close queues `close_notify`; abortive or fatal close discards TLS state. Neither path owns or closes the transport socket. The socket owner **must** start a monotonic handshake deadline after `BeginTransportSecurityServer` and count every socket-read ciphertext byte against its handshake budget before feeding the accepted prefix. Per [ADR-0017](../adr/0017-packages-lwpt-canonical.md), LWPT is the canonical source for this package.
 
 ### Outbound HTTP resource policy
