@@ -96,6 +96,7 @@ uses
   LWPT.Command.Common,
   LWPT.Command.Selection,
   LWPT.CompilerDriver,
+  LWPT.CompilerDriver.FPC,
   LWPT.Observability,
   LWPT.ProducerLease,
   LWPT.ProgressReporter,
@@ -651,6 +652,21 @@ begin
       raise ELWPTError.Create('missing published prerequisite ' + AEntry.Depends[i]);
     APaths[i] := ASelectedOutputs[DependencyIndex];
   end;
+end;
+
+function MatchesWatchHost(const ADriver: TLWPTCompilerDriver;
+  const ATarget: TLWPTTarget): Boolean;
+var
+  Host: TLWPTTarget;
+begin
+  Host := Default(TLWPTTarget);
+  Host.OS := Platform.GetBuildOS;
+  Host.Architecture := Platform.GetBuildArch;
+  { The trace uses windows/x86 where FPC reports win32/i386.
+    Execution under WOW64 is possible but its compiler inputs can differ. }
+  if ADriver is TLWPTFPCCompilerDriver then
+    Exit(MatchesFPCTarget(Host, ATarget.OS, ATarget.Architecture));
+  Result := (ATarget.OS = Host.OS) and (ATarget.Architecture = Host.Architecture);
 end;
 
 procedure RequireHostTarget(const ATarget: TLWPTTarget);
@@ -1988,8 +2004,7 @@ begin
                   Check the actual default here. A compiler probe cannot
                   run before the hooks that prepare its wrapper. }
                 if Watching and not Man.BuildEntries[i].HasTarget and
-                  ((Plan.Request.Target.OS <> Platform.GetBuildOS) or
-                  (Plan.Request.Target.Architecture <> Platform.GetBuildArch)) then
+                  not MatchesWatchHost(EntryDrivers[i], Plan.Request.Target) then
                   RequireFullWatchBuild;
                 if i = RunIndex then
                 begin
