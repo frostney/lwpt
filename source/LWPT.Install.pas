@@ -7043,7 +7043,7 @@ begin
       for their orphan diff after WriteLock replaces it. }
     if AMutation.Planned then
       OldLock := AMutation.Lock
-    else if LongPathFileExists(LockfilePath) then
+    else if Frozen or LongPathFileExists(LockfilePath) then
       OldLock := LoadLockfile(LockfilePath, Upgrade)
     else
       OldLock := nil;
@@ -7464,14 +7464,20 @@ function PreviewDependency(const AManifest: TManifest;
   const AName: string): TDependency;
 var
   Dep: TDependency;
+  Found: Boolean;
 begin
+  Found := False;
   for Dep in AManifest.Deps do
     if SameText(Dep.Name, AName) then
     begin
+      if Found then
+        raise EManifestError.CreateFmt(
+          'ambiguous direct dependency "%s". Keep one declaration per package', [AName]);
       NormalizeWorkspaceDependency(Dep, AManifest.Name,
         AManifest.Workspaces, Result);
-      Exit;
+      Found := True;
     end;
+  if Found then Exit;
   raise EManifestError.CreateFmt(
     'no direct dependency or workspace named "%s"', [AName]);
 end;
@@ -7526,7 +7532,7 @@ begin
     raise EVerifyError.CreateFmt(
       'preview of "%s" cannot use an archive from a different source', [Dep.Name]);
   APreview.ResolvedRef := Entry.Version;
-  StageCommittedArchive(ArchivePathForRef(Archives, Dep.Name,
+  StageCommittedArchive(ArchivePathForRef(Archives, Entry.Name,
     Entry.SrcKind, Entry.Version), AScratch, Entry, Package, Dep, @APreview);
 end;
 

@@ -720,7 +720,7 @@ begin
   if Run.ExitCode <> 0 then Fail(Run.Stderr);
   Expect<Boolean>(Pos('keep source/direct.pas', Run.Stdout) > 0).ToBe(True);
   WriteRoot(Root, 'offline-direct-url',
-    'direct = { source = "https://example.invalid/direct.tar.gz", exclude = ["source/**"] }'#10);
+    'Direct = { source = "https://example.invalid/direct.tar.gz", exclude = ["source/**"] }'#10);
   Run := RunInstall(Root, ['install', '--preview', 'direct']);
   if Run.ExitCode <> 0 then Fail(Run.Stderr);
   Expect<Boolean>(Pos('omit source/direct.pas', Run.Stdout) > 0).ToBe(True);

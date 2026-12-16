@@ -152,9 +152,6 @@ begin
   {$ELSE}
   Result := APath;
   {$ENDIF}
-  if not IsWellFormedTreePath(Result) then
-    raise EExtractError.CreateFmt('invalid UTF-8 package path "%s"',
-      [EscapeTreePath(Result)]);
 end;
 
 function TLWPTPackageFilter.Select(const APath, AFull: string): TLWPTPackageFile;
@@ -163,8 +160,7 @@ var
   IsManifest: Boolean;
 begin
   Result := Default(TLWPTPackageFile);
-  Result.Path := APath;
-  if FHasAuthorRules then Result.Path := PackagePath(APath);
+  Result.Path := PackagePath(APath);
   IsManifest := (APath = MANIFEST_FILE) or (FHasAuthorRules
     and SameText(APath, MANIFEST_FILE) and PathsReferToSameObject(AFull, FManifestPath));
   if FHasAuthorRules and (IsManifest or (APath = PackageIgnoreFile)) then
@@ -195,6 +191,19 @@ begin
   else if Length(FIncludes) > 0 then Result.Reason := srIncluded
   else Result.Reason := srDefault;
   Result.Included := Result.Reason in [srDefault, srProtected, srIncluded];
+  { Only selected names enter the portable tree. Report excluded names
+    with an explicit byte encoding, even when the author supplied rules. }
+  if not IsWellFormedTreePath(Result.Path) then
+  begin
+    if Result.Included then
+      raise EExtractError.CreateFmt('invalid UTF-8 package path "%s"',
+        [EscapeTreePath(Result.Path)]);
+    if FPreview <> nil then
+    begin
+      Result.Path := EscapeTreePath(Result.Path);
+      Result.EscapedPath := True;
+    end;
+  end;
 end;
 
 procedure TLWPTPackageFilter.RecordChoice(const AFile: TLWPTPackageFile);
@@ -232,24 +241,7 @@ begin
     else
     begin
       Choice := Select(Relative, Full);
-      if FPreview <> nil then
-      begin
-        if not FHasAuthorRules then
-        begin
-          { Only a rejected legacy name can disappear before hashing.
-            Keep that decision visible even for non-UTF-8 Unix bytes. }
-          {$IFDEF UNIX}
-          if not Choice.Included and not IsWellFormedTreePath(Relative) then
-          begin
-            Choice.Path := EscapeTreePath(Relative);
-            Choice.EscapedPath := True;
-          end
-          else
-          {$ENDIF}
-            Choice.Path := PackagePath(Relative);
-        end;
-        RecordChoice(Choice);
-      end;
+      RecordChoice(Choice);
       if Choice.Included then Inc(Result)
       else if not LongPathDeleteFile(Full) then
         raise EExtractError.CreateFmt('cannot exclude "%s"', [Relative]);

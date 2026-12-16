@@ -29,6 +29,8 @@ type
     procedure TestTemporaryDirectory;
     procedure TestLegacy;
     procedure TestManifestCase;
+    procedure TestAmbiguous;
+    procedure TestEmptyLock;
   end;
 
 procedure TPackageFiles.BeforeEach;
@@ -150,23 +152,58 @@ begin
   Expect<Boolean>(FileExists(FModule + '/' + Upper)).ToBe(FileExists(Original));
 end;
 
-procedure TPackageFiles.TestLegacy;
+procedure TPackageFiles.TestEmptyLock;
 var
-  Name, Hash: string;
-  Doc: TJSONData;
   Run: TLwptResult;
 begin
-  Expect<Boolean>(DeleteFile(FSource + FIgnore)).ToBe(True);
   WriteTextFile(FProject + '/' + FTool + '.toml',
-    '[package]'#10'name = "consumer"'#10'version = "1.0.0"'#10
-    + '[dependencies]'#10'kit = { source = "./kit", include = ["src/**"] }'#10);
+    '[package]'#10'name = "empty"'#10'version = "1.0.0"'#10);
+  Run := RunLwpt(['install', '--frozen'], FProject);
+  Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
+  Expect<Boolean>(Pos('lockfile not found', Run.Stderr) > 0).ToBe(True);
+  Expect<Boolean>(FileExists(FProject + '/' + FTool + '.lock')).ToBe(False);
+  Expect<Integer>(RunLwpt(['install'], FProject).ExitCode).ToBe(0);
+  Expect<Integer>(RunLwpt(['install', '--frozen'], FProject).ExitCode).ToBe(0);
+end;
+
+procedure TPackageFiles.TestAmbiguous;
+const
+  Lower = 'kit = "./kit"'#10;
+  Upper = 'Kit = "./second"'#10;
+var
+  Run: TLwptResult;
+
+  procedure Reject(const ADeclarations: string);
+  begin
+    WriteTextFile(FProject + '/' + FTool + '.toml',
+      '[package]'#10'name = "consumer"'#10'version = "1.0.0"'#10
+      + '[dependencies]'#10 + ADeclarations);
+    Run := RunLwpt(['install', '--preview', 'kit', '--json'], FProject);
+    Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
+    if Pos('ambiguous direct dependency', Run.Stderr) = 0 then Fail(Run.Stderr);
+    Expect<string>(Run.Stdout).ToBe('');
+  end;
+
+begin
+  WriteTextFile(FProject + '/second/file.txt', 'other bytes');
+  Reject(Lower + Upper);
+  Reject(Upper + Lower);
+  Expect<Boolean>(DirectoryExists(FProject + '/.' + FTool)).ToBe(False);
+end;
+
+procedure TPackageFiles.TestLegacy;
+var
+  Name: string;
   {$IFDEF LINUX}
-  Name := FSource + '/legacy-' + AnsiChar($FF) + '.txt';
-  {$ELSE}
-  Name := FSource + '/legacy.txt';
+  Invalid: TLwptResult;
   {$ENDIF}
-  WriteTextFile(Name, 'omitted before hashing');
-  try
+
+  procedure CheckOmission(const AProtected: Boolean);
+  var
+    Hash: string;
+    Doc: TJSONData;
+    Run: TLwptResult;
+  begin
     Run := RunLwpt(['install', '--preview', 'kit', '--json'], FProject);
     if Run.ExitCode <> 0 then Fail(Run.Stderr);
     Doc := GetJSON(Run.Stdout);
@@ -185,7 +222,37 @@ begin
     Expect<Boolean>(FileExists(FModule + '/src/Kit.pas')).ToBe(True);
     Expect<Boolean>(Pos('computedHash = "' + Hash + '"',
       ReadBinaryFile(FProject + '/' + FTool + '.lock')) > 0).ToBe(True);
-    Expect<Boolean>(FileExists(FModule + '/' + FTool + '.toml')).ToBe(False);
+    Expect<Boolean>(FileExists(FModule + '/' + FTool + '.toml')).ToBe(AProtected);
+  end;
+
+begin
+  Expect<Boolean>(DeleteFile(FSource + FIgnore)).ToBe(True);
+  WriteTextFile(FProject + '/' + FTool + '.toml',
+    '[package]'#10'name = "consumer"'#10'version = "1.0.0"'#10
+    + '[dependencies]'#10'kit = { source = "./kit", include = ["src/**"] }'#10);
+  {$IFDEF LINUX}
+  Name := FSource + '/legacy-' + AnsiChar($FF) + '.txt';
+  {$ELSE}
+  Name := FSource + '/legacy.txt';
+  {$ENDIF}
+  WriteTextFile(Name, 'omitted before hashing');
+  try
+    CheckOmission(False);
+    WriteTextFile(FSource + FIgnore, '');
+    WriteTextFile(FProject + '/' + FTool + '.toml',
+      '[package]'#10'name = "consumer"'#10'version = "1.0.0"'#10
+      + '[dependencies]'#10'kit = { source = "./kit", include = ["src/**", "'
+      + FTool + '.toml"] }'#10);
+    CheckOmission(True);
+    {$IFDEF LINUX}
+    WriteTextFile(FProject + '/' + FTool + '.toml',
+      '[package]'#10'name = "consumer"'#10'version = "1.0.0"'#10
+      + '[dependencies]'#10'kit = "./kit"'#10);
+    Invalid := RunLwpt(['install', '--preview', 'kit'], FProject);
+    Expect<Boolean>(Invalid.ExitCode <> 0).ToBe(True);
+    Expect<Boolean>(Pos('invalid UTF-8 package path', Invalid.Stderr) > 0).ToBe(True);
+    Expect<Boolean>(RunLwpt(['install'], FProject).ExitCode <> 0).ToBe(True);
+    {$ENDIF}
   finally
     {$IFDEF LINUX}
     FpUnlink(PChar(Name));
@@ -197,7 +264,9 @@ procedure TPackageFiles.SetupTests;
 begin
   Test('preview and restore match the selected files and lock', TestPreview);
   Test('refuse project-local temporary storage and silent preview', TestTemporaryDirectory);
-  Test('consumer-only selection can omit legacy filenames', TestLegacy);
+  Test('omit legacy filenames with or without author rules', TestLegacy);
+  Test('preview rejects case-ambiguous direct declarations', TestAmbiguous);
+  Test('an empty graph still requires its generated lockfile', TestEmptyLock);
   Test('protect the manifest the resolver opens', TestManifestCase);
 end;
 

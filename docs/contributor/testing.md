@@ -511,7 +511,7 @@ inventory never touches the network.
 | **`tests/e2e/DependencyEdit.E2E.Test.pas`** | 2 tests in 1 suite | Replaces a lock during a dependency edit, checks retry and frozen verification, and preserves v3 migration guidance. |
 | **`tests/e2e/HealthGit.E2E.Test.pas`** | 5 tests in 1 suite | Spawns `lwpt health` against invocation-private projects. A local three-commit repository pins rename-followed changed-line history and byte-stable enriched JSON; a Git-ceiling fixture proves explicit complexity-only degradation and rejects configured hotspot thresholds without history; threshold equality passes and strict excess exits nonzero with the complete JSON violation. Offline on every platform. |
 | **`tests/e2e/Init.E2E.Test.pas`** | 2 tests in 1 suite | Protects an existing source file, opts into replacement, builds the resulting project and runs the generated executable offline. Adopts and executes existing Pascal programs across four layouts. |
-| **`tests/e2e/PackageFiles.E2E.Test.pas`** | 4 tests in 1 suite | Checks package preview, temporary storage and committed file selection through the CLI. |
+| **`tests/e2e/PackageFiles.E2E.Test.pas`** | 6 tests in 1 suite | Checks package preview, temporary storage and committed file selection through the CLI. |
 | **`tests/e2e/InstantFPC.E2E.Test.pas`** | 1 test in 1 suite | Checks private task caches and cleanup on both success and failure. |
 
 ### Supporting infrastructure
@@ -553,7 +553,7 @@ inventory never touches the network.
 <!-- lwpt:test-inventory-counts:begin -->
 | Files | Registered test cases |
 | ---: | --- |
-| **133** | **2345 Darwin / 2350 Linux / 2252 windows/x86 / 2253 windows/x86_64** |
+| **133** | **2347 Darwin / 2352 Linux / 2254 windows/x86 / 2255 windows/x86_64** |
 <!-- lwpt:test-inventory-counts:end -->
 
 ## TestingPascalLibrary self-test
