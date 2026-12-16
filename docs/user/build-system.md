@@ -152,7 +152,7 @@ project. Add `--head` to require that exact clean checkout. Missing history
 or a mismatched checkout keeps the full scope. For ignored or generated
 files, supply explicit changes instead.
 
-The JSON `readers` list covers observed compiler reads. The `targets`
+The JSON `readers` list identifies possible compiler reads. The `targets`
 list includes dependent builds and every selected test on a change.
 A test can open a source file, fixture or manual at runtime. Inspect
 `fallback` for the reason a query widened to the whole selection. Use

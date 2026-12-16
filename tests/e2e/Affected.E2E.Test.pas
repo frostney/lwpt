@@ -328,4 +328,3 @@ begin
   TestRunnerProgram.Run;
   ExitCode := TestResultToExitCode;
 end.
-
