@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Run from the directory containing dist/ on a Linux x64 runner.
-set -euo pipefail
+set -Eeuo pipefail
+trap 'printf "Starter check failed at line %s: %s\n" "$LINENO" "$BASH_COMMAND" >&2' ERR
 
 version=$1
 work=$(mktemp -d)

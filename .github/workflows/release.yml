@@ -236,7 +236,7 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends fp-compiler
-          bash .github/ci/release-starter.sh "$VERSION"
+          timeout --kill-after=15s 5m bash .github/ci/release-starter.sh "$VERSION"
 
       - name: Extract release notes from CHANGELOG.md
         run: |

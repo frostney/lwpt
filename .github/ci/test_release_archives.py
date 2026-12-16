@@ -1,5 +1,6 @@
 """Exercise the release boundary with tiny platform-specific fixtures."""
 
+import gzip
 import hashlib
 import io
 import os
@@ -13,10 +14,11 @@ import warnings
 import zipfile
 
 import release_archives as release
+import release_links as links
 from targets import TARGETS, matrices
 
 
-VERSION = "0.10.1-rc.1"
+VERSION = "1.2.3-rc.1+build.7"
 REVISION = "a" * 40
 EXPECTED = {
     "aarch64-darwin": "macos-arm64.tar.gz",
@@ -107,6 +109,40 @@ class Archives(unittest.TestCase):
                 self.assertIn(f"]({link})", index)
             self.assertIn(f"/{REVISION}/docs/README.md", index)
 
+    def test_archive_contents_independent_of_production_inventory(self):
+        self.package()
+        docs = {"README.md", "CONTEXT.md", "CONTRIBUTING.md", "AGENTS.md", "llms.txt",
+                "docs/contributor/quick-start.md", "docs/contributor/architecture.md",
+                "docs/user/build-system.md", "docs/user/consumer-guide.md"}
+        for name, suffix in EXPECTED.items():
+            prefix = f"lwpt-{VERSION}-"
+            path = self.dist / (prefix + suffix)
+            if suffix.endswith(".zip"):
+                folder = prefix + suffix[:-4] + "/"
+                program = "lwpt.exe"
+                with zipfile.ZipFile(path) as archive:
+                    members = archive.namelist()
+                    data = archive.read(folder + program)
+            else:
+                folder = prefix + suffix[:-7] + "/"
+                program = "lwpt"
+                with tarfile.open(path) as archive:
+                    members = archive.getnames()
+                    data = archive.extractfile(folder + program).read()
+            self.assertCountEqual(members, [folder + entry for entry in docs | {program}])
+            self.assertEqual(data, stub(name))
+
+    def test_corrupt_gzip_trailer(self):
+        target = next(t for t in TARGETS if t.name == "x86_64-linux")
+        path = self.root / "fixture.tar.gz"
+        members = {"lwpt": stub(target.name)}
+        release.write_archive(path, members, "lwpt")
+        original = path.read_bytes()
+        for corrupt in (original[:-8], original[:-8] + bytes(8)):
+            path.write_bytes(corrupt)
+            with self.assertRaises((EOFError, gzip.BadGzipFile)):
+                release.verify_archive(path, members, "lwpt", target)
+
     def test_invalid_checksums_and_stray_publication_files(self):
         self.package()
         path = self.dist / f"lwpt-{VERSION}-checksums.txt"
@@ -178,34 +214,43 @@ class Archives(unittest.TestCase):
             release.verify_archive(path, members, "lwpt.exe", target)
 
     def test_missing_local_link_or_heading(self):
-        for name in release.DOCUMENTS:
+        for name in links.DOCUMENTS:
             path = self.root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("# Present\n")
         readme = self.root / "README.md"
         for link in ("missing.md", "CONTEXT.md#absent",
-                     release.RAW + "/main/missing.md",
-                     release.REPO + "/blob/main/CONTEXT.md#absent"):
+                     links.RAW + "/main/missing.md",
+                     links.REPO + "/blob/main/CONTEXT.md#absent"):
             readme.write_text(f"[broken]({link})")
             with self.assertRaisesRegex(ValueError, "missing"):
-                release.documents(self.root, REVISION)
+                links.documents(self.root, REVISION)
 
     def test_titles_external_urls_and_fenced_headings(self):
-        for name in release.DOCUMENTS:
+        for name in links.DOCUMENTS:
             path = self.root / name
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text("# Present\n```sh\n# Fake\n```\n")
+            path.write_text('# Present\n```sh\n# Fake\n```\n`<a id="code">`\n')
         readme = self.root / "README.md"
         for line in ('[broken](missing.md "Guide")', '[broken](<missing.md>)',
                      '[reference]:missing.md "Guide"', '[guide](CONTEXT.md#fake)',
                      '[broken](https://:443/help)', '[broken](https://example.org:bad/)',
-                     '[broken](https://example.org:99999/)'):
+                     '[broken](https://example.org:99999/)', '<http://example.org/>',
+                     '> [text]: missing.md', '[example](CONTEXT.md#code)',
+                     '[bad](https://a|b/docs)', '[bad](https://%/bad)',
+                     '[bad](https://example.org/path%ZZ)', '<a href="missing.md">link</a>',
+                     f'[bad]({links.RAW}/refs/heads/main/missing.md)',
+                     f'[bad]({links.REPO}/blob/{REVISION}/missing.md)'):
             with self.subTest(line=line):
                 readme.write_text(line)
                 with self.assertRaises(ValueError):
-                    release.documents(self.root, REVISION)
-        readme.write_text(f'[guide]({release.RAW}/main/CONTEXT.md?x=1#present "Guide")')
-        self.assertEqual(release.documents(self.root, REVISION)["README.md"],
+                    links.documents(self.root, REVISION)
+        example = '`[example](missing.md)` '
+        readme.write_text(example + f'[guide]({links.RAW}/refs/heads/main/AGENTS.md)')
+        self.assertEqual(links.documents(self.root, REVISION)["README.md"],
+                         (example + '[guide](AGENTS.md)').encode())
+        readme.write_text(f'[guide]({links.RAW}/main/CONTEXT.md?x=1#present "Guide")')
+        self.assertEqual(links.documents(self.root, REVISION)["README.md"],
                          b'[guide](CONTEXT.md?x=1#present "Guide")')
 
     def test_starter_requires_success_as_well_as_output(self):
@@ -233,8 +278,11 @@ chmod +x source/hello
         for version, program in ((0, 0), (8, 0), (0, 9)):
             env = dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"],
                        VERSION_EXIT=str(version), PROGRAM_EXIT=str(program))
-            result = subprocess.run(["bash", script, VERSION], cwd=self.root, env=env)
+            result = subprocess.run(["bash", script, VERSION], cwd=self.root, env=env,
+                                    timeout=15, capture_output=True)
             self.assertEqual(result.returncode, version or program)
+            if version or program:
+                self.assertIn(b"Starter check failed", result.stderr)
 
 
 if __name__ == "__main__":

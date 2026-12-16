@@ -15,7 +15,7 @@ class Target:
 
     @property
     def windows(self):
-        return self.installer == "official"
+        return self.name.split("-")[1] in ("win32", "win64")
 
     def build_job(self):
         cpu, system = self.name.split("-")
