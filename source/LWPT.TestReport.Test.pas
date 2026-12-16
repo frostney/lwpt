@@ -95,6 +95,7 @@ var
   Report: TLWPTTestReport;
   {$IFDEF MSWINDOWS}
   OriginalPage: TSystemCodePage;
+  Native: RawByteString;
   {$ENDIF}
 begin
   Root := CreateScratchRoot('report-encoding');
@@ -106,8 +107,15 @@ begin
     try
       { This character ends with a backslash byte in Windows-932. }
       SetMultiByteConversionCodePage(932);
-      Name := string(UnicodeString('src/') + WideChar($8868) + 'data.Test.pas');
+      { A constant Unicode-to-string cast can be folded with the build
+        host's code page. Supply the native bytes at run time. }
+      Native := 'src/XXdata.Test.pas';
+      Native[5] := #$95;
+      Native[6] := #$5C;
+      SetCodePage(Native, 932, False);
+      Name := Native;
       Expect<Integer>(Ord(Name[6])).ToBe($5C);
+      Expect<Integer>(Ord(UnicodeString(Name)[5])).ToBe($8868);
     {$ELSE}
       Name := Utf8Name;
     {$ENDIF}
