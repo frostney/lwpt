@@ -3,6 +3,7 @@
 from pathlib import Path
 import posixpath
 import re
+import subprocess
 from urllib.parse import quote, unquote, urlsplit
 
 
@@ -15,7 +16,8 @@ DOCUMENTS = (
 # unreadable destinations so a new syntax cannot skip the local file check.
 START = re.compile(r"\]\(|^(?: {0,3}>[ \t]?)* {0,3}\[[^]\n]+\]:[ \t]*"
                    r"|<(?P<auto>[a-zA-Z][a-zA-Z0-9+.-]*://[^>\s]+)>"
-                   r"""|(?:href|src)\s*=\s*["'](?P<html>[^"']+)["']""", re.I)
+                   r"""|(?:href|src)\s*=\s*(?:["'](?P<html>[^"']+)["']|(?P<unquoted>[^\s"'`<>]+))"""
+                   r"""|(?P<bare>\bhttps?://[^\s<>"'`]*)""", re.I)
 CODE = re.compile(r"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)")
 DESTINATION = re.compile(r"""[ \t]*(?:<([^<>\n]+)>|((?:[^\s()<>]|\([^()\n]*\))+))"""
                          r"""(?:[ \t]+(?:"[^"]*"|'[^']*'|\([^()]*\)))?[ \t]*""")
@@ -71,15 +73,26 @@ def rewrite(text, name, resolve):
         for marker in START.finditer(visible):
             if marker.start() < start:
                 continue
-            if marker["auto"]:
-                link = marker["auto"]
+            if marker["auto"] or marker["bare"]:
+                link = marker["auto"] or marker["bare"]
+                end = marker.end()
+                if marker["bare"]:
+                    link = link.rstrip(".,:;!?")
+                    for left, right in (("(", ")"), ("[", "]")):
+                        while link.endswith(right) and link.count(right) > link.count(left):
+                            link = link[:-1]
+                    end = marker.start() + len(link)
+                    # Generated CLI help prints the registry's local default.
+                    # This value is an example, not an external destination.
+                    if link == "http://localhost:8080" and line[:marker.start()].endswith("default: "):
+                        continue
                 dest = resolve(link)
                 if dest != link:
                     result.extend([line[start:marker.start()], f"[{link}]({dest})"])
-                    start = marker.end()
+                    start = end
                 continue
-            if marker["html"]:
-                left, right = marker.span("html")
+            if marker["html"] or marker["unquoted"]:
+                left, right = marker.span("html" if marker["html"] else "unquoted")
             else:
                 match = DESTINATION.match(line, marker.end())
                 require(match and (line[match.end():].startswith(")") if marker[0] == "]("
@@ -127,8 +140,10 @@ def documents(root: Path, revision):
     require(re.fullmatch(r"[a-f0-9]{40}", revision), "expected the release commit SHA")
     root = root.resolve()
     result = {}
+    tracked = None
 
     def resolve(link):
+        nonlocal tracked
         require(not re.search(r"%(?![a-fA-F0-9]{2})", link),
                 f"{name}: invalid percent escape in {link}")
         parts = urlsplit(link)
@@ -142,6 +157,17 @@ def documents(root: Path, revision):
             dest = (source.parent / unquote(parts.path)).resolve() if parts.path else source
         path = dest.relative_to(root).as_posix()
         require(dest.exists(), f"{name}: missing target {link}")
+        if path not in DOCUMENTS:
+            if tracked is None:
+                # Include trees so links to directories work. The release
+                # checkout also contains downloads and generated files.
+                paths = subprocess.check_output(
+                    ["git", "ls-tree", "--name-only", "--full-tree", "-rtz", revision],
+                    cwd=root,
+                )
+                tracked = set(paths.decode("utf-8", "surrogateescape").split("\0"))
+                tracked.add(".")
+            require(path in tracked, f"{name}: missing from release commit: {link}")
         if parts.fragment:
             require(dest.is_file() and unquote(parts.fragment) in anchors(dest),
                     f"{name}: missing anchor {link}")

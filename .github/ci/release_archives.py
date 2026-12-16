@@ -66,12 +66,16 @@ def verify_archive(path, members, executable, target):
         # gzip's trailer to verify the CRC and uncompressed byte count.
         data = gzip.decompress(path.read_bytes())
         require(len(data) % 512 == 0 and data.endswith(bytes(1024)), f"{path}: incomplete tar")
+        end = 0
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as archive:
             for item in archive:
                 require(item.isfile(), f"{path}: non-file member {item.name}")
                 if item.name == executable:
                     require(item.mode & 0o111 == 0o111, f"{path}: not executable")
                 verify(item.name, archive.extractfile(item).read())
+                end = item.offset_data + (item.size + 511) // 512 * 512
+        require(len(data) - end >= 1024 and not any(data[end:]),
+                f"{path}: unexpected data after tar members")
     require(seen == members.keys(), f"{path}: missing {sorted(members.keys() - seen)}")
 
 

@@ -19,7 +19,7 @@ from targets import TARGETS, matrices
 
 
 VERSION = "1.2.3-rc.1+build.7"
-REVISION = "a" * 40
+REVISION = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=release.ROOT, text=True).strip()
 EXPECTED = {
     "aarch64-darwin": "macos-arm64.tar.gz",
     "x86_64-darwin": "macos-x64.tar.gz",
@@ -132,6 +132,16 @@ class Archives(unittest.TestCase):
             self.assertCountEqual(members, [folder + entry for entry in docs | {program}])
             self.assertEqual(data, stub(name))
 
+    def test_concatenated_archives(self):
+        target = next(t for t in TARGETS if t.name == "x86_64-linux")
+        path = self.root / "fixture.tar.gz"
+        members = {"lwpt": stub(target.name)}
+        release.write_archive(path, members, "lwpt")
+        original = path.read_bytes()
+        path.write_bytes(original + original)
+        with self.assertRaisesRegex(ValueError, "after tar members"):
+            release.verify_archive(path, members, "lwpt", target)
+
     def test_corrupt_gzip_trailer(self):
         target = next(t for t in TARGETS if t.name == "x86_64-linux")
         path = self.root / "fixture.tar.gz"
@@ -236,6 +246,8 @@ class Archives(unittest.TestCase):
                      '[reference]:missing.md "Guide"', '[guide](CONTEXT.md#fake)',
                      '[broken](https://:443/help)', '[broken](https://example.org:bad/)',
                      '[broken](https://example.org:99999/)', '<http://example.org/>',
+                     '<a href=missing.md>Guide</a>', '<img src=missing.png>',
+                     'default: http://localhost:8080.example.org', 'See http://example.org/docs', f'See {links.REPO}/blob/main/missing.md',
                      '> [text]: missing.md', '[example](CONTEXT.md#code)',
                      '[bad](https://a|b/docs)', '[bad](https://%/bad)',
                      '[bad](https://example.org/path%ZZ)', '<a href="missing.md">link</a>',
@@ -252,6 +264,43 @@ class Archives(unittest.TestCase):
         readme.write_text(f'[guide]({links.RAW}/main/CONTEXT.md?x=1#present "Guide")')
         self.assertEqual(links.documents(self.root, REVISION)["README.md"],
                          b'[guide](CONTEXT.md?x=1#present "Guide")')
+
+    def test_bare_links_and_html(self):
+        for name in links.DOCUMENTS:
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("# Guide")
+        url = f"{links.REPO}/blob/main/AGENTS.md"
+        example = "`http://example.org/`\n(default: http://localhost:8080)\n"
+        (self.root / "README.md").write_text(example + f"See ({url}). <a href={url}>Usage</a>")
+        self.assertEqual(links.documents(self.root, REVISION)["README.md"].decode(),
+                         example + f"See ([{url}](AGENTS.md)). <a href=AGENTS.md>Usage</a>")
+
+    def test_release_links_must_exist_in_revision(self):
+        for name in links.DOCUMENTS:
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("# Guide")
+
+        def git(*args):
+            return subprocess.check_output(["git", *args], cwd=self.root, text=True).strip()
+
+        git("init", "-q")
+        (self.root / "extra").mkdir()
+        (self.root / "extra/guide.md").write_text("# Tracked")
+        git("add", "extra/guide.md")
+        revision = git("write-tree")
+        readme = self.root / "README.md"
+        readme.write_text("[more](extra/) [guide](extra/guide.md)")
+        result = links.documents(self.root, revision)["README.md"].decode()
+        self.assertIn(f"/tree/{revision}/extra", result)
+        self.assertIn(f"/blob/{revision}/extra/guide.md", result)
+        (self.root / "extra/download.md").write_text("# Local")
+        git("add", "extra/download.md")
+        for path in ("extra/download.md", "artifacts/", ".git"):
+            readme.write_text(f"[local]({path})")
+            with self.assertRaisesRegex(ValueError, "missing from release commit"):
+                links.documents(self.root, revision)
 
     def test_starter_requires_success_as_well_as_output(self):
         script = Path(__file__).with_name("release-starter.sh").resolve()

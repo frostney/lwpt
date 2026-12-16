@@ -340,8 +340,9 @@ Each archive contains a single top-level directory `lwpt-<version>-<display>/` w
 - `docs/user/build-system.md` and `docs/user/consumer-guide.md`
 
 The packager checks relative links and heading anchors against the checkout.
-Links within that set of files stay local. Other project links point at the
-release commit. Third-party links must use HTTPS. The offline package checks
+Links within that set of files stay local. Other project files and directories
+must exist in the release commit. The packager pins those links to that commit.
+Third-party links must use HTTPS. The offline package checks
 do not depend on third-party site availability.
 
 Run `python3 -m unittest discover -s .github/ci -p test_release_archives.py`
