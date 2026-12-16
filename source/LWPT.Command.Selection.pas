@@ -26,7 +26,8 @@ uses
   SysUtils,
 
   LWPT.Analysis.JSON,
-  LWPT.Core;
+  LWPT.Core,
+  LWPT.ToolProcess;
 
 const
   SelectionHeader = '{"schema":"' + PROGRAM_NAME + '.selection","version":1';
@@ -64,17 +65,9 @@ end;
 { Never echo arbitrary arguments. Only display an unambiguous InstantFPC
   script in the first argument, without local directories or other options. }
 function ScriptName(const AHook: THook): string;
-var
-  Launcher, Script: string;
 begin
-  Result := '';
-  Launcher := ExtractFileName(AHook.Runnable.Command);
-  if not (SameText(Launcher, 'instantfpc') or SameText(Launcher, 'instantfpc.exe'))
-     or (Length(AHook.Runnable.Args) = 0) then Exit;
-  if Copy(AHook.Runnable.Args[0], 1, 1) = '-' then Exit;
-  Script := ExtractFileName(AHook.Runnable.Args[0]);
-  if SameText(ExtractFileExt(Script), '.pas') or
-     SameText(ExtractFileExt(Script), '.pp') then Result := Script;
+  if Length(AHook.Runnable.Args) = 0 then Exit('');
+  Result := InstantFPCScriptLabel(AHook.Runnable.Command, AHook.Runnable.Args[0]);
 end;
 
 procedure ShowHooks(const ALabel: string; const AHooks: THookArray);

@@ -4,6 +4,9 @@ program Selection.E2E.Test;
 {$mode delphi}{$H+}
 
 uses
+  {$IFDEF MSWINDOWS}
+  Windows,
+  {$ENDIF}
   SysUtils,
 
   TestingPascalLibrary,
@@ -201,12 +204,29 @@ begin
   Expect<Boolean>(Pos('smoke.pas', Text) > 0).ToBe(True);
   Expect<Boolean>(Pos('demo.pas', Text) > 0).ToBe(True);
   Expect<Integer>(Pos('argument', Text)).ToBe(0);
+  WriteProject(Graph + '[check]'#10'command = "instantfpc"'#10
+    + 'args = ["check.pas private-argument.pas"]'#10
+    {$IFDEF UNIX}
+    + '[other]'#10'command = "instantfpc.exe"'#10
+    + 'args = ["private-argument.pp"]'#10
+    {$ENDIF}
+    + '[prebuild]'#10'prep = { command = "instantfpc", '
+    + 'args = ["check.pas private-argument.pas"] }'#10
+    + '[pretest]'#10'lint = { command = "instantfpc", '
+    + 'args = ["check.pas private-argument.pas"] }'#10);
+  Invoke(['run']);
+  Invoke(['build', '--list']);
+  Invoke(['test', '--list']);
   CheckNoWrites;
 end;
 
 procedure TLWPTSelectionTests.TestPaths;
 var
   Text: string;
+  {$IFDEF MSWINDOWS}
+  WideName: UnicodeString;
+  Handle: THandle;
+  {$ENDIF}
 begin
   WriteTextFile(FRoot + '/build/generated/stale.Test.pas', 'skip');
   WriteTextFile(FRoot + '/src/A.Test.pas', 'a');
@@ -224,7 +244,30 @@ begin
   Expect<Boolean>(Pos('"discovered":3', Text) > 0).ToBe(True);
   Expect<Boolean>(Pos('../shared/valid.Test.pas', Text) > 0).ToBe(True);
   Expect<Integer>(Pos('missed', Text)).ToBe(0);
+  ForceDirectories(FRoot + '/../shared/.git');
+  ForceDirectories(FRoot + '/../.git');
+  Text := Invoke(['test', '--list', '--json']);
+  Expect<Integer>(Pos('valid.Test.pas', Text)).ToBe(0);
+  ForceDirectories(FRoot + '/.git');
+  Text := Invoke(['test', '--list', '--json']);
+  Expect<Boolean>(Pos('../shared/valid.Test.pas', Text) > 0).ToBe(True);
   WriteTextFile(FManifest, Project);
+  {$IFDEF MSWINDOWS}
+  WideName := UnicodeString(FRoot) + '\src\caf' + WideChar($00E9)
+    + WideChar($732B) + '.Test.pas';
+  Handle := CreateFileW(PWideChar(WideName), GENERIC_WRITE, 0, nil,
+    CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
+  if Handle = INVALID_HANDLE_VALUE then
+    raise Exception.Create('could not create the Unicode test fixture');
+  CloseHandle(Handle);
+  try
+    Text := Invoke(['test', '--list', '--json']);
+    Expect<Boolean>(Pos('src/caf'#$C3#$A9#$E7#$8C#$AB'.Test.pas', Text) > 0)
+      .ToBe(True);
+  finally
+    DeleteFileW(PWideChar(WideName));
+  end;
+  {$ENDIF}
   {$IFDEF UNIX}
   if not FileExists(FRoot + '/src/a.Test.pas') then
   begin

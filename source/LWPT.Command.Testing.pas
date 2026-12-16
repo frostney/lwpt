@@ -260,7 +260,9 @@ var
   Attr: LongInt;
   Name: string;
   {$ELSE}
-  Entry: TLWPTDirectoryEntry;
+  Entry: TUnicodeSearchRec;
+  UTF8Name: RawByteString;
+  Name: string;
   {$ENDIF}
 
   procedure Visit(const AName: string; const AAttr: LongInt);
@@ -299,8 +301,24 @@ begin
     FpCloseDir(Directory^);
   end;
   {$ELSE}
-  for Entry in ListDirectoryEntries(ADir, '*', faAnyFile) do
-    Visit(Entry.Name, Entry.Attr);
+  if SysUtils.FindFirst(WindowsExtendedPath(Base + '*'), faAnyFile,
+       Entry) <> 0 then Exit;
+  try
+    repeat
+      if (Entry.Name = '.') or (Entry.Name = '..') then Continue;
+      if DefaultSystemCodePage = CP_UTF8 then
+      begin
+        if not StrictUTF16ToUTF8(Entry.Name, UTF8Name) then
+          raise ELWPTError.Create('test path cannot be represented as UTF-8: '
+            + EscapeUTF16Name(Entry.Name));
+        Name := UTF8Name;
+      end
+      else Name := string(Entry.Name);
+      Visit(Name, Entry.Attr);
+    until SysUtils.FindNext(Entry) <> 0;
+  finally
+    SysUtils.FindClose(Entry);
+  end;
   {$ENDIF}
 end;
 
@@ -2018,7 +2036,7 @@ end;
 function CanWalkUnitRoot(const AProjectRoot, AUnitRoot: string;
   const AIgnore: TLWPTGitIgnore): Boolean;
 var
-  Current, Parent: string;
+  Current, Parent, Repository: string;
 begin
   { The project walk already covers descendants. For a sibling root,
     check each directory below the common ancestor, even when a unit
@@ -2027,14 +2045,15 @@ begin
   Current := ExcludeTrailingPathDelimiter(AUnitRoot);
   while (Current <> '') and not PathContains(Current, AProjectRoot) do
   begin
-    if IsExcludedDir(ExtractFileName(Current))
-       or AIgnore.IsNestedRepository(Current)
-       or AIgnore.IsIgnored(Current, True) then Exit(False);
+    if IsExcludedDir(ExtractFileName(Current)) then Exit(False);
     Parent := ExtractFileDir(Current);
     if Parent = Current then Break;
     Current := Parent;
   end;
-  Result := True;
+  { A separately checked-out sibling can be a declared source. Stop at
+    a repository inside our worktree before consulting its ignore files. }
+  Result := not AIgnore.FindNestedRepository(AUnitRoot, Repository)
+    and not AIgnore.IsIgnored(AUnitRoot, True);
 end;
 
 procedure ChooseTests(const AManifest: TManifest; const AProjectRoot: string;
@@ -2066,7 +2085,7 @@ begin
   end;
 end;
 
-function ListTests(const AManifestPath: string;
+function WriteTestList(const AManifestPath: string;
   const ASelectors: TStrings; const AJSON: Boolean): Integer;
 var
   Man: TManifest;
@@ -2090,6 +2109,47 @@ begin
     DiscoveredTests.Free;
   end;
 end;
+
+function ListTests(const AManifestPath: string;
+  const ASelectors: TStrings; const AJSON: Boolean): Integer;
+{$IFDEF MSWINDOWS}
+var
+  AnsiPage, FilePage, RTLPage, OutputPage: TSystemCodePage;
+  ManifestPath: UnicodeString;
+  Selectors: TStringList;
+  i: Integer;
+begin
+  { The foreground listing has no workers. Keep the RTL path conversions
+    and redirected output in UTF-8 until recursive discovery has finished.
+    Capture the original command line in its incoming code page. }
+  ManifestPath := UnicodeString(AManifestPath);
+  AnsiPage := DefaultSystemCodePage;
+  FilePage := DefaultFileSystemCodePage;
+  RTLPage := DefaultRTLFileSystemCodePage;
+  OutputPage := GetTextCodePage(Output);
+  Selectors := TStringList.Create;
+  try
+    if Assigned(ASelectors) then
+      for i := 0 to ASelectors.Count - 1 do
+        Selectors.Add(AnsiToUtf8(ASelectors[i]));
+    SetMultiByteConversionCodePage(CP_UTF8);
+    SetMultiByteFileSystemCodePage(CP_UTF8);
+    SetMultiByteRTLFileSystemCodePage(CP_UTF8);
+    SetTextCodePage(Output, CP_UTF8);
+    Result := WriteTestList(string(ManifestPath), Selectors, AJSON);
+  finally
+    SetTextCodePage(Output, OutputPage);
+    SetMultiByteRTLFileSystemCodePage(RTLPage);
+    SetMultiByteFileSystemCodePage(FilePage);
+    SetMultiByteConversionCodePage(AnsiPage);
+    Selectors.Free;
+  end;
+end;
+{$ELSE}
+begin
+  Result := WriteTestList(AManifestPath, ASelectors, AJSON);
+end;
+{$ENDIF}
 
 function CmdTest(const AManifestPath: string;
   const AJobs, ABail: Integer; const AVerbose, AInventory: Boolean;
