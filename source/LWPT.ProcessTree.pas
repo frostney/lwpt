@@ -356,6 +356,7 @@ const
 var
   SignalForwarder: TLWPTSignalForwarder = nil;
   SignalPipe: TFilDes;
+  SignalPipeOwner: TPid;
 
 function CSetProcessGroup(const APID,
   AProcessGroupID: LongInt): LongInt; cdecl;
@@ -2219,6 +2220,16 @@ end;
 
 procedure ProcessTreeSignalHandler(ASignal: LongInt); cdecl;
 begin
+  { A fork copies the dispositions and the pipe. The parent can address
+    the new group even before the child's fork callback runs. A signal
+    to that child belongs to it alone. Use only async-signal-safe calls
+    and leave its parent's forwarding queue untouched. }
+  if FpGetPid <> SignalPipeOwner then
+  begin
+    if SignalHandlerFailed(CSignal(ASignal, nil)) or (CRaise(ASignal) <> 0) then
+      FpExit(SignalExitCodeBase + ASignal);
+    Exit;
+  end;
   { write(2), signal(2), raise(3), and the lock-free interlocked operations
     are async-signal-safe. The pipe is nonblocking, and one complete LongInt
     write is below PIPE_BUF; if repeated signals fill it, an earlier queued
@@ -2398,6 +2409,7 @@ begin
         'could not configure process-tree signal pipe: %s',
         [SysErrorMessage(ErrorCode)]);
     end;
+    SignalPipeOwner := FpGetPid;
     PreviousTerminateHandler := CSignal(SIGTERM,
       @ProcessTreeSignalHandler);
     if SignalHandlerFailed(PreviousTerminateHandler) then RaiseLastOSError;
