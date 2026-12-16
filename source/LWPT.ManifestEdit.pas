@@ -3,10 +3,9 @@
 
   `lwpt add` / `lwpt remove` edit exactly one `name = "<source>@<spec>"`
   line (plus the [dependencies] header when the section doesn't exist
-  yet) and leave every other byte of lwpt.toml alone. This unit
-  deliberately does NOT parse TOML — it operates on lines, with the
-  real parser (LoadManifestContext) having validated the document
-  moments earlier in the same command. Anything beyond the canonical
+  yet) and leave every other byte of the manifest alone. The editor
+  validates a candidate line boundary with the same TOML parser that
+  validated the complete document. Anything beyond the canonical
   single-line forms (a [dependencies.<name>] dotted table, a multi-line
   value) is out of scope; callers hard-error with a "edit by hand"
   pointer instead of guessing. }
@@ -26,11 +25,10 @@ uses
   LWPT.Manifest;
 
 function  DeriveDependencyName(const ADep: TDependency): string;
-function  HasDirectDep(const AMan: TManifest; const AName: string): Boolean;
+function DirectDependencyIndex(const AMan: TManifest; const AName: string): Integer;
 procedure RequireNotWorkspacePackage(const AMan: TManifest; const AName: string);
 procedure SetManifestLines(const AContent: string; ALines: TStringList);
 procedure CheckManifestEdit(var AContext: TManifestContext; ALines: TStringList);
-function DeclaredSection(const AMan: TManifest; const AName: string): TLWPTDependencySection;
 procedure SetDependencyLine(ALines: TStringList; const AName, ABareSpec: string;
   out AReplaced: Boolean; ASection: TLWPTDependencySection = dsDependencies;
   APrevious: TLWPTDependencySection = dsUnspecified);
@@ -42,6 +40,9 @@ function  RemoveDependencyLine(ALines: TStringList; const AName: string;
 
 implementation
 
+uses
+  TOML;
+
 function SectionName(ASection: TLWPTDependencySection): string;
 begin
   case ASection of
@@ -49,14 +50,6 @@ begin
     dsDevDependencies: Result := 'dev-dependencies';
     else raise EManifestError.Create('expected a dependency section');
   end;
-end;
-
-function DeclaredSection(const AMan: TManifest; const AName: string): TLWPTDependencySection;
-var i: Integer;
-begin
-  for i := 0 to High(AMan.Deps) do
-    if SameText(AMan.Deps[i].Name, AName) then Exit(AMan.Deps[i].DeclaredIn);
-  Result := dsUnspecified;
 end;
 
 { ValidPackageName lives in LWPT.Manifest — the name grammar is the
@@ -89,16 +82,15 @@ begin
     Result := L;
 end;
 
-{ Direct-dep lookup by name (SameText, mirroring the lockfile's
-  case-insensitive comparisons). Note Deps also carries auto-added
-  workspace virtual entries — callers that must distinguish check
-  RequireNotWorkspacePackage first. }
-function HasDirectDep(const AMan: TManifest; const AName: string): Boolean;
+{ Keep the authored spelling for module paths even when a CLI argument
+  uses a different case. Implicit workspace members have no editable line. }
+function DirectDependencyIndex(const AMan: TManifest; const AName: string): Integer;
 var k: Integer;
 begin
   for k := 0 to High(AMan.Deps) do
-    if SameText(AMan.Deps[k].Name, AName) then Exit(True);
-  Result := False;
+    if (AMan.Deps[k].DeclaredIn <> dsUnspecified)
+        and SameText(AMan.Deps[k].Name, AName) then Exit(k);
+  Result := -1;
 end;
 
 { Shared add/remove guard: workspace packages are managed by
@@ -213,6 +205,32 @@ end;
 { Locate the selected dependency section. AStart is the header's line index;
   AEnd is exclusive (the next section header, or Count). False when the
   manifest has no such section. }
+{ The prefix up to an actual header or declaration is a complete TOML
+  document. An apparent declaration in an example leaves the prefix
+  inside a string or array. Do this only for the lines we would edit. }
+procedure RequireEditBoundary(ALines: TStringList; AIndex: Integer);
+var
+  Prefix: TStringList;
+  Parser: TTOMLParser;
+  i: Integer;
+begin
+  Prefix := TStringList.Create;
+  Parser := TTOMLParser.Create;
+  try
+    for i := 0 to AIndex - 1 do Prefix.Add(ALines[i]);
+    try
+      Parser.ParseDocument(Prefix.Text).Free;
+    except
+      on ETOMLParseError do
+        raise EManifestError.CreateFmt(
+          'ambiguous dependency declaration. Edit %s manually.', [MANIFEST_FILE]);
+    end;
+  finally
+    Parser.Free;
+    Prefix.Free;
+  end;
+end;
+
 function FindDependenciesSection(ALines: TStringList;
   ASection: TLWPTDependencySection; out AStart, AEnd: Integer): Boolean;
 var i: Integer;
@@ -221,9 +239,13 @@ begin
   AEnd := ALines.Count;
   for i := 0 to ALines.Count - 1 do
     if (AStart < 0) and IsDependenciesHeader(ALines[i], ASection) then
-      AStart := i
+    begin
+      RequireEditBoundary(ALines, i);
+      AStart := i;
+    end
     else if (AStart >= 0) and IsSectionHeader(ALines[i]) then
     begin
+      RequireEditBoundary(ALines, i);
       AEnd := i;
       Break;
     end;
@@ -295,6 +317,7 @@ begin
     for i := First + 1 to Last - 1 do
       if LineDeclaresKey(ALines[i], AName) then
       begin
+        RequireEditBoundary(ALines, i);
         Eq := Pos('=', ALines[i]);
         Value := Trim(Copy(ALines[i], Eq + 1, MaxInt));
         if (Length(Value) < 2) or not (Value[1] in ['"', #39])
@@ -332,6 +355,7 @@ begin
   for i := SecStart + 1 to SecEnd - 1 do
     if LineDeclaresKey(ALines[i], AName) then
     begin
+      RequireEditBoundary(ALines, i);
       { Replacing an inline table with a bare string would silently
         drop its include/exclude globs — refuse, point at the file. }
       Eq := Pos('=', ALines[i]);
@@ -366,6 +390,7 @@ begin
   for i := SecStart + 1 to SecEnd - 1 do
     if LineDeclaresKey(ALines[i], AName) then
     begin
+      RequireEditBoundary(ALines, i);
       ALines.Delete(i);
       Exit(True);
     end;
@@ -613,6 +638,7 @@ begin
   for i := SecStart + 1 to SecEnd - 1 do
     if LineDeclaresKey(ALines[i], AName) then
     begin
+      RequireEditBoundary(ALines, i);
       Eq := Pos('=', ALines[i]);
       if Eq = 0 then Exit;
       ValuePart := Trim(Copy(ALines[i], Eq + 1, MaxInt));

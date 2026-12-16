@@ -1234,7 +1234,7 @@ procedure TInstallRegistry.TestWorkspaceMemberUsesRootRegistries;
 var
   Registry, Other: TSyntheticRegistry;
   Origin: TSyntheticContact;
-  CaseRoot: string;
+  CaseRoot, Proof, ModulePath: string;
 begin
   CaseRoot := NewCase('workspace');
   Registry := NewRegistry(IDENTITY, Origin);
@@ -1242,10 +1242,7 @@ begin
   try
     Registry.AddPackage('json', '1.0.0', RegistryPackageArchive('json', '1.0.0'), []);
     Window(Registry);
-    ForceDirectories(CaseRoot + '/project/packages/member/source');
-    WriteTextFile(CaseRoot + '/project/packages/member/' + MANIFEST_FILE,
-      '[package]'#10 + 'name = "member"'#10 + 'version = "1.0.0"'#10
-      + 'units = ["source"]'#10 + '[dependencies]'#10
+    WriteMember(CaseRoot, '[dependencies]'#10
       + 'json = "registry:corp/json@^1.0.0"'#10);
     WriteProject(CaseRoot, Declaration('corp', Registry, Origin.BaseURL, []), '',
       '[workspaces]'#10 + 'include = ["packages/*"]'#10);
@@ -1262,17 +1259,24 @@ begin
       '[workspaces]'#10 + 'include = ["packages/*"]'#10);
     ExpectSuccess('explicit member', Install(CaseRoot, ['install']));
     ExpectSuccess('frozen explicit member', Install(CaseRoot, ['install', '--frozen']));
-    WriteTextFile(CaseRoot + '/project/packages/member/' + MANIFEST_FILE,
-      '[package]'#10 + 'name = "member"'#10 + 'version = "1.0.0"'#10
-      + 'units = ["source"]'#10 + '[dev-dependencies]'#10
+    WriteMember(CaseRoot, '[dev-dependencies]'#10
       + 'json = "registry:corp/json@^1.0.0"'#10);
     ExpectSuccess('member tool', Install(CaseRoot, ['install']));
+    Expect<Boolean>(Pos('[package.json]', LockText(CaseRoot)) > 0).ToBe(True);
+    Proof := Registry.RecordHash('json', '1.0.0');
+    Expect<Boolean>(Pos(Proof, LockText(CaseRoot)) > 0).ToBe(True);
+    Expect<Boolean>(FileExists(CaseRoot + '/project/' + ARCHIVES_DIR
+      + '/' + REGISTRY_PROOFS_DIR + '/sha256/' + Copy(Proof, 8, 64) + '.toml'))
+      .ToBe(True);
     ExpectSuccess('member tool frozen', Install(CaseRoot, ['install', '--frozen']));
+    ModulePath := CaseRoot + '/project/' + MODULES_DIR + '/json';
+    RecursiveDelete(ModulePath);
+    Expect<Boolean>(DirectoryExists(ModulePath)).ToBe(False);
     ExpectSuccess('member tool offline', Install(CaseRoot, ['install', '--offline']));
+    Expect<Boolean>(FileExists(ModulePath + '/' + MANIFEST_FILE)).ToBe(True);
+    ExpectSuccess('member tool restored', Install(CaseRoot, ['install', '--frozen']));
     { A member alias with a different pin fails. }
-    WriteTextFile(CaseRoot + '/project/packages/member/' + MANIFEST_FILE,
-      '[package]'#10 + 'name = "member"'#10 + 'version = "1.0.0"'#10
-      + 'units = ["source"]'#10 + Declaration('corp', Other, Origin.BaseURL, [])
+    WriteMember(CaseRoot, Declaration('corp', Other, Origin.BaseURL, [])
       + '[dev-dependencies]'#10 + 'json = "registry:corp/json@^1.0.0"'#10);
     ExpectFailure(Install(CaseRoot, ['install']), 'different identity or pin');
   finally
@@ -1308,7 +1312,7 @@ begin
       + 'workspace members');
     Expect<Boolean>(FileExists(CaseRoot + '/project/lwpt.lock')).ToBe(False);
     Expect<Boolean>(DirectoryExists(CaseRoot + '/project/.lwpt/modules/lib')).ToBe(False);
-    WriteTextFile(CaseRoot + '/project/vendor/lib/lwpt.toml',
+    WriteTextFile(CaseRoot + '/project/vendor/lib/' + MANIFEST_FILE,
       '[package]'#10 + 'name = "lib"'#10 + 'version = "1.0.0"'#10
       + '[dev-dependencies]'#10 + 'json = "registry:private/json"'#10);
     ExpectSuccess('private package tool', Install(CaseRoot, ['install']));

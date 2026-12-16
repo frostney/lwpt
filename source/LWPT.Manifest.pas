@@ -93,19 +93,6 @@ type
   end;
   TCustomSourceArray = array of TCustomSource;
 
-  { A discovered workspace (ADR-0014 amendment "Workspaces"). The
-    root manifest's [workspaces] include / exclude globs are expanded
-    + matched against dirs containing their own lwpt.toml; each match
-    becomes a TWorkspace keyed by its [package].name. The set is
-    consulted at resolve-time for skWorkspace deps + auto-added to
-    Result.Deps as virtual skLocal entries (per Q21 = auto-install). }
-  TWorkspace = record
-    Name    : string;     { from [package].name in the workspace's lwpt.toml }
-    Path    : string;     { resolved absolute path to the workspace dir }
-    Version : string;     { [package].version, used for `workspace:^X.Y.Z` checks }
-  end;
-  TWorkspaceArray = array of TWorkspace;
-
   { How a dep's version spec was authored (ADR-0009 §"Spec parsing"):
       vkSemverRange  — npm-style range like ^1.0.0, ~1.0, >=1.0,<2.0.
                        Resolves via ListRemoteTags + MaxSatisfying.
@@ -168,6 +155,25 @@ type
   end;
   TLWPTRegistryDeclarationArray = array of TLWPTRegistryDeclaration;
 
+
+  { A discovered workspace (ADR-0014 amendment "Workspaces"). The
+    root manifest's [workspaces] include / exclude globs are expanded
+    + matched against dirs containing their own lwpt.toml; each match
+    becomes a TWorkspace keyed by its [package].name. The set is
+    consulted at resolve-time for skWorkspace deps + auto-added to
+    Result.Deps as virtual skLocal entries (per Q21 = auto-install). }
+  TWorkspace = record
+    Name    : string;     { from [package].name in the workspace's lwpt.toml }
+    Path    : string;     { resolved absolute path to the workspace dir }
+    Version : string;     { [package].version, used for `workspace:^X.Y.Z` checks }
+    { The member is an authoring root. Extraction rules affect only
+      the installed tree, never the declarations read at discovery. }
+    Units: TStringArray;
+    Deps: array of TDependency;
+    CustomSources: TCustomSourceArray;
+    Registries: TLWPTRegistryDeclarationArray;
+  end;
+  TWorkspaceArray = array of TWorkspace;
 
   { A single lifecycle hook entry (ADR-0011). The command is
     required; Args is optional (and may be empty). The Inputs/Output
@@ -1646,6 +1652,10 @@ begin
       WS.Name    := WSManifest.Name;
       WS.Path    := IncludeTrailingPathDelimiter(Candidates[i]);
       WS.Version := WSManifest.Version;
+      WS.Units := WSManifest.Units;
+      WS.Deps := WSManifest.Deps;
+      WS.CustomSources := WSManifest.CustomSources;
+      WS.Registries := WSManifest.Registries;
 
       if WS.Name = '' then
         raise EManifestError.CreateFmt(
@@ -1655,7 +1665,7 @@ begin
       { Duplicate-name detection — two workspaces with the same
         [package].name would race for .lwpt/modules/<name>/. }
       for k := 0 to High(AWorkspaces) do
-        if AWorkspaces[k].Name = WS.Name then
+        if SameText(AWorkspaces[k].Name, WS.Name) then
           raise EManifestError.CreateFmt(
             '[workspaces] duplicate name "%s" found at %s and %s — '
             + 'workspace names must be unique', [WS.Name,

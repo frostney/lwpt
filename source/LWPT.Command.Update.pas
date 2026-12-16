@@ -29,7 +29,6 @@ function SelectDirectDependencies(const AManifest: TManifest;
   const ANames: array of string): TManifest;
 var
   i, j, n: Integer;
-  Found: Boolean;
 begin
   { Resolve only the requested names for the version comparison. The
     install transaction still sees every edge, including workspace edges. }
@@ -38,23 +37,14 @@ begin
   Result.Deps := nil;
   for i := 0 to High(ANames) do
   begin
-    Found := False;
-    for j := 0 to High(AManifest.Deps) do
-      if SameText(ANames[i], AManifest.Deps[j].Name)
-         and IsUpdatableSource(AManifest.Deps[j]) then
-      begin
-        if not HasDirectDep(Result, ANames[i]) then
-        begin
-          n := Length(Result.Deps);
-          SetLength(Result.Deps, n + 1);
-          Result.Deps[n] := AManifest.Deps[j];
-        end;
-        Found := True;
-        Break;
-      end;
-    if not Found then
+    j := DirectDependencyIndex(AManifest, ANames[i]);
+    if (j < 0) or not IsUpdatableSource(AManifest.Deps[j]) then
       raise EManifestError.CreateFmt(
         'no updatable git-host dependency named "%s"', [ANames[i]]);
+    if DirectDependencyIndex(Result, ANames[i]) >= 0 then Continue;
+    n := Length(Result.Deps);
+    SetLength(Result.Deps, n + 1);
+    Result.Deps[n] := AManifest.Deps[j];
   end;
 end;
 
@@ -125,13 +115,12 @@ begin
           + '(e.g. a dotted table for "%s"); edit %s manually',
           [Planned[i].Name, PROGRAM_NAME, Planned[i].Name, MANIFEST_FILE]);
 
-      for j := 0 to High(Ctx.Manifest.Deps) do
-        if SameText(Ctx.Manifest.Deps[j].Name, Planned[i].Name) then
-        begin
-          ParseVersionSpec(NewConstraint, Ctx.Manifest.Deps[j].VersionKind,
-            Ctx.Manifest.Deps[j].VersionSpec);
-          Break;
-        end;
+      j := DirectDependencyIndex(Ctx.Manifest, Planned[i].Name);
+      if j < 0 then
+        raise EManifestError.CreateFmt(
+          'no direct dependency named "%s"', [Planned[i].Name]);
+      ParseVersionSpec(NewConstraint, Ctx.Manifest.Deps[j].VersionKind,
+        Ctx.Manifest.Deps[j].VersionSpec);
 
       WriteLn('updating ', Planned[i].Name, ': locked ',
         Planned[i].Locked, ' -> ', Planned[i].LatestRef,

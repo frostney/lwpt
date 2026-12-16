@@ -1,16 +1,19 @@
 # Development dependencies belong to the current project
 
+## Executive Summary
+
+- Put author tools in `[dev-dependencies]` so library consumers skip them.
+- Install regular and development dependencies for the root and each selected
+  workspace member, even when a file filter omits the member manifest.
+- Resolve one graph and keep the v4 lock and the existing compiler configuration.
+- Move editable declarations with `add --dev` or `add` and verify the result
+  with `install --frozen`.
+
 ## Status
 
 Implemented for [#287](https://github.com/frostney/lwpt/issues/287). Extends
 [ADR-0019](0019-add-remove-subcommands.md) and
 [ADR-0039](0039-outdated-update-subcommands.md).
-
-## Executive Summary
-
-A library can use test tools without asking every consumer to install
-them. Authors put those tools in `[dev-dependencies]`. A single install
-still prepares the whole project for development.
 
 ## Context
 
@@ -44,7 +47,11 @@ project FPC still sees a single unit namespace.
   regular section. Moving an editable dependency and changing its source
   use one manifest mutation transaction. Reject changes the editor cannot
   make without losing authored fields or comments. Reparse edits before
-  the install transaction and preserve concurrent edits. `remove` handles
+  the install transaction. Check the authored bytes again immediately before
+  replacement. Rollback and recovery restore the original only while the
+  current file matches the proposed publication. The install lock coordinates
+  toolkit processes. Editors do not participate in the lock, so a save can
+  still race the last check and filesystem replacement. `remove` handles
   either section and prunes packages that become unreachable.
 - `outdated` and `update` inspect eligible direct declarations from both
   sections of the current manifest. Keep the existing comparison output

@@ -184,8 +184,10 @@ function  MakeSiblingTmpPath(const APath, ATag: string): string;
 procedure WipeDir(const APath: string);
 function  AtomicMoveFile(const ASrc, ADst: string): Boolean;
 function  AtomicMoveDir(const ASrc, ADst: string): Boolean;
+{ For an authored file, journal the hash of the proposed publication.
+  Both live rollback and crash recovery preserve a later editor save. }
 function  AtomicRetainPath(const APath, ATmpRoot, AHint: string;
-  out ABackupPath: string): Boolean;
+  out ABackupPath: string; const APublishedHash: string = ''): Boolean;
 function  AtomicRestorePath(const ABackupPath, ADestination: string): Boolean;
 function  AtomicRemovePath(const APath: string): Boolean;
 function  AtomicRetainedDestination(const ABackupPath: string): string;
@@ -2025,7 +2027,7 @@ end;
   sidecar records both the destination and validated content identity, so an
   interrupted transaction can be recovered before tmp cleanup. }
 function AtomicRetainPath(const APath, ATmpRoot, AHint: string;
-  out ABackupPath: string): Boolean;
+  out ABackupPath: string; const APublishedHash: string): Boolean;
 var Meta: TStringList; Expected, Actual: string;
 begin
   ABackupPath := MakeTmpPath(ATmpRoot, 'rollback-' + AHint);
@@ -2055,6 +2057,7 @@ begin
     try
       Meta.Add(APath);
       Meta.Add(Expected);
+      if APublishedHash <> '' then Meta.Add('file:' + APublishedHash);
       AtomicWriteText(ABackupPath + '.rollback', ATmpRoot, Meta);
     finally
       Meta.Free;
@@ -2082,7 +2085,7 @@ end;
   `absent` sidecar means the destination did not exist before the transaction,
   so rollback consists only of removing the replacement. }
 function AtomicRestorePath(const ABackupPath, ADestination: string): Boolean;
-var Meta: TStringList; Expected: string;
+var Meta: TStringList; Expected, Published: string;
 begin
   {$IFDEF INSTALL_TESTING}
   if SameText(TestSeamValue('THROW_RESTORE_FOR'),
@@ -2098,8 +2101,30 @@ begin
     if Meta.Count < 2 then Exit;
     if Meta[0] <> ADestination then Exit;
     Expected := Meta[1];
+    Published := '';
+    if Meta.Count > 2 then
+    begin
+      Published := Meta[2];
+      if (Meta.Count <> 3) or (Length(Published) <> 69)
+          or (Copy(Published, 1, 5) <> 'file:') then Exit;
+    end;
   finally
     Meta.Free;
+  end;
+  if Published <> '' then
+  begin
+    { A partial transaction may never have published, or another
+      writer may have saved or deleted the file since publication. }
+    if SnapshotPathHash(ADestination) <> Published then
+    begin
+      AtomicDiscardRetainedPath(ABackupPath);
+      Exit(True);
+    end;
+    if not SnapshotMatches(ABackupPath, Expected) then Exit;
+    if SnapshotPathHash(ADestination) = Published then
+      if not AtomicReplaceFile(ABackupPath, ADestination) then Exit;
+    AtomicDiscardRetainedPath(ABackupPath);
+    Exit(True);
   end;
   if Expected = 'absent' then
   begin

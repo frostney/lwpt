@@ -52,6 +52,8 @@ type
     procedure BeforeEach; override;
   public
     procedure SetupTests; override;
+    procedure TestManifestOwnership;
+    procedure TestDevelopmentSpelling;
     procedure TestDevelopmentMoves;
     procedure TestDevelopmentRefusals;
     procedure TestAddWritesManifestLockAndModules;
@@ -123,6 +125,84 @@ begin
   ForceDirectories(FScratch);
   SetupScratchProject;
   RunLwpt(['install'], FScratch);
+end;
+
+procedure TAddRemoveE2E.TestManifestOwnership;
+var
+  R: TLwptResult;
+  Target, Original, Saved, OldLock: string;
+
+  procedure Recover;
+  begin
+    R := RunLwpt(['repair'], FScratch);
+    if R.ExitCode <> 0 then Fail(R.Stderr);
+    Expect<string>(ReadBinaryFile(FScratch + '/' + LOCKFILE)).ToBe(OldLock);
+    Expect<Boolean>(DirectoryExists(FScratch + '/' + MODULES_DIR + '/leaf')).ToBe(False);
+  end;
+
+begin
+  Target := FScratch + '/' + MANIFEST_FILE;
+  Original := ReadBinaryFile(Target);
+  OldLock := ReadBinaryFile(FScratch + '/' + LOCKFILE);
+  R := RunLwptTesting(['add', '--dev', './vendor/leaf'], FScratch,
+    [PROJECT_NAME + '_TEST_SAVE_BEFORE_MANIFEST=1']);
+  if Pos('changed while planning', R.Stderr) = 0 then Fail(R.Stderr);
+  Expect<Boolean>(Pos('# editor save', ReadBinaryFile(Target)) > 0).ToBe(True);
+  Expect<Integer>(Pos('dev-dependencies', ReadBinaryFile(Target))).ToBe(0);
+  Recover;
+
+  WriteTextFile(Target, Original);
+  R := RunLwptTesting(['add', '--dev', './vendor/leaf'], FScratch,
+    [PROJECT_NAME + '_TEST_FAIL_AFTER_MANIFEST=1']);
+  if Pos('injected failure after manifest', R.Stderr) = 0 then Fail(R.Stderr);
+  Expect<string>(ReadBinaryFile(Target)).ToBe(Original);
+  R := RunLwptTesting(['add', '--dev', './vendor/leaf'], FScratch,
+    [PROJECT_NAME + '_TEST_FAIL_AFTER_MANIFEST=1',
+     PROJECT_NAME + '_TEST_SAVE_AFTER_MANIFEST=1']);
+  if Pos('injected failure after manifest', R.Stderr) = 0 then Fail(R.Stderr);
+  Expect<Boolean>(Pos('# editor save', ReadBinaryFile(Target)) > 0).ToBe(True);
+  Expect<Boolean>(Pos('dev-dependencies', ReadBinaryFile(Target)) > 0).ToBe(True);
+  Recover;
+
+  WriteTextFile(Target, Original);
+  R := RunLwptTesting(['add', '--dev', './vendor/leaf'], FScratch,
+    [PROJECT_NAME + '_TEST_HALT_AFTER_MANIFEST=1']);
+  Expect<Integer>(R.ExitCode).ToBe(90);
+  Recover;
+  Expect<string>(ReadBinaryFile(Target)).ToBe(Original);
+  R := RunLwptTesting(['add', '--dev', './vendor/leaf'], FScratch,
+    [PROJECT_NAME + '_TEST_HALT_AFTER_MANIFEST=1']);
+  Expect<Integer>(R.ExitCode).ToBe(90);
+  Saved := Original + '# saved during downtime'#10;
+  WriteTextFile(Target, Saved);
+  Recover;
+  Expect<string>(ReadBinaryFile(Target)).ToBe(Saved);
+end;
+
+procedure TAddRemoveE2E.TestDevelopmentSpelling;
+var
+  R: TLwptResult;
+  Target, Original, Saved: string;
+begin
+  Target := FScratch + '/' + MANIFEST_FILE;
+  Original := ReadBinaryFile(Target);
+  Saved := Original + 'description = """sample:'#10
+    + '[dev-dependencies]'#10'leaf = "./example"'#10'"""'#10
+    + '[dev-dependencies]'#10'leaf = "./vendor/leaf"'#10;
+  WriteTextFile(Target, Saved);
+  R := RunLwpt(['add', '--dev', './vendor/leaf'], FScratch);
+  if Pos('manually', R.Stderr) = 0 then Fail(R.Stderr);
+  Expect<string>(ReadBinaryFile(Target)).ToBe(Saved);
+  WriteTextFile(Target, Original);
+  R := RunLwpt(['add', '--name', 'Leaf', './vendor/leaf'], FScratch);
+  if R.ExitCode <> 0 then Fail(R.Stderr);
+  R := RunLwpt(['add', '--dev', './vendor/leaf'], FScratch);
+  if R.ExitCode <> 0 then Fail(R.Stderr);
+  Expect<Boolean>(Pos('Leaf = "./vendor/leaf"', ReadBinaryFile(Target)) > 0).ToBe(True);
+  R := RunLwpt(['remove', 'LEAF'], FScratch);
+  if R.ExitCode <> 0 then Fail(R.Stderr);
+  Expect<Boolean>(DirectoryExists(FScratch + '/' + MODULES_DIR + '/Leaf')).ToBe(False);
+  Expect<Boolean>(DirectoryExists(FScratch + '/' + MODULES_DIR + '/leaf')).ToBe(False);
 end;
 
 procedure TAddRemoveE2E.TestDevelopmentMoves;
@@ -442,6 +522,8 @@ end;
 
 procedure TAddRemoveE2E.SetupTests;
 begin
+  Test('rollback and recovery preserve independent saves', TestManifestOwnership);
+  Test('keep multiline examples and the original dependency spelling', TestDevelopmentSpelling);
   Test('development moves publish the source and role together', TestDevelopmentMoves);
   Test('lossy moves and duplicate declarations preserve committed state',
     TestDevelopmentRefusals);

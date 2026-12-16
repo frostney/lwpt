@@ -109,6 +109,17 @@ begin
   CheckRestore(Author, 'membertool');
   BuildAndRun(Author, 'kit, runtime, membertool, helper, checktool');
 
+  { The workspace may install just source files. Discovery still owns
+    its graph and the unit roots used by the generated configuration. }
+  MakePackage('author', 'author', '[dependencies]'#10
+    + 'kit = { source = "./packages/kit", include = ["source/**"] }'#10
+    + '[workspaces]'#10'include = ["packages/*"]'#10);
+  Install(Author);
+  Expect<Boolean>(FileExists(Author + '/.' + FTool + '/modules/kit/'
+    + FTool + '.toml')).ToBe(False);
+  CheckRestore(Author, 'membertool');
+  BuildAndRun(Author, 'kit, runtime, membertool, helper');
+
   MakePackage('consumer', 'consumer', '[dependencies]'#10
     + 'kit = "../author/packages/kit"'#10);
   Consumer := FRoot + '/consumer';

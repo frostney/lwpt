@@ -41,6 +41,7 @@ type
     procedure TestMixedTagSHAUsesImmutableFetchAndFrozenIdentity;
     procedure TestSecondRoundReusesRefAndCandidateCaches;
     procedure TestNamedDevelopmentUpdate;
+    procedure TestDevelopmentConflict;
     procedure TestInRangeUpdateRefusesManifestEdit;
     procedure TestInRangeUpdatePrunesReplacedArchive;
     procedure TestUpdateKeepsArchiveAfterDependencyCaseChange;
@@ -1554,12 +1555,23 @@ begin
     'anchor = "fixture/anchor@^1.0.0"'#10
     + '[dev-dependencies]'#10
     + 'shared = { source = "fixture/shared", version = "1.0.0", '
-    + 'include = ["source/**", "lwpt.toml"] } # stay'#10);
+    + 'include = ["source/**", "' + MANIFEST_FILE + '"] } # stay'#10
+    + '[workspaces]'#10'include = ["packages/*"]'#10);
+  WriteTextFile(Root + '/packages/member/' + MANIFEST_FILE,
+    '[package]'#10'name = "member"'#10'version = "1.0.0"'#10
+    + '[dev-dependencies]'#10'memberdep = "fixture/memberdep@1.0.0"'#10);
+  WriteRefs('memberdep', 'tag|v1.0.0|' + PARENT_A_COMMIT + '|'#10);
+  WriteArchive('memberdep', PARENT_A_COMMIT,
+    '[package]'#10'name = "memberdep"'#10'version = "1.0.0"'#10);
+  WriteRefs('indirect', 'tag|v1.0.0|' + PARENT_B_COMMIT + '|'#10);
+  WriteArchive('indirect', PARENT_B_COMMIT,
+    '[package]'#10'name = "indirect"'#10'version = "1.0.0"'#10);
   WriteRefs('anchor', 'tag|v1.0.0|' + ANCHOR_COMMIT + '|'#10);
   WriteArchive('anchor', ANCHOR_COMMIT,
     '[package]'#10'name = "anchor"'#10'version = "1.0.0"'#10'units = ["source"]'#10);
   WriteRefs('shared', 'tag|v1.0.0|' + SHARED_COMMIT + '|'#10);
   WriteArchive('shared', SHARED_COMMIT, SharedHeader + 'version = "1.0.0"'#10
+    + '[dependencies]'#10'indirect = "fixture/indirect@1.0.0"'#10
     + '[dev-dependencies]'#10'unused = "fixture/absent@^1.0.0"'#10);
   Run := RunInstall(Root, ['install']);
   DumpRunFailure('seed regular and development dependencies', Run, 0);
@@ -1569,7 +1581,16 @@ begin
   WriteRefs('shared', 'tag|v1.0.0|' + SHARED_COMMIT + '|'#10
     + 'tag|v1.1.0|' + MUTATED_SHARED_COMMIT + '|'#10);
   WriteArchive('shared', MUTATED_SHARED_COMMIT, SharedHeader + 'version = "1.1.0"'#10);
+  Expect<Boolean>(Pos('[package.memberdep]', ReadBinaryFile(Root + '/' + LOCKFILE)) > 0)
+    .ToBe(True);
+  Expect<Boolean>(Pos('[package.indirect]', ReadBinaryFile(Root + '/' + LOCKFILE)) > 0)
+    .ToBe(True);
+  WriteTextFile(FFixtureRoot + '/requests.log', '');
   Run := RunInstall(Root, ['outdated', '--json']);
+  Expect<Integer>(RequestCount('refs|memberdep')).ToBe(0);
+  Expect<Integer>(RequestCount('refs|indirect')).ToBe(0);
+  Expect<Integer>(Pos('memberdep', Run.Stdout)).ToBe(0);
+  Expect<Integer>(Pos('indirect', Run.Stdout)).ToBe(0);
   Expect<Integer>(Run.ExitCode).ToBe(1);
   Expect<Boolean>(Pos('"name":"shared"', Run.Stdout) > 0).ToBe(True);
   Expect<Boolean>(Pos('"name":"anchor"', Run.Stdout) > 0).ToBe(True);
@@ -1585,16 +1606,62 @@ begin
   Expect<Integer>(Run.ExitCode).ToBe(0);
   Expect<Integer>(RequestCount('refs|anchor')).ToBe(0);
   Expect<Integer>(RequestCount('refs|absent')).ToBe(0);
+  Expect<Integer>(RequestCount('refs|memberdep')).ToBe(0);
+  Expect<Boolean>(DirectoryExists(Root + '/' + MODULES_DIR + '/memberdep')).ToBe(True);
+  Expect<Boolean>(DirectoryExists(Root + '/' + MODULES_DIR + '/indirect')).ToBe(False);
   Expect<string>(ReadBinaryFile(ArchivePath)).ToBe(ArchiveBytes);
   Manifest := ReadBinaryFile(Root + '/' + MANIFEST_FILE);
   Expect<Boolean>(Pos('anchor = "fixture/anchor@^1.0.0"', Manifest) > 0).ToBe(True);
+  Expect<Boolean>(Pos('[dev-dependencies]', Manifest) > 0).ToBe(True);
+  Expect<Boolean>(Pos('anchor =', Manifest) < Pos('[dev-dependencies]', Manifest)).ToBe(True);
   Expect<Boolean>(Pos('[dev-dependencies]', Manifest) < Pos('shared =', Manifest)).ToBe(True);
   Expect<Boolean>(Pos('version = "1.1.0"', Manifest) > 0).ToBe(True);
-  Expect<Boolean>(Pos('include = ["source/**", "lwpt.toml"] } # stay', Manifest) > 0)
+  Expect<Boolean>(Pos('include = ["source/**", "' + MANIFEST_FILE + '"] } # stay', Manifest) > 0)
     .ToBe(True);
   Run := RunInstall(Root, ['install', '--frozen']);
   DumpRunFailure('verify named update', Run, 0);
   Expect<Integer>(Run.ExitCode).ToBe(0);
+end;
+
+procedure TInstallGitGraph.TestDevelopmentConflict;
+const
+  Header = '[package]'#10'name = "shared"'#10'units = ["source"]'#10;
+var
+  Root, Manifest, OldLock, OldCfg, ModuleHash: string;
+  Run: TLwptResult;
+begin
+  Root := FScratch + '/branch-conflict';
+  FCacheRoot := Root + '-cache';
+  WriteRoot(Root, 'branch-conflict',
+    'anchor = "fixture/anchor@v1.0.0"'#10
+    + '[dev-dependencies]'#10'shared = "fixture/shared@1.0.0"'#10);
+  WriteRefs('anchor', 'branch|v1.0.0|' + ANCHOR_COMMIT + '|'#10);
+  WriteArchive('anchor', ANCHOR_COMMIT,
+    '[package]'#10'name = "anchor"'#10'version = "1.0.0"'#10'units = ["source"]'#10);
+  WriteRefs('shared', 'tag|v1.0.0|' + SHARED_COMMIT + '|'#10);
+  WriteArchive('shared', SHARED_COMMIT, Header + 'version = "1.0.0"'#10);
+  Run := RunInstall(Root, ['install']);
+  DumpRunFailure('seed branch-only anchor', Run, 0);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  Manifest := ReadBinaryFile(Root + '/' + MANIFEST_FILE);
+  OldLock := ReadBinaryFile(Root + '/' + LOCKFILE);
+  OldCfg := ReadBinaryFile(Root + '/' + CFG_FILE);
+  ModuleHash := HashTree(Root + '/' + MODULES_DIR);
+  Expect<Boolean>(Pos('resolvedRefKind = "branch"', OldLock) > 0).ToBe(True);
+  WriteRefs('shared', 'tag|v1.0.0|' + SHARED_COMMIT + '|'#10
+    + 'tag|v1.1.0|' + MUTATED_SHARED_COMMIT + '|'#10);
+  WriteArchive('shared', MUTATED_SHARED_COMMIT, Header + 'version = "1.1.0"'#10
+    + '[dependencies]'#10'anchor = "fixture/anchor@^1.0.0"'#10);
+  WriteTextFile(FFixtureRoot + '/requests.log', '');
+  Run := RunInstall(Root, ['update', 'shared']);
+  Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
+  Expect<Boolean>(RequestCount('refs|anchor') > 0).ToBe(True);
+  Expect<Boolean>(Pos('anchor', Run.Stderr) > 0).ToBe(True);
+  Expect<Boolean>(Pos('^1.0.0', Run.Stderr) > 0).ToBe(True);
+  Expect<string>(ReadBinaryFile(Root + '/' + MANIFEST_FILE)).ToBe(Manifest);
+  Expect<string>(ReadBinaryFile(Root + '/' + LOCKFILE)).ToBe(OldLock);
+  Expect<string>(ReadBinaryFile(Root + '/' + CFG_FILE)).ToBe(OldCfg);
+  Expect<string>(HashTree(Root + '/' + MODULES_DIR)).ToBe(ModuleHash);
 end;
 
 procedure TInstallGitGraph.TestInRangeUpdateRefusesManifestEdit;
@@ -2115,6 +2182,8 @@ begin
     TestSecondRoundReusesRefAndCandidateCaches);
   Test('a named development update leaves a regular dependency offline and unchanged',
     TestNamedDevelopmentUpdate);
+  Test('a version-shaped branch cannot satisfy a new development range',
+    TestDevelopmentConflict);
   Test('a manifest-only change stops an in-range update before pruning',
     TestInRangeUpdateRefusesManifestEdit);
   Test('an in-range update prunes the replaced archive and keeps the '

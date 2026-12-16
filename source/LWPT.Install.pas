@@ -2828,6 +2828,38 @@ end;
 { An alias a workspace member shares with the root names the same identity
   and pin (ADR-0051); the member's own table is otherwise used only when it
   is published. }
+{ Consult the same discovery snapshot during materialization, offline
+  restore and frozen verification. An explicit member can filter out its
+  own manifest. A dependency outside the workspace has only its installed
+  manifest, possibly below a directory prefix. }
+function GraphManifest(const AWorkspaces: TWorkspaceArray;
+  const AProjectRoot: string; const ADep: TDependency;
+  const AUnitDir: string; out AChild: TManifest;
+  out ARelDir: string; out AIsMember: Boolean): Boolean;
+var
+  Member: TWorkspace;
+  Base: string;
+begin
+  AIsMember := MatchWorkspaceSource(AWorkspaces, AProjectRoot, ADep, Member);
+  if AIsMember then
+  begin
+    ARelDir := '';
+    AChild := Default(TManifest);
+    AChild.Name := Member.Name;
+    AChild.Version := Member.Version;
+    AChild.Units := Member.Units;
+    AChild.Deps := Member.Deps;
+    AChild.CustomSources := Member.CustomSources;
+    AChild.Registries := Member.Registries;
+    Exit(True);
+  end;
+  if not FindModuleManifest(AUnitDir, ARelDir) then Exit(False);
+  Base := IncludeTrailingPathDelimiter(AUnitDir);
+  if ARelDir <> '' then Base := Base + ARelDir + '/';
+  AChild := LoadManifest(Base + MANIFEST_FILE, False);
+  Result := True;
+end;
+
 procedure CheckMemberRegistries(const ARootMan, AMember: TManifest;
   const AMemberName: string; AConsumer: TLWPTRegistryConsumer);
 var
@@ -3291,11 +3323,9 @@ var
   Item  : TWorkItem;
   NormalizedDep: TDependency;
   ItemSourceIdentity: string;
-  UnitDir, Archive, ArchiveHash, ResolvedURL, ChildManifestPath,
-    ManifestRelDir, LinkPath: string;
+  UnitDir, Archive, ArchiveHash, ResolvedURL, ManifestRelDir, LinkPath: string;
   ChildMan : TManifest;
   Package: TLWPTRegistryPackage;
-  Member: TWorkspace;
   IsMember: Boolean;
 
   procedure CopyCustomSources(const ASrc: TCustomSourceArray;
@@ -3404,22 +3434,9 @@ begin
       R.Nodes[idx].Version := Package.Version;
     end;
 
-    { read the fetched package's own manifest and enqueue ITS deps.
-      The manifest is the shallowest lwpt.toml in the module tree —
-      include-filtered deps keep their repo-relative prefix, so it
-      may sit below the module root (see FindModuleManifest). }
-    if FindModuleManifest(UnitDir, ManifestRelDir) then
+    if GraphManifest(AWorkspaces, AProjectRoot, Item.Dep, UnitDir,
+      ChildMan, ManifestRelDir, IsMember) then
     begin
-      ChildManifestPath := IncludeTrailingPathDelimiter(UnitDir);
-      if ManifestRelDir <> '' then
-        ChildManifestPath := ChildManifestPath + ManifestRelDir + '/';
-      ChildManifestPath := ChildManifestPath + MANIFEST_FILE;
-      { AIsRoot=False — supply-chain defense per ADR-0011 §"Supply-
-        chain posture". Dep manifests' hook sections are silently
-        dropped; unknown-section warnings are suppressed (CI noise
-        without a user fix); placeholder expansion is skipped (no
-        per-entry context applies to dep-graph traversal). }
-      ChildMan := LoadManifest(ChildManifestPath, False);
       { Copy the dep's units list into the resolved node so the cfg
         emitter knows which subdirs hold the .pas files. Without
         this, -Fu would point at UnitDir's top level and miss the
@@ -3436,8 +3453,6 @@ begin
       { A registry package's archive manifest contributes units only. }
       if Item.Dep.SrcKind <> skRegistry then
       begin
-        IsMember := MatchWorkspaceSource(AWorkspaces, AProjectRoot,
-          Item.Dep, Member);
         if IsMember then
           CheckMemberRegistries(ARootMan, ChildMan, Item.Dep.Name, AConsumer);
         for i := 0 to High(ChildMan.Deps) do
@@ -3498,12 +3513,11 @@ var
   Queue: array of Integer;
   ChildMan: TManifest;
   LockedEntry: TResolved;
-  ChildManifestPath, ManifestRelDir, ExtractTmp: string;
+  ManifestRelDir, ExtractTmp: string;
   UnitDir, Archive, ArchiveHash, ResolvedURL, CacheArchive,
     ExpectedArchiveHash, VerifyArchiveHash, VerifyContext: string;
   FetchRef, RollbackFailures, StagedRefLabel: string;
   SelectionDeferred, Stable, IsMember: Boolean;
-  MemberVersion: string;
   RegistryPackages: TLWPTRegistryPackageArray;
   RegistryWarnings: TStringList;
 
@@ -3563,6 +3577,14 @@ var
     CommitIdentity := LockedCommitIdentity(AEntry);
     Result := True;
     for k := 0 to High(ANode.Kinds) do
+    begin
+      { A branch can have a version-shaped name. During a named update
+        an older lock with no kind also needs fresh ref evidence. }
+      if (ANode.Dep.SrcKind = skGitHost)
+         and (ANode.Kinds[k] in [vkSemverRange, vkSemverExact])
+         and (AEntry.RefKind <> RefKindTag)
+         and ((AEntry.RefKind = RefKindBranch) or (Length(AUpdateNames) > 0)) then
+        Exit(False);
       case ANode.Kinds[k] of
         vkSemverRange:
           Result := Result and Satisfies(StripVPrefix(AEntry.Version),
@@ -3578,6 +3600,7 @@ var
           Result := Result and (AEntry.Version = ANode.Specs[k]);
         vkNone:;
       end;
+    end;
   end;
 
   { A named update keeps a different git dependency at the committed
@@ -3925,6 +3948,9 @@ var
         else HasBranch := True;
     if HasTag and HasBranch then
     begin
+      for RefIndex := 0 to High(ANode.Kinds) do
+        if ANode.Kinds[RefIndex] in [vkSemverExact, vkSemverRange] then
+          Exit(RefKindTag);
       if FindPriorLock(ANode, Entry) and (Entry.RefKind = RefKindBranch)
          and (Entry.Version = ASelection.RefName) then
         Exit(RefKindBranch);
@@ -4966,13 +4992,9 @@ begin
         if LongPathDirectoryExists(UnitDir) then
           R.Nodes[idx].Hash := HashTree(UnitDir);
 
-        if FindModuleManifest(UnitDir, ManifestRelDir) then
+        if GraphManifest(AWorkspaces, AProjectRoot, R.Nodes[idx].Dep,
+          UnitDir, ChildMan, ManifestRelDir, IsMember) then
         begin
-          ChildManifestPath := IncludeTrailingPathDelimiter(UnitDir);
-          if ManifestRelDir <> '' then
-            ChildManifestPath := ChildManifestPath + ManifestRelDir + '/';
-          ChildManifestPath := ChildManifestPath + MANIFEST_FILE;
-          ChildMan := LoadManifest(ChildManifestPath, False);
           SetLength(R.Nodes[idx].UnitSubdirs, Length(ChildMan.Units));
           for i := 0 to High(ChildMan.Units) do
             if ManifestRelDir = '' then
@@ -4983,7 +5005,6 @@ begin
           { A registry package's archive manifest contributes units only. }
           if R.Nodes[idx].Dep.SrcKind <> skRegistry then
           begin
-            IsMember := NodeWorkspaceVersion(R.Nodes[idx], MemberVersion);
             if IsMember and (AConsumer <> nil) then
               CheckMemberRegistries(ARootMan, ChildMan, R.Nodes[idx].Name,
                 AConsumer);
@@ -6523,7 +6544,6 @@ var
   Claimed: TStringList;
   DeclarationIndex, DepIndex, LockIndex, WorkspaceIndex, Matches: Integer;
   Declaration: TLWPTRegistryDeclaration;
-  Member: TManifest;
   Alias, Candidate: string;
 
   procedure AddDeps(const AFrom: array of TDependency);
@@ -6552,15 +6572,7 @@ begin
   Deps := nil;
   AddDeps(AMan.Deps);
   for WorkspaceIndex := 0 to High(AMan.Workspaces) do
-    try
-      Member := LoadManifest(IncludeTrailingPathDelimiter(
-        AMan.Workspaces[WorkspaceIndex].Path) + MANIFEST_FILE, False);
-      AddDeps(Member.Deps);
-    except
-      { A member that fails to load fails again, with its own diagnostic,
-        when the resolver stages it. }
-      on E: EManifestError do;
-    end;
+    AddDeps(AMan.Workspaces[WorkspaceIndex].Deps);
   SetLength(Bound, Length(AMan.Registries));
   Claimed := TStringList.Create;
   try
@@ -6754,14 +6766,73 @@ begin
   end;
 end;
 
-procedure RequireCurrentMutation(const AMutation: TLWPTManifestMutation;
-  const AManifestPath, ALockfilePath: string);
-const Conflict = '%s changed while planning this edit. Review the changes and retry.';
+const
+  EditConflict = '%s changed while planning this edit. Review the changes and retry.';
+
+procedure RequireCurrentManifest(const AMutation: TLWPTManifestMutation;
+  const AManifestPath: string);
 begin
   if SHA256File(AManifestPath) <> AMutation.ManifestHash then
-    raise EManifestError.CreateFmt(Conflict, [AManifestPath]);
+    raise EManifestError.CreateFmt(EditConflict, [AManifestPath]);
+end;
+
+procedure RequireCurrentMutation(const AMutation: TLWPTManifestMutation;
+  const AManifestPath, ALockfilePath: string);
+begin
+  RequireCurrentManifest(AMutation, AManifestPath);
   if SHA256File(ALockfilePath) <> AMutation.LockHash then
-    raise ELockfileError.CreateFmt(Conflict, [ALockfilePath]);
+    raise ELockfileError.CreateFmt(EditConflict, [ALockfilePath]);
+end;
+
+procedure PublishEditedManifest(const AMutation: TLWPTManifestMutation;
+  const APath, ARollbackRoot: string; ALines: TStringList;
+  out ABackup: string);
+var Staged, Digest: string;
+  {$IFDEF INSTALL_TESTING}
+  procedure SimulateSave;
+  var Saved: TStringList;
+  begin
+    Saved := TStringList.Create;
+    try
+      LoadProtectedStrings(Saved, APath);
+      Saved.Add('# editor save');
+      AtomicWriteText(APath, ARollbackRoot, Saved);
+    finally
+      Saved.Free;
+    end;
+  end;
+  {$ENDIF}
+begin
+  { Defer retention until resolution and staging are over. A rollback
+    during a fetch has no reason to touch the authored document. }
+  Staged := MakeTmpPath(ARollbackRoot, 'edit');
+  AtomicWriteText(Staged, ARollbackRoot, ALines);
+  Digest := SHA256File(Staged);
+  {$IFDEF INSTALL_TESTING}
+  if TestSeamValue('SAVE_BEFORE_MANIFEST') = '1' then SimulateSave;
+  {$ENDIF}
+  RequireCurrentManifest(AMutation, APath);
+  if Digest = AMutation.ManifestHash then Exit;
+  if not AtomicRetainPath(APath, ARollbackRoot, 'manifest', ABackup, Digest) then
+    raise EManifestError.Create('failed to retain manifest rollback copy');
+  try
+    if SHA256File(ABackup) <> AMutation.ManifestHash then
+      raise EManifestError.CreateFmt(EditConflict, [APath]);
+    RequireCurrentManifest(AMutation, APath);
+    if not AtomicReplaceFile(Staged, APath) then
+      raise EManifestError.CreateFmt('could not replace %s', [APath]);
+  except
+    AtomicDiscardRetainedPath(ABackup);
+    ABackup := '';
+    raise;
+  end;
+  {$IFDEF INSTALL_TESTING}
+  if TestSeamValue('SAVE_AFTER_MANIFEST') = '1' then SimulateSave;
+  if TestSeamValue('HALT_AFTER_MANIFEST') = '1' then
+    TerminateAbruptlyForTesting(90);
+  if TestSeamValue('FAIL_AFTER_MANIFEST') = '1' then
+    raise EManifestError.Create('injected failure after manifest publication');
+  {$ENDIF}
 end;
 
 { Add, remove and update prune orphaned module trees and archives by
@@ -6895,11 +6966,6 @@ begin
       if not AtomicRetainPath(CfgPath, RollbackRoot,
            'cfg', CfgBackup) then
         raise EExtractError.Create('failed to retain cfg rollback copy');
-      if AManifestLines <> nil then
-        if not AtomicRetainPath(ManifestPath, RollbackRoot,
-             'manifest', ManifestBackup) then
-          raise EManifestError.Create(
-            'failed to retain manifest rollback copy');
     end;
 
     { A prior lock supplies content identity for cache lookup and a safe
@@ -7234,7 +7300,10 @@ begin
       {$ENDIF}
     end;
     if AManifestLines <> nil then
-      AtomicWriteText(ManifestPath, TmpRoot, AManifestLines);
+      PublishEditedManifest(AMutation, ManifestPath, RollbackRoot,
+        AManifestLines, ManifestBackup)
+    else if AMutation.Planned then
+      RequireCurrentManifest(AMutation, ManifestPath);
 
     Result.PackageCount := Length(Resolved);
     Result.LockfilePath := LockfilePath;

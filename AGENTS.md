@@ -204,7 +204,7 @@ Generated from the same immutable structural registry used by manifest validatio
 - `[dependencies]` — table; all manifests; invalid values are ignored as absent; unknown keys are ignored. Named dependency declarations.
   - `<name>`: string or table; optional; other values retain legacy handling. Bare `<source>@<version>` shorthand or an inline table.
 - `[dev-dependencies]` — table; all manifests; invalid values are errors; unknown keys are ignored. Like [dependencies], included for the current project and its discovered workspaces only. Tools contribute regular dependencies.
-  - `<name>`: string or table; optional; other values retain legacy handling. Bare `<source>@<version>` shorthand or an inline table.
+  - `<name>`: string or table; optional; invalid values are errors. Development source or an inline dependency table.
 - `[dependencies].<name>` — string or inline table; all manifests; other values retain legacy handling; unknown keys are ignored. A source shorthand or expanded dependency declaration.
   - `source`: string; required; invalid values are errors. `owner/repo` (GitHub), `<host>:owner/repo` (built-in or custom host), an HTTPS tarball, a local path, `workspace:<version>`, or `registry:[<alias>/]<package>`.
   - `version`: string; optional; default: `none`; invalid values are ignored as absent. Version range, exact version, SHA, or tag.

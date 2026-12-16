@@ -48,6 +48,7 @@ type
     msfPackageVersion,
     msfPackageUnits,
     msfDependencyEntry,
+    msfDevelopmentEntry,
     msfDependencySource,
     msfDependencyVersion,
     msfDependencyInclude,
@@ -217,7 +218,7 @@ const
     (Path: '[dev-dependencies]'; TopLevelNames: 'dev-dependencies'; Shape: 'table';
       Scope: mscAllManifests;
       InvalidPolicy: mipError; UnknownKeyPolicy: mukIgnore;
-      FirstField: msfDependencyEntry; LastField: msfDependencyEntry;
+      FirstField: msfDevelopmentEntry; LastField: msfDevelopmentEntry;
       Description: 'Like [dependencies], included for the current project and '
         + 'its discovered workspaces only. Tools contribute regular dependencies.'),
     (Path: '[dependencies].<name>'; TopLevelNames: '';
@@ -354,6 +355,10 @@ const
       DefaultValue: ''; Scope: mscAllManifests;
       InvalidPolicy: mipLegacyPassThrough; NonEmpty: False;
       Description: 'Bare `<source>@<version>` shorthand or an inline table.'),
+    (Name: '<name>'; ValueKind: mvkStringOrTable; Requirement: mrOptional;
+      DefaultValue: ''; Scope: mscAllManifests;
+      InvalidPolicy: mipError; NonEmpty: False;
+      Description: 'Development source or an inline dependency table.'),
     (Name: 'source'; ValueKind: mvkString; Requirement: mrRequiredDomain;
       DefaultValue: ''; Scope: mscAllManifests;
       InvalidPolicy: mipDomainError;
@@ -869,9 +874,9 @@ begin
     if TomlIsTable(Pair.Value) then
       ValidateTableFields(Pair.Value, mssDependencyEntry,
         Section + '.' + Pair.Key, AIsRoot)
-    else if (ASection = mssDevDependencies) and not TomlIsString(Pair.Value) then
-      raise EManifestError.CreateFmt('%s.%s must be string or table',
-        [Section, Pair.Key]);
+    else
+      ValidateFieldValue(Pair.Value, MANIFEST_SECTIONS[ASection].FirstField,
+        Section + '.' + Pair.Key, AIsRoot);
 end;
 
 procedure ValidateHookMap(ANode: TTOMLNode; const APath: string;
