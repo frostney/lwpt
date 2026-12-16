@@ -3,6 +3,12 @@
 All notable changes to LWPT are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the GitHub Release notes are published from the matching section below.
 ## [0.12.0] - 2026-12-16
 
+### Upgrade notes
+
+- **Rename `[deps]` and `[affected]` tasks before upgrading.** `lwpt deps` and `lwpt affected` reserve `deps` and `affected` (including case variants) as command names when `lwpt.toml` loads, even for unrelated commands; rename any existing `[deps]` or `[affected]` run task and update its callers (#519, #521).
+- **Rename any `[dev-dependencies]` task before upgrading.** `[dev-dependencies]` is now a manifest dependency section (included for the current project and its workspaces only) and is reserved as a task name; rename any existing `[dev-dependencies]` task and update its callers (#512).
+- **HTTPClient 0.10.0 adds bounded client TLS reads and nonblocking polls.** Consumers can call `TransportSecurityReadBounded` on an established blocking client connection with no active session deadline to bound per-read waits or poll nonblockingly (`0` ms) while draining buffered plaintext/records and preserving partial TLS state across timeouts (#528).
+
 ### Bug Fixes
 
 - fix: forward Unix signals only in the process that owns the pipe (#529)
