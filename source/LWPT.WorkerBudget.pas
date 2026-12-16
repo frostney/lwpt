@@ -141,6 +141,7 @@ implementation
 
 uses
   DateUtils,
+  LWPT.WatchState,
   {$IFDEF UNIX}
   BaseUnix,
   Unix
@@ -1803,6 +1804,7 @@ begin
     LeaseToken := NewOpaqueToken;
     Started := GetTickCount64;
     repeat
+      CheckWatchCancellation;
       if IsClosed then
         raise ELWPTWorkerBudgetError.Create('cannot acquire from a closed session');
       Granted := False;

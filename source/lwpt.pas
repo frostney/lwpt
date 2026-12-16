@@ -64,6 +64,7 @@ uses
   LWPT.Command.Repair,
   LWPT.Command.Run,
   LWPT.Command.Testing,
+  LWPT.Command.Watch,
   LWPT.Core,
   LWPT.OutputRenderer,
   LWPT.ProcessTree,
@@ -76,6 +77,7 @@ const
 
 var
   OutputRenderer : TLWPTOutputRenderer;
+  WatchDispatched: Boolean;
 
 function FormatElapsedMilliseconds(const AMilliseconds: QWord): string;
 var
@@ -99,6 +101,7 @@ var
   StatusText : string;
   WasSilent : Boolean;
 begin
+  if WatchDispatched then Exit;
   WasSilent := Assigned(OutputRenderer) and OutputRenderer.Capturing;
   if WasSilent then
     OutputRenderer.FinishSilent(ACompletion.ExitCode,
@@ -357,7 +360,9 @@ end;
 function HandleBuild(const APositionals: TStringList;
   const AOptions: TOptionArray): Integer;
 var
-  List, JSON, Run: Boolean;
+  List, JSON, Run, Watch: Boolean;
+  Options: TLWPTWatchOptions;
+  Requested: TStringList;
   Release, Clean, JobsPresent, UseCache, Verbose : Boolean;
   Jobs : Integer;
   ModeVal : string;
@@ -371,9 +376,12 @@ begin
   JobsPresent := False;
   UseCache := True;
   Run := False;
+  Watch := False;
   Verbose := False;
   for i := 0 to High(AOptions) do
   begin
+    if SameText(AOptions[i].LongName, 'watch') and AOptions[i].Present then
+      Watch := True;
     if SameText(AOptions[i].LongName, 'run') and AOptions[i].Present then
       Run := True;
     if SameText(AOptions[i].LongName, 'clean') and AOptions[i].Present then
@@ -421,6 +429,30 @@ begin
     SelectionOptions(AOptions, List, JSON);
     if List then Exit(ListBuild(MANIFEST_FILE, EntryNames, JSON));
     InstallProcessTreeSignalForwarding;
+    if Watch then
+    begin
+      Requested := TStringList.Create;
+      try
+        for i := 0 to High(EntryNames) do Requested.Add(EntryNames[i]);
+        Options := Default(TLWPTWatchOptions);
+        Options.Kind := 'build';
+        Options.Selectors := Requested;
+        Options.Entries := EntryNames;
+        Options.Arguments := Arguments;
+        Options.ForwardedTail := ForwardedProgramTail(Length(Arguments));
+        Options.Release := Release;
+        Options.Clean := Clean;
+        Options.Jobs := Jobs;
+        Options.Verbose := Verbose;
+        Options.UseCache := UseCache;
+        Options.Run := Run;
+        WatchDispatched := True;
+        Result := CmdWatch(Options, OutputRenderer);
+        Exit;
+      finally
+        Requested.Free;
+      end;
+    end;
     Result := CmdBuild(MANIFEST_FILE, EntryNames, Release, Clean, Jobs,
       Verbose, UseCache, nil, Run, Arguments, ForwardedProgramTail(Length(Arguments)));
   except
@@ -531,13 +563,15 @@ end;
 function HandleTest(const APositionals: TStringList;
   const AOptions: TOptionArray): Integer;
 var
-  List, JSON, HaveReport: Boolean;
+  List, JSON, HaveReport, Watch: Boolean;
+  Options: TLWPTWatchOptions;
   Priorities: TStrings;
   ReportPath: string;
   Inventory, UseCache, Verbose : Boolean;
   Jobs, Bail, i : Integer;
 begin
   Priorities := nil;
+  Watch := False;
   HaveReport := False;
   ReportPath := '';
   Inventory := False;
@@ -549,6 +583,8 @@ begin
     if SameText(AOptions[i].LongName, 'verbose')
        and AOptions[i].Present then
       Verbose := True
+    else if SameText(AOptions[i].LongName, 'watch') and AOptions[i].Present then
+      Watch := True
     else if SameText(AOptions[i].LongName, 'priority') and AOptions[i].Present then
       Priorities := TRepeatableOption(AOptions[i]).Values
     else if SameText(AOptions[i].LongName, 'report') and AOptions[i].Present then
@@ -587,11 +623,28 @@ begin
   try
     SelectionOptions(AOptions, List, JSON);
     if List then Exit(ListTests(MANIFEST_FILE, APositionals, JSON));
+    if Watch and Inventory then
+      raise ELWPTError.Create('--watch cannot be combined with --inventory');
     if HaveReport and Inventory then
       raise ELWPTError.Create('--report cannot be combined with --inventory');
     if HaveReport and (Trim(ReportPath) = '') then
       raise ELWPTError.Create('--report requires a file path');
     InstallProcessTreeSignalForwarding;
+    if Watch then
+    begin
+      Options := Default(TLWPTWatchOptions);
+      Options.Kind := 'test';
+      Options.Selectors := APositionals;
+      Options.Jobs := Jobs;
+      Options.Bail := Bail;
+      Options.Verbose := Verbose;
+      Options.UseCache := UseCache;
+      Options.ReportPath := ReportPath;
+      Options.Priorities := Priorities;
+      WatchDispatched := True;
+      Result := CmdWatch(Options, OutputRenderer);
+      Exit;
+    end;
     Result := CmdTest(MANIFEST_FILE, Jobs, Bail, Verbose, Inventory,
       APositionals, nil, UseCache, ReportPath, Priorities);
   except
@@ -1064,7 +1117,7 @@ begin
     VersionFlag.BareWord := True;
     Registry.AddTopLevelFlag(VersionFlag);
     Registry.AddSharedFlag('silent',
-      'Suppress ordinary output and emit only the final command result');
+      'Suppress progress and print the result of each command or watch cycle');
     Registry.OnCommandPrepared := @PrepareCommandOutput;
     Registry.OnCommandCompleted := @ReportCommandCompletion;
 
@@ -1117,7 +1170,7 @@ begin
       '[name ...]',
       @HandleUpdate, UpdateOpts));
 
-    SetLength(BuildOpts, 8);
+    SetLength(BuildOpts, 9);
     BuildOpts[0] := TStringOption.Create('mode',
       'Build mode: dev (default) or release');
     BuildOpts[1] := TFlagOption.Create('clean',
@@ -1134,10 +1187,12 @@ begin
       'With --list, print one versioned JSON object');
     BuildOpts[7] := TFlagOption.Create('run',
       'Run one host executable after publication. Pass program arguments after --');
+    BuildOpts[8] := TFlagOption.Create('watch',
+      'Build immediately and rebuild affected entries after saves');
     Registry.Add(TSubcommand.Create('build',
       'Compile manifest build entries',
       '[--mode dev|release] [--clean] [--jobs N] [--verbose] '
-        + '[--no-cache]',
+        + '[--no-cache] [--watch]',
       @HandleBuild, BuildOpts));
     AddAlternativeUsage('build', '[entry...] ', '--list', ' [--run [-- args...]]');
 
@@ -1180,7 +1235,7 @@ begin
       'Report manifest-scoped Pascal token clones', '[--json]',
       @HandleDuplication, DuplicationOpts));
 
-    SetLength(TestOpts, 9);
+    SetLength(TestOpts, 10);
     TestOpts[0] := TIntegerOption.Create('jobs',
       'Maximum concurrent test programs (default: shared machine budget)');
     TestOpts[1] := TIntegerOption.Create('bail',
@@ -1199,10 +1254,12 @@ begin
       'Write test results and failed paths as JSON after hooks and cleanup');
     TestOpts[8] := TRepeatableOption.Create('priority',
       'Claim this selected path early on parallel runs with bail disabled. Repeat for more paths');
+    TestOpts[9] := TFlagOption.Create('watch',
+      'Run immediately and rerun the selection after saves');
     Registry.Add(TSubcommand.Create('test',
       'Discover and run *.Test.pas files',
       '[--jobs N] [--bail N] [--verbose] '
-        + '[--inventory | --report <file>] [--no-cache] [--priority PATH]',
+        + '[--inventory | [--report <file>] [--watch]] [--no-cache] [--priority PATH]',
       @HandleTest, TestOpts));
     AddAlternativeUsage('test', '[selector...] ', '--list');
 

@@ -312,6 +312,93 @@ noninteractive runs, `--silent` suppresses successful output and replays
 bounded diagnostics on failure. The `run build` alias accepts the same
 arguments and keeps ordinary task lookup intact.
 
+## Watch a project
+
+Run the first cycle immediately and wait for edits, even through a pipe.
+
+```sh
+lwpt build app --watch
+lwpt build app --watch --run -- --port 8080
+lwpt test tests --watch --jobs 4 --bail=0
+lwpt test --watch --silent --report build/latest.json
+```
+
+Replace `app` and `tests` with your entry and selectors. Leave them out
+to watch the whole command. Use `--list` or `--inventory` separately.
+The ordinary cache, job, mode, clean, bail and verbosity settings apply
+to each cycle where the command supports them. Watch skips the result
+cache when tracing fails or a source reference names an explicit path
+such as `{$I ../../shared/version.inc}`. These files can lie outside
+the directories in a one-shot fingerprint. Use `--verbose` to see this
+decision.
+
+**On a save.** LWPT compares file content, so replacing a file with the
+same timestamp still works. A burst of edits settles for 160 ms. The
+observer normally waits 400 ms between scans and up to 1.6 seconds for
+more expensive scans. These are implementation defaults. A file changed
+and restored between scans can go unnoticed.
+
+- A build uses the [impact graph](#inspect-the-impact-of-a-change) to
+  select affected entries and their selected dependents. The ordinary
+  build command still includes their prerequisites. Configuration
+  changes, generated inputs, an unexpected default compiler target and
+  uncertain impact repeat the original selection. So does the next save
+  after a cancelled or failed build. One failed entry may have prevented
+  publication of other entries in the batch.
+- A test cycle rediscovers the original selectors, including added and
+  removed programs. It reruns every selected test because another
+  program may read an edited source file or fixture at runtime.
+  Verified executables may skip compilation. Execution stays fresh.
+- With `--run`, select one host-runnable entry. A relevant change stops
+  the running process tree before the next build. A broken build leaves
+  it stopped. The next successful build publishes and launches the new
+  program with the same arguments. A program exit, even a nonzero exit,
+  ends that cycle and leaves the watcher available for another save.
+  Keep the launcher running for as long as its helpers are needed.
+  LWPT stops remaining child processes when the launcher exits.
+  On Unix the watcher keeps control of the terminal for Ctrl-C. Programs
+  and hooks that would read from that terminal get end of input. Use
+  a one-shot `build --run` for an interactive program.
+
+**What to expect.** Normal output appends the cycle number, trigger,
+command output and result, followed by the idle scope. `--silent` keeps
+one result line per cycle on stdout and bounded failure diagnostics on
+stderr. Watch mode skips the final command timing line. For example,
+a save during a slow test and a subsequent passing run can produce
+
+```text
+lwpt test watch #1 cancelled
+lwpt test watch #2 passed
+```
+
+A report path holds the latest published test report. Wait for the
+cycle result before reading it. A cancelled cycle can be superseded.
+Invalid initial arguments, manifest, selectors or compiler setup end the
+command. After startup a temporary syntax error, failed compile or failed
+test can be fixed on the next save. Press Ctrl-C to end the watch (exit
+130). A failure to observe inputs or stop work safely ends the watch.
+
+**Keep outputs separate.** Put scratch data under `build/` or outside
+the project. Declare hook outputs and keep report files outside source
+directories. LWPT watches the project and declared input roots, including
+installed modules, local dependencies, compiler configuration and search
+paths. The project scan skips Git-ignored paths, private tool state and
+the top-level `build/` directory. Explicit input roots can still bring
+ignored sources into scope. A hook that reads `build/*.txt` watches matching
+files only when that hook belongs to the current command or one of its
+selected entries or prerequisites. Writing `build/run.log` leaves that glob
+unchanged. Published binaries, hook outputs, session directories, caches and
+the report itself are excluded.
+
+LWPT checks the sources again after generators run. If a generated include
+itself includes `../shared/value.inc`, editing that file can wake the next
+cycle. Restoring a missing nested include can also recover a failed compile.
+Test watch rechecks which sibling directories are eligible for discovery
+when repository markers or ignore rules change.
+
+A test that writes into an input can keep triggering new cycles. Run a fresh command for
+changes outside the observed paths, including environment changes.
+
 ## Self-host
 
 LWPT's own `lwpt.toml` registers itself with two build entries (excerpt):
@@ -971,7 +1058,7 @@ Times alone cannot tell whether an output was generated from the inputs that are
 
 A missing record runs the command; a successful run then records it, so the next invocation can skip. That happens after a fresh clone or the upgrade to this behavior. Some runs leave no record and therefore run every time: the run of a postbuild output that is retargeted to the session's private candidate (per-entry postbuild, and whole-build postbuild in builds without dependency edges), whose path changes with every build; a run during which an input changed; and a run whose output or inputs could not be read, such as a matched FIFO, which is never opened in a way that blocks. "An input changed" means its digest after the command differs from the one taken before it, so a change reverted while the command ran is not seen. Two invocations in one checkout can run the same gated output at the same time. Neither waits for the other, but a run that overlapped another run of the same output keeps no record: the output it found after its command may be the other run's, generated from other inputs. The output then stays stale, and the next invocation runs the command again. Each gated run registers a marker in `.lwpt/sessions/hook-runs/` while it runs, held under an operating-system lock so that a crashed run's marker counts as gone; registering and finishing take a short per-output lock that is never held while a command runs, and LWPT removes a crashed run's marker the next time that output runs. A command that runs a nested LWPT command for the same output, such as a hook that calls `lwpt run`, does not overlap it: LWPT passes the IDs of the enclosing runs to the command in `LWPT_HOOK_RUN_ANCESTORS`. The nested run keeps no record of its own while the enclosing run is still going, because the enclosing command may write the output after it; the enclosing run's record covers both. Each run registers under the output's normalised path, the file's identity and the path with every link resolved, and runs that share any of them see each other: hooks that spell one output differently (`out.inc`, `./out.inc`) meet even while a command deletes and recreates the output's directory, a path through a linked directory meets the real path even after a command replaces the directory it reaches, and on Unix an output that is a symbolic link shares runs with the file it names. A gated output that is a link is refused on Windows. An output file with more than one name (a hard link) keeps no record, both when it has one at the end of the run and when it had one as the run started. A gated hook or run task fails when LWPT cannot register its run.
 
-With `--silent`, LWPT runs a hook or run-task command as its own process tree (its own process group on Unix, a Job Object on Windows). When LWPT receives SIGINT or SIGTERM, or Ctrl-C or Ctrl-Break on Windows, it ends that tree before it exits, whichever command started it ([#478](https://github.com/frostney/lwpt/issues/478), [ADR-0025](../adr/0025-cascading-process-tree-cancellation.md)). Without `--silent`, the command runs in LWPT's own process group and console: a terminal Ctrl-C reaches it directly, and it ends unless it handles the interrupt, but a signal sent to LWPT's process alone does not reach it. LWPT forwards nothing else. When it ends any other way, for example by SIGKILL, by SIGHUP when its terminal closes, by SIGQUIT, by `TerminateProcess`, or by a console close, logoff or shutdown on Windows, a `--silent` command can keep running.
+With `--silent`, LWPT runs a hook or run-task command as its own process tree (its own process group on Unix, a Job Object on Windows). When LWPT receives SIGINT or SIGTERM, or Ctrl-C or Ctrl-Break on Windows, it ends that tree before it exits, whichever command started it ([#478](https://github.com/frostney/lwpt/issues/478), [ADR-0025](../adr/0025-cascading-process-tree-cancellation.md)). [Watch mode](#watch-a-project) also manages the command tree in normal output mode so it can retire a cycle before starting its replacement. In a one-shot invocation without `--silent`, the command runs in LWPT's own process group and console: a terminal Ctrl-C reaches it directly, and it ends unless it handles the interrupt, but a signal sent to LWPT's process alone does not reach it. LWPT forwards nothing else. When it ends any other way, for example by SIGKILL, by SIGHUP when its terminal closes, by SIGQUIT, by `TerminateProcess`, or by a console close, logoff or shutdown on Windows, a `--silent` command can keep running.
 
 Test discovery is the exception to the general `pre*` naming intuition:
 `lwpt test` freezes its discovered inventory and positional file, directory,

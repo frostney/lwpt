@@ -10,6 +10,18 @@ interface
 uses
   LWPT.Manifest;
 
+const
+  PhaseManifest = 'manifest';
+  PhaseSelection = 'selection';
+  PhaseSetup = 'setup';
+  PhasePretest = 'pretest';
+  PhaseInventory = 'inventory';
+  PhaseStaging = 'staging';
+  PhaseScheduler = 'scheduler';
+  PhaseResults = 'results';
+  PhasePosttest = 'posttest';
+  PhaseCleanup = 'cleanup';
+
 type
   TLWPTTestJobStatus = (tjsPending, tjsCompiling, tjsRunning, tjsPassed,
     tjsCompileFailed, tjsRunFailed, tjsCancelled, tjsWorkerError, tjsVoided);
@@ -41,9 +53,15 @@ type
       const AStatus: TLWPTTestJobStatus; const AHasProcessResult: Boolean;
       const AExitCode: Integer);
     procedure Publish(const AExitCode: Integer);
+    procedure PublishError;
     property Session: string write FSession;
     property VoidedInput: string write FVoidedInput;
   end;
+
+function ReportPhysicalPath(const APath: string): string;
+{$IFDEF MSWINDOWS}
+function ReportLockPath(const APath: string): string;
+{$ENDIF}
 
 implementation
 
@@ -208,32 +226,25 @@ end;
 
 { Follow links in all existing ancestors. A new destination or a
   configured directory may have several missing path components. }
-function PhysicalPath(const APath: string): string;
-var
-  Current, Suffix, Parent: string;
+{$IFDEF MSWINDOWS}
+function ReportLockPath(const APath: string): string;
 begin
-  Current := APath;
-  Suffix := '';
-  while not LongPathDirectoryExists(Current) do
-  begin
-    Parent := ExtractFileDir(Current);
-    if (Parent = '') or (Parent = Current) then Break;
-    Suffix := PathDelim + ExtractFileName(Current) + Suffix;
-    Current := Parent;
-  end;
-  Result := ResolvedDirectory(Current);
-  if Result = '' then
-    raise ELWPTError.CreateFmt('--report cannot resolve directory "%s"', [Current]);
-  Result := ExcludeTrailingPathDelimiter(Result) + Suffix;
+  Result := APath + '.' + PROGRAM_NAME + '-publishing';
+end;
+{$ENDIF}
+
+function ReportPhysicalPath(const APath: string): string;
+begin
+  Result := ResolvedOutputPath(APath, '--report');
 end;
 
 procedure TLWPTTestReport.CheckProjectPaths;
 var
   Current, Parent, Root, Destination: string;
 begin
-  Destination := PhysicalPath(FPath);
+  Destination := ReportPhysicalPath(FPath);
   for Root in FProtected do
-    if PathContains(LowerCase(PhysicalPath(Root)), LowerCase(Destination)) then
+    if PathContains(LowerCase(ReportPhysicalPath(Root)), LowerCase(Destination)) then
       raise ELWPTError.CreateFmt(
         '--report cannot write toolkit state at "%s"', [FPath]);
   Current := FPath;
@@ -409,11 +420,22 @@ begin
     Reserve an adjacent name exclusively. The kernel releases it on
     process exit, including an interrupted publication. }
   Result := Windows.CreateFileW(PWideChar(WindowsExtendedPath(
-    APath + '.' + PROGRAM_NAME + '-publishing')), GENERIC_WRITE, 0,
+    ReportLockPath(APath))), GENERIC_WRITE, 0,
     nil, CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY or FILE_FLAG_DELETE_ON_CLOSE, 0);
   if Result <> THandle(INVALID_HANDLE_VALUE) then Exit;
   {$ENDIF}
   raise ELWPTError.CreateFmt('--report cannot lock "%s" for replacement', [APath]);
+end;
+
+procedure TLWPTTestReport.PublishError;
+begin
+  ErrorPhase := Phase;
+  try
+    Publish(1);
+  except
+    on Secondary: Exception do
+      WriteLn(ErrOutput, PROGRAM_NAME, ' test: cannot write report: ', Secondary.Message);
+  end;
 end;
 
 procedure TLWPTTestReport.Publish(const AExitCode: Integer);

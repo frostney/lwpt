@@ -26,6 +26,9 @@ type
     Fallback, Trigger: string;
   end;
 
+{ A watch command can run its global hooks even with zero discovered tests. }
+function SelectedHooks(const AManifest: TManifest; const AGraphs: TLWPTDependencyGraphs;
+  const ACommand: string = ''): THookArray;
 function AnalyzeImpact(const AManifest: TManifest; const AGraphs: TLWPTDependencyGraphs;
   const AChanges: TLWPTChanges; const AExtra: TStringArray): TLWPTImpact;
 
@@ -91,8 +94,8 @@ begin
     or MatchPathGlob(LowerCase(APath), LowerCase(Pattern));
 end;
 
-function SelectedHooks(const AManifest: TManifest;
-  const AGraphs: TLWPTDependencyGraphs): THookArray;
+function SelectedHooks(const AManifest: TManifest; const AGraphs: TLWPTDependencyGraphs;
+  const ACommand: string): THookArray;
 var
   HasBuild, HasTest: Boolean;
   Graph: TLWPTDependencyGraph;
@@ -119,8 +122,8 @@ var
 
 begin
   Result := nil;
-  HasBuild := False;
-  HasTest := False;
+  HasBuild := ACommand = 'build';
+  HasTest := ACommand = 'test';
   for Graph in AGraphs do
     if Graph.Inputs.Kind = 'test' then HasTest := True
     else if Graph.Inputs.Kind = 'build' then

@@ -24,7 +24,7 @@ type
   TLWPTDependencyInputs = record
     Kind, Name, Entry, EntryPath, Profile, Uncertain: string;
     Configurations, CompilerInputs, Prerequisites, Generated: TStringArray;
-    ForwardingPaths: TStringArray;
+    ForwardingPaths, CompilerDirectories: TStringArray;
     View: TLWPTUnitView;
     AssumedTarget: Boolean;
   end;
@@ -34,6 +34,10 @@ type
     Reference: TLWPTReference;
     { Directories checked, through the first match, in priority order. }
     Searched: TStringArray;
+    { Watch explicit paths and missing adjacent includes, even outside the
+      search roots. A later save can repair a previously failed lookup. }
+    Candidates: TStringArray;
+    ExplicitPath: Boolean;
   end;
   TLWPTDependencyGraph = record
     Inputs: TLWPTDependencyInputs;
@@ -339,6 +343,8 @@ begin
   else
   begin
     Path := ResolveStoragePath(ADir, NativePath(AName));
+    AEdge.ExplicitPath := True;
+    AppendUnique(AEdge.Candidates, FIndex.Display(Path));
     InspectAlias(ExtractFileDir(Path));
   end;
   AppendUnique(AEdge.Searched, FIndex.Display(ExtractFileDir(Path)));
@@ -428,6 +434,8 @@ begin
     if (Ext <> '') and (ExtractFileExt(Name) <> '') then Break;
     Result := Find(AEdge, Local, Name + Ext);
     if Result <> '' then Exit;
+    if not AEdge.ExplicitPath then
+      AppendUnique(AEdge.Candidates, FIndex.Display(IncludeTrailingPathDelimiter(Local) + Name + Ext));
     for Directory in FIncludes do
     begin
       Result := Find(AEdge, Directory, Name + Ext);

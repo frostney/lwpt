@@ -58,6 +58,8 @@ type
     FCancellationAcknowledgementRequired: Boolean;
     FCancellationAcknowledgementDeadline: QWord;
     {$IFDEF UNIX}
+    FReserveTerminal: Boolean;
+    FGroupKillSent: Boolean;
     procedure HandleFork(ASender: TObject);
     {$ENDIF}
     procedure RegisterActive;
@@ -96,6 +98,8 @@ type
 procedure SetProcessEnvironmentEntry(const AEnvironment: TStrings;
   const AName, AValue: string);
 procedure InstallProcessTreeSignalForwarding;
+{ The observer calls this only for an executing watch cycle. }
+procedure CancelWatchedProcesses;
 { Makes every later managed tree install signal forwarding immediately before
   it spawns, if nothing has installed it yet, so a command that starts a
   managed tree ends it when it is interrupted or terminated. The program
@@ -222,8 +226,10 @@ function IsolateChildProcessGroup(const APID: LongInt;
 implementation
 
 uses
+  LWPT.WatchState,
   {$IFDEF UNIX}
-  BaseUnix
+  BaseUnix,
+  Termio
   {$ENDIF}
   {$IFDEF MSWINDOWS}
   Windows
@@ -1050,6 +1056,7 @@ begin
   FCancellationAcknowledgementRequired := False;
   FCancellationAcknowledgementDeadline := 0;
   {$IFDEF UNIX}
+  FGroupKillSent := False;
   FProcess.OnForkEvent := HandleFork;
   {$ENDIF}
   {$IFDEF MSWINDOWS}
@@ -1109,8 +1116,20 @@ begin
 end;
 
 destructor TLWPTProcessTree.Destroy;
+var
+  FinishGroup: Boolean;
 begin
+  FinishGroup := FRegistered and Watching;
   UnregisterActive;
+  { A watched launcher can exit successfully while a child still owns
+    its ports or files. Join the registered cancellation sweep before
+    checking the group. Ordinary commands retain their release policy. }
+  if FinishGroup then
+    try
+      if HasActiveOwnedProcesses then Terminate;
+    except
+      on E: Exception do RecordWatchCleanupFailure(E.Message);
+    end;
   CloseAcknowledgementChannels;
   {$IFDEF UNIX}
   if Assigned(FProcess) then FProcess.OnForkEvent := nil;
@@ -1128,7 +1147,22 @@ end;
 
 {$IFDEF UNIX}
 procedure TLWPTProcessTree.HandleFork(ASender: TObject);
+var
+  NullInput: LongInt;
 begin
+  { Keep the watcher in the foreground for terminal interrupts. A
+    background read from that terminal would suspend the child group.
+    Redirect only terminal input, never a pipe or a redirected file. }
+  if FReserveTerminal then
+  begin
+    NullInput := FpOpen(PChar('/dev/null'), O_RdOnly);
+    if NullInput < 0 then FpExit(ProcessTreeSetupExitCode);
+    if NullInput <> StdInputHandle then
+    begin
+      if FpDup2(NullInput, StdInputHandle) < 0 then FpExit(ProcessTreeSetupExitCode);
+      FpClose(NullInput);
+    end;
+  end;
   { A forked child resets the forwarding handlers before exec. setpgid(2)
     signal(3), and fcntl(2) are async-signal-safe in this post-fork path. Only
     this tree's child channel ends may survive exec; every unrelated process
@@ -1294,6 +1328,11 @@ begin
     FPC cannot restrict inheritance to an explicit descriptor/handle list. }
   BeginProcessHandleSetup;
   try
+    CheckWatchCancellation;
+    {$IFDEF UNIX}
+    FReserveTerminal := Watching and not (poUsePipes in FProcess.Options)
+      and (IsATTY(StdInputHandle) = 1);
+    {$ENDIF}
     { Under the guard every spawn holds, so concurrent first trees install
       once and no fork copies the signal pipe before it is close-on-exec. }
     if SignalForwardingOnFirstTree and not SignalForwardingInstalled then
@@ -1502,9 +1541,18 @@ begin
     begin
       if FpKill(-ProcessGroupID, SIGTERM) = 0 then Exit;
     end
-    else if FpKill(-ProcessGroupID, SIGKILL) = 0 then Exit;
+    else if FGroupKillSent or (FpKill(-ProcessGroupID, SIGKILL) = 0) then
+    begin
+      FGroupKillSent := True;
+      Exit;
+    end;
     ErrorCode := FpGetErrNo;
     if ErrorCode = ESysESRCH then Exit;
+    {$IFDEF DARWIN}
+    { A concurrently exiting group can still be visible while no
+      member accepts a signal. The forwarded wait must prove it empty. }
+    if Watching and (ErrorCode = ESysEPERM) then Exit;
+    {$ENDIF}
     TryTerminateDirectChild;
     raise EOSError.CreateFmt('could not signal process tree: %s',
       [SysErrorMessage(ErrorCode)]);
@@ -1750,6 +1798,9 @@ begin
     begin
       ErrorCode := FpGetErrNo;
       if ErrorCode = ESysESRCH then Exit;
+      {$IFDEF DARWIN}
+      if Watching and (ErrorCode = ESysEPERM) then Exit;
+      {$ENDIF}
       TryTerminateDirectChild;
       raise EOSError.CreateFmt('could not terminate process tree: %s',
         [SysErrorMessage(ErrorCode)]);
@@ -1815,13 +1866,27 @@ begin
 
   EnterCriticalSection(FTerminationCriticalSection);
   try
-    if FpKill(-ProcessGroupID, SIGKILL) <> 0 then
+    { A watch save can reach both the registry and a scheduler. The
+      second caller still waits for the group, but must not signal a
+      dying group again. On Darwin this can fail with EPERM. }
+    if not FGroupKillSent then
     begin
-      ErrorCode := FpGetErrNo;
-      if ErrorCode = ESysESRCH then Exit;
-      TryTerminateDirectChild;
-      raise EOSError.CreateFmt('could not kill process tree: %s',
-        [SysErrorMessage(ErrorCode)]);
+      FGroupKillSent := FpKill(-ProcessGroupID, SIGKILL) = 0;
+      if not FGroupKillSent then
+      begin
+        ErrorCode := FpGetErrNo;
+        if ErrorCode = ESysESRCH then Exit;
+        {$IFDEF DARWIN}
+        { Wait below for actual group disappearance, even on EPERM.
+          A group which stays live is a fatal cleanup failure. }
+        if not (Watching and (ErrorCode = ESysEPERM)) then
+        {$ENDIF}
+        begin
+          TryTerminateDirectChild;
+          raise EOSError.CreateFmt('could not kill process tree: %s',
+            [SysErrorMessage(ErrorCode)]);
+        end;
+      end;
     end;
   finally
     LeaveCriticalSection(FTerminationCriticalSection);
@@ -1923,6 +1988,15 @@ begin
   end;
   if FirstFailure <> '' then
     raise EOSError.Create(FirstFailure);
+end;
+
+procedure CancelWatchedProcesses;
+begin
+  if not Watching then Exit;
+  { An in-flight spawn finishes registering before the sweep. A later
+    spawn observes cancellation while still holding the same guard. }
+  InvalidateWatchCycle;
+  TerminateRegisteredProcessTrees(True);
 end;
 
 procedure ReportForwardingFailure(const AMessage: string);
@@ -2186,6 +2260,11 @@ begin
     forwarded, first. Shutdown never calls Terminate, which would make a
     forwarder that has not started yet skip Execute and its queued signal. }
   if ReceivedSignal = ForwarderStopSentinel then Exit;
+  if Watching and not InheritedManagedProcessTree then
+  begin
+    RequestWatchStop;
+    Exit;
+  end;
   CommitToForwarding;
   IncomingCancellationDeadlines(DescendantDeadline,
     AcknowledgementDeadline);
@@ -2322,6 +2401,11 @@ begin
       flag, which cannot keep a not-yet-started forwarder out of Execute. }
     if Terminated or ForwardingStopped then Exit;
   until False;
+  if Watching and not InheritedManagedProcessTree then
+  begin
+    RequestWatchStop;
+    Exit;
+  end;
   CommitToForwarding;
   try
     TerminateRegisteredProcessTrees(InheritedManagedProcessTree);

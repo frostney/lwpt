@@ -209,6 +209,24 @@ The library is almost always already installed (most distros pull it in transiti
 
 If `lwpt install` fails with `HTTPS requires OpenSSL but it could not be loaded`, the distro's libssl package is missing or the binary's `dlopen` could not find it. Install the package; LWPT does not bundle a fallback.
 
+## Watch process lifecycle
+
+[Watch mode](../user/build-system.md#watch-a-project) remains active
+without a terminal. A supervisor should send Ctrl-C to the foreground
+command and wait for it to exit. A save invalidates the current cycle,
+stops new child launches and requests bounded termination of the current
+managed trees. The foreground joins workers and the observer before
+admitting another cycle. Interrupting the watcher exits with 130.
+An unrecoverable observation or cleanup failure ends the invocation.
+
+A supervised `build --watch --run` child is stopped before recompilation.
+Its exit code belongs to its cycle. When a launcher exits, remaining
+members of its process group or Job Object are stopped. On Unix, LWPT
+keeps the terminal for Ctrl-C and gives foreground programs and hooks
+end of input when stdin is a terminal. Use the ordinary one-shot commands
+for CI and release jobs that require a final pass or fail status.
+[ADR-0063](../adr/0063-watch-cycles.md) explains these boundaries.
+
 ## Release process
 
 1. **Release PR.** Create `release/<version>` from green `main`. Write the release's upgrade notes, if it has any, to a file outside the repository (`<notes-file>` below, given as its path) as bullet lines without a heading; the template renders a message only when it spans two or more lines. Prepend only the new section, so published sections stay byte-identical: `git-cliff --unreleased --tag <version> --with-tag-message="$(cat <notes-file>)" --prepend CHANGELOG.md` (the `=` form, because the notes start with `-`; omit `--with-tag-message` when there are no notes). Bump `[package].version`, regenerate `source/Version.inc`, validate, and open a draft PR titled `chore(release): <version>`. `cliff.toml` documents the template.

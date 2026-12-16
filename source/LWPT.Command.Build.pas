@@ -96,11 +96,13 @@ uses
   LWPT.Command.Common,
   LWPT.Command.Selection,
   LWPT.CompilerDriver,
+  LWPT.CompilerDriver.FPC,
   LWPT.Observability,
   LWPT.ProducerLease,
   LWPT.ProgressReporter,
   LWPT.ToolProcess,
   LWPT.UnitView,
+  LWPT.WatchState,
   LWPT.WorkerBudget,
   Platform;
 
@@ -652,6 +654,21 @@ begin
   end;
 end;
 
+function MatchesWatchHost(const ADriver: TLWPTCompilerDriver;
+  const ATarget: TLWPTTarget): Boolean;
+var
+  Host: TLWPTTarget;
+begin
+  Host := Default(TLWPTTarget);
+  Host.OS := Platform.GetBuildOS;
+  Host.Architecture := Platform.GetBuildArch;
+  { The trace uses windows/x86 where FPC reports win32/i386.
+    Execution under WOW64 is possible but its compiler inputs can differ. }
+  if ADriver is TLWPTFPCCompilerDriver then
+    Exit(MatchesFPCTarget(Host, ATarget.OS, ATarget.Architecture));
+  Result := (ATarget.OS = Host.OS) and (ATarget.Architecture = Host.Architecture);
+end;
+
 procedure RequireHostTarget(const ATarget: TLWPTTarget);
 begin
   if not TargetRunsOnHost(ATarget, Platform.GetBuildOS, Platform.GetBuildArch)
@@ -887,32 +904,38 @@ begin
   i := Length(Request.ExcludedPaths);
   SetLength(Request.ExcludedPaths, i + 1);
   Request.ExcludedPaths[i] := ASession.SessionsRoot;
-  ValidateBuildRequest(Request.BuildRequest);
   { A cached default-target discovery never substitutes for live validation
     of the concrete operation. }
-  Capabilities := ADriver.ProbeCapabilities(Request.BuildRequest.Target, True);
-  EnsureBuildRequestCompatible(Request.BuildRequest, Capabilities);
-  Request.BuildRequest.Compiler.VersionIdentity :=
-    Capabilities.VersionIdentity;
-  Request.BuildRequest.Compiler.BuildIdentity := Capabilities.BuildIdentity;
-  InvocationOptions := BuildCompilerInvocationOptions(CfgPath, False);
-  Request.ConfigurationState := ConfigureBuildUnitPaths(ADriver.ConfigurationUnits,
-    Request.BuildRequest, InvocationOptions);
-  CacheRequest := NeutralBuildCacheRequest(Request.BuildRequest, OutBin);
-  Request.CompilerArguments := ADriver.InvocationArguments(
-    ADriver.BuildArguments(CacheRequest, InvocationOptions));
-  View := ResolveUnitView(Request.BuildRequest, Request.SearchesProjectRoot,
-    Request.CompilerArguments, CaptureCompilerOptions(ProjectRoot, Request.CompilerArguments, Request.BuildRequest));
-  Request.UnitViewKey := View.Key;
-  Request.CheckUnitView := True;
-  Request.UnitViewSearchesRoot := Request.SearchesProjectRoot;
-  ScanDirs := View.Paths;
-  EnsureCompilerPathBudget(UnitOutDir, BinDir,
-    LongestCompiledBaseNameLength(ScanDirs, T.Source));
-  Initial := CaptureBuildFingerprints(ProjectRoot, AManifestPath,
-    CfgPath, LOCKFILE, ModulesPath, Request);
-  Fingerprint := Initial.Publication;
-  CacheFingerprint := Initial.Cache;
+  try
+    ValidateBuildRequest(Request.BuildRequest);
+    Capabilities := ADriver.ProbeCapabilities(Request.BuildRequest.Target, True);
+    EnsureBuildRequestCompatible(Request.BuildRequest, Capabilities);
+    Request.BuildRequest.Compiler.VersionIdentity :=
+      Capabilities.VersionIdentity;
+    Request.BuildRequest.Compiler.BuildIdentity := Capabilities.BuildIdentity;
+    InvocationOptions := BuildCompilerInvocationOptions(CfgPath, False);
+    Request.ConfigurationState := ConfigureBuildUnitPaths(ADriver.ConfigurationUnits,
+      Request.BuildRequest, InvocationOptions);
+    CacheRequest := NeutralBuildCacheRequest(Request.BuildRequest, OutBin);
+    Request.CompilerArguments := ADriver.InvocationArguments(
+      ADriver.BuildArguments(CacheRequest, InvocationOptions));
+    View := ResolveUnitView(Request.BuildRequest, Request.SearchesProjectRoot,
+      Request.CompilerArguments, CaptureCompilerOptions(ProjectRoot, Request.CompilerArguments, Request.BuildRequest));
+    Request.UnitViewKey := View.Key;
+    Request.CheckUnitView := True;
+    Request.UnitViewSearchesRoot := Request.SearchesProjectRoot;
+    ScanDirs := View.Paths;
+    EnsureCompilerPathBudget(UnitOutDir, BinDir,
+      LongestCompiledBaseNameLength(ScanDirs, T.Source));
+    Initial := CaptureBuildFingerprints(ProjectRoot, AManifestPath,
+      CfgPath, LOCKFILE, ModulesPath, Request);
+    Fingerprint := Initial.Publication;
+    CacheFingerprint := Initial.Cache;
+    MarkWatchReady;
+  except
+    MarkWatchSetupError;
+    raise;
+  end;
 
   if not AUseCache then CacheReason := 'disabled'
   else if AClean then CacheReason := 'clean'
@@ -1238,6 +1261,7 @@ begin
       EnterCriticalSection(FDoneCriticalSection);
       try
         FCancellationError := CancellationMessage;
+        RecordWatchCleanupFailure(CancellationMessage);
         FSucceeded := False;
         if FError = '' then FError := CancellationMessage;
       finally
@@ -1260,6 +1284,7 @@ begin
       EnterCriticalSection(FDoneCriticalSection);
       try
         FCancellationError := CancellationMessage;
+        RecordWatchCleanupFailure(CancellationMessage);
         FSucceeded := False;
         if FError = '' then FError := CancellationMessage;
       finally
@@ -1517,6 +1542,7 @@ function CmdBuild(const AManifestPath: string;
   const AArguments: array of string; const AForwardedTail: UnicodeString): Integer;
 var
   Man : TManifest;
+  UseCache: Boolean;
   i, Built, Failed, Skipped, SelectedCount, MaxJobs, Running,
     Completed : Integer;
   ModeStr, DependencyName, ProjectRoot : string;
@@ -1710,6 +1736,7 @@ var
           RequireRunnableBuild(PublicationRequest.BuildRequest);
           EntryReceipt := Receipt;
         end;
+        CheckWatchCancellation;
         PublicationResult := PublishBuildArtifact(
           Compiled[AIndex].ProjectRoot, Compiled[AIndex].CandidateBin,
           Compiled[AIndex].OutBin, Compiled[AIndex].Fingerprint,
@@ -1725,7 +1752,7 @@ var
         end
         else
         begin
-          if AUseCache and Assigned(Cache)
+          if UseCache and Assigned(Cache)
              and (Compiled[AIndex].CacheSnapshot <> '') then
             try
               if Cache.Store(Compiled[AIndex].CacheFingerprint,
@@ -1802,6 +1829,7 @@ var
   end;
 begin
   StartedAt := GetTickCount64;
+  UseCache := AUseCache;
   Built := 0;
   Failed := 0;
   Skipped := 0;
@@ -1885,6 +1913,8 @@ begin
       Session.SessionRoot);
     GenerateVersionInclude(
       ExtractFileDir(ExpandFileName(AManifestPath)), Man);
+    if (Length(Man.PreBuild) > 0) or (Man.VersionIncOut <> '') then
+      RefreshWatchInputs(UseCache);
 
     SetLength(SelectedOutputs, Length(Man.BuildEntries));
     Running := 0;
@@ -1924,6 +1954,7 @@ begin
       try
         while Completed < SelectedCount do
         begin
+          CheckWatchCancellation;
           MadeProgress := False;
           AwaitingCapacity := False;
 
@@ -1944,6 +1975,7 @@ begin
 
           for i := 0 to High(Man.BuildEntries) do
           begin
+            CheckWatchCancellation;
             if Running >= MaxJobs then Break;
             if (States[i] <> besPending)
                or not DependenciesSucceeded(Man.BuildEntries[i], Man.BuildEntries,
@@ -1962,10 +1994,18 @@ begin
                 RunHooks('prebuild:' + Man.BuildEntries[i].Name,
                   Man.BuildEntries[i].PreBuild, ProjectRoot,
                   ResolveTmpDir(Man), Session.SessionRoot);
+                if Length(Man.BuildEntries[i].PreBuild) > 0 then
+                  RefreshWatchInputs(UseCache);
                 { A default-target probe can run the compiler. Its wrapper
                   may itself come from a prerequisite or this entry's hook. }
                 Plan := PlanBuildEntry(Man, i, CompilerSelection,
                   EntryDrivers[i], SelectedOutputs);
+                { A static query fills unspecified dimensions from the host.
+                  Check the actual default here. A compiler probe cannot
+                  run before the hooks that prepare its wrapper. }
+                if Watching and not Man.BuildEntries[i].HasTarget and
+                  not MatchesWatchHost(EntryDrivers[i], Plan.Request.Target) then
+                  RequireFullWatchBuild;
                 if i = RunIndex then
                 begin
                   RequireRunnableBuild(Plan.Request);
@@ -1974,7 +2014,7 @@ begin
                 Jobs[i] := TLWPTBuildJob.Create(AManifestPath, Man,
                   ManifestContentHash, Man.BuildEntries[i], Plan, ARelease, AClean,
                   Session, WorkerSession, Lease, EntryDrivers[i], Cache,
-                  AUseCache, AVerbose);
+                  UseCache, AVerbose);
                 Lease := nil;
                 States[i] := besRunning;
                 Inc(Running);
@@ -1996,6 +2036,7 @@ begin
             except
               on E: Exception do
               begin
+                MarkWatchSetupError;
                 States[i] := besFailed;
                 CompilerExitCodes[i] := ObservabilityInternalErrorExitCode;
                 Errors[i] := E.Message;
@@ -2135,14 +2176,16 @@ begin
   end;
       if (Result = 0) and ARun then
       begin
+        CheckWatchCancellation;
         Result := RunPublishedBuild(Receipt, AArguments, AForwardedTail);
+        MarkWatchProgramExit;
         ProgramStarted := True;
       end;
     except
       on E: Exception do
       begin
         Result := 1;
-        Inc(Failed);
+        if not WatchCancelled then Inc(Failed);
         raise;
       end;
     end;
@@ -2150,13 +2193,16 @@ begin
     Receipt.Free;
     Cache.Free;
     CompilerSelection.Free;
-    if Result = 0 then ModeStr := 'PASS' else ModeStr := 'FAIL';
-    Write('RESULT ', ModeStr, ' (', Built, ' built, ', Failed,
-      ' failed, ', Skipped, ' skipped');
-    if ProgramStarted then Write('; program exit ', Result);
-    if AVerbose then Write('; elapsed ',
-      FormatElapsedMilliseconds(GetTickCount64 - StartedAt));
-    WriteLn(')');
+    if not WatchCancelled then
+    begin
+      if Result = 0 then ModeStr := 'PASS' else ModeStr := 'FAIL';
+      Write('RESULT ', ModeStr, ' (', Built, ' built, ', Failed,
+        ' failed, ', Skipped, ' skipped');
+      if ProgramStarted then Write('; program exit ', Result);
+      if AVerbose then Write('; elapsed ',
+        FormatElapsedMilliseconds(GetTickCount64 - StartedAt));
+      WriteLn(')');
+    end;
   end;
 end;
 

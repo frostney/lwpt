@@ -72,7 +72,8 @@ uses
   {$ENDIF}
   SysUtils,
 
-  LWPT.Command.Common;
+  LWPT.Command.Common,
+  LWPT.WatchState;
 
 function ForwardedProgramTail(const ACount: Integer): UnicodeString;
 {$IFDEF MSWINDOWS}
@@ -225,7 +226,7 @@ begin
     already hold the process-handle setup guard. }
   FTerminalOwner := 0;
   FStartsInForeground := False;
-  if not (poUsePipes in Options) and Assigned(OnForkEvent) then
+  if not Watching and not (poUsePipes in Options) and Assigned(OnForkEvent) then
   begin
     { A background launch must not steal the terminal. Still observe
       SIGTTIN and hand it over if the shell later foregrounds the job. }
