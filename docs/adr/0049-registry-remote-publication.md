@@ -662,7 +662,7 @@ The implementation PR applies these amendments; this ADR does not.
 - **AGENTS.md, "Network operations are explicit".** Add: "`lwpt registry
   publish` uploads to the origin named on its command line and is the only
   toolkit command that sends credentials
-  ([ADR-0049](./docs/adr/0049-registry-remote-publication.md)).
+  ([ADR-0049](./0049-registry-remote-publication.md)).
   `lwpt registry serve` also accepts authenticated publication on origins
   with an active token."
 - **AGENTS.md, subcommand list.** The list becomes

@@ -39,6 +39,7 @@ Pinned tool versions, environment variables, lint/format/test commands, OpenSSL 
 
 | Tool | Pinned for v1 | Verify with |
 | --- | --- | --- |
+| Node.js for the website | 24.18.0 | `node --version` in `website/` |
 | FreePascal | 3.2.2 | `fpc -iV` |
 | InstantFPC | bundled with FPC | `instantfpc --help` |
 | Lefthook | 2.x | `lefthook version` |
@@ -47,6 +48,27 @@ Pinned tool versions, environment variables, lint/format/test commands, OpenSSL 
 | OpenSSL (Unix-not-Darwin only) | 3.x | `openssl version` on Unix. Windows and macOS never load it: both directions are SChannel / SecureTransport (per [ADR-0033](../adr/0033-schannel-server-tls-accept-on-windows.md) and [ADR-0016](../adr/0016-tls-backend-per-platform.md)). The CI PE-import guard keeps Windows free of any OpenSSL linkage. |
 
 When you touch code that depends on the version, **verify it live, not from memory.** The Hard Constraint in `AGENTS.md` is explicit about this. If you bump a version, the new pin lives in this file and in the relevant CI workflow.
+
+## Documentation site
+
+The [website](https://frostney.github.io/lwpt/) renders the checked-out
+documentation. Edit guides in `docs/` and web presentation in `website/`.
+Use the Node version in [the version file](../../website/.node-version).
+From a Git checkout, run the following commands.
+
+```sh
+cd website
+npm ci
+npm test
+npm run build
+```
+
+The build writes `website/out/` for deployment under `/lwpt/`. It checks
+links against tracked files, so add new guides and link destinations to
+the Git index before building. Search uses the generated local index.
+The site workflow builds on pull requests and deploys from `main`.
+See [ADR-0057](../adr/0057-static-documentation-site.md) for the content
+and deployment decisions.
 
 ## Command completion timing
 

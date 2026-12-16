@@ -107,7 +107,7 @@ These facts decide whether registry entries can extend schema v3:
 - **No registry source kind or consumer configuration.**
 - **No executable contact selection or failover.** The protocol
   specification defines the policy
-  ([Client contact selection and failover](../registry-spec.md#client-contact-selection-and-failover)).
+  ([Client contact selection and failover](../user/registry-spec.md#client-contact-selection-and-failover)).
   The mirror uses exactly one upstream.
 - **Acquisition exists only inside the mirror.** `Synchronize` is coupled to
   the mirror store and its budgets.
