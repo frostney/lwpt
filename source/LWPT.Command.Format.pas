@@ -378,7 +378,7 @@ begin
     Changed := 0;
     Skipped := 0;
     for i := 0 to FinalFiles.Count - 1 do
-      if FormatFile(FinalFiles[i], RunMode, SkipReason) then
+      if FormatFile(FinalFiles[i], RunMode, SkipReason, Man.FormatSortUses) then
       begin
         Inc(Changed);
         if ACheckOnly then

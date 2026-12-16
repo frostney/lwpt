@@ -25,6 +25,7 @@ type
     procedure SetupTests; override;
     procedure TestRegistryEntriesAreComplete;
     procedure TestDefaultsComeFromRegistry;
+    procedure TestDependencyDeclarations;
     procedure TestKnownAndReservedNamesPreserveCaseRules;
     procedure TestStrictRegistryFieldRejectsThroughLoader;
     procedure TestRootOnlyStrictFieldIsIgnoredForDependencies;
@@ -121,6 +122,52 @@ begin
     .ToBe(MANIFEST_DEFAULT_COMPILER_VERSION);
   Expect<string>(ManifestSchemaField(msfVersionPrefix).DefaultValue)
     .ToBe(MANIFEST_DEFAULT_VERSION_PREFIX);
+end;
+
+procedure TManifestSchemaTests.TestDependencyDeclarations;
+var
+  Manifest: TManifest;
+
+  procedure CheckDeclaration(const AName: string;
+    const ASection: TLWPTDependencySection);
+  var
+    i, Count: Integer;
+  begin
+    Count := 0;
+    for i := 0 to High(Manifest.Deps) do
+      if Manifest.Deps[i].Name = AName then
+      begin
+        Inc(Count);
+        Expect<Integer>(Ord(Manifest.Deps[i].DeclaredIn)).ToBe(Ord(ASection));
+      end;
+    Expect<Integer>(Count).ToBe(1);
+  end;
+
+begin
+  ForceDirectories(FScratch + '/packages/member');
+  WriteManifest('packages/member/' + PROGRAM_NAME,
+    '[package]'#10'name = "member"'#10'version = "1.0.0"'#10);
+  ForceDirectories(FScratch + '/packages/explicit');
+  WriteManifest('packages/explicit/' + PROGRAM_NAME,
+    '[package]'#10'name = "explicit"'#10'version = "1.0.0"'#10);
+  Manifest := LoadManifest(WriteManifest('declarations',
+    '[package]'#10'name = "project"'#10
+    + '[dependencies]'#10
+    + 'simple = "./vendor/simple"'#10
+    + 'filtered = { source = "./vendor/filtered", include = ["src/**"] }'#10
+    + 'explicit = "./packages/explicit"'#10
+    + '[workspaces]'#10'include = ["packages/*"]'#10));
+  Expect<Integer>(Length(Manifest.Deps)).ToBe(4);
+  CheckDeclaration('member', dsUnspecified);
+  CheckDeclaration('simple', dsDependencies);
+  CheckDeclaration('filtered', dsDependencies);
+  CheckDeclaration('explicit', dsDependencies);
+  Manifest := LoadManifest(WriteManifest('workspace-declarations',
+    '[package]'#10'name = "project"'#10
+    + '[dependencies]'#10'explicit = "workspace:*"'#10
+    + '[workspaces]'#10'include = ["packages/*"]'#10));
+  CheckDeclaration('member', dsUnspecified);
+  CheckDeclaration('explicit', dsDependencies);
 end;
 
 procedure TManifestSchemaTests.TestKnownAndReservedNamesPreserveCaseRules;
@@ -239,6 +286,8 @@ begin
     TestRegistryEntriesAreComplete);
   Test('parser defaults are declared by the registry',
     TestDefaultsComeFromRegistry);
+  Test('authored dependency declarations stay distinct from implicit workspaces',
+    TestDependencyDeclarations);
   Test('known and reserved section names preserve parser case rules',
     TestKnownAndReservedNamesPreserveCaseRules);
   Test('strict registry field rejects through LoadManifest',

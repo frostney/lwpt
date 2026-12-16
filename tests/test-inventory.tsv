@@ -68,7 +68,7 @@ program	*	source/LWPT.SHA1.Test.pas	1	2
 program	*	source/LWPT.TestArtifactSet.Test.pas	1	9
 program	windows/*	source/LWPT.TestArtifactSet.Test.pas	1	7
 program	*	source/LWPT.TestInventory.Test.pas	1	7
-program	*	source/LWPT.Manifest.Schema.Test.pas	1	7
+program	*	source/LWPT.Manifest.Schema.Test.pas	1	8
 program	*	source/LWPT.ManifestEdit.Test.pas	5	31
 program	*	source/LWPT.Observability.Test.pas	1	6
 program	*	source/LWPT.ObjectStore.Test.pas	1	27
@@ -97,6 +97,7 @@ program	linux/*	source/LWPT.WorkerBudget.Test.pas	1	28
 program	windows/*	source/LWPT.WorkerBudget.Test.pas	1	20
 program	*	tests/e2e/BuildInput.E2E.Test.pas	1	1
 program	*	tests/e2e/DependencyEdit.E2E.Test.pas	1	2
+program	*	tests/e2e/FormatOrder.E2E.Test.pas	1	2
 program	*	tests/e2e/HealthGit.E2E.Test.pas	1	5
 program	*	tests/e2e/Init.E2E.Test.pas	1	2
 program	*	tests/e2e/InstantFPC.E2E.Test.pas	1	1
