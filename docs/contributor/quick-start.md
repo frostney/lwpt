@@ -10,7 +10,7 @@ To install the released toolkit and scaffold another project, follow the
 - **Bootstrap is one command, run once.** `./bootstrap.sh` (or `bootstrap.bat` on Windows) produces `build/lwpt` from `source/lwpt.pas`. After that, `./build/lwpt build` is the canonical build entry point.
 - **No `lwpt install` needed after clone.** Per [ADR-0002](../adr/0002-lwpt-namespace-zero-install.md) every LWPT project commits `.lwpt/modules/` and `.lwpt/archives/`; `fpc @lwpt.cfg <program>.pas` works without LWPT being involved. See the [starter program](../user/consumer-guide.md#scaffold-a-cli-with-a-native-test) for a runnable example.
 - **Two prerequisites:** FPC 3.2.2 (with InstantFPC bundled) and Lefthook for pre-commit hooks. TLS is platform-native in both directions on Windows and macOS (SChannel per [ADR-0016](../adr/0016-tls-backend-per-platform.md) and [ADR-0033](../adr/0033-schannel-server-tls-accept-on-windows.md), SecureTransport on macOS, system OpenSSL on Linux); no DLLs to bundle.
-- **A new test is one `.Test.pas` file.** Add `testing` to `[dependencies]` (or rely on workspace auto-discovery in a monorepo), run `lwpt install` once, then write `program <Name>.Test;` files using `TestingPascalLibrary`. `lwpt test` discovers and runs them.
+- **A new test is one `.Test.pas` file.** Add `testing` to `[dev-dependencies]` (or rely on workspace auto-discovery in a monorepo), run `lwpt install` once, then write `program <Name>.Test;` files using `TestingPascalLibrary`. `lwpt test` discovers and runs them.
 - **Pre-commit auto-formats.** `lwpt format` and `lwpt agents` run on every commit via Lefthook and re-stage any rewrites (`stage_fixed: true`). The heavyweight gates (`lwpt build`, `lwpt test`, `lwpt format --check`, `lwpt agents --check`) run on the PR workflow in CI. Install the local hook once with `lefthook install`.
 
 ## Prerequisites
@@ -228,13 +228,17 @@ Source kinds:
 
 See the [README manifest section](../../README.md#manifest) for an annotated example, [ADR-0009](../adr/0009-source-syntax-and-tag-resolution.md) for the source syntax, and [ADR-0051](../adr/0051-registry-dependency-sources.md) for registry sources.
 
+For a local tool, `./build/lwpt add ../checks --dev` writes the declaration
+under `[dev-dependencies]`. Read [how a project shares dependencies](../user/consumer-guide.md#choose-who-needs-a-package)
+before moving an existing declaration.
+
 ## Writing a test
 
 `TestingPascalLibrary` lives in the `testing` workspace package; add it to your manifest (or rely on the auto-discovery glob in a monorepo) and run install:
 
 ```toml
 # lwpt.toml — non-monorepo consumer
-[dependencies]
+[dev-dependencies]
 testing = { source = "frostney/lwpt", version = "0.8.0", include = ["packages/testing/**"] }
 ```
 
