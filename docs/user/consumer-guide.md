@@ -313,8 +313,10 @@ tool used only when developing the project. Both sections accept the same
 sources, version constraints and file filters. Each name can occur only
 once across them, even with different capitalization.
 
-A local install includes both sections of the root and every workspace
-discovered by the root. Every package brings its regular dependencies, even
+A local install includes both sections of the root and each selected
+workspace member. An explicit dependency on a different directory under
+the same name replaces the discovered member and leaves its development
+tools out. Every package brings its regular dependencies, even
 when that package is a test tool. A package you consume does not bring its
 own test tools. Two local packages that require incompatible versions still
 conflict. The project has one version per name and one `lwpt.cfg`.
@@ -419,6 +421,28 @@ The lock records the selected tree in `computedHash`. Filtering leaves the
 download and its `archiveHash` intact. See
 [ADR-0058](../adr/0058-package-file-selection.md) for the selection policy.
 
+## Restore the compiler search paths
+
+First check `lwpt install --help` for “generated compiler paths” on the
+local and CI binaries. The 0.11.0 release pinned in the Actions example
+predates this check. Regenerate and compare the paths separately on that
+release, or use a build with the check.
+
+Run `lwpt install --frozen` in CI. If it reports a missing or stale
+response file, review the manifest and lock. Restore any missing archives
+and proofs from version control, then run `lwpt install --offline` with
+the local sources available. Review the generated file, repeat the check
+and commit it. Include any referenced
+[platform-specific units](./build-system.md#platform-specific-units).
+Project install hooks run even in frozen mode.
+
+With the default filename, a program with no build-specific flags or
+hooks can use `fpc @lwpt.cfg main.pas` directly. For
+`cfg-file = "custom.cfg"`, run `fpc @custom.cfg main.pas` instead.
+Older custom files may need a one-time offline refresh of their header.
+See the [comparison rules](../contributor/compatibility.md#reading-and-restoring-generated-state)
+and the [limits on duplicate unit names](../contributor/compatibility.md#what-a-project-owns).
+
 ## Upgrade from LWPT 0.7.0 or earlier
 
 LWPT 0.8.0 and later read only schema-v4 lockfiles, and 0.7.0 and earlier
@@ -445,7 +469,11 @@ from. Upgrade in this order, in one commit:
    ([ADR-0054](../adr/0054-install-prunes-replaced-archives.md)).
 4. Run `lwpt install --frozen`, and `lwpt agents` if the project keeps the
    generated `AGENTS.md` block, then commit `lwpt.toml`, `lwpt.lock`,
-   `lwpt.cfg`, and `.lwpt/`.
+   the configured FPC response file (`lwpt.cfg` unless `cfg-file`
+   selects another path), and `.lwpt/`. Include any new generation under
+   `.lwpt/variants/` referenced by the file. Even a comment can change.
+   Older releases wrote the default filename into custom response files,
+   and frozen verification checks the generated header too.
 
 If the manifest was already changed, or an archive the lock names was
 deleted, `lwpt repair` stops before its cache maintenance and names the
