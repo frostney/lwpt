@@ -12,7 +12,8 @@ uses
   SysUtils,
 
   LWPT.Core,
-  LWPT.Manifest;
+  LWPT.Manifest,
+  LWPT.PackageFiles;
 
 type
   TResolved = record
@@ -167,6 +168,8 @@ function  RunInstallTransaction(const AContext: TManifestContext; const AMode: T
   Mutation snapshots use ParseLockfile, which runs the same
   CheckLockfileSchema gate before hooks (ADR-0052). }
 procedure RequireProjectLockfileSchema(const AContext: TManifestContext);
+function PreviewPackageFiles(const AContext: TManifestContext;
+  const AName: string): TLWPTPackagePreview;
 function  LoadMutationContext(const APath: string;
   out AMutation: TLWPTManifestMutation): TManifestContext;
 { Always prune by lockfile diff. Nil lines leave the manifest untouched. }
@@ -3124,27 +3127,29 @@ end;
   removed on every path: the archive is copied there and verified against
   the signed record before extraction, so the extractor's intermediate tar
   never touches committed archive storage, which may be read-only. }
-procedure VerifyRederivedRegistryTree(const AArchive, ATmpRoot, AInstalled,
-  ALockHash: string; const APackage: TLWPTRegistryPackage;
-  const ADep: TDependency);
+procedure StageCommittedArchive(const AArchive, AScratch: string;
+  const ALock: TResolved; const APackage: TLWPTRegistryPackage;
+  const ADep: TDependency; const APreview: PLWPTPackagePreview);
 var
   Stream: TLWPTProtectedFileStream;
-  Scratch, Copied, Tree, Rederived, Installed, Difference: string;
+  Copied, Tree, Mode, Digest: string;
 begin
+  if APreview = nil then Mode := '[frozen] ' else Mode := '[preview] ';
   if not LongPathFileExists(AArchive) then
-    raise EVerifyError.CreateFmt('[frozen] committed archive for "%s" is '
+    raise EVerifyError.CreateFmt(Mode + 'committed archive for "%s" is '
       + 'missing at %s. Restore it from version control or run `%s install`.',
-      [APackage.Name, AArchive, PROGRAM_NAME]);
-  { Short names keep the scratch tree inside the legacy Windows path limit
-    in deep projects. }
-  Scratch := MakeTmpPath(ATmpRoot, 'fz');
-  try
-    LongPathForceDirectories(Scratch);
-    Copied := Scratch + '/a.tgz';
-    Tree := Scratch + '/t';
-    if not CopyFileContent(AArchive, Copied) then
-      raise EVerifyError.CreateFmt('[frozen] cannot read the committed '
-        + 'archive for "%s" at %s', [APackage.Name, AArchive]);
+      [ADep.Name, AArchive, PROGRAM_NAME]);
+  LongPathForceDirectories(AScratch);
+  Copied := AScratch + '/a.tgz';
+  Tree := AScratch + '/t';
+  if not CopyFileContent(AArchive, Copied) then
+    raise EVerifyError.CreateFmt(Mode + 'cannot read the committed '
+      + 'archive for "%s" at %s', [ADep.Name, AArchive]);
+  if ALock.ArchiveHash = '' then
+    raise EVerifyError.CreateFmt(Mode + 'no locked archive hash for "%s"',
+      [ADep.Name]);
+  if ADep.SrcKind = skRegistry then
+  begin
     Stream := OpenProtectedFileStream(Copied, fmOpenRead or fmShareDenyNone);
     try
       VerifyRegistryArtifact(APackage, Stream);
@@ -3152,39 +3157,58 @@ begin
       Stream.Free;
     end;
     {$IFDEF INSTALL_TESTING}
-    { A file where the tree goes: extraction fails after decompression. }
     if TestSeamValue('FAIL_REGISTRY_REDERIVE') = '1' then
       TFileStream.Create(Tree, fmCreate).Free;
     {$ENDIF}
-    try
-      ExtractArchive(Copied, Tree, '');
-    except
-      on E: Exception do
-        raise EExtractError.CreateFmt(
-          '[frozen] extract failed for "%s" from %s: %s',
-          [APackage.Name, AArchive, E.Message]);
-    end;
+  end;
+  Digest := 'sha256:' + SHA256File(Copied);
+  EnsureLockedArchiveIdentity(ADep.Name, Mode + 'archive bytes changed',
+    ALock.ArchiveHash, Digest, 'Restore the committed archive.');
+  if APreview <> nil then APreview^.ArchiveHash := Digest;
+  try
+    ExtractArchive(Copied, Tree, '');
+  except
+    on E: Exception do
+      raise EExtractError.CreateFmt(
+        Mode + 'extract failed for "%s" from %s: %s',
+        [ADep.Name, AArchive, E.Message]);
+  end;
+  if ADep.SrcKind = skRegistry then
     RequireRegistryManifestIdentity(APackage.Name, APackage.Version, Tree);
-    ApplyIncludeExclude(Tree, ADep.IncludeGlobs, ADep.ExcludeGlobs);
+  ApplyIncludeExclude(Tree, ADep.IncludeGlobs, ADep.ExcludeGlobs, APreview);
+end;
+
+procedure VerifyRederivedArchiveTree(const AArchive, ATmpRoot, AInstalled: string;
+  const ALock: TResolved; const APackage: TLWPTRegistryPackage;
+  const ADep: TDependency);
+var
+  Scratch, Tree, Rederived, Installed, Difference, Kind: string;
+begin
+  Scratch := MakeTmpPath(ATmpRoot, 'fz');
+  try
+    StageCommittedArchive(AArchive, Scratch, ALock, APackage, ADep, nil);
+    Tree := Scratch + '/t';
+    if ADep.SrcKind = skRegistry then Kind := 'proof-authenticated'
+    else Kind := 'committed';
     Rederived := HashTree(Tree);
     Installed := HashTree(AInstalled);
     Difference := '';
-    if (Rederived <> ALockHash) or (Installed <> Rederived) then
+    if (Rederived <> ALock.Hash) or (Installed <> Rederived) then
     begin
       Difference := ModuleTreeDifference(Tree, AInstalled);
       if Difference = '' then
         Difference := 'tree hash ' + Rederived + ', installed ' + Installed
-          + ', lockfile ' + ALockHash
+          + ', lockfile ' + ALock.Hash
       else
         Difference := Difference + '; tree hash ' + Rederived
-          + ', lockfile ' + ALockHash;
+          + ', lockfile ' + ALock.Hash;
     end;
     if Difference <> '' then
       raise EVerifyError.CreateFmt(
         '[frozen] module tree of "%s" differs from the tree re-derived from '
-        + 'its proof-authenticated archive (%s). Restore %s from version '
+        + 'its %s archive (%s). Restore %s from version '
         + 'control, or run `%s install --offline` to restore it from the '
-        + 'archive.', [APackage.Name, Difference, AInstalled, PROGRAM_NAME]);
+        + 'archive.', [ADep.Name, Kind, Difference, AInstalled, PROGRAM_NAME]);
   finally
     if LongPathDirectoryExists(Scratch) then WipeDir(Scratch);
   end;
@@ -3195,11 +3219,11 @@ end;
   under the dependency's include/exclude policy. Its HashTree is the
   computedHash an install of the source at this moment records. }
 procedure StageLocalSourceTree(const ASource, ATarget: string;
-  const ADep: TDependency);
+  const ADep: TDependency; const APreview: PLWPTPackagePreview = nil);
 begin
   LongPathForceDirectories(ATarget);
   CopyDirTree(ASource, ATarget);
-  ApplyIncludeExclude(ATarget, ADep.IncludeGlobs, ADep.ExcludeGlobs);
+  ApplyIncludeExclude(ATarget, ADep.IncludeGlobs, ADep.ExcludeGlobs, APreview);
 end;
 
 { --frozen: a local or workspace module is a snapshot of a live source, so
@@ -4911,9 +4935,7 @@ begin
             end;
           end;
         end;
-        if (Archive = '') and LongPathDirectoryExists(UnitDir)
-           and ((Length(R.Nodes[idx].Dep.IncludeGlobs) > 0)
-             or (Length(R.Nodes[idx].Dep.ExcludeGlobs) > 0)) then
+        if (Archive = '') and LongPathDirectoryExists(UnitDir) then
           ApplyIncludeExclude(UnitDir,
             R.Nodes[idx].Dep.IncludeGlobs,
             R.Nodes[idx].Dep.ExcludeGlobs);
@@ -7060,24 +7082,23 @@ begin
           MatchWorkspaceSource(Man.Workspaces, AContext.ProjectRoot,
             R.Nodes[i].Dep, LocalMember));
       end;
-      { A registry node's installed tree is authenticated, not only its
-        archive: the tree re-derived from the proof-authenticated archive
-        under the declared extraction policy must equal both the installed
-        tree and computedHash, which is unsigned (ADR-0051 decision 4). }
+      { A tree and its lock hash may agree while both reflect an old
+        extraction policy. Recompute the selection from committed bytes.
+        Registry packages also require their complete signed proof. }
       for i := 0 to High(Resolved) do
       begin
-        if Resolved[i].SrcKind <> skRegistry then Continue;
-        { Every check again for this node, never a record lookup alone. }
-        RegistryPackage := Locked.Verify(Resolved[i].Name,
-          Resolved[i].RegistryOrigin);
+        if Resolved[i].SrcKind = skLocal then Continue;
+        RegistryPackage := Default(TLWPTRegistryPackage);
+        if Resolved[i].SrcKind = skRegistry then
+          RegistryPackage := Locked.Verify(Resolved[i].Name,
+            Resolved[i].RegistryOrigin);
         FrozenLock := Default(TResolved);
         for k := 0 to High(LockEntries) do
           if SameText(LockEntries[k].Name, Resolved[i].Name) then
             FrozenLock := LockEntries[k];
-        VerifyRederivedRegistryTree(ArchivePathForRef(ArchivesRoot,
-          Resolved[i].Name, skRegistry, RegistryPackage.Version), TmpRoot,
-          R.Nodes[i].UnitDir, FrozenLock.Hash, RegistryPackage,
-          R.Nodes[i].Dep);
+        VerifyRederivedArchiveTree(ArchivePathForRef(ArchivesRoot,
+          Resolved[i].Name, FrozenLock.SrcKind, FrozenLock.Version), TmpRoot,
+          R.Nodes[i].UnitDir, FrozenLock, RegistryPackage, R.Nodes[i].Dep);
       end;
       WriteLn('[frozen] ', Length(Resolved),
               ' packages verified against ', LWPT.Core.LOCKFILE,
@@ -7271,6 +7292,146 @@ procedure RequireProjectLockfileSchema(const AContext: TManifestContext);
 begin
   RequireCurrentLockfileSchema(ResolveProjectPath(AContext.ProjectRoot,
     LWPT.Core.LOCKFILE));
+end;
+
+function PreviewDependency(const AManifest: TManifest;
+  const AName: string): TDependency;
+var
+  Dep: TDependency;
+begin
+  for Dep in AManifest.Deps do
+    if SameText(Dep.Name, AName) then
+    begin
+      NormalizeWorkspaceDependency(Dep, AManifest.Name,
+        AManifest.Workspaces, Result);
+      Exit;
+    end;
+  raise EManifestError.CreateFmt(
+    'no direct dependency or workspace named "%s"', [AName]);
+end;
+
+procedure PreviewLockedArchive(const AContext: TManifestContext;
+  const ADep: TDependency; const AScratch: string;
+  var APreview: TLWPTPackagePreview);
+var
+  Consumer: TLWPTRegistryConsumer;
+  Locked: TLockedRegistry;
+  Package: TLWPTRegistryPackage;
+  Entry: TResolved;
+  Entries: TResolvedArray;
+  Manifest: TManifest;
+  Archives, LockPath, Identity: string;
+  Dep, Source: TDependency;
+  Index: Integer;
+begin
+  Manifest := AContext.Manifest;
+  LockPath := ResolveProjectPath(AContext.ProjectRoot, LWPT.Core.LOCKFILE);
+  Archives := ResolveProjectPath(AContext.ProjectRoot, ResolveArchivesDir(Manifest));
+  Entries := LoadLockfile(LockPath);
+  Entry := Default(TResolved);
+  for Index := 0 to High(Entries) do
+    if SameText(ADep.Name, Entries[Index].Name) then
+      Entry := Entries[Index];
+  if (Entry.Name = '') or (Entry.SrcKind <> ADep.SrcKind) then
+    raise EVerifyError.CreateFmt(
+      'preview of "%s" needs a matching committed archive and lock entry',
+      [ADep.Name]);
+
+  Dep := ADep;
+  Package := Default(TLWPTRegistryPackage);
+  if Dep.SrcKind = skRegistry then
+  begin
+    Consumer := TLWPTRegistryConsumer.Create(Manifest,
+      LoadRegistryLockTables(LockPath, False), Archives);
+    try
+      Consumer.NetworkFree := True;
+      AssignLockedRegistryIdentities(Consumer, Manifest, Entries);
+      Locked := TLockedRegistry.Create(Consumer, Manifest, Entries, Archives,
+        '', '[preview]');
+      try
+        Dep.RegistryOrigin := Locked.Origin(Dep, Manifest.Name);
+        Package := Locked.Verify(Dep.Name, Dep.RegistryOrigin);
+      finally
+        Locked.Free;
+      end;
+    finally
+      Consumer.Free;
+    end;
+  end;
+  { An author may be editing the consumer filters. Preview the locked
+    revision using today's filters, never the archive of another source. }
+  Source := Dep;
+  Source.IncludeGlobs := nil;
+  Source.ExcludeGlobs := nil;
+  Identity := CanonicalDependencyIdentity(Source, Manifest.CustomSources,
+    AContext.ProjectRoot);
+  if (Entry.SourceIdentity <> Identity)
+     and (Pos(Identity + '|include=', Entry.SourceIdentity) <> 1)
+     and (Pos(Identity + '|exclude=', Entry.SourceIdentity) <> 1)
+     and not ((Entry.SourceIdentity = '') and (Entry.SrcOriginal = Dep.SrcOriginal)) then
+    raise EVerifyError.CreateFmt(
+      'preview of "%s" cannot use an archive from a different source', [Dep.Name]);
+  APreview.ResolvedRef := Entry.Version;
+  StageCommittedArchive(ArchivePathForRef(Archives, Entry.Name,
+    Entry.SrcKind, Entry.Version), AScratch, Entry, Package, Dep, @APreview);
+end;
+
+function PreviewTempInside(const ARoot, AParent: string): Boolean;
+var
+  Current, Parent: string;
+begin
+  if PathContains(ARoot, AParent) then Exit(True);
+  {$IFDEF UNIX}
+  Current := ResolvedRealPath(AParent);
+  {$ELSE}
+  Current := ExpandFileName(AParent);
+  {$ENDIF}
+  if Current = '' then Exit(True);
+  repeat
+    if PathsReferToSameObject(ARoot, Current) then Exit(True);
+    Parent := ExtractFileDir(ExcludeTrailingPathDelimiter(Current));
+    if (Parent = '') or (Parent = Current) then Break;
+    Current := Parent;
+  until False;
+  Result := False;
+end;
+
+function PreviewPackageFiles(const AContext: TManifestContext;
+  const AName: string): TLWPTPackagePreview;
+var
+  Dep: TDependency;
+  Scratch, Source, Tree, Parent: string;
+begin
+  RequireProjectLockfileSchema(AContext);
+  Result := Default(TLWPTPackagePreview);
+  Dep := PreviewDependency(AContext.Manifest, AName);
+  Result.Name := Dep.Name;
+  Parent := GetTempDir(False);
+  if (Parent = '') or not LongPathDirectoryExists(Parent)
+     or PreviewTempInside(AContext.ProjectRoot, Parent) then
+    raise EVerifyError.Create('preview needs a temporary directory outside the project');
+  Parent := ExpandFileName(Parent);
+  if Dep.SrcKind = skLocal then
+  begin
+    Source := ResolveProjectPath(AContext.ProjectRoot, Dep.SrcLocator);
+    if not LongPathDirectoryExists(Source) then
+      raise EVerifyError.CreateFmt('missing source directory for "%s" at %s',
+        [Dep.Name, Source]);
+    if PreviewTempInside(Source, Parent) then
+      raise EVerifyError.Create('preview needs a temporary directory outside the source');
+  end;
+  Scratch := MakeTmpPath(Parent, PROGRAM_NAME + '-preview');
+  if not LongPathCreateDir(Scratch) then
+    raise EVerifyError.CreateFmt('cannot create preview directory "%s"', [Scratch]);
+  try
+    Tree := Scratch + '/t';
+    if Dep.SrcKind = skLocal then
+      StageLocalSourceTree(Source, Tree, Dep, @Result)
+    else PreviewLockedArchive(AContext, Dep, Scratch, Result);
+    Result.ComputedHash := HashTree(Tree);
+  finally
+    WipeDir(Scratch);
+  end;
 end;
 
 procedure RecoverInterruptedInstall(const AContext: TManifestContext);

@@ -52,6 +52,7 @@ type
     procedure TestInterruptedInstallPruneIsRepaired;
     procedure TestInterruptedPruneOfAliasedArchiveIsRepaired;
     procedure TestInterruptedPruneOfAliasedLinkIsRepaired;
+    procedure TestArchiveSelection;
     procedure TestUnchangedWorkspaceInstallPrunesNothing;
     procedure TestAbsentCaseVariantDoesNotHideReplacedArchive;
     procedure TestVerifiedArchiveCacheReusesLockedBytesAcrossProjects;
@@ -2043,8 +2044,79 @@ begin
   Expect<Integer>(Run.ExitCode).ToBe(0);
 end;
 
+procedure TInstallGitGraph.TestArchiveSelection;
+const
+  Dependency = 'shared = "fixture/shared@^1.0.0"'#10;
+var
+  Root, Source, Archive, Installed, Hash, Locked, Bytes: string;
+  Entries: TByteArrays;
+  Run: TLwptResult;
+begin
+  Root := FScratch + '/archive-preview';
+  FCacheRoot := FScratch + '/archive-preview-cache';
+  WriteRoot(Root, 'consumer', Dependency);
+  WriteRefs('shared', 'tag|v1.0.0|' + SHARED_COMMIT + '|'#10);
+  SetLength(Entries, 4);
+  Entries[0] := MakeRegularFileEntry('shared/lwpt.toml', BytesOf(
+    '[package]'#10'name = "shared"'#10'version = "1.0.0"'#10'units = ["source"]'#10));
+  Entries[1] := MakeRegularFileEntry('shared/source/shared.pas',
+    BytesOf('unit shared; interface implementation end.'#10));
+  Entries[2] := MakeRegularFileEntry('shared/docs/readme', BytesOf('example'#10));
+  { Put the ignore file last so archive order cannot affect the outcome. }
+  Entries[3] := MakeRegularFileEntry('shared/.lwptignore',
+    BytesOf('docs/**'#10'lwpt.toml'#10'.lwptignore'#10));
+  Source := FFixtureRoot + '/archives/shared/' + SHARED_COMMIT + '.tar.gz';
+  ForceDirectories(ExtractFileDir(Source));
+  WriteBytesToFile(Source, Gzip(BuildTar(Entries)));
+  Bytes := ReadBinaryFile(Source);
+  Archive := Root + '/.lwpt/archives/shared-v1.0.0.tar.gz';
+  Installed := Root + '/.lwpt/modules/shared';
+  WriteTextFile(FFixtureRoot + '/requests.log', '');
+  Run := RunInstall(Root, ['install', '--preview', 'shared']);
+  Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
+  Expect<string>(Trim(ReadText(FFixtureRoot + '/requests.log'))).ToBe('');
+  Run := RunInstall(Root, ['install']);
+  DumpRunFailure('archive selection', Run, 0);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  Expect<string>(ReadBinaryFile(Archive)).ToBe(Bytes);
+  Expect<Boolean>(FileExists(Installed + '/.lwptignore')).ToBe(True);
+  Expect<Boolean>(FileExists(Installed + '/lwpt.toml')).ToBe(True);
+  Expect<Boolean>(DirectoryExists(Installed + '/docs')).ToBe(False);
+  Locked := ReadBinaryFile(Root + '/lwpt.lock');
+  Hash := HashTree(Installed);
+  Expect<Boolean>(Pos('computedHash = "' + Hash + '"', Locked) > 0).ToBe(True);
+  Run := RunInstall(Root, ['install']);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  Expect<string>(ReadBinaryFile(Root + '/lwpt.lock')).ToBe(Locked);
+  WriteTextFile(FFixtureRoot + '/requests.log', '');
+  WriteTextFile(Installed + '/foreign.txt', 'not an input');
+  Run := RunInstall(Root, ['install', '--preview', 'shared', '--json']);
+  DumpRunFailure('locked preview', Run, 0);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  Expect<Boolean>(Pos('"computedHash":"' + Hash + '"', Run.Stdout) > 0).ToBe(True);
+  Expect<Boolean>(Pos('"archiveHash":"sha256:' + SHA256File(Archive) + '"',
+    Run.Stdout) > 0).ToBe(True);
+  Expect<Integer>(Pos('foreign.txt', Run.Stdout)).ToBe(0);
+  Expect<Boolean>(FileExists(Installed + '/foreign.txt')).ToBe(True);
+  Expect<Boolean>(RunInstall(Root, ['install', '--frozen']).ExitCode <> 0).ToBe(True);
+  RecursiveDelete(Installed);
+  Expect<Integer>(RunInstall(Root, ['install', '--offline']).ExitCode).ToBe(0);
+  Expect<Integer>(RunInstall(Root, ['install', '--frozen']).ExitCode).ToBe(0);
+  Expect<string>(HashTree(Installed)).ToBe(Hash);
+  Expect<string>(ReadBinaryFile(Root + '/lwpt.lock')).ToBe(Locked);
+  Expect<string>(ReadBinaryFile(Archive)).ToBe(Bytes);
+  WriteRoot(Root, 'consumer', 'shared = "fixture/other@^1.0.0"'#10);
+  Expect<Boolean>(RunInstall(Root, ['install', '--preview', 'shared']).ExitCode <> 0).ToBe(True);
+  WriteRoot(Root, 'consumer', Dependency);
+  WriteTextFile(Archive, 'changed');
+  Expect<Boolean>(RunInstall(Root, ['install', '--preview', 'shared']).ExitCode <> 0).ToBe(True);
+  Expect<string>(Trim(ReadText(FFixtureRoot + '/requests.log'))).ToBe('');
+end;
+
 procedure TInstallGitGraph.SetupTests;
 begin
+  Test('apply author rules to committed archive bytes across install modes',
+    TestArchiveSelection);
   Test('multi-round SemVer graph rejects pairwise overlap with '
     + 'globally empty intersection before publication',
     TestMultiRoundGlobalConflictPublishesNothing);

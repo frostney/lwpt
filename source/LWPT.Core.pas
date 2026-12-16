@@ -88,7 +88,6 @@ function  TomlInt(ANode: TTOMLNode; const AKey: string; ADefault: Int64): Int64;
 function  MatchPathGlob(const APath, APattern: string): Boolean;
 function  CanonicalPathGlob(const AGlob: string): string;
 procedure CanonicalizePathGlobs(var AGlobs: TStringArray);
-procedure ApplyIncludeExclude(const ARoot: string; const AIncludes, AExcludes: TStringArray);
 
 { Long-path-safe filesystem primitives (#347). Toolkit state nests 64-hex
   names (registry proofs, rollback copies of modules and proofs), so a deep
@@ -882,61 +881,6 @@ begin
   finally
     Canonical.Free;
   end;
-end;
-
-{ Apply [dependencies].<name>.include / .exclude globs against the
-  freshly-extracted modules tree under ARoot. Files outside the
-  include set OR inside the exclude set are deleted; empty dirs are
-  reaped after the file pass. ARoot itself is never deleted. }
-function PathMatchesAny(const ARelPath: string;
-  const AGlobs: TStringArray): Boolean;
-var i: Integer;
-begin
-  for i := 0 to High(AGlobs) do
-    if MatchPathGlob(ARelPath, AGlobs[i]) then Exit(True);
-  Result := False;
-end;
-
-procedure ApplyIncludeExclude(const ARoot: string;
-  const AIncludes, AExcludes: TStringArray);
-
-  function ShouldKeep(const ARelPath: string): Boolean;
-  begin
-    Result := True;
-    if (Length(AIncludes) > 0) and not PathMatchesAny(ARelPath, AIncludes) then
-      Exit(False);
-    if PathMatchesAny(ARelPath, AExcludes) then
-      Exit(False);
-  end;
-
-  function WalkAndPrune(const ADir, ARelDir: string): Integer;
-  var Entries: TLWPTDirectoryEntries; i: Integer; Base, RelPath, Full: string;
-  begin
-    Result := 0;
-    Base := IncludeTrailingPathDelimiter(ADir);
-    Entries := ListDirectoryEntries(ADir, '*', faAnyFile);
-    for i := 0 to High(Entries) do
-    begin
-      if ARelDir = '' then RelPath := Entries[i].Name
-      else RelPath := ARelDir + '/' + Entries[i].Name;
-      Full := Base + Entries[i].Name;
-      if (Entries[i].Attr and faDirectory) <> 0 then
-      begin
-        if WalkAndPrune(Full, RelPath) = 0 then
-          LongPathRemoveDir(Full)
-        else
-          Inc(Result);
-      end
-      else if ShouldKeep(RelPath) then
-        Inc(Result)
-      else
-        LongPathDeleteFile(Full);
-    end;
-  end;
-
-begin
-  if (Length(AIncludes) = 0) and (Length(AExcludes) = 0) then Exit;
-  WalkAndPrune(ARoot, '');
 end;
 
 function CopyFileContent(const ASrc, ADst: string): Boolean;

@@ -34,6 +34,7 @@ uses
   LWPT.GitProtocol,
   LWPT.Install,
   LWPT.Manifest,
+  LWPT.PackageFiles,
   LWPT.Registry.Consumer,
   TestingPascalLibrary,
   Tests.ProcessSupport,

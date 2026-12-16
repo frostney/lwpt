@@ -191,10 +191,14 @@ end;
 function HandleInstall(const APositionals: TStringList;
   const AOptions: TOptionArray): Integer;
 var
-  Frozen, Offline, AcceptMovedTags : Boolean;
+  Frozen, Offline, AcceptMovedTags, Preview, JSON: Boolean;
+  Name: string;
   i : Integer;
 begin
   if RejectUnexpectedPositionals('install', APositionals) then Exit(1);
+  Name := '';
+  Preview := False;
+  JSON := False;
   Frozen := False;
   Offline := False;
   AcceptMovedTags := False;
@@ -207,7 +211,25 @@ begin
       Offline := True
     else if SameText(AOptions[i].LongName, 'accept-moved-tags')
        and AOptions[i].Present then
-      AcceptMovedTags := True;
+      AcceptMovedTags := True
+    else if AOptions[i].Present and SameText(AOptions[i].LongName, 'json') then
+      JSON := True
+    else if AOptions[i].Present and SameText(AOptions[i].LongName, 'preview') then
+    begin
+      Preview := True;
+      Name := TStringOption(AOptions[i]).ValueOr('');
+    end;
+  if JSON and not Preview then
+  begin
+    WriteLn(ErrOutput, ErrPrefix('install'), '--json requires --preview');
+    Exit(1);
+  end;
+  if Preview and ((Trim(Name) = '') or Frozen or Offline or AcceptMovedTags) then
+  begin
+    WriteLn(ErrOutput, ErrPrefix('install'),
+      '--preview requires a dependency name and accepts only --json');
+    Exit(1);
+  end;
   if Frozen and Offline then
   begin
     WriteLn(ErrOutput, ErrPrefix('install'),
@@ -223,7 +245,8 @@ begin
     Exit(1);
   end;
   try
-    CmdInstall(MANIFEST_FILE, Frozen, Offline, AcceptMovedTags);
+    if Preview then CmdInstallPreview(MANIFEST_FILE, Name, JSON)
+    else CmdInstall(MANIFEST_FILE, Frozen, Offline, AcceptMovedTags);
     Result := 0;
   except
     on E: Exception do
@@ -953,7 +976,7 @@ begin
     Registry.OnCommandPrepared := @PrepareCommandOutput;
     Registry.OnCommandCompleted := @ReportCommandCompletion;
 
-    SetLength(InstallOpts, 3);
+    SetLength(InstallOpts, 5);
     InstallOpts[0] := TFlagOption.Create('frozen',
       'Verify the lockfile and committed state without network access; never '
       + 'update them');
@@ -961,9 +984,13 @@ begin
       'Restore locked dependency state without network access');
     InstallOpts[2] := TFlagOption.Create('accept-moved-tags',
       'Re-pin locked tags that now point at a different commit (after review)');
+    InstallOpts[3] := TStringOption.Create('preview',
+      'Show files selected from a direct dependency or workspace without installing');
+    InstallOpts[4] := TFlagOption.Create('json',
+      'Emit the file preview as a machine-readable document');
     Registry.Add(TSubcommand.Create('install',
       'Resolve and fetch dependencies',
-      '[--frozen] [--offline] [--accept-moved-tags]',
+      '[--frozen] [--offline] [--accept-moved-tags] [--preview <name> [--json]]',
       @HandleInstall, InstallOpts));
 
     SetLength(AddOpts, 1);

@@ -267,6 +267,67 @@ Commit the manifest, generated lockfile/configuration, and dependency snapshots
 according to the [dependency state contract](../contributor/architecture.md#lwpt-layout).
 Generated state belongs to `lwpt install`; do not hand-edit its contents.
 
+## Choose the files a package installs
+
+As a package author, add a file named exactly `.lwptignore` at the root of
+the package. For Git dependencies this is the archive root. For a local
+dependency or workspace member it is the directory being copied. For example,
+this file omits native tests and the fixtures under `tests/`.
+
+```text
+# Consumers don't need the test suite.
+**/*.Test.pas
+tests/fixtures/**
+```
+
+Save the file as UTF-8. Use one case-sensitive LWPT glob per line, relative to that root. A `*`
+matches within one path segment, `?` matches one byte and a segment of
+`**` spans zero or more segments. Write `docs/**` to omit all files under
+`docs/`. LWPT trims surrounding whitespace, skips empty lines and lines
+starting with `#`, and rejects leading `!`. Nested ignore files have no
+effect. Exclusions do not change the author's own builds or test discovery.
+
+With an author file present, LWPT keeps the root `.lwptignore` and
+`lwpt.toml`. For other files, it applies the author's exclusions, then
+the consumer's `include` list if present, then the consumer's `exclude`
+list. An include cannot bring back an ignored file. Without a root
+`.lwptignore`, existing consumer filters keep their original meaning.
+
+### Preview a dependency
+
+For a direct dependency or workspace member named `kit`, run
+
+```sh
+lwpt install --preview kit
+lwpt install --preview kit --json
+```
+
+Preview reads the current local source or a matching locked archive. It
+uses temporary storage outside the project, skips hooks, performs no network
+requests and leaves the project untouched. For a remote dependency, check
+`resolvedRef` before interpreting the result. Even after a version edit,
+preview describes the committed archive under today's filters. Run a normal
+install to resolve a new revision. Preview does not validate the entire graph.
+
+The `lwpt.package-files` version 1 JSON object contains `name`,
+`resolvedRef`, `archiveHash` (empty for local sources), `computedHash`,
+`hasAuthorRules`, `requiresMigration` and a path-sorted `files` array.
+Each item gives `path`, `included`, `reason` and the matching `pattern`
+or an empty string. Reasons are `protected`, `author-ignore`,
+`outside-include`, `consumer-exclude`, `consumer-include` and `default`.
+
+When `requiresMigration` is true, the preview includes the protected
+manifest. Install stops until you remove a conflicting exclusion or
+add `lwpt.toml` to your include list. Review the dependencies and unit paths
+that the manifest introduces before accepting it. A monorepo consumer that
+needs to omit the root manifest should stay on a compatible revision.
+Repeat the preview, run `lwpt install` and `lwpt install --frozen`, then
+build and test. Commit the updated generated state with the manifest.
+
+The lock records the selected tree in `computedHash`. Filtering leaves the
+download and its `archiveHash` intact. See
+[ADR-0058](../adr/0058-package-file-selection.md) for the selection policy.
+
 ## Upgrade from LWPT 0.7.0 or earlier
 
 LWPT 0.8.0 and later read only schema-v4 lockfiles, and 0.7.0 and earlier

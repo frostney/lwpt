@@ -25,6 +25,8 @@ transition window, and the bootstrap chicken-and-egg story.
 
 ## Consumer help navigation
 
+See [package file selection](../user/consumer-guide.md#choose-the-files-a-package-installs) for `.lwptignore`, consumer filters and `lwpt install --preview`.
+
 The CLI package appends a program-wide `--help` link to every subcommand help
 page, including commands without options. The link uses the consumer-supplied
 program name. This shared renderer keeps LWPT commands and aliases consistent;

@@ -2300,6 +2300,9 @@ begin
     Orphan := PlantOrphan(State, 'stale', 64 * 1024);
     ExpectSuccess('eviction seed', Install(CaseRoot, ['install']));
     Lock := LockText(CaseRoot);
+    ExpectSuccess('registry preview', Install(CaseRoot,
+      ['install', '--preview', 'json', '--json']));
+    Expect<string>(LockText(CaseRoot)).ToBe(Lock);
     Checkpoint := LockTableValue(Lock, 'checkpoint');
     Signature := LockTableValue(Lock, 'signature');
     Snapshot := LockTableValue(Lock, 'snapshot');
