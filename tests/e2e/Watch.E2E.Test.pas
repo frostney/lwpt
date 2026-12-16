@@ -351,8 +351,9 @@ begin
   Save(FManifest, Project + '[pretest]'#10 + Generator('build/*.txt') + #10
     + '[prebuild]'#10 + StringReplace(Generator('build/*.log'), 'generated.inc', 'unused.inc', []));
   Save('build/input.txt', 'one');
+  Save('build/run.log', 'started');
   Save('src/First.Test.pas', 'program First; var F:Text; begin '
-    + 'Assign(F, ''build/run.log''); Rewrite(F); WriteLn(F, GetProcessID); Close(F) end.');
+    + 'Assign(F, ''build/run.log''); Append(F); WriteLn(F, ''ran''); Close(F) end.');
   Start(['test', '--watch']);
   Await('#1 passed');
   Idle('#2');
@@ -360,6 +361,8 @@ begin
   Await('#2 passed');
   Expect<string>(Trim(ReadBinaryFile(FProject + '/src/generated.inc'))).ToBe('two');
   Idle('#3');
+  Expect<string>(Trim(ReadBinaryFile(FProject + '/build/run.log'))).ToBe(
+    'started' + LineEnding + 'ran' + LineEnding + 'ran');
 end;
 
 procedure TLWPTWatchTests.GeneratedBuild;
