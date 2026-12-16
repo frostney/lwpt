@@ -1,8 +1,7 @@
 # CI
 
-Seven GitHub Actions workflows provide the build-once/test-natively matrix, the
-release pipeline, the reusable LWPT dependency updater, and the weekly skills
-refresh. Workflows that
+Eight GitHub Actions workflows build and test the toolkit, publish releases
+and documentation, update dependencies and refresh skills. Workflows that
 execute pull-request code have read-only permissions. Delivery itself (waiting
 for CI, converging review, merging, and verifying integration) belongs to the
 known-good-route skills under [`ORCHESTRATION.md`](../../ORCHESTRATION.md), per
@@ -10,6 +9,7 @@ known-good-route skills under [`ORCHESTRATION.md`](../../ORCHESTRATION.md), per
 
 | Workflow | Trigger | Purpose |
 |----------|---------|---------|
+| `pages.yml` | All PRs, pushes to `main` that change site inputs, manual dispatch | Check repository links on every PR. Changes to the website, docs, README, toolkit constants or workflow build the [static site](tooling.md#documentation-site). Only `main` deploys it. |
 | `toolchain.yml` | `workflow_call` (reusable), `workflow_dispatch`, weekly `schedule` | Build + cache the cross-FPC toolchain |
 | `ci.yml` | `pull_request`, `push` to `main`, `workflow_dispatch`, `workflow_call` | Full native matrix on every PR and every `main` commit, or on any dispatched ref; `diagnostic.yml` calls it for one slice |
 | `diagnostic.yml` | `workflow_dispatch` | One allow-listed `ci.yml` target/selector slice for remediation; never evidence |

@@ -91,6 +91,7 @@ uses
   LWPT.ProducerLease,
   LWPT.ProgressReporter,
   LWPT.ToolProcess,
+  LWPT.UnitView,
   LWPT.WorkerBudget,
   Platform;
 
@@ -729,7 +730,9 @@ var
   ProducerSnapshot: TLWPTProducerLeaseSnapshot;
   Failure: TLWPTCompilerFailure;
   Request: TLWPTBuildPublicationRequest;
-  CacheRequest: TLWPTBuildRequest;
+  CacheRequest, Invocation: TLWPTBuildRequest;
+  View: TLWPTUnitView;
+  InvocationOptions: TLWPTCompilerInvocationOptions;
   Initial: TLWPTBuildFingerprints;
   ScanDirs: LWPT.Core.TStringArray;
   LastProgressAt, WaitNow, WaitStartedAt: QWord;
@@ -881,15 +884,18 @@ begin
   Request.BuildRequest.Compiler.VersionIdentity :=
     Capabilities.VersionIdentity;
   Request.BuildRequest.Compiler.BuildIdentity := Capabilities.BuildIdentity;
+  InvocationOptions := BuildCompilerInvocationOptions(CfgPath, False);
+  Request.ConfigurationState := ConfigureBuildUnitPaths(ADriver.ConfigurationUnits,
+    Request.BuildRequest, InvocationOptions);
   CacheRequest := NeutralBuildCacheRequest(Request.BuildRequest, OutBin);
   Request.CompilerArguments := ADriver.InvocationArguments(
-    ADriver.BuildArguments(CacheRequest,
-      BuildCompilerInvocationOptions(CfgPath, False)));
-  { The cfg reaches FPC unexpanded (@file), so its -Fu lines are read
-    through the same shared extractor the test flow uses. }
-  ScanDirs := Copy(Request.BuildRequest.Inputs.UnitPaths, 0,
-    Length(Request.BuildRequest.Inputs.UnitPaths));
-  AppendUnitDirsFromCfg(ResolveCfgFile(AMan), ScanDirs);
+    ADriver.BuildArguments(CacheRequest, InvocationOptions));
+  View := ResolveUnitView(Request.BuildRequest, Request.SearchesProjectRoot,
+    Request.CompilerArguments, CaptureCompilerOptions(ProjectRoot, Request.CompilerArguments, Request.BuildRequest));
+  Request.UnitViewKey := View.Key;
+  Request.CheckUnitView := True;
+  Request.UnitViewSearchesRoot := Request.SearchesProjectRoot;
+  ScanDirs := View.Paths;
   EnsureCompilerPathBudget(UnitOutDir, BinDir,
     LongestCompiledBaseNameLength(ScanDirs, T.Source));
   Initial := CaptureBuildFingerprints(ProjectRoot, AManifestPath,
@@ -1011,11 +1017,15 @@ begin
   else if AUseCache then CacheReason := 'unavailable';
   CacheOutput := 'cache miss: ' + CacheReason + LineEnding;
 
+  if AClean then InvocationOptions.RebuildPolicy := crpForce;
+  Invocation := PrepareUnitView(View, Request.BuildRequest, JobRoot,
+    InvocationOptions, ACompiler.FWorkingDirectory);
   FpcArgs := ADriver.InvocationArguments(ADriver.BuildArguments(
-    Request.BuildRequest, BuildCompilerInvocationOptions(CfgPath, AClean)));
+    Invocation, InvocationOptions));
+  PrepareUnitArguments(View, InvocationOptions, ADriver.ExecutableName, FpcArgs);
 
   FpcExit := ACompiler.Run(FpcArgs,
-    ADriver.BuildStandardInput(Request.BuildRequest),
+    ADriver.BuildStandardInput(Invocation),
     ADriver.SeparateStandardError,
     ADriver.CompilationTimeoutMilliseconds,
     'compiler "' + ADriver.CompilerID + '" compile',

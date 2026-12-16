@@ -198,6 +198,7 @@ uses
   LWPT.Registry.Store,
   LWPT.Registry.Verification,
   LWPT.Resolver,
+  LWPT.UnitDispatch,
   Semver,
   TOML;
 
@@ -1790,10 +1791,14 @@ begin
   Result := APath;
 end;
 
-procedure WriteCfg(const APath, ATmpRoot: string;
+procedure ConfigureUnitPaths(const APath, ATmpRoot: string;
   const AResolved: array of TResolved; const AMan: TManifest;
-  const AProjectRoot: string);
-var SL: TStringList; i, j: Integer; SubPath: string;
+  const AProjectRoot: string; const ACheckOnly: Boolean);
+var
+  SL, Current: TStringList;
+  i, j: Integer;
+  SubPath, Configuration: string;
+  Paths: LWPT.Core.TStringArray;
 begin
   SL := TStringList.Create;
   try
@@ -1837,7 +1842,28 @@ begin
       if AResolved[i].IncludeDir <> '' then
         SL.Add('-Fi' + CfgDisplayPath(AProjectRoot, AResolved[i].IncludeDir));
     end;
-    AtomicWriteText(APath, ATmpRoot, SL);
+    Paths := nil;
+    AppendUnitDirsFromOptions(SL, Paths);
+    for i := 0 to High(Paths) do
+      Paths[i] := ResolveProjectPath(AProjectRoot, Paths[i]);
+    ConfigureUnitDispatch(ResolveProjectPath(AProjectRoot, '.'), ATmpRoot,
+      Paths, SL, ACheckOnly);
+    if not ACheckOnly then AtomicWriteText(APath, ATmpRoot, SL)
+    else
+    begin
+      Current := TStringList.Create;
+      try
+        if CaptureInputFile(GetCurrentDir, APath, Configuration) <> 'missing' then
+          Current.Text := Configuration;
+        if (Current.Text <> SL.Text) and ((Pos('-Fu' + UnitViewRoot, Current.Text) > 0)
+           or (Pos('-Fu' + UnitViewRoot, SL.Text) > 0)) then
+          raise ELockfileError.CreateFmt(
+            '[frozen] generated unit paths in "%s" are stale. Run %s install',
+            [APath, PROGRAM_NAME]);
+      finally
+        Current.Free;
+      end;
+    end;
   finally
     SL.Free;
   end;
@@ -7254,6 +7280,7 @@ begin
           Resolved[i].Name, FrozenLock.SrcKind, FrozenLock.Version), TmpRoot,
           R.Nodes[i].UnitDir, FrozenLock, RegistryPackage, R.Nodes[i].Dep);
       end;
+      ConfigureUnitPaths(CfgPath, TmpRoot, Resolved, Man, AContext.ProjectRoot, True);
       if AMutation.ManifestHash <> '' then
         RequireCurrentManifest(AMutation, ManifestPath);
       WriteLn('[frozen] ', Length(Resolved),
@@ -7335,7 +7362,7 @@ begin
         'injected failure after lockfile publication');
     end;
     {$ENDIF}
-    WriteCfg(CfgPath, TmpRoot, Resolved, Man, AContext.ProjectRoot);
+    ConfigureUnitPaths(CfgPath, TmpRoot, Resolved, Man, AContext.ProjectRoot, False);
     if Upgrade then
       WriteLn('repair: upgraded ', LWPT.Core.LOCKFILE, ' from schema v',
         LOCKFILE_SCHEMA_V3, ' to v', LOCKFILE_SCHEMA_VERSION, ' (',

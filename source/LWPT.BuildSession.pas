@@ -11,6 +11,7 @@ uses
   SysUtils,
 
   LWPT.BuildRequest,
+  LWPT.CompilerOptions,
   LWPT.Core;
 
 const
@@ -37,6 +38,8 @@ type
     BuildRequest: TLWPTBuildRequest;
     CompilerExecutable: string;
     CompilerArguments: TStringArray;
+    UnitViewKey, ConfigurationState: string;
+    CheckUnitView, UnitViewSearchesRoot: Boolean;
     ManifestContentHash: string;
     PublicOutput: string;
     Environment: TStringArray;
@@ -176,10 +179,12 @@ function CaptureInputFile(const AProjectRoot, APath: string;
 function InputSnapshotState(const AProjectRoot: string;
   const ASnapshot: TLWPTInputSnapshot; const APath: string): string;
 function BuildSessionPathKey(const AValue: string): string;
+function CaptureCompilerOptions(const AProjectRoot: string;
+  const AArguments: array of string; const ARequest: TLWPTBuildRequest): TLWPTOptionFiles;
 procedure AppendUnitDirsFromOptions(const AOptions: TStrings;
   var ADirs: TStringArray);
-procedure AppendUnitDirsFromCfg(const ACfgPath: string;
-  var ADirs: TStringArray);
+function AppendUnitDirsFromCfg(const ACfgPath: string;
+  var ADirs: TStringArray): string;
 { Appends the directories that the unit, include, object and library search
   options among AOptions (-Fu, -Fi, -Fo, -Fl, -I) can make the compiler
   read, resolved as FPC 3.2 resolves them. An option lists entries separated
@@ -307,7 +312,9 @@ uses
   Windows,
   {$ENDIF}
   contnrs,
-  DateUtils;
+  DateUtils,
+
+  LWPT.UnitView;
 
 const
   PUBLICATION_LOCK_WAIT_MILLISECONDS = 30000;
@@ -469,255 +476,23 @@ begin
   end;
 end;
 
-procedure AppendUnitDirsFromCfg(const ACfgPath: string;
-  var ADirs: TStringArray);
+function AppendUnitDirsFromCfg(const ACfgPath: string;
+  var ADirs: TStringArray): string;
 var
   Lines: TStringList;
+  Content: string;
 begin
-  if not FileExists(ACfgPath) then Exit;
+  { A test can replace the live configuration after a run captured its
+    private copy. Never block on a pipe while revalidating unit selection. }
+  Result := CaptureInputFile(GetCurrentDir, ACfgPath, Content);
+  if Result = 'missing' then Exit;
   Lines := TStringList.Create;
   try
-    LoadProtectedStrings(Lines, ACfgPath);
-    AppendUnitDirsFromOptions(Lines, ADirs);
+    Lines.Text := Content;
+    if not HasConfigurationDirectives(Lines) then AppendUnitDirsFromOptions(Lines, ADirs);
   finally
     Lines.Free;
   end;
-end;
-
-const
-  { Stands for a path segment that only the compiler can name: the value of
-    an FPC macro such as $FPCTARGET. DEL is above the control characters
-    that trimming an entry removes. }
-  UNKNOWN_SEARCH_SEGMENT = #127;
-
-{$IFDEF MSWINDOWS}
-function SHGetFolderPathW(AWindow: HWND; AFolder: LongInt; AToken: THandle;
-  AFlags: DWORD; APath: PWideChar): HRESULT; stdcall;
-  external 'shell32.dll' name 'SHGetFolderPathW';
-{$ENDIF}
-
-{ FPC's Replace: every ANeedle in AText, compared without case, becomes
-  AValue; text that AValue brings in is not searched again. }
-procedure ReplaceSearchMacro(var AText: string; const ANeedle,
-  AValue: string);
-var
-  Offset, Position: Integer;
-begin
-  Offset := 1;
-  repeat
-    Position := Pos(UpperCase(ANeedle), UpperCase(Copy(AText, Offset,
-      MaxInt)));
-    if Position = 0 then Exit;
-    Position := Offset + Position - 1;
-    Delete(AText, Position, Length(ANeedle));
-    Insert(AValue, AText, Position);
-    Offset := Position + Length(AValue);
-  until False;
-end;
-
-{ FPC 3.2's DefaultReplacements (compiler/globals.pas), which the compiler
-  applies to search options, -XR, #INCLUDE and #CFGDIR. Its $FPC* macros
-  name a version, date, CPU, OS, target, subarchitecture, ABI or memory
-  model: each becomes UNKNOWN_SEARCH_SEGMENT, a relative part of the path.
-  On Windows its special-folder macros become those folders, and on OpenBSD
-  its base macros become their directories. Then each "$NAME$" whose
-  environment variable is set, even to nothing, becomes its value, from the
-  left, until a name is not set; the compiler inherits this environment.
-  AExhausted becomes True when the expansion stopped at its bound with a
-  variable still to replace, so what the compiler reads is not known. }
-function ExpandSearchMacros(const AValue: string;
-  var AExhausted: Boolean): string;
-const
-  SEGMENT_MACROS: array[0..8] of string = ('$FPCVERSION', '$FPCFULLVERSION',
-    '$FPCDATE', '$FPCCPU', '$FPCOS', '$FPCTARGET', '$FPCSUBARCH', '$FPCABI',
-    '$FPCMEMORYMODEL');
-  { A value that names itself cannot expand for good. }
-  MAXIMUM_ENVIRONMENT_EXPANSIONS = 64;
-  {$IFDEF MSWINDOWS}
-  CSIDL_FLAG_DONT_VERIFY = $4000;
-  SPECIAL_FOLDER_NAMES: array[0..6] of string = ('$LOCAL_APPDATA',
-    '$APPDATA', '$COMMON_APPDATA', '$PERSONAL', '$PROGRAM_FILES',
-    '$PROGRAM_FILES_COMMON', '$PROFILE');
-  SPECIAL_FOLDER_IDS: array[0..6] of LongInt = ($1C, $1A, $23, $05, $26,
-    $2B, $28);
-
-  { The folder FPC's GetWindowsSpecialDir names, without creating it. }
-  function SpecialFolder(const AID: LongInt): string;
-  var
-    Buffer: array[0..Windows.MAX_PATH] of WideChar;
-  begin
-    Result := '';
-    FillChar(Buffer, SizeOf(Buffer), 0);
-    if SHGetFolderPathW(0, AID or CSIDL_FLAG_DONT_VERIFY, 0, 0,
-         @Buffer[0]) = 0 then
-      Result := IncludeTrailingPathDelimiter(
-        UTF8Encode(UnicodeString(PWideChar(@Buffer[0]))));
-  end;
-  {$ENDIF}
-  {$IFDEF OPENBSD}
-
-  function EnvironmentOr(const AName, ADefault: string): string;
-  begin
-    Result := GetEnvironmentVariable(AName);
-    if Result = '' then Result := ADefault;
-  end;
-  {$ENDIF}
-
-  { FPC's GetEnvPChar: a variable that is set, empty or not, has a value;
-    on Windows its name is compared without case. }
-  function EnvironmentValue(const AName: string; out AFound: string): Boolean;
-  var
-    Entry: string;
-    Index: Integer;
-  begin
-    AFound := '';
-    Result := False;
-    if AName = '' then Exit;
-    for Index := 1 to GetEnvironmentVariableCount do
-    begin
-      Entry := GetEnvironmentString(Index);
-      {$IFDEF MSWINDOWS}
-      if SameText(Copy(Entry, 1, Length(AName) + 1), AName + '=') then
-      {$ELSE}
-      if Copy(Entry, 1, Length(AName) + 1) = AName + '=' then
-      {$ENDIF}
-      begin
-        AFound := Copy(Entry, Length(AName) + 2, MaxInt);
-        Exit(True);
-      end;
-    end;
-  end;
-
-var
-  Expansions, i, Position: Integer;
-  Name, Value: string;
-begin
-  Result := AValue;
-  for i := 0 to High(SEGMENT_MACROS) do
-    ReplaceSearchMacro(Result, SEGMENT_MACROS[i], UNKNOWN_SEARCH_SEGMENT);
-  {$IFDEF MSWINDOWS}
-  for i := 0 to High(SPECIAL_FOLDER_NAMES) do
-    if Pos(SPECIAL_FOLDER_NAMES[i], Result) > 0 then
-      ReplaceSearchMacro(Result, SPECIAL_FOLDER_NAMES[i],
-        SpecialFolder(SPECIAL_FOLDER_IDS[i]));
-  {$ENDIF}
-  {$IFDEF OPENBSD}
-  ReplaceSearchMacro(Result, '$OPENBSD_LOCALBASE',
-    EnvironmentOr('LOCALBASE', '/usr/local'));
-  ReplaceSearchMacro(Result, '$OPENBSD_X11BASE',
-    EnvironmentOr('X11BASE', '/usr/X11R6'));
-  {$ENDIF}
-  Expansions := 0;
-  Position := Pos('$', Result);
-  while (Position > 0) and (Expansions < MAXIMUM_ENVIRONMENT_EXPANSIONS) do
-  begin
-    Name := Copy(Result, Position + 1, MaxInt);
-    if Pos('$', Name) = 0 then Break;
-    Name := Copy(Name, 1, Pos('$', Name) - 1);
-    if not EnvironmentValue(Name, Value) then Break;
-    ReplaceSearchMacro(Result, '$' + Name + '$', Value);
-    Inc(Expansions);
-    Position := Pos('$', Result);
-  end;
-  if Expansions >= MAXIMUM_ENVIRONMENT_EXPANSIONS then AExhausted := True;
-end;
-
-{ Appends the directories that one search option's value AEntries names,
-  its macros already expanded. An entry with a wildcard or an unknown
-  segment adds its fixed leading directory, which holds what it resolves
-  to unless a ".." follows; then, or for any such entry when AExactOnly,
-  AUnbounded becomes True instead, and with AExactOnly nothing is added. }
-procedure AppendSearchEntries(const AEntries: string;
-  const ALibrary, AExactOnly: Boolean; const ASysroots: TStringArray;
-  var ADirectories: TStringArray; var AUnbounded: Boolean);
-
-  procedure AddDirectory(APath: string);
-  var
-    Count, Position: Integer;
-    Rest: string;
-  begin
-    for Position := 1 to Length(APath) do
-      if APath[Position] in ['*', '?', '$', UNKNOWN_SEARCH_SEGMENT] then
-      begin
-        { FPC reads "\" as a separator on every platform. }
-        Rest := '/' + StringReplace(Copy(APath, Position, MaxInt), '\', '/',
-          [rfReplaceAll]) + '/';
-        if AExactOnly or (Pos('/../', Rest) > 0) then
-        begin
-          AUnbounded := True;
-          if AExactOnly then Exit;
-        end;
-        APath := Copy(APath, 1, Position - 1);
-        while (APath <> '') and not (APath[Length(APath)] in ['/', '\']) do
-          Delete(APath, Length(APath), 1);
-        if APath = '' then APath := '.';
-        Break;
-      end;
-    if APath = '' then Exit;
-    Count := Length(ADirectories);
-    SetLength(ADirectories, Count + 1);
-    ADirectories[Count] := APath;
-  end;
-
-  { FPC's DePascalQuote: a leading ' starts a quoted entry in which ''
-    stands for one quote; without its closing quote the entry stays as
-    written. }
-  function PascalUnquoted(const AEntry: string): string;
-  var
-    Position: Integer;
-  begin
-    Result := '';
-    Position := 2;
-    while Position <= Length(AEntry) do
-    begin
-      if AEntry[Position] = '''' then
-      begin
-        if (Position < Length(AEntry)) and (AEntry[Position + 1] = '''') then
-          Inc(Position)
-        else
-          Exit;
-      end;
-      Result := Result + AEntry[Position];
-      Inc(Position);
-    end;
-    Result := AEntry;
-  end;
-
-  procedure AddEntry(AEntry: string);
-  var
-    Bare: string;
-    i: Integer;
-  begin
-    AEntry := Trim(AEntry);
-    { A double-quoted entry reaches FPC as written, since no shell or
-      response-file reader removes the quotes: watch both spellings. }
-    if (Length(AEntry) >= 2) and (AEntry[1] = '"')
-       and (AEntry[Length(AEntry)] = '"') then
-      AddEntry(Copy(AEntry, 2, Length(AEntry) - 2))
-    else if (AEntry <> '') and (AEntry[1] = '''') then
-      AEntry := PascalUnquoted(AEntry);
-    if (AEntry = '') or (AEntry[1] <> '=') then
-    begin
-      AddDirectory(AEntry);
-      Exit;
-    end;
-    Bare := Copy(AEntry, 2, MaxInt);
-    if ALibrary then
-      for i := 0 to High(ASysroots) do AddDirectory(ASysroots[i] + Bare);
-    AddDirectory(Bare);
-  end;
-
-var
-  Position, StartAt: Integer;
-begin
-  StartAt := 1;
-  for Position := 1 to Length(AEntries) + 1 do
-    if (Position > Length(AEntries)) or (AEntries[Position] = ';')
-       {$IFNDEF MSWINDOWS}or (AEntries[Position] = ':'){$ENDIF} then
-    begin
-      AddEntry(Copy(AEntries, StartAt, Position - StartAt));
-      StartAt := Position + 1;
-    end;
 end;
 
 procedure AppendCompilerSearchDirectories(const AOptions: array of string;
@@ -801,7 +576,7 @@ begin
       repeat
         if (Search.Attr and faDirectory) <> 0 then Continue;
         Ext := LowerCase(ExtractFileExt(Search.Name));
-        if (Ext <> '.pas') and (Ext <> '.pp') then Continue;
+        if (Ext <> '.pas') and (Ext <> '.pp') and (Ext <> '.p') then Continue;
         Len := Length(ChangeFileExt(Search.Name, ''));
         if Len > Result then Result := Len;
       until SysUtils.FindNext(Search) <> 0;
@@ -1257,7 +1032,7 @@ var
 begin
   AContent := '';
   Full := RootedPath(AProjectRoot, APath);
-  if (Full = '') or not FileExists(Full) then Exit('missing');
+  if (Full = '') or not LongPathFileExists(Full) then Exit('missing');
   {$IFDEF UNIX}
   { Opening a FIFO for reading blocks until a writer appears, so open
     without blocking and read only the regular file that descriptor names. }
@@ -1356,13 +1131,14 @@ begin
   Result := ARecorded = ACaptured;
 end;
 
-procedure AppendCompilerArgumentInputs(const AProjectRoot: string;
+type
+  PLWPTOptionRequest = ^TLWPTBuildRequest;
+
+procedure InspectCompilerArguments(const AProjectRoot: string;
   const AArguments: array of string;
   var APaths, AReadFiles, AReadStates: TStringArray;
-  var AUnbounded: string);
-const
-  { FPC's Interpret_file stops past 15 nested files. }
-  MAXIMUM_OPTION_FILE_DEPTH = 16;
+  var AUnbounded: string; const AContents: PLWPTOptionContents;
+  const ARequest: PLWPTOptionRequest = nil);
 var
   ConfigurationDirectories, Options, ReadPaths, ReadContents: TStringArray;
   Parsed: TStringList;
@@ -1377,27 +1153,6 @@ var
   procedure MarkUnbounded(const AReason: string);
   begin
     if AUnbounded = '' then AUnbounded := AReason;
-  end;
-
-  function IsAbsolute(const APath: string): Boolean;
-  begin
-    Result := (APath <> '') and ((APath[1] in ['/', '\'])
-      or ((Length(APath) >= 2) and (APath[1] in ['a'..'z', 'A'..'Z'])
-        and (APath[2] = ':')));
-  end;
-
-  { FPC's RemoveSep: spaces, tabs and commas around a line are not part of
-    it. }
-  function WithoutSeparators(const ALine: string): string;
-  var
-    First, Last: Integer;
-  begin
-    First := 1;
-    while (First <= Length(ALine)) and (ALine[First] in [',', ' ', #9]) do
-      Inc(First);
-    Last := Length(ALine);
-    while (Last >= First) and (ALine[Last] in [',', ' ', #9]) do Dec(Last);
-    Result := Copy(ALine, First, Last - First + 1);
   end;
 
   function ReadIndex(const APath: string): Integer;
@@ -1455,29 +1210,16 @@ var
     every directory any of them could. }
   procedure ReadFile(const AName, ADescription: string);
   var
-    Directory: string;
-    i: Integer;
+    Candidate: string;
   begin
     if AName = '' then Exit;
     if Pos(UNKNOWN_SEARCH_SEGMENT, AName) > 0 then
     begin
-      { Only the compiler knows which file an $FPC* macro names. }
       MarkUnbounded(ADescription);
       Exit;
     end;
-    if not IsAbsolute(AName) then
-      for i := 0 to High(ConfigurationDirectories) do
-      begin
-        Directory := IncludeTrailingPathDelimiter(ConfigurationDirectories[i]);
-        ReadCandidate(Directory + AName, ADescription);
-        {$IFNDEF MSWINDOWS}
-        if LowerCase(AName) <> AName then
-          ReadCandidate(Directory + LowerCase(AName), ADescription);
-        if UpperCase(AName) <> AName then
-          ReadCandidate(Directory + UpperCase(AName), ADescription);
-        {$ENDIF}
-      end;
-    ReadCandidate(AName, ADescription);
+    for Candidate in ConfigurationCandidates(ConfigurationDirectories, AName) do
+      ReadCandidate(Candidate, ADescription);
   end;
 
   { Reads APath once and parses it once for each #CFGDIR context it is
@@ -1488,7 +1230,7 @@ var
     Content, Directive, Key, Line, Operand, State: string;
     Lines: TStringList;
     Exhausted: Boolean;
-    i, Index, Position: Integer;
+    i, Index: Integer;
   begin
     Append(APaths, APath);
     Index := ReadIndex(APath);
@@ -1533,18 +1275,18 @@ var
       begin
         Line := WithoutSeparators(Lines[i]);
         if Line = '' then Continue;
-        if Line[1] = '-' then Append(Options, Line)
+        if Line[1] = '-' then
+        begin
+          Append(Options, Line);
+        end
         else if Line[1] = '#' then
         begin
-          Position := 2;
-          while (Position <= Length(Line))
-                and (Line[Position] in ['a'..'z', 'A'..'Z', '0'..'9', '_',
-                  '-']) do
-            Inc(Position);
-          Directive := UpperCase(Copy(Line, 2, Position - 2));
+          SplitConfigurationDirective(Line, Directive, Operand);
           Exhausted := False;
-          Operand := ExpandSearchMacros(Trim(Copy(Line, Position + 1,
-            MaxInt)), Exhausted);
+          if Assigned(ARequest) and (ARequest^.Target.OS <> '')
+            and (ARequest^.Target.Architecture <> '') then
+            Operand := ExpandedOption(ARequest^, Operand, Exhausted)
+          else Operand := ExpandSearchMacros(Operand, Exhausted);
           if Exhausted then
             MarkUnbounded('directive "' + Line + '" in ' + APath);
           if Directive = 'INCLUDE' then
@@ -1586,7 +1328,30 @@ begin
   finally
     Parsed.Free;
   end;
+  if Assigned(AContents) then AContents^ := ReadContents;
   AppendCompilerSearchDirectories(Options, APaths, AUnbounded);
+end;
+
+procedure AppendCompilerArgumentInputs(const AProjectRoot: string;
+  const AArguments: array of string;
+  var APaths, AReadFiles, AReadStates: TStringArray;
+  var AUnbounded: string);
+begin
+  InspectCompilerArguments(AProjectRoot, AArguments, APaths, AReadFiles,
+    AReadStates, AUnbounded, nil);
+end;
+
+function CaptureCompilerOptions(const AProjectRoot: string;
+  const AArguments: array of string; const ARequest: TLWPTBuildRequest): TLWPTOptionFiles;
+var
+  Paths: TStringArray;
+  Unbounded: string;
+begin
+  Result := Default(TLWPTOptionFiles);
+  Paths := nil;
+  Unbounded := '';
+  InspectCompilerArguments(AProjectRoot, AArguments, Paths, Result.Names,
+    Result.States, Unbounded, @Result.Contents, @ARequest);
 end;
 
 procedure AppendCompilerArgumentInputs(const AProjectRoot: string;
@@ -1617,12 +1382,12 @@ end;
   the cfg (expanded or as "@file") and the compiler profile's arguments, and
   in the request's extra arguments ([build] or [test] flags), which a driver
   may pass outside its argument list. Each path appears once, in the order
-  the arguments name it. AReadFiles and AReadStates are the option files
+  the arguments name it. AFiles holds the option files
   read and the states they were read in, and AUnbounded names what may make
   the compiler read beyond these paths ('' when nothing does). }
 function CompilerArgumentInputs(const AProjectRoot: string;
   const ARequest: TLWPTBuildPublicationRequest;
-  out AReadFiles, AReadStates: TStringArray;
+  out AFiles: TLWPTOptionFiles;
   out AUnbounded: string): TStringArray;
 var
   Arguments, Found: TStringArray;
@@ -1653,11 +1418,10 @@ begin
       ARequest.BuildRequest.Inputs.ExtraArguments[i];
   end;
   SetLength(Found, 0);
-  SetLength(AReadFiles, 0);
-  SetLength(AReadStates, 0);
+  AFiles := Default(TLWPTOptionFiles);
   AUnbounded := '';
-  AppendCompilerArgumentInputs(AProjectRoot, Arguments, Found, AReadFiles,
-    AReadStates, AUnbounded);
+  InspectCompilerArguments(AProjectRoot, Arguments, Found, AFiles.Names,
+    AFiles.States, AUnbounded, @AFiles.Contents, @ARequest.BuildRequest);
   Known := TStringList.Create;
   try
     {$IFDEF MSWINDOWS}
@@ -1826,7 +1590,8 @@ function CaptureIdentities(
   AModulesPath: string; const ARequest: TLWPTBuildPublicationRequest;
   const AOperation: string; const AForPublication: Boolean): TLWPTBuildFingerprints;
 var
-  EmptyPaths, ReadFiles, ReadStates, SearchInputs, Implicit: TStringArray;
+  EmptyPaths, SearchInputs, Implicit: TStringArray;
+  OptionFiles: TLWPTOptionFiles;
   Fields: TStringList;
   ManifestFingerprint, SourceDirectory, Unbounded, Key, State, Shared: string;
   NeutralRequest: TLWPTBuildRequest;
@@ -1843,6 +1608,8 @@ begin
       ARequest.BuildRequest.Compiler.BuildIdentity);
     AddField(Fields, 'compiler.executable', ARequest.CompilerExecutable);
     AddStringArray(Fields, 'compiler.arguments', ARequest.CompilerArguments);
+    if ARequest.UnitViewKey <> '' then
+      AddField(Fields, 'unit-view', ARequest.UnitViewKey);
     AddField(Fields, 'manifest.parsed-hash', ARequest.ManifestContentHash);
     AddPathArray(Fields, AProjectRoot, 'sources',
       ARequest.BuildRequest.Inputs.Sources, EmptyPaths, Digests);
@@ -1886,15 +1653,21 @@ begin
       ARequest.BuildRequest.Inputs.IncludePaths, ARequest.ExcludedPaths,
       Digests);
     SearchInputs := CompilerArgumentInputs(AProjectRoot, ARequest,
-      ReadFiles, ReadStates, Unbounded);
+      OptionFiles, Unbounded);
+    { Detect a different winner even if an edit happened before the
+      initial snapshot or while the producer waited for its lease. }
+    if ARequest.CheckUnitView and (ResolveUnitView(ARequest.BuildRequest,
+      ARequest.UnitViewSearchesRoot, ARequest.CompilerArguments, OptionFiles).Key
+      <> ARequest.UnitViewKey) then
+      raise ELWPTError.Create('unit selection changed during compilation. Retry the command');
     if Unbounded <> '' then
       Result.CacheBypass := 'the compiler may read '
         + 'inputs that ' + Unbounded + ' names and that no fixed directory '
         + 'holds, so its result is not reused';
     AddPathArray(Fields, AProjectRoot, 'compiler-search-inputs',
       SearchInputs, ARequest.ExcludedPaths, Digests);
-    RequireOptionFilesUnchanged(AProjectRoot, ReadFiles, ReadStates,
-      Digests);
+    RequireOptionFilesUnchanged(AProjectRoot, OptionFiles.Names,
+      OptionFiles.States, Digests);
     AddPathArray(Fields, AProjectRoot, 'workspace-paths',
       ARequest.WorkspacePaths, ARequest.ExcludedPaths, Digests);
     AddPathArray(Fields, AProjectRoot, 'prerequisite-outputs',
@@ -1911,8 +1684,10 @@ begin
       raise ELWPTParsedManifestChanged.Create(
         'manifest changed after it was parsed');
     AddField(Fields, 'manifest', ManifestFingerprint);
-    AddField(Fields, 'cfg',
-      PathFingerprint(AProjectRoot, ACfgPath, EmptyPaths, Digests));
+    State := PathFingerprint(AProjectRoot, ACfgPath, EmptyPaths, Digests);
+    if (ARequest.ConfigurationState <> '') and (ARequest.ConfigurationState <> State) then
+      raise ELWPTError.Create('unit configuration changed during compilation. Retry the command');
+    AddField(Fields, 'cfg', State);
     AddField(Fields, 'lock',
       PathFingerprint(AProjectRoot, ALockPath, EmptyPaths, Digests));
     AddField(Fields, 'modules', PathFingerprint(AProjectRoot, AModulesPath,

@@ -37,11 +37,18 @@ function  ResolveProjectPath(const AProjectRoot, APath: string): string;
 function  ResolveRunnableCommand(const AProjectRoot,
   ACommand: string): string;
 
+type
+  PLWPTCompilerInput = ^TLWPTCompilerInput;
+  TLWPTCompilerInput = record
+    UnitViewKey, StandardInput: string;
+  end;
+
 function  CreatePascalCompilerProcess(const ASrcFile: string;
   const AUnitPaths, AExtraArguments: array of string; out AOutBin: string;
   out ARequest: TLWPTBuildRequest; const ABuildRoot: string;
   const ADriver: TLWPTCompilerDriver;
-  const AConfigurationFile: string = CFG_FILE): TProcess;
+  const AConfigurationFile: string = CFG_FILE;
+  const AInput: PLWPTCompilerInput = nil): TProcess;
 procedure AddDeclaredOutputs(const AMan: TManifest;
   const ASelection: TLWPTCompilerSelection; const AProfile, ADefaultOS: string;
   var APaths: TStringArray);
@@ -91,6 +98,7 @@ uses
   BaseUnix,
   {$ENDIF}
   LWPT.CompilerDriver.FPC,
+  LWPT.UnitView,
   LWPT.OutputRenderer,
   LWPT.ProcessRunner,
   LWPT.ProcessTree,
@@ -171,8 +179,12 @@ function CreatePascalCompilerProcess(const ASrcFile: string;
   const AUnitPaths, AExtraArguments: array of string; out AOutBin: string;
   out ARequest: TLWPTBuildRequest; const ABuildRoot: string;
   const ADriver: TLWPTCompilerDriver;
-  const AConfigurationFile: string): TProcess;
+  const AConfigurationFile: string; const AInput: PLWPTCompilerInput): TProcess;
 var
+  Invocation: TLWPTBuildRequest;
+  View: TLWPTUnitView;
+  Options: TLWPTCompilerInvocationOptions;
+  Directory: string;
   Arguments: LWPT.Core.TStringArray;
   BuildDir: string;
   Capabilities: TLWPTCompilerCapabilities;
@@ -240,19 +252,28 @@ begin
     ARequest.Compiler.VersionIdentity := Capabilities.VersionIdentity;
     ARequest.Compiler.BuildIdentity := Capabilities.BuildIdentity;
 
-    Arguments := ADriver.InvocationArguments(ADriver.BuildArguments(ARequest,
-      PascalSourceCompilerInvocationOptions(AConfigurationFile)));
+    Options := PascalSourceCompilerInvocationOptions(AConfigurationFile);
+    Arguments := ADriver.InvocationArguments(ADriver.BuildArguments(ARequest, Options));
+    View := ResolveUnitView(ARequest, ADriver.SearchesProjectRoot,
+      Arguments, CaptureCompilerOptions(GetCurrentDir, Arguments, ARequest));
+    Directory := ADriver.WorkingDirectory;
+    Invocation := PrepareUnitView(View, ARequest, BuildDir, Options, Directory);
+    if AInput <> nil then
+    begin
+      AInput^.UnitViewKey := View.Key;
+      AInput^.StandardInput := ADriver.BuildStandardInput(Invocation);
+    end;
+    if (View.Key <> '') or View.HasInstalledView then
+    begin
+      Arguments := ADriver.InvocationArguments(ADriver.BuildArguments(Invocation, Options));
+      PrepareUnitArguments(View, Options, ADriver.ExecutableName, Arguments);
+    end;
     Result.Executable := ADriver.ExecutableName;
-    if ADriver.WorkingDirectory <> '' then
-      Result.CurrentDirectory := ADriver.WorkingDirectory;
+    if Directory <> '' then Result.CurrentDirectory := Directory;
     for i := 0 to High(Arguments) do
       Result.Parameters.Add(Arguments[i]);
 
-    { Every -Fu directory is now on the parameter list (explicit, cfg and
-      environment additions alike), so the staging path budget can be
-      checked against the real worst-case assembly file name. }
-    SetLength(ScanDirs, 0);
-    AppendUnitDirsFromOptions(Result.Parameters, ScanDirs);
+    ScanDirs := View.Paths;
     EnsureCompilerPathBudget(BuildDir + '/units', BuildDir,
       LongestCompiledBaseNameLength(ScanDirs, ASrcFile));
   except

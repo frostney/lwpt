@@ -28,11 +28,16 @@ type
     Recovery: string;
   end;
 
+  { Drivers that translate the generated unit paths into their own
+    flags declare their position relative to the project unit paths. }
+  TLWPTConfigurationUnits = (cuNative, cuFirst, cuLast);
   TLWPTCompilerArgumentProfile = (capBuild, capPascalSource);
   TLWPTCompilerRebuildPolicy = (crpIncremental, crpForce);
 
   TLWPTCompilerInvocationOptions = record
     ConfigurationFile: string;
+    UnitViewDirectory: string;
+    KeepResponseFile: Boolean;
     ArgumentProfile: TLWPTCompilerArgumentProfile;
     RebuildPolicy: TLWPTCompilerRebuildPolicy;
   end;
@@ -75,6 +80,7 @@ type
       the driver is shared with workers. }
     procedure ConfigureCacheInputs(const AInputs: LWPT.Core.TStringArray);
     function CacheInputs: LWPT.Core.TStringArray;
+    function ConfigurationUnits: TLWPTConfigurationUnits; virtual;
     { Whether the compiler implicitly searches its working directory for
       inputs even when no argument names it. }
     function SearchesProjectRoot: Boolean; virtual;
@@ -163,6 +169,11 @@ function TLWPTCompilerDriver.DefaultArtifactOS(
   const ADefault: TLWPTTarget): string;
 begin
   Result := ADefault.OS;
+end;
+
+function TLWPTCompilerDriver.ConfigurationUnits: TLWPTConfigurationUnits;
+begin
+  Result := cuNative;
 end;
 
 function TLWPTCompilerDriver.SearchesProjectRoot: Boolean;

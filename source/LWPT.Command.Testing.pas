@@ -42,6 +42,7 @@ uses
   LWPT.Analysis.JSON,
   LWPT.BuildCache,
   LWPT.BuildSession,
+  LWPT.CompilerOptions,
   LWPT.Command.Common,
   LWPT.Command.Selection,
   LWPT.CompilerDriver,
@@ -619,7 +620,10 @@ var
     Lines := TStringList.Create;
     try
       Lines.Text := AConfiguration;
-      for i := 0 to Lines.Count - 1 do AddOption(Lines[i]);
+      if HasConfigurationDirectives(Lines) then
+        AddOption('@' + FCacheContext.ConfigurationPath)
+      else
+        for i := 0 to Lines.Count - 1 do AddOption(Lines[i]);
     finally
       Lines.Free;
     end;
@@ -1152,12 +1156,13 @@ var
     InventoryMode, Output, RelativeSource, StandardOutput,
     StandardError: string;
   BuildRequest, NeutralRequest: TLWPTBuildRequest;
+  CompilerInput: TLWPTCompilerInput;
   BuildResult: TLWPTBuildResult;
   CachedResult: TLWPTCachedBuildResult;
   ProducerLease: TLWPTProducerLease;
   ProducerSnapshot: TLWPTProducerLeaseSnapshot;
   PublicationRequest: TLWPTBuildPublicationRequest;
-  Code, InventorySuites, InventoryCases: Integer;
+  Code, InventorySuites, InventoryCases, OptionIndex: Integer;
   LastProgressAt, WaitNow, WaitStartedAt: QWord;
   ReleasingWorkerForWait: Boolean;
 
@@ -1233,16 +1238,19 @@ begin
   RelativeSource := TestRelativePath(FProjectRoot, FJobs[AIndex].Source);
   try
   try
+    PublicationRequest := Default(TLWPTBuildPublicationRequest);
     CompilerProcess := CreatePascalCompilerProcess(FJobs[AIndex].Source,
       FUnitPaths, FCompilerArguments, Binary, BuildRequest, FBuildRoot,
-      FCompilerDriver, FRunConfigurationPath);
+      FCompilerDriver, FRunConfigurationPath, @CompilerInput);
+    PublicationRequest.UnitViewKey := CompilerInput.UnitViewKey;
+    PublicationRequest.CheckUnitView := True;
+    PublicationRequest.UnitViewSearchesRoot := FCompilerDriver.SearchesProjectRoot;
     NeutralRequest := BuildRequest;
     NeutralRequest.Inputs.EntryPoint := RelativeSource;
     SetLength(NeutralRequest.Inputs.Sources, 1);
     NeutralRequest.Inputs.Sources[0] := RelativeSource;
     NeutralRequest := NeutralBuildCacheRequest(NeutralRequest,
       'test-programs/' + RelativeSource);
-    PublicationRequest := Default(TLWPTBuildPublicationRequest);
     PublicationRequest.BuildRequest := NeutralRequest;
     PublicationRequest.CompilerExecutable := FCompilerDriver.ExecutableName;
     PublicationRequest.CompilerCommandInputs := FCompilerDriver.CacheInputs;
@@ -1250,6 +1258,12 @@ begin
       FCompilerDriver.InvocationArguments(FCompilerDriver.BuildArguments(
         NeutralRequest, PascalSourceCompilerInvocationOptions(
           FRunConfigurationPath)));
+    { The compiler reads the run's copy. The cache and revalidation use
+      the stable logical path already watched by the input snapshot. }
+    if FRunConfigurationPath <> '' then
+      for OptionIndex := 0 to High(PublicationRequest.CompilerArguments) do
+        if PublicationRequest.CompilerArguments[OptionIndex] = '@' + FRunConfigurationPath then
+          PublicationRequest.CompilerArguments[OptionIndex] := '@' + FCacheContext.ConfigurationPath;
   except
     { A staging path over the compiler's budget fails this one test with
       the explanatory message instead of aborting the whole scheduler. }
@@ -1419,7 +1433,7 @@ begin
   try
     try
       Code := RunProcess(AIndex, CompilerProcess,
-        FCompilerDriver.BuildStandardInput(BuildRequest),
+        CompilerInput.StandardInput,
         FCompilerDriver.SeparateStandardError,
         FCompilerDriver.CompilationTimeoutMilliseconds,
         'compiler "' + FCompilerDriver.CompilerID + '" compile',
