@@ -336,6 +336,8 @@ function  DefaultRegistryAlias(const AMan: TManifest;
   default), or an actionable EManifestError. }
 function  RegistryAliasFor(const AMan: TManifest;
   const ADep: TDependency): string;
+function  ParseManifestContent(const APath, AContent: string;
+  AIsRoot: Boolean): TManifest;
 function  LoadManifest(const APath: string): TManifest; overload;
 function  LoadManifest(const APath: string; AIsRoot: Boolean): TManifest; overload;
 function  LoadManifestSnapshot(const APath: string;
@@ -1455,9 +1457,6 @@ begin
     Identities.Free;
   end;
 end;
-
-function ParseManifestContent(const APath, AContent: string;
-  AIsRoot: Boolean): TManifest; forward;
 
 procedure ReadManifestSnapshot(const APath: string; out AContent,
   AContentHash: string);
