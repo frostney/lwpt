@@ -49,6 +49,7 @@ type
     procedure TestDependencies;
     procedure TestDeepInstall;
     procedure TestFrozenPaths;
+    procedure TestWorkspaceOrder;
     procedure TestSearchOptions;
     procedure TestProbeAndSpecialFile;
     procedure TestConditional;
@@ -202,6 +203,14 @@ var
     end;
   end;
 
+  procedure VerifyUnchanged(const AText: string);
+  begin
+    Save(AText);
+    Succeed(['install', '--frozen']);
+    Expect<string>(ReadBinaryFile(Config)).ToBe(AText);
+    Expect<string>(ReadBinaryFile(FRoot + '/' + FName + '.lock')).ToBe(Lock);
+  end;
+
   procedure Stale(const AExpected: string);
   var
     Run: TLwptResult;
@@ -224,10 +233,8 @@ begin
   Succeed(['install']);
   Old := ReadBinaryFile(Config);
   Lock := ReadBinaryFile(FRoot + '/' + FName + '.lock');
-  Save(StringReplace(Old, LineEnding, #13#10, [rfReplaceAll]));
-  Succeed(['install', '--frozen']);
-  Save(StringReplace(Old, LineEnding, #10, [rfReplaceAll]));
-  Succeed(['install', '--frozen']);
+  VerifyUnchanged(StringReplace(Old, LineEnding, #13#10, [rfReplaceAll]));
+  VerifyUnchanged(StringReplace(Old, LineEnding, #10, [rfReplaceAll]));
   Save(Old + #0 + '-Fustale'#10);
   Stale(Old + #0 + '-Fustale'#10);
   Save(Old);
@@ -268,6 +275,40 @@ begin
   Succeed(['install', '--frozen']);
   Save(Fresh);
   Stale(Fresh);
+end;
+
+procedure TVariants.TestWorkspaceOrder;
+var
+  Config, Text: string;
+  First, Second, Third: Integer;
+
+  procedure Member(const APath, AName: string);
+  begin
+    Put('packages/' + APath + '/' + FName + '.toml', '[package]'#10'name = "'
+      + AName + '"'#10'version = "1.0.0"'#10'units = ["units"]'#10);
+    UnitSource('packages/' + APath + '/units/', AName, '', '1');
+  end;
+
+begin
+  Put(FName + '.toml', PackageHeader + 'units = ["src"]'#10
+    + '[workspaces]'#10'include = ["packages/appa", "packages/*", "packages/app/*"]'#10);
+  UnitSource('src/', 'RootUnit', '', '1');
+  Member('appa', 'alpha');
+  Member('app0', 'middle');
+  Member('app/child', 'nested');
+  Member('app-z', 'zed');
+  Succeed(['install']);
+  Config := FRoot + '/' + FName + '.cfg';
+  Text := ReadBinaryFile(Config);
+  First := Pos('/zed/units', Text);
+  Second := Pos('/nested/units', Text);
+  Third := Pos('/middle/units', Text);
+  if (First = 0) or (First >= Second) or (Second >= Third)
+    or (Third >= Pos('/alpha/units', Text)) then Fail(Text);
+  Succeed(['install', '--frozen']);
+  Expect<string>(ReadBinaryFile(Config)).ToBe(Text);
+  Succeed(['install', '--offline']);
+  Expect<string>(ReadBinaryFile(Config)).ToBe(Text);
 end;
 
 procedure TVariants.TestDeepInstall;
@@ -348,6 +389,7 @@ begin
   Run := RunLwpt(['install', '--frozen'], FRoot, [FCache]);
   Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
   Expect<Boolean>(Pos('missing generated unit directory', Run.Stderr + Run.Stdout) > 0).ToBe(True);
+  Expect<Boolean>(Pos('install --offline', Run.Stderr + Run.Stdout) > 0).ToBe(True);
   Succeed(['install', '--offline']);
   Succeed(['install', '--frozen']);
   Build('87714');
@@ -476,7 +518,8 @@ procedure TVariants.SetupTests;
 begin
   Test('build and test honor adjacent units and live edits', TestAdjacent);
   Test('project root does not shadow a selected unit', TestRoot);
-  Test('frozen checks ordinary paths and repair restores FPC alone', TestFrozenPaths);
+  Test('frozen checks ordinary paths and offline install restores FPC paths', TestFrozenPaths);
+  Test('workspace paths use ordinal order across platforms', TestWorkspaceOrder);
   Test('a deep install verifies its generated forwarding path', TestDeepInstall);
   Test('a moved checkout works with FPC alone and verifies its view', TestDependencies);
   Test('flags and nested response files resolve variants', TestSearchOptions);

@@ -1856,7 +1856,7 @@ begin
         if CaptureInputFile(GetCurrentDir, APath, Configuration) <> 'missing' then
           Current.Text := Configuration;
         { Compare the generated lines in order while accepting a checkout's
-          line endings. TStrings stops at NUL, so reject it before comparing. }
+          line endings. Generated compiler text must not contain NUL bytes. }
         if (Pos(#0, Configuration) > 0) or (Current.Text <> SL.Text) then
           raise ELockfileError.CreateFmt(
             '[frozen] generated unit paths in "%s" are stale. Run %s install --offline',

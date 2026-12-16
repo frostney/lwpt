@@ -421,17 +421,27 @@ download and its `archiveHash` intact. See
 
 ## Restore the compiler search paths
 
+First check `lwpt install --help` for “generated compiler paths” on the
+local and CI binaries. The 0.11.0 release pinned in the Actions example
+predates this check. Regenerate and compare the paths separately on that
+release, or use a build with the check.
+
 Run `lwpt install --frozen` in CI to check that `lwpt.cfg` still describes
 the declared unit and include paths in order. A missing, reordered or
 out-of-date file fails the check even when the lock is current. LF and CRLF
 checkouts work. After reviewing the manifest and lock, run
 `lwpt install --offline` with the committed archives, proofs and local
 sources. Review the generated file, repeat the check, then commit it.
-Project install hooks run even in frozen mode.
+For [platform-specific units](./build-system.md#platform-specific-units),
+also commit the directory under `.lwpt/variants/` named in the file.
+Restore missing archives and proofs from version control before an offline
+install. Project install hooks run even in frozen mode.
 
 A program with no build-specific flags or hooks can use
 `fpc @lwpt.cfg main.pas` directly. Give each unit one visible provider on
-your target. With duplicate names across project directories, plain FPC
+your target. Keep platform-specific families out of both the current
+directory and the main program's directory when using FPC directly.
+With duplicate names across project directories, plain FPC
 and LWPT can pick different files. See the
 [draft compatibility contract](../contributor/compatibility.md).
 

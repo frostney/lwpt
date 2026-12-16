@@ -1,6 +1,11 @@
 # LWPT compatibility contract (draft)
 
-LWPT is pre-1.0. This is the proposal for
+## Executive Summary
+
+LWPT is pre-1.0. Frozen verification checks generated compiler paths
+in the current source. Existing v3 projects need an offline migration
+to v4. The release candidate still needs the
+[sign-off checks](#sign-off-still-required) below. This is the proposal for
 [#248](https://github.com/frostney/lwpt/issues/248). It describes the
 interfaces a project can test now and the decisions still needed for 1.0.
 Use the documentation shipped with your CLI version.
@@ -20,13 +25,20 @@ the committed dependency state without changing it, and restore it offline?
   does not reserve its meaning.
 - `[package].units` lists the project's unit roots in order.
   `[dependencies]` supplies consumers. `[dev-dependencies]` supplies the
-  declaring project's development tools. Installing a package as a
-  dependency does not import its development graph. The resolver needs
+  declaring project's development tools. The root and its discovered
+  workspaces install both sections. A package consumed as an ordinary
+  dependency contributes only its regular dependencies. See
+  [dependency scope](../user/consumer-guide.md#choose-who-needs-a-package).
+  The resolver needs
   one compatible resolution per package name. A local path still needs
   its source tree. See [ADR-0056](../adr/0056-development-dependencies.md)
   and [file selection](../adr/0058-package-file-selection.md).
 - Commit `lwpt.lock`, `lwpt.cfg`, `.lwpt/modules/` and `.lwpt/archives/`
-  (including locked registry proofs) at the configured paths. If you keep
+  (including locked registry proofs) at the configured paths. For
+  [platform-specific units](../user/build-system.md#platform-specific-units)
+  also commit the generation under `.lwpt/variants/` named in the response
+  file. Put those unit families outside the working directory and the main
+  program's directory when using plain FPC. If you keep
   a generated `AGENTS.md` region, regenerate it with `lwpt agents` and
   review the change. Keep hand-written instructions outside that region.
 - Keep a single visible provider for each unit and include name on the
@@ -45,17 +57,18 @@ installed tree with the framed v4 digest. The
 [ADR-0052](../adr/0052-lockfile-schema-v4-framed-tree-digest.md) describe
 which bytes the two hashes cover.
 
-| Starting point | Action and expected result |
-| --- | --- |
-| Committed v4 tree | Run `lwpt install --frozen`. The verifier checks installed state, including the generated response file. It neither regenerates stale paths nor resolves newer versions. |
-| Missing or stale `lwpt.cfg` | Check the manifest and lock first. Run `lwpt install --offline` with matching sources, archives and proofs. Review the result and repeat frozen verification. |
-| Missing archive or registry proof | Restore the exact committed bytes before trying offline recovery. An extracted tree alone cannot establish the archive identity. |
-| Schema v3 | Use `lwpt repair` with the original manifest and committed inputs before changing dependencies. Review the v4 lock and refresh generated guidance. Follow the [upgrade steps](../user/consumer-guide.md#upgrade-from-lwpt-070-or-earlier). |
-| Unknown newer schema | Stop and use a CLI that understands the schema. Do not edit the version number or discard the lock to make the check pass. |
+Frozen verification does not regenerate stale paths or select newer
+versions. It requires the installed tree to match the committed state.
+An extracted tree alone cannot establish archive identity. The consumer
+guide explains [restoring compiler paths](../user/consumer-guide.md#restore-the-compiler-search-paths)
+and [upgrading a v3 lock](../user/consumer-guide.md#upgrade-from-lwpt-070-or-earlier).
+An unknown newer schema requires a CLI that understands it.
 
 Frozen verification compares the generated lines in order, including the
 header, unit paths (`-Fu`) and include paths (`-Fi`). It accepts LF and CRLF
-checkouts. Hand edits and embedded NUL bytes fail verification. Use the
+checkouts. Extra paths and embedded NUL bytes fail verification.
+Automatic workspace discovery sorts relative paths in ordinal order
+with slash separators. User-declared unit order remains significant. Use the
 configured response file path when it differs from `lwpt.cfg`.
 
 The install transaction owns the lock, staged dependency state and
@@ -94,11 +107,11 @@ as failure unless you handle that command's documented result.
 | Interface | Schema and current version |
 | --- | --- |
 | `build --list --json`, `test --list --json` | `lwpt.selection` 1 |
-| `test --inventory` | `lwpt.test-inventory` 2 |
+| [`test --inventory`](./testing.md#test-inventory) | `lwpt.test-inventory` 2 |
 | `test --report <file>` | `lwpt.test-report` 1 |
 | `install --preview <name> --json` | `lwpt.package-files` 1 |
 | `deps --json` | `lwpt.deps` 1 |
-| `health --json`, `duplication --json` | `lwpt.analysis`, `schemaVersion` 1 and separate `command.schemaVersion` 1 for each payload |
+| `health --json`, [`duplication --json`](./tooling.md#duplication-analysis) | `lwpt.analysis`, `schemaVersion` 1 and separate `command.schemaVersion` 1 for each payload |
 
 See [build and test](../user/build-system.md), the
 [package preview](../user/consumer-guide.md#choose-the-files-a-package-installs)

@@ -1660,7 +1660,7 @@ procedure CollectWorkspaceCandidates(const APattern, ABaseDir: string;
         Child := Base + SR.Name;
         if ARel = '' then Rel := SR.Name else Rel := ARel + '/' + SR.Name;
         if MatchPathGlob(Rel, APattern) then
-          ACandidates.Add(Child);
+          ACandidates.Add(Rel);
         { Recurse — the glob may match deeper (e.g. "apps/*/widgets"). }
         Walk(Rel, Child);
       until FindNext(SR) <> 0;
@@ -1677,7 +1677,7 @@ procedure DiscoverWorkspaces(const AIncludes, AExcludes: array of string;
 var
   Candidates, UniqueCandidates : TStringList;
   i, j, n : Integer;
-  Manifest : string;
+  Manifest, CandidateDir : string;
   Excluded : Boolean;
   RelPath : string;
   WS : TWorkspace;
@@ -1690,10 +1690,13 @@ begin
   try
     for i := Low(AIncludes) to High(AIncludes) do
       CollectWorkspaceCandidates(AIncludes[i], ABaseDir, Candidates);
-    { Dedupe + sort for deterministic ordering across runs. }
+    { The resolver emits paths in discovery order. Sort slash-separated
+      relative names by ordinal value so punctuation and directory
+      separators cannot change the committed configuration across hosts. }
     UniqueCandidates := TStringList.Create;
     try
       UniqueCandidates.CaseSensitive := True;
+      UniqueCandidates.UseLocale := False;
       UniqueCandidates.Sorted := True;
       UniqueCandidates.Duplicates := dupIgnore;
       for i := 0 to Candidates.Count - 1 do
@@ -1709,13 +1712,13 @@ begin
       { Only dirs containing a lwpt.toml are workspaces. Silently skip
         others (a parallel directory tree, fixture, etc, that happened
         to match the glob but doesn't carry a manifest). }
-      Manifest := IncludeTrailingPathDelimiter(Candidates[i]) + MANIFEST_FILE;
+      RelPath := Candidates[i];
+      CandidateDir := IncludeTrailingPathDelimiter(ABaseDir)
+        + StringReplace(RelPath, '/', DirectorySeparator, [rfReplaceAll]);
+      Manifest := IncludeTrailingPathDelimiter(CandidateDir) + MANIFEST_FILE;
       if not FileExists(Manifest) then Continue;
 
       { Exclude check — same glob format, relative to ABaseDir. }
-      RelPath := Copy(Candidates[i],
-        Length(IncludeTrailingPathDelimiter(ABaseDir)) + 1, MaxInt);
-      RelPath := StringReplace(RelPath, '\', '/', [rfReplaceAll]);
       Excluded := False;
       for j := Low(AExcludes) to High(AExcludes) do
         if MatchPathGlob(RelPath, AExcludes[j]) then
@@ -1734,12 +1737,12 @@ begin
         on E: Exception do
           raise EManifestError.CreateFmt(
             '[workspaces] candidate %s: failed to load manifest (%s)',
-            [Candidates[i], E.Message]);
+            [CandidateDir, E.Message]);
       end;
 
       WS := Default(TWorkspace);
       WS.Name    := WSManifest.Name;
-      WS.Path    := IncludeTrailingPathDelimiter(Candidates[i]);
+      WS.Path    := IncludeTrailingPathDelimiter(CandidateDir);
       WS.Version := WSManifest.Version;
       WS.ManifestHash := MemberHash;
       WS.Units := WSManifest.Units;
@@ -1750,7 +1753,7 @@ begin
       if WS.Name = '' then
         raise EManifestError.CreateFmt(
           '[workspaces] candidate %s: lwpt.toml has no [package].name',
-          [Candidates[i]]);
+          [CandidateDir]);
 
       { Duplicate-name detection — two workspaces with the same
         [package].name would race for .lwpt/modules/<name>/. }
