@@ -24,6 +24,8 @@ type
     RelocateEntry, RelocateRoot, HasInstalledView: Boolean;
   end;
 
+function ConfigureBuildUnitPaths(const AOrder: TLWPTConfigurationUnits;
+  var ARequest: TLWPTBuildRequest; var AOptions: TLWPTCompilerInvocationOptions): string;
 function ResolveUnitView(const ARequest: TLWPTBuildRequest;
   const ASearchesRoot: Boolean; const AArguments: LWPT.Core.TStringArray;
   const AFiles: TLWPTOptionFiles): TLWPTUnitView;
@@ -33,7 +35,7 @@ function PrepareUnitView(const AView: TLWPTUnitView;
   TLWPTBuildRequest;
 
 procedure PrepareUnitArguments(const AView: TLWPTUnitView;
-  const AOptions: TLWPTCompilerInvocationOptions;
+  const AOptions: TLWPTCompilerInvocationOptions; const AExecutable: string;
   var AArguments: LWPT.Core.TStringArray);
 
 implementation
@@ -54,12 +56,55 @@ begin
   APaths[N] := APath;
 end;
 
+function ConfigureBuildUnitPaths(const AOrder: TLWPTConfigurationUnits;
+  var ARequest: TLWPTBuildRequest; var AOptions: TLWPTCompilerInvocationOptions): string;
+var
+  Installed, Paths: LWPT.Core.TStringArray;
+  Seen: TStringList;
+
+  procedure AppendUnique(const AEntries: LWPT.Core.TStringArray);
+  var
+    Path, Key: string;
+  begin
+    for Path in AEntries do
+    begin
+      if Path = '' then Continue;
+      Key := ExpandFileName(Path);
+      if Seen.IndexOf(Key) >= 0 then Continue;
+      Seen.Add(Key);
+      AddPath(Paths, Path);
+    end;
+  end;
+begin
+  Result := '';
+  if (AOrder = cuNative) or (AOptions.ConfigurationFile = '') then Exit;
+  Installed := nil;
+  Result := AppendUnitDirsFromCfg(AOptions.ConfigurationFile, Installed);
+  { Translate once. The driver gets precisely the paths discovery saw,
+    with the live view replacing any installed forwarding directory. }
+  AOptions.ConfigurationFile := '';
+  if Length(Installed) = 0 then Exit;
+  Paths := nil;
+  Seen := TStringList.Create;
+  try
+    Seen.CaseSensitive := True;
+    Seen.Sorted := True;
+    if AOrder = cuFirst then AppendUnique(Installed);
+    AppendUnique(ARequest.Inputs.UnitPaths);
+    if AOrder = cuLast then AppendUnique(Installed);
+  finally
+    Seen.Free;
+  end;
+  ARequest.Inputs.UnitPaths := Paths;
+end;
+
 function ResolveUnitView(const ARequest: TLWPTBuildRequest;
   const ASearchesRoot: Boolean; const AArguments: LWPT.Core.TStringArray;
   const AFiles: TLWPTOptionFiles): TLWPTUnitView;
 var
   Paths: LWPT.Core.TStringArray;
-  EntryDir, Path, Root, Selected, Identity: string;
+  EntryDir, Path, Root, Selected, Identity, Line: string;
+  Configuration: TLWPTConfiguration;
   Family: TLWPTUnitFamily;
 begin
   Result := Default(TLWPTUnitView);
@@ -84,8 +129,7 @@ begin
   if Result.Search.Uncertain <> '' then
     raise EManifestError.CreateFmt('cannot resolve unit variants through %s. '
       + 'Supply an explicit unit directory', [Result.Search.Uncertain]);
-  if Length(Result.Families) = 0 then Exit;
-  Identity := 'unit-siblings-v1' + #0 + ARequest.Target.OS;
+  Identity := 'unit-siblings-v2' + #0 + ARequest.Target.OS;
   for Family in Result.Families do
   begin
     Selected := SelectedUnitFile(Family, ARequest.Target.OS);
@@ -100,6 +144,17 @@ begin
   { When the original root is no longer implicit, the original entry
     directory must not jump ahead of it. Move both and restore that order. }
   if Result.RelocateRoot then Result.RelocateEntry := True;
+  { PrivateConfiguration can stage a flattened copy long after this
+    discovery read. Bind its exact inputs to the publication check, even
+    when a define changes without changing the selected sibling. }
+  if Result.RelocateRoot or Result.HasInstalledView then
+    for Configuration in Result.Search.Configurations do
+    begin
+      { The test runner may name a private copy of the same response. }
+      Identity := Identity + #0 + '@';
+      for Line in Configuration.Lines do
+        Identity := Identity + #0 + IntToStr(Length(Line)) + ':' + Line;
+    end;
   Result.Key := SHA256Hex(BytesOf(Identity));
 end;
 
@@ -173,12 +228,22 @@ begin
 end;
 
 procedure PrepareUnitArguments(const AView: TLWPTUnitView;
-  const AOptions: TLWPTCompilerInvocationOptions;
+  const AOptions: TLWPTCompilerInvocationOptions; const AExecutable: string;
   var AArguments: LWPT.Core.TStringArray);
 var
   I, FirstPath: Integer;
   Argument, ViewOption, Source, Path: string;
   Priority: LWPT.Core.TStringArray;
+
+  function ScriptOperand: Boolean;
+  var
+    Command: string;
+  begin
+    Command := LowerCase(ChangeFileExt(ExtractFileName(AExecutable), ''));
+    Result := (I = 0) and ((Command = 'sh') or (Command = 'bash')
+      or (Command = 'dash') or (Command = 'zsh') or (Command = 'python')
+      or (Command = 'python3') or (Command = 'perl') or (Command = 'node'));
+  end;
 
   procedure MoveBeforeExplicitPaths(const AOption: string);
   var
@@ -214,7 +279,7 @@ begin
     end
     { Only path-bearing wrapper operands move. A mode such as "release"
       must not change when an unrelated release directory exists. }
-    else if ((Pos('/', Argument) > 0) or (Pos('\', Argument) > 0))
+    else if (ScriptOperand or (Pos('/', Argument) > 0) or (Pos('\', Argument) > 0))
       and FileExists(Argument) then
       AArguments[I] := ExpandFileName(Argument);
   end;

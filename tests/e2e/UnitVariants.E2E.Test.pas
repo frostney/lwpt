@@ -46,6 +46,7 @@ type
     procedure TestAdjacent;
     procedure TestRoot;
     procedure TestDependencies;
+    procedure TestDeepInstall;
     procedure TestSearchOptions;
     procedure TestProbeAndSpecialFile;
     procedure TestConditional;
@@ -180,6 +181,18 @@ begin
   Build('81');
 end;
 
+procedure TVariants.TestDeepInstall;
+begin
+  { An ordinary checkout whose installed forwarding path exceeds 260.
+    Keep each component and each source fixture shorter than that. }
+  while Length(FRoot) < 216 do FRoot := FRoot + '/nested';
+  Put(FName + '.toml', PackageHeader + 'units = ["u"]'#10);
+  UnitSource('u/', 'Greeting', '', '0');
+  UnitSource('u/', 'Greeting', '.' + Qualifier, '8');
+  Succeed(['install']);
+  Succeed(['install', '--frozen']);
+end;
+
 procedure TVariants.TestDependencies;
 var
   Output, Cfg, Target, Generation, Source: string;
@@ -297,7 +310,7 @@ begin
     {$ENDIF}
     + '-Fushadow'#10'#ENDIF'#10);
   Put('dirs.cfg', '-Fushadow'#10);
-  Put('cfgs/dirs.cfg', '-Fuvalid'#10'-Imore'#10);
+  Put('cfgs/dirs.cfg', '-Fu=valid'#10'-Fi=more'#10);
   Build('365');
   Succeed(['test', 'Value.Test.pas']);
   Run := RunLwpt(['test', '--verbose', 'Value.Test.pas'], FRoot, [FCache]);
@@ -335,13 +348,13 @@ var
 begin
   Put(FName + '.toml', PackageHeader + '[compiler]'#10'default = "wrapped"'#10
     + '[compiler.profiles.wrapped]'#10'driver = "fpc"'#10'command = "sh"'#10
-    + 'args = ["scripts/compiler.sh", "release"]'#10
+    + 'args = ["compiler.sh", "release"]'#10
     + '[build]'#10'app = { source = "main.pas", output = "build/app" }'#10);
   Put('main.pas', Main);
   UnitSource('', 'Greeting', '', '0');
   UnitSource('', 'Greeting', '.Unix', '1');
   Put('release/marker', 'unrelated');
-  Put('scripts/compiler.sh', 'set -e'#10
+  Put('compiler.sh', 'set -e'#10
     + 'test "$1" = release || exit 17'#10'shift'#10
     + 'case " $* " in *"-iV"*)'#10
     + '  if [ ! -f seen ]; then touch seen; elif [ -f next ]; then '
@@ -374,6 +387,7 @@ procedure TVariants.SetupTests;
 begin
   Test('build and test honor adjacent units and live edits', TestAdjacent);
   Test('project root does not shadow a selected unit', TestRoot);
+  Test('a deep install verifies its generated forwarding path', TestDeepInstall);
   Test('a moved checkout works with FPC alone and verifies its view', TestDependencies);
   Test('flags and nested response files resolve variants', TestSearchOptions);
   Test('active conditions and nested configuration paths', TestConditional);

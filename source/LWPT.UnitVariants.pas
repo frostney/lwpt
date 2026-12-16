@@ -92,7 +92,7 @@ var
   Source: string;
   Tokens: TLWPTPascalTokenArray;
   Token: TLWPTPascalToken;
-  Header, NeedName: Boolean;
+  Header, NeedName, LeadingInclude: Boolean;
 begin
   AProgram := False;
   if CaptureInputFile(GetCurrentDir, APath, Source) = 'missing' then
@@ -101,13 +101,18 @@ begin
   Tokens := TokenizePascal(Source, APath, False, True);
   Result := '';
   Header := True;
+  LeadingInclude := False;
   NeedName := True;
   for Token in Tokens do
   begin
     if Token.Kind = ptDirective then
     begin
-      if PascalIncludeDirective(Token) or (PascalConditionalDirectiveDelta(Token) <> 0) then
-        Exit('');
+      if PascalConditionalDirectiveDelta(Token) <> 0 then Exit('');
+      if PascalIncludeDirective(Token) then
+      begin
+        if not Header then Exit('');
+        LeadingInclude := True;
+      end;
       Continue;
     end;
     if Header then
@@ -123,6 +128,9 @@ begin
           or SameText(Token.Text, 'function');
         Exit('');
       end;
+      { A settings include can precede an explicit program. It cannot
+        establish an unconditional unit declaration. }
+      if LeadingInclude then Exit('');
       Header := False;
       Continue;
     end;

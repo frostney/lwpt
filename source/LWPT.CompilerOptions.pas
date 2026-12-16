@@ -39,6 +39,8 @@ type
   end;
 
 function HasConfigurationDirectives(const ALines: TStrings): Boolean;
+function ExpandedOption(const ARequest: TLWPTBuildRequest; const AValue: string;
+  var AUnbounded: Boolean): string;
 function ExpandSearchMacros(const AValue: string;
   var AExhausted: Boolean): string;
 procedure AppendSearchEntries(const AEntries: string;
@@ -63,6 +65,7 @@ uses
   {$ENDIF}
   SysUtils,
 
+  LWPT.CompilerDriver.FPC,
   LWPT.UnitDispatch,
   LWPT.UnitVariants;
 
@@ -147,23 +150,28 @@ const
   function EnvironmentValue(const AName: string; out AFound: string): Boolean;
   var
     Entry: string;
-    Index: Integer;
+    Environment: TStringList;
   begin
     AFound := '';
     Result := False;
     if AName = '' then Exit;
-    for Index := 1 to GetEnvironmentVariableCount do
-    begin
-      Entry := GetEnvironmentString(Index);
-      {$IFDEF MSWINDOWS}
-      if SameText(Copy(Entry, 1, Length(AName) + 1), AName + '=') then
-      {$ELSE}
-      if Copy(Entry, 1, Length(AName) + 1) = AName + '=' then
-      {$ENDIF}
+    Environment := TStringList.Create;
+    try
+      AppendProcessEnvironment(Environment);
+      for Entry in Environment do
       begin
-        AFound := Copy(Entry, Length(AName) + 2, MaxInt);
-        Exit(True);
+        {$IFDEF MSWINDOWS}
+        if SameText(Copy(Entry, 1, Length(AName) + 1), AName + '=') then
+        {$ELSE}
+        if Copy(Entry, 1, Length(AName) + 1) = AName + '=' then
+        {$ENDIF}
+        begin
+          AFound := Copy(Entry, Length(AName) + 2, MaxInt);
+          Exit(True);
+        end;
       end;
+    finally
+      Environment.Free;
     end;
   end;
 
@@ -288,7 +296,7 @@ procedure AppendSearchEntries(const AEntries: string;
       AddEntry(Copy(AEntry, 2, Length(AEntry) - 2))
     else if (AEntry <> '') and (AEntry[1] = '''') then
       AEntry := PascalUnquoted(AEntry);
-    if AEffective or (AEntry = '') or (AEntry[1] <> '=') then
+    if (AEffective and ALibrary) or (AEntry = '') or (AEntry[1] <> '=') then
     begin
       AddDirectory(AEntry);
       Exit;
@@ -403,7 +411,7 @@ begin
   Result := AValue;
   if Pos('$', Result) = 0 then Exit;
   CPU := Processor(ARequest);
-  OS := LowerCase(ARequest.Target.OS);
+  OS := LowerCase(FPCOperatingSystemName(ARequest.Target));
   ReplaceSearchMacro(Result, '$FPCTARGET', CPU + '-' + OS);
   ReplaceSearchMacro(Result, '$FPCCPU', CPU);
   ReplaceSearchMacro(Result, '$FPCOS', OS);
@@ -434,7 +442,7 @@ begin
   Paths := nil;
   Unbounded := False;
   Operand := ExpandedOption(ARequest, Copy(AOption, Length(Flag) + 1, MaxInt), Unbounded);
-  AppendSearchEntries(Operand, False, True, nil, Paths, Unbounded, True);
+  AppendSearchEntries(Operand, Flag = '-Fl', True, nil, Paths, Unbounded, True);
   if Unbounded then
     raise EManifestError.CreateFmt('cannot relocate dynamic search option "%s" '
       + 'for a project-root unit variant. Use a separate unit directory', [AOption]);
@@ -578,6 +586,7 @@ var
     FileIndex := FindFile(AName);
     if FileIndex < 0 then
     begin
+      if ADepth > 0 then Search.DynamicUnit := '#INCLUDE ' + AName;
       Uncertain('configuration file "' + AName + '"');
       Exit;
     end;
@@ -627,7 +636,7 @@ var
             Operand := ExpandedOption(ARequest, Operand, Unbounded);
             if Directive = 'INCLUDE' then ReadConfiguration(Operand, ADepth + 1)
             else AppendSearchEntries(Operand, False, True, nil, Directories, Unbounded);
-            if Unbounded then Uncertain(Line);
+            if Unbounded then Search.DynamicUnit := Line;
             Continue;
           end;
         end;
@@ -654,7 +663,7 @@ begin
   if Length(AFiles.Names) = 0 then Exit(Search);
   Symbols := TStringList.Create;
   try
-    OS := LowerCase(ARequest.Target.OS);
+    OS := LowerCase(FPCOperatingSystemName(ARequest.Target));
     CPU := Processor(ARequest);
     Platform := UnitQualifierForOS(OS);
     Define('FPC', True);

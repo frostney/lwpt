@@ -884,12 +884,14 @@ begin
   Request.BuildRequest.Compiler.VersionIdentity :=
     Capabilities.VersionIdentity;
   Request.BuildRequest.Compiler.BuildIdentity := Capabilities.BuildIdentity;
+  InvocationOptions := BuildCompilerInvocationOptions(CfgPath, False);
+  Request.ConfigurationState := ConfigureBuildUnitPaths(ADriver.ConfigurationUnits,
+    Request.BuildRequest, InvocationOptions);
   CacheRequest := NeutralBuildCacheRequest(Request.BuildRequest, OutBin);
   Request.CompilerArguments := ADriver.InvocationArguments(
-    ADriver.BuildArguments(CacheRequest,
-      BuildCompilerInvocationOptions(CfgPath, False)));
+    ADriver.BuildArguments(CacheRequest, InvocationOptions));
   View := ResolveUnitView(Request.BuildRequest, Request.SearchesProjectRoot,
-    Request.CompilerArguments, CaptureCompilerOptions(ProjectRoot, Request.CompilerArguments));
+    Request.CompilerArguments, CaptureCompilerOptions(ProjectRoot, Request.CompilerArguments, Request.BuildRequest));
   Request.UnitViewKey := View.Key;
   Request.CheckUnitView := True;
   Request.UnitViewSearchesRoot := Request.SearchesProjectRoot;
@@ -1015,12 +1017,12 @@ begin
   else if AUseCache then CacheReason := 'unavailable';
   CacheOutput := 'cache miss: ' + CacheReason + LineEnding;
 
-  InvocationOptions := BuildCompilerInvocationOptions(CfgPath, AClean);
+  if AClean then InvocationOptions.RebuildPolicy := crpForce;
   Invocation := PrepareUnitView(View, Request.BuildRequest, JobRoot,
     InvocationOptions, ACompiler.FWorkingDirectory);
   FpcArgs := ADriver.InvocationArguments(ADriver.BuildArguments(
     Invocation, InvocationOptions));
-  PrepareUnitArguments(View, InvocationOptions, FpcArgs);
+  PrepareUnitArguments(View, InvocationOptions, ADriver.ExecutableName, FpcArgs);
 
   FpcExit := ACompiler.Run(FpcArgs,
     ADriver.BuildStandardInput(Invocation),

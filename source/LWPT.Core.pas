@@ -91,7 +91,6 @@ function  TomlInt(ANode: TTOMLNode; const AKey: string; ADefault: Int64): Int64;
 function  MatchPathGlob(const APath, APattern: string): Boolean;
 function  CanonicalPathGlob(const AGlob: string): string;
 procedure CanonicalizePathGlobs(var AGlobs: TStringArray);
-procedure ApplyIncludeExclude(const ARoot: string; const AIncludes, AExcludes: TStringArray);
 
 { Long-path-safe filesystem primitives (#347). Toolkit state nests 64-hex
   names (registry proofs, rollback copies of modules and proofs), so a deep
@@ -174,6 +173,7 @@ function  CopyFileContent(const ASrc, ADst: string): Boolean;
 function  PathContains(const AParent, AChild: string): Boolean;
 { True when both paths resolve to the same filesystem object. }
 function  PathsReferToSameObject(const A, B: string): Boolean;
+function  ResolvedDirectory(const ADirectory: string): string;
 function  IsDirSymlinkOrJunction(const APath: string): Boolean;
 procedure CopyDirTree(const ASrc, ADst: string);
 const
@@ -928,61 +928,6 @@ begin
   end;
 end;
 
-{ Apply [dependencies].<name>.include / .exclude globs against the
-  freshly-extracted modules tree under ARoot. Files outside the
-  include set OR inside the exclude set are deleted; empty dirs are
-  reaped after the file pass. ARoot itself is never deleted. }
-function PathMatchesAny(const ARelPath: string;
-  const AGlobs: TStringArray): Boolean;
-var i: Integer;
-begin
-  for i := 0 to High(AGlobs) do
-    if MatchPathGlob(ARelPath, AGlobs[i]) then Exit(True);
-  Result := False;
-end;
-
-procedure ApplyIncludeExclude(const ARoot: string;
-  const AIncludes, AExcludes: TStringArray);
-
-  function ShouldKeep(const ARelPath: string): Boolean;
-  begin
-    Result := True;
-    if (Length(AIncludes) > 0) and not PathMatchesAny(ARelPath, AIncludes) then
-      Exit(False);
-    if PathMatchesAny(ARelPath, AExcludes) then
-      Exit(False);
-  end;
-
-  function WalkAndPrune(const ADir, ARelDir: string): Integer;
-  var Entries: TLWPTDirectoryEntries; i: Integer; Base, RelPath, Full: string;
-  begin
-    Result := 0;
-    Base := IncludeTrailingPathDelimiter(ADir);
-    Entries := ListDirectoryEntries(ADir, '*', faAnyFile);
-    for i := 0 to High(Entries) do
-    begin
-      if ARelDir = '' then RelPath := Entries[i].Name
-      else RelPath := ARelDir + '/' + Entries[i].Name;
-      Full := Base + Entries[i].Name;
-      if (Entries[i].Attr and faDirectory) <> 0 then
-      begin
-        if WalkAndPrune(Full, RelPath) = 0 then
-          LongPathRemoveDir(Full)
-        else
-          Inc(Result);
-      end
-      else if ShouldKeep(RelPath) then
-        Inc(Result)
-      else
-        LongPathDeleteFile(Full);
-    end;
-  end;
-
-begin
-  if (Length(AIncludes) = 0) and (Length(AExcludes) = 0) then Exit;
-  WalkAndPrune(ARoot, '');
-end;
-
 function CopyFileContent(const ASrc, ADst: string): Boolean;
 var SrcS, DstS: TLWPTProtectedFileStream;
 begin
@@ -1040,18 +985,17 @@ begin
 end;
 {$ENDIF}
 {$IFDEF MSWINDOWS}
+function OpenPath(const APath: string): THandle;
+begin
+  { zero access: metadata only. FILE_FLAG_BACKUP_SEMANTICS is
+    required to open a directory handle; reparse points are
+    followed so the identity is the final target's. }
+  Result := Windows.CreateFileW(PWideChar(WindowsExtendedPath(APath)), 0,
+    FILE_SHARE_READ or FILE_SHARE_WRITE or FILE_SHARE_DELETE, nil,
+    OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, 0);
+end;
+
 function PathsReferToSameObject(const A, B: string): Boolean;
-
-  function OpenPath(const APath: string): THandle;
-  begin
-    { zero access: metadata only. FILE_FLAG_BACKUP_SEMANTICS is
-      required to open a directory handle; reparse points are
-      followed so the identity is the final target's. }
-    Result := Windows.CreateFileW(PWideChar(WindowsExtendedPath(APath)), 0,
-      FILE_SHARE_READ or FILE_SHARE_WRITE or FILE_SHARE_DELETE, nil,
-      OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, 0);
-  end;
-
 var
   HA, HB: THandle;
   IA, IB: TByHandleFileInformation;
@@ -1156,6 +1100,40 @@ begin
   end;
   CopyRec(ASrc, ADst);
 end;
+
+{$IFDEF MSWINDOWS}
+function DirectoryFinalPathW(AHandle: THandle; ABuffer: PWideChar;
+  ALength, AFlags: LongWord): LongWord; stdcall;
+  external 'kernel32' name 'GetFinalPathNameByHandleW';
+{$ENDIF}
+
+{ ADirectory with every link along it resolved, or '' when it cannot be
+  resolved (it does not exist, or the platform call fails). }
+function ResolvedDirectory(const ADirectory: string): string;
+{$IFDEF UNIX}
+begin
+  Result := ResolvedRealPath(ADirectory);
+end;
+{$ENDIF}
+{$IFDEF MSWINDOWS}
+var
+  Handle: THandle;
+  Buffer: array[0..32767] of WideChar;
+  Count: LongWord;
+begin
+  Result := '';
+  Handle := OpenPath(ADirectory);
+  if Handle = INVALID_HANDLE_VALUE then Exit;
+  try
+    Count := DirectoryFinalPathW(Handle, @Buffer[0],
+      Length(Buffer), 0);
+    if (Count > 0) and (Count < Length(Buffer)) then
+      SetString(Result, PWideChar(@Buffer[0]), Count);
+  finally
+    FileClose(Handle);
+  end;
+end;
+{$ENDIF}
 
 function ProcessIdStr: string;
 begin

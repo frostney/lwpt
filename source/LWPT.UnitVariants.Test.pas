@@ -8,7 +8,12 @@ uses
 
   LWPT.BuildRequest,
   LWPT.BuildSession,
+  LWPT.CompilerDriver,
+  LWPT.CompilerDriver.Blaise,
+  LWPT.CompilerDriver.Delphi,
+  LWPT.CompilerDriver.Lakon,
   LWPT.CompilerOptions,
+  LWPT.UnitView,
   LWPT.Core,
   LWPT.UnitVariants,
   TestingPascalLibrary,
@@ -30,6 +35,7 @@ type
     procedure TestMismatches;
     procedure TestSearchOrder;
     procedure TestSearchOptions;
+    procedure TestAdapterDirectories;
   end;
 
 procedure TUnitVariantTests.BeforeEach;
@@ -91,8 +97,8 @@ begin
   WriteTextFile(FRoot + '/Case.Test.pas', 'begin end.');
   WriteTextFile(FRoot + '/Case.Test.Windows.pas', 'begin end.');
   WriteTextFile(FRoot + '/Demo.pas', '{$I Shared.inc}unit Demo;');
-  WriteTextFile(FRoot + '/Demo.Windows.pas', 'program App; uses Demo; begin end.');
   Put('Foo.Windows.pas', 'Foo.Windows');
+  WriteTextFile(FRoot + '/Demo.Windows.pas', '{$I Shared.inc}program App; uses Demo; begin end.');
   Put('Bar.Win32.pas', 'Bar.Win32');
   Put('Bar.pas', 'Bar');
   Put('Bar.Unix.inc', 'Other');
@@ -145,25 +151,94 @@ var
 begin
   Request := Default(TLWPTBuildRequest);
   Request.Target.Architecture := 'x86_64';
-  Request.Target.OS := 'win64';
+  Request.Target.OS := 'windows';
+  Expect<string>(RebaseSearchOption('-Fi=incs', Request))
+    .ToBe('-Fi' + ExpandFileName('incs'));
   Expect<string>(RebaseSearchOption('-Fl=/lib;obj', Request))
     .ToBe('-Fl=/lib;' + ExpandFileName('obj'));
   Root := IncludeTrailingPathDelimiter(FRoot);
   Cfg := Root + 'outer.cfg';
-  Nested := Root + 'inner.cfg';
+  Nested := Root + 'x86_64-win64.cfg';
   WriteTextFile(Cfg, '#IFDEF UNIX'#10'-Fuinactive'#10'#ELSE'#10
-    + '-Fu$FPCTARGET'#10'#ENDIF'#10'#INCLUDE ' + Nested + #10);
+    + '-Fu=$FPCTARGET'#10'#ENDIF'#10'#IFDEF WIN64'#10
+    + '#INCLUDE ' + Root + '$FPCTARGET.cfg'#10'#ENDIF'#10);
   WriteTextFile(Nested, '-Fucaptured'#10);
   SetLength(Arguments, 2);
   Arguments[0] := '@' + Cfg;
   Arguments[1] := '-Fupriority';
-  Files := CaptureCompilerOptions(GetCurrentDir, Arguments);
+  Files := CaptureCompilerOptions(GetCurrentDir, Arguments, Request);
   WriteTextFile(Nested, '-Fuedited'#10);
   Search := CompilerSearch(Request, Arguments, Files);
   Expect<Integer>(Length(Search.UnitPaths)).ToBe(3);
   Expect<string>(Search.UnitPaths[0]).ToBe('priority');
   Expect<string>(Search.UnitPaths[1]).ToBe('captured');
   Expect<string>(Search.UnitPaths[2]).ToBe('x86_64-win64');
+  Request.Target.Architecture := 'x86';
+  WriteTextFile(Cfg, '#IFDEF WIN32'#10'-Fu$FPCTARGET'#10'#ENDIF'#10);
+  Files := CaptureCompilerOptions(GetCurrentDir, Arguments, Request);
+  Search := CompilerSearch(Request, Arguments, Files);
+  Expect<string>(Search.UnitPaths[1]).ToBe('i386-win32');
+  WriteTextFile(Cfg, '#INCLUDE ' + Root + '$FPCTARGET.cfg'#10);
+  Files := CaptureCompilerOptions(GetCurrentDir, Arguments, Request);
+  Search := CompilerSearch(Request, Arguments, Files);
+  Expect<Boolean>(Pos('i386-win32.cfg', Search.DynamicUnit) > 0).ToBe(True);
+end;
+
+procedure TUnitVariantTests.TestAdapterDirectories;
+
+  procedure Check(const ADriver: TLWPTCompilerDriver; const AExpected, AFlag: string);
+  var
+    Request: TLWPTBuildRequest;
+    Options: TLWPTCompilerInvocationOptions;
+    Arguments: LWPT.Core.TStringArray;
+    Argument, Directory: string;
+    View: TLWPTUnitView;
+    Target: TLWPTTarget;
+    Found: Boolean;
+  begin
+    try
+      if ADriver.CompilerID = BLAISE_COMPILER_ID then
+      begin
+        Target := Default(TLWPTTarget);
+        Target.OS := 'linux';
+        Target.Architecture := 'x86_64';
+      end
+      else Target := ADriver.ConfiguredTarget;
+      Request := ADriver.CreateBuildRequestForTarget(FRoot + '/main.pas',
+        FRoot + '/build/app', Target);
+      SetLength(Request.Inputs.UnitPaths, 1);
+      Request.Inputs.UnitPaths[0] := FRoot + '/source';
+      Options := BuildCompilerInvocationOptions(FRoot + '/paths.cfg', False);
+      ConfigureBuildUnitPaths(ADriver.ConfigurationUnits, Request, Options);
+      Expect<string>(Options.ConfigurationFile).ToBe('');
+      View := ResolveUnitView(Request, False, nil, Default(TLWPTOptionFiles));
+      Expect<Integer>(Length(View.Families)).ToBe(1);
+      Expect<string>(View.Selection[0]).ToBe(AExpected);
+      Expect<Boolean>(View.HasInstalledView).ToBe(True);
+      Directory := GetCurrentDir;
+      Request := PrepareUnitView(View, Request, FRoot + '/' + ADriver.CompilerID,
+        Options, Directory);
+      Arguments := ADriver.BuildArguments(Request, Options);
+      Found := False;
+      for Argument in Arguments do
+      begin
+        Expect<Boolean>(Pos('stale-dispatch', Argument) = 0).ToBe(True);
+        if Argument = AFlag + Options.UnitViewDirectory then Found := True;
+      end;
+      Expect<Boolean>(Found).ToBe(True);
+    finally
+      ADriver.Free;
+    end;
+  end;
+begin
+  WriteTextFile(FRoot + '/paths.cfg', '-Fu' + FRoot + '/dep'#10
+    + '-Fu.lwpt/variants/stale-dispatch'#10);
+  Put('dep/Value.pas', 'Value');
+  Put('dep/Value.Unix.pas', 'Value');
+  Put('dep/Value.Windows.pas', 'Value');
+  Check(TLWPTBlaiseCompilerDriver.Create, 'Value.Unix.pas', '');
+  Check(TLWPTDelphiCompilerDriver.Create('dcc64.exe'), 'Value.Windows.pas', '-U');
+  Check(TLWPTLakonCompilerDriver.Create, 'Value.pas', '');
 end;
 
 procedure TUnitVariantTests.SetupTests;
@@ -172,6 +247,7 @@ begin
   Test('standalone dotted units retain their full identity', TestDotted);
   Test('reject conflicting declarations and spelling', TestMismatches);
   Test('an earlier ordinary unit retains priority', TestSearchOrder);
+  Test('discover installed units before translating adapter flags', TestAdapterDirectories);
   Test('resolve response files from one snapshot and preserve sysroot paths', TestSearchOptions);
 end;
 

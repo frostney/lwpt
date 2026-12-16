@@ -35,13 +35,22 @@ file. An explicit program continues to use its own source path.
 For a build or test, select on the OS in the neutral build request.
 Give the driver a directory of canonical unit names whose includes
 point to the live sources. Drivers receive the prepared request,
-including its search paths. FPC searches the process and entry
+including its search paths. Delphi places installed directories before
+the project's explicit paths. Blaise and Lakon place them after.
+Resolve these paths before translating them to compiler-specific flags.
+FPC searches the process and entry
 directories first. When either would shadow the selected unit, stage
 an entry include or relocate the compiler process and resolve paths
 from the original root. Restore the root and entry directory in that
 order. Never change the parent process directory. This keeps concurrent
 targets independent and avoids preloading units, which could change
 initialization order.
+
+When a compiler uses a staged response file, include its ordered
+contents in the selection identity. A preprocessor flag can change the
+program even if it leaves the selected filenames unchanged. Resolve
+target macros in configuration includes using the same concrete OS
+name that FPC receives for a neutral Windows target.
 
 Input fingerprinting and ordered lookup share the response-file bytes
 and option grammar. The fingerprint watches all candidate paths. Lookup

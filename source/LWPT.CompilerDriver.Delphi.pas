@@ -29,6 +29,7 @@ type
   public
     constructor Create(const AExecutableName: string = '';
       const AVersionConstraint: string = '*');
+    function ConfigurationUnits: TLWPTConfigurationUnits; override;
     function CompilerID: string; override;
     function VersionConstraint: string; override;
     function ConfiguredTarget: TLWPTTarget; override;
@@ -250,6 +251,11 @@ begin
   else
     FExecutableName := AExecutableName;
   FVersionConstraint := AVersionConstraint;
+end;
+
+function TLWPTDelphiCompilerDriver.ConfigurationUnits: TLWPTConfigurationUnits;
+begin
+  Result := cuFirst;
 end;
 
 function TLWPTDelphiCompilerDriver.CompilerID: string;

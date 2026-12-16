@@ -38,7 +38,7 @@ type
     BuildRequest: TLWPTBuildRequest;
     CompilerExecutable: string;
     CompilerArguments: TStringArray;
-    UnitViewKey: string;
+    UnitViewKey, ConfigurationState: string;
     CheckUnitView, UnitViewSearchesRoot: Boolean;
     ManifestContentHash: string;
     PublicOutput: string;
@@ -180,11 +180,11 @@ function InputSnapshotState(const AProjectRoot: string;
   const ASnapshot: TLWPTInputSnapshot; const APath: string): string;
 function BuildSessionPathKey(const AValue: string): string;
 function CaptureCompilerOptions(const AProjectRoot: string;
-  const AArguments: array of string): TLWPTOptionFiles;
+  const AArguments: array of string; const ARequest: TLWPTBuildRequest): TLWPTOptionFiles;
 procedure AppendUnitDirsFromOptions(const AOptions: TStrings;
   var ADirs: TStringArray);
-procedure AppendUnitDirsFromCfg(const ACfgPath: string;
-  var ADirs: TStringArray);
+function AppendUnitDirsFromCfg(const ACfgPath: string;
+  var ADirs: TStringArray): string;
 { Appends the directories that the unit, include, object and library search
   options among AOptions (-Fu, -Fi, -Fo, -Fl, -I) can make the compiler
   read, resolved as FPC 3.2 resolves them. An option lists entries separated
@@ -476,15 +476,16 @@ begin
   end;
 end;
 
-procedure AppendUnitDirsFromCfg(const ACfgPath: string;
-  var ADirs: TStringArray);
+function AppendUnitDirsFromCfg(const ACfgPath: string;
+  var ADirs: TStringArray): string;
 var
   Lines: TStringList;
   Content: string;
 begin
   { A test can replace the live configuration after a run captured its
     private copy. Never block on a pipe while revalidating unit selection. }
-  if CaptureInputFile(GetCurrentDir, ACfgPath, Content) = 'missing' then Exit;
+  Result := CaptureInputFile(GetCurrentDir, ACfgPath, Content);
+  if Result = 'missing' then Exit;
   Lines := TStringList.Create;
   try
     Lines.Text := Content;
@@ -1031,7 +1032,7 @@ var
 begin
   AContent := '';
   Full := RootedPath(AProjectRoot, APath);
-  if (Full = '') or not FileExists(Full) then Exit('missing');
+  if (Full = '') or not LongPathFileExists(Full) then Exit('missing');
   {$IFDEF UNIX}
   { Opening a FIFO for reading blocks until a writer appears, so open
     without blocking and read only the regular file that descriptor names. }
@@ -1130,10 +1131,14 @@ begin
   Result := ARecorded = ACaptured;
 end;
 
+type
+  PLWPTOptionRequest = ^TLWPTBuildRequest;
+
 procedure InspectCompilerArguments(const AProjectRoot: string;
   const AArguments: array of string;
   var APaths, AReadFiles, AReadStates: TStringArray;
-  var AUnbounded: string; const AContents: PLWPTOptionContents);
+  var AUnbounded: string; const AContents: PLWPTOptionContents;
+  const ARequest: PLWPTOptionRequest = nil);
 var
   ConfigurationDirectories, Options, ReadPaths, ReadContents: TStringArray;
   Parsed: TStringList;
@@ -1278,7 +1283,10 @@ var
         begin
           SplitConfigurationDirective(Line, Directive, Operand);
           Exhausted := False;
-          Operand := ExpandSearchMacros(Operand, Exhausted);
+          if Assigned(ARequest) and (ARequest^.Target.OS <> '')
+            and (ARequest^.Target.Architecture <> '') then
+            Operand := ExpandedOption(ARequest^, Operand, Exhausted)
+          else Operand := ExpandSearchMacros(Operand, Exhausted);
           if Exhausted then
             MarkUnbounded('directive "' + Line + '" in ' + APath);
           if Directive = 'INCLUDE' then
@@ -1334,7 +1342,7 @@ begin
 end;
 
 function CaptureCompilerOptions(const AProjectRoot: string;
-  const AArguments: array of string): TLWPTOptionFiles;
+  const AArguments: array of string; const ARequest: TLWPTBuildRequest): TLWPTOptionFiles;
 var
   Paths: TStringArray;
   Unbounded: string;
@@ -1343,7 +1351,7 @@ begin
   Paths := nil;
   Unbounded := '';
   InspectCompilerArguments(AProjectRoot, AArguments, Paths, Result.Names,
-    Result.States, Unbounded, @Result.Contents);
+    Result.States, Unbounded, @Result.Contents, @ARequest);
 end;
 
 procedure AppendCompilerArgumentInputs(const AProjectRoot: string;
@@ -1413,7 +1421,7 @@ begin
   AFiles := Default(TLWPTOptionFiles);
   AUnbounded := '';
   InspectCompilerArguments(AProjectRoot, Arguments, Found, AFiles.Names,
-    AFiles.States, AUnbounded, @AFiles.Contents);
+    AFiles.States, AUnbounded, @AFiles.Contents, @ARequest.BuildRequest);
   Known := TStringList.Create;
   try
     {$IFDEF MSWINDOWS}
@@ -1676,8 +1684,10 @@ begin
       raise ELWPTParsedManifestChanged.Create(
         'manifest changed after it was parsed');
     AddField(Fields, 'manifest', ManifestFingerprint);
-    AddField(Fields, 'cfg',
-      PathFingerprint(AProjectRoot, ACfgPath, EmptyPaths, Digests));
+    State := PathFingerprint(AProjectRoot, ACfgPath, EmptyPaths, Digests);
+    if (ARequest.ConfigurationState <> '') and (ARequest.ConfigurationState <> State) then
+      raise ELWPTError.Create('unit configuration changed during compilation. Retry the command');
+    AddField(Fields, 'cfg', State);
     AddField(Fields, 'lock',
       PathFingerprint(AProjectRoot, ALockPath, EmptyPaths, Digests));
     AddField(Fields, 'modules', PathFingerprint(AProjectRoot, AModulesPath,

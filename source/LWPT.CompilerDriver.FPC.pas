@@ -61,6 +61,7 @@ type
       TLWPTBuildResult; override;
   end;
 
+function FPCOperatingSystemName(const ATarget: TLWPTTarget): string;
 function CreateFPCBuildRequest(const ASource, AArtifact: string;
   const ADriver: TLWPTCompilerDriver): TLWPTBuildRequest;
 
