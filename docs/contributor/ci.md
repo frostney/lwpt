@@ -178,6 +178,13 @@ The whole job is `if: steps.cache-check.outputs.cache-hit != 'true'`-gated. On a
 
 ### `ci.yml` — build + test
 
+The [test group script](../../.github/ci/test-groups.sh) owns both sets
+of selectors. Run `bash .github/ci/test-groups.sh check` after adding a
+test. This uses `lwpt test --list --json` to compare both groups with
+unfiltered discovery and reports each missing or overlapping path. The
+native job checks that partition before executing the groups. The existing
+inventory pass checks the compiled suite and case registrations separately.
+
 **Build stage** (`macos-latest`, six-target matrix): restores the cached toolchain via the `toolchain.outputs.cache-key` value, invokes the matched cross-FPC against `source/lwpt.pas` with the `-Fu` / `-Fi` paths LWPT needs (`source/`, `packages/httpclient/source/`, `packages/cli/source/`, `packages/semver/source/`, `packages/toml/source/`, `packages/testing/source/`, plus the target's FPC packages slice, including `paszlib` for `ZStream`). Release flags `-O4 -dPRODUCTION -Xs -CX -XX -B` mirror `TLWPTFPCCompilerDriver.BuildArguments`' release translation. The resulting `lwpt` binary (or `lwpt.exe` for Windows targets) is `llvm-strip`-ped and uploaded as `lwpt-<target>`.
 
 **Test stage** (per-platform native runners, six-target matrix → five runners):
