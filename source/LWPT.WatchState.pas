@@ -7,6 +7,16 @@ unit LWPT.WatchState;
 
 interface
 
+uses
+  LWPT.Core;
+
+type
+  ELWPTWatchCancelled = class(ELWPTError);
+
+{ On Windows test discovery temporarily changes the RTL code pages.
+  The observer must use the native page for the whole scan. }
+procedure LockWatchEncoding; inline;
+procedure UnlockWatchEncoding; inline;
 procedure BeginWatch;
 procedure EndWatch;
 procedure BeginWatchCycle;
@@ -28,12 +38,26 @@ function WatchProgramExited: Boolean;
 
 implementation
 
-uses
-  LWPT.Core;
-
 var
   Active, Stopping, Stale, Ready, SetupError, ProgramExit, CleanupFailed, FullBuild: LongInt;
   CleanupMessage: string;
+  {$IFDEF MSWINDOWS}
+  EncodingLock: TRTLCriticalSection;
+  {$ENDIF}
+
+procedure LockWatchEncoding;
+begin
+  {$IFDEF MSWINDOWS}
+  EnterCriticalSection(EncodingLock);
+  {$ENDIF}
+end;
+
+procedure UnlockWatchEncoding;
+begin
+  {$IFDEF MSWINDOWS}
+  LeaveCriticalSection(EncodingLock);
+  {$ENDIF}
+end;
 
 function Watching: Boolean;
 begin
@@ -138,7 +162,14 @@ end;
 
 procedure CheckWatchCancellation;
 begin
-  if WatchCancelled then raise ELWPTError.Create('watch cycle cancelled');
+  if WatchCancelled then raise ELWPTWatchCancelled.Create('watch cycle cancelled');
 end;
+
+{$IFDEF MSWINDOWS}
+initialization
+  InitCriticalSection(EncodingLock);
+finalization
+  DoneCriticalSection(EncodingLock);
+{$ENDIF}
 
 end.

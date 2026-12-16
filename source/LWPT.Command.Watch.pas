@@ -43,6 +43,7 @@ uses
   LWPT.WatchState;
 
 const
+  InterruptExitCode = 130;
   PollMilliseconds = 400;
   MaximumPollMilliseconds = 1600;
   RestPerScan = 16;
@@ -88,12 +89,17 @@ var
   Snapshot: TLWPTWatchSnapshot;
   Entries: LWPT.Core.TStringArray;
 begin
-  Snapshot := FScope.Capture;
+  LockWatchEncoding;
   try
-    FDelay := PollDelay(Snapshot);
-    Result := not WatchStopping and FScope.Affected(Snapshot.ChangesSince(FBefore), Entries);
+    Snapshot := FScope.Capture;
+    try
+      FDelay := PollDelay(Snapshot);
+      Result := not WatchStopping and FScope.Affected(Snapshot.ChangesSince(FBefore), Entries);
+    finally
+      Snapshot.Free;
+    end;
   finally
-    Snapshot.Free;
+    UnlockWatchEncoding;
   end;
 end;
 
@@ -128,23 +134,27 @@ function RunCycle(const AOptions: TLWPTWatchOptions; const AScope: TLWPTWatchInp
   const AReport: TLWPTTestReport; out AError: string): Integer;
 var
   Observer: TLWPTWatchObserver;
+  UseCache: Boolean;
   Entries: LWPT.Core.TStringArray;
 begin
   AError := '';
+  UseCache := AOptions.UseCache and not AScope.BypassCache;
   Observer := TLWPTWatchObserver.Create(AScope, ABefore);
   try
     Observer.Start;
     try
+      if AOptions.Verbose and AOptions.UseCache and AScope.BypassCache then
+        WriteLn('watch: skipping cache for explicit file references or an incomplete trace');
       if AOptions.Kind = 'test' then
         Result := RunTestsWithReport(MANIFEST_FILE, AOptions.Jobs, AOptions.Bail,
-          AOptions.Verbose, False, AOptions.Selectors, nil, AOptions.UseCache,
+          AOptions.Verbose, False, AOptions.Selectors, nil, UseCache,
           AReport, AOptions.Priorities)
       else
       begin
         Entries := AOptions.Entries;
         if not AOptions.Run and (Length(ASubset) > 0) then Entries := ASubset;
         Result := CmdBuild(MANIFEST_FILE, Entries, AOptions.Release, AOptions.Clean,
-          AOptions.Jobs, AOptions.Verbose, AOptions.UseCache, nil, AOptions.Run,
+          AOptions.Jobs, AOptions.Verbose, UseCache, nil, AOptions.Run,
           AOptions.Arguments, AOptions.ForwardedTail);
       end;
     finally
@@ -247,13 +257,15 @@ var
     ManifestHash: string;
     IgnoredEntries: LWPT.Core.TStringArray;
   begin
-    AReport.Phase := 'manifest';
+    AReport.Phase := PhaseManifest;
     Manifest := LoadManifestSnapshot(MANIFEST_FILE, ManifestHash, AReport.ProtectState);
-    AReport.Phase := 'selection';
+    AReport.Phase := PhaseSelection;
     Candidate := TLWPTWatchInputs.Create(Manifest, AOptions.Kind, AOptions.Selectors,
       AOptions.ReportPath);
     try
-      AReport.Phase := 'setup';
+      AReport.Phase := PhaseSetup;
+      Candidate.ExcludeFile(ARenderer.JournalPath);
+      if Scope <> nil then Scope.ExcludeFile(ARenderer.JournalPath);
       Snapshot := Candidate.Capture;
       try
         { Discovery reads the manifest before scanning the roots it
@@ -308,17 +320,8 @@ var
       try
         ResolveScope(Report);
       except
-        on E: Exception do
-        begin
-          Report.ErrorPhase := Report.Phase;
-          try
-            Report.Publish(1);
-          except
-            on Secondary: Exception do
-              WriteLn(ErrOutput, PROGRAM_NAME, ' test: cannot write report: ', Secondary.Message);
-          end;
-          raise;
-        end;
+        Report.PublishError;
+        raise;
       end;
       Retry := False;
       if not WatchCancelled then
@@ -394,7 +397,7 @@ begin
       WriteLn(Prefix, ' ', Outcome);
       Flush(Output);
       if Fatal <> '' then Exit(1);
-      if WatchStopping then Exit(130);
+      if WatchStopping then Exit(InterruptExitCode);
       if not Established and not Cancelled then Exit(Code);
       if (Scope = nil) or (Before = nil) then Exit(1);
       if not Silent and not Cancelled then
@@ -404,10 +407,18 @@ begin
       end;
       { An independent build batch can withhold every publication
         after a single failure. Retry the complete original selection. }
-      if (AOptions.Kind = 'build') and (Code <> 0) then Retry := True;
-      WaitForSave(Scope, Before, Cancelled, Retry, Subset, Trigger);
+      if (AOptions.Kind = 'build') and (Code <> 0) and not WatchProgramExited then Retry := True;
+      try
+        WaitForSave(Scope, Before, Cancelled, Retry, Subset, Trigger);
+      except
+        on E: Exception do
+        begin
+          WriteLn(ErrOutput, Name, ' error: ', E.Message);
+          Exit(1);
+        end;
+      end;
     until WatchStopping;
-    Result := 130;
+    Result := InterruptExitCode;
   finally
     Before.Free;
     Scope.Free;

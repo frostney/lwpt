@@ -16,6 +16,7 @@ uses
 
   TestingPascalLibrary,
   Tests.LwptSubprocess,
+  Tests.PayloadHandoff,
   Tests.ProcessSupport,
   Tests.Scratch;
 
@@ -42,19 +43,25 @@ type
     FChild: TProcess;
     procedure Save(const APath, AContent: string);
     procedure AssertGone(const AFile: string);
-    procedure Start(const AArguments: array of string);
+    procedure Start(const AArguments: array of string; const ALocalState: Boolean = False);
     procedure Await(const AText: string; const AFile: Boolean = False);
     procedure Idle(const ANext: string);
-    procedure Reject(const AArgs: array of string; const AMessage: string);
+    procedure Reject(const AArgs: array of string; const AMessage: string;
+      const ABudget: string = '2');
   protected
     procedure BeforeEach; override;
     procedure AfterEach; override;
+    procedure AfterAll; override;
   public
     procedure SetupTests; override;
     procedure Selection;
     procedure Recovery;
     procedure Batch;
     procedure Sibling;
+    procedure ForeignInputs;
+    procedure Boundaries;
+    procedure LocalState;
+    procedure Joined;
     procedure Launcher;
     procedure Discovery;
     procedure Supersede;
@@ -64,6 +71,9 @@ type
 
 procedure TLWPTWatchTests.BeforeEach;
 begin
+  { The runner skips AfterEach on an assertion failure. Always retire
+    the previous watcher before opening another scratch root. }
+  if FRoot <> '' then AfterEach;
   FRoot := CreateScratchRoot('watch');
   FProject := FRoot + '/project with spaces';
   FTool := ChangeFileExt(ExtractFileName(LwptBinaryPath), '');
@@ -96,6 +106,12 @@ begin
       FreeAndNil(FChild);
     end;
   RecursiveDelete(FRoot);
+  FRoot := '';
+end;
+
+procedure TLWPTWatchTests.AfterAll;
+begin
+  if FRoot <> '' then AfterEach;
 end;
 
 procedure TLWPTWatchTests.Save(const APath, AContent: string);
@@ -120,9 +136,9 @@ begin
   Fail('cannot replace ' + APath);
 end;
 
-procedure TLWPTWatchTests.Start(const AArguments: array of string);
+procedure TLWPTWatchTests.Start(const AArguments: array of string; const ALocalState: Boolean);
 var
-  Arg, Prefix: string;
+  Arg, Prefix, Home, Temp: string;
 begin
   FChild := TProcess.Create(nil);
   FChild.Executable := LwptBinaryPath;
@@ -130,9 +146,21 @@ begin
   FChild.Options := [poUsePipes];
   for Arg in AArguments do FChild.Parameters.Add(Arg);
   Prefix := UpperCase(FTool);
-  ConfigureProcessEnvironment(FChild, [Prefix + '_WORKER_LEASE_TOKEN=',
-    Prefix + '_WORKER_BUDGET=2', Prefix + '_WORKER_STATE_DIR=' + FRoot + '/state',
-    Prefix + '_CACHE_DIR=' + FProject + '/cache']);
+  if ALocalState then
+  begin
+    Home := FProject + '/home';
+    Temp := FProject + '/temporary';
+    ForceDirectories(Home);
+    ForceDirectories(Temp);
+    ConfigureProcessEnvironment(FChild, [Prefix + '_WORKER_LEASE_TOKEN=',
+      Prefix + '_WORKER_BUDGET=2', Prefix + '_WORKER_STATE_DIR=',
+      Prefix + '_CACHE_DIR=' + FProject + '/cache', 'XDG_CONFIG_HOME=' + Home,
+      'HOME=' + Home, 'TMPDIR=' + Temp, 'TMP=' + Temp, 'TEMP=' + Temp]);
+  end
+  else
+    ConfigureProcessEnvironment(FChild, [Prefix + '_WORKER_LEASE_TOKEN=',
+      Prefix + '_WORKER_BUDGET=2', Prefix + '_WORKER_STATE_DIR=' + FRoot + '/state',
+      Prefix + '_CACHE_DIR=' + FProject + '/cache']);
   ExecuteOwnedChild(FChild, True);
 end;
 
@@ -146,7 +174,7 @@ begin
     if not FChild.Running then Break;
     if AFile then
     begin
-      if FileExists(FRoot + '/' + AText) then Exit;
+      if PayloadIsReadable(FRoot + '/' + AText) then Exit;
     end
     else if Pos(AText, FOutput) > 0 then Exit;
     Sleep(15);
@@ -166,7 +194,7 @@ procedure TLWPTWatchTests.AssertGone(const AFile: string);
 var
   PID: Integer;
 begin
-  PID := StrToInt(Trim(ReadBinaryFile(FRoot + '/' + AFile)));
+  PID := StrToInt(Trim(ReadPayloadText(FRoot + '/' + AFile)));
   Expect<Boolean>(PID > 0).ToBe(True);
   if ProcessIsLive(PID) then Fail('still running: ' + AFile + ' PID ' + IntToStr(PID));
 end;
@@ -243,11 +271,84 @@ begin
   Await('#4 passed');
 end;
 
+procedure TLWPTWatchTests.ForeignInputs;
+const
+  Outside = '../external/test.inc';
+var
+  Text: string;
+begin
+  Save(FManifest, Project + '[compiler]'#10'default = "pinned"'#10
+    + '[compiler.profiles.pinned]'#10'driver = "fpc"'#10'inputs = ["tools"]'#10);
+  Save('src/main.pas', 'program Main; {$I ../../external/test.inc} begin WriteLn(X) end.');
+  Save(Outside, 'const X=1;');
+  Save('../shared/order.txt', 'one');
+  ForceDirectories(FProject + '/tools');
+  CreateDirectoryAlias(FRoot + '/shared', FProject + '/tools/shared');
+  Start(['build', 'app', '--watch']);
+  Await('#1 passed');
+  Save('../shared/order.txt', 'two');
+  Await('#2 passed');
+  Expect<Boolean>(SysUtils.DeleteFile(FProject + '/' + Outside)).ToBe(True);
+  Await('#3 failed');
+  Save(Outside, 'const X=2;');
+  Await('#4 passed');
+  Expect<Integer>(RunChildCommand(FProject, FProject + '/out/app' + ExecutableSuffix,
+    [], Text)).ToBe(0);
+  Expect<string>(Trim(Text)).ToBe('2');
+end;
+
+procedure TLWPTWatchTests.Boundaries;
+begin
+  Save('nested/.git', 'repository boundary');
+  Save('nested/Z.Test.pas', 'program Z; begin Halt(22) end.');
+  Start(['test', '--watch']);
+  Await('#1 passed');
+  Expect<Boolean>(SysUtils.DeleteFile(FProject + '/nested/.git')).ToBe(True);
+  Await('#2 failed');
+  ForceDirectories(FProject + '/nested/.git');
+  Await('#3 passed');
+  Save('nested/.git/transient', 'internal state');
+  Idle('#4');
+  { Ordinary test discovery compares directory names exactly. }
+  Save('Build/Capital.Test.pas', 'program Capital; begin Halt(7) end.');
+  Await('#4 failed');
+end;
+
+procedure TLWPTWatchTests.LocalState;
+var
+  Name: string;
+  Wide: UnicodeString;
+begin
+  ForceDirectories(FProject + '/real');
+  CreateDirectoryAlias(FProject + '/real', FProject + '/alias');
+  Save(FManifest, StringReplace(Project, 'out/tool', 'alias/tool', []));
+  Save('tests/Slow.Test.pas', 'program Slow; uses SysUtils; begin Sleep(1100) end.');
+  Start(['test', '--watch', '--silent', '--report', 'alias/results.json'], True);
+  Await('#1 passed');
+  Save('real/tool' + ExecutableSuffix, 'declared output');
+  Idle('#2');
+  Wide := 'caf' + WideChar($00E9) + '.txt';
+  {$IFDEF MSWINDOWS}
+  Name := string(Wide);
+  if UnicodeString(Name) <> Wide then Name := 'fixture.txt';
+  {$ELSE}
+  Name := UTF8Encode(Wide);
+  {$ENDIF}
+  Save(Name, 'one');
+  Await('#2 passed');
+  Save(Name, 'two');
+  Await('#3 passed');
+  Idle('#4');
+end;
+
 procedure TLWPTWatchTests.Discovery;
 var
   Report: string;
 begin
-  Save('tests/A.Test.pas', 'program A; begin WriteLn(''noisy success'') end.');
+  Save('guide.md', 'ok');
+  Save('tests/A.Test.pas', 'program A; var F: Text; Value: string; begin '
+    + 'Assign(F, ''guide.md''); Reset(F); ReadLn(F, Value); Close(F); '
+    + 'if Value = ''fail'' then Halt(19); WriteLn(''noisy success'') end.');
   Save('outside/Z.Test.pas', 'program Z; begin Halt(22) end.');
   ForceDirectories(FProject + '/reports');
   CreateDirectoryAlias(FProject + '/reports', FProject + '/alias');
@@ -262,29 +363,63 @@ begin
   Expect<Integer>(Pos('Z.Test.pas', Report)).ToBe(0);
   Expect<Boolean>(SysUtils.DeleteFile(FProject + '/tests/B.Test.pas')).ToBe(True);
   Await('#3 passed');
-  Save('guide.md', 'runtime fixture');
-  Await('#4 passed');
-  Save('fixture.tmp', 'test-owned input');
+  Save('guide.md', 'fail');
+  Await('#4 failed');
+  Report := ReadBinaryFile(FProject + '/reports/results.json');
+  Expect<Boolean>(Pos('"failedPaths":["tests/A.Test.pas"]', Report) > 0).ToBe(True);
+  Expect<Boolean>(Pos('"exitCode":19', Report) > 0).ToBe(True);
+  Save('guide.md', 'ok');
   Await('#5 passed');
+  Save('fixture.tmp', 'test-owned input');
+  Await('#6 passed');
   { An extensionless output name can also be a real source directory. }
   Save('out/app/input.dat', 'runtime fixture');
-  Await('#6 passed');
+  Await('#7 passed');
   Save(FManifest, '[broken');
-  Await('#7 failed');
+  Await('#8 failed');
   Report := ReadBinaryFile(FProject + '/reports/results.json');
   Expect<Boolean>(Pos('"commandError":"manifest"', Report) > 0).ToBe(True);
   Save(FManifest, Project);
-  Await('#8 passed');
-  Idle('#9');
+  Await('#9 passed');
+  Idle('#10');
   Expect<Integer>(Pos('noisy success', FOutput + FErrors)).ToBe(0);
   Expect<Integer>(Pos(' started', FOutput)).ToBe(0);
   Expect<Integer>(Pos('B.Test.pas', ReadBinaryFile(FProject + '/reports/results.json'))).ToBe(0);
 end;
 
+function SlowTest: string;
+begin
+  Result := 'program Slow; uses SysUtils; var F: Text; begin '
+    + 'Assign(F, ' + QuotedStr('../began') + '); Rewrite(F); WriteLn(F, GetProcessID); Close(F);'
+    + EmitPayloadCompletion('F', QuotedStr('../began')) + 'Sleep(120000) end.';
+end;
+
+procedure TLWPTWatchTests.Joined;
+var
+  Report: string;
+begin
+  Save('tests/A.Test.pas', 'program A; begin end.');
+  Save('tests/B.Test.pas', SlowTest);
+  Save('tests/C.Test.pas', 'program C; begin end.');
+  Start(['test', '--watch', '--jobs=1', '--report', 'totals.json']);
+  Await('began', True);
+  Save('tests/B.Test.pas', 'program Pause; uses SysUtils; begin Sleep(120000) end.');
+  Await('#1 cancelled');
+  AssertGone('began');
+  if Pos('summary: 1 passed, 0 failed, 0 did not compile, 2 cancelled', FOutput) = 0 then
+    Fail(FOutput + FErrors);
+  Expect<Integer>(Pos('bail threshold', FOutput)).ToBe(0);
+  Report := ReadBinaryFile(FProject + '/totals.json');
+  Expect<Boolean>(Pos('"status":"cancelled"', Report) > 0).ToBe(True);
+  Expect<Boolean>(Pos('"failedPaths":[]', Report) > 0).ToBe(True);
+  Await('#2 started');
+  Save('tests/B.Test.pas', 'program Fast; begin end.');
+  Await('#3 passed');
+end;
+
 procedure TLWPTWatchTests.Supersede;
 begin
-  Save('tests/A.Test.pas', 'program Slow; uses SysUtils; var F: Text; begin '
-    + 'Assign(F, ''../began''); Rewrite(F); WriteLn(F, GetProcessID); Close(F); Sleep(120000) end.');
+  Save('tests/A.Test.pas', SlowTest);
   Start(['test', '--watch', '--silent']);
   Await('began', True);
   Save('tests/A.Test.pas', 'program Fast; begin end.');
@@ -299,15 +434,19 @@ procedure TLWPTWatchTests.Restart;
 begin
   Save('src/main.pas', 'program Serve; uses SysUtils; var F: Text; begin '
     + 'if ParamStr(1) <> ''two words'' then Halt(9); '
-    + 'Assign(F, ''../ready''); Rewrite(F); WriteLn(F, GetProcessID); Close(F); Sleep(120000) end.');
+    + 'Assign(F, ' + QuotedStr('../ready') + '); Rewrite(F); WriteLn(F, GetProcessID); Close(F);'
+    + EmitPayloadCompletion('F', QuotedStr('../ready')) + 'Sleep(120000) end.');
   Start(['build', 'app', '--watch', '--run', '--', 'two words']);
   Await('ready', True);
   Save('src/main.pas', 'broken');
   Await('#2 failed');
+  Expect<Integer>(Pos('RESULT FAIL', Copy(FOutput, 1, Pos('#1 cancelled', FOutput)))).ToBe(0);
   AssertGone('ready');
   Expect<Boolean>(Pos('#1 cancelled', FOutput) > 0).ToBe(True);
   Save('src/main.pas', 'program Stop; begin Halt(23) end.');
   Await('#3 program exited 23');
+  Save('logs/runtime.md', 'unrelated edit');
+  Idle('#4');
   Save('src/main.pas', 'program OwnExit; begin Halt(130) end.');
   Await('#4 program exited 130');
   Save('src/main.pas', 'program Fixed; begin end.');
@@ -321,19 +460,22 @@ begin
     + 'var P: TProcess; F: Text; begin if ParamStr(1) = ''child'' then '
     + 'begin Sleep(120000); Halt end; P := TProcess.Create(nil); '
     + 'P.Executable := ExpandFileName(ParamStr(0)); P.Parameters.Add(''child''); '
-    + 'P.Execute; Assign(F, ''../helper''); Rewrite(F); WriteLn(F, P.ProcessID); '
-    + 'Close(F); P.Free end.');
+    + 'P.Execute; Assign(F, ' + QuotedStr('../helper') + '); Rewrite(F); WriteLn(F, P.ProcessID); '
+    + 'Close(F);' + EmitPayloadCompletion('F', QuotedStr('../helper')) + 'P.Free end.');
   Start(['build', 'app', '--watch', '--run']);
   Await('#1 program exited 0');
+  Await('helper', True);
   AssertGone('helper');
 end;
 
-procedure TLWPTWatchTests.Reject(const AArgs: array of string; const AMessage: string);
+procedure TLWPTWatchTests.Reject(const AArgs: array of string; const AMessage: string;
+  const ABudget: string);
 var
   Run: TLwptResult;
 begin
-  Run := RunLwpt(AArgs, FProject, [UpperCase(FTool) + '_CACHE_DIR=' + FRoot + '/cache'],
-    Deadline);
+  Run := RunLwpt(AArgs, FProject, [UpperCase(FTool) + '_CACHE_DIR=' + FRoot + '/cache',
+    UpperCase(FTool) + '_WORKER_LEASE_TOKEN=', UpperCase(FTool) + '_WORKER_BUDGET=' + ABudget,
+    UpperCase(FTool) + '_WORKER_STATE_DIR=' + FRoot + '/reject-' + ABudget], Deadline);
   Expect<Integer>(Run.ExitCode).ToBe(1);
   if Pos(AMessage, Run.Stdout + Run.Stderr) = 0 then Fail(Run.Stdout + Run.Stderr);
 end;
@@ -347,6 +489,8 @@ begin
   Save(FManifest, Header + 'app = { source = "src/main.pas", flags = ["-Tlinux"] }'#10);
   Reject(['build', '--watch'], 'managed by');
   Save('tests/Flags.Test.pas', 'program Flags; begin end.');
+  Save(FManifest, Project);
+  Reject(['test', '--watch'], 'positive integer', '0');
   Save(FManifest, Project + '[test]'#10'flags = ["-Tlinux"]'#10);
   Reject(['test', '--watch'], 'managed by');
   Save(FManifest, '[broken');
@@ -359,6 +503,10 @@ begin
   Test('recover after transient manifest and compile errors', Recovery);
   Test('publish both independent outputs after fixing one build', Batch);
   Test('discover the first test in a sibling directory twice', Sibling);
+  Test('watch linked compiler inputs and recover an external include', ForeignInputs);
+  Test('rediscover tests when repository boundaries move', Boundaries);
+  Test('ignore owned state and detect changes to native filenames', LocalState);
+  Test('count completed and cancelled jobs after joining', Joined);
   Test('stop helpers when the launcher exits normally', Launcher);
   Test('refresh discovery, preserve selectors and replace a report', Discovery);
   Test('retire a running test before the next silent cycle', Supersede);

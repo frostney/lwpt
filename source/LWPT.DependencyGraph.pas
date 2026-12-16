@@ -24,7 +24,7 @@ type
   TLWPTDependencyInputs = record
     Kind, Name, Entry, EntryPath, Profile, Uncertain: string;
     Configurations, CompilerInputs, Prerequisites, Generated: TStringArray;
-    ForwardingPaths: TStringArray;
+    ForwardingPaths, CompilerDirectories: TStringArray;
     View: TLWPTUnitView;
     AssumedTarget: Boolean;
   end;
@@ -34,6 +34,9 @@ type
     Reference: TLWPTReference;
     { Directories checked, through the first match, in priority order. }
     Searched: TStringArray;
+    { Keep explicit candidates even when an include outside the search
+      roots disappeared. A later save can then repair a failed watch. }
+    Candidates: TStringArray;
   end;
   TLWPTDependencyGraph = record
     Inputs: TLWPTDependencyInputs;
@@ -339,6 +342,7 @@ begin
   else
   begin
     Path := ResolveStoragePath(ADir, NativePath(AName));
+    AppendUnique(AEdge.Candidates, FIndex.Display(Path));
     InspectAlias(ExtractFileDir(Path));
   end;
   AppendUnique(AEdge.Searched, FIndex.Display(ExtractFileDir(Path)));

@@ -181,6 +181,9 @@ function  PathContains(const AParent, AChild: string): Boolean;
 function  PathsReferToSameObject(const A, B: string): Boolean;
 function  HasMultipleFileLinks(const APath: string): Boolean;
 function  ResolvedDirectory(const ADirectory: string): string;
+{ Resolve the deepest existing directory without creating any missing
+  output parents. Preserve the final filename, which can be replaced. }
+function  ResolvedOutputPath(const APath, AContext: string): string;
 function  IsDirSymlinkOrJunction(const APath: string): Boolean;
 procedure CopyDirTree(const ASrc, ADst: string;
   const ACopyContents: TLWPTCopyContents = nil);
@@ -1245,6 +1248,25 @@ begin
   end;
 end;
 {$ENDIF}
+
+function ResolvedOutputPath(const APath, AContext: string): string;
+var
+  Current, Suffix, Parent: string;
+begin
+  Current := APath;
+  Suffix := '';
+  while not LongPathDirectoryExists(Current) do
+  begin
+    Parent := ExtractFileDir(Current);
+    if (Parent = '') or (Parent = Current) then Break;
+    Suffix := PathDelim + ExtractFileName(Current) + Suffix;
+    Current := Parent;
+  end;
+  Result := ResolvedDirectory(Current);
+  if Result = '' then
+    raise ELWPTError.CreateFmt('%s cannot resolve directory "%s"', [AContext, Current]);
+  Result := ExcludeTrailingPathDelimiter(Result) + Suffix;
+end;
 
 function ProcessIdStr: string;
 begin

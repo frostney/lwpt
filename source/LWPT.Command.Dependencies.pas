@@ -96,6 +96,7 @@ begin
     Args := ARequest.Inputs.ExtraArguments;
   end;
   Files := CaptureCompilerOptions(GetCurrentDir, Args, ARequest);
+  AInputs.CompilerDirectories := Files.Directories;
   if (AInputs.Uncertain = '') and (Files.Unbounded <> '') then
     AInputs.Uncertain := 'unbounded compiler input ' + Files.Unbounded;
   for Name in Files.Names do

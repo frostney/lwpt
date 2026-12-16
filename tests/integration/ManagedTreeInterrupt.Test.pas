@@ -402,7 +402,7 @@ begin
   {$ELSE}
   CheckConsoleInterrupt(True);
   {$ENDIF}
-  Expect<Boolean>(SysUtils.DeleteFile(FPIDFile)).ToBe(True);
+  RetractPayload(FPIDFile);
   {$IFDEF UNIX}
   InterruptAndExpectTreeEnded(['build', '--watch'], SIGINT, False);
   {$ELSE}

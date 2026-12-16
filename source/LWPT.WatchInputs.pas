@@ -36,11 +36,10 @@ type
     FRoot, FKind: string;
     FManifest: TManifest;
     FGraphs: TLWPTDependencyGraphs;
-    FExcluded, FRoots, FFilesOnly: TStringList;
-    FReport, FReportName: string;
-    FGenerated: Boolean;
+    FExcluded, FRoots, FFilesOnly, FOutputNames: TStringList;
+    FPhysicalRoot: string;
+    FGenerated, FBypassCache: Boolean;
     function GeneratedFile(const APath: string): Boolean;
-    procedure ExcludeFile(const APath: string);
     procedure IncludePath(const APath: string);
     procedure ExcludePath(const APath: string);
     procedure Hooks(const AItems: THookArray);
@@ -49,7 +48,9 @@ type
     constructor Create(const AManifest: TManifest; const AKind: string;
       const ASelectors: TStrings; const AReport: string);
     destructor Destroy; override;
+    procedure ExcludeFile(const APath: string);
     procedure Trace(const ASelectors: TStrings);
+    property BypassCache: Boolean read FBypassCache;
     function Capture: TLWPTWatchSnapshot;
     function Affected(const AChanges: TLWPTChanges;
       out AEntries: TStringArray): Boolean;
@@ -149,11 +150,23 @@ begin
   if (Full = '') or PathContains(Full, FRoot) then
     raise ELWPTWatchInputError.Create('watch output contains the project root: ' + APath);
   FExcluded.Add(Full);
+  Full := ResolvedOutputPath(Full, 'watch');
+  if (Full = '') or PathContains(Full, FPhysicalRoot) then
+    raise ELWPTWatchInputError.Create('watch output contains the project root: ' + APath);
+  FExcluded.Add(Full);
 end;
 
 procedure TLWPTWatchInputs.ExcludeFile(const APath: string);
+var
+  Full, Resolved: string;
 begin
-  if APath <> '' then FFilesOnly.Add(ExpandFileName(APath));
+  if APath = '' then Exit;
+  Full := ExpandFileName(APath);
+  Resolved := ResolvedOutputPath(Full, 'watch');
+  FFilesOnly.Add(Full);
+  FFilesOnly.Add(Resolved);
+  FOutputNames.Add(ExtractFileName(Full));
+  FOutputNames.Add(ExtractFileName(Resolved));
 end;
 
 function TLWPTWatchInputs.GeneratedFile(const APath: string): Boolean;
@@ -164,16 +177,10 @@ begin
   Name := ExtractFileName(APath);
   if EndsText(TmpPathExtension, Name)
     and (IsOwnTempName(Name) or IsRetiredExecutableName(Name)) then Exit(True);
-  Result := False;
-  if FReport = '' then Exit;
-  { An explicit search root and the report can reach the same directory
-    through different links. Resolve only matching leaf names. }
-  if SameFileName(Name, FReportName) then
-    Exit(SameFileName(ReportPhysicalPath(APath), FReport));
-  {$IFDEF MSWINDOWS}
-  if SameFileName(Name, ReportLockPath(FReportName)) then
-    Result := SameFileName(ReportPhysicalPath(APath), ReportLockPath(FReport));
-  {$ENDIF}
+  { Resolve aliases only for plausible output leaves. No extra
+    filesystem operation is needed for an ordinary source file. }
+  Result := (FOutputNames.IndexOf(Name) >= 0)
+    and (FFilesOnly.IndexOf(ResolvedOutputPath(APath, 'watch')) >= 0);
 end;
 
 procedure TLWPTWatchInputs.Hooks(const AItems: THookArray);
@@ -184,6 +191,7 @@ begin
   for Hook in AItems do
   begin
     ExcludeFile(Hook.Output);
+    if Hook.Output <> '' then ExcludeFile(HookOutputCoordinationPath(ExpandFileName(Hook.Output)));
     IncludePath(Hook.Runnable.Command);
     for Pattern in Hook.Inputs do
       IncludePath(StaticGlobPrefix(CanonicalPathGlob(Pattern)));
@@ -215,12 +223,17 @@ var
 begin
   inherited Create;
   FRoot := GetCurrentDir;
+  FPhysicalRoot := ResolvedDirectory(FRoot);
+  if FPhysicalRoot = '' then
+    raise ELWPTWatchInputError.Create('cannot resolve watch root: ' + FRoot);
   FKind := AKind;
   FExcluded := UniqueNames;
   FFilesOnly := UniqueNames;
+  FOutputNames := UniqueNames;
   {$IFDEF MSWINDOWS}
   FExcluded.CaseSensitive := False;
   FFilesOnly.CaseSensitive := False;
+  FOutputNames.CaseSensitive := False;
   {$ENDIF}
   FRoots := UniqueNames;
   FManifest := AManifest;
@@ -231,17 +244,13 @@ begin
   ExcludePath(ResolveArchivesDir(FManifest));
   if AReport <> '' then
   begin
-    FReport := ReportPhysicalPath(ExpandFileName(AReport));
-    FReportName := ExtractFileName(FReport);
     ExcludeFile(AReport);
-    ExcludeFile(FReport);
     {$IFDEF MSWINDOWS}
     ExcludeFile(ReportLockPath(AReport));
-    ExcludeFile(ReportLockPath(FReport));
     {$ENDIF}
   end;
   ExcludeFile(FManifest.VersionIncOut);
-  ExcludePath(GetEnvironmentVariable(WORKER_STATE_DIR_ENV));
+  ExcludePath(WorkerStateRoot);
   try
     ExcludePath(ResolveCacheRoot);
   except
@@ -294,6 +303,7 @@ end;
 procedure TLWPTWatchInputs.Trace(const ASelectors: TStrings);
 var
   Graph: TLWPTDependencyGraph;
+  Edge: TLWPTDependencyEdge;
   Path: string;
 begin
   FGraphs := DependencyGraphs(FManifest, ASelectors, nil, True, FKind);
@@ -304,6 +314,16 @@ begin
     if Length(Graph.Inputs.Generated) > 0 then FGenerated := True;
     IncludePath(Graph.Inputs.Entry);
     for Path in Graph.Files do IncludePath(Path);
+    { The ordinary cache fingerprints search roots, not arbitrary
+      paths in source directives. Even an unresolved candidate could
+      otherwise revive a success from before an external deletion. }
+    if Graph.TraceFailed then FBypassCache := True;
+    for Edge in Graph.Edges do
+    begin
+      if Length(Edge.Candidates) > 0 then FBypassCache := True;
+      for Path in Edge.Candidates do IncludePath(Path);
+    end;
+    for Path in Graph.Inputs.CompilerDirectories do IncludePath(Path);
     for Path in Graph.Inputs.Configurations do IncludePath(Path);
     for Path in Graph.Inputs.CompilerInputs do IncludePath(Path);
     for Path in Graph.Inputs.View.Paths do IncludePath(Path);
@@ -317,6 +337,7 @@ destructor TLWPTWatchInputs.Destroy;
 begin
   FRoots.Free;
   FFilesOnly.Free;
+  FOutputNames.Free;
   FExcluded.Free;
   inherited;
 end;
@@ -328,20 +349,53 @@ var
   Started: QWord;
   Root: string;
   Seen: TStringList;
+  IsDirectory: Boolean;
+
+  { Missing roots are normal during an edit. Other metadata failures
+    would make an unreadable input look like a successful deletion. }
+  function Probe(const APath: string; out ADirectory: Boolean): Boolean;
+  var
+    Error: Integer;
+    {$IFDEF UNIX}
+    Info: BaseUnix.Stat;
+    {$ELSE}
+    Attributes: DWORD;
+    {$ENDIF}
+  begin
+    {$IFDEF UNIX}
+    if FpStat(PChar(APath), Info) = 0 then
+    begin
+      ADirectory := FpS_ISDIR(Info.st_mode);
+      Exit(True);
+    end;
+    Error := FpGetErrno;
+    if Error in [ESysENOENT, ESysENOTDIR] then Exit(False);
+    {$ELSE}
+    Attributes := Windows.GetFileAttributesW(PWideChar(WindowsExtendedPath(APath)));
+    if Attributes <> INVALID_FILE_ATTRIBUTES then
+    begin
+      ADirectory := (Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0;
+      Exit(True);
+    end;
+    Error := Windows.GetLastError;
+    if Error in [ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND] then Exit(False);
+    {$ENDIF}
+    raise ELWPTWatchInputError.CreateFmt('cannot inspect watch input "%s": %s',
+      [APath, SysErrorMessage(Error)]);
+  end;
 
   procedure Scan(const ADirectory: string; const AExplicit: Boolean);
   var
-    Base: string;
+    Base, Identity, Physical, Name: string;
     Error: Integer;
     {$IFDEF UNIX}
     Directory: pDir;
     Entry: pDirent;
     Info: BaseUnix.Stat;
-    Name: string;
     {$ELSE}
     Handle: THandle;
     Data: TWin32FindDataW;
-    Name: RawByteString;
+    Wide: UnicodeString;
     {$ENDIF}
 
     procedure Refuse(const ACode: Integer);
@@ -355,25 +409,45 @@ var
       Full: string;
       IsDir: Boolean;
     begin
-      if (AName = '.') or (AName = '..') or SameText(AName, '.git')
-        or SameText(AName, LWPT_DIR) then Exit;
+      if (AName = '.') or (AName = '..') then Exit;
       Full := Base + AName;
+      if AName = '.git' then
+      begin
+        { Its existence changes test selection. Its contents do not. }
+        if (FKind = 'test') and Ignore.IsNestedRepository(ADirectory) then
+          Result.FFiles.Add(Full);
+        Exit;
+      end;
       if IsExcluded(Full) then Exit;
-      IsDir := ADirectoryEntry or (ALink and LongPathDirectoryExists(Full));
-      if not AExplicit and (Ignore.IsIgnored(Full, IsDir)
-        or (IsDir and (ADirectory = FRoot) and SameText(AName, 'build'))) then Exit;
+      IsDir := ADirectoryEntry;
+      if ALink and not Probe(Full, IsDir) then Exit;
+      if IsDir and TestDiscoveryExcludesDirectory(AName)
+        and ((AName = LWPT_DIR) or (not AExplicit and (ADirectory = FRoot))) then Exit;
+      if not AExplicit and Ignore.IsIgnored(Full, IsDir) then Exit;
       if IsDir then
       begin
-        { Explicit roots can point through links. Never recurse through
-          a link into another root, a cycle or our own outputs. }
-        if not ALink then Scan(Full, AExplicit);
+        if not ALink or AExplicit then Scan(Full, AExplicit);
       end
       else if not GeneratedFile(Full) then Result.FFiles.Add(Full);
     end;
 
   begin
-    if WatchStopping or (Seen.IndexOf(ADirectory) >= 0) then Exit;
-    Seen.Add(ADirectory);
+    if WatchStopping then Exit;
+    Identity := FilesystemIdentity(ADirectory);
+    if (Identity <> '') and (Seen.IndexOf(Identity) >= 0) then Exit;
+    Physical := ResolvedDirectory(ADirectory);
+    if (Identity = '') or (Physical = '') then
+    begin
+      if not Probe(ADirectory, IsDirectory) or not IsDirectory then Exit;
+      raise ELWPTWatchInputError.Create('cannot identify watch directory: ' + ADirectory);
+    end;
+    if (ADirectory <> FRoot) and PathContains(Physical, FPhysicalRoot) then
+    begin
+      if SameFileName(Physical, FPhysicalRoot) then Exit;
+      raise ELWPTWatchInputError.Create('watch input contains the project root: ' + ADirectory);
+    end;
+    if IsExcluded(Physical) then Exit;
+    Seen.Add(Identity);
     Base := IncludeTrailingPathDelimiter(ADirectory);
     { The name must survive literally on Unix, even if it contains a
       backslash. An unreadable subtree cannot become an empty snapshot. }
@@ -420,8 +494,11 @@ var
     try
       while not WatchStopping do
       begin
-        if not StrictUTF16ToUTF8(UnicodeString(PWideChar(@Data.cFileName[0])), Name) then
-          raise ELWPTWatchInputError.Create('cannot represent watch path in ' + ADirectory);
+        Wide := UnicodeString(PWideChar(@Data.cFileName[0]));
+        Name := string(Wide);
+        if UnicodeString(Name) <> Wide then
+          raise ELWPTWatchInputError.Create('cannot represent watch path in ' + ADirectory
+            + ': ' + EscapeUTF16Name(Wide));
         Visit(Name, (Data.dwFileAttributes and FILE_ATTRIBUTE_DIRECTORY) <> 0,
           (Data.dwFileAttributes and FILE_ATTRIBUTE_REPARSE_POINT) <> 0);
         if not Windows.FindNextFileW(Handle, Data) then
@@ -448,10 +525,10 @@ begin
       Seen := UniqueNames;
       try
         for Root in FRoots do
-          if not IsExcluded(Root) then
+          if not IsExcluded(Root) and Probe(Root, IsDirectory) then
           begin
-            if LongPathDirectoryExists(Root) then Scan(Root, True)
-            else if LongPathFileExists(Root) and not GeneratedFile(Root) then
+            if IsDirectory then Scan(Root, True)
+            else if not GeneratedFile(Root) and not IsExcluded(ResolvedOutputPath(Root, 'watch')) then
               Result.FFiles.Add(Root);
           end;
         Scan(FRoot, False);
@@ -465,8 +542,11 @@ begin
     for I := 0 to Result.FFiles.Count - 1 do
     begin
       if WatchStopping then Break;
-      Result.FDigests[I] := SnapshotFileState(Result.FFiles[I]);
-      if StartsStr('unreadable', Result.FDigests[I]) and LongPathFileExists(Result.FFiles[I])
+      if ExtractFileName(Result.FFiles[I]) = '.git' then
+        Result.FDigests[I] := 'repository boundary'
+      else
+        Result.FDigests[I] := SnapshotFileState(Result.FFiles[I]);
+      if StartsStr('unreadable', Result.FDigests[I]) and Probe(Result.FFiles[I], IsDirectory)
         then raise ELWPTWatchInputError.Create('cannot read watch input: ' + Result.FFiles[I]);
     end;
     Result.FElapsed := GetTickCount64 - Started;

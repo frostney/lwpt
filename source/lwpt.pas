@@ -77,7 +77,7 @@ const
 
 var
   OutputRenderer : TLWPTOutputRenderer;
-  WatchCompleted: Boolean;
+  WatchDispatched: Boolean;
 
 function FormatElapsedMilliseconds(const AMilliseconds: QWord): string;
 var
@@ -101,7 +101,7 @@ var
   StatusText : string;
   WasSilent : Boolean;
 begin
-  if WatchCompleted then Exit;
+  if WatchDispatched then Exit;
   WasSilent := Assigned(OutputRenderer) and OutputRenderer.Capturing;
   if WasSilent then
     OutputRenderer.FinishSilent(ACompletion.ExitCode,
@@ -446,8 +446,8 @@ begin
         Options.Verbose := Verbose;
         Options.UseCache := UseCache;
         Options.Run := Run;
+        WatchDispatched := True;
         Result := CmdWatch(Options, OutputRenderer);
-        WatchCompleted := True;
         Exit;
       finally
         Requested.Free;
@@ -641,8 +641,8 @@ begin
       Options.UseCache := UseCache;
       Options.ReportPath := ReportPath;
       Options.Priorities := Priorities;
+      WatchDispatched := True;
       Result := CmdWatch(Options, OutputRenderer);
-      WatchCompleted := True;
       Exit;
     end;
     Result := CmdTest(MANIFEST_FILE, Jobs, Bail, Verbose, Inventory,

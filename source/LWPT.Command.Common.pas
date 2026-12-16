@@ -69,6 +69,7 @@ function  HookIsStale(const AHook: THook;
   const AProjectRoot: string): Boolean; overload;
 function  HookIsStale(const AHook: THook; const AProjectRoot: string;
   out AInputDigest: string): Boolean; overload;
+function  HookOutputCoordinationPath(const APath: string): string;
 { Registers a run of AHook's output that is about to start (#442), or
   returns nil for a hook that keeps no record: an ungated hook, or a
   postbuild output retargeted to its session's private candidate. The
@@ -262,17 +263,12 @@ begin
     ValidateBuildRequest(ARequest);
     { A cached discovery result may shape the request, but every concrete
       compile revalidates live capabilities immediately before translation. }
-    try
-      Capabilities := ADriver.ProbeCapabilities(ARequest.Target, True);
-      EnsureBuildRequestCompatible(ARequest, Capabilities);
-      ARequest.Compiler.VersionIdentity := Capabilities.VersionIdentity;
-      ARequest.Compiler.BuildIdentity := Capabilities.BuildIdentity;
-      Options := PascalSourceCompilerInvocationOptions(AConfigurationFile);
-      Arguments := ADriver.InvocationArguments(ADriver.BuildArguments(ARequest, Options));
-    except
-      MarkWatchSetupError;
-      raise;
-    end;
+    Capabilities := ADriver.ProbeCapabilities(ARequest.Target, True);
+    EnsureBuildRequestCompatible(ARequest, Capabilities);
+    ARequest.Compiler.VersionIdentity := Capabilities.VersionIdentity;
+    ARequest.Compiler.BuildIdentity := Capabilities.BuildIdentity;
+    Options := PascalSourceCompilerInvocationOptions(AConfigurationFile);
+    Arguments := ADriver.InvocationArguments(ADriver.BuildArguments(ARequest, Options));
     View := ResolveUnitView(ARequest, ADriver.SearchesProjectRoot,
       Arguments, CaptureCompilerOptions(GetCurrentDir, Arguments, ARequest));
     Directory := ADriver.WorkingDirectory;
@@ -296,6 +292,7 @@ begin
     EnsureCompilerPathBudget(BuildDir + '/units', BuildDir,
       LongestCompiledBaseNameLength(ScanDirs, ASrcFile));
   except
+    MarkWatchSetupError;
     Result.Free;
     raise;
   end;

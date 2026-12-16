@@ -10,6 +10,18 @@ interface
 uses
   LWPT.Manifest;
 
+const
+  PhaseManifest = 'manifest';
+  PhaseSelection = 'selection';
+  PhaseSetup = 'setup';
+  PhasePretest = 'pretest';
+  PhaseInventory = 'inventory';
+  PhaseStaging = 'staging';
+  PhaseScheduler = 'scheduler';
+  PhaseResults = 'results';
+  PhasePosttest = 'posttest';
+  PhaseCleanup = 'cleanup';
+
 type
   TLWPTTestJobStatus = (tjsPending, tjsCompiling, tjsRunning, tjsPassed,
     tjsCompileFailed, tjsRunFailed, tjsCancelled, tjsWorkerError, tjsVoided);
@@ -41,6 +53,7 @@ type
       const AStatus: TLWPTTestJobStatus; const AHasProcessResult: Boolean;
       const AExitCode: Integer);
     procedure Publish(const AExitCode: Integer);
+    procedure PublishError;
     property Session: string write FSession;
     property VoidedInput: string write FVoidedInput;
   end;
@@ -221,22 +234,8 @@ end;
 {$ENDIF}
 
 function ReportPhysicalPath(const APath: string): string;
-var
-  Current, Suffix, Parent: string;
 begin
-  Current := APath;
-  Suffix := '';
-  while not LongPathDirectoryExists(Current) do
-  begin
-    Parent := ExtractFileDir(Current);
-    if (Parent = '') or (Parent = Current) then Break;
-    Suffix := PathDelim + ExtractFileName(Current) + Suffix;
-    Current := Parent;
-  end;
-  Result := ResolvedDirectory(Current);
-  if Result = '' then
-    raise ELWPTError.CreateFmt('--report cannot resolve directory "%s"', [Current]);
-  Result := ExcludeTrailingPathDelimiter(Result) + Suffix;
+  Result := ResolvedOutputPath(APath, '--report');
 end;
 
 procedure TLWPTTestReport.CheckProjectPaths;
@@ -426,6 +425,17 @@ begin
   if Result <> THandle(INVALID_HANDLE_VALUE) then Exit;
   {$ENDIF}
   raise ELWPTError.CreateFmt('--report cannot lock "%s" for replacement', [APath]);
+end;
+
+procedure TLWPTTestReport.PublishError;
+begin
+  ErrorPhase := Phase;
+  try
+    Publish(1);
+  except
+    on Secondary: Exception do
+      WriteLn(ErrOutput, PROGRAM_NAME, ' test: cannot write report: ', Secondary.Message);
+  end;
 end;
 
 procedure TLWPTTestReport.Publish(const AExitCode: Integer);

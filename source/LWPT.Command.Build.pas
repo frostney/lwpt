@@ -888,10 +888,10 @@ begin
   i := Length(Request.ExcludedPaths);
   SetLength(Request.ExcludedPaths, i + 1);
   Request.ExcludedPaths[i] := ASession.SessionsRoot;
-  ValidateBuildRequest(Request.BuildRequest);
   { A cached default-target discovery never substitutes for live validation
     of the concrete operation. }
   try
+    ValidateBuildRequest(Request.BuildRequest);
     Capabilities := ADriver.ProbeCapabilities(Request.BuildRequest.Target, True);
     EnsureBuildRequestCompatible(Request.BuildRequest, Capabilities);
     Request.BuildRequest.Compiler.VersionIdentity :=
@@ -903,23 +903,23 @@ begin
     CacheRequest := NeutralBuildCacheRequest(Request.BuildRequest, OutBin);
     Request.CompilerArguments := ADriver.InvocationArguments(
       ADriver.BuildArguments(CacheRequest, InvocationOptions));
+    View := ResolveUnitView(Request.BuildRequest, Request.SearchesProjectRoot,
+      Request.CompilerArguments, CaptureCompilerOptions(ProjectRoot, Request.CompilerArguments, Request.BuildRequest));
+    Request.UnitViewKey := View.Key;
+    Request.CheckUnitView := True;
+    Request.UnitViewSearchesRoot := Request.SearchesProjectRoot;
+    ScanDirs := View.Paths;
+    EnsureCompilerPathBudget(UnitOutDir, BinDir,
+      LongestCompiledBaseNameLength(ScanDirs, T.Source));
+    Initial := CaptureBuildFingerprints(ProjectRoot, AManifestPath,
+      CfgPath, LOCKFILE, ModulesPath, Request);
+    Fingerprint := Initial.Publication;
+    CacheFingerprint := Initial.Cache;
     MarkWatchReady;
   except
     MarkWatchSetupError;
     raise;
   end;
-  View := ResolveUnitView(Request.BuildRequest, Request.SearchesProjectRoot,
-    Request.CompilerArguments, CaptureCompilerOptions(ProjectRoot, Request.CompilerArguments, Request.BuildRequest));
-  Request.UnitViewKey := View.Key;
-  Request.CheckUnitView := True;
-  Request.UnitViewSearchesRoot := Request.SearchesProjectRoot;
-  ScanDirs := View.Paths;
-  EnsureCompilerPathBudget(UnitOutDir, BinDir,
-    LongestCompiledBaseNameLength(ScanDirs, T.Source));
-  Initial := CaptureBuildFingerprints(ProjectRoot, AManifestPath,
-    CfgPath, LOCKFILE, ModulesPath, Request);
-  Fingerprint := Initial.Publication;
-  CacheFingerprint := Initial.Cache;
 
   if not AUseCache then CacheReason := 'disabled'
   else if AClean then CacheReason := 'clean'
@@ -2164,7 +2164,7 @@ begin
       on E: Exception do
       begin
         Result := 1;
-        Inc(Failed);
+        if not WatchCancelled then Inc(Failed);
         raise;
       end;
     end;
@@ -2172,13 +2172,16 @@ begin
     Receipt.Free;
     Cache.Free;
     CompilerSelection.Free;
-    if Result = 0 then ModeStr := 'PASS' else ModeStr := 'FAIL';
-    Write('RESULT ', ModeStr, ' (', Built, ' built, ', Failed,
-      ' failed, ', Skipped, ' skipped');
-    if ProgramStarted then Write('; program exit ', Result);
-    if AVerbose then Write('; elapsed ',
-      FormatElapsedMilliseconds(GetTickCount64 - StartedAt));
-    WriteLn(')');
+    if not WatchCancelled then
+    begin
+      if Result = 0 then ModeStr := 'PASS' else ModeStr := 'FAIL';
+      Write('RESULT ', ModeStr, ' (', Built, ' built, ', Failed,
+        ' failed, ', Skipped, ' skipped');
+      if ProgramStarted then Write('; program exit ', Result);
+      if AVerbose then Write('; elapsed ',
+        FormatElapsedMilliseconds(GetTickCount64 - StartedAt));
+      WriteLn(')');
+    end;
   end;
 end;
 

@@ -26,11 +26,16 @@ can still publish would make the public result depend on timing.
    configuration, discovered source and search paths and project files
    that a test can open at runtime. Exclude generated state. Use portable
    polling, with a delay that grows with scan time, and wait for a quiet
-   interval after a change.
+   interval after a change. Follow linked compiler input directories once
+   per physical identity. Keep explicit path candidates in the snapshot
+   even after deletion so restoring a missing input can restart a build.
 2. Let the one-shot command own its scheduler, worker budget, hooks,
    sessions, cache decisions and publication. An observer may invalidate
    a cycle and stop its registered child trees. It cannot start a command.
    Close admission to new children before sweeping existing ones.
+   Disable cache reuse on a failed trace or an explicit file path in a
+   reference. The ordinary fingerprint can omit those paths. A deleted
+   external include must cause a compile failure even after a cache hit.
 3. Join the foreground work and the observer before selecting a replacement.
    Compare with the pre-run baseline again. A save during cleanup must
    reach the next cycle. A cancellation followed by a reversion still

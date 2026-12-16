@@ -53,6 +53,7 @@ function ListTests(const AManifestPath: string;
 procedure ChooseRunnableTests(const AManifest: TManifest; const AProjectRoot: string;
   const ASelectors: TStrings; const ADiscovered, ATests: TStringList);
 function TestUnitPaths(const AManifest: TManifest): TStringArray;
+function TestDiscoveryExcludesDirectory(const AName: string): Boolean;
 function TestDiscoveryRoots(const AManifest: TManifest; const AProjectRoot: string;
   const AIgnore: TLWPTGitIgnore): TStringArray;
 
@@ -82,18 +83,6 @@ uses
   LWPT.WorkerBudget,
   Platform,
   TestingPascalLibrary.Protocol;
-
-const
-  PhaseManifest = 'manifest';
-  PhaseSelection = 'selection';
-  PhaseSetup = 'setup';
-  PhasePretest = 'pretest';
-  PhaseInventory = 'inventory';
-  PhaseStaging = 'staging';
-  PhaseScheduler = 'scheduler';
-  PhaseResults = 'results';
-  PhasePosttest = 'posttest';
-  PhaseCleanup = 'cleanup';
 
 function TestTargetIsHost(const ATarget: TLWPTTarget): Boolean;
 begin
@@ -245,7 +234,7 @@ type
   end;
 
 { Standard set of directories the discovery walks must NOT descend into. }
-function IsExcludedDir(const AName: string): Boolean; inline;
+function TestDiscoveryExcludesDirectory(const AName: string): Boolean; inline;
 begin
   Result := (AName = LWPT_DIR) or (AName = 'build') or (AName = '.git');
 end;
@@ -281,7 +270,7 @@ var
     Path := Base + AName;
     if (AAttr and faDirectory) <> 0 then
     begin
-      if not IsExcludedDir(AName)
+      if not TestDiscoveryExcludesDirectory(AName)
          and not AIgnore.IsNestedRepository(Path)
          and not AIgnore.IsIgnored(Path, True) then
         CollectTestFiles(Path, AList, AIgnore);
@@ -494,6 +483,8 @@ begin
       Index := -1;
     end;
   except
+    on E: ELWPTWatchCancelled do
+      FScheduler.CompleteJob(Index, tjsCancelled);
     on E: Exception do
       FScheduler.AbortWithError(Index, E.Message);
   end;
@@ -905,7 +896,7 @@ begin
   Result := False;
   EnterCriticalSection(FCriticalSection);
   try
-    if FCancelled then Exit;
+    if FCancelled or WatchCancelled then Exit;
     FJobs[AIndex].ActiveProcessRunner := AProcessRunner;
     try
       AProcessRunner.Start(AOptions);
@@ -965,7 +956,8 @@ procedure TTestScheduler.SetJobStage(const AIndex: Integer;
 begin
   EnterCriticalSection(FCriticalSection);
   try
-    if FCancelled then
+    if FJobs[AIndex].Status = tjsWorkerError then Exit;
+    if FCancelled or WatchCancelled then
       FJobs[AIndex].Status := tjsCancelled
     else
     begin
@@ -1061,6 +1053,12 @@ procedure TTestScheduler.FailJob(const AIndex: Integer;
 begin
   EnterCriticalSection(FCriticalSection);
   try
+    if FJobs[AIndex].Status = tjsWorkerError then Exit;
+    if WatchCancelled then
+    begin
+      FJobs[AIndex].Status := tjsCancelled;
+      Exit;
+    end;
     FJobs[AIndex].Status := AStatus;
     { A compiler driver can report a semantic failure after its process exits
       successfully, for example when the requested artifact is missing. Failed
@@ -1110,7 +1108,7 @@ function TTestScheduler.IsCancelled: Boolean;
 begin
   EnterCriticalSection(FCriticalSection);
   try
-    Result := FCancelled;
+    Result := FCancelled or WatchCancelled;
   finally
     LeaveCriticalSection(FCriticalSection);
   end;
@@ -1725,6 +1723,7 @@ var
   JobState: TLWPTJobState;
 begin
   if AEvent.RunVoided then CancelReason := 'run void: inputs changed'
+  else if WatchCancelled then CancelReason := 'watch cycle cancelled'
   else CancelReason := 'bail threshold reached';
   LogReference := FSession.JobLogReference(
     ObservabilityTestIdentityNamespace + AEvent.Source);
@@ -1833,7 +1832,16 @@ begin
   end;
   try
     repeat
-      CheckWatchCancellation;
+      if WatchCancelled then
+      begin
+        EnterCriticalSection(FCriticalSection);
+        try
+          if not FCancelled then CancelPendingAndActiveLocked;
+        finally
+          LeaveCriticalSection(FCriticalSection);
+        end;
+        Break;
+      end;
       while NextProgressEvent(Event) do
         if not FInventory then PrintProgressEvent(Event);
       if AllJobsTerminal then Break;
@@ -1877,6 +1885,7 @@ begin
   ACancelled := 0;
   AVoided := 0;
   if FVoidedInput <> '' then CancelReason := 'run void: inputs changed'
+  else if WatchCancelled then CancelReason := 'watch cycle cancelled'
   else CancelReason := 'bail threshold reached';
   for i := 0 to High(FJobs) do
   begin
@@ -2133,7 +2142,7 @@ begin
   Current := ExcludeTrailingPathDelimiter(AUnitRoot);
   while (Current <> '') and not PathContains(Current, AProjectRoot) do
   begin
-    if IsExcludedDir(ExtractFileName(Current)) then Exit(False);
+    if TestDiscoveryExcludesDirectory(ExtractFileName(Current)) then Exit(False);
     Parent := ExtractFileDir(Current);
     if Parent = Current then Break;
     Current := Parent;
@@ -2233,6 +2242,7 @@ begin
   FilePage := DefaultFileSystemCodePage;
   RTLPage := DefaultRTLFileSystemCodePage;
   Choices := TStringList.Create;
+  LockWatchEncoding;
   try
     SetMultiByteConversionCodePage(CP_UTF8);
     SetMultiByteFileSystemCodePage(CP_UTF8);
@@ -2248,6 +2258,7 @@ begin
     SetMultiByteRTLFileSystemCodePage(RTLPage);
     SetMultiByteFileSystemCodePage(FilePage);
     SetMultiByteConversionCodePage(AnsiPage);
+    UnlockWatchEncoding;
     Choices.Free;
   end;
   for i := 0 to High(Selected) do
@@ -2344,7 +2355,7 @@ var
     WarningIndex: Integer;
   begin
     AReport.Phase := PhasePosttest;
-    if not AInventory then
+    if not AInventory and not WatchCancelled then
       RunHooks('posttest', Man.PostTest, ProjectRoot, ResolveTmpDir(Man), Session.SessionRoot);
     AReport.Phase := PhaseCleanup;
     Session.Finish(ASuccess, ADetail);
@@ -2411,7 +2422,6 @@ begin
             + 'target is "%s/%s" but host is "%s/%s"',
             [TestTarget.OS, TestTarget.Architecture, Platform.GetBuildOS,
              Platform.GetBuildArch]);
-        MarkWatchReady;
         if not AInventory then
         begin
           WriteLn('test session: ', Session.SessionID, ' (',
@@ -2516,6 +2526,7 @@ begin
         CompilerDriver, CacheContext);
       try
         Scheduler.Prioritize(APriorities);
+        MarkWatchReady;
         if not AInventory then
           WriteLn('effective workers: ', Scheduler.EffectiveWorkerCount);
         try
@@ -2540,7 +2551,7 @@ begin
             'after this test run started (', VoidedInput, '); its results ',
             'are void; rerun ', PROGRAM_NAME, ' test');
         AReport.Phase := PhaseInventory;
-        Scheduler.ValidateInventory(ProjectRoot);
+        if not WatchCancelled then Scheduler.ValidateInventory(ProjectRoot);
         AReport.Phase := PhaseResults;
         if AInventory then
         begin
@@ -2558,7 +2569,7 @@ begin
       end;
 
       if (Failed = 0) and (CompileFailed = 0) and (Cancelled = 0)
-         and (Voided = 0) and (VoidedInput = '') then
+         and (Voided = 0) and (VoidedInput = '') and not WatchCancelled then
         Result := 0
       else
         Result := 1;
@@ -2572,7 +2583,7 @@ begin
     except
       on E: Exception do
       begin
-        Inc(Failed);
+        if not WatchCancelled then Inc(Failed);
         raise;
       end;
     end;
@@ -2601,15 +2612,8 @@ begin
   except
     on E: Exception do
     begin
-      if E is ELWPTTestInventoryError then AReport.ErrorPhase := PhaseInventory
-      else AReport.ErrorPhase := AReport.Phase;
-      try
-        AReport.Publish(1);
-      except
-        on Secondary: Exception do
-          WriteLn(ErrOutput, PROGRAM_NAME, ' test: cannot write report: ',
-            Secondary.Message);
-      end;
+      if E is ELWPTTestInventoryError then AReport.Phase := PhaseInventory;
+      AReport.PublishError;
       raise;
     end;
   end;

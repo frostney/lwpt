@@ -133,6 +133,7 @@ type
     property SessionsRoot: string read FSessionsRoot;
   end;
 
+function FilesystemIdentity(const APath: string): string;
 { One file at a time for interruptible polling. Never block on a FIFO. }
 function SnapshotFileState(const APath: string): string;
 function ResolveBuildSessionsRoot(const AProjectRoot,
@@ -1350,12 +1351,9 @@ end;
 
 function CaptureCompilerOptions(const AProjectRoot: string;
   const AArguments: array of string; const ARequest: TLWPTBuildRequest): TLWPTOptionFiles;
-var
-  Paths: TStringArray;
 begin
   Result := Default(TLWPTOptionFiles);
-  Paths := nil;
-  InspectCompilerArguments(AProjectRoot, AArguments, Paths, Result.Names,
+  InspectCompilerArguments(AProjectRoot, AArguments, Result.Directories, Result.Names,
     Result.States, Result.Unbounded, @Result.Contents, @ARequest);
 end;
 
