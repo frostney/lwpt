@@ -804,6 +804,7 @@ begin
   Paths := TStringList.Create;
   try
     Paths.CaseSensitive := True;
+    Paths.UseLocale := False;
     Paths.Capacity := Length(ASelected);
     for I := 0 to High(ASelected) do
       Paths.AddObject(ASelected[I], TObject(PtrInt(I)));

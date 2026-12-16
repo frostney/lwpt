@@ -96,7 +96,9 @@ lwpt test --bail=0 --priority tests/Database.Test.pas --priority tests/Import.Te
 ```
 
 Each `--priority` names one selected path, relative to the project with
-forward slashes. The first occurrence wins. Unknown paths are ignored.
+forward slashes. For a path that starts with a dash, attach the value to
+the option with `--priority="$path"`. The first occurrence wins. Unknown
+paths are ignored.
 Workers claim the other tests in the usual sorted order. Compilation and
 worker availability can change when each executable starts. A priority never
 adds or drops a test, and the final summary and JSON report keep their

@@ -1177,6 +1177,17 @@ var
   A, B, C, D: Integer;
   Hints: TStringList;
   Order: TLWPTTestClaimOrder;
+
+  procedure CheckPriority(const AName: string; const AExpected: Integer);
+  begin
+    WriteTextFile(FScratch + '/tests/' + AName,
+        'program CheckPriority;'#10
+      + 'uses SysUtils;'#10
+      + 'begin if not FileExists(' + PascalString(FScratch + '/control/c')
+      + ') and not FileExists(' + PascalString(FScratch + '/control/d')
+      + ') then Halt(9); Halt(' + IntToStr(AExpected) + ') end.'#10);
+  end;
+
 begin
   Hints := TStringList.Create;
   try
@@ -1194,15 +1205,10 @@ begin
     Hints.Free;
   end;
   ResetProject(0);
-  { With two workers one priority job must complete before any other
-    program can start. No clock or ordering between workers is assumed. }
-  WriteTextFile(FScratch + '/tests/A.Check.Test.pas',
-      'program CheckPriority;'#10
-    + 'uses SysUtils;'#10
-    + 'begin if not FileExists(' + PascalString(FScratch + '/control/c')
-    + ') and not FileExists(' + PascalString(FScratch + '/control/d')
-    + ') then Halt(9) end.'#10);
-  WriteMarkerProgram('B.Fail.Test.pas', 'b', 7);
+  { Both ordinary jobs check. If no hints reach the queue, the first
+    of A or B to finish must report the unexpected exit code 9. }
+  CheckPriority('A.Check.Test.pas', 0);
+  CheckPriority('B.Fail.Test.pas', 7);
   WriteMarkerProgram('C.First.Test.pas', 'c', 0);
   WriteMarkerProgram('D.Next.Test.pas', 'd', 0);
   WriteTextFile(FScratch + '/other/Unselected.Test.pas', 'program Unselected; begin Halt(2) end.');
@@ -1215,7 +1221,7 @@ begin
   Expect<Boolean>(Pos('3 passed, 1 failed', CommandResult.Stdout) > 0).ToBe(True);
   Report := ReadBinaryFile(FScratch + '/build/order.json');
   A := Pos('"path":"tests/A.Check.Test.pas"', Report);
-  B := Pos('"path":"tests/B.Fail.Test.pas"', Report);
+  B := Pos('"path":"tests/B.Fail.Test.pas","status":"run-failed","exitCode":7,', Report);
   C := Pos('"path":"tests/C.First.Test.pas"', Report);
   D := Pos('"path":"tests/D.Next.Test.pas"', Report);
   Expect<Boolean>((A > 0) and (A < B) and (B < C) and (C < D)).ToBe(True);
