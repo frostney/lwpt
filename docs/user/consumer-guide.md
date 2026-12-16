@@ -31,6 +31,35 @@ The example below uses released **0.8.0** packages. Documentation on `main` can
 describe newer commands; installed help and release tags identify the version
 you are using. Update dependency pins deliberately and regenerate the lockfile.
 
+## Run the same checks in GitHub Actions
+
+After checkout and Free Pascal installation, add these steps to a job for a
+project that commits its lockfile and installed modules.
+
+```yaml
+- uses: frostney/setup-lwpt@7db1bcf0bea3964a19208bc980344cc20bf74359
+  with:
+    version: '0.11.0'
+- run: lwpt --version
+- run: lwpt install --frozen
+- run: lwpt build
+- run: lwpt test
+```
+
+[Setup](https://github.com/frostney/setup-lwpt/tree/7db1bcf0bea3964a19208bc980344cc20bf74359)
+fetches the runner's release archive, compares its SHA-256 with the matching
+entry in the release checksums and checks the binary's version before adding
+it to `PATH`. Keep the action commit, the CLI release and any `testing`
+dependency in your manifest pinned independently. The CLI must understand
+your lockfile version. Run project commands in later steps so each failure
+names the operation that needs attention.
+
+On Windows, a job with Free Pascal 3.2.2 already installed can also set
+`windows-fpc-root` to its installation directory and `windows-target` to
+`i386-win32` or `x86_64-win64`. Install the matching compiler and units
+first. The [Windows example](https://github.com/frostney/setup-lwpt/blob/7db1bcf0bea3964a19208bc980344cc20bf74359/README.md#windows-with-free-pascal)
+lists the required tools and the variables setup exports.
+
 ## Use an existing Pascal program
 
 From the project root, point LWPT at the program you already run.
