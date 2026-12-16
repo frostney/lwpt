@@ -16,6 +16,7 @@ uses
   SysUtils,
 
   LWPT.Command.Common,
+  LWPT.Command.Selection,
   LWPT.Core,
   LWPT.Manifest;
 
@@ -41,6 +42,7 @@ var
   i   : Integer;
   Found : THook;
   Hit : Boolean;
+  Script: string;
 begin
   Man := LoadManifest(AManifestPath);
 
@@ -52,8 +54,13 @@ begin
       WriteLn('  (none — declare a top-level section with a `command` field)')
     else
       for i := 0 to High(Man.RunTasks) do
-        WriteLn('  ', Man.RunTasks[i].Name, '  ',
-                Man.RunTasks[i].Runnable.Command);
+      begin
+        Write('  ', ListingText(Man.RunTasks[i].Name), '  ',
+          ListingText(Man.RunTasks[i].Runnable.Command));
+        Script := ScriptName(Man.RunTasks[i]);
+        if Script <> '' then Write(' ', ListingText(Script));
+        WriteLn;
+      end;
     WriteLn;
     WriteLn('subcommand aliases (also valid via `', PROGRAM_NAME, ' run <name>`):');
     Write('  ');
