@@ -214,9 +214,15 @@ procedure TransportSecurityClearDeadline(
   plaintext and buffered complete ciphertext records return immediately even
   when the underlying socket is not readable. On timeout or empty poll, returns
   0 with ATimedOut = True while preserving TLS and partial record state; on
-  clean peer close, returns 0 with ATimedOut = False; on transport or TLS
-  failure or invalid arguments, raises ETransportSecurityError. Every return
-  path restores blocking mode and clears the per-read deadline. }
+  authenticated peer close (close_notify), returns 0 with ATimedOut = False; on
+  unauthenticated EOF, truncated records, transport or TLS failure, or invalid
+  arguments, raises ETransportSecurityError. Rejects negative timeouts and
+  active session deadlines without changing socket mode on every platform. On
+  Unix, also rejects an already-nonblocking socket without changing its mode;
+  on Windows, WinSock2 provides no query for FIONBIO, so (matching
+  StartBoundedTransportSecurity) the caller must pass a blocking socket. Every
+  return path after mode acquisition restores blocking mode and clears the
+  per-read deadline. }
 function TransportSecurityReadBounded(
   var AConnection: TTransportSecurityConnection; var ABuffer: array of Byte;
   const ALength: Integer; const ATimeoutMilliseconds: Integer;
@@ -5686,6 +5692,7 @@ type
     EncryptedInput: TBytes;
     DecryptedInput: TBytes;
     DecryptedOffset: Integer;
+    PeerClosed: Boolean;
     { Owned client identity (a TSChannelServerCredentialData whose persisted
       CNG key is deleted and published issuers withdrawn on release); nil
       without ClientPkcs12. }
@@ -6262,6 +6269,8 @@ begin
     end;
     Exit;
   end;
+  if Data.PeerClosed then
+    Exit(0);
 
   LoopStarted := False;
   while True do
@@ -6284,13 +6293,8 @@ begin
         AWaitMode, ATimedOut);
       if ATimedOut then
         Exit(0);
-      if ReceiveCount < 0 then
+      if ReceiveCount <= 0 then
         raise ETransportSecurityError.Create(TLS_READ_ERROR);
-      if ReceiveCount = 0 then
-      begin
-        Result := 0;
-        Exit;
-      end;
     end;
     LoopStarted := True;
 
@@ -6323,18 +6327,15 @@ begin
         AWaitMode, ATimedOut);
       if ATimedOut then
         Exit(0);
-      if ReceiveCount < 0 then
+      if ReceiveCount <= 0 then
         raise ETransportSecurityError.Create(TLS_READ_ERROR);
-      if ReceiveCount = 0 then
-      begin
-        Result := 0;
-        Exit;
-      end;
       Continue;
     end;
     if Status = SEC_I_RENEGOTIATE then
       raise ETransportSecurityError.Create('SChannel renegotiation is not supported');
     ContextExpired := Status = SEC_I_CONTEXT_EXPIRED;
+    if ContextExpired then
+      Data.PeerClosed := True;
     if (Status <> SEC_E_OK) and not ContextExpired then
       raise ETransportSecurityError.CreateFmt('%s: 0x%x',
         [TLS_READ_ERROR, LongWord(Status)]);

@@ -100,7 +100,8 @@ const
 
 type
   TLoopbackTiming = (ltNormal, ltSilent, ltSplitReply, ltInterruptedWrite,
-    ltBufferedRecords, ltPartialThenComplete, ltCorruptRecord);
+    ltBufferedRecords, ltPartialThenComplete, ltCorruptRecord,
+    ltCleanCloseOnly, ltEofWithoutCloseNotify, ltTruncatedRecordEof);
   TClientTiming = (ctRequest, ctBounded, ctHandshakeOnly, ctBlocking);
 
   TServedConnection = record
@@ -158,6 +159,7 @@ type
     procedure TestBoundedReadDrainsBufferedPlaintextAndRecords;
     procedure TestBoundedReadPartialTimeoutRetryAndClear;
     procedure TestBoundedReadRaisesOnCorruptCiphertext;
+    procedure TestBoundedReadDistinguishesCleanCloseFromTruncatedEof;
     procedure TestBoundedReadRejectsInvalidArgumentsAndActiveSessionDeadline;
     procedure TestAnchorsOnlyVerifiesConfiguredCA;
     procedure TestAnchorsOnlyRejectsUnrelatedCA;
@@ -648,7 +650,8 @@ begin
     FResults[AIndex].HandshakeSucceeded := True;
 
     if FTiming in [ltBufferedRecords, ltPartialThenComplete,
-       ltCorruptRecord] then
+       ltCorruptRecord, ltCleanCloseOnly, ltEofWithoutCloseNotify,
+       ltTruncatedRecordEof] then
     begin
       Request := '';
       repeat
@@ -681,6 +684,34 @@ begin
         end;
         Sleep(1);
       until False;
+
+      if FTiming = ltCleanCloseOnly then
+      begin
+        if CloseTransportSecurityServerGracefully(Connection) <> tssError then
+          while TransportSecurityPendingCiphertext(Connection) > 0 do
+          begin
+            Flush(ASocket, Connection);
+            Sleep(1);
+          end;
+        Exit;
+      end;
+
+      if FTiming = ltEofWithoutCloseNotify then
+        Exit;
+
+      if FTiming = ltTruncatedRecordEof then
+      begin
+        Chunk := 'TRUNCATED-RECORD-PAYLOAD';
+        WriteResult := TransportSecurityServerWrite(Connection, @Chunk[1],
+          Length(Chunk));
+        if WriteResult.BytesProcessed <> Length(Chunk) then
+          raise Exception.Create('server truncated payload write was short');
+        if (TransportSecurityGetCiphertext(Connection, Ciphertext) < 4) or
+           (TestSend(ASocket, Ciphertext, 3) <> 3) then
+          raise Exception.Create('could not send truncated TLS record prefix');
+        TransportSecurityConsumeCiphertext(Connection, 3);
+        Exit;
+      end;
 
       if FTiming = ltCorruptRecord then
       begin
@@ -1574,14 +1605,91 @@ begin
   end;
 end;
 
+procedure TTransportSecurityClientOptionsE2ETests.TestBoundedReadDistinguishesCleanCloseFromTruncatedEof;
+  procedure CheckEofCase(const ATiming: TLoopbackTiming;
+    const AExpectCleanClose: Boolean);
+  var
+    Buffer: array[0..255] of Byte;
+    Chunk: AnsiString;
+    Connection: TTransportSecurityConnection;
+    Failed: Boolean;
+    ReadCount: Integer;
+    Server: TLoopbackTLSServer;
+    Socket: TSocket;
+    TimedOut: Boolean;
+  begin
+    Server := TLoopbackTLSServer.Create(SERVER_PKCS12_PATH, tsivStrict,
+      [OK_RESPONSE], False, ATiming);
+    try
+      FillChar(Connection, SizeOf(Connection), 0);
+      Socket := ConnectLoopback(Server.Port);
+      try
+        StartTransportSecurity(Connection, Socket, 'localhost',
+          AnchorsOnly(TEST_ROOT_PATH));
+        try
+          Chunk := 'GO';
+          Expect<Integer>(TransportSecurityWrite(Connection, @Chunk[1],
+            Length(Chunk))).ToBe(Length(Chunk));
+          if AExpectCleanClose then
+          begin
+            ReadCount := TransportSecurityReadBounded(Connection, Buffer,
+              Length(Buffer), 2000, TimedOut);
+            Expect<Integer>(ReadCount).ToBe(0);
+            Expect<Boolean>(TimedOut).ToBe(False);
+            { Repeated bounded read after authenticated close_notify stays clean EOF. }
+            ReadCount := TransportSecurityReadBounded(Connection, Buffer,
+              Length(Buffer), 500, TimedOut);
+            Expect<Integer>(ReadCount).ToBe(0);
+            Expect<Boolean>(TimedOut).ToBe(False);
+          end
+          else
+          begin
+            Failed := False;
+            TimedOut := True;
+            try
+              TransportSecurityReadBounded(Connection, Buffer, Length(Buffer),
+                2000, TimedOut);
+            except
+              on E: ETransportSecurityTimeout do
+                raise Exception.Create('unauthenticated EOF reported timeout');
+              on E: ETransportSecurityError do
+                Failed := True;
+            end;
+            Expect<Boolean>(Failed).ToBe(True);
+            Expect<Boolean>(TimedOut).ToBe(False);
+          end;
+          {$IFDEF UNIX}
+          Expect<Boolean>((fpFcntl(Socket, F_GETFL, 0) and O_NONBLOCK) = 0).ToBe(True);
+          {$ENDIF}
+        finally
+          CloseTransportSecurity(Connection);
+        end;
+      finally
+        CloseTestSocket(Socket);
+      end;
+      Server.Join;
+      Expect<string>(Server.Outcome(0).Error).ToBe('');
+    finally
+      Server.Free;
+    end;
+  end;
+begin
+  CheckEofCase(ltCleanCloseOnly, True);
+  CheckEofCase(ltEofWithoutCloseNotify, False);
+  CheckEofCase(ltTruncatedRecordEof, False);
+end;
+
 procedure TTransportSecurityClientOptionsE2ETests.TestBoundedReadRejectsInvalidArgumentsAndActiveSessionDeadline;
 var
   Buffer: array[0..255] of Byte;
   Chunk: AnsiString;
   Connection: TTransportSecurityConnection;
-  FailedActive, FailedNegative: Boolean;
+  ErrorText: string;
   {$IFDEF UNIX}
-  FailedNonblocking: Boolean;
+  Flags: LongInt;
+  {$ELSE}
+  PeekByte: Byte;
+  PeekResult: Integer;
   {$ENDIF}
   ReadCount: Integer;
   Server: TLoopbackTLSServer;
@@ -1589,35 +1697,36 @@ var
   TimedOut: Boolean;
 begin
   Server := TLoopbackTLSServer.Create(SERVER_PKCS12_PATH, tsivStrict,
-    [OK_RESPONSE, OK_RESPONSE], False, ltNormal);
+    [OK_RESPONSE, OK_RESPONSE, OK_RESPONSE], False, ltNormal);
   try
+    { 1. Active StartBoundedTransportSecurity deadline, negative timeout, and zero length. }
     FillChar(Connection, SizeOf(Connection), 0);
     Socket := ConnectLoopback(Server.Port);
     try
       StartBoundedTransportSecurity(Connection, Socket, 'localhost',
         AnchorsOnly(TEST_ROOT_PATH), STEP_TIMEOUT_MILLISECONDS);
       try
-        FailedActive := False;
+        ErrorText := '';
         try
           TransportSecurityReadBounded(Connection, Buffer, Length(Buffer), 100,
             TimedOut);
         except
-          on ETransportSecurityError do
-            FailedActive := True;
+          on E: ETransportSecurityError do
+            ErrorText := E.Message;
         end;
-        Expect<Boolean>(FailedActive).ToBe(True);
+        Expect<Boolean>(Contains(ErrorText, 'session deadline')).ToBe(True);
 
         TransportSecurityClearDeadline(Connection);
 
-        FailedNegative := False;
+        ErrorText := '';
         try
           TransportSecurityReadBounded(Connection, Buffer, Length(Buffer), -1,
             TimedOut);
         except
-          on ETransportSecurityError do
-            FailedNegative := True;
+          on E: ETransportSecurityError do
+            ErrorText := E.Message;
         end;
-        Expect<Boolean>(FailedNegative).ToBe(True);
+        Expect<Boolean>(Contains(ErrorText, 'non-negative')).ToBe(True);
 
         ReadCount := TransportSecurityReadBounded(Connection, Buffer, 0, 100,
           TimedOut);
@@ -1638,31 +1747,71 @@ begin
       CloseTestSocket(Socket);
     end;
 
+    { 2. Active whole-request deadline on a nonblocking socket (all platforms):
+      rejected by the deadline guard without mutating socket blocking mode. }
     FillChar(Connection, SizeOf(Connection), 0);
     Socket := ConnectLoopback(Server.Port);
     try
-      {$IFDEF UNIX}
       SetTestSocketNonblocking(Socket);
       StartTransportSecurity(Connection, Socket, 'localhost',
         AnchorsOnly(TEST_ROOT_PATH),
         GetTickCount64 + STEP_TIMEOUT_MILLISECONDS, STEP_TIMEOUT_MILLISECONDS);
       try
-        FailedNonblocking := False;
+        ErrorText := '';
         try
           TransportSecurityReadBounded(Connection, Buffer, Length(Buffer), 100,
             TimedOut);
         except
-          on ETransportSecurityError do
-            FailedNonblocking := True;
+          on E: ETransportSecurityError do
+            ErrorText := E.Message;
         end;
-        Expect<Boolean>(FailedNonblocking).ToBe(True);
+        Expect<Boolean>(Contains(ErrorText, 'session deadline')).ToBe(True);
+        {$IFDEF UNIX}
+        Expect<Boolean>((fpFcntl(Socket, F_GETFL, 0) and O_NONBLOCK) <> 0).ToBe(True);
+        {$ELSE}
+        PeekByte := 0;
+        PeekResult := WinSock2.recv(Socket, PeekByte, 1, MSG_PEEK);
+        Expect<Integer>(PeekResult).ToBe(SOCKET_ERROR);
+        Expect<Integer>(WinSock2.WSAGetLastError).ToBe(WSAEWOULDBLOCK);
+        {$ENDIF}
+
+        Chunk := CLIENT_REQUEST;
+        Expect<Integer>(TransportSecurityWrite(Connection, @Chunk[1],
+          Length(Chunk))).ToBe(Length(Chunk));
+        ReadCount := TransportSecurityRead(Connection, Buffer, Length(Buffer));
+        Expect<Boolean>(ReadCount > 0).ToBe(True);
       finally
         CloseTransportSecurity(Connection);
       end;
-      {$ELSE}
+    finally
+      CloseTestSocket(Socket);
+    end;
+
+    { 3. Unbounded StartTransportSecurity (no deadline): Unix rejects an
+      already-nonblocking socket without changing its mode; every platform
+      supports bounded reads on a blocking socket. }
+    FillChar(Connection, SizeOf(Connection), 0);
+    Socket := ConnectLoopback(Server.Port);
+    try
       StartTransportSecurity(Connection, Socket, 'localhost',
         AnchorsOnly(TEST_ROOT_PATH));
       try
+        {$IFDEF UNIX}
+        SetTestSocketNonblocking(Socket);
+        ErrorText := '';
+        try
+          TransportSecurityReadBounded(Connection, Buffer, Length(Buffer), 100,
+            TimedOut);
+        except
+          on E: ETransportSecurityError do
+            ErrorText := E.Message;
+        end;
+        Expect<string>(ErrorText).ToBe('Expected a blocking TLS socket');
+        Flags := fpFcntl(Socket, F_GETFL, 0);
+        Expect<Boolean>((Flags and O_NONBLOCK) <> 0).ToBe(True);
+        Expect<Boolean>(fpFcntl(Socket, F_SETFL, Flags and not O_NONBLOCK) >= 0).ToBe(True);
+        {$ENDIF}
+
         Chunk := CLIENT_REQUEST;
         Expect<Integer>(TransportSecurityWrite(Connection, @Chunk[1],
           Length(Chunk))).ToBe(Length(Chunk));
@@ -1673,11 +1822,13 @@ begin
       finally
         CloseTransportSecurity(Connection);
       end;
-      {$ENDIF}
     finally
       CloseTestSocket(Socket);
     end;
     Server.Join;
+    Expect<string>(Server.Outcome(0).Error).ToBe('');
+    Expect<string>(Server.Outcome(1).Error).ToBe('');
+    Expect<string>(Server.Outcome(2).Error).ToBe('');
   finally
     Server.Free;
   end;
@@ -2513,7 +2664,9 @@ begin
     TestBoundedReadPartialTimeoutRetryAndClear);
   Test('bounded client reads raise ETransportSecurityError on corrupt ciphertext and restore blocking mode',
     TestBoundedReadRaisesOnCorruptCiphertext);
-  Test('bounded client reads reject negative timeouts and active session deadlines',
+  Test('bounded client reads distinguish clean close_notify from unauthenticated and truncated EOF',
+    TestBoundedReadDistinguishesCleanCloseFromTruncatedEof);
+  Test('bounded client reads reject negative timeouts, active session deadlines, and Unix nonblocking sockets',
     TestBoundedReadRejectsInvalidArgumentsAndActiveSessionDeadline);
   Test('a failed loopback server constructor reports its identity open error',
     TestFailedServerConstructionReportsError);
