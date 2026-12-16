@@ -234,10 +234,10 @@ begin
   Generation := FRoot + '/' + Copy(Cfg, LineStart + 3, MaxInt);
   ForceDirectories(FRoot + '/obj');
   Code := RunChildCommand(FRoot, TestCompilerExecutable, ['@' + FName + '.cfg',
-    '-FEobj', '-FUobj', '-onative', 'main.pas'], Output);
+    '-FEobj', '-FUobj', 'main.pas'], Output);
   if Code <> 0 then WriteLn(Output);
   Expect<Integer>(Code).ToBe(0);
-  RunApp('obj/native', '87714');
+  RunApp('obj/main', '87714');
   Succeed(['install', '--frozen']);
   Source := Generation + '/greeting.pas';
   Expect<Integer>(Pos(ExtractFileDir(FRoot), ReadBinaryFile(Source))).ToBe(0);
