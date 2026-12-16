@@ -26,7 +26,7 @@ function CmdTest(const AManifestPath: string;
   const AJobs, ABail: Integer; const AVerbose, AInventory: Boolean;
   const ASelectors: TStrings;
   const ACompilerHost: TLWPTCompilerHost;
-  const AUseCache: Boolean = True): Integer; overload;
+  const AUseCache: Boolean = True; const AReportPath: string = ''): Integer; overload;
 
 function ListTests(const AManifestPath: string;
   const ASelectors: TStrings; const AJSON: Boolean): Integer;
@@ -41,6 +41,7 @@ uses
   SysUtils,
 
   LWPT.Analysis.JSON,
+  LWPT.TestReport,
   LWPT.BuildCache,
   LWPT.BuildSession,
   LWPT.Command.Common,
@@ -102,12 +103,6 @@ type
     ExcludedPaths: TStringArray;
   end;
 
-  { tjsVoided: the job found that compiler inputs changed after the run
-    started, so the run's results no longer describe one source state. }
-  TTestJobStatus = (tjsPending, tjsCompiling, tjsRunning, tjsPassed,
-    tjsCompileFailed, tjsRunFailed, tjsCancelled,
-    tjsWorkerError, tjsVoided);
-
   TTestJob = record
     Source: string;
     Binary: string;
@@ -115,7 +110,7 @@ type
     RunOutput: string;
     ErrorMessage: string;
     ExitCode: Integer;
-    Status: TTestJobStatus;
+    Status: TLWPTTestJobStatus;
     StartedAt: QWord;
     ActiveProcessRunner: TLWPTDuplexProcessRunner;
     InventorySuites: Integer;
@@ -131,7 +126,7 @@ type
     RunOutput: string;
     ErrorMessage: string;
     ExitCode: Integer;
-    Status: TTestJobStatus;
+    Status: TLWPTTestJobStatus;
     StartedAt: QWord;
     RunVoided: Boolean;
   end;
@@ -194,14 +189,14 @@ type
       const ATimeoutMilliseconds: QWord; const AOperationName: string;
       out AStandardOutput, AStandardError: string): Integer;
     procedure SetJobStage(const AIndex: Integer;
-      const AStatus: TTestJobStatus;
+      const AStatus: TLWPTTestJobStatus;
       const ABinary: string = '');
     procedure SetJobOutput(const AIndex: Integer;
       const ACompileStage: Boolean;
       const AOutput: string);
     procedure CompleteJob(const AIndex: Integer;
-      const AStatus: TTestJobStatus; const AExitCode: Integer = 0);
-    procedure FailJob(const AIndex: Integer; const AStatus: TTestJobStatus;
+      const AStatus: TLWPTTestJobStatus; const AExitCode: Integer = 0);
+    procedure FailJob(const AIndex: Integer; const AStatus: TLWPTTestJobStatus;
       const AExitCode: Integer; const AMessage: string = '');
     procedure SetInventoryCounts(const AIndex, ASuites, ACases: Integer);
     procedure AbortWithError(const AIndex: Integer; const AMessage: string);
@@ -228,6 +223,7 @@ type
       AFailed, ACompileFailed, ACancelled, AVoided: Integer);
     function InventoryJSON(const AProjectRoot: string): string;
     procedure ValidateInventory(const AProjectRoot: string);
+    procedure CaptureResults(const AReport: TLWPTTestReport);
     property InternalError: string read FInternalError;
     { The project-relative input that voided the run, or ''. }
     property VoidedInput: string read FVoidedInput;
@@ -251,7 +247,7 @@ end;
   linked worktree, which Git does not descend into either), and every path
   the project's Git ignore rules ignore. }
 procedure CollectTestFiles(const ADir: string; AList: TStringList;
-  const AIgnore: TLWPTGitIgnore);
+  const AIgnore: TLWPTGitIgnore; const ARequireExactNames: Boolean);
 var
   Base: string;
   {$IFDEF UNIX}
@@ -274,7 +270,7 @@ var
       if not IsExcludedDir(AName)
          and not AIgnore.IsNestedRepository(Path)
          and not AIgnore.IsIgnored(Path, True) then
-        CollectTestFiles(Path, AList, AIgnore);
+        CollectTestFiles(Path, AList, AIgnore, ARequireExactNames);
     end
     else if IsTestSourcePath(AName) and not AIgnore.IsIgnored(Path, False) then
       AList.Add(Path);
@@ -313,7 +309,15 @@ begin
             + EscapeUTF16Name(Entry.Name));
         Name := UTF8Name;
       end
-      else Name := string(Entry.Name);
+      else
+      begin
+        Name := string(Entry.Name);
+        if ARequireExactNames and (UnicodeString(Name) <> Entry.Name)
+          and ((Entry.Attr and faDirectory <> 0)
+            or IsTestSourcePath(Name)) then
+          raise ELWPTError.Create('test path cannot be represented by the current code page: '
+            + EscapeUTF16Name(Entry.Name));
+      end;
       Visit(Name, Entry.Attr);
     until SysUtils.FindNext(Entry) <> 0;
   finally
@@ -910,7 +914,7 @@ begin
 end;
 
 procedure TTestScheduler.SetJobStage(const AIndex: Integer;
-  const AStatus: TTestJobStatus; const ABinary: string);
+  const AStatus: TLWPTTestJobStatus; const ABinary: string);
 begin
   EnterCriticalSection(FCriticalSection);
   try
@@ -939,7 +943,7 @@ begin
 end;
 
 procedure TTestScheduler.CompleteJob(const AIndex: Integer;
-  const AStatus: TTestJobStatus; const AExitCode: Integer);
+  const AStatus: TLWPTTestJobStatus; const AExitCode: Integer);
 begin
   if AIndex < 0 then Exit;
   EnterCriticalSection(FCriticalSection);
@@ -1004,7 +1008,7 @@ begin
 end;
 
 procedure TTestScheduler.FailJob(const AIndex: Integer;
-  const AStatus: TTestJobStatus; const AExitCode: Integer;
+  const AStatus: TLWPTTestJobStatus; const AExitCode: Integer;
   const AMessage: string);
 begin
   EnterCriticalSection(FCriticalSection);
@@ -1589,7 +1593,7 @@ begin
     IncludeTrailingPathDelimiter(AProjectRoot), ASource);
 end;
 
-function IsTerminalTestStatus(const AStatus: TTestJobStatus): Boolean; inline;
+function IsTerminalTestStatus(const AStatus: TLWPTTestJobStatus): Boolean; inline;
 begin
   Result := AStatus in [tjsPassed, tjsCompileFailed, tjsRunFailed,
     tjsCancelled, tjsWorkerError, tjsVoided];
@@ -1942,6 +1946,26 @@ begin
   Result := Result + ']}';
 end;
 
+{ Called after all workers have joined, before inventory validation or
+  teardown can fail. Keep only scheduler data, never captured child output. }
+procedure TTestScheduler.CaptureResults(const AReport: TLWPTTestReport);
+var
+  i: Integer;
+  Log: string;
+begin
+  AReport.VoidedInput := FVoidedInput;
+  if FInternalError <> '' then AReport.ErrorPhase := 'scheduler';
+  for i := 0 to High(FJobs) do
+  begin
+    Log := '';
+    if FJobs[i].StartedAt <> 0 then
+      Log := FSession.JobLogReference(
+        ObservabilityTestIdentityNamespace + FJobs[i].Source);
+    AReport.RecordJob(i, TestRelativePath(FProjectRoot, FJobs[i].Source),
+      Log, FJobs[i].Status, FJobs[i].ExitCode);
+  end;
+end;
+
 procedure TTestScheduler.ValidateInventory(const AProjectRoot: string);
 var
   ExpectedPaths, SeenPaths: TStringList;
@@ -2057,7 +2081,8 @@ begin
 end;
 
 procedure ChooseTests(const AManifest: TManifest; const AProjectRoot: string;
-  const ASelectors: TStrings; const ADiscovered, ATests: TStringList);
+  const ASelectors: TStrings; const ADiscovered, ATests: TStringList;
+  const ARequireExactNames: Boolean);
 var
   Ignore: TLWPTGitIgnore;
   UnitRoot: string;
@@ -2069,12 +2094,12 @@ begin
       second walk inside build/ or an ignored parent would bypass them.
       A declared sibling unit directory still needs its own walk. }
     ADiscovered.CaseSensitive := True;
-    CollectTestFiles(AProjectRoot, ADiscovered, Ignore);
+    CollectTestFiles(AProjectRoot, ADiscovered, Ignore, ARequireExactNames);
     for i := 0 to High(AManifest.Units) do
     begin
       UnitRoot := ResolveProjectPath(AProjectRoot, AManifest.Units[i]);
       if CanWalkUnitRoot(AProjectRoot, UnitRoot, Ignore) then
-        CollectTestFiles(UnitRoot, ADiscovered, Ignore);
+        CollectTestFiles(UnitRoot, ADiscovered, Ignore, ARequireExactNames);
     end;
     ADiscovered.CustomSort(@TreeHashPathCompare);
     for i := ADiscovered.Count - 1 downto 1 do
@@ -2099,7 +2124,7 @@ begin
   Tests := nil;
   try
     Tests := TStringList.Create;
-    ChooseTests(Man, ProjectRoot, ASelectors, DiscoveredTests, Tests);
+    ChooseTests(Man, ProjectRoot, ASelectors, DiscoveredTests, Tests, True);
     for i := 0 to Tests.Count - 1 do
       Tests[i] := TestRelativePath(ProjectRoot, Tests[i]);
     ShowTestSelection(Man, DiscoveredTests.Count, Tests, AJSON);
@@ -2159,10 +2184,11 @@ begin
     AInventory, ASelectors, nil, AUseCache);
 end;
 
-function CmdTest(const AManifestPath: string;
+function RunTests(const AManifestPath: string;
   const AJobs, ABail: Integer; const AVerbose, AInventory: Boolean;
   const ASelectors: TStrings;
-  const ACompilerHost: TLWPTCompilerHost; const AUseCache: Boolean): Integer;
+  const ACompilerHost: TLWPTCompilerHost; const AUseCache: Boolean;
+  const AReport: TLWPTTestReport): Integer;
 const
   TESTS_SUPPORT_DIR = 'tests/support';
 var
@@ -2198,6 +2224,7 @@ begin
   try
     try
       Result := 1;
+      AReport.Phase := 'manifest';
       Man := LoadManifestSnapshot(AManifestPath, ManifestContentHash);
       if ABail < 0 then EffectiveBail := Man.TestBail
       else EffectiveBail := ABail;
@@ -2211,7 +2238,23 @@ begin
         invocation after the user-visible scope has been resolved. }
       DiscoveredTests := TStringList.Create;
       Tests := TStringList.Create;
-      ChooseTests(Man, ProjectRoot, ASelectors, DiscoveredTests, Tests);
+      AReport.Phase := 'selection';
+      ChooseTests(Man, ProjectRoot, ASelectors, DiscoveredTests, Tests,
+        AReport.Enabled);
+      if AReport.Enabled then
+      begin
+        {$IFDEF UNIX}
+        for i := 0 to Tests.Count - 1 do
+          if not IsWellFormedTreePath(TestRelativePath(ProjectRoot, Tests[i])) then
+            raise ELWPTError.Create('test path is not valid UTF-8: '
+              + EscapeTreePath(TestRelativePath(ProjectRoot, Tests[i])));
+        {$ENDIF}
+        AReport.Select(Tests.Count);
+        for i := 0 to Tests.Count - 1 do
+          AReport.RecordJob(i, TestRelativePath(ProjectRoot, Tests[i]), '',
+            tjsPending, 0);
+      end;
+      AReport.Phase := 'setup';
       CompilerSelection := TLWPTCompilerSelection.Create(Man, ProjectRoot,
         ACompilerHost);
       CompilerDriver := CompilerSelection.DriverFor('');
@@ -2220,6 +2263,7 @@ begin
           GetCurrentDir));
       try
         CompilerDriver.SessionRoot := Session.SessionRoot;
+        AReport.Session := Session.SessionID;
         if not AInventory then
           CompilerDriver.ProbeLogger := Session.WriteCompilerProbeLog;
         TestTarget := CompilerDriver.DefaultTarget;
@@ -2233,7 +2277,9 @@ begin
         begin
           WriteLn('test session: ', Session.SessionID, ' (',
             Session.SessionReference, ')');
+          AReport.Phase := 'pretest';
           RunHooks('pretest', Man.PreTest, ProjectRoot, ResolveTmpDir(Man), Session.SessionRoot);
+          AReport.Phase := 'setup';
         end;
 
     ModulesRoot := ResolveModulesDir(Man);
@@ -2275,8 +2321,10 @@ begin
         else
           WriteLn('no *.Test.pas files found');
         Result := 0;
+        AReport.Phase := 'posttest';
         if not AInventory then
           RunHooks('posttest', Man.PostTest, ProjectRoot, ResolveTmpDir(Man), Session.SessionRoot);
+        AReport.Phase := 'cleanup';
         Session.Finish(True);
         Exit;
       end;
@@ -2290,10 +2338,13 @@ begin
           BuildSessionPathKey(CollisionFirst), ' — rename one');
         Result := 1;
         Inc(Failed);
+        AReport.ErrorPhase := 'staging';
         { Mirror the other exit paths: posttest cleanup/reporting hooks
           run even when the scheduler never starts. }
+        AReport.Phase := 'posttest';
         if not AInventory then
           RunHooks('posttest', Man.PostTest, ProjectRoot, ResolveTmpDir(Man), Session.SessionRoot);
+        AReport.Phase := 'cleanup';
         Session.Finish(False, 'test staging key collision');
         Exit;
       end;
@@ -2341,6 +2392,7 @@ begin
         else
           WriteLn('discovered ', Tests.Count, ' test file(s)');
       end;
+      AReport.Phase := 'scheduler';
       Scheduler := TTestScheduler.Create(Tests, UnitPaths,
         Man.TestFlags, Session.ProgramJobsRoot('tests'), AJobs, EffectiveBail,
         Session,
@@ -2351,12 +2403,15 @@ begin
         if not AInventory then
           WriteLn('effective workers: ', Scheduler.EffectiveWorkerCount);
         Scheduler.Run;
+        if AReport.Enabled then Scheduler.CaptureResults(AReport);
         VoidedInput := Scheduler.VoidedInput;
         if VoidedInput <> '' then
           WriteLn(ErrOutput, PROGRAM_NAME, ' test: compiler inputs changed ',
             'after this test run started (', VoidedInput, '); its results ',
             'are void; rerun ', PROGRAM_NAME, ' test');
+        AReport.Phase := 'inventory';
         Scheduler.ValidateInventory(ProjectRoot);
+        AReport.Phase := 'results';
         if AInventory then
         begin
           WriteLn(Scheduler.InventoryJSON(ProjectRoot));
@@ -2377,7 +2432,9 @@ begin
         Result := 0
       else
         Result := 1;
+    AReport.Phase := 'posttest';
     if not AInventory then RunHooks('posttest', Man.PostTest, ProjectRoot, ResolveTmpDir(Man), Session.SessionRoot);
+    AReport.Phase := 'cleanup';
     Session.Finish(Result = 0, IntToStr(Failed) + ' failed, '
       + IntToStr(CompileFailed) + ' did not compile, '
       + IntToStr(Cancelled) + ' cancelled' + RunVoidSummary(Voided,
@@ -2405,6 +2462,39 @@ begin
         CompileFailed, ' did not compile, ', Cancelled, ' cancelled',
         RunVoidSummary(Voided, VoidedInput), '; elapsed ',
         FormatElapsedMilliseconds(GetTickCount64 - StartedAt));
+  end;
+end;
+
+function CmdTest(const AManifestPath: string;
+  const AJobs, ABail: Integer; const AVerbose, AInventory: Boolean;
+  const ASelectors: TStrings;
+  const ACompilerHost: TLWPTCompilerHost; const AUseCache: Boolean;
+  const AReportPath: string): Integer;
+var
+  Report: TLWPTTestReport;
+begin
+  Report := TLWPTTestReport.Create(AReportPath);
+  try
+    try
+      Result := RunTests(AManifestPath, AJobs, ABail, AVerbose, AInventory,
+        ASelectors, ACompilerHost, AUseCache, Report);
+    except
+      on E: Exception do
+      begin
+        Report.ErrorPhase := Report.Phase;
+        try
+          Report.Publish(1);
+        except
+          on Secondary: Exception do
+            WriteLn(ErrOutput, PROGRAM_NAME, ' test: cannot write report: ',
+              Secondary.Message);
+        end;
+        raise;
+      end;
+    end;
+    Report.Publish(Result);
+  finally
+    Report.Free;
   end;
 end;
 

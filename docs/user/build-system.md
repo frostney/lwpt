@@ -84,6 +84,55 @@ Use `--list` with positional selectors and optional `--json` only.
 Unknown targets, dependency cycles, unmatched selectors and incompatible
 options fail with diagnostics on stderr and leave stdout empty.
 
+## Save test results
+
+Run `lwpt test --report build/results.json --bail=0` to record the complete
+queue. Selectors, `--jobs`, `--bail`, `--no-cache` and output options work as
+usual. The report is separate from terminal output. Use `--list` and
+`--inventory` in separate invocations.
+
+Read the command status first. A posttest hook can fail after every test
+passed. Inspect `commandError` and the terminal diagnostic in that case.
+When inputs changed, run the whole selection again. For an ordinary test
+failure, pass each value from `failedPaths` as a separate argument to
+`lwpt test`. A cancelled or unstarted program still needs a run.
+
+For example, a run stopped by a program returning 17 can produce this file.
+
+```json
+{
+  "schema": "lwpt.test-report",
+  "version": 1,
+  "session": "s-example",
+  "status": "failed",
+  "exitCode": 1,
+  "commandError": null,
+  "voidedInput": null,
+  "jobs": [
+    {"path":"src/A.Test.pas","status":"run-failed","exitCode":17,"log":".lwpt/sessions/s-example/logs/A.log"},
+    {"path":"src/B.Test.pas","status":"cancelled","exitCode":null,"log":null}
+  ],
+  "failedPaths": ["src/A.Test.pas"]
+}
+```
+
+- `status` is `passed`, `failed` or `void`. `exitCode` is the command result.
+  `voidedInput` names the input that invalidated a run, otherwise it is null.
+  `commandError` identifies a failed phase such as `manifest`, `selection`,
+  `pretest`, `inventory` or `posttest`. It is null for ordinary test failures.
+  `session` is null if execution stopped before session creation.
+- `jobs` follows discovery order. Each entry has a project-relative path,
+  status, process result when available and the retained log path, if any.
+  Job states are `not-run`, `passed`, `compile-failed`, `run-failed`,
+  `cancelled`, `worker-error` and `void`. The report omits test output.
+- `failedPaths` contains only compilation and execution failures. It is
+  empty when the run is void. An empty list alone never proves success.
+
+Choose a new file or a previous report written by this version. LWPT
+publishes a single UTF-8 document atomically after the run, including handled
+setup failures. Invalid arguments and destination errors can leave an old
+report in place. Use a fresh path per invocation when collecting CI artifacts.
+
 ## The contract
 
 Every project on this stack satisfies the build-system contract from `native-nostalgia-stack`:
