@@ -28,10 +28,15 @@ A timing threshold would make a busy runner decide correctness.
    backend bytes, compiler and target identification, ordered flags,
    profile, environment, configuration, file paths and resolution edges.
    Keep the index in memory. No environment values go into a shared key
-   file. Hash source and include contents separately.
+   file. Hash source and include contents separately. A directly selected
+   backend supplies both executable identities. Only the driver uses
+   `-PB` to identify a separate backend.
 2. Compile into a fresh private directory with `-vu -vt`. Check the
    compiler's observed local files against the graph. Record external
-   configuration and unit reads for rechecking. Admit a successful seed
+   configuration and unit reads for rechecking. Require actual external
+   unit reads. Only an unsuccessful configuration search may record a
+   missing file. Require a pair for every resolved local unit, including
+   units absent from the output listing. Admit a successful seed
    only when its inputs still agree. Save complete `.ppu` and `.o` pairs
    in a disposable instance of the existing immutable object store.
    A constant-only unit can produce no object file. Reject that seed.
@@ -42,29 +47,33 @@ A timing threshold would make a busy runner decide correctness.
    If a required object is missing or damaged, use a separate empty
    directory for the entire compilation.
 4. Skip restoration for a forced rebuild, a clean run or a disabled cache.
-   Retry an internal compiler error after restoration exactly once in an
-   empty directory. Never add a warm result or a failed attempt to the
-   seed. Run the program even when it reused units.
+   Retry only a reported internal compiler error or internal exception
+   after restoration, exactly once in an empty directory. Never add a
+   warm result or a failed attempt to the seed. Run the program even when
+   it reused units.
 
 ## What the timing control changed
 
-One local ARM64 macOS run used FPC 3.2.2 and two existing test programs.
+Two local measurements on ARM64 macOS used FPC 3.2.2 and two existing test programs.
 Every trial edited one implementation, preserved its timestamp and used
 new output directories. Each block ran all three modes. The six possible
 orders were balanced. The plain control ran the compiler from empty
 without compiler tracing or graph construction. The second empty build
 paid for both. The warm build also paid for checking and copying units.
 Times include planning where applicable, compilation and program execution.
-The initial seed is outside these repeated-edit samples.
+The initial seed is outside these repeated-edit samples. The table shows
+the second measurement, after requiring every unit pair and every positive
+compiler read to have verifiable contents.
 
 | Compiled sources in a clean run | Trials | Pairs restored | Plain median | Traced empty median | Warm median | Warm wins against plain |
 | --- | --- | --- | --- | --- | --- | --- |
-| 4 | 12 | 2 | 1,197 ms | 1,462 ms | 1,303 ms | 1 of 12 |
-| 23 | 6 | 21 | 4,833 ms | 5,291 ms | 4,318 ms | 6 of 6 |
+| 4 | 12 | 2 | 1,062 ms | 1,350 ms | 1,222 ms | 2 of 12 |
+| 23 | 6 | 21 | 4,584 ms | 4,953 ms | 4,029 ms | 6 of 6 |
 
 Comparing each warm build with its own plain control, the median cost was
-73 ms on the small program and the median saving was 515 ms on the larger
-one. Comparing only against traced compilations would have made both look
+177 ms on the small program and the median saving was 556 ms on the larger
+one. The earlier measurement showed a 73 ms cost and a 515 ms saving,
+respectively. Comparing only against traced compilations would have made both look
 faster. The two programs cannot establish a general size threshold.
 A separate edit replaced the small program's clock implementation with
 a constant result. Its elapsed-time assertion failed in both builds with

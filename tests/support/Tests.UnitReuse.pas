@@ -17,14 +17,14 @@ uses
 type
   TLWPTUnitTrialInputs = record
     Graph: TLWPTDependencyGraph;
-    Identity: string;
+    Identity, Rejection: string;
     Digests: LWPT.Core.TStringArray;
   end;
 
   TLWPTUnitTrialResult = record
     Restored, ExitCode, Attempts: Integer;
     Admitted: Boolean;
-    Units, Executable, Log: string;
+    Units, Executable, Log, Reason: string;
   end;
 
   TLWPTUnitTrial = class
@@ -37,6 +37,8 @@ type
     FInputs: TLWPTUnitTrialInputs;
     FPairs: array of TLWPTUnitPair;
     FExternal: TStringList;
+    FReason: string;
+    function Restore(const AInputs: TLWPTUnitTrialInputs; const AUnits, ATemp: string): Integer;
     function SourcesMatch(const AInputs: TLWPTUnitTrialInputs): Boolean;
     function ObserveCompiler(const AInputs: TLWPTUnitTrialInputs;
       const ALog, AUnits: string): Boolean;
@@ -51,8 +53,6 @@ type
     destructor Destroy; override;
     function Admit(const AInputs: TLWPTUnitTrialInputs; const ALog, AUnits: string;
       const AExitCode: Integer): Boolean;
-    function Restore(const AInputs: TLWPTUnitTrialInputs; const AUnits, ATemp: string;
-      const AClean, AUseCache: Boolean): Integer;
     function Compile(const AGraph: TLWPTDependencyGraph; const ACompiler,
       ABackend, ATarget, AWork: string; const AFlags: TStrings;
       const ASeed, AClean, AUseCache: Boolean): TLWPTUnitTrialResult;
@@ -72,20 +72,14 @@ uses
   Tests.ProcessSupport,
 
   LWPT.Analysis.References,
-  LWPT.BuildCache;
+  LWPT.BuildCache,
+  LWPT.BuildRequest,
+  LWPT.CompilerDriver.FPC;
 
 const
   CompilationPrefix = 'Compiling ';
+  ObjectExtension = '.o';
   CompilerTimeoutMilliseconds = 60000;
-
-function Hash(const AText: string): string;
-var
-  Bytes: TBytes;
-begin
-  SetLength(Bytes, Length(AText));
-  if Length(Bytes) > 0 then Move(AText[1], Bytes[0], Length(Bytes));
-  Result := SHA256BytesPrefixed(Bytes);
-end;
 
 function Digest(const APath: string): string;
 begin
@@ -122,8 +116,9 @@ var
 
 begin
   Result := Default(TLWPTUnitTrialInputs);
+  Result.Rejection := 'unconfirmed compiler or dependency graph';
   if AGraph.TraceFailed or AGraph.Aliases or (Length(AGraph.Uncertainties) > 0)
-    or (AGraph.Inputs.Uncertain <> '') or (AGraph.Inputs.Profile <> 'fpc')
+    or (AGraph.Inputs.Uncertain <> '') or (AGraph.Inputs.Profile <> FPC_COMPILER_ID)
     or (AGraph.Inputs.Entry = '') or (Length(AGraph.Files) = 0)
     or (Length(AGraph.Inputs.Generated) > 0) or (ATarget = '')
     or (Length(AGraph.Inputs.CompilerInputs) > 0) then Exit;
@@ -161,15 +156,39 @@ begin
       for Path in Edge.Searched do Add(Path);
     end;
     Result.Graph := AGraph;
-    Result.Identity := Hash(Key);
+    Result.Identity := SHA256BytesPrefixed(BytesOf(Key));
+    Result.Rejection := '';
   except
-    on E: Exception do Result.Identity := '';
+    on E: Exception do
+    begin
+      Result.Identity := '';
+      Result.Rejection := CapturedOutputTail(E.Message);
+    end;
   end;
 end;
 
 function RetryEmpty(const ARestored, AExitCode: Integer; const ALog: string): Boolean;
+var
+  Driver: TLWPTFPCCompilerDriver;
+  Output: TLWPTBuildResult;
+  Diagnostic: TLWPTDiagnostic;
 begin
-  Result := (ARestored > 0) and (AExitCode <> 0) and ContainsText(ALog, 'internal error');
+  Result := False;
+  if (ARestored = 0) or (AExitCode = 0) then Exit;
+  { Parse diagnostic positions and severities just as a normal build
+    does. A directory name or a trace message is never a retry signal. }
+  Driver := TLWPTFPCCompilerDriver.Create;
+  try
+    Output := Driver.NormalizeResult(Default(TLWPTBuildRequest), AExitCode, ALog);
+    for Diagnostic in Output.Diagnostics do
+      if (Diagnostic.Severity = DIAGNOSTIC_ERROR)
+        and (SameText('Internal error', Diagnostic.MessageText)
+        or StartsText('Internal error ', Diagnostic.MessageText)
+        or StartsText('Compilation raised exception internally', Diagnostic.MessageText))
+        then Exit(True);
+  finally
+    Driver.Free;
+  end;
 end;
 
 constructor TLWPTUnitTrial.Create(const APrivateCache: string);
@@ -215,8 +234,11 @@ var
   Lines, Known, ReadFiles: TStringList;
   Line, Path: string;
   Offset: Integer;
+  ReadUnit, Probe: Boolean;
+  Observed: string;
 begin
   Result := False;
+  ReadUnit := False;
   FExternal.Clear;
   Lines := TStringList.Create;
   Known := TStringList.Create;
@@ -234,27 +256,38 @@ begin
       else if Offset > 0 then Path := Copy(Line, Offset + Length(IncludeRead), MaxInt)
       else
       begin
+        Probe := StartsStr(ConfigProbe, Line);
         if StartsStr(UnitRead, Line) then
         begin
           Path := ExpandFileName(Copy(Line, Length(UnitRead) + 1, MaxInt));
-          if PathContains(AUnits, Path) then Continue;
+          if PathContains(AUnits, Path) then
+          begin
+            if not FileExists(Path) then Exit;
+            Continue;
+          end;
           if PathContains(GetCurrentDir, Path) then Exit;
+          ReadUnit := True;
         end
         else if StartsStr(OptionsRead, Line) then
           Path := ExpandFileName(Copy(Line, Length(OptionsRead) + 1, MaxInt))
-        else if StartsStr(ConfigProbe, Line) then
+        else if Probe then
           Path := ExpandFileName(Copy(Line, Length(ConfigProbe) + 1, MaxInt))
         else Continue;
         if Pos(#1, Path) > 0 then Exit;
-        if FileExists(Path) then FExternal.Values[Path] := Digest(Path)
-        else FExternal.Values[Path] := 'missing';
+        { A negative config probe is evidence of absence. A successful
+          read must always have verifiable bytes. }
+        if Probe and not FileExists(Path) then Observed := 'missing'
+        else Observed := Digest(Path);
+        if (FExternal.IndexOfName(Path) >= 0) and (FExternal.Values[Path] <> Observed)
+          then Exit;
+        FExternal.Values[Path] := Observed;
         Continue;
       end;
       Path := ExpandFileName(Path);
       if Known.IndexOf(Path) < 0 then Exit;
       if ReadFiles.IndexOf(Path) < 0 then ReadFiles.Add(Path);
     end;
-    Result := (ReadFiles.Count = Known.Count) and (FExternal.Count > 0);
+    Result := (ReadFiles.Count = Known.Count) and ReadUnit;
   finally
     ReadFiles.Free;
     Known.Free;
@@ -269,6 +302,16 @@ var
   Edge: TLWPTDependencyEdge;
   Name, Source, Root: string;
   Index: Integer;
+
+  function HasPair(const ASource: string): Boolean;
+  var
+    Pair: TLWPTUnitPair;
+  begin
+    for Pair in FPairs do
+      if Pair.Source = ASource then Exit(True);
+    Result := False;
+  end;
+
 begin
   Result := False;
   Root := IncludeTrailingPathDelimiter(AUnits);
@@ -277,14 +320,14 @@ begin
     repeat
       if (Search.Name = '.') or (Search.Name = '..') then Continue;
       if (Search.Name = 'program') or SameText(Search.Name, 'program.exe') then Continue;
-      if SameText(ExtractFileExt(Search.Name), '.o') then
+      if SameText(ExtractFileExt(Search.Name), ObjectExtension) then
       begin
         if SameText(ChangeFileExt(Search.Name, ''),
           ChangeFileExt(ExtractFileName(AInputs.Graph.Inputs.Entry), '')) then Continue;
-        if not FileExists(Root + ChangeFileExt(Search.Name, '.ppu')) then Exit;
+        if not FileExists(Root + ChangeFileExt(Search.Name, CompiledUnitExtension)) then Exit;
         Continue;
       end;
-      if not SameText(ExtractFileExt(Search.Name), '.ppu') then Exit;
+      if not SameText(ExtractFileExt(Search.Name), CompiledUnitExtension) then Exit;
       Name := ChangeFileExt(Search.Name, '');
       Source := '';
       for Edge in AInputs.Graph.Edges do
@@ -294,23 +337,34 @@ begin
           if (Source <> '') and (Edge.Resolved <> Source) then Exit;
           Source := Edge.Resolved;
         end;
-      if (Source = '') or not SameText(ChangeFileExt(ExtractFileName(Source), ''), Name)
-        then Exit;
+      if (Source = '') or HasPair(Source)
+        or not SameText(ChangeFileExt(ExtractFileName(Source), ''), Name) then Exit;
       Index := Length(FPairs);
       SetLength(FPairs, Index + 1);
       FPairs[Index].Source := Source;
       FPairs[Index].PPU := Search.Name;
-      FPairs[Index].Obj := Name + '.o';
+      FPairs[Index].Obj := Name + ObjectExtension;
       { Some FPC units produce just a PPU. This experiment admits
         complete pairs only, with no inferred object dependencies. }
       if not FileExists(Root + FPairs[Index].Obj) then Exit;
-      FPairs[Index].PPUHash := Digest(Root + Search.Name);
-      FPairs[Index].ObjHash := Digest(Root + Name + '.o');
-      FStore.Admit(Root + Search.Name, FPairs[Index].PPUHash);
-      FStore.Admit(Root + Name + '.o', FPairs[Index].ObjHash);
+      FPairs[Index].PPUHash := Digest(Root + FPairs[Index].PPU);
+      FPairs[Index].ObjHash := Digest(Root + FPairs[Index].Obj);
     until FindNext(Search) <> 0;
   finally
     FindClose(Search);
+  end;
+  { A directory listing alone cannot reveal a completely absent pair. }
+  for Edge in AInputs.Graph.Edges do
+    if (Edge.Reference.Kind = rkUnit) and (Edge.Resolved <> '')
+      and not HasPair(Edge.Resolved) then
+    begin
+      FReason := 'missing unit pair for ' + Edge.Resolved;
+      Exit;
+    end;
+  for Index := 0 to High(FPairs) do
+  begin
+    FStore.Admit(Root + FPairs[Index].PPU, FPairs[Index].PPUHash);
+    FStore.Admit(Root + FPairs[Index].Obj, FPairs[Index].ObjHash);
   end;
   Result := Length(FPairs) > 0;
 end;
@@ -321,13 +375,22 @@ begin
   FInputs := Default(TLWPTUnitTrialInputs);
   FPairs := nil;
   Result := False;
-  if (AExitCode <> 0) or (AInputs.Identity = '') then Exit;
+  FReason := 'seed compilation failed';
+  if AExitCode <> 0 then Exit;
+  FReason := AInputs.Rejection;
+  if AInputs.Identity = '' then Exit;
   try
-    Result := ObserveCompiler(AInputs, ALog, AUnits) and CapturePairs(AInputs, AUnits)
-      and SourcesMatch(AInputs);
-    if Result then FInputs := AInputs;
+    FReason := 'compiler trace differs from the graph or lacks external reads';
+    if not ObserveCompiler(AInputs, ALog, AUnits) then Exit;
+    FReason := 'incomplete or ambiguous unit pair';
+    if not CapturePairs(AInputs, AUnits) then Exit;
+    FReason := 'source contents changed during the seed';
+    if not SourcesMatch(AInputs) then Exit;
+    FInputs := AInputs;
+    FReason := '';
+    Result := True;
   except
-    on E: Exception do Result := False;
+    on E: Exception do FReason := CapturedOutputTail(E.Message);
   end;
 end;
 
@@ -377,16 +440,18 @@ begin
   end;
 end;
 
-function TLWPTUnitTrial.Restore(const AInputs: TLWPTUnitTrialInputs; const AUnits, ATemp: string;
-  const AClean, AUseCache: Boolean): Integer;
+function TLWPTUnitTrial.Restore(const AInputs: TLWPTUnitTrialInputs;
+  const AUnits, ATemp: string): Integer;
 begin
   Result := 0;
-  if AClean or not AUseCache or (FInputs.Identity = '')
-    or (AInputs.Identity <> FInputs.Identity) then Exit;
+  FReason := 'no matching seed';
+  if (FInputs.Identity = '') or (AInputs.Identity <> FInputs.Identity) then Exit;
+  FReason := 'no verified independent pairs';
   try
     Result := RestorePairs(AInputs, AUnits, ATemp);
+    if Result > 0 then FReason := '';
   except
-    on E: Exception do Result := 0;
+    on E: Exception do FReason := CapturedOutputTail(E.Message);
   end;
   { The caller always discards this private candidate on a zero result,
     including partial materializations. No compiler opens it on a miss. }
@@ -427,6 +492,7 @@ var
 
 begin
   Result := Default(TLWPTUnitTrialResult);
+  FReason := '';
   if ASeed then
   begin
     FInputs := Default(TLWPTUnitTrialInputs);
@@ -448,7 +514,7 @@ begin
     if Eligible then
       Inputs := TrialInputs(AGraph, ACompiler, ABackend, ATarget, AFlags, Environment);
     if Eligible and not ASeed and CreateDir(Candidate) then
-      Result.Restored := Restore(Inputs, Candidate, Root + 'tmp', AClean, AUseCache);
+      Result.Restored := Restore(Inputs, Candidate, Root + 'tmp');
     if Result.Restored > 0 then Attempt('candidate')
     else Attempt('empty');
     if RetryEmpty(Result.Restored, Result.ExitCode, Result.Log) then Attempt('retry');
@@ -459,9 +525,11 @@ begin
       Environment.Clear;
       AppendProcessEnvironment(Environment);
       After := TrialInputs(AGraph, ACompiler, ABackend, ATarget, AFlags, Environment);
+      FReason := 'seed compiler or context changed';
       if After.Identity = Inputs.Identity then
         Result.Admitted := Admit(Inputs, Result.Log, Result.Units, Result.ExitCode);
     end;
+    Result.Reason := CapturedOutputTail(FReason);
   finally
     Environment.Free;
   end;

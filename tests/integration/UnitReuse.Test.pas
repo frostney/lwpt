@@ -99,13 +99,22 @@ begin
   if FileExists(Tool) then FCompiler := ExpandFileName(Tool)
   else FCompiler := ExeSearch(Tool, GetEnvironmentVariable('PATH'));
   if FCompiler = '' then Fail('cannot find FPC');
-  if RunChildCommand(FRoot, FCompiler, ['-PB'], Output) <> 0 then Fail(Output);
-  FBackend := Trim(Output);
-  if not FileExists(FBackend) then
-    FBackend := ExeSearch(FBackend, ExtractFileDir(FCompiler) + PathSeparator
-      + GetEnvironmentVariable('PATH'));
-  if FBackend = '' then Fail('cannot resolve the FPC backend');
-  FBackend := ExpandFileName(FBackend);
+  { A ppc backend such as the Win64 job's ppcrossx64.exe is already
+    the selected compiler. Only the fpc driver understands -PB. }
+  if StartsText('ppc', ExtractFileName(FCompiler)) then FBackend := FCompiler
+  else
+  begin
+    if RunChildCommand(FRoot, FCompiler, ['-PB'], Output) <> 0 then Fail(Output);
+    FBackend := Trim(Output);
+    {$IFDEF MSWINDOWS}
+    if ExtractFileExt(FBackend) = '' then FBackend := FBackend + '.exe';
+    {$ENDIF}
+    if not FileExists(FBackend) then
+      FBackend := ExeSearch(FBackend, ExtractFileDir(FCompiler) + PathSeparator
+        + GetEnvironmentVariable('PATH'));
+    if FBackend = '' then Fail('cannot resolve the FPC backend');
+    FBackend := ExpandFileName(FBackend);
+  end;
   if RunChildCommand(FRoot, FCompiler, ['-iV', '-iTO', '-iTP', '-iD'], Output) <> 0
     then Fail(Output);
   FTarget := Trim(Output);
@@ -147,7 +156,7 @@ var
   Output: string;
   Code: Integer;
 begin
-  if ATrial.ExitCode <> 0 then Fail(RightStr(ATrial.Log, 1500));
+  if ATrial.ExitCode <> 0 then Fail(CapturedOutputTail(ATrial.Log));
   Code := RunChildCommand(GetCurrentDir, ATrial.Executable, [], Output);
   Expect<Integer>(Code).ToBe(AExpected);
 end;
@@ -159,7 +168,8 @@ begin
   Trial := FTrial.Compile(FGraph, FCompiler, FBackend, FTarget, FRoot + 'seed',
     FFlags, True, False, True);
   Run(Trial, 0);
-  if not Trial.Admitted then Fail('baseline did not match the graph or object pairs');
+  if not Trial.Admitted then
+    Fail(Trial.Reason + LineEnding + CapturedOutputTail(Trial.Log));
 end;
 
 function TLWPTUnitReuse.Compile(const AName: string; const AClean, AUseCache: Boolean): TLWPTUnitTrialResult;
@@ -234,7 +244,7 @@ procedure TLWPTUnitReuse.TestIdentity;
 var
   Inputs: TLWPTUnitTrialInputs;
   Env: TStringList;
-  Start: string;
+  Start, Backend, Before: string;
 begin
   try
     BeginTrial;
@@ -256,8 +266,13 @@ begin
       Expect<Boolean>(TrialInputs(FGraph, FCompiler, FBackend, FTarget,
         FFlags, Env).Identity <> Start).ToBe(True);
       Env.Clear;
-      Expect<Boolean>(TrialInputs(FGraph, FCompiler, FCompiler, FTarget,
-        FFlags, Env).Identity <> Start).ToBe(True);
+      Backend := FRoot + 'backend-bytes';
+      WriteTextFile(Backend, 'one');
+      Before := TrialInputs(FGraph, FCompiler, Backend, FTarget, FFlags, Env).Identity;
+      WriteTextFile(Backend, 'two');
+      Inputs := TrialInputs(FGraph, FCompiler, Backend, FTarget, FFlags, Env);
+      Expect<Boolean>((Before <> '') and (Inputs.Identity <> '')
+        and (Inputs.Identity <> Before)).ToBe(True);
       Expect<Boolean>(TrialInputs(FGraph, FCompiler, FBackend, FTarget + '-other',
         FFlags, Env).Identity <> Start).ToBe(True);
     finally
@@ -321,6 +336,12 @@ begin
     Expect<string>(ExtractFileName(Trial.Units)).ToBe('retry');
     Expect<Boolean>(Trial.Admitted).ToBe(False);
     Run(Trial, 0);
+    Expect<Boolean>(RetryEmpty(3, 1, 'Fatal: Compilation raised exception internally'))
+      .ToBe(True);
+    Expect<Boolean>(RetryEmpty(3, 1, 'source.pas(1,2) Fatal: Internal error 42')).ToBe(True);
+    Expect<Boolean>(RetryEmpty(3, 1, 'Compiling /internal error/check.pas' + LineEnding
+      + 'Error: unexpected token')).ToBe(False);
+    Expect<Boolean>(RetryEmpty(3, 1, 'Error: Error while compiling resources')).ToBe(False);
     Expect<Boolean>(RetryEmpty(3, 1, 'Error: unexpected token')).ToBe(False);
     Expect<Boolean>(RetryEmpty(0, 1, 'Fatal: Internal error')).ToBe(False);
     FTrial.InternalFailure := True;
@@ -355,10 +376,27 @@ begin
     Expect<Boolean>(FTrial.Admit(Inputs, Trial.Log + LineEnding
       + 'Compiling src/Unknown.pas' + LineEnding, Trial.Units, 0)).ToBe(False);
     CheckCold(Compile('extra-read'));
+    Expect<Boolean>(FTrial.Admit(Inputs, Trial.Log + LineEnding
+      + 'Reading options from file absent.cfg', Trial.Units, 0)).ToBe(False);
+    CheckCold(Compile('missing-config'));
+    Expect<Boolean>(FTrial.Admit(Inputs, Trial.Log + LineEnding
+      + 'PPU Loading ' + FRoot + 'absent.ppu', Trial.Units, 0)).ToBe(False);
+    Expect<Boolean>(FTrial.Admit(Inputs, 'Configfile search: absent.cfg' + LineEnding
+      + 'Compiling check.pas'#10'Compiling src/Bridge.pas'#10'Compiling src/ClockValue.pas'#10
+      + 'Compiling src/Independent.pas'#10'Start reading includefile src/value.inc',
+      Trial.Units, 0)).ToBe(False);
+    Expect<Boolean>(FTrial.Admit(Inputs, Trial.Log + LineEnding
+      + 'Configfile search: absent.cfg', Trial.Units, 0)).ToBe(True);
+    WriteTextFile(ExpandFileName('absent.cfg'), '-dNEW'#10);
+    CheckCold(Compile('new-config'));
     Expect<Boolean>(FTrial.Admit(Inputs, Trial.Log, Trial.Units, 0)).ToBe(True);
     Expect<Boolean>(DeleteFile(Trial.Units + DirectorySeparator + 'Independent.o')).ToBe(True);
     Expect<Boolean>(FTrial.Admit(Inputs, Trial.Log, Trial.Units, 0)).ToBe(False);
     CheckCold(Compile('missing-object'));
+    Expect<Boolean>(DeleteFile(Trial.Units + DirectorySeparator + 'Independent'
+      + CompiledUnitExtension)).ToBe(True);
+    Expect<Boolean>(FTrial.Admit(Inputs, Trial.Log, Trial.Units, 0)).ToBe(False);
+    CheckCold(Compile('missing-pair'));
   finally
     EndTrial;
   end;
