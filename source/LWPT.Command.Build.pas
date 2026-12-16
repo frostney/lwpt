@@ -85,6 +85,7 @@ uses
   LWPT.ProducerLease,
   LWPT.ProgressReporter,
   LWPT.ToolProcess,
+  LWPT.UnitView,
   LWPT.WorkerBudget;
 
 const
@@ -645,7 +646,9 @@ var
   ProducerSnapshot: TLWPTProducerLeaseSnapshot;
   Failure: TLWPTCompilerFailure;
   Request: TLWPTBuildPublicationRequest;
-  CacheRequest: TLWPTBuildRequest;
+  CacheRequest, Invocation: TLWPTBuildRequest;
+  View: TLWPTUnitView;
+  InvocationOptions: TLWPTCompilerInvocationOptions;
   Initial: TLWPTBuildFingerprints;
   ScanDirs: LWPT.Core.TStringArray;
   LastProgressAt, WaitNow, WaitStartedAt: QWord;
@@ -785,6 +788,8 @@ begin
     OutBin, CandidateBin);
   AppendCompilerEnvironmentSearchPaths(Request.BuildRequest.Inputs.UnitPaths,
     Request.BuildRequest.Inputs.IncludePaths);
+  View := ResolveUnitView(Request.BuildRequest, CfgPath, Request.SearchesProjectRoot);
+  Request.UnitViewKey := View.Key;
   Request.ExcludedPaths := APlan.Outputs;
   i := Length(Request.ExcludedPaths);
   SetLength(Request.ExcludedPaths, i + 1);
@@ -927,11 +932,14 @@ begin
   else if AUseCache then CacheReason := 'unavailable';
   CacheOutput := 'cache miss: ' + CacheReason + LineEnding;
 
+  InvocationOptions := BuildCompilerInvocationOptions(CfgPath, AClean);
+  Invocation := PrepareUnitView(View, Request.BuildRequest, JobRoot,
+    InvocationOptions, ACompiler.FWorkingDirectory);
   FpcArgs := ADriver.InvocationArguments(ADriver.BuildArguments(
-    Request.BuildRequest, BuildCompilerInvocationOptions(CfgPath, AClean)));
+    Invocation, InvocationOptions));
 
   FpcExit := ACompiler.Run(FpcArgs,
-    ADriver.BuildStandardInput(Request.BuildRequest),
+    ADriver.BuildStandardInput(Invocation),
     ADriver.SeparateStandardError,
     ADriver.CompilationTimeoutMilliseconds,
     'compiler "' + ADriver.CompilerID + '" compile',

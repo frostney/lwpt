@@ -1159,6 +1159,7 @@ var
     InventoryMode, Output, RelativeSource, StandardOutput,
     StandardError: string;
   BuildRequest, NeutralRequest: TLWPTBuildRequest;
+  CompilerInput: TLWPTCompilerInput;
   BuildResult: TLWPTBuildResult;
   CachedResult: TLWPTCachedBuildResult;
   ProducerLease: TLWPTProducerLease;
@@ -1240,16 +1241,17 @@ begin
   RelativeSource := TestRelativePath(FProjectRoot, FJobs[AIndex].Source);
   try
   try
+    PublicationRequest := Default(TLWPTBuildPublicationRequest);
     CompilerProcess := CreatePascalCompilerProcess(FJobs[AIndex].Source,
       FUnitPaths, FCompilerArguments, Binary, BuildRequest, FBuildRoot,
-      FCompilerDriver, FRunConfigurationPath);
+      FCompilerDriver, FRunConfigurationPath, @CompilerInput);
+    PublicationRequest.UnitViewKey := CompilerInput.UnitViewKey;
     NeutralRequest := BuildRequest;
     NeutralRequest.Inputs.EntryPoint := RelativeSource;
     SetLength(NeutralRequest.Inputs.Sources, 1);
     NeutralRequest.Inputs.Sources[0] := RelativeSource;
     NeutralRequest := NeutralBuildCacheRequest(NeutralRequest,
       'test-programs/' + RelativeSource);
-    PublicationRequest := Default(TLWPTBuildPublicationRequest);
     PublicationRequest.BuildRequest := NeutralRequest;
     PublicationRequest.CompilerExecutable := FCompilerDriver.ExecutableName;
     PublicationRequest.CompilerCommandInputs := FCompilerDriver.CacheInputs;
@@ -1426,7 +1428,7 @@ begin
   try
     try
       Code := RunProcess(AIndex, CompilerProcess,
-        FCompilerDriver.BuildStandardInput(BuildRequest),
+        CompilerInput.StandardInput,
         FCompilerDriver.SeparateStandardError,
         FCompilerDriver.CompilationTimeoutMilliseconds,
         'compiler "' + FCompilerDriver.CompilerID + '" compile',

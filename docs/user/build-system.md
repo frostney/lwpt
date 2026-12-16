@@ -528,6 +528,49 @@ publish step refreshes the probe and repeats the complete compatibility check;
 a changed compiler identity/version, compiler build (`-iW -iD`), target,
 output kind, or mode during compilation withholds the candidate.
 
+## Platform-specific units
+
+Keep the shared implementation in `src/Greeting.pas`. Add a sibling for
+each platform that needs a different implementation. Each file declares
+`unit Greeting;`. Callers use `uses Greeting;` everywhere.
+
+| Requested target | First existing implementation |
+|---|---|
+| Darwin | `Greeting.Darwin.pas`, `Greeting.Unix.pas`, `Greeting.pas` |
+| Linux and other recognized Unix targets | `Greeting.Unix.pas`, `Greeting.pas` |
+| Windows | `Greeting.Windows.pas`, `Greeting.pas` |
+| Other targets | `Greeting.pas` |
+
+Use the spelling in the table, the same base name and extension, and
+a plain unit declaration. A file such as `Net.Windows.pas` without a
+`Net.pas` sibling remains a dotted unit. Program, test and include paths
+still name individual files. Source formatting and analysis can see
+every implementation in their configured scope.
+
+Ship the common file, each supported variant and its includes. A package
+filter that removes a variant changes the available choices. Removing the
+common file stops the remaining files from being recognized as variants.
+The convention applies to project unit paths, workspace packages and
+installed dependencies.
+
+Run `lwpt install` after adding, renaming or removing variants. Commit
+`lwpt.cfg` and the directory under `.lwpt/variants/` named in it. The
+generated units contain relative includes. From a fresh checkout with
+the main program at the root and units under `src/`, run
+
+```sh
+mkdir -p build/units
+fpc @lwpt.cfg -FUbuild/units -FEbuild main.pas
+```
+
+Use a clean output directory when changing targets. FPC checks its
+current directory and the main program's directory before configured
+paths. For builds with FPC alone, place the unit family in a separate
+unit directory. `lwpt build` and `lwpt test` also handle families beside
+the program or at the project root through private compiler staging.
+See [ADR-0059](../adr/0059-target-qualified-units.md) for selection and
+publication details.
+
 ## Lakon compiler profile
 
 The opt-in `lakon` driver targets the released

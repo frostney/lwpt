@@ -1050,6 +1050,7 @@ var
   Arguments: TStringList;
   ArgumentIndex, PathIndex: Integer;
   ForceRebuildAdded: Boolean;
+  Argument, Flag: string;
 begin
   Result := nil;
   ValidateBuildRequest(ARequest);
@@ -1064,12 +1065,17 @@ begin
       Arguments.Add('-FE' + ARequest.Outputs.ExecutableDirectory);
     if ARequest.Outputs.UnitDirectory <> '' then
       Arguments.Add('-FU' + ARequest.Outputs.UnitDirectory);
+    { A test expands its configuration inline. Its selected unit directory
+      must come before those paths too. }
+    if AOptions.UnitViewDirectory <> '' then
+      Arguments.Add('-Fu' + AOptions.UnitViewDirectory);
     AddConfigurationArguments(AOptions.ConfigurationFile,
       AOptions.ArgumentProfile = capPascalSource, Arguments);
     if AOptions.ArgumentProfile = capPascalSource then
       AddEnvUnitPathParameters(Arguments);
     for PathIndex := 0 to High(ARequest.Inputs.UnitPaths) do
-      if ARequest.Inputs.UnitPaths[PathIndex] <> '' then
+      if (ARequest.Inputs.UnitPaths[PathIndex] <> '')
+         and (ARequest.Inputs.UnitPaths[PathIndex] <> AOptions.UnitViewDirectory) then
         Arguments.Add('-Fu' + ARequest.Inputs.UnitPaths[PathIndex]);
     for PathIndex := 0 to High(ARequest.Inputs.IncludePaths) do
       if ARequest.Inputs.IncludePaths[PathIndex] <> '' then
@@ -1086,7 +1092,17 @@ begin
     Arguments.Add(ARequest.Inputs.EntryPoint);
     SetLength(Result, Arguments.Count);
     for ArgumentIndex := 0 to Arguments.Count - 1 do
-      Result[ArgumentIndex] := Arguments[ArgumentIndex];
+    begin
+      Argument := Arguments[ArgumentIndex];
+      if AOptions.RebaseSearchPaths and (Length(Argument) > 3) then
+      begin
+        Flag := Copy(Argument, 1, 3);
+        if (Flag = '-Fu') or (Flag = '-Fi') or (Flag = '-Fl')
+           or (Flag = '-Fo') or (Flag = '-Fr') then
+          Argument := Flag + ExpandFileName(Copy(Argument, 4, MaxInt));
+      end;
+      Result[ArgumentIndex] := Argument;
+    end;
   finally
     Arguments.Free;
   end;

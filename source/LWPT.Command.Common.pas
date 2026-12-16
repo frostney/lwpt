@@ -36,11 +36,18 @@ function  ResolveProjectPath(const AProjectRoot, APath: string): string;
 function  ResolveRunnableCommand(const AProjectRoot,
   ACommand: string): string;
 
+type
+  PLWPTCompilerInput = ^TLWPTCompilerInput;
+  TLWPTCompilerInput = record
+    UnitViewKey, StandardInput: string;
+  end;
+
 function  CreatePascalCompilerProcess(const ASrcFile: string;
   const AUnitPaths, AExtraArguments: array of string; out AOutBin: string;
   out ARequest: TLWPTBuildRequest; const ABuildRoot: string;
   const ADriver: TLWPTCompilerDriver;
-  const AConfigurationFile: string = CFG_FILE): TProcess;
+  const AConfigurationFile: string = CFG_FILE;
+  const AInput: PLWPTCompilerInput = nil): TProcess;
 procedure AddDeclaredOutputs(const AMan: TManifest;
   const ASelection: TLWPTCompilerSelection; const AProfile, ADefaultOS: string;
   var APaths: TStringArray);
@@ -89,6 +96,7 @@ uses
   {$ENDIF}
   LWPT.BuildSession,
   LWPT.CompilerDriver.FPC,
+  LWPT.UnitView,
   LWPT.OutputRenderer,
   LWPT.ProcessRunner,
   LWPT.ProcessTree,
@@ -168,8 +176,12 @@ function CreatePascalCompilerProcess(const ASrcFile: string;
   const AUnitPaths, AExtraArguments: array of string; out AOutBin: string;
   out ARequest: TLWPTBuildRequest; const ABuildRoot: string;
   const ADriver: TLWPTCompilerDriver;
-  const AConfigurationFile: string): TProcess;
+  const AConfigurationFile: string; const AInput: PLWPTCompilerInput): TProcess;
 var
+  Invocation: TLWPTBuildRequest;
+  View: TLWPTUnitView;
+  Options: TLWPTCompilerInvocationOptions;
+  Directory: string;
   Arguments: LWPT.Core.TStringArray;
   BuildDir: string;
   Capabilities: TLWPTCompilerCapabilities;
@@ -237,11 +249,18 @@ begin
     ARequest.Compiler.VersionIdentity := Capabilities.VersionIdentity;
     ARequest.Compiler.BuildIdentity := Capabilities.BuildIdentity;
 
-    Arguments := ADriver.InvocationArguments(ADriver.BuildArguments(ARequest,
-      PascalSourceCompilerInvocationOptions(AConfigurationFile)));
+    View := ResolveUnitView(ARequest, AConfigurationFile, ADriver.SearchesProjectRoot);
+    Options := PascalSourceCompilerInvocationOptions(AConfigurationFile);
+    Directory := ADriver.WorkingDirectory;
+    Invocation := PrepareUnitView(View, ARequest, BuildDir, Options, Directory);
+    if AInput <> nil then
+    begin
+      AInput^.UnitViewKey := View.Key;
+      AInput^.StandardInput := ADriver.BuildStandardInput(Invocation);
+    end;
+    Arguments := ADriver.InvocationArguments(ADriver.BuildArguments(Invocation, Options));
     Result.Executable := ADriver.ExecutableName;
-    if ADriver.WorkingDirectory <> '' then
-      Result.CurrentDirectory := ADriver.WorkingDirectory;
+    if Directory <> '' then Result.CurrentDirectory := Directory;
     for i := 0 to High(Arguments) do
       Result.Parameters.Add(Arguments[i]);
 

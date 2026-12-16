@@ -37,6 +37,7 @@ type
     BuildRequest: TLWPTBuildRequest;
     CompilerExecutable: string;
     CompilerArguments: TStringArray;
+    UnitViewKey: string;
     ManifestContentHash: string;
     PublicOutput: string;
     Environment: TStringArray;
@@ -1817,6 +1818,8 @@ begin
       ARequest.BuildRequest.Compiler.BuildIdentity);
     AddField(Fields, 'compiler.executable', ARequest.CompilerExecutable);
     AddStringArray(Fields, 'compiler.arguments', ARequest.CompilerArguments);
+    if ARequest.UnitViewKey <> '' then
+      AddField(Fields, 'unit-view', ARequest.UnitViewKey);
     AddField(Fields, 'manifest.parsed-hash', ARequest.ManifestContentHash);
     AddPathArray(Fields, AProjectRoot, 'sources',
       ARequest.BuildRequest.Inputs.Sources, EmptyPaths, Digests);

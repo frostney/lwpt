@@ -510,6 +510,8 @@ begin
     if ARequest.Outputs.ObjectDirectory <> '' then
       Arguments.Add(DELPHI_OBJECT_OUTPUT_FLAG
         + ARequest.Outputs.ObjectDirectory);
+    if AOptions.UnitViewDirectory <> '' then
+      Arguments.Add(DELPHI_UNIT_PATH_FLAG + AOptions.UnitViewDirectory);
     AddConfigurationUnitPaths(AOptions.ConfigurationFile, Arguments);
     AddNonEmptyPaths(DELPHI_UNIT_PATH_FLAG, ARequest.Inputs.UnitPaths,
       Arguments);

@@ -1,0 +1,265 @@
+{ LWPT.UnitVariants — target-qualified Pascal siblings, independent of
+  the host filesystem and compiler command line. }
+unit LWPT.UnitVariants;
+
+{$I Shared.inc}
+{$J-}
+
+interface
+
+uses
+  LWPT.Core;
+
+type
+  TLWPTUnitQualifier = (uqGeneric, uqUnix, uqDarwin, uqWindows);
+  TLWPTUnitFamily = record
+    Directory, Name: string;
+    Files: array[TLWPTUnitQualifier] of string;
+  end;
+  TLWPTUnitFamilies = array of TLWPTUnitFamily;
+
+function DiscoverUnitFamilies(const ADirectories: array of string): TLWPTUnitFamilies;
+function UnitQualifierForOS(const AOS: string): TLWPTUnitQualifier;
+function SelectedUnitFile(const AFamily: TLWPTUnitFamily; const AOS: string): string;
+function PascalUnitStem(const AFileName: string): string;
+
+implementation
+
+uses
+  Classes,
+  SysUtils,
+
+  LWPT.Analysis.Pascal,
+  LWPT.BuildRequest;
+
+const
+  Qualifiers: array[TLWPTUnitQualifier] of string = (
+    '', '.Unix', '.Darwin', '.Windows');
+
+function PascalUnitStem(const AFileName: string): string;
+var
+  Ext: string;
+begin
+  Ext := ExtractFileExt(AFileName);
+  if SameText(Ext, '.pas') or SameText(Ext, '.pp') or SameText(Ext, '.p') then
+    Result := ChangeFileExt(AFileName, '')
+  else Result := '';
+end;
+
+function SplitQualifier(const AStem: string; out ABase: string): TLWPTUnitQualifier;
+var
+  Suffix: string;
+  Q: TLWPTUnitQualifier;
+begin
+  Suffix := ExtractFileExt(AStem);
+  for Q := uqUnix to High(Q) do
+    if SameText(Suffix, Qualifiers[Q]) then
+    begin
+      ABase := ChangeFileExt(AStem, '');
+      Exit(Q);
+    end;
+  ABase := AStem;
+  Result := uqGeneric;
+end;
+
+function UnitQualifierForOS(const AOS: string): TLWPTUnitQualifier;
+const
+  UnixSystems: array[0..12] of string = ('linux', 'freebsd', 'netbsd',
+    'openbsd', 'dragonfly', 'solaris', 'aix', 'android', 'haiku',
+    'qnx', 'beos', 'unix', 'illumos');
+var
+  OS: string;
+begin
+  if IsWindowsOperatingSystem(AOS) then Exit(uqWindows);
+  if SameText(AOS, 'darwin') or SameText(AOS, 'macos') then Exit(uqDarwin);
+  for OS in UnixSystems do
+    if SameText(OS, AOS) then Exit(uqUnix);
+  Result := uqGeneric;
+end;
+
+function SelectedUnitFile(const AFamily: TLWPTUnitFamily; const AOS: string): string;
+var
+  Q: TLWPTUnitQualifier;
+begin
+  Q := UnitQualifierForOS(AOS);
+  if (Q = uqDarwin) and (AFamily.Files[Q] = '') then Q := uqUnix;
+  if AFamily.Files[Q] = '' then Q := uqGeneric;
+  Result := AFamily.Files[Q];
+end;
+
+function DeclaredUnitName(const APath: string; out AProgram: Boolean): string;
+var
+  Source: string;
+  Tokens: TLWPTPascalTokenArray;
+  Token: TLWPTPascalToken;
+  Stream: TLWPTProtectedFileStream;
+  Header, NeedName: Boolean;
+begin
+  AProgram := False;
+  Stream := OpenProtectedFileStream(APath, fmOpenRead or fmShareDenyNone);
+  try
+    SetLength(Source, Stream.Size);
+    if Source <> '' then Stream.ReadBuffer(Source[1], Length(Source));
+  finally
+    Stream.Free;
+  end;
+  if Copy(Source, 1, 3) = #$EF#$BB#$BF then Delete(Source, 1, 3);
+  Tokens := TokenizePascal(Source, APath, False, True);
+  Result := '';
+  Header := True;
+  NeedName := True;
+  for Token in Tokens do
+  begin
+    if Token.Kind = ptDirective then
+    begin
+      if PascalIncludeDirective(Token) or (PascalConditionalDirectiveDelta(Token) <> 0) then
+        Exit('');
+      Continue;
+    end;
+    if Header then
+    begin
+      if not SameText(Token.Text, 'unit') then
+      begin
+        { Ordinary programs, including headerless sources, remain
+          exact-path inputs even if their filenames look related. }
+        AProgram := True;
+        Exit('');
+      end;
+      Header := False;
+      Continue;
+    end;
+    if NeedName then
+    begin
+      if not (Token.Kind in [ptIdentifier, ptKeyword]) then Exit('');
+      Result := Result + Token.Text;
+    end
+    else if Token.Text = ';' then Exit
+    else if Token.Text = '.' then Result := Result + '.'
+    else Exit('');
+    NeedName := not NeedName;
+  end;
+  Result := ''; { No terminating semicolon. }
+end;
+
+function CheckFamily(const AFamily: TLWPTUnitFamily): Boolean;
+var
+  Q: TLWPTUnitQualifier;
+  FileName, Expected, Path, Declared: string;
+  IsProgram: Boolean;
+begin
+  Result := True;
+  for Q := Low(Q) to High(Q) do
+  begin
+    FileName := AFamily.Files[Q];
+    if FileName = '' then Continue;
+    Path := IncludeTrailingPathDelimiter(AFamily.Directory) + FileName;
+    Expected := AFamily.Name + Qualifiers[Q]
+      + ExtractFileExt(AFamily.Files[uqGeneric]);
+    if FileName <> Expected then
+      raise EManifestError.CreateFmt(
+        'ambiguous Pascal unit variant "%s": use the spelling "%s"',
+        [Path, Expected]);
+    Declared := DeclaredUnitName(Path, IsProgram);
+    if (Q = uqGeneric) and IsProgram then Exit(False);
+    if not SameText(Declared, AFamily.Name) then
+      raise EManifestError.CreateFmt(
+        'Pascal unit variant "%s" must declare "unit %s;" to match "%s"',
+        [Path, AFamily.Name, AFamily.Files[uqGeneric]]);
+  end;
+end;
+
+{ Search one directory at a time. A unit in an earlier directory wins
+  over every sibling in a later directory, including a qualified one.
+  A lone dotted file does not start a family. }
+procedure InspectDirectory(const ADirectory: string; const ASeen: TStrings;
+  var AFamilies: TLWPTUnitFamilies);
+var
+  Entries: TLWPTDirectoryEntries;
+  Entry: TLWPTDirectoryEntry;
+  Stems, Candidates: TStringList;
+  FileName, Stem, Base, Key: string;
+  Q: TLWPTUnitQualifier;
+  Index, Count, I, J: Integer;
+  Family: TLWPTUnitFamily;
+begin
+  Entries := ListDirectoryEntries(ADirectory, '*', faAnyFile);
+  Stems := TStringList.Create;
+  Candidates := TStringList.Create;
+  try
+    Candidates.Sorted := True;
+    Candidates.Duplicates := dupIgnore;
+    for I := 0 to High(Entries) do
+    begin
+      Entry := Entries[I];
+      if Entry.Attr and faDirectory <> 0 then Continue;
+      Stem := PascalUnitStem(Entry.Name);
+      if Stem = '' then Continue;
+      Stems.AddObject(Stem, TObject(PtrInt(I)));
+      if (SplitQualifier(Stem, Base) <> uqGeneric) and (Base <> '') then
+        Candidates.Add(Base);
+    end;
+    for Key in Candidates do
+    begin
+      Index := Stems.IndexOf(Key);
+      if Index < 0 then Continue;
+      Family := Default(TLWPTUnitFamily);
+      Family.Directory := ADirectory;
+      Family.Name := Stems[Index];
+      Count := 0;
+      for J := 0 to Stems.Count - 1 do
+      begin
+        Stem := Stems[J];
+        if SameText(Stem, Key) then Q := uqGeneric
+        else
+        begin
+          Q := SplitQualifier(Stem, Base);
+          if (Q = uqGeneric) or not SameText(Base, Key) then Continue;
+        end;
+        FileName := Entries[PtrInt(Stems.Objects[J])].Name;
+        if Family.Files[Q] <> '' then
+          raise EManifestError.CreateFmt(
+            'ambiguous unit "%s" in "%s": both "%s" and "%s" exist',
+            [Key, ADirectory, Family.Files[Q], FileName]);
+        Family.Files[Q] := FileName;
+        Inc(Count);
+      end;
+      if Count < 2 then Continue;
+      if not CheckFamily(Family) then Continue;
+      if ASeen.IndexOf(Key) >= 0 then Continue;
+      SetLength(AFamilies, Length(AFamilies) + 1);
+      AFamilies[High(AFamilies)] := Family;
+    end;
+    for Stem in Stems do ASeen.Add(Stem);
+  finally
+    Stems.Free;
+    Candidates.Free;
+  end;
+end;
+
+function DiscoverUnitFamilies(const ADirectories: array of string): TLWPTUnitFamilies;
+var
+  Seen, Visited: TStringList;
+  Directory, FullPath: string;
+begin
+  Result := nil;
+  Seen := TStringList.Create;
+  Visited := TStringList.Create;
+  try
+    Seen.Sorted := True;
+    Seen.Duplicates := dupIgnore;
+    Visited.CaseSensitive := True;
+    for Directory in ADirectories do
+    begin
+      if Directory = '' then Continue;
+      FullPath := ExcludeTrailingPathDelimiter(ExpandFileName(Directory));
+      if Visited.IndexOf(FullPath) >= 0 then Continue;
+      Visited.Add(FullPath);
+      InspectDirectory(FullPath, Seen, Result);
+    end;
+  finally
+    Visited.Free;
+    Seen.Free;
+  end;
+end;
+
+end.
