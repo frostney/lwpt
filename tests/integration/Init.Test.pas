@@ -212,6 +212,8 @@ begin
   Expect<Boolean>(Pos('version = "0.1.0"',   Man) > 0).ToBe(True);
   Expect<Boolean>(Pos('units = ["source"]',  Man) > 0).ToBe(True);
   Expect<Boolean>(Pos('[build]',           Man) > 0).ToBe(True);
+  Expect<Boolean>(Pos('# [dev-dependencies]', Man) > 0).ToBe(True);
+  Expect<Boolean>(Pos('# checks = "../checks"', Man) > 0).ToBe(True);
   Expect<Boolean>(Pos('my-project = { source = "source/my-project.pas", output = "build/my-project" }',
     Man) > 0).ToBe(True);
 end;

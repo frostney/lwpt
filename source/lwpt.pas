@@ -241,6 +241,7 @@ function HandleAdd(const APositionals: TStringList;
   const AOptions: TOptionArray): Integer;
 var
   NameOverride : string;
+  Development: Boolean;
   i : Integer;
 begin
   if APositionals.Count <> 1 then
@@ -250,12 +251,15 @@ begin
     Exit(1);
   end;
   NameOverride := '';
+  Development := False;
   for i := 0 to High(AOptions) do
     if SameText(AOptions[i].LongName, 'name')
        and (AOptions[i] is TStringOption) then
-      NameOverride := TStringOption(AOptions[i]).ValueOr('');
+      NameOverride := TStringOption(AOptions[i]).ValueOr('')
+    else if SameText(AOptions[i].LongName, 'dev') and AOptions[i].Present then
+      Development := True;
   try
-    CmdAdd(MANIFEST_FILE, APositionals[0], NameOverride);
+    CmdAdd(MANIFEST_FILE, APositionals[0], NameOverride, Development);
     Result := 0;
   except
     on E: Exception do
@@ -454,10 +458,13 @@ end;
 function HandleTest(const APositionals: TStringList;
   const AOptions: TOptionArray): Integer;
 var
-  List, JSON: Boolean;
+  List, JSON, HaveReport: Boolean;
+  ReportPath: string;
   Inventory, UseCache, Verbose : Boolean;
   Jobs, Bail, i : Integer;
 begin
+  HaveReport := False;
+  ReportPath := '';
   Inventory := False;
   UseCache := True;
   Verbose := False;
@@ -467,6 +474,11 @@ begin
     if SameText(AOptions[i].LongName, 'verbose')
        and AOptions[i].Present then
       Verbose := True
+    else if SameText(AOptions[i].LongName, 'report') and AOptions[i].Present then
+    begin
+      HaveReport := True;
+      ReportPath := TStringOption(AOptions[i]).Value;
+    end
     else if SameText(AOptions[i].LongName, 'inventory')
        and AOptions[i].Present then
       Inventory := True
@@ -498,9 +510,13 @@ begin
   try
     SelectionOptions(AOptions, List, JSON);
     if List then Exit(ListTests(MANIFEST_FILE, APositionals, JSON));
+    if HaveReport and Inventory then
+      raise ELWPTError.Create('--report cannot be combined with --inventory');
+    if HaveReport and (Trim(ReportPath) = '') then
+      raise ELWPTError.Create('--report requires a file path');
     InstallProcessTreeSignalForwarding;
     Result := CmdTest(MANIFEST_FILE, Jobs, Bail, Verbose, Inventory,
-      APositionals, UseCache);
+      APositionals, nil, UseCache, ReportPath);
   except
     on E: Exception do
     begin
@@ -977,12 +993,14 @@ begin
       '[--frozen] [--offline] [--accept-moved-tags]',
       @HandleInstall, InstallOpts));
 
-    SetLength(AddOpts, 1);
+    SetLength(AddOpts, 2);
     AddOpts[0] := TStringOption.Create('name',
       'Dependency name in the manifest (default: the source''s last path segment)');
+    AddOpts[1] := TFlagOption.Create('dev',
+      'Install a development dependency for this project and keep it out of consumers');
     Registry.Add(TSubcommand.Create('add',
       'Add a dependency to the manifest and install it',
-      '<source[@version]> [--name <name>]',
+      '<source[@version]> [--name <name>] [--dev]',
       @HandleAdd, AddOpts));
 
     SetLength(RemoveOpts, 0);
@@ -1044,7 +1062,7 @@ begin
       'Report manifest-scoped Pascal token clones', '[--json]',
       @HandleDuplication, DuplicationOpts));
 
-    SetLength(TestOpts, 7);
+    SetLength(TestOpts, 8);
     TestOpts[0] := TIntegerOption.Create('jobs',
       'Maximum concurrent test programs (default: shared machine budget)');
     TestOpts[1] := TIntegerOption.Create('bail',
@@ -1059,10 +1077,12 @@ begin
       'List matching files without setup. Accepts selectors and --json only');
     TestOpts[6] := TFlagOption.Create('json',
       'With --list, print one versioned JSON object');
+    TestOpts[7] := TStringOption.Create('report',
+      'Write test results and failed paths as JSON after hooks and cleanup');
     Registry.Add(TSubcommand.Create('test',
       'Discover and run *.Test.pas files',
       '[--jobs N] [--bail N] [--verbose] '
-        + '[--inventory] [--no-cache]',
+        + '[--inventory | --report <file>] [--no-cache]',
       @HandleTest, TestOpts));
     AddListingUsage('test', '[selector...]');
 

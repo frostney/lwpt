@@ -17,6 +17,7 @@ uses
   LWPT.Analysis.JSON,
   LWPT.Analysis.Scope,
   LWPT.Duplication,
+  LWPT.Manifest,
   LWPT.OutputRenderer;
 
 function CmdDuplication(const AManifestPath: string;
@@ -29,22 +30,26 @@ var
 begin
   Scope := ResolveAnalysisScope(AManifestPath);
   Report := AnalyzeDuplication(Scope);
+  Scope.Files := Report.Files;
   if AJSON then
   begin
     Metadata := AnalysisMetadataFromScope('duplication',
       DUPLICATION_REPORT_SCHEMA_VERSION, Scope);
+    AddPathConfiguration(Metadata, Scope, acDuplication);
     for ConfigurationIndex := 0 to High(Report.Configurations) do
     begin
       AddAnalysisConfigurationValue(Metadata,
         Report.Configurations[ConfigurationIndex].ProjectName,
         'duplication.minimum-tokens', IntToStr(
-          Report.Configurations[ConfigurationIndex].MinimumTokens));
+          Report.Configurations[ConfigurationIndex].MinimumTokens),
+        Scope.Projects[ConfigurationIndex].RelativeRoot);
       if Report.Configurations[ConfigurationIndex].
         MaximumPercentConfigured then
         AddAnalysisConfigurationValue(Metadata,
           Report.Configurations[ConfigurationIndex].ProjectName,
           'duplication.maximum-percent', IntToStr(
-            Report.Configurations[ConfigurationIndex].MaximumPercent));
+            Report.Configurations[ConfigurationIndex].MaximumPercent),
+          Scope.Projects[ConfigurationIndex].RelativeRoot);
     end;
     if Report.ThresholdConfigured then
       if Report.ThresholdFailed then

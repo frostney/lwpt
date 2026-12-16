@@ -1265,10 +1265,23 @@ begin
     'lwpt-test-inventory-v2'#10 +
     InventoryPlatformDeclarations +
     'program'#9'*'#9'source/Gone.Test.pas'#9'1'#9'1'#10);
-  R := RunLwpt(['test', '--jobs=1'], ProjectPath);
+  R := RunLwpt(['test', '--jobs=1', '--report', 'empty.json'], ProjectPath);
+  Expect<Boolean>(Pos('"commandError":"inventory"',
+    ReadBinaryFile(ProjectPath + '/empty.json')) > 0).ToBe(True);
   Expect<Boolean>(R.ExitCode <> 0).ToBe(True);
   Expect<Boolean>(Pos('is not a discovered test program', R.Stderr) > 0)
     .ToBe(True);
+  WriteTextFile(ProjectPath + '/source/Gone.Test.pas',
+    'program Gone; begin end.');
+  R := RunLwpt(['test', '--report', 'no-record.json'], ProjectPath);
+  Expect<Boolean>(R.ExitCode <> 0).ToBe(True);
+  Expect<Boolean>(Pos('"status":"run-failed","exitCode":0',
+    ReadBinaryFile(ProjectPath + '/no-record.json')) > 0).ToBe(True);
+  WriteTextFile(ProjectPath + '/tests/test-inventory.tsv', 'invalid');
+  R := RunLwpt(['test', '--report', 'invalid.json'], ProjectPath);
+  Expect<Boolean>(R.ExitCode <> 0).ToBe(True);
+  Expect<Boolean>(Pos('"commandError":"inventory"',
+    ReadBinaryFile(ProjectPath + '/invalid.json')) > 0).ToBe(True);
 end;
 
 procedure TCLIOptionsE2E.SetupTests;

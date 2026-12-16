@@ -144,6 +144,11 @@ var
   end;
 
 begin
+  Expect<string>(ManifestInvalidPolicyText(ManifestSchemaField(
+    ManifestSchemaSection(mssDevDependencies).FirstField).InvalidPolicy))
+    .ToBe('invalid values are errors');
+  ExpectLoadError('[package]'#10'name = "project"'#10
+    + '[dev-dependencies]'#10'bad = 42'#10, 'string or table');
   ForceDirectories(FScratch + '/packages/member');
   WriteManifest('packages/member/' + PROGRAM_NAME,
     '[package]'#10'name = "member"'#10'version = "1.0.0"'#10);
@@ -168,6 +173,11 @@ begin
     + '[workspaces]'#10'include = ["packages/*"]'#10));
   CheckDeclaration('member', dsUnspecified);
   CheckDeclaration('explicit', dsDependencies);
+  ForceDirectories(FScratch + '/packages/second');
+  WriteManifest('packages/second/' + PROGRAM_NAME,
+    '[package]'#10'name = "Member"'#10'version = "1.0.0"'#10);
+  ExpectLoadError('[package]'#10'name = "project"'#10
+    + '[workspaces]'#10'include = ["packages/*"]'#10, 'duplicate name');
 end;
 
 procedure TManifestSchemaTests.TestKnownAndReservedNamesPreserveCaseRules;
@@ -248,6 +258,7 @@ end;
 
 procedure TManifestSchemaTests.TestStrictUnknownKeyPoliciesReject;
 const
+  ProjectInput = '[package]'#10'name = "path-policy"'#10;
   HEALTH_INPUT =
     '[package]'#10 +
     'name = "health-unknown"'#10 +
@@ -260,6 +271,20 @@ const
     'source = "source/app.pas"'#10 +
     'target = { os = "linux", architecture = "x86_64", mystery = "x" }'#10;
 begin
+  ExpectLoadError(ProjectInput + '[health.paths."src/*"]'#10'mystery = 1',
+    'has unknown field "mystery"');
+  ExpectLoadError(ProjectInput + '[duplication.paths."src"]'#10'maximum-percent = 5',
+    'has unknown field "maximum-percent"');
+  ExpectLoadError(ProjectInput + '[health.paths."src"]'#10'exclude = "true"',
+    'boolean');
+  ExpectLoadError(ProjectInput + '[duplication.paths."src"]'#10'minimum-tokens = 1',
+    'at least 25');
+  ExpectLoadError(ProjectInput + '[health.paths."../other"]'#10'max-hotspot-score = 1',
+    'relative to the declaring manifest');
+  ExpectLoadError(ProjectInput + '[health.paths."src"]'#10'max-hotspot-score = 101',
+    'integer from 0 to 100');
+  ExpectLoadError(ProjectInput + '[health.paths."src"]'#10'paths = {}',
+    'has unknown field "paths"');
   ExpectLoadError(HEALTH_INPUT, 'health has unknown field "mystery"');
   ExpectLoadError(TARGET_INPUT,
     'build.app.target has unknown field "mystery"');
