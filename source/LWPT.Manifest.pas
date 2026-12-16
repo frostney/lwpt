@@ -93,19 +93,6 @@ type
   end;
   TCustomSourceArray = array of TCustomSource;
 
-  { A discovered workspace (ADR-0014 amendment "Workspaces"). The
-    root manifest's [workspaces] include / exclude globs are expanded
-    + matched against dirs containing their own lwpt.toml; each match
-    becomes a TWorkspace keyed by its [package].name. The set is
-    consulted at resolve-time for skWorkspace deps + auto-added to
-    Result.Deps as virtual skLocal entries (per Q21 = auto-install). }
-  TWorkspace = record
-    Name    : string;     { from [package].name in the workspace's lwpt.toml }
-    Path    : string;     { resolved absolute path to the workspace dir }
-    Version : string;     { [package].version, used for `workspace:^X.Y.Z` checks }
-  end;
-  TWorkspaceArray = array of TWorkspace;
-
   { How a dep's version spec was authored (ADR-0009 §"Spec parsing"):
       vkSemverRange  — npm-style range like ^1.0.0, ~1.0, >=1.0,<2.0.
                        Resolves via ListRemoteTags + MaxSatisfying.
@@ -127,7 +114,7 @@ type
 
   { Origin belongs to the declaration, not the package identity. A virtual
     workspace entry has no authored section to edit. }
-  TLWPTDependencySection = (dsUnspecified, dsDependencies);
+  TLWPTDependencySection = (dsUnspecified, dsDependencies, dsDevDependencies);
 
   TDependency = record
     DeclaredIn  : TLWPTDependencySection;
@@ -168,6 +155,26 @@ type
   end;
   TLWPTRegistryDeclarationArray = array of TLWPTRegistryDeclaration;
 
+
+  { A discovered workspace (ADR-0014 amendment "Workspaces"). The
+    root manifest's [workspaces] include / exclude globs are expanded
+    + matched against dirs containing their own lwpt.toml; each match
+    becomes a TWorkspace keyed by its [package].name. The set is
+    consulted at resolve-time for skWorkspace deps + auto-added to
+    Result.Deps as virtual skLocal entries (per Q21 = auto-install). }
+  TWorkspace = record
+    Name    : string;     { from [package].name in the workspace's lwpt.toml }
+    Path    : string;     { resolved absolute path to the workspace dir }
+    Version : string;     { [package].version, used for `workspace:^X.Y.Z` checks }
+    { The member is an authoring root. Extraction rules affect only
+      the installed tree, never the declarations read at discovery. }
+    ManifestHash: string;
+    Units: TStringArray;
+    Deps: array of TDependency;
+    CustomSources: TCustomSourceArray;
+    Registries: TLWPTRegistryDeclarationArray;
+  end;
+  TWorkspaceArray = array of TWorkspace;
 
   { A single lifecycle hook entry (ADR-0011). The command is
     required; Args is optional (and may be empty). The Inputs/Output
@@ -313,6 +320,7 @@ type
 
   TManifestContext = record
     Path        : string;
+    ContentHash : string;
     ProjectRoot : string;
     Manifest    : TManifest;
   end;
@@ -1674,6 +1682,7 @@ var
   RelPath : string;
   WS : TWorkspace;
   WSManifest : TManifest;
+  MemberContent, MemberHash: string;
   k : Integer;
 begin
   AWorkspaces := nil;
@@ -1684,6 +1693,7 @@ begin
     { Dedupe + sort for deterministic ordering across runs. }
     UniqueCandidates := TStringList.Create;
     try
+      UniqueCandidates.CaseSensitive := True;
       UniqueCandidates.Sorted := True;
       UniqueCandidates.Duplicates := dupIgnore;
       for i := 0 to Candidates.Count - 1 do
@@ -1718,7 +1728,8 @@ begin
         version. AIsRoot=False — supply-chain stance applies the same
         way as transitive dep manifest reads. }
       try
-        WSManifest := LoadManifest(Manifest, False);
+        ReadManifestSnapshot(Manifest, MemberContent, MemberHash);
+        WSManifest := ParseManifestContent(Manifest, MemberContent, False);
       except
         on E: Exception do
           raise EManifestError.CreateFmt(
@@ -1730,6 +1741,11 @@ begin
       WS.Name    := WSManifest.Name;
       WS.Path    := IncludeTrailingPathDelimiter(Candidates[i]);
       WS.Version := WSManifest.Version;
+      WS.ManifestHash := MemberHash;
+      WS.Units := WSManifest.Units;
+      WS.Deps := WSManifest.Deps;
+      WS.CustomSources := WSManifest.CustomSources;
+      WS.Registries := WSManifest.Registries;
 
       if WS.Name = '' then
         raise EManifestError.CreateFmt(
@@ -1739,7 +1755,7 @@ begin
       { Duplicate-name detection — two workspaces with the same
         [package].name would race for .lwpt/modules/<name>/. }
       for k := 0 to High(AWorkspaces) do
-        if AWorkspaces[k].Name = WS.Name then
+        if SameText(AWorkspaces[k].Name, WS.Name) then
           raise EManifestError.CreateFmt(
             '[workspaces] duplicate name "%s" found at %s and %s — '
             + 'workspace names must be unique', [WS.Name,
@@ -1800,6 +1816,12 @@ begin
     Dep := Default(TDependency);
     Dep.Name := Pair.Key;
     Dep.DeclaredIn := ASection;
+    if ASection = dsDevDependencies then
+      for i := 0 to High(AManifest.Deps) do
+        if SameText(AManifest.Deps[i].Name, Pair.Key) then
+          raise EManifestError.CreateFmt(
+            'duplicate dependency "%s" in [dev-dependencies]. Use one declaration across both sections.',
+            [Pair.Key]);
     if TomlIsString(Pair.Value) then
       ParseBareDepString(Pair.Value.ScalarText, AManifest.CustomSources, Dep)
     else if TomlIsTable(Pair.Value) then
@@ -1981,6 +2003,7 @@ begin
       keys with source = "github|gitlab|...") is hard-errored with
       a migration hint. }
     ReadDependencySection(TomlGet(Root, 'dependencies'), dsDependencies, Result);
+    ReadDependencySection(TomlGet(Root, 'dev-dependencies'), dsDevDependencies, Result);
     { Root registry dependencies must name a declared registry now; members
       and packages are resolved through the root during installation. }
     if AIsRoot then
@@ -2016,7 +2039,7 @@ begin
       manifest's directory, intersects with dirs containing a valid
       lwpt.toml, then auto-adds each match as a virtual local-path
       dep on Result.Deps (Q21=auto-install). Explicit entries
-      already-present in [dependencies] with the same name take
+      already present in either dependency section with the same name take
       precedence (skip auto-add for those — the user has overriden).
 
       Supply-chain note: unlike hooks (which fire arbitrary code on
@@ -2060,7 +2083,7 @@ begin
         begin
           IsKnown := False;  { reusing IsKnown as 'already-in-deps' here }
           for j := 0 to High(Result.Deps) do
-            if Result.Deps[j].Name = Result.Workspaces[k].Name then
+            if SameText(Result.Deps[j].Name, Result.Workspaces[k].Name) then
             begin
               IsKnown := True; Break;
             end;
@@ -2427,6 +2450,7 @@ begin
   Result.Path := APath;
   Result.ProjectRoot := ExtractFilePath(ExpandFileName(APath));
   ReadManifestSnapshot(APath, AContent, AContentHash);
+  Result.ContentHash := AContentHash;
   Result.Manifest := ParseManifestContent(APath, AContent, True);
 end;
 

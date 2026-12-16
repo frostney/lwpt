@@ -239,6 +239,7 @@ function HandleAdd(const APositionals: TStringList;
   const AOptions: TOptionArray): Integer;
 var
   NameOverride : string;
+  Development: Boolean;
   i : Integer;
 begin
   if APositionals.Count <> 1 then
@@ -248,12 +249,15 @@ begin
     Exit(1);
   end;
   NameOverride := '';
+  Development := False;
   for i := 0 to High(AOptions) do
     if SameText(AOptions[i].LongName, 'name')
        and (AOptions[i] is TStringOption) then
-      NameOverride := TStringOption(AOptions[i]).ValueOr('');
+      NameOverride := TStringOption(AOptions[i]).ValueOr('')
+    else if SameText(AOptions[i].LongName, 'dev') and AOptions[i].Present then
+      Development := True;
   try
-    CmdAdd(MANIFEST_FILE, APositionals[0], NameOverride);
+    CmdAdd(MANIFEST_FILE, APositionals[0], NameOverride, Development);
     Result := 0;
   except
     on E: Exception do
@@ -978,12 +982,14 @@ begin
       '[--frozen] [--offline] [--accept-moved-tags]',
       @HandleInstall, InstallOpts));
 
-    SetLength(AddOpts, 1);
+    SetLength(AddOpts, 2);
     AddOpts[0] := TStringOption.Create('name',
       'Dependency name in the manifest (default: the source''s last path segment)');
+    AddOpts[1] := TFlagOption.Create('dev',
+      'Install a development dependency for this project and keep it out of consumers');
     Registry.Add(TSubcommand.Create('add',
       'Add a dependency to the manifest and install it',
-      '<source[@version]> [--name <name>]',
+      '<source[@version]> [--name <name>] [--dev]',
       @HandleAdd, AddOpts));
 
     SetLength(RemoveOpts, 0);

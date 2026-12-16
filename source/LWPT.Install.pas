@@ -55,6 +55,7 @@ type
     Planned: Boolean;
     Content, ManifestHash, LockHash: string;
     Lock: TResolvedArray;
+    UpdateNames: TStringArray;  { only populated by a named update }
   end;
 
   TInstallTransactionMode = (
@@ -2389,12 +2390,54 @@ begin
   SourcePath := ExcludeTrailingPathDelimiter(ResolveProjectPath(
     AProjectRoot, ADep.SrcLocator));
   MemberPath := ExcludeTrailingPathDelimiter(ExpandFileName(AMember.Path));
-  { Keep the staged resolver's locale-independent Windows comparison. }
-  {$IFDEF MSWINDOWS}
-  Result := SameText(SourcePath, MemberPath);
-  {$ELSE}
-  Result := SourcePath = MemberPath;
-  {$ENDIF}
+  Result := (SourcePath = MemberPath) or PathsReferToSameObject(SourcePath, MemberPath);
+end;
+
+procedure RequireCurrentMember(const AMember: TWorkspace);
+begin
+  { A consumer filter can omit a member manifest which contributed edges. }
+  if SHA256File(AMember.Path + MANIFEST_FILE) <> AMember.ManifestHash then
+    raise EFetchError.CreateFmt(
+      'workspace manifest for "%s" changed during resolution, retry install',
+      [AMember.Name]);
+end;
+
+function ProvesLiteralAlias(const AEntry: TResolved): Boolean;
+begin
+  { Both locked walks check the fingerprint against the complete graph
+    after discovery. A partial walk may still be missing the tag edge. }
+  Result := (AEntry.ConstraintFingerprint <> '')
+    and (Length(AEntry.CommitSHA) = GIT_OBJECT_ID_LENGTH);
+end;
+
+function RequireGitTag(const AKind: TVersionKind; const ARefKind: string;
+  const ARequireEvidence: Boolean): Boolean;
+begin
+  { A version-shaped branch does not prove a SemVer selection. An old
+    lock without recorded kind may be read, but a named update needs
+    fresh evidence before it can reuse the selection. }
+  Result := (AKind in [vkSemverRange, vkSemverExact])
+    and (ARefKind <> RefKindTag)
+    and ((ARefKind = RefKindBranch) or ARequireEvidence);
+end;
+
+procedure CheckGitRequirements(const ANode: TResolveNode);
+var k: Integer;
+begin
+  if ANode.Dep.SrcKind <> skGitHost then Exit;
+  for k := 0 to High(ANode.Kinds) do
+    if ANode.Kinds[k] = vkNone then
+      raise EManifestError.CreateFmt(
+        'git dependency "%s" (required by %s) needs a version, ref or commit',
+        [ANode.Name, ANode.Requirers[k]]);
+end;
+
+function FollowChildDependency(const ADep: TDependency;
+  const AIsMember: Boolean): Boolean;
+begin
+  { A member is a development root only when discovered by this project.
+    Loading its manifest as a root would also enable unrelated root settings. }
+  Result := AIsMember or (ADep.DeclaredIn <> dsDevDependencies);
 end;
 
 function WorkspaceNames(const AWorkspaces: TWorkspaceArray): string;
@@ -2789,6 +2832,38 @@ end;
 { An alias a workspace member shares with the root names the same identity
   and pin (ADR-0051); the member's own table is otherwise used only when it
   is published. }
+{ Consult the same discovery snapshot during materialization, offline
+  restore and frozen verification. An explicit member can filter out its
+  own manifest. A dependency outside the workspace has only its installed
+  manifest, possibly below a directory prefix. }
+function GraphManifest(const AWorkspaces: TWorkspaceArray;
+  const AProjectRoot: string; const ADep: TDependency;
+  const AUnitDir: string; out AChild: TManifest;
+  out ARelDir: string; out AIsMember: Boolean): Boolean;
+var
+  Member: TWorkspace;
+  Base: string;
+begin
+  AIsMember := MatchWorkspaceSource(AWorkspaces, AProjectRoot, ADep, Member);
+  if AIsMember then
+  begin
+    ARelDir := '';
+    AChild := Default(TManifest);
+    AChild.Name := Member.Name;
+    AChild.Version := Member.Version;
+    AChild.Units := Member.Units;
+    AChild.Deps := Member.Deps;
+    AChild.CustomSources := Member.CustomSources;
+    AChild.Registries := Member.Registries;
+    Exit(True);
+  end;
+  if not FindModuleManifest(AUnitDir, ARelDir) then Exit(False);
+  Base := IncludeTrailingPathDelimiter(AUnitDir);
+  if ARelDir <> '' then Base := Base + ARelDir + '/';
+  AChild := LoadManifest(Base + MANIFEST_FILE, False);
+  Result := True;
+end;
+
 procedure CheckMemberRegistries(const ARootMan, AMember: TManifest;
   const AMemberName: string; AConsumer: TLWPTRegistryConsumer);
 var
@@ -3252,11 +3327,9 @@ var
   Item  : TWorkItem;
   NormalizedDep: TDependency;
   ItemSourceIdentity: string;
-  UnitDir, Archive, ArchiveHash, ResolvedURL, ChildManifestPath,
-    ManifestRelDir, LinkPath: string;
+  UnitDir, Archive, ArchiveHash, ResolvedURL, ManifestRelDir, LinkPath: string;
   ChildMan : TManifest;
   Package: TLWPTRegistryPackage;
-  Member: TWorkspace;
   IsMember: Boolean;
 
   procedure CopyCustomSources(const ASrc: TCustomSourceArray;
@@ -3365,22 +3438,9 @@ begin
       R.Nodes[idx].Version := Package.Version;
     end;
 
-    { read the fetched package's own manifest and enqueue ITS deps.
-      The manifest is the shallowest lwpt.toml in the module tree —
-      include-filtered deps keep their repo-relative prefix, so it
-      may sit below the module root (see FindModuleManifest). }
-    if FindModuleManifest(UnitDir, ManifestRelDir) then
+    if GraphManifest(AWorkspaces, AProjectRoot, Item.Dep, UnitDir,
+      ChildMan, ManifestRelDir, IsMember) then
     begin
-      ChildManifestPath := IncludeTrailingPathDelimiter(UnitDir);
-      if ManifestRelDir <> '' then
-        ChildManifestPath := ChildManifestPath + ManifestRelDir + '/';
-      ChildManifestPath := ChildManifestPath + MANIFEST_FILE;
-      { AIsRoot=False — supply-chain defense per ADR-0011 §"Supply-
-        chain posture". Dep manifests' hook sections are silently
-        dropped; unknown-section warnings are suppressed (CI noise
-        without a user fix); placeholder expansion is skipped (no
-        per-entry context applies to dep-graph traversal). }
-      ChildMan := LoadManifest(ChildManifestPath, False);
       { Copy the dep's units list into the resolved node so the cfg
         emitter knows which subdirs hold the .pas files. Without
         this, -Fu would point at UnitDir's top level and miss the
@@ -3397,12 +3457,11 @@ begin
       { A registry package's archive manifest contributes units only. }
       if Item.Dep.SrcKind <> skRegistry then
       begin
-        IsMember := MatchWorkspaceSource(AWorkspaces, AProjectRoot,
-          Item.Dep, Member);
         if IsMember then
           CheckMemberRegistries(ARootMan, ChildMan, Item.Dep.Name, AConsumer);
         for i := 0 to High(ChildMan.Deps) do
         begin
+          if not FollowChildDependency(ChildMan.Deps[i], IsMember) then Continue;
           if not IsMember then
             RefuseNestedRegistryDependency(Item.Dep, ChildMan.Deps[i]);
           Enqueue(ChildMan.Deps[i], Item.Dep.Name, ChildMan.CustomSources);
@@ -3431,6 +3490,7 @@ procedure ResolveGraphFixedPoint(const ARootMan: TManifest;
   ARollbackRoot, AProjectRoot: string;
   const AWorkspaces: TWorkspaceArray;
   const APriorLock: TResolvedArray;
+  const AUpdateNames: TStringArray;
   const AObjectStore: TLWPTImmutableObjectStore;
   const AOffline, AAcceptMovedTags: Boolean;
   const AConsumer: TLWPTRegistryConsumer; ALocked: TLockedRegistry;
@@ -3457,12 +3517,11 @@ var
   Queue: array of Integer;
   ChildMan: TManifest;
   LockedEntry: TResolved;
-  ChildManifestPath, ManifestRelDir, ExtractTmp: string;
+  ManifestRelDir, ExtractTmp: string;
   UnitDir, Archive, ArchiveHash, ResolvedURL, CacheArchive,
     ExpectedArchiveHash, VerifyArchiveHash, VerifyContext: string;
   FetchRef, RollbackFailures, StagedRefLabel: string;
   SelectionDeferred, Stable, IsMember: Boolean;
-  MemberVersion: string;
   RegistryPackages: TLWPTRegistryPackageArray;
   RegistryWarnings: TStringList;
 
@@ -3522,6 +3581,10 @@ var
     CommitIdentity := LockedCommitIdentity(AEntry);
     Result := True;
     for k := 0 to High(ANode.Kinds) do
+    begin
+      if (ANode.Dep.SrcKind = skGitHost)
+         and RequireGitTag(ANode.Kinds[k], AEntry.RefKind,
+           Length(AUpdateNames) > 0) then Exit(False);
       case ANode.Kinds[k] of
         vkSemverRange:
           Result := Result and Satisfies(StripVPrefix(AEntry.Version),
@@ -3534,9 +3597,43 @@ var
             and SameText(ANode.Specs[k], Copy(CommitIdentity, 1,
               Length(ANode.Specs[k])));
         vkLiteralTag:
-          Result := Result and (AEntry.Version = ANode.Specs[k]);
+          Result := Result and ((AEntry.Version = ANode.Specs[k])
+            or ((ANode.Dep.SrcKind = skGitHost) and ProvesLiteralAlias(AEntry)
+              and (AOffline or (AEntry.ConstraintFingerprint =
+                ConstraintFingerprintForNode(ANode, AProjectRoot)))));
         vkNone:;
       end;
+    end;
+  end;
+
+  { A named update keeps a different git dependency at the committed
+    selection while it still satisfies the whole graph. A changed source,
+    an unproven pin or a new conflicting constraint takes normal resolution. }
+  function KeepSelection(const ANode: TResolveNode; out AEntry: TResolved): Boolean;
+  var k: Integer;
+  begin
+    Result := False;
+    if (Length(AUpdateNames) = 0) or (ANode.Dep.SrcKind <> skGitHost) then Exit;
+    for k := 0 to High(AUpdateNames) do
+      if SameText(AUpdateNames[k], ANode.Name) then Exit;
+    if not FindPriorLock(ANode, AEntry) or (AEntry.ArchiveHash = '')
+       or (Length(LockedCommitIdentity(AEntry)) <> GIT_OBJECT_ID_LENGTH)
+       or not PriorSelectionSatisfies(ANode, AEntry) then Exit;
+    for k := 0 to High(ANode.Kinds) do
+      if (ANode.Kinds[k] = vkCommitSha) and
+         ((Length(ANode.Specs[k]) <> GIT_OBJECT_ID_LENGTH)
+          or not IsProvingRefName(AEntry.ReachableFrom)) then Exit;
+    Result := True;
+  end;
+
+  function HaveCommittedSelection(const ANode: TResolveNode): Boolean;
+  var Entry: TResolved;
+  begin
+    Result := KeepSelection(ANode, Entry)
+      and (Entry.Version = ANode.Version)
+      and SameText(LockedCommitIdentity(Entry), ANode.CommitSHA)
+      and LongPathFileExists(ArchivePathForRef(AArchivesRoot, ANode.Name,
+        ANode.Dep.SrcKind, Entry.Version));
   end;
 
   function ExpectedHashForSelection(const ANode: TResolveNode): string;
@@ -3854,6 +3951,9 @@ var
         else HasBranch := True;
     if HasTag and HasBranch then
     begin
+      for RefIndex := 0 to High(ANode.Kinds) do
+        if ANode.Kinds[RefIndex] in [vkSemverExact, vkSemverRange] then
+          Exit(RefKindTag);
       if FindPriorLock(ANode, Entry) and (Entry.RefKind = RefKindBranch)
          and (Entry.Version = ASelection.RefName) then
         Exit(RefKindBranch);
@@ -4292,7 +4392,8 @@ var
     Result := Default(TSelectionState);
     Result.Name := ANode.Name;
     Result.SourceIdentity := SourceKey(ANode.Dep, ANode.CustomSources);
-    if AOffline and IsNetworkBacked(ANode) then
+    CheckGitRequirements(ANode);
+    if (AOffline and IsNetworkBacked(ANode)) or KeepSelection(ANode, PriorEntry) then
     begin
       SelectLockedNode(ANode, Result);
       Exit;
@@ -4515,6 +4616,7 @@ var
   var
     k, w: Integer;
     FinalUnitDir, FinalArchive, LivePath, RecheckPath: string;
+    Member: TWorkspace;
   begin
     { Revalidate every mutable local/workspace input immediately before
       the first committed move. A changed source restarts at the command
@@ -4544,6 +4646,8 @@ var
              R.Nodes[k].Name) then
             R.Nodes[k].Hash := 'sha256:injected-stale-snapshot';
           {$ENDIF}
+          if MatchWorkspaceSource(AWorkspaces, AProjectRoot, R.Nodes[k].Dep, Member) then
+            RequireCurrentMember(Member);
           if HashTree(RecheckPath) <> R.Nodes[k].Hash then
             raise EFetchError.CreateFmt(
               'local/workspace source "%s" changed during resolution; '
@@ -4759,7 +4863,8 @@ begin
         if (R.Nodes[idx].Dep.SrcKind = skRegistry) and not AOffline then
           StageRegistryNode(R.Nodes[idx], CacheArchive, UnitDir, Archive,
             ArchiveHash, ResolvedURL)
-        else if AOffline and IsNetworkBacked(R.Nodes[idx]) then
+        else if (AOffline and IsNetworkBacked(R.Nodes[idx]))
+             or HaveCommittedSelection(R.Nodes[idx]) then
         begin
           if LongPathFileExists(CacheArchive) then
           begin
@@ -4894,13 +4999,9 @@ begin
         if LongPathDirectoryExists(UnitDir) then
           R.Nodes[idx].Hash := HashTree(UnitDir);
 
-        if FindModuleManifest(UnitDir, ManifestRelDir) then
+        if GraphManifest(AWorkspaces, AProjectRoot, R.Nodes[idx].Dep,
+          UnitDir, ChildMan, ManifestRelDir, IsMember) then
         begin
-          ChildManifestPath := IncludeTrailingPathDelimiter(UnitDir);
-          if ManifestRelDir <> '' then
-            ChildManifestPath := ChildManifestPath + ManifestRelDir + '/';
-          ChildManifestPath := ChildManifestPath + MANIFEST_FILE;
-          ChildMan := LoadManifest(ChildManifestPath, False);
           SetLength(R.Nodes[idx].UnitSubdirs, Length(ChildMan.Units));
           for i := 0 to High(ChildMan.Units) do
             if ManifestRelDir = '' then
@@ -4911,12 +5012,12 @@ begin
           { A registry package's archive manifest contributes units only. }
           if R.Nodes[idx].Dep.SrcKind <> skRegistry then
           begin
-            IsMember := NodeWorkspaceVersion(R.Nodes[idx], MemberVersion);
             if IsMember and (AConsumer <> nil) then
               CheckMemberRegistries(ARootMan, ChildMan, R.Nodes[idx].Name,
                 AConsumer);
             for i := 0 to High(ChildMan.Deps) do
             begin
+              if not FollowChildDependency(ChildMan.Deps[i], IsMember) then Continue;
               if not IsMember then
                 RefuseNestedRegistryDependency(R.Nodes[idx].Dep,
                   ChildMan.Deps[i]);
@@ -4946,8 +5047,12 @@ begin
           and (Desired[i].RegistryRecord = R.Nodes[i].RegistryRecord);
         { The node may have been staged before a later round added a SHA
           requirement; the proof belongs to the complete requirement set. }
-        if SameText(Desired[i].CommitSHA, R.Nodes[i].CommitSHA) then
+        if (Desired[i].RefName = R.Nodes[i].Version)
+           and SameText(Desired[i].CommitSHA, R.Nodes[i].CommitSHA) then
+        begin
           R.Nodes[i].ReachableFrom := Desired[i].ReachableFrom;
+          R.Nodes[i].RefKind := Desired[i].RefKind;
+        end;
       end;
       if not Stable then
       begin
@@ -6443,14 +6548,15 @@ end;
   A binding that cannot be decided is marked ambiguous: acquiring it fails
   rather than treating an advertisement as first discovery (decision 2). }
 procedure AssignLockedRegistryIdentities(AConsumer: TLWPTRegistryConsumer;
-  const AMan: TManifest; const AOldLock: TResolvedArray);
+  const AProjectRoot: string; const AMan: TManifest; const AOldLock: TResolvedArray);
 var
   Deps: array of TDependency;
   Bound: array of TStringList;
   Claimed: TStringList;
   DeclarationIndex, DepIndex, LockIndex, WorkspaceIndex, Matches: Integer;
+  Selected: TDependency;
+  Member: TWorkspace;
   Declaration: TLWPTRegistryDeclaration;
-  Member: TManifest;
   Alias, Candidate: string;
 
   procedure AddDeps(const AFrom: array of TDependency);
@@ -6478,15 +6584,13 @@ var
 begin
   Deps := nil;
   AddDeps(AMan.Deps);
-  for WorkspaceIndex := 0 to High(AMan.Workspaces) do
-    try
-      Member := LoadManifest(IncludeTrailingPathDelimiter(
-        AMan.Workspaces[WorkspaceIndex].Path) + MANIFEST_FILE, False);
-      AddDeps(Member.Deps);
-    except
-      { A member that fails to load fails again, with its own diagnostic,
-        when the resolver stages it. }
-      on E: EManifestError do;
+  for WorkspaceIndex := 0 to High(AMan.Deps) do
+    if AMan.Deps[WorkspaceIndex].SrcKind in [skLocal, skWorkspace] then
+    begin
+      NormalizeWorkspaceDependency(AMan.Deps[WorkspaceIndex], AMan.Name,
+        AMan.Workspaces, Selected);
+      if MatchWorkspaceSource(AMan.Workspaces, AProjectRoot, Selected, Member) then
+        AddDeps(Member.Deps);
     end;
   SetLength(Bound, Length(AMan.Registries));
   Claimed := TStringList.Create;
@@ -6660,6 +6764,7 @@ begin
   Result := LoadManifestContext(APath, AMutation.Content, AMutation.ManifestHash);
   LockPath := ResolveProjectPath(Result.ProjectRoot, LWPT.Core.LOCKFILE);
   AMutation.Planned := True;
+  AMutation.UpdateNames := nil;
   AMutation.Lock := nil;
   AMutation.LockHash := '';
   { Refuse an old lock before running hooks (ADR-0052). A planned update
@@ -6680,14 +6785,74 @@ begin
   end;
 end;
 
-procedure RequireCurrentMutation(const AMutation: TLWPTManifestMutation;
-  const AManifestPath, ALockfilePath: string);
-const Conflict = '%s changed while planning this edit. Review the changes and retry.';
+const
+  EditConflict = '%s changed while planning this edit. Review the changes and retry.';
+
+procedure RequireCurrentManifest(const AMutation: TLWPTManifestMutation;
+  const AManifestPath: string);
 begin
   if SHA256File(AManifestPath) <> AMutation.ManifestHash then
-    raise EManifestError.CreateFmt(Conflict, [AManifestPath]);
+    raise EManifestError.CreateFmt(EditConflict, [AManifestPath]);
+end;
+
+procedure RequireCurrentMutation(const AMutation: TLWPTManifestMutation;
+  const AManifestPath, ALockfilePath: string);
+begin
+  RequireCurrentManifest(AMutation, AManifestPath);
   if SHA256File(ALockfilePath) <> AMutation.LockHash then
-    raise ELockfileError.CreateFmt(Conflict, [ALockfilePath]);
+    raise ELockfileError.CreateFmt(EditConflict, [ALockfilePath]);
+end;
+
+procedure PublishEditedManifest(const AMutation: TLWPTManifestMutation;
+  const APath, ARollbackRoot: string; const ALines: TStringList;
+  out ABackup: string);
+var
+  Staged, Digest: string;
+  Changed: Boolean;
+  {$IFDEF INSTALL_TESTING}
+  procedure SimulateSave;
+  var Saved: TStringList;
+  begin
+    Saved := TStringList.Create;
+    try
+      LoadProtectedStrings(Saved, APath);
+      Saved.Add('# editor save');
+      AtomicWriteText(APath, ARollbackRoot, Saved);
+    finally
+      Saved.Free;
+    end;
+  end;
+  {$ENDIF}
+begin
+  { Defer retention until resolution and staging are over. A rollback
+    during a fetch has no reason to touch the authored document. }
+  Staged := MakeTmpPath(ARollbackRoot, 'edit');
+  AtomicWriteText(Staged, ARollbackRoot, ALines);
+  Digest := SHA256File(Staged);
+  {$IFDEF INSTALL_TESTING}
+  if TestSeamValue('SAVE_BEFORE_MANIFEST') = '1' then SimulateSave;
+  {$ENDIF}
+  RequireCurrentManifest(AMutation, APath);
+  if Digest = AMutation.ManifestHash then Exit;
+  if not AtomicRetainPath(APath, ARollbackRoot, 'manifest', ABackup, Digest) then
+    raise EManifestError.Create('failed to retain manifest rollback copy');
+  if SHA256File(ABackup) <> AMutation.ManifestHash then
+    raise EManifestError.CreateFmt(EditConflict, [APath]);
+  { A platform replacement can throw after publication. Keep the journal
+    until the outer rollback compares the destination with Digest. }
+  if not AtomicMoveFileIfUnchanged(Staged, APath, AMutation.ManifestHash,
+    Changed) then
+  begin
+    if Changed then raise EManifestError.CreateFmt(EditConflict, [APath]);
+    raise EManifestError.CreateFmt('could not replace %s', [APath]);
+  end;
+  {$IFDEF INSTALL_TESTING}
+  if TestSeamValue('SAVE_AFTER_MANIFEST') = '1' then SimulateSave;
+  if TestSeamValue('HALT_AFTER_MANIFEST') = '1' then
+    TerminateAbruptlyForTesting(90);
+  if TestSeamValue('FAIL_AFTER_MANIFEST') = '1' then
+    raise EManifestError.Create('injected failure after manifest publication');
+  {$ENDIF}
 end;
 
 { Add, remove and update prune orphaned module trees and archives by
@@ -6735,6 +6900,7 @@ var
   RegistryPackage: TLWPTRegistryPackage;
   LocalSourcePath: string;
   LocalMember: TWorkspace;
+  IsMember: Boolean;
   {$IFDEF INSTALL_TESTING}
   TestCorruption: TStringList;
   {$ENDIF}
@@ -6752,7 +6918,7 @@ begin
   CfgPath      := ResolveProjectPath(AContext.ProjectRoot, ResolveCfgFile(Man));
   LockPath     := ResolveProjectPath(AContext.ProjectRoot, INSTALL_LOCK);
   LockfilePath := ResolveProjectPath(AContext.ProjectRoot, LWPT.Core.LOCKFILE);
-  ManifestPath := ResolveProjectPath(AContext.ProjectRoot, AContext.Path);
+  ManifestPath := ExpandFileName(AContext.Path);
 
   { The shared lock gate runs before the install lock, transaction recovery,
     tmp cleanup, rollback retention, and any manifest write, so a refused
@@ -6807,7 +6973,9 @@ begin
       { Recovery may itself restore an older document. Validate under the
         writer lock before staging anything or taking rollback copies. }
       if AMutation.Planned then
-        RequireCurrentMutation(AMutation, ManifestPath, LockfilePath);
+        RequireCurrentMutation(AMutation, ManifestPath, LockfilePath)
+      else if AMutation.ManifestHash <> '' then
+        RequireCurrentManifest(AMutation, ManifestPath);
       if LongPathDirectoryExists(TmpRoot) then WipeDir(TmpRoot);
       LongPathForceDirectories(TmpRoot);
       RollbackRoot := MakeTmpPath(TmpRoot, 'install-transaction');
@@ -6821,11 +6989,6 @@ begin
       if not AtomicRetainPath(CfgPath, RollbackRoot,
            'cfg', CfgBackup) then
         raise EExtractError.Create('failed to retain cfg rollback copy');
-      if AManifestLines <> nil then
-        if not AtomicRetainPath(ManifestPath, RollbackRoot,
-             'manifest', ManifestBackup) then
-          raise EManifestError.Create(
-            'failed to retain manifest rollback copy');
     end;
 
     { A prior lock supplies content identity for cache lookup and a safe
@@ -6849,7 +7012,7 @@ begin
     Consumer := TLWPTRegistryConsumer.Create(Man,
       LoadRegistryLockTables(LockfilePath, Upgrade), ArchivesRoot);
     Consumer.NetworkFree := Frozen or Offline;
-    AssignLockedRegistryIdentities(Consumer, Man, OldLock);
+    AssignLockedRegistryIdentities(Consumer, AContext.ProjectRoot, Man, OldLock);
     if Frozen then
       Locked := TLockedRegistry.Create(Consumer, Man, OldLock, ArchivesRoot,
         '', '[frozen]')
@@ -6887,7 +7050,8 @@ begin
       try
         ResolveGraphFixedPoint(Man, R, ModulesRoot, ArchivesRoot, TmpRoot,
                                RollbackRoot, AContext.ProjectRoot,
-                               Man.Workspaces, OldLock, ObjectStore, Offline,
+                               Man.Workspaces, OldLock, AMutation.UpdateNames,
+                               ObjectStore, Offline,
                                AAcceptMovedTags, Consumer, Locked, Upgrade);
       except
         on E: EVerifyError do
@@ -6978,7 +7142,14 @@ begin
               + 'without --frozen to regenerate the machine-written '
               + 'lockfile; do not edit it.', [Resolved[i].Name]);
         end;
+        CheckGitRequirements(R.Nodes[i]);
         for j := 0 to High(R.Nodes[i].Kinds) do
+        begin
+          if (Resolved[i].SrcKind = skGitHost)
+             and RequireGitTag(R.Nodes[i].Kinds[j], FrozenLock.RefKind, False) then
+            raise EVerifyError.CreateFmt(
+              '[frozen] locked branch "%s" does not satisfy a version requirement for "%s"',
+              [FrozenLock.Version, Resolved[i].Name]);
           case R.Nodes[i].Kinds[j] of
             vkSemverRange:
               if not Satisfies(StripVPrefix(FrozenLock.Version),
@@ -7002,8 +7173,8 @@ begin
                   '[frozen] locked commit does not satisfy SHA "%s" '
                   + 'for "%s"', [R.Nodes[i].Specs[j], Resolved[i].Name]);
             vkLiteralTag:
-              if (FrozenLock.ConstraintFingerprint = '')
-                 and (FrozenLock.Version <> R.Nodes[i].Specs[j]) then
+              if (FrozenLock.Version <> R.Nodes[i].Specs[j])
+                 and not ProvesLiteralAlias(FrozenLock) then
                 raise EVerifyError.CreateFmt(
                   '[frozen] legacy v3 locked ref "%s" does not prove '
                   + 'literal ref "%s" for "%s". Run `' + PROGRAM_NAME
@@ -7013,6 +7184,7 @@ begin
                   R.Nodes[i].Specs[j], Resolved[i].Name]);
             vkNone:;
           end;
+        end;
         if Resolved[i].SrcKind <> skLocal then
           FillFrozenArchiveHash(Resolved[i], LockEntries, ArchivesRoot);
       end;
@@ -7025,10 +7197,11 @@ begin
         if R.Nodes[i].Dep.SrcKind <> skLocal then Continue;
         LocalSourcePath := ResolveProjectPath(AContext.ProjectRoot,
           R.Nodes[i].Dep.SrcLocator);
+        IsMember := MatchWorkspaceSource(Man.Workspaces, AContext.ProjectRoot,
+          R.Nodes[i].Dep, LocalMember);
+        if IsMember then RequireCurrentMember(LocalMember);
         VerifyLocalSourceTree(LocalSourcePath, TmpRoot, R.Nodes[i].UnitDir,
-          Resolved[i].Hash, AContext.ProjectRoot, R.Nodes[i].Dep,
-          MatchWorkspaceSource(Man.Workspaces, AContext.ProjectRoot,
-            R.Nodes[i].Dep, LocalMember));
+          Resolved[i].Hash, AContext.ProjectRoot, R.Nodes[i].Dep, IsMember);
       end;
       { A registry node's installed tree is authenticated, not only its
         archive: the tree re-derived from the proof-authenticated archive
@@ -7049,6 +7222,8 @@ begin
           R.Nodes[i].UnitDir, FrozenLock.Hash, RegistryPackage,
           R.Nodes[i].Dep);
       end;
+      if AMutation.ManifestHash <> '' then
+        RequireCurrentManifest(AMutation, ManifestPath);
       WriteLn('[frozen] ', Length(Resolved),
               ' packages verified against ', LWPT.Core.LOCKFILE,
               ' (archive + tree hashes both match).');
@@ -7159,7 +7334,10 @@ begin
       {$ENDIF}
     end;
     if AManifestLines <> nil then
-      AtomicWriteText(ManifestPath, TmpRoot, AManifestLines);
+      PublishEditedManifest(AMutation, ManifestPath, RollbackRoot,
+        AManifestLines, ManifestBackup)
+    else if AMutation.ManifestHash <> '' then
+      RequireCurrentManifest(AMutation, ManifestPath);
 
     Result.PackageCount := Length(Resolved);
     Result.LockfilePath := LockfilePath;
@@ -7224,7 +7402,9 @@ begin
 end;
 
 function RunInstallTransaction(const AContext: TManifestContext; const AMode: TInstallTransactionMode; const AAcceptMovedTags: Boolean): TInstallTransactionResult;
-var PruneScope: TOrphanPruneScope;
+var
+  PruneScope: TOrphanPruneScope;
+  Snapshot: TLWPTManifestMutation;
 begin
   { Only an ordinary online install can change the lock, so only it can
     replace an archive. Frozen verification writes nothing; offline restore
@@ -7233,8 +7413,10 @@ begin
     PruneScope := opsReplacedArchives
   else
     PruneScope := opsNone;
+  Snapshot := Default(TLWPTManifestMutation);
+  Snapshot.ManifestHash := AContext.ContentHash;
   Result := RunInstallTransactionCore(AContext, AMode, nil, PruneScope,
-    Default(TLWPTManifestMutation), AAcceptMovedTags);
+    Snapshot, AAcceptMovedTags);
 end;
 
 procedure RequireProjectLockfileSchema(const AContext: TManifestContext);
