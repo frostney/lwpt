@@ -129,6 +129,8 @@ changes use one of those 100 slots but contribute no changed lines. In a
 shallow clone, the window ends at the available history. For larger scopes
 LWPT reads several files at a time. It asks Git to follow individual paths
 when a rename, copy, merge or incomplete window makes the count uncertain.
+It also delegates non-ASCII paths and files that previously held a
+directory to Git's individual history query.
 The report always exposes:
 
 - raw file cyclomatic complexity;

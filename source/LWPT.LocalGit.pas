@@ -22,6 +22,8 @@ uses
 
 const
   GitTimeoutMilliseconds = 30000;
+  HistoryBatchTimeoutMilliseconds = 3000;
+  HistoryBatchOutputBytes = 4 * 1024 * 1024;
 
 function GitObjectID(const AValue: string): Boolean;
 var
@@ -82,8 +84,8 @@ begin
     { Large optional scans should promptly yield to the ordinary query. }
     if AHistoryBatch then
     begin
-      Options.TimeoutMilliseconds := 3000;
-      Options.MaximumStandardOutputBytes := 4 * 1024 * 1024;
+      Options.TimeoutMilliseconds := HistoryBatchTimeoutMilliseconds;
+      Options.MaximumStandardOutputBytes := HistoryBatchOutputBytes;
     end;
     Runner := TLWPTDuplexProcessRunner.Create(Child);
     try

@@ -6,6 +6,10 @@ program HealthGit.E2E.Test;
 uses
   SysUtils,
 
+  fpjson,
+  jsonparser,
+  LWPT.Core,
+  LWPT.History,
   TestingPascalLibrary,
   Tests.GitFixture,
   Tests.LwptSubprocess,
@@ -25,6 +29,7 @@ type
   public
     procedure SetupTests; override;
     procedure TestGitHistoryProducesStableEnrichedJSON;
+    procedure TestBatchSelection;
     procedure TestNonGitProjectDegradesToComplexityOnly;
     procedure TestHotspotThresholdRequiresGitHistory;
     procedure TestMatchingHotspotRule;
@@ -93,6 +98,8 @@ begin
   end;
   Original := Original + 'end.'#10;
   WriteTextFile(FGitRoot + '/outside.pas', Original);
+  ForceDirectories(FGitRoot + '/source/reused.pas');
+  WriteTextFile(FGitRoot + '/source/reused.pas/child', 'first'#10'second'#10);
   InitGitFixture(FGitRoot);
   RunGit(['add', '.']);
   RunGit(['commit', '-m', 'initial']);
@@ -101,10 +108,59 @@ begin
     + 'procedure Work; begin if A and B then C; end; end.');
   Copied := StringReplace(Original, 'Outside', 'Copied', []);
   WriteTextFile(FGitRoot + '/source/copied.pas', Copied);
-  RunGit(['add', 'source/changed.pas', 'source/copied.pas']);
+  RunGit(['rm', '-r', 'source/reused.pas']);
+  WriteTextFile(FGitRoot + '/source/reused.pas',
+    'unit Reused; interface implementation end.'#10);
+  RunGit(['add', 'source/changed.pas', 'source/copied.pas', 'source/reused.pas']);
   RunGit(['commit', '-m', 'change complexity']);
   RunGit(['mv', 'source/stable.pas', 'source/renamed.pas']);
   RunGit(['commit', '-m', 'rename stable source']);
+end;
+
+procedure THealthGitE2E.TestBatchSelection;
+var
+  Paths: LWPT.Core.TStringArray;
+  Index: Integer;
+  Head: string;
+  History: TLWPTGitHistory;
+  Lines: Int64;
+begin
+  SetLength(Paths, 19);
+  for Index := 0 to 15 do
+    Paths[Index] := 'source/f' + IntToStr(Index + 1) + '.pas';
+  Paths[16] := 'source/renamed.pas';
+  Paths[17] := 'source/copied.pas';
+  Paths[18] := 'source/reused.pas';
+  History := ReadGitHistory(FGitRoot, Paths, 100, Head);
+  if History = nil then Fail('ordinary files should have batched history');
+  try
+    for Index := 0 to 15 do
+    begin
+      Expect<Boolean>(History.ChangedLines(Index, Lines)).ToBe(True);
+      Expect<Int64>(Lines).ToBe(1);
+    end;
+    for Index := 16 to 18 do
+      Expect<Boolean>(History.ChangedLines(Index, Lines)).ToBe(False);
+  finally
+    History.Free;
+  end;
+end;
+
+function ChangedLinesFor(const AText, APath: string): Integer;
+var
+  Document, Files: TJSONData;
+  Index: Integer;
+begin
+  Document := GetJSON(AText);
+  try
+    Files := Document.GetPath('payload.files');
+    for Index := 0 to Files.Count - 1 do
+      if Files.Items[Index].GetPath('path').AsString = APath then
+        Exit(Files.Items[Index].GetPath('changedLines').AsInteger);
+    Result := -1;
+  finally
+    Document.Free;
+  end;
 end;
 
 procedure THealthGitE2E.TestGitHistoryProducesStableEnrichedJSON;
@@ -128,7 +184,9 @@ begin
     .ToBe(True);
   Expect<Boolean>(Pos('source/renamed.pas', FirstRun.Stdout) > 0).ToBe(True);
   { Twenty original lines plus one replacement (one added, one deleted). }
-  Expect<Boolean>(Pos('"changedLines":22,', FirstRun.Stdout) > 0).ToBe(True);
+  Expect<Integer>(ChangedLinesFor(FirstRun.Stdout, 'source/copied.pas')).ToBe(22);
+  { The original pathspec sees both lines of the old child twice. }
+  Expect<Integer>(ChangedLinesFor(FirstRun.Stdout, 'source/reused.pas')).ToBe(5);
   Expect<Integer>(Pos('"changedLines":0', FirstRun.Stdout)).ToBe(0);
 end;
 
@@ -222,6 +280,8 @@ procedure THealthGitE2E.SetupTests;
 begin
   Test('reports deterministic JSON from rename-aware local Git history',
     TestGitHistoryProducesStableEnrichedJSON);
+  Test('batches ordinary files and defers copies, renames and former directories',
+    TestBatchSelection);
   Test('degrades non-Git projects to complexity-only mode',
     TestNonGitProjectDegradesToComplexityOnly);
   Test('passes equality and fails only above configured thresholds',

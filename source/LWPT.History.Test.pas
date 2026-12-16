@@ -150,15 +150,22 @@ begin
   A := StringOfChar('a', 40);
   Path := 'source/a'#9'new'#10'line.pas';
   History := TLWPTGitHistory.Create(
-    TStringArray.Create(Path, 'source/*', 'Source/a', ':magic'), A, 100);
+    TStringArray.Create(Path, 'source/*', 'Source/a', ':magic', 'src/'#233'.pas',
+      'src/'#195#169'.pas', 'src/e'#204#129'.pas', 'src/old.pas'), A, 100);
   try
-    Expect<Boolean>(History.AcceptPage(Commit(A, '') + Change(Path, '5'#9'3'))).ToBe(True);
+    Expect<Boolean>(History.AcceptPage(Commit(A, StringOfChar('b', 40))
+      + Change(Path, '5'#9'3') + Commit(StringOfChar('b', 40), '')
+      + Change('src/old.pas/child', '1'#9'0'))).ToBe(True);
     Expect<Boolean>(History.ChangedLines(0, Lines)).ToBe(True);
     Expect<Int64>(Lines).ToBe(8);
     Expect<Boolean>(History.ChangedLines(1, Lines)).ToBe(False);
     Expect<Boolean>(History.ChangedLines(2, Lines)).ToBe(True);
     Expect<Int64>(Lines).ToBe(0);
     Expect<Boolean>(History.ChangedLines(3, Lines)).ToBe(False);
+    Expect<Boolean>(History.ChangedLines(4, Lines)).ToBe(False);
+    Expect<Boolean>(History.ChangedLines(5, Lines)).ToBe(False);
+    Expect<Boolean>(History.ChangedLines(6, Lines)).ToBe(False);
+    Expect<Boolean>(History.ChangedLines(7, Lines)).ToBe(False);
   finally
     History.Free;
   end;

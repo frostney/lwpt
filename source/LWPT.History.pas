@@ -15,13 +15,13 @@ uses
 type
   TLWPTGitHistory = class
   private type
-    TFileHistory = record
+    TLWPTFileHistory = record
       Touches: Integer;
       Changed: Int64;
       Follow: Boolean;
     end;
   private
-    FFiles: array of TFileHistory;
+    FFiles: array of TLWPTFileHistory;
     FIndex: TDictionary<string, Integer>;
     FRemaining, FWindow: Integer;
     FCurrent, FNext: string;
@@ -62,7 +62,9 @@ begin
   Result := False;
   if (APath = '') or (APath[1] = ':') then Exit;
   for C in APath do
-    if C in ['*', '?', '[', '\'] then Exit;
+    { Native filenames and raw Git path bytes can differ by code page
+      or Unicode normalization. Leave those names to Git. }
+    if (Ord(C) > 127) or (C in ['*', '?', '[', '\']) then Exit;
   Result := True;
 end;
 
@@ -167,7 +169,7 @@ end;
 
 function TLWPTGitHistory.Row(const AValue, AExpected: string): Boolean;
 var
-  First, Second, Index: Integer;
+  First, Second, Index, Separator: Integer;
   Added, Deleted, Changed: Int64;
   Left, Right, Path: string;
 begin
@@ -187,6 +189,10 @@ begin
   end;
   Path := Copy(AValue, Second + 1, MaxInt);
   if Path <> AExpected then Exit;
+  { A present file may once have been a directory. A pathspec for it
+    can select the old descendants too. Let --follow decide the window. }
+  for Separator := 1 to Length(Path) do
+    if Path[Separator] = '/' then Follow(Copy(Path, 1, Separator - 1));
   if not FIndex.TryGetValue(Path, Index) then Exit(True);
   if FFiles[Index].Follow or (FFiles[Index].Touches >= FWindow) then Exit(True);
   if FFiles[Index].Changed > High(Int64) - Changed then Exit;
@@ -311,10 +317,12 @@ const
   MaximumPages = 32;
   MinimumFiles = 12;
   MaximumMilliseconds = 4000;
+  MaximumPathBytes = 12000;
+  PathOverhead = 4;
 var
-  Page, Index, ArgumentBytes, RevisionIndex: Integer;
+  Page, Index, ArgumentBytes, RevisionIndex, Count: Integer;
   Arguments: LWPT.Core.TStringArray;
-  Output, Path: string;
+  Output: string;
   Started: QWord;
   History: TLWPTGitHistory;
 begin
@@ -336,27 +344,25 @@ begin
     '--no-abbrev', '--numstat', '-z', '--no-renames', '--full-history',
     '--sparse', '-n', IntToStr(PageSize), AHead, '--');
   RevisionIndex := High(Arguments) - 1;
-  ArgumentBytes := Length(ARoot);
-  for Path in APaths do
-  begin
-    if not LiteralPath(Path) then Continue;
-    Inc(ArgumentBytes, Length(Path) + 4);
-    if ArgumentBytes > 12000 then Break;
-  end;
-  if ArgumentBytes <= 12000 then
-  begin
-    Index := Length(Arguments);
-    SetLength(Arguments, Index + Length(APaths));
-    for Path in APaths do
-      if LiteralPath(Path) then
-      begin
-        Arguments[Index] := Path;
-        Inc(Index);
-      end;
-    SetLength(Arguments, Index);
-  end;
   History := TLWPTGitHistory.Create(APaths, AHead, AWindow);
   try
+    if History.Remaining = 0 then Exit;
+    ArgumentBytes := Length(ARoot);
+    Count := Length(Arguments);
+    SetLength(Arguments, Count + History.Remaining);
+    for Index := 0 to High(APaths) do
+    begin
+      if History.FFiles[Index].Follow then Continue;
+      Inc(ArgumentBytes, Length(APaths[Index]) + PathOverhead);
+      if ArgumentBytes > MaximumPathBytes then
+      begin
+        Count := RevisionIndex + 2;
+        Break;
+      end;
+      Arguments[Count] := APaths[Index];
+      Inc(Count);
+    end;
+    SetLength(Arguments, Count);
     Started := GetTickCount64;
     for Page := 1 to MaximumPages do
     begin
