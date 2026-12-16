@@ -531,6 +531,8 @@ jobs:
       # the bootstrapped dev-mode binary instead, built with range, stack and
       # assertion checks (-Ct -Cr -Sa), which the subprocess tests spawn.
       - name: lwpt test --bail=0 (ordinary project paths, checked binary)
+        # A selector error must not hide independent program failures.
+        if: ${{ !cancelled() && steps.agents-check.outcome == 'success' }}
         run: bash .github/ci/test-groups.sh ordinary
 
       - name: lwpt test --bail=0 (E2E project paths, live network, checked binary)

@@ -78,10 +78,13 @@ with open("commands", "a") as log:
     print(json.dumps([os.path.basename(sys.argv[0]), *args]), file=log)
 if "--list" in args:
     paths = ["source/A.Test.pas", "tests/e2e/B.Test.pas"]
+    if os.getenv("UNCOVERED_PATH"):
+        paths.append(os.environ["UNCOVERED_PATH"])
+    total = len(paths)
     if len(args) > 3:
         paths = [paths[int(any("/e2e/" in pattern for pattern in args))]]
     print(json.dumps(dict(schema="lwpt.selection", version=1, kind="test",
-                          programs=paths, discovered=2)))
+                          programs=paths, discovered=total)))
 sys.exit(int(os.getenv("FAIL_GROUP", "0")))
 ''', encoding="utf-8")
             binary.chmod(0o755)
@@ -98,9 +101,25 @@ sys.exit(int(os.getenv("FAIL_GROUP", "0")))
         log.unlink()
         return [json.loads(line) for line in lines]
 
+    def test_missing_program_fails_the_check_command(self):
+        result = subprocess.run(
+            ["bash", ".github/ci/test-groups.sh", "check"], cwd=self.root,
+            env={**os.environ, "RUNNER_OS": "Linux", "UNCOVERED_PATH": FUTURE},
+            text=True, capture_output=True, timeout=15,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"missing from both groups: {FUTURE!r}", result.stderr)
+
     def test_checked_selectors_are_executed_verbatim(self):
         all_tests, ordinary, e2e = self.invoke("check")
         self.assertEqual(all_tests, ["lwpt", "test", "--list", "--json"])
+        self.assertEqual(ordinary[4:], [
+            "source/*.Test.pas", "packages/*/source/*.Test.pas",
+            "tests/integration/*.Test.pas",
+        ])
+        self.assertEqual(e2e[4:], [
+            "tests/e2e/*.Test.pas", "packages/*/tests/e2e/*.Test.pas",
+        ])
         for name, listing in (("ordinary", ordinary), ("e2e", e2e)):
             self.assertEqual(listing[:4], all_tests)
             self.assertTrue(all("*" in arg for arg in listing[4:]))
