@@ -102,7 +102,7 @@ type
   TLoopbackTiming = (ltNormal, ltSilent, ltSplitReply, ltInterruptedWrite,
     ltBufferedRecords, ltPartialThenComplete, ltCorruptRecord,
     ltCleanCloseOnly, ltEofWithoutCloseNotify, ltTruncatedHeaderEof,
-    ltTruncatedBodyEof, ltTrickleProgress);
+    ltTruncatedBodyEof, ltTrickleProgress, ltPollBudgetBurst);
   TClientTiming = (ctRequest, ctBounded, ctHandshakeOnly, ctBlocking);
 
   TServedConnection = record
@@ -162,6 +162,7 @@ type
     procedure TestBoundedReadRaisesOnCorruptCiphertext;
     procedure TestBoundedReadDistinguishesCleanCloseFromTruncatedEof;
     procedure TestBoundedReadBoundsContinuousWireProgressAndRecovers;
+    procedure TestBoundedReadBoundsNativeLoopsAndPollBudget;
     procedure TestBoundedReadRejectsInvalidArgumentsAndActiveSessionDeadline;
     procedure TestAnchorsOnlyVerifiesConfiguredCA;
     procedure TestAnchorsOnlyRejectsUnrelatedCA;
@@ -653,7 +654,8 @@ begin
 
     if FTiming in [ltBufferedRecords, ltPartialThenComplete,
        ltCorruptRecord, ltCleanCloseOnly, ltEofWithoutCloseNotify,
-       ltTruncatedHeaderEof, ltTruncatedBodyEof, ltTrickleProgress] then
+       ltTruncatedHeaderEof, ltTruncatedBodyEof, ltTrickleProgress,
+       ltPollBudgetBurst] then
     begin
       Request := '';
       repeat
@@ -717,6 +719,66 @@ begin
            (TestSend(ASocket, Ciphertext, SentCount) <> SentCount) then
           raise Exception.Create('could not send truncated TLS record prefix');
         TransportSecurityConsumeCiphertext(Connection, SentCount);
+        Exit;
+      end;
+
+      if FTiming = ltPollBudgetBurst then
+      begin
+        Burst := '';
+        {$IFNDEF DARWIN}
+        { Emit 24 non-application / zero-plaintext TLS records ahead of a
+          real payload in one TCP burst so a 0 ms poll exhausts its 16-record
+          poll budget without hitting EAGAIN, then a follow-up read recovers
+          the payload cleanly. }
+        for SentCount := 1 to 24 do
+        begin
+          TransportSecurityTestQueueServerNonApplicationRecord(Connection);
+          while TransportSecurityPendingCiphertext(Connection) > 0 do
+          begin
+            Pending := TransportSecurityGetCiphertext(Connection, Ciphertext);
+            SetString(Chunk, PAnsiChar(Ciphertext), Pending);
+            Burst := Burst + Chunk;
+            TransportSecurityConsumeCiphertext(Connection, Pending);
+          end;
+        end;
+        Chunk := 'AFTER-POLL-BUDGET-RECOVERY';
+        {$ELSE}
+        { Send one 128-byte encrypted record in one burst; the Darwin client
+          clamps SocketReceive to 1 byte so a 0 ms poll hits the 64-read
+          socket budget without EAGAIN, then recovers the full record. }
+        Chunk := AnsiString(StringOfChar('P', 128));
+        {$ENDIF}
+        WriteResult := TransportSecurityServerWrite(Connection, @Chunk[1],
+          Length(Chunk));
+        if WriteResult.BytesProcessed <> Length(Chunk) then
+          raise Exception.Create('server poll-budget payload write was short');
+        while TransportSecurityPendingCiphertext(Connection) > 0 do
+        begin
+          Pending := TransportSecurityGetCiphertext(Connection, Ciphertext);
+          SetString(Chunk, PAnsiChar(Ciphertext), Pending);
+          Burst := Burst + Chunk;
+          TransportSecurityConsumeCiphertext(Connection, Pending);
+        end;
+        SentOffset := 1;
+        while SentOffset <= Length(Burst) do
+        begin
+          if Terminated or (GetTickCount64 > Deadline) then
+            raise Exception.Create('server poll-budget burst timed out');
+          SentCount := TestSend(ASocket, @Burst[SentOffset],
+            Length(Burst) - SentOffset + 1);
+          if SentCount > 0 then
+            Inc(SentOffset, SentCount)
+          else if (SentCount < 0) and not TestSocketWouldBlock then
+            raise Exception.Create('server poll-budget send() failed')
+          else
+            Sleep(1);
+        end;
+        if CloseTransportSecurityServerGracefully(Connection) <> tssError then
+          while TransportSecurityPendingCiphertext(Connection) > 0 do
+          begin
+            Flush(ASocket, Connection);
+            Sleep(1);
+          end;
         Exit;
       end;
 
@@ -1805,6 +1867,81 @@ begin
   end;
 end;
 
+procedure TTransportSecurityClientOptionsE2ETests.TestBoundedReadBoundsNativeLoopsAndPollBudget;
+var
+  Buffer: array[0..255] of Byte;
+  Chunk, Expected, Received: AnsiString;
+  Connection: TTransportSecurityConnection;
+  ReadCount: Integer;
+  Server: TLoopbackTLSServer;
+  Socket: TSocket;
+  TimedOut: Boolean;
+begin
+  {$IFDEF DARWIN}
+  Expected := AnsiString(StringOfChar('P', 128));
+  {$ELSE}
+  Expected := 'AFTER-POLL-BUDGET-RECOVERY';
+  {$ENDIF}
+  Server := TLoopbackTLSServer.Create(SERVER_PKCS12_PATH, tsivStrict,
+    [OK_RESPONSE], False, ltPollBudgetBurst);
+  try
+    FillChar(Connection, SizeOf(Connection), 0);
+    Socket := ConnectLoopback(Server.Port);
+    try
+      StartTransportSecurity(Connection, Socket, 'localhost',
+        AnchorsOnly(TEST_ROOT_PATH));
+      try
+        Chunk := 'GO';
+        Expect<Integer>(TransportSecurityWrite(Connection, @Chunk[1],
+          Length(Chunk))).ToBe(Length(Chunk));
+        { Wait until the full ciphertext burst is resident in the kernel
+          receive buffer so the 0 ms poll exercises budget exhaustion without
+          ever observing EAGAIN. }
+        Sleep(100);
+
+        {$IFDEF DARWIN}
+        TransportSecurityTestSetSecureTransportMaxReadBytes(1);
+        try
+        {$ENDIF}
+          ReadCount := TransportSecurityReadBounded(Connection, Buffer,
+            Length(Buffer), 0, TimedOut);
+          Expect<Integer>(ReadCount).ToBe(0);
+          Expect<Boolean>(TimedOut).ToBe(True);
+        {$IFDEF DARWIN}
+        finally
+          TransportSecurityTestSetSecureTransportMaxReadBytes(0);
+        end;
+        {$ENDIF}
+
+        Received := '';
+        while Length(Received) < Length(Expected) do
+        begin
+          ReadCount := TransportSecurityReadBounded(Connection, Buffer,
+            Length(Buffer), 2000, TimedOut);
+          Expect<Boolean>(TimedOut).ToBe(False);
+          Expect<Boolean>(ReadCount > 0).ToBe(True);
+          SetString(Chunk, PAnsiChar(@Buffer[0]), ReadCount);
+          Received := Received + Chunk;
+        end;
+        Expect<string>(string(Received)).ToBe(string(Expected));
+
+        ReadCount := TransportSecurityReadBounded(Connection, Buffer,
+          Length(Buffer), 2000, TimedOut);
+        Expect<Integer>(ReadCount).ToBe(0);
+        Expect<Boolean>(TimedOut).ToBe(False);
+      finally
+        CloseTransportSecurity(Connection);
+      end;
+    finally
+      CloseTestSocket(Socket);
+    end;
+    Server.Join;
+    Expect<string>(Server.Outcome(0).Error).ToBe('');
+  finally
+    Server.Free;
+  end;
+end;
+
 procedure TTransportSecurityClientOptionsE2ETests.TestBoundedReadRejectsInvalidArgumentsAndActiveSessionDeadline;
 var
   Buffer: array[0..255] of Byte;
@@ -2794,6 +2931,8 @@ begin
     TestBoundedReadDistinguishesCleanCloseFromTruncatedEof);
   Test('bounded client reads honor deadlines across continuous wire progress and recover on retry',
     TestBoundedReadBoundsContinuousWireProgressAndRecovers);
+  Test('bounded client reads bound native protocol loops and poll budgets and recover on retry',
+    TestBoundedReadBoundsNativeLoopsAndPollBudget);
   Test('bounded client reads reject negative timeouts, active session deadlines, and Unix nonblocking sockets',
     TestBoundedReadRejectsInvalidArgumentsAndActiveSessionDeadline);
   Test('a failed loopback server constructor reports its identity open error',

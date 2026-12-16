@@ -303,10 +303,18 @@ procedure AbortTransportSecurityServer(
 procedure TransportSecurityTestRequireClientCertificate(
   var AConnection: TTransportSecurityConnection;
   const AClientAnchors: TBytes);
+{ Test-only seam: emit one valid non-application / zero-plaintext TLS record
+  from an established server connection (TLS 1.3 KeyUpdate on OpenSSL, 0-byte
+  encrypted record on SChannel) so bounded-read tests can verify native-loop
+  and poll-budget bounds. }
+procedure TransportSecurityTestQueueServerNonApplicationRecord(
+  var AConnection: TTransportSecurityConnection);
 {$ENDIF}
 {$ENDIF}
 {$IFDEF TRANSPORT_SECURITY_SECURE_TRANSPORT_SERVER}
 {$IFNDEF PRODUCTION}
+procedure TransportSecurityTestSetSecureTransportMaxReadBytes(
+  const AMaxBytes: PtrUInt);
 procedure TransportSecurityTestForceSecureTransportCleanupFileFailure(
   const AEnabled: Boolean);
 procedure TransportSecurityTestForceSecureTransportRecoveryUnlinkRace(
@@ -1265,6 +1273,7 @@ var
   SecureTransportTestNetworkFetchCalled: Boolean;
   SecureTransportTestAnchorPassFetch: TTransportSecurityTestNetworkFetch;
   SecureTransportTestFallbackPassFetch: TTransportSecurityTestNetworkFetch;
+  SecureTransportTestMaxReadBytes: PtrUInt;
   {$ENDIF}
 
 procedure ResolveSecureTransportServerSymbols;
@@ -2108,6 +2117,11 @@ begin
     end;
   end;
   RequestedLength := ADataLength;
+  {$IFNDEF PRODUCTION}
+  if (SecureTransportTestMaxReadBytes > 0) and
+     (ADataLength > SecureTransportTestMaxReadBytes) then
+    ADataLength := SecureTransportTestMaxReadBytes;
+  {$ENDIF}
   ReadCount := SocketReceive(Data.Socket, AData, ADataLength);
   if ReadCount > 0 then
   begin
@@ -10035,6 +10049,8 @@ type
     ACallback: Pointer); cdecl;
   TOpenSSLStoreNew = function: Pointer; cdecl;
   TOpenSSLStoreFree = procedure(AStore: Pointer); cdecl;
+  TOpenSSLKeyUpdate = function(ASSL: PSSL; AUpdateType: LongInt): LongInt; cdecl;
+  TOpenSSLDoHandshake = function(ASSL: PSSL): LongInt; cdecl;
 {$ENDIF}
 
 procedure TransportSecurityTestRequireClientCertificate(
@@ -10127,6 +10143,98 @@ begin
   Data.RequireClientCertificate := True;
   {$ENDIF}
 end;
+
+procedure TransportSecurityTestQueueServerNonApplicationRecord(
+  var AConnection: TTransportSecurityConnection);
+{$IFDEF TRANSPORT_SECURITY_OPENSSL}
+var
+  Data: TOpenSSLServerData;
+  DoHandshake: TOpenSSLDoHandshake;
+  KeyUpdate: TOpenSSLKeyUpdate;
+begin
+  if AConnection.Backend <> TSB_OPENSSL_SERVER then
+    raise ETransportSecurityError.Create(
+      'Expected an active OpenSSL server connection');
+  Data := OpenSSLServerData(AConnection);
+  if not Assigned(Data) or not Data.HandshakeDone then
+    raise ETransportSecurityError.Create(
+      'OpenSSL server handshake is not complete');
+  KeyUpdate := TOpenSSLKeyUpdate(GetProcedureAddress(SSLLibHandle,
+    'SSL_key_update'));
+  DoHandshake := TOpenSSLDoHandshake(GetProcedureAddress(SSLLibHandle,
+    'SSL_do_handshake'));
+  if not Assigned(KeyUpdate) or not Assigned(DoHandshake) then
+    raise ETransportSecurityError.Create(
+      'OpenSSL runtime does not provide SSL_key_update');
+  if KeyUpdate(Data.SSL, 0) <> 1 then
+    raise ETransportSecurityError.Create('SSL_key_update failed');
+  if DoHandshake(Data.SSL) <> 1 then
+    raise ETransportSecurityError.Create(
+      'SSL_do_handshake after key update failed');
+  if not CollectOpenSSLServerCiphertext(Data) then
+    raise ETransportSecurityError.Create(
+      'Failed to collect OpenSSL KeyUpdate ciphertext');
+end;
+{$ELSE}
+{$IFDEF TRANSPORT_SECURITY_SCHANNEL_SERVER}
+var
+  BufferDescriptor: TSecBufferDesc;
+  Buffers: array[0..3] of TSecBuffer;
+  Data: TSChannelServerData;
+  MessageLength: Integer;
+  Status: SECURITY_STATUS;
+begin
+  if AConnection.Backend <> TSB_SCHANNEL_SERVER then
+    raise ETransportSecurityError.Create(
+      'Expected an active SChannel server connection');
+  Data := SChannelServerData(AConnection);
+  if not Assigned(Data) or not Data.HandshakeDone then
+    raise ETransportSecurityError.Create(
+      'SChannel server handshake is not complete');
+  if SChannelServerPendingCiphertext(Data) > 0 then
+    raise ETransportSecurityError.Create(
+      'Drain pending SChannel server ciphertext first');
+  MessageLength := Integer(Data.StreamSizes.cbHeader) +
+    Integer(Data.StreamSizes.cbTrailer);
+  SetLength(Data.RecordBuffer, MessageLength);
+  Data.RecordOffset := 0;
+  FillChar(Buffers, SizeOf(Buffers), 0);
+  Buffers[0].BufferType := SECBUFFER_STREAM_HEADER;
+  Buffers[0].cbBuffer := Data.StreamSizes.cbHeader;
+  Buffers[0].pvBuffer := @Data.RecordBuffer[0];
+  Buffers[1].BufferType := SECBUFFER_DATA;
+  Buffers[1].cbBuffer := 0;
+  Buffers[1].pvBuffer := @Data.RecordBuffer[Data.StreamSizes.cbHeader];
+  Buffers[2].BufferType := SECBUFFER_STREAM_TRAILER;
+  Buffers[2].cbBuffer := Data.StreamSizes.cbTrailer;
+  Buffers[2].pvBuffer := @Data.RecordBuffer[Data.StreamSizes.cbHeader];
+  Buffers[3].BufferType := SECBUFFER_EMPTY;
+  FillChar(BufferDescriptor, SizeOf(BufferDescriptor), 0);
+  BufferDescriptor.ulVersion := SECBUFFER_VERSION;
+  BufferDescriptor.cBuffers := 4;
+  BufferDescriptor.pBuffers := @Buffers[0];
+  Status := EncryptMessage(@Data.Context, 0, @BufferDescriptor, 0);
+  if Status <> SEC_E_OK then
+  begin
+    SetLength(Data.RecordBuffer, 0);
+    Data.RecordOffset := 0;
+    raise ETransportSecurityError.CreateFmt(
+      'EncryptMessage for empty TLS record failed: 0x%x', [LongWord(Status)]);
+  end;
+  MessageLength := Integer(Buffers[0].cbBuffer) +
+    Integer(Buffers[1].cbBuffer) + Integer(Buffers[2].cbBuffer);
+  SetLength(Data.RecordBuffer, MessageLength);
+  if not FlushSChannelServerRecord(Data) then
+    raise ETransportSecurityError.Create(
+      'SChannel server output buffer is full');
+end;
+{$ELSE}
+begin
+  raise ETransportSecurityError.Create(
+    'Non-application record test seam is not supported on this backend');
+end;
+{$ENDIF}
+{$ENDIF}
 {$ENDIF}
 {$ENDIF}
 
@@ -10318,6 +10426,12 @@ procedure TransportSecurityTestResetSecureTransportTrustPasses;
 begin
   SecureTransportTestAnchorPassFetch := tstnfNotEvaluated;
   SecureTransportTestFallbackPassFetch := tstnfNotEvaluated;
+end;
+
+procedure TransportSecurityTestSetSecureTransportMaxReadBytes(
+  const AMaxBytes: PtrUInt);
+begin
+  SecureTransportTestMaxReadBytes := AMaxBytes;
 end;
 
 procedure TransportSecurityTestSecureTransportTrustPasses(
