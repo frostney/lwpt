@@ -21,6 +21,7 @@ uses
   LWPT.ObjectStore,
   LWPT.ProducerLease,
   TestingPascalLibrary,
+  Tests.ProcessSupport,
   Tests.Scratch;
 
 type
@@ -86,58 +87,6 @@ type
     procedure TestUntrackedBytesAreMeasuredWithinOneBand;
     procedure TestEvictionStopsAtLowWaterAndRepairKeepsLedger;
   end;
-
-{$IFDEF UNIX}
-function CSetEnvironmentVariable(AName, AValue: PAnsiChar;
-  AOverwrite: LongInt): LongInt; cdecl;
-  {$IFDEF LINUX}
-  external 'c' name 'setenv';
-  {$ELSE}
-  external name 'setenv';
-  {$ENDIF}
-function CUnsetEnvironmentVariable(AName: PAnsiChar): LongInt; cdecl;
-  {$IFDEF LINUX}
-  external 'c' name 'unsetenv';
-  {$ELSE}
-  external name 'unsetenv';
-  {$ENDIF}
-{$ENDIF}
-
-procedure SetProcessEnvironment(const AName, AValue: string);
-{$IFDEF UNIX}
-var
-  Name, Value: AnsiString;
-{$ENDIF}
-{$IFDEF MSWINDOWS}
-var
-  Name, Value: UnicodeString;
-{$ENDIF}
-begin
-  {$IFDEF UNIX}
-  Name := AnsiString(AName);
-  Value := AnsiString(AValue);
-  if AValue = '' then
-  begin
-    if CUnsetEnvironmentVariable(PAnsiChar(Name)) <> 0 then
-      raise Exception.Create('failed to clear ' + AName);
-  end
-  else if CSetEnvironmentVariable(PAnsiChar(Name), PAnsiChar(Value), 1) <> 0
-    then
-    raise Exception.Create('failed to set ' + AName);
-  {$ENDIF}
-  {$IFDEF MSWINDOWS}
-  Name := UnicodeString(AName);
-  Value := UnicodeString(AValue);
-  if AValue = '' then
-  begin
-    if not Windows.SetEnvironmentVariableW(PWideChar(Name), nil) then
-      raise Exception.Create('failed to clear ' + AName);
-  end
-  else if not Windows.SetEnvironmentVariableW(PWideChar(Name),
-    PWideChar(Value)) then
-    raise Exception.Create('failed to set ' + AName);
-  {$ENDIF}
-end;
 
 procedure TCacheLifecycleContract.TestRepairRebuildsSemanticallyCorruptIndex;
 var

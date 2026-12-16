@@ -68,6 +68,10 @@ type
     Job Object or process group still ran; see OwnedChildSurvivors. }
   EChildProcessSurvivors = class(Exception);
 
+{ Change the live environment in the test process. Use this only in
+  isolated test programs, restoring the original setting in teardown. }
+procedure SetProcessEnvironment(const AName, AValue: string);
+
 function ProcessIsRunning(const APID: Integer): Boolean;
 { ProcessIsRunning that treats an exited process as gone even before its
   parent reaps it: on Linux a process in state Z or X (procfs) no longer
@@ -257,6 +261,58 @@ uses
   {$IFDEF MSWINDOWS}
   Windows
   {$ENDIF};
+
+{$IFDEF UNIX}
+function CSetEnvironmentVariable(AName, AValue: PAnsiChar;
+  AOverwrite: LongInt): LongInt; cdecl;
+  {$IFDEF LINUX}
+  external 'c' name 'setenv';
+  {$ELSE}
+  external name 'setenv';
+  {$ENDIF}
+function CUnsetEnvironmentVariable(AName: PAnsiChar): LongInt; cdecl;
+  {$IFDEF LINUX}
+  external 'c' name 'unsetenv';
+  {$ELSE}
+  external name 'unsetenv';
+  {$ENDIF}
+{$ENDIF}
+
+procedure SetProcessEnvironment(const AName, AValue: string);
+{$IFDEF UNIX}
+var
+  Name, Value: AnsiString;
+{$ENDIF}
+{$IFDEF MSWINDOWS}
+var
+  Name, Value: UnicodeString;
+{$ENDIF}
+begin
+  {$IFDEF UNIX}
+  Name := AnsiString(AName);
+  Value := AnsiString(AValue);
+  if AValue = '' then
+  begin
+    if CUnsetEnvironmentVariable(PAnsiChar(Name)) <> 0 then
+      raise Exception.Create('failed to clear ' + AName);
+  end
+  else if CSetEnvironmentVariable(PAnsiChar(Name), PAnsiChar(Value), 1) <> 0
+    then
+    raise Exception.Create('failed to set ' + AName);
+  {$ENDIF}
+  {$IFDEF MSWINDOWS}
+  Name := UnicodeString(AName);
+  Value := UnicodeString(AValue);
+  if AValue = '' then
+  begin
+    if not Windows.SetEnvironmentVariableW(PWideChar(Name), nil) then
+      raise Exception.Create('failed to clear ' + AName);
+  end
+  else if not Windows.SetEnvironmentVariableW(PWideChar(Name),
+    PWideChar(Value)) then
+    raise Exception.Create('failed to set ' + AName);
+  {$ENDIF}
+end;
 
 {$IFDEF MSWINDOWS}
 const

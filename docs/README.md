@@ -112,6 +112,7 @@ Building, testing, and releasing LWPT itself. Landing page: [`contributor/`](./c
 | Spike | Topic |
 | --- | --- |
 | [`http-registry-spike.md`](./spikes/http-registry-spike.md) | The removed spike consumer, preserved as prior art for the self-hosted registry that shipped under [issue #29](https://github.com/frostney/lwpt/issues/29) ([ADR-0043](./adr/0043-self-hosted-registry-origin.md), [ADR-0051](./adr/0051-registry-dependency-sources.md)) |
+| [`unit-reuse.md`](./spikes/unit-reuse.md) | Test-only FPC unit reuse, correctness checks and the measured cost of tracing compiler reads. |
 
 ## Conventions
 
