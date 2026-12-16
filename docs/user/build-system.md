@@ -127,6 +127,11 @@ actually reads. Keep running the full checks. See
 
 ## Inspect the impact of a change
 
+**Before upgrading**, rename any existing `[affected]` task and update its
+callers. Use a name such as `[check-changes]`. The new command reserves
+every spelling of that name, including `[Affected]`, when any command
+loads the manifest.
+
 `lwpt affected` reports which programs may read a changed source file
 and which targets to run. Without selectors it inspects manifest builds
 and runnable tests. Give it the same build names, test selectors or

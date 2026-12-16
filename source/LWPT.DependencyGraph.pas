@@ -53,6 +53,8 @@ type
   end;
 
 function DependencyPath(const APath: string): string;
+function EffectiveIncludeName(const AEdge: TLWPTDependencyEdge): string;
+function HasPathAlias(const APath: string): Boolean;
 
 implementation
 
@@ -118,6 +120,22 @@ end;
 function TLWPTDependencyIndex.Display(const AFull: string): string;
 begin
   Result := RelativeTo(FRoot, AFull);
+end;
+
+function HasPathAlias(const APath: string): Boolean;
+var
+  Path, Parent, Root: string;
+begin
+  Root := ExcludeTrailingPathDelimiter(GetCurrentDir);
+  Path := ExcludeTrailingPathDelimiter(ExpandFileName(APath));
+  while (Path <> '') and (Path <> Root) do
+  begin
+    if IsDirSymlinkOrJunction(Path) then Exit(True);
+    Parent := ExtractFileDir(Path);
+    if Parent = Path then Break;
+    Path := Parent;
+  end;
+  Result := False;
 end;
 
 function SortedNames: TStringList;
@@ -279,7 +297,7 @@ begin
   Key := ParseKey(APath, AFragment, AInclude);
   if FVisited.IndexOf(Key) >= 0 then Exit;
   { Keep distinct spellings for relative includes and flag filesystem aliases. }
-  if IsDirSymlinkOrJunction(APath) or IsDirSymlinkOrJunction(ExtractFileDir(APath)) then
+  if HasPathAlias(APath) then
     Warn(FIndex.Display(APath) + ': filesystem alias');
   FVisited.Add(Key);
   FFiles.Add(FIndex.Display(APath));
@@ -372,6 +390,14 @@ begin
   Result := '';
 end;
 
+function EffectiveIncludeName(const AEdge: TLWPTDependencyEdge): string;
+begin
+  Result := AEdge.Reference.Name;
+  if Copy(ExtractFileName(Result), 1, 1) = '*' then
+    Result := ExtractFilePath(Result) + ChangeFileExt(ExtractFileName(AEdge.Source),
+      ExtractFileExt(Result));
+end;
+
 function TLWPTDependencyTrace.FindInclude(var AEdge: TLWPTDependencyEdge; const AFrom: string): string;
 const
   Extensions: array[0..3] of string = ('', '.inc', '.pp', '.pas');
@@ -379,12 +405,9 @@ var
   Directory, Ext, Name, Local: string;
 begin
   Result := '';
-  Name := AEdge.Reference.Name;
+  Name := EffectiveIncludeName(AEdge);
   if Name = '' then Exit;
   Local := ExtractFileDir(AFrom);
-  if Copy(ExtractFileName(Name), 1, 1) = '*' then
-    Name := ExtractFilePath(Name) + ChangeFileExt(ExtractFileName(AEdge.Source),
-      ExtractFileExt(Name));
   { Try the literal name along the entire path before inferring an extension. }
   for Ext in Extensions do
   begin

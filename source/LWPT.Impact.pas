@@ -36,6 +36,7 @@ uses
   SysUtils,
 
   LWPT.Analysis.References,
+  LWPT.Command.Common,
   LWPT.UnitVariants;
 
 function Listed(const APath: string; const AFiles: array of string): Boolean;
@@ -45,6 +46,19 @@ begin
   for Name in AFiles do
     if SameText(Name, APath) then Exit(True);
   Result := False;
+end;
+
+{ A case-insensitive possibility is enough for a recommendation.
+  Only name a reader that has that spelling or the same file identity. }
+function ReaderFile(const APath: string; const AFiles: array of string): string;
+var
+  Name: string;
+begin
+  for Name in AFiles do
+    if APath = Name then Exit(Name);
+  for Name in AFiles do
+    if SameText(APath, Name) and PathsReferToSameObject(APath, Name) then Exit(Name);
+  Result := '';
 end;
 
 function Within(const APath, ADirectory: string): Boolean;
@@ -69,6 +83,8 @@ begin
   if APattern = '' then Exit(False);
   Pattern := CanonicalPathGlob(APattern);
   while Copy(Pattern, 1, 2) = './' do Delete(Pattern, 1, 2);
+  if not PatternHasGlob(Pattern) then
+    Exit(Within(APath, DependencyPath(Pattern)));
   Result := Within(APath, Pattern) or MatchPathGlob(APath, Pattern)
     or MatchPathGlob(LowerCase(APath), LowerCase(Pattern));
 end;
@@ -83,8 +99,13 @@ begin
     if (Length(Hook.Inputs) = 0) or (Hook.Output = '') then
       Exit('hook inputs are unbounded');
     if SameText(DependencyPath(Hook.Output), APath) then Exit('generated output');
+    if Matches(APath, Hook.Runnable.Command) then Exit('hook command');
     for Pattern in Hook.Inputs do
+    begin
+      if PatternHasGlob(Pattern) and (Pos('/../', '/' + CanonicalPathGlob(Pattern)
+        + '/') > 0) then Exit('hook inputs are unbounded');
       if Matches(APath, Pattern) then Exit('hook input');
+    end;
   end;
   Result := '';
 end;
@@ -97,8 +118,10 @@ var
   Member: TWorkspace;
 begin
   if SameText(APath, MANIFEST_FILE) or SameText(APath, LOCKFILE)
-    or SameText(APath, CFG_FILE) then Exit('project configuration');
-  if Within(APath, MODULES_DIR) then Exit('installed dependency');
+    or SameText(APath, CFG_FILE) or SameText(APath, DependencyPath(
+      ResolveCfgFile(AManifest))) then Exit('project configuration');
+  if Within(APath, DependencyPath(ResolveModulesDir(AManifest))) then
+    Exit('installed dependency');
   for Name in AExtra do
     if Matches(APath, Name) then Exit('extra input');
   for Dependency in AManifest.Deps do
@@ -108,7 +131,13 @@ begin
       if Within(APath, Name) then Exit('local dependency');
     end;
   for Member in AManifest.Workspaces do
+  begin
     if Within(APath, DependencyPath(Member.Path)) then Exit('workspace input');
+    for Dependency in Member.Deps do
+      if (Dependency.SrcKind = skLocal)
+        and Within(APath, DependencyPath(Dependency.SrcLocator)) then
+        Exit('workspace dependency');
+  end;
   for Pattern in AManifest.WorkspaceIncludes do
     if Matches(APath, Pattern + '/**') or Matches(APath, Pattern) then
       Exit('workspace discovery');
@@ -150,6 +179,9 @@ var
   Edge: TLWPTDependencyEdge;
   IsUnit, IsInclude: Boolean;
 begin
+  { The previous expansion can include directories that no longer
+    exist. The current graph cannot rule out a lost search candidate. }
+  if AStructural and AGraph.Inputs.View.Search.Wildcard then Exit(True);
   Directory := ExtractFileDir(APath);
   if Directory = '' then Directory := '.';
   Name := ExtractFileName(APath);
@@ -175,8 +207,12 @@ begin
         for Search in AGraph.Inputs.View.Paths do
           if SameText(DependencyPath(Search), Directory) then Exit(True);
     end
-    else if not SameText(Wanted, Name) and not (IsInclude
-      and (ExtractFileExt(Wanted) = '') and SameText(Wanted, Stem)) then Continue;
+    else
+    begin
+      Wanted := ExtractFileName(NativePath(EffectiveIncludeName(Edge)));
+      if not SameText(Wanted, Name) and not (IsInclude
+        and (ExtractFileExt(Wanted) = '') and SameText(Wanted, Stem)) then Continue;
+    end;
     if Listed(Directory, Edge.Searched) then Exit(True);
   end;
   Result := False;
@@ -186,8 +222,16 @@ function UnobservedInputs(const AManifest: TManifest;
   const AExtra: LWPT.Core.TStringArray): string;
 var
   Dependency: TDependency;
+  Member: TWorkspace;
   Pattern: string;
 begin
+  if Outside(DependencyPath(ResolveModulesDir(AManifest)))
+    or Outside(DependencyPath(ResolveCfgFile(AManifest))) then
+    Exit('project state outside the Git diff');
+  for Member in AManifest.Workspaces do
+    for Dependency in Member.Deps do
+      if (Dependency.SrcKind = skLocal) and Outside(DependencyPath(Dependency.SrcLocator))
+        then Exit('workspace dependency outside the Git diff');
   for Pattern in AExtra do
     if Outside(DependencyPath(Pattern)) then Exit('extra input outside the Git diff');
   for Dependency in AManifest.Deps do
@@ -228,10 +272,10 @@ begin
   Last := High(AGraph.Edges);
   SetLength(Result, 1);
   Result[0] := Next;
-  while not SameText(Next, AGraph.Inputs.Entry) do
+  while Next <> AGraph.Inputs.Entry do
   begin
     J := 0;
-    while (J <= Last) and not SameText(AGraph.Edges[J].Resolved, Next) do Inc(J);
+    while (J <= Last) and (AGraph.Edges[J].Resolved <> Next) do Inc(J);
     if J > Last then Break;
     Next := AGraph.Edges[J].Source;
     Last := J - 1;
@@ -301,11 +345,17 @@ var
     end;
     for J := 0 to High(AGraphs) do
     begin
-      if (Result.Items[J].Reader.Reason = '') and Listed(APath, AGraphs[J].Files) then
+      if Result.Items[J].Reader.Reason = '' then
       begin
-        Result.Items[J].Reader.Reason := 'source dependency';
-        Result.Items[J].Reader.Path := APath;
-        Result.Items[J].Reader.Via := ReasonChain(AGraphs[J], APath);
+        Reason := ReaderFile(APath, AGraphs[J].Files);
+        if Reason <> '' then
+        begin
+          Result.Items[J].Reader.Reason := 'source dependency';
+          Result.Items[J].Reader.Path := APath;
+          Result.Items[J].Reader.Via := ReasonChain(AGraphs[J], Reason);
+        end
+        else if Listed(APath, AGraphs[J].Files) then
+          FallBack('possible file alias', APath);
       end;
       if Result.Fallback <> '' then Continue;
       Reason := GraphInput(AManifest, AGraphs[J], APath);
@@ -331,10 +381,10 @@ begin
   for I := 0 to High(AGraphs) do
   begin
     if Result.Fallback <> '' then Break;
-    if Length(AGraphs[I].Uncertainties) <> 0 then
-      FallBack(AGraphs[I].Uncertainties[0], AGraphs[I].Inputs.Entry)
-    else if AChanges.FromGit and WiderScope(AGraphs[I]) then
-      FallBack('search outside the Git diff', AGraphs[I].Inputs.Entry);
+    if AChanges.FromGit and WiderScope(AGraphs[I]) then
+      FallBack('search outside the Git diff', AGraphs[I].Inputs.Entry)
+    else if (Length(AChanges.Items) > 0) and (Length(AGraphs[I].Uncertainties) <> 0) then
+      FallBack(AGraphs[I].Uncertainties[0], AGraphs[I].Inputs.Entry);
   end;
   if (Length(AChanges.Items) = 0) and (Result.Fallback = '') then Exit;
   for I := 0 to High(AGraphs) do

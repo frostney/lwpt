@@ -10,8 +10,9 @@
 
 Implemented for [#490](https://github.com/frostney/lwpt/issues/490).
 The [build guide](../user/build-system.md#inspect-the-impact-of-a-change)
-shows both input formats. Rename any existing `[affected]` run task and its
-callers before adopting this command.
+shows the input formats. Before upgrading, rename any existing `[affected]`
+task and update its callers. Command names are reserved regardless of case
+when the manifest loads, including for unrelated commands.
 
 ## Context
 

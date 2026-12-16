@@ -4,12 +4,11 @@ program HealthGit.E2E.Test;
 {$mode delphi}{$H+}
 
 uses
-  Process,
   SysUtils,
 
   TestingPascalLibrary,
   Tests.LwptSubprocess,
-  Tests.ProcessSupport,
+  Tests.GitFixture,
   Tests.Scratch;
 
 type
@@ -33,26 +32,8 @@ type
   end;
 
 procedure THealthGitE2E.RunGit(const AArguments: array of string);
-var
-  ArgumentIndex, GitExitCode: Integer;
-  ProcessInstance: TProcess;
 begin
-  ProcessInstance := TProcess.Create(nil);
-  try
-    ProcessInstance.Executable := 'git';
-    ProcessInstance.Parameters.Add('-C');
-    ProcessInstance.Parameters.Add(FGitRoot);
-    for ArgumentIndex := Low(AArguments) to High(AArguments) do
-      ProcessInstance.Parameters.Add(AArguments[ArgumentIndex]);
-    ProcessInstance.Execute;
-    GitExitCode := FinishChild(ProcessInstance,
-      CHILD_COMPLETION_TIMEOUT_MILLISECONDS, 'git');
-    if GitExitCode <> 0 then
-      raise Exception.CreateFmt('git command failed with exit %d',
-        [GitExitCode]);
-  finally
-    ProcessInstance.Free;
-  end;
+  GitFixtureCommand(FGitRoot, AArguments);
 end;
 
 procedure THealthGitE2E.WriteManifest(const ARoot: string;
@@ -98,10 +79,7 @@ begin
     'unit Demo; interface implementation '#10
     + 'procedure Work; begin if A then B; end; end.');
 
-  RunGit(['init']);
-  RunGit(['config', 'user.name', 'LWPT Test']);
-  RunGit(['config', 'user.email', 'lwpt-test@example.invalid']);
-  RunGit(['config', 'commit.gpgSign', 'false']);
+  InitGitFixture(FGitRoot);
   RunGit(['add', '.']);
   RunGit(['commit', '-m', 'initial']);
   WriteTextFile(FGitRoot + '/source/changed.pas',
@@ -177,19 +155,8 @@ begin
 end;
 
 procedure THealthGitE2E.AfterAll;
-{$IFDEF MSWINDOWS}
-var
-  Output: string;
-{$ENDIF}
 begin
-  { Git for Windows marks loose objects read-only. Limit the attribute
-    change to this suite's private repository before removing it. }
-  {$IFDEF MSWINDOWS}
-  if DirectoryExists(FGitRoot + '/.git/objects') then
-    if RunChildCommand(FGitRoot, 'attrib.exe',
-        ['-R', '.git\objects\*', '/S'], Output) <> 0 then
-      raise Exception.Create('cannot clean fixture Git objects: ' + Output);
-  {$ENDIF}
+  CleanGitFixture(FGitRoot);
   RecursiveDelete(FGitRoot);
   RecursiveDelete(FNonGitRoot);
 end;

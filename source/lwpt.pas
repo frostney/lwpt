@@ -1147,7 +1147,8 @@ begin
     AffectedOpts[8] := TFlagOption.Create('json', 'Print one versioned JSON object');
     Registry.Add(TSubcommand.Create('affected',
       'Explain compiler readers and suggest targets for changed paths',
-      '[entry|test|file...] (--changed PATH | --stdin | --base REF [--head REF])'
+      '[entry|test|file...] (--changed PATH | --added PATH | --deleted PATH'
+      + ' | --renamed OLD=NEW | --stdin | --base REF [--head REF])'
       + ' [--extra-inputs GLOB] [--json]', @HandleAffected, AffectedOpts));
 
     SetLength(FormatOpts, 1);

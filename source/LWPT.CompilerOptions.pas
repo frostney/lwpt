@@ -26,6 +26,7 @@ type
   PLWPTOptionContents = ^TStringArray;
   TLWPTOptionFiles = record
     Names, States, Contents: TStringArray;
+    Unbounded: string;
   end;
   TLWPTConfiguration = record
     Name: string;
@@ -38,7 +39,8 @@ type
     { Advisory readers distinguish a failed read from empty content
       and record resolution options they cannot model. }
     Unreadable, Unsupported: string;
-    Installed: Boolean;
+    Installed, Wildcard: Boolean;
+    LinkPaths: TStringArray;
   end;
 
 function HasConfigurationDirectives(const ALines: TStrings): Boolean;
@@ -533,10 +535,21 @@ var
     if (Copy(AOption, 1, 3) = '-FN') or (Copy(AOption, 1, 3) = '-Fa') then
       Search.Unsupported := 'compiler unit namespace or alias';
     Flag := SearchFlag(AOption);
-    if (Flag <> '-Fu') and (Flag <> '-Fi') and (Flag <> '-I') then Exit;
+    if (Flag <> '-Fu') and (Flag <> '-Fi') and (Flag <> '-I')
+      and (Flag <> '-Fo') and (Flag <> '-Fl') then Exit;
     Paths := nil;
     Unbounded := False;
     Operand := ExpandedOption(ARequest, Copy(AOption, Length(Flag) + 1, MaxInt), Unbounded);
+    if (Flag = '-Fo') or (Flag = '-Fl') then
+    begin
+      AppendSearchEntries(Operand, Flag = '-Fl', False, nil, Paths, Unbounded);
+      if Unbounded or (Pos('=', Operand) > 0) then
+        Uncertain('dynamic link search path')
+      else
+        for Path in Paths do Append(Search.LinkPaths, Path);
+      Exit;
+    end;
+    if Pos('*', Operand) > 0 then Search.Wildcard := True;
     AppendSearchEntries(Operand, False, True, nil, Paths, Unbounded, True);
     if Unbounded then
     begin

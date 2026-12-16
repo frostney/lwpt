@@ -95,6 +95,8 @@ begin
     Args := ARequest.Inputs.ExtraArguments;
   end;
   Files := CaptureCompilerOptions(GetCurrentDir, Args, ARequest);
+  if (AInputs.Uncertain = '') and (Files.Unbounded <> '') then
+    AInputs.Uncertain := 'unbounded compiler input ' + Files.Unbounded;
   for Name in Files.Names do
     if not SameFileName(ExpandFileName(Name), ExpandFileName(AOptions.ConfigurationFile)) then
       Append(AInputs.Configurations, DependencyPath(Name));
@@ -127,6 +129,8 @@ begin
     AInputs.View.Paths := Effective.Paths;
     AInputs.View.Search := Effective.Search;
   end;
+  for Name in AInputs.View.Search.LinkPaths do
+    Append(AInputs.CompilerInputs, DependencyPath(Name));
   if AInputs.View.Search.Unreadable <> '' then
     raise ELWPTError.Create('cannot read compiler configuration '
       + AInputs.View.Search.Unreadable);
