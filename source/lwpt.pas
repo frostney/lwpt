@@ -921,13 +921,15 @@ begin
   Result := 0;
 end;
 
-procedure AddListingUsage(const AName, ASelectors: string);
+procedure AddListingUsage(const AName, ASelectors: string;
+  const AExecutionTail: string = '');
 var Command: TSubcommand;
 begin
   { Registration appends shared execution flags, including --silent.
     Wrap that complete form so none of them apply to listing. }
   Command := Registry.Find(AName);
-  Command.UsageArg := ASelectors + ' [--list [--json] | ' + Command.UsageArg + ']';
+  Command.UsageArg := ASelectors + ' [--list [--json] | '
+    + Command.UsageArg + AExecutionTail + ']';
 end;
 
 { --- registration -------------------------------------------------------- }
@@ -1023,9 +1025,9 @@ begin
     Registry.Add(TSubcommand.Create('build',
       'Compile manifest build entries',
       '[--mode dev|release] [--clean] [--jobs N] [--verbose] '
-        + '[--no-cache] [--run [-- args...]]',
+        + '[--no-cache]',
       @HandleBuild, BuildOpts));
-    AddListingUsage('build', '[entry...]');
+    AddListingUsage('build', '[entry...]', ' [--run [-- args...]]');
 
     SetLength(FormatOpts, 1);
     FormatOpts[0] := TFlagOption.Create('check',

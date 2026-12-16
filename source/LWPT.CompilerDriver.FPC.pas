@@ -41,7 +41,7 @@ type
       const AVersionConstraint: string = '*');
     destructor Destroy; override;
     function SearchesProjectRoot: Boolean; override;
-    function ConfiguredTarget: TLWPTTarget;
+    function ConfiguredTarget: TLWPTTarget; override;
     function DefaultArtifactOS(const ADefault: TLWPTTarget): string; override;
     function CompilerID: string; override;
     function VersionConstraint: string; override;

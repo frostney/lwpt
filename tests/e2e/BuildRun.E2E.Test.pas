@@ -158,6 +158,17 @@ end;
 procedure TLWPTBuildRun.TestInvalidSelection;
 var
   Run: TLwptResult;
+
+  procedure RejectConditional(const AFirst, ASecond: string);
+  begin
+    WriteTextFile(FRoot + '/src/main.pas',
+      '{$IFDEF AS_APP}'#10 + AFirst + ' demo;'#10'{$ELSE}'#10
+      + ASecond + ' demo;'#10'{$ENDIF}'#10'begin end.');
+    Run := RunLwpt(['build', 'app', '--run'], FRoot);
+    NoLaunch(Run);
+    if Pos('unconditional', Run.Stderr) = 0 then Fail(Run.Stdout + Run.Stderr);
+  end;
+
 begin
   Install(Graph);
   NoLaunch(RunLwpt(['build', '--run'], FRoot));
@@ -165,7 +176,9 @@ begin
   NoLaunch(RunLwpt(['build', 'app', '--list', '--run'], FRoot));
   NoLaunch(RunLwpt(['build', 'absent', '--run'], FRoot));
   Run := RunLwpt(['build', 'app', '--run'], FRoot,
-    ['FPC_TARGET_CPU=x86_64', 'FPC_TARGET_OS=other']);
+    ['FPC_TARGET_CPU=x86_64', 'FPC_TARGET_OS=other',
+     UpperCase(FTool) + '_SESSION_DIR=' + FRoot + '/unused-sessions']);
+  Expect<Boolean>(DirectoryExists(FRoot + '/unused-sessions')).ToBe(False);
   NoLaunch(Run);
   if Pos('host executable', Run.Stderr) = 0 then Fail(Run.Stdout + Run.Stderr);
   Expect<Boolean>(FileExists(ExpectedExe(FRoot + '/build/tools'))).ToBe(False);
@@ -191,6 +204,15 @@ begin
   Run := RunLwpt(['build', 'app', '--run'], FRoot);
   NoLaunch(Run);
   if Pos('found unit', Run.Stderr) = 0 then Fail(Run.Stdout + Run.Stderr);
+  RejectConditional('library', 'program');
+  RejectConditional('program', 'library');
+  {$IFDEF UNIX}
+  Expect<Boolean>(DeleteFile(FRoot + '/src/main.pas')).ToBe(True);
+  Expect<Integer>(FpMkFifo(PChar(FRoot + '/src/main.pas'), &600)).ToBe(0);
+  Run := RunLwpt(['build', 'app', '--run'], FRoot, [], 10000);
+  NoLaunch(Run);
+  if Pos('regular file', Run.Stderr) = 0 then Fail(Run.Stdout + Run.Stderr);
+  {$ENDIF}
   Expect<Boolean>(FileExists(ExpectedExe(FRoot + '/build/public'))).ToBe(False);
 end;
 

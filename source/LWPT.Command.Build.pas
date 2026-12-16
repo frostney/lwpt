@@ -87,7 +87,6 @@ uses
   LWPT.Command.Common,
   LWPT.Command.Selection,
   LWPT.CompilerDriver,
-  LWPT.CompilerDriver.FPC,
   LWPT.Observability,
   LWPT.ProducerLease,
   LWPT.ProgressReporter,
@@ -651,11 +650,11 @@ var
   Target: TLWPTTarget;
 begin
   if AEntry.HasTarget then RequireHostTarget(AEntry.Target)
-  else if ADriver is TLWPTFPCCompilerDriver then
+  else
   begin
     { Check only declared dimensions. The eventual compiler probe belongs
       to the worker lease after prerequisites and setup have finished. }
-    Target := TLWPTFPCCompilerDriver(ADriver).ConfiguredTarget;
+    Target := ADriver.ConfiguredTarget;
     if Target.OS = '' then Target.OS := Platform.GetBuildOS;
     if Target.Architecture = '' then
       Target.Architecture := Platform.GetBuildArch;
@@ -663,30 +662,35 @@ begin
   end;
 end;
 
-procedure CheckProgramSource(const ASource: string);
+procedure CheckProgramSource(const AProjectRoot, ASource: string);
 var
-  Lines: TStringList;
+  Content: string;
   Tokens: TLWPTPascalTokenArray;
   Token: TLWPTPascalToken;
+  Depth: Integer;
 begin
-  if (ASource = '') or not LongPathFileExists(ASource) then
+  if (ASource = '') or (CaptureInputFile(AProjectRoot, ASource, Content) = 'missing') then
     raise ELWPTError.CreateFmt('--run needs a program source at "%s"', [ASource]);
-  Lines := TStringList.Create;
-  try
-    LoadProtectedStrings(Lines, ASource);
-    Tokens := TokenizePascal(Lines.Text, ASource, False, True);
-    for Token in Tokens do
+  Tokens := TokenizePascal(Content, ASource, False, True);
+  Depth := 0;
+  for Token in Tokens do
+  begin
+    if Token.Kind = ptDirective then
     begin
-      if Token.Kind = ptDirective then Continue;
-      if SameText(Token.Text, 'unit') or SameText(Token.Text, 'library')
-        or SameText(Token.Text, 'package') then
-        raise ELWPTError.CreateFmt('--run needs a program, found %s in "%s"',
-          [Token.Text, ASource]);
-      { FPC accepts headerless programs. Leave the body to the driver. }
-      Break;
+      Inc(Depth, PascalConditionalDirectiveDelta(Token));
+      Continue;
     end;
-  finally
-    Lines.Free;
+    { Tokenization retains inactive branches. Never infer the executable
+      kind from just the first branch of a conditional declaration. }
+    if Depth <> 0 then
+      raise ELWPTError.CreateFmt(
+        '--run needs an unconditional program declaration in "%s"', [ASource]);
+    if SameText(Token.Text, 'unit') or SameText(Token.Text, 'library')
+      or SameText(Token.Text, 'package') then
+      raise ELWPTError.CreateFmt('--run needs a program, found %s in "%s"',
+        [Token.Text, ASource]);
+    { FPC accepts headerless programs. Leave the body to the driver. }
+    Break;
   end;
 end;
 
@@ -1793,6 +1797,14 @@ begin
       if Failed > 0 then Exit(1);
       if ARun then Receipt := TLWPTPublishedBuild.Create;
       ProjectRoot := ExtractFileDir(ExpandFileName(AManifestPath));
+      CompilerSelection := TLWPTCompilerSelection.Create(Man, ProjectRoot, ACompilerHost);
+      SetLength(EntryDrivers, Length(Man.BuildEntries));
+      for i := 0 to High(Man.BuildEntries) do
+        if Selected[i] then
+          EntryDrivers[i] := CompilerSelection.DriverFor(
+            Man.BuildEntries[i].CompilerProfile);
+      if ARun then
+        CheckConfiguredTarget(Man.BuildEntries[RunIndex], EntryDrivers[RunIndex]);
       if AUseCache then
         try
           Cache := TLWPTBuildCache.CreateDefault;
@@ -1806,14 +1818,7 @@ begin
               E.Message, '; building without it');
           end;
         end;
-      CompilerSelection := TLWPTCompilerSelection.Create(Man,
-        ExtractFileDir(ExpandFileName(AManifestPath)), ACompilerHost);
 
-  SetLength(EntryDrivers, Length(Man.BuildEntries));
-  for i := 0 to High(Man.BuildEntries) do
-    if Selected[i] then
-      EntryDrivers[i] := CompilerSelection.DriverFor(
-        Man.BuildEntries[i].CompilerProfile);
   SelectedCount := 0;
   for i := 0 to High(Selected) do
     if Selected[i] then Inc(SelectedCount);
@@ -1844,9 +1849,6 @@ begin
         EntryDrivers[i].SessionRoot := Session.SessionRoot;
         EntryDrivers[i].ProbeLogger := Session.WriteCompilerProbeLog;
       end;
-    { Reject a foreign target before hooks or prerequisites can run. }
-    if ARun then
-      CheckConfiguredTarget(Man.BuildEntries[RunIndex], EntryDrivers[RunIndex]);
     Reporter := TLWPTProgressReporter.Create(Session, lpsBuild, AVerbose);
     if AVerbose then
       WriteLn('build session: ', Session.SessionID, ' (',
@@ -1941,7 +1943,7 @@ begin
                 if i = RunIndex then
                 begin
                   RequireRunnableBuild(Plan.Request);
-                  CheckProgramSource(Plan.Request.Inputs.EntryPoint);
+                  CheckProgramSource(ProjectRoot, Plan.Request.Inputs.EntryPoint);
                 end;
                 Jobs[i] := TLWPTBuildJob.Create(AManifestPath, Man,
                   ManifestContentHash, Man.BuildEntries[i], Plan, ARelease, AClean,

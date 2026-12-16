@@ -22,12 +22,14 @@ type
     FPreviousFork: TProcessForkEvent;
     FEmpty: Char;
     FErrorPipe, FTerminalOwner: LongInt;
-    procedure FailToStart;
+    procedure SendStartup(const ACode: LongInt);
+    procedure FailToStart(const ACode: LongInt);
     procedure StartProgram(ASender: TObject);
   {$ENDIF}
   public
     procedure Execute; override;
     procedure RestoreTerminal;
+    procedure WaitForProgram;
   end;
 
   { The receipt need only survive construction. The caller owns the
@@ -55,6 +57,7 @@ implementation
 uses
   {$IFDEF UNIX}
   BaseUnix,
+  Unix,
   {$ENDIF}
   SysUtils,
 
@@ -80,42 +83,66 @@ function SetForegroundGroup(const ADescriptor, AGroup: LongInt): LongInt; cdecl;
   external name 'tcsetpgrp';
   {$ENDIF}
 
-function TransferTerminal(const AGroup: LongInt): Boolean;
+{ tcsetpgrp records its failure in libc, not the RTL syscall threadvar. }
+function TerminalErrno: PInteger; cdecl;
+  {$IFDEF LINUX}
+  external 'c' name '__errno_location';
+  {$ELSE}
+  external name '__error';
+  {$ENDIF}
+
+function TransferTerminal(const AGroup: LongInt): LongInt;
 var
   Blocked, Previous: SigSet_t;
 begin
-  { The caller can be in the background during either transfer. Block
-    SIGTTOU only on this thread and restore the mask before exec. }
+  { Block SIGTTOU only on this thread while changing the foreground. }
   FpSigEmptySet(Blocked);
   FpSigAddSet(Blocked, SIGTTOU);
-  if FpSigProcMask(SIG_BLOCK, @Blocked, @Previous) <> 0 then Exit(False);
-  Result := SetForegroundGroup(StdInputHandle, AGroup) = 0;
-  FpSigProcMask(SIG_SETMASK, @Previous, nil);
+  if FpSigProcMask(SIG_BLOCK, @Blocked, @Previous) <> 0 then Exit(FpGetErrNo);
+  Result := 0;
+  if SetForegroundGroup(StdInputHandle, AGroup) <> 0 then
+    Result := TerminalErrno^;
+  if (FpSigProcMask(SIG_SETMASK, @Previous, nil) <> 0) and (Result = 0) then
+    Result := FpGetErrNo;
 end;
 
-procedure TLWPTProgramProcess.FailToStart;
+procedure TLWPTProgramProcess.SendStartup(const ACode: LongInt);
 var
-  ErrorCode: LongInt;
+  Written: LongInt;
 begin
-  ErrorCode := FpGetErrno;
-  while FpWrite(FErrorPipe, ErrorCode, SizeOf(ErrorCode)) < 0 do
-    if FpGetErrno <> ESysEINTR then Break;
+  repeat
+    Written := FpWrite(FErrorPipe, ACode, SizeOf(ACode));
+  until (Written >= 0) or (FpGetErrno <> ESysEINTR);
+  if Written <> SizeOf(ACode) then FpExit(127);
+end;
+
+procedure TLWPTProgramProcess.FailToStart(const ACode: LongInt);
+begin
+  SendStartup(ACode);
   FpExit(127);
 end;
 
 procedure TLWPTProgramProcess.StartProgram(ASender: TObject);
+var
+  ErrorCode: LongInt;
 begin
   { TProcess has already set up the working directory and pipes. Preserve
     the tree runner's group and acknowledgement setup. Nothing after fork
     may allocate or take a lock. }
   if Assigned(FPreviousFork) then FPreviousFork(ASender);
-  if (FTerminalOwner > 0) and not TransferTerminal(FpGetpgrp) then
-    FailToStart;
+  if FTerminalOwner > 0 then
+  begin
+    ErrorCode := TransferTerminal(FpGetpgrp);
+    if ErrorCode <> 0 then FailToStart(ErrorCode);
+  end;
+  { EOF before this acknowledgement means the group setup callback
+    exited. After it, EOF signals successful close-on-exec. }
+  SendStartup(0);
   if Length(FVariables) = 0 then
     FpExecV(FArguments[0], @FArguments[0])
   else
     FpExecVE(FArguments[0], @FArguments[0], @FVariables[0]);
-  FailToStart;
+  FailToStart(FpGetErrNo);
 end;
 
 procedure TLWPTProgramProcess.Execute;
@@ -175,18 +202,22 @@ begin
     repeat
       Bytes := FpRead(Ready[0], ErrorCode, SizeOf(ErrorCode));
     until (Bytes >= 0) or (FpGetErrno <> ESysEINTR);
-    if Bytes <> 0 then
+    if (Bytes = SizeOf(ErrorCode)) and (ErrorCode = 0) then
     begin
-      if Bytes <> SizeOf(ErrorCode) then
-      begin
-        ErrorCode := ESysEIO;
-        Terminate(1);
-      end;
-      WaitOnExit;
-      RestoreTerminal;
-      raise EOSError.CreateFmt('could not execute "%s": %s',
-        [Executable, SysErrorMessage(ErrorCode)]);
+      repeat
+        Bytes := FpRead(Ready[0], ErrorCode, SizeOf(ErrorCode));
+      until (Bytes >= 0) or (FpGetErrno <> ESysEINTR);
+      if Bytes = 0 then Exit;
     end;
+    if Bytes <> SizeOf(ErrorCode) then
+    begin
+      ErrorCode := ESysEIO;
+      if Running then Terminate(1);
+    end;
+    if Running then WaitOnExit;
+    RestoreTerminal;
+    raise EOSError.CreateFmt('could not execute "%s": %s',
+      [Executable, SysErrorMessage(ErrorCode)]);
   finally
     FpClose(Ready[0]);
   end;
@@ -226,6 +257,52 @@ begin
   {$ENDIF}
 end;
 
+procedure TLWPTProgramProcess.WaitForProgram;
+{$IFDEF UNIX}
+var
+  Child, ChildStatus, ErrorCode: LongInt;
+{$ENDIF}
+begin
+  {$IFDEF UNIX}
+  if FTerminalOwner > 0 then
+  begin
+    { The child owns the terminal. A keyboard stop therefore stops its
+      group alone. Return the terminal to the launcher and stop it too,
+      letting the shell observe and resume the job in the usual way. }
+    while FRunning do
+    begin
+      Child := FpWaitPid(ProcessID, @ChildStatus, WUNTRACED);
+      if Child < 0 then
+      begin
+        if FpGetErrNo = ESysEINTR then Continue;
+        RaiseLastOSError;
+      end;
+      if not WIFSTOPPED(ChildStatus) then
+      begin
+        FExitCode := Cardinal(ChildStatus);
+        FRunning := False;
+        Exit;
+      end;
+      if ForegroundGroup(StdInputHandle) = ProcessID then
+      begin
+        ErrorCode := TransferTerminal(FTerminalOwner);
+        if ErrorCode <> 0 then RaiseLastOSError(ErrorCode);
+      end;
+      if FpKill(FpGetPID, SIGSTOP) <> 0 then RaiseLastOSError;
+      if ForegroundGroup(StdInputHandle) = FTerminalOwner then
+      begin
+        ErrorCode := TransferTerminal(ProcessID);
+        if ErrorCode <> 0 then RaiseLastOSError(ErrorCode);
+      end;
+      if (FpKill(-ProcessID, SIGCONT) <> 0) and (FpGetErrNo <> ESysESRCH) then
+        RaiseLastOSError;
+    end;
+    Exit;
+  end;
+  {$ENDIF}
+  if Running then WaitOnExit;
+end;
+
 constructor TLWPTRunningProgram.Create(const AReceipt: TLWPTPublishedBuild;
   const AArguments: array of string; const AOutput: TLWPTProcessOutputHandler);
 var
@@ -261,8 +338,14 @@ end;
 procedure TLWPTRunningProgram.Cancel;
 begin
   if not FStarted or FJoined then Exit;
-  if Assigned(FRunner) then FRunner.Cancel
-  else FTree.Terminate;
+  try
+    if Assigned(FRunner) then FRunner.CancelAndReap
+    else CancelProcessAndReap(FProcess, FTree);
+    FResult := NormalisedExitCode(FProcess);
+    FJoined := True;
+  finally
+    FProcess.RestoreTerminal;
+  end;
 end;
 
 function TLWPTRunningProgram.Running: Boolean;
@@ -280,7 +363,7 @@ begin
       FResult := FRunner.Communicate('', FOptions, CapturedOutput, CapturedError)
     else
     begin
-      if FProcess.Running then FProcess.WaitOnExit;
+      FProcess.WaitForProgram;
       FResult := NormalisedExitCode(FProcess);
     end;
     FJoined := True;
@@ -293,11 +376,7 @@ end;
 destructor TLWPTRunningProgram.Destroy;
 begin
   try
-    if FStarted and not FJoined then
-    begin
-      Cancel;
-      if FProcess.Running then FProcess.WaitOnExit;
-    end;
+    if FStarted and not FJoined then Cancel;
   finally
     if Assigned(FProcess) then FProcess.RestoreTerminal;
     FRunner.Free;

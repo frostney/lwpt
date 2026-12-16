@@ -1118,13 +1118,12 @@ begin
       BeginSilentChildOperation;
     end;
     try
-      if Assigned(ProcessRunner) then ProcessRunner.Start(ProcessOptions)
-      else ExecuteUnmanagedProcess(P);
       if Assigned(ProcessRunner) then
-        Result := ProcessRunner.Communicate('', ProcessOptions, CapturedOutput,
+        Result := ProcessRunner.Run('', ProcessOptions, CapturedOutput,
           CapturedError)
       else
       begin
+        ExecuteUnmanagedProcess(P);
         P.WaitOnExit;
         Result := NormalisedExitCode(P);
       end;
