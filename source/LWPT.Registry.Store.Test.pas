@@ -2082,7 +2082,7 @@ procedure TRegistryStoreContract.TestOversizedRecoveryDocument;
 var
   Store: TLWPTRegistryStore;
   Search: TSearchRec;
-  Path: string;
+  Path, ExpectedIndex: string;
   Data: TBytes;
   Run: TLwptResult;
 begin
@@ -2092,11 +2092,24 @@ begin
   finally
     Store.Free;
   end;
+  { Oversized derived indexes are rebuilt. A signed record is immutable
+    and the same damage must instead stop recovery. }
+  Path := IndexPath('example-lib');
+  ExpectedIndex := ReadBinaryFile(Path);
+  SetLength(Data, DefaultRegistryVerificationLimits.DocumentBytes + 1);
+  AtomicWriteBytes(Path, FScratch + '/tmp', Data);
+  Run := RunLwpt(['registry', 'verify', '--full', '--data-dir', FScratch]);
+  if Run.ExitCode <> 0 then Fail(Run.Stderr);
+  Expect<string>(ReadBinaryFile(Path)).ToBe(ExpectedIndex);
+  AtomicWriteBytes(Path, FScratch + '/tmp',
+    TEncoding.UTF8.GetBytes(StringOfChar('?', Length(ExpectedIndex))));
+  TLWPTRegistryStore.Create(FScratch).Free;
+  Expect<string>(ReadBinaryFile(Path)).ToBe(ExpectedIndex);
+
   Expect<Integer>(SysUtils.FindFirst(FScratch + '/records/sha256/*.toml',
     faAnyFile, Search)).ToBe(0);
   Path := FScratch + '/records/sha256/' + Search.Name;
   SysUtils.FindClose(Search);
-  SetLength(Data, DefaultRegistryVerificationLimits.DocumentBytes + 1);
   AtomicWriteBytes(Path, FScratch + '/tmp', Data);
   Run := RunLwpt(['registry', 'verify', '--full', '--data-dir', FScratch]);
   Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);

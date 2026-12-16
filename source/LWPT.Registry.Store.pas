@@ -2291,11 +2291,48 @@ begin
   ASignatureDigest := 'sha256:' + SHA256BytesWithProgress(SignatureBytes, AProgress);
 end;
 
+{ A derived index is disposable. Do not allocate a buffer based on its
+  on-disk length, even when the backup contains a damaged multi-GB file. }
+function IndexMatches(const APath: string; const AExpected: TBytes;
+  const AProgress: TSHA256Progress): Boolean;
+var
+  Stream: TStream;
+  Buffer: array[0..8191] of Byte;
+  Count, Offset: Integer;
+begin
+  Result := False;
+  if not FileExists(APath) then Exit;
+  try
+    Stream := OpenRegistryFileWithoutFollowingLinks(APath);
+  except
+    on ELWPTRegistryFileOpenError do
+      raise ELWPTRegistryError.CreateStable('state_missing',
+        'required file could not be opened safely');
+  end;
+  try
+    if Stream.Size <> Length(AExpected) then Exit;
+    Offset := 0;
+    while Offset < Length(AExpected) do
+    begin
+      if Assigned(AProgress) then AProgress;
+      Count := Length(AExpected) - Offset;
+      if Count > SizeOf(Buffer) then Count := SizeOf(Buffer);
+      if (Stream.Read(Buffer, Count) <> Count)
+        or not CompareMem(@Buffer[0], @AExpected[Offset], Count) then Exit;
+      Inc(Offset, Count);
+    end;
+    Result := True;
+  finally
+    Stream.Free;
+  end;
+end;
+
 procedure TLWPTRegistryStore.RecoverDerivedState(
   const AState: TLWPTRegistryState; AProgress: TSHA256Progress);
 var
   ActiveIndexFiles, ActiveNames, Records, Versions: TStringList;
-  Entry, FileName, Name, RecordHash, RecordText, Version: string;
+  Entry: TBytes;
+  FileName, Name, RecordHash, RecordText, Version: string;
   Index: Integer;
   Search: TSearchRec;
   Rotation: TLWPTUntrustedRegistryRotation;
@@ -2348,13 +2385,13 @@ begin
     begin
       if Assigned(AProgress) then AProgress;
       Versions := TStringList(ActiveNames.Objects[Index]);
-      Entry := VersionIndexDocument(FConfig.Identity, ActiveNames[Index],
-        Versions);
+      Entry := Bytes(VersionIndexDocument(FConfig.Identity, ActiveNames[Index],
+        Versions));
       FileName := RegistryIndexStoragePath(ActiveNames[Index]);
       ActiveIndexFiles.Add(ExtractFileName(FileName));
       FileName := RootPath(FileName);
-      if not FileExists(FileName) or (ReadText(FileName) <> Entry) then
-        AtomicWriteBytes(FileName, TmpRoot, Bytes(Entry));
+      if not IndexMatches(FileName, Entry, AProgress) then
+        AtomicWriteBytes(FileName, TmpRoot, Entry);
     end;
     { Indexes are internal derived state. Remove the pre-hash layout rather
       than retaining aliases that are not portable to every release host. }

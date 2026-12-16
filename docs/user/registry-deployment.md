@@ -386,8 +386,16 @@ Leave the serving container stopped. The URL affects the size of the proof
 a client must read. An origin checks that the current proof fits before
 saving a new URL. Reopen any local writer after reconfiguration.
 
+**Image requirement.** Use an image built with a CLI that lists `--full`
+in `lwpt registry --help`. The example image pinned to 0.8.0 and releases
+through 0.11.0 lack this option. Use the same compatible build for the
+offline check and the restored service. Replace `<version>` below with
+its tag. Mount the restored volume writable so recovery can rebuild indexes.
+
 ```bash
-lwpt registry verify --full --data-dir /var/lib/lwpt-registry
+docker run --rm --network none \
+  -v lwpt-registry-restored:/var/lib/lwpt-registry \
+  lwpt-registry:<version> registry verify --full --data-dir /var/lib/lwpt-registry
 ```
 
 1. Require exit code zero and `archives_verified = true`. An origin checks
