@@ -31,7 +31,10 @@ It cannot restore a file the author omitted.
 
 Preview selects one direct source from the working copy or the existing lock
 and archive. It performs the same filtering and tree digest calculation in
-temporary storage. It does not resolve a new revision or run install hooks.
+temporary storage outside the project, configured state directories
+and local source. It does not resolve a new revision or run install hooks.
+Preview and verification reject ambiguous case variants in the lock.
+Online installation can still clean up old lock entries.
 
 ## Consequences
 

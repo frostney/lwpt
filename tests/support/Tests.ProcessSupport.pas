@@ -154,6 +154,9 @@ function CapturedOutputTail(const AText: string): string;
   Never raises for a child that will not stop; True when it and its owned
   tree are gone. A nil or never-started AProcess is gone. }
 
+{ Point a test-only directory symlink or Windows junction at ATarget. }
+procedure CreateDirectoryAlias(const ATarget, AAlias: string);
+
 { Runs AExecutable with AArguments in ADirectory (the current directory when
   empty) and returns its exit code, its standard output and error merged
   into AOutput: the bounded replacement for RunCommand and RunCommandInDir,
@@ -871,6 +874,24 @@ begin
   finally
     Process.Free;
   end;
+end;
+
+procedure CreateDirectoryAlias(const ATarget, AAlias: string);
+{$IFDEF MSWINDOWS}
+var
+  Shell, Output: string;
+{$ENDIF}
+begin
+  {$IFDEF UNIX}
+  if FpSymlink(PChar(ATarget), PChar(AAlias)) <> 0 then RaiseLastOSError;
+  {$ELSE}
+  Shell := SysUtils.GetEnvironmentVariable('COMSPEC');
+  if Shell = '' then Shell := 'cmd.exe';
+  if RunChildCommand('', Shell, ['/C', 'mklink /J "' +
+    StringReplace(AAlias, '/', PathDelim, [rfReplaceAll]) + '" "' +
+    StringReplace(ATarget, '/', PathDelim, [rfReplaceAll]) + '"'], Output) <> 0 then
+    raise Exception.Create('could not create directory alias: ' + Output);
+  {$ENDIF}
 end;
 
 {$IFDEF MSWINDOWS}

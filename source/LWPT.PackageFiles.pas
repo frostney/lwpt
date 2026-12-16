@@ -19,7 +19,7 @@ type
   TLWPTPackageFile = record
     Path, Pattern: string;
     Reason: TLWPTSelectionReason;
-    Included: Boolean;
+    Included, EscapedPath: Boolean;
   end;
   TLWPTPackageFileArray = array of TLWPTPackageFile;
 
@@ -45,6 +45,7 @@ type
   private
     FAuthor, FIncludes, FExcludes: LWPT.Core.TStringArray;
     FHasAuthorRules: Boolean;
+    FManifestPath: string;
     FPreview: PLWPTPackagePreview;
     FCount: Integer;
     procedure LoadAuthorRules(const ARoot: string);
@@ -53,7 +54,7 @@ type
   public
     constructor Create(const ARoot: string;
       const AIncludes, AExcludes: LWPT.Core.TStringArray);
-    function Select(const APath: string): TLWPTPackageFile;
+    function Select(const APath, AFull: string): TLWPTPackageFile;
     procedure Apply(const ARoot: string; const APreview: PLWPTPackagePreview);
   end;
 
@@ -63,6 +64,7 @@ begin
   inherited Create;
   FIncludes := AIncludes;
   FExcludes := AExcludes;
+  FManifestPath := IncludeTrailingPathDelimiter(ARoot) + MANIFEST_FILE;
   LoadAuthorRules(ARoot);
 end;
 
@@ -138,16 +140,36 @@ begin
   Result := False;
 end;
 
-function TLWPTPackageFilter.Select(const APath: string): TLWPTPackageFile;
+function PackagePath(const APath: string): string;
+{$IFDEF MSWINDOWS}
+var Bytes: RawByteString;
+{$ENDIF}
+begin
+  {$IFDEF MSWINDOWS}
+  Bytes := UTF8Encode(UnicodeString(APath));
+  SetCodePage(Bytes, DefaultSystemCodePage, False);
+  Result := Bytes;
+  {$ELSE}
+  Result := APath;
+  {$ENDIF}
+  if not IsWellFormedTreePath(Result) then
+    raise EExtractError.CreateFmt('invalid UTF-8 package path "%s"',
+      [EscapeTreePath(Result)]);
+end;
+
+function TLWPTPackageFilter.Select(const APath, AFull: string): TLWPTPackageFile;
 var
   ExcludedBy: string;
+  IsManifest: Boolean;
 begin
   Result := Default(TLWPTPackageFile);
   Result.Path := APath;
-  if FHasAuthorRules and ((APath = MANIFEST_FILE)
-    or (APath = PackageIgnoreFile)) then
+  if FHasAuthorRules then Result.Path := PackagePath(APath);
+  IsManifest := (APath = MANIFEST_FILE) or (FHasAuthorRules
+    and SameText(APath, MANIFEST_FILE) and PathsReferToSameObject(AFull, FManifestPath));
+  if FHasAuthorRules and (IsManifest or (APath = PackageIgnoreFile)) then
   begin
-    if (APath = MANIFEST_FILE) and
+    if IsManifest and
        (((Length(FIncludes) > 0) and not Matches(APath, FIncludes, ExcludedBy))
          or Matches(APath, FExcludes, ExcludedBy)) then
     begin
@@ -160,7 +182,7 @@ begin
     end;
     Result.Reason := srProtected;
   end
-  else if Matches(APath, FAuthor, Result.Pattern) then
+  else if Matches(Result.Path, FAuthor, Result.Pattern) then
     Result.Reason := srAuthor
   else if (Length(FIncludes) > 0) and not Matches(APath, FIncludes,
     Result.Pattern) then
@@ -182,23 +204,6 @@ begin
     SetLength(FPreview^.Files, 2 * FCount + 16);
   FPreview^.Files[FCount] := AFile;
   Inc(FCount);
-end;
-
-function PackagePath(const APath: string): string;
-{$IFDEF MSWINDOWS}
-var Bytes: RawByteString;
-{$ENDIF}
-begin
-  {$IFDEF MSWINDOWS}
-  Bytes := UTF8Encode(UnicodeString(APath));
-  SetCodePage(Bytes, DefaultSystemCodePage, False);
-  Result := Bytes;
-  {$ELSE}
-  Result := APath;
-  {$ENDIF}
-  if not IsWellFormedTreePath(Result) then
-    raise EExtractError.CreateFmt('invalid UTF-8 package path "%s"',
-      [EscapeTreePath(Result)]);
 end;
 
 function TLWPTPackageFilter.Walk(const ADirectory, ARelative: string): Integer;
@@ -226,11 +231,23 @@ begin
     end
     else
     begin
-      if FHasAuthorRules then Choice := Select(PackagePath(Relative))
-      else Choice := Select(Relative);
+      Choice := Select(Relative, Full);
       if FPreview <> nil then
       begin
-        Choice.Path := PackagePath(Relative);
+        if not FHasAuthorRules then
+        begin
+          { Only a rejected legacy name can disappear before hashing.
+            Keep that decision visible even for non-UTF-8 Unix bytes. }
+          {$IFDEF UNIX}
+          if not Choice.Included and not IsWellFormedTreePath(Relative) then
+          begin
+            Choice.Path := EscapeTreePath(Relative);
+            Choice.EscapedPath := True;
+          end
+          else
+          {$ENDIF}
+            Choice.Path := PackagePath(Relative);
+        end;
         RecordChoice(Choice);
       end;
       if Choice.Included then Inc(Result)

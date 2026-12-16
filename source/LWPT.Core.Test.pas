@@ -3583,6 +3583,9 @@ begin
     Include[0] := '?.pas';
     ApplyIncludeExclude(FScratch, Include, ExcludeEmpty);
     Expect<Boolean>(LongPathFileExists(Name)).ToBe(True);
+    OpenProtectedFileStream(FScratch + '/' + PackageIgnoreFile, fmCreate).Free;
+    ApplyIncludeExclude(FScratch, Include, ExcludeEmpty);
+    Expect<Boolean>(LongPathFileExists(Name)).ToBe(True);
     Expect<Boolean>(LongPathDeleteFile(Name)).ToBe(True);
   finally
     SetMultiByteConversionCodePage(OriginalPage);

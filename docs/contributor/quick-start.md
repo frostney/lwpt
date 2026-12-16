@@ -115,6 +115,12 @@ can't be proven current. The re-derived copy lives in private scratch below
 `--offline` copies local and workspace sources again, so it refuses an edited
 source the same way rather than restoring the old snapshot.
 
+Frozen verification also re-extracts Git, direct URL and registry
+archives into scratch. It applies the current author and consumer file
+rules and compares the result with the lock and installed files. A
+matching archive hash alone cannot establish which files belong in
+the selected tree.
+
 Registry dependencies follow the same two modes without contacting any
 registry. Both verify each locked selection from the signed documents
 committed under `.lwpt/archives/registry-proofs/` and the key pinned in
@@ -323,11 +329,16 @@ committed project archive nor the shared content-addressed cache contains the
 archive hash recorded in `lwpt.lock`. Restore the committed archive or run
 `lwpt install` online once to seed verified content.
 
-**`[frozen] module tree of "<name>" differs from the tree re-derived from its
-proof-authenticated archive`** — an installed file of a registry dependency
-differs from its signed archive, even though `lwpt.lock` may have been
-updated to match. Restore `.lwpt/modules/<name>/` from version control, or run
-`lwpt install --offline` to re-extract it from the archive.
+**`[frozen] locked module tree` differs from the archive.** Review the
+file rules with `lwpt install --preview <name>` for a direct dependency.
+Restore the matching committed lock and archive if the change was accidental.
+For an intended selection change, run `lwpt install`, inspect the diff and
+commit the refreshed state. Offline restore requires a matching lock.
+
+**`[frozen] module tree` differs and the lock agrees with the archive.**
+Restore `.lwpt/modules/<name>/` from version control or run
+`lwpt install --offline` to re-extract it. Check `lwpt install --frozen`
+again after either repair.
 
 **`trust pin for <identity> changed`** — the `key-id` or `public-key` of a
 `[registries.<alias>]` declaration no longer matches the key the lock was

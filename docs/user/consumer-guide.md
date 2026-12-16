@@ -290,8 +290,11 @@ effect. Exclusions do not change the author's own builds or test discovery.
 With an author file present, LWPT keeps the root `.lwptignore` and
 `lwpt.toml`. For other files, it applies the author's exclusions, then
 the consumer's `include` list if present, then the consumer's `exclude`
-list. An include cannot bring back an ignored file. Without a root
-`.lwptignore`, existing consumer filters keep their original meaning.
+list. An include cannot bring back an ignored file. The root manifest
+is the file the filesystem resolves as `lwpt.toml`. The rules filename
+itself must match exactly. Author patterns match UTF-8 bytes. Consumer
+patterns retain native byte matching, including on Windows, whether or
+not the author supplies rules.
 
 ### Preview a dependency
 
@@ -315,6 +318,12 @@ The `lwpt.package-files` version 1 JSON object contains `name`,
 Each item gives `path`, `included`, `reason` and the matching `pattern`
 or an empty string. Reasons are `protected`, `author-ignore`,
 `outside-include`, `consumer-exclude`, `consumer-include` and `default`.
+
+On Unix an excluded legacy filename can contain invalid UTF-8. Its
+item adds `"pathEncoding":"escaped-bytes"`. In that item only, `path`
+encodes every non-printable or non-ASCII byte and every backslash as
+`\xhh` with two lowercase hex digits. A literal backslash is `\x5c`.
+An invalid name that reaches the selected tree still fails verification.
 
 When `requiresMigration` is true, the preview includes the protected
 manifest. Install stops until you remove a conflicting exclusion or

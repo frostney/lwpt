@@ -4,10 +4,8 @@ program PackageFiles.E2E.Test;
 {$mode delphi}{$H+}
 
 uses
-  {$IFDEF UNIX}
+  {$IFDEF LINUX}
   BaseUnix,
-  {$ELSE}
-  Process,
   {$ENDIF}
   SysUtils,
 
@@ -15,9 +13,7 @@ uses
   jsonparser,
   TestingPascalLibrary,
   Tests.LwptSubprocess,
-  {$IFDEF MSWINDOWS}
   Tests.ProcessSupport,
-  {$ENDIF}
   Tests.Scratch;
 
 type
@@ -32,6 +28,7 @@ type
     procedure TestPreview;
     procedure TestTemporaryDirectory;
     procedure TestLegacy;
+    procedure TestManifestCase;
   end;
 
 procedure TPackageFiles.BeforeEach;
@@ -109,30 +106,23 @@ procedure TPackageFiles.TestTemporaryDirectory;
 var
   Alias, Target: string;
   Run: TLwptResult;
-  {$IFDEF MSWINDOWS}
-  Proc: TProcess;
-  {$ENDIF}
 begin
   Target := FProject + '/tmp';
   ForceDirectories(Target);
   Alias := FRoot + '/alias';
-  {$IFDEF UNIX}
-  Expect<Integer>(FpSymlink(PChar(Target), PChar(Alias))).ToBe(0);
-  {$ELSE}
-  Proc := TProcess.Create(nil);
-  try
-    Proc.Executable := SysUtils.GetEnvironmentVariable('COMSPEC');
-    if Proc.Executable = '' then Proc.Executable := 'cmd.exe';
-    Proc.Parameters.Add('/C');
-    Proc.Parameters.Add('mklink /J "' + StringReplace(Alias, '/', PathDelim, [rfReplaceAll])
-      + '" "' + StringReplace(Target, '/', PathDelim, [rfReplaceAll]) + '"');
-    Proc.Execute;
-    Expect<Integer>(FinishChild(Proc, CHILD_COMPLETION_TIMEOUT_MILLISECONDS,
-      'mklink')).ToBe(0);
-  finally
-    Proc.Free;
-  end;
-  {$ENDIF}
+  CreateDirectoryAlias(Target, Alias);
+  Run := RunLwpt(['install', '--preview', 'kit', '--json'], FProject,
+    ['TMPDIR=' + Alias, 'TEMP=' + Alias, 'TMP=' + Alias]);
+  Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
+  if Pos('temporary directory outside the project', Run.Stderr) = 0 then Fail(Run.Stderr);
+  Target := FRoot + '/vendor/another/tmp';
+  ForceDirectories(Target);
+  Alias := FRoot + '/redirect';
+  CreateDirectoryAlias(Target, Alias);
+  WriteTextFile(FProject + '/' + FTool + '.toml',
+    '[package]'#10'name = "consumer"'#10'version = "1.0.0"'#10
+    + '[dependencies]'#10'kit = "./kit"'#10
+    + '[' + FTool + ']'#10'modules-dir = "../vendor"'#10);
   Run := RunLwpt(['install', '--preview', 'kit', '--json'], FProject,
     ['TMPDIR=' + Alias, 'TEMP=' + Alias, 'TMP=' + Alias]);
   Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
@@ -145,9 +135,25 @@ begin
   Expect<Boolean>(FileExists(FProject + '/' + FTool + '.lock')).ToBe(False);
 end;
 
+procedure TPackageFiles.TestManifestCase;
+var
+  Original, Upper: string;
+  Run: TLwptResult;
+begin
+  Original := FSource + '/' + FTool + '.toml';
+  Upper := UpperCase(FTool) + '.toml';
+  Expect<Boolean>(RenameFile(Original, Original + '.tmp')).ToBe(True);
+  Expect<Boolean>(RenameFile(Original + '.tmp', FSource + '/' + Upper)).ToBe(True);
+  WriteTextFile(FSource + FIgnore, '*.toml'#10);
+  Run := RunLwpt(['install'], FProject);
+  if Run.ExitCode <> 0 then Fail(Run.Stderr);
+  Expect<Boolean>(FileExists(FModule + '/' + Upper)).ToBe(FileExists(Original));
+end;
+
 procedure TPackageFiles.TestLegacy;
 var
-  Name: string;
+  Name, Hash: string;
+  Doc: TJSONData;
   Run: TLwptResult;
 begin
   Expect<Boolean>(DeleteFile(FSource + FIgnore)).ToBe(True);
@@ -161,10 +167,24 @@ begin
   {$ENDIF}
   WriteTextFile(Name, 'omitted before hashing');
   try
+    Run := RunLwpt(['install', '--preview', 'kit', '--json'], FProject);
+    if Run.ExitCode <> 0 then Fail(Run.Stderr);
+    Doc := GetJSON(Run.Stdout);
+    try
+      Hash := Doc.GetPath('computedHash').AsString;
+      {$IFDEF LINUX}
+      Expect<Boolean>(Pos('"pathEncoding":"escaped-bytes"', Run.Stdout) > 0).ToBe(True);
+      Expect<Boolean>(Pos('legacy-\\xff.txt', Run.Stdout) > 0).ToBe(True);
+      {$ENDIF}
+    finally
+      Doc.Free;
+    end;
     Run := RunLwpt(['install'], FProject);
     if Run.ExitCode <> 0 then Fail(Run.Stderr);
     Expect<Integer>(RunLwpt(['install', '--frozen'], FProject).ExitCode).ToBe(0);
     Expect<Boolean>(FileExists(FModule + '/src/Kit.pas')).ToBe(True);
+    Expect<Boolean>(Pos('computedHash = "' + Hash + '"',
+      ReadBinaryFile(FProject + '/' + FTool + '.lock')) > 0).ToBe(True);
     Expect<Boolean>(FileExists(FModule + '/' + FTool + '.toml')).ToBe(False);
   finally
     {$IFDEF LINUX}
@@ -178,6 +198,7 @@ begin
   Test('preview and restore match the selected files and lock', TestPreview);
   Test('refuse project-local temporary storage and silent preview', TestTemporaryDirectory);
   Test('consumer-only selection can omit legacy filenames', TestLegacy);
+  Test('protect the manifest the resolver opens', TestManifestCase);
 end;
 
 begin

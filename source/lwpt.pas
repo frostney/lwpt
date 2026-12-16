@@ -953,13 +953,13 @@ begin
   Result := 0;
 end;
 
-procedure AddListingUsage(const AName, ASelectors: string);
+procedure AddAlternativeUsage(const AName, APrefix, AAlternative: string);
 var Command: TSubcommand;
 begin
   { Registration appends shared execution flags, including --silent.
     Wrap that complete form so none of them apply to listing. }
   Command := Registry.Find(AName);
-  Command.UsageArg := ASelectors + ' [--list [--json] | ' + Command.UsageArg + ']';
+  Command.UsageArg := APrefix + '[' + AAlternative + ' [--json] | ' + Command.UsageArg + ']';
 end;
 
 { --- registration -------------------------------------------------------- }
@@ -1007,8 +1007,9 @@ begin
       'Emit the file preview as a machine-readable document');
     Registry.Add(TSubcommand.Create('install',
       'Resolve and fetch dependencies',
-      '[--frozen] [--offline] [--accept-moved-tags] [--preview <name> [--json]]',
+      '[--frozen | --offline | --accept-moved-tags]',
       @HandleInstall, InstallOpts));
+    AddAlternativeUsage('install', '', '--preview <name>');
 
     SetLength(AddOpts, 1);
     AddOpts[0] := TStringOption.Create('name',
@@ -1059,7 +1060,7 @@ begin
       '[--mode dev|release] [--clean] [--jobs N] [--verbose] '
         + '[--no-cache]',
       @HandleBuild, BuildOpts));
-    AddListingUsage('build', '[entry...]');
+    AddAlternativeUsage('build', '[entry...] ', '--list');
 
     SetLength(FormatOpts, 1);
     FormatOpts[0] := TFlagOption.Create('check',
@@ -1097,7 +1098,7 @@ begin
       '[--jobs N] [--bail N] [--verbose] '
         + '[--inventory | --report <file>] [--no-cache]',
       @HandleTest, TestOpts));
-    AddListingUsage('test', '[selector...]');
+    AddAlternativeUsage('test', '[selector...] ', '--list');
 
     SetLength(RepairOpts, 0);
     Registry.Add(TSubcommand.Create('repair',

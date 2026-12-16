@@ -979,18 +979,17 @@ begin
 end;
 {$ENDIF}
 {$IFDEF MSWINDOWS}
+function OpenPath(const APath: string): THandle;
+begin
+  { zero access: metadata only. FILE_FLAG_BACKUP_SEMANTICS is
+    required to open a directory handle; reparse points are
+    followed so the identity is the final target's. }
+  Result := Windows.CreateFileW(PWideChar(WindowsExtendedPath(APath)), 0,
+    FILE_SHARE_READ or FILE_SHARE_WRITE or FILE_SHARE_DELETE, nil,
+    OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, 0);
+end;
+
 function PathsReferToSameObject(const A, B: string): Boolean;
-
-  function OpenPath(const APath: string): THandle;
-  begin
-    { zero access: metadata only. FILE_FLAG_BACKUP_SEMANTICS is
-      required to open a directory handle; reparse points are
-      followed so the identity is the final target's. }
-    Result := Windows.CreateFileW(PWideChar(WindowsExtendedPath(APath)), 0,
-      FILE_SHARE_READ or FILE_SHARE_WRITE or FILE_SHARE_DELETE, nil,
-      OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, 0);
-  end;
-
 var
   HA, HB: THandle;
   IA, IB: TByHandleFileInformation;
@@ -1097,11 +1096,6 @@ begin
 end;
 
 {$IFDEF MSWINDOWS}
-function OpenDirectoryW(AFileName: PWideChar; ADesiredAccess,
-  AShareMode: LongWord; ASecurityAttributes: Pointer;
-  ACreationDisposition, AFlagsAndAttributes: LongWord;
-  ATemplateFile: THandle): THandle; stdcall;
-  external 'kernel32' name 'CreateFileW';
 function DirectoryFinalPathW(AHandle: THandle; ABuffer: PWideChar;
   ALength, AFlags: LongWord): LongWord; stdcall;
   external 'kernel32' name 'GetFinalPathNameByHandleW';
@@ -1116,20 +1110,14 @@ begin
 end;
 {$ENDIF}
 {$IFDEF MSWINDOWS}
-const
-  OPEN_EXISTING_DIRECTORY = 3;
-  FILE_SHARE_ALL_DIRECTORY = 7;
-  FILE_FLAG_BACKUP_SEMANTICS_DIRECTORY = $02000000;
 var
   Handle: THandle;
   Buffer: array[0..32767] of WideChar;
   Count: LongWord;
 begin
   Result := '';
-  Handle := OpenDirectoryW(PWideChar(WindowsExtendedPath(ADirectory)), 0,
-    FILE_SHARE_ALL_DIRECTORY, nil, OPEN_EXISTING_DIRECTORY,
-    FILE_FLAG_BACKUP_SEMANTICS_DIRECTORY, 0);
-  if Handle = THandle(-1) then Exit;
+  Handle := OpenPath(ADirectory);
+  if Handle = INVALID_HANDLE_VALUE then Exit;
   try
     Count := DirectoryFinalPathW(Handle, @Buffer[0],
       Length(Buffer), 0);

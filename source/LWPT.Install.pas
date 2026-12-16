@@ -185,6 +185,7 @@ uses
   {$IFDEF MSWINDOWS} Windows, {$ENDIF}
   HTTPClient,
   LWPT.Archive,
+  LWPT.BuildSession,
   LWPT.FetchPolicy,
   LWPT.GitPack,
   LWPT.GitProtocol,
@@ -5155,6 +5156,25 @@ end;
 { ===========================================================================
   CLI
   =========================================================================== }
+function FindLockEntry(const AEntries: array of TResolved;
+  const AName: string; out AEntry: TResolved): Boolean;
+var
+  Index: Integer;
+begin
+  Result := False;
+  AEntry := Default(TResolved);
+  for Index := 0 to High(AEntries) do
+    if SameText(AEntries[Index].Name, AName) then
+    begin
+      if Result then
+        raise EVerifyError.CreateFmt(
+          'ambiguous lock entries "%s" and "%s". Run %s install to regenerate the lockfile',
+          [AEntry.Name, AEntries[Index].Name, PROGRAM_NAME]);
+      AEntry := AEntries[Index];
+      Result := True;
+    end;
+end;
+
 { Cross-reference a resolution graph against the lockfile entries; raise
   EVerifyError on any mismatch. Both directions matter: a lockfile entry
   without a graph node means the modules tree has been pruned vs the
@@ -5162,18 +5182,6 @@ end;
   added without re-running install (manifest drift). }
 procedure VerifyAgainstLockfile(const AResolved: array of TResolved;
   const ALockEntries: array of TResolved);
-
-  function FindLockEntry(const AName: string; out AOut: TResolved): Boolean;
-  var k: Integer;
-  begin
-    for k := 0 to High(ALockEntries) do
-      if SameText(ALockEntries[k].Name, AName) then
-      begin
-        AOut := ALockEntries[k];
-        Exit(True);
-      end;
-    Result := False;
-  end;
 
   function GraphHasEntry(const AName: string): Boolean;
   var k: Integer;
@@ -5190,7 +5198,7 @@ begin
   { graph -> lockfile direction }
   for i := 0 to High(AResolved) do
   begin
-    if not FindLockEntry(AResolved[i].Name, Lock) then
+    if not FindLockEntry(ALockEntries, AResolved[i].Name, Lock) then
       raise EVerifyError.CreateFmt(
         '[frozen] manifest declares "%s" but lockfile has no entry. '
         + 'Run `' + PROGRAM_NAME
@@ -5244,18 +5252,6 @@ const
     if Kind = vkCommitSha then Result := Value;
   end;
 
-  function FindLockEntry(const AName: string; out AOut: TResolved): Boolean;
-  var k: Integer;
-  begin
-    for k := 0 to High(ALockEntries) do
-      if SameText(ALockEntries[k].Name, AName) then
-      begin
-        AOut := ALockEntries[k];
-        Exit(True);
-      end;
-    Result := False;
-  end;
-
   function GraphHasEntry(const AName: string): Boolean;
   var k: Integer;
   begin
@@ -5271,7 +5267,7 @@ var
 begin
   for i := 0 to High(AResolved) do
   begin
-    if not FindLockEntry(AResolved[i].Name, Lock) then
+    if not FindLockEntry(ALockEntries, AResolved[i].Name, Lock) then
       raise ELockDisagreement.CreateFact('[offline]', Format(
         'manifest graph reaches "%s" but the lockfile has no entry',
         [AResolved[i].Name]), CHANGED_GRAPH_HINT);
@@ -5330,23 +5326,15 @@ end;
   the archive filename in frozen mode (the resolved ref lives in the
   lockfile, not the manifest); look the entry up and re-hash. }
 procedure FillFrozenArchiveHash(var AGraphEntry: TResolved;
-  const ALockEntries: array of TResolved; const AArchivesRoot: string);
+  const ALock: TResolved; const AArchivesRoot: string);
 var
-  k: Integer;
-  Lock: TResolved;
   Archive: string;
 begin
-  for k := 0 to High(ALockEntries) do
-    if SameText(ALockEntries[k].Name, AGraphEntry.Name) then
-    begin
-      Lock := ALockEntries[k];
-      if Lock.SrcKind = skLocal then Exit;
-      Archive := ArchivePathForRef(AArchivesRoot, AGraphEntry.Name,
-        Lock.SrcKind, Lock.Version);
-      if LongPathFileExists(Archive) then
-        AGraphEntry.ArchiveHash := 'sha256:' + SHA256File(Archive);
-      Exit;
-    end;
+  if ALock.SrcKind = skLocal then Exit;
+  Archive := ArchivePathForRef(AArchivesRoot, AGraphEntry.Name,
+    ALock.SrcKind, ALock.Version);
+  if LongPathFileExists(Archive) then
+    AGraphEntry.ArchiveHash := 'sha256:' + SHA256File(Archive);
 end;
 
 { Lockfile-diff pruning (ADR-0019, ADR-0039, ADR-0054). Compare the old
@@ -6769,15 +6757,14 @@ var
   Man : TManifest;
   R   : TResolution;
   Resolved : TResolvedArray;
-  LockEntries, OldLock : TResolvedArray;
+  FrozenEntries, OldLock : TResolvedArray;
   Lock : TLWPTInstallLock;
   ObjectStore : TLWPTImmutableObjectStore;
   ModulesRoot, ArchivesRoot, TmpRoot, CfgPath, LockPath, LockfilePath,
     ManifestPath, RollbackRoot, RecoveryFailures, RollbackFailures : string;
-  i, j, k : Integer;
+  i, j : Integer;
   Frozen, Offline, Upgrade : Boolean;
   FrozenLock: TResolved;
-  LockFound: Boolean;
   LockedVersionKind: TVersionKind;
   LockedVersionValue, CurrentSourceIdentity,
     CurrentConstraintFingerprint: string;
@@ -6968,19 +6955,11 @@ begin
 
     if Frozen then
     begin
-      LockEntries := LoadLockfile(LockfilePath);
+      SetLength(FrozenEntries, Length(Resolved));
       for i := 0 to High(Resolved) do
       begin
-        LockFound := False;
-        FrozenLock := Default(TResolved);
-        for k := 0 to High(LockEntries) do
-          if SameText(LockEntries[k].Name, Resolved[i].Name) then
-          begin
-            FrozenLock := LockEntries[k];
-            LockFound := True;
-            Break;
-          end;
-        if not LockFound then Continue;
+        if not FindLockEntry(OldLock, Resolved[i].Name, FrozenEntries[i]) then Continue;
+        FrozenLock := FrozenEntries[i];
         CurrentSourceIdentity := CanonicalDependencyIdentity(
           R.Nodes[i].Dep, R.Nodes[i].CustomSources,
           AContext.ProjectRoot);
@@ -7074,9 +7053,9 @@ begin
             vkNone:;
           end;
         if Resolved[i].SrcKind <> skLocal then
-          FillFrozenArchiveHash(Resolved[i], LockEntries, ArchivesRoot);
+          FillFrozenArchiveHash(Resolved[i], FrozenLock, ArchivesRoot);
       end;
-      VerifyAgainstLockfile(Resolved, LockEntries);
+      VerifyAgainstLockfile(Resolved, OldLock);
       { A local or workspace node's installed tree and computedHash are both
         a snapshot of a live source; agreeing with each other proves
         nothing when both are stale. Re-derive each from its source. }
@@ -7100,10 +7079,7 @@ begin
         if Resolved[i].SrcKind = skRegistry then
           RegistryPackage := Locked.Verify(Resolved[i].Name,
             Resolved[i].RegistryOrigin);
-        FrozenLock := Default(TResolved);
-        for k := 0 to High(LockEntries) do
-          if SameText(LockEntries[k].Name, Resolved[i].Name) then
-            FrozenLock := LockEntries[k];
+        FrozenLock := FrozenEntries[i];
         VerifyRederivedArchiveTree(ArchivePathForRef(ArchivesRoot,
           Resolved[i].Name, FrozenLock.SrcKind, FrozenLock.Version), TmpRoot,
           R.Nodes[i].UnitDir, FrozenLock, RegistryPackage, R.Nodes[i].Dep);
@@ -7330,17 +7306,12 @@ var
   Manifest: TManifest;
   Archives, LockPath: string;
   Dep: TDependency;
-  Index: Integer;
 begin
   Manifest := AContext.Manifest;
   LockPath := ResolveProjectPath(AContext.ProjectRoot, LWPT.Core.LOCKFILE);
   Archives := ResolveProjectPath(AContext.ProjectRoot, ResolveArchivesDir(Manifest));
   Entries := LoadLockfile(LockPath);
-  Entry := Default(TResolved);
-  for Index := 0 to High(Entries) do
-    if SameText(ADep.Name, Entries[Index].Name) then
-      Entry := Entries[Index];
-  if (Entry.Name = '') or (Entry.SrcKind <> ADep.SrcKind) then
+  if not FindLockEntry(Entries, ADep.Name, Entry) or (Entry.SrcKind <> ADep.SrcKind) then
     raise EVerifyError.CreateFmt(
       'preview of "%s" needs a matching committed archive and lock entry',
       [ADep.Name]);
@@ -7373,7 +7344,7 @@ begin
     raise EVerifyError.CreateFmt(
       'preview of "%s" cannot use an archive from a different source', [Dep.Name]);
   APreview.ResolvedRef := Entry.Version;
-  StageCommittedArchive(ArchivePathForRef(Archives, Entry.Name,
+  StageCommittedArchive(ArchivePathForRef(Archives, Dep.Name,
     Entry.SrcKind, Entry.Version), AScratch, Entry, Package, Dep, @APreview);
 end;
 
@@ -7398,6 +7369,12 @@ function PreviewPackageFiles(const AContext: TManifestContext;
 var
   Dep: TDependency;
   Scratch, Source, Tree, Parent: string;
+
+  function InsideStorage(const APath: string): Boolean;
+  begin
+    Result := PreviewTempInside(ResolveProjectPath(AContext.ProjectRoot, APath), Parent);
+  end;
+
 begin
   Result := Default(TLWPTPackagePreview);
   Dep := PreviewDependency(AContext.Manifest, AName);
@@ -7406,7 +7383,14 @@ begin
   Result.Name := Dep.Name;
   Parent := GetTempDir(False);
   if (Parent = '') or not LongPathDirectoryExists(Parent)
-     or PreviewTempInside(AContext.ProjectRoot, Parent) then
+     or PreviewTempInside(AContext.ProjectRoot, Parent)
+     or InsideStorage(LWPT_DIR)
+     or InsideStorage(ResolveModulesDir(AContext.Manifest))
+     or InsideStorage(ResolveArchivesDir(AContext.Manifest))
+     or InsideStorage(ResolveTmpDir(AContext.Manifest))
+     or InsideStorage(BuildSessionsProjectRoot(AContext.ProjectRoot,
+       ResolveBuildSessionsRoot(AContext.ProjectRoot,
+         ResolveSessionsDir(AContext.Manifest), AContext.ProjectRoot))) then
     raise EVerifyError.Create('preview needs a temporary directory outside the project');
   Parent := ExpandFileName(Parent);
   if Dep.SrcKind = skLocal then

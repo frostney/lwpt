@@ -96,14 +96,18 @@ begin
       if AJSON then
       begin
         if Index > 0 then Write(',');
-        Write('{"path":', JSONString(Item.Path), ',"included":',
+        Write('{"path":', JSONString(Item.Path));
+        if Item.EscapedPath then Write(',"pathEncoding":"escaped-bytes"');
+        Write(',"included":',
           LowerCase(BoolToStr(Item.Included, True)), ',"reason":',
           JSONString(Reasons[Item.Reason]), ',"pattern":', JSONString(Item.Pattern), '}');
       end
       else
       begin
         if Item.Included then LabelText := 'keep' else LabelText := 'omit';
-        Write(LabelText, ' ', ListingText(Item.Path), ' (', Reasons[Item.Reason]);
+        Write(LabelText, ' ', ListingText(Item.Path));
+        if Item.EscapedPath then Write(' [escaped bytes]');
+        Write(' (', Reasons[Item.Reason]);
         if Item.Pattern <> '' then Write(' ', ListingText(Item.Pattern));
         WriteLn(')');
       end;

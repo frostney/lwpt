@@ -54,6 +54,7 @@ type
     procedure TestInterruptedPruneOfAliasedArchiveIsRepaired;
     procedure TestInterruptedPruneOfAliasedLinkIsRepaired;
     procedure TestArchiveSelection;
+    procedure TestCustomPreview;
     procedure TestUnchangedWorkspaceInstallPrunesNothing;
     procedure TestAbsentCaseVariantDoesNotHideReplacedArchive;
     procedure TestVerifiedArchiveCacheReusesLockedBytesAcrossProjects;
@@ -712,6 +713,22 @@ begin
   LockText := ReadBinaryFile(Root + '/lwpt.lock');
   ArchivePath := Root + '/.lwpt/archives/direct-url.tar.gz';
   Expect<Boolean>(FileExists(ArchivePath)).ToBe(True);
+  Run := RunInstall(Root, ['install', '--preview', 'direct']);
+  if Run.ExitCode <> 0 then Fail(Run.Stderr);
+  Expect<Boolean>(Pos('keep source/direct.pas', Run.Stdout) > 0).ToBe(True);
+  WriteRoot(Root, 'offline-direct-url',
+    'direct = { source = "https://example.invalid/direct.tar.gz", exclude = ["source/**"] }'#10);
+  Run := RunInstall(Root, ['install', '--preview', 'direct']);
+  if Run.ExitCode <> 0 then Fail(Run.Stderr);
+  Expect<Boolean>(Pos('omit source/direct.pas', Run.Stdout) > 0).ToBe(True);
+  WriteRoot(Root, 'offline-direct-url',
+    'direct = "https://example.invalid/other.tar.gz"'#10);
+  Run := RunInstall(Root, ['install', '--preview', 'direct']);
+  Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
+  Expect<Boolean>(Pos('different source', Run.Stderr) > 0).ToBe(True);
+  WriteRoot(Root, 'offline-direct-url',
+    'direct = "https://example.invalid/direct.tar.gz"'#10);
+  Expect<string>(ReadBinaryFile(Root + '/' + LOCKFILE)).ToBe(LockText);
   RecursiveDelete(Root + '/.lwpt/modules');
   SysUtils.DeleteFile(Root + '/lwpt.cfg');
   RecursiveDelete(FCacheRoot);
@@ -2045,6 +2062,43 @@ begin
   Expect<Integer>(Run.ExitCode).ToBe(0);
 end;
 
+procedure TInstallGitGraph.TestCustomPreview;
+var
+  Root, Locked: string;
+  Run: TLwptResult;
+
+  procedure Configure(const AOrigin, AFilter: string);
+  begin
+    WriteRoot(Root, 'consumer',
+      'shared = { source = "fixturehost:fixture/shared", version = "^1.0.0"' + AFilter + ' }'#10
+      + '[sources.fixturehost]'#10
+      + 'archive = "https://' + AOrigin + '/{user}/{repository}/{ref}.tar.gz"'#10
+      + 'git = "https://example.invalid/{user}/{repository}.git"'#10);
+  end;
+
+begin
+  Root := FScratch + '/custom-preview';
+  PrepareVersionBump(Root, '1.0.0');
+  Configure('example.invalid', '');
+  Run := RunInstall(Root, ['install']);
+  if Run.ExitCode <> 0 then Fail(Run.Stderr);
+  Locked := ReadBinaryFile(Root + '/' + LOCKFILE);
+  WriteTextFile(FFixtureRoot + '/requests.log', '');
+  Run := RunInstall(Root, ['install', '--preview', 'shared']);
+  if Run.ExitCode <> 0 then Fail(Run.Stderr);
+  Expect<Boolean>(Pos('keep source/', Run.Stdout) > 0).ToBe(True);
+  Configure('example.invalid', ', exclude = ["source/**"]');
+  Run := RunInstall(Root, ['install', '--preview', 'shared']);
+  if Run.ExitCode <> 0 then Fail(Run.Stderr);
+  Expect<Boolean>(Pos('omit source/', Run.Stdout) > 0).ToBe(True);
+  Configure('different.invalid', '');
+  Run := RunInstall(Root, ['install', '--preview', 'shared']);
+  Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
+  Expect<Boolean>(Pos('different source', Run.Stderr) > 0).ToBe(True);
+  Expect<string>(ReadBinaryFile(Root + '/' + LOCKFILE)).ToBe(Locked);
+  Expect<string>(Trim(ReadText(FFixtureRoot + '/requests.log'))).ToBe('');
+end;
+
 procedure TInstallGitGraph.TestArchiveSelection;
 const
   Dependency = 'shared = "fixture/shared@^1.0.0"'#10;
@@ -2090,6 +2144,15 @@ begin
   Expect<Integer>(Run.ExitCode).ToBe(0);
   Expect<string>(ReadBinaryFile(Root + '/' + LOCKFILE)).ToBe(Locked);
   WriteTextFile(FFixtureRoot + '/requests.log', '');
+  WriteTextFile(Root + '/' + LOCKFILE, Locked + #10'[package.Shared]' +
+    LockTableBody(Locked, '[package.shared]'));
+  Run := RunInstall(Root, ['install', '--preview', 'shared']);
+  Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
+  Expect<Boolean>(Pos('ambiguous lock entries', Run.Stderr) > 0).ToBe(True);
+  Run := RunInstall(Root, ['install', '--frozen']);
+  Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
+  Expect<Boolean>(Pos('ambiguous lock entries', Run.Stderr) > 0).ToBe(True);
+  WriteTextFile(Root + '/' + LOCKFILE, Locked);
   WriteTextFile(Installed + '/foreign.txt', 'not an input');
   Run := RunInstall(Root, ['install', '--preview', 'shared', '--json']);
   DumpRunFailure('locked preview', Run, 0);
@@ -2127,6 +2190,7 @@ procedure TInstallGitGraph.SetupTests;
 begin
   Test('apply author rules to committed archive bytes across install modes',
     TestArchiveSelection);
+  Test('preview binds a custom archive origin while allowing new filters', TestCustomPreview);
   Test('multi-round SemVer graph rejects pairwise overlap with '
     + 'globally empty intersection before publication',
     TestMultiRoundGlobalConflictPublishesNothing);
