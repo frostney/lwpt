@@ -19,14 +19,16 @@ type
     procedure RunGit(const AArguments: array of string);
     procedure WriteManifest(const ARoot: string;
       const AMaxFileCyclomatic: Integer = -1;
-      const AMaxHotspotScore: Integer = -1);
+      const AMaxHotspotScore: Integer = -1; const ARules: string = '');
   protected
     procedure BeforeAll; override;
+    procedure AfterAll; override;
   public
     procedure SetupTests; override;
     procedure TestGitHistoryProducesStableEnrichedJSON;
     procedure TestNonGitProjectDegradesToComplexityOnly;
     procedure TestHotspotThresholdRequiresGitHistory;
+    procedure TestMatchingHotspotRule;
     procedure TestThresholdEqualityPassesAndExcessFails;
   end;
 
@@ -54,7 +56,7 @@ begin
 end;
 
 procedure THealthGitE2E.WriteManifest(const ARoot: string;
-  const AMaxFileCyclomatic, AMaxHotspotScore: Integer);
+  const AMaxFileCyclomatic, AMaxHotspotScore: Integer; const ARules: string);
 var
   Text: string;
 begin
@@ -70,7 +72,8 @@ begin
       Text := Text + 'max-hotspot-score = '
         + IntToStr(AMaxHotspotScore) + #10;
   end;
-  WriteTextFile(ARoot + '/lwpt.toml', Text);
+  WriteTextFile(ARoot + '/' + ChangeFileExt(ExtractFileName(LwptBinaryPath),
+    '.toml'), Text + ARules);
 end;
 
 procedure THealthGitE2E.BeforeAll;
@@ -173,6 +176,63 @@ begin
     .ToBe(True);
 end;
 
+procedure THealthGitE2E.AfterAll;
+{$IFDEF MSWINDOWS}
+var
+  Output: string;
+{$ENDIF}
+begin
+  { Git for Windows marks loose objects read-only. Limit the attribute
+    change to this suite's private repository before removing it. }
+  {$IFDEF MSWINDOWS}
+  if DirectoryExists(FGitRoot + '/.git/objects') then
+    if RunChildCommand(FGitRoot, 'attrib.exe',
+        ['-R', '.git\objects\*', '/S'], Output) <> 0 then
+      raise Exception.Create('cannot clean fixture Git objects: ' + Output);
+  {$ENDIF}
+  RecursiveDelete(FGitRoot);
+  RecursiveDelete(FNonGitRoot);
+end;
+
+procedure THealthGitE2E.TestMatchingHotspotRule;
+const
+  Limit = 'max-hotspot-score = 0'#10;
+  Matching = '[health.paths."source/demo.pas"]'#10;
+var
+  Run: TLwptResult;
+
+  function WithoutGit(const ARules: string): TLwptResult;
+  begin
+    WriteManifest(FNonGitRoot, -1, -1, ARules);
+    Result := RunLwpt(['health', '--json'], FNonGitRoot,
+      ['GIT_CEILING_DIRECTORIES=' + FWorktreeRoot]);
+  end;
+
+begin
+  try
+    Run := WithoutGit('[health.paths."other"]'#10 + Limit);
+    Expect<Integer>(Run.ExitCode).ToBe(0);
+    Expect<Boolean>(Pos('"mode":"complexity-only"', Run.Stdout) > 0).ToBe(True);
+    Run := WithoutGit(Matching + Limit + 'exclude = true'#10);
+    Expect<Integer>(Run.ExitCode).ToBe(0);
+    Expect<Boolean>(Pos('"mode":"complexity-only"', Run.Stdout) > 0).ToBe(True);
+    Run := WithoutGit(Matching + Limit);
+    Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
+    Expect<Boolean>(Pos('Git enrichment is unavailable', Run.Stderr) > 0).ToBe(True);
+
+    WriteManifest(FGitRoot, -1, -1,
+      '[health.paths."source/changed.pas"]'#10 + Limit);
+    Run := RunLwpt(['health', '--json'], FGitRoot);
+    Expect<Integer>(Run.ExitCode).ToBe(1);
+    Expect<Boolean>(Pos('"mode":"git-enriched"', Run.Stdout) > 0).ToBe(True);
+    Expect<Boolean>(Pos('"outcome":"failed"', Run.Stdout) > 0).ToBe(True);
+    Expect<Boolean>(Pos('"rule":"source/changed.pas"', Run.Stdout) > 0).ToBe(True);
+  finally
+    WriteManifest(FGitRoot);
+    WriteManifest(FNonGitRoot);
+  end;
+end;
+
 procedure THealthGitE2E.SetupTests;
 begin
   Test('reports deterministic JSON from rename-aware local Git history',
@@ -183,6 +243,8 @@ begin
     TestThresholdEqualityPassesAndExcessFails);
   Test('requires Git history for configured hotspot thresholds',
     TestHotspotThresholdRequiresGitHistory);
+  Test('only included paths with a matching hotspot rule require history',
+    TestMatchingHotspotRule);
 end;
 
 begin

@@ -453,7 +453,9 @@ renamed when their token kinds and equality pattern remain consistent, which
 makes the detector Type-2 rather than text-only.
 
 Candidates are selected by descending normalized length and stable source
-coordinates. The report retains maximal non-overlapping occurrences, including
+coordinates of the first two eligible occurrences. When a longer group
+occupies part of a match, any remaining qualifying prefix competes at its
+new length and coordinates. The report retains maximal non-overlapping occurrences, including
 same-file and cross-file groups, and verifies each new occurrence against every
 member already accepted into its clone group. Aggregate duplication is duplicate
 tokens beyond each group's first occurrence divided by all analyzed region tokens.
@@ -471,8 +473,36 @@ percentage is strictly greater than that value. Without a maximum it is
 report-only. Root settings are inherited by workspaces; a workspace's own
 `[duplication]` table replaces them. The root maximum gates the complete scope,
 while workspace maxima also gate duplication internal to that package.
-`[analysis].include` and `[analysis].exclude` remain the single source-selection
-policy shared with `lwpt health`.
+The two commands first select the same files using `[analysis]`. Then
+each command applies its own path rules.
+
+```toml
+[duplication.paths."src/adapters"]
+minimum-tokens = 50
+
+[duplication.paths."src/generated/**"]
+exclude = true
+```
+
+Paths follow the [health matching and inheritance rules](../user/health.md#limits-for-a-file-or-folder).
+Each occurrence has to reach its own `minimum-tokens`, including occurrences
+in different folders. LWPT compares all included files together. It shows a
+matching path rule and its minimum beside the occurrence. In JSON, each
+occurrence has `minimumTokens` and `rule`, which is empty for a project default.
+For projects with rules, `duplication.paths.base` gives the declaring directory
+relative to the root. Inherited rules use `.`.
+The envelope lists the included files and the ordered rules in `configuration`.
+Each configuration entry names the project directory in `owner` relative to
+the root (`.`). This distinguishes projects with the same package name, even
+when both inherit rules from the same manifest. Each project summary also
+includes `owner` and `gateScope`. The `aggregate` gate uses totals over the
+whole analyzed tree. A `workspace` gate uses the member’s totals.
+
+An excluded file contributes neither duplicate nor total tokens. Raising a
+minimum leaves all tokens in the denominator while removing matches below
+that minimum from the numerator. A failing diagnostic reports both counts.
+`maximum-percent` is a project setting. Putting it inside a path rule is an
+error. Duplication exclusions leave `lwpt health` unchanged.
 
 Human output is the default. `--json` writes the versioned shared analysis
 envelope plus a duplication-owned payload containing effective project policy,
