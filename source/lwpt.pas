@@ -50,6 +50,7 @@ uses
   LWPT.Command.Agents,
   LWPT.Command.Build,
   LWPT.ProgramProcess,
+  LWPT.Command.Affected,
   LWPT.Command.Deps,
   LWPT.Command.Duplication,
   LWPT.Command.Format,
@@ -426,6 +427,33 @@ begin
     on E: Exception do
     begin
       ReportCommandError('build', E.Message);
+      Result := 1;
+    end;
+  end;
+end;
+
+function HandleAffected(const APositionals: TStringList;
+  const AOptions: TOptionArray): Integer;
+var
+  Options: TLWPTAffectedOptions;
+begin
+  try
+    Options.Modified := TRepeatableOption(AOptions[0]).Values;
+    Options.Added := TRepeatableOption(AOptions[1]).Values;
+    Options.Deleted := TRepeatableOption(AOptions[2]).Values;
+    Options.Renamed := TRepeatableOption(AOptions[3]).Values;
+    Options.ExtraInputs := TRepeatableOption(AOptions[4]).Values;
+    Options.FromStdin := AOptions[5].Present;
+    Options.HasBase := AOptions[6].Present;
+    Options.Base := TStringOption(AOptions[6]).ValueOr('');
+    Options.HasHead := AOptions[7].Present;
+    Options.Head := TStringOption(AOptions[7]).ValueOr('');
+    Options.JSON := AOptions[8].Present;
+    Result := CmdAffected(APositionals, Options);
+  except
+    on E: Exception do
+    begin
+      ReportCommandError('affected', E.Message);
       Result := 1;
     end;
   end;
@@ -999,7 +1027,7 @@ const
   PROGRAM_DESCRIPTION = 'lightweight Pascal toolkit';
 var
   InstallOpts, AddOpts, RemoveOpts, OutdatedOpts, UpdateOpts, TestOpts,
-    BuildOpts, DepsOpts, InitOpts, RunOpts, FormatOpts, HealthOpts, DuplicationOpts,
+    BuildOpts, DepsOpts, AffectedOpts, InitOpts, RunOpts, FormatOpts, HealthOpts, DuplicationOpts,
     RepairOpts, RegistryOpts, AgentsOpts : TOptionArray;
   VersionFlag : TTopLevelFlag;
   RunCommand : TSubcommand;
@@ -1105,6 +1133,22 @@ begin
     Registry.Add(TSubcommand.Create('deps',
       'Explain Pascal unit and include dependencies without compiling',
       '<entry|test|file>... [--define NAME] [--json]', @HandleDeps, DepsOpts));
+
+    SetLength(AffectedOpts, 9);
+    AffectedOpts[0] := TRepeatableOption.Create('changed', 'A modified file. Repeat for more files');
+    AffectedOpts[1] := TRepeatableOption.Create('added', 'A new file');
+    AffectedOpts[2] := TRepeatableOption.Create('deleted', 'A removed file');
+    AffectedOpts[3] := TRepeatableOption.Create('renamed', 'A rename written as OLD=NEW');
+    AffectedOpts[4] := TRepeatableOption.Create('extra-inputs',
+      'Select the full scope when a path matches this glob');
+    AffectedOpts[5] := TFlagOption.Create('stdin', 'Read paths or tab-separated M/A/D/R records');
+    AffectedOpts[6] := TStringOption.Create('base', 'Compare a local Git revision to the checkout');
+    AffectedOpts[7] := TStringOption.Create('head', 'Require a clean checkout at this revision');
+    AffectedOpts[8] := TFlagOption.Create('json', 'Print one versioned JSON object');
+    Registry.Add(TSubcommand.Create('affected',
+      'Explain compiler readers and suggest targets for changed paths',
+      '[entry|test|file...] (--changed PATH | --stdin | --base REF [--head REF])'
+      + ' [--extra-inputs GLOB] [--json]', @HandleAffected, AffectedOpts));
 
     SetLength(FormatOpts, 1);
     FormatOpts[0] := TFlagOption.Create('check',

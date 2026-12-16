@@ -125,6 +125,40 @@ configuration and precompiled units can change what a build or test
 actually reads. Keep running the full checks. See
 [ADR-0060](../adr/0060-source-dependencies.md) for the contract.
 
+## Inspect the impact of a change
+
+`lwpt affected` reports which programs may read a changed source file
+and which targets to run. Without selectors it inspects manifest builds
+and runnable tests. Give it the same build names, test selectors or
+explicit files as `lwpt deps` to limit the question.
+
+```sh
+lwpt affected --changed src/Parser.pas --changed src/flags.inc
+lwpt affected app --added src/Parser.Unix.pas --deleted src/old.pp
+lwpt affected --renamed src/Old.pas=src/New.pas --extra-inputs 'docs/**'
+lwpt affected --base main --head HEAD --json
+printf 'M\tsrc/Parser.pas\nR\ta.inc\tb.inc\n' | lwpt affected --stdin --json
+```
+
+Repeat path options as needed. Use paths relative to the project directory.
+With `--stdin`, pass one path per line or a tab-separated record. Start
+with `M`, `A` or `D` and one path, or `R` followed by the old and new paths.
+Use the latter form when an old path contains `=`. Empty input reports
+no changes. An extra input glob selects the whole scope on a match.
+
+Use `--base` separately from explicit changes. It compares a local Git
+revision with staged, unstaged and non-ignored untracked files under the
+project. Add `--head` to require that exact clean checkout. Missing history
+or a mismatched checkout keeps the full scope. For ignored or generated
+files, supply explicit changes instead.
+
+The JSON `readers` list covers observed compiler reads. The `targets`
+list includes dependent builds and every selected test on a change.
+A test can open a source file, fixture or manual at runtime. Inspect
+`fallback` for the reason a query widened to the whole selection. Use
+the report to investigate a change and keep the full verification run.
+See [ADR-0061](../adr/0061-affected-targets.md) for fields and limits.
+
 ## Save test results
 
 Run `lwpt test --report build/results.json --bail=0` to record the complete

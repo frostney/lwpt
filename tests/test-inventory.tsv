@@ -61,6 +61,7 @@ program	*	source/LWPT.GitIgnore.Test.pas	1	17
 program	*	source/LWPT.GitPack.Test.pas	1	23
 program	*	source/LWPT.GitProtocol.Test.pas	4	48
 program	*	source/LWPT.Gzip.Test.pas	1	20
+program	*	source/LWPT.Impact.Test.pas	1	6
 program	*	source/LWPT.TarWriter.Test.pas	1	11
 program	*	source/LWPT.Zip.Test.pas	3	24
 program	*	source/LWPT.Health.Test.pas	1	11
@@ -100,6 +101,7 @@ program	*	source/LWPT.WorkerBudget.Test.pas	1	27
 program	darwin/*	source/LWPT.WorkerBudget.Test.pas	1	28
 program	linux/*	source/LWPT.WorkerBudget.Test.pas	1	28
 program	windows/*	source/LWPT.WorkerBudget.Test.pas	1	20
+program	*	tests/e2e/Affected.E2E.Test.pas	1	9
 program	*	tests/e2e/BuildInput.E2E.Test.pas	1	1
 program	*	tests/e2e/BuildRun.E2E.Test.pas	1	6
 program	*	tests/e2e/DependencyEdit.E2E.Test.pas	1	2

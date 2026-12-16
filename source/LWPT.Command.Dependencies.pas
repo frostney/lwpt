@@ -15,7 +15,7 @@ uses
   LWPT.Manifest;
 
 function DependencyGraphs(const AManifest: TManifest; const ASelectors: TStrings;
-  const ADefines: TStringArray): TLWPTDependencyGraphs;
+  const ADefines: TStringArray; const AForImpact: Boolean = False): TLWPTDependencyGraphs;
 
 implementation
 
@@ -213,8 +213,9 @@ begin
 end;
 
 function DependencyGraphs(const AManifest: TManifest; const ASelectors: TStrings;
-  const ADefines: LWPT.Core.TStringArray): TLWPTDependencyGraphs;
+  const ADefines: LWPT.Core.TStringArray; const AForImpact: Boolean): TLWPTDependencyGraphs;
 var
+  AllTargets: Boolean;
   Selection: TLWPTCompilerSelection;
   Index: TLWPTDependencyIndex;
   Builds: LWPT.Core.TStringArray;
@@ -226,13 +227,27 @@ var
 
   procedure AddTarget(const AEntry: TLWPTBuildEntry; const AKind: string);
   begin
-    Result[Count] := Index.Trace(DescribeTarget(AManifest, Selection, AEntry, AKind));
+    try
+      Result[Count] := Index.Trace(DescribeTarget(AManifest, Selection, AEntry, AKind));
+    except
+      on E: ELWPTError do
+      begin
+        if not AForImpact then raise;
+        Result[Count].Inputs.Kind := AKind;
+        Result[Count].Inputs.Name := AEntry.Name;
+        Result[Count].Inputs.Entry := DependencyPath(AEntry.Source);
+        Result[Count].Inputs.Prerequisites := AEntry.Depends;
+        if IsWellFormedTreePath(E.Message) then Append(Result[Count].Uncertainties, E.Message)
+        else Append(Result[Count].Uncertainties, EscapeTreePath(E.Message));
+      end;
+    end;
     Inc(Count);
   end;
 
 begin
   Result := nil;
-  if ASelectors.Count = 0 then
+  AllTargets := AForImpact and (ASelectors.Count = 0);
+  if not AllTargets and (ASelectors.Count = 0) then
     raise ELWPTError.Create('expected a build name, test selector or Pascal file');
   Selectors := TStringList.Create;
   Discovered := TStringList.Create;
@@ -246,10 +261,10 @@ begin
     Files.Sorted := True;
     Builds := nil;
     Classify(AManifest, ASelectors, Builds, Selectors, Files);
-    if Length(Builds) > 0 then
+    if (Length(Builds) > 0) or (AllTargets and (Length(AManifest.BuildEntries) > 0)) then
       if ChooseBuild(MANIFEST_FILE, AManifest, Builds, Selected) <> 0 then
         raise ELWPTError.Create('invalid build selection');
-    if Selectors.Count > 0 then
+    if AllTargets or (Selectors.Count > 0) then
       ChooseRunnableTests(AManifest, GetCurrentDir, Selectors, Discovered, Tests);
     Count := 0;
     SetLength(Result, Length(Selected) + Tests.Count + Files.Count);
