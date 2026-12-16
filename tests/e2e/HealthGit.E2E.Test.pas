@@ -19,7 +19,7 @@ type
     procedure RunGit(const AArguments: array of string);
     procedure WriteManifest(const ARoot: string;
       const AMaxFileCyclomatic: Integer = -1;
-      const AMaxHotspotScore: Integer = -1);
+      const AMaxHotspotScore: Integer = -1; const ARules: string = '');
   protected
     procedure BeforeAll; override;
     procedure AfterAll; override;
@@ -56,7 +56,7 @@ begin
 end;
 
 procedure THealthGitE2E.WriteManifest(const ARoot: string;
-  const AMaxFileCyclomatic, AMaxHotspotScore: Integer);
+  const AMaxFileCyclomatic, AMaxHotspotScore: Integer; const ARules: string);
 var
   Text: string;
 begin
@@ -72,7 +72,8 @@ begin
       Text := Text + 'max-hotspot-score = '
         + IntToStr(AMaxHotspotScore) + #10;
   end;
-  WriteTextFile(ARoot + '/lwpt.toml', Text);
+  WriteTextFile(ARoot + '/' + ChangeFileExt(ExtractFileName(LwptBinaryPath),
+    '.toml'), Text + ARules);
 end;
 
 procedure THealthGitE2E.BeforeAll;
@@ -183,7 +184,6 @@ end;
 
 procedure THealthGitE2E.TestMatchingHotspotRule;
 const
-  PackageText = '[package]'#10'name = "health-e2e"'#10'units = ["source"]'#10;
   Limit = 'max-hotspot-score = 0'#10;
   Matching = '[health.paths."source/demo.pas"]'#10;
 var
@@ -191,7 +191,7 @@ var
 
   function WithoutGit(const ARules: string): TLwptResult;
   begin
-    WriteTextFile(FNonGitRoot + '/lwpt.toml', PackageText + ARules);
+    WriteManifest(FNonGitRoot, -1, -1, ARules);
     Result := RunLwpt(['health', '--json'], FNonGitRoot,
       ['GIT_CEILING_DIRECTORIES=' + FWorktreeRoot]);
   end;
@@ -208,8 +208,8 @@ begin
     Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
     Expect<Boolean>(Pos('Git enrichment is unavailable', Run.Stderr) > 0).ToBe(True);
 
-    WriteTextFile(FGitRoot + '/lwpt.toml', PackageText
-      + '[health.paths."source/changed.pas"]'#10 + Limit);
+    WriteManifest(FGitRoot, -1, -1,
+      '[health.paths."source/changed.pas"]'#10 + Limit);
     Run := RunLwpt(['health', '--json'], FGitRoot);
     Expect<Integer>(Run.ExitCode).ToBe(1);
     Expect<Boolean>(Pos('"mode":"git-enriched"', Run.Stdout) > 0).ToBe(True);

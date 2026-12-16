@@ -41,6 +41,7 @@ type
     procedure TestPerPathMinimumAndRatio;
     procedure TestMixedMinima;
     procedure TestOccupiedPair;
+    procedure TestOverlappingPrefix;
     procedure TestThresholdIsOptionalAndStrictlyExceeded;
     procedure TestManifestRejectsMinimumBelowFloor;
     procedure TestManifestRejectsNonIntegerMinimum;
@@ -94,7 +95,7 @@ var
   SourceIndex: Integer;
 begin
   ForceDirectories(ProjectPath(AName) + '/source');
-  WriteText(ProjectPath(AName) + '/lwpt.toml',
+  WriteText(ProjectPath(AName) + '/' + MANIFEST_FILE,
     '[package]'#10'name = "' + AName + '"'#10'version = "1.0.0"'#10
     + 'units = ["source"]'#10 + AConfiguration);
   for SourceIndex := 0 to High(ASources) do
@@ -106,7 +107,7 @@ function TDuplicationTests.RunProject(const AName: string):
   TLWPTDuplicationReport;
 begin
   Result := AnalyzeDuplication(ResolveAnalysisScope(
-    ProjectPath(AName) + '/lwpt.toml'));
+    ProjectPath(AName) + '/' + MANIFEST_FILE));
 end;
 
 procedure TDuplicationTests.BeforeAll;
@@ -425,6 +426,35 @@ begin
   Expect<Boolean>(Report.ThresholdFailed).ToBe(True);
 end;
 
+procedure TDuplicationTests.TestOverlappingPrefix;
+const
+  Suffix = 'if (1 = 1) then begin WriteLn(1); WriteLn(1); '
+    + 'WriteLn(1); WriteLn(1); end; end.';
+var
+  Minimum: Integer;
+  Project, Prefix: string;
+  Report: TLWPTDuplicationReport;
+begin
+  Prefix := RepeatedPrefix;
+  for Minimum := 26 to 27 do
+  begin
+    Project := 'overlap' + IntToStr(Minimum);
+    CreateProject(Project, '[duplication]'#10'minimum-tokens = 25'#10
+      + 'maximum-percent = 30'#10'[duplication.paths."source/program4.lpr"]'#10
+      + 'minimum-tokens = ' + IntToStr(Minimum) + #10,
+      [Prefix + 'if true then Exit; end.', Prefix + Suffix,
+      'program C; begin ' + Suffix, Prefix + 'end.']);
+    Report := RunProject(Project);
+    Expect<Int64>(Report.TotalTokens).ToBe(145);
+    Expect<Int64>(Report.DuplicateTokens).ToBe(56);
+    Expect<Integer>(Length(Report.Groups)).ToBe(2);
+    Expect<Integer>(Report.Groups[0].TokenCount).ToBe(31);
+    Expect<Integer>(Report.Groups[1].TokenCount).ToBe(25);
+    Expect<Integer>(Length(Report.Groups[1].Occurrences)).ToBe(2);
+    Expect<Boolean>(Report.ThresholdFailed).ToBe(True);
+  end;
+end;
+
 procedure TDuplicationTests.TestManifestRejectsMinimumBelowFloor;
 var
   Raised: Boolean;
@@ -433,7 +463,7 @@ begin
     [BODY_ONE]);
   Raised := False;
   try
-    LoadManifest(ProjectPath('invalid') + '/lwpt.toml');
+    LoadManifest(ProjectPath('invalid') + '/' + MANIFEST_FILE);
   except
     on EManifestError do Raised := True;
   end;
@@ -448,7 +478,7 @@ begin
     '[duplication]'#10'maximum-percent = 101'#10, [BODY_ONE]);
   Raised := False;
   try
-    LoadManifest(ProjectPath('invalid-maximum') + '/lwpt.toml');
+    LoadManifest(ProjectPath('invalid-maximum') + '/' + MANIFEST_FILE);
   except
     on EManifestError do Raised := True;
   end;
@@ -458,7 +488,7 @@ begin
     '[duplication]'#10'maximum-percent = "ten"'#10, [BODY_ONE]);
   Raised := False;
   try
-    LoadManifest(ProjectPath('invalid-maximum-type') + '/lwpt.toml');
+    LoadManifest(ProjectPath('invalid-maximum-type') + '/' + MANIFEST_FILE);
   except
     on EManifestError do Raised := True;
   end;
@@ -473,7 +503,7 @@ begin
     '[duplication]'#10'minimum-tokens = "many"'#10, [BODY_ONE]);
   Raised := False;
   try
-    LoadManifest(ProjectPath('invalid-minimum-type') + '/lwpt.toml');
+    LoadManifest(ProjectPath('invalid-minimum-type') + '/' + MANIFEST_FILE);
   except
     on EManifestError do Raised := True;
   end;
@@ -488,7 +518,7 @@ begin
     '[duplication]'#10'maximum-percent = -1'#10, [BODY_ONE]);
   Raised := False;
   try
-    LoadManifest(ProjectPath('invalid-negative-maximum') + '/lwpt.toml');
+    LoadManifest(ProjectPath('invalid-negative-maximum') + '/' + MANIFEST_FILE);
   except
     on EManifestError do Raised := True;
   end;
@@ -500,7 +530,7 @@ var
   Raised: Boolean;
 begin
   ForceDirectories(ProjectPath('invalid-duplication-table') + '/source');
-  WriteText(ProjectPath('invalid-duplication-table') + '/lwpt.toml',
+  WriteText(ProjectPath('invalid-duplication-table') + '/' + MANIFEST_FILE,
     'duplication = "disabled"'#10'[package]'#10
     + 'name = "invalid-duplication-table"'#10'version = "1.0.0"'#10
     + 'units = ["source"]'#10);
@@ -508,7 +538,7 @@ begin
     BODY_ONE);
   Raised := False;
   try
-    LoadManifest(ProjectPath('invalid-duplication-table') + '/lwpt.toml');
+    LoadManifest(ProjectPath('invalid-duplication-table') + '/' + MANIFEST_FILE);
   except
     on EManifestError do Raised := True;
   end;
@@ -522,7 +552,7 @@ var
   Scope: TLWPTAnalysisScope;
 begin
   CreateProject('missing-source', '', [BODY_ONE]);
-  Scope := ResolveAnalysisScope(ProjectPath('missing-source') + '/lwpt.toml');
+  Scope := ResolveAnalysisScope(ProjectPath('missing-source') + '/' + MANIFEST_FILE);
   AbsolutePath := Scope.Files[0].AbsolutePath;
   DeleteFile(AbsolutePath);
   Raised := False;
@@ -549,7 +579,7 @@ begin
   RootPath := ProjectPath('workspace');
   ForceDirectories(RootPath + '/source');
   ForceDirectories(RootPath + '/packages/child/source');
-  WriteText(RootPath + '/lwpt.toml',
+  WriteText(RootPath + '/' + MANIFEST_FILE,
     '[package]'#10'name = "workspace-root"'#10'version = "1.0.0"'#10
     + 'units = ["source"]'#10'[workspaces]'#10
     + 'include = ["packages/*"]'#10'[duplication]'#10
@@ -564,7 +594,7 @@ begin
   WriteText(RootPath + '/packages/child/source/excluded.lpr', BODY_THREE);
 
   Report := AnalyzeDuplication(ResolveAnalysisScope(
-    RootPath + '/lwpt.toml'));
+    RootPath + '/' + MANIFEST_FILE));
   Expect<Integer>(Length(Report.Configurations)).ToBe(2);
   Expect<Integer>(Report.Configurations[0].MinimumTokens).ToBe(100);
   Expect<Integer>(Report.Configurations[1].MinimumTokens).ToBe(25);
@@ -587,7 +617,7 @@ begin
   ForceDirectories(RootPath + '/source');
   ForceDirectories(RootPath + '/packages/inherited/source');
   ForceDirectories(RootPath + '/packages/replaced/source');
-  WriteText(RootPath + '/lwpt.toml',
+  WriteText(RootPath + '/' + MANIFEST_FILE,
     '[package]'#10'name = "policy-root"'#10'version = "1.0.0"'#10
     + 'units = ["source"]'#10'[workspaces]'#10
     + 'include = ["packages/*"]'#10'[duplication]'#10
@@ -604,7 +634,7 @@ begin
   WriteText(RootPath + '/packages/replaced/source/replaced.lpr', BODY_TWO);
 
   Report := AnalyzeDuplication(ResolveAnalysisScope(
-    RootPath + '/lwpt.toml'));
+    RootPath + '/' + MANIFEST_FILE));
   Expect<Integer>(Length(Report.Configurations)).ToBe(3);
   Expect<string>(Report.Configurations[0].ProjectName).ToBe('policy-root');
   Expect<Integer>(Report.Configurations[0].MinimumTokens).ToBe(75);
@@ -620,7 +650,7 @@ begin
     ToBe(False);
   Metadata := Default(TLWPTAnalysisMetadata);
   Metadata.CommandName := 'duplication';
-  AddPathConfiguration(Metadata, ResolveAnalysisScope(RootPath + '/lwpt.toml'),
+  AddPathConfiguration(Metadata, ResolveAnalysisScope(RootPath + '/' + MANIFEST_FILE),
     acDuplication);
   InheritedBase := '';
   LocalBase := '';
@@ -655,6 +685,8 @@ begin
   Test('applies each occurrence minimum and counts only included files',
     TestPerPathMinimumAndRatio);
   Test('checks the token minimum on each candidate occurrence', TestMixedMinima);
+  Test('keeps a free prefix regardless of an ineligible shorter file',
+    TestOverlappingPrefix);
   Test('keeps other pairs when the first match is occupied', TestOccupiedPair);
   Test('includes matches exactly at the configured minimum',
     TestConfiguredMinimumIncludesExactBoundary);

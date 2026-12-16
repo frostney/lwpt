@@ -468,6 +468,9 @@ occurrence has `minimumTokens` and `rule`, which is empty for a project default.
 For projects with rules, `duplication.paths.base` gives the declaring directory
 relative to the root. Inherited rules use `.`.
 The envelope lists the included files and the ordered rules in `configuration`.
+Each configuration entry names the project directory in `owner` relative to
+the root (`.`). This distinguishes projects with the same package name, even
+when both inherit rules from the same manifest.
 
 An excluded file contributes neither duplicate nor total tokens. Raising a
 minimum leaves all tokens in the denominator while removing matches below

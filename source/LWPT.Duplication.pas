@@ -818,88 +818,35 @@ begin
     ARight.RightStart);
 end;
 
-procedure SortCandidates(var ACandidates: TCandidateArray);
+{ Each candidate owns one heap slot. Shortening a match puts it back
+  behind longer matches without storing every possible prefix. }
+procedure SiftCandidates(var AValues: TCandidateArray; AIndex: Integer;
+  const ACount: Integer);
 var
-  Temporary: TCandidateArray;
-
-  procedure MergeSort(const ALow, AHigh: Integer);
-  var
-    LeftIndex, MiddleIndex, OutputIndex, RightIndex: Integer;
+  Child: Integer;
+  Value: TCandidate;
+begin
+  while AIndex < ACount div 2 do
   begin
-    if ALow >= AHigh then Exit;
-    MiddleIndex := ALow + ((AHigh - ALow) div 2);
-    MergeSort(ALow, MiddleIndex);
-    MergeSort(MiddleIndex + 1, AHigh);
-    LeftIndex := ALow;
-    RightIndex := MiddleIndex + 1;
-    OutputIndex := ALow;
-    while (LeftIndex <= MiddleIndex) and (RightIndex <= AHigh) do
-    begin
-      if CompareCandidate(ACandidates[LeftIndex],
-        ACandidates[RightIndex]) <= 0 then
-      begin
-        Temporary[OutputIndex] := ACandidates[LeftIndex];
-        Inc(LeftIndex);
-      end
-      else
-      begin
-        Temporary[OutputIndex] := ACandidates[RightIndex];
-        Inc(RightIndex);
-      end;
-      Inc(OutputIndex);
-    end;
-    while LeftIndex <= MiddleIndex do
-    begin
-      Temporary[OutputIndex] := ACandidates[LeftIndex];
-      Inc(LeftIndex);
-      Inc(OutputIndex);
-    end;
-    while RightIndex <= AHigh do
-    begin
-      Temporary[OutputIndex] := ACandidates[RightIndex];
-      Inc(RightIndex);
-      Inc(OutputIndex);
-    end;
-    for OutputIndex := ALow to AHigh do
-      ACandidates[OutputIndex] := Temporary[OutputIndex];
+    Child := AIndex * 2 + 1;
+    if (Child + 1 < ACount)
+      and (CompareCandidate(AValues[Child + 1], AValues[Child]) < 0) then
+      Inc(Child);
+    if CompareCandidate(AValues[AIndex], AValues[Child]) <= 0 then Break;
+    Value := AValues[AIndex];
+    AValues[AIndex] := AValues[Child];
+    AValues[Child] := Value;
+    AIndex := Child;
   end;
-
-begin
-  if Length(ACandidates) < 2 then Exit;
-  SetLength(Temporary, Length(ACandidates));
-  MergeSort(0, High(ACandidates));
 end;
 
-function RangeOccupied(const AOccupancy: TDocumentOccupancy;
-  const ADocumentIndex, AStartToken, ATokenCount: Integer): Boolean;
-var
-  TokenIndex: Integer;
+function FreePrefix(const AOccupancy: TDocumentOccupancy;
+  const AOccurrence: TInternalOccurrence; const ATokenCount: Integer): Integer;
 begin
-  for TokenIndex := AStartToken to AStartToken + ATokenCount - 1 do
-    if AOccupancy[ADocumentIndex][TokenIndex] then Exit(True);
-  Result := False;
-end;
-
-function OccurrencesOverlap(const ALeft, ARight: TInternalOccurrence;
-  const ATokenCount: Integer): Boolean;
-begin
-  Result := (ALeft.DocumentIndex = ARight.DocumentIndex)
-    and (ALeft.StartToken < ARight.StartToken + ATokenCount)
-    and (ARight.StartToken < ALeft.StartToken + ATokenCount);
-end;
-
-function CanAddOccurrence(const AOccurrences: TInternalOccurrenceArray;
-  const AOccurrence: TInternalOccurrence; const ATokenCount: Integer;
-  const AOccupancy: TDocumentOccupancy): Boolean;
-var
-  OccurrenceIndex: Integer;
-begin
-  if RangeOccupied(AOccupancy, AOccurrence.DocumentIndex,
-    AOccurrence.StartToken, ATokenCount) then Exit(False);
-  for OccurrenceIndex := 0 to High(AOccurrences) do
-    if OccurrencesOverlap(AOccurrences[OccurrenceIndex], AOccurrence,
-      ATokenCount) then Exit(False);
-  Result := True;
+  Result := 0;
+  while (Result < ATokenCount)
+    and not AOccupancy[AOccurrence.DocumentIndex][AOccurrence.StartToken + Result] do
+    Inc(Result);
 end;
 
 procedure AddInternalOccurrence(var AOccurrences: TInternalOccurrenceArray;
@@ -1036,9 +983,10 @@ procedure SelectGroups(const ADocuments: TAnalyzedDocumentArray;
   var AMatcher: TParameterizedMatcher; var AReport: TLWPTDuplicationReport);
 var
   BaseSeed, Seed: TSeed;
-  CandidateIndex, DocumentIndex, SeedEnd, SeedIndex, SeedStart: Integer;
+  CandidateCount, CandidateIndex, DocumentIndex, Free, Minimum, Retry,
+    SeedEnd, SeedIndex, SeedStart: Integer;
   Candidate: TCandidate;
-  Occurrence, RightOccurrence: TInternalOccurrence;
+  Occurrence, Previous: TInternalOccurrence;
   Anchor, Occurrences: TInternalOccurrenceArray;
   Occupancy: TDocumentOccupancy;
   SeedRegion: TLWPTPascalRegion;
@@ -1047,34 +995,20 @@ begin
   for DocumentIndex := 0 to High(ADocuments) do
     SetLength(Occupancy[DocumentIndex],
       Length(ADocuments[DocumentIndex].Document.Tokens));
-  SortCandidates(ACandidates);
-  for CandidateIndex := 0 to High(ACandidates) do
+  CandidateCount := Length(ACandidates);
+  for CandidateIndex := CandidateCount div 2 - 1 downto 0 do
+    SiftCandidates(ACandidates, CandidateIndex, CandidateCount);
+  SetLength(Anchor, 1);
+  while CandidateCount > 0 do
   begin
-    Candidate := ACandidates[CandidateIndex];
-    Occurrence.DocumentIndex := Candidate.LeftDocument;
-    Occurrence.RegionIndex := Candidate.LeftRegion;
-    Occurrence.StartToken := Candidate.LeftStart;
-    RightOccurrence.DocumentIndex := Candidate.RightDocument;
-    RightOccurrence.RegionIndex := Candidate.RightRegion;
-    RightOccurrence.StartToken := Candidate.RightStart;
-    { The generating pair identifies an interval even when a longer
-      group has consumed one of its members. Keep one witness for the
-      prefix and reconsider the remaining seeds in coordinate order. }
-    SetLength(Anchor, 1);
-    Anchor[0] := Occurrence;
+    Candidate := ACandidates[0];
+    Retry := 0;
+    { The witness identifies the prefix even after a longer group has
+      consumed it. Gather the remaining occurrences in coordinate order. }
+    Anchor[0].DocumentIndex := Candidate.LeftDocument;
+    Anchor[0].RegionIndex := Candidate.LeftRegion;
+    Anchor[0].StartToken := Candidate.LeftStart;
     SetLength(Occurrences, 0);
-    if CanAddOccurrence(Occurrences, Occurrence, Candidate.TokenCount,
-      Occupancy) then
-      AddInternalOccurrence(Occurrences, Occurrence.DocumentIndex,
-        Occurrence.RegionIndex, Occurrence.StartToken);
-    if (Length(Occurrences) > 0)
-      and CanAddOccurrence(Occurrences, RightOccurrence,
-        Candidate.TokenCount, Occupancy)
-      and MatchesEveryOccurrence(ADocuments, Occurrences, RightOccurrence,
-        Candidate.TokenCount, AMatcher) then
-      AddInternalOccurrence(Occurrences, RightOccurrence.DocumentIndex,
-        RightOccurrence.RegionIndex, RightOccurrence.StartToken);
-
     BaseSeed.Hash := Candidate.Hash;
     BaseSeed.DocumentIndex := Candidate.LeftDocument;
     BaseSeed.RegionIndex := Candidate.LeftRegion;
@@ -1084,20 +1018,32 @@ begin
     for SeedIndex := SeedStart to SeedEnd - 1 do
     begin
       Seed := ASeeds[SeedIndex];
-      if CompareOccurrence(Seed.DocumentIndex, Seed.RegionIndex,
-        Seed.StartToken, BaseSeed.DocumentIndex, BaseSeed.RegionIndex,
-        BaseSeed.StartToken) = 0 then Continue;
-      Occurrence.DocumentIndex := Seed.DocumentIndex;
-      Occurrence.RegionIndex := Seed.RegionIndex;
-      Occurrence.StartToken := Seed.StartToken;
+      Minimum := ADocuments[Seed.DocumentIndex].MinimumTokens;
+      if Minimum > Candidate.TokenCount then Continue;
+      if not SeedsComparable(BaseSeed, Seed, ADocuments) then Continue;
       SeedRegion := ADocuments[Seed.DocumentIndex].Document.Regions[
         Seed.RegionIndex];
       if Seed.StartToken + Candidate.TokenCount >
         SeedRegion.Tokens.EndToken then Continue;
-      if not CanAddOccurrence(Occurrences, Occurrence,
-        Candidate.TokenCount, Occupancy) then Continue;
-      if ADocuments[Seed.DocumentIndex].MinimumTokens > Candidate.TokenCount then Continue;
-      if not SeedsComparable(BaseSeed, Seed, ADocuments) then Continue;
+      Occurrence.DocumentIndex := Seed.DocumentIndex;
+      Occurrence.RegionIndex := Seed.RegionIndex;
+      Occurrence.StartToken := Seed.StartToken;
+      Free := FreePrefix(Occupancy, Occurrence, Candidate.TokenCount);
+      if Free < Minimum then Continue;
+      if Length(Occurrences) > 0 then
+      begin
+        Previous := Occurrences[High(Occurrences)];
+        if (Previous.DocumentIndex = Seed.DocumentIndex)
+          and (Seed.StartToken - Previous.StartToken < Free) then
+          Free := Seed.StartToken - Previous.StartToken;
+      end;
+      if Free < Candidate.TokenCount then
+      begin
+        if (Free >= Minimum) and (Free > Retry)
+          and MatchesEveryOccurrence(ADocuments, Anchor, Occurrence,
+            Free, AMatcher) then Retry := Free;
+        Continue;
+      end;
       if (Length(Occurrences) = 0)
         and not MatchesEveryOccurrence(ADocuments, Anchor, Occurrence,
           Candidate.TokenCount, AMatcher) then Continue;
@@ -1106,10 +1052,19 @@ begin
         AddInternalOccurrence(Occurrences, Seed.DocumentIndex,
           Seed.RegionIndex, Seed.StartToken);
     end;
-    if Length(Occurrences) < 2 then Continue;
-    MarkOccupied(Occupancy, Occurrences, Candidate.TokenCount);
-    AddReportGroup(AReport, ADocuments, Occurrences,
-      Candidate.TokenCount);
+    if Length(Occurrences) >= 2 then
+    begin
+      MarkOccupied(Occupancy, Occurrences, Candidate.TokenCount);
+      AddReportGroup(AReport, ADocuments, Occurrences, Candidate.TokenCount);
+    end;
+    if Retry > 0 then
+      ACandidates[0].TokenCount := Retry
+    else
+    begin
+      Dec(CandidateCount);
+      ACandidates[0] := ACandidates[CandidateCount];
+    end;
+    SiftCandidates(ACandidates, 0, CandidateCount);
   end;
 end;
 

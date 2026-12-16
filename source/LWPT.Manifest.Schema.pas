@@ -346,9 +346,9 @@ const
       Description: 'An otherwise-unknown top-level section carrying command.')
   );
 
-  PATH_MATCH_DESCRIPTION =
+  PathMatchDescription =
     'Patterns start at the declaring manifest. The last match per field wins among folders and globs.';
-  PATH_EXCLUDE_DESCRIPTION =
+  PathExcludeDescription =
     'Omit matching files from this command only.';
   MANIFEST_FIELDS: array[TLWPTManifestSchemaField]
     of TLWPTManifestFieldSpec = (
@@ -590,7 +590,7 @@ const
     (Name: 'paths'; ValueKind: mvkTable; Requirement: mrOptional;
       DefaultValue: 'unset'; Scope: mscAllManifests;
       InvalidPolicy: mipError; NonEmpty: False;
-      Description: PATH_MATCH_DESCRIPTION),
+      Description: PathMatchDescription),
     (Name: 'max-routine-cyclomatic'; ValueKind: mvkInteger;
       Requirement: mrOptional; DefaultValue: 'unset';
       Scope: mscAllManifests; InvalidPolicy: mipError; NonEmpty: False;
@@ -614,11 +614,11 @@ const
     (Name: 'exclude'; ValueKind: mvkBoolean; Requirement: mrOptional;
       DefaultValue: 'inherit'; Scope: mscAllManifests;
       InvalidPolicy: mipError; NonEmpty: False;
-      Description: PATH_EXCLUDE_DESCRIPTION),
+      Description: PathExcludeDescription),
     (Name: 'paths'; ValueKind: mvkTable; Requirement: mrOptional;
       DefaultValue: 'unset'; Scope: mscAllManifests;
       InvalidPolicy: mipError; NonEmpty: False;
-      Description: PATH_MATCH_DESCRIPTION),
+      Description: PathMatchDescription),
     (Name: 'maximum-percent'; ValueKind: mvkInteger;
       Requirement: mrOptional; DefaultValue: 'unset';
       Scope: mscAllManifests; InvalidPolicy: mipError; NonEmpty: False;
@@ -630,7 +630,7 @@ const
     (Name: 'exclude'; ValueKind: mvkBoolean; Requirement: mrOptional;
       DefaultValue: 'inherit'; Scope: mscAllManifests;
       InvalidPolicy: mipError; NonEmpty: False;
-      Description: PATH_EXCLUDE_DESCRIPTION),
+      Description: PathExcludeDescription),
     (Name: 'bail'; ValueKind: mvkInteger; Requirement: mrOptional;
       DefaultValue: '0'; Scope: mscAllManifests;
       InvalidPolicy: mipError; NonEmpty: False;

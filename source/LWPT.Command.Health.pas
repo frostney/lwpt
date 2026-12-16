@@ -34,14 +34,6 @@ uses
 const
   HEALTH_GIT_TIMEOUT_MILLISECONDS = 30000;
 
-type
-  TLWPTHealthProjectConfiguration = record
-    Name: string;
-    Limits: TLWPTHealthLimits;
-  end;
-  TLWPTHealthProjectConfigurationArray =
-    array of TLWPTHealthProjectConfiguration;
-
 function ReadTextFile(const APath: string): string;
 var
   Stream: TFileStream;
@@ -217,21 +209,6 @@ begin
   Result.MaxHotspotScore := AValues[alsHotspotScore];
 end;
 
-function ResolveProjectConfigurations(const AScope: TLWPTAnalysisScope):
-  TLWPTHealthProjectConfigurationArray;
-var
-  ProjectIndex: Integer;
-begin
-  Result := nil;
-  SetLength(Result, Length(AScope.Projects));
-  for ProjectIndex := 0 to High(AScope.Projects) do
-  begin
-    Result[ProjectIndex].Name := AScope.Projects[ProjectIndex].Name;
-    Result[ProjectIndex].Limits := LimitsFromValues(
-      AScope.Projects[ProjectIndex].Configuration.Policies[acHealth].Defaults);
-  end;
-end;
-
 function LimitsConfigured(const ALimits: TLWPTHealthLimits): Boolean;
 begin
   Result := (ALimits.MaxRoutineCyclomatic >= 0)
@@ -239,17 +216,6 @@ begin
     or (ALimits.MaxFileCyclomatic >= 0)
     or (ALimits.MaxFileCognitive >= 0)
     or (ALimits.MaxHotspotScore >= 0);
-end;
-
-function AnyHotspotLimit(
-  const AConfigurations: TLWPTHealthProjectConfigurationArray): Boolean;
-var
-  ProjectIndex: Integer;
-begin
-  for ProjectIndex := 0 to High(AConfigurations) do
-    if AConfigurations[ProjectIndex].Limits.MaxHotspotScore >= 0 then
-      Exit(True);
-  Result := False;
 end;
 
 function HealthRegionKindName(const AKind: TLWPTHealthRegionKind): string;
@@ -382,7 +348,8 @@ begin
   for Setting := alsRoutineCyclomatic to alsHotspotScore do
     if Values[Setting] >= 0 then
       AddAnalysisConfigurationValue(AMetadata, AProject.Name,
-        'health.' + AnalysisSettingName(Setting), IntToStr(Values[Setting]));
+        'health.' + AnalysisSettingName(Setting), IntToStr(Values[Setting]),
+        AProject.RelativeRoot);
 end;
 
 function BuildHealthReport(const AManifestPath: string;
@@ -390,7 +357,6 @@ function BuildHealthReport(const AManifestPath: string;
   out AFiles: TLWPTHealthFileArray;
   out AViolations: TLWPTHealthViolationArray): Boolean;
 var
-  Configurations: TLWPTHealthProjectConfigurationArray;
   Diagnostic: string;
   Document: TLWPTPascalDocument;
   EffectiveHotspots, GitEnriched, HasThresholds, RequireHotspots: Boolean;
@@ -401,8 +367,15 @@ var
 begin
   Scope := ResolveAnalysisScope(AManifestPath);
   Scope.Files := CommandFiles(Scope, acHealth);
-  Configurations := ResolveProjectConfigurations(Scope);
-  RequireHotspots := AnyHotspotLimit(Configurations);
+  HasThresholds := False;
+  RequireHotspots := False;
+  for ProjectIndex := 0 to High(Scope.Projects) do
+  begin
+    Limits := LimitsFromValues(
+      Scope.Projects[ProjectIndex].Configuration.Policies[acHealth].Defaults);
+    if Limits.MaxHotspotScore >= 0 then RequireHotspots := True;
+    if LimitsConfigured(Limits) then HasThresholds := True;
+  end;
   SetLength(AFiles, Length(Scope.Files));
   SetLength(AViolations, 0);
   for FileIndex := 0 to High(Scope.Files) do
@@ -425,10 +398,6 @@ begin
     raise ELWPTError.Create(
       'hotspot threshold is configured but Git enrichment is unavailable');
 
-  HasThresholds := False;
-  for ProjectIndex := 0 to High(Configurations) do
-    if LimitsConfigured(Configurations[ProjectIndex].Limits) then
-      HasThresholds := True;
   for FileIndex := 0 to High(AFiles) do
   begin
     Limits := LimitsFromValues(Scope.Files[FileIndex].Values);
@@ -443,12 +412,12 @@ begin
   Metadata := AnalysisMetadataFromScope('health',
     HEALTH_COMMAND_SCHEMA_VERSION, Scope);
   AddPathConfiguration(Metadata, Scope, acHealth);
-  for ProjectIndex := 0 to High(Configurations) do
+  for ProjectIndex := 0 to High(Scope.Projects) do
     AddHealthConfiguration(Metadata, Scope.Projects[ProjectIndex]);
   AddAnalysisConfigurationValue(Metadata, Scope.ProjectName,
-    'health.hotspots', BoolToStr(EffectiveHotspots, True));
+    'health.hotspots', BoolToStr(EffectiveHotspots, True), '.');
   AddAnalysisConfigurationValue(Metadata, Scope.ProjectName,
-    'health.git-history-commits', IntToStr(HEALTH_GIT_HISTORY_COMMITS));
+    'health.git-history-commits', IntToStr(HEALTH_GIT_HISTORY_COMMITS), '.');
   if Diagnostic <> '' then AddAnalysisDiagnostic(Metadata, Diagnostic);
   if not HasThresholds then Metadata.ThresholdOutcome := atoNotConfigured
   else if Length(AViolations) = 0 then Metadata.ThresholdOutcome := atoPassed

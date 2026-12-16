@@ -41,13 +41,15 @@ begin
       AddAnalysisConfigurationValue(Metadata,
         Report.Configurations[ConfigurationIndex].ProjectName,
         'duplication.minimum-tokens', IntToStr(
-          Report.Configurations[ConfigurationIndex].MinimumTokens));
+          Report.Configurations[ConfigurationIndex].MinimumTokens),
+        Scope.Projects[ConfigurationIndex].RelativeRoot);
       if Report.Configurations[ConfigurationIndex].
         MaximumPercentConfigured then
         AddAnalysisConfigurationValue(Metadata,
           Report.Configurations[ConfigurationIndex].ProjectName,
           'duplication.maximum-percent', IntToStr(
-            Report.Configurations[ConfigurationIndex].MaximumPercent));
+            Report.Configurations[ConfigurationIndex].MaximumPercent),
+          Scope.Projects[ConfigurationIndex].RelativeRoot);
     end;
     if Report.ThresholdConfigured then
       if Report.ThresholdFailed then

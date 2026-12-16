@@ -201,7 +201,7 @@ end;
 
 procedure TManifestSchemaTests.TestStrictUnknownKeyPoliciesReject;
 const
-  PROJECT = '[package]'#10'name = "path-policy"'#10;
+  ProjectInput = '[package]'#10'name = "path-policy"'#10;
   HEALTH_INPUT =
     '[package]'#10 +
     'name = "health-unknown"'#10 +
@@ -214,19 +214,19 @@ const
     'source = "source/app.pas"'#10 +
     'target = { os = "linux", architecture = "x86_64", mystery = "x" }'#10;
 begin
-  ExpectLoadError(PROJECT + '[health.paths."src/*"]'#10'mystery = 1',
+  ExpectLoadError(ProjectInput + '[health.paths."src/*"]'#10'mystery = 1',
     'has unknown field "mystery"');
-  ExpectLoadError(PROJECT + '[duplication.paths."src"]'#10'maximum-percent = 5',
+  ExpectLoadError(ProjectInput + '[duplication.paths."src"]'#10'maximum-percent = 5',
     'has unknown field "maximum-percent"');
-  ExpectLoadError(PROJECT + '[health.paths."src"]'#10'exclude = "true"',
+  ExpectLoadError(ProjectInput + '[health.paths."src"]'#10'exclude = "true"',
     'boolean');
-  ExpectLoadError(PROJECT + '[duplication.paths."src"]'#10'minimum-tokens = 1',
+  ExpectLoadError(ProjectInput + '[duplication.paths."src"]'#10'minimum-tokens = 1',
     'at least 25');
-  ExpectLoadError(PROJECT + '[health.paths."../other"]'#10'max-hotspot-score = 1',
+  ExpectLoadError(ProjectInput + '[health.paths."../other"]'#10'max-hotspot-score = 1',
     'relative to the declaring manifest');
-  ExpectLoadError(PROJECT + '[health.paths."src"]'#10'max-hotspot-score = 101',
+  ExpectLoadError(ProjectInput + '[health.paths."src"]'#10'max-hotspot-score = 101',
     'integer from 0 to 100');
-  ExpectLoadError(PROJECT + '[health.paths."src"]'#10'paths = {}',
+  ExpectLoadError(ProjectInput + '[health.paths."src"]'#10'paths = {}',
     'has unknown field "paths"');
   ExpectLoadError(HEALTH_INPUT, 'health has unknown field "mystery"');
   ExpectLoadError(TARGET_INPUT,
