@@ -102,8 +102,14 @@ as failure unless you handle that command's documented result.
 | [`test --inventory`](./testing.md#test-inventory) | `lwpt.test-inventory` 2 |
 | `test --report <file>` | `lwpt.test-report` 1 |
 | `install --preview <name> --json` | `lwpt.package-files` 1 |
-| `deps --json` | `lwpt.deps` 1 |
+| [`deps --json`](../user/build-system.md#trace-units-and-includes) | `lwpt.deps` 1 |
+| [`affected --json`](../user/build-system.md#inspect-the-impact-of-a-change) | `lwpt.affected` 1 |
 | `health --json`, [`duplication --json`](./tooling.md#duplication-analysis) | `lwpt.analysis`, `schemaVersion` 1 and separate `command.schemaVersion` 1 for each payload |
+
+`affected` distinguishes compiler inputs from the work a developer should
+run. The response is advisory. With `runtimeCoverage` set to `unknown`,
+a compiler trace alone cannot justify skipping a test. Keep the full test
+run as the CI check.
 
 See [build and test](../user/build-system.md), the
 [package preview](../user/consumer-guide.md#choose-the-files-a-package-installs)

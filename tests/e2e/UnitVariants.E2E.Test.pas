@@ -404,6 +404,8 @@ begin
 end;
 
 procedure TVariants.TestSearchOptions;
+var
+  Run: TLwptResult;
 begin
   Put(FName + '.toml', PackageHeader + '[build]'#10
     + 'app = { source = "main.pas", output = "build/app", '
@@ -421,8 +423,18 @@ begin
   Put(FName + '.toml', PackageHeader + '[build]'#10
     + 'app = { source = "main.pas", output = "build/app" }'#10);
   Put(FName + '.cfg', '#INCLUDE paths.cfg'#10);
-  Put('paths.cfg', '-Fuextra'#10'-Imore'#10);
+  { The build fingerprints all candidate library trees. Exercise the
+    leading '=' against a small fixture, independent of the host /lib. }
+  Put('local-lib/marker', 'fixture');
+  Put('paths.cfg', '-Fuextra'#10'-Imore'#10'-Fl=local-lib'#10);
   Build('365');
+  Put('Greeting.Test.pas', 'program Check; uses Greeting; begin '
+    + 'if Value <> 3 then Halt(1); end.'#10);
+  Succeed(['test']);
+  Put('paths.cfg', '-Fuextra'#10'-Imore'#10'-Fl=/lib'#10);
+  Run := RunLwpt(['affected', '--changed', 'lib/object.o', '--json'], FRoot, [FCache]);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  Expect<Boolean>(Pos('dynamic link search path', Run.Stdout) > 0).ToBe(True);
 end;
 
 procedure TVariants.TestConditional;

@@ -18,6 +18,7 @@ type
   end;
   TLWPTUnitFamilies = array of TLWPTUnitFamily;
 
+function SplitQualifier(const AStem: string; out ABase: string): TLWPTUnitQualifier;
 function DiscoverUnitFamilies(const ADirectories: array of string): TLWPTUnitFamilies;
 function SelectedUnitFile(const AFamily: TLWPTUnitFamily; const AOS: string): string;
 function UnitQualifierForOS(const AOS: string): TLWPTUnitQualifier;

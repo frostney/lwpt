@@ -496,6 +496,7 @@ rewrites one of these files on every run, move that edit to a separate step firs
 | --- | --- | --- |
 | Initialize or adopt a project | `lwpt init`, `lwpt init --adopt`, `lwpt init --from src/main.pas` | `lwpt init --help` |
 | Trace the units and includes a program reads | `lwpt deps` | [Source dependencies](build-system.md#trace-units-and-includes) |
+| Explain which targets a change can affect | `lwpt affected` | [Inspect the impact of a change](build-system.md#inspect-the-impact-of-a-change) |
 | Resolve, add, or remove dependencies | `lwpt install`, `lwpt add`, `lwpt remove` | [Manifest and packages](../../README.md#manifest) |
 | Find and apply newer git-host dependency versions | `lwpt outdated`, `lwpt update` | [Outdated and update](../adr/0039-outdated-update-subcommands.md) |
 | Consume packages from a self-hosted registry | `registry:` dependencies and a root `[registries]` table | [Registry dependencies](../adr/0051-registry-dependency-sources.md) |

@@ -15,6 +15,7 @@ lwpt update    bump constraints + reinstall newer git-host deps   [name ...]
 lwpt build     compile manifest build entries   [--mode dev|release] [--clean] [--jobs N]
 lwpt build --list   inspect entries and prerequisites before setup   [--json]
 lwpt deps      trace Pascal units and includes   <entry|test|file>... [--define NAME] [--json]
+lwpt affected  explain compiler readers and suggested targets   --changed src/main.pas [--json]
 lwpt build app --run -- --port 8080    build and run one host executable
 lwpt format    format identifiers and whitespace   [--check]
 lwpt duplication report manifest-scoped Pascal token clones   [--json]

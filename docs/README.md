@@ -102,6 +102,7 @@ Building, testing, and releasing LWPT itself. Landing page: [`contributor/`](./c
 | [0058](./adr/0058-package-file-selection.md) | Package authors can exclude files from installed trees. |
 | [0059](./adr/0059-target-qualified-units.md) | Choose Pascal unit siblings by target and preserve compiler-only checkouts. |
 | [0060](./adr/0060-source-dependencies.md) | Inspect the source files and search paths behind a build or test. |
+| [0061](./adr/0061-affected-targets.md) | Separate compiler readers from the targets to run after a change. |
 | [0062](./adr/0062-origin-restore.md) | Check client metadata limits before origin activation and verify archive bytes on restore. |
 
 ## Spikes

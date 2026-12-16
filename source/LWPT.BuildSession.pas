@@ -1345,13 +1345,11 @@ function CaptureCompilerOptions(const AProjectRoot: string;
   const AArguments: array of string; const ARequest: TLWPTBuildRequest): TLWPTOptionFiles;
 var
   Paths: TStringArray;
-  Unbounded: string;
 begin
   Result := Default(TLWPTOptionFiles);
   Paths := nil;
-  Unbounded := '';
   InspectCompilerArguments(AProjectRoot, AArguments, Paths, Result.Names,
-    Result.States, Unbounded, @Result.Contents, @ARequest);
+    Result.States, Result.Unbounded, @Result.Contents, @ARequest);
 end;
 
 procedure AppendCompilerArgumentInputs(const AProjectRoot: string;
