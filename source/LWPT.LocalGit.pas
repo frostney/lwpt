@@ -7,7 +7,7 @@ unit LWPT.LocalGit;
 interface
 
 function LocalGit(const AArguments: array of string; out AOutput: string;
-  const AHistoryBatch: Boolean = False): Boolean;
+  const AHistoryDeadline: QWord = 0): Boolean;
 function GitObjectID(const AValue: string): Boolean;
 function GitRevision(const ARoot, ARef: string; out ASHA: string): Boolean;
 
@@ -47,13 +47,14 @@ begin
 end;
 
 function LocalGit(const AArguments: array of string; out AOutput: string;
-  const AHistoryBatch: Boolean): Boolean;
+  const AHistoryDeadline: QWord): Boolean;
 var
   Argument: string;
   Options: TLWPTProcessRunOptions;
   Child: TProcess;
   Runner: TLWPTDuplexProcessRunner;
   StandardError: string;
+  NowTick: QWord;
 begin
   AOutput := '';
   Result := False;
@@ -61,7 +62,7 @@ begin
   Runner := nil;
   try
     Child.Executable := 'git';
-    if AHistoryBatch then
+    if AHistoryDeadline <> 0 then
     begin
       { Limit pack mappings and cached deltas while scanning many
         unrelated objects. Never change the repository configuration. }
@@ -82,15 +83,19 @@ begin
     Options.TimeoutMilliseconds := GitTimeoutMilliseconds;
     Options.SeparateStandardError := True;
     { Large optional scans should promptly yield to the ordinary query. }
-    if AHistoryBatch then
+    if AHistoryDeadline <> 0 then
     begin
-      Options.TimeoutMilliseconds := HistoryBatchTimeoutMilliseconds;
+      NowTick := GetTickCount64;
+      if NowTick >= AHistoryDeadline then Exit;
+      Options.TimeoutMilliseconds := AHistoryDeadline - NowTick;
+      if Options.TimeoutMilliseconds > HistoryBatchTimeoutMilliseconds then
+        Options.TimeoutMilliseconds := HistoryBatchTimeoutMilliseconds;
       Options.MaximumStandardOutputBytes := HistoryBatchOutputBytes;
     end;
     Runner := TLWPTDuplexProcessRunner.Create(Child);
     try
       Result := Runner.Run('', Options, AOutput, StandardError) = 0;
-      if AHistoryBatch then Result := Result and (StandardError = '')
+      if AHistoryDeadline <> 0 then Result := Result and (StandardError = '')
         and (QWord(Length(AOutput)) < Options.MaximumStandardOutputBytes);
     except
       on E: Exception do AOutput := '';

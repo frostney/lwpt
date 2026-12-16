@@ -4,12 +4,11 @@ program HealthGit.E2E.Test;
 {$mode delphi}{$H+}
 
 uses
+  Classes,
   SysUtils,
 
   fpjson,
   jsonparser,
-  LWPT.Core,
-  LWPT.History,
   TestingPascalLibrary,
   Tests.GitFixture,
   Tests.LwptSubprocess,
@@ -119,30 +118,40 @@ end;
 
 procedure THealthGitE2E.TestBatchSelection;
 var
-  Paths: LWPT.Core.TStringArray;
-  Index: Integer;
-  Head: string;
-  History: TLWPTGitHistory;
-  Lines: Int64;
+  Trace: TStringList;
+  Run: TLwptResult;
+  Path, Line: string;
+  Batched, Copied, Renamed, Reused: Boolean;
 begin
-  SetLength(Paths, 19);
-  for Index := 0 to 15 do
-    Paths[Index] := 'source/f' + IntToStr(Index + 1) + '.pas';
-  Paths[16] := 'source/renamed.pas';
-  Paths[17] := 'source/copied.pas';
-  Paths[18] := 'source/reused.pas';
-  History := ReadGitHistory(FGitRoot, Paths, 100, Head);
-  if History = nil then Fail('ordinary files should have batched history');
+  { Observe the executable through the same isolated Git environment as
+    the other checks. The trace stays inside the private Git directory. }
+  Path := FGitRoot + '/.git/health-trace';
+  Run := GitFixtureQuery(['health', '--hotspots', '--json'], FGitRoot,
+    ['GIT_TRACE=' + Path]);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  Trace := TStringList.Create;
   try
-    for Index := 0 to 15 do
+    Trace.LoadFromFile(Path);
+    Batched := False;
+    Copied := False;
+    Renamed := False;
+    Reused := False;
+    for Line in Trace do
     begin
-      Expect<Boolean>(History.ChangedLines(Index, Lines)).ToBe(True);
-      Expect<Int64>(Lines).ToBe(1);
+      if (Pos('--numstat', Line) > 0) and (Pos('source/f1.pas', Line) > 0)
+        and (Pos('source/f16.pas', Line) > 0) then Batched := True;
+      if Pos('--follow', Line) = 0 then Continue;
+      Expect<Integer>(Pos('source/f', Line)).ToBe(0);
+      if Pos('source/copied.pas', Line) > 0 then Copied := True;
+      if Pos('source/renamed.pas', Line) > 0 then Renamed := True;
+      if Pos('source/reused.pas', Line) > 0 then Reused := True;
     end;
-    for Index := 16 to 18 do
-      Expect<Boolean>(History.ChangedLines(Index, Lines)).ToBe(False);
+    Expect<Boolean>(Batched).ToBe(True);
+    Expect<Boolean>(Copied).ToBe(True);
+    Expect<Boolean>(Renamed).ToBe(True);
+    Expect<Boolean>(Reused).ToBe(True);
   finally
-    History.Free;
+    Trace.Free;
   end;
 end;
 

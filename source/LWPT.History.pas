@@ -31,7 +31,7 @@ type
     function Header(const AValue: string): Boolean;
     function Addition(const AStatus, APath: string): Boolean;
     function Row(const AValue, AExpected: string): Boolean;
-    function CheckCopies(const ARoot: string): Boolean;
+    function CheckCopies(const ARoot: string; const ADeadline: QWord): Boolean;
   public
     constructor Create(const APaths: LWPT.Core.TStringArray; const AHead: string;
       const AWindow: Integer);
@@ -126,19 +126,27 @@ end;
   first appears as an addition. Only ask Git to find copies in those
   commits, and only for files whose window includes the addition. }
 function TLWPTGitHistory.Addition(const AStatus, APath: string): Boolean;
+const
+  { :oldmode newmode oldid newid status }
+  ModeWidth = 6;
+  OldMode = 2;
+  NewMode = OldMode + ModeWidth + 1;
+  OldID = NewMode + ModeWidth + 1;
 var
-  Index, Count, Width: Integer;
+  Index, Count, Width, NewID, Status: Integer;
 begin
   Result := False;
   Width := Length(FCurrent);
-  if (Length(AStatus) <> 18 + 2 * Width)
-    or (AStatus[8] <> ' ') or (AStatus[15] <> ' ')
-    or (AStatus[16 + Width] <> ' ') or (AStatus[17 + 2 * Width] <> ' ')
-    or not GitObjectID(Copy(AStatus, 16, Width))
-    or not GitObjectID(Copy(AStatus, 17 + Width, Width)) then Exit;
-  for Index := 2 to 14 do
-    if (Index <> 8) and not (AStatus[Index] in ['0'..'7']) then Exit;
-  case AStatus[Length(AStatus)] of
+  NewID := OldID + Width + 1;
+  Status := NewID + Width + 1;
+  if (Length(AStatus) <> Status)
+    or (AStatus[NewMode - 1] <> ' ') or (AStatus[OldID - 1] <> ' ')
+    or (AStatus[NewID - 1] <> ' ') or (AStatus[Status - 1] <> ' ')
+    or not GitObjectID(Copy(AStatus, OldID, Width))
+    or not GitObjectID(Copy(AStatus, NewID, Width)) then Exit;
+  for Index := OldMode to OldID - 2 do
+    if (Index <> NewMode - 1) and not (AStatus[Index] in ['0'..'7']) then Exit;
+  case AStatus[Status] of
     'A':
       if (FNext <> '') and FIndex.TryGetValue(APath, Index)
         and not FFiles[Index].Follow and (FFiles[Index].Touches < FWindow) then
@@ -262,6 +270,9 @@ begin
 end;
 
 function TLWPTGitHistory.AcceptCopies(const AData: string): Boolean;
+const
+  ScoreDigits = 3;
+  FullSimilarity = 100;
 var
   Offset: Integer;
   Status, Previous, Current: string;
@@ -273,9 +284,9 @@ begin
   Offset := 1;
   while Offset <= Length(AData) do
   begin
-    if not TakeField(AData, Offset, Status) or (Length(Status) <> 4)
-      or not (Status[1] in ['C', 'R']) or not ParseCount(Copy(Status, 2, 3), Score)
-      or (Score > 100)
+    if not TakeField(AData, Offset, Status) or (Length(Status) <> 1 + ScoreDigits)
+      or not (Status[1] in ['C', 'R']) or not ParseCount(Copy(Status, 2, ScoreDigits), Score)
+      or (Score > FullSimilarity)
       or not TakeField(AData, Offset, Previous) or not TakeField(AData, Offset, Current) then Exit;
     Follow(Current);
   end;
@@ -284,7 +295,7 @@ begin
   Result := True;
 end;
 
-function TLWPTGitHistory.CheckCopies(const ARoot: string): Boolean;
+function TLWPTGitHistory.CheckCopies(const ARoot: string; const ADeadline: QWord): Boolean;
 var
   Arguments: LWPT.Core.TStringArray;
   Output: string;
@@ -300,7 +311,7 @@ begin
   SetLength(Arguments, Count + Length(FAdditions) + 1);
   for Index := 0 to High(FAdditions) do Arguments[Count + Index] := FAdditions[Index];
   Arguments[High(Arguments)] := '--';
-  Result := LocalGit(Arguments, Output, True) and AcceptCopies(Output);
+  Result := LocalGit(Arguments, Output, ADeadline) and AcceptCopies(Output);
 end;
 
 function TLWPTGitHistory.ChangedLines(const AIndex: Integer; out ALines: Int64): Boolean;
@@ -323,7 +334,7 @@ var
   Page, Index, ArgumentBytes, RevisionIndex, Count: Integer;
   Arguments: LWPT.Core.TStringArray;
   Output: string;
-  Started: QWord;
+  Deadline: QWord;
   History: TLWPTGitHistory;
 begin
   Result := nil;
@@ -363,14 +374,14 @@ begin
       Inc(Count);
     end;
     SetLength(Arguments, Count);
-    Started := GetTickCount64;
+    Deadline := GetTickCount64 + MaximumMilliseconds;
     for Page := 1 to MaximumPages do
     begin
       if (History.Next = '') or (History.Remaining = 0)
-        or (GetTickCount64 - Started >= MaximumMilliseconds) then Break;
+        or (GetTickCount64 >= Deadline) then Break;
       Arguments[RevisionIndex] := History.Next;
-      if not LocalGit(Arguments, Output, True)
-        or not History.AcceptPage(Output) or not History.CheckCopies(ARoot) then Exit;
+      if not LocalGit(Arguments, Output, Deadline)
+        or not History.AcceptPage(Output) or not History.CheckCopies(ARoot, Deadline) then Exit;
     end;
     Result := History;
     History := nil;
