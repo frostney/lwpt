@@ -60,6 +60,18 @@ type
 
   TLWPTBuildPublicationResult = (bprPublished, bprStale);
 
+  { Only a requested launch needs a receipt. Its snapshot is taken inside
+    publication, before a graph's final hook can replace the executable. }
+  TLWPTPublishedBuild = class
+  private
+    FProjectRoot, FSessionsRoot, FOutput, FIdentity, FDigest: string;
+    procedure Remember(const AProjectRoot, ASessionsRoot, AOutput: string);
+  public
+    { Release this guard immediately after starting the process. }
+    function AcquireLaunchGuard: TObject;
+    property Output: string read FOutput;
+  end;
+
   { Raised by CaptureBuildCacheFingerprint when the compile's arguments may
     make the compiler read inputs that no fixed path holds, so a reusable
     result cannot be addressed. }
@@ -275,8 +287,8 @@ function PublishBuildArtifact(const AProjectRoot, ACandidatePath,
   ADestinationPath, AExpectedFingerprint, AManifestPath, ACfgPath,
   ALockPath, AModulesPath: string;
   const ARequest: TLWPTBuildPublicationRequest;
-  const ASessionsRoot: string = ''):
-  TLWPTBuildPublicationResult;
+  const ASessionsRoot: string = '';
+  const AReceipt: TLWPTPublishedBuild = nil): TLWPTBuildPublicationResult;
 procedure RepairBuildSessions(const AProjectRoot: string;
   out ARemoved, ARetained: Integer); overload;
 procedure RepairBuildSessions(const AProjectRoot, ATemporaryRoot: string;
@@ -354,6 +366,14 @@ type
   public
     constructor Create(const APath: string;
       const ARefuseLinks: Boolean = False);
+    destructor Destroy; override;
+  end;
+
+  TLWPTPublicationGuards = class
+  private
+    FCoordinator, FOutput: TLWPTPublicationLock;
+  public
+    constructor Create(const AProjectRoot, ASessionsRoot, AOutput: string);
     destructor Destroy; override;
   end;
 
@@ -854,7 +874,7 @@ begin
   Result := False;
 end;
 
-function DirectoryIdentity(const APath: string): string;
+function FilesystemIdentity(const APath: string): string;
 {$IFDEF UNIX}
 var
   Info: BaseUnix.Stat;
@@ -990,7 +1010,7 @@ var
     Attr, i: Integer;
   begin
     if PathContains(SessionsRoot, ADir) then Exit;
-    Identity := DirectoryIdentity(ADir);
+    Identity := FilesystemIdentity(ADir);
     if (Identity <> '') and (Identity = SessionsIdentity) then Exit;
     if (Identity <> '') and (VisitedDirectories.IndexOf(Identity) >= 0) then
       Exit;
@@ -1052,7 +1072,7 @@ begin
   VisitedDirectories := TStringList.Create;
   try
     SessionsRoot := RootedPath(AProjectRoot, BUILD_SESSIONS_DIR);
-    SessionsIdentity := DirectoryIdentity(SessionsRoot);
+    SessionsIdentity := FilesystemIdentity(SessionsRoot);
     Collect(ARoot, '');
     Files.Sort;
     { Hash inputs never inherit the platform line ending: TStrings.Text joins
@@ -2378,7 +2398,7 @@ var
   IdentityPath, PhysicalIdentity: string;
 begin
   IdentityPath := ExcludeTrailingPathDelimiter(ExpandFileName(AProjectRoot));
-  PhysicalIdentity := DirectoryIdentity(IdentityPath);
+  PhysicalIdentity := FilesystemIdentity(IdentityPath);
   if PhysicalIdentity <> '' then
     Exit(TextHash('build-session-project-physical-v1'#10
       + PhysicalIdentity));
@@ -2448,7 +2468,7 @@ begin
   if ExtractFileName(ExcludeTrailingPathDelimiter(ARoot))
     <> 'p-' + Copy(AProjectIdentity, 8, 16) then Exit;
   if IsDirSymlinkOrJunction(ARoot) then Exit;
-  RootIdentity := DirectoryIdentity(ARoot);
+  RootIdentity := FilesystemIdentity(ARoot);
   if RootIdentity = '' then Exit;
   IdentityPath := IncludeTrailingPathDelimiter(ARoot)
     + SESSION_ROOT_IDENTITY_FILE;
@@ -2487,7 +2507,7 @@ begin
     raise ELWPTError.CreateFmt(
       'build session root identity must not be a link: %s',
       [IdentityPath]);
-  RootIdentity := DirectoryIdentity(ARoot);
+  RootIdentity := FilesystemIdentity(ARoot);
   if RootIdentity = '' then
     raise ELWPTError.CreateFmt(
       'could not identify build sessions directory %s', [ARoot]);
@@ -3134,7 +3154,7 @@ begin
   if (ParentPath <> '') and (not EnsureDirectory(ParentPath)) then
     raise ELWPTError.CreateFmt(
       'could not create build output directory %s', [ParentPath]);
-  ParentIdentity := DirectoryIdentity(ParentPath);
+  ParentIdentity := FilesystemIdentity(ParentPath);
   if ParentIdentity = '' then ParentIdentity := ExpandFileName(ParentPath);
   OutputName := ExtractFileName(OutputIdentity);
   {$IFDEF MSWINDOWS}
@@ -3153,14 +3173,63 @@ begin
     + '.lock';
 end;
 
+constructor TLWPTPublicationGuards.Create(const AProjectRoot,
+  ASessionsRoot, AOutput: string);
+begin
+  inherited Create;
+  { A relocated session still shares the project lock with writers using
+    other roots. Always take the project lock before the output lock. }
+  FCoordinator := TLWPTPublicationLock.Create(
+    BuildSessionLedgerLockPath(AProjectRoot));
+  FOutput := TLWPTPublicationLock.Create(
+    BuildPublicationLockPath(ASessionsRoot, AOutput));
+end;
+
+destructor TLWPTPublicationGuards.Destroy;
+begin
+  FOutput.Free;
+  FCoordinator.Free;
+  inherited Destroy;
+end;
+
+procedure TLWPTPublishedBuild.Remember(const AProjectRoot, ASessionsRoot,
+  AOutput: string);
+begin
+  FProjectRoot := AProjectRoot;
+  FSessionsRoot := ASessionsRoot;
+  FOutput := AOutput;
+  FIdentity := FilesystemIdentity(FOutput);
+  FDigest := InputFileContent(FOutput, False, nil);
+  if (FIdentity = '') or (FDigest = '') or (Pos('special:', FDigest) = 1)
+     or IsDirSymlinkOrJunction(FOutput) then
+    raise ELWPTError.Create('cannot identify published executable "' + FOutput + '"');
+end;
+
+function TLWPTPublishedBuild.AcquireLaunchGuard: TObject;
+begin
+  if FOutput = '' then
+    raise ELWPTError.Create('no executable was published for --run');
+  Result := TLWPTPublicationGuards.Create(FProjectRoot, FSessionsRoot, FOutput);
+  try
+    if IsDirSymlinkOrJunction(FOutput)
+       or (FilesystemIdentity(FOutput) <> FIdentity)
+       or (InputFileContent(FOutput, False, nil) <> FDigest) then
+      raise ELWPTError.Create('published executable "' + FOutput
+        + '" changed before launch. Rebuild and retry.');
+  except
+    Result.Free;
+    raise;
+  end;
+end;
+
 function PublishBuildArtifact(const AProjectRoot, ACandidatePath,
   ADestinationPath, AExpectedFingerprint, AManifestPath, ACfgPath,
   ALockPath, AModulesPath: string;
   const ARequest: TLWPTBuildPublicationRequest;
-  const ASessionsRoot: string):
-  TLWPTBuildPublicationResult;
+  const ASessionsRoot: string;
+  const AReceipt: TLWPTPublishedBuild): TLWPTBuildPublicationResult;
 var
-  CoordinatorLock, Lock: TLWPTPublicationLock;
+  Guards: TLWPTPublicationGuards;
   CurrentFingerprint, PublicationSessionsRoot: string;
   Destination: string;
 begin
@@ -3168,40 +3237,32 @@ begin
   PublicationSessionsRoot := ASessionsRoot;
   if PublicationSessionsRoot = '' then
     PublicationSessionsRoot := RootedPath(AProjectRoot, BUILD_SESSIONS_DIR);
-  { Session-root selection can change while builds overlap. The project-local
-    ledger lock gives every root generation one publication rendezvous; the
-    output-specific lock remains in the resolved namespace for stable
-    same-root coordination. }
-  CoordinatorLock := TLWPTPublicationLock.Create(
-    BuildSessionLedgerLockPath(AProjectRoot));
+  Guards := TLWPTPublicationGuards.Create(AProjectRoot, PublicationSessionsRoot,
+    Destination);
   try
-    Lock := TLWPTPublicationLock.Create(
-      BuildPublicationLockPath(PublicationSessionsRoot, Destination));
     try
-      try
-        CurrentFingerprint := CaptureBuildPublicationFingerprint(
-          AProjectRoot, AManifestPath, ACfgPath, ALockPath, AModulesPath,
-          ARequest);
-      except
-        on ELWPTParsedManifestChanged do Exit(bprStale);
-      end;
-      if CurrentFingerprint <> AExpectedFingerprint then
-        Exit(bprStale);
-      { The destination may be the running LWPT (self-hosted rebuild) or
-        another live executable; see AtomicReplaceExecutable. Retired
-        images are swept only below the project root, never through a
-        redirected output directory. }
-      if not AtomicReplaceExecutable(ACandidatePath, Destination,
-        AProjectRoot) then
-        raise ELWPTError.CreateFmt(
-          'could not atomically publish "%s" to "%s"; the completed '
-          + 'candidate remains private', [ACandidatePath, Destination]);
-      Result := bprPublished;
-    finally
-      Lock.Free;
+      CurrentFingerprint := CaptureBuildPublicationFingerprint(
+        AProjectRoot, AManifestPath, ACfgPath, ALockPath, AModulesPath,
+        ARequest);
+    except
+      on ELWPTParsedManifestChanged do Exit(bprStale);
     end;
+    if CurrentFingerprint <> AExpectedFingerprint then
+      Exit(bprStale);
+    { The destination may be the running LWPT (self-hosted rebuild) or
+      another live executable; see AtomicReplaceExecutable. Retired
+      images are swept only below the project root, never through a
+      redirected output directory. }
+    if not AtomicReplaceExecutable(ACandidatePath, Destination,
+      AProjectRoot) then
+      raise ELWPTError.CreateFmt(
+        'could not atomically publish "%s" to "%s"; the completed '
+        + 'candidate remains private', [ACandidatePath, Destination]);
+    if Assigned(AReceipt) then
+      AReceipt.Remember(AProjectRoot, PublicationSessionsRoot, Destination);
+    Result := bprPublished;
   finally
-    CoordinatorLock.Free;
+    Guards.Free;
   end;
 end;
 

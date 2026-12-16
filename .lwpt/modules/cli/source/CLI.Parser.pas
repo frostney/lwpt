@@ -47,6 +47,11 @@ function ParseArguments(const AArguments: array of string;
   const AStopAtFirstPositional: Boolean = False;
   const AStrictSingleDash: Boolean = False): TStringList;
 
+{ Number of trailing positionals taken verbatim after an explicit
+  END_OF_OPTIONS_MARKER. Call on the unmodified ParseArguments result.
+  A marker used as an option value or in a pass-through tail does not count. }
+function ArgumentsAfterMarker(const APositionals: TStrings): Integer;
+
 { Reports whether `--<ALongName>` or `-<AShortName>` is spelled out as an
   option before option parsing ends at the first positional or at
   END_OF_OPTIONS_MARKER. Reads AArguments under ParseArguments' rules, so a
@@ -106,6 +111,11 @@ const
   FLAG_VALUE_SEPARATOR = '=';
 
 type
+  TParsedPositionals = class(TStringList)
+  public
+    AfterMarker: Integer;
+  end;
+
   TArgumentKind = (akPositional, akEndOfOptions, akOption, akRejected);
 
   { How one argument reads at its position: the single description of the
@@ -311,6 +321,14 @@ begin
     Result.Kind := akPositional;
 end;
 
+function ArgumentsAfterMarker(const APositionals: TStrings): Integer;
+begin
+  if APositionals is TParsedPositionals then
+    Result := TParsedPositionals(APositionals).AfterMarker
+  else
+    Result := 0;
+end;
+
 function ParseArguments(const AArguments: array of string;
   const AOptions: TOptionArray;
   const AStopAtFirstPositional: Boolean = False;
@@ -319,7 +337,7 @@ var
   I, VerbatimFrom: Integer;
   Reading: TArgumentReading;
 begin
-  Result := TStringList.Create;
+  Result := TParsedPositionals.Create;
   try
     I := 0;
     VerbatimFrom := Length(AArguments);
@@ -332,7 +350,11 @@ begin
         akOption:
           Reading.Option.ApplyExplicit(Reading.Value, Reading.HasEquals);
         akEndOfOptions:
-          VerbatimFrom := I + 1;
+          begin
+            VerbatimFrom := I + 1;
+            TParsedPositionals(Result).AfterMarker := Length(AArguments)
+              - VerbatimFrom;
+          end;
         akPositional:
           begin
             if AStopAtFirstPositional then

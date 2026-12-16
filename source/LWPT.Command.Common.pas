@@ -13,6 +13,7 @@ uses
   SysUtils,
 
   LWPT.BuildRequest,
+  LWPT.BuildSession,
   LWPT.CompilerDriver,
   LWPT.CompilerRegistry,
   LWPT.Core,
@@ -73,6 +74,8 @@ function  BeginHookRun(const AHook: THook;
 procedure RecordHookRun(const AHook: THook;
   const AProjectRoot, ATmpRoot, AInputDigest: string;
   ARun: TLWPTHookRun = nil);
+function RunPublishedBuild(const AReceipt: TLWPTPublishedBuild;
+  const AProjectRoot: string; const AArgs: array of string): Integer;
 function  RunUserTask(const ATask: THook;
   const AProjectRoot, ATmpRoot: string): Integer;
 procedure RunHooks(const APhase: string; const AHooks: THookArray;
@@ -87,11 +90,11 @@ uses
   {$IFDEF UNIX}
   BaseUnix,
   {$ENDIF}
-  LWPT.BuildSession,
   LWPT.CompilerDriver.FPC,
   LWPT.OutputRenderer,
   LWPT.ProcessRunner,
   LWPT.ProcessTree,
+  LWPT.ProgramProcess,
   LWPT.ToolProcess;
 
 procedure CaptureSilentProcessChunk(const AData: RawByteString;
@@ -1095,6 +1098,75 @@ begin
   end;
 end;
 
+{ Hooks and launched programs inherit the terminal. Silent mode uses the
+  existing bounded capture and process-tree supervision. A publication
+  guard covers process creation only, never the child's lifetime. }
+function RunForeground(const P: TProcess; const AOperation: string;
+  const AReceipt: TLWPTPublishedBuild): Integer;
+var
+  Guard: TObject;
+  CapturedError, CapturedOutput: string;
+  ChildFailed: Boolean;
+  ProcessOptions: TLWPTProcessRunOptions;
+  ProcessRunner: TLWPTDuplexProcessRunner;
+begin
+  ProcessRunner := nil;
+  Guard := nil;
+  ChildFailed := True;
+  try
+    if SilentOutputActive then
+    begin
+      ProcessRunner := TLWPTDuplexProcessRunner.Create(P);
+      ProcessOptions := DefaultProcessRunOptions(AOperation);
+      ProcessOptions.SeparateStandardError := True;
+      ProcessOptions.DiscardCapturedOutput := True;
+      ProcessOptions.OnOutputChunk := @CaptureSilentProcessChunk;
+      BeginSilentChildOperation;
+    end;
+    try
+      if Assigned(AReceipt) then Guard := AReceipt.AcquireLaunchGuard;
+      try
+        if Assigned(ProcessRunner) then ProcessRunner.Start(ProcessOptions)
+        else ExecuteUnmanagedProcess(P);
+      finally
+        Guard.Free;
+      end;
+      if Assigned(ProcessRunner) then
+        Result := ProcessRunner.Communicate('', ProcessOptions, CapturedOutput,
+          CapturedError)
+      else
+      begin
+        P.WaitOnExit;
+        Result := NormalisedExitCode(P);
+      end;
+      ChildFailed := Result <> 0;
+    finally
+      if Assigned(ProcessRunner) then FinishSilentChildOperation(ChildFailed);
+    end;
+  finally
+    ProcessRunner.Free;
+  end;
+end;
+
+function RunPublishedBuild(const AReceipt: TLWPTPublishedBuild;
+  const AProjectRoot: string; const AArgs: array of string): Integer;
+var
+  P: TProcess;
+  i: Integer;
+begin
+  P := TLWPTProgramProcess.Create(nil);
+  try
+    P.Executable := AReceipt.Output;
+    P.CurrentDirectory := AProjectRoot;
+    for i := 0 to High(AArgs) do P.Parameters.Add(AArgs[i]);
+    Flush(Output);
+    Flush(ErrOutput);
+    Result := RunForeground(P, 'built program "' + P.Executable + '"', AReceipt);
+  finally
+    P.Free;
+  end;
+end;
+
 function RunRunnableWithEnvironment(const AHook: THook;
   out AError: string; const AProjectRoot: string;
   const AEnvironment: array of string; const ASessionRoot: string): Integer;
@@ -1103,10 +1175,6 @@ var
   InheritedEnvironment: TStringList;
   i, j, SeparatorAt: Integer;
   Existing, ExistingName, ExtraName: string;
-  CapturedError, CapturedOutput: string;
-  ChildFailed: Boolean;
-  ProcessOptions: TLWPTProcessRunOptions;
-  ProcessRunner: TLWPTDuplexProcessRunner;
 begin
   AError := '';
   P := TLWPTToolProcess.Create(nil);
@@ -1158,34 +1226,7 @@ begin
     for j := 0 to High(AHook.Runnable.Args) do
       P.Parameters.Add(AHook.Runnable.Args[j]);
     try
-      if SilentOutputActive then
-      begin
-        ProcessRunner := TLWPTDuplexProcessRunner.Create(P);
-        try
-          ProcessOptions := DefaultProcessRunOptions(
-            'runnable "' + AHook.Name + '"');
-          ProcessOptions.SeparateStandardError := True;
-          ProcessOptions.DiscardCapturedOutput := True;
-          ProcessOptions.OnOutputChunk := @CaptureSilentProcessChunk;
-          BeginSilentChildOperation;
-          ChildFailed := True;
-          try
-            Result := ProcessRunner.Run('', ProcessOptions, CapturedOutput,
-              CapturedError);
-            ChildFailed := Result <> 0;
-          finally
-            FinishSilentChildOperation(ChildFailed);
-          end;
-        finally
-          ProcessRunner.Free;
-        end;
-      end
-      else
-      begin
-        ExecuteUnmanagedProcess(P);
-        P.WaitOnExit;
-        Result := NormalisedExitCode(P);
-      end;
+      Result := RunForeground(P, 'runnable "' + AHook.Name + '"', nil);
     except
       on E: ELWPTError do
       begin

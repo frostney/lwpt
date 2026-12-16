@@ -68,6 +68,11 @@ function CmdBuild(const AManifestPath: string;
   const AEntryNames: array of string; const ARelease, AClean: Boolean;
   const AJobs: Integer; const AVerbose, AUseCache: Boolean;
   const ACompilerHost: TLWPTCompilerHost): Integer; overload;
+function CmdBuild(const AManifestPath: string;
+  const AEntryNames: array of string; const ARelease, AClean: Boolean;
+  const AJobs: Integer; const AVerbose, AUseCache: Boolean;
+  const ACompilerHost: TLWPTCompilerHost; const ARun: Boolean;
+  const AArguments: array of string): Integer; overload;
 
 function ListBuild(const AManifestPath: string;
   const AEntryNames: array of string; const AJSON: Boolean): Integer;
@@ -85,7 +90,8 @@ uses
   LWPT.ProducerLease,
   LWPT.ProgressReporter,
   LWPT.ToolProcess,
-  LWPT.WorkerBudget;
+  LWPT.WorkerBudget,
+  Platform;
 
 const
   BUILD_ENTRY_ENV = PROJECT_NAME + '_BUILD_ENTRY';
@@ -577,26 +583,30 @@ end;
 function FindBuildEntryIndex(const AEntries: array of TLWPTBuildEntry;
   const AName: string): Integer; forward;
 
+function BuildEntryRequest(const AEntry: TLWPTBuildEntry;
+  const ADriver: TLWPTCompilerDriver): TLWPTBuildRequest;
+var
+  Artifact: string;
+begin
+  Artifact := DeclaredOutputBase(AEntry);
+  if AEntry.HasTarget then
+    Result := ADriver.CreateBuildRequestForTarget(AEntry.Source, Artifact,
+      AEntry.Target)
+  else
+    Result := ADriver.CreateBuildRequest(AEntry.Source, Artifact);
+end;
+
 function PlanBuildEntry(const AManifest: TManifest; const AIndex: Integer;
   const ASelection: TLWPTCompilerSelection; const ADriver: TLWPTCompilerDriver;
   var AKnownOutputs: TStringArray): TLWPTEntryPlan;
 var
   Entry: TLWPTBuildEntry;
-  OutBin, DefaultOS: string;
+  DefaultOS: string;
 begin
   Entry := AManifest.BuildEntries[AIndex];
-  OutBin := DeclaredOutputBase(Entry);
-  if Entry.HasTarget then
-  begin
-    Result.Request := ADriver.CreateBuildRequestForTarget(Entry.Source,
-      OutBin, Entry.Target);
-    DefaultOS := '';
-  end
-  else
-  begin
-    Result.Request := ADriver.CreateBuildRequest(Entry.Source, OutBin);
-    DefaultOS := Result.Request.Target.OS;
-  end;
+  Result.Request := BuildEntryRequest(Entry, ADriver);
+  if Entry.HasTarget then DefaultOS := ''
+  else DefaultOS := Result.Request.Target.OS;
   AKnownOutputs[AIndex] := Result.Request.Outputs.Artifact;
   { Later workers know the actual output of every earlier job, including
     siblings still compiling. No worker observes a changing exclusion set. }
@@ -622,7 +632,17 @@ begin
   end;
 end;
 
-{ Compile one build entry. Returns True on success. }
+procedure RequireRunnableBuild(const ARequest: TLWPTBuildRequest);
+begin
+  if (ARequest.OutputKind <> BUILD_OUTPUT_EXECUTABLE)
+     or not TargetRunsOnHost(ARequest.Target, Platform.GetBuildOS,
+       Platform.GetBuildArch) then
+    raise ELWPTError.CreateFmt(
+      '--run requires a host executable (%s/%s). Selected %s for %s/%s.',
+      [Platform.GetBuildOS, Platform.GetBuildArch, ARequest.OutputKind,
+       ARequest.Target.OS, ARequest.Target.Architecture]);
+end;
+
 function BuildOneEntry(const AManifestPath: string; const AMan: TManifest;
   const AManifestContentHash: string;
   const T: TLWPTBuildEntry; const APlan: TLWPTEntryPlan;
@@ -1373,6 +1393,16 @@ function CmdBuild(const AManifestPath: string;
   const AEntryNames: array of string; const ARelease, AClean: Boolean;
   const AJobs: Integer; const AVerbose, AUseCache: Boolean;
   const ACompilerHost: TLWPTCompilerHost): Integer;
+begin
+  Result := CmdBuild(AManifestPath, AEntryNames, ARelease, AClean,
+    AJobs, AVerbose, AUseCache, ACompilerHost, False, []);
+end;
+
+function CmdBuild(const AManifestPath: string;
+  const AEntryNames: array of string; const ARelease, AClean: Boolean;
+  const AJobs: Integer; const AVerbose, AUseCache: Boolean;
+  const ACompilerHost: TLWPTCompilerHost; const ARun: Boolean;
+  const AArguments: array of string): Integer;
 var
   Man : TManifest;
   i, Built, Failed, Skipped, SelectedCount, MaxJobs, Running,
@@ -1392,6 +1422,9 @@ var
   FailureOutputs: TLWPTStringArray;
   PublicationRequest: TLWPTBuildPublicationRequest;
   PublicationResult: TLWPTBuildPublicationResult;
+  RunIndex: Integer;
+  Receipt: TLWPTPublishedBuild;
+  ProgramStarted: Boolean;
   CompilerSelection: TLWPTCompilerSelection;
   EntryDrivers: array of TLWPTCompilerDriver;
   Plan: TLWPTEntryPlan;
@@ -1547,6 +1580,7 @@ var
     const ARunPostBuild: Boolean);
   var
     FinalizationLease: TLWPTWorkerLease;
+    EntryReceipt: TLWPTPublishedBuild;
   begin
     FinalizationLease := nil;
     try
@@ -1558,12 +1592,18 @@ var
           PublicationRequest.BuildRequest.Target, True);
         EnsureBuildRequestCompatible(PublicationRequest.BuildRequest,
           CurrentCompilerCapabilities);
+        EntryReceipt := nil;
+        if AIndex = RunIndex then
+        begin
+          RequireRunnableBuild(PublicationRequest.BuildRequest);
+          EntryReceipt := Receipt;
+        end;
         PublicationResult := PublishBuildArtifact(
           Compiled[AIndex].ProjectRoot, Compiled[AIndex].CandidateBin,
           Compiled[AIndex].OutBin, Compiled[AIndex].Fingerprint,
           AManifestPath, Compiled[AIndex].CfgPath, LOCKFILE,
           Compiled[AIndex].ModulesPath, PublicationRequest,
-          Session.SessionsRoot);
+          Session.SessionsRoot, EntryReceipt);
         if PublicationResult = bprStale then
         begin
           States[AIndex] := besFailed;
@@ -1657,6 +1697,9 @@ begin
   CompilerSelection := nil;
   Reporter := nil;
   Cache := nil;
+  RunIndex := -1;
+  Receipt := nil;
+  ProgramStarted := False;
   try
     try
       if not FileExists(AManifestPath) then
@@ -1665,6 +1708,17 @@ begin
       Man := LoadManifestSnapshot(AManifestPath, ManifestContentHash);
       Failed := ChooseBuild(AManifestPath, Man, AEntryNames, Selected);
       if Failed > 0 then Exit(1);
+      if ARun then
+      begin
+        if (Length(AEntryNames) > 1) or ((Length(AEntryNames) = 0)
+           and (Length(Man.BuildEntries) <> 1)) then
+          raise ELWPTError.Create('--run needs exactly one build entry. '
+            + 'Name it before -- and pass program arguments after --.');
+        RunIndex := 0;
+        if Length(AEntryNames) = 1 then
+          RunIndex := FindBuildEntryIndex(Man.BuildEntries, AEntryNames[0]);
+        Receipt := TLWPTPublishedBuild.Create;
+      end;
       ProjectRoot := ExtractFileDir(ExpandFileName(AManifestPath));
       if AUseCache then
         try
@@ -1717,6 +1771,10 @@ begin
         EntryDrivers[i].SessionRoot := Session.SessionRoot;
         EntryDrivers[i].ProbeLogger := Session.WriteCompilerProbeLog;
       end;
+    { Reject a foreign target before hooks or prerequisites can run. }
+    if ARun then
+      RequireRunnableBuild(BuildEntryRequest(Man.BuildEntries[RunIndex],
+        EntryDrivers[RunIndex]));
     Reporter := TLWPTProgressReporter.Create(Session, lpsBuild, AVerbose);
     if AVerbose then
       WriteLn('build session: ', Session.SessionID, ' (',
@@ -1970,6 +2028,11 @@ begin
     Reporter.Free;
     Session.Free;
   end;
+      if (Result = 0) and ARun then
+      begin
+        Result := RunPublishedBuild(Receipt, ProjectRoot, AArguments);
+        ProgramStarted := True;
+      end;
     except
       on E: Exception do
       begin
@@ -1978,11 +2041,13 @@ begin
       end;
     end;
   finally
+    Receipt.Free;
     Cache.Free;
     CompilerSelection.Free;
-    if Failed = 0 then ModeStr := 'PASS' else ModeStr := 'FAIL';
+    if Result = 0 then ModeStr := 'PASS' else ModeStr := 'FAIL';
     Write('RESULT ', ModeStr, ' (', Built, ' built, ', Failed,
       ' failed, ', Skipped, ' skipped');
+    if ProgramStarted then Write('; program exit ', Result);
     if AVerbose then Write('; elapsed ',
       FormatElapsedMilliseconds(GetTickCount64 - StartedAt));
     WriteLn(')');

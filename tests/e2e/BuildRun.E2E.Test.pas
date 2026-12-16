@@ -1,0 +1,243 @@
+{ Run a published program through the public CLI. A postbuild hook can
+  supersede a graph output while LWPT has released the publication lock. }
+program BuildRun.E2E.Test;
+
+{$mode delphi}{$H+}
+
+uses
+  {$IFDEF UNIX}
+  BaseUnix,
+  {$ENDIF}
+  SysUtils,
+
+  TestingPascalLibrary,
+  Tests.LwptSubprocess,
+  Tests.Scratch;
+
+type
+  TLWPTBuildRun = class(TTestSuite)
+  private
+    FRoot, FManifest, FTool: string;
+    procedure Install(const ABuild: string);
+    procedure NoLaunch(const ARun: TLwptResult);
+  public
+    procedure BeforeEach; override;
+    procedure AfterEach; override;
+    procedure SetupTests; override;
+    procedure TestArguments;
+    procedure TestEmptyAndTabArguments;
+    procedure TestSingleAndSilent;
+    procedure TestInvalidSelection;
+    procedure TestBuildFailure;
+    procedure TestReplacedOutput;
+  end;
+
+const
+  Project = '[package]'#10'name = "demo"'#10'version = "1.0.0"'#10
+    + 'units = ["src"]'#10'[build]'#10;
+  SingleEntry = 'app = { source = "src/main.pas", output = "build/public" }'#10;
+  Graph = 'tools = { source = "src/tools.pas", output = "build/tools" }'#10
+    + 'app = { source = "src/main.pas", output = "build/public", depends = ["tools"] }'#10;
+  ProgramText = 'program Demo;'#10'{$mode delphi}{$H+}'#10
+    + 'uses SysUtils; var Marker: Text; i: Integer; begin'#10
+    + '  Assign(Marker, ''ran.txt''); Rewrite(Marker);'#10
+    + '  WriteLn(Marker, ExtractFileName(ParamStr(0))); Close(Marker);'#10
+    + '  WriteLn(''child stdout: '', GetEnvironmentVariable(''RUN_SENTINEL''));'#10
+    + '  for i := 1 to ParamCount do WriteLn(i, ''=['', ParamStr(i), '']'');'#10
+    + '  WriteLn(StdErr, ''child stderr'');'#10
+    + '  if ParamStr(1) = ''--fail'' then Halt(23);'#10
+    + 'end.'#10;
+
+procedure TLWPTBuildRun.BeforeEach;
+begin
+  FTool := ChangeFileExt(ExtractFileName(LwptBinaryPath), '');
+  FRoot := CreateScratchRoot('buildrun') + '/project with spaces';
+  FManifest := FRoot + '/' + FTool + '.toml';
+  WriteTextFile(FRoot + '/src/main.pas', ProgramText);
+  WriteTextFile(FRoot + '/src/tools.pas',
+    'program Tool; begin WriteLn(''tool executed''); Halt(87); end.');
+end;
+
+procedure TLWPTBuildRun.AfterEach;
+begin
+  RecursiveDelete(ExtractFileDir(FRoot));
+end;
+
+procedure TLWPTBuildRun.Install(const ABuild: string);
+var
+  Run: TLwptResult;
+begin
+  WriteTextFile(FManifest, Project + ABuild);
+  Run := RunLwpt(['install'], FRoot);
+  if Run.ExitCode <> 0 then Fail(Run.Stdout + Run.Stderr);
+end;
+
+procedure TLWPTBuildRun.NoLaunch(const ARun: TLwptResult);
+begin
+  Expect<Boolean>(ARun.ExitCode <> 0).ToBe(True);
+  Expect<Boolean>(FileExists(FRoot + '/ran.txt')).ToBe(False);
+  Expect<Integer>(Pos('tool executed', ARun.Stdout + ARun.Stderr)).ToBe(0);
+end;
+
+procedure TLWPTBuildRun.TestArguments;
+var
+  Run: TLwptResult;
+begin
+  Install(Graph);
+  Run := RunLwpt(['build', 'app', '--run', '--', '--port', '8080',
+    'two words', '--', '--silent', '--help'], FRoot, ['RUN_SENTINEL=from parent']);
+  if Run.ExitCode <> 0 then Fail(Run.Stdout + Run.Stderr);
+  Expect<Boolean>(FileExists(ExpectedExe(FRoot + '/build/tools'))).ToBe(True);
+  Expect<string>(Trim(ReadBinaryFile(FRoot + '/ran.txt'))).ToBe(ExpectedExe('public'));
+  Expect<Boolean>(Pos('child stdout: from parent', Run.Stdout) > 0).ToBe(True);
+  Expect<Boolean>(Pos('child stderr', Run.Stderr) > 0).ToBe(True);
+  Expect<Boolean>(Pos('1=[--port]', Run.Stdout) > 0).ToBe(True);
+  Expect<Boolean>(Pos('2=[8080]', Run.Stdout) > 0).ToBe(True);
+  Expect<Boolean>(Pos('3=[two words]', Run.Stdout) > 0).ToBe(True);
+  Expect<Boolean>(Pos('4=[--]', Run.Stdout) > 0).ToBe(True);
+  Expect<Boolean>(Pos('5=[--silent]', Run.Stdout) > 0).ToBe(True);
+  Expect<Boolean>(Pos('6=[--help]', Run.Stdout) > 0).ToBe(True);
+  Expect<Integer>(Pos('tool executed', Run.Stdout)).ToBe(0);
+end;
+
+procedure TLWPTBuildRun.TestEmptyAndTabArguments;
+var
+  Run: TLwptResult;
+  {$IFDEF UNIX}
+  Binary: string;
+  {$ENDIF}
+begin
+  Install(SingleEntry);
+  {$IFDEF UNIX}
+  { FPC 3.2.2 TProcess cannot pass an empty argument to LWPT. Replace
+    the child in place so the ordinary subprocess deadline still applies. }
+  Binary := LwptBinaryPath;
+  SetLwptBinaryPath(ExpandFileName(ParamStr(0)));
+  try
+    Run := RunLwpt(['--relay', Binary], FRoot);
+  finally
+    SetLwptBinaryPath(Binary);
+  end;
+  {$ELSE}
+  { TProcess passes these quotes through to the Windows command line. }
+  Run := RunLwpt(['build', '--run', '--', '""', '"one'#9'two"', 'after'], FRoot);
+  {$ENDIF}
+  if Run.ExitCode <> 0 then Fail(Run.Stdout + Run.Stderr);
+  Expect<Boolean>(Pos('1=[]', Run.Stdout) > 0).ToBe(True);
+  Expect<Boolean>(Pos('2=[one'#9'two]', Run.Stdout) > 0).ToBe(True);
+  Expect<Boolean>(Pos('3=[after]', Run.Stdout) > 0).ToBe(True);
+end;
+
+procedure TLWPTBuildRun.TestSingleAndSilent;
+var
+  Run: TLwptResult;
+begin
+  Install(SingleEntry);
+  Run := RunLwpt(['build', '--run', '--silent'], FRoot);
+  if Run.ExitCode <> 0 then Fail(Run.Stdout + Run.Stderr);
+  Expect<Boolean>(FileExists(FRoot + '/ran.txt')).ToBe(True);
+  Expect<Integer>(Pos('child std', Run.Stdout + Run.Stderr)).ToBe(0);
+  Run := RunLwpt(['run', 'build', 'app', '--run', '--', '--fail'], FRoot);
+  Expect<Integer>(Run.ExitCode).ToBe(23);
+  Expect<Boolean>(Pos('1=[--fail]', Run.Stdout) > 0).ToBe(True);
+  Run := RunLwpt(['build', '--run', '--silent', '--', '--fail'], FRoot);
+  Expect<Integer>(Run.ExitCode).ToBe(23);
+  Expect<string>(Run.Stdout).ToBe('');
+  Expect<Boolean>(Pos('child stdout', Run.Stderr) > 0).ToBe(True);
+  Expect<Boolean>(Pos('child stderr', Run.Stderr) > 0).ToBe(True);
+  Expect<Boolean>(Pos(FTool + ' build: failed', Run.Stderr)
+    > Pos('child stderr', Run.Stderr)).ToBe(True);
+end;
+
+procedure TLWPTBuildRun.TestInvalidSelection;
+var
+  Run: TLwptResult;
+begin
+  Install(Graph);
+  NoLaunch(RunLwpt(['build', '--run'], FRoot));
+  NoLaunch(RunLwpt(['build', 'app', 'tools', '--run'], FRoot));
+  NoLaunch(RunLwpt(['build', 'app', '--list', '--run'], FRoot));
+  NoLaunch(RunLwpt(['build', 'absent', '--run'], FRoot));
+  Run := RunLwpt(['build', 'app', '--run'], FRoot,
+    ['FPC_TARGET_CPU=x86_64', 'FPC_TARGET_OS=other']);
+  NoLaunch(Run);
+  if Pos('host executable', Run.Stderr) = 0 then Fail(Run.Stdout + Run.Stderr);
+  Expect<Boolean>(FileExists(ExpectedExe(FRoot + '/build/tools'))).ToBe(False);
+  Expect<Boolean>(FileExists(ExpectedExe(FRoot + '/build/public'))).ToBe(False);
+end;
+
+procedure TLWPTBuildRun.TestBuildFailure;
+var
+  Run: TLwptResult;
+begin
+  Install(Graph);
+  Run := RunLwpt(['build', 'app'], FRoot);
+  if Run.ExitCode <> 0 then Fail(Run.Stdout + Run.Stderr);
+  Expect<Boolean>(FileExists(ExpectedExe(FRoot + '/build/public'))).ToBe(True);
+  WriteTextFile(FManifest, Project + Graph + '[postbuild]'#10
+    + 'fail = "missing-build-run-hook"'#10);
+  NoLaunch(RunLwpt(['build', 'app', '--run'], FRoot));
+  WriteTextFile(FManifest, Project + Graph);
+  WriteTextFile(FRoot + '/src/main.pas', 'broken program');
+  NoLaunch(RunLwpt(['build', 'app', '--run'], FRoot));
+end;
+
+procedure TLWPTBuildRun.TestReplacedOutput;
+var
+  Run: TLwptResult;
+  SelfPath: string;
+begin
+  SelfPath := StringReplace(ExpandFileName(ParamStr(0)), '\', '\\', [rfReplaceAll]);
+  Install(Graph + '[postbuild]'#10'swap = { command = "'
+    + SelfPath + '", args = ["--replace"] }'#10);
+  Run := RunLwpt(['build', 'app', '--run'], FRoot);
+  NoLaunch(Run);
+  if Pos('changed before launch', Run.Stderr) = 0 then Fail(Run.Stdout + Run.Stderr);
+end;
+
+procedure TLWPTBuildRun.SetupTests;
+begin
+  Test('launches only the public entry with its arguments and streams', TestArguments);
+  Test('preserves empty and tab-delimited arguments', TestEmptyAndTabArguments);
+  Test('preserves alias, silent output and child status', TestSingleAndSilent);
+  Test('refuses ambiguous and foreign entries before compilation', TestInvalidSelection);
+  Test('compile and hook failures never launch old outputs', TestBuildFailure);
+  Test('a superseding publication cancels launch', TestReplacedOutput);
+end;
+
+{$IFDEF UNIX}
+procedure Relay;
+var
+  Binary: string;
+  Arguments: array[0..7] of PChar;
+  Empty: Char;
+begin
+  Binary := ParamStr(2);
+  Empty := #0;
+  Arguments[0] := PChar(Binary);
+  Arguments[1] := 'build';
+  Arguments[2] := '--run';
+  Arguments[3] := '--';
+  Arguments[4] := @Empty;
+  Arguments[5] := 'one'#9'two';
+  Arguments[6] := 'after';
+  Arguments[7] := nil;
+  FpExecV(Arguments[0], @Arguments[0]);
+  Halt(127);
+end;
+{$ENDIF}
+
+begin
+  {$IFDEF UNIX}
+  if (ParamCount = 2) and (ParamStr(1) = '--relay') then Relay;
+  {$ENDIF}
+  if (ParamCount = 1) and (ParamStr(1) = '--replace') then
+  begin
+    if not SysUtils.DeleteFile(ExpectedExe('build/public')) then Halt(2);
+    if not RenameFile(ExpectedExe('build/tools'), ExpectedExe('build/public')) then Halt(3);
+    Halt(0);
+  end;
+  TestRunnerProgram.AddSuite(TLWPTBuildRun.Create('build --run'));
+  TestRunnerProgram.Run;
+  ExitCode := TestResultToExitCode;
+end.

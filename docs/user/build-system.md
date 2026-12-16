@@ -117,6 +117,29 @@ omits fingerprints, process identities, and producer descriptions unless
 verbose. `--silent` retains the shared one-result-line contract described by
 the command reference.
 
+## Build and run
+
+Use `--run` to launch one host executable as soon as a build succeeds.
+
+```bash
+lwpt build --list
+lwpt build server --run -- --port 8080
+lwpt run build server --run -- --help
+```
+
+Name one build entry. You can omit its name when the manifest declares
+exactly one. LWPT rejects a foreign target before compiling. Prerequisites
+build as usual. Only the selected entry starts, after publication and all
+required hooks. A failed build leaves any older executable unlaunched.
+If another build replaces the output before launch, rerun the command.
+
+Put the program's arguments after `--`. The example's `--help` reaches
+the server. The program runs from the project root with the inherited
+environment and terminal streams. LWPT returns its exit code. For
+noninteractive runs, `--silent` suppresses successful output and replays
+bounded diagnostics on failure. The `run build` alias accepts the same
+arguments and keeps ordinary task lookup intact.
+
 ## Self-host
 
 LWPT's own `lwpt.toml` registers itself with two build entries (excerpt):

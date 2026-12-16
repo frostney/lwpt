@@ -11,7 +11,6 @@ uses
   SysUtils,
 
   LWPT.BuildRequest,
-  LWPT.Command.Testing,
   LWPT.CompilerDriver,
   LWPT.Core,
   LWPT.ProcessRunner,
@@ -939,12 +938,12 @@ var
 begin
   Target.OS := 'win32';
   Target.Architecture := 'i386';
-  Expect<Boolean>(TestTargetRunsOnHost(Target, 'windows', 'x86_64'))
+  Expect<Boolean>(TargetRunsOnHost(Target, 'windows', 'x86_64'))
     .ToBe(True);
-  Expect<Boolean>(TestTargetRunsOnHost(Target, 'linux', 'x86_64'))
+  Expect<Boolean>(TargetRunsOnHost(Target, 'linux', 'x86_64'))
     .ToBe(False);
   Target.Architecture := 'x86_64';
-  Expect<Boolean>(TestTargetRunsOnHost(Target, 'windows', 'x86'))
+  Expect<Boolean>(TargetRunsOnHost(Target, 'windows', 'x86'))
     .ToBe(False);
 end;
 

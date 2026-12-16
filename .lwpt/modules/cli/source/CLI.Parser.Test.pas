@@ -593,6 +593,20 @@ end;
 procedure TCLIParserArgumentsSuite.TestEndOfOptionsIndexFollowsTheParser;
 var
   Fixture: TParserFixture;
+
+  function Trailing(const AArgs: array of string;
+    const APassThrough: Boolean = False): Integer;
+  var
+    Values: TStringList;
+  begin
+    Values := ParseArguments(AArgs, Fixture.Options, APassThrough);
+    try
+      Result := ArgumentsAfterMarker(Values);
+    finally
+      Values.Free;
+    end;
+  end;
+
 begin
   Fixture := TParserFixture.Create;
   try
@@ -612,6 +626,11 @@ begin
     Expect<Integer>(EndOfOptionsIndex(['--output', '--', 'first'],
       Fixture.Options)).ToBe(1);
     Expect<Boolean>(Fixture.Output.Present).ToBe(False);
+    Expect<Integer>(Trailing(['first', '--', '', '--help', '--'])).ToBe(3);
+    Expect<Integer>(Trailing(['--'])).ToBe(0);
+    Expect<Integer>(Trailing(['-o', '--', 'first'])).ToBe(0);
+    Expect<Integer>(Trailing(['-o', '--', '--', 'first'])).ToBe(1);
+    Expect<Integer>(Trailing(['first', '--', 'second'], True)).ToBe(0);
   finally
     Fixture.Free;
   end;
