@@ -657,6 +657,18 @@ var
   TimedOut: Boolean;
   WriterAbandoned: Boolean;
   Writer: TLWPTPipeWriter;
+
+  procedure CheckCaptureLimits;
+  begin
+    if FailureMessage <> '' then Exit;
+    if StandardOutputExceeded then
+      FailureMessage := Format('standard output exceeded its %d-byte capture limit',
+        [AOptions.MaximumStandardOutputBytes])
+    else if StandardErrorExceeded then
+      FailureMessage := Format('standard error exceeded its %d-byte capture limit',
+        [AOptions.MaximumStandardErrorBytes]);
+  end;
+
 begin
   if not FStarted then
     raise ELWPTProcessRunnerError.Create('process runner is not started');
@@ -716,20 +728,8 @@ begin
           DrainPipe(FProcess.Stderr, AStandardError,
             AOptions.MaximumStandardErrorBytes, StandardErrorExceeded,
             AOptions.OnOutputChunk, True, AOptions.DiscardCapturedOutput);
-        if StandardOutputExceeded then
-        begin
-          FailureMessage := Format(
-            'standard output exceeded its %d-byte capture limit',
-            [AOptions.MaximumStandardOutputBytes]);
-          Break;
-        end;
-        if StandardErrorExceeded then
-        begin
-          FailureMessage := Format(
-            'standard error exceeded its %d-byte capture limit',
-            [AOptions.MaximumStandardErrorBytes]);
-          Break;
-        end;
+        CheckCaptureLimits;
+        if FailureMessage <> '' then Break;
         if (AOptions.TimeoutMilliseconds > 0)
            and (GetTickCount64 - StartedAt
              >= AOptions.TimeoutMilliseconds) then
@@ -753,6 +753,7 @@ begin
         DrainPipe(FProcess.Stderr, AStandardError,
           AOptions.MaximumStandardErrorBytes, StandardErrorExceeded,
           AOptions.OnOutputChunk, True, AOptions.DiscardCapturedOutput);
+      CheckCaptureLimits;
       { The final poll or cancellation has already reaped the child. }
     finally
       if Assigned(Writer) then

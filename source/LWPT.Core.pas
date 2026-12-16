@@ -179,6 +179,7 @@ function  CopyFileContent(const ASrc, ADst: string): Boolean;
 function  PathContains(const AParent, AChild: string): Boolean;
 { True when both paths resolve to the same filesystem object. }
 function  PathsReferToSameObject(const A, B: string): Boolean;
+function  HasMultipleFileLinks(const APath: string): Boolean;
 function  ResolvedDirectory(const ADirectory: string): string;
 function  IsDirSymlinkOrJunction(const APath: string): Boolean;
 procedure CopyDirTree(const ASrc, ADst: string;
@@ -1075,6 +1076,33 @@ begin
     end;
   finally
     Windows.CloseHandle(HA);
+  end;
+end;
+{$ENDIF}
+
+{ A different spelling can edit the same inode without any symbolic
+  link along either path. Directory link counts include subdirectories. }
+function HasMultipleFileLinks(const APath: string): Boolean;
+{$IFDEF UNIX}
+var
+  Info: BaseUnix.Stat;
+begin
+  Result := (FpStat(APath, Info) = 0) and fpS_ISREG(Info.st_mode)
+    and (Info.st_nlink > 1);
+end;
+{$ELSE}
+var
+  Handle: THandle;
+  Info: TByHandleFileInformation;
+begin
+  Handle := OpenPath(APath);
+  if Handle = INVALID_HANDLE_VALUE then Exit(False);
+  try
+    Result := Windows.GetFileInformationByHandle(Handle, Info)
+      and (Info.dwFileAttributes and FILE_ATTRIBUTE_DIRECTORY = 0)
+      and (Info.nNumberOfLinks > 1);
+  finally
+    Windows.CloseHandle(Handle);
   end;
 end;
 {$ENDIF}

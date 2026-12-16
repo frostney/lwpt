@@ -162,13 +162,15 @@ begin
   WriteTextFile(Cfg, '#IFDEF UNIX'#10'-Fuinactive'#10'#ELSE'#10
     + '-Fu=$FPCTARGET'#10'#ENDIF'#10'#IFDEF WIN64'#10
     + '#INCLUDE ' + Root + '$FPCTARGET.cfg'#10'#ENDIF'#10);
-  WriteTextFile(Nested, '-Fucaptured'#10);
+  WriteTextFile(Nested, '-Fucaptured'#10'-Fl=/lib'#10);
   SetLength(Arguments, 2);
   Arguments[0] := '@' + Cfg;
   Arguments[1] := '-Fupriority';
   Files := CaptureCompilerOptions(GetCurrentDir, Arguments, Request);
   WriteTextFile(Nested, '-Fuedited'#10);
   Search := CompilerSearch(Request, Arguments, Files);
+  Expect<Boolean>(Search.DynamicLink).ToBe(True);
+  Expect<string>(Search.Uncertain).ToBe('');
   Expect<Integer>(Length(Search.UnitPaths)).ToBe(3);
   Expect<string>(Search.UnitPaths[0]).ToBe('priority');
   Expect<string>(Search.UnitPaths[1]).ToBe('captured');

@@ -21,18 +21,14 @@ implementation
 
 uses
   Classes,
-  Process,
   SysUtils,
 
   LWPT.Analysis.JSON,
   LWPT.Analysis.Pascal,
   LWPT.Analysis.Scope,
+  LWPT.LocalGit,
   LWPT.Manifest,
-  LWPT.OutputRenderer,
-  LWPT.ProcessRunner;
-
-const
-  HEALTH_GIT_TIMEOUT_MILLISECONDS = 30000;
+  LWPT.OutputRenderer;
 
 function ReadTextFile(const APath: string): string;
 var
@@ -44,50 +40,6 @@ begin
     if Stream.Size > 0 then Stream.ReadBuffer(Result[1], Stream.Size);
   finally
     Stream.Free;
-  end;
-end;
-
-function RunCaptured(const AExecutable: string;
-  const AArguments: array of string; out AOutput: string): Integer; forward;
-
-function TryRunCaptured(const AExecutable: string;
-  const AArguments: array of string; out AOutput: string;
-  out AExitCode: Integer): Boolean;
-begin
-  Result := False;
-  AOutput := '';
-  AExitCode := -1;
-  try
-    AExitCode := RunCaptured(AExecutable, AArguments, AOutput);
-    Result := True;
-  except
-    on Exception do;
-  end;
-end;
-
-function RunCaptured(const AExecutable: string;
-  const AArguments: array of string; out AOutput: string): Integer;
-var
-  ArgumentIndex: Integer;
-  Options: TLWPTProcessRunOptions;
-  ProcessInstance: TProcess;
-  ProcessRunner: TLWPTDuplexProcessRunner;
-  StandardError: string;
-begin
-  AOutput := '';
-  ProcessInstance := TProcess.Create(nil);
-  ProcessRunner := nil;
-  try
-    ProcessInstance.Executable := AExecutable;
-    for ArgumentIndex := Low(AArguments) to High(AArguments) do
-      ProcessInstance.Parameters.Add(AArguments[ArgumentIndex]);
-    Options := DefaultProcessRunOptions('health Git query');
-    Options.TimeoutMilliseconds := HEALTH_GIT_TIMEOUT_MILLISECONDS;
-    ProcessRunner := TLWPTDuplexProcessRunner.Create(ProcessInstance);
-    Result := ProcessRunner.Run('', Options, AOutput, StandardError);
-  finally
-    ProcessRunner.Free;
-    ProcessInstance.Free;
   end;
 end;
 
@@ -140,7 +92,7 @@ function EnrichGitHotspots(const ARoot: string;
   out ADiagnostic: string): Boolean;
 var
   ChangedLines: Int64;
-  ExitCode, FileIndex: Integer;
+  FileIndex: Integer;
   GitOutput, GitRoot, RelativePath: string;
 
   procedure ClearHotspots;
@@ -157,9 +109,7 @@ var
 begin
   ADiagnostic := '';
   GitOutput := '';
-  if not TryRunCaptured('git',
-    ['-C', ARoot, 'rev-parse', '--show-toplevel'], GitOutput, ExitCode)
-    or (ExitCode <> 0) then
+  if not LocalGit(['-C', ARoot, 'rev-parse', '--show-toplevel'], GitOutput) then
   begin
     ADiagnostic := 'Git history unavailable; reporting complexity-only mode';
     ClearHotspots;
@@ -177,10 +127,10 @@ begin
     RelativePath := CanonicalRelativePath(GitRoot,
       AScopeFiles[FileIndex].AbsolutePath);
     GitOutput := '';
-    if not TryRunCaptured('git', ['-C', GitRoot, 'log', '--follow',
+    if not LocalGit(['-C', GitRoot, 'log', '--follow',
       '--find-renames', '--format=', '--numstat',
       '-n', IntToStr(HEALTH_GIT_HISTORY_COMMITS), '--', RelativePath],
-      GitOutput, ExitCode) or (ExitCode <> 0) then
+      GitOutput) then
     begin
       ADiagnostic := 'Git history could not be read consistently; '
         + 'reporting complexity-only mode';

@@ -146,6 +146,47 @@ configuration and precompiled units can change what a build or test
 actually reads. Keep running the full checks. See
 [ADR-0060](../adr/0060-source-dependencies.md) for the contract.
 
+## Inspect the impact of a change
+
+**Before upgrading**, rename any existing `[affected]` task and update its
+callers. Use a name such as `[check-changes]`. The new command reserves
+every spelling of that name, including `[Affected]`, when any command
+loads the manifest.
+
+`lwpt affected` reports which programs may read a changed source file
+and which targets to run. Without selectors it inspects manifest builds
+and runnable tests. Give it the same build names, test selectors or
+explicit files as `lwpt deps` to limit the question.
+
+```sh
+lwpt affected --changed src/Parser.pas --changed src/flags.inc
+lwpt affected app --added src/Parser.Unix.pas --deleted src/old.pp
+lwpt affected --renamed src/Old.pas=src/New.pas --extra-inputs 'docs/**'
+lwpt affected --base main --head HEAD --json
+printf 'M\tsrc/Parser.pas\nR\ta.inc\tb.inc\n' | lwpt affected --stdin --json
+```
+
+Repeat path options as needed. Use paths relative to the project directory.
+With `--stdin`, pass one path per line or a tab-separated record. Start
+with `M`, `A` or `D` and one path, or `R` followed by the old and new paths.
+Use the latter form when an old path contains `=`. Empty input reports
+no changes. An extra input glob selects the whole scope on a match.
+
+Use `--base` separately from explicit changes. It compares a local Git
+revision with staged, unstaged and non-ignored untracked files under the
+project. Add `--head` to require that exact clean checkout. Missing
+history, a changed submodule or a mismatched checkout keeps the full
+scope. Even an empty Git diff can require the full run if a source lies
+outside the project or a failed trace leaves its inputs unknown. For
+ignored or generated files, supply explicit changes instead.
+
+The JSON `readers` list identifies possible compiler reads. The `targets`
+list includes dependent builds and every selected test on a change.
+A test can open a source file, fixture or manual at runtime. Inspect
+`fallback` for the reason a query widened to the whole selection. Use
+the report to investigate a change and keep the full verification run.
+See [ADR-0061](../adr/0061-affected-targets.md) for fields and limits.
+
 ## Save test results
 
 Run `lwpt test --report build/results.json --bail=0` to record the complete
