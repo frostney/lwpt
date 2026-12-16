@@ -30,6 +30,14 @@ type
   end;
   PLWPTPackagePreview = ^TLWPTPackagePreview;
 
+{$IFDEF INSTALL_TESTING}
+var
+  LocalSnapshotCopiedTestHook: procedure(const ATarget: string);
+{$ENDIF}
+
+procedure CopyPackageTree(const ASource, ATarget: string;
+  const AIncludes, AExcludes: LWPT.Core.TStringArray;
+  const APreview: PLWPTPackagePreview; const AName: string);
 procedure ApplyIncludeExclude(const ARoot: string;
   const AIncludes, AExcludes: LWPT.Core.TStringArray;
   const APreview: PLWPTPackagePreview = nil; const AName: string = '');
@@ -38,6 +46,7 @@ implementation
 
 uses
   Classes,
+  contnrs,
   SysUtils;
 
 type
@@ -47,7 +56,9 @@ type
     FHasAuthorRules: Boolean;
     FManifestPath: string;
     FPreview: PLWPTPackagePreview;
+    FSkipped: TFPStringHashTable;
     FCount: Integer;
+    function CopyContents(const ARelative: string): Boolean;
     procedure LoadAuthorRules(const ARoot: string);
     procedure RecordChoice(const AFile: TLWPTPackageFile);
     function Walk(const ADirectory, ARelative: string): Integer;
@@ -55,7 +66,8 @@ type
     constructor Create(const ARoot: string;
       const AIncludes, AExcludes: LWPT.Core.TStringArray);
     function Select(const APath, AFull: string): TLWPTPackageFile;
-    procedure Apply(const ARoot: string; const APreview: PLWPTPackagePreview);
+    procedure Apply(const ARoot: string; const APreview: PLWPTPackagePreview;
+      const ASkipped: TFPStringHashTable);
   end;
 
 constructor TLWPTPackageFilter.Create(const ARoot: string;
@@ -206,6 +218,15 @@ begin
   end;
 end;
 
+function TLWPTPackageFilter.CopyContents(const ARelative: string): Boolean;
+begin
+  { Reserve all spellings of the control files for the staged decision.
+    Every other file can use the same policy without manifest checks. }
+  Result := SameText(ARelative, MANIFEST_FILE)
+    or SameText(ARelative, PackageIgnoreFile) or Select(ARelative, '').Included;
+  if not Result then FSkipped.Add(ARelative, '');
+end;
+
 procedure TLWPTPackageFilter.RecordChoice(const AFile: TLWPTPackageFile);
 begin
   if FPreview = nil then Exit;
@@ -244,14 +265,16 @@ begin
       RecordChoice(Choice);
       if Choice.Included then Inc(Result)
       else if not LongPathDeleteFile(Full) then
-        raise EExtractError.CreateFmt('cannot exclude "%s"', [Relative]);
+        raise EExtractError.CreateFmt('cannot exclude "%s"', [Relative])
+      else if Assigned(FSkipped) then FSkipped.Delete(Relative);
     end;
   end;
 end;
 
 procedure TLWPTPackageFilter.Apply(const ARoot: string;
-  const APreview: PLWPTPackagePreview);
+  const APreview: PLWPTPackagePreview; const ASkipped: TFPStringHashTable);
 begin
+  FSkipped := ASkipped;
   FPreview := APreview;
   FCount := 0;
   if APreview <> nil then
@@ -260,31 +283,92 @@ begin
     APreview^.RequiresMigration := False;
   end
   else if not FHasAuthorRules and (Length(FIncludes) = 0)
-    and (Length(FExcludes) = 0) then Exit;
+    and (Length(FExcludes) = 0)
+    and ((FSkipped = nil) or (FSkipped.Count = 0)) then Exit;
   Walk(ARoot, '');
+  { Every omitted payload must correspond to a file that was actually
+    removed from this snapshot. Never publish an empty placeholder if
+    the rules changed or two filenames collapsed at the destination. }
+  if Assigned(FSkipped) and (FSkipped.Count <> 0) then
+    raise EExtractError.Create('selection changed while copying. Retry the install');
   if APreview <> nil then SetLength(APreview^.Files, FCount);
+end;
+
+procedure SelectPackageTree(const ASource, ATarget: string;
+  const AIncludes, AExcludes: LWPT.Core.TStringArray;
+  const APreview: PLWPTPackagePreview; const AName: string);
+var
+  Filter: TLWPTPackageFilter;
+  Skipped: TFPStringHashTable;
+
+  procedure StageLocalFiles;
+  const
+    SkippedPathBucketCount = 1021;
+  var
+    Hint: TLWPTPackageFilter;
+  begin
+    if (Length(AIncludes) = 0) and (Length(AExcludes) = 0)
+      and not LongPathFileExists(IncludeTrailingPathDelimiter(ASource) + PackageIgnoreFile) then
+    begin
+      CopyDirTree(ASource, ATarget);
+      Exit;
+    end;
+    Hint := TLWPTPackageFilter.Create(ASource, AIncludes, AExcludes);
+    try
+      if not Hint.FHasAuthorRules and (Length(AIncludes) = 0)
+        and (Length(AExcludes) = 0) then
+      begin
+        CopyDirTree(ASource, ATarget);
+        Exit;
+      end;
+      { Compare native names byte for byte, including non-UTF-8 POSIX
+        names. The default table allocates 196613 buckets per dependency. }
+      Skipped := TFPStringHashTable.CreateWith(SkippedPathBucketCount, RSHash);
+      Hint.FSkipped := Skipped;
+      CopyDirTree(ASource, ATarget, Hint.CopyContents);
+    finally
+      Hint.Free;
+    end;
+    {$IFDEF INSTALL_TESTING}
+    if Assigned(LocalSnapshotCopiedTestHook) then LocalSnapshotCopiedTestHook(ATarget);
+    {$ENDIF}
+  end;
+
+begin
+  Skipped := nil;
+  try
+    try
+      if ASource <> '' then StageLocalFiles;
+      Filter := TLWPTPackageFilter.Create(ATarget, AIncludes, AExcludes);
+      try
+        Filter.Apply(ATarget, APreview, Skipped);
+      finally
+        Filter.Free;
+      end;
+    except
+      on E: EExtractError do
+      begin
+        if AName = '' then raise;
+        raise EExtractError.CreateFmt('dependency "%s": %s', [AName, E.Message]);
+      end;
+    end;
+  finally
+    Skipped.Free;
+  end;
+end;
+
+procedure CopyPackageTree(const ASource, ATarget: string;
+  const AIncludes, AExcludes: LWPT.Core.TStringArray;
+  const APreview: PLWPTPackagePreview; const AName: string);
+begin
+  SelectPackageTree(ASource, ATarget, AIncludes, AExcludes, APreview, AName);
 end;
 
 procedure ApplyIncludeExclude(const ARoot: string;
   const AIncludes, AExcludes: LWPT.Core.TStringArray;
   const APreview: PLWPTPackagePreview; const AName: string);
-var
-  Filter: TLWPTPackageFilter;
 begin
-  try
-    Filter := TLWPTPackageFilter.Create(ARoot, AIncludes, AExcludes);
-    try
-      Filter.Apply(ARoot, APreview);
-    finally
-      Filter.Free;
-    end;
-  except
-    on E: EExtractError do
-    begin
-      if AName = '' then raise;
-      raise EExtractError.CreateFmt('dependency "%s": %s', [AName, E.Message]);
-    end;
-  end;
+  SelectPackageTree('', ARoot, AIncludes, AExcludes, APreview, AName);
 end;
 
 end.

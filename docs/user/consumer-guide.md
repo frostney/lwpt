@@ -373,6 +373,11 @@ itself must match exactly. Author patterns match UTF-8 bytes. Consumer
 patterns retain native byte matching, including on Windows, whether or
 not the author supplies rules.
 
+For local dependencies and workspace members, LWPT checks the paths
+and opens each file even when it can skip copying excluded contents.
+Keep excluded files readable. If the rules change during the copy and
+would bring a skipped file back, retry the install with a stable source.
+
 ### Preview a dependency
 
 For a direct dependency or workspace member named `kit`, run
