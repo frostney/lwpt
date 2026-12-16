@@ -1939,7 +1939,16 @@ begin
     Windows ReplaceFileW can leave the path briefly absent (see
     ReplaceFileInOneOperation). }
   if not PreviousStillCurrent then Exit(False);
-  if AtomicReplaceFile(ASrc, ADst) then Exit(True);
+  if AtomicReplaceFile(ASrc, ADst) then
+  begin
+    {$IFDEF INSTALL_TESTING}
+    if (APreviousHash <> '') and (ExtractFileName(ADst) = MANIFEST_FILE)
+       and not LongPathFileExists(ASrc + '.rollback')
+       and (TestSeamValue('FAIL_REPLACE_CLEANUP') = '1') then
+      raise EExtractError.Create('injected failure cleaning up a completed replacement');
+    {$ENDIF}
+    Exit(True);
+  end;
 
   { EXDEV (or its Windows equivalent): copy to a unique sibling on the
     destination filesystem, then perform the same one-operation replacement.

@@ -93,19 +93,16 @@ begin
     end;
     vkSemverExact:
     begin
-      RequiredIdentity := '';
+      { Preserve the actual tag as the locked selection even when an
+        advertised branch or a different tag points to the same commit. }
+      if (ARef.Kind <> rkTag) or ((ARef.Name <> ARequirement.Spec)
+        and (ARef.Name <> 'v' + ARequirement.Spec)) then Exit;
       for i := 0 to High(ARefs) do
         if (ARefs[i].Kind = rkTag)
            and ((ARefs[i].Name = ARequirement.Spec)
-           or (ARefs[i].Name = 'v' + ARequirement.Spec)) then
-        begin
-          if (RequiredIdentity <> '')
-             and not SameText(RequiredIdentity, RefCommitSHA(ARefs[i])) then
-            Exit(False);
-          RequiredIdentity := RefCommitSHA(ARefs[i]);
-        end;
-      Result := (RequiredIdentity <> '')
-        and SameText(RequiredIdentity, RefCommitSHA(ARef));
+           or (ARefs[i].Name = 'v' + ARequirement.Spec))
+           and not SameText(RefCommitSHA(ARef), RefCommitSHA(ARefs[i])) then Exit;
+      Result := True;
     end;
     vkLiteralTag:
     begin

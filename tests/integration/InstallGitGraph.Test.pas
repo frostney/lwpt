@@ -1634,6 +1634,40 @@ procedure TInstallGitGraph.TestDevelopmentConflict;
 var
   Root, Manifest, OldLock, OldCfg, ModuleHash: string;
   Run: TLwptResult;
+
+  procedure CheckAlias(const ACase, AAlias, ARequirement: string;
+    const ATagFirst: Boolean);
+  var
+    Branch, Tag, AliasRoot, Locked: string;
+    Attempt: TLwptResult;
+  begin
+    AliasRoot := FScratch + '/' + ACase;
+    FCacheRoot := AliasRoot + '-cache';
+    WriteRoot(AliasRoot, ACase,
+      'anchor = "fixture/anchor@' + AAlias + '"'#10
+      + '[dev-dependencies]'#10'shared = "fixture/shared@1.0.0"'#10);
+    Branch := 'branch|' + AAlias + '|' + ANCHOR_COMMIT + '|'#10;
+    Tag := 'tag|1.0.0|' + ANCHOR_COMMIT + '|'#10;
+    if ATagFirst then WriteRefs('anchor', Tag + Branch)
+    else WriteRefs('anchor', Branch + Tag);
+    AdvertiseShared(False, '[dependencies]'#10'anchor = "fixture/anchor@'
+      + ARequirement + '"'#10);
+    Attempt := RunInstall(AliasRoot, ['install']);
+    DumpRunFailure(ACase, Attempt, 0);
+    Expect<Integer>(Attempt.ExitCode).ToBe(0);
+    Locked := ReadBinaryFile(AliasRoot + '/' + LOCKFILE);
+    Expect<Integer>(Pos('resolvedRefKind = "branch"', Locked)).ToBe(0);
+    Expect<Boolean>(Pos('resolvedRef = "1.0.0"', Locked) > 0).ToBe(True);
+    Expect<Integer>(RunInstall(AliasRoot, ['install', '--frozen']).ExitCode).ToBe(0);
+    Expect<Integer>(RunInstall(AliasRoot, ['install', '--offline']).ExitCode).ToBe(0);
+    Expect<string>(ReadBinaryFile(AliasRoot + '/' + LOCKFILE)).ToBe(Locked);
+    WriteRoot(AliasRoot, ACase,
+      'anchor = "fixture/anchor@changed"'#10
+      + '[dev-dependencies]'#10'shared = "fixture/shared@1.0.0"'#10);
+    Expect<Boolean>(RunInstall(AliasRoot, ['install', '--frozen']).ExitCode <> 0).ToBe(True);
+    Expect<Boolean>(RunInstall(AliasRoot, ['install', '--offline']).ExitCode <> 0).ToBe(True);
+  end;
+
 begin
   Root := FScratch + '/branch-conflict';
   FCacheRoot := Root + '-cache';
@@ -1679,6 +1713,10 @@ begin
     'resolvedRefKind = "tag"', 'resolvedRefKind = "branch"', [rfReplaceAll]));
   Expect<Boolean>(RunInstall(Root, ['install', '--frozen']).ExitCode <> 0).ToBe(True);
   Expect<Boolean>(RunInstall(Root, ['install', '--offline']).ExitCode <> 0).ToBe(True);
+
+  CheckAlias('branch-first', 'v1.0.0', '1.0.0', False);
+  CheckAlias('tag-first', 'v1.0.0', '1.0.0', True);
+  CheckAlias('range-alias', 'stable', '^1.0.0', False);
 
   { A pre-existing pin cannot supply a missing Git version requirement. }
   Root := FScratch + '/missing-version';

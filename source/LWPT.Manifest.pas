@@ -316,6 +316,7 @@ type
 
   TManifestContext = record
     Path        : string;
+    ContentHash : string;
     ProjectRoot : string;
     Manifest    : TManifest;
   end;
@@ -2444,6 +2445,7 @@ begin
   Result.Path := APath;
   Result.ProjectRoot := ExtractFilePath(ExpandFileName(APath));
   ReadManifestSnapshot(APath, AContent, AContentHash);
+  Result.ContentHash := AContentHash;
   Result.Manifest := ParseManifestContent(APath, AContent, True);
 end;
 

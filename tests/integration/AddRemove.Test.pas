@@ -66,6 +66,7 @@ type
     procedure TestRemoveFailureRollsBackManifestAndCommittedGraph;
     procedure TestRemoveUnknownNameFails;
     procedure TestConcurrentAddKeepsWinningEdit;
+    procedure TestConcurrentInstallKeepsWinningEdit;
     procedure TestChangedMember;
     procedure TestCaseSensitiveDirectories;
     procedure TestRemoveRefusesChangedLock;
@@ -155,6 +156,12 @@ begin
   Recover;
 
   WriteTextFile(Target, Original);
+  R := RunLwptTesting(['add', '--dev', './vendor/leaf'], FScratch,
+    [PROJECT_NAME + '_TEST_FAIL_REPLACE_CLEANUP=1']);
+  if Pos('injected failure cleaning up', R.Stderr) = 0 then Fail(R.Stderr);
+  Expect<string>(ReadBinaryFile(Target)).ToBe(Original);
+  Expect<string>(ReadBinaryFile(FScratch + '/' + LOCKFILE)).ToBe(OldLock);
+  Expect<Integer>(RunLwpt(['install', '--frozen'], FScratch).ExitCode).ToBe(0);
   R := RunLwptTesting(['add', '--dev', './vendor/leaf'], FScratch,
     [PROJECT_NAME + '_TEST_FAIL_AFTER_MANIFEST=1']);
   if Pos('injected failure after manifest', R.Stderr) = 0 then Fail(R.Stderr);
@@ -468,7 +475,6 @@ var
   Run: TLwptResult;
   OriginalLock, Member, Manifest: string;
 begin
-  OriginalLock := ReadBinaryFile(FScratch + '/' + LOCKFILE);
   Member := FScratch + '/packages/member/' + MANIFEST_FILE;
   Manifest := FScratch + '/' + MANIFEST_FILE;
   WriteTextFile(Member, '[package]'#10'name = "member"'#10'version = "1.0.0"'#10);
@@ -476,14 +482,23 @@ begin
   WriteTextFile(Manifest, ReadFileText(Manifest)
     + '[workspaces]'#10'include = ["packages/*"]'#10
     + '[dependencies]'#10'member = { source = "./packages/member", '
-    + 'exclude = ["' + MANIFEST_FILE + '"] }'#10
+    + 'exclude = ["' + MANIFEST_FILE + '"] }'#10);
+  Run := RunLwpt(['install'], FScratch);
+  if Run.ExitCode <> 0 then Fail(Run.Stderr);
+  OriginalLock := ReadBinaryFile(FScratch + '/' + LOCKFILE);
+  WriteTextFile(Manifest, ReadFileText(Manifest)
     + '[preinstall]'#10'edit = { command = "' + TomlEscape(ExpandFileName(ParamStr(0)))
     + '", args = ["' + EditMember + '"] }'#10);
+  Run := RunLwpt(['install', '--frozen'], FScratch);
+  Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
+  if Pos('workspace manifest for "member" changed', Run.Stderr) = 0 then Fail(Run.Stderr);
+  Expect<string>(ReadBinaryFile(FScratch + '/' + LOCKFILE)).ToBe(OriginalLock);
+  WriteTextFile(Member, '[package]'#10'name = "member"'#10'version = "1.0.0"'#10);
   Run := RunLwpt(['install'], FScratch);
   Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
   if Pos('workspace manifest for "member" changed', Run.Stderr) = 0 then Fail(Run.Stderr);
   Expect<string>(ReadBinaryFile(FScratch + '/' + LOCKFILE)).ToBe(OriginalLock);
-  Expect<Boolean>(DirectoryExists(FScratch + '/' + MODULES_DIR + '/member')).ToBe(False);
+  Expect<Boolean>(DirectoryExists(FScratch + '/' + MODULES_DIR + '/member')).ToBe(True);
 end;
 
 procedure TAddRemoveE2E.TestCaseSensitiveDirectories;
@@ -498,6 +513,21 @@ begin
   begin
     Expect<Boolean>(PathsReferToSameObject(Root + 'Member',
       Root + 'member')).ToBe(True);
+    WriteTextFile(Root + 'member/' + MANIFEST_FILE,
+      ReadFileText(Root + 'member/' + MANIFEST_FILE)
+      + '[dev-dependencies]'#10'leaf = "./vendor/leaf"'#10);
+    WriteTextFile(Root + 'member/source/file.txt', 'keep');
+    Manifest := FScratch + '/' + MANIFEST_FILE;
+    WriteTextFile(Manifest, ReadFileText(Manifest)
+      + '[workspaces]'#10'include = ["packages/*"]'#10
+      + '[dependencies]'#10'first = { source = "./packages/Member", '
+      + 'exclude = ["' + MANIFEST_FILE + '"] }'#10);
+    Run := RunLwpt(['install'], FScratch);
+    if Run.ExitCode <> 0 then Fail(Run.Stderr);
+    Locked := ReadBinaryFile(FScratch + '/' + LOCKFILE);
+    Expect<Boolean>(Pos('[package.leaf]', Locked) > 0).ToBe(True);
+    Expect<Integer>(RunLwpt(['install', '--frozen'], FScratch).ExitCode).ToBe(0);
+    Expect<Integer>(RunLwpt(['install', '--offline'], FScratch).ExitCode).ToBe(0);
     Exit;
   end;
   WriteTextFile(Root + 'Member/' + MANIFEST_FILE,
@@ -515,6 +545,28 @@ begin
   Run := RunLwpt(['install'], FScratch);
   Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
   Expect<string>(ReadBinaryFile(FScratch + '/' + LOCKFILE)).ToBe(Locked);
+end;
+
+procedure TAddRemoveE2E.TestConcurrentInstallKeepsWinningEdit;
+var
+  R: TLwptResult;
+  Manifest: string;
+begin
+  WriteTextFile(FScratch + '/vendor/second/' + MANIFEST_FILE,
+    '[package]'#10'name = "second"'#10'version = "1.0.0"'#10);
+  WriteTextFile(FScratch + '/' + MANIFEST_FILE,
+    ReadFileText(FScratch + '/' + MANIFEST_FILE) + '[preinstall]'#10
+    + 'edit = { command = "' + TomlEscape(ExpandFileName(ParamStr(0)))
+    + '", args = ["' + NestedAdd + '"] }'#10);
+  R := RunLwpt(['install'], FScratch, [NestedBinary + '=' + LwptBinaryPath]);
+  Expect<Boolean>(R.ExitCode <> 0).ToBe(True);
+  if Pos('changed while planning', R.Stderr) = 0 then Fail(R.Stderr);
+  Manifest := ReadFileText(FScratch + '/' + MANIFEST_FILE);
+  Expect<Boolean>(Pos('[dev-dependencies]', Manifest) > 0).ToBe(True);
+  Expect<Boolean>(Pos('[package.second]', ReadFileText(FScratch + '/' + LOCKFILE)) > 0).ToBe(True);
+  Expect<string>(SHA256File(FScratch + '/' + CFG_FILE))
+    .ToBe(Trim(ReadFileText(FScratch + '/winning-cfg')));
+  Expect<Integer>(RunLwpt(['install', '--frozen'], FScratch).ExitCode).ToBe(0);
 end;
 
 procedure TAddRemoveE2E.TestConcurrentAddKeepsWinningEdit;
@@ -604,6 +656,8 @@ begin
     TestRemoveUnknownNameFails);
   Test('a winning add survives an overlapping writer and frozen verification',
     TestConcurrentAddKeepsWinningEdit);
+  Test('plain install preserves an overlapping development edit',
+    TestConcurrentInstallKeepsWinningEdit);
   Test('refuse preinstall changes to a filtered member manifest', TestChangedMember);
   Test('discover distinct member directories even when only case differs',
     TestCaseSensitiveDirectories);
@@ -617,7 +671,7 @@ begin
   if FileExists('entered') then Exit;
   WriteTextFile(ExpandFileName('entered'), 'yes');
   SetLwptBinaryPath(GetEnvironmentVariable(NestedBinary));
-  R := RunLwpt(['add', './vendor/second'], GetCurrentDir);
+  R := RunLwpt(['add', '--dev', './vendor/second'], GetCurrentDir);
   if R.ExitCode = 0 then
     WriteTextFile(ExpandFileName('winning-cfg'), SHA256File(CFG_FILE))
   else

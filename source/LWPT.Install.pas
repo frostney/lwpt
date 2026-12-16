@@ -2420,12 +2420,24 @@ begin
   SourcePath := ExcludeTrailingPathDelimiter(ResolveProjectPath(
     AProjectRoot, ADep.SrcLocator));
   MemberPath := ExcludeTrailingPathDelimiter(ExpandFileName(AMember.Path));
-  { Keep the staged resolver's locale-independent Windows comparison. }
-  {$IFDEF MSWINDOWS}
-  Result := SameText(SourcePath, MemberPath);
-  {$ELSE}
-  Result := SourcePath = MemberPath;
-  {$ENDIF}
+  Result := (SourcePath = MemberPath) or PathsReferToSameObject(SourcePath, MemberPath);
+end;
+
+procedure RequireCurrentMember(const AMember: TWorkspace);
+begin
+  { A consumer filter can omit a member manifest which contributed edges. }
+  if SHA256File(AMember.Path + MANIFEST_FILE) <> AMember.ManifestHash then
+    raise EFetchError.CreateFmt(
+      'workspace manifest for "%s" changed during resolution, retry install',
+      [AMember.Name]);
+end;
+
+function ProvesLiteralAlias(const AEntry: TResolved): Boolean;
+begin
+  { Both locked walks check the fingerprint against the complete graph
+    after discovery. A partial walk may still be missing the tag edge. }
+  Result := (AEntry.ConstraintFingerprint <> '')
+    and (Length(AEntry.CommitSHA) = GIT_OBJECT_ID_LENGTH);
 end;
 
 function RequireGitTag(const AKind: TVersionKind; const ARefKind: string;
@@ -3615,7 +3627,10 @@ var
             and SameText(ANode.Specs[k], Copy(CommitIdentity, 1,
               Length(ANode.Specs[k])));
         vkLiteralTag:
-          Result := Result and (AEntry.Version = ANode.Specs[k]);
+          Result := Result and ((AEntry.Version = ANode.Specs[k])
+            or ((ANode.Dep.SrcKind = skGitHost) and ProvesLiteralAlias(AEntry)
+              and (AOffline or (AEntry.ConstraintFingerprint =
+                ConstraintFingerprintForNode(ANode, AProjectRoot)))));
         vkNone:;
       end;
     end;
@@ -4661,13 +4676,8 @@ var
              R.Nodes[k].Name) then
             R.Nodes[k].Hash := 'sha256:injected-stale-snapshot';
           {$ENDIF}
-          { The graph can include member declarations that extraction
-            filters deliberately omit from the installed module. }
-          if MatchWorkspaceSource(AWorkspaces, AProjectRoot, R.Nodes[k].Dep, Member)
-             and (SHA256File(Member.Path + MANIFEST_FILE) <> Member.ManifestHash) then
-            raise EFetchError.CreateFmt(
-              'workspace manifest for "%s" changed during resolution, retry install',
-              [Member.Name]);
+          if MatchWorkspaceSource(AWorkspaces, AProjectRoot, R.Nodes[k].Dep, Member) then
+            RequireCurrentMember(Member);
           if HashTree(RecheckPath) <> R.Nodes[k].Hash then
             raise EFetchError.CreateFmt(
               'local/workspace source "%s" changed during resolution; '
@@ -6856,19 +6866,15 @@ begin
   if Digest = AMutation.ManifestHash then Exit;
   if not AtomicRetainPath(APath, ARollbackRoot, 'manifest', ABackup, Digest) then
     raise EManifestError.Create('failed to retain manifest rollback copy');
-  try
-    if SHA256File(ABackup) <> AMutation.ManifestHash then
-      raise EManifestError.CreateFmt(EditConflict, [APath]);
-    if not AtomicMoveFileIfUnchanged(Staged, APath, AMutation.ManifestHash,
-      Changed) then
-    begin
-      if Changed then raise EManifestError.CreateFmt(EditConflict, [APath]);
-      raise EManifestError.CreateFmt('could not replace %s', [APath]);
-    end;
-  except
-    AtomicDiscardRetainedPath(ABackup);
-    ABackup := '';
-    raise;
+  if SHA256File(ABackup) <> AMutation.ManifestHash then
+    raise EManifestError.CreateFmt(EditConflict, [APath]);
+  { A platform replacement can throw after publication. Keep the journal
+    until the outer rollback compares the destination with Digest. }
+  if not AtomicMoveFileIfUnchanged(Staged, APath, AMutation.ManifestHash,
+    Changed) then
+  begin
+    if Changed then raise EManifestError.CreateFmt(EditConflict, [APath]);
+    raise EManifestError.CreateFmt('could not replace %s', [APath]);
   end;
   {$IFDEF INSTALL_TESTING}
   if TestSeamValue('SAVE_AFTER_MANIFEST') = '1' then SimulateSave;
@@ -6924,6 +6930,7 @@ var
   RegistryPackage: TLWPTRegistryPackage;
   LocalSourcePath: string;
   LocalMember: TWorkspace;
+  IsMember: Boolean;
   {$IFDEF INSTALL_TESTING}
   TestCorruption: TStringList;
   {$ENDIF}
@@ -6941,7 +6948,7 @@ begin
   CfgPath      := ResolveProjectPath(AContext.ProjectRoot, ResolveCfgFile(Man));
   LockPath     := ResolveProjectPath(AContext.ProjectRoot, INSTALL_LOCK);
   LockfilePath := ResolveProjectPath(AContext.ProjectRoot, LWPT.Core.LOCKFILE);
-  ManifestPath := ResolveProjectPath(AContext.ProjectRoot, AContext.Path);
+  ManifestPath := ExpandFileName(AContext.Path);
 
   { The shared lock gate runs before the install lock, transaction recovery,
     tmp cleanup, rollback retention, and any manifest write, so a refused
@@ -6996,7 +7003,9 @@ begin
       { Recovery may itself restore an older document. Validate under the
         writer lock before staging anything or taking rollback copies. }
       if AMutation.Planned then
-        RequireCurrentMutation(AMutation, ManifestPath, LockfilePath);
+        RequireCurrentMutation(AMutation, ManifestPath, LockfilePath)
+      else if AMutation.ManifestHash <> '' then
+        RequireCurrentManifest(AMutation, ManifestPath);
       if LongPathDirectoryExists(TmpRoot) then WipeDir(TmpRoot);
       LongPathForceDirectories(TmpRoot);
       RollbackRoot := MakeTmpPath(TmpRoot, 'install-transaction');
@@ -7194,8 +7203,8 @@ begin
                   '[frozen] locked commit does not satisfy SHA "%s" '
                   + 'for "%s"', [R.Nodes[i].Specs[j], Resolved[i].Name]);
             vkLiteralTag:
-              if (FrozenLock.ConstraintFingerprint = '')
-                 and (FrozenLock.Version <> R.Nodes[i].Specs[j]) then
+              if (FrozenLock.Version <> R.Nodes[i].Specs[j])
+                 and not ProvesLiteralAlias(FrozenLock) then
                 raise EVerifyError.CreateFmt(
                   '[frozen] legacy v3 locked ref "%s" does not prove '
                   + 'literal ref "%s" for "%s". Run `' + PROGRAM_NAME
@@ -7218,10 +7227,11 @@ begin
         if R.Nodes[i].Dep.SrcKind <> skLocal then Continue;
         LocalSourcePath := ResolveProjectPath(AContext.ProjectRoot,
           R.Nodes[i].Dep.SrcLocator);
+        IsMember := MatchWorkspaceSource(Man.Workspaces, AContext.ProjectRoot,
+          R.Nodes[i].Dep, LocalMember);
+        if IsMember then RequireCurrentMember(LocalMember);
         VerifyLocalSourceTree(LocalSourcePath, TmpRoot, R.Nodes[i].UnitDir,
-          Resolved[i].Hash, AContext.ProjectRoot, R.Nodes[i].Dep,
-          MatchWorkspaceSource(Man.Workspaces, AContext.ProjectRoot,
-            R.Nodes[i].Dep, LocalMember));
+          Resolved[i].Hash, AContext.ProjectRoot, R.Nodes[i].Dep, IsMember);
       end;
       { A registry node's installed tree is authenticated, not only its
         archive: the tree re-derived from the proof-authenticated archive
@@ -7242,6 +7252,8 @@ begin
           R.Nodes[i].UnitDir, FrozenLock.Hash, RegistryPackage,
           R.Nodes[i].Dep);
       end;
+      if AMutation.ManifestHash <> '' then
+        RequireCurrentManifest(AMutation, ManifestPath);
       WriteLn('[frozen] ', Length(Resolved),
               ' packages verified against ', LWPT.Core.LOCKFILE,
               ' (archive + tree hashes both match).');
@@ -7354,7 +7366,7 @@ begin
     if AManifestLines <> nil then
       PublishEditedManifest(AMutation, ManifestPath, RollbackRoot,
         AManifestLines, ManifestBackup)
-    else if AMutation.Planned then
+    else if AMutation.ManifestHash <> '' then
       RequireCurrentManifest(AMutation, ManifestPath);
 
     Result.PackageCount := Length(Resolved);
@@ -7420,7 +7432,9 @@ begin
 end;
 
 function RunInstallTransaction(const AContext: TManifestContext; const AMode: TInstallTransactionMode; const AAcceptMovedTags: Boolean): TInstallTransactionResult;
-var PruneScope: TOrphanPruneScope;
+var
+  PruneScope: TOrphanPruneScope;
+  Snapshot: TLWPTManifestMutation;
 begin
   { Only an ordinary online install can change the lock, so only it can
     replace an archive. Frozen verification writes nothing; offline restore
@@ -7429,8 +7443,10 @@ begin
     PruneScope := opsReplacedArchives
   else
     PruneScope := opsNone;
+  Snapshot := Default(TLWPTManifestMutation);
+  Snapshot.ManifestHash := AContext.ContentHash;
   Result := RunInstallTransactionCore(AContext, AMode, nil, PruneScope,
-    Default(TLWPTManifestMutation), AAcceptMovedTags);
+    Snapshot, AAcceptMovedTags);
 end;
 
 procedure RequireProjectLockfileSchema(const AContext: TManifestContext);

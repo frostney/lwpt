@@ -43,6 +43,13 @@ project FPC still sees a single unit namespace.
   committed modules and archives, and generated compiler configuration.
   A clean clone can build with `fpc @lwpt.cfg`. The manifest alone records
   the role. Every project command sees the complete local environment.
+- A version requirement selects a tag even when a branch names the same
+  commit. A different literal name can share that selection when the lock
+  records the commit and the complete graph's matching constraint digest.
+  Without this evidence, locked installs require the literal name itself.
+- Plain installs recheck the root manifest under the install lock before
+  staging. Frozen verification also checks the declarations of selected
+  members, including manifests omitted from the installed file set.
 - `add --dev` selects the development section. Plain `add` selects the
   regular section. Moving an editable dependency and changing its source
   use one manifest mutation transaction. Reject changes the editor cannot
