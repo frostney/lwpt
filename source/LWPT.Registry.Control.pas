@@ -13,6 +13,8 @@ uses
 
   LWPT.Registry.Store;
 
+function RegistryRotationQuery(const AAfter, ALimit: Int64;
+  const ACursor: string): string;
 function RegistryDiscoveryBody(const AConfig: TLWPTRegistryConfig): TBytes;
 function RegistryCapabilitiesBody(const APublication: Boolean): TBytes;
 function RegistryRotationCursor(const AOrigin: string;
@@ -25,6 +27,13 @@ implementation
 uses
   LWPT.Core,
   LWPT.Registry.Verification;
+
+function RegistryRotationQuery(const AAfter, ALimit: Int64;
+  const ACursor: string): string;
+begin
+  Result := '?after=' + IntToStr(AAfter) + '&limit=' + IntToStr(ALimit);
+  if ACursor <> '' then Result := Result + '&cursor=' + RegistryQueryEncode(ACursor);
+end;
 
 function ControlBytes(const ABody: string): TBytes;
 begin

@@ -23,6 +23,7 @@ uses
   LWPT.Registry.Server,
   LWPT.Registry.Server.NetworkFramework,
   LWPT.Registry.Store,
+  LWPT.Registry.StoredArchives,
   LWPT.Registry.Verification,
   TransportSecurity,
   TestingPascalLibrary,
@@ -2003,12 +2004,13 @@ end;
 
 procedure TRegistryStoreContract.TestRenewalProofBytes;
 const
-  RENEWAL_TIME = '2026-08-29T11:00:00Z';
+  RenewalTime = '2026-08-29T11:00:00Z';
 var
   Limits: TLWPTRegistryVerificationLimits;
   Store: TLWPTRegistryStore;
   State: TLWPTRegistryState;
   KeyID, Before, Diagnostic: string;
+  Config: TLWPTRegistryConfig;
   Total: Int64;
 begin
   Store := InitializeStore;
@@ -2030,17 +2032,29 @@ begin
     SetRegistryVerificationLimitsForTesting(Limits, True);
     Diagnostic := '';
     try
-      Store.EnsureFreshCheckpoint(RENEWAL_TIME);
+      Store.EnsureFreshCheckpoint(RenewalTime);
     except
       on E: ELWPTRegistryError do Diagnostic := E.Message;
     end;
-    if Diagnostic = '' then Fail('one missing byte must prevent renewal');
+    Expect<string>(RegistryErrorCode(Diagnostic)).ToBe('proof_limit_exceeded');
     Expect<string>(ReadBinaryFile(FScratch + '/state/current.toml')).ToBe(Before);
     Limits.TotalBytes := Total;
     SetRegistryVerificationLimitsForTesting(Limits, True);
-    Store.EnsureFreshCheckpoint(RENEWAL_TIME);
+    Store.EnsureFreshCheckpoint(RenewalTime);
     Expect<Boolean>(ReadBinaryFile(FScratch + '/state/current.toml') <> Before).ToBe(True);
     Expect<Int64>(Store.VerifyOriginRestore.Sequence).ToBe(1);
+    { An extra character in the advertised URL no longer fits this head. }
+    Config := Store.Config;
+    Config.BaseURL := Config.BaseURL + '/new';
+    Before := ReadBinaryFile(FScratch + '/registry.toml');
+    Diagnostic := '';
+    try
+      TLWPTRegistryStore.Initialize(FScratch, Config, RenewalTime).Free;
+    except
+      on E: ELWPTRegistryError do Diagnostic := E.Message;
+    end;
+    Expect<string>(RegistryErrorCode(Diagnostic)).ToBe('proof_limit_exceeded');
+    Expect<string>(ReadBinaryFile(FScratch + '/registry.toml')).ToBe(Before);
   finally
     SetRegistryVerificationLimitsForTesting(Limits, False);
     Store.Free;
@@ -2050,19 +2064,27 @@ end;
 procedure TRegistryStoreContract.TestArchiveRestore;
 var
   Store: TLWPTRegistryStore;
-  Path: string;
+  Path, Hash, Diagnostic: string;
   Archive: TBytes;
   Run: TLwptResult;
+  Packages: TLWPTRegistryPackageArray;
 
-  procedure Check(const AValid: Boolean);
+  procedure Check(const AReason: string);
   begin
     Run := RunLwpt(['registry', 'verify', '--data-dir', FScratch]);
     if Run.ExitCode <> 0 then Fail(Run.Stderr);
     Expect<Integer>(Pos('archives_verified', Run.Stdout)).ToBe(0);
+    Expect<Integer>(Pos('Verifying registry', Run.Stderr)).ToBe(0);
     Run := RunLwpt(['registry', 'verify', '--full', '--data-dir', FScratch]);
-    if (Run.ExitCode = 0) <> AValid then Fail(Run.Stdout + Run.Stderr);
-    Expect<Boolean>(Pos('archives_verified = true', Run.Stdout) > 0).ToBe(AValid);
-    if not AValid then Expect<string>(Run.Stdout).ToBe('');
+    if (Run.ExitCode = 0) <> (AReason = '') then Fail(Run.Stdout + Run.Stderr);
+    Expect<Boolean>(Pos('Verifying registry', Run.Stderr) > 0).ToBe(True);
+    Expect<Boolean>(Pos('archives_verified = true', Run.Stdout) > 0).ToBe(AReason = '');
+    if AReason <> '' then
+    begin
+      Expect<string>(Run.Stdout).ToBe('');
+      if (Pos(AReason + ':', Run.Stderr) = 0) or (Pos(Hash, Run.Stderr) = 0) then
+        Fail('expected ' + AReason + ' and the object digest in ' + Run.Stderr);
+    end;
   end;
 
 begin
@@ -2074,16 +2096,33 @@ begin
   end;
   SetLength(Archive, 1024 * 1024);
   FillChar(Archive[0], Length(Archive), 48);
-  Path := FScratch + '/objects/sha256/' + SHA256Hex(Archive);
-  Check(True);
-  Expect<Boolean>(DeleteFile(Path)).ToBe(True);
-  Check(False);
+  Hash := 'sha256:' + SHA256Hex(Archive);
+  Path := FScratch + '/objects/sha256/' + RegistryDigestHex(Hash);
+  Check('');
+  SetLength(Packages, 2);
+  Packages[0].ArchiveHash := Hash;
+  Packages[0].ArchiveSize := Length(Archive);
+  Packages[1] := Packages[0];
+  VerifyStoredArchives(FScratch + '/objects/sha256', Packages, nil);
+  Inc(Packages[1].ArchiveSize);
+  Diagnostic := '';
+  try
+    VerifyStoredArchives(FScratch + '/objects/sha256', Packages, nil);
+  except
+    on E: ELWPTRegistryError do Diagnostic := E.Message;
+  end;
+  Expect<string>(RegistryErrorCode(Diagnostic)).ToBe('registry_archive_size_conflict');
+  Expect<Boolean>(SysUtils.DeleteFile(Path)).ToBe(True);
+  Check('state_missing');
   Archive[0] := 49;
   AtomicWriteBytes(Path, FScratch + '/tmp', Archive);
-  Check(False);
+  Check('object_hash_mismatch');
   Archive[0] := 48;
   AtomicWriteBytes(Path, FScratch + '/tmp', Archive);
-  Check(True);
+  Check('');
+  Run := RunLwpt(['registry', 'verify', '--full', '--silent', '--data-dir', FScratch]);
+  if Run.ExitCode <> 0 then Fail(Run.Stderr);
+  Expect<Integer>(Pos('Verifying registry', Run.Stderr + Run.Stdout)).ToBe(0);
   Run := RunLwpt(['registry', 'init', '--full', '--data-dir', FScratch]);
   Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
 end;

@@ -107,7 +107,9 @@ const
 implementation
 
 uses
-  StrUtils;
+  StrUtils,
+
+  LWPT.Registry.Control;
 
 {$IFDEF INSTALL_TESTING}
 procedure JournalRegistryTransport(const AEvent: string);
@@ -399,9 +401,7 @@ begin
       if not HasRotations then
         raise ELWPTRegistryError.CreateStable('registry_key_rotation_incomplete',
           'checkpoint key is untrusted and the upstream offers no rotation chain');
-      PageURL := Discovery.Rotations + '?after=' + IntToStr(AfterSequence)
-        + '&limit=' + IntToStr(PageSize);
-      if Cursor <> '' then PageURL := PageURL + '&cursor=' + RegistryQueryEncode(Cursor);
+      PageURL := Discovery.Rotations + RegistryRotationQuery(AfterSequence, PageSize, Cursor);
       Document := Control(PageURL, 'rotation-page');
       Page := ParseRegistryRotationPage(Document, Identity, Discovery.API,
         PreviousSequence, PageSize);

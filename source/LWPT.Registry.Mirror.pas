@@ -75,7 +75,7 @@ type
       unchanged. At most one verification runs per store at a time. }
     function CaptureReadView(AProgress: TSHA256Progress = nil): TLWPTRegistryReadView; override;
     procedure Synchronize;
-    function VerifyMirror: string;
+    function VerifyMirror(AProgress: TSHA256Progress = nil): string;
   end;
 
 procedure ValidateMirrorConfiguration(const AConfig: TLWPTRegistryConfig);
@@ -122,6 +122,7 @@ uses
   LWPT.ProducerLease,
   LWPT.Registry.Client,
   LWPT.Registry.Filesystem,
+  LWPT.Registry.StoredArchives,
   TOML;
 
 const
@@ -700,7 +701,7 @@ begin
   if not RegistryHashIsCanonical('sha256:' + Digest) or not EndsStr(Digest + '.toml', APath) then
     raise ELWPTRegistryError.CreateStable('invalid_resource_path', 'invalid proof resource hash');
   if (API = '') or FileExists(IncludeTrailingPathDelimiter(Store.Root) + APath) then
-    Result := Store.LoadResource(APath, Progress, AMaximumBytes)
+    Result := Store.LoadResource(APath, Progress, AMaximumBytes, True)
   else
     Result := GetDocument(API + '/' + APath, 'application/vnd.' + PROGRAM_NAME
       + '.registry-' + MediaType + '+toml', AMaximumBytes,
@@ -1211,29 +1212,18 @@ begin
 end;
 {$ENDIF}
 
-function TLWPTRegistryMirror.VerifyMirror: string;
+function TLWPTRegistryMirror.VerifyMirror(AProgress: TSHA256Progress): string;
 var
   State: TLWPTRegistryState;
   Verified: TLWPTVerifiedRegistry;
-  Package: TLWPTRegistryPackage;
-  Stream: TStream;
   Freshness: string;
 begin
   Result := 'role = "mirror"' + #10 + 'origin = ' + RegistryTOMLQuote(Config.Identity) + #10;
   if FileExists(RootPath('state/current.toml')) then
   begin
-    State := ReadCurrentState;
-    Verified := VerifyStateProof(State);
-    for Package in Verified.Packages do
-    begin
-      Stream := OpenRegistryFileWithoutFollowingLinks(RootPath('objects/sha256/'
-        + Copy(Package.ArchiveHash, 8, 64)));
-      try
-        VerifyRegistryArtifact(Package, Stream);
-      finally
-        Stream.Free;
-      end;
-    end;
+    State := ReadCurrentState(AProgress);
+    Verified := VerifyStateProof(State, AProgress);
+    VerifyStoredArchives(RootPath('objects/sha256'), Verified.Packages, AProgress);
     Freshness := 'fresh';
     if Verified.ExpiresAt <= RegistryTimestampNow then Freshness := 'expired';
     Result := Result + 'sequence = ' + UIntToStr(State.Sequence) + #10

@@ -55,20 +55,19 @@ end;
 function TLWPTOriginAcquisition.RotationPage(const APath: string): TBytes;
 var
   Last: Int64;
-  Expected: string;
+  Cursor: string;
 begin
   { The local reader always starts at the original key. Use the very
     same page size, cursor and serialization as a newly seeded mirror. }
   if FSequences = nil then FSequences := FStore.RotationSequences(FState, FProgress);
   Last := 0;
-  Expected := 'rotations?after=0&limit=' + IntToStr(RegistryRotationPageLimit);
+  Cursor := '';
   if FOffset > 0 then
   begin
     Last := StrToInt64(FSequences[FOffset - 1]);
-    Expected := Expected + '&cursor='
-      + RegistryQueryEncode(RegistryRotationCursor(Identity, 0, Last));
+    Cursor := RegistryRotationCursor(Identity, 0, Last);
   end;
-  if APath <> Expected then
+  if APath <> 'rotations' + RegistryRotationQuery(0, RegistryRotationPageLimit, Cursor) then
     raise ELWPTRegistryError.CreateStable('rotation_chain_invalid',
       'unexpected request for a local rotation page');
   Result := RegistryRotationPageBody(FStore.Config, FSequences,
@@ -79,6 +78,9 @@ end;
 
 function TLWPTOriginAcquisition.Fetch(const AURL, AMediaType: string;
   const AMaximumBytes: Int64): TBytes;
+const
+  KeyPrefix = 'keys/';
+  KeySuffix = '.toml';
 var
   Path, KeyID: string;
 begin
@@ -95,15 +97,16 @@ begin
   if Path = 'checkpoints/latest.toml' then Exit(FCheckpoint);
   if Path = 'checkpoints/latest.sig.toml' then Exit(FSignature);
   if StartsStr('rotations?', Path) then Exit(RotationPage(Path));
-  if StartsStr('keys/', Path) and EndsStr('.toml', Path) then
+  if StartsStr(KeyPrefix, Path) and EndsStr(KeySuffix, Path) then
   begin
-    KeyID := Copy(Path, 6, Length(Path) - 10);
+    KeyID := Copy(Path, Length(KeyPrefix) + 1,
+      Length(Path) - Length(KeyPrefix) - Length(KeySuffix));
     Path := RegistryKeyStoragePath(KeyID);
   end
   else if not StartsStr('rotations/', Path) then
     raise ELWPTRegistryError.CreateStable('registry_discovery_scope_mismatch',
       'unexpected origin resource');
-  Result := FStore.LoadResource(Path, FProgress, AMaximumBytes);
+  Result := FStore.LoadResource(Path, FProgress, AMaximumBytes, True);
 end;
 
 function VerifyOriginProof(const AStore: TLWPTRegistryStore;

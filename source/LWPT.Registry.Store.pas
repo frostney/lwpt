@@ -245,7 +245,7 @@ type
   public
     { False only before a mirror's first activation. }
     function HasAcceptedState: Boolean;
-    function VerifyOriginRestore: TLWPTRegistryState;
+    function VerifyOriginRestore(AProgress: TSHA256Progress = nil): TLWPTRegistryState;
     constructor Create(const ARoot: string); virtual;
     destructor Destroy; override;
     { Snapshot, record, and object membership of an accepted head, verified
@@ -268,7 +268,8 @@ type
       AProgress: TSHA256Progress = nil): TStringList;
     function LoadResource(const ARelative: string;
       AProgress: TSHA256Progress = nil;
-      const AMaxBytes: Int64 = MAX_REGISTRY_RESOURCE_BYTES): TBytes;
+      const AMaxBytes: Int64 = MAX_REGISTRY_RESOURCE_BYTES;
+      const AForProof: Boolean = False): TBytes;
     { Trusted in-process publication of whole archive bytes. APublication's
       time stamps the record, snapshot, and checkpoint. }
     procedure Publish(const APublication: TLWPTRegistryPublication);
@@ -353,6 +354,7 @@ uses
   LWPT.Registry.Filesystem,
   LWPT.Registry.Incoming,
   LWPT.Registry.OriginProof,
+  LWPT.Registry.StoredArchives,
   LWPT.Registry.Verification,
   Semver;
 
@@ -655,7 +657,8 @@ end;
 
 function ReadBytes(const APath: string;
   AProgress: TSHA256Progress = nil;
-  const AMaxBytes: Int64 = MAX_REGISTRY_RESOURCE_BYTES): TBytes;
+  const AMaxBytes: Int64 = MAX_REGISTRY_RESOURCE_BYTES;
+  const AForProof: Boolean = False): TBytes;
 var
   Offset, ReadCount: Integer;
   Stream: TStream;
@@ -670,6 +673,9 @@ begin
           'required file could not be opened safely');
     end;
     if Assigned(AProgress) then AProgress;
+    if AForProof and (Stream.Size > AMaxBytes) then
+      raise ELWPTRegistryError.CreateStable('proof_limit_exceeded',
+        'stored document exceeds the remaining proof budget');
     if (Stream.Size > High(Integer)) or (Stream.Size > AMaxBytes) then
       raise ELWPTRegistryError.CreateStable('state_corrupt',
         'registry file exceeds supported size');
@@ -2017,6 +2023,20 @@ begin
           raise ELWPTRegistryError.CreateStable('identity_conflict',
             'initialized registry role and pinned root cannot be changed');
         ValidateRegistryConfiguration(Config);
+        { The advertised URL contributes to each client's proof budget.
+          Check the current head with the proposed URL before replacing it. }
+        if (Config.Role = rrOrigin) and (Config.BaseURL <> Existing.Config.BaseURL) then
+        begin
+          Candidate := TLWPTRegistryStore.CreateCandidate(RootDir, Config);
+          try
+            State := Existing.LoadCurrentState;
+            Candidate.CheckOrigin(State,
+              Existing.LoadResource(State.CheckpointPath, nil, MAX_REGISTRY_CONTROL_DOCUMENT_BYTES),
+              Existing.LoadResource(State.SignaturePath, nil, MAX_REGISTRY_CONTROL_DOCUMENT_BYTES), False);
+          finally
+            Candidate.Free;
+          end;
+        end;
         AtomicWriteBytes(Existing.RootPath(CONFIG_FILE), Existing.TmpRoot,
           Bytes(ConfigDocument(Config)));
       finally
@@ -2512,7 +2532,7 @@ end;
 function TLWPTRegistryStoredDocumentSource.ReadDocument(const APath: string;
   const AMaximumBytes: Int64): TBytes;
 begin
-  Result := Store.LoadResource(APath, Progress, AMaximumBytes);
+  Result := Store.LoadResource(APath, Progress, AMaximumBytes, True);
 end;
 
 procedure TLWPTRegistryStore.CheckOrigin(const AState: TLWPTRegistryState;
@@ -2522,8 +2542,6 @@ var
   Trust: TLWPTRegistryTrust;
   Source: TLWPTRegistryStoredDocumentSource;
   Verified: TLWPTVerifiedRegistry;
-  Package: TLWPTRegistryPackage;
-  Stream: TStream;
 begin
   if Config.Role <> rrOrigin then
     raise ELWPTRegistryError.CreateStable('origin_required', 'expected an origin store');
@@ -2541,24 +2559,17 @@ begin
   finally
     Source.Free;
   end;
-  if not AArchives then Exit;
-  for Package in Verified.Packages do
-  begin
-    Stream := OpenRegistryFileWithoutFollowingLinks(RootPath('objects/sha256/'
-      + RegistryDigestHex(Package.ArchiveHash)));
-    try
-      VerifyRegistryArtifact(Package, Stream, AProgress);
-    finally
-      Stream.Free;
-    end;
-  end;
+  if AArchives then
+    VerifyStoredArchives(RootPath('objects/sha256'), Verified.Packages, AProgress);
 end;
 
-function TLWPTRegistryStore.VerifyOriginRestore: TLWPTRegistryState;
+function TLWPTRegistryStore.VerifyOriginRestore(AProgress: TSHA256Progress): TLWPTRegistryState;
 begin
-  Result := LoadCurrentState;
-  CheckOrigin(Result, LoadResource(Result.CheckpointPath, nil, MAX_REGISTRY_CONTROL_DOCUMENT_BYTES),
-    LoadResource(Result.SignaturePath, nil, MAX_REGISTRY_CONTROL_DOCUMENT_BYTES), True);
+  Result := LoadCurrentState(AProgress);
+  CheckOrigin(Result,
+    LoadResource(Result.CheckpointPath, AProgress, MAX_REGISTRY_CONTROL_DOCUMENT_BYTES),
+    LoadResource(Result.SignaturePath, AProgress, MAX_REGISTRY_CONTROL_DOCUMENT_BYTES),
+    True, AProgress);
 end;
 
 constructor TLWPTRegistryGeneration.Create(const AKey: string);
@@ -2815,7 +2826,7 @@ begin
 end;
 
 function TLWPTRegistryStore.LoadResource(const ARelative: string;
-  AProgress: TSHA256Progress; const AMaxBytes: Int64): TBytes;
+  AProgress: TSHA256Progress; const AMaxBytes: Int64; const AForProof: Boolean): TBytes;
 var
   FullPath: string;
 begin
@@ -2825,7 +2836,7 @@ begin
   FullPath := RootPath(ARelative);
   if not PathContains(FRoot, FullPath) then
     raise ELWPTRegistryError.CreateStable('invalid_resource_path', 'registry resource escapes its data root');
-  Result := ReadBytes(FullPath, AProgress, AMaxBytes);
+  Result := ReadBytes(FullPath, AProgress, AMaxBytes, AForProof);
 end;
 
 function TLWPTRegistryStore.HashResource(const ARelative: string;

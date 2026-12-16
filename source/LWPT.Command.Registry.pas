@@ -186,26 +186,67 @@ begin
   Result := 0;
 end;
 
+type
+  TLWPTVerificationProgress = class
+  private
+    FStarted, FLast: QWord;
+  public
+    procedure Report;
+  end;
+
+procedure TLWPTVerificationProgress.Report;
+const
+  IntervalMilliseconds = 5000;
+var
+  Current: QWord;
+begin
+  Current := GetTickCount64;
+  if FStarted = 0 then
+  begin
+    FStarted := Current;
+    FLast := Current;
+    WriteLn(StdErr, 'Verifying registry metadata and archives...');
+  end
+  else if Current - FLast >= IntervalMilliseconds then
+  begin
+    FLast := Current;
+    WriteLn(StdErr, 'Still verifying registry metadata and archives (',
+      (Current - FStarted) div 1000, ' s)...');
+  end
+  else Exit;
+  Flush(StdErr);
+end;
+
 function CmdRegistryVerify(const ADataDirectory: string; const AFull: Boolean): Integer;
 var
+  Reporter: TLWPTVerificationProgress;
+  Progress: TSHA256Progress;
   Store: TLWPTRegistryStore;
   Tokens: TLWPTRegistryTokenArray;
   State: TLWPTRegistryState;
   Line: string;
   Index: Integer;
 begin
+  Reporter := nil;
+  Progress := nil;
   Store := OpenRegistryStore(ADataDirectory);
   try
+    if AFull and not SilentOutputActive then
+    begin
+      Reporter := TLWPTVerificationProgress.Create;
+      Reporter.Report;
+      Progress := Reporter.Report;
+    end;
     if Store is TLWPTRegistryMirror then
     begin
       if AFull and not Store.HasAcceptedState then
         raise ELWPTRegistryError.CreateStable('mirror_not_initialized',
           'sync a checkpoint before checking the mirror restore');
-      Write(TLWPTRegistryMirror(Store).VerifyMirror);
+      Write(TLWPTRegistryMirror(Store).VerifyMirror(Progress));
     end
     else
     begin
-      if AFull then State := Store.VerifyOriginRestore
+      if AFull then State := Store.VerifyOriginRestore(Progress)
       else State := Store.LoadCurrentState;
       WriteLn('role = "origin"');
       WriteLn('origin = ', RegistryTOMLQuote(Store.Config.Identity));
@@ -221,6 +262,7 @@ begin
     end;
     if AFull then WriteLn('archives_verified = true');
   finally
+    Reporter.Free;
     Store.Free;
   end;
   Result := 0;

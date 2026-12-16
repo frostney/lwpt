@@ -28,17 +28,20 @@ version, changing its availability or rotating the signing key, run the
 ordinary acquisition and proof verifier against local bytes. Start at the
 original public key and an empty accepted state. Count the root key read
 and use the larger publication-enabled capabilities response. Reuse the
-HTTP serializers, 1 MiB control response limit, page limit and cursors. The candidate checkpoint and
-signature come from memory. Read other documents from the store without
-calling the listener.
+HTTP serializers, 1 MiB control response limit, page limit and cursors.
+The candidate checkpoint and signature come from memory. Read other
+documents from the store without calling the listener. Recheck the active
+head before accepting a change to the advertised URL, which appears in
+discovery and rotation pages.
 
 Verify at the signed publication time. An expired but intact backup may
 need renewal before clients can use it. Existing reader freshness rules
 still apply. On failure leave the active pointer unchanged. Staged content
 is subject to normal recovery.
 
-For a full origin check, use the same proof and stream each referenced
-archive through the package verifier. Compare its length and digest. For
+For a full origin check, use the same proof and stream each distinct
+archive through the package verifier. Check both length and digest.
+Reject conflicting signed sizes for the same digest. For
 an initialized mirror, use its existing proof and archive checks. A mirror
 without an accepted state cannot pass a full check. Both roles print
 `archives_verified = true` only after successful verification.
@@ -58,7 +61,8 @@ signing key or TLS identity can be used. Keep the operator checks in the
 
 The store tests exercise publication and key rotation one document below
 and exactly at the client limit. The renewal test varies the total by one
-byte. A restore test removes an archive and replaces it with different
+byte and checks an over-budget URL change leaves the configuration intact.
+A restore test removes an archive and replaces it with different
 bytes of the same length before restoring the correct bytes. The mirror
 tests check an empty mirror and a previously synchronized one with the
 origin offline.

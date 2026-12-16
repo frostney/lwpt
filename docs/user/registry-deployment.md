@@ -379,6 +379,10 @@ removed. Any of these produces a restorable copy:
 
 **Restore.** Restore to a separate volume owned by UID 10001. Preserve
 permissions and keep the restored service offline while you check it.
+Set the final listener and advertised base URL using the
+[reconfiguration steps](#run-an-origin-with-direct-tls) before verification.
+The URL affects the size of the proof a client must read. An origin checks
+that the current proof fits before saving a new URL.
 
 ```bash
 lwpt registry verify --full --data-dir /var/lib/lwpt-registry
@@ -388,17 +392,19 @@ lwpt registry verify --full --data-dir /var/lib/lwpt-registry
    the complete client proof and reads every referenced archive, including
    yanked versions. A synchronized mirror performs its usual proof and
    archive checks. A mirror with no accepted checkpoint fails this check.
-   If bytes are missing or differ, recover them from a consistent backup
-   and repeat the check.
+   Progress goes to stderr unless you pass `--silent`. If an archive is
+   missing (`state_missing`) or differs (`object_hash_mismatch`), recover
+   the reported digest from a consistent backup and repeat the check.
+   A `proof_limit_exceeded` error means the proof exceeds the client's
+   budget. Check the advertised URL and the size of the registry history.
 2. Compare the reported origin and sequence with your independent record.
    Check the public key pin and recover the signing material, TLS identity
    and password where applicable. An expired checkpoint can pass the
    restore check. Allow the origin to renew it or sync the mirror and
    check freshness before routing clients to it.
 3. Export the configuration again and start the service. Startup verifies
-   the active state, reclaims staging and rebuilds indexes. To move the
-   base URL or listener, follow the
-   [reconfiguration](#run-an-origin-with-direct-tls) steps.
+   the active state, reclaims staging and rebuilds indexes. If you change
+   the configuration again, repeat the full check before routing clients.
 
 Use `lwpt registry verify --data-dir <dir>` for routine origin status.
 It checks the current state and lists token metadata without reading all

@@ -171,6 +171,9 @@ begin
   Expect<string>(Text(RegistryHTTPBody(ArtifactURL))).ToBe(Text(Archive));
   Run := RunLwpt(['registry', 'verify', '--data-dir', FMirrorRoot]);
   RequireSuccess('mirror verify during outage', Run);
+  Expect<Boolean>(Pos('freshness = "fresh"', Run.Stdout) > 0).ToBe(True);
+  Expect<Boolean>(Pos('last_successful_sync = "', Run.Stdout) > 0).ToBe(True);
+  Expect<Boolean>(Pos(FOrigin.Identity, Run.Stdout) > 0).ToBe(True);
   Expect<Integer>(Pos('archives_verified', Run.Stdout)).ToBe(0);
   Run := RunLwpt(['registry', 'verify', '--full', '--data-dir', FMirrorRoot]);
   RequireSuccess('full verify during outage', Run);
