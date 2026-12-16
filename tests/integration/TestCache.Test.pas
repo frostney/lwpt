@@ -864,7 +864,10 @@ begin
     WRAPPER_LAYOUT_FILE, 'ONE'#10);
   WriteLayoutWrapper(ProjectRoot, 'ONE');
   RequireEditRecompiles('declared-compiler-input', ProjectRoot,
-    ProjectRoot + '/' + WRAPPER_LAYOUT_FILE, 'TWO'#10, []);
+    ProjectRoot + '/' + WRAPPER_LAYOUT_FILE, 'TWO'#10,
+    [BUILD_SESSION_DIR_ENV + '=' + FScratch + '/relocated',
+     WRAPPER_LOG_ENV + '=' + FScratch + '/wrapper-log']);
+  CheckWrapperCaches(ProjectRoot, FScratch + '/relocated', FScratch + '/wrapper-log');
 end;
 
 procedure TTestCache.TestCompilerBuildChangeInvalidatesFingerprint;

@@ -49,6 +49,7 @@ type
     FCommandWorkingDirectory: string;
     FCacheInputs: LWPT.Core.TStringArray;
     FProbeLogger: TLWPTCompilerProbeLogger;
+    FSessionRoot: string;
   protected
     function ConfiguredCommand(const ADefault: string): string;
     function CommandArgumentCount: Integer;
@@ -61,6 +62,7 @@ type
       const AArguments: array of string;
       const AWorkingDirectory: string = '');
     { Set before probing or sharing this driver with workers. }
+    property SessionRoot: string read FSessionRoot write FSessionRoot;
     property ProbeLogger: TLWPTCompilerProbeLogger read FProbeLogger
       write FProbeLogger;
     function InvocationArguments(

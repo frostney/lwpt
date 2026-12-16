@@ -311,27 +311,10 @@ const
   F_UNLCK_LWPT = F_UNLCK;
   {$ENDIF}
   {$ENDIF}
-  {$IFDEF UNIX}
-  { FPC's BaseUnix has no O_NOFOLLOW on Darwin; values as in
-    LWPT.Registry.Filesystem. }
-  {$IFDEF LINUX}
-  {$IFDEF CPUAARCH64}
-  O_NOFOLLOW_LWPT = $00008000;
-  {$ELSE}
-  O_NOFOLLOW_LWPT = $00020000;
-  {$ENDIF}
-  {$ELSE}
-  {$IFDEF DARWIN}
-  O_NOFOLLOW_LWPT = $00000100;
-  {$ELSE}
-  O_NOFOLLOW_LWPT = O_NOFOLLOW;
-  {$ENDIF}
-  {$ENDIF}
-  {$ENDIF}
+  {$I LWPT.FileFlags.inc}
   {$IFDEF MSWINDOWS}
   LOCKFILE_EXCLUSIVE_LOCK_LWPT = $00000002;
   LOCKFILE_FAIL_IMMEDIATELY_LWPT = $00000001;
-  FILE_FLAG_OPEN_REPARSE_POINT_SESSION_LWPT = $00200000;
   {$ENDIF}
 
 var
@@ -2266,7 +2249,7 @@ begin
     {$IFDEF UNIX}
     OpenFlags := O_RDWR or O_CREAT;
     { A refused link fails the open (ELOOP) before anything is written. }
-    if FRefuseLinks then OpenFlags := OpenFlags or O_NOFOLLOW_LWPT;
+    if FRefuseLinks then OpenFlags := OpenFlags or NoFollowFlag;
     FDescriptor := OpenProtectedDescriptor(FPath, OpenFlags, &644);
     if FDescriptor < 0 then
       raise EConcurrencyError.CreateFmt(
@@ -2296,7 +2279,7 @@ begin
       refused link be recognised before anything is written. }
     if FRefuseLinks then
       OpenAttributes := OpenAttributes
-        or FILE_FLAG_OPEN_REPARSE_POINT_SESSION_LWPT;
+        or OpenReparsePoint;
     FHandle := Windows.CreateFileW(PWideChar(WindowsExtendedPath(FPath)),
       Windows.GENERIC_READ or Windows.GENERIC_WRITE,
       Windows.FILE_SHARE_READ or Windows.FILE_SHARE_WRITE, nil,

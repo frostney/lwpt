@@ -25,12 +25,13 @@ type
   private
     FExecutable: string;
     FWorkingDirectory: string;
+    FSessionRoot: string;
     FRunner: TLWPTDuplexProcessRunner;
     FCancelled: Boolean;
     FCriticalSection: TRTLCriticalSection;
   public
     constructor Create(const AExecutable: string = '';
-      const AWorkingDirectory: string = '');
+      const AWorkingDirectory: string = ''; const ASessionRoot: string = '');
     destructor Destroy; override;
     function Run(const AArgs: LWPT.Core.TStringArray;
       out AOutput: string): Integer; overload;
@@ -79,6 +80,7 @@ uses
   LWPT.Observability,
   LWPT.ProducerLease,
   LWPT.ProgressReporter,
+  LWPT.ToolProcess,
   LWPT.WorkerBudget;
 
 const
@@ -176,11 +178,12 @@ type
   TLWPTStringArray = array of string;
 
 constructor TLWPTCompilerProcess.Create(const AExecutable,
-  AWorkingDirectory: string);
+  AWorkingDirectory: string; const ASessionRoot: string);
 begin
   inherited Create;
   FExecutable := AExecutable;
   FWorkingDirectory := AWorkingDirectory;
+  FSessionRoot := ASessionRoot;
   FRunner := nil;
   FCancelled := False;
   InitCriticalSection(FCriticalSection);
@@ -224,14 +227,15 @@ function TLWPTCompilerProcess.Run(const AArgs: LWPT.Core.TStringArray;
   const ATimeoutMilliseconds: QWord; const AOperationName: string;
   out AStandardOutput, AStandardError: string): Integer;
 var
-  P: TProcess;
+  P: TLWPTToolProcess;
   Runner: TLWPTDuplexProcessRunner;
   Options: TLWPTProcessRunOptions;
   ArgumentIndex: Integer;
 begin
   AStandardOutput := '';
   AStandardError := '';
-  P := TProcess.Create(nil);
+  P := TLWPTToolProcess.Create(nil);
+  P.SessionRoot := FSessionRoot;
   Runner := nil;
   try
     if FExecutable <> '' then
@@ -1010,7 +1014,7 @@ begin
   FUseCache := AUseCache;
   FVerbose := AVerbose;
   FCompiler := TLWPTCompilerProcess.Create(FDriver.ExecutableName,
-    FDriver.WorkingDirectory);
+    FDriver.WorkingDirectory, FSession.SessionRoot);
   FCompiled := Default(TLWPTCompiledEntry);
   FBuildResult := DefaultBuildResult;
   FCompilerExitCode := ObservabilityInternalErrorExitCode;
@@ -1431,7 +1435,7 @@ var
       + Compiled[AIndex].OutBin;
     RunHooksWithEnvironment('postbuild:' + Man.BuildEntries[AIndex].Name,
       Compiled[AIndex].PostBuild, ProjectRoot, ResolveTmpDir(Man),
-      HookEnvironment);
+      HookEnvironment, Session.SessionRoot);
   end;
 
   function AcquireWorkerLease: TLWPTWorkerLease;
@@ -1484,7 +1488,8 @@ var
     if Length(AHooks) = 0 then Exit;
     PostBuildLease := AcquireWorkerLease;
     try
-      RunHooks('postbuild', AHooks, ProjectRoot, ResolveTmpDir(Man));
+      RunHooks('postbuild', AHooks, ProjectRoot, ResolveTmpDir(Man),
+        Session.SessionRoot);
     finally
       PostBuildLease.Free;
     end;
@@ -1701,14 +1706,18 @@ begin
   try
     for i := 0 to High(EntryDrivers) do
       if Assigned(EntryDrivers[i]) then
+      begin
+        EntryDrivers[i].SessionRoot := Session.SessionRoot;
         EntryDrivers[i].ProbeLogger := Session.WriteCompilerProbeLog;
+      end;
     Reporter := TLWPTProgressReporter.Create(Session, lpsBuild, AVerbose);
     if AVerbose then
       WriteLn('build session: ', Session.SessionID, ' (',
         Session.SessionReference, ')');
     { --clean means a forced compile in fresh private staging. It never
       deletes the last successful public output or another live session. }
-    RunHooks('prebuild', Man.PreBuild, ProjectRoot, ResolveTmpDir(Man));
+    RunHooks('prebuild', Man.PreBuild, ProjectRoot, ResolveTmpDir(Man),
+      Session.SessionRoot);
     GenerateVersionInclude(
       ExtractFileDir(ExpandFileName(AManifestPath)), Man);
 
@@ -1787,7 +1796,7 @@ begin
                 PrintStart(i);
                 RunHooks('prebuild:' + Man.BuildEntries[i].Name,
                   Man.BuildEntries[i].PreBuild, ProjectRoot,
-                  ResolveTmpDir(Man));
+                  ResolveTmpDir(Man), Session.SessionRoot);
                 { A default-target probe can run the compiler. Its wrapper
                   may itself come from a prerequisite or this entry's hook. }
                 Plan := PlanBuildEntry(Man, i, CompilerSelection,

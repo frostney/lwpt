@@ -72,7 +72,8 @@ uses
   SysUtils,
 
   LWPT.ProcessRunner,
-  LWPT.ProcessTree;
+  LWPT.ProcessTree,
+  LWPT.ToolProcess;
 
 const
   FPC_PROCESSOR_X86 = 'x86';
@@ -689,7 +690,7 @@ function TLWPTFPCCompilerDriver.ExecuteProbe(
 var
   ArgumentIndex, BytesRead: Integer;
   Buffer: array[0..PROCESS_OUTPUT_BUFFER_SIZE - 1] of Byte;
-  CompilerProcess: TProcess;
+  CompilerProcess: TLWPTToolProcess;
   ProcessTree: TLWPTProcessTree;
   StartedAt, TimeoutMilliseconds: QWord;
   TerminationThread: TLWPTFPCProbeTerminationThread;
@@ -719,7 +720,8 @@ var
 begin
   AOutput := '';
   OutputOverflowed := False;
-  CompilerProcess := TProcess.Create(nil);
+  CompilerProcess := TLWPTToolProcess.Create(nil);
+  CompilerProcess.SessionRoot := SessionRoot;
   ProcessTree := nil;
   TerminationThread := nil;
   LogTiming := Assigned(ProbeLogger);
