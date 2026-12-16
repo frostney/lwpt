@@ -99,7 +99,7 @@ procedure ConfigureUnitDispatch(const AProjectRoot, ATmpRoot: string;
   const ACheckOnly: Boolean);
 var
   Families: TLWPTUnitFamilies;
-  Root, Digest, Directory, Staged, Identity: string;
+  Root, Digest, Directory, Staged, Local, Identity: string;
   Names, Sources: LWPT.Core.TStringArray;
   I: Integer;
 begin
@@ -131,9 +131,16 @@ begin
       for I := 0 to High(Names) do
         AtomicWriteBytes(Staged + '/' + Names[I], ATmpRoot, BytesOf(Sources[I]));
       LongPathForceDirectories(Root);
-      if not LongPathRenameFile(Staged, Directory) then
-        raise EManifestError.CreateFmt(
-          'could not publish generated unit directory "%s"', [Directory]);
+      { A configured scratch tree may be on another volume. Complete
+        the cross-device copy at an unpublished destination first. }
+      Local := MakeSiblingTmpPath(Directory, 'stage');
+      try
+        if not AtomicMoveDir(Staged, Local) or not LongPathRenameFile(Local, Directory) then
+          raise EManifestError.CreateFmt(
+            'could not publish generated unit directory "%s"', [Directory]);
+      finally
+        if LongPathDirectoryExists(Local) then WipeDir(Local);
+      end;
     finally
       if LongPathDirectoryExists(Staged) then WipeDir(Staged);
     end;

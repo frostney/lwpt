@@ -1050,7 +1050,6 @@ var
   Arguments: TStringList;
   ArgumentIndex, PathIndex: Integer;
   ForceRebuildAdded: Boolean;
-  Argument, Flag: string;
 begin
   Result := nil;
   ValidateBuildRequest(ARequest);
@@ -1092,17 +1091,7 @@ begin
     Arguments.Add(ARequest.Inputs.EntryPoint);
     SetLength(Result, Arguments.Count);
     for ArgumentIndex := 0 to Arguments.Count - 1 do
-    begin
-      Argument := Arguments[ArgumentIndex];
-      if AOptions.RebaseSearchPaths and (Length(Argument) > 3) then
-      begin
-        Flag := Copy(Argument, 1, 3);
-        if (Flag = '-Fu') or (Flag = '-Fi') or (Flag = '-Fl')
-           or (Flag = '-Fo') or (Flag = '-Fr') then
-          Argument := Flag + ExpandFileName(Copy(Argument, 4, MaxInt));
-      end;
-      Result[ArgumentIndex] := Argument;
-    end;
+      Result[ArgumentIndex] := Arguments[ArgumentIndex];
   finally
     Arguments.Free;
   end;

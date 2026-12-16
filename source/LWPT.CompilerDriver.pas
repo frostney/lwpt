@@ -34,7 +34,6 @@ type
   TLWPTCompilerInvocationOptions = record
     ConfigurationFile: string;
     UnitViewDirectory: string;
-    RebaseSearchPaths: Boolean;
     ArgumentProfile: TLWPTCompilerArgumentProfile;
     RebuildPolicy: TLWPTCompilerRebuildPolicy;
   end;

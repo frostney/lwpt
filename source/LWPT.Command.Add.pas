@@ -7,7 +7,8 @@ unit LWPT.Command.Add;
 
 interface
 
-procedure CmdAdd(const AManifestPath, ASpec, ANameOverride: string);
+procedure CmdAdd(const AManifestPath, ASpec, ANameOverride: string;
+  const ADevelopment: Boolean = False);
 
 implementation
 
@@ -43,7 +44,8 @@ begin
   Result := Copy(Source, Slash + 1, MaxInt);
 end;
 
-procedure CmdAdd(const AManifestPath, ASpec, ANameOverride: string);
+procedure CmdAdd(const AManifestPath, ASpec, ANameOverride: string;
+  const ADevelopment: Boolean);
 var
   Ctx : TManifestContext;
   Dep : TDependency;
@@ -51,7 +53,8 @@ var
   Mutation: TLWPTManifestMutation;
   Lines : TStringList;
   Replaced : Boolean;
-  i, Slot : Integer;
+  Slot: Integer;
+  Previous: TLWPTDependencySection;
 begin
   Ctx := LoadMutationContext(AManifestPath, Mutation);
 
@@ -73,35 +76,36 @@ begin
       'dependency name "%s" is not valid (ASCII letters/digits/'
       + 'hyphen/underscore); pass --name <name> to pick another',
       [Name]);
-  Dep.Name := Name;
-
   RequireNotWorkspacePackage(Ctx.Manifest, Name);
+  Slot := DirectDependencyIndex(Ctx.Manifest, Name);
+  Previous := dsUnspecified;
+  if Slot >= 0 then
+  begin
+    Name := Ctx.Manifest.Deps[Slot].Name;
+    Previous := Ctx.Manifest.Deps[Slot].DeclaredIn;
+  end;
+  Dep.Name := Name;
+  if ADevelopment then Dep.DeclaredIn := dsDevDependencies
+  else Dep.DeclaredIn := dsDependencies;
 
   Lines := TStringList.Create;
   try
     SetManifestLines(Mutation.Content, Lines);
-    SetDependencyLine(Lines, Name, ASpec, Replaced);
+    SetDependencyLine(Lines, Name, ASpec, Replaced, Dep.DeclaredIn, Previous);
     { A direct dep that exists in the parsed manifest but has no
       editable line is declared in a form the textual editor can't
       handle (a [dependencies.<name>] dotted table). Inserting a bare
       line alongside it would define the key twice and brick the
       manifest on its next load — hard-error instead, mirroring the
       remove path's guard. }
-    if (not Replaced) and HasDirectDep(Ctx.Manifest, Name) then
+    if (not Replaced) and (Slot >= 0) then
       raise EManifestError.CreateFmt(
         'dependency "%s" is declared in a form `%s add` cannot edit '
-        + '(e.g. a [dependencies.%s] table); edit %s manually',
+        + '(e.g. a dotted table for "%s"); edit %s manually',
         [Name, PROGRAM_NAME, Name, MANIFEST_FILE]);
     if Replaced then Action := 'updated' else Action := 'added';
 
     { Amend the in-memory manifest the transaction resolves against. }
-    Slot := -1;
-    for i := 0 to High(Ctx.Manifest.Deps) do
-      if SameText(Ctx.Manifest.Deps[i].Name, Name) then
-      begin
-        Slot := i;
-        Break;
-      end;
     if Slot < 0 then
     begin
       Slot := Length(Ctx.Manifest.Deps);
@@ -111,6 +115,7 @@ begin
 
     WriteLn('package: ', Ctx.Manifest.Name, ' ', Ctx.Manifest.Version);
     WriteLn('adding ', Name, ' = "', ASpec, '"');
+    CheckManifestEdit(Ctx, Lines);
     RunHooks('preinstall', Ctx.Manifest.PreInstall, Ctx.ProjectRoot,
       ResolveTmpDir(Ctx.Manifest));
     RunManifestMutationTransaction(Ctx, Mutation, Lines);

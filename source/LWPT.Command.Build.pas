@@ -788,8 +788,6 @@ begin
     OutBin, CandidateBin);
   AppendCompilerEnvironmentSearchPaths(Request.BuildRequest.Inputs.UnitPaths,
     Request.BuildRequest.Inputs.IncludePaths);
-  View := ResolveUnitView(Request.BuildRequest, CfgPath, Request.SearchesProjectRoot);
-  Request.UnitViewKey := View.Key;
   Request.ExcludedPaths := APlan.Outputs;
   i := Length(Request.ExcludedPaths);
   SetLength(Request.ExcludedPaths, i + 1);
@@ -806,6 +804,11 @@ begin
   Request.CompilerArguments := ADriver.InvocationArguments(
     ADriver.BuildArguments(CacheRequest,
       BuildCompilerInvocationOptions(CfgPath, False)));
+  View := ResolveUnitView(Request.BuildRequest, CfgPath,
+    Request.SearchesProjectRoot, Request.CompilerArguments);
+  Request.UnitViewKey := View.Key;
+  Request.CheckUnitView := True;
+  Request.UnitViewSearchesRoot := Request.SearchesProjectRoot;
   { The cfg reaches FPC unexpanded (@file), so its -Fu lines are read
     through the same shared extractor the test flow uses. }
   ScanDirs := Copy(Request.BuildRequest.Inputs.UnitPaths, 0,
@@ -937,6 +940,7 @@ begin
     InvocationOptions, ACompiler.FWorkingDirectory);
   FpcArgs := ADriver.InvocationArguments(ADriver.BuildArguments(
     Invocation, InvocationOptions));
+  PrepareUnitArguments(View, InvocationOptions, FpcArgs);
 
   FpcExit := ACompiler.Run(FpcArgs,
     ADriver.BuildStandardInput(Invocation),

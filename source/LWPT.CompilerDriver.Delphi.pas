@@ -387,12 +387,12 @@ begin
 end;
 
 procedure AddNonEmptyPaths(const AFlag: string; const APaths: TStringArray;
-  const AArguments: TStrings);
+  const AArguments: TStrings; const ASkip: string = '');
 var
   i: Integer;
 begin
   for i := 0 to High(APaths) do
-    if APaths[i] <> '' then AArguments.Add(AFlag + APaths[i]);
+    if (APaths[i] <> '') and (APaths[i] <> ASkip) then AArguments.Add(AFlag + APaths[i]);
 end;
 
 procedure AddConfigurationUnitPaths(const AConfigurationFile: string;
@@ -514,7 +514,7 @@ begin
       Arguments.Add(DELPHI_UNIT_PATH_FLAG + AOptions.UnitViewDirectory);
     AddConfigurationUnitPaths(AOptions.ConfigurationFile, Arguments);
     AddNonEmptyPaths(DELPHI_UNIT_PATH_FLAG, ARequest.Inputs.UnitPaths,
-      Arguments);
+      Arguments, AOptions.UnitViewDirectory);
     AddNonEmptyPaths(DELPHI_INCLUDE_PATH_FLAG, ARequest.Inputs.IncludePaths,
       Arguments);
     AddResourcePaths(ARequest.Inputs.Resources, Arguments);

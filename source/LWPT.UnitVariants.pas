@@ -19,9 +19,7 @@ type
   TLWPTUnitFamilies = array of TLWPTUnitFamily;
 
 function DiscoverUnitFamilies(const ADirectories: array of string): TLWPTUnitFamilies;
-function UnitQualifierForOS(const AOS: string): TLWPTUnitQualifier;
 function SelectedUnitFile(const AFamily: TLWPTUnitFamily; const AOS: string): string;
-function PascalUnitStem(const AFileName: string): string;
 
 implementation
 
@@ -30,7 +28,8 @@ uses
   SysUtils,
 
   LWPT.Analysis.Pascal,
-  LWPT.BuildRequest;
+  LWPT.BuildRequest,
+  LWPT.BuildSession;
 
 const
   Qualifiers: array[TLWPTUnitQualifier] of string = (
@@ -92,17 +91,11 @@ var
   Source: string;
   Tokens: TLWPTPascalTokenArray;
   Token: TLWPTPascalToken;
-  Stream: TLWPTProtectedFileStream;
   Header, NeedName: Boolean;
 begin
   AProgram := False;
-  Stream := OpenProtectedFileStream(APath, fmOpenRead or fmShareDenyNone);
-  try
-    SetLength(Source, Stream.Size);
-    if Source <> '' then Stream.ReadBuffer(Source[1], Length(Source));
-  finally
-    Stream.Free;
-  end;
+  if CaptureInputFile('', APath, Source) = 'missing' then
+    raise EManifestError.CreateFmt('cannot read Pascal unit "%s"', [APath]);
   if Copy(Source, 1, 3) = #$EF#$BB#$BF then Delete(Source, 1, 3);
   Tokens := TokenizePascal(Source, APath, False, True);
   Result := '';
@@ -122,7 +115,11 @@ begin
       begin
         { Ordinary programs, including headerless sources, remain
           exact-path inputs even if their filenames look related. }
-        AProgram := True;
+        AProgram := SameText(Token.Text, 'program') or SameText(Token.Text, 'library')
+          or SameText(Token.Text, 'uses') or SameText(Token.Text, 'begin')
+          or SameText(Token.Text, 'const') or SameText(Token.Text, 'var')
+          or SameText(Token.Text, 'type') or SameText(Token.Text, 'procedure')
+          or SameText(Token.Text, 'function');
         Exit('');
       end;
       Header := False;
@@ -141,26 +138,32 @@ begin
   Result := ''; { No terminating semicolon. }
 end;
 
-function CheckFamily(const AFamily: TLWPTUnitFamily): Boolean;
+function CheckFamily(var AFamily: TLWPTUnitFamily): Boolean;
 var
   Q: TLWPTUnitQualifier;
   FileName, Expected, Path, Declared: string;
   IsProgram: Boolean;
 begin
-  Result := True;
+  Result := False;
   for Q := Low(Q) to High(Q) do
   begin
     FileName := AFamily.Files[Q];
     if FileName = '' then Continue;
     Path := IncludeTrailingPathDelimiter(AFamily.Directory) + FileName;
+    Declared := DeclaredUnitName(Path, IsProgram);
+    if IsProgram then
+    begin
+      if Q = uqGeneric then Exit;
+      AFamily.Files[Q] := '';
+      Continue;
+    end;
+    if Q <> uqGeneric then Result := True;
     Expected := AFamily.Name + Qualifiers[Q]
       + ExtractFileExt(AFamily.Files[uqGeneric]);
     if FileName <> Expected then
       raise EManifestError.CreateFmt(
         'ambiguous Pascal unit variant "%s": use the spelling "%s"',
         [Path, Expected]);
-    Declared := DeclaredUnitName(Path, IsProgram);
-    if (Q = uqGeneric) and IsProgram then Exit(False);
     if not SameText(Declared, AFamily.Name) then
       raise EManifestError.CreateFmt(
         'Pascal unit variant "%s" must declare "unit %s;" to match "%s"',
@@ -171,7 +174,8 @@ end;
 { Search one directory at a time. A unit in an earlier directory wins
   over every sibling in a later directory, including a qualified one.
   A lone dotted file does not start a family. }
-procedure InspectDirectory(const ADirectory: string; const ASeen: TStrings;
+procedure InspectDirectory(const ADirectory: string; const ASeen, AExisting,
+  ASelected: TStrings;
   var AFamilies: TLWPTUnitFamilies);
 var
   Entries: TLWPTDirectoryEntries;
@@ -225,11 +229,30 @@ begin
       end;
       if Count < 2 then Continue;
       if not CheckFamily(Family) then Continue;
-      if ASeen.IndexOf(Key) >= 0 then Continue;
+      if ASelected.IndexOf(Key) >= 0 then Continue;
+      Index := ASeen.IndexOf(Key);
+      if Index >= 0 then
+      begin
+        { A plain unit in an earlier directory also needs a forwarding
+          file: FPC reads response-file paths in reverse order. }
+        FileName := AExisting[PtrInt(ASeen.Objects[Index])];
+        Family := Default(TLWPTUnitFamily);
+        Family.Directory := ExtractFileDir(FileName);
+        Family.Name := ASeen[Index];
+        Family.Files[uqGeneric] := ExtractFileName(FileName);
+      end;
+      ASelected.Add(Key);
       SetLength(AFamilies, Length(AFamilies) + 1);
       AFamilies[High(AFamilies)] := Family;
     end;
-    for Stem in Stems do ASeen.Add(Stem);
+    for I := 0 to Stems.Count - 1 do
+    begin
+      Stem := Stems[I];
+      if ASeen.IndexOf(Stem) >= 0 then Continue;
+      FileName := Entries[PtrInt(Stems.Objects[I])].Name;
+      ASeen.AddObject(Stem, TObject(PtrInt(AExisting.Add(
+        IncludeTrailingPathDelimiter(ADirectory) + FileName))));
+    end;
   finally
     Stems.Free;
     Candidates.Free;
@@ -238,12 +261,14 @@ end;
 
 function DiscoverUnitFamilies(const ADirectories: array of string): TLWPTUnitFamilies;
 var
-  Seen, Visited: TStringList;
+  Seen, Visited, Existing, Selected: TStringList;
   Directory, FullPath: string;
 begin
   Result := nil;
   Seen := TStringList.Create;
   Visited := TStringList.Create;
+  Existing := TStringList.Create;
+  Selected := TStringList.Create;
   try
     Seen.Sorted := True;
     Seen.Duplicates := dupIgnore;
@@ -254,10 +279,12 @@ begin
       FullPath := ExcludeTrailingPathDelimiter(ExpandFileName(Directory));
       if Visited.IndexOf(FullPath) >= 0 then Continue;
       Visited.Add(FullPath);
-      InspectDirectory(FullPath, Seen, Result);
+      InspectDirectory(FullPath, Seen, Existing, Selected, Result);
     end;
   finally
     Visited.Free;
+    Existing.Free;
+    Selected.Free;
     Seen.Free;
   end;
 end;

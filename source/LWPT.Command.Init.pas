@@ -82,6 +82,10 @@ begin
     SL.Add('# leaf = "../leaf"                               # local path');
     SL.Add('# See ADR-0009 for the full source-spec syntax.');
     SL.Add('');
+    SL.Add('# [dev-dependencies]');
+    SL.Add('# Test tools use the same source syntax and stay local to this project.');
+    SL.Add('# checks = "../checks"');
+    SL.Add('');
     SL.Add('# [sources]   — custom git-host prefixes; see ADR-0009.');
     SL.Add('# gitea = { archive = "https://git.example.com/{user}/{repository}/archive/{ref}.tar.gz", git = "https://git.example.com/{user}/{repository}.git" }');
     Result := SL.Text;

@@ -16,16 +16,22 @@ uses
 type
   TLWPTUnitView = record
     Families: TLWPTUnitFamilies;
+    Selection: LWPT.Core.TStringArray;
     Key: string;
     RelocateEntry, RelocateRoot, HasInstalledView: Boolean;
   end;
 
 function ResolveUnitView(const ARequest: TLWPTBuildRequest;
-  const ACfgPath: string; const ASearchesRoot: Boolean): TLWPTUnitView;
+  const ACfgPath: string; const ASearchesRoot: Boolean;
+  const AArguments: LWPT.Core.TStringArray): TLWPTUnitView;
 function PrepareUnitView(const AView: TLWPTUnitView;
   const ARequest: TLWPTBuildRequest; const AJobRoot: string;
   var AOptions: TLWPTCompilerInvocationOptions; var AWorkingDirectory: string):
   TLWPTBuildRequest;
+
+procedure PrepareUnitArguments(const AView: TLWPTUnitView;
+  const AOptions: TLWPTCompilerInvocationOptions;
+  var AArguments: LWPT.Core.TStringArray);
 
 implementation
 
@@ -46,9 +52,11 @@ begin
 end;
 
 function ResolveUnitView(const ARequest: TLWPTBuildRequest;
-  const ACfgPath: string; const ASearchesRoot: Boolean): TLWPTUnitView;
+  const ACfgPath: string; const ASearchesRoot: Boolean;
+  const AArguments: LWPT.Core.TStringArray): TLWPTUnitView;
 var
   Paths, Configuration: LWPT.Core.TStringArray;
+  Search: TLWPTCompilerSearch;
   EntryDir, Path, Root, Selected, Identity: string;
   Family: TLWPTUnitFamily;
 begin
@@ -59,6 +67,9 @@ begin
   EntryDir := ExtractFileDir(ExpandFileName(ARequest.Inputs.EntryPoint));
   if ASearchesRoot then AddPath(Paths, Root);
   AddPath(Paths, EntryDir);
+  Search := CompilerSearch(Root, AArguments);
+  for Path in Search.UnitPaths do
+    if not PathContains(UnitViewRoot, Path) then AddPath(Paths, Path);
   for Path in ARequest.Inputs.UnitPaths do
     if not PathContains(UnitViewRoot, Path) then AddPath(Paths, Path);
   AppendUnitDirsFromCfg(ACfgPath, Configuration);
@@ -71,6 +82,7 @@ begin
   for Family in Result.Families do
   begin
     Selected := SelectedUnitFile(Family, ARequest.Target.OS);
+    AddPath(Result.Selection, Selected);
     Identity := Identity + #0 + ExtractRelativePath(
       IncludeTrailingPathDelimiter(Root), Family.Directory + '/' + Selected);
     if Selected = Family.Files[uqGeneric] then Continue;
@@ -103,35 +115,92 @@ begin
   APaths[0] := APath;
 end;
 
-procedure PrivateConfiguration(const AView: TLWPTUnitView;
-  const ADirectory: string; var AOptions: TLWPTCompilerInvocationOptions);
+function PrivateConfiguration(const AView: TLWPTUnitView;
+  const ADirectory, ASource: string; const ADepth: Integer): string;
 var
   Lines: TStringList;
   I: Integer;
-  Line, Flag, Path: string;
+  Line, Flag, Path, Content: string;
 begin
+  Result := ASource;
   if not (AView.HasInstalledView or AView.RelocateRoot) then Exit;
-  if (AOptions.ConfigurationFile = '') or not FileExists(AOptions.ConfigurationFile) then Exit;
+  if (ASource = '') or not FileExists(ASource) then Exit;
+  if ADepth >= 16 then
+    raise EManifestError.CreateFmt('too many nested configuration files at "%s"', [ASource]);
+  if CaptureInputFile(GetCurrentDir, ASource, Content) = 'missing' then
+    raise EManifestError.CreateFmt('configuration file "%s" disappeared', [ASource]);
   Lines := TStringList.Create;
   try
-    LoadProtectedStrings(Lines, AOptions.ConfigurationFile);
+    Lines.Text := Content;
     for I := Lines.Count - 1 downto 0 do
     begin
       Line := Trim(Lines[I]);
       Flag := Copy(Line, 1, 3);
-      if (Flag <> '-Fu') and (Flag <> '-Fi') then Continue;
       Path := Copy(Line, 4, MaxInt);
       { A committed forwarding unit may have become stale since install.
         The live selection always supersedes it, even after the last
         qualified source has been removed. }
-      if PathContains(UnitViewRoot, Path) then Lines.Delete(I)
-      else if AView.RelocateRoot and (Path <> '') then
-        Lines[I] := Flag + ExpandFileName(Path);
+      if ((Flag = '-Fu') or (Flag = '-Fi')) and PathContains(UnitViewRoot, Path) then
+        Lines.Delete(I)
+      else if AView.RelocateRoot then
+      begin
+        if SameText(Copy(Line, 1, 9), '#include ') then
+        begin
+          Path := Trim(Copy(Line, 10, MaxInt));
+          if FileExists(Path) then
+            Lines[I] := '#INCLUDE ' + PrivateConfiguration(AView, ADirectory, Path,
+              ADepth + 1);
+        end
+        else if SameText(Copy(Line, 1, 8), '#cfgdir ') then
+          Lines[I] := '#CFGDIR ' + ExpandFileName(Trim(Copy(Line, 9, MaxInt)))
+        else Lines[I] := RebaseSearchOption(Line);
+      end;
     end;
-    AOptions.ConfigurationFile := ADirectory + '/units.cfg';
-    AtomicWriteText(AOptions.ConfigurationFile, ADirectory, Lines);
+    Result := ADirectory + '/' + Copy(SHA256Hex(BytesOf(ExpandFileName(ASource))), 1, 16)
+      + '.cfg';
+    AtomicWriteText(Result, ADirectory, Lines);
   finally
     Lines.Free;
+  end;
+end;
+
+procedure PrepareUnitArguments(const AView: TLWPTUnitView;
+  const AOptions: TLWPTCompilerInvocationOptions;
+  var AArguments: LWPT.Core.TStringArray);
+var
+  I, J, FirstPath: Integer;
+  Argument, ViewOption, Source: string;
+begin
+  if AOptions.UnitViewDirectory = '' then Exit;
+  FirstPath := -1;
+  ViewOption := '-Fu' + AOptions.UnitViewDirectory;
+  for I := 0 to High(AArguments) do
+  begin
+    Argument := AArguments[I];
+    if Argument = '' then Continue;
+    { A profile may prepend paths of its own. Move only the generated
+      -Fu ahead of them. Keep any wrapper command and its operands first. }
+    if Copy(Argument, 1, 3) = '-Fu' then
+    begin
+      if FirstPath < 0 then FirstPath := I
+      else if Argument = ViewOption then
+      begin
+        for J := I downto FirstPath + 1 do AArguments[J] := AArguments[J - 1];
+        AArguments[FirstPath] := Argument;
+        Continue;
+      end;
+    end;
+    if not AView.RelocateRoot then Continue;
+    if Argument[1] = '-' then AArguments[I] := RebaseSearchOption(Argument)
+    else if Argument[1] = '@' then
+    begin
+      Source := Copy(Argument, 2, MaxInt);
+      if not PathContains(AOptions.UnitViewDirectory, Source) then
+        AArguments[I] := '@' + PrivateConfiguration(AView,
+          AOptions.UnitViewDirectory, Source, 0);
+    end
+    else if FileExists(Argument) or DirectoryExists(Argument) then
+      AArguments[I] := ExpandFileName(Argument);
   end;
 end;
 
@@ -161,15 +230,18 @@ function PrepareUnitView(const AView: TLWPTUnitView;
 var
   Family: TLWPTUnitFamily;
   Directory, Selected, Entry: string;
+  I: Integer;
 begin
   Result := ARequest;
   if (AView.Key = '') and not AView.HasInstalledView then Exit;
   Directory := ExpandFileName(AJobRoot + '/v');
   LongPathForceDirectories(Directory);
-  PrivateConfiguration(AView, Directory, AOptions);
-  for Family in AView.Families do
+  AOptions.ConfigurationFile := PrivateConfiguration(AView, Directory,
+    AOptions.ConfigurationFile, 0);
+  for I := 0 to High(AView.Families) do
   begin
-    Selected := SelectedUnitFile(Family, ARequest.Target.OS);
+    Family := AView.Families[I];
+    Selected := AView.Selection[I];
     WriteWrapper(Directory, LowerCase(Family.Files[uqGeneric]), Family.Directory + '/' + Selected);
   end;
 
@@ -190,7 +262,6 @@ begin
     MakeAbsolute(Result.Outputs.ResourceDirectory);
     Prepend(Result.Inputs.UnitPaths, GetCurrentDir);
     Prepend(Result.Inputs.IncludePaths, GetCurrentDir);
-    AOptions.RebaseSearchPaths := True;
   end;
   if AView.RelocateEntry then
   begin

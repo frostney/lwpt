@@ -33,11 +33,17 @@ const
   COMPILER_PATH_LIMIT = 255;
 
 type
+  TLWPTCompilerSearch = record
+    UnitPaths, IncludePaths, ResponseFiles: TStringArray;
+    Unbounded: string;
+  end;
+
   TLWPTBuildPublicationRequest = record
     BuildRequest: TLWPTBuildRequest;
     CompilerExecutable: string;
     CompilerArguments: TStringArray;
     UnitViewKey: string;
+    CheckUnitView, UnitViewSearchesRoot: Boolean;
     ManifestContentHash: string;
     PublicOutput: string;
     Environment: TStringArray;
@@ -164,6 +170,9 @@ function CaptureInputFile(const AProjectRoot, APath: string;
 function InputSnapshotState(const AProjectRoot: string;
   const ASnapshot: TLWPTInputSnapshot; const APath: string): string;
 function BuildSessionPathKey(const AValue: string): string;
+function CompilerSearch(const AProjectRoot: string;
+  const AArguments: array of string): TLWPTCompilerSearch;
+function RebaseSearchOption(const AOption: string): string;
 procedure AppendUnitDirsFromOptions(const AOptions: TStrings;
   var ADirs: TStringArray);
 procedure AppendUnitDirsFromCfg(const ACfgPath: string;
@@ -295,7 +304,9 @@ uses
   Windows,
   {$ENDIF}
   contnrs,
-  DateUtils;
+  DateUtils,
+
+  LWPT.UnitView;
 
 const
   PUBLICATION_LOCK_WAIT_MILLISECONDS = 30000;
@@ -411,6 +422,7 @@ end;
 function BuildSessionPathKey(const AValue: string): string;
 var
   BaseName, Digest: string;
+  i: Integer;
 begin
   { Keys sit inside compiler staging paths that must stay within
     COMPILER_PATH_LIMIT, so the readable prefix and the digest are both
@@ -418,7 +430,11 @@ begin
     between the handful of keys inside one session implausible. }
   BaseName := SanitisePathSegment(ChangeFileExt(ExtractFileName(AValue), ''));
   if BaseName = '' then BaseName := 'job';
+  { Avoid splitting a UTF-8 or native multibyte character in a path
+    used by logs and reports. The digest still covers the full name. }
   if Length(BaseName) > 16 then SetLength(BaseName, 16);
+  for i := 1 to Length(BaseName) do
+    if Ord(BaseName[i]) >= 128 then BaseName[i] := '_';
   Digest := TextHash(AValue);
   Result := BaseName + '-' + Copy(Digest, 8, 12);
 end;
@@ -1331,10 +1347,10 @@ begin
   Result := ARecorded = ACaptured;
 end;
 
-procedure AppendCompilerArgumentInputs(const AProjectRoot: string;
+procedure InspectCompilerArguments(const AProjectRoot: string;
   const AArguments: array of string;
   var APaths, AReadFiles, AReadStates: TStringArray;
-  var AUnbounded: string);
+  var AUnbounded: string; const AResponse: TStrings);
 const
   { FPC's Interpret_file stops past 15 nested files. }
   MAXIMUM_OPTION_FILE_DEPTH = 16;
@@ -1508,7 +1524,11 @@ var
       begin
         Line := WithoutSeparators(Lines[i]);
         if Line = '' then Continue;
-        if Line[1] = '-' then Append(Options, Line)
+        if Line[1] = '-' then
+        begin
+          Append(Options, Line);
+          if Assigned(AResponse) then AResponse.Add(Line);
+        end
         else if Line[1] = '#' then
         begin
           Position := 2;
@@ -1562,6 +1582,92 @@ begin
     Parsed.Free;
   end;
   AppendCompilerSearchDirectories(Options, APaths, AUnbounded);
+end;
+
+procedure AppendCompilerArgumentInputs(const AProjectRoot: string;
+  const AArguments: array of string;
+  var APaths, AReadFiles, AReadStates: TStringArray;
+  var AUnbounded: string);
+begin
+  InspectCompilerArguments(AProjectRoot, AArguments, APaths, AReadFiles,
+    AReadStates, AUnbounded, nil);
+end;
+
+{ Unit lookup and dependency inspection share the path grammar and the
+  response-file reader used to fingerprint compiler inputs. The latter
+  also watches object and library directories, which cannot supply units. }
+function CompilerSearch(const AProjectRoot: string;
+  const AArguments: array of string): TLWPTCompilerSearch;
+var
+  Search: TLWPTCompilerSearch;
+  Response: TStringList;
+  Paths, States: TStringArray;
+  I: Integer;
+
+  procedure AddOption(const AOption: string);
+  var
+    UnitOption, Unbounded: Boolean;
+    Operand: string;
+    Offset: Integer;
+  begin
+    UnitOption := Copy(AOption, 1, 3) = '-Fu';
+    if UnitOption or (Copy(AOption, 1, 3) = '-Fi') then Offset := 4
+    else if Copy(AOption, 1, 2) = '-I' then Offset := 3
+    else Exit;
+    Unbounded := False;
+    Operand := ExpandSearchMacros(Copy(AOption, Offset, MaxInt), Unbounded);
+    if UnitOption then
+      AppendSearchEntries(Operand, False, True, nil, Search.UnitPaths, Unbounded)
+    else
+      AppendSearchEntries(Operand, False, True, nil, Search.IncludePaths, Unbounded);
+    if Unbounded and (Search.Unbounded = '') then Search.Unbounded := AOption;
+  end;
+
+begin
+  Search := Default(TLWPTCompilerSearch);
+  Paths := nil;
+  States := nil;
+  Response := TStringList.Create;
+  try
+    InspectCompilerArguments(AProjectRoot, AArguments, Paths,
+      Search.ResponseFiles, States, Search.Unbounded, Response);
+    for I := 0 to High(AArguments) do AddOption(AArguments[I]);
+    { FPC prepends each option read from a response file. Explicit
+      command-line paths precede the entire response-file list. }
+    for I := Response.Count - 1 downto 0 do AddOption(Response[I]);
+  finally
+    Response.Free;
+  end;
+  Result := Search;
+end;
+
+function RebaseSearchOption(const AOption: string): string;
+var
+  Flag, Entry, Operand: string;
+  Paths: TStringArray;
+  Unbounded: Boolean;
+begin
+  Result := AOption;
+  Flag := Copy(AOption, 1, 3);
+  if Copy(Flag, 1, 2) = '-I' then Flag := '-I'
+  else if (Flag <> '-Fu') and (Flag <> '-Fi') and (Flag <> '-Fo')
+    and (Flag <> '-Fl') and (Flag <> '-Fr') and (Flag <> '-FD')
+    and (Flag <> '-XR') then Exit;
+  if Length(AOption) <= Length(Flag) then Exit;
+  Paths := nil;
+  Unbounded := False;
+  Operand := Copy(AOption, Length(Flag) + 1, MaxInt);
+  AppendSearchEntries(Operand, False, True, nil, Paths, Unbounded);
+  if Unbounded then
+    raise EManifestError.CreateFmt('cannot relocate dynamic search option "%s" '
+      + 'for a project-root unit variant. Use a separate unit directory', [AOption]);
+  if Length(Paths) = 0 then Exit;
+  Result := Flag;
+  for Entry in Paths do
+  begin
+    if Result <> Flag then Result := Result + ';';
+    Result := Result + ExpandFileName(Entry);
+  end;
 end;
 
 procedure AppendCompilerArgumentInputs(const AProjectRoot: string;
@@ -1864,6 +1970,12 @@ begin
       Digests);
     SearchInputs := CompilerArgumentInputs(AProjectRoot, ARequest,
       ReadFiles, ReadStates, Unbounded);
+    { Detect a different winner even if an edit happened before the
+      initial snapshot or while the producer waited for its lease. }
+    if ARequest.CheckUnitView and (ResolveUnitView(ARequest.BuildRequest,
+      ACfgPath, ARequest.UnitViewSearchesRoot, ARequest.CompilerArguments).Key
+      <> ARequest.UnitViewKey) then
+      raise ELWPTError.Create('unit selection changed during compilation. Retry the command');
     if Unbounded <> '' then
       Result.CacheBypass := 'the compiler may read '
         + 'inputs that ' + Unbounded + ' names and that no fixed directory '

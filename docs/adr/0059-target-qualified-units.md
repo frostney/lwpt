@@ -1,5 +1,12 @@
 # Select Pascal unit implementations by the requested target
 
+## Executive Summary
+
+- Keep a common unit and optional Darwin, Unix or Windows siblings.
+- Use the requested target and preserve search priority across directories.
+- Stage selected sources privately for each compile and verify the choice before publication.
+- Commit relative, conditional includes for checkouts that use FPC alone.
+
 ## Status
 
 Implemented for [#284](https://github.com/frostney/lwpt/issues/284).
@@ -31,7 +38,9 @@ point to the live sources. Drivers receive the prepared request,
 including its search paths. FPC searches the process and entry
 directories first. When either would shadow the selected unit, stage
 an entry include or relocate the compiler process and resolve paths
-from the original root. Never change the parent process directory.
+from the original root. Use the same search-option parser as input
+fingerprinting for profile arguments, build flags and nested response
+files. Keep the first unit when a later path adds a qualified sibling. Never change the parent process directory.
 This keeps concurrent targets independent and avoids preloading units,
 which could change initialization order.
 
@@ -39,7 +48,9 @@ The cache request includes the target and selected relative paths.
 The ordinary input snapshot still covers source and include contents,
 so an edit to another implementation may conservatively invalidate a
 result. Invocation paths belong to staging and stay out of cache keys.
-All variants remain available to formatters and source analysis.
+The resolver accepts `.pas`, `.pp` and `.p`. Selection never removes a
+source from a tool's existing scope. The formatter visits `.pas` files.
+Analysis includes `.pas` and `.pp`. Use `.pas` for full tooling coverage.
 
 ## Compiler-only checkouts
 

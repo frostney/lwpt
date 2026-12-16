@@ -86,6 +86,8 @@ begin
   WriteTextFile(FRoot + '/Main.Unix.pas', 'program UnixMain; begin end.');
   WriteTextFile(FRoot + '/Case.Test.pas', 'begin end.');
   WriteTextFile(FRoot + '/Case.Test.Windows.pas', 'begin end.');
+  Put('Demo.pas', 'Demo');
+  WriteTextFile(FRoot + '/Demo.Windows.pas', 'program App; uses Demo; begin end.');
   Put('Foo.Windows.pas', 'Foo.Windows');
   Put('Bar.Win32.pas', 'Bar.Win32');
   Put('Bar.pas', 'Bar');
@@ -123,8 +125,8 @@ begin
   Put('first/Foo.pas', 'Foo');
   Put('second/Foo.pas', 'Foo');
   Put('second/Foo.Unix.pas', 'Foo');
-  Expect<Integer>(Length(DiscoverUnitFamilies(
-    [FRoot + '/first', FRoot + '/second']))).ToBe(0);
+  Expect<string>(SelectedUnitFile(DiscoverUnitFamilies(
+    [FRoot + '/first', FRoot + '/second'])[0], 'linux')).ToBe('Foo.pas');
   Expect<Integer>(Length(DiscoverUnitFamilies(
     [FRoot + '/second', FRoot + '/first']))).ToBe(1);
 end;
