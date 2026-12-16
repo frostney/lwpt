@@ -7,15 +7,21 @@ unit LWPT.Analysis.Scope;
 interface
 
 uses
-  LWPT.Core;
+  LWPT.Core,
+  LWPT.Manifest;
 
 type
   TLWPTAnalysisConfiguration = record
     Includes: TStringArray;
     Excludes: TStringArray;
+    Policies: array[TLWPTAnalysisCommand] of TLWPTAnalysisPolicy;
+    FromRoot: set of TLWPTAnalysisCommand;
   end;
 
   TLWPTAnalysisFile = record
+    ProjectIndex: Integer;
+    Values: TLWPTAnalysisValues;
+    Patterns: array[TLWPTAnalysisSetting] of string;
     ProjectName: string;
     AbsolutePath: string;
     ProjectRelativePath: string;
@@ -27,6 +33,7 @@ type
     Name: string;
     Version: string;
     Root: string;
+    RelativeRoot: string;
     ManifestPath: string;
     Configuration: TLWPTAnalysisConfiguration;
     Files: TLWPTAnalysisFileArray;
@@ -42,6 +49,8 @@ type
     Files: TLWPTAnalysisFileArray;
   end;
 
+function CommandFiles(const AScope: TLWPTAnalysisScope;
+  const ACommand: TLWPTAnalysisCommand): TLWPTAnalysisFileArray;
 function ResolveAnalysisScope(const AManifestPath: string):
   TLWPTAnalysisScope;
 function IsPascalAnalysisSource(const APath: string): Boolean;
@@ -52,8 +61,7 @@ uses
   Classes,
   SysUtils,
 
-  LWPT.BuildSession,
-  LWPT.Manifest;
+  LWPT.BuildSession;
 
 function IsPascalAnalysisSource(const APath: string): Boolean;
 var
@@ -80,8 +88,18 @@ end;
 
 function EffectiveConfiguration(const ARoot, AProject: TManifest;
   const AIsRoot: Boolean): TLWPTAnalysisConfiguration;
+var
+  Command: TLWPTAnalysisCommand;
 begin
   Result := Default(TLWPTAnalysisConfiguration);
+  for Command := Low(Command) to High(Command) do
+    if AIsRoot or AProject.AnalysisPolicies[Command].Configured then
+      Result.Policies[Command] := AProject.AnalysisPolicies[Command]
+    else
+    begin
+      Include(Result.FromRoot, Command);
+      Result.Policies[Command] := ARoot.AnalysisPolicies[Command];
+    end;
   if AIsRoot or AProject.AnalysisConfigured then
   begin
     Result.Includes := CopyStrings(AProject.AnalysisIncludes);
@@ -107,19 +125,70 @@ begin
       and (APath[2] = ':') and (APath[3] in ['/', '\']);
 end;
 
-function PatternMatches(const ARelativePath, APattern: string): Boolean;
-var
-  CleanPattern: string;
+function CleanPathPattern(const APattern: string): string;
 begin
-  CleanPattern := StringReplace(APattern, '\', '/', [rfReplaceAll]);
-  while (Length(CleanPattern) > 0)
-    and (CleanPattern[Length(CleanPattern)] = '/') do
-    Delete(CleanPattern, Length(CleanPattern), 1);
-  if CleanPattern = '' then Exit(False);
-  if MatchPathGlob(ARelativePath, CleanPattern) then Exit(True);
-  Result := not PatternHasGlob(CleanPattern)
-    and (Copy(ARelativePath, 1, Length(CleanPattern) + 1)
-      = CleanPattern + '/');
+  Result := CanonicalPathGlob(APattern);
+  while (Result <> '') and (Result[Length(Result)] = '/') do
+    Delete(Result, Length(Result), 1);
+end;
+
+function PatternMatches(const ARelativePath, APattern: string): Boolean;
+begin
+  if APattern = '' then Exit(False);
+  if MatchPathGlob(ARelativePath, APattern) then Exit(True);
+  Result := not PatternHasGlob(APattern)
+    and (Copy(ARelativePath, 1, Length(APattern) + 1) = APattern + '/');
+end;
+
+procedure ApplyRules(var AFile: TLWPTAnalysisFile;
+  const APolicy: TLWPTAnalysisPolicy; const AInherited: Boolean);
+var
+  Exact: set of TLWPTAnalysisSetting;
+  IsExact: Boolean;
+  Path, Pattern: string;
+  Rule: TLWPTAnalysisPathRule;
+  Setting: TLWPTAnalysisSetting;
+begin
+  AFile.Values := APolicy.Defaults;
+  if AInherited then Path := AFile.RootRelativePath
+  else Path := AFile.ProjectRelativePath;
+  Exact := [];
+  for Rule in APolicy.Rules do
+  begin
+    Pattern := CleanPathPattern(Rule.Pattern);
+    if not PatternMatches(Path, Pattern) then Continue;
+    IsExact := not PatternHasGlob(Pattern) and (Pattern = Path);
+    { Each field is independent. A later folder can supply a different
+      limit without undoing an exact filename's exception. }
+    for Setting := Low(Setting) to High(Setting) do
+      if (Rule.Values[Setting] >= 0) and (IsExact or not (Setting in Exact)) then
+      begin
+        AFile.Values[Setting] := Rule.Values[Setting];
+        AFile.Patterns[Setting] := Rule.Pattern;
+        if IsExact then Include(Exact, Setting);
+      end;
+  end;
+end;
+
+function CommandFiles(const AScope: TLWPTAnalysisScope;
+  const ACommand: TLWPTAnalysisCommand): TLWPTAnalysisFileArray;
+var
+  Count, FileIndex: Integer;
+  Item: TLWPTAnalysisFile;
+begin
+  Result := nil;
+  SetLength(Result, Length(AScope.Files));
+  Count := 0;
+  for FileIndex := 0 to High(AScope.Files) do
+  begin
+    Item := AScope.Files[FileIndex];
+    with AScope.Projects[Item.ProjectIndex].Configuration do
+      ApplyRules(Item, Policies[ACommand], ACommand in FromRoot);
+    if Item.Values[alsExclude] = 1 then Continue;
+    Result[Count] := Item;
+    Inc(Count);
+  end;
+  SetLength(Result, Count);
 end;
 
 function MatchesAny(const ARelativePath: string;
@@ -128,7 +197,7 @@ var
   PatternIndex: Integer;
 begin
   for PatternIndex := 0 to High(APatterns) do
-    if PatternMatches(ARelativePath, APatterns[PatternIndex]) then
+    if PatternMatches(ARelativePath, CleanPathPattern(APatterns[PatternIndex])) then
       Exit(True);
   Result := False;
 end;
@@ -352,6 +421,7 @@ begin
         end;
       end;
       if OwnerIndex <> ProjectIndex then Continue;
+      AScope.Projects[ProjectIndex].Files[FileIndex].ProjectIndex := ProjectIndex;
       AScope.Projects[ProjectIndex].Files[KeepCount] :=
         AScope.Projects[ProjectIndex].Files[FileIndex];
       Inc(KeepCount);
@@ -388,6 +458,9 @@ var
     Project.Version := AProjectManifest.Version;
     Project.Root := ExpandFileName(AProjectRoot);
     Project.ManifestPath := ExpandFileName(AProjectManifestPath);
+    Project.RelativeRoot := ExtractFileDir(CanonicalRelativePath(
+      Result.Root, Project.ManifestPath));
+    if Project.RelativeRoot = '' then Project.RelativeRoot := '.';
     Project.Configuration := EffectiveConfiguration(RootManifest,
       AProjectManifest, AIsRoot);
     CollectProjectFiles(AProjectManifest, Project.Root, Result.Root,
