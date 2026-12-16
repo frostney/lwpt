@@ -431,7 +431,9 @@ renamed when their token kinds and equality pattern remain consistent, which
 makes the detector Type-2 rather than text-only.
 
 Candidates are selected by descending normalized length and stable source
-coordinates. The report retains maximal non-overlapping occurrences, including
+coordinates of the first two eligible occurrences. When a longer group
+occupies part of a match, any remaining qualifying prefix competes at its
+new length and coordinates. The report retains maximal non-overlapping occurrences, including
 same-file and cross-file groups, and verifies each new occurrence against every
 member already accepted into its clone group. Aggregate duplication is duplicate
 tokens beyond each group's first occurrence divided by all analyzed region tokens.
@@ -470,7 +472,9 @@ relative to the root. Inherited rules use `.`.
 The envelope lists the included files and the ordered rules in `configuration`.
 Each configuration entry names the project directory in `owner` relative to
 the root (`.`). This distinguishes projects with the same package name, even
-when both inherit rules from the same manifest.
+when both inherit rules from the same manifest. Each project summary also
+includes `owner` and `gateScope`. The `aggregate` gate uses totals over the
+whole analyzed tree. A `workspace` gate uses the member’s totals.
 
 An excluded file contributes neither duplicate nor total tokens. Raising a
 minimum leaves all tokens in the denominator while removing matches below

@@ -196,6 +196,7 @@ const
     + '[health.paths."source"]'#10'max-file-cyclomatic = %d'#10;
 var
   Root, Member, Manifest: string;
+  Run: TLwptResult;
 
   procedure CheckOwners(const ACommand, ASetting: string;
     const ARootLimit, AMemberLimit: Integer);
@@ -231,6 +232,34 @@ begin
   WriteTextFile(Member + '/source/two.lpr', SOURCE_TWO);
   CheckLimits(25, 26);
   CheckLimits(26, 25);
+
+  { One member owns every file. The aggregate and workspace failures
+    share the same package name, limit, percentage and token totals. }
+  DeleteFile(Root + '/source/one.lpr');
+  WriteTextFile(Member + '/source/one.lpr', SOURCE_ONE);
+  WriteTextFile(Root + Manifest, Format(Rules, [25, 25])
+    + '[workspaces]'#10'include = ["packages/*"]'#10
+    + '[duplication]'#10'maximum-percent = 0'#10);
+  WriteTextFile(Member + Manifest, Format(Rules, [25, 25])
+    + '[duplication]'#10'maximum-percent = 0'#10);
+  Run := RunLwpt(['duplication', '--json'], Root);
+  Expect<Integer>(Run.ExitCode).ToBe(1);
+  Expect<Boolean>(Pos('"owner":".","gateScope":"aggregate"',
+    Run.Stdout) > 0).ToBe(True);
+  Expect<Boolean>(Pos('"owner":"packages/child","gateScope":"workspace"',
+    Run.Stdout) > 0).ToBe(True);
+  Expect<Boolean>(Pos('aggregate \"same\" (.) duplication', Run.Stdout) > 0)
+    .ToBe(True);
+  Expect<Boolean>(Pos('workspace \"same\" (packages/child) duplication',
+    Run.Stdout) > 0).ToBe(True);
+  Run := RunLwpt(['duplication'], Root);
+  Expect<Integer>(Run.ExitCode).ToBe(1);
+  Expect<Boolean>(Pos('Policy aggregate "same" (.)', Run.Stdout) > 0)
+    .ToBe(True);
+  Expect<Boolean>(Pos('Threshold: workspace "same" (packages/child)',
+    Run.Stdout) > 0).ToBe(True);
+  Expect<Boolean>(Pos('Threshold: aggregate "same" (.)', Run.Stdout) > 0)
+    .ToBe(True);
 end;
 
 procedure TDuplicationIntegration.SetupTests;

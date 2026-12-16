@@ -44,7 +44,7 @@ type
   TLWPTCloneGroupArray = array of TLWPTCloneGroup;
 
   TLWPTDuplicationProjectSummary = record
-    ProjectName: string;
+    ProjectName, Owner: string;
     TotalTokens: Int64;
     DuplicateTokens: Int64;
   end;
@@ -104,6 +104,7 @@ type
 
   TCandidate = record
     Hash: QWord;
+    NeedsOrder: Boolean;
     LeftDocument: Integer;
     LeftRegion: Integer;
     LeftStart: Integer;
@@ -509,6 +510,7 @@ begin
   CandidateCount := Length(ACandidates);
   SetLength(ACandidates, CandidateCount + 1);
   ACandidates[CandidateCount].Hash := Left.Hash;
+  ACandidates[CandidateCount].NeedsOrder := True;
   ACandidates[CandidateCount].LeftDocument := Left.DocumentIndex;
   ACandidates[CandidateCount].LeftRegion := Left.RegionIndex;
   ACandidates[CandidateCount].LeftStart := Left.StartToken;
@@ -809,6 +811,13 @@ function CompareCandidate(const ALeft, ARight: TCandidate): Integer;
 begin
   if ALeft.TokenCount > ARight.TokenCount then Exit(-1);
   if ALeft.TokenCount < ARight.TokenCount then Exit(1);
+  { A new length has no valid tie breaker until its first eligible pair
+    is known. Resolve all such ties before consuming any occurrences. }
+  if ALeft.NeedsOrder <> ARight.NeedsOrder then
+  begin
+    if ALeft.NeedsOrder then Exit(-1);
+    Exit(1);
+  end;
   Result := CompareOccurrence(ALeft.LeftDocument, ALeft.LeftRegion,
     ALeft.LeftStart, ARight.LeftDocument, ARight.LeftRegion,
     ARight.LeftStart);
@@ -978,6 +987,25 @@ begin
   Result := True;
 end;
 
+function FirstEligiblePair(var ACandidates: TCandidateArray;
+  const ACount: Integer; const AOccurrences: TInternalOccurrenceArray): Boolean;
+var
+  Eligible: TCandidate;
+begin
+  Eligible := ACandidates[0];
+  Eligible.NeedsOrder := False;
+  Eligible.LeftDocument := AOccurrences[0].DocumentIndex;
+  Eligible.LeftRegion := AOccurrences[0].RegionIndex;
+  Eligible.LeftStart := AOccurrences[0].StartToken;
+  Eligible.RightDocument := AOccurrences[1].DocumentIndex;
+  Eligible.RightRegion := AOccurrences[1].RegionIndex;
+  Eligible.RightStart := AOccurrences[1].StartToken;
+  if CompareCandidate(Eligible, ACandidates[0]) = 0 then Exit(True);
+  ACandidates[0] := Eligible;
+  SiftCandidates(ACandidates, 0, ACount);
+  Result := CompareCandidate(Eligible, ACandidates[0]) = 0;
+end;
+
 procedure SelectGroups(const ADocuments: TAnalyzedDocumentArray;
   const ASeeds: TSeedArray; var ACandidates: TCandidateArray;
   var AMatcher: TParameterizedMatcher; var AReport: TLWPTDuplicationReport);
@@ -1054,11 +1082,16 @@ begin
     end;
     if Length(Occurrences) >= 2 then
     begin
+      if not FirstEligiblePair(ACandidates, CandidateCount, Occurrences) then
+        Continue;
       MarkOccupied(Occupancy, Occurrences, Candidate.TokenCount);
       AddReportGroup(AReport, ADocuments, Occurrences, Candidate.TokenCount);
     end;
     if Retry > 0 then
-      ACandidates[0].TokenCount := Retry
+    begin
+      ACandidates[0].TokenCount := Retry;
+      ACandidates[0].NeedsOrder := True;
+    end
     else
     begin
       Dec(CandidateCount);
@@ -1105,8 +1138,12 @@ begin
   SetLength(AReport.Projects, Length(AScope.Projects));
   SetLength(ProjectOccurrenceCounts, Length(AScope.Projects));
   for ProjectIndex := 0 to High(AScope.Projects) do
+  begin
     AReport.Projects[ProjectIndex].ProjectName :=
       AScope.Projects[ProjectIndex].Name;
+    AReport.Projects[ProjectIndex].Owner :=
+      AScope.Projects[ProjectIndex].RelativeRoot;
+  end;
   for DocumentIndex := 0 to High(ADocuments) do
     for GroupIndex := 0 to High(ADocuments[DocumentIndex].Document.Regions) do
       Inc(AReport.Projects[ADocuments[DocumentIndex].ProjectIndex].TotalTokens,
@@ -1128,6 +1165,19 @@ begin
           Int64(AReport.Groups[GroupIndex].TokenCount)
           * (ProjectOccurrenceCounts[ProjectIndex] - 1));
   end;
+end;
+
+function GateScope(const AIndex: Integer): string;
+begin
+  if AIndex = 0 then Result := 'aggregate'
+  else Result := 'workspace';
+end;
+
+function GateLabel(const AReport: TLWPTDuplicationReport;
+  const AIndex: Integer): string;
+begin
+  Result := Format('%s "%s" (%s)', [GateScope(AIndex),
+    AReport.Projects[AIndex].ProjectName, AReport.Projects[AIndex].Owner]);
 end;
 
 procedure EvaluateThresholds(var AReport: TLWPTDuplicationReport);
@@ -1156,9 +1206,9 @@ begin
       * TotalTokens) then
     begin
       AReport.ThresholdFailed := True;
-      AddDiagnostic(AReport.Diagnostics, Format('project "%s" duplication '
-        + '%s%% exceeds configured maximum %d%% (%d of %d tokens)', [AReport.Configurations[
-          ConfigurationIndex].ProjectName, FormatPercent(DuplicateTokens,
+      AddDiagnostic(AReport.Diagnostics, Format('%s duplication '
+        + '%s%% exceeds configured maximum %d%% (%d of %d tokens)',
+        [GateLabel(AReport, ConfigurationIndex), FormatPercent(DuplicateTokens,
           TotalTokens), AReport.Configurations[
           ConfigurationIndex].MaximumPercent, DuplicateTokens, TotalTokens]));
     end;
@@ -1215,8 +1265,8 @@ begin
   for ConfigurationIndex := 0 to High(AReport.Configurations) do
   begin
     Result := Result + Format('Policy %s: minimum %d tokens',
-      [AReport.Configurations[ConfigurationIndex].ProjectName,
-      AReport.Configurations[ConfigurationIndex].MinimumTokens]);
+      [GateLabel(AReport, ConfigurationIndex),
+       AReport.Configurations[ConfigurationIndex].MinimumTokens]);
     if AReport.Configurations[ConfigurationIndex].
       MaximumPercentConfigured then
       Result := Result + Format(', maximum %d%%', [AReport.Configurations[
@@ -1265,6 +1315,8 @@ begin
     if ProjectIndex > 0 then Result := Result + ',';
     Result := Result + '{"name":'
       + JSONString(AReport.Projects[ProjectIndex].ProjectName)
+      + ',"owner":' + JSONString(AReport.Projects[ProjectIndex].Owner)
+      + ',"gateScope":' + JSONString(GateScope(ProjectIndex))
       + ',"minimumTokens":'
       + IntToStr(AReport.Configurations[ProjectIndex].MinimumTokens)
       + ',"maximumPercent":';

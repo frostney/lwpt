@@ -42,6 +42,7 @@ type
     procedure TestMixedMinima;
     procedure TestOccupiedPair;
     procedure TestOverlappingPrefix;
+    procedure TestEligibleTieBreak;
     procedure TestThresholdIsOptionalAndStrictlyExceeded;
     procedure TestManifestRejectsMinimumBelowFloor;
     procedure TestManifestRejectsNonIntegerMinimum;
@@ -426,6 +427,44 @@ begin
   Expect<Boolean>(Report.ThresholdFailed).ToBe(True);
 end;
 
+procedure TDuplicationTests.TestEligibleTieBreak;
+var
+  Index, Minimum: Integer;
+  Project, Block, ShortBlock, Tail: string;
+  Report: TLWPTDuplicationReport;
+
+  function Declaration(const ABody: string): string;
+  begin
+    Result := 'unit Example; interface ' + ABody + ' implementation end.';
+  end;
+
+begin
+  ShortBlock := '';
+  for Index := 1 to 24 do
+    ShortBlock := ShortBlock + '{$define B' + IntToStr(Index) + '}';
+  Block := ShortBlock + '{$define B25}';
+  Tail := '';
+  for Index := 1 to 30 do
+    Tail := Tail + '{$define Z' + IntToStr(Index) + '}';
+  for Minimum := 26 to 27 do
+  begin
+    Project := 'witness' + IntToStr(Minimum);
+    CreateProject(Project, '[duplication]'#10'minimum-tokens = 25'#10
+      + 'maximum-percent = 40'#10'[duplication.paths."source/program1.lpr"]'#10
+      + 'minimum-tokens = ' + IntToStr(Minimum) + #10,
+      [Declaration(Block + '{$define Z1}{$define V}'),
+       Declaration('{$define X}' + ShortBlock),
+       Declaration('{$define W}' + ShortBlock),
+       Declaration('{$define X}' + Block + Tail),
+       Declaration('{$define W}' + Block), Declaration(Tail)]);
+    Report := RunProject(Project);
+    Expect<Int64>(Report.TotalTokens).ToBe(189);
+    Expect<Int64>(Report.DuplicateTokens).ToBe(80);
+    Expect<Integer>(Length(Report.Groups)).ToBe(3);
+    Expect<Boolean>(Report.ThresholdFailed).ToBe(True);
+  end;
+end;
+
 procedure TDuplicationTests.TestOverlappingPrefix;
 const
   Suffix = 'if (1 = 1) then begin WriteLn(1); WriteLn(1); '
@@ -687,6 +726,8 @@ begin
   Test('checks the token minimum on each candidate occurrence', TestMixedMinima);
   Test('keeps a free prefix regardless of an ineligible shorter file',
     TestOverlappingPrefix);
+  Test('orders equal-length groups by their first eligible pair',
+    TestEligibleTieBreak);
   Test('keeps other pairs when the first match is occupied', TestOccupiedPair);
   Test('includes matches exactly at the configured minimum',
     TestConfiguredMinimumIncludesExactBoundary);
