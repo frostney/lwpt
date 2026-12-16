@@ -84,6 +84,23 @@ Use `--list` with positional selectors and optional `--json` only.
 Unknown targets, dependency cycles, unmatched selectors and incompatible
 options fail with diagnostics on stderr and leave stdout empty.
 
+## Start longer tests early
+
+Use the exact paths from `lwpt test --list` to give the parallel runner
+a starting order. For example, if two tests take longer than the rest,
+start them first while running the whole suite.
+
+```sh
+lwpt test --bail=0 --priority tests/Database.Test.pas --priority tests/Import.Test.pas
+```
+
+Each `--priority` names one selected path, relative to the project with
+forward slashes. The first occurrence wins. Unknown paths are ignored.
+Workers claim the other tests in the usual sorted order. A priority never
+adds or drops a test, and the final summary and JSON report keep their
+normal order. A single worker, a positive bail threshold and `--inventory`
+ignore priorities. Use `--list` separately.
+
 ## Trace units and includes
 
 When one target finds the wrong copy of a unit, start with its name.

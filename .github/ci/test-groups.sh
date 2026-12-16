@@ -20,7 +20,15 @@ case "${1:-}" in
     exec python3 .github/ci/check_groups.py "$binary" "${ordinary[@]}" -- "${e2e[@]}"
     ;;
   ordinary) exec "$binary" test "${ordinary[@]}" --bail=0 ;;
-  e2e) exec "$binary" test "${e2e[@]}" --bail=0 ;;
+  e2e)
+    # Leave room for short tests to report failures early. The selectors
+    # still pick up new programs independently of these two hints.
+    order=(
+      --priority 'tests/e2e/RegistryMirror.E2E.Test.pas'
+      --priority 'tests/e2e/RegistryPublishHostile.E2E.Test.pas'
+    )
+    exec "$binary" test "${e2e[@]}" --bail=0 "${order[@]}"
+    ;;
   diagnostic)
     options=(--jobs=1 --bail=1 --verbose)
     "$binary" test "${ordinary[@]}" "${options[@]}"

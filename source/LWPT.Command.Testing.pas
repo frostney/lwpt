@@ -28,7 +28,8 @@ function CmdTest(const AManifestPath: string;
   const AJobs, ABail: Integer; const AVerbose, AInventory: Boolean;
   const ASelectors: TStrings;
   const ACompilerHost: TLWPTCompilerHost;
-  const AUseCache: Boolean = True; const AReportPath: string = ''): Integer; overload;
+  const AUseCache: Boolean = True; const AReportPath: string = '';
+  const APriorities: TStrings = nil): Integer; overload;
 
 function ListTests(const AManifestPath: string;
   const ASelectors: TStrings; const AJSON: Boolean): Integer;
@@ -144,6 +145,7 @@ type
     FBuildRoot: string;
     FBail: Integer;
     FNextIndex: Integer;
+    FClaimOrder: array of Integer;
     FFailureCount: Integer;
     FCancelled: Boolean;
     FInternalError: string;
@@ -171,6 +173,7 @@ type
     function ChangedRunInput: string;
     function VoidRun(const AIndex: Integer; const AChanged: string): Boolean;
     function VoidIfInputsChanged(const AIndex: Integer): Boolean;
+    procedure Prioritize(const APaths: TStrings);
     function ClaimJob(out AIndex: Integer): Boolean;
     function AcquireLease: TLWPTWorkerLease;
     function StartProcess(const AIndex: Integer;
@@ -782,6 +785,48 @@ begin
   if Result then VoidRun(AIndex, Changed);
 end;
 
+{ Keep FJobs in canonical order. Only the queue consumed under the
+  scheduler lock changes. Every selected job receives exactly one slot. }
+procedure TTestScheduler.Prioritize(const APaths: TStrings);
+var
+  Paths: TStringList;
+  Taken: array of Boolean;
+  I, J, N: Integer;
+  Path: string;
+begin
+  if (APaths = nil) or (APaths.Count = 0) or FInventory or (FBail <> 0)
+    or (FWorkers.Count < 2) or (FBudgetSession.EffectiveBudget < 2) then Exit;
+  Paths := TStringList.Create;
+  try
+    Paths.CaseSensitive := True;
+    Paths.Capacity := Length(FJobs);
+    for I := 0 to High(FJobs) do
+      Paths.AddObject(TestRelativePath(FProjectRoot, FJobs[I].Source), TObject(PtrInt(I)));
+    Paths.Sorted := True;
+    SetLength(Taken, Length(FJobs));
+    SetLength(FClaimOrder, Length(FJobs));
+    N := 0;
+    for Path in APaths do
+    begin
+      J := Paths.IndexOf(Path);
+      if J < 0 then Continue;
+      I := PtrInt(Paths.Objects[J]);
+      if Taken[I] then Continue;
+      Taken[I] := True;
+      FClaimOrder[N] := I;
+      Inc(N);
+    end;
+    for I := 0 to High(FJobs) do
+      if not Taken[I] then
+      begin
+        FClaimOrder[N] := I;
+        Inc(N);
+      end;
+  finally
+    Paths.Free;
+  end;
+end;
+
 function TTestScheduler.ClaimJob(out AIndex: Integer): Boolean;
 begin
   Result := False;
@@ -791,7 +836,8 @@ begin
     if FCancelled then Exit;
     while FNextIndex <= High(FJobs) do
     begin
-      AIndex := FNextIndex;
+      if Length(FClaimOrder) = 0 then AIndex := FNextIndex
+      else AIndex := FClaimOrder[FNextIndex];
       Inc(FNextIndex);
       if FJobs[AIndex].Status = tjsPending then
       begin
@@ -2225,7 +2271,7 @@ function RunTests(const AManifestPath: string;
   const AJobs, ABail: Integer; const AVerbose, AInventory: Boolean;
   const ASelectors: TStrings;
   const ACompilerHost: TLWPTCompilerHost; const AUseCache: Boolean;
-  const AReport: TLWPTTestReport): Integer;
+  const AReport: TLWPTTestReport; const APriorities: TStrings): Integer;
 var
   Man: TManifest;
   DiscoveredTests, Tests: TStringList;
@@ -2419,6 +2465,7 @@ begin
         (ASelectors = nil) or (ASelectors.Count = 0), InventoryPath,
         CompilerDriver, CacheContext);
       try
+        Scheduler.Prioritize(APriorities);
         if not AInventory then
           WriteLn('effective workers: ', Scheduler.EffectiveWorkerCount);
         try
@@ -2496,7 +2543,7 @@ function CmdTest(const AManifestPath: string;
   const AJobs, ABail: Integer; const AVerbose, AInventory: Boolean;
   const ASelectors: TStrings;
   const ACompilerHost: TLWPTCompilerHost; const AUseCache: Boolean;
-  const AReportPath: string): Integer;
+  const AReportPath: string; const APriorities: TStrings): Integer;
 var
   Report: TLWPTTestReport;
 begin
@@ -2504,7 +2551,7 @@ begin
   try
     try
       Result := RunTests(AManifestPath, AJobs, ABail, AVerbose, AInventory,
-        ASelectors, ACompilerHost, AUseCache, Report);
+        ASelectors, ACompilerHost, AUseCache, Report, APriorities);
     except
       on E: Exception do
       begin

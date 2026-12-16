@@ -132,8 +132,20 @@ sys.exit(int(os.getenv("FAIL_GROUP", "0")))
         for name, listing in (("ordinary", ordinary), ("e2e", e2e)):
             self.assertEqual(listing[:4], all_tests)
             for system, tool in (("Linux", "lwpt"), ("Windows", "lwpt.exe")):
-                self.assertEqual(self.invoke(name, system),
-                                 [[tool, "test", *listing[4:], "--bail=0"]])
+                command, = self.invoke(name, system)
+                expected = [tool, "test", *listing[4:], "--bail=0"]
+                self.assertEqual(command[:len(expected)], expected)
+                hints = command[len(expected):]
+                if name == "ordinary":
+                    self.assertEqual(hints, [])
+                    continue
+                self.assertEqual(len(hints), 4)
+                self.assertEqual(set(hints[::2]), {"--priority"})
+                paths = hints[1::2]
+                self.assertEqual(len(set(paths)), len(paths))
+                for path in paths:
+                    self.assertIn("/e2e/", path)
+                    self.assertTrue(path.endswith(".Test.pas"))
 
     def test_diagnostic_runs_the_ordinary_group_then_two_repetitions(self):
         ordinary, = self.invoke("ordinary")

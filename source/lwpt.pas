@@ -504,10 +504,12 @@ function HandleTest(const APositionals: TStringList;
   const AOptions: TOptionArray): Integer;
 var
   List, JSON, HaveReport: Boolean;
+  Priorities: TStrings;
   ReportPath: string;
   Inventory, UseCache, Verbose : Boolean;
   Jobs, Bail, i : Integer;
 begin
+  Priorities := nil;
   HaveReport := False;
   ReportPath := '';
   Inventory := False;
@@ -519,6 +521,8 @@ begin
     if SameText(AOptions[i].LongName, 'verbose')
        and AOptions[i].Present then
       Verbose := True
+    else if SameText(AOptions[i].LongName, 'priority') and AOptions[i].Present then
+      Priorities := TRepeatableOption(AOptions[i]).Values
     else if SameText(AOptions[i].LongName, 'report') and AOptions[i].Present then
     begin
       HaveReport := True;
@@ -561,7 +565,7 @@ begin
       raise ELWPTError.Create('--report requires a file path');
     InstallProcessTreeSignalForwarding;
     Result := CmdTest(MANIFEST_FILE, Jobs, Bail, Verbose, Inventory,
-      APositionals, nil, UseCache, ReportPath);
+      APositionals, nil, UseCache, ReportPath, Priorities);
   except
     on E: Exception do
     begin
@@ -1131,7 +1135,7 @@ begin
       'Report manifest-scoped Pascal token clones', '[--json]',
       @HandleDuplication, DuplicationOpts));
 
-    SetLength(TestOpts, 8);
+    SetLength(TestOpts, 9);
     TestOpts[0] := TIntegerOption.Create('jobs',
       'Maximum concurrent test programs (default: shared machine budget)');
     TestOpts[1] := TIntegerOption.Create('bail',
@@ -1148,10 +1152,12 @@ begin
       'With --list, print one versioned JSON object');
     TestOpts[7] := TStringOption.Create('report',
       'Write test results and failed paths as JSON after hooks and cleanup');
+    TestOpts[8] := TRepeatableOption.Create('priority',
+      'Claim this selected path early on parallel runs with bail disabled. Repeat for more paths');
     Registry.Add(TSubcommand.Create('test',
       'Discover and run *.Test.pas files',
       '[--jobs N] [--bail N] [--verbose] '
-        + '[--inventory | --report <file>] [--no-cache]',
+        + '[--inventory | --report <file>] [--no-cache] [--priority PATH]',
       @HandleTest, TestOpts));
     AddAlternativeUsage('test', '[selector...] ', '--list');
 
