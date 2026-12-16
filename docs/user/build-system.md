@@ -84,6 +84,47 @@ Use `--list` with positional selectors and optional `--json` only.
 Unknown targets, dependency cycles, unmatched selectors and incompatible
 options fail with diagnostics on stderr and leave stdout empty.
 
+## Trace units and includes
+
+When one target finds the wrong copy of a unit, start with its name.
+The second command also inspects a test selection. The third accepts a
+Pascal source file even in a directory without a manifest.
+
+```sh
+lwpt deps app
+lwpt deps app 'tests/*.Test.pas' --json
+lwpt deps src/main.lpr --define TRACING
+```
+
+The text report lists paths for each target. A `?` marks a name the local
+search did not resolve. An RTL unit such as `SysUtils` often appears here.
+A `!` explains uncertainty, for example a missing generated include. Run
+your normal build to generate inputs, then repeat the query. The query
+itself never installs packages, runs hooks or launches the compiler.
+
+Use `--json` to diagnose shadowing. In the single `lwpt.deps` version 1
+object, find the entry in `targets` and look up the unit in `references`.
+Each reference records the source in `from`, its one-based `line`, the
+requested `name` and the selected `path`, or `null` for an unresolved
+name. Read `searched` in order. If `src` precedes `vendor` there, adding
+`src/Clock.pp` can change a reference currently resolved to
+`vendor/Clock.pas`. Follow the same edges backwards to trace a chain.
+The sorted `files` list contains the root and all resolved source files.
+Paths are relative to the working directory where possible.
+
+The default includes both sides of Pascal conditionals. Repeat `--define`
+to select known `IFDEF` and `IFNDEF` arms. Unknown symbols and complex
+conditions keep both arms. An include can change definitions, so later
+guards can widen again. The option applies to source inspection only.
+Check `target.assumed` for a host default and `uncertainties` for search
+inputs the query cannot reproduce. An include that opens or continues a
+`uses` clause can hide names across that boundary. The query flags these
+fragments and limits a single name to 256 conditional alternatives.
+Runtime files, system compiler
+configuration and precompiled units can change what a build or test
+actually reads. Keep running the full checks. See
+[ADR-0060](../adr/0060-source-dependencies.md) for the contract.
+
 ## Save test results
 
 Run `lwpt test --report build/results.json --bail=0` to record the complete

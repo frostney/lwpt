@@ -255,6 +255,7 @@ begin
   Expect<Boolean>(Pos('outdated', R.Stdout) > 0).ToBe(True);
   Expect<Boolean>(Pos('update',  R.Stdout) > 0).ToBe(True);
   Expect<Boolean>(Pos('build',   R.Stdout) > 0).ToBe(True);
+  Expect<Boolean>(Pos('deps',    R.Stdout) > 0).ToBe(True);
   Expect<Boolean>(Pos('format',  R.Stdout) > 0).ToBe(True);
   Expect<Boolean>(Pos('duplication', R.Stdout) > 0).ToBe(True);
   Expect<Boolean>(Pos('test',    R.Stdout) > 0).ToBe(True);
@@ -475,8 +476,8 @@ end;
 
 procedure TCLIOptionsE2E.TestSubcommandHelpSurface;
 const
-  Commands: array[0..14] of string = ('install', 'add', 'remove', 'outdated',
-    'update', 'build', 'format', 'duplication', 'test', 'repair', 'init',
+  Commands: array[0..15] of string = ('install', 'add', 'remove', 'outdated',
+    'update', 'build', 'deps', 'format', 'duplication', 'test', 'repair', 'init',
     'run', 'health', 'agents', 'registry');
 var
   CommandIndex: Integer;

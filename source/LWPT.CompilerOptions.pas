@@ -34,7 +34,10 @@ type
   TLWPTCompilerSearch = record
     UnitPaths, IncludePaths: TStringArray;
     Configurations: array of TLWPTConfiguration;
-    Uncertain, DynamicUnit: string;
+    Uncertain, DynamicUnit, DynamicInclude: string;
+    { Advisory readers distinguish a failed read from empty content
+      and record resolution options they cannot model. }
+    Unreadable, Unsupported: string;
     Installed: Boolean;
   end;
 
@@ -53,7 +56,8 @@ procedure SplitConfigurationDirective(const ALine: string;
 function ConfigurationCandidates(const ADirectories: TStringArray;
   const AName: string): TStringArray;
 function CompilerSearch(const ARequest: TLWPTBuildRequest;
-  const AArguments: array of string; const AFiles: TLWPTOptionFiles): TLWPTCompilerSearch;
+  const AArguments: array of string; const AFiles: TLWPTOptionFiles;
+  const AForwardingOrder: Boolean = True): TLWPTCompilerSearch;
 function RebaseSearchOption(const AOption: string;
   const ARequest: TLWPTBuildRequest): string;
 
@@ -224,6 +228,12 @@ procedure AppendSearchEntries(const AEntries: string;
     Count, Position: Integer;
     Rest: string;
   begin
+    { A backslash can be a literal Unix filename byte, but FPC reads it
+      as a separator. Windows already recognizes both spellings. Keep
+      the original spelling of drive paths and expanded Windows macros. }
+    {$IFDEF UNIX}
+    if Pos('\', APath) > 0 then APath := StringReplace(APath, '\', '/', [rfReplaceAll]);
+    {$ENDIF}
     if AEffective then
     begin
       if (Pos(UNKNOWN_SEARCH_SEGMENT, APath) > 0) or (Pos('$', APath) > 0) then
@@ -239,7 +249,6 @@ procedure AppendSearchEntries(const AEntries: string;
     for Position := 1 to Length(APath) do
       if APath[Position] in ['*', '?', '$', UNKNOWN_SEARCH_SEGMENT] then
       begin
-        { FPC reads "\" as a separator on every platform. }
         Rest := '/' + StringReplace(Copy(APath, Position, MaxInt), '\', '/',
           [rfReplaceAll]) + '/';
         if AExactOnly or (Pos('/../', Rest) > 0) then
@@ -502,7 +511,8 @@ end;
   Selection only follows the first matching file in the active search
   context, consuming the bytes that walker already captured. }
 function CompilerSearch(const ARequest: TLWPTBuildRequest;
-  const AArguments: array of string; const AFiles: TLWPTOptionFiles): TLWPTCompilerSearch;
+  const AArguments: array of string; const AFiles: TLWPTOptionFiles;
+  const AForwardingOrder: Boolean): TLWPTCompilerSearch;
 var
   Search: TLWPTCompilerSearch;
   Response, Directories: TStringArray;
@@ -520,13 +530,19 @@ var
     Paths: TStringArray;
     Unbounded: Boolean;
   begin
+    if (Copy(AOption, 1, 3) = '-FN') or (Copy(AOption, 1, 3) = '-Fa') then
+      Search.Unsupported := 'compiler unit namespace or alias';
     Flag := SearchFlag(AOption);
     if (Flag <> '-Fu') and (Flag <> '-Fi') and (Flag <> '-I') then Exit;
     Paths := nil;
     Unbounded := False;
     Operand := ExpandedOption(ARequest, Copy(AOption, Length(Flag) + 1, MaxInt), Unbounded);
     AppendSearchEntries(Operand, False, True, nil, Paths, Unbounded, True);
-    if Unbounded and (Flag = '-Fu') then Search.DynamicUnit := AOption;
+    if Unbounded then
+    begin
+      if Flag = '-Fu' then Search.DynamicUnit := AOption
+      else Search.DynamicInclude := AOption;
+    end;
     for Path in Paths do
       if PathContains(UnitViewRoot, Path) then Search.Installed := True
       else if Flag = '-Fu' then AppendUnitDirectory(Search.UnitPaths, Path, AResponse)
@@ -590,6 +606,8 @@ var
       Uncertain('configuration file "' + AName + '"');
       Exit;
     end;
+    if (AFiles.States[FileIndex] = '') and (Search.Unreadable = '') then
+      Search.Unreadable := AFiles.Names[FileIndex];
     Lines := TStringList.Create;
     try
       Lines.Text := AFiles.Contents[FileIndex];
@@ -684,7 +702,9 @@ begin
       Search.Configurations[ConfigIndex].Name := Copy(Argument, 2, MaxInt);
       ReadConfiguration(Search.Configurations[ConfigIndex].Name, 0);
       { Install writes the forwarding directory last. Its canonical
-        winners follow manifest order, also used by inline test options. }
+        winners follow manifest order, also used by inline test options.
+        For ordinary files the staged response keeps the order on disk
+        and the compiler still searches it from last to first. }
       Installed := False;
       for Line in Search.Configurations[ConfigIndex].Lines do
         if (Copy(Line, 1, 3) = '-Fu') and PathContains(UnitViewRoot,
@@ -692,7 +712,8 @@ begin
       for I := 0 to High(Search.Configurations[ConfigIndex].Lines) do
       begin
         J := I;
-        if Installed then J := High(Search.Configurations[ConfigIndex].Lines) - I;
+        if Installed and AForwardingOrder then
+          J := High(Search.Configurations[ConfigIndex].Lines) - I;
         Append(Response, Search.Configurations[ConfigIndex].Lines[J]);
       end;
     end;

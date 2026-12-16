@@ -1,0 +1,501 @@
+{ LWPT.DependencyGraph — advisory local source reads in compiler search
+  order. A query owns its directory and token caches. An entry owns its
+  resolution, because the same name can mean two files in one invocation. }
+unit LWPT.DependencyGraph;
+
+{$I Shared.inc}
+{$J-}
+
+interface
+
+uses
+  Classes,
+
+  LWPT.Analysis.References,
+  LWPT.Core,
+  LWPT.UnitView;
+
+type
+  TLWPTDependencyInputs = record
+    Kind, Name, Entry, EntryPath, Profile, Uncertain: string;
+    Configurations, CompilerInputs, Prerequisites, Generated: TStringArray;
+    ForwardingPaths: TStringArray;
+    View: TLWPTUnitView;
+    AssumedTarget: Boolean;
+  end;
+
+  TLWPTDependencyEdge = record
+    Source, Resolved: string;
+    Reference: TLWPTReference;
+    { Directories checked, through the first match, in priority order. }
+    Searched: TStringArray;
+  end;
+  TLWPTDependencyGraph = record
+    Inputs: TLWPTDependencyInputs;
+    Files, Uncertainties: TStringArray;
+    Edges: array of TLWPTDependencyEdge;
+  end;
+  TLWPTDependencyGraphs = array of TLWPTDependencyGraph;
+
+  TLWPTDependencyIndex = class
+  private
+    FDirectories, FSources: TStringList;
+    FRoot: string;
+    FDefines: TStringArray;
+    function Display(const AFull: string): string;
+    function FileName(const APath: string): string;
+    function References(const APath: string;
+      const AFragment, AInclude: Boolean): TLWPTSourceReferences;
+  public
+    constructor Create(const ADefines: TStringArray);
+    destructor Destroy; override;
+    function Trace(const AInputs: TLWPTDependencyInputs): TLWPTDependencyGraph;
+  end;
+
+function DependencyPath(const APath: string): string;
+
+implementation
+
+uses
+  SysUtils,
+
+  LWPT.Analysis.Pascal,
+  LWPT.BuildSession,
+  LWPT.UnitVariants;
+
+type
+  TLWPTCachedReferences = class
+  public
+    Value: TLWPTSourceReferences;
+  end;
+
+  TLWPTDependencyVisit = record
+    Path: string;
+    Fragment, IsInclude: Boolean;
+    Parent: Integer;
+  end;
+
+  TLWPTDependencyTrace = class
+  private
+    FIndex: TLWPTDependencyIndex;
+    FFiles, FVisited, FWarnings: TStringList;
+    FUnits, FIncludes: LWPT.Core.TStringArray;
+    FQueue: array of TLWPTDependencyVisit;
+    FCount, FEdges, FCurrent: Integer;
+    FGraph: TLWPTDependencyGraph;
+    procedure Warn(const AMessage: string);
+    function RepeatsAncestor(const APath: string;
+      const AFragment, AInclude: Boolean): Boolean;
+    procedure Enqueue(const APath: string; const AFragment, AInclude: Boolean);
+    function Find(var AEdge: TLWPTDependencyEdge; const ADir, AName: string): string;
+    function FindUnit(var AEdge: TLWPTDependencyEdge): string;
+    function FindInclude(var AEdge: TLWPTDependencyEdge; const AFrom: string): string;
+    procedure Follow(const AFrom: string; const ARef: TLWPTReference);
+    procedure Visit(const AVisit: TLWPTDependencyVisit);
+  public
+    constructor Create(const AIndex: TLWPTDependencyIndex);
+    destructor Destroy; override;
+    function Run(const AInputs: TLWPTDependencyInputs): TLWPTDependencyGraph;
+  end;
+
+function RelativeTo(const ARoot, AFull: string): string;
+begin
+  {$IFNDEF MSWINDOWS}
+  if not IsWellFormedTreePath(AFull) then
+    raise ELWPTError.Create('dependency path is not valid UTF-8: ' + EscapeTreePath(AFull));
+  {$ENDIF}
+  if IncludeTrailingPathDelimiter(AFull) = ARoot then Exit('.');
+  Result := ProjectRelativePath(ARoot, AFull);
+  if Result = '' then Result := '.';
+end;
+
+function DependencyPath(const APath: string): string;
+begin
+  if APath = '' then Exit('');
+  Result := RelativeTo(IncludeTrailingPathDelimiter(GetCurrentDir), ExpandFileName(APath));
+end;
+
+function TLWPTDependencyIndex.Display(const AFull: string): string;
+begin
+  Result := RelativeTo(FRoot, AFull);
+end;
+
+function SortedNames: TStringList;
+begin
+  Result := TStringList.Create;
+  Result.CaseSensitive := True;
+  Result.Duplicates := dupIgnore;
+  Result.Sorted := True;
+end;
+
+procedure AppendUnique(var AValues: LWPT.Core.TStringArray; const AValue: string);
+var
+  I: Integer;
+begin
+  if AValue = '' then Exit;
+  for I := 0 to High(AValues) do
+    if AValues[I] = AValue then Exit;
+  I := Length(AValues);
+  SetLength(AValues, I + 1);
+  AValues[I] := AValue;
+end;
+
+function Strings(const AList: TStrings): LWPT.Core.TStringArray;
+var
+  I: Integer;
+begin
+  Result := nil;
+  SetLength(Result, AList.Count);
+  for I := 0 to AList.Count - 1 do Result[I] := AList[I];
+end;
+
+constructor TLWPTDependencyIndex.Create(const ADefines: LWPT.Core.TStringArray);
+begin
+  inherited Create;
+  FRoot := IncludeTrailingPathDelimiter(GetCurrentDir);
+  FDefines := ADefines;
+  FDirectories := SortedNames;
+  FDirectories.OwnsObjects := True;
+  FSources := SortedNames;
+  FSources.OwnsObjects := True;
+end;
+
+destructor TLWPTDependencyIndex.Destroy;
+begin
+  FDirectories.Free;
+  FSources.Free;
+  inherited Destroy;
+end;
+
+function TLWPTDependencyIndex.FileName(const APath: string): string;
+var
+  Directory, Name: string;
+  Entries: TLWPTDirectoryEntries;
+  Names: TStringList;
+  I: Integer;
+begin
+  Result := '';
+  Directory := ExtractFileDir(APath);
+  Name := ExtractFileName(APath);
+  if Name = '' then Exit;
+  if FDirectories.Find(Directory, I) then
+    Names := TStringList(FDirectories.Objects[I])
+  else
+  begin
+    Names := SortedNames;
+    FDirectories.AddObject(Directory, Names);
+    {$IFDEF MSWINDOWS}
+    Names.CaseSensitive := False;
+    {$ENDIF}
+    if LongPathDirectoryExists(Directory) then
+    begin
+      Entries := ListDirectoryEntries(Directory, '*', faAnyFile or faSymLink);
+      for I := 0 to High(Entries) do
+        if (Entries[I].Attr and faDirectory) = 0 then Names.Add(Entries[I].Name);
+    end;
+  end;
+  if Names.Find(Name, I) or Names.Find(LowerCase(Name), I)
+    or Names.Find(UpperCase(Name), I) then
+    Exit(IncludeTrailingPathDelimiter(Directory) + Names[I]);
+  {$IFDEF DARWIN}
+  if LongPathFileExists(APath) then
+    for I := 0 to Names.Count - 1 do
+      if SameText(Name, Names[I]) then
+        Exit(IncludeTrailingPathDelimiter(Directory) + Names[I]);
+  {$ENDIF}
+end;
+
+function ParseKey(const APath: string; const AFragment, AInclude: Boolean): string;
+begin
+  Result := Char(Ord(AFragment) + Ord(AInclude) * 2 + 1) + APath;
+end;
+
+function TLWPTDependencyIndex.References(const APath: string;
+  const AFragment, AInclude: Boolean): TLWPTSourceReferences;
+var
+  Content, Key: string;
+  Index: Integer;
+  Cache: TLWPTCachedReferences;
+  Defines: LWPT.Core.TStringArray;
+begin
+  Key := ParseKey(APath, AFragment, AInclude);
+  if FSources.Find(Key, Index) then
+    Exit(TLWPTCachedReferences(FSources.Objects[Index]).Value);
+  if CaptureInputFile(FRoot, APath, Content) = 'missing' then
+    raise ELWPTError.CreateFmt('source file "%s" is missing', [DependencyPath(APath)]);
+  if AInclude then Defines := nil else Defines := FDefines;
+  Result := SourceReferences(Content, Display(APath), Defines, AFragment);
+  Cache := TLWPTCachedReferences.Create;
+  Cache.Value := Result;
+  FSources.AddObject(Key, Cache);
+end;
+
+constructor TLWPTDependencyTrace.Create(const AIndex: TLWPTDependencyIndex);
+begin
+  inherited Create;
+  FIndex := AIndex;
+  FFiles := SortedNames;
+  FVisited := SortedNames;
+  FWarnings := SortedNames;
+end;
+
+destructor TLWPTDependencyTrace.Destroy;
+begin
+  FWarnings.Free;
+  FVisited.Free;
+  FFiles.Free;
+  inherited Destroy;
+end;
+
+procedure TLWPTDependencyTrace.Warn(const AMessage: string);
+begin
+  if IsWellFormedTreePath(AMessage) then FWarnings.Add(AMessage)
+  else FWarnings.Add(EscapeTreePath(AMessage));
+end;
+
+function TLWPTDependencyTrace.RepeatsAncestor(const APath: string;
+  const AFragment, AInclude: Boolean): Boolean;
+var
+  Ancestor: Integer;
+  Visit: TLWPTDependencyVisit;
+begin
+  Ancestor := FCurrent;
+  while Ancestor >= 0 do
+  begin
+    Visit := FQueue[Ancestor];
+    if (AFragment = Visit.Fragment) and (AInclude = Visit.IsInclude)
+      and PathsReferToSameObject(APath, Visit.Path)
+      and PathsReferToSameObject(ExtractFileDir(APath), ExtractFileDir(Visit.Path)) then
+      Exit(True);
+    Ancestor := Visit.Parent;
+  end;
+  Result := False;
+end;
+
+procedure TLWPTDependencyTrace.Enqueue(const APath: string; const AFragment, AInclude: Boolean);
+var
+  Key: string;
+begin
+  Key := ParseKey(APath, AFragment, AInclude);
+  if FVisited.IndexOf(Key) >= 0 then Exit;
+  { Keep distinct spellings for relative includes and flag filesystem aliases. }
+  if IsDirSymlinkOrJunction(APath) or IsDirSymlinkOrJunction(ExtractFileDir(APath)) then
+    Warn(FIndex.Display(APath) + ': filesystem alias');
+  FVisited.Add(Key);
+  FFiles.Add(FIndex.Display(APath));
+  { Two names for a file can have different relative includes. Stop
+    only if both the source and its directory recur on this branch. }
+  if RepeatsAncestor(APath, AFragment, AInclude) then
+  begin
+    Warn(FIndex.Display(APath) + ': filesystem alias cycle');
+    Exit;
+  end;
+  if FCount = Length(FQueue) then SetLength(FQueue, FCount * 2 + 16);
+  FQueue[FCount].Parent := FCurrent;
+  FQueue[FCount].Path := APath;
+  FQueue[FCount].Fragment := AFragment;
+  FQueue[FCount].IsInclude := AInclude;
+  Inc(FCount);
+end;
+
+function TLWPTDependencyTrace.Find(var AEdge: TLWPTDependencyEdge; const ADir, AName: string): string;
+var
+  Path: string;
+begin
+  if (Pos('/', AName) = 0) and (Pos('\', AName) = 0) and (Pos(':', AName) = 0) then
+    Path := IncludeTrailingPathDelimiter(ADir) + AName
+  else Path := ResolveStoragePath(ADir, NativePath(AName));
+  AppendUnique(AEdge.Searched, FIndex.Display(ExtractFileDir(Path)));
+  Result := FIndex.FileName(Path);
+end;
+
+function TLWPTDependencyTrace.FindUnit(var AEdge: TLWPTDependencyEdge): string;
+const
+  Extensions: array[0..2] of string = ('.pp', '.pas', '.p');
+var
+  I: Integer;
+  Directory, Ext, Name: string;
+  View: ^TLWPTUnitView;
+  Paths: LWPT.Core.TStringArray;
+begin
+  Name := AEdge.Reference.Name;
+  for Directory in FUnits do
+  begin
+    Result := FIndex.FileName(IncludeTrailingPathDelimiter(Directory) + Name + '.ppu');
+    if Result <> '' then
+    begin
+      AppendUnique(FGraph.Inputs.CompilerInputs, FIndex.Display(Result));
+      Warn('precompiled unit in search path: ' + FIndex.Display(Result));
+      Break;
+    end;
+  end;
+  { FPC still tries .pp before .pas for the explicit file in a uses
+    clause. Its location is relative to the compiler working directory. }
+  if AEdge.Reference.ExplicitPath <> '' then
+  begin
+    for Ext in Extensions do
+    begin
+      Result := Find(AEdge, GetCurrentDir,
+        ChangeFileExt(AEdge.Reference.ExplicitPath, Ext));
+      if Result <> '' then Exit;
+    end;
+    Warn(AEdge.Source + ': explicit unit path not found: '
+      + AEdge.Reference.ExplicitPath);
+  end;
+  View := @FGraph.Inputs.View;
+  for I := 0 to High(View^.Families) do
+    if SameText(Name, View^.Families[I].Name) then
+    begin
+      { The staged forwarding file precedes ordinary response options.
+        Record the directories that decided the family winner. }
+      Paths := FGraph.Inputs.ForwardingPaths;
+      if Length(Paths) = 0 then Paths := View^.Paths;
+      for Directory in Paths do
+      begin
+        if ExpandFileName(Directory) = View^.Families[I].Directory then Break;
+        AppendUnique(AEdge.Searched, DependencyPath(Directory));
+      end;
+      Exit(Find(AEdge, View^.Families[I].Directory, View^.Selection[I]));
+    end;
+  for Directory in FUnits do
+  begin
+    for Ext in Extensions do
+    begin
+      Result := Find(AEdge, Directory, Name + Ext);
+      if Result <> '' then
+      begin
+        if Ext = '.p' then Warn(AEdge.Source + ': mode-specific .p unit');
+        Exit;
+      end;
+    end;
+  end;
+  Result := '';
+end;
+
+function TLWPTDependencyTrace.FindInclude(var AEdge: TLWPTDependencyEdge; const AFrom: string): string;
+const
+  Extensions: array[0..3] of string = ('', '.inc', '.pp', '.pas');
+var
+  Directory, Ext, Name, Local: string;
+begin
+  Result := '';
+  Name := AEdge.Reference.Name;
+  if Name = '' then Exit;
+  Local := ExtractFileDir(AFrom);
+  if Copy(ExtractFileName(Name), 1, 1) = '*' then
+    Name := ExtractFilePath(Name) + ChangeFileExt(ExtractFileName(AEdge.Source),
+      ExtractFileExt(Name));
+  { Try the literal name along the entire path before inferring an extension. }
+  for Ext in Extensions do
+  begin
+    if (Ext <> '') and (ExtractFileExt(Name) <> '') then Break;
+    Result := Find(AEdge, Local, Name + Ext);
+    if Result <> '' then Exit;
+    for Directory in FIncludes do
+    begin
+      Result := Find(AEdge, Directory, Name + Ext);
+      if Result <> '' then Exit;
+    end;
+  end;
+end;
+
+procedure TLWPTDependencyTrace.Follow(const AFrom: string; const ARef: TLWPTReference);
+var
+  Edge: TLWPTDependencyEdge;
+  Full: string;
+begin
+  if not IsWellFormedTreePath(ARef.Name) or ((ARef.ExplicitPath <> '')
+    and not IsWellFormedTreePath(ARef.ExplicitPath)) then
+  begin
+    Warn(FIndex.Display(AFrom) + ': invalid reference spelling');
+    Exit;
+  end;
+  Edge := Default(TLWPTDependencyEdge);
+  Edge.Source := FIndex.Display(AFrom);
+  Edge.Reference := ARef;
+  if ARef.Kind = rkUnit then Full := FindUnit(Edge)
+  else Full := FindInclude(Edge, AFrom);
+  if Full <> '' then
+  begin
+    Edge.Resolved := FIndex.Display(Full);
+    Enqueue(Full, ARef.InUses, ARef.Kind = rkInclude);
+  end
+  else if ARef.Kind = rkInclude then
+    Warn(Edge.Source + ': unresolved include "' + ARef.Name + '"');
+  if FEdges = Length(FGraph.Edges) then SetLength(FGraph.Edges, 16 + FEdges * 2);
+  FGraph.Edges[FEdges] := Edge;
+  Inc(FEdges);
+end;
+
+procedure TLWPTDependencyTrace.Visit(const AVisit: TLWPTDependencyVisit);
+var
+  Refs: TLWPTSourceReferences;
+  Ref: TLWPTReference;
+begin
+  try
+    Refs := FIndex.References(AVisit.Path, AVisit.Fragment, AVisit.IsInclude);
+  except
+    on E: ELWPTPascalAnalysisError do
+    begin
+      Warn(E.Message);
+      Exit;
+    end;
+  end;
+  if Refs.Uncertain <> '' then
+    Warn(DependencyPath(AVisit.Path) + ': ' + Refs.Uncertain);
+  for Ref in Refs.Items do Follow(AVisit.Path, Ref);
+end;
+
+function TLWPTDependencyTrace.Run(const AInputs: TLWPTDependencyInputs): TLWPTDependencyGraph;
+var
+  Path: string;
+  Current: TLWPTDependencyVisit;
+  Next: Integer;
+begin
+  FGraph.Inputs := AInputs;
+  if AInputs.View.Search.DynamicInclude <> '' then
+    Warn('dynamic include search path');
+  if AInputs.View.Search.DynamicUnit <> '' then
+    Warn('dynamic unit search path');
+  if AInputs.Uncertain <> '' then Warn(AInputs.Uncertain);
+  if AInputs.View.Search.Uncertain <> '' then
+    Warn(AInputs.View.Search.Uncertain);
+  for Path in AInputs.View.Paths do
+    if Path <> '' then AppendUnique(FUnits, ExpandFileName(Path));
+  AppendUnique(FIncludes, GetCurrentDir);
+  for Path in AInputs.View.Search.IncludePaths do
+    if Path <> '' then AppendUnique(FIncludes, ExpandFileName(Path));
+  for Path in AInputs.View.Request.Inputs.IncludePaths do
+    if Path <> '' then AppendUnique(FIncludes, ExpandFileName(Path));
+  FCurrent := -1;
+  Enqueue(AInputs.EntryPath, False, False);
+  Next := 0;
+  while Next < FCount do
+  begin
+    { The queue can grow as this source is read. Never retain a pointer
+      into it or recurse on the program's dependency depth. }
+    FCurrent := Next;
+    Current := FQueue[Next];
+    Visit(Current);
+    Inc(Next);
+  end;
+  SetLength(FGraph.Edges, FEdges);
+  FGraph.Files := Strings(FFiles);
+  FGraph.Uncertainties := Strings(FWarnings);
+  Result := FGraph;
+end;
+
+function TLWPTDependencyIndex.Trace(
+  const AInputs: TLWPTDependencyInputs): TLWPTDependencyGraph;
+var
+  Reader: TLWPTDependencyTrace;
+begin
+  Reader := TLWPTDependencyTrace.Create(Self);
+  try
+    Result := Reader.Run(AInputs);
+  finally
+    Reader.Free;
+  end;
+end;
+
+end.

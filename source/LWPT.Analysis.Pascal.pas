@@ -26,6 +26,12 @@ type
     Column: Integer; { one-based byte column }
   end;
   TLWPTPascalTokenArray = array of TLWPTPascalToken;
+  TLWPTPascalDirective = record
+    Name, Operand: string;
+    Following: Char;
+    ConditionalDelta: Integer;
+    IsInclude: Boolean;
+  end;
 
   TLWPTPascalTokenRange = record
     StartToken: Integer;
@@ -79,6 +85,7 @@ function PascalRegionIsExecutable(const AKind: TLWPTPascalRegionKind):
   Boolean;
 function PascalDirectiveWord(const AToken: TLWPTPascalToken;
   out AFollowing: Char): string;
+function ParsePascalDirective(const AToken: TLWPTPascalToken): TLWPTPascalDirective;
 function PascalIncludeDirective(const AToken: TLWPTPascalToken): Boolean;
 { +1 for a directive token that opens a conditional block ($IF, $IFDEF,
   $IFNDEF, $IFOPT), -1 for one that closes it ($ENDIF, $IFEND), and 0 for
@@ -699,27 +706,61 @@ begin
     Result := PascalConditionalDirectiveDelta(FDocument.Tokens[AIndex]);
 end;
 
-function PascalDirectiveWord(const AToken: TLWPTPascalToken;
-  out AFollowing: Char): string;
+function ReadDirective(const AToken: TLWPTPascalToken;
+  out AFollowing: Char; out APosition: Integer): string;
 var
   Directive: string;
-  Position: Integer;
 begin
   Result := '';
   AFollowing := #0;
   if AToken.Kind <> ptDirective then Exit;
   Directive := LowerCase(AToken.Text);
-  if Copy(Directive, 1, 2) = '{$' then Position := 3
-  else if Copy(Directive, 1, 3) = '(*$' then Position := 4
+  if Copy(Directive, 1, 2) = '{$' then APosition := 3
+  else if Copy(Directive, 1, 3) = '(*$' then APosition := 4
   else Exit;
-  while (Position <= Length(Directive)) and (Directive[Position] <= ' ') do
-    Inc(Position);
-  while (Position <= Length(Directive)) and (Directive[Position] in ['a'..'z']) do
+  while (APosition <= Length(Directive)) and (Directive[APosition] <= ' ') do
+    Inc(APosition);
+  while (APosition <= Length(Directive)) and (Directive[APosition] in ['a'..'z']) do
   begin
-    Result := Result + Directive[Position];
-    Inc(Position);
+    Result := Result + Directive[APosition];
+    Inc(APosition);
   end;
-  if Position <= Length(Directive) then AFollowing := Directive[Position];
+  if APosition <= Length(Directive) then AFollowing := Directive[APosition];
+end;
+
+function PascalDirectiveWord(const AToken: TLWPTPascalToken;
+  out AFollowing: Char): string;
+var
+  Position: Integer;
+begin
+  Result := ReadDirective(AToken, AFollowing, Position);
+end;
+
+function IsInclude(const AName: string; const AFollowing: Char): Boolean;
+begin
+  Result := (AName = 'include') or ((AName = 'i') and not (AFollowing in ['+', '-']));
+end;
+
+function ConditionalDelta(const AName: string): Integer;
+begin
+  if (AName = 'if') or (AName = 'ifdef')
+    or (AName = 'ifndef') or (AName = 'ifopt') then Exit(1);
+  if (AName = 'endif') or (AName = 'ifend') then Exit(-1);
+  Result := 0;
+end;
+
+function ParsePascalDirective(const AToken: TLWPTPascalToken): TLWPTPascalDirective;
+var
+  Position, Last: Integer;
+begin
+  Result := Default(TLWPTPascalDirective);
+  Result.Name := ReadDirective(AToken, Result.Following, Position);
+  if Result.Name = '' then Exit;
+  Last := Length(AToken.Text) - 1;
+  if AToken.Text[1] = '(' then Dec(Last);
+  Result.Operand := Trim(Copy(AToken.Text, Position, Last - Position + 1));
+  Result.IsInclude := IsInclude(Result.Name, Result.Following);
+  Result.ConditionalDelta := ConditionalDelta(Result.Name);
 end;
 
 function PascalIncludeDirective(const AToken: TLWPTPascalToken): Boolean;
@@ -728,22 +769,15 @@ var
   Following: Char;
 begin
   Word := PascalDirectiveWord(AToken, Following);
-  Result := (Word = 'include') or ((Word = 'i') and not (Following in ['+', '-']));
+  Result := IsInclude(Word, Following);
 end;
 
 function PascalConditionalDirectiveDelta(const AToken: TLWPTPascalToken):
   Integer;
 var
-  DirectiveWord: string;
   Following: Char;
 begin
-  Result := 0;
-  DirectiveWord := PascalDirectiveWord(AToken, Following);
-  if (DirectiveWord = 'if') or (DirectiveWord = 'ifdef')
-    or (DirectiveWord = 'ifndef') or (DirectiveWord = 'ifopt') then
-    Result := 1
-  else if (DirectiveWord = 'endif') or (DirectiveWord = 'ifend') then
-    Result := -1;
+  Result := ConditionalDelta(PascalDirectiveWord(AToken, Following));
 end;
 
 function TLWPTPascalStructureParser.ExtendConditionalBody(

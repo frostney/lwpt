@@ -9,9 +9,12 @@ interface
 
 uses
   Classes,
+  SysUtils,
 
   LWPT.BuildRequest,
-  LWPT.CompilerRegistry;
+  LWPT.CompilerRegistry,
+  LWPT.Core,
+  LWPT.Manifest;
 
 function TestRelativePath(const AProjectRoot, ATestPath: string): string;
 function CacheUnavailableDiagnostic(const AExceptionClass,
@@ -30,6 +33,10 @@ function CmdTest(const AManifestPath: string;
 function ListTests(const AManifestPath: string;
   const ASelectors: TStrings; const AJSON: Boolean): Integer;
 
+procedure ChooseRunnableTests(const AManifest: TManifest; const AProjectRoot: string;
+  const ASelectors: TStrings; const ADiscovered, ATests: TStringList);
+function TestUnitPaths(const AManifest: TManifest): TStringArray;
+
 implementation
 
 uses
@@ -37,7 +44,6 @@ uses
   BaseUnix,
   {$ENDIF}
   Process,
-  SysUtils,
 
   LWPT.Analysis.JSON,
   LWPT.BuildCache,
@@ -46,9 +52,7 @@ uses
   LWPT.Command.Common,
   LWPT.Command.Selection,
   LWPT.CompilerDriver,
-  LWPT.Core,
   LWPT.GitIgnore,
-  LWPT.Manifest,
   LWPT.Observability,
   LWPT.ProcessRunner,
   LWPT.ProcessTree,
@@ -310,36 +314,8 @@ begin
 end;
 
 function TestRelativePath(const AProjectRoot, ATestPath: string): string;
-var
-  Prefix: string;
-  {$IFDEF MSWINDOWS}
-  RootBytes, NameBytes: RawByteString;
-  {$ENDIF}
 begin
-  {$IFDEF UNIX}
-  Prefix := IncludeTrailingPathDelimiter(AProjectRoot);
-  { ExtractRelativePath can drop a prefix ending in a literal backslash on
-    Unix and compares directory names without case. Walk back only as far
-    as a sibling unit root needs and keep the actual filename bytes. }
-  Result := '';
-  while (Length(Prefix) > 1) and (Copy(ATestPath, 1, Length(Prefix)) <> Prefix) do
-  begin
-    Delete(Prefix, Length(Prefix), 1);
-    SetLength(Prefix, LastDelimiter('/', Prefix));
-    Result := Result + '../';
-  end;
-  Result := Result + Copy(ATestPath, Length(Prefix) + 1, MaxInt);
-  {$ELSE}
-  { Work on UTF-8 bytes so a trail byte in a native multi-byte name
-    can never be mistaken for a path separator by the RTL. }
-  RootBytes := UTF8Encode(UnicodeString(AProjectRoot));
-  NameBytes := UTF8Encode(UnicodeString(ATestPath));
-  SetCodePage(RootBytes, DefaultSystemCodePage, False);
-  SetCodePage(NameBytes, DefaultSystemCodePage, False);
-  Prefix := IncludeTrailingPathDelimiter(RootBytes);
-  Result := string(UTF8Decode(CanonicalTreeHashPath(
-    ExtractRelativePath(Prefix, NameBytes), PathDelim)));
-  {$ENDIF}
+  Result := ProjectRelativePath(AProjectRoot, ATestPath);
 end;
 
 procedure SelectTestFiles(const AProjectRoot: string;
@@ -2117,6 +2093,23 @@ begin
   end;
 end;
 
+function TestUnitPaths(const AManifest: TManifest): TStringArray;
+const
+  TESTS_SUPPORT_DIR = 'tests/support';
+var
+  N: Integer;
+begin
+  N := Length(AManifest.Units);
+  Result := Copy(AManifest.Units, 0, N);
+  SetLength(Result, N + 1);
+  Result[N] := ResolveModulesDir(AManifest);
+  if DirectoryExists(TESTS_SUPPORT_DIR) then
+  begin
+    SetLength(Result, N + 2);
+    Result[N + 1] := TESTS_SUPPORT_DIR;
+  end;
+end;
+
 { Discovery on Windows needs the exact entry names until both ignore
   and selection rules have run. Convert only the selected paths back to
   the runner's native code page before any compiler or worker starts.
@@ -2204,44 +2197,21 @@ end;
 
 function ListTests(const AManifestPath: string;
   const ASelectors: TStrings; const AJSON: Boolean): Integer;
-{$IFDEF MSWINDOWS}
 var
-  AnsiPage, FilePage, RTLPage, OutputPage: TSystemCodePage;
+  Query: TLWPTQueryEncoding;
   ManifestPath: UnicodeString;
-  Selectors: TStringList;
-  i: Integer;
+  Selectors: TStrings;
 begin
-  { The foreground listing has no workers. Keep the RTL path conversions
-    and redirected output in UTF-8 until recursive discovery has finished.
-    Capture the original command line in its incoming code page. }
-  ManifestPath := UnicodeString(AManifestPath);
-  AnsiPage := DefaultSystemCodePage;
-  FilePage := DefaultFileSystemCodePage;
-  RTLPage := DefaultRTLFileSystemCodePage;
-  OutputPage := GetTextCodePage(Output);
-  Selectors := TStringList.Create;
+  Query := TLWPTQueryEncoding.Create;
   try
-    if Assigned(ASelectors) then
-      for i := 0 to ASelectors.Count - 1 do
-        Selectors.Add(AnsiToUtf8(ASelectors[i]));
-    SetMultiByteConversionCodePage(CP_UTF8);
-    SetMultiByteFileSystemCodePage(CP_UTF8);
-    SetMultiByteRTLFileSystemCodePage(CP_UTF8);
-    SetTextCodePage(Output, CP_UTF8);
+    ManifestPath := UnicodeString(AManifestPath);
+    Selectors := Query.Arguments(ASelectors);
+    Query.Enter;
     Result := WriteTestList(string(ManifestPath), Selectors, AJSON);
   finally
-    SetTextCodePage(Output, OutputPage);
-    SetMultiByteRTLFileSystemCodePage(RTLPage);
-    SetMultiByteFileSystemCodePage(FilePage);
-    SetMultiByteConversionCodePage(AnsiPage);
-    Selectors.Free;
+    Query.Free;
   end;
 end;
-{$ELSE}
-begin
-  Result := WriteTestList(AManifestPath, ASelectors, AJSON);
-end;
-{$ENDIF}
 
 function CmdTest(const AManifestPath: string;
   const AJobs, ABail: Integer; const AVerbose, AInventory: Boolean;
@@ -2256,8 +2226,6 @@ function RunTests(const AManifestPath: string;
   const ASelectors: TStrings;
   const ACompilerHost: TLWPTCompilerHost; const AUseCache: Boolean;
   const AReport: TLWPTTestReport): Integer;
-const
-  TESTS_SUPPORT_DIR = 'tests/support';
 var
   Man: TManifest;
   DiscoveredTests, Tests: TStringList;
@@ -2358,22 +2326,7 @@ begin
         end;
 
     ModulesRoot := ResolveModulesDir(Man);
-    SetLength(UnitPaths, 0);
-    for i := 0 to High(Man.Units) do
-    begin
-      n := Length(UnitPaths);
-      SetLength(UnitPaths, n + 1);
-      UnitPaths[n] := Man.Units[i];
-    end;
-    n := Length(UnitPaths);
-    SetLength(UnitPaths, n + 1);
-    UnitPaths[n] := ModulesRoot;
-    if DirectoryExists(TESTS_SUPPORT_DIR) then
-    begin
-      n := Length(UnitPaths);
-      SetLength(UnitPaths, n + 1);
-      UnitPaths[n] := TESTS_SUPPORT_DIR;
-    end;
+    UnitPaths := TestUnitPaths(Man);
 
       if Tests.Count = 0 then
       begin
