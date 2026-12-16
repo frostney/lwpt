@@ -2037,7 +2037,7 @@ begin
         and the binding of unqualified names. Only reorder on request. }
       if ASortUses then FormatUsesInLines(Lines, Source, ResultLines)
       else ResultLines.Assign(Lines);
-      if ResultLines.Text = Lines.Text then
+      if (not ASortUses) or (ResultLines.Text = Lines.Text) then
         Source.Rebind(ResultLines)
       else
       begin

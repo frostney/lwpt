@@ -107,10 +107,14 @@ and stay unqualified.
 
 The formatter applies the following rules.
 
-- Trailing whitespace stripped.
-- Line endings normalised to LF.
+- Capitalise the first letter of eligible routine names and matching
+  unqualified identifiers. Leave external declarations out of the name map.
+- Prefix eligible parameters with `A` under the scoping rules below.
+- Remove stray spaces before `;`, `)` and `,` except after tabs, `(` and `,`.
 - With `sort-uses = true`, group eligible uses clauses and alphabetise within groups.
-- Identifier casing for declared types (auto-cased to declared form).
+
+Use LF and remove trailing whitespace when editing. The formatter does
+not enforce either preference on an otherwise unchanged file.
 
 **Comments, compiler directives, and string literals are never rewritten.** Every pass reads the file through the same mode-aware tokenizer as `lwpt health` and `lwpt duplication`, and rewrites whole code tokens only. Prose inside `{ … }`, `(* … *)`, or `//` that happens to begin with `function`, `procedure`, or `uses` is left alone, and a rename never touches a comment, directive, or string that mentions the old name. Comment nesting follows the file's own `{$mode}` and `{$modeswitch nestedcomments}` directives; with neither, comments nest as in FPC's default mode. A mode chosen only on the command line or in an include file is not seen, and a mode directive counts wherever it appears, even inside a conditional branch the build does not take. A file that is not lexically valid (an unterminated comment, or a string whose closing quote is not on its line) is left untouched. The formatter applies that string rule even inside a conditional branch the build does not take, where FPC tolerates such text. `lwpt health` and `lwpt duplication` keep reading those strings on to their closing quote. `lwpt format` names it and the reason. `lwpt format --check` counts it as a file it could not check and exits non-zero, because it cannot vouch for the file's formatting. An InstantFPC script's leading `#!` line is skipped.
 
@@ -139,7 +143,7 @@ Two known limits err on the side of leaving a parameter as it is:
 
 Parameter renaming is heuristic and token-based; a move to syntax-tree-based renaming is tracked separately.
 
-**Even with sorting enabled, the sorting pass skips a uses clause that carries a compiler directive or a comment.** Reordering across `{$IFDEF}` would change which units a build sees, and a comment inside a uses clause exists to pin a position — see the `cthreads, { must come first so TThread has a driver }` clauses in the test programs. The formatter therefore treats any clause containing `{$…}`, `//`, `{ … }`, or `(* … *)` as author-owned and emits it verbatim; grouping and alphabetisation are on you in those clauses. A clause that no semicolon closes before the next declaration or the end of the file, or that has more code after its semicolon on the same line, is also emitted as written, as is one whose unit entry spans lines. Entries are split at comma tokens, so a comma inside an `in 'path'` string stays in its entry. Sorting can change which unit a name resolves to when two units declare it; such a clause needs a comment to pin its order. Everything else the formatter does (trailing whitespace, line endings, identifier casing) still applies to the rest of the file.
+**Even with sorting enabled, the sorting pass skips a uses clause that carries a compiler directive or a comment.** Reordering across `{$IFDEF}` would change which units a build sees, and a comment inside a uses clause exists to pin a position — see the `cthreads, { must come first so TThread has a driver }` clauses in the test programs. The formatter therefore treats any clause containing `{$…}`, `//`, `{ … }`, or `(* … *)` as author-owned and emits it verbatim; grouping and alphabetisation are on you in those clauses. A clause that no semicolon closes before the next declaration or the end of the file, or that has more code after its semicolon on the same line, is also emitted as written, as is one whose unit entry spans lines. Entries are split at comma tokens, so a comma inside an `in 'path'` string stays in its entry. Sorting can change which unit a name resolves to when two units declare it; such a clause needs a comment to pin its order. The naming and punctuation passes still apply elsewhere in the file.
 
 What the formatter does *not* do (today):
 
