@@ -86,21 +86,6 @@ begin
   end;
 end;
 
-function Revision(const ARef: string; out ASHA: string): Boolean;
-var
-  C: Char;
-begin
-  Result := False;
-  if (ARef = '') or (ARef[1] = '-') then Exit;
-  if not LocalGit(['rev-parse', '--verify', '--end-of-options', ARef + '^{commit}'],
-    ASHA) then Exit;
-  ASHA := Trim(ASHA);
-  if not (Length(ASHA) in [40, 64]) then Exit;
-  for C in ASHA do
-    if not (C in ['0'..'9', 'a'..'f']) then Exit;
-  Result := True;
-end;
-
 function ParseDiff(const AData: string; var AChanges: TLWPTChanges;
   const AUntracked: Boolean): Boolean;
 var
@@ -167,11 +152,11 @@ begin
   Result := Default(TLWPTChanges);
   Result.FromGit := True;
   Result.Fallback := 'base revision is unavailable';
-  if not Revision(ABase, Base) then Exit;
+  if not GitRevision('.', ABase, Base) then Exit;
   if AHead <> '' then
   begin
     Result.Fallback := 'head revision is unavailable';
-    if not Revision(AHead, Head) or not Revision('HEAD', Current) then Exit;
+    if not GitRevision('.', AHead, Head) or not GitRevision('.', 'HEAD', Current) then Exit;
     Result.Fallback := 'head must match a clean checkout';
     if (Head <> Current) or not LocalGit(['-c', 'core.fsmonitor=false',
       'status', '--porcelain=v1', '-z', '--untracked-files=all',
