@@ -2,17 +2,9 @@
 
 ## Executive Summary
 
-LWPT is pre-1.0. Frozen verification checks generated compiler paths
-in the current source. Existing v3 projects need an offline migration
-to v4. The release candidate still needs the
-[sign-off checks](#sign-off-still-required) below. This is the proposal for
-[#248](https://github.com/frostney/lwpt/issues/248). It describes the
-interfaces a project can test now and the decisions still needed for 1.0.
-Use the documentation shipped with your CLI version.
-
-A useful compatibility test starts with a project that already works. Can
-someone clone it on a supported target, compile the same program, verify
-the committed dependency state without changing it, and restore it offline?
+- LWPT is pre-1.0. The current source checks compiler search paths during frozen verification.
+- Projects with v3 locks can migrate offline to v4 while preserving locked versions.
+- [Sign-off](#sign-off-still-required) still requires release-candidate evidence for [#248](https://github.com/frostney/lwpt/issues/248).
 
 ## What a project owns
 
@@ -25,9 +17,10 @@ the committed dependency state without changing it, and restore it offline?
   does not reserve its meaning.
 - `[package].units` lists the project's unit roots in order.
   `[dependencies]` supplies consumers. `[dev-dependencies]` supplies the
-  declaring project's development tools. The root and its discovered
-  workspaces install both sections. A package consumed as an ordinary
-  dependency contributes only its regular dependencies. See
+  declaring project's development tools. The root and its selected
+  workspace members install both sections. If an explicit dependency
+  replaces a discovered member with another directory, that member's
+  development tools stay out of the graph. See
   [dependency scope](../user/consumer-guide.md#choose-who-needs-a-package).
   The resolver needs
   one compatible resolution per package name. A local path still needs
@@ -37,8 +30,7 @@ the committed dependency state without changing it, and restore it offline?
   (including locked registry proofs) at the configured paths. For
   [platform-specific units](../user/build-system.md#platform-specific-units)
   also commit the generation under `.lwpt/variants/` named in the response
-  file. Put those unit families outside the working directory and the main
-  program's directory when using plain FPC. If you keep
+  file. Follow the linked layout rules when using plain FPC. If you keep
   a generated `AGENTS.md` region, regenerate it with `lwpt agents` and
   review the change. Keep hand-written instructions outside that region.
 - Keep a single visible provider for each unit and include name on the
@@ -53,7 +45,7 @@ the committed dependency state without changing it, and restore it offline?
 The current lock schema is **v4**. Preserve locked identities, revisions,
 archive hashes and registry proofs when upgrading. `computedHash` covers the
 installed tree with the framed v4 digest. The
-[lockfile description](./architecture.md) and
+[lockfile description](./architecture.md#lockfile-schema-v4) and
 [ADR-0052](../adr/0052-lockfile-schema-v4-framed-tree-digest.md) describe
 which bytes the two hashes cover.
 
@@ -143,10 +135,10 @@ does not exercise the installed binary.
    unambiguous program with `fpc @lwpt.cfg main.pas` before invoking LWPT,
    then run the corresponding LWPT build and tests.
 2. Check the migration, frozen-source, registry restore and unit-variant
-   suites listed in the [test inventory](./testing.md). Exercise failed
+   suites listed in the [test inventory](./testing.md#test-inventory). Exercise failed
    writes and interrupted publication as well as the successful path.
 3. Audit the command inventory, manifest validation, machine reports and
-   [decisions](../README.md) against the release candidate. Decide how to
+   [decisions](../README.md#decision-records) against the release candidate. Decide how to
    handle duplicate unit providers and unversioned JSON. Record exclusions
    or resolve incompatible plans before promising 1.x support.
 4. Run release readiness on the exact candidate commit on `main`, including

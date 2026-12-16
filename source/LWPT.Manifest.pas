@@ -1713,8 +1713,7 @@ begin
         others (a parallel directory tree, fixture, etc, that happened
         to match the glob but doesn't carry a manifest). }
       RelPath := Candidates[i];
-      CandidateDir := IncludeTrailingPathDelimiter(ABaseDir)
-        + StringReplace(RelPath, '/', DirectorySeparator, [rfReplaceAll]);
+      CandidateDir := IncludeTrailingPathDelimiter(ABaseDir) + NativePath(RelPath);
       Manifest := IncludeTrailingPathDelimiter(CandidateDir) + MANIFEST_FILE;
       if not FileExists(Manifest) then Continue;
 

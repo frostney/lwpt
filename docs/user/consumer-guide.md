@@ -313,8 +313,10 @@ tool used only when developing the project. Both sections accept the same
 sources, version constraints and file filters. Each name can occur only
 once across them, even with different capitalization.
 
-A local install includes both sections of the root and every workspace
-discovered by the root. Every package brings its regular dependencies, even
+A local install includes both sections of the root and each selected
+workspace member. An explicit dependency on a different directory under
+the same name replaces the discovered member and leaves its development
+tools out. Every package brings its regular dependencies, even
 when that package is a test tool. A package you consume does not bring its
 own test tools. Two local packages that require incompatible versions still
 conflict. The project has one version per name and one `lwpt.cfg`.
@@ -426,24 +428,20 @@ local and CI binaries. The 0.11.0 release pinned in the Actions example
 predates this check. Regenerate and compare the paths separately on that
 release, or use a build with the check.
 
-Run `lwpt install --frozen` in CI to check that `lwpt.cfg` still describes
-the declared unit and include paths in order. A missing, reordered or
-out-of-date file fails the check even when the lock is current. LF and CRLF
-checkouts work. After reviewing the manifest and lock, run
-`lwpt install --offline` with the committed archives, proofs and local
-sources. Review the generated file, repeat the check, then commit it.
-For [platform-specific units](./build-system.md#platform-specific-units),
-also commit the directory under `.lwpt/variants/` named in the file.
-Restore missing archives and proofs from version control before an offline
-install. Project install hooks run even in frozen mode.
+Run `lwpt install --frozen` in CI. If it reports a missing or stale
+response file, review the manifest and lock. Restore any missing archives
+and proofs from version control, then run `lwpt install --offline` with
+the local sources available. Review the generated file, repeat the check
+and commit it. Include any referenced
+[platform-specific units](./build-system.md#platform-specific-units).
+Project install hooks run even in frozen mode.
 
-A program with no build-specific flags or hooks can use
-`fpc @lwpt.cfg main.pas` directly. Give each unit one visible provider on
-your target. Keep platform-specific families out of both the current
-directory and the main program's directory when using FPC directly.
-With duplicate names across project directories, plain FPC
-and LWPT can pick different files. See the
-[draft compatibility contract](../contributor/compatibility.md).
+With the default filename, a program with no build-specific flags or
+hooks can use `fpc @lwpt.cfg main.pas` directly. For
+`cfg-file = "custom.cfg"`, run `fpc @custom.cfg main.pas` instead.
+Older custom files may need a one-time offline refresh of their header.
+See the [comparison rules](../contributor/compatibility.md#reading-and-restoring-generated-state)
+and the [limits on duplicate unit names](../contributor/compatibility.md#what-a-project-owns).
 
 ## Upgrade from LWPT 0.7.0 or earlier
 

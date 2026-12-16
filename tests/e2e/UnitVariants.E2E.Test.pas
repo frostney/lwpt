@@ -273,6 +273,14 @@ begin
   Stale('');
   Succeed(['install', '--offline']);
   Succeed(['install', '--frozen']);
+  Expect<Integer>(Pos('@' + FName + '.cfg', ReadBinaryFile(Config))).ToBe(0);
+  Expect<Boolean>(DeleteFile(FRoot + '/' + FName + '.cfg')).ToBe(True);
+  UnitSource('lib/', 'Greeting', '', '77');
+  Code := RunChildCommand(FRoot, TestCompilerExecutable,
+    ['@custom.cfg', '-B', 'main.pas'], Output);
+  if Code <> 0 then WriteLn(Output);
+  Expect<Integer>(Code).ToBe(0);
+  RunApp('main', '77');
   Save(Fresh);
   Stale(Fresh);
 end;
