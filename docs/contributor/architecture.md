@@ -5,7 +5,7 @@ How LWPT is shaped: the through-line that ties every subcommand to the manifest,
 ## Executive Summary
 
 - **The package manager is the foundation.** `lwpt install` resolves the dependency graph and writes `lwpt.cfg`; every other subcommand consumes that same cfg. The manifest (`lwpt.toml`) is the single source of truth.
-- **Zero-install by default.** `.lwpt/modules/` (extracted) and `.lwpt/archives/` (verification) are committed; a fresh clone is buildable with `fpc @lwpt.cfg` before `lwpt install` is ever run. See [ADR-0002](../adr/0002-lwpt-namespace-zero-install.md).
+- **Zero-install by default.** `.lwpt/modules/` (extracted) and `.lwpt/archives/` (verification) are committed; a fresh clone is buildable with `fpc @lwpt.cfg <program>.pas` before `lwpt install` is ever run. See [ADR-0002](../adr/0002-lwpt-namespace-zero-install.md). See the [starter program](../user/consumer-guide.md#scaffold-a-cli-with-a-native-test) for a runnable example.
 - **Dependency downloads are reused without weakening zero-install.** Verified
   archive bytes are admitted once into a per-user immutable SHA-256 store, then
   copied atomically back into each project's authoritative committed archive

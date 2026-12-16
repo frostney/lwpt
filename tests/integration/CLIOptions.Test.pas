@@ -742,7 +742,7 @@ begin
   Expect<Boolean>(R.TimedOut).ToBe(False);
   Expect<Boolean>(R.ExitCode <> 0).ToBe(True);
   Expect<string>(R.Stdout).ToBe('');
-  Expect<Boolean>(Pos('--silent requires --yes or --adopt for '
+  Expect<Boolean>(Pos('--silent requires --yes, --adopt or --from for '
     + 'non-interactive init', R.Stderr) > 0).ToBe(True);
   Expect<Integer>(CountOccurrences(R.Stderr,
     CompletionPrefix('init', 'failed after '))).ToBe(1);
