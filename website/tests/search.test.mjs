@@ -38,11 +38,25 @@ test('filenames with double hyphens do not add options', async () => {
     assert.equal(optionSearch(word), undefined)
 })
 
+test('paths and quoted arguments cannot introduce extra requested options', async () => {
+  for (const query of [
+    'test --report=--ci/results.json', 'test --report="--ci/results.json"',
+    'test --report="--ci\\results.json"', 'test --report "build/results --ci (1).json"',
+    'test --report="--output (local).json"', "test --report '--logs (old).json'",
+    "test --report='--output'", 'test --report --ci/results.json', 'test --report --ci\\results.json',
+    'test --report "--output(1).json"', 'test --report="--ci/results.json" --watch',
+  ])
+    assert.equal((await results(query, [...notes, guide]))[0], guide.url, query)
+  for (const value of ['--ci/results.json', '--ci\\results.json', '"build/results --ci (1).json"', '--ci/--bad.txt',
+    '--ci+stats.json', '--output(1).json'])
+    assert.equal(optionSearch(value), undefined, value)
+})
+
 test('a slash between options preserves both names in the index', async () => {
   const reference = { title: 'Architecture', url: '/docs/contributor/architecture/',
     content: 'Verify with --key-id/--public-key.' }
   const prose = { title: 'Public key', url: '/docs/user/keys/', content: 'The public key' }
-  for (const query of ['--public-key', '--key-id --public-key'])
+  for (const query of ['--public-key', '--key-id --public-key', '--key-id/--public-key', '"--public-key"'])
     assert.equal((await results(query, [prose, reference]))[0], reference.url)
 })
 
