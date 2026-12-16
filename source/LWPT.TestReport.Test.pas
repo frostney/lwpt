@@ -5,6 +5,7 @@ program LWPT.TestReport.Test;
 uses
   SysUtils,
 
+  LWPT.Command.Testing,
   LWPT.TestReport,
   TestingPascalLibrary,
   Tests.Scratch;
@@ -15,6 +16,7 @@ type
     procedure SetupTests; override;
     procedure TestWorkerResults;
     procedure TestPathEncoding;
+    procedure TestConcurrentDestinations;
   end;
 
 procedure TLWPTReportProjection.TestWorkerResults;
@@ -44,6 +46,47 @@ begin
   end;
 end;
 
+procedure TLWPTReportProjection.TestConcurrentDestinations;
+var
+  Root, Path, Original, Published: string;
+  First, Other: TLWPTTestReport;
+  Rejected: Boolean;
+begin
+  Root := CreateScratchRoot('concurrent-reports');
+  Original := GetCurrentDir;
+  Path := ExpandFileName(Root + '/shared.json');
+  First := nil;
+  Other := nil;
+  try
+    First := TLWPTTestReport.Create(Path);
+    First.Publish(0);
+    FreeAndNil(First);
+    ForceDirectories(Root + '/other');
+    First := TLWPTTestReport.Create(Path);
+    SetCurrentDir(Root + '/other');
+    Expect<Boolean>(Original <> GetCurrentDir).ToBe(True);
+    Other := TLWPTTestReport.Create(Path);
+    SetCurrentDir(Original);
+    First.Session := 'first';
+    Other.Session := 'other';
+    First.Publish(0);
+    Published := ReadBinaryFile(Path);
+    Rejected := False;
+    try
+      Other.Publish(0);
+    except
+      on E: Exception do Rejected := Pos('--report', E.Message) > 0;
+    end;
+    Expect<Boolean>(Rejected).ToBe(True);
+    Expect<string>(ReadBinaryFile(Path)).ToBe(Published);
+  finally
+    SetCurrentDir(Original);
+    First.Free;
+    Other.Free;
+    RecursiveDelete(Root);
+  end;
+end;
+
 procedure TLWPTReportProjection.TestPathEncoding;
 const
   Utf8Name = 'src/'#$E8#$A1#$A8'data.Test.pas';
@@ -69,7 +112,9 @@ begin
       Name := Utf8Name;
     {$ENDIF}
       Report.Select(1);
-      Report.Prepare(0, Name);
+      Name := StringReplace(Name, '/', DirectorySeparator, [rfReplaceAll]);
+      Report.Prepare(0, TestRelativePath(Root,
+        IncludeTrailingPathDelimiter(Root) + Name));
       Report.RecordJob(0, '', tjsRunFailed, True, 7);
       Report.Publish(1);
     {$IFDEF MSWINDOWS}
@@ -89,6 +134,7 @@ end;
 procedure TLWPTReportProjection.SetupTests;
 begin
   Test('keep an observed process result when cleanup fails', TestWorkerResults);
+  Test('two checkouts cannot replace the same previous result', TestConcurrentDestinations);
   Test('encode native path bytes before escaping JSON', TestPathEncoding);
 end;
 

@@ -50,6 +50,9 @@ implementation
 uses
   {$IFDEF UNIX}
   BaseUnix,
+  Unix,
+  {$ELSE}
+  Windows,
   {$ENDIF}
   Classes,
   SysUtils,
@@ -186,7 +189,7 @@ procedure TLWPTTestReport.ProtectState(const AManifest: TManifest);
   begin
     Index := Length(FProtected);
     SetLength(FProtected, Index + 1);
-    FProtected[Index] := ResolveProjectPath(FProjectRoot, APath);
+    FProtected[Index] := ResolveStoragePath(FProjectRoot, APath);
   end;
 
 begin
@@ -390,10 +393,33 @@ begin
   end;
 end;
 
+{ Serialize the compare-and-replace at the destination. An absolute
+  report may be shared by runs from different project roots. }
+function LockReport(const APath: string): THandle;
+begin
+  {$IFDEF UNIX}
+  Result := OpenProtectedDescriptor(APath, O_RDONLY or O_NONBLOCK);
+  if Result >= 0 then
+  begin
+    if FpFlock(Result, LOCK_EX or LOCK_NB) = 0 then Exit;
+    FpClose(Result);
+  end;
+  {$ELSE}
+  { Windows cannot replace a file held open without delete sharing.
+    Reserve an adjacent name exclusively. The kernel releases it on
+    process exit, including an interrupted publication. }
+  Result := Windows.CreateFileW(PWideChar(WindowsExtendedPath(
+    APath + '.' + PROGRAM_NAME + '-publishing')), GENERIC_WRITE, 0,
+    nil, CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY or FILE_FLAG_DELETE_ON_CLOSE, 0);
+  if Result <> THandle(INVALID_HANDLE_VALUE) then Exit;
+  {$ENDIF}
+  raise ELWPTError.CreateFmt('--report cannot lock "%s" for replacement', [APath]);
+end;
+
 procedure TLWPTTestReport.Publish(const AExitCode: Integer);
 var
   Contents: RawByteString;
-  Lock: TObject;
+  Lock: THandle;
   Stream: TLWPTProtectedFileStream;
   Staged: string;
   Published: Boolean;
@@ -411,10 +437,10 @@ begin
     finally
       Stream.Free;
     end;
-    Lock := nil;
+    Lock := THandle(-1);
     try
       if FPrevious <> '' then
-        Lock := AcquireBuildCoordinationLock(FProjectRoot);
+        Lock := LockReport(FPath);
       CheckProjectPaths;
       CheckDestination(False);
       if FPrevious <> '' then Published := AtomicReplaceFile(Staged, FPath)
@@ -430,7 +456,7 @@ begin
       if not Published then
         raise ELWPTError.CreateFmt('cannot publish test report at "%s"', [FPath]);
     finally
-      Lock.Free;
+      if Lock <> THandle(-1) then FileClose(Lock);
     end;
   finally
     if LongPathFileExists(Staged) then LongPathDeleteFile(Staged);

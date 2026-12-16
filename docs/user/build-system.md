@@ -124,6 +124,8 @@ For example, a run stopped by a program returning 17 can produce this file.
 
 - `status` is `passed`, `failed` or `void`. `exitCode` is the command result.
   `voidedInput` names the input that invalidated a run, otherwise it is null.
+  Unix names keep literal backslashes. For a name with invalid UTF-8, the
+  diagnostic spells non-printable bytes and backslashes as `\xhh`.
   `commandError` identifies a failed phase such as `manifest`, `selection`,
   `pretest`, `inventory` or `posttest`. It is null for ordinary test failures.
   `session` is null if execution stopped before session creation.

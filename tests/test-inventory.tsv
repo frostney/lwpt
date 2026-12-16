@@ -69,7 +69,7 @@ program	*	source/LWPT.SHA1.Test.pas	1	2
 program	*	source/LWPT.TestArtifactSet.Test.pas	1	9
 program	windows/*	source/LWPT.TestArtifactSet.Test.pas	1	7
 program	*	source/LWPT.TestInventory.Test.pas	1	7
-program	*	source/LWPT.TestReport.Test.pas	1	2
+program	*	source/LWPT.TestReport.Test.pas	1	3
 program	*	source/LWPT.Manifest.Schema.Test.pas	1	8
 program	*	source/LWPT.ManifestEdit.Test.pas	5	31
 program	*	source/LWPT.Observability.Test.pas	1	6

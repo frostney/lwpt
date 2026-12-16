@@ -14,9 +14,6 @@ uses
 
   fpjson,
   jsonparser,
-  {$IFDEF MSWINDOWS}
-  LWPT.Core,
-  {$ENDIF}
   TestingPascalLibrary,
   Tests.LwptSubprocess,
   {$IFDEF MSWINDOWS}
@@ -179,10 +176,29 @@ begin
   Run := RunLwpt(['test', '--jobs=1', '--bail=0', '--report', Report], FRoot);
   CheckReport(Run, 1);
   Expect<string>(FDocument.GetPath('status').AsString).ToBe('void');
-  Expect<Boolean>(FDocument.GetPath('voidedInput').AsString <> '').ToBe(True);
+  Expect<string>(FDocument.GetPath('voidedInput').AsString).ToBe(Third);
   Expect<Integer>(FDocument.GetPath('failedPaths').Count).ToBe(0);
   CheckJob(0, First, 'run-failed');
   CheckJob(2, Third, 'void');
+  {$IFDEF UNIX}
+  WriteTextFile(FRoot + '/' + Third, Good);
+  WriteTextFile(FRoot + '/' + Second,
+    'program Edit; var f: Text; begin Assign(f, ''x\y.inc''); '
+    + 'Rewrite(f); WriteLn(f, ''edited''); Close(f); end.');
+  Run := RunLwpt(['test', '--jobs=1', '--report', Report, Second, Third], FRoot);
+  Expect<Integer>(FpUnlink(PChar(FRoot + '/x\y.inc'))).ToBe(0);
+  CheckReport(Run, 1);
+  Expect<string>(FDocument.GetPath('voidedInput').AsString).ToBe('x\y.inc');
+  {$IFDEF LINUX}
+  WriteTextFile(FRoot + '/' + Second,
+    'program Edit; var f: Text; begin Assign(f, ''x''#255''.inc''); '
+    + 'Rewrite(f); WriteLn(f, ''edited''); Close(f); end.');
+  Run := RunLwpt(['test', '--jobs=1', '--report', Report, Second, Third], FRoot);
+  Expect<Integer>(FpUnlink(PChar(FRoot + '/x'#255'.inc'))).ToBe(0);
+  CheckReport(Run, 1);
+  Expect<string>(FDocument.GetPath('voidedInput').AsString).ToBe('x\xff.inc');
+  {$ENDIF}
+  {$ENDIF}
 end;
 
 procedure TLWPTTestReports.TestPublication;
@@ -281,6 +297,13 @@ begin
   Reject(FTool + '.cfg');
   Reject('.' + FTool + '/install.lock');
   WriteTextFile(FManifest, Project + '[' + FTool + ']'#10
+    + 'modules-dir = "~/vendor"'#10'archives-dir = "~/archives"'#10
+    + 'tmp-dir = "~/tmp"'#10'cfg-file = "~/project.cfg"'#10);
+  Run := RunLwpt(['test', '--report', 'home/vendor/result.json'], FRoot,
+    ['HOME=' + FRoot + '/home']);
+  Expect<Boolean>(Pos('--report', Run.Stderr) > 0).ToBe(True);
+  Expect<Boolean>(FileExists(FRoot + '/home/vendor/result.json')).ToBe(False);
+  WriteTextFile(FManifest, Project + '[' + FTool + ']'#10
     + 'modules-dir = "vendor"'#10'archives-dir = "archives"'#10
     + 'tmp-dir = "tmp"'#10'cfg-file = "project.cfg"'#10);
   Reject('vendor/report.json');
@@ -299,8 +322,8 @@ begin
     Proc.Executable := SysUtils.GetEnvironmentVariable('COMSPEC');
     if Proc.Executable = '' then Proc.Executable := 'cmd.exe';
     Proc.Parameters.Add('/C');
-    Proc.Parameters.Add('mklink /J "' + NativePath(Alias)
-      + '" "' + NativePath(Target) + '"');
+    Proc.Parameters.Add('mklink /J "' + StringReplace(Alias, '/', PathDelim, [rfReplaceAll])
+      + '" "' + StringReplace(Target, '/', PathDelim, [rfReplaceAll]) + '"');
     Proc.Execute;
     Expect<Integer>(FinishChild(Proc, CHILD_COMPLETION_TIMEOUT_MILLISECONDS,
       'mklink')).ToBe(0);
@@ -350,6 +373,15 @@ begin
   Run := RunLwpt(['test', '--report', Report, First], FRoot);
   Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
   Expect<string>(ReadBinaryFile(FPath)).ToBe('late arrival');
+  DeleteFile(FPath);
+  WriteTextFile(FRoot + '/' + First, Good);
+  CheckReport(RunLwpt(['test', '--report', Report, First], FRoot), 0);
+  WriteTextFile(FRoot + '/' + First,
+    'program Edit; var f: Text; begin Assign(f, ''' + Report + '''); '
+    + 'Rewrite(f); Write(f, ''user edit''); Close(f); end.');
+  Run := RunLwpt(['test', '--report', Report, First], FRoot);
+  Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
+  Expect<string>(ReadBinaryFile(FPath)).ToBe('user edit');
 end;
 
 procedure TLWPTTestReports.TestSelection;

@@ -13,6 +13,7 @@ uses
   LWPT.BuildRequest,
   LWPT.CompilerRegistry;
 
+function TestRelativePath(const AProjectRoot, ATestPath: string): string;
 function TestTargetRunsOnHost(const ATarget: TLWPTTarget;
   const AHostOS, AHostArchitecture: string): Boolean;
 function CacheUnavailableDiagnostic(const AExceptionClass,
@@ -335,12 +336,15 @@ end;
 function TestRelativePath(const AProjectRoot, ATestPath: string): string;
 var
   Prefix: string;
+  {$IFDEF MSWINDOWS}
+  RootBytes, NameBytes: RawByteString;
+  {$ENDIF}
 begin
+  {$IFDEF UNIX}
   Prefix := IncludeTrailingPathDelimiter(AProjectRoot);
   { ExtractRelativePath can drop a prefix ending in a literal backslash on
     Unix and compares directory names without case. Walk back only as far
     as a sibling unit root needs and keep the actual filename bytes. }
-  {$IFDEF UNIX}
   Result := '';
   while (Length(Prefix) > 1) and (Copy(ATestPath, 1, Length(Prefix)) <> Prefix) do
   begin
@@ -350,8 +354,15 @@ begin
   end;
   Result := Result + Copy(ATestPath, Length(Prefix) + 1, MaxInt);
   {$ELSE}
-  Result := CanonicalTreeHashPath(ExtractRelativePath(Prefix, ATestPath),
-    PathDelim);
+  { Work on UTF-8 bytes so a trail byte in a native multi-byte name
+    can never be mistaken for a path separator by the RTL. }
+  RootBytes := UTF8Encode(UnicodeString(AProjectRoot));
+  NameBytes := UTF8Encode(UnicodeString(ATestPath));
+  SetCodePage(RootBytes, DefaultSystemCodePage, False);
+  SetCodePage(NameBytes, DefaultSystemCodePage, False);
+  Prefix := IncludeTrailingPathDelimiter(RootBytes);
+  Result := string(UTF8Decode(CanonicalTreeHashPath(
+    ExtractRelativePath(Prefix, NameBytes), PathDelim)));
   {$ENDIF}
 end;
 
@@ -591,10 +602,12 @@ end;
 function InputDisplayPath(const AProjectRoot, APath: string): string;
 begin
   if PathContains(AProjectRoot, APath) then
-    Result := CanonicalPathGlob(ExtractRelativePath(
-      IncludeTrailingPathDelimiter(AProjectRoot), APath))
+    Result := TestRelativePath(AProjectRoot, APath)
   else
     Result := APath;
+  {$IFDEF UNIX}
+  if not IsWellFormedTreePath(Result) then Result := EscapeTreePath(Result);
+  {$ENDIF}
 end;
 
 { One fingerprint of everything any selected job's compile can read, taken
