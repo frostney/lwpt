@@ -9,7 +9,9 @@ import { SearchDialog, SearchDialogClose, SearchDialogContent, SearchDialogHeade
 
 function Search(props: Pick<SearchDialogProps, 'open' | 'onOpenChange'>) {
   const search = useStaticSearch({ from: site.base + '/assets/search.json' })
-  return <SearchDialog {...props} {...search}>
+  // Results can still belong to the previous query during the search delay.
+  const data = search.data?.query === search.search ? search.data : undefined
+  return <SearchDialog {...props} {...search} data={data}>
     <SearchDialogOverlay />
     <SearchDialogContent>
       <SearchDialogHeader>

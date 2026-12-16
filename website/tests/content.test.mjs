@@ -11,6 +11,9 @@ const link = href => resolveLink(file, href, files, pages)
 
 test('relative navigation, directory READMEs and GitHub heading IDs', () => {
   assert.equal(link('..'), base + '/docs/')
+  assert.equal(link('../#a-title'), base + '/docs/#a-title')
+  assert.equal(link('../?from=index#a-title-1'), link('../README.md?from=index#a-title-1'))
+  assert.throws(() => link('../#removed-heading'), /missing heading/)
   assert.equal(link('#a-title-1'), base + '/docs/user/guide/#a-title-1')
   assert.equal(link('../adr/0001-example.md#a-title'), base + '/docs/adr/0001-example/#a-title')
   assert.equal(link('https://example.org/'), 'https://example.org/')

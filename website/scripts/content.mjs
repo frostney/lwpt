@@ -70,7 +70,6 @@ export function resolveLink(from, href, files, pages, image = false, headings) {
   file = file.replace(/\/$/, '')
   if (file === '.') file = ''
   const directory = !file || !files.has(file) && [...files].some(f => f.startsWith(file + '/'))
-  if (directory && pages.has(file + '/README.md')) file += '/README.md'
   if (!directory && !files.has(file) && !pages.has(file))
     throw new Error(`${from} links to missing file ${href}`)
   const hash = suffix.indexOf('#')
@@ -82,7 +81,7 @@ export function resolveLink(from, href, files, pages, image = false, headings) {
     if (!anchors?.has(decodeURIComponent(fragment)))
       throw new Error(`${from} links to missing heading ${href}`)
   }
-  if (pages.has(file)) return base + route(file) + suffix
+  if (pages.has(markdownFile)) return base + route(markdownFile) + suffix
   if (image) return `https://raw.githubusercontent.com/${owner}/${program}/main/${encoded(file)}${suffix}`
   if (!file) return repo + suffix
   return `${repo}/${directory ? 'tree' : 'blob'}/main/${encoded(file)}${suffix}`

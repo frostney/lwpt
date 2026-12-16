@@ -18,6 +18,9 @@
   --rule: #354950;
 }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 4px; }
+#fd-search-dialog-content [role="listbox"] {
+  max-height: min(460px, calc(100dvh - 6rem));
+}
 #fd-search-dialog-content [role="option"][aria-selected="true"] {
   outline: 2px solid var(--ink);
   outline-offset: -3px;
