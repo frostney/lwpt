@@ -1251,6 +1251,17 @@ begin
       '[workspaces]'#10 + 'include = ["packages/*"]'#10);
     ExpectSuccess('workspace member', Install(CaseRoot, ['install']));
     Expect<Boolean>(Pos('[package.json]', LockText(CaseRoot)) > 0).ToBe(True);
+    { An authored path still selects this member, including Windows case
+      variants. Exercise both the staged and the locked resolver. }
+    WriteProject(CaseRoot, Declaration('corp', Registry, Origin.BaseURL, []),
+      {$IFDEF MSWINDOWS}
+      'member = "./PACKAGES/MEMBER"'#10,
+      {$ELSE}
+      'member = "./packages/member"'#10,
+      {$ENDIF}
+      '[workspaces]'#10 + 'include = ["packages/*"]'#10);
+    ExpectSuccess('explicit member', Install(CaseRoot, ['install']));
+    ExpectSuccess('frozen explicit member', Install(CaseRoot, ['install', '--frozen']));
     { A member alias with a different pin fails. }
     WriteTextFile(CaseRoot + '/project/packages/member/lwpt.toml',
       '[package]'#10 + 'name = "member"'#10 + 'version = "1.0.0"'#10
@@ -1275,12 +1286,16 @@ begin
   try
     Registry.AddPackage('json', '1.0.0', RegistryPackageArchive('json', '1.0.0'), []);
     Window(Registry);
+    { The explicit local override must not inherit membership by name. }
+    ForceDirectories(CaseRoot + '/project/packages/lib/source');
+    WriteTextFile(CaseRoot + '/project/packages/lib/' + MANIFEST_FILE,
+      '[package]'#10 + 'name = "lib"'#10 + 'version = "1.0.0"'#10);
     ForceDirectories(CaseRoot + '/project/vendor/lib/source');
-    WriteTextFile(CaseRoot + '/project/vendor/lib/lwpt.toml',
+    WriteTextFile(CaseRoot + '/project/vendor/lib/' + MANIFEST_FILE,
       '[package]'#10 + 'name = "lib"'#10 + 'version = "1.0.0"'#10
       + '[dependencies]'#10 + 'json = "registry:json"'#10);
     WriteProject(CaseRoot, Declaration('corp', Registry, Origin.BaseURL, []),
-      'lib = "./vendor/lib"'#10);
+      'lib = "./vendor/lib"'#10, '[workspaces]'#10 + 'include = ["packages/*"]'#10);
     ExpectFailure(Install(CaseRoot, ['install']),
       'registry dependencies may be declared only in the root manifest and '
       + 'workspace members');
