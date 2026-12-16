@@ -78,6 +78,7 @@ type
     procedure TestInstallWritesSchemaV4;
     procedure TestEveryReaderRefusesV3AndChangesNothing;
     procedure TestRepairUpgradesWithoutNetworkOrVersionChange;
+    procedure TestRepairWithCustomResponseFile;
     procedure TestNoChurnAfterTheUpgrade;
     procedure TestHistoricalV3LockChangesOnlyItsDigests;
     procedure TestMultilineValuesFailClosed;
@@ -442,6 +443,49 @@ begin
   Expect<string>(ProjectSnapshot(Root + '/.lwpt', ['tmp', 'sessions']))
     .ToBe(Modules);
   ExpectSuccess('frozen after repair', Run(Root, ['install', '--frozen']));
+end;
+
+procedure TLockSchemaUpgrade.TestRepairWithCustomResponseFile;
+const
+  Advice = 'commit `' + LOCKFILE + '` and any changes to `custom.cfg`'
+    + ' and the variant generation it references';
+var
+  Root, Checkout, V4, Legacy, Fresh, Config, Manifest: string;
+  Outcome: TLwptResult;
+  HeaderEnd: Integer;
+begin
+  V4 := Seed('custom-response', Root);
+  Manifest := Root + '/' + MANIFEST_FILE;
+  WriteExactFile(Manifest, ReadBinaryFile(Manifest)
+    + '[' + PROGRAM_NAME + ']'#10'cfg-file = "custom.cfg"'#10);
+  Config := Root + '/custom.cfg';
+  { The v3 writer used the default header even for a custom path. }
+  Legacy := ReadBinaryFile(Root + '/' + CFG_FILE);
+  Expect<Boolean>(RenameFile(Root + '/' + CFG_FILE, Config)).ToBe(True);
+  DowngradeLockToV3(Root);
+  ClearRequests;
+  Outcome := Run(Root, ['repair']);
+  ExpectSuccess('repair custom response file', Outcome);
+  Expect<string>(LockText(Root)).ToBe(V4);
+  Expect<Boolean>(Pos(Advice, Outcome.Stdout) > 0).ToBe(True);
+  Expect<Boolean>(Pos(Advice, Copy(Outcome.Stdout,
+    Pos(Advice, Outcome.Stdout) + Length(Advice), MaxInt)) > 0).ToBe(True);
+  Fresh := ReadBinaryFile(Config);
+  HeaderEnd := Pos(#10, Fresh);
+  Expect<Boolean>(HeaderEnd > 0).ToBe(True);
+  Expect<Boolean>(Legacy <> Fresh).ToBe(True);
+  Expect<string>(Copy(Fresh, HeaderEnd, MaxInt)).ToBe(
+    Copy(Legacy, Pos(#10, Legacy), MaxInt));
+  Expect<Boolean>(FileExists(Root + '/' + CFG_FILE)).ToBe(False);
+  Checkout := NewRoot('custom-checkout');
+  CopyDirTree(Root, Checkout);
+  WriteExactFile(Checkout + '/custom.cfg', Legacy);
+  Expect<Boolean>(Run(Checkout, ['install', '--frozen']).ExitCode <> 0).ToBe(True);
+  Expect<string>(ReadBinaryFile(Checkout + '/custom.cfg')).ToBe(Legacy);
+  WriteExactFile(Checkout + '/custom.cfg', Fresh);
+  ExpectSuccess('frozen custom checkout', Run(Checkout, ['install', '--frozen']));
+  Expect<string>(ReadBinaryFile(Checkout + '/custom.cfg')).ToBe(Fresh);
+  Expect<string>(Requests).ToBe('');
 end;
 
 procedure TLockSchemaUpgrade.TestNoChurnAfterTheUpgrade;
@@ -1224,6 +1268,8 @@ begin
     TestEveryReaderRefusesV3AndChangesNothing);
   Test('repair upgrades v3 without network and without moving versions',
     TestRepairUpgradesWithoutNetworkOrVersionChange);
+  Test('repair reports a custom response file needed in a fresh checkout',
+    TestRepairWithCustomResponseFile);
   Test('an install after the upgrade leaves the v4 lock byte-identical',
     TestNoChurnAfterTheUpgrade);
   Test('repair of a historical v3 lock changes only version and digests',

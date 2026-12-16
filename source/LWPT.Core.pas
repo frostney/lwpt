@@ -457,6 +457,7 @@ const
   LOCKFILE_SCHEMA_V3 = 3;
 
 { The one message every lock reader raises for a schema-v3 lock. }
+function  UpgradeCommitAdvice(const ACfgFile: string): string;
 function  LockfileSchemaV3Message: string;
 { The shared lock version gate. Returns the schema version; raises
   ELockfileError for anything but v4, except v3 when AAcceptSchemaV3. }
@@ -776,12 +777,19 @@ end;
   CheckLockfileSchema, so v3 is refused with one message everywhere and only
   `lwpt repair` accepts it, to upgrade it.
   =========================================================================== }
+function UpgradeCommitAdvice(const ACfgFile: string): string;
+begin
+  Result := 'commit `' + LOCKFILE + '` and any changes to ' + ACfgFile
+    + ' and the variant generation it references';
+end;
+
 function LockfileSchemaV3Message: string;
 begin
   Result := '`' + LOCKFILE + '` is schema v3, whose tree hash cannot detect '
     + 'a rearranged module tree (ADR-0052). Run `' + PROGRAM_NAME
     + ' repair` to upgrade it to v4 without network access and without '
-    + 'changing dependency versions, then commit `' + LOCKFILE + '`. '
+    + 'changing dependency versions, then '
+    + UpgradeCommitAdvice('the configured FPC response file') + '. '
     + 'Deleting `' + LOCKFILE + '` and running `' + PROGRAM_NAME
     + ' install` also works, but needs network access and moves range '
     + 'dependencies to their newest matching versions.';

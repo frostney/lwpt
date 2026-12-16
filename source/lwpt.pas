@@ -1070,8 +1070,8 @@ begin
 
     SetLength(InstallOpts, 5);
     InstallOpts[0] := TFlagOption.Create('frozen',
-      'Verify the lockfile and committed state without network access; never '
-      + 'update them');
+      'Verify the lockfile, installed packages and generated compiler paths offline '
+      + 'without updating them');
     InstallOpts[1] := TFlagOption.Create('offline',
       'Restore locked dependency state without network access');
     InstallOpts[2] := TFlagOption.Create('accept-moved-tags',

@@ -26,6 +26,7 @@ Building, testing, and releasing LWPT itself. Landing page: [`contributor/`](./c
 
 | File | Covers |
 | --- | --- |
+| [`compatibility.md`](./contributor/compatibility.md) | Draft 1.x contract, generated state, migration checks and release criteria. |
 | [`architecture.md`](./contributor/architecture.md) | Tech stack, the package-manager-is-the-foundation through-line, manifest model, resolver shape, fetch/extract/build/test pipeline, `.lwpt/` layout, error/idempotency model, deferred-contracts note |
 | [`quick-start.md`](./contributor/quick-start.md) | Contributor setup: install FPC + InstantFPC + Lefthook, bootstrap LWPT itself, build, test, and common errors |
 | [`tooling.md`](./contributor/tooling.md) | Pinned tool versions, environment variables, lint/format/test commands, per-platform TLS backend (SChannel / SecureTransport / OpenSSL), EXDEV fallback, where each deferred contract lives |

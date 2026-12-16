@@ -299,8 +299,8 @@ begin
       + 'untrusted root';
   if Upgraded then
     WriteLn('repair complete. Project install recovery, ', CacheSummary,
-      ', and the ', LOCKFILE, ' schema upgrade completed; commit ',
-      LOCKFILE, '.')
+      ', and the ', LOCKFILE, ' schema upgrade completed. Please ',
+      UpgradeCommitAdvice('`' + ResolveCfgFile(Ctx.Manifest) + '`'), '.')
   else if CacheRepaired then
     WriteLn('repair complete. Project install recovery and per-user '
       + 'shared-cache recovery completed; committed project state changed '
