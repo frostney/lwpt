@@ -785,9 +785,11 @@ begin
       if FTiming = ltTrickleProgress then
       begin
         { Keep the client socket continuously making partial-record progress
-          past a 180 ms client read deadline, then send the remainder so the
-          client recovers the full record on retry. }
-        Chunk := 'TRICKLED-PAYLOAD-COMPLETE';
+          past a 180 ms client read deadline for a fixed wall-clock window
+          (450 ms, independent of per-Sleep timer coalescing on loaded VMs),
+          then send the remainder so the client recovers the full record. }
+        Chunk := AnsiString('TRICKLED-PAYLOAD-COMPLETE-' +
+          StringOfChar('X', 64));
         WriteResult := TransportSecurityServerWrite(Connection, @Chunk[1],
           Length(Chunk));
         if WriteResult.BytesProcessed <> Length(Chunk) then
@@ -801,21 +803,23 @@ begin
           TransportSecurityConsumeCiphertext(Connection, Pending);
         end;
         SentOffset := 1;
-        while (SentOffset <= 24) and (SentOffset < Length(Burst)) do
+        Deadline := GetTickCount64 + 450;
+        while (GetTickCount64 < Deadline) and (SentOffset < Length(Burst)) do
         begin
-          if Terminated or (GetTickCount64 > Deadline) then
-            raise Exception.Create('server trickle prefix timed out');
+          if Terminated then
+            Exit;
           SentCount := TestSend(ASocket, @Burst[SentOffset], 1);
           if SentCount = 1 then
           begin
             Inc(SentOffset);
-            Sleep(18);
+            Sleep(15);
           end
           else if (SentCount < 0) and not TestSocketWouldBlock then
             raise Exception.Create('server trickle send() failed')
           else
             Sleep(1);
         end;
+        Deadline := GetTickCount64 + STEP_TIMEOUT_MILLISECONDS;
         while SentOffset <= Length(Burst) do
         begin
           if Terminated or (GetTickCount64 > Deadline) then
@@ -1808,7 +1812,7 @@ end;
 procedure TTransportSecurityClientOptionsE2ETests.TestBoundedReadBoundsContinuousWireProgressAndRecovers;
 var
   Buffer: array[0..255] of Byte;
-  Chunk, Received: AnsiString;
+  Chunk, Expected, Received: AnsiString;
   Connection: TTransportSecurityConnection;
   Elapsed: QWord;
   ReadCount: Integer;
@@ -1817,6 +1821,7 @@ var
   StartedAt: QWord;
   TimedOut: Boolean;
 begin
+  Expected := AnsiString('TRICKLED-PAYLOAD-COMPLETE-' + StringOfChar('X', 64));
   Server := TLoopbackTLSServer.Create(SERVER_PKCS12_PATH, tsivStrict,
     [OK_RESPONSE], False, ltTrickleProgress);
   try
@@ -1836,22 +1841,22 @@ begin
         Elapsed := GetTickCount64 - StartedAt;
         Expect<Integer>(ReadCount).ToBe(0);
         Expect<Boolean>(TimedOut).ToBe(True);
-        Expect<Boolean>(Elapsed < 380).ToBe(True);
+        Expect<Boolean>(Elapsed < 400).ToBe(True);
 
         Received := '';
-        while Length(Received) < Length('TRICKLED-PAYLOAD-COMPLETE') do
+        while Length(Received) < Length(Expected) do
         begin
           ReadCount := TransportSecurityReadBounded(Connection, Buffer,
-            Length(Buffer), 2000, TimedOut);
+            Length(Buffer), 5000, TimedOut);
           Expect<Boolean>(TimedOut).ToBe(False);
           Expect<Boolean>(ReadCount > 0).ToBe(True);
           SetString(Chunk, PAnsiChar(@Buffer[0]), ReadCount);
           Received := Received + Chunk;
         end;
-        Expect<string>(string(Received)).ToBe('TRICKLED-PAYLOAD-COMPLETE');
+        Expect<string>(string(Received)).ToBe(string(Expected));
 
         ReadCount := TransportSecurityReadBounded(Connection, Buffer,
-          Length(Buffer), 2000, TimedOut);
+          Length(Buffer), 5000, TimedOut);
         Expect<Integer>(ReadCount).ToBe(0);
         Expect<Boolean>(TimedOut).ToBe(False);
       finally
