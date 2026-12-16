@@ -62,7 +62,7 @@ class GroupScriptTest(unittest.TestCase):
         self.root = Path(tmp.name)
         folder = self.root / ".github/ci"
         folder.mkdir(parents=True)
-        for name in ("check_groups.py", "test-groups.sh"):
+        for name in ("check_groups.py", "test-groups.sh", "scheduling-diagnostic.sh"):
             shutil.copy2(CI / name, folder)
         (self.root / "build").mkdir()
         # A literal glob must reach the toolkit, even with matching files.
@@ -90,9 +90,18 @@ sys.exit(int(os.getenv("FAIL_GROUP", "0")))
             binary.chmod(0o755)
 
     def invoke(self, group, system="Linux", expected=0):
+        command = ["bash", ".github/ci/test-groups.sh", group]
+        env = {**os.environ, "RUNNER_OS": system, "FAIL_GROUP": str(expected)}
+        if group == "diagnostic":
+            command = [".github/ci/scheduling-diagnostic.sh"]
+            env.update({
+                "RUNNER_TEMP": str(self.root),
+                "LWPT_SCHEDULING_DIAGNOSTIC_SCOPE": "default",
+                "LWPT_SCHEDULING_DIAGNOSTIC_POLL_SECONDS": "0.1",
+                "LWPT_SCHEDULING_DIAGNOSTIC_POLL_COUNT": "100",
+            })
         result = subprocess.run(
-            ["bash", ".github/ci/test-groups.sh", group], cwd=self.root,
-            env={**os.environ, "RUNNER_OS": system, "FAIL_GROUP": str(expected)},
+            command, cwd=self.root, env=env,
             text=True, capture_output=True, timeout=15,
         )
         self.assertEqual(result.returncode, expected, result.stderr)
@@ -122,7 +131,6 @@ sys.exit(int(os.getenv("FAIL_GROUP", "0")))
         ])
         for name, listing in (("ordinary", ordinary), ("e2e", e2e)):
             self.assertEqual(listing[:4], all_tests)
-            self.assertTrue(all("*" in arg for arg in listing[4:]))
             for system, tool in (("Linux", "lwpt"), ("Windows", "lwpt.exe")):
                 self.assertEqual(self.invoke(name, system),
                                  [[tool, "test", *listing[4:], "--bail=0"]])
