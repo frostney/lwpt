@@ -2781,7 +2781,9 @@ begin
     + '` is schema v3, whose tree hash cannot detect a rearranged module '
     + 'tree (ADR-0052). Run `' + PROGRAM_NAME + ' repair` to upgrade it to '
     + 'v4 without network access and without changing dependency versions, '
-    + 'then commit `' + LOCKFILE + '`. Deleting `' + LOCKFILE
+    + 'then commit `' + LOCKFILE + '` and any changes to the configured '
+    + 'FPC response file and the variant generation it references. '
+    + 'Deleting `' + LOCKFILE
     + '` and running `' + PROGRAM_NAME + ' install` also works, but needs '
     + 'network access and moves range dependencies to their newest matching '
     + 'versions.');

@@ -74,7 +74,7 @@ var
 begin
   if not LongPathDirectoryExists(ADirectory) and not IsDirSymlinkOrJunction(ADirectory) then
     raise EManifestError.CreateFmt(
-      'missing generated unit directory "%s". Run %s install', [ADirectory, PROGRAM_NAME]);
+      'missing generated unit directory "%s". Run %s install --offline', [ADirectory, PROGRAM_NAME]);
   if IsDirSymlinkOrJunction(ADirectory) or (FindTreeLink(ADirectory) <> '')
      or (Length(ListDirectoryEntries(ADirectory, '*', faAnyFile)) <> Length(ANames)) then
     raise EManifestError.CreateFmt(
