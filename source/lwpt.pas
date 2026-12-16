@@ -626,7 +626,7 @@ var
   FromKey, Packages, Actions, ExpiresDays, TokenLabel, TokenID, Operation,
     OptionName, Origin, TokenEnvironment: string;
   Index: Integer;
-  ServeConfigurationPresent, FromKeyPresent: Boolean;
+  ServeConfigurationPresent, FromKeyPresent, Full: Boolean;
 
   function TokenOption(const AName: string): Boolean;
   begin
@@ -679,6 +679,7 @@ begin
   TokenID := '';
   FromKeyPresent := False;
   ServeConfigurationPresent := False;
+  Full := False;
   try
     for Index := 0 to High(AOptions) do
     begin
@@ -691,6 +692,14 @@ begin
           and not OwnOption(OptionName) then
           raise ELWPTRegistryError.CreateStable('invalid_configuration',
             Operation + ' does not accept --' + OptionName);
+        if SameText(OptionName, 'full') then
+        begin
+          if not SameText(Operation, 'verify') then
+            raise ELWPTRegistryError.CreateStable('invalid_configuration',
+              '--full is accepted only by verify');
+          Full := True;
+          Continue;
+        end;
         if PublishOption(OptionName) and not SameText(Operation, 'publish') then
           raise ELWPTRegistryError.CreateStable('invalid_configuration',
             '--' + OptionName + ' is accepted only by publish');
@@ -773,12 +782,14 @@ begin
       begin
         if SameText(Operation, 'rotate-key') then
           WriteLn(ErrOutput, ErrPrefix('registry'), 'rotate-key accepts only --data-dir and --from-key')
+        else if SameText(Operation, 'verify') then
+          WriteLn(ErrOutput, ErrPrefix('registry'), 'verify accepts only --data-dir and --full')
         else WriteLn(ErrOutput, ErrPrefix('registry'),
           Operation, ' accepts only --data-dir; change persisted configuration with init');
         Exit(1);
       end;
       if SameText(Operation, 'sync') then Result := CmdRegistrySync(Init.DataDirectory)
-      else if SameText(Operation, 'verify') then Result := CmdRegistryVerify(Init.DataDirectory)
+      else if SameText(Operation, 'verify') then Result := CmdRegistryVerify(Init.DataDirectory, Full)
       else if SameText(Operation, 'rotate-key') then Result := CmdRegistryRotateKey(Init.DataDirectory, FromKey)
       else Result := CmdRegistryServe(Init.DataDirectory);
     end
@@ -1195,7 +1206,7 @@ begin
       + 'to v4', '',
       @HandleRepair, RepairOpts));
 
-    SetLength(RegistryOpts, 21);
+    SetLength(RegistryOpts, 22);
     RegistryOpts[0] := TStringOption.Create('data-dir',
       'Registry data directory (default: ' + REGISTRY_DEFAULT_DATA_DIR + ')');
     RegistryOpts[1] := TStringOption.Create('identity',
@@ -1239,6 +1250,8 @@ begin
     RegistryOpts[20] := TStringOption.Create('token-env',
       'Environment variable holding the publication token (publish only; default: '
       + REGISTRY_DEFAULT_TOKEN_ENVIRONMENT + ')');
+    RegistryOpts[21] := TFlagOption.Create('full',
+      'Verify the client proof and read every referenced archive (verify only)');
     Registry.Add(TSubcommand.Create('registry',
       'Initialize, synchronize, verify, rotate keys, publish, manage publication tokens or serve a self-hosted registry',
       '<init|sync|verify|rotate-key|publish|issue-token|revoke-token|serve> [<archive>] [--data-dir <path>] [configuration options]',

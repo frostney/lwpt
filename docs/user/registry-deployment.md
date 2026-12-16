@@ -377,13 +377,53 @@ removed. Any of these produces a restorable copy:
    A snapshot of only what reached the disk has the same caveat as power
    loss.
 
-**Restore.** Restore onto a volume owned by UID 10001, with permissions
-preserved. Run `lwpt registry verify --data-dir <dir>` to confirm the
-sequence, export the configuration again, then start the image. The first
-start re-verifies the activated checkpoint, signature, and snapshot, reclaims
-staging, and rebuilds indexes. To move the base URL or listener, follow the
-[reconfiguration](#run-an-origin-with-direct-tls) steps. The identity is
-kept.
+**Restore.** Restore to a separate volume owned by UID 10001. Preserve
+permissions and keep the restored service offline while you check it.
+If the listener or advertised base URL will change, run only the
+one-off `registry init` step from
+[reconfiguration](#run-an-origin-with-direct-tls) on the restored volume.
+Leave the serving container stopped. The URL affects the size of the proof
+a client must read. An origin checks that the current proof fits before
+saving a new URL. Reopen any local writer after reconfiguration.
+
+**Image requirement.** Use an image built with a CLI that lists `--full`
+in `lwpt registry --help`. The example image pinned to 0.8.0 and releases
+through 0.11.0 lack this option. Use the same compatible build for the
+offline check and the restored service. Replace `<version>` below with
+its tag. Mount the restored volume writable so recovery can rebuild indexes.
+
+```bash
+docker run --rm --network none \
+  -v lwpt-registry-restored:/var/lib/lwpt-registry \
+  lwpt-registry:<version> registry verify --full --data-dir /var/lib/lwpt-registry
+```
+
+1. Require exit code zero and `archives_verified = true`. An origin checks
+   the complete client proof and reads every referenced archive, including
+   yanked versions. A synchronized mirror performs its usual proof and
+   archive checks. A mirror with no accepted checkpoint fails this check.
+   Progress goes to stderr. Use ordinary output for this procedure.
+   `--silent` hides the status fields and the marker as well as progress.
+   Automation using that option can check the exit status.
+   If an archive is missing (`state_missing`) or differs (`object_hash_mismatch`), recover
+   the reported digest from a consistent backup and repeat the check.
+   A `proof_limit_exceeded` error means the proof exceeds the client's
+   budget. Check the advertised URL and the size of the registry history.
+2. Compare the reported origin and sequence with your independent record.
+   Check the public key pin and recover the signing material, TLS identity
+   and password where applicable. An expired checkpoint can pass this check.
+3. Export the final configuration and start the service with client traffic
+   still blocked. On an origin, request `/v1/checkpoints/latest.toml` under
+   the configured base URL. This allows renewal. Confirm the returned
+   checkpoint has the expected identity and sequence and a future `expires_at`.
+   On a mirror, [sync and verify](#mirrors) and require `freshness = "fresh"`.
+4. Admit client traffic only after those checks pass. If the configuration
+   changes again, repeat the offline and online checks.
+
+Use `lwpt registry verify --data-dir <dir>` for routine origin status.
+It checks the current state and lists token metadata without reading all
+archives. Both commands open the store and can perform normal recovery.
+Keep the original backup intact.
 
 **Rollback hazard.** A restored origin serves the sequence its backup
 recorded. Consumers and mirrors that already accepted a later sequence

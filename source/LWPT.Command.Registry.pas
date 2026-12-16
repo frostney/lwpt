@@ -21,7 +21,7 @@ function RegistryInitDefaults: TLWPTRegistryInitOptions;
 function CmdRegistryInit(const AOptions: TLWPTRegistryInitOptions): Integer;
 function CmdRegistryServe(const ADataDirectory: string): Integer;
 function CmdRegistrySync(const ADataDirectory: string): Integer;
-function CmdRegistryVerify(const ADataDirectory: string): Integer;
+function CmdRegistryVerify(const ADataDirectory: string; const AFull: Boolean): Integer;
 function CmdRegistryRotateKey(const ADataDirectory, AExpectedKeyID: string): Integer;
 { Issues a publication token; the token is the command's only stdout line. }
 function CmdRegistryIssueToken(const ADataDirectory, APackages, AActions,
@@ -149,11 +149,12 @@ begin
   Result := 0;
 end;
 
-function OpenRegistryStore(const ADataDirectory: string): TLWPTRegistryStore;
+function OpenRegistryStore(const ADataDirectory: string;
+  AProgress: TSHA256Progress = nil): TLWPTRegistryStore;
 begin
   if LoadRegistryConfiguration(ADataDirectory).Role = rrMirror then
-    Result := TLWPTRegistryMirror.Create(ADataDirectory)
-  else Result := TLWPTRegistryStore.Create(ADataDirectory);
+    Result := TLWPTRegistryMirror.Create(ADataDirectory, AProgress)
+  else Result := TLWPTRegistryStore.Create(ADataDirectory, AProgress);
 end;
 
 function CmdRegistryRotateKey(const ADataDirectory, AExpectedKeyID: string): Integer;
@@ -186,21 +187,72 @@ begin
   Result := 0;
 end;
 
-function CmdRegistryVerify(const ADataDirectory: string): Integer;
+type
+  TLWPTVerificationProgress = class
+  private
+    FStarted, FLast: QWord;
+  public
+    procedure Report;
+  end;
+
+procedure TLWPTVerificationProgress.Report;
+const
+  IntervalMilliseconds = 5000;
 var
+  Current: QWord;
+begin
+  Current := GetTickCount64;
+  if FStarted = 0 then
+  begin
+    FStarted := Current;
+    FLast := Current;
+    WriteLn(StdErr, 'Verifying registry metadata and archives...');
+  end
+  else if Current - FLast >= IntervalMilliseconds then
+  begin
+    FLast := Current;
+    WriteLn(StdErr, 'Still verifying registry metadata and archives (',
+      (Current - FStarted) div 1000, ' s)...');
+  end
+  else Exit;
+  Flush(StdErr);
+end;
+
+function CmdRegistryVerify(const ADataDirectory: string; const AFull: Boolean): Integer;
+var
+  Reporter: TLWPTVerificationProgress;
+  Progress: TSHA256Progress;
   Store: TLWPTRegistryStore;
   Tokens: TLWPTRegistryTokenArray;
+  State: TLWPTRegistryState;
   Line: string;
   Index: Integer;
 begin
-  Store := OpenRegistryStore(ADataDirectory);
+  Reporter := nil;
+  Progress := nil;
+  Store := nil;
   try
-    if Store is TLWPTRegistryMirror then Write(TLWPTRegistryMirror(Store).VerifyMirror)
+    if AFull and not SilentOutputActive then
+    begin
+      Reporter := TLWPTVerificationProgress.Create;
+      Reporter.Report;
+      Progress := Reporter.Report;
+    end;
+    Store := OpenRegistryStore(ADataDirectory, Progress);
+    if Store is TLWPTRegistryMirror then
+    begin
+      if AFull and not Store.HasAcceptedState then
+        raise ELWPTRegistryError.CreateStable('mirror_not_initialized',
+          'sync a checkpoint before checking the mirror restore');
+      Write(TLWPTRegistryMirror(Store).VerifyMirror(Progress));
+    end
     else
     begin
+      if AFull then State := Store.VerifyOriginRestore(Progress)
+      else State := Store.LoadCurrentState;
       WriteLn('role = "origin"');
       WriteLn('origin = ', RegistryTOMLQuote(Store.Config.Identity));
-      WriteLn('sequence = ', Store.LoadCurrentState.Sequence);
+      WriteLn('sequence = ', State.Sequence);
       Tokens := ListRegistryTokens(ADataDirectory);
       Line := 'tokens = [';
       for Index := 0 to High(Tokens) do
@@ -210,7 +262,9 @@ begin
       end;
       WriteLn(Line, ']');
     end;
+    if AFull then WriteLn('archives_verified = true');
   finally
+    Reporter.Free;
     Store.Free;
   end;
   Result := 0;

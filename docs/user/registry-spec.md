@@ -512,6 +512,12 @@ per metadata document, 64 MiB total metadata, 10,000 documents, 10,000
 snapshots, and 1,000 rotations. Exceeding a limit fails closed; it never
 truncates history or accepts partial verification.
 
+The LWPT origin checks a candidate against this complete budget before
+activating it. It uses a fresh client starting at the original key, counts
+the root key read and reserves the publication-enabled capabilities size.
+See [ADR-0062](../adr/0062-origin-restore.md) for the local proof and the
+operator's archive check.
+
 Discovery and capability parsing share the same canonical decoder.
 `InspectRegistryCheckpoint` returns untrusted retrieval hints only; its result
 does not establish identity, key trust, or freshness without proof verification.

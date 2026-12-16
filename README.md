@@ -26,6 +26,7 @@ lwpt repair    recover project and shared-cache residue, and upgrade a v3 lockfi
 lwpt registry  run a self-hosted registry origin or verified mirror, or publish to one   <init|sync|verify|rotate-key|publish|issue-token|revoke-token|serve>
 lwpt run       list tasks and aliases, or invoke one by name
 lwpt health    report Pascal complexity and optional Git hotspots   [--json] [--hotspots]
+lwpt registry verify --full   check a restored proof and every referenced archive   --data-dir <dir>
 lwpt agents    write/verify the agent-facing command reference in AGENTS.md   [--check]
 ```
 
