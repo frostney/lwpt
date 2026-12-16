@@ -92,7 +92,7 @@ program	*	source/LWPT.Registry.Verification.Test.pas	1	54
 program	*	source/LWPT.OutputRenderer.Test.pas	1	4
 program	windows/*	source/LWPT.OutputRenderer.Test.pas	1	1
 program	*	source/LWPT.ProcessTree.Test.pas	2	8
-program	unix/*	source/LWPT.ProcessTree.Test.pas	3	22
+program	unix/*	source/LWPT.ProcessTree.Test.pas	3	24
 program	*	source/LWPT.ProgramProcess.Test.pas	1	2
 program	*	source/LWPT.ProducerLease.Test.pas	1	6
 program	unix/*	source/LWPT.ProducerLease.Test.pas	1	7
