@@ -20,7 +20,7 @@ type
 
   TLWPTWatchSnapshot = class
   private
-    FFiles: TStringList;
+    FFiles, FDiscoveryRoots: TStringList;
     FDigests: TStringArray;
     FElapsed: QWord;
   public
@@ -35,21 +35,26 @@ type
   private
     FRoot, FKind: string;
     FManifest: TManifest;
+    FSelectors: TStrings;
     FGraphs: TLWPTDependencyGraphs;
-    FExcluded, FRoots, FFilesOnly, FOutputNames: TStringList;
+    FExcluded, FRoots, FFilesOnly, FOutputNames, FCandidates: TStringList;
+    FInputHooks: THookArray;
     FPhysicalRoot: string;
     FGenerated, FBypassCache: Boolean;
+    function CaptureFrom(const ARoots, ACandidates: TStrings): TLWPTWatchSnapshot;
+    procedure Trace;
     function GeneratedFile(const APath: string): Boolean;
     procedure IncludePath(const APath: string);
     procedure ExcludePath(const APath: string);
-    procedure Hooks(const AItems: THookArray);
+    procedure ExcludeOutputs(const AItems: THookArray);
     function IsExcluded(const APath: string): Boolean;
   public
     constructor Create(const AManifest: TManifest; const AKind: string;
       const ASelectors: TStrings; const AReport: string);
     destructor Destroy; override;
     procedure ExcludeFile(const APath: string);
-    procedure Trace(const ASelectors: TStrings);
+    procedure VerifyTrace(const ABefore: TLWPTWatchSnapshot);
+    procedure Refresh(const ABefore: TLWPTWatchSnapshot);
     property BypassCache: Boolean read FBypassCache;
     function Capture: TLWPTWatchSnapshot;
     function Affected(const AChanges: TLWPTChanges;
@@ -94,10 +99,12 @@ constructor TLWPTWatchSnapshot.Create;
 begin
   inherited Create;
   FFiles := UniqueNames;
+  FDiscoveryRoots := UniqueNames;
 end;
 
 destructor TLWPTWatchSnapshot.Destroy;
 begin
+  FDiscoveryRoots.Free;
   FFiles.Free;
   inherited;
 end;
@@ -115,6 +122,14 @@ var
   I, Previous: Integer;
 begin
   Result := Default(TLWPTChanges);
+  { Eligibility can change while the same directory is still being
+    observed for a compiler. Report the change in the discovery set. }
+  for I := 0 to FDiscoveryRoots.Count - 1 do
+    if APrevious.FDiscoveryRoots.IndexOf(FDiscoveryRoots[I]) < 0 then
+      AddChange(Result, ckAdded, FDiscoveryRoots[I]);
+  for I := 0 to APrevious.FDiscoveryRoots.Count - 1 do
+    if FDiscoveryRoots.IndexOf(APrevious.FDiscoveryRoots[I]) < 0 then
+      AddChange(Result, ckDeleted, APrevious.FDiscoveryRoots[I]);
   for I := 0 to APrevious.FFiles.Count - 1 do
     if FFiles.IndexOf(APrevious.FFiles[I]) < 0 then
       AddChange(Result, ckDeleted, APrevious.FFiles[I]);
@@ -183,18 +198,14 @@ begin
     and (FFilesOnly.IndexOf(ResolvedOutputPath(APath, 'watch')) >= 0);
 end;
 
-procedure TLWPTWatchInputs.Hooks(const AItems: THookArray);
+procedure TLWPTWatchInputs.ExcludeOutputs(const AItems: THookArray);
 var
   Hook: THook;
-  Pattern: string;
 begin
   for Hook in AItems do
   begin
     ExcludeFile(Hook.Output);
     if Hook.Output <> '' then ExcludeFile(HookOutputCoordinationPath(ExpandFileName(Hook.Output)));
-    IncludePath(Hook.Runnable.Command);
-    for Pattern in Hook.Inputs do
-      IncludePath(StaticGlobPrefix(CanonicalPathGlob(Pattern)));
   end;
 end;
 
@@ -215,7 +226,7 @@ end;
 constructor TLWPTWatchInputs.Create(const AManifest: TManifest; const AKind: string;
   const ASelectors: TStrings; const AReport: string);
 var
-  Ignore: TLWPTGitIgnore;
+  Hook: THook;
   Entry: TLWPTBuildEntry;
   Dependency: TDependency;
   Member: TWorkspace;
@@ -236,7 +247,9 @@ begin
   FOutputNames.CaseSensitive := False;
   {$ENDIF}
   FRoots := UniqueNames;
+  FCandidates := UniqueNames;
   FManifest := AManifest;
+  FSelectors := ASelectors;
   ExcludePath(BuildSessionsProjectRoot(FRoot,
     ResolveBuildSessionsRoot(FRoot, ResolveSessionsDir(FManifest), FRoot)));
   ExcludePath(BUILD_SESSIONS_DIR);
@@ -259,16 +272,7 @@ begin
   end;
   IncludePath(MANIFEST_FILE);
   IncludePath(LWPT.Core.LOCKFILE);
-  if AKind = 'test' then
-  begin
-    IncludePath(TEST_INVENTORY_PATH);
-    Ignore := TLWPTGitIgnore.Create(FRoot);
-    try
-      for Path in TestDiscoveryRoots(FManifest, FRoot, Ignore) do IncludePath(Path);
-    finally
-      Ignore.Free;
-    end;
-  end;
+  if AKind = 'test' then IncludePath(TEST_INVENTORY_PATH);
   IncludePath(ResolveCfgFile(FManifest));
   IncludePath(ResolveModulesDir(FManifest));
   for Dependency in FManifest.Deps do
@@ -279,10 +283,13 @@ begin
     for Dependency in Member.Deps do
       if Dependency.SrcKind = skLocal then IncludePath(Dependency.SrcLocator);
   end;
-  Hooks(FManifest.PreBuild);
-  Hooks(FManifest.PostBuild);
-  Hooks(FManifest.PreTest);
-  Hooks(FManifest.PostTest);
+  Trace;
+  FInputHooks := SelectedHooks(FManifest, FGraphs, FKind);
+  for Hook in FInputHooks do IncludePath(Hook.Runnable.Command);
+  ExcludeOutputs(FManifest.PreBuild);
+  ExcludeOutputs(FManifest.PostBuild);
+  ExcludeOutputs(FManifest.PreTest);
+  ExcludeOutputs(FManifest.PostTest);
   for Entry in FManifest.BuildEntries do
   begin
     Path := DeclaredOutputBase(Entry);
@@ -294,19 +301,18 @@ begin
       ExcludeFile(Path);
       ExcludeFile(TargetArtifactPath(Path, 'windows'));
     end;
-    Hooks(Entry.PreBuild);
-    Hooks(Entry.PostBuild);
+    ExcludeOutputs(Entry.PreBuild);
+    ExcludeOutputs(Entry.PostBuild);
   end;
-  Trace(ASelectors);
 end;
 
-procedure TLWPTWatchInputs.Trace(const ASelectors: TStrings);
+procedure TLWPTWatchInputs.Trace;
 var
   Graph: TLWPTDependencyGraph;
   Edge: TLWPTDependencyEdge;
   Path: string;
 begin
-  FGraphs := DependencyGraphs(FManifest, ASelectors, nil, True, FKind);
+  FGraphs := DependencyGraphs(FManifest, FSelectors, nil, True, FKind);
   for Graph in FGraphs do
   begin
     { Hooks may replace a generated include after this trace. The next
@@ -320,8 +326,8 @@ begin
     if Graph.TraceFailed then FBypassCache := True;
     for Edge in Graph.Edges do
     begin
-      if Length(Edge.Candidates) > 0 then FBypassCache := True;
-      for Path in Edge.Candidates do IncludePath(Path);
+      if Edge.ExplicitPath then FBypassCache := True;
+      for Path in Edge.Candidates do FCandidates.Add(ExpandFileName(Path));
     end;
     for Path in Graph.Inputs.CompilerDirectories do IncludePath(Path);
     for Path in Graph.Inputs.Configurations do IncludePath(Path);
@@ -335,6 +341,7 @@ end;
 
 destructor TLWPTWatchInputs.Destroy;
 begin
+  FCandidates.Free;
   FRoots.Free;
   FFilesOnly.Free;
   FOutputNames.Free;
@@ -343,12 +350,77 @@ begin
 end;
 
 function TLWPTWatchInputs.Capture: TLWPTWatchSnapshot;
+begin
+  Result := CaptureFrom(FRoots, FCandidates);
+end;
+
+{ Accept a build or test trace only between matching observations. }
+procedure TLWPTWatchInputs.VerifyTrace(const ABefore: TLWPTWatchSnapshot);
+var
+  Check: TLWPTWatchSnapshot;
+  Entries: LWPT.Core.TStringArray;
+begin
+  Trace;
+  Check := Capture;
+  try
+    if Affected(Check.ChangesSince(ABefore), Entries) then InvalidateWatchCycle;
+  finally
+    Check.Free;
+  end;
+end;
+
+{ A generator may introduce an include beyond every previous search root.
+  Extend the baseline only after checking both the new trace and the old
+  inputs. A simultaneous edit to the latter must still cancel this cycle. }
+procedure TLWPTWatchInputs.Refresh(const ABefore: TLWPTWatchSnapshot);
+var
+  Roots, Candidates: TStringList;
+  Extended, Check: TLWPTWatchSnapshot;
+  Entries: LWPT.Core.TStringArray;
+begin
+  Roots := UniqueNames;
+  Candidates := nil;
+  Extended := nil;
+  try
+    Candidates := UniqueNames;
+    Roots.Assign(FRoots);
+    Candidates.Assign(FCandidates);
+    Trace;
+    if (Roots.Count <> FRoots.Count) or (Candidates.Count <> FCandidates.Count) then
+    begin
+      Extended := Capture;
+      VerifyTrace(Extended);
+      if WatchCancelled then Exit;
+    end;
+    Check := CaptureFrom(Roots, Candidates);
+    try
+      if Affected(Check.ChangesSince(ABefore), Entries) then
+        InvalidateWatchCycle
+      else if Extended <> nil then
+      begin
+        ABefore.FFiles.Assign(Extended.FFiles);
+        ABefore.FDigests := Extended.FDigests;
+        ABefore.FDiscoveryRoots.Assign(Extended.FDiscoveryRoots);
+        ABefore.FElapsed := Extended.FElapsed;
+      end;
+    finally
+      Check.Free;
+    end;
+  finally
+    Extended.Free;
+    Candidates.Free;
+    Roots.Free;
+  end;
+end;
+
+function TLWPTWatchInputs.CaptureFrom(const ARoots, ACandidates: TStrings): TLWPTWatchSnapshot;
 var
   Ignore: TLWPTGitIgnore;
   I: Integer;
   Started: QWord;
   Root: string;
-  Seen: TStringList;
+  Hook: THook;
+  Seen, Matches: TStringList;
   IsDirectory: Boolean;
 
   { Missing roots are normal during an edit. Other metadata failures
@@ -514,6 +586,17 @@ var
     {$ENDIF}
   end;
 
+  procedure ObserveRoot(const APath: string; const AFileOnly: Boolean);
+  begin
+    if IsExcluded(APath) or not Probe(APath, IsDirectory) then Exit;
+    if IsDirectory then
+    begin
+      if not AFileOnly then Scan(APath, True);
+    end
+    else if not GeneratedFile(APath) and not IsExcluded(ResolvedOutputPath(APath, 'watch')) then
+      Result.FFiles.Add(APath);
+  end;
+
 begin
   Started := GetTickCount64;
   if not LongPathDirectoryExists(FRoot) or not SameFileName(FRoot, GetCurrentDir) then
@@ -524,13 +607,26 @@ begin
     try
       Seen := UniqueNames;
       try
-        for Root in FRoots do
-          if not IsExcluded(Root) and Probe(Root, IsDirectory) then
+        { Re-evaluate markers and applicable ignore rules even with no
+          runnable tests. An excluded sibling contributes no scan. }
+        if FKind = 'test' then
+          for Root in TestDiscoveryRoots(FManifest, FRoot, Ignore) do
           begin
-            if IsDirectory then Scan(Root, True)
-            else if not GeneratedFile(Root) and not IsExcluded(ResolvedOutputPath(Root, 'watch')) then
-              Result.FFiles.Add(Root);
+            Result.FDiscoveryRoots.Add(Root);
+            ObserveRoot(Root, False);
           end;
+        for Root in ARoots do ObserveRoot(Root, False);
+        for Root in ACandidates do ObserveRoot(Root, True);
+        for Hook in FInputHooks do
+        begin
+          if Length(Hook.Inputs) = 0 then Continue;
+          Matches := CollectHookInputs(Hook, FRoot, True);
+          try
+            for Root in Matches do ObserveRoot(Root, True);
+          finally
+            Matches.Free;
+          end;
+        end;
         Scan(FRoot, False);
       finally
         Seen.Free;

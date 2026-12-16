@@ -384,9 +384,19 @@ directories. LWPT watches the project and declared input roots, including
 installed modules, local dependencies, compiler configuration and search
 paths. The project scan skips Git-ignored paths, private tool state and
 the top-level `build/` directory. Explicit input roots can still bring
-ignored sources into scope. Published binaries, hook outputs, session
-directories, caches and the report itself are excluded. A test that writes
-into an input can keep triggering new cycles. Run a fresh command for
+ignored sources into scope. A hook that reads `build/*.txt` watches matching
+files only when that hook belongs to the current command or one of its
+selected entries or prerequisites. Writing `build/run.log` leaves that glob
+unchanged. Published binaries, hook outputs, session directories, caches and
+the report itself are excluded.
+
+LWPT checks the sources again after generators run. If a generated include
+itself includes `../shared/value.inc`, editing that file can wake the next
+cycle. Restoring a missing nested include can also recover a failed compile.
+Test watch rechecks which sibling directories are eligible for discovery
+when repository markers or ignore rules change.
+
+A test that writes into an input can keep triggering new cycles. Run a fresh command for
 changes outside the observed paths, including environment changes.
 
 ## Self-host

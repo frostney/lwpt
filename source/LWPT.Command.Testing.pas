@@ -2377,6 +2377,7 @@ begin
   Tests := nil;
   Cache := nil;
   CacheContext := Default(TLWPTTestCacheContext);
+  CacheContext.UseCache := AUseCache;
   try
     try
       Result := 1;
@@ -2429,6 +2430,7 @@ begin
           AReport.Phase := PhasePretest;
           RunHooks('pretest', Man.PreTest, ProjectRoot, ResolveTmpDir(Man), Session.SessionRoot);
           AReport.Phase := PhaseSetup;
+          if Length(Man.PreTest) > 0 then RefreshWatchInputs(CacheContext.UseCache);
         end;
 
     ModulesRoot := ResolveModulesDir(Man);
@@ -2474,7 +2476,6 @@ begin
         Exit;
       end;
 
-      CacheContext.UseCache := AUseCache;
       CacheContext.ManifestPath := ExpandFileName(AManifestPath);
       CacheContext.ManifestContentHash := ManifestContentHash;
       CacheContext.ConfigurationPath := ResolveCfgFile(Man);
@@ -2494,7 +2495,7 @@ begin
       for i := 0 to High(Man.Workspaces) do
         CacheContext.WorkspacePaths[i] := NeutralProjectPath(ProjectRoot,
           Man.Workspaces[i].Path);
-      if AUseCache then
+      if CacheContext.UseCache then
         try
           Cache := TLWPTBuildCache.CreateDefault;
         except

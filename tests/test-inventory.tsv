@@ -29,7 +29,7 @@ program	*	source/LWPT.Analysis.Scope.Test.pas	1	5
 program	*	source/LWPT.Archive.Test.pas	1	8
 program	*	source/LWPT.ArchiveNormalize.Test.pas	7	50
 program	*	source/LWPT.BuildRequest.Test.pas	1	13
-program	*	source/LWPT.BuildCache.Test.pas	1	14
+program	*	source/LWPT.BuildCache.Test.pas	1	15
 program	*	source/LWPT.CacheLifecycle.Test.pas	1	26
 program	unix/*	source/LWPT.CacheLifecycle.Test.pas	1	37
 program	*	source/LWPT.BuildSession.Test.pas	2	63
@@ -128,7 +128,7 @@ program	*	tests/e2e/Selection.E2E.Test.pas	1	7
 program	*	tests/e2e/Dependencies.E2E.Test.pas	1	14
 program	*	tests/e2e/TestReport.E2E.Test.pas	1	8
 program	*	tests/e2e/UnitVariants.E2E.Test.pas	1	10
-program	*	tests/e2e/Watch.E2E.Test.pas	1	13
+program	*	tests/e2e/Watch.E2E.Test.pas	1	19
 program	*	tests/integration/AddRemove.Test.pas	1	17
 program	*	tests/integration/Agents.Test.pas	1	15
 program	*	tests/integration/BuildClean.Test.pas	1	18

@@ -1994,12 +1994,7 @@ begin
   if not Watching then Exit;
   { An in-flight spawn finishes registering before the sweep. A later
     spawn observes cancellation while still holding the same guard. }
-  BeginProcessHandleSetup;
-  try
-    InvalidateWatchCycle;
-  finally
-    EndProcessHandleSetup;
-  end;
+  InvalidateWatchCycle;
   TerminateRegisteredProcessTrees(True);
 end;
 

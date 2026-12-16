@@ -1526,6 +1526,7 @@ function CmdBuild(const AManifestPath: string;
   const AArguments: array of string; const AForwardedTail: UnicodeString): Integer;
 var
   Man : TManifest;
+  UseCache: Boolean;
   i, Built, Failed, Skipped, SelectedCount, MaxJobs, Running,
     Completed : Integer;
   ModeStr, DependencyName, ProjectRoot : string;
@@ -1735,7 +1736,7 @@ var
         end
         else
         begin
-          if AUseCache and Assigned(Cache)
+          if UseCache and Assigned(Cache)
              and (Compiled[AIndex].CacheSnapshot <> '') then
             try
               if Cache.Store(Compiled[AIndex].CacheFingerprint,
@@ -1812,6 +1813,7 @@ var
   end;
 begin
   StartedAt := GetTickCount64;
+  UseCache := AUseCache;
   Built := 0;
   Failed := 0;
   Skipped := 0;
@@ -1895,6 +1897,8 @@ begin
       Session.SessionRoot);
     GenerateVersionInclude(
       ExtractFileDir(ExpandFileName(AManifestPath)), Man);
+    if (Length(Man.PreBuild) > 0) or (Man.VersionIncOut <> '') then
+      RefreshWatchInputs(UseCache);
 
     SetLength(SelectedOutputs, Length(Man.BuildEntries));
     Running := 0;
@@ -1974,6 +1978,8 @@ begin
                 RunHooks('prebuild:' + Man.BuildEntries[i].Name,
                   Man.BuildEntries[i].PreBuild, ProjectRoot,
                   ResolveTmpDir(Man), Session.SessionRoot);
+                if Length(Man.BuildEntries[i].PreBuild) > 0 then
+                  RefreshWatchInputs(UseCache);
                 { A default-target probe can run the compiler. Its wrapper
                   may itself come from a prerequisite or this entry's hook. }
                 Plan := PlanBuildEntry(Man, i, CompilerSelection,
@@ -1993,7 +1999,7 @@ begin
                 Jobs[i] := TLWPTBuildJob.Create(AManifestPath, Man,
                   ManifestContentHash, Man.BuildEntries[i], Plan, ARelease, AClean,
                   Session, WorkerSession, Lease, EntryDrivers[i], Cache,
-                  AUseCache, AVerbose);
+                  UseCache, AVerbose);
                 Lease := nil;
                 States[i] := besRunning;
                 Inc(Running);

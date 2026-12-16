@@ -29,10 +29,16 @@ can still publish would make the public result depend on timing.
    interval after a change. Follow linked compiler input directories once
    per physical identity. Keep explicit path candidates in the snapshot
    even after deletion so restoring a missing input can restart a build.
+   Include adjacent lookups with inferred extensions. Use the command's
+   active hooks and the ordinary glob matcher. Recheck discovery eligibility
+   on each scan, including when no test is currently selected.
 2. Let the one-shot command own its scheduler, worker budget, hooks,
    sessions, cache decisions and publication. An observer may invalidate
    a cycle and stop its registered child trees. It cannot start a command.
-   Close admission to new children before sweeping existing ones.
+   Close admission to new children before sweeping existing ones. Use the
+   same guard at the final executable replacement and cache reference write.
+   Wait for output locks and prepare objects outside that guard. Cancellation
+   while waiting leaves the previous executable and reference in place.
    Disable cache reuse on a failed trace or an explicit file path in a
    reference. The ordinary fingerprint can omit those paths. A deleted
    external include must cause a compile failure even after a cache hit.
@@ -44,7 +50,10 @@ can still publish would make the public result depend on timing.
    Preserve entry prerequisites. Re-read configuration and rediscover
    the original selectors every cycle. Repeat the whole selection after
    cancellation, a failed build, failed discovery or uncertain impact.
-   Check the graph against observations on both sides of discovery.
+   Check each build and test graph against observations on both sides of
+   discovery. Trace again after a generator runs, before admitting a compile.
+   If the generator exposed new inputs, verify the expanded graph and the
+   old inputs before extending the baseline. Reconsider cache use as well.
    Generated inputs and a compiler default that differs from the traced
    host target require the original selection.
 5. Run every selected test on each relevant change. A program can inspect

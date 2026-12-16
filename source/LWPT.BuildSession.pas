@@ -317,7 +317,8 @@ uses
   contnrs,
   DateUtils,
 
-  LWPT.UnitView;
+  LWPT.UnitView,
+  LWPT.WatchState;
 
 const
   PUBLICATION_LOCK_WAIT_MILLISECONDS = 30000;
@@ -376,7 +377,7 @@ type
     {$ENDIF}
   public
     constructor Create(const APath: string;
-      const ARefuseLinks: Boolean = False);
+      const ARefuseLinks: Boolean = False; const ACancellable: Boolean = False);
     destructor Destroy; override;
   end;
 
@@ -2011,7 +2012,7 @@ end;
 {$ENDIF}
 
 constructor TLWPTPublicationLock.Create(const APath: string;
-  const ARefuseLinks: Boolean);
+  const ARefuseLinks, ACancellable: Boolean);
 var
   Started: TDateTime;
   PIDLine: AnsiString;
@@ -2066,6 +2067,7 @@ begin
     repeat
       Acquired := FpFcntl(FDescriptor, F_SetLk, LockSpec) = 0;
       if Acquired then Break;
+      if ACancellable then CheckWatchCancellation;
       Sleep(10);
     until MilliSecondsBetween(Now, Started) >=
       PUBLICATION_LOCK_WAIT_MILLISECONDS;
@@ -2102,6 +2104,7 @@ begin
         LOCKFILE_EXCLUSIVE_LOCK_LWPT or LOCKFILE_FAIL_IMMEDIATELY_LWPT,
         0, 1, 0, Overlapped);
       if Acquired then Break;
+      if ACancellable then CheckWatchCancellation;
       Sleep(10);
     until MilliSecondsBetween(Now, Started) >=
       PUBLICATION_LOCK_WAIT_MILLISECONDS;
@@ -2964,9 +2967,9 @@ begin
   { A relocated session still shares the project lock with writers using
     other roots. Always take the project lock before the output lock. }
   FCoordinator := TLWPTPublicationLock.Create(
-    BuildSessionLedgerLockPath(AProjectRoot));
+    BuildSessionLedgerLockPath(AProjectRoot), False, True);
   FOutput := TLWPTPublicationLock.Create(
-    BuildPublicationLockPath(ASessionsRoot, AOutput));
+    BuildPublicationLockPath(ASessionsRoot, AOutput), False, True);
 end;
 
 destructor TLWPTPublicationGuards.Destroy;
@@ -3037,11 +3040,16 @@ begin
       another live executable; see AtomicReplaceExecutable. Retired
       images are swept only below the project root, never through a
       redirected output directory. }
-    if not AtomicReplaceExecutable(ACandidatePath, Destination,
-      AProjectRoot) then
-      raise ELWPTError.CreateFmt(
-        'could not atomically publish "%s" to "%s"; the completed '
-        + 'candidate remains private', [ACandidatePath, Destination]);
+    if not TryBeginWatchPublication then Exit(bprStale);
+    try
+      if not AtomicReplaceExecutable(ACandidatePath, Destination,
+        AProjectRoot) then
+        raise ELWPTError.CreateFmt(
+          'could not atomically publish "%s" to "%s"; the completed '
+          + 'candidate remains private', [ACandidatePath, Destination]);
+    finally
+      EndWatchPublication;
+    end;
     if Assigned(AReceipt) then
       AReceipt.Remember(AProjectRoot, PublicationSessionsRoot, Destination);
     Result := bprPublished;

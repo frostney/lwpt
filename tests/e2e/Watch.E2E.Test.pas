@@ -14,6 +14,10 @@ uses
   Process,
   SysUtils,
 
+  LWPT.BuildSession,
+  LWPT.Manifest,
+  LWPT.WatchInputs,
+  LWPT.WatchState,
   TestingPascalLibrary,
   Tests.LwptSubprocess,
   Tests.PayloadHandoff,
@@ -59,6 +63,12 @@ type
     procedure Batch;
     procedure Sibling;
     procedure ForeignInputs;
+    procedure SiblingEligibility;
+    procedure HookInputs;
+    procedure GeneratedBuild;
+    procedure GeneratedTest;
+    procedure DiscoveryRace;
+    procedure Publication;
     procedure Boundaries;
     procedure LocalState;
     procedure Joined;
@@ -290,11 +300,178 @@ begin
   Await('#2 passed');
   Expect<Boolean>(SysUtils.DeleteFile(FProject + '/' + Outside)).ToBe(True);
   Await('#3 failed');
-  Save(Outside, 'const X=2;');
+  Save('../external/child.inc', 'const X=1;');
+  Save(Outside, '{$I child}');
   Await('#4 passed');
+  Expect<Boolean>(SysUtils.DeleteFile(FRoot + '/external/child.inc')).ToBe(True);
+  Await('#5 failed');
+  Save('../external/child.inc', 'const X=2;');
+  Await('#6 passed');
   Expect<Integer>(RunChildCommand(FProject, FProject + '/out/app' + ExecutableSuffix,
     [], Text)).ToBe(0);
   Expect<string>(Trim(Text)).ToBe('2');
+end;
+
+procedure TLWPTWatchTests.SiblingEligibility;
+begin
+  ForceDirectories(FRoot + '/.git');
+  Save('../shared/.git', 'repository boundary');
+  Save('../shared/First.Test.pas', 'program First; begin Halt(6) end.');
+  Save(FManifest, StringReplace(Project, '["src"]', '["src", "../shared"]', []));
+  Start(['test', '--watch']);
+  Await('#1 passed');
+  Expect<Boolean>(SysUtils.DeleteFile(FRoot + '/shared/.git')).ToBe(True);
+  Await('#2 failed');
+  Save('../.gitignore', 'shared/');
+  Await('#3 passed');
+  Expect<Boolean>(SysUtils.DeleteFile(FRoot + '/.gitignore')).ToBe(True);
+  Await('#4 failed');
+  Save('../.git/info/exclude', 'shared/');
+  Await('#5 passed');
+  Expect<Boolean>(SysUtils.DeleteFile(FRoot + '/.git/info/exclude')).ToBe(True);
+  Await('#6 failed');
+  ForceDirectories(FRoot + '/shared/.git');
+  Await('#7 passed');
+  Save('../shared/First.Test.pas', 'program First; begin end.');
+  Idle('#8');
+end;
+
+function Generator(const APattern: string): string;
+var
+  Child: string;
+begin
+  Child := StringReplace(StringReplace(ExpandFileName(ParamStr(0)),
+    '\', '\\', [rfReplaceAll]), '"', '\"', [rfReplaceAll]);
+  Result := 'copy = { command = "' + Child + '", args = ["--copy-input"], '
+    + 'inputs = ["' + APattern + '"], output = "src/generated.inc" }';
+end;
+
+procedure TLWPTWatchTests.HookInputs;
+begin
+  Save(FManifest, Project + '[pretest]'#10 + Generator('build/*.txt') + #10
+    + '[prebuild]'#10 + StringReplace(Generator('build/*.log'), 'generated.inc', 'unused.inc', []));
+  Save('build/input.txt', 'one');
+  Save('src/First.Test.pas', 'program First; var F:Text; begin '
+    + 'Assign(F, ''build/run.log''); Rewrite(F); WriteLn(F, GetProcessID); Close(F) end.');
+  Start(['test', '--watch']);
+  Await('#1 passed');
+  Idle('#2');
+  Save('build/input.txt', 'two');
+  Await('#2 passed');
+  Expect<string>(Trim(ReadBinaryFile(FProject + '/src/generated.inc'))).ToBe('two');
+  Idle('#3');
+end;
+
+procedure TLWPTWatchTests.GeneratedBuild;
+var
+  Text: string;
+begin
+  Save(FManifest, StringReplace(Project, 'output = "out/app"',
+    'output = "out/app", prebuild = { ' + Generator('build/input.txt') + ' }', []));
+  Save('src/main.pas', 'program Main; {$I generated.inc} begin WriteLn(X) end.');
+  Save('build/input.txt', '{$I ../../shared/value.inc}');
+  Save('../shared/value.inc', 'const X=1;');
+  Start(['build', 'app', '--watch']);
+  Await('#1 passed');
+  Save('../shared/value.inc', 'const X=2;');
+  Await('#2 passed');
+  Expect<Integer>(RunChildCommand(FProject, FProject + '/out/app' + ExecutableSuffix,
+    [], Text)).ToBe(0);
+  Expect<string>(Trim(Text)).ToBe('2');
+end;
+
+procedure TLWPTWatchTests.GeneratedTest;
+begin
+  Save(FManifest, Project + '[pretest]'#10 + Generator('build/input.txt'));
+  Save('src/First.Test.pas', 'program First; {$I generated.inc} begin if X=2 then Halt(8) end.');
+  Save('build/input.txt', '{$I ../../shared/value.inc}');
+  Save('../shared/value.inc', 'const X=1;');
+  Start(['test', '--watch']);
+  Await('#1 passed');
+  Save('../shared/value.inc', 'const X=2;');
+  Await('#2 failed');
+  Expect<Boolean>(Pos('First.Test.pas', FOutput) > 0).ToBe(True);
+  Save('../shared/value.inc', 'const X=1;');
+  Await('#3 passed');
+end;
+
+procedure TLWPTWatchTests.DiscoveryRace;
+var
+  Original: string;
+  Selectors: TStringList;
+  Scope: TLWPTWatchInputs;
+  Before: TLWPTWatchSnapshot;
+begin
+  { Interpose the edit deterministically between discovery and the
+    first scan. Only the second trace can see the external reference. }
+  Save('src/First.Test.pas', 'program First; begin end.');
+  Save('../shared/value.inc', 'const X=1;');
+  Original := GetCurrentDir;
+  Selectors := TStringList.Create;
+  BeginWatch;
+  try
+    BeginWatchCycle;
+    SetCurrentDir(FProject);
+    Scope := TLWPTWatchInputs.Create(LoadManifest(FManifest), 'test', Selectors, '');
+    try
+      Save('src/First.Test.pas', 'program First; {$I ../../shared/value.inc} begin WriteLn(X) end.');
+      Before := Scope.Capture;
+      try
+        Scope.VerifyTrace(Before);
+        Expect<Boolean>(WatchCancelled).ToBe(True);
+      finally
+        Before.Free;
+      end;
+    finally
+      Scope.Free;
+    end;
+  finally
+    SetCurrentDir(Original);
+    EndWatch;
+    Selectors.Free;
+  end;
+end;
+
+procedure TLWPTWatchTests.Publication;
+var
+  Guard: TObject;
+  OutputPath, Sessions, Coordinator, Previous: string;
+  Started: QWord;
+begin
+  Sessions := FProject + '/.' + FTool + '/sessions';
+  Coordinator := Sessions + '/locks/session-roots.lock';
+  OutputPath := FProject + '/out/other' + ExecutableSuffix;
+  Save(FManifest, Project + '[prebuild]'#10 + Generator('build/input.txt'));
+  Save('build/input.txt', 'ready');
+  WriteTextFile(OutputPath, 'previous executable');
+  Previous := ReadBinaryFile(OutputPath);
+  Guard := AcquireShortLock(BuildPublicationLockPath(Sessions, OutputPath));
+  try
+    Start(['build', '--watch', 'other']);
+    { The generator runs after session creation. The shared coordinator
+      then stays locked while publication waits on this output lock. }
+    Started := GetTickCount64;
+    repeat
+      DrainChildPipes(FChild, FOutput, FErrors);
+      if FileExists(FProject + '/src/generated.inc') and OwnerGuardHeld(Coordinator) then
+      begin
+        Sleep(120);
+        if OwnerGuardHeld(Coordinator) then Break;
+      end;
+      if not FChild.Running or (GetTickCount64 - Started > 20000) then
+        Fail('expected publication contention: ' + FOutput + FErrors);
+      Sleep(15);
+    until False;
+    { Only the hook input changes. The pending compiler fingerprint
+      still matches. The replacement cycle cannot compile successfully. }
+    Save('build/input.txt', 'stop');
+    Await('#1 cancelled');
+  finally
+    Guard.Free;
+  end;
+  Await('#2 failed');
+  Expect<string>(ReadBinaryFile(OutputPath)).ToBe(Previous);
+  Expect<Boolean>(DirectoryExists(FProject + '/cache/build-results/refs/sha256')).ToBe(False);
 end;
 
 procedure TLWPTWatchTests.Boundaries;
@@ -505,6 +682,12 @@ begin
   Test('discover the first test in a sibling directory twice', Sibling);
   Test('watch linked compiler inputs and recover an external include', ForeignInputs);
   Test('rediscover tests when repository boundaries move', Boundaries);
+  Test('re-evaluate excluded sibling test roots without scanning them', SiblingEligibility);
+  Test('match only active hook inputs under scratch directories', HookInputs);
+  Test('follow external inputs introduced by a build entry hook', GeneratedBuild);
+  Test('follow external inputs introduced by a test hook', GeneratedTest);
+  Test('discard a test graph when a save races discovery', DiscoveryRace);
+  Test('cancel a waiting publication before replacing the previous output', Publication);
   Test('ignore owned state and detect changes to native filenames', LocalState);
   Test('count completed and cancelled jobs after joining', Joined);
   Test('stop helpers when the launcher exits normally', Launcher);
@@ -515,6 +698,12 @@ begin
 end;
 
 begin
+  if ParamStr(1) = '--copy-input' then
+  begin
+    if Trim(ReadBinaryFile('build/input.txt')) = 'stop' then Halt(9);
+    WriteTextFile('src/generated.inc', ReadBinaryFile('build/input.txt'));
+    Halt(0);
+  end;
   TestRunnerProgram.AddSuite(TLWPTWatchTests.Create('watch'));
   TestRunnerProgram.Run;
   ExitCode := TestResultToExitCode;

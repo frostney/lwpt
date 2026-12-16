@@ -12,6 +12,12 @@ uses
 
 type
   ELWPTWatchCancelled = class(ELWPTError);
+  TWatchRefresh = procedure(var AUseCache: Boolean) of object;
+
+{ Only the foreground installs and calls this hook, between starting
+  and joining one cycle's observer. }
+procedure SetWatchRefresh(const ARefresh: TWatchRefresh);
+procedure RefreshWatchInputs(var AUseCache: Boolean);
 
 { On Windows test discovery temporarily changes the RTL code pages.
   The observer must use the native page for the whole scan. }
@@ -27,6 +33,10 @@ procedure MarkWatchSetupError;
 procedure MarkWatchProgramExit;
 procedure RecordWatchCleanupFailure(const AMessage: string);
 function WatchCleanupFailure: string;
+{ Publish under the same admission guard as launching a process. Only
+  a successful admission needs EndWatchPublication. }
+function TryBeginWatchPublication: Boolean;
+procedure EndWatchPublication;
 procedure RequestWatchStop;
 procedure InvalidateWatchCycle;
 procedure CheckWatchCancellation;
@@ -41,9 +51,23 @@ implementation
 var
   Active, Stopping, Stale, Ready, SetupError, ProgramExit, CleanupFailed, FullBuild: LongInt;
   CleanupMessage: string;
+  Refresh: TWatchRefresh;
   {$IFDEF MSWINDOWS}
   EncodingLock: TRTLCriticalSection;
   {$ENDIF}
+
+procedure SetWatchRefresh(const ARefresh: TWatchRefresh);
+begin
+  Refresh := ARefresh;
+end;
+
+procedure RefreshWatchInputs(var AUseCache: Boolean);
+begin
+  if not Assigned(Refresh) then Exit;
+  CheckWatchCancellation;
+  Refresh(AUseCache);
+  CheckWatchCancellation;
+end;
 
 procedure LockWatchEncoding;
 begin
@@ -150,14 +174,40 @@ begin
   Result := CleanupMessage;
 end;
 
+function TryBeginWatchPublication: Boolean;
+begin
+  if not Watching then Exit(True);
+  BeginProcessHandleSetup;
+  Result := not WatchCancelled;
+  if not Result then EndProcessHandleSetup;
+end;
+
+procedure EndWatchPublication;
+begin
+  if Watching then EndProcessHandleSetup;
+end;
+
+{ Called by the forwarding thread or an observer, never a signal handler.
+  Close admission between complete spawns, renames and reference commits.
+  The foreground joins every worker before EndWatch. }
+procedure Cancel(var AFlag: LongInt);
+begin
+  BeginProcessHandleSetup;
+  try
+    InterlockedExchange(AFlag, 1);
+  finally
+    EndProcessHandleSetup;
+  end;
+end;
+
 procedure RequestWatchStop;
 begin
-  InterlockedExchange(Stopping, 1);
+  Cancel(Stopping);
 end;
 
 procedure InvalidateWatchCycle;
 begin
-  InterlockedExchange(Stale, 1);
+  Cancel(Stale);
 end;
 
 procedure CheckWatchCancellation;

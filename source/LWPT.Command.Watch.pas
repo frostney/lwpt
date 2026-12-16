@@ -57,12 +57,15 @@ type
     FBefore: TLWPTWatchSnapshot;
     FError: string;
     FDelay: Integer;
+    FInputLock: TRTLCriticalSection;
     function Changed: Boolean;
   protected
     procedure Execute; override;
   public
     constructor Create(const AScope: TLWPTWatchInputs;
       const ABefore: TLWPTWatchSnapshot);
+    destructor Destroy; override;
+    procedure Refresh(var AUseCache: Boolean);
   end;
 
 { Bound the idle cost of hashing a large project. A short scan keeps
@@ -79,9 +82,27 @@ constructor TLWPTWatchObserver.Create(const AScope: TLWPTWatchInputs;
   const ABefore: TLWPTWatchSnapshot);
 begin
   inherited Create(True);
+  InitCriticalSection(FInputLock);
   FScope := AScope;
   FBefore := ABefore;
   FDelay := PollDelay(ABefore);
+end;
+
+destructor TLWPTWatchObserver.Destroy;
+begin
+  inherited;
+  DoneCriticalSection(FInputLock);
+end;
+
+procedure TLWPTWatchObserver.Refresh(var AUseCache: Boolean);
+begin
+  EnterCriticalSection(FInputLock);
+  try
+    FScope.Refresh(FBefore);
+    if FScope.BypassCache then AUseCache := False;
+  finally
+    LeaveCriticalSection(FInputLock);
+  end;
 end;
 
 function TLWPTWatchObserver.Changed: Boolean;
@@ -89,6 +110,7 @@ var
   Snapshot: TLWPTWatchSnapshot;
   Entries: LWPT.Core.TStringArray;
 begin
+  EnterCriticalSection(FInputLock);
   LockWatchEncoding;
   try
     Snapshot := FScope.Capture;
@@ -100,6 +122,7 @@ begin
     end;
   finally
     UnlockWatchEncoding;
+    LeaveCriticalSection(FInputLock);
   end;
 end;
 
@@ -142,6 +165,7 @@ begin
   Observer := TLWPTWatchObserver.Create(AScope, ABefore);
   try
     Observer.Start;
+    SetWatchRefresh(Observer.Refresh);
     try
       if AOptions.Verbose and AOptions.UseCache and AScope.BypassCache then
         WriteLn('watch: skipping cache for explicit file references or an incomplete trace');
@@ -158,6 +182,7 @@ begin
           AOptions.Arguments, AOptions.ForwardedTail);
       end;
     finally
+      SetWatchRefresh(nil);
       Observer.Terminate;
       Observer.WaitFor;
       AError := Observer.FError;
@@ -272,19 +297,7 @@ var
           selects. If a save raced that scan, resolve from scratch. }
         if not Snapshot.Matches(MANIFEST_FILE, ManifestHash) then
           InvalidateWatchCycle;
-        if (AOptions.Kind = 'build') and not WatchCancelled then
-        begin
-          { Only a graph traced between matching observations can
-            narrow a later build. Include any newly resolved roots. }
-          Candidate.Trace(AOptions.Selectors);
-          Check := Candidate.Capture;
-          try
-            if Candidate.Affected(Check.ChangesSince(Snapshot), IgnoredEntries) then
-              InvalidateWatchCycle;
-          finally
-            Check.Free;
-          end;
-        end;
+        if not WatchCancelled then Candidate.VerifyTrace(Snapshot);
         if Scope <> nil then
         begin
           Check := Scope.Capture;

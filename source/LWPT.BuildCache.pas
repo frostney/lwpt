@@ -60,6 +60,7 @@ type
     AManifestDigest: string);
 
 var
+  BuildCacheBeforeReferenceCommitTestHook: procedure;
   BuildCacheBeforeReferenceInvalidationTestHook:
     TLWPTBuildCacheInvalidationHook;
 {$ENDIF}
@@ -69,10 +70,11 @@ function BuildArtifactUnixMode(const APath: string): Integer;
 
 implementation
 
-{$IFDEF UNIX}
 uses
-  BaseUnix;
-{$ENDIF}
+  {$IFDEF UNIX}
+  BaseUnix,
+  {$ENDIF}
+  LWPT.WatchState;
 
 function BuildResultCacheRoot(const ACacheRoot: string): string;
 begin
@@ -333,6 +335,7 @@ var
   Search: TSearchRec;
 begin
   Result := False;
+  if WatchCancelled then Exit;
   ArtifactLease := nil;
   ManifestLease := nil;
   MutationLease := nil;
@@ -405,9 +408,20 @@ begin
           raise ELWPTBuildCacheError.CreateFmt(
             'build-cache reference path must not contain a link: %s',
             [ReferencePath(AFingerprint)]);
-        AtomicWriteText(ReferencePath(AFingerprint), ManifestTmpRoot, Lines);
-        Published := True;
-        Result := True;
+        { Admission and object preparation can wait. Check again at the
+          commit, keeping unpublished objects on the discard path. }
+        {$IFDEF OBJECTSTORE_TESTING}
+        if Assigned(BuildCacheBeforeReferenceCommitTestHook) then
+          BuildCacheBeforeReferenceCommitTestHook;
+        {$ENDIF}
+        if not TryBeginWatchPublication then Exit;
+        try
+          AtomicWriteText(ReferencePath(AFingerprint), ManifestTmpRoot, Lines);
+          Published := True;
+          Result := True;
+        finally
+          EndWatchPublication;
+        end;
       finally
         Lines.Free;
       end;

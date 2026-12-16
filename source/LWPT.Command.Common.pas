@@ -90,6 +90,10 @@ function RunPublishedBuild(const AReceipt: TLWPTPublishedBuild;
   const AArgs: array of string; const AForwardedTail: UnicodeString): Integer;
 function  RunUserTask(const ATask: THook;
   const AProjectRoot, ATmpRoot: string): Integer;
+{ The watcher must continue observing expressions with no current matches.
+  Normal hook execution still requires every expression to match. }
+function CollectHookInputs(const AHook: THook; const AProjectRoot: string;
+  const AAllowMissing: Boolean = False): TStringList;
 procedure RunHooks(const APhase: string; const AHooks: THookArray;
   const AProjectRoot, ATmpRoot: string; const ASessionRoot: string = '');
 procedure RunHooksWithEnvironment(const APhase: string;
@@ -452,7 +456,8 @@ begin
 end;
 
 procedure ResolveInputExpression(const AHook: THook;
-  const AProjectRoot, AExpression: string; const AFiles: TStringList);
+  const AProjectRoot, AExpression: string; const AFiles: TStringList;
+  const AAllowMissing: Boolean);
 var
   i: Integer;
   Canonical, Prefix, SearchRoot: string;
@@ -492,7 +497,7 @@ begin
     if DirectoryExists(SearchRoot) then
       CollectGlobFiles(AProjectRoot, SearchRoot, Canonical, Matches);
   end;
-  if Matches.Count = 0 then
+  if (Matches.Count = 0) and not AAllowMissing then
     raise EManifestError.CreateFmt(
       'runnable "%s": input expression "%s" matched no files',
       [AHook.Name, AExpression]);
@@ -887,8 +892,8 @@ end;
   rather than one. The gate and the post-run check use this one collector
   so their snapshots cover the same set. Raises as ResolveInputExpression
   does; the caller owns the list. }
-function CollectHookInputs(const AHook: THook;
-  const AProjectRoot: string): TStringList;
+function CollectHookInputs(const AHook: THook; const AProjectRoot: string;
+  const AAllowMissing: Boolean): TStringList;
 var
   i: Integer;
 begin
@@ -898,7 +903,7 @@ begin
     Result.Sorted := True;
     Result.Duplicates := dupIgnore;
     for i := 0 to High(AHook.Inputs) do
-      ResolveInputExpression(AHook, AProjectRoot, AHook.Inputs[i], Result);
+      ResolveInputExpression(AHook, AProjectRoot, AHook.Inputs[i], Result, AAllowMissing);
   except
     Result.Free;
     raise;
