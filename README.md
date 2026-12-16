@@ -31,7 +31,8 @@ lwpt agents    write/verify the agent-facing command reference in AGENTS.md   [-
 
 ## Status
 
-LWPT is pre-1.0. The package model, install pipeline, formatter, test runner,
+LWPT is pre-1.0. See the [draft compatibility contract](./docs/contributor/compatibility.md)
+for supported project state and migration checks. The package model, install pipeline, formatter, test runner,
 duplication analysis, codebase-health report, and release flow are in place.
 The project-only release architecture check remains separate from the customer
 commands originally deferred by

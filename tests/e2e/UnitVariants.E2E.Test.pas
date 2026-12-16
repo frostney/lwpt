@@ -7,6 +7,7 @@ uses
   {$IFDEF UNIX}
   BaseUnix,
   {$ENDIF}
+  Classes,
   SysUtils,
 
   TestingPascalLibrary,
@@ -47,6 +48,7 @@ type
     procedure TestRoot;
     procedure TestDependencies;
     procedure TestDeepInstall;
+    procedure TestFrozenPaths;
     procedure TestSearchOptions;
     procedure TestProbeAndSpecialFile;
     procedure TestConditional;
@@ -179,6 +181,93 @@ begin
   UnitSource('src/', 'Adjacent', '', '3');
   UnitSource('src/', 'Adjacent', '.' + Qualifier, '4');
   Build('81');
+end;
+
+procedure TVariants.TestFrozenPaths;
+const
+  BuildEntry = '[build]'#10'app = { source = "main.pas", output = "build/app" }'#10;
+var
+  Config, Lock, Old, Fresh, Output: string;
+  Code: Integer;
+
+  procedure Save(const AText: string);
+  var
+    Stream: TFileStream;
+  begin
+    Stream := TFileStream.Create(Config, fmCreate);
+    try
+      Stream.WriteBuffer(AText[1], Length(AText));
+    finally
+      Stream.Free;
+    end;
+  end;
+
+  procedure Stale(const AExpected: string);
+  var
+    Run: TLwptResult;
+  begin
+    Run := RunLwpt(['install', '--frozen'], FRoot, [FCache]);
+    Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
+    if Pos('install --offline', Run.Stdout + Run.Stderr) = 0 then
+      Fail(Run.Stdout + Run.Stderr);
+    if AExpected = '' then Expect<Boolean>(FileExists(Config)).ToBe(False)
+    else Expect<string>(ReadBinaryFile(Config)).ToBe(AExpected);
+    Expect<string>(ReadBinaryFile(FRoot + '/' + FName + '.lock')).ToBe(Lock);
+  end;
+
+begin
+  Config := FRoot + '/' + FName + '.cfg';
+  Put(FName + '.toml', PackageHeader + 'units = ["src"]'#10 + BuildEntry);
+  Put('main.pas', Main);
+  UnitSource('src/', 'Greeting', '', '{$I answer.inc}');
+  Put('src/answer.inc', '42'#10);
+  Succeed(['install']);
+  Old := ReadBinaryFile(Config);
+  Lock := ReadBinaryFile(FRoot + '/' + FName + '.lock');
+  Save(StringReplace(Old, LineEnding, #13#10, [rfReplaceAll]));
+  Succeed(['install', '--frozen']);
+  Save(StringReplace(Old, LineEnding, #10, [rfReplaceAll]));
+  Succeed(['install', '--frozen']);
+  Save(Old + #0 + '-Fustale'#10);
+  Stale(Old + #0 + '-Fustale'#10);
+  Save(Old);
+
+  Expect<Boolean>(RenameFile(FRoot + '/src', FRoot + '/lib')).ToBe(True);
+  Put(FName + '.toml', PackageHeader + 'units = ["src", "lib"]'#10 + BuildEntry);
+  { FPC searches the last -Fu first. The old path alone still compiles. }
+  UnitSource('src/', 'Greeting', '', '9');
+  Stale(Old);
+  Succeed(['install', '--offline']);
+  Fresh := ReadBinaryFile(Config);
+  Succeed(['install', '--frozen']);
+  Put(FName + '.toml', PackageHeader + 'units = ["lib", "src"]'#10 + BuildEntry);
+  Stale(Fresh);
+  Put(FName + '.toml', PackageHeader + 'units = ["src", "lib"]'#10 + BuildEntry);
+  Save(StringReplace(Fresh, '-Filib', '-Fistale', []));
+  Stale(ReadBinaryFile(Config));
+  Expect<Boolean>(DeleteFile(Config)).ToBe(True);
+  Stale('');
+  Succeed(['install', '--offline']);
+  Expect<string>(ReadBinaryFile(Config)).ToBe(Fresh);
+  { Do not ask two invocation forms to resolve a duplicate unit name.
+    Search order is verified above. Both must find the unambiguous source. }
+  Expect<Boolean>(DeleteFile(FRoot + '/src/Greeting.pas')).ToBe(True);
+  Succeed(['install', '--frozen']);
+  Build('42');
+  Code := RunChildCommand(FRoot, TestCompilerExecutable,
+    ['@' + FName + '.cfg', 'main.pas'], Output);
+  if Code <> 0 then WriteLn(Output);
+  Expect<Integer>(Code).ToBe(0);
+  RunApp('main', '42');
+
+  Put(FName + '.toml', PackageHeader + 'units = ["lib"]'#10
+    + '[' + FName + ']'#10'cfg-file = "custom.cfg"'#10);
+  Config := FRoot + '/custom.cfg';
+  Stale('');
+  Succeed(['install', '--offline']);
+  Succeed(['install', '--frozen']);
+  Save(Fresh);
+  Stale(Fresh);
 end;
 
 procedure TVariants.TestDeepInstall;
@@ -387,6 +476,7 @@ procedure TVariants.SetupTests;
 begin
   Test('build and test honor adjacent units and live edits', TestAdjacent);
   Test('project root does not shadow a selected unit', TestRoot);
+  Test('frozen checks ordinary paths and repair restores FPC alone', TestFrozenPaths);
   Test('a deep install verifies its generated forwarding path', TestDeepInstall);
   Test('a moved checkout works with FPC alone and verifies its view', TestDependencies);
   Test('flags and nested response files resolve variants', TestSearchOptions);

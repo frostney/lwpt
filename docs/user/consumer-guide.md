@@ -419,6 +419,22 @@ The lock records the selected tree in `computedHash`. Filtering leaves the
 download and its `archiveHash` intact. See
 [ADR-0058](../adr/0058-package-file-selection.md) for the selection policy.
 
+## Restore the compiler search paths
+
+Run `lwpt install --frozen` in CI to check that `lwpt.cfg` still describes
+the declared unit and include paths in order. A missing, reordered or
+out-of-date file fails the check even when the lock is current. LF and CRLF
+checkouts work. After reviewing the manifest and lock, run
+`lwpt install --offline` with the committed archives, proofs and local
+sources. Review the generated file, repeat the check, then commit it.
+Project install hooks run even in frozen mode.
+
+A program with no build-specific flags or hooks can use
+`fpc @lwpt.cfg main.pas` directly. Give each unit one visible provider on
+your target. With duplicate names across project directories, plain FPC
+and LWPT can pick different files. See the
+[draft compatibility contract](../contributor/compatibility.md).
+
 ## Upgrade from LWPT 0.7.0 or earlier
 
 LWPT 0.8.0 and later read only schema-v4 lockfiles, and 0.7.0 and earlier

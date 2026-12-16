@@ -1855,10 +1855,11 @@ begin
       try
         if CaptureInputFile(GetCurrentDir, APath, Configuration) <> 'missing' then
           Current.Text := Configuration;
-        if (Current.Text <> SL.Text) and ((Pos('-Fu' + UnitViewRoot, Current.Text) > 0)
-           or (Pos('-Fu' + UnitViewRoot, SL.Text) > 0)) then
+        { Compare the generated lines in order while accepting a checkout's
+          line endings. TStrings stops at NUL, so reject it before comparing. }
+        if (Pos(#0, Configuration) > 0) or (Current.Text <> SL.Text) then
           raise ELockfileError.CreateFmt(
-            '[frozen] generated unit paths in "%s" are stale. Run %s install',
+            '[frozen] generated unit paths in "%s" are stale. Run %s install --offline',
             [APath, PROGRAM_NAME]);
       finally
         Current.Free;
