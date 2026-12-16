@@ -29,6 +29,7 @@ type
       const AVersionConstraint: string = '*');
     function CompilerID: string; override;
     function VersionConstraint: string; override;
+    function ConfiguredTarget: TLWPTTarget; override;
     function DefaultTarget: TLWPTTarget; override;
     function ProbeCapabilities(const ATarget: TLWPTTarget;
       const ARefresh: Boolean = False): TLWPTCompilerCapabilities; override;
@@ -225,6 +226,11 @@ begin
 end;
 
 function TLWPTLakonCompilerDriver.DefaultTarget: TLWPTTarget;
+begin
+  Result := ConfiguredTarget;
+end;
+
+function TLWPTLakonCompilerDriver.ConfiguredTarget: TLWPTTarget;
 begin
   Result := Default(TLWPTTarget);
   Result.OS := LAKON_TARGET_OS;

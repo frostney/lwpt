@@ -7,7 +7,6 @@ uses
   {$IFDEF UNIX}
   BaseUnix,
   {$ELSE}
-  Process,
   Windows,
   {$ENDIF}
   SysUtils,
@@ -16,9 +15,7 @@ uses
   jsonparser,
   TestingPascalLibrary,
   Tests.LwptSubprocess,
-  {$IFDEF MSWINDOWS}
   Tests.ProcessSupport,
-  {$ENDIF}
   Tests.Scratch;
 
 type
@@ -275,9 +272,6 @@ procedure TLWPTTestReports.TestReservedPaths;
 var
   Run: TLwptResult;
   Target, Alias: string;
-  {$IFDEF MSWINDOWS}
-  Proc: TProcess;
-  {$ENDIF}
 
   procedure Reject(const APath: string);
   var
@@ -314,23 +308,7 @@ begin
   Target := FRoot + '/vendor/pkg/src';
   ForceDirectories(Target);
   Alias := FRoot + '/alias';
-  {$IFDEF UNIX}
-  Expect<Integer>(FpSymlink(PChar(Target), PChar(Alias))).ToBe(0);
-  {$ELSE}
-  Proc := TProcess.Create(nil);
-  try
-    Proc.Executable := SysUtils.GetEnvironmentVariable('COMSPEC');
-    if Proc.Executable = '' then Proc.Executable := 'cmd.exe';
-    Proc.Parameters.Add('/C');
-    Proc.Parameters.Add('mklink /J "' + StringReplace(Alias, '/', PathDelim, [rfReplaceAll])
-      + '" "' + StringReplace(Target, '/', PathDelim, [rfReplaceAll]) + '"');
-    Proc.Execute;
-    Expect<Integer>(FinishChild(Proc, CHILD_COMPLETION_TIMEOUT_MILLISECONDS,
-      'mklink')).ToBe(0);
-  finally
-    Proc.Free;
-  end;
-  {$ENDIF}
+  CreateDirectoryAlias(Target, Alias);
   Reject('alias/missing/report.json');
   Expect<Boolean>(DirectoryExists(Target + '/missing')).ToBe(False);
   WriteTextFile(FManifest, Project + '[' + FTool + ']'#10

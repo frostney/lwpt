@@ -43,10 +43,12 @@ uses
   SysUtils,
 
   CLI.Options,
+  CLI.Parser,
   CLI.Subcommands,
   LWPT.Command.Add,
   LWPT.Command.Agents,
   LWPT.Command.Build,
+  LWPT.ProgramProcess,
   LWPT.Command.Duplication,
   LWPT.Command.Format,
   LWPT.Command.Health,
@@ -150,7 +152,7 @@ var
 function PrepareCommandOutput(const ACommandName: string;
   const AOptions: TOptionArray): string;
 var
-  HasAdoption, HasList, HasSilent, HasVerbose, HasYes: Boolean;
+  HasAdoption, HasList, HasPreview, HasSilent, HasVerbose, HasYes: Boolean;
   OptionIndex: Integer;
 begin
   Result := '';
@@ -159,6 +161,7 @@ begin
   HasYes := False;
   HasAdoption := False;
   HasList := False;
+  HasPreview := False;
   for OptionIndex := 0 to High(AOptions) do
     if AOptions[OptionIndex].Present then
       if SameText(AOptions[OptionIndex].LongName, 'silent') then
@@ -169,9 +172,13 @@ begin
         HasYes := True
       else if SameText(AOptions[OptionIndex].LongName, 'list') then
         HasList := True
+      else if SameText(AOptions[OptionIndex].LongName, 'preview') then
+        HasPreview := True
       else if SameText(AOptions[OptionIndex].LongName, 'adopt')
            or SameText(AOptions[OptionIndex].LongName, 'from') then
         HasAdoption := True;
+  if HasSilent and HasPreview then
+    Exit('--silent cannot be combined with --preview');
   if HasSilent and HasList then
     Exit('--silent cannot be combined with --list');
   if HasSilent and HasVerbose then
@@ -191,10 +198,14 @@ end;
 function HandleInstall(const APositionals: TStringList;
   const AOptions: TOptionArray): Integer;
 var
-  Frozen, Offline, AcceptMovedTags : Boolean;
+  Frozen, Offline, AcceptMovedTags, Preview, JSON: Boolean;
+  Name: string;
   i : Integer;
 begin
   if RejectUnexpectedPositionals('install', APositionals) then Exit(1);
+  Name := '';
+  Preview := False;
+  JSON := False;
   Frozen := False;
   Offline := False;
   AcceptMovedTags := False;
@@ -207,7 +218,25 @@ begin
       Offline := True
     else if SameText(AOptions[i].LongName, 'accept-moved-tags')
        and AOptions[i].Present then
-      AcceptMovedTags := True;
+      AcceptMovedTags := True
+    else if AOptions[i].Present and SameText(AOptions[i].LongName, 'json') then
+      JSON := True
+    else if AOptions[i].Present and SameText(AOptions[i].LongName, 'preview') then
+    begin
+      Preview := True;
+      Name := TStringOption(AOptions[i]).ValueOr('');
+    end;
+  if JSON and not Preview then
+  begin
+    WriteLn(ErrOutput, ErrPrefix('install'), '--json requires --preview');
+    Exit(1);
+  end;
+  if Preview and ((Trim(Name) = '') or Frozen or Offline or AcceptMovedTags) then
+  begin
+    WriteLn(ErrOutput, ErrPrefix('install'),
+      '--preview requires a dependency name and accepts only --json');
+    Exit(1);
+  end;
   if Frozen and Offline then
   begin
     WriteLn(ErrOutput, ErrPrefix('install'),
@@ -223,7 +252,8 @@ begin
     Exit(1);
   end;
   try
-    CmdInstall(MANIFEST_FILE, Frozen, Offline, AcceptMovedTags);
+    if Preview then CmdInstallPreview(MANIFEST_FILE, Name, JSON)
+    else CmdInstall(MANIFEST_FILE, Frozen, Offline, AcceptMovedTags);
     Result := 0;
   except
     on E: Exception do
@@ -324,11 +354,12 @@ end;
 function HandleBuild(const APositionals: TStringList;
   const AOptions: TOptionArray): Integer;
 var
-  List, JSON: Boolean;
+  List, JSON, Run: Boolean;
   Release, Clean, JobsPresent, UseCache, Verbose : Boolean;
   Jobs : Integer;
   ModeVal : string;
-  EntryNames : array of string;
+  EntryNames, Arguments: LWPT.Core.TStringArray;
+  EntryCount: Integer;
   i : Integer;
 begin
   Release := False;          { dev is the default }
@@ -336,9 +367,12 @@ begin
   Jobs    := 0;              { auto: bounded by graph + machine budget }
   JobsPresent := False;
   UseCache := True;
+  Run := False;
   Verbose := False;
   for i := 0 to High(AOptions) do
   begin
+    if SameText(AOptions[i].LongName, 'run') and AOptions[i].Present then
+      Run := True;
     if SameText(AOptions[i].LongName, 'clean') and AOptions[i].Present then
       Clean := True;
     if SameText(AOptions[i].LongName, 'verbose')
@@ -374,15 +408,18 @@ begin
       '--jobs must be a positive integer, got ', Jobs);
     Exit(1);
   end;
-  SetLength(EntryNames, APositionals.Count);
-  for i := 0 to APositionals.Count - 1 do
-    EntryNames[i] := APositionals[i];
+  EntryCount := APositionals.Count;
+  if Run then Dec(EntryCount, ArgumentsAfterMarker(APositionals));
+  SetLength(EntryNames, EntryCount);
+  for i := 0 to High(EntryNames) do EntryNames[i] := APositionals[i];
+  SetLength(Arguments, APositionals.Count - EntryCount);
+  for i := 0 to High(Arguments) do Arguments[i] := APositionals[EntryCount + i];
   try
     SelectionOptions(AOptions, List, JSON);
     if List then Exit(ListBuild(MANIFEST_FILE, EntryNames, JSON));
     InstallProcessTreeSignalForwarding;
     Result := CmdBuild(MANIFEST_FILE, EntryNames, Release, Clean, Jobs,
-      Verbose, UseCache, nil);
+      Verbose, UseCache, nil, Run, Arguments, ForwardedProgramTail(Length(Arguments)));
   except
     on E: Exception do
     begin
@@ -929,13 +966,15 @@ begin
   Result := 0;
 end;
 
-procedure AddListingUsage(const AName, ASelectors: string);
+procedure AddAlternativeUsage(const AName, APrefix, AAlternative: string;
+  const AExecutionTail: string = '');
 var Command: TSubcommand;
 begin
   { Registration appends shared execution flags, including --silent.
-    Wrap that complete form so none of them apply to listing. }
+    Wrap that complete form so none apply to listing or preview. }
   Command := Registry.Find(AName);
-  Command.UsageArg := ASelectors + ' [--list [--json] | ' + Command.UsageArg + ']';
+  Command.UsageArg := APrefix + '[' + AAlternative + ' [--json] | '
+    + Command.UsageArg + AExecutionTail + ']';
 end;
 
 { --- registration -------------------------------------------------------- }
@@ -969,7 +1008,7 @@ begin
     Registry.OnCommandPrepared := @PrepareCommandOutput;
     Registry.OnCommandCompleted := @ReportCommandCompletion;
 
-    SetLength(InstallOpts, 3);
+    SetLength(InstallOpts, 5);
     InstallOpts[0] := TFlagOption.Create('frozen',
       'Verify the lockfile and committed state without network access; never '
       + 'update them');
@@ -977,10 +1016,15 @@ begin
       'Restore locked dependency state without network access');
     InstallOpts[2] := TFlagOption.Create('accept-moved-tags',
       'Re-pin locked tags that now point at a different commit (after review)');
+    InstallOpts[3] := TStringOption.Create('preview',
+      'Show files selected from a direct dependency or workspace without installing');
+    InstallOpts[4] := TFlagOption.Create('json',
+      'Emit the file preview as a machine-readable document');
     Registry.Add(TSubcommand.Create('install',
       'Resolve and fetch dependencies',
-      '[--frozen] [--offline] [--accept-moved-tags]',
+      '[--frozen | --offline | --accept-moved-tags]',
       @HandleInstall, InstallOpts));
+    AddAlternativeUsage('install', '', '--preview <name>');
 
     SetLength(AddOpts, 2);
     AddOpts[0] := TStringOption.Create('name',
@@ -1013,7 +1057,7 @@ begin
       '[name ...]',
       @HandleUpdate, UpdateOpts));
 
-    SetLength(BuildOpts, 7);
+    SetLength(BuildOpts, 8);
     BuildOpts[0] := TStringOption.Create('mode',
       'Build mode: dev (default) or release');
     BuildOpts[1] := TFlagOption.Create('clean',
@@ -1028,12 +1072,14 @@ begin
       'List entries and prerequisites without setup. Accepts entry names and --json only');
     BuildOpts[6] := TFlagOption.Create('json',
       'With --list, print one versioned JSON object');
+    BuildOpts[7] := TFlagOption.Create('run',
+      'Run one host executable after publication. Pass program arguments after --');
     Registry.Add(TSubcommand.Create('build',
       'Compile manifest build entries',
       '[--mode dev|release] [--clean] [--jobs N] [--verbose] '
         + '[--no-cache]',
       @HandleBuild, BuildOpts));
-    AddListingUsage('build', '[entry...]');
+    AddAlternativeUsage('build', '[entry...] ', '--list', ' [--run [-- args...]]');
 
     SetLength(FormatOpts, 1);
     FormatOpts[0] := TFlagOption.Create('check',
@@ -1071,7 +1117,7 @@ begin
       '[--jobs N] [--bail N] [--verbose] '
         + '[--inventory | --report <file>] [--no-cache]',
       @HandleTest, TestOpts));
-    AddListingUsage('test', '[selector...]');
+    AddAlternativeUsage('test', '[selector...] ', '--list');
 
     SetLength(RepairOpts, 0);
     Registry.Add(TSubcommand.Create('repair',

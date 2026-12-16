@@ -15,6 +15,7 @@ lwpt outdated  compare locked git-host deps to advertised tags   [--json]
 lwpt update    bump constraints + reinstall newer git-host deps   [name ...]
 lwpt build     compile manifest build entries   [--mode dev|release] [--clean] [--jobs N]
 lwpt build --list   inspect entries and prerequisites before setup   [--json]
+lwpt build app --run -- --port 8080    build and run one host executable
 lwpt format    format identifiers and whitespace   [--check]
 lwpt duplication report manifest-scoped Pascal token clones   [--json]
 lwpt test      discover, compile and run *.Test.pas files   [--jobs N] [--bail N]
@@ -106,6 +107,9 @@ adoption (full toolchain migration to `lwpt build / install / test /
 format`). Phase 2 graduates individual packages to standalone repos
 when warranted; the per-package roadmap lives in
 [`docs/contributor/packages.md`](./docs/contributor/packages.md).
+
+Use [`.lwptignore` and `lwpt install --preview`](./docs/user/consumer-guide.md#choose-the-files-a-package-installs)
+to see which files a dependency installs and why.
 
 ## On-disk layout
 
@@ -258,6 +262,10 @@ Before enabling `sort-uses`, check how [unit order affects initialization
 and name resolution](docs/contributor/code-style.md#uses-clauses).
 
 Source kinds: `skGitHost` (default `github`, with `gitlab:` / `bitbucket:` / any user-declared `[sources.<name>]` prefix), `skURL` (any `https://...`), `skLocal` (any path or `local:` prefix), `skWorkspace` (`workspace:*` or `workspace:^X.Y.Z`, naming a member discovered through `[workspaces]`), and `skRegistry` (`registry:[<alias>/]<package>`, selected from the registry snapshot named by the signed checkpoint of an origin declared in the root `[registries]` table; see [ADR-0051](./docs/adr/0051-registry-dependency-sources.md)). Version specs go through the LWPT-canonical `Semver` unit (a node-semver port adapted from GocciaScript's earlier copy) for ranges + exact matches, then fall through to literal Git tag / commit-SHA lookup. Tag listing uses git smart-HTTP `info/refs?service=git-upload-pack` — works against any git host with one URL pattern, no JSON, no auth tokens. Custom hosts (Gitea, Forgejo, self-hosted GitHub Enterprise / GitLab / Bitbucket Server) plug in via the `[sources]` table — no code change needed. See [ADR-0009](./docs/adr/0009-source-syntax-and-tag-resolution.md).
+
+## Run a built program
+
+See [build and run](docs/user/build-system.md#build-and-run) for program arguments and exit codes.
 
 ## Writing tests
 

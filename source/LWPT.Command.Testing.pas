@@ -14,8 +14,6 @@ uses
   LWPT.CompilerRegistry;
 
 function TestRelativePath(const AProjectRoot, ATestPath: string): string;
-function TestTargetRunsOnHost(const ATarget: TLWPTTarget;
-  const AHostOS, AHostArchitecture: string): Boolean;
 function CacheUnavailableDiagnostic(const AExceptionClass,
   AExceptionMessage: string): string;
 function TestOutputTail(const AOutput: string): string;
@@ -74,32 +72,9 @@ const
   PhasePosttest = 'posttest';
   PhaseCleanup = 'cleanup';
 
-function TestTargetRunsOnHost(const ATarget: TLWPTTarget;
-  const AHostOS, AHostArchitecture: string): Boolean;
-var
-  OSMatches, ArchitectureMatches: Boolean;
-begin
-  OSMatches := SameText(ATarget.OS, AHostOS)
-    or (IsWindowsOperatingSystem(ATarget.OS)
-        and IsWindowsOperatingSystem(AHostOS));
-  ArchitectureMatches := SameText(ATarget.Architecture,
-    AHostArchitecture)
-    or ((SameText(ATarget.Architecture, 'i386')
-         or SameText(ATarget.Architecture, 'x86'))
-        and (SameText(AHostArchitecture, 'i386')
-             or SameText(AHostArchitecture, 'x86')))
-    { WOW64 makes a 32-bit Windows executable a native-runnable host
-      artifact on 64-bit x86 Windows. }
-    or (OSMatches and IsWindowsOperatingSystem(AHostOS)
-        and (SameText(ATarget.Architecture, 'i386')
-             or SameText(ATarget.Architecture, 'x86'))
-        and SameText(AHostArchitecture, 'x86_64'));
-  Result := OSMatches and ArchitectureMatches;
-end;
-
 function TestTargetIsHost(const ATarget: TLWPTTarget): Boolean;
 begin
-  Result := TestTargetRunsOnHost(ATarget, Platform.GetBuildOS,
+  Result := TargetRunsOnHost(ATarget, Platform.GetBuildOS,
     Platform.GetBuildArch);
 end;
 

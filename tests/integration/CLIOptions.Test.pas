@@ -466,6 +466,8 @@ begin
   Expect<Integer>(BuildHelp.ExitCode).ToBe(0);
   Expect<Integer>(TestHelp.ExitCode).ToBe(0);
   Expect<Boolean>(Pos('--verbose', BuildHelp.Stdout) > 0).ToBe(True);
+  Expect<Boolean>(Pos('[--silent] [--run [-- args...]]]', BuildHelp.Stdout) > 0)
+    .ToBe(True);
   Expect<Boolean>(Pos('--verbose', TestHelp.Stdout) > 0).ToBe(True);
   Expect<Boolean>(Pos('-v, --verbose', BuildHelp.Stdout) = 0).ToBe(True);
   Expect<Boolean>(Pos('-v, --verbose', TestHelp.Stdout) = 0).ToBe(True);

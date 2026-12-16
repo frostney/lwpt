@@ -77,6 +77,9 @@ function AnalyzePascal(const ASource: string;
   const ASourceName: string = ''): TLWPTPascalDocument;
 function PascalRegionIsExecutable(const AKind: TLWPTPascalRegionKind):
   Boolean;
+function PascalDirectiveWord(const AToken: TLWPTPascalToken;
+  out AFollowing: Char): string;
+function PascalIncludeDirective(const AToken: TLWPTPascalToken): Boolean;
 { +1 for a directive token that opens a conditional block ($IF, $IFDEF,
   $IFNDEF, $IFOPT), -1 for one that closes it ($ENDIF, $IFEND), and 0 for
   every other token. }
@@ -696,26 +699,46 @@ begin
     Result := PascalConditionalDirectiveDelta(FDocument.Tokens[AIndex]);
 end;
 
+function PascalDirectiveWord(const AToken: TLWPTPascalToken;
+  out AFollowing: Char): string;
+var
+  Directive: string;
+  Position: Integer;
+begin
+  Result := '';
+  AFollowing := #0;
+  if AToken.Kind <> ptDirective then Exit;
+  Directive := LowerCase(AToken.Text);
+  if Copy(Directive, 1, 2) = '{$' then Position := 3
+  else if Copy(Directive, 1, 3) = '(*$' then Position := 4
+  else Exit;
+  while (Position <= Length(Directive)) and (Directive[Position] <= ' ') do
+    Inc(Position);
+  while (Position <= Length(Directive)) and (Directive[Position] in ['a'..'z']) do
+  begin
+    Result := Result + Directive[Position];
+    Inc(Position);
+  end;
+  if Position <= Length(Directive) then AFollowing := Directive[Position];
+end;
+
+function PascalIncludeDirective(const AToken: TLWPTPascalToken): Boolean;
+var
+  Word: string;
+  Following: Char;
+begin
+  Word := PascalDirectiveWord(AToken, Following);
+  Result := (Word = 'include') or ((Word = 'i') and not (Following in ['+', '-']));
+end;
+
 function PascalConditionalDirectiveDelta(const AToken: TLWPTPascalToken):
   Integer;
 var
-  DirectiveText, DirectiveWord: string;
-  WordEnd: Integer;
+  DirectiveWord: string;
+  Following: Char;
 begin
   Result := 0;
-  if AToken.Kind <> ptDirective then Exit;
-  DirectiveText := LowerCase(Trim(AToken.Text));
-  if Copy(DirectiveText, 1, 2) = '{$' then
-    DirectiveText := Copy(DirectiveText, 3, Length(DirectiveText) - 3)
-  else if Copy(DirectiveText, 1, 3) = '(*$' then
-    DirectiveText := Copy(DirectiveText, 4, Length(DirectiveText) - 5)
-  else
-    Exit;
-  DirectiveText := Trim(DirectiveText);
-  WordEnd := 1;
-  while (WordEnd <= Length(DirectiveText))
-    and not (DirectiveText[WordEnd] in [' ', #9]) do Inc(WordEnd);
-  DirectiveWord := Copy(DirectiveText, 1, WordEnd - 1);
+  DirectiveWord := PascalDirectiveWord(AToken, Following);
   if (DirectiveWord = 'if') or (DirectiveWord = 'ifdef')
     or (DirectiveWord = 'ifndef') or (DirectiveWord = 'ifopt') then
     Result := 1
