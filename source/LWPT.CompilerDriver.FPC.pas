@@ -40,6 +40,8 @@ type
     constructor Create(const AExecutableName: string = '';
       const AVersionConstraint: string = '*');
     destructor Destroy; override;
+    function SearchesProjectRoot: Boolean; override;
+    function DefaultArtifactOS(const ADefault: TLWPTTarget): string; override;
     function CompilerID: string; override;
     function VersionConstraint: string; override;
     function CreateBuildRequest(const ASource, AArtifact: string):
@@ -258,6 +260,13 @@ begin
   Result := ADriver.CreateBuildRequest(ASource, AArtifact);
 end;
 
+function TLWPTFPCCompilerDriver.DefaultArtifactOS(
+  const ADefault: TLWPTTarget): string;
+begin
+  Result := SysUtils.GetEnvironmentVariable('FPC_TARGET_OS');
+  if Result = '' then Result := ADefault.OS;
+end;
+
 function TLWPTFPCCompilerDriver.CreateBuildRequest(const ASource,
   AArtifact: string): TLWPTBuildRequest;
 var
@@ -266,7 +275,7 @@ begin
   Result := DefaultBuildRequest;
   Result.Compiler.ID := FPC_COMPILER_ID;
   Result.Compiler.VersionConstraint := FVersionConstraint;
-  Result.Target.OS := SysUtils.GetEnvironmentVariable('FPC_TARGET_OS');
+  Result.Target.OS := DefaultArtifactOS(Result.Target);
   Result.Target.Architecture := SysUtils.GetEnvironmentVariable(
     'FPC_TARGET_CPU');
   if (Result.Target.OS = '') or (Result.Target.Architecture = '') then
@@ -282,10 +291,7 @@ begin
   Result.Inputs.EntryPoint := ASource;
   SetLength(Result.Inputs.Sources, 1);
   Result.Inputs.Sources[0] := ASource;
-  Result.Outputs.Artifact := AArtifact;
-  if IsWindowsOperatingSystem(Result.Target.OS)
-     and (ExtractFileExt(Result.Outputs.Artifact) = '') then
-    Result.Outputs.Artifact := Result.Outputs.Artifact + '.exe';
+  Result.Outputs.Artifact := TargetArtifactPath(AArtifact, Result.Target.OS);
 end;
 
 function FirstOutputLine(const AOutput: string): string;
@@ -567,6 +573,11 @@ begin
   FVersionConstraint := AVersionConstraint;
   FProbeCache := TList.Create;
   InitCriticalSection(FProbeCriticalSection);
+end;
+
+function TLWPTFPCCompilerDriver.SearchesProjectRoot: Boolean;
+begin
+  Result := True;
 end;
 
 function TLWPTFPCCompilerDriver.CompilerID: string;
@@ -1150,10 +1161,9 @@ begin
     SetLength(Result.Artifacts, 1);
     Result.Artifacts[0].Kind := ARequest.OutputKind;
     Result.Artifacts[0].Path := ARequest.Outputs.Artifact;
-    if IsWindowsOperatingSystem(ARequest.Target.OS)
-       and (ARequest.OutputKind = BUILD_OUTPUT_EXECUTABLE)
-       and (ExtractFileExt(Result.Artifacts[0].Path) = '') then
-      Result.Artifacts[0].Path := Result.Artifacts[0].Path + '.exe';
+    if ARequest.OutputKind = BUILD_OUTPUT_EXECUTABLE then
+      Result.Artifacts[0].Path := TargetArtifactPath(ARequest.Outputs.Artifact,
+        ARequest.Target.OS);
   end;
   ValidateBuildResult(Result);
 end;

@@ -28,7 +28,9 @@ uses
   SysUtils,
 
   LWPT.BuildSession,
+  LWPT.Core,
   LWPT.ObjectStore,
+  Platform,
   TestingPascalLibrary,
   Tests.CompilerWrapper,
   Tests.LwptSubprocess,
@@ -56,12 +58,19 @@ type
     procedure TestNoCacheBypassesReusableBuildResult;
     procedure TestPrerequisiteOutputChangeInvalidatesDependentResult;
     procedure TestFlagSearchDirectoryInvalidatesResult;
+    procedure TestProjectRootIncludeInvalidatesResult;
+    procedure TestLateRootInputBlocksPublication;
+    procedure TestUnselectedCrossTarget;
+    procedure TestParallelSelectedOutputs;
+    procedure TestNestedRootSource;
+    procedure TestImplicitProfileOutput;
     procedure TestUnboundedSearchEntryBuildsWithoutReuse;
     procedure TestDeclaredCompilerInputInvalidatesResult;
     procedure TestCompilerBuildChangeInvalidatesResult;
     {$IFDEF UNIX}
     procedure TestCleanDoesNotFollowSymlinkedDirs;
     procedure TestCompilerCommandFileInvalidatesResult;
+    procedure TestGeneratedCompilerOrder;
     {$ENDIF}
   end;
 
@@ -254,10 +263,10 @@ end;
 
 { A project in its own directory with one build entry, app, whose [build]
   flags are AFlags and whose include Value.inc lives in incs/. }
-function WriteFlagProject(const ARoot, AFlags: string): string;
+procedure WriteFlagManifest(const ARoot, AFlags: string;
+  const AExtra: string = ''; const ASibling: string = '');
 begin
-  RecursiveDelete(ARoot);
-  WriteTextFile(ARoot + '/lwpt.toml',
+  WriteTextFile(ARoot + '/' + MANIFEST_FILE,
       '[package]'#10
     + 'name = "buildflagsearch"'#10
     + 'version = "0.0.0"'#10
@@ -265,7 +274,13 @@ begin
     + #10
     + '[build]'#10
     + 'app = { source = "src/app.pas", output = "build/app", flags = ['
-    + AFlags + '] }'#10);
+    + AFlags + ']' + AExtra + ' }'#10 + ASibling);
+end;
+
+function WriteFlagProject(const ARoot, AFlags: string): string;
+begin
+  RecursiveDelete(ARoot);
+  WriteFlagManifest(ARoot, AFlags);
   WriteTextFile(ARoot + '/src/app.pas',
     'program app;'#10'{$I Value.inc}'#10'begin WriteLn(V); end.'#10);
   WriteTextFile(ARoot + '/incs/Value.inc', 'const V = 1;'#10);
@@ -294,6 +309,174 @@ begin
   Changed := RunLwpt(['build', '--verbose'], ProjectRoot, Environment);
   Expect<Integer>(Changed.ExitCode).ToBe(0);
   Expect<Boolean>(Pos('cache hit:', Changed.Stdout) = 0).ToBe(True);
+end;
+
+procedure TBuildClean.TestProjectRootIncludeInvalidatesResult;
+var
+  Root, Before: string;
+  Environment: array of string;
+begin
+  Root := WriteFlagProject(FScratch + '/root-include', '');
+  RecursiveDelete(FScratch + '/root-include-cache');
+  SetLength(Environment, 1);
+  Environment[0] := CACHE_DIR_ENV + '=' + FScratch + '/root-include-cache';
+  WriteTextFile(Root + '/Value.inc', 'const V = 1;'#10);
+  Before := RequireReusedBuild('root include', Root, Environment);
+  RequireAppPrints('before edit', Root, '1');
+  WriteTextFile(Root + '/Value.inc', 'const V = 2;'#10);
+  RequireChangedBuild('root include', Root, Before, Environment);
+  RequireAppPrints('after edit', Root, '2');
+end;
+
+procedure TBuildClean.TestUnselectedCrossTarget;
+var
+  Root: string;
+  Run: TLwptResult;
+  Environment: array of string;
+begin
+  Root := WriteFlagProject(FScratch + '/sibling', '');
+  SetLength(Environment, 1);
+  Environment[0] := CACHE_DIR_ENV + '=' + FScratch + '/sibling-cache';
+  WriteFlagManifest(Root, '', '',
+    'other = { source = "src/other.pas", output = "tool", '
+    + 'target = { os = "win64", architecture = "x86_64" } }'#10);
+  WriteTextFile(Root + '/src/app.pas',
+    'program app;'#10'{$I tool}'#10'begin WriteLn(V); end.'#10);
+  WriteTextFile(Root + '/tool', 'const V = 1;'#10);
+  Run := RunLwpt(['build', 'app'], Root, Environment);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  RequireAppPrints('extensionless include', Root, '1');
+  WriteTextFile(Root + '/tool.exe', 'other target output');
+  Run := RunLwpt(['build', 'app', '--verbose'], Root, Environment);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  Expect<Boolean>(Pos('cache hit:', Run.Stdout) > 0).ToBe(True);
+  WriteTextFile(Root + '/tool', 'const V = 2;'#10);
+  Run := RunLwpt(['build', 'app'], Root, Environment);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  RequireAppPrints('edited extensionless include', Root, '2');
+end;
+
+procedure TBuildClean.TestImplicitProfileOutput;
+var
+  Root, OutputPath: string;
+  Env: array of string;
+
+  procedure Check(const ACommand: string; const AHit: Boolean);
+  var R: TLwptResult;
+  begin
+    if ACommand = 'build' then
+      R := RunLwpt(['build', 'app', '--verbose'], Root, Env)
+    else
+      R := RunLwpt(['test', '--verbose'], Root, Env);
+    if R.ExitCode <> 0 then Fail(R.Stdout + R.Stderr);
+    Expect<Boolean>(Pos('cache hit:', R.Stdout) > 0).ToBe(AHit);
+  end;
+
+begin
+  Root := WriteFlagProject(FScratch + '/profile-output', '');
+  SetLength(Env, 1);
+  Env[0] := CACHE_DIR_ENV + '=' + Root + '-cache';
+  WriteTextFile(Root + '/' + MANIFEST_FILE,
+    '[package]'#10'name = "known"'#10'version = "1.0.0"'#10
+    + 'units = ["src"]'#10'[compiler.profiles.fpc]'#10'driver = "fpc"'#10
+    + '[build]'#10'app = { source = "src/app.pas", output = "build/app" }'#10
+    + 'tool = { source = "src/tool.pas", output = "tool", compiler = "fpc" }'#10);
+  WriteTextFile(Root + '/src/Smoke.Test.pas', 'program smoke; begin end.');
+  WriteTextFile(Root + '/Value.inc', 'const V = 1;'#10);
+  OutputPath := ExpectedExe(Root + '/tool');
+  Check('build', False);
+  Check('test', False);
+  WriteTextFile(OutputPath, 'another job published this');
+  Check('build', True);
+  Check('test', True);
+end;
+
+procedure TBuildClean.TestParallelSelectedOutputs;
+var
+  Root: string;
+  Run: TLwptResult;
+begin
+  Root := WriteFlagProject(FScratch + '/parallel-outputs', '');
+  WriteTextFile(Root + '/' + MANIFEST_FILE,
+    '[package]'#10'name = "parallel"'#10'version = "1.0.0"'#10
+    + 'units = ["src"]'#10'[build]'#10
+    + 'tool = { source = "src/tool.pas", output = "tool" }'#10
+    + 'app = { source = "src/app.pas", output = "build/app", '
+    + 'target = { os = "' + Platform.GetBuildOS + '", architecture = "'
+    + Platform.GetBuildArch + '" } }'#10);
+  WriteTextFile(Root + '/src/tool.pas', 'program tool; begin end.'#10);
+  WriteTextFile(Root + '/Value.inc', 'const V = 1;'#10);
+  Run := RunLwpt(['build', '--jobs', '2', '--no-cache'], Root);
+  if Run.ExitCode <> 0 then Fail(Run.Stdout + Run.Stderr);
+  Expect<Boolean>(FileExists(ExpectedExe(Root + '/tool'))).ToBe(True);
+  RequireAppPrints('parallel build', Root, '1');
+end;
+
+procedure TBuildClean.TestNestedRootSource;
+
+  procedure Check(const ADir, ASource: string);
+  var
+    Root, Before, Header: string;
+    Run: TLwptResult;
+    Environment: array of string;
+  begin
+    Root := WriteFlagProject(FScratch + '/' + ADir, '');
+    SetLength(Environment, 1);
+    Environment[0] := CACHE_DIR_ENV + '=' + Root + '-cache';
+    Header := '[package]'#10'name = "nested"'#10'version = "1.0.0"'#10
+      + 'units = ["src"]'#10'[build]'#10'app = { source = "'
+      + ASource + '", output = "build/app"';
+    WriteTextFile(Root + '/' + MANIFEST_FILE, Header + ' }'#10);
+    WriteTextFile(Root + '/app.pas',
+      'program app;'#10'{$I incs/Value.inc}'#10'begin WriteLn(V); end.'#10);
+    ForceDirectories(Root + '/build');
+    Before := RequireReusedBuild(ASource, Root, Environment);
+    RequireAppPrints(ASource, Root, '1');
+    WriteTextFile(Root + '/incs/Value.inc', 'const V = 2;'#10);
+    RequireChangedBuild(ASource, Root, Before, Environment);
+    RequireAppPrints(ASource, Root, '2');
+    WriteTextFile(Root + '/' + MANIFEST_FILE, Header
+      + ', postbuild = { edit = { command = "instantfpc", '
+      + 'args = ["tools/edit.pas"] } } }'#10);
+    WriteTextFile(Root + '/tools/edit.pas',
+      'program edit;'#10'var F: Text;'#10
+      + 'begin Assign(F, ''incs/Value.inc''); Rewrite(F); '
+      + 'WriteLn(F, ''const V = 3;''); Close(F); end.'#10);
+    Run := RunLwpt(['build', '--no-cache'], Root, Environment);
+    Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
+    Expect<Boolean>(Pos('inputs changed during compilation', Run.Stdout
+      + Run.Stderr) > 0).ToBe(True);
+    RequireAppPrints(ASource, Root, '2');
+  end;
+
+begin
+  Check('bare-root', 'app.pas');
+  Check('dot-root', './app.pas');
+end;
+
+procedure TBuildClean.TestLateRootInputBlocksPublication;
+var
+  Root: string;
+  Run: TLwptResult;
+begin
+  Root := WriteFlagProject(FScratch + '/late-root', '');
+  WriteTextFile(Root + '/Value.inc', 'const V = 1;'#10);
+  Run := RunLwpt(['build'], Root);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  WriteTextFile(Root + '/Value.inc', 'const V = 2;'#10);
+  WriteFlagManifest(Root, '',
+    ', postbuild = { edit = { command = "instantfpc", '
+    + 'args = ["tools/edit.pas"] } }');
+  WriteTextFile(Root + '/tools/edit.pas',
+    'program edit;'#10'var F: Text;'#10
+    + 'begin Assign(F, ''new.input''); Rewrite(F); '
+    + 'WriteLn(F, ''new''); Close(F); end.'#10);
+  Run := RunLwpt(['build', '--no-cache'], Root);
+  Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
+  Expect<Boolean>(Pos('inputs changed during compilation', Run.Stdout
+    + Run.Stderr) > 0).ToBe(True);
+  Expect<Boolean>(FileExists(Root + '/new.input')).ToBe(True);
+  RequireAppPrints('failed publication', Root, '1');
 end;
 
 procedure TBuildClean.TestUnboundedSearchEntryBuildsWithoutReuse;
@@ -446,6 +629,41 @@ end;
   interpreter; there the declared-input test above covers the fingerprint,
   and LWPT.CompilerRegistry.Test pins which commands count as inputs. }
 {$IFDEF UNIX}
+procedure TBuildClean.TestGeneratedCompilerOrder;
+var
+  Root, Wrapper: string;
+  Run: TLwptResult;
+begin
+  Root := WriteFlagProject(FScratch + '/generated-compiler', '');
+  WriteTextFile(Root + '/' + MANIFEST_FILE,
+    '[package]'#10'name = "generated"'#10'version = "1.0.0"'#10
+    + 'units = ["src"]'#10'[compiler.profiles.wrapped]'#10'driver = "fpc"'#10
+    + 'command = "tools/generated"'#10'[build]'#10
+    + 'tool = { source = "src/tool.pas", output = "build/tool" }'#10
+    + 'app = { source = "src/app.pas", output = "build/app", compiler = "wrapped", '
+    + 'depends = ["tool"], prebuild = { setup = { command = "/bin/mv", '
+    + 'args = ["tools/template", "tools/generated"] } } }'#10);
+  WriteTextFile(Root + '/src/tool.pas', 'program tool; begin end.');
+  WriteTextFile(Root + '/Value.inc', 'const V = 1;'#10);
+  Wrapper := '#!/bin/sh'#10
+    + 'echo ran >> tools/probed'#10
+    + 'test -f build/tool || exit 43'#10
+    + 'exec ''' + TestCompilerExecutable + ''' "$@"'#10;
+  WriteTextFile(Root + '/tools/template', Wrapper);
+  Expect<Integer>(fpChmod(Root + '/tools/template', &755)).ToBe(0);
+  Run := RunLwpt(['build', 'app', '--no-cache'], Root);
+  if Run.ExitCode <> 0 then Fail(Run.Stdout + Run.Stderr);
+  Expect<Boolean>(FileExists(Root + '/tools/probed')).ToBe(True);
+  RequireAppPrints('wrapper from prebuild', Root, '1');
+  { Leave the compiler installed so any premature probe would be visible. }
+  Expect<Boolean>(DeleteFile(Root + '/tools/probed')).ToBe(True);
+  WriteTextFile(Root + '/src/tool.pas', 'not Pascal');
+  Run := RunLwpt(['build', 'app', '--no-cache'], Root);
+  Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
+  Expect<Boolean>(Pos('blocked', Run.Stdout + Run.Stderr) > 0).ToBe(True);
+  Expect<Boolean>(FileExists(Root + '/tools/probed')).ToBe(False);
+end;
+
 procedure TBuildClean.TestCompilerCommandFileInvalidatesResult;
 var
   Environment: array of string;
@@ -523,6 +741,18 @@ begin
     TestPrerequisiteOutputChangeInvalidatesDependentResult);
   Test('an include directory named by build flags invalidates the result',
     TestFlagSearchDirectoryInvalidatesResult);
+  Test('an include in the project root invalidates a cached build',
+    TestProjectRootIncludeInvalidatesResult);
+  Test('independent entries exclude each selected output before compilation',
+    TestParallelSelectedOutputs);
+  Test('bare and dot-relative sources protect nested includes',
+    TestNestedRootSource);
+  Test('implicit and named fpc profiles share build and test output exclusions',
+    TestImplicitProfileOutput);
+  Test('a Windows sibling excludes only its target executable',
+    TestUnselectedCrossTarget);
+  Test('a new project-root input prevents publication without the cache',
+    TestLateRootInputBlocksPublication);
   Test('a search entry no fixed directory holds builds without reuse',
     TestUnboundedSearchEntryBuildsWithoutReuse);
   Test('a declared compiler-profile input invalidates the result',
@@ -532,6 +762,8 @@ begin
   {$IFDEF UNIX}
   Test('a compiler command given as a path invalidates the result',
     TestCompilerCommandFileInvalidatesResult);
+  Test('probe a generated compiler only after its dependencies and setup',
+    TestGeneratedCompilerOrder);
   {$ENDIF}
 end;
 
