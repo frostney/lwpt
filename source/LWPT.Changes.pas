@@ -126,8 +126,25 @@ begin
   while Offset <= Length(AData) do
   begin
     if AUntracked then Code := 'A'
-    else if not Take(Code) then Exit;
+    else
+    begin
+      if not Take(Code) or (Copy(Code, 1, 1) <> ':')
+        or (Length(Code) < 16) or (Code[8] <> ' ') or (Code[15] <> ' ') then Exit;
+      { A gitlink reports one directory, omitting its changed sources. }
+      if (Copy(Code, 2, 6) = '160000') or (Copy(Code, 9, 6) = '160000') then
+      begin
+        AChanges.Fallback := 'submodule contents outside the Git diff';
+        Exit;
+      end;
+      Code := Copy(Code, LastDelimiter(' ', Code) + 1, MaxInt);
+      if Code = '' then Exit;
+    end;
     if not Take(Name) then Exit;
+    if AUntracked and (Name[Length(Name)] = '/') then
+    begin
+      AChanges.Fallback := 'untracked directory outside the Git diff';
+      Exit;
+    end;
     case Code[1] of
       'M': AddChange(AChanges, ckModified, Name);
       'A': AddChange(AChanges, ckAdded, Name);
@@ -157,14 +174,16 @@ begin
     if not Revision(AHead, Head) or not Revision('HEAD', Current) then Exit;
     Result.Fallback := 'head must match a clean checkout';
     if (Head <> Current) or not LocalGit(['-c', 'core.fsmonitor=false',
-      'status', '--porcelain=v1', '-z', '--untracked-files=all', '--', '.'], Data)
+      'status', '--porcelain=v1', '-z', '--untracked-files=all',
+      '--ignore-submodules=none', '--', '.'], Data)
       or (Data <> '') then Exit;
   end;
   { The graph always describes the working tree. Never infer today's
     readers for a different revision. Both forms include staged changes. }
   Result.Fallback := 'cannot enumerate the complete local diff';
   if not LocalGit(['-c', 'core.fsmonitor=false', 'diff', '--no-ext-diff',
-    '--no-textconv', '--relative', '--name-status', '--find-renames', '-z',
+    '--no-textconv', '--relative', '--raw', '--ignore-submodules=none',
+    '--find-renames', '-z',
     Base, '--', '.'], Data) then Exit;
   if not LocalGit(['-c', 'core.fsmonitor=false', 'ls-files', '--others',
     '--exclude-standard', '-z', '--', '.'], Untracked) then Exit;

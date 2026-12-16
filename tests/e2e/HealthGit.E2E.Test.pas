@@ -7,8 +7,8 @@ uses
   SysUtils,
 
   TestingPascalLibrary,
-  Tests.LwptSubprocess,
   Tests.GitFixture,
+  Tests.LwptSubprocess,
   Tests.Scratch;
 
 type
@@ -95,8 +95,8 @@ procedure THealthGitE2E.TestGitHistoryProducesStableEnrichedJSON;
 var
   FirstRun, SecondRun: TLwptResult;
 begin
-  FirstRun := RunLwpt(['health', '--hotspots', '--json'], FGitRoot);
-  SecondRun := RunLwpt(['health', '--hotspots', '--json'], FGitRoot);
+  FirstRun := GitFixtureQuery(['health', '--hotspots', '--json'], FGitRoot);
+  SecondRun := GitFixtureQuery(['health', '--hotspots', '--json'], FGitRoot);
   Expect<Integer>(FirstRun.ExitCode).ToBe(0);
   Expect<string>(FirstRun.Stdout).ToBe(SecondRun.Stdout);
   Expect<Boolean>(Pos('lwpt health: completed in ', FirstRun.Stdout) = 0)
@@ -118,7 +118,7 @@ procedure THealthGitE2E.TestNonGitProjectDegradesToComplexityOnly;
 var
   Run: TLwptResult;
 begin
-  Run := RunLwpt(['health', '--hotspots', '--json'], FNonGitRoot,
+  Run := GitFixtureQuery(['health', '--hotspots', '--json'], FNonGitRoot,
     ['GIT_CEILING_DIRECTORIES=' + FWorktreeRoot]);
   Expect<Integer>(Run.ExitCode).ToBe(0);
   Expect<Boolean>(Pos('"mode":"complexity-only"', Run.Stdout) > 0)
@@ -131,12 +131,12 @@ var
   Run: TLwptResult;
 begin
   WriteManifest(FNonGitRoot, 2);
-  Run := RunLwpt(['health', '--json'], FNonGitRoot);
+  Run := GitFixtureQuery(['health', '--json'], FNonGitRoot);
   Expect<Integer>(Run.ExitCode).ToBe(0);
   Expect<Boolean>(Pos('"outcome":"passed"', Run.Stdout) > 0).ToBe(True);
 
   WriteManifest(FNonGitRoot, 1);
-  Run := RunLwpt(['health', '--json'], FNonGitRoot);
+  Run := GitFixtureQuery(['health', '--json'], FNonGitRoot);
   Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
   Expect<Boolean>(Pos('"outcome":"failed"', Run.Stdout) > 0).ToBe(True);
   Expect<Boolean>(Pos('max-file-cyclomatic', Run.Stdout) > 0).ToBe(True);
@@ -147,7 +147,7 @@ var
   Run: TLwptResult;
 begin
   WriteManifest(FNonGitRoot, -1, 10);
-  Run := RunLwpt(['health', '--json'], FNonGitRoot,
+  Run := GitFixtureQuery(['health', '--json'], FNonGitRoot,
     ['GIT_CEILING_DIRECTORIES=' + FWorktreeRoot]);
   Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
   Expect<Boolean>(Pos('Git enrichment is unavailable', Run.Stderr) > 0)
@@ -171,7 +171,7 @@ var
   function WithoutGit(const ARules: string): TLwptResult;
   begin
     WriteManifest(FNonGitRoot, -1, -1, ARules);
-    Result := RunLwpt(['health', '--json'], FNonGitRoot,
+    Result := GitFixtureQuery(['health', '--json'], FNonGitRoot,
       ['GIT_CEILING_DIRECTORIES=' + FWorktreeRoot]);
   end;
 
@@ -189,7 +189,7 @@ begin
 
     WriteManifest(FGitRoot, -1, -1,
       '[health.paths."source/changed.pas"]'#10 + Limit);
-    Run := RunLwpt(['health', '--json'], FGitRoot);
+    Run := GitFixtureQuery(['health', '--json'], FGitRoot);
     Expect<Integer>(Run.ExitCode).ToBe(1);
     Expect<Boolean>(Pos('"mode":"git-enriched"', Run.Stdout) > 0).ToBe(True);
     Expect<Boolean>(Pos('"outcome":"failed"', Run.Stdout) > 0).ToBe(True);

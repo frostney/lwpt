@@ -153,9 +153,11 @@ no changes. An extra input glob selects the whole scope on a match.
 
 Use `--base` separately from explicit changes. It compares a local Git
 revision with staged, unstaged and non-ignored untracked files under the
-project. Add `--head` to require that exact clean checkout. Missing history
-or a mismatched checkout keeps the full scope. For ignored or generated
-files, supply explicit changes instead.
+project. Add `--head` to require that exact clean checkout. Missing
+history, a changed submodule or a mismatched checkout keeps the full
+scope. Even an empty Git diff can require the full run if a source lies
+outside the project or a failed trace leaves its inputs unknown. For
+ignored or generated files, supply explicit changes instead.
 
 The JSON `readers` list identifies possible compiler reads. The `targets`
 list includes dependent builds and every selected test on a change.

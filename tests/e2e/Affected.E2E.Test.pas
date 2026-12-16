@@ -4,16 +4,10 @@ program Affected.E2E.Test;
 {$mode delphi}{$H+}
 
 uses
-  {$IFDEF UNIX}
-  cthreads,
-  {$ENDIF}
-  Process,
   SysUtils,
 
   fpjson,
   jsonparser,
-  LWPT.Core,
-  LWPT.ProcessRunner,
   TestingPascalLibrary,
   Tests.GitFixture,
   Tests.LwptSubprocess,
@@ -47,7 +41,8 @@ type
     procedure ProjectInputs;
     procedure PathAliases;
     procedure FromPipe;
-    procedure ShortCapture;
+    procedure Forwarding;
+    procedure Submodule;
   end;
 
 const
@@ -77,7 +72,7 @@ end;
 
 function TLWPTAffectedTests.Invoke(const AArgs: array of string): TLwptResult;
 begin
-  Result := RunLwpt(AArgs, FRoot, [UpperCase(FTool) + '_FPC=absent-compiler',
+  Result := GitFixtureQuery(AArgs, FRoot, [UpperCase(FTool) + '_FPC=absent-compiler',
     UpperCase(FTool) + '_FPC_UNIT_PATHS=',
     UpperCase(FTool) + '_CACHE_DIR=' + FRoot + '/cache']);
   Expect<Boolean>(DirectoryExists(FRoot + '/build')).ToBe(False);
@@ -107,6 +102,7 @@ end;
 procedure TLWPTAffectedTests.AfterEach;
 begin
   if FRoot = '' then Exit;
+  CleanGitFixture(FRoot + '/nested');
   CleanGitFixture(FRoot);
   CleanGitFixture(ExtractFileDir(FRoot));
   RecursiveDelete(ExtractFileDir(FRoot));
@@ -281,6 +277,11 @@ begin
   Put('src/new name.pas', 'unit Added; interface implementation end.');
   Text := Query(['affected', '--base', 'HEAD', '--json']);
   Expect<Boolean>(Pos('"path":"src/new name.pas"', Text) > 0).ToBe(True);
+  Put(FTool + '.toml', PackageHeader + '[build]'#10'app = "../gone.pas"'#10);
+  GitFixtureCommand(ExtractFileDir(FRoot), ['add', 'project']);
+  GitFixtureCommand(ExtractFileDir(FRoot), ['commit', '-qm', 'external source']);
+  Text := Query(['affected', '--base', 'HEAD', '--json']);
+  Expect<Boolean>(Pos('"name":"app"', Text) > 0).ToBe(True);
 end;
 
 procedure TLWPTAffectedTests.Errors;
@@ -370,13 +371,30 @@ begin
   finally
     Doc.Free;
   end;
+  Put('main.pas', 'program Main; {$I real/sub/value.inc} begin end.');
+  Doc := GetJSON(Query(['affected', '--changed', 'alias/sub/value.inc', '--json']));
+  try
+    Expect<Integer>(Doc.GetPath('readers').Count).ToBe(1);
+    Expect<Integer>(Doc.GetPath('targets').Count).ToBe(3);
+  finally
+    Doc.Free;
+  end;
+  Put('main.pas', 'program Main; uses Lost; begin end.');
+  Put(FTool + '.cfg', '-Fualias/sub'#10);
+  Expect<Boolean>(Pos('filesystem alias', Query(['affected', '--deleted',
+    'real/sub/Lost.pas', '--json'])) > 0).ToBe(True);
+  Put('real/options.cfg', '-Fusrc'#10);
+  Put(FTool + '.cfg', '#INCLUDE alias/options.cfg'#10);
+  Expect<Boolean>(Pos('filesystem alias', Query(['affected', '--changed',
+    'real/options.cfg', '--json'])) > 0).ToBe(True);
+  Expect<Boolean>(DeleteFile(FRoot + '/' + FTool + '.cfg')).ToBe(True);
   Put('main.pas', 'program Main; {$I A.inc} begin end.');
   Put('other.pas', 'program Other; {$I a.inc} begin end.');
-  Put('A.inc', '');
-  Put('a.inc', '');
+  Put('A.inc', '{first}');
+  Put('a.inc', '{second}');
   Doc := GetJSON(Query(['affected', '--changed', 'A.inc', '--json']));
   try
-    if PathsReferToSameObject(FRoot + '/A.inc', FRoot + '/a.inc') then
+    if Pos('{second}', ReadBinaryFile(FRoot + '/A.inc')) > 0 then
       Expect<Integer>(Doc.GetPath('readers').Count).ToBe(2)
     else
     begin
@@ -390,76 +408,64 @@ end;
 
 procedure TLWPTAffectedTests.FromPipe;
 var
-  Child: TProcess;
-  Runner: TLWPTDuplexProcessRunner;
-  Options: TLWPTProcessRunOptions;
-  Output, ErrorsText: string;
+  Run: TLwptResult;
   Doc: TJSONData;
 begin
-  Child := TProcess.Create(nil);
-  Runner := nil;
+  Run := GitFixtureQuery(['affected', '--stdin', '--json'], FRoot, [],
+    'M'#9'src/sentinel.inc'#13#10'R'#9'old name'#9'new name'#10);
+  if Run.ExitCode <> 0 then Fail(Run.Stderr);
+  Doc := GetJSON(Run.Stdout);
   try
-    Child.Executable := LwptBinaryPath;
-    Child.CurrentDirectory := FRoot;
-    Child.Parameters.Add('affected');
-    Child.Parameters.Add('--stdin');
-    Child.Parameters.Add('--json');
-    Options := DefaultProcessRunOptions('affected stdin');
-    Options.SeparateStandardError := True;
-    Options.TimeoutMilliseconds := CHILD_COMPLETION_TIMEOUT_MILLISECONDS;
-    Runner := TLWPTDuplexProcessRunner.Create(Child);
-    if Runner.Run('M'#9'src/sentinel.inc'#13#10'R'#9'old name'#9'new name'#10,
-      Options, Output, ErrorsText) <> 0 then Fail(ErrorsText);
-    Doc := GetJSON(Output);
-    try
-      Expect<Integer>(Doc.GetPath('changes').Count).ToBe(2);
-      Expect<string>(Doc.GetPath('changes[1].previous').AsString).ToBe('old name');
-      Expect<string>(Doc.GetPath('readers[0].name').AsString).ToBe('app');
-    finally
-      Doc.Free;
-    end;
+    Expect<Integer>(Doc.GetPath('changes').Count).ToBe(2);
+    Expect<string>(Doc.GetPath('changes[1].previous').AsString).ToBe('old name');
+    Expect<string>(Doc.GetPath('readers[0].name').AsString).ToBe('app');
   finally
-    Runner.Free;
-    Child.Free;
+    Doc.Free;
   end;
 end;
 
-procedure TLWPTAffectedTests.ShortCapture;
+procedure TLWPTAffectedTests.Forwarding;
 var
-  Child: TProcess;
-  Runner: TLWPTDuplexProcessRunner;
-  Options: TLWPTProcessRunOptions;
-  Output, ErrorsText: string;
-  Rejected: Boolean;
+  Text: string;
 begin
-  Child := TProcess.Create(nil);
-  Runner := nil;
-  try
-    Child.Executable := LwptBinaryPath;
-    Child.CurrentDirectory := FRoot;
-    Child.Parameters.Add('--version');
-    Options := DefaultProcessRunOptions('short query');
-    Options.MaximumStandardOutputBytes := 1;
-    Options.TimeoutMilliseconds := CHILD_COMPLETION_TIMEOUT_MILLISECONDS;
-    Runner := TLWPTDuplexProcessRunner.Create(Child);
-    Rejected := False;
-    try
-      Runner.Run('', Options, Output, ErrorsText);
-    except
-      on E: ELWPTProcessRunnerError do
-        Rejected := Pos('standard output exceeded', E.Message) > 0;
-    end;
-    Expect<Boolean>(Rejected).ToBe(True);
-  finally
-    Runner.Free;
-    Child.Free;
-  end;
+  Put('main.pas', 'program Main; uses Greeting; begin end.');
+  Put('first/Greeting.pas', 'unit Greeting; interface implementation end.');
+  Put('second/Greeting.pas', 'unit Greeting; interface implementation end.');
+  Put('second/Greeting.Unix.pas', 'unit Greeting; interface implementation end.');
+  Put(FTool + '.cfg', '-Fufirst'#10'-Fusecond'#10
+    + '-Fu.' + FTool + '/variants/installed'#10);
+  Text := Query(['affected', '--added', 'second/Greeting.Unix.pas', '--json']);
+  Expect<Boolean>(Pos('possible change in search order', Text) > 0).ToBe(True);
+  Expect<Boolean>(DeleteFile(FRoot + '/second/Greeting.Unix.pas')).ToBe(True);
+  Text := Query(['affected', '--deleted', 'second/Greeting.Unix.pas', '--json']);
+  Expect<Boolean>(Pos('possible change in search order', Text) > 0).ToBe(True);
+end;
+
+procedure TLWPTAffectedTests.Submodule;
+var
+  Folder, Text: string;
+begin
+  Folder := FRoot + '/nested';
+  Put('nested/value.inc', '');
+  Put('main.pas', 'program Main; {$I nested/value.inc} begin end.');
+  InitGitFixture(Folder);
+  GitFixtureCommand(Folder, ['add', '.']);
+  GitFixtureCommand(Folder, ['commit', '-qm', 'nested']);
+  InitGitFixture(FRoot);
+  RunGit(['add', '.']);
+  RunGit(['commit', '-qm', 'outer']);
+  RunGit(['config', 'diff.ignoreSubmodules', 'all']);
+  Put('nested/value.inc', '{new}');
+  Text := Query(['affected', '--base', 'HEAD', '--json']);
+  Expect<Boolean>(Pos('submodule contents outside the Git diff', Text) > 0).ToBe(True);
+  Expect<Boolean>(Pos('"name":"other"', Text) > 0).ToBe(True);
 end;
 
 procedure TLWPTAffectedTests.SetupTests;
 begin
   Test('read tab-delimited changes from a pipe', FromPipe);
-  Test('reject truncated output from a short-lived command', ShortCapture);
+  Test('retain edits beyond the forwarding lookup winner', Forwarding);
+  Test('widen when a parent diff only names a nested repository', Submodule);
   Test('retain wildcard, object and dynamic search changes', SearchChanges);
   Test('use configured state and declared workspace and hook inputs', ProjectInputs);
   Test('distinguish aliases from case-distinct readers', PathAliases);

@@ -50,14 +50,16 @@ end;
 
 { A case-insensitive possibility is enough for a recommendation.
   Only name a reader that has that spelling or the same file identity. }
-function ReaderFile(const APath: string; const AFiles: array of string): string;
+function ReaderFile(const APath: string; const AFiles: array of string;
+  const ACheckAliases: Boolean): string;
 var
   Name: string;
 begin
   for Name in AFiles do
     if APath = Name then Exit(Name);
   for Name in AFiles do
-    if SameText(APath, Name) and PathsReferToSameObject(APath, Name) then Exit(Name);
+    if (ACheckAliases or SameText(APath, Name))
+      and PathsReferToSameObject(APath, Name) then Exit(Name);
   Result := '';
 end;
 
@@ -177,7 +179,7 @@ function CanShadow(const AGraph: TLWPTDependencyGraph; const APath: string;
 var
   Directory, Name, Ext, Stem, Base, Wanted, Search: string;
   Edge: TLWPTDependencyEdge;
-  IsUnit, IsInclude: Boolean;
+  IsUnit, IsInclude, Qualified: Boolean;
 begin
   { The previous expansion can include directories that no longer
     exist. The current graph cannot rule out a lost search candidate. }
@@ -187,9 +189,9 @@ begin
   Name := ExtractFileName(APath);
   Ext := LowerCase(ExtractFileExt(Name));
   Stem := ChangeFileExt(Name, '');
-  IsUnit := (Ext = '.pas') or (Ext = '.pp') or (Ext = '.p') or (Ext = '.ppu');
-  IsInclude := (Ext = '.inc') or (Ext = '.pp') or (Ext = '.pas');
-  SplitQualifier(Stem, Base);
+  IsUnit := Listed(Ext, UnitSourceExtensions) or (Ext = CompiledUnitExtension);
+  IsInclude := (Ext <> '') and Listed(Ext, IncludeExtensions);
+  Qualified := SplitQualifier(Stem, Base) <> uqGeneric;
   for Edge in AGraph.Edges do
   begin
     if not AStructural and SameText(Edge.Resolved, APath) then Continue;
@@ -203,9 +205,15 @@ begin
         then Continue;
       { A .ppu is searched before the source, even beyond the first
         matching Pascal file. }
-      if Ext = '.ppu' then
+      { Adding or removing a sibling anywhere can activate or retire
+        the forwarding order, even beyond the ordinary lookup winner. }
+      if Qualified or (Ext = CompiledUnitExtension) then
+      begin
         for Search in AGraph.Inputs.View.Paths do
           if SameText(DependencyPath(Search), Directory) then Exit(True);
+        for Search in AGraph.Inputs.ForwardingPaths do
+          if SameText(DependencyPath(Search), Directory) then Exit(True);
+      end;
     end
     else
     begin
@@ -245,6 +253,11 @@ var
   Name: string;
   Edge: TLWPTDependencyEdge;
 begin
+  if Outside(AGraph.Inputs.Entry) then Exit(True);
+  for Name in AGraph.Inputs.View.Paths do
+    if Outside(DependencyPath(Name)) then Exit(True);
+  for Name in AGraph.Inputs.View.Search.IncludePaths do
+    if Outside(DependencyPath(Name)) then Exit(True);
   for Name in AGraph.Files do
     if Outside(Name) then Exit(True);
   for Name in AGraph.Inputs.Configurations do
@@ -336,8 +349,11 @@ var
   var
     J: Integer;
     Reason: string;
+    Alias: Boolean;
   begin
     if APath = '' then Exit;
+    Alias := HasPathAlias(APath);
+    if Alias then FallBack('filesystem alias', APath);
     if Result.Fallback = '' then
     begin
       Reason := SharedInput(AManifest, AExtra, APath);
@@ -347,7 +363,8 @@ var
     begin
       if Result.Items[J].Reader.Reason = '' then
       begin
-        Reason := ReaderFile(APath, AGraphs[J].Files);
+        Reason := ReaderFile(APath, AGraphs[J].Files,
+          Alias or AGraphs[J].Aliases);
         if Reason <> '' then
         begin
           Result.Items[J].Reader.Reason := 'source dependency';
@@ -381,7 +398,11 @@ begin
   for I := 0 to High(AGraphs) do
   begin
     if Result.Fallback <> '' then Break;
-    if AChanges.FromGit and WiderScope(AGraphs[I]) then
+    if AChanges.FromGit and AGraphs[I].TraceFailed then
+      FallBack('unable to bound compiler inputs', AGraphs[I].Inputs.Entry)
+    else if AChanges.FromGit and AGraphs[I].Aliases then
+      FallBack('filesystem alias', AGraphs[I].Inputs.Entry)
+    else if AChanges.FromGit and WiderScope(AGraphs[I]) then
       FallBack('search outside the Git diff', AGraphs[I].Inputs.Entry)
     else if (Length(AChanges.Items) > 0) and (Length(AGraphs[I].Uncertainties) <> 0) then
       FallBack(AGraphs[I].Uncertainties[0], AGraphs[I].Inputs.Entry);

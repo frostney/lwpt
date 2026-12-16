@@ -230,13 +230,19 @@ var
   Path: string;
 
   procedure AddTarget(const AEntry: TLWPTBuildEntry; const AKind: string);
+  var
+    Inputs: TLWPTDependencyInputs;
   begin
+    Inputs := Default(TLWPTDependencyInputs);
     try
-      Result[Count] := Index.Trace(DescribeTarget(AManifest, Selection, AEntry, AKind));
+      Inputs := DescribeTarget(AManifest, Selection, AEntry, AKind);
+      Result[Count] := Index.Trace(Inputs);
     except
       on E: ELWPTError do
       begin
         if not AForImpact then raise;
+        Result[Count].TraceFailed := True;
+        Result[Count].Inputs := Inputs;
         Result[Count].Inputs.Kind := AKind;
         Result[Count].Inputs.Name := AEntry.Name;
         Result[Count].Inputs.Entry := DependencyPath(AEntry.Source);

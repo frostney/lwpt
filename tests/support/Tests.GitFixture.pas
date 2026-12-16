@@ -6,6 +6,13 @@ unit Tests.GitFixture;
 
 interface
 
+uses
+  Tests.LwptSubprocess;
+
+function GitFixtureQuery(const AArguments: array of string; const ARoot: string;
+  const AExtra: array of string; const AInput: string = ''): TLwptResult; overload;
+function GitFixtureQuery(const AArguments: array of string;
+  const ARoot: string): TLwptResult; overload;
 procedure GitFixtureCommand(const ARoot: string; const AArguments: array of string);
 procedure InitGitFixture(const ARoot: string);
 procedure CleanGitFixture(const ARoot: string);
@@ -13,16 +20,74 @@ procedure CleanGitFixture(const ARoot: string);
 implementation
 
 uses
+  Process,
+  StrUtils,
   SysUtils,
 
   Tests.ProcessSupport;
 
+function RunInFixture(const AExecutable, ARoot: string;
+  const AArguments, AExtra: array of string; const AInput: string): TLwptResult;
+var
+  P: TProcess;
+  I: Integer;
+  Item: string;
+begin
+  { These test queries consume only short, fixed records. }
+  if Length(AInput) > 256 then raise Exception.Create('fixture input is too large');
+  Result := Default(TLwptResult);
+  P := TProcess.Create(nil);
+  try
+    P.Executable := AExecutable;
+    P.CurrentDirectory := ARoot;
+    P.Options := [poUsePipes];
+    for Item in AArguments do P.Parameters.Add(Item);
+    { Inherited Git paths can direct an init or commit outside ARoot.
+      Also avoid global ignores, signing defaults and hook templates. }
+    for I := 1 to GetEnvironmentVariableCount do
+    begin
+      Item := GetEnvironmentString(I);
+      if not StartsText('GIT_', Item) then P.Environment.Add(Item);
+    end;
+    P.Environment.Add('GIT_CONFIG_NOSYSTEM=1');
+    P.Environment.Add('GIT_CONFIG_GLOBAL=' + ARoot + '/.git/empty-global');
+    P.Environment.Add('GIT_TERMINAL_PROMPT=0');
+    for Item in AExtra do P.Environment.Values[Copy(Item, 1, Pos('=', Item) - 1)] :=
+      Copy(Item, Pos('=', Item) + 1, MaxInt);
+    ExecuteOwnedChild(P);
+    try
+      if AInput <> '' then P.Input.WriteBuffer(AInput[1], Length(AInput));
+      P.CloseInput;
+      Result.ExitCode := FinishChild(P, Result.Stdout, Result.Stderr);
+      Result.ProcessExitCode := P.ExitCode;
+      Result.ProcessExitStatus := P.ExitStatus;
+    finally
+      ReapChild(P);
+    end;
+  finally
+    P.Free;
+  end;
+end;
+
+function GitFixtureQuery(const AArguments: array of string; const ARoot: string;
+  const AExtra: array of string; const AInput: string): TLwptResult;
+begin
+  Result := RunInFixture(LwptBinaryPath, ARoot, AArguments, AExtra, AInput);
+end;
+
+function GitFixtureQuery(const AArguments: array of string;
+  const ARoot: string): TLwptResult;
+begin
+  Result := GitFixtureQuery(AArguments, ARoot, []);
+end;
+
 procedure GitFixtureCommand(const ARoot: string; const AArguments: array of string);
 var
-  Output: string;
+  Run: TLwptResult;
 begin
-  if RunChildCommand(ARoot, 'git', AArguments, Output) <> 0 then
-    raise Exception.Create('git command failed: ' + Output);
+  Run := RunInFixture('git', ARoot, AArguments, [], '');
+  if Run.ExitCode <> 0 then
+    raise Exception.Create('git command failed: ' + Run.Stderr + Run.Stdout);
 end;
 
 procedure InitGitFixture(const ARoot: string);

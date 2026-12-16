@@ -40,8 +40,11 @@ new path of a rename. Compare file names with the search locations for
 units and includes, including unresolved names, inferred suffixes and
 platform variants. Consider a possible change in search order, a declared
 extra input, shared configuration, an unbounded input or a missing revision
-reason to keep the full selected scope. A successfully enumerated empty
-change set has no targets.
+reason to keep the full selected scope. An empty explicit input has no
+targets. An empty Git comparison also has no targets when the query
+can bound its inputs within the diff. A failed trace or an external input
+retains the selected scope. A changed submodule or untracked nested
+repository hides individual paths and requires the same fallback.
 
 ### Local Git
 
