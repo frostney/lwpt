@@ -29,7 +29,7 @@ function FormatFile(const AFilePath: string; const AMode: TRunMode): Boolean; ov
   Pascal (an unterminated comment or string) and was therefore left
   untouched. }
 function FormatFile(const AFilePath: string; const AMode: TRunMode;
-  out ASkipReason: string): Boolean; overload;
+  out ASkipReason: string; const ASortUses: Boolean = False): Boolean; overload;
 
 implementation
 
@@ -1995,7 +1995,7 @@ end;
    file is tokenized twice at most: once as read, and once more only when
    the uses pass changed it. *)
 function FormatFile(const AFilePath: string; const AMode: TRunMode;
-  out ASkipReason: string): Boolean;
+  out ASkipReason: string; const ASortUses: Boolean): Boolean;
 var
   Lines, ResultLines: TStringList;
   Source: TSourceTokens;
@@ -2014,8 +2014,11 @@ begin
         string — is left exactly as it is: without a trustworthy view of
         what is code, no rewrite is safe. }
       Source := TSourceTokens.Create(Lines, ExtractFileName(AFilePath));
-      FormatUsesInLines(Lines, Source, ResultLines);
-      if ResultLines.Text = Lines.Text then
+      { Both grouping and sorting can change unit initialization order
+        and the binding of unqualified names. Only reorder on request. }
+      if ASortUses then FormatUsesInLines(Lines, Source, ResultLines)
+      else ResultLines.Assign(Lines);
+      if (not ASortUses) or (ResultLines.Text = Lines.Text) then
         Source.Rebind(ResultLines)
       else
       begin

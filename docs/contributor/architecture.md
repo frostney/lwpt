@@ -135,7 +135,7 @@ Sections currently supported:
 | Any other top-level section with a `command` field | A user-declared run task callable via `lwpt run <name>` per [ADR-0013](../adr/0013-run-subcommand-and-build-rename.md) |
 | `[version]` | optional version-baking: writes a generated `.inc` with `<prefix>_VERSION` + `<prefix>_BUILD_DATE` |
 | `[lwpt]` | toolkit-state overrides (`modules-dir`, `archives-dir`, `tmp-dir`, `sessions-dir`, `cfg-file`). Defaults match the constants in `LWPT.Core`; `sessions-dir` is overridden by `LWPT_SESSION_DIR` |
-| `[format]` | `include = [...]` adds format-scope globs; `exclude = [...]` subtracts them. Toolkit state (root `.lwpt/**`, redirected toolkit paths, and only the project-owned namespace below a shared `sessions-dir` base) is excluded by default unless an explicit include matches it (ADR-0028). Workspace packages are formatted by the root only because its `[format].include` lists them; the root leaves one out through its own `[format].exclude`. `lwpt format` run inside a package uses that package's manifest |
+| `[format]` | `sort-uses` controls [unit ordering](./code-style.md#uses-clauses). `include = [...]` adds format-scope globs; `exclude = [...]` subtracts them. Toolkit state (root `.lwpt/**`, redirected toolkit paths, and only the project-owned namespace below a shared `sessions-dir` base) is excluded by default unless an explicit include matches it (ADR-0028). Workspace packages are formatted by the root only because its `[format].include` lists them; the root leaves one out through its own `[format].exclude`. `lwpt format` run inside a package uses that package's manifest |
 | `[test]` | test runner and compiler policy: `bail` (a non-negative failure count; `0`, the default, runs the full queue; `--bail` overrides it) and root-only ordered `flags` passed to every test-program compile. See [`testing.md`](./testing.md). |
 | `[analysis]` | shared analysis source scope only: `include = [...]` adds Pascal source globs on top of `[package].units` and exact `[build]` sources; `exclude = [...]` subtracts them. Workspaces inherit the root configuration unless they declare their own `[analysis]` table. Command-specific thresholds and policy do not live here. |
 | `[health]` | optional strict maxima for routine/file cyclomatic and cognitive complexity plus the separate `0..100` hotspot score. Workspaces inherit root limits unless they declare their own table. See [`health.md`](../user/health.md). |
@@ -152,8 +152,12 @@ modules. `ResolveAnalysisScope` recursively resolves each declared workspace,
 assigns every Pascal source to its globally deepest discovered project owner,
 skips hidden and linked walks, and returns stable root-relative ordering.
 Package unit roots and exact build entry sources seed the scope;
-`[analysis].include` adds files and `[analysis].exclude` is the final
-subtraction.
+`[analysis].include` adds files and `[analysis].exclude` removes files for
+both commands. `CommandFiles` applies the selected command's
+[path settings](../user/health.md#limits-for-a-file-or-folder) to that
+ordered set after ownership is settled. The scope carries parsed settings
+from the declaring manifest, so neither command reopens the manifests to
+find thresholds.
 
 `AnalyzePascal` is an RTL-only lexical/structural pass. It strips whitespace and
 comments, retains compiler directives, normalizes case-insensitive tokens, and
@@ -183,7 +187,8 @@ each typed region, verifies candidates with a bidirectional identifier/literal
 mapping, extends them to their maximal forward length, then selects
 non-overlapping groups by descending length and stable coordinates. The command
 owns its `[duplication]` inheritance, thresholds, human report, and versioned
-JSON payload; `[analysis]` remains the only source-scope contract.
+JSON payload. All included files share one corpus even when their
+[minimum token counts](tooling.md#duplication-analysis) differ.
 
 ## Resolver shape
 

@@ -392,8 +392,10 @@ these files on every run, move that edit to a separate step first.
 | Check complexity and duplication | `lwpt health`, `lwpt duplication` | [Health thresholds](health.md), [duplication](../contributor/tooling.md#duplication-analysis) |
 | Keep agent commands current | `lwpt agents`, `lwpt agents --check` | [Generated reference](../adr/0027-agents-subcommand.md) |
 
-The formatter handles uses clauses and identifiers; it does not reflow arbitrary
-procedure bodies. Write readable Pascal and configure health/duplication limits
+The formatter preserves unit order by default. Review the [uses clause
+rules](../contributor/code-style.md#uses-clauses) before opting into sorting.
+
+Write readable Pascal and configure health/duplication limits
 appropriate to the project. Run the selected checks through your existing hooks
 and CI. Keep focused tests available during development and use the full suite
 at your project's acceptance points. Custom domain logic belongs behind these

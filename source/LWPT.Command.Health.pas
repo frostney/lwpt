@@ -34,14 +34,6 @@ uses
 const
   HEALTH_GIT_TIMEOUT_MILLISECONDS = 30000;
 
-type
-  TLWPTHealthProjectConfiguration = record
-    Name: string;
-    Limits: TLWPTHealthLimits;
-  end;
-  TLWPTHealthProjectConfigurationArray =
-    array of TLWPTHealthProjectConfiguration;
-
 function ReadTextFile(const APath: string): string;
 var
   Stream: TFileStream;
@@ -208,46 +200,13 @@ begin
   Result := True;
 end;
 
-function LimitsFromManifest(const AManifest: TManifest): TLWPTHealthLimits;
+function LimitsFromValues(const AValues: TLWPTAnalysisValues): TLWPTHealthLimits;
 begin
-  Result := DefaultHealthLimits;
-  Result.MaxRoutineCyclomatic := AManifest.HealthMaxRoutineCyclomatic;
-  Result.MaxRoutineCognitive := AManifest.HealthMaxRoutineCognitive;
-  Result.MaxFileCyclomatic := AManifest.HealthMaxFileCyclomatic;
-  Result.MaxFileCognitive := AManifest.HealthMaxFileCognitive;
-  Result.MaxHotspotScore := AManifest.HealthMaxHotspotScore;
-end;
-
-function ResolveProjectConfigurations(const AScope: TLWPTAnalysisScope):
-  TLWPTHealthProjectConfigurationArray;
-var
-  ProjectIndex: Integer;
-  ProjectManifest, RootManifest: TManifest;
-begin
-  RootManifest := LoadManifest(AScope.ManifestPath);
-  Result := nil;
-  SetLength(Result, Length(AScope.Projects));
-  for ProjectIndex := 0 to High(AScope.Projects) do
-  begin
-    ProjectManifest := LoadManifest(AScope.Projects[ProjectIndex].ManifestPath);
-    Result[ProjectIndex].Name := AScope.Projects[ProjectIndex].Name;
-    if (ProjectIndex = 0) or ProjectManifest.HealthConfigured then
-      Result[ProjectIndex].Limits := LimitsFromManifest(ProjectManifest)
-    else
-      Result[ProjectIndex].Limits := LimitsFromManifest(RootManifest);
-  end;
-end;
-
-function FindProjectLimits(
-  const AConfigurations: TLWPTHealthProjectConfigurationArray;
-  const AProjectName: string): TLWPTHealthLimits;
-var
-  ProjectIndex: Integer;
-begin
-  for ProjectIndex := 0 to High(AConfigurations) do
-    if AConfigurations[ProjectIndex].Name = AProjectName then
-      Exit(AConfigurations[ProjectIndex].Limits);
-  Result := DefaultHealthLimits;
+  Result.MaxRoutineCyclomatic := AValues[alsRoutineCyclomatic];
+  Result.MaxRoutineCognitive := AValues[alsRoutineCognitive];
+  Result.MaxFileCyclomatic := AValues[alsFileCyclomatic];
+  Result.MaxFileCognitive := AValues[alsFileCognitive];
+  Result.MaxHotspotScore := AValues[alsHotspotScore];
 end;
 
 function LimitsConfigured(const ALimits: TLWPTHealthLimits): Boolean;
@@ -257,17 +216,6 @@ begin
     or (ALimits.MaxFileCyclomatic >= 0)
     or (ALimits.MaxFileCognitive >= 0)
     or (ALimits.MaxHotspotScore >= 0);
-end;
-
-function AnyHotspotLimit(
-  const AConfigurations: TLWPTHealthProjectConfigurationArray): Boolean;
-var
-  ProjectIndex: Integer;
-begin
-  for ProjectIndex := 0 to High(AConfigurations) do
-    if AConfigurations[ProjectIndex].Limits.MaxHotspotScore >= 0 then
-      Exit(True);
-  Result := False;
 end;
 
 function HealthRegionKindName(const AKind: TLWPTHealthRegionKind): string;
@@ -337,6 +285,7 @@ begin
       + ',"path":' + JSONString(AViolations[ViolationIndex].Path)
       + ',"region":' + JSONString(AViolations[ViolationIndex].RegionName)
       + ',"limit":' + JSONString(AViolations[ViolationIndex].LimitName)
+      + ',"rule":' + JSONString(AViolations[ViolationIndex].Pattern)
       + ',"observed":' + StableFloat(AViolations[ViolationIndex].Observed)
       + ',"maximum":' + StableFloat(AViolations[ViolationIndex].Limit) + '}';
   end;
@@ -380,6 +329,8 @@ begin
       Result := Result + '  ' + AViolations[ViolationIndex].Path;
       if AViolations[ViolationIndex].RegionName <> '' then
         Result := Result + ':' + AViolations[ViolationIndex].RegionName;
+      if AViolations[ViolationIndex].Pattern <> '' then
+        Result := Result + ' [rule ' + JSONString(AViolations[ViolationIndex].Pattern) + ']';
       Result := Result + ' ' + AViolations[ViolationIndex].LimitName
         + ' observed ' + StableFloat(AViolations[ViolationIndex].Observed)
         + ' > ' + StableFloat(AViolations[ViolationIndex].Limit) + #10;
@@ -388,24 +339,17 @@ begin
 end;
 
 procedure AddHealthConfiguration(var AMetadata: TLWPTAnalysisMetadata;
-  const AProjectName: string; const ALimits: TLWPTHealthLimits);
+  const AProject: TLWPTAnalysisProject);
+var
+  Setting: TLWPTAnalysisSetting;
+  Values: TLWPTAnalysisValues;
 begin
-  if ALimits.MaxRoutineCyclomatic >= 0 then
-    AddAnalysisConfigurationValue(AMetadata, AProjectName,
-      'health.max-routine-cyclomatic',
-      IntToStr(ALimits.MaxRoutineCyclomatic));
-  if ALimits.MaxRoutineCognitive >= 0 then
-    AddAnalysisConfigurationValue(AMetadata, AProjectName,
-      'health.max-routine-cognitive', IntToStr(ALimits.MaxRoutineCognitive));
-  if ALimits.MaxFileCyclomatic >= 0 then
-    AddAnalysisConfigurationValue(AMetadata, AProjectName,
-      'health.max-file-cyclomatic', IntToStr(ALimits.MaxFileCyclomatic));
-  if ALimits.MaxFileCognitive >= 0 then
-    AddAnalysisConfigurationValue(AMetadata, AProjectName,
-      'health.max-file-cognitive', IntToStr(ALimits.MaxFileCognitive));
-  if ALimits.MaxHotspotScore >= 0 then
-    AddAnalysisConfigurationValue(AMetadata, AProjectName,
-      'health.max-hotspot-score', IntToStr(ALimits.MaxHotspotScore));
+  Values := AProject.Configuration.Policies[acHealth].Defaults;
+  for Setting := alsRoutineCyclomatic to alsHotspotScore do
+    if Values[Setting] >= 0 then
+      AddAnalysisConfigurationValue(AMetadata, AProject.Name,
+        'health.' + AnalysisSettingName(Setting), IntToStr(Values[Setting]),
+        AProject.RelativeRoot);
 end;
 
 function BuildHealthReport(const AManifestPath: string;
@@ -413,57 +357,67 @@ function BuildHealthReport(const AManifestPath: string;
   out AFiles: TLWPTHealthFileArray;
   out AViolations: TLWPTHealthViolationArray): Boolean;
 var
-  Configurations: TLWPTHealthProjectConfigurationArray;
   Diagnostic: string;
   Document: TLWPTPascalDocument;
-  EffectiveHotspots, GitEnriched, HasThresholds: Boolean;
-  FileIndex, ProjectIndex: Integer;
+  EffectiveHotspots, GitEnriched, HasThresholds, RequireHotspots: Boolean;
+  FileIndex, ProjectIndex, FirstViolation, ViolationIndex: Integer;
   Limits: TLWPTHealthLimits;
   Metadata: TLWPTAnalysisMetadata;
   Scope: TLWPTAnalysisScope;
 begin
   Scope := ResolveAnalysisScope(AManifestPath);
-  Configurations := ResolveProjectConfigurations(Scope);
+  Scope.Files := CommandFiles(Scope, acHealth);
+  HasThresholds := False;
+  RequireHotspots := False;
+  for ProjectIndex := 0 to High(Scope.Projects) do
+  begin
+    Limits := LimitsFromValues(
+      Scope.Projects[ProjectIndex].Configuration.Policies[acHealth].Defaults);
+    if Limits.MaxHotspotScore >= 0 then RequireHotspots := True;
+    if LimitsConfigured(Limits) then HasThresholds := True;
+  end;
   SetLength(AFiles, Length(Scope.Files));
   SetLength(AViolations, 0);
   for FileIndex := 0 to High(Scope.Files) do
   begin
+    if Scope.Files[FileIndex].Values[alsHotspotScore] >= 0 then
+      RequireHotspots := True;
     Document := AnalyzePascal(ReadTextFile(Scope.Files[FileIndex].AbsolutePath),
       Scope.Files[FileIndex].RootRelativePath);
     AFiles[FileIndex] := AnalyzeHealthDocument(Document,
       Scope.Files[FileIndex].ProjectName,
       Scope.Files[FileIndex].RootRelativePath);
   end;
-  EffectiveHotspots := AIncludeHotspots or AnyHotspotLimit(Configurations);
+  EffectiveHotspots := AIncludeHotspots or RequireHotspots;
   GitEnriched := False;
   Diagnostic := '';
   if EffectiveHotspots then
     GitEnriched := EnrichGitHotspots(Scope.Root, Scope.Files, AFiles,
       Diagnostic);
-  if EffectiveHotspots and not GitEnriched and AnyHotspotLimit(Configurations)
-    then
+  if RequireHotspots and not GitEnriched then
     raise ELWPTError.Create(
       'hotspot threshold is configured but Git enrichment is unavailable');
 
-  HasThresholds := False;
-  for ProjectIndex := 0 to High(Configurations) do
-    if LimitsConfigured(Configurations[ProjectIndex].Limits) then
-      HasThresholds := True;
   for FileIndex := 0 to High(AFiles) do
   begin
-    Limits := FindProjectLimits(Configurations, AFiles[FileIndex].ProjectName);
+    Limits := LimitsFromValues(Scope.Files[FileIndex].Values);
+    if LimitsConfigured(Limits) then HasThresholds := True;
+    FirstViolation := Length(AViolations);
     CollectHealthViolations(AFiles[FileIndex], Limits, AViolations);
+    for ViolationIndex := FirstViolation to High(AViolations) do
+      AViolations[ViolationIndex].Pattern :=
+        Scope.Files[FileIndex].Patterns[AViolations[ViolationIndex].Setting];
   end;
 
   Metadata := AnalysisMetadataFromScope('health',
     HEALTH_COMMAND_SCHEMA_VERSION, Scope);
-  for ProjectIndex := 0 to High(Configurations) do
-    AddHealthConfiguration(Metadata, Configurations[ProjectIndex].Name,
-      Configurations[ProjectIndex].Limits);
+  AddPathConfiguration(Metadata, Scope, acHealth);
+  for ProjectIndex := 0 to High(Scope.Projects) do
+    AddHealthConfiguration(Metadata, Scope.Projects[ProjectIndex]);
   AddAnalysisConfigurationValue(Metadata, Scope.ProjectName,
-    'health.hotspots', BoolToStr(EffectiveHotspots, True));
+    'health.hotspots', BoolToStr(EffectiveHotspots, True), '.');
   AddAnalysisConfigurationValue(Metadata, Scope.ProjectName,
-    'health.git-history-commits', IntToStr(HEALTH_GIT_HISTORY_COMMITS));
+    'health.git-history-commits', IntToStr(HEALTH_GIT_HISTORY_COMMITS), '.');
   if Diagnostic <> '' then AddAnalysisDiagnostic(Metadata, Diagnostic);
   if not HasThresholds then Metadata.ThresholdOutcome := atoNotConfigured
   else if Length(AViolations) = 0 then Metadata.ThresholdOutcome := atoPassed

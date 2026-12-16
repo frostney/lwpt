@@ -35,7 +35,9 @@ type
     mssFormat,
     mssAnalysis,
     mssHealth,
+    mssHealthPath,
     mssDuplication,
+    mssDuplicationPath,
     mssTest,
     mssLifecycleHooks,
     mssHookEntry,
@@ -100,15 +102,20 @@ type
     msfToolkitCfgFile,
     msfFormatInclude,
     msfFormatExclude,
+    msfFormatSortUses,
     msfAnalysisInclude,
     msfAnalysisExclude,
+    msfHealthPaths,
     msfHealthRoutineCyclomatic,
     msfHealthRoutineCognitive,
     msfHealthFileCyclomatic,
     msfHealthFileCognitive,
     msfHealthHotspotScore,
-    msfDuplicationMinimumTokens,
+    msfHealthPathExclude,
+    msfDuplicationPaths,
     msfDuplicationMaximumPercent,
+    msfDuplicationMinimumTokens,
+    msfDuplicationPathExclude,
     msfTestBail,
     msfTestFlags,
     msfLifecycleHookEntry,
@@ -123,6 +130,7 @@ type
     mvkAny,
     mvkString,
     mvkInteger,
+    mvkBoolean,
     mvkStringArray,
     mvkTable,
     mvkStringOrTable
@@ -180,6 +188,8 @@ function ManifestSchemaSection(
   ASection: TLWPTManifestSchemaSection): TLWPTManifestSectionSpec;
 function ManifestSchemaField(
   AField: TLWPTManifestSchemaField): TLWPTManifestFieldSpec;
+function ManifestSectionField(const ASection: TLWPTManifestSchemaSection;
+  const AField: TLWPTManifestSchemaField): TLWPTManifestFieldSpec;
 function ManifestValueKindText(AKind: TLWPTManifestValueKind): string;
 function ManifestInvalidPolicyText(
   APolicy: TLWPTManifestInvalidPolicy): string;
@@ -285,8 +295,8 @@ const
     (Path: '[format]'; TopLevelNames: 'format'; Shape: 'table';
       Scope: mscAllManifests;
       InvalidPolicy: mipIgnoreAsAbsent; UnknownKeyPolicy: mukIgnore;
-      FirstField: msfFormatInclude; LastField: msfFormatExclude;
-      Description: 'Formatter scope additions and subtractions.'),
+      FirstField: msfFormatInclude; LastField: msfFormatSortUses;
+      Description: 'Formatter scope and uses-clause policy.'),
     (Path: '[analysis]'; TopLevelNames: 'analysis'; Shape: 'table';
       Scope: mscAllManifests;
       InvalidPolicy: mipError; UnknownKeyPolicy: mukIgnore;
@@ -295,15 +305,23 @@ const
     (Path: '[health]'; TopLevelNames: 'health'; Shape: 'table';
       Scope: mscAllManifests;
       InvalidPolicy: mipError; UnknownKeyPolicy: mukError;
-      FirstField: msfHealthRoutineCyclomatic;
-      LastField: msfHealthHotspotScore;
+      FirstField: msfHealthPaths; LastField: msfHealthHotspotScore;
       Description: 'Optional complexity and hotspot limits.'),
+    (Path: '[health.paths."<pattern>"]'; TopLevelNames: ''; Shape: 'table';
+      Scope: mscAllManifests;
+      InvalidPolicy: mipError; UnknownKeyPolicy: mukError;
+      FirstField: msfHealthRoutineCyclomatic; LastField: msfHealthPathExclude;
+      Description: 'Per-file overrides for health. A literal file wins over a matching folder or glob.'),
     (Path: '[duplication]'; TopLevelNames: 'duplication'; Shape: 'table';
       Scope: mscAllManifests;
       InvalidPolicy: mipError; UnknownKeyPolicy: mukIgnore;
-      FirstField: msfDuplicationMinimumTokens;
-      LastField: msfDuplicationMaximumPercent;
+      FirstField: msfDuplicationPaths; LastField: msfDuplicationMinimumTokens;
       Description: 'Token-clone floor and optional percentage limit.'),
+    (Path: '[duplication.paths."<pattern>"]'; TopLevelNames: ''; Shape: 'table';
+      Scope: mscAllManifests;
+      InvalidPolicy: mipError; UnknownKeyPolicy: mukError;
+      FirstField: msfDuplicationMinimumTokens; LastField: msfDuplicationPathExclude;
+      Description: 'Per-file clone floor and exclusion. The percentage remains project-wide.'),
     (Path: '[test]'; TopLevelNames: 'test'; Shape: 'table';
       Scope: mscAllManifests;
       InvalidPolicy: mipIgnoreAsAbsent; UnknownKeyPolicy: mukIgnore;
@@ -329,6 +347,10 @@ const
       Description: 'An otherwise-unknown top-level section carrying command.')
   );
 
+  PathMatchDescription =
+    'Patterns start at the declaring manifest. The last match per field wins among folders and globs.';
+  PathExcludeDescription =
+    'Omit matching files from this command only.';
   MANIFEST_FIELDS: array[TLWPTManifestSchemaField]
     of TLWPTManifestFieldSpec = (
     (Name: 'name'; ValueKind: mvkString; Requirement: mrOptional;
@@ -558,6 +580,10 @@ const
       DefaultValue: 'empty'; Scope: mscAllManifests;
       InvalidPolicy: mipSkipInvalidItems; NonEmpty: False;
       Description: 'Formatter-scope subtraction.'),
+    (Name: 'sort-uses'; ValueKind: mvkBoolean; Requirement: mrOptional;
+      DefaultValue: 'false'; Scope: mscAllManifests;
+      InvalidPolicy: mipError; NonEmpty: False;
+      Description: 'Opt in to regrouping and sorting uncommented uses clauses. This can change program behavior.'),
     (Name: 'include'; ValueKind: mvkStringArray; Requirement: mrOptional;
       DefaultValue: 'empty'; Scope: mscAllManifests;
       InvalidPolicy: mipError; NonEmpty: False;
@@ -566,6 +592,10 @@ const
       DefaultValue: 'empty'; Scope: mscAllManifests;
       InvalidPolicy: mipError; NonEmpty: False;
       Description: 'Analysis-scope subtraction.'),
+    (Name: 'paths'; ValueKind: mvkTable; Requirement: mrOptional;
+      DefaultValue: 'unset'; Scope: mscAllManifests;
+      InvalidPolicy: mipError; NonEmpty: False;
+      Description: PathMatchDescription),
     (Name: 'max-routine-cyclomatic'; ValueKind: mvkInteger;
       Requirement: mrOptional; DefaultValue: 'unset';
       Scope: mscAllManifests; InvalidPolicy: mipError; NonEmpty: False;
@@ -586,14 +616,26 @@ const
       Requirement: mrOptional; DefaultValue: 'unset';
       Scope: mscAllManifests; InvalidPolicy: mipError; NonEmpty: False;
       Description: 'Integer hotspot limit from 0 to 100.'),
-    (Name: 'minimum-tokens'; ValueKind: mvkInteger;
-      Requirement: mrOptional; DefaultValue: '100';
-      Scope: mscAllManifests; InvalidPolicy: mipError; NonEmpty: False;
-      Description: 'Clone floor; minimum accepted value is 25.'),
+    (Name: 'exclude'; ValueKind: mvkBoolean; Requirement: mrOptional;
+      DefaultValue: 'inherit'; Scope: mscAllManifests;
+      InvalidPolicy: mipError; NonEmpty: False;
+      Description: PathExcludeDescription),
+    (Name: 'paths'; ValueKind: mvkTable; Requirement: mrOptional;
+      DefaultValue: 'unset'; Scope: mscAllManifests;
+      InvalidPolicy: mipError; NonEmpty: False;
+      Description: PathMatchDescription),
     (Name: 'maximum-percent'; ValueKind: mvkInteger;
       Requirement: mrOptional; DefaultValue: 'unset';
       Scope: mscAllManifests; InvalidPolicy: mipError; NonEmpty: False;
       Description: 'Integer duplication limit from 0 to 100.'),
+    (Name: 'minimum-tokens'; ValueKind: mvkInteger;
+      Requirement: mrOptional; DefaultValue: '100';
+      Scope: mscAllManifests; InvalidPolicy: mipError; NonEmpty: False;
+      Description: 'Clone floor; minimum accepted value is 25.'),
+    (Name: 'exclude'; ValueKind: mvkBoolean; Requirement: mrOptional;
+      DefaultValue: 'inherit'; Scope: mscAllManifests;
+      InvalidPolicy: mipError; NonEmpty: False;
+      Description: PathExcludeDescription),
     (Name: 'bail'; ValueKind: mvkInteger; Requirement: mrOptional;
       DefaultValue: '0'; Scope: mscAllManifests;
       InvalidPolicy: mipError; NonEmpty: False;
@@ -641,12 +683,22 @@ begin
   Result := MANIFEST_FIELDS[AField];
 end;
 
+function ManifestSectionField(const ASection: TLWPTManifestSchemaSection;
+  const AField: TLWPTManifestSchemaField): TLWPTManifestFieldSpec;
+begin
+  Result := ManifestSchemaField(AField);
+  if (ASection in [mssHealthPath, mssDuplicationPath])
+    and not (AField in [msfHealthPathExclude, msfDuplicationPathExclude]) then
+    Result.DefaultValue := 'inherit';
+end;
+
 function ManifestValueKindText(AKind: TLWPTManifestValueKind): string;
 begin
   case AKind of
     mvkAny: Result := 'retired';
     mvkString: Result := 'string';
     mvkInteger: Result := 'integer';
+    mvkBoolean: Result := 'boolean';
     mvkStringArray: Result := 'array of strings';
     mvkTable: Result := 'table';
     mvkStringOrTable: Result := 'string or table';
@@ -737,6 +789,7 @@ begin
     mvkAny: Result := True;
     mvkString: Result := TomlIsString(ANode);
     mvkInteger: Result := TomlIsInt(ANode);
+    mvkBoolean: Result := (ANode.Kind = tnkScalar) and (ANode.ScalarKind = tskBool);
     mvkStringArray: Result := TomlIsArray(ANode);
     mvkTable: Result := TomlIsTable(ANode);
     mvkStringOrTable: Result := TomlIsString(ANode) or TomlIsTable(ANode);
@@ -848,6 +901,33 @@ begin
   Result := nil;
 end;
 
+procedure ValidatePathPolicies(const ANode: TTOMLNode;
+  const ASection: TLWPTManifestSchemaSection; const APath: string;
+  const AIsRoot: Boolean);
+var
+  Paths: TTOMLNode;
+  Pair: TTOMLNodeMap.TKeyValuePair;
+  Pattern, LabelPath: string;
+begin
+  Paths := TomlGet(ANode, 'paths');
+  if not TomlIsTable(Paths) then Exit;
+  for Pair in Paths.Children do
+  begin
+    Pattern := StringReplace(Pair.Key, '\', '/', [rfReplaceAll]);
+    LabelPath := APath + '.paths."' + Pair.Key + '"';
+    if (Trim(Pattern) = '') or (Pattern[1] = '/')
+       or ((Length(Pattern) >= 2) and (Pattern[2] = ':'))
+       or (Pos('/../', '/' + Pattern + '/') > 0)
+       or (Pos('/./', '/' + Pattern + '/') > 0)
+       or (Pos('//', Pattern) > 0) then
+      raise EManifestError.CreateFmt(
+        '%s must be relative to the declaring manifest', [LabelPath]);
+    if not TomlIsTable(Pair.Value) then
+      raise EManifestError.CreateFmt('%s must be a table', [LabelPath]);
+    ValidateTableFields(Pair.Value, ASection, LabelPath, AIsRoot);
+  end;
+end;
+
 procedure ValidateHookMap(ANode: TTOMLNode; const APath: string;
   AIsRoot: Boolean);
 var
@@ -908,8 +988,10 @@ begin
   ValidateTableFields(Node, mssAnalysis, 'analysis', AIsRoot);
   Node := ValidateSectionNode(ARoot, 'health', mssHealth, AIsRoot);
   ValidateTableFields(Node, mssHealth, 'health', AIsRoot);
+  ValidatePathPolicies(Node, mssHealthPath, 'health', AIsRoot);
   Node := ValidateSectionNode(ARoot, 'duplication', mssDuplication, AIsRoot);
   ValidateTableFields(Node, mssDuplication, 'duplication', AIsRoot);
+  ValidatePathPolicies(Node, mssDuplicationPath, 'duplication', AIsRoot);
   Node := ValidateSectionNode(ARoot, 'test', mssTest, AIsRoot);
   ValidateTableFields(Node, mssTest, 'test', AIsRoot);
 
