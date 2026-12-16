@@ -1,0 +1,45 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { commands, rendered, readPage, renderPage, resolveLink, repo } from '../scripts/content.mjs'
+
+const file = 'docs/user/guide.md'
+const files = new Set([file, 'docs/README.md', 'docs/adr/0001-example.md',
+  'docs/spikes/experiment.md', 'VISION.md', 'source/main.pas'])
+const pages = new Map([...files].filter(rendered)
+  .map(f => [f, readPage(f, '# Heading\n\n## A title\n\n## A title\n')]))
+const link = href => resolveLink(file, href, files, pages)
+
+test('relative navigation, directory READMEs and GitHub heading IDs', () => {
+  assert.equal(link('..'), '/lwpt/docs/')
+  assert.equal(link('#a-title-1'), '/lwpt/docs/user/guide/#a-title-1')
+  assert.equal(link('../adr/0001-example.md#a-title'), '/lwpt/docs/adr/0001-example/#a-title')
+  assert.equal(link('https://example.org/'), 'https://example.org/')
+})
+
+test('unrendered files and directories point to the repository', () => {
+  assert.equal(link('../../VISION.md'), repo + '/blob/main/VISION.md')
+  assert.equal(link('../../source/'), repo + '/tree/main/source')
+  assert.equal(link('/source/main.pas#L1'), repo + '/blob/main/source/main.pas#L1')
+  assert.equal(link('../spikes/experiment.md'), repo + '/blob/main/docs/spikes/experiment.md')
+})
+
+test('bad files and fragments fail the build with the source path', () => {
+  for (const target of ['missing.md', '#no-such-heading', '../../source/absent.pas', '../../../file']) {
+    assert.throws(() => link(target), error => error.message.includes(file) && error.message.includes(target))
+  }
+})
+
+test('read the live command overview without duplicating flag examples', () => {
+  const text = '```text\nlwpt build  compile   [--clean]\nlwpt build --list  inspect\nlwpt test  run\n```'
+  assert.deepEqual(commands(text), [['build', 'compile'], ['test', 'run']])
+})
+
+test('GitHub Markdown renders as inert HTML and keeps code examples literal', () => {
+  const input = '# Guide\n\n[Source](../../source/main.pas)\n\n<details><summary>Help</summary>More</details>\n\n```pascal\nWriteLn(1 < 2);\n```\n\n<script>bad()</script>'
+  const { html } = renderPage(readPage(file, input), files, pages)
+  assert.ok(html.includes(repo + '/blob/main/source/main.pas'))
+  assert.match(html, /<details>/)
+  assert.match(html, /<pre tabindex="0">/)
+  assert.match(html, /1 &lt; 2|1 &#x3C; 2/)
+  assert.doesNotMatch(html, /<script/)
+})
