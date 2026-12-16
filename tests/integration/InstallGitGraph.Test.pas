@@ -11,6 +11,7 @@ uses
   SysUtils,
 
   LWPT.Core,
+  LWPT.PackageFiles,
   TestingPascalLibrary,
   Tests.HTTPMockServer,
   Tests.LwptSubprocess,
@@ -2057,20 +2058,20 @@ begin
   WriteRoot(Root, 'consumer', Dependency);
   WriteRefs('shared', 'tag|v1.0.0|' + SHARED_COMMIT + '|'#10);
   SetLength(Entries, 4);
-  Entries[0] := MakeRegularFileEntry('shared/lwpt.toml', BytesOf(
+  Entries[0] := MakeRegularFileEntry('shared/' + MANIFEST_FILE, BytesOf(
     '[package]'#10'name = "shared"'#10'version = "1.0.0"'#10'units = ["source"]'#10));
   Entries[1] := MakeRegularFileEntry('shared/source/shared.pas',
     BytesOf('unit shared; interface implementation end.'#10));
   Entries[2] := MakeRegularFileEntry('shared/docs/readme', BytesOf('example'#10));
   { Put the ignore file last so archive order cannot affect the outcome. }
-  Entries[3] := MakeRegularFileEntry('shared/.lwptignore',
-    BytesOf('docs/**'#10'lwpt.toml'#10'.lwptignore'#10));
+  Entries[3] := MakeRegularFileEntry('shared/' + PackageIgnoreFile,
+    BytesOf('docs/**'#10 + MANIFEST_FILE + #10 + PackageIgnoreFile + #10));
   Source := FFixtureRoot + '/archives/shared/' + SHARED_COMMIT + '.tar.gz';
   ForceDirectories(ExtractFileDir(Source));
   WriteBytesToFile(Source, Gzip(BuildTar(Entries)));
   Bytes := ReadBinaryFile(Source);
-  Archive := Root + '/.lwpt/archives/shared-v1.0.0.tar.gz';
-  Installed := Root + '/.lwpt/modules/shared';
+  Archive := Root + '/' + ARCHIVES_DIR + '/shared-v1.0.0.tar.gz';
+  Installed := Root + '/' + MODULES_DIR + '/shared';
   WriteTextFile(FFixtureRoot + '/requests.log', '');
   Run := RunInstall(Root, ['install', '--preview', 'shared']);
   Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
@@ -2079,15 +2080,15 @@ begin
   DumpRunFailure('archive selection', Run, 0);
   Expect<Integer>(Run.ExitCode).ToBe(0);
   Expect<string>(ReadBinaryFile(Archive)).ToBe(Bytes);
-  Expect<Boolean>(FileExists(Installed + '/.lwptignore')).ToBe(True);
-  Expect<Boolean>(FileExists(Installed + '/lwpt.toml')).ToBe(True);
+  Expect<Boolean>(FileExists(Installed + '/' + PackageIgnoreFile)).ToBe(True);
+  Expect<Boolean>(FileExists(Installed + '/' + MANIFEST_FILE)).ToBe(True);
   Expect<Boolean>(DirectoryExists(Installed + '/docs')).ToBe(False);
-  Locked := ReadBinaryFile(Root + '/lwpt.lock');
+  Locked := ReadBinaryFile(Root + '/' + LOCKFILE);
   Hash := HashTree(Installed);
   Expect<Boolean>(Pos('computedHash = "' + Hash + '"', Locked) > 0).ToBe(True);
   Run := RunInstall(Root, ['install']);
   Expect<Integer>(Run.ExitCode).ToBe(0);
-  Expect<string>(ReadBinaryFile(Root + '/lwpt.lock')).ToBe(Locked);
+  Expect<string>(ReadBinaryFile(Root + '/' + LOCKFILE)).ToBe(Locked);
   WriteTextFile(FFixtureRoot + '/requests.log', '');
   WriteTextFile(Installed + '/foreign.txt', 'not an input');
   Run := RunInstall(Root, ['install', '--preview', 'shared', '--json']);
@@ -2098,12 +2099,21 @@ begin
     Run.Stdout) > 0).ToBe(True);
   Expect<Integer>(Pos('foreign.txt', Run.Stdout)).ToBe(0);
   Expect<Boolean>(FileExists(Installed + '/foreign.txt')).ToBe(True);
+  { Simulate an older install that retained a file excluded by the author.
+    Its installed tree and committed lock agree with each other. }
+  WriteTextFile(Root + '/' + LOCKFILE, StringReplace(Locked, Hash,
+    HashTree(Installed), []));
+  Run := RunInstall(Root, ['install', '--frozen']);
+  Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
+  if Pos('install --preview shared', Run.Stderr) = 0 then Fail(Run.Stderr);
+  Expect<Integer>(Pos('install --offline', Run.Stderr)).ToBe(0);
+  WriteTextFile(Root + '/' + LOCKFILE, Locked);
   Expect<Boolean>(RunInstall(Root, ['install', '--frozen']).ExitCode <> 0).ToBe(True);
   RecursiveDelete(Installed);
   Expect<Integer>(RunInstall(Root, ['install', '--offline']).ExitCode).ToBe(0);
   Expect<Integer>(RunInstall(Root, ['install', '--frozen']).ExitCode).ToBe(0);
   Expect<string>(HashTree(Installed)).ToBe(Hash);
-  Expect<string>(ReadBinaryFile(Root + '/lwpt.lock')).ToBe(Locked);
+  Expect<string>(ReadBinaryFile(Root + '/' + LOCKFILE)).ToBe(Locked);
   Expect<string>(ReadBinaryFile(Archive)).ToBe(Bytes);
   WriteRoot(Root, 'consumer', 'shared = "fixture/other@^1.0.0"'#10);
   Expect<Boolean>(RunInstall(Root, ['install', '--preview', 'shared']).ExitCode <> 0).ToBe(True);

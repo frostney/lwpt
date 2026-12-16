@@ -307,6 +307,10 @@ type
     RegistryDefault     : string;
   end;
 
+  { A diagnostic writer may need the configured storage boundaries even
+    when an unrelated setting fails validation. Never re-open the file. }
+  TLWPTManifestPathsObserver = procedure(const AManifest: TManifest) of object;
+
   TManifestContext = record
     Path        : string;
     ProjectRoot : string;
@@ -346,11 +350,11 @@ function  RegistryAliasFor(const AMan: TManifest;
   const ADep: TDependency): string;
 function DeclaredOutputBase(const AEntry: TLWPTBuildEntry): string;
 function  ParseManifestContent(const APath, AContent: string;
-  AIsRoot: Boolean): TManifest;
+  AIsRoot: Boolean; APaths: TLWPTManifestPathsObserver = nil): TManifest;
 function  LoadManifest(const APath: string): TManifest; overload;
 function  LoadManifest(const APath: string; AIsRoot: Boolean): TManifest; overload;
 function  LoadManifestSnapshot(const APath: string;
-  out AContentHash: string): TManifest;
+  out AContentHash: string; APaths: TLWPTManifestPathsObserver = nil): TManifest;
 function  LoadManifestContext(const APath: string): TManifestContext; overload;
 function  LoadManifestContext(const APath: string; out AContent,
   AContentHash: string): TManifestContext; overload;
@@ -1601,12 +1605,12 @@ begin
 end;
 
 function LoadManifestSnapshot(const APath: string;
-  out AContentHash: string): TManifest;
+  out AContentHash: string; APaths: TLWPTManifestPathsObserver): TManifest;
 var
   Content: string;
 begin
   ReadManifestSnapshot(APath, Content, AContentHash);
-  Result := ParseManifestContent(APath, Content, True);
+  Result := ParseManifestContent(APath, Content, True, APaths);
 end;
 
 { ===========================================================================
@@ -1807,7 +1811,7 @@ begin
 end;
 
 function ParseManifestContent(const APath, AContent: string;
-  AIsRoot: Boolean): TManifest;
+  AIsRoot: Boolean; APaths: TLWPTManifestPathsObserver): TManifest;
 var
   Root, ArrNode : TTOMLNode;
   BuildNode, EntryNode, VerNode   : TTOMLNode;
@@ -1856,6 +1860,19 @@ begin
   end;
 
   try
+    { [lwpt] — toolkit-state overrides. Empty string in the slot means
+      "use the default" from the LWPT_DIR / MODULES_DIR / ... constants. }
+    LwptCfgNode := TomlGet(Root, PROGRAM_NAME);
+    if TomlIsTable(LwptCfgNode) then
+    begin
+      Result.ModulesDirOverride  := TomlStr(LwptCfgNode, 'modules-dir', '');
+      Result.ArchivesDirOverride := TomlStr(LwptCfgNode, 'archives-dir', '');
+      Result.TmpDirOverride      := TomlStr(LwptCfgNode, 'tmp-dir', '');
+      Result.SessionsDirOverride := TomlStr(LwptCfgNode, 'sessions-dir', '');
+      Result.CfgFileOverride     := TomlStr(LwptCfgNode, 'cfg-file', '');
+    end;
+
+    if Assigned(APaths) then APaths(Result);
     ValidateManifestStructure(Root, AIsRoot);
     Result.Name    := TomlStr(TomlGet(Root, 'package'), 'name', '');
     Result.Version := TomlStr(TomlGet(Root, 'package'), 'version',
@@ -2238,18 +2255,6 @@ begin
     end
     else
       Result.VersionPrefix := MANIFEST_DEFAULT_VERSION_PREFIX;
-
-    { [lwpt] — toolkit-state overrides. Empty string in the slot means
-      "use the default" from the LWPT_DIR / MODULES_DIR / ... constants. }
-    LwptCfgNode := TomlGet(Root, PROGRAM_NAME);
-    if TomlIsTable(LwptCfgNode) then
-    begin
-      Result.ModulesDirOverride  := TomlStr(LwptCfgNode, 'modules-dir', '');
-      Result.ArchivesDirOverride := TomlStr(LwptCfgNode, 'archives-dir', '');
-      Result.TmpDirOverride      := TomlStr(LwptCfgNode, 'tmp-dir', '');
-      Result.SessionsDirOverride := TomlStr(LwptCfgNode, 'sessions-dir', '');
-      Result.CfgFileOverride     := TomlStr(LwptCfgNode, 'cfg-file', '');
-    end;
 
     { [format] — formatter scoping per ADR-0007. include adds globs to
       the format scope on top of [package].units; exclude subtracts.

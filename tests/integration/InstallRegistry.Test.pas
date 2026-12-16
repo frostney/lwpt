@@ -16,7 +16,10 @@ uses
   Classes,
   SysUtils,
 
+  fpjson,
+  jsonparser,
   LWPT.Core,
+  LWPT.PackageFiles,
   LWPT.ProducerLease,
   LWPT.Registry.Consumer,
   LWPT.Registry.ConsumerStore,
@@ -134,6 +137,7 @@ type
     procedure TestLaggingMirrorLackingHistoryIsStale;
     procedure TestEarlierOriginAdvanceSurvivesLaterFailure;
     procedure TestConcurrentProcessesMergeSharedState;
+    procedure TestRegistryPreview;
     procedure TestOfflineRestoreSurvivesEvictionPressure;
     procedure TestInvalidStateBudgetFailsBeforeRequests;
     procedure TestRepairReportsDocumentStore;
@@ -2275,6 +2279,60 @@ begin
   end;
 end;
 
+procedure TInstallRegistry.TestRegistryPreview;
+var
+  Registry: TSyntheticRegistry;
+  Origin: TSyntheticContact;
+  CaseRoot, Lock, Before: string;
+  Entries: TByteArrays;
+  Requests: Integer;
+  Run: TLwptResult;
+  Doc: TJSONData;
+begin
+  CaseRoot := NewCase('package-preview');
+  Registry := NewRegistry(IDENTITY, Origin);
+  try
+    SetLength(Entries, 4);
+    Entries[0] := MakeRegularFileEntry('kit-1.0.0/' + MANIFEST_FILE,
+      BytesOf('[package]'#10'name = "kit"'#10'version = "1.0.0"'#10));
+    Entries[1] := MakeRegularFileEntry('kit-1.0.0/source/Kit.pas',
+      BytesOf('unit Kit; interface implementation end.'#10));
+    Entries[2] := MakeRegularFileEntry('kit-1.0.0/docs/note', BytesOf('omit'));
+    Entries[3] := MakeRegularFileEntry('kit-1.0.0/' + PackageIgnoreFile,
+      BytesOf('docs/**'#10));
+    Registry.AddPackage('kit', '1.0.0', Gzip(BuildTar(Entries)), []);
+    Registry.Publish(RegistryStamp(-7200), RegistryStamp(6 * DAY));
+    WriteProject(CaseRoot, Declaration('corp', Registry, Origin.BaseURL, []),
+      'kit = "registry:kit@^1"'#10);
+    ExpectSuccess('seed registry preview', Install(CaseRoot, ['install']));
+    Lock := LockText(CaseRoot);
+    Before := ProjectFingerprint(CaseRoot);
+    Requests := Origin.Requests;
+    Origin.Mode := scmFail;
+    Run := Install(CaseRoot, ['install', '--preview', 'kit', '--json']);
+    ExpectSuccess('registry preview', Run);
+    Expect<Integer>(Origin.Requests).ToBe(Requests);
+    Doc := GetJSON(Run.Stdout);
+    try
+      Expect<string>(Doc.GetPath('computedHash').AsString)
+        .ToBe(EntryField(Lock, 'kit', 'computedHash'));
+      Expect<string>(Doc.GetPath('archiveHash').AsString)
+        .ToBe(EntryField(Lock, 'kit', 'archiveHash'));
+      Expect<Integer>(Doc.GetPath('files').Count).ToBe(4);
+      Expect<string>(Doc.GetPath('files[1].path').AsString).ToBe('docs/note');
+      Expect<string>(Doc.GetPath('files[1].reason').AsString).ToBe('author-ignore');
+      Expect<Boolean>(Doc.GetPath('files[1].included').AsBoolean).ToBe(False);
+    finally
+      Doc.Free;
+    end;
+    Expect<string>(ProjectFingerprint(CaseRoot)).ToBe(Before);
+    ExpectSuccess('frozen registry selection', Install(CaseRoot, ['install', '--frozen']));
+  finally
+    Origin.Free;
+    Registry.Free;
+  end;
+end;
+
 procedure TInstallRegistry.TestOfflineRestoreSurvivesEvictionPressure;
 var
   Registry: TSyntheticRegistry;
@@ -2300,9 +2358,6 @@ begin
     Orphan := PlantOrphan(State, 'stale', 64 * 1024);
     ExpectSuccess('eviction seed', Install(CaseRoot, ['install']));
     Lock := LockText(CaseRoot);
-    ExpectSuccess('registry preview', Install(CaseRoot,
-      ['install', '--preview', 'json', '--json']));
-    Expect<string>(LockText(CaseRoot)).ToBe(Lock);
     Checkpoint := LockTableValue(Lock, 'checkpoint');
     Signature := LockTableValue(Lock, 'signature');
     Snapshot := LockTableValue(Lock, 'snapshot');
@@ -2535,6 +2590,7 @@ begin
   Test('#345: two install processes merge one per-user state directory under '
     + 'the store lease, and neither evicts the other''s accepted documents',
     TestConcurrentProcessesMergeSharedState);
+  Test('preview verifies signed archives without contacting the origin', TestRegistryPreview);
   Test('#345: --offline restores locked proof documents from the store after '
     + 'eviction pressure', TestOfflineRestoreSurvivesEvictionPressure);
   Test('#345: an invalid document budget fails before any request',

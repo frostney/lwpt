@@ -1,5 +1,11 @@
 # Let package authors omit files from installed copies
 
+## Executive Summary
+
+- A root `.lwptignore` opts a package into author exclusions.
+- Consumers must retain the rules file and the package manifest.
+- Preview explains each selected or omitted path without publishing state.
+
 ## Status
 
 Implemented. Extends [ADR-0009](./0009-source-syntax-and-tag-resolution.md).

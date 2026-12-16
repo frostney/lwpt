@@ -19,6 +19,7 @@ lwpt format    format identifiers and whitespace   [--check]
 lwpt duplication report manifest-scoped Pascal token clones   [--json]
 lwpt test      discover, compile and run *.Test.pas files   [--jobs N] [--bail N]
 lwpt test --list    inspect selected test programs before setup   [--json]
+lwpt test --report <file>    save command status, jobs and failed paths as JSON
 lwpt repair    recover project and shared-cache residue, and upgrade a v3 lockfile to v4
 lwpt registry  run a self-hosted registry origin or verified mirror, or publish to one   <init|sync|verify|rotate-key|publish|issue-token|revoke-token|serve>
 lwpt run       list tasks and aliases, or invoke one by name
@@ -304,6 +305,8 @@ runtime failures, terminates and reaps active children, and leaves later
 programs unstarted; zero runs the complete queue. The project default is
 configured with `[test] bail = N` and defaults to zero. Results are printed
 in source-path order, and the command exits 1 if any test or compile fails.
+Use `lwpt test --report build/results.json` to keep a [machine-readable
+result](docs/user/build-system.md#save-test-results) alongside terminal output.
 
 Every subcommand accepts a long-only `--silent` option after the command name.
 On success it suppresses progress and child output and prints only the final

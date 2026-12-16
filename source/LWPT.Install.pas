@@ -589,39 +589,9 @@ end;
 
   Local sources do not produce an archive (skLocal copies the source
   tree directly); AArchive is '' and AArchiveHash is '' in that case. }
-function ExpandLocalPath(const APath: string): string;
+function ResolveProjectPath(const AProjectRoot, APath: string): string; inline;
 begin
-  if (Length(APath) >= 2) and (APath[1] = '~') and (APath[2] = '/') then
-    Result := IncludeTrailingPathDelimiter(SysUtils.GetEnvironmentVariable('HOME'))
-              + Copy(APath, 3, MaxInt)
-  else
-    Result := APath;
-end;
-
-function IsAbsoluteFilesystemPath(const APath: string): Boolean; inline;
-begin
-  Result := False;
-  if APath = '' then Exit;
-  if APath[1] in ['/', '\'] then Exit(True);
-  if (Length(APath) >= 3)
-     and (APath[2] = ':')
-     and (APath[3] in ['/', '\']) then
-    Exit(True);
-end;
-
-function ResolveProjectPath(const AProjectRoot, APath: string): string;
-var
-  Root : string;
-begin
-  if APath = '' then Exit('');
-  if (Length(APath) >= 2) and (APath[1] = '~') and (APath[2] = '/') then
-    Exit(ExpandFileName(ExpandLocalPath(APath)));
-  if IsAbsoluteFilesystemPath(APath) then
-    Exit(ExpandFileName(APath));
-
-  Root := AProjectRoot;
-  if Root = '' then Root := GetCurrentDir;
-  Result := ExpandFileName(IncludeTrailingPathDelimiter(Root) + APath);
+  Result := ResolveStoragePath(AProjectRoot, APath);
 end;
 
 function IsPathInside(const AParent, AChild: string): Boolean;
@@ -2340,10 +2310,14 @@ function CollectOrphanedPackagePaths(
   const AScope: TOrphanPruneScope;
   out APaths: TStringArray): Integer; forward;
 
-function CanonicalDependencyIdentity(const ADep: TDependency;
+const
+  IncludePolicy = 'include=';
+  ExcludePolicy = 'exclude=';
+
+function SourceWithoutPolicy(const ADep: TDependency;
   const ACustomSources: TCustomSourceArray;
   const AProjectRoot: string): string;
-var Custom: TCustomSource; Policy: TStringList; k: Integer;
+var Custom: TCustomSource;
   LocalPath, RootPath: string;
 begin
   case ADep.SrcKind of
@@ -2377,6 +2351,38 @@ begin
       end;
     end;
   end;
+end;
+
+function SamePackageSource(const ADep: TDependency; const AEntry: TResolved;
+  const ACustomSources: TCustomSourceArray; const AProjectRoot: string): Boolean;
+var
+  Source, FetchRef: string;
+begin
+  if AEntry.SrcKind <> ADep.SrcKind then Exit(False);
+  { A direct URL can contain the same text as a policy separator. Always
+    compare the actual locators parsed from the two declarations. }
+  if (ADep.SrcKind = skURL) and (AEntry.SrcLocator <> ADep.SrcLocator) then Exit(False);
+  if (ADep.SrcKind = skGitHost) and (ADep.SrcHost = hkCustom) then
+  begin
+    FetchRef := AEntry.CommitSHA;
+    if FetchRef = '' then FetchRef := AEntry.Version;
+    if (AEntry.ResolvedURL = '') or
+       (FetchURL(ADep, FetchRef, ACustomSources) <> AEntry.ResolvedURL) then Exit(False);
+  end;
+  if AEntry.SourceIdentity = '' then Exit(AEntry.SrcOriginal = ADep.SrcOriginal);
+  Source := SourceWithoutPolicy(ADep, ACustomSources, AProjectRoot);
+  Result := (AEntry.SourceIdentity = Source)
+    or (Pos(Source + '|' + IncludePolicy, AEntry.SourceIdentity) = 1)
+    or (Pos(Source + '|' + ExcludePolicy, AEntry.SourceIdentity) = 1);
+end;
+
+function CanonicalDependencyIdentity(const ADep: TDependency;
+  const ACustomSources: TCustomSourceArray; const AProjectRoot: string): string;
+var
+  Policy: TStringList;
+  k: Integer;
+begin
+  Result := SourceWithoutPolicy(ADep, ACustomSources, AProjectRoot);
   Policy := TStringList.Create;
   try
     Policy.Sorted := True;
@@ -2385,9 +2391,9 @@ begin
       that exact case-sensitive representation for artifact identity. }
     Policy.Duplicates := dupIgnore;
     for k := 0 to High(ADep.IncludeGlobs) do
-      Policy.Add('include=' + ADep.IncludeGlobs[k]);
+      Policy.Add(IncludePolicy + ADep.IncludeGlobs[k]);
     for k := 0 to High(ADep.ExcludeGlobs) do
-      Policy.Add('exclude=' + ADep.ExcludeGlobs[k]);
+      Policy.Add(ExcludePolicy + ADep.ExcludeGlobs[k]);
     for k := 0 to Policy.Count - 1 do Result := Result + '|' + Policy[k];
   finally
     Policy.Free;
@@ -3118,15 +3124,9 @@ begin
   end;
 end;
 
-{ --frozen: re-derives a registry module from its proof-authenticated
-  archive under the declared extraction policy and requires its tree digest
-  to equal both the lock's computedHash and the installed tree's digest.
-  Framed digests make equality prove an equal layout (ADR-0052); the file
-  comparison only names the first difference.
-  Everything happens in a private scratch directory below ATmpRoot that is
-  removed on every path: the archive is copied there and verified against
-  the signed record before extraction, so the extractor's intermediate tar
-  never touches committed archive storage, which may be read-only. }
+{ Frozen verification and preview each own the lifetime of AScratch.
+  Re-derive the selected tree from a private, verified archive copy.
+  Extraction writes an intermediate tar next to that copy. }
 procedure StageCommittedArchive(const AArchive, AScratch: string;
   const ALock: TResolved; const APackage: TLWPTRegistryPackage;
   const ADep: TDependency; const APreview: PLWPTPackagePreview);
@@ -3160,8 +3160,9 @@ begin
     if TestSeamValue('FAIL_REGISTRY_REDERIVE') = '1' then
       TFileStream.Create(Tree, fmCreate).Free;
     {$ENDIF}
-  end;
-  Digest := 'sha256:' + SHA256File(Copied);
+    Digest := APackage.ArchiveHash;
+  end
+  else Digest := 'sha256:' + SHA256File(Copied);
   EnsureLockedArchiveIdentity(ADep.Name, Mode + 'archive bytes changed',
     ALock.ArchiveHash, Digest, 'Restore the committed archive.');
   if APreview <> nil then APreview^.ArchiveHash := Digest;
@@ -3175,7 +3176,7 @@ begin
   end;
   if ADep.SrcKind = skRegistry then
     RequireRegistryManifestIdentity(APackage.Name, APackage.Version, Tree);
-  ApplyIncludeExclude(Tree, ADep.IncludeGlobs, ADep.ExcludeGlobs, APreview);
+  ApplyIncludeExclude(Tree, ADep.IncludeGlobs, ADep.ExcludeGlobs, APreview, ADep.Name);
 end;
 
 procedure VerifyRederivedArchiveTree(const AArchive, ATmpRoot, AInstalled: string;
@@ -3203,6 +3204,13 @@ begin
         Difference := Difference + '; tree hash ' + Rederived
           + ', lockfile ' + ALock.Hash;
     end;
+    if Rederived <> ALock.Hash then
+      raise EVerifyError.CreateFmt(
+        '[frozen] locked module tree of "%s" differs from the tree re-derived from '
+        + 'its %s archive (%s). Review the package filters with `%s install '
+        + '--preview %s` for a direct dependency. Run `%s install` and commit '
+        + 'the refreshed state.', [ADep.Name, Kind, Difference, PROGRAM_NAME,
+          ADep.Name, PROGRAM_NAME]);
     if Difference <> '' then
       raise EVerifyError.CreateFmt(
         '[frozen] module tree of "%s" differs from the tree re-derived from '
@@ -3223,7 +3231,7 @@ procedure StageLocalSourceTree(const ASource, ATarget: string;
 begin
   LongPathForceDirectories(ATarget);
   CopyDirTree(ASource, ATarget);
-  ApplyIncludeExclude(ATarget, ADep.IncludeGlobs, ADep.ExcludeGlobs, APreview);
+  ApplyIncludeExclude(ATarget, ADep.IncludeGlobs, ADep.ExcludeGlobs, APreview, ADep.Name);
 end;
 
 { --frozen: a local or workspace module is a snapshot of a live source, so
@@ -4920,7 +4928,7 @@ begin
                 R.Nodes[idx].Version, ExtractTmp);
             ApplyIncludeExclude(ExtractTmp,
               R.Nodes[idx].Dep.IncludeGlobs,
-              R.Nodes[idx].Dep.ExcludeGlobs);
+              R.Nodes[idx].Dep.ExcludeGlobs, nil, R.Nodes[idx].Name);
             if not AtomicMoveDir(ExtractTmp, UnitDir) then
               raise EExtractError.CreateFmt(
                 'failed to stage module tree for "%s"',
@@ -4938,7 +4946,7 @@ begin
         if (Archive = '') and LongPathDirectoryExists(UnitDir) then
           ApplyIncludeExclude(UnitDir,
             R.Nodes[idx].Dep.IncludeGlobs,
-            R.Nodes[idx].Dep.ExcludeGlobs);
+            R.Nodes[idx].Dep.ExcludeGlobs, nil, R.Nodes[idx].Name);
         R.Nodes[idx].UnitDir := UnitDir;
         R.Nodes[idx].Archive := Archive;
         R.Nodes[idx].ArchiveHash := ArchiveHash;
@@ -7320,8 +7328,8 @@ var
   Entry: TResolved;
   Entries: TResolvedArray;
   Manifest: TManifest;
-  Archives, LockPath, Identity: string;
-  Dep, Source: TDependency;
+  Archives, LockPath: string;
+  Dep: TDependency;
   Index: Integer;
 begin
   Manifest := AContext.Manifest;
@@ -7360,15 +7368,8 @@ begin
   end;
   { An author may be editing the consumer filters. Preview the locked
     revision using today's filters, never the archive of another source. }
-  Source := Dep;
-  Source.IncludeGlobs := nil;
-  Source.ExcludeGlobs := nil;
-  Identity := CanonicalDependencyIdentity(Source, Manifest.CustomSources,
-    AContext.ProjectRoot);
-  if (Entry.SourceIdentity <> Identity)
-     and (Pos(Identity + '|include=', Entry.SourceIdentity) <> 1)
-     and (Pos(Identity + '|exclude=', Entry.SourceIdentity) <> 1)
-     and not ((Entry.SourceIdentity = '') and (Entry.SrcOriginal = Dep.SrcOriginal)) then
+  if not SamePackageSource(Dep, Entry, Manifest.CustomSources,
+    AContext.ProjectRoot) then
     raise EVerifyError.CreateFmt(
       'preview of "%s" cannot use an archive from a different source', [Dep.Name]);
   APreview.ResolvedRef := Entry.Version;
@@ -7381,11 +7382,7 @@ var
   Current, Parent: string;
 begin
   if PathContains(ARoot, AParent) then Exit(True);
-  {$IFDEF UNIX}
-  Current := ResolvedRealPath(AParent);
-  {$ELSE}
-  Current := ExpandFileName(AParent);
-  {$ENDIF}
+  Current := ResolvedDirectory(AParent);
   if Current = '' then Exit(True);
   repeat
     if PathsReferToSameObject(ARoot, Current) then Exit(True);
@@ -7402,9 +7399,10 @@ var
   Dep: TDependency;
   Scratch, Source, Tree, Parent: string;
 begin
-  RequireProjectLockfileSchema(AContext);
   Result := Default(TLWPTPackagePreview);
   Dep := PreviewDependency(AContext.Manifest, AName);
+  { Remote preview checks the schema while reading the locked revision. }
+  if Dep.SrcKind = skLocal then RequireProjectLockfileSchema(AContext);
   Result.Name := Dep.Name;
   Parent := GetTempDir(False);
   if (Parent = '') or not LongPathDirectoryExists(Parent)

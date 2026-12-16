@@ -20,6 +20,7 @@ uses
   fpjson,
   jsonparser,
   LWPT.Core,
+  LWPT.PackageFiles,
   TestingPascalLibrary,
   Tests.LwptSubprocess,
   Tests.Scratch;
@@ -346,25 +347,25 @@ begin
     WritePackage(Source, Name, '');
     WriteTextFile(Source + '/docs/notes.txt', 'omitted');
     WriteTextFile(Source + '/source/foo.Test.pas', 'test');
-    WriteTextFile(Source + '/.lwptignore', #$EF#$BB#$BF'  # examples'#10#10
-      + '  docs/**  '#10'**/*.Test.pas'#10'lwpt.toml'#10'.lwptignore'#10);
+    WriteTextFile(Source + '/' + PackageIgnoreFile, #$EF#$BB#$BF'  # examples'#10#10
+      + '  docs/**  '#10'**/*.Test.pas'#10 + MANIFEST_FILE + #10 + PackageIgnoreFile + #10);
     Run := RunLwpt(['install', '--preview', Name, '--json'], Root);
     DumpRunFailure(Name + ' preview', Run, 0);
     Expect<Integer>(Run.ExitCode).ToBe(0);
-    Expect<Boolean>(DirectoryExists(Root + '/.lwpt')).ToBe(False);
-    Expect<Boolean>(FileExists(Root + '/lwpt.lock')).ToBe(False);
+    Expect<Boolean>(DirectoryExists(Root + '/' + LWPT_DIR)).ToBe(False);
+    Expect<Boolean>(FileExists(Root + '/' + LOCKFILE)).ToBe(False);
     Document := GetJSON(Run.Stdout);
     try
-      Expect<string>(Document.GetPath('schema').AsString).ToBe('lwpt.package-files');
+      Expect<string>(Document.GetPath('schema').AsString).ToBe(PROGRAM_NAME + '.package-files');
       Expect<Boolean>(Document.GetPath('hasAuthorRules').AsBoolean).ToBe(True);
       Expect<Integer>(Document.GetPath('files').Count).ToBe(5);
-      Expect<string>(Document.GetPath('files[0].path').AsString).ToBe('.lwptignore');
+      Expect<string>(Document.GetPath('files[0].path').AsString).ToBe(PackageIgnoreFile);
       Expect<string>(Document.GetPath('files[1].reason').AsString).ToBe('author-ignore');
       Expect<string>(Document.GetPath('files[1].pattern').AsString).ToBe('docs/**');
       InstallOrFail(Root, Name);
-      Installed := Root + '/.lwpt/modules/' + Name;
-      Expect<Boolean>(FileExists(Installed + '/.lwptignore')).ToBe(True);
-      Expect<Boolean>(FileExists(Installed + '/lwpt.toml')).ToBe(True);
+      Installed := Root + '/' + MODULES_DIR + '/' + Name;
+      Expect<Boolean>(FileExists(Installed + '/' + PackageIgnoreFile)).ToBe(True);
+      Expect<Boolean>(FileExists(Installed + '/' + MANIFEST_FILE)).ToBe(True);
       Expect<Boolean>(FileExists(Installed + '/source/' + Name + '.pas')).ToBe(True);
       Expect<Boolean>(FileExists(Installed + '/source/foo.Test.pas')).ToBe(False);
       Expect<Boolean>(DirectoryExists(Installed + '/docs')).ToBe(False);
@@ -379,7 +380,7 @@ begin
       Expect<Integer>(Run.ExitCode).ToBe(0);
       ExpectUnchanged(Root, Before);
       Expect<Integer>(RunFrozen(Root).ExitCode).ToBe(0);
-      WriteTextFile(Source + '/.lwptignore', 'docs/**'#10);
+      WriteTextFile(Source + '/' + PackageIgnoreFile, 'docs/**'#10);
       Expect<Boolean>(RunFrozen(Root).ExitCode <> 0).ToBe(True);
       ExpectUnchanged(Root, Before);
     finally
@@ -391,7 +392,7 @@ end;
 procedure TInstallFrozenSources.TestPreviewMigration;
 const
   Legacy = '[dependencies]'#10
-    + 'kit = { source = "./kit", exclude = ["lwpt.toml"] }'#10;
+    + 'kit = { source = "./kit", exclude = ["' + MANIFEST_FILE + '"] }'#10;
 var
   Root, Source, Installed: string;
   Run: TLwptResult;
@@ -399,15 +400,15 @@ var
 begin
   Root := FScratch + '/migration';
   Source := Root + '/kit';
-  Installed := Root + '/.lwpt/modules/kit';
+  Installed := Root + '/' + MODULES_DIR + '/kit';
   WritePackage(Root, 'demo', Legacy);
   WritePackage(Source, 'kit', '');
   WriteTextFile(Source + '/docs/readme', 'read this');
   WriteTextFile(Source + '/source/example.pas', 'an example');
   InstallOrFail(Root, 'legacy');
-  Expect<Boolean>(FileExists(Installed + '/lwpt.toml')).ToBe(False);
+  Expect<Boolean>(FileExists(Installed + '/' + MANIFEST_FILE)).ToBe(False);
   Before := Snapshot(Root);
-  WriteTextFile(Source + '/.lwptignore', 'docs/**'#10);
+  WriteTextFile(Source + '/' + PackageIgnoreFile, 'docs/**'#10);
   WritePackage(Root, 'demo', Legacy + '[preinstall]'#10'stop = "missing-install-hook"'#10);
   Run := RunLwpt(['install', '--preview', 'KIT', '--json'], Root);
   DumpRunFailure('preview with hook', Run, 0);
@@ -417,10 +418,10 @@ begin
   WritePackage(Root, 'demo', Legacy);
   Run := RunLwpt(['install'], Root);
   Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
-  Expect<Boolean>(Pos('protects lwpt.toml', Run.Stderr) > 0).ToBe(True);
+  Expect<Boolean>(Pos('protects ' + MANIFEST_FILE, Run.Stderr) > 0).ToBe(True);
   ExpectUnchanged(Root, Before);
   WritePackage(Root, 'demo', '[dependencies]'#10
-    + 'kit = { source = "./kit", include = ["docs/**", "source/**", "lwpt.toml"], '
+    + 'kit = { source = "./kit", include = ["docs/**", "source/**", "' + MANIFEST_FILE + '"], '
     + 'exclude = ["source/example.pas"] }'#10);
   Run := RunLwpt(['install', '--preview', 'kit'], Root);
   Expect<Integer>(Run.ExitCode).ToBe(0);
@@ -428,7 +429,7 @@ begin
   Expect<Boolean>(Pos('omit source/example.pas (consumer-exclude', Run.Stdout) > 0).ToBe(True);
   ExpectUnchanged(Root, Before);
   InstallOrFail(Root, 'migrated');
-  Expect<Boolean>(FileExists(Installed + '/lwpt.toml')).ToBe(True);
+  Expect<Boolean>(FileExists(Installed + '/' + MANIFEST_FILE)).ToBe(True);
   Expect<Boolean>(FileExists(Installed + '/docs/readme')).ToBe(False);
   Expect<Boolean>(FileExists(Installed + '/source/example.pas')).ToBe(False);
   Expect<Integer>(RunFrozen(Root).ExitCode).ToBe(0);
@@ -440,18 +441,25 @@ begin
   Root := FScratch + '/invalid';
   WritePackage(Root, 'demo', '[dependencies]'#10'kit = "./kit"'#10);
   WritePackage(Root + '/kit', 'kit', '');
-  WriteTextFile(Root + '/kit/.lwptignore', '# header'#10'!negation'#10);
+  WriteTextFile(Root + '/kit/' + PackageIgnoreFile, '# header'#10'!negation'#10);
   Run := RunLwpt(['install', '--preview', 'kit', '--json'], Root);
   Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
-  Expect<Boolean>(Pos('.lwptignore line 2', Run.Stderr) > 0).ToBe(True);
-  Expect<Boolean>(RunLwpt(['install', '--preview', 'absent'], Root).ExitCode <> 0).ToBe(True);
-  Expect<Boolean>(RunLwpt(['install', '--preview', 'kit', '--offline'],
-    Root).ExitCode <> 0).ToBe(True);
-  Expect<Boolean>(RunLwpt(['install', '--json'], Root).ExitCode <> 0).ToBe(True);
+  Expect<Boolean>(Pos(PackageIgnoreFile + ' line 2', Run.Stderr) > 0).ToBe(True);
+  Expect<Boolean>(Pos('dependency "kit"', Run.Stderr) > 0).ToBe(True);
   Expect<Boolean>(RunLwpt(['install'], Root).ExitCode <> 0).ToBe(True);
-  Expect<Boolean>(FileExists(Root + '/lwpt.lock')).ToBe(False);
-  Expect<Boolean>(FileExists(Root + '/.lwpt/modules/kit/lwpt.toml')).ToBe(False);
-  WriteTextFile(Root + '/kit/.lwptignore', 'docs/'#0'**');
+  WriteTextFile(Root + '/kit/' + PackageIgnoreFile, 'docs/**');
+  Run := RunLwpt(['install', '--preview', 'absent'], Root);
+  Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
+  Expect<Boolean>(Pos('no direct dependency or workspace named "absent"', Run.Stderr) > 0).ToBe(True);
+  Run := RunLwpt(['install', '--preview', 'kit', '--offline'], Root);
+  Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
+  Expect<Boolean>(Pos('accepts only --json', Run.Stderr) > 0).ToBe(True);
+  Run := RunLwpt(['install', '--json'], Root);
+  Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
+  Expect<Boolean>(Pos('--json requires --preview', Run.Stderr) > 0).ToBe(True);
+  Expect<Boolean>(FileExists(Root + '/' + LOCKFILE)).ToBe(False);
+  Expect<Boolean>(FileExists(Root + '/' + MODULES_DIR + '/kit/' + MANIFEST_FILE)).ToBe(False);
+  WriteTextFile(Root + '/kit/' + PackageIgnoreFile, 'docs/'#0'**');
   Run := RunLwpt(['install', '--preview', 'kit', '--json'], Root);
   Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
   Expect<Boolean>(Pos('UTF-8', Run.Stderr) > 0).ToBe(True);

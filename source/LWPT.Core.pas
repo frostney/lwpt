@@ -71,6 +71,9 @@ function  TestSeamValue(const AName: string): string;
 {$ENDIF}
 function  FPCExecutable: string;
 procedure AddEnvUnitPathParameters(AParameters: TStrings);
+{ Project-relative and home-relative paths in dependency declarations
+  and redirected toolkit storage share the same resolution rules. }
+function  ResolveStoragePath(const AProjectRoot, APath: string): string;
 function  NativePath(const APath: string): string;
 function  SanitisePathSegment(const AValue: string): string;
 procedure AppendRawBytes(var ADestination: string; const ABuffer;
@@ -170,6 +173,7 @@ function  CopyFileContent(const ASrc, ADst: string): Boolean;
 function  PathContains(const AParent, AChild: string): Boolean;
 { True when both paths resolve to the same filesystem object. }
 function  PathsReferToSameObject(const A, B: string): Boolean;
+function  ResolvedDirectory(const ADirectory: string): string;
 function  IsDirSymlinkOrJunction(const APath: string): Boolean;
 procedure CopyDirTree(const ASrc, ADst: string);
 const
@@ -577,6 +581,41 @@ begin
       end;
       StartAt := i + 1;
     end;
+end;
+
+function ExpandLocalPath(const APath: string): string;
+begin
+  if (Length(APath) >= 2) and (APath[1] = '~') and (APath[2] = '/') then
+    Result := IncludeTrailingPathDelimiter(SysUtils.GetEnvironmentVariable('HOME'))
+              + Copy(APath, 3, MaxInt)
+  else
+    Result := APath;
+end;
+
+function IsAbsoluteFilesystemPath(const APath: string): Boolean; inline;
+begin
+  Result := False;
+  if APath = '' then Exit;
+  if APath[1] in ['/', '\'] then Exit(True);
+  if (Length(APath) >= 3)
+     and (APath[2] = ':')
+     and (APath[3] in ['/', '\']) then
+    Exit(True);
+end;
+
+function ResolveStoragePath(const AProjectRoot, APath: string): string;
+var
+  Root : string;
+begin
+  if APath = '' then Exit('');
+  if (Length(APath) >= 2) and (APath[1] = '~') and (APath[2] = '/') then
+    Exit(ExpandFileName(ExpandLocalPath(APath)));
+  if IsAbsoluteFilesystemPath(APath) then
+    Exit(ExpandFileName(APath));
+
+  Root := AProjectRoot;
+  if Root = '' then Root := GetCurrentDir;
+  Result := ExpandFileName(IncludeTrailingPathDelimiter(Root) + APath);
 end;
 
 function NativePath(const APath: string): string;
@@ -1056,6 +1095,51 @@ begin
   end;
   CopyRec(ASrc, ADst);
 end;
+
+{$IFDEF MSWINDOWS}
+function OpenDirectoryW(AFileName: PWideChar; ADesiredAccess,
+  AShareMode: LongWord; ASecurityAttributes: Pointer;
+  ACreationDisposition, AFlagsAndAttributes: LongWord;
+  ATemplateFile: THandle): THandle; stdcall;
+  external 'kernel32' name 'CreateFileW';
+function DirectoryFinalPathW(AHandle: THandle; ABuffer: PWideChar;
+  ALength, AFlags: LongWord): LongWord; stdcall;
+  external 'kernel32' name 'GetFinalPathNameByHandleW';
+{$ENDIF}
+
+{ ADirectory with every link along it resolved, or '' when it cannot be
+  resolved (it does not exist, or the platform call fails). }
+function ResolvedDirectory(const ADirectory: string): string;
+{$IFDEF UNIX}
+begin
+  Result := ResolvedRealPath(ADirectory);
+end;
+{$ENDIF}
+{$IFDEF MSWINDOWS}
+const
+  OPEN_EXISTING_DIRECTORY = 3;
+  FILE_SHARE_ALL_DIRECTORY = 7;
+  FILE_FLAG_BACKUP_SEMANTICS_DIRECTORY = $02000000;
+var
+  Handle: THandle;
+  Buffer: array[0..32767] of WideChar;
+  Count: LongWord;
+begin
+  Result := '';
+  Handle := OpenDirectoryW(PWideChar(WindowsExtendedPath(ADirectory)), 0,
+    FILE_SHARE_ALL_DIRECTORY, nil, OPEN_EXISTING_DIRECTORY,
+    FILE_FLAG_BACKUP_SEMANTICS_DIRECTORY, 0);
+  if Handle = THandle(-1) then Exit;
+  try
+    Count := DirectoryFinalPathW(Handle, @Buffer[0],
+      Length(Buffer), 0);
+    if (Count > 0) and (Count < Length(Buffer)) then
+      SetString(Result, PWideChar(@Buffer[0]), Count);
+  finally
+    FileClose(Handle);
+  end;
+end;
+{$ENDIF}
 
 function ProcessIdStr: string;
 begin

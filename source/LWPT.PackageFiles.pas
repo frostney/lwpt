@@ -30,6 +30,17 @@ type
   end;
   PLWPTPackagePreview = ^TLWPTPackagePreview;
 
+procedure ApplyIncludeExclude(const ARoot: string;
+  const AIncludes, AExcludes: LWPT.Core.TStringArray;
+  const APreview: PLWPTPackagePreview = nil; const AName: string = '');
+
+implementation
+
+uses
+  Classes,
+  SysUtils;
+
+type
   TLWPTPackageFilter = class
   private
     FAuthor, FIncludes, FExcludes: LWPT.Core.TStringArray;
@@ -45,16 +56,6 @@ type
     function Select(const APath: string): TLWPTPackageFile;
     procedure Apply(const ARoot: string; const APreview: PLWPTPackagePreview);
   end;
-
-procedure ApplyIncludeExclude(const ARoot: string;
-  const AIncludes, AExcludes: LWPT.Core.TStringArray;
-  const APreview: PLWPTPackagePreview = nil);
-
-implementation
-
-uses
-  Classes,
-  SysUtils;
 
 constructor TLWPTPackageFilter.Create(const ARoot: string;
   const AIncludes, AExcludes: LWPT.Core.TStringArray);
@@ -183,11 +184,25 @@ begin
   Inc(FCount);
 end;
 
+function PackagePath(const APath: string): string;
+{$IFDEF MSWINDOWS}
+var Bytes: RawByteString;
+{$ENDIF}
+begin
+  {$IFDEF MSWINDOWS}
+  Bytes := UTF8Encode(UnicodeString(APath));
+  SetCodePage(Bytes, DefaultSystemCodePage, False);
+  Result := Bytes;
+  {$ELSE}
+  Result := APath;
+  {$ENDIF}
+  if not IsWellFormedTreePath(Result) then
+    raise EExtractError.CreateFmt('invalid UTF-8 package path "%s"',
+      [EscapeTreePath(Result)]);
+end;
+
 function TLWPTPackageFilter.Walk(const ADirectory, ARelative: string): Integer;
 var
-  {$IFDEF MSWINDOWS}
-  Bytes: RawByteString;
-  {$ENDIF}
   Entries: TLWPTDirectoryEntries;
   Index: Integer;
   Base, Relative, Full: string;
@@ -198,18 +213,9 @@ begin
   Entries := ListDirectoryEntries(ADirectory, '*', faAnyFile);
   for Index := 0 to High(Entries) do
   begin
-    { Package patterns and the preview protocol both use UTF-8. Keep
-      native names for file operations. }
-    {$IFDEF MSWINDOWS}
-    Bytes := UTF8Encode(UnicodeString(Entries[Index].Name));
-    SetCodePage(Bytes, DefaultSystemCodePage, False);
-    Relative := ARelative + Bytes;
-    {$ELSE}
+    { Legacy consumer globs match native bytes. Even ill-formed POSIX
+      names can be removed before the final tree digest. }
     Relative := ARelative + Entries[Index].Name;
-    {$ENDIF}
-    if not IsWellFormedTreePath(Relative) then
-      raise EExtractError.CreateFmt('invalid UTF-8 package path "%s"',
-        [EscapeTreePath(Relative)]);
     Full := Base + Entries[Index].Name;
     if (Entries[Index].Attr and faDirectory) <> 0 then
     begin
@@ -220,8 +226,13 @@ begin
     end
     else
     begin
-      Choice := Select(Relative);
-      RecordChoice(Choice);
+      if FHasAuthorRules then Choice := Select(PackagePath(Relative))
+      else Choice := Select(Relative);
+      if FPreview <> nil then
+      begin
+        Choice.Path := PackagePath(Relative);
+        RecordChoice(Choice);
+      end;
       if Choice.Included then Inc(Result)
       else if not LongPathDeleteFile(Full) then
         raise EExtractError.CreateFmt('cannot exclude "%s"', [Relative]);
@@ -247,15 +258,23 @@ end;
 
 procedure ApplyIncludeExclude(const ARoot: string;
   const AIncludes, AExcludes: LWPT.Core.TStringArray;
-  const APreview: PLWPTPackagePreview);
+  const APreview: PLWPTPackagePreview; const AName: string);
 var
   Filter: TLWPTPackageFilter;
 begin
-  Filter := TLWPTPackageFilter.Create(ARoot, AIncludes, AExcludes);
   try
-    Filter.Apply(ARoot, APreview);
-  finally
-    Filter.Free;
+    Filter := TLWPTPackageFilter.Create(ARoot, AIncludes, AExcludes);
+    try
+      Filter.Apply(ARoot, APreview);
+    finally
+      Filter.Free;
+    end;
+  except
+    on E: EExtractError do
+    begin
+      if AName = '' then raise;
+      raise EExtractError.CreateFmt('dependency "%s": %s', [AName, E.Message]);
+    end;
   end;
 end;
 
