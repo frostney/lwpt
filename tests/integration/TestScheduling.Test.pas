@@ -205,6 +205,8 @@ type
     procedure TestOutputTailKeepsLastTenNonBlankLines;
     procedure TestPreparedCacheFailureReportsSourceDecisions;
     procedure TestJobsOneRunsInSourceOrder;
+    procedure TestPriorityOrder;
+    procedure TestPriorityBail;
     procedure TestBailZeroOverridesManifestAndRunsAll;
     procedure TestCompileFailureCountsTowardBail;
     procedure TestBailTerminatesActiveAndLeavesPendingUnstarted;
@@ -1154,7 +1156,7 @@ begin
     + PascalString(FScratch + '/control/order') + ');'#10
     + '  finally Lines.Free end;'#10
     + 'end.'#10);
-  CommandResult := RunTests(['--jobs=1']);
+  CommandResult := RunTests(['--jobs=1', '--priority', 'tests/B.Second.Test.pas']);
   DumpRunFailure('jobs=1 sequential run', CommandResult, 0);
   Expect<Integer>(CommandResult.ExitCode).ToBe(0);
   Lines := TStringList.Create;
@@ -1166,6 +1168,83 @@ begin
   finally
     Lines.Free;
   end;
+end;
+
+procedure TTestScheduling.TestPriorityOrder;
+var
+  CommandResult: TLwptResult;
+  Report: string;
+  A, B, C, D: Integer;
+  Hints: TStringList;
+  Order: TLWPTTestClaimOrder;
+
+  procedure CheckPriority(const AName: string; const AExpected: Integer);
+  begin
+    WriteTextFile(FScratch + '/tests/' + AName,
+        'program CheckPriority;'#10
+      + 'uses SysUtils;'#10
+      + 'begin if not FileExists(' + PascalString(FScratch + '/control/c')
+      + ') and not FileExists(' + PascalString(FScratch + '/control/d')
+      + ') then Halt(9); Halt(' + IntToStr(AExpected) + ') end.'#10);
+  end;
+
+begin
+  Hints := TStringList.Create;
+  try
+    Hints.Add('D');
+    Hints.Add('C');
+    Hints.Add('D');
+    Hints.Add('Absent');
+    Order := TestClaimOrder(['A', 'B', 'C', 'D'], Hints);
+    Expect<Integer>(Length(Order)).ToBe(4);
+    Expect<Integer>(Order[0]).ToBe(3);
+    Expect<Integer>(Order[1]).ToBe(2);
+    Expect<Integer>(Order[2]).ToBe(0);
+    Expect<Integer>(Order[3]).ToBe(1);
+  finally
+    Hints.Free;
+  end;
+  ResetProject(0);
+  { Both ordinary jobs check. If no hints reach the queue, the first
+    of A or B to finish must report the unexpected exit code 9. }
+  CheckPriority('A.Check.Test.pas', 0);
+  CheckPriority('B.Fail.Test.pas', 7);
+  WriteMarkerProgram('C.First.Test.pas', 'c', 0);
+  WriteMarkerProgram('D.Next.Test.pas', 'd', 0);
+  WriteTextFile(FScratch + '/other/Unselected.Test.pas', 'program Unselected; begin Halt(2) end.');
+  CommandResult := RunTests(['tests', '--jobs=2', '--bail=0', '--report', 'build/order.json',
+    '--priority', 'tests/D.Next.Test.pas', '--priority', 'tests/C.First.Test.pas',
+    '--priority', 'tests/D.Next.Test.pas', '--priority', 'tests/Absent.Test.pas',
+    '--priority', 'other/Unselected.Test.pas']);
+  DumpRunFailure('priority queue', CommandResult, 1);
+  Expect<Integer>(CommandResult.ExitCode).ToBe(1);
+  Expect<Boolean>(Pos('3 passed, 1 failed', CommandResult.Stdout) > 0).ToBe(True);
+  Report := ReadBinaryFile(FScratch + '/build/order.json');
+  A := Pos('"path":"tests/A.Check.Test.pas"', Report);
+  B := Pos('"path":"tests/B.Fail.Test.pas","status":"run-failed","exitCode":7,', Report);
+  C := Pos('"path":"tests/C.First.Test.pas"', Report);
+  D := Pos('"path":"tests/D.Next.Test.pas"', Report);
+  Expect<Boolean>((A > 0) and (A < B) and (B < C) and (C < D)).ToBe(True);
+  Expect<Boolean>(Pos('"failedPaths":["tests/B.Fail.Test.pas"]', Report) > 0).ToBe(True);
+  Expect<Integer>(Pos('Absent.Test.pas', Report)).ToBe(0);
+  Expect<Integer>(Pos('Unselected.Test.pas', Report)).ToBe(0);
+end;
+
+procedure TTestScheduling.TestPriorityBail;
+var
+  Run: TLwptResult;
+begin
+  ResetProject(1);
+  WriteMarkerProgram('A.Fail.Test.pas', 'a', 1);
+  WriteMarkerProgram('B.Fail.Test.pas', 'b', 1);
+  WriteMarkerProgram('C.Pending.Test.pas', 'pending', 0);
+  Run := RunTests(['--jobs=2', '--priority', 'tests/C.Pending.Test.pas']);
+  DumpRunFailure('priority with bail', Run, 1);
+  Expect<Integer>(Run.ExitCode).ToBe(1);
+  Expect<Boolean>(Pos('Fail.Test.pas ... FAIL (exit 1)', Run.Stdout) > 0).ToBe(True);
+  Expect<Boolean>(Pos('C.Pending.Test.pas ... cancelled', Run.Stdout) > 0).ToBe(True);
+  Expect<Integer>(Pos('START tests/C.Pending.Test.pas', SlashNorm(Run.Stdout))).ToBe(0);
+  Expect<Boolean>(FileExists(FScratch + '/control/pending')).ToBe(False);
 end;
 
 procedure TTestScheduling.TestBailZeroOverridesManifestAndRunsAll;
@@ -3150,6 +3229,8 @@ begin
   Test('prepared cache failures report source decisions and fingerprints',
     TestPreparedCacheFailureReportsSourceDecisions);
   Test('--jobs=1 runs in source order', TestJobsOneRunsInSourceOrder);
+  Test('priority changes claims and keeps results sorted and complete', TestPriorityOrder);
+  Test('a positive bail threshold keeps the original queue', TestPriorityBail);
   Test('--bail=0 overrides manifest and runs all',
     TestBailZeroOverridesManifestAndRunsAll);
   Test('compile failure counts toward bail',

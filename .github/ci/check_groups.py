@@ -53,8 +53,15 @@ def main(binary, *selectors):
         raise ValueError("each CI group needs a selector")
     discovered = select(binary, [])
     ordinary = select(binary, selectors[:split], len(discovered))
-    e2e = select(binary, selectors[split + 1:], len(discovered))
+    end = selectors.index("--priority") if "--priority" in selectors else len(selectors)
+    hints = selectors[end:]
+    if end <= split + 1 or len(hints) % 2 or any(flag != "--priority" for flag in hints[::2]):
+        raise ValueError("expected E2E selectors followed by priority paths")
+    e2e = select(binary, selectors[split + 1:end], len(discovered))
     check(discovered, ordinary, e2e)
+    for path in hints[1::2]:
+        if path not in e2e:
+            raise ValueError(f"priority path absent from E2E selection: {path!r}")
 
 
 if __name__ == "__main__":
