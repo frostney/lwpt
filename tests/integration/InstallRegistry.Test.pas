@@ -1243,7 +1243,7 @@ begin
     Registry.AddPackage('json', '1.0.0', RegistryPackageArchive('json', '1.0.0'), []);
     Window(Registry);
     ForceDirectories(CaseRoot + '/project/packages/member/source');
-    WriteTextFile(CaseRoot + '/project/packages/member/lwpt.toml',
+    WriteTextFile(CaseRoot + '/project/packages/member/' + MANIFEST_FILE,
       '[package]'#10 + 'name = "member"'#10 + 'version = "1.0.0"'#10
       + 'units = ["source"]'#10 + '[dependencies]'#10
       + 'json = "registry:corp/json@^1.0.0"'#10);
@@ -1262,11 +1262,18 @@ begin
       '[workspaces]'#10 + 'include = ["packages/*"]'#10);
     ExpectSuccess('explicit member', Install(CaseRoot, ['install']));
     ExpectSuccess('frozen explicit member', Install(CaseRoot, ['install', '--frozen']));
+    WriteTextFile(CaseRoot + '/project/packages/member/' + MANIFEST_FILE,
+      '[package]'#10 + 'name = "member"'#10 + 'version = "1.0.0"'#10
+      + 'units = ["source"]'#10 + '[dev-dependencies]'#10
+      + 'json = "registry:corp/json@^1.0.0"'#10);
+    ExpectSuccess('member tool', Install(CaseRoot, ['install']));
+    ExpectSuccess('member tool frozen', Install(CaseRoot, ['install', '--frozen']));
+    ExpectSuccess('member tool offline', Install(CaseRoot, ['install', '--offline']));
     { A member alias with a different pin fails. }
-    WriteTextFile(CaseRoot + '/project/packages/member/lwpt.toml',
+    WriteTextFile(CaseRoot + '/project/packages/member/' + MANIFEST_FILE,
       '[package]'#10 + 'name = "member"'#10 + 'version = "1.0.0"'#10
       + 'units = ["source"]'#10 + Declaration('corp', Other, Origin.BaseURL, [])
-      + '[dependencies]'#10 + 'json = "registry:corp/json@^1.0.0"'#10);
+      + '[dev-dependencies]'#10 + 'json = "registry:corp/json@^1.0.0"'#10);
     ExpectFailure(Install(CaseRoot, ['install']), 'different identity or pin');
   finally
     Origin.Free;
@@ -1301,6 +1308,12 @@ begin
       + 'workspace members');
     Expect<Boolean>(FileExists(CaseRoot + '/project/lwpt.lock')).ToBe(False);
     Expect<Boolean>(DirectoryExists(CaseRoot + '/project/.lwpt/modules/lib')).ToBe(False);
+    WriteTextFile(CaseRoot + '/project/vendor/lib/lwpt.toml',
+      '[package]'#10 + 'name = "lib"'#10 + 'version = "1.0.0"'#10
+      + '[dev-dependencies]'#10 + 'json = "registry:private/json"'#10);
+    ExpectSuccess('private package tool', Install(CaseRoot, ['install']));
+    Expect<Integer>(Pos('[package.json]', LockText(CaseRoot))).ToBe(0);
+    ExpectSuccess('private tool frozen', Install(CaseRoot, ['install', '--frozen']));
   finally
     Origin.Free;
     Registry.Free;
@@ -1411,7 +1424,7 @@ end;
 procedure TInstallRegistry.WriteMember(const ACase, AContent: string);
 begin
   ForceDirectories(ACase + '/project/packages/member/source');
-  WriteTextFile(ACase + '/project/packages/member/lwpt.toml',
+  WriteTextFile(ACase + '/project/packages/member/' + MANIFEST_FILE,
     '[package]'#10 + 'name = "member"'#10 + 'version = "1.0.0"'#10
     + 'units = ["source"]'#10 + AContent);
 end;

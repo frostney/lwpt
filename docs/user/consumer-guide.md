@@ -80,8 +80,10 @@ Existing ignore rules are kept. Forced initialization reads the previous
 manifest to protect configured module and archive directories. If it cannot
 parse the manifest, repair it or save a copy elsewhere before starting over.
 
-Add the capabilities your project needs; initializing alone does not configure testing,
-quality thresholds, or project hooks.
+Install a CLI whose `lwpt add --help` lists `--dev` before using the example.
+The example adds a regular CLI package, a local testing package and a smoke
+task. [Dependency roles](#choose-who-needs-a-package) explains what a
+consumer installs.
 
 Replace `lwpt.toml` with:
 
@@ -93,6 +95,8 @@ units = ["source"]
 
 [dependencies]
 cli = { source = "frostney/lwpt", version = "0.8.0", include = ["packages/cli/**"] }
+
+[dev-dependencies]
 testing = { source = "frostney/lwpt", version = "0.8.0", include = ["packages/testing/**"] }
 
 [build]
@@ -266,6 +270,45 @@ exits nonzero with `name must not be empty`.
 Commit the manifest, generated lockfile/configuration, and dependency snapshots
 according to the [dependency state contract](../contributor/architecture.md#lwpt-layout).
 Generated state belongs to `lwpt install`; do not hand-edit its contents.
+
+## Choose who needs a package
+
+Put a dependency in `[dependencies]` if another project needs it to compile
+your library. Use `[dev-dependencies]` for a test library, generator or other
+tool used only when developing the project. Both sections accept the same
+sources, version constraints and file filters. Each name can occur only
+once across them, even with different capitalization.
+
+A local install includes both sections of the root and every workspace
+discovered by the root. Every package brings its regular dependencies, even
+when that package is a test tool. A package you consume does not bring its
+own test tools. Two local packages that require incompatible versions still
+conflict. The project has one version per name and one `lwpt.cfg`.
+
+Before moving a declaration, upgrade the CLI locally and in CI. Check that
+`lwpt add --help` lists `--dev`. Choose the CLI version independently of
+the testing library. Older tools can ignore the section, even in a frozen
+check. Existing regular dependencies keep their behavior.
+
+```sh
+lwpt add ../checks --dev
+lwpt add ../checks
+lwpt remove checks
+```
+
+The second command moves `checks` into the regular section. Adding `--dev`
+moves it back. LWPT changes the source and section in one install
+transaction. For a declaration with comments, filters or a separate table,
+move the declaration manually, keep those details and run `lwpt install`.
+Removal keeps any module another dependency still needs.
+
+`lwpt outdated` and `lwpt update` read both sections of the current
+manifest. An update preserves the section. Run them in a workspace to
+inspect or edit its declarations. Commit the manifest, v4 lockfile,
+generated configuration, modules and archives together. A clean checkout
+uses the same `fpc @lwpt.cfg` command. Check it with `lwpt install --frozen`.
+See [ADR-0056](../adr/0056-development-dependencies.md) for the resolution
+and recovery rules.
 
 ## Upgrade from LWPT 0.7.0 or earlier
 

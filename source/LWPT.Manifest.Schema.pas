@@ -19,6 +19,7 @@ type
   TLWPTManifestSchemaSection = (
     mssPackage,
     mssDependencies,
+    mssDevDependencies,
     mssDependencyEntry,
     mssSources,
     mssSourceEntry,
@@ -213,6 +214,12 @@ const
       InvalidPolicy: mipIgnoreAsAbsent; UnknownKeyPolicy: mukIgnore;
       FirstField: msfDependencyEntry; LastField: msfDependencyEntry;
       Description: 'Named dependency declarations.'),
+    (Path: '[dev-dependencies]'; TopLevelNames: 'dev-dependencies'; Shape: 'table';
+      Scope: mscAllManifests;
+      InvalidPolicy: mipError; UnknownKeyPolicy: mukIgnore;
+      FirstField: msfDependencyEntry; LastField: msfDependencyEntry;
+      Description: 'Like [dependencies], included for the current project and '
+        + 'its discovered workspaces only. Tools contribute regular dependencies.'),
     (Path: '[dependencies].<name>'; TopLevelNames: '';
       Shape: 'string or inline table';
       Scope: mscAllManifests; InvalidPolicy: mipLegacyPassThrough;
@@ -623,10 +630,10 @@ const
       NonEmpty: False; Description: 'Retired; use command and args.')
   );
 
-  RESERVED_TASK_NAMES: array[0..23] of string = (
+  RESERVED_TASK_NAMES: array[0..24] of string = (
     'install', 'add', 'remove', 'outdated', 'update', 'build', 'format',
     'test', 'repair', 'init', 'run', 'agents', 'health', 'duplication',
-    'package', 'dependencies', 'sources', 'workspaces', 'version',
+    'package', 'dependencies', 'dev-dependencies', 'sources', 'workspaces', 'version',
     PROGRAM_NAME, 'analysis', 'compiler', 'generated', 'registries');
 
 function ManifestSchemaSection(
@@ -848,6 +855,25 @@ begin
   Result := nil;
 end;
 
+procedure ValidateDependencySection(ARoot: TTOMLNode;
+  ASection: TLWPTManifestSchemaSection; AIsRoot: Boolean);
+var
+  Section: string;
+  Node: TTOMLNode;
+  Pair: TTOMLNodeMap.TKeyValuePair;
+begin
+  Section := MANIFEST_SECTIONS[ASection].TopLevelNames;
+  Node := ValidateSectionNode(ARoot, Section, ASection, AIsRoot);
+  if not TomlIsTable(Node) then Exit;
+  for Pair in Node.Children do
+    if TomlIsTable(Pair.Value) then
+      ValidateTableFields(Pair.Value, mssDependencyEntry,
+        Section + '.' + Pair.Key, AIsRoot)
+    else if (ASection = mssDevDependencies) and not TomlIsString(Pair.Value) then
+      raise EManifestError.CreateFmt('%s.%s must be string or table',
+        [Section, Pair.Key]);
+end;
+
 procedure ValidateHookMap(ANode: TTOMLNode; const APath: string;
   AIsRoot: Boolean);
 var
@@ -893,13 +919,8 @@ begin
         ValidateTableFields(Pair.Value, mssRegistryEntry,
           'registries.' + Pair.Key, AIsRoot);
 
-  Node := ValidateSectionNode(ARoot, 'dependencies', mssDependencies,
-    AIsRoot);
-  if TomlIsTable(Node) then
-    for Pair in Node.Children do
-      if TomlIsTable(Pair.Value) then
-        ValidateTableFields(Pair.Value, mssDependencyEntry,
-          'dependencies.' + Pair.Key, AIsRoot);
+  ValidateDependencySection(ARoot, mssDependencies, AIsRoot);
+  ValidateDependencySection(ARoot, mssDevDependencies, AIsRoot);
 
   Node := ValidateSectionNode(ARoot, 'workspaces', mssWorkspaces, AIsRoot);
   ValidateTableFields(Node, mssWorkspaces, 'workspaces', AIsRoot);

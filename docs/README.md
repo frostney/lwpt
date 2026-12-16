@@ -96,6 +96,7 @@ Building, testing, and releasing LWPT itself. Landing page: [`contributor/`](./c
 | [0053](./adr/0053-install-lock-ownership-and-reclamation.md) | `LWPT.InstallLock` owns `.lwpt/install.lock`, shared by install and `lwpt repair`; a kernel record lock is the liveness signal, repair takes a lock over only when that lock proves the owner dead and otherwise fails without changes, and a filesystem without record locks or a 0.7.0 record needs manual recovery; amends [0018](./adr/0018-install-transaction-module.md) |
 | [0054](./adr/0054-install-prunes-replaced-archives.md) | Every online install, plain `install` included, prunes the archive its new lock replaces for a package that stays in the lock, through `add`'s rollback retention and crash journal; plain `install` never removes a module tree, a package that left the lock, or an archive no lock diff names; amends [0019](./adr/0019-add-remove-subcommands.md) and [0039](./adr/0039-outdated-update-subcommands.md) |
 | [0055](./adr/0055-private-task-arguments.md) | Task argument diagnostics identify positions without echoing private values. |
+| [0056](./adr/0056-development-dependencies.md) | Root and workspace test tools share the local graph and stay out of dependent projects. |
 
 ## Spikes
 

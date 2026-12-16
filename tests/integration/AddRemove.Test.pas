@@ -52,6 +52,8 @@ type
     procedure BeforeEach; override;
   public
     procedure SetupTests; override;
+    procedure TestDevelopmentMoves;
+    procedure TestDevelopmentRefusals;
     procedure TestAddWritesManifestLockAndModules;
     procedure TestAddSameNameUpdatesInPlace;
     procedure TestAddFailedInstallLeavesManifestUntouched;
@@ -121,6 +123,91 @@ begin
   ForceDirectories(FScratch);
   SetupScratchProject;
   RunLwpt(['install'], FScratch);
+end;
+
+procedure TAddRemoveE2E.TestDevelopmentMoves;
+var
+  R: TLwptResult;
+  Manifest, Original, Lock, Cfg, Target: string;
+begin
+  Target := FScratch + '/' + MANIFEST_FILE;
+  R := RunLwpt(['add', './vendor/leaf'], FScratch);
+  if R.ExitCode <> 0 then Fail(R.Stderr);
+  R := RunLwpt(['add', '--dev', './vendor/leaf'], FScratch);
+  if R.ExitCode <> 0 then Fail(R.Stderr);
+  Manifest := ReadBinaryFile(Target);
+  Expect<Boolean>(Pos('[dev-dependencies]', Manifest) > 0).ToBe(True);
+  Expect<Boolean>(Pos('leaf = "./vendor/leaf"', Manifest)
+    > Pos('[dev-dependencies]', Manifest)).ToBe(True);
+  Expect<Boolean>(Pos('this comment must survive', Manifest) > 0).ToBe(True);
+  Lock := ReadBinaryFile(FScratch + '/' + LOCKFILE);
+  Cfg := ReadBinaryFile(FScratch + '/' + CFG_FILE);
+  Expect<Integer>(Pos('dev-dependencies', Lock)).ToBe(0);
+  R := RunLwpt(['install', '--frozen'], FScratch);
+  if R.ExitCode <> 0 then Fail(R.Stderr);
+
+  R := RunLwpt(['add', '--name', 'leaf', './missing'], FScratch);
+  Expect<Boolean>(R.ExitCode <> 0).ToBe(True);
+  Expect<string>(ReadBinaryFile(Target)).ToBe(Manifest);
+  Expect<string>(ReadBinaryFile(FScratch + '/' + LOCKFILE)).ToBe(Lock);
+  Expect<string>(ReadBinaryFile(FScratch + '/' + CFG_FILE)).ToBe(Cfg);
+  Expect<Boolean>(FileExists(FScratch + '/' + MODULES_DIR + '/leaf/source/Leaf.pas'))
+    .ToBe(True);
+
+  Original := ReadBinaryFile(FScratch + '/vendor/leaf/' + MANIFEST_FILE);
+  WriteTextFile(FScratch + '/vendor/other/' + MANIFEST_FILE, Original);
+  WriteTextFile(FScratch + '/vendor/other/source/Leaf.pas',
+    'unit Leaf; interface const Moved = True; implementation end.');
+  R := RunLwpt(['add', '--name', 'leaf', './vendor/other'], FScratch);
+  if R.ExitCode <> 0 then Fail(R.Stderr);
+  Manifest := ReadBinaryFile(Target);
+  Expect<Boolean>(Pos('leaf = "./vendor/other"', Manifest) > 0).ToBe(True);
+  Expect<Boolean>(Pos('leaf = "./vendor/other"', Manifest)
+    < Pos('[dev-dependencies]', Manifest)).ToBe(True);
+  Expect<Integer>(Pos('vendor/leaf', Manifest)).ToBe(0);
+  Expect<Boolean>(Pos('Moved', ReadBinaryFile(FScratch + '/' + MODULES_DIR
+    + '/leaf/source/Leaf.pas')) > 0).ToBe(True);
+  R := RunLwpt(['add', './vendor/leaf', '--dev'], FScratch);
+  if R.ExitCode <> 0 then Fail(R.Stderr);
+  R := RunLwpt(['remove', 'leaf'], FScratch);
+  if R.ExitCode <> 0 then Fail(R.Stderr);
+  Expect<Integer>(Pos('leaf =', ReadBinaryFile(Target))).ToBe(0);
+  Expect<Boolean>(DirectoryExists(FScratch + '/' + MODULES_DIR + '/leaf')).ToBe(False);
+  Expect<string>(ReadBinaryFile(FScratch + '/vendor/leaf/' + MANIFEST_FILE)).ToBe(Original);
+end;
+
+procedure TAddRemoveE2E.TestDevelopmentRefusals;
+var
+  Original, Target, Lock: string;
+
+  procedure Refuse(const ABody, AReason: string);
+  var
+    Before: string;
+    R: TLwptResult;
+  begin
+    WriteTextFile(Target, Original + ABody);
+    Before := ReadBinaryFile(Target);
+    R := RunLwpt(['add', './vendor/leaf'], FScratch);
+    Expect<Boolean>(R.ExitCode <> 0).ToBe(True);
+    if Pos(AReason, LowerCase(R.Stderr)) = 0 then Fail(R.Stderr);
+    Expect<string>(ReadBinaryFile(Target)).ToBe(Before);
+    Expect<string>(ReadBinaryFile(FScratch + '/' + LOCKFILE)).ToBe(Lock);
+    Expect<Boolean>(DirectoryExists(FScratch + '/' + MODULES_DIR + '/leaf')).ToBe(False);
+  end;
+
+begin
+  Target := FScratch + '/' + MANIFEST_FILE;
+  Original := ReadBinaryFile(Target);
+  Lock := ReadBinaryFile(FScratch + '/' + LOCKFILE);
+  Refuse('[dev-dependencies]'#10'leaf = "./vendor/leaf" # pinned'#10, 'manually');
+  Refuse('[dev-dependencies]'#10'# pinned'#10'leaf = "./vendor/leaf"'#10, 'manually');
+  Refuse('[dev-dependencies]'#10'leaf = { source = "./vendor/leaf", '
+    + 'exclude = ["docs/**"] }'#10, 'manually');
+  Refuse('[dev-dependencies.leaf]'#10'source = "./vendor/leaf"'#10, 'manually');
+  Refuse('[dependencies]'#10'leaf = "./vendor/leaf"'#10
+    + '[dev-dependencies]'#10'LEAF = "./vendor/leaf"'#10, 'duplicate');
+  Refuse('[dev-dependencies]'#10'leaf = 42'#10, 'string or table');
+  Refuse('description = """usage:'#10'[dependencies]'#10'"""'#10, 'manually');
 end;
 
 procedure TAddRemoveE2E.TestAddWritesManifestLockAndModules;
@@ -355,6 +442,9 @@ end;
 
 procedure TAddRemoveE2E.SetupTests;
 begin
+  Test('development moves publish the source and role together', TestDevelopmentMoves);
+  Test('lossy moves and duplicate declarations preserve committed state',
+    TestDevelopmentRefusals);
   Test('add writes the manifest entry, lockfile, and modules tree',
     TestAddWritesManifestLockAndModules);
   Test('re-adding the same name updates the entry in place',

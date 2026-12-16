@@ -59,12 +59,13 @@ begin
     begin
       RequireNotWorkspacePackage(Ctx.Manifest, ANames[i]);
 
-      if not RemoveDependencyLine(Lines, ANames[i]) then
+      if not RemoveDependencyLine(Lines, ANames[i],
+        DeclaredSection(Ctx.Manifest, ANames[i])) then
       begin
         if HasDirectDep(Ctx.Manifest, ANames[i]) then
           raise EManifestError.CreateFmt(
             'dependency "%s" is declared in a form `%s remove` cannot '
-            + 'edit (e.g. a [dependencies.%s] table); edit %s manually',
+            + 'edit (e.g. a dotted table for "%s"); edit %s manually',
             [ANames[i], PROGRAM_NAME, ANames[i], MANIFEST_FILE])
         else
           raise EManifestError.CreateFmt(
@@ -86,6 +87,7 @@ begin
     WriteLn('package: ', Ctx.Manifest.Name, ' ', Ctx.Manifest.Version);
     for i := 0 to High(ANames) do
       WriteLn('removing ', ANames[i]);
+    CheckManifestEdit(Ctx, Lines);
     RunHooks('preinstall', Ctx.Manifest.PreInstall, Ctx.ProjectRoot,
       ResolveTmpDir(Ctx.Manifest));
     Res := RunManifestMutationTransaction(Ctx, Mutation, Lines);

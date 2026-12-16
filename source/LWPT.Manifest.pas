@@ -127,7 +127,7 @@ type
 
   { Origin belongs to the declaration, not the package identity. A virtual
     workspace entry has no authored section to edit. }
-  TLWPTDependencySection = (dsUnspecified, dsDependencies);
+  TLWPTDependencySection = (dsUnspecified, dsDependencies, dsDevDependencies);
 
   TDependency = record
     DeclaredIn  : TLWPTDependencySection;
@@ -1716,6 +1716,12 @@ begin
     Dep := Default(TDependency);
     Dep.Name := Pair.Key;
     Dep.DeclaredIn := ASection;
+    if ASection = dsDevDependencies then
+      for i := 0 to High(AManifest.Deps) do
+        if SameText(AManifest.Deps[i].Name, Pair.Key) then
+          raise EManifestError.CreateFmt(
+            'duplicate dependency "%s" in [dev-dependencies]. Use one declaration across both sections.',
+            [Pair.Key]);
     if TomlIsString(Pair.Value) then
       ParseBareDepString(Pair.Value.ScalarText, AManifest.CustomSources, Dep)
     else if TomlIsTable(Pair.Value) then
@@ -1892,6 +1898,7 @@ begin
       keys with source = "github|gitlab|...") is hard-errored with
       a migration hint. }
     ReadDependencySection(TomlGet(Root, 'dependencies'), dsDependencies, Result);
+    ReadDependencySection(TomlGet(Root, 'dev-dependencies'), dsDevDependencies, Result);
     { Root registry dependencies must name a declared registry now; members
       and packages are resolved through the root during installation. }
     if AIsRoot then
@@ -1927,7 +1934,7 @@ begin
       manifest's directory, intersects with dirs containing a valid
       lwpt.toml, then auto-adds each match as a virtual local-path
       dep on Result.Deps (Q21=auto-install). Explicit entries
-      already-present in [dependencies] with the same name take
+      already present in either dependency section with the same name take
       precedence (skip auto-add for those — the user has overriden).
 
       Supply-chain note: unlike hooks (which fire arbitrary code on
@@ -1971,7 +1978,7 @@ begin
         begin
           IsKnown := False;  { reusing IsKnown as 'already-in-deps' here }
           for j := 0 to High(Result.Deps) do
-            if Result.Deps[j].Name = Result.Workspaces[k].Name then
+            if SameText(Result.Deps[j].Name, Result.Workspaces[k].Name) then
             begin
               IsKnown := True; Break;
             end;

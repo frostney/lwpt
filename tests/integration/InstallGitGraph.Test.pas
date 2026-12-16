@@ -40,6 +40,7 @@ type
     procedure TestLateConstraintIsIncludedInTerminalConflict;
     procedure TestMixedTagSHAUsesImmutableFetchAndFrozenIdentity;
     procedure TestSecondRoundReusesRefAndCandidateCaches;
+    procedure TestNamedDevelopmentUpdate;
     procedure TestInRangeUpdateRefusesManifestEdit;
     procedure TestInRangeUpdatePrunesReplacedArchive;
     procedure TestUpdateKeepsArchiveAfterDependencyCaseChange;
@@ -1540,6 +1541,62 @@ begin
     + 'units = ["source"]'#10 + ANewDependencies);
 end;
 
+procedure TInstallGitGraph.TestNamedDevelopmentUpdate;
+const
+  SharedHeader = '[package]'#10'name = "shared"'#10'units = ["source"]'#10;
+var
+  Root, Manifest, ArchivePath, ArchiveBytes: string;
+  Run: TLwptResult;
+begin
+  Root := FScratch + '/named-development';
+  FCacheRoot := Root + '-cache';
+  WriteRoot(Root, 'named-update',
+    'anchor = "fixture/anchor@^1.0.0"'#10
+    + '[dev-dependencies]'#10
+    + 'shared = { source = "fixture/shared", version = "1.0.0", '
+    + 'include = ["source/**", "lwpt.toml"] } # stay'#10);
+  WriteRefs('anchor', 'tag|v1.0.0|' + ANCHOR_COMMIT + '|'#10);
+  WriteArchive('anchor', ANCHOR_COMMIT,
+    '[package]'#10'name = "anchor"'#10'version = "1.0.0"'#10'units = ["source"]'#10);
+  WriteRefs('shared', 'tag|v1.0.0|' + SHARED_COMMIT + '|'#10);
+  WriteArchive('shared', SHARED_COMMIT, SharedHeader + 'version = "1.0.0"'#10
+    + '[dev-dependencies]'#10'unused = "fixture/absent@^1.0.0"'#10);
+  Run := RunInstall(Root, ['install']);
+  DumpRunFailure('seed regular and development dependencies', Run, 0);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  ArchivePath := Root + '/' + ARCHIVES_DIR + '/anchor-v1.0.0.tar.gz';
+  ArchiveBytes := ReadBinaryFile(ArchivePath);
+  WriteRefs('shared', 'tag|v1.0.0|' + SHARED_COMMIT + '|'#10
+    + 'tag|v1.1.0|' + MUTATED_SHARED_COMMIT + '|'#10);
+  WriteArchive('shared', MUTATED_SHARED_COMMIT, SharedHeader + 'version = "1.1.0"'#10);
+  Run := RunInstall(Root, ['outdated', '--json']);
+  Expect<Integer>(Run.ExitCode).ToBe(1);
+  Expect<Boolean>(Pos('"name":"shared"', Run.Stdout) > 0).ToBe(True);
+  Expect<Boolean>(Pos('"name":"anchor"', Run.Stdout) > 0).ToBe(True);
+  Expect<Integer>(Pos('"dev', Run.Stdout)).ToBe(0);
+
+  { A named update must not need the other remote or the machine cache. }
+  RecursiveDelete(FCacheRoot);
+  Expect<Boolean>(SysUtils.DeleteFile(FFixtureRoot + '/refs/anchor.refs')).ToBe(True);
+  RecursiveDelete(FFixtureRoot + '/archives/anchor');
+  WriteTextFile(FFixtureRoot + '/requests.log', '');
+  Run := RunInstall(Root, ['update', 'SHARED']);
+  DumpRunFailure('update only the development tool', Run, 0);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  Expect<Integer>(RequestCount('refs|anchor')).ToBe(0);
+  Expect<Integer>(RequestCount('refs|absent')).ToBe(0);
+  Expect<string>(ReadBinaryFile(ArchivePath)).ToBe(ArchiveBytes);
+  Manifest := ReadBinaryFile(Root + '/' + MANIFEST_FILE);
+  Expect<Boolean>(Pos('anchor = "fixture/anchor@^1.0.0"', Manifest) > 0).ToBe(True);
+  Expect<Boolean>(Pos('[dev-dependencies]', Manifest) < Pos('shared =', Manifest)).ToBe(True);
+  Expect<Boolean>(Pos('version = "1.1.0"', Manifest) > 0).ToBe(True);
+  Expect<Boolean>(Pos('include = ["source/**", "lwpt.toml"] } # stay', Manifest) > 0)
+    .ToBe(True);
+  Run := RunInstall(Root, ['install', '--frozen']);
+  DumpRunFailure('verify named update', Run, 0);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+end;
+
 procedure TInstallGitGraph.TestInRangeUpdateRefusesManifestEdit;
 var
   Root, ManifestPath, Manifest, ModulePath, ArchivePath: string;
@@ -2056,6 +2113,8 @@ begin
   Test('a changed transitive constraint forces round two while ref and '
     + 'unchanged-candidate caches are reused',
     TestSecondRoundReusesRefAndCandidateCaches);
+  Test('a named development update leaves a regular dependency offline and unchanged',
+    TestNamedDevelopmentUpdate);
   Test('a manifest-only change stops an in-range update before pruning',
     TestInRangeUpdateRefusesManifestEdit);
   Test('an in-range update prunes the replaced archive and keeps the '

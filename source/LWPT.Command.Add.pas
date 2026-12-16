@@ -7,7 +7,8 @@ unit LWPT.Command.Add;
 
 interface
 
-procedure CmdAdd(const AManifestPath, ASpec, ANameOverride: string);
+procedure CmdAdd(const AManifestPath, ASpec, ANameOverride: string;
+  ADevelopment: Boolean = False);
 
 implementation
 
@@ -43,7 +44,8 @@ begin
   Result := Copy(Source, Slash + 1, MaxInt);
 end;
 
-procedure CmdAdd(const AManifestPath, ASpec, ANameOverride: string);
+procedure CmdAdd(const AManifestPath, ASpec, ANameOverride: string;
+  ADevelopment: Boolean);
 var
   Ctx : TManifestContext;
   Dep : TDependency;
@@ -74,13 +76,16 @@ begin
       + 'hyphen/underscore); pass --name <name> to pick another',
       [Name]);
   Dep.Name := Name;
+  if ADevelopment then Dep.DeclaredIn := dsDevDependencies
+  else Dep.DeclaredIn := dsDependencies;
 
   RequireNotWorkspacePackage(Ctx.Manifest, Name);
 
   Lines := TStringList.Create;
   try
     SetManifestLines(Mutation.Content, Lines);
-    SetDependencyLine(Lines, Name, ASpec, Replaced);
+    SetDependencyLine(Lines, Name, ASpec, Replaced, Dep.DeclaredIn,
+      DeclaredSection(Ctx.Manifest, Name));
     { A direct dep that exists in the parsed manifest but has no
       editable line is declared in a form the textual editor can't
       handle (a [dependencies.<name>] dotted table). Inserting a bare
@@ -90,7 +95,7 @@ begin
     if (not Replaced) and HasDirectDep(Ctx.Manifest, Name) then
       raise EManifestError.CreateFmt(
         'dependency "%s" is declared in a form `%s add` cannot edit '
-        + '(e.g. a [dependencies.%s] table); edit %s manually',
+        + '(e.g. a dotted table for "%s"); edit %s manually',
         [Name, PROGRAM_NAME, Name, MANIFEST_FILE]);
     if Replaced then Action := 'updated' else Action := 'added';
 
@@ -111,6 +116,7 @@ begin
 
     WriteLn('package: ', Ctx.Manifest.Name, ' ', Ctx.Manifest.Version);
     WriteLn('adding ', Name, ' = "', ASpec, '"');
+    CheckManifestEdit(Ctx, Lines);
     RunHooks('preinstall', Ctx.Manifest.PreInstall, Ctx.ProjectRoot,
       ResolveTmpDir(Ctx.Manifest));
     RunManifestMutationTransaction(Ctx, Mutation, Lines);

@@ -55,6 +55,7 @@ type
     Planned: Boolean;
     Content, ManifestHash, LockHash: string;
     Lock: TResolvedArray;
+    UpdateNames: TStringArray;  { only populated by a named update }
   end;
 
   TInstallTransactionMode = (
@@ -2427,6 +2428,14 @@ begin
   {$ENDIF}
 end;
 
+function FollowChildDependency(const ADep: TDependency;
+  AIsMember: Boolean): Boolean;
+begin
+  { A member is a development root only when discovered by this project.
+    Loading its manifest as a root would also enable unrelated root settings. }
+  Result := AIsMember or (ADep.DeclaredIn <> dsDevDependencies);
+end;
+
 function WorkspaceNames(const AWorkspaces: TWorkspaceArray): string;
 var k: Integer;
 begin
@@ -3433,6 +3442,7 @@ begin
           CheckMemberRegistries(ARootMan, ChildMan, Item.Dep.Name, AConsumer);
         for i := 0 to High(ChildMan.Deps) do
         begin
+          if not FollowChildDependency(ChildMan.Deps[i], IsMember) then Continue;
           if not IsMember then
             RefuseNestedRegistryDependency(Item.Dep, ChildMan.Deps[i]);
           Enqueue(ChildMan.Deps[i], Item.Dep.Name, ChildMan.CustomSources);
@@ -3461,6 +3471,7 @@ procedure ResolveGraphFixedPoint(const ARootMan: TManifest;
   ARollbackRoot, AProjectRoot: string;
   const AWorkspaces: TWorkspaceArray;
   const APriorLock: TResolvedArray;
+  const AUpdateNames: TStringArray;
   const AObjectStore: TLWPTImmutableObjectStore;
   const AOffline, AAcceptMovedTags: Boolean;
   const AConsumer: TLWPTRegistryConsumer; ALocked: TLockedRegistry;
@@ -3567,6 +3578,36 @@ var
           Result := Result and (AEntry.Version = ANode.Specs[k]);
         vkNone:;
       end;
+  end;
+
+  { A named update keeps a different git dependency at the committed
+    selection while it still satisfies the whole graph. A changed source,
+    an unproven pin or a new conflicting constraint takes normal resolution. }
+  function KeepSelection(const ANode: TResolveNode; out AEntry: TResolved): Boolean;
+  var k: Integer;
+  begin
+    Result := False;
+    if (Length(AUpdateNames) = 0) or (ANode.Dep.SrcKind <> skGitHost) then Exit;
+    for k := 0 to High(AUpdateNames) do
+      if SameText(AUpdateNames[k], ANode.Name) then Exit;
+    if not FindPriorLock(ANode, AEntry) or (AEntry.ArchiveHash = '')
+       or (Length(LockedCommitIdentity(AEntry)) <> GIT_OBJECT_ID_LENGTH)
+       or not PriorSelectionSatisfies(ANode, AEntry) then Exit;
+    for k := 0 to High(ANode.Kinds) do
+      if (ANode.Kinds[k] = vkCommitSha) and
+         ((Length(ANode.Specs[k]) <> GIT_OBJECT_ID_LENGTH)
+          or not IsProvingRefName(AEntry.ReachableFrom)) then Exit;
+    Result := True;
+  end;
+
+  function HaveCommittedSelection(const ANode: TResolveNode): Boolean;
+  var Entry: TResolved;
+  begin
+    Result := KeepSelection(ANode, Entry)
+      and (Entry.Version = ANode.Version)
+      and SameText(LockedCommitIdentity(Entry), ANode.CommitSHA)
+      and LongPathFileExists(ArchivePathForRef(AArchivesRoot, ANode.Name,
+        ANode.Dep.SrcKind, Entry.Version));
   end;
 
   function ExpectedHashForSelection(const ANode: TResolveNode): string;
@@ -4322,7 +4363,7 @@ var
     Result := Default(TSelectionState);
     Result.Name := ANode.Name;
     Result.SourceIdentity := SourceKey(ANode.Dep, ANode.CustomSources);
-    if AOffline and IsNetworkBacked(ANode) then
+    if (AOffline and IsNetworkBacked(ANode)) or KeepSelection(ANode, PriorEntry) then
     begin
       SelectLockedNode(ANode, Result);
       Exit;
@@ -4789,7 +4830,8 @@ begin
         if (R.Nodes[idx].Dep.SrcKind = skRegistry) and not AOffline then
           StageRegistryNode(R.Nodes[idx], CacheArchive, UnitDir, Archive,
             ArchiveHash, ResolvedURL)
-        else if AOffline and IsNetworkBacked(R.Nodes[idx]) then
+        else if (AOffline and IsNetworkBacked(R.Nodes[idx]))
+             or HaveCommittedSelection(R.Nodes[idx]) then
         begin
           if LongPathFileExists(CacheArchive) then
           begin
@@ -4947,6 +4989,7 @@ begin
                 AConsumer);
             for i := 0 to High(ChildMan.Deps) do
             begin
+              if not FollowChildDependency(ChildMan.Deps[i], IsMember) then Continue;
               if not IsMember then
                 RefuseNestedRegistryDependency(R.Nodes[idx].Dep,
                   ChildMan.Deps[i]);
@@ -6690,6 +6733,7 @@ begin
   Result := LoadManifestContext(APath, AMutation.Content, AMutation.ManifestHash);
   LockPath := ResolveProjectPath(Result.ProjectRoot, LWPT.Core.LOCKFILE);
   AMutation.Planned := True;
+  AMutation.UpdateNames := nil;
   AMutation.Lock := nil;
   AMutation.LockHash := '';
   { Refuse an old lock before running hooks (ADR-0052). A planned update
@@ -6917,7 +6961,8 @@ begin
       try
         ResolveGraphFixedPoint(Man, R, ModulesRoot, ArchivesRoot, TmpRoot,
                                RollbackRoot, AContext.ProjectRoot,
-                               Man.Workspaces, OldLock, ObjectStore, Offline,
+                               Man.Workspaces, OldLock, AMutation.UpdateNames,
+                               ObjectStore, Offline,
                                AAcceptMovedTags, Consumer, Locked, Upgrade);
       except
         on E: EVerifyError do
