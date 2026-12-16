@@ -2,7 +2,7 @@
 
   One executable, fifteen command families sharing a common core (manifest,
   TOML, resolver, cfg emitter):
-    init      scaffold a new project or adopt an existing manifest
+    init      start a new project or adopt a manifest or Pascal program
     install   resolve + fetch dependencies, write lwpt.lock + lwpt.cfg
     add       add a dependency to lwpt.toml + install it (ADR-0019)
     remove    remove dependencies from lwpt.toml + prune their modules
@@ -150,14 +150,14 @@ var
 function PrepareCommandOutput(const ACommandName: string;
   const AOptions: TOptionArray): string;
 var
-  HasAdopt, HasList, HasSilent, HasVerbose, HasYes: Boolean;
+  HasAdoption, HasList, HasSilent, HasVerbose, HasYes: Boolean;
   OptionIndex: Integer;
 begin
   Result := '';
   HasSilent := False;
   HasVerbose := False;
   HasYes := False;
-  HasAdopt := False;
+  HasAdoption := False;
   HasList := False;
   for OptionIndex := 0 to High(AOptions) do
     if AOptions[OptionIndex].Present then
@@ -169,15 +169,16 @@ begin
         HasYes := True
       else if SameText(AOptions[OptionIndex].LongName, 'list') then
         HasList := True
-      else if SameText(AOptions[OptionIndex].LongName, 'adopt') then
-        HasAdopt := True;
+      else if SameText(AOptions[OptionIndex].LongName, 'adopt')
+           or SameText(AOptions[OptionIndex].LongName, 'from') then
+        HasAdoption := True;
   if HasSilent and HasList then
     Exit('--silent cannot be combined with --list');
   if HasSilent and HasVerbose then
     Exit('--silent cannot be combined with --verbose');
   if not HasSilent then Exit;
-  if SameText(ACommandName, 'init') and not (HasYes or HasAdopt) then
-    Exit('--silent requires --yes or --adopt for non-interactive init');
+  if SameText(ACommandName, 'init') and not (HasYes or HasAdoption) then
+    Exit('--silent requires --yes, --adopt or --from for non-interactive init');
   try
     OutputRenderer.BeginSilent(ACommandName);
   except
@@ -702,13 +703,16 @@ end;
 function HandleInit(const APositionals: TStringList;
   const AOptions: TOptionArray): Integer;
 var
-  Yes, Force, Adopt : Boolean;
+  Yes, Force, Adopt, FromProgram: Boolean;
+  Source: string;
   i : Integer;
 begin
   if RejectUnexpectedPositionals('init', APositionals) then Exit(1);
   Yes := False;
   Force := False;
   Adopt := False;
+  Source := '';
+  FromProgram := False;
   for i := 0 to High(AOptions) do
   begin
     if (SameText(AOptions[i].LongName, 'yes')
@@ -718,9 +722,20 @@ begin
        and AOptions[i].Present then Force := True;
     if SameText(AOptions[i].LongName, 'adopt')
        and AOptions[i].Present then Adopt := True;
+    if SameText(AOptions[i].LongName, 'from') and AOptions[i].Present then
+    begin
+      FromProgram := True;
+      Source := TStringOption(AOptions[i]).ValueOr('');
+    end;
   end;
   try
-    CmdInit(Yes, Force, Adopt);
+    if FromProgram then
+    begin
+      if Force or Adopt then
+        raise EManifestError.Create('--from cannot be combined with --force or --adopt');
+      CmdInitFrom(Source);
+    end
+    else CmdInit(Yes, Force, Adopt);
     Result := 0;
   except
     on E: Exception do
@@ -1093,16 +1108,18 @@ begin
       '<init|sync|verify|rotate-key|publish|issue-token|revoke-token|serve> [<archive>] [--data-dir <path>] [configuration options]',
       @HandleRegistry, RegistryOpts));
 
-    SetLength(InitOpts, 3);
+    SetLength(InitOpts, 4);
     InitOpts[0] := TFlagOption.Create('yes',
       'Skip prompts and use defaults derived from the directory name');
     InitOpts[1] := TFlagOption.Create('force',
       'Overwrite the manifest and starter program without asking');
     InitOpts[2] := TFlagOption.Create('adopt',
       'Fill in missing scaffold around an existing manifest without modifying it');
+    InitOpts[3] := TStringOption.Create('from',
+      'Create a manifest for an existing project-relative Pascal program');
     Registry.Add(TSubcommand.Create('init',
-      'Scaffold a new LWPT project or adopt an existing manifest',
-      '[--yes] [--force] [--adopt]',
+      'Start a ' + PROJECT_NAME + ' project or adopt a manifest or Pascal program',
+      '[--yes] [--force | --adopt | --from <program>]',
       @HandleInit, InitOpts));
 
     SetLength(RunOpts, 0);
