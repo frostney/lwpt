@@ -119,6 +119,31 @@ var
   Path: string;
   Cases, Suites: Integer;
 begin
+  {$IFDEF UNIX}
+  Path := TemporaryPath('separate.tsv');
+  Lines := TStringList.Create;
+  try
+    Lines.Add(TEST_INVENTORY_SCHEMA);
+    Lines.Add('platform'#9'darwin/aarch64');
+    Lines.Add('program'#9'*'#9'src/one\two.Test.pas'#9'1'#9'3');
+    Lines.Add('program'#9'*'#9'src/one/two.Test.pas'#9'1'#9'5');
+    Lines.SaveToFile(Path);
+  finally
+    Lines.Free;
+  end;
+  Inventory := TLWPTTestInventory.Create(Path);
+  try
+    Expect<Boolean>(Inventory.Resolve('src/one\two.Test.pas', 'darwin',
+      'aarch64', Suites, Cases)).ToBe(True);
+    Expect<Integer>(Cases).ToBe(3);
+    Expect<Boolean>(Inventory.Resolve('src/one/two.Test.pas', 'darwin',
+      'aarch64', Suites, Cases)).ToBe(True);
+    Expect<Integer>(Cases).ToBe(5);
+  finally
+    Inventory.Free;
+    DeleteFile(Path);
+  end;
+  {$ENDIF}
   Path := TemporaryPath('ambiguous.tsv');
   Lines := TStringList.Create;
   try

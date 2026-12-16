@@ -59,7 +59,7 @@ uses
 
 function CanonicalInventoryPath(const APath: string): string;
 begin
-  Result := StringReplace(APath, '\', '/', [rfReplaceAll]);
+  Result := StringReplace(APath, PathDelim, '/', [rfReplaceAll]);
   while Copy(Result, 1, 2) = './' do Delete(Result, 1, 2);
 end;
 
