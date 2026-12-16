@@ -170,13 +170,19 @@ function  ListDirectoryEntries(const ADirectory, AMask: string;
 function  WindowsExtendedPath(const APath: string): UnicodeString;
 {$ENDIF}
 
+type
+  { A False result leaves an empty file for the caller's pruning pass.
+    Path checks and file opens still happen. File links always copy. }
+  TLWPTCopyContents = function(const ARelative: string): Boolean of object;
+
 function  CopyFileContent(const ASrc, ADst: string): Boolean;
 function  PathContains(const AParent, AChild: string): Boolean;
 { True when both paths resolve to the same filesystem object. }
 function  PathsReferToSameObject(const A, B: string): Boolean;
 function  ResolvedDirectory(const ADirectory: string): string;
 function  IsDirSymlinkOrJunction(const APath: string): Boolean;
-procedure CopyDirTree(const ASrc, ADst: string);
+procedure CopyDirTree(const ASrc, ADst: string;
+  const ACopyContents: TLWPTCopyContents = nil);
 const
   TmpPathDelimiter = '.';
   TmpPathExtension = '.tmp';
@@ -254,6 +260,13 @@ type
     TFileStream's share modes, except as OpenProtectedFileStream describes
     for shared reads. }
   TLWPTProtectedFileStream = class(THandleStream)
+  private
+    { Only regular files are eligible for payload omission. On Unix,
+      remember what the existing descriptor check established. }
+    {$IFDEF UNIX}
+    FRegular: Boolean;
+    {$ENDIF}
+    function RegularFile: Boolean;
   public
     destructor Destroy; override;
   end;
@@ -962,7 +975,8 @@ begin
   end;
 end;
 
-function CopyFileContent(const ASrc, ADst: string): Boolean;
+function CopyFileData(const ASrc, ADst, ARelative: string;
+  const ACopyContents: TLWPTCopyContents): Boolean;
 var SrcS, DstS: TLWPTProtectedFileStream;
 begin
   Result := False;
@@ -972,7 +986,9 @@ begin
     try
       DstS := OpenProtectedFileStream(ADst, fmCreate);
       try
-        if SrcS.Size > 0 then DstS.CopyFrom(SrcS, SrcS.Size);
+        if (not Assigned(ACopyContents) or not SrcS.RegularFile
+          or ACopyContents(ARelative)) and (SrcS.Size > 0) then
+          DstS.CopyFrom(SrcS, SrcS.Size);
       finally
         DstS.Free;
       end;
@@ -981,8 +997,16 @@ begin
     end;
     Result := True;
   except
-    Result := False;
+    { Keep the filter's actionable diagnostic, including the escaped
+      spelling of a selected name that is not valid UTF-8. }
+    on E: EExtractError do raise;
+    else Result := False;
   end;
+end;
+
+function CopyFileContent(const ASrc, ADst: string): Boolean;
+begin
+  Result := CopyFileData(ASrc, ADst, '', nil);
 end;
 
 { True when AChild sits inside (or is) the directory AParent. Both
@@ -1080,10 +1104,15 @@ end;
   the destination's existing ancestors are additionally compared
   against the source by physical directory identity. Copying FROM an
   aliased root into a disjoint destination stays legal. }
-procedure CopyDirTree(const ASrc, ADst: string);
+procedure CopyDirTree(const ASrc, ADst: string;
+  const ACopyContents: TLWPTCopyContents = nil);
 
-  procedure CopyRec(const ASrcDir, ADstDir: string);
-  var Entries: TLWPTDirectoryEntries; i: Integer; S, D, Name: string;
+  procedure CopyRec(const ASrcDir, ADstDir, ARelative: string);
+  var
+    Entries: TLWPTDirectoryEntries;
+    i: Integer;
+    S, D, Name, Relative: string;
+    Copied: Boolean;
   begin
     S := IncludeTrailingPathDelimiter(ASrcDir);
     D := IncludeTrailingPathDelimiter(ADstDir);
@@ -1101,10 +1130,20 @@ procedure CopyDirTree(const ASrc, ADst: string);
             'failed to copy "%s" to "%s"', [S + Name, D + Name]);
       end
       else if (Entries[i].Attr and faDirectory) <> 0 then
-        CopyRec(S + Name, D + Name)
-      else if not CopyFileContent(S + Name, D + Name) then
-        raise EExtractError.CreateFmt(
-          'failed to copy "%s" to "%s"', [S + Name, D + Name]);
+      begin
+        if Assigned(ACopyContents) then Relative := ARelative + Name + '/'
+        else Relative := '';
+        CopyRec(S + Name, D + Name, Relative);
+      end
+      else
+      begin
+        if Assigned(ACopyContents) then
+          Copied := CopyFileData(S + Name, D + Name, ARelative + Name, ACopyContents)
+        else Copied := CopyFileContent(S + Name, D + Name);
+        if not Copied then
+          raise EExtractError.CreateFmt(
+            'failed to copy "%s" to "%s"', [S + Name, D + Name]);
+      end;
     end;
   end;
 
@@ -1132,7 +1171,7 @@ begin
     if Parent = Anc then Break;
     Anc := Parent;
   end;
-  CopyRec(ASrc, ADst);
+  CopyRec(ASrc, ADst, '');
 end;
 
 {$IFDEF MSWINDOWS}
@@ -2679,6 +2718,18 @@ begin
   end;
   {$ENDIF}
   Result := TLWPTProtectedFileStream.Create(Handle);
+  {$IFDEF UNIX}
+  Result.FRegular := FpS_ISREG(Info.st_mode);
+  {$ENDIF}
+end;
+
+function TLWPTProtectedFileStream.RegularFile: Boolean;
+begin
+  {$IFDEF UNIX}
+  Result := FRegular;
+  {$ELSE}
+  Result := Windows.GetFileType(Handle) = FILE_TYPE_DISK;
+  {$ENDIF}
 end;
 
 {$IFDEF UNIX}

@@ -14,6 +14,9 @@ program InstallFrozenSources.Test;
 {$mode delphi}{$H+}
 
 uses
+  {$IFDEF UNIX}
+  BaseUnix,
+  {$ENDIF}
   Classes,
   SysUtils,
 
@@ -33,6 +36,8 @@ type
   TInstallFrozenSources = class(TTestSuite)
   private
     FOriginalDirectory, FScratch: string;
+    FVisited: string;
+    function ObserveFile(const AName: string): Boolean;
     procedure WritePackage(const ADirectory, AName, AManifestSuffix: string);
     function NewWorkspaceProject(const AName: string): string;
     function NewFilteredProject(const AName: string): string;
@@ -48,6 +53,12 @@ type
   public
     procedure SetupTests; override;
     procedure TestAuthorSelection;
+    procedure TestCopyPolicy;
+    procedure TestExactControlFile;
+    procedure TestRegularOnly;
+    {$IFDEF INSTALL_TESTING}
+    procedure TestStagedSelectionChange;
+    {$ENDIF}
     procedure TestPreviewMigration;
     procedure TestInvalidRules;
     procedure TestUnchangedWorkspacePasses;
@@ -322,6 +333,146 @@ begin
   ExpectUnchanged(Root, Before);
 end;
 
+{$IFDEF INSTALL_TESTING}
+var
+  SawSkipped, SawKept: Boolean;
+
+procedure ObserveLocalSnapshot(const ATarget: string);
+begin
+  SawSkipped := (ReadBinaryFile(ATarget + '/docs/guide') = '')
+    and (ReadBinaryFile(ATarget + '/source/remove.pas') = '')
+    and (ReadBinaryFile(ATarget + '/notes.txt') = '');
+  SawKept := ReadBinaryFile(ATarget + '/source/value.pas') = 'kept' + LineEnding;
+end;
+
+procedure ChangeStagedRules(const ATarget: string);
+begin
+  WriteTextFile(ATarget + '/' + PackageIgnoreFile, '# changed'#10);
+end;
+
+procedure TInstallFrozenSources.TestStagedSelectionChange;
+var
+  Source, MessageText: string;
+begin
+  Source := FScratch + '/changed-input';
+  WriteTextFile(Source + '/' + PackageIgnoreFile, 'docs/**'#10);
+  WriteTextFile(Source + '/docs/guide', 'payload');
+  MessageText := '';
+  LocalSnapshotCopiedTestHook := ChangeStagedRules;
+  try
+    try
+      CopyPackageTree(Source, FScratch + '/changed-output', nil, nil, nil, 'changed');
+    except
+      on E: EExtractError do MessageText := E.Message;
+    end;
+  finally
+    LocalSnapshotCopiedTestHook := nil;
+  end;
+  Expect<Boolean>(Pos('selection changed', MessageText) > 0).ToBe(True);
+  Expect<string>(ReadBinaryFile(Source + '/docs/guide')).ToBe('payload' + LineEnding);
+end;
+{$ENDIF}
+
+procedure TInstallFrozenSources.TestExactControlFile;
+var
+  Source, Target, OtherSpelling: string;
+begin
+  OtherSpelling := '/' + UpperCase(PackageIgnoreFile);
+  Source := FScratch + '/case-input';
+  Target := FScratch + '/case-output';
+  ForceDirectories(Source + '/empty');
+  WriteTextFile(Source + OtherSpelling, 'empty/**');
+  CopyPackageTree(Source, Target, nil, nil, nil, 'sample');
+  Expect<Boolean>(FileExists(Target + OtherSpelling)).ToBe(True);
+  Expect<Boolean>(DirectoryExists(Target + '/empty')).ToBe(True);
+end;
+
+function TInstallFrozenSources.ObserveFile(const AName: string): Boolean;
+begin
+  FVisited := FVisited + AName;
+  Result := False;
+end;
+
+procedure TInstallFrozenSources.TestRegularOnly;
+var
+  Source: string;
+  {$IFDEF UNIX}
+  Pipe: LongInt;
+  Failure: string;
+  {$ENDIF}
+begin
+  Source := FScratch + '/types-input';
+  WriteTextFile(Source + '/regular', 'content');
+  FVisited := '';
+  CopyDirTree(Source, FScratch + '/types-output', ObserveFile);
+  Expect<string>(FVisited).ToBe('regular');
+  {$IFDEF UNIX}
+  Source := FScratch + '/fifo-input';
+  ForceDirectories(Source);
+  Expect<Integer>(FpMkfifo(Source + '/pipe', &600)).ToBe(0);
+  { Hold both ends open so the ordinary file open cannot block. }
+  Failure := '';
+  Pipe := FpOpen(Source + '/pipe', O_RDWR or O_NONBLOCK);
+  Expect<Boolean>(Pipe >= 0).ToBe(True);
+  try
+    try
+      CopyDirTree(Source, FScratch + '/fifo-output', ObserveFile);
+    except
+      { Seeking in a pipe can fail. It must never reach the filter. }
+      on E: EExtractError do Failure := E.Message;
+    end;
+  finally
+    FpClose(Pipe);
+  end;
+  Expect<Boolean>((Failure = '') or (Pos('pipe', Failure) > 0)).ToBe(True);
+  Expect<string>(FVisited).ToBe('regular');
+  {$ENDIF}
+end;
+
+procedure TInstallFrozenSources.TestCopyPolicy;
+var
+  Includes, Excludes: LWPT.Core.TStringArray;
+  Source, Target, Legacy, Digest: string;
+  Preview: TLWPTPackagePreview;
+begin
+  Source := FScratch + '/copy-input';
+  Target := FScratch + '/copy-output';
+  Legacy := FScratch + '/copy-reference';
+  WritePackage(Source, 'sample', '');
+  WriteTextFile(Source + '/' + PackageIgnoreFile, 'docs/**'#10);
+  WriteTextFile(Source + '/docs/guide', 'ignored by author');
+  WriteTextFile(Source + '/source/remove.pas', 'consumer exclusion');
+  WriteTextFile(Source + '/notes.txt', 'outside include set');
+  WriteTextFile(Source + '/source/value.pas', 'kept');
+  Includes := LWPT.Core.TStringArray.Create('docs/**', 'source/**', MANIFEST_FILE);
+  Excludes := LWPT.Core.TStringArray.Create('source/remove.pas');
+  CopyDirTree(Source, Legacy);
+  ApplyIncludeExclude(Legacy, Includes, Excludes);
+  Digest := HashTree(Legacy);
+  Preview := Default(TLWPTPackagePreview);
+  {$IFDEF INSTALL_TESTING}
+  SawSkipped := False;
+  SawKept := False;
+  LocalSnapshotCopiedTestHook := ObserveLocalSnapshot;
+  try
+  {$ENDIF}
+    CopyPackageTree(Source, Target, Includes, Excludes, @Preview, 'sample');
+  {$IFDEF INSTALL_TESTING}
+  finally
+    LocalSnapshotCopiedTestHook := nil;
+  end;
+  Expect<Boolean>(SawSkipped and SawKept).ToBe(True);
+  {$ENDIF}
+  Expect<Integer>(Length(Preview.Files)).ToBe(7);
+  Expect<string>(HashTree(Target)).ToBe(Digest);
+  Expect<Boolean>(DirectoryExists(Target + '/docs')).ToBe(False);
+  WriteTextFile(Source + '/source/value.pas', 'edited');
+  WipeDir(Target);
+  CopyPackageTree(Source, Target, Includes, Excludes, nil, 'sample');
+  Expect<Boolean>(HashTree(Target) <> Digest).ToBe(True);
+  Expect<string>(ReadBinaryFile(Target + '/source/value.pas')).ToBe('edited' + LineEnding);
+end;
+
 procedure TInstallFrozenSources.TestAuthorSelection;
 var
   Root, Source, Installed, Name: string;
@@ -467,6 +618,12 @@ end;
 
 procedure TInstallFrozenSources.SetupTests;
 begin
+  Test('require the exact rules filename to prune empty directories', TestExactControlFile);
+  Test('offer only regular files to the content filter', TestRegularOnly);
+  Test('skip only excluded payloads and match copy-then-prune hashes', TestCopyPolicy);
+  {$IFDEF INSTALL_TESTING}
+  Test('never keep empty files when the staged selection changes', TestStagedSelectionChange);
+  {$ENDIF}
   Test('preview, restore and verify local and workspace author rules', TestAuthorSelection);
   Test('apply consumer narrowing after author exclusions and require migration',
     TestPreviewMigration);

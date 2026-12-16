@@ -27,9 +27,43 @@ the matching archive from [LWPT releases](https://github.com/frostney/lwpt/relea
 placing its executable on `PATH`. See the [platform support](../contributor/deployment.md)
 reference for supported targets.
 
-The example below uses released **0.8.0** packages. Documentation on `main` can
+[The CLI and native test example](#scaffold-a-cli-with-a-native-test) uses
+released **0.8.0** packages. Documentation on `main` can
 describe newer commands; installed help and release tags identify the version
 you are using. Update dependency pins deliberately and regenerate the lockfile.
+
+## Run the same checks in GitHub Actions
+
+After checkout and Free Pascal installation, add these steps to a job.
+A fresh runner needs the committed lockfile, generated configuration,
+installed modules and verification archives described in the
+[dependency state contract](../contributor/architecture.md#lwpt-layout).
+
+```yaml
+- uses: frostney/setup-lwpt@7db1bcf0bea3964a19208bc980344cc20bf74359
+  with:
+    version: '0.11.0'
+- run: lwpt --version
+- run: lwpt install --frozen
+- run: lwpt build
+- run: lwpt test
+```
+
+[Setup](https://github.com/frostney/setup-lwpt/tree/7db1bcf0bea3964a19208bc980344cc20bf74359)
+fetches the runner's release archive, compares its SHA-256 with the matching
+entry in the release checksums and checks the binary's version before adding
+it to `PATH`. Keep the action commit, the CLI release and any `testing`
+dependency in your manifest pinned independently. Choose a CLI that
+understands both the lockfile version and every manifest feature in use.
+For example, before adopting [development dependencies](#choose-who-needs-a-package),
+check for `--dev` in `lwpt add --help`. The example release predates that
+option. Run project commands in separate steps to see which operation failed.
+
+On Windows, a job with Free Pascal 3.2.2 already installed can also set
+`windows-fpc-root` to its installation directory and `windows-target` to
+`i386-win32` or `x86_64-win64`. Install the matching compiler and units
+first. The [Windows example](https://github.com/frostney/setup-lwpt/blob/7db1bcf0bea3964a19208bc980344cc20bf74359/README.md#windows-with-free-pascal)
+lists the required tools and the variables setup exports.
 
 ## Use an existing Pascal program
 
@@ -338,6 +372,11 @@ is the file the filesystem resolves as `lwpt.toml`. The rules filename
 itself must match exactly. Author patterns match UTF-8 bytes. Consumer
 patterns retain native byte matching, including on Windows, whether or
 not the author supplies rules.
+
+For local dependencies and workspace members, LWPT checks the paths
+and opens each file even when it can skip copying excluded contents.
+Keep excluded files readable. If the rules change during the copy and
+would bring a skipped file back, retry the install with a stable source.
 
 ### Preview a dependency
 
