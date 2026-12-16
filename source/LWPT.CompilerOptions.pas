@@ -25,7 +25,7 @@ const
 type
   PLWPTOptionContents = ^TStringArray;
   TLWPTOptionFiles = record
-    Names, States, Contents: TStringArray;
+    Names, States, Contents, Directories: TStringArray;
     Unbounded: string;
   end;
   TLWPTConfiguration = record

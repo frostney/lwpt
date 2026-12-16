@@ -59,6 +59,7 @@ type
   public
     constructor Create;
     destructor Destroy; override;
+    function JournalPath: string;
     procedure BeginSilent(const ACommandName: string);
     procedure FinishSilent(const AExitCode: Integer;
       const AElapsedMilliseconds: QWord);
@@ -528,6 +529,12 @@ begin
   FJournal := nil;
   FCommandName := '';
   FCorrelationID := '';
+end;
+
+function TLWPTOutputRenderer.JournalPath: string;
+begin
+  if FJournal = nil then Exit('');
+  Result := TLWPTSilentJournal(FJournal).FJournalPath;
 end;
 
 procedure TLWPTOutputRenderer.BeginSilent(const ACommandName: string);

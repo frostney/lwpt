@@ -20,6 +20,7 @@ uses
   LWPT.CacheLifecycle,
   LWPT.Core,
   LWPT.ObjectStore,
+  LWPT.WatchState,
   TestingPascalLibrary,
   Tests.ProcessSupport,
   Tests.Scratch;
@@ -61,6 +62,7 @@ type
   public
     procedure SetupTests; override;
     procedure TestStoreAndMaterializePreserveVerifiedResult;
+    procedure TestCancelledStoreKeepsPreviousReference;
     procedure TestArtifactKindRoundTripsTomlEscapes;
     procedure TestMaterializeAppliesZeroUnixMode;
     procedure TestMissingResultReportsDeterministicReason;
@@ -452,6 +454,36 @@ begin
     Expect<Integer>(BuildArtifactUnixMode(Destination)).ToBe(
       BuildArtifactUnixMode(FArtifact));
     {$ENDIF}
+  finally
+    Cache.Free;
+  end;
+end;
+
+procedure TBuildCacheContract.TestCancelledStoreKeepsPreviousReference;
+var
+  Cache: TLWPTBuildCache;
+  Cached: TLWPTCachedBuildResult;
+  Destination, Original, Reason: string;
+begin
+  Cache := TLWPTBuildCache.Create(FCacheRoot);
+  try
+    Original := ReadBytes(FArtifact);
+    Expect<Boolean>(Cache.Store(TEST_FINGERPRINT, FArtifact, TEST_ARTIFACT_KIND)).ToBe(True);
+    WriteBytes(FArtifact, 'replacement');
+    BeginWatch;
+    try
+      BeginWatchCycle;
+      BuildCacheBeforeReferenceCommitTestHook := InvalidateWatchCycle;
+      Expect<Boolean>(Cache.Store(TEST_FINGERPRINT, FArtifact, TEST_ARTIFACT_KIND)).ToBe(False);
+      Expect<Boolean>(WatchCancelled).ToBe(True);
+    finally
+      BuildCacheBeforeReferenceCommitTestHook := nil;
+      EndWatch;
+    end;
+    Destination := FScratch + '/session/bin/app';
+    Expect<Boolean>(Cache.Materialize(TEST_FINGERPRINT, Destination,
+      FScratch + '/session/tmp', Cached, Reason)).ToBe(True);
+    Expect<string>(ReadBytes(Destination)).ToBe(Original);
   finally
     Cache.Free;
   end;
@@ -867,6 +899,8 @@ procedure TBuildCacheContract.SetupTests;
 begin
   Test('store and materialize preserve the verified result',
     TestStoreAndMaterializePreserveVerifiedResult);
+  Test('cancellation after staging preserves the previous cache reference',
+    TestCancelledStoreKeepsPreviousReference);
   Test('artifact kind round-trips TOML escapes',
     TestArtifactKindRoundTripsTomlEscapes);
   Test('materialize applies a recorded zero Unix mode',

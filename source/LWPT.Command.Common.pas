@@ -69,6 +69,7 @@ function  HookIsStale(const AHook: THook;
   const AProjectRoot: string): Boolean; overload;
 function  HookIsStale(const AHook: THook; const AProjectRoot: string;
   out AInputDigest: string): Boolean; overload;
+function  HookOutputCoordinationPath(const APath: string): string;
 { Registers a run of AHook's output that is about to start (#442), or
   returns nil for a hook that keeps no record: an ungated hook, or a
   postbuild output retargeted to its session's private candidate. The
@@ -89,6 +90,10 @@ function RunPublishedBuild(const AReceipt: TLWPTPublishedBuild;
   const AArgs: array of string; const AForwardedTail: UnicodeString): Integer;
 function  RunUserTask(const ATask: THook;
   const AProjectRoot, ATmpRoot: string): Integer;
+{ The watcher must continue observing expressions with no current matches.
+  Normal hook execution still requires every expression to match. }
+function CollectHookInputs(const AHook: THook; const AProjectRoot: string;
+  const AAllowMissing: Boolean = False): TStringList;
 procedure RunHooks(const APhase: string; const AHooks: THookArray;
   const AProjectRoot, ATmpRoot: string; const ASessionRoot: string = '');
 procedure RunHooksWithEnvironment(const APhase: string;
@@ -107,7 +112,8 @@ uses
   LWPT.ProcessRunner,
   LWPT.ProcessTree,
   LWPT.ProgramProcess,
-  LWPT.ToolProcess;
+  LWPT.ToolProcess,
+  LWPT.WatchState;
 
 procedure CaptureSilentProcessChunk(const AData: RawByteString;
   const AStandardError: Boolean);
@@ -265,7 +271,6 @@ begin
     EnsureBuildRequestCompatible(ARequest, Capabilities);
     ARequest.Compiler.VersionIdentity := Capabilities.VersionIdentity;
     ARequest.Compiler.BuildIdentity := Capabilities.BuildIdentity;
-
     Options := PascalSourceCompilerInvocationOptions(AConfigurationFile);
     Arguments := ADriver.InvocationArguments(ADriver.BuildArguments(ARequest, Options));
     View := ResolveUnitView(ARequest, ADriver.SearchesProjectRoot,
@@ -291,6 +296,7 @@ begin
     EnsureCompilerPathBudget(BuildDir + '/units', BuildDir,
       LongestCompiledBaseNameLength(ScanDirs, ASrcFile));
   except
+    MarkWatchSetupError;
     Result.Free;
     raise;
   end;
@@ -450,7 +456,8 @@ begin
 end;
 
 procedure ResolveInputExpression(const AHook: THook;
-  const AProjectRoot, AExpression: string; const AFiles: TStringList);
+  const AProjectRoot, AExpression: string; const AFiles: TStringList;
+  const AAllowMissing: Boolean);
 var
   i: Integer;
   Canonical, Prefix, SearchRoot: string;
@@ -490,7 +497,7 @@ begin
     if DirectoryExists(SearchRoot) then
       CollectGlobFiles(AProjectRoot, SearchRoot, Canonical, Matches);
   end;
-  if Matches.Count = 0 then
+  if (Matches.Count = 0) and not AAllowMissing then
     raise EManifestError.CreateFmt(
       'runnable "%s": input expression "%s" matched no files',
       [AHook.Name, AExpression]);
@@ -885,8 +892,8 @@ end;
   rather than one. The gate and the post-run check use this one collector
   so their snapshots cover the same set. Raises as ResolveInputExpression
   does; the caller owns the list. }
-function CollectHookInputs(const AHook: THook;
-  const AProjectRoot: string): TStringList;
+function CollectHookInputs(const AHook: THook; const AProjectRoot: string;
+  const AAllowMissing: Boolean): TStringList;
 var
   i: Integer;
 begin
@@ -896,7 +903,7 @@ begin
     Result.Sorted := True;
     Result.Duplicates := dupIgnore;
     for i := 0 to High(AHook.Inputs) do
-      ResolveInputExpression(AHook, AProjectRoot, AHook.Inputs[i], Result);
+      ResolveInputExpression(AHook, AProjectRoot, AHook.Inputs[i], Result, AAllowMissing);
   except
     Result.Free;
     raise;
@@ -1094,6 +1101,7 @@ var
   ChildFailed: Boolean;
   ProcessOptions: TLWPTProcessRunOptions;
   ProcessRunner: TLWPTDuplexProcessRunner;
+  Tree: TLWPTProcessTree;
 begin
   ProcessRunner := nil;
   ChildFailed := True;
@@ -1113,9 +1121,19 @@ begin
           CapturedError)
       else
       begin
-        ExecuteUnmanagedProcess(P);
-        P.WaitOnExit;
-        Result := NormalisedExitCode(P);
+        Tree := nil;
+        try
+          if Watching then
+          begin
+            Tree := TLWPTProcessTree.Create(P);
+            Tree.Execute;
+          end
+          else ExecuteUnmanagedProcess(P);
+          P.WaitOnExit;
+          Result := NormalisedExitCode(P);
+        finally
+          Tree.Free;
+        end;
       end;
       ChildFailed := Result <> 0;
     finally

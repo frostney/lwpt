@@ -14,7 +14,9 @@ uses
   LWPT.BuildRequest,
   LWPT.CompilerRegistry,
   LWPT.Core,
-  LWPT.Manifest;
+  LWPT.GitIgnore,
+  LWPT.Manifest,
+  LWPT.TestReport;
 
 type
   TLWPTTestClaimOrder = array of Integer;
@@ -37,6 +39,13 @@ function CmdTest(const AManifestPath: string;
   const ACompilerHost: TLWPTCompilerHost;
   const AUseCache: Boolean = True; const AReportPath: string = '';
   const APriorities: TStrings = nil): Integer; overload;
+{ Watch prepares the destination before selection. The same report
+  retains that snapshot until the cycle publishes its result. }
+function RunTestsWithReport(const AManifestPath: string;
+  const AJobs, ABail: Integer; const AVerbose, AInventory: Boolean;
+  const ASelectors: TStrings; const ACompilerHost: TLWPTCompilerHost;
+  const AUseCache: Boolean; const AReport: TLWPTTestReport;
+  const APriorities: TStrings): Integer;
 
 function ListTests(const AManifestPath: string;
   const ASelectors: TStrings; const AJSON: Boolean): Integer;
@@ -44,6 +53,9 @@ function ListTests(const AManifestPath: string;
 procedure ChooseRunnableTests(const AManifest: TManifest; const AProjectRoot: string;
   const ASelectors: TStrings; const ADiscovered, ATests: TStringList);
 function TestUnitPaths(const AManifest: TManifest): TStringArray;
+function TestDiscoveryExcludesDirectory(const AName: string): Boolean;
+function TestDiscoveryRoots(const AManifest: TManifest; const AProjectRoot: string;
+  const AIgnore: TLWPTGitIgnore): TStringArray;
 
 implementation
 
@@ -60,7 +72,6 @@ uses
   LWPT.Command.Common,
   LWPT.Command.Selection,
   LWPT.CompilerDriver,
-  LWPT.GitIgnore,
   LWPT.Observability,
   LWPT.ProcessRunner,
   LWPT.ProcessTree,
@@ -68,22 +79,10 @@ uses
   LWPT.ProgressReporter,
   LWPT.TestArtifactSet,
   LWPT.TestInventory,
-  LWPT.TestReport,
+  LWPT.WatchState,
   LWPT.WorkerBudget,
   Platform,
   TestingPascalLibrary.Protocol;
-
-const
-  PhaseManifest = 'manifest';
-  PhaseSelection = 'selection';
-  PhaseSetup = 'setup';
-  PhasePretest = 'pretest';
-  PhaseInventory = 'inventory';
-  PhaseStaging = 'staging';
-  PhaseScheduler = 'scheduler';
-  PhaseResults = 'results';
-  PhasePosttest = 'posttest';
-  PhaseCleanup = 'cleanup';
 
 function TestTargetIsHost(const ATarget: TLWPTTarget): Boolean;
 begin
@@ -235,7 +234,7 @@ type
   end;
 
 { Standard set of directories the discovery walks must NOT descend into. }
-function IsExcludedDir(const AName: string): Boolean; inline;
+function TestDiscoveryExcludesDirectory(const AName: string): Boolean; inline;
 begin
   Result := (AName = LWPT_DIR) or (AName = 'build') or (AName = '.git');
 end;
@@ -271,7 +270,7 @@ var
     Path := Base + AName;
     if (AAttr and faDirectory) <> 0 then
     begin
-      if not IsExcludedDir(AName)
+      if not TestDiscoveryExcludesDirectory(AName)
          and not AIgnore.IsNestedRepository(Path)
          and not AIgnore.IsIgnored(Path, True) then
         CollectTestFiles(Path, AList, AIgnore);
@@ -484,6 +483,8 @@ begin
       Index := -1;
     end;
   except
+    on E: ELWPTWatchCancelled do
+      FScheduler.CompleteJob(Index, tjsCancelled);
     on E: Exception do
       FScheduler.AbortWithError(Index, E.Message);
   end;
@@ -855,7 +856,7 @@ begin
   AIndex := -1;
   EnterCriticalSection(FCriticalSection);
   try
-    if FCancelled then Exit;
+    if FCancelled or WatchCancelled then Exit;
     while FNextIndex <= High(FJobs) do
     begin
       if Length(FClaimOrder) = 0 then AIndex := FNextIndex
@@ -895,7 +896,7 @@ begin
   Result := False;
   EnterCriticalSection(FCriticalSection);
   try
-    if FCancelled then Exit;
+    if FCancelled or WatchCancelled then Exit;
     FJobs[AIndex].ActiveProcessRunner := AProcessRunner;
     try
       AProcessRunner.Start(AOptions);
@@ -955,7 +956,8 @@ procedure TTestScheduler.SetJobStage(const AIndex: Integer;
 begin
   EnterCriticalSection(FCriticalSection);
   try
-    if FCancelled then
+    if FJobs[AIndex].Status = tjsWorkerError then Exit;
+    if FCancelled or WatchCancelled then
       FJobs[AIndex].Status := tjsCancelled
     else
     begin
@@ -1005,6 +1007,7 @@ var
   procedure RecordCancellationFailure(const AIndex: Integer;
     const AMessage: string);
   begin
+    RecordWatchCleanupFailure(AMessage);
     { BeginCancel can fail after forwarding termination. CompleteCancel must
       still run for that runner, but a secondary reap error must not replace
       the first failure that explains why cancellation became unhealthy. }
@@ -1050,6 +1053,12 @@ procedure TTestScheduler.FailJob(const AIndex: Integer;
 begin
   EnterCriticalSection(FCriticalSection);
   try
+    if FJobs[AIndex].Status = tjsWorkerError then Exit;
+    if WatchCancelled then
+    begin
+      FJobs[AIndex].Status := tjsCancelled;
+      Exit;
+    end;
     FJobs[AIndex].Status := AStatus;
     { A compiler driver can report a semantic failure after its process exits
       successfully, for example when the requested artifact is missing. Failed
@@ -1099,7 +1108,7 @@ function TTestScheduler.IsCancelled: Boolean;
 begin
   EnterCriticalSection(FCriticalSection);
   try
-    Result := FCancelled;
+    Result := FCancelled or WatchCancelled;
   finally
     LeaveCriticalSection(FCriticalSection);
   end;
@@ -1714,6 +1723,7 @@ var
   JobState: TLWPTJobState;
 begin
   if AEvent.RunVoided then CancelReason := 'run void: inputs changed'
+  else if WatchCancelled then CancelReason := 'watch cycle cancelled'
   else CancelReason := 'bail threshold reached';
   LogReference := FSession.JobLogReference(
     ObservabilityTestIdentityNamespace + AEvent.Source);
@@ -1822,6 +1832,16 @@ begin
   end;
   try
     repeat
+      if WatchCancelled then
+      begin
+        EnterCriticalSection(FCriticalSection);
+        try
+          if not FCancelled then CancelPendingAndActiveLocked;
+        finally
+          LeaveCriticalSection(FCriticalSection);
+        end;
+        Break;
+      end;
       while NextProgressEvent(Event) do
         if not FInventory then PrintProgressEvent(Event);
       if AllJobsTerminal then Break;
@@ -1865,6 +1885,7 @@ begin
   ACancelled := 0;
   AVoided := 0;
   if FVoidedInput <> '' then CancelReason := 'run void: inputs changed'
+  else if WatchCancelled then CancelReason := 'watch cycle cancelled'
   else CancelReason := 'bail threshold reached';
   for i := 0 to High(FJobs) do
   begin
@@ -2121,7 +2142,7 @@ begin
   Current := ExcludeTrailingPathDelimiter(AUnitRoot);
   while (Current <> '') and not PathContains(Current, AProjectRoot) do
   begin
-    if IsExcludedDir(ExtractFileName(Current)) then Exit(False);
+    if TestDiscoveryExcludesDirectory(ExtractFileName(Current)) then Exit(False);
     Parent := ExtractFileDir(Current);
     if Parent = Current then Break;
     Current := Parent;
@@ -2130,6 +2151,25 @@ begin
     a repository inside our worktree before consulting its ignore files. }
   Result := not AIgnore.FindNestedRepository(AUnitRoot, Repository)
     and not AIgnore.IsIgnored(AUnitRoot, True);
+end;
+
+function TestDiscoveryRoots(const AManifest: TManifest; const AProjectRoot: string;
+  const AIgnore: TLWPTGitIgnore): TStringArray;
+var
+  Count, I: Integer;
+  UnitRoot: string;
+begin
+  Result := nil;
+  SetLength(Result, Length(AManifest.Units));
+  Count := 0;
+  for I := 0 to High(AManifest.Units) do
+  begin
+    UnitRoot := ResolveProjectPath(AProjectRoot, AManifest.Units[I]);
+    if not CanWalkUnitRoot(AProjectRoot, UnitRoot, AIgnore) then Continue;
+    Result[Count] := UnitRoot;
+    Inc(Count);
+  end;
+  SetLength(Result, Count);
 end;
 
 procedure ChooseTests(const AManifest: TManifest; const AProjectRoot: string;
@@ -2146,12 +2186,8 @@ begin
       A declared sibling unit directory still needs its own walk. }
     ADiscovered.CaseSensitive := True;
     CollectTestFiles(AProjectRoot, ADiscovered, Ignore);
-    for i := 0 to High(AManifest.Units) do
-    begin
-      UnitRoot := ResolveProjectPath(AProjectRoot, AManifest.Units[i]);
-      if CanWalkUnitRoot(AProjectRoot, UnitRoot, Ignore) then
-        CollectTestFiles(UnitRoot, ADiscovered, Ignore);
-    end;
+    for UnitRoot in TestDiscoveryRoots(AManifest, AProjectRoot, Ignore) do
+      CollectTestFiles(UnitRoot, ADiscovered, Ignore);
     ADiscovered.CustomSort(@TreeHashPathCompare);
     for i := ADiscovered.Count - 1 downto 1 do
       if ADiscovered[i] = ADiscovered[i - 1] then ADiscovered.Delete(i);
@@ -2206,6 +2242,7 @@ begin
   FilePage := DefaultFileSystemCodePage;
   RTLPage := DefaultRTLFileSystemCodePage;
   Choices := TStringList.Create;
+  LockWatchEncoding;
   try
     SetMultiByteConversionCodePage(CP_UTF8);
     SetMultiByteFileSystemCodePage(CP_UTF8);
@@ -2221,6 +2258,7 @@ begin
     SetMultiByteRTLFileSystemCodePage(RTLPage);
     SetMultiByteFileSystemCodePage(FilePage);
     SetMultiByteConversionCodePage(AnsiPage);
+    UnlockWatchEncoding;
     Choices.Free;
   end;
   for i := 0 to High(Selected) do
@@ -2317,7 +2355,7 @@ var
     WarningIndex: Integer;
   begin
     AReport.Phase := PhasePosttest;
-    if not AInventory then
+    if not AInventory and not WatchCancelled then
       RunHooks('posttest', Man.PostTest, ProjectRoot, ResolveTmpDir(Man), Session.SessionRoot);
     AReport.Phase := PhaseCleanup;
     Session.Finish(ASuccess, ADetail);
@@ -2339,6 +2377,7 @@ begin
   Tests := nil;
   Cache := nil;
   CacheContext := Default(TLWPTTestCacheContext);
+  CacheContext.UseCache := AUseCache;
   try
     try
       Result := 1;
@@ -2391,6 +2430,7 @@ begin
           AReport.Phase := PhasePretest;
           RunHooks('pretest', Man.PreTest, ProjectRoot, ResolveTmpDir(Man), Session.SessionRoot);
           AReport.Phase := PhaseSetup;
+          if Length(Man.PreTest) > 0 then RefreshWatchInputs(CacheContext.UseCache);
         end;
 
     ModulesRoot := ResolveModulesDir(Man);
@@ -2436,7 +2476,6 @@ begin
         Exit;
       end;
 
-      CacheContext.UseCache := AUseCache;
       CacheContext.ManifestPath := ExpandFileName(AManifestPath);
       CacheContext.ManifestContentHash := ManifestContentHash;
       CacheContext.ConfigurationPath := ResolveCfgFile(Man);
@@ -2456,7 +2495,7 @@ begin
       for i := 0 to High(Man.Workspaces) do
         CacheContext.WorkspacePaths[i] := NeutralProjectPath(ProjectRoot,
           Man.Workspaces[i].Path);
-      if AUseCache then
+      if CacheContext.UseCache then
         try
           Cache := TLWPTBuildCache.CreateDefault;
         except
@@ -2488,6 +2527,7 @@ begin
         CompilerDriver, CacheContext);
       try
         Scheduler.Prioritize(APriorities);
+        MarkWatchReady;
         if not AInventory then
           WriteLn('effective workers: ', Scheduler.EffectiveWorkerCount);
         try
@@ -2512,7 +2552,7 @@ begin
             'after this test run started (', VoidedInput, '); its results ',
             'are void; rerun ', PROGRAM_NAME, ' test');
         AReport.Phase := PhaseInventory;
-        Scheduler.ValidateInventory(ProjectRoot);
+        if not WatchCancelled then Scheduler.ValidateInventory(ProjectRoot);
         AReport.Phase := PhaseResults;
         if AInventory then
         begin
@@ -2530,7 +2570,7 @@ begin
       end;
 
       if (Failed = 0) and (CompileFailed = 0) and (Cancelled = 0)
-         and (Voided = 0) and (VoidedInput = '') then
+         and (Voided = 0) and (VoidedInput = '') and not WatchCancelled then
         Result := 0
       else
         Result := 1;
@@ -2544,7 +2584,7 @@ begin
     except
       on E: Exception do
       begin
-        Inc(Failed);
+        if not WatchCancelled then Inc(Failed);
         raise;
       end;
     end;
@@ -2561,6 +2601,26 @@ begin
   end;
 end;
 
+function RunTestsWithReport(const AManifestPath: string;
+  const AJobs, ABail: Integer; const AVerbose, AInventory: Boolean;
+  const ASelectors: TStrings; const ACompilerHost: TLWPTCompilerHost;
+  const AUseCache: Boolean; const AReport: TLWPTTestReport;
+  const APriorities: TStrings): Integer;
+begin
+  try
+    Result := RunTests(AManifestPath, AJobs, ABail, AVerbose, AInventory,
+      ASelectors, ACompilerHost, AUseCache, AReport, APriorities);
+  except
+    on E: Exception do
+    begin
+      if E is ELWPTTestInventoryError then AReport.Phase := PhaseInventory;
+      AReport.PublishError;
+      raise;
+    end;
+  end;
+  AReport.Publish(Result);
+end;
+
 function CmdTest(const AManifestPath: string;
   const AJobs, ABail: Integer; const AVerbose, AInventory: Boolean;
   const ASelectors: TStrings;
@@ -2571,25 +2631,8 @@ var
 begin
   Report := TLWPTTestReport.Create(AReportPath);
   try
-    try
-      Result := RunTests(AManifestPath, AJobs, ABail, AVerbose, AInventory,
-        ASelectors, ACompilerHost, AUseCache, Report, APriorities);
-    except
-      on E: Exception do
-      begin
-        if E is ELWPTTestInventoryError then Report.ErrorPhase := PhaseInventory
-        else Report.ErrorPhase := Report.Phase;
-        try
-          Report.Publish(1);
-        except
-          on Secondary: Exception do
-            WriteLn(ErrOutput, PROGRAM_NAME, ' test: cannot write report: ',
-              Secondary.Message);
-        end;
-        raise;
-      end;
-    end;
-    Report.Publish(Result);
+    Result := RunTestsWithReport(AManifestPath, AJobs, ABail, AVerbose, AInventory,
+      ASelectors, ACompilerHost, AUseCache, Report, APriorities);
   finally
     Report.Free;
   end;

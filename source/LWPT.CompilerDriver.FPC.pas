@@ -65,6 +65,8 @@ type
       TLWPTBuildResult; override;
   end;
 
+function MatchesFPCTarget(const ARequested: TLWPTTarget;
+  const AActualOS, AActualProcessor: string): Boolean;
 function FPCOperatingSystemName(const ATarget: TLWPTTarget): string;
 function CreateFPCBuildRequest(const ASource, AArtifact: string;
   const ADriver: TLWPTCompilerDriver): TLWPTBuildRequest;
@@ -231,6 +233,13 @@ begin
   else if (ATarget.Architecture = FPC_PROCESSOR_X86_64)
      or (ATarget.Architecture = FPC_PROCESSOR_AARCH64) then
     Result := AActual = FPC_OS_WIN64;
+end;
+
+function MatchesFPCTarget(const ARequested: TLWPTTarget;
+  const AActualOS, AActualProcessor: string): Boolean;
+begin
+  Result := EquivalentOperatingSystem(ARequested, AActualOS)
+    and EquivalentProcessor(ARequested.Architecture, AActualProcessor);
 end;
 
 function FPCOperatingSystemName(const ATarget: TLWPTTarget): string;
@@ -985,9 +994,8 @@ begin
         BuildIdentity := FDefaultBuildIdentity;
         ActualOperatingSystem := FDefaultTarget.OS;
         ActualProcessor := FDefaultTarget.Architecture;
-        TargetSatisfied :=
-          EquivalentOperatingSystem(ATarget, ActualOperatingSystem)
-          and EquivalentProcessor(ATarget.Architecture, ActualProcessor);
+        TargetSatisfied := MatchesFPCTarget(ATarget, ActualOperatingSystem,
+          ActualProcessor);
       end
       else
       begin
@@ -997,8 +1005,7 @@ begin
           TargetSatisfied := (ExitCode = 0)
             and ParseProbeOutput(Output, Version, ActualOperatingSystem,
               ActualProcessor, BuildIdentity)
-            and EquivalentOperatingSystem(ATarget, ActualOperatingSystem)
-            and EquivalentProcessor(ATarget.Architecture, ActualProcessor);
+            and MatchesFPCTarget(ATarget, ActualOperatingSystem, ActualProcessor);
         except
           on E: Exception do TargetSatisfied := False;
         end;
@@ -1017,9 +1024,8 @@ begin
           ErrorMessage := 'probe via "' + FExecutableName
             + '" returned incomplete capability output: '
             + FirstOutputLine(Output)
-        else if not EquivalentOperatingSystem(ATarget,
-          ActualOperatingSystem) or not EquivalentProcessor(
-          ATarget.Architecture, ActualProcessor) then
+        else if not MatchesFPCTarget(ATarget, ActualOperatingSystem,
+          ActualProcessor) then
           ErrorMessage := 'probe via "' + FExecutableName + '" returned target "'
             + ActualOperatingSystem + '/' + ActualProcessor + '"';
       except

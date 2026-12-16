@@ -125,6 +125,7 @@ type
     procedure SetupTests; override;
     procedure TestProbeCachesPerTargetAndRefreshesOnDemand;
     procedure TestProbeRecordsCompilerBuildIdentity;
+    procedure TestTargetAliases;
     procedure TestProbeDispatchesOperatingSystemAndMapsWindows;
     procedure TestBareProbeSatisfactionLeavesDispatchOut;
     procedure TestDefaultBuildRequestUsesBareProbeTarget;
@@ -543,6 +544,25 @@ begin
   finally
     Driver.Free;
   end;
+end;
+
+procedure TLWPTFPCCompilerDriverTests.TestTargetAliases;
+var
+  Host: TLWPTTarget;
+begin
+  Host := Default(TLWPTTarget);
+  Host.OS := 'windows';
+  Host.Architecture := 'x86';
+  Expect<Boolean>(MatchesFPCTarget(Host, 'win32', 'i386')).ToBe(True);
+  Expect<Boolean>(MatchesFPCTarget(Host, 'win64', 'i386')).ToBe(False);
+  Host.Architecture := 'x86_64';
+  Expect<Boolean>(MatchesFPCTarget(Host, 'win64', 'x86_64')).ToBe(True);
+  Expect<Boolean>(MatchesFPCTarget(Host, 'win32', 'i386')).ToBe(False);
+  Expect<Boolean>(MatchesFPCTarget(Host, 'win32', 'x86_64')).ToBe(False);
+  Expect<Boolean>(MatchesFPCTarget(Host, 'linux', 'x86_64')).ToBe(False);
+  Host.Architecture := 'aarch64';
+  Expect<Boolean>(MatchesFPCTarget(Host, 'win64', 'aarch64')).ToBe(True);
+  Expect<Boolean>(MatchesFPCTarget(Host, 'win64', 'x86_64')).ToBe(False);
 end;
 
 procedure TLWPTFPCCompilerDriverTests.
@@ -1464,6 +1484,8 @@ begin
     TestProbeCachesPerTargetAndRefreshesOnDemand);
   Test('capability probes record the compiler build identity',
     TestProbeRecordsCompilerBuildIdentity);
+  Test('compiler target aliases keep the Windows architecture exact',
+    TestTargetAliases);
   Test('capability probes dispatch operating systems and map Windows',
     TestProbeDispatchesOperatingSystemAndMapsWindows);
   Test('a satisfying bare probe leaves dispatch flags out',

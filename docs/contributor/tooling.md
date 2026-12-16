@@ -17,12 +17,13 @@ Pinned tool versions, environment variables, lint/format/test commands, OpenSSL 
   below the resolved project-owned build-session root; only a successful,
   revalidated build
   result is atomically published to its manifest output.
-- **Every resolved subcommand reports completion.** A status-aware elapsed-time
+- **One-shot commands report completion.** A status-aware elapsed-time
   line is written to stderr after ordinary success or failure diagnostics.
   Every command also inherits long-only `--silent` for final-result-only use;
   silent success writes its sole completion line to stdout (or, for
   `registry publish` and `registry issue-token`, their one outcome line
-  instead), and neither mode changes the command's exit code.
+  instead). Watch mode reports each cycle. Neither output mode changes the
+  command's exit code.
 - **Local Win32 iteration is cached.** On the maintainer Mac,
   [`.github/ci/windows-wine/run.sh`](../../.github/ci/windows-wine/run.sh)
   uses OrbStack's Docker engine to cross-compile i386-win32 and run bounded
@@ -72,7 +73,12 @@ and deployment decisions.
 
 ## Command completion timing
 
-Every registered subcommand invocation ends with one status-aware line.
+[Watch mode](../user/build-system.md#watch-a-project) reports each cycle on
+stdout and skips the final timing line. With `--silent` it retains one
+result per cycle on stdout, including failures and cancellations, and
+replays bounded failure diagnostics on stderr.
+
+Each one-shot subcommand invocation ends with one status-aware line.
 Ordinary successful and failed completion are written to stderr, with failure
 following its diagnostics:
 
@@ -91,7 +97,7 @@ payload ownership are documented in the
 [architecture guide](./architecture.md#output-and-observability-boundary).
 
 Every registered subcommand also inherits the long-only `--silent` flag after
-the command name. Silent success suppresses progress, summaries, and successful
+the command name. For one-shot commands, silent success suppresses progress, summaries and successful
 child output and writes exactly the final completion line to stdout. The
 exception is a command whose result is a single outcome line: silent
 `registry publish` writes only its `published ...` or `already published ...`
@@ -372,6 +378,15 @@ Any other locking error is reported with its code. In the refused cases that nam
 Within one process, `fcntl` record locks are released when any descriptor of the file is closed. A process therefore registers an install-lock path before opening it, refuses a second acquisition of a path it holds, and reads and writes the owner record only through the locked descriptor; a failing contender reads the holder's record through a read-only open.
 
 Before publication, old committed paths are copied and content-validated below one pending transaction directory in `.lwpt/tmp/`; they are not removed merely to create a backup. Paths the transaction prunes, such as an archive the new lock replaces ([ADR-0054](../adr/0054-install-prunes-replaced-archives.md)), are retained there the same way before they are removed. Retention preserves the exact object type, including raw symlink or junction target data instead of copying through links. Successful publication writes a committed marker before discarding those copies. After a crash, `lwpt repair` takes over the dead owner's install lock and, while it holds it, restores every pending entry before its ordinary tmp sweep. Rollback validates backups before touching the current path, catches each restore exception independently, attempts all later restores, retains failed evidence, and reports aggregate failures alongside the original error. Frozen verification neither performs recovery nor cleans tmp, keeping failure paths read-only for lockfile, cfg, and modules state.
+
+## Repeated builds and tests
+
+Use [watch mode](../user/build-system.md#watch-a-project) during editing.
+Each cycle owns an ordinary build or test invocation. Worker limits still
+apply. A cancelled cycle drains its workers and releases their leases
+before starting the next invocation. The watcher keeps its snapshots in
+memory. Repeated runs can leave the same session logs as one-shot runs.
+Stop the watch before using `lwpt repair` to clear old diagnostics.
 
 ## Build sessions and publication
 

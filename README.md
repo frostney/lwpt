@@ -17,9 +17,11 @@ lwpt build --list   inspect entries and prerequisites before setup   [--json]
 lwpt deps      trace Pascal units and includes   <entry|test|file>... [--define NAME] [--json]
 lwpt affected  explain compiler readers and suggested targets   --changed src/main.pas [--json]
 lwpt build app --run -- --port 8080    build and run one host executable
+lwpt build app --watch       rebuild the selected graph after a save
 lwpt format    format identifiers and whitespace   [--check]
 lwpt duplication report manifest-scoped Pascal token clones   [--json]
 lwpt test      discover, compile and run *.Test.pas files   [--jobs N] [--bail N]
+lwpt test --watch            run the selection again after a save
 lwpt test --list    inspect selected test programs before setup   [--json]
 lwpt test --report <file>    save command status, jobs and failed paths as JSON
 lwpt repair    recover project and shared-cache residue, and upgrade a v3 lockfile to v4
@@ -324,7 +326,10 @@ Use `lwpt test --report build/results.json` to keep a [machine-readable
 result](docs/user/build-system.md#save-test-results) alongside terminal output.
 
 Every subcommand accepts a long-only `--silent` option after the command name.
-On success it suppresses progress and child output and prints only the final
+In [watch mode](docs/user/build-system.md#watch-a-project) it prints one result
+per cycle on stdout and sends retained failure diagnostics to stderr. Watch
+mode skips the final timing line. For one-shot commands, silent success
+suppresses progress and child output and prints only the final
 `lwpt <command>: completed in ...` line on stdout. The exception is a command
 whose result is a single outcome line: silent `registry publish` writes only its
 `published ...` or `already published ...` line, and silent `registry
