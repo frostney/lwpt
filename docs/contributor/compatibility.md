@@ -33,6 +33,12 @@
   file. Follow the linked layout rules when using plain FPC. If you keep
   a generated `AGENTS.md` region, regenerate it with `lwpt agents` and
   review the change. Keep hand-written instructions outside that region.
+- [ADR-0052](../adr/0052-lockfile-schema-v4-framed-tree-digest.md#6-zero-install)
+  describes what changes in the lock schema alone. The same repair also
+  regenerates compiler paths with the installed LWPT version. Old writers
+  put `@lwpt.cfg` in the header even for a custom `cfg-file`. Commit the
+  updated response file even when only that comment changes. Frozen
+  verification checks it and the referenced variant generation.
 - Keep a single visible provider for each unit and include name on the
   chosen target. Plain FPC and the LWPT build driver can resolve duplicate
   project units in different orders. Use the

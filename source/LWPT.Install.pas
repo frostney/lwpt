@@ -7371,7 +7371,7 @@ begin
       WriteLn('repair: upgraded ', LWPT.Core.LOCKFILE, ' from schema v',
         LOCKFILE_SCHEMA_V3, ' to v', LOCKFILE_SCHEMA_VERSION, ' (',
         Length(Resolved), ' packages, versions unchanged) and wrote ',
-        CfgPath, '; commit ', LWPT.Core.LOCKFILE)
+        CfgPath, '. Please ', UpgradeCommitAdvice('`' + ResolveCfgFile(Man) + '`'))
     else if Offline then
       WriteLn('[offline] restored ', Length(Resolved),
         ' packages and wrote ', CfgPath, '; ', LWPT.Core.LOCKFILE,

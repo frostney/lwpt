@@ -469,7 +469,11 @@ from. Upgrade in this order, in one commit:
    ([ADR-0054](../adr/0054-install-prunes-replaced-archives.md)).
 4. Run `lwpt install --frozen`, and `lwpt agents` if the project keeps the
    generated `AGENTS.md` block, then commit `lwpt.toml`, `lwpt.lock`,
-   `lwpt.cfg`, and `.lwpt/`.
+   the configured FPC response file (`lwpt.cfg` unless `cfg-file`
+   selects another path), and `.lwpt/`. Include any new generation under
+   `.lwpt/variants/` referenced by the file. Even a comment can change.
+   Older releases wrote the default filename into custom response files,
+   and frozen verification checks the generated header too.
 
 If the manifest was already changed, or an archive the lock names was
 deleted, `lwpt repair` stops before its cache maintenance and names the
