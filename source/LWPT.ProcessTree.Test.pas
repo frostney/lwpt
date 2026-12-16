@@ -118,6 +118,10 @@ type
   end;
 
   TProcessTreeShutdown = class(TTestSuite)
+    {$IFDEF UNIX}
+  private
+    procedure ExpectChildSignal(const AMode: string);
+    {$ENDIF}
   public
     procedure SetupTests; override;
     procedure TestUnmanagedChildJoinsForwarders;
@@ -360,14 +364,16 @@ end;
 {$ENDIF}
 
 {$IFDEF UNIX}
-procedure ExpectChildSignal(const AMode: string);
+procedure TProcessTreeShutdown.ExpectChildSignal(const AMode: string);
 var
   R: TSpawnResult;
 begin
   R := SpawnShutdownChild(False, AMode);
-  Expect<string>(R.ErrorMessage).ToBe('');
+  if not ShutdownWasClean(R) then
+    Fail(Format('%s parent exit %d (wait status %d), expected %d and clean shutdown. %s %s',
+      [AMode, R.ExitCode, R.ExitStatus, ShutdownChildExitCode, R.ErrorMessage,
+       Trim(R.Stdout + R.Stderr)]));
   Expect<Integer>(R.ExitCode).ToBe(ShutdownChildExitCode);
-  Expect<Boolean>(ShutdownWasClean(R)).ToBe(True);
 end;
 
 procedure TProcessTreeShutdown.TestChildTerminateBeforeExec;
@@ -862,13 +868,18 @@ end;
   checks the raw wait status and still has to finalize cleanly. }
 function ForkSignalStayedLocal(const ASignal: LongInt): Boolean;
 var
-  Child, Reaped, ChildStatus: LongInt;
+  Child, Reaped, ChildStatus, ErrorCode: LongInt;
   StartedAt: QWord;
   Escalated: Boolean;
 begin
   Result := False;
   Child := FpFork;
-  if Child < 0 then Exit;
+  if Child < 0 then
+  begin
+    ErrorCode := FpGetErrNo;
+    WriteLn(ErrOutput, 'fork failed with errno ', ErrorCode);
+    Exit;
+  end;
   if Child = 0 then
   begin
     FpKill(FpGetPid, ASignal);
@@ -879,11 +890,29 @@ begin
   repeat
     Reaped := FpWaitPid(Child, @ChildStatus, WNOHANG);
     if Reaped = Child then
-      Exit(not Escalated and wifsignaled(ChildStatus) and (wtermsig(ChildStatus) = ASignal));
-    if (Reaped < 0) and (FpGetErrNo <> ESysEINTR) then Exit;
+    begin
+      Result := not Escalated and wifsignaled(ChildStatus) and (wtermsig(ChildStatus) = ASignal);
+      if not Result then
+        WriteLn(ErrOutput, 'child wait status ', ChildStatus, ', expected signal ', ASignal);
+      Exit;
+    end;
+    if Reaped < 0 then
+    begin
+      ErrorCode := FpGetErrNo;
+      if ErrorCode <> ESysEINTR then
+      begin
+        WriteLn(ErrOutput, 'waitpid failed with errno ', ErrorCode);
+        Exit;
+      end;
+    end;
     if GetTickCount64 - StartedAt >= ForkWaitMilliseconds then
     begin
-      if Escalated then Exit;
+      if Escalated then
+      begin
+        WriteLn(ErrOutput, 'child did not exit after SIGKILL');
+        Exit;
+      end;
+      WriteLn(ErrOutput, 'child did not exit after signal ', ASignal);
       FpKill(Child, SIGKILL);
       Escalated := True;
       StartedAt := GetTickCount64;

@@ -54,16 +54,9 @@ sleep, or traverse the registry. A dedicated thread reads the pipe, holds the
 registry stable, and invokes the ordinary bounded cancellation path for every
 live tree. It then restores that signal's default disposition and sends the
 same signal to the LWPT process, preserving shell-visible SIGINT/SIGTERM
-behavior.
-
-The signal pipe belongs to the process that installs the handlers. A fork
-copies both the pipe and those handlers. The parent can establish the new
-process group and signal it before the child even reaches its fork hook.
-In that interval the handler compares `getpid()` with the recorded owner.
-A child restores the signal's default disposition and raises it locally,
-leaving the parent's pipe untouched ([#527](https://github.com/frostney/lwpt/issues/527)).
-The fork hook resets the dispositions before `exec`, which closes the pipe
-descriptors in the child.
+behavior. The post-fork child hook restores default dispositions before
+`exec`, so children do not inherit LWPT's forwarding policy during the fork
+window; `exec` and close-on-exec finish that separation.
 
 Forwarding is installed only on the `build` and `test` dispatch paths, before
 either command can create a managed tree. Commands such as `--version`, help,

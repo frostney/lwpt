@@ -284,6 +284,25 @@ Justified exceptions go in the program's `ChildWaitAllowlist`, one site per entr
 
 The pass-cases cover bounded `WaitOnExit(N)`, the helpers above, `WNOHANG` polls, parameterless `Terminate`, deadline and escape conditions, `not X.Running`, declarations, comments, and strings that are not fixture source.
 
+### Unix signals between fork and exec
+
+Run `./build/lwpt test source/LWPT.ProcessTree.Test.pas`. The Unix cases
+cover the interval before the child can reset its signal handlers. A
+forked child inherits the parent's signal pipe, even when the descriptors
+close on exec. Forwarding belongs to the process that installed the
+handlers. A child that receives SIGINT or SIGTERM during that interval
+restores the default disposition and raises the signal locally. See
+[ADR 0025](../adr/0025-cascading-process-tree-cancellation.md) for the
+cancellation protocol and [#527](https://github.com/frostney/lwpt/issues/527)
+for the regression.
+
+Each probe signals only the child and checks its raw wait status. The
+parent waits until shutdown to drain its pipe. It must return 42 with
+the clean shutdown marker. A parent exit of 15 or 2 in these probes
+indicates that the child's signal reached the parent's forwarding thread.
+The separate pending-cancellation case signals the parent and expects
+forwarding to run.
+
 ## Simulated crashes
 
 A child that simulates a crash ends through `EndProcessAbruptly(Code)` from `Tests.ProcessSupport`: `_exit` on Unix, `TerminateProcess` on Windows. No exit procedure, unit finalization, or `finally` block runs, and the operating system releases the child's locks, as after a real crash. A child that ends early while it holds an object with a live thread, such as a producer lease and its heartbeat, uses it too.
