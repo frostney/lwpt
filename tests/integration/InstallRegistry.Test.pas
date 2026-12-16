@@ -1288,10 +1288,10 @@ begin
     Window(Registry);
     { The explicit local override must not inherit membership by name. }
     ForceDirectories(CaseRoot + '/project/packages/lib/source');
-    WriteTextFile(CaseRoot + '/project/packages/lib/lwpt.toml',
+    WriteTextFile(CaseRoot + '/project/packages/lib/' + MANIFEST_FILE,
       '[package]'#10 + 'name = "lib"'#10 + 'version = "1.0.0"'#10);
     ForceDirectories(CaseRoot + '/project/vendor/lib/source');
-    WriteTextFile(CaseRoot + '/project/vendor/lib/lwpt.toml',
+    WriteTextFile(CaseRoot + '/project/vendor/lib/' + MANIFEST_FILE,
       '[package]'#10 + 'name = "lib"'#10 + 'version = "1.0.0"'#10
       + '[dependencies]'#10 + 'json = "registry:json"'#10);
     WriteProject(CaseRoot, Declaration('corp', Registry, Origin.BaseURL, []),

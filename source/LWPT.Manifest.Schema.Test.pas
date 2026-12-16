@@ -162,6 +162,12 @@ begin
   CheckDeclaration('simple', dsDependencies);
   CheckDeclaration('filtered', dsDependencies);
   CheckDeclaration('explicit', dsDependencies);
+  Manifest := LoadManifest(WriteManifest('workspace-declarations',
+    '[package]'#10'name = "project"'#10
+    + '[dependencies]'#10'explicit = "workspace:*"'#10
+    + '[workspaces]'#10'include = ["packages/*"]'#10));
+  CheckDeclaration('member', dsUnspecified);
+  CheckDeclaration('explicit', dsDependencies);
 end;
 
 procedure TManifestSchemaTests.TestKnownAndReservedNamesPreserveCaseRules;
