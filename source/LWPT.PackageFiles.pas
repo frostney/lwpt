@@ -302,6 +302,8 @@ var
   Skipped: TFPStringHashTable;
 
   procedure StageLocalFiles;
+  const
+    SkippedPathBucketCount = 1021;
   var
     Hint: TLWPTPackageFilter;
   begin
@@ -321,7 +323,7 @@ var
       end;
       { Compare native names byte for byte, including non-UTF-8 POSIX
         names. The default table allocates 196613 buckets per dependency. }
-      Skipped := TFPStringHashTable.CreateWith(1021, RSHash);
+      Skipped := TFPStringHashTable.CreateWith(SkippedPathBucketCount, RSHash);
       Hint.FSkipped := Skipped;
       CopyDirTree(ASource, ATarget, Hint.CopyContents);
     finally

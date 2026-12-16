@@ -375,14 +375,15 @@ end;
 
 procedure TInstallFrozenSources.TestExactControlFile;
 var
-  Source, Target: string;
+  Source, Target, OtherSpelling: string;
 begin
+  OtherSpelling := '/' + UpperCase(PackageIgnoreFile);
   Source := FScratch + '/case-input';
   Target := FScratch + '/case-output';
   ForceDirectories(Source + '/empty');
-  WriteTextFile(Source + '/.LWPTIGNORE', 'empty/**');
+  WriteTextFile(Source + OtherSpelling, 'empty/**');
   CopyPackageTree(Source, Target, nil, nil, nil, 'sample');
-  Expect<Boolean>(FileExists(Target + '/.LWPTIGNORE')).ToBe(True);
+  Expect<Boolean>(FileExists(Target + OtherSpelling)).ToBe(True);
   Expect<Boolean>(DirectoryExists(Target + '/empty')).ToBe(True);
 end;
 

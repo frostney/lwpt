@@ -963,7 +963,10 @@ begin
     end;
     Result := True;
   except
-    Result := False;
+    { Keep the filter's actionable diagnostic, including the escaped
+      spelling of a selected name that is not valid UTF-8. }
+    on E: EExtractError do raise;
+    else Result := False;
   end;
 end;
 
@@ -1071,7 +1074,11 @@ procedure CopyDirTree(const ASrc, ADst: string;
   const ACopyContents: TLWPTCopyContents = nil);
 
   procedure CopyRec(const ASrcDir, ADstDir, ARelative: string);
-  var Entries: TLWPTDirectoryEntries; i: Integer; S, D, Name: string;
+  var
+    Entries: TLWPTDirectoryEntries;
+    i: Integer;
+    S, D, Name, Relative: string;
+    Copied: Boolean;
   begin
     S := IncludeTrailingPathDelimiter(ASrcDir);
     D := IncludeTrailingPathDelimiter(ADstDir);
@@ -1089,11 +1096,20 @@ procedure CopyDirTree(const ASrc, ADst: string;
             'failed to copy "%s" to "%s"', [S + Name, D + Name]);
       end
       else if (Entries[i].Attr and faDirectory) <> 0 then
-        CopyRec(S + Name, D + Name, ARelative + Name + '/')
-      else if not CopyFileData(S + Name, D + Name, ARelative + Name,
-        ACopyContents) then
-        raise EExtractError.CreateFmt(
-          'failed to copy "%s" to "%s"', [S + Name, D + Name]);
+      begin
+        if Assigned(ACopyContents) then Relative := ARelative + Name + '/'
+        else Relative := '';
+        CopyRec(S + Name, D + Name, Relative);
+      end
+      else
+      begin
+        if Assigned(ACopyContents) then
+          Copied := CopyFileData(S + Name, D + Name, ARelative + Name, ACopyContents)
+        else Copied := CopyFileContent(S + Name, D + Name);
+        if not Copied then
+          raise EExtractError.CreateFmt(
+            'failed to copy "%s" to "%s"', [S + Name, D + Name]);
+      end;
     end;
   end;
 
