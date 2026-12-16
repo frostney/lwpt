@@ -89,6 +89,8 @@ const
   OK_RESPONSE = 'HTTP/1.1 200 OK'#13#10'Content-Length: 2'#13#10 +
     'Connection: close'#13#10#13#10 + RESPONSE_BODY;
   STEP_TIMEOUT_MILLISECONDS = 10000;
+  OPENING_BUDGET_MS = 1200;
+  DELAYED_BYTES = 192 * 1024;
   SERVER_JOIN_MILLISECONDS = 15000;
   RECEIVE_CHUNK_SIZE = 4096;
   FAILED_SERVER_CONSTRUCTION_PROBE = '--failed-server-construction-probe';
@@ -97,8 +99,12 @@ const
   CHILD_CLEANUP_TIMEOUT_MILLISECONDS = 2000;
 
 type
+  TLoopbackTiming = (ltNormal, ltSilent, ltSplitReply, ltInterruptedWrite);
+  TClientTiming = (ctRequest, ctBounded, ctHandshakeOnly, ctBlocking);
+
   TServedConnection = record
     HandshakeSucceeded: Boolean;
+    ReplySplitAt: QWord;
     Error: string;
   end;
 
@@ -114,6 +120,7 @@ type
     FResults: array of TServedConnection;
     FServed: Integer;
     FStarted: Boolean;
+    FTiming: TLoopbackTiming;
     procedure Flush(const ASocket: TSocket;
       var AConnection: TTransportSecurityConnection);
     function Receive(const ASocket: TSocket;
@@ -125,7 +132,8 @@ type
     constructor Create(const APkcs12Path: string;
       const AValidation: TTransportSecurityServerIdentityValidation;
       const AResponses: array of AnsiString;
-      const ARequireClientCertificate: Boolean = False);
+      const ARequireClientCertificate: Boolean = False;
+      const ATiming: TLoopbackTiming = ltNormal);
     destructor Destroy; override;
     procedure Join;
     procedure WaitServed(const ACount: Integer);
@@ -138,6 +146,13 @@ type
   public
     procedure SetupTests; override;
     procedure TestFailedServerConstructionReportsError;
+    procedure TestSilentHandshake;
+    procedure TestBoundedOpeningExchange;
+    procedure TestClearedHandshakeDeadline;
+    {$IFDEF UNIX}
+    procedure TestInterruptedBlockingSession;
+    procedure TestInterruptedRequestDeadline;
+    {$ENDIF}
     procedure TestAnchorsOnlyVerifiesConfiguredCA;
     procedure TestAnchorsOnlyRejectsUnrelatedCA;
     procedure TestAnchorsOnlyNeverFetchesUnreachableURLs;
@@ -457,13 +472,14 @@ end;
 constructor TLoopbackTLSServer.Create(const APkcs12Path: string;
   const AValidation: TTransportSecurityServerIdentityValidation;
   const AResponses: array of AnsiString;
-  const ARequireClientCertificate: Boolean);
+  const ARequireClientCertificate: Boolean; const ATiming: TLoopbackTiming);
 var
   I: Integer;
 begin
   FListenSocket := INVALID_TEST_SOCKET;
   inherited Create(True);
   FreeOnTerminate := False;
+  FTiming := ATiming;
   FClientAnchors := nil;
   if ARequireClientCertificate then
     FClientAnchors := LoadFileBytes(CLIENT_ROOT_PATH);
@@ -572,6 +588,7 @@ procedure TLoopbackTLSServer.ServeOne(const ASocket: TSocket;
   const AIndex: Integer);
 var
   Buffer: array[0..1023] of Byte;
+  Ciphertext: Pointer;
   Chunk: AnsiString;
   Connection: TTransportSecurityConnection;
   Deadline: QWord;
@@ -582,6 +599,15 @@ var
 begin
   FillChar(Connection, SizeOf(Connection), 0);
   Deadline := GetTickCount64 + STEP_TIMEOUT_MILLISECONDS;
+  if FTiming = ltSilent then
+  begin
+    { Bound the negative case even if the client never times out. }
+    while not Terminated and (GetTickCount64 < Deadline) do
+      Sleep(5);
+    Exit;
+  end;
+  if FTiming in [ltSplitReply, ltInterruptedWrite] then
+    Sleep(100);
   BeginTransportSecurityServer(Connection, FContext);
   try
     if Length(FClientAnchors) > 0 then
@@ -613,6 +639,8 @@ begin
     until False;
     FResults[AIndex].HandshakeSucceeded := True;
 
+    if FTiming = ltInterruptedWrite then
+      Sleep(150);
     Request := '';
     repeat
       if Terminated or (GetTickCount64 > Deadline) then
@@ -645,10 +673,23 @@ begin
       Sleep(1);
     until False;
 
+    if (FTiming = ltInterruptedWrite) and
+       (Request <> StringOfChar('x', DELAYED_BYTES) + CLIENT_REQUEST) then
+      raise Exception.Create('request changed during interrupted writes');
     WriteResult := TransportSecurityServerWrite(Connection,
       @FResponses[AIndex][1], Length(FResponses[AIndex]));
     if WriteResult.BytesProcessed <> Length(FResponses[AIndex]) then
       raise Exception.Create('server write did not take the response');
+    if FTiming in [ltSplitReply, ltInterruptedWrite] then
+    begin
+      { A readable socket does not guarantee a complete TLS record. }
+      if (TransportSecurityGetCiphertext(Connection, Ciphertext) < 3) or
+         (TestSend(ASocket, Ciphertext, 2) <> 2) then
+        raise Exception.Create('could not split the response record');
+      TransportSecurityConsumeCiphertext(Connection, 2);
+      FResults[AIndex].ReplySplitAt := GetTickCount64;
+      Sleep(OPENING_BUDGET_MS + 100);
+    end;
     while TransportSecurityPendingCiphertext(Connection) > 0 do
     begin
       if Terminated or (GetTickCount64 > Deadline) then
@@ -706,7 +747,8 @@ end;
   StartTransportSecurity or the transport raises. }
 function ClientExchange(const APort: Word; const AHost: string;
   const AOptions: TTransportSecurityClientOptions;
-  out APeerCertificate: TBytes): AnsiString;
+  out APeerCertificate: TBytes;
+  const ATiming: TClientTiming = ctRequest; const ASlow: Boolean = False): AnsiString;
 var
   Buffer: array[0..1023] of Byte;
   Chunk: AnsiString;
@@ -716,18 +758,44 @@ var
   Request: AnsiString;
   Socket: TSocket;
   Written: Integer;
+  {$IFDEF UNIX}
+  SmallBuffer: LongInt;
+  {$ENDIF}
 begin
   Result := '';
   APeerCertificate := nil;
   FillChar(Connection, SizeOf(Connection), 0);
   Socket := ConnectLoopback(APort);
   try
-    SetTestSocketNonblocking(Socket);
-    StartTransportSecurity(Connection, Socket, AHost, AOptions,
-      GetTickCount64 + STEP_TIMEOUT_MILLISECONDS, STEP_TIMEOUT_MILLISECONDS);
+    {$IFDEF UNIX}
+    if ASlow then
+    begin
+      SmallBuffer := 4096;
+      if fpSetSockOpt(Socket, SOL_SOCKET, SO_SNDBUF, @SmallBuffer,
+          SizeOf(SmallBuffer)) <> 0 then
+        raise Exception.Create('could not size the client send buffer');
+    end;
+    {$ENDIF}
+    case ATiming of
+      ctRequest:
+        begin
+          SetTestSocketNonblocking(Socket);
+          StartTransportSecurity(Connection, Socket, AHost, AOptions,
+            GetTickCount64 + STEP_TIMEOUT_MILLISECONDS, STEP_TIMEOUT_MILLISECONDS);
+        end;
+      ctBlocking:
+        StartTransportSecurity(Connection, Socket, AHost, AOptions);
+      ctBounded, ctHandshakeOnly:
+        StartBoundedTransportSecurity(Connection, Socket, AHost, AOptions,
+          OPENING_BUDGET_MS);
+    end;
     try
+      if ATiming = ctHandshakeOnly then
+        TransportSecurityClearDeadline(Connection);
       APeerCertificate := TransportSecurityPeerCertificate(Connection);
       Request := CLIENT_REQUEST;
+      if ASlow then
+        Request := StringOfChar('x', DELAYED_BYTES) + Request;
       Offset := 0;
       while Offset < Length(Request) do
       begin
@@ -750,7 +818,16 @@ begin
       CloseTransportSecurity(Connection);
     end;
   finally
-    CloseTestSocket(Socket);
+    try
+      {$IFDEF UNIX}
+      { Includes a failed start, for which there was no session to close. }
+      if (ATiming in [ctHandshakeOnly, ctBounded]) and
+         ((fpFcntl(Socket, F_GETFL, 0) and O_NONBLOCK) <> 0) then
+        raise Exception.Create('client socket still nonblocking after close');
+      {$ENDIF}
+    finally
+      CloseTestSocket(Socket);
+    end;
   end;
 end;
 
@@ -837,6 +914,136 @@ end;
 {$ENDIF}
 
 { ── tests ────────────────────────────────────────────────────────── }
+
+{$IFDEF UNIX}
+type
+  TInterruptClient = class(TThread)
+    Target: TThreadID;
+    procedure Execute; override;
+  end;
+
+var
+  SignalCount: LongInt;
+
+function SignalThread(AThread: TThreadID; ASignal: cint): cint; cdecl;
+  external 'c' name 'pthread_kill';
+
+procedure CountSignal(ASignal: cint); cdecl;
+begin
+  InterlockedIncrement(SignalCount);
+end;
+
+procedure TInterruptClient.Execute;
+begin
+  while not Terminated do
+  begin
+    Sleep(15);
+    if not Terminated then
+      SignalThread(Target, SIGUSR1);
+  end;
+end;
+{$ENDIF}
+
+procedure CheckTimedExchange(const AServerTiming: TLoopbackTiming;
+  const AClientTiming: TClientTiming);
+var
+  Server: TLoopbackTLSServer;
+  Peer: TBytes;
+  Response: AnsiString;
+  TimedOut: Boolean;
+  Started, Elapsed: QWord;
+  {$IFDEF UNIX}
+  Action, Previous: SigActionRec;
+  Interrupt: TInterruptClient;
+  {$ENDIF}
+begin
+  Server := TLoopbackTLSServer.Create(SERVER_PKCS12_PATH, tsivStrict,
+    [OK_RESPONSE], False, AServerTiming);
+  try
+    {$IFDEF UNIX}
+    FillChar(Action, SizeOf(Action), 0);
+    Action.sa_handler := SigActionHandler(@CountSignal);
+    { No SA_RESTART. Target just the client, leaving the fixture alone. }
+    if fpSigAction(SIGUSR1, @Action, @Previous) <> 0 then
+      raise Exception.Create('cannot install test signal handler');
+    SignalCount := 0;
+    Interrupt := TInterruptClient.Create(True);
+    Interrupt.Target := GetCurrentThreadID;
+    Interrupt.Start;
+    try
+    {$ENDIF}
+      Started := GetTickCount64;
+      TimedOut := False;
+      try
+        Response := ClientExchange(Server.Port, 'localhost',
+          AnchorsOnly(TEST_ROOT_PATH), Peer, AClientTiming,
+          AServerTiming = ltInterruptedWrite);
+      except
+        on E: ETransportSecurityTimeout do
+          TimedOut := True;
+      end;
+      Elapsed := GetTickCount64 - Started;
+    {$IFDEF UNIX}
+    finally
+      Interrupt.Terminate;
+      Interrupt.WaitFor;
+      Interrupt.Free;
+      fpSigAction(SIGUSR1, @Previous, nil);
+    end;
+    Expect<Boolean>(SignalCount >= 2).ToBe(True);
+    {$ENDIF}
+    Expect<Boolean>(TimedOut).ToBe(AClientTiming = ctBounded);
+    if TimedOut then
+      Expect<Boolean>((Elapsed >= OPENING_BUDGET_MS - 20) and
+        (Elapsed < OPENING_BUDGET_MS + 2000)).ToBe(True)
+    else
+    begin
+      Expect<string>(string(Response)).ToBe(OK_RESPONSE);
+      Expect<Boolean>(Length(Peer) > 0).ToBe(True);
+      Expect<Boolean>(Elapsed > OPENING_BUDGET_MS).ToBe(True);
+    end;
+    if AServerTiming in [ltSplitReply, ltInterruptedWrite] then
+    begin
+      Server.Join;
+      Expect<Boolean>(Server.Outcome(0).HandshakeSucceeded).ToBe(True);
+      Expect<Boolean>(Server.Outcome(0).ReplySplitAt >= Started).ToBe(True);
+      if TimedOut then
+        Expect<Boolean>(Server.Outcome(0).ReplySplitAt <
+          Started + Elapsed).ToBe(True)
+      else
+        Expect<string>(Server.Outcome(0).Error).ToBe('');
+    end;
+  finally
+    Server.Free;
+  end;
+end;
+
+procedure TTransportSecurityClientOptionsE2ETests.TestSilentHandshake;
+begin
+  CheckTimedExchange(ltSilent, ctBounded);
+end;
+
+procedure TTransportSecurityClientOptionsE2ETests.TestBoundedOpeningExchange;
+begin
+  CheckTimedExchange(ltSplitReply, ctBounded);
+end;
+
+procedure TTransportSecurityClientOptionsE2ETests.TestClearedHandshakeDeadline;
+begin
+  CheckTimedExchange(ltSplitReply, ctHandshakeOnly);
+end;
+
+{$IFDEF UNIX}
+procedure TTransportSecurityClientOptionsE2ETests.TestInterruptedBlockingSession;
+begin
+  CheckTimedExchange(ltInterruptedWrite, ctBlocking);
+end;
+
+procedure TTransportSecurityClientOptionsE2ETests.TestInterruptedRequestDeadline;
+begin
+  CheckTimedExchange(ltInterruptedWrite, ctRequest);
+end;
+{$ENDIF}
 
 procedure TTransportSecurityClientOptionsE2ETests.TestAnchorsOnlyVerifiesConfiguredCA;
 var
@@ -1648,6 +1855,18 @@ end;
 
 procedure TTransportSecurityClientOptionsE2ETests.SetupTests;
 begin
+  Test('a silent peer cannot hold a blocking socket past the TLS deadline',
+    TestSilentHandshake);
+  Test('the opening budget includes a partial TLS application record',
+    TestBoundedOpeningExchange);
+  Test('clearing the deadline allows a split response past the handshake budget',
+    TestClearedHandshakeDeadline);
+  {$IFDEF UNIX}
+  Test('signals preserve a blocking TLS handshake, write and split read',
+    TestInterruptedBlockingSession);
+  Test('signals preserve an existing whole-request TLS deadline',
+    TestInterruptedRequestDeadline);
+  {$ENDIF}
   Test('a failed loopback server constructor reports its identity open error',
     TestFailedServerConstructionReportsError);
   Test('anchors-only trust verifies a server issued by the configured CA',

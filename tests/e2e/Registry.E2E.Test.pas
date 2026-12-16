@@ -33,6 +33,17 @@ type
   TRegistryE2EContract = class(TTestSuite)
   private
     FScratch: string;
+    function TLSEnvironment: TStringArray;
+    {$IFDEF DARWIN}
+    function TemporaryKeychainPath(const APrefix: string; const APID: LongInt;
+      const ANonce: string): string;
+    function TemporaryKeychainPathCountForPrefix(const APrefix: string;
+      const APID: LongInt): Integer;
+    function TemporaryKeychainPathCount(const APID: LongInt): Integer;
+    function TemporaryKeychainPathForPrefix(const APrefix: string;
+      const APID: LongInt): string;
+    function TemporaryKeychainPathForProcess(const APID: LongInt): string;
+    {$ENDIF}
     function StartServer(const ADataDirectory: string;
       const ATLS: Boolean): TProcess;
     function LaunchServer(const ADataDirectory: string;
@@ -80,6 +91,18 @@ begin
     + APath;
 end;
 
+function TRegistryE2EContract.TLSEnvironment: TStringArray;
+begin
+  Result := [TLS_PASSWORD_ENV + '=' + TLS_PASSWORD];
+  {$IFDEF DARWIN}
+  { The recovery test deliberately fills both keychain prefixes past the
+    scan limit. Keep those names out of concurrent HTTPClient tests.
+    FPC checks TEMP, TMP and TMPDIR in that order on Unix. }
+  Result := Concat(Result, ['TEMP=' + FScratch, 'TMP=' + FScratch,
+    'TMPDIR=' + FScratch]);
+  {$ENDIF}
+end;
+
 function TRegistryE2EContract.StartServer(const ADataDirectory: string;
   const ATLS: Boolean): TProcess;
 begin
@@ -90,8 +113,7 @@ begin
   Result.Parameters.Add('serve');
   Result.Parameters.Add('--data-dir');
   Result.Parameters.Add(ADataDirectory);
-  if ATLS then ConfigureProcessEnvironment(Result,
-    [TLS_PASSWORD_ENV + '=' + TLS_PASSWORD]);
+  if ATLS then ConfigureProcessEnvironment(Result, TLSEnvironment);
   Result.Options := [];
   BindRegistryChildToParent(Result);
   Result.Execute;
@@ -105,7 +127,7 @@ function TRegistryE2EContract.LaunchServer(const ADataDirectory: string;
 begin
   if ATLS then
     Result := LaunchRegistryCLI(ADataDirectory, ABaseURL,
-      [TLS_PASSWORD_ENV + '=' + TLS_PASSWORD], FScratch)
+      TLSEnvironment, FScratch)
   else Result := LaunchRegistryCLI(ADataDirectory, ABaseURL, [], FScratch);
 end;
 
@@ -148,21 +170,21 @@ begin
     + '-registry-tls-';
 end;
 
-function TemporaryKeychainPath(const APrefix: string; const APID: LongInt;
+function TRegistryE2EContract.TemporaryKeychainPath(const APrefix: string; const APID: LongInt;
   const ANonce: string): string;
 begin
-  Result := IncludeTrailingPathDelimiter(GetTempDir) + APrefix
+  Result := IncludeTrailingPathDelimiter(FScratch) + APrefix
     + IntToStr(APID) + '-' + ANonce + '.keychain';
 end;
 
-function TemporaryKeychainPathCountForPrefix(const APrefix: string;
+function TRegistryE2EContract.TemporaryKeychainPathCountForPrefix(const APrefix: string;
   const APID: LongInt): Integer;
 var
   Pattern: string;
   Search: TSearchRec;
 begin
   Result := 0;
-  Pattern := IncludeTrailingPathDelimiter(GetTempDir) + APrefix
+  Pattern := IncludeTrailingPathDelimiter(FScratch) + APrefix
     + IntToStr(APID) + '-*.keychain';
   if FindFirst(Pattern, faAnyFile or faSymLink, Search) <> 0 then Exit;
   try
@@ -175,7 +197,7 @@ begin
   end;
 end;
 
-function TemporaryKeychainPathCount(const APID: LongInt): Integer;
+function TRegistryE2EContract.TemporaryKeychainPathCount(const APID: LongInt): Integer;
 begin
   Result := TemporaryKeychainPathCountForPrefix(
     RegistryTemporaryKeychainPrefix, APID)
@@ -183,24 +205,24 @@ begin
       SECURE_TRANSPORT_KEYCHAIN_PREFIX, APID);
 end;
 
-function TemporaryKeychainPathForPrefix(const APrefix: string;
+function TRegistryE2EContract.TemporaryKeychainPathForPrefix(const APrefix: string;
   const APID: LongInt): string;
 var
   Pattern: string;
   Search: TSearchRec;
 begin
   Result := '';
-  Pattern := IncludeTrailingPathDelimiter(GetTempDir) + APrefix
+  Pattern := IncludeTrailingPathDelimiter(FScratch) + APrefix
     + IntToStr(APID) + '-*.keychain';
   if FindFirst(Pattern, faAnyFile or faSymLink, Search) <> 0 then Exit;
   try
-    Result := IncludeTrailingPathDelimiter(GetTempDir) + Search.Name;
+    Result := IncludeTrailingPathDelimiter(FScratch) + Search.Name;
   finally
     FindClose(Search);
   end;
 end;
 
-function TemporaryKeychainPathForProcess(const APID: LongInt): string;
+function TRegistryE2EContract.TemporaryKeychainPathForProcess(const APID: LongInt): string;
 begin
   Result := TemporaryKeychainPathForPrefix(
     RegistryTemporaryKeychainPrefix, APID);
@@ -561,7 +583,7 @@ begin
     'https://identity.example', '--port', IntToStr(FirstPort), '--tls-pkcs12',
     REGISTRY_TLS_FIXTURE,
     '--tls-password-env', TLS_PASSWORD_ENV], '',
-    [TLS_PASSWORD_ENV + '=' + TLS_PASSWORD]);
+    TLSEnvironment);
   DumpRunFailure('registry init', First, 0);
   Expect<Integer>(First.ExitCode).ToBe(0);
   Reconfigured := RunLwpt(['registry', 'init', '--data-dir', DataDirectory,
@@ -569,7 +591,7 @@ begin
     IntToStr(SecondPort), '--tls-pkcs12',
     REGISTRY_TLS_FIXTURE,
     '--tls-password-env', TLS_PASSWORD_ENV], '',
-    [TLS_PASSWORD_ENV + '=' + TLS_PASSWORD]);
+    TLSEnvironment);
   DumpRunFailure('registry reconfiguration', Reconfigured, 0);
   Expect<Integer>(Reconfigured.ExitCode).ToBe(0);
   Expect<Boolean>(Pos('https://identity.example', Reconfigured.Stdout) > 0)
@@ -711,7 +733,7 @@ begin
     '--base-url', BaseURL, '--port', IntToStr(URLPort(BaseURL)),
     '--tls-pkcs12', REGISTRY_TLS_FIXTURE,
     '--tls-password-env', TLS_PASSWORD_ENV], '',
-    [TLS_PASSWORD_ENV + '=' + TLS_PASSWORD]);
+    TLSEnvironment);
   Expect<Integer>(Init.ExitCode).ToBe(0);
   Server := LaunchServer(DataDirectory, BaseURL, True);
   DiscoveryURL := BaseURL + DISCOVERY_PATH;
@@ -792,7 +814,7 @@ begin
       '--base-url', BaseURL, '--port', IntToStr(URLPort(BaseURL)),
       '--tls-pkcs12', REGISTRY_TLS_FIXTURE,
       '--tls-password-env', TLS_PASSWORD_ENV], '',
-      [TLS_PASSWORD_ENV + '=' + TLS_PASSWORD]);
+      TLSEnvironment);
     Expect<Integer>(Init.ExitCode).ToBe(0);
     for Index := 0 to High(BoundedPaths) do
     begin
@@ -888,7 +910,7 @@ begin
     '--base-url', BaseURL, '--port', IntToStr(URLPort(BaseURL)),
     '--tls-pkcs12', REGISTRY_TLS_FIXTURE,
     '--tls-password-env', TLS_PASSWORD_ENV], '',
-    [TLS_PASSWORD_ENV + '=' + TLS_PASSWORD]);
+    TLSEnvironment);
   Expect<Integer>(Init.ExitCode).ToBe(0);
   Server := LaunchServer(DataDirectory, BaseURL, True);
   DiscoveryURL := BaseURL + DISCOVERY_PATH;
