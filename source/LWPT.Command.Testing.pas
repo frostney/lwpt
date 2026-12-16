@@ -457,8 +457,6 @@ end;
 
 function TestDisplayPath(const AProjectRoot, ASource: string): string;
   forward;
-procedure CaptureProjectRootCompilerInputs(const AProjectRoot: string;
-  var APaths: TStringArray); forward;
 
 constructor TTestWorker.Create(const AScheduler: TTestScheduler);
 begin
@@ -574,26 +572,6 @@ begin
       IncludeTrailingPathDelimiter(AProjectRoot), APath))
   else
     Result := APath;
-end;
-
-{ A project-root file that is a declared build output: another invocation
-  may publish it at any time, and no compile reads it. }
-function RootFileIsExcluded(const AProjectRoot, AName: string;
-  const AExcludedPaths: TStringArray): Boolean;
-var
-  Excluded, Full: string;
-  i: Integer;
-begin
-  Full := ExpandFileName(IncludeTrailingPathDelimiter(AProjectRoot) + AName);
-  for i := 0 to High(AExcludedPaths) do
-  begin
-    Excluded := AExcludedPaths[i];
-    if Excluded = '' then Continue;
-    if not IsAbsoluteFilesystemPath(Excluded) then
-      Excluded := IncludeTrailingPathDelimiter(AProjectRoot) + Excluded;
-    if SameFileName(Full, ExpandFileName(Excluded)) then Exit(True);
-  end;
-  Result := False;
 end;
 
 { One fingerprint of everything any selected job's compile can read, taken
@@ -750,12 +728,10 @@ begin
     FCacheContext.ExcludedPaths);
   if Result = '' then
   begin
-    SetLength(RootFiles, 0);
-    CaptureProjectRootCompilerInputs(FProjectRoot, RootFiles);
+    RootFiles := ProjectRootCompilerInputs(FProjectRoot,
+      FCacheContext.ExcludedPaths);
     for i := 0 to High(RootFiles) do
     begin
-      if RootFileIsExcluded(FProjectRoot, RootFiles[i],
-           FCacheContext.ExcludedPaths) then Continue;
       Recorded := False;
       for j := 0 to High(FCacheContext.CompilerImplicitInputs) do
         if RootFiles[i] = FCacheContext.CompilerImplicitInputs[j] then
@@ -2020,26 +1996,6 @@ begin
   Result := False;
 end;
 
-procedure AddTestCacheExcludedOutputs(const AMan: TManifest;
-  var APaths: TStringArray);
-var
-  Count, i: Integer;
-  OutputPath: string;
-begin
-  for i := 0 to High(AMan.BuildEntries) do
-  begin
-    OutputPath := DeclaredOutputBase(AMan.BuildEntries[i]);
-    {$IFDEF MSWINDOWS}
-    if (OutputPath <> '') and (ExtractFileExt(OutputPath) = '') then
-      OutputPath := OutputPath + '.exe';
-    {$ENDIF}
-    if OutputPath = '' then Continue;
-    Count := Length(APaths);
-    SetLength(APaths, Count + 1);
-    APaths[Count] := OutputPath;
-  end;
-end;
-
 function NeutralProjectPath(const AProjectRoot, APath: string): string;
 begin
   if PathContains(AProjectRoot, APath) then
@@ -2047,39 +2003,6 @@ begin
       IncludeTrailingPathDelimiter(AProjectRoot), ExpandFileName(APath)))
   else
     Result := APath;
-end;
-
-procedure CaptureProjectRootCompilerInputs(const AProjectRoot: string;
-  var APaths: TStringArray);
-var
-  Entries: TStringList;
-  FullPath: string;
-  Search: TSearchRec;
-  i: Integer;
-begin
-  Entries := TStringList.Create;
-  Entries.CaseSensitive := True;
-  try
-    if FindFirst(IncludeTrailingPathDelimiter(AProjectRoot) + '*',
-      faAnyFile or faSymLink, Search) = 0 then
-    try
-      repeat
-        if (Search.Name = '.') or (Search.Name = '..')
-           or (Search.Name = '.git')
-           or ((Search.Attr and faDirectory) <> 0) then Continue;
-        FullPath := IncludeTrailingPathDelimiter(AProjectRoot) + Search.Name;
-        if not FileExists(FullPath) then Continue;
-        Entries.Add(Search.Name);
-      until FindNext(Search) <> 0;
-    finally
-      FindClose(Search);
-    end;
-    Entries.Sort;
-    SetLength(APaths, Entries.Count);
-    for i := 0 to Entries.Count - 1 do APaths[i] := Entries[i];
-  finally
-    Entries.Free;
-  end;
 end;
 
 { The summary's void clause; empty for a run whose inputs held still, so
@@ -2185,7 +2108,7 @@ const
 var
   Man: TManifest;
   DiscoveredTests, Tests: TStringList;
-  RootFiles, UnitPaths: TStringArray;
+  UnitPaths: TStringArray;
   ModulesRoot, ProjectRoot, CollisionFirst, CollisionSecond,
     InventoryPath, ManifestContentHash, VoidedInput: string;
   i, n, Passed, Failed, CompileFailed, Cancelled, Voided,
@@ -2236,6 +2159,7 @@ begin
         ResolveBuildSessionsRoot(ProjectRoot, ResolveSessionsDir(Man),
           GetCurrentDir));
       try
+        CompilerDriver.SessionRoot := Session.SessionRoot;
         if not AInventory then
           CompilerDriver.ProbeLogger := Session.WriteCompilerProbeLog;
         TestTarget := CompilerDriver.DefaultTarget;
@@ -2249,7 +2173,7 @@ begin
         begin
           WriteLn('test session: ', Session.SessionID, ' (',
             Session.SessionReference, ')');
-          RunHooks('pretest', Man.PreTest, ProjectRoot, ResolveTmpDir(Man));
+          RunHooks('pretest', Man.PreTest, ProjectRoot, ResolveTmpDir(Man), Session.SessionRoot);
         end;
 
     ModulesRoot := ResolveModulesDir(Man);
@@ -2292,7 +2216,7 @@ begin
           WriteLn('no *.Test.pas files found');
         Result := 0;
         if not AInventory then
-          RunHooks('posttest', Man.PostTest, ProjectRoot, ResolveTmpDir(Man));
+          RunHooks('posttest', Man.PostTest, ProjectRoot, ResolveTmpDir(Man), Session.SessionRoot);
         Session.Finish(True);
         Exit;
       end;
@@ -2309,7 +2233,7 @@ begin
         { Mirror the other exit paths: posttest cleanup/reporting hooks
           run even when the scheduler never starts. }
         if not AInventory then
-          RunHooks('posttest', Man.PostTest, ProjectRoot, ResolveTmpDir(Man));
+          RunHooks('posttest', Man.PostTest, ProjectRoot, ResolveTmpDir(Man), Session.SessionRoot);
         Session.Finish(False, 'test staging key collision');
         Exit;
       end;
@@ -2319,23 +2243,17 @@ begin
       CacheContext.ManifestContentHash := ManifestContentHash;
       CacheContext.ConfigurationPath := ResolveCfgFile(Man);
       CacheContext.ModulesPath := ModulesRoot;
-      AddTestCacheExcludedOutputs(Man, CacheContext.ExcludedPaths);
+      if Length(Man.BuildEntries) > 0 then
+        AddDeclaredOutputs(Man, CompilerSelection, '',
+          CompilerDriver.DefaultArtifactOS(TestTarget), CacheContext.ExcludedPaths);
       n := Length(CacheContext.ExcludedPaths);
       SetLength(CacheContext.ExcludedPaths, n + 1);
       CacheContext.ExcludedPaths[n] := Session.SessionsRoot;
       { A declared output at the project root is published by builds, not
         read by compiles, so neither the cache fingerprint nor the run's
         input check treats it as an implicit input. }
-      CaptureProjectRootCompilerInputs(ProjectRoot, RootFiles);
-      SetLength(CacheContext.CompilerImplicitInputs, 0);
-      for i := 0 to High(RootFiles) do
-        if not RootFileIsExcluded(ProjectRoot, RootFiles[i],
-             CacheContext.ExcludedPaths) then
-        begin
-          n := Length(CacheContext.CompilerImplicitInputs);
-          SetLength(CacheContext.CompilerImplicitInputs, n + 1);
-          CacheContext.CompilerImplicitInputs[n] := RootFiles[i];
-        end;
+      CacheContext.CompilerImplicitInputs := ProjectRootCompilerInputs(
+        ProjectRoot, CacheContext.ExcludedPaths);
       SetLength(CacheContext.WorkspacePaths, Length(Man.Workspaces));
       for i := 0 to High(Man.Workspaces) do
         CacheContext.WorkspacePaths[i] := NeutralProjectPath(ProjectRoot,
@@ -2399,7 +2317,7 @@ begin
         Result := 0
       else
         Result := 1;
-    if not AInventory then RunHooks('posttest', Man.PostTest, ProjectRoot, ResolveTmpDir(Man));
+    if not AInventory then RunHooks('posttest', Man.PostTest, ProjectRoot, ResolveTmpDir(Man), Session.SessionRoot);
     Session.Finish(Result = 0, IntToStr(Failed) + ' failed, '
       + IntToStr(CompileFailed) + ' did not compile, '
       + IntToStr(Cancelled) + ' cancelled' + RunVoidSummary(Voided,

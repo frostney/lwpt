@@ -153,7 +153,7 @@ diagnostic on the same ref cancels the prior run. The scheduling probe lives at
 
 ### `toolchain.yml` — cross-FPC toolchain build
 
-Runs on `macos-latest`. Seeds native `aarch64-darwin` from Homebrew's FPC 3.2.2 install, then builds the cross-compilation toolchain and FPC packages slice needed for the non-native build targets:
+Runs on `macos-latest`. Seeds native `aarch64-darwin` from the pinned FPC 3.2.2 bottle, then builds the cross-compilation toolchain and FPC packages slice needed for the non-native build targets:
 
 | Target | CPU | OS |
 | --- | --- | --- |
@@ -166,13 +166,13 @@ Runs on `macos-latest`. Seeds native `aarch64-darwin` from Homebrew's FPC 3.2.2 
 
 The build steps:
 
-1. Install native FPC via Homebrew (`brew install fpc`) — the seed compiler.
+1. Install and exercise the same verified FPC bottle as the native macOS test job. Verify the matching source, Linux startup patch, binutils and cross libraries against the SHA-256 values in [fetch-cross-inputs.sh](../../.github/ci/fetch-cross-inputs.sh) before extracting them.
 2. Build GNU binutils 2.44 for the two Linux targets (`x86_64-linux`, `aarch64-linux`).
-3. Download Linux crosslibs from `LongDirtyAnimAlf/fpcupdeluxe` (Ubuntu 22.04 amd64, Ubuntu 18.04 aarch64).
+3. Seed the native units and host tools in the cache prefix. The verified cross libraries supply Ubuntu 22.04 amd64 and Ubuntu 18.04 aarch64 link inputs.
 4. Compile soft-float units (`softfpu`, `ufloatx80`, `sfpux80`) for the native RTL.
 5. Build cross-compilers `ppcrossx64` (x86_64 → for x86_64-darwin and x86_64-linux) and `ppcross386` (i386 → for i386-win32) by compiling `pp.pas` directly with the native `ppca64`.
 6. Build the per-target FPC packages slice LWPT needs for the non-native targets: `rtl`, `rtl-objpas` (variants/strutils/dateutils), `rtl-generics` (Generics.Collections), `fcl-process` (Process), `paszlib` (ZStream), and the platform-appropriate socket package coverage (Sockets on Unix/Darwin, WinSock2 on Windows). Native `aarch64-darwin` keeps Homebrew's package layout, including `hash/crc.ppu` for `ZStream`'s dependency closure and `rtl-extra/sockets.ppu` for socket APIs.
-7. Save the lot — `fpc-cross/`, `cross-binutils/`, `cross-libs/` — under the cache key `lwpt-fpc-cross-3.2.2-macos-arm64-v5`.
+7. Save the lot — `fpc-cross/`, `cross-binutils/`, `cross-libs/` — under the cache key `lwpt-fpc-cross-<fpc>-macos-arm64-<sdk>-<recipe>`.
 
 The whole job is `if: steps.cache-check.outputs.cache-hit != 'true'`-gated. On a cache hit, the workflow exits in seconds with `Toolchain already cached — nothing to build.`.
 
@@ -199,7 +199,10 @@ native program before the job puts the compiler on the path. To update the pins,
 use the bottle digests in the [pinned Homebrew formula](https://github.com/Homebrew/homebrew-core/blob/94c30bd1ad2d70aee21702e42d84ec7519a277c8/Formula/f/fpc.rb)
 as a guide and run both macOS jobs with the new digests.
 
-Each runner installs FPC natively (the pinned macOS bottle, `apt`, or the pinned official Windows distribution through `.github/ci/install-windows-fpc.sh <target>`), then the `aarch64-darwin` leg runs a cold `bootstrap.sh` build with native FPC and the `x86_64-win64` leg runs a one-off `bootstrap.bat` cold-build smoke through both the direct-`fpc` fallback and the InstantFPC path, rebuilds LWPT twice with the InstantFPC-bootstrapped `build\lwpt.exe` (each rebuild replaces the running image), and deletes `build/` again so the rest of the stage still validates the downloaded cross-built artefact. Every native test-matrix job has a 20-minute ceiling, containing a stalled test process without treating the bound as a root-cause fix. The Windows installer verifies the download's SHA-256 and retries only the download. Tests themselves are never retried. After setup, every runner downloads the cross-built `lwpt` binary and runs the full pipeline:
+The Intel macOS test job has a 35-minute limit while [#498](https://github.com/frostney/lwpt/issues/498)
+investigates slow runs. Other target jobs retain 20 minutes. Every target runs the same ordinary and end-to-end groups.
+
+Each runner installs FPC natively (the pinned macOS bottle, `apt`, or the pinned official Windows distribution through `.github/ci/install-windows-fpc.sh <target>`), then the `aarch64-darwin` leg runs a cold `bootstrap.sh` build with native FPC and the `x86_64-win64` leg runs a one-off `bootstrap.bat` cold-build smoke through both the direct-`fpc` fallback and the InstantFPC path, rebuilds LWPT twice with the InstantFPC-bootstrapped `build\lwpt.exe` (each rebuild replaces the running image), and deletes `build/` again so the rest of the stage still validates the downloaded cross-built artefact. The Windows installer verifies the download's SHA-256 and retries only the download. Tests themselves are never retried. After setup, every runner downloads the cross-built `lwpt` binary and runs the full pipeline:
 
 1. **Sanity** — `lwpt --help` (does the binary even load?)
 2. **`lwpt install --frozen`** — the committed lockfile matches the committed trees, and every local and workspace module still matches the snapshot re-derived from its source. It runs *before* the plain install, so regeneration cannot mask lock drift. On Windows this verifies a POSIX-written lockfile on a CRLF-defaulting, word-sorting host.
@@ -279,7 +282,7 @@ single required check, so the ruleset names one stable context. In a
 diagnostic slice it is skipped, and its check is named
 `diagnose / delivery-admission`, which the ruleset does not accept.
 
-Cache economics: the toolchain cache key (`lwpt-fpc-cross-<fpc>-macos-arm64-<n>`) has no branch component, and GitHub Actions lets PR runs restore caches created on the base branch — so PR runs hit the toolchain that `ci.yml` pushes to `main` keep warm, and the `toolchain` job is a seconds-long cache lookup. On eviction, the PR run rebuilds the toolchain (~30 min) into its own cache scope (not shared across PRs); a weekly `schedule` cron on `toolchain.yml` re-warms the default-branch copy so that window is bounded even when `main` is quiet.
+Cache economics: the toolchain cache key (`lwpt-fpc-cross-<fpc>-macos-arm64-<sdk>-<recipe>`) has no branch component, and GitHub Actions lets PR runs restore caches created on the base branch — so PR runs hit the toolchain that `ci.yml` pushes to `main` keep warm, and the `toolchain` job is a seconds-long cache lookup. On eviction, the PR run rebuilds the toolchain (~30 min) into its own cache scope (not shared across PRs); a weekly `schedule` cron on `toolchain.yml` re-warms the default-branch copy so that window is bounded even when `main` is quiet.
 
 #### Why the full matrix on every PR?
 
@@ -378,23 +381,32 @@ and runs the resulting executable. It does not run on pull requests, pushes,
 tags, or schedules and cannot consume hosted-runner minutes while no licensed
 runner is available.
 
-## When to bump `CACHE_VERSION`
+## Updating the cross compiler
 
-Bump `toolchain.yml`'s `CACHE_VERSION` env var (currently `v5`) when:
+Both workflows invoke [compile-target.sh](../../.github/ci/compile-target.sh)
+with the target CPU and OS. It owns the compiler flags, unit
+search paths and target-specific linker options. The release job also
+verifies the version on the native binary.
 
-- FPC version changes (`FPC_VERSION` lives **only** in `toolchain.yml`; `ci.yml` and `release.yml` consume it via the workflow's `fpc-version` output, so one edit covers all consumers)
-- A new target is added to the matrix
-- The FPC packages slice is rescoped (e.g. when a future LWPT change requires a package not in the current set)
-- Toolchain scripts themselves change in a way that affects the binary content of the cache
+The key includes the FPC version, SDK build and a digest of the workflow
+and its three installation scripts. Changes to pins, patches or build flags
+in those files force a cold build. Ordinary project changes reuse the cache.
+Update the source, patch and matching native bottle pins together. Compare
+hashes with the publisher's records before updating.
 
-A bump invalidates the cache on the next workflow run; the toolchain rebuild takes ~30 minutes on macos-latest. Pure consumer changes (LWPT source edits, package additions inside `packages/`, manifest tweaks) do not require a cache bump — the cached cross-toolchain is reused as-is.
+On every restore, [configure-cross-fpc.sh](../../.github/ci/configure-cross-fpc.sh)
+regenerates the unit and SDK paths and checks that both executables are
+ready and the compiler version matches. The
+release version stamp and Windows TLS checks use InstantFPC from that same
+installation. Verify a new recipe in a full six-target CI run, then dispatch
+CI again on the same ref and confirm the cache hit and six native test jobs.
 
 ## Adding a new target
 
 1. Add the target to `toolchain.yml`'s `build_target` invocations.
 2. In `ci.yml`'s `validate-inputs` job, add it to the `BUILD` and `TEST` JSON matrices, in both the default list and the single-target diagnostic branch, and to the diagnostic allow-lists above them. The `TEST` entry maps it to a GitHub Actions runner. A target with native tests also goes in `diagnostic.yml`'s `diagnostic_target` choices, or the diagnostic dispatch cannot select it.
 3. In `release.yml`, add it to the build matrix with its `cpu`, `os` and `display` name, and to the `DISPLAY` map and the `targets` array in the "Package per-target archives" step. A target missing from `targets` is built but silently never packaged.
-4. Bump `CACHE_VERSION` in `toolchain.yml`.
+4. Check that the changed toolchain recipe builds cold and restores on a second run.
 5. Update the targets table above.
 
 ## Live-network E2E exercise

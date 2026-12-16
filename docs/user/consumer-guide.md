@@ -39,8 +39,15 @@ cd hello
 lwpt init --yes
 ```
 
-Initialization creates a minimal program, manifest, and ignore rules. Add the
-capabilities your project needs; initializing alone does not configure testing,
+Initialization creates a minimal program, manifest, and ignore rules.
+If the manifest or starter program already exists, initialization stops before
+changing the project. Use `init --adopt` to keep an existing manifest. Use
+`init --force` only if you intend to replace both the manifest and starter program.
+Existing ignore rules are kept. Forced initialization reads the previous
+manifest to protect configured module and archive directories. If it cannot
+parse the manifest, repair it or save a copy elsewhere before starting over.
+
+Add the capabilities your project needs; initializing alone does not configure testing,
 quality thresholds, or project hooks.
 
 Replace `lwpt.toml` with:
@@ -262,6 +269,15 @@ example with `git checkout -- lwpt.toml .lwpt/archives/<file>`, and continue
 from step 2. A changed version requirement that the locked version still
 satisfies is reported only once the archives are back, so if `lwpt.toml`
 changed, restore it together with any archive the message names.
+
+## Retry a dependency edit
+
+If `lwpt add`, `lwpt remove` or `lwpt update` reports that a file changed
+while planning the edit, inspect `lwpt.toml` and `lwpt.lock`. A second
+command, an editor or a preinstall hook may have changed them. The command
+stops before replacing installed packages or generated search paths. Keep
+the changes you want, then rerun the command. If a hook rewrites one of
+these files on every run, move that edit to a separate step first.
 
 ## Choose the existing capability
 

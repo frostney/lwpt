@@ -340,7 +340,9 @@ function  LoadManifest(const APath: string): TManifest; overload;
 function  LoadManifest(const APath: string; AIsRoot: Boolean): TManifest; overload;
 function  LoadManifestSnapshot(const APath: string;
   out AContentHash: string): TManifest;
-function  LoadManifestContext(const APath: string): TManifestContext;
+function  LoadManifestContext(const APath: string): TManifestContext; overload;
+function  LoadManifestContext(const APath: string; out AContent,
+  AContentHash: string): TManifestContext; overload;
 
 implementation
 
@@ -2400,11 +2402,19 @@ begin
   end;
 end;
 
-function LoadManifestContext(const APath: string): TManifestContext;
+function LoadManifestContext(const APath: string; out AContent,
+  AContentHash: string): TManifestContext;
 begin
   Result.Path := APath;
   Result.ProjectRoot := ExtractFilePath(ExpandFileName(APath));
-  Result.Manifest := LoadManifest(APath);
+  ReadManifestSnapshot(APath, AContent, AContentHash);
+  Result.Manifest := ParseManifestContent(APath, AContent, True);
+end;
+
+function LoadManifestContext(const APath: string): TManifestContext;
+var Content, ContentHash: string;
+begin
+  Result := LoadManifestContext(APath, Content, ContentHash);
 end;
 
 end.

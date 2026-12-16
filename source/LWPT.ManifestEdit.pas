@@ -28,7 +28,7 @@ uses
 function  DeriveDependencyName(const ADep: TDependency): string;
 function  HasDirectDep(const AMan: TManifest; const AName: string): Boolean;
 procedure RequireNotWorkspacePackage(const AMan: TManifest; const AName: string);
-procedure LoadManifestLines(const APath: string; ALines: TStringList);
+procedure SetManifestLines(const AContent: string; ALines: TStringList);
 procedure SetDependencyLine(ALines: TStringList; const AName, ABareSpec: string; out AReplaced: Boolean);
 function  SetDependencyVersionConstraint(ALines: TStringList;
   const AName, ANewConstraint: string): Boolean;
@@ -101,21 +101,17 @@ end;
   break for every line — left at the platform default, a one-line edit
   on Windows would rewrite an LF manifest wholesale to CRLF. Detect the
   authored style from the raw bytes and pin it for the write-back. }
-procedure LoadManifestLines(const APath: string; ALines: TStringList);
+procedure SetManifestLines(const AContent: string; ALines: TStringList);
 var
-  Stream: TLWPTProtectedFileStream;
-  Raw: AnsiString;
+  Stream: TStringStream;
 begin
-  LoadProtectedStrings(ALines, APath);
-  Stream := OpenProtectedFileStream(APath, fmOpenRead or fmShareDenyWrite);
+  Stream := TStringStream.Create(AContent);
   try
-    SetLength(Raw, Stream.Size);
-    if Length(Raw) > 0 then
-      Stream.ReadBuffer(Raw[1], Length(Raw));
+    ALines.LoadFromStream(Stream);
   finally
     Stream.Free;
   end;
-  if Pos(#13#10, Raw) > 0 then
+  if Pos(#13#10, AContent) > 0 then
     ALines.TextLineBreakStyle := tlbsCRLF
   else
     ALines.TextLineBreakStyle := tlbsLF;

@@ -62,6 +62,7 @@ type
     procedure TestOptionFileContextAndCaseFollowFPC;
     {$IFDEF OBJECTSTORE_TESTING}
     procedure TestOptionFileChangedAfterReadIsRefused;
+    procedure TestOneCaptureForPublicationAndReuse;
     procedure TestShadowingCandidateAfterReadIsSeen;
     {$ENDIF}
     procedure TestPublicationLockUsesSessionsRoot;
@@ -501,14 +502,17 @@ begin
   Paths[1] := 'source/';
   Paths[2] := FScratch + '/source';
   Paths[3] := MANIFEST_FILE;
-  SetLength(Excluded, 1);
-  Excluded[0] := 'source/out';
+  SetLength(Excluded, 3);
+  Excluded[0] := '';
+  Excluded[1] := 'source/./ignored/../out';
+  Excluded[2] := FScratch + '/source/temporary.txt';
   Snapshot := CaptureInputSnapshot(FScratch, Paths, Excluded);
   Expect<Integer>(Length(Snapshot.Paths)).ToBe(2);
   Expect<string>(FirstChangedInput(FScratch, Snapshot, Excluded)).ToBe('');
 
   WriteText(FScratch + '/source/a.pas', 'unit a; interface implementation end.');
   WriteText(FScratch + '/source/out/generated.txt', 'second');
+  WriteText(FScratch + '/source/temporary.txt', 'excluded file');
   Expect<string>(FirstChangedInput(FScratch, Snapshot, Excluded)).ToBe('');
 
   WriteText(FScratch + '/source/a.pas', 'unit a; interface const V = 1; '
@@ -525,6 +529,21 @@ begin
   WriteText(FScratch + '/' + MANIFEST_FILE, '[package]'#10'name = "other"');
   Expect<string>(FirstChangedInput(FScratch, Snapshot, Excluded))
     .ToBe(ExpandFileName(FScratch + '/' + MANIFEST_FILE));
+
+  { An empty exclusion must never resolve to the project directory. }
+  SetLength(Paths, 1);
+  Paths[0] := '.';
+  SetLength(Excluded, 1);
+  Excluded[0] := '';
+  Snapshot := CaptureInputSnapshot(FScratch, Paths, Excluded);
+  WriteText(FScratch + '/new.inc', 'const V = 1;');
+  Expect<string>(FirstChangedInput(FScratch, Snapshot, Excluded))
+    .ToBe(ExpandFileName(FScratch) + PathDelim + 'new.inc');
+
+  Excluded[0] := FScratch;
+  Snapshot := CaptureInputSnapshot(FScratch, Paths, Excluded);
+  WriteText(FScratch + '/new.inc', 'const V = 2;');
+  Expect<string>(FirstChangedInput(FScratch, Snapshot, Excluded)).ToBe('');
 end;
 
 procedure TLWPTBuildSessionTests.TestCaptureInputFileMatchesSnapshot;
@@ -563,6 +582,7 @@ end;
 {$IFDEF UNIX}
 procedure TLWPTBuildSessionTests.TestInputSnapshotRecordsUnreadableFiles;
 var
+  Captured: TLWPTBuildFingerprints;
   Descriptor: THandle;
   Paths: TStringArray;
   Request: TLWPTBuildPublicationRequest;
@@ -605,6 +625,30 @@ begin
       .ToBe(ExpandFileName(FScratch + '/source') + PathDelim + 'Later.pas');
   finally
     FpChmod(FScratch + '/source/Unused.pas', &600);
+  end;
+  WriteText(FScratch + '/incidental', 'private');
+  Expect<Integer>(FpChmod(FScratch + '/incidental', 0)).ToBe(0);
+  try
+    Descriptor := FileOpen(FScratch + '/incidental', fmOpenRead);
+    if Descriptor <> THandle(-1) then FileClose(Descriptor)
+    else
+    begin
+      Request := BasicRequest;
+      Request.SearchesProjectRoot := True;
+      Captured := CaptureBuildFingerprints(FScratch, MANIFEST_FILE,
+        CFG_FILE, LOCKFILE, MODULES_DIR, Request);
+      Expect<string>(Captured.Cache).ToBe('');
+      Expect<Boolean>(Captured.Publication <> '').ToBe(True);
+      Expect<string>(CaptureBuildPublicationFingerprint(FScratch,
+        MANIFEST_FILE, CFG_FILE, LOCKFILE, MODULES_DIR, Request))
+        .ToBe(Captured.Publication);
+      FpChmod(FScratch + '/incidental', &600);
+      Expect<Boolean>(CaptureBuildPublicationFingerprint(FScratch,
+        MANIFEST_FILE, CFG_FILE, LOCKFILE, MODULES_DIR, Request) <>
+        Captured.Publication).ToBe(True);
+    end;
+  finally
+    FpChmod(FScratch + '/incidental', &600);
   end;
 end;
 
@@ -919,8 +963,66 @@ begin
   end;
 end;
 
+procedure EditRootAfterScan(const APath: string);
+var
+  Stream: TFileStream;
+  Value: string;
+begin
+  if RewrittenOptionFile <> '' then Exit;
+  RewrittenOptionFile := APath;
+  Stream := TFileStream.Create(ExtractFilePath(APath) + 'value.inc', fmCreate);
+  try
+    Value := '2';
+    Stream.WriteBuffer(Value[1], Length(Value));
+  finally
+    Stream.Free;
+  end;
+end;
+
+procedure TLWPTBuildSessionTests.TestOneCaptureForPublicationAndReuse;
+var
+  Request: TLWPTBuildPublicationRequest;
+  Before, During, After: TLWPTBuildFingerprints;
+  Refused: Boolean;
+begin
+  ResetScratch;
+  WriteText(FScratch + '/' + MANIFEST_FILE, '[package]'#10'name = "app"');
+  WriteText(FScratch + '/source/app.pas', 'begin end.');
+  WriteText(FScratch + '/opts.cfg', '-Fiincs');
+  WriteText(FScratch + '/value.inc', '1');
+  Request := BasicRequest;
+  Request.SearchesProjectRoot := True;
+  SetLength(Request.CompilerArguments, 1);
+  Request.CompilerArguments[0] := '@' + FScratch + '/opts.cfg';
+  Before := CaptureBuildFingerprints(FScratch, MANIFEST_FILE, CFG_FILE,
+    LOCKFILE, MODULES_DIR, Request);
+  RewrittenOptionFile := '';
+  OptionFileReadTestHook := EditRootAfterScan;
+  try
+    During := CaptureBuildFingerprints(FScratch, MANIFEST_FILE, CFG_FILE,
+      LOCKFILE, MODULES_DIR, Request);
+  finally
+    OptionFileReadTestHook := nil;
+  end;
+  After := CaptureBuildFingerprints(FScratch, MANIFEST_FILE, CFG_FILE,
+    LOCKFILE, MODULES_DIR, Request);
+  Expect<Boolean>(Before.Cache <> '').ToBe(True);
+  Expect<string>(During.Cache).ToBe(Before.Cache);
+  Expect<string>(During.Publication).ToBe(Before.Publication);
+  Expect<Boolean>(After.Cache <> Before.Cache).ToBe(True);
+  Expect<Boolean>(After.Publication <> Before.Publication).ToBe(True);
+  Refused := False;
+  try
+    ProjectRootCompilerInputs(FScratch + '/absent', nil);
+  except
+    on E: ELWPTError do Refused := Pos('listing compiler inputs', E.Message) > 0;
+  end;
+  Expect<Boolean>(Refused).ToBe(True);
+end;
+
 procedure TLWPTBuildSessionTests.TestOptionFileChangedAfterReadIsRefused;
 var
+  Publication: Boolean;
   Files, Paths, States: TStringArray;
   Refusal: string;
   Request: TLWPTBuildPublicationRequest;
@@ -929,28 +1031,36 @@ begin
   ResetScratch;
   WriteText(FScratch + '/' + MANIFEST_FILE, '[package]'#10'name = "app"');
   WriteText(FScratch + '/source/app.pas', 'begin end.');
-  WriteText(FScratch + '/opts.cfg', '-Fiincs');
   Request := BasicRequest;
+  Request.SearchesProjectRoot := True;
   SetLength(Request.CompilerArguments, 1);
   Request.CompilerArguments[0] := '@' + FScratch + '/opts.cfg';
   { The option file changes between the read that names its directories
     and the hash: the fingerprint must not pair one version's directories
     with the other's bytes, so the cache steps aside. }
-  RewrittenOptionFile := '';
-  OptionFileReadTestHook := RewriteOptionFileOnce;
-  try
-    Refusal := '';
+  for Publication := False to True do
+  begin
+    WriteText(FScratch + '/opts.cfg', '-Fiincs');
+    RewrittenOptionFile := '';
+    OptionFileReadTestHook := RewriteOptionFileOnce;
     try
-      CaptureBuildCacheFingerprint(FScratch, MANIFEST_FILE, CFG_FILE,
-        LOCKFILE, MODULES_DIR, Request);
-    except
-      on E: ELWPTError do Refusal := E.Message;
+      Refusal := '';
+      try
+        if Publication then
+          CaptureBuildPublicationFingerprint(FScratch, MANIFEST_FILE,
+            CFG_FILE, LOCKFILE, MODULES_DIR, Request)
+        else
+          CaptureBuildCacheFingerprint(FScratch, MANIFEST_FILE, CFG_FILE,
+            LOCKFILE, MODULES_DIR, Request);
+      except
+        on E: ELWPTError do Refusal := E.Message;
+      end;
+    finally
+      OptionFileReadTestHook := nil;
     end;
-  finally
-    OptionFileReadTestHook := nil;
+    Expect<Boolean>(Pos('changed while it was fingerprinted', Refusal) > 0)
+      .ToBe(True);
   end;
-  Expect<Boolean>(Pos('changed while it was fingerprinted', Refusal) > 0)
-    .ToBe(True);
 
   { The run snapshot holds a read to the state it recorded the same way. }
   WriteText(FScratch + '/opts.cfg', '-Fiincs');
@@ -2339,6 +2449,8 @@ begin
   Test('option files follow FPC''s #CFGDIR context and name cases',
     TestOptionFileContextAndCaseFollowFPC);
   {$IFDEF OBJECTSTORE_TESTING}
+  Test('publication and cache addresses share one input capture',
+    TestOneCaptureForPublicationAndReuse);
   Test('an option file changed after its read is refused',
     TestOptionFileChangedAfterReadIsRefused);
   Test('a candidate that appears after the lookup is seen',

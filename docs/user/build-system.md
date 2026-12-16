@@ -183,6 +183,16 @@ already includes it) to force recompilation. The last successful executable,
 another live session, legacy `build/targets/` directories, source-adjacent
 artefacts, and the currently running LWPT executable remain untouched.
 
+FPC also looks for includes in the project root. LWPT checks the files
+there before compilation and again before publishing, even with `--no-cache`.
+An include can have any extension, so put logs and postbuild markers in a
+separate directory. This implicit search excludes declared outputs whose
+final paths are known. LWPT uses explicit targets, already resolved jobs and
+the active profile's default target when available. It never runs a blocked
+or unselected compiler to guess a suffix. When the suffix remains unknown,
+both possible names remain inputs. A named input still counts when it is
+also an output.
+
 Without `--clean` or `--no-cache`, LWPT first captures a versioned neutral
 cache fingerprint. It covers source and resource content, resolved lockfile and
 module state, workspace inputs, the compiler driver identity, executable,
@@ -215,7 +225,11 @@ aside the same way, because those directories and the hash would describe
 different versions. Every input is read without blocking, and only a regular file is hashed: a file of another
 kind, such as a FIFO, is recorded by its type and mode, so it can neither hang
 the fingerprint nor make it change from run to run. An input that cannot be
-read makes the cache step aside for that compile. A verified hit is copied into
+read makes the cache step aside for that compile. A root file that cannot
+be opened contributes its metadata to the publication check. An incomplete listing of
+implicit project-root inputs stops publication. The cache key and publication check
+share one input capture and the latter runs again before replacement.
+A verified hit is copied into
 the invocation's private session and follows the same postbuild, live-probe,
 fingerprint revalidation, and atomic-publication path as a newly compiled
 artifact.
@@ -240,7 +254,7 @@ inputs = ["tools/app.order", "toolchain.lock"]
 ```
 
 Each entry is a project-relative or absolute path to a file or directory, and
-a directory covers everything below it except declared outputs and build
+a directory covers everything below it except known output paths and build
 sessions. An entry with `*`, `?`, `[` or `{` is refused as a pattern, even
 where a file's name holds that character: name each path. A path that does not exist is
 recorded as missing, so creating it later changes the fingerprint too. Name
@@ -421,8 +435,8 @@ postbuild, live compiler refresh, fingerprint revalidation, and atomic
 publication. Publication takes a short output-specific lock, combining an
 in-process critical section with an OS-held lock, and captures the same
 fingerprint again. Search-root
-hashing excludes the resolved build-session root and all declared build
-outputs, so a project
+hashing excludes the resolved build-session root and known build output
+paths, so a project
 that declares `units = ["."]` tracks compiler inputs without treating private
 staging or another entry's publication as an input. Explicit file inputs are
 still hashed when they are also declared outputs. Workspace-package
@@ -685,7 +699,25 @@ build-foo = { command = "instantfpc",
               output = "source/Foo.inc" }
 ```
 
-`lwpt build` (and `lwpt test`, for `[pretest]`) walks each hook before the phase runs. Every input expression is a project-relative literal or LWPT glob and must match at least one file. A missing output, any match that is not older than the output, or inputs or an output whose content differs from the record of the last successful run runs the command; otherwise it skips. Run tasks with `inputs` and `output` use the same gate. Commands containing a path resolve from the project root, bare names use inherited `PATH`, and arguments are passed directly without shell or interpreter inference. Pascal hooks therefore select `instantfpc` explicitly, as LWPT's own stamping hook does on every supported platform.
+InstantFPC normally shares a cache by script filename. LWPT gives each
+InstantFPC hook, run task and FPC profile invocation its own temporary
+`INSTANTFPCCACHE`, then removes it when the process finishes. Two projects
+can run different `scripts/stamp.pas` files concurrently. Output freshness
+still follows the hook's declared inputs and output. Builds and tests put
+these caches under the active session, including a relocated session.
+Commands outside a session use a private directory under the system's
+temporary directory. Leave `--set-cache` out of the InstantFPC options.
+Pass options and the script path as separate arguments without literal
+quotes or control characters on Windows. Arguments after the script name
+go to the script unchanged.
+
+On Windows, a hook or task naming `instantfpc` or `instantfpc.exe` uses
+`LWPT_INSTANTFPC` when set. Set it to the executable path without quoting
+the value. Otherwise LWPT searches `PATH`. Explicit paths and compiler
+profile commands keep their own lookup rules. See the [environment variable
+reference](../contributor/tooling.md).
+
+`lwpt build` (and `lwpt test`, for `[pretest]`) walks each hook before the phase runs. Every input expression is a project-relative literal or LWPT glob and must match at least one file. A missing output, any match that is not older than the output, or inputs or an output whose content differs from the record of the last successful run runs the command; otherwise it skips. Run tasks with `inputs` and `output` use the same gate. Commands containing a path resolve from the project root, bare names follow the host lookup rules described above (on Unix, the current directory first and then `PATH`), and arguments are passed directly without shell or interpreter inference. Pascal hooks therefore select `instantfpc` explicitly, as LWPT's own stamping hook does on every supported platform.
 
 The gate compares last-write times at the filesystem's full resolution: `stat`'s nanosecond field on Linux and macOS, and the raw UTC `FILETIME` (100-nanosecond ticks) on Windows. It does not use `FileAge`'s whole-second (Unix) or 2-second local DOS (Windows) times, which made an input edited in the same tick as the output's last write look as old as the output, so the edit was skipped ([#367](https://github.com/frostney/lwpt/issues/367)). An input whose time equals the output's counts as stale. At full resolution equal times are rare. On filesystems that keep coarse timestamps (FAT, some network filesystems, and HFS+ at one second), a later edit can carry the output's exact time. Running in that case means an edit is never missed. The cost is that the command re-runs until its output is strictly newer than every input. That is usually one extra run, but it repeats while the equality persists: for example, when several invocations land in one coarse tick, or when a generator skips rewriting an unchanged output or preserves its time.
 
@@ -795,7 +827,7 @@ counted and every `#CFGDIR` candidate read. Each option file, and each
 candidate's absence, must still hold when the record is taken, or the record
 is taken again. A file a program reads
 from outside this set, such as `{$I ../elsewhere/Value.inc}`, is not watched.
-Session staging and declared build outputs, including outputs at the project
+Session staging and known build outputs, including outputs at the project
 root, are excluded, and each path is hashed once. A file that appears at the
 project root also counts as a change. The cfg file is read once for the
 record, without blocking, and must be a regular file; otherwise the command
