@@ -14,6 +14,7 @@ uses
 
   LWPT.BuildRequest,
   LWPT.CompilerDriver,
+  LWPT.CompilerRegistry,
   LWPT.Core,
   LWPT.HookRuns,
   LWPT.Manifest;
@@ -40,6 +41,9 @@ function  CreatePascalCompilerProcess(const ASrcFile: string;
   out ARequest: TLWPTBuildRequest; const ABuildRoot: string;
   const ADriver: TLWPTCompilerDriver;
   const AConfigurationFile: string = CFG_FILE): TProcess;
+procedure AddDeclaredOutputs(const AMan: TManifest;
+  const ASelection: TLWPTCompilerSelection; const AProfile, ADefaultOS: string;
+  var APaths: TStringArray);
 procedure AppendCompilerEnvironmentSearchPaths(
   var AUnitPaths, AIncludePaths: TStringArray);
 { True when AHook must run: it declares no staleness gate (inputs plus
@@ -72,10 +76,10 @@ procedure RecordHookRun(const AHook: THook;
 function  RunUserTask(const ATask: THook;
   const AProjectRoot, ATmpRoot: string): Integer;
 procedure RunHooks(const APhase: string; const AHooks: THookArray;
-  const AProjectRoot, ATmpRoot: string);
+  const AProjectRoot, ATmpRoot: string; const ASessionRoot: string = '');
 procedure RunHooksWithEnvironment(const APhase: string;
   const AHooks: THookArray; const AProjectRoot, ATmpRoot: string;
-  const AEnvironment: array of string);
+  const AEnvironment: array of string; const ASessionRoot: string = '');
 
 implementation
 
@@ -87,7 +91,8 @@ uses
   LWPT.CompilerDriver.FPC,
   LWPT.OutputRenderer,
   LWPT.ProcessRunner,
-  LWPT.ProcessTree;
+  LWPT.ProcessTree,
+  LWPT.ToolProcess;
 
 procedure CaptureSilentProcessChunk(const AData: RawByteString;
   const AStandardError: Boolean);
@@ -101,6 +106,37 @@ begin
   Result := AProcess.ExitCode;
   if (Result = 0) and (AProcess.ExitStatus <> 0) then
     Result := AProcess.ExitStatus;
+end;
+
+procedure AddDeclaredOutputs(const AMan: TManifest;
+  const ASelection: TLWPTCompilerSelection; const AProfile, ADefaultOS: string;
+  var APaths: TStringArray);
+var
+  i: Integer;
+  Entry: TLWPTBuildEntry;
+  OutputPath, TargetOS, Profile, Active: string;
+begin
+  Active := ASelection.ResolveProfileName(AProfile);
+  SetLength(APaths, Length(AMan.BuildEntries));
+  for i := 0 to High(AMan.BuildEntries) do
+  begin
+    { Jobs already dispatched carry their actual driver outputs. }
+    if APaths[i] <> '' then Continue;
+    Entry := AMan.BuildEntries[i];
+    OutputPath := Entry.Output;
+    if OutputPath = '' then OutputPath := ChangeFileExt(Entry.Source, '');
+    if Entry.HasTarget then TargetOS := Entry.Target.OS
+    else
+    begin
+      Profile := ASelection.ResolveProfileName(Entry.CompilerProfile);
+      TargetOS := '';
+      if SameText(Active, Profile) then TargetOS := ADefaultOS;
+      { Never probe another profile or a blocked entry to guess its suffix.
+        When that suffix is unknown, retain both possible inputs. }
+      if (TargetOS = '') and (ExtractFileExt(OutputPath) = '') then Continue;
+    end;
+    APaths[i] := TargetArtifactPath(OutputPath, TargetOS);
+  end;
 end;
 
 procedure AppendCompilerEnvironmentSearchPaths(
@@ -152,8 +188,9 @@ var
 begin
   if not Assigned(ADriver) then
     raise ELWPTCompilerDriverError.Create('compiler driver is required');
-  Result := TProcess.Create(nil);
+  Result := TLWPTToolProcess.Create(nil);
   try
+    TLWPTToolProcess(Result).SessionRoot := ADriver.SessionRoot;
     if ABuildRoot <> '' then
       BuildDir := IncludeTrailingPathDelimiter(ABuildRoot)
         + SourceBuildKey(ASrcFile)
@@ -292,9 +329,17 @@ begin
   end;
 
   {$IFDEF WINDOWS}
+  { A drive-relative command already selects a path. Never replace it
+    with an override or search for it on other drives. }
+  if ExtractFileDrive(ACommand) <> '' then Exit(ACommand);
   { TProcess.Executable does not apply PATH or PATHEXT when it passes an
     application name directly to CreateProcess. Search only the inherited
     PATH (never the implicit current directory), without involving a shell. }
+  if IsInstantFPCCommand(ACommand) then
+  begin
+    Result := GetEnvironmentVariable(PROJECT_NAME + '_INSTANTFPC');
+    if Result <> '' then Exit;
+  end;
   SearchPath := GetEnvironmentVariable('PATH');
   Result := FileSearch(ACommand, SearchPath, [sfoStripQuotes]);
   if (Result = '') and (ExtractFileExt(ACommand) = '') then
@@ -305,8 +350,7 @@ begin
   end;
   if Result = '' then Result := ACommand;
   {$ELSE}
-  { Leave Unix lookup to execvp so a non-executable entry does not mask a
-    later executable with the same name in PATH. }
+  { TProcess checks the current directory, then searches PATH. }
   Result := ACommand;
   {$ENDIF}
 end;
@@ -1054,9 +1098,9 @@ end;
 
 function RunRunnableWithEnvironment(const AHook: THook;
   out AError: string; const AProjectRoot: string;
-  const AEnvironment: array of string): Integer;
+  const AEnvironment: array of string; const ASessionRoot: string): Integer;
 var
-  P: TProcess;
+  P: TLWPTToolProcess;
   InheritedEnvironment: TStringList;
   i, j, SeparatorAt: Integer;
   Existing, ExistingName, ExtraName: string;
@@ -1066,8 +1110,12 @@ var
   ProcessRunner: TLWPTDuplexProcessRunner;
 begin
   AError := '';
-  P := TProcess.Create(nil);
+  P := TLWPTToolProcess.Create(nil);
   try
+    P.SessionRoot := ASessionRoot;
+    {$IFDEF WINDOWS}
+    P.InstantFPC := IsInstantFPCCommand(AHook.Runnable.Command);
+    {$ENDIF}
     P.Executable := ResolveRunnableCommand(AProjectRoot,
       AHook.Runnable.Command);
     P.CurrentDirectory := AProjectRoot;
@@ -1140,6 +1188,11 @@ begin
         Result := NormalisedExitCode(P);
       end;
     except
+      on E: ELWPTError do
+      begin
+        AError := 'command preparation failed (' + E.Message + ')';
+        Exit(1);
+      end;
       on E: Exception do
       begin
         AError := 'command unavailable (' + E.Message + ')';
@@ -1169,7 +1222,7 @@ end;
 
 procedure RunHooksWithEnvironment(const APhase: string;
   const AHooks: THookArray; const AProjectRoot, ATmpRoot: string;
-  const AEnvironment: array of string);
+  const AEnvironment: array of string; const ASessionRoot: string);
 var
   i, Code: Integer;
   H: THook;
@@ -1192,7 +1245,7 @@ begin
     Run := BeginHookRun(H, AProjectRoot);
     try
       Code := RunRunnableWithEnvironment(H, RunnableError, AProjectRoot,
-        RunEnvironment(AEnvironment, Run));
+        RunEnvironment(AEnvironment, Run), ASessionRoot);
       if RunnableError <> '' then
         raise ELWPTError.CreateFmt(
           '[%s] %s: %s while running %s',
@@ -1210,9 +1263,10 @@ begin
 end;
 
 procedure RunHooks(const APhase: string; const AHooks: THookArray;
-  const AProjectRoot, ATmpRoot: string);
+  const AProjectRoot, ATmpRoot: string; const ASessionRoot: string);
 begin
-  RunHooksWithEnvironment(APhase, AHooks, AProjectRoot, ATmpRoot, []);
+  RunHooksWithEnvironment(APhase, AHooks, AProjectRoot, ATmpRoot, [],
+    ASessionRoot);
 end;
 
 function RunUserTask(const ATask: THook;
@@ -1225,7 +1279,7 @@ begin
   Run := BeginHookRun(ATask, AProjectRoot);
   try
     Result := RunRunnableWithEnvironment(ATask, TaskError, AProjectRoot,
-      RunEnvironment([], Run));
+      RunEnvironment([], Run), '');
     if (Result = 0) and (TaskError = '') then
       RecordHookRun(ATask, AProjectRoot, ATmpRoot, InputDigest, Run);
   finally
