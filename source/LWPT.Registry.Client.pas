@@ -107,7 +107,9 @@ const
 implementation
 
 uses
-  StrUtils;
+  StrUtils,
+
+  LWPT.Registry.Control;
 
 {$IFDEF INSTALL_TESTING}
 procedure JournalRegistryTransport(const AEvent: string);
@@ -290,6 +292,10 @@ begin
   if Allowance > MAX_REGISTRY_CONTROL_DOCUMENT_BYTES then
     Allowance := MAX_REGISTRY_CONTROL_DOCUMENT_BYTES;
   Result := Fetch(AURL, RegistryMediaType(AKind), Allowance);
+  { Local renderers have no HTTP transport enforcing the request cap. }
+  if Length(Result) > Allowance then
+    raise ELWPTRegistryError.CreateStable('proof_limit_exceeded',
+      'control document exceeds the client allowance');
   FBudget.Account(Result);
   if AAuxiliary then RememberRegistryRetrieval(Proof, Result);
 end;
@@ -318,7 +324,7 @@ var
 begin
   Cursors := TStringList.Create;
   try
-    Document := Control(Contact + '/.well-known/' + PROGRAM_NAME + '-registry', 'discovery');
+    Document := Control(Contact + RegistryDiscoveryRoute, 'discovery');
     Discovery := ParseRegistryDiscovery(RegistryBytesText(Document));
     if Identity = '' then Identity := Discovery.Origin
     else if Discovery.Origin <> Identity then
@@ -381,7 +387,7 @@ begin
     if AlwaysFetchRootKey
       or ((CurrentKey <> Hint.KeyId) and (Hint.Sequence > PriorSequence)) then
     begin
-      KeyDocument := Control(Discovery.API + '/keys/' + TrustKeyId + '.toml', 'key');
+      KeyDocument := Control(Discovery.API + RegistryKeysPath + TrustKeyId + RegistryKeySuffix, 'key');
       PinnedSequence := ValidateRegistryKeyDocument(KeyDocument, Trust, Hint.Sequence);
     end;
     if PinnedSequence > 1 then AfterSequence := PinnedSequence;
@@ -395,9 +401,7 @@ begin
       if not HasRotations then
         raise ELWPTRegistryError.CreateStable('registry_key_rotation_incomplete',
           'checkpoint key is untrusted and the upstream offers no rotation chain');
-      PageURL := Discovery.Rotations + '?after=' + IntToStr(AfterSequence)
-        + '&limit=' + IntToStr(PageSize);
-      if Cursor <> '' then PageURL := PageURL + '&cursor=' + RegistryQueryEncode(Cursor);
+      PageURL := Discovery.Rotations + RegistryRotationQuery(AfterSequence, PageSize, Cursor);
       Document := Control(PageURL, 'rotation-page');
       Page := ParseRegistryRotationPage(Document, Identity, Discovery.API,
         PreviousSequence, PageSize);
@@ -420,7 +424,7 @@ begin
         KeyTrust.Origin := Identity;
         KeyTrust.KeyId := Rotation.ToKey;
         KeyTrust.PublicKey := Rotation.ToPublicKey;
-        Document := Control(Discovery.API + '/keys/' + Rotation.ToKey + '.toml', 'key');
+        Document := Control(Discovery.API + RegistryKeysPath + Rotation.ToKey + RegistryKeySuffix, 'key');
         ValidateRegistryKeyDocument(Document, KeyTrust, Rotation.EffectiveSequence, True);
         Index := Length(Proof.Rotations);
         SetLength(Proof.Rotations, Index + 1);

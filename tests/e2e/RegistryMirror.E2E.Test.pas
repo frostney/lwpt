@@ -158,6 +158,10 @@ begin
   FOrigin.Start;
   RequireSuccess('mirror init', InitMirror(FOrigin.KeyID, FOrigin.PublicKey));
   Expect<Boolean>(FileExists(FMirrorRoot + '/keys/root.seed')).ToBe(False);
+  Run := RunLwpt(['registry', 'verify', '--full', '--data-dir', FMirrorRoot]);
+  Expect<Integer>(Run.ExitCode).ToBe(1);
+  Expect<string>(Run.Stdout).ToBe('');
+  Expect<Boolean>(Pos('mirror_not_initialized', Run.Stderr) > 0).ToBe(True);
   RequireSuccess('bootstrap sync', Sync);
   Checkpoint := Text(RegistryHTTPBody(FOrigin.BaseURL + '/v1/checkpoints/latest.toml'));
   FMirrorServer := StartRegistryCLI(FMirrorRoot, FMirrorURL);
@@ -167,6 +171,13 @@ begin
   Expect<string>(Text(RegistryHTTPBody(ArtifactURL))).ToBe(Text(Archive));
   Run := RunLwpt(['registry', 'verify', '--data-dir', FMirrorRoot]);
   RequireSuccess('mirror verify during outage', Run);
+  Expect<Boolean>(Pos('freshness = "fresh"', Run.Stdout) > 0).ToBe(True);
+  Expect<Boolean>(Pos('last_successful_sync = "', Run.Stdout) > 0).ToBe(True);
+  Expect<Boolean>(Pos(FOrigin.Identity, Run.Stdout) > 0).ToBe(True);
+  Expect<Integer>(Pos('archives_verified', Run.Stdout)).ToBe(0);
+  Run := RunLwpt(['registry', 'verify', '--full', '--data-dir', FMirrorRoot]);
+  RequireSuccess('full verify during outage', Run);
+  Expect<Boolean>(Pos('archives_verified = true', Run.Stdout) > 0).ToBe(True);
   Expect<Boolean>(Pos('freshness = "fresh"', Run.Stdout) > 0).ToBe(True);
   Expect<Boolean>(Pos('last_successful_sync = "', Run.Stdout) > 0).ToBe(True);
   Expect<Boolean>(Pos(FOrigin.Identity, Run.Stdout) > 0).ToBe(True);
