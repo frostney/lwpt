@@ -26,6 +26,7 @@ type
     procedure WriteArchive(const AName, ACommit, AManifest: string);
     procedure PrepareOfflineSeed(const AScenario: string;
       out ARoot, ALockText: string);
+    procedure AdvertiseShared(const AUpdate: Boolean; const ADependencies: string);
     procedure PrepareVersionBump(const ARoot, AConstraint: string;
       const AOldDependencies: string = ''; const ANewDependencies: string = '');
     function RunInstall(const ARoot: string;
@@ -1518,6 +1519,25 @@ begin
   end;
 end;
 
+procedure TInstallGitGraph.AdvertiseShared(const AUpdate: Boolean;
+  const ADependencies: string);
+var Commit, Version, Refs: string;
+begin
+  Version := '1.0.0';
+  Commit := SHARED_COMMIT;
+  Refs := 'tag|v1.0.0|' + SHARED_COMMIT + '|'#10;
+  if AUpdate then
+  begin
+    Version := '1.1.0';
+    Commit := MUTATED_SHARED_COMMIT;
+    Refs := Refs + 'tag|v1.1.0|' + Commit + '|'#10;
+  end;
+  WriteRefs('shared', Refs);
+  WriteArchive('shared', Commit,
+    '[package]'#10 + 'name = "shared"'#10 + 'version = "' + Version + '"'#10
+    + 'units = ["source"]'#10 + ADependencies);
+end;
+
 procedure TInstallGitGraph.PrepareVersionBump(const ARoot,
   AConstraint, AOldDependencies, ANewDependencies: string);
 var Run: TLwptResult;
@@ -1525,26 +1545,17 @@ begin
   FCacheRoot := ARoot + '-cache';
   WriteRoot(ARoot, 'version-bump',
     'shared = "fixture/shared@' + AConstraint + '"'#10);
-  WriteRefs('shared', 'tag|v1.0.0|' + SHARED_COMMIT + '|'#10);
-  WriteArchive('shared', SHARED_COMMIT,
-    '[package]'#10 + 'name = "shared"'#10 + 'version = "1.0.0"'#10
-    + 'units = ["source"]'#10 + AOldDependencies);
+  AdvertiseShared(False, AOldDependencies);
   Run := RunInstall(ARoot, ['install']);
   DumpRunFailure('lock shared v1.0.0', Run, 0);
   Expect<Integer>(Run.ExitCode).ToBe(0);
   Expect<Boolean>(FileExists(ARoot + '/.lwpt/archives/shared-v1.0.0.tar.gz'))
     .ToBe(True);
 
-  WriteRefs('shared', 'tag|v1.0.0|' + SHARED_COMMIT + '|'#10
-    + 'tag|v1.1.0|' + MUTATED_SHARED_COMMIT + '|'#10);
-  WriteArchive('shared', MUTATED_SHARED_COMMIT,
-    '[package]'#10 + 'name = "shared"'#10 + 'version = "1.1.0"'#10
-    + 'units = ["source"]'#10 + ANewDependencies);
+  AdvertiseShared(True, ANewDependencies);
 end;
 
 procedure TInstallGitGraph.TestNamedDevelopmentUpdate;
-const
-  SharedHeader = '[package]'#10'name = "shared"'#10'units = ["source"]'#10;
 var
   Root, Manifest, ArchivePath, ArchiveBytes: string;
   Run: TLwptResult;
@@ -1569,18 +1580,14 @@ begin
   WriteRefs('anchor', 'tag|v1.0.0|' + ANCHOR_COMMIT + '|'#10);
   WriteArchive('anchor', ANCHOR_COMMIT,
     '[package]'#10'name = "anchor"'#10'version = "1.0.0"'#10'units = ["source"]'#10);
-  WriteRefs('shared', 'tag|v1.0.0|' + SHARED_COMMIT + '|'#10);
-  WriteArchive('shared', SHARED_COMMIT, SharedHeader + 'version = "1.0.0"'#10
-    + '[dependencies]'#10'indirect = "fixture/indirect@1.0.0"'#10
+  AdvertiseShared(False, '[dependencies]'#10'indirect = "fixture/indirect@1.0.0"'#10
     + '[dev-dependencies]'#10'unused = "fixture/absent@^1.0.0"'#10);
   Run := RunInstall(Root, ['install']);
   DumpRunFailure('seed regular and development dependencies', Run, 0);
   Expect<Integer>(Run.ExitCode).ToBe(0);
   ArchivePath := Root + '/' + ARCHIVES_DIR + '/anchor-v1.0.0.tar.gz';
   ArchiveBytes := ReadBinaryFile(ArchivePath);
-  WriteRefs('shared', 'tag|v1.0.0|' + SHARED_COMMIT + '|'#10
-    + 'tag|v1.1.0|' + MUTATED_SHARED_COMMIT + '|'#10);
-  WriteArchive('shared', MUTATED_SHARED_COMMIT, SharedHeader + 'version = "1.1.0"'#10);
+  AdvertiseShared(True, '');
   Expect<Boolean>(Pos('[package.memberdep]', ReadBinaryFile(Root + '/' + LOCKFILE)) > 0)
     .ToBe(True);
   Expect<Boolean>(Pos('[package.indirect]', ReadBinaryFile(Root + '/' + LOCKFILE)) > 0)
@@ -1624,8 +1631,6 @@ begin
 end;
 
 procedure TInstallGitGraph.TestDevelopmentConflict;
-const
-  Header = '[package]'#10'name = "shared"'#10'units = ["source"]'#10;
 var
   Root, Manifest, OldLock, OldCfg, ModuleHash: string;
   Run: TLwptResult;
@@ -1638,8 +1643,7 @@ begin
   WriteRefs('anchor', 'branch|v1.0.0|' + ANCHOR_COMMIT + '|'#10);
   WriteArchive('anchor', ANCHOR_COMMIT,
     '[package]'#10'name = "anchor"'#10'version = "1.0.0"'#10'units = ["source"]'#10);
-  WriteRefs('shared', 'tag|v1.0.0|' + SHARED_COMMIT + '|'#10);
-  WriteArchive('shared', SHARED_COMMIT, Header + 'version = "1.0.0"'#10);
+  AdvertiseShared(False, '');
   Run := RunInstall(Root, ['install']);
   DumpRunFailure('seed branch-only anchor', Run, 0);
   Expect<Integer>(Run.ExitCode).ToBe(0);
@@ -1648,10 +1652,7 @@ begin
   OldCfg := ReadBinaryFile(Root + '/' + CFG_FILE);
   ModuleHash := HashTree(Root + '/' + MODULES_DIR);
   Expect<Boolean>(Pos('resolvedRefKind = "branch"', OldLock) > 0).ToBe(True);
-  WriteRefs('shared', 'tag|v1.0.0|' + SHARED_COMMIT + '|'#10
-    + 'tag|v1.1.0|' + MUTATED_SHARED_COMMIT + '|'#10);
-  WriteArchive('shared', MUTATED_SHARED_COMMIT, Header + 'version = "1.1.0"'#10
-    + '[dependencies]'#10'anchor = "fixture/anchor@^1.0.0"'#10);
+  AdvertiseShared(True, '[dependencies]'#10'anchor = "fixture/anchor@^1.0.0"'#10);
   WriteTextFile(FFixtureRoot + '/requests.log', '');
   Run := RunInstall(Root, ['update', 'shared']);
   Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
@@ -1662,6 +1663,37 @@ begin
   Expect<string>(ReadBinaryFile(Root + '/' + LOCKFILE)).ToBe(OldLock);
   Expect<string>(ReadBinaryFile(Root + '/' + CFG_FILE)).ToBe(OldCfg);
   Expect<string>(HashTree(Root + '/' + MODULES_DIR)).ToBe(ModuleHash);
+
+  { The same revision is now provable as a tag. The selection must carry
+    that evidence to the lock even when its name and commit stay put. }
+  WriteRefs('anchor', 'branch|v1.0.0|' + ANCHOR_COMMIT + '|'#10
+    + 'tag|v1.0.0|' + ANCHOR_COMMIT + '|'#10);
+  Run := RunInstall(Root, ['update', 'shared']);
+  DumpRunFailure('version-shaped branch also advertised as a tag', Run, 0);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  OldLock := ReadBinaryFile(Root + '/' + LOCKFILE);
+  Expect<Integer>(Pos('resolvedRefKind = "branch"', OldLock)).ToBe(0);
+  Expect<Integer>(RunInstall(Root, ['install', '--frozen']).ExitCode).ToBe(0);
+  Expect<Integer>(RunInstall(Root, ['install', '--offline']).ExitCode).ToBe(0);
+  WriteTextFile(Root + '/' + LOCKFILE, StringReplace(OldLock,
+    'resolvedRefKind = "tag"', 'resolvedRefKind = "branch"', [rfReplaceAll]));
+  Expect<Boolean>(RunInstall(Root, ['install', '--frozen']).ExitCode <> 0).ToBe(True);
+  Expect<Boolean>(RunInstall(Root, ['install', '--offline']).ExitCode <> 0).ToBe(True);
+
+  { A pre-existing pin cannot supply a missing Git version requirement. }
+  Root := FScratch + '/missing-version';
+  FCacheRoot := Root + '-cache';
+  WriteRoot(Root, 'missing-version',
+    'anchor = "fixture/anchor@1.0.0"'#10
+    + '[dev-dependencies]'#10'shared = "fixture/shared@1.0.0"'#10);
+  AdvertiseShared(False, '');
+  Expect<Integer>(RunInstall(Root, ['install']).ExitCode).ToBe(0);
+  OldLock := ReadBinaryFile(Root + '/' + LOCKFILE);
+  AdvertiseShared(True, '[dependencies]'#10'anchor = "fixture/anchor"'#10);
+  Run := RunInstall(Root, ['update', 'shared']);
+  Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
+  Expect<Boolean>(Pos('anchor', Run.Stderr) > 0).ToBe(True);
+  Expect<string>(ReadBinaryFile(Root + '/' + LOCKFILE)).ToBe(OldLock);
 end;
 
 procedure TInstallGitGraph.TestInRangeUpdateRefusesManifestEdit;

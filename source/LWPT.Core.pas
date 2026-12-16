@@ -183,6 +183,10 @@ function  MakeTmpPath(const ATmpRoot, AHint: string): string;
 function  MakeSiblingTmpPath(const APath, ATag: string): string;
 procedure WipeDir(const APath: string);
 function  AtomicMoveFile(const ASrc, ADst: string): Boolean;
+{ Like AtomicMoveFile, but compare the previous file immediately before
+  each replacement attempt, including the destination-side copy. }
+function  AtomicMoveFileIfUnchanged(const ASrc, ADst, APreviousHash: string;
+  out AChanged: Boolean): Boolean;
 function  AtomicMoveDir(const ASrc, ADst: string): Boolean;
 { For an authored file, journal the hash of the proposed publication.
   Both live rollback and crash recovery preserve a later editor save. }
@@ -1901,10 +1905,32 @@ begin
     raise EExtractError.CreateFmt('failed to remove directory "%s"', [APath]);
 end;
 
+const
+  FileDigestPrefix = 'file:';
+  DigestHexLength = 64;
+
+function SnapshotPathHash(const APath: string): string; forward;
+
 function AtomicMoveFile(const ASrc, ADst: string): Boolean;
+var Changed: Boolean;
+begin
+  Result := AtomicMoveFileIfUnchanged(ASrc, ADst, '', Changed);
+end;
+
+function AtomicMoveFileIfUnchanged(const ASrc, ADst, APreviousHash: string;
+  out AChanged: Boolean): Boolean;
 var
   DstDir, StagedCopy: string;
+
+  function PreviousStillCurrent: Boolean;
+  begin
+    AChanged := (APreviousHash <> '') and
+      (SnapshotPathHash(ADst) <> FileDigestPrefix + APreviousHash);
+    Result := not AChanged;
+  end;
+
 begin
+  AChanged := False;
   if not LongPathFileExists(ASrc) then Exit(False);
   DstDir := ExtractFileDir(ADst);
   if DstDir <> '' then LongPathForceDirectories(DstDir);
@@ -1912,6 +1938,7 @@ begin
     old destination aside first, it creates no reader-visible gap on Unix; on
     Windows ReplaceFileW can leave the path briefly absent (see
     ReplaceFileInOneOperation). }
+  if not PreviousStillCurrent then Exit(False);
   if AtomicReplaceFile(ASrc, ADst) then Exit(True);
 
   { EXDEV (or its Windows equivalent): copy to a unique sibling on the
@@ -1922,6 +1949,7 @@ begin
   Result := False;
   try
     if not CopyFileContent(ASrc, StagedCopy) then Exit;
+    if not PreviousStillCurrent then Exit;
     if not AtomicReplaceFile(StagedCopy, ADst) then Exit;
     { Publication is already complete. A failed source cleanup is recoverable
       residue, not a failed move that should trigger rollback of the new path. }
@@ -2001,7 +2029,7 @@ begin
   else if LongPathDirectoryExists(APath) then
     Result := 'tree:' + HashTree(APath)
   else if LongPathFileExists(APath) then
-    Result := 'file:' + SHA256File(APath)
+    Result := FileDigestPrefix + SHA256File(APath)
   else
     Result := 'absent';
 end;
@@ -2057,7 +2085,7 @@ begin
     try
       Meta.Add(APath);
       Meta.Add(Expected);
-      if APublishedHash <> '' then Meta.Add('file:' + APublishedHash);
+      if APublishedHash <> '' then Meta.Add(FileDigestPrefix + APublishedHash);
       AtomicWriteText(ABackupPath + '.rollback', ATmpRoot, Meta);
     finally
       Meta.Free;
@@ -2081,11 +2109,24 @@ begin
   end;
 end;
 
+function IsPrefixedDigest(const AValue, APrefix: string): Boolean;
+var i: Integer;
+begin
+  Result := (Length(AValue) = Length(APrefix) + DigestHexLength)
+    and (Copy(AValue, 1, Length(APrefix)) = APrefix);
+  if not Result then Exit;
+  for i := Length(APrefix) + 1 to Length(AValue) do
+    if not (AValue[i] in ['0'..'9', 'a'..'f']) then Exit(False);
+end;
+
 { Restore a retained path after validating its sidecar and saved bytes. An
   `absent` sidecar means the destination did not exist before the transaction,
   so rollback consists only of removing the replacement. }
 function AtomicRestorePath(const ABackupPath, ADestination: string): Boolean;
-var Meta: TStringList; Expected, Published: string;
+var
+  Meta: TStringList;
+  Expected, Published: string;
+  Changed: Boolean;
 begin
   {$IFDEF INSTALL_TESTING}
   if SameText(TestSeamValue('THROW_RESTORE_FOR'),
@@ -2105,8 +2146,8 @@ begin
     if Meta.Count > 2 then
     begin
       Published := Meta[2];
-      if (Meta.Count <> 3) or (Length(Published) <> 69)
-          or (Copy(Published, 1, 5) <> 'file:') then Exit;
+      if (Meta.Count <> 3) or not IsPrefixedDigest(Published, FileDigestPrefix)
+         or not IsPrefixedDigest(Expected, FileDigestPrefix) then Exit;
     end;
   finally
     Meta.Free;
@@ -2121,8 +2162,9 @@ begin
       Exit(True);
     end;
     if not SnapshotMatches(ABackupPath, Expected) then Exit;
-    if SnapshotPathHash(ADestination) = Published then
-      if not AtomicReplaceFile(ABackupPath, ADestination) then Exit;
+    if not AtomicMoveFileIfUnchanged(ABackupPath, ADestination,
+      Copy(Published, Length(FileDigestPrefix) + 1, DigestHexLength), Changed)
+      and not Changed then Exit;
     AtomicDiscardRetainedPath(ABackupPath);
     Exit(True);
   end;
@@ -3286,13 +3328,8 @@ begin
 end;
 
 function IsTreeDigest(const AValue: string): Boolean;
-var i: Integer;
 begin
-  Result := (Length(AValue) = Length(TREE_DIGEST_PREFIX) + 64)
-    and (Copy(AValue, 1, Length(TREE_DIGEST_PREFIX)) = TREE_DIGEST_PREFIX);
-  if not Result then Exit;
-  for i := Length(TREE_DIGEST_PREFIX) + 1 to Length(AValue) do
-    if not (AValue[i] in ['0'..'9', 'a'..'f']) then Exit(False);
+  Result := IsPrefixedDigest(AValue, TREE_DIGEST_PREFIX);
 end;
 
 function IsWellFormedTreePath(const APath: RawByteString): Boolean;

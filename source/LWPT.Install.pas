@@ -2428,8 +2428,30 @@ begin
   {$ENDIF}
 end;
 
+function RequireGitTag(const AKind: TVersionKind; const ARefKind: string;
+  const ARequireEvidence: Boolean): Boolean;
+begin
+  { A version-shaped branch does not prove a SemVer selection. An old
+    lock without recorded kind may be read, but a named update needs
+    fresh evidence before it can reuse the selection. }
+  Result := (AKind in [vkSemverRange, vkSemverExact])
+    and (ARefKind <> RefKindTag)
+    and ((ARefKind = RefKindBranch) or ARequireEvidence);
+end;
+
+procedure CheckGitRequirements(const ANode: TResolveNode);
+var k: Integer;
+begin
+  if ANode.Dep.SrcKind <> skGitHost then Exit;
+  for k := 0 to High(ANode.Kinds) do
+    if ANode.Kinds[k] = vkNone then
+      raise EManifestError.CreateFmt(
+        'git dependency "%s" (required by %s) needs a version, ref or commit',
+        [ANode.Name, ANode.Requirers[k]]);
+end;
+
 function FollowChildDependency(const ADep: TDependency;
-  AIsMember: Boolean): Boolean;
+  const AIsMember: Boolean): Boolean;
 begin
   { A member is a development root only when discovered by this project.
     Loading its manifest as a root would also enable unrelated root settings. }
@@ -3578,13 +3600,9 @@ var
     Result := True;
     for k := 0 to High(ANode.Kinds) do
     begin
-      { A branch can have a version-shaped name. During a named update
-        an older lock with no kind also needs fresh ref evidence. }
       if (ANode.Dep.SrcKind = skGitHost)
-         and (ANode.Kinds[k] in [vkSemverRange, vkSemverExact])
-         and (AEntry.RefKind <> RefKindTag)
-         and ((AEntry.RefKind = RefKindBranch) or (Length(AUpdateNames) > 0)) then
-        Exit(False);
+         and RequireGitTag(ANode.Kinds[k], AEntry.RefKind,
+           Length(AUpdateNames) > 0) then Exit(False);
       case ANode.Kinds[k] of
         vkSemverRange:
           Result := Result and Satisfies(StripVPrefix(AEntry.Version),
@@ -4389,6 +4407,7 @@ var
     Result := Default(TSelectionState);
     Result.Name := ANode.Name;
     Result.SourceIdentity := SourceKey(ANode.Dep, ANode.CustomSources);
+    CheckGitRequirements(ANode);
     if (AOffline and IsNetworkBacked(ANode)) or KeepSelection(ANode, PriorEntry) then
     begin
       SelectLockedNode(ANode, Result);
@@ -4612,6 +4631,7 @@ var
   var
     k, w: Integer;
     FinalUnitDir, FinalArchive, LivePath, RecheckPath: string;
+    Member: TWorkspace;
   begin
     { Revalidate every mutable local/workspace input immediately before
       the first committed move. A changed source restarts at the command
@@ -4641,6 +4661,13 @@ var
              R.Nodes[k].Name) then
             R.Nodes[k].Hash := 'sha256:injected-stale-snapshot';
           {$ENDIF}
+          { The graph can include member declarations that extraction
+            filters deliberately omit from the installed module. }
+          if MatchWorkspaceSource(AWorkspaces, AProjectRoot, R.Nodes[k].Dep, Member)
+             and (SHA256File(Member.Path + MANIFEST_FILE) <> Member.ManifestHash) then
+            raise EFetchError.CreateFmt(
+              'workspace manifest for "%s" changed during resolution, retry install',
+              [Member.Name]);
           if HashTree(RecheckPath) <> R.Nodes[k].Hash then
             raise EFetchError.CreateFmt(
               'local/workspace source "%s" changed during resolution; '
@@ -5040,8 +5067,12 @@ begin
           and (Desired[i].RegistryRecord = R.Nodes[i].RegistryRecord);
         { The node may have been staged before a later round added a SHA
           requirement; the proof belongs to the complete requirement set. }
-        if SameText(Desired[i].CommitSHA, R.Nodes[i].CommitSHA) then
+        if (Desired[i].RefName = R.Nodes[i].Version)
+           and SameText(Desired[i].CommitSHA, R.Nodes[i].CommitSHA) then
+        begin
           R.Nodes[i].ReachableFrom := Desired[i].ReachableFrom;
+          R.Nodes[i].RefKind := Desired[i].RefKind;
+        end;
       end;
       if not Stable then
       begin
@@ -6537,12 +6568,14 @@ end;
   A binding that cannot be decided is marked ambiguous: acquiring it fails
   rather than treating an advertisement as first discovery (decision 2). }
 procedure AssignLockedRegistryIdentities(AConsumer: TLWPTRegistryConsumer;
-  const AMan: TManifest; const AOldLock: TResolvedArray);
+  const AProjectRoot: string; const AMan: TManifest; const AOldLock: TResolvedArray);
 var
   Deps: array of TDependency;
   Bound: array of TStringList;
   Claimed: TStringList;
   DeclarationIndex, DepIndex, LockIndex, WorkspaceIndex, Matches: Integer;
+  Selected: TDependency;
+  Member: TWorkspace;
   Declaration: TLWPTRegistryDeclaration;
   Alias, Candidate: string;
 
@@ -6571,8 +6604,14 @@ var
 begin
   Deps := nil;
   AddDeps(AMan.Deps);
-  for WorkspaceIndex := 0 to High(AMan.Workspaces) do
-    AddDeps(AMan.Workspaces[WorkspaceIndex].Deps);
+  for WorkspaceIndex := 0 to High(AMan.Deps) do
+    if AMan.Deps[WorkspaceIndex].SrcKind in [skLocal, skWorkspace] then
+    begin
+      NormalizeWorkspaceDependency(AMan.Deps[WorkspaceIndex], AMan.Name,
+        AMan.Workspaces, Selected);
+      if MatchWorkspaceSource(AMan.Workspaces, AProjectRoot, Selected, Member) then
+        AddDeps(Member.Deps);
+    end;
   SetLength(Bound, Length(AMan.Registries));
   Claimed := TStringList.Create;
   try
@@ -6785,9 +6824,11 @@ begin
 end;
 
 procedure PublishEditedManifest(const AMutation: TLWPTManifestMutation;
-  const APath, ARollbackRoot: string; ALines: TStringList;
+  const APath, ARollbackRoot: string; const ALines: TStringList;
   out ABackup: string);
-var Staged, Digest: string;
+var
+  Staged, Digest: string;
+  Changed: Boolean;
   {$IFDEF INSTALL_TESTING}
   procedure SimulateSave;
   var Saved: TStringList;
@@ -6818,9 +6859,12 @@ begin
   try
     if SHA256File(ABackup) <> AMutation.ManifestHash then
       raise EManifestError.CreateFmt(EditConflict, [APath]);
-    RequireCurrentManifest(AMutation, APath);
-    if not AtomicReplaceFile(Staged, APath) then
+    if not AtomicMoveFileIfUnchanged(Staged, APath, AMutation.ManifestHash,
+      Changed) then
+    begin
+      if Changed then raise EManifestError.CreateFmt(EditConflict, [APath]);
       raise EManifestError.CreateFmt('could not replace %s', [APath]);
+    end;
   except
     AtomicDiscardRetainedPath(ABackup);
     ABackup := '';
@@ -6989,7 +7033,7 @@ begin
     Consumer := TLWPTRegistryConsumer.Create(Man,
       LoadRegistryLockTables(LockfilePath, Upgrade), ArchivesRoot);
     Consumer.NetworkFree := Frozen or Offline;
-    AssignLockedRegistryIdentities(Consumer, Man, OldLock);
+    AssignLockedRegistryIdentities(Consumer, AContext.ProjectRoot, Man, OldLock);
     if Frozen then
       Locked := TLockedRegistry.Create(Consumer, Man, OldLock, ArchivesRoot,
         '', '[frozen]')
@@ -7119,7 +7163,14 @@ begin
               + 'without --frozen to regenerate the machine-written '
               + 'lockfile; do not edit it.', [Resolved[i].Name]);
         end;
+        CheckGitRequirements(R.Nodes[i]);
         for j := 0 to High(R.Nodes[i].Kinds) do
+        begin
+          if (Resolved[i].SrcKind = skGitHost)
+             and RequireGitTag(R.Nodes[i].Kinds[j], FrozenLock.RefKind, False) then
+            raise EVerifyError.CreateFmt(
+              '[frozen] locked branch "%s" does not satisfy a version requirement for "%s"',
+              [FrozenLock.Version, Resolved[i].Name]);
           case R.Nodes[i].Kinds[j] of
             vkSemverRange:
               if not Satisfies(StripVPrefix(FrozenLock.Version),
@@ -7154,6 +7205,7 @@ begin
                   R.Nodes[i].Specs[j], Resolved[i].Name]);
             vkNone:;
           end;
+        end;
         if Resolved[i].SrcKind <> skLocal then
           FillFrozenArchiveHash(Resolved[i], LockEntries, ArchivesRoot);
       end;

@@ -1474,6 +1474,22 @@ begin
     ExpectFailure(Install(CaseRoot, ['install']),
       'records several origins pinned to the key of [registries.corp]');
     ExpectUnchanged(CaseRoot, Before);
+
+    { The explicit local source shadows a member with the same package
+      name. The unselected member cannot bind the oss alias to json. }
+    CaseRoot := NewCase('shadowed-workspace-bindings');
+    WriteMember(CaseRoot, '[dev-dependencies]'#10'json = "registry:oss/json"'#10);
+    WriteTextFile(CaseRoot + '/project/vendor/member/' + MANIFEST_FILE,
+      '[package]'#10'name = "member"'#10'version = "1.0.0"'#10);
+    WriteProject(CaseRoot,
+      Declaration('corp', First, FirstContact.BaseURL, [], False)
+      + Declaration('oss', Second, SecondContact.BaseURL, [], False),
+      'json = "registry:corp/json"'#10'util = "registry:oss/util"'#10
+      + 'member = "./vendor/member"'#10,
+      '[workspaces]'#10'include = ["packages/*"]'#10);
+    ExpectSuccess('external member baseline', Install(CaseRoot, ['install']));
+    ExpectSuccess('external member frozen', Install(CaseRoot, ['install', '--frozen']));
+    ExpectSuccess('external member offline', Install(CaseRoot, ['install', '--offline']));
   finally
     FirstContact.Free;
     SecondContact.Free;

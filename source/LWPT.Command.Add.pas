@@ -8,7 +8,7 @@ unit LWPT.Command.Add;
 interface
 
 procedure CmdAdd(const AManifestPath, ASpec, ANameOverride: string;
-  ADevelopment: Boolean = False);
+  const ADevelopment: Boolean = False);
 
 implementation
 
@@ -45,7 +45,7 @@ begin
 end;
 
 procedure CmdAdd(const AManifestPath, ASpec, ANameOverride: string;
-  ADevelopment: Boolean);
+  const ADevelopment: Boolean);
 var
   Ctx : TManifestContext;
   Dep : TDependency;

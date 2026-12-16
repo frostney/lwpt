@@ -168,6 +168,7 @@ type
     Version : string;     { [package].version, used for `workspace:^X.Y.Z` checks }
     { The member is an authoring root. Extraction rules affect only
       the installed tree, never the declarations read at discovery. }
+    ManifestHash: string;
     Units: TStringArray;
     Deps: array of TDependency;
     CustomSources: TCustomSourceArray;
@@ -1597,6 +1598,7 @@ var
   RelPath : string;
   WS : TWorkspace;
   WSManifest : TManifest;
+  MemberContent, MemberHash: string;
   k : Integer;
 begin
   AWorkspaces := nil;
@@ -1607,6 +1609,7 @@ begin
     { Dedupe + sort for deterministic ordering across runs. }
     UniqueCandidates := TStringList.Create;
     try
+      UniqueCandidates.CaseSensitive := True;
       UniqueCandidates.Sorted := True;
       UniqueCandidates.Duplicates := dupIgnore;
       for i := 0 to Candidates.Count - 1 do
@@ -1641,7 +1644,8 @@ begin
         version. AIsRoot=False — supply-chain stance applies the same
         way as transitive dep manifest reads. }
       try
-        WSManifest := LoadManifest(Manifest, False);
+        ReadManifestSnapshot(Manifest, MemberContent, MemberHash);
+        WSManifest := ParseManifestContent(Manifest, MemberContent, False);
       except
         on E: Exception do
           raise EManifestError.CreateFmt(
@@ -1653,6 +1657,7 @@ begin
       WS.Name    := WSManifest.Name;
       WS.Path    := IncludeTrailingPathDelimiter(Candidates[i]);
       WS.Version := WSManifest.Version;
+      WS.ManifestHash := MemberHash;
       WS.Units := WSManifest.Units;
       WS.Deps := WSManifest.Deps;
       WS.CustomSources := WSManifest.CustomSources;

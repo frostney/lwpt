@@ -868,8 +868,8 @@ begin
   Result := nil;
 end;
 
-procedure ValidateDependencySection(ARoot: TTOMLNode;
-  ASection: TLWPTManifestSchemaSection; AIsRoot: Boolean);
+procedure ValidateDependencySection(const ARoot: TTOMLNode;
+  const ASection: TLWPTManifestSchemaSection; const AIsRoot: Boolean);
 var
   Section: string;
   Node: TTOMLNode;

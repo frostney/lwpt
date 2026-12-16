@@ -350,10 +350,12 @@ changed, restore it together with any archive the message names.
 
 If `lwpt add`, `lwpt remove` or `lwpt update` reports that a file changed
 while planning the edit, inspect `lwpt.toml` and `lwpt.lock`. A second
-command, an editor or a preinstall hook may have changed them. The command
-stops before replacing installed packages or generated search paths. Keep
-the changes you want, then rerun the command. If a hook rewrites one of
-these files on every run, move that edit to a separate step first.
+command, an editor or a preinstall hook may have changed them. An early
+conflict stops the edit before publication. If the manifest changes while
+packages or paths are being published, the command rolls back its own changes
+and preserves the newer edit. If rollback fails, follow the recovery message
+before retrying. Keep the changes you want, then rerun the command. If a hook
+rewrites one of these files on every run, move that edit to a separate step first.
 
 ## Choose the existing capability
 

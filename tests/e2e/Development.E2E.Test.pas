@@ -13,7 +13,7 @@ uses
   Tests.Scratch;
 
 type
-  TDevelopment = class(TTestSuite)
+  TLWPTDevelopment = class(TTestSuite)
   private
     FRoot, FTool: string;
     procedure MakePackage(const APath, AName, ADeps: string);
@@ -25,7 +25,7 @@ type
     procedure TestAuthorAndConsumer;
   end;
 
-procedure TDevelopment.MakePackage(const APath, AName, ADeps: string);
+procedure TLWPTDevelopment.MakePackage(const APath, AName, ADeps: string);
 begin
   WriteTextFile(FRoot + '/' + APath + '/source/' + AName + '.pas',
     'unit ' + AName + '; interface implementation end.'#10);
@@ -34,7 +34,7 @@ begin
     + 'units = ["source"]'#10 + ADeps);
 end;
 
-procedure TDevelopment.BuildAndRun(const ADirectory, AUnits: string);
+procedure TLWPTDevelopment.BuildAndRun(const ADirectory, AUnits: string);
 var
   Output: string;
 begin
@@ -48,7 +48,7 @@ begin
   Expect<string>(Trim(Output)).ToBe('works');
 end;
 
-procedure TDevelopment.Install(const ADirectory: string);
+procedure TLWPTDevelopment.Install(const ADirectory: string);
 var
   Run: TLwptResult;
 begin
@@ -60,7 +60,7 @@ begin
   Expect<Integer>(Run.ExitCode).ToBe(0);
 end;
 
-procedure TDevelopment.CheckRestore(const ADirectory, ARemove: string);
+procedure TLWPTDevelopment.CheckRestore(const ADirectory, ARemove: string);
 var
   Run: TLwptResult;
   Base, Lock, Config, Module: string;
@@ -85,7 +85,7 @@ begin
   Expect<Boolean>(DirectoryExists(Module)).ToBe(True);
 end;
 
-procedure TDevelopment.TestAuthorAndConsumer;
+procedure TLWPTDevelopment.TestAuthorAndConsumer;
 var
   Author, Consumer, Modules: string;
 begin
@@ -133,13 +133,13 @@ begin
   BuildAndRun(Consumer, 'kit, runtime');
 end;
 
-procedure TDevelopment.SetupTests;
+procedure TLWPTDevelopment.SetupTests;
 begin
   Test('only the author installs the library development tools', TestAuthorAndConsumer);
 end;
 
 begin
-  TestRunnerProgram.AddSuite(TDevelopment.Create('development dependencies'));
+  TestRunnerProgram.AddSuite(TLWPTDevelopment.Create('development dependencies'));
   TestRunnerProgram.Run;
   ExitCode := TestResultToExitCode;
 end.

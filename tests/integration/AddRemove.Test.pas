@@ -39,6 +39,7 @@ const
   NestedBinary = PROJECT_NAME + '_NESTED_BINARY';
   NestedAdd = '--nested-add';
   TouchLock = '--touch-lock';
+  EditMember = '--edit-member';
   StageSentinel = TMP_DIR + '/before-staging';
 
 type
@@ -65,6 +66,8 @@ type
     procedure TestRemoveFailureRollsBackManifestAndCommittedGraph;
     procedure TestRemoveUnknownNameFails;
     procedure TestConcurrentAddKeepsWinningEdit;
+    procedure TestChangedMember;
+    procedure TestCaseSensitiveDirectories;
     procedure TestRemoveRefusesChangedLock;
   end;
 
@@ -175,6 +178,7 @@ begin
   Expect<Integer>(R.ExitCode).ToBe(90);
   Saved := Original + '# saved during downtime'#10;
   WriteTextFile(Target, Saved);
+  Saved := ReadBinaryFile(Target);
   Recover;
   Expect<string>(ReadBinaryFile(Target)).ToBe(Saved);
 end;
@@ -190,6 +194,7 @@ begin
     + '[dev-dependencies]'#10'leaf = "./example"'#10'"""'#10
     + '[dev-dependencies]'#10'leaf = "./vendor/leaf"'#10;
   WriteTextFile(Target, Saved);
+  Saved := ReadBinaryFile(Target);
   R := RunLwpt(['add', '--dev', './vendor/leaf'], FScratch);
   if Pos('manually', R.Stderr) = 0 then Fail(R.Stderr);
   Expect<string>(ReadBinaryFile(Target)).ToBe(Saved);
@@ -458,6 +463,60 @@ begin
   Expect<Boolean>(Pos('no dependency named', R.Stderr) > 0).ToBe(True);
 end;
 
+procedure TAddRemoveE2E.TestChangedMember;
+var
+  Run: TLwptResult;
+  OriginalLock, Member, Manifest: string;
+begin
+  OriginalLock := ReadBinaryFile(FScratch + '/' + LOCKFILE);
+  Member := FScratch + '/packages/member/' + MANIFEST_FILE;
+  Manifest := FScratch + '/' + MANIFEST_FILE;
+  WriteTextFile(Member, '[package]'#10'name = "member"'#10'version = "1.0.0"'#10);
+  WriteTextFile(FScratch + '/packages/member/source/test.txt', 'retained');
+  WriteTextFile(Manifest, ReadFileText(Manifest)
+    + '[workspaces]'#10'include = ["packages/*"]'#10
+    + '[dependencies]'#10'member = { source = "./packages/member", '
+    + 'exclude = ["' + MANIFEST_FILE + '"] }'#10
+    + '[preinstall]'#10'edit = { command = "' + TomlEscape(ExpandFileName(ParamStr(0)))
+    + '", args = ["' + EditMember + '"] }'#10);
+  Run := RunLwpt(['install'], FScratch);
+  Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
+  if Pos('workspace manifest for "member" changed', Run.Stderr) = 0 then Fail(Run.Stderr);
+  Expect<string>(ReadBinaryFile(FScratch + '/' + LOCKFILE)).ToBe(OriginalLock);
+  Expect<Boolean>(DirectoryExists(FScratch + '/' + MODULES_DIR + '/member')).ToBe(False);
+end;
+
+procedure TAddRemoveE2E.TestCaseSensitiveDirectories;
+var
+  Root, Manifest, Locked: string;
+  Run: TLwptResult;
+begin
+  Root := FScratch + '/packages/';
+  WriteTextFile(Root + 'member/' + MANIFEST_FILE,
+    '[package]'#10'name = "first"'#10'version = "1.0.0"'#10);
+  if DirectoryExists(Root + 'Member') then
+  begin
+    Expect<Boolean>(PathsReferToSameObject(Root + 'Member',
+      Root + 'member')).ToBe(True);
+    Exit;
+  end;
+  WriteTextFile(Root + 'Member/' + MANIFEST_FILE,
+    '[package]'#10'name = "second"'#10'version = "1.0.0"'#10);
+  Manifest := FScratch + '/' + MANIFEST_FILE;
+  WriteTextFile(Manifest, ReadFileText(Manifest)
+    + '[workspaces]'#10'include = ["packages/*"]'#10);
+  Run := RunLwpt(['install'], FScratch);
+  if Run.ExitCode <> 0 then Fail(Run.Stderr);
+  Locked := ReadBinaryFile(FScratch + '/' + LOCKFILE);
+  Expect<Boolean>(Pos('[package.first]', Locked) > 0).ToBe(True);
+  Expect<Boolean>(Pos('[package.second]', Locked) > 0).ToBe(True);
+  WriteTextFile(Root + 'Member/' + MANIFEST_FILE,
+    '[package]'#10'name = "First"'#10'version = "1.0.0"'#10);
+  Run := RunLwpt(['install'], FScratch);
+  Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
+  Expect<string>(ReadBinaryFile(FScratch + '/' + LOCKFILE)).ToBe(Locked);
+end;
+
 procedure TAddRemoveE2E.TestConcurrentAddKeepsWinningEdit;
 var
   R: TLwptResult;
@@ -545,6 +604,9 @@ begin
     TestRemoveUnknownNameFails);
   Test('a winning add survives an overlapping writer and frozen verification',
     TestConcurrentAddKeepsWinningEdit);
+  Test('refuse preinstall changes to a filtered member manifest', TestChangedMember);
+  Test('discover distinct member directories even when only case differs',
+    TestCaseSensitiveDirectories);
   Test('a changed lock stops remove before pruning or publication',
     TestRemoveRefusesChangedLock);
 end;
@@ -564,6 +626,13 @@ begin
 end;
 
 begin
+  if ParamStr(1) = EditMember then
+  begin
+    WriteTextFile(ExpandFileName('packages/member/' + MANIFEST_FILE),
+      '[package]'#10'name = "member"'#10'version = "1.0.0"'#10
+      + '[dev-dependencies]'#10'leaf = "workspace:*"'#10);
+    Halt(0);
+  end;
   if ParamStr(1) = TouchLock then
   begin
     WriteTextFile(ExpandFileName(StageSentinel), 'untouched');
