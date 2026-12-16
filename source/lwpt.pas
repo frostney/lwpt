@@ -1,6 +1,6 @@
 { LWPT — lightweight Pascal toolkit.
 
-  One executable, fifteen command families sharing a common core (manifest,
+  One executable with commands sharing a common core (manifest,
   TOML, resolver, cfg emitter):
     init      start a new project or adopt a manifest or Pascal program
     install   resolve + fetch dependencies, write lwpt.lock + lwpt.cfg
@@ -9,6 +9,7 @@
     outdated  compare locked git-host deps to advertised tags (ADR-0039)
     update    bump constraints + reinstall newer git-host deps (ADR-0039)
     build     compile manifest [build] entries
+    deps      inspect Pascal units and includes (ADR-0060)
     format    format identifiers and whitespace (--check to verify only)
     duplication report manifest-scoped Type-2 Pascal token clones
     test      discover + compile + run *.Test.pas files
@@ -49,6 +50,7 @@ uses
   LWPT.Command.Agents,
   LWPT.Command.Build,
   LWPT.ProgramProcess,
+  LWPT.Command.Deps,
   LWPT.Command.Duplication,
   LWPT.Command.Format,
   LWPT.Command.Health,
@@ -424,6 +426,21 @@ begin
     on E: Exception do
     begin
       ReportCommandError('build', E.Message);
+      Result := 1;
+    end;
+  end;
+end;
+
+function HandleDeps(const APositionals: TStringList;
+  const AOptions: TOptionArray): Integer;
+begin
+  try
+    Result := CmdDeps(APositionals, TRepeatableOption(AOptions[0]).Values,
+      AOptions[1].Present);
+  except
+    on E: Exception do
+    begin
+      ReportCommandError('deps', E.Message);
       Result := 1;
     end;
   end;
@@ -993,7 +1010,7 @@ const
   PROGRAM_DESCRIPTION = 'lightweight Pascal toolkit';
 var
   InstallOpts, AddOpts, RemoveOpts, OutdatedOpts, UpdateOpts, TestOpts,
-    BuildOpts, InitOpts, RunOpts, FormatOpts, HealthOpts, DuplicationOpts,
+    BuildOpts, DepsOpts, InitOpts, RunOpts, FormatOpts, HealthOpts, DuplicationOpts,
     RepairOpts, RegistryOpts, AgentsOpts : TOptionArray;
   VersionFlag : TTopLevelFlag;
   RunCommand : TSubcommand;
@@ -1091,6 +1108,14 @@ begin
         + '[--no-cache]',
       @HandleBuild, BuildOpts));
     AddAlternativeUsage('build', '[entry...] ', '--list', ' [--run [-- args...]]');
+
+    SetLength(DepsOpts, 2);
+    DepsOpts[0] := TRepeatableOption.Create('define',
+      'Assume this symbol for simple conditional guards. Repeat for more symbols');
+    DepsOpts[1] := TFlagOption.Create('json', 'Print one versioned JSON object');
+    Registry.Add(TSubcommand.Create('deps',
+      'Explain Pascal unit and include dependencies without compiling',
+      '<entry|test|file>... [--define NAME] [--json]', @HandleDeps, DepsOpts));
 
     SetLength(FormatOpts, 1);
     FormatOpts[0] := TFlagOption.Create('check',

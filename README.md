@@ -1,8 +1,7 @@
 # LWPT — lightweight Pascal toolkit
 
 A small, dependency-light toolkit for FreePascal / Delphi projects.
-One executable, fifteen command families, driven by a single `lwpt.toml`
-manifest. After cloning a project with committed dependencies, give FPC
+One executable reads a single `lwpt.toml` manifest. After cloning a project with committed dependencies, give FPC
 the response file and your entry point. For the [starter](docs/user/consumer-guide.md#scaffold-a-cli-with-a-native-test),
 `fpc @lwpt.cfg source/hello.pas` builds the program without an install step.
 
@@ -15,6 +14,7 @@ lwpt outdated  compare locked git-host deps to advertised tags   [--json]
 lwpt update    bump constraints + reinstall newer git-host deps   [name ...]
 lwpt build     compile manifest build entries   [--mode dev|release] [--clean] [--jobs N]
 lwpt build --list   inspect entries and prerequisites before setup   [--json]
+lwpt deps      trace Pascal units and includes   <entry|test|file>... [--define NAME] [--json]
 lwpt build app --run -- --port 8080    build and run one host executable
 lwpt format    format identifiers and whitespace   [--check]
 lwpt duplication report manifest-scoped Pascal token clones   [--json]

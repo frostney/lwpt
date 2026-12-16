@@ -49,7 +49,7 @@ Both code paths are dev-mode only; release builds always go through `./build/lwp
 After bootstrap:
 
 ```sh
-./build/lwpt --help     # top-level help; lists the 15 command families
+./build/lwpt --help     # top-level help; lists the available commands
 ```
 
 ## Daily commands

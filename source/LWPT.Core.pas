@@ -75,6 +75,7 @@ procedure AddEnvUnitPathParameters(AParameters: TStrings);
   and redirected toolkit storage share the same resolution rules. }
 function  ResolveStoragePath(const AProjectRoot, APath: string): string;
 function  NativePath(const APath: string): string;
+function  ProjectRelativePath(const AProjectRoot, APath: string): string;
 function  SanitisePathSegment(const AValue: string): string;
 procedure AppendRawBytes(var ADestination: string; const ABuffer;
   const ACount: Integer);
@@ -635,6 +636,39 @@ begin
   Root := AProjectRoot;
   if Root = '' then Root := GetCurrentDir;
   Result := ExpandFileName(IncludeTrailingPathDelimiter(Root) + APath);
+end;
+
+function ProjectRelativePath(const AProjectRoot, APath: string): string;
+var
+  Prefix: string;
+  {$IFDEF MSWINDOWS}
+  RootBytes, NameBytes: RawByteString;
+  {$ENDIF}
+begin
+  {$IFDEF UNIX}
+  Prefix := IncludeTrailingPathDelimiter(AProjectRoot);
+  { ExtractRelativePath can drop a prefix ending in a literal backslash on
+    Unix and compares directory names without case. Walk back only as far
+    as a sibling unit root needs and keep the actual filename bytes. }
+  Result := '';
+  while (Length(Prefix) > 1) and (Copy(APath, 1, Length(Prefix)) <> Prefix) do
+  begin
+    Delete(Prefix, Length(Prefix), 1);
+    SetLength(Prefix, LastDelimiter('/', Prefix));
+    Result := Result + '../';
+  end;
+  Result := Result + Copy(APath, Length(Prefix) + 1, MaxInt);
+  {$ELSE}
+  { Work on UTF-8 bytes so a trail byte in a native multi-byte name
+    can never be mistaken for a path separator by the RTL. }
+  RootBytes := UTF8Encode(UnicodeString(AProjectRoot));
+  NameBytes := UTF8Encode(UnicodeString(APath));
+  SetCodePage(RootBytes, DefaultSystemCodePage, False);
+  SetCodePage(NameBytes, DefaultSystemCodePage, False);
+  Prefix := IncludeTrailingPathDelimiter(RootBytes);
+  Result := string(UTF8Decode(CanonicalTreeHashPath(
+    ExtractRelativePath(Prefix, NameBytes), PathDelim)));
+  {$ENDIF}
 end;
 
 function NativePath(const APath: string): string;

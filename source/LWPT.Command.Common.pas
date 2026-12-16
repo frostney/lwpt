@@ -43,6 +43,9 @@ type
     UnitViewKey, StandardInput: string;
   end;
 
+procedure ConfigurePascalSourceInputs(var ARequest: TLWPTBuildRequest;
+  const AUnitPaths, AExtraArguments: array of string;
+  const AConfigurationFile: string);
 function  CreatePascalCompilerProcess(const ASrcFile: string;
   const AUnitPaths, AExtraArguments: array of string; out AOutBin: string;
   out ARequest: TLWPTBuildRequest; const ABuildRoot: string;
@@ -175,6 +178,37 @@ begin
     end;
 end;
 
+procedure ConfigurePascalSourceInputs(var ARequest: TLWPTBuildRequest;
+  const AUnitPaths, AExtraArguments: array of string;
+  const AConfigurationFile: string);
+var
+  ConfigurationUnitPaths: TStringArray;
+  i, UnitPathCount: Integer;
+begin
+  SetLength(ConfigurationUnitPaths, 0);
+  AppendUnitDirsFromCfg(AConfigurationFile, ConfigurationUnitPaths);
+  UnitPathCount := Length(AUnitPaths) + Length(ConfigurationUnitPaths);
+  SetLength(ARequest.Inputs.UnitPaths, UnitPathCount);
+  SetLength(ARequest.Inputs.IncludePaths, UnitPathCount);
+  for i := 0 to High(AUnitPaths) do
+  begin
+    ARequest.Inputs.UnitPaths[i] := AUnitPaths[i];
+    ARequest.Inputs.IncludePaths[i] := AUnitPaths[i];
+  end;
+  for i := 0 to High(ConfigurationUnitPaths) do
+  begin
+    ARequest.Inputs.UnitPaths[Length(AUnitPaths) + i] :=
+      ConfigurationUnitPaths[i];
+    ARequest.Inputs.IncludePaths[Length(AUnitPaths) + i] :=
+      ConfigurationUnitPaths[i];
+  end;
+  SetLength(ARequest.Inputs.ExtraArguments, Length(AExtraArguments));
+  for i := 0 to High(AExtraArguments) do
+    ARequest.Inputs.ExtraArguments[i] := AExtraArguments[i];
+  AppendCompilerEnvironmentSearchPaths(ARequest.Inputs.UnitPaths,
+    ARequest.Inputs.IncludePaths);
+end;
+
 function CreatePascalCompilerProcess(const ASrcFile: string;
   const AUnitPaths, AExtraArguments: array of string; out AOutBin: string;
   out ARequest: TLWPTBuildRequest; const ABuildRoot: string;
@@ -188,8 +222,7 @@ var
   Arguments: LWPT.Core.TStringArray;
   BuildDir: string;
   Capabilities: TLWPTCompilerCapabilities;
-  ConfigurationUnitPaths: TStringArray;
-  i, UnitPathCount: Integer;
+  i: Integer;
   ScanDirs: TStringArray;
 
   function SourceBuildKey(const APath: string): string;
@@ -219,28 +252,8 @@ begin
     { Describe the compilation before the selected driver adapts it. }
     ARequest := ADriver.CreateBuildRequest(ASrcFile, AOutBin);
     AOutBin := ARequest.Outputs.Artifact;
-    SetLength(ConfigurationUnitPaths, 0);
-    AppendUnitDirsFromCfg(AConfigurationFile, ConfigurationUnitPaths);
-    UnitPathCount := Length(AUnitPaths) + Length(ConfigurationUnitPaths);
-    SetLength(ARequest.Inputs.UnitPaths, UnitPathCount);
-    SetLength(ARequest.Inputs.IncludePaths, UnitPathCount);
-    for i := 0 to High(AUnitPaths) do
-    begin
-      ARequest.Inputs.UnitPaths[i] := AUnitPaths[i];
-      ARequest.Inputs.IncludePaths[i] := AUnitPaths[i];
-    end;
-    for i := 0 to High(ConfigurationUnitPaths) do
-    begin
-      ARequest.Inputs.UnitPaths[Length(AUnitPaths) + i] :=
-        ConfigurationUnitPaths[i];
-      ARequest.Inputs.IncludePaths[Length(AUnitPaths) + i] :=
-        ConfigurationUnitPaths[i];
-    end;
-    SetLength(ARequest.Inputs.ExtraArguments, Length(AExtraArguments));
-    for i := 0 to High(AExtraArguments) do
-      ARequest.Inputs.ExtraArguments[i] := AExtraArguments[i];
-    AppendCompilerEnvironmentSearchPaths(ARequest.Inputs.UnitPaths,
-      ARequest.Inputs.IncludePaths);
+    ConfigurePascalSourceInputs(ARequest, AUnitPaths, AExtraArguments,
+      AConfigurationFile);
     ARequest.Outputs.ExecutableDirectory := BuildDir;
     ARequest.Outputs.UnitDirectory := BuildDir + '/units';
     ARequest.Outputs.ObjectDirectory := BuildDir + '/units';

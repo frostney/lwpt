@@ -50,6 +50,10 @@ type
     function DefaultTarget: TLWPTTarget; override;
     function ProbeCapabilities(const ATarget: TLWPTTarget;
       const ARefresh: Boolean = False): TLWPTCompilerCapabilities; override;
+    { Use the same option translation for inspection without asking
+      an executable whether this target needs dispatch flags. }
+    function InputArguments(const ARequest: TLWPTBuildRequest;
+      const AOptions: TLWPTCompilerInvocationOptions): LWPT.Core.TStringArray;
     function BuildArguments(const ARequest: TLWPTBuildRequest;
       const AOptions: TLWPTCompilerInvocationOptions):
       LWPT.Core.TStringArray; override;
@@ -1058,20 +1062,18 @@ begin
       [FPC_COMPILER_ID, ATarget.OS, ATarget.Architecture, ErrorMessage]);
 end;
 
-function TLWPTFPCCompilerDriver.BuildArguments(
-  const ARequest: TLWPTBuildRequest;
-  const AOptions: TLWPTCompilerInvocationOptions):
-  LWPT.Core.TStringArray;
+function TranslateArguments(const ARequest: TLWPTBuildRequest;
+  const AOptions: TLWPTCompilerInvocationOptions;
+  const ADispatch: Boolean): LWPT.Core.TStringArray;
 var
   Arguments: TStringList;
   ArgumentIndex, PathIndex: Integer;
   ForceRebuildAdded: Boolean;
 begin
   Result := nil;
-  ValidateBuildRequest(ARequest);
   Arguments := TStringList.Create;
   try
-    if TargetRequiresDispatch(ARequest.Target) then
+    if ADispatch then
       AddDispatchArguments(ARequest.Target, Arguments);
     ForceRebuildAdded := False;
     if AOptions.ArgumentProfile = capPascalSource then
@@ -1111,6 +1113,24 @@ begin
   finally
     Arguments.Free;
   end;
+end;
+
+function TLWPTFPCCompilerDriver.InputArguments(
+  const ARequest: TLWPTBuildRequest;
+  const AOptions: TLWPTCompilerInvocationOptions):
+  LWPT.Core.TStringArray;
+begin
+  ValidateBuildRequest(ARequest);
+  Result := TranslateArguments(ARequest, AOptions, False);
+end;
+
+function TLWPTFPCCompilerDriver.BuildArguments(
+  const ARequest: TLWPTBuildRequest;
+  const AOptions: TLWPTCompilerInvocationOptions):
+  LWPT.Core.TStringArray;
+begin
+  ValidateBuildRequest(ARequest);
+  Result := TranslateArguments(ARequest, AOptions, TargetRequiresDispatch(ARequest.Target));
 end;
 
 function TLWPTFPCCompilerDriver.ExecutableName: string;

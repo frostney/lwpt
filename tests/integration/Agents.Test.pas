@@ -466,10 +466,13 @@ begin
       if (InOptions = 1) and (Pos('  --', Line) = 1) then
       begin
         OptName := Trim(Line);
-        SpacePos := Pos(' ', OptName);
+        { A repeatable option has a space before <value>. Split on
+          the gap between the displayed syntax and the description. }
+        SpacePos := Pos('  ', OptName);
+        Expect<Boolean>(SpacePos > 0).ToBe(True);
         OptHelp := Trim(Copy(OptName, SpacePos + 1, MaxInt));
         OptName := Copy(OptName, 1, SpacePos - 1);
-        Expect<Boolean>(Pos(OptName, AContent) > 0).ToBe(True);
+        Expect<Boolean>(Pos('`' + OptName + '`', AContent) > 0).ToBe(True);
         Expect<Boolean>(Pos(OptHelp, AContent) > 0).ToBe(True);
       end;
     end;

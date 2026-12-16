@@ -12,6 +12,24 @@ uses
 
   LWPT.Manifest;
 
+type
+  { Foreground queries have no workers. Capture the original command
+    line before changing the Windows RTL and redirected output to UTF-8. }
+  TLWPTQueryEncoding = class
+  private
+    {$IFDEF MSWINDOWS}
+    FAnsi, FFile, FRTL, FOutput: TSystemCodePage;
+    FArguments: array of TStringList;
+    {$ELSE}
+    FSeparators: set of Char;
+    {$ENDIF}
+    FEntered: Boolean;
+  public
+    function Arguments(const AValues: TStrings): TStrings;
+    procedure Enter(const ANativePaths: Boolean = False);
+    destructor Destroy; override;
+  end;
+
 function ListingText(const AValue: string): string;
 function ScriptName(const AHook: THook): string;
 procedure ShowBuildSelection(const AManifest: TManifest;
@@ -31,6 +49,69 @@ uses
 
 const
   SelectionHeader = '{"schema":"' + PROGRAM_NAME + '.selection","version":1';
+
+function TLWPTQueryEncoding.Arguments(const AValues: TStrings): TStrings;
+{$IFDEF MSWINDOWS}
+var
+  I: Integer;
+begin
+  if AValues = nil then Exit(nil);
+  SetLength(FArguments, Length(FArguments) + 1);
+  FArguments[High(FArguments)] := TStringList.Create;
+  Result := FArguments[High(FArguments)];
+  for I := 0 to AValues.Count - 1 do
+    Result.Add(AnsiToUtf8(AValues[I]));
+end;
+{$ELSE}
+begin
+  Result := AValues;
+end;
+{$ENDIF}
+
+procedure TLWPTQueryEncoding.Enter(const ANativePaths: Boolean);
+begin
+  {$IFDEF MSWINDOWS}
+  FAnsi := DefaultSystemCodePage;
+  FFile := DefaultFileSystemCodePage;
+  FRTL := DefaultRTLFileSystemCodePage;
+  FOutput := GetTextCodePage(Output);
+  FEntered := True;
+  SetMultiByteConversionCodePage(CP_UTF8);
+  SetMultiByteFileSystemCodePage(CP_UTF8);
+  SetMultiByteRTLFileSystemCodePage(CP_UTF8);
+  SetTextCodePage(Output, CP_UTF8);
+  {$ELSE}
+  if ANativePaths then
+  begin
+    { The Unix RTL accepts backslashes by default. In a foreground
+      dependency query a literal filename must keep its native spelling. }
+    FSeparators := AllowDirectorySeparators;
+    FEntered := True;
+    AllowDirectorySeparators := ['/'];
+  end;
+  {$ENDIF}
+end;
+
+destructor TLWPTQueryEncoding.Destroy;
+{$IFDEF MSWINDOWS}
+var
+  Values: TStringList;
+{$ENDIF}
+begin
+  {$IFDEF MSWINDOWS}
+  if FEntered then
+  begin
+    SetTextCodePage(Output, FOutput);
+    SetMultiByteRTLFileSystemCodePage(FRTL);
+    SetMultiByteFileSystemCodePage(FFile);
+    SetMultiByteConversionCodePage(FAnsi);
+  end;
+  for Values in FArguments do Values.Free;
+  {$ELSE}
+  if FEntered then AllowDirectorySeparators := FSeparators;
+  {$ENDIF}
+  inherited Destroy;
+end;
 
 function ListingText(const AValue: string): string;
 begin
