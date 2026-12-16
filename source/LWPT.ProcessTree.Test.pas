@@ -55,6 +55,11 @@ const
   ShutdownAbandoned = 'abandoned';
   { Queues a cancellation while forwarder startup is held until shutdown. }
   ShutdownWithPendingCancellation = 'pending-cancellation';
+  {$IFDEF UNIX}
+  ForkReceivesTerminate = 'fork-term';
+  ForkReceivesInterrupt = 'fork-int';
+  ForkWaitMilliseconds = 5000;
+  {$ENDIF}
   {$IFDEF MSWINDOWS}
   { Managed child: waits for its parent's CANCEL frame while startup is held. }
   ShutdownWithPendingCancelFrame = 'pending-cancel-frame';
@@ -119,6 +124,10 @@ type
     procedure TestManagedChildJoinsForwarders;
     procedure TestEmergencyExitFailsTheShutdownCheck;
     procedure TestPendingCancellationSurvivesShutdown;
+    {$IFDEF UNIX}
+    procedure TestChildTerminateBeforeExec;
+    procedure TestChildInterruptBeforeExec;
+    {$ENDIF}
     {$IFDEF MSWINDOWS}
     procedure TestPendingCancelFrameSurvivesShutdown;
     {$ENDIF}
@@ -350,6 +359,28 @@ begin
 end;
 {$ENDIF}
 
+{$IFDEF UNIX}
+procedure ExpectChildSignal(const AMode: string);
+var
+  R: TSpawnResult;
+begin
+  R := SpawnShutdownChild(False, AMode);
+  Expect<string>(R.ErrorMessage).ToBe('');
+  Expect<Integer>(R.ExitCode).ToBe(ShutdownChildExitCode);
+  Expect<Boolean>(ShutdownWasClean(R)).ToBe(True);
+end;
+
+procedure TProcessTreeShutdown.TestChildTerminateBeforeExec;
+begin
+  ExpectChildSignal(ForkReceivesTerminate);
+end;
+
+procedure TProcessTreeShutdown.TestChildInterruptBeforeExec;
+begin
+  ExpectChildSignal(ForkReceivesInterrupt);
+end;
+{$ENDIF}
+
 procedure TProcessTreeShutdown.SetupTests;
 begin
   Test('unmanaged child joins its forwarders before the runtime finalizes',
@@ -360,6 +391,12 @@ begin
     TestEmergencyExitFailsTheShutdownCheck);
   Test('a cancellation pending at shutdown is still forwarded',
     TestPendingCancellationSurvivesShutdown);
+  {$IFDEF UNIX}
+  Test('a child receiving SIGTERM before exec leaves its parent running',
+    TestChildTerminateBeforeExec);
+  Test('a child receiving SIGINT before exec leaves its parent running',
+    TestChildInterruptBeforeExec);
+  {$ENDIF}
   {$IFDEF MSWINDOWS}
   Test('a CANCEL frame pending at shutdown is still acknowledged',
     TestPendingCancelFrameSurvivesShutdown);
@@ -819,6 +856,43 @@ begin
   {$ENDIF}
 end;
 
+{$IFDEF UNIX}
+{ Exercise the interval before even the first instruction of a child's
+  fork callback. Only the new process receives the signal. Its parent
+  checks the raw wait status and still has to finalize cleanly. }
+function ForkSignalStayedLocal(const ASignal: LongInt): Boolean;
+var
+  Child, Reaped, ChildStatus: LongInt;
+  StartedAt: QWord;
+  Escalated: Boolean;
+begin
+  Result := False;
+  Child := FpFork;
+  if Child < 0 then Exit;
+  if Child = 0 then
+  begin
+    FpKill(FpGetPid, ASignal);
+    FpExit(1);
+  end;
+  StartedAt := GetTickCount64;
+  Escalated := False;
+  repeat
+    Reaped := FpWaitPid(Child, @ChildStatus, WNOHANG);
+    if Reaped = Child then
+      Exit(not Escalated and wifsignaled(ChildStatus) and (wtermsig(ChildStatus) = ASignal));
+    if (Reaped < 0) and (FpGetErrNo <> ESysEINTR) then Exit;
+    if GetTickCount64 - StartedAt >= ForkWaitMilliseconds then
+    begin
+      if Escalated then Exit;
+      FpKill(Child, SIGKILL);
+      Escalated := True;
+      StartedAt := GetTickCount64;
+    end;
+    Sleep(ShutdownPollMilliseconds);
+  until False;
+end;
+{$ENDIF}
+
 procedure RunShutdownChild;
 {$IFDEF MSWINDOWS}
 var
@@ -827,6 +901,10 @@ var
 begin
   ArmShutdownProbe(ProcessTreeLiveForwardersForTesting);
   if (ParamStr(2) = ShutdownWithPendingCancellation)
+     {$IFDEF UNIX}
+     or (ParamStr(2) = ForkReceivesTerminate)
+     or (ParamStr(2) = ForkReceivesInterrupt)
+     {$ENDIF}
      {$IFDEF MSWINDOWS}
      or (ParamStr(2) = ShutdownWithPendingCancelFrame)
      {$ENDIF} then
@@ -834,6 +912,16 @@ begin
   else if ParamStr(2) = ShutdownAbandoned then
     ProcessTreeForwarderStartForTesting := fstNever;
   InstallProcessTreeSignalForwarding;
+  {$IFDEF UNIX}
+  { Drain the parent's pipe only at shutdown. An inherited write then
+    has to beat the stop sentinel, regardless of thread scheduling. }
+  if ((ParamStr(2) = ForkReceivesTerminate) and not ForkSignalStayedLocal(SIGTERM))
+    or ((ParamStr(2) = ForkReceivesInterrupt) and not ForkSignalStayedLocal(SIGINT)) then
+  begin
+    ExitCode := 1;
+    Exit;
+  end;
+  {$ENDIF}
   if ParamStr(2) = ShutdownAfterSettling then
     Sleep(ShutdownSettleMilliseconds);
   if ParamStr(2) = ShutdownWithPendingCancellation then
