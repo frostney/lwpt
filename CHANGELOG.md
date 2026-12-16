@@ -1,6 +1,41 @@
 # Changelog
 
 All notable changes to LWPT are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the GitHub Release notes are published from the matching section below.
+## [0.12.0] - 2026-12-16
+
+### Bug Fixes
+
+- fix: forward Unix signals only in the process that owns the pipe (#529)
+- fix: verify generated compiler paths on every frozen install (#523)
+
+### Documentation
+
+- docs: show pinned LWPT setup in GitHub Actions (#517)
+- docs: publish the LWPT guide and architecture decisions on GitHub Pages (#515)
+
+### Internal
+
+- test: pilot private reuse of verified FPC unit pairs (#525)
+
+### New Features
+
+- feat(httpclient): add bounded client TLS reads and nonblocking polls (#528)
+- feat: watch build and test inputs across saves (#530)
+- feat: explain how local changes affect Pascal builds and tests (#521)
+- feat(registry): verify complete client proofs and restored archives (#520)
+- feat: trace Pascal source dependencies without compiling (#519)
+- feat(build): resolve Pascal unit siblings for the requested target (#516)
+- feat(install): preview package files and honor author exclusions (#514)
+- feat(build): run one published host executable (#513)
+- feat(install): keep development dependencies local to the project (#512)
+- feat(test): save command results and failed paths as JSON (#511)
+- feat(analysis): apply health and duplication settings by path (#509)
+
+### Performance
+
+- perf(health): read file history in bounded batches (#524)
+- perf(test): start two long end-to-end programs early in CI (#522)
+- perf(install): skip excluded local file contents (#518)
 ## [0.11.0] - 2026-12-16
 
 ### Upgrade notes
