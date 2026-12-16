@@ -1830,29 +1830,10 @@ end;
    so its unescaped occurrences are syntax and do not block the rename. *)
 function TParameterRenamer.KeywordSpelledAs(const AName: string;
   const AFirst, ALast: Integer): Boolean;
-const
-  { The words FPC 3.2.2 reserves in every mode that accepts `&` escapes:
-    the keyword:alllanguagemodes entries of compiler/tokens.pas, including
-    those excluded only from the ISO and Extended Pascal modes, which have
-    no `&` escapes. They can only be used escaped, so every unescaped
-    occurrence is syntax, not a use. Mode-dependent (class, try, property,
-    ...) and context-sensitive (inline, on, out, operator) words are
-    deliberately absent. }
-  ReservedWords: array[0..53] of string = (
-    'do', 'if', 'in', 'of', 'or', 'to', 'and', 'asm', 'div', 'end', 'for',
-    'mod', 'nil', 'not', 'set', 'shl', 'shr', 'var', 'xor', 'case', 'else',
-    'file', 'goto', 'then', 'type', 'unit', 'uses', 'with', 'array', 'begin',
-    'const', 'label', 'until', 'while', 'downto', 'object', 'packed',
-    'record', 'repeat', 'string', 'exports', 'library', 'program',
-    'function', 'bitpacked', 'inherited', 'interface', 'otherwise',
-    'procedure', 'threadvar', 'destructor', 'constructor', 'implementation',
-    'resourcestring');
 var
-  TokenIndex, WordIndex: Integer;
+  TokenIndex: Integer;
 begin
-  for WordIndex := Low(ReservedWords) to High(ReservedWords) do
-    if SameText(AName, ReservedWords[WordIndex]) then
-      Exit(False);
+  if PascalReservedWord(AName) then Exit(False);
   for TokenIndex := AFirst to ALast do
     if FSource.IsName(TokenIndex) and not FSource.IsIdentifier(TokenIndex) and
        not FSource.IsText(TokenIndex - 1, '.') and
