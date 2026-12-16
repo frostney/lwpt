@@ -18,7 +18,8 @@ inside that function recompiles both its unit and the intermediate unit.
 Editing the independent branch's include leaves the first branch reusable.
 
 The suite also exercises different flags and response files, missing and
-corrupt objects, an unexplained compiler read, and one simulated internal
+corrupt objects, refusal under a zero-byte budget, an unexplained
+compiler read, and one simulated internal
 compiler error. The timing samples below are separate from the suite.
 A timing threshold would make a busy runner decide correctness.
 

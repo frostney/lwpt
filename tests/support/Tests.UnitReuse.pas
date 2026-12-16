@@ -312,7 +312,7 @@ function TLWPTUnitTrial.CapturePairs(const AInputs: TLWPTUnitTrialInputs;
 var
   Search: TSearchRec;
   Edge: TLWPTDependencyEdge;
-  Name, Source, Root: string;
+  Name, Source, Root, Stored: string;
   Index: Integer;
 
   function HasPair(const ASource: string): Boolean;
@@ -373,12 +373,19 @@ begin
       FReason := 'missing unit pair for ' + Edge.Resolved;
       Exit;
     end;
+  if Length(FPairs) = 0 then Exit;
+  FReason := 'store declined a unit pair';
   for Index := 0 to High(FPairs) do
   begin
-    FStore.Admit(Root + FPairs[Index].PPU, FPairs[Index].PPUHash);
-    FStore.Admit(Root + FPairs[Index].Obj, FPairs[Index].ObjHash);
+    if FStore.Admit(Root + FPairs[Index].PPU, FPairs[Index].PPUHash) = '' then Exit;
+    if FStore.Admit(Root + FPairs[Index].Obj, FPairs[Index].ObjHash) = '' then Exit;
   end;
-  Result := Length(FPairs) > 0;
+  { A later admission can evict an earlier object under a small budget. }
+  FReason := 'store did not retain the complete seed';
+  for Index := 0 to High(FPairs) do
+    if not FStore.Lookup(FPairs[Index].PPUHash, Stored)
+      or not FStore.Lookup(FPairs[Index].ObjHash, Stored) then Exit;
+  Result := True;
 end;
 
 function TLWPTUnitTrial.Admit(const AInputs: TLWPTUnitTrialInputs; const ALog, AUnits: string;

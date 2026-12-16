@@ -18,6 +18,7 @@ uses
   Tests.Scratch,
   Tests.UnitReuse,
 
+  LWPT.CacheLifecycle,
   LWPT.Command.Dependencies,
   LWPT.Core,
   LWPT.DependencyGraph,
@@ -38,7 +39,7 @@ type
 
   TLWPTUnitReuse = class(TTestSuite)
   private
-    FOriginal, FRoot, FCompiler, FBackend, FTarget: string;
+    FOriginal, FOriginalBudget, FRoot, FCompiler, FBackend, FTarget: string;
     FFlags: TStringList;
     FTrial: TLWPTCompilerTrial;
     FGraph: TLWPTDependencyGraph;
@@ -94,7 +95,9 @@ var
   Tool, Output: string;
 begin
   FOriginal := GetCurrentDir;
+  FOriginalBudget := GetEnvironmentVariable(CACHE_MAX_BYTES_ENV);
   FRoot := '';
+  SetProcessEnvironment(CACHE_MAX_BYTES_ENV, IntToStr(DEFAULT_CACHE_MAX_BYTES));
   FRoot := IncludeTrailingPathDelimiter(CreateScratchRoot('unit-reuse'));
   Tool := TestCompilerExecutable;
   if FileExists(Tool) then FCompiler := ExpandFileName(Tool)
@@ -143,6 +146,7 @@ end;
 
 procedure TLWPTUnitReuse.EndTrial;
 begin
+  SetProcessEnvironment(CACHE_MAX_BYTES_ENV, FOriginalBudget);
   FreeAndNil(FTrial);
   FreeAndNil(FFlags);
   if not SetCurrentDir(FOriginal) then Fail('cannot leave project');
@@ -350,6 +354,15 @@ begin
     Expect<Boolean>(Trial.Admitted).ToBe(True);
     Expect<Boolean>(DeleteFile(FTrial.ObjectPath(1, False))).ToBe(True);
     CheckCold(Compile('missing'));
+    FreeAndNil(FTrial);
+    SetProcessEnvironment(CACHE_MAX_BYTES_ENV, '0');
+    FTrial := TLWPTCompilerTrial.Create(FRoot + 'refused-cache');
+    Trial := FTrial.Compile(FGraph, FCompiler, FBackend, FTarget, FRoot + 'refused-seed',
+      FFlags, True, False, True);
+    CheckCold(Trial);
+    Expect<Boolean>(Trial.Admitted).ToBe(False);
+    Expect<string>(Trial.Reason).ToBe('store declined a unit pair');
+    CheckCold(Compile('refused'));
   finally
     EndTrial;
   end;
