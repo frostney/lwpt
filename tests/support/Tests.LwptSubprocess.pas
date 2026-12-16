@@ -135,6 +135,10 @@ function ExpectedExe(const APath: string): string;
 procedure SetLwptBinaryPath(const APath: string);
 procedure ConfigureProcessEnvironment(const AProcess: TProcess;
   const AOverrides: array of string);
+{ Also honors RunLwpt's one-shot delegation for a custom command line.
+  Returns true if this process will inherit a live delegation. }
+function ConfigureLwptChildEnvironment(const P: TProcess;
+  const AExtraEnv: array of string): Boolean;
 
 { When a nested LWPT run exits with an unexpected code, its captured
   output is the only evidence of why. Call this before the exit-code
@@ -389,6 +393,32 @@ begin
   end;
 end;
 
+function ConfigureLwptChildEnvironment(const P: TProcess;
+  const AExtraEnv: array of string): Boolean;
+var
+  WorkerLeaseTokenEnvironment: string;
+  i: Integer;
+begin
+  { Always materialise the child environment so a consumed one-shot worker
+    token can be omitted from later LWPT children without mutating this test
+    process's own environment. Extras replace matching parent entries. }
+  WorkerLeaseTokenEnvironment := FindWorkerLeaseTokenEnvironment;
+  Result := GForwardWorkerLease
+    and (WorkerLeaseTokenEnvironment <> '')
+    and not EnvironmentEntryIsOverridden(
+      WorkerLeaseTokenEnvironment + '=', AExtraEnv);
+  for i := 1 to GetEnvironmentVariableCount do
+    if not EnvironmentEntryIsOverridden(GetEnvironmentString(i), AExtraEnv)
+       and (GForwardWorkerLease
+         or (WorkerLeaseTokenEnvironment = '')
+         or not EnvironmentNamesEqual(
+           EnvironmentEntryName(GetEnvironmentString(i)),
+           WorkerLeaseTokenEnvironment)) then
+      P.Environment.Add(GetEnvironmentString(i));
+  for i := 0 to High(AExtraEnv) do
+    P.Environment.Add(AExtraEnv[i]);
+end;
+
 function RunLwpt(const AArgs: array of string;
   const AInDir: string): TLwptResult;
 var Empty: array of string;
@@ -422,7 +452,6 @@ var
   P: TProcess;
   i: Integer;
   SavedDir: string;
-  WorkerLeaseTokenEnvironment: string;
   ForwardedWorkerLease, Terminated: Boolean;
   Survivors: string;
   StartedAt, Deadline: QWord;
@@ -446,24 +475,7 @@ begin
     P.Options := [poUsePipes];
     if AInDir <> '' then P.CurrentDirectory := AInDir;
 
-    { Always materialise the child environment so a consumed one-shot worker
-      token can be omitted from later LWPT children without mutating this test
-      process's own environment. Extras replace matching parent entries. }
-    WorkerLeaseTokenEnvironment := FindWorkerLeaseTokenEnvironment;
-    ForwardedWorkerLease := GForwardWorkerLease
-      and (WorkerLeaseTokenEnvironment <> '')
-      and not EnvironmentEntryIsOverridden(
-        WorkerLeaseTokenEnvironment + '=', AExtraEnv);
-    for i := 1 to GetEnvironmentVariableCount do
-      if not EnvironmentEntryIsOverridden(GetEnvironmentString(i), AExtraEnv)
-         and (GForwardWorkerLease
-           or (WorkerLeaseTokenEnvironment = '')
-           or not EnvironmentNamesEqual(
-             EnvironmentEntryName(GetEnvironmentString(i)),
-             WorkerLeaseTokenEnvironment)) then
-        P.Environment.Add(GetEnvironmentString(i));
-    for i := 0 to High(AExtraEnv) do
-      P.Environment.Add(AExtraEnv[i]);
+    ForwardedWorkerLease := ConfigureLwptChildEnvironment(P, AExtraEnv);
 
     { Run + drain. We do NOT use poWaitOnExit with poUsePipes; on
       Linux+macOS that pair can deadlock when the child blocks

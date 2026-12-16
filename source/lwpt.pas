@@ -43,10 +43,12 @@ uses
   SysUtils,
 
   CLI.Options,
+  CLI.Parser,
   CLI.Subcommands,
   LWPT.Command.Add,
   LWPT.Command.Agents,
   LWPT.Command.Build,
+  LWPT.ProgramProcess,
   LWPT.Command.Duplication,
   LWPT.Command.Format,
   LWPT.Command.Health,
@@ -352,11 +354,12 @@ end;
 function HandleBuild(const APositionals: TStringList;
   const AOptions: TOptionArray): Integer;
 var
-  List, JSON: Boolean;
+  List, JSON, Run: Boolean;
   Release, Clean, JobsPresent, UseCache, Verbose : Boolean;
   Jobs : Integer;
   ModeVal : string;
-  EntryNames : array of string;
+  EntryNames, Arguments: LWPT.Core.TStringArray;
+  EntryCount: Integer;
   i : Integer;
 begin
   Release := False;          { dev is the default }
@@ -364,9 +367,12 @@ begin
   Jobs    := 0;              { auto: bounded by graph + machine budget }
   JobsPresent := False;
   UseCache := True;
+  Run := False;
   Verbose := False;
   for i := 0 to High(AOptions) do
   begin
+    if SameText(AOptions[i].LongName, 'run') and AOptions[i].Present then
+      Run := True;
     if SameText(AOptions[i].LongName, 'clean') and AOptions[i].Present then
       Clean := True;
     if SameText(AOptions[i].LongName, 'verbose')
@@ -402,15 +408,18 @@ begin
       '--jobs must be a positive integer, got ', Jobs);
     Exit(1);
   end;
-  SetLength(EntryNames, APositionals.Count);
-  for i := 0 to APositionals.Count - 1 do
-    EntryNames[i] := APositionals[i];
+  EntryCount := APositionals.Count;
+  if Run then Dec(EntryCount, ArgumentsAfterMarker(APositionals));
+  SetLength(EntryNames, EntryCount);
+  for i := 0 to High(EntryNames) do EntryNames[i] := APositionals[i];
+  SetLength(Arguments, APositionals.Count - EntryCount);
+  for i := 0 to High(Arguments) do Arguments[i] := APositionals[EntryCount + i];
   try
     SelectionOptions(AOptions, List, JSON);
     if List then Exit(ListBuild(MANIFEST_FILE, EntryNames, JSON));
     InstallProcessTreeSignalForwarding;
     Result := CmdBuild(MANIFEST_FILE, EntryNames, Release, Clean, Jobs,
-      Verbose, UseCache, nil);
+      Verbose, UseCache, nil, Run, Arguments, ForwardedProgramTail(Length(Arguments)));
   except
     on E: Exception do
     begin
@@ -957,13 +966,15 @@ begin
   Result := 0;
 end;
 
-procedure AddAlternativeUsage(const AName, APrefix, AAlternative: string);
+procedure AddAlternativeUsage(const AName, APrefix, AAlternative: string;
+  const AExecutionTail: string = '');
 var Command: TSubcommand;
 begin
   { Registration appends shared execution flags, including --silent.
-    Wrap that complete form so none of them apply to listing. }
+    Wrap that complete form so none apply to listing or preview. }
   Command := Registry.Find(AName);
-  Command.UsageArg := APrefix + '[' + AAlternative + ' [--json] | ' + Command.UsageArg + ']';
+  Command.UsageArg := APrefix + '[' + AAlternative + ' [--json] | '
+    + Command.UsageArg + AExecutionTail + ']';
 end;
 
 { --- registration -------------------------------------------------------- }
@@ -1046,7 +1057,7 @@ begin
       '[name ...]',
       @HandleUpdate, UpdateOpts));
 
-    SetLength(BuildOpts, 7);
+    SetLength(BuildOpts, 8);
     BuildOpts[0] := TStringOption.Create('mode',
       'Build mode: dev (default) or release');
     BuildOpts[1] := TFlagOption.Create('clean',
@@ -1061,12 +1072,14 @@ begin
       'List entries and prerequisites without setup. Accepts entry names and --json only');
     BuildOpts[6] := TFlagOption.Create('json',
       'With --list, print one versioned JSON object');
+    BuildOpts[7] := TFlagOption.Create('run',
+      'Run one host executable after publication. Pass program arguments after --');
     Registry.Add(TSubcommand.Create('build',
       'Compile manifest build entries',
       '[--mode dev|release] [--clean] [--jobs N] [--verbose] '
         + '[--no-cache]',
       @HandleBuild, BuildOpts));
-    AddAlternativeUsage('build', '[entry...] ', '--list');
+    AddAlternativeUsage('build', '[entry...] ', '--list', ' [--run [-- args...]]');
 
     SetLength(FormatOpts, 1);
     FormatOpts[0] := TFlagOption.Create('check',

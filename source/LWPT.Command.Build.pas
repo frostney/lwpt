@@ -68,6 +68,11 @@ function CmdBuild(const AManifestPath: string;
   const AEntryNames: array of string; const ARelease, AClean: Boolean;
   const AJobs: Integer; const AVerbose, AUseCache: Boolean;
   const ACompilerHost: TLWPTCompilerHost): Integer; overload;
+function CmdBuild(const AManifestPath: string;
+  const AEntryNames: array of string; const ARelease, AClean: Boolean;
+  const AJobs: Integer; const AVerbose, AUseCache: Boolean;
+  const ACompilerHost: TLWPTCompilerHost; const ARun: Boolean;
+  const AArguments: array of string; const AForwardedTail: UnicodeString): Integer; overload;
 
 function ListBuild(const AManifestPath: string;
   const AEntryNames: array of string; const AJSON: Boolean): Integer;
@@ -75,6 +80,7 @@ function ListBuild(const AManifestPath: string;
 implementation
 
 uses
+  LWPT.Analysis.Pascal,
   LWPT.BuildCache,
   LWPT.BuildRequest,
   LWPT.BuildSession,
@@ -85,7 +91,8 @@ uses
   LWPT.ProducerLease,
   LWPT.ProgressReporter,
   LWPT.ToolProcess,
-  LWPT.WorkerBudget;
+  LWPT.WorkerBudget,
+  Platform;
 
 const
   BUILD_ENTRY_ENV = PROJECT_NAME + '_BUILD_ENTRY';
@@ -577,26 +584,30 @@ end;
 function FindBuildEntryIndex(const AEntries: array of TLWPTBuildEntry;
   const AName: string): Integer; forward;
 
+function BuildEntryRequest(const AEntry: TLWPTBuildEntry;
+  const ADriver: TLWPTCompilerDriver): TLWPTBuildRequest;
+var
+  Artifact: string;
+begin
+  Artifact := DeclaredOutputBase(AEntry);
+  if AEntry.HasTarget then
+    Result := ADriver.CreateBuildRequestForTarget(AEntry.Source, Artifact,
+      AEntry.Target)
+  else
+    Result := ADriver.CreateBuildRequest(AEntry.Source, Artifact);
+end;
+
 function PlanBuildEntry(const AManifest: TManifest; const AIndex: Integer;
   const ASelection: TLWPTCompilerSelection; const ADriver: TLWPTCompilerDriver;
   var AKnownOutputs: TStringArray): TLWPTEntryPlan;
 var
   Entry: TLWPTBuildEntry;
-  OutBin, DefaultOS: string;
+  DefaultOS: string;
 begin
   Entry := AManifest.BuildEntries[AIndex];
-  OutBin := DeclaredOutputBase(Entry);
-  if Entry.HasTarget then
-  begin
-    Result.Request := ADriver.CreateBuildRequestForTarget(Entry.Source,
-      OutBin, Entry.Target);
-    DefaultOS := '';
-  end
-  else
-  begin
-    Result.Request := ADriver.CreateBuildRequest(Entry.Source, OutBin);
-    DefaultOS := Result.Request.Target.OS;
-  end;
+  Result.Request := BuildEntryRequest(Entry, ADriver);
+  if Entry.HasTarget then DefaultOS := ''
+  else DefaultOS := Result.Request.Target.OS;
   AKnownOutputs[AIndex] := Result.Request.Outputs.Artifact;
   { Later workers know the actual output of every earlier job, including
     siblings still compiling. No worker observes a changing exclusion set. }
@@ -622,7 +633,80 @@ begin
   end;
 end;
 
-{ Compile one build entry. Returns True on success. }
+procedure RequireHostTarget(const ATarget: TLWPTTarget);
+begin
+  if not TargetRunsOnHost(ATarget, Platform.GetBuildOS, Platform.GetBuildArch)
+     or (ATarget.ABI <> '') or (ATarget.Environment <> '') then
+    raise ELWPTError.CreateFmt(
+      '--run requires a host executable (%s/%s). Selected %s/%s '
+      + 'with ABI "%s" and environment "%s".',
+      [Platform.GetBuildOS, Platform.GetBuildArch, ATarget.OS,
+       ATarget.Architecture, ATarget.ABI, ATarget.Environment]);
+end;
+
+procedure CheckConfiguredTarget(const AEntry: TLWPTBuildEntry;
+  const ADriver: TLWPTCompilerDriver);
+var
+  Target: TLWPTTarget;
+begin
+  if AEntry.HasTarget then RequireHostTarget(AEntry.Target)
+  else
+  begin
+    { Check only declared dimensions. The eventual compiler probe belongs
+      to the worker lease after prerequisites and setup have finished. }
+    Target := ADriver.ConfiguredTarget;
+    if Target.OS = '' then Target.OS := Platform.GetBuildOS;
+    if Target.Architecture = '' then
+      Target.Architecture := Platform.GetBuildArch;
+    RequireHostTarget(Target);
+  end;
+end;
+
+procedure CheckProgramSource(const AProjectRoot, ASource: string);
+var
+  Content: string;
+  Tokens: TLWPTPascalTokenArray;
+  Token: TLWPTPascalToken;
+  Depth: Integer;
+begin
+  if (ASource = '') or (CaptureInputFile(AProjectRoot, ASource, Content) = 'missing') then
+    raise ELWPTError.CreateFmt('--run needs a program source at "%s"', [ASource]);
+  if Copy(Content, 1, 3) = #$EF#$BB#$BF then Delete(Content, 1, 3);
+  Tokens := TokenizePascal(Content, ASource, False, True);
+  Depth := 0;
+  for Token in Tokens do
+  begin
+    if Token.Kind = ptDirective then
+    begin
+      if PascalIncludeDirective(Token) then
+        raise ELWPTError.CreateFmt(
+          '--run needs a program declaration before an include in "%s"', [ASource]);
+      Inc(Depth, PascalConditionalDirectiveDelta(Token));
+      Continue;
+    end;
+    { Tokenization retains inactive branches. Never infer the executable
+      kind from just the first branch of a conditional declaration. }
+    if Depth <> 0 then
+      raise ELWPTError.CreateFmt(
+        '--run needs an unconditional program declaration in "%s"', [ASource]);
+    if SameText(Token.Text, 'unit') or SameText(Token.Text, 'library')
+      or SameText(Token.Text, 'package') then
+      raise ELWPTError.CreateFmt('--run needs a program, found %s in "%s"',
+        [Token.Text, ASource]);
+    { FPC accepts headerless programs. Leave the body to the driver. }
+    Exit;
+  end;
+  raise ELWPTError.CreateFmt('--run needs a program source at "%s"', [ASource]);
+end;
+
+procedure RequireRunnableBuild(const ARequest: TLWPTBuildRequest);
+begin
+  RequireHostTarget(ARequest.Target);
+  if ARequest.OutputKind <> BUILD_OUTPUT_EXECUTABLE then
+    raise ELWPTError.CreateFmt('--run requires a host executable, got %s',
+      [ARequest.OutputKind]);
+end;
+
 function BuildOneEntry(const AManifestPath: string; const AMan: TManifest;
   const AManifestContentHash: string;
   const T: TLWPTBuildEntry; const APlan: TLWPTEntryPlan;
@@ -1298,6 +1382,33 @@ begin
   Result := False;
 end;
 
+function RunEntryIndex(const AEntries: array of TLWPTBuildEntry;
+  const ANames: array of string): Integer;
+var
+  Index: Integer;
+begin
+  if (Length(ANames) > 1) or ((Length(ANames) = 0)
+     and (Length(AEntries) <> 1)) then
+    raise ELWPTError.Create('--run needs exactly one build entry. '
+      + 'Name it before -- and pass program arguments after --.');
+  if Length(ANames) = 0 then Result := 0
+  else
+  begin
+    Result := -1;
+    for Index := 0 to High(AEntries) do
+      if SameText(AEntries[Index].Name, ANames[0]) then
+      begin
+        if Result >= 0 then
+          raise ELWPTError.CreateFmt(
+            '--run cannot distinguish build entries "%s" and "%s"',
+            [AEntries[Result].Name, AEntries[Index].Name]);
+        Result := Index;
+      end;
+  end;
+  if (Result >= 0) and (AEntries[Result].Source = '') then
+    raise ELWPTError.Create('--run needs a program source');
+end;
+
 function ChooseBuild(const AManifestPath: string; const AManifest: TManifest;
   const AEntryNames: array of string; var ASelected: TLWPTBooleanArray): Integer;
 var
@@ -1373,6 +1484,16 @@ function CmdBuild(const AManifestPath: string;
   const AEntryNames: array of string; const ARelease, AClean: Boolean;
   const AJobs: Integer; const AVerbose, AUseCache: Boolean;
   const ACompilerHost: TLWPTCompilerHost): Integer;
+begin
+  Result := CmdBuild(AManifestPath, AEntryNames, ARelease, AClean,
+    AJobs, AVerbose, AUseCache, ACompilerHost, False, [], '');
+end;
+
+function CmdBuild(const AManifestPath: string;
+  const AEntryNames: array of string; const ARelease, AClean: Boolean;
+  const AJobs: Integer; const AVerbose, AUseCache: Boolean;
+  const ACompilerHost: TLWPTCompilerHost; const ARun: Boolean;
+  const AArguments: array of string; const AForwardedTail: UnicodeString): Integer;
 var
   Man : TManifest;
   i, Built, Failed, Skipped, SelectedCount, MaxJobs, Running,
@@ -1392,6 +1513,9 @@ var
   FailureOutputs: TLWPTStringArray;
   PublicationRequest: TLWPTBuildPublicationRequest;
   PublicationResult: TLWPTBuildPublicationResult;
+  RunIndex: Integer;
+  Receipt: TLWPTPublishedBuild;
+  ProgramStarted: Boolean;
   CompilerSelection: TLWPTCompilerSelection;
   EntryDrivers: array of TLWPTCompilerDriver;
   Plan: TLWPTEntryPlan;
@@ -1547,6 +1671,7 @@ var
     const ARunPostBuild: Boolean);
   var
     FinalizationLease: TLWPTWorkerLease;
+    EntryReceipt: TLWPTPublishedBuild;
   begin
     FinalizationLease := nil;
     try
@@ -1558,12 +1683,18 @@ var
           PublicationRequest.BuildRequest.Target, True);
         EnsureBuildRequestCompatible(PublicationRequest.BuildRequest,
           CurrentCompilerCapabilities);
+        EntryReceipt := nil;
+        if AIndex = RunIndex then
+        begin
+          RequireRunnableBuild(PublicationRequest.BuildRequest);
+          EntryReceipt := Receipt;
+        end;
         PublicationResult := PublishBuildArtifact(
           Compiled[AIndex].ProjectRoot, Compiled[AIndex].CandidateBin,
           Compiled[AIndex].OutBin, Compiled[AIndex].Fingerprint,
           AManifestPath, Compiled[AIndex].CfgPath, LOCKFILE,
           Compiled[AIndex].ModulesPath, PublicationRequest,
-          Session.SessionsRoot);
+          Session.SessionsRoot, EntryReceipt);
         if PublicationResult = bprStale then
         begin
           States[AIndex] := besFailed;
@@ -1657,15 +1788,28 @@ begin
   CompilerSelection := nil;
   Reporter := nil;
   Cache := nil;
+  RunIndex := -1;
+  Receipt := nil;
+  ProgramStarted := False;
   try
     try
       if not FileExists(AManifestPath) then
         raise EManifestError.CreateFmt(
           'manifest not found at %s', [AManifestPath]);
       Man := LoadManifestSnapshot(AManifestPath, ManifestContentHash);
+      if ARun then RunIndex := RunEntryIndex(Man.BuildEntries, AEntryNames);
       Failed := ChooseBuild(AManifestPath, Man, AEntryNames, Selected);
       if Failed > 0 then Exit(1);
+      if ARun then Receipt := TLWPTPublishedBuild.Create;
       ProjectRoot := ExtractFileDir(ExpandFileName(AManifestPath));
+      CompilerSelection := TLWPTCompilerSelection.Create(Man, ProjectRoot, ACompilerHost);
+      SetLength(EntryDrivers, Length(Man.BuildEntries));
+      for i := 0 to High(Man.BuildEntries) do
+        if Selected[i] then
+          EntryDrivers[i] := CompilerSelection.DriverFor(
+            Man.BuildEntries[i].CompilerProfile);
+      if ARun then
+        CheckConfiguredTarget(Man.BuildEntries[RunIndex], EntryDrivers[RunIndex]);
       if AUseCache then
         try
           Cache := TLWPTBuildCache.CreateDefault;
@@ -1679,14 +1823,7 @@ begin
               E.Message, '; building without it');
           end;
         end;
-      CompilerSelection := TLWPTCompilerSelection.Create(Man,
-        ExtractFileDir(ExpandFileName(AManifestPath)), ACompilerHost);
 
-  SetLength(EntryDrivers, Length(Man.BuildEntries));
-  for i := 0 to High(Man.BuildEntries) do
-    if Selected[i] then
-      EntryDrivers[i] := CompilerSelection.DriverFor(
-        Man.BuildEntries[i].CompilerProfile);
   SelectedCount := 0;
   for i := 0 to High(Selected) do
     if Selected[i] then Inc(SelectedCount);
@@ -1808,6 +1945,11 @@ begin
                   may itself come from a prerequisite or this entry's hook. }
                 Plan := PlanBuildEntry(Man, i, CompilerSelection,
                   EntryDrivers[i], SelectedOutputs);
+                if i = RunIndex then
+                begin
+                  RequireRunnableBuild(Plan.Request);
+                  CheckProgramSource(ProjectRoot, Plan.Request.Inputs.EntryPoint);
+                end;
                 Jobs[i] := TLWPTBuildJob.Create(AManifestPath, Man,
                   ManifestContentHash, Man.BuildEntries[i], Plan, ARelease, AClean,
                   Session, WorkerSession, Lease, EntryDrivers[i], Cache,
@@ -1970,19 +2112,27 @@ begin
     Reporter.Free;
     Session.Free;
   end;
+      if (Result = 0) and ARun then
+      begin
+        Result := RunPublishedBuild(Receipt, AArguments, AForwardedTail);
+        ProgramStarted := True;
+      end;
     except
       on E: Exception do
       begin
+        Result := 1;
         Inc(Failed);
         raise;
       end;
     end;
   finally
+    Receipt.Free;
     Cache.Free;
     CompilerSelection.Free;
-    if Failed = 0 then ModeStr := 'PASS' else ModeStr := 'FAIL';
+    if Result = 0 then ModeStr := 'PASS' else ModeStr := 'FAIL';
     Write('RESULT ', ModeStr, ' (', Built, ' built, ', Failed,
       ' failed, ', Skipped, ' skipped');
+    if ProgramStarted then Write('; program exit ', Result);
     if AVerbose then Write('; elapsed ',
       FormatElapsedMilliseconds(GetTickCount64 - StartedAt));
     WriteLn(')');

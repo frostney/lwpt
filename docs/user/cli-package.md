@@ -4,7 +4,9 @@ The `cli` package gives a program subcommands, options, help and usage errors
 from one registry. `lwpt` builds its own command line on it, and so can any
 other program: the registry carries no host's name, description or policy.
 
-This page describes `cli` 0.13.0, which LWPT 0.10.0 and later releases ship until `packages/cli` changes. LWPT 0.9.0 ships
+This page describes `cli` 0.14.0. The new `ArgumentsAfterMarker` query
+keeps the positional arguments and existing handler signatures unchanged.
+LWPT 0.10.0 ships `cli` 0.13.0. LWPT 0.9.0 ships
 `cli` 0.6.0, which lacks `StrictSingleDash`, `StrictTopLevelFlags`,
 `ExactCommandNames` and the other additions the notes below list for 0.7.0
 and later. LWPT 0.8.0 and 0.8.1 ship `cli` 0.5.1, and earlier releases ship
@@ -276,6 +278,15 @@ it to one command through its options, or to every command with
 `--` ends option parsing for every command. The arguments after it reach the
 handler as positionals, whatever they look like, and are not read as options
 or as a request for help. The marker itself is not passed on.
+
+To separate a command's own positionals from arguments for a child program,
+call `ArgumentsAfterMarker(Positionals)` on the unmodified list returned by
+`ParseArguments` or passed to the handler. With ordinary parsing,
+`demo check server -- -p 80` has a count of two. The first forwarded
+index is `Positionals.Count - 2`. The example's `run` command enables
+`PassThrough`, so `demo run server -- -p 80` ends parsing at `server`.
+The literal `--` stays in the tail and the count is zero. A marker consumed
+as an option value, an ordinary list or a copy also returns zero.
 
 ```text
 $ demo check -- --help
