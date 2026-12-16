@@ -164,7 +164,7 @@ begin
     AddLine(AText, Line);
     for Field := SectionSpec.FirstField to SectionSpec.LastField do
     begin
-      FieldSpec := ManifestSchemaField(Field);
+      FieldSpec := ManifestSectionField(Section, Field);
       Line := '  - ' + CodeSpan(FieldSpec.Name) + ': '
         + ManifestValueKindText(FieldSpec.ValueKind) + '; '
         + ManifestRequirementText(FieldSpec.Requirement);

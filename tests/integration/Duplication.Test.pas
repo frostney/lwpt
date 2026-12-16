@@ -27,6 +27,7 @@ type
     procedure TestSilentThresholdFailureReplaysReport;
     procedure TestInvalidMinimumIsActionable;
     procedure TestAnalysisExclusionRemovesFileFromScope;
+    procedure TestSameNamedRuleOwners;
   end;
 
 const
@@ -50,7 +51,8 @@ procedure TDuplicationIntegration.CreateProject(const AName,
   AConfiguration: string; const AExcludedThird: Boolean);
 begin
   ForceDirectories(ProjectPath(AName) + '/source');
-  WriteTextFile(ProjectPath(AName) + '/lwpt.toml',
+  WriteTextFile(ProjectPath(AName) + '/' + ChangeFileExt(
+    ExtractFileName(LwptBinaryPath), '.toml'),
     '[package]'#10'name = "' + AName + '"'#10'version = "1.0.0"'#10
     + 'units = ["source"]'#10 + AConfiguration);
   WriteTextFile(ProjectPath(AName) + '/source/one.lpr', SOURCE_ONE);
@@ -73,6 +75,9 @@ begin
   CreateProject('excluded', '[analysis]'#10
     + 'exclude = ["source/excluded.lpr"]'#10'[duplication]'#10
     + 'minimum-tokens = 25'#10, True);
+  CreateProject('paths', '[duplication.paths."source"]'#10
+    + 'minimum-tokens = 25'#10'[duplication.paths."source/excluded.lpr"]'#10
+    + 'exclude = true'#10, True);
 end;
 
 procedure TDuplicationIntegration.TestHumanReportIsReportOnlyByDefault;
@@ -165,6 +170,96 @@ begin
     .ToBe(True);
   Expect<Boolean>(Pos('"occurrences":[{"file":"source/one.lpr"',
     Result.Stdout) > 0).ToBe(True);
+  Result := RunLwpt(['duplication', '--json'], ProjectPath('paths'));
+  Expect<Integer>(Result.ExitCode).ToBe(0);
+  Expect<Boolean>(Pos('"files":["source/one.lpr","source/two.lpr"]',
+    Result.Stdout) > 0).ToBe(True);
+  Expect<Boolean>(Pos('"file":"source/excluded.lpr"', Result.Stdout) = 0)
+    .ToBe(True);
+  Expect<Boolean>(Pos('"duplication.paths.base","value":"."',
+    Result.Stdout) > 0).ToBe(True);
+  Expect<Boolean>(Pos('"duplication.paths[0].pattern","value":"source"',
+    Result.Stdout) > 0).ToBe(True);
+  Expect<Boolean>(Pos('"duplication.paths[0].minimum-tokens","value":"25"',
+    Result.Stdout) > 0).ToBe(True);
+  Expect<Boolean>(Pos('"duplication.paths[1].exclude","value":"true"',
+    Result.Stdout) > 0).ToBe(True);
+  Expect<Boolean>(Pos('"minimumTokens":25,"rule":"source"',
+    Result.Stdout) > 0).ToBe(True);
+end;
+
+procedure TDuplicationIntegration.TestSameNamedRuleOwners;
+const
+  Rules = '[package]'#10'name = "same"'#10'version = "1.0.0"'#10
+    + 'units = ["source"]'#10
+    + '[duplication.paths."source"]'#10'minimum-tokens = %d'#10
+    + '[health.paths."source"]'#10'max-file-cyclomatic = %d'#10;
+var
+  Root, Member, Manifest: string;
+  Run: TLwptResult;
+
+  procedure CheckOwners(const ACommand, ASetting: string;
+    const ARootLimit, AMemberLimit: Integer);
+  var
+    Run: TLwptResult;
+    Prefix: string;
+  begin
+    Run := RunLwpt([ACommand, '--json'], Root);
+    Expect<Integer>(Run.ExitCode).ToBe(0);
+    Prefix := '"' + ACommand + '.paths[0].' + ASetting + '","value":"';
+    Expect<Boolean>(Pos(Prefix + IntToStr(ARootLimit) + '","owner":"."',
+      Run.Stdout) > 0).ToBe(True);
+    Expect<Boolean>(Pos(Prefix + IntToStr(AMemberLimit)
+      + '","owner":"packages/child"', Run.Stdout) > 0).ToBe(True);
+  end;
+
+  procedure CheckLimits(const ARootLimit, AMemberLimit: Integer);
+  begin
+    WriteTextFile(Root + Manifest, Format(Rules, [ARootLimit, ARootLimit])
+      + '[workspaces]'#10'include = ["packages/*"]'#10);
+    WriteTextFile(Member + Manifest, Format(Rules, [AMemberLimit, AMemberLimit]));
+    CheckOwners('duplication', 'minimum-tokens', ARootLimit, AMemberLimit);
+    CheckOwners('health', 'max-file-cyclomatic', ARootLimit, AMemberLimit);
+  end;
+
+begin
+  Root := ProjectPath('names');
+  Member := Root + '/packages/child';
+  Manifest := '/' + ChangeFileExt(ExtractFileName(LwptBinaryPath), '.toml');
+  ForceDirectories(Root + '/source');
+  ForceDirectories(Member + '/source');
+  WriteTextFile(Root + '/source/one.lpr', SOURCE_ONE);
+  WriteTextFile(Member + '/source/two.lpr', SOURCE_TWO);
+  CheckLimits(25, 26);
+  CheckLimits(26, 25);
+
+  { One member owns every file. The aggregate and workspace failures
+    share the same package name, limit, percentage and token totals. }
+  DeleteFile(Root + '/source/one.lpr');
+  WriteTextFile(Member + '/source/one.lpr', SOURCE_ONE);
+  WriteTextFile(Root + Manifest, Format(Rules, [25, 25])
+    + '[workspaces]'#10'include = ["packages/*"]'#10
+    + '[duplication]'#10'maximum-percent = 0'#10);
+  WriteTextFile(Member + Manifest, Format(Rules, [25, 25])
+    + '[duplication]'#10'maximum-percent = 0'#10);
+  Run := RunLwpt(['duplication', '--json'], Root);
+  Expect<Integer>(Run.ExitCode).ToBe(1);
+  Expect<Boolean>(Pos('"owner":".","gateScope":"aggregate"',
+    Run.Stdout) > 0).ToBe(True);
+  Expect<Boolean>(Pos('"owner":"packages/child","gateScope":"workspace"',
+    Run.Stdout) > 0).ToBe(True);
+  Expect<Boolean>(Pos('aggregate \"same\" (.) duplication', Run.Stdout) > 0)
+    .ToBe(True);
+  Expect<Boolean>(Pos('workspace \"same\" (packages/child) duplication',
+    Run.Stdout) > 0).ToBe(True);
+  Run := RunLwpt(['duplication'], Root);
+  Expect<Integer>(Run.ExitCode).ToBe(1);
+  Expect<Boolean>(Pos('Policy aggregate "same" (.)', Run.Stdout) > 0)
+    .ToBe(True);
+  Expect<Boolean>(Pos('Threshold: workspace "same" (packages/child)',
+    Run.Stdout) > 0).ToBe(True);
+  Expect<Boolean>(Pos('Threshold: aggregate "same" (.)', Run.Stdout) > 0)
+    .ToBe(True);
 end;
 
 procedure TDuplicationIntegration.SetupTests;
@@ -181,6 +276,8 @@ begin
     TestInvalidMinimumIsActionable);
   Test('shared analysis exclusion removes files from duplication scope',
     TestAnalysisExclusionRemovesFileFromScope);
+  Test('same-named projects retain distinct rule owners',
+    TestSameNamedRuleOwners);
 end;
 
 begin

@@ -12,8 +12,6 @@ uses
   LWPT.Manifest;
 
 const
-  DUPLICATION_DEFAULT_MINIMUM_TOKENS =
-    MANIFEST_DUPLICATION_DEFAULT_MINIMUM_TOKENS;
   DUPLICATION_MINIMUM_TOKEN_FLOOR =
     MANIFEST_DUPLICATION_MINIMUM_TOKEN_FLOOR;
   DUPLICATION_REPORT_SCHEMA_VERSION = 1;
@@ -46,7 +44,7 @@ type
   TLWPTCloneGroupArray = array of TLWPTCloneGroup;
 
   TLWPTDuplicationProjectSummary = record
-    ProjectName: string;
+    ProjectName, Owner: string;
     TotalTokens: Int64;
     DuplicateTokens: Int64;
   end;
@@ -54,6 +52,7 @@ type
     array of TLWPTDuplicationProjectSummary;
 
   TLWPTDuplicationReport = record
+    Files: TLWPTAnalysisFileArray;
     Configurations: TLWPTDuplicationConfigurationArray;
     Groups: TLWPTCloneGroupArray;
     Projects: TLWPTDuplicationProjectSummaryArray;
@@ -85,6 +84,7 @@ type
   TQWordArray = array of QWord;
 
   TAnalyzedDocument = record
+    MinimumTokens: Integer;
     ProjectIndex: Integer;
     RootRelativePath: string;
     Document: TLWPTPascalDocument;
@@ -104,6 +104,7 @@ type
 
   TCandidate = record
     Hash: QWord;
+    NeedsOrder: Boolean;
     LeftDocument: Integer;
     LeftRegion: Integer;
     LeftStart: Integer;
@@ -149,42 +150,22 @@ begin
   end;
 end;
 
-function FindProjectIndex(const AScope: TLWPTAnalysisScope;
-  const AProjectName: string): Integer;
-begin
-  for Result := 0 to High(AScope.Projects) do
-    if AScope.Projects[Result].Name = AProjectName then Exit;
-  raise ELWPTError.CreateFmt('analysis file has unknown project owner "%s"',
-    [AProjectName]);
-end;
-
 function LoadConfigurations(const AScope: TLWPTAnalysisScope):
   TLWPTDuplicationConfigurationArray;
 var
-  Manifest: TManifest;
+  Values: TLWPTAnalysisValues;
   ProjectIndex: Integer;
-  RootConfiguration: TLWPTDuplicationConfiguration;
 begin
-  Result := Default(TLWPTDuplicationConfigurationArray);
+  Result := nil;
   SetLength(Result, Length(AScope.Projects));
-  RootConfiguration := Default(TLWPTDuplicationConfiguration);
   for ProjectIndex := 0 to High(AScope.Projects) do
   begin
-    Manifest := LoadManifest(AScope.Projects[ProjectIndex].ManifestPath,
-      ProjectIndex = 0);
-    if (ProjectIndex > 0) and not Manifest.DuplicationConfigured then
-      Result[ProjectIndex] := RootConfiguration
-    else
-    begin
-      Result[ProjectIndex].MinimumTokens :=
-        Manifest.DuplicationMinimumTokens;
-      Result[ProjectIndex].MaximumPercentConfigured :=
-        Manifest.DuplicationMaximumPercentConfigured;
-      Result[ProjectIndex].MaximumPercent :=
-        Manifest.DuplicationMaximumPercent;
-    end;
+    Values := AScope.Projects[ProjectIndex].Configuration.Policies[acDuplication].Defaults;
+    Result[ProjectIndex].MinimumTokens := Values[alsMinimumTokens];
+    Result[ProjectIndex].MaximumPercentConfigured := Values[alsMaximumPercent] >= 0;
+    if Result[ProjectIndex].MaximumPercentConfigured then
+      Result[ProjectIndex].MaximumPercent := Values[alsMaximumPercent];
     Result[ProjectIndex].ProjectName := AScope.Projects[ProjectIndex].Name;
-    if ProjectIndex = 0 then RootConfiguration := Result[ProjectIndex];
   end;
 end;
 
@@ -481,13 +462,14 @@ var
   RollingHash: QWord;
 begin
   SetLength(ASeeds, 0);
-  BuildWindowPowers(AMinimumTokens, Powers);
+  Powers := nil;
   for DocumentIndex := 0 to High(ADocuments) do
     for RegionIndex := 0 to High(ADocuments[DocumentIndex].Document.Regions) do
     begin
       Region := ADocuments[DocumentIndex].Document.Regions[RegionIndex];
-      if Region.Tokens.EndToken - Region.Tokens.StartToken < AMinimumTokens
-        then Continue;
+      if Region.Tokens.EndToken - Region.Tokens.StartToken <
+        ADocuments[DocumentIndex].MinimumTokens then Continue;
+      if Powers = nil then BuildWindowPowers(AMinimumTokens, Powers);
       RollingHash := InitialWindowHash(ADocuments[DocumentIndex],
         Region.Tokens.StartToken, AMinimumTokens);
       for StartToken := Region.Tokens.StartToken to
@@ -528,6 +510,7 @@ begin
   CandidateCount := Length(ACandidates);
   SetLength(ACandidates, CandidateCount + 1);
   ACandidates[CandidateCount].Hash := Left.Hash;
+  ACandidates[CandidateCount].NeedsOrder := True;
   ACandidates[CandidateCount].LeftDocument := Left.DocumentIndex;
   ACandidates[CandidateCount].LeftRegion := Left.RegionIndex;
   ACandidates[CandidateCount].LeftStart := Left.StartToken;
@@ -637,7 +620,6 @@ begin
 end;
 
 procedure BuildCandidateBucket(const ADocuments: TAnalyzedDocumentArray;
-  const AConfigurations: TLWPTDuplicationConfigurationArray;
   const ASeeds: TSeedArray; const AExecutable: Boolean;
   var AMatcher: TParameterizedMatcher; var ACandidates: TCandidateArray);
 var
@@ -719,8 +701,7 @@ begin
     for SeedIndex := GroupStart to GroupEnd + 1 do
     begin
       DocumentIndex := Bucket[SeedIndex].DocumentIndex;
-      RequiredMinimum := AConfigurations[ADocuments[DocumentIndex].
-        ProjectIndex].MinimumTokens;
+      RequiredMinimum := ADocuments[DocumentIndex].MinimumTokens;
       if RequiredMinimum > MatchLength then Continue;
       if DocumentStamp[DocumentIndex] <> IntervalStamp then
       begin
@@ -794,8 +775,7 @@ begin
     if BestDocument < 0 then Continue;
     CandidateLength := MatchLength;
     if BestDistance < CandidateLength then CandidateLength := BestDistance;
-    RequiredMinimum := AConfigurations[ADocuments[BestDocument].ProjectIndex].
-      MinimumTokens;
+    RequiredMinimum := ADocuments[BestDocument].MinimumTokens;
     if CandidateLength >= RequiredMinimum then
       AddCandidate(ACandidates, Bucket[EarliestSeed[BestDocument]],
         Bucket[LatestSeed[BestDocument]], CandidateLength);
@@ -803,7 +783,6 @@ begin
 end;
 
 procedure BuildCandidates(const ADocuments: TAnalyzedDocumentArray;
-  const AConfigurations: TLWPTDuplicationConfigurationArray;
   const ASeeds: TSeedArray; var AMatcher: TParameterizedMatcher;
   var ACandidates: TCandidateArray);
 var
@@ -820,9 +799,9 @@ begin
     SetLength(SeedGroup, GroupEnd - GroupStart);
     for GroupIndex := GroupStart to GroupEnd - 1 do
       SeedGroup[GroupIndex - GroupStart] := ASeeds[GroupIndex];
-    BuildCandidateBucket(ADocuments, AConfigurations, SeedGroup, False,
+    BuildCandidateBucket(ADocuments, SeedGroup, False,
       AMatcher, ACandidates);
-    BuildCandidateBucket(ADocuments, AConfigurations, SeedGroup, True,
+    BuildCandidateBucket(ADocuments, SeedGroup, True,
       AMatcher, ACandidates);
     GroupStart := GroupEnd;
   end;
@@ -832,6 +811,13 @@ function CompareCandidate(const ALeft, ARight: TCandidate): Integer;
 begin
   if ALeft.TokenCount > ARight.TokenCount then Exit(-1);
   if ALeft.TokenCount < ARight.TokenCount then Exit(1);
+  { A new length has no valid tie breaker until its first eligible pair
+    is known. Resolve all such ties before consuming any occurrences. }
+  if ALeft.NeedsOrder <> ARight.NeedsOrder then
+  begin
+    if ALeft.NeedsOrder then Exit(-1);
+    Exit(1);
+  end;
   Result := CompareOccurrence(ALeft.LeftDocument, ALeft.LeftRegion,
     ALeft.LeftStart, ARight.LeftDocument, ARight.LeftRegion,
     ARight.LeftStart);
@@ -841,88 +827,35 @@ begin
     ARight.RightStart);
 end;
 
-procedure SortCandidates(var ACandidates: TCandidateArray);
+{ Each candidate owns one heap slot. Shortening a match puts it back
+  behind longer matches without storing every possible prefix. }
+procedure SiftCandidates(var AValues: TCandidateArray; AIndex: Integer;
+  const ACount: Integer);
 var
-  Temporary: TCandidateArray;
-
-  procedure MergeSort(const ALow, AHigh: Integer);
-  var
-    LeftIndex, MiddleIndex, OutputIndex, RightIndex: Integer;
+  Child: Integer;
+  Value: TCandidate;
+begin
+  while AIndex < ACount div 2 do
   begin
-    if ALow >= AHigh then Exit;
-    MiddleIndex := ALow + ((AHigh - ALow) div 2);
-    MergeSort(ALow, MiddleIndex);
-    MergeSort(MiddleIndex + 1, AHigh);
-    LeftIndex := ALow;
-    RightIndex := MiddleIndex + 1;
-    OutputIndex := ALow;
-    while (LeftIndex <= MiddleIndex) and (RightIndex <= AHigh) do
-    begin
-      if CompareCandidate(ACandidates[LeftIndex],
-        ACandidates[RightIndex]) <= 0 then
-      begin
-        Temporary[OutputIndex] := ACandidates[LeftIndex];
-        Inc(LeftIndex);
-      end
-      else
-      begin
-        Temporary[OutputIndex] := ACandidates[RightIndex];
-        Inc(RightIndex);
-      end;
-      Inc(OutputIndex);
-    end;
-    while LeftIndex <= MiddleIndex do
-    begin
-      Temporary[OutputIndex] := ACandidates[LeftIndex];
-      Inc(LeftIndex);
-      Inc(OutputIndex);
-    end;
-    while RightIndex <= AHigh do
-    begin
-      Temporary[OutputIndex] := ACandidates[RightIndex];
-      Inc(RightIndex);
-      Inc(OutputIndex);
-    end;
-    for OutputIndex := ALow to AHigh do
-      ACandidates[OutputIndex] := Temporary[OutputIndex];
+    Child := AIndex * 2 + 1;
+    if (Child + 1 < ACount)
+      and (CompareCandidate(AValues[Child + 1], AValues[Child]) < 0) then
+      Inc(Child);
+    if CompareCandidate(AValues[AIndex], AValues[Child]) <= 0 then Break;
+    Value := AValues[AIndex];
+    AValues[AIndex] := AValues[Child];
+    AValues[Child] := Value;
+    AIndex := Child;
   end;
-
-begin
-  if Length(ACandidates) < 2 then Exit;
-  SetLength(Temporary, Length(ACandidates));
-  MergeSort(0, High(ACandidates));
 end;
 
-function RangeOccupied(const AOccupancy: TDocumentOccupancy;
-  const ADocumentIndex, AStartToken, ATokenCount: Integer): Boolean;
-var
-  TokenIndex: Integer;
+function FreePrefix(const AOccupancy: TDocumentOccupancy;
+  const AOccurrence: TInternalOccurrence; const ATokenCount: Integer): Integer;
 begin
-  for TokenIndex := AStartToken to AStartToken + ATokenCount - 1 do
-    if AOccupancy[ADocumentIndex][TokenIndex] then Exit(True);
-  Result := False;
-end;
-
-function OccurrencesOverlap(const ALeft, ARight: TInternalOccurrence;
-  const ATokenCount: Integer): Boolean;
-begin
-  Result := (ALeft.DocumentIndex = ARight.DocumentIndex)
-    and (ALeft.StartToken < ARight.StartToken + ATokenCount)
-    and (ARight.StartToken < ALeft.StartToken + ATokenCount);
-end;
-
-function CanAddOccurrence(const AOccurrences: TInternalOccurrenceArray;
-  const AOccurrence: TInternalOccurrence; const ATokenCount: Integer;
-  const AOccupancy: TDocumentOccupancy): Boolean;
-var
-  OccurrenceIndex: Integer;
-begin
-  if RangeOccupied(AOccupancy, AOccurrence.DocumentIndex,
-    AOccurrence.StartToken, ATokenCount) then Exit(False);
-  for OccurrenceIndex := 0 to High(AOccurrences) do
-    if OccurrencesOverlap(AOccurrences[OccurrenceIndex], AOccurrence,
-      ATokenCount) then Exit(False);
-  Result := True;
+  Result := 0;
+  while (Result < ATokenCount)
+    and not AOccupancy[AOccurrence.DocumentIndex][AOccurrence.StartToken + Result] do
+    Inc(Result);
 end;
 
 procedure AddInternalOccurrence(var AOccurrences: TInternalOccurrenceArray;
@@ -1054,16 +987,35 @@ begin
   Result := True;
 end;
 
+function FirstEligiblePair(var ACandidates: TCandidateArray;
+  const ACount: Integer; const AOccurrences: TInternalOccurrenceArray): Boolean;
+var
+  Eligible: TCandidate;
+begin
+  Eligible := ACandidates[0];
+  Eligible.NeedsOrder := False;
+  Eligible.LeftDocument := AOccurrences[0].DocumentIndex;
+  Eligible.LeftRegion := AOccurrences[0].RegionIndex;
+  Eligible.LeftStart := AOccurrences[0].StartToken;
+  Eligible.RightDocument := AOccurrences[1].DocumentIndex;
+  Eligible.RightRegion := AOccurrences[1].RegionIndex;
+  Eligible.RightStart := AOccurrences[1].StartToken;
+  if CompareCandidate(Eligible, ACandidates[0]) = 0 then Exit(True);
+  ACandidates[0] := Eligible;
+  SiftCandidates(ACandidates, 0, ACount);
+  Result := CompareCandidate(Eligible, ACandidates[0]) = 0;
+end;
+
 procedure SelectGroups(const ADocuments: TAnalyzedDocumentArray;
-  const AConfigurations: TLWPTDuplicationConfigurationArray;
   const ASeeds: TSeedArray; var ACandidates: TCandidateArray;
   var AMatcher: TParameterizedMatcher; var AReport: TLWPTDuplicationReport);
 var
   BaseSeed, Seed: TSeed;
-  CandidateIndex, DocumentIndex, SeedEnd, SeedIndex, SeedStart: Integer;
+  CandidateCount, CandidateIndex, DocumentIndex, Free, Minimum, Retry,
+    SeedEnd, SeedIndex, SeedStart: Integer;
   Candidate: TCandidate;
-  Occurrence, RightOccurrence: TInternalOccurrence;
-  Occurrences: TInternalOccurrenceArray;
+  Occurrence, Previous: TInternalOccurrence;
+  Anchor, Occurrences: TInternalOccurrenceArray;
   Occupancy: TDocumentOccupancy;
   SeedRegion: TLWPTPascalRegion;
 begin
@@ -1071,28 +1023,20 @@ begin
   for DocumentIndex := 0 to High(ADocuments) do
     SetLength(Occupancy[DocumentIndex],
       Length(ADocuments[DocumentIndex].Document.Tokens));
-  SortCandidates(ACandidates);
-  for CandidateIndex := 0 to High(ACandidates) do
+  CandidateCount := Length(ACandidates);
+  for CandidateIndex := CandidateCount div 2 - 1 downto 0 do
+    SiftCandidates(ACandidates, CandidateIndex, CandidateCount);
+  SetLength(Anchor, 1);
+  while CandidateCount > 0 do
   begin
-    Candidate := ACandidates[CandidateIndex];
-    Occurrence.DocumentIndex := Candidate.LeftDocument;
-    Occurrence.RegionIndex := Candidate.LeftRegion;
-    Occurrence.StartToken := Candidate.LeftStart;
-    RightOccurrence.DocumentIndex := Candidate.RightDocument;
-    RightOccurrence.RegionIndex := Candidate.RightRegion;
-    RightOccurrence.StartToken := Candidate.RightStart;
+    Candidate := ACandidates[0];
+    Retry := 0;
+    { The witness identifies the prefix even after a longer group has
+      consumed it. Gather the remaining occurrences in coordinate order. }
+    Anchor[0].DocumentIndex := Candidate.LeftDocument;
+    Anchor[0].RegionIndex := Candidate.LeftRegion;
+    Anchor[0].StartToken := Candidate.LeftStart;
     SetLength(Occurrences, 0);
-    if not CanAddOccurrence(Occurrences, Occurrence, Candidate.TokenCount,
-      Occupancy) then Continue;
-    AddInternalOccurrence(Occurrences, Occurrence.DocumentIndex,
-      Occurrence.RegionIndex, Occurrence.StartToken);
-    if not CanAddOccurrence(Occurrences, RightOccurrence,
-      Candidate.TokenCount, Occupancy) then Continue;
-    if not MatchesEveryOccurrence(ADocuments, Occurrences, RightOccurrence,
-      Candidate.TokenCount, AMatcher) then Continue;
-    AddInternalOccurrence(Occurrences, RightOccurrence.DocumentIndex,
-      RightOccurrence.RegionIndex, RightOccurrence.StartToken);
-
     BaseSeed.Hash := Candidate.Hash;
     BaseSeed.DocumentIndex := Candidate.LeftDocument;
     BaseSeed.RegionIndex := Candidate.LeftRegion;
@@ -1102,29 +1046,58 @@ begin
     for SeedIndex := SeedStart to SeedEnd - 1 do
     begin
       Seed := ASeeds[SeedIndex];
-      if CompareOccurrence(Seed.DocumentIndex, Seed.RegionIndex,
-        Seed.StartToken, BaseSeed.DocumentIndex, BaseSeed.RegionIndex,
-        BaseSeed.StartToken) = 0 then Continue;
-      Occurrence.DocumentIndex := Seed.DocumentIndex;
-      Occurrence.RegionIndex := Seed.RegionIndex;
-      Occurrence.StartToken := Seed.StartToken;
+      Minimum := ADocuments[Seed.DocumentIndex].MinimumTokens;
+      if Minimum > Candidate.TokenCount then Continue;
+      if not SeedsComparable(BaseSeed, Seed, ADocuments) then Continue;
       SeedRegion := ADocuments[Seed.DocumentIndex].Document.Regions[
         Seed.RegionIndex];
       if Seed.StartToken + Candidate.TokenCount >
         SeedRegion.Tokens.EndToken then Continue;
-      if not CanAddOccurrence(Occurrences, Occurrence,
-        Candidate.TokenCount, Occupancy) then Continue;
-      if AConfigurations[ADocuments[Seed.DocumentIndex].ProjectIndex].
-        MinimumTokens > Candidate.TokenCount then Continue;
-      if not SeedsComparable(BaseSeed, Seed, ADocuments) then Continue;
+      Occurrence.DocumentIndex := Seed.DocumentIndex;
+      Occurrence.RegionIndex := Seed.RegionIndex;
+      Occurrence.StartToken := Seed.StartToken;
+      Free := FreePrefix(Occupancy, Occurrence, Candidate.TokenCount);
+      if Free < Minimum then Continue;
+      if Length(Occurrences) > 0 then
+      begin
+        Previous := Occurrences[High(Occurrences)];
+        if (Previous.DocumentIndex = Seed.DocumentIndex)
+          and (Seed.StartToken - Previous.StartToken < Free) then
+          Free := Seed.StartToken - Previous.StartToken;
+      end;
+      if Free < Candidate.TokenCount then
+      begin
+        if (Free >= Minimum) and (Free > Retry)
+          and MatchesEveryOccurrence(ADocuments, Anchor, Occurrence,
+            Free, AMatcher) then Retry := Free;
+        Continue;
+      end;
+      if (Length(Occurrences) = 0)
+        and not MatchesEveryOccurrence(ADocuments, Anchor, Occurrence,
+          Candidate.TokenCount, AMatcher) then Continue;
       if MatchesEveryOccurrence(ADocuments, Occurrences, Occurrence,
         Candidate.TokenCount, AMatcher) then
         AddInternalOccurrence(Occurrences, Seed.DocumentIndex,
           Seed.RegionIndex, Seed.StartToken);
     end;
-    MarkOccupied(Occupancy, Occurrences, Candidate.TokenCount);
-    AddReportGroup(AReport, ADocuments, Occurrences,
-      Candidate.TokenCount);
+    if Length(Occurrences) >= 2 then
+    begin
+      if not FirstEligiblePair(ACandidates, CandidateCount, Occurrences) then
+        Continue;
+      MarkOccupied(Occupancy, Occurrences, Candidate.TokenCount);
+      AddReportGroup(AReport, ADocuments, Occurrences, Candidate.TokenCount);
+    end;
+    if Retry > 0 then
+    begin
+      ACandidates[0].TokenCount := Retry;
+      ACandidates[0].NeedsOrder := True;
+    end
+    else
+    begin
+      Dec(CandidateCount);
+      ACandidates[0] := ACandidates[CandidateCount];
+    end;
+    SiftCandidates(ACandidates, 0, CandidateCount);
   end;
 end;
 
@@ -1165,8 +1138,12 @@ begin
   SetLength(AReport.Projects, Length(AScope.Projects));
   SetLength(ProjectOccurrenceCounts, Length(AScope.Projects));
   for ProjectIndex := 0 to High(AScope.Projects) do
+  begin
     AReport.Projects[ProjectIndex].ProjectName :=
       AScope.Projects[ProjectIndex].Name;
+    AReport.Projects[ProjectIndex].Owner :=
+      AScope.Projects[ProjectIndex].RelativeRoot;
+  end;
   for DocumentIndex := 0 to High(ADocuments) do
     for GroupIndex := 0 to High(ADocuments[DocumentIndex].Document.Regions) do
       Inc(AReport.Projects[ADocuments[DocumentIndex].ProjectIndex].TotalTokens,
@@ -1188,6 +1165,19 @@ begin
           Int64(AReport.Groups[GroupIndex].TokenCount)
           * (ProjectOccurrenceCounts[ProjectIndex] - 1));
   end;
+end;
+
+function GateScope(const AIndex: Integer): string;
+begin
+  if AIndex = 0 then Result := 'aggregate'
+  else Result := 'workspace';
+end;
+
+function GateLabel(const AReport: TLWPTDuplicationReport;
+  const AIndex: Integer): string;
+begin
+  Result := Format('%s "%s" (%s)', [GateScope(AIndex),
+    AReport.Projects[AIndex].ProjectName, AReport.Projects[AIndex].Owner]);
 end;
 
 procedure EvaluateThresholds(var AReport: TLWPTDuplicationReport);
@@ -1216,11 +1206,11 @@ begin
       * TotalTokens) then
     begin
       AReport.ThresholdFailed := True;
-      AddDiagnostic(AReport.Diagnostics, Format('project "%s" duplication '
-        + '%s%% exceeds configured maximum %d%%', [AReport.Configurations[
-          ConfigurationIndex].ProjectName, FormatPercent(DuplicateTokens,
+      AddDiagnostic(AReport.Diagnostics, Format('%s duplication '
+        + '%s%% exceeds configured maximum %d%% (%d of %d tokens)',
+        [GateLabel(AReport, ConfigurationIndex), FormatPercent(DuplicateTokens,
           TotalTokens), AReport.Configurations[
-          ConfigurationIndex].MaximumPercent]));
+          ConfigurationIndex].MaximumPercent, DuplicateTokens, TotalTokens]));
     end;
   end;
 end;
@@ -1230,28 +1220,24 @@ function AnalyzeDuplication(const AScope: TLWPTAnalysisScope):
 var
   Candidates: TCandidateArray;
   Documents: TAnalyzedDocumentArray;
-  FileIndex, GlobalMinimum, ProjectIndex, RegionIndex, TokenIDCount: Integer;
+  FileIndex, GlobalMinimum, RegionIndex, TokenIDCount: Integer;
   Matcher: TParameterizedMatcher;
   Seeds: TSeedArray;
 begin
   Result := Default(TLWPTDuplicationReport);
   Result.Configurations := LoadConfigurations(AScope);
+  Result.Files := CommandFiles(AScope, acDuplication);
   GlobalMinimum := High(Integer);
-  for ProjectIndex := 0 to High(Result.Configurations) do
-    if Result.Configurations[ProjectIndex].MinimumTokens < GlobalMinimum then
-      GlobalMinimum := Result.Configurations[ProjectIndex].MinimumTokens;
-  if GlobalMinimum = High(Integer) then
-    GlobalMinimum := DUPLICATION_DEFAULT_MINIMUM_TOKENS;
-  SetLength(Documents, Length(AScope.Files));
-  for FileIndex := 0 to High(AScope.Files) do
+  SetLength(Documents, Length(Result.Files));
+  for FileIndex := 0 to High(Result.Files) do
   begin
-    Documents[FileIndex].ProjectIndex := FindProjectIndex(AScope,
-      AScope.Files[FileIndex].ProjectName);
-    Documents[FileIndex].RootRelativePath :=
-      AScope.Files[FileIndex].RootRelativePath;
+    Documents[FileIndex].ProjectIndex := Result.Files[FileIndex].ProjectIndex;
+    Documents[FileIndex].MinimumTokens := Result.Files[FileIndex].Values[alsMinimumTokens];
+    if Documents[FileIndex].MinimumTokens < GlobalMinimum then
+      GlobalMinimum := Documents[FileIndex].MinimumTokens;
+    Documents[FileIndex].RootRelativePath := Result.Files[FileIndex].RootRelativePath;
     Documents[FileIndex].Document := AnalyzePascal(ReadSourceText(
-      AScope.Files[FileIndex].AbsolutePath),
-      AScope.Files[FileIndex].RootRelativePath);
+      Result.Files[FileIndex].AbsolutePath), Result.Files[FileIndex].RootRelativePath);
     for RegionIndex := 0 to High(Documents[FileIndex].Document.Regions) do
       Inc(Result.TotalTokens, Documents[FileIndex].Document.Regions[
         RegionIndex].Tokens.EndToken - Documents[FileIndex].Document.Regions[
@@ -1260,10 +1246,8 @@ begin
   BuildCanonicalTokenData(Documents, TokenIDCount);
   InitializeMatcher(Matcher, TokenIDCount);
   BuildSeeds(Documents, GlobalMinimum, Seeds);
-  BuildCandidates(Documents, Result.Configurations, Seeds, Matcher,
-    Candidates);
-  SelectGroups(Documents, Result.Configurations, Seeds, Candidates, Matcher,
-    Result);
+  BuildCandidates(Documents, Seeds, Matcher, Candidates);
+  SelectGroups(Documents, Seeds, Candidates, Matcher, Result);
   ComputeProjectSummaries(AScope, Documents, Result);
   EvaluateThresholds(Result);
 end;
@@ -1281,8 +1265,8 @@ begin
   for ConfigurationIndex := 0 to High(AReport.Configurations) do
   begin
     Result := Result + Format('Policy %s: minimum %d tokens',
-      [AReport.Configurations[ConfigurationIndex].ProjectName,
-      AReport.Configurations[ConfigurationIndex].MinimumTokens]);
+      [GateLabel(AReport, ConfigurationIndex),
+       AReport.Configurations[ConfigurationIndex].MinimumTokens]);
     if AReport.Configurations[ConfigurationIndex].
       MaximumPercentConfigured then
       Result := Result + Format(', maximum %d%%', [AReport.Configurations[
@@ -1298,10 +1282,15 @@ begin
       High(AReport.Groups[GroupIndex].Occurrences) do
     begin
       Occurrence := AReport.Groups[GroupIndex].Occurrences[OccurrenceIndex];
-      Result := Result + Format('  %s:%d:%d-%d:%d [%s]'#10,
+      Result := Result + Format('  %s:%d:%d-%d:%d [%s]',
         [Occurrence.FileName, Occurrence.StartLine,
         Occurrence.StartColumn, Occurrence.EndLine, Occurrence.EndColumn,
         Occurrence.RegionKind]);
+      with AReport.Files[Occurrence.DocumentIndex] do
+        if Patterns[alsMinimumTokens] <> '' then
+          Result := Result + ' [rule ' + JSONString(Patterns[alsMinimumTokens])
+            + ', minimum-tokens ' + IntToStr(Values[alsMinimumTokens]) + ']';
+      Result := Result + #10;
     end;
   end;
   for GroupIndex := 0 to High(AReport.Diagnostics) do
@@ -1326,6 +1315,8 @@ begin
     if ProjectIndex > 0 then Result := Result + ',';
     Result := Result + '{"name":'
       + JSONString(AReport.Projects[ProjectIndex].ProjectName)
+      + ',"owner":' + JSONString(AReport.Projects[ProjectIndex].Owner)
+      + ',"gateScope":' + JSONString(GateScope(ProjectIndex))
       + ',"minimumTokens":'
       + IntToStr(AReport.Configurations[ProjectIndex].MinimumTokens)
       + ',"maximumPercent":';
@@ -1353,6 +1344,10 @@ begin
       Occurrence := AReport.Groups[GroupIndex].Occurrences[OccurrenceIndex];
       Result := Result + '{"file":' + JSONString(Occurrence.FileName)
         + ',"region":' + JSONString(Occurrence.RegionKind)
+        + ',"minimumTokens":' + IntToStr(AReport.Files[
+          Occurrence.DocumentIndex].Values[alsMinimumTokens])
+        + ',"rule":' + JSONString(AReport.Files[
+          Occurrence.DocumentIndex].Patterns[alsMinimumTokens])
         + ',"start":{"line":' + IntToStr(Occurrence.StartLine)
         + ',"column":' + IntToStr(Occurrence.StartColumn)
         + '},"end":{"line":' + IntToStr(Occurrence.EndLine)
