@@ -338,6 +338,7 @@ function  DefaultRegistryAlias(const AMan: TManifest;
   default), or an actionable EManifestError. }
 function  RegistryAliasFor(const AMan: TManifest;
   const ADep: TDependency): string;
+function DeclaredOutputBase(const AEntry: TLWPTBuildEntry): string;
 function  ParseManifestContent(const APath, AContent: string;
   AIsRoot: Boolean): TManifest;
 function  LoadManifest(const APath: string): TManifest; overload;
@@ -433,6 +434,12 @@ begin
       APolicy.Rules[Index].Values);
     Inc(Index);
   end;
+end;
+
+function DeclaredOutputBase(const AEntry: TLWPTBuildEntry): string;
+begin
+  Result := AEntry.Output;
+  if Result = '' then Result := ChangeFileExt(AEntry.Source, '');
 end;
 
 function SourceKindToStr(K: TSourceKind): string;
@@ -1190,6 +1197,8 @@ end;
   Syntax: single {ident} braces; doubled {{ }} escapes to a literal { }.
   Unknown placeholder name is a manifest-load error with the field path,
   the unknown name, and the available namespace listed in the message.
+  In a task argument use its index and position instead of quoting any
+  part of the private value (ADR-0055).
   =========================================================================== }
 type
   { Placeholder namespace (ADR-0012, revised by ADR-0013):
@@ -1243,7 +1252,8 @@ begin
 end;
 
 function ExpandPlaceholders(const AInput: string;
-  const ACtx: TPlaceholderCtx; const AFieldPath: string): string;
+  const ACtx: TPlaceholderCtx; const AFieldPath: string;
+  const APrivateValue: Boolean = False): string;
 var
   i, n: Integer;
   Key, Value, Buf: string;
@@ -1271,12 +1281,15 @@ begin
       CloseIdx := PosEx('}', AInput, i + 1);
       if CloseIdx = 0 then
         raise EManifestError.CreateFmt(
-          '%s: unterminated placeholder near position %d in "%s". '
-          + 'Use {{ to escape a literal "{".',
-          [AFieldPath, i, AInput]);
+          '%s: unterminated placeholder near position %d. '
+          + 'Use {{ to escape a literal "{".', [AFieldPath, i]);
       Key := Copy(AInput, i + 1, CloseIdx - i - 1);
       if not ResolvePlaceholder(Key, ACtx, Value) then
       begin
+        if APrivateValue then
+          raise EManifestError.CreateFmt(
+            '%s: unknown placeholder near position %d. Available here: %s.',
+            [AFieldPath, i, PlaceholderNamespace(ACtx)]);
         if (not ACtx.HasItemName)
            and (Copy(Key, 1, 5) = 'item.') then
           raise EManifestError.CreateFmt(
@@ -1301,11 +1314,13 @@ begin
 end;
 
 procedure ExpandStringArray(var A: array of string;
-  const ACtx: TPlaceholderCtx; const AFieldPath: string);
+  const ACtx: TPlaceholderCtx; const AFieldPath: string;
+  const APrivateValue: Boolean = False);
 var i: Integer;
 begin
   for i := 0 to High(A) do
-    A[i] := ExpandPlaceholders(A[i], ACtx, AFieldPath + '[' + IntToStr(i) + ']');
+    A[i] := ExpandPlaceholders(A[i], ACtx,
+      AFieldPath + '[' + IntToStr(i) + ']', APrivateValue);
 end;
 
 procedure ExpandHookArray(var AHooks: THookArray;
@@ -1321,7 +1336,7 @@ begin
       AHooks[i].Runnable.Command, ACtx, HookPath + '.command');
     AHooks[i].Output := ExpandPlaceholders(AHooks[i].Output, ACtx,
       HookPath + '.output');
-    ExpandStringArray(AHooks[i].Runnable.Args, ACtx, HookPath + '.args');
+    ExpandStringArray(AHooks[i].Runnable.Args, ACtx, HookPath + '.args', True);
     ExpandStringArray(AHooks[i].Inputs, ACtx, HookPath + '.inputs');
   end;
 end;
@@ -1797,7 +1812,16 @@ begin
   Parser := TTOMLParser.Create;
   Root := nil;
   try
-    Root := Parser.ParseDocument(AContent);
+    try
+      Root := Parser.ParseDocument(AContent);
+    except
+      { Parse errors can include complete bare argument values. The
+        parser has no safe field or offset until parsing succeeds. }
+      on ETOMLLimitError do raise;
+      on ETOMLParseError do
+        raise EManifestError.CreateFmt(
+          'invalid TOML in "%s". Check quoting and table syntax.', [APath]);
+    end;
   finally
     Parser.Free;
   end;

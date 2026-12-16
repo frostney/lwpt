@@ -26,6 +26,7 @@ type
   end;
 
 function IsInstantFPCCommand(const ACommand: string): Boolean;
+function InstantFPCScriptLabel(const ACommand, AFirst: string): string;
 
 implementation
 
@@ -40,6 +41,15 @@ uses
   LWPT.Core,
   LWPT.ProcessTree;
 
+function IsInstantFPCName(const AName: string): Boolean;
+begin
+  {$IFDEF MSWINDOWS}
+  Result := SameText(AName, 'instantfpc') or SameText(AName, 'instantfpc.exe');
+  {$ELSE}
+  Result := AName = 'instantfpc';
+  {$ENDIF}
+end;
+
 function IsInstantFPCCommand(const ACommand: string): Boolean;
 var
   Name: string;
@@ -48,12 +58,9 @@ var
   {$ENDIF}
 begin
   Name := ExtractFileName(ACommand);
-  {$IFDEF MSWINDOWS}
-  Result := SameText(Name, 'instantfpc') or SameText(Name, 'instantfpc.exe');
-  {$ELSE}
-  if Name = 'instantfpc' then Exit(True);
-  Result := False;
-  if not SameText(Name, 'instantfpc') then Exit;
+  Result := IsInstantFPCName(Name);
+  {$IFDEF UNIX}
+  if Result or not SameText(Name, 'instantfpc') then Exit;
   { Preserve a distinct mixed-case executable on a case-sensitive volume. }
   Selected := ACommand;
   { TProcess checks its own working directory first, before changing
@@ -66,9 +73,39 @@ begin
   {$ENDIF}
 end;
 
+function NextArgumentPart(var AArgument: string;
+  const AFirst: Boolean): string;
+var
+  Separator: Integer;
+begin
+  Separator := 0;
+  if AFirst then Separator := Pos(' ', AArgument);
+  if Separator = 0 then Separator := Length(AArgument) + 1;
+  Result := Copy(AArgument, 1, Separator - 1);
+  Delete(AArgument, 1, Separator);
+end;
+
+function InstantFPCScriptLabel(const ACommand, AFirst: string): string;
+var
+  Remaining, Part: string;
+  i: Integer;
+begin
+  Result := '';
+  { A listing must not resolve an executable or display script arguments.
+    Suppress ambiguous first arguments, including shebang syntax. }
+  if not IsInstantFPCName(ExtractFileName(ACommand)) then Exit;
+  Remaining := AFirst;
+  Part := NextArgumentPart(Remaining, True);
+  if (Part = '') or (Part <> AFirst) or (Part[1] = '-') then Exit;
+  for i := 1 to Length(Part) do
+    if Part[i] in [#0..#31, '"', #39] then Exit;
+  if SameText(ExtractFileExt(Part), '.pas') or
+     SameText(ExtractFileExt(Part), '.pp') then Result := ExtractFileName(Part);
+end;
+
 function TLWPTToolProcess.ScriptName: string;
 var
-  Index, Separator: Integer;
+  Index: Integer;
   {$IFDEF MSWINDOWS}
   CharacterIndex: Integer;
   {$ENDIF}
@@ -95,11 +132,7 @@ begin
     {$ENDIF}
     while Argument <> '' do
     begin
-      Separator := 0;
-      if Index = 0 then Separator := Pos(' ', Argument);
-      if Separator = 0 then Separator := Length(Argument) + 1;
-      Part := Copy(Argument, 1, Separator - 1);
-      Delete(Argument, 1, Separator);
+      Part := NextArgumentPart(Argument, Index = 0);
       if Part = '' then Continue;
       if Part = '--' then Exit;
       if Part[1] <> '-' then Exit(ExtractFileName(Part));

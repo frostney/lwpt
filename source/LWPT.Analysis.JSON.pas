@@ -47,6 +47,7 @@ function AnalysisMetadataFromScope(const ACommandName: string;
   const ACommandSchemaVersion: Integer; const AScope: TLWPTAnalysisScope):
   TLWPTAnalysisMetadata;
 function JSONString(const AValue: string): string;
+function SerializeStringArray(const AValues: array of string): string;
 function SerializeAnalysisEnvelope(const AMetadata: TLWPTAnalysisMetadata;
   const APayloadJSON: string): string;
 
@@ -529,7 +530,7 @@ begin
   ValidatePayloadJSON(APayloadJSON);
 end;
 
-function SerializeStringArray(const AValues: TStringArray): string;
+function SerializeStringArray(const AValues: array of string): string;
 var
   ValueIndex: Integer;
 begin
