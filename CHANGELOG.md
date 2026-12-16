@@ -1,6 +1,47 @@
 # Changelog
 
 All notable changes to LWPT are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the GitHub Release notes are published from the matching section below.
+## [0.11.0] - 2026-12-16
+
+### Upgrade notes
+
+- **Reusable results miss once.** Build and test-executable cache fingerprints now include the compiler's full build identity (`-iW` and `-iD`) and implicit project-root inputs, so the first `lwpt build` and `lwpt test` after upgrading recompile and store new entries (#493, #502).
+- **`lwpt format` preserves authored `uses` order by default.** Projects that relied on automatic `uses` grouping and alphabetical sorting can opt back in with `[format] sort-uses = true` after checking unit initialization and name-resolution order (#507).
+- **Dependency edits reject concurrent manifest or lock changes.** `lwpt add`, `lwpt remove` and `lwpt update` stop before publishing if `lwpt.toml` or `lwpt.lock` changed while planning the edit; move any `preinstall` hook that rewrites either file into a separate step first (#500).
+- **`lwpt init` protects existing source files.** Fresh scaffolding now stops if `lwpt.toml` or the starter program already exists unless `--force` is passed, and `--force` requires the existing manifest to parse so configured module and archive directories stay protected (#496).
+- **HTTPClient 0.9.0 adds bounded client TLS startup.** Consumers can call `StartBoundedTransportSecurity` and `TransportSecurityClearDeadline` to bound TLS negotiation and an opening exchange on a blocking socket without expiring long-lived connections; existing `StartTransportSecurity` overloads keep whole-request behavior (#497).
+
+### Bug Fixes
+
+- fix(format): preserve authored uses order by default (#507)
+- fix(release): verify the six archives and run the packaged starter (#503)
+- fix(build): include implicit project-root files in FPC results (#502)
+- fix(hooks): isolate InstantFPC scripts and honor the Windows tool path (#501)
+- fix(install): reject stale dependency edits before publication (#500)
+- fix(init): preserve existing source files during scaffolding (#496)
+- fix(build): key cached results on the compiler's full build, not only its release (#493)
+
+### Internal
+
+- ci: verify every discovered test runs in exactly one group (#508)
+- refactor(install): share workspace matching across resolution and verification (#506)
+- fix(ci): pin cross-compiler inputs and restore runner-specific paths (#499)
+- fix(ci): run macOS tests with verified native FPC packages (#494)
+- ci(skills): publish the weekly skills refresh as the skills App so its pull request checks run (#491)
+- chore(skills): refresh project Agent Skills and move the weekly refresh to known-good-route 8ee85dc (#488)
+- test(httpclient): give Secure Transport stale-keychain fixtures a live owner (#487)
+- ci(skills): refresh the project skills every week from known-good-route in one draft pull request (#486)
+- chore(skills): refresh project skills from known-good-route, so deliveries here go through to merged (#485)
+
+### New Features
+
+- feat(httpclient): bound TLS handshakes without expiring long-lived connections (#497)
+- feat(cli): list build entries and tests before setup (#505)
+- feat(init): adopt an existing Pascal program with --from (#504)
+
+### Performance
+
+- perf(build): resolve output exclusions once per input walk (#495)
 ## [0.10.1] - 2026-12-02
 
 ### Upgrade notes
