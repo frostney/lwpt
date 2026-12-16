@@ -33,8 +33,10 @@ you are using. Update dependency pins deliberately and regenerate the lockfile.
 
 ## Run the same checks in GitHub Actions
 
-After checkout and Free Pascal installation, add these steps to a job for a
-project that commits its lockfile and installed modules.
+After checkout and Free Pascal installation, add these steps to a job.
+A fresh runner needs the committed lockfile, generated configuration,
+installed modules and verification archives described in the
+[dependency state contract](../contributor/architecture.md#lwpt-layout).
 
 ```yaml
 - uses: frostney/setup-lwpt@7db1bcf0bea3964a19208bc980344cc20bf74359
@@ -50,9 +52,11 @@ project that commits its lockfile and installed modules.
 fetches the runner's release archive, compares its SHA-256 with the matching
 entry in the release checksums and checks the binary's version before adding
 it to `PATH`. Keep the action commit, the CLI release and any `testing`
-dependency in your manifest pinned independently. The CLI must understand
-your lockfile version. Run project commands in later steps so each failure
-names the operation that needs attention.
+dependency in your manifest pinned independently. Choose a CLI that
+understands both the lockfile version and every manifest feature in use.
+For example, before adopting [development dependencies](#choose-who-needs-a-package),
+check for `--dev` in `lwpt add --help`. The example release predates that
+option. Run project commands in separate steps to see which operation failed.
 
 On Windows, a job with Free Pascal 3.2.2 already installed can also set
 `windows-fpc-root` to its installation directory and `windows-target` to
