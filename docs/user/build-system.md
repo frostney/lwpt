@@ -84,6 +84,27 @@ Use `--list` with positional selectors and optional `--json` only.
 Unknown targets, dependency cycles, unmatched selectors and incompatible
 options fail with diagnostics on stderr and leave stdout empty.
 
+## Start longer tests early
+
+To give long tests priority, use the paths in `programs` from
+`lwpt test --list --json`. Decode each JSON string to preserve the exact
+filename. For example, run the whole suite with two long tests first
+in the queue.
+
+```sh
+lwpt test --bail=0 --priority tests/Database.Test.pas --priority tests/Import.Test.pas
+```
+
+Each `--priority` names one selected path, relative to the project with
+forward slashes. For a path that starts with a dash, attach the value to
+the option with `--priority="$path"`. The first occurrence wins. Unknown
+paths are ignored.
+Workers claim the other tests in the usual sorted order. Compilation and
+worker availability can change when each executable starts. A priority never
+adds or drops a test, and the final summary and JSON report keep their
+normal order. A single worker, a positive bail threshold and `--inventory`
+ignore priorities. Use `--list` separately.
+
 ## Trace units and includes
 
 When one target finds the wrong copy of a unit, start with its name.

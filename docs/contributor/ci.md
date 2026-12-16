@@ -185,6 +185,15 @@ unfiltered discovery and reports each missing or overlapping path. The
 native job checks that partition before executing the groups. The existing
 inventory pass checks the compiled suite and case registrations separately.
 
+The same script supplies `--priority` hints only for the parallel E2E
+group. The mirror and publication failure tests took longest in recent
+runs. Giving many long tests priority also delayed the first failure in
+a short test. Keep the list short and compare runs of the same selection
+with and without hints. Check time to first failure, total runner time
+and time to the last required check. Remove the hints if the timing
+benefit disappears. The ordinary group, inventory, single-worker
+diagnostics and worker limits are unchanged.
+
 **Build stage** (`macos-latest`, six-target matrix): restores the cached toolchain via the `toolchain.outputs.cache-key` value, invokes the matched cross-FPC against `source/lwpt.pas` with the `-Fu` / `-Fi` paths LWPT needs (`source/`, `packages/httpclient/source/`, `packages/cli/source/`, `packages/semver/source/`, `packages/toml/source/`, `packages/testing/source/`, plus the target's FPC packages slice, including `paszlib` for `ZStream`). Release flags `-O4 -dPRODUCTION -Xs -CX -XX -B` mirror `TLWPTFPCCompilerDriver.BuildArguments`' release translation. The resulting `lwpt` binary (or `lwpt.exe` for Windows targets) is `llvm-strip`-ped and uploaded as `lwpt-<target>`.
 
 **Test stage** (per-platform native runners, six-target matrix → five runners):
