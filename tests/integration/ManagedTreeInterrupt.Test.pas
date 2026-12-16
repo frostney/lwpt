@@ -59,7 +59,7 @@ type
     procedure WriteRunTaskProject;
     procedure WriteHookProject;
     {$IFDEF MSWINDOWS}
-    procedure CheckConsoleInterrupt(const AWatch: Boolean);
+    procedure CheckConsoleInterrupt(const AWatch: Boolean; const ASilent: Boolean = True);
     {$ENDIF}
     function ChildEnvironment: TStringArray;
     {$IFDEF UNIX}
@@ -304,7 +304,7 @@ end;
   5 the event could not be sent; 6 LWPT did not exit; 7 LWPT exited with
   another code; 8 the command still runs. }
 function RunController(const ALwpt, AProject, APIDFile,
-  ACacheDir: string; const AWatch: Boolean): Integer;
+  ACacheDir: string; const AWatch, ASilent: Boolean): Integer;
 var
   HoldPID: Integer;
   Lwpt: TProcess;
@@ -330,7 +330,7 @@ begin
       Lwpt.Parameters.Add('run');
       Lwpt.Parameters.Add('hold');
     end;
-    Lwpt.Parameters.Add('--silent');
+    if ASilent then Lwpt.Parameters.Add('--silent');
     ConfigureProcessEnvironment(Lwpt,
       [PROJECT_NAME + '_CACHE_DIR=' + ACacheDir]);
     Lwpt.Execute;
@@ -358,7 +358,7 @@ end;
 { The controller stops the command it found running. If the controller
   itself has to be ended, its Job Object takes LWPT and the command with
   it. }
-procedure TManagedTreeInterrupt.CheckConsoleInterrupt(const AWatch: Boolean);
+procedure TManagedTreeInterrupt.CheckConsoleInterrupt(const AWatch, ASilent: Boolean);
 var
   Controller: TProcess;
 begin
@@ -371,6 +371,7 @@ begin
     Controller.Parameters.Add(FPIDFile);
     Controller.Parameters.Add(FScratch + '/cache');
     if AWatch then Controller.Parameters.Add('--watch');
+    if not ASilent then Controller.Parameters.Add('--normal');
     Controller.Options := [poNewConsole];
     ExecuteOwnedChild(Controller);
     if not WaitForChildExit(Controller,
@@ -401,6 +402,12 @@ begin
   {$ELSE}
   CheckConsoleInterrupt(True);
   {$ENDIF}
+  Expect<Boolean>(SysUtils.DeleteFile(FPIDFile)).ToBe(True);
+  {$IFDEF UNIX}
+  InterruptAndExpectTreeEnded(['build', '--watch'], SIGINT, False);
+  {$ELSE}
+  CheckConsoleInterrupt(True, False);
+  {$ENDIF}
 end;
 
 procedure TManagedTreeInterrupt.SetupTests;
@@ -429,7 +436,7 @@ begin
   {$IFDEF MSWINDOWS}
   if (ParamCount >= 5) and (ParamStr(1) = ControllerArgument) then
     Halt(RunController(ParamStr(2), ParamStr(3), ParamStr(4), ParamStr(5),
-      ParamStr(6) = '--watch'));
+      ParamStr(6) = '--watch', ParamStr(7) <> '--normal'));
   {$ENDIF}
   TestRunnerProgram.AddSuite(TManagedTreeInterrupt.Create(
     'interrupted commands end their managed process trees'));

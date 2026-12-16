@@ -45,6 +45,11 @@ type
     property VoidedInput: string write FVoidedInput;
   end;
 
+function ReportPhysicalPath(const APath: string): string;
+{$IFDEF MSWINDOWS}
+function ReportLockPath(const APath: string): string;
+{$ENDIF}
+
 implementation
 
 uses
@@ -208,7 +213,14 @@ end;
 
 { Follow links in all existing ancestors. A new destination or a
   configured directory may have several missing path components. }
-function PhysicalPath(const APath: string): string;
+{$IFDEF MSWINDOWS}
+function ReportLockPath(const APath: string): string;
+begin
+  Result := APath + '.' + PROGRAM_NAME + '-publishing';
+end;
+{$ENDIF}
+
+function ReportPhysicalPath(const APath: string): string;
 var
   Current, Suffix, Parent: string;
 begin
@@ -231,9 +243,9 @@ procedure TLWPTTestReport.CheckProjectPaths;
 var
   Current, Parent, Root, Destination: string;
 begin
-  Destination := PhysicalPath(FPath);
+  Destination := ReportPhysicalPath(FPath);
   for Root in FProtected do
-    if PathContains(LowerCase(PhysicalPath(Root)), LowerCase(Destination)) then
+    if PathContains(LowerCase(ReportPhysicalPath(Root)), LowerCase(Destination)) then
       raise ELWPTError.CreateFmt(
         '--report cannot write toolkit state at "%s"', [FPath]);
   Current := FPath;
@@ -409,7 +421,7 @@ begin
     Reserve an adjacent name exclusively. The kernel releases it on
     process exit, including an interrupted publication. }
   Result := Windows.CreateFileW(PWideChar(WindowsExtendedPath(
-    APath + '.' + PROGRAM_NAME + '-publishing')), GENERIC_WRITE, 0,
+    ReportLockPath(APath))), GENERIC_WRITE, 0,
     nil, CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY or FILE_FLAG_DELETE_ON_CLOSE, 0);
   if Result <> THandle(INVALID_HANDLE_VALUE) then Exit;
   {$ENDIF}

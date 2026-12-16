@@ -11,8 +11,12 @@ procedure BeginWatch;
 procedure EndWatch;
 procedure BeginWatchCycle;
 procedure MarkWatchReady;
+procedure RequireFullWatchBuild;
+function FullWatchBuild: Boolean;
 procedure MarkWatchSetupError;
 procedure MarkWatchProgramExit;
+procedure RecordWatchCleanupFailure(const AMessage: string);
+function WatchCleanupFailure: string;
 procedure RequestWatchStop;
 procedure InvalidateWatchCycle;
 procedure CheckWatchCancellation;
@@ -28,7 +32,8 @@ uses
   LWPT.Core;
 
 var
-  Active, Stopping, Stale, Ready, SetupError, ProgramExit: LongInt;
+  Active, Stopping, Stale, Ready, SetupError, ProgramExit, CleanupFailed, FullBuild: LongInt;
+  CleanupMessage: string;
 
 function Watching: Boolean;
 begin
@@ -71,10 +76,23 @@ end;
 
 procedure BeginWatchCycle;
 begin
+  CleanupMessage := '';
+  InterlockedExchange(CleanupFailed, 0);
+  InterlockedExchange(FullBuild, 0);
   InterlockedExchange(Ready, 0);
   InterlockedExchange(ProgramExit, 0);
   InterlockedExchange(SetupError, 0);
   InterlockedExchange(Stale, 0);
+end;
+
+procedure RequireFullWatchBuild;
+begin
+  if Watching then InterlockedExchange(FullBuild, 1);
+end;
+
+function FullWatchBuild: Boolean;
+begin
+  Result := InterlockedCompareExchange(FullBuild, 0, 0) <> 0;
 end;
 
 procedure MarkWatchReady;
@@ -90,6 +108,22 @@ end;
 procedure MarkWatchProgramExit;
 begin
   if Watching then InterlockedExchange(ProgramExit, 1);
+end;
+
+{ The first writer owns the message. Only the foreground reads it,
+  after joining the observer and all workers. }
+procedure RecordWatchCleanupFailure(const AMessage: string);
+begin
+  if Watching and (InterlockedCompareExchange(CleanupFailed, 1, 0) = 0) then
+  begin
+    CleanupMessage := 'could not finish watch cleanup: ' + AMessage;
+    InvalidateWatchCycle;
+  end;
+end;
+
+function WatchCleanupFailure: string;
+begin
+  Result := CleanupMessage;
 end;
 
 procedure RequestWatchStop;

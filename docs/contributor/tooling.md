@@ -17,12 +17,13 @@ Pinned tool versions, environment variables, lint/format/test commands, OpenSSL 
   below the resolved project-owned build-session root; only a successful,
   revalidated build
   result is atomically published to its manifest output.
-- **Every resolved subcommand reports completion.** A status-aware elapsed-time
+- **One-shot commands report completion.** A status-aware elapsed-time
   line is written to stderr after ordinary success or failure diagnostics.
   Every command also inherits long-only `--silent` for final-result-only use;
   silent success writes its sole completion line to stdout (or, for
   `registry publish` and `registry issue-token`, their one outcome line
-  instead), and neither mode changes the command's exit code.
+  instead). Watch mode reports each cycle. Neither output mode changes the
+  command's exit code.
 - **Local Win32 iteration is cached.** On the maintainer Mac,
   [`.github/ci/windows-wine/run.sh`](../../.github/ci/windows-wine/run.sh)
   uses OrbStack's Docker engine to cross-compile i386-win32 and run bounded
@@ -72,7 +73,12 @@ and deployment decisions.
 
 ## Command completion timing
 
-Every registered subcommand invocation ends with one status-aware line.
+[Watch mode](../user/build-system.md#watch-a-project) reports each cycle on
+stdout and skips the final timing line. With `--silent` it retains one
+result per cycle on stdout, including failures and cancellations, and
+replays bounded failure diagnostics on stderr.
+
+Each one-shot subcommand invocation ends with one status-aware line.
 Ordinary successful and failed completion are written to stderr, with failure
 following its diagnostics:
 
@@ -91,7 +97,7 @@ payload ownership are documented in the
 [architecture guide](./architecture.md#output-and-observability-boundary).
 
 Every registered subcommand also inherits the long-only `--silent` flag after
-the command name. Silent success suppresses progress, summaries, and successful
+the command name. For one-shot commands, silent success suppresses progress, summaries and successful
 child output and writes exactly the final completion line to stdout. The
 exception is a command whose result is a single outcome line: silent
 `registry publish` writes only its `published ...` or `already published ...`

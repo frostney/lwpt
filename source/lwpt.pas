@@ -1117,7 +1117,7 @@ begin
     VersionFlag.BareWord := True;
     Registry.AddTopLevelFlag(VersionFlag);
     Registry.AddSharedFlag('silent',
-      'Suppress ordinary output and emit only the final command result');
+      'Suppress progress and print the result of each command or watch cycle');
     Registry.OnCommandPrepared := @PrepareCommandOutput;
     Registry.OnCommandCompleted := @ReportCommandCompletion;
 
@@ -1259,7 +1259,7 @@ begin
     Registry.Add(TSubcommand.Create('test',
       'Discover and run *.Test.pas files',
       '[--jobs N] [--bail N] [--verbose] '
-        + '[--inventory | --report <file>] [--no-cache] [--priority PATH] [--watch]',
+        + '[--inventory | [--report <file>] [--watch]] [--no-cache] [--priority PATH]',
       @HandleTest, TestOpts));
     AddAlternativeUsage('test', '[selector...] ', '--list');
 

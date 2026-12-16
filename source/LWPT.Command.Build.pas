@@ -894,20 +894,20 @@ begin
   try
     Capabilities := ADriver.ProbeCapabilities(Request.BuildRequest.Target, True);
     EnsureBuildRequestCompatible(Request.BuildRequest, Capabilities);
+    Request.BuildRequest.Compiler.VersionIdentity :=
+      Capabilities.VersionIdentity;
+    Request.BuildRequest.Compiler.BuildIdentity := Capabilities.BuildIdentity;
+    InvocationOptions := BuildCompilerInvocationOptions(CfgPath, False);
+    Request.ConfigurationState := ConfigureBuildUnitPaths(ADriver.ConfigurationUnits,
+      Request.BuildRequest, InvocationOptions);
+    CacheRequest := NeutralBuildCacheRequest(Request.BuildRequest, OutBin);
+    Request.CompilerArguments := ADriver.InvocationArguments(
+      ADriver.BuildArguments(CacheRequest, InvocationOptions));
     MarkWatchReady;
   except
     MarkWatchSetupError;
     raise;
   end;
-  Request.BuildRequest.Compiler.VersionIdentity :=
-    Capabilities.VersionIdentity;
-  Request.BuildRequest.Compiler.BuildIdentity := Capabilities.BuildIdentity;
-  InvocationOptions := BuildCompilerInvocationOptions(CfgPath, False);
-  Request.ConfigurationState := ConfigureBuildUnitPaths(ADriver.ConfigurationUnits,
-    Request.BuildRequest, InvocationOptions);
-  CacheRequest := NeutralBuildCacheRequest(Request.BuildRequest, OutBin);
-  Request.CompilerArguments := ADriver.InvocationArguments(
-    ADriver.BuildArguments(CacheRequest, InvocationOptions));
   View := ResolveUnitView(Request.BuildRequest, Request.SearchesProjectRoot,
     Request.CompilerArguments, CaptureCompilerOptions(ProjectRoot, Request.CompilerArguments, Request.BuildRequest));
   Request.UnitViewKey := View.Key;
@@ -1245,6 +1245,7 @@ begin
       EnterCriticalSection(FDoneCriticalSection);
       try
         FCancellationError := CancellationMessage;
+        RecordWatchCleanupFailure(CancellationMessage);
         FSucceeded := False;
         if FError = '' then FError := CancellationMessage;
       finally
@@ -1267,6 +1268,7 @@ begin
       EnterCriticalSection(FDoneCriticalSection);
       try
         FCancellationError := CancellationMessage;
+        RecordWatchCleanupFailure(CancellationMessage);
         FSucceeded := False;
         if FError = '' then FError := CancellationMessage;
       finally
@@ -1976,6 +1978,13 @@ begin
                   may itself come from a prerequisite or this entry's hook. }
                 Plan := PlanBuildEntry(Man, i, CompilerSelection,
                   EntryDrivers[i], SelectedOutputs);
+                { A static query fills unspecified dimensions from the host.
+                  Check the actual default here. A compiler probe cannot
+                  run before the hooks that prepare its wrapper. }
+                if Watching and not Man.BuildEntries[i].HasTarget and
+                  ((Plan.Request.Target.OS <> Platform.GetBuildOS) or
+                  (Plan.Request.Target.Architecture <> Platform.GetBuildArch)) then
+                  RequireFullWatchBuild;
                 if i = RunIndex then
                 begin
                   RequireRunnableBuild(Plan.Request);

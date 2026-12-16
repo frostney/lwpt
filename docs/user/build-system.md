@@ -337,7 +337,10 @@ and restored between scans can go unnoticed.
 - A build uses the [impact graph](#inspect-the-impact-of-a-change) to
   select affected entries and their selected dependents. The ordinary
   build command still includes their prerequisites. Configuration
-  changes, uncertainty and interrupted work repeat the original selection.
+  changes, generated inputs, an unexpected default compiler target and
+  uncertain impact repeat the original selection. So does the next save
+  after a cancelled or failed build. One failed entry may have prevented
+  publication of other entries in the batch.
 - A test cycle rediscovers the original selectors, including added and
   removed programs. It reruns every selected test because another
   program may read an edited source file or fixture at runtime.
@@ -347,10 +350,16 @@ and restored between scans can go unnoticed.
   it stopped. The next successful build publishes and launches the new
   program with the same arguments. A program exit, even a nonzero exit,
   ends that cycle and leaves the watcher available for another save.
+  Keep the launcher running for as long as its helpers are needed.
+  LWPT stops remaining child processes when the launcher exits.
+  On Unix the watcher keeps control of the terminal for Ctrl-C. Programs
+  and hooks that would read from that terminal get end of input. Use
+  a one-shot `build --run` for an interactive program.
 
 **What to expect.** Normal output appends the cycle number, trigger,
 command output and result, followed by the idle scope. `--silent` keeps
-one result line per cycle and bounded diagnostics on failure. For example,
+one result line per cycle on stdout and bounded failure diagnostics on
+stderr. Watch mode skips the final command timing line. For example,
 a save during a slow test and a subsequent passing run can produce
 
 ```text

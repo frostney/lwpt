@@ -14,7 +14,9 @@ uses
   LWPT.BuildRequest,
   LWPT.CompilerRegistry,
   LWPT.Core,
-  LWPT.Manifest;
+  LWPT.GitIgnore,
+  LWPT.Manifest,
+  LWPT.TestReport;
 
 type
   TLWPTTestClaimOrder = array of Integer;
@@ -37,6 +39,13 @@ function CmdTest(const AManifestPath: string;
   const ACompilerHost: TLWPTCompilerHost;
   const AUseCache: Boolean = True; const AReportPath: string = '';
   const APriorities: TStrings = nil): Integer; overload;
+{ Watch prepares the destination before selection. The same report
+  retains that snapshot until the cycle publishes its result. }
+function RunTestsWithReport(const AManifestPath: string;
+  const AJobs, ABail: Integer; const AVerbose, AInventory: Boolean;
+  const ASelectors: TStrings; const ACompilerHost: TLWPTCompilerHost;
+  const AUseCache: Boolean; const AReport: TLWPTTestReport;
+  const APriorities: TStrings): Integer;
 
 function ListTests(const AManifestPath: string;
   const ASelectors: TStrings; const AJSON: Boolean): Integer;
@@ -44,6 +53,8 @@ function ListTests(const AManifestPath: string;
 procedure ChooseRunnableTests(const AManifest: TManifest; const AProjectRoot: string;
   const ASelectors: TStrings; const ADiscovered, ATests: TStringList);
 function TestUnitPaths(const AManifest: TManifest): TStringArray;
+function TestDiscoveryRoots(const AManifest: TManifest; const AProjectRoot: string;
+  const AIgnore: TLWPTGitIgnore): TStringArray;
 
 implementation
 
@@ -60,7 +71,6 @@ uses
   LWPT.Command.Common,
   LWPT.Command.Selection,
   LWPT.CompilerDriver,
-  LWPT.GitIgnore,
   LWPT.Observability,
   LWPT.ProcessRunner,
   LWPT.ProcessTree,
@@ -68,7 +78,6 @@ uses
   LWPT.ProgressReporter,
   LWPT.TestArtifactSet,
   LWPT.TestInventory,
-  LWPT.TestReport,
   LWPT.WatchState,
   LWPT.WorkerBudget,
   Platform,
@@ -1006,6 +1015,7 @@ var
   procedure RecordCancellationFailure(const AIndex: Integer;
     const AMessage: string);
   begin
+    RecordWatchCleanupFailure(AMessage);
     { BeginCancel can fail after forwarding termination. CompleteCancel must
       still run for that runner, but a secondary reap error must not replace
       the first failure that explains why cancellation became unhealthy. }
@@ -2134,6 +2144,25 @@ begin
     and not AIgnore.IsIgnored(AUnitRoot, True);
 end;
 
+function TestDiscoveryRoots(const AManifest: TManifest; const AProjectRoot: string;
+  const AIgnore: TLWPTGitIgnore): TStringArray;
+var
+  Count, I: Integer;
+  UnitRoot: string;
+begin
+  Result := nil;
+  SetLength(Result, Length(AManifest.Units));
+  Count := 0;
+  for I := 0 to High(AManifest.Units) do
+  begin
+    UnitRoot := ResolveProjectPath(AProjectRoot, AManifest.Units[I]);
+    if not CanWalkUnitRoot(AProjectRoot, UnitRoot, AIgnore) then Continue;
+    Result[Count] := UnitRoot;
+    Inc(Count);
+  end;
+  SetLength(Result, Count);
+end;
+
 procedure ChooseTests(const AManifest: TManifest; const AProjectRoot: string;
   const ASelectors: TStrings; const ADiscovered, ATests: TStringList);
 var
@@ -2148,12 +2177,8 @@ begin
       A declared sibling unit directory still needs its own walk. }
     ADiscovered.CaseSensitive := True;
     CollectTestFiles(AProjectRoot, ADiscovered, Ignore);
-    for i := 0 to High(AManifest.Units) do
-    begin
-      UnitRoot := ResolveProjectPath(AProjectRoot, AManifest.Units[i]);
-      if CanWalkUnitRoot(AProjectRoot, UnitRoot, Ignore) then
-        CollectTestFiles(UnitRoot, ADiscovered, Ignore);
-    end;
+    for UnitRoot in TestDiscoveryRoots(AManifest, AProjectRoot, Ignore) do
+      CollectTestFiles(UnitRoot, ADiscovered, Ignore);
     ADiscovered.CustomSort(@TreeHashPathCompare);
     for i := ADiscovered.Count - 1 downto 1 do
       if ADiscovered[i] = ADiscovered[i - 1] then ADiscovered.Delete(i);
@@ -2564,6 +2589,33 @@ begin
   end;
 end;
 
+function RunTestsWithReport(const AManifestPath: string;
+  const AJobs, ABail: Integer; const AVerbose, AInventory: Boolean;
+  const ASelectors: TStrings; const ACompilerHost: TLWPTCompilerHost;
+  const AUseCache: Boolean; const AReport: TLWPTTestReport;
+  const APriorities: TStrings): Integer;
+begin
+  try
+    Result := RunTests(AManifestPath, AJobs, ABail, AVerbose, AInventory,
+      ASelectors, ACompilerHost, AUseCache, AReport, APriorities);
+  except
+    on E: Exception do
+    begin
+      if E is ELWPTTestInventoryError then AReport.ErrorPhase := PhaseInventory
+      else AReport.ErrorPhase := AReport.Phase;
+      try
+        AReport.Publish(1);
+      except
+        on Secondary: Exception do
+          WriteLn(ErrOutput, PROGRAM_NAME, ' test: cannot write report: ',
+            Secondary.Message);
+      end;
+      raise;
+    end;
+  end;
+  AReport.Publish(Result);
+end;
+
 function CmdTest(const AManifestPath: string;
   const AJobs, ABail: Integer; const AVerbose, AInventory: Boolean;
   const ASelectors: TStrings;
@@ -2574,25 +2626,8 @@ var
 begin
   Report := TLWPTTestReport.Create(AReportPath);
   try
-    try
-      Result := RunTests(AManifestPath, AJobs, ABail, AVerbose, AInventory,
-        ASelectors, ACompilerHost, AUseCache, Report, APriorities);
-    except
-      on E: Exception do
-      begin
-        if E is ELWPTTestInventoryError then Report.ErrorPhase := PhaseInventory
-        else Report.ErrorPhase := Report.Phase;
-        try
-          Report.Publish(1);
-        except
-          on Secondary: Exception do
-            WriteLn(ErrOutput, PROGRAM_NAME, ' test: cannot write report: ',
-              Secondary.Message);
-        end;
-        raise;
-      end;
-    end;
-    Report.Publish(Result);
+    Result := RunTestsWithReport(AManifestPath, AJobs, ABail, AVerbose, AInventory,
+      ASelectors, ACompilerHost, AUseCache, Report, APriorities);
   finally
     Report.Free;
   end;

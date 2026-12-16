@@ -325,7 +325,10 @@ Use `lwpt test --report build/results.json` to keep a [machine-readable
 result](docs/user/build-system.md#save-test-results) alongside terminal output.
 
 Every subcommand accepts a long-only `--silent` option after the command name.
-On success it suppresses progress and child output and prints only the final
+In [watch mode](docs/user/build-system.md#watch-a-project) it prints one result
+per cycle on stdout and sends retained failure diagnostics to stderr. Watch
+mode skips the final timing line. For one-shot commands, silent success
+suppresses progress and child output and prints only the final
 `lwpt <command>: completed in ...` line on stdout. The exception is a command
 whose result is a single outcome line: silent `registry publish` writes only its
 `published ...` or `already published ...` line, and silent `registry

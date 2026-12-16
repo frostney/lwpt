@@ -36,7 +36,11 @@ type
     FRoot, FKind: string;
     FManifest: TManifest;
     FGraphs: TLWPTDependencyGraphs;
-    FExcluded, FRoots: TStringList;
+    FExcluded, FRoots, FFilesOnly: TStringList;
+    FReport, FReportName: string;
+    FGenerated: Boolean;
+    function GeneratedFile(const APath: string): Boolean;
+    procedure ExcludeFile(const APath: string);
     procedure IncludePath(const APath: string);
     procedure ExcludePath(const APath: string);
     procedure Hooks(const AItems: THookArray);
@@ -45,6 +49,7 @@ type
     constructor Create(const AManifest: TManifest; const AKind: string;
       const ASelectors: TStrings; const AReport: string);
     destructor Destroy; override;
+    procedure Trace(const ASelectors: TStrings);
     function Capture: TLWPTWatchSnapshot;
     function Affected(const AChanges: TLWPTChanges;
       out AEntries: TStringArray): Boolean;
@@ -53,16 +58,24 @@ type
 implementation
 
 uses
+  {$IFDEF UNIX}
+  BaseUnix,
+  {$ELSE}
+  Windows,
+  {$ENDIF}
   StrUtils,
   SysUtils,
 
   LWPT.BuildSession,
   LWPT.Command.Common,
   LWPT.Command.Dependencies,
+  LWPT.Command.Testing,
+  LWPT.CompilerDriver,
   LWPT.GitIgnore,
   LWPT.Impact,
   LWPT.ObjectStore,
   LWPT.TestInventory,
+  LWPT.TestReport,
   LWPT.WatchState,
   LWPT.WorkerBudget;
 
@@ -138,6 +151,31 @@ begin
   FExcluded.Add(Full);
 end;
 
+procedure TLWPTWatchInputs.ExcludeFile(const APath: string);
+begin
+  if APath <> '' then FFilesOnly.Add(ExpandFileName(APath));
+end;
+
+function TLWPTWatchInputs.GeneratedFile(const APath: string): Boolean;
+var
+  Name: string;
+begin
+  if FFilesOnly.IndexOf(APath) >= 0 then Exit(True);
+  Name := ExtractFileName(APath);
+  if EndsText(TmpPathExtension, Name)
+    and (IsOwnTempName(Name) or IsRetiredExecutableName(Name)) then Exit(True);
+  Result := False;
+  if FReport = '' then Exit;
+  { An explicit search root and the report can reach the same directory
+    through different links. Resolve only matching leaf names. }
+  if SameFileName(Name, FReportName) then
+    Exit(SameFileName(ReportPhysicalPath(APath), FReport));
+  {$IFDEF MSWINDOWS}
+  if SameFileName(Name, ReportLockPath(FReportName)) then
+    Result := SameFileName(ReportPhysicalPath(APath), ReportLockPath(FReport));
+  {$ENDIF}
+end;
+
 procedure TLWPTWatchInputs.Hooks(const AItems: THookArray);
 var
   Hook: THook;
@@ -145,7 +183,7 @@ var
 begin
   for Hook in AItems do
   begin
-    ExcludePath(Hook.Output);
+    ExcludeFile(Hook.Output);
     IncludePath(Hook.Runnable.Command);
     for Pattern in Hook.Inputs do
       IncludePath(StaticGlobPrefix(CanonicalPathGlob(Pattern)));
@@ -169,7 +207,7 @@ end;
 constructor TLWPTWatchInputs.Create(const AManifest: TManifest; const AKind: string;
   const ASelectors: TStrings; const AReport: string);
 var
-  Graph: TLWPTDependencyGraph;
+  Ignore: TLWPTGitIgnore;
   Entry: TLWPTBuildEntry;
   Dependency: TDependency;
   Member: TWorkspace;
@@ -179,19 +217,30 @@ begin
   FRoot := GetCurrentDir;
   FKind := AKind;
   FExcluded := UniqueNames;
+  FFilesOnly := UniqueNames;
   {$IFDEF MSWINDOWS}
   FExcluded.CaseSensitive := False;
+  FFilesOnly.CaseSensitive := False;
   {$ENDIF}
   FRoots := UniqueNames;
   FManifest := AManifest;
-  FGraphs := DependencyGraphs(FManifest, ASelectors, nil, True, AKind);
   ExcludePath(BuildSessionsProjectRoot(FRoot,
     ResolveBuildSessionsRoot(FRoot, ResolveSessionsDir(FManifest), FRoot)));
   ExcludePath(BUILD_SESSIONS_DIR);
   ExcludePath(ResolveTmpDir(FManifest));
   ExcludePath(ResolveArchivesDir(FManifest));
-  ExcludePath(AReport);
-  ExcludePath(FManifest.VersionIncOut);
+  if AReport <> '' then
+  begin
+    FReport := ReportPhysicalPath(ExpandFileName(AReport));
+    FReportName := ExtractFileName(FReport);
+    ExcludeFile(AReport);
+    ExcludeFile(FReport);
+    {$IFDEF MSWINDOWS}
+    ExcludeFile(ReportLockPath(AReport));
+    ExcludeFile(ReportLockPath(FReport));
+    {$ENDIF}
+  end;
+  ExcludeFile(FManifest.VersionIncOut);
   ExcludePath(GetEnvironmentVariable(WORKER_STATE_DIR_ENV));
   try
     ExcludePath(ResolveCacheRoot);
@@ -200,8 +249,17 @@ begin
     on ELWPTObjectStoreError do;
   end;
   IncludePath(MANIFEST_FILE);
-  IncludePath(LOCKFILE);
-  if AKind = 'test' then IncludePath(TEST_INVENTORY_PATH);
+  IncludePath(LWPT.Core.LOCKFILE);
+  if AKind = 'test' then
+  begin
+    IncludePath(TEST_INVENTORY_PATH);
+    Ignore := TLWPTGitIgnore.Create(FRoot);
+    try
+      for Path in TestDiscoveryRoots(FManifest, FRoot, Ignore) do IncludePath(Path);
+    finally
+      Ignore.Free;
+    end;
+  end;
   IncludePath(ResolveCfgFile(FManifest));
   IncludePath(ResolveModulesDir(FManifest));
   for Dependency in FManifest.Deps do
@@ -219,13 +277,31 @@ begin
   for Entry in FManifest.BuildEntries do
   begin
     Path := DeclaredOutputBase(Entry);
-    ExcludePath(Path);
-    if ExtractFileExt(Path) = '' then ExcludePath(Path + '.exe');
+    if Entry.HasTarget then ExcludeFile(TargetArtifactPath(Path, Entry.Target.OS))
+    else
+    begin
+      { Do not probe a compiler before its prerequisite hooks. Either
+        spelling may be a binary, but a directory is always an input. }
+      ExcludeFile(Path);
+      ExcludeFile(TargetArtifactPath(Path, 'windows'));
+    end;
     Hooks(Entry.PreBuild);
     Hooks(Entry.PostBuild);
   end;
+  Trace(ASelectors);
+end;
+
+procedure TLWPTWatchInputs.Trace(const ASelectors: TStrings);
+var
+  Graph: TLWPTDependencyGraph;
+  Path: string;
+begin
+  FGraphs := DependencyGraphs(FManifest, ASelectors, nil, True, FKind);
   for Graph in FGraphs do
   begin
+    { Hooks may replace a generated include after this trace. The next
+      reader can differ even if the generator itself has not changed. }
+    if Length(Graph.Inputs.Generated) > 0 then FGenerated := True;
     IncludePath(Graph.Inputs.Entry);
     for Path in Graph.Files do IncludePath(Path);
     for Path in Graph.Inputs.Configurations do IncludePath(Path);
@@ -240,6 +316,7 @@ end;
 destructor TLWPTWatchInputs.Destroy;
 begin
   FRoots.Free;
+  FFilesOnly.Free;
   FExcluded.Free;
   inherited;
 end;
@@ -254,39 +331,110 @@ var
 
   procedure Scan(const ADirectory: string; const AExplicit: Boolean);
   var
-    Entry: TSearchRec;
-    Base, Full: string;
-    IsDir: Boolean;
+    Base: string;
+    Error: Integer;
+    {$IFDEF UNIX}
+    Directory: pDir;
+    Entry: pDirent;
+    Info: BaseUnix.Stat;
+    Name: string;
+    {$ELSE}
+    Handle: THandle;
+    Data: TWin32FindDataW;
+    Name: RawByteString;
+    {$ENDIF}
+
+    procedure Refuse(const ACode: Integer);
+    begin
+      raise ELWPTWatchInputError.CreateFmt('cannot scan watch inputs under "%s": %s',
+        [ADirectory, SysErrorMessage(ACode)]);
+    end;
+
+    procedure Visit(const AName: string; const ADirectoryEntry, ALink: Boolean);
+    var
+      Full: string;
+      IsDir: Boolean;
+    begin
+      if (AName = '.') or (AName = '..') or SameText(AName, '.git')
+        or SameText(AName, LWPT_DIR) then Exit;
+      Full := Base + AName;
+      if IsExcluded(Full) then Exit;
+      IsDir := ADirectoryEntry or (ALink and LongPathDirectoryExists(Full));
+      if not AExplicit and (Ignore.IsIgnored(Full, IsDir)
+        or (IsDir and (ADirectory = FRoot) and SameText(AName, 'build'))) then Exit;
+      if IsDir then
+      begin
+        { Explicit roots can point through links. Never recurse through
+          a link into another root, a cycle or our own outputs. }
+        if not ALink then Scan(Full, AExplicit);
+      end
+      else if not GeneratedFile(Full) then Result.FFiles.Add(Full);
+    end;
+
   begin
     if WatchStopping or (Seen.IndexOf(ADirectory) >= 0) then Exit;
     Seen.Add(ADirectory);
     Base := IncludeTrailingPathDelimiter(ADirectory);
-    if SysUtils.FindFirst(Base + '*', faAnyFile or faSymLink, Entry) <> 0 then Exit;
-    try
-      repeat
-        if WatchStopping then Exit;
-        if (Entry.Name = '.') or (Entry.Name = '..') or SameText(Entry.Name, '.git')
-          or SameText(Entry.Name, LWPT_DIR) then Continue;
-        Full := Base + Entry.Name;
-        if IsExcluded(Full) then Continue;
-        IsDir := (Entry.Attr and faDirectory <> 0)
-          or ((Entry.Attr and faSymLink <> 0) and DirectoryExists(Full));
-        if not AExplicit and (Ignore.IsIgnored(Full, IsDir)
-          or (IsDir and (ADirectory = FRoot) and SameText(Entry.Name, 'build'))) then
-          Continue;
-        if IsDir then
-        begin
-          { Do not follow directory cycles into generated state. Inputs
-            reached by a link are polled by their explicit graph paths. }
-          if not IsDirSymlinkOrJunction(Full) then Scan(Full, AExplicit);
-        end
-        else if not (EndsText(TmpPathExtension, Entry.Name)
-          and (IsOwnTempName(Entry.Name) or IsRetiredExecutableName(Entry.Name))) then
-          Result.FFiles.Add(Full);
-      until SysUtils.FindNext(Entry) <> 0;
-    finally
-      SysUtils.FindClose(Entry);
+    { The name must survive literally on Unix, even if it contains a
+      backslash. An unreadable subtree cannot become an empty snapshot. }
+    {$IFDEF UNIX}
+    Directory := FpOpenDir(PChar(ADirectory));
+    if Directory = nil then
+    begin
+      Error := FpGetErrno;
+      if Error in [ESysENOENT, ESysENOTDIR] then Exit;
+      Refuse(Error);
     end;
+    try
+      while not WatchStopping do
+      begin
+        FpSetErrno(0);
+        Entry := FpReadDir(Directory^);
+        if Entry = nil then
+        begin
+          Error := FpGetErrno;
+          if Error <> 0 then Refuse(Error);
+          Break;
+        end;
+        Name := StrPas(PChar(@Entry^.d_name[0]));
+        if (Name = '.') or (Name = '..') then Continue;
+        if FpLStat(PChar(Base + Name), Info) <> 0 then
+        begin
+          Error := FpGetErrno;
+          if Error in [ESysENOENT, ESysENOTDIR] then Continue;
+          Refuse(Error);
+        end;
+        Visit(Name, FpS_ISDIR(Info.st_mode), FpS_ISLNK(Info.st_mode));
+      end;
+    finally
+      FpCloseDir(Directory^);
+    end;
+    {$ELSE}
+    Handle := Windows.FindFirstFileW(PWideChar(WindowsExtendedPath(Base + '*')), Data);
+    if Handle = INVALID_HANDLE_VALUE then
+    begin
+      Error := Windows.GetLastError;
+      if Error in [ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND] then Exit;
+      Refuse(Error);
+    end;
+    try
+      while not WatchStopping do
+      begin
+        if not StrictUTF16ToUTF8(UnicodeString(PWideChar(@Data.cFileName[0])), Name) then
+          raise ELWPTWatchInputError.Create('cannot represent watch path in ' + ADirectory);
+        Visit(Name, (Data.dwFileAttributes and FILE_ATTRIBUTE_DIRECTORY) <> 0,
+          (Data.dwFileAttributes and FILE_ATTRIBUTE_REPARSE_POINT) <> 0);
+        if not Windows.FindNextFileW(Handle, Data) then
+        begin
+          Error := Windows.GetLastError;
+          if Error <> ERROR_NO_MORE_FILES then Refuse(Error);
+          Break;
+        end;
+      end;
+    finally
+      Windows.FindClose(Handle);
+    end;
+    {$ENDIF}
   end;
 
 begin
@@ -303,7 +451,8 @@ begin
           if not IsExcluded(Root) then
           begin
             if LongPathDirectoryExists(Root) then Scan(Root, True)
-            else if LongPathFileExists(Root) then Result.FFiles.Add(Root);
+            else if LongPathFileExists(Root) and not GeneratedFile(Root) then
+              Result.FFiles.Add(Root);
           end;
         Scan(FRoot, False);
       finally
@@ -337,7 +486,8 @@ begin
   Result := (Length(AChanges.Items) > 0) or (AChanges.Fallback <> '');
   { Arbitrary test programs can open fixtures, tools or other sources.
     The original selectors are the narrowest proven runtime boundary. }
-  if not Result or (FKind = 'test') or (Length(FGraphs) = 0) then Exit;
+  if not Result or (FKind = 'test') or FGenerated or FullWatchBuild
+    or (Length(FGraphs) = 0) then Exit;
   Impact := AnalyzeImpact(FManifest, FGraphs, AChanges, nil);
   if Impact.Fallback <> '' then Exit;
   SetLength(AEntries, Length(FGraphs));

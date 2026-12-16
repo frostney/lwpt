@@ -38,7 +38,10 @@ can still publish would make the public result depend on timing.
 4. Use the previous graph to narrow a build when its impact is known.
    Preserve entry prerequisites. Re-read configuration and rediscover
    the original selectors every cycle. Repeat the whole selection after
-   cancellation, failed discovery or uncertain impact.
+   cancellation, a failed build, failed discovery or uncertain impact.
+   Check the graph against observations on both sides of discovery.
+   Generated inputs and a compiler default that differs from the traced
+   host target require the original selection.
 5. Run every selected test on each relevant change. A program can inspect
    another test's source or read a guide without importing either of them.
    The compiler graph cannot rule that out. Keep executable reuse separate
@@ -47,6 +50,10 @@ can still publish would make the public result depend on timing.
 6. Stop a running program before rebuilding. Launch only after a successful
    publication. A compile failure leaves the last published file in place
    and the program stopped. Its next launch requires a successful build.
+   Stop any helpers left behind by a successful launcher. On Unix keep
+   the terminal with the watcher and give its foreground children end
+   of input in place of terminal stdin. This lets Ctrl-C reach the
+   watcher even if a program ignores it.
 
 ## Consequences
 

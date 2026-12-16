@@ -76,6 +76,7 @@ uses
   SysUtils,
 
   LWPT.Command.Common,
+  LWPT.WatchState,
   Pipes;
 
 const
@@ -611,8 +612,10 @@ begin
           Sleep(PROCESS_RUNNER_POLL_MILLISECONDS);
         end;
         if ManagedProcessRunning(AProcess) then
-          raise ELWPTProcessRunnerError.Create(
-            'direct child remained live after process-tree termination');
+        begin
+          Result := 'direct child remained live after process-tree termination';
+          raise ELWPTProcessRunnerError.Create(Result);
+        end;
         Break;
       end;
       Sleep(PROCESS_RUNNER_POLL_MILLISECONDS);
@@ -620,6 +623,7 @@ begin
     TerminationThread.WaitForCompletion;
     if Result = '' then Result := TerminationThread.ErrorMessage;
   finally
+    if Result <> '' then RecordWatchCleanupFailure(Result);
     TerminationThread.Free;
   end;
 end;

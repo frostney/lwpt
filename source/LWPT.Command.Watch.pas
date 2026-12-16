@@ -50,7 +50,7 @@ const
   StopPollMilliseconds = 20;
 
 type
-  TWatchObserver = class(TThread)
+  TLWPTWatchObserver = class(TThread)
   private
     FScope: TLWPTWatchInputs;
     FBefore: TLWPTWatchSnapshot;
@@ -74,7 +74,7 @@ begin
   if Result < PollMilliseconds then Result := PollMilliseconds;
 end;
 
-constructor TWatchObserver.Create(const AScope: TLWPTWatchInputs;
+constructor TLWPTWatchObserver.Create(const AScope: TLWPTWatchInputs;
   const ABefore: TLWPTWatchSnapshot);
 begin
   inherited Create(True);
@@ -83,7 +83,7 @@ begin
   FDelay := PollDelay(ABefore);
 end;
 
-function TWatchObserver.Changed: Boolean;
+function TLWPTWatchObserver.Changed: Boolean;
 var
   Snapshot: TLWPTWatchSnapshot;
   Entries: LWPT.Core.TStringArray;
@@ -97,7 +97,7 @@ begin
   end;
 end;
 
-procedure TWatchObserver.Execute;
+procedure TLWPTWatchObserver.Execute;
 var
   Next: QWord;
 begin
@@ -125,20 +125,20 @@ end;
 
 function RunCycle(const AOptions: TLWPTWatchOptions; const AScope: TLWPTWatchInputs;
   const ABefore: TLWPTWatchSnapshot; const ASubset: LWPT.Core.TStringArray;
-  out AError: string): Integer;
+  const AReport: TLWPTTestReport; out AError: string): Integer;
 var
-  Observer: TWatchObserver;
+  Observer: TLWPTWatchObserver;
   Entries: LWPT.Core.TStringArray;
 begin
   AError := '';
-  Observer := TWatchObserver.Create(AScope, ABefore);
+  Observer := TLWPTWatchObserver.Create(AScope, ABefore);
   try
     Observer.Start;
     try
       if AOptions.Kind = 'test' then
-        Result := CmdTest(MANIFEST_FILE, AOptions.Jobs, AOptions.Bail, AOptions.Verbose,
-          False, AOptions.Selectors, nil, AOptions.UseCache, AOptions.ReportPath,
-          AOptions.Priorities)
+        Result := RunTestsWithReport(MANIFEST_FILE, AOptions.Jobs, AOptions.Bail,
+          AOptions.Verbose, False, AOptions.Selectors, nil, AOptions.UseCache,
+          AReport, AOptions.Priorities)
       else
       begin
         Entries := AOptions.Entries;
@@ -200,7 +200,8 @@ begin
             Current.Free;
             Current := Later;
           end;
-        until Length(Changes.Items) = 0;
+        until (Length(Changes.Items) = 0)
+          or not AScope.Affected(Changes, AEntries);
         Changes := Current.ChangesSince(ABefore);
         Selected := AScope.Affected(Changes, AEntries);
         if ACancelled or ARetry then AEntries := nil;
@@ -244,6 +245,7 @@ var
   var
     Manifest: TManifest;
     ManifestHash: string;
+    IgnoredEntries: LWPT.Core.TStringArray;
   begin
     AReport.Phase := 'manifest';
     Manifest := LoadManifestSnapshot(MANIFEST_FILE, ManifestHash, AReport.ProtectState);
@@ -258,11 +260,24 @@ var
           selects. If a save raced that scan, resolve from scratch. }
         if not Snapshot.Matches(MANIFEST_FILE, ManifestHash) then
           InvalidateWatchCycle;
+        if (AOptions.Kind = 'build') and not WatchCancelled then
+        begin
+          { Only a graph traced between matching observations can
+            narrow a later build. Include any newly resolved roots. }
+          Candidate.Trace(AOptions.Selectors);
+          Check := Candidate.Capture;
+          try
+            if Candidate.Affected(Check.ChangesSince(Snapshot), IgnoredEntries) then
+              InvalidateWatchCycle;
+          finally
+            Check.Free;
+          end;
+        end;
         if Scope <> nil then
         begin
           Check := Scope.Capture;
           try
-            if Length(Check.ChangesSince(Before).Items) > 0 then
+            if Scope.Affected(Check.ChangesSince(Before), IgnoredEntries) then
               InvalidateWatchCycle;
           finally
             Check.Free;
@@ -282,11 +297,11 @@ var
     end;
   end;
 
-  procedure Reload;
+  procedure ExecuteCycle;
   var
     Report: TLWPTTestReport;
   begin
-    { Errors before CmdTest still belong to this cycle. Do not leave
+    { Errors before test execution still belong to this cycle. Do not leave
       the preceding success in the report after an invalid edit. }
     Report := TLWPTTestReport.Create(AOptions.ReportPath);
     try
@@ -305,6 +320,9 @@ var
           raise;
         end;
       end;
+      Retry := False;
+      if not WatchCancelled then
+        Code := RunCycle(AOptions, Scope, Before, Subset, Report, Fatal);
     finally
       Report.Free;
     end;
@@ -345,10 +363,7 @@ begin
       Code := 1;
       Retry := True;
       try
-        Reload;
-        Retry := False;
-        if not WatchCancelled then
-          Code := RunCycle(AOptions, Scope, Before, Subset, Fatal);
+        ExecuteCycle;
       except
         on E: ELWPTWatchInputError do Fatal := E.Message;
         on E: Exception do
@@ -358,6 +373,7 @@ begin
             WriteLn(ErrOutput, Prefix, ' error: ', E.Message);
           end;
       end;
+      if Fatal = '' then Fatal := WatchCleanupFailure;
       Cancelled := WatchCancelled and (Fatal = '');
       if WatchReady or (Code = 0) then Established := True;
       if Fatal <> '' then
@@ -386,6 +402,9 @@ begin
         WriteLn(Name, ' idle (', Watched, ')');
         Flush(Output);
       end;
+      { An independent build batch can withhold every publication
+        after a single failure. Retry the complete original selection. }
+      if (AOptions.Kind = 'build') and (Code <> 0) then Retry := True;
       WaitForSave(Scope, Before, Cancelled, Retry, Subset, Trigger);
     until WatchStopping;
     Result := 130;

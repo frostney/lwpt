@@ -220,7 +220,10 @@ admitting another cycle. Interrupting the watcher exits with 130.
 An unrecoverable observation or cleanup failure ends the invocation.
 
 A supervised `build --watch --run` child is stopped before recompilation.
-Its exit code belongs to its cycle. Use the ordinary one-shot commands
+Its exit code belongs to its cycle. When a launcher exits, remaining
+members of its process group or Job Object are stopped. On Unix, LWPT
+keeps the terminal for Ctrl-C and gives foreground programs and hooks
+end of input when stdin is a terminal. Use the ordinary one-shot commands
 for CI and release jobs that require a final pass or fail status.
 [ADR-0063](../adr/0063-watch-cycles.md) explains these boundaries.
 

@@ -265,15 +265,14 @@ begin
     try
       Capabilities := ADriver.ProbeCapabilities(ARequest.Target, True);
       EnsureBuildRequestCompatible(ARequest, Capabilities);
+      ARequest.Compiler.VersionIdentity := Capabilities.VersionIdentity;
+      ARequest.Compiler.BuildIdentity := Capabilities.BuildIdentity;
+      Options := PascalSourceCompilerInvocationOptions(AConfigurationFile);
+      Arguments := ADriver.InvocationArguments(ADriver.BuildArguments(ARequest, Options));
     except
       MarkWatchSetupError;
       raise;
     end;
-    ARequest.Compiler.VersionIdentity := Capabilities.VersionIdentity;
-    ARequest.Compiler.BuildIdentity := Capabilities.BuildIdentity;
-
-    Options := PascalSourceCompilerInvocationOptions(AConfigurationFile);
-    Arguments := ADriver.InvocationArguments(ADriver.BuildArguments(ARequest, Options));
     View := ResolveUnitView(ARequest, ADriver.SearchesProjectRoot,
       Arguments, CaptureCompilerOptions(GetCurrentDir, Arguments, ARequest));
     Directory := ADriver.WorkingDirectory;
@@ -1100,6 +1099,7 @@ var
   ChildFailed: Boolean;
   ProcessOptions: TLWPTProcessRunOptions;
   ProcessRunner: TLWPTDuplexProcessRunner;
+  Tree: TLWPTProcessTree;
 begin
   ProcessRunner := nil;
   ChildFailed := True;
@@ -1119,9 +1119,19 @@ begin
           CapturedError)
       else
       begin
-        ExecuteUnmanagedProcess(P);
-        P.WaitOnExit;
-        Result := NormalisedExitCode(P);
+        Tree := nil;
+        try
+          if Watching then
+          begin
+            Tree := TLWPTProcessTree.Create(P);
+            Tree.Execute;
+          end
+          else ExecuteUnmanagedProcess(P);
+          P.WaitOnExit;
+          Result := NormalisedExitCode(P);
+        finally
+          Tree.Free;
+        end;
       end;
       ChildFailed := Result <> 0;
     finally
