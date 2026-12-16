@@ -86,9 +86,10 @@ options fail with diagnostics on stderr and leave stdout empty.
 
 ## Start longer tests early
 
-Use the exact paths from `lwpt test --list` to give the parallel runner
-a starting order. For example, if two tests take longer than the rest,
-start them first while running the whole suite.
+To give long tests priority, use the paths in `programs` from
+`lwpt test --list --json`. Decode each JSON string to preserve the exact
+filename. For example, run the whole suite with two long tests first
+in the queue.
 
 ```sh
 lwpt test --bail=0 --priority tests/Database.Test.pas --priority tests/Import.Test.pas
@@ -96,7 +97,8 @@ lwpt test --bail=0 --priority tests/Database.Test.pas --priority tests/Import.Te
 
 Each `--priority` names one selected path, relative to the project with
 forward slashes. The first occurrence wins. Unknown paths are ignored.
-Workers claim the other tests in the usual sorted order. A priority never
+Workers claim the other tests in the usual sorted order. Compilation and
+worker availability can change when each executable starts. A priority never
 adds or drops a test, and the final summary and JSON report keep their
 normal order. A single worker, a positive bail threshold and `--inventory`
 ignore priorities. Use `--list` separately.

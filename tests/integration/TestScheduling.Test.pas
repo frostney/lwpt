@@ -1175,7 +1175,24 @@ var
   CommandResult: TLwptResult;
   Report: string;
   A, B, C, D: Integer;
+  Hints: TStringList;
+  Order: TLWPTTestClaimOrder;
 begin
+  Hints := TStringList.Create;
+  try
+    Hints.Add('D');
+    Hints.Add('C');
+    Hints.Add('D');
+    Hints.Add('Absent');
+    Order := TestClaimOrder(['A', 'B', 'C', 'D'], Hints);
+    Expect<Integer>(Length(Order)).ToBe(4);
+    Expect<Integer>(Order[0]).ToBe(3);
+    Expect<Integer>(Order[1]).ToBe(2);
+    Expect<Integer>(Order[2]).ToBe(0);
+    Expect<Integer>(Order[3]).ToBe(1);
+  finally
+    Hints.Free;
+  end;
   ResetProject(0);
   { With two workers one priority job must complete before any other
     program can start. No clock or ordering between workers is assumed. }
@@ -1188,9 +1205,11 @@ begin
   WriteMarkerProgram('B.Fail.Test.pas', 'b', 7);
   WriteMarkerProgram('C.First.Test.pas', 'c', 0);
   WriteMarkerProgram('D.Next.Test.pas', 'd', 0);
-  CommandResult := RunTests(['--jobs=2', '--bail=0', '--report', 'build/order.json',
-    '--priority', 'tests/C.First.Test.pas', '--priority', 'tests/C.First.Test.pas',
-    '--priority', 'tests/Absent.Test.pas', '--priority', 'tests/D.Next.Test.pas']);
+  WriteTextFile(FScratch + '/other/Unselected.Test.pas', 'program Unselected; begin Halt(2) end.');
+  CommandResult := RunTests(['tests', '--jobs=2', '--bail=0', '--report', 'build/order.json',
+    '--priority', 'tests/D.Next.Test.pas', '--priority', 'tests/C.First.Test.pas',
+    '--priority', 'tests/D.Next.Test.pas', '--priority', 'tests/Absent.Test.pas',
+    '--priority', 'other/Unselected.Test.pas']);
   DumpRunFailure('priority queue', CommandResult, 1);
   Expect<Integer>(CommandResult.ExitCode).ToBe(1);
   Expect<Boolean>(Pos('3 passed, 1 failed', CommandResult.Stdout) > 0).ToBe(True);
@@ -1202,6 +1221,7 @@ begin
   Expect<Boolean>((A > 0) and (A < B) and (B < C) and (C < D)).ToBe(True);
   Expect<Boolean>(Pos('"failedPaths":["tests/B.Fail.Test.pas"]', Report) > 0).ToBe(True);
   Expect<Integer>(Pos('Absent.Test.pas', Report)).ToBe(0);
+  Expect<Integer>(Pos('Unselected.Test.pas', Report)).ToBe(0);
 end;
 
 procedure TTestScheduling.TestPriorityBail;
@@ -1215,6 +1235,9 @@ begin
   Run := RunTests(['--jobs=2', '--priority', 'tests/C.Pending.Test.pas']);
   DumpRunFailure('priority with bail', Run, 1);
   Expect<Integer>(Run.ExitCode).ToBe(1);
+  Expect<Boolean>(Pos('Fail.Test.pas ... FAIL (exit 1)', Run.Stdout) > 0).ToBe(True);
+  Expect<Boolean>(Pos('C.Pending.Test.pas ... cancelled', Run.Stdout) > 0).ToBe(True);
+  Expect<Integer>(Pos('START tests/C.Pending.Test.pas', SlashNorm(Run.Stdout))).ToBe(0);
   Expect<Boolean>(FileExists(FScratch + '/control/pending')).ToBe(False);
 end;
 

@@ -77,12 +77,16 @@ args = sys.argv[1:]
 with open("commands", "a") as log:
     print(json.dumps([os.path.basename(sys.argv[0]), *args]), file=log)
 if "--list" in args:
-    paths = ["source/A.Test.pas", "tests/e2e/B.Test.pas"]
+    paths = ["source/A.Test.pas", "tests/e2e/B.Test.pas",
+             "tests/e2e/RegistryMirror.E2E.Test.pas",
+             "tests/e2e/RegistryPublishHostile.E2E.Test.pas"]
+    if os.getenv("RENAME_TEST"):
+        paths[-1] = "tests/e2e/Renamed.Test.pas"
     if os.getenv("UNCOVERED_PATH"):
         paths.append(os.environ["UNCOVERED_PATH"])
     total = len(paths)
     if len(args) > 3:
-        paths = [paths[int(any("/e2e/" in pattern for pattern in args))]]
+        paths = paths[1:4] if any("/e2e/" in pattern for pattern in args) else paths[:1]
     print(json.dumps(dict(schema="lwpt.selection", version=1, kind="test",
                           programs=paths, discovered=total)))
 sys.exit(int(os.getenv("FAIL_GROUP", "0")))
@@ -119,6 +123,16 @@ sys.exit(int(os.getenv("FAIL_GROUP", "0")))
         self.assertEqual(result.returncode, 1)
         self.assertIn(f"missing from both groups: {FUTURE!r}", result.stderr)
 
+    def test_renamed_priority_fails_the_check_command(self):
+        result = subprocess.run(
+            ["bash", ".github/ci/test-groups.sh", "check"], cwd=self.root,
+            env={**os.environ, "RUNNER_OS": "Linux", "RENAME_TEST": "1"},
+            text=True, capture_output=True, timeout=15,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("priority path absent from E2E selection", result.stderr)
+        self.assertIn("RegistryPublishHostile.E2E.Test.pas", result.stderr)
+
     def test_checked_selectors_are_executed_verbatim(self):
         all_tests, ordinary, e2e = self.invoke("check")
         self.assertEqual(all_tests, ["lwpt", "test", "--list", "--json"])
@@ -139,13 +153,10 @@ sys.exit(int(os.getenv("FAIL_GROUP", "0")))
                 if name == "ordinary":
                     self.assertEqual(hints, [])
                     continue
-                self.assertEqual(len(hints), 4)
-                self.assertEqual(set(hints[::2]), {"--priority"})
-                paths = hints[1::2]
-                self.assertEqual(len(set(paths)), len(paths))
-                for path in paths:
-                    self.assertIn("/e2e/", path)
-                    self.assertTrue(path.endswith(".Test.pas"))
+                self.assertEqual(hints, [
+                    "--priority", "tests/e2e/RegistryMirror.E2E.Test.pas",
+                    "--priority", "tests/e2e/RegistryPublishHostile.E2E.Test.pas",
+                ])
 
     def test_diagnostic_runs_the_ordinary_group_then_two_repetitions(self):
         ordinary, = self.invoke("ordinary")

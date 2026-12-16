@@ -16,6 +16,13 @@ uses
   LWPT.Core,
   LWPT.Manifest;
 
+type
+  TLWPTTestClaimOrder = array of Integer;
+
+{ Return an index permutation over the selection. Hints cannot
+  introduce a discovered but unselected program. }
+function TestClaimOrder(const ASelected: array of string;
+  const APriorities: TStrings): TLWPTTestClaimOrder;
 function TestRelativePath(const AProjectRoot, ATestPath: string): string;
 function CacheUnavailableDiagnostic(const AExceptionClass,
   AExceptionMessage: string): string;
@@ -145,7 +152,7 @@ type
     FBuildRoot: string;
     FBail: Integer;
     FNextIndex: Integer;
-    FClaimOrder: array of Integer;
+    FClaimOrder: TLWPTTestClaimOrder;
     FFailureCount: Integer;
     FCancelled: Boolean;
     FInternalError: string;
@@ -785,46 +792,60 @@ begin
   if Result then VoidRun(AIndex, Changed);
 end;
 
-{ Keep FJobs in canonical order. Only the queue consumed under the
-  scheduler lock changes. Every selected job receives exactly one slot. }
-procedure TTestScheduler.Prioritize(const APaths: TStrings);
+function TestClaimOrder(const ASelected: array of string;
+  const APriorities: TStrings): TLWPTTestClaimOrder;
 var
   Paths: TStringList;
   Taken: array of Boolean;
   I, J, N: Integer;
   Path: string;
 begin
-  if (APaths = nil) or (APaths.Count = 0) or FInventory or (FBail <> 0)
-    or (FWorkers.Count < 2) or (FBudgetSession.EffectiveBudget < 2) then Exit;
+  Result := nil;
   Paths := TStringList.Create;
   try
     Paths.CaseSensitive := True;
-    Paths.Capacity := Length(FJobs);
-    for I := 0 to High(FJobs) do
-      Paths.AddObject(TestRelativePath(FProjectRoot, FJobs[I].Source), TObject(PtrInt(I)));
+    Paths.Capacity := Length(ASelected);
+    for I := 0 to High(ASelected) do
+      Paths.AddObject(ASelected[I], TObject(PtrInt(I)));
     Paths.Sorted := True;
-    SetLength(Taken, Length(FJobs));
-    SetLength(FClaimOrder, Length(FJobs));
+    SetLength(Taken, Length(ASelected));
+    SetLength(Result, Length(ASelected));
     N := 0;
-    for Path in APaths do
-    begin
-      J := Paths.IndexOf(Path);
-      if J < 0 then Continue;
-      I := PtrInt(Paths.Objects[J]);
-      if Taken[I] then Continue;
-      Taken[I] := True;
-      FClaimOrder[N] := I;
-      Inc(N);
-    end;
-    for I := 0 to High(FJobs) do
+    if APriorities <> nil then
+      for Path in APriorities do
+      begin
+        J := Paths.IndexOf(Path);
+        if J < 0 then Continue;
+        I := PtrInt(Paths.Objects[J]);
+        if Taken[I] then Continue;
+        Taken[I] := True;
+        Result[N] := I;
+        Inc(N);
+      end;
+    for I := 0 to High(ASelected) do
       if not Taken[I] then
       begin
-        FClaimOrder[N] := I;
+        Result[N] := I;
         Inc(N);
       end;
   finally
     Paths.Free;
   end;
+end;
+
+{ Keep FJobs in canonical order. Only the queue consumed under the
+  scheduler lock changes. Every selected job receives exactly one slot. }
+procedure TTestScheduler.Prioritize(const APaths: TStrings);
+var
+  Selected: TStringArray;
+  I: Integer;
+begin
+  if (APaths = nil) or (APaths.Count = 0) or FInventory or (FBail <> 0)
+    or (EffectiveWorkerCount < 2) then Exit;
+  SetLength(Selected, Length(FJobs));
+  for I := 0 to High(FJobs) do
+    Selected[I] := TestRelativePath(FProjectRoot, FJobs[I].Source);
+  FClaimOrder := TestClaimOrder(Selected, APaths);
 end;
 
 function TTestScheduler.ClaimJob(out AIndex: Integer): Boolean;
