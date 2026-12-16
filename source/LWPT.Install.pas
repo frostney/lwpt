@@ -737,7 +737,8 @@ var
     StagePath := MakeTmpPath(ATmpRoot, 'local-' + ADep.Name);
     LongPathForceDirectories(StagePath);
     try
-      CopyDirTree(LocalPath, StagePath);
+      CopyPackageTree(LocalPath, StagePath, ADep.IncludeGlobs, ADep.ExcludeGlobs,
+        nil, ADep.Name);
       if not AtomicMoveDir(StagePath, AUnitDir) then
         raise EFetchError.CreateFmt(
           'failed to commit local source "%s" into %s',
@@ -3306,8 +3307,8 @@ procedure StageLocalSourceTree(const ASource, ATarget: string;
   const ADep: TDependency; const APreview: PLWPTPackagePreview = nil);
 begin
   LongPathForceDirectories(ATarget);
-  CopyDirTree(ASource, ATarget);
-  ApplyIncludeExclude(ATarget, ADep.IncludeGlobs, ADep.ExcludeGlobs, APreview, ADep.Name);
+  CopyPackageTree(ASource, ATarget, ADep.IncludeGlobs, ADep.ExcludeGlobs,
+    APreview, ADep.Name);
 end;
 
 { --frozen: a local or workspace module is a snapshot of a live source, so
@@ -5049,10 +5050,6 @@ begin
             end;
           end;
         end;
-        if (Archive = '') and LongPathDirectoryExists(UnitDir) then
-          ApplyIncludeExclude(UnitDir,
-            R.Nodes[idx].Dep.IncludeGlobs,
-            R.Nodes[idx].Dep.ExcludeGlobs, nil, R.Nodes[idx].Name);
         R.Nodes[idx].UnitDir := UnitDir;
         R.Nodes[idx].Archive := Archive;
         R.Nodes[idx].ArchiveHash := ArchiveHash;

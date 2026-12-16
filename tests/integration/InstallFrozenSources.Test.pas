@@ -48,6 +48,10 @@ type
   public
     procedure SetupTests; override;
     procedure TestAuthorSelection;
+    procedure TestCopyPolicy;
+    {$IFDEF INSTALL_TESTING}
+    procedure TestStagedSelectionChange;
+    {$ENDIF}
     procedure TestPreviewMigration;
     procedure TestInvalidRules;
     procedure TestUnchangedWorkspacePasses;
@@ -322,6 +326,90 @@ begin
   ExpectUnchanged(Root, Before);
 end;
 
+{$IFDEF INSTALL_TESTING}
+var
+  SawSkipped, SawKept: Boolean;
+
+procedure ObserveLocalSnapshot(const ATarget: string);
+begin
+  SawSkipped := (ReadBinaryFile(ATarget + '/docs/guide') = '')
+    and (ReadBinaryFile(ATarget + '/source/remove.pas') = '')
+    and (ReadBinaryFile(ATarget + '/notes.txt') = '');
+  SawKept := ReadBinaryFile(ATarget + '/source/value.pas') = 'kept' + LineEnding;
+end;
+
+procedure ChangeStagedRules(const ATarget: string);
+begin
+  WriteTextFile(ATarget + '/' + PackageIgnoreFile, '# changed'#10);
+end;
+
+procedure TInstallFrozenSources.TestStagedSelectionChange;
+var
+  Source, MessageText: string;
+begin
+  Source := FScratch + '/changed-input';
+  WriteTextFile(Source + '/' + PackageIgnoreFile, 'docs/**'#10);
+  WriteTextFile(Source + '/docs/guide', 'payload');
+  MessageText := '';
+  LocalSnapshotCopiedTestHook := ChangeStagedRules;
+  try
+    try
+      CopyPackageTree(Source, FScratch + '/changed-output', nil, nil, nil, 'changed');
+    except
+      on E: EExtractError do MessageText := E.Message;
+    end;
+  finally
+    LocalSnapshotCopiedTestHook := nil;
+  end;
+  Expect<Boolean>(Pos('selection changed', MessageText) > 0).ToBe(True);
+  Expect<string>(ReadBinaryFile(Source + '/docs/guide')).ToBe('payload' + LineEnding);
+end;
+{$ENDIF}
+
+procedure TInstallFrozenSources.TestCopyPolicy;
+var
+  Includes, Excludes: LWPT.Core.TStringArray;
+  Source, Target, Legacy, Digest: string;
+  Preview: TLWPTPackagePreview;
+begin
+  Source := FScratch + '/copy-input';
+  Target := FScratch + '/copy-output';
+  Legacy := FScratch + '/copy-reference';
+  WritePackage(Source, 'sample', '');
+  WriteTextFile(Source + '/' + PackageIgnoreFile, 'docs/**'#10);
+  WriteTextFile(Source + '/docs/guide', 'ignored by author');
+  WriteTextFile(Source + '/source/remove.pas', 'consumer exclusion');
+  WriteTextFile(Source + '/notes.txt', 'outside include set');
+  WriteTextFile(Source + '/source/value.pas', 'kept');
+  Includes := LWPT.Core.TStringArray.Create('docs/**', 'source/**', MANIFEST_FILE);
+  Excludes := LWPT.Core.TStringArray.Create('source/remove.pas');
+  CopyDirTree(Source, Legacy);
+  ApplyIncludeExclude(Legacy, Includes, Excludes);
+  Digest := HashTree(Legacy);
+  Preview := Default(TLWPTPackagePreview);
+  {$IFDEF INSTALL_TESTING}
+  SawSkipped := False;
+  SawKept := False;
+  LocalSnapshotCopiedTestHook := ObserveLocalSnapshot;
+  try
+  {$ENDIF}
+    CopyPackageTree(Source, Target, Includes, Excludes, @Preview, 'sample');
+  {$IFDEF INSTALL_TESTING}
+  finally
+    LocalSnapshotCopiedTestHook := nil;
+  end;
+  Expect<Boolean>(SawSkipped and SawKept).ToBe(True);
+  {$ENDIF}
+  Expect<Integer>(Length(Preview.Files)).ToBe(7);
+  Expect<string>(HashTree(Target)).ToBe(Digest);
+  Expect<Boolean>(DirectoryExists(Target + '/docs')).ToBe(False);
+  WriteTextFile(Source + '/source/value.pas', 'edited');
+  WipeDir(Target);
+  CopyPackageTree(Source, Target, Includes, Excludes, nil, 'sample');
+  Expect<Boolean>(HashTree(Target) <> Digest).ToBe(True);
+  Expect<string>(ReadBinaryFile(Target + '/source/value.pas')).ToBe('edited' + LineEnding);
+end;
+
 procedure TInstallFrozenSources.TestAuthorSelection;
 var
   Root, Source, Installed, Name: string;
@@ -467,6 +555,10 @@ end;
 
 procedure TInstallFrozenSources.SetupTests;
 begin
+  Test('skip only excluded payloads and match copy-then-prune hashes', TestCopyPolicy);
+  {$IFDEF INSTALL_TESTING}
+  Test('never keep empty files when the staged selection changes', TestStagedSelectionChange);
+  {$ENDIF}
   Test('preview, restore and verify local and workspace author rules', TestAuthorSelection);
   Test('apply consumer narrowing after author exclusions and require migration',
     TestPreviewMigration);

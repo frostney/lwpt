@@ -169,13 +169,19 @@ function  ListDirectoryEntries(const ADirectory, AMask: string;
 function  WindowsExtendedPath(const APath: string): UnicodeString;
 {$ENDIF}
 
+type
+  { A False result leaves an empty file for the caller's pruning pass.
+    Path checks and file opens still happen. File links always copy. }
+  TLWPTCopyContents = function(const ARelative: string): Boolean of object;
+
 function  CopyFileContent(const ASrc, ADst: string): Boolean;
 function  PathContains(const AParent, AChild: string): Boolean;
 { True when both paths resolve to the same filesystem object. }
 function  PathsReferToSameObject(const A, B: string): Boolean;
 function  ResolvedDirectory(const ADirectory: string): string;
 function  IsDirSymlinkOrJunction(const APath: string): Boolean;
-procedure CopyDirTree(const ASrc, ADst: string);
+procedure CopyDirTree(const ASrc, ADst: string;
+  const ACopyContents: TLWPTCopyContents = nil);
 const
   TmpPathDelimiter = '.';
   TmpPathExtension = '.tmp';
@@ -928,7 +934,7 @@ begin
   end;
 end;
 
-function CopyFileContent(const ASrc, ADst: string): Boolean;
+function CopyFileData(const ASrc, ADst: string; const AContents: Boolean): Boolean;
 var SrcS, DstS: TLWPTProtectedFileStream;
 begin
   Result := False;
@@ -938,7 +944,7 @@ begin
     try
       DstS := OpenProtectedFileStream(ADst, fmCreate);
       try
-        if SrcS.Size > 0 then DstS.CopyFrom(SrcS, SrcS.Size);
+        if AContents and (SrcS.Size > 0) then DstS.CopyFrom(SrcS, SrcS.Size);
       finally
         DstS.Free;
       end;
@@ -949,6 +955,11 @@ begin
   except
     Result := False;
   end;
+end;
+
+function CopyFileContent(const ASrc, ADst: string): Boolean;
+begin
+  Result := CopyFileData(ASrc, ADst, True);
 end;
 
 { True when AChild sits inside (or is) the directory AParent. Both
@@ -1046,9 +1057,10 @@ end;
   the destination's existing ancestors are additionally compared
   against the source by physical directory identity. Copying FROM an
   aliased root into a disjoint destination stays legal. }
-procedure CopyDirTree(const ASrc, ADst: string);
+procedure CopyDirTree(const ASrc, ADst: string;
+  const ACopyContents: TLWPTCopyContents = nil);
 
-  procedure CopyRec(const ASrcDir, ADstDir: string);
+  procedure CopyRec(const ASrcDir, ADstDir, ARelative: string);
   var Entries: TLWPTDirectoryEntries; i: Integer; S, D, Name: string;
   begin
     S := IncludeTrailingPathDelimiter(ASrcDir);
@@ -1067,8 +1079,9 @@ procedure CopyDirTree(const ASrc, ADst: string);
             'failed to copy "%s" to "%s"', [S + Name, D + Name]);
       end
       else if (Entries[i].Attr and faDirectory) <> 0 then
-        CopyRec(S + Name, D + Name)
-      else if not CopyFileContent(S + Name, D + Name) then
+        CopyRec(S + Name, D + Name, ARelative + Name + '/')
+      else if not CopyFileData(S + Name, D + Name,
+        not Assigned(ACopyContents) or ACopyContents(ARelative + Name)) then
         raise EExtractError.CreateFmt(
           'failed to copy "%s" to "%s"', [S + Name, D + Name]);
     end;
@@ -1098,7 +1111,7 @@ begin
     if Parent = Anc then Break;
     Anc := Parent;
   end;
-  CopyRec(ASrc, ADst);
+  CopyRec(ASrc, ADst, '');
 end;
 
 {$IFDEF MSWINDOWS}
