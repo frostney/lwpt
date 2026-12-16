@@ -9,7 +9,7 @@
     outdated  compare locked git-host deps to advertised tags (ADR-0039)
     update    bump constraints + reinstall newer git-host deps (ADR-0039)
     build     compile manifest [build] entries
-    format    format uses-clauses and identifiers (--check to verify only)
+    format    format identifiers and whitespace (--check to verify only)
     duplication report manifest-scoped Type-2 Pascal token clones
     test      discover + compile + run *.Test.pas files
     repair    recover project and shared-cache residue
@@ -1031,7 +1031,7 @@ begin
     FormatOpts[0] := TFlagOption.Create('check',
       'Report files needing formatting without rewriting; exit 1 if any');
     Registry.Add(TSubcommand.Create('format',
-      'Format uses-clauses and identifiers', '[--check]',
+      'Format identifiers and whitespace (set format.sort-uses to reorder units)', '[--check]',
       @HandleFormat, FormatOpts));
 
     SetLength(DuplicationOpts, 1);

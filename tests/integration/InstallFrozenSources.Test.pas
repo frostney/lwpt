@@ -79,14 +79,17 @@ begin
 end;
 
 { A root with an explicit local dependency outside the project whose
-  docs/ directory is excluded from the installed snapshot. }
+  docs/ directory is excluded from the installed snapshot. Its name also
+  matches a discovered member, but the override selects another path. }
 function TInstallFrozenSources.NewFilteredProject(
   const AName: string): string;
 begin
   Result := FScratch + '/' + AName + '/root';
   WritePackage(Result, AName,
     '[dependencies]'#10
-    + 'filtered = { source = "../filtered", exclude = ["docs/**"] }'#10);
+    + 'filtered = { source = "../filtered", exclude = ["docs/**"] }'#10
+    + '[workspaces]'#10 + 'include = ["packages/*"]'#10);
+  WritePackage(Result + '/packages/filtered', 'filtered', '');
   WritePackage(FScratch + '/' + AName + '/filtered', 'filtered', '');
   WriteTextFile(FScratch + '/' + AName + '/filtered/docs/notes.txt',
     'first');

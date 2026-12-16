@@ -31,6 +31,8 @@ collect_process_tree_pids() {
   done
 }
 
+# Invoked by the EXIT trap.
+# shellcheck disable=SC2329
 terminate_probe() {
   owned_pid="$lwpt_pid"
   if [ "$owned_pid" -le 0 ]; then
@@ -130,22 +132,12 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 case "$scope" in
   default)
-    test_command=(
-      /bin/bash -c
-      './build/lwpt test
-         "source/*.Test.pas"
-         "packages/*/source/*.Test.pas"
-         "tests/integration/*.Test.pas"
-         --jobs=1 --bail=1 --verbose &&
-       for _ in 1 2; do
-         ./build/lwpt test tests/integration/TestScheduling.Test.pas \
-           --jobs=1 --bail=1 --verbose || exit $?;
-       done'
-    )
+    test_command=(/bin/bash .github/ci/test-groups.sh diagnostic)
     ;;
   scheduling)
     test_command=(
       ./build/lwpt test tests/integration/TestScheduling.Test.pas
+      --jobs=1 --bail=1 --verbose
     )
     ;;
   *) echo "unsupported scheduling diagnostic scope: $scope" >&2; exit 2 ;;
@@ -154,8 +146,7 @@ esac
 rm -f "$active_case_file"
 TESTING_PASCAL_LIBRARY_ACTIVE_CASE_FILE="$active_case_file" python3 -c \
   'import os, sys; os.setsid(); os.execv(sys.argv[1], sys.argv[1:])' \
-  "${test_command[@]}" \
-  --jobs=1 --bail=1 --verbose &
+  "${test_command[@]}" &
 lwpt_pid=$!
 
 for _ in $(seq 1 "$poll_count"); do
