@@ -34,7 +34,6 @@ function  NormalisedExitCode(const AProcess: TProcess): Integer;
 function  IsAbsoluteFilesystemPath(const APath: string): Boolean;
 function  PatternHasGlob(const APattern: string): Boolean;
 function  ResolveProjectPath(const AProjectRoot, APath: string): string;
-function  ResolvedDirectory(const ADirectory: string): string;
 function  ResolveRunnableCommand(const AProjectRoot,
   ACommand: string): string;
 
@@ -744,51 +743,6 @@ function HookRunRegistryKey(const AText: string): string;
 begin
   Result := Copy(HookTextDigest(AText), Length('sha256:') + 1, 32);
 end;
-
-{$IFDEF MSWINDOWS}
-function HookCreateFileW(AFileName: PWideChar; ADesiredAccess,
-  AShareMode: LongWord; ASecurityAttributes: Pointer;
-  ACreationDisposition, AFlagsAndAttributes: LongWord;
-  ATemplateFile: THandle): THandle; stdcall;
-  external 'kernel32' name 'CreateFileW';
-function HookGetFinalPathNameByHandleW(AHandle: THandle; ABuffer: PWideChar;
-  ALength, AFlags: LongWord): LongWord; stdcall;
-  external 'kernel32' name 'GetFinalPathNameByHandleW';
-{$ENDIF}
-
-{ ADirectory with every link along it resolved, or '' when it cannot be
-  resolved (it does not exist, or the platform call fails). }
-function ResolvedDirectory(const ADirectory: string): string;
-{$IFDEF UNIX}
-begin
-  Result := ResolvedRealPath(ADirectory);
-end;
-{$ENDIF}
-{$IFDEF MSWINDOWS}
-const
-  OPEN_EXISTING_HOOK = 3;
-  FILE_SHARE_ALL_HOOK = 7;
-  FILE_FLAG_BACKUP_SEMANTICS_HOOK = $02000000;
-var
-  Handle: THandle;
-  Buffer: array[0..32767] of WideChar;
-  Count: LongWord;
-begin
-  Result := '';
-  Handle := HookCreateFileW(PWideChar(WindowsExtendedPath(ADirectory)), 0,
-    FILE_SHARE_ALL_HOOK, nil, OPEN_EXISTING_HOOK,
-    FILE_FLAG_BACKUP_SEMANTICS_HOOK, 0);
-  if Handle = THandle(-1) then Exit;
-  try
-    Count := HookGetFinalPathNameByHandleW(Handle, @Buffer[0],
-      Length(Buffer), 0);
-    if (Count > 0) and (Count < Length(Buffer)) then
-      SetString(Result, PWideChar(@Buffer[0]), Count);
-  finally
-    FileClose(Handle);
-  end;
-end;
-{$ENDIF}
 
 { A registry key's text, folded to lower case where the filesystem usually
   ignores case. }

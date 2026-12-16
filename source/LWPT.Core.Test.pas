@@ -34,6 +34,7 @@ uses
   LWPT.GitProtocol,
   LWPT.Install,
   LWPT.Manifest,
+  LWPT.PackageFiles,
   LWPT.Registry.Consumer,
   TestingPascalLibrary,
   Tests.ProcessSupport,
@@ -3554,6 +3555,11 @@ end;
 
 procedure TApplyIncludeExclude.TestIncludeOnlyKeepsMatches;
 var Include, ExcludeEmpty: TStringArray;
+  {$IFDEF MSWINDOWS}
+  OriginalPage: TSystemCodePage;
+  Native: RawByteString;
+  Name: string;
+  {$ENDIF}
 begin
   ResetScratch; PlantTree;
   SetLength(Include, 1); Include[0] := 'src/middleware/**';
@@ -3565,6 +3571,27 @@ begin
   Expect<Boolean>(Exists('src/utils/foo.pas')).ToBe(False);
   Expect<Boolean>(Exists('tests/a.pas')).ToBe(False);
   Expect<Boolean>(Exists('docs/readme.md')).ToBe(False);
+  {$IFDEF MSWINDOWS}
+  { The pre-author filter matches a question mark against one native byte. }
+  OriginalPage := DefaultSystemCodePage;
+  try
+    SetMultiByteConversionCodePage(1252);
+    Native := 'x.pas';
+    Native[1] := #$E9;
+    SetCodePage(Native, 1252, False);
+    Name := FScratch + '/' + Native;
+    OpenProtectedFileStream(Name, fmCreate).Free;
+    Include[0] := '?.pas';
+    ApplyIncludeExclude(FScratch, Include, ExcludeEmpty);
+    Expect<Boolean>(LongPathFileExists(Name)).ToBe(True);
+    OpenProtectedFileStream(FScratch + '/' + PackageIgnoreFile, fmCreate).Free;
+    ApplyIncludeExclude(FScratch, Include, ExcludeEmpty);
+    Expect<Boolean>(LongPathFileExists(Name)).ToBe(True);
+    Expect<Boolean>(LongPathDeleteFile(Name)).ToBe(True);
+  finally
+    SetMultiByteConversionCodePage(OriginalPage);
+  end;
+  {$ENDIF}
 end;
 
 procedure TApplyIncludeExclude.TestExcludeOnlyDropsMatches;

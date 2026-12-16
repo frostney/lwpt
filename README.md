@@ -108,6 +108,9 @@ format`). Phase 2 graduates individual packages to standalone repos
 when warranted; the per-package roadmap lives in
 [`docs/contributor/packages.md`](./docs/contributor/packages.md).
 
+Use [`.lwptignore` and `lwpt install --preview`](./docs/user/consumer-guide.md#choose-the-files-a-package-installs)
+to see which files a dependency installs and why.
+
 ## On-disk layout
 
 ```text

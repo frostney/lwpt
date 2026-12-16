@@ -97,6 +97,7 @@ Building, testing, and releasing LWPT itself. Landing page: [`contributor/`](./c
 | [0054](./adr/0054-install-prunes-replaced-archives.md) | Every online install, plain `install` included, prunes the archive its new lock replaces for a package that stays in the lock, through `add`'s rollback retention and crash journal; plain `install` never removes a module tree, a package that left the lock, or an archive no lock diff names; amends [0019](./adr/0019-add-remove-subcommands.md) and [0039](./adr/0039-outdated-update-subcommands.md) |
 | [0055](./adr/0055-private-task-arguments.md) | Task argument diagnostics identify positions without echoing private values. |
 | [0056](./adr/0056-development-dependencies.md) | Root and workspace test tools share the local graph and stay out of dependent projects. |
+| [0058](./adr/0058-package-file-selection.md) | Package authors can exclude files from installed trees. |
 
 ## Spikes
 
