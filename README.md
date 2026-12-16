@@ -304,7 +304,7 @@ retained diagnostic and failed child output before one final failure line on
 stderr. `--silent` cannot be combined with `--verbose`; aliases such as
 `lwpt run build --silent` report the resolved `build` identity. Because silent
 mode cannot display prompts, `lwpt init --silent` additionally requires
-`--yes`, `--adopt` or `--from <program>`.
+`--yes`, `--adopt` or `--from <program>`. See the [silent mode rules](docs/contributor/tooling.md#command-completion-timing).
 
 ## Notable canonical-version choices
 

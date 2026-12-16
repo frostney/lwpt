@@ -2,7 +2,7 @@
 
   One executable, fifteen command families sharing a common core (manifest,
   TOML, resolver, cfg emitter):
-    init      scaffold a new project or adopt an existing manifest
+    init      start a new project or adopt a manifest or Pascal program
     install   resolve + fetch dependencies, write lwpt.lock + lwpt.cfg
     add       add a dependency to lwpt.toml + install it (ADR-0019)
     remove    remove dependencies from lwpt.toml + prune their modules
@@ -1064,7 +1064,7 @@ begin
     InitOpts[3] := TStringOption.Create('from',
       'Create a manifest for an existing project-relative Pascal program');
     Registry.Add(TSubcommand.Create('init',
-      'Scaffold a new LWPT project or adopt an existing manifest',
+      'Start a ' + PROJECT_NAME + ' project or adopt a manifest or Pascal program',
       '[--yes] [--force | --adopt | --from <program>]',
       @HandleInit, InitOpts));
 

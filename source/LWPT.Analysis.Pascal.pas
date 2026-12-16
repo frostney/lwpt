@@ -68,7 +68,8 @@ type
   rewrites the source (the formatter) asks for the strict reading. }
 function TokenizePascal(const ASource: string;
   const ASourceName: string = '';
-  const AStrictStrings: Boolean = False): TLWPTPascalTokenArray;
+  const AStrictStrings: Boolean = False;
+  const AStopAtSemicolon: Boolean = False): TLWPTPascalTokenArray;
 function AnalyzePascal(const ASource: string;
   const ASourceName: string = ''): TLWPTPascalDocument;
 function PascalRegionIsExecutable(const AKind: TLWPTPascalRegionKind):
@@ -154,7 +155,7 @@ begin
 end;
 
 function TokenizePascal(const ASource, ASourceName: string;
-  const AStrictStrings: Boolean): TLWPTPascalTokenArray;
+  const AStrictStrings, AStopAtSemicolon: Boolean): TLWPTPascalTokenArray;
 var
   Column, Index, Line, StartColumn, StartIndex, StartLine, TokenCapacity,
     TokenCount: Integer;
@@ -488,6 +489,7 @@ begin
       Continue;
     end;
     ScanSymbol;
+    if AStopAtSemicolon and (Result[TokenCount - 1].Text = ';') then Break;
   end;
   SetLength(Result, TokenCount);
 end;

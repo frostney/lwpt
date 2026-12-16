@@ -47,6 +47,7 @@ type
     procedure CheckReservations(const ALast: TStream = nil);
     procedure Replace(AStream: TStream; const AText: string);
     procedure Append(AStream: TStream; const AText: string);
+    procedure CommitNewManifest(const AName, AText: string);
     procedure Commit;
   end;
 
@@ -62,6 +63,9 @@ implementation
 uses
   {$IFDEF UNIX}
   BaseUnix,
+  {$IFDEF LINUX}
+  Syscall,
+  {$ENDIF}
   Unix;
   {$ENDIF}
   {$IFDEF MSWINDOWS}
@@ -72,6 +76,35 @@ const
   {$I LWPT.FileFlags.inc}
   {$IFDEF UNIX}
   CloseOnExec = 1;
+  { The destination must be absent at the instant of the rename. }
+  {$IFDEF DARWIN}
+  NoReplaceFlag = $00000004;  { RENAME_EXCL }
+
+function RenameExclusive(AFrom: cint; AName: PChar; ATo: cint; ATarget: PChar;
+  AFlags: cuint): cint; cdecl; external 'c' name 'renameatx_np';
+  {$ELSE}
+  NoReplaceFlag = 1;  { RENAME_NOREPLACE }
+
+  {$IF defined(LINUX) and (defined(CPUAARCH64) or defined(CPUX86_64))}
+{ The arm64 cross sysroot predates the libc wrapper for renameat2. The
+  FPC 3.2.2 Linux x86-64 syscall unit also predates its syscall constant. }
+function RenameExclusive(AFrom: cint; AName: PChar; ATo: cint; ATarget: PChar;
+  AFlags: cuint): cint;
+const
+  {$IF declared(syscall_nr_renameat2)}
+  RenameNumber = syscall_nr_renameat2;
+  {$ELSE}
+  RenameNumber = 316;  { Linux x86-64 }
+  {$ENDIF}
+begin
+  Result := Do_SysCall(RenameNumber, AFrom, TSysParam(AName), ATo,
+    TSysParam(ATarget), AFlags);
+end;
+  {$ELSE}
+function RenameExclusive(AFrom: cint; AName: PChar; ATo: cint; ATarget: PChar;
+  AFlags: cuint): cint; cdecl; external 'c' name 'renameat2';
+  {$ENDIF}
+  {$ENDIF}
 
 function OpenAt(ADirectory: cint; APath: PChar; AFlags: cint): cint;
   cdecl; varargs; external 'c' name 'openat';
@@ -86,6 +119,7 @@ function StatusAt(ADirectory: cint; AName: PChar; var AInfo: BaseUnix.Stat;
   {$ENDIF}
   {$IFDEF MSWINDOWS}
   DeleteAccess = $00010000;
+  FileRenameInfoClass = 3;
   FileDispositionInfoClass = 4;
 
 function SetDisposition(AFile: THandle; AClass: DWORD; AInfo: Pointer;
@@ -504,6 +538,59 @@ begin
   if not Removed then
     WriteLn(StdErr, 'warning: could not roll back "', Item.Path,
       '" safely. Inspect it before retrying.');
+end;
+
+{ A reader can open the manifest without taking an advisory lock. Give it
+  the public name only once its complete contents and all inputs are ready.
+  Creation is exclusive even if another command won after preflight. }
+procedure TLWPTScaffoldFiles.CommitNewManifest(const AName, AText: string);
+{$IFDEF MSWINDOWS}
+type
+  TFileRename = record
+    ReplaceIfExists: DWORD;
+    RootDirectory: THandle;
+    NameLength: DWORD;
+    Name: array[0..32767] of WideChar;
+  end;
+{$ENDIF}
+var
+  Staged: TStream;
+  Leaf: string;
+  Published: Boolean;
+  {$IFDEF UNIX}
+  Parent: cint;
+  {$ENDIF}
+  {$IFDEF MSWINDOWS}
+  Info: TFileRename;
+  Native: UnicodeString;
+  {$ENDIF}
+begin
+  if (AName = '') or (ExtractFileName(AName) <> AName) then
+    raise EManifestError.Create('expected a manifest filename');
+  Leaf := ExtractFileName(MakeSiblingTmpPath('.init', 'manifest'));
+  Staged := Reserve(IncludeTrailingPathDelimiter(FRoot) + Leaf, False);
+  Replace(Staged, AText);
+  CheckReservations(Staged);
+  {$IFDEF UNIX}
+  Parent := FItems[0].Stream.Handle;
+  Published := RenameExclusive(Parent, PChar(Leaf), Parent, PChar(AName),
+    NoReplaceFlag) = 0;
+  {$ENDIF}
+  {$IFDEF MSWINDOWS}
+  Native := WindowsExtendedPath(IncludeTrailingPathDelimiter(FRoot) + AName);
+  if Length(Native) > High(Info.Name) then
+    raise EManifestError.Create('manifest path is too long');
+  FillChar(Info, SizeOf(Info), 0);
+  Info.NameLength := Length(Native) * SizeOf(WideChar);
+  Move(Native[1], Info.Name[0], Info.NameLength);
+  Published := SetDisposition(FItems[High(FItems)].Stream.Handle,
+    FileRenameInfoClass, @Info, SizeOf(Info) - SizeOf(Info.Name) +
+    Info.NameLength + SizeOf(WideChar));
+  {$ENDIF}
+  if not Published then
+    raise EManifestError.CreateFmt('cannot create "%s" without overwriting another file',
+      [AName]);
+  FCommitted := True;
 end;
 
 procedure TLWPTScaffoldFiles.Commit;

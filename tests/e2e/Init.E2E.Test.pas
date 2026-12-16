@@ -67,6 +67,9 @@ procedure TLWPTInitE2E.TestAdoptProgram;
 
 begin
   Check('src/main.pas', 'main');
+  Check('src/demo{v2}.pas', 'app');
+  Check('./@demo.pas', 'app');
+  Check('./-demo.pas', 'app');
   Check('source/cli.pp', 'cli');
   Check('sample.lpr', 'sample');
   Check('path with spaces/my tool.dpr', 'app');

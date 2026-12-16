@@ -867,12 +867,24 @@ begin
   WriteRawFileText(Root + '/src/part.pas',
     'unit part; interface implementation end.');
   WriteRawFileText(Root + '/src/name.txt', Original);
+  WriteRawFileText(Root + '/build', 'unrelated file');
+  Refuse(['init', '--from', 'src/main.pas']);
+  Expect<string>(ReadRawFileText(Root + '/build')).ToBe('unrelated file');
+  Expect<Boolean>(SysUtils.DeleteFile(Root + '/build')).ToBe(True);
   ForceDirectories(Root + '/build');
   WriteRawFileText(Root + '/build/main.pas', Original);
   Refuse(['init', '--from', 'src/main.pas', '--adopt']);
   Refuse(['init', '--force', '--from', 'src/main.pas']);
   Refuse(['init', '--from', 'src/missing.pas']);
   Refuse(['init', '--from', 'src/name.txt']);
+  Refuse(['init', '--from', 'src/part.pas']);
+  WriteRawFileText(Root + '/src/part.pas', 'program');
+  Refuse(['init', '--from', 'src/part.pas']);
+  WriteRawFileText(Root + '/src/part.pas', 'program ;');
+  Refuse(['init', '--from', 'src/part.pas']);
+  WriteRawFileText(Root + '/src/part.pas', '&program name;');
+  Refuse(['init', '--from', 'src/part.pas']);
+  WriteRawFileText(Root + '/src/part.pas', 'program name(input, );');
   Refuse(['init', '--from', 'src/part.pas']);
   Refuse(['init', '--from', 'src/../src/main.pas']);
   Refuse(['init', '--from', Entry]);
@@ -887,6 +899,16 @@ begin
   Refuse(['init', '--from', 'alias.pas']);
 end;
 
+{$IF defined(INSTALL_TESTING) and defined(UNIX)}
+procedure CompeteForManifest(const APath: string; const AStage: TLWPTScaffoldStage);
+begin
+  if (AStage <> ssReserved) or (Pos('.init', ExtractFileName(APath)) <> 1) then Exit;
+  if FileExists(MANIFEST_FILE) then
+    raise Exception.Create('a reader saw a partial manifest');
+  WriteRawFileText(MANIFEST_FILE, 'other writer');
+end;
+{$ENDIF}
+
 procedure TInitCommand.TestFromPreservesState;
 const
   Original = #$EF#$BB#$BF'(* header *)'#13#10'{$mode objfpc}'#13#10
@@ -894,6 +916,10 @@ const
 var
   Root, Entry, Manifest, Ignore: string;
   R: TLwptResult;
+  {$IF defined(INSTALL_TESTING) and defined(UNIX)}
+  Prior: string;
+  Refused: Boolean;
+  {$ENDIF}
 begin
   Root := ExtractFileDir(FScratch) + '/from-preserve';
   Entry := Root + '/my sources/cli.pas';
@@ -923,6 +949,52 @@ begin
   Expect<string>(ReadRawFileText(Entry)).ToBe(Original);
   Expect<string>(ReadRawFileText(Root + '/' + MANIFEST_FILE)).ToBe(Manifest);
   Expect<string>(ReadRawFileText(Root + '/.gitignore')).ToBe(Ignore);
+
+  { The compiler, not init, diagnoses the rest of the source. }
+  Root := ExtractFileDir(FScratch) + '/from-header';
+  Entry := Root + '/cli.pas';
+  ForceDirectories(Root);
+  WriteRawFileText(Entry, 'PROGRAM Example(input, output); begin {');
+  R := RunLwpt(['init', '--from', 'cli.pas'], Root);
+  if R.ExitCode <> 0 then Fail(R.Stderr);
+
+  {$IF defined(INSTALL_TESTING) and defined(UNIX)}
+  Root := ExtractFileDir(FScratch) + '/from-editor';
+  ForceDirectories(Root);
+  InterruptedPath := Root + '/cli.pas';
+  WriteRawFileText(InterruptedPath, Original);
+  WriteRawFileText(Root + '/.gitignore', 'keep');
+  Prior := GetCurrentDir;
+  try
+    SetCurrentDir(Root);
+    Refused := False;
+    ScaffoldTestHook := SaveDuringCheck;
+    try
+      CmdInitFrom('cli.pas');
+    except
+      on E: EManifestError do Refused := Pos('changed', E.Message) > 0;
+    end;
+    Expect<Boolean>(Refused).ToBe(True);
+    Expect<string>(ReadRawFileText(InterruptedPath)).ToBe('editor saved');
+    Expect<string>(ReadRawFileText('.gitignore')).ToBe('keep');
+    Expect<Boolean>(FileExists(MANIFEST_FILE)).ToBe(False);
+    Refused := False;
+    ScaffoldTestHook := CompeteForManifest;
+    WriteRawFileText(InterruptedPath, Original);
+    try
+      CmdInitFrom('cli.pas');
+    except
+      on E: EManifestError do Refused := Pos('cannot create', E.Message) > 0;
+    end;
+    Expect<Boolean>(Refused).ToBe(True);
+    Expect<string>(ReadRawFileText(MANIFEST_FILE)).ToBe('other writer');
+    Expect<string>(ReadRawFileText('.gitignore')).ToBe('keep');
+    Expect<string>(ReadRawFileText(InterruptedPath)).ToBe(Original);
+  finally
+    ScaffoldTestHook := nil;
+    SetCurrentDir(Prior);
+  end;
+  {$ENDIF}
 end;
 
 procedure TInitCommand.TestAdoptPreservesManifestAndAddsMissingScaffold;

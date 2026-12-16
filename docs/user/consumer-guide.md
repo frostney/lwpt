@@ -50,8 +50,8 @@ Linked paths and parent traversal are refused.
 
 The new package uses the directory name when valid. The source directory
 becomes the unit search path. The filename stem names the build entry and
-its output under `build/`. For a stem outside the package-name grammar,
-LWPT uses `app`. Edit the manifest to add other unit paths, GUI settings
+its output under `build/`. For a stem starting with `-` or outside
+the package-name grammar, LWPT uses `app`. Edit the manifest to add other unit paths, GUI settings
 or compiler-specific flags. Initialization only checks the declaration.
 The first build checks the rest of the source.
 
