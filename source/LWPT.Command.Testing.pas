@@ -2120,6 +2120,7 @@ begin
         ResolveBuildSessionsRoot(ProjectRoot, ResolveSessionsDir(Man),
           GetCurrentDir));
       try
+        CompilerDriver.SessionRoot := Session.SessionRoot;
         if not AInventory then
           CompilerDriver.ProbeLogger := Session.WriteCompilerProbeLog;
         TestTarget := CompilerDriver.DefaultTarget;
@@ -2133,7 +2134,7 @@ begin
         begin
           WriteLn('test session: ', Session.SessionID, ' (',
             Session.SessionReference, ')');
-          RunHooks('pretest', Man.PreTest, ProjectRoot, ResolveTmpDir(Man));
+          RunHooks('pretest', Man.PreTest, ProjectRoot, ResolveTmpDir(Man), Session.SessionRoot);
         end;
 
     ModulesRoot := ResolveModulesDir(Man);
@@ -2176,7 +2177,7 @@ begin
           WriteLn('no *.Test.pas files found');
         Result := 0;
         if not AInventory then
-          RunHooks('posttest', Man.PostTest, ProjectRoot, ResolveTmpDir(Man));
+          RunHooks('posttest', Man.PostTest, ProjectRoot, ResolveTmpDir(Man), Session.SessionRoot);
         Session.Finish(True);
         Exit;
       end;
@@ -2193,7 +2194,7 @@ begin
         { Mirror the other exit paths: posttest cleanup/reporting hooks
           run even when the scheduler never starts. }
         if not AInventory then
-          RunHooks('posttest', Man.PostTest, ProjectRoot, ResolveTmpDir(Man));
+          RunHooks('posttest', Man.PostTest, ProjectRoot, ResolveTmpDir(Man), Session.SessionRoot);
         Session.Finish(False, 'test staging key collision');
         Exit;
       end;
@@ -2283,7 +2284,7 @@ begin
         Result := 0
       else
         Result := 1;
-    if not AInventory then RunHooks('posttest', Man.PostTest, ProjectRoot, ResolveTmpDir(Man));
+    if not AInventory then RunHooks('posttest', Man.PostTest, ProjectRoot, ResolveTmpDir(Man), Session.SessionRoot);
     Session.Finish(Result = 0, IntToStr(Failed) + ' failed, '
       + IntToStr(CompileFailed) + ' did not compile, '
       + IntToStr(Cancelled) + ' cancelled' + RunVoidSummary(Voided,

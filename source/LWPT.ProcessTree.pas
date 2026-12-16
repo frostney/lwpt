@@ -9,6 +9,7 @@ unit LWPT.ProcessTree;
 interface
 
 uses
+  Classes,
   Process,
   SysUtils,
 
@@ -90,6 +91,9 @@ type
     procedure Terminate;
   end;
 
+{ Replace all inherited occurrences using platform name comparison. }
+procedure SetProcessEnvironmentEntry(const AEnvironment: TStrings;
+  const AName, AValue: string);
 procedure InstallProcessTreeSignalForwarding;
 { Makes every later managed tree install signal forwarding immediately before
   it spawns, if nothing has installed it yet, so a command that starts a
@@ -218,11 +222,10 @@ implementation
 
 uses
   {$IFDEF UNIX}
-  BaseUnix,
+  BaseUnix
   {$ENDIF}
-  Classes
   {$IFDEF MSWINDOWS}
-  , Windows
+  Windows
   {$ENDIF};
 
 {$if not declared(FD_CLOEXEC)}
