@@ -114,7 +114,7 @@ var
   Child: TProcess;
   Value: UnicodeString;
   Bytes: RawByteString;
-  Stdout, Stderr: string;
+  Entry, Stdout, Stderr: string;
   Code: Integer;
 begin
   WriteTextFile(ARoot + '/src/main.pas',
@@ -135,13 +135,10 @@ begin
     {$WARN SYMBOL_DEPRECATED OFF}
     Child.CommandLine := Bytes;
     {$POP}
-    if not SetEnvironmentVariableW('RUN_WIDE_VALUE', PWideChar(Value)) then
-      RaiseLastOSError;
-    try
-      ExecuteOwnedChild(Child);
-    finally
-      SetEnvironmentVariableW('RUN_WIDE_VALUE', nil);
-    end;
+    Bytes := UTF8Encode('RUN_WIDE_VALUE=' + Value);
+    Entry := Bytes;
+    ConfigureLwptChildEnvironment(Child, [Entry]);
+    ExecuteOwnedChild(Child);
     Code := FinishChild(Child, Stdout, Stderr, 30000, 'wide arguments');
     if Code <> 0 then
       raise Exception.CreateFmt('wide argument child exited %d %s', [Code, Stdout + Stderr]);
