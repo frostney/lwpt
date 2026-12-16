@@ -5,7 +5,7 @@ import { optionSearch } from '../app/option-search.ts'
 
 const guide = { title: 'Build system', url: '/docs/user/build-system/',
   content: 'Use test --report output.json and --watch to repeat.' }
-const other = { title: 'Reports', url: '/docs/contributor/testing/', content: 'test --report' }
+const other = { title: 'Reports', url: '/docs/contributor/compatibility/', content: 'test --report' }
 const notes = Array.from({ length: 12 }, (_, i) => ({
   title: 'Test report', url: '/docs/adr/' + i + '/', content: 'Test report from the next build',
 }))
@@ -26,8 +26,15 @@ test('match whole options, including several in one query', async () => {
   const partial = { title: 'Watch reports', url: '/docs/user/other/',
     content: 'test --watch --report-format' }
   const indexes = [partial, other, guide]
-  for (const query of ['--REPORT', '--report=log.json', 'test --watch --report'])
+  for (const query of ['--REPORT', '--report=log.json', 'test --watch --report', 'test --report --watch'])
     assert.equal((await results(query, indexes))[0], guide.url)
+})
+
+test('filenames with double hyphens do not add options', async () => {
+  for (const query of ['test --report test--output.json', 'test --report=ci--tests.json'])
+    assert.equal((await results(query, [...notes, guide]))[0], guide.url)
+  for (const word of ['test--report', 'logs/--report', '--report_file'])
+    assert.equal(optionSearch(word), undefined)
 })
 
 test('ordinary words and unknown options keep the standard ranking', async () => {

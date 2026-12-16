@@ -1,14 +1,16 @@
-import type { useStaticSearch } from 'fumadocs-core/search/client'
-
-type SearchOptions = NonNullable<Parameters<typeof useStaticSearch>[0]>['search']
+import type { StaticOptions } from 'fumadocs-core/search/client'
 
 function options(text: string) {
-  return new Set(text.match(/--[a-z][a-z0-9-]*/gi)?.map(flag => flag.toLowerCase()))
+  // A pasted argument can itself contain double hyphens (test--output.json).
+  const flags = new Set<string>()
+  for (const [, flag] of text.matchAll(/(?:^|[\s([{"'`,|])(--[a-z][a-z0-9-]*)(?![\w-])/gi))
+    flags.add(flag.toLowerCase())
+  return flags
 }
 
 // Full-text search drops the dashes, so ordinary words like "from" can
 // displace every example of --from before the result limit is applied.
-export function optionSearch(query: string): SearchOptions {
+export function optionSearch(query: string): StaticOptions['search'] {
   const wanted = [...options(query)]
   if (!wanted.length) return
 
