@@ -188,6 +188,8 @@ type
     FPackageIndexKeys: array of string;
     FPackageIndexes: array of TLWPTRegistryPackageIndex;
     FPackageIndexReferences: array of IInterface;
+    procedure Reconfigure(const AConfig: TLWPTRegistryConfig);
+    procedure RequireCurrentBaseURL;
     constructor CreateCandidate(const ARoot: string; const AConfig: TLWPTRegistryConfig);
     procedure CheckOrigin(const AState: TLWPTRegistryState;
       const ACheckpoint, ASignature: TBytes; const AArchives: Boolean;
@@ -204,7 +206,8 @@ type
     procedure VerifyState(const AState: TLWPTRegistryState;
       AProgress: TSHA256Progress; out ACheckpointDigest,
       ASignatureDigest: string); overload;
-    procedure RecoverDerivedState(const AState: TLWPTRegistryState);
+    procedure RecoverDerivedState(const AState: TLWPTRegistryState;
+      AProgress: TSHA256Progress = nil);
     procedure LoadHead(const AState: TLWPTRegistryState; const AName,
       AVersion: string; ARecords, AVersionEntries: TStringList;
       out AActiveHash, AActiveText: string);
@@ -246,7 +249,7 @@ type
     { False only before a mirror's first activation. }
     function HasAcceptedState: Boolean;
     function VerifyOriginRestore(AProgress: TSHA256Progress = nil): TLWPTRegistryState;
-    constructor Create(const ARoot: string); virtual;
+    constructor Create(const ARoot: string; AProgress: TSHA256Progress = nil); virtual;
     destructor Destroy; override;
     { Snapshot, record, and object membership of an accepted head, verified
       once and shared by every view of that head. }
@@ -256,7 +259,7 @@ type
     class function Initialize(const ARoot: string;
       const ARequested: TLWPTRegistryConfig;
       const APublishedAt: string): TLWPTRegistryStore;
-    procedure Recover; virtual;
+    procedure Recover(AProgress: TSHA256Progress = nil); virtual;
     procedure EnsureFreshCheckpoint(const ANow: string;
       AProgress: TSHA256Progress = nil); virtual;
     procedure DescribeResource(const ARelative: string; out APath: string;
@@ -1771,11 +1774,11 @@ begin
   FConfig := AConfig;
 end;
 
-constructor TLWPTRegistryStore.Create(const ARoot: string);
+constructor TLWPTRegistryStore.Create(const ARoot: string; AProgress: TSHA256Progress);
 begin
   CreateCandidate(ARoot, Default(TLWPTRegistryConfig));
   FConfig := LoadRegistryConfiguration(FRoot);
-  Recover;
+  Recover(AProgress);
 end;
 
 destructor TLWPTRegistryStore.Destroy;
@@ -1940,6 +1943,56 @@ begin
   end;
 end;
 
+procedure TLWPTRegistryStore.RequireCurrentBaseURL;
+begin
+  { A producer may have opened the store before an operator moved it.
+    Check under the publication guard before signing the next head. }
+  if LoadRegistryConfiguration(FRoot).BaseURL <> FConfig.BaseURL then
+    raise ELWPTRegistryError.CreateStable('configuration_changed',
+      'the registry base URL changed, reopen the store before writing');
+end;
+
+procedure TLWPTRegistryStore.Reconfigure(const AConfig: TLWPTRegistryConfig);
+var
+  Coordinator: TLWPTProducerLeaseCoordinator;
+  Guard: TObject;
+  State: TLWPTRegistryState;
+  Candidate: TLWPTRegistryStore;
+begin
+  if FConfig.Role = rrMirror then
+  begin
+    AtomicWriteBytes(RootPath(CONFIG_FILE), TmpRoot, Bytes(ConfigDocument(AConfig)));
+    Exit;
+  end;
+  Coordinator := TLWPTProducerLeaseCoordinator.Create(RootPath('locks'));
+  Guard := nil;
+  try
+    Guard := Coordinator.TryAcquireGuard(REGISTRY_PUBLICATION_LEASE);
+    if not Assigned(Guard) then
+      raise ELWPTRegistryError.CreateStable('publication_locked',
+        'retry reconfiguration after the current publication finishes');
+    RequireCurrentBaseURL;
+    { The advertised URL contributes to each client's proof budget.
+      Exclude publication from the state read through config replacement. }
+    if AConfig.BaseURL <> FConfig.BaseURL then
+    begin
+      State := LoadCurrentState;
+      Candidate := TLWPTRegistryStore.CreateCandidate(FRoot, AConfig);
+      try
+        Candidate.CheckOrigin(State,
+          LoadResource(State.CheckpointPath, nil, MAX_REGISTRY_CONTROL_DOCUMENT_BYTES),
+          LoadResource(State.SignaturePath, nil, MAX_REGISTRY_CONTROL_DOCUMENT_BYTES), False);
+      finally
+        Candidate.Free;
+      end;
+    end;
+    AtomicWriteBytes(RootPath(CONFIG_FILE), TmpRoot, Bytes(ConfigDocument(AConfig)));
+  finally
+    Guard.Free;
+    Coordinator.Free;
+  end;
+end;
+
 class function TLWPTRegistryStore.Initialize(const ARoot: string;
   const ARequested: TLWPTRegistryConfig;
   const APublishedAt: string): TLWPTRegistryStore;
@@ -2023,22 +2076,7 @@ begin
           raise ELWPTRegistryError.CreateStable('identity_conflict',
             'initialized registry role and pinned root cannot be changed');
         ValidateRegistryConfiguration(Config);
-        { The advertised URL contributes to each client's proof budget.
-          Check the current head with the proposed URL before replacing it. }
-        if (Config.Role = rrOrigin) and (Config.BaseURL <> Existing.Config.BaseURL) then
-        begin
-          Candidate := TLWPTRegistryStore.CreateCandidate(RootDir, Config);
-          try
-            State := Existing.LoadCurrentState;
-            Candidate.CheckOrigin(State,
-              Existing.LoadResource(State.CheckpointPath, nil, MAX_REGISTRY_CONTROL_DOCUMENT_BYTES),
-              Existing.LoadResource(State.SignaturePath, nil, MAX_REGISTRY_CONTROL_DOCUMENT_BYTES), False);
-          finally
-            Candidate.Free;
-          end;
-        end;
-        AtomicWriteBytes(Existing.RootPath(CONFIG_FILE), Existing.TmpRoot,
-          Bytes(ConfigDocument(Config)));
+        Existing.Reconfigure(Config);
       finally
         Existing.Free;
       end;
@@ -2254,14 +2292,14 @@ begin
 end;
 
 procedure TLWPTRegistryStore.RecoverDerivedState(
-  const AState: TLWPTRegistryState);
+  const AState: TLWPTRegistryState; AProgress: TSHA256Progress);
 var
   ActiveIndexFiles, ActiveNames, Records, Versions: TStringList;
   Entry, FileName, Name, RecordHash, RecordText, Version: string;
   Index: Integer;
   Search: TSearchRec;
   Rotation: TLWPTUntrustedRegistryRotation;
-  Sequence: Int64;
+  Sequence, DocumentLimit: Int64;
   procedure RemoveFutureRotationFile(const AName: string);
   begin
     if FileExists(RootPath('rotations/' + AName))
@@ -2269,8 +2307,10 @@ var
       raise ELWPTRegistryError.CreateStable('recovery_failed', 'could not remove an uncommitted rotation');
   end;
 begin
+  DocumentLimit := DefaultRegistryVerificationLimits.DocumentBytes;
   Records := ReadSnapshotRecords(Text(LoadResource('snapshots/sha256/'
-    + Copy(AState.SnapshotHash, Length('sha256:') + 1, MaxInt) + '.toml')));
+    + Copy(AState.SnapshotHash, Length('sha256:') + 1, MaxInt) + '.toml',
+    AProgress, DocumentLimit, True)));
   ActiveNames := TStringList.Create;
   ActiveNames.Sorted := True;
   ActiveNames.Duplicates := dupIgnore;
@@ -2285,7 +2325,8 @@ begin
         raise ELWPTRegistryError.CreateStable('state_corrupt',
           'snapshot contains an invalid record hash');
       RecordText := Text(LoadResource('records/sha256/'
-        + Copy(RecordHash, Length('sha256:') + 1, MaxInt) + '.toml'));
+        + Copy(RecordHash, Length('sha256:') + 1, MaxInt) + '.toml',
+        AProgress, DocumentLimit, True));
       if SHA256BytesPrefixed(Bytes(RecordText)) <> RecordHash then
         raise ELWPTRegistryError.CreateStable('record_hash_mismatch',
           'active package record bytes do not match their path');
@@ -2305,6 +2346,7 @@ begin
     ForceDirectories(RootPath('indexes/sha256'));
     for Index := 0 to ActiveNames.Count - 1 do
     begin
+      if Assigned(AProgress) then AProgress;
       Versions := TStringList(ActiveNames.Objects[Index]);
       Entry := VersionIndexDocument(FConfig.Identity, ActiveNames[Index],
         Versions);
@@ -2319,6 +2361,7 @@ begin
     if SysUtils.FindFirst(RootPath('indexes/*.toml'), faAnyFile, Search) = 0 then
     try
       repeat
+        if Assigned(AProgress) then AProgress;
         if not SysUtils.DeleteFile(RootPath('indexes/' + Search.Name)) then
           raise ELWPTRegistryError.CreateStable('recovery_failed',
             'could not remove an index from the non-portable layout');
@@ -2329,6 +2372,7 @@ begin
     if SysUtils.FindFirst(RootPath('indexes/sha256/*.toml'), faAnyFile, Search) = 0 then
     try
       repeat
+        if Assigned(AProgress) then AProgress;
         if ActiveIndexFiles.IndexOf(Search.Name) < 0 then
           if not SysUtils.DeleteFile(RootPath('indexes/sha256/'
             + Search.Name)) then
@@ -2341,6 +2385,7 @@ begin
     if SysUtils.FindFirst(RootPath('checkpoints/*.toml'), faAnyFile, Search) = 0 then
     try
       repeat
+        if Assigned(AProgress) then AProgress;
         FileName := Search.Name;
         if EndsStr('.sig.toml', FileName) then
           Name := Copy(FileName, 1, Length(FileName) - Length('.sig.toml'))
@@ -2356,11 +2401,12 @@ begin
     if SysUtils.FindFirst(RootPath('rotations/*.toml'), faAnyFile, Search) = 0 then
     try
       repeat
+        if Assigned(AProgress) then AProgress;
         Name := ChangeFileExt(Search.Name, '');
         if not TryStrToInt64(Name, Sequence) or (Sequence < 2)
           or (IntToStr(Sequence) <> Name) or (QWord(Sequence) <= AState.Sequence) then Continue;
         Rotation := InspectRegistryRotation(LoadResource('rotations/' + Search.Name,
-          nil, MAX_REGISTRY_CONTROL_DOCUMENT_BYTES));
+          AProgress, MAX_REGISTRY_CONTROL_DOCUMENT_BYTES));
         if (Rotation.Origin <> FConfig.Identity) or (Rotation.EffectiveSequence <> Sequence) then
           raise ELWPTRegistryError.CreateStable('recovery_failed', 'uncommitted rotation identity mismatch');
         RemoveFutureRotationFile(Name + '.old.sig.toml');
@@ -2377,7 +2423,7 @@ begin
   end;
 end;
 
-procedure TLWPTRegistryStore.Recover;
+procedure TLWPTRegistryStore.Recover(AProgress: TSHA256Progress);
 var
   State: TLWPTRegistryState;
   Coordinator: TLWPTProducerLeaseCoordinator;
@@ -2386,8 +2432,8 @@ var
   BarrierStartedAt: QWord;
   {$ENDIF}
 begin
-  State := ReadCurrentState;
-  VerifyState(State);
+  State := ReadCurrentState(AProgress);
+  VerifyState(State, AProgress);
   {$IFDEF REGISTRY_TESTING}
   if RegistryRecoveryReadyPathForTesting <> '' then
   begin
@@ -2413,12 +2459,12 @@ begin
       { Publication can advance after the optimistic startup check and before
         this lease is acquired. Recovery must derive and prune only from the
         state made authoritative while publication is excluded. }
-      State := ReadCurrentState;
-      VerifyState(State);
+      State := ReadCurrentState(AProgress);
+      VerifyState(State, AProgress);
       if DirectoryExists(TmpRoot) then WipeDir(TmpRoot);
       ForceDirectories(TmpRoot);
       SweepIncoming(True, False);
-      RecoverDerivedState(State);
+      RecoverDerivedState(State, AProgress);
     end;
   finally
     Lease.Free;
@@ -2977,6 +3023,7 @@ begin
         'checkpoint expiry is not canonical UTC');
     if ExpiresDate > IncHour(NowDate,
       CHECKPOINT_RENEWAL_THRESHOLD_HOURS) then Exit;
+    RequireCurrentBaseURL;
     KeyID := StringValue(CheckpointText, 'key_id');
     SeedBytes := LoadSeed(KeyID, AProgress);
     try
@@ -3054,6 +3101,7 @@ begin
     if Lease = nil then
       raise ELWPTRegistryError.CreateStable('publication_locked', 'another publication owns the origin');
     SweepIncoming(True, False);
+    RequireCurrentBaseURL;
     State := ReadCurrentState;
     VerifyState(State);
     KeyID := StringValue(Text(LoadResource(State.CheckpointPath)), 'key_id');
@@ -3383,6 +3431,7 @@ begin
     if DirectoryExists(TmpRoot) then WipeDir(TmpRoot);
     ForceDirectories(TmpRoot);
     SweepIncoming(True, False);
+    RequireCurrentBaseURL;
     State := ReadCurrentState;
     VerifyState(State);
     RecoverDerivedState(State);
@@ -3478,6 +3527,7 @@ begin
     if not Incoming.Sweep then
       raise ELWPTRegistryBusy.CreateStable('temporary_failure',
         'the upload staging guard is busy');
+    RequireCurrentBaseURL;
     State := ReadCurrentState;
     VerifyState(State);
     RecoverDerivedState(State);
@@ -3564,6 +3614,7 @@ begin
     if not Incoming.Sweep then
       raise ELWPTRegistryBusy.CreateStable('temporary_failure',
         'the upload staging guard is busy');
+    RequireCurrentBaseURL;
     State := ReadCurrentState;
     VerifyState(State);
     RecoverDerivedState(State);

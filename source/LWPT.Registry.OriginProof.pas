@@ -67,7 +67,7 @@ begin
     Last := StrToInt64(FSequences[FOffset - 1]);
     Cursor := RegistryRotationCursor(Identity, 0, Last);
   end;
-  if APath <> 'rotations' + RegistryRotationQuery(0, RegistryRotationPageLimit, Cursor) then
+  if APath <> RegistryRotationsRoute + RegistryRotationQuery(0, RegistryRotationPageLimit, Cursor) then
     raise ELWPTRegistryError.CreateStable('rotation_chain_invalid',
       'unexpected request for a local rotation page');
   Result := RegistryRotationPageBody(FStore.Config, FSequences,
@@ -78,32 +78,31 @@ end;
 
 function TLWPTOriginAcquisition.Fetch(const AURL, AMediaType: string;
   const AMaximumBytes: Int64): TBytes;
-const
-  KeyPrefix = 'keys/';
-  KeySuffix = '.toml';
 var
   Path, KeyID: string;
 begin
   if Assigned(FProgress) then FProgress;
-  if AURL = Contact + '/.well-known/' + PROGRAM_NAME + '-registry' then
+  if AURL = Contact + RegistryDiscoveryRoute then
     Exit(RegistryDiscoveryBody(FStore.Config));
-  if not StartsStr(Contact + '/v1/', AURL) then
+  if not StartsStr(Contact + RegistryAPIPrefix, AURL) then
     raise ELWPTRegistryError.CreateStable('registry_discovery_scope_mismatch',
       'unexpected origin document request');
-  Path := Copy(AURL, Length(Contact + '/v1/') + 1, MaxInt);
+  Path := Copy(AURL, Length(Contact) + 1, MaxInt);
   { Publication adds fields to capabilities. Reserve room for that larger
     document even when the origin currently has no publication tokens. }
-  if Path = 'capabilities' then Exit(RegistryCapabilitiesBody(True));
-  if Path = 'checkpoints/latest.toml' then Exit(FCheckpoint);
-  if Path = 'checkpoints/latest.sig.toml' then Exit(FSignature);
-  if StartsStr('rotations?', Path) then Exit(RotationPage(Path));
-  if StartsStr(KeyPrefix, Path) and EndsStr(KeySuffix, Path) then
+  if Path = RegistryCapabilitiesRoute then Exit(RegistryCapabilitiesBody(True));
+  if Path = RegistryCheckpointRoute then Exit(FCheckpoint);
+  if Path = RegistrySignatureRoute then Exit(FSignature);
+  if StartsStr(RegistryRotationsRoute + '?', Path) then Exit(RotationPage(Path));
+  if StartsStr(RegistryKeyPrefix, Path) and EndsStr(RegistryKeySuffix, Path) then
   begin
-    KeyID := Copy(Path, Length(KeyPrefix) + 1,
-      Length(Path) - Length(KeyPrefix) - Length(KeySuffix));
+    KeyID := Copy(Path, Length(RegistryKeyPrefix) + 1,
+      Length(Path) - Length(RegistryKeyPrefix) - Length(RegistryKeySuffix));
     Path := RegistryKeyStoragePath(KeyID);
   end
-  else if not StartsStr('rotations/', Path) then
+  else if StartsStr(RegistryRotationsRoute + '/', Path) then
+    Path := Copy(Path, Length(RegistryAPIPrefix) + 1, MaxInt)
+  else
     raise ELWPTRegistryError.CreateStable('registry_discovery_scope_mismatch',
       'unexpected origin resource');
   Result := FStore.LoadResource(Path, FProgress, AMaximumBytes, True);

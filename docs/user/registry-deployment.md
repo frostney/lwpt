@@ -379,10 +379,12 @@ removed. Any of these produces a restorable copy:
 
 **Restore.** Restore to a separate volume owned by UID 10001. Preserve
 permissions and keep the restored service offline while you check it.
-Set the final listener and advertised base URL using the
-[reconfiguration steps](#run-an-origin-with-direct-tls) before verification.
-The URL affects the size of the proof a client must read. An origin checks
-that the current proof fits before saving a new URL.
+If the listener or advertised base URL will change, run only the
+one-off `registry init` step from
+[reconfiguration](#run-an-origin-with-direct-tls) on the restored volume.
+Leave the serving container stopped. The URL affects the size of the proof
+a client must read. An origin checks that the current proof fits before
+saving a new URL. Reopen any local writer after reconfiguration.
 
 ```bash
 lwpt registry verify --full --data-dir /var/lib/lwpt-registry
@@ -392,19 +394,23 @@ lwpt registry verify --full --data-dir /var/lib/lwpt-registry
    the complete client proof and reads every referenced archive, including
    yanked versions. A synchronized mirror performs its usual proof and
    archive checks. A mirror with no accepted checkpoint fails this check.
-   Progress goes to stderr unless you pass `--silent`. If an archive is
-   missing (`state_missing`) or differs (`object_hash_mismatch`), recover
+   Progress goes to stderr. Use ordinary output for this procedure.
+   `--silent` hides the status fields and the marker as well as progress.
+   Automation using that option can check the exit status.
+   If an archive is missing (`state_missing`) or differs (`object_hash_mismatch`), recover
    the reported digest from a consistent backup and repeat the check.
    A `proof_limit_exceeded` error means the proof exceeds the client's
    budget. Check the advertised URL and the size of the registry history.
 2. Compare the reported origin and sequence with your independent record.
    Check the public key pin and recover the signing material, TLS identity
-   and password where applicable. An expired checkpoint can pass the
-   restore check. Allow the origin to renew it or sync the mirror and
-   check freshness before routing clients to it.
-3. Export the configuration again and start the service. Startup verifies
-   the active state, reclaims staging and rebuilds indexes. If you change
-   the configuration again, repeat the full check before routing clients.
+   and password where applicable. An expired checkpoint can pass this check.
+3. Export the final configuration and start the service with client traffic
+   still blocked. On an origin, request `/v1/checkpoints/latest.toml` under
+   the configured base URL. This allows renewal. Confirm the returned
+   checkpoint has the expected identity and sequence and a future `expires_at`.
+   On a mirror, [sync and verify](#mirrors) and require `freshness = "fresh"`.
+4. Admit client traffic only after those checks pass. If the configuration
+   changes again, repeat the offline and online checks.
 
 Use `lwpt registry verify --data-dir <dir>` for routine origin status.
 It checks the current state and lists token metadata without reading all

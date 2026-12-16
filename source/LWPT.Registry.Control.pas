@@ -11,7 +11,20 @@ uses
   Classes,
   SysUtils,
 
+  LWPT.Core,
   LWPT.Registry.Store;
+
+const
+  RegistryDiscoveryRoute = '/.well-known/' + PROGRAM_NAME + '-registry';
+  RegistryAPIPath = '/v1';
+  RegistryAPIPrefix = RegistryAPIPath + '/';
+  RegistryCapabilitiesRoute = RegistryAPIPrefix + 'capabilities';
+  RegistryCheckpointRoute = RegistryAPIPrefix + 'checkpoints/latest.toml';
+  RegistrySignatureRoute = RegistryAPIPrefix + 'checkpoints/latest.sig.toml';
+  RegistryRotationsRoute = RegistryAPIPrefix + 'rotations';
+  RegistryKeysPath = '/keys/';
+  RegistryKeyPrefix = RegistryAPIPath + RegistryKeysPath;
+  RegistryKeySuffix = '.toml';
 
 function RegistryRotationQuery(const AAfter, ALimit: Int64;
   const ACursor: string): string;
@@ -25,7 +38,6 @@ function RegistryRotationPageBody(const AConfig: TLWPTRegistryConfig;
 implementation
 
 uses
-  LWPT.Core,
   LWPT.Registry.Verification;
 
 function RegistryRotationQuery(const AAfter, ALimit: Int64;
@@ -51,10 +63,10 @@ begin
       + 'origin = "' + AConfig.Identity + '"' + #10
       + 'base_url = "' + AConfig.BaseURL + '"' + #10
       + 'role = "' + RoleName + '"' + #10 + 'api = "' + AConfig.BaseURL
-      + '/v1"' + #10 + 'capabilities = "' + AConfig.BaseURL
-      + '/v1/capabilities"' + #10 + 'checkpoint = "'
-      + AConfig.BaseURL + '/v1/checkpoints/latest.toml"' + #10
-      + 'rotations = "' + AConfig.BaseURL + '/v1/rotations"' + #10);
+      + RegistryAPIPath + '"' + #10 + 'capabilities = "' + AConfig.BaseURL
+      + RegistryCapabilitiesRoute + '"' + #10 + 'checkpoint = "'
+      + AConfig.BaseURL + RegistryCheckpointRoute + '"' + #10
+      + 'rotations = "' + AConfig.BaseURL + RegistryRotationsRoute + '"' + #10);
 end;
 
 function RegistryCapabilitiesBody(const APublication: Boolean): TBytes;
@@ -116,7 +128,7 @@ begin
       Break;
     end;
     if Count > 0 then Body := Body + ', ';
-    Prefix := AConfig.BaseURL + '/v1/';
+    Prefix := AConfig.BaseURL + RegistryAPIPrefix;
     Body := Body + '{ effective_sequence = ' + Entry
       + ', rotation = ' + RegistryTOMLQuote(Prefix + RegistryRotationPath(Sequence,
         RegistryRotationDocumentSuffix))

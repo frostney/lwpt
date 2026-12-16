@@ -69,7 +69,7 @@ type
     {$ENDIF}
   public
     destructor Destroy; override;
-    procedure Recover; override;
+    procedure Recover(AProgress: TSHA256Progress = nil); override;
     function LoadCurrentState(AProgress: TSHA256Progress = nil): TLWPTRegistryState; override;
     { Reuses one verified generation while the accepted state bytes are
       unchanged. At most one verification runs per store at a time. }
@@ -115,7 +115,6 @@ procedure RegistryMirrorRetainForTesting(AMirror: TLWPTRegistryMirror;
 implementation
 
 uses
-  Generics.Collections,
   StrUtils,
 
   HTTPClient,
@@ -498,7 +497,7 @@ end;
 procedure TLWPTRegistryMirror.TransferArchives(const AAPI: string;
   const APackages: TLWPTRegistryPackageArray);
 var
-  Sizes: TDictionary<string, Int64>;
+  Archives: TLWPTArchiveIndexes;
   Missing: TLWPTRegistryPackageArray;
   Package: TLWPTRegistryPackage;
   Workers: array[0..MaximumMirrorArchiveWorkers - 1] of TLWPTMirrorArchiveWorker;
@@ -510,50 +509,34 @@ begin
   {$IFDEF REGISTRY_TESTING}
   FTransferStats := Default(TRegistryMirrorTransferStats);
   {$ENDIF}
-  Sizes := TDictionary<string, Int64>.Create;
-  try
-    { Validate the complete authenticated plan before any archive request.
-      The same bytes may serve several records, but their size cannot differ. }
-    for Package in APackages do
+  Archives := DistinctRegistryArchives(APackages, CheckSynchronizationDeadline);
+  for I in Archives do
+    if (APackages[I].ArchiveSize < 0) or (APackages[I].ArchiveSize > RegistryMaximumMirrorArchiveBytes) then
+      raise ELWPTRegistryError.CreateStable('mirror_archive_limit_exceeded',
+        'archive exceeds the bounded whole-body transfer limit');
+  SetLength(Missing, Length(Archives));
+  Count := 0;
+  Planned := 0;
+  for I in Archives do
+  begin
+    Package := APackages[I];
+    Path := RootPath(ObjectPath(Package.ArchiveHash));
+    if FileExists(Path) then
     begin
-      if (Package.ArchiveSize < 0) or (Package.ArchiveSize > RegistryMaximumMirrorArchiveBytes) then
-        raise ELWPTRegistryError.CreateStable('mirror_archive_limit_exceeded',
-          'archive exceeds the bounded whole-body transfer limit');
-      if Sizes.TryGetValue(Package.ArchiveHash, PreviousSize) then
-      begin
-        if PreviousSize <> Package.ArchiveSize then
-          raise ELWPTRegistryError.CreateStable('registry_archive_size_conflict',
-            'authenticated records disagree on one archive size');
-      end
-      else Sizes.Add(Package.ArchiveHash, Package.ArchiveSize);
-    end;
-    SetLength(Missing, Sizes.Count);
-    Count := 0;
-    Planned := 0;
-    for Package in APackages do
-      if Sizes.ContainsKey(Package.ArchiveHash) then
-      begin
-        Sizes.Remove(Package.ArchiveHash);
-        Path := RootPath(ObjectPath(Package.ArchiveHash));
-        if FileExists(Path) then
-        begin
-          CheckSynchronizationDeadline;
-          Stream := OpenRegistryFileWithoutFollowingLinks(Path);
-          try
-            VerifyRegistryArtifact(Package, Stream, CheckSynchronizationDeadline);
-          finally
-            Stream.Free;
-          end;
-        end
-        else
-        begin
-          Missing[Count] := Package;
-          Inc(Count);
-          Inc(Planned, Package.ArchiveSize);
-        end;
+      CheckSynchronizationDeadline;
+      Stream := OpenRegistryFileWithoutFollowingLinks(Path);
+      try
+        VerifyRegistryArtifact(Package, Stream, CheckSynchronizationDeadline);
+      finally
+        Stream.Free;
       end;
-  finally
-    Sizes.Free;
+    end
+    else
+    begin
+      Missing[Count] := Package;
+      Inc(Count);
+      Inc(Planned, Package.ArchiveSize);
+    end;
   end;
   { Reserve the complete authenticated plan before the first transfer. }
   Reserve(Planned);
@@ -842,12 +825,12 @@ begin
   end;
 end;
 
-procedure TLWPTRegistryMirror.Recover;
+procedure TLWPTRegistryMirror.Recover(AProgress: TSHA256Progress);
 begin
   ValidateMirrorConfiguration(Config);
   { Verified immutable resources survive interrupted synchronization. There is
     no origin seed, derived publication index, or temporary-directory sweep. }
-  if FileExists(RootPath('state/current.toml')) then LoadCurrentState;
+  if FileExists(RootPath('state/current.toml')) then LoadCurrentState(AProgress);
   MarkAbandonedAttempt;
 end;
 

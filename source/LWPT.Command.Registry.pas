@@ -149,11 +149,12 @@ begin
   Result := 0;
 end;
 
-function OpenRegistryStore(const ADataDirectory: string): TLWPTRegistryStore;
+function OpenRegistryStore(const ADataDirectory: string;
+  AProgress: TSHA256Progress = nil): TLWPTRegistryStore;
 begin
   if LoadRegistryConfiguration(ADataDirectory).Role = rrMirror then
-    Result := TLWPTRegistryMirror.Create(ADataDirectory)
-  else Result := TLWPTRegistryStore.Create(ADataDirectory);
+    Result := TLWPTRegistryMirror.Create(ADataDirectory, AProgress)
+  else Result := TLWPTRegistryStore.Create(ADataDirectory, AProgress);
 end;
 
 function CmdRegistryRotateKey(const ADataDirectory, AExpectedKeyID: string): Integer;
@@ -229,7 +230,7 @@ var
 begin
   Reporter := nil;
   Progress := nil;
-  Store := OpenRegistryStore(ADataDirectory);
+  Store := nil;
   try
     if AFull and not SilentOutputActive then
     begin
@@ -237,6 +238,7 @@ begin
       Reporter.Report;
       Progress := Reporter.Report;
     end;
+    Store := OpenRegistryStore(ADataDirectory, Progress);
     if Store is TLWPTRegistryMirror then
     begin
       if AFull and not Store.HasAcceptedState then

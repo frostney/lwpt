@@ -965,14 +965,14 @@ begin
   APIPath := Copy(Target, Length(Prefix) + 1, MaxInt);
   { Queries are accepted only where the protocol defines them: rotation
     discovery and the package views. }
-  if HasQuery and (APIPath <> '/v1/rotations') and (APIPath <> '/v1/packages')
+  if HasQuery and (APIPath <> RegistryRotationsRoute) and (APIPath <> '/v1/packages')
     and not StartsStr('/v1/packages/', APIPath) then
     Exit(ErrorResponse(400, 'Bad Request', 'invalid_request_target',
       'query is only supported for rotation and package pages'));
   if RegistryPathHasDotSegment(APIPath) or (Pos('%', APIPath) > 0) then
     Exit(ErrorResponse(400, 'Bad Request', 'invalid_request_target',
       'request target is not canonical'));
-  if APIPath = '/.well-known/' + PROGRAM_NAME + '-registry' then
+  if APIPath = RegistryDiscoveryRoute then
   begin
     Result.Status := 200;
     Result.Reason := 'OK';
@@ -986,7 +986,7 @@ begin
     Result.Body := RegistryDiscoveryBody(AStore.Config);
     Exit;
   end;
-  if APIPath = '/v1/capabilities' then
+  if APIPath = RegistryCapabilitiesRoute then
   begin
     Result.Status := 200;
     Result.Reason := 'OK';
@@ -1040,9 +1040,9 @@ begin
   MediaType := '';
   ETag := '';
   Immutable := True;
-  if APIPath = '/v1/rotations' then
+  if APIPath = RegistryRotationsRoute then
     Relative := ''
-  else if StartsStr('/v1/rotations/', APIPath) then
+  else if StartsStr(RegistryRotationsRoute + '/', APIPath) then
   begin
     Relative := Copy(APIPath, Length('/v1/') + 1, MaxInt);
     Name := Copy(Relative, Length('rotations/') + 1, MaxInt);
@@ -1058,12 +1058,12 @@ begin
       or (IntToStr(Sequence) <> Name) then
       Exit(ErrorResponse(404, 'Not Found', 'not_found', 'registry resource was not found'));
   end
-  else if APIPath = '/v1/checkpoints/latest.toml' then
+  else if APIPath = RegistryCheckpointRoute then
   begin
     MediaType := 'checkpoint';
     Immutable := False;
   end
-  else if APIPath = '/v1/checkpoints/latest.sig.toml' then
+  else if APIPath = RegistrySignatureRoute then
   begin
     MediaType := 'signature';
     Immutable := False;
@@ -1093,11 +1093,11 @@ begin
     else MediaType := 'snapshot';
     ETag := '"sha256:' + Digest + '"';
   end
-  else if StartsStr('/v1/keys/ed25519:', APIPath) then
+  else if StartsStr(RegistryKeyPrefix + 'ed25519:', APIPath) then
   begin
-    KeyID := Copy(APIPath, Length('/v1/keys/') + 1,
-      Length(APIPath) - Length('/v1/keys/') - Length('.toml'));
-    if not EndsStr('.toml', APIPath) or not StartsStr('ed25519:', KeyID)
+    KeyID := Copy(APIPath, Length(RegistryKeyPrefix) + 1,
+      Length(APIPath) - Length(RegistryKeyPrefix) - Length(RegistryKeySuffix));
+    if not EndsStr(RegistryKeySuffix, APIPath) or not StartsStr('ed25519:', KeyID)
       or not IsLowerHex64(Copy(KeyID, Length('ed25519:') + 1,
         MaxInt)) then
       Exit(ErrorResponse(404, 'Not Found', 'not_found',
@@ -1123,9 +1123,9 @@ begin
   View := AStore.CaptureReadView(AProgress);
   try
     State := View.State;
-    if APIPath = '/v1/rotations' then Exit(RotationPageResponse(AStore, View, Query, AProgress));
-    if APIPath = '/v1/checkpoints/latest.toml' then Relative := State.CheckpointPath
-    else if APIPath = '/v1/checkpoints/latest.sig.toml' then Relative := State.SignaturePath;
+    if APIPath = RegistryRotationsRoute then Exit(RotationPageResponse(AStore, View, Query, AProgress));
+    if APIPath = RegistryCheckpointRoute then Relative := State.CheckpointPath
+    else if APIPath = RegistrySignatureRoute then Relative := State.SignaturePath;
     if not View.Resolve(Relative, StoredPath, Digest, AProgress) then
       Exit(ErrorResponse(404, 'Not Found', 'not_found', 'registry resource was not found'));
     if MediaType = '' then ContentType := 'application/gzip'

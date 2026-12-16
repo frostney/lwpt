@@ -32,7 +32,9 @@ HTTP serializers, 1 MiB control response limit, page limit and cursors.
 The candidate checkpoint and signature come from memory. Read other
 documents from the store without calling the listener. Recheck the active
 head before accepting a change to the advertised URL, which appears in
-discovery and rotation pages.
+discovery and rotation pages. The publication guard covers that check
+and the configuration replacement. Writers check their cached URL under
+the same guard and refuse to advance or renew a head after a move.
 
 Verify at the signed publication time. An expired but intact backup may
 need renewal before clients can use it. Existing reader freshness rules
@@ -44,7 +46,9 @@ archive through the package verifier. Check both length and digest.
 Reject conflicting signed sizes for the same digest. For
 an initialized mirror, use its existing proof and archive checks. A mirror
 without an accepted state cannot pass a full check. Both roles print
-`archives_verified = true` only after successful verification.
+`archives_verified = true` only after successful verification in ordinary
+output. Silent mode suppresses the status fields and progress. Use its
+exit code to determine success.
 
 ## Consequences
 
