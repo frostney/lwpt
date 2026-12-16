@@ -15,7 +15,7 @@ uses
   LWPT.Manifest;
 
 function DependencyGraphs(const AManifest: TManifest; const ASelectors: TStrings;
-  const ADefines: TStringArray; const AAll: Boolean): TLWPTDependencyGraphs;
+  const ADefines: TStringArray): TLWPTDependencyGraphs;
 
 implementation
 
@@ -79,12 +79,9 @@ begin
     AInputs.Uncertain := 'search order is not described by ' + ADriver.CompilerID;
     Args := ARequest.Inputs.ExtraArguments;
   end;
-  for Name in Args do
-    if (Copy(Name, 1, 3) = '-FN') or (Copy(Name, 1, 3) = '-Fa') then
-      AInputs.Uncertain := 'compiler unit namespace or alias';
   Files := CaptureCompilerOptions(GetCurrentDir, Args, ARequest);
   for Name in Files.Names do
-    if not SameText(ExpandFileName(Name), ExpandFileName(AOptions.ConfigurationFile)) then
+    if not SameFileName(ExpandFileName(Name), ExpandFileName(AOptions.ConfigurationFile)) then
       Append(AInputs.Configurations, DependencyPath(Name));
   for Name in ADriver.CacheInputs do Append(AInputs.CompilerInputs, DependencyPath(Name));
   try
@@ -95,14 +92,13 @@ begin
       { Preserve the known search roots when the adapter cannot choose
         a sibling. A consumer must not narrow on this partial view. }
       AInputs.Uncertain := E.Message;
-      AInputs.View.Request := ARequest;
-      AInputs.View.Search := CompilerSearch(ARequest, Args, Files);
-      Append(AInputs.View.Paths, GetCurrentDir);
-      Append(AInputs.View.Paths, ExtractFileDir(ExpandFileName(AInputs.Entry)));
-      for Name in AInputs.View.Search.UnitPaths do Append(AInputs.View.Paths, Name);
-      for Name in ARequest.Inputs.UnitPaths do Append(AInputs.View.Paths, Name);
+      AInputs.View := UnitSearchView(ARequest, ADriver.SearchesProjectRoot, Args, Files);
     end;
   end;
+  if AInputs.View.Search.Unreadable <> '' then
+    raise ELWPTError.Create('cannot read compiler configuration '
+      + AInputs.View.Search.Unreadable);
+  if AInputs.Uncertain = '' then AInputs.Uncertain := AInputs.View.Search.Unsupported;
 end;
 
 function DescribeTarget(const AManifest: TManifest;
@@ -117,7 +113,8 @@ var
 begin
   Result := Default(TLWPTDependencyInputs);
   Result.Kind := AKind;
-  Result.Entry := DependencyPath(AEntry.Source);
+  Result.EntryPath := ExpandFileName(AEntry.Source);
+  Result.Entry := DependencyPath(Result.EntryPath);
   Result.Name := AEntry.Name;
   Result.Prerequisites := AEntry.Depends;
   Driver := ASelection.DriverFor(AEntry.CompilerProfile);
@@ -174,13 +171,13 @@ begin
     begin
       if not LongPathFileExists(Value) then
         raise ELWPTError.CreateFmt('source file "%s" is missing', [Value]);
-      AFiles.Add(DependencyPath(Value));
+      AFiles.Add(ExpandFileName(Value));
     end;
   end;
 end;
 
 function DependencyGraphs(const AManifest: TManifest; const ASelectors: TStrings;
-  const ADefines: LWPT.Core.TStringArray; const AAll: Boolean): TLWPTDependencyGraphs;
+  const ADefines: LWPT.Core.TStringArray): TLWPTDependencyGraphs;
 var
   Selection: TLWPTCompilerSelection;
   Index: TLWPTDependencyIndex;
@@ -199,7 +196,7 @@ var
 
 begin
   Result := nil;
-  if not AAll and (ASelectors.Count = 0) then
+  if ASelectors.Count = 0 then
     raise ELWPTError.Create('expected a build name, test selector or Pascal file');
   Selectors := TStringList.Create;
   Discovered := TStringList.Create;
@@ -213,10 +210,10 @@ begin
     Files.Sorted := True;
     Builds := nil;
     Classify(AManifest, ASelectors, Builds, Selectors, Files);
-    if (Length(Builds) > 0) or (AAll and (Length(AManifest.BuildEntries) > 0)) then
+    if Length(Builds) > 0 then
       if ChooseBuild(MANIFEST_FILE, AManifest, Builds, Selected) <> 0 then
         raise ELWPTError.Create('invalid build selection');
-    if AAll or (Selectors.Count > 0) then
+    if Selectors.Count > 0 then
       ChooseRunnableTests(AManifest, GetCurrentDir, Selectors, Discovered, Tests);
     Count := 0;
     SetLength(Result, Length(Selected) + Tests.Count + Files.Count);
@@ -232,7 +229,7 @@ begin
     for Path in Files do
     begin
       Entry.Source := Path;
-      Entry.Name := Path;
+      Entry.Name := DependencyPath(Path);
       AddTarget(Entry, 'file');
     end;
     SetLength(Result, Count);

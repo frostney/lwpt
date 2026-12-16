@@ -37,18 +37,29 @@ type
   { Each arm of a conditional starts with exactly the grammar that
     preceded the directive. The scope after it is the union of possible
     continuations, including no arm at all when there is no else. }
-  TBranch = record
+  TLWPTPendingUnit = record
+    Token: Integer;
+    Name: string;
+    AfterIn: Boolean;
+  end;
+  TLWPTPendingUnits = array of TLWPTPendingUnit;
+  TLWPTReferenceBranch = record
+    Initial, Alternatives: TLWPTPendingUnits;
     InitialUses, AnyUses, ParentActive, Remaining: Boolean;
   end;
-  TReader = class
+  TLWPTReferenceReader = class
   private
     FText: string;
     FTokens: TLWPTPascalTokenArray;
     FDefines: LWPT.Core.TStringArray;
     FIndex, FCount, FDepth: Integer;
     FActive, FInUses: Boolean;
-    FStack: array of TBranch;
+    FStack: array of TLWPTReferenceBranch;
+    FPending: TLWPTPendingUnits;
+    FEmitted: array of Boolean;
     FResult: TLWPTSourceReferences;
+    procedure FinishUnits;
+    procedure Filename;
     procedure Unknown(const AReason: string);
     function Known(const ASymbol: string): Boolean;
     procedure Add(const AKind: TLWPTReferenceKind; const AName, APath: string;
@@ -71,21 +82,21 @@ begin
   else Result := AText;
 end;
 
-procedure TReader.Unknown(const AReason: string);
+procedure TLWPTReferenceReader.Unknown(const AReason: string);
 begin
   if FResult.Uncertain = '' then FResult.Uncertain := AReason;
 end;
 
-function TReader.Known(const ASymbol: string): Boolean;
+function TLWPTReferenceReader.Known(const ASymbol: string): Boolean;
 var
   Symbol: string;
 begin
   for Symbol in FDefines do
-    if SameText(ASymbol, Symbol) then Exit(True);
+    if (Symbol <> '') and SameText(ASymbol, Symbol) then Exit(True);
   Result := False;
 end;
 
-procedure TReader.Add(const AKind: TLWPTReferenceKind; const AName,
+procedure TLWPTReferenceReader.Add(const AKind: TLWPTReferenceKind; const AName,
   APath: string; const ALine: Integer);
 begin
   if FCount = Length(FResult.Items) then
@@ -98,13 +109,15 @@ begin
   Inc(FCount);
 end;
 
-procedure TReader.Enter(const AWord, AArgument: string);
+procedure TLWPTReferenceReader.Enter(const AWord, AArgument: string);
 var
   KnownTrue, KnownFalse: Boolean;
 begin
   if FDepth = Length(FStack) then SetLength(FStack, FDepth * 2 + 8);
   KnownTrue := (AWord = 'ifdef') and Known(AArgument);
   KnownFalse := (AWord = 'ifndef') and Known(AArgument);
+  FStack[FDepth].Initial := Copy(FPending);
+  FStack[FDepth].Alternatives := nil;
   FStack[FDepth].ParentActive := FActive;
   FStack[FDepth].InitialUses := FInUses;
   FStack[FDepth].AnyUses := False;
@@ -113,9 +126,27 @@ begin
   Inc(FDepth);
 end;
 
-procedure TReader.ContinueBranch(const AWord: string);
+{ Two arms can carry the very same name through the same directive.
+  Joining once per source token and grammar state bounds pending work. }
+procedure UnionPending(var ATo: TLWPTPendingUnits; const AFrom: TLWPTPendingUnits);
 var
-  Branch: ^TBranch;
+  State: TLWPTPendingUnit;
+  I: Integer;
+begin
+  for State in AFrom do
+  begin
+    I := 0;
+    while (I < Length(ATo)) and ((ATo[I].Token <> State.Token)
+      or (ATo[I].AfterIn <> State.AfterIn)) do Inc(I);
+    if I < Length(ATo) then Continue;
+    SetLength(ATo, I + 1);
+    ATo[I] := State;
+  end;
+end;
+
+procedure TLWPTReferenceReader.ContinueBranch(const AWord: string);
+var
+  Branch: ^TLWPTReferenceBranch;
 begin
   if FDepth = 0 then
   begin
@@ -124,6 +155,8 @@ begin
   end;
   Branch := @FStack[FDepth - 1];
   Branch^.AnyUses := Branch^.AnyUses or (FInUses and FActive);
+  if FActive then UnionPending(Branch^.Alternatives, FPending);
+  FPending := Copy(Branch^.Initial);
   FInUses := Branch^.InitialUses;
   if (AWord = 'else') or (AWord = 'elseif') then
   begin
@@ -132,15 +165,18 @@ begin
   end
   else
   begin
+    if Branch^.Remaining then UnionPending(Branch^.Alternatives, FPending);
+    FPending := Branch^.Alternatives;
     FInUses := Branch^.AnyUses or (FInUses and Branch^.Remaining);
     FActive := Branch^.ParentActive;
     Dec(FDepth);
   end;
 end;
 
-procedure TReader.Directive;
+procedure TLWPTReferenceReader.Directive;
 var
   Word, Argument: string;
+  I: Integer;
   Following: Char;
 begin
   Word := PascalDirectiveWord(FTokens[FIndex], Following);
@@ -154,17 +190,19 @@ begin
   begin
     if PascalIncludeDirective(FTokens[FIndex]) then
     begin
-      { An included source can define or undefine symbols. }
-      FDefines := nil;
       Argument := Unquote(Argument);
       if (Length(Argument) >= 2) and (Argument[1] = '%')
         and (Argument[Length(Argument)] = '%') then Exit;
+      { A substitution reads no source. A real include can change symbols. }
+      FDefines := nil;
       if FInUses then Unknown('include fragments in a uses clause');
       Add(rkInclude, Argument, '', FTokens[FIndex].Line);
     end
     else if (Word = 'define') or (Word = 'undef') then
     begin
-      if Known(Argument) or (Word = 'undef') then FDefines := nil;
+      if Word = 'undef' then
+        for I := 0 to High(FDefines) do
+          if SameText(FDefines[I], Argument) then FDefines[I] := '';
       if Pos(':=', Argument) <> 0 then Unknown('source macros');
     end
     else if (Word = 'unitpath') or (Word = 'includepath') or (Word = 'link')
@@ -175,45 +213,72 @@ begin
   end;
 end;
 
-function TReader.Spelling: string;
+function TLWPTReferenceReader.Spelling: string;
 begin
   Result := Copy(FText, FTokens[FIndex].Offset + 1, FTokens[FIndex].Length);
   if (Result <> '') and (Result[1] = '&') then Delete(Result, 1, 1);
 end;
 
-procedure TReader.ReadUnit;
+procedure TLWPTReferenceReader.FinishUnits;
 var
-  Name, Path: string;
-  Line: Integer;
+  Pending: TLWPTPendingUnit;
 begin
+  for Pending in FPending do
+  begin
+    if Pending.AfterIn then Unknown('dynamic unit filename');
+    if FEmitted[Pending.Token] then Continue;
+    Add(rkUnit, Pending.Name, '', FTokens[Pending.Token].Line);
+    FEmitted[Pending.Token] := True;
+  end;
+  FPending := nil;
+end;
+
+procedure TLWPTReferenceReader.Filename;
+var
+  Pending: TLWPTPendingUnit;
+  I: Integer;
+begin
+  I := 0;
+  for Pending in FPending do
+    if Pending.AfterIn then
+      Add(rkUnit, Pending.Name, Unquote(FTokens[FIndex].Text), FTokens[Pending.Token].Line)
+    else
+    begin
+      FPending[I] := Pending;
+      Inc(I);
+    end;
+  if I = Length(FPending) then Unknown('unexpected uses filename');
+  SetLength(FPending, I);
+end;
+
+procedure TLWPTReferenceReader.ReadUnit;
+var
+  Token: Integer;
+  Name: string;
+begin
+  FinishUnits;
+  Token := FIndex;
   Name := Spelling;
-  Line := FTokens[FIndex].Line;
   while (FIndex + 2 < Length(FTokens)) and (FTokens[FIndex + 1].Text = '.')
     and (FTokens[FIndex + 2].Kind in [ptIdentifier, ptKeyword]) do
   begin
     Inc(FIndex, 2);
     Name := Name + '.' + Spelling;
   end;
-  Path := '';
-  if (FIndex < High(FTokens)) and (FTokens[FIndex + 1].Text = 'in') then
-  begin
-    Inc(FIndex);
-    if (FIndex < High(FTokens)) and (FTokens[FIndex + 1].Kind = ptString) then
-    begin
-      Inc(FIndex);
-      Path := Unquote(FTokens[FIndex].Text);
-    end
-    else Unknown('dynamic unit filename');
-  end;
-  Add(rkUnit, Name, Path, Line);
+  SetLength(FPending, 1);
+  FPending[0].Name := Name;
+  FPending[0].Token := Token;
 end;
 
-function TReader.Read(const AText, ASource: string;
+function TLWPTReferenceReader.Read(const AText, ASource: string;
   const ADefines: LWPT.Core.TStringArray; const AInUses: Boolean): TLWPTSourceReferences;
+var
+  I: Integer;
 begin
   FText := AText;
   FTokens := TokenizePascal(AText, ASource);
-  FDefines := ADefines;
+  SetLength(FEmitted, Length(FTokens));
+  FDefines := Copy(ADefines);
   FInUses := AInUses;
   FActive := True;
   while FIndex < Length(FTokens) do
@@ -228,10 +293,21 @@ begin
         { Two independent guards may each contain a terminator
           (Unix and Windows are a common pair). Their union also
           admits neither. A declaration closes that impossible arm. }
-        if (FTokens[FIndex].Text = ';') or ((FTokens[FIndex].Kind = ptKeyword)
-          and PascalReservedWord(FTokens[FIndex].Text)) then FInUses := False
+        if (FTokens[FIndex].Text = 'in') and (FText[FTokens[FIndex].Offset + 1] <> '&') then
+        begin
+          if Length(FPending) = 0 then Unknown('unit name missing before in');
+          for I := 0 to High(FPending) do FPending[I].AfterIn := True;
+        end
+        else if FTokens[FIndex].Kind = ptString then Filename
+        else if FTokens[FIndex].Text = ',' then FinishUnits
+        else if (FTokens[FIndex].Text = ';') or ((FTokens[FIndex].Kind = ptKeyword)
+          and PascalReservedWord(FTokens[FIndex].Text)) then
+        begin
+          FinishUnits;
+          FInUses := False;
+        end
         else if FTokens[FIndex].Kind in [ptIdentifier, ptKeyword] then ReadUnit
-        else if FTokens[FIndex].Text <> ',' then Unknown('fragmented uses clause');
+        else Unknown('fragmented uses clause');
       end
       else if (FTokens[FIndex].Kind = ptString)
         and ((Pos(#10, FTokens[FIndex].Text) > 0)
@@ -240,6 +316,7 @@ begin
     end;
     Inc(FIndex);
   end;
+  FinishUnits;
   if FDepth <> 0 then Unknown('conditional crosses a file boundary');
   SetLength(FResult.Items, FCount);
   Result := FResult;
@@ -248,9 +325,9 @@ end;
 function SourceReferences(const AText, ASource: string;
   const ADefines: LWPT.Core.TStringArray; const AInUses: Boolean): TLWPTSourceReferences;
 var
-  Reader: TReader;
+  Reader: TLWPTReferenceReader;
 begin
-  Reader := TReader.Create;
+  Reader := TLWPTReferenceReader.Create;
   try
     Result := Reader.Read(AText, ASource, ADefines, AInUses);
   finally

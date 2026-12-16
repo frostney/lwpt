@@ -26,6 +26,9 @@ type
 
 function ConfigureBuildUnitPaths(const AOrder: TLWPTConfigurationUnits;
   var ARequest: TLWPTBuildRequest; var AOptions: TLWPTCompilerInvocationOptions): string;
+function UnitSearchView(const ARequest: TLWPTBuildRequest;
+  const ASearchesRoot: Boolean; const AArguments: LWPT.Core.TStringArray;
+  const AFiles: TLWPTOptionFiles): TLWPTUnitView;
 function ResolveUnitView(const ARequest: TLWPTBuildRequest;
   const ASearchesRoot: Boolean; const AArguments: LWPT.Core.TStringArray;
   const AFiles: TLWPTOptionFiles): TLWPTUnitView;
@@ -98,14 +101,12 @@ begin
   ARequest.Inputs.UnitPaths := Paths;
 end;
 
-function ResolveUnitView(const ARequest: TLWPTBuildRequest;
+function UnitSearchView(const ARequest: TLWPTBuildRequest;
   const ASearchesRoot: Boolean; const AArguments: LWPT.Core.TStringArray;
   const AFiles: TLWPTOptionFiles): TLWPTUnitView;
 var
   Paths: LWPT.Core.TStringArray;
-  EntryDir, Path, Root, Selected, Identity, Line: string;
-  Configuration: TLWPTConfiguration;
-  Family: TLWPTUnitFamily;
+  EntryDir, Path, Root: string;
 begin
   Result := Default(TLWPTUnitView);
   Paths := nil;
@@ -121,7 +122,20 @@ begin
     if PathContains(UnitViewRoot, Path) then Result.HasInstalledView := True
     else AddPath(Paths, Path);
   Result.Paths := Paths;
-  Result.Families := DiscoverUnitFamilies(Paths);
+end;
+
+function ResolveUnitView(const ARequest: TLWPTBuildRequest;
+  const ASearchesRoot: Boolean; const AArguments: LWPT.Core.TStringArray;
+  const AFiles: TLWPTOptionFiles): TLWPTUnitView;
+var
+  EntryDir, Root, Selected, Identity, Line: string;
+  Configuration: TLWPTConfiguration;
+  Family: TLWPTUnitFamily;
+begin
+  Result := UnitSearchView(ARequest, ASearchesRoot, AArguments, AFiles);
+  Root := GetCurrentDir;
+  EntryDir := ExtractFileDir(ExpandFileName(ARequest.Inputs.EntryPoint));
+  Result.Families := DiscoverUnitFamilies(Result.Paths);
   if Result.Search.DynamicUnit <> '' then
     raise EManifestError.CreateFmt('cannot resolve dynamic unit option "%s". '
       + 'Supply an explicit directory', [Result.Search.DynamicUnit]);

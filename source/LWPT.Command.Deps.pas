@@ -93,6 +93,7 @@ begin
   WriteLn(AGraph.Inputs.Kind, ' ', ListingText(AGraph.Inputs.Name), ' [',
     ListingText(AGraph.Inputs.Profile), ' ', ListingText(AGraph.Inputs.View.Request.Target.OS),
     '/', ListingText(AGraph.Inputs.View.Request.Target.Architecture), ']');
+  if AGraph.Inputs.AssumedTarget then WriteLn('  ! assumed host target');
   for Path in AGraph.Files do WriteLn('  ', ListingText(Path));
   for Edge in AGraph.Edges do
     if Edge.Resolved = '' then
@@ -101,7 +102,7 @@ begin
   for Path in AGraph.Uncertainties do WriteLn('  ! ', ListingText(Path));
 end;
 
-function CmdDeps(const ASelectors, ADefines: TStrings; const AJSON: Boolean): Integer;
+function WriteDependencies(const ASelectors, ADefines: TStrings; const AJSON: Boolean): Integer;
 var
   Manifest: TManifest;
   Graphs: TLWPTDependencyGraphs;
@@ -111,7 +112,7 @@ begin
   Defines := Symbols(ADefines);
   Manifest := Default(TManifest);
   if LongPathFileExists(MANIFEST_FILE) then Manifest := LoadManifest(MANIFEST_FILE);
-  Graphs := DependencyGraphs(Manifest, ASelectors, Defines, False);
+  Graphs := DependencyGraphs(Manifest, ASelectors, Defines);
   if AJSON then
     Write('{"schema":', JSONString(PROGRAM_NAME + '.deps'),
       ',"version":1,"defines":', SerializeStringArray(Defines), ',"targets":[');
@@ -124,6 +125,22 @@ begin
     else PrintGraph(Graphs[I]);
   if AJSON then WriteLn(']}');
   Result := 0;
+end;
+
+function CmdDeps(const ASelectors, ADefines: TStrings; const AJSON: Boolean): Integer;
+var
+  Query: TLWPTQueryEncoding;
+  Selectors, Defines: TStrings;
+begin
+  Query := TLWPTQueryEncoding.Create;
+  try
+    Selectors := Query.Arguments(ASelectors);
+    Defines := Query.Arguments(ADefines);
+    Query.Enter(True);
+    Result := WriteDependencies(Selectors, Defines, AJSON);
+  finally
+    Query.Free;
+  end;
 end;
 
 end.

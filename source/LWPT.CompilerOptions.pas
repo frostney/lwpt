@@ -35,6 +35,9 @@ type
     UnitPaths, IncludePaths: TStringArray;
     Configurations: array of TLWPTConfiguration;
     Uncertain, DynamicUnit, DynamicInclude: string;
+    { Advisory readers distinguish a failed read from empty content
+      and record resolution options they cannot model. }
+    Unreadable, Unsupported: string;
     Installed: Boolean;
   end;
 
@@ -520,6 +523,8 @@ var
     Paths: TStringArray;
     Unbounded: Boolean;
   begin
+    if (Copy(AOption, 1, 3) = '-FN') or (Copy(AOption, 1, 3) = '-Fa') then
+      Search.Unsupported := 'compiler unit namespace or alias';
     Flag := SearchFlag(AOption);
     if (Flag <> '-Fu') and (Flag <> '-Fi') and (Flag <> '-I') then Exit;
     Paths := nil;
@@ -594,6 +599,8 @@ var
       Uncertain('configuration file "' + AName + '"');
       Exit;
     end;
+    if (AFiles.States[FileIndex] = '') and (Search.Unreadable = '') then
+      Search.Unreadable := AFiles.Names[FileIndex];
     Lines := TStringList.Create;
     try
       Lines.Text := AFiles.Contents[FileIndex];

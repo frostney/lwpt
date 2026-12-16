@@ -4,16 +4,22 @@ program Dependencies.E2E.Test;
 {$mode delphi}{$H+}
 
 uses
+  {$IFDEF MSWINDOWS}
+  Windows,
+  {$ELSE}
+  BaseUnix,
+  {$ENDIF}
   SysUtils,
 
   fpjson,
   jsonparser,
   TestingPascalLibrary,
   Tests.LwptSubprocess,
+  Tests.ProcessSupport,
   Tests.Scratch;
 
 type
-  TDependencies = class(TTestSuite)
+  TLWPTDependencyTests = class(TTestSuite)
   private
     FRoot, FTool: string;
     procedure Put(const APath, AText: string);
@@ -31,6 +37,9 @@ type
     procedure TestRefusals;
     procedure TestStandalone;
     procedure TestPartial;
+    procedure TestCompiler;
+    procedure TestPaths;
+    procedure TestConfiguration;
   end;
 
 const
@@ -38,12 +47,12 @@ const
     + 'units = ["src"]'#10;
   BuildHeader = '[build]'#10'app = "main.pas"'#10;
 
-procedure TDependencies.Put(const APath, AText: string);
+procedure TLWPTDependencyTests.Put(const APath, AText: string);
 begin
   WriteTextFile(FRoot + '/' + APath, AText);
 end;
 
-procedure TDependencies.BeforeEach;
+procedure TLWPTDependencyTests.BeforeEach;
 begin
   FTool := ChangeFileExt(ExtractFileName(LwptBinaryPath), '');
   FRoot := CreateScratchRoot('dependencies') + '/project';
@@ -51,7 +60,7 @@ begin
   ForceDirectories(FRoot + '/src');
 end;
 
-function TDependencies.Invoke(const AArgs: array of string): TLwptResult;
+function TLWPTDependencyTests.Invoke(const AArgs: array of string): TLwptResult;
 begin
   Result := RunLwpt(AArgs, FRoot, [UpperCase(FTool) + '_FPC=absent-compiler',
     UpperCase(FTool) + '_CACHE_DIR=' + FRoot + '/cache']);
@@ -60,7 +69,7 @@ begin
   Expect<Boolean>(DirectoryExists(FRoot + '/cache')).ToBe(False);
 end;
 
-function TDependencies.Query(const AArgs: array of string): string;
+function TLWPTDependencyTests.Query(const AArgs: array of string): string;
 var
   Run: TLwptResult;
 begin
@@ -69,7 +78,7 @@ begin
   Result := Trim(Run.Stdout);
 end;
 
-procedure TDependencies.Reject(const AArgs: array of string);
+procedure TLWPTDependencyTests.Reject(const AArgs: array of string);
 var
   Run: TLwptResult;
 begin
@@ -79,7 +88,7 @@ begin
   Expect<Boolean>(Trim(Run.Stderr) <> '').ToBe(True);
 end;
 
-procedure TDependencies.TestClosure;
+procedure TLWPTDependencyTests.TestClosure;
 var
   Text: string;
   Doc: TJSONData;
@@ -115,7 +124,7 @@ begin
   Expect<Integer>(Pos('src/HelperOne.pas', Text)).ToBe(0);
 end;
 
-procedure TDependencies.TestLookup;
+procedure TLWPTDependencyTests.TestLookup;
 var
   Text: string;
 begin
@@ -140,11 +149,12 @@ begin
   Expect<Integer>(Pos('Target.Unix.pas', Text)).ToBe(0);
   Put('early/Pick.pas', 'unit Pick; interface implementation end.');
   Text := Query(['deps', 'app']);
+  Expect<Integer>(Pos('assumed host target', Text)).ToBe(0);
   Expect<Boolean>(Pos('early/Pick.pas', Text) > 0).ToBe(True);
   Expect<Integer>(Pos('../vendor/Pick.pp', Text)).ToBe(0);
 end;
 
-procedure TDependencies.TestGuards;
+procedure TLWPTDependencyTests.TestGuards;
 var
   Text: string;
 begin
@@ -161,7 +171,7 @@ begin
   Expect<Integer>(Pos('Two.pas', Text)).ToBe(0);
 end;
 
-procedure TDependencies.TestSelection;
+procedure TLWPTDependencyTests.TestSelection;
 var
   Doc: TJSONData;
 begin
@@ -188,7 +198,7 @@ begin
   end;
 end;
 
-procedure TDependencies.TestRefusals;
+procedure TLWPTDependencyTests.TestRefusals;
 begin
   Put('main.pas', 'program Demo; begin end.');
   Reject(['deps', '--json']);
@@ -199,18 +209,20 @@ begin
   Reject(['deps', 'app', '--json', '--jobs', '2']);
 end;
 
-procedure TDependencies.TestStandalone;
+procedure TLWPTDependencyTests.TestStandalone;
 var
   Text: string;
 begin
   Expect<Boolean>(DeleteFile(FRoot + '/' + FTool + '.toml')).ToBe(True);
   Put('local.lpr', 'program Demo; uses LocalUnit; begin end.');
   Put('LocalUnit.pas', 'unit LocalUnit; interface implementation end.');
+  Text := Query(['deps', 'local.lpr']);
+  Expect<Boolean>(Pos('assumed host target', Text) > 0).ToBe(True);
   Text := Query(['deps', 'local.lpr', '--json']);
   Expect<Boolean>(Pos('LocalUnit.pas', Text) > 0).ToBe(True);
 end;
 
-procedure TDependencies.TestPartial;
+procedure TLWPTDependencyTests.TestPartial;
 var
   Text: string;
 begin
@@ -228,8 +240,138 @@ begin
   Expect<Boolean>(Pos('search order is not described', Text) > 0).ToBe(True);
 end;
 
-procedure TDependencies.SetupTests;
+procedure TLWPTDependencyTests.TestCompiler;
+const
+  {$IFDEF MSWINDOWS}
+  Qualifier = 'Windows';
+  {$ELSE}
+  {$IFDEF DARWIN}
+  Qualifier = 'Darwin';
+  {$ELSE}
+  Qualifier = 'Unix';
+  {$ENDIF}
+  {$ENDIF}
+var
+  Doc: TJSONData;
+  Run: TLwptResult;
+  Text: string;
 begin
+  Put(FTool + '.toml', PackageHeader + '[build]'#10
+    + 'app = { source = "main.pas", output = "build/app", '
+    + 'flags = ["-Mdelphi", "-dALT", "-Fuearly", "-Fipreferred"] }'#10);
+  Put(FTool + '.cfg', '#INCLUDE nested.cfg'#10);
+  Put('nested.cfg', '-Fuvendor'#10'-Fivendor'#10);
+  Put('main.pas', 'program Demo; uses A {$ifdef ALT}in ''alt/A.pas''{$endif}, B, '
+    + 'Greeting; {$I value.inc} begin writeln(VA, VB, VG, VI) end.');
+  Put('alt/A.pas', 'unit A; interface const VA = ''1''; implementation end.');
+  Put('src/A.pas', 'unit A; interface const VA = ''0''; implementation end.');
+  Put('early/B.pas', 'unit B; interface const VB = ''2''; implementation end.');
+  Put('vendor/B.pas', 'unit B; interface const VB = ''0''; implementation end.');
+  Put('src/Greeting.pas', 'unit Greeting; interface const VG = ''0''; implementation end.');
+  Put('src/Greeting.' + Qualifier + '.pas',
+    'unit Greeting; interface const VG = ''3''; implementation end.');
+  Put('preferred/value.inc', 'const VI = ''4'';');
+  Put('vendor/value.inc', 'const VI = ''0'';');
+  Text := Query(['deps', 'app', '--json']);
+  Expect<Boolean>(Pos('"src/A.pas"', Text) > 0).ToBe(True);
+  Expect<Boolean>(Pos('"alt/A.pas"', Text) > 0).ToBe(True);
+  Doc := GetJSON(Query(['deps', 'app', '--define', 'ALT', '--json']));
+  try
+    Expect<string>(Doc.GetPath('targets[0].references[0].path').AsString).ToBe('alt/A.pas');
+    Expect<string>(Doc.GetPath('targets[0].references[1].path').AsString).ToBe('early/B.pas');
+    Expect<string>(Doc.GetPath('targets[0].references[1].searched[0]').AsString).ToBe('.');
+    Expect<string>(Doc.GetPath('targets[0].references[1].searched[1]').AsString).ToBe('src');
+    Expect<string>(Doc.GetPath('targets[0].references[1].searched[2]').AsString).ToBe('early');
+    Expect<string>(Doc.GetPath('targets[0].references[2].path').AsString)
+      .ToBe('src/Greeting.' + Qualifier + '.pas');
+    Expect<string>(Doc.GetPath('targets[0].references[3].path').AsString)
+      .ToBe('preferred/value.inc');
+    Expect<Integer>(Doc.GetPath('targets[0].files').Count).ToBe(5);
+  finally
+    Doc.Free;
+  end;
+  { Each winner contributes a distinct digit. A competing file contributes zero. }
+  Run := RunLwpt(['build', 'app', '--no-cache'], FRoot,
+    [UpperCase(FTool) + '_CACHE_DIR=' + FRoot + '/cache']);
+  if Run.ExitCode <> 0 then Fail(Run.Stdout + Run.Stderr);
+  Expect<Integer>(RunChildCommand(FRoot, ExpectedExe(FRoot + '/build/app'), [], Text)).ToBe(0);
+  Expect<string>(Trim(Text)).ToBe('1234');
+end;
+
+procedure TLWPTDependencyTests.TestPaths;
+var
+  Text: string;
+  {$IFDEF MSWINDOWS}
+  WideName: UnicodeString;
+  Handle: THandle;
+  {$ENDIF}
+begin
+  {$IFDEF MSWINDOWS}
+  WideName := UnicodeString(FRoot) + '\src\caf' + WideChar($00E9)
+    + WideChar($732B) + '.Test.pas';
+  Handle := CreateFileW(PWideChar(WideName), GENERIC_WRITE, 0, nil,
+    CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
+  if Handle = INVALID_HANDLE_VALUE then Fail('cannot create Unicode filename');
+  CloseHandle(Handle);
+  try
+    Text := Query(['deps', 'src', '--json']);
+    Expect<Boolean>(Pos('src/caf'#$C3#$A9#$E7#$8C#$AB'.Test.pas', Text) > 0).ToBe(True);
+  finally
+    DeleteFileW(PWideChar(WideName));
+  end;
+  {$ELSE}
+  Put('main.pas', 'program Local; begin end.');
+  if not DirectoryExists(FRoot + '/../Project') then
+  begin
+    Put('../Project/main.pas', 'program External; {$I external.inc} begin end.');
+    Put('../Project/external.inc', '');
+    Text := Query(['deps', '../Project/main.pas', '--json']);
+    Expect<Boolean>(Pos('../Project/external.inc', Text) > 0).ToBe(True);
+  end;
+  Put('src/one/two.Test.pas', 'program Other; begin end.');
+  Put('src/one\two.Test.pas', 'program Literal; {$I literal.inc} begin end.');
+  Put('src/literal.inc', '');
+  Text := Query(['deps', 'src/one\two.Test.pas', '--json']);
+  Expect<Boolean>(Pos('src/literal.inc', Text) > 0).ToBe(True);
+  Expect<Integer>(Pos('src/one/two.Test.pas', Text)).ToBe(0);
+  {$ENDIF}
+end;
+
+procedure TLWPTDependencyTests.TestConfiguration;
+var
+  Text, Other: string;
+begin
+  Put('main.pas', 'program Main; begin end.');
+  Put(FTool + '.cfg', '#INCLUDE nested.cfg'#10);
+  Put('nested.cfg', '#IFDEF NEVER_DEFINED'#10'-FNUnknown'#10'#ENDIF'#10);
+  Text := Query(['deps', 'app', '--json']);
+  Expect<Integer>(Pos('namespace or alias', Text)).ToBe(0);
+  Put('nested.cfg', '-FNUnits'#10);
+  Text := Query(['deps', 'app', '--json']);
+  Expect<Boolean>(Pos('namespace or alias', Text) > 0).ToBe(True);
+  Other := UpperCase(FTool) + '.cfg';
+  if not FileExists(FRoot + '/' + Other) then
+  begin
+    Put(FTool + '.cfg', '#INCLUDE ' + Other + #10);
+    Put(Other, '-Fusrc'#10);
+    Text := Query(['deps', 'app', '--json']);
+    Expect<Boolean>(Pos('"' + Other + '"', Text) > 0).ToBe(True);
+  end;
+  {$IFDEF UNIX}
+  Expect<Integer>(FpMkFifo(PChar(FRoot + '/pipe.cfg'), &600)).ToBe(0);
+  Put(FTool + '.cfg', '#IFDEF NEVER_DEFINED'#10'#INCLUDE pipe.cfg'#10'#ENDIF'#10);
+  Text := Query(['deps', 'app', '--json']);
+  Expect<Boolean>(Pos('"files"', Text) > 0).ToBe(True);
+  Put(FTool + '.cfg', '#INCLUDE pipe.cfg'#10);
+  Reject(['deps', 'app', '--json']);
+  {$ENDIF}
+end;
+
+procedure TLWPTDependencyTests.SetupTests;
+begin
+  Test('compare the selected files and search order with a real FPC build', TestCompiler);
+  Test('preserve native path identity and emit UTF-8', TestPaths);
+  Test('check active configuration reads and resolution limits', TestConfiguration);
   Test('trace both clauses, explicit files, nested includes and cycles', TestClosure);
   Test('explain configured directories, shadowing and target selection', TestLookup);
   Test('union alternatives and preserve unresolved names', TestGuards);
@@ -240,7 +382,7 @@ begin
 end;
 
 begin
-  TestRunnerProgram.AddSuite(TDependencies.Create('dependency queries'));
+  TestRunnerProgram.AddSuite(TLWPTDependencyTests.Create('dependency queries'));
   TestRunnerProgram.Run;
   ExitCode := TestResultToExitCode;
 end.

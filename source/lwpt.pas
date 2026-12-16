@@ -1,6 +1,6 @@
 { LWPT — lightweight Pascal toolkit.
 
-  One executable, fifteen command families sharing a common core (manifest,
+  One executable with commands sharing a common core (manifest,
   TOML, resolver, cfg emitter):
     init      start a new project or adopt a manifest or Pascal program
     install   resolve + fetch dependencies, write lwpt.lock + lwpt.cfg

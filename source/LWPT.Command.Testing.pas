@@ -314,36 +314,8 @@ begin
 end;
 
 function TestRelativePath(const AProjectRoot, ATestPath: string): string;
-var
-  Prefix: string;
-  {$IFDEF MSWINDOWS}
-  RootBytes, NameBytes: RawByteString;
-  {$ENDIF}
 begin
-  {$IFDEF UNIX}
-  Prefix := IncludeTrailingPathDelimiter(AProjectRoot);
-  { ExtractRelativePath can drop a prefix ending in a literal backslash on
-    Unix and compares directory names without case. Walk back only as far
-    as a sibling unit root needs and keep the actual filename bytes. }
-  Result := '';
-  while (Length(Prefix) > 1) and (Copy(ATestPath, 1, Length(Prefix)) <> Prefix) do
-  begin
-    Delete(Prefix, Length(Prefix), 1);
-    SetLength(Prefix, LastDelimiter('/', Prefix));
-    Result := Result + '../';
-  end;
-  Result := Result + Copy(ATestPath, Length(Prefix) + 1, MaxInt);
-  {$ELSE}
-  { Work on UTF-8 bytes so a trail byte in a native multi-byte name
-    can never be mistaken for a path separator by the RTL. }
-  RootBytes := UTF8Encode(UnicodeString(AProjectRoot));
-  NameBytes := UTF8Encode(UnicodeString(ATestPath));
-  SetCodePage(RootBytes, DefaultSystemCodePage, False);
-  SetCodePage(NameBytes, DefaultSystemCodePage, False);
-  Prefix := IncludeTrailingPathDelimiter(RootBytes);
-  Result := string(UTF8Decode(CanonicalTreeHashPath(
-    ExtractRelativePath(Prefix, NameBytes), PathDelim)));
-  {$ENDIF}
+  Result := ProjectRelativePath(AProjectRoot, ATestPath);
 end;
 
 procedure SelectTestFiles(const AProjectRoot: string;
@@ -2225,44 +2197,21 @@ end;
 
 function ListTests(const AManifestPath: string;
   const ASelectors: TStrings; const AJSON: Boolean): Integer;
-{$IFDEF MSWINDOWS}
 var
-  AnsiPage, FilePage, RTLPage, OutputPage: TSystemCodePage;
+  Query: TLWPTQueryEncoding;
   ManifestPath: UnicodeString;
-  Selectors: TStringList;
-  i: Integer;
+  Selectors: TStrings;
 begin
-  { The foreground listing has no workers. Keep the RTL path conversions
-    and redirected output in UTF-8 until recursive discovery has finished.
-    Capture the original command line in its incoming code page. }
-  ManifestPath := UnicodeString(AManifestPath);
-  AnsiPage := DefaultSystemCodePage;
-  FilePage := DefaultFileSystemCodePage;
-  RTLPage := DefaultRTLFileSystemCodePage;
-  OutputPage := GetTextCodePage(Output);
-  Selectors := TStringList.Create;
+  Query := TLWPTQueryEncoding.Create;
   try
-    if Assigned(ASelectors) then
-      for i := 0 to ASelectors.Count - 1 do
-        Selectors.Add(AnsiToUtf8(ASelectors[i]));
-    SetMultiByteConversionCodePage(CP_UTF8);
-    SetMultiByteFileSystemCodePage(CP_UTF8);
-    SetMultiByteRTLFileSystemCodePage(CP_UTF8);
-    SetTextCodePage(Output, CP_UTF8);
+    ManifestPath := UnicodeString(AManifestPath);
+    Selectors := Query.Arguments(ASelectors);
+    Query.Enter;
     Result := WriteTestList(string(ManifestPath), Selectors, AJSON);
   finally
-    SetTextCodePage(Output, OutputPage);
-    SetMultiByteRTLFileSystemCodePage(RTLPage);
-    SetMultiByteFileSystemCodePage(FilePage);
-    SetMultiByteConversionCodePage(AnsiPage);
-    Selectors.Free;
+    Query.Free;
   end;
 end;
-{$ELSE}
-begin
-  Result := WriteTestList(AManifestPath, ASelectors, AJSON);
-end;
-{$ENDIF}
 
 function CmdTest(const AManifestPath: string;
   const AJobs, ABail: Integer; const AVerbose, AInventory: Boolean;

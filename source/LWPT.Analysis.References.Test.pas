@@ -10,7 +10,7 @@ uses
   TestingPascalLibrary;
 
 type
-  TReferences = class(TTestSuite)
+  TLWPTReferenceTests = class(TTestSuite)
   public
     procedure SetupTests; override;
     procedure Sections;
@@ -18,9 +18,11 @@ type
     procedure Branches;
     procedure Defines;
     procedure Fragments;
+    procedure GuardedFiles;
+    procedure IndependentGuards;
   end;
 
-procedure TReferences.Sections;
+procedure TLWPTReferenceTests.Sections;
 var
   Refs: TLWPTSourceReferences;
 begin
@@ -36,7 +38,7 @@ begin
   Expect<string>(Refs.Uncertain).ToBe('');
 end;
 
-procedure TReferences.Includes;
+procedure TLWPTReferenceTests.Includes;
 var
   Refs: TLWPTSourceReferences;
 begin
@@ -49,7 +51,7 @@ begin
   Expect<string>(Refs.Items[2].Name).ToBe('local');
 end;
 
-procedure TReferences.Branches;
+procedure TLWPTReferenceTests.Branches;
 var
   Refs: TLWPTSourceReferences;
 begin
@@ -67,7 +69,7 @@ begin
   Expect<string>(Refs.Uncertain).ToBe('');
 end;
 
-procedure TReferences.Defines;
+procedure TLWPTReferenceTests.Defines;
 var
   Refs: TLWPTSourceReferences;
 begin
@@ -82,7 +84,7 @@ begin
   Expect<string>(Refs.Items[5].Name).ToBe('Eight');
 end;
 
-procedure TReferences.Fragments;
+procedure TLWPTReferenceTests.Fragments;
 var
   Refs: TLWPTSourceReferences;
 begin
@@ -96,8 +98,50 @@ begin
   Expect<Boolean>(Refs.Uncertain <> '').ToBe(True);
 end;
 
-procedure TReferences.SetupTests;
+procedure TLWPTReferenceTests.GuardedFiles;
+const
+  Text = 'uses A {$ifdef ALT}in ''alt/A.pas''{$endif}, B;';
+var
+  Refs: TLWPTSourceReferences;
 begin
+  Refs := SourceReferences(Text, 'app.pas', nil, False);
+  Expect<Integer>(Length(Refs.Items)).ToBe(3);
+  Expect<string>(Refs.Items[0].ExplicitPath).ToBe('alt/A.pas');
+  Expect<string>(Refs.Items[1].Name).ToBe('A');
+  Expect<string>(Refs.Items[1].ExplicitPath).ToBe('');
+  Expect<string>(Refs.Items[2].Name).ToBe('B');
+  Refs := SourceReferences(Text, 'app.pas', LWPT.Core.TStringArray.Create('ALT'), False);
+  Expect<Integer>(Length(Refs.Items)).ToBe(2);
+  Expect<string>(Refs.Items[0].ExplicitPath).ToBe('alt/A.pas');
+  Expect<string>(Refs.Items[1].Name).ToBe('B');
+  Refs := SourceReferences('uses A in {$if x}''first.pas''{$else}''second.pas''{$endif},'
+    + ' {$ifdef Z}Z{$else}Y{$endif} in ''last.pas'';', 'app.pas', nil, False);
+  Expect<Integer>(Length(Refs.Items)).ToBe(4);
+  Expect<string>(Refs.Items[0].ExplicitPath).ToBe('first.pas');
+  Expect<string>(Refs.Items[1].ExplicitPath).ToBe('second.pas');
+  Expect<string>(Refs.Items[2].Name).ToBe('Z');
+  Expect<string>(Refs.Items[3].Name).ToBe('Y');
+  Expect<string>(Refs.Uncertain).ToBe('');
+end;
+
+procedure TLWPTReferenceTests.IndependentGuards;
+var
+  Refs: TLWPTSourceReferences;
+  Assumptions: LWPT.Core.TStringArray;
+begin
+  Assumptions := ['X', 'Y'];
+  Refs := SourceReferences('{$undef Other}{$define X}{$I %FILE%}{$undef Y}'
+    + 'uses {$ifdef X}First{$else}Incorrect{$endif},'
+    + '{$ifdef Y}Second{$else}Third{$endif};', 'app.pas', Assumptions, False);
+  Expect<Integer>(Length(Refs.Items)).ToBe(3);
+  Expect<string>(Refs.Items[0].Name).ToBe('First');
+  Expect<string>(Assumptions[1]).ToBe('Y');
+end;
+
+procedure TLWPTReferenceTests.SetupTests;
+begin
+  Test('carry pending explicit paths through conditional arms', GuardedFiles);
+  Test('preserve independent assumptions through substitutions', IndependentGuards);
   Test('preserve spelling, line and explicit path across both sections', Sections);
   Test('separate both include styles from switches and substitutions', Includes);
   Test('union nested conditional branches that end their own uses list', Branches);
@@ -106,7 +150,7 @@ begin
 end;
 
 begin
-  TestRunnerProgram.AddSuite(TReferences.Create(PROJECT_NAME + '.Analysis.References'));
+  TestRunnerProgram.AddSuite(TLWPTReferenceTests.Create(PROJECT_NAME + '.Analysis.References'));
   TestRunnerProgram.Run;
   ExitCode := TestResultToExitCode;
 end.

@@ -17,7 +17,7 @@ uses
 
 type
   TLWPTDependencyInputs = record
-    Kind, Name, Entry, Profile, Uncertain: string;
+    Kind, Name, Entry, EntryPath, Profile, Uncertain: string;
     Configurations, CompilerInputs, Prerequisites, Generated: TStringArray;
     View: TLWPTUnitView;
     AssumedTarget: Boolean;
@@ -63,30 +63,30 @@ uses
   LWPT.UnitVariants;
 
 type
-  TReferences = class
+  TLWPTCachedReferences = class
   public
     Value: TLWPTSourceReferences;
   end;
 
-  TVisit = record
+  TLWPTDependencyVisit = record
     Path: string;
     Fragment, IsInclude: Boolean;
   end;
 
-  TTrace = class
+  TLWPTDependencyTrace = class
   private
     FIndex: TLWPTDependencyIndex;
     FFiles, FVisited, FWarnings: TStringList;
     FUnits, FIncludes: LWPT.Core.TStringArray;
-    FQueue: array of TVisit;
+    FQueue: array of TLWPTDependencyVisit;
     FCount, FEdges: Integer;
     FGraph: TLWPTDependencyGraph;
     procedure Enqueue(const APath: string; const AFragment, AInclude: Boolean);
     function Find(var AEdge: TLWPTDependencyEdge; const ADir, AName: string): string;
     function FindUnit(var AEdge: TLWPTDependencyEdge): string;
-    function FindInclude(var AEdge: TLWPTDependencyEdge): string;
+    function FindInclude(var AEdge: TLWPTDependencyEdge; const AFrom: string): string;
     procedure Follow(const AFrom: string; const ARef: TLWPTReference);
-    procedure Visit(const AVisit: TVisit);
+    procedure Visit(const AVisit: TLWPTDependencyVisit);
   public
     constructor Create(const AIndex: TLWPTDependencyIndex);
     destructor Destroy; override;
@@ -99,11 +99,9 @@ begin
   if not IsWellFormedTreePath(AFull) then
     raise ELWPTError.Create('dependency path is not valid UTF-8: ' + EscapeTreePath(AFull));
   {$ENDIF}
-  Result := ExtractRelativePath(ARoot, AFull);
+  if IncludeTrailingPathDelimiter(AFull) = ARoot then Exit('.');
+  Result := ProjectRelativePath(ARoot, AFull);
   if Result = '' then Result := '.';
-  {$IFDEF MSWINDOWS}
-  Result := StringReplace(Result, '\', '/', [rfReplaceAll]);
-  {$ENDIF}
 end;
 
 function DependencyPath(const APath: string): string;
@@ -207,22 +205,22 @@ function TLWPTDependencyIndex.References(const APath: string;
 var
   Content, Key: string;
   Index: Integer;
-  Cache: TReferences;
+  Cache: TLWPTCachedReferences;
   Defines: LWPT.Core.TStringArray;
 begin
   Key := Char(Ord(AFragment) + Ord(AInclude) * 2 + 1) + APath;
   if FSources.Find(Key, Index) then
-    Exit(TReferences(FSources.Objects[Index]).Value);
+    Exit(TLWPTCachedReferences(FSources.Objects[Index]).Value);
   if CaptureInputFile(FRoot, APath, Content) = 'missing' then
     raise ELWPTError.CreateFmt('source file "%s" is missing', [DependencyPath(APath)]);
   if AInclude then Defines := nil else Defines := FDefines;
   Result := SourceReferences(Content, Display(APath), Defines, AFragment);
-  Cache := TReferences.Create;
+  Cache := TLWPTCachedReferences.Create;
   Cache.Value := Result;
   FSources.AddObject(Key, Cache);
 end;
 
-constructor TTrace.Create(const AIndex: TLWPTDependencyIndex);
+constructor TLWPTDependencyTrace.Create(const AIndex: TLWPTDependencyIndex);
 begin
   inherited Create;
   FIndex := AIndex;
@@ -231,7 +229,7 @@ begin
   FWarnings := SortedNames;
 end;
 
-destructor TTrace.Destroy;
+destructor TLWPTDependencyTrace.Destroy;
 begin
   FWarnings.Free;
   FVisited.Free;
@@ -239,7 +237,7 @@ begin
   inherited Destroy;
 end;
 
-procedure TTrace.Enqueue(const APath: string; const AFragment, AInclude: Boolean);
+procedure TLWPTDependencyTrace.Enqueue(const APath: string; const AFragment, AInclude: Boolean);
 var
   Key: string;
 begin
@@ -257,7 +255,7 @@ begin
   Inc(FCount);
 end;
 
-function TTrace.Find(var AEdge: TLWPTDependencyEdge; const ADir, AName: string): string;
+function TLWPTDependencyTrace.Find(var AEdge: TLWPTDependencyEdge; const ADir, AName: string): string;
 var
   Path: string;
 begin
@@ -268,7 +266,7 @@ begin
   Result := FIndex.FileName(Path);
 end;
 
-function TTrace.FindUnit(var AEdge: TLWPTDependencyEdge): string;
+function TLWPTDependencyTrace.FindUnit(var AEdge: TLWPTDependencyEdge): string;
 const
   Extensions: array[0..2] of string = ('.pp', '.pas', '.p');
 var
@@ -320,7 +318,7 @@ begin
   Result := '';
 end;
 
-function TTrace.FindInclude(var AEdge: TLWPTDependencyEdge): string;
+function TLWPTDependencyTrace.FindInclude(var AEdge: TLWPTDependencyEdge; const AFrom: string): string;
 const
   Extensions: array[0..3] of string = ('', '.inc', '.pp', '.pas');
 var
@@ -329,7 +327,7 @@ begin
   Result := '';
   Name := AEdge.Reference.Name;
   if Name = '' then Exit;
-  Local := ExtractFileDir(ExpandFileName(AEdge.Source));
+  Local := ExtractFileDir(AFrom);
   if Copy(ExtractFileName(Name), 1, 1) = '*' then
     Name := ExtractFilePath(Name) + ChangeFileExt(ExtractFileName(AEdge.Source),
       ExtractFileExt(Name));
@@ -347,7 +345,7 @@ begin
   end;
 end;
 
-procedure TTrace.Follow(const AFrom: string; const ARef: TLWPTReference);
+procedure TLWPTDependencyTrace.Follow(const AFrom: string; const ARef: TLWPTReference);
 var
   Edge: TLWPTDependencyEdge;
   Full: string;
@@ -362,7 +360,7 @@ begin
   Edge.Source := FIndex.Display(AFrom);
   Edge.Reference := ARef;
   if ARef.Kind = rkUnit then Full := FindUnit(Edge)
-  else Full := FindInclude(Edge);
+  else Full := FindInclude(Edge, AFrom);
   if Full <> '' then
   begin
     Edge.Resolved := FIndex.Display(Full);
@@ -375,7 +373,7 @@ begin
   Inc(FEdges);
 end;
 
-procedure TTrace.Visit(const AVisit: TVisit);
+procedure TLWPTDependencyTrace.Visit(const AVisit: TLWPTDependencyVisit);
 var
   Refs: TLWPTSourceReferences;
   Ref: TLWPTReference;
@@ -394,10 +392,10 @@ begin
   for Ref in Refs.Items do Follow(AVisit.Path, Ref);
 end;
 
-function TTrace.Run(const AInputs: TLWPTDependencyInputs): TLWPTDependencyGraph;
+function TLWPTDependencyTrace.Run(const AInputs: TLWPTDependencyInputs): TLWPTDependencyGraph;
 var
   Path: string;
-  Current: TVisit;
+  Current: TLWPTDependencyVisit;
   Next: Integer;
 begin
   FGraph.Inputs := AInputs;
@@ -415,7 +413,7 @@ begin
     if Path <> '' then AppendUnique(FIncludes, ExpandFileName(Path));
   for Path in AInputs.View.Request.Inputs.IncludePaths do
     if Path <> '' then AppendUnique(FIncludes, ExpandFileName(Path));
-  Enqueue(ExpandFileName(AInputs.Entry), False, False);
+  Enqueue(AInputs.EntryPath, False, False);
   Next := 0;
   while Next < FCount do
   begin
@@ -434,9 +432,9 @@ end;
 function TLWPTDependencyIndex.Trace(
   const AInputs: TLWPTDependencyInputs): TLWPTDependencyGraph;
 var
-  Reader: TTrace;
+  Reader: TLWPTDependencyTrace;
 begin
-  Reader := TTrace.Create(Self);
+  Reader := TLWPTDependencyTrace.Create(Self);
   try
     Result := Reader.Run(AInputs);
   finally
