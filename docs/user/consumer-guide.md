@@ -37,8 +37,12 @@ you are using. Update dependency pins deliberately and regenerate the lockfile.
 mkdir hello
 cd hello
 lwpt init --yes
+lwpt install
+fpc @lwpt.cfg source/hello.pas
+./source/hello
 ```
 
+The program prints `hello from hello`. On Windows, run `source\hello.exe`.
 Initialization creates a minimal program, manifest, and ignore rules.
 If the manifest or starter program already exists, initialization stops before
 changing the project. Use `init --adopt` to keep an existing manifest. Use
