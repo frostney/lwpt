@@ -397,6 +397,7 @@ begin
     'program hello;'#10 +
     '{$mode delphi}{$H+}'#10 +
     'uses SysUtils, Classes;'#10 +
+    'procedure lowerCaseName; begin end;'#10 +
     'begin'#10 +
     '  WriteLn(''hello e2e'');'#10 +
     'end.'#10;

@@ -1688,7 +1688,7 @@ function ParseManifestContent(const APath, AContent: string;
 var
   Root, Deps, DepNode, ArrNode : TTOMLNode;
   BuildNode, EntryNode, VerNode   : TTOMLNode;
-  LwptCfgNode, FmtNode, AnalysisNode, HealthNode, DuplicationNode,
+  LwptCfgNode, FmtNode, SortUsesNode, AnalysisNode, HealthNode, DuplicationNode,
     MinimumTokensNode, MaximumPercentNode, TestNode, BailNode,
     ExclArr : TTOMLNode;
   SourcesNode, SourceEntry     : TTOMLNode;
@@ -2221,8 +2221,9 @@ begin
     FmtNode := TomlGet(Root, 'format');
     if TomlIsTable(FmtNode) then
     begin
-      if TomlGet(FmtNode, 'sort-uses') <> nil then
-        Result.FormatSortUses := TomlGet(FmtNode, 'sort-uses').ScalarText = 'true';
+      SortUsesNode := TomlGet(FmtNode, 'sort-uses');
+      if SortUsesNode <> nil then
+        Result.FormatSortUses := SortUsesNode.ScalarText = 'true';
       ExclArr := TomlGet(FmtNode, 'include');
       if TomlIsArray(ExclArr) then
         for i := 0 to ExclArr.Items.Count - 1 do

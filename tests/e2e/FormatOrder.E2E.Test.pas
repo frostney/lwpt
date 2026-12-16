@@ -48,7 +48,7 @@ begin
   WriteTextFile(FRoot + '/src/Zulu.pas', 'unit Zulu;'#10'interface'#10
     + 'const Owner = ''z'';'#10'implementation'#10
     + 'initialization Write(''Z'');'#10'end.');
-  WriteTextFile(FSource, 'program demo;'#10'uses'#10'  Zulu,'#10'  Alpha;'#10
+  WriteTextFile(FSource, 'program demo;'#10'uses'#10'  Zulu, Alpha;'#10
     + 'begin WriteLn(Owner); end.');
 end;
 
@@ -96,7 +96,11 @@ var
   Original: string;
   R: TLwptResult;
 begin
+  WriteTextFile(FSource, 'program demo;'#10
+    + 'procedure lowerCaseName; begin end;'#10'begin end.'#10);
   Original := ReadBinaryFile(FSource);
+  R := RunLwpt(['format', '--check'], FRoot);
+  Expect<Integer>(R.ExitCode).ToBe(1);
   Configure('"true"');
   R := RunLwpt(['format'], FRoot);
   Expect<Boolean>(R.ExitCode <> 0).ToBe(True);

@@ -776,34 +776,36 @@ end;
 
 procedure TFormatUsesComments.TestCommentedClauseIsIdempotent;
 var
-  Path, FirstPass, SecondPass: string;
+  Path, FirstPass, SecondPass, SkipReason: string;
 begin
   Path := WriteTempPas('uses-comment-idempotence', USES_LINE_COMMENT);
 
-  FormatFile(Path, rmFormat);
+  FormatFile(Path, rmFormat, SkipReason, True);
   FirstPass := ReadFile(Path);
-  FormatFile(Path, rmFormat);
+  FormatFile(Path, rmFormat, SkipReason, True);
   SecondPass := ReadFile(Path);
 
   Expect<string>(SecondPass).ToBe(FirstPass);
 end;
 
 procedure TFormatUsesComments.TestCheckAgreesWithRewrite;
-var Path: string;
+var Path, SkipReason: string;
 begin
   { The correctness contract behind --check: it must not claim a change
     the rewrite would not make. Pre-fix, check reported True ("needs
     formatting") and the rewrite it stood for destroyed the file. }
   Path := WriteTempPas('uses-comment-check', USES_LINE_COMMENT);
-  Expect<Boolean>(FormatFile(Path, rmCheck)).ToBe(False);
-  Expect<Boolean>(FormatFile(Path, rmFormat)).ToBe(False);
+  Expect<Boolean>(FormatFile(Path, rmCheck, SkipReason, True)).ToBe(False);
+  Expect<Boolean>(FormatFile(Path, rmFormat, SkipReason, True)).ToBe(False);
 end;
 
 procedure TFormatUsesComments.TestUncommentedClauseSortsOnlyOnRequest;
-var Formatted: string;
+var Formatted, Path: string;
 begin
-  Formatted := FormatAndRead('uses-default', USES_UNCOMMENTED);
-  Expect<Boolean>(Pos('SysUtils', Formatted) < Pos('Classes', Formatted)).ToBe(True);
+  Path := WriteTempPas('uses-default', USES_UNCOMMENTED);
+  Formatted := ReadFile(Path);
+  FormatFile(Path, rmFormat);
+  Expect<string>(ReadFile(Path)).ToBe(Formatted);
   Formatted := FormatAndRead('uses-uncommented', USES_UNCOMMENTED, True);
   Expect<Boolean>(Contains(Formatted,
     'uses' + LineEnding + '  Classes,' + LineEnding + '  SysUtils;'))
@@ -935,9 +937,10 @@ begin
   end;
 end;
 
-procedure ExpectUnchanged(const AName, AInput: string);
+procedure ExpectUnchanged(const AName, AInput: string;
+  const ASortUses: Boolean = False);
 begin
-  ExpectFormats(AName, AInput, Normalized(AInput));
+  ExpectFormats(AName, AInput, Normalized(AInput), '', ASortUses);
 end;
 
 procedure TFormatCommentsAndStrings.TestIssueProbeIsUnchanged;
@@ -1314,7 +1317,7 @@ begin
     '(* Callers pick their own order:',
     '  uses C, B; would be a clause if this were code. *)',
     'implementation',
-    'end.']));
+    'end.']), True);
 end;
 
 procedure TFormatCommentsAndStrings.TestParenStarProseKeepsItsSpacing;

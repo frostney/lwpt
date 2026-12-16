@@ -13,7 +13,7 @@ lwpt remove    remove dependencies from lwpt.toml + prune their modules
 lwpt outdated  compare locked git-host deps to advertised tags   [--json]
 lwpt update    bump constraints + reinstall newer git-host deps   [name ...]
 lwpt build     compile manifest build entries   [--mode dev|release] [--clean] [--jobs N]
-lwpt format    format uses-clauses + identifiers   [--check]
+lwpt format    format identifiers and whitespace   [--check]
 lwpt duplication report manifest-scoped Pascal token clones   [--json]
 lwpt test      discover, compile and run *.Test.pas files   [--jobs N] [--bail N]
 lwpt repair    recover project and shared-cache residue, and upgrade a v3 lockfile to v4

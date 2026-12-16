@@ -7,7 +7,7 @@ Naming, file layout, formatter rules, manifest scope with protected toolkit stat
 - **Identifiers are PascalCase, no underscores, no abbreviations.** Industry-standard acronyms (HTTP, JSON, UUID, **LWPT**) stay as-is. Type prefix `T`, exception `E`, interface `I`, private field `F`, parameter `A` (when ≥ 2 letters).
 - **The project name lives in two constants.** `PROGRAM_NAME = 'lwpt'` (lowercase Unix convention; derives filenames and shell commands) and `PROJECT_NAME = 'LWPT'` (uppercase acronym in prose). See [ADR-0001](../adr/0001-program-name-as-constant.md). Never hardcode either spelling.
 - **LWPT-internal units use the dotted `LWPT.<Subsys>.pas` form.** Workspace packages under `packages/<name>/source/` follow their own naming and public-surface contracts (see [`packages.md`](./packages.md)). The root formats workspace packages through its own `[format].include` globs and leaves one out through its own `[format].exclude`.
-- **`lwpt format` is the canonical formatter.** No-flag invocation rewrites in place and is used by pre-commit; `--check` is the non-mutating CI form. Rules are encoded in the Pascal source of `LWPT.Formatter`, not in a config file.
+- **`lwpt format` is the canonical formatter.** No-flag invocation rewrites in place and is used by pre-commit; `--check` is the non-mutating CI form. `LWPT.Formatter` implements the rules and the manifest controls [uses sorting](#uses-clauses).
 - **Formatter scope is manifest-declared with one safety boundary**: `[package].units` + `[format].include`, root `.lwpt/**` excluded unless explicitly included, then `[format].exclude`. Globs are supported; recursion is explicit via `**`. See [ADR-0007](../adr/0007-formatter-scope-manifest-declared.md) and [ADR-0028](../adr/0028-default-toolkit-state-format-exclusion.md). Root LWPT's `[format].include` covers `tests/integration/`, `tests/support/`, `tests/e2e/`, and every workspace package (`packages/**/*.{pas,inc}`) so the canonical style applies across the monorepo. `lwpt format` loads only the manifest it is invoked on, so run inside a package it uses that package's manifest, and the root leaves a package out through its own `[format].exclude`.
 - **Line endings: LF everywhere, trailing whitespace stripped.** The two scope additions from Q8; both are zero-controversy.
 
@@ -63,8 +63,8 @@ Our preferred layout for independent units follows.
 - **One unit per line.** Alphabetised within groups. Blank line between groups.
 - **Group order:**
   1. System / RTL units (`SysUtils`, `Classes`, `zstream`, `Process`).
-  2. Third-party / non-prefixed project units (`CLI.Options`, `HTTPClient`, `Semver`).
-  3. Namespaced project units (`LWPT.Core`, `LWPT.Manifest`, `LWPT.Formatter`, `CLI.Subcommands`, `CLI.Prompts`).
+  2. Third-party / non-prefixed project units (`CLI.Options`, `CLI.Subcommands`, `HTTPClient`, `Semver`).
+  3. Namespaced project units (`LWPT.Core`, `LWPT.Manifest`, `LWPT.Formatter`).
   4. Relative-path units (rare in LWPT; reserve for future submodules).
 
 For example, an author can group units like this.
@@ -105,11 +105,11 @@ and stay unqualified.
 
 ## Formatter contract
 
-`lwpt format` enforces the rules above plus:
+The formatter applies the following rules.
 
 - Trailing whitespace stripped.
 - Line endings normalised to LF.
-- Uses-clause grouped, alphabetised within groups, blank line between groups.
+- With `sort-uses = true`, group eligible uses clauses and alphabetise within groups.
 - Identifier casing for declared types (auto-cased to declared form).
 
 **Comments, compiler directives, and string literals are never rewritten.** Every pass reads the file through the same mode-aware tokenizer as `lwpt health` and `lwpt duplication`, and rewrites whole code tokens only. Prose inside `{ … }`, `(* … *)`, or `//` that happens to begin with `function`, `procedure`, or `uses` is left alone, and a rename never touches a comment, directive, or string that mentions the old name. Comment nesting follows the file's own `{$mode}` and `{$modeswitch nestedcomments}` directives; with neither, comments nest as in FPC's default mode. A mode chosen only on the command line or in an include file is not seen, and a mode directive counts wherever it appears, even inside a conditional branch the build does not take. A file that is not lexically valid (an unterminated comment, or a string whose closing quote is not on its line) is left untouched. The formatter applies that string rule even inside a conditional branch the build does not take, where FPC tolerates such text. `lwpt health` and `lwpt duplication` keep reading those strings on to their closing quote. `lwpt format` names it and the reason. `lwpt format --check` counts it as a file it could not check and exits non-zero, because it cannot vouch for the file's formatting. An InstantFPC script's leading `#!` line is skipped.
