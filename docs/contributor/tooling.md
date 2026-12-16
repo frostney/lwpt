@@ -465,6 +465,8 @@ Each occurrence has to reach its own `minimum-tokens`, including occurrences
 in different folders. LWPT compares all included files together. It shows a
 matching path rule and its minimum beside the occurrence. In JSON, each
 occurrence has `minimumTokens` and `rule`, which is empty for a project default.
+For projects with rules, `duplication.paths.base` gives the declaring directory
+relative to the root. Inherited rules use `.`.
 The envelope lists the included files and the ordered rules in `configuration`.
 
 An excluded file contributes neither duplicate nor total tokens. Raising a

@@ -13,7 +13,8 @@ uses
   LWPT.Core,
   LWPT.Health,
   LWPT.Manifest,
-  TestingPascalLibrary;
+  TestingPascalLibrary,
+  Tests.Scratch;
 
 type
   THealthCommandTests = class(TTestSuite)
@@ -22,6 +23,7 @@ type
     procedure WriteText(const APath, AText: string);
   protected
     procedure BeforeAll; override;
+    procedure AfterAll; override;
   public
     procedure SetupTests; override;
     procedure TestBuildsDeterministicSharedEnvelope;
@@ -46,9 +48,7 @@ end;
 
 procedure THealthCommandTests.BeforeAll;
 begin
-  FRoot := ExpandFileName('build/tests/tmp/health-command');
-  if DirectoryExists(FRoot) then WipeDir(FRoot);
-  ForceDirectories(FRoot);
+  FRoot := CreateScratchRoot('health-command');
   WriteText(FRoot + '/lwpt.toml',
     '[package]'#10'name = "root"'#10'version = "1.0.0"'#10
     + 'units = ["source"]'#10
@@ -63,6 +63,11 @@ begin
   WriteText(FRoot + '/packages/child/source/child.pas',
     'unit ChildUnit; interface implementation '#10
     + 'procedure Work; begin A; end; end.');
+end;
+
+procedure THealthCommandTests.AfterAll;
+begin
+  RecursiveDelete(FRoot);
 end;
 
 procedure THealthCommandTests.TestBuildsDeterministicSharedEnvelope;
@@ -167,6 +172,8 @@ begin
   Expect<string>(Violations[1].Path).ToBe('modules/child/src/b.pas');
   Expect<string>(Violations[1].Pattern).ToBe('modules/*/src/*.pas');
   Expect<Boolean>(Pos('health.paths[2].pattern', JSON) > 0).ToBe(True);
+  Expect<Boolean>(Pos('"project":"child","name":"health.paths.base","value":"."',
+    JSON) > 0).ToBe(True);
   Expect<Boolean>(Pos('rule "modules/*/src/*.pas"', Human) > 0).ToBe(True);
   Expect<Boolean>(Pos('"rule":"modules/*/src/*.pas"', JSON) > 0).ToBe(True);
 
@@ -177,6 +184,18 @@ begin
   Expect<string>(Violations[1].Path).ToBe('modules/child/src/a.pas');
   Expect<string>(Violations[1].Pattern).ToBe('src/a.pas');
   Expect<string>(Violations[1].LimitName).ToBe('max-file-cognitive');
+  Expect<Boolean>(Pos('"project":"child","name":"health.paths.base",'
+    + '"value":"modules/child"', JSON) > 0).ToBe(True);
+
+  { The spelling can be identical in both manifests. }
+  WriteText(Path, '[package]'#10'name = "owner"'#10
+    + 'units = ["lib"]'#10'[workspaces]'#10'include = ["modules/*"]'#10
+    + '[health.paths."src/a.pas"]'#10'max-file-cognitive = 0'#10);
+  WriteText(Root + 'modules/child/' + MANIFEST_FILE, Child);
+  BuildHealthReport(Path, False, Human, JSON, Files, Violations);
+  Expect<Integer>(Length(Violations)).ToBe(0);
+  Expect<Boolean>(Pos('"project":"child","name":"health.paths.base","value":"."',
+    JSON) > 0).ToBe(True);
 end;
 
 procedure THealthCommandTests.TestCommandExclusions;
@@ -188,7 +207,7 @@ begin
   Root := FRoot + '/exclusions/';
   WriteText(Root + MANIFEST_FILE, '[package]'#10'name = "owner"'#10
     + 'units = ["src"]'#10'[analysis]'#10'exclude = ["src/common.pas"]'#10
-    + '[health.paths."src/a.pas"]'#10'exclude = false'#10
+    + '[health.paths."src/a.pas/"]'#10'exclude = false'#10
     + '[health.paths."src"]'#10'exclude = true'#10'max-file-cognitive = 3'#10
     + '[health.paths."src/common.pas"]'#10'exclude = false'#10
     + '[duplication.paths."src/a.pas"]'#10'exclude = true'#10);

@@ -161,7 +161,9 @@ payload contains:
 
 The top-level `files` array reflects health exclusions. Keys such as
 `health.paths[0].pattern` in `configuration` preserve the zero-based order of
-the rules in the declaring manifest.
+the rules in the declaring manifest. For each project with rules,
+`health.paths.base` gives the declaring directory relative to the root. An
+inherited rule uses `.`, while a local rule might use `packages/core`.
 
 Serialization uses fixed field order, LF line endings, locale-independent
 decimal points, and stable root-relative paths. Clone groups remain owned by

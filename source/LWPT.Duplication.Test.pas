@@ -7,11 +7,13 @@ uses
   Classes,
   SysUtils,
 
+  LWPT.Analysis.JSON,
   LWPT.Analysis.Scope,
   LWPT.Core,
   LWPT.Duplication,
   LWPT.Manifest,
-  TestingPascalLibrary;
+  TestingPascalLibrary,
+  Tests.Scratch;
 
 type
   TDuplicationTests = class(TTestSuite)
@@ -24,6 +26,7 @@ type
     procedure WriteText(const APath, AText: string);
   protected
     procedure BeforeAll; override;
+    procedure AfterAll; override;
   public
     procedure SetupTests; override;
     procedure TestType2ClonesIgnorePresentationAndRenameConsistently;
@@ -36,6 +39,8 @@ type
     procedure TestGroupsMaximalNonOverlappingOccurrences;
     procedure TestConfiguredMinimumIncludesExactBoundary;
     procedure TestPerPathMinimumAndRatio;
+    procedure TestMixedMinima;
+    procedure TestOccupiedPair;
     procedure TestThresholdIsOptionalAndStrictlyExceeded;
     procedure TestManifestRejectsMinimumBelowFloor;
     procedure TestManifestRejectsNonIntegerMinimum;
@@ -106,9 +111,12 @@ end;
 
 procedure TDuplicationTests.BeforeAll;
 begin
-  FRoot := ExpandFileName('build/tests/tmp/duplication');
-  if DirectoryExists(FRoot) then WipeDir(FRoot);
-  ForceDirectories(FRoot);
+  FRoot := CreateScratchRoot('duplication');
+end;
+
+procedure TDuplicationTests.AfterAll;
+begin
+  RecursiveDelete(FRoot);
 end;
 
 procedure TDuplicationTests.
@@ -356,6 +364,67 @@ begin
   Expect<Integer>(Length(Report.Groups)).ToBe(0);
 end;
 
+function RepeatedPrefix: string;
+var
+  Index: Integer;
+begin
+  Result := 'program P; begin ';
+  for Index := 1 to 12 do Result := Result + 'WriteLn; ';
+end;
+
+procedure TDuplicationTests.TestMixedMinima;
+var
+  Report: TLWPTDuplicationReport;
+  Strict: Integer;
+  Project, Prefix: string;
+begin
+  Prefix := RepeatedPrefix;
+  for Strict in [1, 3] do
+  begin
+    Project := 'mixed' + IntToStr(Strict);
+    CreateProject(Project, '[duplication]'#10'minimum-tokens = 25'#10
+      + '[duplication.paths."source/program' + IntToStr(Strict) + '.lpr"]'#10
+      + 'minimum-tokens = 26'#10,
+      [Prefix + 'if true then Exit; end.', Prefix + 'repeat until true; end.',
+      Prefix + 'while false do Exit; end.']);
+    Report := RunProject(Project);
+    Expect<Integer>(Length(Report.Groups)).ToBe(1);
+    Expect<Integer>(Report.Groups[0].TokenCount).ToBe(25);
+    Expect<Integer>(Length(Report.Groups[0].Occurrences)).ToBe(2);
+    Expect<string>(Report.Groups[0].Occurrences[0].FileName).ToBe(
+      'source/program' + IntToStr(1 + Ord(Strict = 1)) + '.lpr');
+    Expect<string>(Report.Groups[0].Occurrences[1].FileName).ToBe(
+      'source/program' + IntToStr(2 + Ord(Strict = 1)) + '.lpr');
+  end;
+  CreateProject('equal', '[duplication]'#10'minimum-tokens = 25'#10
+    + '[duplication.paths."source/program1.lpr"]'#10'minimum-tokens = 26'#10,
+    [Prefix + 'if true then Exit; end.', Prefix + 'if (1 = 1) then Exit; end.']);
+  Report := RunProject('equal');
+  Expect<Integer>(Length(Report.Groups)).ToBe(1);
+  Expect<Integer>(Report.Groups[0].TokenCount).ToBe(26);
+end;
+
+procedure TDuplicationTests.TestOccupiedPair;
+var
+  Prefix: string;
+  Report: TLWPTDuplicationReport;
+begin
+  Prefix := RepeatedPrefix;
+  CreateProject('occupied', '[duplication]'#10'minimum-tokens = 25'#10
+    + 'maximum-percent = 30'#10
+    + '[duplication.paths."source/program3.lpr"]'#10'minimum-tokens = 26'#10,
+    [Prefix + 'WriteLn(1); end.', Prefix + 'end.',
+    Prefix + 'WriteLn(1); end.', Prefix + 'if true then Exit; end.']);
+  Report := RunProject('occupied');
+  Expect<Integer>(Length(Report.Groups)).ToBe(2);
+  Expect<Integer>(Report.Groups[1].TokenCount).ToBe(25);
+  Expect<string>(Report.Groups[1].Occurrences[0].FileName).ToBe('source/program2.lpr');
+  Expect<string>(Report.Groups[1].Occurrences[1].FileName).ToBe('source/program4.lpr');
+  Expect<Int64>(Report.TotalTokens).ToBe(119);
+  Expect<Int64>(Report.DuplicateTokens).ToBe(56);
+  Expect<Boolean>(Report.ThresholdFailed).ToBe(True);
+end;
+
 procedure TDuplicationTests.TestManifestRejectsMinimumBelowFloor;
 var
   Raised: Boolean;
@@ -505,7 +574,12 @@ end;
 
 procedure TDuplicationTests.
   TestWorkspaceInheritsOrReplacesRootDuplicationPolicy;
+const
+  Rule = '[duplication.paths."source"]'#10'minimum-tokens = 30'#10;
 var
+  Metadata: TLWPTAnalysisMetadata;
+  Value: TLWPTAnalysisConfigurationValue;
+  InheritedBase, LocalBase: string;
   Report: TLWPTDuplicationReport;
   RootPath: string;
 begin
@@ -517,7 +591,7 @@ begin
     '[package]'#10'name = "policy-root"'#10'version = "1.0.0"'#10
     + 'units = ["source"]'#10'[workspaces]'#10
     + 'include = ["packages/*"]'#10'[duplication]'#10
-    + 'minimum-tokens = 75'#10'maximum-percent = 0'#10);
+    + 'minimum-tokens = 75'#10'maximum-percent = 0'#10 + Rule);
   WriteText(RootPath + '/source/root.lpr', BODY_ONE);
   WriteText(RootPath + '/packages/inherited/lwpt.toml',
     '[package]'#10'name = "inherited"'#10'version = "1.0.0"'#10
@@ -526,7 +600,7 @@ begin
   WriteText(RootPath + '/packages/replaced/lwpt.toml',
     '[package]'#10'name = "replaced"'#10'version = "1.0.0"'#10
     + 'units = ["source"]'#10'[duplication]'#10
-    + 'minimum-tokens = 25'#10);
+    + 'minimum-tokens = 25'#10 + Rule);
   WriteText(RootPath + '/packages/replaced/source/replaced.lpr', BODY_TWO);
 
   Report := AnalyzeDuplication(ResolveAnalysisScope(
@@ -544,6 +618,20 @@ begin
   Expect<Integer>(Report.Configurations[2].MinimumTokens).ToBe(25);
   Expect<Boolean>(Report.Configurations[2].MaximumPercentConfigured).
     ToBe(False);
+  Metadata := Default(TLWPTAnalysisMetadata);
+  Metadata.CommandName := 'duplication';
+  AddPathConfiguration(Metadata, ResolveAnalysisScope(RootPath + '/lwpt.toml'),
+    acDuplication);
+  InheritedBase := '';
+  LocalBase := '';
+  for Value in Metadata.Configuration do
+    if Value.Name = 'duplication.paths.base' then
+    begin
+      if Value.ProjectName = 'inherited' then InheritedBase := Value.Value;
+      if Value.ProjectName = 'replaced' then LocalBase := Value.Value;
+    end;
+  Expect<string>(InheritedBase).ToBe('.');
+  Expect<string>(LocalBase).ToBe('packages/replaced');
 end;
 
 procedure TDuplicationTests.SetupTests;
@@ -566,6 +654,8 @@ begin
     TestGroupsMaximalNonOverlappingOccurrences);
   Test('applies each occurrence minimum and counts only included files',
     TestPerPathMinimumAndRatio);
+  Test('checks the token minimum on each candidate occurrence', TestMixedMinima);
+  Test('keeps other pairs when the first match is occupied', TestOccupiedPair);
   Test('includes matches exactly at the configured minimum',
     TestConfiguredMinimumIncludesExactBoundary);
   Test('is report-only unless a strict maximum is configured',

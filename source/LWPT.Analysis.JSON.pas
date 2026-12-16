@@ -253,10 +253,21 @@ end;
 procedure AddPathConfiguration(var AMetadata: TLWPTAnalysisMetadata;
   const AScope: TLWPTAnalysisScope; const ACommand: TLWPTAnalysisCommand);
 var
+  Base: string;
   Project: TLWPTAnalysisProject;
 begin
   for Project in AScope.Projects do
+  begin
+    if Length(Project.Configuration.Policies[ACommand].Rules) = 0 then Continue;
+    Base := '';
+    if not (ACommand in Project.Configuration.FromRoot) then
+      Base := CanonicalPathGlob(ExtractFileDir(ExtractRelativePath(
+        IncludeTrailingPathDelimiter(AScope.Root), Project.ManifestPath)));
+    if Base = '' then Base := '.';
+    AddAnalysisConfigurationValue(AMetadata, Project.Name,
+      AMetadata.CommandName + '.paths.base', Base);
     AddProjectRules(AMetadata, Project, Project.Configuration.Policies[ACommand]);
+  end;
 end;
 
 function AnalysisMetadataFromScope(const ACommandName: string;

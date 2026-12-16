@@ -187,8 +187,8 @@ function ManifestSchemaSection(
   ASection: TLWPTManifestSchemaSection): TLWPTManifestSectionSpec;
 function ManifestSchemaField(
   AField: TLWPTManifestSchemaField): TLWPTManifestFieldSpec;
-function ManifestSectionField(ASection: TLWPTManifestSchemaSection;
-  AField: TLWPTManifestSchemaField): TLWPTManifestFieldSpec;
+function ManifestSectionField(const ASection: TLWPTManifestSchemaSection;
+  const AField: TLWPTManifestSchemaField): TLWPTManifestFieldSpec;
 function ManifestValueKindText(AKind: TLWPTManifestValueKind): string;
 function ManifestInvalidPolicyText(
   APolicy: TLWPTManifestInvalidPolicy): string;
@@ -346,6 +346,10 @@ const
       Description: 'An otherwise-unknown top-level section carrying command.')
   );
 
+  PATH_MATCH_DESCRIPTION =
+    'Patterns start at the declaring manifest. The last match per field wins among folders and globs.';
+  PATH_EXCLUDE_DESCRIPTION =
+    'Omit matching files from this command only.';
   MANIFEST_FIELDS: array[TLWPTManifestSchemaField]
     of TLWPTManifestFieldSpec = (
     (Name: 'name'; ValueKind: mvkString; Requirement: mrOptional;
@@ -586,7 +590,7 @@ const
     (Name: 'paths'; ValueKind: mvkTable; Requirement: mrOptional;
       DefaultValue: 'unset'; Scope: mscAllManifests;
       InvalidPolicy: mipError; NonEmpty: False;
-      Description: 'Patterns start at the declaring manifest. The last match per field wins among folders and globs.'),
+      Description: PATH_MATCH_DESCRIPTION),
     (Name: 'max-routine-cyclomatic'; ValueKind: mvkInteger;
       Requirement: mrOptional; DefaultValue: 'unset';
       Scope: mscAllManifests; InvalidPolicy: mipError; NonEmpty: False;
@@ -608,13 +612,13 @@ const
       Scope: mscAllManifests; InvalidPolicy: mipError; NonEmpty: False;
       Description: 'Integer hotspot limit from 0 to 100.'),
     (Name: 'exclude'; ValueKind: mvkBoolean; Requirement: mrOptional;
-      DefaultValue: 'false'; Scope: mscAllManifests;
+      DefaultValue: 'inherit'; Scope: mscAllManifests;
       InvalidPolicy: mipError; NonEmpty: False;
-      Description: 'Omit matching files from this command only.'),
+      Description: PATH_EXCLUDE_DESCRIPTION),
     (Name: 'paths'; ValueKind: mvkTable; Requirement: mrOptional;
       DefaultValue: 'unset'; Scope: mscAllManifests;
       InvalidPolicy: mipError; NonEmpty: False;
-      Description: 'Patterns start at the declaring manifest. The last match per field wins among folders and globs.'),
+      Description: PATH_MATCH_DESCRIPTION),
     (Name: 'maximum-percent'; ValueKind: mvkInteger;
       Requirement: mrOptional; DefaultValue: 'unset';
       Scope: mscAllManifests; InvalidPolicy: mipError; NonEmpty: False;
@@ -624,9 +628,9 @@ const
       Scope: mscAllManifests; InvalidPolicy: mipError; NonEmpty: False;
       Description: 'Clone floor; minimum accepted value is 25.'),
     (Name: 'exclude'; ValueKind: mvkBoolean; Requirement: mrOptional;
-      DefaultValue: 'false'; Scope: mscAllManifests;
+      DefaultValue: 'inherit'; Scope: mscAllManifests;
       InvalidPolicy: mipError; NonEmpty: False;
-      Description: 'Omit matching files from this command only.'),
+      Description: PATH_EXCLUDE_DESCRIPTION),
     (Name: 'bail'; ValueKind: mvkInteger; Requirement: mrOptional;
       DefaultValue: '0'; Scope: mscAllManifests;
       InvalidPolicy: mipError; NonEmpty: False;
@@ -674,11 +678,12 @@ begin
   Result := MANIFEST_FIELDS[AField];
 end;
 
-function ManifestSectionField(ASection: TLWPTManifestSchemaSection;
-  AField: TLWPTManifestSchemaField): TLWPTManifestFieldSpec;
+function ManifestSectionField(const ASection: TLWPTManifestSchemaSection;
+  const AField: TLWPTManifestSchemaField): TLWPTManifestFieldSpec;
 begin
   Result := ManifestSchemaField(AField);
-  if ASection in [mssHealthPath, mssDuplicationPath] then
+  if (ASection in [mssHealthPath, mssDuplicationPath])
+    and not (AField in [msfHealthPathExclude, msfDuplicationPathExclude]) then
     Result.DefaultValue := 'inherit';
 end;
 

@@ -124,19 +124,19 @@ begin
       and (APath[2] = ':') and (APath[3] in ['/', '\']);
 end;
 
-function PatternMatches(const ARelativePath, APattern: string): Boolean;
-var
-  CleanPattern: string;
+function CleanPathPattern(const APattern: string): string;
 begin
-  CleanPattern := StringReplace(APattern, '\', '/', [rfReplaceAll]);
-  while (Length(CleanPattern) > 0)
-    and (CleanPattern[Length(CleanPattern)] = '/') do
-    Delete(CleanPattern, Length(CleanPattern), 1);
-  if CleanPattern = '' then Exit(False);
-  if MatchPathGlob(ARelativePath, CleanPattern) then Exit(True);
-  Result := not PatternHasGlob(CleanPattern)
-    and (Copy(ARelativePath, 1, Length(CleanPattern) + 1)
-      = CleanPattern + '/');
+  Result := CanonicalPathGlob(APattern);
+  while (Result <> '') and (Result[Length(Result)] = '/') do
+    Delete(Result, Length(Result), 1);
+end;
+
+function PatternMatches(const ARelativePath, APattern: string): Boolean;
+begin
+  if APattern = '' then Exit(False);
+  if MatchPathGlob(ARelativePath, APattern) then Exit(True);
+  Result := not PatternHasGlob(APattern)
+    and (Copy(ARelativePath, 1, Length(APattern) + 1) = APattern + '/');
 end;
 
 procedure ApplyRules(var AFile: TLWPTAnalysisFile;
@@ -144,7 +144,7 @@ procedure ApplyRules(var AFile: TLWPTAnalysisFile;
 var
   Exact: set of TLWPTAnalysisSetting;
   IsExact: Boolean;
-  Path: string;
+  Path, Pattern: string;
   Rule: TLWPTAnalysisPathRule;
   Setting: TLWPTAnalysisSetting;
 begin
@@ -154,9 +154,9 @@ begin
   Exact := [];
   for Rule in APolicy.Rules do
   begin
-    if not PatternMatches(Path, Rule.Pattern) then Continue;
-    IsExact := not PatternHasGlob(Rule.Pattern)
-      and (StringReplace(Rule.Pattern, '\', '/', [rfReplaceAll]) = Path);
+    Pattern := CleanPathPattern(Rule.Pattern);
+    if not PatternMatches(Path, Pattern) then Continue;
+    IsExact := not PatternHasGlob(Pattern) and (Pattern = Path);
     { Each field is independent. A later folder can supply a different
       limit without undoing an exact filename's exception. }
     for Setting := Low(Setting) to High(Setting) do
@@ -196,7 +196,7 @@ var
   PatternIndex: Integer;
 begin
   for PatternIndex := 0 to High(APatterns) do
-    if PatternMatches(ARelativePath, APatterns[PatternIndex]) then
+    if PatternMatches(ARelativePath, CleanPathPattern(APatterns[PatternIndex])) then
       Exit(True);
   Result := False;
 end;

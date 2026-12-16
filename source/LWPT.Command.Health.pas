@@ -373,24 +373,16 @@ begin
 end;
 
 procedure AddHealthConfiguration(var AMetadata: TLWPTAnalysisMetadata;
-  const AProjectName: string; const ALimits: TLWPTHealthLimits);
+  const AProject: TLWPTAnalysisProject);
+var
+  Setting: TLWPTAnalysisSetting;
+  Values: TLWPTAnalysisValues;
 begin
-  if ALimits.MaxRoutineCyclomatic >= 0 then
-    AddAnalysisConfigurationValue(AMetadata, AProjectName,
-      'health.max-routine-cyclomatic',
-      IntToStr(ALimits.MaxRoutineCyclomatic));
-  if ALimits.MaxRoutineCognitive >= 0 then
-    AddAnalysisConfigurationValue(AMetadata, AProjectName,
-      'health.max-routine-cognitive', IntToStr(ALimits.MaxRoutineCognitive));
-  if ALimits.MaxFileCyclomatic >= 0 then
-    AddAnalysisConfigurationValue(AMetadata, AProjectName,
-      'health.max-file-cyclomatic', IntToStr(ALimits.MaxFileCyclomatic));
-  if ALimits.MaxFileCognitive >= 0 then
-    AddAnalysisConfigurationValue(AMetadata, AProjectName,
-      'health.max-file-cognitive', IntToStr(ALimits.MaxFileCognitive));
-  if ALimits.MaxHotspotScore >= 0 then
-    AddAnalysisConfigurationValue(AMetadata, AProjectName,
-      'health.max-hotspot-score', IntToStr(ALimits.MaxHotspotScore));
+  Values := AProject.Configuration.Policies[acHealth].Defaults;
+  for Setting := alsRoutineCyclomatic to alsHotspotScore do
+    if Values[Setting] >= 0 then
+      AddAnalysisConfigurationValue(AMetadata, AProject.Name,
+        'health.' + AnalysisSettingName(Setting), IntToStr(Values[Setting]));
 end;
 
 function BuildHealthReport(const AManifestPath: string;
@@ -403,7 +395,6 @@ var
   Document: TLWPTPascalDocument;
   EffectiveHotspots, GitEnriched, HasThresholds, RequireHotspots: Boolean;
   FileIndex, ProjectIndex, FirstViolation, ViolationIndex: Integer;
-  Setting: TLWPTAnalysisSetting;
   Limits: TLWPTHealthLimits;
   Metadata: TLWPTAnalysisMetadata;
   Scope: TLWPTAnalysisScope;
@@ -445,17 +436,15 @@ begin
     FirstViolation := Length(AViolations);
     CollectHealthViolations(AFiles[FileIndex], Limits, AViolations);
     for ViolationIndex := FirstViolation to High(AViolations) do
-      for Setting := alsRoutineCyclomatic to alsHotspotScore do
-        if AnalysisSettingName(Setting) = AViolations[ViolationIndex].LimitName then
-          AViolations[ViolationIndex].Pattern := Scope.Files[FileIndex].Patterns[Setting];
+      AViolations[ViolationIndex].Pattern :=
+        Scope.Files[FileIndex].Patterns[AViolations[ViolationIndex].Setting];
   end;
 
   Metadata := AnalysisMetadataFromScope('health',
     HEALTH_COMMAND_SCHEMA_VERSION, Scope);
   AddPathConfiguration(Metadata, Scope, acHealth);
   for ProjectIndex := 0 to High(Configurations) do
-    AddHealthConfiguration(Metadata, Configurations[ProjectIndex].Name,
-      Configurations[ProjectIndex].Limits);
+    AddHealthConfiguration(Metadata, Scope.Projects[ProjectIndex]);
   AddAnalysisConfigurationValue(Metadata, Scope.ProjectName,
     'health.hotspots', BoolToStr(EffectiveHotspots, True));
   AddAnalysisConfigurationValue(Metadata, Scope.ProjectName,

@@ -8,7 +8,8 @@ interface
 
 uses
   LWPT.Analysis.Pascal,
-  LWPT.Core;
+  LWPT.Core,
+  LWPT.Manifest;
 
 const
   HEALTH_COMMAND_SCHEMA_VERSION = 1;
@@ -51,6 +52,7 @@ type
     ProjectName: string;
     Path: string;
     RegionName: string;
+    Setting: TLWPTAnalysisSetting;
     LimitName: string;
     Pattern: string;
     Observed: Double;
@@ -541,7 +543,8 @@ begin
 end;
 
 procedure AddViolation(var AViolations: TLWPTHealthViolationArray;
-  const AFile: TLWPTHealthFile; const ARegionName, ALimitName: string;
+  const AFile: TLWPTHealthFile; const ARegionName: string;
+  const ASetting: TLWPTAnalysisSetting;
   const AObserved, ALimit: Double);
 var
   ViolationCount: Integer;
@@ -551,7 +554,8 @@ begin
   AViolations[ViolationCount].ProjectName := AFile.ProjectName;
   AViolations[ViolationCount].Path := AFile.Path;
   AViolations[ViolationCount].RegionName := ARegionName;
-  AViolations[ViolationCount].LimitName := ALimitName;
+  AViolations[ViolationCount].Setting := ASetting;
+  AViolations[ViolationCount].LimitName := AnalysisSettingName(ASetting);
   AViolations[ViolationCount].Observed := AObserved;
   AViolations[ViolationCount].Limit := ALimit;
 end;
@@ -568,27 +572,27 @@ begin
       and (AFile.Metrics[MetricIndex].Cyclomatic
         > ALimits.MaxRoutineCyclomatic) then
       AddViolation(AViolations, AFile, AFile.Metrics[MetricIndex].Name,
-        'max-routine-cyclomatic', AFile.Metrics[MetricIndex].Cyclomatic,
+        alsRoutineCyclomatic, AFile.Metrics[MetricIndex].Cyclomatic,
         ALimits.MaxRoutineCyclomatic);
     if (ALimits.MaxRoutineCognitive >= 0)
       and (AFile.Metrics[MetricIndex].Cognitive
         > ALimits.MaxRoutineCognitive) then
       AddViolation(AViolations, AFile, AFile.Metrics[MetricIndex].Name,
-        'max-routine-cognitive', AFile.Metrics[MetricIndex].Cognitive,
+        alsRoutineCognitive, AFile.Metrics[MetricIndex].Cognitive,
         ALimits.MaxRoutineCognitive);
   end;
   if (ALimits.MaxFileCyclomatic >= 0)
     and (AFile.Cyclomatic > ALimits.MaxFileCyclomatic) then
-    AddViolation(AViolations, AFile, '', 'max-file-cyclomatic',
+    AddViolation(AViolations, AFile, '', alsFileCyclomatic,
       AFile.Cyclomatic, ALimits.MaxFileCyclomatic);
   if (ALimits.MaxFileCognitive >= 0)
     and (AFile.Cognitive > ALimits.MaxFileCognitive) then
-    AddViolation(AViolations, AFile, '', 'max-file-cognitive',
+    AddViolation(AViolations, AFile, '', alsFileCognitive,
       AFile.Cognitive, ALimits.MaxFileCognitive);
   if (ALimits.MaxHotspotScore >= 0)
     and (Round(AFile.HotspotScore * 10000)
       > Int64(ALimits.MaxHotspotScore) * 10000) then
-    AddViolation(AViolations, AFile, '', 'max-hotspot-score',
+    AddViolation(AViolations, AFile, '', alsHotspotScore,
       Round(AFile.HotspotScore * 10000) / 10000.0,
       ALimits.MaxHotspotScore);
 end;

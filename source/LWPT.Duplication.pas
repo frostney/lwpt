@@ -12,8 +12,6 @@ uses
   LWPT.Manifest;
 
 const
-  DUPLICATION_DEFAULT_MINIMUM_TOKENS =
-    MANIFEST_DUPLICATION_DEFAULT_MINIMUM_TOKENS;
   DUPLICATION_MINIMUM_TOKEN_FLOOR =
     MANIFEST_DUPLICATION_MINIMUM_TOKEN_FLOOR;
   DUPLICATION_REPORT_SCHEMA_VERSION = 1;
@@ -1041,7 +1039,7 @@ var
   CandidateIndex, DocumentIndex, SeedEnd, SeedIndex, SeedStart: Integer;
   Candidate: TCandidate;
   Occurrence, RightOccurrence: TInternalOccurrence;
-  Occurrences: TInternalOccurrenceArray;
+  Anchor, Occurrences: TInternalOccurrenceArray;
   Occupancy: TDocumentOccupancy;
   SeedRegion: TLWPTPascalRegion;
 begin
@@ -1059,17 +1057,23 @@ begin
     RightOccurrence.DocumentIndex := Candidate.RightDocument;
     RightOccurrence.RegionIndex := Candidate.RightRegion;
     RightOccurrence.StartToken := Candidate.RightStart;
+    { The generating pair identifies an interval even when a longer
+      group has consumed one of its members. Keep one witness for the
+      prefix and reconsider the remaining seeds in coordinate order. }
+    SetLength(Anchor, 1);
+    Anchor[0] := Occurrence;
     SetLength(Occurrences, 0);
-    if not CanAddOccurrence(Occurrences, Occurrence, Candidate.TokenCount,
-      Occupancy) then Continue;
-    AddInternalOccurrence(Occurrences, Occurrence.DocumentIndex,
-      Occurrence.RegionIndex, Occurrence.StartToken);
-    if not CanAddOccurrence(Occurrences, RightOccurrence,
-      Candidate.TokenCount, Occupancy) then Continue;
-    if not MatchesEveryOccurrence(ADocuments, Occurrences, RightOccurrence,
-      Candidate.TokenCount, AMatcher) then Continue;
-    AddInternalOccurrence(Occurrences, RightOccurrence.DocumentIndex,
-      RightOccurrence.RegionIndex, RightOccurrence.StartToken);
+    if CanAddOccurrence(Occurrences, Occurrence, Candidate.TokenCount,
+      Occupancy) then
+      AddInternalOccurrence(Occurrences, Occurrence.DocumentIndex,
+        Occurrence.RegionIndex, Occurrence.StartToken);
+    if (Length(Occurrences) > 0)
+      and CanAddOccurrence(Occurrences, RightOccurrence,
+        Candidate.TokenCount, Occupancy)
+      and MatchesEveryOccurrence(ADocuments, Occurrences, RightOccurrence,
+        Candidate.TokenCount, AMatcher) then
+      AddInternalOccurrence(Occurrences, RightOccurrence.DocumentIndex,
+        RightOccurrence.RegionIndex, RightOccurrence.StartToken);
 
     BaseSeed.Hash := Candidate.Hash;
     BaseSeed.DocumentIndex := Candidate.LeftDocument;
@@ -1094,11 +1098,15 @@ begin
         Candidate.TokenCount, Occupancy) then Continue;
       if ADocuments[Seed.DocumentIndex].MinimumTokens > Candidate.TokenCount then Continue;
       if not SeedsComparable(BaseSeed, Seed, ADocuments) then Continue;
+      if (Length(Occurrences) = 0)
+        and not MatchesEveryOccurrence(ADocuments, Anchor, Occurrence,
+          Candidate.TokenCount, AMatcher) then Continue;
       if MatchesEveryOccurrence(ADocuments, Occurrences, Occurrence,
         Candidate.TokenCount, AMatcher) then
         AddInternalOccurrence(Occurrences, Seed.DocumentIndex,
           Seed.RegionIndex, Seed.StartToken);
     end;
+    if Length(Occurrences) < 2 then Continue;
     MarkOccupied(Occupancy, Occurrences, Candidate.TokenCount);
     AddReportGroup(AReport, ADocuments, Occurrences,
       Candidate.TokenCount);

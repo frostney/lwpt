@@ -22,11 +22,13 @@ type
       const AMaxHotspotScore: Integer = -1);
   protected
     procedure BeforeAll; override;
+    procedure AfterAll; override;
   public
     procedure SetupTests; override;
     procedure TestGitHistoryProducesStableEnrichedJSON;
     procedure TestNonGitProjectDegradesToComplexityOnly;
     procedure TestHotspotThresholdRequiresGitHistory;
+    procedure TestMatchingHotspotRule;
     procedure TestThresholdEqualityPassesAndExcessFails;
   end;
 
@@ -173,6 +175,52 @@ begin
     .ToBe(True);
 end;
 
+procedure THealthGitE2E.AfterAll;
+begin
+  RecursiveDelete(FGitRoot);
+  RecursiveDelete(FNonGitRoot);
+end;
+
+procedure THealthGitE2E.TestMatchingHotspotRule;
+const
+  PackageText = '[package]'#10'name = "health-e2e"'#10'units = ["source"]'#10;
+  Limit = 'max-hotspot-score = 0'#10;
+  Matching = '[health.paths."source/demo.pas"]'#10;
+var
+  Run: TLwptResult;
+
+  function WithoutGit(const ARules: string): TLwptResult;
+  begin
+    WriteTextFile(FNonGitRoot + '/lwpt.toml', PackageText + ARules);
+    Result := RunLwpt(['health', '--json'], FNonGitRoot,
+      ['GIT_CEILING_DIRECTORIES=' + FWorktreeRoot]);
+  end;
+
+begin
+  try
+    Run := WithoutGit('[health.paths."other"]'#10 + Limit);
+    Expect<Integer>(Run.ExitCode).ToBe(0);
+    Expect<Boolean>(Pos('"mode":"complexity-only"', Run.Stdout) > 0).ToBe(True);
+    Run := WithoutGit(Matching + Limit + 'exclude = true'#10);
+    Expect<Integer>(Run.ExitCode).ToBe(0);
+    Expect<Boolean>(Pos('"mode":"complexity-only"', Run.Stdout) > 0).ToBe(True);
+    Run := WithoutGit(Matching + Limit);
+    Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
+    Expect<Boolean>(Pos('Git enrichment is unavailable', Run.Stderr) > 0).ToBe(True);
+
+    WriteTextFile(FGitRoot + '/lwpt.toml', PackageText
+      + '[health.paths."source/changed.pas"]'#10 + Limit);
+    Run := RunLwpt(['health', '--json'], FGitRoot);
+    Expect<Integer>(Run.ExitCode).ToBe(1);
+    Expect<Boolean>(Pos('"mode":"git-enriched"', Run.Stdout) > 0).ToBe(True);
+    Expect<Boolean>(Pos('"outcome":"failed"', Run.Stdout) > 0).ToBe(True);
+    Expect<Boolean>(Pos('"rule":"source/changed.pas"', Run.Stdout) > 0).ToBe(True);
+  finally
+    WriteManifest(FGitRoot);
+    WriteManifest(FNonGitRoot);
+  end;
+end;
+
 procedure THealthGitE2E.SetupTests;
 begin
   Test('reports deterministic JSON from rename-aware local Git history',
@@ -183,6 +231,8 @@ begin
     TestThresholdEqualityPassesAndExcessFails);
   Test('requires Git history for configured hotspot thresholds',
     TestHotspotThresholdRequiresGitHistory);
+  Test('only included paths with a matching hotspot rule require history',
+    TestMatchingHotspotRule);
 end;
 
 begin

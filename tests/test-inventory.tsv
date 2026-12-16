@@ -52,7 +52,7 @@ program	linux/x86_64	source/LWPT.Core.Test.pas	24	188
 program	windows/*	source/LWPT.Core.Test.pas	24	195
 program	windows/x86_64	source/LWPT.Core.Test.pas	24	196
 program	*	source/LWPT.DependencyUpdate.Test.pas	4	17
-program	*	source/LWPT.Duplication.Test.pas	1	19
+program	*	source/LWPT.Duplication.Test.pas	1	21
 program	*	source/LWPT.FetchPolicy.Test.pas	1	10
 program	*	source/LWPT.Formatter.Test.pas	7	97
 program	*	source/LWPT.GitIgnore.Test.pas	1	17
@@ -97,7 +97,7 @@ program	linux/*	source/LWPT.WorkerBudget.Test.pas	1	28
 program	windows/*	source/LWPT.WorkerBudget.Test.pas	1	20
 program	*	tests/e2e/BuildInput.E2E.Test.pas	1	1
 program	*	tests/e2e/DependencyEdit.E2E.Test.pas	1	2
-program	*	tests/e2e/HealthGit.E2E.Test.pas	1	4
+program	*	tests/e2e/HealthGit.E2E.Test.pas	1	5
 program	*	tests/e2e/Init.E2E.Test.pas	1	2
 program	*	tests/e2e/InstantFPC.E2E.Test.pas	1	1
 program	*	tests/e2e/InstallBitbucket.E2E.Test.pas	1	4
