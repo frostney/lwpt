@@ -188,6 +188,10 @@ type
     FPackageIndexKeys: array of string;
     FPackageIndexes: array of TLWPTRegistryPackageIndex;
     FPackageIndexReferences: array of IInterface;
+    constructor CreateCandidate(const ARoot: string; const AConfig: TLWPTRegistryConfig);
+    procedure CheckOrigin(const AState: TLWPTRegistryState;
+      const ACheckpoint, ASignature: TBytes; const AArchives: Boolean;
+      const AProgress: TSHA256Progress = nil);
     function HashResource(const ARelative: string;
       AProgress: TSHA256Progress): string;
     procedure CommitCheckpoint(var AState: TLWPTRegistryState;
@@ -241,6 +245,7 @@ type
   public
     { False only before a mirror's first activation. }
     function HasAcceptedState: Boolean;
+    function VerifyOriginRestore: TLWPTRegistryState;
     constructor Create(const ARoot: string); virtual;
     destructor Destroy; override;
     { Snapshot, record, and object membership of an accepted head, verified
@@ -347,6 +352,7 @@ uses
   LWPT.ProducerLease,
   LWPT.Registry.Filesystem,
   LWPT.Registry.Incoming,
+  LWPT.Registry.OriginProof,
   LWPT.Registry.Verification,
   Semver;
 
@@ -1750,11 +1756,18 @@ begin
   Result := ParseConfig(ReadText(ConfigPath, nil, MAX_REGISTRY_CONTROL_DOCUMENT_BYTES));
 end;
 
-constructor TLWPTRegistryStore.Create(const ARoot: string);
+constructor TLWPTRegistryStore.CreateCandidate(const ARoot: string;
+  const AConfig: TLWPTRegistryConfig);
 begin
   inherited Create;
   InitCriticalSection(FGenerationLock);
   FRoot := ExpandFileName(ARoot);
+  FConfig := AConfig;
+end;
+
+constructor TLWPTRegistryStore.Create(const ARoot: string);
+begin
+  CreateCandidate(ARoot, Default(TLWPTRegistryConfig));
   FConfig := LoadRegistryConfiguration(FRoot);
   Recover;
 end;
@@ -1927,7 +1940,7 @@ class function TLWPTRegistryStore.Initialize(const ARoot: string;
 var
   Checkpoint, ConfigBytes, PublicKeyBytes, Signature, Snapshot: TBytes;
   Config: TLWPTRegistryConfig;
-  Existing: TLWPTRegistryStore;
+  Existing, Candidate: TLWPTRegistryStore;
   KeyID, SnapshotHash: string;
   PublicKey: TLWPTEd25519PublicKey;
   Records: TStringList;
@@ -2059,6 +2072,12 @@ begin
       State.SnapshotHash := SnapshotHash;
       State.CheckpointPath := 'checkpoints/1.toml';
       State.SignaturePath := 'checkpoints/1.sig.toml';
+      Candidate := TLWPTRegistryStore.CreateCandidate(ARoot, Config);
+      try
+        Candidate.CheckOrigin(State, Checkpoint, Signature, False);
+      finally
+        Candidate.Free;
+      end;
       AtomicWriteBytes(AtRoot(CURRENT_STATE_FILE), TemporaryRoot,
         Bytes(RegistryStateDocument(State)));
       AtomicWriteBytes(AtRoot(CONFIG_FILE), TemporaryRoot, ConfigBytes);
@@ -2481,13 +2500,65 @@ type
   public
     Store: TLWPTRegistryStore;
     Progress: TSHA256Progress;
+    procedure CheckProgress; override;
     function ReadDocument(const APath: string; const AMaximumBytes: Int64): TBytes; override;
   end;
+
+procedure TLWPTRegistryStoredDocumentSource.CheckProgress;
+begin
+  if Assigned(Progress) then Progress;
+end;
 
 function TLWPTRegistryStoredDocumentSource.ReadDocument(const APath: string;
   const AMaximumBytes: Int64): TBytes;
 begin
   Result := Store.LoadResource(APath, Progress, AMaximumBytes);
+end;
+
+procedure TLWPTRegistryStore.CheckOrigin(const AState: TLWPTRegistryState;
+  const ACheckpoint, ASignature: TBytes; const AArchives: Boolean;
+  const AProgress: TSHA256Progress);
+var
+  Trust: TLWPTRegistryTrust;
+  Source: TLWPTRegistryStoredDocumentSource;
+  Verified: TLWPTVerifiedRegistry;
+  Package: TLWPTRegistryPackage;
+  Stream: TStream;
+begin
+  if Config.Role <> rrOrigin then
+    raise ELWPTRegistryError.CreateStable('origin_required', 'expected an origin store');
+  Trust.Origin := Config.Identity;
+  Trust.KeyId := InspectRegistryCheckpoint(LoadResource('checkpoints/1.toml',
+    AProgress, MAX_REGISTRY_CONTROL_DOCUMENT_BYTES)).KeyId;
+  Trust.PublicKey := StringValue(Text(LoadResource(RegistryKeyStoragePath(Trust.KeyId),
+    AProgress, MAX_REGISTRY_CONTROL_DOCUMENT_BYTES)), 'public_key');
+  Source := TLWPTRegistryStoredDocumentSource.Create;
+  try
+    Source.Store := Self;
+    Source.Progress := AProgress;
+    Verified := VerifyOriginProof(Self, AState, Trust, ACheckpoint, ASignature,
+      Source, DefaultRegistryVerificationLimits, AProgress);
+  finally
+    Source.Free;
+  end;
+  if not AArchives then Exit;
+  for Package in Verified.Packages do
+  begin
+    Stream := OpenRegistryFileWithoutFollowingLinks(RootPath('objects/sha256/'
+      + RegistryDigestHex(Package.ArchiveHash)));
+    try
+      VerifyRegistryArtifact(Package, Stream, AProgress);
+    finally
+      Stream.Free;
+    end;
+  end;
+end;
+
+function TLWPTRegistryStore.VerifyOriginRestore: TLWPTRegistryState;
+begin
+  Result := LoadCurrentState;
+  CheckOrigin(Result, LoadResource(Result.CheckpointPath, nil, MAX_REGISTRY_CONTROL_DOCUMENT_BYTES),
+    LoadResource(Result.SignaturePath, nil, MAX_REGISTRY_CONTROL_DOCUMENT_BYTES), True);
 end;
 
 constructor TLWPTRegistryGeneration.Create(const AKey: string);
@@ -2909,6 +2980,7 @@ begin
       FillChar(Seed, SizeOf(Seed), 0);
       if Length(SeedBytes) > 0 then FillChar(SeedBytes[0], Length(SeedBytes), 0);
     end;
+    CheckOrigin(State, Checkpoint, Signature, False, AProgress);
     CheckpointHash := SHA256Hex(Checkpoint);
     RenewalPath := 'checkpoints/renewals/sha256/' + CheckpointHash;
     WriteImmutable(RenewalPath + '.toml', Checkpoint);
@@ -2931,24 +3003,12 @@ procedure TLWPTRegistryStore.CommitCheckpoint(var AState: TLWPTRegistryState;
   const ASeed: TLWPTEd25519Seed);
 var
   Checkpoint, Signature: TBytes;
-  Source: TLWPTRegistryStoredDocumentSource;
   SnapshotHash: string;
   NextSequence: QWord;
 begin
   NextSequence := AState.Sequence + 1;
   SnapshotHash := SHA256BytesPrefixed(ASnapshot);
   WriteImmutable('snapshots/sha256/' + Copy(SnapshotHash, 8, 64) + '.toml', ASnapshot);
-  { Serving validates the complete history under the shared verifier limits.
-    A head that verifier would refuse is never named by a checkpoint, so the
-    previous pointer remains the served head. }
-  Source := TLWPTRegistryStoredDocumentSource.Create;
-  try
-    Source.Store := Self;
-    VerifyRegistrySnapshotHistory(FConfig.Identity, SnapshotHash, NextSequence,
-      Source, DefaultRegistryVerificationLimits);
-  finally
-    Source.Free;
-  end;
   Checkpoint := Bytes(CheckpointDocument(FConfig.Identity, NextSequence,
     SnapshotHash, APublishedAt, AKeyID));
   Signature := Bytes(SignatureDocument(Checkpoint, ASeed, AKeyID));
@@ -2956,6 +3016,7 @@ begin
   AState.SnapshotHash := SnapshotHash;
   AState.CheckpointPath := 'checkpoints/' + UIntToStr(NextSequence) + '.toml';
   AState.SignaturePath := 'checkpoints/' + UIntToStr(NextSequence) + '.sig.toml';
+  CheckOrigin(AState, Checkpoint, Signature, False);
   WriteImmutable(AState.CheckpointPath, Checkpoint);
   WriteImmutable(AState.SignaturePath, Signature);
 end;

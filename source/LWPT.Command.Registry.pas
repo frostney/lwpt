@@ -21,7 +21,7 @@ function RegistryInitDefaults: TLWPTRegistryInitOptions;
 function CmdRegistryInit(const AOptions: TLWPTRegistryInitOptions): Integer;
 function CmdRegistryServe(const ADataDirectory: string): Integer;
 function CmdRegistrySync(const ADataDirectory: string): Integer;
-function CmdRegistryVerify(const ADataDirectory: string): Integer;
+function CmdRegistryVerify(const ADataDirectory: string; const AFull: Boolean): Integer;
 function CmdRegistryRotateKey(const ADataDirectory, AExpectedKeyID: string): Integer;
 { Issues a publication token; the token is the command's only stdout line. }
 function CmdRegistryIssueToken(const ADataDirectory, APackages, AActions,
@@ -186,21 +186,30 @@ begin
   Result := 0;
 end;
 
-function CmdRegistryVerify(const ADataDirectory: string): Integer;
+function CmdRegistryVerify(const ADataDirectory: string; const AFull: Boolean): Integer;
 var
   Store: TLWPTRegistryStore;
   Tokens: TLWPTRegistryTokenArray;
+  State: TLWPTRegistryState;
   Line: string;
   Index: Integer;
 begin
   Store := OpenRegistryStore(ADataDirectory);
   try
-    if Store is TLWPTRegistryMirror then Write(TLWPTRegistryMirror(Store).VerifyMirror)
+    if Store is TLWPTRegistryMirror then
+    begin
+      if AFull and not Store.HasAcceptedState then
+        raise ELWPTRegistryError.CreateStable('mirror_not_initialized',
+          'sync a checkpoint before checking the mirror restore');
+      Write(TLWPTRegistryMirror(Store).VerifyMirror);
+    end
     else
     begin
+      if AFull then State := Store.VerifyOriginRestore
+      else State := Store.LoadCurrentState;
       WriteLn('role = "origin"');
       WriteLn('origin = ', RegistryTOMLQuote(Store.Config.Identity));
-      WriteLn('sequence = ', Store.LoadCurrentState.Sequence);
+      WriteLn('sequence = ', State.Sequence);
       Tokens := ListRegistryTokens(ADataDirectory);
       Line := 'tokens = [';
       for Index := 0 to High(Tokens) do
@@ -210,6 +219,7 @@ begin
       end;
       WriteLn(Line, ']');
     end;
+    if AFull then WriteLn('archives_verified = true');
   finally
     Store.Free;
   end;

@@ -181,6 +181,7 @@ uses
   LWPT.Registry.Filesystem,
   LWPT.Registry.Publication,
   LWPT.Registry.Verification,
+  LWPT.Registry.Control,
   TransportSecurity;
 
 const
@@ -612,14 +613,10 @@ function RotationPageResponse(AStore: TLWPTRegistryStore;
   AProgress: TSHA256Progress): TLWPTRegistryHTTPResponse;
 var
   Parameters, Sequences, Seen: TStringList;
-  Entry, Name, Value, Cursor, NextCursor, Scope, Prefix, Body: string;
+  Entry, Name, Value, Cursor, Scope: string;
+  Body: TBytes;
   AfterSequence, LastSequence, Sequence, PageLimit: Int64;
-  EqualsAt, Count: Integer;
-  function CursorFor(const ASequence: Int64): string;
-  begin
-    Result := SHA256Hex(Bytes(AStore.Config.Identity + #10 + IntToStr(AfterSequence)
-      + #10 + IntToStr(ASequence))) + '.' + IntToStr(ASequence);
-  end;
+  EqualsAt: Integer;
 begin
   Parameters := TStringList.Create;
   Sequences := nil;
@@ -658,36 +655,12 @@ begin
     begin
       Scope := Copy(Cursor, 66, MaxInt);
       if not TryStrToInt64(Scope, LastSequence) or (LastSequence <= AfterSequence)
-        or (Cursor <> CursorFor(LastSequence)) then
+        or (Cursor <> RegistryRotationCursor(AStore.Config.Identity, AfterSequence, LastSequence)) then
         Exit(ErrorResponse(400, 'Bad Request', 'invalid_cursor', 'rotation cursor scope mismatch'));
     end;
     Sequences := AView.RotationSequences(AProgress);
-    Count := 0;
-    NextCursor := '';
-    Body := 'schema = ' + RegistryTOMLQuote(PROGRAM_NAME + '-registry-rotation-page-v1') + #10
-      + 'origin = ' + RegistryTOMLQuote(AStore.Config.Identity) + #10 + 'items = [';
-    for Entry in Sequences do
-    begin
-      Sequence := StrToInt64(Entry);
-      if Sequence <= LastSequence then Continue;
-      if Count >= PageLimit then
-      begin
-        NextCursor := CursorFor(LastSequence);
-        Break;
-      end;
-      if Count > 0 then Body := Body + ', ';
-      Prefix := AStore.Config.BaseURL + '/v1/';
-      Body := Body + '{ effective_sequence = ' + Entry
-        + ', rotation = ' + RegistryTOMLQuote(Prefix + RegistryRotationPath(Sequence,
-          RegistryRotationDocumentSuffix))
-        + ', old_signature = ' + RegistryTOMLQuote(Prefix + RegistryRotationPath(Sequence,
-          RegistryRotationOldSignatureSuffix))
-        + ', new_signature = ' + RegistryTOMLQuote(Prefix + RegistryRotationPath(Sequence,
-          RegistryRotationNewSignatureSuffix)) + ' }';
-      Inc(Count);
-      LastSequence := Sequence;
-    end;
-    Body := Body + ']' + #10 + 'next_cursor = ' + RegistryTOMLQuote(NextCursor) + #10;
+    Body := RegistryRotationPageBody(AStore.Config, Sequences,
+      AfterSequence, LastSequence, PageLimit);
     if Length(Body) > MAX_REGISTRY_CONTROL_DOCUMENT_BYTES then
       Exit(ErrorResponse(500, 'Internal Server Error', 'resource_too_large', 'rotation page exceeds metadata limit'));
     Result := Default(TLWPTRegistryHTTPResponse);
@@ -696,7 +669,7 @@ begin
     Result.ContentType := 'application/vnd.' + PROGRAM_NAME + '.registry-rotation-page+toml';
     Result.Location := '';
     Result.CacheControl := 'no-cache';
-    Result.Body := Bytes(Body);
+    Result.Body := Body;
   finally
     Seen.Free;
     Parameters.Free;
@@ -934,42 +907,11 @@ begin
   end;
 end;
 
-function RegistryCapabilitiesBody(AStore: TLWPTRegistryStore): string;
-var
-  Publication: Boolean;
-begin
-  Publication := (AStore.Config.Role = rrOrigin)
-    and RegistryPublicationEnabled(AStore.Root, RegistryTimestampNow);
-  Result := 'schema = "' + PROGRAM_NAME
-    + '-registry-capabilities-v1"' + #10 + 'protocol = 1' + #10
-    + 'hashes = ["sha256"]' + #10 + 'signatures = ["ed25519"]' + #10
-    + 'schemas = ["' + PROGRAM_NAME + '-registry-capabilities-v1", "'
-    + PROGRAM_NAME + '-registry-checkpoint-v1", "' + PROGRAM_NAME
-    + '-registry-discovery-v1", "' + PROGRAM_NAME
-    + '-registry-error-v1", "' + PROGRAM_NAME
-    + '-registry-key-rotation-v1", "' + PROGRAM_NAME
-    + '-registry-key-v1", "' + PROGRAM_NAME
-    + '-registry-package-v1", "' + PROGRAM_NAME
-    + '-registry-page-v1", "' + PROGRAM_NAME
-    + '-registry-rotation-page-v1", "' + PROGRAM_NAME
-    + '-registry-signature-v1", "' + PROGRAM_NAME
-    + '-registry-snapshot-v1"]' + #10;
-  if Publication then
-    Result := Result + 'features = ["package-list-v1", "publication-v1", '
-      + '"rotation-chain-v1", "snapshot-sync-v1"]' + #10
-      + 'auth_schemes = ["bearer"]' + #10
-  else
-    Result := Result + 'features = ["package-list-v1", "rotation-chain-v1", '
-      + '"snapshot-sync-v1"]' + #10 + 'auth_schemes = []' + #10;
-  Result := Result + 'max_page_size = ' + IntToStr(RegistryRotationPageLimit)
-    + #10;
-end;
-
 function RegistryHTTPResponse(AStore: TLWPTRegistryStore;
   const AMethod, ATarget: string; AProgress: TSHA256Progress):
   TLWPTRegistryHTTPResponse;
 var
-  APIPath, Digest, KeyID, Prefix, Relative, RequestID, RoleName, Target, Query,
+  APIPath, Digest, KeyID, Prefix, Relative, RequestID, Target, Query,
     MediaType, ETag, Name, StoredPath, ContentType, PackageVersion: string;
   Sequence: Int64;
   Immutable, HasQuery: Boolean;
@@ -977,8 +919,6 @@ var
   View: TLWPTRegistryReadView;
 begin
   Result := Default(TLWPTRegistryHTTPResponse);
-  RoleName := 'origin';
-  if AStore.Config.Role = rrMirror then RoleName := 'mirror';
   try
     AStore.EnsureFreshCheckpoint(RegistryTimestampNow, AProgress);
   except
@@ -1043,15 +983,7 @@ begin
     Result.ResourcePath := '';
     Result.ResourceLength := 0;
     Result.ResourceDigest := '';
-    Result.Body := Bytes('schema = "' + PROGRAM_NAME
-      + '-registry-discovery-v1"' + #10 + 'protocol = 1' + #10
-      + 'origin = "' + AStore.Config.Identity + '"' + #10
-      + 'base_url = "' + AStore.Config.BaseURL + '"' + #10
-      + 'role = "' + RoleName + '"' + #10 + 'api = "' + AStore.Config.BaseURL
-      + '/v1"' + #10 + 'capabilities = "' + AStore.Config.BaseURL
-      + '/v1/capabilities"' + #10 + 'checkpoint = "'
-      + AStore.Config.BaseURL + '/v1/checkpoints/latest.toml"' + #10
-      + 'rotations = "' + AStore.Config.BaseURL + '/v1/rotations"' + #10);
+    Result.Body := RegistryDiscoveryBody(AStore.Config);
     Exit;
   end;
   if APIPath = '/v1/capabilities' then
@@ -1065,7 +997,8 @@ begin
     Result.ResourcePath := '';
     Result.ResourceLength := 0;
     Result.ResourceDigest := '';
-    Result.Body := Bytes(RegistryCapabilitiesBody(AStore));
+    Result.Body := RegistryCapabilitiesBody((AStore.Config.Role = rrOrigin)
+      and RegistryPublicationEnabled(AStore.Root, RegistryTimestampNow));
     Exit;
   end;
   if (APIPath = '/v1/packages') or StartsStr('/v1/packages/', APIPath) then

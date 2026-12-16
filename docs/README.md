@@ -100,6 +100,7 @@ Building, testing, and releasing LWPT itself. Landing page: [`contributor/`](./c
 | [0057](./adr/0057-static-documentation-site.md) | Render the canonical Markdown and a local search index on GitHub Pages. |
 | [0058](./adr/0058-package-file-selection.md) | Package authors can exclude files from installed trees. |
 | [0059](./adr/0059-target-qualified-units.md) | Choose Pascal unit siblings by target and preserve compiler-only checkouts. |
+| [0062](./adr/0062-origin-restore.md) | Check client metadata limits before origin activation and verify archive bytes on restore. |
 
 ## Spikes
 

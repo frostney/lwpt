@@ -18,6 +18,7 @@ uses
 
   LWPT.Core,
   LWPT.ProducerLease,
+  LWPT.Registry.Control,
   LWPT.Registry.Filesystem,
   LWPT.Registry.Server,
   LWPT.Registry.Server.NetworkFramework,
@@ -25,6 +26,7 @@ uses
   LWPT.Registry.Verification,
   TransportSecurity,
   TestingPascalLibrary,
+  Tests.LwptSubprocess,
   Tests.ProcessSupport,
   Tests.Scratch;
 
@@ -237,6 +239,9 @@ type
     procedure TestRotationFailureDoesNotPublish;
     procedure TestRotationActivationRetryAndSeedSelection;
     procedure TestPublicationRefusesUnservableHead;
+    procedure TestClientProofBudget;
+    procedure TestRenewalProofBytes;
+    procedure TestArchiveRestore;
     procedure TestOriginHistoryIsVerifiedOncePerHead;
   end;
 
@@ -1940,6 +1945,149 @@ begin
   end;
 end;
 
+procedure TRegistryStoreContract.TestClientProofBudget;
+var
+  Limits: TLWPTRegistryVerificationLimits;
+  Store: TLWPTRegistryStore;
+  State: TLWPTRegistryState;
+  RootKey, Diagnostic: string;
+
+  procedure Limit(const ACount: Integer);
+  begin
+    Limits.Documents := ACount;
+    SetRegistryVerificationLimitsForTesting(Limits, True);
+  end;
+
+begin
+  Store := InitializeStore;
+  Limits := DefaultRegistryVerificationLimits;
+  try
+    { Discovery, capabilities, root key, checkpoint, signature and
+      the initial snapshot. A first publication adds a snapshot and record. }
+    Limit(7);
+    Diagnostic := '';
+    try
+      PublishExample(Store, 48);
+    except
+      on E: ELWPTRegistryError do Diagnostic := E.Message;
+    end;
+    if Pos('proof_limit_exceeded:', Diagnostic) <> 1 then
+      Fail('expected a complete proof limit failure, got ' + Diagnostic);
+    Expect<Int64>(Store.LoadCurrentState.Sequence).ToBe(1);
+    Expect<Int64>(Store.VerifyOriginRestore.Sequence).ToBe(1);
+    Limit(8);
+    State := PublishExample(Store, 48);
+    Expect<Int64>(Store.VerifyOriginRestore.Sequence).ToBe(2);
+    RootKey := InspectRegistryCheckpoint(Store.LoadResource(State.CheckpointPath)).KeyId;
+    { A page, a signed rotation with two signatures, the new key and
+      another snapshot add six documents. }
+    Limit(13);
+    Diagnostic := '';
+    try
+      Store.RotateKey(RootKey, SECOND_TIME);
+    except
+      on E: ELWPTRegistryError do Diagnostic := E.Message;
+    end;
+    if Pos('proof_limit_exceeded:', Diagnostic) <> 1 then
+      Fail('expected a complete rotation proof limit failure, got ' + Diagnostic);
+    Expect<Int64>(Store.LoadCurrentState.Sequence).ToBe(2);
+    Expect<Int64>(Store.VerifyOriginRestore.Sequence).ToBe(2);
+    Limit(14);
+    Store.RotateKey(RootKey, SECOND_TIME);
+    Expect<Int64>(Store.VerifyOriginRestore.Sequence).ToBe(3);
+  finally
+    SetRegistryVerificationLimitsForTesting(Limits, False);
+    Store.Free;
+  end;
+end;
+
+procedure TRegistryStoreContract.TestRenewalProofBytes;
+const
+  RENEWAL_TIME = '2026-08-29T11:00:00Z';
+var
+  Limits: TLWPTRegistryVerificationLimits;
+  Store: TLWPTRegistryStore;
+  State: TLWPTRegistryState;
+  KeyID, Before, Diagnostic: string;
+  Total: Int64;
+begin
+  Store := InitializeStore;
+  Limits := DefaultRegistryVerificationLimits;
+  try
+    State := Store.LoadCurrentState;
+    KeyID := InspectRegistryCheckpoint(Store.LoadResource(State.CheckpointPath)).KeyId;
+    Before := ReadBinaryFile(FScratch + '/state/current.toml');
+    { Renewal replaces fixed-width timestamps and the signature. }
+    Total := Length(RegistryDiscoveryBody(Store.Config))
+      + Length(RegistryCapabilitiesBody(True))
+      + Length(Store.LoadResource(RegistryKeyStoragePath(KeyID)))
+      + Length(Store.LoadResource(State.CheckpointPath))
+      + Length(Store.LoadResource(State.SignaturePath))
+      + Length(Store.LoadResource('snapshots/sha256/'
+        + RegistryDigestHex(State.SnapshotHash) + '.toml'));
+    Limits.DocumentBytes := Total - 1;
+    Limits.TotalBytes := Total - 1;
+    SetRegistryVerificationLimitsForTesting(Limits, True);
+    Diagnostic := '';
+    try
+      Store.EnsureFreshCheckpoint(RENEWAL_TIME);
+    except
+      on E: ELWPTRegistryError do Diagnostic := E.Message;
+    end;
+    if Diagnostic = '' then Fail('one missing byte must prevent renewal');
+    Expect<string>(ReadBinaryFile(FScratch + '/state/current.toml')).ToBe(Before);
+    Limits.TotalBytes := Total;
+    SetRegistryVerificationLimitsForTesting(Limits, True);
+    Store.EnsureFreshCheckpoint(RENEWAL_TIME);
+    Expect<Boolean>(ReadBinaryFile(FScratch + '/state/current.toml') <> Before).ToBe(True);
+    Expect<Int64>(Store.VerifyOriginRestore.Sequence).ToBe(1);
+  finally
+    SetRegistryVerificationLimitsForTesting(Limits, False);
+    Store.Free;
+  end;
+end;
+
+procedure TRegistryStoreContract.TestArchiveRestore;
+var
+  Store: TLWPTRegistryStore;
+  Path: string;
+  Archive: TBytes;
+  Run: TLwptResult;
+
+  procedure Check(const AValid: Boolean);
+  begin
+    Run := RunLwpt(['registry', 'verify', '--data-dir', FScratch]);
+    if Run.ExitCode <> 0 then Fail(Run.Stderr);
+    Expect<Integer>(Pos('archives_verified', Run.Stdout)).ToBe(0);
+    Run := RunLwpt(['registry', 'verify', '--full', '--data-dir', FScratch]);
+    if (Run.ExitCode = 0) <> AValid then Fail(Run.Stdout + Run.Stderr);
+    Expect<Boolean>(Pos('archives_verified = true', Run.Stdout) > 0).ToBe(AValid);
+    if not AValid then Expect<string>(Run.Stdout).ToBe('');
+  end;
+
+begin
+  Store := InitializeStore;
+  try
+    PublishExample(Store, 48);
+  finally
+    Store.Free;
+  end;
+  SetLength(Archive, 1024 * 1024);
+  FillChar(Archive[0], Length(Archive), 48);
+  Path := FScratch + '/objects/sha256/' + SHA256Hex(Archive);
+  Check(True);
+  Expect<Boolean>(DeleteFile(Path)).ToBe(True);
+  Check(False);
+  Archive[0] := 49;
+  AtomicWriteBytes(Path, FScratch + '/tmp', Archive);
+  Check(False);
+  Archive[0] := 48;
+  AtomicWriteBytes(Path, FScratch + '/tmp', Archive);
+  Check(True);
+  Run := RunLwpt(['registry', 'init', '--full', '--data-dir', FScratch]);
+  Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
+end;
+
 procedure TRegistryStoreContract.TestPublicationRefusesUnservableHead;
 var
   Store: TLWPTRegistryStore;
@@ -2025,6 +2173,11 @@ procedure TRegistryStoreContract.SetupTests;
 begin
   Test('uncommitted rotations and keys stay hidden and recover for retry', TestRotationFailureDoesNotPublish);
   Test('rotation activation guards retries and reloads the active private seed', TestRotationActivationRetryAndSeedSelection);
+  Test('count complete client proof documents before changing the current pointer',
+    TestClientProofBudget);
+  Test('renewal accounts for every byte of the client proof', TestRenewalProofBytes);
+  Test('full restore verification reads archive bytes and ordinary status stays cheap',
+    TestArchiveRestore);
   Test('publication and rotation refuse a head the serving verifier would reject', TestPublicationRefusesUnservableHead);
   Test('origin history membership is verified once per accepted head', TestOriginHistoryIsVerifiedOncePerHead);
   Test('default identity is deterministic', TestDefaultIdentityIsDeterministic);

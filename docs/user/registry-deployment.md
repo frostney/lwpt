@@ -377,13 +377,33 @@ removed. Any of these produces a restorable copy:
    A snapshot of only what reached the disk has the same caveat as power
    loss.
 
-**Restore.** Restore onto a volume owned by UID 10001, with permissions
-preserved. Run `lwpt registry verify --data-dir <dir>` to confirm the
-sequence, export the configuration again, then start the image. The first
-start re-verifies the activated checkpoint, signature, and snapshot, reclaims
-staging, and rebuilds indexes. To move the base URL or listener, follow the
-[reconfiguration](#run-an-origin-with-direct-tls) steps. The identity is
-kept.
+**Restore.** Restore to a separate volume owned by UID 10001. Preserve
+permissions and keep the restored service offline while you check it.
+
+```bash
+lwpt registry verify --full --data-dir /var/lib/lwpt-registry
+```
+
+1. Require exit code zero and `archives_verified = true`. An origin checks
+   the complete client proof and reads every referenced archive, including
+   yanked versions. A synchronized mirror performs its usual proof and
+   archive checks. A mirror with no accepted checkpoint fails this check.
+   If bytes are missing or differ, recover them from a consistent backup
+   and repeat the check.
+2. Compare the reported origin and sequence with your independent record.
+   Check the public key pin and recover the signing material, TLS identity
+   and password where applicable. An expired checkpoint can pass the
+   restore check. Allow the origin to renew it or sync the mirror and
+   check freshness before routing clients to it.
+3. Export the configuration again and start the service. Startup verifies
+   the active state, reclaims staging and rebuilds indexes. To move the
+   base URL or listener, follow the
+   [reconfiguration](#run-an-origin-with-direct-tls) steps.
+
+Use `lwpt registry verify --data-dir <dir>` for routine origin status.
+It checks the current state and lists token metadata without reading all
+archives. Both commands open the store and can perform normal recovery.
+Keep the original backup intact.
 
 **Rollback hazard.** A restored origin serves the sequence its backup
 recorded. Consumers and mirrors that already accepted a later sequence

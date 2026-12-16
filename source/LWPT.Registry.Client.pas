@@ -290,6 +290,10 @@ begin
   if Allowance > MAX_REGISTRY_CONTROL_DOCUMENT_BYTES then
     Allowance := MAX_REGISTRY_CONTROL_DOCUMENT_BYTES;
   Result := Fetch(AURL, RegistryMediaType(AKind), Allowance);
+  { Local renderers have no HTTP transport enforcing the request cap. }
+  if Length(Result) > Allowance then
+    raise ELWPTRegistryError.CreateStable('proof_limit_exceeded',
+      'control document exceeds the client allowance');
   FBudget.Account(Result);
   if AAuxiliary then RememberRegistryRetrieval(Proof, Result);
 end;
