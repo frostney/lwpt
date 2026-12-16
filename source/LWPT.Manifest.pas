@@ -127,10 +127,10 @@ type
 
   { Origin belongs to the declaration, not the package identity. A virtual
     workspace entry has no authored section to edit. }
-  TDependencySection = (dsUnspecified, dsDependencies);
+  TLWPTDependencySection = (dsUnspecified, dsDependencies);
 
   TDependency = record
-    DeclaredIn  : TDependencySection;
+    DeclaredIn  : TLWPTDependencySection;
     Name        : string;
     SrcOriginal : string;        { the manifest's source string, verbatim
                                    (e.g. "gitlab:org/repo", "../c") }
@@ -1689,8 +1689,8 @@ begin
   AEntry.Target.Environment := TomlStr(ANode, 'environment', '');
 end;
 
-procedure ReadDependencySection(ANode: TTOMLNode;
-  ASection: TDependencySection; var AManifest: TManifest);
+procedure ReadDependencySection(const ANode: TTOMLNode;
+  const ASection: TLWPTDependencySection; var AManifest: TManifest);
 var
   Pair: TTOMLNodeMap.TKeyValuePair;
   Dep: TDependency;

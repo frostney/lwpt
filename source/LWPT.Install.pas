@@ -2409,14 +2409,22 @@ end;
   selecting a different source. Apply the same identity check to the
   staged graph, the locked graph and the frozen source comparison. }
 function MatchWorkspaceSource(const AWorkspaces: TWorkspaceArray;
-  const AProjectRoot, AName: string; const ADep: TDependency;
+  const AProjectRoot: string; const ADep: TDependency;
   out AMember: TWorkspace): Boolean;
+var
+  SourcePath, MemberPath: string;
 begin
-  Result := (ADep.SrcKind = skLocal)
-    and FindWorkspace(AWorkspaces, AName, AMember)
-    and SameFileName(ExcludeTrailingPathDelimiter(ResolveProjectPath(
-      AProjectRoot, ADep.SrcLocator)),
-      ExcludeTrailingPathDelimiter(ExpandFileName(AMember.Path)));
+  if (ADep.SrcKind <> skLocal)
+     or not FindWorkspace(AWorkspaces, ADep.Name, AMember) then Exit(False);
+  SourcePath := ExcludeTrailingPathDelimiter(ResolveProjectPath(
+    AProjectRoot, ADep.SrcLocator));
+  MemberPath := ExcludeTrailingPathDelimiter(ExpandFileName(AMember.Path));
+  { Keep the staged resolver's locale-independent Windows comparison. }
+  {$IFDEF MSWINDOWS}
+  Result := SameText(SourcePath, MemberPath);
+  {$ELSE}
+  Result := SourcePath = MemberPath;
+  {$ENDIF}
 end;
 
 function WorkspaceNames(const AWorkspaces: TWorkspaceArray): string;
@@ -3420,7 +3428,7 @@ begin
       if Item.Dep.SrcKind <> skRegistry then
       begin
         IsMember := MatchWorkspaceSource(AWorkspaces, AProjectRoot,
-          Item.Dep.Name, Item.Dep, Member);
+          Item.Dep, Member);
         if IsMember then
           CheckMemberRegistries(ARootMan, ChildMan, Item.Dep.Name, AConsumer);
         for i := 0 to High(ChildMan.Deps) do
@@ -3852,8 +3860,8 @@ var
   var Workspace: TWorkspace;
   begin
     AVersion := '';
-    Result := MatchWorkspaceSource(AWorkspaces, AProjectRoot, ANode.Name,
-      ANode.Dep, Workspace);
+    Result := MatchWorkspaceSource(AWorkspaces, AProjectRoot, ANode.Dep,
+      Workspace);
     if Result then AVersion := Workspace.Version;
   end;
 
@@ -7050,7 +7058,7 @@ begin
         VerifyLocalSourceTree(LocalSourcePath, TmpRoot, R.Nodes[i].UnitDir,
           Resolved[i].Hash, AContext.ProjectRoot, R.Nodes[i].Dep,
           MatchWorkspaceSource(Man.Workspaces, AContext.ProjectRoot,
-            R.Nodes[i].Name, R.Nodes[i].Dep, LocalMember));
+            R.Nodes[i].Dep, LocalMember));
       end;
       { A registry node's installed tree is authenticated, not only its
         archive: the tree re-derived from the proof-authenticated archive
