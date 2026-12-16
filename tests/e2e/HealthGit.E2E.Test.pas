@@ -29,6 +29,7 @@ type
     procedure SetupTests; override;
     procedure TestGitHistoryProducesStableEnrichedJSON;
     procedure TestBatchSelection;
+    procedure TestFollowPathspecs;
     procedure TestNonGitProjectDegradesToComplexityOnly;
     procedure TestHotspotThresholdRequiresGitHistory;
     procedure TestMatchingHotspotRule;
@@ -199,6 +200,47 @@ begin
   Expect<Integer>(Pos('"changedLines":0', FirstRun.Stdout)).ToBe(0);
 end;
 
+procedure THealthGitE2E.TestFollowPathspecs;
+var
+  Root: string;
+  Index: Integer;
+
+  procedure Check(const ASetting: string);
+  var
+    Run: TLwptResult;
+  begin
+    WriteManifest(Root);
+    Run := GitFixtureQuery(['health', '--hotspots', '--json'], Root, [ASetting]);
+    Expect<Integer>(Run.ExitCode).ToBe(0);
+    Expect<Boolean>(Pos('"mode":"complexity-only"', Run.Stdout) > 0).ToBe(True);
+    Expect<Boolean>(Pos('Git history could not be read consistently', Run.Stdout) > 0)
+      .ToBe(True);
+    WriteManifest(Root, -1, 100);
+    Run := GitFixtureQuery(['health', '--json'], Root, [ASetting]);
+    Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
+    Expect<Boolean>(Pos('Git enrichment is unavailable', Run.Stderr) > 0).ToBe(True);
+  end;
+
+begin
+  { No path may need a separate follow query in the batch. A rename
+    or copy would mask a difference in Git's pathspec handling. }
+  Root := CreateScratchRoot('health-pathspecs');
+  try
+    ForceDirectories(Root + '/source');
+    for Index := 1 to 12 do
+      WriteTextFile(Root + '/source/f' + IntToStr(Index) + '.pas',
+        'unit F' + IntToStr(Index) + '; interface implementation end.'#10);
+    InitGitFixture(Root);
+    GitFixtureCommand(Root, ['add', '.']);
+    GitFixtureCommand(Root, ['commit', '-m', 'ordinary files']);
+    Check('GIT_GLOB_PATHSPECS=1');
+    Check('GIT_ICASE_PATHSPECS=1');
+  finally
+    CleanGitFixture(Root);
+    RecursiveDelete(Root);
+  end;
+end;
+
 procedure THealthGitE2E.TestNonGitProjectDegradesToComplexityOnly;
 var
   Run: TLwptResult;
@@ -291,6 +333,7 @@ begin
     TestGitHistoryProducesStableEnrichedJSON);
   Test('batches ordinary files and defers copies, renames and former directories',
     TestBatchSelection);
+  Test('preserves follow failures under Git pathspec settings', TestFollowPathspecs);
   Test('degrades non-Git projects to complexity-only mode',
     TestNonGitProjectDegradesToComplexityOnly);
   Test('passes equality and fails only above configured thresholds',

@@ -339,7 +339,10 @@ var
 begin
   Result := nil;
   AHead := 'HEAD';
+  { Git rejects glob and icase pathspec magic for --follow. A paged
+    query can still succeed, changing both the JSON mode and gate. }
   if (Length(APaths) < MinimumFiles)
+    or (GetEnvironmentVariable('GIT_GLOB_PATHSPECS') <> '')
     or (GetEnvironmentVariable('GIT_ICASE_PATHSPECS') <> '') then Exit;
   if not GitRevision(ARoot, 'HEAD', AHead) then
   begin
