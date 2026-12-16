@@ -17,7 +17,6 @@ All notable changes to LWPT are documented in this file. The format follows [Kee
 
 ### Documentation
 
-- docs(release): add 0.12.0 task-name migration notes to changelog
 - docs: show pinned LWPT setup in GitHub Actions (#517)
 - docs: publish the LWPT guide and architecture decisions on GitHub Pages (#515)
 
@@ -38,10 +37,6 @@ All notable changes to LWPT are documented in this file. The format follows [Kee
 - feat(install): keep development dependencies local to the project (#512)
 - feat(test): save command results and failed paths as JSON (#511)
 - feat(analysis): apply health and duplication settings by path (#509)
-
-### Other Changes
-
-- Merge remote-tracking branch 'origin/main' into release/0.12.0
 
 ### Performance
 
