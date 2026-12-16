@@ -123,8 +123,7 @@ begin
     { Jobs already dispatched carry their actual driver outputs. }
     if APaths[i] <> '' then Continue;
     Entry := AMan.BuildEntries[i];
-    OutputPath := Entry.Output;
-    if OutputPath = '' then OutputPath := ChangeFileExt(Entry.Source, '');
+    OutputPath := DeclaredOutputBase(Entry);
     if Entry.HasTarget then TargetOS := Entry.Target.OS
     else
     begin

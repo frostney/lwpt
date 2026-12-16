@@ -46,6 +46,44 @@ The contract LWPT's build system satisfies, the self-host pattern that makes `lw
   [ADR-0023](../adr/0023-parallel-build-target-scheduler.md).
 - **Generator hooks** are declared in `[prebuild]` / `[postbuild]` / `[pretest]` per [ADR-0011](../adr/0011-build-lifecycle-hooks.md). Each entry directly executes its declared `command` and ordered `args`; paired literal/glob `inputs` and `output` apply shared strict staleness evaluation by modification time and by the content recorded at the last successful run. The earlier `[generated]` shape is no longer parsed.
 
+## Inspect a project before setup
+
+From the project root, run `lwpt run` to see named tasks and aliases.
+For tasks launched through InstantFPC the listing also shows the script
+filename when it is the first argument. Other arguments stay private.
+
+```sh
+lwpt build --list
+lwpt build --list app --json
+lwpt test --list
+lwpt test --list 'tests/unit/*.Test.pas' --json
+```
+
+These queries read the current manifest. Test selection also scans the
+filesystem. They work before installation, without a compiler, cache,
+build session or project hooks. A listing cannot validate a compiler,
+confirm a source will compile or predict what a hook might generate.
+
+`--json` writes one `lwpt.selection` object, version 1, to stdout. The
+`kind` identifies these two forms.
+
+- `build` includes `prebuild`, `postbuild` and `entries` in manifest order.
+  Each entry shows its name, source, declared output base, compiler profile,
+  target, hook names and direct dependencies. Entries selected only as
+  prerequisites have `requested: false`. Output suffixes and defaults
+  can depend on the compiler and remain unresolved. An unresolved
+  `compilerProfile` or `target` is `null`. An explicit target is an object
+  with `os`, `architecture`, `abi` and `environment` strings. An empty
+  ABI or environment means that qualifier is unspecified.
+- `test` includes `pretest`, `posttest`, the full `discovered` count and
+  the selected `programs` as unique project-relative paths. An empty
+  unfiltered project returns an empty array. Use `test --inventory` to
+  compile the programs and inspect registered suites and cases.
+
+Use `--list` with positional selectors and optional `--json` only.
+Unknown targets, dependency cycles, unmatched selectors and incompatible
+options fail with diagnostics on stderr and leave stdout empty.
+
 ## The contract
 
 Every project on this stack satisfies the build-system contract from `native-nostalgia-stack`:
@@ -99,7 +137,7 @@ lwpt-testing = { source = "source/lwpt.pas",
 The `lwpt-testing` entry compiles the test-seam binary
 ([ADR-0044](../adr/0044-test-seams-only-in-test-builds.md)); the manifest's
 `[prebuild]` hook stamps `source/Version.inc` and its `[pretest]` hook
-rebuilds `lwpt-testing` before every `lwpt test`.
+rebuilds `lwpt-testing` before test execution. Listing skips both hooks.
 
 `./build/lwpt build` first probes and validates the requested target, then the
 FPC driver produces:
@@ -358,7 +396,7 @@ LWPT's own `lwpt.toml` is the reference: two build entries, `lwpt` and `lwpt-tes
 
 ## Session staging and public outputs
 
-Every `lwpt build` and `lwpt test` invocation creates a unique build-session
+Each build or test execution creates a unique build-session
 directory. The storage root is selected in this order: `LWPT_SESSION_DIR`,
 `[lwpt].sessions-dir`, then `.lwpt/sessions/`. The default remains
 `.lwpt/sessions/s-<pid>-<timestamp>-<counter>-<n>/` (PID and
