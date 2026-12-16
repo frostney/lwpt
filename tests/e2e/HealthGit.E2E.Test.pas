@@ -177,7 +177,19 @@ begin
 end;
 
 procedure THealthGitE2E.AfterAll;
+{$IFDEF MSWINDOWS}
+var
+  Output: string;
+{$ENDIF}
 begin
+  { Git for Windows marks loose objects read-only. Limit the attribute
+    change to this suite's private repository before removing it. }
+  {$IFDEF MSWINDOWS}
+  if DirectoryExists(FGitRoot + '/.git/objects') then
+    if RunChildCommand(FGitRoot, 'attrib.exe',
+        ['-R', '.git\objects\*', '/S'], Output) <> 0 then
+      raise Exception.Create('cannot clean fixture Git objects: ' + Output);
+  {$ENDIF}
   RecursiveDelete(FGitRoot);
   RecursiveDelete(FNonGitRoot);
 end;
