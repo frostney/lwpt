@@ -374,7 +374,8 @@ unchanged, with a warning. It also reports the per-user
 registry document store's size, live and evictable documents, and budget, and
 removes nothing there.
 Repair never touches the last successfully published build output. It
-changes `.lwpt/modules/`, `.lwpt/archives/`, `lwpt.cfg`, and `lwpt.lock` in
+changes `.lwpt/modules/`, `.lwpt/archives/`, the configured FPC response
+file and its referenced variant generation, and `lwpt.lock` in
 two cases only. When an install was interrupted mid-publication, on any
 lockfile schema, it restores the install's validated rollback snapshot, so the
 committed state returns to what it was before that install. When the lockfile
@@ -382,7 +383,10 @@ is schema v3, it upgrades the lockfile to v4 without network access and
 without changing dependency versions, re-deriving each module from its
 committed archive or source
 ([ADR-0052](../adr/0052-lockfile-schema-v4-framed-tree-digest.md)). Commit the
-resulting `lwpt.lock`. The upgrade runs right after the project's own
+resulting `lwpt.lock` along with any changes to the response file
+(`lwpt.cfg` or the path in `cfg-file`) and any new variant generation it
+references. A custom file may change only in its generated header.
+The upgrade runs right after the project's own
 recovery and before the per-user worker and shared-cache steps, so a
 manifest that no longer matches the lock, or a locked archive that is gone,
 is reported at once, naming every file to restore; repair stops there.

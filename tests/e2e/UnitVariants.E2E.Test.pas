@@ -7,6 +7,7 @@ uses
   {$IFDEF UNIX}
   BaseUnix,
   {$ENDIF}
+  Classes,
   SysUtils,
 
   TestingPascalLibrary,
@@ -47,6 +48,8 @@ type
     procedure TestRoot;
     procedure TestDependencies;
     procedure TestDeepInstall;
+    procedure TestFrozenPaths;
+    procedure TestWorkspaceOrder;
     procedure TestSearchOptions;
     procedure TestProbeAndSpecialFile;
     procedure TestConditional;
@@ -181,6 +184,141 @@ begin
   Build('81');
 end;
 
+procedure TVariants.TestFrozenPaths;
+const
+  BuildEntry = '[build]'#10'app = { source = "main.pas", output = "build/app" }'#10;
+var
+  Config, Lock, Old, Fresh, Output: string;
+  Code: Integer;
+
+  procedure Save(const AText: string);
+  var
+    Stream: TFileStream;
+  begin
+    Stream := TFileStream.Create(Config, fmCreate);
+    try
+      Stream.WriteBuffer(AText[1], Length(AText));
+    finally
+      Stream.Free;
+    end;
+  end;
+
+  procedure VerifyUnchanged(const AText: string);
+  begin
+    Save(AText);
+    Succeed(['install', '--frozen']);
+    Expect<string>(ReadBinaryFile(Config)).ToBe(AText);
+    Expect<string>(ReadBinaryFile(FRoot + '/' + FName + '.lock')).ToBe(Lock);
+  end;
+
+  procedure Stale(const AExpected: string);
+  var
+    Run: TLwptResult;
+  begin
+    Run := RunLwpt(['install', '--frozen'], FRoot, [FCache]);
+    Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
+    if Pos('install --offline', Run.Stdout + Run.Stderr) = 0 then
+      Fail(Run.Stdout + Run.Stderr);
+    if AExpected = '' then Expect<Boolean>(FileExists(Config)).ToBe(False)
+    else Expect<string>(ReadBinaryFile(Config)).ToBe(AExpected);
+    Expect<string>(ReadBinaryFile(FRoot + '/' + FName + '.lock')).ToBe(Lock);
+  end;
+
+begin
+  Config := FRoot + '/' + FName + '.cfg';
+  Put(FName + '.toml', PackageHeader + 'units = ["src"]'#10 + BuildEntry);
+  Put('main.pas', Main);
+  UnitSource('src/', 'Greeting', '', '{$I answer.inc}');
+  Put('src/answer.inc', '42'#10);
+  Succeed(['install']);
+  Old := ReadBinaryFile(Config);
+  Lock := ReadBinaryFile(FRoot + '/' + FName + '.lock');
+  VerifyUnchanged(StringReplace(Old, LineEnding, #13#10, [rfReplaceAll]));
+  VerifyUnchanged(StringReplace(Old, LineEnding, #10, [rfReplaceAll]));
+  Save(Old + #0 + '-Fustale'#10);
+  Stale(Old + #0 + '-Fustale'#10);
+  Save(Old);
+
+  Expect<Boolean>(RenameFile(FRoot + '/src', FRoot + '/lib')).ToBe(True);
+  Put(FName + '.toml', PackageHeader + 'units = ["src", "lib"]'#10 + BuildEntry);
+  { FPC searches the last -Fu first. The old path alone still compiles. }
+  UnitSource('src/', 'Greeting', '', '9');
+  Stale(Old);
+  Succeed(['install', '--offline']);
+  Fresh := ReadBinaryFile(Config);
+  Succeed(['install', '--frozen']);
+  Put(FName + '.toml', PackageHeader + 'units = ["lib", "src"]'#10 + BuildEntry);
+  Stale(Fresh);
+  Put(FName + '.toml', PackageHeader + 'units = ["src", "lib"]'#10 + BuildEntry);
+  Save(StringReplace(Fresh, '-Filib', '-Fistale', []));
+  Stale(ReadBinaryFile(Config));
+  Expect<Boolean>(DeleteFile(Config)).ToBe(True);
+  Stale('');
+  Succeed(['install', '--offline']);
+  Expect<string>(ReadBinaryFile(Config)).ToBe(Fresh);
+  { Do not ask two invocation forms to resolve a duplicate unit name.
+    Search order is verified above. Both must find the unambiguous source. }
+  Expect<Boolean>(DeleteFile(FRoot + '/src/Greeting.pas')).ToBe(True);
+  Succeed(['install', '--frozen']);
+  Build('42');
+  Code := RunChildCommand(FRoot, TestCompilerExecutable,
+    ['@' + FName + '.cfg', 'main.pas'], Output);
+  if Code <> 0 then WriteLn(Output);
+  Expect<Integer>(Code).ToBe(0);
+  RunApp('main', '42');
+
+  Put(FName + '.toml', PackageHeader + 'units = ["lib"]'#10
+    + '[' + FName + ']'#10'cfg-file = "custom.cfg"'#10);
+  Config := FRoot + '/custom.cfg';
+  Stale('');
+  Succeed(['install', '--offline']);
+  Succeed(['install', '--frozen']);
+  Expect<Integer>(Pos('@' + FName + '.cfg', ReadBinaryFile(Config))).ToBe(0);
+  Expect<Boolean>(DeleteFile(FRoot + '/' + FName + '.cfg')).ToBe(True);
+  UnitSource('lib/', 'Greeting', '', '77');
+  Code := RunChildCommand(FRoot, TestCompilerExecutable,
+    ['@custom.cfg', '-B', 'main.pas'], Output);
+  if Code <> 0 then WriteLn(Output);
+  Expect<Integer>(Code).ToBe(0);
+  RunApp('main', '77');
+  Save(Fresh);
+  Stale(Fresh);
+end;
+
+procedure TVariants.TestWorkspaceOrder;
+var
+  Config, Text: string;
+  First, Second, Third: Integer;
+
+  procedure Member(const APath, AName: string);
+  begin
+    Put('packages/' + APath + '/' + FName + '.toml', '[package]'#10'name = "'
+      + AName + '"'#10'version = "1.0.0"'#10'units = ["units"]'#10);
+    UnitSource('packages/' + APath + '/units/', AName, '', '1');
+  end;
+
+begin
+  Put(FName + '.toml', PackageHeader + 'units = ["src"]'#10
+    + '[workspaces]'#10'include = ["packages/appa", "packages/*", "packages/app/*"]'#10);
+  UnitSource('src/', 'RootUnit', '', '1');
+  Member('appa', 'alpha');
+  Member('app0', 'middle');
+  Member('app/child', 'nested');
+  Member('app-z', 'zed');
+  Succeed(['install']);
+  Config := FRoot + '/' + FName + '.cfg';
+  Text := ReadBinaryFile(Config);
+  First := Pos('/zed/units', Text);
+  Second := Pos('/nested/units', Text);
+  Third := Pos('/middle/units', Text);
+  if (First = 0) or (First >= Second) or (Second >= Third)
+    or (Third >= Pos('/alpha/units', Text)) then Fail(Text);
+  Succeed(['install', '--frozen']);
+  Expect<string>(ReadBinaryFile(Config)).ToBe(Text);
+  Succeed(['install', '--offline']);
+  Expect<string>(ReadBinaryFile(Config)).ToBe(Text);
+end;
+
 procedure TVariants.TestDeepInstall;
 begin
   { An ordinary checkout whose installed forwarding path exceeds 260.
@@ -259,6 +397,7 @@ begin
   Run := RunLwpt(['install', '--frozen'], FRoot, [FCache]);
   Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
   Expect<Boolean>(Pos('missing generated unit directory', Run.Stderr + Run.Stdout) > 0).ToBe(True);
+  Expect<Boolean>(Pos('install --offline', Run.Stderr + Run.Stdout) > 0).ToBe(True);
   Succeed(['install', '--offline']);
   Succeed(['install', '--frozen']);
   Build('87714');
@@ -399,6 +538,8 @@ procedure TVariants.SetupTests;
 begin
   Test('build and test honor adjacent units and live edits', TestAdjacent);
   Test('project root does not shadow a selected unit', TestRoot);
+  Test('frozen checks ordinary paths and offline install restores FPC paths', TestFrozenPaths);
+  Test('workspace paths use ordinal order across platforms', TestWorkspaceOrder);
   Test('a deep install verifies its generated forwarding path', TestDeepInstall);
   Test('a moved checkout works with FPC alone and verifies its view', TestDependencies);
   Test('flags and nested response files resolve variants', TestSearchOptions);
