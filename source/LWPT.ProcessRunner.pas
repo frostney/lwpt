@@ -58,6 +58,7 @@ type
       read FUsedStandardInputWriter;
   end;
 
+function ManagedProcessRunning(const AProcess: TProcess): Boolean;
 function DefaultProcessRunOptions(const AOperationName: string):
   TLWPTProcessRunOptions;
 procedure CancelProcessAndReap(AProcess: TProcess; ATree: TLWPTProcessTree);
@@ -455,6 +456,17 @@ begin
   end;
 end;
 
+function ManagedProcessRunning(const AProcess: TProcess): Boolean;
+begin
+  {$IFDEF MSWINDOWS}
+  { An exited process may legitimately return STILL_ACTIVE (259). Check
+    the handle and let TProcess preserve the actual exit code on success. }
+  Result := not AProcess.WaitOnExit(0);
+  {$ELSE}
+  Result := AProcess.Running;
+  {$ENDIF}
+end;
+
 function DefaultProcessRunOptions(const AOperationName: string):
   TLWPTProcessRunOptions;
 begin
@@ -578,7 +590,7 @@ begin
   TerminationThread := TLWPTProcessTerminationThread.Create(ATree);
   try
     TerminationThread.StartTermination;
-    while AProcess.Running do
+    while ManagedProcessRunning(AProcess) do
     begin
       Drain;
       if TerminationThread.IsDone then
@@ -586,19 +598,19 @@ begin
         Result := TerminationThread.ErrorMessage;
         { One direct fallback, bounded even when tree termination failed. }
         try
-          AProcess.Terminate(1);
+          ATree.TryTerminateDirectChild;
         except
           on E: Exception do
             if Result = '' then Result := E.Message;
         end;
         DirectChildDeadline := GetTickCount64
           + PROCESS_RUNNER_DIRECT_CHILD_EXIT_MILLISECONDS;
-        while AProcess.Running and (GetTickCount64 < DirectChildDeadline) do
+        while ManagedProcessRunning(AProcess) and (GetTickCount64 < DirectChildDeadline) do
         begin
           Drain;
           Sleep(PROCESS_RUNNER_POLL_MILLISECONDS);
         end;
-        if AProcess.Running then
+        if ManagedProcessRunning(AProcess) then
           raise ELWPTProcessRunnerError.Create(
             'direct child remained live after process-tree termination');
         Break;
@@ -694,7 +706,7 @@ begin
             FailureMessage := 'could not close original standard-input '
               + 'handle: ' + E.Message;
       end;
-      while FProcess.Running do
+      while ManagedProcessRunning(FProcess) do
       begin
         if FailureMessage <> '' then Break;
         DrainPipe(FProcess.Output, AStandardOutput,
@@ -741,7 +753,7 @@ begin
         DrainPipe(FProcess.Stderr, AStandardError,
           AOptions.MaximumStandardErrorBytes, StandardErrorExceeded,
           AOptions.OnOutputChunk, True, AOptions.DiscardCapturedOutput);
-      if not FProcess.Running then FProcess.WaitOnExit;
+      { The final poll or cancellation has already reaped the child. }
     finally
       if Assigned(Writer) then
         WriterAbandoned := not Writer.CancelAndJoin;

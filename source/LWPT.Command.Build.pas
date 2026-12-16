@@ -72,7 +72,7 @@ function CmdBuild(const AManifestPath: string;
   const AEntryNames: array of string; const ARelease, AClean: Boolean;
   const AJobs: Integer; const AVerbose, AUseCache: Boolean;
   const ACompilerHost: TLWPTCompilerHost; const ARun: Boolean;
-  const AArguments: array of string): Integer; overload;
+  const AArguments: array of string; const AForwardedTail: UnicodeString): Integer; overload;
 
 function ListBuild(const AManifestPath: string;
   const AEntryNames: array of string; const AJSON: Boolean): Integer;
@@ -671,12 +671,16 @@ var
 begin
   if (ASource = '') or (CaptureInputFile(AProjectRoot, ASource, Content) = 'missing') then
     raise ELWPTError.CreateFmt('--run needs a program source at "%s"', [ASource]);
+  if Copy(Content, 1, 3) = #$EF#$BB#$BF then Delete(Content, 1, 3);
   Tokens := TokenizePascal(Content, ASource, False, True);
   Depth := 0;
   for Token in Tokens do
   begin
     if Token.Kind = ptDirective then
     begin
+      if PascalIncludeDirective(Token) then
+        raise ELWPTError.CreateFmt(
+          '--run needs a program declaration before an include in "%s"', [ASource]);
       Inc(Depth, PascalConditionalDirectiveDelta(Token));
       Continue;
     end;
@@ -690,8 +694,9 @@ begin
       raise ELWPTError.CreateFmt('--run needs a program, found %s in "%s"',
         [Token.Text, ASource]);
     { FPC accepts headerless programs. Leave the body to the driver. }
-    Break;
+    Exit;
   end;
+  raise ELWPTError.CreateFmt('--run needs a program source at "%s"', [ASource]);
 end;
 
 procedure RequireRunnableBuild(const ARequest: TLWPTBuildRequest);
@@ -1481,14 +1486,14 @@ function CmdBuild(const AManifestPath: string;
   const ACompilerHost: TLWPTCompilerHost): Integer;
 begin
   Result := CmdBuild(AManifestPath, AEntryNames, ARelease, AClean,
-    AJobs, AVerbose, AUseCache, ACompilerHost, False, []);
+    AJobs, AVerbose, AUseCache, ACompilerHost, False, [], '');
 end;
 
 function CmdBuild(const AManifestPath: string;
   const AEntryNames: array of string; const ARelease, AClean: Boolean;
   const AJobs: Integer; const AVerbose, AUseCache: Boolean;
   const ACompilerHost: TLWPTCompilerHost; const ARun: Boolean;
-  const AArguments: array of string): Integer;
+  const AArguments: array of string; const AForwardedTail: UnicodeString): Integer;
 var
   Man : TManifest;
   i, Built, Failed, Skipped, SelectedCount, MaxJobs, Running,
@@ -2109,7 +2114,7 @@ begin
   end;
       if (Result = 0) and ARun then
       begin
-        Result := RunPublishedBuild(Receipt, AArguments);
+        Result := RunPublishedBuild(Receipt, AArguments, AForwardedTail);
         ProgramStarted := True;
       end;
     except

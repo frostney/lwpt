@@ -133,9 +133,9 @@ LWPT checks explicit targets before setup. When a compiler needs a generated
 wrapper, LWPT lets its prerequisites and setup run before probing the actual
 target. Only host executables with no extra ABI or environment requirement
 can run. LWPT rejects units, packages and libraries before compiling the
-selected entry. Keep the first declaration outside conditional directives
-so LWPT can determine the program kind without guessing which branch is
-active. The compiler checks headerless programs. Only the selected entry
+selected entry. Place the program header before any included text and
+outside conditional directives so LWPT can determine the program kind
+before compiling. The compiler checks headerless programs. Only the selected entry
 starts, after publication and all
 required hooks. A failed build leaves any older executable unlaunched.
 If another build replaces the output before launch, rerun the command.

@@ -22,9 +22,13 @@ type
     FPreviousFork: TProcessForkEvent;
     FEmpty: Char;
     FErrorPipe, FTerminalOwner: LongInt;
+    FStartsInForeground: Boolean;
     procedure SendStartup(const ACode: LongInt);
     procedure FailToStart(const ACode: LongInt);
     procedure StartProgram(ASender: TObject);
+  {$ELSE}
+  private
+    FForwardedTail: UnicodeString;
   {$ENDIF}
   public
     procedure Execute; override;
@@ -45,12 +49,17 @@ type
   public
     constructor Create(const AReceipt: TLWPTPublishedBuild;
       const AArguments: array of string;
-      const AOutput: TLWPTProcessOutputHandler = nil);
+      const AOutput: TLWPTProcessOutputHandler = nil;
+      const AForwardedTail: UnicodeString = '');
     destructor Destroy; override;
     procedure Cancel;
     function Wait: Integer;
     function Running: Boolean;
   end;
+
+{ Preserve the exact UTF-16 suffix only at CLI dispatch, after the parser
+  has identified which arguments follow its option marker. }
+function ForwardedProgramTail(const ACount: Integer): UnicodeString;
 
 implementation
 
@@ -58,10 +67,45 @@ uses
   {$IFDEF UNIX}
   BaseUnix,
   Unix,
+  {$ELSE}
+  Windows,
   {$ENDIF}
   SysUtils,
 
   LWPT.Command.Common;
+
+function ForwardedProgramTail(const ACount: Integer): UnicodeString;
+{$IFDEF MSWINDOWS}
+var
+  Cursor: PWideChar;
+  Index: Integer;
+  Quoted: Boolean;
+{$ENDIF}
+begin
+  Result := '';
+  {$IFDEF MSWINDOWS}
+  if ACount = 0 then Exit;
+  if (ACount >= ParamCount) or (ParamStr(ParamCount - ACount) <> '--') then
+    raise EArgumentException.Create('cannot identify forwarded arguments');
+  { Match the FPC startup token boundaries without converting the tail
+    through the ANSI code page. A doubled quote leaves quote state intact. }
+  Cursor := Windows.GetCommandLineW;
+  for Index := 0 to ParamCount - ACount do
+  begin
+    while (Cursor^ <> #0) and (Cursor^ <= ' ') do Inc(Cursor);
+    Quoted := False;
+    while (Cursor^ <> #0) and (Quoted or (Cursor^ > ' ')) do
+    begin
+      if Cursor^ = '"' then Quoted := not Quoted;
+      Inc(Cursor);
+    end;
+  end;
+  while (Cursor^ <> #0) and (Cursor^ <= ' ') do Inc(Cursor);
+  if Cursor^ = #0 then
+    raise EArgumentException.Create('missing forwarded arguments');
+  Result := Cursor;
+  {$ENDIF}
+end;
 
 {$IFDEF UNIX}
 {$if not declared(FD_CLOEXEC)}
@@ -130,7 +174,7 @@ begin
     the tree runner's group and acknowledgement setup. Nothing after fork
     may allocate or take a lock. }
   if Assigned(FPreviousFork) then FPreviousFork(ASender);
-  if FTerminalOwner > 0 then
+  if FStartsInForeground then
   begin
     ErrorCode := TransferTerminal(FpGetpgrp);
     if ErrorCode <> 0 then FailToStart(ErrorCode);
@@ -149,7 +193,7 @@ procedure TLWPTProgramProcess.Execute;
 var
   i, Count: Integer;
   Ready: TFilDes;
-  Bytes, ErrorCode: LongInt;
+  Bytes, ErrorCode, Foreground: LongInt;
 begin
   { FPC 3.2.2 builds argv with StrNew, which returns nil for an empty
     string. That truncates argv before every argument that follows it.
@@ -180,9 +224,18 @@ begin
     of this write end closes at exec or on failure. Both spawn paths
     already hold the process-handle setup guard. }
   FTerminalOwner := 0;
-  if not (poUsePipes in Options) and Assigned(OnForkEvent)
-     and (ForegroundGroup(StdInputHandle) = FpGetpgrp) then
-    FTerminalOwner := FpGetpgrp;
+  FStartsInForeground := False;
+  if not (poUsePipes in Options) and Assigned(OnForkEvent) then
+  begin
+    { A background launch must not steal the terminal. Still observe
+      SIGTTIN and hand it over if the shell later foregrounds the job. }
+    Foreground := ForegroundGroup(StdInputHandle);
+    if Foreground > 0 then
+    begin
+      FTerminalOwner := FpGetpgrp;
+      FStartsInForeground := Foreground = FTerminalOwner;
+    end;
+  end;
   if FpPipe(Ready) <> 0 then RaiseLastOSError;
   FErrorPipe := Ready[1];
   try
@@ -214,7 +267,7 @@ begin
       ErrorCode := ESysEIO;
       if Running then Terminate(1);
     end;
-    if Running then WaitOnExit;
+    if ManagedProcessRunning(Self) then WaitOnExit;
     RestoreTerminal;
     raise EOSError.CreateFmt('could not execute "%s": %s',
       [Executable, SysErrorMessage(ErrorCode)]);
@@ -224,11 +277,52 @@ begin
 end;
 {$ENDIF}
 {$IFDEF MSWINDOWS}
+{ TProcess converts each AnsiString into its CreateProcessW buffer. Keep
+  the UTF-8 code-page tag through TStringList and CommandLine assignment. }
+function TaggedUTF8(const AText: UnicodeString): string;
+var
+  Bytes: RawByteString;
+begin
+  Bytes := UTF8Encode(AText);
+  Result := Bytes;
+end;
+
+procedure InheritProgramEnvironment(const AProcess: TLWPTProgramProcess);
+var
+  Block, Cursor: PWideChar;
+  Entry: UnicodeString;
+begin
+  Block := Windows.GetEnvironmentStringsW;
+  if Block = nil then RaiseLastOSError;
+  try
+    Cursor := Block;
+    while Cursor^ <> #0 do
+    begin
+      Entry := Cursor;
+      AProcess.Environment.Add(TaggedUTF8(Entry));
+      Inc(Cursor, Length(Entry) + 1);
+    end;
+  finally
+    Windows.FreeEnvironmentStringsW(Block);
+  end;
+end;
+
 procedure TLWPTProgramProcess.Execute;
 var
   i, j: Integer;
   Argument: string;
 begin
+  if FForwardedTail <> '' then
+  begin
+    { FPC 3.2.2 rebuilds Parameters through the default code page.
+      Its complete command line goes straight to CreateProcessW. }
+    {$PUSH}
+    {$WARN SYMBOL_DEPRECATED OFF}
+    CommandLine := TaggedUTF8('"' + UnicodeString(Executable) + '" ' + FForwardedTail);
+    {$POP}
+    inherited Execute;
+    Exit;
+  end;
   { TProcess only quotes a parameter containing a space. The FPC startup
     reader also splits on tabs and skips unquoted empty parameters. }
   for i := 0 to Parameters.Count - 1 do
@@ -300,11 +394,12 @@ begin
     Exit;
   end;
   {$ENDIF}
-  if Running then WaitOnExit;
+  if ManagedProcessRunning(Self) then WaitOnExit;
 end;
 
 constructor TLWPTRunningProgram.Create(const AReceipt: TLWPTPublishedBuild;
-  const AArguments: array of string; const AOutput: TLWPTProcessOutputHandler);
+  const AArguments: array of string; const AOutput: TLWPTProcessOutputHandler;
+  const AForwardedTail: UnicodeString);
 var
   Argument: string;
   Guard: TObject;
@@ -313,6 +408,11 @@ begin
   FProcess := TLWPTProgramProcess.Create(nil);
   FProcess.Executable := AReceipt.Output;
   FProcess.CurrentDirectory := AReceipt.ProjectRoot;
+  {$IFDEF MSWINDOWS}
+  FProcess.FForwardedTail := AForwardedTail;
+  { The managed tree adds its channel variables to this inherited block. }
+  InheritProgramEnvironment(FProcess);
+  {$ENDIF}
   for Argument in AArguments do FProcess.Parameters.Add(Argument);
   if Assigned(AOutput) then
   begin
@@ -350,7 +450,7 @@ end;
 
 function TLWPTRunningProgram.Running: Boolean;
 begin
-  Result := FStarted and not FJoined and FProcess.Running;
+  Result := FStarted and not FJoined and ManagedProcessRunning(FProcess);
 end;
 
 function TLWPTRunningProgram.Wait: Integer;

@@ -48,6 +48,7 @@ uses
   LWPT.Command.Add,
   LWPT.Command.Agents,
   LWPT.Command.Build,
+  LWPT.ProgramProcess,
   LWPT.Command.Duplication,
   LWPT.Command.Format,
   LWPT.Command.Health,
@@ -386,7 +387,7 @@ begin
     if List then Exit(ListBuild(MANIFEST_FILE, EntryNames, JSON));
     InstallProcessTreeSignalForwarding;
     Result := CmdBuild(MANIFEST_FILE, EntryNames, Release, Clean, Jobs,
-      Verbose, UseCache, nil, Run, Arguments);
+      Verbose, UseCache, nil, Run, Arguments, ForwardedProgramTail(Length(Arguments)));
   except
     on E: Exception do
     begin

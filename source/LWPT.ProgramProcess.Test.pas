@@ -19,6 +19,8 @@ uses
   LWPT.ProgramProcess,
   TestingPascalLibrary,
   Tests.LwptSubprocess,
+  Tests.PayloadHandoff,
+  Tests.ProcessSupport,
   Tests.Scratch;
 
 type
@@ -38,7 +40,7 @@ procedure IgnoreOutput(const AData: RawByteString; const AStandardError: Boolean
 begin
 end;
 
-procedure TLWPTProgramOwner.CheckCancellation(const ACaptured, ADestroy: Boolean);
+procedure ExerciseCancellation(const ACaptured, ADestroy: Boolean);
 var
   Root, Candidate, Fingerprint, Marker, Mode: string;
   Request: TLWPTBuildPublicationRequest;
@@ -46,6 +48,13 @@ var
   Job: TLWPTRunningProgram;
   Handler: TLWPTProcessOutputHandler;
   Deadline: QWord;
+  ChildPID: Integer;
+
+  procedure Require(const ACondition: Boolean; const AMessage: string);
+  begin
+    if not ACondition then raise Exception.Create(AMessage);
+  end;
+
 begin
   Root := CreateScratchRoot('cancel-program');
   Receipt := TLWPTPublishedBuild.Create;
@@ -54,9 +63,9 @@ begin
     WriteTextFile(Root + '/source/app.pas', 'program app; begin end.');
     ForceDirectories(Root + '/build');
     Candidate := ExpectedExe(Root + '/candidate');
-    Expect<Boolean>(CopyFileContent(ExpandFileName(ParamStr(0)), Candidate)).ToBe(True);
+    Require(CopyFileContent(ExpandFileName(ParamStr(0)), Candidate), 'copy candidate');
     {$IFDEF UNIX}
-    Expect<Integer>(FpChmod(Candidate, &755)).ToBe(0);
+    Require(FpChmod(Candidate, &755) = 0, 'set executable mode');
     {$ENDIF}
     Request := Default(TLWPTBuildPublicationRequest);
     Request.BuildRequest := DefaultBuildRequest;
@@ -75,9 +84,9 @@ begin
     Request.ManifestContentHash := SHA256File(Root + '/' + MANIFEST_FILE);
     Fingerprint := CaptureBuildPublicationFingerprint(Root, MANIFEST_FILE,
       CFG_FILE, LOCKFILE, MODULES_DIR, Request);
-    Expect<Integer>(Ord(PublishBuildArtifact(Root, Candidate,
+    Require(PublishBuildArtifact(Root, Candidate,
       Request.PublicOutput, Fingerprint, MANIFEST_FILE, CFG_FILE, LOCKFILE,
-      MODULES_DIR, Request, '', Receipt))).ToBe(Ord(bprPublished));
+      MODULES_DIR, Request, '', Receipt) = bprPublished, 'publish candidate');
     Marker := Root + '/ready';
     Handler := nil;
     Mode := 'quiet';
@@ -89,18 +98,21 @@ begin
     Job := TLWPTRunningProgram.Create(Receipt, ['stay', Mode], Handler);
     try
       Deadline := GetTickCount64 + 5000;
-      while not FileExists(Marker) and Job.Running and (GetTickCount64 < Deadline) do
+      while not PayloadIsReadable(Marker) and Job.Running and (GetTickCount64 < Deadline) do
         Sleep(10);
-      Expect<Boolean>(FileExists(Marker)).ToBe(True);
+      Require(PayloadIsReadable(Marker), 'child did not start');
+      ChildPID := StrToInt(Trim(ReadPayloadText(Marker)));
+      Require(ProcessIsLive(ChildPID), 'child exited before cancellation');
       Deadline := GetTickCount64 + 10000;
       if ADestroy then FreeAndNil(Job)
       else
       begin
         Job.Cancel;
-        Expect<Boolean>(Job.Running).ToBe(False);
-        Expect<Boolean>(Job.Wait <> 0).ToBe(True);
+        Require(not Job.Running, 'still running after cancellation');
+        Require(Job.Wait <> 0, 'unexpected success after cancellation');
       end;
-      Expect<Boolean>(GetTickCount64 < Deadline).ToBe(True);
+      Require(GetTickCount64 < Deadline, 'cancellation exceeded its deadline');
+      Require(not ProcessIsLive(ChildPID), 'direct child survived cancellation');
     finally
       Job.Free;
     end;
@@ -108,6 +120,19 @@ begin
     Receipt.Free;
     RecursiveDelete(Root);
   end;
+end;
+
+procedure TLWPTProgramOwner.CheckCancellation(const ACaptured, ADestroy: Boolean);
+var
+  Output: string;
+  Code: Integer;
+begin
+  { An independent process owns the deadline even when destruction blocks. }
+  Code := RunChildCommand(GetCurrentDir, ExpandFileName(ParamStr(0)),
+    ['exercise', BoolToStr(ACaptured, True), BoolToStr(ADestroy, True)],
+    Output, 17000);
+  if Code <> 0 then Fail(Output);
+  Expect<Integer>(Code).ToBe(0);
 end;
 
 procedure TLWPTProgramOwner.TestCancellation;
@@ -154,7 +179,7 @@ begin
     Child.Executable := ExpandFileName(ParamStr(0));
     Child.Parameters.Add('return-127');
     ExecuteUnmanagedProcess(Child);
-    Child.WaitForProgram;
+    FinishChild(Child, 5000, 'program returning 127');
     Expect<Integer>(NormalisedExitCode(Child)).ToBe(127);
   finally
     Child.Free;
@@ -170,10 +195,15 @@ end;
 var
   Deadline: QWord;
 begin
+  if ParamStr(1) = 'exercise' then
+  begin
+    ExerciseCancellation(StrToBool(ParamStr(2)), StrToBool(ParamStr(3)));
+    Halt(0);
+  end;
   if ParamStr(1) = 'return-127' then Halt(127);
   if ParamStr(1) = 'stay' then
   begin
-    WriteTextFile(ExpandFileName('ready'), 'started');
+    PublishReadablePayload(ExpandFileName('ready'), IntToStr(GetProcessID));
     Deadline := GetTickCount64 + 20000;
     while GetTickCount64 < Deadline do
       if ParamStr(2) = 'fill' then WriteLn(StringOfChar('x', 4096))

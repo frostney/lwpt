@@ -300,37 +300,13 @@ end;
 { The lower-case directive name and the character after it, or '' for a
   token that is not a directive. }
 function TSourceTokens.DirectiveWord(const AIndex: Integer; out AFollowing: Char): string;
-var
-  Directive: string;
-  Position: Integer;
 begin
-  Result := '';
-  AFollowing := #0;
-  if FTokens[AIndex].Kind <> ptDirective then
-    Exit;
-  Directive := LowerCase(FTokens[AIndex].Text);
-  if Copy(Directive, 1, 2) = '{$' then
-    Position := 3
-  else
-    Position := 4;
-  while (Position <= Length(Directive)) and (Directive[Position] in ['a'..'z']) do
-  begin
-    Result := Result + Directive[Position];
-    Inc(Position);
-  end;
-  if Position <= Length(Directive) then
-    AFollowing := Directive[Position];
+  Result := PascalDirectiveWord(FTokens[AIndex], AFollowing);
 end;
 
-(* `{$I file}` or `{$INCLUDE file}`, as opposed to the `{$I+}` / `{$I-}`
-   switch. *)
 function TSourceTokens.IsIncludeDirective(const AIndex: Integer): Boolean;
-var
-  Word: string;
-  Following: Char;
 begin
-  Word := DirectiveWord(AIndex, Following);
-  Result := (Word = 'include') or ((Word = 'i') and (Following in [' ', #9]));
+  Result := PascalIncludeDirective(FTokens[AIndex]);
 end;
 
 { Any directive that opens, switches or closes a conditional block. }

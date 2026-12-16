@@ -7,6 +7,10 @@ program BuildRun.E2E.Test;
 uses
   {$IFDEF UNIX}
   BaseUnix,
+  {$ELSE}
+  Windows,
+  Process,
+  Tests.ProcessSupport,
   {$ENDIF}
   Classes,
   SysUtils,
@@ -48,6 +52,7 @@ const
     + '  WriteLn(StdErr, ''child stderr'');'#10
     + '  if ParamStr(1) = ''--fail'' then Halt(23);'#10
     + '  if ParamStr(1) = ''--127'' then Halt(127);'#10
+    + '  if ParamStr(1) = ''--259'' then Halt(259);'#10
     + 'end.'#10;
 
 procedure TLWPTBuildRun.BeforeEach;
@@ -103,6 +108,49 @@ begin
   Expect<Integer>(Pos('tool executed', Run.Stdout)).ToBe(0);
 end;
 
+{$IFDEF MSWINDOWS}
+procedure CheckWideArgument(const ARoot: string);
+var
+  Child: TProcess;
+  Value: UnicodeString;
+  Bytes: RawByteString;
+  Stdout, Stderr: string;
+  Code: Integer;
+begin
+  WriteTextFile(ARoot + '/src/main.pas',
+    'program Wide; uses Windows; var v: UnicodeString; '#10
+    + 'b: array[0..63] of WideChar; begin '#10
+    + 'v := UnicodeString(''value '') + WideChar($D83D) + WideChar($DE89);'#10
+    + 'if Pos(v, UnicodeString(GetCommandLineW)) = 0 then Halt(41);'#10
+    + 'if GetEnvironmentVariableW(''RUN_WIDE_VALUE'', @b[0], 64) = 0 then Halt(42);'#10
+    + 'if UnicodeString(PWideChar(@b[0])) <> v then Halt(43); end.'#10);
+  Value := UnicodeString('value ') + WideChar($D83D) + WideChar($DE89);
+  Child := TProcess.Create(nil);
+  try
+    Child.CurrentDirectory := ARoot;
+    Child.Options := [poUsePipes];
+    Bytes := UTF8Encode('"' + UnicodeString(LwptBinaryPath)
+      + '" build --run -- "' + Value + '"');
+    {$PUSH}
+    {$WARN SYMBOL_DEPRECATED OFF}
+    Child.CommandLine := Bytes;
+    {$POP}
+    if not SetEnvironmentVariableW('RUN_WIDE_VALUE', PWideChar(Value)) then
+      RaiseLastOSError;
+    try
+      ExecuteOwnedChild(Child);
+    finally
+      SetEnvironmentVariableW('RUN_WIDE_VALUE', nil);
+    end;
+    Code := FinishChild(Child, Stdout, Stderr, 30000, 'wide arguments');
+    if Code <> 0 then
+      raise Exception.CreateFmt('wide argument child exited %d %s', [Code, Stdout + Stderr]);
+  finally
+    Child.Free;
+  end;
+end;
+{$ENDIF}
+
 procedure TLWPTBuildRun.TestEmptyAndTabArguments;
 var
   Run: TLwptResult;
@@ -129,6 +177,9 @@ begin
   Expect<Boolean>(Pos('1=[]', Run.Stdout) > 0).ToBe(True);
   Expect<Boolean>(Pos('2=[one'#9'two]', Run.Stdout) > 0).ToBe(True);
   Expect<Boolean>(Pos('3=[after]', Run.Stdout) > 0).ToBe(True);
+  {$IFDEF MSWINDOWS}
+  CheckWideArgument(FRoot);
+  {$ENDIF}
 end;
 
 procedure TLWPTBuildRun.TestSingleAndSilent;
@@ -143,6 +194,10 @@ begin
   Run := RunLwpt(['build', '--run', '--', '--127'], FRoot);
   Expect<Integer>(Run.ExitCode).ToBe(127);
   Expect<Boolean>(Pos('program exit 127', Run.Stdout) > 0).ToBe(True);
+  {$IFDEF MSWINDOWS}
+  Run := RunLwpt(['build', '--run', '--silent', '--', '--259'], FRoot, [], 20000);
+  Expect<Integer>(Run.ExitCode).ToBe(259);
+  {$ENDIF}
   Run := RunLwpt(['run', 'build', 'app', '--run', '--', '--fail'], FRoot);
   Expect<Integer>(Run.ExitCode).ToBe(23);
   Expect<Boolean>(Pos('1=[--fail]', Run.Stdout) > 0).ToBe(True);
@@ -158,6 +213,15 @@ end;
 procedure TLWPTBuildRun.TestInvalidSelection;
 var
   Run: TLwptResult;
+
+  procedure RejectHeader(const ASource, AReason: string);
+  begin
+    WriteTextFile(FRoot + '/src/main.pas', ASource);
+    Run := RunLwpt(['build', 'app', '--run'], FRoot);
+    NoLaunch(Run);
+    if Pos(AReason, Run.Stderr) = 0 then Fail(Run.Stdout + Run.Stderr);
+    Expect<Integer>(Pos('Compiling src/main.pas', Run.Stdout)).ToBe(0);
+  end;
 
   procedure RejectConditional(const AFirst, ASecond: string);
   begin
@@ -206,6 +270,11 @@ begin
   if Pos('found unit', Run.Stderr) = 0 then Fail(Run.Stdout + Run.Stderr);
   RejectConditional('library', 'program');
   RejectConditional('program', 'library');
+  RejectHeader(#$EF#$BB#$BF'library demo; begin end.', 'found library');
+  RejectHeader('{$IF(1=0)}program demo;{$ELSE}library demo;{$ENDIF}begin end.',
+    'unconditional');
+  WriteTextFile(FRoot + '/src/body.inc', 'library demo; begin end.');
+  RejectHeader('{$I body.inc}', 'before an include');
   {$IFDEF UNIX}
   Expect<Boolean>(DeleteFile(FRoot + '/src/main.pas')).ToBe(True);
   Expect<Integer>(FpMkFifo(PChar(FRoot + '/src/main.pas'), &600)).ToBe(0);

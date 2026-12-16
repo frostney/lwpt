@@ -75,7 +75,7 @@ procedure RecordHookRun(const AHook: THook;
   const AProjectRoot, ATmpRoot, AInputDigest: string;
   ARun: TLWPTHookRun = nil);
 function RunPublishedBuild(const AReceipt: TLWPTPublishedBuild;
-  const AArgs: array of string): Integer;
+  const AArgs: array of string; const AForwardedTail: UnicodeString): Integer;
 function  RunUserTask(const ATask: THook;
   const AProjectRoot, ATmpRoot: string): Integer;
 procedure RunHooks(const APhase: string; const AHooks: THookArray;
@@ -1137,7 +1137,7 @@ begin
 end;
 
 function RunPublishedBuild(const AReceipt: TLWPTPublishedBuild;
-  const AArgs: array of string): Integer;
+  const AArgs: array of string; const AForwardedTail: UnicodeString): Integer;
 var
   Running: TLWPTRunningProgram;
   Capture: TLWPTProcessOutputHandler;
@@ -1150,7 +1150,7 @@ begin
     BeginSilentChildOperation;
   end;
   try
-    Running := TLWPTRunningProgram.Create(AReceipt, AArgs, Capture);
+    Running := TLWPTRunningProgram.Create(AReceipt, AArgs, Capture, AForwardedTail);
     try
       Result := Running.Wait;
     finally

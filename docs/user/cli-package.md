@@ -281,10 +281,12 @@ or as a request for help. The marker itself is not passed on.
 
 To separate a command's own positionals from arguments for a child program,
 call `ArgumentsAfterMarker(Positionals)` on the unmodified list returned by
-`ParseArguments` or passed to the handler. For `demo run server -- -p 80`,
-the count is two and the first forwarded index is `Positionals.Count - 2`.
-A marker consumed as an option value, or already inside a pass-through
-tail, contributes zero. An ordinary list or a copy also returns zero.
+`ParseArguments` or passed to the handler. With ordinary parsing,
+`demo check server -- -p 80` has a count of two. The first forwarded
+index is `Positionals.Count - 2`. The example's `run` command enables
+`PassThrough`, so `demo run server -- -p 80` ends parsing at `server`.
+The literal `--` stays in the tail and the count is zero. A marker consumed
+as an option value, an ordinary list or a copy also returns zero.
 
 ```text
 $ demo check -- --help
