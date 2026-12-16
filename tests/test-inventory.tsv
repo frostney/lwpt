@@ -180,4 +180,5 @@ program	*	tests/integration/TestScheduling.Test.pas	1	35
 program	windows/*	tests/integration/TestScheduling.Test.pas	1	31
 program	*	tests/integration/TestSeamIsolation.Test.pas	1	5
 program	windows/*	tests/integration/TestSeamIsolation.Test.pas	1	4
+program	*	tests/integration/UnitReuse.Test.pas	1	5
 program	*	tests/integration/Version.Test.pas	1	4
