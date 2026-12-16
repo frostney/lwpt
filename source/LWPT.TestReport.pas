@@ -7,6 +7,9 @@ unit LWPT.TestReport;
 
 interface
 
+uses
+  LWPT.Manifest;
+
 type
   TLWPTTestJobStatus = (tjsPending, tjsCompiling, tjsRunning, tjsPassed,
     tjsCompileFailed, tjsRunFailed, tjsCancelled, tjsWorkerError, tjsVoided);
@@ -17,19 +20,26 @@ type
       Path, Log: string;
       Status: TLWPTTestJobStatus;
       ExitCode: Integer;
+      HasProcessResult: Boolean;
     end;
   private
-    FPath, FSession, FVoidedInput: string;
+    FPath, FSession, FVoidedInput, FSessionsRoot: string;
+    FPrevious: RawByteString;
+    FProtected: array of string;
     FJobs: array of TLWPTResult;
-    procedure CheckDestination;
+    procedure CheckProjectPaths;
+    procedure CheckDestination(const AInitial: Boolean);
     function Document(const AExitCode: Integer): string;
   public
     Phase, ErrorPhase: string;
     constructor Create(const APath: string);
     function Enabled: Boolean;
+    procedure ProtectState(const AManifest: TManifest);
     procedure Select(const ACount: Integer);
-    procedure RecordJob(const AIndex: Integer; const ASource, ALog: string;
-      const AStatus: TLWPTTestJobStatus; const AExitCode: Integer);
+    procedure Prepare(const AIndex: Integer; const ASource: string);
+    procedure RecordJob(const AIndex: Integer; const ALog: string;
+      const AStatus: TLWPTTestJobStatus; const AHasProcessResult: Boolean;
+      const AExitCode: Integer);
     procedure Publish(const AExitCode: Integer);
     property Session: string write FSession;
     property VoidedInput: string write FVoidedInput;
@@ -45,6 +55,7 @@ uses
   SysUtils,
 
   LWPT.Analysis.JSON,
+  LWPT.BuildSession,
   LWPT.Core;
 
 const
@@ -53,12 +64,111 @@ const
     'not-run', 'not-run', 'not-run', 'passed', 'compile-failed',
     'run-failed', 'cancelled', 'worker-error', 'void');
 
+{ Replacement accepts only the complete, compact v1 shape emitted below.
+  Read the machine-written document without introducing another runtime
+  dependency or evaluating user-provided values. }
+function IsPreviousReport(const AText: RawByteString): Boolean;
+var
+  Position: Integer;
+
+  function Take(const AToken: RawByteString): Boolean;
+  begin
+    Result := Copy(AText, Position, Length(AToken)) = AToken;
+    if Result then Inc(Position, Length(AToken));
+  end;
+
+  function TakeString: Boolean;
+  var
+    Index: Integer;
+  begin
+    Result := False;
+    if not Take('"') then Exit;
+    while Position <= Length(AText) do
+    begin
+      if Take('"') then Exit(True);
+      if AText[Position] < #32 then Exit;
+      if Take('\') then
+      begin
+        if Position > Length(AText) then Exit;
+        if Take('u') then
+        begin
+          for Index := 1 to 4 do
+          begin
+            if (Position > Length(AText)) or
+              not (AText[Position] in ['0'..'9', 'A'..'F', 'a'..'f']) then Exit;
+            Inc(Position);
+          end;
+          Continue;
+        end;
+        if not (AText[Position] in ['"', '\', 'n', 't', 'r', 'b', 'f']) then Exit;
+      end;
+      Inc(Position);
+    end;
+  end;
+
+  function NullableText: Boolean;
+  begin
+    Result := Take('null') or TakeString;
+  end;
+
+  function TakeCode: Boolean;
+  var
+    Start, Value: Integer;
+  begin
+    Start := Position;
+    Take('-');
+    if not Take('0') then
+      while (Position <= Length(AText)) and (AText[Position] in ['0'..'9']) do
+        Inc(Position);
+    Result := TryStrToInt(Copy(AText, Start, Position - Start), Value);
+  end;
+
+  function TakeJob: Boolean;
+  var
+    Status: TLWPTTestJobStatus;
+  begin
+    Result := False;
+    if not (Take('{"path":') and TakeString and Take(',"status":"')) then Exit;
+    for Status := Low(Status) to High(Status) do
+      if Take(Labels[Status] + '"') then
+        Exit(Take(',"exitCode":') and (Take('null') or TakeCode)
+          and Take(',"log":') and NullableText and Take('}'));
+  end;
+
+begin
+  Position := 1;
+  Result := False;
+  if not (Take(ReportPrefix) and Take('"session":') and NullableText
+    and Take(',"status":') and (Take('"passed"') or Take('"failed"') or Take('"void"'))
+    and Take(',"exitCode":') and TakeCode
+    and Take(',"commandError":') and NullableText
+    and Take(',"voidedInput":') and NullableText and Take(',"jobs":[')) then Exit;
+  if not Take(']') then
+  begin
+    repeat
+      if not TakeJob then Exit;
+    until not Take(',');
+    if not Take(']') then Exit;
+  end;
+  if not Take(',"failedPaths":[') then Exit;
+  if not Take(']') then
+  begin
+    repeat
+      if not TakeString then Exit;
+    until not Take(',');
+    if not Take(']') then Exit;
+  end;
+  Result := Take('}'#10) and (Position > Length(AText))
+    and IsWellFormedTreePath(AText);
+end;
+
 constructor TLWPTTestReport.Create(const APath: string);
 begin
   inherited Create;
   if APath = '' then Exit;
   FPath := ExpandFileName(APath);
-  CheckDestination;
+  ProtectState(Default(TManifest));
+  CheckDestination(True);
 end;
 
 function TLWPTTestReport.Enabled: Boolean;
@@ -66,10 +176,59 @@ begin
   Result := FPath <> '';
 end;
 
-procedure TLWPTTestReport.CheckDestination;
+procedure TLWPTTestReport.ProtectState(const AManifest: TManifest);
+var
+  Root: string;
+
+  procedure Protect(const APath: string);
+  var
+    Index: Integer;
+  begin
+    Index := Length(FProtected);
+    SetLength(FProtected, Index + 1);
+    FProtected[Index] := ExpandFileName(APath);
+  end;
+
+begin
+  if not Enabled then Exit;
+  Root := GetCurrentDir;
+  FSessionsRoot := BuildSessionsProjectRoot(Root, ResolveBuildSessionsRoot(
+    Root, ResolveSessionsDir(AManifest), Root));
+  Protect(LWPT_DIR);
+  Protect(MANIFEST_FILE);
+  Protect(LWPT.Core.LOCKFILE);
+  Protect(ResolveModulesDir(AManifest));
+  Protect(ResolveArchivesDir(AManifest));
+  Protect(ResolveTmpDir(AManifest));
+  Protect(ResolveCfgFile(AManifest));
+  Protect(FSessionsRoot);
+  CheckProjectPaths;
+end;
+
+procedure TLWPTTestReport.CheckProjectPaths;
+var
+  Current, Parent, Root: string;
+begin
+  Current := FPath;
+  repeat
+    for Root in FProtected do
+      if PathContains(LowerCase(Root), LowerCase(Current))
+         or PathsReferToSameObject(Root, Current)
+         or (SameText(ExtractFileName(Root), ExtractFileName(Current))
+           and PathsReferToSameObject(ExtractFileDir(Root),
+             ExtractFileDir(Current))) then
+        raise ELWPTError.CreateFmt(
+          '--report cannot write toolkit state at "%s"', [FPath]);
+    Parent := ExtractFileDir(Current);
+    if (Parent = '') or (Parent = Current) then Break;
+    Current := Parent;
+  until False;
+end;
+
+procedure TLWPTTestReport.CheckDestination(const AInitial: Boolean);
 var
   Input: TLWPTProtectedFileStream;
-  Prefix: string;
+  Contents: RawByteString;
   {$IFDEF UNIX}
   Info: BaseUnix.Stat;
   {$ENDIF}
@@ -77,25 +236,41 @@ var
   procedure Refuse;
   begin
     raise ELWPTError.CreateFmt(
-      '--report needs a new file or a previous test report at "%s"', [FPath]);
+      '--report needs a new file or an unchanged previous test report at "%s"',
+      [FPath]);
   end;
 
 begin
-  { Check again after the hooks. A file created during the run may
-    belong to the project even though the original name was unused. }
   if IsDirSymlinkOrJunction(FPath) or LongPathDirectoryExists(FPath) then Refuse;
   {$IFDEF UNIX}
   if (FpLStat(FPath, Info) = 0) and not FpS_ISREG(Info.st_mode) then Refuse;
   {$ENDIF}
-  if not LongPathFileExists(FPath) then Exit;
+  if not LongPathFileExists(FPath) then
+  begin
+    if FPrevious <> '' then Refuse;
+    Exit;
+  end;
+  if not AInitial and (FPrevious = '') then Refuse;
   Input := OpenProtectedFileStream(FPath, fmOpenRead or fmShareDenyNone);
   try
-    SetLength(Prefix, Length(ReportPrefix));
-    if (Input.Read(Prefix[1], Length(Prefix)) <> Length(Prefix))
-       or (Prefix <> ReportPrefix) then Refuse;
+    if (Input.Size < Length(ReportPrefix)) or (Input.Size > High(SizeInt)) then
+      Refuse;
+    SetLength(Contents, Length(ReportPrefix));
+    Input.ReadBuffer(Contents[1], Length(Contents));
+    if Contents <> ReportPrefix then Refuse;
+    SetLength(Contents, Input.Size);
+    if Length(Contents) > Length(ReportPrefix) then
+      Input.ReadBuffer(Contents[Length(ReportPrefix) + 1],
+        Length(Contents) - Length(ReportPrefix));
   finally
     Input.Free;
   end;
+  if AInitial then
+  begin
+    if not IsPreviousReport(Contents) then Refuse;
+    FPrevious := Contents;
+  end
+  else if Contents <> FPrevious then Refuse;
 end;
 
 procedure TLWPTTestReport.Select(const ACount: Integer);
@@ -103,11 +278,24 @@ begin
   SetLength(FJobs, ACount);
 end;
 
-procedure TLWPTTestReport.RecordJob(const AIndex: Integer;
-  const ASource, ALog: string; const AStatus: TLWPTTestJobStatus;
-  const AExitCode: Integer);
+procedure TLWPTTestReport.Prepare(const AIndex: Integer; const ASource: string);
 begin
+  {$IFDEF UNIX}
+  if not IsWellFormedTreePath(ASource) then
+  begin
+    SetLength(FJobs, 0);
+    raise ELWPTError.Create('test path is not valid UTF-8: '
+      + EscapeTreePath(ASource));
+  end;
+  {$ENDIF}
   FJobs[AIndex].Path := ASource;
+end;
+
+procedure TLWPTTestReport.RecordJob(const AIndex: Integer;
+  const ALog: string; const AStatus: TLWPTTestJobStatus;
+  const AHasProcessResult: Boolean; const AExitCode: Integer);
+begin
+  FJobs[AIndex].HasProcessResult := AHasProcessResult;
   FJobs[AIndex].Status := AStatus;
   FJobs[AIndex].ExitCode := AExitCode;
   FJobs[AIndex].Log := ALog;
@@ -131,7 +319,7 @@ begin
     for Job in FJobs do
     begin
       Code := 'null';
-      if Job.Status in [tjsPassed, tjsCompileFailed, tjsRunFailed] then
+      if Job.HasProcessResult and (Job.Status in [tjsPassed, tjsCompileFailed, tjsRunFailed]) then
         Code := IntToStr(Job.ExitCode);
       Log := '';
       if (Job.Log <> '') and LongPathFileExists(Job.Log) then Log := Job.Log;
@@ -162,7 +350,10 @@ end;
 procedure TLWPTTestReport.Publish(const AExitCode: Integer);
 var
   Contents: RawByteString;
-  Bytes: TBytes;
+  Lock: TObject;
+  Stream: TLWPTProtectedFileStream;
+  Staged: string;
+  Published: Boolean;
 begin
   if not Enabled then Exit;
   { The runner uses native paths. Serialize them as UTF-8 without changing
@@ -174,10 +365,39 @@ begin
   {$ENDIF}
   if not IsWellFormedTreePath(Contents) then
     raise ELWPTError.Create('test result cannot be represented as UTF-8');
-  SetLength(Bytes, Length(Contents));
-  Move(Contents[1], Bytes[0], Length(Contents));
-  CheckDestination;
-  AtomicWriteBytes(FPath, ExtractFileDir(FPath), Bytes);
+  CheckProjectPaths;
+  Staged := MakeTmpPath(ExtractFileDir(FPath), 'report');
+  try
+    Stream := OpenProtectedFileStream(Staged, fmCreate);
+    try
+      Stream.WriteBuffer(Contents[1], Length(Contents));
+    finally
+      Stream.Free;
+    end;
+    Lock := nil;
+    try
+      if FPrevious <> '' then
+        Lock := AcquireShortLock(BuildPublicationLockPath(FSessionsRoot, FPath));
+      CheckProjectPaths;
+      CheckDestination(False);
+      if FPrevious <> '' then Published := AtomicReplaceFile(Staged, FPath)
+      else
+      begin
+        { A late arrival must survive. Both operations fail on collision. }
+        {$IFDEF UNIX}
+        Published := FpLink(PChar(Staged), PChar(FPath)) = 0;
+        {$ELSE}
+        Published := LongPathRenameFile(Staged, FPath);
+        {$ENDIF}
+      end;
+      if not Published then
+        raise ELWPTError.CreateFmt('cannot publish test report at "%s"', [FPath]);
+    finally
+      Lock.Free;
+    end;
+  finally
+    if LongPathFileExists(Staged) then LongPathDeleteFile(Staged);
+  end;
 end;
 
 end.

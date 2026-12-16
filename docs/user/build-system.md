@@ -94,8 +94,11 @@ usual. The report is separate from terminal output. Use `--list` and
 Read the command status first. A posttest hook can fail after every test
 passed. Inspect `commandError` and the terminal diagnostic in that case.
 When inputs changed, run the whole selection again. For an ordinary test
-failure, pass each value from `failedPaths` as a separate argument to
-`lwpt test`. A cancelled or unstarted program still needs a run.
+failure, pass each ordinary path in `failedPaths` as a separate argument to
+`lwpt test`. Selectors interpret glob characters and reject some names,
+including parent directory components. Check the selection with `--list`.
+If a path contains a glob or cannot be selected literally, repeat the
+original selection. A cancelled or unstarted program still needs a run.
 
 For example, a run stopped by a program returning 17 can produce this file.
 
@@ -123,13 +126,18 @@ For example, a run stopped by a program returning 17 can produce this file.
   `session` is null if execution stopped before session creation.
 - `jobs` follows discovery order. Each entry has a project-relative path,
   status, process result when available and the retained log path, if any.
+  A relative log path starts at the project root. Relocated sessions can
+  supply an absolute path. A missing process result is null. An executable
+  that exits zero but omits a required inventory record still fails its job.
   Job states are `not-run`, `passed`, `compile-failed`, `run-failed`,
   `cancelled`, `worker-error` and `void`. The report omits test output.
 - `failedPaths` contains only compilation and execution failures. It is
   empty when the run is void. An empty list alone never proves success.
 
-Choose a new file or a previous report written by this version. LWPT
-publishes a single UTF-8 document atomically after the run, including handled
+Choose a new file or an unchanged report written by this version. Keep
+reports outside toolkit state, including redirected package, archive,
+temporary and session directories, the lockfile and compiler response file.
+LWPT publishes a single UTF-8 document atomically after the run, including handled
 setup failures. Invalid arguments and destination errors can leave an old
 report in place. Use a fresh path per invocation when collecting CI artifacts.
 

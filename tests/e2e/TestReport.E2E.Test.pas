@@ -28,6 +28,8 @@ type
     procedure TestVoided;
     procedure TestPublication;
     procedure TestSelection;
+    procedure TestReservedPaths;
+    procedure TestReplacement;
   end;
 
 const
@@ -90,7 +92,8 @@ begin
   WriteTextFile(FRoot + '/' + First,
     'program Fake; begin WriteLn(''FAIL src/B.Test.pas (exit 99)''); Halt(17); end.');
   WriteTextFile(FRoot + '/' + Third, 'broken');
-  Run := RunLwpt(['test', '--jobs=2', '--bail=0', '--report', Report], FRoot);
+  Run := RunLwpt(['test', '--jobs=2', '--bail=0', '--report', Report], FRoot,
+    [UpperCase(FTool) + '_SESSION_DIR=' + FRoot + '/sessions']);
   CheckReport(Run, 1);
   Expect<Boolean>(Pos('summary:', Run.Stdout + Run.Stderr) > 0).ToBe(True);
   Expect<string>(FDocument.GetPath('status').AsString).ToBe('failed');
@@ -101,7 +104,10 @@ begin
   Expect<Integer>(FDocument.GetPath('jobs[0].exitCode').AsInteger).ToBe(17);
   Expect<Integer>(FDocument.GetPath('jobs[1].exitCode').AsInteger).ToBe(0);
   Log := FDocument.GetPath('jobs[0].log').AsString;
-  Expect<Boolean>(FileExists(FRoot + '/' + Log)).ToBe(True);
+  Expect<Boolean>(Log <> '').ToBe(True);
+  if (ExtractFileDrive(Log) = '') and not (Log[1] in ['/', '\']) then
+    Log := FRoot + '/' + Log;
+  Expect<Boolean>(FileExists(Log)).ToBe(True);
   Expect<Integer>(FDocument.GetPath('failedPaths').Count).ToBe(2);
   Expect<string>(FDocument.GetPath('failedPaths[0]').AsString).ToBe(First);
   Expect<string>(FDocument.GetPath('failedPaths[1]').AsString).ToBe(Third);
@@ -134,6 +140,12 @@ var
 
 begin
   FailHook('posttest', 'passed');
+  WriteTextFile(FRoot + '/' + First, 'program Bad; begin Halt(17); end.');
+  Run := RunLwpt(['test', '--bail=0', '--report', Report], FRoot);
+  CheckReport(Run, 1);
+  Expect<string>(FDocument.GetPath('commandError').AsString).ToBe('posttest');
+  CheckJob(0, First, 'run-failed');
+  Expect<string>(FDocument.GetPath('failedPaths[0]').AsString).ToBe(First);
   FailHook('pretest', 'not-run');
   WriteTextFile(FManifest, 'invalid');
   Run := RunLwpt(['test', '--report', Report], FRoot);
@@ -146,15 +158,18 @@ procedure TLWPTTestReports.TestVoided;
 var
   Run: TLwptResult;
 begin
-  WriteTextFile(FRoot + '/' + First,
-    'program Edit; var f: Text; begin Assign(f, ''src/B.Test.pas''); '
+  WriteTextFile(FRoot + '/' + First, 'program Bad; begin Halt(17); end.');
+  WriteTextFile(FRoot + '/' + Third, Good);
+  WriteTextFile(FRoot + '/' + Second,
+    'program Edit; var f: Text; begin Assign(f, ''src/C.Test.pas''); '
     + 'Rewrite(f); WriteLn(f, ''edited''); Close(f); end.');
-  Run := RunLwpt(['test', '--jobs=1', '--report', Report], FRoot);
+  Run := RunLwpt(['test', '--jobs=1', '--bail=0', '--report', Report], FRoot);
   CheckReport(Run, 1);
   Expect<string>(FDocument.GetPath('status').AsString).ToBe('void');
   Expect<Boolean>(FDocument.GetPath('voidedInput').AsString <> '').ToBe(True);
   Expect<Integer>(FDocument.GetPath('failedPaths').Count).ToBe(0);
-  CheckJob(1, Second, 'void');
+  CheckJob(0, First, 'run-failed');
+  CheckJob(2, Third, 'void');
 end;
 
 procedure TLWPTTestReports.TestPublication;
@@ -179,6 +194,66 @@ begin
   Expect<string>(ReadBinaryFile(FRoot + '/' + Second)).ToBe(Before);
 end;
 
+procedure TLWPTTestReports.TestReservedPaths;
+
+  procedure Reject(const APath: string);
+  var
+    Run: TLwptResult;
+  begin
+    Expect<Boolean>(FileExists(FRoot + '/' + APath)).ToBe(False);
+    Run := RunLwpt(['test', '--report', APath], FRoot);
+    Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
+    Expect<Boolean>(Pos('--report', Run.Stderr) > 0).ToBe(True);
+    Expect<Boolean>(FileExists(FRoot + '/' + APath)).ToBe(False);
+  end;
+
+begin
+  DeleteFile(FRoot + '/' + FTool + '.lock');
+  DeleteFile(FRoot + '/' + FTool + '.cfg');
+  Reject(FTool + '.lock');
+  Reject(FTool + '.cfg');
+  Reject('.' + FTool + '/install.lock');
+  WriteTextFile(FManifest, Project + '[' + FTool + ']'#10
+    + 'modules-dir = "vendor"'#10'archives-dir = "archives"'#10
+    + 'tmp-dir = "tmp"'#10'cfg-file = "project.cfg"'#10);
+  Reject('vendor/report.json');
+  Reject('archives/report.json');
+  Reject('tmp/report.json');
+  Reject('project.cfg');
+  Reject('.' + FTool + '/modules/other');
+end;
+
+procedure TLWPTTestReports.TestReplacement;
+var
+  Prefix: string;
+  Run: TLwptResult;
+
+  procedure Preserve(const AText: string);
+  var
+    Original: string;
+  begin
+    WriteTextFile(FPath, AText);
+    Original := ReadBinaryFile(FPath);
+    Run := RunLwpt(['test', '--report', Report, First], FRoot);
+    Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
+    Expect<string>(ReadBinaryFile(FPath)).ToBe(Original);
+  end;
+
+begin
+  ForceDirectories(ExtractFileDir(FPath));
+  Prefix := '{"schema":"' + FTool + '.test-report","version":';
+  Preserve(Prefix + '1,');
+  Preserve(Prefix + '1,"notes":"keep"}'#10);
+  Preserve(Prefix + '2,"jobs":[]}'#10);
+  DeleteFile(FPath);
+  WriteTextFile(FRoot + '/' + First,
+    'program Late; var f: Text; begin Assign(f, ''' + Report + '''); '
+    + 'Rewrite(f); Write(f, ''late arrival''); Close(f); end.');
+  Run := RunLwpt(['test', '--report', Report, First], FRoot);
+  Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
+  Expect<string>(ReadBinaryFile(FPath)).ToBe('late arrival');
+end;
+
 procedure TLWPTTestReports.TestSelection;
 var
   Run: TLwptResult;
@@ -188,6 +263,14 @@ begin
   Expect<string>(FDocument.GetPath('commandError').AsString).ToBe('selection');
   Expect<Integer>(FDocument.GetPath('jobs').Count).ToBe(0);
   Expect<Integer>(FDocument.GetPath('failedPaths').Count).ToBe(0);
+  {$IFDEF UNIX}
+  { Force the staging-path budget failure before any compiler launches. }
+  Run := RunLwpt(['test', '--report', Report, First], FRoot,
+    [UpperCase(FTool) + '_SESSION_DIR=' + FRoot + '/' + StringOfChar('s', 185)]);
+  CheckReport(Run, 1);
+  CheckJob(0, First, 'compile-failed');
+  Expect<Boolean>(FDocument.GetPath('jobs[0].exitCode').IsNull).ToBe(True);
+  {$ENDIF}
   {$IFDEF LINUX}
   WriteTextFile(FRoot + '/src/bad' + AnsiChar($FF) + '.Test.pas', 'bytes');
   Run := RunLwpt(['test', '--report', Report], FRoot);
@@ -203,6 +286,8 @@ begin
   Test('reports hook and manifest errors separately', TestHooks);
   Test('withholds rerun paths when inputs changed', TestVoided);
   Test('records selection errors without inventing failures', TestSelection);
+  Test('protects default and redirected toolkit files', TestReservedPaths);
+  Test('preserves incomplete, unrelated and newly arrived files', TestReplacement);
   Test('publishes only on valid requests and preserves unrelated files', TestPublication);
 end;
 

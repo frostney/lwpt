@@ -41,7 +41,6 @@ uses
   SysUtils,
 
   LWPT.Analysis.JSON,
-  LWPT.TestReport,
   LWPT.BuildCache,
   LWPT.BuildSession,
   LWPT.Command.Common,
@@ -57,6 +56,7 @@ uses
   LWPT.ProgressReporter,
   LWPT.TestArtifactSet,
   LWPT.TestInventory,
+  LWPT.TestReport,
   LWPT.WorkerBudget,
   Platform,
   TestingPascalLibrary.Protocol;
@@ -109,7 +109,8 @@ type
     CompileOutput: string;
     RunOutput: string;
     ErrorMessage: string;
-    ExitCode: Integer;
+    ExitCode, ProcessResult: Integer;
+    HasProcessResult: Boolean;
     Status: TLWPTTestJobStatus;
     StartedAt: QWord;
     ActiveProcessRunner: TLWPTDuplexProcessRunner;
@@ -1435,6 +1436,8 @@ begin
         FCompilerDriver.CompilationTimeoutMilliseconds,
         'compiler "' + FCompilerDriver.CompilerID + '" compile',
         StandardOutput, StandardError);
+      FJobs[AIndex].ProcessResult := Code;
+      FJobs[AIndex].HasProcessResult := True;
     finally
       CompilerProcess.Free;
     end;
@@ -1524,6 +1527,7 @@ begin
     FreeAndNil(ProducerLease);
   end;
 
+  FJobs[AIndex].HasProcessResult := False;
   SetJobStage(AIndex, tjsRunning, Binary);
   if IsCancelled then
   begin
@@ -1547,6 +1551,8 @@ begin
     try
       Code := RunProcess(AIndex, TestProcess, '', False, 0,
         'test executable', Output, StandardError);
+      FJobs[AIndex].ProcessResult := Code;
+      FJobs[AIndex].HasProcessResult := True;
     except
       try
         ALease.CancelPendingDelegation;
@@ -1961,8 +1967,8 @@ begin
     if FJobs[i].StartedAt <> 0 then
       Log := FSession.JobLogReference(
         ObservabilityTestIdentityNamespace + FJobs[i].Source);
-    AReport.RecordJob(i, TestRelativePath(FProjectRoot, FJobs[i].Source),
-      Log, FJobs[i].Status, FJobs[i].ExitCode);
+    AReport.RecordJob(i, Log, FJobs[i].Status, FJobs[i].HasProcessResult,
+      FJobs[i].ProcessResult);
   end;
 end;
 
@@ -2226,6 +2232,7 @@ begin
       Result := 1;
       AReport.Phase := 'manifest';
       Man := LoadManifestSnapshot(AManifestPath, ManifestContentHash);
+      AReport.ProtectState(Man);
       if ABail < 0 then EffectiveBail := Man.TestBail
       else EffectiveBail := ABail;
       ProjectRoot := ExtractFileDir(ExpandFileName(AManifestPath));
@@ -2243,16 +2250,9 @@ begin
         AReport.Enabled);
       if AReport.Enabled then
       begin
-        {$IFDEF UNIX}
-        for i := 0 to Tests.Count - 1 do
-          if not IsWellFormedTreePath(TestRelativePath(ProjectRoot, Tests[i])) then
-            raise ELWPTError.Create('test path is not valid UTF-8: '
-              + EscapeTreePath(TestRelativePath(ProjectRoot, Tests[i])));
-        {$ENDIF}
         AReport.Select(Tests.Count);
         for i := 0 to Tests.Count - 1 do
-          AReport.RecordJob(i, TestRelativePath(ProjectRoot, Tests[i]), '',
-            tjsPending, 0);
+          AReport.Prepare(i, TestRelativePath(ProjectRoot, Tests[i]));
       end;
       AReport.Phase := 'setup';
       CompilerSelection := TLWPTCompilerSelection.Create(Man, ProjectRoot,
@@ -2304,6 +2304,7 @@ begin
       begin
         if InventoryPath <> '' then
         begin
+          AReport.Phase := 'inventory';
           ExpectedInventory := TLWPTTestInventory.Create(InventoryPath);
           try
             ExpectedInventory.ValidatePlatform(Platform.GetBuildOS,
@@ -2402,7 +2403,21 @@ begin
       try
         if not AInventory then
           WriteLn('effective workers: ', Scheduler.EffectiveWorkerCount);
-        Scheduler.Run;
+        try
+          Scheduler.Run;
+        except
+          { Run has joined the workers. Keep completed jobs without
+            replacing the original scheduler error if a log is unavailable. }
+          if AReport.Enabled then
+          try
+            Scheduler.CaptureResults(AReport);
+          except
+            on E: Exception do
+              WriteLn(ErrOutput, PROGRAM_NAME, ' test: cannot capture results: ',
+                E.Message);
+          end;
+          raise;
+        end;
         if AReport.Enabled then Scheduler.CaptureResults(AReport);
         VoidedInput := Scheduler.VoidedInput;
         if VoidedInput <> '' then
@@ -2481,7 +2496,8 @@ begin
     except
       on E: Exception do
       begin
-        Report.ErrorPhase := Report.Phase;
+        if E is ELWPTTestInventoryError then Report.ErrorPhase := 'inventory'
+        else Report.ErrorPhase := Report.Phase;
         try
           Report.Publish(1);
         except
