@@ -125,7 +125,12 @@ type
   TVersionKind = (vkNone, vkSemverRange, vkSemverExact,
                   vkCommitSha, vkLiteralTag);
 
+  { Origin belongs to the declaration, not the package identity. A virtual
+    workspace entry has no authored section to edit. }
+  TDependencySection = (dsUnspecified, dsDependencies);
+
   TDependency = record
+    DeclaredIn  : TDependencySection;
     Name        : string;
     SrcOriginal : string;        { the manifest's source string, verbatim
                                    (e.g. "gitlab:org/repo", "../c") }
@@ -1684,10 +1689,33 @@ begin
   AEntry.Target.Environment := TomlStr(ANode, 'environment', '');
 end;
 
+procedure ReadDependencySection(ANode: TTOMLNode;
+  ASection: TDependencySection; var AManifest: TManifest);
+var
+  Pair: TTOMLNodeMap.TKeyValuePair;
+  Dep: TDependency;
+  i: Integer;
+begin
+  if not TomlIsTable(ANode) then Exit;
+  for Pair in ANode.Children do
+  begin
+    Dep := Default(TDependency);
+    Dep.Name := Pair.Key;
+    Dep.DeclaredIn := ASection;
+    if TomlIsString(Pair.Value) then
+      ParseBareDepString(Pair.Value.ScalarText, AManifest.CustomSources, Dep)
+    else if TomlIsTable(Pair.Value) then
+      ParseTableDep(Pair.Value, AManifest.CustomSources, Dep);
+    i := Length(AManifest.Deps);
+    SetLength(AManifest.Deps, i + 1);
+    AManifest.Deps[i] := Dep;
+  end;
+end;
+
 function ParseManifestContent(const APath, AContent: string;
   AIsRoot: Boolean): TManifest;
 var
-  Root, Deps, DepNode, ArrNode : TTOMLNode;
+  Root, ArrNode : TTOMLNode;
   BuildNode, EntryNode, VerNode   : TTOMLNode;
   LwptCfgNode, FmtNode, AnalysisNode, HealthNode, DuplicationNode,
     MinimumTokensNode, MaximumPercentNode, TestNode, BailNode,
@@ -1840,21 +1868,7 @@ begin
       source/repo/ref
       keys with source = "github|gitlab|...") is hard-errored with
       a migration hint. }
-    Deps := TomlGet(Root, 'dependencies');
-    if TomlIsTable(Deps) then
-      for Pair in Deps.Children do
-      begin
-        DepNode := Pair.Value;
-        D := Default(TDependency);
-        D.Name := Pair.Key;
-        if TomlIsString(DepNode) then
-          ParseBareDepString(DepNode.ScalarText, Result.CustomSources, D)
-        else if TomlIsTable(DepNode) then
-          ParseTableDep(DepNode, Result.CustomSources, D);
-        j := Length(Result.Deps);
-        SetLength(Result.Deps, j + 1);
-        Result.Deps[j] := D;
-      end;
+    ReadDependencySection(TomlGet(Root, 'dependencies'), dsDependencies, Result);
     { Root registry dependencies must name a declared registry now; members
       and packages are resolved through the root during installation. }
     if AIsRoot then
