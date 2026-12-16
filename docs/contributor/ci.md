@@ -178,6 +178,13 @@ The whole job is `if: steps.cache-check.outputs.cache-hit != 'true'`-gated. On a
 
 ### `ci.yml` — build + test
 
+The [test group script](../../.github/ci/test-groups.sh) owns both sets
+of selectors. Run `bash .github/ci/test-groups.sh check` after adding a
+test. This uses `lwpt test --list --json` to compare both groups with
+unfiltered discovery and reports each missing or overlapping path. The
+native job checks that partition before executing the groups. The existing
+inventory pass checks the compiled suite and case registrations separately.
+
 **Build stage** (`macos-latest`, six-target matrix): restores the cached toolchain via the `toolchain.outputs.cache-key` value, invokes the matched cross-FPC against `source/lwpt.pas` with the `-Fu` / `-Fi` paths LWPT needs (`source/`, `packages/httpclient/source/`, `packages/cli/source/`, `packages/semver/source/`, `packages/toml/source/`, `packages/testing/source/`, plus the target's FPC packages slice, including `paszlib` for `ZStream`). Release flags `-O4 -dPRODUCTION -Xs -CX -XX -B` mirror `TLWPTFPCCompilerDriver.BuildArguments`' release translation. The resulting `lwpt` binary (or `lwpt.exe` for Windows targets) is `llvm-strip`-ped and uploaded as `lwpt-<target>`.
 
 **Test stage** (per-platform native runners, six-target matrix → five runners):
@@ -269,8 +276,9 @@ older RTL gets caught, and `bootstrap.sh` gets a cold build:
 6. `./build/lwpt format --check`
 7. `./build/lwpt build` (manifest build-entry compile)
 8. `./build/lwpt agents --check` (generated command-reference drift)
-9. `./build/lwpt test <ordinary paths> --bail=0`, then `./build/lwpt test <E2E paths> --bail=0` with `LWPT_ENABLE_NETWORK=1`, both spawning the checked binary
-10. `./build/lwpt test --inventory` — both test passes verify registrations in report mode, which runs test bodies. Inventory-only mode exits before them, so per [issue #381](https://github.com/frostney/lwpt/issues/381) this pass lists every discovered program from the executables the earlier passes cached, compares each record with `tests/test-inventory.tsv`, and checks that the published JSON parses. It never touches the network.
+9. `bash .github/ci/test-groups.sh check` verifies complete, disjoint coverage. After setup succeeds, a failed check still leaves both test passes and the inventory check enabled.
+10. `./build/lwpt test <ordinary paths> --bail=0`, then `./build/lwpt test <E2E paths> --bail=0` with `LWPT_ENABLE_NETWORK=1`, both spawning the checked binary
+11. `./build/lwpt test --inventory` — both test passes verify registrations in report mode, which runs test bodies. Inventory-only mode exits before them, so per [issue #381](https://github.com/frostney/lwpt/issues/381) this pass lists every discovered program from the executables the earlier passes cached, compares each record with `tests/test-inventory.tsv`, and checks that the published JSON parses. It never touches the network.
 
 **Docs stage** (`docs`, skipped in diagnostic mode) runs `markdownlint-cli2`
 against the Markdown corpus, then the unit tests of the CI tooling under

@@ -386,21 +386,23 @@ begin
   Expect<Boolean>(FileExists(MarkerPath)).ToBe(True);
 end;
 
+const
+  UnformattedProgram =
+    'program hello;'#10 +
+    '{$mode delphi}{$H+}'#10 +
+    'procedure lowerCaseName; begin end;'#10 +
+    'begin'#10 +
+    '  WriteLn(''hello e2e'');'#10 +
+    'end.'#10;
+
 procedure TCLIOptionsE2E.TestFormatRejectsUnexpectedPositionalBeforeSideEffects;
 var
-  OriginalSource, SourcePath, UnformattedSource, WrittenSource: string;
+  OriginalSource, SourcePath, WrittenSource: string;
   R: TLwptResult;
 begin
   SourcePath := FScratch + '/source/hello.pas';
   OriginalSource := ReadBinaryFile(SourcePath);
-  UnformattedSource :=
-    'program hello;'#10 +
-    '{$mode delphi}{$H+}'#10 +
-    'uses SysUtils, Classes;'#10 +
-    'begin'#10 +
-    '  WriteLn(''hello e2e'');'#10 +
-    'end.'#10;
-  WriteTextFile(SourcePath, UnformattedSource);
+  WriteTextFile(SourcePath, UnformattedProgram);
   WrittenSource := ReadBinaryFile(SourcePath);
   try
     R := RunLwpt(['format', 'unexpected'], FScratch);
@@ -581,15 +583,7 @@ var
   EvidenceAt, FinalAt, WarningAt: Integer;
   R: TLwptResult;
 begin
-  WriteTextFile(FScratch + '/source/hello.pas',
-    'program hello;'#10 +
-    '{$mode delphi}{$H+}'#10 +
-    'uses'#10 +
-    '  SysUtils,'#10 +
-    '  Classes;'#10 +
-    'begin'#10 +
-    '  WriteLn(''hello e2e'');'#10 +
-    'end.'#10);
+  WriteTextFile(FScratch + '/source/hello.pas', UnformattedProgram);
   try
     R := RunLwpt(['format', '--check', '--silent'], FScratch);
     WarningAt := Pos('warning: unrecognised section [unknown-section]',

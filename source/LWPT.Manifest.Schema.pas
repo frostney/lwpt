@@ -102,6 +102,7 @@ type
     msfToolkitCfgFile,
     msfFormatInclude,
     msfFormatExclude,
+    msfFormatSortUses,
     msfAnalysisInclude,
     msfAnalysisExclude,
     msfHealthRoutineCyclomatic,
@@ -125,6 +126,7 @@ type
     mvkAny,
     mvkString,
     mvkInteger,
+    mvkBoolean,
     mvkStringArray,
     mvkTable,
     mvkStringOrTable
@@ -293,8 +295,8 @@ const
     (Path: '[format]'; TopLevelNames: 'format'; Shape: 'table';
       Scope: mscAllManifests;
       InvalidPolicy: mipIgnoreAsAbsent; UnknownKeyPolicy: mukIgnore;
-      FirstField: msfFormatInclude; LastField: msfFormatExclude;
-      Description: 'Formatter scope additions and subtractions.'),
+      FirstField: msfFormatInclude; LastField: msfFormatSortUses;
+      Description: 'Formatter scope and uses-clause policy.'),
     (Path: '[analysis]'; TopLevelNames: 'analysis'; Shape: 'table';
       Scope: mscAllManifests;
       InvalidPolicy: mipError; UnknownKeyPolicy: mukIgnore;
@@ -570,6 +572,10 @@ const
       DefaultValue: 'empty'; Scope: mscAllManifests;
       InvalidPolicy: mipSkipInvalidItems; NonEmpty: False;
       Description: 'Formatter-scope subtraction.'),
+    (Name: 'sort-uses'; ValueKind: mvkBoolean; Requirement: mrOptional;
+      DefaultValue: 'false'; Scope: mscAllManifests;
+      InvalidPolicy: mipError; NonEmpty: False;
+      Description: 'Opt in to regrouping and sorting uncommented uses clauses. This can change program behavior.'),
     (Name: 'include'; ValueKind: mvkStringArray; Requirement: mrOptional;
       DefaultValue: 'empty'; Scope: mscAllManifests;
       InvalidPolicy: mipError; NonEmpty: False;
@@ -659,6 +665,7 @@ begin
     mvkAny: Result := 'retired';
     mvkString: Result := 'string';
     mvkInteger: Result := 'integer';
+    mvkBoolean: Result := 'boolean';
     mvkStringArray: Result := 'array of strings';
     mvkTable: Result := 'table';
     mvkStringOrTable: Result := 'string or table';
@@ -749,6 +756,7 @@ begin
     mvkAny: Result := True;
     mvkString: Result := TomlIsString(ANode);
     mvkInteger: Result := TomlIsInt(ANode);
+    mvkBoolean: Result := (ANode.Kind = tnkScalar) and (ANode.ScalarKind = tskBool);
     mvkStringArray: Result := TomlIsArray(ANode);
     mvkTable: Result := TomlIsTable(ANode);
     mvkStringOrTable: Result := TomlIsString(ANode) or TomlIsTable(ANode);
