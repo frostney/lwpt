@@ -48,6 +48,7 @@ type
     procedure TestLakonBuildConsumesCfgUnitPaths;
     procedure TestTargetMismatchFails;
     procedure TestMalformedStdoutRetainsStderr;
+    procedure TestFinalDrain;
     procedure TestMalformedTestResultDoesNotAbortSibling;
     procedure TestCompileTimeoutCleansUp;
     procedure TestExtraArtifactIsRejected;
@@ -947,8 +948,49 @@ begin
     .ToBe(False);
 end;
 
+procedure TCompilerProfiles.TestFinalDrain;
+var
+  Child: TProcess;
+  Runner: TLWPTDuplexProcessRunner;
+  Options: TLWPTProcessRunOptions;
+  Output, Diagnostic: string;
+  Rejected: Boolean;
+begin
+  Child := TProcess.Create(nil);
+  Runner := nil;
+  try
+    Child.Executable := LwptBinaryPath;
+    Child.CurrentDirectory := FScratch;
+    Child.Parameters.Add('--version');
+    Options := DefaultProcessRunOptions('short query');
+    Options.MaximumStandardOutputBytes := 1;
+    Options.TimeoutMilliseconds := 10000;
+    Runner := TLWPTDuplexProcessRunner.Create(Child);
+    Runner.Start(Options);
+    { Leave the short response in the pipe until the only read will
+      be Communicate's final drain. }
+    if not Child.WaitOnExit(10000) then
+    begin
+      Runner.CancelAndReap;
+      Fail('short query did not finish');
+    end;
+    Rejected := False;
+    try
+      Runner.Communicate('', Options, Output, Diagnostic);
+    except
+      on E: ELWPTProcessRunnerError do
+        Rejected := Pos('standard output exceeded', E.Message) > 0;
+    end;
+    Expect<Boolean>(Rejected).ToBe(True);
+  finally
+    Runner.Free;
+    Child.Free;
+  end;
+end;
+
 procedure TCompilerProfiles.SetupTests;
 begin
+  Test('a bounded query refuses excess output after exit', TestFinalDrain);
   Test('root external profile drives real build and test',
     TestExternalBuildAndTestSucceed);
   Test('Lakon build consumes cfg-only dependency unit paths',

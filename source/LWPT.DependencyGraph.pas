@@ -15,6 +15,11 @@ uses
   LWPT.Core,
   LWPT.UnitView;
 
+const
+  UnitSourceExtensions: array[0..2] of string = ('.pp', '.pas', '.p');
+  IncludeExtensions: array[0..3] of string = ('', '.inc', '.pp', '.pas');
+  CompiledUnitExtension = '.ppu';
+
 type
   TLWPTDependencyInputs = record
     Kind, Name, Entry, EntryPath, Profile, Uncertain: string;
@@ -33,6 +38,7 @@ type
   TLWPTDependencyGraph = record
     Inputs: TLWPTDependencyInputs;
     Files, Uncertainties: TStringArray;
+    TraceFailed, Aliases: Boolean;
     Edges: array of TLWPTDependencyEdge;
   end;
   TLWPTDependencyGraphs = array of TLWPTDependencyGraph;
@@ -53,6 +59,8 @@ type
   end;
 
 function DependencyPath(const APath: string): string;
+function EffectiveIncludeName(const AEdge: TLWPTDependencyEdge): string;
+function HasPathAlias(const APath: string): Boolean;
 
 implementation
 
@@ -83,6 +91,7 @@ type
     FQueue: array of TLWPTDependencyVisit;
     FCount, FEdges, FCurrent: Integer;
     FGraph: TLWPTDependencyGraph;
+    procedure InspectAlias(const APath: string);
     procedure Warn(const AMessage: string);
     function RepeatsAncestor(const APath: string;
       const AFragment, AInclude: Boolean): Boolean;
@@ -118,6 +127,23 @@ end;
 function TLWPTDependencyIndex.Display(const AFull: string): string;
 begin
   Result := RelativeTo(FRoot, AFull);
+end;
+
+function HasPathAlias(const APath: string): Boolean;
+var
+  Path, Parent, Root: string;
+begin
+  Root := ExcludeTrailingPathDelimiter(GetCurrentDir);
+  Path := ExcludeTrailingPathDelimiter(ExpandFileName(APath));
+  if HasMultipleFileLinks(Path) then Exit(True);
+  while (Path <> '') and (Path <> Root) do
+  begin
+    if IsDirSymlinkOrJunction(Path) then Exit(True);
+    Parent := ExtractFileDir(Path);
+    if Parent = Path then Break;
+    Path := Parent;
+  end;
+  Result := False;
 end;
 
 function SortedNames: TStringList;
@@ -272,6 +298,13 @@ begin
   Result := False;
 end;
 
+procedure TLWPTDependencyTrace.InspectAlias(const APath: string);
+begin
+  if FGraph.Aliases or (APath = '') or not HasPathAlias(APath) then Exit;
+  FGraph.Aliases := True;
+  Warn(FIndex.Display(ExpandFileName(APath)) + ': filesystem alias');
+end;
+
 procedure TLWPTDependencyTrace.Enqueue(const APath: string; const AFragment, AInclude: Boolean);
 var
   Key: string;
@@ -279,8 +312,7 @@ begin
   Key := ParseKey(APath, AFragment, AInclude);
   if FVisited.IndexOf(Key) >= 0 then Exit;
   { Keep distinct spellings for relative includes and flag filesystem aliases. }
-  if IsDirSymlinkOrJunction(APath) or IsDirSymlinkOrJunction(ExtractFileDir(APath)) then
-    Warn(FIndex.Display(APath) + ': filesystem alias');
+  InspectAlias(APath);
   FVisited.Add(Key);
   FFiles.Add(FIndex.Display(APath));
   { Two names for a file can have different relative includes. Stop
@@ -304,14 +336,16 @@ var
 begin
   if (Pos('/', AName) = 0) and (Pos('\', AName) = 0) and (Pos(':', AName) = 0) then
     Path := IncludeTrailingPathDelimiter(ADir) + AName
-  else Path := ResolveStoragePath(ADir, NativePath(AName));
+  else
+  begin
+    Path := ResolveStoragePath(ADir, NativePath(AName));
+    InspectAlias(ExtractFileDir(Path));
+  end;
   AppendUnique(AEdge.Searched, FIndex.Display(ExtractFileDir(Path)));
   Result := FIndex.FileName(Path);
 end;
 
 function TLWPTDependencyTrace.FindUnit(var AEdge: TLWPTDependencyEdge): string;
-const
-  Extensions: array[0..2] of string = ('.pp', '.pas', '.p');
 var
   I: Integer;
   Directory, Ext, Name: string;
@@ -321,7 +355,7 @@ begin
   Name := AEdge.Reference.Name;
   for Directory in FUnits do
   begin
-    Result := FIndex.FileName(IncludeTrailingPathDelimiter(Directory) + Name + '.ppu');
+    Result := FIndex.FileName(IncludeTrailingPathDelimiter(Directory) + Name + CompiledUnitExtension);
     if Result <> '' then
     begin
       AppendUnique(FGraph.Inputs.CompilerInputs, FIndex.Display(Result));
@@ -333,7 +367,7 @@ begin
     clause. Its location is relative to the compiler working directory. }
   if AEdge.Reference.ExplicitPath <> '' then
   begin
-    for Ext in Extensions do
+    for Ext in UnitSourceExtensions do
     begin
       Result := Find(AEdge, GetCurrentDir,
         ChangeFileExt(AEdge.Reference.ExplicitPath, Ext));
@@ -359,7 +393,7 @@ begin
     end;
   for Directory in FUnits do
   begin
-    for Ext in Extensions do
+    for Ext in UnitSourceExtensions do
     begin
       Result := Find(AEdge, Directory, Name + Ext);
       if Result <> '' then
@@ -372,21 +406,24 @@ begin
   Result := '';
 end;
 
+function EffectiveIncludeName(const AEdge: TLWPTDependencyEdge): string;
+begin
+  Result := AEdge.Reference.Name;
+  if Copy(ExtractFileName(Result), 1, 1) = '*' then
+    Result := ExtractFilePath(Result) + ChangeFileExt(ExtractFileName(AEdge.Source),
+      ExtractFileExt(Result));
+end;
+
 function TLWPTDependencyTrace.FindInclude(var AEdge: TLWPTDependencyEdge; const AFrom: string): string;
-const
-  Extensions: array[0..3] of string = ('', '.inc', '.pp', '.pas');
 var
   Directory, Ext, Name, Local: string;
 begin
   Result := '';
-  Name := AEdge.Reference.Name;
+  Name := EffectiveIncludeName(AEdge);
   if Name = '' then Exit;
   Local := ExtractFileDir(AFrom);
-  if Copy(ExtractFileName(Name), 1, 1) = '*' then
-    Name := ExtractFilePath(Name) + ChangeFileExt(ExtractFileName(AEdge.Source),
-      ExtractFileExt(Name));
   { Try the literal name along the entire path before inferring an extension. }
-  for Ext in Extensions do
+  for Ext in IncludeExtensions do
   begin
     if (Ext <> '') and (ExtractFileExt(Name) <> '') then Break;
     Result := Find(AEdge, Local, Name + Ext);
@@ -437,6 +474,7 @@ begin
   except
     on E: ELWPTPascalAnalysisError do
     begin
+      FGraph.TraceFailed := True;
       Warn(E.Message);
       Exit;
     end;
@@ -453,6 +491,8 @@ var
   Next: Integer;
 begin
   FGraph.Inputs := AInputs;
+  if AInputs.View.Search.DynamicLink then
+    Warn('dynamic link search path');
   if AInputs.View.Search.DynamicInclude <> '' then
     Warn('dynamic include search path');
   if AInputs.View.Search.DynamicUnit <> '' then
@@ -467,6 +507,13 @@ begin
     if Path <> '' then AppendUnique(FIncludes, ExpandFileName(Path));
   for Path in AInputs.View.Request.Inputs.IncludePaths do
     if Path <> '' then AppendUnique(FIncludes, ExpandFileName(Path));
+  for Path in AInputs.Configurations do InspectAlias(Path);
+  for Path in AInputs.CompilerInputs do InspectAlias(Path);
+  for Path in AInputs.Generated do InspectAlias(Path);
+  for Path in FUnits do InspectAlias(Path);
+  for Path in FIncludes do InspectAlias(Path);
+  for Path in AInputs.ForwardingPaths do InspectAlias(Path);
+  for Path in AInputs.View.Search.WildcardRoots do InspectAlias(Path);
   FCurrent := -1;
   Enqueue(AInputs.EntryPath, False, False);
   Next := 0;

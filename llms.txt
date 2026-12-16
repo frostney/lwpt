@@ -22,7 +22,7 @@ released packages; main-branch references may describe newer behavior.
 - [Registry deployment](https://raw.githubusercontent.com/frostney/lwpt/main/docs/user/registry-deployment.md): Run a registry origin or mirror and publish packages with `lwpt registry`.
 - [Dependency updates](https://raw.githubusercontent.com/frostney/lwpt/main/docs/adr/0039-outdated-update-subcommands.md): `lwpt outdated` and `lwpt update` for git-host dependencies.
 - [Recovery](https://raw.githubusercontent.com/frostney/lwpt/main/docs/contributor/quick-start.md#common-errors): `lwpt repair` recovers interrupted installs and residue and upgrades a v3 lockfile.
-- [Build system](https://raw.githubusercontent.com/frostney/lwpt/main/docs/user/build-system.md): Build entries, source dependencies with `lwpt deps` and lifecycle integration.
+- [Build system](https://raw.githubusercontent.com/frostney/lwpt/main/docs/user/build-system.md): Build entries, source dependencies with `lwpt deps`, change impact with `lwpt affected` and lifecycle integration.
 - [Testing](https://raw.githubusercontent.com/frostney/lwpt/main/docs/contributor/testing.md): Native test programs, selectors, and compiled-test reuse.
 - [Code style](https://raw.githubusercontent.com/frostney/lwpt/main/docs/contributor/code-style.md): Formatter behavior and source scope.
 - [Health](https://raw.githubusercontent.com/frostney/lwpt/main/docs/user/health.md): Complexity thresholds and reports.
