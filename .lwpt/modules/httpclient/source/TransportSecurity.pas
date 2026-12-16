@@ -45,6 +45,7 @@ const
 
 type
   ETransportSecurityError = class(Exception);
+  ETransportSecurityTimeout = class(ETransportSecurityError);
   { The client refused the peer: its certificate chain, validity, purpose,
     or host name failed verification. Raised by every client backend, with
     or without options, so a caller can tell a trust refusal, which a retry
@@ -90,6 +91,7 @@ type
   private
     Backend: Integer;
     Deadline: QWord;
+    RestoreBlocking: Boolean;
     Socket: TSocket;
     BackendData: Pointer;
     TimeoutMilliseconds: QWord;
@@ -192,6 +194,18 @@ procedure StartTransportSecurity(var AConnection: TTransportSecurityConnection;
   const ASocket: TSocket; const AHost: string;
   const AOptions: TTransportSecurityClientOptions; const ADeadline,
   ATimeoutMilliseconds: QWord); overload;
+{ Start on a connected blocking socket. A positive timeout covers TLS
+  socket waits and subsequent I/O until TransportSecurityClearDeadline.
+  Clear immediately after the handshake for a handshake-only budget, or
+  after the opening exchange for a protocol such as WebSocket. Do not
+  perform raw I/O on the socket while the deadline is armed. Clearing,
+  closing and a failed start restore blocking mode. }
+procedure StartBoundedTransportSecurity(
+  var AConnection: TTransportSecurityConnection; const ASocket: TSocket;
+  const AHost: string; const AOptions: TTransportSecurityClientOptions;
+  const ATimeoutMilliseconds: Integer);
+procedure TransportSecurityClearDeadline(
+  var AConnection: TTransportSecurityConnection);
 { The zero-valued options record: system trust, full verification, no client
   certificate. }
 function DefaultTransportSecurityClientOptions: TTransportSecurityClientOptions;
@@ -398,7 +412,9 @@ function SocketSend(const ASock: TSocket; const ABuffer: Pointer;
   const ALength: Integer): Integer; inline;
 begin
   {$IFDEF UNIX}
-  Result := fpSend(ASock, ABuffer, ALength, 0);
+  repeat
+    Result := fpSend(ASock, ABuffer, ALength, 0);
+  until (Result >= 0) or (fpgeterrno <> ESysEINTR);
   {$ENDIF}
   {$IFDEF MSWINDOWS}
   Result := WinSock2.send(ASock, ABuffer^, ALength, 0);
@@ -409,7 +425,9 @@ function SocketReceive(const ASock: TSocket; const ABuffer: Pointer;
   const ALength: Integer): Integer; inline;
 begin
   {$IFDEF UNIX}
-  Result := fpRecv(ASock, ABuffer, ALength, 0);
+  repeat
+    Result := fpRecv(ASock, ABuffer, ALength, 0);
+  until (Result >= 0) or (fpgeterrno <> ESysEINTR);
   {$ENDIF}
   {$IFDEF MSWINDOWS}
   Result := WinSock2.recv(ASock, ABuffer^, ALength, 0);
@@ -436,9 +454,32 @@ end;
 procedure RaiseTransportDeadline(
   const AConnection: TTransportSecurityConnection);
 begin
-  raise ETransportSecurityError.CreateFmt(
+  if AConnection.RestoreBlocking then
+    raise ETransportSecurityTimeout.CreateFmt(
+      'TLS deadline exceeded after %d ms', [AConnection.TimeoutMilliseconds]);
+  raise ETransportSecurityTimeout.CreateFmt(
     'HTTP request deadline exceeded after %d ms',
     [AConnection.TimeoutMilliseconds]);
+end;
+
+{$IFDEF DARWIN}
+const
+  CLOCK_UPTIME_RAW_ID = 8;
+
+function TransportNanoseconds(AClockID: Integer): QWord; cdecl;
+  external 'c' name 'clock_gettime_nsec_np';
+{$ENDIF}
+
+function TransportTicks(const ATemporary: Boolean): QWord; inline;
+begin
+  {$IFDEF DARWIN}
+  { FPC 3.2.2 uses wall time for GetTickCount64 here. Only the relative
+    timeout may choose a clock. Existing absolute deadlines come from
+    the caller and must stay in the GetTickCount64 time domain. }
+  if ATemporary then
+    Exit(TransportNanoseconds(CLOCK_UPTIME_RAW_ID) div 1000000);
+  {$ENDIF}
+  Result := GetTickCount64;
 end;
 
 function RemainingTransportMilliseconds(
@@ -446,7 +487,7 @@ function RemainingTransportMilliseconds(
 var
   NowTick, Remaining: QWord;
 begin
-  NowTick := GetTickCount64;
+  NowTick := TransportTicks(AConnection.RestoreBlocking);
   if (AConnection.Deadline = 0) or
      (NowTick >= AConnection.Deadline) then
     RaiseTransportDeadline(AConnection);
@@ -464,8 +505,7 @@ procedure WaitForTransportSocket(
   const ARead, AWrite: Boolean);
 {$IFDEF UNIX}
 var
-  ReadSet, WriteSet: TFDSet;
-  ReadSetPointer, WriteSetPointer: PFDSet;
+  Descriptor: TPollFd;
   Ready: Integer;
 {$ENDIF}
 {$IFDEF MSWINDOWS}
@@ -481,22 +521,18 @@ begin
     raise ETransportSecurityError.Create(
       'TLS socket readiness wait has no requested operation');
   {$IFDEF UNIX}
-  fpFD_ZERO(ReadSet);
-  fpFD_ZERO(WriteSet);
-  ReadSetPointer := nil;
-  WriteSetPointer := nil;
+  { poll accepts descriptors above FD_SETSIZE. Recompute the remaining
+    time after each signal instead of granting a fresh timeout. }
+  Descriptor.fd := AConnection.Socket;
+  Descriptor.events := 0;
   if ARead then
-  begin
-    fpFD_SET(AConnection.Socket, ReadSet);
-    ReadSetPointer := @ReadSet;
-  end;
+    Descriptor.events := POLLIN;
   if AWrite then
-  begin
-    fpFD_SET(AConnection.Socket, WriteSet);
-    WriteSetPointer := @WriteSet;
-  end;
-  Ready := fpSelect(AConnection.Socket + 1, ReadSetPointer,
-    WriteSetPointer, nil, RemainingTransportMilliseconds(AConnection));
+    Descriptor.events := Descriptor.events or POLLOUT;
+  repeat
+    Descriptor.revents := 0;
+    Ready := fpPoll(@Descriptor, 1, RemainingTransportMilliseconds(AConnection));
+  until (Ready >= 0) or (fpgeterrno <> ESysEINTR);
   {$ENDIF}
   {$IFDEF MSWINDOWS}
   FillChar(ReadSet, SizeOf(ReadSet), 0);
@@ -525,7 +561,7 @@ begin
     RaiseTransportDeadline(AConnection);
   if Ready < 0 then
     raise ETransportSecurityError.Create('TLS socket readiness wait failed');
-  if GetTickCount64 >= AConnection.Deadline then
+  if TransportTicks(AConnection.RestoreBlocking) >= AConnection.Deadline then
     RaiseTransportDeadline(AConnection);
 end;
 
@@ -2423,7 +2459,7 @@ function WriteSecureTransport(var AConnection: TTransportSecurityConnection;
   const ABuffer: Pointer; const ALength: Integer): Integer;
 var
   Data: TSecureTransportData;
-  Processed: PtrUInt;
+  Processed, Flushed: PtrUInt;
   Status: OSStatus;
 begin
   Data := TSecureTransportData(AConnection.BackendData);
@@ -2431,13 +2467,18 @@ begin
   repeat
     Data.WantRead := False;
     Data.WantWrite := False;
-    Status := SSLWrite(Data.Context, ABuffer, ALength, Processed);
-    if (Status = ERR_SSL_WOULD_BLOCK) and (Processed = 0) and
-       (AConnection.Deadline <> 0) then
+    { An interrupted send can accept a prefix of a record. SSLWrite can
+      then report all plaintext consumed while ciphertext remains queued.
+      Drain that queue before the caller switches to a blocking read. }
+    if Processed = 0 then
+      Status := SSLWrite(Data.Context, ABuffer, ALength, Processed)
+    else
+      Status := SSLWrite(Data.Context, nil, 0, Flushed);
+    if (Status = ERR_SSL_WOULD_BLOCK) and (AConnection.Deadline <> 0) then
       WaitForTransportSocket(AConnection, Data.WantRead,
         Data.WantWrite);
-  until (Status <> ERR_SSL_WOULD_BLOCK) or (Processed > 0);
-  if (Status <> ERR_SEC_SUCCESS) and (Status <> ERR_SSL_WOULD_BLOCK) then
+  until Status <> ERR_SSL_WOULD_BLOCK;
+  if Status <> ERR_SEC_SUCCESS then
     raise ETransportSecurityError.CreateFmt('%s: %d', [TLS_WRITE_ERROR, Status]);
   Result := Processed;
 end;
@@ -9115,7 +9156,7 @@ procedure StartTransportSecurityInternal(
   var AConnection: TTransportSecurityConnection;
   const ASocket: TSocket; const AHost: string;
   const AOptions: TTransportSecurityClientOptions; const ADeadline,
-  ATimeoutMilliseconds: QWord);
+  ATimeoutMilliseconds: QWord; const ARestoreBlocking: Boolean = False);
 var
   UseOptions: Boolean;
 begin
@@ -9130,6 +9171,7 @@ begin
   AConnection.Socket := ASocket;
   AConnection.Backend := TSB_NONE;
   AConnection.Deadline := ADeadline;
+  AConnection.RestoreBlocking := ARestoreBlocking;
   AConnection.TimeoutMilliseconds := ATimeoutMilliseconds;
 
   {$IFDEF DARWIN}
@@ -9172,6 +9214,83 @@ procedure StartTransportSecurity(var AConnection: TTransportSecurityConnection;
 begin
   StartTransportSecurityInternal(AConnection, ASocket, AHost, AOptions,
     ADeadline, ATimeoutMilliseconds);
+end;
+
+procedure SetClientBlocking(const ASocket: TSocket; const ABlocking: Boolean);
+{$IFDEF UNIX}
+var
+  Flags, Changed: LongInt;
+begin
+  repeat
+    Flags := fpFcntl(ASocket, F_GETFL, 0);
+  until (Flags >= 0) or (fpgeterrno <> ESysEINTR);
+  if Flags < 0 then
+    raise ETransportSecurityError.Create('Cannot read TLS socket mode');
+  if not ABlocking and ((Flags and O_NONBLOCK) <> 0) then
+    raise ETransportSecurityError.Create('Expected a blocking TLS socket');
+  if ABlocking then
+    Flags := Flags and not O_NONBLOCK
+  else
+    Flags := Flags or O_NONBLOCK;
+  repeat
+    Changed := fpFcntl(ASocket, F_SETFL, Flags);
+  until (Changed >= 0) or (fpgeterrno <> ESysEINTR);
+  if Changed < 0 then
+    raise ETransportSecurityError.Create('Cannot change TLS socket mode');
+end;
+{$ELSE}
+var
+  Mode: u_long;
+begin
+  Mode := Ord(not ABlocking);
+  if WinSock2.ioctlsocket(ASocket, LongInt(FIONBIO), Mode) <> 0 then
+    raise ETransportSecurityError.Create('Cannot change TLS socket mode');
+end;
+{$ENDIF}
+
+procedure StartBoundedTransportSecurity(
+  var AConnection: TTransportSecurityConnection; const ASocket: TSocket;
+  const AHost: string; const AOptions: TTransportSecurityClientOptions;
+  const ATimeoutMilliseconds: Integer);
+var
+  Deadline: QWord;
+begin
+  if ATimeoutMilliseconds <= 0 then
+    raise ETransportSecurityError.Create('Expected a positive TLS timeout');
+  Deadline := TransportTicks(True) + QWord(ATimeoutMilliseconds);
+  SetClientBlocking(ASocket, False);
+  try
+    StartTransportSecurityInternal(AConnection, ASocket, AHost, AOptions,
+      Deadline, ATimeoutMilliseconds, True);
+  except
+    { The backend has released any partially constructed session. Do not
+      leave a later clear able to change a recycled socket handle. }
+    FillChar(AConnection, SizeOf(AConnection), 0);
+    SetClientBlocking(ASocket, True);
+    raise;
+  end;
+  if TransportTicks(True) >= Deadline then
+    try
+      RaiseTransportDeadline(AConnection);
+    finally
+      CloseTransportSecurity(AConnection);
+    end;
+end;
+
+procedure TransportSecurityClearDeadline(
+  var AConnection: TTransportSecurityConnection);
+begin
+  if not AConnection.RestoreBlocking then
+  begin
+    if AConnection.Deadline <> 0 then
+      raise ETransportSecurityError.Create(
+        'Only StartBoundedTransportSecurity owns the socket mode');
+    Exit;
+  end;
+  SetClientBlocking(AConnection.Socket, True);
+  AConnection.Deadline := 0;
+  AConnection.TimeoutMilliseconds := 0;
+  AConnection.RestoreBlocking := False;
 end;
 
 function TransportSecurityPeerCertificate(
@@ -9962,6 +10081,8 @@ begin
   AConnection.Active := False;
   AConnection.Backend := TSB_NONE;
   AConnection.BackendData := nil;
+  if AConnection.RestoreBlocking then
+    TransportSecurityClearDeadline(AConnection);
 end;
 
 function TransportSecurityRead(var AConnection: TTransportSecurityConnection;
@@ -9978,6 +10099,8 @@ begin
     Exit;
   end;
 
+  if AConnection.RestoreBlocking then
+    RemainingTransportMilliseconds(AConnection);
   case AConnection.Backend of
     {$IFDEF DARWIN}
     TSB_SECURE_TRANSPORT:
@@ -10005,6 +10128,8 @@ begin
     Exit;
   end;
 
+  if AConnection.RestoreBlocking then
+    RemainingTransportMilliseconds(AConnection);
   case AConnection.Backend of
     {$IFDEF DARWIN}
     TSB_SECURE_TRANSPORT:
