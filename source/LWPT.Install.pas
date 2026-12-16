@@ -587,39 +587,9 @@ end;
 
   Local sources do not produce an archive (skLocal copies the source
   tree directly); AArchive is '' and AArchiveHash is '' in that case. }
-function ExpandLocalPath(const APath: string): string;
+function ResolveProjectPath(const AProjectRoot, APath: string): string; inline;
 begin
-  if (Length(APath) >= 2) and (APath[1] = '~') and (APath[2] = '/') then
-    Result := IncludeTrailingPathDelimiter(SysUtils.GetEnvironmentVariable('HOME'))
-              + Copy(APath, 3, MaxInt)
-  else
-    Result := APath;
-end;
-
-function IsAbsoluteFilesystemPath(const APath: string): Boolean; inline;
-begin
-  Result := False;
-  if APath = '' then Exit;
-  if APath[1] in ['/', '\'] then Exit(True);
-  if (Length(APath) >= 3)
-     and (APath[2] = ':')
-     and (APath[3] in ['/', '\']) then
-    Exit(True);
-end;
-
-function ResolveProjectPath(const AProjectRoot, APath: string): string;
-var
-  Root : string;
-begin
-  if APath = '' then Exit('');
-  if (Length(APath) >= 2) and (APath[1] = '~') and (APath[2] = '/') then
-    Exit(ExpandFileName(ExpandLocalPath(APath)));
-  if IsAbsoluteFilesystemPath(APath) then
-    Exit(ExpandFileName(APath));
-
-  Root := AProjectRoot;
-  if Root = '' then Root := GetCurrentDir;
-  Result := ExpandFileName(IncludeTrailingPathDelimiter(Root) + APath);
+  Result := ResolveStoragePath(AProjectRoot, APath);
 end;
 
 function IsPathInside(const AParent, AChild: string): Boolean;
