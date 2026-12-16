@@ -34,7 +34,7 @@ type
   TLWPTCompilerSearch = record
     UnitPaths, IncludePaths: TStringArray;
     Configurations: array of TLWPTConfiguration;
-    Uncertain, DynamicUnit: string;
+    Uncertain, DynamicUnit, DynamicInclude: string;
     Installed: Boolean;
   end;
 
@@ -526,7 +526,11 @@ var
     Unbounded := False;
     Operand := ExpandedOption(ARequest, Copy(AOption, Length(Flag) + 1, MaxInt), Unbounded);
     AppendSearchEntries(Operand, False, True, nil, Paths, Unbounded, True);
-    if Unbounded and (Flag = '-Fu') then Search.DynamicUnit := AOption;
+    if Unbounded then
+    begin
+      if Flag = '-Fu' then Search.DynamicUnit := AOption
+      else Search.DynamicInclude := AOption;
+    end;
     for Path in Paths do
       if PathContains(UnitViewRoot, Path) then Search.Installed := True
       else if Flag = '-Fu' then AppendUnitDirectory(Search.UnitPaths, Path, AResponse)

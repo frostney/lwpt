@@ -79,6 +79,7 @@ function PascalRegionIsExecutable(const AKind: TLWPTPascalRegionKind):
   Boolean;
 function PascalDirectiveWord(const AToken: TLWPTPascalToken;
   out AFollowing: Char): string;
+function PascalDirectiveOperand(const AToken: TLWPTPascalToken): string;
 function PascalIncludeDirective(const AToken: TLWPTPascalToken): Boolean;
 { +1 for a directive token that opens a conditional block ($IF, $IFDEF,
   $IFNDEF, $IFOPT), -1 for one that closes it ($ENDIF, $IFEND), and 0 for
@@ -699,27 +700,45 @@ begin
     Result := PascalConditionalDirectiveDelta(FDocument.Tokens[AIndex]);
 end;
 
-function PascalDirectiveWord(const AToken: TLWPTPascalToken;
-  out AFollowing: Char): string;
+function ReadDirective(const AToken: TLWPTPascalToken;
+  out AFollowing: Char; out APosition: Integer): string;
 var
   Directive: string;
-  Position: Integer;
 begin
   Result := '';
   AFollowing := #0;
   if AToken.Kind <> ptDirective then Exit;
   Directive := LowerCase(AToken.Text);
-  if Copy(Directive, 1, 2) = '{$' then Position := 3
-  else if Copy(Directive, 1, 3) = '(*$' then Position := 4
+  if Copy(Directive, 1, 2) = '{$' then APosition := 3
+  else if Copy(Directive, 1, 3) = '(*$' then APosition := 4
   else Exit;
-  while (Position <= Length(Directive)) and (Directive[Position] <= ' ') do
-    Inc(Position);
-  while (Position <= Length(Directive)) and (Directive[Position] in ['a'..'z']) do
+  while (APosition <= Length(Directive)) and (Directive[APosition] <= ' ') do
+    Inc(APosition);
+  while (APosition <= Length(Directive)) and (Directive[APosition] in ['a'..'z']) do
   begin
-    Result := Result + Directive[Position];
-    Inc(Position);
+    Result := Result + Directive[APosition];
+    Inc(APosition);
   end;
-  if Position <= Length(Directive) then AFollowing := Directive[Position];
+  if APosition <= Length(Directive) then AFollowing := Directive[APosition];
+end;
+
+function PascalDirectiveWord(const AToken: TLWPTPascalToken;
+  out AFollowing: Char): string;
+var
+  Position: Integer;
+begin
+  Result := ReadDirective(AToken, AFollowing, Position);
+end;
+
+function PascalDirectiveOperand(const AToken: TLWPTPascalToken): string;
+var
+  Following: Char;
+  Position, Last: Integer;
+begin
+  if ReadDirective(AToken, Following, Position) = '' then Exit('');
+  Last := Length(AToken.Text) - 1;
+  if AToken.Text[1] = '(' then Dec(Last);
+  Result := Trim(Copy(AToken.Text, Position, Last - Position + 1));
 end;
 
 function PascalIncludeDirective(const AToken: TLWPTPascalToken): Boolean;

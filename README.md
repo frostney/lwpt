@@ -15,6 +15,7 @@ lwpt outdated  compare locked git-host deps to advertised tags   [--json]
 lwpt update    bump constraints + reinstall newer git-host deps   [name ...]
 lwpt build     compile manifest build entries   [--mode dev|release] [--clean] [--jobs N]
 lwpt build --list   inspect entries and prerequisites before setup   [--json]
+lwpt deps <entry|test|file>...    trace Pascal units and includes   [--define NAME] [--json]
 lwpt build app --run -- --port 8080    build and run one host executable
 lwpt format    format identifiers and whitespace   [--check]
 lwpt duplication report manifest-scoped Pascal token clones   [--json]

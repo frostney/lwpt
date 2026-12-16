@@ -9,9 +9,12 @@ interface
 
 uses
   Classes,
+  SysUtils,
 
   LWPT.BuildRequest,
-  LWPT.CompilerRegistry;
+  LWPT.CompilerRegistry,
+  LWPT.Core,
+  LWPT.Manifest;
 
 function TestRelativePath(const AProjectRoot, ATestPath: string): string;
 function CacheUnavailableDiagnostic(const AExceptionClass,
@@ -30,6 +33,10 @@ function CmdTest(const AManifestPath: string;
 function ListTests(const AManifestPath: string;
   const ASelectors: TStrings; const AJSON: Boolean): Integer;
 
+procedure ChooseRunnableTests(const AManifest: TManifest; const AProjectRoot: string;
+  const ASelectors: TStrings; const ADiscovered, ATests: TStringList);
+function TestUnitPaths(const AManifest: TManifest): TStringArray;
+
 implementation
 
 uses
@@ -37,7 +44,6 @@ uses
   BaseUnix,
   {$ENDIF}
   Process,
-  SysUtils,
 
   LWPT.Analysis.JSON,
   LWPT.BuildCache,
@@ -46,9 +52,7 @@ uses
   LWPT.Command.Common,
   LWPT.Command.Selection,
   LWPT.CompilerDriver,
-  LWPT.Core,
   LWPT.GitIgnore,
-  LWPT.Manifest,
   LWPT.Observability,
   LWPT.ProcessRunner,
   LWPT.ProcessTree,
@@ -2117,6 +2121,23 @@ begin
   end;
 end;
 
+function TestUnitPaths(const AManifest: TManifest): TStringArray;
+const
+  TESTS_SUPPORT_DIR = 'tests/support';
+var
+  N: Integer;
+begin
+  N := Length(AManifest.Units);
+  Result := Copy(AManifest.Units, 0, N);
+  SetLength(Result, N + 1);
+  Result[N] := ResolveModulesDir(AManifest);
+  if DirectoryExists(TESTS_SUPPORT_DIR) then
+  begin
+    SetLength(Result, N + 2);
+    Result[N + 1] := TESTS_SUPPORT_DIR;
+  end;
+end;
+
 { Discovery on Windows needs the exact entry names until both ignore
   and selection rules have run. Convert only the selected paths back to
   the runner's native code page before any compiler or worker starts.
@@ -2256,8 +2277,6 @@ function RunTests(const AManifestPath: string;
   const ASelectors: TStrings;
   const ACompilerHost: TLWPTCompilerHost; const AUseCache: Boolean;
   const AReport: TLWPTTestReport): Integer;
-const
-  TESTS_SUPPORT_DIR = 'tests/support';
 var
   Man: TManifest;
   DiscoveredTests, Tests: TStringList;
@@ -2358,22 +2377,7 @@ begin
         end;
 
     ModulesRoot := ResolveModulesDir(Man);
-    SetLength(UnitPaths, 0);
-    for i := 0 to High(Man.Units) do
-    begin
-      n := Length(UnitPaths);
-      SetLength(UnitPaths, n + 1);
-      UnitPaths[n] := Man.Units[i];
-    end;
-    n := Length(UnitPaths);
-    SetLength(UnitPaths, n + 1);
-    UnitPaths[n] := ModulesRoot;
-    if DirectoryExists(TESTS_SUPPORT_DIR) then
-    begin
-      n := Length(UnitPaths);
-      SetLength(UnitPaths, n + 1);
-      UnitPaths[n] := TESTS_SUPPORT_DIR;
-    end;
+    UnitPaths := TestUnitPaths(Man);
 
       if Tests.Count = 0 then
       begin
