@@ -804,16 +804,12 @@ begin
   Request.CompilerArguments := ADriver.InvocationArguments(
     ADriver.BuildArguments(CacheRequest,
       BuildCompilerInvocationOptions(CfgPath, False)));
-  View := ResolveUnitView(Request.BuildRequest, CfgPath,
-    Request.SearchesProjectRoot, Request.CompilerArguments);
+  View := ResolveUnitView(Request.BuildRequest, Request.SearchesProjectRoot,
+    Request.CompilerArguments, CaptureCompilerOptions(ProjectRoot, Request.CompilerArguments));
   Request.UnitViewKey := View.Key;
   Request.CheckUnitView := True;
   Request.UnitViewSearchesRoot := Request.SearchesProjectRoot;
-  { The cfg reaches FPC unexpanded (@file), so its -Fu lines are read
-    through the same shared extractor the test flow uses. }
-  ScanDirs := Copy(Request.BuildRequest.Inputs.UnitPaths, 0,
-    Length(Request.BuildRequest.Inputs.UnitPaths));
-  AppendUnitDirsFromCfg(ResolveCfgFile(AMan), ScanDirs);
+  ScanDirs := View.Paths;
   EnsureCompilerPathBudget(UnitOutDir, BinDir,
     LongestCompiledBaseNameLength(ScanDirs, T.Source));
   Initial := CaptureBuildFingerprints(ProjectRoot, AManifestPath,

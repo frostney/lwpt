@@ -307,7 +307,7 @@ Every committed-path write in LWPT goes through `.lwpt/tmp/` first. The helpers 
 
 | Helper | Used by |
 | --- | --- |
-| `AtomicWriteText(Dst, TmpRoot, StringList)` | `WriteLock`, `WriteCfg` |
+| `AtomicWriteText(Dst, TmpRoot, StringList)` | `WriteLock`, `ConfigureUnitPaths` |
 | `AtomicWriteBytes(Dst, TmpRoot, Bytes)` | `FetchToCache` (network archive download) |
 | `AtomicMoveFile(Src, Dst)` | Same-filesystem replacement, or cross-filesystem copy to an unaddressed destination sibling followed by atomic replacement |
 | `AtomicMoveDir(Src, Dst)` | fixed-point resolver plan publication |

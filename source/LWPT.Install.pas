@@ -1793,7 +1793,7 @@ procedure ConfigureUnitPaths(const APath, ATmpRoot: string;
 var
   SL, Current: TStringList;
   i, j: Integer;
-  SubPath: string;
+  SubPath, Configuration: string;
   Paths: LWPT.Core.TStringArray;
 begin
   SL := TStringList.Create;
@@ -1849,7 +1849,8 @@ begin
     begin
       Current := TStringList.Create;
       try
-        if LongPathFileExists(APath) then LoadProtectedStrings(Current, APath);
+        if CaptureInputFile(GetCurrentDir, APath, Configuration) <> 'missing' then
+          Current.Text := Configuration;
         if (Current.Text <> SL.Text) and ((Pos('-Fu' + UnitViewRoot, Current.Text) > 0)
            or (Pos('-Fu' + UnitViewRoot, SL.Text) > 0)) then
           raise ELockfileError.CreateFmt(

@@ -1384,6 +1384,9 @@ begin
   { Longest name wins over the entry program's name. }
   Longest := LongestCompiledBaseNameLength(Dirs, SourceDir + '/App.pas');
   Expect<Integer>(Longest).ToBe(Length('A.Very.Long.Unit.Name'));
+  WriteText(SourceDir + '/A.Still.Longer.Unit.Name.p', 'unit A.Still.Longer.Unit.Name;');
+  Expect<Integer>(LongestCompiledBaseNameLength(Dirs, SourceDir + '/App.pas'))
+    .ToBe(Length('A.Still.Longer.Unit.Name'));
 
   { Missing directories are skipped; the entry name still counts. }
   Dirs[0] := FScratch + '/does-not-exist';

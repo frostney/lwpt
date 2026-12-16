@@ -44,6 +44,7 @@ uses
   LWPT.Analysis.JSON,
   LWPT.BuildCache,
   LWPT.BuildSession,
+  LWPT.CompilerOptions,
   LWPT.Command.Common,
   LWPT.Command.Selection,
   LWPT.CompilerDriver,
@@ -644,7 +645,10 @@ var
     Lines := TStringList.Create;
     try
       Lines.Text := AConfiguration;
-      for i := 0 to Lines.Count - 1 do AddOption(Lines[i]);
+      if HasConfigurationDirectives(Lines) then
+        AddOption('@' + FCacheContext.ConfigurationPath)
+      else
+        for i := 0 to Lines.Count - 1 do AddOption(Lines[i]);
     finally
       Lines.Free;
     end;
@@ -1183,7 +1187,7 @@ var
   ProducerLease: TLWPTProducerLease;
   ProducerSnapshot: TLWPTProducerLeaseSnapshot;
   PublicationRequest: TLWPTBuildPublicationRequest;
-  Code, InventorySuites, InventoryCases: Integer;
+  Code, InventorySuites, InventoryCases, OptionIndex: Integer;
   LastProgressAt, WaitNow, WaitStartedAt: QWord;
   ReleasingWorkerForWait: Boolean;
 
@@ -1279,6 +1283,12 @@ begin
       FCompilerDriver.InvocationArguments(FCompilerDriver.BuildArguments(
         NeutralRequest, PascalSourceCompilerInvocationOptions(
           FRunConfigurationPath)));
+    { The compiler reads the run's copy. The cache and revalidation use
+      the stable logical path already watched by the input snapshot. }
+    if FRunConfigurationPath <> '' then
+      for OptionIndex := 0 to High(PublicationRequest.CompilerArguments) do
+        if PublicationRequest.CompilerArguments[OptionIndex] = '@' + FRunConfigurationPath then
+          PublicationRequest.CompilerArguments[OptionIndex] := '@' + FCacheContext.ConfigurationPath;
   except
     { A staging path over the compiler's budget fails this one test with
       the explanatory message instead of aborting the whole scheduler. }

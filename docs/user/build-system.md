@@ -616,6 +616,13 @@ common file stops the remaining files from being recognized as variants.
 The convention applies to project unit paths, workspace packages and
 installed dependencies.
 
+LWPT follows explicit unit paths, target macros such as `$FPCTARGET`,
+environment paths and nested `#INCLUDE` files. Prefer explicit paths
+when a custom profile depends on symbols defined only inside the
+compiler. If LWPT cannot determine which directory supplies a variant,
+it reports the unresolved option or condition. Move the family to a
+declared unit directory in that case.
+
 Run `lwpt install` after adding, renaming or removing variants. Commit
 `lwpt.cfg` and the directory under `.lwpt/variants/` named in it. The
 generated units contain relative includes. From a fresh checkout with

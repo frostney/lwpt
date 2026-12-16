@@ -25,7 +25,9 @@ procedure ConfigureUnitDispatch(const AProjectRoot, ATmpRoot: string;
 implementation
 
 uses
-  SysUtils;
+  SysUtils,
+
+  LWPT.BuildSession;
 
 function UnitIncludeLine(const ADirectory, AFile: string): string;
 var
@@ -67,30 +69,23 @@ end;
 procedure VerifyGeneration(const ADirectory: string;
   const ANames, ASources: LWPT.Core.TStringArray);
 var
-  Actual: TStringList;
-  Path: string;
+  Actual, Path: string;
   I: Integer;
 begin
-  if IsDirSymlinkOrJunction(ADirectory)
-     or not LongPathDirectoryExists(ADirectory)
-     or (FindTreeLink(ADirectory) <> '')
+  if not LongPathDirectoryExists(ADirectory) and not IsDirSymlinkOrJunction(ADirectory) then
+    raise EManifestError.CreateFmt(
+      'missing generated unit directory "%s". Run %s install', [ADirectory, PROGRAM_NAME]);
+  if IsDirSymlinkOrJunction(ADirectory) or (FindTreeLink(ADirectory) <> '')
      or (Length(ListDirectoryEntries(ADirectory, '*', faAnyFile)) <> Length(ANames)) then
     raise EManifestError.CreateFmt(
-      'missing or changed generated unit directory "%s". Restore it or run %s install',
-      [ADirectory, PROGRAM_NAME]);
-  Actual := TStringList.Create;
-  try
-    Actual.LineBreak := #10;
-    for I := 0 to High(ANames) do
-    begin
-      Path := ADirectory + '/' + ANames[I];
-      LoadProtectedStrings(Actual, Path);
-      if Actual.Text <> ASources[I] then
-        raise EManifestError.CreateFmt(
-          'changed generated unit "%s". Restore it from version control', [Path]);
-    end;
-  finally
-    Actual.Free;
+      'changed generated unit directory "%s". Restore it from version control', [ADirectory]);
+  for I := 0 to High(ANames) do
+  begin
+    Path := ADirectory + '/' + ANames[I];
+    if (CaptureInputFile(GetCurrentDir, Path, Actual) = 'missing')
+       or (StringReplace(Actual, #13#10, #10, [rfReplaceAll]) <> ASources[I]) then
+      raise EManifestError.CreateFmt(
+        'changed generated unit "%s". Restore it from version control', [Path]);
   end;
 end;
 

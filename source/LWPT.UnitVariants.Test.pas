@@ -6,6 +6,9 @@ program LWPT.UnitVariants.Test;
 uses
   SysUtils,
 
+  LWPT.BuildRequest,
+  LWPT.BuildSession,
+  LWPT.CompilerOptions,
   LWPT.Core,
   LWPT.UnitVariants,
   TestingPascalLibrary,
@@ -26,6 +29,7 @@ type
     procedure TestDotted;
     procedure TestMismatches;
     procedure TestSearchOrder;
+    procedure TestSearchOptions;
   end;
 
 procedure TUnitVariantTests.BeforeEach;
@@ -86,7 +90,7 @@ begin
   WriteTextFile(FRoot + '/Main.Unix.pas', 'program UnixMain; begin end.');
   WriteTextFile(FRoot + '/Case.Test.pas', 'begin end.');
   WriteTextFile(FRoot + '/Case.Test.Windows.pas', 'begin end.');
-  Put('Demo.pas', 'Demo');
+  WriteTextFile(FRoot + '/Demo.pas', '{$I Shared.inc}unit Demo;');
   WriteTextFile(FRoot + '/Demo.Windows.pas', 'program App; uses Demo; begin end.');
   Put('Foo.Windows.pas', 'Foo.Windows');
   Put('Bar.Win32.pas', 'Bar.Win32');
@@ -131,12 +135,44 @@ begin
     [FRoot + '/second', FRoot + '/first']))).ToBe(1);
 end;
 
+procedure TUnitVariantTests.TestSearchOptions;
+var
+  Request: TLWPTBuildRequest;
+  Files: TLWPTOptionFiles;
+  Search: TLWPTCompilerSearch;
+  Arguments: LWPT.Core.TStringArray;
+  Root, Cfg, Nested: string;
+begin
+  Request := Default(TLWPTBuildRequest);
+  Request.Target.Architecture := 'x86_64';
+  Request.Target.OS := 'win64';
+  Expect<string>(RebaseSearchOption('-Fl=/lib;obj', Request))
+    .ToBe('-Fl=/lib;' + ExpandFileName('obj'));
+  Root := IncludeTrailingPathDelimiter(FRoot);
+  Cfg := Root + 'outer.cfg';
+  Nested := Root + 'inner.cfg';
+  WriteTextFile(Cfg, '#IFDEF UNIX'#10'-Fuinactive'#10'#ELSE'#10
+    + '-Fu$FPCTARGET'#10'#ENDIF'#10'#INCLUDE ' + Nested + #10);
+  WriteTextFile(Nested, '-Fucaptured'#10);
+  SetLength(Arguments, 2);
+  Arguments[0] := '@' + Cfg;
+  Arguments[1] := '-Fupriority';
+  Files := CaptureCompilerOptions(GetCurrentDir, Arguments);
+  WriteTextFile(Nested, '-Fuedited'#10);
+  Search := CompilerSearch(Request, Arguments, Files);
+  Expect<Integer>(Length(Search.UnitPaths)).ToBe(3);
+  Expect<string>(Search.UnitPaths[0]).ToBe('priority');
+  Expect<string>(Search.UnitPaths[1]).ToBe('captured');
+  Expect<string>(Search.UnitPaths[2]).ToBe('x86_64-win64');
+end;
+
 procedure TUnitVariantTests.SetupTests;
 begin
   Test('requested target selects Darwin, Unix, Windows or fallback', TestTargets);
   Test('standalone dotted units retain their full identity', TestDotted);
   Test('reject conflicting declarations and spelling', TestMismatches);
   Test('an earlier ordinary unit retains priority', TestSearchOrder);
+  Test('resolve response files from one snapshot and preserve sysroot paths', TestSearchOptions);
 end;
 
 begin

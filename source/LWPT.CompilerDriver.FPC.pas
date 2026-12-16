@@ -71,6 +71,7 @@ uses
   StrUtils,
   SysUtils,
 
+  LWPT.CompilerOptions,
   LWPT.ProcessRunner,
   LWPT.ProcessTree,
   LWPT.ToolProcess;
@@ -372,6 +373,14 @@ begin
   ConfigurationLines := TStringList.Create;
   try
     LoadProtectedStrings(ConfigurationLines, APath);
+    { Inlining a real response file would both discard its directives
+      and enable options from inactive branches. Plain generated lists
+      retain the test runner's command-line order. }
+    if HasConfigurationDirectives(ConfigurationLines) then
+    begin
+      AArguments.Add('@' + APath);
+      Exit;
+    end;
     for LineIndex := 0 to ConfigurationLines.Count - 1 do
     begin
       ConfigurationLine := Trim(ConfigurationLines[LineIndex]);
@@ -1069,7 +1078,7 @@ begin
     if AOptions.UnitViewDirectory <> '' then
       Arguments.Add('-Fu' + AOptions.UnitViewDirectory);
     AddConfigurationArguments(AOptions.ConfigurationFile,
-      AOptions.ArgumentProfile = capPascalSource, Arguments);
+      (AOptions.ArgumentProfile = capPascalSource) and not AOptions.KeepResponseFile, Arguments);
     if AOptions.ArgumentProfile = capPascalSource then
       AddEnvUnitPathParameters(Arguments);
     for PathIndex := 0 to High(ARequest.Inputs.UnitPaths) do

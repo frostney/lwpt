@@ -20,6 +20,7 @@ type
 
 function DiscoverUnitFamilies(const ADirectories: array of string): TLWPTUnitFamilies;
 function SelectedUnitFile(const AFamily: TLWPTUnitFamily; const AOS: string): string;
+function UnitQualifierForOS(const AOS: string): TLWPTUnitQualifier;
 
 implementation
 
@@ -94,7 +95,7 @@ var
   Header, NeedName: Boolean;
 begin
   AProgram := False;
-  if CaptureInputFile('', APath, Source) = 'missing' then
+  if CaptureInputFile(GetCurrentDir, APath, Source) = 'missing' then
     raise EManifestError.CreateFmt('cannot read Pascal unit "%s"', [APath]);
   if Copy(Source, 1, 3) = #$EF#$BB#$BF then Delete(Source, 1, 3);
   Tokens := TokenizePascal(Source, APath, False, True);
@@ -141,7 +142,8 @@ end;
 function CheckFamily(var AFamily: TLWPTUnitFamily): Boolean;
 var
   Q: TLWPTUnitQualifier;
-  FileName, Expected, Path, Declared: string;
+  FileName, Expected, Path: string;
+  Declared: array[TLWPTUnitQualifier] of string;
   IsProgram: Boolean;
 begin
   Result := False;
@@ -150,7 +152,7 @@ begin
     FileName := AFamily.Files[Q];
     if FileName = '' then Continue;
     Path := IncludeTrailingPathDelimiter(AFamily.Directory) + FileName;
-    Declared := DeclaredUnitName(Path, IsProgram);
+    Declared[Q] := DeclaredUnitName(Path, IsProgram);
     if IsProgram then
     begin
       if Q = uqGeneric then Exit;
@@ -158,13 +160,22 @@ begin
       Continue;
     end;
     if Q <> uqGeneric then Result := True;
+  end;
+  { A qualified program next to a plain Pascal source does not create a
+    unit family. Only a surviving qualified unit requires plain headers. }
+  if not Result then Exit;
+  for Q := Low(Q) to High(Q) do
+  begin
+    FileName := AFamily.Files[Q];
+    if FileName = '' then Continue;
+    Path := IncludeTrailingPathDelimiter(AFamily.Directory) + FileName;
     Expected := AFamily.Name + Qualifiers[Q]
       + ExtractFileExt(AFamily.Files[uqGeneric]);
     if FileName <> Expected then
       raise EManifestError.CreateFmt(
         'ambiguous Pascal unit variant "%s": use the spelling "%s"',
         [Path, Expected]);
-    if not SameText(Declared, AFamily.Name) then
+    if not SameText(Declared[Q], AFamily.Name) then
       raise EManifestError.CreateFmt(
         'Pascal unit variant "%s" must declare "unit %s;" to match "%s"',
         [Path, AFamily.Name, AFamily.Files[uqGeneric]]);

@@ -252,8 +252,8 @@ begin
 
     Options := PascalSourceCompilerInvocationOptions(AConfigurationFile);
     Arguments := ADriver.InvocationArguments(ADriver.BuildArguments(ARequest, Options));
-    View := ResolveUnitView(ARequest, AConfigurationFile, ADriver.SearchesProjectRoot,
-      Arguments);
+    View := ResolveUnitView(ARequest, ADriver.SearchesProjectRoot,
+      Arguments, CaptureCompilerOptions(GetCurrentDir, Arguments));
     Directory := ADriver.WorkingDirectory;
     Invocation := PrepareUnitView(View, ARequest, BuildDir, Options, Directory);
     if AInput <> nil then
@@ -271,11 +271,7 @@ begin
     for i := 0 to High(Arguments) do
       Result.Parameters.Add(Arguments[i]);
 
-    { Every -Fu directory is now on the parameter list (explicit, cfg and
-      environment additions alike), so the staging path budget can be
-      checked against the real worst-case assembly file name. }
-    SetLength(ScanDirs, 0);
-    AppendUnitDirsFromOptions(Result.Parameters, ScanDirs);
+    ScanDirs := View.Paths;
     EnsureCompilerPathBudget(BuildDir + '/units', BuildDir,
       LongestCompiledBaseNameLength(ScanDirs, ASrcFile));
   except

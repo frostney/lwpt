@@ -34,6 +34,7 @@ type
   TLWPTCompilerInvocationOptions = record
     ConfigurationFile: string;
     UnitViewDirectory: string;
+    KeepResponseFile: Boolean;
     ArgumentProfile: TLWPTCompilerArgumentProfile;
     RebuildPolicy: TLWPTCompilerRebuildPolicy;
   end;

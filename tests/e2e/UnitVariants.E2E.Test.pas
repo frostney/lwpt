@@ -31,7 +31,7 @@ const
 type
   TVariants = class(TTestSuite)
   private
-    FRoot, FName, FCache: string;
+    FScratch, FRoot, FName, FCache: string;
     procedure Put(const APath, AText: string);
     procedure Package(const APath, AName: string);
     procedure UnitSource(const ABase, AUnit, ASuffix, AValue: string);
@@ -40,6 +40,7 @@ type
     procedure Build(const AExpected: string);
   protected
     procedure BeforeEach; override;
+    procedure AfterEach; override;
   public
     procedure SetupTests; override;
     procedure TestAdjacent;
@@ -47,13 +48,21 @@ type
     procedure TestDependencies;
     procedure TestSearchOptions;
     procedure TestProbeAndSpecialFile;
+    procedure TestConditional;
+    procedure TestDynamicPaths;
   end;
 
 procedure TVariants.BeforeEach;
 begin
   FName := ChangeFileExt(ExtractFileName(LwptBinaryPath), '');
-  FRoot := CreateScratchRoot('unit-view') + '/project';
+  FScratch := CreateScratchRoot('unit-view');
+  FRoot := FScratch + '/project';
   FCache := UpperCase(FName) + '_CACHE_DIR=' + ExtractFileDir(FRoot) + '/cache';
+end;
+
+procedure TVariants.AfterEach;
+begin
+  RecursiveDelete(FScratch);
 end;
 
 procedure TVariants.Put(const APath, AText: string);
@@ -159,6 +168,16 @@ begin
   UnitSource('', 'Greeting', '', '0');
   UnitSource('', 'Greeting', '.' + Qualifier, '8');
   Build('8');
+  Put(FName + '.toml', PackageHeader + '[build]'#10
+    + 'app = { source = "src/main.pas", output = "build/app" }'#10);
+  Put('src/main.pas', 'program app; uses Greeting, Plain; '
+    + 'begin WriteLn(Greeting.Value, Plain.Value); end.'#10);
+  UnitSource('', 'Plain', '', '1');
+  UnitSource('src/', 'Plain', '', '2');
+  Build('81');
+  UnitSource('src/', 'Adjacent', '', '3');
+  UnitSource('src/', 'Adjacent', '.' + Qualifier, '4');
+  Build('81');
 end;
 
 procedure TVariants.TestDependencies;
@@ -170,9 +189,11 @@ begin
   Put(FName + '.toml', PackageHeader + 'units = ["src", "later"]'#10
     + '[workspaces]'#10'include = ["packages/*"]'#10
     + '[dependencies]'#10'externalpkg = "./vendor/externalpkg"'#10
+    + 'secondpkg = "./vendor/secondpkg"'#10
     + '[build]'#10'app = { source = "main.pas", output = "build/app" }'#10);
-  Put('main.pas', 'program app; uses Greeting, localpkg, externalpkg, Priority; '
-    + 'begin WriteLn(Greeting.Value, localpkg.Value, externalpkg.Value, Priority.Value); end.'#10);
+  Put('main.pas', 'program app; uses Greeting, localpkg, externalpkg, Priority, SharedValue; '
+    + 'begin WriteLn(Greeting.Value, localpkg.Value, externalpkg.Value, Priority.Value, '
+    + 'SharedValue.Value); end.'#10);
   UnitSource('src/', 'Priority', '', '1');
   UnitSource('later/', 'Priority', '', '2');
   UnitSource('later/', 'Priority', '.' + Qualifier, '3');
@@ -180,9 +201,16 @@ begin
   UnitSource('src/', 'Greeting', '.' + Qualifier, '8');
   Package('packages/localpkg', 'localpkg');
   Package('vendor/externalpkg', 'externalpkg');
+  Package('vendor/secondpkg', 'secondpkg');
+  UnitSource('vendor/externalpkg/units/', 'SharedValue', '', '4');
+  UnitSource('vendor/secondpkg/units/', 'SharedValue', '', '5');
+  UnitSource('vendor/secondpkg/units/', 'SharedValue', '.' + Qualifier, '6');
+  Put('Shared.Test.pas', 'program Verify; uses SharedValue; begin '
+    + 'if Value <> 4 then Halt(1); end.'#10);
   Succeed(['install']);
   Succeed(['install', '--frozen']);
-  Build('8771');
+  Build('87714');
+  Succeed(['test', 'Shared.Test.pas']);
   Target := FRoot + '-moved';
   Expect<Boolean>(RenameFile(FRoot, Target)).ToBe(True);
   FRoot := Target;
@@ -196,7 +224,7 @@ begin
     '-FEobj', '-FUobj', '-onative', 'main.pas'], Output);
   if Code <> 0 then WriteLn(Output);
   Expect<Integer>(Code).ToBe(0);
-  RunApp('obj/native', '8771');
+  RunApp('obj/native', '87714');
   Succeed(['install', '--frozen']);
   Source := Generation + '/greeting.pas';
   Expect<Integer>(Pos(ExtractFileDir(FRoot), ReadBinaryFile(Source))).ToBe(0);
@@ -204,10 +232,23 @@ begin
   Run := RunLwpt(['install', '--frozen'], FRoot, [FCache]);
   Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
   Expect<Boolean>(Pos('changed generated unit', Run.Stderr + Run.Stdout) > 0).ToBe(True);
+  Expect<Boolean>(DeleteFile(Source)).ToBe(True);
+  Run := RunLwpt(['install', '--offline'], FRoot, [FCache]);
+  Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
+  Expect<Boolean>(Pos('Restore it from version control', Run.Stderr + Run.Stdout) > 0).ToBe(True);
+  {$IFDEF UNIX}
+  Expect<Integer>(FpMkfifo(Source, &600)).ToBe(0);
+  Run := RunLwpt(['install', '--frozen'], FRoot, [FCache], 30000);
+  Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
+  Expect<Boolean>(Pos('not a regular file', Run.Stderr + Run.Stdout) > 0).ToBe(True);
+  {$ENDIF}
   RecursiveDelete(Generation);
+  Run := RunLwpt(['install', '--frozen'], FRoot, [FCache]);
+  Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
+  Expect<Boolean>(Pos('missing generated unit directory', Run.Stderr + Run.Stdout) > 0).ToBe(True);
   Succeed(['install', '--offline']);
   Succeed(['install', '--frozen']);
-  Build('8771');
+  Build('87714');
 end;
 
 procedure TVariants.TestSearchOptions;
@@ -232,6 +273,61 @@ begin
   Build('365');
 end;
 
+procedure TVariants.TestConditional;
+var
+  Run: TLwptResult;
+begin
+  Put(FName + '.toml', PackageHeader + '[build]'#10
+    + 'app = { source = "main.pas", output = "build/app" }'#10);
+  Put('main.pas', 'program app; uses Greeting, Also; '
+    + 'begin WriteLn(Greeting.Value, Also.Value, {$I extra.inc}); end.'#10);
+  Put('Value.Test.pas', 'program Check; uses Also; begin if Value <> 6 then Halt(1); end.'#10);
+  UnitSource('', 'Greeting', '', '0');
+  UnitSource('', 'Greeting', '.' + Qualifier, '3');
+  UnitSource('valid/', 'Also', '', '0');
+  UnitSource('valid/', 'Also', '.' + Qualifier, '6');
+  UnitSource('shadow/', 'Also', '', '1');
+  UnitSource('shadow/', 'Also', '.' + Qualifier, '2');
+  Put('more/extra.inc', '5'#10);
+  Put(FName + '.cfg', '#CFGDIR cfgs'#10'#INCLUDE dirs.cfg'#10
+    {$IFDEF MSWINDOWS}
+    + '#IFDEF UNIX'#10
+    {$ELSE}
+    + '#IFDEF WINDOWS'#10
+    {$ENDIF}
+    + '-Fushadow'#10'#ENDIF'#10);
+  Put('dirs.cfg', '-Fushadow'#10);
+  Put('cfgs/dirs.cfg', '-Fuvalid'#10'-Imore'#10);
+  Build('365');
+  Succeed(['test', 'Value.Test.pas']);
+  Run := RunLwpt(['test', '--verbose', 'Value.Test.pas'], FRoot, [FCache]);
+  if (Run.ExitCode <> 0) or (Pos('cache hit:', Run.Stdout) = 0) then
+    Fail(Run.Stdout + Run.Stderr);
+  Put('cfgs/dirs.cfg', '-Fushadow'#10'-Imore'#10);
+  Run := RunLwpt(['test', '--verbose', 'Value.Test.pas'], FRoot, [FCache]);
+  Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
+  Expect<Boolean>(Pos('cache hit:', Run.Stdout) > 0).ToBe(False);
+end;
+
+procedure TVariants.TestDynamicPaths;
+var
+  Run: TLwptResult;
+begin
+  Put(FName + '.toml', PackageHeader + '[build]'#10
+    + 'app = { source = "main.pas", output = "build/app", '
+    + 'flags = ["-Fuextra/*/units", "-Fi$FIXTURE_INCLUDES$"] }'#10);
+  Put('main.pas', 'program app; uses Greeting, Also; '
+    + 'begin WriteLn(Greeting.Value, Also.Value, {$I extra.inc}); end.'#10);
+  UnitSource('', 'Greeting', '', '0');
+  UnitSource('', 'Greeting', '.' + Qualifier, '3');
+  UnitSource('extra/fixture/units/', 'Also', '', '0');
+  UnitSource('extra/fixture/units/', 'Also', '.' + Qualifier, '6');
+  Put('more/extra.inc', '5'#10);
+  Run := RunLwpt(['build'], FRoot, [FCache, 'FIXTURE_INCLUDES=more']);
+  if Run.ExitCode <> 0 then Fail(Run.Stdout + Run.Stderr);
+  RunApp('build/app', '365');
+end;
+
 procedure TVariants.TestProbeAndSpecialFile;
 {$IFDEF UNIX}
 var
@@ -239,23 +335,25 @@ var
 begin
   Put(FName + '.toml', PackageHeader + '[compiler]'#10'default = "wrapped"'#10
     + '[compiler.profiles.wrapped]'#10'driver = "fpc"'#10'command = "sh"'#10
-    + 'args = ["scripts/compiler.sh"]'#10
+    + 'args = ["scripts/compiler.sh", "release"]'#10
     + '[build]'#10'app = { source = "main.pas", output = "build/app" }'#10);
   Put('main.pas', Main);
   UnitSource('', 'Greeting', '', '0');
   UnitSource('', 'Greeting', '.Unix', '1');
+  Put('release/marker', 'unrelated');
   Put('scripts/compiler.sh', 'set -e'#10
+    + 'test "$1" = release || exit 17'#10'shift'#10
     + 'case " $* " in *"-iV"*)'#10
     + '  if [ ! -f seen ]; then touch seen; elif [ -f next ]; then '
     + 'mv next Greeting.' + Qualifier + '.pas; fi;; esac'#10
-    + 'exec "${LWPT_FPC:-${FPC:-fpc}}" "$@"'#10);
+    + 'exec "$FIXTURE_COMPILER" "$@"'#10);
   Put('next', 'unit Greeting; interface const Value = 7; implementation end.'#10);
-  Run := RunLwpt(['build', '--verbose'], FRoot, [FCache]);
+  Run := RunLwpt(['build', '--verbose'], FRoot, [FCache, 'FIXTURE_COMPILER=' + TestCompilerExecutable]);
   if Run.ExitCode <> 0 then Fail(Run.Stdout + Run.Stderr);
   Expect<Boolean>(FileExists(FRoot + '/next')).ToBe(False);
   RunApp('build/app', '7');
   Expect<Integer>(FpMkfifo(FRoot + '/Greeting.Windows.pas', &600)).ToBe(0);
-  Run := RunLwpt(['build'], FRoot, [FCache], 30000);
+  Run := RunLwpt(['build'], FRoot, [FCache, 'FIXTURE_COMPILER=' + TestCompilerExecutable], 30000);
   Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
   if Pos('not a regular file', Run.Stdout + Run.Stderr) = 0 then
     Fail(Run.Stdout + Run.Stderr);
@@ -278,6 +376,8 @@ begin
   Test('project root does not shadow a selected unit', TestRoot);
   Test('a moved checkout works with FPC alone and verifies its view', TestDependencies);
   Test('flags and nested response files resolve variants', TestSearchOptions);
+  Test('active conditions and nested configuration paths', TestConditional);
+  Test('wildcard unit paths and environment-expanded includes', TestDynamicPaths);
   Test('compiler probes and exact program inputs', TestProbeAndSpecialFile);
 end;
 

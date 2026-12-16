@@ -38,11 +38,18 @@ point to the live sources. Drivers receive the prepared request,
 including its search paths. FPC searches the process and entry
 directories first. When either would shadow the selected unit, stage
 an entry include or relocate the compiler process and resolve paths
-from the original root. Use the same search-option parser as input
-fingerprinting for profile arguments, build flags and nested response
-files. Keep the first unit when a later path adds a qualified sibling. Never change the parent process directory.
-This keeps concurrent targets independent and avoids preloading units,
-which could change initialization order.
+from the original root. Restore the root and entry directory in that
+order. Never change the parent process directory. This keeps concurrent
+targets independent and avoids preloading units, which could change
+initialization order.
+
+Input fingerprinting and ordered lookup share the response-file bytes
+and option grammar. The fingerprint watches all candidate paths. Lookup
+selects the first active include in its configuration context. A test
+keeps configuration directives in a response file, since flattening
+them into arguments would also enable inactive options. Generated paths
+use the order recorded at installation for both builds and tests.
+Keep the first unit when a later path adds a qualified sibling.
 
 The cache request includes the target and selected relative paths.
 The ordinary input snapshot still covers source and include contents,

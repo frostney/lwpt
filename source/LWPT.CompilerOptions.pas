@@ -1,0 +1,697 @@
+{ LWPT.CompilerOptions — one grammar for compiler input discovery,
+  ordered unit lookup and rebasing private compiler invocations. }
+unit LWPT.CompilerOptions;
+
+{$I Shared.inc}
+{$J-}
+
+interface
+
+uses
+  Classes,
+
+  LWPT.BuildRequest,
+  LWPT.Core;
+
+const
+  { Stands for a path segment that only the compiler can name: the value of
+    an FPC macro such as $FPCTARGET. DEL is above the control characters
+    that trimming an entry removes. }
+  UNKNOWN_SEARCH_SEGMENT = #127;
+
+  { FPC's Interpret_file stops past 15 nested files. }
+  MAXIMUM_OPTION_FILE_DEPTH = 16;
+
+type
+  PLWPTOptionContents = ^TStringArray;
+  TLWPTOptionFiles = record
+    Names, States, Contents: TStringArray;
+  end;
+  TLWPTConfiguration = record
+    Name: string;
+    Lines: TStringArray;
+  end;
+  TLWPTCompilerSearch = record
+    UnitPaths, IncludePaths: TStringArray;
+    Configurations: array of TLWPTConfiguration;
+    Uncertain, DynamicUnit: string;
+    Installed: Boolean;
+  end;
+
+function HasConfigurationDirectives(const ALines: TStrings): Boolean;
+function ExpandSearchMacros(const AValue: string;
+  var AExhausted: Boolean): string;
+procedure AppendSearchEntries(const AEntries: string;
+  const ALibrary, AExactOnly: Boolean; const ASysroots: TStringArray;
+  var ADirectories: TStringArray; var AUnbounded: Boolean;
+  const AEffective: Boolean = False);
+function WithoutSeparators(const ALine: string): string;
+procedure SplitConfigurationDirective(const ALine: string;
+  out ADirective, AOperand: string);
+function ConfigurationCandidates(const ADirectories: TStringArray;
+  const AName: string): TStringArray;
+function CompilerSearch(const ARequest: TLWPTBuildRequest;
+  const AArguments: array of string; const AFiles: TLWPTOptionFiles): TLWPTCompilerSearch;
+function RebaseSearchOption(const AOption: string;
+  const ARequest: TLWPTBuildRequest): string;
+
+implementation
+
+uses
+  {$IFDEF MSWINDOWS}
+  Windows,
+  {$ENDIF}
+  SysUtils,
+
+  LWPT.UnitDispatch,
+  LWPT.UnitVariants;
+
+type
+  TStringArray = LWPT.Core.TStringArray;
+
+{$IFDEF MSWINDOWS}
+function SHGetFolderPathW(AWindow: HWND; AFolder: LongInt; AToken: THandle;
+  AFlags: DWORD; APath: PWideChar): HRESULT; stdcall;
+  external 'shell32.dll' name 'SHGetFolderPathW';
+{$ENDIF}
+
+{ FPC's Replace: every ANeedle in AText, compared without case, becomes
+  AValue; text that AValue brings in is not searched again. }
+procedure ReplaceSearchMacro(var AText: string; const ANeedle,
+  AValue: string);
+var
+  Offset, Position: Integer;
+begin
+  Offset := 1;
+  repeat
+    Position := Pos(UpperCase(ANeedle), UpperCase(Copy(AText, Offset,
+      MaxInt)));
+    if Position = 0 then Exit;
+    Position := Offset + Position - 1;
+    Delete(AText, Position, Length(ANeedle));
+    Insert(AValue, AText, Position);
+    Offset := Position + Length(AValue);
+  until False;
+end;
+
+{ FPC 3.2's DefaultReplacements (compiler/globals.pas), which the compiler
+  applies to search options, -XR, #INCLUDE and #CFGDIR. Its $FPC* macros
+  name a version, date, CPU, OS, target, subarchitecture, ABI or memory
+  model: each becomes UNKNOWN_SEARCH_SEGMENT, a relative part of the path.
+  On Windows its special-folder macros become those folders, and on OpenBSD
+  its base macros become their directories. Then each "$NAME$" whose
+  environment variable is set, even to nothing, becomes its value, from the
+  left, until a name is not set; the compiler inherits this environment.
+  AExhausted becomes True when the expansion stopped at its bound with a
+  variable still to replace, so what the compiler reads is not known. }
+function ExpandSearchMacros(const AValue: string;
+  var AExhausted: Boolean): string;
+const
+  SEGMENT_MACROS: array[0..8] of string = ('$FPCVERSION', '$FPCFULLVERSION',
+    '$FPCDATE', '$FPCCPU', '$FPCOS', '$FPCTARGET', '$FPCSUBARCH', '$FPCABI',
+    '$FPCMEMORYMODEL');
+  { A value that names itself cannot expand for good. }
+  MAXIMUM_ENVIRONMENT_EXPANSIONS = 64;
+  {$IFDEF MSWINDOWS}
+  CSIDL_FLAG_DONT_VERIFY = $4000;
+  SPECIAL_FOLDER_NAMES: array[0..6] of string = ('$LOCAL_APPDATA',
+    '$APPDATA', '$COMMON_APPDATA', '$PERSONAL', '$PROGRAM_FILES',
+    '$PROGRAM_FILES_COMMON', '$PROFILE');
+  SPECIAL_FOLDER_IDS: array[0..6] of LongInt = ($1C, $1A, $23, $05, $26,
+    $2B, $28);
+
+  { The folder FPC's GetWindowsSpecialDir names, without creating it. }
+  function SpecialFolder(const AID: LongInt): string;
+  var
+    Buffer: array[0..Windows.MAX_PATH] of WideChar;
+  begin
+    Result := '';
+    FillChar(Buffer, SizeOf(Buffer), 0);
+    if SHGetFolderPathW(0, AID or CSIDL_FLAG_DONT_VERIFY, 0, 0,
+         @Buffer[0]) = 0 then
+      Result := IncludeTrailingPathDelimiter(
+        UTF8Encode(UnicodeString(PWideChar(@Buffer[0]))));
+  end;
+  {$ENDIF}
+  {$IFDEF OPENBSD}
+
+  function EnvironmentOr(const AName, ADefault: string): string;
+  begin
+    Result := GetEnvironmentVariable(AName);
+    if Result = '' then Result := ADefault;
+  end;
+  {$ENDIF}
+
+  { FPC's GetEnvPChar: a variable that is set, empty or not, has a value;
+    on Windows its name is compared without case. }
+  function EnvironmentValue(const AName: string; out AFound: string): Boolean;
+  var
+    Entry: string;
+    Index: Integer;
+  begin
+    AFound := '';
+    Result := False;
+    if AName = '' then Exit;
+    for Index := 1 to GetEnvironmentVariableCount do
+    begin
+      Entry := GetEnvironmentString(Index);
+      {$IFDEF MSWINDOWS}
+      if SameText(Copy(Entry, 1, Length(AName) + 1), AName + '=') then
+      {$ELSE}
+      if Copy(Entry, 1, Length(AName) + 1) = AName + '=' then
+      {$ENDIF}
+      begin
+        AFound := Copy(Entry, Length(AName) + 2, MaxInt);
+        Exit(True);
+      end;
+    end;
+  end;
+
+var
+  Expansions, i, Position: Integer;
+  Name, Value: string;
+begin
+  Result := AValue;
+  for i := 0 to High(SEGMENT_MACROS) do
+    ReplaceSearchMacro(Result, SEGMENT_MACROS[i], UNKNOWN_SEARCH_SEGMENT);
+  {$IFDEF MSWINDOWS}
+  for i := 0 to High(SPECIAL_FOLDER_NAMES) do
+    if Pos(SPECIAL_FOLDER_NAMES[i], Result) > 0 then
+      ReplaceSearchMacro(Result, SPECIAL_FOLDER_NAMES[i],
+        SpecialFolder(SPECIAL_FOLDER_IDS[i]));
+  {$ENDIF}
+  {$IFDEF OPENBSD}
+  ReplaceSearchMacro(Result, '$OPENBSD_LOCALBASE',
+    EnvironmentOr('LOCALBASE', '/usr/local'));
+  ReplaceSearchMacro(Result, '$OPENBSD_X11BASE',
+    EnvironmentOr('X11BASE', '/usr/X11R6'));
+  {$ENDIF}
+  Expansions := 0;
+  Position := Pos('$', Result);
+  while (Position > 0) and (Expansions < MAXIMUM_ENVIRONMENT_EXPANSIONS) do
+  begin
+    Name := Copy(Result, Position + 1, MaxInt);
+    if Pos('$', Name) = 0 then Break;
+    Name := Copy(Name, 1, Pos('$', Name) - 1);
+    if not EnvironmentValue(Name, Value) then Break;
+    ReplaceSearchMacro(Result, '$' + Name + '$', Value);
+    Inc(Expansions);
+    Position := Pos('$', Result);
+  end;
+  if Expansions >= MAXIMUM_ENVIRONMENT_EXPANSIONS then AExhausted := True;
+end;
+
+{ Appends the directories that one search option's value AEntries names,
+  its macros already expanded. An entry with a wildcard or an unknown
+  segment adds its fixed leading directory, which holds what it resolves
+  to unless a ".." follows; then, or for any such entry when AExactOnly,
+  AUnbounded becomes True instead, and with AExactOnly nothing is added. }
+procedure AppendSearchEntries(const AEntries: string;
+  const ALibrary, AExactOnly: Boolean; const ASysroots: TStringArray;
+  var ADirectories: TStringArray; var AUnbounded: Boolean;
+  const AEffective: Boolean = False);
+
+  procedure AddDirectory(APath: string);
+  var
+    Count, Position: Integer;
+    Rest: string;
+  begin
+    if AEffective then
+    begin
+      if (Pos(UNKNOWN_SEARCH_SEGMENT, APath) > 0) or (Pos('$', APath) > 0) then
+        AUnbounded := True
+      else if APath <> '' then
+      begin
+        Count := Length(ADirectories);
+        SetLength(ADirectories, Count + 1);
+        ADirectories[Count] := APath;
+      end;
+      Exit;
+    end;
+    for Position := 1 to Length(APath) do
+      if APath[Position] in ['*', '?', '$', UNKNOWN_SEARCH_SEGMENT] then
+      begin
+        { FPC reads "\" as a separator on every platform. }
+        Rest := '/' + StringReplace(Copy(APath, Position, MaxInt), '\', '/',
+          [rfReplaceAll]) + '/';
+        if AExactOnly or (Pos('/../', Rest) > 0) then
+        begin
+          AUnbounded := True;
+          if AExactOnly then Exit;
+        end;
+        APath := Copy(APath, 1, Position - 1);
+        while (APath <> '') and not (APath[Length(APath)] in ['/', '\']) do
+          Delete(APath, Length(APath), 1);
+        if APath = '' then APath := '.';
+        Break;
+      end;
+    if APath = '' then Exit;
+    Count := Length(ADirectories);
+    SetLength(ADirectories, Count + 1);
+    ADirectories[Count] := APath;
+  end;
+
+  { FPC's DePascalQuote: a leading ' starts a quoted entry in which ''
+    stands for one quote; without its closing quote the entry stays as
+    written. }
+  function PascalUnquoted(const AEntry: string): string;
+  var
+    Position: Integer;
+  begin
+    Result := '';
+    Position := 2;
+    while Position <= Length(AEntry) do
+    begin
+      if AEntry[Position] = '''' then
+      begin
+        if (Position < Length(AEntry)) and (AEntry[Position + 1] = '''') then
+          Inc(Position)
+        else
+          Exit;
+      end;
+      Result := Result + AEntry[Position];
+      Inc(Position);
+    end;
+    Result := AEntry;
+  end;
+
+  procedure AddEntry(AEntry: string);
+  var
+    Bare: string;
+    i: Integer;
+  begin
+    AEntry := Trim(AEntry);
+    { A double-quoted entry reaches FPC as written, since no shell or
+      response-file reader removes the quotes: watch both spellings. }
+    if not AEffective and (Length(AEntry) >= 2) and (AEntry[1] = '"')
+       and (AEntry[Length(AEntry)] = '"') then
+      AddEntry(Copy(AEntry, 2, Length(AEntry) - 2))
+    else if (AEntry <> '') and (AEntry[1] = '''') then
+      AEntry := PascalUnquoted(AEntry);
+    if AEffective or (AEntry = '') or (AEntry[1] <> '=') then
+    begin
+      AddDirectory(AEntry);
+      Exit;
+    end;
+    Bare := Copy(AEntry, 2, MaxInt);
+    if ALibrary then
+      for i := 0 to High(ASysroots) do AddDirectory(ASysroots[i] + Bare);
+    AddDirectory(Bare);
+  end;
+
+var
+  Position, StartAt: Integer;
+begin
+  StartAt := 1;
+  for Position := 1 to Length(AEntries) + 1 do
+    if (Position > Length(AEntries)) or (AEntries[Position] = ';')
+       {$IFNDEF MSWINDOWS}or (AEntries[Position] = ':'){$ENDIF} then
+    begin
+      AddEntry(Copy(AEntries, StartAt, Position - StartAt));
+      StartAt := Position + 1;
+    end;
+end;
+
+function HasConfigurationDirectives(const ALines: TStrings): Boolean;
+var
+  Line, Directive, Operand: string;
+  I: Integer;
+begin
+  for I := 0 to ALines.Count - 1 do
+  begin
+    Line := WithoutSeparators(ALines[I]);
+    if (Line = '') or (Line[1] <> '#') then Continue;
+    SplitConfigurationDirective(Line, Directive, Operand);
+    if (Directive = 'INCLUDE') or (Directive = 'CFGDIR') or (Directive = 'SECTION')
+       or (Directive = 'IFDEF') or (Directive = 'IFNDEF') or (Directive = 'DEFINE')
+       or (Directive = 'UNDEF') then Exit(True);
+  end;
+  Result := False;
+end;
+
+function IsAbsolute(const APath: string): Boolean;
+begin
+  Result := (APath <> '') and ((APath[1] in ['/', '\'])
+    or ((Length(APath) >= 2) and (APath[1] in ['a'..'z', 'A'..'Z'])
+      and (APath[2] = ':')));
+end;
+
+{ FPC's RemoveSep: spaces, tabs and commas around a line are not part of
+  it. }
+function WithoutSeparators(const ALine: string): string;
+var
+  First, Last: Integer;
+begin
+  First := 1;
+  while (First <= Length(ALine)) and (ALine[First] in [',', ' ', #9]) do
+    Inc(First);
+  Last := Length(ALine);
+  while (Last >= First) and (ALine[Last] in [',', ' ', #9]) do Dec(Last);
+  Result := Copy(ALine, First, Last - First + 1);
+end;
+
+procedure Append(var AValues: TStringArray; const AValue: string);
+begin
+  SetLength(AValues, Length(AValues) + 1);
+  AValues[High(AValues)] := AValue;
+end;
+
+procedure SplitConfigurationDirective(const ALine: string;
+  out ADirective, AOperand: string);
+var
+  Position: Integer;
+begin
+  Position := 2;
+  while (Position <= Length(ALine))
+        and (ALine[Position] in ['a'..'z', 'A'..'Z', '0'..'9', '_', '-']) do
+    Inc(Position);
+  ADirective := UpperCase(Copy(ALine, 2, Position - 2));
+  AOperand := Trim(Copy(ALine, Position + 1, MaxInt));
+end;
+
+function ConfigurationCandidates(const ADirectories: TStringArray;
+  const AName: string): TStringArray;
+var
+  Directory, Prefix: string;
+begin
+  Result := nil;
+  if not IsAbsolute(AName) then
+    for Directory in ADirectories do
+    begin
+      Prefix := IncludeTrailingPathDelimiter(Directory);
+      Append(Result, Prefix + AName);
+      {$IFNDEF MSWINDOWS}
+      if LowerCase(AName) <> AName then Append(Result, Prefix + LowerCase(AName));
+      if UpperCase(AName) <> AName then Append(Result, Prefix + UpperCase(AName));
+      {$ENDIF}
+    end;
+  Append(Result, AName);
+end;
+
+function Processor(const ARequest: TLWPTBuildRequest): string;
+begin
+  Result := LowerCase(ARequest.Target.Architecture);
+  if Result = 'x86' then Result := 'i386';
+  if Result = 'arm64' then Result := 'aarch64';
+end;
+
+function ExpandedOption(const ARequest: TLWPTBuildRequest; const AValue: string;
+  var AUnbounded: Boolean): string;
+var
+  CPU, OS: string;
+begin
+  Result := AValue;
+  if Pos('$', Result) = 0 then Exit;
+  CPU := Processor(ARequest);
+  OS := LowerCase(ARequest.Target.OS);
+  ReplaceSearchMacro(Result, '$FPCTARGET', CPU + '-' + OS);
+  ReplaceSearchMacro(Result, '$FPCCPU', CPU);
+  ReplaceSearchMacro(Result, '$FPCOS', OS);
+  if ARequest.Compiler.VersionIdentity <> '' then
+    ReplaceSearchMacro(Result, '$FPCVERSION', ARequest.Compiler.VersionIdentity);
+  Result := ExpandSearchMacros(Result, AUnbounded);
+end;
+
+function SearchFlag(const AOption: string): string;
+begin
+  Result := Copy(AOption, 1, 3);
+  if Copy(Result, 1, 2) = '-I' then Result := '-I'
+  else if (Result <> '-Fu') and (Result <> '-Fi') and (Result <> '-Fo')
+    and (Result <> '-Fl') and (Result <> '-Fr') and (Result <> '-FD')
+    and (Result <> '-XR') then Result := '';
+end;
+
+function RebaseSearchOption(const AOption: string;
+  const ARequest: TLWPTBuildRequest): string;
+var
+  Flag, Entry, Operand: string;
+  Paths: TStringArray;
+  Unbounded: Boolean;
+begin
+  Result := AOption;
+  Flag := SearchFlag(AOption);
+  if (Flag = '') or (Length(AOption) <= Length(Flag)) then Exit;
+  Paths := nil;
+  Unbounded := False;
+  Operand := ExpandedOption(ARequest, Copy(AOption, Length(Flag) + 1, MaxInt), Unbounded);
+  AppendSearchEntries(Operand, False, True, nil, Paths, Unbounded, True);
+  if Unbounded then
+    raise EManifestError.CreateFmt('cannot relocate dynamic search option "%s" '
+      + 'for a project-root unit variant. Use a separate unit directory', [AOption]);
+  if Length(Paths) = 0 then Exit;
+  Result := Flag;
+  for Entry in Paths do
+  begin
+    if Result <> Flag then Result := Result + ';';
+    { GNU library paths starting with = use the compiler sysroot. }
+    if (Flag = '-Fl') and (Entry[1] = '=') then Result := Result + Entry
+    else Result := Result + ExpandFileName(Entry);
+  end;
+end;
+
+{ FPC expands a star by enumerating directories under the fixed prefix.
+  It prepends entries read from a response file and appends CLI entries. }
+procedure AppendUnitDirectory(var APaths: TStringArray; const APath: string;
+  const AResponse: Boolean);
+var
+  Star, I, First: Integer;
+  Parent, Suffix, Candidate, Temp: string;
+  Entry: TSearchRec;
+begin
+  Star := Pos('*', APath);
+  if Star = 0 then
+  begin
+    Append(APaths, APath);
+    Exit;
+  end;
+  First := Length(APaths);
+  Parent := ExtractFilePath(Copy(APath, 1, Star));
+  Suffix := Copy(APath, Star + 1, MaxInt);
+  if SysUtils.FindFirst(Parent + '*', faAnyFile, Entry) <> 0 then Exit;
+  try
+    repeat
+      if (Entry.Attr and faDirectory = 0) or (Entry.Name = '.') or (Entry.Name = '..') then
+        Continue;
+      Candidate := Parent + Entry.Name + Suffix;
+      if DirectoryExists(Candidate) then Append(APaths, Candidate);
+    until SysUtils.FindNext(Entry) <> 0;
+  finally
+    SysUtils.FindClose(Entry);
+  end;
+  if not AResponse then Exit;
+  I := High(APaths);
+  while First < I do
+  begin
+    Temp := APaths[I];
+    APaths[I] := APaths[First];
+    APaths[First] := Temp;
+    Inc(First);
+    Dec(I);
+  end;
+end;
+
+{ The fingerprint walker deliberately visits every potential include.
+  Selection only follows the first matching file in the active search
+  context, consuming the bytes that walker already captured. }
+function CompilerSearch(const ARequest: TLWPTBuildRequest;
+  const AArguments: array of string; const AFiles: TLWPTOptionFiles): TLWPTCompilerSearch;
+var
+  Search: TLWPTCompilerSearch;
+  Response, Directories: TStringArray;
+  Symbols: TStringList;
+  ConfigIndex: Integer;
+
+  procedure Uncertain(const AReason: string);
+  begin
+    if Search.Uncertain = '' then Search.Uncertain := AReason;
+  end;
+
+  procedure AddOption(const AOption: string; const AResponse: Boolean);
+  var
+    Flag, Path, Operand: string;
+    Paths: TStringArray;
+    Unbounded: Boolean;
+  begin
+    Flag := SearchFlag(AOption);
+    if (Flag <> '-Fu') and (Flag <> '-Fi') and (Flag <> '-I') then Exit;
+    Paths := nil;
+    Unbounded := False;
+    Operand := ExpandedOption(ARequest, Copy(AOption, Length(Flag) + 1, MaxInt), Unbounded);
+    AppendSearchEntries(Operand, False, True, nil, Paths, Unbounded, True);
+    if Unbounded and (Flag = '-Fu') then Search.DynamicUnit := AOption;
+    for Path in Paths do
+      if PathContains(UnitViewRoot, Path) then Search.Installed := True
+      else if Flag = '-Fu' then AppendUnitDirectory(Search.UnitPaths, Path, AResponse)
+      else AppendUnitDirectory(Search.IncludePaths, Path, AResponse);
+  end;
+
+  procedure Define(const AName: string; const AValue: Boolean);
+  begin
+    if AName <> '' then Symbols.Values[UpperCase(AName)] := IntToStr(Ord(AValue));
+  end;
+
+  procedure CommandSymbol(const AOption: string);
+  var
+    Name: string;
+  begin
+    if (Copy(AOption, 1, 2) <> '-d') and (Copy(AOption, 1, 2) <> '-u') then Exit;
+    Name := Copy(AOption, 3, MaxInt);
+    if Pos('=', Name) > 0 then SetLength(Name, Pos('=', Name) - 1);
+    Define(Name, AOption[2] = 'd');
+  end;
+
+  function DefinedSymbol(const AName: string): Boolean;
+  var
+    Value: string;
+  begin
+    Value := Symbols.Values[UpperCase(AName)];
+    if Value = '' then Uncertain('conditional symbol "' + AName + '"');
+    Result := Value = '1';
+  end;
+
+  function FindFile(const AName: string): Integer;
+  var
+    Candidate: string;
+    I: Integer;
+  begin
+    for Candidate in ConfigurationCandidates(Directories, AName) do
+      for I := 0 to High(AFiles.Names) do
+        if SameFileName(ExpandFileName(AFiles.Names[I]),
+          ExpandFileName(Candidate)) and (AFiles.States[I] <> 'missing') then
+          Exit(I);
+    Result := -1;
+  end;
+
+  procedure ReadConfiguration(const AName: string; const ADepth: Integer);
+  var
+    Lines: TStringList;
+    FileIndex, I, Level: Integer;
+    Line, Directive, Operand: string;
+    Skip: array[0..MAXIMUM_OPTION_FILE_DEPTH] of Boolean;
+    Unbounded: Boolean;
+  begin
+    if ADepth >= MAXIMUM_OPTION_FILE_DEPTH then
+    begin
+      Uncertain('configuration nesting at "' + AName + '"');
+      Exit;
+    end;
+    FileIndex := FindFile(AName);
+    if FileIndex < 0 then
+    begin
+      Uncertain('configuration file "' + AName + '"');
+      Exit;
+    end;
+    Lines := TStringList.Create;
+    try
+      Lines.Text := AFiles.Contents[FileIndex];
+      Level := 0;
+      Skip[0] := False;
+      for I := 0 to Lines.Count - 1 do
+      begin
+        Line := WithoutSeparators(Lines[I]);
+        if (Line = '') or (Line[1] = ';') then Continue;
+        if Line[1] = '#' then
+        begin
+          SplitConfigurationDirective(Line, Directive, Operand);
+          if (Directive = 'IFDEF') or (Directive = 'IFNDEF') then
+          begin
+            if Level >= High(Skip) then
+              raise EManifestError.CreateFmt('too many nested conditions in "%s"', [AName]);
+            Inc(Level);
+            Skip[Level] := Skip[Level - 1] or
+              (DefinedSymbol(Operand) = (Directive = 'IFNDEF'));
+            Continue;
+          end;
+          if Directive = 'ELSE' then
+          begin
+            if Level > 0 then Skip[Level] := Skip[Level - 1] or not Skip[Level]
+            else Uncertain(Line);
+            Continue;
+          end;
+          if Directive = 'ENDIF' then
+          begin
+            if Level > 0 then Dec(Level) else Uncertain(Line);
+            Continue;
+          end;
+          if Directive = 'SECTION' then
+          begin
+            Skip[0] := not SameText(Operand, 'COMMON') and not DefinedSymbol(Operand);
+            Continue;
+          end;
+          if Skip[Level] then Continue;
+          if Directive = 'DEFINE' then Define(Operand, True);
+          if Directive = 'UNDEF' then Define(Operand, False);
+          if (Directive = 'INCLUDE') or (Directive = 'CFGDIR') then
+          begin
+            Unbounded := False;
+            Operand := ExpandedOption(ARequest, Operand, Unbounded);
+            if Directive = 'INCLUDE' then ReadConfiguration(Operand, ADepth + 1)
+            else AppendSearchEntries(Operand, False, True, nil, Directories, Unbounded);
+            if Unbounded then Uncertain(Line);
+            Continue;
+          end;
+        end;
+        if Skip[Level] then Continue;
+        if Line[1] = '-' then CommandSymbol(Line);
+        Append(Search.Configurations[ConfigIndex].Lines, Line);
+      end;
+      if Level <> 0 then Uncertain('unclosed conditional in "' + AName + '"');
+    finally
+      Lines.Free;
+    end;
+  end;
+
+var
+  Argument, Line, OS, CPU: string;
+  I, J: Integer;
+  Installed: Boolean;
+  Platform: TLWPTUnitQualifier;
+begin
+  Search := Default(TLWPTCompilerSearch);
+  Response := nil;
+  Directories := nil;
+  for Argument in AArguments do AddOption(Argument, False);
+  if Length(AFiles.Names) = 0 then Exit(Search);
+  Symbols := TStringList.Create;
+  try
+    OS := LowerCase(ARequest.Target.OS);
+    CPU := Processor(ARequest);
+    Platform := UnitQualifierForOS(OS);
+    Define('FPC', True);
+    Define('WINDOWS', Platform = uqWindows);
+    Define('UNIX', Platform in [uqUnix, uqDarwin]);
+    Define('DARWIN', Platform = uqDarwin);
+    Define('LINUX', OS = 'linux');
+    Define('WIN32', OS = 'win32');
+    Define('WIN64', OS = 'win64');
+    Define(OS, True);
+    Define('CPU' + CPU, True);
+    for Argument in AArguments do CommandSymbol(Argument);
+    for Argument in AArguments do
+    begin
+      if (Length(Argument) < 2) or (Argument[1] <> '@') then Continue;
+      ConfigIndex := Length(Search.Configurations);
+      SetLength(Search.Configurations, ConfigIndex + 1);
+      Search.Configurations[ConfigIndex].Name := Copy(Argument, 2, MaxInt);
+      ReadConfiguration(Search.Configurations[ConfigIndex].Name, 0);
+      { Install writes the forwarding directory last. Its canonical
+        winners follow manifest order, also used by inline test options. }
+      Installed := False;
+      for Line in Search.Configurations[ConfigIndex].Lines do
+        if (Copy(Line, 1, 3) = '-Fu') and PathContains(UnitViewRoot,
+          Copy(Line, 4, MaxInt)) then Installed := True;
+      for I := 0 to High(Search.Configurations[ConfigIndex].Lines) do
+      begin
+        J := I;
+        if Installed then J := High(Search.Configurations[ConfigIndex].Lines) - I;
+        Append(Response, Search.Configurations[ConfigIndex].Lines[J]);
+      end;
+    end;
+    for I := High(Response) downto 0 do AddOption(Response[I], True);
+  finally
+    Symbols.Free;
+  end;
+  Result := Search;
+end;
+
+end.
