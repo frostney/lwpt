@@ -28,16 +28,25 @@ if (process.argv.includes('--check')) {
   console.log(`Validated links in ${output.length} pages.`)
   process.exit(0)
 }
-const indexes = output.filter(p => p.title !== 'Moved').map(({ title, content, url }) =>
-  ({ title, content, url }))
-const { staticGET } = createSearchAPI('simple', { indexes })
+const indexes = output.filter(p => p.title !== 'Moved').map(({ label, content, url }) =>
+  ({ title: label, content, url }))
+const { staticGET, search } = createSearchAPI('simple', { indexes })
+for (const page of output) {
+  const number = /^docs\/adr\/(\d{4})/.exec(page.file)?.[1]
+  if (!number || page.title === 'Moved') continue
+  for (const query of [number, 'ADR-' + number]) {
+    const results = await search(query)
+    if (!results.some(item => item.url === page.url && item.content === page.label))
+      throw new Error(`Cannot find ${page.file} by searching for ${query}`)
+  }
+}
 mkdirSync('generated', { recursive: true })
 mkdirSync('public/assets', { recursive: true })
 writeFileSync('generated/site.json', JSON.stringify(site))
 writeFileSync('generated/pages.json', JSON.stringify(output.map(({ content, ...page }) => page)))
 writeFileSync('generated/commands.json', JSON.stringify(overview))
 writeFileSync('public/assets/search.json', await (await staticGET()).text())
-const mark = sharp('public/mark.png')
+const mark = sharp('assets/mark.png')
 for (const width of site.markWidths) {
   await mark.clone().resize(width).webp({ quality: 90 }).toFile(`public/assets/mark-${width}.webp`)
 }

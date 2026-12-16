@@ -13,7 +13,11 @@ function Search(props: Pick<SearchDialogProps, 'open' | 'onOpenChange'>) {
     <SearchDialogOverlay />
     <SearchDialogContent>
       <SearchDialogHeader>
-        <SearchDialogIcon /><SearchDialogInput /><SearchDialogClose />
+        <SearchDialogIcon /><SearchDialogInput />
+        {/* The dialog's native result handler listens on the whole panel. */}
+        <SearchDialogClose onKeyDownCapture={event => {
+          if (event.key === 'Enter') event.stopPropagation()
+        }} />
       </SearchDialogHeader>
       {search.error ? <div role="alert" className="p-4">
         Search could not load. <button className="underline" onClick={() => window.location.reload()}>

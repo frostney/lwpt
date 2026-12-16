@@ -18,6 +18,10 @@
   --rule: #354950;
 }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 4px; }
+#fd-search-dialog-content [role="option"][aria-selected="true"] {
+  outline: 2px solid var(--ink);
+  outline-offset: -3px;
+}
 .markdown { overflow-wrap: anywhere; }
 .markdown pre { overflow-x: auto; padding: 1.1rem; background: var(--color-fd-muted); border-radius: .5rem; }
 .markdown table { display: block; overflow-x: auto; }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { commands, decisionIndex, headingLookup, rendered, readPage, renderPage, resolveLink, repo } from '../scripts/content.mjs'
+import { base, program, commands, decisionIndex, headingLookup, rendered, readPage, renderPage, resolveLink, repo } from '../scripts/content.mjs'
 
 const file = 'docs/user/guide.md'
 const files = new Set([file, 'docs/README.md', 'docs/adr/0001-example.md',
@@ -10,9 +10,9 @@ const pages = new Map([...files].filter(rendered)
 const link = href => resolveLink(file, href, files, pages)
 
 test('relative navigation, directory READMEs and GitHub heading IDs', () => {
-  assert.equal(link('..'), '/lwpt/docs/')
-  assert.equal(link('#a-title-1'), '/lwpt/docs/user/guide/#a-title-1')
-  assert.equal(link('../adr/0001-example.md#a-title'), '/lwpt/docs/adr/0001-example/#a-title')
+  assert.equal(link('..'), base + '/docs/')
+  assert.equal(link('#a-title-1'), base + '/docs/user/guide/#a-title-1')
+  assert.equal(link('../adr/0001-example.md#a-title'), base + '/docs/adr/0001-example/#a-title')
   assert.equal(link('https://example.org/'), 'https://example.org/')
 })
 
@@ -30,8 +30,8 @@ test('bad files and fragments fail the build with the source path', () => {
 })
 
 test('read the live command overview without duplicating flag examples', () => {
-  const text = '```text\nlwpt build  compile   [--clean]\nlwpt build --list  inspect\nlwpt test  run\n```'
-  assert.deepEqual(commands(text), [['build', 'compile'], ['test', 'run']])
+  const text = '```text\n@cli build  compile   [--clean]\n@cli build --list  inspect\n@cli test  run\n```'
+  assert.deepEqual(commands(text.replaceAll('@cli', program)), [['build', 'compile'], ['test', 'run']])
 })
 
 test('GitHub Markdown renders as inert HTML and keeps code examples literal', () => {
@@ -64,7 +64,21 @@ test('index labels preserve literal punctuation, placeholders and decision numbe
   const decision = readPage(path, '# `[generated]` and `[build]` in `packages/<name>/`')
   const decisions = new Map([[path, decision]])
   const index = renderPage(decisionIndex(decisions), files, decisions)
-  assert.equal(decision.label, '0001 · [generated] and [build] in packages/<name>/')
+  assert.equal(decision.label, 'ADR-0001 · [generated] and [build] in packages/<name>/')
   assert.ok(index.content.includes(decision.label))
-  assert.ok(index.html.includes('/lwpt/docs/adr/0001-example/'))
+  assert.equal(readPage(path, '# ADR-0001: Example').label, 'ADR-0001: Example')
+  assert.ok(index.description.includes('decisions behind the toolkit'))
+  assert.ok(index.html.includes(base + '/docs/adr/0001-example/'))
+})
+
+test('directory fragments check the complete anchor against the tracked README', () => {
+  const tracked = new Set([...files, 'README.md', 'tests/README.md'])
+  const headings = headingLookup(name => name === 'README.md' ? '# Manifest' : '# Fixtures')
+  const resolve = href => resolveLink(file, href, tracked, pages, false, headings)
+  assert.equal(resolve('../../#manifest'), repo + '#manifest')
+  assert.equal(resolve('../../tests/#fixtures'), repo + '/tree/main/tests#fixtures')
+  for (const target of ['../../#absent', '../../tests/#absent', '../../source/#absent',
+    '../../README.md#manifest#absent']) {
+    assert.throws(() => resolve(target), /missing heading/)
+  }
 })

@@ -73,9 +73,12 @@ export function resolveLink(from, href, files, pages, image = false, headings) {
   if (directory && pages.has(file + '/README.md')) file += '/README.md'
   if (!directory && !files.has(file) && !pages.has(file))
     throw new Error(`${from} links to missing file ${href}`)
-  const fragment = suffix.split('#')[1]
-  if (fragment && file.endsWith('.md')) {
-    const anchors = pages.get(file)?.anchors ?? headings?.(file)
+  const hash = suffix.indexOf('#')
+  const fragment = hash < 0 ? '' : suffix.slice(hash + 1)
+  const markdownFile = directory ? (file ? file + '/' : '') + 'README.md' : file
+  if (fragment && markdownFile.endsWith('.md')) {
+    const anchors = pages.get(markdownFile)?.anchors ??
+      (files.has(markdownFile) ? headings?.(markdownFile) : undefined)
     if (!anchors?.has(decodeURIComponent(fragment)))
       throw new Error(`${from} links to missing heading ${href}`)
   }
@@ -106,7 +109,9 @@ export function readPage(file, text) {
     }
   })
   if (!title) throw new Error(`${file} needs a title`)
-  const label = /^docs\/adr\/\d{4}/.test(file) ? file.slice(9, 13) + ' · ' + title : title
+  const number = /^docs\/adr\/(\d{4})/.exec(file)?.[1]
+  const label = number && !title.startsWith('ADR-' + number)
+    ? 'ADR-' + number + ' · ' + title : title
   const overview = summary ?? first ?? title
   const description = overview.length > 170
     ? overview.slice(0, 167).replace(/\s+\S*$/, '') + '…' : overview
@@ -120,7 +125,10 @@ export function decisionIndex(pages) {
       const label = page.label.replace(/[&<>[\]\\`*_~]/g, c => '&#' + c.charCodeAt(0) + ';')
       return `- [${label}](${encoded(page.file.slice(9))})`
     })
-  return readPage('docs/adr/README.md', '# Architecture decisions\n\n' + links.reverse().join('\n'))
+  const introduction = '# Architecture decisions\n\n' +
+    'Browse the decisions behind the toolkit, the alternatives considered and why each choice was made. ' +
+    'Decisions appear in reverse numerical order.\n\n'
+  return readPage('docs/adr/README.md', introduction + links.reverse().join('\n'))
 }
 
 export function renderPage(page, files, pages, headings) {
