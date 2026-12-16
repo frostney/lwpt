@@ -19,7 +19,8 @@ uses
   LWPT.BuildRequest,
   LWPT.BuildSession,
   LWPT.CompilerDriver.FPC,
-  LWPT.Core;
+  LWPT.Core,
+  LWPT.UnitView;
 
 type
   TLWPTBuildSessionTests = class(TTestSuite)
@@ -62,6 +63,7 @@ type
     procedure TestOptionFileContextAndCaseFollowFPC;
     {$IFDEF OBJECTSTORE_TESTING}
     procedure TestOptionFileChangedAfterReadIsRefused;
+    procedure TestViewConfigurationCannotChange;
     procedure TestOneCaptureForPublicationAndReuse;
     procedure TestShadowingCandidateAfterReadIsSeen;
     {$ENDIF}
@@ -954,7 +956,8 @@ var
 begin
   if RewrittenOptionFile <> '' then Exit;
   RewrittenOptionFile := APath;
-  Content := '-Fiother'#10;
+  if ExtractFileName(APath) = 'variant.cfg' then Content := '-dNEW'#10
+  else Content := '-Fiother'#10;
   Stream := TFileStream.Create(APath, fmCreate);
   try
     Stream.WriteBuffer(Content[1], Length(Content));
@@ -1018,6 +1021,50 @@ begin
     on E: ELWPTError do Refused := Pos('listing compiler inputs', E.Message) > 0;
   end;
   Expect<Boolean>(Refused).ToBe(True);
+end;
+
+procedure TLWPTBuildSessionTests.TestViewConfigurationCannotChange;
+var
+  Request: TLWPTBuildPublicationRequest;
+  Original, Refusal: string;
+  View: TLWPTUnitView;
+begin
+  ResetScratch;
+  WriteText(FScratch + '/' + MANIFEST_FILE, '[package]'#10'name = "app"');
+  WriteText(FScratch + '/source/app.pas', 'begin end.');
+  WriteText(FScratch + '/Foo.pas', 'unit Foo; interface implementation end.');
+  WriteText(FScratch + '/Foo.Unix.pas', 'unit Foo; interface implementation end.');
+  WriteText(FScratch + '/variant.cfg', '-dOLD'#10);
+  Request := BasicRequest;
+  Request.BuildRequest.Target.OS := 'linux';
+  Request.CheckUnitView := True;
+  Request.UnitViewSearchesRoot := True;
+  SetLength(Request.CompilerArguments, 1);
+  Request.CompilerArguments[0] := '@variant.cfg';
+  Original := GetCurrentDir;
+  SetCurrentDir(FScratch);
+  try
+    RewrittenOptionFile := '';
+    OptionFileReadTestHook := RewriteOptionFileOnce;
+    try
+      View := ResolveUnitView(Request.BuildRequest, True, Request.CompilerArguments,
+        CaptureCompilerOptions(FScratch, Request.CompilerArguments, Request.BuildRequest));
+    finally
+      OptionFileReadTestHook := nil;
+    end;
+    Expect<Boolean>(View.RelocateRoot).ToBe(True);
+    Request.UnitViewKey := View.Key;
+    Refusal := '';
+    try
+      CaptureBuildFingerprints(FScratch, MANIFEST_FILE, CFG_FILE, LOCKFILE,
+        MODULES_DIR, Request);
+    except
+      on E: ELWPTError do Refusal := E.Message;
+    end;
+    Expect<Boolean>(Pos('unit selection changed', Refusal) > 0).ToBe(True);
+  finally
+    SetCurrentDir(Original);
+  end;
 end;
 
 procedure TLWPTBuildSessionTests.TestOptionFileChangedAfterReadIsRefused;
@@ -1384,6 +1431,9 @@ begin
   { Longest name wins over the entry program's name. }
   Longest := LongestCompiledBaseNameLength(Dirs, SourceDir + '/App.pas');
   Expect<Integer>(Longest).ToBe(Length('A.Very.Long.Unit.Name'));
+  WriteText(SourceDir + '/A.Still.Longer.Unit.Name.p', 'unit A.Still.Longer.Unit.Name;');
+  Expect<Integer>(LongestCompiledBaseNameLength(Dirs, SourceDir + '/App.pas'))
+    .ToBe(Length('A.Still.Longer.Unit.Name'));
 
   { Missing directories are skipped; the entry name still counts. }
   Dirs[0] := FScratch + '/does-not-exist';
@@ -2451,6 +2501,8 @@ begin
   {$IFDEF OBJECTSTORE_TESTING}
   Test('publication and cache addresses share one input capture',
     TestOneCaptureForPublicationAndReuse);
+  Test('refuse a staged option edit with the same unit selection',
+    TestViewConfigurationCannotChange);
   Test('an option file changed after its read is refused',
     TestOptionFileChangedAfterReadIsRefused);
   Test('a candidate that appears after the lookup is seen',

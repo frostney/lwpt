@@ -61,6 +61,7 @@ type
       TLWPTBuildResult; override;
   end;
 
+function FPCOperatingSystemName(const ATarget: TLWPTTarget): string;
 function CreateFPCBuildRequest(const ASource, AArtifact: string;
   const ADriver: TLWPTCompilerDriver): TLWPTBuildRequest;
 
@@ -72,6 +73,7 @@ uses
   StrUtils,
   SysUtils,
 
+  LWPT.CompilerOptions,
   LWPT.ProcessRunner,
   LWPT.ProcessTree,
   LWPT.ToolProcess;
@@ -378,6 +380,14 @@ begin
   ConfigurationLines := TStringList.Create;
   try
     LoadProtectedStrings(ConfigurationLines, APath);
+    { Inlining a real response file would both discard its directives
+      and enable options from inactive branches. Plain generated lists
+      retain the test runner's command-line order. }
+    if HasConfigurationDirectives(ConfigurationLines) then
+    begin
+      AArguments.Add('@' + APath);
+      Exit;
+    end;
     for LineIndex := 0 to ConfigurationLines.Count - 1 do
     begin
       ConfigurationLine := Trim(ConfigurationLines[LineIndex]);
@@ -1070,12 +1080,17 @@ begin
       Arguments.Add('-FE' + ARequest.Outputs.ExecutableDirectory);
     if ARequest.Outputs.UnitDirectory <> '' then
       Arguments.Add('-FU' + ARequest.Outputs.UnitDirectory);
+    { A test expands its configuration inline. Its selected unit directory
+      must come before those paths too. }
+    if AOptions.UnitViewDirectory <> '' then
+      Arguments.Add('-Fu' + AOptions.UnitViewDirectory);
     AddConfigurationArguments(AOptions.ConfigurationFile,
-      AOptions.ArgumentProfile = capPascalSource, Arguments);
+      (AOptions.ArgumentProfile = capPascalSource) and not AOptions.KeepResponseFile, Arguments);
     if AOptions.ArgumentProfile = capPascalSource then
       AddEnvUnitPathParameters(Arguments);
     for PathIndex := 0 to High(ARequest.Inputs.UnitPaths) do
-      if ARequest.Inputs.UnitPaths[PathIndex] <> '' then
+      if (ARequest.Inputs.UnitPaths[PathIndex] <> '')
+         and (ARequest.Inputs.UnitPaths[PathIndex] <> AOptions.UnitViewDirectory) then
         Arguments.Add('-Fu' + ARequest.Inputs.UnitPaths[PathIndex]);
     for PathIndex := 0 to High(ARequest.Inputs.IncludePaths) do
       if ARequest.Inputs.IncludePaths[PathIndex] <> '' then

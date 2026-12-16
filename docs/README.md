@@ -99,6 +99,7 @@ Building, testing, and releasing LWPT itself. Landing page: [`contributor/`](./c
 | [0056](./adr/0056-development-dependencies.md) | Root and workspace test tools share the local graph and stay out of dependent projects. |
 | [0057](./adr/0057-static-documentation-site.md) | Render the canonical Markdown and a local search index on GitHub Pages. |
 | [0058](./adr/0058-package-file-selection.md) | Package authors can exclude files from installed trees. |
+| [0059](./adr/0059-target-qualified-units.md) | Choose Pascal unit siblings by target and preserve compiler-only checkouts. |
 
 ## Spikes
 
