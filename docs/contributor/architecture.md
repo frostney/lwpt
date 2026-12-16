@@ -153,8 +153,12 @@ modules. `ResolveAnalysisScope` recursively resolves each declared workspace,
 assigns every Pascal source to its globally deepest discovered project owner,
 skips hidden and linked walks, and returns stable root-relative ordering.
 Package unit roots and exact build entry sources seed the scope;
-`[analysis].include` adds files and `[analysis].exclude` is the final
-subtraction.
+`[analysis].include` adds files and `[analysis].exclude` removes files for
+both commands. `CommandFiles` applies the selected command's
+[path settings](../user/health.md#limits-for-a-file-or-folder) to that
+ordered set after ownership is settled. The scope carries parsed settings
+from the declaring manifest, so neither command reopens the manifests to
+find thresholds.
 
 `AnalyzePascal` is an RTL-only lexical/structural pass. It strips whitespace and
 comments, retains compiler directives, normalizes case-insensitive tokens, and
@@ -184,7 +188,8 @@ each typed region, verifies candidates with a bidirectional identifier/literal
 mapping, extends them to their maximal forward length, then selects
 non-overlapping groups by descending length and stable coordinates. The command
 owns its `[duplication]` inheritance, thresholds, human report, and versioned
-JSON payload; `[analysis]` remains the only source-scope contract.
+JSON payload. All included files share one corpus even when their
+[minimum token counts](tooling.md#duplication-analysis) differ.
 
 ## Resolver shape
 
