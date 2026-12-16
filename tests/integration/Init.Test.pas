@@ -882,10 +882,28 @@ begin
   Refuse(['init', '--from', 'src/part.pas']);
   WriteRawFileText(Root + '/src/part.pas', 'program ;');
   Refuse(['init', '--from', 'src/part.pas']);
-  WriteRawFileText(Root + '/src/part.pas', '&program name;');
+  WriteRawFileText(Root + '/src/part.pas', '&program Example;');
   Refuse(['init', '--from', 'src/part.pas']);
-  WriteRawFileText(Root + '/src/part.pas', 'program name(input, );');
+  WriteRawFileText(Root + '/src/part.pas', 'program Example(input, );');
   Refuse(['init', '--from', 'src/part.pas']);
+  WriteRawFileText(Root + '/src/part.pas', 'program bitpacked;');
+  Refuse(['init', '--from', 'src/part.pas']);
+  WriteRawFileText(Root + '/src/part.pas', 'program Example.otherwise;');
+  Refuse(['init', '--from', 'src/part.pas']);
+  ForceDirectories(Root + '/' + CFG_FILE);
+  WriteRawFileText(Root + '/' + CFG_FILE + '/main.pas', Original);
+  Refuse(['init', '--from', CFG_FILE + '/main.pas']);
+  Expect<string>(ReadRawFileText(Root + '/' + CFG_FILE + '/main.pas')).ToBe(Original);
+  RecursiveDelete(Root + '/' + CFG_FILE);
+  ForceDirectories(Root + '/' + LOCKFILE);
+  WriteRawFileText(Root + '/' + LOCKFILE + '/main.pas', Original);
+  Refuse(['init', '--from', LOCKFILE + '/main.pas']);
+  Expect<string>(ReadRawFileText(Root + '/' + LOCKFILE + '/main.pas')).ToBe(Original);
+  RecursiveDelete(Root + '/' + LOCKFILE);
+  ForceDirectories(ExpectedExe(Root + '/build/main'));
+  Refuse(['init', '--from', 'src/main.pas']);
+  Expect<Boolean>(DirectoryExists(ExpectedExe(Root + '/build/main'))).ToBe(True);
+  RecursiveDelete(ExpectedExe(Root + '/build/main'));
   Refuse(['init', '--from', 'src/../src/main.pas']);
   Refuse(['init', '--from', Entry]);
   Refuse(['init', '--from', 'build/main.pas']);
@@ -900,6 +918,14 @@ begin
 end;
 
 {$IF defined(INSTALL_TESTING) and defined(UNIX)}
+procedure SaveDuringStaging(const APath: string; const AStage: TLWPTScaffoldStage);
+begin
+  if (AStage <> ssReserved) or (Pos('.init', ExtractFileName(APath)) <> 1) then Exit;
+  if Pos('build/', ReadBinaryFile('.gitignore')) = 0 then
+    raise Exception.Create('editor raced before the ignore update');
+  SaveDuringCheck('.gitignore', ssChecked);
+end;
+
 procedure CompeteForManifest(const APath: string; const AStage: TLWPTScaffoldStage);
 begin
   if (AStage <> ssReserved) or (Pos('.init', ExtractFileName(APath)) <> 1) then Exit;
@@ -958,6 +984,13 @@ begin
   R := RunLwpt(['init', '--from', 'cli.pas'], Root);
   if R.ExitCode <> 0 then Fail(R.Stderr);
 
+  Root := ExtractFileDir(FScratch) + '/from-contextual';
+  ForceDirectories(Root);
+  WriteRawFileText(Root + '/cli.pas',
+    'program Pascal.External.&program(Name, Message); begin end.');
+  R := RunLwpt(['init', '--from', 'cli.pas'], Root);
+  if R.ExitCode <> 0 then Fail(R.Stderr);
+
   {$IF defined(INSTALL_TESTING) and defined(UNIX)}
   Root := ExtractFileDir(FScratch) + '/from-editor';
   ForceDirectories(Root);
@@ -968,7 +1001,7 @@ begin
   try
     SetCurrentDir(Root);
     Refused := False;
-    ScaffoldTestHook := SaveDuringCheck;
+    ScaffoldTestHook := SaveDuringStaging;
     try
       CmdInitFrom('cli.pas');
     except

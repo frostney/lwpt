@@ -51,7 +51,7 @@ procedure TLWPTInitE2E.TestAdoptProgram;
   begin
     Root := CreateScratchRoot('from-program') + '/demo';
     Entry := Root + '/' + ASource;
-    WriteTextFile(Entry, 'program existing; begin WriteLn(''original''); end.');
+    WriteTextFile(Entry, 'program Example.Pascal.External; begin WriteLn(''original''); end.');
     Original := ReadBinaryFile(Entry);
     Run := RunLwpt(['init', '--from', ASource], Root);
     if Run.ExitCode <> 0 then Fail(Run.Stderr);

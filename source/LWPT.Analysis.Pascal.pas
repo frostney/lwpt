@@ -61,6 +61,9 @@ type
     Regions: TLWPTPascalRegionArray;
   end;
 
+{ True only for words reserved across the supported escaped-identifier
+  modes. A token marked ptKeyword may still name a program or parameter. }
+function PascalReservedWord(const AName: string): Boolean;
 { AStrictStrings rejects a quoted string that reaches the end of its line,
   as FPC does for code it compiles. The analyses keep the default: they
   also read inactive conditional branches, where FPC tolerates such
@@ -111,6 +114,32 @@ end;
 function IsIdentifierPart(const ACharacter: Char): Boolean; inline;
 begin
   Result := IsIdentifierStart(ACharacter) or (ACharacter in ['0'..'9']);
+end;
+
+function PascalReservedWord(const AName: string): Boolean;
+const
+  { The words FPC 3.2.2 reserves in every mode that accepts `&` escapes:
+    the keyword:alllanguagemodes entries of compiler/tokens.pas, including
+    those excluded only from the ISO and Extended Pascal modes, which have
+    no `&` escapes. They can only be used escaped, so every unescaped
+    occurrence is syntax, not a use. Mode-dependent (class, try, property,
+    ...) and context-sensitive (inline, on, out, operator) words are
+    deliberately absent. }
+  ReservedWords: array[0..53] of string = (
+    'do', 'if', 'in', 'of', 'or', 'to', 'and', 'asm', 'div', 'end', 'for',
+    'mod', 'nil', 'not', 'set', 'shl', 'shr', 'var', 'xor', 'case', 'else',
+    'file', 'goto', 'then', 'type', 'unit', 'uses', 'with', 'array', 'begin',
+    'const', 'label', 'until', 'while', 'downto', 'object', 'packed',
+    'record', 'repeat', 'string', 'exports', 'library', 'program',
+    'function', 'bitpacked', 'inherited', 'interface', 'otherwise',
+    'procedure', 'threadvar', 'destructor', 'constructor', 'implementation',
+    'resourcestring');
+var
+  WordIndex: Integer;
+begin
+  for WordIndex := Low(ReservedWords) to High(ReservedWords) do
+    if SameText(AName, ReservedWords[WordIndex]) then Exit(True);
+  Result := False;
 end;
 
 function IsKeyword(const AValue: string): Boolean;

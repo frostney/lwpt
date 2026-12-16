@@ -546,7 +546,7 @@ end;
 procedure TLWPTScaffoldFiles.CommitNewManifest(const AName, AText: string);
 {$IFDEF MSWINDOWS}
 type
-  TFileRename = record
+  TLWPTFileRename = record
     ReplaceIfExists: DWORD;
     RootDirectory: THandle;
     NameLength: DWORD;
@@ -561,7 +561,7 @@ var
   Parent: cint;
   {$ENDIF}
   {$IFDEF MSWINDOWS}
-  Info: TFileRename;
+  Info: TLWPTFileRename;
   Native: UnicodeString;
   {$ENDIF}
 begin

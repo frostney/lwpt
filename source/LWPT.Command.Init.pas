@@ -356,7 +356,9 @@ var
 
   procedure Identifier;
   begin
-    if (i >= Length(Tokens)) or (Tokens[i].Kind <> ptIdentifier) then Reject;
+    if (i >= Length(Tokens)) or not (Tokens[i].Kind in [ptIdentifier, ptKeyword])
+       or ((AContents[Tokens[i].Offset + 1] <> '&')
+         and PascalReservedWord(Tokens[i].Text)) then Reject;
     Advance;
   end;
 
@@ -397,6 +399,28 @@ begin
     Entry, ASource, DEFAULT_BUILD_DIR + '/' + Entry);
 end;
 
+procedure CheckProgramDestinations(const AEntry: TLWPTBuildEntry);
+var
+  Executable: string;
+
+  procedure RequireFilePath(const APath: string);
+  begin
+    if DirectoryExists(APath) then
+      raise EManifestError.CreateFmt(
+        '--from needs a file at "%s", which is already a directory', [APath]);
+  end;
+
+begin
+  RequireFilePath(CFG_FILE);
+  RequireFilePath(LOCKFILE);
+  Executable := AEntry.Output;
+  { The generated entry uses the host compiler and a suffix-free name. }
+  {$IFDEF MSWINDOWS}
+  Executable := Executable + '.exe';
+  {$ENDIF}
+  RequireFilePath(Executable);
+end;
+
 procedure AdoptExistingProject(const ACWD, ASource: string);
 var
   Man: TManifest;
@@ -435,6 +459,7 @@ begin
           [DEFAULT_BUILD_DIR]);
       if DirectoryExists(DEFAULT_BUILD_DIR) then
         Files.EnsureDirectory(DEFAULT_BUILD_DIR);
+      CheckProgramDestinations(Man.BuildEntries[0]);
     end
     else
     begin
