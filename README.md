@@ -14,12 +14,14 @@ lwpt remove    remove dependencies from lwpt.toml + prune their modules
 lwpt outdated  compare locked git-host deps to advertised tags   [--json]
 lwpt update    bump constraints + reinstall newer git-host deps   [name ...]
 lwpt build     compile manifest build entries   [--mode dev|release] [--clean] [--jobs N]
+lwpt build --list   inspect entries and prerequisites before setup   [--json]
 lwpt format    format identifiers and whitespace   [--check]
 lwpt duplication report manifest-scoped Pascal token clones   [--json]
 lwpt test      discover, compile and run *.Test.pas files   [--jobs N] [--bail N]
+lwpt test --list    inspect selected test programs before setup   [--json]
 lwpt repair    recover project and shared-cache residue, and upgrade a v3 lockfile to v4
 lwpt registry  run a self-hosted registry origin or verified mirror, or publish to one   <init|sync|verify|rotate-key|publish|issue-token|revoke-token|serve>
-lwpt run       invoke a user-declared run task (or alias a subcommand)
+lwpt run       list tasks and aliases, or invoke one by name
 lwpt health    report Pascal complexity and optional Git hotspots   [--json] [--hotspots]
 lwpt agents    write/verify the agent-facing command reference in AGENTS.md   [--check]
 ```

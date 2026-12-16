@@ -125,7 +125,12 @@ type
   TVersionKind = (vkNone, vkSemverRange, vkSemverExact,
                   vkCommitSha, vkLiteralTag);
 
+  { Origin belongs to the declaration, not the package identity. A virtual
+    workspace entry has no authored section to edit. }
+  TLWPTDependencySection = (dsUnspecified, dsDependencies);
+
   TDependency = record
+    DeclaredIn  : TLWPTDependencySection;
     Name        : string;
     SrcOriginal : string;        { the manifest's source string, verbatim
                                    (e.g. "gitlab:org/repo", "../c") }
@@ -336,6 +341,7 @@ function  DefaultRegistryAlias(const AMan: TManifest;
   default), or an actionable EManifestError. }
 function  RegistryAliasFor(const AMan: TManifest;
   const ADep: TDependency): string;
+function DeclaredOutputBase(const AEntry: TLWPTBuildEntry): string;
 function  ParseManifestContent(const APath, AContent: string;
   AIsRoot: Boolean): TManifest;
 function  LoadManifest(const APath: string): TManifest; overload;
@@ -356,6 +362,12 @@ uses
   OrderedStringMap,
   Platform,
   Semver;
+
+function DeclaredOutputBase(const AEntry: TLWPTBuildEntry): string;
+begin
+  Result := AEntry.Output;
+  if Result = '' then Result := ChangeFileExt(AEntry.Source, '');
+end;
 
 function SourceKindToStr(K: TSourceKind): string;
 begin
@@ -1112,6 +1124,8 @@ end;
   Syntax: single {ident} braces; doubled {{ }} escapes to a literal { }.
   Unknown placeholder name is a manifest-load error with the field path,
   the unknown name, and the available namespace listed in the message.
+  In a task argument use its index and position instead of quoting any
+  part of the private value (ADR-0055).
   =========================================================================== }
 type
   { Placeholder namespace (ADR-0012, revised by ADR-0013):
@@ -1165,7 +1179,8 @@ begin
 end;
 
 function ExpandPlaceholders(const AInput: string;
-  const ACtx: TPlaceholderCtx; const AFieldPath: string): string;
+  const ACtx: TPlaceholderCtx; const AFieldPath: string;
+  const APrivateValue: Boolean = False): string;
 var
   i, n: Integer;
   Key, Value, Buf: string;
@@ -1193,12 +1208,15 @@ begin
       CloseIdx := PosEx('}', AInput, i + 1);
       if CloseIdx = 0 then
         raise EManifestError.CreateFmt(
-          '%s: unterminated placeholder near position %d in "%s". '
-          + 'Use {{ to escape a literal "{".',
-          [AFieldPath, i, AInput]);
+          '%s: unterminated placeholder near position %d. '
+          + 'Use {{ to escape a literal "{".', [AFieldPath, i]);
       Key := Copy(AInput, i + 1, CloseIdx - i - 1);
       if not ResolvePlaceholder(Key, ACtx, Value) then
       begin
+        if APrivateValue then
+          raise EManifestError.CreateFmt(
+            '%s: unknown placeholder near position %d. Available here: %s.',
+            [AFieldPath, i, PlaceholderNamespace(ACtx)]);
         if (not ACtx.HasItemName)
            and (Copy(Key, 1, 5) = 'item.') then
           raise EManifestError.CreateFmt(
@@ -1223,11 +1241,13 @@ begin
 end;
 
 procedure ExpandStringArray(var A: array of string;
-  const ACtx: TPlaceholderCtx; const AFieldPath: string);
+  const ACtx: TPlaceholderCtx; const AFieldPath: string;
+  const APrivateValue: Boolean = False);
 var i: Integer;
 begin
   for i := 0 to High(A) do
-    A[i] := ExpandPlaceholders(A[i], ACtx, AFieldPath + '[' + IntToStr(i) + ']');
+    A[i] := ExpandPlaceholders(A[i], ACtx,
+      AFieldPath + '[' + IntToStr(i) + ']', APrivateValue);
 end;
 
 procedure ExpandHookArray(var AHooks: THookArray;
@@ -1243,7 +1263,7 @@ begin
       AHooks[i].Runnable.Command, ACtx, HookPath + '.command');
     AHooks[i].Output := ExpandPlaceholders(AHooks[i].Output, ACtx,
       HookPath + '.output');
-    ExpandStringArray(AHooks[i].Runnable.Args, ACtx, HookPath + '.args');
+    ExpandStringArray(AHooks[i].Runnable.Args, ACtx, HookPath + '.args', True);
     ExpandStringArray(AHooks[i].Inputs, ACtx, HookPath + '.inputs');
   end;
 end;
@@ -1684,10 +1704,33 @@ begin
   AEntry.Target.Environment := TomlStr(ANode, 'environment', '');
 end;
 
+procedure ReadDependencySection(const ANode: TTOMLNode;
+  const ASection: TLWPTDependencySection; var AManifest: TManifest);
+var
+  Pair: TTOMLNodeMap.TKeyValuePair;
+  Dep: TDependency;
+  i: Integer;
+begin
+  if not TomlIsTable(ANode) then Exit;
+  for Pair in ANode.Children do
+  begin
+    Dep := Default(TDependency);
+    Dep.Name := Pair.Key;
+    Dep.DeclaredIn := ASection;
+    if TomlIsString(Pair.Value) then
+      ParseBareDepString(Pair.Value.ScalarText, AManifest.CustomSources, Dep)
+    else if TomlIsTable(Pair.Value) then
+      ParseTableDep(Pair.Value, AManifest.CustomSources, Dep);
+    i := Length(AManifest.Deps);
+    SetLength(AManifest.Deps, i + 1);
+    AManifest.Deps[i] := Dep;
+  end;
+end;
+
 function ParseManifestContent(const APath, AContent: string;
   AIsRoot: Boolean): TManifest;
 var
-  Root, Deps, DepNode, ArrNode : TTOMLNode;
+  Root, ArrNode : TTOMLNode;
   BuildNode, EntryNode, VerNode   : TTOMLNode;
   LwptCfgNode, FmtNode, SortUsesNode, AnalysisNode, HealthNode, DuplicationNode,
     MinimumTokensNode, MaximumPercentNode, TestNode, BailNode,
@@ -1727,7 +1770,16 @@ begin
   Parser := TTOMLParser.Create;
   Root := nil;
   try
-    Root := Parser.ParseDocument(AContent);
+    try
+      Root := Parser.ParseDocument(AContent);
+    except
+      { Parse errors can include complete bare argument values. The
+        parser has no safe field or offset until parsing succeeds. }
+      on ETOMLLimitError do raise;
+      on ETOMLParseError do
+        raise EManifestError.CreateFmt(
+          'invalid TOML in "%s". Check quoting and table syntax.', [APath]);
+    end;
   finally
     Parser.Free;
   end;
@@ -1840,21 +1892,7 @@ begin
       source/repo/ref
       keys with source = "github|gitlab|...") is hard-errored with
       a migration hint. }
-    Deps := TomlGet(Root, 'dependencies');
-    if TomlIsTable(Deps) then
-      for Pair in Deps.Children do
-      begin
-        DepNode := Pair.Value;
-        D := Default(TDependency);
-        D.Name := Pair.Key;
-        if TomlIsString(DepNode) then
-          ParseBareDepString(DepNode.ScalarText, Result.CustomSources, D)
-        else if TomlIsTable(DepNode) then
-          ParseTableDep(DepNode, Result.CustomSources, D);
-        j := Length(Result.Deps);
-        SetLength(Result.Deps, j + 1);
-        Result.Deps[j] := D;
-      end;
+    ReadDependencySection(TomlGet(Root, 'dependencies'), dsDependencies, Result);
     { Root registry dependencies must name a declared registry now; members
       and packages are resolved through the root during installation. }
     if AIsRoot then
