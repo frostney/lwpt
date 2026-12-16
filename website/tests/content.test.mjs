@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { commands, rendered, readPage, renderPage, resolveLink, repo } from '../scripts/content.mjs'
+import { commands, decisionIndex, headingLookup, rendered, readPage, renderPage, resolveLink, repo } from '../scripts/content.mjs'
 
 const file = 'docs/user/guide.md'
 const files = new Set([file, 'docs/README.md', 'docs/adr/0001-example.md',
@@ -42,4 +42,29 @@ test('GitHub Markdown renders as inert HTML and keeps code examples literal', ()
   assert.match(html, /<pre tabindex="0">/)
   assert.match(html, /1 &lt; 2|1 &#x3C; 2/)
   assert.doesNotMatch(html, /<script/)
+})
+
+test('repository Markdown anchors are checked once per referenced file', () => {
+  let count = 0
+  const lookup = headingLookup(name => {
+    assert.equal(name, 'VISION.md')
+    count++
+    return '# Design goals\n\n## One tool\n'
+  })
+  const target = '../../VISION.md'
+  assert.equal(resolveLink(file, target + '#one-tool', files, pages, false, lookup),
+    repo + '/blob/main/VISION.md#one-tool')
+  assert.throws(() => resolveLink(file, target + '#old-heading', files, pages, false, lookup),
+    /missing heading/)
+  assert.equal(count, 1)
+})
+
+test('index labels preserve literal punctuation, placeholders and decision numbers', () => {
+  const path = 'docs/adr/0001-example.md'
+  const decision = readPage(path, '# `[generated]` and `[build]` in `packages/<name>/`')
+  const decisions = new Map([[path, decision]])
+  const index = renderPage(decisionIndex(decisions), files, decisions)
+  assert.equal(decision.label, '0001 · [generated] and [build] in packages/<name>/')
+  assert.ok(index.content.includes(decision.label))
+  assert.ok(index.html.includes('/lwpt/docs/adr/0001-example/'))
 })

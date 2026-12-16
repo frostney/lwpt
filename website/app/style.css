@@ -68,6 +68,7 @@
 .landing :is(.start,footer) a { color: var(--accent); text-underline-offset: .25em; text-decoration: underline; }
 .sample { border-radius: .65rem; padding: clamp(1.6rem, 3vw, 2.4rem); background: #063542; color: #f4fffa; }
 .sample .label, .landing .sample a { color: #9ff3dc; }
+.landing .sample a:focus-visible { outline-color: currentColor; }
 .sample pre { margin: 1.45rem 0; font-size: clamp(1rem, 1.5vw, 1.3rem); line-height: 1.7; }
 .landing .principles { display: grid; grid-template-columns: repeat(4,1fr); gap: 2.5rem; }
 .landing .principles h2 { font-size: 1.35rem; letter-spacing: -.017em; }

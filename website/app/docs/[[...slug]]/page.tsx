@@ -1,5 +1,6 @@
 import { notFound } from 'next/navigation'
 import { DocsPage, DocsBody } from 'fumadocs-ui/layouts/docs/page'
+import site, { images } from '../../branding'
 import pages from '../../../generated/pages.json'
 
 type Props = { params: Promise<{ slug?: string[] }> }
@@ -14,7 +15,11 @@ export function generateStaticParams() {
 }
 
 export async function generateMetadata({ params }: Props) {
-  return { title: getPage((await params).slug).title }
+  const { title, description } = getPage((await params).slug)
+  return {
+    title, description, openGraph: { title, description, images },
+    robots: title === 'Moved' ? { index: false, follow: true } : undefined,
+  }
 }
 
 export default async function Page({ params }: Props) {
@@ -24,7 +29,7 @@ export default async function Page({ params }: Props) {
       <div className="markdown" dangerouslySetInnerHTML={{ __html: page.html }} />
     </DocsBody>
     {page.file !== 'docs/adr/README.md' &&
-      <a className="text-sm text-fd-muted-foreground underline" href={'https://github.com/frostney/lwpt/blob/main/' + page.file}>
+      <a className="text-sm text-fd-muted-foreground underline" href={site.repo + '/blob/main/' + page.file}>
         Read the Markdown on GitHub
       </a>}
   </DocsPage>

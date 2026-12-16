@@ -1,14 +1,14 @@
 # Publish one documentation tree on GitHub Pages
 
+## Executive Summary
+
+- [The website](https://frostney.github.io/lwpt/) renders the Markdown that contributors already maintain.
+- Each pull request checks links. Site changes also build the static export.
+- The site follows `main`. Installed help and release notes describe a particular version.
+
 ## Status
 
 Implemented for [#90](https://github.com/frostney/lwpt/issues/90).
-
-## Executive Summary
-
-[The website](https://frostney.github.io/lwpt/) renders the Markdown that
-contributors already maintain. The site follows `main`. The installed
-tool's help and release notes describe a particular version.
 
 ## Context
 

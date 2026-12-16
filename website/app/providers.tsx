@@ -1,5 +1,6 @@
 'use client'
 
+import site from './branding'
 import { useStaticSearch } from 'fumadocs-core/search/client'
 import { RootProvider } from 'fumadocs-ui/provider/next'
 import { SearchDialog, SearchDialogClose, SearchDialogContent, SearchDialogHeader,
@@ -7,14 +8,18 @@ import { SearchDialog, SearchDialogClose, SearchDialogContent, SearchDialogHeade
   type SearchDialogProps } from 'fumadocs-ui/components/dialog/search'
 
 function Search(props: Pick<SearchDialogProps, 'open' | 'onOpenChange'>) {
-  const search = useStaticSearch({ from: '/lwpt/assets/search.json' })
+  const search = useStaticSearch({ from: site.base + '/assets/search.json' })
   return <SearchDialog {...props} {...search}>
     <SearchDialogOverlay />
     <SearchDialogContent>
       <SearchDialogHeader>
         <SearchDialogIcon /><SearchDialogInput /><SearchDialogClose />
       </SearchDialogHeader>
-      <SearchDialogList />
+      {search.error ? <div role="alert" className="p-4">
+        Search could not load. <button className="underline" onClick={() => window.location.reload()}>
+          Reload the page
+        </button>
+      </div> : <SearchDialogList />}
     </SearchDialogContent>
   </SearchDialog>
 }

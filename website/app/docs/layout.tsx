@@ -1,9 +1,10 @@
 import { DocsLayout } from 'fumadocs-ui/layouts/docs'
 import type { Root, Node, Item } from 'fumadocs-core/page-tree'
+import site from '../branding'
 import pages from '../../generated/pages.json'
 
 const labels: Record<string, string> = {
-  user: 'Using LWPT', contributor: 'Contributing', adr: 'Architecture decisions',
+  user: 'Using ' + site.project, contributor: 'Contributing', adr: 'Architecture decisions',
 }
 
 function navigation(folder: string): Node[] {
@@ -17,8 +18,7 @@ function navigation(folder: string): Node[] {
       groups.add(name.split('/')[0])
       continue
     }
-    const label = folder === 'docs/adr/' ? name.slice(0, 4) + ' · ' + page.title : page.title
-    const item: Item = { type: 'page', url: page.url, name: label }
+    const item: Item = { type: 'page', url: page.url, name: page.label }
     if (name === 'README.md') index.push({ ...item, name: 'Overview' })
     else entries.push(item)
   }
@@ -29,11 +29,11 @@ function navigation(folder: string): Node[] {
   }))]
 }
 
-const tree: Root = { name: 'LWPT', children: navigation('docs/') }
+const tree: Root = { name: site.project, children: navigation('docs/') }
 
 export default function Layout({ children }: { children: React.ReactNode }) {
-  return <DocsLayout tree={tree} githubUrl="https://github.com/frostney/lwpt"
-    nav={{ title: <><img src="/lwpt/assets/icon.png" alt="" width={30} height={30} /> LWPT</> }}>
+  return <DocsLayout tree={tree} githubUrl={site.repo}
+    nav={{ title: <><img src={site.base + '/assets/icon.png'} alt="" width={30} height={30} /> {site.project}</> }}>
     {children}
   </DocsLayout>
 }

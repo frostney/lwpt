@@ -1,8 +1,7 @@
 import { load } from 'cheerio'
 import { existsSync, readFileSync, statSync } from 'node:fs'
-import { base } from './content.mjs'
+import { base, origin, site } from './content.mjs'
 
-const origin = 'https://frostney.github.io'
 const docs = JSON.parse(readFileSync('generated/pages.json'))
 const routes = ['/', '/404.html', ...docs.map(page => page.url)]
 const pages = new Map()
@@ -14,6 +13,22 @@ for (const route of routes) {
   const ids = new Set($('[id]').map((_, el) => $(el).attr('id')).get())
   pages.set(base + route, ids)
   if (!$('h1').length) errors.push(`${route} has no page heading`)
+  const doc = docs.find(p => p.url === route)
+  if (doc) {
+    if ($('meta[name=description]').attr('content') !== doc.description ||
+        $('meta[property="og:description"]').attr('content') !== doc.description)
+      errors.push(`${route} lacks a page-specific description`)
+    if (doc.title === 'Moved' && !$('meta[name=robots]').attr('content')?.includes('noindex'))
+      errors.push(`${route} is an indexable pointer`)
+  }
+  if (route === '/') {
+    const srcset = $('.hero-mark img').attr('srcset') ?? ''
+    for (const width of site.markWidths) {
+      const url = `${base}/assets/mark-${width}.webp`
+      if (!srcset.includes(`${url} ${width}w`)) errors.push(`Missing size ${width} on landing page`)
+      links.push([route, url])
+    }
+  }
   $('a[href],link[href],img[src],script[src]').each((_, el) => {
     const href = $(el).attr('href') ?? $(el).attr('src')
     links.push([route, href])

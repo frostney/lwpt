@@ -1,13 +1,14 @@
 import type { Metadata } from 'next'
 import Providers from './providers'
+import site, { title, images } from './branding'
 import './style.css'
 
 export const metadata: Metadata = {
-  title: { default: 'LWPT · Lightweight Pascal toolkit', template: '%s · LWPT' },
+  title: { default: title, template: '%s · ' + site.project },
   description: 'Build, test and manage dependencies for FreePascal and Delphi projects with one command-line tool.',
-  metadataBase: new URL('https://frostney.github.io'),
-  icons: { icon: '/lwpt/assets/icon.png' },
-  openGraph: { images: [{ url: '/lwpt/assets/social.png', width: 1200, height: 630, alt: 'LWPT · Lightweight Pascal toolkit' }] },
+  metadataBase: new URL(site.origin),
+  icons: { icon: site.base + '/assets/icon.png' },
+  openGraph: { images },
 }
 
 export default function Layout({ children }: { children: React.ReactNode }) {
