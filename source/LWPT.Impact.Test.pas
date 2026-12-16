@@ -116,7 +116,9 @@ begin
   Events := Default(TLWPTChanges);
   AddChange(Events, ckModified, 'config/V2/data.cfg');
   SetLength(Graphs, 2);
-  Graphs[0].Inputs.CompilerInputs := ['config/**/*.cfg'];
+  Impact := AnalyzeImpact(Default(TManifest), Graphs, Events, ['config/**/*.cfg']);
+  Expect<string>(Impact.Items[1].Run.Reason).ToBe('extra input');
+  Graphs[0].Inputs.CompilerInputs := ['config/v2'];
   Impact := AnalyzeImpact(Default(TManifest), Graphs, Events, nil);
   Expect<string>(Impact.Items[1].Run.Reason).ToBe('compiler profile input');
   Graphs[0].Inputs.CompilerInputs := nil;

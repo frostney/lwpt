@@ -33,6 +33,7 @@ uses
 function  NormalisedExitCode(const AProcess: TProcess): Integer;
 function  IsAbsoluteFilesystemPath(const APath: string): Boolean;
 function  PatternHasGlob(const APattern: string): Boolean;
+function  StaticGlobPrefix(const APattern: string): string;
 function  ResolveProjectPath(const AProjectRoot, APath: string): string;
 function  ResolveRunnableCommand(const AProjectRoot,
   ACommand: string): string;

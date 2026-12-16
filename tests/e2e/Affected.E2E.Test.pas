@@ -4,6 +4,11 @@ program Affected.E2E.Test;
 {$mode delphi}{$H+}
 
 uses
+  {$IFDEF UNIX}
+  BaseUnix,
+  {$ELSE}
+  Windows,
+  {$ENDIF}
   SysUtils,
 
   fpjson,
@@ -225,6 +230,22 @@ var
   Text: string;
 begin
   InitGitFixture(FRoot);
+  Put(FTool + '.toml', PackageHeader + '[build]'#10
+    + 'app = { source = "main.pas", flags = ["-Fu../libs/*/units"] }'#10);
+  RunGit(['add', '.']);
+  RunGit(['commit', '-qm', 'external paths']);
+  Text := Query(['affected', '--base', 'HEAD', '--json']);
+  Expect<Boolean>(Pos('search outside the Git diff', Text) > 0).ToBe(True);
+  Put(FTool + '.toml', PackageHeader + BuildHeader + '[prebuild]'#10
+    + 'pack = { command = "../pack", inputs = ["api.txt"], output = "bundle" }'#10);
+  RunGit(['commit', '-qam', 'external command']);
+  Text := Query(['affected', '--base', 'HEAD', '--json']);
+  Expect<Boolean>(Pos('hook outside the Git diff', Text) > 0).ToBe(True);
+  Put(FTool + '.toml', PackageHeader + BuildHeader);
+  Put('other.pas', 'program Other; {unterminated');
+  RunGit(['commit', '-qam', 'broken source']);
+  Text := Query(['affected', '--base', 'HEAD', '--json']);
+  Expect<Boolean>(Pos('unable to bound compiler inputs', Text) > 0).ToBe(True);
   Put('other.pas', 'program Other; {$I missing.inc} begin end.');
   RunGit(['add', '.']);
   RunGit(['commit', '-qm', 'initial']);
@@ -355,14 +376,49 @@ begin
   Expect<Boolean>(Pos('hook input', Text) > 0).ToBe(True);
   Text := Query(['affected', '--changed', 'tools/pack', '--json']);
   Expect<Boolean>(Pos('hook command', Text) > 0).ToBe(True);
+  {$IFDEF UNIX}
+  { The query requests native path separators. A backslash in a literal
+    profile input belongs to the name even if globs treat it as a slash. }
+  Put(FTool + '.toml', PackageHeader + '[compiler]'#10'default = "tool"'#10
+    + '[compiler.profiles.tool]'#10'driver = "custom"'#10
+    + 'command = "missing-compiler"'#10'inputs = [''tools/a\b.txt'']'#10 + BuildHeader);
+  Text := Query(['affected', '--changed', 'tools/a\b.txt', '--json']);
+  Expect<Boolean>(Pos('compiler profile input', Text) > 0).ToBe(True);
+  {$ENDIF}
 end;
+
+{$IFDEF MSWINDOWS}
+function LinkFixture(ANew, AExisting: PWideChar; AReserved: Pointer): BOOL;
+  stdcall; external 'kernel32' name 'CreateHardLinkW';
+{$ENDIF}
 
 procedure TLWPTAffectedTests.PathAliases;
 var
   Doc: TJSONData;
 begin
+  {$IFDEF UNIX}
+  if FpLink(PChar(FRoot + '/src/sentinel.inc'), PChar(FRoot + '/backup.inc')) <> 0 then
+  {$ELSE}
+  if not LinkFixture(PWideChar(UnicodeString(FRoot + '/backup.inc')),
+    PWideChar(UnicodeString(FRoot + '/src/sentinel.inc')), nil) then
+  {$ENDIF}
+    Fail('could not create hard link');
+  Doc := GetJSON(Query(['affected', '--changed', 'backup.inc', '--json']));
+  try
+    Expect<Integer>(Doc.GetPath('readers').Count).ToBe(1);
+    Expect<Integer>(Doc.GetPath('targets').Count).ToBe(3);
+  finally
+    Doc.Free;
+  end;
+  Expect<Boolean>(DeleteFile(FRoot + '/backup.inc')).ToBe(True);
   Put('real/sub/value.inc', '');
   CreateDirectoryAlias(FRoot + '/real', FRoot + '/alias');
+  Put(FTool + '.toml', PackageHeader + BuildHeader + '[prebuild]'#10
+    + 'pack = { command = "tools/pack", inputs = ["alias/sub/*.inc"], '
+    + 'output = "bundle" }'#10);
+  Expect<Boolean>(Pos('filesystem alias in hook', Query(['affected', '--changed',
+    'real/sub/value.inc', '--json'])) > 0).ToBe(True);
+  Put(FTool + '.toml', PackageHeader + BuildHeader);
   Put('main.pas', 'program Main; {$I alias/sub/value.inc} begin end.');
   Doc := GetJSON(Query(['affected', '--changed', 'real/sub/value.inc', '--json']));
   try
@@ -438,6 +494,12 @@ begin
   Expect<Boolean>(Pos('possible change in search order', Text) > 0).ToBe(True);
   Expect<Boolean>(DeleteFile(FRoot + '/second/Greeting.Unix.pas')).ToBe(True);
   Text := Query(['affected', '--deleted', 'second/Greeting.Unix.pas', '--json']);
+  Expect<Boolean>(Pos('possible change in search order', Text) > 0).ToBe(True);
+  Put('first/Greeting.Unix.pas', 'unit Greeting; interface implementation end.');
+  Text := Query(['affected', '--added', 'first/Greeting.pas', '--json']);
+  Expect<Boolean>(Pos('possible change in search order', Text) > 0).ToBe(True);
+  Expect<Boolean>(DeleteFile(FRoot + '/first/Greeting.pas')).ToBe(True);
+  Text := Query(['affected', '--deleted', 'first/Greeting.pas', '--json']);
   Expect<Boolean>(Pos('possible change in search order', Text) > 0).ToBe(True);
 end;
 

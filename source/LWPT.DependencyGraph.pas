@@ -135,6 +135,7 @@ var
 begin
   Root := ExcludeTrailingPathDelimiter(GetCurrentDir);
   Path := ExcludeTrailingPathDelimiter(ExpandFileName(APath));
+  if HasMultipleFileLinks(Path) then Exit(True);
   while (Path <> '') and (Path <> Root) do
   begin
     if IsDirSymlinkOrJunction(Path) then Exit(True);
@@ -473,6 +474,7 @@ begin
   except
     on E: ELWPTPascalAnalysisError do
     begin
+      FGraph.TraceFailed := True;
       Warn(E.Message);
       Exit;
     end;
@@ -489,6 +491,8 @@ var
   Next: Integer;
 begin
   FGraph.Inputs := AInputs;
+  if AInputs.View.Search.DynamicLink then
+    Warn('dynamic link search path');
   if AInputs.View.Search.DynamicInclude <> '' then
     Warn('dynamic include search path');
   if AInputs.View.Search.DynamicUnit <> '' then
@@ -509,6 +513,7 @@ begin
   for Path in FUnits do InspectAlias(Path);
   for Path in FIncludes do InspectAlias(Path);
   for Path in AInputs.ForwardingPaths do InspectAlias(Path);
+  for Path in AInputs.View.Search.WildcardRoots do InspectAlias(Path);
   FCurrent := -1;
   Enqueue(AInputs.EntryPath, False, False);
   Next := 0;

@@ -51,6 +51,11 @@ begin
     end;
     P.Environment.Add('GIT_CONFIG_NOSYSTEM=1');
     P.Environment.Add('GIT_CONFIG_GLOBAL=' + ARoot + '/.git/empty-global');
+    { Even with no global configuration Git reads the user's default
+      excludes file unless core.excludesFile is set explicitly. }
+    P.Environment.Add('GIT_CONFIG_COUNT=1');
+    P.Environment.Add('GIT_CONFIG_KEY_0=core.excludesFile');
+    P.Environment.Add('GIT_CONFIG_VALUE_0=' + ARoot + '/.git/empty-excludes');
     P.Environment.Add('GIT_TERMINAL_PROMPT=0');
     for Item in AExtra do P.Environment.Values[Copy(Item, 1, Pos('=', Item) - 1)] :=
       Copy(Item, Pos('=', Item) + 1, MaxInt);

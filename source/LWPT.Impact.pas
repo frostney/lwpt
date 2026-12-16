@@ -91,6 +91,82 @@ begin
     or MatchPathGlob(LowerCase(APath), LowerCase(Pattern));
 end;
 
+function SelectedHooks(const AManifest: TManifest;
+  const AGraphs: TLWPTDependencyGraphs): THookArray;
+var
+  HasBuild, HasTest: Boolean;
+  Graph: TLWPTDependencyGraph;
+  Entry: TLWPTBuildEntry;
+
+  procedure Both(const APre, APost: THookArray);
+  var
+    Hook: THook;
+    I: Integer;
+  begin
+    I := Length(Result);
+    SetLength(Result, I + Length(APre) + Length(APost));
+    for Hook in APre do
+    begin
+      Result[I] := Hook;
+      Inc(I);
+    end;
+    for Hook in APost do
+    begin
+      Result[I] := Hook;
+      Inc(I);
+    end;
+  end;
+
+begin
+  Result := nil;
+  HasBuild := False;
+  HasTest := False;
+  for Graph in AGraphs do
+    if Graph.Inputs.Kind = 'test' then HasTest := True
+    else if Graph.Inputs.Kind = 'build' then
+    begin
+      HasBuild := True;
+      for Entry in AManifest.BuildEntries do
+        if SameText(Entry.Name, Graph.Inputs.Name) then
+        begin
+          Both(Entry.PreBuild, Entry.PostBuild);
+          Break;
+        end;
+    end;
+  if HasBuild then Both(AManifest.PreBuild, AManifest.PostBuild);
+  if HasTest then Both(AManifest.PreTest, AManifest.PostTest);
+end;
+
+function HookScope(const AHooks: THookArray; const AFromGit: Boolean): string;
+var
+  Hook: THook;
+  Pattern: string;
+
+  function OutsideScope(const APath: string): string;
+  begin
+    Result := '';
+    if APath = '' then Exit;
+    if HasPathAlias(APath) then Exit('filesystem alias in hook');
+    if AFromGit and Outside(DependencyPath(APath)) then
+      Exit('hook outside the Git diff');
+  end;
+
+begin
+  Result := '';
+  for Hook in AHooks do
+  begin
+    Result := OutsideScope(Hook.Runnable.Command);
+    if Result <> '' then Exit;
+    Result := OutsideScope(Hook.Output);
+    if Result <> '' then Exit;
+    for Pattern in Hook.Inputs do
+    begin
+      Result := OutsideScope(StaticGlobPrefix(CanonicalPathGlob(Pattern)));
+      if Result <> '' then Exit;
+    end;
+  end;
+end;
+
 function AffectsHook(const AHooks: THookArray; const APath: string): string;
 var
   Hook: THook;
@@ -101,7 +177,7 @@ begin
     if (Length(Hook.Inputs) = 0) or (Hook.Output = '') then
       Exit('hook inputs are unbounded');
     if SameText(DependencyPath(Hook.Output), APath) then Exit('generated output');
-    if Matches(APath, Hook.Runnable.Command) then Exit('hook command');
+    if SameText(APath, DependencyPath(Hook.Runnable.Command)) then Exit('hook command');
     for Pattern in Hook.Inputs do
     begin
       if PatternHasGlob(Pattern) and (Pos('/../', '/' + CanonicalPathGlob(Pattern)
@@ -146,32 +222,15 @@ begin
   Result := '';
 end;
 
-function GraphInput(const AManifest: TManifest; const AGraph: TLWPTDependencyGraph;
-  const APath: string): string;
+function GraphInput(const AGraph: TLWPTDependencyGraph; const APath: string): string;
 var
-  Pattern: string;
-  Entry: TLWPTBuildEntry;
+  Name: string;
 begin
   if Listed(APath, AGraph.Inputs.Configurations) then Exit('compiler configuration');
   if Listed(APath, AGraph.Inputs.Generated) then Exit('generated output');
-  for Pattern in AGraph.Inputs.CompilerInputs do
-    if Matches(APath, Pattern) then Exit('compiler profile input');
-  if AGraph.Inputs.Kind = 'test' then
-  begin
-    Result := AffectsHook(AManifest.PreTest, APath);
-    if Result = '' then Result := AffectsHook(AManifest.PostTest, APath);
-    Exit;
-  end;
-  Result := AffectsHook(AManifest.PreBuild, APath);
-  if Result = '' then Result := AffectsHook(AManifest.PostBuild, APath);
-  if (Result <> '') or (AGraph.Inputs.Kind <> 'build') then Exit;
-  for Entry in AManifest.BuildEntries do
-    if SameText(Entry.Name, AGraph.Inputs.Name) then
-    begin
-      Result := AffectsHook(Entry.PreBuild, APath);
-      if Result = '' then Result := AffectsHook(Entry.PostBuild, APath);
-      Exit;
-    end;
+  for Name in AGraph.Inputs.CompilerInputs do
+    if Within(APath, Name) then Exit('compiler profile input');
+  Result := '';
 end;
 
 function CanShadow(const AGraph: TLWPTDependencyGraph; const APath: string;
@@ -183,7 +242,7 @@ var
 begin
   { The previous expansion can include directories that no longer
     exist. The current graph cannot rule out a lost search candidate. }
-  if AStructural and AGraph.Inputs.View.Search.Wildcard then Exit(True);
+  if AStructural and (Length(AGraph.Inputs.View.Search.WildcardRoots) > 0) then Exit(True);
   Directory := ExtractFileDir(APath);
   if Directory = '' then Directory := '.';
   Name := ExtractFileName(APath);
@@ -207,7 +266,7 @@ begin
         matching Pascal file. }
       { Adding or removing a sibling anywhere can activate or retire
         the forwarding order, even beyond the ordinary lookup winner. }
-      if Qualified or (Ext = CompiledUnitExtension) then
+      if AStructural or Qualified or (Ext = CompiledUnitExtension) then
       begin
         for Search in AGraph.Inputs.View.Paths do
           if SameText(DependencyPath(Search), Directory) then Exit(True);
@@ -253,7 +312,9 @@ var
   Name: string;
   Edge: TLWPTDependencyEdge;
 begin
-  if Outside(AGraph.Inputs.Entry) then Exit(True);
+  if Outside(AGraph.Inputs.Entry) or AGraph.Inputs.View.Search.DynamicLink then Exit(True);
+  for Name in AGraph.Inputs.View.Search.WildcardRoots do
+    if Outside(DependencyPath(Name)) then Exit(True);
   for Name in AGraph.Inputs.View.Paths do
     if Outside(DependencyPath(Name)) then Exit(True);
   for Name in AGraph.Inputs.View.Search.IncludePaths do
@@ -337,6 +398,7 @@ function AnalyzeImpact(const AManifest: TManifest; const AGraphs: TLWPTDependenc
 var
   I: Integer;
   Change: TLWPTChange;
+  Hooks: THookArray;
 
   procedure FallBack(const AReason, APath: string);
   begin
@@ -357,6 +419,7 @@ var
     if Result.Fallback = '' then
     begin
       Reason := SharedInput(AManifest, AExtra, APath);
+      if Reason = '' then Reason := AffectsHook(Hooks, APath);
       if Reason <> '' then FallBack(Reason, APath);
     end;
     for J := 0 to High(AGraphs) do
@@ -375,7 +438,7 @@ var
           FallBack('possible file alias', APath);
       end;
       if Result.Fallback <> '' then Continue;
-      Reason := GraphInput(AManifest, AGraphs[J], APath);
+      Reason := GraphInput(AGraphs[J], APath);
       if Reason <> '' then FallBack(Reason, APath)
       else if CanShadow(AGraphs[J], APath, AStructural) then
         FallBack('possible change in search order', APath);
@@ -389,6 +452,8 @@ begin
   if AChanges.FromGit and (Result.Fallback = '') then
     Result.Fallback := UnobservedInputs(AManifest, AExtra);
   if (Length(AChanges.Items) = 0) and (Result.Fallback = '') and not AChanges.FromGit then Exit;
+  Hooks := SelectedHooks(AManifest, AGraphs);
+  if Result.Fallback = '' then Result.Fallback := HookScope(Hooks, AChanges.FromGit);
   for Change in AChanges.Items do
   begin
     Inspect(Change.Previous, True);

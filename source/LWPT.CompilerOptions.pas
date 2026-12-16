@@ -39,8 +39,8 @@ type
     { Advisory readers distinguish a failed read from empty content
       and record resolution options they cannot model. }
     Unreadable, Unsupported: string;
-    Installed, Wildcard: Boolean;
-    LinkPaths: TStringArray;
+    Installed, DynamicLink: Boolean;
+    LinkPaths, WildcardRoots: TStringArray;
   end;
 
 function HasConfigurationDirectives(const ALines: TStrings): Boolean;
@@ -544,12 +544,11 @@ var
     begin
       AppendSearchEntries(Operand, Flag = '-Fl', False, nil, Paths, Unbounded);
       if Unbounded or (Pos('=', Operand) > 0) then
-        Uncertain('dynamic link search path')
+        Search.DynamicLink := True
       else
         for Path in Paths do Append(Search.LinkPaths, Path);
       Exit;
     end;
-    if Pos('*', Operand) > 0 then Search.Wildcard := True;
     AppendSearchEntries(Operand, False, True, nil, Paths, Unbounded, True);
     if Unbounded then
     begin
@@ -557,9 +556,15 @@ var
       else Search.DynamicInclude := AOption;
     end;
     for Path in Paths do
+    begin
+      { An empty expansion can be a removed directory. Retain the
+        prefix independently of the currently visible matches. }
+      if Pos('*', Path) > 0 then
+        Append(Search.WildcardRoots, ExtractFilePath(Copy(Path, 1, Pos('*', Path))));
       if PathContains(UnitViewRoot, Path) then Search.Installed := True
       else if Flag = '-Fu' then AppendUnitDirectory(Search.UnitPaths, Path, AResponse)
       else AppendUnitDirectory(Search.IncludePaths, Path, AResponse);
+    end;
   end;
 
   procedure Define(const AName: string; const AValue: Boolean);
