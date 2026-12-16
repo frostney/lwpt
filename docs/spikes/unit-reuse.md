@@ -13,8 +13,9 @@ From a bootstrapped checkout with a working FPC toolchain, run
 a project in scratch space. One branch of the program calls a function
 through an intermediate unit. The other reads an include. Change the
 function, restore its timestamp and run both builds. A stale program
-would succeed. Both new executables exit 17. Changing the include instead
-leaves the first branch reusable.
+would succeed. Both new executables exit 17. Changing only an include
+inside that function recompiles both its unit and the intermediate unit.
+Editing the independent branch's include leaves the first branch reusable.
 
 The suite also exercises different flags and response files, missing and
 corrupt objects, an unexplained compiler read, and one simulated internal
@@ -46,7 +47,8 @@ A timing threshold would make a busy runner decide correctness.
    The compiler can overwrite those copies without touching the store.
    If a required object is missing or damaged, use a separate empty
    directory for the entire compilation.
-4. Skip restoration for a forced rebuild, a clean run or a disabled cache.
+4. Skip admission and restoration for a forced rebuild (direct `-B` or
+   an active response-file `-B`), a clean run or a disabled cache.
    Retry only a reported internal compiler error or internal exception
    after restoration, exactly once in an empty directory. Never add a
    warm result or a failed attempt to the seed. Run the program even when

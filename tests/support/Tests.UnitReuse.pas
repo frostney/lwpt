@@ -3,7 +3,7 @@
   directory survives the experiment. }
 unit Tests.UnitReuse;
 
-{$mode delphi}{$H+}
+{$I Shared.inc}
 
 interface
 
@@ -69,14 +69,18 @@ uses
   StrUtils,
   SysUtils,
 
+  Tests.LwptSubprocess,
   Tests.ProcessSupport,
 
   LWPT.Analysis.References,
   LWPT.BuildCache,
   LWPT.BuildRequest,
-  LWPT.CompilerDriver.FPC;
+  LWPT.CompilerDriver.FPC,
+  LWPT.CompilerOptions;
 
 const
+  CandidateDirectory = 'candidate';
+  TrialProgram = 'program';
   CompilationPrefix = 'Compiling ';
   ObjectExtension = '.o';
   CompilerTimeoutMilliseconds = 60000;
@@ -91,7 +95,7 @@ end;
 function TrialInputs(const AGraph: TLWPTDependencyGraph; const ACompiler,
   ABackend, ATarget: string; const AFlags, AEnvironment: TStrings): TLWPTUnitTrialInputs;
 var
-  Key, Path: string;
+  Key, Path, CompilerPath, CompilerHash: string;
   Edge: TLWPTDependencyEdge;
   I: Integer;
 
@@ -125,8 +129,16 @@ begin
   try
     Key := '';
     Add(GetCurrentDir);
-    Identify(ACompiler);
-    Identify(ABackend);
+    CompilerPath := ExpandFileName(ACompiler);
+    CompilerHash := Digest(CompilerPath);
+    Add(CompilerPath);
+    Add(CompilerHash);
+    if ExpandFileName(ABackend) = CompilerPath then
+    begin
+      Add(CompilerPath);
+      Add(CompilerHash);
+    end
+    else Identify(ABackend);
     Add(ATarget);
     Add(AGraph.Inputs.Profile);
     Add(AGraph.Inputs.Entry);
@@ -319,7 +331,7 @@ begin
   try
     repeat
       if (Search.Name = '.') or (Search.Name = '..') then Continue;
-      if (Search.Name = 'program') or SameText(Search.Name, 'program.exe') then Continue;
+      if Search.Name = ExpectedExe(TrialProgram) then Continue;
       if SameText(ExtractFileExt(Search.Name), ObjectExtension) then
       begin
         if SameText(ChangeFileExt(Search.Name, ''),
@@ -474,15 +486,16 @@ var
   Args: LWPT.Core.TStringArray;
   I: Integer;
   Eligible: Boolean;
+  Config: TLWPTConfiguration;
+  Line: string;
 
   procedure Attempt(const AName: string);
   begin
     Inc(Result.Attempts);
     Result.Units := Root + AName;
-    if AName <> 'candidate' then
+    if AName <> CandidateDirectory then
       if not CreateDir(Result.Units) then raise Exception.Create('trial directory is not fresh');
-    Result.Executable := Result.Units + DirectorySeparator + 'program'{$IFDEF MSWINDOWS}
-      + '.exe'{$ENDIF};
+    Result.Executable := ExpectedExe(Result.Units + DirectorySeparator + TrialProgram);
     Args[AFlags.Count] := '-FU' + Result.Units;
     Args[AFlags.Count + 1] := '-FE' + Result.Units;
     Args[AFlags.Count + 2] := '-o' + Result.Executable;
@@ -500,7 +513,7 @@ begin
   end;
   Root := IncludeTrailingPathDelimiter(ExpandFileName(AWork));
   if not CreateDir(AWork) then raise Exception.Create('trial work root is not fresh');
-  Candidate := Root + 'candidate';
+  Candidate := Root + CandidateDirectory;
   Environment := TStringList.Create;
   try
     AppendProcessEnvironment(Environment);
@@ -511,11 +524,16 @@ begin
       Args[I] := AFlags[I];
       if Args[I] = '-B' then Eligible := False;
     end;
+    { CompilerSearch has already selected the active response lines,
+      including those from nested configuration files. }
+    for Config in AGraph.Inputs.View.Search.Configurations do
+      for Line in Config.Lines do
+        if Line = '-B' then Eligible := False;
     if Eligible then
       Inputs := TrialInputs(AGraph, ACompiler, ABackend, ATarget, AFlags, Environment);
     if Eligible and not ASeed and CreateDir(Candidate) then
       Result.Restored := Restore(Inputs, Candidate, Root + 'tmp');
-    if Result.Restored > 0 then Attempt('candidate')
+    if Result.Restored > 0 then Attempt(CandidateDirectory)
     else Attempt('empty');
     if RetryEmpty(Result.Restored, Result.ExitCode, Result.Log) then Attempt('retry');
     if ASeed and Eligible and (Result.ExitCode = 0) then

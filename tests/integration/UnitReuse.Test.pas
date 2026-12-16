@@ -13,6 +13,7 @@ uses
   SysUtils,
 
   TestingPascalLibrary,
+  Tests.LwptSubprocess,
   Tests.ProcessSupport,
   Tests.Scratch,
   Tests.UnitReuse,
@@ -105,10 +106,7 @@ begin
   else
   begin
     if RunChildCommand(FRoot, FCompiler, ['-PB'], Output) <> 0 then Fail(Output);
-    FBackend := Trim(Output);
-    {$IFDEF MSWINDOWS}
-    if ExtractFileExt(FBackend) = '' then FBackend := FBackend + '.exe';
-    {$ENDIF}
+    FBackend := ExpectedExe(Trim(Output));
     if not FileExists(FBackend) then
       FBackend := ExeSearch(FBackend, ExtractFileDir(FCompiler) + PathSeparator
         + GetEnvironmentVariable('PATH'));
@@ -208,12 +206,18 @@ end;
 
 procedure TLWPTUnitReuse.TestPreservedTime;
 var
+  ClockSource: string;
   Warm, Clean: TLWPTUnitTrialResult;
 begin
   try
     BeginTrial;
+    ClockSource := StringReplace(Original, '42', '42 + {$I tick.inc}', []);
+    WriteTextFile('src/ClockValue.pas', ClockSource);
+    WriteTextFile('src/tick.inc', '0');
+    SetFileModificationTime('src/ClockValue.pas', StableTime, 0);
+    Discover;
     Seed;
-    WriteTextFile('src/ClockValue.pas', StringReplace(Original, '42', '0', []));
+    WriteTextFile('src/ClockValue.pas', StringReplace(ClockSource, '42', '0', []));
     Expect<Boolean>(FileModificationTimeIsKept('src/ClockValue.pas', StableTime, 0)).ToBe(True);
     Discover;
     Warm := Compile('warm');
@@ -226,8 +230,21 @@ begin
     Expect<Boolean>(CompiledSource(Warm.Log, 'Bridge.pas')).ToBe(True);
     Run(Warm, 17);
     Run(Clean, 17);
-    WriteTextFile('src/ClockValue.pas', Original);
+    WriteTextFile('src/ClockValue.pas', ClockSource);
     Expect<Boolean>(FileModificationTimeIsKept('src/ClockValue.pas', StableTime, 0)).ToBe(True);
+    { The second reader, Bridge, is itself a stored unit. It must not
+      survive an include edit just because it precedes ClockValue in the trace. }
+    WriteTextFile('src/tick.inc', '1');
+    Discover;
+    Warm := Compile('indirect');
+    Clean := Compile('indirect-clean', True);
+    Expect<Integer>(Warm.Restored).ToBe(1);
+    Expect<Boolean>(CompiledSource(Warm.Log, 'Independent.pas')).ToBe(False);
+    Expect<Boolean>(CompiledSource(Warm.Log, 'ClockValue.pas')).ToBe(True);
+    Expect<Boolean>(CompiledSource(Warm.Log, 'Bridge.pas')).ToBe(True);
+    Run(Warm, 17);
+    Run(Clean, 17);
+    WriteTextFile('src/tick.inc', '0');
     WriteTextFile('src/value.inc', '0');
     Discover;
     Warm := Compile('include');
@@ -245,15 +262,24 @@ var
   Inputs: TLWPTUnitTrialInputs;
   Env: TStringList;
   Start, Backend, Before: string;
+
+  procedure CheckForced(const AName: string);
+  var
+    Trial: TLWPTUnitTrialResult;
+  begin
+    Trial := FTrial.Compile(FGraph, FCompiler, FBackend, FTarget, FRoot + AName + '-seed',
+      FFlags, True, False, True);
+    CheckCold(Trial);
+    Expect<Boolean>(Trial.Admitted).ToBe(False);
+    CheckCold(Compile(AName));
+  end;
+
 begin
   try
     BeginTrial;
     Seed;
     CheckCold(Compile('skip', False, False));
     CheckCold(Compile('clean', True));
-    FFlags.Add('-B');
-    CheckCold(Compile('forced'));
-    FFlags.Delete(FFlags.Count - 1);
     FFlags.Add('-dCHANGED');
     CheckCold(Compile('defines'));
     FFlags.Delete(FFlags.Count - 1);
@@ -286,6 +312,13 @@ begin
     Discover;
     WriteTextFile(ExpandFileName(CFG_FILE), '-Fusrc'#10'-Fisrc'#10'-dOTHER'#10);
     CheckCold(Compile('config'));
+    Discover;
+    FFlags.Add('-B');
+    CheckForced('forced');
+    FFlags.Delete(FFlags.Count - 1);
+    WriteTextFile(ExpandFileName(CFG_FILE), '-Fusrc'#10'-Fisrc'#10'-B'#10);
+    Discover;
+    CheckForced('response');
   finally
     EndTrial;
   end;
