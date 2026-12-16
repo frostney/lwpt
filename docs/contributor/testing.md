@@ -417,6 +417,7 @@ inventory never touches the network.
 | **`source/LWPT.Analysis.Scope.Test.pas`** | 5 tests in 1 suite | Covers recursive root/workspace ownership, globally deepest ownership when discovered project roots overlap, inherited versus replaced `[analysis]` configuration, placeholder-expanded exact build sources, additive include/final exclude behavior, relocated toolkit-state exclusion, deterministic root-relative ordering, strict string arrays, and supported Pascal extensions. |
 | **`source/LWPT.Analysis.JSON.Test.pas`** | 4 tests in 1 suite | Pins JSON escaping, fixed byte output, sorted/deduplicated common file/configuration/diagnostic metadata, threshold outcomes, independent command schema versions, caller-owned payloads, and exact one-value validation including malformed, trailing, escaped-string, and excessive-nesting failures. |
 | **`source/LWPT.Health.Test.pas`** | 11 tests in 1 suite | Pins straight-line baselines, nested structural/nesting increments, Boolean sequences including `and then`, direct recursion without inherited-dispatch false positives, escaped keyword identifiers, `goto`, case arms, typed handlers with fallback branches, `try/finally`, conditional routine-body alternatives, synthetic executable-section file sums, strict-greater-than maxima, complete violation collection, and canonical hotspot normalization at exact threshold boundaries. |
+| **`source/LWPT.History.Test.pas`** | 5 tests in 1 suite | Checks independent history windows, binary and rename handling, unusual paths, incomplete or merged ancestry and malformed records. |
 | **`source/LWPT.HookRuns.Test.pas`** | 14 tests in 1 suite (Unix); 9 tests in 1 suite (Windows) | Pins the in-flight registry of staleness-gated runs ([#442](https://github.com/frostney/lwpt/issues/442)): a run that overlaps no other may record, two overlapping runs may not, a later run flags an earlier one that is still going, a run nested in another (through its exported ancestor IDs, malformed IDs ignored) flags neither and keeps no record until its ancestor has finished, a live marker held by another process overlaps and an exited owner's marker and flags are removed, an unfinished run leaves no marker, concurrent first registrations on a fresh state tree all succeed, a link in the runs directory is removed without opening what it names, and a linked lock path, a lock redirected before the run finishes, a linked state directory above the lock, and a runs directory that cannot be listed are refused (Unix only; the listing case is skipped for the superuser). |
 | **`source/LWPT.TestInventory.Test.pas`** | 7 tests in 1 suite | Pins platform-rule specificity, ambiguity failures, canonical documentation convergence, and the actionable stale-documentation path. |
 | **`source/LWPT.TestReport.Test.pas`** | 3 tests in 1 suite | Checks worker failures with and without a child result and multibyte path encoding. |
@@ -561,7 +562,7 @@ inventory never touches the network.
 <!-- lwpt:test-inventory-counts:begin -->
 | Files | Registered test cases |
 | ---: | --- |
-| **141** | **2424 Darwin / 2429 Linux / 2331 windows/x86 / 2332 windows/x86_64** |
+| **142** | **2429 Darwin / 2434 Linux / 2336 windows/x86 / 2337 windows/x86_64** |
 <!-- lwpt:test-inventory-counts:end -->
 
 ## TestingPascalLibrary self-test

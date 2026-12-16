@@ -26,6 +26,7 @@ uses
   LWPT.Analysis.JSON,
   LWPT.Analysis.Pascal,
   LWPT.Analysis.Scope,
+  LWPT.History,
   LWPT.LocalGit,
   LWPT.Manifest,
   LWPT.OutputRenderer;
@@ -93,7 +94,9 @@ function EnrichGitHotspots(const ARoot: string;
 var
   ChangedLines: Int64;
   FileIndex: Integer;
-  GitOutput, GitRoot, RelativePath: string;
+  GitOutput, GitRoot, Head: string;
+  History: TLWPTGitHistory;
+  Paths: LWPT.Core.TStringArray;
 
   procedure ClearHotspots;
   var
@@ -122,29 +125,39 @@ begin
     ClearHotspots;
     Exit(False);
   end;
+  SetLength(Paths, Length(AFiles));
   for FileIndex := 0 to High(AFiles) do
-  begin
-    RelativePath := CanonicalRelativePath(GitRoot,
-      AScopeFiles[FileIndex].AbsolutePath);
-    GitOutput := '';
-    if not LocalGit(['-C', GitRoot, 'log', '--follow',
-      '--find-renames', '--format=', '--numstat',
-      '-n', IntToStr(HEALTH_GIT_HISTORY_COMMITS), '--', RelativePath],
-      GitOutput) then
+    Paths[FileIndex] := CanonicalRelativePath(GitRoot, AScopeFiles[FileIndex].AbsolutePath);
+  History := ReadGitHistory(GitRoot, Paths, HEALTH_GIT_HISTORY_COMMITS, Head);
+  try
+    for FileIndex := 0 to High(AFiles) do
     begin
-      ADiagnostic := 'Git history could not be read consistently; '
-        + 'reporting complexity-only mode';
-      ClearHotspots;
-      Exit(False);
+      if Assigned(History) and History.ChangedLines(FileIndex, ChangedLines) then
+      begin
+        AFiles[FileIndex].ChangedLines := ChangedLines;
+        Continue;
+      end;
+      if not LocalGit(['-C', GitRoot, 'log', '--follow',
+        '--find-renames', '--format=', '--numstat',
+        '-n', IntToStr(HEALTH_GIT_HISTORY_COMMITS), Head, '--', Paths[FileIndex]],
+        GitOutput) then
+      begin
+        ADiagnostic := 'Git history could not be read consistently; '
+          + 'reporting complexity-only mode';
+        ClearHotspots;
+        Exit(False);
+      end;
+      if not ParseNumStat(GitOutput, ChangedLines) then
+      begin
+        ADiagnostic := 'Git changed-line history was malformed; '
+          + 'reporting complexity-only mode';
+        ClearHotspots;
+        Exit(False);
+      end;
+      AFiles[FileIndex].ChangedLines := ChangedLines;
     end;
-    if not ParseNumStat(GitOutput, ChangedLines) then
-    begin
-      ADiagnostic := 'Git changed-line history was malformed; '
-        + 'reporting complexity-only mode';
-      ClearHotspots;
-      Exit(False);
-    end;
-    AFiles[FileIndex].ChangedLines := ChangedLines;
+  finally
+    History.Free;
   end;
   NormalizeHotspots(AFiles);
   Result := True;

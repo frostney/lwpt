@@ -65,6 +65,7 @@ program	*	source/LWPT.Impact.Test.pas	1	6
 program	*	source/LWPT.TarWriter.Test.pas	1	11
 program	*	source/LWPT.Zip.Test.pas	3	24
 program	*	source/LWPT.Health.Test.pas	1	11
+program	*	source/LWPT.History.Test.pas	1	5
 program	*	source/LWPT.HookRuns.Test.pas	1	14
 program	windows/*	source/LWPT.HookRuns.Test.pas	1	9
 program	*	source/LWPT.SHA1.Test.pas	1	2

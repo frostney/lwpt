@@ -58,6 +58,9 @@ begin
 end;
 
 procedure THealthGitE2E.BeforeAll;
+var
+  Index: Integer;
+  Original, Copied: string;
 begin
   FWorktreeRoot := ExpandFileName('.');
   SetLwptBinaryPath(ExpandFileName('build/lwpt'));
@@ -79,13 +82,26 @@ begin
     'unit Demo; interface implementation '#10
     + 'procedure Work; begin if A then B; end; end.');
 
+  { Exceed the small-scope cutoff and leave plenty of ordinary files
+    alongside the rename and an edited copy of an unchanged source. }
+  Original := 'unit Outside;'#10'interface'#10'implementation'#10;
+  for Index := 1 to 16 do
+  begin
+    Original := Original + '{line ' + IntToStr(Index) + '}'#10;
+    WriteTextFile(FGitRoot + '/source/f' + IntToStr(Index) + '.pas',
+      'unit F' + IntToStr(Index) + '; interface implementation end.'#10);
+  end;
+  Original := Original + 'end.'#10;
+  WriteTextFile(FGitRoot + '/outside.pas', Original);
   InitGitFixture(FGitRoot);
   RunGit(['add', '.']);
   RunGit(['commit', '-m', 'initial']);
   WriteTextFile(FGitRoot + '/source/changed.pas',
     'unit Changed; interface implementation '#10
     + 'procedure Work; begin if A and B then C; end; end.');
-  RunGit(['add', 'source/changed.pas']);
+  Copied := StringReplace(Original, 'Outside', 'Copied', []);
+  WriteTextFile(FGitRoot + '/source/copied.pas', Copied);
+  RunGit(['add', 'source/changed.pas', 'source/copied.pas']);
   RunGit(['commit', '-m', 'change complexity']);
   RunGit(['mv', 'source/stable.pas', 'source/renamed.pas']);
   RunGit(['commit', '-m', 'rename stable source']);
@@ -111,6 +127,8 @@ begin
   Expect<Boolean>(Pos('"historyCommits":100', FirstRun.Stdout) > 0)
     .ToBe(True);
   Expect<Boolean>(Pos('source/renamed.pas', FirstRun.Stdout) > 0).ToBe(True);
+  { Twenty original lines plus one replacement (one added, one deleted). }
+  Expect<Boolean>(Pos('"changedLines":22,', FirstRun.Stdout) > 0).ToBe(True);
   Expect<Integer>(Pos('"changedLines":0', FirstRun.Stdout)).ToBe(0);
 end;
 
