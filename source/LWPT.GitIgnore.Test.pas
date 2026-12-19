@@ -1127,9 +1127,36 @@ begin
 end;
 
 {$IFDEF MSWINDOWS}
+const
+  DELETE_ACCESS_TEST = $00010000;
+  FILE_DISPOSITION_INFO_TEST = 4;
+
+function SetFileInformationByHandleTest(AFile: THandle; AClass: DWORD;
+  AInfo: Pointer; ASize: DWORD): BOOL; stdcall;
+  external 'kernel32' name 'SetFileInformationByHandle';
+
 var
   HeldContentionHandle: THandle = 0;
   ContentionRestoreContent: string = '';
+
+function HoldDeletePendingIgnoreHandle(const APath: string): THandle;
+var
+  DeleteOnClose: Byte;
+begin
+  Result := Windows.CreateFileW(PWideChar(WindowsExtendedPath(APath)),
+    DELETE_ACCESS_TEST or Windows.GENERIC_READ,
+    Windows.FILE_SHARE_READ or Windows.FILE_SHARE_WRITE
+      or Windows.FILE_SHARE_DELETE, nil, Windows.OPEN_EXISTING,
+    Windows.FILE_ATTRIBUTE_NORMAL, 0);
+  if Result = THandle(Windows.INVALID_HANDLE_VALUE) then RaiseLastOSError;
+  DeleteOnClose := 1;
+  if not SetFileInformationByHandleTest(Result, FILE_DISPOSITION_INFO_TEST,
+       @DeleteOnClose, SizeOf(DeleteOnClose)) then
+  begin
+    Windows.CloseHandle(Result);
+    RaiseLastOSError;
+  end;
+end;
 
 procedure ReleaseContentionHandleOnRetry(const APath: string);
 begin
@@ -1152,15 +1179,7 @@ begin
   ExcludePath := Top + PathDelim + '.git' + PathDelim + 'info' + PathDelim
     + 'exclude';
   WriteRaw(ExcludePath, 'shared/'#10);
-  HeldContentionHandle := Windows.CreateFileW(
-    PWideChar(WindowsExtendedPath(ExcludePath)), Windows.GENERIC_READ,
-    Windows.FILE_SHARE_READ or Windows.FILE_SHARE_WRITE
-      or Windows.FILE_SHARE_DELETE, nil, Windows.OPEN_EXISTING,
-    Windows.FILE_ATTRIBUTE_NORMAL, 0);
-  Expect<Boolean>(HeldContentionHandle <> THandle(Windows.INVALID_HANDLE_VALUE))
-    .ToBe(True);
-  Expect<Boolean>(Windows.DeleteFileW(
-    PWideChar(WindowsExtendedPath(ExcludePath)))).ToBe(True);
+  HeldContentionHandle := HoldDeletePendingIgnoreHandle(ExcludePath);
   ContentionRestoreContent := '';
   ProtectedReadSharingRetryTestHook := ReleaseContentionHandleOnRetry;
   try
@@ -1187,15 +1206,7 @@ begin
   ExcludePath := Top + PathDelim + '.git' + PathDelim + 'info' + PathDelim
     + 'exclude';
   WriteRaw(ExcludePath, 'old/'#10);
-  HeldContentionHandle := Windows.CreateFileW(
-    PWideChar(WindowsExtendedPath(ExcludePath)), Windows.GENERIC_READ,
-    Windows.FILE_SHARE_READ or Windows.FILE_SHARE_WRITE
-      or Windows.FILE_SHARE_DELETE, nil, Windows.OPEN_EXISTING,
-    Windows.FILE_ATTRIBUTE_NORMAL, 0);
-  Expect<Boolean>(HeldContentionHandle <> THandle(Windows.INVALID_HANDLE_VALUE))
-    .ToBe(True);
-  Expect<Boolean>(Windows.DeleteFileW(
-    PWideChar(WindowsExtendedPath(ExcludePath)))).ToBe(True);
+  HeldContentionHandle := HoldDeletePendingIgnoreHandle(ExcludePath);
   ContentionRestoreContent := 'shared/'#10;
   ProtectedReadSharingRetryTestHook := ReleaseContentionHandleOnRetry;
   try
@@ -1223,15 +1234,8 @@ begin
   ExcludePath := Top + PathDelim + '.git' + PathDelim + 'info' + PathDelim
     + 'exclude';
   WriteRaw(ExcludePath, 'shared/'#10);
-  Held := Windows.CreateFileW(
-    PWideChar(WindowsExtendedPath(ExcludePath)), Windows.GENERIC_READ,
-    Windows.FILE_SHARE_READ or Windows.FILE_SHARE_WRITE
-      or Windows.FILE_SHARE_DELETE, nil, Windows.OPEN_EXISTING,
-    Windows.FILE_ATTRIBUTE_NORMAL, 0);
-  Expect<Boolean>(Held <> THandle(Windows.INVALID_HANDLE_VALUE)).ToBe(True);
+  Held := HoldDeletePendingIgnoreHandle(ExcludePath);
   try
-    Expect<Boolean>(Windows.DeleteFileW(
-      PWideChar(WindowsExtendedPath(ExcludePath)))).ToBe(True);
     Matcher := TLWPTGitIgnore.Create(Top);
     try
       Expect<Boolean>(Matcher.IsIgnored(Top + PathDelim + 'shared'

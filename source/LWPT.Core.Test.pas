@@ -4462,6 +4462,11 @@ end;
 {$IFDEF MSWINDOWS}
 const
   DELETE_ACCESS_TEST = $00010000;
+  FILE_DISPOSITION_INFO_TEST = 4;
+
+function SetFileInformationByHandleTest(AFile: THandle; AClass: DWORD;
+  AInfo: Pointer; ASize: DWORD): BOOL; stdcall;
+  external 'kernel32' name 'SetFileInformationByHandle';
 
 var
   { The exclusive handle the retry hook releases at the first retry. }
@@ -4495,6 +4500,24 @@ begin
     AAccess, AShare, nil, Windows.OPEN_EXISTING,
     Windows.FILE_ATTRIBUTE_NORMAL, 0);
   if Result = Windows.INVALID_HANDLE_VALUE then RaiseLastOSError;
+end;
+
+{ Uses classic FileDispositionInfo (not POSIX delete) so NTFS keeps the
+  directory entry in STATUS_DELETE_PENDING until the returned handle closes. }
+function HoldDeletePendingHandle(const APath: string): THandle;
+var
+  DeleteOnClose: Byte;
+begin
+  Result := HoldTestHandle(APath, DELETE_ACCESS_TEST or Windows.GENERIC_READ,
+    Windows.FILE_SHARE_READ or Windows.FILE_SHARE_WRITE
+      or Windows.FILE_SHARE_DELETE);
+  DeleteOnClose := 1;
+  if not SetFileInformationByHandleTest(Result, FILE_DISPOSITION_INFO_TEST,
+       @DeleteOnClose, SizeOf(DeleteOnClose)) then
+  begin
+    Windows.CloseHandle(Result);
+    RaiseLastOSError;
+  end;
 end;
 
 { A write-through rename keeps its handle, with delete access, open while
@@ -4562,11 +4585,7 @@ var
   Baseline: LongInt;
 begin
   Path := Fixture('delete-pending-restore.toml', 'old = true');
-  HeldExclusiveHandle := HoldTestHandle(Path, Windows.GENERIC_READ,
-    Windows.FILE_SHARE_READ or Windows.FILE_SHARE_WRITE
-      or Windows.FILE_SHARE_DELETE);
-  Expect<Boolean>(Windows.DeleteFileW(PWideChar(WindowsExtendedPath(Path))))
-    .ToBe(True);
+  HeldExclusiveHandle := HoldDeletePendingHandle(Path);
   RestoreContentOnRetry := 'restored = true';
   Baseline := InterLockedExchangeAdd(ProtectedReadSharingRetries, 0);
   ProtectedReadSharingRetryTestHook := ReleaseHeldHandleOnRetry;
@@ -4586,11 +4605,7 @@ begin
   Expect<string>(Content).ToBe('restored = true');
 
   Path := Fixture('delete-pending-gone.toml', 'old = true');
-  HeldExclusiveHandle := HoldTestHandle(Path, Windows.GENERIC_READ,
-    Windows.FILE_SHARE_READ or Windows.FILE_SHARE_WRITE
-      or Windows.FILE_SHARE_DELETE);
-  Expect<Boolean>(Windows.DeleteFileW(PWideChar(WindowsExtendedPath(Path))))
-    .ToBe(True);
+  HeldExclusiveHandle := HoldDeletePendingHandle(Path);
   RestoreContentOnRetry := '';
   Baseline := InterLockedExchangeAdd(ProtectedReadSharingRetries, 0);
   ProtectedReadSharingRetryTestHook := ReleaseHeldHandleOnRetry;
