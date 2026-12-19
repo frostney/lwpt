@@ -49,6 +49,7 @@ type
     procedure AssertGone(const AFile: string);
     procedure Start(const AArguments: array of string; const ALocalState: Boolean = False);
     procedure Await(const AText: string; const AFile: Boolean = False);
+    procedure AwaitAfter(const AOffset: Integer; const AText: string);
     procedure Idle(const ANext: string);
     procedure Reject(const AArgs: array of string; const AMessage: string;
       const ABudget: string = '2');
@@ -64,6 +65,7 @@ type
     procedure Sibling;
     procedure ForeignInputs;
     procedure SiblingEligibility;
+    procedure IgnoreFileChurn;
     procedure HookInputs;
     procedure GeneratedBuild;
     procedure GeneratedTest;
@@ -187,6 +189,20 @@ begin
       if PayloadIsReadable(FRoot + '/' + AText) then Exit;
     end
     else if Pos(AText, FOutput) > 0 then Exit;
+    Sleep(15);
+  until GetTickCount64 - Started >= Deadline;
+  Fail('missing ' + AText + ': ' + FOutput + FErrors);
+end;
+
+procedure TLWPTWatchTests.AwaitAfter(const AOffset: Integer; const AText: string);
+var
+  Started: QWord;
+begin
+  Started := GetTickCount64;
+  repeat
+    DrainChildPipes(FChild, FOutput, FErrors);
+    if not FChild.Running then Break;
+    if Pos(AText, Copy(FOutput, AOffset + 1, MaxInt)) > 0 then Exit;
     Sleep(15);
   until GetTickCount64 - Started >= Deadline;
   Fail('missing ' + AText + ': ' + FOutput + FErrors);
@@ -334,6 +350,93 @@ begin
   Await('#7 passed');
   Save('../shared/First.Test.pas', 'program First; begin end.');
   Idle('#8');
+end;
+
+procedure TLWPTWatchTests.IgnoreFileChurn;
+var
+  I, Offset: Integer;
+  IgnorePath: string;
+  {$IFDEF MSWINDOWS}
+  LockHandle: THandle;
+  Started: QWord;
+  {$ENDIF}
+begin
+  ForceDirectories(FRoot + '/.git');
+  Save('../shared/First.Test.pas', 'program First; begin Halt(6) end.');
+  Save(FManifest, StringReplace(Project, '["src"]', '["src", "../shared"]', []));
+  Start(['test', '--watch']);
+  Await('#1 failed');
+  { Churn .git/info/exclude and .gitignore across active polling cycles. }
+  for I := 1 to 8 do
+  begin
+    Save('../.git/info/exclude', 'shared/');
+    Sleep(25);
+    Expect<Boolean>(SysUtils.DeleteFile(FRoot + '/.git/info/exclude')).ToBe(True);
+    Sleep(25);
+    Save('../.gitignore', 'shared/');
+    Sleep(25);
+    Expect<Boolean>(SysUtils.DeleteFile(FRoot + '/.gitignore')).ToBe(True);
+    Sleep(25);
+  end;
+  DrainChildPipes(FChild, FOutput, FErrors);
+  Expect<Boolean>(FChild.Running).ToBe(True);
+  Expect<Integer>(Pos('cannot read ignore file', FErrors)).ToBe(0);
+
+  { Synchronize on a distinct post-churn failure so subsequent state transitions
+    cannot race an in-flight cycle from the churn loop. }
+  Save('../shared/First.Test.pas', 'program First; begin Halt(11) end.');
+  Await('(exit 11;');
+  Offset := Pos('(exit 11;', FOutput);
+  AwaitAfter(Offset, 'idle (all tests)');
+
+  { Positive ignore, deletion to absence, and restoration must all be observed. }
+  Offset := Length(FOutput);
+  Save('../.git/info/exclude', 'shared/');
+  AwaitAfter(Offset, ' passed');
+  AwaitAfter(Offset, 'idle (all tests)');
+  Offset := Length(FOutput);
+  Expect<Boolean>(SysUtils.DeleteFile(FRoot + '/.git/info/exclude')).ToBe(True);
+  AwaitAfter(Offset, ' failed');
+  AwaitAfter(Offset, 'idle (all tests)');
+  Offset := Length(FOutput);
+  Save('../.git/info/exclude', 'shared/');
+  AwaitAfter(Offset, ' passed');
+  AwaitAfter(Offset, 'idle (all tests)');
+
+  { Persistent unreadable ignore files must still terminate watch with an error. }
+  IgnorePath := FRoot + '/.gitignore';
+  Save('../.gitignore', 'shared/');
+  {$IFDEF UNIX}
+  if FpGetEUid <> 0 then
+  begin
+    Expect<Integer>(FpChmod(IgnorePath, 0)).ToBe(0);
+    try
+      Expect<Boolean>(WaitForChildExit(FChild, FOutput, FErrors, Deadline)).ToBe(True);
+      Expect<Integer>(ChildProcessExitCode(FChild)).ToBe(1);
+      Expect<Boolean>(Pos('cannot read ignore file', FErrors) > 0).ToBe(True);
+    finally
+      FpChmod(IgnorePath, &644);
+    end;
+  end;
+  {$ELSE}
+  LockHandle := THandle(Windows.INVALID_HANDLE_VALUE);
+  Started := GetTickCount64;
+  repeat
+    LockHandle := Windows.CreateFileW(PWideChar(UnicodeString(IgnorePath)),
+      Windows.GENERIC_READ, 0, nil, Windows.OPEN_EXISTING,
+      Windows.FILE_ATTRIBUTE_NORMAL, 0);
+    if LockHandle <> THandle(Windows.INVALID_HANDLE_VALUE) then Break;
+    Sleep(15);
+  until GetTickCount64 - Started >= 5000;
+  Expect<Boolean>(LockHandle <> THandle(Windows.INVALID_HANDLE_VALUE)).ToBe(True);
+  try
+    Expect<Boolean>(WaitForChildExit(FChild, FOutput, FErrors, Deadline)).ToBe(True);
+    Expect<Integer>(ChildProcessExitCode(FChild)).ToBe(1);
+    Expect<Boolean>(Pos('cannot read ignore file', FErrors) > 0).ToBe(True);
+  finally
+    Windows.CloseHandle(LockHandle);
+  end;
+  {$ENDIF}
 end;
 
 function Generator(const APattern: string): string;
@@ -686,6 +789,7 @@ begin
   Test('watch linked compiler inputs and recover an external include', ForeignInputs);
   Test('rediscover tests when repository boundaries move', Boundaries);
   Test('re-evaluate excluded sibling test roots without scanning them', SiblingEligibility);
+  Test('tolerate concurrent ignore-file deletes and fail on unreadable ones', IgnoreFileChurn);
   Test('match only active hook inputs under scratch directories', HookInputs);
   Test('follow external inputs introduced by a build entry hook', GeneratedBuild);
   Test('follow external inputs introduced by a test hook', GeneratedTest);

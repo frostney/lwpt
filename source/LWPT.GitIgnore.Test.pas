@@ -67,6 +67,10 @@ type
     procedure TestProjectWithoutGitReadsItsOwnFiles;
     procedure TestReportsDecidingRule;
     procedure TestUnreadableIgnoreFileFails;
+    procedure TestMissingAtOpenTreatsIgnoreFileAsAbsentAndRestores;
+    {$IFDEF MSWINDOWS}
+    procedure TestWindowsConcurrentIgnoreContention;
+    {$ENDIF}
     procedure TestNestedRepositoriesAreBoundaries;
   end;
 
@@ -884,9 +888,390 @@ begin
   Expect<Boolean>(Pos('cannot read ignore file', Message) > 0).ToBe(True);
 end;
 {$ELSE}
+var
+  Top, IgnorePath, ExcludePath, Message, Icacls, Output: string;
+  Handle: THandle;
+  Matcher: TLWPTGitIgnore;
 begin
-  { Windows has no permission bit that hides a file from its owner. }
-  Expect<Boolean>(True).ToBe(True);
+  { A persistent sharing violation that outlasts the protected-read retry
+    bound must still fail loudly instead of silently dropping ignore rules. }
+  Top := NewWorktree('unreadable-locked');
+  IgnorePath := Top + PathDelim + '.gitignore';
+  WriteRaw(IgnorePath, 'x'#10);
+  Handle := Windows.CreateFileW(PWideChar(WindowsExtendedPath(IgnorePath)),
+    Windows.GENERIC_READ, 0, nil, Windows.OPEN_EXISTING,
+    Windows.FILE_ATTRIBUTE_NORMAL, 0);
+  Expect<Boolean>(Handle <> THandle(Windows.INVALID_HANDLE_VALUE)).ToBe(True);
+  Message := '';
+  Matcher := TLWPTGitIgnore.Create(Top);
+  try
+    try
+      Matcher.IsIgnored(Top + PathDelim + 'x', False);
+    except
+      on E: ELWPTError do Message := E.Message;
+    end;
+  finally
+    Matcher.Free;
+    Windows.CloseHandle(Handle);
+  end;
+  Expect<Boolean>(Pos('cannot read ignore file', Message) > 0).ToBe(True);
+
+  { A persistent NTFS ACL denial (STATUS_ACCESS_DENIED, distinct from
+    STATUS_DELETE_PENDING) must still fail loudly. }
+  Icacls := ExeSearch('icacls.exe', GetEnvironmentVariable('PATH'));
+  if Icacls <> '' then
+  begin
+    Top := NewWorktree('unreadable-acl');
+    ExcludePath := Top + PathDelim + '.git' + PathDelim + 'info' + PathDelim
+      + 'exclude';
+    WriteRaw(ExcludePath, 'x'#10);
+    if RunChildCommand(Top, Icacls, [ExcludePath, '/deny', '*S-1-1-0:(RD)'],
+         Output) = 0 then
+    begin
+      Message := '';
+      try
+        try
+          TLWPTGitIgnore.Create(Top).Free;
+        except
+          on E: ELWPTError do Message := E.Message;
+        end;
+      finally
+        RunChildCommand(Top, Icacls, [ExcludePath, '/remove:d', '*S-1-1-0'],
+          Output);
+      end;
+      Expect<Boolean>(Pos('cannot read ignore file', Message) > 0).ToBe(True);
+    end;
+  end;
+end;
+{$ENDIF}
+
+var
+  HookTargetPath: string = '';
+  HookAction: Integer = 0;
+
+const
+  HOOK_ACTION_DELETE = 1;
+  HOOK_ACTION_REPLACE_WITH_DIR = 2;
+  HOOK_ACTION_REPLACE_WITH_SYMLINK = 3;
+  HOOK_ACTION_REPLACE_WITH_FIFO = 4;
+
+procedure InterposeIgnoreFileChange(const APath: string);
+begin
+  if not SameFileName(APath, HookTargetPath) then Exit;
+  case HookAction of
+    HOOK_ACTION_DELETE:
+      SysUtils.DeleteFile(APath);
+    HOOK_ACTION_REPLACE_WITH_DIR:
+      begin
+        SysUtils.DeleteFile(APath);
+        ForceDirectories(APath);
+      end;
+    {$IFDEF UNIX}
+    HOOK_ACTION_REPLACE_WITH_SYMLINK:
+      begin
+        SysUtils.DeleteFile(APath);
+        FpSymlink('rules', PChar(APath));
+      end;
+    HOOK_ACTION_REPLACE_WITH_FIFO:
+      begin
+        SysUtils.DeleteFile(APath);
+        FpMkfifo(PChar(APath), &600);
+      end;
+    {$ENDIF}
+  end;
+end;
+
+procedure TGitIgnoreTests.TestMissingAtOpenTreatsIgnoreFileAsAbsentAndRestores;
+var
+  Top, ExcludePath, IgnorePath: string;
+  {$IFDEF UNIX}
+  Message: string;
+  {$ENDIF}
+  Matcher: TLWPTGitIgnore;
+begin
+  { Removing .git/info/exclude after metadata inspection and before open
+    must treat the file as absent rather than raising an error; restoring
+    it afterward must re-apply the positive ignore rule. }
+  Top := NewWorktree('toctou-exclude');
+  ExcludePath := Top + PathDelim + '.git' + PathDelim + 'info' + PathDelim
+    + 'exclude';
+  WriteRaw(ExcludePath, 'shared/'#10);
+  HookTargetPath := ExcludePath;
+  HookAction := HOOK_ACTION_DELETE;
+  IgnoreFileBeforeOpenTestHook := InterposeIgnoreFileChange;
+  try
+    Matcher := TLWPTGitIgnore.Create(Top);
+    try
+      Expect<Boolean>(Matcher.IsIgnored(Top + PathDelim + 'shared'
+        + PathDelim + 'a.pas', False)).ToBe(False);
+    finally
+      Matcher.Free;
+    end;
+  finally
+    IgnoreFileBeforeOpenTestHook := nil;
+    HookTargetPath := '';
+    HookAction := 0;
+  end;
+  Expect<Boolean>(FileExists(ExcludePath)).ToBe(False);
+  WriteRaw(ExcludePath, 'shared/'#10);
+  Matcher := TLWPTGitIgnore.Create(Top);
+  try
+    Expect<Boolean>(Matcher.IsIgnored(Top + PathDelim + 'shared'
+      + PathDelim + 'a.pas', False)).ToBe(True);
+  finally
+    Matcher.Free;
+  end;
+
+  { Same TOCTOU deletion on an in-tree .gitignore, followed by restoration. }
+  Top := NewWorktree('toctou-gitignore');
+  IgnorePath := Top + PathDelim + '.gitignore';
+  WriteRaw(IgnorePath, 'ignored.txt'#10);
+  HookTargetPath := IgnorePath;
+  HookAction := HOOK_ACTION_DELETE;
+  IgnoreFileBeforeOpenTestHook := InterposeIgnoreFileChange;
+  try
+    Matcher := TLWPTGitIgnore.Create(Top);
+    try
+      Expect<Boolean>(Matcher.IsIgnored(Top + PathDelim + 'ignored.txt',
+        False)).ToBe(False);
+    finally
+      Matcher.Free;
+    end;
+  finally
+    IgnoreFileBeforeOpenTestHook := nil;
+    HookTargetPath := '';
+    HookAction := 0;
+  end;
+  WriteRaw(IgnorePath, 'ignored.txt'#10);
+  Matcher := TLWPTGitIgnore.Create(Top);
+  try
+    Expect<Boolean>(Matcher.IsIgnored(Top + PathDelim + 'ignored.txt',
+      False)).ToBe(True);
+  finally
+    Matcher.Free;
+  end;
+
+  { Replacing .gitignore with a directory between metadata check and open
+    skips it cleanly just as an existing directory is skipped. }
+  Top := NewWorktree('toctou-dir');
+  IgnorePath := Top + PathDelim + '.gitignore';
+  WriteRaw(IgnorePath, 'ignored.txt'#10);
+  HookTargetPath := IgnorePath;
+  HookAction := HOOK_ACTION_REPLACE_WITH_DIR;
+  IgnoreFileBeforeOpenTestHook := InterposeIgnoreFileChange;
+  try
+    Matcher := TLWPTGitIgnore.Create(Top);
+    try
+      Expect<Boolean>(Matcher.IsIgnored(Top + PathDelim + 'ignored.txt',
+        False)).ToBe(False);
+    finally
+      Matcher.Free;
+    end;
+  finally
+    IgnoreFileBeforeOpenTestHook := nil;
+    HookTargetPath := '';
+    HookAction := 0;
+  end;
+
+  {$IFDEF UNIX}
+  { Replacing .gitignore with a symlink between lstat and open must never
+    follow the link or fail. }
+  Top := NewWorktree('toctou-symlink');
+  IgnorePath := Top + PathDelim + '.gitignore';
+  WriteRaw(Top + PathDelim + 'rules', 'linked.txt'#10);
+  WriteRaw(IgnorePath, 'ignored.txt'#10);
+  HookTargetPath := IgnorePath;
+  HookAction := HOOK_ACTION_REPLACE_WITH_SYMLINK;
+  IgnoreFileBeforeOpenTestHook := InterposeIgnoreFileChange;
+  try
+    Matcher := TLWPTGitIgnore.Create(Top);
+    try
+      Expect<Boolean>(Matcher.IsIgnored(Top + PathDelim + 'linked.txt',
+        False)).ToBe(False);
+    finally
+      Matcher.Free;
+    end;
+  finally
+    IgnoreFileBeforeOpenTestHook := nil;
+    HookTargetPath := '';
+    HookAction := 0;
+  end;
+
+  { Replacing .gitignore with a FIFO between lstat and open must still fail
+    the regular-file check without blocking. }
+  Top := NewWorktree('toctou-fifo');
+  IgnorePath := Top + PathDelim + '.gitignore';
+  WriteRaw(IgnorePath, 'ignored.txt'#10);
+  HookTargetPath := IgnorePath;
+  HookAction := HOOK_ACTION_REPLACE_WITH_FIFO;
+  IgnoreFileBeforeOpenTestHook := InterposeIgnoreFileChange;
+  Message := '';
+  try
+    Matcher := TLWPTGitIgnore.Create(Top);
+    try
+      try
+        Matcher.IsIgnored(Top + PathDelim + 'ignored.txt', False);
+      except
+        on E: ELWPTError do Message := E.Message;
+      end;
+    finally
+      Matcher.Free;
+    end;
+  finally
+    IgnoreFileBeforeOpenTestHook := nil;
+    HookTargetPath := '';
+    HookAction := 0;
+  end;
+  Expect<Boolean>(Pos('not a regular file', Message) > 0).ToBe(True);
+  {$ENDIF}
+end;
+
+{$IFDEF MSWINDOWS}
+var
+  HeldContentionHandle: THandle = 0;
+  ContentionRestoreContent: string = '';
+
+procedure ReleaseContentionHandleOnRetry(const APath: string);
+begin
+  if HeldContentionHandle = 0 then Exit;
+  Windows.CloseHandle(HeldContentionHandle);
+  HeldContentionHandle := 0;
+  if ContentionRestoreContent <> '' then
+    WriteRaw(APath, ContentionRestoreContent);
+end;
+
+procedure TGitIgnoreTests.TestWindowsConcurrentIgnoreContention;
+var
+  Top, ExcludePath, IgnorePath: string;
+  Matcher: TLWPTGitIgnore;
+  Held: THandle;
+begin
+  { 1. Delete-pending .git/info/exclude whose holding handle closes during
+       retry resolves to absent without raising. }
+  Top := NewWorktree('win-delpend-absent');
+  ExcludePath := Top + PathDelim + '.git' + PathDelim + 'info' + PathDelim
+    + 'exclude';
+  WriteRaw(ExcludePath, 'shared/'#10);
+  HeldContentionHandle := Windows.CreateFileW(
+    PWideChar(WindowsExtendedPath(ExcludePath)), Windows.GENERIC_READ,
+    Windows.FILE_SHARE_READ or Windows.FILE_SHARE_WRITE
+      or Windows.FILE_SHARE_DELETE, nil, Windows.OPEN_EXISTING,
+    Windows.FILE_ATTRIBUTE_NORMAL, 0);
+  Expect<Boolean>(HeldContentionHandle <> THandle(Windows.INVALID_HANDLE_VALUE))
+    .ToBe(True);
+  Expect<Boolean>(Windows.DeleteFileW(
+    PWideChar(WindowsExtendedPath(ExcludePath)))).ToBe(True);
+  ContentionRestoreContent := '';
+  ProtectedReadSharingRetryTestHook := ReleaseContentionHandleOnRetry;
+  try
+    Matcher := TLWPTGitIgnore.Create(Top);
+    try
+      Expect<Boolean>(Matcher.IsIgnored(Top + PathDelim + 'shared'
+        + PathDelim + 'a.pas', False)).ToBe(False);
+    finally
+      Matcher.Free;
+    end;
+  finally
+    ProtectedReadSharingRetryTestHook := nil;
+    if (HeldContentionHandle <> 0)
+       and (HeldContentionHandle <> THandle(Windows.INVALID_HANDLE_VALUE)) then
+    begin
+      Windows.CloseHandle(HeldContentionHandle);
+      HeldContentionHandle := 0;
+    end;
+  end;
+
+  { 2. Delete-pending .git/info/exclude replaced during retry reads the
+       restored file and applies its positive ignore rule. }
+  Top := NewWorktree('win-delpend-restore');
+  ExcludePath := Top + PathDelim + '.git' + PathDelim + 'info' + PathDelim
+    + 'exclude';
+  WriteRaw(ExcludePath, 'old/'#10);
+  HeldContentionHandle := Windows.CreateFileW(
+    PWideChar(WindowsExtendedPath(ExcludePath)), Windows.GENERIC_READ,
+    Windows.FILE_SHARE_READ or Windows.FILE_SHARE_WRITE
+      or Windows.FILE_SHARE_DELETE, nil, Windows.OPEN_EXISTING,
+    Windows.FILE_ATTRIBUTE_NORMAL, 0);
+  Expect<Boolean>(HeldContentionHandle <> THandle(Windows.INVALID_HANDLE_VALUE))
+    .ToBe(True);
+  Expect<Boolean>(Windows.DeleteFileW(
+    PWideChar(WindowsExtendedPath(ExcludePath)))).ToBe(True);
+  ContentionRestoreContent := 'shared/'#10;
+  ProtectedReadSharingRetryTestHook := ReleaseContentionHandleOnRetry;
+  try
+    Matcher := TLWPTGitIgnore.Create(Top);
+    try
+      Expect<Boolean>(Matcher.IsIgnored(Top + PathDelim + 'shared'
+        + PathDelim + 'a.pas', False)).ToBe(True);
+    finally
+      Matcher.Free;
+    end;
+  finally
+    ProtectedReadSharingRetryTestHook := nil;
+    ContentionRestoreContent := '';
+    if (HeldContentionHandle <> 0)
+       and (HeldContentionHandle <> THandle(Windows.INVALID_HANDLE_VALUE)) then
+    begin
+      Windows.CloseHandle(HeldContentionHandle);
+      HeldContentionHandle := 0;
+    end;
+  end;
+
+  { 3. Delete-pending .git/info/exclude whose holding handle outlasts the
+       retry bound is still logically deleted and treated as absent. }
+  Top := NewWorktree('win-delpend-held');
+  ExcludePath := Top + PathDelim + '.git' + PathDelim + 'info' + PathDelim
+    + 'exclude';
+  WriteRaw(ExcludePath, 'shared/'#10);
+  Held := Windows.CreateFileW(
+    PWideChar(WindowsExtendedPath(ExcludePath)), Windows.GENERIC_READ,
+    Windows.FILE_SHARE_READ or Windows.FILE_SHARE_WRITE
+      or Windows.FILE_SHARE_DELETE, nil, Windows.OPEN_EXISTING,
+    Windows.FILE_ATTRIBUTE_NORMAL, 0);
+  Expect<Boolean>(Held <> THandle(Windows.INVALID_HANDLE_VALUE)).ToBe(True);
+  try
+    Expect<Boolean>(Windows.DeleteFileW(
+      PWideChar(WindowsExtendedPath(ExcludePath)))).ToBe(True);
+    Matcher := TLWPTGitIgnore.Create(Top);
+    try
+      Expect<Boolean>(Matcher.IsIgnored(Top + PathDelim + 'shared'
+        + PathDelim + 'a.pas', False)).ToBe(False);
+    finally
+      Matcher.Free;
+    end;
+  finally
+    Windows.CloseHandle(Held);
+  end;
+
+  { 4. Transient sharing violation on .gitignore cleared on retry reads the
+       positive ignore rule. }
+  Top := NewWorktree('win-sharing-transient');
+  IgnorePath := Top + PathDelim + '.gitignore';
+  WriteRaw(IgnorePath, 'shared/'#10);
+  HeldContentionHandle := Windows.CreateFileW(
+    PWideChar(WindowsExtendedPath(IgnorePath)), Windows.GENERIC_READ, 0, nil,
+    Windows.OPEN_EXISTING, Windows.FILE_ATTRIBUTE_NORMAL, 0);
+  Expect<Boolean>(HeldContentionHandle <> THandle(Windows.INVALID_HANDLE_VALUE))
+    .ToBe(True);
+  ContentionRestoreContent := '';
+  ProtectedReadSharingRetryTestHook := ReleaseContentionHandleOnRetry;
+  try
+    Matcher := TLWPTGitIgnore.Create(Top);
+    try
+      Expect<Boolean>(Matcher.IsIgnored(Top + PathDelim + 'shared'
+        + PathDelim + 'a.pas', False)).ToBe(True);
+    finally
+      Matcher.Free;
+    end;
+  finally
+    ProtectedReadSharingRetryTestHook := nil;
+    if (HeldContentionHandle <> 0)
+       and (HeldContentionHandle <> THandle(Windows.INVALID_HANDLE_VALUE)) then
+    begin
+      Windows.CloseHandle(HeldContentionHandle);
+      HeldContentionHandle := 0;
+    end;
+  end;
 end;
 {$ENDIF}
 
@@ -921,6 +1306,12 @@ begin
   Test('reports the deciding rule', TestReportsDecidingRule);
   Test('an ignore file that cannot be read or inspected fails',
     TestUnreadableIgnoreFileFails);
+  Test('an ignore file deleted or replaced before open is skipped and restores cleanly',
+    TestMissingAtOpenTreatsIgnoreFileAsAbsentAndRestores);
+  {$IFDEF MSWINDOWS}
+  Test('concurrent Windows delete-pending and transient sharing contention on ignore files',
+    TestWindowsConcurrentIgnoreContention);
+  {$ENDIF}
   Test('nested repositories are boundaries, the project''s own top is not',
     TestNestedRepositoriesAreBoundaries);
 end;

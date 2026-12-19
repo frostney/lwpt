@@ -390,6 +390,7 @@ type
     {$IFDEF MSWINDOWS}
     procedure TestSharedReadSharesADeleteHandle;
     procedure TestSharedReadRetriesASharingViolation;
+    procedure TestSharedReadRetriesDeletePendingUntilItClears;
     procedure TestSharedReadFailsPastItsRetryBound;
     {$ENDIF}
   end;
@@ -4465,12 +4466,26 @@ const
 var
   { The exclusive handle the retry hook releases at the first retry. }
   HeldExclusiveHandle: THandle = 0;
+  { Optional content to restore once HeldExclusiveHandle closes on retry. }
+  RestoreContentOnRetry: string = '';
 
 procedure ReleaseHeldHandleOnRetry(const APath: string);
+var
+  Stream: TLWPTProtectedFileStream;
 begin
   if HeldExclusiveHandle = 0 then Exit;
   Windows.CloseHandle(HeldExclusiveHandle);
   HeldExclusiveHandle := 0;
+  if RestoreContentOnRetry <> '' then
+  begin
+    Stream := OpenProtectedFileStream(APath, fmCreate);
+    try
+      Stream.WriteBuffer(RestoreContentOnRetry[1],
+        Length(RestoreContentOnRetry));
+    finally
+      Stream.Free;
+    end;
+  end;
 end;
 
 function HoldTestHandle(const APath: string; const AAccess,
@@ -4537,6 +4552,69 @@ begin
   Expect<string>(Content).ToBe('held = true');
 end;
 
+{ A file deleted while another FILE_SHARE_DELETE handle is still open enters
+  STATUS_DELETE_PENDING on Windows NTFS, causing CreateFileW to fail with
+  ERROR_ACCESS_DENIED until that handle closes. A shared read retries until
+  the replacement is visible or the deletion settles to file-not-found. }
+procedure TProtectedSharedReads.TestSharedReadRetriesDeletePendingUntilItClears;
+var
+  Path, Content, Failure: string;
+  Baseline: LongInt;
+begin
+  Path := Fixture('delete-pending-restore.toml', 'old = true');
+  HeldExclusiveHandle := HoldTestHandle(Path, Windows.GENERIC_READ,
+    Windows.FILE_SHARE_READ or Windows.FILE_SHARE_WRITE
+      or Windows.FILE_SHARE_DELETE);
+  Expect<Boolean>(Windows.DeleteFileW(PWideChar(WindowsExtendedPath(Path))))
+    .ToBe(True);
+  RestoreContentOnRetry := 'restored = true';
+  Baseline := InterLockedExchangeAdd(ProtectedReadSharingRetries, 0);
+  ProtectedReadSharingRetryTestHook := ReleaseHeldHandleOnRetry;
+  try
+    Content := ReadSharedText(Path);
+  finally
+    ProtectedReadSharingRetryTestHook := nil;
+    RestoreContentOnRetry := '';
+    if HeldExclusiveHandle <> 0 then
+    begin
+      Windows.CloseHandle(HeldExclusiveHandle);
+      HeldExclusiveHandle := 0;
+    end;
+  end;
+  Expect<Boolean>(InterLockedExchangeAdd(ProtectedReadSharingRetries, 0)
+    > Baseline).ToBe(True);
+  Expect<string>(Content).ToBe('restored = true');
+
+  Path := Fixture('delete-pending-gone.toml', 'old = true');
+  HeldExclusiveHandle := HoldTestHandle(Path, Windows.GENERIC_READ,
+    Windows.FILE_SHARE_READ or Windows.FILE_SHARE_WRITE
+      or Windows.FILE_SHARE_DELETE);
+  Expect<Boolean>(Windows.DeleteFileW(PWideChar(WindowsExtendedPath(Path))))
+    .ToBe(True);
+  RestoreContentOnRetry := '';
+  Baseline := InterLockedExchangeAdd(ProtectedReadSharingRetries, 0);
+  ProtectedReadSharingRetryTestHook := ReleaseHeldHandleOnRetry;
+  Failure := '';
+  try
+    try
+      ReadSharedText(Path);
+    except
+      on E: EFOpenError do Failure := E.Message;
+    end;
+  finally
+    ProtectedReadSharingRetryTestHook := nil;
+    if HeldExclusiveHandle <> 0 then
+    begin
+      Windows.CloseHandle(HeldExclusiveHandle);
+      HeldExclusiveHandle := 0;
+    end;
+  end;
+  Expect<Boolean>(Failure <> '').ToBe(True);
+  Expect<Boolean>(InterLockedExchangeAdd(ProtectedReadSharingRetries, 0)
+    > Baseline).ToBe(True);
+  Expect<Integer>(Pos('Access is denied', Failure)).ToBe(0);
+end;
+
 { Held past PROTECTED_READ_SHARING_RETRY_MILLISECONDS, with no hook to
   release it, the sharing violation fails the read after retrying it. }
 procedure TProtectedSharedReads.TestSharedReadFailsPastItsRetryBound;
@@ -4575,6 +4653,8 @@ begin
     TestSharedReadSharesADeleteHandle);
   Test('a shared read retries a sharing violation until it clears',
     TestSharedReadRetriesASharingViolation);
+  Test('a shared read retries a delete-pending file until it clears',
+    TestSharedReadRetriesDeletePendingUntilItClears);
   Test('a shared read fails once a sharing violation outlasts its bound',
     TestSharedReadFailsPastItsRetryBound);
   {$ENDIF}
