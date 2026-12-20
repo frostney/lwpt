@@ -74,6 +74,7 @@ program	*	source/LWPT.TestArtifactSet.Test.pas	1	9
 program	windows/*	source/LWPT.TestArtifactSet.Test.pas	1	7
 program	*	source/LWPT.TestInventory.Test.pas	1	7
 program	*	source/LWPT.TestReport.Test.pas	1	3
+program	*	source/LWPT.Lint.Test.pas	1	4
 program	*	source/LWPT.Manifest.Schema.Test.pas	1	8
 program	*	source/LWPT.ManifestEdit.Test.pas	5	31
 program	*	source/LWPT.Observability.Test.pas	1	6
@@ -112,6 +113,7 @@ program	*	tests/e2e/DependencyPatch.E2E.Test.pas	1	1
 program	*	tests/e2e/Development.E2E.Test.pas	1	1
 program	*	tests/e2e/FormatOrder.E2E.Test.pas	1	2
 program	*	tests/e2e/HealthGit.E2E.Test.pas	1	7
+program	*	tests/e2e/Lint.E2E.Test.pas	1	12
 program	*	tests/e2e/Init.E2E.Test.pas	1	2
 program	*	tests/e2e/PackageFiles.E2E.Test.pas	1	6
 program	*	tests/e2e/InstantFPC.E2E.Test.pas	1	1

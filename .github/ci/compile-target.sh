@@ -45,6 +45,7 @@ GEN_DIR="$PREFIX/lib/fpc/${FPC_VERSION}/units/${TARGET}/rtl-generics"
 FCL_DIR="$PREFIX/lib/fpc/${FPC_VERSION}/units/${TARGET}/fcl-process"
 PASZLIB_DIR="$PREFIX/lib/fpc/${FPC_VERSION}/units/${TARGET}/paszlib"
 HASH_DIR="$PREFIX/lib/fpc/${FPC_VERSION}/units/${TARGET}/hash"
+FCL_PASSRC_SRC="$PREFIX/share/fpcsrc/packages/fcl-passrc/src"
 FCL_BASE_SRC="$PREFIX/share/fpcsrc/packages/fcl-base/src"
 FCL_NET_SRC="$PREFIX/share/fpcsrc/packages/fcl-net/src"
 OPENSSL_SRC="$PREFIX/share/fpcsrc/packages/openssl/src"
@@ -82,6 +83,7 @@ require_dir "$GEN_DIR"
 require_dir "$FCL_DIR"
 require_dir "$PASZLIB_DIR"
 require_dir "$FCL_BASE_SRC"
+require_dir "$FCL_PASSRC_SRC"
 require_dir "$FCL_NET_SRC"
 require_dir "$OPENSSL_SRC"
 PASZLIB_COUNT="$(find "$PASZLIB_DIR" -maxdepth 1 -name '*.ppu' | wc -l | tr -d ' ')"
@@ -130,6 +132,7 @@ echo "=== Building lwpt for ${TARGET} ==="
   -Fupackages/toml/source       -Fipackages/toml/source \
   -Fupackages/testing/source    -Fipackages/testing/source \
   "${RTL_FLAGS[@]}" -Fu"$OBJPAS_DIR" -Fu"$GEN_DIR" -Fu"$FCL_DIR" "${COMPRESSION_FLAGS[@]}" \
+  -Fu"$FCL_PASSRC_SRC" -Fi"$FCL_PASSRC_SRC" \
   -Fu"$FCL_BASE_SRC" -Fu"$FCL_NET_SRC" -Fu"$OPENSSL_SRC" \
   -FU"build/compiled" -FE"build" \
   "${EXTRA_FLAGS[@]}" \

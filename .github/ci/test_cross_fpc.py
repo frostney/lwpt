@@ -107,7 +107,7 @@ printf '%s\\n' "$file" > "$file"
 
         sdk = "/selected/SDK with spaces"
         self.tool("xcrun", f'echo "{sdk}"')
-        for package in ("fcl-base", "fcl-net", "openssl"):
+        for package in ("fcl-base", "fcl-passrc", "fcl-net", "openssl"):
             (self.prefix / "share/fpcsrc/packages" / package / "src").mkdir(parents=True)
         for cpu, system, compiler in [
             ("aarch64", "darwin", "ppca64"),

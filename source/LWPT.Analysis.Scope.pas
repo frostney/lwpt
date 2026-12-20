@@ -35,6 +35,8 @@ type
     Root: string;
     RelativeRoot: string;
     ManifestPath: string;
+    UnitDirs: TStringArray;
+    Lint: TLWPTLintPolicy;
     Configuration: TLWPTAnalysisConfiguration;
     Files: TLWPTAnalysisFileArray;
   end;
@@ -461,6 +463,8 @@ var
     Project.RelativeRoot := ExtractFileDir(CanonicalRelativePath(
       Result.Root, Project.ManifestPath));
     if Project.RelativeRoot = '' then Project.RelativeRoot := '.';
+    Project.UnitDirs := CopyStrings(AProjectManifest.Units);
+    Project.Lint := AProjectManifest.Lint;
     Project.Configuration := EffectiveConfiguration(RootManifest,
       AProjectManifest, AIsRoot);
     CollectProjectFiles(AProjectManifest, Project.Root, Result.Root,

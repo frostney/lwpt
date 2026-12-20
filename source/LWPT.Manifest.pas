@@ -217,6 +217,16 @@ type
     PostBuild : THookArray;        { per-entry postbuild hooks (ADR-0011) }
   end;
 
+  TLWPTLintOverride = record
+    RuleID, Severity: string;
+  end;
+
+  TLWPTLintPolicy = record
+    RuleSets: TStringArray;
+    Inherit: Boolean;
+    Overrides: array of TLWPTLintOverride;
+  end;
+
   TLWPTAnalysisCommand = (acHealth, acDuplication);
   TLWPTAnalysisSetting = (alsRoutineCyclomatic, alsRoutineCognitive,
     alsFileCyclomatic, alsFileCognitive, alsHotspotScore, alsMinimumTokens,
@@ -285,6 +295,7 @@ type
     FormatIncludes      : array of string;
     FormatExcludes      : array of string;
     FormatSortUses      : Boolean;
+    Lint: TLWPTLintPolicy;
     { [analysis] owns only the shared source scope. Command-specific
       thresholds and policy remain in their command sections. A workspace
       that declares this section replaces the root defaults; otherwise the
@@ -1016,6 +1027,36 @@ procedure ReadValidatedNonEmptyStringArray(ANode: TTOMLNode;
   const AKey: string; var AValues: TStringArray);
 begin
   ReadValidatedStringArray(ANode, AKey, AValues);
+end;
+
+procedure ReadLintPolicy(const ANode: TTOMLNode; out APolicy: TLWPTLintPolicy);
+var
+  Node: TTOMLNode;
+  Pair: TTOMLNodeMap.TKeyValuePair;
+  I: Integer;
+  Value: string;
+begin
+  APolicy := Default(TLWPTLintPolicy);
+  APolicy.Inherit := True;
+  if not TomlIsTable(ANode) then Exit;
+  ReadValidatedStringArray(ANode, 'rulesets', APolicy.RuleSets);
+  Node := TomlGet(ANode, 'inherit');
+  if Node <> nil then APolicy.Inherit := Node.ScalarText = 'true';
+  Node := TomlGet(ANode, 'severity');
+  if not TomlIsTable(Node) then Exit;
+  SetLength(APolicy.Overrides, Node.Children.Count);
+  I := 0;
+  for Pair in Node.Children do
+  begin
+    Value := Pair.Value.ScalarText;
+    if not TomlIsString(Pair.Value) or ((Value <> 'info') and (Value <> 'warning')
+      and (Value <> 'error') and (Value <> 'off')) then
+      raise EManifestError.CreateFmt(
+        '[lint.severity] "%s" must be info, warning, error or off', [Pair.Key]);
+    APolicy.Overrides[I].RuleID := Pair.Key;
+    APolicy.Overrides[I].Severity := Value;
+    Inc(I);
+  end;
 end;
 
 { A profile input is a literal path: the fingerprint hashes the file or the
@@ -2130,6 +2171,7 @@ begin
         Result.AnalysisExcludes);
     end;
 
+    ReadLintPolicy(TomlGet(Root, 'lint'), Result.Lint);
     ReadAnalysisPolicy(TomlGet(Root, 'health'), 'health',
       alsRoutineCyclomatic, alsHotspotScore, Result.AnalysisPolicies[acHealth]);
     ReadAnalysisPolicy(TomlGet(Root, 'duplication'), 'duplication',

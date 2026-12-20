@@ -457,6 +457,14 @@ directory outside the project or reached through a symlink or junction.
 Relocated roots are atomically recorded in `.lwpt/session-roots`; repair reads
 only exact historical entries whose full project identity matches.
 
+## Lint rules
+
+`lwpt lint [selector...] [--json]` runs local diagnostic rules. Source builds
+need the FPC distribution's `fcl-passrc` and `fcl-base` units. The official
+cross build supplies those packages from the matching FPC source tree.
+The [lint guide](../user/lint.md) covers configuration, authoring, limits
+and CI output.
+
 ## Duplication analysis
 
 `lwpt duplication [--json]` scans only the Pascal files resolved from the

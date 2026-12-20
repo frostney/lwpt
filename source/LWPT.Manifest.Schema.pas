@@ -35,6 +35,7 @@ type
     mssToolkit,
     mssFormat,
     mssAnalysis,
+    mssLint,
     mssHealth,
     mssHealthPath,
     mssDuplication,
@@ -108,6 +109,9 @@ type
     msfFormatSortUses,
     msfAnalysisInclude,
     msfAnalysisExclude,
+    msfLintRuleSets,
+    msfLintInherit,
+    msfLintSeverity,
     msfHealthPaths,
     msfHealthRoutineCyclomatic,
     msfHealthRoutineCognitive,
@@ -311,6 +315,11 @@ const
       InvalidPolicy: mipError; UnknownKeyPolicy: mukIgnore;
       FirstField: msfAnalysisInclude; LastField: msfAnalysisExclude;
       Description: 'Shared Pascal analysis source scope.'),
+    (Path: '[lint]'; TopLevelNames: 'lint'; Shape: 'table';
+      Scope: mscAllManifests;
+      InvalidPolicy: mipError; UnknownKeyPolicy: mukError;
+      FirstField: msfLintRuleSets; LastField: msfLintSeverity;
+      Description: 'Explicit interpreted lint rules and workspace policy.'),
     (Path: '[health]'; TopLevelNames: 'health'; Shape: 'table';
       Scope: mscAllManifests;
       InvalidPolicy: mipError; UnknownKeyPolicy: mukError;
@@ -609,6 +618,18 @@ const
       DefaultValue: 'empty'; Scope: mscAllManifests;
       InvalidPolicy: mipError; NonEmpty: False;
       Description: 'Analysis-scope subtraction.'),
+    (Name: 'rulesets'; ValueKind: mvkStringArray; Requirement: mrOptional;
+      DefaultValue: 'empty'; Scope: mscAllManifests;
+      InvalidPolicy: mipError; NonEmpty: True;
+      Description: 'Local ruleset paths or builtin:recommended. No implicit rules.'),
+    (Name: 'inherit'; ValueKind: mvkBoolean; Requirement: mrOptional;
+      DefaultValue: 'true'; Scope: mscAllManifests;
+      InvalidPolicy: mipError; NonEmpty: False;
+      Description: 'Apply root lint policy to this workspace.'),
+    (Name: 'severity'; ValueKind: mvkTable; Requirement: mrOptional;
+      DefaultValue: 'empty'; Scope: mscAllManifests;
+      InvalidPolicy: mipError; NonEmpty: False;
+      Description: 'Map quoted ruleset.rule identifiers to info, warning, error or off.'),
     (Name: 'paths'; ValueKind: mvkTable; Requirement: mrOptional;
       DefaultValue: 'unset'; Scope: mscAllManifests;
       InvalidPolicy: mipError; NonEmpty: False;
@@ -682,9 +703,9 @@ const
       NonEmpty: False; Description: 'Retired; use command and args.')
   );
 
-  RESERVED_TASK_NAMES: array[0..27] of string = (
+  RESERVED_TASK_NAMES: array[0..28] of string = (
     'install', 'add', 'patch', 'remove', 'outdated', 'update', 'build', 'deps', 'affected', 'format',
-    'test', 'repair', 'init', 'run', 'agents', 'health', 'duplication',
+    'test', 'repair', 'init', 'run', 'agents', 'health', 'duplication', 'lint',
     'package', 'dependencies', 'dev-dependencies', 'sources', 'workspaces', 'version',
     PROGRAM_NAME, 'analysis', 'compiler', 'generated', 'registries');
 
@@ -1017,6 +1038,8 @@ begin
 
   Node := ValidateSectionNode(ARoot, 'analysis', mssAnalysis, AIsRoot);
   ValidateTableFields(Node, mssAnalysis, 'analysis', AIsRoot);
+  Node := ValidateSectionNode(ARoot, 'lint', mssLint, AIsRoot);
+  ValidateTableFields(Node, mssLint, 'lint', AIsRoot);
   Node := ValidateSectionNode(ARoot, 'health', mssHealth, AIsRoot);
   ValidateTableFields(Node, mssHealth, 'health', AIsRoot);
   ValidatePathPolicies(Node, mssHealthPath, 'health', AIsRoot);

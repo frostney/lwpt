@@ -12,6 +12,7 @@
     build     compile manifest [build] entries
     deps      inspect Pascal units and includes (ADR-0060)
     format    format identifiers and whitespace (--check to verify only)
+    lint      apply explicitly configured Pascal lint rules
     duplication report manifest-scoped Type-2 Pascal token clones
     test      discover + compile + run *.Test.pas files
     repair    recover project and shared-cache residue
@@ -58,6 +59,7 @@ uses
   LWPT.Command.Health,
   LWPT.Command.Init,
   LWPT.Command.Install,
+  LWPT.Command.Lint,
   LWPT.Command.Outdated,
   LWPT.Command.Patch,
   LWPT.Command.Remove,
@@ -552,6 +554,26 @@ begin
     on E: Exception do
     begin
       ReportCommandError('format', E.Message);
+      Result := 1;
+    end;
+  end;
+end;
+
+function HandleLint(const APositionals: TStringList;
+  const AOptions: TOptionArray): Integer;
+var
+  JSON: Boolean;
+  Option: TOptionBase;
+begin
+  JSON := False;
+  for Option in AOptions do
+    if SameText(Option.LongName, 'json') and Option.Present then JSON := True;
+  try
+    Result := CmdLint(MANIFEST_FILE, APositionals, JSON);
+  except
+    on E: Exception do
+    begin
+      ReportCommandError('lint', E.Message);
       Result := 1;
     end;
   end;
@@ -1122,7 +1144,7 @@ const
   PROGRAM_DESCRIPTION = 'lightweight Pascal toolkit';
 var
   InstallOpts, AddOpts, PatchOpts, RemoveOpts, OutdatedOpts, UpdateOpts, TestOpts,
-    BuildOpts, DepsOpts, AffectedOpts, InitOpts, RunOpts, FormatOpts, HealthOpts, DuplicationOpts,
+    BuildOpts, DepsOpts, AffectedOpts, InitOpts, RunOpts, FormatOpts, HealthOpts, LintOpts, DuplicationOpts,
     RepairOpts, RegistryOpts, AgentsOpts : TOptionArray;
   VersionFlag : TTopLevelFlag;
   RunCommand : TSubcommand;
@@ -1261,6 +1283,13 @@ begin
     Registry.Add(TSubcommand.Create('format',
       'Format identifiers and whitespace (set format.sort-uses to reorder units)', '[selector...] [--check]',
       @HandleFormat, FormatOpts));
+
+    SetLength(LintOpts, 1);
+    LintOpts[0] := TFlagOption.Create('json',
+      'Emit the deterministic machine-readable analysis envelope');
+    Registry.Add(TSubcommand.Create('lint',
+      'Run configured Pascal lint rules over the analysis scope', '[selector...] [--json]',
+      @HandleLint, LintOpts));
 
     SetLength(DuplicationOpts, 1);
     DuplicationOpts[0] := TFlagOption.Create('json',

@@ -11,6 +11,9 @@ interface
 uses
   Classes;
 
+{ Shared by selected source files and manifest-local lint inputs. }
+function IsLocalSource(const ARoot, AFile: string): Boolean;
+
 { Files are absolute. The caller owns discovery, exclusions and whether
   toolkit paths explicitly included by the manifest may be selected. }
 procedure NarrowSourceFiles(const ACommand, ARoot: string;

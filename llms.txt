@@ -2,7 +2,7 @@
 
 > A Pascal toolkit for dependency management (including dependency updates and
 > a self-hosted signed package registry), builds, tests, CLI libraries,
-> formatting, health, duplication, run tasks, lifecycle hooks, repair, and
+> formatting, lint, health, duplication, run tasks, lifecycle hooks, repair, and
 > agent sync.
 
 Use the consumer guide when creating a project with LWPT. The contributor guide
@@ -25,6 +25,7 @@ released packages; main-branch references may describe newer behavior.
 - [Build system](https://raw.githubusercontent.com/frostney/lwpt/main/docs/user/build-system.md): Build entries, source dependencies with `lwpt deps`, change impact with `lwpt affected` and lifecycle integration.
 - [Testing](https://raw.githubusercontent.com/frostney/lwpt/main/docs/contributor/testing.md): Native test programs, selectors, and compiled-test reuse.
 - [Code style](https://raw.githubusercontent.com/frostney/lwpt/main/docs/contributor/code-style.md): Formatter behavior and source scope.
+- [Lint](https://raw.githubusercontent.com/frostney/lwpt/main/docs/user/lint.md) explains local rules, workspace policies and diagnostic output.
 - [Health](https://raw.githubusercontent.com/frostney/lwpt/main/docs/user/health.md): Complexity thresholds and reports.
 - [Tooling](https://raw.githubusercontent.com/frostney/lwpt/main/docs/contributor/tooling.md): Duplication checks and tool configuration.
 - [Run tasks](https://raw.githubusercontent.com/frostney/lwpt/main/docs/adr/0013-run-subcommand-and-build-rename.md): Manifest commands for project-specific work.
