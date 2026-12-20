@@ -516,6 +516,24 @@ the invocation's private session and follows the same postbuild, live-probe,
 fingerprint revalidation, and atomic-publication path as a newly compiled
 artifact.
 
+On a complete-result miss, the FPC driver can
+[reuse compiled units](../adr/0065-private-fpc-unit-reuse.md). Try a
+development build with `lwpt build --verbose`, edit a function body and
+build again. The log reports how many private units LWPT restored. FPC's
+`Compiling` lines show the actual work. Even an edit with an unchanged
+file timestamp discards that unit. An interface change can recompile
+callers. Changes to includes, dependencies, search paths, flags or the
+compiler can require a fresh set.
+
+Test programs that use the default FPC executable, the same compiler
+options and the same implicit source directory can share this work.
+A configured compiler command might change flags based on the program
+name, so each of its test programs keeps a separate unit set. Each compiler still owns a private copy and each
+selected test still runs. An internal compiler error after restoration gets
+one retry from empty units. `build --clean` and `--no-cache` skip restoration.
+Unit sets count against the existing shared cache limit and `lwpt repair`
+checks them with other build results.
+
 A compiler profile's command can read files that no argument names, such as
 a wrapper script that adds a linker option naming an order file. LWPT cannot
 see those reads, so the profile declares them in `inputs`, and the build and

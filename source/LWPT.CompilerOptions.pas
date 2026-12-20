@@ -26,6 +26,9 @@ type
   PLWPTOptionContents = ^TStringArray;
   TLWPTOptionFiles = record
     Names, States, Contents, Directories: TStringArray;
+    { Before evaluating response-file conditions, including options
+      whose symbols a configured command may define itself. }
+    PotentialOptions: TStringArray;
     Unbounded: string;
   end;
   TLWPTConfiguration = record
@@ -41,6 +44,9 @@ type
     Unreadable, Unsupported: string;
     Installed, DynamicLink: Boolean;
     LinkPaths, WildcardRoots: TStringArray;
+    { Raw options can name different effective paths via macros. Keep
+      each expansion in order, including the search kind. }
+    ExpandedSearch: TStringArray;
   end;
 
 function HasConfigurationDirectives(const ALines: TStrings): Boolean;
@@ -687,12 +693,24 @@ var
   end;
 
 var
-  Argument, Line, OS, CPU: string;
+  Argument, Line, OS, CPU, Flag: string;
+  Unbounded: Boolean;
   I, J: Integer;
   Installed: Boolean;
   Platform: TLWPTUnitQualifier;
 begin
   Search := Default(TLWPTCompilerSearch);
+  { Keep every possibly active search operand before filtering or
+    deduplicating. A command can supply defines that LWPT never sees. }
+  for Argument in AFiles.PotentialOptions do
+    if Pos('$', Argument) > 0 then
+    begin
+      Flag := SearchFlag(Argument);
+      if Flag = '' then Continue;
+      Unbounded := False;
+      Append(Search.ExpandedSearch, Flag + ExpandedOption(ARequest,
+        Copy(Argument, Length(Flag) + 1, MaxInt), Unbounded));
+    end;
   Response := nil;
   Directories := nil;
   for Argument in AArguments do AddOption(Argument, False);
