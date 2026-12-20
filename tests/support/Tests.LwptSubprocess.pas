@@ -173,9 +173,19 @@ function SkipNetworkTests: Boolean;
   fail. }
 function IsNetworkUnavailable(const AResult: TLwptResult): Boolean;
 
+{$IFDEF UNIX}
+{ TProcess 3.2.2 drops empty Unix arguments. Call RelayLwptArguments
+  before test-suite registration, then RunLwptRelay in the test. }
+procedure RelayLwptArguments(const AArguments: array of string);
+function RunLwptRelay(const AInDir: string): TLwptResult;
+{$ENDIF}
+
 implementation
 
 uses
+  {$IFDEF UNIX}
+  BaseUnix,
+  {$ENDIF}
   Pipes;
 
 {$IFDEF MSWINDOWS}
@@ -226,6 +236,34 @@ function RunLwptBinary(const ABinaryPath: string;
   const AArgs: array of string; const AInDir: string;
   const AExtraEnv: array of string;
   const ATimeoutMilliseconds: QWord): TLwptResult; forward;
+
+{$IFDEF UNIX}
+procedure RelayLwptArguments(const AArguments: array of string);
+var
+  Binary: string;
+  Args: array of PChar;
+  Empty: Char;
+  I: Integer;
+begin
+  if (ParamCount <> 2) or (ParamStr(1) <> '--relay') then Exit;
+  Binary := ParamStr(2);
+  Empty := #0;
+  SetLength(Args, Length(AArguments) + 2);
+  Args[0] := PChar(Binary);
+  for I := 0 to High(AArguments) do
+    if AArguments[I] = '' then Args[I + 1] := @Empty
+    else Args[I + 1] := PChar(AArguments[I]);
+  Args[High(Args)] := nil;
+  FpExecV(Args[0], @Args[0]);
+  Halt(127);
+end;
+
+function RunLwptRelay(const AInDir: string): TLwptResult;
+begin
+  Result := RunLwptBinary(ExpandFileName(ParamStr(0)),
+    ['--relay', LwptBinaryPath], AInDir, [], LWPT_RUN_DEFAULT_TIMEOUT_MILLISECONDS);
+end;
+{$ENDIF}
 
 { The binary is passed to this one run, never through the configured path,
   so a test-binary run on one thread cannot change which binary a

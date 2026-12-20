@@ -19,9 +19,29 @@ procedure NarrowSourceFiles(const ACommand, ARoot: string;
 implementation
 
 uses
+  {$IFDEF UNIX}
+  BaseUnix,
+  {$ENDIF}
   SysUtils,
 
   LWPT.Core;
+
+function MatchBytes(const AName: string): string;
+{$IFDEF MSWINDOWS}
+var
+  Bytes: RawByteString;
+begin
+  { Compare UTF-8 bytes. A trail byte in a native character can itself be
+    a backslash. Retag without conversion, as ProjectRelativePath does. }
+  Bytes := UTF8Encode(UnicodeString(AName));
+  SetCodePage(Bytes, DefaultSystemCodePage, False);
+  Result := Bytes;
+end;
+{$ELSE}
+begin
+  Result := AName;
+end;
+{$ENDIF}
 
 function SelectorPath(const ACommand, AValue: string): string;
 var
@@ -30,7 +50,7 @@ var
 begin
   if AValue = '' then
     raise ELWPTError.Create(ACommand + ' selector must not be empty');
-  Path := CanonicalPathGlob(AValue);
+  Path := CanonicalPathGlob(MatchBytes(AValue));
   Result := '';
   First := 1;
   for I := 1 to Length(Path) + 1 do
@@ -51,17 +71,25 @@ end;
 
 function IsLocalSource(const ARoot, AFile: string): Boolean;
 var
-  Current: string;
+  Current, Relative: string;
+  I: Integer;
+  {$IFDEF UNIX}
+  Info: BaseUnix.Stat;
+  {$ENDIF}
 begin
-  if not PathContains(ARoot, AFile) then Exit(False);
-  Current := AFile;
-  while not SameFileName(Current, ARoot) do
-  begin
-    if IsDirSymlinkOrJunction(Current) then Exit(False);
-    if ExtractFileDir(Current) = Current then Exit(False);
-    Current := ExtractFileDir(Current);
-  end;
-  Result := FileExists(AFile);
+  {$IFDEF UNIX}
+  if (FpLStat(AFile, Info) <> 0) or not FpS_ISREG(Info.st_mode) then Exit(False);
+  {$ENDIF}
+  if not PathContains(ARoot, AFile) or not LongPathFileExists(AFile)
+     or IsDirSymlinkOrJunction(AFile) or HasMultipleFileLinks(AFile) then Exit(False);
+  Relative := ProjectRelativePath(ARoot, AFile);
+  for I := 1 to Length(Relative) do
+    if Relative[I] = '/' then
+    begin
+      Current := IncludeTrailingPathDelimiter(ARoot) + NativePath(Copy(Relative, 1, I - 1));
+      if IsDirSymlinkOrJunction(Current) then Exit(False);
+    end;
+  Result := True;
 end;
 
 procedure NarrowSourceFiles(const ACommand, ARoot: string;
@@ -70,7 +98,10 @@ var
   Names: array of string;
   Selected: array of Boolean;
   I, J, Count: Integer;
-  Pattern, Value: string;
+  Pattern, Value, Bytes: string;
+  {$IFDEF UNIX}
+  Literal: string;
+  {$ENDIF}
   Glob, DirectoryOnly, Matched, AnyMatch: Boolean;
 begin
   if (ASelectors = nil) or (ASelectors.Count = 0) then Exit;
@@ -78,16 +109,29 @@ begin
   SetLength(Selected, AFiles.Count);
   for J := 0 to AFiles.Count - 1 do
     if PathContains(ARoot, AFiles[J]) then
-      Names[J] := ProjectRelativePath(ARoot, AFiles[J]);
+      Names[J] := MatchBytes(ProjectRelativePath(ARoot, AFiles[J]));
 
   for I := 0 to ASelectors.Count - 1 do
   begin
     Value := ASelectors[I];
     Pattern := SelectorPath(ACommand, Value);
+    Bytes := MatchBytes(Value);
+    {$IFDEF UNIX}
+    { A name copied from a Unix checkout wins over interpreting its
+      backslashes as portable separators, even when that name is excluded. }
+    if Pos('\', Value) <> 0 then
+    begin
+      Literal := Value;
+      while Copy(Literal, 1, 2) = './' do Delete(Literal, 1, 2);
+      if FileExists(IncludeTrailingPathDelimiter(ARoot) + Literal)
+         or DirectoryExists(IncludeTrailingPathDelimiter(ARoot) + Literal) then
+        Pattern := ExcludeTrailingPathDelimiter(Literal);
+    end;
+    {$ENDIF}
     Glob := (Pos('*', Pattern) > 0) or (Pos('?', Pattern) > 0);
-    DirectoryOnly := (Value[Length(Value)] in ['/', '\'])
-      or ((Length(Value) >= 2) and (Value[Length(Value)] = '.')
-          and (Value[Length(Value) - 1] in ['/', '\']));
+    DirectoryOnly := (Bytes[Length(Bytes)] in ['/', '\'])
+      or ((Length(Bytes) >= 2) and (Bytes[Length(Bytes)] = '.')
+          and (Bytes[Length(Bytes) - 1] in ['/', '\']));
     AnyMatch := False;
     for J := 0 to High(Names) do
     begin

@@ -45,6 +45,7 @@ uses
   Platform,
   TestingPascalLibrary,
   Tests.LwptSubprocess,
+  Tests.ProcessSupport,
   Tests.Scratch;
 
 type
@@ -425,14 +426,15 @@ end;
 
 procedure TCLIOptionsE2E.TestFormatSelectorUnion;
 var
-  Dir, Original, First, Second, Third: string;
+  Dir, Original, First, Second, Third, Stem: string;
   R: TLwptResult;
 begin
+  Stem := ChangeFileExt(ExtractFileName(LwptBinaryPath), '');
   Dir := FScratch + '/selected';
   First := Dir + '/src/top.pas';
   Second := Dir + '/src/nested/other.pas';
   Third := Dir + '/src/nested/keep.pas';
-  WriteTextFile(Dir + '/lwpt.toml',
+  WriteTextFile(Dir + '/' + Stem + '.toml',
     '[package]'#10'name = "focus"'#10'version = "1.0.0"'#10
     + 'units = ["src"]'#10'[format]'#10'include = ["src/**"]'#10);
   WriteTextFile(First, UnformattedProgram);
@@ -449,6 +451,12 @@ begin
     'src/**/oth?r.pas'], Dir);
   if R.ExitCode <> 0 then Fail(R.Stderr);
   Expect<Boolean>(Pos('2 of 2 file(s) formatted', R.Stdout) > 0).ToBe(True);
+  Expect<Boolean>((Pos('formatted: other.pas', R.Stdout) > 0)
+    and (Pos('formatted: top.pas', R.Stdout) > Pos('formatted: other.pas', R.Stdout))).ToBe(True);
+  Expect<Boolean>(Pos('formatted: top.pas', Copy(R.Stdout,
+    Pos('formatted: top.pas', R.Stdout) + 1, MaxInt)) = 0).ToBe(True);
+  Expect<Boolean>(Pos('formatted: other.pas', Copy(R.Stdout,
+    Pos('formatted: other.pas', R.Stdout) + 1, MaxInt)) = 0).ToBe(True);
   Expect<Boolean>(ReadBinaryFile(First) <> Original).ToBe(True);
   Expect<Boolean>(ReadBinaryFile(Second) <> Original).ToBe(True);
   Expect<string>(ReadBinaryFile(Third)).ToBe(Original);
@@ -465,30 +473,24 @@ begin
   Expect<Integer>(R.ExitCode).ToBe(0);
 end;
 
+{$IFDEF MSWINDOWS}
+function CreateFileAlias(ANew, AExisting: PWideChar; AReserved: Pointer): LongBool;
+  stdcall; external 'kernel32' name 'CreateHardLinkW';
+{$ENDIF}
+
 procedure TCLIOptionsE2E.TestFormatSelectorBoundaries;
 var
-  Dir, Original, First, Excluded, ProtectedPath: string;
+  Dir, Original, First, Excluded, ProtectedPath, Stem: string;
   R: TLwptResult;
 
   procedure Reject(const ASelector: string);
-  {$IFDEF UNIX}
-  var
-    Binary: string;
-  {$ENDIF}
   begin
     if ASelector <> '' then
       R := RunLwpt(['format', 'src/top.pas', ASelector], Dir)
     else
     begin
-      { TProcess 3.2.2 drops empty strings. Relay a real empty argument. }
       {$IFDEF UNIX}
-      Binary := LwptBinaryPath;
-      SetLwptBinaryPath(ExpandFileName(ParamStr(0)));
-      try
-        R := RunLwpt(['--relay-empty', Binary], Dir);
-      finally
-        SetLwptBinaryPath(Binary);
-      end;
+      R := RunLwptRelay(Dir);
       {$ELSE}
       R := RunLwpt(['format', 'src/top.pas', '""'], Dir);
       {$ENDIF}
@@ -501,13 +503,15 @@ var
   end;
 
 begin
+  Stem := ChangeFileExt(ExtractFileName(LwptBinaryPath), '');
   Dir := FScratch + '/scope';
   First := Dir + '/src/top.pas';
   Excluded := Dir + '/src/omitted.pas';
-  ProtectedPath := Dir + '/.lwpt/vendored.pas';
-  WriteTextFile(Dir + '/lwpt.toml',
+  ProtectedPath := Dir + '/.' + Stem + '/vendored.pas';
+  WriteTextFile(Dir + '/' + Stem + '.toml',
     '[package]'#10'name = "scope"'#10'version = "1.0.0"'#10
-    + 'units = ["src", ".lwpt"]'#10'[format]'#10
+    + 'units = ["src", ".' + Stem + '"]'#10'[format]'#10
+    + 'include = ["src/**"]'#10
     + 'exclude = ["src/omitted.pas"]'#10);
   WriteTextFile(First, UnformattedProgram);
   Original := ReadBinaryFile(First);
@@ -519,6 +523,18 @@ begin
   Reject('src/link.pas');
   Expect<Boolean>(DeleteFile(Dir + '/src/link.pas')).ToBe(True);
   {$ENDIF}
+  {$IFDEF UNIX}
+  if FpLink(PChar(ProtectedPath), PChar(Dir + '/src/alias.pas')) <> 0 then
+  {$ELSE}
+  if not CreateFileAlias(PWideChar(UnicodeString(Dir + '/src/alias.pas')),
+    PWideChar(UnicodeString(ProtectedPath)), nil) then
+  {$ENDIF}
+    Fail('could not create a hard link');
+  Reject('src/alias.pas');
+  Expect<Boolean>(DeleteFile(Dir + '/src/alias.pas')).ToBe(True);
+  CreateDirectoryAlias(Dir + '/extra', Dir + '/src/linked');
+  Reject('src/linked');
+  Reject('src/linked/no.pas');
   Reject('');
   Reject('src/top.pas/.');
   Reject('src/top.pas/');
@@ -527,17 +543,30 @@ begin
   Reject('../source/hello.pas');
   Reject('src/../src/top.pas');
   Reject('src/missing.pas');
-  Reject('lwpt.toml');
+  Reject(Stem + '.toml');
   Reject('extra');
   Reject('extra/no.pas');
   Reject('src/*.lpr');
   Reject('src/omitted.pas');
-  Reject('.lwpt/**');
+  Reject('.' + Stem + '/**');
   R := RunLwpt(['format', '**/*.pas'], Dir);
   if R.ExitCode <> 0 then Fail(R.Stderr);
   Expect<Boolean>(ReadBinaryFile(First) <> Original).ToBe(True);
   Expect<string>(ReadBinaryFile(Excluded)).ToBe(Original);
   Expect<string>(ReadBinaryFile(ProtectedPath)).ToBe(Original);
+  Expect<string>(ReadBinaryFile(Dir + '/extra/no.pas')).ToBe(Original);
+  {$IFDEF UNIX}
+  WriteTextFile(Dir + '/src/one/two.pas', UnformattedProgram);
+  WriteTextFile(Dir + '/src/one\two.pas', UnformattedProgram);
+  try
+    R := RunLwpt(['format', 'src/one\two.pas'], Dir);
+    if R.ExitCode <> 0 then Fail(R.Stderr);
+    Expect<Boolean>(ReadBinaryFile(Dir + '/src/one\two.pas') <> Original).ToBe(True);
+    Expect<string>(ReadBinaryFile(Dir + '/src/one/two.pas')).ToBe(Original);
+  finally
+    DeleteFile(Dir + '/src/one\two.pas');
+  end;
+  {$ENDIF}
 end;
 
 procedure TCLIOptionsE2E.TestRepairRejectsUnexpectedPositionalBeforeSideEffects;
@@ -1505,28 +1534,9 @@ begin
     TestEmptyDiscoveryRejectsStaleInventory);
 end;
 
-{$IFDEF UNIX}
-procedure RelayEmptySelector;
-var
-  Binary: string;
-  Arguments: array[0..4] of PChar;
-  Empty: Char;
-begin
-  Binary := ParamStr(2);
-  Empty := #0;
-  Arguments[0] := PChar(Binary);
-  Arguments[1] := 'format';
-  Arguments[2] := 'src/top.pas';
-  Arguments[3] := @Empty;
-  Arguments[4] := nil;
-  FpExecV(Arguments[0], @Arguments[0]);
-  Halt(127);
-end;
-{$ENDIF}
-
 begin
   {$IFDEF UNIX}
-  if (ParamCount = 2) and (ParamStr(1) = '--relay-empty') then RelayEmptySelector;
+  RelayLwptArguments(['format', 'src/top.pas', '']);
   {$ENDIF}
   TestRunnerProgram.AddSuite(TCLIOptionsE2E.Create(
     'CLI options: subprocess (E2E)'));

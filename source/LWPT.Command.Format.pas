@@ -13,11 +13,14 @@ uses
 function CmdFormat(const AManifestPath: string; ACheckOnly: Boolean;
   const ASelectors: TStrings = nil): Integer;
 procedure ExpandFormatPattern(const APattern: string; AList: TStringList;
-  AErrorOnMissingLiteral: Boolean; AFollowLinks: Boolean = True);
+  AErrorOnMissingLiteral: Boolean; const AFollowLinks: Boolean = True);
 
 implementation
 
 uses
+  {$IFDEF UNIX}
+  BaseUnix,
+  {$ENDIF}
   SysUtils,
 
   LWPT.BuildSession,
@@ -128,24 +131,65 @@ begin
     ASegments.Add(Copy(APattern, Start, MaxInt));
 end;
 
-{ Non-recursive walk: add formattable files at the top level of ADir.
-  Used by the [package].units seed and by plain-dir-shorthand expansion. }
-procedure CollectFormattableInDir(const ADir: string; AList: TStringList);
-var SR: TSearchRec; Base: string;
+{ FindFirst in FPC 3.2.2 drops the part of a Unix name before the last
+  backslash. Preserve raw names in the inventory used by selectors. }
+function FormatEntries(const ADir: string; const AFollowLinks: Boolean): TLWPTDirectoryEntries;
+{$IFDEF UNIX}
+var
+  Dir: pDir;
+  Entry: pDirent;
+  Name, Base: string;
+  Attr, Count: Integer;
+begin
+  if AFollowLinks then Exit(ListDirectoryEntries(ADir, '*', faAnyFile));
+  Result := nil;
+  Count := 0;
+  Dir := FpOpenDir(PChar(ADir));
+  if Dir = nil then Exit;
+  try
+    Base := IncludeTrailingPathDelimiter(ADir);
+    repeat
+      Entry := FpReadDir(Dir^);
+      if Entry = nil then Break;
+      Name := StrPas(PChar(@Entry^.d_name[0]));
+      if (Name = '.') or (Name = '..') then Continue;
+      Attr := FileGetAttr(Base + Name);
+      if Attr = -1 then Continue;
+      if Count >= Length(Result) then SetLength(Result, Count * 2 + 16);
+      Result[Count].Name := Name;
+      Result[Count].Attr := Attr;
+      Inc(Count);
+    until False;
+    SetLength(Result, Count);
+  finally
+    FpCloseDir(Dir^);
+  end;
+end;
+{$ELSE}
+begin
+  Result := ListDirectoryEntries(ADir, '*', faAnyFile);
+end;
+{$ENDIF}
+
+{ Non-recursive walk for a unit root or manifest directory shorthand. }
+procedure CollectFormattableInDir(const ADir: string; AList: TStringList;
+  const AFollowLinks: Boolean);
+var
+  Entry: TLWPTDirectoryEntry;
+  Base: string;
 begin
   if not DirectoryExists(ADir) then Exit;
-  Base := IncludeTrailingPathDelimiter(ADir);
-  if FindFirst(Base + '*', faAnyFile, SR) = 0 then
-    try
-      repeat
-        if (SR.Name = '.') or (SR.Name = '..') then Continue;
-        if IsHiddenName(SR.Name) then Continue;
-        if (SR.Attr and faDirectory) <> 0 then Continue;
-        if IsFormattableExt(SR.Name) then
-          AList.Add(ExpandFileName(Base + SR.Name));
-      until FindNext(SR) <> 0;
-    finally
-      FindClose(SR);
+  { Expand only manifest roots. ExpandFileName would turn a backslash
+    inside a discovered Unix name into a directory boundary. }
+  Base := ADir;
+  if (Base = '') or (Base[1] <> PathDelim) then Base := ExpandFileName(Base);
+  if Base[Length(Base)] <> PathDelim then Base := Base + PathDelim;
+  for Entry in FormatEntries(Base, AFollowLinks) do
+    if not IsHiddenName(Entry.Name) and ((Entry.Attr and faDirectory) = 0)
+       and IsFormattableExt(Entry.Name) then
+    begin
+      if AFollowLinks then AList.Add(ExpandFileName(Base + Entry.Name))
+      else AList.Add(Base + Entry.Name);
     end;
 end;
 
@@ -154,72 +198,45 @@ end;
   matching file to AList (only files, only formattable extensions).
   Handles `**` as zero-or-more directory levels. }
 procedure WalkSegments(const ABase: string; ASegments: TStringList;
-  AIndex: Integer; AList: TStringList; AFollowLinks: Boolean);
+  AIndex: Integer; AList: TStringList; const AFollowLinks: Boolean);
 var
-  SR: TSearchRec;
+  Entry: TLWPTDirectoryEntry;
   Seg, EntryPath: string;
-  IsDir: Boolean;
+  Recursive, Last: Boolean;
 begin
   if AIndex >= ASegments.Count then
   begin
-    { Pattern exhausted at ABase — add all formattable files at this
-      level. Reached only via `tests/**` style patterns where the
-      trailing ** has matched zero+ segments. }
-    CollectFormattableInDir(ABase, AList);
+    CollectFormattableInDir(ABase, AList, AFollowLinks);
     Exit;
   end;
 
   Seg := ASegments[AIndex];
-
-  if Seg = '**' then
-  begin
-    { ** matches zero levels (advance to next segment at this base) ... }
+  Recursive := Seg = '**';
+  Last := AIndex = ASegments.Count - 1;
+  if Recursive then
     WalkSegments(ABase, ASegments, AIndex + 1, AList, AFollowLinks);
-    { ... or one+ levels (descend into each subdir, ** still here). }
-    if FindFirst(IncludeTrailingPathDelimiter(ABase) + '*', faAnyFile, SR) = 0 then
-      try
-        repeat
-          if (SR.Name = '.') or (SR.Name = '..') then Continue;
-          if IsHiddenName(SR.Name) then Continue;
-          if (SR.Attr and faDirectory) <> 0 then
-          begin
-            EntryPath := IncludeTrailingPathDelimiter(ABase) + SR.Name;
-            if AFollowLinks or not IsDirSymlinkOrJunction(EntryPath) then
-              WalkSegments(EntryPath, ASegments, AIndex, AList, AFollowLinks);
-          end;
-        until FindNext(SR) <> 0;
-      finally
-        FindClose(SR);
-      end;
-    Exit;
-  end;
 
-  { Plain segment (may contain * / ?). Match against entries at ABase.
-    Hidden entries are skipped UNLESS the segment itself starts with
-    '.' — naming the hidden dir/file explicitly opts in, matching
-    shell glob convention (`*` hides dotfiles; `.lwpt/*` does not).
-    This is what lets [format].exclude carve [package].units entries
-    that point into .lwpt/ back out of the scope. }
-  if FindFirst(IncludeTrailingPathDelimiter(ABase) + '*', faAnyFile, SR) = 0 then
-    try
-      repeat
-        if (SR.Name = '.') or (SR.Name = '..') then Continue;
-        if IsHiddenName(SR.Name) and not IsHiddenName(Seg) then Continue;
-        if not MatchSegment(Seg, SR.Name) then Continue;
-        EntryPath := IncludeTrailingPathDelimiter(ABase) + SR.Name;
-        IsDir := (SR.Attr and faDirectory) <> 0;
-        if AIndex = ASegments.Count - 1 then
-        begin
-          { Last segment — only files at this position contribute. }
-          if not IsDir and IsFormattableExt(SR.Name) then
-            AList.Add(ExpandFileName(EntryPath));
-        end
-        else if IsDir and (AFollowLinks or not IsDirSymlinkOrJunction(EntryPath)) then
-          WalkSegments(EntryPath, ASegments, AIndex + 1, AList, AFollowLinks);
-      until FindNext(SR) <> 0;
-    finally
-      FindClose(SR);
+  for Entry in FormatEntries(ABase, AFollowLinks) do
+  begin
+    { A leading dot opts into hidden entries for this segment only. }
+    if IsHiddenName(Entry.Name) and not IsHiddenName(Seg) then Continue;
+    if not Recursive and not MatchSegment(Seg, Entry.Name) then Continue;
+    EntryPath := IncludeTrailingPathDelimiter(ABase) + Entry.Name;
+    if (Entry.Attr and faDirectory) = 0 then
+    begin
+      if Last and not Recursive and IsFormattableExt(Entry.Name) then
+      begin
+        if AFollowLinks then AList.Add(ExpandFileName(EntryPath))
+        else AList.Add(EntryPath);
+      end;
+      Continue;
     end;
+    if not AFollowLinks and IsDirSymlinkOrJunction(EntryPath) then Continue;
+    if Recursive then
+      WalkSegments(EntryPath, ASegments, AIndex, AList, AFollowLinks)
+    else if not Last then
+      WalkSegments(EntryPath, ASegments, AIndex + 1, AList, AFollowLinks);
+  end;
 end;
 
 { Expand one [format] include/exclude entry into AList. Literal paths
@@ -229,7 +246,7 @@ end;
   entry has no glob chars and resolves to nothing (per ADR-0007:
   literals assert presence; globs are silent on zero match). }
 procedure ExpandFormatPattern(const APattern: string; AList: TStringList;
-  AErrorOnMissingLiteral, AFollowLinks: Boolean);
+  AErrorOnMissingLiteral: Boolean; const AFollowLinks: Boolean);
 var
   Cleaned: string;
   Segments: TStringList;
@@ -249,7 +266,7 @@ begin
         AList.Add(ExpandFileName(Cleaned));
     end
     else if DirectoryExists(Cleaned) then
-      CollectFormattableInDir(Cleaned, AList)
+      CollectFormattableInDir(Cleaned, AList, AFollowLinks)
     else if AErrorOnMissingLiteral then
       raise EManifestError.CreateFmt(
         '[format] literal path "%s" does not exist', [APattern]);
@@ -260,7 +277,7 @@ begin
   try
     SplitGlobSegments(Cleaned, Segments);
     if Segments.Count > 0 then
-      WalkSegments('.', Segments, 0, AList, AFollowLinks);
+      WalkSegments(ExpandFileName('.'), Segments, 0, AList, AFollowLinks);
   finally
     Segments.Free;
   end;
@@ -331,7 +348,7 @@ begin
 
     { Seed: [package].units (non-recursive — see ADR-0007). }
     for i := 0 to High(Man.Units) do
-      CollectFormattableInDir(Man.Units[i], Files);
+      CollectFormattableInDir(Man.Units[i], Files, not Focused);
 
     { Add: [format].include. Keep the resolved set separately because
       explicit includes override the default toolkit-state exclusion. }
@@ -342,7 +359,7 @@ begin
     { Fallback: both sources empty → walk cwd non-recursively. Lets
       single-file scripts work without manifest ceremony. }
     if (Length(Man.Units) = 0) and (Length(Man.FormatIncludes) = 0) then
-      CollectFormattableInDir('.', Files);
+      CollectFormattableInDir('.', Files, not Focused);
 
     { Subtract: [format].exclude. Same expansion rules as include. }
     for i := 0 to High(Man.FormatExcludes) do
