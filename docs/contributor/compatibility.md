@@ -83,8 +83,9 @@ malformed values have no reserved meaning.
 Built-in aliases take precedence in `lwpt run`. Their names are reserved
 case-insensitively. A 1.x extension must preserve the dispatch of previously
 valid run tasks. Root commands, hooks and compiler profiles execute only
-as documented. Dependency manifests cannot install their own run tasks or
-hooks into the root project.
+as documented. When loading dependencies, LWPT ignores their run tasks and hooks,
+including hooks attached to individual build entries. Opening the same
+manifest as a project still validates its commands.
 
 Resolve one compatible source and version per package name for the whole
 graph. Incompatible constraints fail. `[dependencies]` travels to consumers.
@@ -161,10 +162,14 @@ a one-time refresh.
 The installer serializes changes with a project lock. A competing
 installer can report a busy error. Retry when the owner has finished.
 Install stages generated files and records recovery data before changing
-committed state. A file replacement is atomic. A multi-file transaction
-uses a journal for recovery. A directory copied across filesystems can
-be visible during the copy. Follow [install recovery](./tooling.md#install-lock--crash-recovery)
-after interruption.
+committed state. A staged replacement publishes complete file contents.
+On Windows a [concurrent reader](./tooling.md#windows-paths-past-max_path)
+can briefly find the path absent.
+Directories copied across filesystems can be visible during the copy.
+The journal supports recovery across files. If you need a consistent set,
+wait for installation to finish before reading it. Follow
+[install recovery](./tooling.md#install-lock--crash-recovery) after
+interruption.
 
 Project install hooks run outside the transaction, including on frozen
 installs. They can write files. A postinstall failure can follow a

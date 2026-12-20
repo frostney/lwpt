@@ -12,11 +12,11 @@ Pinned tool versions, environment variables, lint/format/test commands, OpenSSL 
   machine budget remains authoritative across processes and worktrees.
 - **Worker capacity is coordinated across worktrees.** The internal worker-budget module uses per-user, reclaimable filesystem leases. Its default budget is the host's logical processor count; `LWPT_WORKER_BUDGET` overrides it.
 - **TLS is platform-native on Windows and macOS in both directions.** Clients use SChannel on Windows, SecureTransport on macOS, and system OpenSSL on other Unix. Server accept is native SChannel on Windows, Secure Transport on macOS, and requires runtime-loaded OpenSSL 3 or newer on Unix-not-Darwin. Only the registry's HTTPS listener uses Network.framework, and only on Darwin kernel 25 and newer (macOS 26 and newer); on kernel 24 and older it uses the portable listener with Secure Transport. Per [ADR-0016](../adr/0016-tls-backend-per-platform.md), [ADR-0024](../adr/0024-openssl-server-tls-accept.md), [ADR-0033](../adr/0033-schannel-server-tls-accept-on-windows.md), and [ADR-0043](../adr/0043-self-hosted-registry-origin.md); see [`deployment.md`](./deployment.md#tls-backends-per-platform).
-- **EXDEV-rename failures fall back safely.** When `.lwpt/tmp/` and a file destination end up on different filesystems, `AtomicMoveFile` copies into an unaddressed sibling on the destination filesystem and atomically replaces the destination before deleting the source. Directory moves retain their recursive copy-then-delete fallback.
+- **EXDEV-rename failures fall back safely.** When `.lwpt/tmp/` and a file destination end up on different filesystems, `AtomicMoveFile` stages a complete sibling on the destination filesystem and replaces the destination before deleting the source. A Windows reader can briefly see a missing path. Directory moves retain their recursive copy-then-delete fallback.
 - **Compiler outputs are session-private.** Build and test invocations write
   below the resolved project-owned build-session root; only a successful,
   revalidated build
-  result is atomically published to its manifest output.
+  result is published to its manifest output.
 - **One-shot commands report completion.** A status-aware elapsed-time
   line is written to stderr after ordinary success or failure diagnostics.
   Every command also inherits long-only `--silent` for final-result-only use;
@@ -345,16 +345,23 @@ scaffolding commands can also write directly to project files.
 | --- | --- |
 | `AtomicWriteText(Dst, TmpRoot, StringList)` | `WriteLock`, `ConfigureUnitPaths` |
 | `AtomicWriteBytes(Dst, TmpRoot, Bytes)` | `FetchToCache` (network archive download) |
-| `AtomicMoveFile(Src, Dst)` | Same-filesystem replacement, or cross-filesystem copy to an unaddressed destination sibling followed by atomic replacement |
+| `AtomicMoveFile(Src, Dst)` | Same-filesystem replacement or a copy to a destination sibling followed by replacement |
 | `AtomicMoveDir(Src, Dst)` | fixed-point resolver plan publication |
 
-On the same filesystem a rename can replace a file atomically. On a
-cross-filesystem move (`EXDEV`), LWPT first copies a file to a temporary
-sibling of the destination. A reader sees the old file until the sibling
-replaces it, then sees the complete new file. The source is removed last.
-A crash can leave a temporary sibling or the original source. For directories
-the cross-filesystem fallback is recursive copy followed by deletion. It
-cannot replace the whole directory atomically.
+On a cross-filesystem move (`EXDEV`), LWPT first copies the file to a
+temporary sibling of the destination. It replaces the destination from
+the same filesystem and removes the source last. A crash can leave a
+temporary sibling or the original source.
+
+On Unix the replacement rename leaves the name continuously available.
+On Windows `ReplaceFileW` can move the original to a backup before the
+new file takes its place. Readers may briefly see a missing path. Wait
+for the writer to finish before deciding a file has been removed. See
+[Windows reader coordination](#windows-paths-past-max_path) for the
+registry's approach.
+
+For directories the cross-filesystem fallback copies recursively and
+then deletes the source. Readers can see a partial directory.
 
 If EXDEV failures are persistent and the fallback is too slow, ensure `.lwpt/` lives on the same filesystem as the project root (don't bind-mount it).
 

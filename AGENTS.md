@@ -273,8 +273,8 @@ Generated from the same immutable structural registry used by manifest validatio
   - `flags`: array of strings; optional; default: `empty`; root manifest only; invalid values are errors. Ordered compiler-driver arguments.
   - `compiler`: string; optional; default: `[compiler].default`; root manifest only; invalid values are errors. Named compiler-profile override.
   - `target`: table; optional; default: `compiler native target`; root manifest only; invalid values are errors. Explicit target tuple.
-  - `prebuild`: table; optional; default: `empty`; invalid values are ignored as absent. Per-entry prebuild command map.
-  - `postbuild`: table; optional; default: `empty`; invalid values are ignored as absent. Per-entry postbuild command map.
+  - `prebuild`: table; optional; default: `empty`; root manifest only; invalid values are ignored as absent. Per-entry prebuild command map.
+  - `postbuild`: table; optional; default: `empty`; root manifest only; invalid values are ignored as absent. Per-entry postbuild command map.
 - `[build].<name>.target` — table; root manifest only; invalid values are errors; unknown keys are errors. An explicit complete compiler target tuple.
   - `os`: string; required; invalid values are errors. Target operating system.
   - `architecture`: string; required; invalid values are errors. Target architecture.
@@ -338,7 +338,7 @@ Generated from the same immutable structural registry used by manifest validatio
   - `flags`: array of strings; optional; default: `empty`; root manifest only; invalid values are errors. Ordered test compiler arguments.
 - `[preinstall] / [postinstall] / [prebuild] / [postbuild] / [pretest] / [posttest]` — table; root manifest only; invalid values are ignored as absent; unknown keys are ignored. Root lifecycle command maps.
   - `<name>`: string or table; optional; invalid values are errors. One lifecycle hook.
-- `<hook entry>` — string or inline table; all manifests; invalid values are errors; unknown keys are errors. A direct command with optional staleness gating.
+- `<hook entry>` — string or inline table; root manifest only; invalid values are errors; unknown keys are errors. A direct command with optional staleness gating.
   - `command`: string; required; invalid values are errors. Direct child-process command.
   - `args`: array of strings; optional; default: `empty`; invalid values are errors. Ordered command arguments.
   - `inputs`: array of strings; conditional; default: `empty`; invalid values are errors. Non-empty staleness input globs.

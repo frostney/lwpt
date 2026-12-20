@@ -590,6 +590,9 @@ Keep any original arguments after the script. Use the same command form
 for Pascal run tasks. In a [compiler profile](../adr/0030-root-compiler-profiles.md),
 replace `executable` with `command` or convert a Pascal `script` as above.
 Rename tasks that [collide with built-ins](../contributor/compatibility.md#upgrade-an-existing-project).
+Leave locked dependency archives intact. When consumed as dependencies,
+their project and per-entry hooks are ignored, including legacy scripts.
+If you build a package itself, convert its own hooks in its source project.
 These edits leave the dependency declarations alone.
 
 ### Recover missing inputs

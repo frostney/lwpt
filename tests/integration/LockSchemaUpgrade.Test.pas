@@ -50,11 +50,13 @@ type
     FCount: Integer;
     function NewRoot(const AName: string): string;
     procedure WriteRefs(const ARepository, AContent: string);
-    procedure WriteArchive(const AName, ACommit, AVersion: string);
+    procedure WriteArchive(const AName, ACommit, AVersion: string;
+      const ABuild: string = '');
     procedure WriteLocalPackage(const ADirectory, AName: string);
     { git-host `shared`, local `local-dep`, and workspace `workspace-dep`,
       installed online; returns the v4 lock text. }
-    function Seed(const AName: string; out ARoot: string): string;
+    function Seed(const AName: string; out ARoot: string;
+      const ASharedBuild: string = ''): string;
     function Run(const ARoot: string;
       const AArguments: array of string): TLwptResult;
     function Requests: string;
@@ -166,13 +168,13 @@ begin
 end;
 
 procedure TLockSchemaUpgrade.WriteArchive(const AName, ACommit,
-  AVersion: string);
+  AVersion: string; const ABuild: string);
 var Entries: TByteArrays;
 begin
   SetLength(Entries, 2);
   Entries[0] := MakeRegularFileEntry(AName + '-fixture/lwpt.toml',
     BytesOf('[package]'#10 + 'name = "' + AName + '"'#10 + 'version = "'
-      + AVersion + '"'#10 + 'units = ["source"]'#10));
+      + AVersion + '"'#10 + 'units = ["source"]'#10 + ABuild));
   Entries[1] := MakeRegularFileEntry(AName + '-fixture/source/' + AName
     + '.pas', BytesOf('unit ' + AName + ';'#10 + 'interface'#10
       + 'implementation'#10 + 'end.'#10));
@@ -192,11 +194,11 @@ begin
 end;
 
 function TLockSchemaUpgrade.Seed(const AName: string;
-  out ARoot: string): string;
+  out ARoot: string; const ASharedBuild: string): string;
 begin
   ARoot := NewRoot(AName);
   WriteRefs('shared', 'tag|v1.0.0|' + SHARED_COMMIT + '|'#10);
-  WriteArchive('shared', SHARED_COMMIT, '1.0.0');
+  WriteArchive('shared', SHARED_COMMIT, '1.0.0', ASharedBuild);
   WriteLocalPackage(ARoot + '/local-dep', 'local-dep');
   WriteLocalPackage(ARoot + '/packages/workspace-dep', 'workspace-dep');
   WriteExactFile(ARoot + '/source/main.pas',
@@ -420,7 +422,11 @@ end;
 procedure TLockSchemaUpgrade.TestRepairUpgradesWithoutNetworkOrVersionChange;
 var Root, V4, V3, Modules: string; Outcome: TLwptResult;
 begin
-  V4 := Seed('repair-upgrade', Root);
+  { A locked archive can still contain a pre-0.6 Pascal hook. Its
+    execution policy belongs to the dependency's own build. }
+  V4 := Seed('repair-upgrade', Root, '[build.tool]'#10
+    + 'source = "tool.pas"'#10
+    + 'prebuild = { gen = { script = "gen.pas" } }'#10);
   Modules := ProjectSnapshot(Root + '/.lwpt', ['tmp', 'sessions']);
   V3 := DowngradeLockToV3(Root);
   { A newer satisfying tag is advertised; the upgrade must not see it. }

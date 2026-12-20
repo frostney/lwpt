@@ -355,7 +355,7 @@ const
       Description: 'Root lifecycle command maps.'),
     (Path: '<hook entry>'; TopLevelNames: '';
       Shape: 'string or inline table';
-      Scope: mscAllManifests; InvalidPolicy: mipError;
+      Scope: mscRootOnly; InvalidPolicy: mipError;
       UnknownKeyPolicy: mukError; FirstField: msfHookCommand;
       LastField: msfHookScript;
       Description: 'A direct command with optional staleness gating.'),
@@ -518,11 +518,11 @@ const
       InvalidPolicy: mipError; NonEmpty: False;
       Description: 'Explicit target tuple.'),
     (Name: 'prebuild'; ValueKind: mvkTable; Requirement: mrOptional;
-      DefaultValue: 'empty'; Scope: mscAllManifests;
+      DefaultValue: 'empty'; Scope: mscRootOnly;
       InvalidPolicy: mipIgnoreAsAbsent; NonEmpty: False;
       Description: 'Per-entry prebuild command map.'),
     (Name: 'postbuild'; ValueKind: mvkTable; Requirement: mrOptional;
-      DefaultValue: 'empty'; Scope: mscAllManifests;
+      DefaultValue: 'empty'; Scope: mscRootOnly;
       InvalidPolicy: mipIgnoreAsAbsent; NonEmpty: False;
       Description: 'Per-entry postbuild command map.'),
     (Name: 'os'; ValueKind: mvkString; Requirement: mrRequired;
@@ -995,6 +995,9 @@ procedure ValidateHookMap(ANode: TTOMLNode; const APath: string;
 var
   Pair: TTOMLNodeMap.TKeyValuePair;
 begin
+  { A locked dependency can still carry scripts from an older CLI.
+    Only the project being built owns these commands. }
+  if not AIsRoot then Exit;
   if not TomlIsTable(ANode) then Exit;
   for Pair in ANode.Children do
   begin

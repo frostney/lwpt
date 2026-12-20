@@ -2214,8 +2214,9 @@ begin
   if AChanged then Exit(False);
   { EXDEV (or its Windows equivalent): copy to a unique sibling on the
     destination filesystem, then perform the same one-operation replacement.
-    A crash can leave only the unaddressed sibling; readers keep seeing either
-    the complete old destination or the complete new one. }
+    A crash can leave the sibling or source behind. Readers never see a
+    partial copy at the destination, but on Windows the path can briefly
+    disappear during replacement. }
   StagedCopy := MakeSiblingTmpPath(ADst, 'copy');
   Result := False;
   try

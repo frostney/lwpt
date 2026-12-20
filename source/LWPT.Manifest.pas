@@ -2266,12 +2266,12 @@ begin
             Entry.Flags);
           Entry.CompilerProfile := TomlStr(BuildNode, 'compiler', '');
           ParseBuildTarget(TomlGet(BuildNode, 'target'), Entry);
+          ParseHookSection(TomlGet(BuildNode, 'prebuild'),
+            'build.prebuild', Entry.PreBuild);
+          ParseHookSection(TomlGet(BuildNode, 'postbuild'),
+            'build.postbuild', Entry.PostBuild);
         end;
         if Entry.Output = '' then Entry.Output := 'build/' + Result.Name;
-        ParseHookSection(TomlGet(BuildNode, 'prebuild'),
-          'build.prebuild', Entry.PreBuild);
-        ParseHookSection(TomlGet(BuildNode, 'postbuild'),
-          'build.postbuild', Entry.PostBuild);
         SetLength(Result.BuildEntries, 1);
         Result.BuildEntries[0] := Entry;
       end
@@ -2294,11 +2294,11 @@ begin
               ReadValidatedNonEmptyStringArray(EntryNode, 'flags', Entry.Flags);
               Entry.CompilerProfile := TomlStr(EntryNode, 'compiler', '');
               ParseBuildTarget(TomlGet(EntryNode, 'target'), Entry);
+              ParseHookSection(TomlGet(EntryNode, 'prebuild'),
+                'build.' + Entry.Name + '.prebuild', Entry.PreBuild);
+              ParseHookSection(TomlGet(EntryNode, 'postbuild'),
+                'build.' + Entry.Name + '.postbuild', Entry.PostBuild);
             end;
-            ParseHookSection(TomlGet(EntryNode, 'prebuild'),
-              'build.' + Entry.Name + '.prebuild', Entry.PreBuild);
-            ParseHookSection(TomlGet(EntryNode, 'postbuild'),
-              'build.' + Entry.Name + '.postbuild', Entry.PostBuild);
           end;
           j := Length(Result.BuildEntries);
           SetLength(Result.BuildEntries, j + 1);
