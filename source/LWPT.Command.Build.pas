@@ -101,6 +101,7 @@ uses
   LWPT.ProducerLease,
   LWPT.ProgressReporter,
   LWPT.ToolProcess,
+  LWPT.UnitCache,
   LWPT.UnitView,
   LWPT.WatchState,
   LWPT.WorkerBudget,
@@ -124,6 +125,7 @@ type
     Fingerprint: string;
     CacheFingerprint: string;
     CacheSnapshot: string;
+    UnitCandidate: TLWPTUnitCandidate;
     CacheDiagnostic: string;
     CacheUnixMode: Integer;
     ProducerLease: TLWPTProducerLease;
@@ -769,6 +771,9 @@ var
   View: TLWPTUnitView;
   InvocationOptions: TLWPTCompilerInvocationOptions;
   Initial: TLWPTBuildFingerprints;
+  UnitInputs: TLWPTUnitInputs;
+  UnitSnapshot: PLWPTUnitInputs;
+  UnitRun: TLWPTUnitRun;
   ScanDirs: LWPT.Core.TStringArray;
   LastProgressAt, WaitNow, WaitStartedAt: QWord;
   ReleasingWorkerForWait: Boolean;
@@ -866,6 +871,8 @@ begin
   CfgPath := ResolveCfgFile(AMan);
   ModulesPath := ResolveModulesDir(AMan);
   Request.CompilerExecutable := ADriver.ExecutableName;
+  Request.ConfiguredCompiler := not (ADriver is TLWPTFPCCompilerDriver)
+    or TLWPTFPCCompilerDriver(ADriver).ConfiguredExecutable;
   Request.SearchesProjectRoot := ADriver.SearchesProjectRoot;
   Request.CompilerCommandInputs := ADriver.CacheInputs;
   Request.CompilerArguments := ADriver.InvocationArguments([]);
@@ -927,8 +934,11 @@ begin
     ScanDirs := View.Paths;
     EnsureCompilerPathBudget(UnitOutDir, BinDir,
       LongestCompiledBaseNameLength(ScanDirs, T.Source));
+    UnitSnapshot := nil;
+    if AUseCache and not AClean and (ADriver is TLWPTFPCCompilerDriver) then
+      UnitSnapshot := @UnitInputs;
     Initial := CaptureBuildFingerprints(ProjectRoot, AManifestPath,
-      CfgPath, LOCKFILE, ModulesPath, Request);
+      CfgPath, LOCKFILE, ModulesPath, Request, UnitSnapshot);
     Fingerprint := Initial.Publication;
     CacheFingerprint := Initial.Cache;
     MarkWatchReady;
@@ -1058,17 +1068,39 @@ begin
     Invocation, InvocationOptions));
   PrepareUnitArguments(View, InvocationOptions, ADriver.ExecutableName, FpcArgs);
 
-  FpcExit := ACompiler.Run(FpcArgs,
-    ADriver.BuildStandardInput(Invocation),
-    ADriver.SeparateStandardError,
-    ADriver.CompilationTimeoutMilliseconds,
-    'compiler "' + ADriver.CompilerID + '" compile',
-    StandardOutput, StandardError);
-  ACompilerExitCode := FpcExit;
-  AOutput := CacheOutput
-    + ADriver.DisplayOutput(StandardOutput, StandardError);
-  ABuildResult := ADriver.NormalizeExecutionResult(Request.BuildRequest,
-    FpcExit, StandardOutput, StandardError);
+  if CacheFingerprint = '' then UnitInputs := Default(TLWPTUnitInputs);
+  UnitRun := TLWPTUnitRun.Create(ACache, UnitInputs, Request, UnitOutDir, CandidateBin);
+  try
+    if UnitRun.Trace then Insert(UnitTraceOption, FpcArgs, High(FpcArgs));
+    repeat
+      try
+        FpcExit := ACompiler.Run(FpcArgs,
+          ADriver.BuildStandardInput(Invocation),
+          ADriver.SeparateStandardError,
+          ADriver.CompilationTimeoutMilliseconds,
+          'compiler "' + ADriver.CompilerID + '" compile',
+          StandardOutput, StandardError);
+      except
+        on ELWPTStandardOutputLimit do
+        begin
+          if not UnitRun.Trace then raise;
+          UnitRun.TraceOverflow;
+          Delete(FpcArgs, High(FpcArgs) - 1, 1);
+          Continue;
+        end;
+      end;
+      UnitRun.Observe(StandardOutput);
+      ABuildResult := ADriver.NormalizeExecutionResult(Request.BuildRequest,
+        FpcExit, StandardOutput, StandardError);
+      if not UnitRun.Retry(ABuildResult) then Break;
+    until False;
+    ACompilerExitCode := FpcExit;
+    AOutput := CacheOutput + UnitRun.Diagnostic
+      + ADriver.DisplayOutput(StandardOutput, StandardError);
+    if ABuildResult.Success then ACompiled.UnitCandidate := UnitRun.Candidate;
+  finally
+    UnitRun.Free;
+  end;
   ValidateReportedArtifacts(ADriver.CompilerID, Request.BuildRequest,
     ABuildResult);
   Result := ABuildResult.Success;
@@ -1755,6 +1787,7 @@ var
           if UseCache and Assigned(Cache)
              and (Compiled[AIndex].CacheSnapshot <> '') then
             try
+              StoreUnitCandidate(Cache, Compiled[AIndex].UnitCandidate);
               if Cache.Store(Compiled[AIndex].CacheFingerprint,
                    Compiled[AIndex].CacheSnapshot,
                    PublicationRequest.BuildRequest.OutputKind,
