@@ -401,7 +401,9 @@ The `lwpt.package-files` version 1 JSON object contains `name`,
 `hasAuthorRules`, `requiresMigration` and a path-sorted `files` array.
 Each item gives `path`, `included`, `reason` and the matching `pattern`
 or an empty string. Reasons are `protected`, `author-ignore`,
-`outside-include`, `consumer-exclude`, `consumer-include` and `default`.
+`outside-include`, `consumer-exclude`, `consumer-include`, `default` and
+`patch`. For `patch`, `pattern` names the root project's patch file.
+A deletion has `included: false`.
 
 On Unix an excluded legacy filename can contain invalid UTF-8. Its
 item adds `"pathEncoding":"escaped-bytes"`. In that item only, `path`
@@ -420,6 +422,54 @@ build and test. Commit the updated generated state with the manifest.
 The lock records the selected tree in `computedHash`. Filtering leaves the
 download and its `archiveHash` intact. See
 [ADR-0058](../adr/0058-package-file-selection.md) for the selection policy.
+
+## Patch an installed dependency
+
+Use a CLI that lists `lwpt patch` in its help. If you have a `[patch]`
+run task, rename it before upgrading. Start from a verified install.
+For a direct dependency named `parser`, run the following commands.
+
+```sh
+lwpt patch parser
+# Edit the copy under .lwpt/edits/parser/files/
+lwpt patch parser --commit
+lwpt install --preview parser --json
+lwpt install --frozen
+```
+
+The first commit writes `patches/parser.patch` and records it on the
+existing dependency. For example, a project with a local package can
+end up with this declaration.
+
+```toml
+[dependencies]
+parser = { source = "./vendor/parser", patch = "patches/parser.patch" }
+```
+
+Review the diff, then commit the patch, `lwpt.toml`, `lwpt.lock`,
+`lwpt.cfg`, changed modules and archives, and the
+[variant generation](build-system.md#platform-specific-units) referenced
+by the configuration. Ignore `.lwpt/edits/` in older projects and keep it
+separate from generated configuration, modules, archives, sessions and
+temporary storage. A fresh checkout can compile the patched source before
+installing anything. As with unpatched sources, a local path outside the
+project binds the lock to its absolute location.
+
+A second `--commit` from the same copy replaces the complete diff.
+If the manifest, lock or installed source changed, move the editable
+directory aside, start again and port your changes. When an upgrade
+conflicts, the error identifies the dependency and failed hunk. The
+previous install stays usable. To drop a patch, remove its `patch` field
+and run `lwpt install`. Both this and `lwpt remove parser` leave the
+patch file and edits for you to keep or delete.
+
+The root project's regular and development dependencies support text
+changes after filtering. Edit workspace members directly. Keep package
+metadata, links and binary changes out of the patch. The original archive
+keeps its digest. The lock records the normalized diff in `patchHash` and
+the patched tree in `computedHash`. Preview marks touched files with
+`"reason":"patch"`. See [ADR-0064](../adr/0064-dependency-patches.md)
+for the format limits and recovery rules.
 
 ## Restore the compiler search paths
 

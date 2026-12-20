@@ -83,6 +83,10 @@ begin
   begin
     Name := Ctx.Manifest.Deps[Slot].Name;
     Previous := Ctx.Manifest.Deps[Slot].DeclaredIn;
+    if Ctx.Manifest.Deps[Slot].PatchFile <> '' then
+      raise EManifestError.CreateFmt(
+        'dependency "%s" has a patch. Use `%s update` or edit %s to preserve it.',
+        [Name, PROGRAM_NAME, MANIFEST_FILE]);
   end;
   Dep.Name := Name;
   if ADevelopment then Dep.DeclaredIn := dsDevDependencies
