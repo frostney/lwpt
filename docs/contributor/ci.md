@@ -489,7 +489,9 @@ Crucially, this is **not** a blanket "ignore e2e failures". An install that *con
 
 ## Release version stamping
 
-The binary prints `PROGRAM_VERSION` from `source/Version.inc`.
+The binary prints `PROGRAM_VERSION` from `source/Version.inc`. The choice
+of version still follows [ADR-0026](../adr/0026-release-version-stamp-from-tag.md).
+The native generator replaces the local prebuild hook described there.
 
 - A local build reads `[package].version` from `lwpt.toml`. The bootstrap
   writes the declaration before the CLI exists. Then `lwpt build` uses

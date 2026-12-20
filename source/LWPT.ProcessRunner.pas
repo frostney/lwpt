@@ -521,14 +521,14 @@ end;
 
 {$IFDEF UNIX}
 type
-  TOutputPoll = array[0..1] of TPollFd;
+  TLWPTOutputPoll = array[0..1] of TPollFd;
 
 { Compiler traces can fill a pipe between two cancellation checks.
   Poll only the streams that can still receive data. On macOS EOF
   reports both POLLIN and POLLHUP, so leaving the descriptor in the
   set would immediately wake every later poll. DrainPipe still reads
   the last bytes when the writer closes. }
-procedure WaitForOutput(var APipes: TOutputPoll);
+procedure WaitForOutput(var APipes: TLWPTOutputPoll);
 var
   Ready, I: Integer;
 begin
@@ -704,7 +704,7 @@ var
   WriterAbandoned: Boolean;
   Writer: TLWPTPipeWriter;
   {$IFDEF UNIX}
-  OutputPoll: TOutputPoll;
+  OutputPoll: TLWPTOutputPoll;
   {$ENDIF}
 
   procedure CheckCaptureLimits;

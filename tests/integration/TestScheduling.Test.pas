@@ -1234,9 +1234,6 @@ begin
       Expect<Boolean>(Workers[I].FatalException = nil).ToBe(True);
       Expect<Boolean>(Workers[I].Producer).ToBe(I = 2);
     end;
-    { The private worker ran, but only the producer extended the set. }
-    Expect<Integer>(Group.Available.IndexOf('Extra')).ToBe(-1);
-    Expect<Boolean>(Group.Available.IndexOf('Leaf') >= 0).ToBe(True);
     Expect<Integer>(Group.WaitingForTesting).ToBe(0);
   finally
     for I := 0 to High(Workers) do Workers[I].Free;

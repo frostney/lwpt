@@ -38,6 +38,9 @@ type
       search roots. A later save can repair a previously failed lookup. }
     Candidates: TStringArray;
     ExplicitPath: Boolean;
+    { An ordinary .p lookup depends on the compiler mode. A selected
+      platform variant has an explicit forwarding file instead. }
+    ModeSpecificUnit: Boolean;
   end;
   TLWPTDependencyGraph = record
     Inputs: TLWPTDependencyInputs;
@@ -404,7 +407,11 @@ begin
     for Ext in UnitSourceExtensions do
     begin
       Result := Find(AEdge, Directory, Name + Ext);
-      if Result <> '' then Exit;
+      if Result <> '' then
+      begin
+        AEdge.ModeSpecificUnit := Ext = '.p';
+        Exit;
+      end;
     end;
   end;
   Result := '';
@@ -482,8 +489,7 @@ begin
     else if ARef.Kind = rkInclude then
       Warn(Edge.Source + ': unresolved include "' + ARef.Name + '"');
   end;
-  if (ARef.Kind = rkUnit) and (ARef.ExplicitPath = '')
-    and SameText(ExtractFileExt(Edge.Resolved), '.p') then
+  if Edge.ModeSpecificUnit then
     Warn(Edge.Source + ': mode-specific .p unit');
   if FEdges = Length(FGraph.Edges) then SetLength(FGraph.Edges, 16 + FEdges * 2);
   FGraph.Edges[FEdges] := Edge;

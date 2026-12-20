@@ -133,6 +133,10 @@ begin
   Text := Query(['deps', '--json', 'app']);
   Expect<Boolean>(Pos('src/First.pas: mode-specific .p unit', Text) > 0).ToBe(True);
   Expect<Boolean>(Pos('src/Third.pas: mode-specific .p unit', Text) > 0).ToBe(True);
+  Put('src/Legacy.' + Qualifier + '.p', 'unit Legacy; interface implementation end.');
+  Text := Query(['deps', '--json', 'app']);
+  Expect<Boolean>(Pos('src/Legacy.' + Qualifier + '.p', Text) > 0).ToBe(True);
+  Expect<Integer>(Pos('mode-specific .p unit', Text)).ToBe(0);
 end;
 
 procedure TLWPTDependencyTests.TestClosure;
