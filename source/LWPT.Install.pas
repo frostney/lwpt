@@ -2115,10 +2115,40 @@ begin
     faAnyFile)) > 0;
 end;
 
-function RecoverRollbackRoot(const ARollbackRoot: string): string;
+{ An interrupted transaction can outlive the CLI that wrote it. Its file
+  digest records the exact lock bytes, not whether we understand them.
+  Inspect every destination and the saved lock before restoring anything. }
+function CheckRecoveryEntry(const AContext: TManifestContext;
+  const ABackupPath: string): string;
+var Destination, Root: string;
+begin
+  Result := AtomicRetainedDestination(ABackupPath);
+  if Result = '' then
+    raise EExtractError.Create('rollback metadata is unreadable');
+  Destination := ExpandFileName(Result);
+  Root := AContext.ProjectRoot;
+  if SameFileName(Destination, ResolveProjectPath(Root, LWPT.Core.LOCKFILE)) then
+  begin
+    { The first install retains absence instead of a file. }
+    if IsDirSymlinkOrJunction(ABackupPath) or LongPathDirectoryExists(ABackupPath) then
+      raise ELockfileError.Create('expected a regular saved lockfile');
+    if LongPathFileExists(ABackupPath) then LoadLockfile(ABackupPath);
+    Exit;
+  end;
+  { A copied checkout can carry absolute destinations from the original.
+    Explicit storage overrides may legitimately be outside the checkout. }
+  if PathContains(Root, Destination)
+    or PathContains(ResolveProjectPath(Root, ResolveModulesDir(AContext.Manifest)), Destination)
+    or PathContains(ResolveProjectPath(Root, ResolveArchivesDir(AContext.Manifest)), Destination)
+    or SameFileName(Destination, ResolveProjectPath(Root, ResolveCfgFile(AContext.Manifest))) then Exit;
+  raise EExtractError.Create('rollback destination is outside this project: ' + Result);
+end;
+
+function RecoverRollbackRoot(const AContext: TManifestContext;
+  const ARollbackRoot: string): string;
 var
   Entries: TLWPTDirectoryEntries;
-  BackupPath, Destination: string;
+  Destinations: LWPT.Core.TStringArray;
   EntryIndex, MarkerIndex: Integer;
   Markers: TStringList;
 begin
@@ -2135,32 +2165,29 @@ begin
     for EntryIndex := 0 to High(Entries) do
       Markers.Add(ARollbackRoot + '/' + Copy(Entries[EntryIndex].Name, 1,
         Length(Entries[EntryIndex].Name) - Length('.rollback')));
+    SetLength(Destinations, Markers.Count);
     for MarkerIndex := 0 to Markers.Count - 1 do
-    begin
-      BackupPath := Markers[MarkerIndex];
       try
-        Destination := AtomicRetainedDestination(BackupPath);
-        if Destination = '' then
-          AppendRollbackFailure(Result,
-            'rollback metadata is unreadable: ' + BackupPath)
-        else
-          TryRollbackRestore(BackupPath, Destination,
-            'failed to recover "' + Destination + '" from '
-            + BackupPath, Result);
+        Destinations[MarkerIndex] := CheckRecoveryEntry(AContext, Markers[MarkerIndex]);
       except
         on E: Exception do
           AppendRollbackFailure(Result,
-            'failed to inspect rollback entry "' + BackupPath
+            'failed to inspect rollback entry "' + Markers[MarkerIndex]
             + '": ' + E.Message);
       end;
-    end;
+    if Result <> '' then Exit;
+    for MarkerIndex := 0 to Markers.Count - 1 do
+      TryRollbackRestore(Markers[MarkerIndex], Destinations[MarkerIndex],
+        'failed to recover "' + Destinations[MarkerIndex] + '" from '
+        + Markers[MarkerIndex], Result);
   finally
     Markers.Free;
   end;
   if Result = '' then WipeDir(ARollbackRoot);
 end;
 
-function RecoverPendingTransactions(const ATmpRoot: string): string;
+function RecoverPendingTransactions(const AContext: TManifestContext;
+  const ATmpRoot: string): string;
 var
   Entries: TLWPTDirectoryEntries;
   i: Integer;
@@ -2174,7 +2201,7 @@ begin
     if (Entries[i].Attr and faDirectory) = 0 then Continue;
     Candidate := IncludeTrailingPathDelimiter(ATmpRoot) + Entries[i].Name;
     if not LongPathFileExists(Candidate + '/transaction.state') then Continue;
-    Failures := RecoverRollbackRoot(Candidate);
+    Failures := RecoverRollbackRoot(AContext, Candidate);
     if Failures <> '' then
       AppendRollbackFailure(Result, Failures);
   end;
@@ -6024,7 +6051,7 @@ begin
     begin
       { Recover an interrupted writer before deleting any tmp state. Frozen
         verification is strictly read-only and never enters this path. }
-      RecoveryFailures := RecoverPendingTransactions(TmpRoot);
+      RecoveryFailures := RecoverPendingTransactions(AContext, TmpRoot);
       if RecoveryFailures <> '' then
         raise EExtractError.Create('could not recover interrupted install:'
           + LineEnding + RecoveryFailures);
@@ -6583,7 +6610,7 @@ var TmpRoot, Failures: string;
 begin
   TmpRoot := ResolveProjectPath(AContext.ProjectRoot,
     ResolveTmpDir(AContext.Manifest));
-  Failures := RecoverPendingTransactions(TmpRoot);
+  Failures := RecoverPendingTransactions(AContext, TmpRoot);
   if Failures <> '' then
     raise EExtractError.Create('could not recover interrupted install:'
       + LineEnding + Failures);

@@ -61,6 +61,8 @@ type
     procedure TestRepairLeavesUnsupportedLockAlone;
     procedure TestRepairLeavesV4Alone;
     procedure TestRepairRecoversInterruptedInstall;
+    procedure TestUnsupportedRetainedLock;
+    procedure TestForeignTransaction;
     procedure TestOfflineRecoversInterruptedInstall;
     procedure TestSubstitutionFailsFrozenForLockedKinds;
     procedure TestSubstitutionFailsFrozenForURL;
@@ -283,6 +285,60 @@ begin
   Expect<string>(LockText(Root)).ToBe(V4);
 end;
 
+procedure TLockSchema.TestUnsupportedRetainedLock;
+var Root, Current, Transaction, UnitPath: string;
+
+  procedure Check(const AInvalid, AReason: string);
+  var Backup, Before: string;
+  begin
+    Expect<Boolean>(AInvalid <> Current).ToBe(True);
+    WriteExactFile(Root + '/' + LOCKFILE, AInvalid);
+    Expect<Boolean>(AtomicRetainPath(ExpandFileName(Root + '/' + LOCKFILE),
+      Transaction, 'lockfile', Backup)).ToBe(True);
+    WriteExactFile(Root + '/' + LOCKFILE, Current);
+    Before := ProjectSnapshot(Root, []);
+    ExpectFailureWith('repair', Run(Root, ['repair']), AReason);
+    Expect<string>(ProjectSnapshot(Root, [])).ToBe(Before);
+    ExpectFailureWith('offline', Run(Root, ['install', '--offline']), AReason);
+    Expect<string>(ProjectSnapshot(Root, [])).ToBe(Before);
+    AtomicDiscardRetainedPath(Backup);
+  end;
+
+begin
+  Current := Seed('saved-lock', Root);
+  Transaction := Root + '/.lwpt/tmp/install-transaction.test';
+  PlantModuleRollback(Root, 'shared');
+  UnitPath := Root + '/.lwpt/modules/shared/source/shared.pas';
+  Expect<Boolean>(DeleteFile(UnitPath)).ToBe(True);
+  ClearRequests;
+  Check(StringReplace(Current, 'version = 4', 'version = 3', []), 'requires v4');
+  Check(StringReplace(Current, 'sha256-tree2:', 'sha256:', []), 'computedHash');
+  Expect<string>(Requests).ToBe('');
+  ExpectSuccess('recover after restoring evidence', Run(Root, ['repair']));
+  Expect<Boolean>(FileExists(UnitPath)).ToBe(True);
+  Expect<string>(LockText(Root)).ToBe(Current);
+end;
+
+procedure TLockSchema.TestForeignTransaction;
+var Root, Other, Original, Copied, Before, OtherBefore: string;
+begin
+  Seed('original', Root);
+  Seed('copy', Other);
+  PlantModuleRollback(Root, 'shared');
+  Original := Root + '/.lwpt/tmp/install-transaction.test';
+  Copied := Other + '/.lwpt/tmp/install-transaction.test';
+  ForceDirectories(Copied);
+  CopyDirTree(Original, Copied);
+  Expect<Boolean>(DeleteFile(Root + '/.lwpt/modules/shared/source/shared.pas')).ToBe(True);
+  Before := ProjectSnapshot(Root, []);
+  OtherBefore := ProjectSnapshot(Other, []);
+  ExpectFailureWith('copied recovery', Run(Other, ['repair']), 'outside this project');
+  Expect<string>(ProjectSnapshot(Root, [])).ToBe(Before);
+  Expect<string>(ProjectSnapshot(Other, [])).ToBe(OtherBefore);
+  ExpectSuccess('original recovery', Run(Root, ['repair']));
+  Expect<Boolean>(FileExists(Root + '/.lwpt/modules/shared/source/shared.pas')).ToBe(True);
+end;
+
 procedure TLockSchema.TestOfflineRecoversInterruptedInstall;
 var Root, V4, UnitPath: string; Outcome: TLwptResult;
 begin
@@ -419,6 +475,9 @@ begin
     TestRepairLeavesUnsupportedLockAlone);
   Test('repair leaves a v4 lock alone', TestRepairLeavesV4Alone);
   Test('repair restores a pending transaction', TestRepairRecoversInterruptedInstall);
+  Test('an unsupported saved lock leaves the entire transaction intact',
+    TestUnsupportedRetainedLock);
+  Test('a copied journal cannot restore another checkout', TestForeignTransaction);
   Test('offline install restores a pending transaction', TestOfflineRecoversInterruptedInstall);
   Test('#352: --frozen fails a git-host, local, or workspace layout '
     + 'substitution', TestSubstitutionFailsFrozenForLockedKinds);

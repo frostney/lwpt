@@ -1,5 +1,8 @@
 # Preserve manifest priority in generated compiler paths
 
+> [ADR-0070](./0070-one-x-baseline.md) updates this decision for 1.x.
+> The forwarding directory no longer changes how the CLI interprets the rest of the file.
+
 ## Executive Summary
 
 - Choose the first matching configured unit or include directory.

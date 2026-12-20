@@ -169,7 +169,7 @@ program	*	tests/integration/InstallNestedManifest.Test.pas	2	5
 program	*	tests/integration/InstallProducerLease.Test.pas	1	2
 program	*	tests/integration/InstallSymlinkCycle.Test.pas	1	3
 program	*	tests/integration/ListenerPortGuard.Test.pas	1	5
-program	*	tests/integration/LockSchema.Test.pas	1	9
+program	*	tests/integration/LockSchema.Test.pas	1	11
 program	unix/*	tests/integration/ManagedTreeInterrupt.Test.pas	1	5
 program	windows/*	tests/integration/ManagedTreeInterrupt.Test.pas	1	2
 program	*	tests/integration/PayloadHandoffGuard.Test.pas	1	10

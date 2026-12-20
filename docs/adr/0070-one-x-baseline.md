@@ -38,8 +38,11 @@ Keep the selection and verification rules for current packages,
 including the registry proof checks. Refuse locks that lack the required
 evidence. A new resolution could pick different versions.
 
-Keep the current transaction journal. Validate the retained copy before
-restoring it. Reject an unsupported tree digest and preserve the failed
+Keep the current transaction journal. Before restoring any entry, check
+that the destinations belong to the project or its configured storage
+and that a saved lock passes the current lock reader. A first install
+can record that the lock was absent. Validate each retained copy before
+restoring it. Reject an unsupported tree digest and preserve failed
 recovery evidence. Repair has no dependency selection or conversion step.
 
 Use the package table for project identity. Named dependencies and build
