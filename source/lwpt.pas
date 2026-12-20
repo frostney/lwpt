@@ -67,6 +67,7 @@ uses
   LWPT.Command.Update,
   LWPT.Command.Repair,
   LWPT.Command.Run,
+  LWPT.Command.Selection,
   LWPT.Command.Testing,
   LWPT.Command.Watch,
   LWPT.Core,
@@ -583,6 +584,7 @@ end;
 function HandleDuplication(const APositionals: TStringList;
   const AOptions: TOptionArray): Integer;
 var
+  Encoding: TLWPTQueryEncoding;
   JSON: Boolean;
   i: Integer;
 begin
@@ -598,7 +600,13 @@ begin
     if SameText(AOptions[i].LongName, 'json') and AOptions[i].Present then
       JSON := True;
   try
-    Result := CmdDuplication(MANIFEST_FILE, JSON);
+    Encoding := TLWPTQueryEncoding.Create;
+    try
+      Encoding.Enter;
+      Result := CmdDuplication(MANIFEST_FILE, JSON);
+    finally
+      Encoding.Free;
+    end;
   except
     on E: Exception do
     begin
@@ -1016,6 +1024,7 @@ end;
 function HandleHealth(const APositionals: TStringList;
   const AOptions: TOptionArray): Integer;
 var
+  Encoding: TLWPTQueryEncoding;
   IncludeHotspots, JSON: Boolean;
   OptionIndex: Integer;
 begin
@@ -1035,7 +1044,13 @@ begin
         IncludeHotspots := True;
     end;
   try
-    Result := CmdHealth(MANIFEST_FILE, JSON, IncludeHotspots);
+    Encoding := TLWPTQueryEncoding.Create;
+    try
+      Encoding.Enter;
+      Result := CmdHealth(MANIFEST_FILE, JSON, IncludeHotspots);
+    finally
+      Encoding.Free;
+    end;
   except
     on E: Exception do
     begin

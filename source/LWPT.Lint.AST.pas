@@ -97,6 +97,9 @@ type
     FInputs: TLWPTLintInputs;
     FSource: TLWPTLintSource;
     FPositions: TObjectList;
+    FTypePositions: TStringList;
+    function TypePosition(const AFilename: string; const ALine, AColumn: Integer;
+      const ARegister: Boolean): TLWPTLintPosition;
     function Position(const AElement: TPasElement): TLWPTLintPosition;
     procedure Visit(AElement: TPasElement; AArgument: Pointer);
     procedure Connect;
@@ -244,8 +247,24 @@ var
   function InDirectory(const ADirectory: string): TLWPTLintSource;
   var
     Full: string;
+    {$IFDEF UNIX}
+    Separators: set of Char;
+    {$ENDIF}
   begin
+    { The origin came from the filesystem. Expand just the include
+      relative to it using native separators. Manifest paths outside this
+      call must use the same normalisation as install and health. }
+    {$IFDEF UNIX}
+    Separators := AllowDirectorySeparators;
+    AllowDirectorySeparators := ['/'];
+    try
+      Full := ResolveStoragePath(ADirectory, Path);
+    finally
+      AllowDirectorySeparators := Separators;
+    end;
+    {$ELSE}
     Full := ResolveStoragePath(ADirectory, Path);
+    {$ENDIF}
     Result := Find(ProjectRelativePath(FRoot, Full));
   end;
 
@@ -259,7 +278,8 @@ begin
     and not (Path[1] in ['/', '\', '~']) and (Pos(':', Path) = 0) then
   begin
     Project := FProjects[Origin.Info.ProjectIndex];
-    Candidate := InDirectory(ExtractFileDir(Origin.Info.AbsolutePath));
+    Candidate := InDirectory(Copy(Origin.Info.AbsolutePath, 1,
+      LastDelimiter(PathDelim, Origin.Info.AbsolutePath)));
     if Candidate = nil then
       for Dir in Project.UnitDirs do
       begin
@@ -437,12 +457,34 @@ begin
   FInputs := AInputs;
   FSource := ASource;
   FPositions := TObjectList.Create(True);
+  FTypePositions := TStringList.Create;
+  FTypePositions.OwnsObjects := True;
+  FTypePositions.UseLocale := False;
+  FTypePositions.CaseSensitive := True;
+  FTypePositions.Sorted := True;
 end;
 
 destructor TLWPTLintTree.Destroy;
 begin
+  FTypePositions.Free;
   FPositions.Free;
   inherited Destroy;
+end;
+
+{ FCL records a type reference at the next active token. Save that
+  position during the scanner pass. Its lexical predecessor could be a
+  directive or even a name in an inactive branch. }
+function TLWPTLintTree.TypePosition(const AFilename: string; const ALine, AColumn: Integer;
+  const ARegister: Boolean): TLWPTLintPosition;
+var
+  Key: string;
+  I: Integer;
+begin
+  Key := IntToStr(ALine) + ':' + IntToStr(AColumn) + ':' + AFilename;
+  if FTypePositions.Find(Key, I) then Exit(TLWPTLintPosition(FTypePositions.Objects[I]));
+  if not ARegister then Exit(nil);
+  Result := TLWPTLintPosition.Create;
+  FTypePositions.AddObject(Key, Result);
 end;
 
 function TLWPTLintTree.Position(const AElement: TPasElement): TLWPTLintPosition;
@@ -483,13 +525,22 @@ function TLWPTLintTree.CreateElement(AClass: TPTreeElement; const AName: string;
   const ASrcPos: TPasSourcePos; ATypeParams: TFPList): TPasElement;
 var
   Source: TLWPTLintSource;
-  Info: TLWPTLintPosition;
+  Info, Active: TLWPTLintPosition;
 begin
   Result := inherited CreateElement(AClass, AName, AParent, AVisibility, ASrcPos, ATypeParams);
   Info := Position(Result);
   Info.Column := ASrcPos.Column;
   if Result is TPasUnresolvedTypeRef then
   begin
+    if SameText(AName, '_perator') then
+    begin
+      Active := TypePosition(Result.SourceFilename, Result.SourceLinenumber, ASrcPos.Column, False);
+      if Active <> nil then
+      begin
+        Info.OriginalType := Active.OriginalType;
+        Exit;
+      end;
+    end;
     Source := FInputs.Find(Result.SourceFilename);
     if Source <> nil then
       Info.OriginalType := Source.SyntaxType(AName, Result.SourceLinenumber, ASrcPos.Column);
@@ -721,8 +772,12 @@ procedure TLWPTLintTree.CheckNesting;
 var
   Scanner: TLWPTLintScanner;
   Token: TToken;
-  Depth, Prefixes, Includes, Expanded: Integer;
+  Depth, Prefixes, Includes, Expanded, Index, Start: Integer;
+  Previous: string;
+  Active: TLWPTLintPosition;
+  Source: TLWPTLintSource;
 begin
+  Previous := '';
   Depth := 0;
   Prefixes := 0;
   Includes := FInputs.FIncludes;
@@ -743,6 +798,25 @@ begin
         tkBraceOpen, tkSquaredBraceOpen, tkBegin, tkTry, tkCase, tkRepeat: Inc(Depth);
         tkBraceClose, tkSquaredBraceClose, tkEnd, tkUntil:
           if Depth > 0 then Dec(Depth);
+      end;
+      if Previous <> '' then
+      begin
+        Active := TypePosition(Scanner.CurFilename, Scanner.CurTokenPos.Row,
+          Scanner.CurTokenPos.Column, True);
+        if (Active.OriginalType <> '') and (Active.OriginalType <> Previous) then
+          raise ELWPTLintError.Create(Scanner.CurFilename + ': ambiguous conditional type spelling');
+        Active.OriginalType := Previous;
+        Previous := '';
+      end;
+      if (Token = tkIdentifier) and SameText(Scanner.CurTokenString, '_perator') then
+      begin
+        Source := FInputs.Find(Scanner.CurFilename);
+        if Source = nil then raise ELWPTLintError.Create('missing identifier source');
+        Index := Source.TokenIndex('_perator', Scanner.CurTokenPos.Row, Scanner.CurTokenPos.Column);
+        if Index < 0 then raise ELWPTLintError.Create(Scanner.CurFilename + ': missing identifier spelling');
+        Start := Source.Tokens[Index].Offset + 1;
+        if Source.Bytes[Start] = '&' then Inc(Start);
+        Previous := Copy(Source.Bytes, Start, Length('_perator'));
       end;
       if Token in [tkNot, tkMinus, tkPlus, tkAt, tkCaret] then Inc(Prefixes)
       else Prefixes := 0;

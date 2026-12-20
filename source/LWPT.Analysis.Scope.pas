@@ -209,7 +209,7 @@ begin
     if not IsAbsoluteFilesystemPath(SeedPath) then
       SeedPath := IncludeTrailingPathDelimiter(AProjectRoot) + SeedPath;
     SeedPath := ExpandFileName(SeedPath);
-    if (AAbsolutePath = SeedPath) or PathContains(SeedPath, AAbsolutePath) then
+    if (AAbsolutePath = SeedPath) or InSourceRoot(SeedPath, AAbsolutePath) then
       Exit(True);
   end;
   for EntryIndex := 0 to High(AManifest.BuildEntries) do
@@ -233,7 +233,7 @@ begin
   begin
     WorkspaceRoot := ExpandFileName(AWorkspaces[WorkspaceIndex].Path);
     if (AAbsolutePath = WorkspaceRoot)
-      or PathContains(WorkspaceRoot, AAbsolutePath) then
+      or InSourceRoot(WorkspaceRoot, AAbsolutePath) then
       Exit(True);
   end;
   Result := False;
@@ -416,7 +416,7 @@ begin
         CandidateRoot := AScope.Projects[CandidateIndex].Root;
         if (Length(CandidateRoot) > Length(OwnerRoot))
           and ((FilePath = CandidateRoot)
-            or PathContains(CandidateRoot, FilePath)) then
+            or InSourceRoot(CandidateRoot, FilePath)) then
         begin
           OwnerIndex := CandidateIndex;
           OwnerRoot := CandidateRoot;

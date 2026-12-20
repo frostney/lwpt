@@ -25,6 +25,7 @@ function RunWithSourceSelectors(const ACommand, AManifestPath: string;
   const ARun: TLWPTSourceCommand): Integer;
 
 { Shared by selected source files and manifest-local lint inputs. }
+function InSourceRoot(const ARoot, AFile: string): Boolean;
 function IsLocalSource(const ARoot, AFile: string): Boolean;
 
 { Files are absolute. The caller owns discovery, exclusions and whether
@@ -270,7 +271,7 @@ var
 begin
   { Inventory paths are already absolute and normalized. Re-expansion
     here could interpret a backslash in a Unix basename as a slash. }
-  Prefix := IncludeTrailingPathDelimiter(ARoot);
+  Prefix := SourceDirectory(ARoot);
   Result := (Copy(AFile, 1, Length(Prefix)) = Prefix)
     and (Pos('/../', AFile + '/') = 0);
 end;

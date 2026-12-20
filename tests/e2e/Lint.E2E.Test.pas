@@ -188,8 +188,11 @@ begin
 end;
 
 procedure TLWPTLintE2E.TestSourceAccess;
+const
+  Commands: array[0..2] of string = ('lint', 'health', 'duplication');
 var
   Run: TLwptResult;
+  Command: string;
 begin
   WriteTextFile(FRoot + '/src/vendor/A.pas', 'generated state');
   Configure(TeamPolicy + '[' + FTool + ']'#10'modules-dir = "~/src/vendor"'#10);
@@ -204,6 +207,20 @@ begin
     Expect<Boolean>(Pos('1 file, 1 finding', Query(['lint'])) > 0).ToBe(True);
     Query(['lint', 'src/vendor/A.pas'], 1);
   end;
+  WriteTextFile(FManifest, '[package]'#10'name = "root"'#10'version = "1.0.0"'#10
+    + 'units = [''src\early'', ''lib'']'#10'[' + FTool + ']'#10'modules-dir = ''lib\vendor'''#10
+    + TeamPolicy);
+  WriteTextFile(FRoot + '/src/early/Winner.pas', 'unit Winner; interface implementation end.');
+  WriteTextFile(FRoot + '/lib/vendor/A.pas', 'generated state');
+  for Command in Commands do
+  begin
+    Run := RunLwpt([Command, '--json'], FRoot, []);
+    if Run.ExitCode <> 0 then Fail(Run.Stderr + Run.Stdout);
+    Expect<Boolean>(Pos('src/early/Winner.pas', Run.Stdout) > 0).ToBe(True);
+    Expect<Integer>(Pos('lib/vendor/A.pas', Run.Stdout)).ToBe(0);
+  end;
+  Query(['lint', 'src/early/Winner.pas']);
+  Query(['lint', 'lib/vendor/A.pas'], 1);
   {$IFDEF UNIX}
   if FpGetEUid <> 0 then
   begin
@@ -269,6 +286,10 @@ begin
     finally
       CloseHandle(Handle);
     end;
+    Text := Query(['health', '--json']);
+    Expect<Boolean>(Pos('src/caf'#$C3#$A9#$E7#$8C#$AB'.pas', Text) > 0).ToBe(True);
+    Text := Query(['duplication', '--json']);
+    Expect<Boolean>(Pos('src/caf'#$C3#$A9#$E7#$8C#$AB'.pas', Text) > 0).ToBe(True);
     Text := Query(['lint', '--json', 'src/caf*.pas']);
     Expect<Boolean>(Pos('"path":"src/caf'#$C3#$A9#$E7#$8C#$AB'.pas"', Text) > 0).ToBe(True);
     Expect<Boolean>(Pos('"message":"caf'#$C3#$A9#$E7#$8C#$AB'.pas"', Text) > 0).ToBe(True);
@@ -354,12 +375,15 @@ begin
   WriteTextFile(FFile, 'program Demo; {$mode delphi}'#10
     + 'type &Operator = Integer; _perator = Boolean;'#10
     + 'var Value: &Operator; Other: _perator;'#10
+    + 'Conditional: {$IFDEF FPC}&Operator{$ELSE}Integer{$ENDIF};'#10
+    + 'Genuine: {$IFDEF FPC}_perator{$ELSE}&Operator{$ENDIF};'#10
     + 'function Transform(Arg: &Operator): &Operator; begin Result := Arg end;'#10
     + 'begin end.');
   WriteTextFile(FRuleFile, Header + 'rule Types info; begin for f in files do '
     + 'for n in f.nodes do if n.typeName <> '''' then report(n, n.name + ''='' + n.typeName) end; end.');
   Text := Query(['lint']);
   if (Pos('Value=Operator', Text) = 0) or (Pos('Other=_perator', Text) = 0)
+    or (Pos('Conditional=Operator', Text) = 0) or (Pos('Genuine=_perator', Text) = 0)
     or (Pos('Transform=Operator', Text) = 0) or (Pos('Arg=Operator', Text) = 0) then Fail(Text);
   Text := 'program Demo; begin '#10;
   for I := 1 to 220 do Text := Text + '{$ifdef UNIX} begin {$else} begin {$endif} end;'#10;

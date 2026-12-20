@@ -106,24 +106,8 @@ end;
 
 function CmdLint(const AManifestPath: string; const ASelectors: TStrings;
   const AJSON: Boolean): Integer;
-{$IFDEF UNIX}
-var
-  Encoding: TLWPTQueryEncoding;
-begin
-  { Keep Pascal's filename routines on native separators for discovery,
-    ownership, selectors and includes throughout this foreground command. }
-  Encoding := TLWPTQueryEncoding.Create;
-  try
-    Encoding.Enter(True);
-    Result := LintProject(AManifestPath, ASelectors, AJSON);
-  finally
-    Encoding.Free;
-  end;
-end;
-{$ELSE}
 begin
   Result := RunWithSourceSelectors('lint', AManifestPath, ASelectors, AJSON, @LintProject);
 end;
-{$ENDIF}
 
 end.
