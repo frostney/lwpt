@@ -13,7 +13,7 @@ uses
 
 const
   TruncateMode = '--truncate';
-  LegacyMode = '--replace-v3';
+  ReplacementMode = '--replace-v3';
 
 type
   TLWPTDependencyEdits = class(TTestSuite)
@@ -23,7 +23,7 @@ type
   public
     procedure SetupTests; override;
     procedure TestTruncatedLock;
-    procedure TestLegacyLock;
+    procedure TestReplacedLock;
   end;
 
 function TLWPTDependencyEdits.InterruptRemove(const AMode: string): TLwptResult;
@@ -76,28 +76,28 @@ begin
   Expect<Integer>(Run.ExitCode).ToBe(0);
 end;
 
-procedure TLWPTDependencyEdits.TestLegacyLock;
+procedure TLWPTDependencyEdits.TestReplacedLock;
 var
   Run: TLwptResult;
 begin
-  Run := InterruptRemove(LegacyMode);
+  Run := InterruptRemove(ReplacementMode);
   Expect<string>(Trim(ReadBinaryFile(FLock))).ToBe('version = 3');
-  Expect<Boolean>(Pos('schema v3', Run.Stderr) > 0).ToBe(True);
-  Expect<Boolean>(Pos('repair', Run.Stderr) > 0).ToBe(True);
+  Expect<Boolean>(Pos('changed while planning', Run.Stderr) > 0).ToBe(True);
+  Expect<Integer>(Pos('repair', Run.Stderr)).ToBe(0);
 end;
 
 procedure TLWPTDependencyEdits.SetupTests;
 begin
   Test('an interrupted lock write permits a fresh retry', TestTruncatedLock);
-  Test('a replacement v3 lock keeps upgrade instructions', TestLegacyLock);
+  Test('a replacement lock also invalidates a pending plan', TestReplacedLock);
 end;
 
 begin
-  if (ParamStr(1) = TruncateMode) or (ParamStr(1) = LegacyMode) then
+  if (ParamStr(1) = TruncateMode) or (ParamStr(1) = ReplacementMode) then
   begin
     if FileExists('entered') then Halt(0);
     WriteTextFile(ExpandFileName('entered'), 'yes');
-    if ParamStr(1) = LegacyMode then
+    if ParamStr(1) = ReplacementMode then
       WriteTextFile(ExpandFileName(ParamStr(2)), 'version = 3'#10)
     else
       WriteTextFile(ExpandFileName(ParamStr(2)), '');

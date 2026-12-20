@@ -47,7 +47,6 @@ type
     procedure TestPlantedResultInOpenRootIsNotPublished;
     procedure TestTestAndInstallRunUncachedInOpenRoot;
     procedure TestRepairLeavesOpenRootUnchanged;
-    procedure TestRepairUpgradeLeavesOpenRootUnchanged;
     procedure TestEnterableRootIsClosedAndCaches;
     procedure TestOpenNestedShardIsRefused;
     {$ENDIF}
@@ -364,37 +363,6 @@ begin
   Expect<Boolean>(DirectoryExists(CacheRoot + '/lifecycle')).ToBe(False);
 end;
 
-procedure TCacheTrust.TestRepairUpgradeLeavesOpenRootUnchanged;
-var
-  CacheRoot, ProjectRoot, Residue: string;
-  Repaired: TLwptResult;
-begin
-  { The schema-v3 upgrade cleans the archive store before it reads it;
-    with an open root it must leave the root alone and still upgrade. }
-  ProjectRoot := FScratch + '/upgrade-project';
-  CacheRoot := FScratch + '/upgrade-cache';
-  WriteProject(ProjectRoot, 'upgrade');
-  WriteTextFile(ProjectRoot + '/lwpt.lock', 'version = 3');
-  Residue := CacheRoot + '/dependency-archives/tmp/residue';
-  WriteTextFile(Residue, 'left by someone else');
-  if FpChmod(CacheRoot, &777) <> 0 then
-    raise Exception.Create('fixture: cannot open the cache root');
-  try
-    Repaired := RunLwpt(['repair'], ProjectRoot,
-      CacheEnvironment(CacheRoot));
-  finally
-    FpChmod(CacheRoot, &700);
-  end;
-  RequireSuccess('upgrading repair with an open cache root', Repaired);
-  Expect<Boolean>(Pos('warning: shared cache root ' + CacheRoot
-    + ' is not trusted: it is writable by other users (mode 0777); leaving '
-    + 'it unchanged', Repaired.Stderr) > 0).ToBe(True);
-  Expect<Boolean>(Pos('version = 4', ReadText(ProjectRoot + '/lwpt.lock'))
-    = 1).ToBe(True);
-  Expect<Boolean>(FileExists(Residue)).ToBe(True);
-  Expect<Boolean>(DirectoryExists(CacheRoot + '/lifecycle')).ToBe(False);
-end;
-
 function ModeOf(const APath: string): Cardinal;
 var
   Info: BaseUnix.Stat;
@@ -476,8 +444,6 @@ begin
     TestTestAndInstallRunUncachedInOpenRoot);
   Test('repair leaves an open cache root unchanged',
     TestRepairLeavesOpenRootUnchanged);
-  Test('repair''s schema upgrade leaves an open cache root unchanged',
-    TestRepairUpgradeLeavesOpenRootUnchanged);
   Test('a root others can enter is closed and still caches under umask 000',
     TestEnterableRootIsClosedAndCaches);
   Test('an open shard below a root others can enter is refused',

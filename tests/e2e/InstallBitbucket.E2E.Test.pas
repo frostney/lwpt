@@ -150,7 +150,7 @@ begin
   if FSkipped then begin Expect<Boolean>(True).ToBe(True); Exit; end;
   Lock := ReadFileText(FRoot + '/lwpt.lock');
   Expect<Boolean>(Pos('[package.' + DEP_NAME + ']', Lock) > 0).ToBe(True);
-  { Schema v3: `source` is the verbatim manifest string. The
+  { Schema v4: `source` is the verbatim manifest string. The
     bitbucket: prefix encodes the host. }
   Expect<Boolean>(Pos('source = "bitbucket:' + REPO_SLUG + '"', Lock) > 0).ToBe(True);
   Expect<Boolean>(Pos('resolvedURL = "https://bitbucket.org/', Lock) > 0).ToBe(True);

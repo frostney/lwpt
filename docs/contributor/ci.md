@@ -76,10 +76,10 @@ jobs:
 The reusable job prefers a compatible `build/lwpt`, then `lwpt` on `PATH`, and
 otherwise bootstraps the selected `lwpt-ref` from source. It runs `lwpt
 outdated --json`, exits without a branch when everything is current, and runs
-`lwpt update` when a `newer` or `major` entry exists. It accepts
-[`lwpt.outdated` version 1](../user/consumer-guide.md#check-for-newer-dependencies-in-automation)
-and legacy reports missing both version fields. Partial or unknown
-schemas stop the job before it can edit the manifest.
+`lwpt update` when a `newer` or `major` entry exists. It requires
+[`lwpt.outdated` version 1](../user/consumer-guide.md#check-for-newer-dependencies-in-automation).
+A missing, partial or unknown report header stops the job before it edits
+the manifest.
 
 The updater stages `lwpt.toml`, `lwpt.lock`, the compiler response file,
 its active `.lwpt/variants/` generation and the modules and archives

@@ -6,13 +6,9 @@
 - Choose rules in `[lint]`. With no rules the command reports zero rules and succeeds.
 - Each enabled rule sees all selected files. The owner of a finding sets its severity. An `error` fails the command.
 
-## Migrate a task named lint
-
-If you already have a `[lint]` task with a `command`, rename it to
-`[lint-task]` and call `lwpt run lint-task`. This also applies to spellings
-such as `[Lint]`. The CLI reserves `lint` for the built-in command.
-Installed dependencies can keep their old tasks. LWPT ignores their lint
-configuration and never loads their rules.
+The name `lint` is reserved for the built-in command, regardless of case.
+Use a name such as `[check-style]` for a run task. LWPT ignores lint
+configuration in installed dependencies and never loads their rules.
 
 ## Try a rule
 

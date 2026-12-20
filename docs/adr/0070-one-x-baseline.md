@@ -1,0 +1,65 @@
+# Start 1.x with the current project formats
+
+## Executive Summary
+
+- Compatibility starts with 1.0. A matching project needs no conversion.
+  The CLI does not migrate 0.x state.
+- Read lock schema v4 with complete dependency identities. Preserve a
+  checkout when its lock cannot be read. Repair recovers interrupted
+  installs and cleans caches.
+
+## Status
+
+Accepted. This decision supersedes the conversion and older lock reader
+rules of [ADR-0052](./0052-lockfile-schema-v4-framed-tree-digest.md) and
+the old forwarding list exception in
+[ADR-0068](./0068-compiler-search-order.md). It sets the starting point
+for the [1.x contract](../contributor/compatibility.md).
+
+## Context
+
+A conversion from v3 had to reconstruct every dependency using the
+original sources, archives and registry proofs. It could produce a v4
+entry that lacked the information the current resolver records. Every
+subsequent install then had to decide which evidence it could infer.
+A similar exception let a directory name at the end of a compiler
+response file change how LWPT selected a platform-specific unit.
+
+The 1.x promise starts with the formats that the 1.0 tools read and
+write. The version of the CLI that produced a particular file cannot
+establish that its contents are valid.
+
+## Decision
+
+Check the inputs directly. Require a v4 lock, a framed tree digest,
+the source and its identity, and the fingerprint of the constraints
+on each package. Require the full resolved commit for Git sources.
+Keep the selection and verification rules for current packages,
+including the registry proof checks. Refuse locks that lack the required
+evidence. A new resolution could pick different versions.
+
+Keep the current transaction journal. Validate the retained copy before
+restoring it. Reject an unsupported tree digest and preserve the failed
+recovery evidence. Repair has no dependency selection or conversion step.
+
+Use the package table for project identity. Named dependencies and build
+entries are strings or tables. Use one search order for platform families
+and ordinary units in a given response file. The installer already writes
+generated search paths in FPC order. Keep the priority of the forwarding
+directory and the handling of explicitly supplied compiler arguments.
+
+Use the documented, versioned machine interfaces. The dependency updater
+requires an integer version and the expected schema before it considers
+an edit. Test selectors and the version 2 inventory describe test scope.
+
+The [registry protocol](../user/registry-spec.md) has its own version.
+This decision leaves accepted registry state, including the clock rules
+for [mirrors](./0045-verified-registry-mirror.md), unchanged.
+
+## Consequences
+
+The CLI has no project converters for older releases. A project with
+current files can verify them directly using `lwpt install --frozen`.
+A damaged checkout needs its matching files or a tool that understands
+them. Future changes must preserve the
+[1.x compatibility contract](../contributor/compatibility.md).

@@ -211,7 +211,7 @@ begin
     { Never remove the user's edits. An editor can save again during
       install and untracked files may not belong to the captured tree. }
     WriteLn('Commit the patch, ', MANIFEST_FILE, ', changed modules and archives. Also ',
-      UpgradeCommitAdvice(ResolveCfgFile(Ctx.Manifest)), '.');
+      LockCommitAdvice(ResolveCfgFile(Ctx.Manifest)), '.');
     WriteLn('Editable copy retained at ', Dir, '. You can edit and commit it again.');
   finally
     Lines.Free;

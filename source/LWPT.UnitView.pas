@@ -28,8 +28,7 @@ function ConfigureBuildUnitPaths(const AOrder: TLWPTConfigurationUnits;
   var ARequest: TLWPTBuildRequest; var AOptions: TLWPTCompilerInvocationOptions): string;
 function UnitSearchView(const ARequest: TLWPTBuildRequest;
   const ASearchesRoot: Boolean; const AArguments: LWPT.Core.TStringArray;
-  const AFiles: TLWPTOptionFiles;
-  const AForwardingOrder: Boolean = True): TLWPTUnitView;
+  const AFiles: TLWPTOptionFiles): TLWPTUnitView;
 function ResolveUnitView(const ARequest: TLWPTBuildRequest;
   const ASearchesRoot: Boolean; const AArguments: LWPT.Core.TStringArray;
   const AFiles: TLWPTOptionFiles): TLWPTUnitView;
@@ -106,8 +105,7 @@ end;
 
 function UnitSearchView(const ARequest: TLWPTBuildRequest;
   const ASearchesRoot: Boolean; const AArguments: LWPT.Core.TStringArray;
-  const AFiles: TLWPTOptionFiles;
-  const AForwardingOrder: Boolean): TLWPTUnitView;
+  const AFiles: TLWPTOptionFiles): TLWPTUnitView;
 var
   Paths: LWPT.Core.TStringArray;
   EntryDir, Path, Root: string;
@@ -119,7 +117,7 @@ begin
   EntryDir := ExtractFileDir(ExpandFileName(ARequest.Inputs.EntryPoint));
   if ASearchesRoot then AddPath(Paths, Root);
   AddPath(Paths, EntryDir);
-  Result.Search := CompilerSearch(ARequest, AArguments, AFiles, AForwardingOrder);
+  Result.Search := CompilerSearch(ARequest, AArguments, AFiles);
   Result.HasInstalledView := Result.Search.Installed;
   for Path in Result.Search.UnitPaths do AddPath(Paths, Path);
   for Path in ARequest.Inputs.UnitPaths do

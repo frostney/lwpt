@@ -2,14 +2,13 @@
 
 ## Executive Summary
 
-- Starting with 1.0.0, a supported project can move to a later 1.x CLI and
-  keep its dependency choices, build configuration and automation. Follow
-  the [upgrade steps](#upgrade-an-existing-project) for earlier projects.
+- The compatibility promise starts with 1.0.0. A supported project can
+  move to a later 1.x CLI and keep its dependency choices, build
+  configuration and automation. There is no migration from 0.x.
 - Commit the inputs and generated state needed for a fresh clone. Pin the
   CLI and compiler in CI. Use versioned reports for automation.
 - This document follows `main`. Check the [release notes](https://github.com/frostney/lwpt/releases)
-  for the features available in a particular binary. The contract does
-  not retroactively change 0.x releases.
+  for the features available in a particular binary.
 
 ## What the promise covers
 
@@ -27,44 +26,25 @@ projects readable on upgrade. Verify the old and refreshed states before
 shipping the change. A project using a new feature may require the first
 CLI that supports it. No downgrade or mixed-writer guarantee applies.
 
-## Upgrade an existing project
+## Starting with 1.x
 
-1. Start with a clean checkout and a known working build. Save the old
-   CLI version, compiler target and expected program output. Pin the
-   replacement CLI locally and in CI.
-2. Check the [command list](../../AGENTS.md#lwpt-command-reference) for
-   task collisions in the root and every discovered workspace member.
-   Rename `[lint]` or `[patch]` tasks before
-   moving beyond 0.12.1. Rename a task such as `[registry]` to
-   `[registry-task]` and call `lwpt run registry-task`. In 0.12.1
-   `lwpt run registry` chose the built-in even when the task was listed.
-   Both `lwpt run -- registry` and `lwpt run --silent registry` could
-   still run the task. Update those callers too. The reservation covers
-   case variants. Keep registry declarations in `[registries]`.
-3. [Convert old commands](../user/consumer-guide.md#convert-a-legacy-command)
-   before invoking hooks. This includes Pascal script paths written as
-   bare strings. For v3 locks follow the
-   [offline migration](../user/consumer-guide.md#upgrade-from-lwpt-070-or-earlier).
-   For a v4 lock with unchanged sources, run `lwpt install --frozen`.
-   If the generated paths need a refresh,
-   [restore the inputs and run `lwpt install --offline`](../user/consumer-guide.md#restore-the-compiler-search-paths).
-4. If a member edit changed an installed snapshot, run `lwpt install`
-   from the root and review the updated lock and module. Offline restore
-   requires the old tree. Check package choices before adopting any
-   dependency changes. Run `lwpt install --frozen` again. Then run
-   `lwpt health`, `lwpt duplication` and `lwpt lint` from the root.
-   Installation can accept a member as a dependency even when analysis
-   later rejects its task declarations as a project.
-5. Regenerate managed guidance with `lwpt agents` if used. Check
-   [test selection and inventory readers](./testing.md#upgrade-from-test-tiers)
-   before running tests. A bare `lwpt test` now includes E2E programs.
-   Review scripts that use `--tier`, the old `outdated` object or a
-   pinned formatting policy before switching CI.
-6. Build and run a representative program and run the selected tests.
-   For a plain FPC project compare `fpc @lwpt.cfg main.pas` with
-   `lwpt build` using the same compiler, target and flags, then run both
-   executables. Substitute the actual source and cfg path. Pay particular
-   attention to duplicate unit names. Commit the reviewed state together.
+1.0 uses one set of formats. A checkout that already meets the contract
+needs no conversion. The CLI checks the files themselves, regardless of
+which version wrote them. Keep the CLI and compiler pinned locally and
+in CI. [ADR-0070](../adr/0070-one-x-baseline.md) records the boundary.
+
+- Declare identity in `[package]`. Use `command` and `args` for runnable
+  tables. Reserve built-in names for the CLI, including in workspaces.
+- Commit a [schema-v4 lock and its matching inputs](#reading-and-restoring-generated-state).
+  Verify a fresh clone with `lwpt install --frozen`. `lwpt repair`
+  recovers interrupted writes and cleans caches. It never converts a
+  lockfile or selects dependencies.
+- Run `lwpt build` and check the resulting program. A plain FPC project
+  can also use `fpc @lwpt.cfg main.pas` with the same compiler, target
+  and flags. Check the winners when directories contain duplicate names.
+- `lwpt test --list` shows which programs a bare `lwpt test` runs,
+  including E2E programs. Use the [current inventory](./testing.md#maintain-this-repositorys-inventory)
+  and [versioned reports](#machine-readable-results) in automation.
 
 ## What a project owns
 
@@ -136,7 +116,9 @@ populated user cache. Keep hand-written instructions outside the region
 managed by `lwpt agents`.
 
 The supported writer format is [lock schema v4](./architecture.md#lockfile-schema-v4).
-Keep the v4 reader throughout 1.x. Only add metadata to v4 when readers
+Keep the v4 reader throughout 1.x. Each entry records its source, canonical
+source identity, constraint fingerprint and framed tree digest. A Git
+entry needs the full resolved commit. Only add metadata to v4 when readers
 of the earlier form can safely ignore it and read/write cycles preserve
 all required meaning. New semantics for identity, selection or digests
 need a new schema, an explicit tested migration and continued support
@@ -146,8 +128,7 @@ for existing 1.x projects.
 | --- | --- |
 | v4, complete checkout | `install --frozen` verifies the committed state without selecting new versions or regenerating stale files. |
 | v4, missing installed files or stale cfg | Restore the exact local inputs, archives and proofs. `install --offline` can rebuild from those inputs. An extracted tree alone cannot establish archive identity. |
-| v3 | Ordinary readers refuse it. `lwpt repair` upgrades offline to v4, preserving locked identities, revisions, archive hashes and registry proofs. The framed tree digest changes. |
-| Missing schema, malformed or unsupported lock | Stop and restore a known good revision or use a compatible CLI. A newer schema needs a reader that understands it. `repair` can complete cache maintenance while leaving such a lock unchanged. Always verify with `install --frozen`. |
+| Unsupported schema or damaged lock | Lock readers stop. Restore a matching checkout or use a CLI that understands that schema. `repair` cannot make the lock compatible. |
 
 [ADR-0052](../adr/0052-lockfile-schema-v4-framed-tree-digest.md) defines
 the tree digest. For patched dependencies `patchHash` identifies the
@@ -249,10 +230,10 @@ line, even with `--json` or `--inventory`. A file requested with
 | [`affected --json`](../user/build-system.md#inspect-the-impact-of-a-change) | `lwpt.affected` 1 |
 | [`health --json`](../user/health.md#json-contract), [`lint --json`](../user/lint.md#run-in-ci-and-debug-a-failure), [`duplication --json`](./tooling.md#duplication-analysis) | `lwpt.analysis`, `schemaVersion` 1 and a separate `command.schemaVersion` 1 per payload |
 
-Through 0.12.1, `outdated --json` returned `packages` without either
-version field. Accept that legacy form only when both `schema` and
-`version` are absent. `affected` is advisory. When `runtimeCoverage` is
-`unknown`, a compiler trace cannot justify skipping runtime checks.
+Check the required version fields before interpreting each report.
+An unversioned `packages` object is not an `lwpt.outdated` report.
+`affected` is advisory. When `runtimeCoverage` is `unknown`, a compiler
+trace cannot justify skipping runtime checks.
 
 [External compiler profiles](../adr/0030-root-compiler-profiles.md)
 exchange versioned TOML. Probe requests and capabilities use schema 1,

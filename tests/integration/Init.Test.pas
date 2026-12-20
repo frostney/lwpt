@@ -171,7 +171,7 @@ procedure TInitCommand.TestInitYesScaffoldedManifestParses;
 var R: TLwptResult;
 begin
   { Round-trip: `lwpt install` immediately after `lwpt init --yes`
-    must parse the scaffolded manifest cleanly + emit a v3 lockfile. }
+    must parse the scaffolded manifest cleanly + emit a v4 lockfile. }
   R := RunLwpt(['install'], FScratch);
   if R.ExitCode <> 0 then
     WriteLn('--- install stderr after init ---'#10, R.Stderr, #10'---');

@@ -26,7 +26,7 @@ lwpt test      discover, compile and run *.Test.pas files   [--jobs N] [--bail N
 lwpt test --watch            run the selection again after a save
 lwpt test --list    inspect selected test programs before setup   [--json]
 lwpt test --report <file>    save command status, jobs and failed paths as JSON
-lwpt repair    recover project and shared-cache residue, and upgrade a v3 lockfile to v4
+lwpt repair    recover interrupted installs and clean up project and shared caches
 lwpt registry  run a self-hosted registry origin or verified mirror, or publish to one   <init|sync|verify|rotate-key|publish|issue-token|revoke-token|serve>
 lwpt run       list tasks and aliases, or invoke one by name
 lwpt health    report Pascal complexity and optional Git hotspots   [--json] [--hotspots]
@@ -40,9 +40,9 @@ The [1.x compatibility contract](./docs/contributor/compatibility.md)
 defines what projects and automation can rely on starting with 1.0.0.
 This branch can include changes newer than the
 [latest release](https://github.com/frostney/lwpt/releases/latest).
-Pin the same CLI locally and in CI and follow the
-[upgrade steps](./docs/contributor/compatibility.md#upgrade-an-existing-project)
-before changing versions.
+Pin the same CLI locally and in CI. The [1.0 baseline](./docs/contributor/compatibility.md#starting-with-1x)
+uses the current manifest, lockfile and report formats. It provides no
+migration from 0.x.
 
 Start with the [consumer guide](./docs/user/consumer-guide.md). For work on
 LWPT itself see [AGENTS.md](./AGENTS.md) and the
@@ -282,9 +282,8 @@ See [build and run](docs/user/build-system.md#build-and-run) for program argumen
 For a consumer dependency manifest and a runnable example, start with the
 [consumer guide](docs/user/consumer-guide.md#scaffold-a-cli-with-a-native-test).
 Declare test tools under [`[dev-dependencies]`](docs/user/consumer-guide.md#choose-who-needs-a-package)
-to keep them out of a library consumer's install. Upgrade local and CI copies of
-the CLI before moving a declaration. The workspace example below describes
-LWPT’s own monorepo.
+to keep them out of a library consumer's install. The workspace example
+below describes LWPT’s own monorepo.
 
 `TestingPascalLibrary` lives in the `testing` workspace package and is
 auto-discovered via `[workspaces] include = ["packages/*"]` in the

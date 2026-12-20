@@ -37,8 +37,8 @@ var
   Mode : TInstallTransactionMode;
 begin
   Ctx := LoadManifestContext(AManifestPath);
-  { A v3 lock is refused before hooks or any other change (ADR-0052). }
-  RequireProjectLockfileSchema(Ctx);
+  { The transaction checks the lock again after any preinstall hooks. }
+  if Length(Ctx.Manifest.PreInstall) > 0 then RequireProjectLockfileSchema(Ctx);
   WriteLn('package: ', Ctx.Manifest.Name, ' ', Ctx.Manifest.Version);
   RunHooks('preinstall', Ctx.Manifest.PreInstall, Ctx.ProjectRoot,
     ResolveTmpDir(Ctx.Manifest));

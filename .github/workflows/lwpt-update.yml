@@ -115,11 +115,9 @@ jobs:
 
           if not isinstance(data, dict):
               raise SystemExit('lwpt outdated JSON must be an object')
-          # Released clients through 0.12.1 have neither field.
-          if 'schema' in data or 'version' in data:
-              if (data.get('schema') != 'lwpt.outdated'
-                      or type(data.get('version')) is not int or data['version'] != 1):
-                  raise SystemExit('unsupported lwpt outdated JSON schema or version')
+          if (data.get('schema') != 'lwpt.outdated'
+                  or type(data.get('version')) is not int or data['version'] != 1):
+              raise SystemExit('unsupported lwpt outdated JSON schema or version')
           packages = data.get('packages')
           if not isinstance(packages, list):
               raise SystemExit('lwpt outdated JSON has no packages array')

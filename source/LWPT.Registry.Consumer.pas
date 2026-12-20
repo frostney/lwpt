@@ -293,7 +293,7 @@ function RegistryAcceptedStatesEqual(const ALeft,
   ARight: TLWPTRegistryConsumerState): Boolean;
 function RegistryRotationHashes(
   const ARotations: TLWPTRegistryRotationProofArray): TStringArray;
-function LoadRegistryLockTables(const APath: string; const AAcceptSchemaV3: Boolean = False): TLWPTRegistryLockTableArray;
+function LoadRegistryLockTables(const APath: string): TLWPTRegistryLockTableArray;
 { The accepted-state lines of one [registry."<identity>"] table, exactly as
   RenderRegistryLockTables writes them. }
 procedure RenderRegistryAcceptedState(const AAccepted: TLWPTRegistryConsumerState;
@@ -1144,11 +1144,8 @@ end;
   Lock tables
   --------------------------------------------------------------------------- }
 
-function LoadRegistryLockTables(const APath: string;
-  const AAcceptSchemaV3: Boolean): TLWPTRegistryLockTableArray;
+function LoadRegistryLockTables(const APath: string): TLWPTRegistryLockTableArray;
 var
-  Lines: TStringList;
-  Parser: TTOMLParser;
   Root, Tables, Entry: TTOMLNode;
   Pair: TTOMLNodeMap.TKeyValuePair;
   Table: TLWPTRegistryLockTable;
@@ -1156,24 +1153,13 @@ var
 begin
   Result := nil;
   if not LongPathFileExists(APath) then Exit;
-  Lines := TStringList.Create;
-  Parser := TTOMLParser.Create;
-  Root := nil;
+  Root := ReadLockfileDocument(APath);
   try
-    LoadProtectedStrings(Lines, APath);
-    try
-      Root := Parser.ParseDocument(Lines.Text);
-    except
-      on E: ETOMLParseError do Exit;
-    end;
-    { The shared lock schema gate (ADR-0052). }
-    CheckLockfileSchema(Root, APath, AAcceptSchemaV3);
     Tables := TomlGet(Root, 'registry');
-    if not TomlIsTable(Tables) then Exit;
+    if Tables = nil then Exit;
     for Pair in Tables.Children do
     begin
       Entry := Pair.Value;
-      if not TomlIsTable(Entry) then Continue;
       Table := Default(TLWPTRegistryLockTable);
       Table.Identity := Pair.Key;
       Table.TrustKeyId := TomlStr(Entry, 'trustKeyId', '');
@@ -1209,8 +1195,6 @@ begin
     end;
   finally
     Root.Free;
-    Parser.Free;
-    Lines.Free;
   end;
 end;
 

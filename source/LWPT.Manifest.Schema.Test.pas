@@ -115,7 +115,11 @@ begin
 end;
 
 procedure TManifestSchemaTests.TestDefaultsComeFromRegistry;
+var
+  Manifest: TManifest;
 begin
+  Manifest := LoadManifest(WriteManifest('defaults', 'name = "other"'#10'[package]'#10));
+  Expect<string>(Manifest.Name).ToBe(MANIFEST_DEFAULT_NAME);
   Expect<string>(ManifestSchemaField(msfPackageVersion).DefaultValue)
     .ToBe(MANIFEST_DEFAULT_PACKAGE_VERSION);
   Expect<string>(ManifestSchemaField(msfCompilerVersion).DefaultValue)
@@ -229,6 +233,12 @@ begin
   Expect<Integer>(Ord(ManifestSchemaField(msfDependencySource).InvalidPolicy))
     .ToBe(Ord(mipDomainError));
   ExpectLoadError(INPUT, 'test.flags must be an array of strings');
+  ExpectLoadError('[dependencies]'#10'alpha = false'#10,
+    'dependencies.alpha must be a string or table');
+  ExpectLoadError('[build]'#10'app = 1'#10,
+    'build.app must be a string or table');
+  ExpectLoadError('[dependencies]'#10'alpha = { source = "./alpha", subdir = "src" }'#10,
+    'unsupported field "subdir"');
 end;
 
 procedure TManifestSchemaTests
@@ -258,7 +268,7 @@ begin
   Expect<string>(Manifest.BuildEntries[0].Source).ToBe('app.pas');
   Expect<Integer>(Length(Manifest.BuildEntries[0].PreBuild)).ToBe(0);
   Expect<Integer>(Length(Manifest.BuildEntries[0].PostBuild)).ToBe(0);
-  ExpectLoadError(SINGLE_ENTRY, 'legacy "script"');
+  ExpectLoadError(SINGLE_ENTRY, 'unknown field "script"');
 
   Manifest := LoadManifest(WriteManifest('named', NAMED_ENTRY), False);
   Expect<string>(Manifest.BuildEntries[0].Source).ToBe('app.pas');

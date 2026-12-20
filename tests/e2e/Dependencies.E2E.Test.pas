@@ -343,17 +343,17 @@ begin
   Put(FTool + '.cfg', '-Fufirst'#10'-Fifirst'#10'-Fusecond'#10'-Fisecond'#10
     + '-Fu.' + FTool + '/variants/installed'#10);
   ForceDirectories(FRoot + '/.' + FTool + '/variants/installed');
-  Put('first/Greeting.pas', 'unit Greeting; interface const VG = 4; implementation end.');
+  Put('first/Greeting.pas', 'unit Greeting; interface const VG = 0; implementation end.');
   Put('second/Greeting.pas', 'unit Greeting; interface const VG = 0; implementation end.');
   Put('second/Greeting.' + Qualifier + '.pas',
-    'unit Greeting; interface const VG = 0; implementation end.');
+    'unit Greeting; interface const VG = 4; implementation end.');
   Put('first/Clock.pas', 'unit Clock; interface const VC = 0; implementation end.');
   Put('second/Clock.pas', 'unit Clock; interface const VC = 5; implementation end.');
   Put('first/value.inc', 'const VI = 0;');
   Put('second/value.inc', 'const VI = 6;');
   Run := RunLwpt(['deps', 'app', '--json'], FRoot);
   if Run.ExitCode <> 0 then Fail(Run.Stderr);
-  Expect<Boolean>(Pos('"first/Greeting.pas"', Run.Stdout) > 0).ToBe(True);
+  Expect<Boolean>(Pos('"second/Greeting.' + Qualifier + '.pas"', Run.Stdout) > 0).ToBe(True);
   Expect<Boolean>(Pos('"second/Clock.pas"', Run.Stdout) > 0).ToBe(True);
   Expect<Boolean>(Pos('"second/value.inc"', Run.Stdout) > 0).ToBe(True);
   CheckExecutable('456');
@@ -513,7 +513,7 @@ end;
 procedure TLWPTDependencyTests.SetupTests;
 begin
   Test('restore the entry directory when staging transitive includes', TestStagedIncludes);
-  Test('separate installed family priority from ordinary response order', TestForwardingOrder);
+  Test('apply response order to installed families and ordinary paths', TestForwardingOrder);
   Test('read compiler path separators on every platform', TestCompilerSeparators);
   Test('flag open clauses and bound alias traversal', TestOpenClause);
   Test('compare the selected files and search order with a real FPC build', TestCompiler);
