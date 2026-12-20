@@ -5,6 +5,7 @@
     init      start a new project or adopt a manifest or Pascal program
     install   resolve + fetch dependencies, write lwpt.lock + lwpt.cfg
     add       add a dependency to lwpt.toml + install it (ADR-0019)
+    patch     edit a private copy and capture a dependency patch (ADR-0064)
     remove    remove dependencies from lwpt.toml + prune their modules
     outdated  compare locked git-host deps to advertised tags (ADR-0039)
     update    bump constraints + reinstall newer git-host deps (ADR-0039)
@@ -58,6 +59,7 @@ uses
   LWPT.Command.Init,
   LWPT.Command.Install,
   LWPT.Command.Outdated,
+  LWPT.Command.Patch,
   LWPT.Command.Remove,
   LWPT.Command.Registry,
   LWPT.Command.Update,
@@ -299,6 +301,32 @@ begin
     on E: Exception do
     begin
       ReportCommandError('add', E.Message);
+      Result := 1;
+    end;
+  end;
+end;
+
+function HandlePatch(const APositionals: TStringList;
+  const AOptions: TOptionArray): Integer;
+var
+  Commit: Boolean;
+  I: Integer;
+begin
+  if APositionals.Count <> 1 then
+  begin
+    WriteLn(ErrOutput, ErrPrefix('patch'), 'expected exactly one dependency name');
+    Exit(1);
+  end;
+  Commit := False;
+  for I := 0 to High(AOptions) do
+    if SameText(AOptions[I].LongName, 'commit') then Commit := AOptions[I].Present;
+  try
+    CmdPatch(MANIFEST_FILE, APositionals[0], Commit);
+    Result := 0;
+  except
+    on E: Exception do
+    begin
+      ReportCommandError('patch', E.Message);
       Result := 1;
     end;
   end;
@@ -1094,7 +1122,7 @@ end;
 const
   PROGRAM_DESCRIPTION = 'lightweight Pascal toolkit';
 var
-  InstallOpts, AddOpts, RemoveOpts, OutdatedOpts, UpdateOpts, TestOpts,
+  InstallOpts, AddOpts, PatchOpts, RemoveOpts, OutdatedOpts, UpdateOpts, TestOpts,
     BuildOpts, DepsOpts, AffectedOpts, InitOpts, RunOpts, FormatOpts, HealthOpts, DuplicationOpts,
     RepairOpts, RegistryOpts, AgentsOpts : TOptionArray;
   VersionFlag : TTopLevelFlag;
@@ -1148,6 +1176,13 @@ begin
       'Add a dependency to the manifest and install it',
       '<source[@version]> [--name <name>] [--dev]',
       @HandleAdd, AddOpts));
+
+    SetLength(PatchOpts, 1);
+    PatchOpts[0] := TFlagOption.Create('commit',
+      'Capture the editable copy as a unified diff and install the patched dependency');
+    Registry.Add(TSubcommand.Create('patch',
+      'Edit a private copy of an installed direct dependency',
+      '<name> [--commit]', @HandlePatch, PatchOpts));
 
     SetLength(RemoveOpts, 0);
     Registry.Add(TSubcommand.Create('remove',

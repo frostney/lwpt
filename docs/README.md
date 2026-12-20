@@ -105,6 +105,7 @@ Building, testing, and releasing LWPT itself. Landing page: [`contributor/`](./c
 | [0061](./adr/0061-affected-targets.md) | Separate compiler readers from the targets to run after a change. |
 | [0062](./adr/0062-origin-restore.md) | Check client metadata limits before origin activation and verify archive bytes on restore. |
 | [0063](./adr/0063-watch-cycles.md) | Coalesce saves, cancel obsolete work and rerun builds and tests. |
+| [0064](./adr/0064-dependency-patches.md) | Carry a project edit across dependency installs. |
 
 ## Spikes
 

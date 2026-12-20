@@ -14,7 +14,7 @@ const
 
 type
   TLWPTSelectionReason = (srDefault, srProtected, srAuthor,
-    srNotIncluded, srExcluded, srIncluded);
+    srNotIncluded, srExcluded, srIncluded, srPatch);
 
   TLWPTPackageFile = record
     Path, Pattern: string;

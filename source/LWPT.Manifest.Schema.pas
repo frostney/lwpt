@@ -55,6 +55,7 @@ type
     msfDependencyVersion,
     msfDependencyInclude,
     msfDependencyExclude,
+    msfDependencyPatch,
     msfDependencyRepo,
     msfDependencyRef,
     msfDependencyTag,
@@ -400,6 +401,10 @@ const
       DefaultValue: 'none'; Scope: mscAllManifests;
       InvalidPolicy: mipSkipInvalidItems; NonEmpty: False;
       Description: 'Post-extraction exclude globs.'),
+    (Name: 'patch'; ValueKind: mvkString; Requirement: mrOptional;
+      DefaultValue: 'none'; Scope: mscRootOnly;
+      InvalidPolicy: mipError; NonEmpty: True;
+      Description: 'Project-relative unified diff applied after filtering, before hashing.'),
     (Name: 'repo'; ValueKind: mvkAny; Requirement: mrOptional;
       DefaultValue: ''; Scope: mscAllManifests;
       InvalidPolicy: mipDomainError;
@@ -677,8 +682,8 @@ const
       NonEmpty: False; Description: 'Retired; use command and args.')
   );
 
-  RESERVED_TASK_NAMES: array[0..26] of string = (
-    'install', 'add', 'remove', 'outdated', 'update', 'build', 'deps', 'affected', 'format',
+  RESERVED_TASK_NAMES: array[0..27] of string = (
+    'install', 'add', 'patch', 'remove', 'outdated', 'update', 'build', 'deps', 'affected', 'format',
     'test', 'repair', 'init', 'run', 'agents', 'health', 'duplication',
     'package', 'dependencies', 'dev-dependencies', 'sources', 'workspaces', 'version',
     PROGRAM_NAME, 'analysis', 'compiler', 'generated', 'registries');

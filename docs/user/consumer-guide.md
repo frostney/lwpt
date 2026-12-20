@@ -421,6 +421,51 @@ The lock records the selected tree in `computedHash`. Filtering leaves the
 download and its `archiveHash` intact. See
 [ADR-0058](../adr/0058-package-file-selection.md) for the selection policy.
 
+## Patch an installed dependency
+
+Use a CLI that lists `lwpt patch` in its help. If you have a `[patch]`
+run task, rename it before upgrading. Start from a verified install.
+For a direct dependency named `parser`, run the following commands.
+
+```sh
+lwpt patch parser
+# Edit the copy under .lwpt/edits/parser/files/
+lwpt patch parser --commit
+lwpt install --preview parser --json
+lwpt install --frozen
+```
+
+The first commit writes `patches/parser.patch` and records it on the
+existing dependency. For example, a project with a local package can
+end up with this declaration.
+
+```toml
+[dependencies]
+parser = { source = "./vendor/parser", patch = "patches/parser.patch" }
+```
+
+Review the diff, then commit the patch, `lwpt.toml`, `lwpt.lock`,
+`lwpt.cfg` and changed modules and archives together. Ignore `.lwpt/edits/`
+in older projects. A fresh checkout can compile the patched source before
+installing anything. As with unpatched sources, a local path outside the
+project binds the lock to its absolute location.
+
+A second `--commit` from the same copy replaces the complete diff.
+If the manifest, lock or installed source changed, move the editable
+directory aside, start again and port your changes. When an upgrade
+conflicts, the error identifies the dependency and failed hunk. The
+previous install stays usable. To drop a patch, remove its `patch` field
+and run `lwpt install`. Both this and `lwpt remove parser` leave the
+patch file and edits for you to keep or delete.
+
+The root project's regular and development dependencies support text
+changes after filtering. Edit workspace members directly. Keep package
+metadata, links and binary changes out of the patch. The original archive
+keeps its digest. The lock records the normalized diff in `patchHash` and
+the patched tree in `computedHash`. Preview marks touched files with
+`"reason":"patch"`. See [ADR-0064](../adr/0064-dependency-patches.md)
+for the format limits and recovery rules.
+
 ## Restore the compiler search paths
 
 First check `lwpt install --help` for “generated compiler paths” on the

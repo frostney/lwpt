@@ -431,6 +431,11 @@ The earlier term for code copied from GocciaScript-as-upstream. Retired: LWPT an
 A standalone LWPT project — own `lwpt.toml`, own `source/`, own tests, own version. Defined by structure (a directory with these contents resolvable as an `lwpt.toml`-bearing project), not by who consumes it. Current `packages/<name>/` set inside LWPT's monorepo: `httpclient`, `cli`, `semver`, `toml`, `testing`. A package is the **umbrella term**; "shared package", "vendored package", "graduated package" are not separate categories — every package is potentially shareable, and the actual consumption pattern (within-workspace vs cross-project vs git-host vs local-path) is a property of *who uses it*, not of the package itself. The same package, unchanged, can be consumed as a monorepo workspace today and as a third-party git-host dep tomorrow. Post-v1, individual packages graduate out of LWPT's monorepo into their own repos when warranted; the package's structure is identical before and after the move.
 *Avoid*: "shared package" / "vendored package" / "graduated package" (none are separate categories — they describe consumption patterns or history, not the thing itself); "module" (overloaded with `.lwpt/modules/<name>/` which is the *installed* tree, not the source); "vendor dir" (Go/PHP historical term); "subpackage" (suggests nesting under a parent package; these are peers).
 
+**Dependency patch** ([ADR-0064](./docs/adr/0064-dependency-patches.md)):
+A project-owned text diff named by a root dependency's `patch` field. Install applies it to the private, filtered module before hashing. `patchHash` identifies the diff and `computedHash` identifies the installed result.
+*Use*: `lwpt patch` for the private edit, `lwpt patch <name> --commit` for capture and installation.
+*Avoid*: "patch marker" for a dependency patch.
+
 **Patch marker** (retired per ADR-0017):
 The earlier inline `{ [gpm patch] }` / `{ [LWPT patch] }` comment convention. Retired: LWPT-canonical code has no upstream to mark deltas against; git history is the canonical record. Existing marker comments were rewritten as plain Pascal comments preserving the *why* (e.g. why HTTPClient uses a byte-safe `AppendRawBytes` instead of `Copy(PAnsiChar)`).
 *Use*: plain Pascal comments that explain non-obvious *why* (`{ ... }` syntax, no marker prefix); commit messages for the *what* and *when*.

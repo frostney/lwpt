@@ -25,6 +25,7 @@ type
     ReachableFrom: string;       { ref that proved a commit-SHA pin
                                    reachable (ADR-0047); '' otherwise }
     SourceIdentity: string;      { canonical source + extraction policy identity }
+    PatchHash: string;           { optional LF-normalized root diff, after filtering }
     ConstraintFingerprint: string; { complete graph requirements for frozen }
     SrcOriginal  : string;       { the manifest's source string, verbatim }
     SrcKind      : TSourceKind;
@@ -55,6 +56,8 @@ type
   TLWPTManifestMutation = record
     Planned: Boolean;
     Content, ManifestHash, LockHash: string;
+    { Optional consumer patch captured by the patch command. }
+    PatchFile, PatchText, PriorPatchHash: string;
     Lock: TResolvedArray;
     UpdateNames: TStringArray;  { only populated by a named update }
   end;
@@ -74,6 +77,7 @@ type
     LockfilePath : string;
     CfgPath      : string;
     Resolved     : TResolvedArray;  { the materialized/verified graph }
+    PatchEditBase: string;          { authored snapshot for continued editing }
   end;
 
   { A single package node in the resolver's constraint graph. Exposed —
@@ -187,6 +191,7 @@ uses
   HTTPClient,
   LWPT.Archive,
   LWPT.BuildSession,
+  LWPT.DependencyPatch,
   LWPT.FetchPolicy,
   LWPT.GitPack,
   LWPT.GitProtocol,
@@ -1716,6 +1721,7 @@ begin
     if AResolved[i].ReachableFrom <> '' then
       KV('reachableFrom', AResolved[i].ReachableFrom);
     KV('sourceIdentity', AResolved[i].SourceIdentity);
+    if AResolved[i].PatchHash <> '' then KV('patchHash', AResolved[i].PatchHash);
     KV('constraintFingerprint', AResolved[i].ConstraintFingerprint);
     KV('resolvedURL',  AResolved[i].ResolvedURL);
     KV('computedHash', AResolved[i].Hash);
@@ -1939,6 +1945,7 @@ begin
       Entry.RefKind     := TomlStr(EntryNode, 'resolvedRefKind', '');
       Entry.ReachableFrom := TomlStr(EntryNode, 'reachableFrom', '');
       Entry.SourceIdentity := TomlStr(EntryNode, 'sourceIdentity', '');
+      Entry.PatchHash := TomlStr(EntryNode, 'patchHash', '');
       Entry.ConstraintFingerprint := TomlStr(EntryNode,
         'constraintFingerprint', '');
       Entry.ResolvedURL := TomlStr(EntryNode, 'resolvedURL', '');
@@ -2037,6 +2044,7 @@ begin
     AResolved[i].RefKind := AResolution.Nodes[i].RefKind;
     AResolved[i].ReachableFrom := AResolution.Nodes[i].ReachableFrom;
     AResolved[i].SourceIdentity := AResolution.Nodes[i].SourceIdentity;
+    AResolved[i].PatchHash := AResolution.Nodes[i].Dep.PatchHash;
     AResolved[i].ConstraintFingerprint :=
       AResolution.Nodes[i].ConstraintFingerprint;
     AResolved[i].SrcOriginal := AResolution.Nodes[i].Dep.SrcOriginal;
@@ -3298,6 +3306,7 @@ begin
     Tree := Scratch + '/t';
     if ADep.SrcKind = skRegistry then Kind := 'proof-authenticated'
     else Kind := 'committed';
+    ApplyDependencyPatch(Tree, Scratch, ADep);
     Rederived := HashTree(Tree);
     Installed := HashTree(AInstalled);
     Difference := '';
@@ -3379,6 +3388,7 @@ begin
   try
     Tree := Scratch + '/t';
     StageLocalSourceTree(ASource, Tree, ADep);
+    ApplyDependencyPatch(Tree, Scratch, ADep);
     Derived := HashTree(Tree);
     if Derived = ALockHash then Exit;
     { Named from the source's side: a file only the source has was added. }
@@ -4734,6 +4744,7 @@ var
         RecheckPath := MakeTmpPath(PlanScratch,
           'preflight-' + R.Nodes[k].Name);
         StageLocalSourceTree(LivePath, RecheckPath, R.Nodes[k].Dep);
+        ApplyDependencyPatch(RecheckPath, PlanScratch, R.Nodes[k].Dep);
         try
           {$IFDEF INSTALL_TESTING}
           if SameText(TestSeamValue('STALE_LOCAL_SNAPSHOT'),
@@ -5080,6 +5091,9 @@ begin
             end;
           end;
         end;
+        { Never patch the archive or a live workspace. Both archive and
+          local branches have just produced a filtered private tree. }
+        ApplyDependencyPatch(UnitDir, PlanScratch, R.Nodes[idx].Dep);
         R.Nodes[idx].UnitDir := UnitDir;
         R.Nodes[idx].Archive := Archive;
         R.Nodes[idx].ArchiveHash := ArchiveHash;
@@ -5337,6 +5351,10 @@ begin
         + ' install` (without --frozen) to regenerate the lockfile.',
         [AResolved[i].Name]);
 
+    if AResolved[i].PatchHash <> Lock.PatchHash then
+      raise EVerifyError.CreateFmt(
+        '[frozen] patch changed for "%s". Run `%s install` and commit the updated state.',
+        [AResolved[i].Name, PROGRAM_NAME]);
     if AResolved[i].Hash <> Lock.Hash then
       raise EVerifyError.CreateFmt(
         '[frozen] tree hash mismatch for "%s": disk=%s lockfile=%s. '
@@ -5403,6 +5421,9 @@ begin
       raise ELockDisagreement.CreateFact('[offline]', Format(
         'manifest graph reaches "%s" but the lockfile has no entry',
         [AResolved[i].Name]), CHANGED_GRAPH_HINT);
+    if AResolved[i].PatchHash <> Lock.PatchHash then
+      raise ELockDisagreement.CreateFact('[offline]', Format(
+        'patch changed for "%s"', [AResolved[i].Name]), CHANGED_GRAPH_HINT);
     if ((Lock.SourceIdentity <> '')
         and (AResolved[i].SourceIdentity <> Lock.SourceIdentity))
        or ((Lock.SourceIdentity = '')
@@ -6838,6 +6859,9 @@ var
 begin
   Result := LoadManifestContext(APath, AMutation.Content, AMutation.ManifestHash);
   LockPath := ResolveProjectPath(Result.ProjectRoot, LWPT.Core.LOCKFILE);
+  AMutation.PatchFile := '';
+  AMutation.PatchText := '';
+  AMutation.PriorPatchHash := '';
   AMutation.Planned := True;
   AMutation.UpdateNames := nil;
   AMutation.Lock := nil;
@@ -6930,6 +6954,33 @@ begin
   {$ENDIF}
 end;
 
+{ Journal the patch under the same lock as the manifest and modules.
+  A failed resolution restores the old patch or removes the new file. }
+procedure PublishDependencyPatch(const AMutation: TLWPTManifestMutation;
+  const AContext: TManifestContext; const ARollback: string;
+  out APath, ABackup: string);
+var
+  Staged, Digest: string;
+  Changed: Boolean;
+begin
+  APath := PatchFilePath(AContext.ProjectRoot, AMutation.PatchFile);
+  RequirePatchStorage(AContext.ProjectRoot, AContext.Manifest, APath);
+  if LongPathFileExists(APath) <> (AMutation.PriorPatchHash <> '') then
+    raise EManifestError.CreateFmt(EditConflict, [APath]);
+  if (AMutation.PriorPatchHash <> '') and (SHA256File(APath) <> AMutation.PriorPatchHash) then
+    raise EManifestError.CreateFmt(EditConflict, [APath]);
+  Staged := MakeTmpPath(ARollback, 'patch');
+  AtomicWriteBytes(Staged, ARollback, PatchBytes(AMutation.PatchText));
+  Digest := SHA256File(Staged);
+  if not AtomicRetainPath(APath, ARollback, 'patch', ABackup, Digest) then
+    raise EManifestError.Create('failed to retain patch rollback copy');
+  if LongPathFileExists(ABackup) <> (AMutation.PriorPatchHash <> '') then
+    raise EManifestError.CreateFmt(EditConflict, [APath]);
+  if not AtomicMoveFileIfUnchanged(Staged, APath, AMutation.PriorPatchHash,
+    Changed, AMutation.PriorPatchHash = '') then
+    raise EManifestError.CreateFmt('could not publish patch "%s", check for concurrent edits', [APath]);
+end;
+
 { Add, remove and update prune orphaned module trees and archives by
   comparing the old and new locks (ADR-0019, ADR-0039); plain install
   prunes only the replaced archives of packages that stay in the lock
@@ -6962,7 +7013,7 @@ var
     CurrentConstraintFingerprint: string;
   HasCommitConstraint: Boolean;
   PublicationPending: Boolean;
-  LockfileBackup, CfgBackup, ManifestBackup: string;
+  LockfileBackup, CfgBackup, ManifestBackup, PatchBackup, PatchPath: string;
   OrphanRollbacks: TPathRollbackArray;
   Consumer: TLWPTRegistryConsumer;
   RegistryTables: TLWPTRegistryLockTableArray;
@@ -7033,6 +7084,8 @@ begin
     LockfileBackup := '';
     CfgBackup := '';
     ManifestBackup := '';
+    PatchBackup := '';
+    PatchPath := '';
     RollbackRoot := '';
     OrphanRollbacks := nil;
     try
@@ -7086,6 +7139,18 @@ begin
     Consumer := TLWPTRegistryConsumer.Create(Man,
       LoadRegistryLockTables(LockfilePath, Upgrade), ArchivesRoot);
     Consumer.NetworkFree := Frozen or Offline;
+    if AMutation.PatchFile <> '' then
+      PublishDependencyPatch(AMutation, AContext, RollbackRoot, PatchPath, PatchBackup);
+    { Snapshot only consumer-owned declarations, never instructions in
+      a downloaded manifest. All resolution rounds use these same bytes. }
+    Man.Deps := Copy(Man.Deps, 0, Length(Man.Deps));
+    for i := 0 to High(Man.Deps) do
+      if Man.Deps[i].PatchFile <> '' then
+      begin
+        if MatchWorkspaceSource(Man.Workspaces, AContext.ProjectRoot, Man.Deps[i], LocalMember) then
+          raise EManifestError.Create('cannot patch a workspace member: ' + Man.Deps[i].Name);
+        PreparePatch(AContext.ProjectRoot, Man, Man.Deps[i]);
+      end;
     AssignLockedRegistryIdentities(Consumer, AContext.ProjectRoot, Man, OldLock);
     if Frozen then
       Locked := TLockedRegistry.Create(Consumer, Man, OldLock, ArchivesRoot,
@@ -7284,6 +7349,7 @@ begin
           Resolved[i].Name, FrozenLock.SrcKind, FrozenLock.Version), TmpRoot,
           R.Nodes[i].UnitDir, FrozenLock, RegistryPackage, R.Nodes[i].Dep);
       end;
+      for i := 0 to High(Man.Deps) do CheckPatchSnapshot(AContext.ProjectRoot, Man.Deps[i]);
       ConfigureUnitPaths(CfgPath, TmpRoot, Resolved, Man, AContext.ProjectRoot, True);
       if AMutation.ManifestHash <> '' then
         RequireCurrentManifest(AMutation, ManifestPath);
@@ -7396,6 +7462,7 @@ begin
           'injected failure after orphan retention');
       {$ENDIF}
     end;
+    for i := 0 to High(Man.Deps) do CheckPatchSnapshot(AContext.ProjectRoot, Man.Deps[i]);
     if AManifestLines <> nil then
       PublishEditedManifest(AMutation, ManifestPath, RollbackRoot,
         AManifestLines, ManifestBackup)
@@ -7406,6 +7473,8 @@ begin
     Result.LockfilePath := LockfilePath;
     Result.CfgPath := CfgPath;
     Result.Resolved := Resolved;
+    if AMutation.PatchFile <> '' then
+      Result.PatchEditBase := SHA256File(ManifestPath) + #10 + SHA256File(LockfilePath) + #10;
     { Per-user accepted state advances on every successful acquisition,
       whether or not the lock changed (decision 11). When the lock does not
       change it is the only record of the new high-water mark, so failing to
@@ -7420,6 +7489,8 @@ begin
     if ProofsBackup <> '' then AtomicDiscardRetainedPath(ProofsBackup);
     if ManifestBackup <> '' then
       AtomicDiscardRetainedPath(ManifestBackup);
+    if PatchBackup <> '' then
+      AtomicDiscardRetainedPath(PatchBackup);
     if LongPathDirectoryExists(RollbackRoot) then WipeDir(RollbackRoot);
     { Per-user document eviction runs after the project transaction and
       only warns on failure: losing a document costs only re-transfer. }
@@ -7439,6 +7510,9 @@ begin
         if CfgBackup <> '' then
           TryRollbackRestore(CfgBackup, CfgPath,
             'failed to restore cfg', RollbackFailures);
+        if PatchBackup <> '' then
+          TryRollbackRestore(PatchBackup, PatchPath,
+            'failed to restore dependency patch', RollbackFailures);
         if ManifestBackup <> '' then
           TryRollbackRestore(ManifestBackup, ManifestPath,
             'failed to restore manifest', RollbackFailures);
@@ -7594,6 +7668,7 @@ var
 begin
   Result := Default(TLWPTPackagePreview);
   Dep := PreviewDependency(AContext.Manifest, AName);
+  PreparePatch(AContext.ProjectRoot, AContext.Manifest, Dep);
   { Remote preview checks the schema while reading the locked revision. }
   if Dep.SrcKind = skLocal then RequireProjectLockfileSchema(AContext);
   Result.Name := Dep.Name;
@@ -7626,6 +7701,7 @@ begin
     if Dep.SrcKind = skLocal then
       StageLocalSourceTree(Source, Tree, Dep, @Result)
     else PreviewLockedArchive(AContext, Dep, Scratch, Result);
+    ApplyDependencyPatch(Tree, Scratch, Dep, False, @Result);
     Result.ComputedHash := HashTree(Tree);
   finally
     WipeDir(Scratch);

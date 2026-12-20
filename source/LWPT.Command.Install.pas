@@ -58,7 +58,7 @@ procedure CmdInstallPreview(const AManifestPath, AName: string;
 const
   Reasons: array[TLWPTSelectionReason] of string = (
     'default', 'protected', 'author-ignore', 'outside-include',
-    'consumer-exclude', 'consumer-include');
+    'consumer-exclude', 'consumer-include', 'patch');
 var
   Preview: TLWPTPackagePreview;
   Sorted: TStringList;

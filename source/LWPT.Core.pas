@@ -32,6 +32,7 @@ const
   MODULES_DIR   = LWPT_DIR + '/modules';
   ARCHIVES_DIR  = LWPT_DIR + '/archives';
   TMP_DIR       = LWPT_DIR + '/tmp';
+  PATCH_EDITS_DIR = LWPT_DIR + '/edits';
   INSTALL_LOCK  = LWPT_DIR + '/install.lock';
 
   GITIGNORE_LINE = LWPT_DIR + '/tmp/';
@@ -202,7 +203,7 @@ function  AtomicMoveFile(const ASrc, ADst: string): Boolean;
 { Like AtomicMoveFile, but compare the previous file immediately before
   each replacement attempt, including the destination-side copy. }
 function  AtomicMoveFileIfUnchanged(const ASrc, ADst, APreviousHash: string;
-  out AChanged: Boolean): Boolean;
+  out AChanged: Boolean; const ARequireAbsent: Boolean = False): Boolean;
 function  AtomicMoveDir(const ASrc, ADst: string): Boolean;
 { For an authored file, journal the hash of the proposed publication.
   Both live rollback and crash recovery preserve a later editor save. }
@@ -2099,14 +2100,17 @@ begin
 end;
 
 function AtomicMoveFileIfUnchanged(const ASrc, ADst, APreviousHash: string;
-  out AChanged: Boolean): Boolean;
+  out AChanged: Boolean; const ARequireAbsent: Boolean): Boolean;
 var
   DstDir, StagedCopy: string;
 
   function PreviousStillCurrent: Boolean;
   begin
-    AChanged := (APreviousHash <> '') and
-      (SnapshotPathHash(ADst) <> FileDigestPrefix + APreviousHash);
+    if ARequireAbsent then
+      AChanged := SnapshotPathHash(ADst) <> 'absent'
+    else
+      AChanged := (APreviousHash <> '') and
+        (SnapshotPathHash(ADst) <> FileDigestPrefix + APreviousHash);
     Result := not AChanged;
   end;
 
@@ -2337,7 +2341,8 @@ begin
     begin
       Published := Meta[2];
       if (Meta.Count <> 3) or not IsPrefixedDigest(Published, FileDigestPrefix)
-         or not IsPrefixedDigest(Expected, FileDigestPrefix) then Exit;
+         or ((Expected <> 'absent') and
+           not IsPrefixedDigest(Expected, FileDigestPrefix)) then Exit;
     end;
   finally
     Meta.Free;
@@ -2352,6 +2357,14 @@ begin
       Exit(True);
     end;
     if not SnapshotMatches(ABackupPath, Expected) then Exit;
+    if Expected = 'absent' then
+    begin
+      { Only remove the file we published. Never recursively remove a
+        directory if another writer changes the path during recovery. }
+      Result := LongPathDeleteFile(ADestination);
+      if Result then AtomicDiscardRetainedPath(ABackupPath);
+      Exit;
+    end;
     if not AtomicMoveFileIfUnchanged(ABackupPath, ADestination,
       Copy(Published, Length(FileDigestPrefix) + 1, DigestHexLength), Changed)
       and not Changed then Exit;
