@@ -21,6 +21,9 @@ uses
   {$IFDEF UNIX}
   BaseUnix,
   {$ENDIF}
+  {$IFDEF MSWINDOWS}
+  Windows,
+  {$ENDIF}
   SysUtils,
 
   {$IFDEF MSWINDOWS}
@@ -142,7 +145,8 @@ function FormatPath(const APath: string): string;
 var
   Part: string;
 begin
-  if (APath = '') or (Pos('\', APath) = 0) then Exit(ExpandFileName(APath));
+  if APath = '' then Exit('');
+  if (Pos('\', APath) = 0) and (APath[1] <> '~') then Exit(ExpandFileName(APath));
   if APath[1] = '/' then Result := '' else Result := GetCurrentDir;
   if Result = '/' then Result := '';
   for Part in APath.Split(['/']) do
@@ -293,14 +297,13 @@ begin
 
   if not PatternHasGlobChars(Cleaned) then
   begin
-    Cleaned := FormatPath(Cleaned);
     if FileExists(Cleaned) then
     begin
       if IsFormattableExt(Cleaned) then
-        AList.Add(Cleaned);
+        AList.Add(FormatPath(Cleaned));
     end
     else if DirectoryExists(Cleaned) then
-      CollectFormattableInDir(Cleaned, AList, AFollowLinks)
+      CollectFormattableInDir(FormatPath(Cleaned), AList, AFollowLinks)
     else if AErrorOnMissingLiteral then
       raise EManifestError.CreateFmt(
         '[format] literal path "%s" does not exist', [APattern]);
@@ -334,26 +337,48 @@ function FormatProject(const AManifestPath: string; ACheckOnly: Boolean;
 var
   Man : TManifest;
   Files, ExplicitIncludeSet, ExcludeSet, FinalFiles : TStringList;
-  ProtectedRoots : TStringList;
-  i, Changed, Skipped : Integer;
-  Path, ProtectedCfgFile, SkipReason : string;
+  ProtectedRoots, ExcludedObjects, SeenObjects: TStringList;
+  i, Changed, Skipped, Kept : Integer;
+  Path, Root, ProtectedCfgFile, SkipReason, Identity: string;
+  LastParent: string;
+  LastProtected: Boolean;
   RunMode : TRunMode;
   Focused: Boolean;
 
+  { Match patterns by case-sensitive spelling. Once an entry resolves,
+    exclusions and toolkit protection cover other names of the same object
+    too. Reuse the parent's answer across files in the same directory. }
   procedure AddProtectedRoot(const ADir: string);
+  var
+    Key: string;
   begin
     if ADir = '' then Exit;
-    ProtectedRoots.Add(FormatDirectory(FormatPath(ADir)));
+    Key := FilesystemIdentity(ResolveStoragePath(Root, ADir));
+    if Key <> '' then ProtectedRoots.Add(Key);
   end;
 
-  function IsToolkitStatePath(const AAbsPath: string): Boolean;
-  var r: Integer;
+  function IsToolkitStatePath(const AAbsPath, AKey: string): Boolean;
+  var
+    Parent: string;
+    Cut: Integer;
   begin
-    if AAbsPath = ProtectedCfgFile then Exit(True);
-    for r := 0 to ProtectedRoots.Count - 1 do
-      if Copy(AAbsPath, 1, Length(ProtectedRoots[r])) = ProtectedRoots[r] then
-        Exit(True);
-    Result := False;
+    if (AKey <> '') and (AKey = ProtectedCfgFile) then Exit(True);
+    Cut := LastDelimiter(PathDelim, AAbsPath);
+    Parent := Copy(AAbsPath, 1, Cut - 1);
+    if Parent = LastParent then Exit(LastProtected);
+    LastParent := Parent;
+    LastProtected := False;
+    while Parent <> '' do
+    begin
+      if ProtectedRoots.IndexOf(FilesystemIdentity(Parent)) >= 0 then
+      begin
+        LastProtected := True;
+        Break;
+      end;
+      Cut := LastDelimiter(PathDelim, Parent);
+      Parent := Copy(Parent, 1, Cut - 1);
+    end;
+    Result := LastProtected;
   end;
 
 begin
@@ -370,6 +395,8 @@ begin
   ExcludeSet         := TStringList.Create;
   FinalFiles         := TStringList.Create;
   ProtectedRoots     := TStringList.Create;
+  SeenObjects        := TStringList.Create;
+  ExcludedObjects    := TStringList.Create;
   try
     { Paths and globs are case-sensitive on every platform (ADR-0007).
       TStringList defaults to case-insensitive lookup, so make the
@@ -378,11 +405,14 @@ begin
     ExplicitIncludeSet.CaseSensitive := True;
     ExcludeSet.CaseSensitive         := True;
     FinalFiles.CaseSensitive         := True;
-    ProtectedRoots.CaseSensitive     := True;
+    SeenObjects.Sorted := True;
+    ExcludedObjects.Sorted := True;
+    ExcludedObjects.Duplicates := dupIgnore;
 
     { Seed: [package].units (non-recursive — see ADR-0007). }
     for i := 0 to High(Man.Units) do
-      CollectFormattableInDir(FormatPath(Man.Units[i]), Files, not Focused);
+      if DirectoryExists(Man.Units[i]) then
+        CollectFormattableInDir(FormatPath(Man.Units[i]), Files, not Focused);
 
     { Add: [format].include. Keep the resolved set separately because
       explicit includes override the default toolkit-state exclusion. }
@@ -405,27 +435,49 @@ begin
 
     { [lwpt] can redirect any of these outside .lwpt/, so each resolved
       path is protected individually alongside the fixed root. }
+    Root := ExtractFileDir(ExpandFileName(AManifestPath));
+    LastParent := '';
+    LastProtected := False;
     AddProtectedRoot(LWPT_DIR);
     AddProtectedRoot(ResolveModulesDir(Man));
     AddProtectedRoot(ResolveArchivesDir(Man));
     AddProtectedRoot(ResolveTmpDir(Man));
-    Path := ExtractFileDir(ExpandFileName(AManifestPath));
-    AddProtectedRoot(BuildSessionsProjectRoot(Path,
-      ResolveBuildSessionsRoot(Path, ResolveSessionsDir(Man),
+    AddProtectedRoot(BuildSessionsProjectRoot(Root,
+      ResolveBuildSessionsRoot(Root, ResolveSessionsDir(Man),
         GetCurrentDir)));
-    ProtectedCfgFile := FormatPath(ResolveCfgFile(Man));
-
+    ProtectedCfgFile := FilesystemIdentity(ResolveStoragePath(Root, ResolveCfgFile(Man)));
+    for i := 0 to ExcludeSet.Count - 1 do
+    begin
+      Identity := FilesystemIdentity(ExcludeSet[i]);
+      if Identity <> '' then ExcludedObjects.Add(Identity);
+    end;
     for i := 0 to Files.Count - 1 do
     begin
       Path := Files[i];
       if ExcludeSet.IndexOf(Path) >= 0 then Continue;
-      if IsToolkitStatePath(Path)
+      Identity := FilesystemIdentity(Path);
+      if (Identity <> '') and (ExcludedObjects.IndexOf(Identity) >= 0) then Continue;
+      if IsToolkitStatePath(Path, Identity)
          and (ExplicitIncludeSet.IndexOf(Path) < 0) then Continue;
       FinalFiles.Add(Path);
     end;
 
-    NarrowSourceFiles('format', ExtractFileDir(ExpandFileName(AManifestPath)),
-      ASelectors, FinalFiles);
+    NarrowSourceFiles('format', Root, ASelectors, FinalFiles);
+    { Deduplicate after selection so either eligible spelling can match.
+      Keep the first spelling in the inventory's established order. }
+    Kept := 0;
+    for i := 0 to FinalFiles.Count - 1 do
+    begin
+      Identity := FilesystemIdentity(FinalFiles[i]);
+      if Identity <> '' then
+      begin
+        if SeenObjects.IndexOf(Identity) >= 0 then Continue;
+        SeenObjects.Add(Identity);
+      end;
+      if Kept <> i then FinalFiles[Kept] := FinalFiles[i];
+      Inc(Kept);
+    end;
+    while FinalFiles.Count > Kept do FinalFiles.Delete(FinalFiles.Count - 1);
     if FinalFiles.Count = 0 then
     begin
       if ACheckOnly then
@@ -498,6 +550,8 @@ begin
     ExcludeSet.Free;
     FinalFiles.Free;
     ProtectedRoots.Free;
+    ExcludedObjects.Free;
+    SeenObjects.Free;
   end;
 end;
 
@@ -507,12 +561,20 @@ function CmdFormat(const AManifestPath: string; ACheckOnly: Boolean;
 var
   AnsiPage, FilePage, RTLPage: TSystemCodePage;
   Manifest: UnicodeString;
+  NativeCommand: RawByteString;
   Selectors: array of UnicodeString;
   Choices: TStringList;
   I: Integer;
 begin
   if (ASelectors = nil) or (ASelectors.Count = 0) then
     Exit(FormatProject(AManifestPath, ACheckOnly, ASelectors));
+  { The registry obtains ParamStr from the ANSI command line. Never
+    interpret a replacement '?' as a wildcard, or a best-fit replacement
+    as a different literal filename. }
+  NativeCommand := Windows.GetCommandLineA;
+  SetCodePage(NativeCommand, Windows.GetACP, False);
+  if UnicodeString(NativeCommand) <> UnicodeString(Windows.GetCommandLineW) then
+    raise ELWPTError.Create('format selector cannot be represented by the current Windows code page');
   { Keep discovery, comparison and file access in the same encoding.
     A DBCS directory name can end in a backslash byte in the native
     code page. Convert the caller's arguments before changing pages. }

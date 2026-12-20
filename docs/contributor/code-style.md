@@ -182,7 +182,11 @@ entire scope.
 
 An empty selector, an absolute path, a `..` segment, a symbolic or hard link or a
 selector with no eligible matches stops the command before any rewrite.
-Check mode reports only the selected files and leaves them unchanged.
+On Windows a command line that loses characters in the local code page
+also fails before selection. This keeps a replacement `?` from becoming a
+wildcard. Exclusions and protected directories cover aliases of the same
+filesystem object. Check mode reports only the selected files and leaves
+them unchanged.
 
 ### Scope: include + exclude
 

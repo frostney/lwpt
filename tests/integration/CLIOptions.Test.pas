@@ -40,6 +40,9 @@ uses
   BaseUnix,
   {$ENDIF}
   Classes,
+  {$IFDEF MSWINDOWS}
+  Process,
+  {$ENDIF}
   SysUtils,
 
   Platform,
@@ -71,6 +74,7 @@ type
     procedure TestFormatValidatesSelectorsBeforeSideEffects;
     procedure TestFormatSelectorUnion;
     procedure TestFormatSelectorBoundaries;
+    procedure TestFormatStorageAndAliases;
     procedure TestRepairRejectsUnexpectedPositionalBeforeSideEffects;
     procedure TestInitRejectsUnexpectedPositionalBeforeSideEffects;
     procedure TestVerboseFlagIsLongOnly;
@@ -581,6 +585,96 @@ begin
     DeleteFile(Dir + '/src/one\two.pas');
   end;
   {$ENDIF}
+end;
+
+procedure TCLIOptionsE2E.TestFormatStorageAndAliases;
+const
+  Header = '[package]'#10'name = "aliases"'#10'version = "1.0.0"'#10;
+var
+  Dir, Manifest, Stem, First, Original, ProtectedPath, Ignored: string;
+  R: TLwptResult;
+  {$IFDEF MSWINDOWS}
+  Child: TProcess;
+  Command: RawByteString;
+  Output, Errors: string;
+  {$ENDIF}
+
+  procedure Reject(const ASelector: string);
+  begin
+    R := RunLwpt(['format', 'src/a.pas', ASelector], Dir);
+    if R.ExitCode = 0 then Fail('accepted "' + ASelector + '"');
+    Expect<Boolean>(Pos('selector', R.Stderr) > 0).ToBe(True);
+    Expect<string>(ReadBinaryFile(First)).ToBe(Original);
+  end;
+
+begin
+  Stem := ChangeFileExt(ExtractFileName(LwptBinaryPath), '');
+  Dir := FScratch + '/aliases';
+  Manifest := Dir + '/' + Stem + '.toml';
+  First := Dir + '/src/a.pas';
+  ProtectedPath := Dir + '/vendor/modules/pkg/message.pas';
+  Ignored := Dir + '/src/ignored.pas';
+  WriteTextFile(First, UnformattedProgram);
+  Original := ReadBinaryFile(First);
+  WriteTextFile(ProtectedPath, UnformattedProgram);
+  WriteTextFile(Ignored, UnformattedProgram);
+  WriteTextFile(Dir + '/.' + Stem + '/module.pas', UnformattedProgram);
+  WriteTextFile(Manifest, Header + 'units = ["src", "SRC", "vendor/modules/pkg", ".'
+    + UpperCase(Stem) + '"]'#10'[' + Stem + ']'#10'modules-dir = ''vendor\modules'''#10
+    + '[format]'#10'exclude = ["src/ignored.pas"]'#10);
+  Reject('vendor/modules/pkg/message.pas');
+  Expect<string>(ReadBinaryFile(ProtectedPath)).ToBe(Original);
+  Reject('SRC/ignored.pas');
+  Reject('.' + UpperCase(Stem) + '/module.pas');
+  R := RunLwpt(['format', '--check', '.'], Dir);
+  Expect<Integer>(R.ExitCode).ToBe(1);
+  Expect<Integer>(CountOccurrences(R.Stdout, 'needs formatting: a.pas')).ToBe(1);
+  Expect<Integer>(CountOccurrences(R.Stdout, 'needs formatting:')).ToBe(1);
+  R := RunLwpt(['format'], Dir);
+  if R.ExitCode <> 0 then Fail(R.Stderr);
+  Expect<Boolean>(ReadBinaryFile(First) <> Original).ToBe(True);
+  Expect<string>(ReadBinaryFile(ProtectedPath)).ToBe(Original);
+  Expect<string>(ReadBinaryFile(Ignored)).ToBe(Original);
+  Expect<string>(ReadBinaryFile(Dir + '/.' + Stem + '/module.pas')).ToBe(Original);
+  WriteTextFile(First, UnformattedProgram);
+  {$IFDEF UNIX}
+  { The OS must see the authored path before lexical normalization. }
+  WriteTextFile(Manifest, Header + 'units = ["absent/../src"]'#10);
+  R := RunLwpt(['format'], Dir);
+  if R.ExitCode <> 0 then Fail(R.Stderr);
+  Expect<string>(ReadBinaryFile(First)).ToBe(Original);
+  R := RunLwpt(['format', 'src'], Dir);
+  Expect<Boolean>(R.ExitCode <> 0).ToBe(True);
+  WriteTextFile(Manifest, Header + 'units = ["src"]'#10'[format]'#10
+    + 'include = ["absent/../src/a.pas"]'#10);
+  R := RunLwpt(['format'], Dir);
+  Expect<Boolean>(Pos('does not exist', R.Stderr) > 0).ToBe(True);
+  R := RunLwpt(['format', 'src'], Dir);
+  Expect<Boolean>(Pos('does not exist', R.Stderr) > 0).ToBe(True);
+  {$ELSE}
+  { A missing Unicode literal must not become a one-character wildcard
+    when Windows constructs the ANSI command line. }
+  WriteTextFile(Manifest, Header + 'units = ["src"]'#10);
+  Child := TProcess.Create(nil);
+  try
+    Child.CurrentDirectory := Dir;
+    Child.Options := [poUsePipes];
+    Command := UTF8Encode('"' + UnicodeString(LwptBinaryPath)
+      + '" format "src/' + WideChar($8868) + '.pas"');
+    {$PUSH}
+    {$WARN SYMBOL_DEPRECATED OFF}
+    Child.CommandLine := Command;
+    {$POP}
+    ConfigureLwptChildEnvironment(Child, []);
+    ExecuteOwnedChild(Child);
+    Expect<Boolean>(FinishChild(Child, Output, Errors, 30000, 'wide format selector') <> 0)
+      .ToBe(True);
+    Expect<Boolean>(Pos('selector', Errors) > 0).ToBe(True);
+  finally
+    Child.Free;
+  end;
+  {$ENDIF}
+  Expect<string>(ReadBinaryFile(First)).ToBe(Original);
 end;
 
 procedure TCLIOptionsE2E.TestRepairRejectsUnexpectedPositionalBeforeSideEffects;
@@ -1478,6 +1572,8 @@ begin
     TestFormatSelectorUnion);
   Test('format rejects invalid or out-of-scope selectors before any writes',
     TestFormatSelectorBoundaries);
+  Test('formatter protects redirected storage, aliases and literal names',
+    TestFormatStorageAndAliases);
   Test('repair rejects a positional before cleaning project residue',
     TestRepairRejectsUnexpectedPositionalBeforeSideEffects);
   Test('init rejects a positional before overwriting project files',
