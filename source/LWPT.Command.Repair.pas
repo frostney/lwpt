@@ -19,6 +19,7 @@ uses
   LWPT.CacheLifecycle,
   LWPT.CacheTrust,
   LWPT.Core,
+  LWPT.DependencyPatch,
   LWPT.Install,
   LWPT.InstallLock,
   LWPT.Manifest,
@@ -196,6 +197,7 @@ var
   RetiredRemoved, RetiredInUse : Integer;
 begin
   Ctx := LoadManifestContext(AManifestPath);
+  RequirePatchLayout(Ctx.ProjectRoot, Ctx.Manifest);
   TmpRoot := ResolveRepairPath(Ctx.ProjectRoot, ResolveTmpDir(Ctx.Manifest));
   LockPath := ResolveRepairPath(Ctx.ProjectRoot, INSTALL_LOCK);
 

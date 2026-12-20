@@ -1822,12 +1822,16 @@ begin
     Dep := Default(TDependency);
     Dep.Name := Pair.Key;
     Dep.DeclaredIn := ASection;
-    if ASection = dsDevDependencies then
-      for i := 0 to High(AManifest.Deps) do
-        if SameText(AManifest.Deps[i].Name, Pair.Key) then
+    for i := 0 to High(AManifest.Deps) do
+      if SameText(AManifest.Deps[i].Name, Pair.Key) then
+      begin
+        if ASection = dsDevDependencies then
           raise EManifestError.CreateFmt(
             'duplicate dependency "%s" in [dev-dependencies]. Use one declaration across both sections.',
             [Pair.Key]);
+        raise EManifestError.CreateFmt(
+          'ambiguous direct dependency "%s". Keep one declaration per package', [Pair.Key]);
+      end;
     if TomlIsString(Pair.Value) then
       ParseBareDepString(Pair.Value.ScalarText, AManifest.CustomSources, Dep)
     else if TomlIsTable(Pair.Value) then

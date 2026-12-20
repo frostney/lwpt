@@ -401,7 +401,9 @@ The `lwpt.package-files` version 1 JSON object contains `name`,
 `hasAuthorRules`, `requiresMigration` and a path-sorted `files` array.
 Each item gives `path`, `included`, `reason` and the matching `pattern`
 or an empty string. Reasons are `protected`, `author-ignore`,
-`outside-include`, `consumer-exclude`, `consumer-include` and `default`.
+`outside-include`, `consumer-exclude`, `consumer-include`, `default` and
+`patch`. For `patch`, `pattern` names the root project's patch file.
+A deletion has `included: false`.
 
 On Unix an excluded legacy filename can contain invalid UTF-8. Its
 item adds `"pathEncoding":"escaped-bytes"`. In that item only, `path`

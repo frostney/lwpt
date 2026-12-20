@@ -28,16 +28,17 @@ dependency whose behaviour varies by platform.
    the manifest, lock and installed tree it starts from. A local workspace
    member already has editable sources and cannot be patched.
 2. `lwpt patch <name> --commit` captures a deterministic, project-owned
-   unified diff. It reverses the previous delta on a copy first, so another
-   commit replaces the full patch. It checks that applying the new delta
-   reproduces the edited tree. No child process runs Git or `patch`.
+   unified diff against the filtered local source or verified archive.
+   A further commit replaces the full patch. The selected source plus
+   that delta must reproduce the edited tree before publication. Capture
+   and application need no external tools.
 3. A root dependency's optional `patch` field names one project-relative
    file outside toolkit storage. A downloaded package cannot supply
    instructions for the root project. Patches can add, change or remove
    text files. Package manifests, ignore files, links, binary changes and
    paths outside the tree are refused.
 4. The resolver keeps the original archive and its digest. It applies the
-   delta after package selection, before reading unit paths and computing
+   delta after the dependency graph stabilizes and before computing
    `computedHash`. It accepts an exact match at the expected offset or a
    unique exact match elsewhere. It never drops context to force a match.
    Preview uses the same operation and identifies affected paths.

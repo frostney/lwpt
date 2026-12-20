@@ -994,7 +994,9 @@ const
   DEPENDENCIES = REGISTRIES + '[dependencies]'#10
     + 'json = "registry:json@^1.2.0"'#10
     + 'http = "registry:far/http@>=2.0.0 <3.0.0 || 4.0.0"'#10
-    + 'util = { source = "registry:home/util", version = "~0.3.1" }'#10;
+    + 'util = { source = "registry:home/util", version = "~0.3.1" }'#10
+    + '[dev-dependencies]'#10
+    + 'testing = { source = "./testing", patch = "patches/testing.patch" }'#10;
 var
   Stream: TBytesStream;
   Manifest: TLWPTPublicationManifest;
@@ -1065,6 +1067,8 @@ begin
   Refused('[dependencies]'#10'lib = { source = "owner/lib", version = "^1.0.0" }'#10,
     'is not a registry: source');
   Refused('[dependencies]'#10'lib = 7'#10, 'string or an inline table');
+  Refused(REGISTRIES + '[dependencies]'#10'json = { source = "registry:json", '
+    + 'version = "^1.0.0", patch = "patches/json.patch" }'#10, 'declares a patch');
   { No extraction filters, even empty ones. }
   Refused(REGISTRIES + '[dependencies]'#10'json = { source = "registry:json", '
     + 'version = "^1.0.0", include = ["source/**"] }'#10, 'include or exclude');

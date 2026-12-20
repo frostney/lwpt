@@ -108,6 +108,7 @@ program	*	tests/e2e/Affected.E2E.Test.pas	1	15
 program	*	tests/e2e/BuildInput.E2E.Test.pas	1	1
 program	*	tests/e2e/BuildRun.E2E.Test.pas	1	6
 program	*	tests/e2e/DependencyEdit.E2E.Test.pas	1	2
+program	*	tests/e2e/DependencyPatch.E2E.Test.pas	1	1
 program	*	tests/e2e/Development.E2E.Test.pas	1	1
 program	*	tests/e2e/FormatOrder.E2E.Test.pas	1	2
 program	*	tests/e2e/HealthGit.E2E.Test.pas	1	7
@@ -146,7 +147,7 @@ program	*	tests/integration/ChildWaitGuard.Test.pas	1	12
 program	*	tests/integration/CLIOptions.Test.pas	1	45
 program	*	tests/integration/CLIUnitClosure.Test.pas	1	2
 program	*	tests/integration/CompilerProfiles.Test.pas	1	19
-program	*	tests/integration/DependencyPatch.Test.pas	1	9
+program	*	tests/integration/DependencyPatch.Test.pas	1	14
 program	*	tests/integration/Duplication.Test.pas	1	7
 program	*	tests/integration/ExtractPathological.Test.pas	2	22
 program	*	tests/integration/HookRunOverlap.Test.pas	1	3

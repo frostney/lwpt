@@ -57,7 +57,7 @@ type
     Planned: Boolean;
     Content, ManifestHash, LockHash: string;
     { Optional consumer patch captured by the patch command. }
-    PatchFile, PatchText, PriorPatchHash: string;
+    PatchFile, PatchText, PriorPatchHash, EditedTreeHash: string;
     Lock: TResolvedArray;
     UpdateNames: TStringArray;  { only populated by a named update }
   end;
@@ -173,6 +173,9 @@ function  RunInstallTransaction(const AContext: TManifestContext; const AMode: T
   Mutation snapshots use ParseLockfile, which runs the same
   CheckLockfileSchema gate before hooks (ADR-0052). }
 procedure RequireProjectLockfileSchema(const AContext: TManifestContext);
+procedure RequirePatchableSource(const AContext: TManifestContext; const ADep: TDependency);
+procedure StageUnpatchedDependency(const AContext: TManifestContext;
+  const ADep: TDependency; const AScratch: string; const APreview: PLWPTPackagePreview = nil);
 function PreviewPackageFiles(const AContext: TManifestContext;
   const AName: string): TLWPTPackagePreview;
 function  LoadMutationContext(const APath: string;
@@ -2472,6 +2475,15 @@ begin
   Result := (SourcePath = MemberPath) or PathsReferToSameObject(SourcePath, MemberPath);
 end;
 
+procedure RequirePatchableSource(const AContext: TManifestContext; const ADep: TDependency);
+var
+  Member: TWorkspace;
+begin
+  if (ADep.SrcKind = skWorkspace) or MatchWorkspaceSource(AContext.Manifest.Workspaces,
+    AContext.ProjectRoot, ADep, Member) then
+    raise EManifestError.Create('cannot patch a workspace member: ' + ADep.Name);
+end;
+
 procedure RequireCurrentMember(const AMember: TWorkspace);
 begin
   { A consumer filter can omit a member manifest which contributed edges. }
@@ -3594,7 +3606,7 @@ procedure ResolveGraphFixedPoint(const ARootMan: TManifest;
   ARollbackRoot, AProjectRoot: string;
   const AWorkspaces: TWorkspaceArray;
   const APriorLock: TResolvedArray;
-  const AUpdateNames: TStringArray;
+  const AMutation: TLWPTManifestMutation;
   const AObjectStore: TLWPTImmutableObjectStore;
   const AOffline, AAcceptMovedTags: Boolean;
   const AConsumer: TLWPTRegistryConsumer; ALocked: TLockedRegistry;
@@ -3688,7 +3700,7 @@ var
     begin
       if (ANode.Dep.SrcKind = skGitHost)
          and RequireGitTag(ANode.Kinds[k], AEntry.RefKind,
-           Length(AUpdateNames) > 0) then Exit(False);
+           Length(AMutation.UpdateNames) > 0) then Exit(False);
       case ANode.Kinds[k] of
         vkSemverRange:
           Result := Result and Satisfies(StripVPrefix(AEntry.Version),
@@ -3717,9 +3729,9 @@ var
   var k: Integer;
   begin
     Result := False;
-    if (Length(AUpdateNames) = 0) or (ANode.Dep.SrcKind <> skGitHost) then Exit;
-    for k := 0 to High(AUpdateNames) do
-      if SameText(AUpdateNames[k], ANode.Name) then Exit;
+    if (Length(AMutation.UpdateNames) = 0) or (ANode.Dep.SrcKind <> skGitHost) then Exit;
+    for k := 0 to High(AMutation.UpdateNames) do
+      if SameText(AMutation.UpdateNames[k], ANode.Name) then Exit;
     if not FindPriorLock(ANode, AEntry) or (AEntry.ArchiveHash = '')
        or (Length(LockedCommitIdentity(AEntry)) <> GIT_OBJECT_ID_LENGTH)
        or not PriorSelectionSatisfies(ANode, AEntry) then Exit;
@@ -5091,16 +5103,10 @@ begin
             end;
           end;
         end;
-        { Never patch the archive or a live workspace. Both archive and
-          local branches have just produced a filtered private tree. }
-        ApplyDependencyPatch(UnitDir, PlanScratch, R.Nodes[idx].Dep);
         R.Nodes[idx].UnitDir := UnitDir;
         R.Nodes[idx].Archive := Archive;
         R.Nodes[idx].ArchiveHash := ArchiveHash;
         R.Nodes[idx].ResolvedURL := ResolvedURL;
-        if LongPathDirectoryExists(UnitDir) then
-          R.Nodes[idx].Hash := HashTree(UnitDir);
-
         if GraphManifest(AWorkspaces, AProjectRoot, R.Nodes[idx].Dep,
           UnitDir, ChildMan, ManifestRelDir, IsMember) then
         begin
@@ -5167,6 +5173,19 @@ begin
       end;
     until Stable;
 
+    { The solver can visit a version whose sources differ from the
+      selected version. Patches cannot change discovery metadata, so
+      only apply them to the final, filtered, private source trees. }
+    for i := 0 to High(R.Nodes) do
+    begin
+      ApplyDependencyPatch(R.Nodes[i].UnitDir, PlanScratch, R.Nodes[i].Dep);
+      if LongPathDirectoryExists(R.Nodes[i].UnitDir) then
+        R.Nodes[i].Hash := HashTree(R.Nodes[i].UnitDir);
+      if (AMutation.PatchFile <> '') and (R.Nodes[i].Dep.PatchFile = AMutation.PatchFile)
+         and (R.Nodes[i].Hash <> AMutation.EditedTreeHash) then
+        raise EConcurrencyError.Create('upstream changed during patch capture for "'
+          + R.Nodes[i].Name + '". Move the edit aside and start again.');
+    end;
     if AOffline then
     begin
       ResolutionToResolved(R, OfflineResolved);
@@ -6862,6 +6881,7 @@ begin
   AMutation.PatchFile := '';
   AMutation.PatchText := '';
   AMutation.PriorPatchHash := '';
+  AMutation.EditedTreeHash := '';
   AMutation.Planned := True;
   AMutation.UpdateNames := nil;
   AMutation.Lock := nil;
@@ -7071,6 +7091,7 @@ begin
   { The upgrade edits only documents in the form the writer emits; any
     other form is refused before anything is touched. }
   if Upgrade then RequireMachineWrittenLockForm(ReadFileText(LockfilePath));
+  RequirePatchLayout(AContext.ProjectRoot, Man);
 
   Lock := TLWPTInstallLock.Create(LockPath, INSTALL_LOCK_HOLDER_INSTALL);
   ObjectStore := nil;
@@ -7139,17 +7160,19 @@ begin
     Consumer := TLWPTRegistryConsumer.Create(Man,
       LoadRegistryLockTables(LockfilePath, Upgrade), ArchivesRoot);
     Consumer.NetworkFree := Frozen or Offline;
-    if AMutation.PatchFile <> '' then
-      PublishDependencyPatch(AMutation, AContext, RollbackRoot, PatchPath, PatchBackup);
     { Snapshot only consumer-owned declarations, never instructions in
       a downloaded manifest. All resolution rounds use these same bytes. }
     Man.Deps := Copy(Man.Deps, 0, Length(Man.Deps));
     for i := 0 to High(Man.Deps) do
       if Man.Deps[i].PatchFile <> '' then
       begin
-        if MatchWorkspaceSource(Man.Workspaces, AContext.ProjectRoot, Man.Deps[i], LocalMember) then
-          raise EManifestError.Create('cannot patch a workspace member: ' + Man.Deps[i].Name);
-        PreparePatch(AContext.ProjectRoot, Man, Man.Deps[i]);
+        RequirePatchableSource(AContext, Man.Deps[i]);
+        if Man.Deps[i].PatchFile = AMutation.PatchFile then
+        begin
+          Man.Deps[i].PatchText := AMutation.PatchText;
+          Man.Deps[i].PatchHash := SHA256BytesPrefixed(PatchBytes(AMutation.PatchText));
+        end
+        else PreparePatch(AContext.ProjectRoot, Man, Man.Deps[i]);
       end;
     AssignLockedRegistryIdentities(Consumer, AContext.ProjectRoot, Man, OldLock);
     if Frozen then
@@ -7189,7 +7212,7 @@ begin
       try
         ResolveGraphFixedPoint(Man, R, ModulesRoot, ArchivesRoot, TmpRoot,
                                RollbackRoot, AContext.ProjectRoot,
-                               Man.Workspaces, OldLock, AMutation.UpdateNames,
+                               Man.Workspaces, OldLock, AMutation,
                                ObjectStore, Offline,
                                AAcceptMovedTags, Consumer, Locked, Upgrade);
       except
@@ -7462,6 +7485,8 @@ begin
           'injected failure after orphan retention');
       {$ENDIF}
     end;
+    if AMutation.PatchFile <> '' then
+      PublishDependencyPatch(AMutation, AContext, RollbackRoot, PatchPath, PatchBackup);
     for i := 0 to High(Man.Deps) do CheckPatchSnapshot(AContext.ProjectRoot, Man.Deps[i]);
     if AManifestLines <> nil then
       PublishEditedManifest(AMutation, ManifestPath, RollbackRoot,
@@ -7584,9 +7609,8 @@ begin
     'no direct dependency or workspace named "%s"', [AName]);
 end;
 
-procedure PreviewLockedArchive(const AContext: TManifestContext;
-  const ADep: TDependency; const AScratch: string;
-  var APreview: TLWPTPackagePreview);
+procedure StageUnpatchedDependency(const AContext: TManifestContext;
+  const ADep: TDependency; const AScratch: string; const APreview: PLWPTPackagePreview);
 var
   Consumer: TLWPTRegistryConsumer;
   Locked: TLockedRegistry;
@@ -7597,6 +7621,12 @@ var
   Archives, LockPath: string;
   Dep: TDependency;
 begin
+  if ADep.SrcKind = skLocal then
+  begin
+    StageLocalSourceTree(ResolveProjectPath(AContext.ProjectRoot, ADep.SrcLocator),
+      AScratch + '/t', ADep, APreview);
+    Exit;
+  end;
   Manifest := AContext.Manifest;
   LockPath := ResolveProjectPath(AContext.ProjectRoot, LWPT.Core.LOCKFILE);
   Archives := ResolveProjectPath(AContext.ProjectRoot, ResolveArchivesDir(Manifest));
@@ -7633,9 +7663,9 @@ begin
     AContext.ProjectRoot) then
     raise EVerifyError.CreateFmt(
       'preview of "%s" cannot use an archive from a different source', [Dep.Name]);
-  APreview.ResolvedRef := Entry.Version;
+  if APreview <> nil then APreview^.ResolvedRef := Entry.Version;
   StageCommittedArchive(ArchivePathForRef(Archives, Entry.Name,
-    Entry.SrcKind, Entry.Version), AScratch, Entry, Package, Dep, @APreview);
+    Entry.SrcKind, Entry.Version), AScratch, Entry, Package, Dep, APreview);
 end;
 
 function PreviewTempInside(const ARoot, AParent: string): Boolean;
@@ -7668,6 +7698,7 @@ var
 begin
   Result := Default(TLWPTPackagePreview);
   Dep := PreviewDependency(AContext.Manifest, AName);
+  if Dep.PatchFile <> '' then RequirePatchableSource(AContext, Dep);
   PreparePatch(AContext.ProjectRoot, AContext.Manifest, Dep);
   { Remote preview checks the schema while reading the locked revision. }
   if Dep.SrcKind = skLocal then RequireProjectLockfileSchema(AContext);
@@ -7698,10 +7729,8 @@ begin
     raise EVerifyError.CreateFmt('cannot create preview directory "%s"', [Scratch]);
   try
     Tree := Scratch + '/t';
-    if Dep.SrcKind = skLocal then
-      StageLocalSourceTree(Source, Tree, Dep, @Result)
-    else PreviewLockedArchive(AContext, Dep, Scratch, Result);
-    ApplyDependencyPatch(Tree, Scratch, Dep, False, @Result);
+    StageUnpatchedDependency(AContext, Dep, Scratch, @Result);
+    ApplyDependencyPatch(Tree, Scratch, Dep, @Result);
     Result.ComputedHash := HashTree(Tree);
   finally
     WipeDir(Scratch);

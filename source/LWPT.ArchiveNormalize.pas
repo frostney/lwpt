@@ -33,7 +33,7 @@
 
   Its [dependencies] become the record's dependencies (ADR-0051,
   "Dependency-bearing publication"; ADR-0049 decision 4 lifted). Every
-  entry must be a registry: source without include or exclude filters, with
+  entry must be a registry: source without patches or filters, with
   a constraint already in the protocol's canonical grammar; its alias
   resolves through the manifest's own [registries], which must name the
   identity explicitly. A dependency on the package's own name is refused.
@@ -312,6 +312,9 @@ begin
         + REGISTRY_SOURCE_PREFIX + ': source; a published package may depend '
         + 'only on registry packages, because its record carries only an '
         + 'origin, a name, and a version constraint');
+    if TomlIsTable(Node) and (TomlGet(Node, 'patch') <> nil) then
+      RaiseUnsupportedDependency('dependency "' + Pair.Key + '" declares a patch. '
+        + 'A protocol 1 record cannot deliver a consumer patch');
     if TomlIsTable(Node)
        and ((TomlGet(Node, 'include') <> nil) or (TomlGet(Node, 'exclude') <> nil)) then
       RaiseUnsupportedDependency('dependency "' + Pair.Key + '" declares '

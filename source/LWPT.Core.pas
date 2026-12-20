@@ -204,6 +204,11 @@ function  AtomicMoveFile(const ASrc, ADst: string): Boolean;
   each replacement attempt, including the destination-side copy. }
 function  AtomicMoveFileIfUnchanged(const ASrc, ADst, APreviousHash: string;
   out AChanged: Boolean; const ARequireAbsent: Boolean = False): Boolean;
+{$IFDEF UNIX}
+function  RenameExclusiveAt(AFrom: LongInt; AName: PChar; ATo: LongInt; ATarget: PChar): Boolean;
+{$ENDIF}
+{ Same-volume file or directory creation with no overwrite window. }
+function  AtomicCreatePath(const ASrc, ADst: string): Boolean;
 function  AtomicMoveDir(const ASrc, ADst: string): Boolean;
 { For an authored file, journal the hash of the proposed publication.
   Both live rollback and crash recovery preserve a later editor save. }
@@ -526,6 +531,9 @@ implementation
 
 uses
   {$IFDEF UNIX}
+  {$IFDEF LINUX}
+  Syscall,
+  {$ENDIF}
   BaseUnix
   {$ENDIF}
   {$IFDEF MSWINDOWS}
@@ -2093,6 +2101,59 @@ const
 
 function SnapshotPathHash(const APath: string): string; forward;
 
+{$IFDEF UNIX}
+const
+  { The destination must be absent at the instant of the rename. }
+  {$IFDEF DARWIN}
+  NoReplaceFlag = $00000004;  { RENAME_EXCL }
+
+function RenameExclusive(AFrom: cint; AName: PChar; ATo: cint; ATarget: PChar;
+  AFlags: cuint): cint; cdecl; external 'c' name 'renameatx_np';
+  {$ELSE}
+  NoReplaceFlag = 1;  { RENAME_NOREPLACE }
+
+  {$IF defined(LINUX) and (defined(CPUAARCH64) or defined(CPUX86_64))}
+{ The arm64 cross sysroot predates the libc wrapper for renameat2. The
+  FPC 3.2.2 Linux x86-64 syscall unit also predates its syscall constant. }
+function RenameExclusive(AFrom: cint; AName: PChar; ATo: cint; ATarget: PChar;
+  AFlags: cuint): cint;
+const
+  {$IF declared(syscall_nr_renameat2)}
+  RenameNumber = syscall_nr_renameat2;
+  {$ELSE}
+  RenameNumber = 316;  { Linux x86-64 }
+  {$ENDIF}
+begin
+  Result := Do_SysCall(RenameNumber, AFrom, TSysParam(AName), ATo,
+    TSysParam(ATarget), AFlags);
+end;
+  {$ELSE}
+function RenameExclusive(AFrom: cint; AName: PChar; ATo: cint; ATarget: PChar;
+  AFlags: cuint): cint; cdecl; external 'c' name 'renameat2';
+  {$ENDIF}
+  {$ENDIF}
+
+function RenameExclusiveAt(AFrom: LongInt; AName: PChar; ATo: LongInt; ATarget: PChar): Boolean;
+begin
+  Result := RenameExclusive(AFrom, AName, ATo, ATarget, NoReplaceFlag) = 0;
+end;
+{$ENDIF}
+
+function AtomicCreatePath(const ASrc, ADst: string): Boolean;
+{$IFDEF UNIX}
+const
+  CurrentDirectory = {$IFDEF DARWIN}-2{$ELSE}-100{$ENDIF};  { AT_FDCWD }
+{$ENDIF}
+begin
+  {$IFDEF UNIX}
+  Result := RenameExclusiveAt(CurrentDirectory, PChar(ASrc), CurrentDirectory, PChar(ADst));
+  {$ENDIF}
+  {$IFDEF MSWINDOWS}
+  Result := Windows.MoveFileExW(PWideChar(WindowsExtendedPath(ASrc)),
+    PWideChar(WindowsExtendedPath(ADst)), MOVEFILE_WRITE_THROUGH_LWPT);
+  {$ENDIF}
+end;
+
 function AtomicMoveFile(const ASrc, ADst: string): Boolean;
 var Changed: Boolean;
 begin
@@ -2114,6 +2175,17 @@ var
     Result := not AChanged;
   end;
 
+  function Publish(const ASource: string): Boolean;
+  begin
+    if not ARequireAbsent then Exit(AtomicReplaceFile(ASource, ADst));
+    {$IFDEF INSTALL_TESTING}
+    if TestSeamValue('SAVE_BEFORE_PATCH_CREATE') = '1' then
+      AtomicWriteBytes(ADst, DstDir, TBytes.Create(65));
+    {$ENDIF}
+    Result := AtomicCreatePath(ASource, ADst);
+    if not Result then AChanged := PathExists(ADst);
+  end;
+
 begin
   AChanged := False;
   if not LongPathFileExists(ASrc) then Exit(False);
@@ -2124,7 +2196,7 @@ begin
     Windows ReplaceFileW can leave the path briefly absent (see
     ReplaceFileInOneOperation). }
   if not PreviousStillCurrent then Exit(False);
-  if AtomicReplaceFile(ASrc, ADst) then
+  if Publish(ASrc) then
   begin
     {$IFDEF INSTALL_TESTING}
     if (APreviousHash <> '') and (ExtractFileName(ADst) = MANIFEST_FILE)
@@ -2135,6 +2207,7 @@ begin
     Exit(True);
   end;
 
+  if AChanged then Exit(False);
   { EXDEV (or its Windows equivalent): copy to a unique sibling on the
     destination filesystem, then perform the same one-operation replacement.
     A crash can leave only the unaddressed sibling; readers keep seeing either
@@ -2144,7 +2217,7 @@ begin
   try
     if not CopyFileContent(ASrc, StagedCopy) then Exit;
     if not PreviousStillCurrent then Exit;
-    if not AtomicReplaceFile(StagedCopy, ADst) then Exit;
+    if not Publish(StagedCopy) then Exit;
     { Publication is already complete. A failed source cleanup is recoverable
       residue, not a failed move that should trigger rollback of the new path. }
     LongPathDeleteFile(ASrc);
@@ -2313,6 +2386,33 @@ begin
     if not (AValue[i] in ['0'..'9', 'a'..'f']) then Exit(False);
 end;
 
+{ Claim the candidate before checking its bytes. If an editor saved
+  between the journal check and the rename, return that exact object
+  without replacing anything that arrived afterwards. }
+function RemovePublishedFile(const APath, APublished: string): Boolean;
+var
+  Held: string;
+begin
+  Held := MakeSiblingTmpPath(APath, 'rollback');
+  {$IFDEF INSTALL_TESTING}
+  if TestSeamValue('SAVE_BEFORE_PATCH_ROLLBACK') = '1' then
+    AtomicWriteBytes(APath, ExtractFileDir(APath), TBytes.Create(66));
+  {$ENDIF}
+  if not AtomicCreatePath(APath, Held) then Exit(not PathExists(APath));
+  Result := False;
+  try
+    if SnapshotPathHash(Held) = APublished then
+      Result := LongPathDeleteFile(Held);
+  finally
+    if not Result then
+    begin
+      Result := AtomicCreatePath(Held, APath);
+      if not Result then
+        WriteLn(StdErr, 'warning: concurrent edit retained at ', Held);
+    end;
+  end;
+end;
+
 { Restore a retained path after validating its sidecar and saved bytes. An
   `absent` sidecar means the destination did not exist before the transaction,
   so rollback consists only of removing the replacement. }
@@ -2361,7 +2461,7 @@ begin
     begin
       { Only remove the file we published. Never recursively remove a
         directory if another writer changes the path during recovery. }
-      Result := LongPathDeleteFile(ADestination);
+      Result := RemovePublishedFile(ADestination, Published);
       if Result then AtomicDiscardRetainedPath(ABackupPath);
       Exit;
     end;

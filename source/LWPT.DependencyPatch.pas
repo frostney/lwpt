@@ -16,13 +16,14 @@ uses
   LWPT.PackageFiles;
 
 function PatchFilePath(const ARoot, ARelative: string): string;
+procedure RequirePatchLayout(const ARoot: string; const AMan: TManifest);
 procedure RequirePatchStorage(const ARoot: string; const AMan: TManifest; const APath: string);
 function CapturePatch(const AReference, AEdited: string): string;
 function PatchBytes(const AText: string): TBytes;
 procedure PreparePatch(const ARoot: string; const AMan: TManifest; var ADep: TDependency);
 procedure CheckPatchSnapshot(const ARoot: string; const ADep: TDependency);
 procedure ApplyDependencyPatch(const ATree, ATmpRoot: string;
-  const ADep: TDependency; const AReverse: Boolean = False;
+  const ADep: TDependency;
   const APreview: PLWPTPackagePreview = nil);
 
 implementation
@@ -34,6 +35,7 @@ uses
   Classes,
 
   LWPT.Archive,
+  LWPT.BuildSession,
   LWPT.UnifiedDiff;
 
 function PatchBytes(const AText: string): TBytes;
@@ -85,6 +87,13 @@ begin
     if (Part = '') or (Length(Part) > 255) or (Part[Length(Part)] in ['.', ' '])
        or SameText(Part, '.git') or ReservedComponent(Part) then
       Invalid('unsafe path component');
+    {$IFDEF MSWINDOWS}
+    { Patch paths are UTF-8 on every platform. Filesystem operations
+      accept native strings, never a best-fit spelling. }
+    Part := string(UTF8Decode(Parts[I]));
+    if UnicodeString(Part) <> UTF8Decode(Parts[I]) then
+      Invalid('name is not representable in the active code page');
+    {$ENDIF}
     Result := IncludeTrailingPathDelimiter(Result) + Part;
     if IsDirSymlinkOrJunction(Result) then Invalid('linked path');
     {$IFDEF UNIX}
@@ -124,19 +133,63 @@ begin
     raise EManifestError.Create('cannot patch binary file: ' + APath);
 end;
 
+function SessionStorage(const ARoot: string; const AMan: TManifest): string;
+begin
+  Result := BuildSessionsProjectRoot(ARoot,
+    ResolveBuildSessionsRoot(ARoot, ResolveSessionsDir(AMan), ARoot));
+end;
+
+function Inside(const ADirectory, APath: string): Boolean;
+begin
+  Result := PathContains(ADirectory, APath)
+    or PathContains(ResolvedOutputPath(ADirectory, 'patch storage'),
+      ResolvedOutputPath(APath, 'patch storage'));
+end;
+
 procedure RequirePatchStorage(const ARoot: string; const AMan: TManifest; const APath: string);
 begin
   if SameText(ExtractFileName(APath), MANIFEST_FILE)
      or SameText(ExtractFileName(APath), LOCKFILE)
      or SameText(ExtractFileName(APath), PackageIgnoreFile)
-     or PathContains(ResolveStoragePath(ARoot, LWPT_DIR), APath)
-     or PathContains(ResolveStoragePath(ARoot, ResolveModulesDir(AMan)), APath)
-     or PathContains(ResolveStoragePath(ARoot, ResolveArchivesDir(AMan)), APath)
-     or PathContains(ResolveStoragePath(ARoot, ResolveTmpDir(AMan)), APath)
-     or ((ResolveSessionsDir(AMan) <> '') and PathContains(
-       ResolveStoragePath(ARoot, ResolveSessionsDir(AMan)), APath))
+     or Inside(ResolveStoragePath(ARoot, LWPT_DIR), APath)
+     or Inside(ResolveStoragePath(ARoot, ResolveModulesDir(AMan)), APath)
+     or Inside(ResolveStoragePath(ARoot, ResolveArchivesDir(AMan)), APath)
+     or Inside(ResolveStoragePath(ARoot, ResolveTmpDir(AMan)), APath)
+     or Inside(SessionStorage(ARoot, AMan), APath)
      or SameFileName(ResolveStoragePath(ARoot, ResolveCfgFile(AMan)), APath) then
     raise EManifestError.Create('store patches outside toolkit state: ' + APath);
+end;
+
+{ Check the authored and editable trees before install recovery or
+  repair can sweep a redirected temporary root. The session base may
+  be shared. Only the project-specific directory is toolkit storage. }
+procedure RequirePatchLayout(const ARoot: string; const AMan: TManifest);
+var
+  Edits, Tmp: string;
+  Dep: TDependency;
+
+  procedure ProtectEdits(const AStorage: string);
+  begin
+    if Inside(AStorage, Edits) or Inside(Edits, AStorage) then
+      raise EManifestError.Create('patch edits cannot overlap toolkit state: ' + AStorage);
+  end;
+
+begin
+  Tmp := ResolveStoragePath(ARoot, ResolveTmpDir(AMan));
+  Edits := ResolveStoragePath(ARoot, PATCH_EDITS_DIR);
+  ProtectEdits(Tmp);
+  if Inside(Tmp, ResolveStoragePath(ARoot, 'patches')) then
+    raise EManifestError.Create('store patches outside toolkit state: ' + Tmp);
+  if LongPathDirectoryExists(Edits) then
+  begin
+    ProtectEdits(ResolveStoragePath(ARoot, ResolveModulesDir(AMan)));
+    ProtectEdits(ResolveStoragePath(ARoot, ResolveArchivesDir(AMan)));
+    ProtectEdits(ResolveStoragePath(ARoot, ResolveCfgFile(AMan)));
+    ProtectEdits(SessionStorage(ARoot, AMan));
+  end;
+  for Dep in AMan.Deps do
+    if Dep.PatchFile <> '' then
+      RequirePatchStorage(ARoot, AMan, PatchFilePath(ARoot, Dep.PatchFile));
 end;
 
 procedure PreparePatch(const ARoot: string; const AMan: TManifest; var ADep: TDependency);
@@ -144,8 +197,6 @@ var
   Path: string;
 begin
   if ADep.PatchFile = '' then Exit;
-  if ADep.SrcKind = skWorkspace then
-    raise EManifestError.Create('cannot patch a workspace member: ' + ADep.Name);
   Path := PatchFilePath(ARoot, ADep.PatchFile);
   RequirePatchStorage(ARoot, AMan, Path);
   if not LongPathFileExists(Path) then
@@ -164,23 +215,6 @@ begin
     raise EConcurrencyError.Create('patch changed during installation: ' + ADep.PatchFile);
 end;
 
-procedure Collect(const ARoot, ARelative: string; AFiles: TStringList);
-var
-  Entry: TLWPTDirectoryEntry;
-  Path, Name: string;
-begin
-  for Entry in ListDirectoryEntries(IncludeTrailingPathDelimiter(ARoot)
-    + NativePath(ARelative), '*', faAnyFile or faSymLink) do
-  begin
-    Name := ARelative + Entry.Name;
-    Path := IncludeTrailingPathDelimiter(ARoot) + NativePath(Name);
-    if ((Entry.Attr and faSymLink) <> 0) or IsDirSymlinkOrJunction(Path) then
-      raise EManifestError.Create('patch cannot contain links: ' + Name);
-    if (Entry.Attr and faDirectory) <> 0 then Collect(ARoot, Name + '/', AFiles)
-    else AFiles.Add(Name);
-  end;
-end;
-
 function CapturePatch(const AReference, AEdited: string): string;
 var
   Files, Lines: TStringList;
@@ -195,8 +229,11 @@ begin
     Files.CaseSensitive := True;
 
     Lines.LineBreak := #10;
-    Collect(AReference, '', Files);
-    Collect(AEdited, '', Files);
+    CollectTreeEntries(AReference, Files);
+    CollectTreeEntries(AEdited, Files);
+    for I := 0 to Files.Count - 1 do
+      if PtrInt(Files.Objects[I]) <> Ord(tekFile) then
+        raise EManifestError.Create('patch cannot contain links: ' + Files[I]);
     Files.CustomSort(@TreeHashPathCompare);
     Size := 0;
     for I := 0 to Files.Count - 1 do
@@ -227,7 +264,7 @@ begin
 end;
 
 procedure ApplyDependencyPatch(const ATree, ATmpRoot: string;
-  const ADep: TDependency; const AReverse: Boolean;
+  const ADep: TDependency;
   const APreview: PLWPTPackagePreview);
 var
   Reader: TLWPTPatchReader;
@@ -251,7 +288,7 @@ var
 begin
   if ADep.PatchFile = '' then Exit;
   try
-    Reader := TLWPTPatchReader.Create(ADep.PatchText, AReverse);
+    Reader := TLWPTPatchReader.Create(ADep.PatchText);
     try
       Seen := TStringList.Create;
       try

@@ -40,11 +40,11 @@ begin
   end;
 end;
 
-function Apply(const AText, APatch: string; AReverse: Boolean = False): string;
+function Apply(const AText, APatch: string): string;
 var
   Reader: TLWPTPatchReader;
 begin
-  Reader := TLWPTPatchReader.Create(APatch, AReverse);
+  Reader := TLWPTPatchReader.Create(APatch);
   try
     Expect<Boolean>(Reader.NextFile).ToBe(True);
     Expect<string>(Reader.Name).ToBe(FileName);
@@ -83,7 +83,6 @@ begin
     + '\ No newline at end of file'#10'+last'#10);
   Expect<string>(Diff(After, After)).ToBe('');
   Expect<string>(Apply(Before, Patch)).ToBe(After);
-  Expect<string>(Apply(After, Patch, True)).ToBe(Before);
 end;
 
 procedure TDiffSuite.TestAddsAndDeletes;
@@ -95,10 +94,8 @@ begin
   Patch := Diff('', Body, False);
   Expect<Boolean>(Pos('--- /dev/null'#10, Patch) = 1).ToBe(True);
   Expect<string>(Apply('', Patch)).ToBe(Body);
-  Expect<string>(Apply(Body, Patch, True)).ToBe('');
   Patch := Diff(Body, '', True, False);
   Expect<string>(Apply(Body, Patch)).ToBe('');
-  Expect<string>(Apply('', Patch, True)).ToBe(Body);
   Reject('extra'#10 + Body, Patch);
 end;
 
@@ -144,7 +141,6 @@ begin
       begin
         Patch := Diff(Cases[I], Cases[J]);
         Expect<string>(Apply(Cases[I], Patch)).ToBe(Cases[J]);
-        Expect<string>(Apply(Cases[J], Patch, True)).ToBe(Cases[I]);
       end;
   try
     Diff('old', 'x'#0'y');
@@ -167,7 +163,7 @@ begin
 end;
 
 begin
-  TestRunnerProgram.AddSuite(TDiffSuite.Create('LWPT.UnifiedDiff'));
+  TestRunnerProgram.AddSuite(TDiffSuite.Create(PROJECT_NAME + '.UnifiedDiff'));
   TestRunnerProgram.Run;
   ExitCode := TestResultToExitCode;
 end.

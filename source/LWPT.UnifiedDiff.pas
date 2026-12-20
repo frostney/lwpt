@@ -23,7 +23,7 @@ type
     FLines: TStringList;
     FIndex, FHunk, FComparisons: Integer;
     FName: string;
-    FReverse, FAddition, FDeletion: Boolean;
+    FAddition, FDeletion: Boolean;
     procedure InvalidPatch(const AReason: string);
     function ReadPath(const APrefix: string): string;
     procedure ReadRange(const ALine: string; var APos: Integer;
@@ -31,7 +31,7 @@ type
     procedure ReadHunk(AOld, ANew: TStrings; out AOldStart, ANewStart: Integer);
     function FindHunk(AInput, AOld: TStrings; AOffset, AFirst: Integer): Integer;
   public
-    constructor Create(const AText: string; AReverse: Boolean = False);
+    constructor Create(const AText: string);
     destructor Destroy; override;
     function NextFile: Boolean;
     function Apply(const AText: string): string;
@@ -234,12 +234,11 @@ begin
   end;
 end;
 
-constructor TLWPTPatchReader.Create(const AText: string; AReverse: Boolean);
+constructor TLWPTPatchReader.Create(const AText: string);
 var
   I: Integer;
 begin
   inherited Create;
-  FReverse := AReverse;
   FLines := TStringList.Create;
   SplitText(AText, FLines);
   if FLines.Count = 0 then InvalidPatch('empty patch');
@@ -288,11 +287,6 @@ begin
   if Left = '' then FName := Right else FName := Left;
   FAddition := Left = '';
   FDeletion := Right = '';
-  if FReverse then
-  begin
-    FAddition := Right = '';
-    FDeletion := Left = '';
-  end;
 end;
 
 procedure TLWPTPatchReader.ReadRange(const ALine: string; var APos: Integer;
@@ -407,7 +401,7 @@ end;
 
 function TLWPTPatchReader.Apply(const AText: string): string;
 var
-  Input, Output, OldLines, NewLines, Temp: TStringList;
+  Input, Output, OldLines, NewLines: TStringList;
   OldStart, NewStart, At, Cursor, Shift, Delta, EndOfLast, I, Size: Integer;
 
   procedure Transfer(ALines: TStrings; AFirst, ALimit: Integer);
@@ -440,15 +434,6 @@ begin
     while (FIndex < FLines.Count) and (Copy(FLines[FIndex], 1, 2) = '@@') do
     begin
       ReadHunk(OldLines, NewLines, OldStart, NewStart);
-      if FReverse then
-      begin
-        Temp := OldLines;
-        OldLines := NewLines;
-        NewLines := Temp;
-        I := OldStart;
-        OldStart := NewStart;
-        NewStart := I;
-      end;
       if (OldStart < EndOfLast) or (NewStart <> OldStart + Delta) then
         InvalidPatch('overlapping or inconsistent hunk ranges');
       At := FindHunk(Input, OldLines, OldStart + Shift, Cursor);

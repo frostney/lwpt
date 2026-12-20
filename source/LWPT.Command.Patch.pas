@@ -16,6 +16,7 @@ uses
   Classes,
   SysUtils,
 
+  LWPT.BuildSession,
   LWPT.Command.Common,
   LWPT.Core,
   LWPT.DependencyPatch,
@@ -41,7 +42,7 @@ begin
   if LongPathDirectoryExists(ADir) or LongPathFileExists(ADir) then
     raise EManifestError.CreateFmt('edit already exists at "%s". Commit it with `%s patch %s --commit` '
       + 'or move it aside first', [ADir, PROGRAM_NAME, AModule.Name]);
-  Scratch := MakeTmpPath(ATmp, 'patch-start');
+  Scratch := MakeSiblingTmpPath(ADir, 'patch-start');
   try
     Files := Scratch + '/files';
     if not LongPathForceDirectories(Files) then
@@ -50,7 +51,14 @@ begin
     if HashTree(Files) <> AModule.Hash then
       raise EVerifyError.Create('installed files changed while starting the patch');
     AtomicWriteBytes(Scratch + '/base', ATmp, PatchBytes(ABase));
-    if not AtomicMoveDir(Scratch, ADir) then
+    {$IFDEF INSTALL_TESTING}
+    if TestSeamValue('SAVE_BEFORE_EDIT_CREATE') = '1' then
+    begin
+      LongPathForceDirectories(ADir);
+      AtomicWriteBytes(ADir + '/saved', ATmp, TBytes.Create(67));
+    end;
+    {$ENDIF}
+    if not AtomicCreatePath(Scratch, ADir) then
       raise EManifestError.Create('cannot publish patch edit directory');
   finally
     if LongPathDirectoryExists(Scratch) then WipeDir(Scratch);
@@ -63,7 +71,7 @@ procedure PlanEdit(const AModule: TResolved; const ADir, ATmp, ABase: string;
   const AContext: TManifestContext; const AIndex: Integer;
   var AMutation: TLWPTManifestMutation);
 var
-  Scratch, Files, Path, Original, Digest: string;
+  Scratch, Files, Path, Original, Previous: string;
   Dep: TDependency;
   I: Integer;
 begin
@@ -94,15 +102,20 @@ begin
   if Dep.PatchHash <> AModule.PatchHash then
     raise EConcurrencyError.Create('patch changed during capture');
   Scratch := MakeTmpPath(ATmp, 'patch-capture');
-  Original := Scratch + '/original';
+  Original := Scratch + '/t';
   try
-    if not LongPathForceDirectories(Original) then
-      raise EManifestError.Create('cannot create patch scratch directory');
-    CopyDirTree(AModule.UnitDir, Original);
-    if HashTree(Original) <> AModule.Hash then
-      raise EConcurrencyError.Create('installed files changed during capture');
-    { Re-editing replaces the complete delta from upstream. }
-    ApplyDependencyPatch(Original, Scratch, Dep, True);
+    { A relocated hunk need not be uniquely reversible. Start with the
+      verified filtered archive or local source, just as install does. }
+    StageUnpatchedDependency(AContext, Dep, Scratch);
+    Previous := Original;
+    if Dep.PatchFile <> '' then
+    begin
+      Previous := Scratch + '/previous';
+      CopyDirTree(Original, Previous);
+      ApplyDependencyPatch(Previous, Scratch, Dep);
+    end;
+    if HashTree(Previous) <> AModule.Hash then
+      raise EConcurrencyError.Create('source files changed during capture');
     AMutation.PatchText := CapturePatch(Original, Files);
     if AMutation.PatchText = '' then
       raise EManifestError.Create('no changes from upstream. To drop an existing patch, '
@@ -112,8 +125,8 @@ begin
     Dep.PatchFile := AMutation.PatchFile;
     Dep.PatchText := AMutation.PatchText;
     ApplyDependencyPatch(Original, Scratch, Dep);
-    Digest := HashTree(Original);
-    if Digest <> HashTree(Files) then
+    AMutation.EditedTreeHash := HashTree(Files);
+    if HashTree(Original) <> AMutation.EditedTreeHash then
       raise EVerifyError.Create('captured diff did not reproduce the editable files. Retry the edit.');
   finally
     if LongPathDirectoryExists(Scratch) then WipeDir(Scratch);
@@ -167,17 +180,21 @@ var
 
 begin
   Ctx := LoadMutationContext(AManifestPath, Mutation);
-  RequireNotWorkspacePackage(Ctx.Manifest, AName);
   I := DirectDependencyIndex(Ctx.Manifest, AName);
   if I < 0 then
+  begin
+    RequireNotWorkspacePackage(Ctx.Manifest, AName);
     raise EManifestError.CreateFmt('expected a direct dependency, got "%s"', [AName]);
+  end;
+  RequirePatchableSource(Ctx, Ctx.Manifest.Deps[I]);
   Marker := PATCH_EDITS_DIR + '/' + Ctx.Manifest.Deps[I].Name + '/base';
   Dir := ExtractFileDir(PatchFilePath(Ctx.ProjectRoot, Marker));
   Tmp := ResolveStoragePath(Ctx.ProjectRoot, ResolveTmpDir(Ctx.Manifest));
   DisallowOverlap(Tmp);
   DisallowOverlap(ResolveModulesDir(Ctx.Manifest));
   DisallowOverlap(ResolveArchivesDir(Ctx.Manifest));
-  DisallowOverlap(ResolveSessionsDir(Ctx.Manifest));
+  DisallowOverlap(BuildSessionsProjectRoot(Ctx.ProjectRoot,
+    ResolveBuildSessionsRoot(Ctx.ProjectRoot, ResolveSessionsDir(Ctx.Manifest), Ctx.ProjectRoot)));
   DisallowOverlap(ResolveCfgFile(Ctx.Manifest));
   Item := Installed(RunInstallTransaction(Ctx, itmFrozenVerify), Ctx.Manifest.Deps[I].Name);
   Base := Mutation.ManifestHash + #10 + Mutation.LockHash + #10 + Item.Hash + #10;

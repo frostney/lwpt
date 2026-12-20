@@ -9,6 +9,10 @@ uses
   SysUtils,
 
   LWPT.Core,
+  {$IFDEF MSWINDOWS}
+  LWPT.DependencyPatch,
+  LWPT.Manifest,
+  {$ENDIF}
   TestingPascalLibrary,
   Tests.LwptSubprocess,
   Tests.ProcessSupport,
@@ -48,6 +52,11 @@ type
     procedure TestInvalidEdit;
     procedure TestCrashRecovery;
     procedure TestPathSafety;
+    procedure TestRelocatedRecapture;
+    procedure TestChangingUpstream;
+    procedure TestRedirectedStorage;
+    procedure TestWorkspaceSources;
+    procedure TestHandoff;
   end;
 
 function TDependencyPatches.Run(const AArgs: array of string): string;
@@ -301,6 +310,12 @@ end;
 procedure TDependencyPatches.TestPathSafety;
 var
   Saved, Config: string;
+  {$IFDEF MSWINDOWS}
+  OriginalPage: TSystemCodePage;
+  Native: RawByteString;
+  Dep: TDependency;
+  Original, Edited: string;
+  {$ENDIF}
 begin
   Refuse(['patch', 'unknown'], 'direct dependency');
   Refuse(['patch', 'leaf', '--commit'], 'start an edit');
@@ -317,6 +332,151 @@ begin
   Refuse(['install'], 'invalid patch path');
   Expect<Boolean>(FileExists(FRoot + '/' + MODULES_DIR + '/outside.pas')).ToBe(False);
   Expect<string>(Read(Module + UnitPath)).ToBe(Saved);
+  {$IFDEF MSWINDOWS}
+  OriginalPage := DefaultSystemCodePage;
+  try
+    SetMultiByteConversionCodePage(1252);
+    Native := 'x.pas';
+    Native[1] := #$E9;
+    SetCodePage(Native, 1252, False);
+    Original := FRoot + '/unpatched';
+    Edited := FRoot + '/edited';
+    WriteTextFile(Original + '/' + Native, 'first'#10);
+    WriteTextFile(Edited + '/' + Native, 'second'#10);
+    Dep := Default(TDependency);
+    Dep.Name := 'leaf';
+    Dep.PatchFile := Patch;
+    Dep.PatchText := CapturePatch(Original, Edited);
+    Expect<Boolean>(Pos('a/'#$C3#$A9'.pas', Dep.PatchText) > 0).ToBe(True);
+    ApplyDependencyPatch(Original, FRoot, Dep);
+    Expect<string>(HashTree(Original)).ToBe(HashTree(Edited));
+  finally
+    SetMultiByteConversionCodePage(OriginalPage);
+  end;
+  {$ENDIF}
+end;
+
+procedure TDependencyPatches.TestRelocatedRecapture;
+begin
+  Run(['patch', 'leaf']);
+  WriteTextFile(FRoot + '/' + EditFiles + 'old.txt', 'patched'#10);
+  Run(['patch', 'leaf', '--commit']);
+  Expect<Boolean>(RenameFile(FRoot + '/' + EditRoot, FRoot + '/saved-edit')).ToBe(True);
+  WriteTextFile(FRoot + '/vendor/leaf/old.txt', 'patched'#10'previous'#10);
+  Run(['install']);
+  Run(['patch', 'leaf']);
+  Expect<string>(Read(EditFiles + 'old.txt')).ToBe('patched'#10'patched'#10);
+  WriteTextFile(FRoot + '/' + EditFiles + 'old.txt', 'first'#10'patched'#10);
+  Run(['patch', 'leaf', '--commit']);
+  Expect<string>(Read(Module + 'old.txt')).ToBe('first'#10'patched'#10);
+  Run(['install', '--frozen']);
+end;
+
+procedure TDependencyPatches.TestChangingUpstream;
+var
+  Saved, Original: string;
+begin
+  WriteTextFile(FRoot + '/' + MANIFEST_FILE, MainManifest + Direct
+    + '[preinstall]'#10'add = { command = "' + TomlEscape(ExpandFileName(ParamStr(0)))
+    + '", args = ["--add-upstream"] }'#10);
+  Run(['patch', 'leaf']);
+  WriteTextFile(FRoot + '/' + EditFiles + 'old.txt', 'first'#10);
+  Run(['patch', 'leaf', '--commit']);
+  Saved := Read(Patch);
+  Original := Read(LOCKFILE);
+  WriteTextFile(FRoot + '/' + EditFiles + 'old.txt', 'second'#10);
+  WriteTextFile(FRoot + '/enable-hook', 'yes');
+  Refuse(['patch', 'leaf', '--commit'], 'upstream changed');
+  Expect<string>(Read(LOCKFILE)).ToBe(Original);
+  Expect<string>(Read(Patch)).ToBe(Saved);
+  Expect<string>(Read(EditFiles + 'old.txt')).ToBe('second' + LineEnding);
+  Expect<string>(Read('vendor/leaf/added.txt')).ToBe('upstream' + LineEnding);
+  Run(['install']);
+  Expect<string>(Read(Module + 'added.txt')).ToBe('upstream' + LineEnding);
+  Refuse(['patch', 'leaf', '--commit'], 'changed since the edit');
+end;
+
+procedure TDependencyPatches.TestRedirectedStorage;
+var
+  Saved, Original: string;
+
+  procedure Overlap(const ADir: string);
+  begin
+    WriteTextFile(FRoot + '/' + MANIFEST_FILE, Original + 'tmp-dir = "' + ADir + '"'#10);
+    Refuse(['install'], 'toolkit state');
+    Refuse(['repair'], 'toolkit state');
+    Expect<string>(Read(Patch)).ToBe(Saved);
+    Expect<string>(Read(EditFiles + 'unfinished')).ToBe('keep' + LineEnding);
+  end;
+
+begin
+  WriteTextFile(FRoot + '/' + MANIFEST_FILE, MainManifest + Direct
+    + '[' + PROGRAM_NAME + ']'#10'sessions-dir = "."'#10);
+  Commit;
+  Original := Read(MANIFEST_FILE);
+  Saved := Read(Patch);
+  WriteTextFile(FRoot + '/' + EditFiles + 'unfinished', 'keep');
+  Overlap('patches');
+  Overlap(PATCH_EDITS_DIR);
+  WriteTextFile(FRoot + '/' + MANIFEST_FILE, Original);
+  Run(['install', '--frozen']);
+end;
+
+procedure TDependencyPatches.TestWorkspaceSources;
+const
+  Member = '[workspaces]'#10'include = ["packages/*"]'#10;
+  Patched = 'Leaf = { source = "./vendor/leaf", patch = "patches/leaf.patch" }'#10;
+  Plain = 'leaf = "./vendor/leaf"'#10;
+
+  procedure CheckMember(const ASource: string);
+  begin
+    WriteTextFile(FRoot + '/' + MANIFEST_FILE, MainManifest + Member
+      + '[dependencies]'#10'leaf = { source = "' + ASource + '", patch = "' + Patch + '" }'#10);
+    Refuse(['patch', 'leaf'], 'workspace member');
+    Refuse(['install'], 'workspace member');
+    Refuse(['install', '--preview', 'leaf'], 'workspace member');
+  end;
+
+begin
+  WriteTextFile(FRoot + '/' + MANIFEST_FILE, MainManifest + '[dependencies]'#10 + Plain + Patched);
+  Refuse(['install'], 'ambiguous direct dependency');
+  WriteTextFile(FRoot + '/' + MANIFEST_FILE, MainManifest + '[dependencies]'#10 + Patched + Plain);
+  Refuse(['install', '--frozen'], 'ambiguous direct dependency');
+  WriteTextFile(FRoot + '/packages/leaf/' + MANIFEST_FILE, Read('vendor/leaf/' + MANIFEST_FILE));
+  WriteTextFile(FRoot + '/' + MANIFEST_FILE, MainManifest + Member + Direct);
+  Run(['install']);
+  Commit;
+  Run(['install', '--preview', 'leaf']);
+  CheckMember('workspace:*');
+  CheckMember('./packages/leaf');
+end;
+
+procedure TDependencyPatches.TestHandoff;
+var
+  Child: TLwptResult;
+  OriginalManifest, OriginalUnit: string;
+begin
+  OriginalManifest := Read(MANIFEST_FILE);
+  OriginalUnit := Read(Module + UnitPath);
+  Child := RunLwptTesting(['patch', 'leaf'], FRoot,
+    [PROJECT_NAME + '_TEST_SAVE_BEFORE_EDIT_CREATE=1']);
+  Expect<Boolean>(Child.ExitCode <> 0).ToBe(True);
+  Expect<string>(Read(EditRoot + '/saved')).ToBe('C');
+  Expect<Boolean>(RenameFile(FRoot + '/' + EditRoot, FRoot + '/backup')).ToBe(True);
+  Edit;
+  Child := RunLwptTesting(['patch', 'leaf', '--commit'], FRoot,
+    [PROJECT_NAME + '_TEST_SAVE_BEFORE_PATCH_CREATE=1']);
+  Expect<Boolean>(Child.ExitCode <> 0).ToBe(True);
+  Expect<string>(Read(Patch)).ToBe('A');
+  Expect<Boolean>(DeleteFile(FRoot + '/' + Patch)).ToBe(True);
+  Child := RunLwptTesting(['patch', 'leaf', '--commit'], FRoot,
+    [PROJECT_NAME + '_TEST_FAIL_AFTER_MANIFEST=1',
+     PROJECT_NAME + '_TEST_SAVE_BEFORE_PATCH_ROLLBACK=1']);
+  Expect<Boolean>(Child.ExitCode <> 0).ToBe(True);
+  Expect<string>(Read(Patch)).ToBe('B');
+  Expect<string>(Read(Module + UnitPath)).ToBe(OriginalUnit);
+  Expect<string>(Read(MANIFEST_FILE)).ToBe(OriginalManifest);
+  Run(['install', '--frozen']);
 end;
 
 procedure TDependencyPatches.SetupTests;
@@ -330,9 +490,19 @@ begin
   Test('repair recovers an interrupted patch commit and retains the edit', TestCrashRecovery);
   Test('frozen and offline verification bind both patch and installed tree', TestIntegrity);
   Test('invalid names, repeated starts and unsafe paths fail before publication', TestPathSafety);
+  Test('recapture uses upstream when relocation creates identical blocks', TestRelocatedRecapture);
+  Test('a hook cannot silently roll back upstream during continued editing', TestChangingUpstream);
+  Test('protects authored patches and unfinished edits before temp cleanup', TestRedirectedStorage);
+  Test('ambiguous declarations fail and workspace eligibility follows the source', TestWorkspaceSources);
+  Test('a concurrent save survives edit creation, publication and rollback', TestHandoff);
 end;
 
 begin
+  if ParamStr(1) = '--add-upstream' then
+  begin
+    if FileExists('enable-hook') then WriteTextFile('vendor/leaf/added.txt', 'upstream');
+    Halt(0);
+  end;
   TestRunnerProgram.AddSuite(TDependencyPatches.Create('dependency patches'));
   TestRunnerProgram.Run;
   ExitCode := TestResultToExitCode;

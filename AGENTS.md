@@ -3,7 +3,7 @@
 Using LWPT to scaffold another project? Start with the [consumer guide](docs/user/consumer-guide.md)
 and [llms.txt](llms.txt). The constraints below govern changes to LWPT itself.
 
-LWPT is a single-binary Pascal toolkit driven by a single `lwpt.toml` manifest. The commands (`init`, `install`, `add`, `remove`, `outdated`, `update`, `build`, `deps`, `affected`, `format`, `duplication`, `test`, `repair`, `registry`, `run`, `health`, `agents`) sit on top of a shared core that emits FPC response fragments the rest of the toolkit consumes.
+LWPT is a single-binary Pascal toolkit driven by a single `lwpt.toml` manifest. The commands (`init`, `install`, `add`, `remove`, `patch`, `outdated`, `update`, `build`, `deps`, `affected`, `format`, `duplication`, `test`, `repair`, `registry`, `run`, `health`, `agents`) sit on top of a shared core that emits FPC response fragments the rest of the toolkit consumes.
 
 This file is the operating manual for AI assistants and the canonical contract for what agents may not violate. Detailed how-to material lives under [`docs/`](./docs/); when this file mentions a topic in a sentence or two, the canonical home is one link away.
 
@@ -95,7 +95,7 @@ Workflow knowledge that is not derivable from the command surface. The generated
 | See which git-host deps have newer tags | `./build/lwpt outdated` (`--json` for the machine report) |
 | Initialize or run a self-hosted registry origin | `./build/lwpt registry init` then `./build/lwpt registry serve` |
 | Update outdated git-host deps | `./build/lwpt update` or `./build/lwpt update <name>` |
-| Update a dependency's version spec by hand | edit the spec in `lwpt.toml`, then `./build/lwpt install`, or `./build/lwpt add <source@new-version>` (same name → entry updated); either prunes the replaced archive |
+| Update a dependency's version spec by hand | edit the spec in `lwpt.toml`, then `./build/lwpt install`, or `./build/lwpt add <source@new-version>` for an unpatched entry of the same name. Either path prunes the replaced archive |
 | Drop a dependency and its committed state | `./build/lwpt remove <name>` (deleting the entry by hand and running `install` keeps its module and archive) |
 | Show the version | `./build/lwpt --version` |
 | Report Pascal token clones | `./build/lwpt duplication` (`--json` for the machine envelope) |
