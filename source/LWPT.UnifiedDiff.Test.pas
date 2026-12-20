@@ -4,6 +4,7 @@ program LWPT.UnifiedDiff.Test;
 
 uses
   Classes,
+  StrUtils,
   SysUtils,
 
   LWPT.Core,
@@ -104,13 +105,30 @@ const
   Source = 'one'#10'two'#10'three'#10;
   Changed = 'one'#10'Two'#10'three'#10;
 var
-  Patch: string;
+  Patch, Body: string;
+  Reader: TLWPTPatchReader;
 begin
   Patch := Diff(Source, Changed);
   Expect<string>(Apply('header'#10 + Source, Patch)).ToBe('header'#10 + Changed);
   Reject('header'#10 + Source + Source, Patch);
   Reject('one'#10'new'#10'three'#10, Patch);
   Reject('two'#10'three'#10, Patch);
+  { About 2.56 million comparisons per target. Searching one file
+    must not consume another file's allowance. }
+  Patch := Header + '@@ -1,1601 +1,1601 @@'#10 + DupeString(' a'#10, 1600)
+    + '-last'#10'+changed'#10;
+  Body := DupeString('a'#10, 3200) + 'last'#10;
+  Reader := TLWPTPatchReader.Create(Patch +
+    StringReplace(Patch, FileName, 'other.pas', [rfReplaceAll]));
+  try
+    Expect<Boolean>(Reader.NextFile).ToBe(True);
+    Expect<Boolean>(EndsStr('changed'#10, Reader.Apply(Body))).ToBe(True);
+    Expect<Boolean>(Reader.NextFile).ToBe(True);
+    Expect<Boolean>(EndsStr('changed'#10, Reader.Apply(Body))).ToBe(True);
+  finally
+    Reader.Free;
+  end;
+  Reject(DupeString('a'#10, 2000) + Body, Patch);
 end;
 
 procedure TDiffSuite.TestMalformed;

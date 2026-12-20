@@ -57,6 +57,11 @@ type
     procedure TestRedirectedStorage;
     procedure TestWorkspaceSources;
     procedure TestHandoff;
+    procedure TestReplacement;
+    procedure TestFailedRollback;
+    procedure TestLocalPatchLocation;
+    procedure TestEmptyModule;
+    procedure TestIncompatibleTarget;
   end;
 
 function TDependencyPatches.Run(const AArgs: array of string): string;
@@ -200,18 +205,23 @@ end;
 
 procedure TDependencyPatches.TestContinuedEdit;
 var
-  First, Current: string;
+  First, Current, SavedLock, SavedManifest: string;
   Child: TLwptResult;
 begin
   Commit;
   First := Read(Patch);
+  SavedLock := Read(LOCKFILE);
+  SavedManifest := Read(MANIFEST_FILE);
   Refuse(['patch', 'leaf', '--commit'], 'no changes');
   WriteTextFile(FRoot + '/' + EditFiles + UnitPath,
     StringReplace(Source, 'before', 'second', []));
   Child := RunLwptTesting(['patch', 'leaf', '--commit'], FRoot,
-    [PROJECT_NAME + '_TEST_FAIL_AFTER_LOCK_WRITE=1']);
-  if Pos('injected failure after lockfile', Child.Stderr) = 0 then Fail(Child.Stderr);
+    [PROJECT_NAME + '_TEST_SAVE_BEFORE_MANIFEST=1']);
+  if Pos('changed while planning', Child.Stderr) = 0 then Fail(Child.Stderr);
   Expect<string>(Read(Patch)).ToBe(First);
+  Expect<string>(Read(LOCKFILE)).ToBe(SavedLock);
+  Expect<Boolean>(Pos('editor save', Read(MANIFEST_FILE)) > 0).ToBe(True);
+  WriteTextFile(FRoot + '/' + MANIFEST_FILE, SavedManifest);
   Expect<Boolean>(Pos('after', Read(Module + UnitPath)) > 0).ToBe(True);
   Run(['install', '--frozen']);
   Run(['patch', 'leaf', '--commit']);
@@ -229,7 +239,7 @@ var
   SavedPatch: string;
 begin
   WriteTextFile(FRoot + '/' + MANIFEST_FILE, MainManifest
-    + '[dev-dependencies]'#10'leaf = { source = "./vendor/leaf", exclude = ["*.tmp"] } # keep'#10);
+    + '[dev-dependencies]'#10'leaf = { source = "./vendor/leaf", exclude = ["*.tmp"], } # keep'#10);
   WriteTextFile(FRoot + '/vendor/leaf/ignored.tmp', 'ignored');
   Run(['install']);
   Commit;
@@ -420,6 +430,12 @@ begin
   Overlap(PATCH_EDITS_DIR);
   WriteTextFile(FRoot + '/' + MANIFEST_FILE, Original);
   Run(['install', '--frozen']);
+  ForceDirectories(FRoot + '/fixes');
+  Expect<Boolean>(RenameFile(FRoot + '/' + Patch, FRoot + '/fixes/my.patch')).ToBe(True);
+  WriteTextFile(FRoot + '/' + MANIFEST_FILE,
+    StringReplace(Original, Patch, 'fixes/my.patch', []) + 'tmp-dir = "fixes"'#10);
+  Refuse(['remove', 'leaf'], 'toolkit state');
+  Expect<string>(Read('fixes/my.patch')).ToBe(Saved);
 end;
 
 procedure TDependencyPatches.TestWorkspaceSources;
@@ -479,6 +495,103 @@ begin
   Run(['install', '--frozen']);
 end;
 
+procedure TDependencyPatches.TestReplacement;
+var
+  Child: TLwptResult;
+  Saved, Original, Config: string;
+begin
+  Commit;
+  Saved := Read(Patch);
+  Original := Read(LOCKFILE);
+  Config := Read(MANIFEST_FILE);
+  WriteTextFile(FRoot + '/' + EditFiles + UnitPath, 'revised');
+  Child := RunLwptTesting(['patch', 'leaf', '--commit'], FRoot,
+    [PROJECT_NAME + '_TEST_SAVE_DURING_PATCH=replace']);
+  if Pos('concurrent edits', Child.Stderr) = 0 then Fail(Child.Stderr);
+  Expect<string>(Read(Patch)).ToBe('D');
+  Expect<string>(Read(LOCKFILE)).ToBe(Original);
+  AtomicWriteBytes(FRoot + '/' + Patch, FRoot, BytesOf(Saved));
+  Child := RunLwptTesting(['patch', 'leaf', '--commit'], FRoot,
+    [PROJECT_NAME + '_TEST_SAVE_BEFORE_MANIFEST=1', PROJECT_NAME + '_TEST_SAVE_DURING_PATCH=rollback']);
+  Expect<Boolean>(Child.ExitCode <> 0).ToBe(True);
+  Expect<string>(Read(Patch)).ToBe('D');
+  Expect<string>(Read(LOCKFILE)).ToBe(Original);
+  WriteTextFile(FRoot + '/' + MANIFEST_FILE, Config);
+  AtomicWriteBytes(FRoot + '/' + Patch, FRoot, BytesOf(Saved));
+  Run(['install', '--frozen']);
+end;
+
+procedure TDependencyPatches.TestFailedRollback;
+var
+  Child: TLwptResult;
+begin
+  Edit;
+  Child := RunLwptTesting(['patch', 'leaf', '--commit'], FRoot,
+    [PROJECT_NAME + '_TEST_FAIL_AFTER_MANIFEST=1',
+     PROJECT_NAME + '_TEST_FAIL_PATCH_ROLLBACK_DELETE=1']);
+  Expect<Boolean>(Child.ExitCode <> 0).ToBe(True);
+  Expect<Boolean>(FileExists(FRoot + '/' + Patch)).ToBe(True);
+  Run(['repair']);
+  Expect<Boolean>(FileExists(FRoot + '/' + Patch)).ToBe(False);
+  Run(['install', '--frozen']);
+end;
+
+procedure TDependencyPatches.TestLocalPatchLocation;
+const
+  Config = MainManifest + '[dependencies]'#10'leaf = { source = "./patches"';
+var
+  Original: string;
+begin
+  Expect<Boolean>(RenameFile(FRoot + '/vendor/leaf', FRoot + '/patches')).ToBe(True);
+  WriteTextFile(FRoot + '/' + MANIFEST_FILE, Config + ' }'#10);
+  Run(['install']);
+  Original := Read(LOCKFILE);
+  Edit;
+  Refuse(['patch', 'leaf', '--commit'], 'would become an input');
+  Expect<Boolean>(FileExists(FRoot + '/' + Patch)).ToBe(False);
+  Expect<string>(Read(LOCKFILE)).ToBe(Original);
+  Run(['install', '--frozen']);
+  Expect<Boolean>(RenameFile(FRoot + '/' + EditRoot, FRoot + '/saved')).ToBe(True);
+  WriteTextFile(FRoot + '/' + MANIFEST_FILE, Config + ', exclude = ["*.patch"] }'#10);
+  WriteTextFile(FRoot + '/patches/.git/HEAD', 'metadata');
+  Run(['install']);
+  Edit;
+  Run(['patch', 'leaf', '--commit']);
+  Expect<Boolean>(Pos('.git', Read(Patch)) = 0).ToBe(True);
+  Run(['install', '--frozen']);
+end;
+
+procedure TDependencyPatches.TestEmptyModule;
+begin
+  WriteTextFile(FRoot + '/' + MANIFEST_FILE, MainManifest + '[dependencies]'#10
+    + 'leaf = { source = "./vendor/leaf", include = ["old.txt"] }'#10);
+  Run(['install']);
+  Run(['patch', 'leaf']);
+  Expect<Boolean>(DeleteFile(FRoot + '/' + EditFiles + 'old.txt')).ToBe(True);
+  Refuse(['patch', 'leaf', '--commit'], 'empty module');
+  Expect<Boolean>(FileExists(FRoot + '/' + Module + 'old.txt')).ToBe(True);
+  Run(['install', '--frozen']);
+end;
+
+procedure TDependencyPatches.TestIncompatibleTarget;
+var
+  Target, Original, Installed: string;
+begin
+  Commit;
+  Original := Read(LOCKFILE);
+  Target := FRoot + '/vendor/leaf/' + UnitPath;
+  Installed := Read(Module + UnitPath);
+  AtomicWriteBytes(Target, FRoot, TBytes.Create(1, 0, 2));
+  Refuse(['install'], 'hunk 1');
+  Expect<string>(Read(LOCKFILE)).ToBe(Original);
+  Expect<string>(Read(Module + UnitPath)).ToBe(Installed);
+  Expect<Boolean>(DeleteFile(Target)).ToBe(True);
+  WriteTextFile(Target + '/inside', 'folder');
+  Refuse(['install'], 'hunk 1');
+  Expect<string>(Read(LOCKFILE)).ToBe(Original);
+  Expect<string>(Read(Module + UnitPath)).ToBe(Installed);
+end;
+
 procedure TDependencyPatches.SetupTests;
 begin
   Test('fresh checkout builds without installation, then verifies and restores', TestFreshCheckout);
@@ -495,6 +608,11 @@ begin
   Test('protects authored patches and unfinished edits before temp cleanup', TestRedirectedStorage);
   Test('ambiguous declarations fail and workspace eligibility follows the source', TestWorkspaceSources);
   Test('a concurrent save survives edit creation, publication and rollback', TestHandoff);
+  Test('replacement and recovery keep the file actually displaced', TestReplacement);
+  Test('repair retries removal of the newly published patch', TestFailedRollback);
+  Test('avoids local source changes and skips unchanged repository metadata', TestLocalPatchLocation);
+  Test('a patched module retains a file that a checkout can reproduce', TestEmptyModule);
+  Test('binary and directory conflicts identify their hunk before publication', TestIncompatibleTarget);
 end;
 
 begin

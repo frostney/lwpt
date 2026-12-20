@@ -4753,6 +4753,11 @@ var
               Break;
             end;
         end;
+        if (AMutation.PatchFile <> '') and PackageWouldSelect(LivePath,
+          PatchFilePath(AProjectRoot, AMutation.PatchFile), R.Nodes[k].Dep.IncludeGlobs,
+          R.Nodes[k].Dep.ExcludeGlobs) then
+          raise EManifestError.CreateFmt('the patch would become an input of "%s". '
+            + 'Move the patch outside its source or exclude it', [R.Nodes[k].Name]);
         RecheckPath := MakeTmpPath(PlanScratch,
           'preflight-' + R.Nodes[k].Name);
         StageLocalSourceTree(LivePath, RecheckPath, R.Nodes[k].Dep);
@@ -6877,6 +6882,9 @@ var
   Snapshot: TMemoryStream;
 begin
   Result := LoadManifestContext(APath, AMutation.Content, AMutation.ManifestHash);
+  { A remove or replacement may drop the very declaration which proves
+    that a redirected temporary root contains authored files. }
+  RequirePatchLayout(Result.ProjectRoot, Result.Manifest);
   LockPath := ResolveProjectPath(Result.ProjectRoot, LWPT.Core.LOCKFILE);
   AMutation.PatchFile := '';
   AMutation.PatchText := '';
@@ -6996,9 +7004,17 @@ begin
     raise EManifestError.Create('failed to retain patch rollback copy');
   if LongPathFileExists(ABackup) <> (AMutation.PriorPatchHash <> '') then
     raise EManifestError.CreateFmt(EditConflict, [APath]);
-  if not AtomicMoveFileIfUnchanged(Staged, APath, AMutation.PriorPatchHash,
-    Changed, AMutation.PriorPatchHash = '') then
-    raise EManifestError.CreateFmt('could not publish patch "%s", check for concurrent edits', [APath]);
+  if AMutation.PriorPatchHash <> '' then
+  begin
+    if ReplaceAuthoredPatch(Staged, APath, AMutation.PriorPatchHash, Changed) then Exit;
+  end
+  else if AtomicMoveFileIfUnchanged(Staged, APath, '', Changed, True) then Exit;
+  if Changed then
+  begin
+    AtomicDiscardRetainedPath(ABackup);
+    ABackup := '';
+  end;
+  raise EManifestError.CreateFmt('could not publish patch "%s", check for concurrent edits', [APath]);
 end;
 
 { Add, remove and update prune orphaned module trees and archives by

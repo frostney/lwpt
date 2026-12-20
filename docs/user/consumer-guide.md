@@ -447,8 +447,9 @@ parser = { source = "./vendor/parser", patch = "patches/parser.patch" }
 ```
 
 Review the diff, then commit the patch, `lwpt.toml`, `lwpt.lock`,
-`lwpt.cfg` and changed modules and archives together. Ignore `.lwpt/edits/`
-in older projects. A fresh checkout can compile the patched source before
+`lwpt.cfg`, changed modules and archives, and the
+[variant generation](build-system.md#platform-specific-units) referenced
+by the configuration. Ignore `.lwpt/edits/` in older projects. A fresh checkout can compile the patched source before
 installing anything. As with unpatched sources, a local path outside the
 project binds the lock to its absolute location.
 

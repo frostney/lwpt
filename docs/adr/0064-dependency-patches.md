@@ -64,6 +64,12 @@ patches and uncommitted edits in place for the project to keep or delete.
 The command name reserves `patch` for dispatch. Rename a run task with
 that name before upgrading. Only the declared text-diff subset is supported.
 Files and patch input are bounded to 16 MiB and 250,000 lines each.
+Repeated context can make relocation expensive. Each target has its
+own limit of four million line comparisons. Refresh the patch against
+current sources if matching exceeds that limit. An installed module
+must retain at least one file so version control can reproduce it.
+A patch destination inside a selected local package must be excluded
+by that package's filters.
 Renames are represented by removal and addition. File modes, empty-file
 creation or deletion, and arbitrary Git patch metadata are outside this
 format.

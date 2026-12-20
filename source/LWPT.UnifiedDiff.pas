@@ -16,6 +16,7 @@ uses
 const
   PATCH_MAX_BYTES = 16 * 1024 * 1024;
   PATCH_MAX_LINES = 250000;
+  PATCH_MAX_FILE_COMPARISONS = 4000000;
 
 type
   TLWPTPatchReader = class
@@ -279,6 +280,7 @@ begin
   if not Result then Exit;
   FName := '';
   FHunk := 0;
+  FComparisons := 0;
   Left := ReadPath('--- a/');
   Right := ReadPath('+++ b/');
   if ((Left = '') and (Right = ''))
@@ -375,7 +377,8 @@ var
     for K := 0 to AOld.Count - 1 do
     begin
       Inc(FComparisons);
-      if FComparisons > 4000000 then InvalidPatch('too many possible hunk locations');
+      if FComparisons > PATCH_MAX_FILE_COMPARISONS then
+        InvalidPatch('too many possible hunk locations in this file. Refresh the patch');
       if AOld[K] <> AInput[ACandidate + K] then Exit(False);
     end;
     Result := True;

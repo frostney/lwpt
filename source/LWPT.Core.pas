@@ -209,6 +209,10 @@ function  RenameExclusiveAt(AFrom: LongInt; AName: PChar; ATo: LongInt; ATarget:
 {$ENDIF}
 { Same-volume file or directory creation with no overwrite window. }
 function  AtomicCreatePath(const ASrc, ADst: string): Boolean;
+{ Replace a patch and check the bytes actually displaced by the rename.
+  Preserve a conflicting editor save even if it arrived during handoff. }
+function  ReplaceAuthoredPatch(const ASrc, ADst, AExpectedHash: string;
+  out AChanged: Boolean; const ARecovery: Boolean = False): Boolean;
 function  AtomicMoveDir(const ASrc, ADst: string): Boolean;
 { For an authored file, journal the hash of the proposed publication.
   Both live rollback and crash recovery preserve a later editor save. }
@@ -2103,11 +2107,13 @@ function SnapshotPathHash(const APath: string): string; forward;
 
 {$IFDEF UNIX}
 const
+  CurrentDirectoryFD = {$IFDEF DARWIN}-2{$ELSE}-100{$ENDIF};  { AT_FDCWD }
+  ExchangeFlag = 2;  { RENAME_SWAP on macOS, RENAME_EXCHANGE on Linux }
   { The destination must be absent at the instant of the rename. }
   {$IFDEF DARWIN}
   NoReplaceFlag = $00000004;  { RENAME_EXCL }
 
-function RenameExclusive(AFrom: cint; AName: PChar; ATo: cint; ATarget: PChar;
+function RenameWithFlags(AFrom: cint; AName: PChar; ATo: cint; ATarget: PChar;
   AFlags: cuint): cint; cdecl; external 'c' name 'renameatx_np';
   {$ELSE}
   NoReplaceFlag = 1;  { RENAME_NOREPLACE }
@@ -2115,7 +2121,7 @@ function RenameExclusive(AFrom: cint; AName: PChar; ATo: cint; ATarget: PChar;
   {$IF defined(LINUX) and (defined(CPUAARCH64) or defined(CPUX86_64))}
 { The arm64 cross sysroot predates the libc wrapper for renameat2. The
   FPC 3.2.2 Linux x86-64 syscall unit also predates its syscall constant. }
-function RenameExclusive(AFrom: cint; AName: PChar; ATo: cint; ATarget: PChar;
+function RenameWithFlags(AFrom: cint; AName: PChar; ATo: cint; ATarget: PChar;
   AFlags: cuint): cint;
 const
   {$IF declared(syscall_nr_renameat2)}
@@ -2128,25 +2134,21 @@ begin
     TSysParam(ATarget), AFlags);
 end;
   {$ELSE}
-function RenameExclusive(AFrom: cint; AName: PChar; ATo: cint; ATarget: PChar;
+function RenameWithFlags(AFrom: cint; AName: PChar; ATo: cint; ATarget: PChar;
   AFlags: cuint): cint; cdecl; external 'c' name 'renameat2';
   {$ENDIF}
   {$ENDIF}
 
 function RenameExclusiveAt(AFrom: LongInt; AName: PChar; ATo: LongInt; ATarget: PChar): Boolean;
 begin
-  Result := RenameExclusive(AFrom, AName, ATo, ATarget, NoReplaceFlag) = 0;
+  Result := RenameWithFlags(AFrom, AName, ATo, ATarget, NoReplaceFlag) = 0;
 end;
 {$ENDIF}
 
 function AtomicCreatePath(const ASrc, ADst: string): Boolean;
-{$IFDEF UNIX}
-const
-  CurrentDirectory = {$IFDEF DARWIN}-2{$ELSE}-100{$ENDIF};  { AT_FDCWD }
-{$ENDIF}
 begin
   {$IFDEF UNIX}
-  Result := RenameExclusiveAt(CurrentDirectory, PChar(ASrc), CurrentDirectory, PChar(ADst));
+  Result := RenameExclusiveAt(CurrentDirectoryFD, PChar(ASrc), CurrentDirectoryFD, PChar(ADst));
   {$ENDIF}
   {$IFDEF MSWINDOWS}
   Result := Windows.MoveFileExW(PWideChar(WindowsExtendedPath(ASrc)),
@@ -2392,6 +2394,7 @@ end;
 function RemovePublishedFile(const APath, APublished: string): Boolean;
 var
   Held: string;
+  Unchanged: Boolean;
 begin
   Held := MakeSiblingTmpPath(APath, 'rollback');
   {$IFDEF INSTALL_TESTING}
@@ -2400,16 +2403,75 @@ begin
   {$ENDIF}
   if not AtomicCreatePath(APath, Held) then Exit(not PathExists(APath));
   Result := False;
+  Unchanged := False;
   try
-    if SnapshotPathHash(Held) = APublished then
-      Result := LongPathDeleteFile(Held);
+    Unchanged := SnapshotPathHash(Held) = APublished;
+    {$IFDEF INSTALL_TESTING}
+    if TestSeamValue('FAIL_PATCH_ROLLBACK_DELETE') = '1' then Exit;
+    {$ENDIF}
+    if Unchanged then Result := LongPathDeleteFile(Held);
   finally
     if not Result then
     begin
-      Result := AtomicCreatePath(Held, APath);
-      if not Result then
-        WriteLn(StdErr, 'warning: concurrent edit retained at ', Held);
+      if AtomicCreatePath(Held, APath) then
+        { Restoring an editor save is success. Restoring a file we
+          could not delete must keep the journal available for repair. }
+        Result := not Unchanged
+      else WriteLn(StdErr, 'warning: concurrent edit retained at ', Held);
     end;
+  end;
+end;
+
+function ReplaceAuthoredPatch(const ASrc, ADst, AExpectedHash: string;
+  out AChanged: Boolean; const ARecovery: Boolean): Boolean;
+var
+  Stage, Displaced, Expected, Published: string;
+  Exchanged: Boolean;
+begin
+  Result := False;
+  Expected := FileDigestPrefix + AExpectedHash;
+  AChanged := SnapshotPathHash(ADst) <> Expected;
+  if AChanged then Exit;
+  Stage := MakeSiblingTmpPath(ADst, 'incoming');
+  Displaced := MakeSiblingTmpPath(ADst, 'saved');
+  if not CopyFileContent(ASrc, Stage) then Exit;
+  Exchanged := False;
+  try
+    Published := SnapshotPathHash(Stage);
+    if (Published <> SnapshotPathHash(ASrc)) or (Published = 'absent') then Exit;
+    {$IFDEF INSTALL_TESTING}
+    if (not ARecovery and (TestSeamValue('SAVE_DURING_PATCH') = 'replace'))
+       or (ARecovery and (TestSeamValue('SAVE_DURING_PATCH') = 'rollback')) then
+      AtomicWriteBytes(ADst, ExtractFileDir(ADst), TBytes.Create(68));
+    {$ENDIF}
+    {$IFDEF UNIX}
+    { The swapped-out path now contains the exact object we displaced. }
+    Displaced := Stage;
+    Exchanged := RenameWithFlags(CurrentDirectoryFD, PChar(Stage),
+      CurrentDirectoryFD, PChar(ADst), ExchangeFlag) = 0;
+    {$ENDIF}
+    {$IFDEF MSWINDOWS}
+    Exchanged := LWPTReplaceFileW(PWideChar(WindowsExtendedPath(ADst)),
+      PWideChar(WindowsExtendedPath(Stage)), PWideChar(WindowsExtendedPath(Displaced)),
+      0, nil, nil);
+    if not Exchanged and PathExists(Displaced) then
+      if not AtomicCreatePath(Displaced, ADst) then
+        WriteLn(StdErr, 'warning: retained displaced file at ', Displaced);
+    {$ENDIF}
+    if not Exchanged then Exit;
+    if SnapshotPathHash(Displaced) = Expected then
+    begin
+      if not LongPathDeleteFile(Displaced) then
+        WriteLn(StdErr, 'warning: previous patch retained at ', Displaced);
+      Exit(True);
+    end;
+    AChanged := True;
+    { A second editor may already own the destination. Restore the
+      displaced version exclusively or leave BOTH versions recoverable. }
+    if not RemovePublishedFile(ADst, Published) or not AtomicCreatePath(Displaced, ADst) then
+      WriteLn(StdErr, 'warning: concurrent edit retained at ', Displaced);
+  finally
+    if not Exchanged and LongPathFileExists(Stage) then LongPathDeleteFile(Stage);
   end;
 end;
 
@@ -2465,8 +2527,14 @@ begin
       if Result then AtomicDiscardRetainedPath(ABackupPath);
       Exit;
     end;
-    if not AtomicMoveFileIfUnchanged(ABackupPath, ADestination,
-      Copy(Published, Length(FileDigestPrefix) + 1, DigestHexLength), Changed)
+    if SameText(ExtractFileName(ADestination), MANIFEST_FILE) then
+    begin
+      if not AtomicMoveFileIfUnchanged(ABackupPath, ADestination,
+        Copy(Published, Length(FileDigestPrefix) + 1, DigestHexLength), Changed)
+        and not Changed then Exit;
+    end
+    else if not ReplaceAuthoredPatch(ABackupPath, ADestination,
+      Copy(Published, Length(FileDigestPrefix) + 1, DigestHexLength), Changed, True)
       and not Changed then Exit;
     AtomicDiscardRetainedPath(ABackupPath);
     Exit(True);

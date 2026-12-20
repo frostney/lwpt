@@ -631,7 +631,7 @@ begin
   end;
 
   ANewLine := TrimRight(Copy(ALine, 1, CloseBrace - 1));
-  if (ANewLine <> '') and (ANewLine[Length(ANewLine)] <> '{') then
+  if (ANewLine <> '') and not (ANewLine[Length(ANewLine)] in ['{', ',']) then
     ANewLine := ANewLine + ',';
   ANewLine := ANewLine + ' ' + AField + ' = "' + TomlEscape(ANewValue) + '" '
     + Copy(ALine, CloseBrace, MaxInt);

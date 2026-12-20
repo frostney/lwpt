@@ -60,7 +60,7 @@ end;
 
 { Only regular files beneath real directories. Validate before creating
   a parent, reading a file, removing anything or interpreting a hunk. }
-function PatchFilePath(const ARoot, ARelative: string): string;
+function TreeFilePath(const ARoot, ARelative: string; const ATarget: Boolean): string;
 var
   Parts: LWPT.Core.TStringArray;
   I: Integer;
@@ -75,17 +75,18 @@ var
   end;
 
 begin
-  if (ARelative = '') or LooksLikeAbsoluteArchivePath(ARelative)
+  if (ARelative = '') or (ATarget and (LooksLikeAbsoluteArchivePath(ARelative)
      or not IsStrictUTF8WithoutControls(ARelative) or (Length(ARelative) > 4096)
-     or (ArchivePathPlatformAlias(ARelative) <> '') then Invalid('expected a portable relative path');
+     or (ArchivePathPlatformAlias(ARelative) <> ''))) then Invalid('expected a portable relative path');
   Result := ExpandFileName(ARoot);
   if IsDirSymlinkOrJunction(Result) then Invalid('linked root');
   Parts := ARelative.Split(['/']);
   for I := 0 to High(Parts) do
   begin
     Part := Parts[I];
-    if (Part = '') or (Length(Part) > 255) or (Part[Length(Part)] in ['.', ' '])
-       or SameText(Part, '.git') or ReservedComponent(Part) then
+    if (Part = '') or (Part = '.') or (Part = '..') or (ATarget and
+       ((Length(Part) > 255) or (Part[Length(Part)] in ['.', ' '])
+        or SameText(Part, '.git') or ReservedComponent(Part))) then
       Invalid('unsafe path component');
     {$IFDEF MSWINDOWS}
     { Patch paths are UTF-8 on every platform. Filesystem operations
@@ -110,6 +111,11 @@ begin
   end;
   if not PathContains(ARoot, Result) or HasMultipleFileLinks(Result) then
     Invalid('expected an unlinked file inside its root');
+end;
+
+function PatchFilePath(const ARoot, ARelative: string): string;
+begin
+  Result := TreeFilePath(ARoot, ARelative, True);
 end;
 
 function ReadText(const APath: string): string;
@@ -240,12 +246,16 @@ begin
     begin
       Name := Files[I];
       if (I > 0) and (Files[I - 1] = Name) then Continue;
-      OldPath := PatchFilePath(AReference, Name);
-      NewPath := PatchFilePath(AEdited, Name);
+      { Entries came from the strict, link-free tree walk. A name
+        unsuitable for a portable patch can still be left unchanged. }
+      OldPath := TreeFilePath(AReference, Name, False);
+      NewPath := TreeFilePath(AEdited, Name, False);
       WasPresent := LongPathFileExists(OldPath);
       IsPresent := LongPathFileExists(NewPath);
       if WasPresent and IsPresent and (SHA256File(OldPath) = SHA256File(NewPath)) then
         Continue;
+      OldPath := PatchFilePath(AReference, Name);
+      NewPath := PatchFilePath(AEdited, Name);
       BeforeText := '';
       AfterText := '';
       if WasPresent then BeforeText := ReadText(OldPath);
@@ -270,6 +280,7 @@ var
   Reader: TLWPTPatchReader;
   Seen: TStringList;
   Path, Content: string;
+  Target: string;
 
   procedure RecordPreview;
   var
@@ -287,6 +298,7 @@ var
 
 begin
   if ADep.PatchFile = '' then Exit;
+  Target := '';
   try
     Reader := TLWPTPatchReader.Create(ADep.PatchText);
     try
@@ -295,6 +307,7 @@ begin
         Seen.Sorted := True;
         while Reader.NextFile do
         begin
+          Target := Reader.Name;
           Path := PatchFilePath(ATree, Reader.Name);
           { A text delta changes the selected source. It cannot replace
             the package's filtering policy or its dependency declarations. }
@@ -309,6 +322,7 @@ begin
               [Reader.Name]);
           if Reader.Addition then Content := ''
           else Content := ReadText(Path);
+          Target := '';
           Content := Reader.Apply(Content);
           RecordPreview;
           if Reader.Deletion then
@@ -323,6 +337,11 @@ begin
             AtomicWriteBytes(Path, ATmpRoot, PatchBytes(Content));
           end;
         end;
+        Seen.Clear;
+        CollectTreeEntries(ATree, Seen);
+        if Seen.Count = 0 then
+          raise EManifestError.Create('patch would leave an empty module. '
+            + 'Keep at least one file for a fresh checkout');
       finally
         Seen.Free;
       end;
@@ -331,8 +350,11 @@ begin
     end;
   except
     on E: Exception do
-      raise EManifestError.CreateFmt('dependency "%s", patch "%s": %s',
-        [ADep.Name, ADep.PatchFile, E.Message]);
+    begin
+      if Target <> '' then Target := 'target "' + Target + '" hunk 1: ';
+      raise EManifestError.CreateFmt('dependency "%s", patch "%s": %s%s',
+        [ADep.Name, ADep.PatchFile, Target, E.Message]);
+    end;
   end;
 end;
 
