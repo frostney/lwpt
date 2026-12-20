@@ -55,9 +55,9 @@ entry in the release checksums and checks the binary's version before adding
 it to `PATH`. Keep the action commit, the CLI release and any `testing`
 dependency in your manifest pinned independently. Choose a CLI that
 understands both the lockfile version and every manifest feature in use.
-For example, before adopting [development dependencies](#choose-who-needs-a-package),
-check for `--dev` in `lwpt add --help`. The example release predates that
-option. Run project commands in separate steps to see which operation failed.
+The example release supports [development dependencies](#choose-who-needs-a-package).
+With an older release, check for `--dev` in `lwpt add --help` first.
+Run project commands in separate steps to see which operation failed.
 
 On Windows, a job with Free Pascal 3.2.2 already installed can also set
 `windows-fpc-root` to its installation directory and `windows-target` to
@@ -358,7 +358,9 @@ exit 1, which can also mean the scan failed.
 {"schema":"lwpt.outdated","version":1,"packages":[]}
 ```
 
-The `packages` array follows manifest order. Each field below is a string.
+The `packages` array lists regular dependencies first, then development
+dependencies. Each section retains its declaration order. Each field
+below is a string.
 
 | Fields | Meaning |
 | --- | --- |

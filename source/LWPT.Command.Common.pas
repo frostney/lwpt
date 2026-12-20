@@ -44,9 +44,11 @@ type
     UnitViewKey, StandardInput: string;
   end;
 
+function ConfigureProjectSearch(var ARequest: TLWPTBuildRequest;
+  const AConfigurationFile: string; const ANative, APascalSource: Boolean): string;
 procedure ConfigurePascalSourceInputs(var ARequest: TLWPTBuildRequest;
   const AUnitPaths, AExtraArguments: array of string;
-  const AConfigurationFile: string);
+  const AConfigurationFile: string; const ANative: Boolean);
 function  CreatePascalCompilerProcess(const ASrcFile: string;
   const AUnitPaths, AExtraArguments: array of string; out AOutBin: string;
   out ARequest: TLWPTBuildRequest; const ABuildRoot: string;
@@ -107,6 +109,7 @@ uses
   BaseUnix,
   {$ENDIF}
   LWPT.CompilerDriver.FPC,
+  LWPT.CompilerOptions,
   LWPT.UnitView,
   LWPT.OutputRenderer,
   LWPT.ProcessRunner,
@@ -185,35 +188,58 @@ begin
     end;
 end;
 
+function ConfigureProjectSearch(var ARequest: TLWPTBuildRequest;
+  const AConfigurationFile: string; const ANative, APascalSource: Boolean): string;
+var
+  Content: string;
+  Lines: TStringList;
+begin
+  Result := '';
+  if (ANative or APascalSource) and (AConfigurationFile <> '') then
+  begin
+    Result := CaptureInputFile(GetCurrentDir, AConfigurationFile, Content);
+    if Result <> 'missing' then
+    begin
+      Lines := TStringList.Create;
+      try
+        Lines.Text := Content;
+        if ANative and GeneratedSearchPaths(Lines) then
+          RemoveGeneratedPaths(Lines, ARequest.Inputs.UnitPaths,
+            ARequest.Inputs.IncludePaths)
+        else if APascalSource and not HasConfigurationDirectives(Lines) then
+        begin
+          InlineSearchOrder(Lines);
+          AppendUnitDirsFromOptions(Lines, ARequest.Inputs.UnitPaths);
+          AppendUnitDirsFromOptions(Lines, ARequest.Inputs.IncludePaths);
+        end;
+      finally
+        Lines.Free;
+      end;
+    end;
+  end;
+  { Explicit environment paths are separate even when the project names
+    the same directory. They take priority over response-file options. }
+  AppendCompilerEnvironmentSearchPaths(ARequest.Inputs.UnitPaths,
+    ARequest.Inputs.IncludePaths);
+end;
+
 procedure ConfigurePascalSourceInputs(var ARequest: TLWPTBuildRequest;
   const AUnitPaths, AExtraArguments: array of string;
-  const AConfigurationFile: string);
+  const AConfigurationFile: string; const ANative: Boolean);
 var
-  ConfigurationUnitPaths: TStringArray;
-  i, UnitPathCount: Integer;
+  i: Integer;
 begin
-  SetLength(ConfigurationUnitPaths, 0);
-  AppendUnitDirsFromCfg(AConfigurationFile, ConfigurationUnitPaths);
-  UnitPathCount := Length(AUnitPaths) + Length(ConfigurationUnitPaths);
-  SetLength(ARequest.Inputs.UnitPaths, UnitPathCount);
-  SetLength(ARequest.Inputs.IncludePaths, UnitPathCount);
+  SetLength(ARequest.Inputs.UnitPaths, Length(AUnitPaths));
+  SetLength(ARequest.Inputs.IncludePaths, Length(AUnitPaths));
   for i := 0 to High(AUnitPaths) do
   begin
     ARequest.Inputs.UnitPaths[i] := AUnitPaths[i];
     ARequest.Inputs.IncludePaths[i] := AUnitPaths[i];
   end;
-  for i := 0 to High(ConfigurationUnitPaths) do
-  begin
-    ARequest.Inputs.UnitPaths[Length(AUnitPaths) + i] :=
-      ConfigurationUnitPaths[i];
-    ARequest.Inputs.IncludePaths[Length(AUnitPaths) + i] :=
-      ConfigurationUnitPaths[i];
-  end;
   SetLength(ARequest.Inputs.ExtraArguments, Length(AExtraArguments));
   for i := 0 to High(AExtraArguments) do
     ARequest.Inputs.ExtraArguments[i] := AExtraArguments[i];
-  AppendCompilerEnvironmentSearchPaths(ARequest.Inputs.UnitPaths,
-    ARequest.Inputs.IncludePaths);
+  ConfigureProjectSearch(ARequest, AConfigurationFile, ANative, True);
 end;
 
 function CreatePascalCompilerProcess(const ASrcFile: string;
@@ -260,7 +286,7 @@ begin
     ARequest := ADriver.CreateBuildRequest(ASrcFile, AOutBin);
     AOutBin := ARequest.Outputs.Artifact;
     ConfigurePascalSourceInputs(ARequest, AUnitPaths, AExtraArguments,
-      AConfigurationFile);
+      AConfigurationFile, ADriver.ConfigurationUnits = cuNative);
     ARequest.Outputs.ExecutableDirectory := BuildDir;
     ARequest.Outputs.UnitDirectory := BuildDir + '/units';
     ARequest.Outputs.ObjectDirectory := BuildDir + '/units';

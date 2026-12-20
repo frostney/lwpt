@@ -156,6 +156,66 @@ class LWPTUpdateWorkflowTests(unittest.TestCase):
                     self.assertFalse((root / "pending").exists())
                     self.assertFalse((root / "output").exists())
 
+    def test_update_stages_redirected_state_and_only_the_active_generation(self) -> None:
+        code = embedded_python(step_script(self.workflow, "Open or update pull request"))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            project = root / "project"
+            project.mkdir()
+            subprocess.run(["git", "init", "-q"], check=True, cwd=root)
+            manifest = project / "lwpt.toml"
+            manifest.write_text(
+                '[lwpt]\ncfg-file = "custom[1].cfg"\nmodules-dir = "vendor/modules"\n'
+                'archives-dir = "vendor/archives"\n'
+            )
+            old = project / "vendor/archives/old.tar.gz"
+            old.parent.mkdir(parents=True)
+            old.touch()
+            subprocess.run(["git", "add", "."], check=True, cwd=root)
+            old.unlink()
+            generation = ".lwpt/variants/" + "a" * 24
+            files = {
+                "custom[1].cfg": f"-Fu{generation}\n", "lwpt.lock": "version = 4\n",
+                "vendor/modules/dep/u.pas": "", generation + "/u.pas": "",
+            }
+            for name, data in {**files, "custom1.cfg": "", ".lwpt/variants/other/u.pas": "",
+                               ".lwpt/sessions/unrelated": ""}.items():
+                path = project / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(data)
+            verifier = root / "verify"
+            verifier.write_text(
+                '#!/bin/sh\nset -eu\ntest "$*" = "install --frozen"\n'
+                'test -f "../sibling"\ntest ! -f ".lwpt/sessions/unrelated"\n'
+                f'test -f "{generation}/u.pas"\n'
+            )
+            verifier.chmod(0o755)
+            (root / "sibling").touch()
+            subprocess.run(["git", "add", "sibling"], check=True, cwd=root)
+            env = dict(os.environ, LWPT_BIN=str(verifier))
+            subprocess.run(["python3", "-c", code], cwd=project, check=True, env=env)
+            staged = subprocess.check_output(
+                ["git", "ls-files"], cwd=project, text=True
+            ).splitlines()
+            self.assertEqual(sorted(["lwpt.toml", *files]), staged)
+
+    def test_update_rejects_unbounded_paths_before_staging(self) -> None:
+        code = embedded_python(step_script(self.workflow, "Open or update pull request"))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            (root / "lwpt.cfg").touch()
+            (root / "lwpt.lock").touch()
+            for key, path in [("modules-dir", "."), ("cfg-file", "../other.cfg"),
+                              ("archives-dir", "/tmp"), ("modules-dir", ".lwpt")]:
+                with self.subTest(key=key, path=path):
+                    (root / "lwpt.toml").write_text(f'[lwpt]\n{key} = "{path}"\n')
+                    run = subprocess.run(["python3", "-c", code], cwd=root,
+                                         capture_output=True, text=True)
+                    self.assertNotEqual(0, run.returncode)
+                    self.assertIn(f"project-relative {key}", run.stderr)
+                    self.assertEqual(b"", subprocess.check_output(["git", "ls-files"], cwd=root))
+
     def test_pr_body_keeps_release_markdown_literal_and_skips_non_github_hosts(self) -> None:
         code = embedded_python(step_script(self.workflow, "Build pull-request body"))
         packages = [

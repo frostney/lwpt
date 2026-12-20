@@ -37,11 +37,19 @@ using that same order. Keep the generated forwarding directory at the
 end of the response file so FPC reaches it first.
 
 For multiple paths, install writes a comment identifying response order
-and reverses the ordinary search lines. The compiler receives the file
-directly for a build. When a test expands that generated list into
-individual arguments, it restores the logical order, including any
-forwarding directory. Compiler input tracking uses the same distinction.
-Legacy lists keep their existing interpretation until the next install.
+and reverses the ordinary search lines. Build and test both pass the
+generated response file to FPC. Keep a root already supplied there off
+the command line, so an explicit path can override it. Other drivers
+that need individual paths restore the logical declaration order.
+
+FPC expands a wildcard inside a response file in a different order
+from a command-line wildcard. For installed forwarding units and
+dependency inspection, match the native response expansion on this
+filesystem. Use explicit directories to specify a portable priority.
+
+A legacy generated list with forwarding units uses the old declaration
+order. Recognize that format within its own file. When a hand-written
+response includes a generated file, each keeps its own ordering rules.
 Never reverse arbitrary compiler options or conditional directives.
 
 Rejecting duplicates would break projects that deliberately shadow a
@@ -62,7 +70,8 @@ The guarantee covers configured paths. FPC still has implicit search
 locations beside a program or including source. Keep competing files
 out of those locations and use a clean compiler output directory.
 Additional command-line paths, manually flattened options and custom
-configuration files can change the result.
+configuration files can change the result. Apply the same explicit
+options to each invocation when comparing results.
 
 The [unit-variant tests](../../tests/e2e/UnitVariants.E2E.Test.pas)
 compile both directory orders, check ordinary installed workspace

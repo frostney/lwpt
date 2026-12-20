@@ -473,11 +473,8 @@ begin
   Result := BaseName + '-' + Copy(Digest, 8, 12);
 end;
 
-{ Single home for "which directories does this compile search for unit
-  sources". Both the target-build flow (cfg passed to FPC unexpanded via
-  @file) and the test/script flow (cfg already expanded onto the parameter
-  list) feed the path-budget check through these two helpers, so the two
-  flows cannot silently diverge in how they extract -Fu directories. }
+{ Drivers that need individual directories and the install planner
+  extract -Fu directories from the same list of options. }
 procedure AppendUnitDirsFromOptions(const AOptions: TStrings;
   var ADirs: TStringArray);
 var

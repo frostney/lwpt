@@ -612,7 +612,8 @@ var
     Lines := TStringList.Create;
     try
       Lines.Text := AConfiguration;
-      if HasConfigurationDirectives(Lines) then
+      if HasConfigurationDirectives(Lines) or
+        ((FCompilerDriver.ConfigurationUnits = cuNative) and GeneratedSearchPaths(Lines)) then
         AddOption('@' + FCacheContext.ConfigurationPath)
       else
       begin

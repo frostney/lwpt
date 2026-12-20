@@ -553,7 +553,7 @@ inventory never touches the network.
 | **`tests/e2e/BuildRun.E2E.Test.pas`** | 6 tests in 1 suite | Runs one public executable with arguments and checks selection, streams, silent mode, child status and replacement during a hook. |
 | **`tests/e2e/Selection.E2E.Test.pas`** | 7 tests in 1 suite | Lists a project offline, checks text and versioned JSON, validates overlapping and invalid selectors, and distinguishes script names without exposing arguments. |
 | **`tests/e2e/Dependencies.E2E.Test.pas`** | 14 tests in 1 suite | Trace cycles, nested includes, external paths, variants, conditional branches, tests and standalone entries without invoking project tools. |
-| **`tests/e2e/UnitVariants.E2E.Test.pas`** | 11 tests in 1 suite | Checks duplicate unit and include priority through FPC, build, test and deps. Runs root and adjacent variants, changes and removes selected files across warm builds and tests, and compiles root, workspace and dependency units from a relocated checkout with FPC alone. |
+| **`tests/e2e/UnitVariants.E2E.Test.pas`** | 13 tests in 1 suite | Checks duplicate units, includes, overrides, wildcards and nested responses through FPC, build, test and deps. Runs root and adjacent variants, changes and removes selected files across warm builds and tests, and compiles root, workspace and dependency units from a relocated checkout with FPC alone. |
 | **`tests/e2e/Affected.E2E.Test.pas`** | 15 tests in 1 suite | Advisory selection, compiler readers, runtime tests, local revisions and fallback reasons. |
 | **`tests/e2e/UnitCache.E2E.Test.pas`** | 18 tests in 1 suite | Builds and runs a multi-unit project through the production CLI. Checks same-time implementation edits, interface and include changes, flags, compiler inputs, adjacent sources, different consumer graphs, cache bypasses, trace overflow and a single retry from empty units for build and test. |
 | **`tests/e2e/Watch.E2E.Test.pas`** | 20 tests in 1 suite | Exercises watch mode through pipes, including atomic edits, affected builds, test discovery, cancellation, publication and recovery. |
@@ -609,7 +609,7 @@ inventory never touches the network.
 <!-- lwpt:test-inventory-counts:begin -->
 | Files | Registered test cases |
 | ---: | --- |
-| **148** | **2530 Darwin / 2535 Linux / 2434 windows/x86 / 2435 windows/x86_64** |
+| **148** | **2532 Darwin / 2537 Linux / 2436 windows/x86 / 2437 windows/x86_64** |
 <!-- lwpt:test-inventory-counts:end -->
 
 ## TestingPascalLibrary self-test

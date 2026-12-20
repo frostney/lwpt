@@ -79,8 +79,16 @@ outdated --json`, exits without a branch when everything is current, and runs
 `lwpt update` when a `newer` or `major` entry exists. It accepts
 [`lwpt.outdated` version 1](../user/consumer-guide.md#check-for-newer-dependencies-in-automation)
 and legacy reports missing both version fields. Partial or unknown
-schemas stop the job before it can edit the manifest. Only `lwpt.toml`,
-`lwpt.lock`, `lwpt.cfg`, `.lwpt/modules/`, and `.lwpt/archives/` are staged.
+schemas stop the job before it can edit the manifest.
+
+The updater stages `lwpt.toml`, `lwpt.lock`, the compiler response file,
+its active `.lwpt/variants/` generation and the modules and archives
+directories. It respects `[lwpt]` overrides for `cfg-file`, `modules-dir`
+and `archives-dir`. Use dedicated project-relative paths without links
+or parent traversal. After staging, it exports the Git index to a new
+directory and runs `lwpt install --frozen` with an empty cache. A missing
+generation, ignored dependency file or unsupported layout stops publication.
+
 The fixed `lwpt/update-dependencies` branch is bot-owned and replaced with
 `--force-with-lease`; do not put manual commits on it.
 

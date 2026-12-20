@@ -239,7 +239,7 @@ begin
       end;
     if not Captured then
     begin
-      { A test expands the run's private, generated configuration inline. }
+      { A plain inline list has no captured response entry. }
       if CaptureInputFile(GetCurrentDir, ASource, Content) = 'missing' then Exit;
       Lines.Text := Content;
     end;

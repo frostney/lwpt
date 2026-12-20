@@ -84,8 +84,8 @@ function FindBuildEntryIndex(const AEntries: array of TLWPTBuildEntry;
   const AName: string): Integer;
 function ChooseBuild(const AManifestPath: string; const AManifest: TManifest;
   const AEntryNames: array of string; var ASelected: TLWPTBooleanArray): Integer;
-procedure ConfigureBuildInputs(var ARequest: TLWPTBuildRequest;
-  const AMan: TManifest; const T: TLWPTBuildEntry);
+function ConfigureBuildInputs(var ARequest: TLWPTBuildRequest;
+  const AMan: TManifest; const T: TLWPTBuildEntry; const ANative: Boolean): string;
 
 implementation
 
@@ -594,8 +594,8 @@ begin
   Result := BuildSessionPathKey(AEntryName);
 end;
 
-procedure ConfigureBuildInputs(var ARequest: TLWPTBuildRequest;
-  const AMan: TManifest; const T: TLWPTBuildEntry);
+function ConfigureBuildInputs(var ARequest: TLWPTBuildRequest;
+  const AMan: TManifest; const T: TLWPTBuildEntry; const ANative: Boolean): string;
 begin
   ARequest.Inputs.UnitPaths :=
     Copy(AMan.Units, 0, Length(AMan.Units));
@@ -603,8 +603,7 @@ begin
     Copy(AMan.Includes, 0, Length(AMan.Includes));
   ARequest.Inputs.ExtraArguments :=
     Copy(T.Flags, 0, Length(T.Flags));
-  AppendCompilerEnvironmentSearchPaths(ARequest.Inputs.UnitPaths,
-    ARequest.Inputs.IncludePaths);
+  Result := ConfigureProjectSearch(ARequest, ResolveCfgFile(AMan), ANative, False);
 end;
 
 function BuildEntryRequest(const AEntry: TLWPTBuildEntry;
@@ -898,7 +897,8 @@ begin
   SetLength(Request.Environment, 1);
   Request.Environment[0] := PROJECT_NAME + '_FPC_UNIT_PATHS='
     + GetEnvironmentVariable(PROJECT_NAME + '_FPC_UNIT_PATHS');
-  ConfigureBuildInputs(Request.BuildRequest, AMan, T);
+  Request.ConfigurationState := ConfigureBuildInputs(Request.BuildRequest, AMan, T,
+    ADriver.ConfigurationUnits = cuNative);
   SetLength(Request.WorkspacePaths, Length(AMan.Workspaces));
   for i := 0 to High(AMan.Workspaces) do
     Request.WorkspacePaths[i] := AMan.Workspaces[i].Path;
@@ -921,8 +921,9 @@ begin
       Capabilities.VersionIdentity;
     Request.BuildRequest.Compiler.BuildIdentity := Capabilities.BuildIdentity;
     InvocationOptions := BuildCompilerInvocationOptions(CfgPath, False);
-    Request.ConfigurationState := ConfigureBuildUnitPaths(ADriver.ConfigurationUnits,
-      Request.BuildRequest, InvocationOptions);
+    if ADriver.ConfigurationUnits <> cuNative then
+      Request.ConfigurationState := ConfigureBuildUnitPaths(ADriver.ConfigurationUnits,
+        Request.BuildRequest, InvocationOptions);
     CacheRequest := NeutralBuildCacheRequest(Request.BuildRequest, OutBin);
     Request.CompilerArguments := ADriver.InvocationArguments(
       ADriver.BuildArguments(CacheRequest, InvocationOptions));
