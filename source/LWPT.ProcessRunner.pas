@@ -82,6 +82,9 @@ uses
 
 const
   PROCESS_RUNNER_POLL_MILLISECONDS = 10;
+  {$IFDEF MSWINDOWS}
+  PROCESS_RUNNER_PIPE_BYTES = 64 * 1024;
+  {$ENDIF}
   PROCESS_RUNNER_DIRECT_CHILD_EXIT_MILLISECONDS = 1000;
   PROCESS_RUNNER_WRITER_EXIT_MILLISECONDS = 1000;
 
@@ -499,22 +502,29 @@ begin
   if FStarted then
     raise ELWPTProcessRunnerError.Create('process runner already started');
   FProcess.Options := [poUsePipes];
+  {$IFDEF MSWINDOWS}
+  { FPC defaults to 1 KiB pipes on Windows. Compiler traces routinely
+    exceed that, so allow the writer to get ahead by a full burst. }
+  if FProcess.PipeBufferSize < PROCESS_RUNNER_PIPE_BYTES then
+    FProcess.PipeBufferSize := PROCESS_RUNNER_PIPE_BYTES;
+  {$ENDIF}
   if not AOptions.SeparateStandardError then
     FProcess.Options := FProcess.Options + [poStderrToOutPut];
   FProcessTree.Execute;
   FStarted := True;
 end;
 
-procedure DrainPipe(const APipe: TInputPipeStream; var AOutput: string;
+function DrainPipe(const APipe: TInputPipeStream; var AOutput: string;
   const AMaximumBytes: QWord; var AExceeded: Boolean;
   const AOnOutputChunk: TLWPTProcessOutputHandler;
-  const AStandardError, ADiscardCapturedOutput: Boolean);
+  const AStandardError, ADiscardCapturedOutput: Boolean): Boolean;
 var
   Buffer: array[0..PROCESS_OUTPUT_BUFFER_SIZE - 1] of Byte;
   Chunk: RawByteString;
   Available, Count, ReadSize, RetainedCount: Integer;
   Remaining: QWord;
 begin
+  Result := False;
   { Drain a bounded snapshot so a child that emits faster than the parent can
     read cannot trap the runner inside this procedure before timeout/overflow
     handling gets a turn. Later bytes are consumed on the next poll. }
@@ -525,6 +535,7 @@ begin
     if Available < ReadSize then ReadSize := Available;
     Count := APipe.Read(Buffer[0], ReadSize);
     if Count <= 0 then Exit;
+    Result := True;
     Dec(Available, Count);
     if Assigned(AOnOutputChunk) then
     begin
@@ -659,7 +670,7 @@ var
   FailureMessage, TerminationFailure: string;
   StartedAt: QWord;
   StandardErrorExceeded, StandardOutputExceeded: Boolean;
-  CaptureFailed, TimedOut: Boolean;
+  CaptureFailed, ReadOutput, TimedOut: Boolean;
   WriterAbandoned: Boolean;
   Writer: TLWPTPipeWriter;
 
@@ -730,13 +741,14 @@ begin
       while ManagedProcessRunning(FProcess) do
       begin
         if FailureMessage <> '' then Break;
-        DrainPipe(FProcess.Output, AStandardOutput,
+        ReadOutput := DrainPipe(FProcess.Output, AStandardOutput,
           AOptions.MaximumStandardOutputBytes, StandardOutputExceeded,
           AOptions.OnOutputChunk, False, AOptions.DiscardCapturedOutput);
         if AOptions.SeparateStandardError then
-          DrainPipe(FProcess.Stderr, AStandardError,
+          if DrainPipe(FProcess.Stderr, AStandardError,
             AOptions.MaximumStandardErrorBytes, StandardErrorExceeded,
-            AOptions.OnOutputChunk, True, AOptions.DiscardCapturedOutput);
+            AOptions.OnOutputChunk, True, AOptions.DiscardCapturedOutput) then
+            ReadOutput := True;
         CheckCaptureLimits;
         if FailureMessage <> '' then Break;
         if (AOptions.TimeoutMilliseconds > 0)
@@ -746,7 +758,9 @@ begin
           TimedOut := True;
           Break;
         end;
-        Sleep(PROCESS_RUNNER_POLL_MILLISECONDS);
+        { Only idle polls need a delay. Recheck both pipes and deadlines
+          between bounded reads even if the child is continuously writing. }
+        if not ReadOutput then Sleep(PROCESS_RUNNER_POLL_MILLISECONDS);
       end;
       if TimedOut or (FailureMessage <> '') then
       begin
