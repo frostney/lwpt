@@ -453,10 +453,8 @@ begin
   Expect<Boolean>(Pos('2 of 2 file(s) formatted', R.Stdout) > 0).ToBe(True);
   Expect<Boolean>((Pos('formatted: other.pas', R.Stdout) > 0)
     and (Pos('formatted: top.pas', R.Stdout) > Pos('formatted: other.pas', R.Stdout))).ToBe(True);
-  Expect<Boolean>(Pos('formatted: top.pas', Copy(R.Stdout,
-    Pos('formatted: top.pas', R.Stdout) + 1, MaxInt)) = 0).ToBe(True);
-  Expect<Boolean>(Pos('formatted: other.pas', Copy(R.Stdout,
-    Pos('formatted: other.pas', R.Stdout) + 1, MaxInt)) = 0).ToBe(True);
+  Expect<Integer>(CountOccurrences(R.Stdout, 'formatted: top.pas')).ToBe(1);
+  Expect<Integer>(CountOccurrences(R.Stdout, 'formatted: other.pas')).ToBe(1);
   Expect<Boolean>(ReadBinaryFile(First) <> Original).ToBe(True);
   Expect<Boolean>(ReadBinaryFile(Second) <> Original).ToBe(True);
   Expect<string>(ReadBinaryFile(Third)).ToBe(Original);
@@ -472,11 +470,6 @@ begin
   R := RunLwpt(['format', '--check'], Dir);
   Expect<Integer>(R.ExitCode).ToBe(0);
 end;
-
-{$IFDEF MSWINDOWS}
-function CreateFileAlias(ANew, AExisting: PWideChar; AReserved: Pointer): LongBool;
-  stdcall; external 'kernel32' name 'CreateHardLinkW';
-{$ENDIF}
 
 procedure TCLIOptionsE2E.TestFormatSelectorBoundaries;
 var
@@ -510,7 +503,8 @@ begin
   ProtectedPath := Dir + '/.' + Stem + '/vendored.pas';
   WriteTextFile(Dir + '/' + Stem + '.toml',
     '[package]'#10'name = "scope"'#10'version = "1.0.0"'#10
-    + 'units = ["src", ".' + Stem + '"]'#10'[format]'#10
+    + 'units = ["src", "' + StringReplace(Dir, '\', '/', [rfReplaceAll]) + '/src/.", "'
+    + StringReplace(Dir, '\', '/', [rfReplaceAll]) + '/./.' + Stem + '"]'#10'[format]'#10
     + 'include = ["src/**"]'#10
     + 'exclude = ["src/omitted.pas"]'#10);
   WriteTextFile(First, UnformattedProgram);
@@ -523,13 +517,7 @@ begin
   Reject('src/link.pas');
   Expect<Boolean>(DeleteFile(Dir + '/src/link.pas')).ToBe(True);
   {$ENDIF}
-  {$IFDEF UNIX}
-  if FpLink(PChar(ProtectedPath), PChar(Dir + '/src/alias.pas')) <> 0 then
-  {$ELSE}
-  if not CreateFileAlias(PWideChar(UnicodeString(Dir + '/src/alias.pas')),
-    PWideChar(UnicodeString(ProtectedPath)), nil) then
-  {$ENDIF}
-    Fail('could not create a hard link');
+  MakeHardLink(ProtectedPath, Dir + '/src/alias.pas');
   Reject('src/alias.pas');
   Expect<Boolean>(DeleteFile(Dir + '/src/alias.pas')).ToBe(True);
   CreateDirectoryAlias(Dir + '/extra', Dir + '/src/linked');
@@ -563,7 +551,33 @@ begin
     if R.ExitCode <> 0 then Fail(R.Stderr);
     Expect<Boolean>(ReadBinaryFile(Dir + '/src/one\two.pas') <> Original).ToBe(True);
     Expect<string>(ReadBinaryFile(Dir + '/src/one/two.pas')).ToBe(Original);
+    WriteTextFile(Dir + '/src/a\..\file.pas', UnformattedProgram);
+    R := RunLwpt(['format', 'src/a\..\file.pas'], Dir);
+    if R.ExitCode <> 0 then Fail(R.Stderr);
+    Expect<Boolean>(ReadBinaryFile(Dir + '/src/a\..\file.pas') <> Original).ToBe(True);
+    WriteTextFile(Dir + '/src/one\two.pas', UnformattedProgram);
+    WriteTextFile(Dir + '/' + Stem + '.toml',
+      '[package]'#10'name = "scope"'#10'version = "1.0.0"'#10
+      + 'units = ["src"]'#10'[format]'#10'include = ["src/**"]'#10
+      + 'exclude = [''src/one\two.pas'']'#10);
+    R := RunLwpt(['format', 'src/one\two.pas'], Dir);
+    Expect<Boolean>(R.ExitCode <> 0).ToBe(True);
+    Expect<string>(ReadBinaryFile(Dir + '/src/one\two.pas')).ToBe(Original);
+    Expect<string>(ReadBinaryFile(Dir + '/src/one/two.pas')).ToBe(Original);
+    R := RunLwpt(['format', 'src/one/two.pas'], Dir);
+    if R.ExitCode <> 0 then Fail(R.Stderr);
+    Expect<Boolean>(ReadBinaryFile(Dir + '/src/one/two.pas') <> Original).ToBe(True);
+    WriteTextFile(Dir + '/src/one/two.pas', UnformattedProgram);
+    WriteTextFile(Dir + '/' + Stem + '.toml',
+      '[package]'#10'name = "scope"'#10'version = "1.0.0"'#10
+      + 'units = ["src"]'#10'[format]'#10'include = ["src/**"]'#10);
+    Expect<Boolean>(DeleteFile(Dir + '/src/one\two.pas')).ToBe(True);
+    Expect<Integer>(FpSymlink(PChar('absent'), PChar(Dir + '/src/one\two.pas'))).ToBe(0);
+    R := RunLwpt(['format', 'src/one\two.pas'], Dir);
+    Expect<Boolean>(R.ExitCode <> 0).ToBe(True);
+    Expect<string>(ReadBinaryFile(Dir + '/src/one/two.pas')).ToBe(Original);
   finally
+    DeleteFile(Dir + '/src/a\..\file.pas');
     DeleteFile(Dir + '/src/one\two.pas');
   end;
   {$ENDIF}

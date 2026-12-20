@@ -175,8 +175,10 @@ First LWPT resolves the full scope below. Each selector must match at least
 one file in that scope. Directories include eligible descendants at any depth.
 A directory selector does not make a non-recursive unit root recursive.
 Use `*` and `?` within a path segment and `**` for any number of directories.
-Matching is case-sensitive. On Unix an existing name with a literal backslash\ntakes precedence over treating it as a separator. Overlapping selectors visit each file once in
-the usual order. With no selectors the formatter visits the entire scope.
+Matching is case-sensitive. On Unix an existing name with a literal backslash
+takes precedence over treating it as a separator. Overlapping selectors visit
+each file once in the usual order. With no selectors the formatter visits the
+entire scope.
 
 An empty selector, an absolute path, a `..` segment, a symbolic or hard link or a
 selector with no eligible matches stops the command before any rewrite.

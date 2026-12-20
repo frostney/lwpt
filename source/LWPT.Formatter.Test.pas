@@ -183,6 +183,7 @@ type
   public
     procedure SetupTests; override;
     procedure TestSeededToolkitStateIsExcludedByDefault;
+    procedure TestNativeSelectorDirectory;
     procedure TestExplicitIncludeOverridesDefaultExclusion;
     procedure TestExplicitExcludeStillWinsOverInclude;
     procedure TestExplicitIncludeMatchIsCaseSensitive;
@@ -3444,6 +3445,61 @@ begin
   SetCurrentDir(FOrigDir);
 end;
 
+procedure TLWPTFormatToolkitStateDefault.TestNativeSelectorDirectory;
+var
+  Selectors: TStringList;
+  Child, Sibling, Original: string;
+  {$IFDEF MSWINDOWS}
+  AnsiPage, FilePage, RTLPage: TSystemCodePage;
+  {$ENDIF}
+begin
+  Selectors := TStringList.Create;
+  {$IFDEF MSWINDOWS}
+  AnsiPage := DefaultSystemCodePage;
+  FilePage := DefaultFileSystemCodePage;
+  RTLPage := DefaultRTLFileSystemCodePage;
+  {$ENDIF}
+  try
+    {$IFDEF MSWINDOWS}
+    SetMultiByteConversionCodePage(CP_UTF8);
+    SetMultiByteFileSystemCodePage(CP_UTF8);
+    SetMultiByteRTLFileSystemCodePage(CP_UTF8);
+    {$ENDIF}
+    { U+8868 ends with byte $5c on CP932. Losing the directory
+      separator turns the child path into the sibling. }
+    Child := 'encoded/'#$E8#$A1#$A8'/data.pas';
+    Sibling := 'encoded/'#$E8#$A1#$A8'data.pas';
+    WriteTextFile('./encoded.toml', '[package]'#10'name = "encoded"'#10
+      + 'version = "0.0.0"'#10'[format]'#10'include = ["encoded/**"]'#10);
+    Original := ReadBinaryFile('session-source/NeedsFormat.pas');
+    WriteTextFile(Child, Original);
+    WriteTextFile(Sibling, Original);
+    Original := ReadBinaryFile(Child);
+    {$IFDEF MSWINDOWS}
+    SetMultiByteConversionCodePage(932);
+    SetMultiByteFileSystemCodePage(932);
+    SetMultiByteRTLFileSystemCodePage(932);
+    {$ENDIF}
+    Selectors.Add('encoded/*/data.pas');
+    Expect<Integer>(CmdFormat('encoded.toml', False, Selectors)).ToBe(0);
+    {$IFDEF MSWINDOWS}
+    Expect<Integer>(DefaultSystemCodePage).ToBe(932);
+    SetMultiByteConversionCodePage(CP_UTF8);
+    SetMultiByteFileSystemCodePage(CP_UTF8);
+    SetMultiByteRTLFileSystemCodePage(CP_UTF8);
+    {$ENDIF}
+    Expect<Boolean>(ReadBinaryFile(Child) <> Original).ToBe(True);
+    Expect<string>(ReadBinaryFile(Sibling)).ToBe(Original);
+  finally
+    {$IFDEF MSWINDOWS}
+    SetMultiByteRTLFileSystemCodePage(RTLPage);
+    SetMultiByteFileSystemCodePage(FilePage);
+    SetMultiByteConversionCodePage(AnsiPage);
+    {$ENDIF}
+    Selectors.Free;
+  end;
+end;
+
 procedure TLWPTFormatToolkitStateDefault.TestSeededToolkitStateIsExcludedByDefault;
 begin
   Expect<Integer>(CmdFormat('default.toml', True)).ToBe(0);
@@ -3493,6 +3549,8 @@ end;
 
 procedure TLWPTFormatToolkitStateDefault.SetupTests;
 begin
+  Test('selected children keep their full multi-byte directory name',
+    TestNativeSelectorDirectory);
   Test('units-seeded .lwpt source is excluded by default',
     TestSeededToolkitStateIsExcludedByDefault);
   Test('explicit include overrides the .lwpt default exclusion',

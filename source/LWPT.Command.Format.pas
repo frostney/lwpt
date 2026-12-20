@@ -23,6 +23,9 @@ uses
   {$ENDIF}
   SysUtils,
 
+  {$IFDEF MSWINDOWS}
+  LWPT.WatchState,
+  {$ENDIF}
   LWPT.BuildSession,
   LWPT.Core,
   LWPT.Formatter,
@@ -131,6 +134,40 @@ begin
     ASegments.Add(Copy(APattern, Start, MaxInt));
 end;
 
+{ Expand authored roots once. FPC's ExpandFileName treats backslashes
+  as separators even on Unix. Keep the native bytes when normalizing
+  those paths, including absolute spellings containing '.' and '..'. }
+function FormatPath(const APath: string): string;
+{$IFDEF UNIX}
+var
+  Part: string;
+begin
+  if (APath = '') or (Pos('\', APath) = 0) then Exit(ExpandFileName(APath));
+  if APath[1] = '/' then Result := '' else Result := GetCurrentDir;
+  if Result = '/' then Result := '';
+  for Part in APath.Split(['/']) do
+    if (Part <> '') and (Part <> '.') then
+    begin
+      if Part = '..' then
+        Result := Copy(Result, 1, LastDelimiter('/', Result) - 1)
+      else
+        Result := Result + '/' + Part;
+    end;
+  if Result = '' then Result := '/';
+end;
+{$ELSE}
+begin
+  Result := ExpandFileName(APath);
+end;
+{$ENDIF}
+
+function FormatDirectory(const ADir: string): string;
+begin
+  Result := ADir;
+  if (Result <> '') and (Result[Length(Result)] <> PathDelim) then
+    Result := Result + PathDelim;
+end;
+
 { FindFirst in FPC 3.2.2 drops the part of a Unix name before the last
   backslash. Preserve raw names in the inventory used by selectors. }
 function FormatEntries(const ADir: string; const AFollowLinks: Boolean): TLWPTDirectoryEntries;
@@ -147,7 +184,7 @@ begin
   Dir := FpOpenDir(PChar(ADir));
   if Dir = nil then Exit;
   try
-    Base := IncludeTrailingPathDelimiter(ADir);
+    Base := FormatDirectory(ADir);
     repeat
       Entry := FpReadDir(Dir^);
       if Entry = nil then Break;
@@ -179,11 +216,7 @@ var
   Base: string;
 begin
   if not DirectoryExists(ADir) then Exit;
-  { Expand only manifest roots. ExpandFileName would turn a backslash
-    inside a discovered Unix name into a directory boundary. }
-  Base := ADir;
-  if (Base = '') or (Base[1] <> PathDelim) then Base := ExpandFileName(Base);
-  if Base[Length(Base)] <> PathDelim then Base := Base + PathDelim;
+  Base := FormatDirectory(ADir);
   for Entry in FormatEntries(Base, AFollowLinks) do
     if not IsHiddenName(Entry.Name) and ((Entry.Attr and faDirectory) = 0)
        and IsFormattableExt(Entry.Name) then
@@ -221,7 +254,7 @@ begin
     { A leading dot opts into hidden entries for this segment only. }
     if IsHiddenName(Entry.Name) and not IsHiddenName(Seg) then Continue;
     if not Recursive and not MatchSegment(Seg, Entry.Name) then Continue;
-    EntryPath := IncludeTrailingPathDelimiter(ABase) + Entry.Name;
+    EntryPath := FormatDirectory(ABase) + Entry.Name;
     if (Entry.Attr and faDirectory) = 0 then
     begin
       if Last and not Recursive and IsFormattableExt(Entry.Name) then
@@ -260,10 +293,11 @@ begin
 
   if not PatternHasGlobChars(Cleaned) then
   begin
+    Cleaned := FormatPath(Cleaned);
     if FileExists(Cleaned) then
     begin
       if IsFormattableExt(Cleaned) then
-        AList.Add(ExpandFileName(Cleaned));
+        AList.Add(Cleaned);
     end
     else if DirectoryExists(Cleaned) then
       CollectFormattableInDir(Cleaned, AList, AFollowLinks)
@@ -295,7 +329,7 @@ begin
   end;
 end;
 
-function CmdFormat(const AManifestPath: string; ACheckOnly: Boolean;
+function FormatProject(const AManifestPath: string; ACheckOnly: Boolean;
   const ASelectors: TStrings): Integer;
 var
   Man : TManifest;
@@ -309,7 +343,7 @@ var
   procedure AddProtectedRoot(const ADir: string);
   begin
     if ADir = '' then Exit;
-    ProtectedRoots.Add(IncludeTrailingPathDelimiter(ExpandFileName(ADir)));
+    ProtectedRoots.Add(FormatDirectory(FormatPath(ADir)));
   end;
 
   function IsToolkitStatePath(const AAbsPath: string): Boolean;
@@ -348,7 +382,7 @@ begin
 
     { Seed: [package].units (non-recursive — see ADR-0007). }
     for i := 0 to High(Man.Units) do
-      CollectFormattableInDir(Man.Units[i], Files, not Focused);
+      CollectFormattableInDir(FormatPath(Man.Units[i]), Files, not Focused);
 
     { Add: [format].include. Keep the resolved set separately because
       explicit includes override the default toolkit-state exclusion. }
@@ -359,7 +393,7 @@ begin
     { Fallback: both sources empty → walk cwd non-recursively. Lets
       single-file scripts work without manifest ceremony. }
     if (Length(Man.Units) = 0) and (Length(Man.FormatIncludes) = 0) then
-      CollectFormattableInDir('.', Files, not Focused);
+      CollectFormattableInDir(FormatPath('.'), Files, not Focused);
 
     { Subtract: [format].exclude. Same expansion rules as include. }
     for i := 0 to High(Man.FormatExcludes) do
@@ -379,7 +413,7 @@ begin
     AddProtectedRoot(BuildSessionsProjectRoot(Path,
       ResolveBuildSessionsRoot(Path, ResolveSessionsDir(Man),
         GetCurrentDir)));
-    ProtectedCfgFile := ExpandFileName(ResolveCfgFile(Man));
+    ProtectedCfgFile := FormatPath(ResolveCfgFile(Man));
 
     for i := 0 to Files.Count - 1 do
     begin
@@ -466,5 +500,48 @@ begin
     ProtectedRoots.Free;
   end;
 end;
+
+function CmdFormat(const AManifestPath: string; ACheckOnly: Boolean;
+  const ASelectors: TStrings): Integer;
+{$IFDEF MSWINDOWS}
+var
+  AnsiPage, FilePage, RTLPage: TSystemCodePage;
+  Manifest: UnicodeString;
+  Selectors: array of UnicodeString;
+  Choices: TStringList;
+  I: Integer;
+begin
+  if (ASelectors = nil) or (ASelectors.Count = 0) then
+    Exit(FormatProject(AManifestPath, ACheckOnly, ASelectors));
+  { Keep discovery, comparison and file access in the same encoding.
+    A DBCS directory name can end in a backslash byte in the native
+    code page. Convert the caller's arguments before changing pages. }
+  Manifest := UnicodeString(AManifestPath);
+  SetLength(Selectors, ASelectors.Count);
+  for I := 0 to High(Selectors) do Selectors[I] := UnicodeString(ASelectors[I]);
+  Choices := TStringList.Create;
+  LockWatchEncoding;
+  AnsiPage := DefaultSystemCodePage;
+  FilePage := DefaultFileSystemCodePage;
+  RTLPage := DefaultRTLFileSystemCodePage;
+  try
+    SetMultiByteConversionCodePage(CP_UTF8);
+    SetMultiByteFileSystemCodePage(CP_UTF8);
+    SetMultiByteRTLFileSystemCodePage(CP_UTF8);
+    for I := 0 to High(Selectors) do Choices.Add(string(Selectors[I]));
+    Result := FormatProject(string(Manifest), ACheckOnly, Choices);
+  finally
+    SetMultiByteRTLFileSystemCodePage(RTLPage);
+    SetMultiByteFileSystemCodePage(FilePage);
+    SetMultiByteConversionCodePage(AnsiPage);
+    UnlockWatchEncoding;
+    Choices.Free;
+  end;
+end;
+{$ELSE}
+begin
+  Result := FormatProject(AManifestPath, ACheckOnly, ASelectors);
+end;
+{$ENDIF}
 
 end.

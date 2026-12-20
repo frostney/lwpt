@@ -43,14 +43,27 @@ begin
 end;
 {$ENDIF}
 
-function SelectorPath(const ACommand, AValue: string): string;
+function SelectorPath(const ACommand, ARoot, AValue: string;
+  out ADirectoryOnly: Boolean): string;
 var
   Path, Part: string;
   I, First: Integer;
+  {$IFDEF UNIX}
+  Info: BaseUnix.Stat;
+  {$ENDIF}
 begin
   if AValue = '' then
     raise ELWPTError.Create(ACommand + ' selector must not be empty');
-  Path := CanonicalPathGlob(MatchBytes(AValue));
+  Path := MatchBytes(AValue);
+  {$IFDEF UNIX}
+  { Check the directory entry itself, including dangling links, before
+    accepting portable separator spelling. Validate the chosen components. }
+  if (Pos('\', Path) = 0) or (Path[1] = '/')
+     or (FpLStat(IncludeTrailingPathDelimiter(ARoot) + Path, Info) <> 0) then
+  {$ENDIF}
+    Path := CanonicalPathGlob(Path);
+  ADirectoryOnly := (Path[Length(Path)] = '/')
+    or ((Length(Path) >= 2) and (Copy(Path, Length(Path) - 1, 2) = '/.'));
   Result := '';
   First := 1;
   for I := 1 to Length(Path) + 1 do
@@ -69,6 +82,23 @@ begin
   if Result = '' then Result := '.';
 end;
 
+function InSourceRoot(const ARoot, AFile: string): Boolean;
+{$IFDEF UNIX}
+var
+  Prefix: string;
+begin
+  { Inventory paths are already absolute and normalized. Re-expansion
+    here could interpret a backslash in a Unix basename as a slash. }
+  Prefix := IncludeTrailingPathDelimiter(ARoot);
+  Result := (Copy(AFile, 1, Length(Prefix)) = Prefix)
+    and (Pos('/../', AFile + '/') = 0);
+end;
+{$ELSE}
+begin
+  Result := PathContains(ARoot, AFile);
+end;
+{$ENDIF}
+
 function IsLocalSource(const ARoot, AFile: string): Boolean;
 var
   Current, Relative: string;
@@ -80,7 +110,7 @@ begin
   {$IFDEF UNIX}
   if (FpLStat(AFile, Info) <> 0) or not FpS_ISREG(Info.st_mode) then Exit(False);
   {$ENDIF}
-  if not PathContains(ARoot, AFile) or not LongPathFileExists(AFile)
+  if not InSourceRoot(ARoot, AFile) or not LongPathFileExists(AFile)
      or IsDirSymlinkOrJunction(AFile) or HasMultipleFileLinks(AFile) then Exit(False);
   Relative := ProjectRelativePath(ARoot, AFile);
   for I := 1 to Length(Relative) do
@@ -98,40 +128,21 @@ var
   Names: array of string;
   Selected: array of Boolean;
   I, J, Count: Integer;
-  Pattern, Value, Bytes: string;
-  {$IFDEF UNIX}
-  Literal: string;
-  {$ENDIF}
+  Pattern, Value: string;
   Glob, DirectoryOnly, Matched, AnyMatch: Boolean;
 begin
   if (ASelectors = nil) or (ASelectors.Count = 0) then Exit;
   SetLength(Names, AFiles.Count);
   SetLength(Selected, AFiles.Count);
   for J := 0 to AFiles.Count - 1 do
-    if PathContains(ARoot, AFiles[J]) then
+    if InSourceRoot(ARoot, AFiles[J]) then
       Names[J] := MatchBytes(ProjectRelativePath(ARoot, AFiles[J]));
 
   for I := 0 to ASelectors.Count - 1 do
   begin
     Value := ASelectors[I];
-    Pattern := SelectorPath(ACommand, Value);
-    Bytes := MatchBytes(Value);
-    {$IFDEF UNIX}
-    { A name copied from a Unix checkout wins over interpreting its
-      backslashes as portable separators, even when that name is excluded. }
-    if Pos('\', Value) <> 0 then
-    begin
-      Literal := Value;
-      while Copy(Literal, 1, 2) = './' do Delete(Literal, 1, 2);
-      if FileExists(IncludeTrailingPathDelimiter(ARoot) + Literal)
-         or DirectoryExists(IncludeTrailingPathDelimiter(ARoot) + Literal) then
-        Pattern := ExcludeTrailingPathDelimiter(Literal);
-    end;
-    {$ENDIF}
+    Pattern := SelectorPath(ACommand, ARoot, Value, DirectoryOnly);
     Glob := (Pos('*', Pattern) > 0) or (Pos('?', Pattern) > 0);
-    DirectoryOnly := (Bytes[Length(Bytes)] in ['/', '\'])
-      or ((Length(Bytes) >= 2) and (Bytes[Length(Bytes)] = '.')
-          and (Bytes[Length(Bytes) - 1] in ['/', '\']));
     AnyMatch := False;
     for J := 0 to High(Names) do
     begin
