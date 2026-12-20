@@ -1238,6 +1238,7 @@ var
       FUnitPaths, FCompilerArguments, Binary, BuildRequest, FBuildRoot,
       FCompilerDriver, FRunConfigurationPath, @CompilerInput);
     PublicationRequest.UnitViewKey := CompilerInput.UnitViewKey;
+    PublicationRequest.ProjectSearch := CompilerInput.ProjectSearch;
     PublicationRequest.CheckUnitView := True;
     PublicationRequest.UnitViewSearchesRoot := FCompilerDriver.SearchesProjectRoot;
     NeutralRequest := BuildRequest;

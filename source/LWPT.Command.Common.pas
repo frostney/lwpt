@@ -42,14 +42,15 @@ type
   PLWPTCompilerInput = ^TLWPTCompilerInput;
   TLWPTCompilerInput = record
     UnitViewKey, StandardInput: string;
+    ProjectSearch: TLWPTProjectSearchState;
   end;
 
 function ConfigureProjectSearch(var ARequest: TLWPTBuildRequest;
   const AConfigurationFile: string; const ADriver: TLWPTCompilerDriver;
-  const APascalSource: Boolean): string;
-procedure ConfigurePascalSourceInputs(var ARequest: TLWPTBuildRequest;
+  const APascalSource: Boolean): TLWPTProjectSearchState;
+function ConfigurePascalSourceInputs(var ARequest: TLWPTBuildRequest;
   const AUnitPaths, AExtraArguments: array of string;
-  const AConfigurationFile: string; const ADriver: TLWPTCompilerDriver);
+  const AConfigurationFile: string; const ADriver: TLWPTCompilerDriver): TLWPTProjectSearchState;
 function  CreatePascalCompilerProcess(const ASrcFile: string;
   const AUnitPaths, AExtraArguments: array of string; out AOutBin: string;
   out ARequest: TLWPTBuildRequest; const ABuildRoot: string;
@@ -191,44 +192,37 @@ end;
 
 function ConfigureProjectSearch(var ARequest: TLWPTBuildRequest;
   const AConfigurationFile: string; const ADriver: TLWPTCompilerDriver;
-  const APascalSource: Boolean): string;
+  const APascalSource: Boolean): TLWPTProjectSearchState;
 var
   Content: string;
   Lines: TStringList;
   FPC, Directives: Boolean;
 
-  procedure CollectGeneratedIncludes;
+  function IncludedOptions: string;
   var
     Arguments: TStringArray;
+    Options: TLWPTCompilerInvocationOptions;
     Files: TLWPTOptionFiles;
-    Search: TLWPTCompilerSearch;
-    Response: TLWPTConfiguration;
-    Line: string;
-    I: Integer;
   begin
-    { Reuse the compiler's conditional and #CFGDIR lookup model. A
-      generated response in an inactive branch supplies no paths. }
-    SetLength(Arguments, 1 + Length(ARequest.Inputs.ExtraArguments));
-    Arguments[0] := '@' + AConfigurationFile;
-    for I := 0 to High(ARequest.Inputs.ExtraArguments) do
-      Arguments[I + 1] := ARequest.Inputs.ExtraArguments[I];
-    Arguments := ADriver.InvocationArguments(Arguments);
+    { Include release defines, profile arguments and user flags through
+      the same translation that describes the actual operation. }
+    if APascalSource then Options := PascalSourceCompilerInvocationOptions(AConfigurationFile)
+    else Options := BuildCompilerInvocationOptions(AConfigurationFile, False);
+    Arguments := ADriver.InvocationArguments(TLWPTFPCCompilerDriver(ADriver).InputArguments(
+      ARequest, Options));
     Files := CaptureCompilerOptions(GetCurrentDir, Arguments, ARequest);
-    Search := CompilerSearch(ARequest, Arguments, Files);
-    Lines.Clear;
-    for Response in Search.Configurations do
-      if Response.Name = AConfigurationFile then
-        for Line in Response.GeneratedPaths do Lines.Add(Line);
+    Result := GeneratedOptions(CompilerSearch(ARequest, Arguments, Files),
+      AConfigurationFile);
   end;
 begin
-  Result := '';
+  Result := Default(TLWPTProjectSearchState);
   { External drivers also use cuNative, but their request protocol
     passes no FPC response file. Keep every serialized root for them. }
   FPC := ADriver is TLWPTFPCCompilerDriver;
   if (FPC or APascalSource) and (AConfigurationFile <> '') then
   begin
-    Result := CaptureInputFile(GetCurrentDir, AConfigurationFile, Content);
-    if Result <> 'missing' then
+    Result.FileState := CaptureInputFile(GetCurrentDir, AConfigurationFile, Content);
+    if Result.FileState <> 'missing' then
     begin
       Lines := TStringList.Create;
       try
@@ -236,7 +230,12 @@ begin
         Directives := HasConfigurationDirectives(Lines);
         if FPC and (GeneratedSearchPaths(Lines) or Directives) then
         begin
-          if Directives then CollectGeneratedIncludes;
+          if Directives then
+          begin
+            Result.CheckIncludes := True;
+            Result.GeneratedOptions := IncludedOptions;
+            Lines.Text := Result.GeneratedOptions;
+          end;
           RemoveGeneratedPaths(Lines, ARequest.Inputs.UnitPaths,
             ARequest.Inputs.IncludePaths);
         end
@@ -257,9 +256,9 @@ begin
     ARequest.Inputs.IncludePaths);
 end;
 
-procedure ConfigurePascalSourceInputs(var ARequest: TLWPTBuildRequest;
+function ConfigurePascalSourceInputs(var ARequest: TLWPTBuildRequest;
   const AUnitPaths, AExtraArguments: array of string;
-  const AConfigurationFile: string; const ADriver: TLWPTCompilerDriver);
+  const AConfigurationFile: string; const ADriver: TLWPTCompilerDriver): TLWPTProjectSearchState;
 var
   i: Integer;
 begin
@@ -273,7 +272,7 @@ begin
   SetLength(ARequest.Inputs.ExtraArguments, Length(AExtraArguments));
   for i := 0 to High(AExtraArguments) do
     ARequest.Inputs.ExtraArguments[i] := AExtraArguments[i];
-  ConfigureProjectSearch(ARequest, AConfigurationFile, ADriver, True);
+  Result := ConfigureProjectSearch(ARequest, AConfigurationFile, ADriver, True);
 end;
 
 function CreatePascalCompilerProcess(const ASrcFile: string;
@@ -284,6 +283,7 @@ function CreatePascalCompilerProcess(const ASrcFile: string;
 var
   Invocation: TLWPTBuildRequest;
   View: TLWPTUnitView;
+  ProjectSearch: TLWPTProjectSearchState;
   Options: TLWPTCompilerInvocationOptions;
   Directory: string;
   Arguments: LWPT.Core.TStringArray;
@@ -319,7 +319,7 @@ begin
     { Describe the compilation before the selected driver adapts it. }
     ARequest := ADriver.CreateBuildRequest(ASrcFile, AOutBin);
     AOutBin := ARequest.Outputs.Artifact;
-    ConfigurePascalSourceInputs(ARequest, AUnitPaths, AExtraArguments,
+    ProjectSearch := ConfigurePascalSourceInputs(ARequest, AUnitPaths, AExtraArguments,
       AConfigurationFile, ADriver);
     ARequest.Outputs.ExecutableDirectory := BuildDir;
     ARequest.Outputs.UnitDirectory := BuildDir + '/units';
@@ -340,6 +340,7 @@ begin
     if AInput <> nil then
     begin
       AInput^.UnitViewKey := View.Key;
+      AInput^.ProjectSearch := ProjectSearch;
       AInput^.StandardInput := ADriver.BuildStandardInput(Invocation);
     end;
     if (View.Key <> '') or View.HasInstalledView then

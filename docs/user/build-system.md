@@ -133,7 +133,9 @@ Pasting its lines onto the command line changes the search order.
 An explicit `-Fu` or `-Fi` option, including a path in `LWPT_FPC_UNIT_PATHS`,
 can override the generated list. Keep overrides consistent across build
 and test. A wildcard follows FPC's filesystem enumeration, which can
-vary across checkouts. List directories separately to pin their order.
+vary across checkouts. In a response file, a wildcard skips directories
+FPC has already seen. Avoid overlapping wildcards and explicit roots.
+List each directory separately to pin the order.
 [Refresh older files](./consumer-guide.md#restore-the-compiler-search-paths)
 when changing CLI versions.
 

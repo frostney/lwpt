@@ -1855,7 +1855,8 @@ begin
     Declared := nil;
     AppendUnitDirsFromOptions(SL, Declared);
     for i := 0 to High(Declared) do
-      AppendUnitDirectory(Paths, ResolveProjectPath(AProjectRoot, Declared[i]), True);
+      Declared[i] := ResolveProjectPath(AProjectRoot, Declared[i]);
+    AppendResponseDirectories(Paths, Declared);
     { Select winners in manifest order. FPC must see the same winners
       after prepending paths, with the live variant dispatch path last. }
     WriteSearchOrder(SL);

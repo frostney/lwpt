@@ -186,8 +186,8 @@ begin
   Search := CompilerSearch(Request, Arguments, Files);
   Expect<Boolean>(Pos('i386-win32.cfg', Search.DynamicUnit) > 0).ToBe(True);
 
-  { The identical inventory in opposite FPC expansion orders must
-    produce different inputs to the executable and publication keys. }
+  { Bind native enumeration order independently of argument spelling.
+    FPC reverses the matches for a response, but not the CLI. }
   WriteTextFile(Root + 'dirs/left/u/Provider.pas', 'unit Provider;');
   WriteTextFile(Root + 'dirs/right/u/Provider.pas', 'unit Provider;');
   Arguments[0] := '-Fu' + Root + 'dirs/*/u';
@@ -209,9 +209,26 @@ begin
       + ProjectRelativePath(GetCurrentDir, ExpandFileName(InlineSearch.UnitPaths[I])));
     Expect<string>(InlineSearch.ExpandedSearch[I + 2]).ToBe('wildcard:-Fi'
       + ProjectRelativePath(GetCurrentDir, ExpandFileName(InlineSearch.IncludePaths[I])));
-    Expect<string>(InlineSearch.ExpandedSearch[I]).ToBe(Search.ExpandedSearch[3 - I]);
-    Expect<string>(InlineSearch.ExpandedSearch[I + 2]).ToBe(Search.ExpandedSearch[1 - I]);
+    Expect<string>(InlineSearch.ExpandedSearch[I]).ToBe(Search.ExpandedSearch[I]);
+    Expect<string>(InlineSearch.ExpandedSearch[I + 2]).ToBe(Search.ExpandedSearch[I + 2]);
   end;
+  { A symbol supplied by an external profile may activate paths which
+    were absent from the advisory unit view. }
+  WriteTextFile(Cfg, '#IFDEF EXTERNAL_SYMBOL'#10'-Fu' + Root + 'dirs/*/u'#10'#ENDIF'#10);
+  Files := CaptureCompilerOptions(GetCurrentDir, Arguments, Request);
+  Search := CompilerSearch(Request, Arguments, Files);
+  Expect<Integer>(Length(Search.UnitPaths)).ToBe(0);
+  Expect<Integer>(Length(Search.ExpandedSearch)).ToBe(2);
+  for I := 0 to 1 do
+    Expect<string>(Search.ExpandedSearch[I]).ToBe(InlineSearch.ExpandedSearch[I]);
+  Request.Target.Architecture := 'x86_64';
+  WriteTextFile(Cfg, '#IFDEF CPU64'#10'-Fu' + Root + 'dirs/*/u'#10'#ENDIF'#10);
+  Files := CaptureCompilerOptions(GetCurrentDir, Arguments, Request);
+  Search := CompilerSearch(Request, Arguments, Files);
+  Expect<Integer>(Length(Search.UnitPaths)).ToBe(2);
+  Expect<Integer>(Length(Search.ExpandedSearch)).ToBe(2);
+  for I := 0 to 1 do
+    Expect<string>(Search.UnitPaths[I]).ToBe(InlineSearch.UnitPaths[1 - I]);
 end;
 
 procedure TUnitVariantTests.TestAdapterDirectories;

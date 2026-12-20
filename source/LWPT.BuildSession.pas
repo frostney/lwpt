@@ -35,11 +35,16 @@ const
   COMPILER_PATH_LIMIT = 255;
 
 type
+  TLWPTProjectSearchState = record
+    FileState, GeneratedOptions: string;
+    CheckIncludes: Boolean;
+  end;
   TLWPTBuildPublicationRequest = record
     BuildRequest: TLWPTBuildRequest;
     CompilerExecutable: string;
     CompilerArguments: TStringArray;
-    UnitViewKey, ConfigurationState: string;
+    UnitViewKey: string;
+    ProjectSearch: TLWPTProjectSearchState;
     CheckUnitView, UnitViewSearchesRoot, ConfiguredCompiler: Boolean;
     ManifestContentHash: string;
     PublicOutput: string;
@@ -1393,7 +1398,7 @@ function CaptureCompilerOptions(const AProjectRoot: string;
 begin
   Result := Default(TLWPTOptionFiles);
   InspectCompilerArguments(AProjectRoot, AArguments, Result.Directories, Result.Names,
-    Result.States, Result.Unbounded, @Result.Contents, @ARequest);
+    Result.States, Result.Unbounded, @Result.Contents, @ARequest, @Result.PotentialOptions);
 end;
 
 procedure AppendCompilerArgumentInputs(const AProjectRoot: string;
@@ -1856,6 +1861,12 @@ begin
     begin
       View := ResolveUnitView(ARequest.BuildRequest, ARequest.UnitViewSearchesRoot,
         ARequest.CompilerArguments, OptionFiles);
+      { A nested response can change after project roots are filtered
+        and before the first compiler fingerprint. Check that decision
+        against the same option bytes as the live unit view. }
+      if ARequest.ProjectSearch.CheckIncludes and
+        (GeneratedOptions(View.Search, ACfgPath) <> ARequest.ProjectSearch.GeneratedOptions) then
+        raise ELWPTError.Create('generated search paths changed during compilation. Retry the command');
       if View.Key <> ARequest.UnitViewKey then
         raise ELWPTError.Create('unit selection changed during compilation. Retry the command');
       { Directory reads below are deduplicated across -Fo, -Fl, -Fu and
@@ -1889,7 +1900,7 @@ begin
         'manifest changed after it was parsed');
     AddField(Fields, 'manifest', ManifestFingerprint);
     State := PathFingerprint(AProjectRoot, ACfgPath, EmptyPaths, Digests);
-    if (ARequest.ConfigurationState <> '') and (ARequest.ConfigurationState <> State) then
+    if (ARequest.ProjectSearch.FileState <> '') and (ARequest.ProjectSearch.FileState <> State) then
       raise ELWPTError.Create('unit configuration changed during compilation. Retry the command');
     AddField(Fields, 'cfg', State);
     AddField(Fields, 'lock',

@@ -390,6 +390,15 @@ begin
   Exercise;
   Put(FName + '.cfg', '#INCLUDE provider.cfg'#10);
   Exercise;
+  { Release mode supplies a define through the driver, outside flags. }
+  Put(FName + '.cfg', '#IFDEF PRODUCTION'#10'#INCLUDE provider.cfg'#10'#ENDIF'#10);
+  Succeed(['build', '--mode', 'release']);
+  RunApp('build/app', '56');
+  Put(FName + '.toml', PackageHeader + 'units = ["one", "two"]'#10
+    + '[build]'#10'app = { source = "src/main.pas", output = "build/app" }'#10);
+  Put(FName + '.cfg', '-Fione'#10'#IFNDEF PRODUCTION'#10'#INCLUDE provider.cfg'#10'#ENDIF'#10);
+  Succeed(['build', '--mode', 'release']);
+  RunApp('build/app', '13');
 end;
 
 procedure TVariants.TestWildcardOrder;
@@ -438,6 +447,38 @@ begin
     '-B', '-FEobj', '-FUobj', 'src/main.pas'], Output) <> 0 then Fail(Output);
   RunApp('obj/main', Winner);
   Build(Winner);
+
+  { FPC has already read the explicit root when it reaches the star.
+    It skips that directory, so the other provider now wins. }
+  Put(FName + '.toml', PackageHeader + 'units = ["providers/*/units", "'
+    + ExcludeTrailingPathDelimiter(Selected) + '"]'#10
+    + '[build]'#10'app = { source = "src/main.pas", output = "build/app" }'#10);
+  if Winner = '31' then
+  begin
+    Winner := '42';
+    Selected := 'providers/two/units/';
+  end
+  else
+  begin
+    Winner := '31';
+    Selected := 'providers/one/units/';
+  end;
+  Succeed(['install', '--offline']);
+  Succeed(['install', '--frozen']);
+  if RunChildCommand(FRoot, TestCompilerExecutable, ['@' + FName + '.cfg',
+    '-B', '-FEobj', '-FUobj', 'src/main.pas'], Output) <> 0 then Fail(Output);
+  RunApp('obj/main', Winner);
+  Build(Winner);
+  Put('tests/Wildcard.Test.pas', 'program Verify; uses Provider; {$I choice.inc} '
+    + 'begin if (Value <> ' + Winner[1] + ') or (Choice <> ' + Winner[2] + ') then Halt(1) end.');
+  Succeed(['test', 'tests/Wildcard.Test.pas']);
+  for Target in Targets do
+  begin
+    Run := RunLwpt(['deps', Target, '--json'], FRoot, [FCache]);
+    if Run.ExitCode <> 0 then Fail(Run.Stderr);
+    if (Pos('"' + Selected + 'Provider.' + Qualifier + '.pas"', Run.Stdout) = 0)
+      or (Pos('"' + Selected + 'choice.inc"', Run.Stdout) = 0) then Fail(Run.Stdout);
+  end;
 end;
 
 procedure TVariants.TestWorkspaceOrder;

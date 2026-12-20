@@ -13,6 +13,7 @@ uses
   SysUtils,
 
   LWPT.BuildRequest,
+  LWPT.BuildSession,
   LWPT.CompilerDriver,
   LWPT.CompilerRegistry,
   LWPT.Core,
@@ -86,14 +87,14 @@ function FindBuildEntryIndex(const AEntries: array of TLWPTBuildEntry;
 function ChooseBuild(const AManifestPath: string; const AManifest: TManifest;
   const AEntryNames: array of string; var ASelected: TLWPTBooleanArray): Integer;
 function ConfigureBuildInputs(var ARequest: TLWPTBuildRequest;
-  const AMan: TManifest; const T: TLWPTBuildEntry; const ADriver: TLWPTCompilerDriver): string;
+  const AMan: TManifest; const T: TLWPTBuildEntry;
+  const ADriver: TLWPTCompilerDriver): TLWPTProjectSearchState;
 
 implementation
 
 uses
   LWPT.Analysis.Pascal,
   LWPT.BuildCache,
-  LWPT.BuildSession,
   LWPT.Command.Common,
   LWPT.Command.Selection,
   LWPT.CompilerDriver.FPC,
@@ -595,7 +596,8 @@ begin
 end;
 
 function ConfigureBuildInputs(var ARequest: TLWPTBuildRequest;
-  const AMan: TManifest; const T: TLWPTBuildEntry; const ADriver: TLWPTCompilerDriver): string;
+  const AMan: TManifest; const T: TLWPTBuildEntry;
+  const ADriver: TLWPTCompilerDriver): TLWPTProjectSearchState;
 begin
   ARequest.Inputs.UnitPaths :=
     Copy(AMan.Units, 0, Length(AMan.Units));
@@ -897,7 +899,7 @@ begin
   SetLength(Request.Environment, 1);
   Request.Environment[0] := PROJECT_NAME + '_FPC_UNIT_PATHS='
     + GetEnvironmentVariable(PROJECT_NAME + '_FPC_UNIT_PATHS');
-  Request.ConfigurationState := ConfigureBuildInputs(Request.BuildRequest, AMan, T, ADriver);
+  Request.ProjectSearch := ConfigureBuildInputs(Request.BuildRequest, AMan, T, ADriver);
   SetLength(Request.WorkspacePaths, Length(AMan.Workspaces));
   for i := 0 to High(AMan.Workspaces) do
     Request.WorkspacePaths[i] := AMan.Workspaces[i].Path;
@@ -921,7 +923,7 @@ begin
     Request.BuildRequest.Compiler.BuildIdentity := Capabilities.BuildIdentity;
     InvocationOptions := BuildCompilerInvocationOptions(CfgPath, False);
     if ADriver.ConfigurationUnits <> cuNative then
-      Request.ConfigurationState := ConfigureBuildUnitPaths(ADriver.ConfigurationUnits,
+      Request.ProjectSearch.FileState := ConfigureBuildUnitPaths(ADriver.ConfigurationUnits,
         Request.BuildRequest, InvocationOptions);
     CacheRequest := NeutralBuildCacheRequest(Request.BuildRequest, OutBin);
     Request.CompilerArguments := ADriver.InvocationArguments(

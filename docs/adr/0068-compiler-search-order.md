@@ -45,12 +45,19 @@ that need individual paths restore the logical declaration order.
 FPC expands a wildcard inside a response file in a different order
 from a command-line wildcard. For installed forwarding units and
 dependency inspection, match the native response expansion on this
-filesystem. Use explicit directories to specify a portable priority.
+filesystem. When a wildcard reaches a directory already listed by an
+earlier response line, FPC skips that match. A repeated literal path
+moves back to the front. Capture the enumeration order for each
+potential wildcard, including ones guarded by compiler-defined symbols.
+Use explicit directories to specify a portable priority.
 
 A legacy generated list with forwarding units uses the old declaration
 order. Recognize that format within its own file. When a hand-written
 response includes a generated file, each keeps its own ordering rules.
 Never reverse arbitrary compiler options or conditional directives.
+Use the driver's defines when following includes. Before publishing,
+verify the generated paths used to remove duplicate manifest options
+against the current active configuration.
 
 Rejecting duplicates would break projects that deliberately shadow a
 package unit. Changing the manifest convention would reverse the existing
