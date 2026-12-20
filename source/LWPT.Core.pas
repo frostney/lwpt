@@ -467,6 +467,8 @@ function  IsTreeDigest(const AValue: string): Boolean;
 { Strict UTF-8: no overlong forms, no surrogates, nothing above U+10FFFF, no
   NUL. }
 function  IsWellFormedTreePath(const APath: RawByteString): Boolean;
+{ Width of a non-ASCII UTF-8 sequence, or zero for an invalid lead or sequence. }
+function  UTF8CharacterLength(const AValue: string; const AIndex: Integer): Integer;
 { Printable ASCII kept, every other byte as \xHH. }
 function  EscapeTreePath(const APath: RawByteString): string;
 { Strict UTF-16 to UTF-8: an unpaired surrogate fails, it is never replaced

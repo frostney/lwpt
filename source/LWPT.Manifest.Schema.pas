@@ -35,6 +35,7 @@ type
     mssToolkit,
     mssFormat,
     mssAnalysis,
+    mssLint,
     mssHealth,
     mssHealthPath,
     mssDuplication,
@@ -106,8 +107,12 @@ type
     msfFormatInclude,
     msfFormatExclude,
     msfFormatSortUses,
+    msfFormatGroupUses,
     msfAnalysisInclude,
     msfAnalysisExclude,
+    msfLintRuleSets,
+    msfLintInherit,
+    msfLintSeverity,
     msfHealthPaths,
     msfHealthRoutineCyclomatic,
     msfHealthRoutineCognitive,
@@ -304,13 +309,18 @@ const
     (Path: '[format]'; TopLevelNames: 'format'; Shape: 'table';
       Scope: mscAllManifests;
       InvalidPolicy: mipIgnoreAsAbsent; UnknownKeyPolicy: mukIgnore;
-      FirstField: msfFormatInclude; LastField: msfFormatSortUses;
+      FirstField: msfFormatInclude; LastField: msfFormatGroupUses;
       Description: 'Formatter scope and uses-clause policy.'),
     (Path: '[analysis]'; TopLevelNames: 'analysis'; Shape: 'table';
       Scope: mscAllManifests;
       InvalidPolicy: mipError; UnknownKeyPolicy: mukIgnore;
       FirstField: msfAnalysisInclude; LastField: msfAnalysisExclude;
       Description: 'Shared Pascal analysis source scope.'),
+    (Path: '[lint]'; TopLevelNames: 'lint'; Shape: 'table';
+      Scope: mscRootOnly;
+      InvalidPolicy: mipError; UnknownKeyPolicy: mukError;
+      FirstField: msfLintRuleSets; LastField: msfLintSeverity;
+      Description: 'Explicit interpreted lint rules and workspace policy.'),
     (Path: '[health]'; TopLevelNames: 'health'; Shape: 'table';
       Scope: mscAllManifests;
       InvalidPolicy: mipError; UnknownKeyPolicy: mukError;
@@ -598,9 +608,13 @@ const
       InvalidPolicy: mipSkipInvalidItems; NonEmpty: False;
       Description: 'Formatter-scope subtraction.'),
     (Name: 'sort-uses'; ValueKind: mvkBoolean; Requirement: mrOptional;
-      DefaultValue: 'false'; Scope: mscAllManifests;
+      DefaultValue: 'same as group-uses, otherwise false'; Scope: mscAllManifests;
       InvalidPolicy: mipError; NonEmpty: False;
-      Description: 'Opt in to regrouping and sorting uncommented uses clauses. This can change program behavior.'),
+      Description: 'Alphabetise eligible uses clauses within each group. Changing unit order can change program behavior.'),
+    (Name: 'group-uses'; ValueKind: mvkBoolean; Requirement: mrOptional;
+      DefaultValue: 'same as sort-uses, otherwise false'; Scope: mscAllManifests;
+      InvalidPolicy: mipError; NonEmpty: False;
+      Description: 'Group platform, compiler library, package and project units. Comments or directives preserve order.'),
     (Name: 'include'; ValueKind: mvkStringArray; Requirement: mrOptional;
       DefaultValue: 'empty'; Scope: mscAllManifests;
       InvalidPolicy: mipError; NonEmpty: False;
@@ -609,6 +623,18 @@ const
       DefaultValue: 'empty'; Scope: mscAllManifests;
       InvalidPolicy: mipError; NonEmpty: False;
       Description: 'Analysis-scope subtraction.'),
+    (Name: 'rulesets'; ValueKind: mvkStringArray; Requirement: mrOptional;
+      DefaultValue: 'empty'; Scope: mscRootOnly;
+      InvalidPolicy: mipError; NonEmpty: True;
+      Description: 'Local ruleset paths or builtin:recommended. No implicit rules.'),
+    (Name: 'inherit'; ValueKind: mvkBoolean; Requirement: mrOptional;
+      DefaultValue: 'true'; Scope: mscRootOnly;
+      InvalidPolicy: mipError; NonEmpty: False;
+      Description: 'Apply root lint policy to this workspace.'),
+    (Name: 'severity'; ValueKind: mvkTable; Requirement: mrOptional;
+      DefaultValue: 'empty'; Scope: mscRootOnly;
+      InvalidPolicy: mipError; NonEmpty: False;
+      Description: 'Map quoted ruleset.rule identifiers to info, warning, error or off.'),
     (Name: 'paths'; ValueKind: mvkTable; Requirement: mrOptional;
       DefaultValue: 'unset'; Scope: mscAllManifests;
       InvalidPolicy: mipError; NonEmpty: False;
@@ -682,9 +708,9 @@ const
       NonEmpty: False; Description: 'Retired; use command and args.')
   );
 
-  RESERVED_TASK_NAMES: array[0..27] of string = (
+  RESERVED_TASK_NAMES: array[0..28] of string = (
     'install', 'add', 'patch', 'remove', 'outdated', 'update', 'build', 'deps', 'affected', 'format',
-    'test', 'repair', 'init', 'run', 'agents', 'health', 'duplication',
+    'test', 'repair', 'init', 'run', 'agents', 'health', 'duplication', 'lint',
     'package', 'dependencies', 'dev-dependencies', 'sources', 'workspaces', 'version',
     PROGRAM_NAME, 'analysis', 'compiler', 'generated', 'registries');
 
@@ -1017,6 +1043,12 @@ begin
 
   Node := ValidateSectionNode(ARoot, 'analysis', mssAnalysis, AIsRoot);
   ValidateTableFields(Node, mssAnalysis, 'analysis', AIsRoot);
+  Node := ValidateSectionNode(ARoot, 'lint', mssLint, AIsRoot);
+  if TomlIsTable(Node) and (TomlGet(Node, 'command') <> nil) then
+    raise EManifestError.Create(
+      'section [lint] shadows the built-in subcommand. Rename the section to [lint-task] '
+      + 'and use [lint] for lint rules.');
+  ValidateTableFields(Node, mssLint, 'lint', AIsRoot);
   Node := ValidateSectionNode(ARoot, 'health', mssHealth, AIsRoot);
   ValidateTableFields(Node, mssHealth, 'health', AIsRoot);
   ValidatePathPolicies(Node, mssHealthPath, 'health', AIsRoot);

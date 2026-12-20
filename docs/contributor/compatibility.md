@@ -93,8 +93,9 @@ as failure unless you handle that command's documented result.
 
 - Successful checks return 0. `format --check` and `agents --check` return
   1 for drift. `outdated` returns 1 for a non-current dependency. Health
-  and duplication return 1 for a failed threshold. An error can also
-  return 1. Require a valid report before interpreting a threshold.
+  and duplication return 1 for a failed threshold. Lint returns 1 for
+  error findings. An error can also return 1. Check the report for
+  diagnostics before interpreting a threshold or findings.
 - `test` reports the aggregate outcome. Use job records for child exit
   codes. `run` and a successful `build <entry> --run` that launches the
   program can return its exit code. A launch failure is a command error.
@@ -112,7 +113,7 @@ as failure unless you handle that command's documented result.
 | [`outdated --json`](../user/consumer-guide.md#check-for-newer-dependencies-in-automation) | `lwpt.outdated` 1 |
 | [`deps --json`](../user/build-system.md#trace-units-and-includes) | `lwpt.deps` 1 |
 | [`affected --json`](../user/build-system.md#inspect-the-impact-of-a-change) | `lwpt.affected` 1 |
-| `health --json`, [`duplication --json`](./tooling.md#duplication-analysis) | `lwpt.analysis`, `schemaVersion` 1 and separate `command.schemaVersion` 1 for each payload |
+| `health --json`, [`lint --json`](../user/lint.md#run-in-ci-and-debug-a-failure), [`duplication --json`](./tooling.md#duplication-analysis) | `lwpt.analysis`, `schemaVersion` 1 and separate `command.schemaVersion` 1 for each payload |
 
 `affected` distinguishes compiler inputs from the work a developer should
 run. The response is advisory. With `runtimeCoverage` set to `unknown`,

@@ -106,12 +106,13 @@ if [ -n "${instantfpc_bin}" ]; then
 fi
 
 fpc_unit_paths=""
+# fcl-passrc supplies the in-process parser for lint.
 # fcl-json: InstallScript.E2E.Test uses fpjson. fcl-net stays for its RTL
 # consumers. openssl is retained only so a future unit that needs it still
 # resolves: per ADR-0033 no Windows source uses OpenSSL; both TLS directions
 # are native SChannel. Units come from the requested target only: a unit
 # directory of the other Windows target would silently mix architectures.
-for unit_dir in rtl rtl-objpas rtl-generics rtl-extra fcl-base fcl-process fcl-net fcl-json openssl paszlib hash; do
+for unit_dir in rtl rtl-objpas rtl-generics rtl-extra fcl-base fcl-passrc fcl-process fcl-net fcl-json openssl paszlib hash; do
   unit_path="${install_root}/units/${target}/${unit_dir}"
   if [ ! -d "${unit_path}" ]; then
     echo "::error::FPC ${target} setup completed without ${unit_path}"

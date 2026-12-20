@@ -20,6 +20,7 @@ lwpt affected  explain compiler readers and suggested targets   --changed src/ma
 lwpt build app --run -- --port 8080    build and run one host executable
 lwpt build app --watch       rebuild the selected graph after a save
 lwpt format    format identifiers and whitespace   [--check]
+lwpt lint      run configured Pascal rules   [selector...] [--json]
 lwpt duplication report manifest-scoped Pascal token clones   [--json]
 lwpt test      discover, compile and run *.Test.pas files   [--jobs N] [--bail N]
 lwpt test --watch            run the selection again after a save
@@ -254,7 +255,8 @@ prefix = "APP"   # generates APP_VERSION, APP_BUILD_DATE
 # cfg-file     = "lwpt.cfg"
 
 [format]
-# Keep authored uses order. Set true to restore grouping and sorting.
+# Keep authored uses order. Set sort-uses to true for grouping and sorting.
+# To group without sorting, keep false and add group-uses = true.
 sort-uses = false
 # include = additive glob list on top of [package].units;
 # exclude = glob list subtracted from the resolved set.
@@ -264,7 +266,7 @@ include = ["tests/**/*.pas"]
 exclude = ["src/legacy/Vendored.pas"]
 ```
 
-Before enabling `sort-uses`, check how [unit order affects initialization
+Before enabling `group-uses` or `sort-uses`, check how [unit order affects initialization
 and name resolution](docs/contributor/code-style.md#uses-clauses).
 
 Source kinds: `skGitHost` (default `github`, with `gitlab:` / `bitbucket:` / any user-declared `[sources.<name>]` prefix), `skURL` (any `https://...`), `skLocal` (any path or `local:` prefix), `skWorkspace` (`workspace:*` or `workspace:^X.Y.Z`, naming a member discovered through `[workspaces]`), and `skRegistry` (`registry:[<alias>/]<package>`, selected from the registry snapshot named by the signed checkpoint of an origin declared in the root `[registries]` table; see [ADR-0051](./docs/adr/0051-registry-dependency-sources.md)). Version specs go through the LWPT-canonical `Semver` unit (a node-semver port adapted from GocciaScript's earlier copy) for ranges + exact matches, then fall through to literal Git tag / commit-SHA lookup. Tag listing uses git smart-HTTP `info/refs?service=git-upload-pack` — works against any git host with one URL pattern, no JSON, no auth tokens. Custom hosts (Gitea, Forgejo, self-hosted GitHub Enterprise / GitLab / Bitbucket Server) plug in via the `[sources]` table — no code change needed. See [ADR-0009](./docs/adr/0009-source-syntax-and-tag-resolution.md).
@@ -387,7 +389,7 @@ story.
   [issue #29](https://github.com/frostney/lwpt/issues/29)).
 
 - [User guide](docs/user/README.md) — using LWPT in a project: the
-  consumer guide, build system, health, and registry use and deployment.
+  consumer guide, build system, [lint](./docs/user/lint.md), health, and registry use and deployment.
 - [Contributor guide](docs/contributor/README.md) — changing LWPT itself:
   architecture, quick start, tooling, code style, deployment, testing,
   packages, and CI.
