@@ -18,6 +18,7 @@ const
 type
   ELWPTProcessRunnerError = class(ELWPTError);
   ELWPTProcessRunnerTimeout = class(ELWPTProcessRunnerError);
+  ELWPTStandardOutputLimit = class(ELWPTProcessRunnerError);
 
   TLWPTProcessOutputHandler = procedure(const AData: RawByteString;
     const AStandardError: Boolean);
@@ -658,7 +659,7 @@ var
   FailureMessage, TerminationFailure: string;
   StartedAt: QWord;
   StandardErrorExceeded, StandardOutputExceeded: Boolean;
-  TimedOut: Boolean;
+  CaptureFailed, TimedOut: Boolean;
   WriterAbandoned: Boolean;
   Writer: TLWPTPipeWriter;
 
@@ -666,8 +667,11 @@ var
   begin
     if FailureMessage <> '' then Exit;
     if StandardOutputExceeded then
+    begin
+      CaptureFailed := True;
       FailureMessage := Format('standard output exceeded its %d-byte capture limit',
-        [AOptions.MaximumStandardOutputBytes])
+        [AOptions.MaximumStandardOutputBytes]);
+    end
     else if StandardErrorExceeded then
       FailureMessage := Format('standard error exceeded its %d-byte capture limit',
         [AOptions.MaximumStandardErrorBytes]);
@@ -680,6 +684,7 @@ begin
   AStandardOutput := '';
   AStandardError := '';
   FailureMessage := '';
+  CaptureFailed := False;
   TerminationFailure := '';
   TimedOut := False;
   StandardOutputExceeded := False;
@@ -768,6 +773,8 @@ begin
         [AOptions.OperationName, AOptions.TimeoutMilliseconds]);
     if FailureMessage <> '' then
     begin
+      if CaptureFailed and (TerminationFailure = '') and not StandardErrorExceeded then
+        raise ELWPTStandardOutputLimit.Create(FailureMessage);
       if TerminationFailure <> '' then
         FailureMessage := FailureMessage + '; process-tree termination: '
           + TerminationFailure;

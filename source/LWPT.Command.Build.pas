@@ -1071,16 +1071,27 @@ begin
   try
     if UnitRun.Trace then Insert('-vt', FpcArgs, High(FpcArgs));
     repeat
-      FpcExit := ACompiler.Run(FpcArgs,
-        ADriver.BuildStandardInput(Invocation),
-        ADriver.SeparateStandardError,
-        ADriver.CompilationTimeoutMilliseconds,
-        'compiler "' + ADriver.CompilerID + '" compile',
-        StandardOutput, StandardError);
+      try
+        FpcExit := ACompiler.Run(FpcArgs,
+          ADriver.BuildStandardInput(Invocation),
+          ADriver.SeparateStandardError,
+          ADriver.CompilationTimeoutMilliseconds,
+          'compiler "' + ADriver.CompilerID + '" compile',
+          StandardOutput, StandardError);
+      except
+        on ELWPTStandardOutputLimit do
+        begin
+          if not UnitRun.Trace then raise;
+          UnitRun.TraceOverflow;
+          Delete(FpcArgs, High(FpcArgs) - 1, 1);
+          Continue;
+        end;
+      end;
       UnitRun.Observe(StandardOutput);
       ABuildResult := ADriver.NormalizeExecutionResult(Request.BuildRequest,
         FpcExit, StandardOutput, StandardError);
-    until not UnitRun.Retry(ABuildResult);
+      if not UnitRun.Retry(ABuildResult) then Break;
+    until False;
     ACompilerExitCode := FpcExit;
     AOutput := CacheOutput + UnitRun.Diagnostic
       + ADriver.DisplayOutput(StandardOutput, StandardError);

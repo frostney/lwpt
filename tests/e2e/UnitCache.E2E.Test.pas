@@ -20,7 +20,7 @@ const
   ProgramBody = ' uses Bridge, Side; begin WriteLn(''total='', Mirror + Echo); end.'#10;
 
 type
-  TPrivateUnits = class(TTestSuite)
+  TLWPTPrivateUnits = class(TTestSuite)
   private
     FRoot, FTool, FCache: string;
     procedure Provider(const AValue: Integer; const AType: string = 'Integer');
@@ -36,9 +36,16 @@ type
     procedure TestRetry;
     procedure TestShared;
     procedure TestAdjacentUnits;
+    procedure TestDifferentConsumers;
+    procedure TestSearchInputs;
+    procedure TestResponseFile;
+    procedure TestDeclaredInputs;
+    procedure TestTraceLimit;
+    procedure TestRetryIdentity;
+    procedure UseWrapper;
   end;
 
-procedure TPrivateUnits.Provider(const AValue: Integer; const AType: string);
+procedure TLWPTPrivateUnits.Provider(const AValue: Integer; const AType: string);
 var
   Path: string;
 begin
@@ -50,7 +57,7 @@ begin
   SetFileModificationTime(Path, 1650000000, 0);
 end;
 
-function TPrivateUnits.Invoke(const AArgs: array of string; const AFault: string): string;
+function TLWPTPrivateUnits.Invoke(const AArgs: array of string; const AFault: string): string;
 var
   Run: TLwptResult;
   Env: TStringArray;
@@ -63,7 +70,7 @@ begin
   if (Run.ExitCode <> 0) <> (AFault = 'always') then Fail(Result);
 end;
 
-procedure TPrivateUnits.BeforeEach;
+procedure TLWPTPrivateUnits.BeforeEach;
 begin
   FTool := ChangeFileExt(ExtractFileName(LwptBinaryPath), '');
   FRoot := CreateScratchRoot('unit-cache') + '/project with spaces';
@@ -81,12 +88,12 @@ begin
   Invoke(['install']);
 end;
 
-procedure TPrivateUnits.AfterEach;
+procedure TLWPTPrivateUnits.AfterEach;
 begin
   RecursiveDelete(ExtractFileDir(FRoot));
 end;
 
-procedure TPrivateUnits.Compilations(const AText, AFile: string; const ACount: Integer);
+procedure TLWPTPrivateUnits.Compilations(const AText, AFile: string; const ACount: Integer);
 var
   Lines: TStringList;
   Line: string;
@@ -105,7 +112,7 @@ begin
   end;
 end;
 
-procedure TPrivateUnits.CheckCold(const AText: string);
+procedure TLWPTPrivateUnits.CheckCold(const AText: string);
 begin
   Expect<Integer>(Pos('unit cache: restored', AText)).ToBe(0);
   Compilations(AText, 'Provider.pas', 1);
@@ -113,7 +120,7 @@ begin
   Compilations(AText, 'Side.pas', 1);
 end;
 
-procedure TPrivateUnits.TestEdits;
+procedure TLWPTPrivateUnits.TestEdits;
 var
   Log: string;
 begin
@@ -137,7 +144,7 @@ begin
   Compilations(Log, 'Side.pas', 0);
 end;
 
-procedure TPrivateUnits.TestInvalidation;
+procedure TLWPTPrivateUnits.TestInvalidation;
 var
   Log: string;
   Child: TLwptResult;
@@ -162,7 +169,7 @@ begin
   Expect<Boolean>(Pos('total=88', Child.Stdout) > 0).ToBe(True);
 end;
 
-procedure TPrivateUnits.TestRetry;
+procedure TLWPTPrivateUnits.TestRetry;
 var
   Log: string;
 begin
@@ -181,7 +188,7 @@ begin
   Expect<Boolean>(Pos('total=54', Log) > 0).ToBe(True);
 end;
 
-procedure TPrivateUnits.TestAdjacentUnits;
+procedure TLWPTPrivateUnits.TestAdjacentUnits;
 var
   Name, Log: string;
 begin
@@ -198,7 +205,7 @@ begin
   Compilations(Log, 'Choice.pas', 2);
 end;
 
-procedure TPrivateUnits.TestShared;
+procedure TLWPTPrivateUnits.TestShared;
 var
   I: Integer;
   Log, Name: string;
@@ -220,18 +227,202 @@ begin
   Expect<Integer>(Pos('total=52', Log)).ToBe(0);
   Log := Invoke(['test', '--jobs=4', '--verbose', '--no-cache']);
   Compilations(Log, 'Provider.pas', 4);
+  Provider(44);
+  Log := Invoke(['test', '--jobs=1', '--verbose'], 'warm');
+  Expect<Boolean>(Pos('retrying from empty units', Log) > 0).ToBe(True);
+  Expect<Boolean>(Pos('total=54', Log) > 0).ToBe(True);
+  Expect<Integer>(Pos('total=53', Log)).ToBe(0);
 end;
 
-procedure TPrivateUnits.SetupTests;
+procedure TLWPTPrivateUnits.TestDifferentConsumers;
+var
+  Name, Log: string;
+begin
+  WriteTextFile(FRoot + '/' + FTool + '.toml', Manifest
+    + '[test]'#10'flags = ["-Fiincs"]'#10);
+  WriteTextFile(FRoot + '/incs/more.inc', 'Bridge, Side'#10);
+  WriteTextFile(FRoot + '/src/A.Test.pas',
+    'program Early; uses Provider; begin WriteLn(''direct='', Get) end.'#10);
+  for Name in TStringArray.Create('B', 'C') do
+    WriteTextFile(FRoot + '/src/' + Name + '.Test.pas',
+      'program Later; uses Provider, {$i more.inc}; begin WriteLn(''later='', Mirror + Echo) end.'#10);
+  Invoke(['test', '--jobs=1']);
+  Provider(43, 'Int64');
+  Log := Invoke(['test', '--jobs=1', '--verbose']);
+  Compilations(Log, 'Provider.pas', 1);
+  Compilations(Log, 'Bridge.pas', 1);
+  Expect<Boolean>(Pos('later=53', Log) > 0).ToBe(True);
+  WriteTextFile(FRoot + '/src/NewShared.pas', 'unit NewShared; interface '
+    + 'const Suffix = ''!''; implementation end.'#10);
+  WriteTextFile(FRoot + '/incs/more.inc', 'Bridge, Side, NewShared'#10);
+  Log := Invoke(['test', '--jobs=3', '--verbose']);
+  Compilations(Log, 'NewShared.pas', 1);
+end;
+
+procedure TLWPTPrivateUnits.TestSearchInputs;
+var
+  Name: string;
+  Child: TLwptResult;
+begin
+  WriteTextFile(FRoot + '/' + FTool + '.toml',
+    StringReplace(Manifest, ' }', ', flags = ["-Fi$CHOICE$"] }', []));
+  Expect<Boolean>(DeleteFile(FRoot + '/src/Value.inc')).ToBe(True);
+  WriteTextFile(FRoot + '/src/10/Value.inc', '10'#10);
+  WriteTextFile(FRoot + '/src/11/Value.inc', '11'#10);
+  for Name in TStringArray.Create('10', '11') do
+  begin
+    Child := RunLwpt(['build', '--verbose', '--run'], FRoot,
+      [UpperCase(FTool) + '_CACHE_DIR=' + FCache, 'CHOICE=src/' + Name]);
+    if Child.ExitCode <> 0 then Fail(Child.Stdout + Child.Stderr);
+    CheckCold(Child.Stdout);
+    Expect<Boolean>(Pos('total=' + IntToStr(42 + StrToInt(Name)), Child.Stdout) > 0).ToBe(True);
+  end;
+end;
+
+procedure TLWPTPrivateUnits.TestResponseFile;
+var
+  Log: string;
+begin
+  WriteTextFile(FRoot + '/' + FTool + '.toml', Manifest
+    + '[compiler]'#10'default = "custom"'#10'[compiler.profiles.custom]'#10
+    + 'driver = "fpc"'#10'args = ["@flags.cfg"]'#10);
+  WriteTextFile(FRoot + '/flags.cfg', '# a comment about -B'#10
+    + '#IFDEF NEVER_ENABLED'#10'-B'#10'#ENDIF'#10'-Fusrc-v2'#10);
+  ForceDirectories(FRoot + '/src-v2');
+  Invoke(['build']);
+  Provider(47);
+  Log := Invoke(['build', '--verbose', '--run']);
+  Compilations(Log, 'Side.pas', 0);
+  Expect<Boolean>(Pos('total=57', Log) > 0).ToBe(True);
+  WriteTextFile(FRoot + '/flags.cfg', '-B'#10);
+  CheckCold(Invoke(['build', '--verbose']));
+  Provider(48);
+  CheckCold(Invoke(['build', '--verbose']));
+end;
+
+{ A compiler command under the FPC name. Answer capability probes with
+  independently changeable metadata and forward real compilation. }
+procedure RunCompiler;
+var
+  I: Integer;
+  Args: TStringArray;
+  Exe, Mode, Build, Chunk: string;
+  Trace: Boolean;
+begin
+  Mode := Trim(ReadBinaryFile('../mode'));
+  Build := Trim(ReadBinaryFile('../identity'));
+  Trace := False;
+  for I := 1 to ParamCount do
+  begin
+    if ParamStr(I) = '-iV' then
+    begin
+      WriteLn({$I %FPCVERSION%}, ' ', LowerCase({$I %FPCTARGETOS%}), ' ',
+        LowerCase({$I %FPCTARGETCPU%}), ' ', {$I %FPCVERSION%}, '-', Build, ' 2026/01/01');
+      Halt(0);
+    end;
+    if ParamStr(I) = '-vt' then Trace := True;
+  end;
+  if (Mode = 'large') and Trace then
+  begin
+    Chunk := StringOfChar('x', 65536);
+    for I := 1 to 257 do Write(Chunk);
+    Halt(1);
+  end;
+  if Mode = 'change' then
+  begin
+    WriteTextFile('../identity', 'next');
+    WriteLn('Fatal: Internal error 200611031');
+    Halt(1);
+  end;
+  SetLength(Args, ParamCount + 1);
+  Args[0] := '-d' + Trim(ReadBinaryFile('tools/feature.pas'));
+  for I := 1 to ParamCount do Args[I] := ParamStr(I);
+  Exe := TestCompilerExecutable;
+  if ExtractFileDir(Exe) = '' then Exe := ExeSearch(Exe, GetEnvironmentVariable('PATH'));
+  Halt(ExecuteProcess(Exe, Args));
+end;
+
+procedure TLWPTPrivateUnits.UseWrapper;
+begin
+  WriteTextFile(FRoot + '/../mode', 'normal');
+  WriteTextFile(FRoot + '/../identity', 'current');
+  WriteTextFile(FRoot + '/tools/feature.pas', 'PLAIN');
+  MakeHardLink(ExpandFileName(ParamStr(0)), ExpectedExe(FRoot + '/tools/fpc'));
+  WriteTextFile(FRoot + '/' + FTool + '.toml', Manifest
+    + '[compiler]'#10'default = "fixture"'#10'[compiler.profiles.fixture]'#10
+    + 'driver = "fpc"'#10'command = "' + ExpectedExe('tools/fpc') + '"'#10
+    + 'inputs = ["tools/feature.pas"]'#10);
+end;
+
+procedure TLWPTPrivateUnits.TestDeclaredInputs;
+var
+  Log: string;
+begin
+  UseWrapper;
+  WriteTextFile(FRoot + '/src/Value.inc', '{$IFDEF SWITCHED}17{$ELSE}10{$ENDIF}'#10);
+  Log := Invoke(['build', '--verbose', '--run']);
+  Expect<Boolean>(Pos('total=52', Log) > 0).ToBe(True);
+  Provider(43);
+  Log := Invoke(['build', '--verbose', '--run']);
+  Compilations(Log, 'Side.pas', 0);
+  WriteTextFile(FRoot + '/tools/feature.pas', 'SWITCHED');
+  Log := Invoke(['build', '--verbose', '--run']);
+  CheckCold(Log);
+  Expect<Boolean>(Pos('total=60', Log) > 0).ToBe(True);
+end;
+
+procedure TLWPTPrivateUnits.TestTraceLimit;
+var
+  Log: string;
+begin
+  UseWrapper;
+  WriteTextFile(FRoot + '/src/One.Test.pas', 'program One;' + ProgramBody);
+  WriteTextFile(FRoot + '/../mode', 'large');
+  Log := Invoke(['build', '--verbose', '--run']);
+  Expect<Boolean>(Pos('retrying without tracing', Log) > 0).ToBe(True);
+  Expect<Boolean>(Pos('total=52', Log) > 0).ToBe(True);
+  Log := Invoke(['test', '--verbose']);
+  Expect<Boolean>(Pos('retrying without tracing', Log) > 0).ToBe(True);
+  Expect<Boolean>(Pos('total=52', Log) > 0).ToBe(True);
+end;
+
+procedure TLWPTPrivateUnits.TestRetryIdentity;
+var
+  Child: TLwptResult;
+  Log: string;
+begin
+  UseWrapper;
+  WriteTextFile(FRoot + '/src/One.Test.pas', 'program One;' + ProgramBody);
+  Invoke(['test']);
+  Provider(43);
+  WriteTextFile(FRoot + '/../mode', 'change');
+  Child := RunLwpt(['test', '--verbose'], FRoot, [UpperCase(FTool) + '_CACHE_DIR=' + FCache]);
+  if (Child.ExitCode = 0) or (Pos('changed while it compiled', Child.Stdout + Child.Stderr) = 0) then
+    Fail(Child.Stdout + Child.Stderr);
+  WriteTextFile(FRoot + '/../mode', 'normal');
+  WriteTextFile(FRoot + '/../identity', 'current');
+  Log := Invoke(['test', '--verbose']);
+  Expect<Integer>(Pos('cache hit:', Log)).ToBe(0);
+  Expect<Boolean>(Pos('total=53', Log) > 0).ToBe(True);
+end;
+
+procedure TLWPTPrivateUnits.SetupTests;
 begin
   Test('same-time implementation edits and interface edits recompile different units', TestEdits);
   Test('includes, profiles, clean builds and cache bypasses start from empty units', TestInvalidation);
   Test('a warm internal error retries once and a failed attempt cannot publish units', TestRetry);
+  Test('different programs refresh a changed interface and a shared include once', TestDifferentConsumers);
+  Test('expanded search order is part of unit identity', TestSearchInputs);
+  Test('only active response options force a rebuild', TestResponseFile);
+  Test('Pascal compiler-command inputs keep their content identity', TestDeclaredInputs);
+  Test('trace overflow falls back to normal compiler capture limits', TestTraceLimit);
+  Test('a test retry cannot publish under a changed compiler identity', TestRetryIdentity);
   Test('the implicit search directory distinguishes adjacent units', TestAdjacentUnits);
   Test('parallel programs compile the shared edit once and run every program', TestShared);
 end;
 
 begin
-  TestRunnerProgram.AddSuite(TPrivateUnits.Create('private FPC units'));
+  if SameText(ExtractFileName(ParamStr(0)), ExpectedExe('fpc')) then RunCompiler;
+  TestRunnerProgram.AddSuite(TLWPTPrivateUnits.Create('private FPC units'));
   TestRunnerProgram.Run;
 end.

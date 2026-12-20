@@ -607,7 +607,8 @@ begin
            WriteTextFile(Bundle, 'invalid');
            Child := RunLwpt(['repair'], Project, Environment);
            RequireSuccess('repair unit cache', Child);
-           Expect<Boolean>(FileExists(Reference)).ToBe(False);
+           Expect<string>(FindReference(CacheRoot, CacheRoot
+             + '/build-results/refs/sha256', 'fpc-unit-set-v1')).ToBe('');
          end;
     end;
     WriteTextFile(Source, MarkerProgram(0, True) + StringOfChar(' ', Attempt));

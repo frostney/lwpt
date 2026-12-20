@@ -60,7 +60,8 @@ type
     that address the complete executable and guard its publication. }
   TLWPTUnitInputs = record
     Context: string;
-    Sources: TStringArray;
+    Sources, Paths: TStringArray;
+    Search: TLWPTCompilerSearch;
   end;
   PLWPTUnitInputs = ^TLWPTUnitInputs;
 
@@ -702,20 +703,20 @@ end;
 {$ENDIF}
 
 type
-  TUnitInputDigests = class(TFPStringHashTable)
+  TLWPTUnitInputDigests = class(TFPStringHashTable)
     Files: TStringList;
     constructor Create;
     destructor Destroy; override;
   end;
 
-constructor TUnitInputDigests.Create;
+constructor TLWPTUnitInputDigests.Create;
 begin
   inherited Create;
   Files := TStringList.Create;
   Files.CaseSensitive := True;
 end;
 
-destructor TUnitInputDigests.Destroy;
+destructor TLWPTUnitInputDigests.Destroy;
 begin
   Files.Free;
   inherited Destroy;
@@ -805,8 +806,8 @@ begin
     end;
   {$ENDIF}
   if ADigests <> nil then ADigests.Add(APath, Result);
-  if ADigests is TUnitInputDigests then
-    TUnitInputDigests(ADigests).Files.Add(ExpandFileName(APath) + #0 + Result);
+  if ADigests is TLWPTUnitInputDigests then
+    TLWPTUnitInputDigests(ADigests).Files.Add(ExpandFileName(APath) + #0 + Result);
 end;
 
 function SnapshotFileState(const APath: string): string;
@@ -1628,15 +1629,25 @@ end;
   dependency, path and effective option belongs to the stable group. }
 procedure DescribeUnitInputs(const ARoot, AOperation, AModules: string;
   const ARequest: TLWPTBuildPublicationRequest; const AOptions: TLWPTOptionFiles;
-  const AFiles: TStringList; out AUnits: TLWPTUnitInputs);
+  const AView: TLWPTUnitView; const ASearchInputs: TStringArray;
+  const ADigests: TLWPTUnitInputDigests; out AUnits: TLWPTUnitInputs);
 var
   Fields, Sources: TStringList;
   Neutral: TLWPTBuildRequest;
   Name, Digest, Item, Ext: string;
   I, Sep: Integer;
+  Configuration: TLWPTConfiguration;
+
+  function Incompatible(const AOption: string): Boolean;
+  begin
+    Result := (AOption = '-B') or (Copy(AOption, 1, 2) = '-v');
+  end;
+
 begin
   AUnits := Default(TLWPTUnitInputs);
-  if (ARequest.UnitViewKey <> '') or (Length(ARequest.CompilerArguments) < 2) then Exit;
+  if (ARequest.UnitViewKey <> '') or (Length(ARequest.CompilerArguments) < 2)
+     or (AView.Search.DynamicUnit <> '') or (AView.Search.DynamicInclude <> '')
+     or AView.Search.DynamicLink or (AView.Search.Unreadable <> '') then Exit;
   Neutral := NeutralBuildCacheRequest(ARequest.BuildRequest, '<unit-cache>');
   if Length(Neutral.Inputs.Sources) <> 1 then Exit;
   if ARequest.CompilerArguments[High(ARequest.CompilerArguments)] <> Neutral.Inputs.EntryPoint then Exit;
@@ -1663,16 +1674,35 @@ begin
     AddStringArray(Fields, 'environment', ARequest.Environment);
     AddStringArray(Fields, 'hook', ARequest.HookDefinition);
     AddStringArray(Fields, 'options', AOptions.States);
-    for Item in AOptions.Contents do
-      if (Pos('-B', Item) > 0) or (Pos('-v', Item) > 0) then Exit;
+    { Keep the effective order, including paths that resolve to directories
+      already present in the source inventory. A wrapper can read arbitrary
+      declared bytes, including Pascal files that select compiler flags. }
+    AddStringArray(Fields, 'option-names', AOptions.Names);
+    AddStringArray(Fields, 'search', ASearchInputs);
+    AddStringArray(Fields, 'units', AView.Paths);
+    AddStringArray(Fields, 'includes', AView.Search.IncludePaths);
+    AddStringArray(Fields, 'libraries', AView.Search.LinkPaths);
+    AddStringArray(Fields, 'wildcards', AView.Search.WildcardRoots);
+    AddPathArray(Fields, ARoot, 'compiler-command-inputs', ARequest.CompilerCommandInputs,
+      ARequest.ExcludedPaths, ADigests);
+    AddPathArray(Fields, ARoot, 'prerequisite-outputs', ARequest.PrerequisiteOutputs,
+      nil, ADigests);
+    AddPathArray(Fields, ARoot, 'resources', ARequest.BuildRequest.Inputs.Resources,
+      ARequest.ExcludedPaths, ADigests);
+    for Configuration in AView.Search.Configurations do
+      for Item in Configuration.Lines do
+      begin
+        if Incompatible(Item) then Exit;
+        AddField(Fields, 'configuration', Item);
+      end;
     for I := 0 to High(ARequest.CompilerArguments) - 2 do
     begin
       Item := ARequest.CompilerArguments[I];
-      if (Item = '-B') or (Copy(Item, 1, 2) = '-v') then Exit;
+      if Incompatible(Item) then Exit;
       AddField(Fields, 'arg', Item);
     end;
-    AFiles.Sort;
-    for Item in AFiles do
+    ADigests.Files.Sort;
+    for Item in ADigests.Files do
     begin
       Sep := Pos(#0, Item);
       if (Sep = 0) or (Length(Item) - Sep <> 64) then Exit;
@@ -1689,6 +1719,8 @@ begin
     if Sources.Count = 0 then Exit;
     SetLength(AUnits.Sources, Sources.Count);
     for I := 0 to Sources.Count - 1 do AUnits.Sources[I] := Sources[I];
+    AUnits.Paths := AView.Paths;
+    AUnits.Search := AView.Search;
     AUnits.Context := TextHash(Fields.Text);
   finally
     Sources.Free;
@@ -1706,6 +1738,7 @@ var
   OptionFiles: TLWPTOptionFiles;
   Fields: TStringList;
   ManifestFingerprint, SourceDirectory, Unbounded, Key, State, Shared: string;
+  View: TLWPTUnitView;
   NeutralRequest: TLWPTBuildRequest;
   Digests: TFPStringHashTable;
   i: Integer;
@@ -1715,7 +1748,7 @@ begin
   EmptyPaths := nil;
   if AUnits <> nil then AUnits^ := Default(TLWPTUnitInputs);
   if AUnits <> nil then
-    Digests := TUnitInputDigests.Create
+    Digests := TLWPTUnitInputDigests.Create
   else Digests := TFPStringHashTable.Create;
   Fields := TStringList.Create;
   try
@@ -1771,10 +1804,13 @@ begin
       OptionFiles, Unbounded);
     { Detect a different winner even if an edit happened before the
       initial snapshot or while the producer waited for its lease. }
-    if ARequest.CheckUnitView and (ResolveUnitView(ARequest.BuildRequest,
-      ARequest.UnitViewSearchesRoot, ARequest.CompilerArguments, OptionFiles).Key
-      <> ARequest.UnitViewKey) then
-      raise ELWPTError.Create('unit selection changed during compilation. Retry the command');
+    if ARequest.CheckUnitView then
+    begin
+      View := ResolveUnitView(ARequest.BuildRequest, ARequest.UnitViewSearchesRoot,
+        ARequest.CompilerArguments, OptionFiles);
+      if View.Key <> ARequest.UnitViewKey then
+        raise ELWPTError.Create('unit selection changed during compilation. Retry the command');
+    end;
     if Unbounded <> '' then
       Result.CacheBypass := 'the compiler may read '
         + 'inputs that ' + Unbounded + ' names and that no fixed directory '
@@ -1807,9 +1843,10 @@ begin
       PathFingerprint(AProjectRoot, ALockPath, EmptyPaths, Digests));
     State := PathFingerprint(AProjectRoot, AModulesPath, ARequest.ExcludedPaths, Digests);
     AddField(Fields, 'modules', State);
-    if (Digests is TUnitInputDigests) and (Result.CacheBypass = '') then
+    if (Digests is TLWPTUnitInputDigests) and ARequest.CheckUnitView
+       and (Result.CacheBypass = '') then
       DescribeUnitInputs(AProjectRoot, AOperation, State, ARequest, OptionFiles,
-        TUnitInputDigests(Digests).Files, AUnits^);
+        View, SearchInputs, TLWPTUnitInputDigests(Digests), AUnits^);
     Fields.LineBreak := #10;
     Shared := TextHash(Fields.Text);
     if AForPublication then

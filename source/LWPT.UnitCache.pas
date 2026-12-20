@@ -39,7 +39,7 @@ type
   private
     FInputs: TLWPTUnitInputs;
     FDirectory, FProgram, FContext, FDiagnostic: string;
-    FNames, FExternal, FCompiled, FPaths: TStringList;
+    FNames, FExternal, FCompiled, FPaths, FLoaded: TStringList;
     FGroup: TObject;
     FTrace, FObservedCompiler, FObservedSystem, FChanged: Boolean;
     FRestored: Integer;
@@ -59,6 +59,7 @@ type
       const APool: TLWPTUnitPool = nil);
     destructor Destroy; override;
     procedure Observe(var AOutput: string);
+    procedure TraceOverflow;
     function Retry(const AResult: TLWPTBuildResult): Boolean;
     function Candidate: TLWPTUnitCandidate;
     property Trace: Boolean read FTrace;
@@ -84,7 +85,7 @@ const
   MaxUnits = 500;
 
 type
-  TUnitGroup = class
+  TLWPTUnitGroup = class
   public
     Lock: TRTLCriticalSection;
     Available: TStringList;
@@ -93,23 +94,24 @@ type
     destructor Destroy; override;
   end;
 
-constructor TUnitGroup.Create;
+constructor TLWPTUnitGroup.Create;
 begin
   inherited Create;
   InitCriticalSection(Lock);
   Available := TStringList.Create;
   Available.CaseSensitive := True;
   Available.Sorted := True;
+  Available.Duplicates := dupIgnore;
 end;
 
-destructor TUnitGroup.Destroy;
+destructor TLWPTUnitGroup.Destroy;
 begin
   Available.Free;
   DoneCriticalSection(Lock);
   inherited Destroy;
 end;
 
-function TUnitGroup.Covers(const ARequired: TStringArray): Boolean;
+function TLWPTUnitGroup.Covers(const ARequired: TStringArray): Boolean;
 var
   Entry: string;
 begin
@@ -141,7 +143,7 @@ begin
   EnterCriticalSection(FLock);
   try
     I := FGroups.IndexOf(AKey);
-    if I < 0 then I := FGroups.AddObject(AKey, TUnitGroup.Create);
+    if I < 0 then I := FGroups.AddObject(AKey, TLWPTUnitGroup.Create);
     Result := FGroups.Objects[I];
   finally
     LeaveCriticalSection(FLock);
@@ -151,7 +153,7 @@ end;
 procedure TLWPTUnitRun.ReleaseGroup;
 begin
   if FGroup = nil then Exit;
-  LeaveCriticalSection(TUnitGroup(FGroup).Lock);
+  LeaveCriticalSection(TLWPTUnitGroup(FGroup).Lock);
   FGroup := nil;
 end;
 
@@ -159,6 +161,7 @@ destructor TLWPTUnitRun.Destroy;
 begin
   ReleaseGroup;
   FCompiled.Free;
+  FLoaded.Free;
   FExternal.Free;
   FNames.Free;
   FPaths.Free;
@@ -327,13 +330,16 @@ end;
 procedure TLWPTUnitRun.Ready;
 var
   I: Integer;
-  Group: TUnitGroup;
+  Group: TLWPTUnitGroup;
 begin
   if FGroup = nil then Exit;
-  Group := TUnitGroup(FGroup);
-  Group.Available.Clear;
+  Group := TLWPTUnitGroup(FGroup);
+  { A retained PPU may be stale after an interface change. Only its
+    first actual consumer can promote it to a checked unit. }
+  if FChanged then Group.Available.Clear;
   for I := 0 to FNames.Count - 1 do
-    Group.Available.Add(FInputs.Sources[PtrInt(FNames.Objects[I])]);
+    if FLoaded.IndexOf(FNames[I]) >= 0 then
+      Group.Available.Add(FInputs.Sources[PtrInt(FNames.Objects[I])]);
 end;
 
 function TLWPTUnitRun.RequiredSources(const ARequest: TLWPTBuildRequest): TStringArray;
@@ -342,27 +348,22 @@ var
   Inputs: TLWPTDependencyInputs;
   Graph: TLWPTDependencyGraph;
   Edge: TLWPTDependencyEdge;
-  Path, Entry: string;
-  Paths: TStringList;
+  Path: string;
   I, N: Integer;
 begin
   Result := nil;
   Inputs := Default(TLWPTDependencyInputs);
   Inputs.EntryPath := FProgram;
   Inputs.View.Request := ARequest;
-  Paths := TStringList.Create;
+  Inputs.View.Paths := FInputs.Paths;
+  Inputs.View.Search := FInputs.Search;
   Index := TLWPTDependencyIndex.Create(ARequest.Inputs.Defines);
   try
-    Paths.Sorted := True;
-    Paths.Duplicates := dupIgnore;
-    for Entry in FInputs.Sources do
-      Paths.Add(ExtractFileDir(Copy(Entry, DigestLength + 1, MaxInt)));
-    Inputs.View.Paths := Paths.ToStringArray;
     Graph := Index.Trace(Inputs);
     for Edge in Graph.Edges do
       if Edge.Reference.ExplicitPath <> '' then
         raise ELWPTError.Create('explicit unit path');
-    if Graph.TraceFailed or Graph.Aliases then Exit;
+    if Graph.TraceFailed or Graph.Aliases or (Length(Graph.Uncertainties) <> 0) then Exit;
     SetLength(Result, Length(Graph.Files));
     N := 0;
     for Path in Graph.Files do
@@ -376,7 +377,6 @@ begin
     SetLength(Result, N);
   finally
     Index.Free;
-    Paths.Free;
   end;
 end;
 
@@ -391,8 +391,7 @@ var
   Name, Compiler, Identity, Value: string;
   I: Integer;
   Required: TStringArray;
-  Group: TUnitGroup;
-  CanReuse: Boolean;
+  Group: TLWPTUnitGroup;
   ClearFailed: Boolean;
 begin
   inherited Create;
@@ -426,6 +425,9 @@ begin
     FExternal.NameValueSeparator := #1;
     FExternal.CaseSensitive := True;
     FCompiled := TStringList.Create;
+    FLoaded := TStringList.Create;
+    FLoaded.Sorted := True;
+    FLoaded.Duplicates := dupIgnore;
     FCompiled.CaseSensitive := True;
     FNames := TStringList.Create;
     FNames.Sorted := True;
@@ -440,11 +442,10 @@ begin
       if (Pos(#1, Name) > 0) or (Pos(#10, Name) > 0) or (Pos(#13, Name) > 0) then Exit;
       FPaths.AddObject(Name, TObject(PtrInt(I)));
     end;
-    CanReuse := False;
     Required := RequiredSources(ARequest.BuildRequest);
     if APool <> nil then
     begin
-      Group := TUnitGroup(APool.Group(FContext));
+      Group := TLWPTUnitGroup(APool.Group(FContext));
       EnterCriticalSection(Group.Lock);
       FGroup := Group;
       { Once a producer has covered the program, workers can independently
@@ -469,18 +470,9 @@ begin
     begin
       FDiagnostic := 'unit cache: restored ' + IntToStr(FRestored)
         + ' private units' + LineEnding;
-      if (APool <> nil) and not FChanged then
-      begin
-        if FGroup <> nil then
-        begin
-          Ready;
-          if TUnitGroup(FGroup).Covers(Required) then ReleaseGroup;
-        end;
-        CanReuse := FGroup = nil;
-      end;
+      { A covered follower never replaces its producer's set. }
+      if (APool <> nil) and (FGroup = nil) and not FChanged then FTrace := False;
     end;
-    { A follower never replaces the producer's set. }
-    if CanReuse then FTrace := False;
   except
     on E: Exception do
     begin
@@ -521,7 +513,11 @@ begin
   else if StartsStr(ReadUnit, ALine) then
   begin
     Path := ExpandFileName(Copy(ALine, Length(ReadUnit) + 1, MaxInt));
-    if PathContains(FDirectory, Path) then Exit;
+    if PathContains(FDirectory, Path) then
+    begin
+      FLoaded.Add(Stem(Path));
+      Exit;
+    end;
     ObserveFile(Path);
     if SameText(ExtractFileName(Path), 'system.ppu') then FObservedSystem := True;
   end
@@ -534,6 +530,7 @@ begin
     if Entry = '' then
       raise ELWPTError.Create('source outside the unit inventory: ' + Path);
     FCompiled.Add(Path);
+    FLoaded.Add(Stem(Path));
   end
   else
   begin
@@ -584,6 +581,16 @@ begin
   end;
 end;
 
+procedure TLWPTUnitRun.TraceOverflow;
+begin
+  { A trace can be much larger than the actual diagnostics. Retry once
+    without tracing, keeping the ordinary per-stream limits unchanged. }
+  Clear;
+  FTrace := False;
+  FDiagnostic := FDiagnostic + 'unit cache: trace exceeded the output limit, '
+    + 'retrying without tracing' + LineEnding;
+end;
+
 function TLWPTUnitRun.Retry(const AResult: TLWPTBuildResult): Boolean;
 var
   Diagnostic: TLWPTDiagnostic;
@@ -598,6 +605,7 @@ begin
     begin
       Clear;
       FCompiled.Clear;
+      FLoaded.Clear;
       FNames.Clear;
       FExternal.Clear;
       FObservedCompiler := False;
@@ -628,8 +636,12 @@ var
 
 begin
   Result := Default(TLWPTUnitCandidate);
-  if not FTrace or not FObservedCompiler or not FObservedSystem
-     or ((FCompiled.Count = 0) and not FChanged) then Exit;
+  if not FTrace or not FObservedCompiler or not FObservedSystem then Exit;
+  if (FCompiled.Count = 0) and not FChanged then
+  begin
+    Ready;
+    Exit;
+  end;
   Index := TStringList.Create;
   try
     try

@@ -32,6 +32,8 @@ tested both native incremental compilation and isolated copies.
    reported build, target, options, environment, search paths and source
    names. The program directory counts as a search path. A change to a
    dependency tree or a non-source input such as an include starts a new set.
+   Include the ordered, expanded search options. A declared compiler input
+   always contributes its digest, including one with a Pascal extension.
 2. Observe FPC's actual inputs with `-vt` when producing a set. Record the
    backend, configuration files, missing configuration probes, includes
    and external PPUs. Check these again before restoration. Record the
@@ -49,15 +51,19 @@ tested both native incremental compilation and isolated copies.
    PPUs against the interfaces it loads. The compiler can change its own
    copies freely. A partial restore must be discarded before compilation.
 5. Within a test invocation, let one program extend a compatible set at a
-   time. A source dependency trace lets covered programs verify their copies
-   and link in parallel. The trace affects scheduling only. The result cache
+   time. Only sources FPC has checked since the last change count as
+   covered. A complete source trace lets covered programs verify their
+   copies and link in parallel. The trace affects scheduling only. The result cache
    still checks each test executable independently and each selected test
    still executes.
 6. Retry a warm compiler internal error once from an empty directory.
    An ordinary compiler error gets no retry. Publish a build set only after
    the entry passes its publication checks. Test compilation must succeed
    and its inputs must still agree before admitting a set. Discard failed
-   compiler output.
+   compiler output. If adding the file trace exceeds the compiler's output
+   limit, start again from empty units without tracing. The normal output
+   limit still applies. An input or compiler change across a retry cancels
+   publication.
 
 ## Consequences
 

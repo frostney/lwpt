@@ -1222,9 +1222,40 @@ var
   ProducerLease: TLWPTProducerLease;
   ProducerSnapshot: TLWPTProducerLeaseSnapshot;
   PublicationRequest: TLWPTBuildPublicationRequest;
-  Code, InventorySuites, InventoryCases, OptionIndex: Integer;
+  Code, InventorySuites, InventoryCases: Integer;
   LastProgressAt, WaitNow, WaitStartedAt: QWord;
   ReleasingWorkerForWait: Boolean;
+
+  procedure PrepareCompiler;
+  var
+    OptionIndex: Integer;
+  begin
+    CompilerProcess := CreatePascalCompilerProcess(FJobs[AIndex].Source,
+      FUnitPaths, FCompilerArguments, Binary, BuildRequest, FBuildRoot,
+      FCompilerDriver, FRunConfigurationPath, @CompilerInput);
+    PublicationRequest.UnitViewKey := CompilerInput.UnitViewKey;
+    PublicationRequest.CheckUnitView := True;
+    PublicationRequest.UnitViewSearchesRoot := FCompilerDriver.SearchesProjectRoot;
+    NeutralRequest := BuildRequest;
+    NeutralRequest.Inputs.EntryPoint := RelativeSource;
+    SetLength(NeutralRequest.Inputs.Sources, 1);
+    NeutralRequest.Inputs.Sources[0] := RelativeSource;
+    NeutralRequest := NeutralBuildCacheRequest(NeutralRequest,
+      'test-programs/' + RelativeSource);
+    PublicationRequest.BuildRequest := NeutralRequest;
+    PublicationRequest.CompilerExecutable := FCompilerDriver.ExecutableName;
+    PublicationRequest.CompilerCommandInputs := FCompilerDriver.CacheInputs;
+    PublicationRequest.CompilerArguments :=
+      FCompilerDriver.InvocationArguments(FCompilerDriver.BuildArguments(
+        NeutralRequest, PascalSourceCompilerInvocationOptions(
+          FRunConfigurationPath)));
+    { The compiler reads the run's copy. The cache and revalidation use
+      the stable logical path already watched by the input snapshot. }
+    if FRunConfigurationPath <> '' then
+      for OptionIndex := 0 to High(PublicationRequest.CompilerArguments) do
+        if PublicationRequest.CompilerArguments[OptionIndex] = '@' + FRunConfigurationPath then
+          PublicationRequest.CompilerArguments[OptionIndex] := '@' + FCacheContext.ConfigurationPath;
+  end;
 
   function CaptureFingerprint(const AUnits: PLWPTUnitInputs = nil): string;
   begin
@@ -1246,6 +1277,21 @@ var
       Changed := 'an input of ' + RelativeSource + ' changed while it '
         + 'compiled';
     VoidRun(AIndex, Changed);
+  end;
+
+  function PrepareRetry: Boolean;
+  begin
+    FreeAndNil(CompilerProcess);
+    if IsCancelled then
+    begin
+      CompleteJob(AIndex, tjsCancelled);
+      Exit(False);
+    end;
+    PrepareCompiler;
+    { The retry probes the driver again. Recheck its identity, translated
+      arguments and current files before producing anything under the lease. }
+    Result := CaptureFingerprint = CacheFingerprint;
+    if not Result then VoidForMovedInputs;
   end;
 
   function ReacquireWorkerLease: Boolean;
@@ -1300,31 +1346,7 @@ begin
   try
   try
     PublicationRequest := Default(TLWPTBuildPublicationRequest);
-    CompilerProcess := CreatePascalCompilerProcess(FJobs[AIndex].Source,
-      FUnitPaths, FCompilerArguments, Binary, BuildRequest, FBuildRoot,
-      FCompilerDriver, FRunConfigurationPath, @CompilerInput);
-    PublicationRequest.UnitViewKey := CompilerInput.UnitViewKey;
-    PublicationRequest.CheckUnitView := True;
-    PublicationRequest.UnitViewSearchesRoot := FCompilerDriver.SearchesProjectRoot;
-    NeutralRequest := BuildRequest;
-    NeutralRequest.Inputs.EntryPoint := RelativeSource;
-    SetLength(NeutralRequest.Inputs.Sources, 1);
-    NeutralRequest.Inputs.Sources[0] := RelativeSource;
-    NeutralRequest := NeutralBuildCacheRequest(NeutralRequest,
-      'test-programs/' + RelativeSource);
-    PublicationRequest.BuildRequest := NeutralRequest;
-    PublicationRequest.CompilerExecutable := FCompilerDriver.ExecutableName;
-    PublicationRequest.CompilerCommandInputs := FCompilerDriver.CacheInputs;
-    PublicationRequest.CompilerArguments :=
-      FCompilerDriver.InvocationArguments(FCompilerDriver.BuildArguments(
-        NeutralRequest, PascalSourceCompilerInvocationOptions(
-          FRunConfigurationPath)));
-    { The compiler reads the run's copy. The cache and revalidation use
-      the stable logical path already watched by the input snapshot. }
-    if FRunConfigurationPath <> '' then
-      for OptionIndex := 0 to High(PublicationRequest.CompilerArguments) do
-        if PublicationRequest.CompilerArguments[OptionIndex] = '@' + FRunConfigurationPath then
-          PublicationRequest.CompilerArguments[OptionIndex] := '@' + FCacheContext.ConfigurationPath;
+    PrepareCompiler;
   except
     { A staging path over the compiler's budget fails this one test with
       the explanatory message instead of aborting the whole scheduler. }
@@ -1506,11 +1528,21 @@ begin
         end;
         if UnitRun.Trace then CompilerProcess.Parameters.Insert(
           CompilerProcess.Parameters.Count - 1, '-vt');
-        Code := RunProcess(AIndex, CompilerProcess, CompilerInput.StandardInput,
-          FCompilerDriver.SeparateStandardError,
-          FCompilerDriver.CompilationTimeoutMilliseconds,
-          'compiler "' + FCompilerDriver.CompilerID + '" compile',
-          StandardOutput, StandardError);
+        try
+          Code := RunProcess(AIndex, CompilerProcess, CompilerInput.StandardInput,
+            FCompilerDriver.SeparateStandardError,
+            FCompilerDriver.CompilationTimeoutMilliseconds,
+            'compiler "' + FCompilerDriver.CompilerID + '" compile',
+            StandardOutput, StandardError);
+        except
+          on ELWPTStandardOutputLimit do
+          begin
+            if not UnitRun.Trace then raise;
+            UnitRun.TraceOverflow;
+            if not PrepareRetry then Exit;
+            Continue;
+          end;
+        end;
         FJobs[AIndex].ProcessResult := Code;
         FJobs[AIndex].HasProcessResult := True;
         UnitRun.Observe(StandardOutput);
@@ -1526,10 +1558,7 @@ begin
         BuildResult := FCompilerDriver.NormalizeExecutionResult(BuildRequest, Code,
           StandardOutput, StandardError);
         if not UnitRun.Retry(BuildResult) then Break;
-        FreeAndNil(CompilerProcess);
-        CompilerProcess := CreatePascalCompilerProcess(FJobs[AIndex].Source,
-          FUnitPaths, FCompilerArguments, Binary, BuildRequest, FBuildRoot,
-          FCompilerDriver, FRunConfigurationPath, @CompilerInput);
+        if not PrepareRetry then Exit;
       until False;
     finally
       CompilerProcess.Free;
