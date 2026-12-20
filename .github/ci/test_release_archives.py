@@ -13,6 +13,7 @@ import unittest
 import warnings
 import zipfile
 
+import packaged_starter
 import release_archives as release
 import release_links as links
 from targets import TARGETS, matrices
@@ -71,6 +72,17 @@ class Archives(unittest.TestCase):
 
     def package(self):
         release.package(self.artifacts, self.dist, VERSION, REVISION)
+
+    def test_published_starter_uses_tag_instead_of_manifest_stamp(self):
+        stamp = self.root / "source/Version.inc"
+        stamp.parent.mkdir()
+        stamp.write_text("  PROGRAM_VERSION = '1.2.2';\n", encoding="utf-8")
+        self.assertEqual(packaged_starter.expected_version(self.root, None), "1.2.2")
+        for tag in (VERSION, "v" + VERSION):
+            with self.subTest(tag=tag):
+                self.assertEqual(packaged_starter.expected_version(self.root, tag), VERSION)
+        with self.assertRaisesRegex(ValueError, "bad version"):
+            packaged_starter.expected_version(self.root, "vv" + VERSION)
 
     def test_matrices(self):
         self.assertEqual({t.name: release.archive_name(t, VERSION).split(VERSION + "-")[1]

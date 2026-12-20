@@ -539,8 +539,9 @@ can upgrade v3 offline with the original dependency declarations, local
 sources, archives and any registry proofs. Keep a clean copy of the project.
 Migrate and verify it before upgrading any dependency.
 
-1. Install the new CLI. Keep `lwpt.lock` and `.lwpt/` intact. Make only the
-   syntax changes needed to load `lwpt.toml`, as described below.
+1. Install the new CLI. Keep `lwpt.lock` and `.lwpt/` intact. Check old
+   hooks and commands in the root and each workspace manifest. Convert
+   [legacy commands](#convert-a-legacy-command) before running any hooks.
 2. Run `lwpt repair`. It upgrades the lock, then maintains the per-user
    cache. The second step can take minutes for a large cache.
 3. Review the diff. Check the locked versions and sources. Compare installed
@@ -548,15 +549,29 @@ Migrate and verify it before upgrading any dependency.
    snapshots and stale copies can change. Check the generated compiler
    paths and the generation under `.lwpt/variants/` if the file names one.
 4. Run `lwpt install --frozen`. A successful `repair` alone does not verify
-   the lock. Run `lwpt agents` if the project keeps a generated block, then
-   build and test. Projects with a v1 test inventory need the
+   the lock. Run `lwpt agents` if the project keeps a generated block.
+   Review [test selection](../contributor/testing.md#upgrade-from-test-tiers)
+   and inventory readers before running tests. Check for `--tier` even
+   without an inventory file. Apply the
    [column change](../contributor/testing.md#upgrade-a-v1-test-inventory)
-   before running tests.
+   if the project has a v1 inventory. Build and test the project.
 5. Commit the manifest edits, `lwpt.lock`, the configured response file
    (normally `lwpt.cfg`), installed state and any updated inventory and
    agent references together.
 
 ### Convert a legacy command
+
+Before 0.6.0 a bare path such as `touch = "scripts/touch-pre.pas"`
+ran a Pascal hook through InstantFPC. The same string still parses but
+now names an executable directly. A frozen install can pass before a
+later build fails to run the script. Check both project hooks and hooks
+inside individual build entries. Keep each hook in its original scope
+and convert the value to an explicit command.
+
+```toml
+[prebuild]
+touch = { command = "instantfpc", args = ["scripts/touch-pre.pas"] }
+```
 
 LWPT parses the manifest before repair. For a Pascal hook that used
 `script = "scripts/stamp-version.pas"`, put the script first in `args`

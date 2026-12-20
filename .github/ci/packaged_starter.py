@@ -8,9 +8,7 @@ import shutil
 import subprocess
 import tempfile
 
-from release_archives import (
-    ROOT, archive_name, base_name, binary_name, verify_archive, write_archive,
-)
+from release_archives import ROOT, binary_name, package_target, validate_version
 from release_images import identify
 from release_links import documents, require
 from targets import TARGETS
@@ -24,6 +22,17 @@ def constant(source, name):
 CORE = (ROOT / "source/LWPT.Core.pas").read_text(encoding="utf-8")
 PROGRAM = constant(CORE, "PROGRAM_NAME")
 PROJECT = constant(CORE, "PROJECT_NAME")
+
+
+def expected_version(root, tag):
+    if tag is None:
+        stamp = (root / "source/Version.inc").read_text(encoding="utf-8")
+        version = constant(stamp, "PROGRAM_VERSION")
+    else:
+        # The release workflow stamps the tag even when the manifest differs.
+        version = tag.removeprefix("v")
+    validate_version(version)
+    return version
 
 
 def starter(target, exe, version, project):
@@ -48,7 +57,7 @@ def starter(target, exe, version, project):
     compiler = os.environ.get(f"{PROJECT}_FPC") or os.environ.get("FPC") or "fpc"
     run(compiler, f"@{PROGRAM}.cfg", "source/hello.pas")
     check_hello("source")
-    run(exe, "build")
+    run(exe, "build", "--no-cache")
     check_hello("build")
 
 
@@ -57,13 +66,7 @@ def candidate(target, work, version):
         ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True, timeout=30,
     ).strip()
     binary = ROOT / "build" / binary_name(target)
-    prefix = base_name(target, version) + "/"
-    executable = prefix + binary.name
-    members = {executable: binary.read_bytes()}
-    members.update({prefix + name: data for name, data in documents(ROOT, revision).items()})
-    archive = work / archive_name(target, version)
-    write_archive(archive, members, executable)
-    verify_archive(archive, members, executable, target)
+    archive, executable = package_target(binary, work, target, version, documents(ROOT, revision))
     shutil.unpack_archive(archive, work)
     print(f"Packaged {archive.name} at {revision}")
     return work / executable
@@ -74,10 +77,12 @@ if __name__ == "__main__":
     parser.add_argument("target", choices=[t.name for t in TARGETS])
     parser.add_argument("--executable", type=Path,
                         help="extracted binary from a checksum-verified release archive")
+    parser.add_argument("--tag", help="release tag for the supplied executable")
     args = parser.parse_args()
+    if (args.executable is None) != (args.tag is None):
+        parser.error("supply --executable and --tag together")
     selected, = (t for t in TARGETS if t.name == args.target)
-    stamp = (ROOT / "source/Version.inc").read_text(encoding="utf-8")
-    version = constant(stamp, "PROGRAM_VERSION")
+    version = expected_version(ROOT, args.tag)
     with tempfile.TemporaryDirectory() as directory:
         work = Path(directory).resolve()
         exe = (args.executable.resolve(strict=True) if args.executable

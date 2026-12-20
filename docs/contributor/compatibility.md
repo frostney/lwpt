@@ -33,24 +33,34 @@ CLI that supports it. No downgrade or mixed-writer guarantee applies.
    CLI version, compiler target and expected program output. Pin the
    replacement CLI locally and in CI.
 2. Check the [command list](../../AGENTS.md#lwpt-command-reference) for
-   collisions with root tasks. Rename `[lint]` or `[patch]` tasks before
+   task collisions in the root and every discovered workspace member.
+   Rename `[lint]` or `[patch]` tasks before
    moving beyond 0.12.1. Rename a task such as `[registry]` to
    `[registry-task]` and call `lwpt run registry-task`. In 0.12.1
    `lwpt run registry` chose the built-in even when the task was listed.
    Both `lwpt run -- registry` and `lwpt run --silent registry` could
    still run the task. Update those callers too. The reservation covers
    case variants. Keep registry declarations in `[registries]`.
-3. For a v3 lock follow the [offline migration](../user/consumer-guide.md#upgrade-from-lwpt-070-or-earlier),
-   including the syntax edit for an old `script` hook. For a v4 lock
-   run `lwpt install --frozen` first. If the generated paths need a
-   refresh, [restore the inputs and run `lwpt install --offline`](../user/consumer-guide.md#restore-the-compiler-search-paths).
-   Review the diff before changing any dependency.
-4. Run `lwpt install --frozen` again after a migration. Regenerate the
-   managed region with `lwpt agents` if used. Convert a
-   [v1 test inventory](./testing.md#upgrade-a-v1-test-inventory) if present.
-   Check any readers of the old `outdated` object and any pinned format
-   checks before switching CI.
-5. Build and run a representative program and run the project tests.
+3. [Convert old commands](../user/consumer-guide.md#convert-a-legacy-command)
+   before invoking hooks. This includes Pascal script paths written as
+   bare strings. For v3 locks follow the
+   [offline migration](../user/consumer-guide.md#upgrade-from-lwpt-070-or-earlier).
+   For a v4 lock with unchanged sources, run `lwpt install --frozen`.
+   If the generated paths need a refresh,
+   [restore the inputs and run `lwpt install --offline`](../user/consumer-guide.md#restore-the-compiler-search-paths).
+4. If a member edit changed an installed snapshot, run `lwpt install`
+   from the root and review the updated lock and module. Offline restore
+   requires the old tree. Check package choices before adopting any
+   dependency changes. Run `lwpt install --frozen` again. Then run
+   `lwpt health`, `lwpt duplication` and `lwpt lint` from the root.
+   Installation can accept a member as a dependency even when analysis
+   later rejects its task declarations as a project.
+5. Regenerate managed guidance with `lwpt agents` if used. Check
+   [test selection and inventory readers](./testing.md#upgrade-from-test-tiers)
+   before running tests. A bare `lwpt test` now includes E2E programs.
+   Review scripts that use `--tier`, the old `outdated` object or a
+   pinned formatting policy before switching CI.
+6. Build and run a representative program and run the selected tests.
    For a plain FPC project compare `fpc @lwpt.cfg main.pas` with
    `lwpt build` using the same compiler, target and flags, then run both
    executables. Substitute the actual source and cfg path. Pay particular
@@ -216,6 +226,12 @@ Check `schema` and `version` before reading a report. Analysis reports use
 required fields retain their types and meanings. Incompatible changes
 require a new version and a transition that keeps 1.x clients working.
 A command error can precede any JSON output.
+
+Omit [`--silent`](./tooling.md#command-completion-timing) when reading
+JSON on stdout. It conflicts with `--list` and `--preview`. For other
+stdout reports, a successful silent invocation can emit only a completion
+line, even with `--json` or `--inventory`. A file requested with
+`test --report <file>` still receives its JSON report.
 
 | Interface | Schema and current version |
 | --- | --- |

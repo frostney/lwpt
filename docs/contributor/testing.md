@@ -406,9 +406,23 @@ both on Linux. The root inventory names
 the six native CI platforms explicitly and uses `*`, `unix/*`, and OS-specific
 rules for shared registrations.
 
+### Upgrade from test tiers
+
+Check test commands and scripts even if the project has no inventory
+file. In 0.6.1 the default excluded E2E programs and `--tier=e2e` added
+them. Since 0.7.0 that flag is rejected and a bare `lwpt test` selects
+every discovered program. Review `lwpt test --list` before running tests.
+Use [project selectors](#repository-test-groups) or declared tasks to
+separate the groups. Keep any network opt-in in the project. See
+[ADR-0042](../adr/0042-keep-test-grouping-in-userland.md).
+
+Update JSON readers for `lwpt.test-inventory` version 2. It omits the
+tier field. Projects with a committed TSV also need the column change
+below.
+
 ### Upgrade a v1 test inventory
 
-Only projects that committed `tests/test-inventory.tsv` need this step.
+Check `tests/test-inventory.tsv` in the project.
 If the first line is `lwpt-test-inventory-v1`, change it to
 `lwpt-test-inventory-v2`. In each `program` row remove the third field
 (the tier) and one adjacent tab. Remove the corresponding column from
@@ -418,10 +432,6 @@ spellings, platform rules and both counts. The five fields now read
 
 Run `lwpt test --inventory` on each declared platform and compare the
 reported registrations with the retained counts. Then run the tests.
-Replace any `--tier` invocations with project selectors or declared tasks
-as described in [ADR-0042](../adr/0042-keep-test-grouping-in-userland.md).
-Update JSON consumers for `lwpt.test-inventory` version 2, which also
-drops the tier.
 
 ### Maintain this repository's inventory
 

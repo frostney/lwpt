@@ -276,19 +276,20 @@ for CI and release jobs that require a final pass or fail status.
    Compare the archive's SHA-256 with its entry in the release checksum
    file. Stop on any mismatch. Extract it to a fresh directory. From a
    checkout of the tag, pass the target from the
-   [platform matrix](#platform-tier-matrix) and the absolute path to the
-   extracted binary. For example, on Linux x64 run the following command,
-   substituting the actual path.
+   [platform matrix](#platform-tier-matrix), the release tag and the
+   absolute path to the extracted binary. The tag determines the expected
+   version, including any prerelease suffix. For Linux x64 substitute
+   the actual path and set `tag` to the release tag.
 
    ```sh
-   python3 .github/ci/packaged_starter.py x86_64-linux --executable /path/to/lwpt
+   python3 .github/ci/packaged_starter.py x86_64-linux --tag "$tag" --executable /path/to/lwpt
    ```
 
    Use `python` and the extracted `lwpt.exe` on Windows. Set `LWPT_FPC`
    if the default compiler targets a different architecture. The check
    validates the executable's target and version, creates a fresh starter
    and installs its dependencies. It runs both `fpc @lwpt.cfg source/hello.pas`
-   and the extracted CLI's `build`. Both outputs must match the target and
+   and the extracted CLI's `build --no-cache`. Both outputs must match the target and
    print `hello from hello`. Record each archive name, digest, target and
    result. A native CI run before tagging exercises a candidate package.
 
