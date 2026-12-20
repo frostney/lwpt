@@ -4,6 +4,7 @@ program FormatOrder.E2E.Test;
 {$mode delphi}{$H+}
 
 uses
+  Classes,
   SysUtils,
 
   TestingPascalLibrary,
@@ -27,6 +28,12 @@ type
     procedure TestGroupingOnly;
     procedure TestMissingCompiler;
     procedure TestFlatSort;
+    procedure TestEscapedNames;
+    procedure TestCompilerProbe;
+    procedure TestProbeLimits;
+    procedure TestMetadataBudget;
+    procedure PrepareProbe;
+    procedure Probe(const AMode, AExpected, AInvocations: string);
     procedure CheckFormatted(const AUses, AExpected: string; const AHideCompiler: Boolean = False);
   end;
 
@@ -201,6 +208,140 @@ begin
     '  Alpha,'#10'  SysUtils,'#10'  Unknown,'#10'  Zulu');
 end;
 
+procedure TFormatOrder.TestEscapedNames;
+var
+  R: TLwptResult;
+  Text: string;
+begin
+  WriteTextFile(FRoot + '/src/Unit.Name.pas', 'unit &Unit.Name; interface implementation end.');
+  Configure('false'#10'group-uses = true');
+  CheckFormatted('Zulu, &Unit.Name, Alpha', '  Zulu,'#10'  &Unit.Name,'#10'  Alpha');
+  Configure('true');
+  CheckFormatted('Zulu, &Unit.Name, Alpha', '  Alpha,'#10'  &Unit.Name,'#10'  Zulu');
+  Text := 'program demo;'#10'uses Zulu , { keep } Alpha ;'#10'begin end.'#10;
+  WriteTextFile(FSource, Text);
+  R := RunLwpt(['format', 'src/demo.pas'], FRoot);
+  if R.ExitCode <> 0 then Fail(R.Stdout + R.Stderr);
+  Expect<Boolean>(Pos('uses Zulu, { keep } Alpha;', ReadBinaryFile(FSource)) > 0).ToBe(True);
+end;
+
+{ The test executable is also a controllable host compiler probe. }
+procedure ReportPaths;
+var
+  Root, Mode, Marker: string;
+  I: Integer;
+begin
+  Root := GetEnvironmentVariable('ORIGIN_PROBE_ROOT');
+  Mode := GetEnvironmentVariable('ORIGIN_PROBE_MODE');
+  Marker := Root + '/calls';
+  WriteTextFile(Marker, Trim(ReadBinaryFile(Marker)) + 'x');
+  if Mode = 'timeout' then Sleep(6500);
+  WriteLn('Using unit path: ', Root, '/z/rtl/');
+  WriteLn('Using unit path: ', Root, '/z/library/');
+  WriteLn('Using unit path: ', Root, '/a/rtl/');
+  if Mode = 'overflow' then
+    for I := 1 to 17 do Write(StringOfChar('x', 65536));
+  Halt(1);
+end;
+
+procedure TFormatOrder.PrepareProbe;
+var
+  Valid: RawByteString;
+
+  procedure Put(const AName: string; const ABytes: RawByteString);
+  var
+    Path: string;
+    Stream: TFileStream;
+  begin
+    Path := FRoot + '/' + AName + '.ppu';
+    ForceDirectories(ExtractFileDir(Path));
+    Stream := TFileStream.Create(Path, fmCreate);
+    try
+      Stream.WriteBuffer(ABytes[1], Length(ABytes));
+    finally
+      Stream.Free;
+    end;
+  end;
+
+begin
+  { Two empty import lists followed by the end of implementation. }
+  Valid := 'PPU207' + StringOfChar(#0, 34) + #0#0#0#0#1#3#0#0#0#0#1#3#0#0#0#0#1#253;
+  Put('z/rtl/system', Valid);
+  Put('z/rtl/First', Valid);
+  Put('z/rtl/Broken', Copy(Valid, 1, 40) + #255#255#255#255#1#3);
+  Put('z/rtl/Future', 'PPU999' + Copy(Valid, 7, MaxInt));
+  Put('z/library/Beta', Valid);
+  Put('a/rtl/system', Valid);
+  Put('a/rtl/Old', Valid);
+end;
+
+const
+  AllUnknown = '  Beta,'#10'  Broken,'#10'  First,'#10'  Future,'#10'  Old,'#10'  Other,'#10#10'  Zulu';
+  MetadataAbsent = '  Beta,'#10'  Broken,'#10'  First,'#10'  Future,'#10#10'  Old,'#10'  Other,'#10#10'  Zulu';
+
+procedure TFormatOrder.Probe(const AMode, AExpected, AInvocations: string);
+var
+  R: TLwptResult;
+  Env: TStringArray;
+  Root, Source, Expected, Second: string;
+begin
+  Root := ExpandFileName(FRoot);
+  WriteTextFile(FManifest, ReadBinaryFile(FManifest)
+    + '[compiler]'#10'default = "project"'#10'[compiler.profiles.project]'#10
+    + 'driver = "fpc"'#10'command = "unavailable-profile-compiler"'#10);
+  Source := 'program demo;'#10'uses Old, Broken, Beta, Zulu, Other, First, Future;'#10'begin end.'#10;
+  Second := FRoot + '/src/second.pas';
+  WriteTextFile(FSource, Source);
+  WriteTextFile(Second, Source);
+  WriteTextFile(FRoot + '/calls', '');
+  Env := TStringArray.Create(UpperCase(ChangeFileExt(ExtractFileName(LwptBinaryPath), ''))
+    + '_FPC=' + ExpandFileName(ParamStr(0)), 'ORIGIN_PROBE_ROOT=' + Root, 'ORIGIN_PROBE_MODE=' + AMode);
+  R := RunLwpt(['format'], FRoot, Env);
+  if R.ExitCode <> 0 then Fail(R.Stdout + R.Stderr);
+  Expect<string>(Trim(ReadBinaryFile(FRoot + '/calls'))).ToBe(AInvocations);
+  if AExpected = '' then Expected := Source
+  else Expected := 'program demo;'#10'uses'#10 + AExpected + ';'#10'begin end.'#10;
+  Expect<string>(StringReplace(ReadBinaryFile(FSource), #13#10, #10, [rfReplaceAll])).ToBe(Expected);
+  Expect<string>(ReadBinaryFile(Second)).ToBe(ReadBinaryFile(FSource));
+end;
+
+procedure TFormatOrder.TestCompilerProbe;
+begin
+  PrepareProbe;
+  Configure('');
+  Probe('ordinary', '', '');
+  Configure('true'#10'group-uses = false');
+  Probe('ordinary', StringReplace(AllUnknown, #10#10, #10, []), '');
+  Configure('true');
+  Probe('ordinary', '  First,'#10#10'  Beta,'#10'  Broken,'#10'  Future,'#10#10
+    + '  Old,'#10'  Other,'#10#10'  Zulu', 'x');
+end;
+
+procedure TFormatOrder.TestProbeLimits;
+begin
+  PrepareProbe;
+  Configure('true');
+  Probe('overflow', AllUnknown, 'x');
+  Configure('true');
+  Probe('timeout', AllUnknown, 'x');
+end;
+
+procedure TFormatOrder.TestMetadataBudget;
+var
+  I: Integer;
+begin
+  PrepareProbe;
+  for I := 1 to 4 do
+    CreateSparseFile(FRoot + '/z/rtl/Large' + IntToStr(I) + '.ppu', 16 * 1024 * 1024);
+  Configure('true');
+  Probe('ordinary', MetadataAbsent, 'x');
+  for I := 1 to 4 do
+    Expect<Boolean>(RenameFile(FRoot + '/z/rtl/Large' + IntToStr(I) + '.ppu',
+      FRoot + '/z/rtl/A' + IntToStr(5 - I) + '.ppu')).ToBe(True);
+  Configure('true');
+  Probe('ordinary', MetadataAbsent, 'x');
+end;
+
 procedure TFormatOrder.SetupTests;
 begin
   Test('reordering changes initialization and binding only on opt-in', TestUsesOrder);
@@ -209,9 +350,14 @@ begin
   Test('group without sorting and leave annotated clauses intact', TestGroupingOnly);
   Test('missing compiler leaves unknown units with packages', TestMissingCompiler);
   Test('sorting can be flat', TestFlatSort);
+  Test('escaped names use their identity and retain their spelling', TestEscapedNames);
+  Test('one ordered host probe per grouped invocation with incomplete metadata', TestCompilerProbe);
+  Test('compiler discovery bounds time and output', TestProbeLimits);
+  Test('metadata exhaustion keeps the entire runtime in the library group', TestMetadataBudget);
 end;
 
 begin
+  if (ParamStr(1) = '-vt') and (GetEnvironmentVariable('ORIGIN_PROBE_ROOT') <> '') then ReportPaths;
   TestRunnerProgram.AddSuite(TFormatOrder.Create('uses order'));
   TestRunnerProgram.Run;
   ExitCode := TestResultToExitCode;

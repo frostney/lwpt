@@ -4,7 +4,7 @@
 
 - Keep author order by default. Let projects [choose grouping and sorting](../contributor/code-style.md#uses-clauses) independently.
 - Use the manifest and host compiler installation to classify units.
-- Keep annotated clauses intact. Treat unknown names as packages.
+- Keep the order of annotated clauses. Treat unknown names as packages.
 
 ## Status
 
@@ -21,7 +21,7 @@ are outside the selected files, including excluded sources.
 
 ## Decision
 
-An omitted pair of settings preserves the original clause. Setting one of
+An omitted pair of settings preserves the original order and grouping. Setting one of
 `group-uses` and `sort-uses` supplies the other's default. Specifying both
 makes their effects independent. Grouping retains the input sequence within
 each group unless sorting is enabled. Comments and compiler directives pin
@@ -56,7 +56,8 @@ describe these records.
 This is a formatting convention. It cannot prove which declaration the
 compiler will bind. Other targets, aliases, search options, or incomplete
 installations can yield different groups. An unknown PPU format leaves
-compiler units in the library group. With no compiler, unclassified names
+compiler units in the library group. If the metadata budget is exceeded,
+all compiler units stay in the library group. With no compiler, unclassified names
 stay with packages. The formatter can still run. Pin the host toolchain and
 restore packages in CI when enforcing grouped output.
 

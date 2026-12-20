@@ -58,7 +58,7 @@ change a call even when the program still compiles. Qualify shadow-prone
 names such as `SysUtils.DeleteFile`. Check runtime behavior after changing
 order. A comment or compiler directive inside a clause pins the whole clause.
 
-`lwpt format` and `lwpt format --check` preserve the order and layout of
+`lwpt format` and `lwpt format --check` preserve the order and grouping of
 `uses` clauses by default. Choose a policy in `[format]`.
 
 | Desired result | `group-uses` | `sort-uses` |
@@ -162,7 +162,13 @@ Two known limits err on the side of leaving a parameter as it is:
 
 Parameter renaming is heuristic and token-based; a move to syntax-tree-based renaming is tracked separately.
 
-**Even with sorting enabled, the sorting pass skips a uses clause that carries a compiler directive or a comment.** Reordering across `{$IFDEF}` would change which units a build sees, and a comment inside a uses clause exists to pin a position — see the `cthreads, { must come first so TThread has a driver }` clauses in the test programs. The formatter therefore treats any clause containing `{$…}`, `//`, `{ … }`, or `(* … *)` as author-owned and emits it verbatim; grouping and alphabetisation are on you in those clauses. A clause that no semicolon closes before the next declaration or the end of the file, or that has more code after its semicolon on the same line, is also emitted as written, as is one whose unit entry spans lines. Entries are split at comma tokens, so a comma inside an `in 'path'` string stays in its entry. Sorting can change which unit a name resolves to when two units declare it; such a clause needs a comment to pin its order. The naming and punctuation passes still apply elsewhere in the file.
+**The ordering pass skips annotated or incomplete clauses.** Keep a comment
+beside order-sensitive entries such as `cthreads`. A directive or a comment
+inside the clause prevents grouping and sorting. The pass also skips an
+unterminated clause, one followed by code on the same line, and one whose
+entry spans lines. A comma inside an `in 'path'` string stays part of its
+entry. The separate spacing pass can still remove a space before a comma
+or semicolon.
 
 What the formatter does *not* do (today):
 

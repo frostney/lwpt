@@ -3,7 +3,8 @@
   from a project manifest. See ADR-0066. }
 unit LWPT.UnitOrigins;
 
-{$mode delphi}{$H+}
+{$I Shared.inc}
+{$J-}
 
 interface
 
@@ -29,6 +30,8 @@ type
     function Origin(const AEntry: string): TLWPTUnitOrigin;
   end;
 
+function UsesIdentifier(const AEntry: string): string;
+
 implementation
 
 uses
@@ -40,7 +43,46 @@ uses
 
   LWPT.BuildSession,
   LWPT.Core,
-  LWPT.ProcessRunner;
+  LWPT.DependencyGraph,
+  LWPT.ProcessRunner,
+  LWPT.UnitVariants;
+
+const
+  MaxProbeMilliseconds = 3000;
+  MaxProbeBytes = 1024 * 1024;
+  MaxProbeDirectories = 512;
+  MaxRuntimeBytes = 64 * 1024 * 1024;
+  MaxUnitBytes = 16 * 1024 * 1024;
+  MaxImports = 1024;
+  HeaderBytes = 40;
+  EntryHeaderBytes = SizeOf(LongWord) + 2;
+  ChecksumBytes = 3 * SizeOf(LongWord);
+
+{ Identifier escapes and spaces between dotted components are spelling,
+  distinct from the name used for lookup and ordering. Keep the original
+  entry untouched, including any quoted path. }
+function UsesIdentifier(const AEntry: string): string;
+var
+  I, N, Last: Integer;
+begin
+  Last := Pos('''', AEntry);
+  if Last = 0 then Last := Length(AEntry)
+  else
+  begin
+    Dec(Last);
+    while (Last > 0) and (AEntry[Last] in [' ', #9]) do Dec(Last);
+    Dec(Last, Length('in'));
+  end;
+  SetLength(Result, Length(AEntry));
+  N := 0;
+  for I := 1 to Last do
+    if not (AEntry[I] in ['&', ' ', #9]) then
+    begin
+      Inc(N);
+      Result[N] := AEntry[I];
+    end;
+  SetLength(Result, N);
+end;
 
 function NewSet: TStringList;
 begin
@@ -55,16 +97,19 @@ procedure IndexUnits(const ADir: string; const ANames: TStringList;
   const ACompiled: Boolean);
 var
   Entry: TLWPTDirectoryEntry;
-  Ext: string;
+  Stem: string;
 begin
-  if not DirectoryExists(ADir) then Exit;
+  if not LongPathDirectoryExists(ADir) then Exit;
   for Entry in ListDirectoryEntries(ADir, '*', faAnyFile) do
   begin
     if (Entry.Attr and faDirectory) <> 0 then Continue;
-    Ext := LowerCase(ExtractFileExt(Entry.Name));
-    if (Ext = '.ppu') or (not ACompiled and
-       ((Ext = '.pas') or (Ext = '.pp') or (Ext = '.p'))) then
-      ANames.Add(ChangeFileExt(Entry.Name, ''));
+    if SameText(ExtractFileExt(Entry.Name), CompiledUnitExtension) then
+      ANames.Add(ChangeFileExt(Entry.Name, ''))
+    else if not ACompiled then
+    begin
+      Stem := PascalUnitStem(Entry.Name);
+      if Stem <> '' then ANames.Add(Stem);
+    end;
   end;
 end;
 
@@ -104,16 +149,11 @@ begin
     on ELWPTError do Exit;
     on EStreamError do Exit;
   end;
-  Modules := IncludeTrailingPathDelimiter(ResolveStoragePath(ARoot, ResolveModulesDir(AManifest)));
+  Modules := ResolveStoragePath(ARoot, ResolveModulesDir(AManifest));
   for Dir in Dirs do
   begin
     Full := ResolveStoragePath(ARoot, Dir);
-    {$IFDEF MSWINDOWS}
-    if StartsText(Modules, Full) then
-    {$ELSE}
-    if StartsStr(Modules, Full) then
-    {$ENDIF}
-      IndexUnits(Full, FPackages, False);
+    if PathContains(Modules, Full) then IndexUnits(Full, FPackages, False);
   end;
 end;
 
@@ -143,7 +183,7 @@ begin
   Exe := FPCExecutable;
   if ExtractFileDir(Exe) = '' then
     Exe := FileSearch(Exe, GetEnvironmentVariable('PATH'), [sfoStripQuotes]);
-  if (Exe = '') or not FileExists(Exe) then Exit;
+  if (Exe = '') or not LongPathFileExists(Exe) then Exit;
   Temp := MakeTmpPath(GetTempDir(False), 'format-probe');
   if not CreateDir(Temp) then Exit;
   P := TProcess.Create(nil);
@@ -153,12 +193,13 @@ begin
     P.Parameters.Add('-vt');
     P.Parameters.Add('-s');
     P.Parameters.Add('-Cn');
+    AddEnvUnitPathParameters(P.Parameters);
     P.Parameters.Add('absent.pas');
     Runner := TLWPTDuplexProcessRunner.Create(P);
     try
       Options := DefaultProcessRunOptions('reading the host compiler unit paths');
-      Options.TimeoutMilliseconds := 3000;
-      Options.MaximumStandardOutputBytes := 1024 * 1024;
+      Options.TimeoutMilliseconds := MaxProbeMilliseconds;
+      Options.MaximumStandardOutputBytes := MaxProbeBytes;
       Runner.Run('', Options, Output, Errors);
     finally
       Runner.Free;
@@ -173,8 +214,8 @@ begin
     for Line in Lines do
       if StartsStr(Prefix, Line) then
       begin
-        Dir := ExcludeTrailingPathDelimiter(Trim(Copy(Line, Length(Prefix) + 1, MaxInt)));
-        if (Dir <> '') and (ExpandFileName(Dir) = Dir) and (APaths.Count < 512) then
+        Dir := ExcludeTrailingPathDelimiter(NativePath(Trim(Copy(Line, Length(Prefix) + 1, MaxInt))));
+        if (Dir <> '') and (ExpandFileName(Dir) = Dir) and (APaths.Count < MaxProbeDirectories) then
           APaths.Add(Dir);
       end;
   finally
@@ -198,15 +239,15 @@ begin
   Result := False;
   N := Length(ABytes);
   if (Copy(ABytes, 1, 6) <> 'PPU207') and (Copy(ABytes, 1, 6) <> 'PPU208') then Exit;
-  Offset := 41;
+  Offset := HeaderBytes + 1;
   Lists := 0;
-  while Offset <= N - 5 do
+  while Offset <= N + 1 - EntryHeaderBytes do
   begin
     Move(ABytes[Offset], EncodedSize, SizeOf(EncodedSize));
     EncodedSize := LEtoN(EncodedSize);
-    EntryClass := Ord(ABytes[Offset + 4]);
-    Kind := Ord(ABytes[Offset + 5]);
-    Inc(Offset, 6);
+    EntryClass := Ord(ABytes[Offset + SizeOf(EncodedSize)]);
+    Kind := Ord(ABytes[Offset + SizeOf(EncodedSize) + 1]);
+    Inc(Offset, EntryHeaderBytes);
     if EncodedSize > LongWord(N + 1 - Offset) then Exit;
     Size := Integer(EncodedSize);
     Limit := Offset + Size;
@@ -220,10 +261,10 @@ begin
         begin
           NameSize := Ord(ABytes[Offset]);
           Inc(Offset);
-          if (NameSize = 0) or (Offset + NameSize + 12 > Limit)
-             or (ANames.Count >= 1024) then Exit;
+          if (NameSize = 0) or (Offset + NameSize + ChecksumBytes > Limit)
+             or (ANames.Count >= MaxImports) then Exit;
           ANames.Add(Copy(ABytes, Offset, NameSize));
-          Inc(Offset, NameSize + 12);
+          Inc(Offset, NameSize + ChecksumBytes);
         end;
       end;
     end;
@@ -257,7 +298,9 @@ begin
   {$ENDIF}
   try
     Size := Stream.Size;
-    if (Size <= 40) or (Size > 16 * 1024 * 1024) or (Size > ABudget) then Exit;
+    if (Size <= HeaderBytes) or (Size > MaxUnitBytes) then Exit;
+    { Never depend on which subset happened to fit in enumeration order. }
+    if Size > ABudget then raise ELWPTError.Create('runtime index exceeds the metadata budget');
     Dec(ABudget, Size);
     SetLength(Bytes, Size);
     Stream.ReadBuffer(Bytes[1], Size);
@@ -277,11 +320,11 @@ var
 begin
   { Platform support and high-level RTL units share a directory. Find
     the largest closed set below SysUtils, including cycles. }
-  Budget := 64 * 1024 * 1024;
+  Budget := MaxRuntimeBytes;
   for Entry in ListDirectoryEntries(ADirectory, '*', faAnyFile) do
   begin
     if ((Entry.Attr and faDirectory) <> 0)
-       or not SameText(ExtractFileExt(Entry.Name), '.ppu') then Continue;
+       or not SameText(ExtractFileExt(Entry.Name), CompiledUnitExtension) then Continue;
     Name := ChangeFileExt(Entry.Name, '');
     if SameText(Name, 'SysUtils') or (FPlatform.IndexOf(Name) >= 0) then Continue;
     Names := TStringList.Create;
@@ -313,20 +356,22 @@ var
   Runtime, Dir: string;
 begin
   FProbed := True;
-  Paths := NewSet;
+  { FPC lists directories in search order. Keep all spellings and the
+    first matching runtime, including on a case-sensitive filesystem. }
+  Paths := TStringList.Create;
   try
     try
       ReadCompilerPaths(Paths);
       Runtime := '';
       for Dir in Paths do
-        if FileExists(IncludeTrailingPathDelimiter(Dir) + 'system.ppu') then
+        if LongPathFileExists(IncludeTrailingPathDelimiter(Dir) + 'system' + CompiledUnitExtension) then
         begin
           Runtime := Dir;
           Break;
         end;
       if Runtime = '' then Exit;
       for Dir in Paths do
-        if ExtractFileDir(Dir) = ExtractFileDir(Runtime) then
+        if SameFileName(ExtractFileDir(Dir), ExtractFileDir(Runtime)) then
           IndexUnits(Dir, FCompiler, True);
       ReadRuntime(Runtime);
     except
@@ -353,7 +398,7 @@ begin
     if FProjectDirs.IndexOf(Dir) >= 0 then Exit(uoProject);
     Exit(uoPackage);
   end;
-  Name := StringReplace(StringReplace(AEntry, ' ', '', [rfReplaceAll]), #9, '', [rfReplaceAll]);
+  Name := UsesIdentifier(AEntry);
   if FProject.IndexOf(Name) >= 0 then Exit(uoProject);
   if FPackages.IndexOf(Name) >= 0 then Exit(uoPackage);
   if not FProbed then DiscoverCompiler;

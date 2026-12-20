@@ -51,7 +51,7 @@ type
 
 function CompareUnitsCI(AList: TStringList; AIdx1, AIdx2: Integer): Integer;
 begin
-  Result := CompareText(AList[AIdx1], AList[AIdx2]);
+  Result := CompareText(UsesIdentifier(AList[AIdx1]), UsesIdentifier(AList[AIdx2]));
 end;
 
 function FormatUsesClause(const AUnits: TStringList; const ASort: Boolean;
