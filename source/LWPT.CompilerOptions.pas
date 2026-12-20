@@ -22,6 +22,10 @@ const
   { FPC's Interpret_file stops past 15 nested files. }
   MAXIMUM_OPTION_FILE_DEPTH = 16;
 
+  { Only generated multi-path responses carry this marker. An older file
+    or a hand-written list keeps its original expansion semantics. }
+  FPC_RESPONSE_ORDER = '# FPC reads these search paths last to first.';
+
 type
   PLWPTOptionContents = ^TStringArray;
   TLWPTOptionFiles = record
@@ -43,6 +47,8 @@ type
     LinkPaths, WildcardRoots: TStringArray;
   end;
 
+procedure WriteSearchOrder(const ALines: TStrings);
+procedure InlineSearchOrder(const ALines: TStrings);
 function HasConfigurationDirectives(const ALines: TStrings): Boolean;
 function ExpandedOption(const ARequest: TLWPTBuildRequest; const AValue: string;
   var AUnbounded: Boolean): string;
@@ -331,6 +337,49 @@ begin
     end;
 end;
 
+function GeneratedResponseOrder(const ALines: TStrings): Boolean;
+var
+  I: Integer;
+  Flag: string;
+begin
+  Result := False;
+  if (ALines.Count < 3) or (ALines[1] <> FPC_RESPONSE_ORDER) then Exit;
+  for I := 2 to ALines.Count - 1 do
+  begin
+    Flag := Copy(ALines[I], 1, 3);
+    if (Flag <> '-Fu') and (Flag <> '-Fi') then Exit;
+  end;
+  Result := True;
+end;
+
+procedure ReverseSearchPaths(const ALines: TStrings);
+var
+  First, Last: Integer;
+begin
+  First := 2; { header and order marker }
+  Last := ALines.Count - 1;
+  while First < Last do
+  begin
+    ALines.Exchange(First, Last);
+    Inc(First);
+    Dec(Last);
+  end;
+end;
+
+procedure WriteSearchOrder(const ALines: TStrings);
+begin
+  { FPC prepends response-file entries but appends command-line entries.
+    A single directory already has the same priority in both forms. }
+  if ALines.Count <= 3 then Exit;
+  ALines.Insert(1, FPC_RESPONSE_ORDER);
+  ReverseSearchPaths(ALines);
+end;
+
+procedure InlineSearchOrder(const ALines: TStrings);
+begin
+  if GeneratedResponseOrder(ALines) then ReverseSearchPaths(ALines);
+end;
+
 function HasConfigurationDirectives(const ALines: TStrings): Boolean;
 var
   Line, Directive, Operand: string;
@@ -520,6 +569,7 @@ var
   Response, Directories: TStringArray;
   Symbols: TStringList;
   ConfigIndex: Integer;
+  ResponseOrder: Boolean;
 
   procedure Uncertain(const AReason: string);
   begin
@@ -629,6 +679,7 @@ var
     Lines := TStringList.Create;
     try
       Lines.Text := AFiles.Contents[FileIndex];
+      if ADepth = 0 then ResponseOrder := GeneratedResponseOrder(Lines);
       Level := 0;
       Skip[0] := False;
       for I := 0 to Lines.Count - 1 do
@@ -718,11 +769,10 @@ begin
       ConfigIndex := Length(Search.Configurations);
       SetLength(Search.Configurations, ConfigIndex + 1);
       Search.Configurations[ConfigIndex].Name := Copy(Argument, 2, MaxInt);
+      ResponseOrder := False;
       ReadConfiguration(Search.Configurations[ConfigIndex].Name, 0);
-      { Install writes the forwarding directory last. Its canonical
-        winners follow manifest order, also used by inline test options.
-        For ordinary files the staged response keeps the order on disk
-        and the compiler still searches it from last to first. }
+      { Legacy forwarding lists put ordinary entries in manifest order.
+        New lists already use the same precedence as FPC response files. }
       Installed := False;
       for Line in Search.Configurations[ConfigIndex].Lines do
         if (Copy(Line, 1, 3) = '-Fu') and PathContains(UnitViewRoot,
@@ -730,7 +780,7 @@ begin
       for I := 0 to High(Search.Configurations[ConfigIndex].Lines) do
       begin
         J := I;
-        if Installed and AForwardingOrder then
+        if Installed and AForwardingOrder and not ResponseOrder then
           J := High(Search.Configurations[ConfigIndex].Lines) - I;
         Append(Response, Search.Configurations[ConfigIndex].Lines[J]);
       end;

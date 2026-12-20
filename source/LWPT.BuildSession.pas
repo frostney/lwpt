@@ -493,7 +493,11 @@ begin
   Lines := TStringList.Create;
   try
     Lines.Text := Content;
-    if not HasConfigurationDirectives(Lines) then AppendUnitDirsFromOptions(Lines, ADirs);
+    if not HasConfigurationDirectives(Lines) then
+    begin
+      InlineSearchOrder(Lines);
+      AppendUnitDirsFromOptions(Lines, ADirs);
+    end;
   finally
     Lines.Free;
   end;

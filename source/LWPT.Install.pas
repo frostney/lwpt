@@ -194,6 +194,7 @@ uses
   HTTPClient,
   LWPT.Archive,
   LWPT.BuildSession,
+  LWPT.CompilerOptions,
   LWPT.DependencyPatch,
   LWPT.FetchPolicy,
   LWPT.GitPack,
@@ -1858,6 +1859,9 @@ begin
     AppendUnitDirsFromOptions(SL, Paths);
     for i := 0 to High(Paths) do
       Paths[i] := ResolveProjectPath(AProjectRoot, Paths[i]);
+    { Select winners in manifest order. FPC must see the same winners
+      after prepending paths, with the live variant dispatch path last. }
+    WriteSearchOrder(SL);
     ConfigureUnitDispatch(ResolveProjectPath(AProjectRoot, '.'), ATmpRoot,
       Paths, SL, ACheckOnly);
     if not ACheckOnly then AtomicWriteText(APath, ATmpRoot, SL)

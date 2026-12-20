@@ -123,6 +123,16 @@ A `!` explains uncertainty, for example a missing generated include. Run
 your normal build to generate inputs, then repeat the query. The query
 itself never installs packages, runs hooks or launches the compiler.
 
+For generated paths, the first matching project directory in `units`
+wins, followed by installed packages. With `units = ["one", "two"]`,
+put the program outside both and look for `one/Greeting.pas` and
+`one/choice.inc` when both directories supply those names. A generated
+[response file](../adr/0068-compiler-search-order.md) lists the paths
+in reverse because FPC prepends each one. Pass `@lwpt.cfg` directly.
+Pasting its lines onto the command line changes the search order.
+[Refresh older files](./consumer-guide.md#restore-the-compiler-search-paths)
+when changing CLI versions.
+
 Use `--json` to diagnose shadowing. In the single `lwpt.deps` version 1
 object, find the entry in `targets` and look up the unit in `references`.
 Each reference records the source in `from`, its one-based `line`, the

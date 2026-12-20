@@ -39,12 +39,13 @@
   put `@lwpt.cfg` in the header even for a custom `cfg-file`. Commit the
   updated response file even when only that comment changes. Frozen
   verification checks it and the referenced variant generation.
-- Keep a single visible provider for each unit and include name on the
-  chosen target. Plain FPC and the LWPT build driver can resolve duplicate
-  project units in different orders. Use the
-  [target-qualified layout](../adr/0059-target-qualified-units.md) for
-  platform alternatives. The response file supplies search paths. It
-  does not run hooks, apply a build entry's flags or provision a compiler.
+- The first matching configured directory wins. Keep the source beside
+  the program, compiler output directory and other implicit search
+  locations clear of competing providers. See
+  [compiler search order](../adr/0068-compiler-search-order.md) and
+  [target-qualified units](../adr/0059-target-qualified-units.md).
+  A response file supplies search paths. It does not run hooks, apply
+  a build entry's flags or provision a compiler.
 
 ## Reading and restoring generated state
 
@@ -108,6 +109,7 @@ as failure unless you handle that command's documented result.
 | [`test --inventory`](./testing.md#test-inventory) | `lwpt.test-inventory` 2 |
 | `test --report <file>` | `lwpt.test-report` 1 |
 | `install --preview <name> --json` | `lwpt.package-files` 1 |
+| [`outdated --json`](../user/consumer-guide.md#check-for-newer-dependencies-in-automation) | `lwpt.outdated` 1 |
 | [`deps --json`](../user/build-system.md#trace-units-and-includes) | `lwpt.deps` 1 |
 | [`affected --json`](../user/build-system.md#inspect-the-impact-of-a-change) | `lwpt.affected` 1 |
 | `health --json`, [`duplication --json`](./tooling.md#duplication-analysis) | `lwpt.analysis`, `schemaVersion` 1 and separate `command.schemaVersion` 1 for each payload |
@@ -119,9 +121,8 @@ run as the CI check.
 
 See [build and test](../user/build-system.md), the
 [package preview](../user/consumer-guide.md#choose-the-files-a-package-installs)
-and [analysis](../user/health.md) for field semantics. The unversioned
-`outdated --json` shape needs a decision before 1.0. Keep it pinned to the
-CLI version until then.
+and [analysis](../user/health.md) for field semantics. For released clients through 0.12.1, the legacy
+`outdated` object has neither `schema` nor `version`.
 
 ## Compiler, installation and releases
 
@@ -150,8 +151,8 @@ does not exercise the installed binary.
    suites listed in the [test inventory](./testing.md#test-inventory). Exercise failed
    writes and interrupted publication as well as the successful path.
 3. Audit the command inventory, manifest validation, machine reports and
-   [decisions](../README.md#decision-records) against the release candidate. Decide how to
-   handle duplicate unit providers and unversioned JSON. Record exclusions
+   [decisions](../README.md#decision-records) against the release candidate. Check path
+   precedence and the legacy dependency scan reader. Record exclusions
    or resolve incompatible plans before promising 1.x support.
 4. Run release readiness on the exact candidate commit on `main`, including
    all six targets, installed starter checks, the documentation site and

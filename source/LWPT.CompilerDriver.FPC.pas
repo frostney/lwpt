@@ -401,6 +401,7 @@ begin
       AArguments.Add('@' + APath);
       Exit;
     end;
+    InlineSearchOrder(ConfigurationLines);
     for LineIndex := 0 to ConfigurationLines.Count - 1 do
     begin
       ConfigurationLine := Trim(ConfigurationLines[LineIndex]);

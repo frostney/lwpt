@@ -49,6 +49,7 @@ type
     procedure TestDependencies;
     procedure TestDeepInstall;
     procedure TestFrozenPaths;
+    procedure TestSearchOrder;
     procedure TestWorkspaceOrder;
     procedure TestSearchOptions;
     procedure TestProbeAndSpecialFile;
@@ -256,8 +257,7 @@ begin
   Stale('');
   Succeed(['install', '--offline']);
   Expect<string>(ReadBinaryFile(Config)).ToBe(Fresh);
-  { Do not ask two invocation forms to resolve a duplicate unit name.
-    Search order is verified above. Both must find the unambiguous source. }
+  { Exercise the single-provider case after the directory move. }
   Expect<Boolean>(DeleteFile(FRoot + '/src/Greeting.pas')).ToBe(True);
   Succeed(['install', '--frozen']);
   Build('42');
@@ -285,10 +285,49 @@ begin
   Stale(Fresh);
 end;
 
+procedure TVariants.TestSearchOrder;
+  procedure Check(const AFirst, ASecond, AValue: string);
+  var
+    Code: Integer;
+    Output: string;
+    Run: TLwptResult;
+  begin
+    Put(FName + '.toml', PackageHeader + 'units = ["' + AFirst + '", "' + ASecond + '"]'#10
+      + '[build]'#10'app = { source = "src/main.pas", output = "build/app" }'#10);
+    Put('tests/Order.Test.pas', 'program Verify; uses Greeting; {$I choice.inc} '
+      + 'begin if (Value <> ' + AValue + ') or (Choice <> ' + AValue + ') then Halt(1) end.');
+    if FileExists(FRoot + '/' + FName + '.lock') then Succeed(['install', '--offline'])
+    else Succeed(['install']);
+    Succeed(['install', '--frozen']);
+    Code := RunChildCommand(FRoot, TestCompilerExecutable, ['@' + FName + '.cfg',
+      '-B', '-FEobj', '-FUobj', 'src/main.pas'], Output);
+    if Code <> 0 then Fail(Output);
+    RunApp('obj/main', AValue + AValue);
+    Build(AValue + AValue);
+    Succeed(['test', 'tests/Order.Test.pas']);
+    Run := RunLwpt(['deps', 'app', '--json'], FRoot, [FCache]);
+    if Run.ExitCode <> 0 then Fail(Run.Stderr);
+    if (Pos('"' + AFirst + '/Greeting.pas"', Run.Stdout) = 0)
+      or (Pos('"' + AFirst + '/choice.inc"', Run.Stdout) = 0) then Fail(Run.Stdout);
+  end;
+
+begin
+  UnitSource('one/', 'Greeting', '', '1');
+  UnitSource('two/', 'Greeting', '', '2');
+  Put('one/choice.inc', 'const Choice = 1;');
+  Put('two/choice.inc', 'const Choice = 2;');
+  Put('src/main.pas', 'program Demo; uses Greeting; {$I choice.inc} '
+    + 'begin WriteLn(Value, Choice) end.');
+  ForceDirectories(FRoot + '/obj');
+  Check('one', 'two', '1');
+  Check('two', 'one', '2');
+end;
+
 procedure TVariants.TestWorkspaceOrder;
 var
-  Config, Text: string;
+  Config, Text, Output: string;
   First, Second, Third: Integer;
+  Run: TLwptResult;
 
   procedure Member(const APath, AName: string);
   begin
@@ -299,24 +338,45 @@ var
 
 begin
   Put(FName + '.toml', PackageHeader + 'units = ["src"]'#10
-    + '[workspaces]'#10'include = ["packages/appa", "packages/*", "packages/app/*"]'#10);
+    + '[workspaces]'#10'include = ["packages/appa", "packages/*", "packages/app/*"]'#10
+    + '[build]'#10'app = { source = "src/main.pas", output = "build/app" }'#10);
   UnitSource('src/', 'RootUnit', '', '1');
   Member('appa', 'alpha');
   Member('app0', 'middle');
   Member('app/child', 'nested');
   Member('app-z', 'zed');
+  { Both providers exist only under installed workspace paths. No
+    explicit project -Fu option can mask an incorrect response order. }
+  UnitSource('packages/app-z/units/', 'Provider', '', '7');
+  UnitSource('packages/appa/units/', 'Provider', '', '9');
+  Put('packages/app-z/units/common.inc', 'const Choice = 8;');
+  Put('packages/appa/units/common.inc', 'const Choice = 0;');
+  Put('src/main.pas', 'program App; uses Provider; {$I common.inc} begin WriteLn(Value, Choice) end.');
+  Put('Workspace.Test.pas', 'program Verify; uses Provider; {$I common.inc} '
+    + 'begin if (Value <> 7) or (Choice <> 8) then Halt(1) end.');
   Succeed(['install']);
   Config := FRoot + '/' + FName + '.cfg';
   Text := ReadBinaryFile(Config);
   First := Pos('/zed/units', Text);
   Second := Pos('/nested/units', Text);
   Third := Pos('/middle/units', Text);
-  if (First = 0) or (First >= Second) or (Second >= Third)
-    or (Third >= Pos('/alpha/units', Text)) then Fail(Text);
+  { Last -Fu in an FPC response file has highest priority. }
+  if (Pos('/alpha/units', Text) = 0) or (First <= Second) or (Second <= Third)
+    or (Third <= Pos('/alpha/units', Text)) then Fail(Text);
   Succeed(['install', '--frozen']);
   Expect<string>(ReadBinaryFile(Config)).ToBe(Text);
   Succeed(['install', '--offline']);
   Expect<string>(ReadBinaryFile(Config)).ToBe(Text);
+  ForceDirectories(FRoot + '/obj');
+  if RunChildCommand(FRoot, TestCompilerExecutable, ['@' + FName + '.cfg',
+    '-B', '-FEobj', '-FUobj', 'src/main.pas'], Output) <> 0 then Fail(Output);
+  RunApp('obj/main', '78');
+  Build('78');
+  Succeed(['test', 'Workspace.Test.pas']);
+  Run := RunLwpt(['deps', 'app', '--json'], FRoot, [FCache]);
+  if Run.ExitCode <> 0 then Fail(Run.Stderr);
+  if (Pos('/zed/units/Provider.pas"', Run.Stdout) = 0)
+    or (Pos('/zed/units/common.inc"', Run.Stdout) = 0) then Fail(Run.Stdout);
 end;
 
 procedure TVariants.TestDeepInstall;
@@ -539,6 +599,7 @@ begin
   Test('build and test honor adjacent units and live edits', TestAdjacent);
   Test('project root does not shadow a selected unit', TestRoot);
   Test('frozen checks ordinary paths and offline install restores FPC paths', TestFrozenPaths);
+  Test('FPC, build, test and deps agree on duplicate units and includes', TestSearchOrder);
   Test('workspace paths use ordinal order across platforms', TestWorkspaceOrder);
   Test('a deep install verifies its generated forwarding path', TestDeepInstall);
   Test('a moved checkout works with FPC alone and verifies its view', TestDependencies);

@@ -610,7 +610,10 @@ var
       if HasConfigurationDirectives(Lines) then
         AddOption('@' + FCacheContext.ConfigurationPath)
       else
+      begin
+        InlineSearchOrder(Lines);
         for i := 0 to Lines.Count - 1 do AddOption(Lines[i]);
+      end;
     finally
       Lines.Free;
     end;

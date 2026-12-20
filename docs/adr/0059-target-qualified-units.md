@@ -12,6 +12,8 @@
 Implemented for [#284](https://github.com/frostney/lwpt/issues/284).
 See the [user guide](../user/build-system.md#platform-specific-units)
 for the selection table and checkout instructions.
+[ADR-0068](./0068-compiler-search-order.md) defines how the same
+priority applies to generated response files and inline options.
 
 ## Context
 

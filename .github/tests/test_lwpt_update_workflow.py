@@ -102,6 +102,7 @@ class LWPTUpdateWorkflowTests(unittest.TestCase):
             self.assertEqual("pending=2\n", output.read_text())
             self.assertIn("Compared 3 git-host dependencies; 2 pending.", result.stdout)
 
+            report.update(schema="lwpt.outdated", version=1, extra="additive")
             report["packages"] = [
                 {"name": "current", "locked": "1.0.0", "latest": "1.0.0", "status": "current"}
             ]
@@ -130,6 +131,30 @@ class LWPTUpdateWorkflowTests(unittest.TestCase):
             )
             self.assertNotEqual(0, invalid.returncode)
             self.assertIn("invalid package status", invalid.stderr)
+
+    def test_scan_rejects_unknown_or_partial_envelopes_before_writing(self) -> None:
+        code = embedded_python(step_script(self.workflow, "Scan and update"))
+        with tempfile.TemporaryDirectory() as raw_tmp:
+            root = Path(raw_tmp)
+            outdated = root / "outdated.json"
+            env = dict(os.environ, LWPT_OUTDATED_JSON=str(outdated), LWPT_SCAN_EXIT="0",
+                       LWPT_PENDING_JSON=str(root / "pending"), GITHUB_OUTPUT=str(root / "output"))
+            for header in [
+                {"schema": "lwpt.outdated"},
+                {"version": 1},
+                {"schema": "other", "version": 1},
+                {"schema": "lwpt.outdated", "version": 2},
+                {"schema": "lwpt.outdated", "version": True},
+                {"schema": "lwpt.outdated", "version": 1.0},
+            ]:
+                with self.subTest(header=header):
+                    outdated.write_text(json.dumps({**header, "packages": []}), encoding="utf-8")
+                    result = subprocess.run(["python3", "-c", code], env=env,
+                                            capture_output=True, text=True, check=False)
+                    self.assertNotEqual(0, result.returncode)
+                    self.assertIn("unsupported lwpt outdated JSON", result.stderr)
+                    self.assertFalse((root / "pending").exists())
+                    self.assertFalse((root / "output").exists())
 
     def test_pr_body_keeps_release_markdown_literal_and_skips_non_github_hosts(self) -> None:
         code = embedded_python(step_script(self.workflow, "Build pull-request body"))
