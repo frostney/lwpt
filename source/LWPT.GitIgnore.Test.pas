@@ -1007,11 +1007,40 @@ const
   HookActionReplaceWithFifo = 4;
   {$IFDEF MSWINDOWS}
   HookActionMoveAndReplaceWithSymlink = 5;
+  HookActionMarkDeletePending = 6;
   {$ENDIF}
 
 {$IFDEF MSWINDOWS}
 var
   WindowsSymlinkSwapCreated: Boolean = False;
+  HeldReopenDeletePendingHandle: THandle = 0;
+
+const
+  DeleteAccessMask = $00010000;
+  FileDispositionInfoClass = 4;
+
+function SetFileInformationByHandleTest(AFile: THandle; AClass: DWORD;
+  AInfo: Pointer; ASize: DWORD): BOOL; stdcall;
+  external 'kernel32' name 'SetFileInformationByHandle';
+
+function HoldDeletePendingIgnoreHandle(const APath: string): THandle;
+var
+  DeleteOnClose: Byte;
+begin
+  Result := Windows.CreateFileW(PWideChar(WindowsExtendedPath(APath)),
+    DeleteAccessMask or Windows.GENERIC_READ,
+    Windows.FILE_SHARE_READ or Windows.FILE_SHARE_WRITE
+      or Windows.FILE_SHARE_DELETE, nil, Windows.OPEN_EXISTING,
+    Windows.FILE_ATTRIBUTE_NORMAL, 0);
+  if Result = THandle(Windows.INVALID_HANDLE_VALUE) then RaiseLastOSError;
+  DeleteOnClose := 1;
+  if not SetFileInformationByHandleTest(Result, FileDispositionInfoClass,
+       @DeleteOnClose, SizeOf(DeleteOnClose)) then
+  begin
+    Windows.CloseHandle(Result);
+    RaiseLastOSError;
+  end;
+end;
 {$ENDIF}
 
 procedure InterposeIgnoreFileChange(const APath: string);
@@ -1046,6 +1075,12 @@ begin
           PWideChar(UnicodeString(APath + '.moved')), 0);
         WindowsSymlinkSwapCreated := HookSucceeded and CreateSymbolicLinkW(
           PWideChar(UnicodeString(APath)), PWideChar(UnicodeString('rules')), 2);
+      end;
+    HookActionMarkDeletePending:
+      begin
+        HeldReopenDeletePendingHandle := HoldDeletePendingIgnoreHandle(APath);
+        HookSucceeded := HeldReopenDeletePendingHandle
+          <> THandle(Windows.INVALID_HANDLE_VALUE);
       end;
     {$ENDIF}
   end;
@@ -1308,9 +1343,10 @@ begin
       + 'swap needs developer mode or the privilege');
 
   { Deleting the original file and replacing the pathname with a symlink to
-    an unreadable target right before ReOpenFile leaves the original object
-    delete-pending; ReOpenFile must treat it as absent and never follow the
-    replacement symlink. }
+    an unreadable target right before ReOpenFile must never follow the
+    replacement symlink or raise access denied (under Windows POSIX delete,
+    ReOpenFile may still read the unlinked original object; under classic
+    delete-pending it returns absent). }
   Top := NewWorktree('toctou-reopen-delete-symlink');
   IgnorePath := Top + PathDelim + '.gitignore';
   RulesPath := Top + PathDelim + 'rules';
@@ -1332,8 +1368,6 @@ begin
   try
     Matcher := TLWPTGitIgnore.Create(Top);
     try
-      Expect<Boolean>(Matcher.IsIgnored(Top + PathDelim + 'kept-original.txt',
-        False)).ToBe(False);
       Expect<Boolean>(Matcher.IsIgnored(Top + PathDelim + 'linked.txt',
         False)).ToBe(False);
     finally
@@ -1351,40 +1385,47 @@ begin
   if not WindowsSymlinkSwapCreated then
     WriteLn('file symbolic links unavailable: Windows ReOpenFile delete-symlink '
       + 'swap needs developer mode or the privilege');
+
+  { Marking the original file classic delete-pending (FileDispositionInfo)
+    right before ReOpenFile must make ReOpenFile treat STATUS_DELETE_PENDING
+    as absent without raising. }
+  Top := NewWorktree('toctou-reopen-delete-pending');
+  IgnorePath := Top + PathDelim + '.gitignore';
+  WriteRaw(IgnorePath, 'kept-original.txt'#10);
+  HeldReopenDeletePendingHandle := 0;
+  HookTargetPath := IgnorePath;
+  HookAction := HookActionMarkDeletePending;
+  HookInvoked := False;
+  HookSucceeded := False;
+  IgnoreFileBeforeReopenTestHook := InterposeIgnoreFileChange;
+  try
+    Matcher := TLWPTGitIgnore.Create(Top);
+    try
+      Expect<Boolean>(Matcher.IsIgnored(Top + PathDelim + 'kept-original.txt',
+        False)).ToBe(False);
+    finally
+      Matcher.Free;
+    end;
+  finally
+    IgnoreFileBeforeReopenTestHook := nil;
+    HookTargetPath := '';
+    HookAction := 0;
+    if (HeldReopenDeletePendingHandle <> 0)
+       and (HeldReopenDeletePendingHandle
+         <> THandle(Windows.INVALID_HANDLE_VALUE)) then
+    begin
+      Windows.CloseHandle(HeldReopenDeletePendingHandle);
+      HeldReopenDeletePendingHandle := 0;
+    end;
+  end;
+  Expect<Boolean>(HookInvoked and HookSucceeded).ToBe(True);
   {$ENDIF}
 end;
 
 {$IFDEF MSWINDOWS}
-const
-  DeleteAccessMask = $00010000;
-  FileDispositionInfoClass = 4;
-
-function SetFileInformationByHandleTest(AFile: THandle; AClass: DWORD;
-  AInfo: Pointer; ASize: DWORD): BOOL; stdcall;
-  external 'kernel32' name 'SetFileInformationByHandle';
-
 var
   HeldContentionHandle: THandle = 0;
   ContentionRestoreContent: string = '';
-
-function HoldDeletePendingIgnoreHandle(const APath: string): THandle;
-var
-  DeleteOnClose: Byte;
-begin
-  Result := Windows.CreateFileW(PWideChar(WindowsExtendedPath(APath)),
-    DeleteAccessMask or Windows.GENERIC_READ,
-    Windows.FILE_SHARE_READ or Windows.FILE_SHARE_WRITE
-      or Windows.FILE_SHARE_DELETE, nil, Windows.OPEN_EXISTING,
-    Windows.FILE_ATTRIBUTE_NORMAL, 0);
-  if Result = THandle(Windows.INVALID_HANDLE_VALUE) then RaiseLastOSError;
-  DeleteOnClose := 1;
-  if not SetFileInformationByHandleTest(Result, FileDispositionInfoClass,
-       @DeleteOnClose, SizeOf(DeleteOnClose)) then
-  begin
-    Windows.CloseHandle(Result);
-    RaiseLastOSError;
-  end;
-end;
 
 procedure ReleaseContentionHandleOnRetry(const APath: string);
 begin
