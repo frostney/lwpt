@@ -19,7 +19,9 @@ interface
 
 uses
   Classes,
-  SysUtils;
+  SysUtils,
+
+  LWPT.UnitOrigins;
 
 type
   TRunMode = (rmFormat, rmCheck);
@@ -29,7 +31,8 @@ function FormatFile(const AFilePath: string; const AMode: TRunMode): Boolean; ov
   Pascal (an unterminated comment or string) and was therefore left
   untouched. }
 function FormatFile(const AFilePath: string; const AMode: TRunMode;
-  out ASkipReason: string; const ASortUses: Boolean = False): Boolean; overload;
+  out ASkipReason: string; const ASortUses: Boolean = False;
+  const AOrigins: TLWPTUnitOrigins = nil): Boolean; overload;
 
 implementation
 
@@ -39,8 +42,6 @@ uses
   LWPT.Analysis.Pascal;
 
 type
-  TUnitCategory = (ucSystem, ucThirdParty, ucProject, ucRelative);
-
   { Lower-case name to text. }
   TNameMap = TDictionary<string, string>;
 
@@ -48,91 +49,43 @@ type
   Uses-Clause Formatting
   ═══════════════════════════════════════════════════════════════════════════ }
 
-function ClassifyUnit(const AName: string): TUnitCategory;
-const
-  SystemUnits: array[0..20] of string = (
-    'classes', 'sysutils', 'generics.collections', 'generics.defaults',
-    'dateutils', 'strutils', 'math', 'typinfo', 'process', 'types',
-    'windows', 'ctypes', 'unix', 'baseunix', 'crt', 'dos', 'variants',
-    'syncobjs', 'contnrs', 'fgl', 'character'
-  );
-var
-  Lower: string;
-  I: Integer;
-begin
-  Lower := LowerCase(Trim(AName));
-
-  if Pos(' in ', Lower) > 0 then
-    Exit(ucRelative);
-
-  for I := Low(SystemUnits) to High(SystemUnits) do
-    if Lower = SystemUnits[I] then
-      Exit(ucSystem);
-
-  if Pos('goccia.', Lower) = 1 then
-    Exit(ucProject);
-
-  Result := ucThirdParty;
-end;
-
 function CompareUnitsCI(AList: TStringList; AIdx1, AIdx2: Integer): Integer;
 begin
   Result := CompareText(AList[AIdx1], AList[AIdx2]);
 end;
 
-function FormatUsesClause(const AUnits: TStringList): TStringList;
-const
-  SectionCount = 4;
+function FormatUsesClause(const AUnits: TStringList; const ASort: Boolean;
+  const AOrigins: TLWPTUnitOrigins): TStringList;
 var
-  Lists: array[0..SectionCount - 1] of TStringList;
-  I, J, SecIdx, NonEmpty: Integer;
-  IsLast: Boolean;
+  Lists: array[TLWPTUnitOrigin] of TStringList;
+  Group: TLWPTUnitOrigin;
+  I, Remaining: Integer;
 begin
   Result := TStringList.Create;
-  for I := 0 to SectionCount - 1 do
-    Lists[I] := TStringList.Create;
+  for Group := Low(Group) to High(Group) do Lists[Group] := TStringList.Create;
   try
     for I := 0 to AUnits.Count - 1 do
     begin
-      case ClassifyUnit(AUnits[I]) of
-        ucSystem:     Lists[0].Add(AUnits[I]);
-        ucThirdParty: Lists[1].Add(AUnits[I]);
-        ucProject:    Lists[2].Add(AUnits[I]);
-        ucRelative:   Lists[3].Add(AUnits[I]);
-      end;
+      if AOrigins = nil then Group := uoPackage
+      else Group := AOrigins.Origin(AUnits[I]);
+      Lists[Group].Add(AUnits[I]);
     end;
 
-    for I := 0 to SectionCount - 1 do
-      Lists[I].CustomSort(@CompareUnitsCI);
-
-    NonEmpty := 0;
-    for I := 0 to SectionCount - 1 do
-      if Lists[I].Count > 0 then
-        Inc(NonEmpty);
-
-    SecIdx := 0;
-    for I := 0 to SectionCount - 1 do
+    Remaining := AUnits.Count;
+    for Group := Low(Group) to High(Group) do
     begin
-      if Lists[I].Count = 0 then
-        Continue;
-
-      Inc(SecIdx);
-
-      for J := 0 to Lists[I].Count - 1 do
+      if Lists[Group].Count = 0 then Continue;
+      if ASort then Lists[Group].CustomSort(@CompareUnitsCI);
+      if Result.Count > 0 then Result.Add('');
+      for I := 0 to Lists[Group].Count - 1 do
       begin
-        IsLast := (SecIdx = NonEmpty) and (J = Lists[I].Count - 1);
-        if IsLast then
-          Result.Add('  ' + Lists[I][J] + ';')
-        else
-          Result.Add('  ' + Lists[I][J] + ',');
+        Dec(Remaining);
+        if Remaining = 0 then Result.Add('  ' + Lists[Group][I] + ';')
+        else Result.Add('  ' + Lists[Group][I] + ',');
       end;
-
-      if SecIdx < NonEmpty then
-        Result.Add('');
     end;
   finally
-    for I := 0 to SectionCount - 1 do
-      Lists[I].Free;
+    for Group := Low(Group) to High(Group) do Lists[Group].Free;
   end;
 end;
 
@@ -529,7 +482,7 @@ end;
 { Rewrites AInput into AOutput with each formattable uses clause grouped
   and sorted. ASource is the tokenized AInput. }
 procedure FormatUsesInLines(const AInput: TStringList; const ASource: TSourceTokens;
-  const AOutput: TStringList);
+  const AOutput: TStringList; const ASort: Boolean; const AOrigins: TLWPTUnitOrigins);
 var
   I, K: Integer;
   Clauses: TUsesClauseArray;
@@ -558,7 +511,7 @@ begin
     try
       for K := 0 to High(Clauses[I].Units) do
         Units.Add(Clauses[I].Units[K]);
-      Formatted := FormatUsesClause(Units);
+      Formatted := FormatUsesClause(Units, ASort, AOrigins);
       try
         AOutput.Add('uses');
         AOutput.AddStrings(Formatted);
@@ -1971,7 +1924,8 @@ end;
    file is tokenized twice at most: once as read, and once more only when
    the uses pass changed it. *)
 function FormatFile(const AFilePath: string; const AMode: TRunMode;
-  out ASkipReason: string; const ASortUses: Boolean): Boolean;
+  out ASkipReason: string; const ASortUses: Boolean;
+  const AOrigins: TLWPTUnitOrigins): Boolean;
 var
   Lines, ResultLines: TStringList;
   Source: TSourceTokens;
@@ -1992,9 +1946,10 @@ begin
       Source := TSourceTokens.Create(Lines, ExtractFileName(AFilePath));
       { Both grouping and sorting can change unit initialization order
         and the binding of unqualified names. Only reorder on request. }
-      if ASortUses then FormatUsesInLines(Lines, Source, ResultLines)
+      if ASortUses or (AOrigins <> nil) then
+        FormatUsesInLines(Lines, Source, ResultLines, ASortUses, AOrigins)
       else ResultLines.Assign(Lines);
-      if (not ASortUses) or (ResultLines.Text = Lines.Text) then
+      if ((not ASortUses) and (AOrigins = nil)) or (ResultLines.Text = Lines.Text) then
         Source.Rebind(ResultLines)
       else
       begin

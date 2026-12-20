@@ -1224,7 +1224,7 @@ begin
     FormatOpts[0] := TFlagOption.Create('check',
       'Report files needing formatting without rewriting; exit 1 if any');
     Registry.Add(TSubcommand.Create('format',
-      'Format identifiers and whitespace (set format.sort-uses to reorder units)', '[selector...] [--check]',
+      'Format code (opt into unit ordering with format.group-uses or format.sort-uses)', '[selector...] [--check]',
       @HandleFormat, FormatOpts));
 
     SetLength(DuplicationOpts, 1);

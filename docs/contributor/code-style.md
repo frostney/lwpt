@@ -52,25 +52,44 @@ The reasoning is in [ADR-0001](../adr/0001-program-name-as-constant.md).
 
 ## Uses clauses
 
-Keep the authored order when it affects initialization or name lookup. By
-default, `lwpt format` and `lwpt format --check` preserve unit order and grouping.
-Set `sort-uses = true` in `[format]` to opt into the previous regrouping and
-alphabetisation pass. It can change program behavior. With sorting enabled,
-pin order-sensitive clauses with a comment and run the program after formatting.
+Pascal uses unit order to decide which initializer runs first and which
+declaration wins. If two units export `DeleteFile`, placing one last can
+change a call even when the program still compiles. Qualify shadow-prone
+names such as `SysUtils.DeleteFile`. Check runtime behavior after changing
+order. A comment or compiler directive inside a clause pins the whole clause.
 
-Our preferred layout for independent units follows.
+`lwpt format` and `lwpt format --check` preserve the order and layout of
+`uses` clauses by default. Choose a policy in `[format]`.
 
-- **One unit per line.** Alphabetised within groups. Blank line between groups.
-- **Group order:**
-  1. System / RTL units (`SysUtils`, `Classes`, `zstream`, `Process`).
-  2. Third-party / non-prefixed project units (`CLI.Options`, `CLI.Subcommands`, `HTTPClient`, `Semver`).
-  3. Namespaced project units (`LWPT.Core`, `LWPT.Manifest`, `LWPT.Formatter`).
-  4. Relative-path units (rare in LWPT; reserve for future submodules).
+| Desired result | `group-uses` | `sort-uses` |
+| --- | --- | --- |
+| Preserve the clause | omit both | omit both |
+| Group and alphabetise within groups | `true` | omit or `true` |
+| Group and keep author order within each group | `true` | `false` |
+| Alphabetise without grouping | `false` | `true` |
 
-For example, an author can group units like this.
+When you specify only one setting the other takes the same value.
+`sort-uses = true` on its own therefore still groups and sorts. Grouping
+alone can also change behavior.
+
+Grouping puts each unit on a separate line and separates nonempty groups
+with one blank line. The [origin rules](../adr/0066-uses-origins.md) use
+the complete manifest even when you format a single file.
+
+1. System and platform units such as `System`, `cthreads` and `BaseUnix`.
+2. Other libraries shipped with the host compiler, including `SysUtils`,
+   `Classes` and `Generics.Collections`.
+3. Workspace and installed packages, plus unknown units.
+4. The project's own units from `[package].units`.
+
+For consistent CI output, install the same FPC version, target and packages.
+Without compiler metadata, unfamiliar units fall into group 3. A project's
+namespace or a common prefix has no special meaning.
 
 ```pascal
 uses
+  cthreads,
+
   Classes,
   Process,
   SysUtils,
@@ -111,7 +130,7 @@ The formatter applies the following rules.
   unqualified identifiers. Leave external declarations out of the name map.
 - Prefix eligible parameters with `A` under the scoping rules below.
 - Remove stray spaces before `;`, `)` and `,` except after tabs, `(` and `,`.
-- With `sort-uses = true`, group eligible uses clauses and alphabetise within groups.
+- Apply the chosen [unit ordering policy](#uses-clauses) to eligible clauses.
 
 Use LF and remove trailing whitespace when editing. The formatter does
 not enforce either preference on an otherwise unchanged file.

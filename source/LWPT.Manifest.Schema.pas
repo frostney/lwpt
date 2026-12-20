@@ -105,6 +105,7 @@ type
     msfFormatInclude,
     msfFormatExclude,
     msfFormatSortUses,
+    msfFormatGroupUses,
     msfAnalysisInclude,
     msfAnalysisExclude,
     msfHealthPaths,
@@ -303,7 +304,7 @@ const
     (Path: '[format]'; TopLevelNames: 'format'; Shape: 'table';
       Scope: mscAllManifests;
       InvalidPolicy: mipIgnoreAsAbsent; UnknownKeyPolicy: mukIgnore;
-      FirstField: msfFormatInclude; LastField: msfFormatSortUses;
+      FirstField: msfFormatInclude; LastField: msfFormatGroupUses;
       Description: 'Formatter scope and uses-clause policy.'),
     (Path: '[analysis]'; TopLevelNames: 'analysis'; Shape: 'table';
       Scope: mscAllManifests;
@@ -593,9 +594,13 @@ const
       InvalidPolicy: mipSkipInvalidItems; NonEmpty: False;
       Description: 'Formatter-scope subtraction.'),
     (Name: 'sort-uses'; ValueKind: mvkBoolean; Requirement: mrOptional;
-      DefaultValue: 'false'; Scope: mscAllManifests;
+      DefaultValue: 'same as group-uses, otherwise false'; Scope: mscAllManifests;
       InvalidPolicy: mipError; NonEmpty: False;
-      Description: 'Opt in to regrouping and sorting uncommented uses clauses. This can change program behavior.'),
+      Description: 'Alphabetise eligible uses clauses within each group. Changing unit order can change program behavior.'),
+    (Name: 'group-uses'; ValueKind: mvkBoolean; Requirement: mrOptional;
+      DefaultValue: 'same as sort-uses, otherwise false'; Scope: mscAllManifests;
+      InvalidPolicy: mipError; NonEmpty: False;
+      Description: 'Group platform, compiler library, package and project units. Comments or directives preserve order.'),
     (Name: 'include'; ValueKind: mvkStringArray; Requirement: mrOptional;
       DefaultValue: 'empty'; Scope: mscAllManifests;
       InvalidPolicy: mipError; NonEmpty: False;

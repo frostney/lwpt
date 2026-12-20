@@ -108,7 +108,7 @@ program	*	tests/e2e/BuildInput.E2E.Test.pas	1	1
 program	*	tests/e2e/BuildRun.E2E.Test.pas	1	6
 program	*	tests/e2e/DependencyEdit.E2E.Test.pas	1	2
 program	*	tests/e2e/Development.E2E.Test.pas	1	1
-program	*	tests/e2e/FormatOrder.E2E.Test.pas	1	2
+program	*	tests/e2e/FormatOrder.E2E.Test.pas	1	6
 program	*	tests/e2e/HealthGit.E2E.Test.pas	1	7
 program	*	tests/e2e/Init.E2E.Test.pas	1	2
 program	*	tests/e2e/PackageFiles.E2E.Test.pas	1	6

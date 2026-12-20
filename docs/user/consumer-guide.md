@@ -305,6 +305,24 @@ Commit the manifest, generated lockfile/configuration, and dependency snapshots
 according to the [dependency state contract](../contributor/architecture.md#lwpt-layout).
 Generated state belongs to `lwpt install`; do not hand-edit its contents.
 
+### Group units without sorting them
+
+The formatter leaves `uses` clauses in their original order by default.
+For groups of platform, compiler library, package and project units, set
+`group-uses = true` in `[format]`. Within each group the formatter sorts by
+name unless you also set `sort-uses = false`.
+
+```toml
+[format]
+group-uses = true
+sort-uses = false
+```
+
+Read the [ordering rules](../contributor/code-style.md#uses-clauses)
+before enabling either setting. A change of order can change which function
+a call selects. Leave a comment inside any order-sensitive clause to keep
+it intact.
+
 ## Choose who needs a package
 
 Put a dependency in `[dependencies]` if another project needs it to compile
