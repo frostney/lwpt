@@ -55,6 +55,15 @@ type
     ExcludedPaths: TStringArray;
   end;
 
+  { Optional input to the FPC unit cache. A source edit keeps Context
+    stable while its individual digest changes. These are the same reads
+    that address the complete executable and guard its publication. }
+  TLWPTUnitInputs = record
+    Context: string;
+    Sources: TStringArray;
+  end;
+  PLWPTUnitInputs = ^TLWPTUnitInputs;
+
   { The reusable address and the publication precondition are derived from
     the same reads. A compile with an empty Cache key is never stored. }
   TLWPTBuildFingerprints = record
@@ -148,7 +157,8 @@ function ProjectRootCompilerInputs(const AProjectRoot: string;
 function CaptureBuildFingerprints(
   const AProjectRoot, AManifestPath, ACfgPath, ALockPath,
   AModulesPath: string;
-  const ARequest: TLWPTBuildPublicationRequest): TLWPTBuildFingerprints;
+  const ARequest: TLWPTBuildPublicationRequest;
+  const AUnits: PLWPTUnitInputs = nil): TLWPTBuildFingerprints;
 function CaptureBuildPublicationFingerprint(
   const AProjectRoot, AManifestPath, ACfgPath, ALockPath,
   AModulesPath: string;
@@ -157,7 +167,8 @@ function CaptureBuildCacheFingerprint(
   const AProjectRoot, AManifestPath, ACfgPath, ALockPath,
   AModulesPath: string;
   const ARequest: TLWPTBuildPublicationRequest;
-  const AOperation: string = BUILD_CACHE_OPERATION_BUILD_ENTRY): string;
+  const AOperation: string = BUILD_CACHE_OPERATION_BUILD_ENTRY;
+  const AUnits: PLWPTUnitInputs = nil): string;
 function NeutralBuildCacheRequest(const ARequest: TLWPTBuildRequest;
   const APublicOutput: string): TLWPTBuildRequest;
 { Fingerprint each distinct path in APaths once, walking directories with the
@@ -690,6 +701,26 @@ begin
 end;
 {$ENDIF}
 
+type
+  TUnitInputDigests = class(TFPStringHashTable)
+    Files: TStringList;
+    constructor Create;
+    destructor Destroy; override;
+  end;
+
+constructor TUnitInputDigests.Create;
+begin
+  inherited Create;
+  Files := TStringList.Create;
+  Files.CaseSensitive := True;
+end;
+
+destructor TUnitInputDigests.Destroy;
+begin
+  Files.Free;
+  inherited Destroy;
+end;
+
 { A file's content hash. The build cache lets an unreadable file fail its
   fingerprint (the cache then steps aside); a run-level input snapshot must
   not fail, so ASnapshot records such a file by its metadata. The compiler
@@ -774,6 +805,8 @@ begin
     end;
   {$ENDIF}
   if ADigests <> nil then ADigests.Add(APath, Result);
+  if ADigests is TUnitInputDigests then
+    TUnitInputDigests(ADigests).Files.Add(ExpandFileName(APath) + #0 + Result);
 end;
 
 function SnapshotFileState(const APath: string): string;
@@ -1589,10 +1622,85 @@ begin
   Result.Outputs.ResourceDirectory := NEUTRAL_SESSION_ROOT + '/resources';
 end;
 
+{ Only compiler-owned outputs and the final program operand differ
+  between test programs with the same options. Retain the working root
+  because PPUs contain concrete source names. Every non-source byte,
+  dependency, path and effective option belongs to the stable group. }
+procedure DescribeUnitInputs(const ARoot, AOperation, AModules: string;
+  const ARequest: TLWPTBuildPublicationRequest; const AOptions: TLWPTOptionFiles;
+  const AFiles: TStringList; out AUnits: TLWPTUnitInputs);
+var
+  Fields, Sources: TStringList;
+  Neutral: TLWPTBuildRequest;
+  Name, Digest, Item, Ext: string;
+  I, Sep: Integer;
+begin
+  AUnits := Default(TLWPTUnitInputs);
+  if (ARequest.UnitViewKey <> '') or (Length(ARequest.CompilerArguments) < 2) then Exit;
+  Neutral := NeutralBuildCacheRequest(ARequest.BuildRequest, '<unit-cache>');
+  if Length(Neutral.Inputs.Sources) <> 1 then Exit;
+  if ARequest.CompilerArguments[High(ARequest.CompilerArguments)] <> Neutral.Inputs.EntryPoint then Exit;
+  if AOperation = BUILD_CACHE_OPERATION_TEST_PROGRAM then
+  begin
+    Neutral.Inputs.EntryPoint := '<test-program>';
+    Neutral.Inputs.Sources := nil;
+    SetLength(Neutral.Inputs.Sources, 1);
+    Neutral.Inputs.Sources[0] := Neutral.Inputs.EntryPoint;
+  end;
+  Fields := TStringList.Create;
+  Sources := TStringList.Create;
+  try
+    AddField(Fields, 'schema', 'private-fpc-units-v1');
+    AddField(Fields, 'operation', AOperation);
+    AddField(Fields, 'root', ExpandFileName(ARoot));
+    { FPC searches beside the main program first, even without -Fu. }
+    AddField(Fields, 'program-directory', ExtractFileDir(ExpandFileName(
+      ARequest.BuildRequest.Inputs.EntryPoint)));
+    AddField(Fields, 'compiler', ARequest.CompilerExecutable);
+    AddField(Fields, 'compiler-build', Neutral.Compiler.BuildIdentity);
+    AddField(Fields, 'request', SerializeBuildRequest(Neutral));
+    AddField(Fields, 'modules', AModules);
+    AddStringArray(Fields, 'environment', ARequest.Environment);
+    AddStringArray(Fields, 'hook', ARequest.HookDefinition);
+    AddStringArray(Fields, 'options', AOptions.States);
+    for Item in AOptions.Contents do
+      if (Pos('-B', Item) > 0) or (Pos('-v', Item) > 0) then Exit;
+    for I := 0 to High(ARequest.CompilerArguments) - 2 do
+    begin
+      Item := ARequest.CompilerArguments[I];
+      if (Item = '-B') or (Copy(Item, 1, 2) = '-v') then Exit;
+      AddField(Fields, 'arg', Item);
+    end;
+    AFiles.Sort;
+    for Item in AFiles do
+    begin
+      Sep := Pos(#0, Item);
+      if (Sep = 0) or (Length(Item) - Sep <> 64) then Exit;
+      Name := Copy(Item, 1, Sep - 1);
+      Digest := Copy(Item, Sep + 1, 64);
+      Ext := LowerCase(ExtractFileExt(Name));
+      if (Ext = '.pas') or (Ext = '.pp') or (Ext = '.p') then
+      begin
+        AddField(Fields, 'source', Name);
+        Sources.Add(Digest + Name);
+      end
+      else AddField(Fields, 'input', Item);
+    end;
+    if Sources.Count = 0 then Exit;
+    SetLength(AUnits.Sources, Sources.Count);
+    for I := 0 to Sources.Count - 1 do AUnits.Sources[I] := Sources[I];
+    AUnits.Context := TextHash(Fields.Text);
+  finally
+    Sources.Free;
+    Fields.Free;
+  end;
+end;
+
 function CaptureIdentities(
   const AProjectRoot, AManifestPath, ACfgPath, ALockPath,
   AModulesPath: string; const ARequest: TLWPTBuildPublicationRequest;
-  const AOperation: string; const AForPublication: Boolean): TLWPTBuildFingerprints;
+  const AOperation: string; const AForPublication: Boolean;
+  const AUnits: PLWPTUnitInputs = nil): TLWPTBuildFingerprints;
 var
   EmptyPaths, SearchInputs, Implicit: TStringArray;
   OptionFiles: TLWPTOptionFiles;
@@ -1605,7 +1713,10 @@ begin
   Result := Default(TLWPTBuildFingerprints);
   ValidateBuildRequest(ARequest.BuildRequest);
   EmptyPaths := nil;
-  Digests := TFPStringHashTable.Create;
+  if AUnits <> nil then AUnits^ := Default(TLWPTUnitInputs);
+  if AUnits <> nil then
+    Digests := TUnitInputDigests.Create
+  else Digests := TFPStringHashTable.Create;
   Fields := TStringList.Create;
   try
     AddField(Fields, 'compiler.build-identity',
@@ -1694,8 +1805,11 @@ begin
     AddField(Fields, 'cfg', State);
     AddField(Fields, 'lock',
       PathFingerprint(AProjectRoot, ALockPath, EmptyPaths, Digests));
-    AddField(Fields, 'modules', PathFingerprint(AProjectRoot, AModulesPath,
-      ARequest.ExcludedPaths, Digests));
+    State := PathFingerprint(AProjectRoot, AModulesPath, ARequest.ExcludedPaths, Digests);
+    AddField(Fields, 'modules', State);
+    if (Digests is TUnitInputDigests) and (Result.CacheBypass = '') then
+      DescribeUnitInputs(AProjectRoot, AOperation, State, ARequest, OptionFiles,
+        TUnitInputDigests(Digests).Files, AUnits^);
     Fields.LineBreak := #10;
     Shared := TextHash(Fields.Text);
     if AForPublication then
@@ -1729,10 +1843,11 @@ end;
 function CaptureBuildFingerprints(
   const AProjectRoot, AManifestPath, ACfgPath, ALockPath,
   AModulesPath: string;
-  const ARequest: TLWPTBuildPublicationRequest): TLWPTBuildFingerprints;
+  const ARequest: TLWPTBuildPublicationRequest;
+  const AUnits: PLWPTUnitInputs): TLWPTBuildFingerprints;
 begin
   Result := CaptureIdentities(AProjectRoot, AManifestPath, ACfgPath,
-    ALockPath, AModulesPath, ARequest, BUILD_CACHE_OPERATION_BUILD_ENTRY, True);
+    ALockPath, AModulesPath, ARequest, BUILD_CACHE_OPERATION_BUILD_ENTRY, True, AUnits);
 end;
 
 function CaptureBuildPublicationFingerprint(
@@ -1748,14 +1863,14 @@ function CaptureBuildCacheFingerprint(
   const AProjectRoot, AManifestPath, ACfgPath, ALockPath,
   AModulesPath: string;
   const ARequest: TLWPTBuildPublicationRequest;
-  const AOperation: string): string;
+  const AOperation: string; const AUnits: PLWPTUnitInputs): string;
 var
   Captured: TLWPTBuildFingerprints;
 begin
   if AOperation = '' then
     raise ELWPTError.Create('cache operation identity must not be empty');
   Captured := CaptureIdentities(AProjectRoot, AManifestPath, ACfgPath,
-    ALockPath, AModulesPath, ARequest, AOperation, False);
+    ALockPath, AModulesPath, ARequest, AOperation, False, AUnits);
   if Captured.CacheBypass <> '' then
     raise ELWPTUnboundedCompilerInputs.Create(Captured.CacheBypass);
   Result := Captured.Cache;

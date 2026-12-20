@@ -4,7 +4,7 @@
 
 - A clean build and a build with restored units produced the same failing program after an edit that kept the original timestamp.
 - The larger example saved time, but the smaller one usually ran faster from an empty directory.
-- This [experiment for #399](https://github.com/frostney/lwpt/issues/399) runs only in the test suite. It leaves the build and test caches unchanged.
+- This [experiment for #399](https://github.com/frostney/lwpt/issues/399) runs only in the test suite. [ADR-0065](../adr/0065-private-fpc-unit-reuse.md) describes the implementation used by `build` and `test`.
 
 ## What to run
 

@@ -72,6 +72,7 @@ uses
   LWPT.Command.Common,
   LWPT.Command.Selection,
   LWPT.CompilerDriver,
+  LWPT.CompilerDriver.FPC,
   LWPT.Observability,
   LWPT.ProcessRunner,
   LWPT.ProcessTree,
@@ -79,6 +80,7 @@ uses
   LWPT.ProgressReporter,
   LWPT.TestArtifactSet,
   LWPT.TestInventory,
+  LWPT.UnitCache,
   LWPT.WatchState,
   LWPT.WorkerBudget,
   Platform,
@@ -167,6 +169,7 @@ type
     FCompleteDiscovery: Boolean;
     FReporter: TLWPTProgressReporter;
     FCacheContext: TLWPTTestCacheContext;
+    FUnitPool: TLWPTUnitPool;
     FStartedReported: array of Boolean;
     FTerminalReported: array of Boolean;
     FRunInputs: TLWPTInputSnapshot;
@@ -506,6 +509,7 @@ begin
   InitCriticalSection(FCriticalSection);
   FCompilerDriver := ACompilerDriver;
   FCacheContext := ACacheContext;
+  FUnitPool := TLWPTUnitPool.Create;
   FWorkers := TList.Create;
   FBuildRoot := ABuildRoot;
   FSession := ASession;
@@ -555,6 +559,7 @@ begin
     before freeing anything they share. }
   for i := 0 to FWorkers.Count - 1 do TTestWorker(FWorkers[i]).Free;
   FWorkers.Free;
+  FUnitPool.Free;
   FExpectedInventory.Free;
   FReporter.Free;
   FBudgetSession.Free;
@@ -1210,6 +1215,8 @@ var
     StandardError: string;
   BuildRequest, NeutralRequest: TLWPTBuildRequest;
   CompilerInput: TLWPTCompilerInput;
+  UnitInputs: TLWPTUnitInputs;
+  UnitRun: TLWPTUnitRun;
   BuildResult: TLWPTBuildResult;
   CachedResult: TLWPTCachedBuildResult;
   ProducerLease: TLWPTProducerLease;
@@ -1219,12 +1226,12 @@ var
   LastProgressAt, WaitNow, WaitStartedAt: QWord;
   ReleasingWorkerForWait: Boolean;
 
-  function CaptureFingerprint: string;
+  function CaptureFingerprint(const AUnits: PLWPTUnitInputs = nil): string;
   begin
     Result := CaptureBuildCacheFingerprint(FProjectRoot,
       FCacheContext.ManifestPath, FCacheContext.ConfigurationPath, LOCKFILE,
       FCacheContext.ModulesPath, PublicationRequest,
-      BUILD_CACHE_OPERATION_TEST_PROGRAM);
+      BUILD_CACHE_OPERATION_TEST_PROGRAM, AUnits);
   end;
 
   { The cache fingerprint taken when this job started no longer matches,
@@ -1286,6 +1293,7 @@ var
   end;
 begin
   ProducerLease := nil;
+  UnitRun := nil;
   ReleasingWorkerForWait := False;
   CompilerProcess := nil;
   RelativeSource := TestRelativePath(FProjectRoot, FJobs[AIndex].Source);
@@ -1362,7 +1370,9 @@ begin
   else
   begin
     try
-      CacheFingerprint := CaptureFingerprint;
+      if FCompilerDriver is TLWPTFPCCompilerDriver then
+        CacheFingerprint := CaptureFingerprint(@UnitInputs)
+      else CacheFingerprint := CaptureFingerprint;
       if FCacheContext.Cache.Materialize(CacheFingerprint, ArtifactSetPath,
            ExtractFileDir(Binary) + '/cache-tmp', CachedResult, CacheReason)
          and AcceptCachedResult('cache hit') then
@@ -1485,30 +1495,45 @@ begin
   else
   try
     try
-      Code := RunProcess(AIndex, CompilerProcess,
-        CompilerInput.StandardInput,
-        FCompilerDriver.SeparateStandardError,
-        FCompilerDriver.CompilationTimeoutMilliseconds,
-        'compiler "' + FCompilerDriver.CompilerID + '" compile',
-        StandardOutput, StandardError);
-      FJobs[AIndex].ProcessResult := Code;
-      FJobs[AIndex].HasProcessResult := True;
+      if not Assigned(ProducerLease) then UnitInputs := Default(TLWPTUnitInputs);
+      UnitRun := TLWPTUnitRun.Create(FCacheContext.Cache, UnitInputs, PublicationRequest,
+        BuildRequest.Outputs.UnitDirectory, FUnitPool);
+      repeat
+        if IsCancelled then
+        begin
+          CompleteJob(AIndex, tjsCancelled);
+          Exit;
+        end;
+        if UnitRun.Trace then CompilerProcess.Parameters.Insert(
+          CompilerProcess.Parameters.Count - 1, '-vt');
+        Code := RunProcess(AIndex, CompilerProcess, CompilerInput.StandardInput,
+          FCompilerDriver.SeparateStandardError,
+          FCompilerDriver.CompilationTimeoutMilliseconds,
+          'compiler "' + FCompilerDriver.CompilerID + '" compile',
+          StandardOutput, StandardError);
+        FJobs[AIndex].ProcessResult := Code;
+        FJobs[AIndex].HasProcessResult := True;
+        UnitRun.Observe(StandardOutput);
+        Output := CacheDiagnostic + UnitRun.Diagnostic
+          + FCompilerDriver.DisplayOutput(StandardOutput, StandardError);
+        SetJobOutput(AIndex, True, Output);
+        { A cancelled compiler has no result to interpret or retry. }
+        if IsCancelled then
+        begin
+          CompleteJob(AIndex, tjsCancelled);
+          Exit;
+        end;
+        BuildResult := FCompilerDriver.NormalizeExecutionResult(BuildRequest, Code,
+          StandardOutput, StandardError);
+        if not UnitRun.Retry(BuildResult) then Break;
+        FreeAndNil(CompilerProcess);
+        CompilerProcess := CreatePascalCompilerProcess(FJobs[AIndex].Source,
+          FUnitPaths, FCompilerArguments, Binary, BuildRequest, FBuildRoot,
+          FCompilerDriver, FRunConfigurationPath, @CompilerInput);
+      until False;
     finally
       CompilerProcess.Free;
     end;
-    Output := CacheDiagnostic
-      + FCompilerDriver.DisplayOutput(StandardOutput, StandardError);
-    SetJobOutput(AIndex, True, Output);
-    { A compiler the run terminated left no result to interpret: whatever it
-      printed, or failed to print, says nothing about the program. }
-    if IsCancelled then
-    begin
-      FreeAndNil(ProducerLease);
-      CompleteJob(AIndex, tjsCancelled);
-      Exit;
-    end;
-    BuildResult := FCompilerDriver.NormalizeExecutionResult(BuildRequest, Code,
-      StandardOutput, StandardError);
     ValidateReportedArtifacts(FCompilerDriver.CompilerID, BuildRequest,
       BuildResult);
   except
@@ -1559,6 +1584,7 @@ begin
       end
       else
       begin
+        StoreUnitCandidate(FCacheContext.Cache, UnitRun.Candidate);
         WriteTestArtifactSet(ExtractFileDir(Binary), ArtifactSetPath,
           BuildResult.Artifacts);
         if FCacheContext.Cache.Store(CacheFingerprint, ArtifactSetPath,
@@ -1581,6 +1607,7 @@ begin
     end;
     FreeAndNil(ProducerLease);
   end;
+  FreeAndNil(UnitRun);
 
   FJobs[AIndex].HasProcessResult := False;
   SetJobStage(AIndex, tjsRunning, Binary);
@@ -1644,6 +1671,7 @@ begin
   else
     FailJob(AIndex, tjsRunFailed, Code);
   finally
+    UnitRun.Free;
     FreeAndNil(ProducerLease);
   end;
 end;

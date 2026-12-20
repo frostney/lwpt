@@ -1,0 +1,687 @@
+{ FPC incremental builds. Shared storage only ever sees a sealed bundle.
+  A compiler owns its private -FU tree, including every restored byte. }
+unit LWPT.UnitCache;
+
+{$I Shared.inc}
+{$J-}
+{$modeswitch nestedcomments+}
+
+interface
+
+uses
+  Classes,
+  SysUtils,
+
+  LWPT.BuildCache,
+  LWPT.BuildRequest,
+  LWPT.BuildSession,
+  LWPT.Core;
+
+type
+  TLWPTUnitCandidate = record
+    Fingerprint, Bundle: string;
+  end;
+
+  { A test program may need new units even when it restored a set from
+    another program. Coordinate producers within this invocation only.
+    Ready programs can link and run concurrently. }
+  TLWPTUnitPool = class
+  private
+    FLock: TRTLCriticalSection;
+    FGroups: TStringList;
+    function Group(const AKey: string): TObject;
+  public
+    constructor Create;
+    destructor Destroy; override;
+  end;
+
+  TLWPTUnitRun = class
+  private
+    FInputs: TLWPTUnitInputs;
+    FDirectory, FProgram, FContext, FDiagnostic: string;
+    FNames, FExternal, FCompiled, FPaths: TStringList;
+    FGroup: TObject;
+    FTrace, FObservedCompiler, FObservedSystem, FChanged: Boolean;
+    FRestored: Integer;
+    function RememberSource(const AFile: string): string;
+    function Source(const AUnit: string): string;
+    procedure ReleaseGroup;
+    function Current(const AFile: string): string;
+    procedure ObserveFile(const AFile: string; const AMayBeMissing: Boolean = False);
+    function TraceLine(const ALine: string): Boolean;
+    function Load(const ACache: TLWPTBuildCache): Integer;
+    procedure Clear;
+    function RequiredSources(const ARequest: TLWPTBuildRequest): TStringArray;
+    procedure Ready;
+  public
+    constructor Create(const ACache: TLWPTBuildCache; const AInputs: TLWPTUnitInputs;
+      const ARequest: TLWPTBuildPublicationRequest; const AUnitDirectory: string;
+      const APool: TLWPTUnitPool = nil);
+    destructor Destroy; override;
+    procedure Observe(var AOutput: string);
+    function Retry(const AResult: TLWPTBuildResult): Boolean;
+    function Candidate: TLWPTUnitCandidate;
+    property Trace: Boolean read FTrace;
+    property Diagnostic: string read FDiagnostic;
+  end;
+
+procedure StoreUnitCandidate(const ACache: TLWPTBuildCache; const ACandidate: TLWPTUnitCandidate);
+
+implementation
+
+uses
+  Process,
+  StrUtils,
+
+  LWPT.DependencyGraph,
+  LWPT.TestArtifactSet;
+
+const
+  UnitSetKind = 'fpc-unit-set-v1';
+  IndexFile = 'unit-index';
+  DigestLength = 64;
+  MaxIndexBytes = 2 * 1024 * 1024;
+  MaxUnits = 500;
+
+type
+  TUnitGroup = class
+  public
+    Lock: TRTLCriticalSection;
+    Available: TStringList;
+    function Covers(const ARequired: TStringArray): Boolean;
+    constructor Create;
+    destructor Destroy; override;
+  end;
+
+constructor TUnitGroup.Create;
+begin
+  inherited Create;
+  InitCriticalSection(Lock);
+  Available := TStringList.Create;
+  Available.CaseSensitive := True;
+  Available.Sorted := True;
+end;
+
+destructor TUnitGroup.Destroy;
+begin
+  Available.Free;
+  DoneCriticalSection(Lock);
+  inherited Destroy;
+end;
+
+function TUnitGroup.Covers(const ARequired: TStringArray): Boolean;
+var
+  Entry: string;
+begin
+  if (Length(ARequired) = 0) or (Available.Count = 0) then Exit(False);
+  for Entry in ARequired do
+    if Available.IndexOf(Entry) < 0 then Exit(False);
+  Result := True;
+end;
+
+constructor TLWPTUnitPool.Create;
+begin
+  inherited Create;
+  InitCriticalSection(FLock);
+  FGroups := TStringList.Create;
+  FGroups.OwnsObjects := True;
+end;
+
+destructor TLWPTUnitPool.Destroy;
+begin
+  FGroups.Free;
+  DoneCriticalSection(FLock);
+  inherited Destroy;
+end;
+
+function TLWPTUnitPool.Group(const AKey: string): TObject;
+var
+  I: Integer;
+begin
+  EnterCriticalSection(FLock);
+  try
+    I := FGroups.IndexOf(AKey);
+    if I < 0 then I := FGroups.AddObject(AKey, TUnitGroup.Create);
+    Result := FGroups.Objects[I];
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
+procedure TLWPTUnitRun.ReleaseGroup;
+begin
+  if FGroup = nil then Exit;
+  LeaveCriticalSection(TUnitGroup(FGroup).Lock);
+  FGroup := nil;
+end;
+
+destructor TLWPTUnitRun.Destroy;
+begin
+  ReleaseGroup;
+  FCompiled.Free;
+  FExternal.Free;
+  FNames.Free;
+  FPaths.Free;
+  inherited Destroy;
+end;
+
+function Stem(const AFile: string): string;
+begin
+  Result := LowerCase(ChangeFileExt(ExtractFileName(AFile), ''));
+end;
+
+{ A workspace may contain a checkout and its installed copy. Use the
+  source FPC actually selected. Never guess based on a basename alone. }
+function TLWPTUnitRun.RememberSource(const AFile: string): string;
+var
+  I, J: Integer;
+  Name: string;
+begin
+  Result := '';
+  I := FPaths.IndexOf(AFile);
+  if I < 0 then Exit;
+  Name := Stem(AFile);
+  J := FNames.IndexOf(Name);
+  if J < 0 then FNames.AddObject(Name, FPaths.Objects[I])
+  else if FNames.Objects[J] <> FPaths.Objects[I] then Exit;
+  Result := FInputs.Sources[PtrInt(FPaths.Objects[I])];
+end;
+
+function TLWPTUnitRun.Source(const AUnit: string): string;
+var
+  I: Integer;
+begin
+  Result := '';
+  I := FNames.IndexOf(Stem(AUnit));
+  if I < 0 then Exit;
+  I := PtrInt(FNames.Objects[I]);
+  if I >= 0 then Result := FInputs.Sources[I];
+end;
+
+function TLWPTUnitRun.Current(const AFile: string): string;
+begin
+  Result := SnapshotFileState(AFile);
+  if Length(Result) <> DigestLength then
+    raise ELWPTError.Create('unverified compiler input');
+end;
+
+procedure TLWPTUnitRun.ObserveFile(const AFile: string; const AMayBeMissing: Boolean);
+var
+  Path, State: string;
+  I: Integer;
+begin
+  Path := ExpandFileName(AFile);
+  if (Length(Path) > 4096) or (Pos(#1, Path) > 0) or (Pos(#10, Path) > 0)
+     or (Pos(#13, Path) > 0) then
+    raise ELWPTError.Create('unsupported compiler input name');
+  if AMayBeMissing and not FileExists(Path) then State := '-'
+  else State := Current(Path);
+  I := FExternal.IndexOfName(Path);
+  if (I >= 0) and (FExternal.ValueFromIndex[I] <> State) then
+    raise ELWPTError.Create('compiler input changed');
+  if I < 0 then FExternal.Add(Path + #1 + State);
+end;
+
+procedure TLWPTUnitRun.Clear;
+begin
+  if LongPathDirectoryExists(FDirectory) then WipeDir(FDirectory);
+  if not LongPathForceDirectories(FDirectory) then
+    raise ELWPTError.Create('cannot recreate private compiler directory');
+  FRestored := 0;
+end;
+
+{ The bundle is materialized outside the compiler directory. Check the
+  index, every external input and the complete pair inventory before
+  moving even one file. FPC checks the interface CRCs of retained units.
+  A source digest mismatch removes its PPU even when timestamps agree. }
+function TLWPTUnitRun.Load(const ACache: TLWPTBuildCache): Integer;
+var
+  Scratch, Bundle, Unpacked, Reason, Name, State, Item, Entry, FileName: string;
+  Stored: TLWPTCachedBuildResult;
+  Artifacts: TLWPTArtifactArray;
+  Index, Files: TStringList;
+  Stream: TLWPTProtectedFileStream;
+  I, Expected, Separator: Integer;
+begin
+  Result := 0;
+  Scratch := MakeSiblingTmpPath(FDirectory, 'units');
+  Unpacked := Scratch + '/set';
+  Bundle := Scratch + '/bundle';
+  ForceDirectories(Unpacked);
+  Index := TStringList.Create;
+  Files := TStringList.Create;
+  try
+    if not ACache.Materialize(FContext, Bundle, Scratch, Stored, Reason)
+       or (Stored.ArtifactKind <> UnitSetKind) then Exit;
+    if not MaterializeTestArtifactSet(Bundle, Unpacked, Artifacts, Reason) then Exit;
+    Stream := OpenProtectedFileStream(Unpacked + '/' + IndexFile, fmOpenRead or fmShareDenyNone);
+    try
+      if (Stream.Size <= 0) or (Stream.Size > MaxIndexBytes) then Exit;
+      Index.LoadFromStream(Stream);
+    finally
+      Stream.Free;
+    end;
+    if (Index.Count < 3) or (Index[0] <> FContext) then Exit;
+    Files.Sorted := True;
+    Files.Duplicates := dupError;
+    Expected := 1;
+    for I := 1 to Index.Count - 1 do
+    begin
+      Item := Index[I];
+      if Item = '' then Exit;
+      if Item[1] = 'x' then
+      begin
+        Separator := Pos(#1, Item);
+        if Separator < 3 then Exit;
+        Name := Copy(Item, 2, Separator - 2);
+        State := Copy(Item, Separator + 1, MaxInt);
+        if State = '-' then
+        begin
+          if FileExists(Name) then Exit;
+        end
+        else if Current(Name) <> State then Exit;
+        FExternal.Add(Copy(Item, 2, MaxInt));
+        Continue;
+      end;
+      if not (Item[1] in ['p', 'n']) or (Length(Item) <= DigestLength + 1) then Exit;
+      Separator := Pos(#1, Item);
+      if Separator <= DigestLength + 2 then Exit;
+      Name := Copy(Item, DigestLength + 2, Separator - DigestLength - 2);
+      Entry := RememberSource(Copy(Item, Separator + 1, MaxInt));
+      if (Entry = '') or (Stem(Name) <> Stem(Copy(Entry, DigestLength + 1, MaxInt))) then Exit;
+      if (ExtractFileName(Name) <> Name) or (Pos('\', Name) <> 0)
+         or (Pos(':', Name) <> 0) or not EndsText('.ppu', Name) then Exit;
+      FileName := Unpacked + '/' + Name;
+      if not LongPathFileExists(FileName) then Exit;
+      Inc(Expected);
+      if Item[1] = 'p' then
+      begin
+        if not LongPathFileExists(ChangeFileExt(FileName, '.o')) then Exit;
+        Inc(Expected);
+      end;
+      if Copy(Entry, 1, DigestLength) <> Copy(Item, 2, DigestLength) then
+      begin
+        FChanged := True;
+        FNames.Delete(FNames.IndexOf(Stem(Name)));
+        Continue;
+      end;
+      Files.Add(Name);
+      if Item[1] = 'p' then Files.Add(ChangeFileExt(Name, '.o'));
+    end;
+    if (Expected <> Length(Artifacts)) or (FExternal.Count = 0) then Exit;
+    for Name in Files do
+    begin
+      if not LongPathRenameFile(Unpacked + '/' + Name, FDirectory + '/' + Name) then
+        raise ELWPTError.Create('incomplete unit restore');
+      if EndsText('.ppu', Name) then Inc(Result);
+    end;
+  finally
+    Index.Free;
+    Files.Free;
+    if LongPathDirectoryExists(Scratch) then WipeDir(Scratch);
+  end;
+end;
+
+{ Coverage only determines whether another job may start compiling now.
+  It never decides which bytes the compiler can trust or invalidate. }
+procedure TLWPTUnitRun.Ready;
+var
+  I: Integer;
+  Group: TUnitGroup;
+begin
+  if FGroup = nil then Exit;
+  Group := TUnitGroup(FGroup);
+  Group.Available.Clear;
+  for I := 0 to FNames.Count - 1 do
+    Group.Available.Add(FInputs.Sources[PtrInt(FNames.Objects[I])]);
+end;
+
+function TLWPTUnitRun.RequiredSources(const ARequest: TLWPTBuildRequest): TStringArray;
+var
+  Index: TLWPTDependencyIndex;
+  Inputs: TLWPTDependencyInputs;
+  Graph: TLWPTDependencyGraph;
+  Edge: TLWPTDependencyEdge;
+  Path, Entry: string;
+  Paths: TStringList;
+  I, N: Integer;
+begin
+  Result := nil;
+  Inputs := Default(TLWPTDependencyInputs);
+  Inputs.EntryPath := FProgram;
+  Inputs.View.Request := ARequest;
+  Paths := TStringList.Create;
+  Index := TLWPTDependencyIndex.Create(ARequest.Inputs.Defines);
+  try
+    Paths.Sorted := True;
+    Paths.Duplicates := dupIgnore;
+    for Entry in FInputs.Sources do
+      Paths.Add(ExtractFileDir(Copy(Entry, DigestLength + 1, MaxInt)));
+    Inputs.View.Paths := Paths.ToStringArray;
+    Graph := Index.Trace(Inputs);
+    for Edge in Graph.Edges do
+      if Edge.Reference.ExplicitPath <> '' then
+        raise ELWPTError.Create('explicit unit path');
+    if Graph.TraceFailed or Graph.Aliases then Exit;
+    SetLength(Result, Length(Graph.Files));
+    N := 0;
+    for Path in Graph.Files do
+    begin
+      if SameFileName(ExpandFileName(Path), FProgram) then Continue;
+      I := FPaths.IndexOf(ExpandFileName(Path));
+      if I < 0 then Continue;
+      Result[N] := FInputs.Sources[PtrInt(FPaths.Objects[I])];
+      Inc(N);
+    end;
+    SetLength(Result, N);
+  finally
+    Index.Free;
+    Paths.Free;
+  end;
+end;
+
+constructor TLWPTUnitRun.Create(const ACache: TLWPTBuildCache; const AInputs: TLWPTUnitInputs;
+  const ARequest: TLWPTBuildPublicationRequest; const AUnitDirectory: string;
+  const APool: TLWPTUnitPool);
+const
+  EnvironmentNames: array[0..8] of string =
+    ('PATH', 'PPC_CONFIG_PATH', 'FPCDIR', 'HOME', 'USERPROFILE', 'APPDATA', 'LANG',
+     'LC_ALL', 'FPCTARGET');
+var
+  Name, Compiler, Identity, Value: string;
+  I: Integer;
+  Required: TStringArray;
+  Group: TUnitGroup;
+  CanReuse: Boolean;
+  ClearFailed: Boolean;
+begin
+  inherited Create;
+  if (ACache = nil) or (AInputs.Context = '') or (AUnitDirectory = '') then Exit;
+  ClearFailed := False;
+  try
+    Compiler := ARequest.CompilerExecutable;
+    Name := Stem(Compiler);
+    if (Name <> 'fpc') and not StartsStr('ppc', Name) then Exit;
+    if Length(ListDirectoryEntries(AUnitDirectory, '*', faAnyFile or faSymLink)) <> 0 then Exit;
+    if not FileExists(Compiler) then
+    begin
+      {$IFDEF MSWINDOWS}
+      if ExtractFileExt(Compiler) = '' then Compiler := Compiler + '.exe';
+      {$ENDIF}
+      Compiler := ExeSearch(Compiler, GetEnvironmentVariable('PATH'));
+    end;
+    if Compiler = '' then Exit;
+    Compiler := ExpandFileName(Compiler);
+    Identity := AInputs.Context + #0 + Compiler + #0 + Current(Compiler);
+    for Name in EnvironmentNames do
+    begin
+      Value := GetEnvironmentVariable(Name);
+      Identity := Identity + #0 + Name + '=' + Value;
+    end;
+    FContext := SHA256BytesPrefixed(BytesOf(Identity));
+    FProgram := ExpandFileName(ARequest.BuildRequest.Inputs.EntryPoint);
+    FDirectory := ExpandFileName(AUnitDirectory);
+    FInputs := AInputs;
+    FExternal := TStringList.Create;
+    FExternal.NameValueSeparator := #1;
+    FExternal.CaseSensitive := True;
+    FCompiled := TStringList.Create;
+    FCompiled.CaseSensitive := True;
+    FNames := TStringList.Create;
+    FNames.Sorted := True;
+    FPaths := TStringList.Create;
+    {$IFNDEF MSWINDOWS}
+    FPaths.CaseSensitive := True;
+    {$ENDIF}
+    FPaths.Sorted := True;
+    for I := 0 to High(FInputs.Sources) do
+    begin
+      Name := Copy(FInputs.Sources[I], DigestLength + 1, MaxInt);
+      if (Pos(#1, Name) > 0) or (Pos(#10, Name) > 0) or (Pos(#13, Name) > 0) then Exit;
+      FPaths.AddObject(Name, TObject(PtrInt(I)));
+    end;
+    CanReuse := False;
+    Required := RequiredSources(ARequest.BuildRequest);
+    if APool <> nil then
+    begin
+      Group := TUnitGroup(APool.Group(FContext));
+      EnterCriticalSection(Group.Lock);
+      FGroup := Group;
+      { Once a producer has covered the program, workers can independently
+        verify and materialize their bundles in parallel. }
+      if Group.Covers(Required) then ReleaseGroup;
+    end;
+    try
+      FRestored := Load(ACache);
+    except
+      { A bad, evicted or only partially copied set is a cold start. }
+      ClearFailed := True;
+      Clear;
+      ClearFailed := False;
+    end;
+    if FRestored = 0 then
+    begin
+      FExternal.Clear;
+      FNames.Clear;
+    end;
+    FTrace := True;
+    if FRestored > 0 then
+    begin
+      FDiagnostic := 'unit cache: restored ' + IntToStr(FRestored)
+        + ' private units' + LineEnding;
+      if (APool <> nil) and not FChanged then
+      begin
+        if FGroup <> nil then
+        begin
+          Ready;
+          if TUnitGroup(FGroup).Covers(Required) then ReleaseGroup;
+        end;
+        CanReuse := FGroup = nil;
+      end;
+    end;
+    { A follower never replaces the producer's set. }
+    if CanReuse then FTrace := False;
+  except
+    on E: Exception do
+    begin
+      ReleaseGroup;
+      if ClearFailed then raise;
+      FTrace := False;
+      FDiagnostic := 'unit cache bypass: ' + E.Message + LineEnding;
+    end;
+  end;
+end;
+
+{ -vt reports the backend, actual option files, negative configuration
+  probes and external PPUs. The ordinary executable fingerprint already
+  covers the project. Remember the extra inputs the compiler observed.
+  Unrecognized reads cannot authorize a seed. }
+function TLWPTUnitRun.TraceLine(const ALine: string): Boolean;
+const
+  Compiler = 'Compiler: ';
+  ReadOptions = 'Reading options from file ';
+  SearchConfig = 'Configfile search: ';
+  ReadUnit = 'PPU Loading ';
+  ReadInclude = ' Start reading includefile ';
+  Compiling = 'Compiling ';
+var
+  Path, Entry: string;
+  P: Integer;
+begin
+  Result := True;
+  if StartsStr(Compiler, ALine) then
+  begin
+    ObserveFile(Copy(ALine, Length(Compiler) + 1, MaxInt));
+    FObservedCompiler := True;
+  end
+  else if StartsStr(ReadOptions, ALine) then
+    ObserveFile(Copy(ALine, Length(ReadOptions) + 1, MaxInt))
+  else if StartsStr(SearchConfig, ALine) then
+    ObserveFile(Copy(ALine, Length(SearchConfig) + 1, MaxInt), True)
+  else if StartsStr(ReadUnit, ALine) then
+  begin
+    Path := ExpandFileName(Copy(ALine, Length(ReadUnit) + 1, MaxInt));
+    if PathContains(FDirectory, Path) then Exit;
+    ObserveFile(Path);
+    if SameText(ExtractFileName(Path), 'system.ppu') then FObservedSystem := True;
+  end
+  else if StartsStr(Compiling, ALine) then
+  begin
+    Result := False;
+    Path := ExpandFileName(Copy(ALine, Length(Compiling) + 1, MaxInt));
+    if SameFileName(Path, FProgram) then Exit;
+    Entry := RememberSource(Path);
+    if Entry = '' then
+      raise ELWPTError.Create('source outside the unit inventory: ' + Path);
+    FCompiled.Add(Path);
+  end
+  else
+  begin
+    P := Pos(ReadInclude, ALine);
+    if P > 0 then ObserveFile(Copy(ALine, P + Length(ReadInclude), MaxInt))
+    else Result := StartsStr('Using ', ALine) or StartsStr('Searching file ', ALine)
+      or StartsStr('Unitsearch: ', ALine) or StartsStr('Path "', ALine)
+      or (Pos(')  Back in ', ALine) > 0);
+  end;
+end;
+
+procedure TLWPTUnitRun.Observe(var AOutput: string);
+var
+  Lines, Kept: TStringList;
+  Line: string;
+begin
+  {$IFDEF INSTALL_TESTING}
+  { Exercise the real diagnostic, retry and publication path without
+    depending on an FPC bug being present on the test runner. }
+  if ((FRestored > 0) and (TestSeamValue('UNIT_INTERNAL_ERROR') = 'warm'))
+     or (TestSeamValue('UNIT_INTERNAL_ERROR') = 'always') then
+  begin
+    AOutput := 'Fatal: Internal error 200611031' + LineEnding;
+    Exit;
+  end;
+  {$ENDIF}
+  if not FTrace then Exit;
+  Lines := TStringList.Create;
+  Kept := TStringList.Create;
+  try
+    Lines.Text := AOutput;
+    for Line in Lines do
+      try
+        if not TraceLine(Line) then Kept.Add(Line);
+      except
+        on E: Exception do
+        begin
+          if FTrace then FDiagnostic := FDiagnostic + 'unit cache store skipped: '
+            + E.Message + LineEnding;
+          FTrace := False;
+          Kept.Add(Line);
+        end;
+      end;
+    AOutput := Kept.Text;
+  finally
+    Kept.Free;
+    Lines.Free;
+  end;
+end;
+
+function TLWPTUnitRun.Retry(const AResult: TLWPTBuildResult): Boolean;
+var
+  Diagnostic: TLWPTDiagnostic;
+begin
+  Result := False;
+  if (FRestored = 0) or AResult.Success then Exit;
+  for Diagnostic in AResult.Diagnostics do
+    if (Diagnostic.Severity = DIAGNOSTIC_ERROR)
+       and (SameText(Diagnostic.MessageText, 'Internal error')
+       or StartsText('Internal error ', Diagnostic.MessageText)
+       or StartsText('Compilation raised exception internally', Diagnostic.MessageText)) then
+    begin
+      Clear;
+      FCompiled.Clear;
+      FNames.Clear;
+      FExternal.Clear;
+      FObservedCompiler := False;
+      FObservedSystem := False;
+      FDiagnostic := FDiagnostic + 'unit cache: compiler internal error, retrying from empty units'
+        + LineEnding;
+      Exit(True);
+    end;
+end;
+
+function TLWPTUnitRun.Candidate: TLWPTUnitCandidate;
+var
+  Files: TLWPTArtifactArray;
+  Index: TStringList;
+  Entry: TLWPTDirectoryEntry;
+  Name, Path, SourceInfo, Tag: string;
+  Count: Integer;
+
+  procedure IncludeFile(const AName: string);
+  var
+    I: Integer;
+  begin
+    I := Length(Files);
+    SetLength(Files, I + 1);
+    Files[I].Kind := UnitSetKind;
+    Files[I].Path := FDirectory + '/' + AName;
+  end;
+
+begin
+  Result := Default(TLWPTUnitCandidate);
+  if not FTrace or not FObservedCompiler or not FObservedSystem
+     or ((FCompiled.Count = 0) and not FChanged) then Exit;
+  Index := TStringList.Create;
+  try
+    try
+      Index.LineBreak := #10;
+      Index.Add(FContext);
+      for Name in FExternal do Index.Add('x' + Name);
+      Count := 0;
+      for Entry in ListDirectoryEntries(FDirectory, '*', faAnyFile or faSymLink) do
+      begin
+        Name := Entry.Name;
+        if EndsText('.o', Name) then Continue;
+        { Smart linking, resources or a compiler extension can require
+          other files besides an ordinary PPU and its optional object. }
+        if not EndsText('.ppu', Name) then Exit;
+        SourceInfo := Source(Name);
+        if (SourceInfo = '') or (Count >= MaxUnits) then Exit;
+        Inc(Count);
+        Path := Copy(SourceInfo, DigestLength + 1, MaxInt);
+        if (FRestored = 0) and (FCompiled.IndexOf(Path) < 0) then Exit;
+        IncludeFile(Name);
+        { Constant-only units can legitimately have no object file. }
+        if LongPathFileExists(FDirectory + '/' + ChangeFileExt(Name, '.o')) then
+        begin
+          Tag := 'p';
+          IncludeFile(ChangeFileExt(Name, '.o'));
+        end
+        else Tag := 'n';
+        Index.Add(Tag + Copy(SourceInfo, 1, DigestLength) + Name + #1 + Path);
+      end;
+      if (Count = 0) or (Length(Index.Text) > MaxIndexBytes) then Exit;
+      AtomicWriteText(FDirectory + '/' + IndexFile, FDirectory, Index);
+      IncludeFile(IndexFile);
+      Result.Bundle := MakeSiblingTmpPath(FDirectory, 'compiled');
+      WriteTestArtifactSet(FDirectory, Result.Bundle, Files);
+      Result.Fingerprint := FContext;
+      Ready;
+    except
+      Result := Default(TLWPTUnitCandidate);
+    end;
+  finally
+    Index.Free;
+  end;
+end;
+
+procedure StoreUnitCandidate(const ACache: TLWPTBuildCache; const ACandidate: TLWPTUnitCandidate);
+begin
+  if (ACache = nil) or (ACandidate.Fingerprint = '') then Exit;
+  try
+    ACache.Store(ACandidate.Fingerprint, ACandidate.Bundle, UnitSetKind);
+  except
+    { Successful compilation and publication never depend on this cache. }
+  end;
+end;
+
+end.
