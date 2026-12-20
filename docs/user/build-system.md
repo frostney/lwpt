@@ -543,6 +543,13 @@ file timestamp discards that unit. An interface change can recompile
 callers. Changes to includes, dependencies, search paths, flags or the
 compiler can require a fresh set.
 
+A source file or include can add search directories with
+`{$UNITPATH ...}` or `{$INCLUDEPATH ...}`. If the source trace finds
+either directive, LWPT compiles that program without reusing or storing
+units or executables. An extra directory can change which source wins
+or introduce a file outside the recorded inputs. Other programs can
+still use the cache.
+
 Test programs that use the default FPC executable, the same compiler
 options and the same implicit source directory can share this work.
 One compiler extends the set. Programs waiting for the same missing

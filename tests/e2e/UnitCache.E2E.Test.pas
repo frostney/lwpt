@@ -43,6 +43,8 @@ type
     procedure TestPrivateAddition;
     procedure TestRefusedPublication;
     procedure TestAdjacentUnits;
+    procedure TestSourceUnitPath;
+    procedure TestSourceIncludePath;
     procedure TestDifferentConsumers;
     procedure TestSearchInputs;
     procedure TestResponseFile;
@@ -217,6 +219,53 @@ begin
   Expect<Boolean>(Pos('First=First', Log) > 0).ToBe(True);
   Expect<Boolean>(Pos('Second=Second', Log) > 0).ToBe(True);
   Compilations(Log, 'Choice.pas', 2);
+end;
+
+procedure TLWPTPrivateUnits.TestSourceUnitPath;
+var
+  Log: string;
+
+  procedure CheckChoices;
+  begin
+    Expect<Boolean>(Pos('ordinary=42', Log) > 0).ToBe(True);
+    Expect<Boolean>(Pos('selected=777', Log) > 0).ToBe(True);
+    Expect<Boolean>(Pos('source changes the compiler search path', Log) > 0).ToBe(True);
+  end;
+
+begin
+  { The programs share their directory and flags. The second one adds
+    a different Provider before the ordinary search can reach src. }
+  WriteTextFile(FRoot + '/tests/extra/Provider.pas',
+    'unit Provider; interface const Get = 777; implementation end.'#10);
+  WriteTextFile(FRoot + '/tests/A.Test.pas',
+    'program Ordinary; uses Provider; begin WriteLn(''ordinary='', Get) end.'#10);
+  WriteTextFile(FRoot + '/tests/B.Test.pas',
+    'program Selected; {$UNITPATH extra} uses Provider; begin WriteLn(''selected='', Get) end.'#10);
+  Log := Invoke(['test', '--jobs=1', '--verbose', 'tests/A.Test.pas', 'tests/B.Test.pas']);
+  CheckChoices;
+  Compilations(Log, 'Provider.pas', 2);
+  Log := Invoke(['test', '--jobs=2', '--verbose', 'tests/A.Test.pas', 'tests/B.Test.pas']);
+  CheckChoices;
+  Expect<Boolean>(Pos('cache hit:', Log) > 0).ToBe(True);
+  Compilations(Log, 'Provider.pas', 1);
+end;
+
+procedure TLWPTPrivateUnits.TestSourceIncludePath;
+var
+  Log: string;
+begin
+  { The new include directory is outside the manifest's search roots.
+    A nested directive changes the meaning of an otherwise ordinary include. }
+  WriteTextFile(FRoot + '/src/main.pas', 'program Demo; {$I paths.inc} {$I selected.inc}'
+    + ' begin WriteLn(''chosen='', Choice) end.'#10);
+  WriteTextFile(FRoot + '/src/paths.inc', '{$INCLUDEPATH extra}'#10);
+  WriteTextFile(FRoot + '/extra/selected.inc', 'const Choice = 11;'#10);
+  Log := Invoke(['build', '--verbose', '--run']);
+  Expect<Boolean>(Pos('chosen=11', Log) > 0).ToBe(True);
+  WriteTextFile(FRoot + '/extra/selected.inc', 'const Choice = 33;'#10);
+  Log := Invoke(['build', '--verbose', '--run']);
+  Expect<Boolean>(Pos('chosen=33', Log) > 0).ToBe(True);
+  Expect<Boolean>(Pos('cache miss: unbounded-inputs', Log) > 0).ToBe(True);
 end;
 
 procedure TLWPTPrivateUnits.TestShared;
@@ -714,6 +763,8 @@ begin
   Test('a namespace search extends the unit set once', TestNamespace);
   Test('a session configuration retains its logical identity', TestRunConfiguration);
   Test('the implicit search directory distinguishes adjacent units', TestAdjacentUnits);
+  Test('a source unit path cannot import a sibling program''s units', TestSourceUnitPath);
+  Test('an include can change the compiler search path', TestSourceIncludePath);
   Test('parallel programs compile the shared edit once and run every program', TestShared);
 end;
 

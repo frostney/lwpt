@@ -39,8 +39,16 @@ a namespace, alias or uncertain search path can hide the selected file.
 A failed source trace still prevents a complete cache hit. Always release
 the group when a producer exits, including on cancellation or failure.
 
-Coverage changes no compiler flag, cache key or artifact check. The
-compiler still checks the interfaces it actually loads. An edit with
+A source directive that adds unit or include directories can select a
+file outside the recorded roots. One program can also give another a
+compiled unit that wins before FPC searches the added directory.
+Bypass both caches for that program, including directives found in
+includes. Advance the executable fingerprint to version 8 and the
+private unit identity to version 2. Either cache could already contain
+the wrong choice, even for a program without the directive.
+
+Coverage predictions change no compiler flag, cache key or artifact check.
+The compiler still checks the interfaces it actually loads. An edit with
 a preserved timestamp still removes the affected PPU and object. A
 follower cannot replace the producer's set with its private additions.
 
