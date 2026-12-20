@@ -290,12 +290,31 @@ const
   delete access an atomic replacement holds: the write-through rename keeps
   its handle open while the new file is already visible, and ReplaceFileW
   refuses to replace a file that a reader holds without delete sharing.
-  Such a read also retries ERROR_SHARING_VIOLATION, and only that, for up
-  to PROTECTED_READ_SHARING_RETRY_MILLISECONDS before it fails. }
+  Such a read also retries ERROR_SHARING_VIOLATION and delete-pending
+  ERROR_ACCESS_DENIED (STATUS_DELETE_PENDING) for up to
+  PROTECTED_READ_SHARING_RETRY_MILLISECONDS before it fails. }
 function  OpenProtectedFileStream(const APath: string;
   const AMode: Word): TLWPTProtectedFileStream;
 { Replaces AStrings with the file's lines through OpenProtectedFileStream. }
 procedure LoadProtectedStrings(const AStrings: TStrings; const APath: string);
+{$IFDEF MSWINDOWS}
+const
+  StatusDeletePending = LongWord($C0000056);
+  StatusFileIsADirectory = LongWord($C00000BA);
+
+{ Returns the calling thread's latest NTSTATUS from ntdll.dll, or 0 when
+  unavailable. Call immediately after a failing Windows API call. }
+function  LastWindowsNtStatus: LongWord;
+{ Opens AWidePath for reading with read, write, and delete sharing, retrying
+  ERROR_SHARING_VIOLATION and delete-pending ERROR_ACCESS_DENIED up to
+  PROTECTED_READ_SHARING_RETRY_MILLISECONDS. AExtraFlags are ORed into
+  CreateFileW's dwFlagsAndAttributes (for example FILE_FLAG_OPEN_REPARSE_POINT).
+  On failure returns INVALID_HANDLE_VALUE with AErrorCode, ANtStatus, and
+  GetLastError set. }
+function  OpenSharedReadHandleStatus(const AWidePath: UnicodeString;
+  const APath: string; out AErrorCode, ANtStatus: LongWord;
+  const AExtraFlags: LongWord = 0): THandle;
+{$ENDIF}
 {$IFDEF UNIX}
 { FpOpen equivalent for lock and marker files. Returns -1, leaving errno set,
   when the open or the close-on-exec protection fails. }
@@ -2689,32 +2708,66 @@ end;
 const
   PROTECTED_READ_SHARING_RETRY_SLEEP_MILLISECONDS = 10;
 
+type
+  TRtlGetLastNtStatus = function: LongWord; stdcall;
+
+var
+  RtlGetLastNtStatusProc: TRtlGetLastNtStatus = nil;
+
+procedure InitWindowsNtStatus;
+var
+  Module: Windows.HMODULE;
+begin
+  Module := Windows.GetModuleHandle('ntdll.dll');
+  if Module <> 0 then
+    RtlGetLastNtStatusProc := TRtlGetLastNtStatus(
+      Windows.GetProcAddress(Module, 'RtlGetLastNtStatus'));
+end;
+
+function LastWindowsNtStatus: LongWord;
+begin
+  if Assigned(RtlGetLastNtStatusProc) then
+    Result := RtlGetLastNtStatusProc
+  else
+    Result := 0;
+end;
+
 { Opens AWidePath for reading with read, write, and delete sharing, so
   neither an atomic replacement's rename handle nor a later replacement
-  conflicts with it. Only ERROR_SHARING_VIOLATION, which a briefly held
-  handle without read sharing (a replacement's own handle, a scanner)
-  produces, is retried, within PROTECTED_READ_SHARING_RETRY_MILLISECONDS.
-  Returns INVALID_HANDLE_VALUE with the last error set on failure. APath
-  names the file for the test hook. The handle is non-inheritable. }
-function OpenSharedReadHandle(const AWidePath: UnicodeString;
-  const APath: string): THandle;
+  conflicts with it. Retries ERROR_SHARING_VIOLATION (a briefly held handle
+  without read sharing) and ERROR_ACCESS_DENIED caused by
+  STATUS_DELETE_PENDING (a concurrent delete or replace while another
+  FILE_SHARE_DELETE handle is closing) within
+  PROTECTED_READ_SHARING_RETRY_MILLISECONDS. Persistent ACL denials
+  (STATUS_ACCESS_DENIED) fail immediately. Returns INVALID_HANDLE_VALUE with
+  AErrorCode, ANtStatus, and GetLastError set on failure. APath names the
+  file for the test hook. The handle is non-inheritable. }
+function OpenSharedReadHandleStatus(const AWidePath: UnicodeString;
+  const APath: string; out AErrorCode, ANtStatus: LongWord;
+  const AExtraFlags: LongWord): THandle;
 var
-  ErrorCode: DWORD;
   StartedAt: QWord;
+  Retryable: Boolean;
 begin
+  AErrorCode := 0;
+  ANtStatus := 0;
   StartedAt := GetTickCount64;
   repeat
     Result := Windows.CreateFileW(PWideChar(AWidePath), Windows.GENERIC_READ,
       Windows.FILE_SHARE_READ or Windows.FILE_SHARE_WRITE
         or Windows.FILE_SHARE_DELETE, nil, Windows.OPEN_EXISTING,
-      Windows.FILE_ATTRIBUTE_NORMAL, 0);
+      Windows.FILE_ATTRIBUTE_NORMAL or AExtraFlags, 0);
     if Result <> THandle(Windows.INVALID_HANDLE_VALUE) then Exit;
-    ErrorCode := Windows.GetLastError;
-    if (ErrorCode <> Windows.ERROR_SHARING_VIOLATION)
+    ANtStatus := LastWindowsNtStatus;
+    AErrorCode := Windows.GetLastError;
+    Retryable := (AErrorCode = Windows.ERROR_SHARING_VIOLATION)
+      or ((AErrorCode = Windows.ERROR_ACCESS_DENIED)
+        and (ANtStatus = StatusDeletePending));
+    if (not Retryable)
       or (GetTickCount64 - StartedAt
         >= PROTECTED_READ_SHARING_RETRY_MILLISECONDS) then
     begin
-      Windows.SetLastError(ErrorCode);
+      Windows.SetLastError(AErrorCode);
       Exit;
     end;
     {$IFDEF OBJECTSTORE_TESTING}
@@ -2724,6 +2777,14 @@ begin
     {$ENDIF}
     SysUtils.Sleep(PROTECTED_READ_SHARING_RETRY_SLEEP_MILLISECONDS);
   until False;
+end;
+
+function OpenSharedReadHandle(const AWidePath: UnicodeString;
+  const APath: string): THandle;
+var
+  ErrorCode, NtStatus: LongWord;
+begin
+  Result := OpenSharedReadHandleStatus(AWidePath, APath, ErrorCode, NtStatus);
 end;
 {$ENDIF}
 
@@ -4221,6 +4282,7 @@ initialization
   InitCriticalSection(ProcessHandleSetupObservationCriticalSection);
   {$ENDIF}
   {$IFDEF MSWINDOWS}
+  InitWindowsNtStatus;
   InitWindowsSHA256;
 
 finalization

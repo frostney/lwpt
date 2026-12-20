@@ -450,7 +450,10 @@ var
       Exit(True);
     end;
     Error := Windows.GetLastError;
-    if Error in [ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND] then Exit(False);
+    if (Error in [ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND])
+       or ((Error = ERROR_ACCESS_DENIED)
+         and (LastWindowsNtStatus = StatusDeletePending)) then
+      Exit(False);
     {$ENDIF}
     raise ELWPTWatchInputError.CreateFmt('cannot inspect watch input "%s": %s',
       [APath, SysErrorMessage(Error)]);
@@ -560,7 +563,10 @@ var
     if Handle = INVALID_HANDLE_VALUE then
     begin
       Error := Windows.GetLastError;
-      if Error in [ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND] then Exit;
+      if (Error in [ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND])
+         or ((Error = ERROR_ACCESS_DENIED)
+           and (LastWindowsNtStatus = StatusDeletePending)) then
+        Exit;
       Refuse(Error);
     end;
     try
@@ -642,8 +648,16 @@ begin
         Result.FDigests[I] := 'repository boundary'
       else
         Result.FDigests[I] := SnapshotFileState(Result.FFiles[I]);
-      if StartsStr('unreadable', Result.FDigests[I]) and Probe(Result.FFiles[I], IsDirectory)
-        then raise ELWPTWatchInputError.Create('cannot read watch input: ' + Result.FFiles[I]);
+      if StartsStr('unreadable', Result.FDigests[I]) and Probe(Result.FFiles[I], IsDirectory) then
+      begin
+        if not IsDirectory then
+        begin
+          Result.FDigests[I] := SnapshotFileState(Result.FFiles[I]);
+          if StartsStr('unreadable', Result.FDigests[I])
+             and Probe(Result.FFiles[I], IsDirectory) and not IsDirectory then
+            raise ELWPTWatchInputError.Create('cannot read watch input: ' + Result.FFiles[I]);
+        end;
+      end;
     end;
     Result.FElapsed := GetTickCount64 - Started;
   except
