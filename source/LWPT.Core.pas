@@ -32,6 +32,7 @@ const
   MODULES_DIR   = LWPT_DIR + '/modules';
   ARCHIVES_DIR  = LWPT_DIR + '/archives';
   TMP_DIR       = LWPT_DIR + '/tmp';
+  PATCH_EDITS_DIR = LWPT_DIR + '/edits';
   INSTALL_LOCK  = LWPT_DIR + '/install.lock';
 
   GITIGNORE_LINE = LWPT_DIR + '/tmp/';
@@ -202,7 +203,16 @@ function  AtomicMoveFile(const ASrc, ADst: string): Boolean;
 { Like AtomicMoveFile, but compare the previous file immediately before
   each replacement attempt, including the destination-side copy. }
 function  AtomicMoveFileIfUnchanged(const ASrc, ADst, APreviousHash: string;
-  out AChanged: Boolean): Boolean;
+  out AChanged: Boolean; const ARequireAbsent: Boolean = False): Boolean;
+{$IFDEF UNIX}
+function  RenameExclusiveAt(AFrom: LongInt; AName: PChar; ATo: LongInt; ATarget: PChar): Boolean;
+{$ENDIF}
+{ Same-volume file or directory creation with no overwrite window. }
+function  AtomicCreatePath(const ASrc, ADst: string): Boolean;
+{ Replace a patch and check the bytes actually displaced by the rename.
+  Preserve a conflicting editor save even if it arrived during handoff. }
+function  ReplaceAuthoredPatch(const ASrc, ADst, AExpectedHash: string;
+  out AChanged: Boolean; const ARecovery: Boolean = False): Boolean;
 function  AtomicMoveDir(const ASrc, ADst: string): Boolean;
 { For an authored file, journal the hash of the proposed publication.
   Both live rollback and crash recovery preserve a later editor save. }
@@ -525,6 +535,9 @@ implementation
 
 uses
   {$IFDEF UNIX}
+  {$IFDEF LINUX}
+  Syscall,
+  {$ENDIF}
   BaseUnix
   {$ENDIF}
   {$IFDEF MSWINDOWS}
@@ -2092,6 +2105,57 @@ const
 
 function SnapshotPathHash(const APath: string): string; forward;
 
+{$IFDEF UNIX}
+const
+  CurrentDirectoryFD = {$IFDEF DARWIN}-2{$ELSE}-100{$ENDIF};  { AT_FDCWD }
+  ExchangeFlag = 2;  { RENAME_SWAP on macOS, RENAME_EXCHANGE on Linux }
+  { The destination must be absent at the instant of the rename. }
+  {$IFDEF DARWIN}
+  NoReplaceFlag = $00000004;  { RENAME_EXCL }
+
+function RenameWithFlags(AFrom: cint; AName: PChar; ATo: cint; ATarget: PChar;
+  AFlags: cuint): cint; cdecl; external 'c' name 'renameatx_np';
+  {$ELSE}
+  NoReplaceFlag = 1;  { RENAME_NOREPLACE }
+
+  {$IF defined(LINUX) and (defined(CPUAARCH64) or defined(CPUX86_64))}
+{ The arm64 cross sysroot predates the libc wrapper for renameat2. The
+  FPC 3.2.2 Linux x86-64 syscall unit also predates its syscall constant. }
+function RenameWithFlags(AFrom: cint; AName: PChar; ATo: cint; ATarget: PChar;
+  AFlags: cuint): cint;
+const
+  {$IF declared(syscall_nr_renameat2)}
+  RenameNumber = syscall_nr_renameat2;
+  {$ELSE}
+  RenameNumber = 316;  { Linux x86-64 }
+  {$ENDIF}
+begin
+  Result := Do_SysCall(RenameNumber, AFrom, TSysParam(AName), ATo,
+    TSysParam(ATarget), AFlags);
+end;
+  {$ELSE}
+function RenameWithFlags(AFrom: cint; AName: PChar; ATo: cint; ATarget: PChar;
+  AFlags: cuint): cint; cdecl; external 'c' name 'renameat2';
+  {$ENDIF}
+  {$ENDIF}
+
+function RenameExclusiveAt(AFrom: LongInt; AName: PChar; ATo: LongInt; ATarget: PChar): Boolean;
+begin
+  Result := RenameWithFlags(AFrom, AName, ATo, ATarget, NoReplaceFlag) = 0;
+end;
+{$ENDIF}
+
+function AtomicCreatePath(const ASrc, ADst: string): Boolean;
+begin
+  {$IFDEF UNIX}
+  Result := RenameExclusiveAt(CurrentDirectoryFD, PChar(ASrc), CurrentDirectoryFD, PChar(ADst));
+  {$ENDIF}
+  {$IFDEF MSWINDOWS}
+  Result := Windows.MoveFileExW(PWideChar(WindowsExtendedPath(ASrc)),
+    PWideChar(WindowsExtendedPath(ADst)), MOVEFILE_WRITE_THROUGH_LWPT);
+  {$ENDIF}
+end;
+
 function AtomicMoveFile(const ASrc, ADst: string): Boolean;
 var Changed: Boolean;
 begin
@@ -2099,15 +2163,29 @@ begin
 end;
 
 function AtomicMoveFileIfUnchanged(const ASrc, ADst, APreviousHash: string;
-  out AChanged: Boolean): Boolean;
+  out AChanged: Boolean; const ARequireAbsent: Boolean): Boolean;
 var
   DstDir, StagedCopy: string;
 
   function PreviousStillCurrent: Boolean;
   begin
-    AChanged := (APreviousHash <> '') and
-      (SnapshotPathHash(ADst) <> FileDigestPrefix + APreviousHash);
+    if ARequireAbsent then
+      AChanged := SnapshotPathHash(ADst) <> 'absent'
+    else
+      AChanged := (APreviousHash <> '') and
+        (SnapshotPathHash(ADst) <> FileDigestPrefix + APreviousHash);
     Result := not AChanged;
+  end;
+
+  function Publish(const ASource: string): Boolean;
+  begin
+    if not ARequireAbsent then Exit(AtomicReplaceFile(ASource, ADst));
+    {$IFDEF INSTALL_TESTING}
+    if TestSeamValue('SAVE_BEFORE_PATCH_CREATE') = '1' then
+      AtomicWriteBytes(ADst, DstDir, TBytes.Create(65));
+    {$ENDIF}
+    Result := AtomicCreatePath(ASource, ADst);
+    if not Result then AChanged := PathExists(ADst);
   end;
 
 begin
@@ -2120,7 +2198,7 @@ begin
     Windows ReplaceFileW can leave the path briefly absent (see
     ReplaceFileInOneOperation). }
   if not PreviousStillCurrent then Exit(False);
-  if AtomicReplaceFile(ASrc, ADst) then
+  if Publish(ASrc) then
   begin
     {$IFDEF INSTALL_TESTING}
     if (APreviousHash <> '') and (ExtractFileName(ADst) = MANIFEST_FILE)
@@ -2131,6 +2209,7 @@ begin
     Exit(True);
   end;
 
+  if AChanged then Exit(False);
   { EXDEV (or its Windows equivalent): copy to a unique sibling on the
     destination filesystem, then perform the same one-operation replacement.
     A crash can leave only the unaddressed sibling; readers keep seeing either
@@ -2140,7 +2219,7 @@ begin
   try
     if not CopyFileContent(ASrc, StagedCopy) then Exit;
     if not PreviousStillCurrent then Exit;
-    if not AtomicReplaceFile(StagedCopy, ADst) then Exit;
+    if not Publish(StagedCopy) then Exit;
     { Publication is already complete. A failed source cleanup is recoverable
       residue, not a failed move that should trigger rollback of the new path. }
     LongPathDeleteFile(ASrc);
@@ -2309,6 +2388,93 @@ begin
     if not (AValue[i] in ['0'..'9', 'a'..'f']) then Exit(False);
 end;
 
+{ Claim the candidate before checking its bytes. If an editor saved
+  between the journal check and the rename, return that exact object
+  without replacing anything that arrived afterwards. }
+function RemovePublishedFile(const APath, APublished: string): Boolean;
+var
+  Held: string;
+  Unchanged: Boolean;
+begin
+  Held := MakeSiblingTmpPath(APath, 'rollback');
+  {$IFDEF INSTALL_TESTING}
+  if TestSeamValue('SAVE_BEFORE_PATCH_ROLLBACK') = '1' then
+    AtomicWriteBytes(APath, ExtractFileDir(APath), TBytes.Create(66));
+  {$ENDIF}
+  if not AtomicCreatePath(APath, Held) then Exit(not PathExists(APath));
+  Result := False;
+  Unchanged := False;
+  try
+    Unchanged := SnapshotPathHash(Held) = APublished;
+    {$IFDEF INSTALL_TESTING}
+    if TestSeamValue('FAIL_PATCH_ROLLBACK_DELETE') = '1' then Exit;
+    {$ENDIF}
+    if Unchanged then Result := LongPathDeleteFile(Held);
+  finally
+    if not Result then
+    begin
+      if AtomicCreatePath(Held, APath) then
+        { Restoring an editor save is success. Restoring a file we
+          could not delete must keep the journal available for repair. }
+        Result := not Unchanged
+      else WriteLn(StdErr, 'warning: concurrent edit retained at ', Held);
+    end;
+  end;
+end;
+
+function ReplaceAuthoredPatch(const ASrc, ADst, AExpectedHash: string;
+  out AChanged: Boolean; const ARecovery: Boolean): Boolean;
+var
+  Stage, Displaced, Expected, Published: string;
+  Exchanged: Boolean;
+begin
+  Result := False;
+  Expected := FileDigestPrefix + AExpectedHash;
+  AChanged := SnapshotPathHash(ADst) <> Expected;
+  if AChanged then Exit;
+  Stage := MakeSiblingTmpPath(ADst, 'incoming');
+  Displaced := MakeSiblingTmpPath(ADst, 'saved');
+  if not CopyFileContent(ASrc, Stage) then Exit;
+  Exchanged := False;
+  try
+    Published := SnapshotPathHash(Stage);
+    if (Published <> SnapshotPathHash(ASrc)) or (Published = 'absent') then Exit;
+    {$IFDEF INSTALL_TESTING}
+    if (not ARecovery and (TestSeamValue('SAVE_DURING_PATCH') = 'replace'))
+       or (ARecovery and (TestSeamValue('SAVE_DURING_PATCH') = 'rollback')) then
+      AtomicWriteBytes(ADst, ExtractFileDir(ADst), TBytes.Create(68));
+    {$ENDIF}
+    {$IFDEF UNIX}
+    { The swapped-out path now contains the exact object we displaced. }
+    Displaced := Stage;
+    Exchanged := RenameWithFlags(CurrentDirectoryFD, PChar(Stage),
+      CurrentDirectoryFD, PChar(ADst), ExchangeFlag) = 0;
+    {$ENDIF}
+    {$IFDEF MSWINDOWS}
+    Exchanged := LWPTReplaceFileW(PWideChar(WindowsExtendedPath(ADst)),
+      PWideChar(WindowsExtendedPath(Stage)), PWideChar(WindowsExtendedPath(Displaced)),
+      0, nil, nil);
+    if not Exchanged and PathExists(Displaced) then
+      if not AtomicCreatePath(Displaced, ADst) then
+        WriteLn(StdErr, 'warning: retained displaced file at ', Displaced);
+    {$ENDIF}
+    if not Exchanged then Exit;
+    if SnapshotPathHash(Displaced) = Expected then
+    begin
+      if not LongPathDeleteFile(Displaced) then
+        WriteLn(StdErr, 'warning: previous patch retained at ', Displaced);
+      Exit(True);
+    end;
+    AChanged := True;
+    { A second editor may already own the destination. Restore the
+      displaced version exclusively or leave BOTH versions recoverable. }
+    if not RemovePublishedFile(ADst, Published) or not AtomicCreatePath(Displaced, ADst) then
+      WriteLn(StdErr, 'warning: concurrent edit retained at ', Displaced);
+  finally
+    if not Exchanged and LongPathFileExists(Stage) then LongPathDeleteFile(Stage);
+  end;
+end;
+
 { Restore a retained path after validating its sidecar and saved bytes. An
   `absent` sidecar means the destination did not exist before the transaction,
   so rollback consists only of removing the replacement. }
@@ -2337,7 +2503,8 @@ begin
     begin
       Published := Meta[2];
       if (Meta.Count <> 3) or not IsPrefixedDigest(Published, FileDigestPrefix)
-         or not IsPrefixedDigest(Expected, FileDigestPrefix) then Exit;
+         or ((Expected <> 'absent') and
+           not IsPrefixedDigest(Expected, FileDigestPrefix)) then Exit;
     end;
   finally
     Meta.Free;
@@ -2352,8 +2519,22 @@ begin
       Exit(True);
     end;
     if not SnapshotMatches(ABackupPath, Expected) then Exit;
-    if not AtomicMoveFileIfUnchanged(ABackupPath, ADestination,
-      Copy(Published, Length(FileDigestPrefix) + 1, DigestHexLength), Changed)
+    if Expected = 'absent' then
+    begin
+      { Only remove the file we published. Never recursively remove a
+        directory if another writer changes the path during recovery. }
+      Result := RemovePublishedFile(ADestination, Published);
+      if Result then AtomicDiscardRetainedPath(ABackupPath);
+      Exit;
+    end;
+    if SameText(ExtractFileName(ADestination), MANIFEST_FILE) then
+    begin
+      if not AtomicMoveFileIfUnchanged(ABackupPath, ADestination,
+        Copy(Published, Length(FileDigestPrefix) + 1, DigestHexLength), Changed)
+        and not Changed then Exit;
+    end
+    else if not ReplaceAuthoredPatch(ABackupPath, ADestination,
+      Copy(Published, Length(FileDigestPrefix) + 1, DigestHexLength), Changed, True)
       and not Changed then Exit;
     AtomicDiscardRetainedPath(ABackupPath);
     Exit(True);

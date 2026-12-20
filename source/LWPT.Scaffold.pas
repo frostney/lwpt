@@ -63,9 +63,6 @@ implementation
 uses
   {$IFDEF UNIX}
   BaseUnix,
-  {$IFDEF LINUX}
-  Syscall,
-  {$ENDIF}
   Unix;
   {$ENDIF}
   {$IFDEF MSWINDOWS}
@@ -76,35 +73,6 @@ const
   {$I LWPT.FileFlags.inc}
   {$IFDEF UNIX}
   CloseOnExec = 1;
-  { The destination must be absent at the instant of the rename. }
-  {$IFDEF DARWIN}
-  NoReplaceFlag = $00000004;  { RENAME_EXCL }
-
-function RenameExclusive(AFrom: cint; AName: PChar; ATo: cint; ATarget: PChar;
-  AFlags: cuint): cint; cdecl; external 'c' name 'renameatx_np';
-  {$ELSE}
-  NoReplaceFlag = 1;  { RENAME_NOREPLACE }
-
-  {$IF defined(LINUX) and (defined(CPUAARCH64) or defined(CPUX86_64))}
-{ The arm64 cross sysroot predates the libc wrapper for renameat2. The
-  FPC 3.2.2 Linux x86-64 syscall unit also predates its syscall constant. }
-function RenameExclusive(AFrom: cint; AName: PChar; ATo: cint; ATarget: PChar;
-  AFlags: cuint): cint;
-const
-  {$IF declared(syscall_nr_renameat2)}
-  RenameNumber = syscall_nr_renameat2;
-  {$ELSE}
-  RenameNumber = 316;  { Linux x86-64 }
-  {$ENDIF}
-begin
-  Result := Do_SysCall(RenameNumber, AFrom, TSysParam(AName), ATo,
-    TSysParam(ATarget), AFlags);
-end;
-  {$ELSE}
-function RenameExclusive(AFrom: cint; AName: PChar; ATo: cint; ATarget: PChar;
-  AFlags: cuint): cint; cdecl; external 'c' name 'renameat2';
-  {$ENDIF}
-  {$ENDIF}
 
 function OpenAt(ADirectory: cint; APath: PChar; AFlags: cint): cint;
   cdecl; varargs; external 'c' name 'openat';
@@ -573,8 +541,7 @@ begin
   CheckReservations(Staged);
   {$IFDEF UNIX}
   Parent := FItems[0].Stream.Handle;
-  Published := RenameExclusive(Parent, PChar(Leaf), Parent, PChar(AName),
-    NoReplaceFlag) = 0;
+  Published := RenameExclusiveAt(Parent, PChar(Leaf), Parent, PChar(AName));
   {$ENDIF}
   {$IFDEF MSWINDOWS}
   Native := WindowsExtendedPath(IncludeTrailingPathDelimiter(FRoot) + AName);
