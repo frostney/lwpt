@@ -85,6 +85,43 @@ requirement may be marked not applicable only with a recorded reason.
 - Required CI checks pass before merge, and deferred follow-up work is explicit
   rather than hidden in the implementation.
 
+## Live verifier
+
+The live verifier exercises LWPT as its user would—through the built `lwpt`
+CLI, the registry container, or the deployed documentation site—before handoff
+and, for a `merged` delivery, again on the delivered result after the merge.
+
+### Before handoff
+
+- **CLI, runtime, packaging, and registry changes**: Pass the universal project
+  gate above, exercise the changed CLI flow through `./build/lwpt` against a
+  real project or temporary workspace, and confirm `.github/workflows/ci.yml`'s
+  `delivery-admission` check (six-target build/test, E2E, and
+  `registry-container`) passes on the exact final PR head.
+- **Documentation site changes** (`website/**`, `docs/**`, `README.md`,
+  `source/LWPT.Core.pas`, `.github/workflows/pages.yml`): Confirm
+  `.github/workflows/pages.yml` passes (`npm test` and `npm run build` static
+  export); for layout or UI changes, inspect the rendered page locally before
+  handoff.
+
+### After merge (`merged` delivery)
+
+- **CI on `main`**: Confirm `.github/workflows/ci.yml` (`delivery-admission`)
+  passes on the merge commit on `main`.
+- **Documentation site**: For changes matching `.github/workflows/pages.yml`'s
+  `push` paths (`website/**`, `docs/**`, `README.md`, `source/LWPT.Core.pas`,
+  `.github/workflows/pages.yml`), wait for `pages.yml`'s `deploy` job to
+  finish on `main`, then open the changed page(s) on
+  `https://frostney.github.io/lwpt/` and confirm the updated content is live
+  and renders cleanly.
+- **Governance- or CI-only changes outside `pages.yml`'s `push` paths**:
+  Confirm the merged files and passing `ci.yml` on `main`.
+- Release archive and registry container smoke checks
+  (`.github/workflows/release.yml`'s `install-smoke` and
+  `registry-container-smoke`) run on tagged releases under
+  [Release readiness](#release-readiness), separate from ordinary `merged`
+  deliveries.
+
 ## Release readiness
 
 A release is not ready until LWPT's project-local architecture drift check has
