@@ -237,7 +237,7 @@ begin
       end;
     if not Captured then
     begin
-      { A plain inline list has no captured response entry. }
+      { A driver that extracts paths may have no captured response entry. }
       if CaptureInputFile(GetCurrentDir, ASource, Content) = 'missing' then Exit;
       Lines.Text := Content;
     end;
@@ -353,17 +353,12 @@ function PrepareUnitView(const AView: TLWPTUnitView;
 var
   Family: TLWPTUnitFamily;
   Directory, Selected, Entry: string;
-  Configuration: TLWPTConfiguration;
   I: Integer;
 begin
   Result := ARequest;
   if (AView.Key = '') and not AView.HasInstalledView then Exit;
   Directory := ExpandFileName(AJobRoot + '/v');
   LongPathForceDirectories(Directory);
-  for Configuration in AView.Search.Configurations do
-    if (AOptions.ConfigurationFile <> '') and SameFileName(
-      ExpandFileName(Configuration.Name), ExpandFileName(AOptions.ConfigurationFile)) then
-      AOptions.KeepResponseFile := True;
   AOptions.ConfigurationFile := PrivateConfiguration(AView, Directory,
     AOptions.ConfigurationFile);
   for I := 0 to High(AView.Families) do

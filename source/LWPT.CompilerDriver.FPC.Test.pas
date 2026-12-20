@@ -16,6 +16,7 @@ uses
   {$ENDIF}
 
   LWPT.BuildRequest,
+  LWPT.BuildSession,
   LWPT.Command.Common,
   LWPT.CompilerDriver,
   LWPT.CompilerDriver.FPC,
@@ -119,7 +120,7 @@ type
     procedure AssertExplicitProcessorOverrideStillDispatches;
     procedure AssertBuildArgumentsPreserveTestCompileFlagSet;
     {$IFDEF UNIX}
-    procedure TestConfigurationExpansionKeepsChildrenOut;
+    procedure TestConfigurationCaptureKeepsChildrenOut;
     {$ENDIF}
   public
     procedure SetupTests; override;
@@ -1151,7 +1152,7 @@ begin
     Driver.ProbeOutput := FixtureProbeOutput('3.2.2', Request.Target);
     Arguments := Driver.BuildArguments(Request, InvocationOptions);
     ExpectArguments(Arguments, ['-Sh', '-FEsession',
-      '-FUsession/units', '-Fuconfig/unit', '-Ficonfig/include', '-Fusource',
+      '-FUsession/units', '@' + ConfigurationPath, '-Fusource',
       '-Fisource', '-osession/example', 'source/example.pas']);
   finally
     Driver.Free;
@@ -1160,11 +1161,11 @@ begin
 end;
 
 {$IFDEF UNIX}
-{ Test workers expand lwpt.cfg while sibling workers launch compilers. A
+{ Test workers capture lwpt.cfg while sibling workers launch compilers. A
   child spawned inside that read must neither start in the open window nor
   keep the configuration descriptor. }
 procedure TLWPTFPCCompilerDriverTests.
-  TestConfigurationExpansionKeepsChildrenOut;
+  TestConfigurationCaptureKeepsChildrenOut;
 const
   PROBE_MAXIMUM_SPAWNS = 2;
 var
@@ -1184,8 +1185,8 @@ begin
     ArmSpawnGuardProbe(ConfigurationPath, Scratch + '/probe',
       PROBE_MAXIMUM_SPAWNS);
     try
-      Driver.BuildArguments(Request,
-        PascalSourceCompilerInvocationOptions(ConfigurationPath));
+      CaptureCompilerOptions(GetCurrentDir, Driver.BuildArguments(Request,
+        PascalSourceCompilerInvocationOptions(ConfigurationPath)), Request);
     finally
       DisarmSpawnGuardProbe;
     end;
@@ -1515,8 +1516,8 @@ begin
   Test('build argument translation preserves the test-compile flag set',
     TestBuildArgumentsPreserveTestCompileFlagSet);
   {$IFDEF UNIX}
-  Test('configuration expansion keeps concurrent children out',
-    TestConfigurationExpansionKeepsChildrenOut);
+  Test('configuration capture keeps concurrent children out',
+    TestConfigurationCaptureKeepsChildrenOut);
   {$ENDIF}
   Test('version mismatch names compiler and requirement',
     TestIncompatibleVersionNamesCompilerAndRequirement);

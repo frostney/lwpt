@@ -170,7 +170,7 @@ begin
   end;
   if TmpRootCleaned then
   begin
-    WriteLn('repair: recovered interrupted publication and cleaned ',
+    WriteLn('repair: checked for interrupted installs and cleaned ',
       TmpRoot, '/');
   end
   else

@@ -130,6 +130,8 @@ put the program outside both and look for `one/Greeting.pas` and
 [response file](../adr/0068-compiler-search-order.md) lists the paths
 in reverse because FPC prepends each one. Pass `@lwpt.cfg` directly.
 Pasting its lines onto the command line changes the search order.
+Both `lwpt build` and `lwpt test` keep response-file order for hand-written
+configs too. Keep the forwarding directory last so FPC searches it first.
 An explicit `-Fu` or `-Fi` option, including a path in `LWPT_FPC_UNIT_PATHS`,
 can override the generated list. Keep overrides consistent across build
 and test. A wildcard follows FPC's filesystem enumeration, which can

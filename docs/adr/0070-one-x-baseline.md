@@ -53,19 +53,23 @@ Keep the current transaction journal. Before restoring the first entry,
 verify every retained copy and check each destination against the
 project's install outputs, including configured storage and authored
 patches. A saved lock must pass the current lock reader. A first
-install can record that the lock was absent. Reject an unsupported
-tree digest and preserve failed recovery evidence. Repair has no
-dependency selection or conversion step.
+install can record that the lock was absent. A pending journal needs
+its transaction state and the earlier records implied by its write
+order. Restoration has its own state because a successful restore
+consumes a record. Check the remaining records again on a retry.
+Reject an unsupported tree digest and preserve failed recovery evidence.
+Repair has no dependency selection or conversion step.
 
 Use the package table for project identity. Use single tables for
 built-in sections. An array of tables must not silently remove a
 workspace, redirect an install to default paths or drop dependencies
 or targets. Named dependencies and build entries are strings or tables.
 
-Use one search order for platform families
-and ordinary units in a given response file. The installer already writes
-generated search paths in FPC order. Keep the priority of the forwarding
-directory and the handling of explicitly supplied compiler arguments.
+Use one search order for platform families and ordinary units in a given
+response file. The installer writes generated search paths in FPC order.
+Pass hand-written files to FPC as response files for tests too. Moving
+the same paths to the command line reverses their priority. Keep the
+forwarding directory last and preserve explicit compiler overrides.
 
 Use the documented, versioned machine interfaces. The dependency updater
 requires an integer version and the expected schema before it considers

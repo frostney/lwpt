@@ -10,6 +10,11 @@ interface
 uses
   LWPT.Manifest;
 
+const
+  InstallTransactionPrefix = 'install-transaction';
+  JournalPending = 'pending';
+  JournalRestoring = 'restoring';
+
 type
   TCheckSavedLock = procedure(const APath: string);
 
@@ -32,6 +37,10 @@ uses
   LWPT.Core,
   LWPT.DependencyPatch,
   LWPT.Registry.Consumer;
+
+const
+  StateFile = '/transaction.state';
+  CommitFile = '/transaction.committed';
 
 procedure AppendRollbackFailure(var AFailures: string;
   const AMessage: string);
@@ -62,7 +71,7 @@ begin
   Lines := TStringList.Create;
   try
     Lines.Add(AState);
-    AtomicWriteText(ARollbackRoot + '/transaction.state',
+    AtomicWriteText(ARollbackRoot + StateFile,
       ARollbackRoot, Lines);
   finally
     Lines.Free;
@@ -75,7 +84,7 @@ begin
   Lines := TStringList.Create;
   try
     Lines.Add('committed');
-    AtomicWriteText(ARollbackRoot + '/transaction.committed',
+    AtomicWriteText(ARollbackRoot + CommitFile,
       ARollbackRoot, Lines);
   finally
     Lines.Free;
@@ -153,6 +162,23 @@ begin
   raise EExtractError.Create('rollback destination is outside this project''s install outputs: ' + Result);
 end;
 
+function ReadJournalState(const ARoot: string): string;
+var Lines: TStringList;
+begin
+  Lines := TStringList.Create;
+  try
+    if not LongPathFileExists(ARoot + StateFile) then
+      raise EExtractError.Create('missing transaction state');
+    LoadProtectedStrings(Lines, ARoot + StateFile);
+    if (Lines.Count <> 1) or
+       ((Lines[0] <> JournalPending) and (Lines[0] <> JournalRestoring)) then
+      raise EExtractError.Create('invalid transaction state');
+    Result := Lines[0];
+  finally
+    Lines.Free;
+  end;
+end;
+
 function RecoverRollbackRoot(const AContext: TManifestContext;
   const ARollbackRoot: string; const ACheckLock: TCheckSavedLock): string;
 var
@@ -160,13 +186,20 @@ var
   Destinations: LWPT.Core.TStringArray;
   EntryIndex, MarkerIndex: Integer;
   Markers: TStringList;
+  State, LockPath, CfgPath: string;
+  HasLock, HasCfg: Boolean;
 begin
   Result := '';
-  if LongPathFileExists(ARollbackRoot + '/transaction.committed') then
+  if LongPathFileExists(ARollbackRoot + CommitFile) then
   begin
     WipeDir(ARollbackRoot);
     Exit;
   end;
+  State := ReadJournalState(ARollbackRoot);
+  LockPath := ResolveStoragePath(AContext.ProjectRoot, LWPT.Core.LOCKFILE);
+  CfgPath := ResolveStoragePath(AContext.ProjectRoot, ResolveCfgFile(AContext.Manifest));
+  HasLock := False;
+  HasCfg := False;
   Markers := TStringList.Create;
   try
     Markers.Sorted := True;
@@ -179,6 +212,8 @@ begin
       try
         Destinations[MarkerIndex] := CheckRecoveryEntry(AContext,
           Markers[MarkerIndex], ACheckLock);
+        if SameFileName(Destinations[MarkerIndex], LockPath) then HasLock := True;
+        if SameFileName(Destinations[MarkerIndex], CfgPath) then HasCfg := True;
       except
         on E: Exception do
           AppendRollbackFailure(Result,
@@ -186,6 +221,15 @@ begin
             + '": ' + E.Message);
       end;
     if Result <> '' then Exit;
+    { Lock and cfg are retained first, in that order, including when a
+      first install records absence. A retry can legitimately have fewer
+      records because each successful restore consumes its own marker. }
+    if (State = JournalPending) and (Markers.Count > 0) then
+    begin
+      if not HasLock then Exit('missing lockfile rollback record');
+      if (Markers.Count > 1) and not HasCfg then Exit('missing cfg rollback record');
+      WriteTransactionState(ARollbackRoot, JournalRestoring);
+    end;
     for MarkerIndex := 0 to Markers.Count - 1 do
       TryRollbackRestore(Markers[MarkerIndex], Destinations[MarkerIndex],
         'failed to recover "' + Destinations[MarkerIndex] + '" from '
@@ -211,10 +255,18 @@ begin
   begin
     if (Entries[i].Attr and faDirectory) = 0 then Continue;
     Candidate := IncludeTrailingPathDelimiter(TmpRoot) + Entries[i].Name;
-    if not LongPathFileExists(Candidate + '/transaction.state') then Continue;
-    Failures := RecoverRollbackRoot(AContext, Candidate, ACheckLock);
+    { A committed folder only needs cleanup. A pending folder with
+      missing state must survive the caller's ordinary tmp sweep. }
+    if not LongPathFileExists(Candidate + StateFile) and
+      not (Entries[i].Name.StartsWith(InstallTransactionPrefix + TmpPathDelimiter)
+        and RollbackRootHasMarkers(Candidate)) then Continue;
+    try
+      Failures := RecoverRollbackRoot(AContext, Candidate, ACheckLock);
+    except
+      on E: Exception do Failures := E.Message;
+    end;
     if Failures <> '' then
-      AppendRollbackFailure(Problems, Failures);
+      AppendRollbackFailure(Problems, Candidate + ': ' + Failures);
   end;
   if Problems <> '' then
     raise EExtractError.Create('could not recover interrupted install:'

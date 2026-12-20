@@ -288,7 +288,8 @@ begin
 end;
 
 procedure TVariants.TestSearchOrder;
-  procedure Check(const AFirst, ASecond, AValue: string);
+  procedure Check(const AFirst, ASecond, AValue: string;
+    const AWithView: Boolean = False);
   var
     Code: Integer;
     Output: string;
@@ -298,9 +299,21 @@ procedure TVariants.TestSearchOrder;
       + '[build]'#10'app = { source = "src/main.pas", output = "build/app" }'#10);
     Put('tests/Order.Test.pas', 'program Verify; uses Greeting; {$I choice.inc} '
       + 'begin if (Value <> ' + AValue + ') or (Choice <> ' + AValue + ') then Halt(1) end.');
-    if FileExists(FRoot + '/' + FName + '.lock') then Succeed(['install', '--offline'])
-    else Succeed(['install']);
-    Succeed(['install', '--frozen']);
+    if AWithView then
+    begin
+      { The final forwarding directory is empty. It cannot change which
+        ordinary directory the compiler searches first. }
+      ForceDirectories(FRoot + '/.' + FName + '/variants/current');
+      Put(FName + '.cfg', '-Fu' + ASecond + #10'-Fi' + ASecond + #10
+        + '-Fu' + AFirst + #10'-Fi' + AFirst + #10
+        + '-Fu.' + FName + '/variants/current'#10);
+    end
+    else
+    begin
+      if FileExists(FRoot + '/' + FName + '.lock') then Succeed(['install', '--offline'])
+      else Succeed(['install']);
+      Succeed(['install', '--frozen']);
+    end;
     Code := RunChildCommand(FRoot, TestCompilerExecutable, ['@' + FName + '.cfg',
       '-B', '-FEobj', '-FUobj', 'src/main.pas'], Output);
     if Code <> 0 then Fail(Output);
@@ -323,6 +336,8 @@ begin
   ForceDirectories(FRoot + '/obj');
   Check('one', 'two', '1');
   Check('two', 'one', '2');
+  UnitSource('one/', 'Greeting', '.' + Qualifier, '3');
+  Check('two', 'one', '2', True);
 end;
 
 procedure TVariants.TestExplicitPaths;

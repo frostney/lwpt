@@ -297,7 +297,24 @@ begin
 end;
 
 procedure TLockSchema.TestInterruptedFirstInstall;
-var Root: string; Interrupted: TLwptResult;
+var
+  Root, Tmp, Journal: string;
+  Interrupted: TLwptResult;
+  Entries: TLWPTDirectoryEntries;
+
+  procedure CheckMissingRecord(const APath, AMessage: string);
+  var Original, Before: string;
+  begin
+    Original := ReadBinaryFile(APath);
+    Expect<Boolean>(DeleteFile(APath)).ToBe(True);
+    Before := ProjectSnapshot(Root, [INSTALL_LOCK]);
+    ExpectFailureWith('incomplete journal', Run(Root, ['repair']), AMessage);
+    Expect<string>(ProjectSnapshot(Root, [INSTALL_LOCK])).ToBe(Before);
+    ExpectFailureWith('install with incomplete journal', Run(Root, ['install']), AMessage);
+    Expect<string>(ProjectSnapshot(Root, [INSTALL_LOCK])).ToBe(Before);
+    WriteExactFile(APath, Original);
+  end;
+
 begin
   Root := NewRoot('first');
   WriteLocalPackage(Root + '/local', 'local');
@@ -312,6 +329,17 @@ begin
   Expect<Boolean>(FileExists(Root + '/' + LOCKFILE)).ToBe(True);
   Expect<Boolean>(FileExists(Root + '/' + CFG_FILE)).ToBe(True);
   Expect<Boolean>(DirectoryExists(Root + '/.lwpt/modules/local')).ToBe(True);
+  Tmp := Root + '/.lwpt/tmp/';
+  Entries := ListDirectoryEntries(Tmp, 'install-transaction.*', faDirectory);
+  Expect<Integer>(Length(Entries)).ToBe(1);
+  Journal := Tmp + Entries[0].Name + '/';
+  Entries := ListDirectoryEntries(Journal, 'rollback-lockfile.*' + RollbackMarkerSuffix, faAnyFile);
+  Expect<Integer>(Length(Entries)).ToBe(1);
+  CheckMissingRecord(Journal + Entries[0].Name, 'missing lockfile rollback record');
+  Entries := ListDirectoryEntries(Journal, 'rollback-cfg.*' + RollbackMarkerSuffix, faAnyFile);
+  Expect<Integer>(Length(Entries)).ToBe(1);
+  CheckMissingRecord(Journal + Entries[0].Name, 'missing cfg rollback record');
+  CheckMissingRecord(Journal + 'transaction.state', 'missing transaction state');
   ExpectSuccess('repair first install', Run(Root, ['repair']));
   Expect<Boolean>(FileExists(Root + '/' + LOCKFILE)).ToBe(False);
   Expect<Boolean>(FileExists(Root + '/' + CFG_FILE)).ToBe(False);
@@ -326,6 +354,8 @@ begin
   Seed('damaged', Root);
   Transaction := Root + '/.lwpt/tmp/install-transaction.test';
   WriteExactFile(Transaction + '/transaction.state', 'pending'#10);
+  Expect<Boolean>(AtomicRetainPath(ExpandFileName(Root + '/' + LOCKFILE),
+    Transaction, 'lockfile', Backup)).ToBe(True);
   Cfg := ExpandFileName(Root + '/' + CFG_FILE);
   Expect<Boolean>(AtomicRetainPath(Cfg, Transaction, 'cfg', Backup)).ToBe(True);
   WriteExactFile(Cfg, '# published'#10);

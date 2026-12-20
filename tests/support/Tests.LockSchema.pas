@@ -20,7 +20,7 @@ function ProjectSnapshot(const ARoot: string;
   const AExcludes: array of string): string;
 { Writes exact bytes, creating parent directories. }
 procedure WriteExactFile(const APath, AContent: string);
-{ Leave a pending transaction with a retained copy of an installed module. }
+{ Simulate a retry after earlier restores consumed the lock and cfg records. }
 procedure PlantModuleRollback(const AProject, AName: string);
 { True while any *.rollback marker is left below ATmpRoot's transactions. }
 function HasPendingRollback(const ATmpRoot: string): Boolean;
@@ -163,7 +163,7 @@ var
 begin
   Transaction := AProject + '/.lwpt/tmp/install-transaction.test';
   Destination := ExpandFileName(AProject + '/.lwpt/modules/' + AName);
-  WriteExactFile(Transaction + '/transaction.state', 'pending'#10);
+  WriteExactFile(Transaction + '/transaction.state', 'restoring'#10);
   if not AtomicRetainPath(Destination, Transaction, 'module-' + AName, Backup) then
     raise Exception.Create('cannot retain test module');
 end;

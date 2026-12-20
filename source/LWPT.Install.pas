@@ -3259,9 +3259,8 @@ begin
     if not LongPathDirectoryExists(UnitDir) then
       raise EFetchError.CreateFmt(
         '[frozen] missing extracted module for "%s" at %s '
-        + '(required by %s). Run `' + PROGRAM_NAME
-        + ' install` without --frozen to '
-        + 'fetch, or restore the committed ' + MODULES_DIR + ' tree.',
+        + '(required by %s). Restore the committed module or run `'
+        + PROGRAM_NAME + ' install --offline` with the locked inputs available.',
         [Item.Dep.Name, UnitDir, Item.RequiredBy]);
     { LWPT never installs links: extraction materializes archive links as
       copies, and local copies read file links through and drop directory
@@ -5933,8 +5932,8 @@ begin
         RequireCurrentManifest(AMutation, ManifestPath);
       if LongPathDirectoryExists(TmpRoot) then WipeDir(TmpRoot);
       LongPathForceDirectories(TmpRoot);
-      RollbackRoot := MakeTmpPath(TmpRoot, 'install-transaction');
-      WriteTransactionState(RollbackRoot, 'pending');
+      RollbackRoot := MakeTmpPath(TmpRoot, InstallTransactionPrefix);
+      WriteTransactionState(RollbackRoot, JournalPending);
       { Every rollback snapshot belongs to one journaled transaction root.
         Retention copies and validates the old value without removing it. }
       if not AtomicRetainPath(LockfilePath, RollbackRoot,
@@ -6262,8 +6261,19 @@ begin
         AppendRollbackFailure(RollbackFailures,
           RollbackRetainedPaths(OrphanRollbacks));
         if LockfileBackup <> '' then
+        begin
+          { A retry must be able to distinguish consumed records from
+            a pending publication that never retained a complete set. }
+          try
+            WriteTransactionState(RollbackRoot, JournalRestoring);
+          except
+            on StateError: Exception do
+              AppendRollbackFailure(RollbackFailures,
+                'failed to record rollback progress: ' + StateError.Message);
+          end;
           TryRollbackRestore(LockfileBackup, LockfilePath,
             'failed to restore lockfile', RollbackFailures);
+        end;
         if CfgBackup <> '' then
           TryRollbackRestore(CfgBackup, CfgPath,
             'failed to restore cfg', RollbackFailures);
