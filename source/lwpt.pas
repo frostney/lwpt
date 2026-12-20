@@ -541,14 +541,13 @@ var
   CheckOnly : Boolean;
   i : Integer;
 begin
-  if RejectUnexpectedPositionals('format', APositionals) then Exit(1);
   CheckOnly := False;
   for i := 0 to High(AOptions) do
     if SameText(AOptions[i].LongName, 'check')
        and AOptions[i].Present then
       CheckOnly := True;
   try
-    Result := CmdFormat(MANIFEST_FILE, CheckOnly);
+    Result := CmdFormat(MANIFEST_FILE, CheckOnly, APositionals);
   except
     on E: Exception do
     begin
@@ -1260,7 +1259,7 @@ begin
     FormatOpts[0] := TFlagOption.Create('check',
       'Report files needing formatting without rewriting; exit 1 if any');
     Registry.Add(TSubcommand.Create('format',
-      'Format identifiers and whitespace (set format.sort-uses to reorder units)', '[--check]',
+      'Format identifiers and whitespace (set format.sort-uses to reorder units)', '[selector...] [--check]',
       @HandleFormat, FormatOpts));
 
     SetLength(DuplicationOpts, 1);

@@ -4,11 +4,6 @@ program Affected.E2E.Test;
 {$mode delphi}{$H+}
 
 uses
-  {$IFDEF UNIX}
-  BaseUnix,
-  {$ELSE}
-  Windows,
-  {$ENDIF}
   SysUtils,
 
   fpjson,
@@ -387,22 +382,11 @@ begin
   {$ENDIF}
 end;
 
-{$IFDEF MSWINDOWS}
-function LinkFixture(ANew, AExisting: PWideChar; AReserved: Pointer): BOOL;
-  stdcall; external 'kernel32' name 'CreateHardLinkW';
-{$ENDIF}
-
 procedure TLWPTAffectedTests.PathAliases;
 var
   Doc: TJSONData;
 begin
-  {$IFDEF UNIX}
-  if FpLink(PChar(FRoot + '/src/sentinel.inc'), PChar(FRoot + '/backup.inc')) <> 0 then
-  {$ELSE}
-  if not LinkFixture(PWideChar(UnicodeString(FRoot + '/backup.inc')),
-    PWideChar(UnicodeString(FRoot + '/src/sentinel.inc')), nil) then
-  {$ENDIF}
-    Fail('could not create hard link');
+  MakeHardLink(FRoot + '/src/sentinel.inc', FRoot + '/backup.inc');
   Doc := GetJSON(Query(['affected', '--changed', 'backup.inc', '--json']));
   try
     Expect<Integer>(Doc.GetPath('readers').Count).ToBe(1);

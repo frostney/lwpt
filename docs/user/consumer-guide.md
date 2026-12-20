@@ -558,7 +558,7 @@ rewrites one of these files on every run, move that edit to a separate step firs
 | Run native tests | `testing` package and `lwpt test` | [Testing](../contributor/testing.md) |
 | Run a project-specific tool or oracle adapter | A manifest task and `lwpt run <task>` | [Run tasks](../adr/0013-run-subcommand-and-build-rename.md) |
 | Generate inputs or perform lifecycle actions | Manifest lifecycle hooks | [Hooks](../adr/0011-build-lifecycle-hooks.md) |
-| Format Pascal source | `lwpt format`, `lwpt format --check` | [Formatting scope and rules](../contributor/code-style.md) |
+| Format Pascal source | `lwpt format`, `lwpt format src/ --check` | [Formatting scope and rules](../contributor/code-style.md) |
 | Check complexity and duplication | `lwpt health`, `lwpt duplication` | [Health thresholds](health.md), [duplication](../contributor/tooling.md#duplication-analysis) |
 | Keep agent commands current | `lwpt agents`, `lwpt agents --check` | [Generated reference](../adr/0027-agents-subcommand.md) |
 
