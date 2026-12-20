@@ -481,7 +481,7 @@ begin
     if FRestored > 0 then
     begin
       FDiagnostic := 'unit cache: restored ' + IntToStr(FRestored)
-        + ' private units' + LineEnding;
+        + IfThen(FRestored = 1, ' private unit', ' private units') + LineEnding;
       { A covered follower never replaces its producer's set. }
       if (APool <> nil) and (FGroup = nil) and not FChanged then FTrace := False;
     end;

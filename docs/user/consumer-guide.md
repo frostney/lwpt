@@ -533,43 +533,66 @@ and the [limits on duplicate unit names](../contributor/compatibility.md#what-a-
 
 ## Upgrade from LWPT 0.7.0 or earlier
 
-LWPT 0.8.0 and later read only schema-v4 lockfiles, and 0.7.0 and earlier
-wrote schema v3. Every command that reads a v3 `lwpt.lock` refuses it and
-points to `lwpt repair`, which upgrades it without network access and keeps
-every locked version
-([ADR-0052](../adr/0052-lockfile-schema-v4-framed-tree-digest.md)). Because
-it keeps them, it needs the `lwpt.toml` and the archives the lock was written
-from. Upgrade in this order, in one commit:
+A project from these releases can have a schema-v3 `lwpt.lock`. Modern
+installers require v4. [Repair](../adr/0052-lockfile-schema-v4-framed-tree-digest.md)
+can upgrade v3 offline with the original dependency declarations, local
+sources, archives and any registry proofs. Keep a clean copy of the project.
+Migrate and verify it before upgrading any dependency.
 
-1. Install the new `lwpt` and leave `lwpt.toml`, `lwpt.lock`, and `.lwpt/`
-   as they are.
-2. Run `lwpt repair`. It upgrades the lock first and then maintains the
-   per-user shared cache, which can take minutes for a large cache.
-3. Move dependency versions, for example LWPT's own packages to the new
-   release. `lwpt update <name>` moves a git-host dependency to its newest
-   tag, keeping an exact pin exact and an inline table's `include` and
-   `exclude`. `lwpt add <source>@<version>` sets a bare-string entry to a
-   chosen version. Both commands replace the installed module and remove
-   the superseded archive. If the newer tag fits the existing constraint,
-   `lwpt update` leaves `lwpt.toml` untouched. A plain `lwpt install` after
-   editing a version in `lwpt.toml` by hand also replaces the module and
-   removes the superseded archive
-   ([ADR-0054](../adr/0054-install-prunes-replaced-archives.md)).
-4. Run `lwpt install --frozen`, and `lwpt agents` if the project keeps the
-   generated `AGENTS.md` block, then commit `lwpt.toml`, `lwpt.lock`,
-   the configured FPC response file (`lwpt.cfg` unless `cfg-file`
-   selects another path), and `.lwpt/`. Include any new generation under
-   `.lwpt/variants/` referenced by the file. Even a comment can change.
-   Older releases wrote the default filename into custom response files,
-   and frozen verification checks the generated header too.
+1. Install the new CLI. Keep `lwpt.lock` and `.lwpt/` intact. Make only the
+   syntax changes needed to load `lwpt.toml`, as described below.
+2. Run `lwpt repair`. It upgrades the lock, then maintains the per-user
+   cache. The second step can take minutes for a large cache.
+3. Review the diff. Check the locked versions and sources. Compare installed
+   files with their workspace sources. Older workspace links become
+   snapshots and stale copies can change. Check the generated compiler
+   paths and the generation under `.lwpt/variants/` if the file names one.
+4. Run `lwpt install --frozen`. A successful `repair` alone does not verify
+   the lock. Run `lwpt agents` if the project keeps a generated block, then
+   build and test. Projects with a v1 test inventory need the
+   [column change](../contributor/testing.md#upgrade-a-v1-test-inventory)
+   before running tests.
+5. Commit the manifest edits, `lwpt.lock`, the configured response file
+   (normally `lwpt.cfg`), installed state and any updated inventory and
+   agent references together.
 
-If the manifest was already changed, or an archive the lock names was
-deleted, `lwpt repair` stops before its cache maintenance and names the
-dependency that disagrees and every file to restore. Restore them, for
-example with `git checkout -- lwpt.toml .lwpt/archives/<file>`, and continue
-from step 2. A changed version requirement that the locked version still
-satisfies is reported only once the archives are back, so if `lwpt.toml`
-changed, restore it together with any archive the message names.
+### Convert a legacy command
+
+LWPT parses the manifest before repair. For a Pascal hook that used
+`script = "scripts/stamp-version.pas"`, put the script first in `args`
+and keep the existing inputs and output. For example, the earlier LWPT
+self-build hook becomes
+
+```toml
+[prebuild]
+stamp-version = { command = "instantfpc",
+                  args = ["scripts/stamp-version.pas"],
+                  inputs = ["lwpt.toml"],
+                  output = "source/Version.inc" }
+```
+
+Keep any original arguments after the script. Use the same command form
+for Pascal run tasks. In a [compiler profile](../adr/0030-root-compiler-profiles.md),
+replace `executable` with `command` or convert a Pascal `script` as above.
+Rename tasks that [collide with built-ins](../contributor/compatibility.md#upgrade-an-existing-project).
+These edits leave the dependency declarations alone.
+
+### Recover missing inputs
+
+If dependency declarations already changed or an archive is missing, repair
+can stop before cache maintenance. Restore the locked declarations and any
+files named in the diagnostic from the same revision. Reapply any syntax
+fixes and retry. A constraint change can matter even if the locked version
+still satisfies it. Do not discard a lock to work around missing inputs.
+
+After verifying the migration, use `lwpt update <name>` to move a git-host
+dependency to its newest tag. It keeps an exact pin exact and preserves
+inline `include` and `exclude`. It leaves `lwpt.toml` unchanged when the
+new tag already satisfies the constraint. To choose a version for a bare
+string entry use `lwpt add <source>@<version>`. You can also edit the
+version and run `lwpt install`. Each route replaces the installed module
+and [prunes superseded archives](../adr/0054-install-prunes-replaced-archives.md).
+Verify the resulting install again.
 
 ## Retry a dependency edit
 

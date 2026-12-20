@@ -406,6 +406,25 @@ both on Linux. The root inventory names
 the six native CI platforms explicitly and uses `*`, `unix/*`, and OS-specific
 rules for shared registrations.
 
+### Upgrade a v1 test inventory
+
+Only projects that committed `tests/test-inventory.tsv` need this step.
+If the first line is `lwpt-test-inventory-v1`, change it to
+`lwpt-test-inventory-v2`. In each `program` row remove the third field
+(the tier) and one adjacent tab. Remove the corresponding column from
+the header comment. Keep tab separators, all `platform` rows, path
+spellings, platform rules and both counts. The five fields now read
+`program`, platform rule, project-relative program, suites and cases.
+
+Run `lwpt test --inventory` on each declared platform and compare the
+reported registrations with the retained counts. Then run the tests.
+Replace any `--tier` invocations with project selectors or declared tasks
+as described in [ADR-0042](../adr/0042-keep-test-grouping-in-userland.md).
+Update JSON consumers for `lwpt.test-inventory` version 2, which also
+drops the tier.
+
+### Maintain this repository's inventory
+
 The count cells and aggregate table below are generated from that committed
 inventory by `instantfpc -Fu./source -Fi./source
 scripts/update-test-inventory.pas`; `--check` is the non-mutating CI form. A

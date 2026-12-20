@@ -1,161 +1,267 @@
-# LWPT compatibility contract (draft)
+# LWPT 1.x compatibility contract
 
 ## Executive Summary
 
-- LWPT is pre-1.0. The current source checks compiler search paths during frozen verification.
-- Projects with v3 locks can migrate offline to v4 while preserving locked versions.
-- [Sign-off](#sign-off-still-required) still requires release-candidate evidence for [#248](https://github.com/frostney/lwpt/issues/248).
+- Starting with 1.0.0, a supported project can move to a later 1.x CLI and
+  keep its dependency choices, build configuration and automation. Follow
+  the [upgrade steps](#upgrade-an-existing-project) for earlier projects.
+- Commit the inputs and generated state needed for a fresh clone. Pin the
+  CLI and compiler in CI. Use versioned reports for automation.
+- This document follows `main`. Check the [release notes](https://github.com/frostney/lwpt/releases)
+  for the features available in a particular binary. The contract does
+  not retroactively change 0.x releases.
+
+## What the promise covers
+
+The documented commands, options, manifest declarations, supported input
+forms and machine interfaces below are the 1.x public surface. A patch
+can correct behavior that contradicts the contract. A minor release can
+add optional features. Neither may silently change the meaning of a
+supported input or require an existing project to adopt a new feature.
+A breaking change requires a new major with migration instructions.
+Deprecations remain usable through 1.x.
+
+A change to the generated representation can require an explicit refresh.
+Release notes must describe how to regenerate and check it. Keep existing
+projects readable on upgrade. Verify the old and refreshed states before
+shipping the change. A project using a new feature may require the first
+CLI that supports it. No downgrade or mixed-writer guarantee applies.
+
+## Upgrade an existing project
+
+1. Start with a clean checkout and a known working build. Save the old
+   CLI version, compiler target and expected program output. Pin the
+   replacement CLI locally and in CI.
+2. Check the [command list](../../AGENTS.md#lwpt-command-reference) for
+   collisions with root tasks. Rename `[lint]` or `[patch]` tasks before
+   moving beyond 0.12.1. Rename a task such as `[registry]` to
+   `[registry-task]` and call `lwpt run registry-task`. Older CLIs could
+   list it but dispatched the built-in. This applies to case variants.
+   Keep registry declarations in `[registries]`.
+3. For a v3 lock follow the [offline migration](../user/consumer-guide.md#upgrade-from-lwpt-070-or-earlier),
+   including the syntax edit for an old `script` hook. For a v4 lock
+   run `lwpt install --frozen` first. If the generated paths need a
+   refresh, [restore the inputs and run `lwpt install --offline`](../user/consumer-guide.md#restore-the-compiler-search-paths).
+   Review the diff before changing any dependency.
+4. Run `lwpt install --frozen` again after a migration. Regenerate the
+   managed region with `lwpt agents` if used. Convert a
+   [v1 test inventory](./testing.md#upgrade-a-v1-test-inventory) if present.
+   Check any readers of the old `outdated` object and any pinned format
+   checks before switching CI.
+5. Build and run a representative program and run the project tests.
+   For a plain FPC project compare `fpc @lwpt.cfg main.pas` with
+   `lwpt build` using the same compiler, target and flags, then run both
+   executables. Substitute the actual source and cfg path. Pay particular
+   attention to duplicate unit names. Commit the reviewed state together.
 
 ## What a project owns
 
-- Keep the root `lwpt.toml`, sources, declared workspaces and local path
-  dependencies together. The supported syntax is the documented TOML
-  subset, with the types, relative paths and validation rules of the
-  [consumer guide](../user/consumer-guide.md) and
-  [build system](../user/build-system.md). A rejected manifest should
-  identify the offending declaration. Acceptance of an undocumented key
-  does not reserve its meaning.
-- `[package].units` lists the project's unit roots in order.
-  `[dependencies]` supplies consumers. `[dev-dependencies]` supplies the
-  declaring project's development tools. The root and its selected
-  workspace members install both sections. If an explicit dependency
-  replaces a discovered member with another directory, that member's
-  development tools stay out of the graph. See
-  [dependency scope](../user/consumer-guide.md#choose-who-needs-a-package).
-  The resolver needs
-  one compatible resolution per package name. A local path still needs
-  its source tree. See [ADR-0056](../adr/0056-development-dependencies.md)
-  and [file selection](../adr/0058-package-file-selection.md).
-- Commit `lwpt.lock`, `lwpt.cfg`, `.lwpt/modules/` and `.lwpt/archives/`
-  (including locked registry proofs) at the configured paths. For
-  [platform-specific units](../user/build-system.md#platform-specific-units)
-  also commit the generation under `.lwpt/variants/` named in the response
-  file. Follow the linked layout rules when using plain FPC. If you keep
-  a generated `AGENTS.md` region, regenerate it with `lwpt agents` and
-  review the change. Keep hand-written instructions outside that region.
-- [ADR-0052](../adr/0052-lockfile-schema-v4-framed-tree-digest.md#6-zero-install)
-  describes what changes in the lock schema alone. The same repair also
-  regenerates compiler paths with the installed LWPT version. Old writers
-  put `@lwpt.cfg` in the header even for a custom `cfg-file`. Commit the
-  updated response file even when only that comment changes. Frozen
-  verification checks it and the referenced variant generation.
-- The first matching configured directory wins. Keep the source beside
-  the program, compiler output directory and other implicit search
-  locations clear of competing providers. See
-  [compiler search order](../adr/0068-compiler-search-order.md) and
-  [target-qualified units](../adr/0059-target-qualified-units.md).
-  A response file supplies search paths. It does not run hooks, apply
-  a build entry's flags or provision a compiler.
+### Manifest and dependency graph
+
+The root `lwpt.toml` describes the project. The
+[generated manifest schema](../../AGENTS.md#manifest-schema) defines the
+supported tables, fields, types, defaults, root-only scope and handling of
+invalid values and unknown keys. [Manifest validation](./architecture.md#manifest-model)
+also checks declarations together. Use the documented TOML subset, including
+the named or single-entry `[build]` forms. Arrays of tables are unsupported.
+A strict validation error stays an error. A field ignored under a permissive
+policy is a poor place to store private data. Undocumented names and
+malformed values have no reserved meaning.
+
+Built-in aliases take precedence in `lwpt run`. Their names are reserved
+case-insensitively. A 1.x extension must preserve the dispatch of previously
+valid run tasks. Root commands, hooks and compiler profiles execute only
+as documented. Dependency manifests cannot install their own run tasks or
+hooks into the root project.
+
+Resolve one compatible source and version per package name for the whole
+graph. Incompatible constraints fail. `[dependencies]` travels to consumers.
+`[dev-dependencies]` applies to the root and the selected workspace members,
+without pulling development tools into downstream projects. If an explicit
+dependency displaces a discovered member, its development tools stay out.
+See [dependency scope](../user/consumer-guide.md#choose-who-needs-a-package)
+and [file selection](../adr/0058-package-file-selection.md).
+
+Project-owned [patches](../user/consumer-guide.md#patch-an-installed-dependency)
+apply to a direct dependency after file selection. Commit the patch,
+declaration and resulting install together. Keep the project sources and
+path dependencies available. A private edit under `.lwpt/edits/` is scratch
+until captured. The [supported text diff](../adr/0064-dependency-patches.md)
+excludes arbitrary Git metadata and mode changes.
+
+### Compiler paths and source order
+
+Declare unit roots in `[package].units`. For explicit configured paths,
+the first matching directory wins for units and includes. Project roots
+precede installed package paths. Automatic workspace discovery orders
+slash-separated relative paths by ordinal comparison. For
+[platform-specific units](../user/build-system.md#platform-specific-units)
+the generated forwarding directory takes priority.
+
+FPC prepends paths from a response file. LWPT writes ordinary paths in
+reverse so the first configured directory wins. Use `@lwpt.cfg` directly.
+Flattening its lines into command-line options can reverse the result.
+Keep program directories, include locations and stale compiler output
+clear of competing files. Explicit compiler options, wildcard expansion,
+overlapping paths and custom cfg files affect the comparison. See
+[compiler search order](../adr/0068-compiler-search-order.md).
+
+The response file supplies search paths. Plain FPC runs no LWPT hooks
+and needs any build-specific flags separately. Preserve source ordering
+when Pascal initialization or name resolution depends on it. See
+[import grouping](../adr/0066-uses-origins.md) before enabling sorting
+or grouping.
 
 ## Reading and restoring generated state
 
-The current lock schema is **v4**. Preserve locked identities, revisions,
-archive hashes and registry proofs when upgrading. `computedHash` covers the
-installed tree with the framed v4 digest. The
-[lockfile description](./architecture.md#lockfile-schema-v4) and
-[ADR-0052](../adr/0052-lockfile-schema-v4-framed-tree-digest.md) describe
-which bytes the two hashes cover.
+Commit `lwpt.lock`, the generated response file, module snapshots,
+archives and locked registry proofs at their configured paths. Defaults
+include `lwpt.cfg`, `.lwpt/modules/` and `.lwpt/archives/`. Also commit
+any referenced generation under `.lwpt/variants/`. A fresh clone includes
+the installed sources and compiler paths without a network fetch or a
+populated user cache. Keep hand-written instructions outside the region
+managed by `lwpt agents`.
 
-Frozen verification does not regenerate stale paths or select newer
-versions. It requires the installed tree to match the committed state.
-An extracted tree alone cannot establish archive identity. The consumer
-guide explains [restoring compiler paths](../user/consumer-guide.md#restore-the-compiler-search-paths)
-and [upgrading a v3 lock](../user/consumer-guide.md#upgrade-from-lwpt-070-or-earlier).
-An unknown newer schema requires a CLI that understands it.
+The supported writer format is [lock schema v4](./architecture.md#lockfile-schema-v4).
+Keep the v4 reader throughout 1.x. Only add metadata to v4 when readers
+of the earlier form can safely ignore it and read/write cycles preserve
+all required meaning. New semantics for identity, selection or digests
+need a new schema, an explicit tested migration and continued support
+for existing 1.x projects.
 
-Frozen verification compares the generated lines in order, including the
-header, unit paths (`-Fu`) and include paths (`-Fi`). It accepts LF and CRLF
-checkouts. Extra paths and embedded NUL bytes fail verification.
-Automatic workspace discovery sorts relative paths in ordinal order
-with slash separators. User-declared unit order remains significant. Use the
-configured response file path when it differs from `lwpt.cfg`.
+| State | Action and guarantee |
+| --- | --- |
+| v4, complete checkout | `install --frozen` verifies the committed state without selecting new versions or regenerating stale files. |
+| v4, missing installed files or stale cfg | Restore the exact local inputs, archives and proofs. `install --offline` can rebuild from those inputs. An extracted tree alone cannot establish archive identity. |
+| v3 | Ordinary readers refuse it. `lwpt repair` upgrades offline to v4, preserving locked identities, revisions, archive hashes and registry proofs. The framed tree digest changes. |
+| Missing schema, malformed or unsupported lock | Stop and restore a known good revision or use a compatible CLI. A newer schema needs a reader that understands it. `repair` can complete cache maintenance while leaving such a lock unchanged. Always verify with `install --frozen`. |
 
-The install transaction owns the lock, staged dependency state and
-generated configuration. A concurrent installer must wait for the owner
-to finish or retry after a busy error. After an interrupted install follow
-[crash recovery](./tooling.md#install-lock--crash-recovery). Project
-`preinstall` and `postinstall` hooks run outside this transaction, including
-in frozen mode. A hook can write files and a postinstall failure can follow
-a successful commit. Check the working tree before retrying.
+[ADR-0052](../adr/0052-lockfile-schema-v4-framed-tree-digest.md) defines
+the tree digest. For patched dependencies `patchHash` identifies the
+normalized diff and `computedHash` covers the installed patched tree.
+Frozen verification compares generated cfg lines in order, including the
+header, `-Fu` and `-Fi`. LF and CRLF checkouts are accepted. Extra lines
+and embedded NULs fail. Even a header for a custom `cfg-file` can require
+a one-time refresh.
 
-**Proposed 1.x rule.** Keep a v4 reader for existing projects. Allow new
-metadata in v4 only when older readers can safely ignore it and a
-read/write round trip preserves the required meaning. An incompatible
-identity, digest or selection rule needs a new schema and a tested,
-explicit migration. Do not promise a downgrade path for v3.
+### Publication and concurrent work
+
+The installer serializes changes with a project lock. A competing
+installer can report a busy error. Retry when the owner has finished.
+Install stages generated files and records recovery data before changing
+committed state. A file replacement is atomic. A multi-file transaction
+uses a journal for recovery. A directory copied across filesystems can
+be visible during the copy. Follow [install recovery](./tooling.md#install-lock--crash-recovery)
+after interruption.
+
+Project install hooks run outside the transaction, including on frozen
+installs. They can write files. A postinstall failure can follow a
+successful commit. Inspect the worktree before retrying. Source edits by
+the formatter, scaffolding and scripts have separate write behavior.
+See [atomic writes](./tooling.md#atomic-writes--exdev-rename-fallback).
+
+Compiler jobs use [private sessions](../user/build-system.md#session-staging-and-public-outputs).
+A failed compile leaves the previous published executable usable. A
+successful entry may publish even if another entry fails. Session names,
+temporary files, logs, cache keys and compiled units are disposable.
+A compatible [FPC unit set](../adr/0065-private-fpc-unit-reuse.md) can
+accelerate a compile. Use `build --clean` for a clean build or
+`--no-cache` on build or test to bypass reuse. Reusing a test executable
+still runs the test.
 
 ## Interfaces for automation
 
 Use the [generated command reference](../../AGENTS.md#lwpt-command-reference)
-for the command and option inventory, and `lwpt <command> --help` for the
-installed binary. Pin the CLI version in automation. Treat a nonzero exit
-as failure unless you handle that command's documented result.
+for supported commands and options. `lwpt <command> --help` describes the
+installed binary. Command names, documented flags, selector behavior,
+exit meanings and the reports below are public. Pass globs as single
+arguments so the shell does not expand them.
 
-- Successful checks return 0. `format --check` and `agents --check` return
-  1 for drift. `outdated` returns 1 for a non-current dependency. Health
-  and duplication return 1 for a failed threshold. Lint returns 1 for
-  error findings. An error can also return 1. Check the report for
-  diagnostics before interpreting a threshold or findings.
-- `test` reports the aggregate outcome. Use job records for child exit
-  codes. `run` and a successful `build <entry> --run` that launches the
-  program can return its exit code. A launch failure is a command error.
-- Parse the documented JSON stream or report file. Check the schema name
-  and supported version before consuming fields. Keep tolerating additional
-  fields within that version. Do not parse terminal progress, human tables,
-  log paths, colour, timing or diagnostic wording as stable protocol.
+- Successful checks return 0. `format --check` and `agents --check` use 1
+  for drift. `outdated` uses 1 for a non-current dependency. Health and
+  duplication use 1 for a failed threshold. Lint uses 1 for error findings.
+  Configuration or execution errors can also return 1. Check that a
+  complete report exists and inspect diagnostics before acting on findings.
+- `test` reports an aggregate status. Read job records for child exit codes,
+  cancellations and input changes. A failing hook can fail the run even
+  if all programs passed. Use a fresh report path for each invocation.
+- A run task can return its child's exit code. A successful
+  `build <entry> --run` that starts the executable can also propagate its
+  exit code. Failure to start a program is a command error.
+
+### Machine-readable results
+
+Check `schema` and `version` before reading a report. Analysis reports use
+`schemaVersion` at two levels. Allow extra object fields. Within a version,
+required fields retain their types and meanings. Incompatible changes
+require a new version and a transition that keeps 1.x clients working.
+A command error can precede any JSON output.
 
 | Interface | Schema and current version |
 | --- | --- |
-| `build --list --json`, `test --list --json` | `lwpt.selection` 1 |
+| [`build --list --json`, `test --list --json`](../user/build-system.md#inspect-a-project-before-setup) | `lwpt.selection` 1 |
 | [`test --inventory`](./testing.md#test-inventory) | `lwpt.test-inventory` 2 |
-| `test --report <file>` | `lwpt.test-report` 1 |
-| `install --preview <name> --json` | `lwpt.package-files` 1 |
+| [`test --report <file>`](../user/build-system.md#save-test-results) | `lwpt.test-report` 1 |
+| [`install --preview <name> --json`](../user/consumer-guide.md#choose-the-files-a-package-installs) | `lwpt.package-files` 1 |
 | [`outdated --json`](../user/consumer-guide.md#check-for-newer-dependencies-in-automation) | `lwpt.outdated` 1 |
 | [`deps --json`](../user/build-system.md#trace-units-and-includes) | `lwpt.deps` 1 |
 | [`affected --json`](../user/build-system.md#inspect-the-impact-of-a-change) | `lwpt.affected` 1 |
-| `health --json`, [`lint --json`](../user/lint.md#run-in-ci-and-debug-a-failure), [`duplication --json`](./tooling.md#duplication-analysis) | `lwpt.analysis`, `schemaVersion` 1 and separate `command.schemaVersion` 1 for each payload |
+| [`health --json`](../user/health.md#json-contract), [`lint --json`](../user/lint.md#run-in-ci-and-debug-a-failure), [`duplication --json`](./tooling.md#duplication-analysis) | `lwpt.analysis`, `schemaVersion` 1 and a separate `command.schemaVersion` 1 per payload |
 
-`affected` distinguishes compiler inputs from the work a developer should
-run. The response is advisory. With `runtimeCoverage` set to `unknown`,
-a compiler trace alone cannot justify skipping a test. Keep the full test
-run as the CI check.
+Through 0.12.1, `outdated --json` returned `packages` without either
+version field. Accept that legacy form only when both `schema` and
+`version` are absent. `affected` is advisory. When `runtimeCoverage` is
+`unknown`, a compiler trace cannot justify skipping runtime checks.
 
-See [build and test](../user/build-system.md), the
-[package preview](../user/consumer-guide.md#choose-the-files-a-package-installs)
-and [analysis](../user/health.md) for field semantics. For released clients through 0.12.1, the legacy
-`outdated` object has neither `schema` nor `version`.
+[External compiler profiles](../adr/0030-root-compiler-profiles.md)
+exchange versioned TOML. Probe requests and capabilities use schema 1,
+build requests use schema 2 and build results use schema 1. Respect each
+driver's advertised capabilities. [Registry protocol 1](../user/registry-spec.md)
+defines its own identity, wire format, verification and evolution rules.
+Follow its field and encoding rules even when a CLI report would allow
+extra fields.
 
-## Compiler, installation and releases
+### What can change
 
-Use FPC 3.2.2 for the baseline. Compiler jobs own private unit and output
-directories. A failed compile must leave the last published executable
-usable. Working files, logs, cache entries and session names are disposable
-implementation details. See [project state](./architecture.md#lwpt-layout).
+Human output, help wording, diagnostic messages, progress, colors, timing,
+terminal layout and log locations can change. Pin the CLI when exact
+formatting matters. Formatter layout, analysis heuristics and the count
+of findings can evolve. [Local lint rules](../adr/0067-interpreted-lint-rules.md)
+version the rule language and syntax model separately from the report.
+Model 1 describes syntax. It provides no general symbol binding or
+automatic rewriting.
 
-Test Linux and macOS on x86-64 and AArch64, and Windows on x86-64 and i386.
-Use the [platform matrix](./deployment.md#platform-tier-matrix) for exact
-target names and requirements. Install the matching release archive,
-verify its checksum, put the executable on `PATH` and check `lwpt --version`.
-For [Actions setup](../user/consumer-guide.md#run-the-same-checks-in-github-actions)
-pin both the action revision and CLI version. Each published archive must
-pass the starter exercise on its target. A successful cross-build alone
-does not exercise the installed binary.
+Internal Pascal units, cache records, registry storage internals and
+session layouts are outside the CLI contract. Use the documented commands
+to generate and verify state. Follow the release and version policies of
+the individual packages when consuming their Pascal APIs.
 
-## Sign-off still required
+## Installation, platforms and release checks
 
-1. Repeat the clone, v3 migration, frozen verification and offline restore
-   with an empty user cache. Compare the resolved versions, generated
-   paths, installed bytes and generated guidance. Compile a simple
-   unambiguous program with `fpc @lwpt.cfg main.pas` before invoking LWPT,
-   then run the corresponding LWPT build and tests.
-2. Check the migration, frozen-source, registry restore and unit-variant
-   suites listed in the [test inventory](./testing.md#test-inventory). Exercise failed
-   writes and interrupted publication as well as the successful path.
-3. Audit the command inventory, manifest validation, machine reports and
-   [decisions](../README.md#decision-records) against the release candidate. Check path
-   precedence and the legacy dependency scan reader. Record exclusions
-   or resolve incompatible plans before promising 1.x support.
-4. Run release readiness on the exact candidate commit on `main`, including
-   all six targets, installed starter checks, the documentation site and
-   pinned setup in consumer CI. Record the evidence and resolve or
-   explicitly waive findings before changing the pre-1.0 status.
+FPC 3.2.2 is the baseline. The [six supported targets](./deployment.md#platform-tier-matrix)
+are Linux and macOS on x86-64 and AArch64, plus Windows on x86-64 and
+i386. Other targets have no release guarantee. Use the matching
+[platform prerequisites](./deployment.md#tls-backends-per-platform).
+Windows and macOS supply TLS through the OS. Linux uses system OpenSSL.
+
+Install the matching [release archive](./ci.md#release-artefact-naming)
+and verify its SHA-256 against the published checksum file. Put the
+executable on `PATH` and check `lwpt --version`. Each archive includes the
+platform executable and documentation. Releases use ZIP on Windows and
+gzip-compressed tar on Linux and macOS. For
+[GitHub Actions](../user/consumer-guide.md#run-the-same-checks-in-github-actions),
+pin both the action revision and the CLI version. See the
+[security support window](../../SECURITY.md#supported-versions) for
+maintenance coverage.
+
+Every supported target must run the starter from its own package. Full
+CI builds a candidate archive from each target's binary, verifies it and
+extracts it on the matching runner. Plain FPC and the packaged CLI must
+both build a working starter of the expected architecture. Native CI also
+runs ordinary and live end-to-end tests.
+
+For a release, confirm the archives and checksums against the tagged
+revision. Repeat the starter check with each actual package on its target.
+The tag workflow verifies all six archives and runs the packaged starter
+on Linux x64. Record the remaining target results separately. A candidate
+build alone does not verify a tagged download.

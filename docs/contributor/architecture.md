@@ -4,7 +4,7 @@ How LWPT is shaped: the through-line that ties every subcommand to the manifest,
 
 ## Executive Summary
 
-- **The package manager is the foundation.** `lwpt install` resolves the dependency graph and writes `lwpt.cfg`; every other subcommand consumes that same cfg. The manifest (`lwpt.toml`) is the single source of truth.
+- **The package manager is the foundation.** `lwpt install` resolves the dependency graph declared by `lwpt.toml` and writes `lwpt.cfg` for the compiler. Source analysis can run before installation.
 - **Zero-install by default.** `.lwpt/modules/` (extracted) and `.lwpt/archives/` (verification) are committed; a fresh clone is buildable with `fpc @lwpt.cfg <program>.pas` before `lwpt install` is ever run. See [ADR-0002](../adr/0002-lwpt-namespace-zero-install.md). See the [starter program](../user/consumer-guide.md#scaffold-a-cli-with-a-native-test) for a runnable example.
 - **Dependency downloads are reused without weakening zero-install.** Verified
   archive bytes are admitted once into a per-user immutable SHA-256 store, then
@@ -81,34 +81,24 @@ How LWPT is shaped: the through-line that ties every subcommand to the manifest,
 ## The package-manager-is-the-foundation through-line
 
 ```text
-                  lwpt.toml  (manifest, hand-edited, single source of truth)
-                      │
-                      ▼
-              ┌──────────────────┐
-              │   lwpt install   │  ← resolves deps, fetches/reuses verified bytes,
-              │                  │     commits .lwpt state, writes lwpt.lock
-              └────┬─────────────┘
-                   │
-                   ▼
-            lwpt.lock           lwpt.cfg     ← FPC response fragment
-                                    │           (-Fu lines for every module)
-                                    │
-        ┌────────────────────┬──────┴──────┬────────────────┐
-        ▼                    ▼             ▼                ▼
-   lwpt build         lwpt test       lwpt format     lwpt run
-   (fpc @lwpt.cfg)    (compile +      (rewrite or     (invoke a
-                       run *.Test.pas) check sources)  user-defined
-                                                       run task)
-
-   ↕ per-user dependency-archive CAS stores immutable verified bytes only;
-     project .lwpt/archives/ remains authoritative.
-   ↑ lwpt repair operates on project residue, owned build-session roots,
-     and the per-user worker coordinator orthogonally, and reports the
-     per-user registry document store without changing it.
-   ↑ lwpt init scaffolds a new project (manifest, source dir, optional install/build).
+lwpt.toml and workspace manifests
+  ├─ install → lwpt.lock, module snapshots, archives and proofs
+  │          → lwpt.cfg and any referenced variant generation
+  │                ├─ fpc @lwpt.cfg
+  │                └─ FPC driver for build and test
+  ├─ analysis scope → lint, duplication and health
+  ├─ format scope → format
+  └─ run tasks → run
 ```
 
-The arrow from `lwpt install` to `lwpt.cfg` is the through-line. Every other subcommand reads `lwpt.cfg` (or skips it cleanly if `lwpt install` hasn't run — which only happens during the bootstrap window, since zero-install means consumers commit `lwpt.cfg`). Adding a new subcommand should not require teaching it about every source kind; it just consumes the resolved cfg.
+The compiler, manifest and source files have different roles. The generated
+response file supplies unit and include paths. A project can also specify
+build flags, hooks and compiler profiles. Plain FPC does not run the LWPT
+lifecycle. See the [1.x compatibility contract](./compatibility.md).
+
+The project archives remain authoritative when a per-user cache is empty.
+`lwpt repair` recovers interrupted installs and reclaims abandoned state.
+`lwpt init` scaffolds a project or adopts an existing manifest or program.
 
 ## Manifest model
 
@@ -515,6 +505,6 @@ The production gaps the spike's handoff flagged + the current status of each:
 | Live network tests against GitLab + Bitbucket + fetch-failure-mode tests | Done | Live GitHub (`octocat/Hello-World`), GitLab (`gitlab-examples/ci-debug-trace`), and Bitbucket (`atlassian/atlaskit`) suites ship under the repository's `tests/e2e/` path. The cross-platform loopback suite covers HTTP 500, refused connections, redirect confinement, stalled deadlines, truncated bodies, transaction cleanup, and preserved canonical production URLs. |
 | Error handling hardened | Done | Validated journaled rollback under `.lwpt/tmp/`, stable-plan publication, recovery before tmp cleanup, aggregate rollback diagnostics, EXDEV fallback, `O_CREAT\|O_EXCL` cross-process install lock, lockfile schema v4 with `archiveHash`, `resolvedURL`, and the framed `sha256-tree2` tree digest, and read-only `--frozen` two-hash verification. |
 | CI on the platform tier matrix | Done | Tier 1 cross-build and native-test coverage ships for Linux, Windows, and macOS (see [`deployment.md`](./deployment.md)). Windows install locking (`LockFileEx`), subprocess paths, and WinSock-backed HTTP mock-server regressions run natively. |
-| Release artifacts | Done | Windows + macOS releases ship the binary alone; Linux relies on distro libssl per [ADR-0016](../adr/0016-tls-backend-per-platform.md). |
+| Release artifacts | Done | Each [release archive](./deployment.md#platform-tier-matrix) includes the CLI and nine documents. Windows and macOS provide TLS through the OS. Linux uses the distribution's libssl per [ADR-0016](../adr/0016-tls-backend-per-platform.md). |
 | Embedded testing library refresh wired into `lwpt build` | Retired per [ADR-0015](../adr/0015-drop-export-testing-becomes-workspace-package.md) | The embedded blob is gone; the testing framework is the workspace `testing` package, consumed via `lwpt install` like any other dep. |
 | GocciaScript adopts LWPT-canonical packages | Direction set per [ADR-0017](../adr/0017-packages-lwpt-canonical.md); migration on the GocciaScript side | LWPT is now canonical for the shared packages; GocciaScript commits to Path A (full toolchain adoption). Until adoption lands, GocciaScript's older copies are frozen; backports only for P0 bugs. |

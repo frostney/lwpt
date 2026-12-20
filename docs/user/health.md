@@ -79,7 +79,7 @@ exclude = true
 
 Here `src/importer.pas` still has a routine limit of 20. The generated
 folder stays in [duplication analysis](../contributor/tooling.md#duplication-analysis).
-An exclusion under `[analysis]` removes a file from both commands.
+An exclusion under `[analysis]` removes a file from health, duplication and [lint](./lint.md).
 
 - Quote each path. Use a filename, a folder including its descendants, or
   an analysis glob such as `src/**/*.pas`. Start at the manifest that declares

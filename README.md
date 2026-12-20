@@ -36,15 +36,17 @@ lwpt agents    write/verify the agent-facing command reference in AGENTS.md   [-
 
 ## Status
 
-LWPT is pre-1.0. See the [draft compatibility contract](./docs/contributor/compatibility.md)
-for supported project state and migration checks. The package model, install pipeline, formatter, test runner,
-duplication analysis, codebase-health report, and release flow are in place.
-The project-only release architecture check remains separate from the customer
-commands originally deferred by
-[ADR-0006](./docs/adr/0006-stack-contracts-deferred-from-v1.md). See the [consumer guide](./docs/user/consumer-guide.md) for using LWPT,
-[`AGENTS.md`](./AGENTS.md) for contributing to LWPT, and
-[`docs/adr/`](./docs/adr/) for the architectural decisions that shape
-the v1 design.
+The [1.x compatibility contract](./docs/contributor/compatibility.md)
+defines what projects and automation can rely on starting with 1.0.0.
+This branch can include changes newer than the
+[latest release](https://github.com/frostney/lwpt/releases/latest).
+Pin the same CLI locally and in CI and follow the
+[upgrade steps](./docs/contributor/compatibility.md#upgrade-an-existing-project)
+before changing versions.
+
+Start with the [consumer guide](./docs/user/consumer-guide.md). For work on
+LWPT itself see [AGENTS.md](./AGENTS.md) and the
+[architecture decisions](./docs/adr/).
 
 The project's durable direction and delivery gates live in
 [`VISION.md`](./VISION.md),
@@ -78,12 +80,12 @@ canonical Markdown guides and references.
 
 ## Architecture
 
-The package manager is the foundation. `install` resolves the
-dependency graph and emits `lwpt.cfg` (an FPC response fragment of
-`-Fu` search paths). Every other subcommand consumes that same cfg.
-The manifest is the single source of truth. This through-line is
-deliberate — see [`docs/adr/0002-lwpt-namespace-zero-install.md`](./docs/adr/0002-lwpt-namespace-zero-install.md)
-for the full rationale.
+The manifest describes the project. `lwpt install` resolves its dependencies
+and writes unit (`-Fu`) and include (`-Fi`) paths to `lwpt.cfg`. Plain FPC,
+`lwpt build` and `lwpt test` can use those same paths from a fresh clone.
+See [zero-install](./docs/adr/0002-lwpt-namespace-zero-install.md).
+Lint, health and duplication select sources from manifests and can run
+before installation.
 
 | File | Origin | Role |
 |------|--------|------|

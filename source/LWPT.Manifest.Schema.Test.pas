@@ -199,11 +199,14 @@ begin
     'command = "tools/preinstall"'#10));
   Expect<Integer>(Length(Manifest.RunTasks)).ToBe(1);
   Expect<string>(Manifest.RunTasks[0].Name).ToBe('Preinstall');
+  ExpectLoadError('[registry]'#10'command = "tools/check"', 'registry-task');
+  ExpectLoadError('[Registry]'#10'command = "tools/check"', 'Registry-task');
   ExpectLoadError('[lint]'#10'command = "tools/lint"', 'Rename the section');
   ExpectLoadError('[Lint]'#10'command = "tools/lint"', 'Rename the section');
   Manifest := LoadManifest(WriteManifest('dependency-lint',
     '[package]'#10'name = "library"'#10'[lint]'#10'command = "tools/lint"'#10
-    + '[Lint]'#10'command = "tools/other"'#10), False);
+    + '[Lint]'#10'command = "tools/other"'#10
+    + '[registry]'#10'command = "tools/check"'#10), False);
   Expect<Integer>(Length(Manifest.RunTasks)).ToBe(0);
   Expect<Integer>(Length(Manifest.Lint.RuleSets)).ToBe(0);
 end;

@@ -708,9 +708,9 @@ const
       NonEmpty: False; Description: 'Retired; use command and args.')
   );
 
-  RESERVED_TASK_NAMES: array[0..28] of string = (
+  RESERVED_TASK_NAMES: array[0..29] of string = (
     'install', 'add', 'patch', 'remove', 'outdated', 'update', 'build', 'deps', 'affected', 'format',
-    'test', 'repair', 'init', 'run', 'agents', 'health', 'duplication', 'lint',
+    'test', 'repair', 'registry', 'init', 'run', 'agents', 'health', 'duplication', 'lint',
     'package', 'dependencies', 'dev-dependencies', 'sources', 'workspaces', 'version',
     PROGRAM_NAME, 'analysis', 'compiler', 'generated', 'registries');
 
