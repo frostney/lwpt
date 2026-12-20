@@ -163,7 +163,7 @@ def documents(root: Path, revision):
                 # checkout also contains downloads and generated files.
                 paths = subprocess.check_output(
                     ["git", "ls-tree", "--name-only", "--full-tree", "-rtz", revision],
-                    cwd=root,
+                    cwd=root, timeout=30,
                 )
                 tracked = set(paths.decode("utf-8", "surrogateescape").split("\0"))
                 tracked.add(".")

@@ -24,11 +24,14 @@ We'll acknowledge the report within **7 days** and aim for a fix-or-decline deci
 
 | Version line | Supported |
 |--------------|-----------|
-| Latest minor of the current major (`0.x.y`) | Yes — security fixes go here |
-| Older minors (none yet — LWPT is pre-1.0) | No |
-| Pre-release tags (`0.x.y-rc.*`) | No — use the matching stable for production |
+| Latest minor of the current major | Yes |
+| Earlier minors of the current major | No |
+| Prerelease tags | No |
 
-Once LWPT reaches `1.0`, the policy will extend to the previous major line for a documented overlap window.
+When a new major ships, this policy will specify the overlap period for
+security fixes on the previous major line. Use the latest patch of a
+supported minor. The [1.x compatibility contract](./docs/contributor/compatibility.md)
+covers project and automation upgrades.
 
 ## In scope
 
@@ -44,10 +47,12 @@ Issues that meaningfully affect a consumer running `lwpt install` / `lwpt build`
 
 ## Out of scope
 
-Known limitations documented elsewhere:
-
-- The Windows install lock (`LockFileEx`) ships alongside the Windows CI work; until it lands, concurrent installs on Windows can race. See [`docs/contributor/tooling.md`](./docs/contributor/tooling.md#environment-variables).
-- LWPT is pre-1.0; the API surface (manifest format, lockfile schema, subcommand set) is not yet stable. Migrations are deliberate, not security issues.
+- A busy installer can refuse a second install. Windows uses exclusive
+  creation and `LockFileEx` for ownership. See
+  [install locking and recovery](./docs/contributor/tooling.md#install-lock--crash-recovery).
+  Report a failure of that protection if it affects security.
+- Use the issue tracker for migration and compatibility questions without a
+  security impact.
 - Issues affecting test-only paths (`*.Test.pas`, `tests/support/Tests.HTTPMockServer.pas`) — they don't ship in the release binary.
 
 If you're unsure whether something qualifies, open the advisory anyway. We'd rather triage a non-issue than miss a real one.

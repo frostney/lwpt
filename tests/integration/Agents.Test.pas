@@ -34,6 +34,7 @@ uses
   Classes,
   SysUtils,
 
+  LWPT.Manifest.Schema,
   TestingPascalLibrary,
   Tests.LwptSubprocess,
   Tests.Scratch;
@@ -521,6 +522,10 @@ begin
         Name := Copy(Name, 1, SpacePos - 1);
       Expect<Boolean>(Pos('- `lwpt ' + Name, Content) > 0).ToBe(True);
       ExpectCommandHelpInBlock(Name, Content);
+      { A command also participates in run dispatch. A missing reservation
+        would let the manifest advertise a task shadowed by the CLI. }
+      if not IsReservedManifestTaskName(Name) then
+        Fail('Unreserved command name: ' + Name);
     end;
     { Sanity: the loop actually saw the commands section. }
     Expect<Integer>(InCommands).ToBe(1);
@@ -559,7 +564,7 @@ begin
     TestMixedCaseReservedTaskNameFailsAtLoad);
   Test('missing lwpt.toml exits non-zero (agents is project-scoped)',
     TestMissingManifestExitsNonZero);
-  Test('every --help command appears in the generated block',
+  Test('every --help command appears in the generated block and is reserved',
     TestHelpAndGeneratedBlockAgree);
 end;
 

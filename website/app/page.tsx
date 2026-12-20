@@ -54,7 +54,8 @@ export default function Home() {
         <div>
           <h2>Commands</h2>
           <p>Run <code>{program} &lt;command&gt; --help</code> for usage and options.</p>
-          <p>{project} is pre-1.0. The documentation follows <code>main</code> and can include changes newer than the latest release.</p>
+          <p>These guides follow <code>main</code> and may include unreleased changes.
+            See the <Link href="/docs/contributor/compatibility/">1.x compatibility contract</Link> for upgrade steps and supported interfaces.</p>
         </div>
         <dl>{commands.map(([name, text]) => <div key={name}>
           <dt><code>{program} {name}</code></dt><dd>{text}</dd>

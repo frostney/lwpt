@@ -199,11 +199,14 @@ begin
     'command = "tools/preinstall"'#10));
   Expect<Integer>(Length(Manifest.RunTasks)).ToBe(1);
   Expect<string>(Manifest.RunTasks[0].Name).ToBe('Preinstall');
+  ExpectLoadError('[registry]'#10'command = "tools/check"', 'registry-task');
+  ExpectLoadError('[Registry]'#10'command = "tools/check"', 'Registry-task');
   ExpectLoadError('[lint]'#10'command = "tools/lint"', 'Rename the section');
   ExpectLoadError('[Lint]'#10'command = "tools/lint"', 'Rename the section');
   Manifest := LoadManifest(WriteManifest('dependency-lint',
     '[package]'#10'name = "library"'#10'[lint]'#10'command = "tools/lint"'#10
-    + '[Lint]'#10'command = "tools/other"'#10), False);
+    + '[Lint]'#10'command = "tools/other"'#10
+    + '[registry]'#10'command = "tools/check"'#10), False);
   Expect<Integer>(Length(Manifest.RunTasks)).ToBe(0);
   Expect<Integer>(Length(Manifest.Lint.RuleSets)).ToBe(0);
 end;
@@ -236,11 +239,32 @@ const
     'name = "child"'#10 +
     '[test]'#10 +
     'flags = "ignored-child-policy"'#10;
+  PACKAGE_HEADER = '[package]'#10'name = "child"'#10;
+  SINGLE_ENTRY = PACKAGE_HEADER + '[build]'#10 + 'source = "app.pas"'#10
+    + 'prebuild = { gen = { script = "gen.pas" } }'#10
+    + 'postbuild = { check = "check" }'#10;
+  NAMED_ENTRY = PACKAGE_HEADER + '[build.app]'#10 + 'source = "app.pas"'#10
+    + 'prebuild = { gen = "gen" }'#10
+    + 'postbuild = { check = { unknown = "check" } }'#10;
 var
   Manifest: TManifest;
 begin
   Manifest := LoadManifest(WriteManifest('child', INPUT), False);
   Expect<Integer>(Length(Manifest.TestFlags)).ToBe(0);
+
+  { Both entry forms retain source metadata while ignoring commands.
+    Loading the same project as a root must still validate its hooks. }
+  Manifest := LoadManifest(WriteManifest('single', SINGLE_ENTRY), False);
+  Expect<string>(Manifest.BuildEntries[0].Source).ToBe('app.pas');
+  Expect<Integer>(Length(Manifest.BuildEntries[0].PreBuild)).ToBe(0);
+  Expect<Integer>(Length(Manifest.BuildEntries[0].PostBuild)).ToBe(0);
+  ExpectLoadError(SINGLE_ENTRY, 'legacy "script"');
+
+  Manifest := LoadManifest(WriteManifest('named', NAMED_ENTRY), False);
+  Expect<string>(Manifest.BuildEntries[0].Source).ToBe('app.pas');
+  Expect<Integer>(Length(Manifest.BuildEntries[0].PreBuild)).ToBe(0);
+  Expect<Integer>(Length(Manifest.BuildEntries[0].PostBuild)).ToBe(0);
+  ExpectLoadError(NAMED_ENTRY, 'has unknown field "unknown"');
 end;
 
 procedure TManifestSchemaTests.TestPermissivePoliciesRemainPermissive;

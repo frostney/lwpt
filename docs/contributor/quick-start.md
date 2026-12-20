@@ -9,16 +9,16 @@ To install the released toolkit and scaffold another project, follow the
 
 - **Bootstrap is one command, run once.** `./bootstrap.sh` (or `bootstrap.bat` on Windows) produces `build/lwpt` from `source/lwpt.pas`. After that, `./build/lwpt build` is the canonical build entry point.
 - **No `lwpt install` needed after clone.** Per [ADR-0002](../adr/0002-lwpt-namespace-zero-install.md) every LWPT project commits `.lwpt/modules/` and `.lwpt/archives/`; `fpc @lwpt.cfg <program>.pas` works without LWPT being involved. See the [starter program](../user/consumer-guide.md#scaffold-a-cli-with-a-native-test) for a runnable example.
-- **Two prerequisites:** FPC 3.2.2 (with InstantFPC bundled) and Lefthook for pre-commit hooks. TLS is platform-native in both directions on Windows and macOS (SChannel per [ADR-0016](../adr/0016-tls-backend-per-platform.md) and [ADR-0033](../adr/0033-schannel-server-tls-accept-on-windows.md), SecureTransport on macOS, system OpenSSL on Linux); no DLLs to bundle.
+- **Install FPC 3.2.2 and its Free Component Library.** Use InstantFPC for the project's version hook and Lefthook for local commit checks. Windows and macOS use system TLS. Linux needs system OpenSSL. See [deployment](./deployment.md#tls-backends-per-platform).
 - **A new test is one `.Test.pas` file.** Add `testing` to `[dev-dependencies]` (or rely on workspace auto-discovery in a monorepo), run `lwpt install` once, then write `program <Name>.Test;` files using `TestingPascalLibrary`. `lwpt test` discovers and runs them.
-- **Pre-commit auto-formats.** `lwpt format` and `lwpt agents` run on every commit via Lefthook and re-stage any rewrites (`stage_fixed: true`). The heavyweight gates (`lwpt build`, `lwpt test`, `lwpt format --check`, `lwpt agents --check`) run on the PR workflow in CI. Install the local hook once with `lefthook install`.
+- **Lefthook selects checks by staged filename.** It runs `lwpt format` for `.pas`, `.inc`, `.dpr` or `.toml` and `lwpt agents` for `.pas`, `.toml` or `.md`. Both re-stage rewrites. Run `lefthook install` once.
 
 ## Prerequisites
 
 | Tool | Version | Where it comes from |
 | --- | --- | --- |
-| FreePascal | 3.2.2 (verified live with `fpc -iV`) | [freepascal.org/download](https://www.freepascal.org/download.html) or `fpcupdeluxe` |
-| InstantFPC | bundled with FPC | `instantfpc --help` should work; if not, install FPC's `fcl-fpcunit` package |
+| FreePascal | 3.2.2 with matching FCL units, including `fcl-passrc` for the Pascal parser | [freepascal.org/download](https://www.freepascal.org/download.html) or `fpcupdeluxe` |
+| InstantFPC | Matching FPC tools | Check `instantfpc --help`. The bootstrap wrappers can fall back to `fpc`, but LWPT's own prebuild version hook calls `instantfpc`. |
 | Lefthook | 2.x | `brew install lefthook` / `winget install evilmartians.lefthook` / `go install github.com/evilmartians/lefthook@latest` |
 | TLS library | platform-native | Windows: SChannel (built-in). macOS: SecureTransport (built-in). Linux: distro libssl (`apt install libssl3` / `dnf install openssl-libs` / `apk add openssl3-libs`). See [`deployment.md`](./deployment.md) for the per-platform story. |
 
@@ -186,7 +186,10 @@ the manifest's project root.
 
 ## Install the pre-commit hook
 
-Lefthook runs `lwpt format` and `lwpt agents` on every `git commit` with `stage_fixed: true` — any files they rewrite (formatted sources, the refreshed AGENTS.md agents block) are auto-staged into the same commit, so the local hook never blocks. The heavyweight gates (`lwpt build`, `lwpt test`, `lwpt format --check`, `lwpt agents --check`) run on the PR workflow on every pull request. Install the local hook once per fresh clone:
+Lefthook selects checks by staged filename. It re-stages files rewritten
+by the selected commands. A command failure can block the commit. See the
+[hook patterns](./tooling.md#pre-commit-hook) for each command. Install
+the hook once per fresh clone.
 
 ```sh
 lefthook install

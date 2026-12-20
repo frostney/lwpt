@@ -331,6 +331,17 @@ jobs:
             ./build/lwpt --help
           fi
 
+      - name: Build and run the packaged starter with FPC and LWPT
+        if: needs.validate-inputs.outputs.diagnostic != 'true'
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            python .github/ci/packaged_starter.py "$TARGET"
+          else
+            python3 .github/ci/packaged_starter.py "$TARGET"
+          fi
+
       # Before the plain install, which rewrites lwpt.lock on the runner and
       # so could never detect a committed lockfile that drifted from the
       # committed trees. On Windows this is the leg that verifies a

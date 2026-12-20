@@ -1957,7 +1957,7 @@ begin
     if Result.Name = '' then
       Result.Name := TomlStr(Root, 'name', MANIFEST_DEFAULT_NAME);
 
-    { [package] units/includes arrays }
+    { [package].units supplies both unit and include search roots. }
     ArrNode := TomlGet(TomlGet(Root, 'package'), 'units');
     if TomlIsArray(ArrNode) then
       for i := 0 to ArrNode.Items.Count - 1 do
@@ -2266,12 +2266,12 @@ begin
             Entry.Flags);
           Entry.CompilerProfile := TomlStr(BuildNode, 'compiler', '');
           ParseBuildTarget(TomlGet(BuildNode, 'target'), Entry);
+          ParseHookSection(TomlGet(BuildNode, 'prebuild'),
+            'build.prebuild', Entry.PreBuild);
+          ParseHookSection(TomlGet(BuildNode, 'postbuild'),
+            'build.postbuild', Entry.PostBuild);
         end;
         if Entry.Output = '' then Entry.Output := 'build/' + Result.Name;
-        ParseHookSection(TomlGet(BuildNode, 'prebuild'),
-          'build.prebuild', Entry.PreBuild);
-        ParseHookSection(TomlGet(BuildNode, 'postbuild'),
-          'build.postbuild', Entry.PostBuild);
         SetLength(Result.BuildEntries, 1);
         Result.BuildEntries[0] := Entry;
       end
@@ -2294,11 +2294,11 @@ begin
               ReadValidatedNonEmptyStringArray(EntryNode, 'flags', Entry.Flags);
               Entry.CompilerProfile := TomlStr(EntryNode, 'compiler', '');
               ParseBuildTarget(TomlGet(EntryNode, 'target'), Entry);
+              ParseHookSection(TomlGet(EntryNode, 'prebuild'),
+                'build.' + Entry.Name + '.prebuild', Entry.PreBuild);
+              ParseHookSection(TomlGet(EntryNode, 'postbuild'),
+                'build.' + Entry.Name + '.postbuild', Entry.PostBuild);
             end;
-            ParseHookSection(TomlGet(EntryNode, 'prebuild'),
-              'build.' + Entry.Name + '.prebuild', Entry.PreBuild);
-            ParseHookSection(TomlGet(EntryNode, 'postbuild'),
-              'build.' + Entry.Name + '.postbuild', Entry.PostBuild);
           end;
           j := Length(Result.BuildEntries);
           SetLength(Result.BuildEntries, j + 1);
@@ -2397,9 +2397,8 @@ begin
         section is either:
           (a) a run task (ADR-0013) — when the section is a table
               with a `command` field. The section name becomes the
-              `lwpt run <name>` invocation. Reserved subcommand
-              names (install/build/format/test/repair/init/
-              run) are a hard error here.
+              `lwpt run <name>` invocation. Names reserved for
+              built-in commands are a hard error here.
           (b) a typo / dead config — anything else. One-line warning
               to stderr; section silently dropped (the [teddybear]
               case). Includes the legacy [generated] + [targets]

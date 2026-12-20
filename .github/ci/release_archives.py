@@ -100,13 +100,30 @@ def verify_distribution(dist, version):
     require(not names, f"missing checksums: {sorted(names)}")
 
 
-def package(artifacts, dist, version, revision, root=ROOT):
-    matrices()
+def package_target(binary, dist, target, version, docs):
+    """Build one candidate or release archive and verify its complete contents."""
+    prefix = base_name(target, version) + "/"
+    executable = prefix + binary.name
+    members = {executable: binary.read_bytes()}
+    members.update({prefix + name: data for name, data in docs.items()})
+    path = dist / archive_name(target, version)
+    write_archive(path, members, executable)
+    verify_archive(path, members, executable, target)
+    print(f"Verified {path.name}")
+    return path, executable
+
+
+def validate_version(version):
     number = r"(?:0|[1-9][0-9]*)"
     identifier = r"[0-9A-Za-z-]+"
     prerelease = rf"(?:{number}|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
     require(re.fullmatch(rf"{number}\.{number}\.{number}(?:-{prerelease}(?:\.{prerelease})*)?"
                          rf"(?:\+{identifier}(?:\.{identifier})*)?", version), "bad version")
+
+
+def package(artifacts, dist, version, revision, root=ROOT):
+    matrices()
+    validate_version(version)
     expected = {f"lwpt-release-{t.name}" for t in TARGETS}
     actual = {p.name for p in artifacts.iterdir()}
     require(actual == expected, f"artifact set mismatch: {sorted(expected ^ actual)}")
@@ -117,14 +134,7 @@ def package(artifacts, dist, version, revision, root=ROOT):
         binary = directory / binary_name(target)
         require(list(directory.iterdir()) == [binary] and binary.is_file(),
                 f"{directory}: expected only {binary.name}")
-        prefix = base_name(target, version) + "/"
-        executable = prefix + binary.name
-        members = {executable: binary.read_bytes()}
-        members.update({prefix + name: data for name, data in docs.items()})
-        path = dist / archive_name(target, version)
-        write_archive(path, members, executable)
-        verify_archive(path, members, executable, target)
-        print(f"Verified {path.name}")
+        package_target(binary, dist, target, version, docs)
     (dist / f"lwpt-{version}-checksums.txt").write_text(checksums(dist, version), encoding="ascii")
     verify_distribution(dist, version)
 

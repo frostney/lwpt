@@ -272,12 +272,12 @@ Every project on this stack satisfies the build-system contract from `native-nos
 | Contract item | How LWPT satisfies it |
 | --- | --- |
 | Single entry point from repo root | `./build/lwpt build` |
-| Clean development build of every binary by default | `lwpt build` (no args) builds every `[build]` entry in dev mode |
+| Default development build | `lwpt build` selects all entries in dev mode and can reuse verified results or compiled FPC units. |
 | Named build entries as positional args | `lwpt build cli` builds only `cli`; multiple entries are selected by passing more positionals |
 | Bounded parallelism | Ready entries overlap by default; `--jobs=<n>` sets the invocation ceiling and the machine worker budget may lower it |
 | Dev / prod distinction | `--mode dev` (default) / `--mode release` |
 | Clean selection | `--clean` flag; combined: `lwpt build --clean cli` forces a full compile in fresh private staging |
-| Cache bypass | `--no-cache` forces compilation without reading or writing reusable build results |
+| Cache bypass | `--no-cache` forces compilation without reading or writing reusable results or unit sets |
 | Single public output directory | Completed binaries land at the selected entry's `output`, conventionally under `build/`; compiler intermediates remain session-private |
 
 ### Build output
@@ -1199,9 +1199,9 @@ Session staging and known build outputs, including outputs at the project
 root, are excluded, and each path is hashed once. A file that appears at the
 project root also counts as a change. The cfg file is read once for the
 record, without blocking, and must be a regular file; otherwise the command
-stops before any program starts. Every program compiles from the run's copy
-of those bytes, so a cfg edited, replaced, or removed during the run voids
-the run instead of reaching a compile.
+stops before any program starts. When compilation is needed, FPC uses the run's private copy of
+the cfg. Editing, replacing or removing the original during the run can
+invalidate a reused executable as well as a fresh compile.
 
 Every program checks that record again after its executable exists, compiled
 or reused, and before it runs, and also when its compile or compile

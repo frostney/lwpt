@@ -72,7 +72,7 @@
 .landing .start, .landing #commands { grid-template-columns: 4fr 5fr; align-items: start; gap: clamp(2rem, 8vw, 8rem); }
 .landing h2 { font-size: clamp(2.2rem, 3.8vw, 3.45rem); font-weight: 690; letter-spacing: -.035em; line-height: 1.06; text-wrap: balance; }
 .landing :is(.start, #commands, .principles) p:not(.label) { margin-top: 1.25rem; color: var(--secondary); line-height: 1.65; }
-.landing :is(.start,footer) a { color: var(--accent); text-underline-offset: .25em; text-decoration: underline; }
+.landing :is(.start, footer) a, .landing #commands a { color: var(--accent); text-underline-offset: .25em; text-decoration: underline; }
 .sample { border-radius: .65rem; padding: clamp(1.6rem, 3vw, 2.4rem); background: #063542; color: #f4fffa; }
 .sample .label, .landing .sample a { color: #9ff3dc; }
 .landing .sample a:focus-visible { outline-color: currentColor; }

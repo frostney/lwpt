@@ -185,7 +185,7 @@ The build steps:
 3. Seed the native units and host tools in the cache prefix. The verified cross libraries supply Ubuntu 22.04 amd64 and Ubuntu 18.04 aarch64 link inputs.
 4. Compile soft-float units (`softfpu`, `ufloatx80`, `sfpux80`) for the native RTL.
 5. Build cross-compilers `ppcrossx64` (x86_64 → for x86_64-darwin and x86_64-linux) and `ppcross386` (i386 → for i386-win32) by compiling `pp.pas` directly with the native `ppca64`.
-6. Build the per-target FPC packages slice LWPT needs for the non-native targets: `rtl`, `rtl-objpas` (variants/strutils/dateutils), `rtl-generics` (Generics.Collections), `fcl-process` (Process), `paszlib` (ZStream), and the platform-appropriate socket package coverage (Sockets on Unix/Darwin, WinSock2 on Windows). Native `aarch64-darwin` keeps Homebrew's package layout, including `hash/crc.ppu` for `ZStream`'s dependency closure and `rtl-extra/sockets.ppu` for socket APIs.
+6. Build the per-target RTL and package units for cross-compilation, including `rtl-objpas`, `rtl-generics`, `fcl-process`, `paszlib` and the platform socket units. The [cross build](../../.github/ci/compile-target.sh) also uses matching source trees for `fcl-passrc` (the lint parser), `fcl-base`, `fcl-net` and `openssl`. Native `aarch64-darwin` uses Homebrew's package layout, including `hash/crc.ppu` and `rtl-extra/sockets.ppu`.
 7. Save the lot — `fpc-cross/`, `cross-binutils/`, `cross-libs/` — under the cache key `lwpt-fpc-cross-<fpc>-macos-arm64-<sdk>-<recipe>`.
 
 The whole job is `if: steps.cache-check.outputs.cache-hit != 'true'`-gated. On a cache hit, the workflow exits in seconds with `Toolchain already cached — nothing to build.`.
@@ -234,9 +234,9 @@ investigates slow runs. Other target jobs retain 20 minutes. Every target runs t
 
 Each runner installs FPC natively (the pinned macOS bottle, `apt`, or the pinned official Windows distribution through `.github/ci/install-windows-fpc.sh <target>`), then the `aarch64-darwin` leg runs a cold `bootstrap.sh` build with native FPC and the `x86_64-win64` leg runs a one-off `bootstrap.bat` cold-build smoke through both the direct-`fpc` fallback and the InstantFPC path, rebuilds LWPT twice with the InstantFPC-bootstrapped `build\lwpt.exe` (each rebuild replaces the running image), and deletes `build/` again so the rest of the stage still validates the downloaded cross-built artefact. The Windows installer verifies the download's SHA-256 and retries only the download. Tests themselves are never retried. After setup, every runner downloads the cross-built `lwpt` binary and runs the full pipeline:
 
-1. **Sanity** — `lwpt --help` (does the binary even load?)
+1. **Check the CLI and its archive.** Run `lwpt --help`. In the full matrix, [package the candidate](../../.github/ci/packaged_starter.py) using the release writer, verify the executable and documents, then extract it on its target. Check the version, scaffold and install `hello`, then compile it with plain FPC and with the extracted LWPT. Each starter must have the target architecture and print `hello from hello`. The diagnostic route skips packaging.
 2. **`lwpt install --frozen`** — the committed lockfile matches the committed trees, and every local and workspace module still matches the snapshot re-derived from its source. It runs *before* the plain install, so regeneration cannot mask lock drift. On Windows this verifies a POSIX-written lockfile on a CRLF-defaulting, word-sorting host.
-3. **`lwpt install`** — workspace auto-discovery + symlink/junction creation
+3. **`lwpt install`** — workspace discovery and installation of filtered module snapshots
 4. **`lwpt test <ordinary paths> --bail=0`** — the repository's co-located and integration programs; compiles them via the runner's FPC (on Windows, the leg's compiler from the table below), runs them concurrently, and runs the full queue so one run reports every failing program (a first-failure bail hid independent intermittent failures behind separate reruns, #299)
 5. **`lwpt test <E2E paths> --bail=0`** — with `LWPT_ENABLE_NETWORK=1` set in that step's environment, the repository's E2E programs run on every platform (Q23 decision: surface platform-specific HTTP / TLS / wire-format regressions that offline mocking misses)
 
@@ -249,7 +249,7 @@ The official FPC 3.2.2 Windows distribution's native compiler is i386, so both W
 
 Both installers are SHA-256-pinned. The setup script fails unless the selected compiler reports the leg's `-iTO -iTP` target, then compiles and runs a probe, so the setup log shows the compiler banner and the probe's pointer width. On the `x86_64-win64` leg the `bootstrap.bat` smoke uses the same `LWPT_FPC` and therefore builds a 64-bit `lwpt.exe`. The `fpc` and `instantfpc` on `PATH` remain the i386 host tools on both legs; they run host-side scripts, not test programs.
 
-Per [Q22=b](../adr/0014-packages-extraction.md), the runner side compiles tests at runtime via `lwpt test` rather than pre-compiling them on the cross-build stage. This exercises the full LWPT pipeline natively — including the resolver, the per-target cfg emitter, FPC's per-platform `{$IFDEF}` paths, and the install loop's symlink-vs-copy decision (junctions on Windows, symlinks on Unix).
+Per [Q22=b](../adr/0014-packages-extraction.md), the runner side compiles tests at runtime via `lwpt test` rather than pre-compiling them on the cross-build stage. This exercises the full LWPT pipeline natively — including the resolver, the per-target cfg emitter, FPC's per-platform `{$IFDEF}` paths, and installation of workspace snapshots on the runner's filesystem.
 
 When a test step fails, the job uploads `registry-matrix-<target>`: the
 scratch directory that [`RegistryMatrix.E2E.Test.pas`](../../tests/e2e/RegistryMatrix.E2E.Test.pas)
@@ -483,7 +483,7 @@ Crucially, this is **not** a blanket "ignore e2e failures". An install that *con
 
 - **`lwpt build` doesn't rebuild `lwpt` on the test runner** — doing so would rebuild `lwpt` with the runner's native FPC, defeating the cross-build verification. The one exception is the root `[pretest]` hook, which runs `build/lwpt build lwpt-testing` to produce the test-seam binary ([ADR-0044](../adr/0044-test-seams-only-in-test-builds.md)) that the subprocess tests need. The pipeline tests the cross-built binary's *behavior* (install / format / test); the cross-build *itself* is verified by the build-stage compile.
 - **No artefact retention beyond 7 days** — set in `upload-artifact`. CI artefacts are debugging aids, not release artefacts. The release artefacts published by `release.yml` are permanent (GitHub Releases).
-- **No Pascal lint beyond `lwpt format --check`** — there's no `flake8`-style linter for FPC. Format check is the closest equivalent.
+- **Project lint policy is opt-in.** CI checks formatting with `lwpt format --check` and tests the [lint command](../user/lint.md). Projects choose rules in `[lint]`. Running the command without configured rules checks no policy.
 - **No post-tag changelog PR** — `CHANGELOG.md` is generated on the release branch before the tag exists, so the tag points at a commit that already contains its own changelog. `release.yml` publishes artifacts from that tag after protected-environment approval; it does not commit back to `main`.
 - **No automatic version bump** — tagging is a manual maintainer step. The version embedded in archive names is the tag with any leading `v` stripped (the canonical form per [ADR-0009](../adr/0009-source-syntax-and-tag-resolution.md) has no `v`; the strip handles the courtesy-accepted prefixed form).
 

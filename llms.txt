@@ -14,6 +14,7 @@ released packages; main-branch references may describe newer behavior.
 
 - [Consumer guide](https://raw.githubusercontent.com/frostney/lwpt/main/docs/user/consumer-guide.md): Homebrew installation, a complete CLI and native test, and capability selection.
 - [README](https://raw.githubusercontent.com/frostney/lwpt/main/README.md): Command overview and manifest examples.
+- [1.x compatibility and upgrades](https://raw.githubusercontent.com/frostney/lwpt/main/docs/contributor/compatibility.md) covers manifest rules, generated state, automation and release support.
 - [Documentation index](https://raw.githubusercontent.com/frostney/lwpt/main/docs/README.md): Canonical topic references.
 
 ## Capabilities
