@@ -473,7 +473,7 @@ begin
   Saved := Read(Patch);
   Home := ExtractFileDir(FRoot) + '/sandbox/home';
   ForceDirectories(Home);
-  for Path in ['patches', PATCH_EDITS_DIR] do
+  for Path in LWPT.Core.TStringArray.Create('patches', PATCH_EDITS_DIR) do
   begin
     WriteTextFile(FRoot + '/' + MANIFEST_FILE, Base + 'tmp-dir = "~/../' + Path + '"'#10);
     WriteTextFile(Home + '/../' + Path + '/old', 'residue');
