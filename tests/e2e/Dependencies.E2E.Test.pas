@@ -32,6 +32,7 @@ type
   public
     procedure SetupTests; override;
     procedure TestClosure;
+    procedure TestRepeatedImports;
     procedure TestLookup;
     procedure TestGuards;
     procedure TestSelection;
@@ -101,6 +102,41 @@ begin
   Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
   Expect<string>(Run.Stdout).ToBe('');
   Expect<Boolean>(Trim(Run.Stderr) <> '').ToBe(True);
+end;
+
+procedure TLWPTDependencyTests.TestRepeatedImports;
+var
+  Doc: TJSONData;
+  Text: string;
+begin
+  Put('main.pas', 'program Demo; uses First, Second, Third; begin end.');
+  Put('src/First.pas', 'unit First; interface uses Helper; implementation {$I Value.inc} end.');
+  Put('src/Second.pas', 'unit Second; interface uses Helper in ''vendor/Helper.pas''; implementation end.');
+  Put('src/Third.pas', 'unit Third; interface'#10'uses Helper; implementation end.');
+  Put('src/Helper.pas', 'unit Helper; interface implementation end.');
+  Put('vendor/Helper.pas', 'unit Helper; interface implementation end.');
+  Put('src/Value.inc', '');
+  Doc := GetJSON(Query(['deps', '--json', 'app']));
+  try
+    Expect<string>(Doc.GetPath('targets[0].references[3].path').AsString).ToBe('src/Helper.pas');
+    Expect<string>(Doc.GetPath('targets[0].references[4].path').AsString).ToBe('src/Value.inc');
+    Expect<string>(Doc.GetPath('targets[0].references[5].path').AsString).ToBe('vendor/Helper.pas');
+    Expect<string>(Doc.GetPath('targets[0].references[6].from').AsString).ToBe('src/Third.pas');
+    Expect<Integer>(Doc.GetPath('targets[0].references[6].line').AsInteger).ToBe(2);
+    Expect<string>(Doc.GetPath('targets[0].references[6].path').AsString).ToBe('src/Helper.pas');
+  finally
+    Doc.Free;
+  end;
+  Put('src/First.pas', 'unit First; interface uses Legacy; implementation end.');
+  Put('src/Third.pas', 'unit Third; interface uses Legacy; implementation end.');
+  Put('src/Legacy.p', 'unit Legacy; interface implementation end.');
+  Text := Query(['deps', '--json', 'app']);
+  Expect<Boolean>(Pos('src/First.pas: mode-specific .p unit', Text) > 0).ToBe(True);
+  Expect<Boolean>(Pos('src/Third.pas: mode-specific .p unit', Text) > 0).ToBe(True);
+  Put('src/Legacy.' + Qualifier + '.p', 'unit Legacy; interface implementation end.');
+  Text := Query(['deps', '--json', 'app']);
+  Expect<Boolean>(Pos('src/Legacy.' + Qualifier + '.p', Text) > 0).ToBe(True);
+  Expect<Integer>(Pos('mode-specific .p unit', Text)).ToBe(0);
 end;
 
 procedure TLWPTDependencyTests.TestClosure;
@@ -519,6 +555,7 @@ begin
   Test('compare the selected files and search order with a real FPC build', TestCompiler);
   Test('preserve native path identity and emit UTF-8', TestPaths);
   Test('check active configuration reads and resolution limits', TestConfiguration);
+  Test('preserve every importer and distinguish explicit paths', TestRepeatedImports);
   Test('trace both clauses, explicit files, nested includes and cycles', TestClosure);
   Test('explain configured directories, shadowing and target selection', TestLookup);
   Test('union alternatives and preserve unresolved names', TestGuards);

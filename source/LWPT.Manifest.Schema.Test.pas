@@ -239,6 +239,9 @@ begin
     'build.app must be a string or table');
   ExpectLoadError('[dependencies]'#10'alpha = { source = "./alpha", subdir = "src" }'#10,
     'unsupported field "subdir"');
+  ExpectLoadError('[package]'#10 + 'name = "wrong-option"'#10 +
+    '[version]'#10 + 'constant-only = "true"'#10,
+    'version.constant-only must be a boolean');
 end;
 
 procedure TManifestSchemaTests

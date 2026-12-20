@@ -79,6 +79,10 @@ function TokenizePascal(const ASource: string;
   const ASourceName: string = '';
   const AStrictStrings: Boolean = False;
   const AStopAtSemicolon: Boolean = False): TLWPTPascalTokenArray;
+{ Read the same source and report the same lexical errors, retaining
+  only the tokens the reference reader can observe. }
+function TokenizeReferences(const ASource, ASourceName: string;
+  const AInUses: Boolean): TLWPTPascalTokenArray;
 function AnalyzePascal(const ASource: string;
   const ASourceName: string = ''): TLWPTPascalDocument;
 function PascalRegionIsExecutable(const AKind: TLWPTPascalRegionKind):
@@ -193,12 +197,17 @@ begin
     [Prefix, ALine, AColumn, AMessage]);
 end;
 
-function TokenizePascal(const ASource, ASourceName: string;
-  const AStrictStrings, AStopAtSemicolon: Boolean): TLWPTPascalTokenArray;
+type
+  TLWPTTokenSelection = (tsAllTokens, tsReferences, tsUsesFragment);
+
+function ScanPascal(const ASource, ASourceName: string;
+  const AStrictStrings, AStopAtSemicolon: Boolean;
+  const ASelection: TLWPTTokenSelection): TLWPTPascalTokenArray;
 var
   Column, Index, Line, StartColumn, StartIndex, StartLine, TokenCapacity,
     TokenCount: Integer;
-  NestedComments: Boolean;
+  NestedComments, InUses: Boolean;
+  ConditionalDepth: Integer;
 
   procedure Advance;
   begin
@@ -227,6 +236,8 @@ var
   procedure AddToken(const AKind: TLWPTPascalTokenKind;
     const ANormalize: Boolean = True; const AStripEscape: Boolean = False);
   begin
+    if (ASelection <> tsAllTokens) and not InUses and (AKind <> ptDirective)
+      and not ((AKind = ptString) and (StartLine <> Line)) then Exit;
     if TokenCount = TokenCapacity then
     begin
       if TokenCapacity = 0 then TokenCapacity := 64
@@ -244,6 +255,18 @@ var
     Result[TokenCount].Length := Index - StartIndex;
     Result[TokenCount].Line := StartLine;
     Result[TokenCount].Column := StartColumn;
+    if ASelection <> tsAllTokens then
+    begin
+      { Only an unconditional semicolon closes every possible uses arm.
+        Keep the whole conditional for the reader to interpret. }
+      if AKind = ptDirective then
+      begin
+        Inc(ConditionalDepth, PascalConditionalDirectiveDelta(Result[TokenCount]));
+        if ConditionalDepth < 0 then ConditionalDepth := 0;
+      end
+      else if (ConditionalDepth = 0) and (AKind = ptSymbol)
+        and (ASource[StartIndex] = ';') then InUses := False;
+    end;
     Inc(TokenCount);
   end;
 
@@ -461,6 +484,8 @@ begin
   TokenCapacity := 0;
   TokenCount := 0;
   NestedComments := True;
+  ConditionalDepth := 0;
+  InUses := ASelection = tsUsesFragment;
   Index := 1;
   Line := 1;
   Column := 1;
@@ -518,6 +543,15 @@ begin
       if ASource[Index] = '&' then Advance;
       while (Index <= Length(ASource))
         and IsIdentifierPart(ASource[Index]) do Advance;
+      { Avoid allocating and classifying identifiers in routine bodies. }
+      if (ASelection <> tsAllTokens) and not InUses then
+      begin
+        if (Index - StartIndex <> 4) or not (ASource[StartIndex] in ['u', 'U'])
+           or not (ASource[StartIndex + 1] in ['s', 'S'])
+           or not (ASource[StartIndex + 2] in ['e', 'E'])
+           or not (ASource[StartIndex + 3] in ['s', 'S']) then Continue;
+        InUses := True;
+      end;
       Value := LowerCase(Copy(ASource, StartIndex, Index - StartIndex));
       if Value[1] = '&' then
         AddToken(ptIdentifier, True, True)
@@ -531,6 +565,20 @@ begin
     if AStopAtSemicolon and (Result[TokenCount - 1].Text = ';') then Break;
   end;
   SetLength(Result, TokenCount);
+end;
+
+function TokenizePascal(const ASource, ASourceName: string;
+  const AStrictStrings, AStopAtSemicolon: Boolean): TLWPTPascalTokenArray;
+begin
+  Result := ScanPascal(ASource, ASourceName, AStrictStrings, AStopAtSemicolon, tsAllTokens);
+end;
+
+function TokenizeReferences(const ASource, ASourceName: string;
+  const AInUses: Boolean): TLWPTPascalTokenArray;
+const
+  Selection: array[Boolean] of TLWPTTokenSelection = (tsReferences, tsUsesFragment);
+begin
+  Result := ScanPascal(ASource, ASourceName, False, False, Selection[AInUses]);
 end;
 
 type

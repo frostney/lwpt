@@ -168,7 +168,7 @@ Do **not** use `--no-verify` unless a maintainer explicitly authorises it on the
 | `LWPT_FPC_UNIT_PATHS` | Path-separator-delimited unit directories appended as `-Fu`/`-Fi` to every compile (CI uses it for non-standard FPC installs; see the prose below) | unset |
 | `LWPT_COMPILER_TIMEOUT_MS` | Positive per-process compiler timeout in milliseconds, for each compile and each capability probe | 30 minutes |
 | `LWPT_HEARTBEAT_INTERVAL_MS` | Diagnostic tuning knob: build/test heartbeat interval; values are clamped to the default ceiling | `30000` |
-| `PATH` | Keep `fpc` available for ordinary FPC builds. The bootstrap wrappers fall back to `fpc` without `instantfpc`. LWPT's version hook calls `instantfpc`. Contributors use `lefthook` for local commit checks. Git supplies health hotspots and `affected --base`. Explicit paths and `--stdin` work without Git. | system default |
+| `PATH` | Keep `fpc` available for ordinary FPC builds. The bootstrap wrappers fall back to `fpc` without `instantfpc`. The release workflow and inventory script use `instantfpc`. Contributors use `lefthook` for local commit checks. Git supplies health hotspots and `affected --base`. Explicit paths and `--stdin` work without Git. | system default |
 | `GIT_GLOB_PATHSPECS`, `GIT_ICASE_PATHSPECS` | A nonempty value for either disables the batched Git history query for hotspots. LWPT uses per-file `git log --follow` so Git can report incompatible pathspec settings. | unset |
 | `LWPT_BUILD_ENTRY` | Per-entry postbuild hook context: selected build-entry name | supplied by LWPT |
 | `LWPT_BUILD_OUTPUT` | Per-entry postbuild hook context: session-private candidate path; transform this file before publication | supplied by LWPT |

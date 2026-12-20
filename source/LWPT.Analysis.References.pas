@@ -21,6 +21,7 @@ type
   TLWPTSourceReferences = record
     Items: array of TLWPTReference;
     Uncertain: string;
+    ChangesSearchPath: Boolean;
   end;
 
 function SourceReferences(const AText, ASource: string;
@@ -231,7 +232,11 @@ begin
       or (Word = 'linkframework') or (Word = 'linklibpath')
       or (Word = 'linklib') or (Word = 'resource') or (Word = 'linkres')
       or (Word = 'l') or ((Word = 'r') and not (Info.Following in ['+', '-'])) then
+    begin
+      if (Word = 'unitpath') or (Word = 'includepath') then
+        FResult.ChangesSearchPath := True;
       Unknown('source search, link or resource directive');
+    end;
   end;
 end;
 
@@ -314,7 +319,7 @@ var
 begin
   FText := AText;
   if Copy(FText, 1, 3) = #$EF#$BB#$BF then Delete(FText, 1, 3);
-  FTokens := TokenizePascal(FText, ASource);
+  FTokens := TokenizeReferences(FText, ASource, AInUses);
   FEmitted := TStringList.Create;
   FEmitted.CaseSensitive := True;
   FEmitted.Sorted := True;

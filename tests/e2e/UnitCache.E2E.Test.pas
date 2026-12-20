@@ -39,7 +39,12 @@ type
     procedure TestInvalidation;
     procedure TestRetry;
     procedure TestShared;
+    procedure TestIndependentConsumers;
+    procedure TestPrivateAddition;
+    procedure TestRefusedPublication;
     procedure TestAdjacentUnits;
+    procedure TestSourceUnitPath;
+    procedure TestSourceIncludePath;
     procedure TestDifferentConsumers;
     procedure TestSearchInputs;
     procedure TestResponseFile;
@@ -216,6 +221,53 @@ begin
   Compilations(Log, 'Choice.pas', 2);
 end;
 
+procedure TLWPTPrivateUnits.TestSourceUnitPath;
+var
+  Log: string;
+
+  procedure CheckChoices;
+  begin
+    Expect<Boolean>(Pos('ordinary=42', Log) > 0).ToBe(True);
+    Expect<Boolean>(Pos('selected=777', Log) > 0).ToBe(True);
+    Expect<Boolean>(Pos('source changes the compiler search path', Log) > 0).ToBe(True);
+  end;
+
+begin
+  { The programs share their directory and flags. The second one adds
+    a different Provider before the ordinary search can reach src. }
+  WriteTextFile(FRoot + '/tests/extra/Provider.pas',
+    'unit Provider; interface const Get = 777; implementation end.'#10);
+  WriteTextFile(FRoot + '/tests/A.Test.pas',
+    'program Ordinary; uses Provider; begin WriteLn(''ordinary='', Get) end.'#10);
+  WriteTextFile(FRoot + '/tests/B.Test.pas',
+    'program Selected; {$UNITPATH extra} uses Provider; begin WriteLn(''selected='', Get) end.'#10);
+  Log := Invoke(['test', '--jobs=1', '--verbose', 'tests/A.Test.pas', 'tests/B.Test.pas']);
+  CheckChoices;
+  Compilations(Log, 'Provider.pas', 2);
+  Log := Invoke(['test', '--jobs=2', '--verbose', 'tests/A.Test.pas', 'tests/B.Test.pas']);
+  CheckChoices;
+  Expect<Boolean>(Pos('cache hit:', Log) > 0).ToBe(True);
+  Compilations(Log, 'Provider.pas', 1);
+end;
+
+procedure TLWPTPrivateUnits.TestSourceIncludePath;
+var
+  Log: string;
+begin
+  { The new include directory is outside the manifest's search roots.
+    A nested directive changes the meaning of an otherwise ordinary include. }
+  WriteTextFile(FRoot + '/src/main.pas', 'program Demo; {$I paths.inc} {$I selected.inc}'
+    + ' begin WriteLn(''chosen='', Choice) end.'#10);
+  WriteTextFile(FRoot + '/src/paths.inc', '{$INCLUDEPATH extra}'#10);
+  WriteTextFile(FRoot + '/extra/selected.inc', 'const Choice = 11;'#10);
+  Log := Invoke(['build', '--verbose', '--run']);
+  Expect<Boolean>(Pos('chosen=11', Log) > 0).ToBe(True);
+  WriteTextFile(FRoot + '/extra/selected.inc', 'const Choice = 33;'#10);
+  Log := Invoke(['build', '--verbose', '--run']);
+  Expect<Boolean>(Pos('chosen=33', Log) > 0).ToBe(True);
+  Expect<Boolean>(Pos('cache miss: unbounded-inputs', Log) > 0).ToBe(True);
+end;
+
 procedure TLWPTPrivateUnits.TestShared;
 var
   I: Integer;
@@ -243,6 +295,76 @@ begin
   Expect<Boolean>(Pos('retrying from empty units', Log) > 0).ToBe(True);
   Expect<Boolean>(Pos('total=54', Log) > 0).ToBe(True);
   Expect<Integer>(Pos('total=53', Log)).ToBe(0);
+end;
+
+procedure TLWPTPrivateUnits.TestIndependentConsumers;
+var
+  Name, Log: string;
+  I: Integer;
+begin
+  for I := 1 to 4 do
+  begin
+    Name := 'Side' + IntToStr(I);
+    WriteTextFile(FRoot + '/src/' + Name + '.pas', 'unit ' + Name + '; interface '
+      + 'const Extra = ' + IntToStr(I) + '; implementation end.'#10);
+    WriteTextFile(FRoot + '/src/' + Name + '.Test.pas',
+      'program Consumer; uses Provider, ' + Name + '; begin WriteLn('''
+      + Name + '='', Get + Extra) end.'#10);
+  end;
+  Log := Invoke(['test', '--jobs=4', '--verbose']);
+  Compilations(Log, 'Provider.pas', 1);
+  for I := 1 to 4 do
+  begin
+    Compilations(Log, 'Side' + IntToStr(I) + '.pas', 1);
+    Expect<Boolean>(Pos('Side' + IntToStr(I) + '=' + IntToStr(42 + I), Log) > 0).ToBe(True);
+  end;
+  Provider(50);
+  Log := Invoke(['test', '--jobs=4', '--verbose']);
+  Compilations(Log, 'Provider.pas', 1);
+  for I := 1 to 4 do
+    Expect<Boolean>(Pos('Side' + IntToStr(I) + '=' + IntToStr(50 + I), Log) > 0).ToBe(True);
+end;
+
+procedure TLWPTPrivateUnits.TestPrivateAddition;
+var
+  Log: string;
+begin
+  { Run in order. Only FPC expands the macro. The second compiler can
+    use Provider but must keep its unexpected addition to itself.
+    The third compiler therefore still needs to compile Side. }
+  WriteTextFile(FRoot + '/src/A.Test.pas',
+    'program First; uses Provider; begin WriteLn(Get) end.'#10);
+  WriteTextFile(FRoot + '/src/B.Test.pas',
+    'program Hidden; {$macro on}{$define INDIRECT:=Side} uses Provider, INDIRECT;'
+    + ' begin WriteLn(''private='', Get + Echo) end.'#10);
+  WriteTextFile(FRoot + '/src/C.Test.pas',
+    'program Later; uses Provider, Side; begin WriteLn(''later='', Get + Echo) end.'#10);
+  Log := Invoke(['test', '--jobs=1', '--verbose']);
+  Compilations(Log, 'Provider.pas', 1);
+  Compilations(Log, 'Side.pas', 2);
+  Expect<Boolean>(Pos('private=52', Log) > 0).ToBe(True);
+  Expect<Boolean>(Pos('later=52', Log) > 0).ToBe(True);
+end;
+
+procedure TLWPTPrivateUnits.TestRefusedPublication;
+const
+  Refused = 'unit cache: store skipped';
+var
+  Name: string;
+  Child: TLwptResult;
+begin
+  for Name in TStringArray.Create('A', 'B', 'C') do
+    WriteTextFile(FRoot + '/src/' + Name + '.Test.pas', 'program Consumer;' + ProgramBody);
+  Child := RunLwpt(['test', '--jobs=3', '--verbose'], FRoot,
+    [UpperCase(FTool) + '_CACHE_DIR=' + FCache, UpperCase(FTool) + '_CACHE_MAX_BYTES=0']);
+  if Child.ExitCode <> 0 then Fail(Child.Stdout + Child.Stderr);
+  { Only the first producer tries to publish. Every worker must still
+    compile the missing unit and run its program. }
+  Compilations(Child.Stdout, 'Provider.pas', 3);
+  Expect<Integer>(Length(Child.Stdout)
+    - Length(StringReplace(Child.Stdout, Refused, '', [rfReplaceAll]))).ToBe(Length(Refused));
+  Expect<Integer>(Length(Child.Stdout)
+    - Length(StringReplace(Child.Stdout, 'total=52', '', [rfReplaceAll]))).ToBe(3 * Length('total=52'));
 end;
 
 procedure TLWPTPrivateUnits.TestDifferentConsumers;
@@ -626,6 +748,9 @@ begin
   Test('same-time implementation edits and interface edits recompile different units', TestEdits);
   Test('includes, profiles, clean builds and cache bypasses start from empty units', TestInvalidation);
   Test('a warm internal error retries once and a failed attempt cannot publish units', TestRetry);
+  Test('each consumer sees a shared edit and its own private units', TestIndependentConsumers);
+  Test('a hidden unit stays private until a producer compiles it', TestPrivateAddition);
+  Test('a refused unit set releases the remaining workers to compile privately', TestRefusedPublication);
   Test('different programs refresh a changed interface and a shared include once', TestDifferentConsumers);
   Test('expanded search order is part of unit identity', TestSearchInputs);
   Test('only active or uncertain response options force a rebuild', TestResponseFile);
@@ -640,6 +765,8 @@ begin
   Test('a namespace search extends the unit set once', TestNamespace);
   Test('a session configuration retains its logical identity', TestRunConfiguration);
   Test('the implicit search directory distinguishes adjacent units', TestAdjacentUnits);
+  Test('a source unit path cannot import a sibling program''s units', TestSourceUnitPath);
+  Test('an include can change the compiler search path', TestSourceIncludePath);
   Test('parallel programs compile the shared edit once and run every program', TestShared);
 end;
 

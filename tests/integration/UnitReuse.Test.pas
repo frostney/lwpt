@@ -54,6 +54,7 @@ type
     procedure EndTrial;
   public
     procedure SetupTests; override;
+    procedure TestRepeatedImports;
     procedure TestPreservedTime;
     procedure TestIdentity;
     procedure TestIncomplete;
@@ -205,6 +206,20 @@ begin
     Result := False;
   finally
     Lines.Free;
+  end;
+end;
+
+procedure TLWPTUnitReuse.TestRepeatedImports;
+begin
+  BeginTrial;
+  try
+    WriteTextFile('src/Independent.pas',
+      'unit Independent; interface uses ClockValue; implementation end.');
+    Discover;
+    Expect<Integer>(FGraph.UnitLookupsForTesting).ToBe(3);
+    Expect<Integer>(Length(FGraph.Edges)).ToBe(4);
+  finally
+    EndTrial;
   end;
 end;
 
@@ -450,6 +465,7 @@ end;
 
 procedure TLWPTUnitReuse.SetupTests;
 begin
+  Test('repeated imports share a lookup and keep both edges', TestRepeatedImports);
   Test('preserved times invalidate direct, include and transitive readers', TestPreservedTime);
   Test('identity, uncertainty, clean and cache bypasses', TestIdentity);
   Test('private copies, corruption and missing objects', TestIncomplete);

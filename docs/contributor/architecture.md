@@ -125,7 +125,7 @@ Sections currently supported:
 | `[workspaces]` | `include` / `exclude` glob arrays for monorepo workspace auto-discovery (each matched dir with its own `lwpt.toml` is installed as a validated local snapshot) |
 | `[preinstall]` / `[postinstall]` / `[prebuild]` / `[postbuild]` / `[pretest]` / `[posttest]` | Root lifecycle hooks per [ADR-0011](../adr/0011-build-lifecycle-hooks.md); each entry is a direct `command` plus ordered `args`, with optional shared literal/glob `inputs` / `output` staleness gating. Plus per-`[build]`-entry inline `prebuild` / `postbuild`. |
 | Any other top-level section with a `command` field | A user-declared run task callable via `lwpt run <name>` per [ADR-0013](../adr/0013-run-subcommand-and-build-rename.md) |
-| `[version]` | optional version-baking: writes a generated `.inc` with `<prefix>_VERSION` + `<prefix>_BUILD_DATE` |
+| `[version]` | generated `.inc` with `<prefix>_VERSION` and `<prefix>_BUILD_DATE`, or just the declaration for the version with `constant-only = true` |
 | `[lwpt]` | toolkit-state overrides (`modules-dir`, `archives-dir`, `tmp-dir`, `sessions-dir`, `cfg-file`). Defaults match the constants in `LWPT.Core`; `sessions-dir` is overridden by `LWPT_SESSION_DIR` |
 | `[format]` | `group-uses` and `sort-uses` control [unit ordering](./code-style.md#uses-clauses). `include = [...]` adds format-scope globs; `exclude = [...]` subtracts them. Toolkit state (root `.lwpt/**`, redirected toolkit paths, and only the project-owned namespace below a shared `sessions-dir` base) is excluded by default unless an explicit include matches it (ADR-0028). Workspace packages are formatted by the root only because its `[format].include` lists them; the root leaves one out through its own `[format].exclude`. `lwpt format` run inside a package uses that package's manifest |
 | `[test]` | test runner and compiler policy: `bail` (a non-negative failure count; `0`, the default, runs the full queue; `--bail` overrides it) and root-only ordered `flags` passed to every test-program compile. See [`testing.md`](./testing.md). |
@@ -257,6 +257,8 @@ installs are not supported.
   known dependency archive hashes are separate key domains. Waiters report the
   object and elapsed wait, verified publication remains atomic, different keys
   proceed independently, and owner death releases the guard for takeover.
+  The worker budget and producer leases use `LWPT.Heartbeat`. Closing the
+  owner wakes and joins its heartbeat before releasing the guard.
   Heartbeat age is diagnostic rather than authority, preserving a healthy
   long-running producer.
 - **Cache trust:** `LWPT.CacheTrust` decides whether the shared cache root may

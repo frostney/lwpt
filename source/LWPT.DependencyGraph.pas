@@ -38,11 +38,17 @@ type
       search roots. A later save can repair a previously failed lookup. }
     Candidates: TStringArray;
     ExplicitPath: Boolean;
+    { An ordinary .p lookup depends on the compiler mode. A selected
+      platform variant has an explicit forwarding file instead. }
+    ModeSpecificUnit: Boolean;
   end;
   TLWPTDependencyGraph = record
+    {$IFDEF INSTALL_TESTING}
+    UnitLookupsForTesting: Integer;
+    {$ENDIF}
     Inputs: TLWPTDependencyInputs;
     Files, Uncertainties: TStringArray;
-    TraceFailed, Aliases: Boolean;
+    TraceFailed, Aliases, ChangesSearchPath: Boolean;
     Edges: array of TLWPTDependencyEdge;
   end;
   TLWPTDependencyGraphs = array of TLWPTDependencyGraph;
@@ -90,7 +96,7 @@ type
   TLWPTDependencyTrace = class
   private
     FIndex: TLWPTDependencyIndex;
-    FFiles, FVisited, FWarnings: TStringList;
+    FFiles, FVisited, FWarnings, FUnitEdges: TStringList;
     FUnits, FIncludes: LWPT.Core.TStringArray;
     FQueue: array of TLWPTDependencyVisit;
     FCount, FEdges, FCurrent: Integer;
@@ -267,10 +273,12 @@ begin
   FFiles := SortedNames;
   FVisited := SortedNames;
   FWarnings := SortedNames;
+  FUnitEdges := SortedNames;
 end;
 
 destructor TLWPTDependencyTrace.Destroy;
 begin
+  FUnitEdges.Free;
   FWarnings.Free;
   FVisited.Free;
   FFiles.Free;
@@ -358,6 +366,9 @@ var
   View: ^TLWPTUnitView;
   Paths: LWPT.Core.TStringArray;
 begin
+  {$IFDEF INSTALL_TESTING}
+  Inc(FGraph.UnitLookupsForTesting);
+  {$ENDIF}
   Name := AEdge.Reference.Name;
   for Directory in FUnits do
   begin
@@ -404,7 +415,7 @@ begin
       Result := Find(AEdge, Directory, Name + Ext);
       if Result <> '' then
       begin
-        if Ext = '.p' then Warn(AEdge.Source + ': mode-specific .p unit');
+        AEdge.ModeSpecificUnit := Ext = '.p';
         Exit;
       end;
     end;
@@ -448,6 +459,7 @@ procedure TLWPTDependencyTrace.Follow(const AFrom: string; const ARef: TLWPTRefe
 var
   Edge: TLWPTDependencyEdge;
   Full: string;
+  I: Integer;
 begin
   if not IsWellFormedTreePath(ARef.Name) or ((ARef.ExplicitPath <> '')
     and not IsWellFormedTreePath(ARef.ExplicitPath)) then
@@ -455,18 +467,36 @@ begin
     Warn(FIndex.Display(AFrom) + ': invalid reference spelling');
     Exit;
   end;
-  Edge := Default(TLWPTDependencyEdge);
-  Edge.Source := FIndex.Display(AFrom);
-  Edge.Reference := ARef;
-  if ARef.Kind = rkUnit then Full := FindUnit(Edge)
-  else Full := FindInclude(Edge, AFrom);
-  if Full <> '' then
+  { A bare unit name has the same search order throughout this entry.
+    Keep every importing edge, including its own spelling and line. An
+    include starts beside its caller and an explicit path can differ. }
+  if (ARef.Kind = rkUnit) and (ARef.ExplicitPath = '') and FUnitEdges.Find(ARef.Name, I) then
   begin
-    Edge.Resolved := FIndex.Display(Full);
-    Enqueue(Full, ARef.InUses, ARef.Kind = rkInclude);
+    Edge := FGraph.Edges[PtrInt(FUnitEdges.Objects[I])];
+    Edge.Source := FIndex.Display(AFrom);
+    Edge.Reference := ARef;
   end
-  else if ARef.Kind = rkInclude then
-    Warn(Edge.Source + ': unresolved include "' + ARef.Name + '"');
+  else
+  begin
+    Edge := Default(TLWPTDependencyEdge);
+    Edge.Source := FIndex.Display(AFrom);
+    Edge.Reference := ARef;
+    if ARef.Kind = rkUnit then
+    begin
+      Full := FindUnit(Edge);
+      if ARef.ExplicitPath = '' then FUnitEdges.AddObject(ARef.Name, TObject(PtrInt(FEdges)));
+    end
+    else Full := FindInclude(Edge, AFrom);
+    if Full <> '' then
+    begin
+      Edge.Resolved := FIndex.Display(Full);
+      Enqueue(Full, ARef.InUses, ARef.Kind = rkInclude);
+    end
+    else if ARef.Kind = rkInclude then
+      Warn(Edge.Source + ': unresolved include "' + ARef.Name + '"');
+  end;
+  if Edge.ModeSpecificUnit then
+    Warn(Edge.Source + ': mode-specific .p unit');
   if FEdges = Length(FGraph.Edges) then SetLength(FGraph.Edges, 16 + FEdges * 2);
   FGraph.Edges[FEdges] := Edge;
   Inc(FEdges);
@@ -487,6 +517,7 @@ begin
       Exit;
     end;
   end;
+  if Refs.ChangesSearchPath then FGraph.ChangesSearchPath := True;
   if Refs.Uncertain <> '' then
     Warn(DependencyPath(AVisit.Path) + ': ' + Refs.Uncertain);
   for Ref in Refs.Items do Follow(AVisit.Path, Ref);
