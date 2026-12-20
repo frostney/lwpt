@@ -434,8 +434,9 @@ lwpt-testing = { source = "source/lwpt.pas",
 
 The `lwpt-testing` entry compiles the test-seam binary
 ([ADR-0044](../adr/0044-test-seams-only-in-test-builds.md)); the manifest's
-`[prebuild]` hook stamps `source/Version.inc` and its `[pretest]` hook
-rebuilds `lwpt-testing` before test execution. Listing skips both hooks.
+[`[version]` settings](#generate-a-version-include) generate
+`source/Version.inc`. The `[pretest]` hook rebuilds `lwpt-testing` before
+test execution. Listing generates no files and runs no hooks.
 
 `./build/lwpt build` first probes and validates the requested target, then the
 FPC driver produces:
@@ -544,6 +545,10 @@ compiler can require a fresh set.
 
 Test programs that use the default FPC executable, the same compiler
 options and the same implicit source directory can share this work.
+One compiler extends the set. Programs waiting for the same missing
+unit can use that compiler's work, while
+[independent programs can compile together](../adr/0069-scheduling-private-unit-reuse.md).
+A unit compiled only in a private copy may compile again on the next edit.
 A configured compiler command might change flags based on the program
 name, so each of its test programs keeps a separate unit set. Each compiler still owns a private copy and each
 selected test still runs. An internal compiler error after restoration gets
@@ -816,10 +821,29 @@ sessions only after their OS-held owner guard is absent; malformed state fails
 closed while its guard remains held. Reusable artifacts remain separate from
 session ownership and are admitted only after successful publication.
 
-`[version]` include files are staged beside their destination and generated
-through true same-filesystem replacement before fingerprinting, so concurrent
-builds never expose a missing or partially rewritten
-compiler input.
+## Generate a version include
+
+To use your package version inside an existing Pascal `const` section,
+add this to the manifest and put `{$I Version.inc}` inside that section.
+
+```toml
+[version]
+output = "source/Version.inc"
+prefix = "APP"
+constant-only = true
+```
+
+For version `1.2.3` the include declares `APP_VERSION = '1.2.3';`.
+It contains no `const` keyword or build date. LWPT itself uses this mode
+to avoid compiling a separate generator when the version is unchanged.
+
+Leave out `constant-only` or set it to `false` to start a new `const`
+section that also declares `APP_BUILD_DATE` as the local date in
+`yyyy-mm-dd` format. The default prefix is `BAKED`.
+
+The generator runs before LWPT fingerprints the compiler inputs. It
+leaves matching content untouched and stages updates beside the include
+for atomic replacement, so concurrent builds see a complete file.
 
 ## Cross-compile
 

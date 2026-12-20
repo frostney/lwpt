@@ -72,6 +72,7 @@ type
   TLWPTVersionIncludeTests = class(TTestSuite)
   public
     procedure SetupTests; override;
+    procedure TestConstantOnlyInclude;
     procedure TestConcurrentGenerationNeverAborts;
     procedure TestGenerationStagesOnlyUnderTheLock;
   end;
@@ -375,6 +376,25 @@ begin
     + 'output = "source/Version.Generated.inc"'#10);
 end;
 
+procedure TLWPTVersionIncludeTests.TestConstantOnlyInclude;
+var
+  Manifest: TManifest;
+  Project, Include: string;
+begin
+  Project := WriteVersionProject('version-constant-only');
+  try
+    WriteTextFile(Project + '/lwpt.toml', ReadBinaryFile(Project + '/lwpt.toml')
+      + 'prefix = "APP"'#10 + 'constant-only = true'#10);
+    Manifest := LoadManifest(Project + '/lwpt.toml');
+    GenerateVersionInclude(Project, Manifest);
+    Include := ReadBinaryFile(Project + '/source/Version.Generated.inc');
+    Expect<string>(Include).ToBe('{ Auto-generated. Do not hand-edit. }'
+      + LineEnding + '  APP_VERSION = ''1.2.3'';' + LineEnding);
+  finally
+    RecursiveDelete(Project);
+  end;
+end;
+
 procedure TLWPTVersionIncludeTests.TestConcurrentGenerationNeverAborts;
 var
   EndDate, Include, Project, StartDate: string;
@@ -475,6 +495,8 @@ end;
 
 procedure TLWPTVersionIncludeTests.SetupTests;
 begin
+  Test('constant-only emits one declaration without a build date',
+    TestConstantOnlyInclude);
   Test('concurrent version-include generation never aborts',
     TestConcurrentGenerationNeverAborts);
   Test('version-include staging waits for the coordination lock',

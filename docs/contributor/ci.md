@@ -489,14 +489,26 @@ Crucially, this is **not** a blanket "ignore e2e failures". An install that *con
 
 ## Release version stamping
 
-`lwpt --version` reports `PROGRAM_VERSION`, a compile-time constant generated into `source/Version.inc` by `scripts/stamp-version.pas`. The value depends on *how* the binary was built:
+The binary prints `PROGRAM_VERSION` from `source/Version.inc`.
 
-- **Dev / local builds** (`./bootstrap.sh`, `lwpt build`): the constant is sourced from `[package].version` in `lwpt.toml`. `Version.Test.pas`'s drift guard asserts `lwpt --version` matches the manifest for these. There is no way for a locally-built binary to disagree with the manifest.
-- **Release builds** (`release.yml`, tag push): the build step exports `LWPT_VERSION_OVERRIDE=<tag-without-v>` and re-runs `stamp-version.pas` before the cross-FPC compile, so the released binary reports **the git tag**. A 0.1.0-rc.3 release reports `lwpt 0.1.0-rc.3`.
+- A local build reads `[package].version` from `lwpt.toml`. The bootstrap
+  writes the declaration before the CLI exists. Then `lwpt build` uses
+  [the native version generator](../user/build-system.md#generate-a-version-include).
+  Both emit the same bytes. The generator takes the build coordination
+  lock and leaves matching content alone, even when a checkout gives the
+  manifest and the include the same timestamp.
+- The release workflow calls FPC directly. It sets `LWPT_VERSION_OVERRIDE`
+  to the tag without the leading `v` and runs `scripts/stamp-version.pas`
+  first. For example, tag `v0.1.0-rc.3` produces `lwpt 0.1.0-rc.3`. Without
+  an override the script emits the same declaration as the bootstrap.
 
-Concurrent self-builds can run the hook at the same moment while another build compiles against `Version.inc`, so the script never rewrites the file in place ([#361](https://github.com/frostney/lwpt/issues/361)). When the file already holds exactly the text it would write, the script leaves it untouched, modification time included. Otherwise it writes a uniquely named, exclusively created temporary file in the project's own `.lwpt/tmp/` (beside `lwpt.toml`, created when missing) and replaces the destination atomically: `rename(2)` on Unix, `MoveFileExW` with `MOVEFILE_REPLACE_EXISTING` and `MOVEFILE_WRITE_THROUGH` on Windows, where a destination held open is retried up to 40 times with configured sleeps totalling 3,555 ms; exhausting the attempts fails the run unless the destination already holds the expected text. Staging outside `source/` keeps the transient file out of the tree builds fingerprint. The script does not read an `[lwpt] tmp-dir` override: its naive manifest scan cannot parse TOML faithfully, and a misread path could point outside the project. There is no other staging place. When `.lwpt/tmp/` cannot be created or written, or the rename crosses file systems (`EXDEV`, `ERROR_NOT_SAME_DEVICE`), the run fails with a message naming the path and leaves `Version.inc` as it was. A temporary file removed under the script, as `lwpt install` does when it wipes `.lwpt/tmp/`, is written again, at most three times in all. A failed replacement whose destination already holds the expected text counts as success. Every temporary file that is not published is deleted, and one that cannot be deleted is reported on stderr. The bytes are unchanged: each line ends with the platform line ending. Because an unchanged file keeps its old modification time, a manifest edit that leaves the version alone makes the staleness-gated hook run again on later builds, each time as a no-op. `tests/integration/StampVersion.Test.pas` covers concurrent runs, an end-to-end smoke of concurrent `lwpt build` runs using the hook, and the failure paths.
-
-This split keeps the tag, the archive name, and the binary's self-report consistent for anything a user downloads, while leaving local builds pinned to the manifest version (the dev/unreleased number). Release PRs still bump `[package].version` so local builds, `CHANGELOG.md`, and the eventual release tag move together, but the tag remains the source of truth for published binaries. The rationale and rejected alternatives live in [ADR-0026](../adr/0026-release-version-stamp-from-tag.md).
+The standalone script uses a unique file in `.lwpt/tmp/` and replaces
+the destination atomically ([#361](https://github.com/frostney/lwpt/issues/361)).
+A failed replacement leaves the previous include intact. The script
+honors no project overrides for its temporary directory because it runs
+before it can depend on the manifest parser. `StampVersion.Test.pas`
+covers concurrent writers and failure paths. `Version.Test.pas` compares
+the local binary with the manifest.
 
 Three independent layers keep the tag, archive name, and binary self-report in agreement — each catches what the others can't:
 

@@ -85,6 +85,7 @@ implementation
 
 uses
   DateUtils,
+  LWPT.Heartbeat,
   {$IFDEF UNIX}
   BaseUnix,
   Unix
@@ -133,17 +134,6 @@ type
     class function TryCreate(const APath: string;
       out AGuard: TLWPTProducerGuard): Boolean;
     destructor Destroy; override;
-  end;
-
-  TLWPTProducerHeartbeat = class(TThread)
-  private
-    FOwner: TLWPTProducerLease;
-    FIntervalMilliseconds: Integer;
-  protected
-    procedure Execute; override;
-  public
-    constructor Create(AOwner: TLWPTProducerLease;
-      AIntervalMilliseconds: Integer);
   end;
 
 var
@@ -353,37 +343,6 @@ begin
   if FRegistered then UnregisterLocalGuard(FPath);
   FRegistered := False;
   inherited Destroy;
-end;
-
-constructor TLWPTProducerHeartbeat.Create(AOwner: TLWPTProducerLease;
-  AIntervalMilliseconds: Integer);
-begin
-  FOwner := AOwner;
-  FIntervalMilliseconds := AIntervalMilliseconds;
-  FreeOnTerminate := False;
-  inherited Create(True);
-end;
-
-procedure TLWPTProducerHeartbeat.Execute;
-var
-  Waited: Integer;
-begin
-  while not Terminated do
-  begin
-    Waited := 0;
-    while (not Terminated) and (Waited < FIntervalMilliseconds) do
-    begin
-      Sleep(100);
-      Inc(Waited, 100);
-    end;
-    if Terminated then Break;
-    try
-      FOwner.TouchHeartbeat;
-    except
-      { Heartbeat metadata is diagnostic. A transient write failure cannot
-        surrender the OS-held ownership guard. }
-    end;
-  end;
 end;
 
 function ProducerLeaseRoot(const ACacheRoot: string): string;
@@ -648,8 +607,7 @@ begin
     Result.WriteState(Result.FStartedAt);
     Interval := (StaleSeconds * 1000) div 3;
     if Interval < 1000 then Interval := 1000;
-    Result.FHeartbeat := TLWPTProducerHeartbeat.Create(Result, Interval);
-    Result.FHeartbeat.Start;
+    Result.FHeartbeat := TLWPTHeartbeat.Create(Interval, Result.TouchHeartbeat);
   except
     Result.Free;
     Result := nil;
@@ -789,13 +747,7 @@ begin
   end
   else
     FClosed := True;
-  if FHeartbeat <> nil then
-  begin
-    FHeartbeat.Terminate;
-    FHeartbeat.WaitFor;
-    FHeartbeat.Free;
-    FHeartbeat := nil;
-  end;
+  FreeAndNil(FHeartbeat);
   if FRoot <> '' then
     SysUtils.DeleteFile(IncludeTrailingPathDelimiter(FRoot) + STATE_FILE);
   FGuard.Free;

@@ -514,6 +514,35 @@ begin
   FStarted := True;
 end;
 
+{ A compiler writing its file trace can fill the pipe between two polls.
+  Wake on either stream without extending the cancellation poll interval. }
+procedure WaitForOutput(const AProcess: TProcess; const ASeparateError: Boolean);
+{$IFDEF UNIX}
+var
+  Descriptors: array[0..1] of TPollFd;
+  Count, Ready, I: Integer;
+{$ENDIF}
+begin
+  {$IFDEF UNIX}
+  Descriptors[0].fd := AProcess.Output.Handle;
+  Descriptors[0].events := POLLIN;
+  Count := 1;
+  if ASeparateError then
+  begin
+    Descriptors[1].fd := AProcess.Stderr.Handle;
+    Descriptors[1].events := POLLIN;
+    Inc(Count);
+  end;
+  Ready := fpPoll(@Descriptors[0], Count, PROCESS_RUNNER_POLL_MILLISECONDS);
+  if Ready = 0 then Exit;
+  if Ready > 0 then
+    for I := 0 to Count - 1 do
+      if (Descriptors[I].revents and POLLIN) <> 0 then Exit;
+  { A child may close a stream before it exits. Avoid spinning on HUP. }
+  {$ENDIF}
+  Sleep(PROCESS_RUNNER_POLL_MILLISECONDS);
+end;
+
 function DrainPipe(const APipe: TInputPipeStream; var AOutput: string;
   const AMaximumBytes: QWord; var AExceeded: Boolean;
   const AOnOutputChunk: TLWPTProcessOutputHandler;
@@ -760,7 +789,7 @@ begin
         end;
         { Only idle polls need a delay. Recheck both pipes and deadlines
           between bounded reads even if the child is continuously writing. }
-        if not ReadOutput then Sleep(PROCESS_RUNNER_POLL_MILLISECONDS);
+        if not ReadOutput then WaitForOutput(FProcess, AOptions.SeparateStandardError);
       end;
       if TimedOut or (FailureMessage <> '') then
       begin

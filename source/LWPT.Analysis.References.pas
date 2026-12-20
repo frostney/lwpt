@@ -314,7 +314,7 @@ var
 begin
   FText := AText;
   if Copy(FText, 1, 3) = #$EF#$BB#$BF then Delete(FText, 1, 3);
-  FTokens := TokenizePascal(FText, ASource);
+  FTokens := TokenizeReferences(FText, ASource, AInUses);
   FEmitted := TStringList.Create;
   FEmitted.CaseSensitive := True;
   FEmitted.Sorted := True;

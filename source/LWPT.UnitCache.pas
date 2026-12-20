@@ -21,6 +21,9 @@ const
   UnitTraceOption = '-vt';
 
 type
+  TLWPTUnitTurn = (utWait, utProduce, utPrivate);
+  TLWPTUnitTurns = array of TLWPTUnitTurn;
+
   TLWPTUnitCandidate = record
     Fingerprint, Bundle: string;
   end;
@@ -72,6 +75,10 @@ type
     property Diagnostic: string read FDiagnostic;
   end;
 
+{ Plan the next compiles in one compatible group. A private compiler
+  reads the verified set but never replaces it. }
+function PlanUnitCompiles(const AAvailable: TStrings;
+  const ARequired: array of TStringArray): TLWPTUnitTurns;
 procedure StoreUnitCandidate(const ACache: TLWPTBuildCache; const ACandidate: TLWPTUnitCandidate);
 
 implementation
@@ -91,19 +98,32 @@ const
   MaxUnits = 500;
 
 type
-  TLWPTUnitGroup = class
+  TLWPTUnitWaiter = class
   public
-    Lock: TRTLCriticalSection;
-    Available: TStringList;
+    Required: TStringArray;
+    Wake: PRTLEvent;
+    Turn: TLWPTUnitTurn;
+  end;
+
+  TLWPTUnitGroup = class
+  private
+    FLock: TRTLCriticalSection;
+    FPending: TList;
+    FBusy: Boolean; { Access only under FLock. }
     function Covers(const ARequired: TStringArray): Boolean;
+  public
+    Available: TStringList;
     constructor Create;
     destructor Destroy; override;
+    function Acquire(const ARequired: TStringArray): Boolean;
+    procedure Release;
   end;
 
 constructor TLWPTUnitGroup.Create;
 begin
   inherited Create;
-  InitCriticalSection(Lock);
+  InitCriticalSection(FLock);
+  FPending := TList.Create;
   Available := TStringList.Create;
   Available.CaseSensitive := True;
   Available.Sorted := True;
@@ -113,7 +133,8 @@ end;
 destructor TLWPTUnitGroup.Destroy;
 begin
   Available.Free;
-  DoneCriticalSection(Lock);
+  FPending.Free;
+  DoneCriticalSection(FLock);
   inherited Destroy;
 end;
 
@@ -125,6 +146,112 @@ begin
   for Entry in ARequired do
     if Available.IndexOf(Entry) < 0 then Exit(False);
   Result := True;
+end;
+
+{ The first producer starts immediately. Only that worker updates
+  Available until it hands the group back. The lock protects the queue
+  without spanning a compiler process. }
+function TLWPTUnitGroup.Acquire(const ARequired: TStringArray): Boolean;
+var
+  Waiter: TLWPTUnitWaiter;
+begin
+  Waiter := nil;
+  try
+    EnterCriticalSection(FLock);
+    try
+      if not FBusy then
+      begin
+        FBusy := not Covers(ARequired);
+        Exit(FBusy);
+      end;
+      Waiter := TLWPTUnitWaiter.Create;
+      Waiter.Required := ARequired;
+      Waiter.Wake := RTLEventCreate;
+      FPending.Add(Waiter);
+    finally
+      LeaveCriticalSection(FLock);
+    end;
+    RTLEventWaitFor(Waiter.Wake);
+    Result := Waiter.Turn = utProduce;
+  finally
+    if (Waiter <> nil) and (Waiter.Wake <> nil) then RTLEventDestroy(Waiter.Wake);
+    Waiter.Free;
+  end;
+end;
+
+function PlanUnitCompiles(const AAvailable: TStrings;
+  const ARequired: array of TStringArray): TLWPTUnitTurns;
+var
+  Seen: TStringList;
+  I, J, Producer, Missing, Widest: Integer;
+  Entry: string;
+begin
+  Result := nil;
+  SetLength(Result, Length(ARequired));
+  Producer := -1;
+  Widest := -1;
+  Seen := TStringList.Create;
+  try
+    Seen.CaseSensitive := True;
+    Seen.Sorted := True;
+    for I := 0 to High(ARequired) do
+    begin
+      Missing := 0;
+      if (Length(ARequired[I]) > 0) and (AAvailable.Count > 0) then Result[I] := utPrivate;
+      for Entry in ARequired[I] do
+      begin
+        if AAvailable.IndexOf(Entry) >= 0 then Continue;
+        Inc(Missing);
+        { If two programs need the same missing unit, neither can run
+          privately yet. One producer should compile it for both. }
+        if Seen.Find(Entry, J) then
+        begin
+          Result[I] := utWait;
+          Result[PtrInt(Seen.Objects[J])] := utWait;
+        end
+        else Seen.AddObject(Entry, TObject(PtrInt(I)));
+      end;
+      { Grow the common set with the widest outstanding program first.
+        Ties keep arrival order. Unknown needs still get a turn. }
+      if ((Result[I] = utWait) or (Missing > 0)) and (Missing > Widest) then
+      begin
+        Producer := I;
+        Widest := Missing;
+      end;
+    end;
+    if Producer >= 0 then Result[Producer] := utProduce;
+  finally
+    Seen.Free;
+  end;
+end;
+
+procedure TLWPTUnitGroup.Release;
+var
+  Required: array of TStringArray;
+  Turns: TLWPTUnitTurns;
+  Waiter: TLWPTUnitWaiter;
+  I: Integer;
+begin
+  EnterCriticalSection(FLock);
+  try
+    FBusy := False;
+    if FPending.Count = 0 then Exit;
+    SetLength(Required, FPending.Count);
+    for I := 0 to FPending.Count - 1 do Required[I] := TLWPTUnitWaiter(FPending[I]).Required;
+    Turns := PlanUnitCompiles(Available, Required);
+    for I := FPending.Count - 1 downto 0 do
+    begin
+      if Turns[I] = utWait then Continue;
+      Waiter := TLWPTUnitWaiter(FPending[I]);
+      FPending.Delete(I);
+      Waiter.Turn := Turns[I];
+      if Waiter.Turn = utProduce then FBusy := True;
+      { The worker owns its event and can free it as soon as it wakes. }
+      RTLEventSetEvent(Waiter.Wake);
+    end;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
 end;
 
 constructor TLWPTUnitPool.Create;
@@ -159,7 +286,7 @@ end;
 procedure TLWPTUnitRun.ReleaseGroup;
 begin
   if FGroup = nil then Exit;
-  LeaveCriticalSection(TLWPTUnitGroup(FGroup).Lock);
+  TLWPTUnitGroup(FGroup).Release;
   FGroup := nil;
 end;
 
@@ -458,11 +585,7 @@ begin
     if APool <> nil then
     begin
       Group := TLWPTUnitGroup(APool.Group(FContext));
-      EnterCriticalSection(Group.Lock);
-      FGroup := Group;
-      { Once a producer has covered the program, workers can independently
-        verify and materialize their bundles in parallel. }
-      if Group.Covers(Required) then ReleaseGroup;
+      if Group.Acquire(Required) then FGroup := Group;
     end;
     try
       FRestored := Load(ACache);
@@ -477,13 +600,13 @@ begin
       FExternal.Clear;
       FNames.Clear;
     end;
-    FTrace := True;
+    { A private follower can compile any additional units but must
+      never replace the producer's set. }
+    FTrace := (APool = nil) or (FGroup <> nil);
     if FRestored > 0 then
     begin
       FDiagnostic := 'unit cache: restored ' + IntToStr(FRestored)
         + IfThen(FRestored = 1, ' private unit', ' private units') + LineEnding;
-      { A covered follower never replaces its producer's set. }
-      if (APool <> nil) and (FGroup = nil) and not FChanged then FTrace := False;
     end;
   except
     on E: Exception do

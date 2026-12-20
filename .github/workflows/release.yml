@@ -88,9 +88,8 @@ jobs:
           # Stamp the release version FROM THE TAG so the binary's
           # `lwpt --version` matches the release it ships in (e.g. a
           # 0.1.0-rc.3 release reports `lwpt 0.1.0-rc.3`). release.yml
-          # compiles the cross-FPC directly — it does NOT go through
-          # `lwpt build`, so the [prebuild] stamp-version hook never
-          # fires here; we regenerate Version.inc explicitly. A manual
+          # invokes FPC directly, so [version] does not run here.
+          # Generate Version.inc with the tag explicitly. A manual
           # invocation without a tag keeps the committed (manifest)
           # version. See docs/contributor/ci.md "Release version stamping".
           echo "=== Stamping release version from tag ${GITHUB_REF_NAME} ==="

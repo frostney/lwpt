@@ -14,6 +14,7 @@ type
   public
     procedure SetupTests; override;
     procedure Sections;
+    procedure ConditionalTerminators;
     procedure Includes;
     procedure Branches;
     procedure Defines;
@@ -23,6 +24,28 @@ type
     procedure ByteOrderMark;
     procedure IndependentGuards;
   end;
+
+procedure TLWPTReferenceTests.ConditionalTerminators;
+var
+  Refs: TLWPTSourceReferences;
+begin
+  { A semicolon in the other branch does not close the selected list.
+    Keep a later include even after skipping unrelated routine tokens. }
+  Refs := SourceReferences('unit Demo; interface'#10
+    + '{$ifdef TARGET}UsEs Active{$else}const Value = 1;{$endif}'#10
+    + ', Next in ''../src/Next.pas'';'#10
+    + 'implementation procedure Run; begin &uses := 0; {$i ../body.inc} end; end.',
+    'demo.pas', ['TARGET'], False);
+  Expect<Integer>(Length(Refs.Items)).ToBe(3);
+  Expect<string>(Refs.Items[0].Name).ToBe('Active');
+  Expect<string>(Refs.Items[1].ExplicitPath).ToBe('../src/Next.pas');
+  Expect<Integer>(Refs.Items[1].Line).ToBe(3);
+  Expect<string>(Refs.Items[2].Name).ToBe('../body.inc');
+  Expect<Integer>(Refs.Items[2].Line).ToBe(4);
+  Expect<string>(Refs.Uncertain).ToBe('');
+  Refs := SourceReferences('const S = ''line'#10'break'';', 'demo.pas', nil, False);
+  Expect<Boolean>(Pos('line break', Refs.Uncertain) > 0).ToBe(True);
+end;
 
 procedure TLWPTReferenceTests.Sections;
 var
@@ -183,6 +206,7 @@ end;
 
 procedure TLWPTReferenceTests.SetupTests;
 begin
+  Test('keep conditional terminators, explicit paths and body includes', ConditionalTerminators);
   Test('retain alternative dotted names through conditionals', DottedNames);
   Test('read UTF-8 programs and flag open include boundaries', ByteOrderMark);
   Test('carry pending explicit paths through conditional arms', GuardedFiles);

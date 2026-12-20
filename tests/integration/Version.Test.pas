@@ -2,7 +2,7 @@
   aliases (--version / -v / version) all produce the same string.
 
   The version string is derived at compile time from lwpt.toml's
-  [package].version field via the stamp-version [prebuild] hook +
+  [package].version field via [version] and
   Version.inc. This test verifies:
 
     1. --version produces "lwpt <version>" with a trailing newline.
@@ -12,8 +12,7 @@
        project's own lwpt.toml — the drift guard that earlier waves
        relied on a self-test to catch. Since the build pipeline IS
        the deriver (compile-time include), the test would catch any
-       regression that breaks the include or the [prebuild] hook
-       wiring. }
+       regression that breaks the include or its manifest settings. }
 
 program Version.Test;
 

@@ -37,6 +37,7 @@ uses
   LWPT.ObjectStore,
   LWPT.ProcessTree,
   LWPT.ProgressReporter,
+  LWPT.UnitCache,
   LWPT.WorkerBudget;
 
 const
@@ -206,6 +207,7 @@ type
     procedure TestPreparedCacheFailureReportsSourceDecisions;
     procedure TestJobsOneRunsInSourceOrder;
     procedure TestPriorityOrder;
+    procedure TestUnitCompiles;
     procedure TestPriorityBail;
     procedure TestBailZeroOverridesManifestAndRunsAll;
     procedure TestCompileFailureCountsTowardBail;
@@ -1167,6 +1169,47 @@ begin
     Expect<string>(Lines[1]).ToBe('second');
   finally
     Lines.Free;
+  end;
+end;
+
+procedure TTestScheduling.TestUnitCompiles;
+var
+  Available: TStringList;
+  Turns: TLWPTUnitTurns;
+  Requests: array of LWPT.Core.TStringArray;
+begin
+  Available := TStringList.Create;
+  try
+    SetLength(Requests, 4);
+    Requests[0] := ['Common', 'Bridge'];
+    Requests[1] := ['Common', 'Independent'];
+    Requests[2] := ['Common', 'Bridge', 'Leaf'];
+    Requests[3] := ['Common'];
+    { A failed first producer left no checked units. Try the widest
+      request before any followers consume a bundle. }
+    Turns := PlanUnitCompiles(Available, Requests);
+    Expect<Boolean>(Turns[2] = utProduce).ToBe(True);
+    Expect<Boolean>(Turns[0] = utWait).ToBe(True);
+    Expect<Boolean>(Turns[1] = utWait).ToBe(True);
+    Expect<Boolean>(Turns[3] = utWait).ToBe(True);
+    Available.Add('Common');
+    Turns := PlanUnitCompiles(Available, Requests);
+    Expect<Boolean>(Turns[2] = utProduce).ToBe(True);
+    Expect<Boolean>(Turns[0] = utWait).ToBe(True);
+    Expect<Boolean>(Turns[1] = utPrivate).ToBe(True);
+    Expect<Boolean>(Turns[3] = utPrivate).ToBe(True);
+    Available.Add('Bridge');
+    Available.Add('Leaf');
+    Turns := PlanUnitCompiles(Available, Requests);
+    Expect<Boolean>(Turns[0] = utPrivate).ToBe(True);
+    Expect<Boolean>(Turns[1] = utProduce).ToBe(True);
+    Expect<Boolean>(Turns[2] = utPrivate).ToBe(True);
+    Available.Add('Independent');
+    Requests[3] := nil;
+    Turns := PlanUnitCompiles(Available, Requests);
+    Expect<Boolean>(Turns[3] = utProduce).ToBe(True);
+  finally
+    Available.Free;
   end;
 end;
 
@@ -3229,6 +3272,7 @@ begin
   Test('prepared cache failures report source decisions and fingerprints',
     TestPreparedCacheFailureReportsSourceDecisions);
   Test('--jobs=1 runs in source order', TestJobsOneRunsInSourceOrder);
+  Test('one producer covers shared units while independent compiles proceed', TestUnitCompiles);
   Test('priority changes claims and keeps results sorted and complete', TestPriorityOrder);
   Test('a positive bail threshold keeps the original queue', TestPriorityBail);
   Test('--bail=0 overrides manifest and runs all',
