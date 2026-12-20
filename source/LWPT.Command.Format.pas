@@ -25,7 +25,8 @@ uses
   LWPT.Formatter,
   LWPT.Manifest,
   LWPT.OutputRenderer,
-  LWPT.SourceSelection;
+  LWPT.SourceSelection,
+  LWPT.UnitOrigins;
 
 { Wraps the LWPT.Formatter unit (converted from GocciaScript format.pas).
   `lwpt format`         rewrites files in place
@@ -280,6 +281,7 @@ function FormatProject(const AManifestPath: string; const ASelectors: TStrings;
   const ACheckOnly: Boolean): Integer;
 var
   Man : TManifest;
+  Origins: TLWPTUnitOrigins;
   Files, ExplicitIncludeSet, ExcludeSet, FinalFiles : TStringList;
   ProtectedRoots, ExcludedObjects, SeenObjects: TStringList;
   i, Changed, Skipped, Kept : Integer;
@@ -334,6 +336,7 @@ begin
   else
     RunMode := rmFormat;
 
+  Origins := nil;
   Files              := TStringList.Create;
   ExplicitIncludeSet := TStringList.Create;
   ExcludeSet         := TStringList.Create;
@@ -431,10 +434,11 @@ begin
       Exit(0);
     end;
 
+    if Man.FormatGroupUses then Origins := TLWPTUnitOrigins.Create(Man, Root);
     Changed := 0;
     Skipped := 0;
     for i := 0 to FinalFiles.Count - 1 do
-      if FormatFile(FinalFiles[i], RunMode, SkipReason, Man.FormatSortUses) then
+      if FormatFile(FinalFiles[i], RunMode, SkipReason, Man.FormatSortUses, Origins) then
       begin
         Inc(Changed);
         if ACheckOnly then
@@ -489,6 +493,7 @@ begin
       Result := 0;
     end;
   finally
+    Origins.Free;
     Files.Free;
     ExplicitIncludeSet.Free;
     ExcludeSet.Free;
