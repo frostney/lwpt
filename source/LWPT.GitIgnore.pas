@@ -695,7 +695,7 @@ begin
           symlink replacement cannot be followed. }
         Reopened := ReOpenFile(Stream.Handle, Windows.GENERIC_READ,
           Windows.FILE_SHARE_READ or Windows.FILE_SHARE_WRITE
-            or Windows.FILE_SHARE_DELETE, Windows.FILE_ATTRIBUTE_NORMAL);
+            or Windows.FILE_SHARE_DELETE, 0);
         if Reopened = THandle(Windows.INVALID_HANDLE_VALUE) then
         begin
           NtStatus := LastWindowsNtStatus;

@@ -1332,6 +1332,8 @@ begin
   try
     Matcher := TLWPTGitIgnore.Create(Top);
     try
+      Expect<Boolean>(Matcher.IsIgnored(Top + PathDelim + 'kept-original.txt',
+        False)).ToBe(False);
       Expect<Boolean>(Matcher.IsIgnored(Top + PathDelim + 'linked.txt',
         False)).ToBe(False);
     finally
