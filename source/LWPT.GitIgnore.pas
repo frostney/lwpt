@@ -128,6 +128,12 @@ var
     immediately before opening APath, so tests can interpose concurrent
     deletions or replacements deterministically. Production must leave nil. }
   IgnoreFileBeforeOpenTestHook: TLWPTIgnoreFileHook = nil;
+  {$IFDEF MSWINDOWS}
+  { Test-only: forces the non-symlink reparse-point ReOpenFile branch and runs
+    immediately before ReOpenFile, so tests can prove a pathname swap to a
+    symlink cannot redirect the reopen. Production must leave nil. }
+  IgnoreFileBeforeReopenTestHook: TLWPTIgnoreFileHook = nil;
+  {$ENDIF}
 {$ENDIF}
 
 implementation
@@ -495,6 +501,10 @@ function GetFileInformationByHandleEx(AFile: THandle;
   AInfoClass: DWORD; AFileInformation: Pointer;
   ABufferSize: DWORD): BOOL; stdcall;
   external 'kernel32' name 'GetFileInformationByHandleEx';
+
+function ReOpenFile(AOriginalFile: THandle;
+  ADesiredAccess, AShareMode, AFlagsAndAttributes: DWORD): THandle; stdcall;
+  external 'kernel32' name 'ReOpenFile';
 {$ENDIF}
 
 { Reads APath when it is a regular file. False when it is missing, is not
@@ -584,12 +594,13 @@ var
   Stream: TLWPTProtectedFileStream;
   Data: TWin32FindDataW;
   TagInfo: TFileAttributeTagInfo;
-  Handle: THandle;
+  Handle, Reopened: THandle;
   Error, NtStatus, Attributes, OpenFlags: LongWord;
   BytesRead: DWORD;
   WidePath: UnicodeString;
   Buffer: array[0..8191] of Byte;
   Previous: LongInt;
+  NeedsReopen: Boolean;
 
   function InspectMetadata: Boolean;
   var
@@ -665,15 +676,38 @@ begin
           [APath, SysErrorMessage(Windows.GetLastError)]);
       if (TagInfo.FileAttributes and Windows.FILE_ATTRIBUTE_DIRECTORY) <> 0 then
         Exit(False);
-      if (TagInfo.FileAttributes and FILE_ATTRIBUTE_REPARSE_POINT) <> 0 then
+      NeedsReopen := (TagInfo.FileAttributes and FILE_ATTRIBUTE_REPARSE_POINT)
+        <> 0;
+      if NeedsReopen and (TagInfo.ReparseTag = IO_REPARSE_TAG_SYMLINK) then
+        Exit(False);
+      {$IFDEF OBJECTSTORE_TESTING}
+      if Assigned(IgnoreFileBeforeReopenTestHook) then
       begin
-        if TagInfo.ReparseTag = IO_REPARSE_TAG_SYMLINK then Exit(False);
-        { Non-symlink reparse point (for example a cloud placeholder):
-          reopen without FILE_FLAG_OPEN_REPARSE_POINT so its data stream reads
-          normally, matching Git for Windows' lstat. }
+        NeedsReopen := True;
+        IgnoreFileBeforeReopenTestHook(APath);
+      end;
+      {$ENDIF}
+      if NeedsReopen then
+      begin
+        { Non-symlink reparse point (for example a cloud placeholder): reopen
+          the already-opened file object via ReOpenFile without
+          FILE_FLAG_OPEN_REPARSE_POINT, never via the pathname, so a concurrent
+          symlink replacement cannot be followed. }
+        Reopened := ReOpenFile(Stream.Handle, Windows.GENERIC_READ,
+          Windows.FILE_SHARE_READ or Windows.FILE_SHARE_WRITE
+            or Windows.FILE_SHARE_DELETE, Windows.FILE_ATTRIBUTE_NORMAL);
+        if Reopened = THandle(Windows.INVALID_HANDLE_VALUE) then
+        begin
+          NtStatus := LastWindowsNtStatus;
+          Error := Windows.GetLastError;
+          if (Error = Windows.ERROR_ACCESS_DENIED)
+             and (NtStatus = StatusDeletePending) then
+            Exit(False);
+          raise ELWPTError.CreateFmt('cannot read ignore file "%s": %s',
+            [APath, SysErrorMessage(Error)]);
+        end;
         FreeAndNil(Stream);
-        if not OpenForRead(0, Handle) then Exit(False);
-        Stream := TLWPTProtectedFileStream.Create(Handle);
+        Stream := TLWPTProtectedFileStream.Create(Reopened);
       end;
     end;
     if Windows.GetFileType(Stream.Handle) <> FILE_TYPE_DISK then

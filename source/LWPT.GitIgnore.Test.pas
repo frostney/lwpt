@@ -997,12 +997,17 @@ end;
 var
   HookTargetPath: string = '';
   HookAction: Integer = 0;
+  HookInvoked: Boolean = False;
+  HookSucceeded: Boolean = False;
 
 const
   HookActionDelete = 1;
   HookActionReplaceWithDir = 2;
   HookActionReplaceWithSymlink = 3;
   HookActionReplaceWithFifo = 4;
+  {$IFDEF MSWINDOWS}
+  HookActionMoveAndReplaceWithSymlink = 5;
+  {$ENDIF}
 
 {$IFDEF MSWINDOWS}
 var
@@ -1012,29 +1017,35 @@ var
 procedure InterposeIgnoreFileChange(const APath: string);
 begin
   if not SameFileName(APath, HookTargetPath) then Exit;
+  HookInvoked := True;
   case HookAction of
     HookActionDelete:
-      SysUtils.DeleteFile(APath);
+      HookSucceeded := SysUtils.DeleteFile(APath) and not FileExists(APath);
     HookActionReplaceWithDir:
-      begin
-        SysUtils.DeleteFile(APath);
-        ForceDirectories(APath);
-      end;
+      HookSucceeded := SysUtils.DeleteFile(APath) and ForceDirectories(APath)
+        and DirectoryExists(APath);
     HookActionReplaceWithSymlink:
       begin
-        SysUtils.DeleteFile(APath);
         {$IFDEF UNIX}
-        FpSymlink('rules', PChar(APath));
+        HookSucceeded := SysUtils.DeleteFile(APath)
+          and (FpSymlink('rules', PChar(APath)) = 0);
         {$ELSE}
-        WindowsSymlinkSwapCreated := CreateSymbolicLinkW(
+        HookSucceeded := SysUtils.DeleteFile(APath);
+        WindowsSymlinkSwapCreated := HookSucceeded and CreateSymbolicLinkW(
           PWideChar(UnicodeString(APath)), PWideChar(UnicodeString('rules')), 2);
         {$ENDIF}
       end;
     {$IFDEF UNIX}
     HookActionReplaceWithFifo:
+      HookSucceeded := SysUtils.DeleteFile(APath)
+        and (FpMkfifo(PChar(APath), &600) = 0);
+    {$ELSE}
+    HookActionMoveAndReplaceWithSymlink:
       begin
-        SysUtils.DeleteFile(APath);
-        FpMkfifo(PChar(APath), &600);
+        HookSucceeded := Windows.MoveFileExW(PWideChar(UnicodeString(APath)),
+          PWideChar(UnicodeString(APath + '.moved')), 0);
+        WindowsSymlinkSwapCreated := HookSucceeded and CreateSymbolicLinkW(
+          PWideChar(UnicodeString(APath)), PWideChar(UnicodeString('rules')), 2);
       end;
     {$ENDIF}
   end;
@@ -1061,6 +1072,8 @@ begin
   WriteRaw(ExcludePath, 'shared/'#10);
   HookTargetPath := ExcludePath;
   HookAction := HookActionDelete;
+  HookInvoked := False;
+  HookSucceeded := False;
   IgnoreFileBeforeOpenTestHook := InterposeIgnoreFileChange;
   try
     Matcher := TLWPTGitIgnore.Create(Top);
@@ -1075,6 +1088,7 @@ begin
     HookTargetPath := '';
     HookAction := 0;
   end;
+  Expect<Boolean>(HookInvoked and HookSucceeded).ToBe(True);
   Expect<Boolean>(FileExists(ExcludePath)).ToBe(False);
   WriteRaw(ExcludePath, 'shared/'#10);
   Matcher := TLWPTGitIgnore.Create(Top);
@@ -1091,6 +1105,8 @@ begin
   WriteRaw(IgnorePath, 'ignored.txt'#10);
   HookTargetPath := IgnorePath;
   HookAction := HookActionDelete;
+  HookInvoked := False;
+  HookSucceeded := False;
   IgnoreFileBeforeOpenTestHook := InterposeIgnoreFileChange;
   try
     Matcher := TLWPTGitIgnore.Create(Top);
@@ -1105,6 +1121,7 @@ begin
     HookTargetPath := '';
     HookAction := 0;
   end;
+  Expect<Boolean>(HookInvoked and HookSucceeded).ToBe(True);
   WriteRaw(IgnorePath, 'ignored.txt'#10);
   Matcher := TLWPTGitIgnore.Create(Top);
   try
@@ -1121,6 +1138,8 @@ begin
   WriteRaw(IgnorePath, 'ignored.txt'#10);
   HookTargetPath := IgnorePath;
   HookAction := HookActionReplaceWithDir;
+  HookInvoked := False;
+  HookSucceeded := False;
   IgnoreFileBeforeOpenTestHook := InterposeIgnoreFileChange;
   try
     Matcher := TLWPTGitIgnore.Create(Top);
@@ -1135,6 +1154,7 @@ begin
     HookTargetPath := '';
     HookAction := 0;
   end;
+  Expect<Boolean>(HookInvoked and HookSucceeded).ToBe(True);
 
   {$IFDEF UNIX}
   { Replacing .gitignore with a symlink between lstat and open must never
@@ -1145,6 +1165,8 @@ begin
   WriteRaw(IgnorePath, 'ignored.txt'#10);
   HookTargetPath := IgnorePath;
   HookAction := HookActionReplaceWithSymlink;
+  HookInvoked := False;
+  HookSucceeded := False;
   IgnoreFileBeforeOpenTestHook := InterposeIgnoreFileChange;
   try
     Matcher := TLWPTGitIgnore.Create(Top);
@@ -1159,6 +1181,7 @@ begin
     HookTargetPath := '';
     HookAction := 0;
   end;
+  Expect<Boolean>(HookInvoked and HookSucceeded).ToBe(True);
 
   { Replacing .gitignore with a FIFO between lstat and open must still fail
     the regular-file check without blocking. }
@@ -1167,6 +1190,8 @@ begin
   WriteRaw(IgnorePath, 'ignored.txt'#10);
   HookTargetPath := IgnorePath;
   HookAction := HookActionReplaceWithFifo;
+  HookInvoked := False;
+  HookSucceeded := False;
   IgnoreFileBeforeOpenTestHook := InterposeIgnoreFileChange;
   Message := '';
   try
@@ -1185,6 +1210,7 @@ begin
     HookTargetPath := '';
     HookAction := 0;
   end;
+  Expect<Boolean>(HookInvoked and HookSucceeded).ToBe(True);
   Expect<Boolean>(Pos('not a regular file', Message) > 0).ToBe(True);
   {$ELSE}
   { Replacing .gitignore with a symlink to an unreadable target between
@@ -1212,6 +1238,8 @@ begin
   WindowsSymlinkSwapCreated := False;
   HookTargetPath := IgnorePath;
   HookAction := HookActionReplaceWithSymlink;
+  HookInvoked := False;
+  HookSucceeded := False;
   IgnoreFileBeforeOpenTestHook := InterposeIgnoreFileChange;
   try
     Matcher := TLWPTGitIgnore.Create(Top);
@@ -1229,9 +1257,98 @@ begin
       Expect<Integer>(RunChildCommand(Top, Icacls,
         [RulesPath, '/remove:d', '*S-1-1-0'], Output)).ToBe(0);
   end;
+  Expect<Boolean>(HookInvoked and HookSucceeded).ToBe(True);
   if not WindowsSymlinkSwapCreated then
     WriteLn('file symbolic links unavailable: Windows TOCTOU symlink swap '
       + 'needs developer mode or the privilege');
+
+  { Moving the original file aside and replacing the pathname with a symlink
+    to an unreadable target right before ReOpenFile must still reopen the
+    original handle, reading the original rules and never following the
+    replacement symlink. }
+  Top := NewWorktree('toctou-reopen-move-symlink');
+  IgnorePath := Top + PathDelim + '.gitignore';
+  RulesPath := Top + PathDelim + 'rules';
+  WriteRaw(RulesPath, 'linked.txt'#10);
+  WriteRaw(IgnorePath, 'kept-original.txt'#10);
+  TargetDenied := False;
+  if not RunningUnderWine then
+  begin
+    Expect<Integer>(RunChildCommand(Top, Icacls,
+      [RulesPath, '/deny', '*S-1-1-0:(RD)'], Output)).ToBe(0);
+    TargetDenied := True;
+  end;
+  WindowsSymlinkSwapCreated := False;
+  HookTargetPath := IgnorePath;
+  HookAction := HookActionMoveAndReplaceWithSymlink;
+  HookInvoked := False;
+  HookSucceeded := False;
+  IgnoreFileBeforeReopenTestHook := InterposeIgnoreFileChange;
+  try
+    Matcher := TLWPTGitIgnore.Create(Top);
+    try
+      Expect<Boolean>(Matcher.IsIgnored(Top + PathDelim + 'kept-original.txt',
+        False)).ToBe(True);
+      Expect<Boolean>(Matcher.IsIgnored(Top + PathDelim + 'linked.txt',
+        False)).ToBe(False);
+    finally
+      Matcher.Free;
+    end;
+  finally
+    IgnoreFileBeforeReopenTestHook := nil;
+    HookTargetPath := '';
+    HookAction := 0;
+    if TargetDenied then
+      Expect<Integer>(RunChildCommand(Top, Icacls,
+        [RulesPath, '/remove:d', '*S-1-1-0'], Output)).ToBe(0);
+  end;
+  Expect<Boolean>(HookInvoked and HookSucceeded).ToBe(True);
+  if not WindowsSymlinkSwapCreated then
+    WriteLn('file symbolic links unavailable: Windows ReOpenFile move-symlink '
+      + 'swap needs developer mode or the privilege');
+
+  { Deleting the original file and replacing the pathname with a symlink to
+    an unreadable target right before ReOpenFile leaves the original object
+    delete-pending; ReOpenFile must treat it as absent and never follow the
+    replacement symlink. }
+  Top := NewWorktree('toctou-reopen-delete-symlink');
+  IgnorePath := Top + PathDelim + '.gitignore';
+  RulesPath := Top + PathDelim + 'rules';
+  WriteRaw(RulesPath, 'linked.txt'#10);
+  WriteRaw(IgnorePath, 'kept-original.txt'#10);
+  TargetDenied := False;
+  if not RunningUnderWine then
+  begin
+    Expect<Integer>(RunChildCommand(Top, Icacls,
+      [RulesPath, '/deny', '*S-1-1-0:(RD)'], Output)).ToBe(0);
+    TargetDenied := True;
+  end;
+  WindowsSymlinkSwapCreated := False;
+  HookTargetPath := IgnorePath;
+  HookAction := HookActionReplaceWithSymlink;
+  HookInvoked := False;
+  HookSucceeded := False;
+  IgnoreFileBeforeReopenTestHook := InterposeIgnoreFileChange;
+  try
+    Matcher := TLWPTGitIgnore.Create(Top);
+    try
+      Expect<Boolean>(Matcher.IsIgnored(Top + PathDelim + 'linked.txt',
+        False)).ToBe(False);
+    finally
+      Matcher.Free;
+    end;
+  finally
+    IgnoreFileBeforeReopenTestHook := nil;
+    HookTargetPath := '';
+    HookAction := 0;
+    if TargetDenied then
+      Expect<Integer>(RunChildCommand(Top, Icacls,
+        [RulesPath, '/remove:d', '*S-1-1-0'], Output)).ToBe(0);
+  end;
+  Expect<Boolean>(HookInvoked and HookSucceeded).ToBe(True);
+  if not WindowsSymlinkSwapCreated then
+    WriteLn('file symbolic links unavailable: Windows ReOpenFile delete-symlink '
+      + 'swap needs developer mode or the privilege');
   {$ENDIF}
 end;
 
