@@ -525,8 +525,10 @@ file timestamp discards that unit. An interface change can recompile
 callers. Changes to includes, dependencies, search paths, flags or the
 compiler can require a fresh set.
 
-Test programs with the same compiler options and implicit source directory
-can share this work. Each compiler still owns a private copy and each
+Test programs that use the default FPC executable, the same compiler
+options and the same implicit source directory can share this work.
+A configured compiler command might change flags based on the program
+name, so each of its test programs keeps a separate unit set. Each compiler still owns a private copy and each
 selected test still runs. An internal compiler error after restoration gets
 one retry from empty units. `build --clean` and `--no-cache` skip restoration.
 Unit sets count against the existing shared cache limit and `lwpt repair`

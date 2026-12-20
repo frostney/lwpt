@@ -40,7 +40,7 @@ type
     CompilerExecutable: string;
     CompilerArguments: TStringArray;
     UnitViewKey, ConfigurationState: string;
-    CheckUnitView, UnitViewSearchesRoot: Boolean;
+    CheckUnitView, UnitViewSearchesRoot, ConfiguredCompiler: Boolean;
     ManifestContentHash: string;
     PublicOutput: string;
     Environment: TStringArray;
@@ -61,8 +61,8 @@ type
     that address the complete executable and guard its publication. }
   TLWPTUnitInputs = record
     Context: string;
-    Sources, Paths: TStringArray;
-    Search: TLWPTCompilerSearch;
+    Sources, RequiredPaths: TStringArray;
+    ExplicitPaths: Boolean;
   end;
   PLWPTUnitInputs = ^TLWPTUnitInputs;
 
@@ -330,6 +330,7 @@ uses
   contnrs,
   DateUtils,
 
+  LWPT.DependencyGraph,
   LWPT.UnitView,
   LWPT.WatchState;
 
@@ -1182,7 +1183,7 @@ procedure InspectCompilerArguments(const AProjectRoot: string;
   const AArguments: array of string;
   var APaths, AReadFiles, AReadStates: TStringArray;
   var AUnbounded: string; const AContents: PLWPTOptionContents;
-  const ARequest: PLWPTOptionRequest = nil);
+  const ARequest: PLWPTOptionRequest = nil; const APotential: PLWPTOptionContents = nil);
 var
   ConfigurationDirectories, Options, ReadPaths, ReadContents: TStringArray;
   Parsed: TStringList;
@@ -1373,6 +1374,7 @@ begin
     Parsed.Free;
   end;
   if Assigned(AContents) then AContents^ := ReadContents;
+  if Assigned(APotential) then APotential^ := Options;
   AppendCompilerSearchDirectories(Options, APaths, AUnbounded);
 end;
 
@@ -1460,7 +1462,7 @@ begin
   AFiles := Default(TLWPTOptionFiles);
   AUnbounded := '';
   InspectCompilerArguments(AProjectRoot, Arguments, Found, AFiles.Names,
-    AFiles.States, AUnbounded, @AFiles.Contents, @ARequest.BuildRequest);
+    AFiles.States, AUnbounded, @AFiles.Contents, @ARequest.BuildRequest, @AFiles.PotentialOptions);
   Known := TStringList.Create;
   try
     {$IFDEF MSWINDOWS}
@@ -1653,7 +1655,9 @@ begin
   Neutral := NeutralBuildCacheRequest(ARequest.BuildRequest, '<unit-cache>');
   if Length(Neutral.Inputs.Sources) <> 1 then Exit;
   if ARequest.CompilerArguments[High(ARequest.CompilerArguments)] <> Neutral.Inputs.EntryPoint then Exit;
-  if AOperation = BUILD_CACHE_OPERATION_TEST_PROGRAM then
+  { A configured compiler can inspect the program operand and silently
+    select different defines for siblings. Share only the built-in driver. }
+  if (AOperation = BUILD_CACHE_OPERATION_TEST_PROGRAM) and not ARequest.ConfiguredCompiler then
   begin
     Neutral.Inputs.EntryPoint := '<test-program>';
     Neutral.Inputs.Sources := nil;
@@ -1692,6 +1696,9 @@ begin
       nil, ADigests);
     AddPathArray(Fields, ARoot, 'resources', ARequest.BuildRequest.Inputs.Resources,
       ARequest.ExcludedPaths, ADigests);
+    if ARequest.ConfiguredCompiler or (AView.Search.Uncertain <> '') then
+      for Item in AOptions.PotentialOptions do
+        if Incompatible(Item) then Exit;
     for Configuration in AView.Search.Configurations do
       for Item in Configuration.Lines do
       begin
@@ -1722,12 +1729,48 @@ begin
     if Sources.Count = 0 then Exit;
     SetLength(AUnits.Sources, Sources.Count);
     for I := 0 to Sources.Count - 1 do AUnits.Sources[I] := Sources[I];
-    AUnits.Paths := AView.Paths;
-    AUnits.Search := AView.Search;
     AUnits.Context := TextHash(Fields.Text);
   finally
     Sources.Free;
     Fields.Free;
+  end;
+end;
+
+{ An explicit path can step outside every search directory, so its
+  content must guard complete results as well as unit restoration. Keep
+  unsuccessful candidates too, in case one later shadows the winner. }
+procedure CaptureExplicitInputs(const AFields: TStrings; const ARoot: string;
+  const AView: TLWPTUnitView; const ADigests: TFPStringHashTable;
+  out ARequired: TStringArray; out AExplicit: Boolean; var ABypass: string);
+var
+  Index: TLWPTDependencyIndex;
+  Inputs: TLWPTDependencyInputs;
+  Graph: TLWPTDependencyGraph;
+  Edge: TLWPTDependencyEdge;
+begin
+  ARequired := nil;
+  AExplicit := False;
+  Inputs := Default(TLWPTDependencyInputs);
+  Inputs.EntryPath := RootedPath(ARoot, AView.Request.Inputs.EntryPoint);
+  Inputs.View := AView;
+  Inputs.Uncertain := AView.Search.Unsupported;
+  Index := TLWPTDependencyIndex.Create(AView.Request.Inputs.Defines);
+  try
+    Graph := Index.Trace(Inputs);
+    for Edge in Graph.Edges do
+      if Edge.ExplicitPath or (Edge.Reference.ExplicitPath <> '') then
+      begin
+        AExplicit := True;
+        AddPathArray(AFields, ARoot, 'explicit', Edge.Candidates, nil, ADigests);
+        if Edge.Resolved <> '' then
+          AddField(AFields, 'resolved', PathFingerprint(ARoot, Edge.Resolved, nil, ADigests))
+        else ABypass := 'unresolved explicit compiler input';
+      end;
+    if Graph.TraceFailed then ABypass := 'incomplete compiler input trace'
+    else if not Graph.Aliases and (Length(Graph.Uncertainties) = 0) then
+      ARequired := Graph.Files;
+  finally
+    Index.Free;
   end;
 end;
 
@@ -1737,7 +1780,8 @@ function CaptureIdentities(
   const AOperation: string; const AForPublication: Boolean;
   const AUnits: PLWPTUnitInputs = nil): TLWPTBuildFingerprints;
 var
-  EmptyPaths, SearchInputs, Implicit: TStringArray;
+  EmptyPaths, SearchInputs, Implicit, RequiredPaths: TStringArray;
+  ExplicitPaths: Boolean;
   OptionFiles: TLWPTOptionFiles;
   Fields: TStringList;
   ManifestFingerprint, SourceDirectory, Unbounded, Key, State, Shared: string;
@@ -1816,6 +1860,8 @@ begin
       { Directory reads below are deduplicated across -Fo, -Fl, -Fu and
         -Fi. Keep expanded option identity even when the files match. }
       AddStringArray(Fields, 'expanded-search', View.Search.ExpandedSearch);
+      CaptureExplicitInputs(Fields, AProjectRoot, View, Digests, RequiredPaths,
+        ExplicitPaths, Result.CacheBypass);
     end;
     if Unbounded <> '' then
       Result.CacheBypass := 'the compiler may read '
@@ -1851,8 +1897,12 @@ begin
     AddField(Fields, 'modules', State);
     if (Digests is TLWPTUnitInputDigests) and ARequest.CheckUnitView
        and (Result.CacheBypass = '') then
+    begin
       DescribeUnitInputs(AProjectRoot, AOperation, State, ARequest, OptionFiles,
         View, SearchInputs, TLWPTUnitInputDigests(Digests), AUnits^);
+      AUnits^.RequiredPaths := RequiredPaths;
+      AUnits^.ExplicitPaths := ExplicitPaths;
+    end;
     Fields.LineBreak := #10;
     Shared := TextHash(Fields.Text);
     if AForPublication then

@@ -56,7 +56,7 @@ type
     function Load(const ACache: TLWPTBuildCache): Integer;
     procedure Clear;
     procedure ClearAttempt;
-    function RequiredSources(const ARequest: TLWPTBuildRequest): TStringArray;
+    function RequiredSources: TStringArray;
     procedure Ready;
   public
     constructor Create(const ACache: TLWPTBuildCache; const AInputs: TLWPTUnitInputs;
@@ -80,6 +80,7 @@ uses
   Process,
   StrUtils,
 
+  LWPT.CompilerDriver.FPC,
   LWPT.DependencyGraph,
   LWPT.TestArtifactSet;
 
@@ -364,43 +365,23 @@ begin
       Group.Available.Add(FInputs.Sources[PtrInt(FNames.Objects[I])]);
 end;
 
-function TLWPTUnitRun.RequiredSources(const ARequest: TLWPTBuildRequest): TStringArray;
+function TLWPTUnitRun.RequiredSources: TStringArray;
 var
-  Index: TLWPTDependencyIndex;
-  Inputs: TLWPTDependencyInputs;
-  Graph: TLWPTDependencyGraph;
-  Edge: TLWPTDependencyEdge;
   Path: string;
   I, N: Integer;
 begin
   Result := nil;
-  Inputs := Default(TLWPTDependencyInputs);
-  Inputs.EntryPath := FProgram;
-  Inputs.View.Request := ARequest;
-  Inputs.View.Paths := FInputs.Paths;
-  Inputs.View.Search := FInputs.Search;
-  Inputs.Uncertain := FInputs.Search.Unsupported;
-  Index := TLWPTDependencyIndex.Create(ARequest.Inputs.Defines);
-  try
-    Graph := Index.Trace(Inputs);
-    for Edge in Graph.Edges do
-      if Edge.ExplicitPath or (Edge.Reference.ExplicitPath <> '') then
-        raise ELWPTError.Create('explicit unit or include path');
-    if Graph.TraceFailed or Graph.Aliases or (Length(Graph.Uncertainties) <> 0) then Exit;
-    SetLength(Result, Length(Graph.Files));
-    N := 0;
-    for Path in Graph.Files do
-    begin
-      if SameFileName(ExpandFileName(Path), FProgram) then Continue;
-      I := FPaths.IndexOf(ExpandFileName(Path));
-      if I < 0 then Continue;
-      Result[N] := FInputs.Sources[PtrInt(FPaths.Objects[I])];
-      Inc(N);
-    end;
-    SetLength(Result, N);
-  finally
-    Index.Free;
+  SetLength(Result, Length(FInputs.RequiredPaths));
+  N := 0;
+  for Path in FInputs.RequiredPaths do
+  begin
+    if SameFileName(ExpandFileName(Path), FProgram) then Continue;
+    I := FPaths.IndexOf(ExpandFileName(Path));
+    if I < 0 then Continue;
+    Result[N] := FInputs.Sources[PtrInt(FPaths.Objects[I])];
+    Inc(N);
   end;
+  SetLength(Result, N);
 end;
 
 constructor TLWPTUnitRun.Create(const ACache: TLWPTBuildCache; const AInputs: TLWPTUnitInputs;
@@ -472,7 +453,8 @@ begin
       if (Pos(#1, Name) > 0) or (Pos(#10, Name) > 0) or (Pos(#13, Name) > 0) then Exit;
       FPaths.AddObject(Name, TObject(PtrInt(I)));
     end;
-    Required := RequiredSources(ARequest.BuildRequest);
+    if AInputs.ExplicitPaths then raise ELWPTError.Create('explicit unit or include path');
+    Required := RequiredSources;
     if APool <> nil then
     begin
       Group := TLWPTUnitGroup(APool.Group(FContext));
@@ -594,7 +576,9 @@ begin
     Lines.Text := AOutput;
     for Line in Lines do
       try
-        if not TraceLine(Line) then Kept.Add(Line);
+        { A diagnostic can begin with a filename such as 'Using Demo'.
+          Give the driver's own diagnostic grammar priority. }
+        if IsFPCDiagnostic(Line) or not TraceLine(Line) then Kept.Add(Line);
       except
         on E: Exception do
         begin

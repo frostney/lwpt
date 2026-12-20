@@ -27,7 +27,8 @@ tested both native incremental compilation and isolated copies.
 ## Decision
 
 1. Capture the unit inventory during the same file reads that identify the
-   complete result. Keep its address unchanged. Separate unit sets by project
+   complete result. Advance the executable cache fingerprint to version 7.
+   Older objects are disposable. Separate unit sets by project
    location, build entry or compatible test group, compiler executable and
    reported build, target, options, environment, search paths and source
    names. The program directory counts as a search path. A change to a
@@ -35,7 +36,10 @@ tested both native incremental compilation and isolated copies.
    Include the ordered, expanded search options. A declared compiler input
    always contributes its digest, including one with a Pascal extension.
    Bind expanded search options to complete executable hits and publication
-   too. A single directory can serve multiple search kinds.
+   too. A single directory can serve multiple search kinds. Include options
+   in conditional branches whose symbols a wrapper can define. Include
+   the candidates and resolved content of explicit unit and include paths,
+   even when they fall outside the inventoried directories.
 2. Observe FPC's actual inputs with `-vt` when producing a set. Record the
    backend, configuration files, missing configuration probes, includes
    and external PPUs. Test compiles read a private configuration copy.
@@ -57,11 +61,14 @@ tested both native incremental compilation and isolated copies.
 5. Within a test invocation, let one program extend a compatible set at a
    time. Only sources FPC has checked since the last change count as
    covered. A complete source trace lets covered programs verify their
-   copies and link in parallel. The trace affects scheduling only. The result cache
+   copies and link in parallel. A configured compiler command keeps each
+   program's identity because it can choose options based on its operand.
+   The result cache
    still checks each test executable independently and each selected test
    still executes.
 6. Retry a warm compiler internal error once from an empty directory.
-   An ordinary compiler error gets no retry. Publish a build set only after
+   Preserve driver diagnostics even when the filename starts with a trace
+   prefix. An ordinary compiler error gets no retry. Publish a build set only after
    the entry passes its publication checks. Test compilation must succeed
    and its inputs must still agree before admitting a set. Discard failed
    compiler output, including any executable from a failed link or wrapper.

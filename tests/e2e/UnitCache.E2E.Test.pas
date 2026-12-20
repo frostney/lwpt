@@ -50,6 +50,9 @@ type
     procedure TestExternalInclude;
     procedure TestNamespace;
     procedure TestRunConfiguration;
+    procedure TestConditionalOptions;
+    procedure TestOperandWrapper;
+    procedure TestTraceDiagnostics;
     procedure UseWrapper;
   end;
 
@@ -303,7 +306,7 @@ begin
     + '[compiler]'#10'default = "custom"'#10'[compiler.profiles.custom]'#10
     + 'driver = "fpc"'#10'args = ["@flags.cfg"]'#10);
   WriteTextFile(FRoot + '/flags.cfg', '# a comment about -B'#10
-    + '#IFDEF NEVER_ENABLED'#10'-B'#10'#ENDIF'#10'-Fusrc-v2'#10);
+    + '#IFNDEF FPC'#10'-B'#10'#ENDIF'#10'-Fusrc-v2'#10);
   ForceDirectories(FRoot + '/src-v2');
   Invoke(['build']);
   Provider(47);
@@ -349,6 +352,12 @@ begin
     for I := 1 to 257 do Write(Chunk);
     Halt(1);
   end;
+  if Mode = 'internal' then
+  begin
+    WriteTextFile('../mode', 'normal');
+    WriteLn('Using Demo.pas(3,1) Fatal: Internal error 200611031');
+    Halt(1);
+  end;
   if Mode = 'change' then
   begin
     WriteTextFile('../identity', 'next');
@@ -357,12 +366,16 @@ begin
   end;
   SetLength(Args, ParamCount + 1);
   Args[0] := '-d' + Trim(ReadBinaryFile('tools/feature.pas'));
+  if (Mode = 'operand') and SameText(ExtractFileName(ParamStr(ParamCount)), 'A.Test.pas') then
+    Args[0] := '-dSWITCHED';
   for I := 1 to ParamCount do Args[I] := ParamStr(I);
   Exe := TestCompilerExecutable;
   if ExtractFileDir(Exe) = '' then Exe := ExeSearch(Exe, GetEnvironmentVariable('PATH'));
   if Mode = 'omit' then Halt(0);
   Code := RunChildCommand('', Exe, Args, Captured);
   Write(Captured);
+  if (Code = 0) and (Mode = 'zero') then
+    WriteLn('Using Demo.pas(3,1) Error: rejected after linking');
   if (Code = 0) and (Mode = 'discard') then
   begin
     WriteTextFile('../mode', 'omit');
@@ -486,14 +499,20 @@ var
 begin
   WriteTextFile(FRoot + '/src/Side.pas',
     StringReplace(ReadBinaryFile(FRoot + '/src/Side.pas'), 'Value.inc', '../../outside.inc', []));
+  WriteTextFile(FRoot + '/src/One.Test.pas', 'program One;' + ProgramBody);
   WriteTextFile(FRoot + '/../outside.inc', '12'#10);
   Log := Invoke(['build', '--run', '--verbose']);
   Expect<Boolean>(Pos('explicit unit or include path', Log) > 0).ToBe(True);
+  Expect<Boolean>(Pos('total=54', Log) > 0).ToBe(True);
+  Log := Invoke(['test', '--verbose']);
+  Expect<Boolean>(Pos('total=54', Log) > 0).ToBe(True);
   WriteTextFile(FRoot + '/../outside.inc', '13'#10);
-  Provider(43);
   Log := Invoke(['build', '--run', '--verbose']);
   CheckCold(Log);
-  Expect<Boolean>(Pos('total=56', Log) > 0).ToBe(True);
+  Expect<Boolean>(Pos('total=55', Log) > 0).ToBe(True);
+  Log := Invoke(['test', '--verbose']);
+  CheckCold(Log);
+  Expect<Boolean>(Pos('total=55', Log) > 0).ToBe(True);
 end;
 
 procedure TLWPTPrivateUnits.TestNamespace;
@@ -529,6 +548,79 @@ begin
   Expect<Boolean>(Pos('total=53', Log) > 0).ToBe(True);
 end;
 
+procedure TLWPTPrivateUnits.TestConditionalOptions;
+var
+  Name, FileName: string;
+  Child: TLwptResult;
+  Env: TStringArray;
+begin
+  UseWrapper;
+  FileName := FRoot + '/' + FTool + '.toml';
+  WriteTextFile(FileName, ReadBinaryFile(FileName) + 'args = ["@selector.cfg"]'#10);
+  WriteTextFile(FRoot + '/selector.cfg', '-Fosrc/10'#10'-Fosrc/11'#10
+    + '#IFDEF PLAIN'#10'-Fi$CHOICE$'#10'#ENDIF'#10);
+  WriteTextFile(FRoot + '/src/One.Test.pas', 'program One;' + ProgramBody);
+  Expect<Boolean>(DeleteFile(FRoot + '/src/Value.inc')).ToBe(True);
+  for Name in TStringArray.Create('10', '11') do
+    WriteTextFile(FRoot + '/src/' + Name + '/Value.inc', Name + #10);
+  for Name in TStringArray.Create('10', '11') do
+  begin
+    Env := TStringArray.Create(UpperCase(FTool) + '_CACHE_DIR=' + FCache, 'CHOICE=src/' + Name);
+    Child := RunLwpt(['build', '--verbose', '--run'], FRoot, Env);
+    if Child.ExitCode <> 0 then Fail(Child.Stdout + Child.Stderr);
+    CheckCold(Child.Stdout);
+    Expect<Boolean>(Pos('total=' + IntToStr(42 + StrToInt(Name)), Child.Stdout) > 0).ToBe(True);
+    Child := RunLwpt(['test', '--verbose'], FRoot, Env);
+    if Child.ExitCode <> 0 then Fail(Child.Stdout + Child.Stderr);
+    CheckCold(Child.Stdout);
+    Expect<Boolean>(Pos('total=' + IntToStr(42 + StrToInt(Name)), Child.Stdout) > 0).ToBe(True);
+  end;
+  WriteTextFile(FRoot + '/src/Value.inc', '10'#10);
+  WriteTextFile(FRoot + '/selector.cfg', '#IFDEF PLAIN'#10'-B'#10'#ENDIF'#10);
+  Invoke(['build']);
+  Provider(43);
+  CheckCold(Invoke(['build', '--verbose']));
+end;
+
+procedure TLWPTPrivateUnits.TestOperandWrapper;
+var
+  Name, Log: string;
+begin
+  UseWrapper;
+  WriteTextFile(FRoot + '/../mode', 'operand');
+  WriteTextFile(FRoot + '/src/Value.inc', '{$IFDEF SWITCHED}17{$ELSE}10{$ENDIF}'#10);
+  for Name in TStringArray.Create('A', 'B') do
+    WriteTextFile(FRoot + '/src/' + Name + '.Test.pas', 'program Example;'
+      + StringReplace(ProgramBody, 'total=', Name + '=', []));
+  Log := Invoke(['test', '--verbose', '--jobs=1']);
+  Expect<Boolean>(Pos('A=59', Log) > 0).ToBe(True);
+  Expect<Boolean>(Pos('B=52', Log) > 0).ToBe(True);
+  Log := Invoke(['test', '--verbose', '--jobs=1', '--no-cache']);
+  Expect<Boolean>(Pos('A=59', Log) > 0).ToBe(True);
+  Expect<Boolean>(Pos('B=52', Log) > 0).ToBe(True);
+end;
+
+procedure TLWPTPrivateUnits.TestTraceDiagnostics;
+var
+  Child: TLwptResult;
+  Log: string;
+begin
+  UseWrapper;
+  Invoke(['build']);
+  Provider(43);
+  WriteTextFile(FRoot + '/../mode', 'internal');
+  Log := Invoke(['build', '--run', '--verbose']);
+  Expect<Boolean>(Pos('retrying from empty units', Log) > 0).ToBe(True);
+  Expect<Boolean>(Pos('total=53', Log) > 0).ToBe(True);
+  Provider(44);
+  WriteTextFile(FRoot + '/../mode', 'zero');
+  Child := RunLwpt(['build', '--verbose', '--run'], FRoot,
+    [UpperCase(FTool) + '_CACHE_DIR=' + FCache]);
+  if (Child.ExitCode = 0) or (Pos('rejected after linking', Child.Stdout + Child.Stderr) = 0) then
+    Fail(Child.Stdout + Child.Stderr);
+  Expect<Integer>(Pos('total=54', Child.Stdout)).ToBe(0);
+end;
+
 procedure TLWPTPrivateUnits.SetupTests;
 begin
   Test('same-time implementation edits and interface edits recompile different units', TestEdits);
@@ -536,7 +628,10 @@ begin
   Test('a warm internal error retries once and a failed attempt cannot publish units', TestRetry);
   Test('different programs refresh a changed interface and a shared include once', TestDifferentConsumers);
   Test('expanded search order is part of unit identity', TestSearchInputs);
-  Test('only active response options force a rebuild', TestResponseFile);
+  Test('only active or uncertain response options force a rebuild', TestResponseFile);
+  Test('wrapper-defined conditions preserve all possible search options', TestConditionalOptions);
+  Test('a configured wrapper can vary compilation by program name', TestOperandWrapper);
+  Test('trace prefixes cannot hide diagnostics or suppress a retry', TestTraceDiagnostics);
   Test('Pascal compiler-command inputs keep their content identity', TestDeclaredInputs);
   Test('trace overflow falls back to normal compiler capture limits', TestTraceLimit);
   Test('a test retry cannot publish under a changed compiler identity', TestRetryIdentity);
