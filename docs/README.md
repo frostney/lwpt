@@ -107,6 +107,7 @@ Building, testing, and releasing LWPT itself. Landing page: [`contributor/`](./c
 | [0063](./adr/0063-watch-cycles.md) | Coalesce saves, cancel obsolete work and rerun builds and tests. |
 | [0064](./adr/0064-dependency-patches.md) | Carry a project edit across dependency installs. |
 | [0065](./adr/0065-private-fpc-unit-reuse.md) | Reuse verified FPC units in private build and test directories. |
+| [0066](./adr/0066-uses-origins.md) | Group uses clauses by compiler and manifest origin on request. |
 
 ## Spikes
 

@@ -305,6 +305,8 @@ Commit the manifest, generated lockfile/configuration, and dependency snapshots
 according to the [dependency state contract](../contributor/architecture.md#lwpt-layout).
 Generated state belongs to `lwpt install`; do not hand-edit its contents.
 
+See [how to group units without sorting them](../contributor/code-style.md#uses-clauses).
+
 ## Choose who needs a package
 
 Put a dependency in `[dependencies]` if another project needs it to compile

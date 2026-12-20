@@ -820,14 +820,14 @@ var Formatted: string;
 begin
   Formatted := FormatAndRead('uses-markers-in-string', USES_MARKERS_IN_STRING, True);
 
-  { Grouped and alphabetised — proof the clause was NOT diverted to the
-    verbatim path by the `{` and `//` inside the two path literals. }
+  { Without a project origin map this is a flat sort. Markers inside
+    quoted paths do not turn the clause into a comment. }
   Expect<Boolean>(Contains(Formatted,
-    'uses' + LineEnding + '  Classes,' + LineEnding + '  SysUtils,'))
-    .ToBe(True);
-  Expect<Boolean>(Contains(Formatted,
+    'uses' + LineEnding +
     '  Braced in ''gen/a{0}.pas'',' + LineEnding +
-    '  Slashed in ''gen//legacy.pas'';')).ToBe(True);
+    '  Classes,' + LineEnding +
+    '  Slashed in ''gen//legacy.pas'',' + LineEnding +
+    '  SysUtils;')).ToBe(True);
 end;
 
 procedure TFormatUsesComments.TestBlockCommentOpenPastTheTerminatorScan;
@@ -1271,9 +1271,8 @@ begin
     'program CommaPath;',
     'uses',
     '  Classes,',
-    '  SysUtils,',
-    '',
-    '  CommaUnit in ''' + UnitPath + ''';',
+    '  CommaUnit in ''' + UnitPath + ''',',
+    '  SysUtils;',
     'begin',
     'end.']), '', True);
 end;

@@ -285,6 +285,7 @@ type
     FormatIncludes      : array of string;
     FormatExcludes      : array of string;
     FormatSortUses      : Boolean;
+    FormatGroupUses     : Boolean;
     { [analysis] owns only the shared source scope. Command-specific
       thresholds and policy remain in their command sections. A workspace
       that declares this section replaces the root defaults; otherwise the
@@ -1850,7 +1851,7 @@ function ParseManifestContent(const APath, AContent: string;
 var
   Root, ArrNode : TTOMLNode;
   BuildNode, EntryNode, VerNode   : TTOMLNode;
-  LwptCfgNode, FmtNode, SortUsesNode, AnalysisNode, TestNode, BailNode,
+  LwptCfgNode, FmtNode, SortUsesNode, GroupUsesNode, AnalysisNode, TestNode, BailNode,
     ExclArr : TTOMLNode;
   SourcesNode, SourceEntry     : TTOMLNode;
   CompilerNode, ProfilesNode, ProfileNode: TTOMLNode;
@@ -2298,9 +2299,17 @@ begin
     FmtNode := TomlGet(Root, 'format');
     if TomlIsTable(FmtNode) then
     begin
+      { Keep an unconfigured project order-safe. Either opt-in enables
+        both steps unless the manifest explicitly switches one off. }
       SortUsesNode := TomlGet(FmtNode, 'sort-uses');
+      GroupUsesNode := TomlGet(FmtNode, 'group-uses');
       if SortUsesNode <> nil then
         Result.FormatSortUses := SortUsesNode.ScalarText = 'true';
+      if GroupUsesNode <> nil then
+        Result.FormatGroupUses := GroupUsesNode.ScalarText = 'true'
+      else
+        Result.FormatGroupUses := Result.FormatSortUses;
+      if SortUsesNode = nil then Result.FormatSortUses := Result.FormatGroupUses;
       ExclArr := TomlGet(FmtNode, 'include');
       if TomlIsArray(ExclArr) then
         for i := 0 to ExclArr.Items.Count - 1 do
