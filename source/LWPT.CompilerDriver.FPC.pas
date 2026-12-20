@@ -20,6 +20,7 @@ type
   TLWPTFPCCompilerDriver = class(TLWPTCompilerDriver)
   private
     FExecutableName: string;
+    FConfiguredExecutable: Boolean;
     FVersionConstraint: string;
     FDefaultTarget: TLWPTTarget;
     FDefaultTargetError: string;
@@ -37,6 +38,7 @@ type
     function ExecuteProbe(const AArguments: LWPT.Core.TStringArray;
       out AOutput: string): Integer; virtual;
   public
+    property ConfiguredExecutable: Boolean read FConfiguredExecutable;
     constructor Create(const AExecutableName: string = '';
       const AVersionConstraint: string = '*');
     destructor Destroy; override;
@@ -65,6 +67,7 @@ type
       TLWPTBuildResult; override;
   end;
 
+function IsFPCDiagnostic(const ALine: string): Boolean;
 function MatchesFPCTarget(const ARequested: TLWPTTarget;
   const AActualOS, AActualProcessor: string): Boolean;
 function FPCOperatingSystemName(const ATarget: TLWPTTarget): string;
@@ -567,6 +570,14 @@ begin
   end;
 end;
 
+function IsFPCDiagnostic(const ALine: string): Boolean;
+var
+  Marker: string;
+  Offset: Integer;
+begin
+  Result := DiagnosticSeverity(ALine, Marker, Offset) <> '';
+end;
+
 function OutputHasErrorDiagnostic(
   const ADiagnostics: TLWPTDiagnosticArray): Boolean;
 var
@@ -596,7 +607,8 @@ constructor TLWPTFPCCompilerDriver.Create(const AExecutableName: string;
   const AVersionConstraint: string);
 begin
   inherited Create;
-  if AExecutableName <> '' then
+  FConfiguredExecutable := AExecutableName <> '';
+  if FConfiguredExecutable then
     FExecutableName := AExecutableName
   else
     FExecutableName := FPCExecutable;
