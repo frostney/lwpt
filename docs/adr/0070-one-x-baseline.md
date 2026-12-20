@@ -45,8 +45,12 @@ can record that the lock was absent. Validate each retained copy before
 restoring it. Reject an unsupported tree digest and preserve failed
 recovery evidence. Repair has no dependency selection or conversion step.
 
-Use the package table for project identity. Named dependencies and build
-entries are strings or tables. Use one search order for platform families
+Use the package table for project identity. When present, `[package]`,
+`[dependencies]` and `[build]` must be single tables. An array of tables
+must not silently produce a project with zero dependencies or targets.
+Named dependencies and build entries are strings or tables.
+
+Use one search order for platform families
 and ordinary units in a given response file. The installer already writes
 generated search paths in FPC order. Keep the priority of the forwarding
 directory and the handling of explicitly supplied compiler arguments.

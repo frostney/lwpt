@@ -233,6 +233,10 @@ begin
   Expect<Integer>(Ord(ManifestSchemaField(msfDependencySource).InvalidPolicy))
     .ToBe(Ord(mipDomainError));
   ExpectLoadError(INPUT, 'test.flags must be an array of strings');
+  ExpectLoadError('[[package]]'#10'name = "app"'#10, '[package] must be a table');
+  ExpectLoadError('[[build]]'#10'source = "main.pas"'#10, '[build] must be a table');
+  ExpectLoadError('[[dependencies]]'#10'tool = "./tool"'#10,
+    '[dependencies] must be a table');
   ExpectLoadError('[dependencies]'#10'alpha = false'#10,
     'dependencies.alpha must be a string or table');
   ExpectLoadError('[build]'#10'app = 1'#10,

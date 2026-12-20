@@ -227,11 +227,11 @@ No run tasks declared in `lwpt.toml`.
 
 Generated from the same immutable structural registry used by manifest validation. Domain-specific syntax and cross-field rules remain in the parser; see the project documentation for those details.
 
-- `[package]` — table; all manifests; invalid values are ignored as absent; unknown keys are ignored. Package identity and Pascal unit roots.
+- `[package]` — table; all manifests; invalid values are errors; unknown keys are ignored. Package identity and Pascal unit roots.
   - `name`: string; optional; default: `unnamed`; invalid values are ignored as absent. Package name.
   - `version`: string; optional; default: `0.0.0`; invalid values are ignored as absent. Package version.
   - `units`: array of strings; optional; default: `empty`; invalid values and items are skipped. Pascal unit-root paths.
-- `[dependencies]` — table; all manifests; invalid values are ignored as absent; unknown keys are ignored. Named dependency declarations.
+- `[dependencies]` — table; all manifests; invalid values are errors; unknown keys are ignored. Named dependency declarations.
   - `<name>`: string or table; optional; invalid values are errors. Bare `<source>@<version>` shorthand or an inline table.
 - `[dev-dependencies]` — table; all manifests; invalid values are errors; unknown keys are ignored. Like [dependencies], included for the current project and its discovered workspaces only. Tools contribute regular dependencies.
   - `<name>`: string or table; optional; invalid values are errors. Development source or an inline dependency table.
@@ -258,7 +258,7 @@ Generated from the same immutable structural registry used by manifest validatio
 - `[workspaces]` — table; all manifests; invalid values are ignored as absent; unknown keys are ignored. Workspace discovery globs.
   - `include`: array of strings; optional; default: `empty`; invalid values and items are skipped. Workspace discovery globs.
   - `exclude`: array of strings; optional; default: `empty`; invalid values and items are skipped. Workspace exclusion globs.
-- `[build]` — table; all manifests; invalid values are ignored as absent; unknown keys are ignored. Single-entry shorthand or named build entries.
+- `[build]` — table; all manifests; invalid values are errors; unknown keys are ignored. Single-entry shorthand or named build entries.
   - `<name>`: string or table; optional; invalid values are errors. Named entry; build.source enables single-entry shorthand.
 - `[build].<name>` — string or table; all manifests; invalid values are errors; unknown keys are ignored. One compiler-neutral build entry.
   - `source`: string; conditional; invalid values are ignored as absent. Compiler entry-point path.

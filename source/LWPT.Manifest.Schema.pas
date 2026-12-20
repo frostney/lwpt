@@ -213,12 +213,12 @@ const
     of TLWPTManifestSectionSpec = (
     (Path: '[package]'; TopLevelNames: 'package'; Shape: 'table';
       Scope: mscAllManifests;
-      InvalidPolicy: mipIgnoreAsAbsent; UnknownKeyPolicy: mukIgnore;
+      InvalidPolicy: mipError; UnknownKeyPolicy: mukIgnore;
       FirstField: msfPackageName; LastField: msfPackageUnits;
       Description: 'Package identity and Pascal unit roots.'),
     (Path: '[dependencies]'; TopLevelNames: 'dependencies'; Shape: 'table';
       Scope: mscAllManifests;
-      InvalidPolicy: mipIgnoreAsAbsent; UnknownKeyPolicy: mukIgnore;
+      InvalidPolicy: mipError; UnknownKeyPolicy: mukIgnore;
       FirstField: msfDependencyEntry; LastField: msfDependencyEntry;
       Description: 'Named dependency declarations.'),
     (Path: '[dev-dependencies]'; TopLevelNames: 'dev-dependencies'; Shape: 'table';
@@ -262,7 +262,7 @@ const
       Description: 'Workspace discovery globs.'),
     (Path: '[build]'; TopLevelNames: 'build'; Shape: 'table';
       Scope: mscAllManifests;
-      InvalidPolicy: mipIgnoreAsAbsent; UnknownKeyPolicy: mukIgnore;
+      InvalidPolicy: mipError; UnknownKeyPolicy: mukIgnore;
       FirstField: msfBuildEntry; LastField: msfBuildEntry;
       Description: 'Single-entry shorthand or named build entries.'),
     (Path: '[build].<name>'; TopLevelNames: ''; Shape: 'string or table';
