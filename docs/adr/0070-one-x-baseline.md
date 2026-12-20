@@ -10,13 +10,22 @@
 
 ## Status
 
-Accepted. This decision supersedes the conversion and older lock reader
+Implemented in [the installer](../../source/LWPT.Install.pas) and
+[transaction recovery](../../source/LWPT.InstallJournal.pas). The
+[lockfile tests](../../tests/integration/LockSchema.Test.pas) cover
+interrupted installations and unsupported saved locks.
+
+This decision supersedes the conversion and older lock reader
 rules of [ADR-0052](./0052-lockfile-schema-v4-framed-tree-digest.md),
 the upgrade after recovery in
 [ADR-0053](./0053-install-lock-ownership-and-reclamation.md) and
 the old forwarding list exception in
-[ADR-0068](./0068-compiler-search-order.md). It sets the starting point
-for the [1.x contract](../contributor/compatibility.md).
+[ADR-0068](./0068-compiler-search-order.md). It also supersedes the
+migration instructions in
+[ADR-0008](./0008-lockfile-schema-v2-archive-hash.md),
+[ADR-0009](./0009-source-syntax-and-tag-resolution.md) and
+[ADR-0054](./0054-install-prunes-replaced-archives.md). It sets the
+starting point for the [1.x contract](../contributor/compatibility.md).
 
 ## Context
 

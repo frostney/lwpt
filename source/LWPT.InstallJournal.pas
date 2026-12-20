@@ -84,7 +84,7 @@ end;
 
 function RollbackRootHasMarkers(const ARollbackRoot: string): Boolean;
 begin
-  Result := Length(ListDirectoryEntries(ARollbackRoot, '*.rollback',
+  Result := Length(ListDirectoryEntries(ARollbackRoot, '*' + RollbackMarkerSuffix,
     faAnyFile)) > 0;
 end;
 
@@ -170,10 +170,10 @@ begin
   Markers := TStringList.Create;
   try
     Markers.Sorted := True;
-    Entries := ListDirectoryEntries(ARollbackRoot, '*.rollback', faAnyFile);
+    Entries := ListDirectoryEntries(ARollbackRoot, '*' + RollbackMarkerSuffix, faAnyFile);
     for EntryIndex := 0 to High(Entries) do
       Markers.Add(ARollbackRoot + '/' + Copy(Entries[EntryIndex].Name, 1,
-        Length(Entries[EntryIndex].Name) - Length('.rollback')));
+        Length(Entries[EntryIndex].Name) - Length(RollbackMarkerSuffix)));
     SetLength(Destinations, Markers.Count);
     for MarkerIndex := 0 to Markers.Count - 1 do
       try

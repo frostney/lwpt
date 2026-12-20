@@ -156,6 +156,7 @@ function  LoadLockfile(const APath: string): TResolvedArray;
 function  ConstraintFingerprintForLines(const ALines: TStrings): string;
 function  ConstraintFingerprintForNode(const ANode: TResolveNode; const AProjectRoot: string): string;
 {$IFDEF INSTALL_TESTING}
+function  RenderPackageLockForTesting(const AResolved: array of TResolved): string;
 function  ApplyArchiveFetchOrigin(const ACanonicalURL, AOverride: string): string;
 function  ResolveArchiveFetchTimeout(const ARawMilliseconds: string): Integer;
 {$ENDIF}
@@ -1663,7 +1664,7 @@ begin
 end;
 
 { A lock the writer publishes must be readable by the same CLI.
-  Interpret the recorded source the same way in both directions. }
+  Fill in the source kind, host and locator from the recorded source. }
 procedure ValidateLockEntry(const APath: string; var AEntry: TResolved);
 var Empty: TCustomSourceArray;
 
@@ -1785,6 +1786,13 @@ begin
     SL.Free;
   end;
 end;
+
+{$IFDEF INSTALL_TESTING}
+function RenderPackageLockForTesting(const AResolved: array of TResolved): string;
+begin
+  Result := RenderedLockText(AResolved, nil);
+end;
+{$ENDIF}
 
 { Writes the lock unless its bytes are already current; a byte-identical
   lock is never rewritten (ADR-0051 decision 11). }

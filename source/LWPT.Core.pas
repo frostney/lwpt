@@ -192,6 +192,7 @@ procedure CopyDirTree(const ASrc, ADst: string;
 const
   TmpPathDelimiter = '.';
   TmpPathExtension = '.tmp';
+  RollbackMarkerSuffix = '.rollback';
   { Prefix of old executable images retired by AtomicReplaceExecutable. }
   RetiredExecutablePrefix = '.' + PROGRAM_NAME + '-retired-';
 
@@ -2167,7 +2168,7 @@ begin
   begin
     {$IFDEF INSTALL_TESTING}
     if (APreviousHash <> '') and (ExtractFileName(ADst) = MANIFEST_FILE)
-       and not LongPathFileExists(ASrc + '.rollback')
+       and not LongPathFileExists(ASrc + RollbackMarkerSuffix)
        and (TestSeamValue('FAIL_REPLACE_CLEANUP') = '1') then
       raise EExtractError.Create('injected failure cleaning up a completed replacement');
     {$ENDIF}
@@ -2305,14 +2306,14 @@ begin
       Meta.Add(APath);
       Meta.Add(Expected);
       if APublishedHash <> '' then Meta.Add(FileDigestPrefix + APublishedHash);
-      AtomicWriteText(ABackupPath + '.rollback', ATmpRoot, Meta);
+      AtomicWriteText(ABackupPath + RollbackMarkerSuffix, ATmpRoot, Meta);
     finally
       Meta.Free;
     end;
     Result := True;
   except
     AtomicRemovePath(ABackupPath);
-    AtomicRemovePath(ABackupPath + '.rollback');
+    AtomicRemovePath(ABackupPath + RollbackMarkerSuffix);
     raise;
   end;
 end;
@@ -2430,10 +2431,10 @@ function ReadRetainedPath(const ABackupPath: string;
 var Meta: TStringList;
 begin
   Result := False;
-  if (ABackupPath = '') or not LongPathFileExists(ABackupPath + '.rollback') then Exit;
+  if (ABackupPath = '') or not LongPathFileExists(ABackupPath + RollbackMarkerSuffix) then Exit;
   Meta := TStringList.Create;
   try
-    LoadProtectedStrings(Meta, ABackupPath + '.rollback');
+    LoadProtectedStrings(Meta, ABackupPath + RollbackMarkerSuffix);
     if (Meta.Count < 2) or (Meta.Count > 3) or (Meta[0] = '') then Exit;
     ADestination := Meta[0];
     AExpected := Meta[1];
@@ -2508,7 +2509,7 @@ begin
   if Expected = 'absent' then
   begin
     Result := AtomicRemovePath(ADestination);
-    if Result then AtomicRemovePath(ABackupPath + '.rollback');
+    if Result then AtomicRemovePath(ABackupPath + RollbackMarkerSuffix);
     Exit;
   end;
   if not AtomicRemovePath(ADestination) then Exit(False);
@@ -2517,14 +2518,14 @@ begin
     Result := AtomicMoveFile(ABackupPath, ADestination)
   else
     Result := AtomicMoveDir(ABackupPath, ADestination);
-  if Result then AtomicRemovePath(ABackupPath + '.rollback');
+  if Result then AtomicRemovePath(ABackupPath + RollbackMarkerSuffix);
 end;
 
 procedure AtomicDiscardRetainedPath(const ABackupPath: string);
 begin
   if ABackupPath = '' then Exit;
   AtomicRemovePath(ABackupPath);
-  AtomicRemovePath(ABackupPath + '.rollback');
+  AtomicRemovePath(ABackupPath + RollbackMarkerSuffix);
 end;
 
 {$IFDEF MSWINDOWS}

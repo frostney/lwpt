@@ -2775,6 +2775,10 @@ begin
       'resolvedURL = ""'#10 +
       'computedHash = "sha256-tree2:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"'#10 +
       'archiveHash = ""'#10));
+  {$IFDEF INSTALL_TESTING}
+  Entries := LoadLockfile(WriteLockfileContent('roundtrip',
+    RenderPackageLockForTesting(Entries)));
+  {$ENDIF}
   Expect<Integer>(Length(Entries)).ToBe(2);
   Expect<string>(Entries[0].Name).ToBe('alpha');
   Expect<string>(Entries[0].Version).ToBe('v1.2.3');
@@ -2785,6 +2789,16 @@ begin
   Expect<string>(Entries[1].Name).ToBe('beta');
   Expect<string>(Entries[1].SrcOriginal).ToBe('../local-beta');
   Expect<string>(Entries[1].ArchiveHash).ToBe('');
+  {$IFDEF INSTALL_TESTING}
+  Entries[0].SourceIdentity := '';
+  try
+    RenderPackageLockForTesting(Entries);
+    Fail('the writer accepted a package without its source identity');
+  except
+    on E: ELockfileError do
+      if Pos('requires sourceIdentity.', E.Message) = 0 then raise;
+  end;
+  {$ENDIF}
 end;
 
 procedure TLockfileLoading.SetupTests;

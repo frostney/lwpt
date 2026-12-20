@@ -1,5 +1,9 @@
 # Source syntax: the locator IS the source string; tag resolution is host-agnostic
 
+> **Amended by [ADR-0070](./0070-one-x-baseline.md) for 1.x.**
+> The compatibility promise starts at 1.0. The CLI no longer migrates
+> pre-1.0 locks.
+
 > **Amended by [ADR-0052](./0052-lockfile-schema-v4-framed-tree-digest.md):** the lockfile moves to schema v4, which changes only the `version` header and the `computedHash` format (`sha256-tree2`). The claim below that v3 is the last schema break planned for v1 is superseded: any further break requires an ADR that ships a machine migration, and `lwpt repair` is the v3-to-v4 migration.
 >
 > **Amended by [ADR-0047](./0047-commit-pins-must-be-reachable.md):** a commit-SHA version must be a full 40-character SHA; the 7–40 hex range below no longer resolves online. The commit must be reachable from an advertised `refs/heads/*` or `refs/tags/*` tip. Unless it equals such a tip, LWPT proves reachability with commits-only git protocol v2 upload-pack requests over smart-HTTP (`filter tree:0`, never trees or blobs), alongside the `info/refs` ref listing this record introduced. Archives remain the only source of content, dependency resolution and fetching still never run `git`, and the lock entry records the proving ref as `reachableFrom`.

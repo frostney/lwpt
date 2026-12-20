@@ -110,7 +110,7 @@ Building, testing, and releasing LWPT itself. Landing page: [`contributor/`](./c
 | [0065](./adr/0065-private-fpc-unit-reuse.md) | Reuse verified FPC units in private build and test directories. |
 | [0066](./adr/0066-uses-origins.md) | Group uses clauses by compiler and manifest origin on request. |
 | [0067](./adr/0067-interpreted-lint-rules.md) | Interpret diagnostic rules over selected Pascal syntax. |
-| [0068](./adr/0068-compiler-search-order.md) | Preserve manifest priority in generated compiler paths. |
+| [0068](./adr/0068-compiler-search-order.md) | Preserve manifest priority in generated compiler paths. [0070](./adr/0070-one-x-baseline.md) removes the exception for old forwarding lists. |
 | [0069](./adr/0069-scheduling-private-unit-reuse.md) | Schedule independent test compiles while one worker extends the shared set. |
 | [0070](./adr/0070-one-x-baseline.md) | Start the 1.x compatibility promise with current project formats. |
 

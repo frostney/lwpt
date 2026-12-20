@@ -358,7 +358,8 @@ begin
   Notes := ExpandFileName(Root + '/.lwpt/modules') + PathDelim + '.' + PathDelim + 'shared';
   Expect<Boolean>(AtomicRetainPath(Notes, Transaction, 'module-shared', Backup)).ToBe(True);
   Before := ProjectSnapshot(Root, []);
-  ExpectFailureWith('noncanonical destination', Run(Root, ['repair']), 'rollback destination');
+  ExpectFailureWith('noncanonical destination', Run(Root, ['repair']),
+    'invalid rollback destination: ' + Notes);
   Expect<string>(ProjectSnapshot(Root, [])).ToBe(Before);
 end;
 
