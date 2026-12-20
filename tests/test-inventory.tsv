@@ -142,7 +142,7 @@ program	*	tests/integration/BuildSessions.Test.pas	1	17
 program	*	tests/integration/CacheTrust.Test.pas	1	1
 program	unix/*	tests/integration/CacheTrust.Test.pas	1	7
 program	*	tests/integration/ChildWaitGuard.Test.pas	1	12
-program	*	tests/integration/CLIOptions.Test.pas	1	45
+program	*	tests/integration/CLIOptions.Test.pas	1	47
 program	*	tests/integration/CLIUnitClosure.Test.pas	1	2
 program	*	tests/integration/CompilerProfiles.Test.pas	1	19
 program	*	tests/integration/Duplication.Test.pas	1	7

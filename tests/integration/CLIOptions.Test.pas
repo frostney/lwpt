@@ -36,6 +36,9 @@ program CLIOptions.Test;
 {$mode delphi}{$H+}
 
 uses
+  {$IFDEF UNIX}
+  BaseUnix,
+  {$ENDIF}
   Classes,
   SysUtils,
 
@@ -64,7 +67,9 @@ type
     procedure TestBuildModeEqualsSeparatedValueParses;
     procedure TestBuildModeInvalidValueExitsNonZero;
     procedure TestInstallRejectsUnexpectedPositionalBeforeSideEffects;
-    procedure TestFormatRejectsUnexpectedPositionalBeforeSideEffects;
+    procedure TestFormatValidatesSelectorsBeforeSideEffects;
+    procedure TestFormatSelectorUnion;
+    procedure TestFormatSelectorBoundaries;
     procedure TestRepairRejectsUnexpectedPositionalBeforeSideEffects;
     procedure TestInitRejectsUnexpectedPositionalBeforeSideEffects;
     procedure TestVerboseFlagIsLongOnly;
@@ -320,16 +325,15 @@ end;
 procedure TCLIOptionsE2E.TestEndOfOptionsMarkerMakesLaterArgumentsPositional;
 var R: TLwptResult;
 begin
-  { format rejects a positional before it touches any file, so the
-    rejection shows how each argument after the marker was read. }
+  { Treat flags and help after the marker as literal selectors. }
   R := RunLwpt(['format', '--', '--check'], FScratch);
   Expect<Boolean>(R.ExitCode <> 0).ToBe(True);
-  Expect<Boolean>(Pos('lwpt format: unexpected argument "--check"',
+  Expect<Boolean>(Pos('format selector "--check"',
     R.Stderr) > 0).ToBe(True);
 
   R := RunLwpt(['format', '--', 'help'], FScratch);
   Expect<Boolean>(R.ExitCode <> 0).ToBe(True);
-  Expect<Boolean>(Pos('lwpt format: unexpected argument "help"',
+  Expect<Boolean>(Pos('format selector "help"',
     R.Stderr) > 0).ToBe(True);
   Expect<Boolean>(Pos('usage:', R.Stdout) > 0).ToBe(False);
 end;
@@ -397,7 +401,7 @@ const
     '  WriteLn(''hello e2e'');'#10 +
     'end.'#10;
 
-procedure TCLIOptionsE2E.TestFormatRejectsUnexpectedPositionalBeforeSideEffects;
+procedure TCLIOptionsE2E.TestFormatValidatesSelectorsBeforeSideEffects;
 var
   OriginalSource, SourcePath, WrittenSource: string;
   R: TLwptResult;
@@ -407,16 +411,133 @@ begin
   WriteTextFile(SourcePath, UnformattedProgram);
   WrittenSource := ReadBinaryFile(SourcePath);
   try
-    R := RunLwpt(['format', 'unexpected'], FScratch);
+    R := RunLwpt(['format', 'source/hello.pas', 'unexpected'], FScratch);
     Expect<Boolean>(R.ExitCode <> 0).ToBe(True);
-    Expect<Boolean>(Pos('lwpt format: unexpected argument "unexpected"',
+    Expect<Boolean>(Pos('format selector "unexpected"',
       R.Stderr) > 0).ToBe(True);
-    Expect<Boolean>(Pos('format takes no positional arguments', R.Stderr) > 0)
+    Expect<Boolean>(Pos('matched no eligible source files', R.Stderr) > 0)
       .ToBe(True);
     Expect<string>(ReadBinaryFile(SourcePath)).ToBe(WrittenSource);
   finally
     WriteTextFile(SourcePath, OriginalSource);
   end;
+end;
+
+procedure TCLIOptionsE2E.TestFormatSelectorUnion;
+var
+  Dir, Original, First, Second, Third: string;
+  R: TLwptResult;
+begin
+  Dir := FScratch + '/selected';
+  First := Dir + '/src/top.pas';
+  Second := Dir + '/src/nested/other.pas';
+  Third := Dir + '/src/nested/keep.pas';
+  WriteTextFile(Dir + '/lwpt.toml',
+    '[package]'#10'name = "focus"'#10'version = "1.0.0"'#10
+    + 'units = ["src"]'#10'[format]'#10'include = ["src/**"]'#10);
+  WriteTextFile(First, UnformattedProgram);
+  Original := ReadBinaryFile(First);
+  WriteTextFile(Second, UnformattedProgram);
+  WriteTextFile(Third, UnformattedProgram);
+  R := RunLwpt(['format', '--check', 'src/top.pas', '--silent'], Dir);
+  Expect<Integer>(R.ExitCode).ToBe(1);
+  Expect<Boolean>(Pos('needs formatting: top.pas', R.Stderr) > 0).ToBe(True);
+  Expect<Boolean>(Pos('other.pas', R.Stderr) > 0).ToBe(False);
+  Expect<string>(ReadBinaryFile(First)).ToBe(Original);
+
+  R := RunLwpt(['format', 'src/*.pas', './src/top.pas',
+    'src/**/oth?r.pas'], Dir);
+  if R.ExitCode <> 0 then Fail(R.Stderr);
+  Expect<Boolean>(Pos('2 of 2 file(s) formatted', R.Stdout) > 0).ToBe(True);
+  Expect<Boolean>(ReadBinaryFile(First) <> Original).ToBe(True);
+  Expect<Boolean>(ReadBinaryFile(Second) <> Original).ToBe(True);
+  Expect<string>(ReadBinaryFile(Third)).ToBe(Original);
+
+  R := RunLwpt(['run', 'format', 'src/top.pas', '--check'], Dir);
+  Expect<Integer>(R.ExitCode).ToBe(0);
+  R := RunLwpt(['format', '--check', 'src/'], Dir);
+  Expect<Integer>(R.ExitCode).ToBe(1);
+  Expect<Boolean>(Pos('1 of 3 file(s) need formatting', R.Stdout) > 0).ToBe(True);
+  R := RunLwpt(['format', 'src\nested'], Dir);
+  if R.ExitCode <> 0 then Fail(R.Stderr);
+  Expect<Boolean>(Pos('1 of 2 file(s) formatted', R.Stdout) > 0).ToBe(True);
+  R := RunLwpt(['format', '--check'], Dir);
+  Expect<Integer>(R.ExitCode).ToBe(0);
+end;
+
+procedure TCLIOptionsE2E.TestFormatSelectorBoundaries;
+var
+  Dir, Original, First, Excluded, ProtectedPath: string;
+  R: TLwptResult;
+
+  procedure Reject(const ASelector: string);
+  {$IFDEF UNIX}
+  var
+    Binary: string;
+  {$ENDIF}
+  begin
+    if ASelector <> '' then
+      R := RunLwpt(['format', 'src/top.pas', ASelector], Dir)
+    else
+    begin
+      { TProcess 3.2.2 drops empty strings. Relay a real empty argument. }
+      {$IFDEF UNIX}
+      Binary := LwptBinaryPath;
+      SetLwptBinaryPath(ExpandFileName(ParamStr(0)));
+      try
+        R := RunLwpt(['--relay-empty', Binary], Dir);
+      finally
+        SetLwptBinaryPath(Binary);
+      end;
+      {$ELSE}
+      R := RunLwpt(['format', 'src/top.pas', '""'], Dir);
+      {$ENDIF}
+    end;
+    if R.ExitCode = 0 then Fail('accepted selector "' + ASelector + '"');
+    Expect<Boolean>(Pos('selector', R.Stderr) > 0).ToBe(True);
+    Expect<string>(ReadBinaryFile(First)).ToBe(Original);
+    Expect<string>(ReadBinaryFile(Excluded)).ToBe(Original);
+    Expect<string>(ReadBinaryFile(ProtectedPath)).ToBe(Original);
+  end;
+
+begin
+  Dir := FScratch + '/scope';
+  First := Dir + '/src/top.pas';
+  Excluded := Dir + '/src/omitted.pas';
+  ProtectedPath := Dir + '/.lwpt/vendored.pas';
+  WriteTextFile(Dir + '/lwpt.toml',
+    '[package]'#10'name = "scope"'#10'version = "1.0.0"'#10
+    + 'units = ["src", ".lwpt"]'#10'[format]'#10
+    + 'exclude = ["src/omitted.pas"]'#10);
+  WriteTextFile(First, UnformattedProgram);
+  Original := ReadBinaryFile(First);
+  WriteTextFile(Excluded, UnformattedProgram);
+  WriteTextFile(ProtectedPath, UnformattedProgram);
+  WriteTextFile(Dir + '/extra/no.pas', UnformattedProgram);
+  {$IFDEF UNIX}
+  Expect<Integer>(FpSymlink(PChar(Excluded), PChar(Dir + '/src/link.pas'))).ToBe(0);
+  Reject('src/link.pas');
+  Expect<Boolean>(DeleteFile(Dir + '/src/link.pas')).ToBe(True);
+  {$ENDIF}
+  Reject('');
+  Reject('src/top.pas/.');
+  Reject('src/top.pas/');
+  Reject(First);
+  Reject('C:\src\top.pas');
+  Reject('../source/hello.pas');
+  Reject('src/../src/top.pas');
+  Reject('src/missing.pas');
+  Reject('lwpt.toml');
+  Reject('extra');
+  Reject('extra/no.pas');
+  Reject('src/*.lpr');
+  Reject('src/omitted.pas');
+  Reject('.lwpt/**');
+  R := RunLwpt(['format', '**/*.pas'], Dir);
+  if R.ExitCode <> 0 then Fail(R.Stderr);
+  Expect<Boolean>(ReadBinaryFile(First) <> Original).ToBe(True);
+  Expect<string>(ReadBinaryFile(Excluded)).ToBe(Original);
+  Expect<string>(ReadBinaryFile(ProtectedPath)).ToBe(Original);
 end;
 
 procedure TCLIOptionsE2E.TestRepairRejectsUnexpectedPositionalBeforeSideEffects;
@@ -1308,8 +1429,12 @@ begin
     TestBuildModeInvalidValueExitsNonZero);
   Test('install rejects its first positional before cleaning install tmp',
     TestInstallRejectsUnexpectedPositionalBeforeSideEffects);
-  Test('format rejects a positional before rewriting source',
-    TestFormatRejectsUnexpectedPositionalBeforeSideEffects);
+  Test('format validates the last selector before editing the first',
+    TestFormatValidatesSelectorsBeforeSideEffects);
+  Test('format narrows scope to a deduplicated union and forwards through run',
+    TestFormatSelectorUnion);
+  Test('format rejects invalid or out-of-scope selectors before any writes',
+    TestFormatSelectorBoundaries);
   Test('repair rejects a positional before cleaning project residue',
     TestRepairRejectsUnexpectedPositionalBeforeSideEffects);
   Test('init rejects a positional before overwriting project files',
@@ -1380,7 +1505,29 @@ begin
     TestEmptyDiscoveryRejectsStaleInventory);
 end;
 
+{$IFDEF UNIX}
+procedure RelayEmptySelector;
+var
+  Binary: string;
+  Arguments: array[0..4] of PChar;
+  Empty: Char;
 begin
+  Binary := ParamStr(2);
+  Empty := #0;
+  Arguments[0] := PChar(Binary);
+  Arguments[1] := 'format';
+  Arguments[2] := 'src/top.pas';
+  Arguments[3] := @Empty;
+  Arguments[4] := nil;
+  FpExecV(Arguments[0], @Arguments[0]);
+  Halt(127);
+end;
+{$ENDIF}
+
+begin
+  {$IFDEF UNIX}
+  if (ParamCount = 2) and (ParamStr(1) = '--relay-empty') then RelayEmptySelector;
+  {$ENDIF}
   TestRunnerProgram.AddSuite(TCLIOptionsE2E.Create(
     'CLI options: subprocess (E2E)'));
   TestRunnerProgram.Run;

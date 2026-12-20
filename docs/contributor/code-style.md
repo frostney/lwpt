@@ -161,6 +161,27 @@ What the formatter does *not* do (today):
 `--check` is the form CI uses; pre-commit runs the rewriting form and stages
 the formatter's fixes.
 
+### Format part of a project
+
+From the project root, name one or more files, directories or quoted patterns.
+
+```sh
+lwpt format source/Parser.pas
+lwpt format --check src/ 'tests/**/Test?.pas'
+lwpt run format 'src/*.pas' --check
+```
+
+First LWPT resolves the full scope below. Each selector must match at least
+one file in that scope. Directories include eligible descendants at any depth.
+A directory selector does not make a non-recursive unit root recursive.
+Use `*` and `?` within a path segment and `**` for any number of directories.
+Matching is case-sensitive. Overlapping selectors visit each file once in
+the usual order. With no selectors the formatter visits the entire scope.
+
+An empty selector, an absolute path, a `..` segment, a linked file or a
+selector with no eligible matches stops the command before any rewrite.
+Check mode reports only the selected files and leaves them unchanged.
+
 ### Scope: include + exclude
 
 The format scope is composed from the manifest plus the toolkit-state safety boundary. Full spec in [ADR-0007](../adr/0007-formatter-scope-manifest-declared.md) and [ADR-0028](../adr/0028-default-toolkit-state-format-exclusion.md); the short version:

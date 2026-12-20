@@ -10,8 +10,10 @@ interface
 uses
   Classes;
 
-function  CmdFormat(const AManifestPath: string; ACheckOnly: Boolean): Integer;
-procedure ExpandFormatPattern(const APattern: string; AList: TStringList; AErrorOnMissingLiteral: Boolean);
+function CmdFormat(const AManifestPath: string; ACheckOnly: Boolean;
+  const ASelectors: TStrings = nil): Integer;
+procedure ExpandFormatPattern(const APattern: string; AList: TStringList;
+  AErrorOnMissingLiteral: Boolean; AFollowLinks: Boolean = True);
 
 implementation
 
@@ -22,7 +24,8 @@ uses
   LWPT.Core,
   LWPT.Formatter,
   LWPT.Manifest,
-  LWPT.OutputRenderer;
+  LWPT.OutputRenderer,
+  LWPT.SourceSelection;
 
 { Wraps the LWPT.Formatter unit (converted from GocciaScript format.pas).
   `lwpt format`         rewrites files in place
@@ -151,7 +154,7 @@ end;
   matching file to AList (only files, only formattable extensions).
   Handles `**` as zero-or-more directory levels. }
 procedure WalkSegments(const ABase: string; ASegments: TStringList;
-  AIndex: Integer; AList: TStringList);
+  AIndex: Integer; AList: TStringList; AFollowLinks: Boolean);
 var
   SR: TSearchRec;
   Seg, EntryPath: string;
@@ -171,7 +174,7 @@ begin
   if Seg = '**' then
   begin
     { ** matches zero levels (advance to next segment at this base) ... }
-    WalkSegments(ABase, ASegments, AIndex + 1, AList);
+    WalkSegments(ABase, ASegments, AIndex + 1, AList, AFollowLinks);
     { ... or one+ levels (descend into each subdir, ** still here). }
     if FindFirst(IncludeTrailingPathDelimiter(ABase) + '*', faAnyFile, SR) = 0 then
       try
@@ -181,7 +184,8 @@ begin
           if (SR.Attr and faDirectory) <> 0 then
           begin
             EntryPath := IncludeTrailingPathDelimiter(ABase) + SR.Name;
-            WalkSegments(EntryPath, ASegments, AIndex, AList);
+            if AFollowLinks or not IsDirSymlinkOrJunction(EntryPath) then
+              WalkSegments(EntryPath, ASegments, AIndex, AList, AFollowLinks);
           end;
         until FindNext(SR) <> 0;
       finally
@@ -210,8 +214,8 @@ begin
           if not IsDir and IsFormattableExt(SR.Name) then
             AList.Add(ExpandFileName(EntryPath));
         end
-        else if IsDir then
-          WalkSegments(EntryPath, ASegments, AIndex + 1, AList);
+        else if IsDir and (AFollowLinks or not IsDirSymlinkOrJunction(EntryPath)) then
+          WalkSegments(EntryPath, ASegments, AIndex + 1, AList, AFollowLinks);
       until FindNext(SR) <> 0;
     finally
       FindClose(SR);
@@ -225,7 +229,7 @@ end;
   entry has no glob chars and resolves to nothing (per ADR-0007:
   literals assert presence; globs are silent on zero match). }
 procedure ExpandFormatPattern(const APattern: string; AList: TStringList;
-  AErrorOnMissingLiteral: Boolean);
+  AErrorOnMissingLiteral, AFollowLinks: Boolean);
 var
   Cleaned: string;
   Segments: TStringList;
@@ -256,7 +260,7 @@ begin
   try
     SplitGlobSegments(Cleaned, Segments);
     if Segments.Count > 0 then
-      WalkSegments('.', Segments, 0, AList);
+      WalkSegments('.', Segments, 0, AList, AFollowLinks);
   finally
     Segments.Free;
   end;
@@ -274,7 +278,8 @@ begin
   end;
 end;
 
-function CmdFormat(const AManifestPath: string; ACheckOnly: Boolean): Integer;
+function CmdFormat(const AManifestPath: string; ACheckOnly: Boolean;
+  const ASelectors: TStrings): Integer;
 var
   Man : TManifest;
   Files, ExplicitIncludeSet, ExcludeSet, FinalFiles : TStringList;
@@ -282,6 +287,7 @@ var
   i, Changed, Skipped : Integer;
   Path, ProtectedCfgFile, SkipReason : string;
   RunMode : TRunMode;
+  Focused: Boolean;
 
   procedure AddProtectedRoot(const ADir: string);
   begin
@@ -301,6 +307,7 @@ var
 
 begin
   Man := LoadManifest(AManifestPath);
+  Focused := (ASelectors <> nil) and (ASelectors.Count > 0);
 
   if ACheckOnly then
     RunMode := rmCheck
@@ -329,7 +336,7 @@ begin
     { Add: [format].include. Keep the resolved set separately because
       explicit includes override the default toolkit-state exclusion. }
     for i := 0 to High(Man.FormatIncludes) do
-      ExpandFormatPattern(Man.FormatIncludes[i], ExplicitIncludeSet, True);
+      ExpandFormatPattern(Man.FormatIncludes[i], ExplicitIncludeSet, True, not Focused);
     Files.AddStrings(ExplicitIncludeSet);
 
     { Fallback: both sources empty → walk cwd non-recursively. Lets
@@ -339,7 +346,7 @@ begin
 
     { Subtract: [format].exclude. Same expansion rules as include. }
     for i := 0 to High(Man.FormatExcludes) do
-      ExpandFormatPattern(Man.FormatExcludes[i], ExcludeSet, True);
+      ExpandFormatPattern(Man.FormatExcludes[i], ExcludeSet, True, not Focused);
 
     DedupAbsolutePaths(Files);
     DedupAbsolutePaths(ExplicitIncludeSet);
@@ -366,6 +373,8 @@ begin
       FinalFiles.Add(Path);
     end;
 
+    NarrowSourceFiles('format', ExtractFileDir(ExpandFileName(AManifestPath)),
+      ASelectors, FinalFiles);
     if FinalFiles.Count = 0 then
     begin
       if ACheckOnly then
@@ -401,7 +410,7 @@ begin
     if ACheckOnly then
     begin
       WriteCommandResultLine('');
-      if ExcludeSet.Count > 0 then
+      if (ExcludeSet.Count > 0) and not Focused then
         WriteCommandResultLine(IntToStr(ExcludeSet.Count)
           + ' file(s) skipped via [format] exclude');
       if Skipped > 0 then
@@ -423,7 +432,7 @@ begin
     else
     begin
       WriteLn;
-      if ExcludeSet.Count > 0 then
+      if (ExcludeSet.Count > 0) and not Focused then
         WriteLn(ExcludeSet.Count, ' file(s) skipped via [format] exclude');
       if Skipped > 0 then
         WriteLn(Skipped, ' of ', FinalFiles.Count,
