@@ -14,6 +14,7 @@ uses
   LWPT.PackageFiles,
   TestingPascalLibrary,
   Tests.HTTPMockServer,
+  Tests.LockSchema,
   Tests.LwptSubprocess,
   Tests.Scratch,
   Tests.TarSynth;
@@ -162,51 +163,6 @@ begin
     'archive|parent|' + PARENT_V1_COMMIT)).ToBe(1);
   Expect<Integer>(RequestCount(
     'archive|anchor|' + ANCHOR_COMMIT)).ToBe(1);
-end;
-
-procedure RemoveIdentityFields(const APath: string);
-var Lines: TStringList; i: Integer;
-begin
-  Lines := TStringList.Create;
-  try
-    Lines.LoadFromFile(APath);
-    for i := Lines.Count - 1 downto 0 do
-      if (Pos('resolvedCommit = ', Lines[i]) = 1)
-         or (Pos('sourceIdentity = ', Lines[i]) = 1)
-         or (Pos('constraintFingerprint = ', Lines[i]) = 1) then
-        Lines.Delete(i);
-    Lines.SaveToFile(APath);
-  finally
-    Lines.Free;
-  end;
-end;
-
-procedure RemoveLockKey(const APath, AKey: string);
-var Lines: TStringList; LineIndex: Integer;
-begin
-  Lines := TStringList.Create;
-  try
-    Lines.LoadFromFile(APath);
-    for LineIndex := Lines.Count - 1 downto 0 do
-      if Pos(AKey + ' = ', Lines[LineIndex]) = 1 then Lines.Delete(LineIndex);
-    Lines.SaveToFile(APath);
-  finally
-    Lines.Free;
-  end;
-end;
-
-procedure RemoveResolvedCommit(const APath: string);
-var Lines: TStringList; i: Integer;
-begin
-  Lines := TStringList.Create;
-  try
-    Lines.LoadFromFile(APath);
-    for i := Lines.Count - 1 downto 0 do
-      if Pos('resolvedCommit = ', Lines[i]) = 1 then Lines.Delete(i);
-    Lines.SaveToFile(APath);
-  finally
-    Lines.Free;
-  end;
 end;
 
 procedure TInstallGitGraph.WriteRoot(const ARoot, AName,
@@ -591,7 +547,8 @@ procedure TInstallGitGraph.TestOfflineRequiresIdentity;
 var Root, LockText: string; Run: TLwptResult;
 begin
   PrepareOfflineSeed('offline-incomplete', Root, LockText);
-  RemoveIdentityFields(Root + '/lwpt.lock');
+  RemoveLockKeys(Root + '/lwpt.lock',
+    ['resolvedCommit', 'sourceIdentity', 'constraintFingerprint']);
   LockText := ReadBinaryFile(Root + '/lwpt.lock');
   RecursiveDelete(Root + '/.lwpt/modules');
   SysUtils.DeleteFile(Root + '/lwpt.cfg');
@@ -627,7 +584,7 @@ begin
   Run := RunInstall(Root, ['install']);
   DumpRunFailure('offline SHA seed', Run, 0);
   Expect<Integer>(Run.ExitCode).ToBe(0);
-  RemoveResolvedCommit(Root + '/lwpt.lock');
+  RemoveLockKeys(Root + '/lwpt.lock', ['resolvedCommit']);
   LockText := ReadBinaryFile(Root + '/lwpt.lock');
   RecursiveDelete(Root + '/.lwpt/modules');
   SysUtils.DeleteFile(Root + '/lwpt.cfg');
@@ -798,7 +755,7 @@ var
   Run: TLwptResult;
 begin
   PrepareOfflineSeed('missing-commit', Root, LockText);
-  RemoveResolvedCommit(Root + '/lwpt.lock');
+  RemoveLockKeys(Root + '/lwpt.lock', ['resolvedCommit']);
   LockText := ReadBinaryFile(Root + '/lwpt.lock');
   WriteTextFile(FFixtureRoot + '/requests.log', '');
   Run := RunInstall(Root, ['install', '--accept-moved-tags']);
@@ -913,7 +870,7 @@ begin
   DumpRunFailure('branch seed', Run, 0);
   Expect<Integer>(Run.ExitCode).ToBe(0);
   { A lock written before ref kinds were recorded. }
-  RemoveLockKey(Root + '/lwpt.lock', 'resolvedRefKind');
+  RemoveLockKeys(Root + '/lwpt.lock', ['resolvedRefKind']);
   LockBefore := ReadBinaryFile(Root + '/lwpt.lock');
 
   WriteRefs('shared', 'branch|main|' + MUTATED_SHARED_COMMIT + '|'#10);
@@ -1194,7 +1151,7 @@ begin
   Run := RunInstall(Root, ['install']);
   DumpRunFailure('legacy tag seed', Run, 0);
   Expect<Integer>(Run.ExitCode).ToBe(0);
-  RemoveLockKey(Root + '/lwpt.lock', 'resolvedRefKind');
+  RemoveLockKeys(Root + '/lwpt.lock', ['resolvedRefKind']);
 
   { Same commit, now advertised as a branch: the install may proceed, but
     the lock keeps the kind unknown. }
@@ -1474,7 +1431,7 @@ begin
     'archive|shared|' + SHARED_COMMIT)).ToBe(0);
 
   { A named ref cannot stand in for its missing commit. }
-  RemoveResolvedCommit(Root + '/lwpt.lock');
+  RemoveLockKeys(Root + '/lwpt.lock', ['resolvedCommit']);
   Run := RunInstall(Root, ['install', '--frozen']);
   Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
   Expect<Boolean>(Pos('resolvedCommit', Run.Stderr) > 0).ToBe(True);

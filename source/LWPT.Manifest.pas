@@ -1089,7 +1089,7 @@ var SrcStr, SpecStr, InvalidKey: string;
 begin
   { Registry archives also use this parser directly. Do not silently drop
     an extra locator, version or extraction constraint in either path. }
-  InvalidKey := HasAnyKey(ANode, ['repo', 'ref', 'tag', 'asset', 'path', 'subdir']);
+  InvalidKey := HasAnyKey(ANode, UNSUPPORTED_DEPENDENCY_FIELDS);
   if InvalidKey <> '' then
     raise EManifestError.CreateFmt(
       'dependency "%s" has unsupported field "%s". Use source, version, '
@@ -1863,6 +1863,7 @@ var
   D        : TDependency;
   Entry        : TLWPTBuildEntry;
   CompilerProfile: TLWPTCompilerProfile;
+  InvalidKey: string;
   CS       : TCustomSource;
   Hook     : THook;
   Ctx      : TPlaceholderCtx;
@@ -2173,14 +2174,11 @@ begin
               raise EManifestError.CreateFmt(
                 '[compiler.profiles] duplicate profile name "%s" '
                 + '(profile names are case-insensitive)', [Pair.Key]);
-            if TomlGet(ProfileNode, 'executable') <> nil then
+            InvalidKey := HasAnyKey(ProfileNode, UNSUPPORTED_PROFILE_FIELDS);
+            if InvalidKey <> '' then
               raise EManifestError.CreateFmt(
-                '[compiler.profiles.%s] unsupported field "executable". '
-                + 'Use command and args', [Pair.Key]);
-            if TomlGet(ProfileNode, 'script') <> nil then
-              raise EManifestError.CreateFmt(
-                '[compiler.profiles.%s] unsupported field "script". '
-                + 'Use command and args', [Pair.Key]);
+                '[compiler.profiles.%s] unsupported field "%s". '
+                + 'Use command and args', [Pair.Key, InvalidKey]);
             CompilerProfile.Driver := TomlStr(ProfileNode, 'driver', '');
             CompilerProfile.Runnable.Command := TomlStr(ProfileNode,
               'command', '');

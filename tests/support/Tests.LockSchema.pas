@@ -5,6 +5,8 @@ unit Tests.LockSchema;
 
 interface
 
+procedure RemoveLockKeys(const APath: string; const AKeys: array of string);
+function UnsupportedLock(const ALock: string): string;
 { Change only the version, leaving a readable document with real entries. }
 procedure SetUnsupportedSchema(const AProject: string);
 { The value of AField in the [package.<AName>] entry of ALock, or ''. }
@@ -56,15 +58,36 @@ begin
   end;
 end;
 
+procedure RemoveLockKeys(const APath: string; const AKeys: array of string);
+var Lines: TStringList; i, k: Integer;
+begin
+  Lines := TStringList.Create;
+  try
+    Lines.LoadFromFile(APath);
+    for i := Lines.Count - 1 downto 0 do
+      for k := 0 to High(AKeys) do
+        if Pos(AKeys[k] + ' = ', Lines[i]) = 1 then
+        begin
+          Lines.Delete(i);
+          Break;
+        end;
+    Lines.SaveToFile(APath);
+  finally
+    Lines.Free;
+  end;
+end;
+
+function UnsupportedLock(const ALock: string): string;
+begin
+  Result := StringReplace(ALock, 'version = 4', 'version = 3', []);
+  if Result = ALock then raise Exception.Create('missing lock schema');
+end;
+
 procedure SetUnsupportedSchema(const AProject: string);
-var
-  Path, Original, Changed: string;
+var Path: string;
 begin
   Path := AProject + '/' + LOCKFILE;
-  Original := ReadExactFile(Path);
-  Changed := StringReplace(Original, 'version = 4', 'version = 3', []);
-  if Changed = Original then raise Exception.Create('missing lock schema');
-  WriteExactFile(Path, Changed);
+  WriteExactFile(Path, UnsupportedLock(ReadExactFile(Path)));
 end;
 
 function LockEntryField(const ALock, AName, AField: string): string;

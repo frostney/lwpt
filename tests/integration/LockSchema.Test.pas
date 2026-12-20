@@ -24,6 +24,8 @@ uses
 const
   SHARED_COMMIT = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
   OTHER_COMMIT = 'cccccccccccccccccccccccccccccccccccccccc';
+  RECORD_HOOK = '--record-hook';
+  HOOK_MARKER = 'preinstall.ran';
   ARCHIVE_ORIGIN_ENV = PROJECT_NAME + '_TEST_ARCHIVE_ORIGIN';
   ARCHIVE_TIMEOUT_ENV = PROJECT_NAME + '_TEST_ARCHIVE_TIMEOUT_MS';
   { A refused or failed command may not touch these; repair's own recovery
@@ -61,6 +63,9 @@ type
     procedure TestRepairLeavesUnsupportedLockAlone;
     procedure TestRepairLeavesV4Alone;
     procedure TestRepairRecoversInterruptedInstall;
+    procedure TestInterruptedFirstInstall;
+    procedure TestDamagedRecoverySet;
+    procedure TestUnrelatedRecoveryPath;
     procedure TestUnsupportedRetainedLock;
     procedure TestForeignTransaction;
     procedure TestOfflineRecoversInterruptedInstall;
@@ -228,6 +233,11 @@ const
 
 begin
   Seed('refuse-v3', Root);
+  WriteExactFile(Root + '/' + MANIFEST_FILE, ReadBinaryFile(Root + '/' + MANIFEST_FILE)
+    + '[preinstall]'#10'probe = { command = "' + TomlEscape(ExpandFileName(ParamStr(0)))
+    + '", args = ["' + RECORD_HOOK + '"] }'#10);
+  ExpectSuccess('hook control', Run(Root, ['install', '--frozen']));
+  Expect<Boolean>(DeleteFile(Root + '/' + HOOK_MARKER)).ToBe(True);
   WriteRefs('other', 'tag|v1.0.0|' + OTHER_COMMIT + '|'#10);
   WriteArchive('other', OTHER_COMMIT, '1.0.0');
   SetUnsupportedSchema(Root);
@@ -240,6 +250,7 @@ begin
   begin
     ExpectFailureWith(COMMANDS[Index],
       Run(Root, Arguments(COMMANDS[Index])), 'requires v4');
+    Expect<Boolean>(FileExists(Root + '/' + HOOK_MARKER)).ToBe(False);
     Expect<string>(ProjectSnapshot(Root, [])).ToBe(Before);
   end;
   Expect<string>(Requests).ToBe('');
@@ -285,6 +296,62 @@ begin
   Expect<string>(LockText(Root)).ToBe(V4);
 end;
 
+procedure TLockSchema.TestInterruptedFirstInstall;
+var Root: string; Interrupted: TLwptResult;
+begin
+  Root := NewRoot('first');
+  WriteLocalPackage(Root + '/local', 'local');
+  WriteExactFile(Root + '/' + MANIFEST_FILE, '[package]'#10'name = "first"'#10
+    + '[dependencies]'#10'local = "./local"'#10);
+  Interrupted := RunLwptTesting(['install'], Root,
+    [PROJECT_NAME + '_CACHE_DIR=' + FCacheRoot,
+     PROJECT_NAME + '_TEST_HALT_AFTER_MODULE_RETAIN=local']);
+  Expect<Integer>(Interrupted.ExitCode).ToBe(87);
+  Expect<Boolean>(HasPendingRollback(Root + '/.lwpt/tmp')).ToBe(True);
+  { Simulate the remaining publications without the commit marker. }
+  WriteExactFile(Root + '/' + LOCKFILE, 'version = 4'#10);
+  WriteExactFile(Root + '/' + CFG_FILE, '# partial'#10);
+  ExpectSuccess('repair first install', Run(Root, ['repair']));
+  Expect<Boolean>(FileExists(Root + '/' + LOCKFILE)).ToBe(False);
+  Expect<Boolean>(FileExists(Root + '/' + CFG_FILE)).ToBe(False);
+  Expect<Boolean>(HasPendingRollback(Root + '/.lwpt/tmp')).ToBe(False);
+  ExpectSuccess('retry first install', Run(Root, ['install']));
+end;
+
+procedure TLockSchema.TestDamagedRecoverySet;
+var Root, Transaction, Cfg, ModuleDir, Backup, Before: string;
+begin
+  Seed('damaged', Root);
+  Transaction := Root + '/.lwpt/tmp/install-transaction.test';
+  WriteExactFile(Transaction + '/transaction.state', 'pending'#10);
+  Cfg := ExpandFileName(Root + '/' + CFG_FILE);
+  Expect<Boolean>(AtomicRetainPath(Cfg, Transaction, 'cfg', Backup)).ToBe(True);
+  WriteExactFile(Cfg, '# published'#10);
+  ModuleDir := ExpandFileName(Root + '/.lwpt/modules/shared');
+  Expect<Boolean>(AtomicRetainPath(ModuleDir, Transaction, 'module-shared', Backup)).ToBe(True);
+  WriteExactFile(Backup + '/incomplete', 'changed'#10);
+  Before := ProjectSnapshot(Root, []);
+  ExpectFailureWith('damaged module', Run(Root, ['repair']), 'retained copy');
+  Expect<string>(ProjectSnapshot(Root, [])).ToBe(Before);
+  Expect<Boolean>(DeleteFile(Backup + '/incomplete')).ToBe(True);
+  ExpectSuccess('retry complete set', Run(Root, ['repair']));
+  Expect<Boolean>(ReadBinaryFile(Cfg) <> '# published'#10).ToBe(True);
+end;
+
+procedure TLockSchema.TestUnrelatedRecoveryPath;
+var Root, Transaction, Notes, Backup, Before: string;
+begin
+  Seed('unrelated', Root);
+  Transaction := Root + '/.lwpt/tmp/install-transaction.test';
+  WriteExactFile(Transaction + '/transaction.state', 'pending'#10);
+  Notes := ExpandFileName(Root + '/notes.txt');
+  Expect<Boolean>(AtomicRetainPath(Notes, Transaction, 'cfg', Backup)).ToBe(True);
+  WriteExactFile(Notes, 'keep'#10);
+  Before := ProjectSnapshot(Root, []);
+  ExpectFailureWith('unrelated destination', Run(Root, ['repair']), 'rollback destination');
+  Expect<string>(ProjectSnapshot(Root, [])).ToBe(Before);
+end;
+
 procedure TLockSchema.TestUnsupportedRetainedLock;
 var Root, Current, Transaction, UnitPath: string;
 
@@ -311,7 +378,7 @@ begin
   UnitPath := Root + '/.lwpt/modules/shared/source/shared.pas';
   Expect<Boolean>(DeleteFile(UnitPath)).ToBe(True);
   ClearRequests;
-  Check(StringReplace(Current, 'version = 4', 'version = 3', []), 'requires v4');
+  Check(UnsupportedLock(Current), 'requires v4');
   Check(StringReplace(Current, 'sha256-tree2:', 'sha256:', []), 'computedHash');
   Expect<string>(Requests).ToBe('');
   ExpectSuccess('recover after restoring evidence', Run(Root, ['repair']));
@@ -475,6 +542,9 @@ begin
     TestRepairLeavesUnsupportedLockAlone);
   Test('repair leaves a v4 lock alone', TestRepairLeavesV4Alone);
   Test('repair restores a pending transaction', TestRepairRecoversInterruptedInstall);
+  Test('repair restores absence after an interrupted first install', TestInterruptedFirstInstall);
+  Test('a damaged module copy prevents partial recovery', TestDamagedRecoverySet);
+  Test('only transaction outputs can be restored', TestUnrelatedRecoveryPath);
   Test('an unsupported saved lock leaves the entire transaction intact',
     TestUnsupportedRetainedLock);
   Test('a copied journal cannot restore another checkout', TestForeignTransaction);
@@ -493,6 +563,11 @@ begin
 end;
 
 begin
+  if ParamStr(1) = RECORD_HOOK then
+  begin
+    WriteExactFile(ExpandFileName(HOOK_MARKER), 'ran'#10);
+    Halt(0);
+  end;
   TestRunnerProgram.AddSuite(TLockSchema.Create(
     'lockfile schema v4'));
   TestRunnerProgram.Run;

@@ -15,6 +15,12 @@ const
   MANIFEST_DEFAULT_COMPILER_VERSION = '*';
   MANIFEST_DEFAULT_VERSION_PREFIX = 'BAKED';
 
+  { Explicit errors even in otherwise extensible tables. The parser and
+    generated reference both use these keys. }
+  UNSUPPORTED_DEPENDENCY_FIELDS: array[0..5] of string =
+    ('repo', 'ref', 'tag', 'asset', 'path', 'subdir');
+  UNSUPPORTED_PROFILE_FIELDS: array[0..1] of string = ('executable', 'script');
+
 type
   TLWPTManifestSchemaSection = (
     mssPackage,
@@ -235,7 +241,7 @@ const
       Description: 'A source shorthand or expanded dependency declaration.'),
     (Path: '[sources]'; TopLevelNames: 'sources'; Shape: 'table';
       Scope: mscAllManifests;
-      InvalidPolicy: mipIgnoreAsAbsent; UnknownKeyPolicy: mukIgnore;
+      InvalidPolicy: mipError; UnknownKeyPolicy: mukIgnore;
       FirstField: msfSourceEntry; LastField: msfSourceEntry;
       Description: 'Named custom Git-host URL templates.'),
     (Path: '[sources].<name>'; TopLevelNames: ''; Shape: 'inline table';
@@ -257,7 +263,7 @@ const
       + 'ordered contacts.'),
     (Path: '[workspaces]'; TopLevelNames: 'workspaces'; Shape: 'table';
       Scope: mscAllManifests;
-      InvalidPolicy: mipIgnoreAsAbsent; UnknownKeyPolicy: mukIgnore;
+      InvalidPolicy: mipError; UnknownKeyPolicy: mukIgnore;
       FirstField: msfWorkspaceInclude; LastField: msfWorkspaceExclude;
       Description: 'Workspace discovery globs.'),
     (Path: '[build]'; TopLevelNames: 'build'; Shape: 'table';
@@ -287,18 +293,18 @@ const
       Description: 'One built-in or external compiler profile.'),
     (Path: '[version]'; TopLevelNames: 'version'; Shape: 'table';
       Scope: mscAllManifests;
-      InvalidPolicy: mipIgnoreAsAbsent; UnknownKeyPolicy: mukIgnore;
+      InvalidPolicy: mipError; UnknownKeyPolicy: mukIgnore;
       FirstField: msfVersionOutput; LastField: msfVersionConstantOnly;
       Description: 'Generated version-include settings.'),
     (Path: '[' + PROGRAM_NAME + ']'; TopLevelNames: PROGRAM_NAME;
       Shape: 'table';
-      Scope: mscAllManifests; InvalidPolicy: mipIgnoreAsAbsent;
+      Scope: mscAllManifests; InvalidPolicy: mipError;
       UnknownKeyPolicy: mukIgnore; FirstField: msfToolkitModulesDir;
       LastField: msfToolkitCfgFile;
       Description: 'Toolkit-state path overrides.'),
     (Path: '[format]'; TopLevelNames: 'format'; Shape: 'table';
       Scope: mscAllManifests;
-      InvalidPolicy: mipIgnoreAsAbsent; UnknownKeyPolicy: mukIgnore;
+      InvalidPolicy: mipError; UnknownKeyPolicy: mukIgnore;
       FirstField: msfFormatInclude; LastField: msfFormatGroupUses;
       Description: 'Formatter scope and uses-clause policy.'),
     (Path: '[analysis]'; TopLevelNames: 'analysis'; Shape: 'table';
@@ -333,14 +339,14 @@ const
       Description: 'Per-file clone floor and exclusion. The percentage remains project-wide.'),
     (Path: '[test]'; TopLevelNames: 'test'; Shape: 'table';
       Scope: mscAllManifests;
-      InvalidPolicy: mipIgnoreAsAbsent; UnknownKeyPolicy: mukIgnore;
+      InvalidPolicy: mipError; UnknownKeyPolicy: mukIgnore;
       FirstField: msfTestBail; LastField: msfTestFlags;
       Description: 'Test compiler and scheduler policy.'),
     (Path: '[preinstall] / [postinstall] / [prebuild] / [postbuild] / '
       + '[pretest] / [posttest]'; TopLevelNames: 'preinstall|postinstall|'
       + 'prebuild|postbuild|pretest|posttest'; Shape: 'table';
       Scope: mscRootOnly;
-      InvalidPolicy: mipIgnoreAsAbsent; UnknownKeyPolicy: mukIgnore;
+      InvalidPolicy: mipError; UnknownKeyPolicy: mukIgnore;
       FirstField: msfLifecycleHookEntry; LastField: msfLifecycleHookEntry;
       Description: 'Root lifecycle command maps.'),
     (Path: '<hook entry>'; TopLevelNames: '';
@@ -676,6 +682,14 @@ function ManifestSchemaSection(
   ASection: TLWPTManifestSchemaSection): TLWPTManifestSectionSpec;
 begin
   Result := MANIFEST_SECTIONS[ASection];
+  case ASection of
+    mssDependencyEntry:
+      Result.Description := Result.Description + ' LWPT rejects the fields '
+        + string.Join(', ', UNSUPPORTED_DEPENDENCY_FIELDS) + '.';
+    mssCompilerProfile:
+      Result.Description := Result.Description + ' LWPT rejects the fields '
+        + string.Join(', ', UNSUPPORTED_PROFILE_FIELDS) + '.';
+  end;
 end;
 
 function ManifestSchemaField(
@@ -1001,7 +1015,7 @@ begin
   Node := ValidateSectionNode(ARoot, 'lint', mssLint, AIsRoot);
   if TomlIsTable(Node) and (TomlGet(Node, 'command') <> nil) then
     raise EManifestError.Create(
-      'section [lint] shadows the built-in subcommand. Rename the section to [lint-task] '
+      'section [lint] shadows the built-in subcommand. Rename the section to [check-style] '
       + 'and use [lint] for lint rules.');
   ValidateTableFields(Node, mssLint, 'lint', AIsRoot);
   Node := ValidateSectionNode(ARoot, 'health', mssHealth, AIsRoot);

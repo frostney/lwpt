@@ -140,21 +140,6 @@ begin
   else Result := 'absent';
 end;
 
-{ The value of AField in the [package.<AName>] entry of a lock. }
-function EntryField(const ALock, AName, AField: string): string;
-var Rest: string; Start: Integer;
-begin
-  Result := '';
-  Rest := StringReplace(ALock, #13#10, #10, [rfReplaceAll]);
-  Start := Pos('[package.' + AName + ']'#10, Rest);
-  if Start = 0 then Exit;
-  Rest := Copy(Rest, Start, MaxInt);
-  Start := Pos(#10 + AField + ' = "', Rest);
-  if Start = 0 then Exit;
-  Rest := Copy(Rest, Start + Length(AField) + 5, MaxInt);
-  Result := Copy(Rest, 1, Pos('"', Rest) - 1);
-end;
-
 procedure CopyTree(const ASource, ATarget: string);
 var Entry: TSearchRec;
 begin
@@ -610,7 +595,7 @@ var Lock, OldHash: string;
 begin
   EditModule(ACase);
   Lock := LockText(ACase);
-  OldHash := EntryField(Lock, 'json', 'computedHash');
+  OldHash := LockEntryField(Lock, 'json', 'computedHash');
   Expect<Boolean>(OldHash <> '').ToBe(True);
   EditLock(ACase, 'computedHash = "' + OldHash, 'computedHash = "'
     + HashTree(ACase + '/project/.lwpt/modules/json'));
@@ -935,7 +920,7 @@ begin
   Lock := LockText(ACase);
   for Field in ['registryRecord', 'archiveHash', 'computedHash'] do
     Lock := WithEntryField(Lock, AVictim, Field,
-      EntryField(Lock, ASource, Field));
+      LockEntryField(Lock, ASource, Field));
   WriteBytesToFile(ACase + '/project/lwpt.lock', BytesOf(Lock));
   Expect<Boolean>(CopyFileContent(ACase + '/project/.lwpt/archives/' + ASource
     + '-1.0.0.tar.gz', ACase + '/project/.lwpt/archives/' + AVictim

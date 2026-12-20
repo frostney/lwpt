@@ -375,12 +375,7 @@ index, and reports the sizes. A cache root that is not trusted is left
 unchanged, with a warning. It also reports the per-user
 registry document store's size, live and evictable documents, and budget, and
 removes nothing there.
-Repair leaves the last successful build in place. It changes committed
-project state only to restore a validated snapshot of an interrupted
-install. It does not resolve dependencies, fetch missing files or convert
-lockfiles. Check the result with `lwpt install --frozen`.
-
-**`This lwpt requires v4`** — the CLI reads only
-[the current lock format](./compatibility.md#reading-and-restoring-generated-state).
-Restore a matching checkout or use a CLI that reads the project's format.
-Keep the original lock and its inputs together.
+Repair leaves the last successful build in place. For an interrupted
+install or an incompatible lock, follow the
+[recovery instructions](./compatibility.md#reading-and-restoring-generated-state)
+and verify the result with `lwpt install --frozen`.

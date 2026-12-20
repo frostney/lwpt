@@ -77,9 +77,8 @@ The job tries `build/lwpt` first, then `lwpt` on `PATH`. It selects the
 first executable for which `outdated --help` succeeds. Only if neither
 passes that check does it bootstrap `lwpt-ref` from source.
 
-The selected executable must emit
-[`lwpt.outdated` version 1](../user/consumer-guide.md#check-for-newer-dependencies-in-automation)
-for `lwpt outdated --json`. A missing, partial or unknown header stops
+The updater checks the [`outdated --json` report header](../user/consumer-guide.md#check-for-newer-dependencies-in-automation).
+A missing, partial or unknown header stops
 the job before it edits the manifest. It does not try a second executable.
 Check the local binary first if setting `lwpt-ref` appears to have no effect.
 The job exits without a branch when everything is current and runs

@@ -522,17 +522,13 @@ and the [limits on duplicate unit names](../contributor/compatibility.md#what-a-
 
 ## Verify the lockfile
 
-The [1.0 baseline](../contributor/compatibility.md#starting-with-1x)
-uses lock schema v4. Verify a clean checkout with `lwpt install --frozen`.
-If LWPT refuses a schema, restore the lockfile and its inputs from a
-matching revision or use a CLI that understands that format. Editing the
-version number cannot establish which packages were installed.
+Run `lwpt install --frozen` on a clean checkout. If the lock is complete
+and only the compiler paths are stale, run `lwpt install --offline` with
+the matching inputs and verify again.
 
-`lwpt repair` can restore a validated snapshot after an interrupted
-install. It cannot convert a lockfile or fetch missing packages.
-For a current lock, restore the matching sources, archives and proofs
-before running `lwpt install --offline`. Verify the result again with
-`lwpt install --frozen`. Resolving dependencies afresh can select
+An older CLI could write a v4 lock with missing dependency identities.
+See the [recovery options](../contributor/compatibility.md#reading-and-restoring-generated-state)
+before resolving again. A fresh install without the lock may select
 different versions.
 
 ## Choose a dependency version

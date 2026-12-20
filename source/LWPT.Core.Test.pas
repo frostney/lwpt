@@ -1719,12 +1719,17 @@ begin
   ResetScratch;
   Live := FScratch + PathDelim + 'module';
   Backup := FScratch + PathDelim + 'rollback-module';
-  WriteFixtureBytes(Backup + PathDelim + 'a.pas', StringAsBytes('unit a;'#10));
+  { The previous writer's pinned digest below matches exactly this tree. }
+  WriteFixtureBytes(Backup + PathDelim + 'alpha.txt', StringAsBytes('alpha'));
+  WriteFixtureBytes(Backup + PathDelim + 'nested' + PathDelim + 'beta.bin',
+    StringAsBytes('beta'));
+  WriteFixtureBytes(Backup + PathDelim + 'nested' + PathDelim + 'deeper'
+    + PathDelim + 'gamma.txt', StringAsBytes('gamma'));
   WriteFixtureBytes(Live + PathDelim + 'a.pas', StringAsBytes('changed'#10));
   Meta := TStringList.Create;
   try
     Meta.Add(Live);
-    Meta.Add('tree:sha256:' + StringOfChar('0', 64));
+    Meta.Add('tree:sha256:5c970f737e82874a0c3c6bde83813385951ef2a78125d709ac4b46f5812ba4d4');
     Meta.SaveToFile(Backup + '.rollback');
   finally
     Meta.Free;
@@ -2709,7 +2714,16 @@ begin
 end;
 
 procedure TLockfileLoading.TestMalformedTablesAreNotEmpty;
+const
+  ENTRY = 'version = 4'#10'[package.alpha]'#10'source = "owner/alpha"'#10
+    + 'computedHash = "sha256-tree2:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"'#10;
 begin
+  ExpectLockfileLoadError(WriteLockfileContent('incomplete-identity', ENTRY),
+    'requires source, sourceIdentity and constraintFingerprint', Self);
+  ExpectLockfileLoadError(WriteLockfileContent('short-commit', ENTRY
+    + 'sourceIdentity = "git|github|owner/alpha"'#10
+    + 'constraintFingerprint = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"'#10
+    + 'resolvedCommit = "bbbbbbb"'#10), 'requires a full resolvedCommit', Self);
   ExpectLockfileLoadError(WriteLockfileContent('package-scalar',
     'version = 4'#10'package = "broken"'#10), 'expects a table for "package"', Self);
   ExpectLockfileLoadError(WriteLockfileContent('package-entry',
@@ -3936,6 +3950,7 @@ end;
 procedure TLongPathHelpers.TestRetainAndRestoreThroughDeepRollbackRoot;
 var
   Live, RollbackRoot, Backup, FileBackup, Original: string;
+  Authored: Boolean;
 begin
   Live := IncludeTrailingPathDelimiter(FScratch) + 'live';
   LongPathForceDirectories(Live + '/sha256');
@@ -3952,7 +3967,8 @@ begin
     + '.toml') > LEGACY_WINDOWS_MAX_PATH).ToBe(True);
   Expect<string>(ReadLong(Backup + '/sha256/' + StringOfChar('a', 64)
     + '.toml')).ToBe('proof');
-  Expect<string>(AtomicRetainedDestination(Backup)).ToBe(Live);
+  Expect<string>(AtomicRetainedDestination(Backup, Authored)).ToBe(Live);
+  Expect<Boolean>(Authored).ToBe(False);
 
   WriteLong(Live + '/sha256/' + StringOfChar('b', 64) + '.toml', 'new');
   WriteLong(Live + '/top.txt', 'changed');

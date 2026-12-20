@@ -220,7 +220,10 @@ function  AtomicRetainPath(const APath, ATmpRoot, AHint: string;
   out ABackupPath: string; const APublishedHash: string = ''): Boolean;
 function  AtomicRestorePath(const ABackupPath, ADestination: string): Boolean;
 function  AtomicRemovePath(const APath: string): Boolean;
-function  AtomicRetainedDestination(const ABackupPath: string): string;
+{ Read the destination only after validating the marker and retained bytes.
+  Authored files also carry the digest of the intended publication. }
+function  AtomicRetainedDestination(const ABackupPath: string;
+  out AAuthored: Boolean): string;
 procedure AtomicDiscardRetainedPath(const ABackupPath: string);
 function  AtomicReplaceFile(const ASrc, ADst: string): Boolean;
 { AtomicReplaceFile for a published executable image that a running process
@@ -2420,13 +2423,46 @@ begin
   end;
 end;
 
-{ Restore a retained path after validating its sidecar and saved bytes. An
-  `absent` sidecar means the destination did not exist before the transaction,
-  so rollback consists only of removing the replacement. }
+function ReadRetainedPath(const ABackupPath: string;
+  out ADestination, AExpected, APublished: string): Boolean;
+var Meta: TStringList;
+begin
+  Result := False;
+  if (ABackupPath = '') or not LongPathFileExists(ABackupPath + '.rollback') then Exit;
+  Meta := TStringList.Create;
+  try
+    LoadProtectedStrings(Meta, ABackupPath + '.rollback');
+    if (Meta.Count < 2) or (Meta.Count > 3) or (Meta[0] = '') then Exit;
+    ADestination := Meta[0];
+    AExpected := Meta[1];
+    APublished := '';
+    if Meta.Count = 3 then
+    begin
+      APublished := Meta[2];
+      if not IsPrefixedDigest(APublished, FileDigestPrefix)
+        or ((AExpected <> 'absent') and
+          not IsPrefixedDigest(AExpected, FileDigestPrefix)) then Exit;
+    end;
+    Result := SnapshotPathHash(ABackupPath) = AExpected;
+  finally
+    Meta.Free;
+  end;
+end;
+
+function AtomicRetainedDestination(const ABackupPath: string;
+  out AAuthored: Boolean): string;
+var Expected, Published: string;
+begin
+  if not ReadRetainedPath(ABackupPath, Result, Expected, Published) then
+    Result := '';
+  AAuthored := (Result <> '') and (Published <> '');
+end;
+
+{ Recheck even after transaction preflight. Live rollback also uses this
+  path directly. An absent snapshot removes only the new publication. }
 function AtomicRestorePath(const ABackupPath, ADestination: string): Boolean;
 var
-  Meta: TStringList;
-  Expected, Published: string;
+  Destination, Expected, Published: string;
   Changed: Boolean;
 begin
   {$IFDEF INSTALL_TESTING}
@@ -2436,24 +2472,8 @@ begin
       'injected restore exception for "%s"', [ADestination]);
   {$ENDIF}
   Result := False;
-  if not LongPathFileExists(ABackupPath + '.rollback') then Exit;
-  Meta := TStringList.Create;
-  try
-    LoadProtectedStrings(Meta, ABackupPath + '.rollback');
-    if Meta.Count < 2 then Exit;
-    if Meta[0] <> ADestination then Exit;
-    Expected := Meta[1];
-    Published := '';
-    if Meta.Count > 2 then
-    begin
-      Published := Meta[2];
-      if (Meta.Count <> 3) or not IsPrefixedDigest(Published, FileDigestPrefix)
-         or ((Expected <> 'absent') and
-           not IsPrefixedDigest(Expected, FileDigestPrefix)) then Exit;
-    end;
-  finally
-    Meta.Free;
-  end;
+  if not ReadRetainedPath(ABackupPath, Destination, Expected, Published)
+    or (Destination <> ADestination) then Exit;
   if Published <> '' then
   begin
     { A partial transaction may never have published, or another
@@ -2463,7 +2483,6 @@ begin
       AtomicDiscardRetainedPath(ABackupPath);
       Exit(True);
     end;
-    if SnapshotPathHash(ABackupPath) <> Expected then Exit;
     if Expected = 'absent' then
     begin
       { Only remove the file we published. Never recursively remove a
@@ -2490,10 +2509,6 @@ begin
     if Result then AtomicRemovePath(ABackupPath + '.rollback');
     Exit;
   end;
-  { Validate before touching the published destination. A corrupt or missing
-    backup remains available for diagnosis and never destroys the current
-    readable tree while rollback is already degraded. }
-  if SnapshotPathHash(ABackupPath) <> Expected then Exit;
   if not AtomicRemovePath(ADestination) then Exit(False);
   if LongPathFileExists(ABackupPath)
     and not IsDirSymlinkOrJunction(ABackupPath) then
@@ -2501,21 +2516,6 @@ begin
   else
     Result := AtomicMoveDir(ABackupPath, ADestination);
   if Result then AtomicRemovePath(ABackupPath + '.rollback');
-end;
-
-function AtomicRetainedDestination(const ABackupPath: string): string;
-var Meta: TStringList;
-begin
-  Result := '';
-  if ABackupPath = '' then Exit;
-  if not LongPathFileExists(ABackupPath + '.rollback') then Exit;
-  Meta := TStringList.Create;
-  try
-    LoadProtectedStrings(Meta, ABackupPath + '.rollback');
-    if Meta.Count > 0 then Result := Meta[0];
-  finally
-    Meta.Free;
-  end;
 end;
 
 procedure AtomicDiscardRetainedPath(const ABackupPath: string);

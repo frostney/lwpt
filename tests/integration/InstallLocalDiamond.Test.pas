@@ -45,6 +45,7 @@ uses
   LWPT.Command.Install,
   LWPT.Core,
   TestingPascalLibrary,
+  Tests.LockSchema,
   Tests.ProcessSupport,
   Tests.Scratch;
 
@@ -159,21 +160,6 @@ begin
   begin
     Inc(Result);
     P := PosEx(ANeedle, AHaystack, P + Length(ANeedle));
-  end;
-end;
-
-procedure RemoveConstraintFingerprint(const APath: string);
-var Lines: TStringList; i: Integer;
-begin
-  Lines := TStringList.Create;
-  try
-    Lines.LoadFromFile(APath);
-    for i := Lines.Count - 1 downto 0 do
-      if Pos('constraintFingerprint = ', Lines[i]) = 1 then
-        Lines.Delete(i);
-    Lines.SaveToFile(APath);
-  finally
-    Lines.Free;
   end;
 end;
 
@@ -358,7 +344,7 @@ end;
 procedure TInstallLocalDiamond.TestLocalRequiresFingerprint;
 var LockBefore, LockAfter: string; Raised: Boolean;
 begin
-  RemoveConstraintFingerprint(FRoot + '/lwpt.lock');
+  RemoveLockKeys(FRoot + '/lwpt.lock', ['constraintFingerprint']);
   LockBefore := ReadFileText(FRoot + '/lwpt.lock');
   Raised := False;
   try

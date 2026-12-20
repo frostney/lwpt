@@ -38,17 +38,18 @@ Keep the selection and verification rules for current packages,
 including the registry proof checks. Refuse locks that lack the required
 evidence. A new resolution could pick different versions.
 
-Keep the current transaction journal. Before restoring any entry, check
-that the destinations belong to the project or its configured storage
-and that a saved lock passes the current lock reader. A first install
-can record that the lock was absent. Validate each retained copy before
-restoring it. Reject an unsupported tree digest and preserve failed
-recovery evidence. Repair has no dependency selection or conversion step.
+Keep the current transaction journal. Before restoring the first entry,
+verify every retained copy and check each destination against the
+project's install outputs, including configured storage and authored
+patches. A saved lock must pass the current lock reader. A first
+install can record that the lock was absent. Reject an unsupported
+tree digest and preserve failed recovery evidence. Repair has no
+dependency selection or conversion step.
 
-Use the package table for project identity. When present, `[package]`,
-`[dependencies]` and `[build]` must be single tables. An array of tables
-must not silently produce a project with zero dependencies or targets.
-Named dependencies and build entries are strings or tables.
+Use the package table for project identity. Use single tables for
+built-in sections. An array of tables must not silently remove a
+workspace, redirect an install to default paths or drop dependencies
+or targets. Named dependencies and build entries are strings or tables.
 
 Use one search order for platform families
 and ordinary units in a given response file. The installer already writes

@@ -1877,8 +1877,8 @@ begin
 end;
 
 { ===========================================================================
-  LoadLockfile — used by `lwpt install --frozen` to recover the recorded
-  hashes for verification. Only the current schema is accepted.
+  ParseLockfile — every reader loads the same dependency identities and
+  hashes. Only the current schema is accepted.
   =========================================================================== }
 function ParseLockfile(const APath: string;
   const ASnapshot: TStream): TResolvedArray;
@@ -1888,6 +1888,10 @@ var
   n : Integer;
   Entry : TResolved;
   Empty : TCustomSourceArray;
+const
+  INCOMPLETE_LOCK_HELP = 'Restore a complete lock from a matching checkout. '
+    + 'To resolve again, move the lock aside and run "' + PROGRAM_NAME
+    + ' install". This may select different versions.';
 begin
   if (ASnapshot = nil) and not LongPathFileExists(APath) then
     raise ELockfileError.CreateFmt(
@@ -1929,7 +1933,7 @@ begin
          or (Entry.ConstraintFingerprint = '') then
         raise ELockfileError.CreateFmt(
           'lockfile %s entry "%s" requires source, sourceIdentity and '
-          + 'constraintFingerprint. Restore the machine-written lockfile.',
+          + 'constraintFingerprint. ' + INCOMPLETE_LOCK_HELP,
           [APath, Entry.Name]);
       Entry.RegistryOrigin := TomlStr(EntryNode, 'registryOrigin', '');
       Entry.RegistryRecord := TomlStr(EntryNode, 'registryRecord', '');
@@ -1940,7 +1944,7 @@ begin
       if (Entry.SrcKind = skGitHost) and not IsFullGitObjectId(Entry.CommitSHA) then
         raise ELockfileError.CreateFmt(
           'lockfile %s entry "%s" requires a full resolvedCommit. '
-          + 'Restore the machine-written lockfile.', [APath, Entry.Name]);
+          + INCOMPLETE_LOCK_HELP, [APath, Entry.Name]);
       n := Length(Result);
       SetLength(Result, n + 1);
       Result[n] := Entry;
@@ -2115,33 +2119,65 @@ begin
     faAnyFile)) > 0;
 end;
 
-{ An interrupted transaction can outlive the CLI that wrote it. Its file
-  digest records the exact lock bytes, not whether we understand them.
-  Inspect every destination and the saved lock before restoring anything. }
+{ Patches can be published before the manifest that declares them. Use
+  the same default for a first patch as the command does. }
+function IsRecoveryPatch(const AContext: TManifestContext;
+  const ADestination: string): Boolean;
+var i: Integer; Patch: string;
+begin
+  for i := 0 to High(AContext.Manifest.Deps) do
+  begin
+    Patch := ProjectPatchFile(AContext.Manifest.Deps[i]);
+    if not SameFileName(ResolveProjectPath(AContext.ProjectRoot, Patch),
+      ADestination) then Continue;
+    if not SameFileName(PatchFilePath(AContext.ProjectRoot, Patch), ADestination) then Exit(False);
+    RequirePatchStorage(AContext.ProjectRoot, AContext.Manifest, ADestination);
+    Exit(True);
+  end;
+  Result := False;
+end;
+
+{ Inspect the whole set before changing anything. Valid bytes alone do
+  not establish that a saved lock is supported, or that the destination
+  belongs to this checkout. }
 function CheckRecoveryEntry(const AContext: TManifestContext;
   const ABackupPath: string): string;
-var Destination, Root: string;
+var Destination, Root, Parent, Name: string; Authored: Boolean;
 begin
-  Result := AtomicRetainedDestination(ABackupPath);
+  Result := AtomicRetainedDestination(ABackupPath, Authored);
   if Result = '' then
-    raise EExtractError.Create('rollback metadata is unreadable');
+    raise EExtractError.Create('invalid rollback metadata or retained copy');
   Destination := ExpandFileName(Result);
   Root := AContext.ProjectRoot;
-  if SameFileName(Destination, ResolveProjectPath(Root, LWPT.Core.LOCKFILE)) then
+  if SameFileName(Destination, ExcludeTrailingPathDelimiter(Root)) then
+    raise EExtractError.Create('rollback destination is the project root');
+  if Authored then
+  begin
+    if SameFileName(Destination, ExpandFileName(AContext.Path))
+      or IsRecoveryPatch(AContext, Destination) then Exit;
+  end
+  else if SameFileName(Destination, ResolveProjectPath(Root, LWPT.Core.LOCKFILE)) then
   begin
     { The first install retains absence instead of a file. }
     if IsDirSymlinkOrJunction(ABackupPath) or LongPathDirectoryExists(ABackupPath) then
       raise ELockfileError.Create('expected a regular saved lockfile');
     if LongPathFileExists(ABackupPath) then LoadLockfile(ABackupPath);
     Exit;
+  end
+  else
+  begin
+    if SameFileName(Destination, ResolveProjectPath(Root, ResolveCfgFile(AContext.Manifest))) then Exit;
+    { All module, archive, orphan and registry-proof publications are
+      direct children of the configured stores, including external ones. }
+    Parent := ExtractFileDir(Destination);
+    Name := ExtractFileName(Destination);
+    if (Name <> '') and SameFileName(Parent, ExcludeTrailingPathDelimiter(
+      ResolveProjectPath(Root, ResolveModulesDir(AContext.Manifest)))) then Exit;
+    if SameFileName(Parent, ExcludeTrailingPathDelimiter(
+      ResolveProjectPath(Root, ResolveArchivesDir(AContext.Manifest))))
+      and ((Name = REGISTRY_PROOFS_DIR) or Name.EndsWith('.tar.gz')) then Exit;
   end;
-  { A copied checkout can carry absolute destinations from the original.
-    Explicit storage overrides may legitimately be outside the checkout. }
-  if PathContains(Root, Destination)
-    or PathContains(ResolveProjectPath(Root, ResolveModulesDir(AContext.Manifest)), Destination)
-    or PathContains(ResolveProjectPath(Root, ResolveArchivesDir(AContext.Manifest)), Destination)
-    or SameFileName(Destination, ResolveProjectPath(Root, ResolveCfgFile(AContext.Manifest))) then Exit;
-  raise EExtractError.Create('rollback destination is outside this project: ' + Result);
+  raise EExtractError.Create('rollback destination is outside this project''s install outputs: ' + Result);
 end;
 
 function RecoverRollbackRoot(const AContext: TManifestContext;
@@ -5835,7 +5871,7 @@ begin
   AMutation.UpdateNames := nil;
   AMutation.Lock := nil;
   AMutation.LockHash := '';
-  { Refuse an old lock before running hooks (ADR-0052). A planned update
+  { Refuse an unsupported lock before running hooks (ADR-0070). A planned update
     and its lock fingerprint must describe the same bytes. }
   if not LongPathFileExists(LockPath) then Exit;
   Snapshot := TMemoryStream.Create;

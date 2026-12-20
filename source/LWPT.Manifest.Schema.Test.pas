@@ -233,10 +233,19 @@ begin
   Expect<Integer>(Ord(ManifestSchemaField(msfDependencySource).InvalidPolicy))
     .ToBe(Ord(mipDomainError));
   ExpectLoadError(INPUT, 'test.flags must be an array of strings');
+  ExpectLoadError('[[workspaces]]'#10, '[workspaces] must be a table');
+  ExpectLoadError('[[sources]]'#10, '[sources] must be a table');
+  ExpectLoadError('[[version]]'#10, '[version] must be a table');
+  ExpectLoadError('[[lwpt]]'#10, '[lwpt] must be a table');
+  ExpectLoadError('[[format]]'#10, '[format] must be a table');
+  ExpectLoadError('[[test]]'#10, '[test] must be a table');
+  ExpectLoadError('[[preinstall]]'#10, '[preinstall] must be a table');
   ExpectLoadError('[[package]]'#10'name = "app"'#10, '[package] must be a table');
   ExpectLoadError('[[build]]'#10'source = "main.pas"'#10, '[build] must be a table');
   ExpectLoadError('[[dependencies]]'#10'tool = "./tool"'#10,
     '[dependencies] must be a table');
+  ExpectLoadError('[compiler.profiles.custom]'#10'driver = "fpc"'#10'script = "runner"'#10,
+    'unsupported field "script"');
   ExpectLoadError('[dependencies]'#10'alpha = false'#10,
     'dependencies.alpha must be a string or table');
   ExpectLoadError('[build]'#10'app = 1'#10,
@@ -352,7 +361,7 @@ begin
     TestStrictRegistryFieldRejectsThroughLoader);
   Test('root-only strict field remains ignored in dependency manifests',
     TestRootOnlyStrictFieldIsIgnoredForDependencies);
-  Test('permissive invalid-value policies preserve legacy behavior',
+  Test('optional fields follow their invalid-value policies',
     TestPermissivePoliciesRemainPermissive);
   Test('strict unknown-key policies reject through LoadManifest',
     TestStrictUnknownKeyPoliciesReject);

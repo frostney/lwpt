@@ -13,7 +13,7 @@ uses
 
 const
   TruncateMode = '--truncate';
-  ReplacementMode = '--replace-v3';
+  ReplacementMode = '--replace-lock';
 
 type
   TLWPTDependencyEdits = class(TTestSuite)

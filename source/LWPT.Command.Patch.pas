@@ -83,9 +83,7 @@ begin
     raise EManifestError.Create('dependency or manifest changed since the edit. '
       + 'Move the edit aside and start again from the installed files.');
   Dep := AContext.Manifest.Deps[AIndex];
-  AMutation.PatchFile := Dep.PatchFile;
-  if AMutation.PatchFile = '' then
-    AMutation.PatchFile := 'patches/' + Dep.Name + '.patch';
+  AMutation.PatchFile := ProjectPatchFile(Dep);
   Path := PatchFilePath(AContext.ProjectRoot, AMutation.PatchFile);
   RequirePatchStorage(AContext.ProjectRoot, AContext.Manifest, Path);
   for I := 0 to High(AContext.Manifest.Deps) do

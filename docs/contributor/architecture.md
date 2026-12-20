@@ -436,13 +436,9 @@ Each registry origin adds one `[registry."<identity>"]` table. `trustKeyId` is t
 
 Registry requests are time-bounded. One contact attempt, including history verification, has 10 minutes (`RegistryContactAttemptMilliseconds` in `LWPT.Registry.Consumer`); each metadata request within it gets the smaller of that remainder and 120 seconds (`RegistryRequestTimeoutMilliseconds` in `LWPT.Registry.Client`). An archive fetch, which never switches contacts, gets 5 minutes (`RegistryArchiveRequestMilliseconds`) and at most the signed `archive_size` bytes, never above 256 MiB.
 
-[The 1.0 baseline](./compatibility.md#starting-with-1x) accepts only schema
-v4. Entries must carry the source, its canonical identity, the constraint
-fingerprint and the framed tree digest. A Git source must also record its
-full commit. Both online and network-free installs reject incomplete
-identities. Only the install transaction can publish new dependency state.
-`lwpt repair` can restore the matching journaled snapshot after an
-interruption. It never reinterprets a lock or recomputes missing evidence.
+All lock readers validate the same required fields. See the
+[recovery rules](./compatibility.md#reading-and-restoring-generated-state)
+for missing files and incomplete entries.
 
 ## Self-host
 

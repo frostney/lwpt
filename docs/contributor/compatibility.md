@@ -36,9 +36,7 @@ in CI. [ADR-0070](../adr/0070-one-x-baseline.md) records the boundary.
 - Declare identity in `[package]`. Use `command` and `args` for runnable
   tables. Reserve built-in names for the CLI, including in workspaces.
 - Commit a [schema-v4 lock and its matching inputs](#reading-and-restoring-generated-state).
-  Verify a fresh clone with `lwpt install --frozen`. `lwpt repair`
-  recovers interrupted writes and cleans caches. It never converts a
-  lockfile or selects dependencies.
+  Verify a fresh clone with `lwpt install --frozen`.
 - Run `lwpt build` and check the resulting program. A plain FPC project
   can also use `fpc @lwpt.cfg main.pas` with the same compiler, target
   and flags. Check the winners when directories contain duplicate names.
@@ -55,7 +53,9 @@ The root `lwpt.toml` describes the project. The
 supported tables, fields, types, defaults, root-only scope and handling of
 invalid values and unknown keys. [Manifest validation](./architecture.md#manifest-model)
 also checks declarations together. Use the documented TOML subset, including
-the named or single-entry `[build]` forms. Arrays of tables are unsupported.
+the named or single-entry `[build]` forms. Use a single table for each
+built-in section. For example, LWPT refuses `[[workspaces]]` and `[[lwpt]]`
+instead of silently skipping workspace discovery or storage overrides.
 A strict validation error stays an error. A field ignored under a permissive
 policy is a poor place to store private data. Undocumented names and
 malformed values have no reserved meaning.
@@ -116,9 +116,7 @@ populated user cache. Keep hand-written instructions outside the region
 managed by `lwpt agents`.
 
 The supported writer format is [lock schema v4](./architecture.md#lockfile-schema-v4).
-Keep the v4 reader throughout 1.x. Each entry records its source, canonical
-source identity, constraint fingerprint and framed tree digest. A Git
-entry needs the full resolved commit. Only add metadata to v4 when readers
+Keep the v4 reader throughout 1.x. Only add metadata to v4 when readers
 of the earlier form can safely ignore it and read/write cycles preserve
 all required meaning. New semantics for identity, selection or digests
 need a new schema, an explicit tested migration and continued support
@@ -128,7 +126,18 @@ for existing 1.x projects.
 | --- | --- |
 | v4, complete checkout | `install --frozen` verifies the committed state without selecting new versions or regenerating stale files. |
 | v4, missing installed files or stale cfg | Restore the exact local inputs, archives and proofs. `install --offline` can rebuild from those inputs. An extracted tree alone cannot establish archive identity. |
-| Unsupported schema or damaged lock | Lock readers stop. Restore a matching checkout or use a CLI that understands that schema. `repair` cannot make the lock compatible. |
+| Unsupported schema or damaged lock | Lock readers stop. Restore a matching checkout or use a CLI that reads the original format. |
+| v4 with missing source identity, constraints or Git commit | An older writer could emit an incomplete entry. Restore a complete lock from the same project revision. The schema number alone cannot establish the missing data. |
+
+If no complete lock exists and you accept a fresh resolution, save the
+checkout, move `lwpt.lock` aside and run `lwpt install`. This can **select
+different versions**. Review the changes and verify the new checkout
+with `lwpt install --frozen`.
+
+`lwpt repair` recovers interrupted writes and cleans caches. It never
+converts locks or selects dependencies. Recovery checks the destinations,
+retained copies and saved lock before it restores the first entry.
+If those checks fail, keep the transaction files with the checkout.
 
 [ADR-0052](../adr/0052-lockfile-schema-v4-framed-tree-digest.md) defines
 the tree digest. For patched dependencies `patchHash` identifies the
@@ -231,7 +240,6 @@ line, even with `--json` or `--inventory`. A file requested with
 | [`health --json`](../user/health.md#json-contract), [`lint --json`](../user/lint.md#run-in-ci-and-debug-a-failure), [`duplication --json`](./tooling.md#duplication-analysis) | `lwpt.analysis`, `schemaVersion` 1 and a separate `command.schemaVersion` 1 per payload |
 
 Check the required version fields before interpreting each report.
-An unversioned `packages` object is not an `lwpt.outdated` report.
 `affected` is advisory. When `runtimeCoverage` is `unknown`, a compiler
 trace cannot justify skipping runtime checks.
 
