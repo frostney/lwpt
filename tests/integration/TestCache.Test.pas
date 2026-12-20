@@ -17,6 +17,7 @@ uses
   Tests.Scratch,
 
   LWPT.BuildSession,
+  LWPT.CacheLifecycle,
   LWPT.ObjectStore,
   LWPT.WorkerBudget;
 
@@ -617,7 +618,27 @@ begin
     Expect<Integer>(Pos('unit cache: restored', Child.Stdout)).ToBe(0);
     Expect<Boolean>(Pos('cachefixtureunit.pas', LowerCase(Child.Stdout)) > 0).ToBe(True);
   end;
-  Expect<Integer>(CountMarkerLines(Marker)).ToBe(4);
+  { Evict a *valid* object under the byte budget and prove the next edit
+    starts cold. Repair of corrupt metadata alone cannot establish this. }
+  Reference := FindReference(CacheRoot, CacheRoot
+    + '/build-results/refs/sha256', 'fpc-unit-set-v1');
+  Expect<Boolean>(Reference <> '').ToBe(True);
+  Manifest := ObjectPath(CacheRoot, Trim(ReadBinaryFile(Reference)));
+  Bundle := ObjectPath(CacheRoot, ManifestField(ReadBinaryFile(Manifest), 'artifact_digest'));
+  Expect<Boolean>(FileExists(Bundle)).ToBe(True);
+  SetLength(Environment, Length(Environment) + 1);
+  Environment[High(Environment)] := CACHE_MAX_BYTES_ENV + '=0';
+  Child := RunLwpt(['repair'], Project, Environment);
+  RequireSuccess('evict valid units', Child);
+  Expect<string>(FindReference(CacheRoot, CacheRoot
+    + '/build-results/refs/sha256', 'fpc-unit-set-v1')).ToBe('');
+  Expect<Boolean>(FileExists(Bundle)).ToBe(False);
+  WriteTextFile(Source, MarkerProgram(0, True) + '    ');
+  Child := RunLwpt(['test', '--verbose'], Project, CacheEnvironment(CacheRoot, Marker));
+  RequireSuccess('rebuild after eviction', Child);
+  Expect<Integer>(Pos('unit cache: restored', Child.Stdout)).ToBe(0);
+  Expect<Boolean>(Pos('cachefixtureunit.pas', LowerCase(Child.Stdout)) > 0).ToBe(True);
+  Expect<Integer>(CountMarkerLines(Marker)).ToBe(5);
 end;
 
 procedure TTestCache.TestCorruptArtifactIsRejectedAndRebuilt;

@@ -1,16 +1,20 @@
 { Exercise private FPC units through the real compiler and generated
-  programs. The only simulated result is a diagnostic from a warm FPC. }
+  programs. A wrapper controls compiler metadata and selected failures. }
 program UnitCache.E2E.Test;
 
 {$mode delphi}{$H+}
 
 uses
+  {$IFDEF UNIX}
+  BaseUnix,
+  {$ENDIF}
   Classes,
   StrUtils,
   SysUtils,
 
   TestingPascalLibrary,
   Tests.LwptSubprocess,
+  Tests.ProcessSupport,
   Tests.Scratch;
 
 const
@@ -42,6 +46,10 @@ type
     procedure TestDeclaredInputs;
     procedure TestTraceLimit;
     procedure TestRetryIdentity;
+    procedure TestRetryArtifact;
+    procedure TestExternalInclude;
+    procedure TestNamespace;
+    procedure TestRunConfiguration;
     procedure UseWrapper;
   end;
 
@@ -260,18 +268,26 @@ begin
 end;
 
 procedure TLWPTPrivateUnits.TestSearchInputs;
+const
+  Flags = 'flags = ["-Fosrc/10", "-Fosrc/11", "-Fi$CHOICE$"]';
 var
   Name: string;
   Child: TLwptResult;
 begin
   WriteTextFile(FRoot + '/' + FTool + '.toml',
-    StringReplace(Manifest, ' }', ', flags = ["-Fi$CHOICE$"] }', []));
+    StringReplace(Manifest, ' }', ', ' + Flags + ' }', []) + '[test]'#10 + Flags + #10);
+  WriteTextFile(FRoot + '/src/One.Test.pas', 'program One;' + ProgramBody);
   Expect<Boolean>(DeleteFile(FRoot + '/src/Value.inc')).ToBe(True);
   WriteTextFile(FRoot + '/src/10/Value.inc', '10'#10);
   WriteTextFile(FRoot + '/src/11/Value.inc', '11'#10);
   for Name in TStringArray.Create('10', '11') do
   begin
     Child := RunLwpt(['build', '--verbose', '--run'], FRoot,
+      [UpperCase(FTool) + '_CACHE_DIR=' + FCache, 'CHOICE=src/' + Name]);
+    if Child.ExitCode <> 0 then Fail(Child.Stdout + Child.Stderr);
+    CheckCold(Child.Stdout);
+    Expect<Boolean>(Pos('total=' + IntToStr(42 + StrToInt(Name)), Child.Stdout) > 0).ToBe(True);
+    Child := RunLwpt(['test', '--verbose'], FRoot,
       [UpperCase(FTool) + '_CACHE_DIR=' + FCache, 'CHOICE=src/' + Name]);
     if Child.ExitCode <> 0 then Fail(Child.Stdout + Child.Stderr);
     CheckCold(Child.Stdout);
@@ -294,10 +310,14 @@ begin
   Log := Invoke(['build', '--verbose', '--run']);
   Compilations(Log, 'Side.pas', 0);
   Expect<Boolean>(Pos('total=57', Log) > 0).ToBe(True);
-  WriteTextFile(FRoot + '/flags.cfg', '-B'#10);
-  CheckCold(Invoke(['build', '--verbose']));
-  Provider(48);
-  CheckCold(Invoke(['build', '--verbose']));
+  for Log in TStringArray.Create('-B', '-B+', '-Ur') do
+  begin
+    WriteTextFile(FRoot + '/flags.cfg', Log + #10);
+    Provider(47);
+    CheckCold(Invoke(['build', '--verbose']));
+    Provider(48);
+    CheckCold(Invoke(['build', '--verbose']));
+  end;
 end;
 
 { A compiler command under the FPC name. Answer capability probes with
@@ -306,7 +326,8 @@ procedure RunCompiler;
 var
   I: Integer;
   Args: TStringArray;
-  Exe, Mode, Build, Chunk: string;
+  Exe, Mode, Build, Chunk, Captured: string;
+  Code: Integer;
   Trace: Boolean;
 begin
   Mode := Trim(ReadBinaryFile('../mode'));
@@ -339,15 +360,42 @@ begin
   for I := 1 to ParamCount do Args[I] := ParamStr(I);
   Exe := TestCompilerExecutable;
   if ExtractFileDir(Exe) = '' then Exe := ExeSearch(Exe, GetEnvironmentVariable('PATH'));
-  Halt(ExecuteProcess(Exe, Args));
+  if Mode = 'omit' then Halt(0);
+  Code := RunChildCommand('', Exe, Args, Captured);
+  Write(Captured);
+  if (Code = 0) and (Mode = 'discard') then
+  begin
+    WriteTextFile('../mode', 'omit');
+    WriteLn('Fatal: Internal error 200611031');
+    Halt(1);
+  end;
+  Halt(Code);
 end;
 
 procedure TLWPTPrivateUnits.UseWrapper;
+var
+  Exe: string;
+  Source, Target: TFileStream;
 begin
   WriteTextFile(FRoot + '/../mode', 'normal');
   WriteTextFile(FRoot + '/../identity', 'current');
   WriteTextFile(FRoot + '/tools/feature.pas', 'PLAIN');
-  MakeHardLink(ExpandFileName(ParamStr(0)), ExpectedExe(FRoot + '/tools/fpc'));
+  { The session and project can be on different volumes. }
+  Exe := ExpectedExe(FRoot + '/tools/fpc');
+  Source := TFileStream.Create(ParamStr(0), fmOpenRead or fmShareDenyNone);
+  try
+    Target := TFileStream.Create(Exe, fmCreate);
+    try
+      Target.CopyFrom(Source, 0);
+    finally
+      Target.Free;
+    end;
+  finally
+    Source.Free;
+  end;
+  {$IFDEF UNIX}
+  if FpChmod(Exe, &755) <> 0 then RaiseLastOSError;
+  {$ENDIF}
   WriteTextFile(FRoot + '/' + FTool + '.toml', Manifest
     + '[compiler]'#10'default = "fixture"'#10'[compiler.profiles.fixture]'#10
     + 'driver = "fpc"'#10'command = "' + ExpectedExe('tools/fpc') + '"'#10
@@ -406,6 +454,81 @@ begin
   Expect<Boolean>(Pos('total=53', Log) > 0).ToBe(True);
 end;
 
+procedure TLWPTPrivateUnits.TestRetryArtifact;
+var
+  Child: TLwptResult;
+  Log: string;
+begin
+  UseWrapper;
+  WriteTextFile(FRoot + '/src/One.Test.pas', 'program One;' + ProgramBody);
+  Invoke(['build']);
+  Invoke(['test']);
+  Provider(43);
+  WriteTextFile(FRoot + '/../mode', 'discard');
+  Child := RunLwpt(['build', '--run', '--verbose'], FRoot, [UpperCase(FTool) + '_CACHE_DIR=' + FCache]);
+  if (Child.ExitCode = 0) or (Trim(ReadBinaryFile(FRoot + '/../mode')) <> 'omit') then
+    Fail(Child.Stdout + Child.Stderr);
+  Expect<Integer>(Pos('total=53', Child.Stdout)).ToBe(0);
+  WriteTextFile(FRoot + '/../mode', 'discard');
+  Child := RunLwpt(['test', '--verbose'], FRoot, [UpperCase(FTool) + '_CACHE_DIR=' + FCache]);
+  if (Child.ExitCode = 0) or (Trim(ReadBinaryFile(FRoot + '/../mode')) <> 'omit') then
+    Fail(Child.Stdout + Child.Stderr);
+  Expect<Integer>(Pos('total=53', Child.Stdout)).ToBe(0);
+  WriteTextFile(FRoot + '/../mode', 'normal');
+  Log := Invoke(['test', '--verbose']);
+  Expect<Boolean>(Pos('total=53', Log) > 0).ToBe(True);
+  Compilations(Log, 'Provider.pas', 1);
+end;
+
+procedure TLWPTPrivateUnits.TestExternalInclude;
+var
+  Log: string;
+begin
+  WriteTextFile(FRoot + '/src/Side.pas',
+    StringReplace(ReadBinaryFile(FRoot + '/src/Side.pas'), 'Value.inc', '../../outside.inc', []));
+  WriteTextFile(FRoot + '/../outside.inc', '12'#10);
+  Log := Invoke(['build', '--run', '--verbose']);
+  Expect<Boolean>(Pos('explicit unit or include path', Log) > 0).ToBe(True);
+  WriteTextFile(FRoot + '/../outside.inc', '13'#10);
+  Provider(43);
+  Log := Invoke(['build', '--run', '--verbose']);
+  CheckCold(Log);
+  Expect<Boolean>(Pos('total=56', Log) > 0).ToBe(True);
+end;
+
+procedure TLWPTPrivateUnits.TestNamespace;
+var
+  Name, Log: string;
+begin
+  WriteTextFile(FRoot + '/' + FTool + '.toml', Manifest
+    + '[test]'#10'flags = ["-FNExample"]'#10);
+  WriteTextFile(FRoot + '/src/Example.Extra.pas',
+    'unit Example.Extra; interface const Suffix = ''fresh''; implementation end.'#10);
+  WriteTextFile(FRoot + '/src/A.Test.pas',
+    'program Early; uses Provider; begin WriteLn(Get) end.'#10);
+  for Name in TStringArray.Create('B', 'C') do
+    WriteTextFile(FRoot + '/src/' + Name + '.Test.pas',
+      'program Later; uses Provider, Extra; begin WriteLn(Get, Suffix) end.'#10);
+  Log := Invoke(['test', '--jobs=1', '--verbose']);
+  Compilations(Log, 'Provider.pas', 1);
+  Compilations(Log, 'Example.Extra.pas', 1);
+  Expect<Boolean>(Pos('42fresh', Log) > 0).ToBe(True);
+end;
+
+procedure TLWPTPrivateUnits.TestRunConfiguration;
+var
+  Log: string;
+begin
+  WriteTextFile(FRoot + '/src/One.Test.pas', 'program One;' + ProgramBody);
+  WriteTextFile(FRoot + '/' + FTool + '.cfg', '#IFDEF FPC'#10'-Fusrc'#10'#ENDIF'#10);
+  Invoke(['test']);
+  Provider(43);
+  Log := Invoke(['test', '--verbose']);
+  Compilations(Log, 'Provider.pas', 1);
+  Compilations(Log, 'Side.pas', 0);
+  Expect<Boolean>(Pos('total=53', Log) > 0).ToBe(True);
+end;
+
 procedure TLWPTPrivateUnits.SetupTests;
 begin
   Test('same-time implementation edits and interface edits recompile different units', TestEdits);
@@ -417,6 +540,10 @@ begin
   Test('Pascal compiler-command inputs keep their content identity', TestDeclaredInputs);
   Test('trace overflow falls back to normal compiler capture limits', TestTraceLimit);
   Test('a test retry cannot publish under a changed compiler identity', TestRetryIdentity);
+  Test('a retry cannot reuse a previously linked executable', TestRetryArtifact);
+  Test('explicit external includes cannot seed unit reuse', TestExternalInclude);
+  Test('a namespace search extends the unit set once', TestNamespace);
+  Test('a session configuration retains its logical identity', TestRunConfiguration);
   Test('the implicit search directory distinguishes adjacent units', TestAdjacentUnits);
   Test('parallel programs compile the shared edit once and run every program', TestShared);
 end;

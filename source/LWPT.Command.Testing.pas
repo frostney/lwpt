@@ -1519,7 +1519,8 @@ begin
     try
       if not Assigned(ProducerLease) then UnitInputs := Default(TLWPTUnitInputs);
       UnitRun := TLWPTUnitRun.Create(FCacheContext.Cache, UnitInputs, PublicationRequest,
-        BuildRequest.Outputs.UnitDirectory, FUnitPool);
+        BuildRequest.Outputs.UnitDirectory, Binary, FUnitPool, FRunConfigurationPath,
+        FCacheContext.ConfigurationPath);
       repeat
         if IsCancelled then
         begin
@@ -1527,7 +1528,7 @@ begin
           Exit;
         end;
         if UnitRun.Trace then CompilerProcess.Parameters.Insert(
-          CompilerProcess.Parameters.Count - 1, '-vt');
+          CompilerProcess.Parameters.Count - 1, UnitTraceOption);
         try
           Code := RunProcess(AIndex, CompilerProcess, CompilerInput.StandardInput,
             FCompilerDriver.SeparateStandardError,

@@ -34,9 +34,13 @@ tested both native incremental compilation and isolated copies.
    dependency tree or a non-source input such as an include starts a new set.
    Include the ordered, expanded search options. A declared compiler input
    always contributes its digest, including one with a Pascal extension.
+   Bind expanded search options to complete executable hits and publication
+   too. A single directory can serve multiple search kinds.
 2. Observe FPC's actual inputs with `-vt` when producing a set. Record the
    backend, configuration files, missing configuration probes, includes
-   and external PPUs. Check these again before restoration. Record the
+   and external PPUs. Test compiles read a private configuration copy.
+   Check its digest against the original and record the original path.
+   Check these inputs again before restoration. Record the
    selected source of each compiled unit by path. The checkout and an
    installed copy can have the same filename.
 3. Store the index, PPUs and their objects as one verified artifact in
@@ -60,7 +64,8 @@ tested both native incremental compilation and isolated copies.
    An ordinary compiler error gets no retry. Publish a build set only after
    the entry passes its publication checks. Test compilation must succeed
    and its inputs must still agree before admitting a set. Discard failed
-   compiler output. If adding the file trace exceeds the compiler's output
+   compiler output, including any executable from a failed link or wrapper.
+   If adding the file trace exceeds the compiler's output
    limit, start again from empty units without tracing. The normal output
    limit still applies. An input or compiler change across a retry cancels
    publication.
@@ -69,12 +74,13 @@ tested both native incremental compilation and isolated copies.
 
 - No shared directory becomes writable compiler output. Missing, damaged,
   over-budget or unrecognised sets fall back to ordinary compilation.
-  `--no-cache`, `build --clean` and forced rebuilds skip restoration.
+  `--no-cache`, `build --clean`, forced rebuilds and FPC release-unit
+  mode (`-Ur`) skip restoration.
 - A native incremental build can still be faster. The cost of verifying and
   copying units can exceed compilation time in very small programs.
   `--verbose` shows the restored count and FPC's actual compilations.
 - This implementation is specific to FPC. Custom drivers and target-specific
-  generated unit views keep their existing behaviour. Explicit unit paths,
+  generated unit views keep their existing behaviour. Explicit unit or include paths,
   custom diagnostic verbosity, an incomplete read trace, unsupported compiler
   output, more than 500 units or an index over 2 MiB can prevent reuse.
 - The index contains local paths. It is disposable per-user cache state.

@@ -17,6 +17,9 @@ uses
   LWPT.BuildSession,
   LWPT.Core;
 
+const
+  UnitTraceOption = '-vt';
+
 type
   TLWPTUnitCandidate = record
     Fingerprint, Bundle: string;
@@ -38,7 +41,8 @@ type
   TLWPTUnitRun = class
   private
     FInputs: TLWPTUnitInputs;
-    FDirectory, FProgram, FContext, FDiagnostic: string;
+    FDirectory, FProgram, FContext, FDiagnostic, FExecutable: string;
+    FRunConfiguration, FConfiguration: string;
     FNames, FExternal, FCompiled, FPaths, FLoaded: TStringList;
     FGroup: TObject;
     FTrace, FObservedCompiler, FObservedSystem, FChanged: Boolean;
@@ -51,12 +55,14 @@ type
     function TraceLine(const ALine: string): Boolean;
     function Load(const ACache: TLWPTBuildCache): Integer;
     procedure Clear;
+    procedure ClearAttempt;
     function RequiredSources(const ARequest: TLWPTBuildRequest): TStringArray;
     procedure Ready;
   public
     constructor Create(const ACache: TLWPTBuildCache; const AInputs: TLWPTUnitInputs;
       const ARequest: TLWPTBuildPublicationRequest; const AUnitDirectory: string;
-      const APool: TLWPTUnitPool = nil);
+      const AExecutable: string; const APool: TLWPTUnitPool = nil;
+      const ARunConfiguration: string = ''; const AConfiguration: string = '');
     destructor Destroy; override;
     procedure Observe(var AOutput: string);
     procedure TraceOverflow;
@@ -80,7 +86,6 @@ uses
 const
   UnitSetKind = 'fpc-unit-set-v1';
   IndexFile = 'unit-index';
-  DigestLength = 64;
   MaxIndexBytes = 2 * 1024 * 1024;
   MaxUnits = 500;
 
@@ -204,7 +209,7 @@ end;
 function TLWPTUnitRun.Current(const AFile: string): string;
 begin
   Result := SnapshotFileState(AFile);
-  if Length(Result) <> DigestLength then
+  if Length(Result) <> UnitSourceDigestLength then
     raise ELWPTError.Create('unverified compiler input');
 end;
 
@@ -214,6 +219,14 @@ var
   I: Integer;
 begin
   Path := ExpandFileName(AFile);
+  if (FRunConfiguration <> '') and SameFileName(Path, FRunConfiguration) then
+  begin
+    { A test reads the immutable session copy. The run snapshot checks the
+      original. Admit the logical path only if it still has those bytes. }
+    if Current(Path) <> Current(FConfiguration) then
+      raise ELWPTError.Create('compiler configuration changed');
+    Path := FConfiguration;
+  end;
   if (Length(Path) > 4096) or (Pos(#1, Path) > 0) or (Pos(#10, Path) > 0)
      or (Pos(#13, Path) > 0) then
     raise ELWPTError.Create('unsupported compiler input name');
@@ -231,6 +244,15 @@ begin
   if not LongPathForceDirectories(FDirectory) then
     raise ELWPTError.Create('cannot recreate private compiler directory');
   FRestored := 0;
+end;
+
+procedure TLWPTUnitRun.ClearAttempt;
+begin
+  { The linker can emit a complete executable before we see a failure.
+    A retry must produce its own executable even if it returns success. }
+  if LongPathFileExists(FExecutable) and not LongPathDeleteFile(FExecutable) then
+    raise ELWPTError.Create('cannot discard the previous compiler output');
+  Clear;
 end;
 
 { The bundle is materialized outside the compiler directory. Check the
@@ -286,14 +308,14 @@ begin
         FExternal.Add(Copy(Item, 2, MaxInt));
         Continue;
       end;
-      if not (Item[1] in ['p', 'n']) or (Length(Item) <= DigestLength + 1) then Exit;
+      if not (Item[1] in ['p', 'n']) or (Length(Item) <= UnitSourceDigestLength + 1) then Exit;
       Separator := Pos(#1, Item);
-      if Separator <= DigestLength + 2 then Exit;
-      Name := Copy(Item, DigestLength + 2, Separator - DigestLength - 2);
+      if Separator <= UnitSourceDigestLength + 2 then Exit;
+      Name := Copy(Item, UnitSourceDigestLength + 2, Separator - UnitSourceDigestLength - 2);
       Entry := RememberSource(Copy(Item, Separator + 1, MaxInt));
-      if (Entry = '') or (Stem(Name) <> Stem(Copy(Entry, DigestLength + 1, MaxInt))) then Exit;
+      if (Entry = '') or (Stem(Name) <> Stem(Copy(Entry, UnitSourceDigestLength + 1, MaxInt))) then Exit;
       if (ExtractFileName(Name) <> Name) or (Pos('\', Name) <> 0)
-         or (Pos(':', Name) <> 0) or not EndsText('.ppu', Name) then Exit;
+         or (Pos(':', Name) <> 0) or not EndsText(CompiledUnitExtension, Name) then Exit;
       FileName := Unpacked + '/' + Name;
       if not LongPathFileExists(FileName) then Exit;
       Inc(Expected);
@@ -302,7 +324,7 @@ begin
         if not LongPathFileExists(ChangeFileExt(FileName, '.o')) then Exit;
         Inc(Expected);
       end;
-      if Copy(Entry, 1, DigestLength) <> Copy(Item, 2, DigestLength) then
+      if Copy(Entry, 1, UnitSourceDigestLength) <> Copy(Item, 2, UnitSourceDigestLength) then
       begin
         FChanged := True;
         FNames.Delete(FNames.IndexOf(Stem(Name)));
@@ -316,7 +338,7 @@ begin
     begin
       if not LongPathRenameFile(Unpacked + '/' + Name, FDirectory + '/' + Name) then
         raise ELWPTError.Create('incomplete unit restore');
-      if EndsText('.ppu', Name) then Inc(Result);
+      if EndsText(CompiledUnitExtension, Name) then Inc(Result);
     end;
   finally
     Index.Free;
@@ -357,12 +379,13 @@ begin
   Inputs.View.Request := ARequest;
   Inputs.View.Paths := FInputs.Paths;
   Inputs.View.Search := FInputs.Search;
+  Inputs.Uncertain := FInputs.Search.Unsupported;
   Index := TLWPTDependencyIndex.Create(ARequest.Inputs.Defines);
   try
     Graph := Index.Trace(Inputs);
     for Edge in Graph.Edges do
-      if Edge.Reference.ExplicitPath <> '' then
-        raise ELWPTError.Create('explicit unit path');
+      if Edge.ExplicitPath or (Edge.Reference.ExplicitPath <> '') then
+        raise ELWPTError.Create('explicit unit or include path');
     if Graph.TraceFailed or Graph.Aliases or (Length(Graph.Uncertainties) <> 0) then Exit;
     SetLength(Result, Length(Graph.Files));
     N := 0;
@@ -382,7 +405,8 @@ end;
 
 constructor TLWPTUnitRun.Create(const ACache: TLWPTBuildCache; const AInputs: TLWPTUnitInputs;
   const ARequest: TLWPTBuildPublicationRequest; const AUnitDirectory: string;
-  const APool: TLWPTUnitPool);
+  const AExecutable: string; const APool: TLWPTUnitPool;
+  const ARunConfiguration, AConfiguration: string);
 const
   EnvironmentNames: array[0..8] of string =
     ('PATH', 'PPC_CONFIG_PATH', 'FPCDIR', 'HOME', 'USERPROFILE', 'APPDATA', 'LANG',
@@ -420,6 +444,12 @@ begin
     FContext := SHA256BytesPrefixed(BytesOf(Identity));
     FProgram := ExpandFileName(ARequest.BuildRequest.Inputs.EntryPoint);
     FDirectory := ExpandFileName(AUnitDirectory);
+    FExecutable := ExpandFileName(AExecutable);
+    if ARunConfiguration <> '' then
+    begin
+      FRunConfiguration := ExpandFileName(ARunConfiguration);
+      FConfiguration := ExpandFileName(AConfiguration);
+    end;
     FInputs := AInputs;
     FExternal := TStringList.Create;
     FExternal.NameValueSeparator := #1;
@@ -438,7 +468,7 @@ begin
     FPaths.Sorted := True;
     for I := 0 to High(FInputs.Sources) do
     begin
-      Name := Copy(FInputs.Sources[I], DigestLength + 1, MaxInt);
+      Name := Copy(FInputs.Sources[I], UnitSourceDigestLength + 1, MaxInt);
       if (Pos(#1, Name) > 0) or (Pos(#10, Name) > 0) or (Pos(#13, Name) > 0) then Exit;
       FPaths.AddObject(Name, TObject(PtrInt(I)));
     end;
@@ -519,7 +549,7 @@ begin
       Exit;
     end;
     ObserveFile(Path);
-    if SameText(ExtractFileName(Path), 'system.ppu') then FObservedSystem := True;
+    if SameText(ExtractFileName(Path), 'system' + CompiledUnitExtension) then FObservedSystem := True;
   end
   else if StartsStr(Compiling, ALine) then
   begin
@@ -585,7 +615,7 @@ procedure TLWPTUnitRun.TraceOverflow;
 begin
   { A trace can be much larger than the actual diagnostics. Retry once
     without tracing, keeping the ordinary per-stream limits unchanged. }
-  Clear;
+  ClearAttempt;
   FTrace := False;
   FDiagnostic := FDiagnostic + 'unit cache: trace exceeded the output limit, '
     + 'retrying without tracing' + LineEnding;
@@ -603,7 +633,7 @@ begin
        or StartsText('Internal error ', Diagnostic.MessageText)
        or StartsText('Compilation raised exception internally', Diagnostic.MessageText)) then
     begin
-      Clear;
+      ClearAttempt;
       FCompiled.Clear;
       FLoaded.Clear;
       FNames.Clear;
@@ -655,11 +685,11 @@ begin
         if EndsText('.o', Name) then Continue;
         { Smart linking, resources or a compiler extension can require
           other files besides an ordinary PPU and its optional object. }
-        if not EndsText('.ppu', Name) then Exit;
+        if not EndsText(CompiledUnitExtension, Name) then Exit;
         SourceInfo := Source(Name);
         if (SourceInfo = '') or (Count >= MaxUnits) then Exit;
         Inc(Count);
-        Path := Copy(SourceInfo, DigestLength + 1, MaxInt);
+        Path := Copy(SourceInfo, UnitSourceDigestLength + 1, MaxInt);
         if (FRestored = 0) and (FCompiled.IndexOf(Path) < 0) then Exit;
         IncludeFile(Name);
         { Constant-only units can legitimately have no object file. }
@@ -669,7 +699,7 @@ begin
           IncludeFile(ChangeFileExt(Name, '.o'));
         end
         else Tag := 'n';
-        Index.Add(Tag + Copy(SourceInfo, 1, DigestLength) + Name + #1 + Path);
+        Index.Add(Tag + Copy(SourceInfo, 1, UnitSourceDigestLength) + Name + #1 + Path);
       end;
       if (Count = 0) or (Length(Index.Text) > MaxIndexBytes) then Exit;
       AtomicWriteText(FDirectory + '/' + IndexFile, FDirectory, Index);

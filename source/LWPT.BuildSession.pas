@@ -17,7 +17,8 @@ uses
 const
   BUILD_SESSION_SCHEMA_VERSION = 1;
   BUILD_PUBLICATION_FINGERPRINT_SCHEMA_VERSION = 5;
-  BUILD_CACHE_FINGERPRINT_SCHEMA_VERSION = 6;
+  BUILD_CACHE_FINGERPRINT_SCHEMA_VERSION = 7;
+  UnitSourceDigestLength = 64;
   BUILD_CACHE_OPERATION_BUILD_ENTRY = 'build-entry';
   BUILD_CACHE_OPERATION_TEST_PROGRAM = 'test-program';
   BUILD_SESSIONS_DIR = LWPT_DIR + '/sessions';
@@ -1640,7 +1641,8 @@ var
 
   function Incompatible(const AOption: string): Boolean;
   begin
-    Result := (AOption = '-B') or (Copy(AOption, 1, 2) = '-v');
+    Result := (AOption = '-B') or (AOption = '-B+')
+      or (Copy(AOption, 1, 3) = '-Ur') or (Copy(AOption, 1, 2) = '-v');
   end;
 
 begin
@@ -1679,6 +1681,7 @@ begin
       declared bytes, including Pascal files that select compiler flags. }
     AddStringArray(Fields, 'option-names', AOptions.Names);
     AddStringArray(Fields, 'search', ASearchInputs);
+    AddStringArray(Fields, 'expanded-search', AView.Search.ExpandedSearch);
     AddStringArray(Fields, 'units', AView.Paths);
     AddStringArray(Fields, 'includes', AView.Search.IncludePaths);
     AddStringArray(Fields, 'libraries', AView.Search.LinkPaths);
@@ -1705,9 +1708,9 @@ begin
     for Item in ADigests.Files do
     begin
       Sep := Pos(#0, Item);
-      if (Sep = 0) or (Length(Item) - Sep <> 64) then Exit;
+      if (Sep = 0) or (Length(Item) - Sep <> UnitSourceDigestLength) then Exit;
       Name := Copy(Item, 1, Sep - 1);
-      Digest := Copy(Item, Sep + 1, 64);
+      Digest := Copy(Item, Sep + 1, UnitSourceDigestLength);
       Ext := LowerCase(ExtractFileExt(Name));
       if (Ext = '.pas') or (Ext = '.pp') or (Ext = '.p') then
       begin
@@ -1810,6 +1813,9 @@ begin
         ARequest.CompilerArguments, OptionFiles);
       if View.Key <> ARequest.UnitViewKey then
         raise ELWPTError.Create('unit selection changed during compilation. Retry the command');
+      { Directory reads below are deduplicated across -Fo, -Fl, -Fu and
+        -Fi. Keep expanded option identity even when the files match. }
+      AddStringArray(Fields, 'expanded-search', View.Search.ExpandedSearch);
     end;
     if Unbounded <> '' then
       Result.CacheBypass := 'the compiler may read '

@@ -41,6 +41,9 @@ type
     Unreadable, Unsupported: string;
     Installed, DynamicLink: Boolean;
     LinkPaths, WildcardRoots: TStringArray;
+    { Raw options can name different effective paths via macros. Keep
+      each expansion in order, including the search kind. }
+    ExpandedSearch: TStringArray;
   end;
 
 function HasConfigurationDirectives(const ALines: TStrings): Boolean;
@@ -540,6 +543,7 @@ var
     Paths := nil;
     Unbounded := False;
     Operand := ExpandedOption(ARequest, Copy(AOption, Length(Flag) + 1, MaxInt), Unbounded);
+    if Pos('$', AOption) > 0 then Append(Search.ExpandedSearch, Flag + Operand);
     if (Flag = '-Fo') or (Flag = '-Fl') then
     begin
       AppendSearchEntries(Operand, Flag = '-Fl', False, nil, Paths, Unbounded);

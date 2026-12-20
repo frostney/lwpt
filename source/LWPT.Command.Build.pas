@@ -1067,9 +1067,9 @@ begin
   PrepareUnitArguments(View, InvocationOptions, ADriver.ExecutableName, FpcArgs);
 
   if CacheFingerprint = '' then UnitInputs := Default(TLWPTUnitInputs);
-  UnitRun := TLWPTUnitRun.Create(ACache, UnitInputs, Request, UnitOutDir);
+  UnitRun := TLWPTUnitRun.Create(ACache, UnitInputs, Request, UnitOutDir, CandidateBin);
   try
-    if UnitRun.Trace then Insert('-vt', FpcArgs, High(FpcArgs));
+    if UnitRun.Trace then Insert(UnitTraceOption, FpcArgs, High(FpcArgs));
     repeat
       try
         FpcExit := ACompiler.Run(FpcArgs,
