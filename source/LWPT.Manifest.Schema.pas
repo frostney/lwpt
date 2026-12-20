@@ -99,6 +99,7 @@ type
     msfCompilerScript,
     msfVersionOutput,
     msfVersionPrefix,
+    msfVersionConstantOnly,
     msfToolkitModulesDir,
     msfToolkitArchivesDir,
     msfToolkitTmpDir,
@@ -298,7 +299,7 @@ const
     (Path: '[version]'; TopLevelNames: 'version'; Shape: 'table';
       Scope: mscAllManifests;
       InvalidPolicy: mipIgnoreAsAbsent; UnknownKeyPolicy: mukIgnore;
-      FirstField: msfVersionOutput; LastField: msfVersionPrefix;
+      FirstField: msfVersionOutput; LastField: msfVersionConstantOnly;
       Description: 'Generated version-include settings.'),
     (Path: '[' + PROGRAM_NAME + ']'; TopLevelNames: PROGRAM_NAME;
       Shape: 'table';
@@ -579,6 +580,10 @@ const
       DefaultValue: MANIFEST_DEFAULT_VERSION_PREFIX; Scope: mscAllManifests;
       InvalidPolicy: mipIgnoreAsAbsent; NonEmpty: False;
       Description: 'Generated constant prefix.'),
+    (Name: 'constant-only'; ValueKind: mvkBoolean; Requirement: mrOptional;
+      DefaultValue: 'false'; Scope: mscAllManifests;
+      InvalidPolicy: mipError; NonEmpty: False;
+      Description: 'Write only the version declaration inside an existing const section, without a build date.'),
     (Name: 'modules-dir'; ValueKind: mvkString; Requirement: mrOptional;
       DefaultValue: 'toolkit default'; Scope: mscAllManifests;
       InvalidPolicy: mipIgnoreAsAbsent; NonEmpty: False;

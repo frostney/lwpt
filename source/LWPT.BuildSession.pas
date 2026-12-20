@@ -17,7 +17,9 @@ uses
 const
   BUILD_SESSION_SCHEMA_VERSION = 1;
   BUILD_PUBLICATION_FINGERPRINT_SCHEMA_VERSION = 5;
-  BUILD_CACHE_FINGERPRINT_SCHEMA_VERSION = 7;
+  { Earlier sets and executables can contain a sibling's unit selected
+    under a source-local search path. Retire both identities together. }
+  BUILD_CACHE_FINGERPRINT_SCHEMA_VERSION = 8;
   UnitSourceDigestLength = 64;
   BUILD_CACHE_OPERATION_BUILD_ENTRY = 'build-entry';
   BUILD_CACHE_OPERATION_TEST_PROGRAM = 'test-program';
@@ -1673,7 +1675,7 @@ begin
   Fields := TStringList.Create;
   Sources := TStringList.Create;
   try
-    AddField(Fields, 'schema', 'private-fpc-units-v1');
+    AddField(Fields, 'schema', 'private-fpc-units-v2');
     AddField(Fields, 'operation', AOperation);
     AddField(Fields, 'root', ExpandFileName(ARoot));
     { FPC searches beside the main program first, even without -Fu. }
@@ -1773,7 +1775,15 @@ begin
         else ABypass := 'unresolved explicit compiler input';
       end;
     if Graph.TraceFailed then ABypass := 'incomplete compiler input trace'
-    else if not Graph.Aliases and (Length(Graph.Uncertainties) = 0) then
+    { A source directive can shadow a restored PPU or read an include
+      outside the fingerprinted directories. Serializing the compiles
+      cannot make either the unit set or the final executable reusable. }
+    else if Graph.ChangesSearchPath then ABypass := 'source changes the compiler search path'
+    else if not Graph.Aliases
+      and (AView.Search.Unsupported = '') and (AView.Search.Uncertain = '') then
+      { Conditional imports can add unused paths. Macros or include
+        fragments may hide others and cost an extra private compile.
+        Use this list only for scheduling. }
       ARequired := Graph.Files;
   finally
     Index.Free;

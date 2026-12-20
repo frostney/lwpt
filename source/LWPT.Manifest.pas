@@ -253,6 +253,7 @@ type
     BuildEntries : array of TLWPTBuildEntry; { [build] entries for `lwpt build` }
     VersionIncOut : string;      { [version] output: generated .inc path }
     VersionPrefix : string;      { [version] constant prefix, default BAKED }
+    VersionConstantOnly: Boolean; { One declaration in an existing const section }
     { Whole-build/run lifecycle hooks (ADR-0011). Each pair fires
       around its named subcommand: PreInstall + PostInstall around
       `lwpt install`, etc. Loaded ONLY from root manifests; dep
@@ -1891,7 +1892,7 @@ function ParseManifestContent(const APath, AContent: string;
   AIsRoot: Boolean; APaths: TLWPTManifestPathsObserver): TManifest;
 var
   Root, ArrNode : TTOMLNode;
-  BuildNode, EntryNode, VerNode   : TTOMLNode;
+  BuildNode, EntryNode, VerNode, ConstantOnlyNode: TTOMLNode;
   LwptCfgNode, FmtNode, SortUsesNode, GroupUsesNode, AnalysisNode, TestNode, BailNode,
     ExclArr : TTOMLNode;
   SourcesNode, SourceEntry     : TTOMLNode;
@@ -2329,6 +2330,9 @@ begin
     if TomlIsTable(VerNode) then
     begin
       Result.VersionIncOut := TomlStr(VerNode, 'output', '');
+      ConstantOnlyNode := TomlGet(VerNode, 'constant-only');
+      if ConstantOnlyNode <> nil then
+        Result.VersionConstantOnly := ConstantOnlyNode.ScalarText = 'true';
       Result.VersionPrefix := TomlStr(VerNode, 'prefix',
         MANIFEST_DEFAULT_VERSION_PREFIX);
     end

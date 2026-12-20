@@ -59,6 +59,11 @@ type
       read FUsedStandardInputWriter;
   end;
 
+{$IF DEFINED(UNIX) AND DEFINED(PROCESSTREE_TESTING)}
+threadvar
+  IdlePollsForTesting: QWord;
+{$ENDIF}
+
 function ManagedProcessRunning(const AProcess: TProcess): Boolean;
 function DefaultProcessRunOptions(const AOperationName: string):
   TLWPTProcessRunOptions;
@@ -514,6 +519,31 @@ begin
   FStarted := True;
 end;
 
+{$IFDEF UNIX}
+type
+  TLWPTOutputPoll = array[0..1] of TPollFd;
+
+{ Compiler traces can fill a pipe between two cancellation checks.
+  Poll only the streams that can still receive data. On macOS EOF
+  reports both POLLIN and POLLHUP, so leaving the descriptor in the
+  set would immediately wake every later poll. DrainPipe still reads
+  the last bytes when the writer closes. }
+procedure WaitForOutput(var APipes: TLWPTOutputPoll);
+var
+  Ready, I: Integer;
+begin
+  {$IFDEF PROCESSTREE_TESTING}
+  Inc(IdlePollsForTesting);
+  {$ENDIF}
+  Ready := fpPoll(@APipes[0], Length(APipes), PROCESS_RUNNER_POLL_MILLISECONDS);
+  if Ready < 0 then Sleep(PROCESS_RUNNER_POLL_MILLISECONDS);
+  if Ready <= 0 then Exit;
+  for I := 0 to High(APipes) do
+    if (APipes[I].revents and (POLLHUP or POLLERR or POLLNVAL)) <> 0 then
+      APipes[I].fd := -1;
+end;
+{$ENDIF}
+
 function DrainPipe(const APipe: TInputPipeStream; var AOutput: string;
   const AMaximumBytes: QWord; var AExceeded: Boolean;
   const AOnOutputChunk: TLWPTProcessOutputHandler;
@@ -673,6 +703,9 @@ var
   CaptureFailed, ReadOutput, TimedOut: Boolean;
   WriterAbandoned: Boolean;
   Writer: TLWPTPipeWriter;
+  {$IFDEF UNIX}
+  OutputPoll: TLWPTOutputPoll;
+  {$ENDIF}
 
   procedure CheckCaptureLimits;
   begin
@@ -738,6 +771,13 @@ begin
             FailureMessage := 'could not close original standard-input '
               + 'handle: ' + E.Message;
       end;
+      {$IFDEF UNIX}
+      OutputPoll[0].fd := FProcess.Output.Handle;
+      OutputPoll[0].events := POLLIN;
+      if AOptions.SeparateStandardError then OutputPoll[1].fd := FProcess.Stderr.Handle
+      else OutputPoll[1].fd := -1;
+      OutputPoll[1].events := POLLIN;
+      {$ENDIF}
       while ManagedProcessRunning(FProcess) do
       begin
         if FailureMessage <> '' then Break;
@@ -760,7 +800,12 @@ begin
         end;
         { Only idle polls need a delay. Recheck both pipes and deadlines
           between bounded reads even if the child is continuously writing. }
-        if not ReadOutput then Sleep(PROCESS_RUNNER_POLL_MILLISECONDS);
+        if not ReadOutput then
+          {$IFDEF UNIX}
+          WaitForOutput(OutputPoll);
+          {$ELSE}
+          Sleep(PROCESS_RUNNER_POLL_MILLISECONDS);
+          {$ENDIF}
       end;
       if TimedOut or (FailureMessage <> '') then
       begin

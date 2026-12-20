@@ -229,6 +229,9 @@ begin
   Expect<Integer>(Ord(ManifestSchemaField(msfDependencySource).InvalidPolicy))
     .ToBe(Ord(mipDomainError));
   ExpectLoadError(INPUT, 'test.flags must be an array of strings');
+  ExpectLoadError('[package]'#10 + 'name = "wrong-option"'#10 +
+    '[version]'#10 + 'constant-only = "true"'#10,
+    'version.constant-only must be a boolean');
 end;
 
 procedure TManifestSchemaTests
