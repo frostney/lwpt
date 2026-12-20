@@ -1,6 +1,11 @@
 # Changelog
 
 All notable changes to LWPT are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the GitHub Release notes are published from the matching section below.
+## [0.12.1] - 2026-12-20
+
+### Bug Fixes
+
+- fix(watch): tolerate concurrent ignore-file deletes and Windows contention (#534)
 ## [0.12.0] - 2026-12-16
 
 ### Upgrade notes
