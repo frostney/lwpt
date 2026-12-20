@@ -24,6 +24,7 @@ common_args=(
   -Fu"${rtl_dir}" -Fu"${objpas_dir}" -Fu"${generics_dir}"
   -Fu"${process_dir}" -Fu"${paszlib_dir}"
   -Fu"${fpc_source}/packages/fcl-base/src"
+  -Fu"${fpc_source}/packages/fcl-passrc/src" -Fi"${fpc_source}/packages/fcl-passrc/src"
   -Fu"${fpc_source}/packages/fcl-net/src"
   -Fu"${fpc_source}/packages/openssl/src"
   -Fusource -Fisource

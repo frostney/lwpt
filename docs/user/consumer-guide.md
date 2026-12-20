@@ -1,7 +1,7 @@
 # Use LWPT in your project
 
 LWPT provides dependency management, builds, testing, CLI libraries, formatting,
-health and duplication checks, run tasks, lifecycle hooks, and agent reference
+lint, health and duplication checks, run tasks, lifecycle hooks, and agent reference
 synchronization through one `lwpt.toml`. Start with `lwpt --help` to see the
 installed commands, then `lwpt <command> --help` for their options. Subcommand
 help links back to the complete command list.
@@ -564,6 +564,7 @@ rewrites one of these files on every run, move that edit to a separate step firs
 | Run a project-specific tool or oracle adapter | A manifest task and `lwpt run <task>` | [Run tasks](../adr/0013-run-subcommand-and-build-rename.md) |
 | Generate inputs or perform lifecycle actions | Manifest lifecycle hooks | [Hooks](../adr/0011-build-lifecycle-hooks.md) |
 | Format Pascal source | `lwpt format`, `lwpt format src/ --check` | [Formatting scope and rules](../contributor/code-style.md) |
+| Check project-specific Pascal rules | `lwpt lint`, `lwpt lint src/ --json` | [Write rules and choose severities](lint.md) |
 | Check complexity and duplication | `lwpt health`, `lwpt duplication` | [Health thresholds](health.md), [duplication](../contributor/tooling.md#duplication-analysis) |
 | Keep agent commands current | `lwpt agents`, `lwpt agents --check` | [Generated reference](../adr/0027-agents-subcommand.md) |
 

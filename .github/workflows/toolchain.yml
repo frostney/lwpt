@@ -118,7 +118,8 @@ jobs:
           chmod -R u+w "$PREFIX/lib/fpc/${FPC_VERSION}/units"
 
           # Keep official package sources available for cross builds.
-          # LWPT needs fcl-base (Base64), fcl-net, and openssl (TransportSecurity).
+          # LWPT needs fcl-base (Base64), fcl-passrc (lint), fcl-net, and openssl (TransportSecurity).
+          cp -R "$GITHUB_WORKSPACE/fpc-source/packages/fcl-passrc" "$PREFIX/share/fpcsrc/packages/"
           cp -R "$GITHUB_WORKSPACE/fpc-source/packages/fcl-base" "$PREFIX/share/fpcsrc/packages/"
           cp -R "$GITHUB_WORKSPACE/fpc-source/packages/fcl-net" "$PREFIX/share/fpcsrc/packages/"
           cp -R "$GITHUB_WORKSPACE/fpc-source/packages/openssl" "$PREFIX/share/fpcsrc/packages/"

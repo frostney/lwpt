@@ -12,7 +12,7 @@ How LWPT is shaped: the through-line that ties every subcommand to the manifest,
   path when its lockfile proves the identity. See
   [ADR-0036](../adr/0036-per-user-dependency-archive-cas.md).
 - **Self-hosting from day one.** LWPT builds LWPT through `lwpt build` against the repo's own manifest; the one-time `scripts/bootstrap.pas` resolves the chicken-and-egg. See [ADR-0005](../adr/0005-self-host-build.md).
-- **RTL-only with LWPT-canonical packages.** No third-party FPC dependencies in the binary; HTTPS is `HTTPClient` from LWPT's `packages/httpclient/`. Per [ADR-0017](../adr/0017-packages-lwpt-canonical.md), LWPT is the canonical source for HTTPClient, CLI, Semver, TOML, and TestingPascalLibrary — all consumed as workspace packages via the root manifest's `[workspaces]` glob (Phase 1 done per ADR-0014 + ADR-0015). GocciaScript is the first named consumer and commits to Path A adoption; Phase 2 graduates individual packages to standalone repos when warranted.
+- **FPC libraries and LWPT-canonical packages.** The CLI links the RTL and bundled FCL units, including `fcl-passrc` for lint. HTTPS is `HTTPClient` from LWPT's `packages/httpclient/`. Per [ADR-0017](../adr/0017-packages-lwpt-canonical.md), LWPT is the canonical source for HTTPClient, CLI, Semver, TOML, and TestingPascalLibrary — all consumed as workspace packages via the root manifest's `[workspaces]` glob (Phase 1 done per ADR-0014 + ADR-0015). GocciaScript is the first named consumer and commits to Path A adoption; Phase 2 graduates individual packages to standalone repos when warranted.
 - **The registry origin is self-hosted.** `lwpt registry init|serve` owns stable
   identity, content-addressed archives and metadata, atomically activated
   snapshots under signed checkpoints, crash recovery, and the foreground HTTP/TLS lifecycle per
@@ -69,12 +69,13 @@ How LWPT is shaped: the through-line that ties every subcommand to the manifest,
   tokens and typed declaration/executable regions, and `LWPT.Analysis.JSON`
   wraps command-owned payloads in a deterministic versioned envelope. Matching,
   scoring, thresholds, and payload schemas remain owned by their commands.
+  [Lint rules](../user/lint.md) add a read-only syntax tree and interpreter.
 
 ## Tech stack
 
 - **Compiler:** FreePascal 3.2.2 (`fpc -iV` verified live; see `tooling.md`).
 - **Mode:** `delphi` everywhere. Project-owned units (`lwpt.pas`, the `LWPT.*` family) and the package units (`CLI.*`, `Semver`, `HTTPClient`, etc) flow through `{$I Shared.inc}` which sets `{$mode delphi} {$H+}` (a few test-support units declare their own mode instead). Several LWPT units additionally enable `{$modeswitch nestedcomments+}` so documentation prose can contain literal placeholder strings (the `{user}` / `{repository}` / `{ref}` substrings) without prematurely closing the surrounding `{ ... }` block.
-- **Runtime:** RTL only. No fcl-web, no fphttpclient, no third-party packages. The `HTTPClient` package exposes GET, HEAD, and byte-safe POST over one body-capable HTTP/1.1 request core. POST generates its own `Content-Length` and `Content-Type`; 301/302/303 redirects continue as bodyless GET, while 307/308 preserve the method and body. HTTPS uses `TransportSecurity` with platform-native TLS per ADR-0016: SChannel on Windows, SecureTransport on macOS, runtime-loaded system OpenSSL on Unix-not-Darwin. Server accept follows ADR-0024 (memory-BIO OpenSSL on Unix-not-Darwin) and ADR-0033 (native SChannel on Windows), and uses native Secure Transport on macOS. The registry's HTTPS listener alone uses Network.framework on Darwin kernel 25 and newer ([ADR-0043](../adr/0043-self-hosted-registry-origin.md); see [`deployment.md`](./deployment.md#tls-backends-per-platform)).
+- **Runtime:** FPC’s RTL and FCL plus the workspace packages. The HTTP implementation uses neither fcl-web nor fphttpclient. The `HTTPClient` package exposes GET, HEAD, and byte-safe POST over one body-capable HTTP/1.1 request core. POST generates its own `Content-Length` and `Content-Type`; 301/302/303 redirects continue as bodyless GET, while 307/308 preserve the method and body. HTTPS uses `TransportSecurity` with platform-native TLS per ADR-0016: SChannel on Windows, SecureTransport on macOS, runtime-loaded system OpenSSL on Unix-not-Darwin. Server accept follows ADR-0024 (memory-BIO OpenSSL on Unix-not-Darwin) and ADR-0033 (native SChannel on Windows), and uses native Secure Transport on macOS. The registry's HTTPS listener alone uses Network.framework on Darwin kernel 25 and newer ([ADR-0043](../adr/0043-self-hosted-registry-origin.md); see [`deployment.md`](./deployment.md#tls-backends-per-platform)).
 - **Scripts:** Pascal via InstantFPC (`scripts/bootstrap.pas`). Shell wrappers (`bootstrap.sh`, `bootstrap.bat`) fall back to direct `fpc` when InstantFPC is absent.
 
 ## The package-manager-is-the-foundation through-line
@@ -139,6 +140,7 @@ Sections currently supported:
 | `[format]` | `group-uses` and `sort-uses` control [unit ordering](./code-style.md#uses-clauses). `include = [...]` adds format-scope globs; `exclude = [...]` subtracts them. Toolkit state (root `.lwpt/**`, redirected toolkit paths, and only the project-owned namespace below a shared `sessions-dir` base) is excluded by default unless an explicit include matches it (ADR-0028). Workspace packages are formatted by the root only because its `[format].include` lists them; the root leaves one out through its own `[format].exclude`. `lwpt format` run inside a package uses that package's manifest |
 | `[test]` | test runner and compiler policy: `bail` (a non-negative failure count; `0`, the default, runs the full queue; `--bail` overrides it) and root-only ordered `flags` passed to every test-program compile. See [`testing.md`](./testing.md). |
 | `[analysis]` | shared analysis source scope only: `include = [...]` adds Pascal source globs on top of `[package].units` and exact `[build]` sources; `exclude = [...]` subtracts them. Workspaces inherit the root configuration unless they declare their own `[analysis]` table. Command-specific thresholds and policy do not live here. |
+| `[lint]` | Explicit local or bundled rulesets, inheritance and severity overrides. See [lint configuration](../user/lint.md#set-workspace-policy). |
 | `[health]` | optional strict maxima for routine/file cyclomatic and cognitive complexity plus the separate `0..100` hotspot score. Workspaces inherit root limits unless they declare their own table. See [`health.md`](../user/health.md). |
 | `[duplication]` | command-owned clone policy: `minimum-tokens` defaults to 100 and must be at least 25; optional integer `maximum-percent` fails only when aggregate duplication is greater than the configured value. Workspaces inherit the root table unless they declare their own. |
 
@@ -148,13 +150,12 @@ Commit-SHA pins (per [ADR-0047](../adr/0047-commit-pins-must-be-reachable.md)): 
 
 ## Shared analysis foundation
 
-The pre-approved duplication and health commands depend on three neutral deep
-modules. `ResolveAnalysisScope` recursively resolves each declared workspace,
+Lint, duplication and health share three modules. `ResolveAnalysisScope` recursively resolves each declared workspace,
 assigns every Pascal source to its globally deepest discovered project owner,
 skips hidden and linked walks, and returns stable root-relative ordering.
 Package unit roots and exact build entry sources seed the scope;
 `[analysis].include` adds files and `[analysis].exclude` removes files for
-both commands. `CommandFiles` applies the selected command's
+all three. For health and duplication, `CommandFiles` applies the selected command's
 [path settings](../user/health.md#limits-for-a-file-or-folder) to that
 ordered set after ownership is settled. The scope carries parsed settings
 from the declaring manifest, so neither command reopens the manifests to
@@ -174,8 +175,14 @@ schema, LWPT name/version, project identity, sorted analyzed-file list, neutral
 effective-configuration name/value entries, threshold outcome, and diagnostics.
 The caller supplies one validated JSON object or array as its payload. Shared
 code does not know duplication matches, health metrics, hotspot scores,
-command-specific configuration schemas, or either command's presentation
+command-specific configuration schemas, or presentation
 policy.
+
+`LWPT.Lint` narrows the resolved scope before interpreting local policy.
+`LWPT.Lint.AST` projects FPC syntax onto source positions and links between
+nodes. `LWPT.Lint.Language` checks local rules and `LWPT.Lint.Runtime`
+evaluates the finite operation set against the selected files. See
+[ADR-0067](../adr/0067-interpreted-lint-rules.md).
 
 `LWPT.Health` and `LWPT.Command.Health` consume that neutral foundation for the
 shipped `lwpt health` command. The exact structural scoring table, threshold

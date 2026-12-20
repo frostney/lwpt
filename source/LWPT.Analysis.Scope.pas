@@ -35,6 +35,8 @@ type
     Root: string;
     RelativeRoot: string;
     ManifestPath: string;
+    UnitDirs: TStringArray;
+    Lint: TLWPTLintPolicy;
     Configuration: TLWPTAnalysisConfiguration;
     Files: TLWPTAnalysisFileArray;
   end;
@@ -61,7 +63,8 @@ uses
   Classes,
   SysUtils,
 
-  LWPT.BuildSession;
+  LWPT.BuildSession,
+  LWPT.SourceSelection;
 
 function IsPascalAnalysisSource(const APath: string): Boolean;
 var
@@ -71,14 +74,6 @@ begin
   Result := (Extension = '.pas') or (Extension = '.pp')
     or (Extension = '.inc') or (Extension = '.dpr')
     or (Extension = '.lpr');
-end;
-
-function CanonicalRelativePath(const ARoot, APath: string): string;
-begin
-  Result := ExtractRelativePath(IncludeTrailingPathDelimiter(
-    ExpandFileName(ARoot)), ExpandFileName(APath));
-  Result := StringReplace(Result, '\', '/', [rfReplaceAll]);
-  if Copy(Result, 1, 2) = './' then Delete(Result, 1, 2);
 end;
 
 function CopyStrings(const AValues: TStringArray): TStringArray;
@@ -214,7 +209,7 @@ begin
     if not IsAbsoluteFilesystemPath(SeedPath) then
       SeedPath := IncludeTrailingPathDelimiter(AProjectRoot) + SeedPath;
     SeedPath := ExpandFileName(SeedPath);
-    if (AAbsolutePath = SeedPath) or PathContains(SeedPath, AAbsolutePath) then
+    if (AAbsolutePath = SeedPath) or InSourceRoot(SeedPath, AAbsolutePath) then
       Exit(True);
   end;
   for EntryIndex := 0 to High(AManifest.BuildEntries) do
@@ -238,7 +233,7 @@ begin
   begin
     WorkspaceRoot := ExpandFileName(AWorkspaces[WorkspaceIndex].Path);
     if (AAbsolutePath = WorkspaceRoot)
-      or PathContains(WorkspaceRoot, AAbsolutePath) then
+      or InSourceRoot(WorkspaceRoot, AAbsolutePath) then
       Exit(True);
   end;
   Result := False;
@@ -304,82 +299,89 @@ begin
   FileCount := Length(AFiles);
   SetLength(AFiles, FileCount + 1);
   AFiles[FileCount].ProjectName := AProjectName;
-  AFiles[FileCount].AbsolutePath := ExpandFileName(AAbsolutePath);
-  AFiles[FileCount].ProjectRelativePath := CanonicalRelativePath(
+  AFiles[FileCount].AbsolutePath := AAbsolutePath;
+  AFiles[FileCount].ProjectRelativePath := LWPT.Core.ProjectRelativePath(
     AProjectRoot, AAbsolutePath);
-  AFiles[FileCount].RootRelativePath := CanonicalRelativePath(ARoot,
+  AFiles[FileCount].RootRelativePath := LWPT.Core.ProjectRelativePath(ARoot,
     AAbsolutePath);
+end;
+
+procedure AddProtectedPaths(const AProjectManifest: TManifest;
+  const AProjectRoot: string; const ARoots: TStrings);
+  procedure Protect(const APath: string);
+  var
+    Identity: string;
+  begin
+    if APath = '' then Exit;
+    Identity := FilesystemIdentity(ResolveStoragePath(AProjectRoot, APath));
+    if Identity <> '' then ARoots.Add(Identity);
+  end;
+
+begin
+  Protect(LWPT_DIR);
+  Protect(ResolveModulesDir(AProjectManifest));
+  Protect(ResolveArchivesDir(AProjectManifest));
+  Protect(ResolveTmpDir(AProjectManifest));
+  Protect(ResolveCfgFile(AProjectManifest));
+  Protect(BuildSessionsProjectRoot(AProjectRoot,
+    ResolveBuildSessionsRoot(AProjectRoot,
+      ResolveSessionsDir(AProjectManifest), GetCurrentDir)));
 end;
 
 procedure CollectProjectFiles(const AProjectManifest: TManifest;
   const AProjectRoot, ARoot: string; const AConfiguration:
-  TLWPTAnalysisConfiguration; var AFiles: TLWPTAnalysisFileArray);
+  TLWPTAnalysisConfiguration; const AProtectedRoots: TStrings;
+  var AFiles: TLWPTAnalysisFileArray);
 var
-  ProtectedRoots: array[0..3] of string;
-
-  function ProjectPath(const APath: string): string;
-  begin
-    if IsAbsoluteFilesystemPath(APath) then
-      Result := ExpandFileName(APath)
-    else
-      Result := ExpandFileName(IncludeTrailingPathDelimiter(AProjectRoot)
-        + APath);
-  end;
+  Parent: string;
 
   function IsProtectedToolkitPath(const APath: string): Boolean;
-  var
-    ProtectedIndex: Integer;
   begin
-    for ProtectedIndex := Low(ProtectedRoots) to High(ProtectedRoots) do
-      if PathContains(ProtectedRoots[ProtectedIndex], APath) then Exit(True);
-    Result := False;
+    Result := (AProtectedRoots.Count > 0)
+      and (AProtectedRoots.IndexOf(FilesystemIdentity(APath)) >= 0);
   end;
 
   procedure Walk(const ADirectory: string);
   var
     AbsolutePath, RelativePath: string;
-    Search: TSearchRec;
+    Entry: TLWPTDirectoryEntry;
   begin
-    if FindFirst(IncludeTrailingPathDelimiter(ADirectory) + '*',
-      faAnyFile, Search) <> 0 then Exit;
-    try
-      repeat
-        if (Search.Name = '.') or (Search.Name = '..') then Continue;
-        if (Length(Search.Name) > 0) and (Search.Name[1] = '.') then Continue;
-        AbsolutePath := IncludeTrailingPathDelimiter(ADirectory)
-          + Search.Name;
-        if IsProtectedToolkitPath(AbsolutePath) then Continue;
-        if (Search.Attr and faDirectory) <> 0 then
-        begin
-          if IsDirSymlinkOrJunction(AbsolutePath) then Continue;
-          Walk(AbsolutePath);
-          Continue;
-        end;
-        if (Search.Attr and faSymLink) <> 0 then Continue;
-        if not IsPascalAnalysisSource(AbsolutePath) then Continue;
-        if OwnedByWorkspace(AbsolutePath, AProjectManifest.Workspaces) then
-          Continue;
-        RelativePath := CanonicalRelativePath(AProjectRoot, AbsolutePath);
-        if not PathIsSeeded(AProjectManifest, AProjectRoot, AbsolutePath)
-          and not MatchesAny(RelativePath, AConfiguration.Includes) then
-          Continue;
-        if MatchesAny(RelativePath, AConfiguration.Excludes) then Continue;
-        AddFile(AFiles, AProjectManifest.Name, AProjectRoot, ARoot,
-          AbsolutePath);
-      until FindNext(Search) <> 0;
-    finally
-      FindClose(Search);
+    for Entry in SourceEntries(ADirectory, False) do
+    begin
+      if (Length(Entry.Name) > 0) and (Entry.Name[1] = '.') then Continue;
+      AbsolutePath := SourceDirectory(ADirectory)
+        + Entry.Name;
+      if (Entry.Attr and faSymLink) <> 0 then Continue;
+      if (Entry.Attr and faDirectory) <> 0 then
+      begin
+        if IsDirSymlinkOrJunction(AbsolutePath) or IsProtectedToolkitPath(AbsolutePath) then Continue;
+        Walk(AbsolutePath);
+        Continue;
+      end;
+      if not IsPascalAnalysisSource(AbsolutePath) or IsProtectedToolkitPath(AbsolutePath) then Continue;
+      if OwnedByWorkspace(AbsolutePath, AProjectManifest.Workspaces) then
+        Continue;
+      RelativePath := LWPT.Core.ProjectRelativePath(AProjectRoot, AbsolutePath);
+      if not PathIsSeeded(AProjectManifest, AProjectRoot, AbsolutePath)
+        and not MatchesAny(RelativePath, AConfiguration.Includes) then
+        Continue;
+      if MatchesAny(RelativePath, AConfiguration.Excludes) then Continue;
+      AddFile(AFiles, AProjectManifest.Name, AProjectRoot, ARoot,
+        AbsolutePath);
     end;
   end;
 
 begin
   SetLength(AFiles, 0);
-  ProtectedRoots[0] := ProjectPath(ResolveModulesDir(AProjectManifest));
-  ProtectedRoots[1] := ProjectPath(ResolveArchivesDir(AProjectManifest));
-  ProtectedRoots[2] := ProjectPath(ResolveTmpDir(AProjectManifest));
-  ProtectedRoots[3] := BuildSessionsProjectRoot(AProjectRoot,
-    ResolveBuildSessionsRoot(AProjectRoot,
-      ResolveSessionsDir(AProjectManifest), GetCurrentDir));
+  { A redirect in any member can cover an entire project. Check its
+    ancestors once and prune matching directory identities as we walk. }
+  Parent := AProjectRoot;
+  while Parent <> '' do
+  begin
+    if IsProtectedToolkitPath(Parent) then Exit;
+    if ExtractFileDir(Parent) = Parent then Break;
+    Parent := ExtractFileDir(Parent);
+  end;
   Walk(AProjectRoot);
   SortFiles(AFiles);
 end;
@@ -414,7 +416,7 @@ begin
         CandidateRoot := AScope.Projects[CandidateIndex].Root;
         if (Length(CandidateRoot) > Length(OwnerRoot))
           and ((FilePath = CandidateRoot)
-            or PathContains(CandidateRoot, FilePath)) then
+            or InSourceRoot(CandidateRoot, FilePath)) then
         begin
           OwnerIndex := CandidateIndex;
           OwnerRoot := CandidateRoot;
@@ -437,9 +439,10 @@ function ResolveAnalysisScope(const AManifestPath: string):
   TLWPTAnalysisScope;
 var
   Project: TLWPTAnalysisProject;
-  ProjectCount: Integer;
+  ProjectCount, ProjectIndex: Integer;
   RootManifest: TManifest;
-  VisitedManifests: TStringList;
+  Manifests: array of TManifest;
+  ProtectedRoots, VisitedManifests: TStringList;
 
   procedure AddProject(const AProjectManifest: TManifest;
     const AProjectRoot, AProjectManifestPath: string;
@@ -458,14 +461,17 @@ var
     Project.Version := AProjectManifest.Version;
     Project.Root := ExpandFileName(AProjectRoot);
     Project.ManifestPath := ExpandFileName(AProjectManifestPath);
-    Project.RelativeRoot := ExtractFileDir(CanonicalRelativePath(
+    Project.RelativeRoot := ExtractFileDir(LWPT.Core.ProjectRelativePath(
       Result.Root, Project.ManifestPath));
     if Project.RelativeRoot = '' then Project.RelativeRoot := '.';
+    Project.UnitDirs := CopyStrings(AProjectManifest.Units);
+    Project.Lint := AProjectManifest.Lint;
     Project.Configuration := EffectiveConfiguration(RootManifest,
       AProjectManifest, AIsRoot);
-    CollectProjectFiles(AProjectManifest, Project.Root, Result.Root,
-      Project.Configuration, Project.Files);
+    AddProtectedPaths(AProjectManifest, Project.Root, ProtectedRoots);
     ProjectCount := Length(Result.Projects);
+    SetLength(Manifests, ProjectCount + 1);
+    Manifests[ProjectCount] := AProjectManifest;
     SetLength(Result.Projects, ProjectCount + 1);
     Result.Projects[ProjectCount] := Project;
     for WorkspaceIndex := 0 to High(AProjectManifest.Workspaces) do
@@ -485,6 +491,10 @@ var
 begin
   Result := Default(TLWPTAnalysisScope);
   VisitedManifests := TStringList.Create;
+  VisitedManifests.CaseSensitive := True;
+  ProtectedRoots := TStringList.Create;
+  ProtectedRoots.Sorted := True;
+  ProtectedRoots.Duplicates := dupIgnore;
   try
     Result.ManifestPath := ExpandFileName(AManifestPath);
     Result.Root := ExtractFileDir(Result.ManifestPath);
@@ -492,8 +502,13 @@ begin
     Result.ProjectName := RootManifest.Name;
     Result.ProjectVersion := RootManifest.Version;
     AddProject(RootManifest, Result.Root, Result.ManifestPath, True);
+    for ProjectIndex := 0 to High(Result.Projects) do
+      CollectProjectFiles(Manifests[ProjectIndex], Result.Projects[ProjectIndex].Root,
+        Result.Root, Result.Projects[ProjectIndex].Configuration, ProtectedRoots,
+        Result.Projects[ProjectIndex].Files);
     ApplyDeepestProjectOwnership(Result);
   finally
+    ProtectedRoots.Free;
     VisitedManifests.Free;
   end;
 end;

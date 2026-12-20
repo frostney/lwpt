@@ -20,6 +20,7 @@ lwpt affected  explain compiler readers and suggested targets   --changed src/ma
 lwpt build app --run -- --port 8080    build and run one host executable
 lwpt build app --watch       rebuild the selected graph after a save
 lwpt format    format identifiers and whitespace   [--check]
+lwpt lint      run configured Pascal rules   [selector...] [--json]
 lwpt duplication report manifest-scoped Pascal token clones   [--json]
 lwpt test      discover, compile and run *.Test.pas files   [--jobs N] [--bail N]
 lwpt test --watch            run the selection again after a save
@@ -388,7 +389,7 @@ story.
   [issue #29](https://github.com/frostney/lwpt/issues/29)).
 
 - [User guide](docs/user/README.md) — using LWPT in a project: the
-  consumer guide, build system, health, and registry use and deployment.
+  consumer guide, build system, [lint](./docs/user/lint.md), health, and registry use and deployment.
 - [Contributor guide](docs/contributor/README.md) — changing LWPT itself:
   architecture, quick start, tooling, code style, deployment, testing,
   packages, and CI.

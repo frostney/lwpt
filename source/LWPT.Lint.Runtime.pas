@@ -1,0 +1,280 @@
+{ Closed interpreter for a type-checked lint ruleset. All rules in one
+  invocation share work and allocation limits. Slots belong to one rule. }
+unit LWPT.Lint.Runtime;
+
+{$I Shared.inc}
+{$J-}
+
+interface
+
+uses
+  Classes,
+
+  LWPT.Lint.Language,
+  LWPT.Lint.Model;
+
+type
+  TLWPTLintInterpreter = class
+  private type
+    TLWPTLintValue = record
+      Text: string;
+      Number: Integer;
+      Item: TLWPTLintItem;
+      List: TFPList;
+    end;
+  private
+    FFiles: TFPList;
+    FRule: TLWPTLintRule;
+    FSlots: array of TLWPTLintValue;
+    FSteps, FAllocated, FDepth: Integer;
+    FReport: TLWPTLintReport;
+    procedure Fail(const ATerm: TLWPTLintTerm; const AMessage: string);
+    procedure Visit(const ATerm: TLWPTLintTerm);
+    procedure Allocate(const ATerm: TLWPTLintTerm; const ALength: Integer);
+    function Severity(const AFile: TLWPTLintFile): string;
+    function Evaluate(const ATerm: TLWPTLintTerm): TLWPTLintValue;
+    function PropertyValue(const AOp: TLWPTLintOp; const AItem: TLWPTLintItem): TLWPTLintValue;
+    procedure Emit(const ATerm: TLWPTLintTerm; const AItem: TLWPTLintItem;
+      const AMessage: string);
+    procedure Execute(const ATerm: TLWPTLintTerm);
+  public
+    constructor Create(const AFiles: TFPList);
+    procedure Run(const ARule: TLWPTLintRule);
+    property Report: TLWPTLintReport read FReport;
+  end;
+
+implementation
+
+uses
+  StrUtils,
+  SysUtils;
+
+constructor TLWPTLintInterpreter.Create(const AFiles: TFPList);
+begin
+  inherited Create;
+  FFiles := AFiles;
+  FSteps := LintMaxSteps;
+end;
+
+procedure TLWPTLintInterpreter.Fail(const ATerm: TLWPTLintTerm; const AMessage: string);
+begin
+  raise ELWPTLintError.CreateFmt('%s:%d:%d: %s.%s: %s', [FRule.SourceName,
+    ATerm.Line, ATerm.Column, FRule.RuleSet, FRule.Name, AMessage]);
+end;
+
+procedure TLWPTLintInterpreter.Visit(const ATerm: TLWPTLintTerm);
+begin
+  Dec(FSteps);
+  if FSteps < 0 then Fail(ATerm, 'instruction budget exceeded');
+  Inc(FDepth);
+  if FDepth > LintMaxDepth then Fail(ATerm, 'execution depth budget exceeded');
+end;
+
+procedure TLWPTLintInterpreter.Allocate(const ATerm: TLWPTLintTerm; const ALength: Integer);
+begin
+  if ALength > LintMaxStringBytes then Fail(ATerm, 'string size budget exceeded');
+  Inc(FAllocated, ALength);
+  if FAllocated > LintMaxAllocation then Fail(ATerm, 'allocation budget exceeded');
+end;
+
+function TLWPTLintInterpreter.Severity(const AFile: TLWPTLintFile): string;
+begin
+  if AFile = nil then Exit('');
+  Result := FRule.Severity[AFile.Source.ProjectIndex];
+end;
+
+function TLWPTLintInterpreter.PropertyValue(const AOp: TLWPTLintOp;
+  const AItem: TLWPTLintItem): TLWPTLintValue;
+begin
+  Result := Default(TLWPTLintValue);
+  if AItem = nil then Exit;
+  case AOp of
+    loExists: Result.Number := 1;
+    loPath: Result.Text := AItem.Owner.Source.RootRelativePath;
+    loLocalPath: Result.Text := AItem.Owner.Source.ProjectRelativePath;
+    loProject: Result.Text := AItem.Owner.Source.ProjectName;
+    loWorkspace: Result.Number := Ord(AItem.Owner.Source.ProjectIndex <> 0);
+    loNodes: Result.List := AItem.Owner.Nodes;
+    loTokens: Result.List := AItem.Owner.Tokens;
+    loDirectives: Result.List := AItem.Owner.Directives;
+    loOwner: Result.Item := AItem.Owner;
+    loLine: Result.Number := AItem.Line;
+    loColumn: Result.Number := AItem.Column;
+    loKind: Result.Text := AItem.Kind;
+    loCategory: Result.Text := AItem.Category;
+    loName: Result.Text := AItem.Name;
+    loText: Result.Text := AItem.Text;
+    loTypeName: Result.Text := AItem.TypeName;
+    loParent: Result.Item := AItem.Parent;
+    loChildren: Result.List := AItem.Children;
+    loPrevious: Result.Item := AItem.Previous;
+    loNext: Result.Item := AItem.Following;
+  end;
+end;
+
+function TLWPTLintInterpreter.Evaluate(const ATerm: TLWPTLintTerm): TLWPTLintValue;
+var
+  Left, Right: TLWPTLintValue;
+  Number, Work: Int64;
+  Equal: Boolean;
+begin
+  Visit(ATerm);
+  Result := Default(TLWPTLintValue);
+  case ATerm.Op of
+    loLiteral:
+    begin
+      Result.Number := ATerm.Number;
+      Result.Text := ATerm.Text;
+    end;
+    loRead: Result := FSlots[ATerm.Number];
+    loFiles: Result.List := FFiles;
+  else
+    Left := Evaluate(ATerm.A);
+    if (ATerm.B <> nil) and not (((ATerm.Op = loAnd) and (Left.Number = 0))
+       or ((ATerm.Op = loOr) and (Left.Number <> 0))) then
+    begin
+      Right := Evaluate(ATerm.B);
+      { Bound repeated work on the same strings. A substring search may
+        compare the entire needle at each possible starting position. }
+      Work := Length(Left.Text) + Length(Right.Text);
+      if (ATerm.Op = loContains) and (Length(Right.Text) <= Length(Left.Text)) then
+        Inc(Work, Int64(Length(Left.Text) - Length(Right.Text) + 1) * Length(Right.Text));
+      Work := Work div 64;
+      if Work > FSteps then Fail(ATerm, 'instruction budget exceeded');
+      Dec(FSteps, Integer(Work));
+    end
+    else Right := Default(TLWPTLintValue);
+    case ATerm.Op of
+      loPath..loExists: Result := PropertyValue(ATerm.Op, Left.Item);
+      loApplies: Result.Number := Ord(Severity(TLWPTLintFile(Left.Item)) <> '');
+      loNot: Result.Number := Ord(Left.Number = 0);
+      loAnd: Result.Number := Ord((Left.Number <> 0) and (Right.Number <> 0));
+      loOr: Result.Number := Ord((Left.Number <> 0) or (Right.Number <> 0));
+      loEqual, loDifferent:
+      begin
+        if ATerm.A.ValueType = ltString then Equal := Left.Text = Right.Text
+        else Equal := Left.Number = Right.Number;
+        Result.Number := Ord(Equal xor (ATerm.Op = loDifferent));
+      end;
+      loLess: Result.Number := Ord(Left.Number < Right.Number);
+      loGreater: Result.Number := Ord(Left.Number > Right.Number);
+      loAtMost: Result.Number := Ord(Left.Number <= Right.Number);
+      loAtLeast: Result.Number := Ord(Left.Number >= Right.Number);
+      loPlus, loMinus:
+        if ATerm.ValueType = ltString then
+        begin
+          Allocate(ATerm, Length(Left.Text) + Length(Right.Text));
+          Result.Text := Left.Text + Right.Text;
+        end
+        else
+        begin
+          Number := Left.Number;
+          if ATerm.Op = loPlus then Inc(Number, Right.Number)
+          else Dec(Number, Right.Number);
+          if (Number < Low(Integer)) or (Number > High(Integer)) then
+            Fail(ATerm, 'integer overflow');
+          Result.Number := Integer(Number);
+        end;
+      loLength:
+        if ATerm.A.ValueType = ltString then Result.Number := Length(Left.Text)
+        else if Left.List <> nil then Result.Number := Left.List.Count;
+      loLower:
+      begin
+        Allocate(ATerm, Length(Left.Text));
+        Result.Text := LowerCase(Left.Text);
+      end;
+      loIntToStr:
+      begin
+        Result.Text := IntToStr(Left.Number);
+        Allocate(ATerm, Length(Result.Text));
+      end;
+      loContains: Result.Number := Ord(Pos(Right.Text, Left.Text) > 0);
+      loStartsWith: Result.Number := Ord(StartsStr(Right.Text, Left.Text));
+      loEndsWith: Result.Number := Ord(EndsStr(Right.Text, Left.Text));
+      loSameText: Result.Number := Ord(SameText(Left.Text, Right.Text));
+    else
+      Fail(ATerm, 'invalid expression');
+    end;
+  end;
+  Dec(FDepth);
+end;
+
+procedure TLWPTLintInterpreter.Emit(const ATerm: TLWPTLintTerm;
+  const AItem: TLWPTLintItem; const AMessage: string);
+var
+  Level: string;
+  N, I: Integer;
+begin
+  if AItem = nil then Fail(ATerm, 'cannot report a missing location');
+  Level := Severity(AItem.Owner);
+  if Level = '' then Exit;
+  N := Length(FReport.Findings);
+  if N >= LintMaxFindings then Fail(ATerm, 'diagnostic count budget exceeded');
+  if (Length(AMessage) > 4096) or (Trim(AMessage) = '') then
+    Fail(ATerm, 'report requires a nonempty message of at most 4096 bytes');
+  for I := 1 to Length(AMessage) do
+    if AMessage[I] < #32 then Fail(ATerm, 'report requires a single line of text');
+  SetLength(FReport.Findings, N + 1);
+  FReport.Findings[N].RuleSet := FRule.RuleSet;
+  FReport.Findings[N].Rule := FRule.Name;
+  FReport.Findings[N].Severity := Level;
+  FReport.Findings[N].ProjectName := AItem.Owner.Source.ProjectName;
+  FReport.Findings[N].Path := AItem.Owner.Source.RootRelativePath;
+  FReport.Findings[N].Line := AItem.Line;
+  FReport.Findings[N].Column := AItem.Column;
+  FReport.Findings[N].Message := AMessage;
+  if Level = 'error' then FReport.Failed := True;
+end;
+
+procedure TLWPTLintInterpreter.Execute(const ATerm: TLWPTLintTerm);
+var
+  Item: TLWPTLintTerm;
+  Value: TLWPTLintValue;
+  I: Integer;
+begin
+  Visit(ATerm);
+  case ATerm.Op of
+    loBlock:
+    begin
+      Item := ATerm.A;
+      while Item <> nil do
+      begin
+        Execute(Item);
+        Item := Item.Next;
+      end;
+    end;
+    loIf:
+      if Evaluate(ATerm.A).Number <> 0 then Execute(ATerm.B)
+      else if ATerm.C <> nil then Execute(ATerm.C);
+    loFor:
+    begin
+      Value := Evaluate(ATerm.A);
+      if Value.List <> nil then
+        for I := 0 to Value.List.Count - 1 do
+        begin
+          FSlots[ATerm.Number].Item := TLWPTLintItem(Value.List[I]);
+          Execute(ATerm.B);
+        end;
+    end;
+    loAssign: FSlots[ATerm.Number] := Evaluate(ATerm.A);
+    loReport:
+    begin
+      Value := Evaluate(ATerm.A);
+      Emit(ATerm, Value.Item, Evaluate(ATerm.B).Text);
+    end;
+  else
+    Fail(ATerm, 'invalid statement');
+  end;
+  Dec(FDepth);
+end;
+
+procedure TLWPTLintInterpreter.Run(const ARule: TLWPTLintRule);
+begin
+  FRule := ARule;
+  FSlots := nil;
+  SetLength(FSlots, FRule.SlotCount);
+  Inc(FReport.RulesRun);
+  Execute(FRule.Body);
+end;
+
+end.

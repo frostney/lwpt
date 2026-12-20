@@ -17,6 +17,7 @@ WINDOWS_FPC_UNIT_DIRS = (
     "rtl-generics",
     "rtl-extra",
     "fcl-base",
+    "fcl-passrc",
     "fcl-process",
     "fcl-net",
     "fcl-json",

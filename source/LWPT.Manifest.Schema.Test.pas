@@ -199,6 +199,13 @@ begin
     'command = "tools/preinstall"'#10));
   Expect<Integer>(Length(Manifest.RunTasks)).ToBe(1);
   Expect<string>(Manifest.RunTasks[0].Name).ToBe('Preinstall');
+  ExpectLoadError('[lint]'#10'command = "tools/lint"', 'Rename the section');
+  ExpectLoadError('[Lint]'#10'command = "tools/lint"', 'Rename the section');
+  Manifest := LoadManifest(WriteManifest('dependency-lint',
+    '[package]'#10'name = "library"'#10'[lint]'#10'command = "tools/lint"'#10
+    + '[Lint]'#10'command = "tools/other"'#10), False);
+  Expect<Integer>(Length(Manifest.RunTasks)).ToBe(0);
+  Expect<Integer>(Length(Manifest.Lint.RuleSets)).ToBe(0);
 end;
 
 procedure TManifestSchemaTests.TestStrictRegistryFieldRejectsThroughLoader;
