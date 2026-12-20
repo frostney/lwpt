@@ -240,11 +240,12 @@ var
   I: Integer;
 begin
   Root := GetEnvironmentVariable('ORIGIN_PROBE_ROOT');
-  if SameText(ExtractFileName(ParamStr(0)), ExpectedExe('profile')) then
-  begin
-    WriteTextFile(Root + '/profile-invoked', 'yes');
-    Halt(1);
-  end;
+  for I := 1 to ParamCount do
+    if ParamStr(I) = '--manifest-profile' then
+    begin
+      WriteTextFile(Root + '/profile-invoked', 'yes');
+      Halt(1);
+    end;
   Mode := GetEnvironmentVariable('ORIGIN_PROBE_MODE');
   if (ParamStr(1) <> '-vt') or (ParamStr(4) <> '-Fu' + Root + PathDelim + 'relative')
     or (ParamStr(5) <> '-Fi' + Root + PathDelim + 'relative') then Halt(2);
@@ -288,7 +289,6 @@ begin
   Put('z/library/Beta', Valid);
   Put('a/rtl/system', Valid);
   Put('a/rtl/Old', Valid);
-  MakeHardLink(ExpandFileName(ParamStr(0)), ExpectedExe(FRoot + '/profile'));
 end;
 
 const
@@ -304,7 +304,9 @@ begin
   Root := ExpandFileName(FRoot);
   WriteTextFile(FManifest, ReadBinaryFile(FManifest)
     + '[compiler]'#10'default = "project"'#10'[compiler.profiles.project]'#10
-    + 'driver = "fpc"'#10'command = "./' + ExpectedExe('profile') + '"'#10);
+    + 'driver = "fpc"'#10'command = "' + StringReplace(StringReplace(ExpandFileName(ParamStr(0)),
+      '\', '\\', [rfReplaceAll]), '"', '\"', [rfReplaceAll]) + '"'#10
+    + 'args = ["--manifest-profile"]'#10);
   Source := 'program demo;'#10'uses Old, Broken, Beta, Zulu, Other, First, Future;'#10'begin end.'#10;
   Second := FRoot + '/src/second.pas';
   WriteTextFile(FSource, Source);
