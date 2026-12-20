@@ -612,10 +612,14 @@ var
     Lines := TStringList.Create;
     try
       Lines.Text := AConfiguration;
-      if HasConfigurationDirectives(Lines) then
+      if HasConfigurationDirectives(Lines) or
+        ((FCompilerDriver is TLWPTFPCCompilerDriver) and GeneratedSearchPaths(Lines)) then
         AddOption('@' + FCacheContext.ConfigurationPath)
       else
+      begin
+        InlineSearchOrder(Lines);
         for i := 0 to Lines.Count - 1 do AddOption(Lines[i]);
+      end;
     finally
       Lines.Free;
     end;
@@ -1234,6 +1238,7 @@ var
       FUnitPaths, FCompilerArguments, Binary, BuildRequest, FBuildRoot,
       FCompilerDriver, FRunConfigurationPath, @CompilerInput);
     PublicationRequest.UnitViewKey := CompilerInput.UnitViewKey;
+    PublicationRequest.ProjectSearch := CompilerInput.ProjectSearch;
     PublicationRequest.CheckUnitView := True;
     PublicationRequest.UnitViewSearchesRoot := FCompilerDriver.SearchesProjectRoot;
     NeutralRequest := BuildRequest;

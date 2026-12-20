@@ -396,10 +396,10 @@ begin
   ConfigurationLines := TStringList.Create;
   try
     LoadProtectedStrings(ConfigurationLines, APath);
-    { Inlining a real response file would both discard its directives
-      and enable options from inactive branches. Plain generated lists
-      retain the test runner's command-line order. }
-    if HasConfigurationDirectives(ConfigurationLines) then
+    { Keep FPC's response-file precedence and wildcard expansion. Only
+      plain, unmarked lists retain the old inline test semantics. }
+    if GeneratedSearchPaths(ConfigurationLines)
+      or HasConfigurationDirectives(ConfigurationLines) then
     begin
       AArguments.Add('@' + APath);
       Exit;
@@ -1100,8 +1100,7 @@ begin
       Arguments.Add('-FE' + ARequest.Outputs.ExecutableDirectory);
     if ARequest.Outputs.UnitDirectory <> '' then
       Arguments.Add('-FU' + ARequest.Outputs.UnitDirectory);
-    { A test expands its configuration inline. Its selected unit directory
-      must come before those paths too. }
+    { The live selection must also precede any inline paths. }
     if AOptions.UnitViewDirectory <> '' then
       Arguments.Add('-Fu' + AOptions.UnitViewDirectory);
     AddConfigurationArguments(AOptions.ConfigurationFile,

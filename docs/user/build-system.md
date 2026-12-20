@@ -123,6 +123,22 @@ A `!` explains uncertainty, for example a missing generated include. Run
 your normal build to generate inputs, then repeat the query. The query
 itself never installs packages, runs hooks or launches the compiler.
 
+For generated paths, the first matching project directory in `units`
+wins, followed by installed packages. With `units = ["one", "two"]`,
+put the program outside both and look for `one/Greeting.pas` and
+`one/choice.inc` when both directories supply those names. A generated
+[response file](../adr/0068-compiler-search-order.md) lists the paths
+in reverse because FPC prepends each one. Pass `@lwpt.cfg` directly.
+Pasting its lines onto the command line changes the search order.
+An explicit `-Fu` or `-Fi` option, including a path in `LWPT_FPC_UNIT_PATHS`,
+can override the generated list. Keep overrides consistent across build
+and test. A wildcard follows FPC's filesystem enumeration, which can
+vary across checkouts. In a response file, a wildcard skips directories
+FPC has already seen. Avoid overlapping wildcards and explicit roots.
+List each directory separately to pin the order.
+[Refresh older files](./consumer-guide.md#restore-the-compiler-search-paths)
+when changing CLI versions.
+
 Use `--json` to diagnose shadowing. In the single `lwpt.deps` version 1
 object, find the entry in `targets` and look up the unit in `references`.
 Each reference records the source in `from`, its one-based `line`, the
@@ -427,8 +443,9 @@ FPC driver produces:
 - `-Sh` (Delphi-compatible string handling; objfpc/delphi-safe)
 - `-FE .lwpt/sessions/<session>/jobs/lwpt-<mode>-<12 hex>/bin`
 - `-FU .lwpt/sessions/<session>/jobs/lwpt-<mode>-<12 hex>/units`
-- `@lwpt.cfg` (the cfg emitted by `lwpt install`; lists `-Fu source` since `units = ["source"]`)
-- `-Fu source` (also added explicitly from `Man.Units`; redundant with the cfg but harmless)
+- `@lwpt.cfg` from `lwpt install`. The generated file supplies `-Fusource`
+  and `-Fisource`. Repeating them on the command line would give them
+  priority over other paths in the response file.
 - The driver's dev-mode flags (or release flags when `--mode release`)
 - `-o .lwpt/sessions/<session>/jobs/lwpt-<mode>-<12 hex>/bin/lwpt`
 - `source/lwpt.pas`

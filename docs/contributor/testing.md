@@ -128,9 +128,11 @@ exists.)
 1. Discovers every `*.Test.pas` under the manifest's `Units` dirs (plus `.` for the project root) — skipping `.lwpt/`, `build/`, `.git/`, every nested Git repository (a directory other than the project root and its ancestors that holds its own `.git` directory or file), and every path the project's Git ignore rules ignore, read natively by `LWPT.GitIgnore` without running `git` (see [Generator hooks](../user/build-system.md#generator-hooks-formerly-generated) for the rules).
 2. Schedules independent programs concurrently through the machine-wide
    worker budget and the selected project compiler profile. The built-in
-   `fpc` profile compiles each via
-   `fpc -Sh -Fu<units> -Fu.lwpt/modules <file> -o<bin>` in its own
-   session-private output directory.
+   `fpc` profile uses `-Sh`, private unit and executable directories and
+   `@<test-job-root>/run-configuration.cfg`, a copy of the generated response
+   file. A job selecting a target-specific unit can use its own copy.
+   LWPT keeps extra test roots and explicit overrides on the command line.
+   External drivers receive unit paths in their serialized request.
 3. Runs each successfully compiled binary under the same worker lease and
    reads the exit code (0 = pass; non-zero = fail). Before it runs, the
    program checks that no compiler input changed since the run started;
@@ -554,7 +556,7 @@ inventory never touches the network.
 | **`tests/e2e/BuildRun.E2E.Test.pas`** | 6 tests in 1 suite | Runs one public executable with arguments and checks selection, streams, silent mode, child status and replacement during a hook. |
 | **`tests/e2e/Selection.E2E.Test.pas`** | 7 tests in 1 suite | Lists a project offline, checks text and versioned JSON, validates overlapping and invalid selectors, and distinguishes script names without exposing arguments. |
 | **`tests/e2e/Dependencies.E2E.Test.pas`** | 14 tests in 1 suite | Trace cycles, nested includes, external paths, variants, conditional branches, tests and standalone entries without invoking project tools. |
-| **`tests/e2e/UnitVariants.E2E.Test.pas`** | 10 tests in 1 suite | Runs root and adjacent variants, changes and removes selected files across warm builds and tests, and compiles root, workspace and dependency units from a relocated checkout with FPC alone. |
+| **`tests/e2e/UnitVariants.E2E.Test.pas`** | 13 tests in 1 suite | Checks duplicate units, includes, overrides, wildcards and nested responses through FPC, build, test and deps. Runs root and adjacent variants, changes and removes selected files across warm builds and tests, and compiles root, workspace and dependency units from a relocated checkout with FPC alone. |
 | **`tests/e2e/Affected.E2E.Test.pas`** | 15 tests in 1 suite | Advisory selection, compiler readers, runtime tests, local revisions and fallback reasons. |
 | **`tests/e2e/UnitCache.E2E.Test.pas`** | 18 tests in 1 suite | Builds and runs a multi-unit project through the production CLI. Checks same-time implementation edits, interface and include changes, flags, compiler inputs, adjacent sources, different consumer graphs, cache bypasses, trace overflow and a single retry from empty units for build and test. |
 | **`tests/e2e/Watch.E2E.Test.pas`** | 20 tests in 1 suite | Exercises watch mode through pipes, including atomic edits, affected builds, test discovery, cancellation, publication and recovery. |
@@ -611,7 +613,7 @@ inventory never touches the network.
 <!-- lwpt:test-inventory-counts:begin -->
 | Files | Registered test cases |
 | ---: | --- |
-| **150** | **2557 Darwin / 2562 Linux / 2461 windows/x86 / 2462 windows/x86_64** |
+| **150** | **2560 Darwin / 2565 Linux / 2464 windows/x86 / 2465 windows/x86_64** |
 <!-- lwpt:test-inventory-counts:end -->
 
 ## TestingPascalLibrary self-test

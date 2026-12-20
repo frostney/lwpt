@@ -110,6 +110,7 @@ Building, testing, and releasing LWPT itself. Landing page: [`contributor/`](./c
 | [0065](./adr/0065-private-fpc-unit-reuse.md) | Reuse verified FPC units in private build and test directories. |
 | [0066](./adr/0066-uses-origins.md) | Group uses clauses by compiler and manifest origin on request. |
 | [0067](./adr/0067-interpreted-lint-rules.md) | Interpret diagnostic rules over selected Pascal syntax. |
+| [0068](./adr/0068-compiler-search-order.md) | Preserve manifest priority in generated compiler paths. |
 
 ## Spikes
 

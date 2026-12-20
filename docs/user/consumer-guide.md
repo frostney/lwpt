@@ -42,7 +42,7 @@ installed modules and verification archives described in the
 ```yaml
 - uses: frostney/setup-lwpt@7db1bcf0bea3964a19208bc980344cc20bf74359
   with:
-    version: '0.11.0'
+    version: '0.12.1'
 - run: lwpt --version
 - run: lwpt install --frozen
 - run: lwpt build
@@ -55,9 +55,9 @@ entry in the release checksums and checks the binary's version before adding
 it to `PATH`. Keep the action commit, the CLI release and any `testing`
 dependency in your manifest pinned independently. Choose a CLI that
 understands both the lockfile version and every manifest feature in use.
-For example, before adopting [development dependencies](#choose-who-needs-a-package),
-check for `--dev` in `lwpt add --help`. The example release predates that
-option. Run project commands in separate steps to see which operation failed.
+The example release supports [development dependencies](#choose-who-needs-a-package).
+With an older release, check for `--dev` in `lwpt add --help` first.
+Run project commands in separate steps to see which operation failed.
 
 On Windows, a job with Free Pascal 3.2.2 already installed can also set
 `windows-fpc-root` to its installation directory and `windows-target` to
@@ -348,6 +348,39 @@ uses the same `fpc @lwpt.cfg` command. Check it with `lwpt install --frozen`.
 See [ADR-0056](../adr/0056-development-dependencies.md) for the resolution
 and recovery rules.
 
+## Check for newer dependencies in automation
+
+Run `lwpt outdated --json` to compare direct git-host dependencies in
+both sections against their highest advertised SemVer tag. A package
+without such a tag has no row. Local, URL and registry dependencies are
+outside this comparison. Check for a valid report before interpreting
+exit 1, which can also mean the scan failed.
+
+```json
+{"schema":"lwpt.outdated","version":1,"packages":[]}
+```
+
+The `packages` array lists regular dependencies first, then development
+dependencies. Each section retains its declaration order. Each field
+below is a string.
+
+| Fields | Meaning |
+| --- | --- |
+| `name`, `source`, `locator`, `constraint` | Package name, declared source, repository locator and version request |
+| `locked` | Locked version or ref, empty when absent |
+| `latest`, `latestRef` | Normalized latest version and the original tag |
+| `status` | `current`, `newer` or `major` |
+
+A complete scan exits 0 if every row is current and 1 when an update
+is available. A higher major or a higher minor within major zero counts
+as `major`. A missing lock entry with an available version also counts
+as `major`. A changed non-version ref counts as `newer`.
+
+Releases through 0.12.1 return the same array without `schema` and
+`version`. Support that legacy form only if both fields are absent.
+Otherwise check the schema and integer version before reading the rows.
+Allow additional fields within a supported version.
+
 ## Choose the files a package installs
 
 As a package author, add a file named exactly `.lwptignore` at the root of
@@ -475,10 +508,13 @@ for the format limits and recovery rules.
 
 ## Restore the compiler search paths
 
-First check `lwpt install --help` for “generated compiler paths” on the
-local and CI binaries. The 0.11.0 release pinned in the Actions example
-predates this check. Regenerate and compare the paths separately on that
-release, or use a build with the check.
+Use the same CLI locally and in CI. The 0.12.1 Actions example checks
+generated paths but still writes older multi-directory response files.
+On that release keep a single visible provider for each unit and include.
+When upgrading both environments to the new
+[search order](./build-system.md#trace-units-and-includes), refresh
+generated paths once. Check which provider wins if duplicates exist.
+Move the intended directory earlier in `units` where necessary.
 
 Run `lwpt install --frozen` in CI. If it reports a missing or stale
 response file, review the manifest and lock. Restore any missing archives

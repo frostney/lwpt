@@ -19,6 +19,7 @@ uses
   LWPT.BuildRequest,
   LWPT.BuildSession,
   LWPT.CompilerDriver.FPC,
+  LWPT.CompilerOptions,
   LWPT.Core,
   LWPT.UnitView;
 
@@ -1034,7 +1035,6 @@ begin
   WriteText(FScratch + '/source/app.pas', 'begin end.');
   WriteText(FScratch + '/Foo.pas', 'unit Foo; interface implementation end.');
   WriteText(FScratch + '/Foo.Unix.pas', 'unit Foo; interface implementation end.');
-  WriteText(FScratch + '/variant.cfg', '-dOLD'#10);
   Request := BasicRequest;
   Request.BuildRequest.Target.OS := 'linux';
   Request.CheckUnitView := True;
@@ -1044,6 +1044,27 @@ begin
   Original := GetCurrentDir;
   SetCurrentDir(FScratch);
   try
+    { A nested generated response was used to drop redundant manifest
+      roots before the probe. Changing only that file must invalidate
+      the decision even before a first unit view is recorded. }
+    WriteText(FScratch + '/variant.cfg', '#INCLUDE nested.cfg'#10);
+    WriteText(FScratch + '/nested.cfg', GeneratedResponseHeader(True) + #10'-Fusource'#10'-Fisource'#10);
+    Request.ProjectSearch.CheckIncludes := True;
+    Request.ProjectSearch.GeneratedOptions := GeneratedOptions(CompilerSearch(
+      Request.BuildRequest, Request.CompilerArguments, CaptureCompilerOptions(
+      FScratch, Request.CompilerArguments, Request.BuildRequest)), 'variant.cfg');
+    Expect<Boolean>(Request.ProjectSearch.GeneratedOptions <> '').ToBe(True);
+    WriteText(FScratch + '/nested.cfg', GeneratedResponseHeader(True) + #10'-Fuother'#10'-Fiother'#10);
+    Refusal := '';
+    try
+      CaptureBuildFingerprints(FScratch, MANIFEST_FILE, 'variant.cfg', LOCKFILE,
+        MODULES_DIR, Request);
+    except
+      on E: ELWPTError do Refusal := E.Message;
+    end;
+    Expect<Boolean>(Pos('generated search paths changed', Refusal) > 0).ToBe(True);
+    Request.ProjectSearch := Default(TLWPTProjectSearchState);
+    WriteText(FScratch + '/variant.cfg', '-dOLD'#10);
     RewrittenOptionFile := '';
     OptionFileReadTestHook := RewriteOptionFileOnce;
     try

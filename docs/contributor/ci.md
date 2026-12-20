@@ -76,8 +76,22 @@ jobs:
 The reusable job prefers a compatible `build/lwpt`, then `lwpt` on `PATH`, and
 otherwise bootstraps the selected `lwpt-ref` from source. It runs `lwpt
 outdated --json`, exits without a branch when everything is current, and runs
-`lwpt update` when a `newer` or `major` entry exists. Only `lwpt.toml`,
-`lwpt.lock`, `lwpt.cfg`, `.lwpt/modules/`, and `.lwpt/archives/` are staged.
+`lwpt update` when a `newer` or `major` entry exists. It accepts
+[`lwpt.outdated` version 1](../user/consumer-guide.md#check-for-newer-dependencies-in-automation)
+and legacy reports missing both version fields. Partial or unknown
+schemas stop the job before it can edit the manifest.
+
+The updater stages `lwpt.toml`, `lwpt.lock`, the compiler response file,
+its active `.lwpt/variants/` generation and the modules and archives
+directories. It respects `[lwpt]` overrides for `cfg-file`, `modules-dir`
+and `archives-dir`. The updater and its tests use Python 3.15.3 to read
+TOML 1.1 manifests, including multiline inline tables. Use dedicated
+project-relative paths without links, home expansion or parent traversal.
+After staging, the updater exports the Git index to a new directory and
+runs `lwpt install --frozen` there with an empty home and cache. Install
+hooks also run in that copy. A missing generation, ignored dependency
+file or unsupported layout stops publication.
+
 The fixed `lwpt/update-dependencies` branch is bot-owned and replaced with
 `--force-with-lease`; do not put manual commits on it.
 

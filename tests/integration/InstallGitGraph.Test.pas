@@ -1620,6 +1620,8 @@ begin
     .ToBe(True);
   WriteTextFile(FFixtureRoot + '/requests.log', '');
   Run := RunInstall(Root, ['outdated', '--json']);
+  Expect<Integer>(Pos('{"schema":"' + PROGRAM_NAME
+    + '.outdated","version":1,"packages":[', Run.Stdout)).ToBe(1);
   Expect<Integer>(RequestCount('refs|memberdep')).ToBe(0);
   Expect<Integer>(RequestCount('refs|indirect')).ToBe(0);
   Expect<Integer>(Pos('memberdep', Run.Stdout)).ToBe(0);

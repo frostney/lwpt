@@ -42,11 +42,15 @@ type
   PLWPTCompilerInput = ^TLWPTCompilerInput;
   TLWPTCompilerInput = record
     UnitViewKey, StandardInput: string;
+    ProjectSearch: TLWPTProjectSearchState;
   end;
 
-procedure ConfigurePascalSourceInputs(var ARequest: TLWPTBuildRequest;
+function ConfigureProjectSearch(var ARequest: TLWPTBuildRequest;
+  const AConfigurationFile: string; const ADriver: TLWPTCompilerDriver;
+  const APascalSource: Boolean): TLWPTProjectSearchState;
+function ConfigurePascalSourceInputs(var ARequest: TLWPTBuildRequest;
   const AUnitPaths, AExtraArguments: array of string;
-  const AConfigurationFile: string);
+  const AConfigurationFile: string; const ADriver: TLWPTCompilerDriver): TLWPTProjectSearchState;
 function  CreatePascalCompilerProcess(const ASrcFile: string;
   const AUnitPaths, AExtraArguments: array of string; out AOutBin: string;
   out ARequest: TLWPTBuildRequest; const ABuildRoot: string;
@@ -107,6 +111,7 @@ uses
   BaseUnix,
   {$ENDIF}
   LWPT.CompilerDriver.FPC,
+  LWPT.CompilerOptions,
   LWPT.UnitView,
   LWPT.OutputRenderer,
   LWPT.ProcessRunner,
@@ -185,35 +190,89 @@ begin
     end;
 end;
 
-procedure ConfigurePascalSourceInputs(var ARequest: TLWPTBuildRequest;
-  const AUnitPaths, AExtraArguments: array of string;
-  const AConfigurationFile: string);
+function ConfigureProjectSearch(var ARequest: TLWPTBuildRequest;
+  const AConfigurationFile: string; const ADriver: TLWPTCompilerDriver;
+  const APascalSource: Boolean): TLWPTProjectSearchState;
 var
-  ConfigurationUnitPaths: TStringArray;
-  i, UnitPathCount: Integer;
+  Content: string;
+  Lines: TStringList;
+  FPC, Directives: Boolean;
+
+  function IncludedOptions: string;
+  var
+    Arguments: TStringArray;
+    Options: TLWPTCompilerInvocationOptions;
+    Files: TLWPTOptionFiles;
+  begin
+    { Include release defines, profile arguments and user flags through
+      the same translation that describes the actual operation. }
+    if APascalSource then Options := PascalSourceCompilerInvocationOptions(AConfigurationFile)
+    else Options := BuildCompilerInvocationOptions(AConfigurationFile, False);
+    Arguments := ADriver.InvocationArguments(TLWPTFPCCompilerDriver(ADriver).InputArguments(
+      ARequest, Options));
+    Files := CaptureCompilerOptions(GetCurrentDir, Arguments, ARequest);
+    Result := GeneratedOptions(CompilerSearch(ARequest, Arguments, Files),
+      AConfigurationFile);
+  end;
 begin
-  SetLength(ConfigurationUnitPaths, 0);
-  AppendUnitDirsFromCfg(AConfigurationFile, ConfigurationUnitPaths);
-  UnitPathCount := Length(AUnitPaths) + Length(ConfigurationUnitPaths);
-  SetLength(ARequest.Inputs.UnitPaths, UnitPathCount);
-  SetLength(ARequest.Inputs.IncludePaths, UnitPathCount);
+  Result := Default(TLWPTProjectSearchState);
+  { External drivers also use cuNative, but their request protocol
+    passes no FPC response file. Keep every serialized root for them. }
+  FPC := ADriver is TLWPTFPCCompilerDriver;
+  if (FPC or APascalSource) and (AConfigurationFile <> '') then
+  begin
+    Result.FileState := CaptureInputFile(GetCurrentDir, AConfigurationFile, Content);
+    if Result.FileState <> 'missing' then
+    begin
+      Lines := TStringList.Create;
+      try
+        Lines.Text := Content;
+        Directives := HasConfigurationDirectives(Lines);
+        if FPC and (GeneratedSearchPaths(Lines) or Directives) then
+        begin
+          if Directives then
+          begin
+            Result.CheckIncludes := True;
+            Result.GeneratedOptions := IncludedOptions;
+            Lines.Text := Result.GeneratedOptions;
+          end;
+          RemoveGeneratedPaths(Lines, ARequest.Inputs.UnitPaths,
+            ARequest.Inputs.IncludePaths);
+        end
+        else if APascalSource and not Directives then
+        begin
+          InlineSearchOrder(Lines);
+          AppendUnitDirsFromOptions(Lines, ARequest.Inputs.UnitPaths);
+          AppendUnitDirsFromOptions(Lines, ARequest.Inputs.IncludePaths);
+        end;
+      finally
+        Lines.Free;
+      end;
+    end;
+  end;
+  { Explicit environment paths are separate even when the project names
+    the same directory. They take priority over response-file options. }
+  AppendCompilerEnvironmentSearchPaths(ARequest.Inputs.UnitPaths,
+    ARequest.Inputs.IncludePaths);
+end;
+
+function ConfigurePascalSourceInputs(var ARequest: TLWPTBuildRequest;
+  const AUnitPaths, AExtraArguments: array of string;
+  const AConfigurationFile: string; const ADriver: TLWPTCompilerDriver): TLWPTProjectSearchState;
+var
+  i: Integer;
+begin
+  SetLength(ARequest.Inputs.UnitPaths, Length(AUnitPaths));
+  SetLength(ARequest.Inputs.IncludePaths, Length(AUnitPaths));
   for i := 0 to High(AUnitPaths) do
   begin
     ARequest.Inputs.UnitPaths[i] := AUnitPaths[i];
     ARequest.Inputs.IncludePaths[i] := AUnitPaths[i];
   end;
-  for i := 0 to High(ConfigurationUnitPaths) do
-  begin
-    ARequest.Inputs.UnitPaths[Length(AUnitPaths) + i] :=
-      ConfigurationUnitPaths[i];
-    ARequest.Inputs.IncludePaths[Length(AUnitPaths) + i] :=
-      ConfigurationUnitPaths[i];
-  end;
   SetLength(ARequest.Inputs.ExtraArguments, Length(AExtraArguments));
   for i := 0 to High(AExtraArguments) do
     ARequest.Inputs.ExtraArguments[i] := AExtraArguments[i];
-  AppendCompilerEnvironmentSearchPaths(ARequest.Inputs.UnitPaths,
-    ARequest.Inputs.IncludePaths);
+  Result := ConfigureProjectSearch(ARequest, AConfigurationFile, ADriver, True);
 end;
 
 function CreatePascalCompilerProcess(const ASrcFile: string;
@@ -224,6 +283,7 @@ function CreatePascalCompilerProcess(const ASrcFile: string;
 var
   Invocation: TLWPTBuildRequest;
   View: TLWPTUnitView;
+  ProjectSearch: TLWPTProjectSearchState;
   Options: TLWPTCompilerInvocationOptions;
   Directory: string;
   Arguments: LWPT.Core.TStringArray;
@@ -259,8 +319,8 @@ begin
     { Describe the compilation before the selected driver adapts it. }
     ARequest := ADriver.CreateBuildRequest(ASrcFile, AOutBin);
     AOutBin := ARequest.Outputs.Artifact;
-    ConfigurePascalSourceInputs(ARequest, AUnitPaths, AExtraArguments,
-      AConfigurationFile);
+    ProjectSearch := ConfigurePascalSourceInputs(ARequest, AUnitPaths, AExtraArguments,
+      AConfigurationFile, ADriver);
     ARequest.Outputs.ExecutableDirectory := BuildDir;
     ARequest.Outputs.UnitDirectory := BuildDir + '/units';
     ARequest.Outputs.ObjectDirectory := BuildDir + '/units';
@@ -280,6 +340,7 @@ begin
     if AInput <> nil then
     begin
       AInput^.UnitViewKey := View.Key;
+      AInput^.ProjectSearch := ProjectSearch;
       AInput^.StandardInput := ADriver.BuildStandardInput(Invocation);
     end;
     if (View.Key <> '') or View.HasInstalledView then

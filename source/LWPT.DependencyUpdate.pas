@@ -428,7 +428,7 @@ function FormatOutdatedJSON(const AEntries: TOutdatedEntryArray): string;
 var
   i: Integer;
 begin
-  Result := '{"packages":[';
+  Result := '{"schema":"' + PROGRAM_NAME + '.outdated","version":1,"packages":[';
   for i := 0 to High(AEntries) do
   begin
     if i > 0 then Result := Result + ',';

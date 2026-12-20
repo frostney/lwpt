@@ -169,13 +169,13 @@ begin
   if AKind = 'test' then
   begin
     ConfigurePascalSourceInputs(Request, TestUnitPaths(AManifest), AManifest.TestFlags,
-      Config);
+      Config, Driver);
     Options := PascalSourceCompilerInvocationOptions(Config);
     GeneratedFiles(Result, AManifest.PreTest);
   end
   else
   begin
-    ConfigureBuildInputs(Request, AManifest, AEntry);
+    ConfigureBuildInputs(Request, AManifest, AEntry, Driver);
     Options := BuildCompilerInvocationOptions(Config, False);
     ConfigureBuildUnitPaths(Driver.ConfigurationUnits, Request, Options);
     Append(Result.Generated, DependencyPath(AManifest.VersionIncOut));
