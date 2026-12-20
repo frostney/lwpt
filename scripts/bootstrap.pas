@@ -51,11 +51,9 @@ begin
     + ChangeFileExt(ExtractFileName(PROGRAM_SOURCE), EXECUTABLE_EXTENSION);
 end;
 
-{ Inline copy of scripts/stamp-version.pas's logic. The cold bootstrap
-  cannot shell out to InstantFPC for the generator (instantfpc might not
-  be on PATH yet on the very first build), so we inline the manifest
-  parse + Version.inc write. Regular builds use [version] and the release
-  job runs the standalone generator with the tag override. }
+{ The project CLI does not exist during bootstrap. Read the package
+  version here and write the declaration that its [version] settings
+  will generate on subsequent builds. }
 function ExtractVersion(const ALines: TStringList): string;
 var
   i, EqPos : Integer;
@@ -104,8 +102,8 @@ begin
 
     Output := TStringList.Create;
     try
-      { Byte-identical to stamp-version.pas's manifest-case output, so a
-        bootstrap after a stamped build leaves Version.inc unchanged. }
+      { Match [version] constant-only with prefix PROGRAM and the
+        release script's output without a tag override. }
       Output.Add('{ Auto-generated. Do not hand-edit. }');
       Output.Add('  PROGRAM_VERSION = ' + QuotedStr(Version) + ';');
       Output.SaveToFile(VERSION_INC);

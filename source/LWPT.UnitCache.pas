@@ -88,6 +88,7 @@ type
     procedure TraceOverflow;
     function Retry(const AResult: TLWPTBuildResult): Boolean;
     function Candidate: TLWPTUnitCandidate;
+    procedure PublishUnits(const ACache: TLWPTBuildCache; var AOutput: string);
     property Trace: Boolean read FTrace;
     property Diagnostic: string read FDiagnostic;
   end;
@@ -96,7 +97,8 @@ type
   reads the verified set but never replaces it. }
 function PlanUnitCompiles(const AAvailable: TStrings;
   const ARequired: array of TStringArray): TLWPTUnitTurns;
-procedure StoreUnitCandidate(const ACache: TLWPTBuildCache; const ACandidate: TLWPTUnitCandidate);
+function StoreUnitCandidate(const ACache: TLWPTBuildCache;
+  const ACandidate: TLWPTUnitCandidate): Boolean;
 
 implementation
 
@@ -789,6 +791,7 @@ begin
   if not FTrace or not FObservedCompiler or not FObservedSystem then Exit;
   if (FCompiled.Count = 0) and not FChanged then
   begin
+    { No additions to publish. FPC checked the existing stored set. }
     Ready;
     Exit;
   end;
@@ -827,7 +830,6 @@ begin
       Result.Bundle := MakeSiblingTmpPath(FDirectory, 'compiled');
       WriteTestArtifactSet(FDirectory, Result.Bundle, Files);
       Result.Fingerprint := FContext;
-      Ready;
     except
       Result := Default(TLWPTUnitCandidate);
     end;
@@ -836,11 +838,31 @@ begin
   end;
 end;
 
-procedure StoreUnitCandidate(const ACache: TLWPTBuildCache; const ACandidate: TLWPTUnitCandidate);
+{ A plan can give a worker a private compile, never permission to
+  replace the producer's set. Tell the group about new units only
+  after the shared store has accepted them. }
+procedure TLWPTUnitRun.PublishUnits(const ACache: TLWPTBuildCache; var AOutput: string);
+var
+  Units: TLWPTUnitCandidate;
 begin
+  if FGroup = nil then Exit;
+  Units := Candidate;
+  if Units.Fingerprint = '' then Exit;
+  if StoreUnitCandidate(ACache, Units) then Ready
+  else
+  begin
+    FGroup.Available.Clear;
+    AOutput := AOutput + 'unit cache: store skipped' + LineEnding;
+  end;
+end;
+
+function StoreUnitCandidate(const ACache: TLWPTBuildCache;
+  const ACandidate: TLWPTUnitCandidate): Boolean;
+begin
+  Result := False;
   if (ACache = nil) or (ACandidate.Fingerprint = '') then Exit;
   try
-    ACache.Store(ACandidate.Fingerprint, ACandidate.Bundle, UnitSetKind);
+    Result := ACache.Store(ACandidate.Fingerprint, ACandidate.Bundle, UnitSetKind);
   except
     { Successful compilation and publication never depend on this cache. }
   end;

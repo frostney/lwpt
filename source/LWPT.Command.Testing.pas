@@ -1621,7 +1621,7 @@ begin
       end
       else
       begin
-        StoreUnitCandidate(FCacheContext.Cache, UnitRun.Candidate);
+        UnitRun.PublishUnits(FCacheContext.Cache, Output);
         WriteTestArtifactSet(ExtractFileDir(Binary), ArtifactSetPath,
           BuildResult.Artifacts);
         if FCacheContext.Cache.Store(CacheFingerprint, ArtifactSetPath,

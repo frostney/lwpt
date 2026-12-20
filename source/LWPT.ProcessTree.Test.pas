@@ -767,6 +767,22 @@ begin
 end;
 
 {$IFDEF UNIX}
+procedure RunEarlyCloseChild;
+var
+  OutputInfo, Info: Stat;
+  FD: Integer;
+begin
+  { FPC can leave another copy of the pipe writer open across exec.
+    Close those copies too, or the parent sees EOF only at child exit. }
+  if FpFStat(StdOutputHandle, OutputInfo) <> 0 then Halt(1);
+  for FD := 3 to 1023 do
+    if (FpFStat(FD, Info) = 0) and (Info.st_dev = OutputInfo.st_dev)
+      and (Info.st_ino = OutputInfo.st_ino) then FpClose(FD);
+  if FpClose(StdOutputHandle) <> 0 then Halt(1);
+  Sleep(150);
+  WriteLn(ErrOutput, 'still running');
+end;
+
 procedure TProcessTreePipeInheritance.TestEarlyOutputClose;
 var
   Child: TProcess;
@@ -1352,9 +1368,7 @@ begin
   {$IFDEF UNIX}
   if ParamStr(1) = EarlyCloseSwitch then
   begin
-    if FpClose(StdOutputHandle) <> 0 then Halt(1);
-    Sleep(150);
-    WriteLn(ErrOutput, 'still running');
+    RunEarlyCloseChild;
     Exit;
   end;
   if ParamStr(1) = ReportGroupSwitch then

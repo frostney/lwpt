@@ -40,6 +40,8 @@ type
     procedure TestRetry;
     procedure TestShared;
     procedure TestIndependentConsumers;
+    procedure TestPrivateAddition;
+    procedure TestRefusedPublication;
     procedure TestAdjacentUnits;
     procedure TestDifferentConsumers;
     procedure TestSearchInputs;
@@ -272,6 +274,46 @@ begin
   Compilations(Log, 'Provider.pas', 1);
   for I := 1 to 4 do
     Expect<Boolean>(Pos('Side' + IntToStr(I) + '=' + IntToStr(50 + I), Log) > 0).ToBe(True);
+end;
+
+procedure TLWPTPrivateUnits.TestPrivateAddition;
+var
+  Log: string;
+begin
+  { Run in order. Only FPC expands the macro. The second compiler can
+    use Provider but must keep its unexpected addition to itself.
+    The third compiler therefore still needs to compile Side. }
+  WriteTextFile(FRoot + '/src/A.Test.pas',
+    'program First; uses Provider; begin WriteLn(Get) end.'#10);
+  WriteTextFile(FRoot + '/src/B.Test.pas',
+    'program Hidden; {$macro on}{$define INDIRECT:=Side} uses Provider, INDIRECT;'
+    + ' begin WriteLn(''private='', Get + Echo) end.'#10);
+  WriteTextFile(FRoot + '/src/C.Test.pas',
+    'program Later; uses Provider, Side; begin WriteLn(''later='', Get + Echo) end.'#10);
+  Log := Invoke(['test', '--jobs=1', '--verbose']);
+  Compilations(Log, 'Provider.pas', 1);
+  Compilations(Log, 'Side.pas', 2);
+  Expect<Boolean>(Pos('private=52', Log) > 0).ToBe(True);
+  Expect<Boolean>(Pos('later=52', Log) > 0).ToBe(True);
+end;
+
+procedure TLWPTPrivateUnits.TestRefusedPublication;
+const
+  Refused = 'unit cache: store skipped';
+var
+  Name: string;
+  Child: TLwptResult;
+begin
+  for Name in TStringArray.Create('A', 'B', 'C') do
+    WriteTextFile(FRoot + '/src/' + Name + '.Test.pas', 'program Consumer;' + ProgramBody);
+  Child := RunLwpt(['test', '--jobs=3', '--verbose'], FRoot,
+    [UpperCase(FTool) + '_CACHE_DIR=' + FCache, UpperCase(FTool) + '_CACHE_MAX_BYTES=0']);
+  if Child.ExitCode <> 0 then Fail(Child.Stdout + Child.Stderr);
+  { A refused set is still missing, so every compiler tries to publish.
+    A false claim of coverage would make later workers read-only. }
+  Compilations(Child.Stdout, 'Provider.pas', 3);
+  Expect<Integer>(Length(Child.Stdout)
+    - Length(StringReplace(Child.Stdout, Refused, '', [rfReplaceAll]))).ToBe(3 * Length(Refused));
 end;
 
 procedure TLWPTPrivateUnits.TestDifferentConsumers;
@@ -656,6 +698,8 @@ begin
   Test('includes, profiles, clean builds and cache bypasses start from empty units', TestInvalidation);
   Test('a warm internal error retries once and a failed attempt cannot publish units', TestRetry);
   Test('independent compiles run every consumer after a shared edit', TestIndependentConsumers);
+  Test('a hidden unit stays private until a producer compiles it', TestPrivateAddition);
+  Test('a refused unit set leaves the next producer eligible', TestRefusedPublication);
   Test('different programs refresh a changed interface and a shared include once', TestDifferentConsumers);
   Test('expanded search order is part of unit identity', TestSearchInputs);
   Test('only active or uncertain response options force a rebuild', TestResponseFile);

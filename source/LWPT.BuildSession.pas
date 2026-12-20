@@ -1775,9 +1775,9 @@ begin
     if Graph.TraceFailed then ABypass := 'incomplete compiler input trace'
     else if not Graph.Aliases and not Graph.ChangesSearchPath
       and (AView.Search.Unsupported = '') and (AView.Search.Uncertain = '') then
-      { Conditional imports can overestimate the work. Use the discovered
-        paths only to schedule it. A namespace, alias or source path
-        directive can hide the real unit. DescribeUnitInputs already
+      { Conditional imports can add unused paths. Macros or include
+        fragments may hide others and cost an extra private compile.
+        Use this list only for scheduling. DescribeUnitInputs already
         excludes dynamic compiler search paths from unit reuse. }
       ARequired := Graph.Files;
   finally

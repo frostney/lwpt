@@ -501,6 +501,8 @@ jobs:
         run: |
           ./bootstrap.sh
           git diff --exit-code -- source/Version.inc
+          instantfpc scripts/stamp-version.pas
+          git diff --exit-code -- source/Version.inc
 
       - name: Test inventory documentation is generated
         run: instantfpc -Fu./source -Fi./source scripts/update-test-inventory.pas --check

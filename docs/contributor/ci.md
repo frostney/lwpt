@@ -494,7 +494,8 @@ The binary prints `PROGRAM_VERSION` from `source/Version.inc`.
 - A local build reads `[package].version` from `lwpt.toml`. The bootstrap
   writes the declaration before the CLI exists. Then `lwpt build` uses
   [the native version generator](../user/build-system.md#generate-a-version-include).
-  The native CI job checks both against the committed include.
+  The native CI job compares the bootstrap, generator and release script
+  output against the committed include.
 - The release workflow calls FPC directly. It sets `LWPT_VERSION_OVERRIDE`
   to the tag without the leading `v` and runs `scripts/stamp-version.pas`
   first. For example, tag `v0.1.0-rc.3` produces `lwpt 0.1.0-rc.3`. Without

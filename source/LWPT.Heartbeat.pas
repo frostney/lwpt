@@ -30,12 +30,13 @@ uses
 
 constructor TLWPTHeartbeat.Create(const AStaleSeconds: Integer; const ATouch: TThreadMethod);
 begin
-  inherited Create(False);
+  inherited Create(True);
   { Refresh three times per stale window, at most once a second. }
   FInterval := (AStaleSeconds * 1000) div 3;
   if FInterval < 1000 then FInterval := 1000;
   FTouch := ATouch;
   FWake := RTLEventCreate;
+  Start;
 end;
 
 procedure TLWPTHeartbeat.Execute;
