@@ -588,9 +588,16 @@ still satisfies it. Do not discard a lock to work around missing inputs.
 After verifying the migration, use `lwpt update <name>` to move a git-host
 dependency to its newest tag. It keeps an exact pin exact and preserves
 inline `include` and `exclude`. It leaves `lwpt.toml` unchanged when the
-new tag already satisfies the constraint. To choose a version for a bare
-string entry use `lwpt add <source>@<version>`. You can also edit the
-version and run `lwpt install`. Each route replaces the installed module
+new tag already satisfies the constraint.
+
+To choose a specific version, edit it in the existing entry and run
+`lwpt install`. Keep the package key, section and any file selection.
+For example, change `parser = "owner/lib@1.0.0"` to
+`parser = "owner/lib@2.0.0"` in the same section. Plain `lwpt add`
+derives the name `lib` and targets regular dependencies. It can create a
+second entry or move a development dependency into the runtime graph.
+
+Changing the resolved version replaces the installed module
 and [prunes superseded archives](../adr/0054-install-prunes-replaced-archives.md).
 Verify the resulting install again.
 

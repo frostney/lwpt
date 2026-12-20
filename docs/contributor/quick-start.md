@@ -186,7 +186,10 @@ the manifest's project root.
 
 ## Install the pre-commit hook
 
-Lefthook runs `lwpt format` and `lwpt agents` on every `git commit` with `stage_fixed: true` — any files they rewrite (formatted sources, the refreshed AGENTS.md agents block) are auto-staged into the same commit, so the local hook never blocks. The heavyweight gates (`lwpt build`, `lwpt test`, `lwpt format --check`, `lwpt agents --check`) run on the PR workflow on every pull request. Install the local hook once per fresh clone:
+Lefthook selects checks by staged filename. It re-stages files rewritten
+by the selected commands. A command failure can block the commit. See the
+[hook patterns](./tooling.md#pre-commit-hook) for each command. Install
+the hook once per fresh clone.
 
 ```sh
 lefthook install

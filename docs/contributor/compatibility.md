@@ -35,9 +35,11 @@ CLI that supports it. No downgrade or mixed-writer guarantee applies.
 2. Check the [command list](../../AGENTS.md#lwpt-command-reference) for
    collisions with root tasks. Rename `[lint]` or `[patch]` tasks before
    moving beyond 0.12.1. Rename a task such as `[registry]` to
-   `[registry-task]` and call `lwpt run registry-task`. Older CLIs could
-   list it but dispatched the built-in. This applies to case variants.
-   Keep registry declarations in `[registries]`.
+   `[registry-task]` and call `lwpt run registry-task`. In 0.12.1
+   `lwpt run registry` chose the built-in even when the task was listed.
+   Both `lwpt run -- registry` and `lwpt run --silent registry` could
+   still run the task. Update those callers too. The reservation covers
+   case variants. Keep registry declarations in `[registries]`.
 3. For a v3 lock follow the [offline migration](../user/consumer-guide.md#upgrade-from-lwpt-070-or-earlier),
    including the syntax edit for an old `script` hook. For a v4 lock
    run `lwpt install --frozen` first. If the generated paths need a
@@ -165,9 +167,11 @@ A failed compile leaves the previous published executable usable. A
 successful entry may publish even if another entry fails. Session names,
 temporary files, logs, cache keys and compiled units are disposable.
 A compatible [FPC unit set](../adr/0065-private-fpc-unit-reuse.md) can
-accelerate a compile. Use `build --clean` for a clean build or
-`--no-cache` on build or test to bypass reuse. Reusing a test executable
-still runs the test.
+accelerate a compile. Use `build --clean` for a forced FPC rebuild.
+[External profiles](../adr/0030-root-compiler-profiles.md) reject that
+request. Use `--no-cache` on build or test to bypass LWPT's own cache
+independently of the compiler. Reusing a test executable still runs
+the test.
 
 ## Interfaces for automation
 
@@ -188,6 +192,22 @@ arguments so the shell does not expand them.
 - A run task can return its child's exit code. A successful
   `build <entry> --run` that starts the executable can also propagate its
   exit code. Failure to start a program is a command error.
+- When watch mode handles an interrupt it returns 130. See the
+  [watch lifecycle](./deployment.md#watch-process-lifecycle).
+
+### Stable text results
+
+- `lwpt --version` prints the single line `lwpt <version>`.
+- For a [registry failure](../adr/0043-self-hosted-registry-origin.md)
+  carrying a reason code, branch on the lowercase code. The explanatory
+  text after the code can change. Argument errors can precede the operation.
+- [Registry publication](../adr/0049-registry-remote-publication.md#decision)
+  returns one result line starting with `published` or `already published`
+  in the documented format. `registry issue-token` prints the issued
+  credential once on its own line. Keep that output out of logs.
+- For a [full restore check](../user/registry-deployment.md#backup-and-restore)
+  require exit 0 and `archives_verified = true` from `registry verify --full`.
+  With `--silent` the marker is suppressed. Check the exit code.
 
 ### Machine-readable results
 
@@ -223,7 +243,7 @@ extra fields.
 
 ### What can change
 
-Human output, help wording, diagnostic messages, progress, colors, timing,
+Other human output, help wording, diagnostic prose, progress, colors, timing,
 terminal layout and log locations can change. Pin the CLI when exact
 formatting matters. Formatter layout, analysis heuristics and the count
 of findings can evolve. [Local lint rules](../adr/0067-interpreted-lint-rules.md)
@@ -263,5 +283,5 @@ runs ordinary and live end-to-end tests.
 For a release, confirm the archives and checksums against the tagged
 revision. Repeat the starter check with each actual package on its target.
 The tag workflow verifies all six archives and runs the packaged starter
-on Linux x64. Record the remaining target results separately. A candidate
-build alone does not verify a tagged download.
+on Linux x64. Follow the [release procedure](./deployment.md#release-process)
+for each tagged download. A candidate build alone does not verify it.
