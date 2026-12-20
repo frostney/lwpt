@@ -161,6 +161,33 @@ What the formatter does *not* do (today):
 `--check` is the form CI uses; pre-commit runs the rewriting form and stages
 the formatter's fixes.
 
+### Format part of a project
+
+From the project root, name one or more files, directories or quoted patterns.
+
+```sh
+lwpt format source/Parser.pas
+lwpt format --check src/ 'tests/**/Test?.pas'
+lwpt run format 'src/*.pas' --check
+```
+
+First LWPT resolves the full scope below. Each selector must match at least
+one file in that scope. Directories include eligible descendants at any depth.
+A directory selector does not make a non-recursive unit root recursive.
+Use `*` and `?` within a path segment and `**` for any number of directories.
+Matching is case-sensitive. On Unix an existing name with a literal backslash
+takes precedence over treating it as a separator. Overlapping selectors visit
+each file once in the usual order. With no selectors the formatter visits the
+entire scope.
+
+An empty selector, an absolute path, a `..` segment, a symbolic or hard link or a
+selector with no eligible matches stops the command before any rewrite.
+On Windows a command line that loses characters in the local code page
+also fails before selection. This keeps a replacement `?` from becoming a
+wildcard. Exclusions and protected directories cover aliases of the same
+filesystem object. Check mode reports only the selected files and leaves
+them unchanged.
+
 ### Scope: include + exclude
 
 The format scope is composed from the manifest plus the toolkit-state safety boundary. Full spec in [ADR-0007](../adr/0007-formatter-scope-manifest-declared.md) and [ADR-0028](../adr/0028-default-toolkit-state-format-exclusion.md); the short version:
@@ -196,7 +223,11 @@ exclude = [
 | `?` | single non-`/` character |
 | literal anything else | itself |
 
-Plain dir names are shorthand for `<dir>/*.{pas,inc,dpr,lpr}` — **top-level only**. Recursion requires explicit `**`. `tests`, `tests/`, and `tests/*.{pas,inc,dpr,lpr}` all mean the same thing for the formatter (top-level `tests/` formattable files).
+In `[format].include` and `[format].exclude`, directory names are
+**top-level only**. For example, `tests` and `tests/` each mean the
+formattable files directly in `tests/`. Use `tests/**` to add descendants.
+A [command-line directory selector](#format-part-of-a-project) can then
+select those descendants recursively.
 
 #### Behavior matrix
 

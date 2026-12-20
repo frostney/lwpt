@@ -56,7 +56,7 @@ program	windows/x86_64	source/LWPT.Core.Test.pas	24	198
 program	*	source/LWPT.DependencyUpdate.Test.pas	4	17
 program	*	source/LWPT.Duplication.Test.pas	1	23
 program	*	source/LWPT.FetchPolicy.Test.pas	1	10
-program	*	source/LWPT.Formatter.Test.pas	7	97
+program	*	source/LWPT.Formatter.Test.pas	7	99
 program	*	source/LWPT.GitIgnore.Test.pas	1	18
 program	windows/*	source/LWPT.GitIgnore.Test.pas	1	19
 program	*	source/LWPT.GitPack.Test.pas	1	23
@@ -142,7 +142,7 @@ program	*	tests/integration/BuildSessions.Test.pas	1	17
 program	*	tests/integration/CacheTrust.Test.pas	1	1
 program	unix/*	tests/integration/CacheTrust.Test.pas	1	7
 program	*	tests/integration/ChildWaitGuard.Test.pas	1	12
-program	*	tests/integration/CLIOptions.Test.pas	1	45
+program	*	tests/integration/CLIOptions.Test.pas	1	48
 program	*	tests/integration/CLIUnitClosure.Test.pas	1	2
 program	*	tests/integration/CompilerProfiles.Test.pas	1	19
 program	*	tests/integration/Duplication.Test.pas	1	7
