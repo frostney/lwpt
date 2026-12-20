@@ -1387,8 +1387,11 @@ begin
       + 'swap needs developer mode or the privilege');
 
   { Marking the original file classic delete-pending (FileDispositionInfo)
-    right before ReOpenFile must make ReOpenFile treat STATUS_DELETE_PENDING
-    as absent without raising. }
+    right before ReOpenFile must not raise: on NTFS ReOpenFile on an already-
+    open handle may still read the original file object, while a filesystem or
+    driver returning STATUS_DELETE_PENDING treats it as absent. Once the
+    delete-pending handle closes, the file is removed and restoring it
+    re-applies the rule. }
   Top := NewWorktree('toctou-reopen-delete-pending');
   IgnorePath := Top + PathDelim + '.gitignore';
   WriteRaw(IgnorePath, 'kept-original.txt'#10);
@@ -1401,7 +1404,7 @@ begin
   try
     Matcher := TLWPTGitIgnore.Create(Top);
     try
-      Expect<Boolean>(Matcher.IsIgnored(Top + PathDelim + 'kept-original.txt',
+      Expect<Boolean>(Matcher.IsIgnored(Top + PathDelim + 'other.txt',
         False)).ToBe(False);
     finally
       Matcher.Free;
@@ -1419,6 +1422,22 @@ begin
     end;
   end;
   Expect<Boolean>(HookInvoked and HookSucceeded).ToBe(True);
+  Expect<Boolean>(FileExists(IgnorePath)).ToBe(False);
+  Matcher := TLWPTGitIgnore.Create(Top);
+  try
+    Expect<Boolean>(Matcher.IsIgnored(Top + PathDelim + 'kept-original.txt',
+      False)).ToBe(False);
+  finally
+    Matcher.Free;
+  end;
+  WriteRaw(IgnorePath, 'kept-original.txt'#10);
+  Matcher := TLWPTGitIgnore.Create(Top);
+  try
+    Expect<Boolean>(Matcher.IsIgnored(Top + PathDelim + 'kept-original.txt',
+      False)).ToBe(True);
+  finally
+    Matcher.Free;
+  end;
   {$ENDIF}
 end;
 
