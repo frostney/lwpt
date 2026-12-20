@@ -399,22 +399,6 @@ begin
 end;
 {$ENDIF}
 
-{$IFDEF MSWINDOWS}
-function LinkFixture(ANew, AExisting: PWideChar; AReserved: Pointer): BOOL;
-  stdcall; external 'kernel32' name 'CreateHardLinkW';
-{$ENDIF}
-
-procedure MakeHardLink(const AExisting, ANew: string);
-begin
-  {$IFDEF UNIX}
-  if FpLink(PChar(AExisting), PChar(ANew)) <> 0 then
-  {$ELSE}
-  if not LinkFixture(PWideChar(WindowsExtendedPath(ANew)),
-    PWideChar(WindowsExtendedPath(AExisting)), nil) then
-  {$ENDIF}
-    raise Exception.Create('could not create hard link fixture');
-end;
-
 procedure TInitCommand.TestIgnoreLineBoundaries;
 var
   Root, Prior, After: string;

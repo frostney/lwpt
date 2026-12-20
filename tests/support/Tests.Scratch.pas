@@ -42,6 +42,7 @@ unit Tests.Scratch;
 interface
 
 function CreateScratchRoot(const ASuite: string): string;
+procedure MakeHardLink(const AExisting, ANew: string);
 procedure WriteTextFile(const APath, AContent: string);
 procedure RecursiveDelete(const APath: string);
 { Reads a whole file as raw bytes. It shares read, write, and delete
@@ -890,6 +891,22 @@ begin
   finally
     RecursiveDelete(Root);
   end;
+end;
+
+{$IFDEF MSWINDOWS}
+function LinkFixture(ANew, AExisting: PWideChar; AReserved: Pointer): BOOL;
+  stdcall; external 'kernel32' name 'CreateHardLinkW';
+{$ENDIF}
+
+procedure MakeHardLink(const AExisting, ANew: string);
+begin
+  {$IFDEF UNIX}
+  if FpLink(PChar(AExisting), PChar(ANew)) <> 0 then
+  {$ELSE}
+  if not LinkFixture(PWideChar(ScratchExtendedPath(ANew)),
+    PWideChar(ScratchExtendedPath(AExisting)), nil) then
+  {$ENDIF}
+    raise Exception.Create('could not create hard link fixture');
 end;
 
 end.

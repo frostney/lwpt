@@ -151,21 +151,10 @@ end;
 procedure TLWPTBuildRun.TestEmptyAndTabArguments;
 var
   Run: TLwptResult;
-  {$IFDEF UNIX}
-  Binary: string;
-  {$ENDIF}
 begin
   Install(SingleEntry);
   {$IFDEF UNIX}
-  { FPC 3.2.2 TProcess cannot pass an empty argument to LWPT. Replace
-    the child in place so the ordinary subprocess deadline still applies. }
-  Binary := LwptBinaryPath;
-  SetLwptBinaryPath(ExpandFileName(ParamStr(0)));
-  try
-    Run := RunLwpt(['--relay', Binary], FRoot);
-  finally
-    SetLwptBinaryPath(Binary);
-  end;
+  Run := RunLwptRelay(FRoot);
   {$ELSE}
   { TProcess passes these quotes through to the Windows command line. }
   Run := RunLwpt(['build', '--run', '--', '""', '"one'#9'two"', 'after'], FRoot);
@@ -335,28 +324,6 @@ begin
   Test('a superseding publication cancels launch', TestReplacedOutput);
 end;
 
-{$IFDEF UNIX}
-procedure Relay;
-var
-  Binary: string;
-  Arguments: array[0..7] of PChar;
-  Empty: Char;
-begin
-  Binary := ParamStr(2);
-  Empty := #0;
-  Arguments[0] := PChar(Binary);
-  Arguments[1] := 'build';
-  Arguments[2] := '--run';
-  Arguments[3] := '--';
-  Arguments[4] := @Empty;
-  Arguments[5] := 'one'#9'two';
-  Arguments[6] := 'after';
-  Arguments[7] := nil;
-  FpExecV(Arguments[0], @Arguments[0]);
-  Halt(127);
-end;
-{$ENDIF}
-
 procedure ChangeOutput(const AMode: string);
 var
   Path: string;
@@ -405,7 +372,7 @@ end;
 
 begin
   {$IFDEF UNIX}
-  if (ParamCount = 2) and (ParamStr(1) = '--relay') then Relay;
+  RelayLwptArguments(['build', '--run', '--', '', 'one'#9'two', 'after']);
   {$ENDIF}
   if ParamCount = 1 then ChangeOutput(ParamStr(1));
   TestRunnerProgram.AddSuite(TLWPTBuildRun.Create('build --run'));
