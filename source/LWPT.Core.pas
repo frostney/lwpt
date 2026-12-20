@@ -299,18 +299,21 @@ function  OpenProtectedFileStream(const APath: string;
 procedure LoadProtectedStrings(const AStrings: TStrings; const APath: string);
 {$IFDEF MSWINDOWS}
 const
-  STATUS_DELETE_PENDING_LWPT = LongWord($C0000056);
-  STATUS_FILE_IS_A_DIRECTORY_LWPT = LongWord($C00000BA);
+  StatusDeletePending = LongWord($C0000056);
+  StatusFileIsADirectory = LongWord($C00000BA);
 
 { Returns the calling thread's latest NTSTATUS from ntdll.dll, or 0 when
   unavailable. Call immediately after a failing Windows API call. }
 function  LastWindowsNtStatus: LongWord;
 { Opens AWidePath for reading with read, write, and delete sharing, retrying
   ERROR_SHARING_VIOLATION and delete-pending ERROR_ACCESS_DENIED up to
-  PROTECTED_READ_SHARING_RETRY_MILLISECONDS. On failure returns
-  INVALID_HANDLE_VALUE with AErrorCode, ANtStatus, and GetLastError set. }
+  PROTECTED_READ_SHARING_RETRY_MILLISECONDS. AExtraFlags are ORed into
+  CreateFileW's dwFlagsAndAttributes (for example FILE_FLAG_OPEN_REPARSE_POINT).
+  On failure returns INVALID_HANDLE_VALUE with AErrorCode, ANtStatus, and
+  GetLastError set. }
 function  OpenSharedReadHandleStatus(const AWidePath: UnicodeString;
-  const APath: string; out AErrorCode, ANtStatus: LongWord): THandle;
+  const APath: string; out AErrorCode, ANtStatus: LongWord;
+  const AExtraFlags: LongWord = 0): THandle;
 {$ENDIF}
 {$IFDEF UNIX}
 { FpOpen equivalent for lock and marker files. Returns -1, leaving errno set,
@@ -2740,7 +2743,8 @@ end;
   AErrorCode, ANtStatus, and GetLastError set on failure. APath names the
   file for the test hook. The handle is non-inheritable. }
 function OpenSharedReadHandleStatus(const AWidePath: UnicodeString;
-  const APath: string; out AErrorCode, ANtStatus: LongWord): THandle;
+  const APath: string; out AErrorCode, ANtStatus: LongWord;
+  const AExtraFlags: LongWord): THandle;
 var
   StartedAt: QWord;
   Retryable: Boolean;
@@ -2752,13 +2756,13 @@ begin
     Result := Windows.CreateFileW(PWideChar(AWidePath), Windows.GENERIC_READ,
       Windows.FILE_SHARE_READ or Windows.FILE_SHARE_WRITE
         or Windows.FILE_SHARE_DELETE, nil, Windows.OPEN_EXISTING,
-      Windows.FILE_ATTRIBUTE_NORMAL, 0);
+      Windows.FILE_ATTRIBUTE_NORMAL or AExtraFlags, 0);
     if Result <> THandle(Windows.INVALID_HANDLE_VALUE) then Exit;
     ANtStatus := LastWindowsNtStatus;
     AErrorCode := Windows.GetLastError;
     Retryable := (AErrorCode = Windows.ERROR_SHARING_VIOLATION)
       or ((AErrorCode = Windows.ERROR_ACCESS_DENIED)
-        and (ANtStatus = STATUS_DELETE_PENDING_LWPT));
+        and (ANtStatus = StatusDeletePending));
     if (not Retryable)
       or (GetTickCount64 - StartedAt
         >= PROTECTED_READ_SHARING_RETRY_MILLISECONDS) then

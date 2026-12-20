@@ -481,6 +481,22 @@ begin
   end;
 end;
 
+{$IFDEF MSWINDOWS}
+const
+  FileAttributeTagInfoClass = 9;
+
+type
+  TFileAttributeTagInfo = packed record
+    FileAttributes: DWORD;
+    ReparseTag: DWORD;
+  end;
+
+function GetFileInformationByHandleEx(AFile: THandle;
+  AInfoClass: DWORD; AFileInformation: Pointer;
+  ABufferSize: DWORD): BOOL; stdcall;
+  external 'kernel32' name 'GetFileInformationByHandleEx';
+{$ENDIF}
+
 { Reads APath when it is a regular file. False when it is missing, is not
   a regular file (an in-tree `.gitignore` that is a symlink is skipped, as
   Git skips it, unless AFollowLinks), or is larger than Git reads. Raises
@@ -567,11 +583,13 @@ const
 var
   Stream: TLWPTProtectedFileStream;
   Data: TWin32FindDataW;
+  TagInfo: TFileAttributeTagInfo;
   Handle: THandle;
-  Error, NtStatus, Attributes: LongWord;
+  Error, NtStatus, Attributes, OpenFlags: LongWord;
+  BytesRead: DWORD;
   WidePath: UnicodeString;
   Buffer: array[0..8191] of Byte;
-  Count, Previous: LongInt;
+  Previous: LongInt;
 
   function InspectMetadata: Boolean;
   var
@@ -600,24 +618,19 @@ var
     Result := True;
   end;
 
-begin
-  AText := '';
-  WidePath := WindowsExtendedPath(APath);
-  if not InspectMetadata then Exit(False);
-  {$IFDEF OBJECTSTORE_TESTING}
-  if Assigned(IgnoreFileBeforeOpenTestHook) then
-    IgnoreFileBeforeOpenTestHook(APath);
-  {$ENDIF}
-  Handle := OpenSharedReadHandleStatus(WidePath, APath, Error, NtStatus);
-  if Handle = THandle(Windows.INVALID_HANDLE_VALUE) then
+  function OpenForRead(const AExtraFlags: LongWord;
+    out AHandle: THandle): Boolean;
   begin
+    AHandle := OpenSharedReadHandleStatus(WidePath, APath, Error, NtStatus,
+      AExtraFlags);
+    if AHandle <> THandle(Windows.INVALID_HANDLE_VALUE) then Exit(True);
     if (Error = Windows.ERROR_FILE_NOT_FOUND)
        or (Error = Windows.ERROR_PATH_NOT_FOUND) then
       Exit(False);
     if Error = Windows.ERROR_ACCESS_DENIED then
     begin
-      if (NtStatus = STATUS_DELETE_PENDING_LWPT)
-         or (NtStatus = STATUS_FILE_IS_A_DIRECTORY_LWPT) then
+      if (NtStatus = StatusDeletePending)
+         or (NtStatus = StatusFileIsADirectory) then
         Exit(False);
       Attributes := Windows.GetFileAttributesW(PWideChar(WidePath));
       if (Attributes <> INVALID_FILE_ATTRIBUTES)
@@ -627,28 +640,64 @@ begin
     raise ELWPTError.CreateFmt('cannot read ignore file "%s": %s',
       [APath, SysErrorMessage(Error)]);
   end;
+
+begin
+  AText := '';
+  WidePath := WindowsExtendedPath(APath);
+  if not InspectMetadata then Exit(False);
+  {$IFDEF OBJECTSTORE_TESTING}
+  if Assigned(IgnoreFileBeforeOpenTestHook) then
+    IgnoreFileBeforeOpenTestHook(APath);
+  {$ENDIF}
+  { Open in-tree ignore files with FILE_FLAG_OPEN_REPARSE_POINT so a file
+    swapped for a symlink before open is inspected directly and never
+    followed to a potentially unreadable target. }
+  if AFollowLinks then OpenFlags := 0
+  else OpenFlags := OpenReparsePoint;
+  if not OpenForRead(OpenFlags, Handle) then Exit(False);
   Stream := TLWPTProtectedFileStream.Create(Handle);
   try
+    if not AFollowLinks then
+    begin
+      if not GetFileInformationByHandleEx(Stream.Handle,
+           FileAttributeTagInfoClass, @TagInfo, SizeOf(TagInfo)) then
+        raise ELWPTError.CreateFmt('cannot read ignore file "%s": %s',
+          [APath, SysErrorMessage(Windows.GetLastError)]);
+      if (TagInfo.FileAttributes and Windows.FILE_ATTRIBUTE_DIRECTORY) <> 0 then
+        Exit(False);
+      if (TagInfo.FileAttributes and FILE_ATTRIBUTE_REPARSE_POINT) <> 0 then
+      begin
+        if TagInfo.ReparseTag = IO_REPARSE_TAG_SYMLINK then Exit(False);
+        { Non-symlink reparse point (for example a cloud placeholder):
+          reopen without FILE_FLAG_OPEN_REPARSE_POINT so its data stream reads
+          normally, matching Git for Windows' lstat. }
+        FreeAndNil(Stream);
+        if not OpenForRead(0, Handle) then Exit(False);
+        Stream := TLWPTProtectedFileStream.Create(Handle);
+      end;
+    end;
     if Windows.GetFileType(Stream.Handle) <> FILE_TYPE_DISK then
       raise ELWPTError.CreateFmt(
         'cannot read ignore file "%s": not a regular file', [APath]);
-    if not AFollowLinks and not InspectMetadata then Exit(False);
     try
       if Stream.Size > MAX_IGNORE_FILE_BYTES then Exit(False);
       repeat
-        Count := Stream.Read(Buffer, SizeOf(Buffer));
-        if Count > 0 then
+        if not Windows.ReadFile(Stream.Handle, Buffer[0], SizeOf(Buffer),
+             BytesRead, nil) then
+          raise ELWPTError.CreateFmt('cannot read ignore file "%s": %s',
+            [APath, SysErrorMessage(Windows.GetLastError)]);
+        if BytesRead > 0 then
         begin
           Previous := Length(AText);
-          if Previous + Count > MAX_IGNORE_FILE_BYTES then
+          if Previous + LongInt(BytesRead) > MAX_IGNORE_FILE_BYTES then
           begin
             AText := '';
             Exit(False);
           end;
-          SetLength(AText, Previous + Count);
-          Move(Buffer[0], AText[Previous + 1], Count);
+          SetLength(AText, Previous + LongInt(BytesRead));
+          Move(Buffer[0], AText[Previous + 1], BytesRead);
         end;
-      until Count = 0;
+      until BytesRead = 0;
     except
       on E: ELWPTError do raise;
       on E: Exception do

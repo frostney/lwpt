@@ -407,7 +407,9 @@ begin
   IgnorePath := FRoot + '/.gitignore';
   Save('../.gitignore', 'shared/');
   {$IFDEF UNIX}
-  if FpGetEUid <> 0 then
+  if FpGetEUid = 0 then
+    WriteLn('running as root: persistent unreadable ignore check skipped in watch E2E')
+  else
   begin
     Expect<Integer>(FpChmod(IgnorePath, 0)).ToBe(0);
     try

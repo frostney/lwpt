@@ -452,7 +452,7 @@ var
     Error := Windows.GetLastError;
     if (Error in [ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND])
        or ((Error = ERROR_ACCESS_DENIED)
-         and (LastWindowsNtStatus = STATUS_DELETE_PENDING_LWPT)) then
+         and (LastWindowsNtStatus = StatusDeletePending)) then
       Exit(False);
     {$ENDIF}
     raise ELWPTWatchInputError.CreateFmt('cannot inspect watch input "%s": %s',
@@ -565,7 +565,7 @@ var
       Error := Windows.GetLastError;
       if (Error in [ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND])
          or ((Error = ERROR_ACCESS_DENIED)
-           and (LastWindowsNtStatus = STATUS_DELETE_PENDING_LWPT)) then
+           and (LastWindowsNtStatus = StatusDeletePending)) then
         Exit;
       Refuse(Error);
     end;

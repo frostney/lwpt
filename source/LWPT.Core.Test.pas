@@ -4462,7 +4462,7 @@ end;
 {$IFDEF MSWINDOWS}
 const
   DELETE_ACCESS_TEST = $00010000;
-  FILE_DISPOSITION_INFO_TEST = 4;
+  FileDispositionInfoClass = 4;
 
 function SetFileInformationByHandleTest(AFile: THandle; AClass: DWORD;
   AInfo: Pointer; ASize: DWORD): BOOL; stdcall;
@@ -4512,7 +4512,7 @@ begin
     Windows.FILE_SHARE_READ or Windows.FILE_SHARE_WRITE
       or Windows.FILE_SHARE_DELETE);
   DeleteOnClose := 1;
-  if not SetFileInformationByHandleTest(Result, FILE_DISPOSITION_INFO_TEST,
+  if not SetFileInformationByHandleTest(Result, FileDispositionInfoClass,
        @DeleteOnClose, SizeOf(DeleteOnClose)) then
   begin
     Windows.CloseHandle(Result);

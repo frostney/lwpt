@@ -888,13 +888,21 @@ begin
   Expect<Boolean>(Pos('cannot read ignore file', Message) > 0).ToBe(True);
 end;
 {$ELSE}
+const
+  LockfileExclusiveLock = $00000002;
+  LockfileFailImmediately = $00000001;
 var
   Top, IgnorePath, ExcludePath, Message, Icacls, Output: string;
   Handle: THandle;
   Matcher: TLWPTGitIgnore;
+  Baseline: LongInt;
+  Overlapped: TOverlapped;
+  Module: Windows.HMODULE;
+  RunningUnderWine: Boolean;
 begin
   { A persistent sharing violation that outlasts the protected-read retry
-    bound must still fail loudly instead of silently dropping ignore rules. }
+    bound must retry and still fail loudly instead of silently dropping
+    ignore rules. }
   Top := NewWorktree('unreadable-locked');
   IgnorePath := Top + PathDelim + '.gitignore';
   WriteRaw(IgnorePath, 'x'#10);
@@ -902,6 +910,7 @@ begin
     Windows.GENERIC_READ, 0, nil, Windows.OPEN_EXISTING,
     Windows.FILE_ATTRIBUTE_NORMAL, 0);
   Expect<Boolean>(Handle <> THandle(Windows.INVALID_HANDLE_VALUE)).ToBe(True);
+  Baseline := InterLockedExchangeAdd(ProtectedReadSharingRetries, 0);
   Message := '';
   Matcher := TLWPTGitIgnore.Create(Top);
   try
@@ -915,33 +924,73 @@ begin
     Windows.CloseHandle(Handle);
   end;
   Expect<Boolean>(Pos('cannot read ignore file', Message) > 0).ToBe(True);
+  Expect<Boolean>(InterLockedExchangeAdd(ProtectedReadSharingRetries, 0)
+    > Baseline).ToBe(True);
+
+  { A byte-range lock allows the open to succeed but fails Windows.ReadFile
+    with ERROR_LOCK_VIOLATION; read errors must raise instead of looking
+    like EOF. }
+  Top := NewWorktree('unreadable-rangelock');
+  IgnorePath := Top + PathDelim + '.gitignore';
+  WriteRaw(IgnorePath, 'x'#10);
+  Handle := Windows.CreateFileW(PWideChar(WindowsExtendedPath(IgnorePath)),
+    Windows.GENERIC_READ or Windows.GENERIC_WRITE,
+    Windows.FILE_SHARE_READ or Windows.FILE_SHARE_WRITE
+      or Windows.FILE_SHARE_DELETE, nil, Windows.OPEN_EXISTING,
+    Windows.FILE_ATTRIBUTE_NORMAL, 0);
+  Expect<Boolean>(Handle <> THandle(Windows.INVALID_HANDLE_VALUE)).ToBe(True);
+  FillChar(Overlapped, SizeOf(Overlapped), 0);
+  Expect<Boolean>(Windows.LockFileEx(Handle,
+    LockfileExclusiveLock or LockfileFailImmediately, 0, 2, 0, Overlapped))
+    .ToBe(True);
+  Message := '';
+  Matcher := TLWPTGitIgnore.Create(Top);
+  try
+    try
+      Matcher.IsIgnored(Top + PathDelim + 'x', False);
+    except
+      on E: ELWPTError do Message := E.Message;
+    end;
+  finally
+    Matcher.Free;
+    Windows.UnlockFileEx(Handle, 0, 2, 0, Overlapped);
+    Windows.CloseHandle(Handle);
+  end;
+  Expect<Boolean>(Pos('cannot read ignore file', Message) > 0).ToBe(True);
 
   { A persistent NTFS ACL denial (STATUS_ACCESS_DENIED, distinct from
-    STATUS_DELETE_PENDING) must still fail loudly. }
-  Icacls := ExeSearch('icacls.exe', GetEnvironmentVariable('PATH'));
-  if Icacls <> '' then
+    STATUS_DELETE_PENDING) must fail immediately without retrying. }
+  Module := Windows.GetModuleHandle('ntdll.dll');
+  RunningUnderWine := (Module <> 0)
+    and (Windows.GetProcAddress(Module, 'wine_get_version') <> nil);
+  if RunningUnderWine then
   begin
-    Top := NewWorktree('unreadable-acl');
-    ExcludePath := Top + PathDelim + '.git' + PathDelim + 'info' + PathDelim
-      + 'exclude';
-    WriteRaw(ExcludePath, 'x'#10);
-    if RunChildCommand(Top, Icacls, [ExcludePath, '/deny', '*S-1-1-0:(RD)'],
-         Output) = 0 then
-    begin
-      Message := '';
-      try
-        try
-          TLWPTGitIgnore.Create(Top).Free;
-        except
-          on E: ELWPTError do Message := E.Message;
-        end;
-      finally
-        RunChildCommand(Top, Icacls, [ExcludePath, '/remove:d', '*S-1-1-0'],
-          Output);
-      end;
-      Expect<Boolean>(Pos('cannot read ignore file', Message) > 0).ToBe(True);
-    end;
+    WriteLn('running under Wine: native NTFS icacls ACL denial check skipped');
+    Exit;
   end;
+  Icacls := ExeSearch('icacls.exe', GetEnvironmentVariable('PATH'));
+  Expect<Boolean>(Icacls <> '').ToBe(True);
+  Top := NewWorktree('unreadable-acl');
+  ExcludePath := Top + PathDelim + '.git' + PathDelim + 'info' + PathDelim
+    + 'exclude';
+  WriteRaw(ExcludePath, 'x'#10);
+  Expect<Integer>(RunChildCommand(Top, Icacls,
+    [ExcludePath, '/deny', '*S-1-1-0:(RD)'], Output)).ToBe(0);
+  Baseline := InterLockedExchangeAdd(ProtectedReadSharingRetries, 0);
+  Message := '';
+  try
+    try
+      TLWPTGitIgnore.Create(Top).Free;
+    except
+      on E: ELWPTError do Message := E.Message;
+    end;
+  finally
+    Expect<Integer>(RunChildCommand(Top, Icacls,
+      [ExcludePath, '/remove:d', '*S-1-1-0'], Output)).ToBe(0);
+  end;
+  Expect<Boolean>(Pos('cannot read ignore file', Message) > 0).ToBe(True);
+  Expect<LongInt>(InterLockedExchangeAdd(ProtectedReadSharingRetries, 0))
+    .ToBe(Baseline);
 end;
 {$ENDIF}
 
@@ -950,29 +999,39 @@ var
   HookAction: Integer = 0;
 
 const
-  HOOK_ACTION_DELETE = 1;
-  HOOK_ACTION_REPLACE_WITH_DIR = 2;
-  HOOK_ACTION_REPLACE_WITH_SYMLINK = 3;
-  HOOK_ACTION_REPLACE_WITH_FIFO = 4;
+  HookActionDelete = 1;
+  HookActionReplaceWithDir = 2;
+  HookActionReplaceWithSymlink = 3;
+  HookActionReplaceWithFifo = 4;
+
+{$IFDEF MSWINDOWS}
+var
+  WindowsSymlinkSwapCreated: Boolean = False;
+{$ENDIF}
 
 procedure InterposeIgnoreFileChange(const APath: string);
 begin
   if not SameFileName(APath, HookTargetPath) then Exit;
   case HookAction of
-    HOOK_ACTION_DELETE:
+    HookActionDelete:
       SysUtils.DeleteFile(APath);
-    HOOK_ACTION_REPLACE_WITH_DIR:
+    HookActionReplaceWithDir:
       begin
         SysUtils.DeleteFile(APath);
         ForceDirectories(APath);
       end;
-    {$IFDEF UNIX}
-    HOOK_ACTION_REPLACE_WITH_SYMLINK:
+    HookActionReplaceWithSymlink:
       begin
         SysUtils.DeleteFile(APath);
+        {$IFDEF UNIX}
         FpSymlink('rules', PChar(APath));
+        {$ELSE}
+        WindowsSymlinkSwapCreated := CreateSymbolicLinkW(
+          PWideChar(UnicodeString(APath)), PWideChar(UnicodeString('rules')), 2);
+        {$ENDIF}
       end;
-    HOOK_ACTION_REPLACE_WITH_FIFO:
+    {$IFDEF UNIX}
+    HookActionReplaceWithFifo:
       begin
         SysUtils.DeleteFile(APath);
         FpMkfifo(PChar(APath), &600);
@@ -986,6 +1045,10 @@ var
   Top, ExcludePath, IgnorePath: string;
   {$IFDEF UNIX}
   Message: string;
+  {$ELSE}
+  RulesPath, Icacls, Output: string;
+  Module: Windows.HMODULE;
+  RunningUnderWine, TargetDenied: Boolean;
   {$ENDIF}
   Matcher: TLWPTGitIgnore;
 begin
@@ -997,7 +1060,7 @@ begin
     + 'exclude';
   WriteRaw(ExcludePath, 'shared/'#10);
   HookTargetPath := ExcludePath;
-  HookAction := HOOK_ACTION_DELETE;
+  HookAction := HookActionDelete;
   IgnoreFileBeforeOpenTestHook := InterposeIgnoreFileChange;
   try
     Matcher := TLWPTGitIgnore.Create(Top);
@@ -1027,7 +1090,7 @@ begin
   IgnorePath := Top + PathDelim + '.gitignore';
   WriteRaw(IgnorePath, 'ignored.txt'#10);
   HookTargetPath := IgnorePath;
-  HookAction := HOOK_ACTION_DELETE;
+  HookAction := HookActionDelete;
   IgnoreFileBeforeOpenTestHook := InterposeIgnoreFileChange;
   try
     Matcher := TLWPTGitIgnore.Create(Top);
@@ -1057,7 +1120,7 @@ begin
   IgnorePath := Top + PathDelim + '.gitignore';
   WriteRaw(IgnorePath, 'ignored.txt'#10);
   HookTargetPath := IgnorePath;
-  HookAction := HOOK_ACTION_REPLACE_WITH_DIR;
+  HookAction := HookActionReplaceWithDir;
   IgnoreFileBeforeOpenTestHook := InterposeIgnoreFileChange;
   try
     Matcher := TLWPTGitIgnore.Create(Top);
@@ -1081,7 +1144,7 @@ begin
   WriteRaw(Top + PathDelim + 'rules', 'linked.txt'#10);
   WriteRaw(IgnorePath, 'ignored.txt'#10);
   HookTargetPath := IgnorePath;
-  HookAction := HOOK_ACTION_REPLACE_WITH_SYMLINK;
+  HookAction := HookActionReplaceWithSymlink;
   IgnoreFileBeforeOpenTestHook := InterposeIgnoreFileChange;
   try
     Matcher := TLWPTGitIgnore.Create(Top);
@@ -1103,7 +1166,7 @@ begin
   IgnorePath := Top + PathDelim + '.gitignore';
   WriteRaw(IgnorePath, 'ignored.txt'#10);
   HookTargetPath := IgnorePath;
-  HookAction := HOOK_ACTION_REPLACE_WITH_FIFO;
+  HookAction := HookActionReplaceWithFifo;
   IgnoreFileBeforeOpenTestHook := InterposeIgnoreFileChange;
   Message := '';
   try
@@ -1123,13 +1186,59 @@ begin
     HookAction := 0;
   end;
   Expect<Boolean>(Pos('not a regular file', Message) > 0).ToBe(True);
+  {$ELSE}
+  { Replacing .gitignore with a symlink to an unreadable target between
+    FindFirstFileW and open must open the reparse point without following
+    it, skipping it cleanly instead of failing with access denied. }
+  Top := NewWorktree('toctou-symlink');
+  IgnorePath := Top + PathDelim + '.gitignore';
+  RulesPath := Top + PathDelim + 'rules';
+  WriteRaw(RulesPath, 'linked.txt'#10);
+  WriteRaw(IgnorePath, 'ignored.txt'#10);
+  TargetDenied := False;
+  Module := Windows.GetModuleHandle('ntdll.dll');
+  RunningUnderWine := (Module <> 0)
+    and (Windows.GetProcAddress(Module, 'wine_get_version') <> nil);
+  if RunningUnderWine then
+    WriteLn('running under Wine: native NTFS icacls denial skipped for symlink swap')
+  else
+  begin
+    Icacls := ExeSearch('icacls.exe', GetEnvironmentVariable('PATH'));
+    Expect<Boolean>(Icacls <> '').ToBe(True);
+    Expect<Integer>(RunChildCommand(Top, Icacls,
+      [RulesPath, '/deny', '*S-1-1-0:(RD)'], Output)).ToBe(0);
+    TargetDenied := True;
+  end;
+  WindowsSymlinkSwapCreated := False;
+  HookTargetPath := IgnorePath;
+  HookAction := HookActionReplaceWithSymlink;
+  IgnoreFileBeforeOpenTestHook := InterposeIgnoreFileChange;
+  try
+    Matcher := TLWPTGitIgnore.Create(Top);
+    try
+      Expect<Boolean>(Matcher.IsIgnored(Top + PathDelim + 'linked.txt',
+        False)).ToBe(False);
+    finally
+      Matcher.Free;
+    end;
+  finally
+    IgnoreFileBeforeOpenTestHook := nil;
+    HookTargetPath := '';
+    HookAction := 0;
+    if TargetDenied then
+      Expect<Integer>(RunChildCommand(Top, Icacls,
+        [RulesPath, '/remove:d', '*S-1-1-0'], Output)).ToBe(0);
+  end;
+  if not WindowsSymlinkSwapCreated then
+    WriteLn('file symbolic links unavailable: Windows TOCTOU symlink swap '
+      + 'needs developer mode or the privilege');
   {$ENDIF}
 end;
 
 {$IFDEF MSWINDOWS}
 const
-  DELETE_ACCESS_TEST = $00010000;
-  FILE_DISPOSITION_INFO_TEST = 4;
+  DeleteAccessMask = $00010000;
+  FileDispositionInfoClass = 4;
 
 function SetFileInformationByHandleTest(AFile: THandle; AClass: DWORD;
   AInfo: Pointer; ASize: DWORD): BOOL; stdcall;
@@ -1144,13 +1253,13 @@ var
   DeleteOnClose: Byte;
 begin
   Result := Windows.CreateFileW(PWideChar(WindowsExtendedPath(APath)),
-    DELETE_ACCESS_TEST or Windows.GENERIC_READ,
+    DeleteAccessMask or Windows.GENERIC_READ,
     Windows.FILE_SHARE_READ or Windows.FILE_SHARE_WRITE
       or Windows.FILE_SHARE_DELETE, nil, Windows.OPEN_EXISTING,
     Windows.FILE_ATTRIBUTE_NORMAL, 0);
   if Result = THandle(Windows.INVALID_HANDLE_VALUE) then RaiseLastOSError;
   DeleteOnClose := 1;
-  if not SetFileInformationByHandleTest(Result, FILE_DISPOSITION_INFO_TEST,
+  if not SetFileInformationByHandleTest(Result, FileDispositionInfoClass,
        @DeleteOnClose, SizeOf(DeleteOnClose)) then
   begin
     Windows.CloseHandle(Result);
