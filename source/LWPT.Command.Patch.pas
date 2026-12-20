@@ -16,7 +16,6 @@ uses
   Classes,
   SysUtils,
 
-  LWPT.BuildSession,
   LWPT.Command.Common,
   LWPT.Core,
   LWPT.DependencyPatch,
@@ -168,16 +167,6 @@ var
   Item: TResolved;
   After: TInstallTransactionResult;
 
-  procedure DisallowOverlap(const AStorage: string);
-  var
-    Path: string;
-  begin
-    if AStorage = '' then Exit;
-    Path := ResolveStoragePath(Ctx.ProjectRoot, AStorage);
-    if PathContains(Path, Dir) or PathContains(Dir, Path) then
-      raise EManifestError.Create('patch edits cannot overlap toolkit storage: ' + Path);
-  end;
-
 begin
   Ctx := LoadMutationContext(AManifestPath, Mutation);
   I := DirectDependencyIndex(Ctx.Manifest, AName);
@@ -190,12 +179,6 @@ begin
   Marker := PATCH_EDITS_DIR + '/' + Ctx.Manifest.Deps[I].Name + '/base';
   Dir := ExtractFileDir(PatchFilePath(Ctx.ProjectRoot, Marker));
   Tmp := ResolveStoragePath(Ctx.ProjectRoot, ResolveTmpDir(Ctx.Manifest));
-  DisallowOverlap(Tmp);
-  DisallowOverlap(ResolveModulesDir(Ctx.Manifest));
-  DisallowOverlap(ResolveArchivesDir(Ctx.Manifest));
-  DisallowOverlap(BuildSessionsProjectRoot(Ctx.ProjectRoot,
-    ResolveBuildSessionsRoot(Ctx.ProjectRoot, ResolveSessionsDir(Ctx.Manifest), Ctx.ProjectRoot)));
-  DisallowOverlap(ResolveCfgFile(Ctx.Manifest));
   Item := Installed(RunInstallTransaction(Ctx, itmFrozenVerify), Ctx.Manifest.Deps[I].Name);
   Base := Mutation.ManifestHash + #10 + Mutation.LockHash + #10 + Item.Hash + #10;
   Lock := TLWPTInstallLock.Create(ResolveStoragePath(Ctx.ProjectRoot, INSTALL_LOCK),

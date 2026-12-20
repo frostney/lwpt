@@ -2478,10 +2478,16 @@ end;
 procedure RequirePatchableSource(const AContext: TManifestContext; const ADep: TDependency);
 var
   Member: TWorkspace;
+  Path: string;
 begin
-  if (ADep.SrcKind = skWorkspace) or MatchWorkspaceSource(AContext.Manifest.Workspaces,
-    AContext.ProjectRoot, ADep, Member) then
+  if ADep.SrcKind = skWorkspace then
     raise EManifestError.Create('cannot patch a workspace member: ' + ADep.Name);
+  if ADep.SrcKind <> skLocal then Exit;
+  { A local alias can name a member under another dependency key. }
+  Path := ResolveProjectPath(AContext.ProjectRoot, ADep.SrcLocator);
+  for Member in AContext.Manifest.Workspaces do
+    if PathsReferToSameObject(Path, Member.Path) then
+      raise EManifestError.Create('cannot patch a workspace member: ' + ADep.Name);
 end;
 
 procedure RequireCurrentMember(const AMember: TWorkspace);
@@ -3593,6 +3599,57 @@ begin
           Item.Dep.Name, nil);
       end;
   end;
+end;
+
+procedure RecheckLocalSources(var R: TResolution; const AWorkspaces: TWorkspaceArray;
+  const AProjectRoot, AScratch, APatchFile: string);
+var
+  k, w: Integer;
+  LivePath, RecheckPath: string;
+  Member: TWorkspace;
+begin
+  for k := 0 to High(R.Nodes) do
+    if R.Nodes[k].Dep.SrcKind in [skLocal, skWorkspace] then
+    begin
+      if R.Nodes[k].Dep.SrcKind = skLocal then
+        LivePath := ResolveProjectPath(AProjectRoot,
+          R.Nodes[k].Dep.SrcLocator)
+      else
+      begin
+        LivePath := '';
+        for w := 0 to High(AWorkspaces) do
+          if SameText(AWorkspaces[w].Name, R.Nodes[k].Name) then
+          begin
+            LivePath := AWorkspaces[w].Path;
+            Break;
+          end;
+      end;
+      if (APatchFile <> '') and PackageWouldSelect(LivePath,
+        PatchFilePath(AProjectRoot, APatchFile), R.Nodes[k].Dep.IncludeGlobs,
+        R.Nodes[k].Dep.ExcludeGlobs) then
+        raise EManifestError.CreateFmt('the patch would become an input of "%s". '
+          + 'Move the patch outside its source or exclude it', [R.Nodes[k].Name]);
+      RecheckPath := MakeTmpPath(AScratch,
+        'preflight-' + R.Nodes[k].Name);
+      try
+        StageLocalSourceTree(LivePath, RecheckPath, R.Nodes[k].Dep);
+        ApplyDependencyPatch(RecheckPath, AScratch, R.Nodes[k].Dep);
+        {$IFDEF INSTALL_TESTING}
+        if SameText(TestSeamValue('STALE_LOCAL_SNAPSHOT'),
+           R.Nodes[k].Name) then
+          R.Nodes[k].Hash := 'sha256:injected-stale-snapshot';
+        {$ENDIF}
+        if MatchWorkspaceSource(AWorkspaces, AProjectRoot, R.Nodes[k].Dep, Member) then
+          RequireCurrentMember(Member);
+        if HashTree(RecheckPath) <> R.Nodes[k].Hash then
+          raise EFetchError.CreateFmt(
+            'local/workspace source "%s" changed during resolution; '
+            + 'no dependency state was published, retry install',
+            [R.Nodes[k].Name]);
+      finally
+        if LongPathDirectoryExists(RecheckPath) then WipeDir(RecheckPath);
+      end;
+    end;
 end;
 
 { Materializing resolution is deliberately separate from the frozen walk.
@@ -4730,55 +4787,11 @@ var
 
   procedure PublishPlan;
   var
-    k, w: Integer;
-    FinalUnitDir, FinalArchive, LivePath, RecheckPath: string;
-    Member: TWorkspace;
+    k: Integer;
+    FinalUnitDir, FinalArchive: string;
   begin
-    { Revalidate every mutable local/workspace input immediately before
-      the first committed move. A changed source restarts at the command
-      level without exposing a plan built from mixed snapshots. }
-    for k := 0 to High(R.Nodes) do
-      if R.Nodes[k].Dep.SrcKind in [skLocal, skWorkspace] then
-      begin
-        if R.Nodes[k].Dep.SrcKind = skLocal then
-          LivePath := ResolveProjectPath(AProjectRoot,
-            R.Nodes[k].Dep.SrcLocator)
-        else
-        begin
-          LivePath := '';
-          for w := 0 to High(AWorkspaces) do
-            if SameText(AWorkspaces[w].Name, R.Nodes[k].Name) then
-            begin
-              LivePath := AWorkspaces[w].Path;
-              Break;
-            end;
-        end;
-        if (AMutation.PatchFile <> '') and PackageWouldSelect(LivePath,
-          PatchFilePath(AProjectRoot, AMutation.PatchFile), R.Nodes[k].Dep.IncludeGlobs,
-          R.Nodes[k].Dep.ExcludeGlobs) then
-          raise EManifestError.CreateFmt('the patch would become an input of "%s". '
-            + 'Move the patch outside its source or exclude it', [R.Nodes[k].Name]);
-        RecheckPath := MakeTmpPath(PlanScratch,
-          'preflight-' + R.Nodes[k].Name);
-        StageLocalSourceTree(LivePath, RecheckPath, R.Nodes[k].Dep);
-        ApplyDependencyPatch(RecheckPath, PlanScratch, R.Nodes[k].Dep);
-        try
-          {$IFDEF INSTALL_TESTING}
-          if SameText(TestSeamValue('STALE_LOCAL_SNAPSHOT'),
-             R.Nodes[k].Name) then
-            R.Nodes[k].Hash := 'sha256:injected-stale-snapshot';
-          {$ENDIF}
-          if MatchWorkspaceSource(AWorkspaces, AProjectRoot, R.Nodes[k].Dep, Member) then
-            RequireCurrentMember(Member);
-          if HashTree(RecheckPath) <> R.Nodes[k].Hash then
-            raise EFetchError.CreateFmt(
-              'local/workspace source "%s" changed during resolution; '
-              + 'no dependency state was published, retry install',
-              [R.Nodes[k].Name]);
-        finally
-          WipeDir(RecheckPath);
-        end;
-      end;
+    { Recheck mutable sources before the first committed move. }
+    RecheckLocalSources(R, AWorkspaces, AProjectRoot, PlanScratch, AMutation.PatchFile);
 
     for k := 0 to High(R.Nodes) do
     begin
@@ -7509,6 +7522,12 @@ begin
         AManifestLines, ManifestBackup)
     else if AMutation.ManifestHash <> '' then
       RequireCurrentManifest(AMutation, ManifestPath);
+
+    { A source can follow a link to the newly published patch, including
+      one that was dangling before publication. Recheck while the journal
+      can still roll back every published file. }
+    if AMutation.PatchFile <> '' then
+      RecheckLocalSources(R, Man.Workspaces, AContext.ProjectRoot, TmpRoot, '');
 
     Result.PackageCount := Length(Resolved);
     Result.LockfilePath := LockfilePath;

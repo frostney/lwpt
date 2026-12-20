@@ -428,7 +428,11 @@ begin
   OldLines := TStringList.Create;
   NewLines := TStringList.Create;
   try
-    SplitText(AText, Input);
+    try
+      SplitText(AText, Input);
+    except
+      on E: EManifestError do InvalidPatch(E.Message);
+    end;
     Cursor := 0;
     EndOfLast := 0;
     Shift := 0;

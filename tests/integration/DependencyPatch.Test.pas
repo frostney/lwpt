@@ -5,6 +5,9 @@ program DependencyPatch.Test;
 {$mode delphi}{$H+}
 
 uses
+  {$IFDEF UNIX}
+  BaseUnix,
+  {$ENDIF}
   Classes,
   SysUtils,
 
@@ -55,6 +58,12 @@ type
     procedure TestRelocatedRecapture;
     procedure TestChangingUpstream;
     procedure TestRedirectedStorage;
+    procedure TestReservedStorage;
+    procedure TestHomeTemporaryPath;
+    {$IFDEF UNIX}
+    procedure TestAliasedRemoval;
+    procedure TestLinkedLocalSnapshot;
+    {$ENDIF}
     procedure TestWorkspaceSources;
     procedure TestHandoff;
     procedure TestReplacement;
@@ -438,19 +447,106 @@ begin
   Expect<string>(Read('fixes/my.patch')).ToBe(Saved);
 end;
 
+procedure TDependencyPatches.TestReservedStorage;
+const
+  Settings = MainManifest + Direct + '[' + PROGRAM_NAME + ']'#10;
+begin
+  WriteTextFile(FRoot + '/' + MANIFEST_FILE, Settings + 'sessions-dir = "' + PATCH_EDITS_DIR + '"');
+  Refuse(['patch', 'leaf'], 'overlap toolkit state');
+  WriteTextFile(FRoot + '/' + MANIFEST_FILE, Settings + 'modules-dir = "' + PATCH_EDITS_DIR + '/vendor"');
+  Refuse(['install'], 'overlap toolkit state');
+  Expect<Boolean>(DirectoryExists(FRoot + '/' + PATCH_EDITS_DIR)).ToBe(False);
+  WriteTextFile(FRoot + '/' + MANIFEST_FILE, Settings + 'sessions-dir = "."');
+  Commit;
+  Run(['install', '--frozen']);
+  Run(['repair']);
+  Run(['install', '--frozen']);
+end;
+
+procedure TDependencyPatches.TestHomeTemporaryPath;
+var
+  Base, Saved, Home, Path: string;
+  Child: TLwptResult;
+begin
+  Commit;
+  Base := Read(MANIFEST_FILE) + '[' + PROGRAM_NAME + ']'#10;
+  Saved := Read(Patch);
+  Home := ExtractFileDir(FRoot) + '/sandbox/home';
+  ForceDirectories(Home);
+  for Path in ['patches', PATCH_EDITS_DIR] do
+  begin
+    WriteTextFile(FRoot + '/' + MANIFEST_FILE, Base + 'tmp-dir = "~/../' + Path + '"'#10);
+    WriteTextFile(Home + '/../' + Path + '/old', 'residue');
+    Child := RunLwpt(['repair'], FRoot, ['HOME=' + Home]);
+    if Child.ExitCode <> 0 then Fail(Child.Stdout + Child.Stderr);
+    Expect<Boolean>(FileExists(Home + '/../' + Path + '/old')).ToBe(False);
+    Expect<string>(Read(Patch)).ToBe(Saved);
+    Expect<Boolean>(Pos('after', Read(EditFiles + UnitPath)) > 0).ToBe(True);
+  end;
+end;
+
+{$IFDEF UNIX}
+procedure TDependencyPatches.TestAliasedRemoval;
+var
+  Saved, ManifestText: string;
+begin
+  Commit;
+  Saved := Read(Patch);
+  Expect<Integer>(FpSymlink(PChar('patches'), PChar(FRoot + '/generated'))).ToBe(0);
+  WriteTextFile(FRoot + '/' + MANIFEST_FILE, Read(MANIFEST_FILE)
+    + '[' + PROGRAM_NAME + ']'#10'cfg-file = "generated/leaf.patch"'#10);
+  ManifestText := Read(MANIFEST_FILE);
+  Refuse(['remove', 'leaf'], 'outside toolkit state');
+  Expect<string>(Read(Patch)).ToBe(Saved);
+  Expect<string>(Read(MANIFEST_FILE)).ToBe(ManifestText);
+end;
+
+procedure TDependencyPatches.TestLinkedLocalSnapshot;
+var
+  PreviousLock, Saved, Link: string;
+begin
+  Link := FRoot + '/vendor/other/copy.txt';
+  WriteTextFile(FRoot + '/vendor/other/present.txt', 'another file');
+  WriteTextFile(FRoot + '/' + MANIFEST_FILE, MainManifest + Direct + 'other = "./vendor/other"'#10);
+  Expect<Integer>(FpSymlink(PChar('../../' + Patch), PChar(Link))).ToBe(0);
+  Run(['install']);
+  PreviousLock := Read(LOCKFILE);
+  Edit;
+  Refuse(['patch', 'leaf', '--commit'], 'changed during resolution');
+  Expect<Boolean>(FileExists(FRoot + '/' + Patch)).ToBe(False);
+  Expect<string>(Read(LOCKFILE)).ToBe(PreviousLock);
+  Run(['install', '--frozen']);
+
+  Expect<Boolean>(DeleteFile(Link)).ToBe(True);
+  Run(['patch', 'leaf', '--commit']);
+  Saved := Read(Patch);
+  Expect<Integer>(FpSymlink(PChar('../../' + Patch), PChar(Link))).ToBe(0);
+  Run(['install']);
+  PreviousLock := Read(LOCKFILE);
+  RecursiveDelete(FRoot + '/' + EditRoot);
+  Run(['patch', 'leaf']);
+  WriteTextFile(FRoot + '/' + EditFiles + UnitPath, StringReplace(Source, 'before', 'later', []));
+  Refuse(['patch', 'leaf', '--commit'], 'changed during resolution');
+  Expect<string>(Read(Patch)).ToBe(Saved);
+  Expect<string>(Read(LOCKFILE)).ToBe(PreviousLock);
+  Expect<Boolean>(Pos('later', Read(EditFiles + UnitPath)) > 0).ToBe(True);
+  Run(['install', '--frozen']);
+end;
+{$ENDIF}
+
 procedure TDependencyPatches.TestWorkspaceSources;
 const
   Member = '[workspaces]'#10'include = ["packages/*"]'#10;
   Patched = 'Leaf = { source = "./vendor/leaf", patch = "patches/leaf.patch" }'#10;
   Plain = 'leaf = "./vendor/leaf"'#10;
 
-  procedure CheckMember(const ASource: string);
+  procedure CheckMember(const AName, ASource: string);
   begin
     WriteTextFile(FRoot + '/' + MANIFEST_FILE, MainManifest + Member
-      + '[dependencies]'#10'leaf = { source = "' + ASource + '", patch = "' + Patch + '" }'#10);
-    Refuse(['patch', 'leaf'], 'workspace member');
+      + '[dependencies]'#10 + AName + ' = { source = "' + ASource + '", patch = "' + Patch + '" }'#10);
+    Refuse(['patch', AName], 'workspace member');
     Refuse(['install'], 'workspace member');
-    Refuse(['install', '--preview', 'leaf'], 'workspace member');
+    Refuse(['install', '--preview', AName], 'workspace member');
   end;
 
 begin
@@ -463,8 +559,9 @@ begin
   Run(['install']);
   Commit;
   Run(['install', '--preview', 'leaf']);
-  CheckMember('workspace:*');
-  CheckMember('./packages/leaf');
+  CheckMember('leaf', 'workspace:*');
+  CheckMember('leaf', './packages/leaf');
+  CheckMember('alt', './packages/leaf');
 end;
 
 procedure TDependencyPatches.TestHandoff;
@@ -581,6 +678,10 @@ begin
   Original := Read(LOCKFILE);
   Target := FRoot + '/vendor/leaf/' + UnitPath;
   Installed := Read(Module + UnitPath);
+  AtomicWriteBytes(Target, FRoot, BytesOf('incompatible'#13'line'));
+  Refuse(['install'], UnitPath + '" hunk 1');
+  AtomicWriteBytes(Target, FRoot, BytesOf(StringOfChar(#10, 250001)));
+  Refuse(['install'], UnitPath + '" hunk 1');
   AtomicWriteBytes(Target, FRoot, TBytes.Create(1, 0, 2));
   Refuse(['install'], 'hunk 1');
   Expect<string>(Read(LOCKFILE)).ToBe(Original);
@@ -606,6 +707,12 @@ begin
   Test('recapture uses upstream when relocation creates identical blocks', TestRelocatedRecapture);
   Test('a hook cannot silently roll back upstream during continued editing', TestChangingUpstream);
   Test('protects authored patches and unfinished edits before temp cleanup', TestRedirectedStorage);
+  Test('reserve edit storage consistently before creating it', TestReservedStorage);
+  Test('repair cleans the same home-relative storage that install validates', TestHomeTemporaryPath);
+  {$IFDEF UNIX}
+  Test('a linked configuration parent cannot overwrite a removed patch', TestAliasedRemoval);
+  Test('rollback when local file links observe a patch publication', TestLinkedLocalSnapshot);
+  {$ENDIF}
   Test('ambiguous declarations fail and workspace eligibility follows the source', TestWorkspaceSources);
   Test('a concurrent save survives edit creation, publication and rollback', TestHandoff);
   Test('replacement and recovery keep the file actually displaced', TestReplacement);

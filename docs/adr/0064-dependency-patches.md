@@ -26,7 +26,9 @@ dependency whose behaviour varies by platform.
 1. `lwpt patch <name>` verifies the installed project and copies the
    selected module to `.lwpt/edits/<name>/files/`. The private edit records
    the manifest, lock and installed tree it starts from. A local workspace
-   member already has editable sources and cannot be patched.
+   member already has editable sources and cannot be patched, even under
+   a different dependency name. Reserve the entire edits directory before
+   the first install. Generated storage cannot alias a declared patch.
 2. `lwpt patch <name> --commit` captures a deterministic, project-owned
    unified diff against the filtered local source or verified archive.
    A further commit replaces the full patch. The selected source plus
@@ -51,7 +53,9 @@ dependency whose behaviour varies by platform.
    writer lock as the manifest. Failure and crash recovery restore a
    replaced patch or remove a newly created one only while its content
    still matches the proposed publication. Retain the user's editable
-   copy, including any save during installation.
+   copy, including any save during installation. Recheck local and
+   workspace snapshots while rollback remains possible. A file link can
+   start resolving, or see new bytes, when the patch appears.
 
 ## Consequences
 

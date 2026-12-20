@@ -162,7 +162,8 @@ begin
      or Inside(ResolveStoragePath(ARoot, ResolveArchivesDir(AMan)), APath)
      or Inside(ResolveStoragePath(ARoot, ResolveTmpDir(AMan)), APath)
      or Inside(SessionStorage(ARoot, AMan), APath)
-     or SameFileName(ResolveStoragePath(ARoot, ResolveCfgFile(AMan)), APath) then
+     or Inside(ResolveStoragePath(ARoot, ResolveCfgFile(AMan)), APath)
+     or PathsReferToSameObject(ResolveStoragePath(ARoot, ResolveCfgFile(AMan)), APath) then
     raise EManifestError.Create('store patches outside toolkit state: ' + APath);
 end;
 
@@ -186,13 +187,11 @@ begin
   ProtectEdits(Tmp);
   if Inside(Tmp, ResolveStoragePath(ARoot, 'patches')) then
     raise EManifestError.Create('store patches outside toolkit state: ' + Tmp);
-  if LongPathDirectoryExists(Edits) then
-  begin
-    ProtectEdits(ResolveStoragePath(ARoot, ResolveModulesDir(AMan)));
-    ProtectEdits(ResolveStoragePath(ARoot, ResolveArchivesDir(AMan)));
-    ProtectEdits(ResolveStoragePath(ARoot, ResolveCfgFile(AMan)));
-    ProtectEdits(SessionStorage(ARoot, AMan));
-  end;
+  { Reserve the same storage before the first edit and on every replay. }
+  ProtectEdits(ResolveStoragePath(ARoot, ResolveModulesDir(AMan)));
+  ProtectEdits(ResolveStoragePath(ARoot, ResolveArchivesDir(AMan)));
+  ProtectEdits(ResolveStoragePath(ARoot, ResolveCfgFile(AMan)));
+  ProtectEdits(SessionStorage(ARoot, AMan));
   for Dep in AMan.Deps do
     if Dep.PatchFile <> '' then
       RequirePatchStorage(ARoot, AMan, PatchFilePath(ARoot, Dep.PatchFile));

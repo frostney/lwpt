@@ -147,7 +147,8 @@ program	*	tests/integration/ChildWaitGuard.Test.pas	1	12
 program	*	tests/integration/CLIOptions.Test.pas	1	48
 program	*	tests/integration/CLIUnitClosure.Test.pas	1	2
 program	*	tests/integration/CompilerProfiles.Test.pas	1	19
-program	*	tests/integration/DependencyPatch.Test.pas	1	19
+program	*	tests/integration/DependencyPatch.Test.pas	1	23
+program	windows/*	tests/integration/DependencyPatch.Test.pas	1	21
 program	*	tests/integration/Duplication.Test.pas	1	7
 program	*	tests/integration/ExtractPathological.Test.pas	2	22
 program	*	tests/integration/HookRunOverlap.Test.pas	1	3

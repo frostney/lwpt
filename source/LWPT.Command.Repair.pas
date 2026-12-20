@@ -198,7 +198,7 @@ var
 begin
   Ctx := LoadManifestContext(AManifestPath);
   RequirePatchLayout(Ctx.ProjectRoot, Ctx.Manifest);
-  TmpRoot := ResolveRepairPath(Ctx.ProjectRoot, ResolveTmpDir(Ctx.Manifest));
+  TmpRoot := ResolveStoragePath(Ctx.ProjectRoot, ResolveTmpDir(Ctx.Manifest));
   LockPath := ResolveRepairPath(Ctx.ProjectRoot, INSTALL_LOCK);
 
   { Install recovery and the tmp sweep write install-owned state, so they
