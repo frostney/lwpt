@@ -378,10 +378,17 @@ begin
   Env := UpperCase(FName) + '_FPC_UNIT_PATHS=override';
   Exercise;
   Build('13');
+  Put('provider.cfg', ReadBinaryFile(FRoot + '/' + FName + '.cfg'));
+  Put(FName + '.cfg', '-Fione'#10'#IFDEF SKIP_PROVIDER'#10'#INCLUDE provider.cfg'#10'#ENDIF'#10);
+  { Only the include path is active. Keep the manifest's unit roots. }
+  Build('13');
+  Put(FName + '.cfg', ReadBinaryFile(FRoot + '/provider.cfg'));
   Env := UpperCase(FName) + '_FPC_UNIT_PATHS=';
   Put(FName + '.toml', PackageHeader + 'units = ["one", "two"]'#10
     + '[build]'#10'app = { source = "src/main.pas", output = "build/app", '
     + Flags + ' }'#10'[test]'#10 + Flags + #10);
+  Exercise;
+  Put(FName + '.cfg', '#INCLUDE provider.cfg'#10);
   Exercise;
 end;
 

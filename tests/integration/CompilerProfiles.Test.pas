@@ -12,6 +12,7 @@ uses
 
   LWPT.BuildRequest,
   LWPT.CompilerDriver,
+  LWPT.CompilerOptions,
   LWPT.Core,
   LWPT.ProcessRunner,
   LWPT.WorkerBudget,
@@ -643,25 +644,50 @@ end;
 
 procedure TCompilerProfiles.TestExternalBuildAndTestSucceed;
 var
-  EnvironmentUnitPaths: string;
+  EnvironmentUnitPaths, Original, TestingPath: string;
+  Response: TStringList;
   R: TLwptResult;
 begin
   SetMode('success');
   WriteManifest('external');
-  R := RunLwpt(['build', '--no-cache', '--jobs', '1'], FScratch);
-  DumpRunFailure('external build', R, 0);
-  Expect<Integer>(R.ExitCode).ToBe(0);
-  Expect<Boolean>(FileExists(ExpectedExe(FScratch + '/build/app'))).ToBe(True);
-  EnvironmentUnitPaths := GetEnvironmentVariable(
-    PROJECT_NAME + '_FPC_UNIT_PATHS');
-  if EnvironmentUnitPaths <> '' then
-    EnvironmentUnitPaths := EnvironmentUnitPaths + PathSeparator;
-  EnvironmentUnitPaths := EnvironmentUnitPaths
-    + FScratch + '/environment-units';
-  R := RunLwpt(['test', '--jobs', '1'], FScratch,
-    [PROJECT_NAME + '_FPC_UNIT_PATHS=' + EnvironmentUnitPaths]);
-  DumpRunFailure('external test', R, 0);
-  Expect<Integer>(R.ExitCode).ToBe(0);
+  { External drivers receive only the serialized request. Exercise a
+    manifest-only root for a build and a response-only root for a test. }
+  WriteTextFile(FScratch + '/lwpt.toml',
+    StringReplace(ReadBinaryFile(FScratch + '/lwpt.toml'),
+      'source/app.pas', 'programs/project.pas', []));
+  WriteTextFile(FScratch + '/programs/project.pas',
+    'program project; uses ProjectUnit; begin end.'#10);
+  WriteTextFile(FScratch + '/source/ProjectUnit.pas',
+    'unit ProjectUnit; interface implementation end.'#10);
+  Original := ReadBinaryFile(FScratch + '/lwpt.cfg');
+  TestingPath := ExpandFileName('.lwpt/modules/testing/source');
+  Response := TStringList.Create;
+  try
+    Response.Add(GeneratedResponseHeader(True));
+    Response.Add('-Fusource');
+    Response.Add('-Fisource');
+    Response.Add('-Fu' + TestingPath);
+    Response.Add('-Fi' + TestingPath);
+    WriteSearchOrder(Response);
+    WriteTextFile(FScratch + '/lwpt.cfg', Response.Text);
+    R := RunLwpt(['build', '--no-cache', '--jobs', '1'], FScratch);
+    DumpRunFailure('external build', R, 0);
+    Expect<Integer>(R.ExitCode).ToBe(0);
+    Expect<Boolean>(FileExists(ExpectedExe(FScratch + '/build/app'))).ToBe(True);
+    EnvironmentUnitPaths := GetEnvironmentVariable(
+      PROJECT_NAME + '_FPC_UNIT_PATHS');
+    if EnvironmentUnitPaths <> '' then
+      EnvironmentUnitPaths := EnvironmentUnitPaths + PathSeparator;
+    EnvironmentUnitPaths := EnvironmentUnitPaths
+      + FScratch + '/environment-units';
+    R := RunLwpt(['test', '--jobs', '1'], FScratch,
+      [PROJECT_NAME + '_FPC_UNIT_PATHS=' + EnvironmentUnitPaths]);
+    DumpRunFailure('external test', R, 0);
+    Expect<Integer>(R.ExitCode).ToBe(0);
+  finally
+    Response.Free;
+    WriteTextFile(FScratch + '/lwpt.cfg', Original);
+  end;
 end;
 
 procedure TCompilerProfiles.TestLakonBuildConsumesCfgUnitPaths;

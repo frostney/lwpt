@@ -145,9 +145,10 @@ procedure TUnitVariantTests.TestSearchOptions;
 var
   Request: TLWPTBuildRequest;
   Files: TLWPTOptionFiles;
-  Search: TLWPTCompilerSearch;
+  Search, InlineSearch: TLWPTCompilerSearch;
   Arguments: LWPT.Core.TStringArray;
   Root, Cfg, Nested: string;
+  I: Integer;
 begin
   Request := Default(TLWPTBuildRequest);
   Request.Target.Architecture := 'x86_64';
@@ -184,6 +185,33 @@ begin
   Files := CaptureCompilerOptions(GetCurrentDir, Arguments, Request);
   Search := CompilerSearch(Request, Arguments, Files);
   Expect<Boolean>(Pos('i386-win32.cfg', Search.DynamicUnit) > 0).ToBe(True);
+
+  { The identical inventory in opposite FPC expansion orders must
+    produce different inputs to the executable and publication keys. }
+  WriteTextFile(Root + 'dirs/left/u/Provider.pas', 'unit Provider;');
+  WriteTextFile(Root + 'dirs/right/u/Provider.pas', 'unit Provider;');
+  Arguments[0] := '-Fu' + Root + 'dirs/*/u';
+  Arguments[1] := '-Fi' + Root + 'dirs/*/u';
+  WriteTextFile(Cfg, Arguments[0] + #10 + Arguments[1] + #10);
+  Files := CaptureCompilerOptions(GetCurrentDir, Arguments, Request);
+  InlineSearch := CompilerSearch(Request, Arguments, Files);
+  SetLength(Arguments, 1);
+  Arguments[0] := '@' + Cfg;
+  Files := CaptureCompilerOptions(GetCurrentDir, Arguments, Request);
+  Search := CompilerSearch(Request, Arguments, Files);
+  Expect<Integer>(Length(InlineSearch.ExpandedSearch)).ToBe(4);
+  Expect<Integer>(Length(Search.ExpandedSearch)).ToBe(4);
+  for I := 0 to 1 do
+  begin
+    Expect<string>(InlineSearch.UnitPaths[I]).ToBe(Search.UnitPaths[1 - I]);
+    Expect<string>(InlineSearch.IncludePaths[I]).ToBe(Search.IncludePaths[1 - I]);
+    Expect<string>(InlineSearch.ExpandedSearch[I]).ToBe('wildcard:-Fu'
+      + ProjectRelativePath(GetCurrentDir, ExpandFileName(InlineSearch.UnitPaths[I])));
+    Expect<string>(InlineSearch.ExpandedSearch[I + 2]).ToBe('wildcard:-Fi'
+      + ProjectRelativePath(GetCurrentDir, ExpandFileName(InlineSearch.IncludePaths[I])));
+    Expect<string>(InlineSearch.ExpandedSearch[I]).ToBe(Search.ExpandedSearch[3 - I]);
+    Expect<string>(InlineSearch.ExpandedSearch[I + 2]).ToBe(Search.ExpandedSearch[1 - I]);
+  end;
 end;
 
 procedure TUnitVariantTests.TestAdapterDirectories;

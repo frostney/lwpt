@@ -441,8 +441,9 @@ FPC driver produces:
 - `-Sh` (Delphi-compatible string handling; objfpc/delphi-safe)
 - `-FE .lwpt/sessions/<session>/jobs/lwpt-<mode>-<12 hex>/bin`
 - `-FU .lwpt/sessions/<session>/jobs/lwpt-<mode>-<12 hex>/units`
-- `@lwpt.cfg` (the cfg emitted by `lwpt install`; lists `-Fu source` since `units = ["source"]`)
-- `-Fu source` (also added explicitly from `Man.Units`; redundant with the cfg but harmless)
+- `@lwpt.cfg` from `lwpt install`. The generated file supplies `-Fusource`
+  and `-Fisource`. Repeating them on the command line would give them
+  priority over other paths in the response file.
 - The driver's dev-mode flags (or release flags when `--mode release`)
 - `-o .lwpt/sessions/<session>/jobs/lwpt-<mode>-<12 hex>/bin/lwpt`
 - `source/lwpt.pas`

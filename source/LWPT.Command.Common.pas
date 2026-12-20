@@ -45,10 +45,11 @@ type
   end;
 
 function ConfigureProjectSearch(var ARequest: TLWPTBuildRequest;
-  const AConfigurationFile: string; const ANative, APascalSource: Boolean): string;
+  const AConfigurationFile: string; const ADriver: TLWPTCompilerDriver;
+  const APascalSource: Boolean): string;
 procedure ConfigurePascalSourceInputs(var ARequest: TLWPTBuildRequest;
   const AUnitPaths, AExtraArguments: array of string;
-  const AConfigurationFile: string; const ANative: Boolean);
+  const AConfigurationFile: string; const ADriver: TLWPTCompilerDriver);
 function  CreatePascalCompilerProcess(const ASrcFile: string;
   const AUnitPaths, AExtraArguments: array of string; out AOutBin: string;
   out ARequest: TLWPTBuildRequest; const ABuildRoot: string;
@@ -189,13 +190,42 @@ begin
 end;
 
 function ConfigureProjectSearch(var ARequest: TLWPTBuildRequest;
-  const AConfigurationFile: string; const ANative, APascalSource: Boolean): string;
+  const AConfigurationFile: string; const ADriver: TLWPTCompilerDriver;
+  const APascalSource: Boolean): string;
 var
   Content: string;
   Lines: TStringList;
+  FPC, Directives: Boolean;
+
+  procedure CollectGeneratedIncludes;
+  var
+    Arguments: TStringArray;
+    Files: TLWPTOptionFiles;
+    Search: TLWPTCompilerSearch;
+    Response: TLWPTConfiguration;
+    Line: string;
+    I: Integer;
+  begin
+    { Reuse the compiler's conditional and #CFGDIR lookup model. A
+      generated response in an inactive branch supplies no paths. }
+    SetLength(Arguments, 1 + Length(ARequest.Inputs.ExtraArguments));
+    Arguments[0] := '@' + AConfigurationFile;
+    for I := 0 to High(ARequest.Inputs.ExtraArguments) do
+      Arguments[I + 1] := ARequest.Inputs.ExtraArguments[I];
+    Arguments := ADriver.InvocationArguments(Arguments);
+    Files := CaptureCompilerOptions(GetCurrentDir, Arguments, ARequest);
+    Search := CompilerSearch(ARequest, Arguments, Files);
+    Lines.Clear;
+    for Response in Search.Configurations do
+      if Response.Name = AConfigurationFile then
+        for Line in Response.GeneratedPaths do Lines.Add(Line);
+  end;
 begin
   Result := '';
-  if (ANative or APascalSource) and (AConfigurationFile <> '') then
+  { External drivers also use cuNative, but their request protocol
+    passes no FPC response file. Keep every serialized root for them. }
+  FPC := ADriver is TLWPTFPCCompilerDriver;
+  if (FPC or APascalSource) and (AConfigurationFile <> '') then
   begin
     Result := CaptureInputFile(GetCurrentDir, AConfigurationFile, Content);
     if Result <> 'missing' then
@@ -203,10 +233,14 @@ begin
       Lines := TStringList.Create;
       try
         Lines.Text := Content;
-        if ANative and GeneratedSearchPaths(Lines) then
+        Directives := HasConfigurationDirectives(Lines);
+        if FPC and (GeneratedSearchPaths(Lines) or Directives) then
+        begin
+          if Directives then CollectGeneratedIncludes;
           RemoveGeneratedPaths(Lines, ARequest.Inputs.UnitPaths,
-            ARequest.Inputs.IncludePaths)
-        else if APascalSource and not HasConfigurationDirectives(Lines) then
+            ARequest.Inputs.IncludePaths);
+        end
+        else if APascalSource and not Directives then
         begin
           InlineSearchOrder(Lines);
           AppendUnitDirsFromOptions(Lines, ARequest.Inputs.UnitPaths);
@@ -225,7 +259,7 @@ end;
 
 procedure ConfigurePascalSourceInputs(var ARequest: TLWPTBuildRequest;
   const AUnitPaths, AExtraArguments: array of string;
-  const AConfigurationFile: string; const ANative: Boolean);
+  const AConfigurationFile: string; const ADriver: TLWPTCompilerDriver);
 var
   i: Integer;
 begin
@@ -239,7 +273,7 @@ begin
   SetLength(ARequest.Inputs.ExtraArguments, Length(AExtraArguments));
   for i := 0 to High(AExtraArguments) do
     ARequest.Inputs.ExtraArguments[i] := AExtraArguments[i];
-  ConfigureProjectSearch(ARequest, AConfigurationFile, ANative, True);
+  ConfigureProjectSearch(ARequest, AConfigurationFile, ADriver, True);
 end;
 
 function CreatePascalCompilerProcess(const ASrcFile: string;
@@ -286,7 +320,7 @@ begin
     ARequest := ADriver.CreateBuildRequest(ASrcFile, AOutBin);
     AOutBin := ARequest.Outputs.Artifact;
     ConfigurePascalSourceInputs(ARequest, AUnitPaths, AExtraArguments,
-      AConfigurationFile, ADriver.ConfigurationUnits = cuNative);
+      AConfigurationFile, ADriver);
     ARequest.Outputs.ExecutableDirectory := BuildDir;
     ARequest.Outputs.UnitDirectory := BuildDir + '/units';
     ARequest.Outputs.ObjectDirectory := BuildDir + '/units';

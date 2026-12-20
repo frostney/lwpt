@@ -34,6 +34,8 @@ type
   TLWPTConfiguration = record
     Name: string;
     Lines: TStringArray;
+    { Generated options in this response and its active includes. }
+    GeneratedPaths: TStringArray;
   end;
   TLWPTCompilerSearch = record
     UnitPaths, IncludePaths: TStringArray;
@@ -44,8 +46,8 @@ type
     Unreadable, Unsupported: string;
     Installed, DynamicLink: Boolean;
     LinkPaths, WildcardRoots: TStringArray;
-    { Raw options can name different effective paths via macros. Keep
-      each expansion in order, including the search kind. }
+    { Macro expansion and filesystem enumeration can change the winner
+      without changing a raw option. Retain order and search kind. }
     ExpandedSearch: TStringArray;
   end;
 
@@ -665,6 +667,23 @@ var
     Flag, Path, Operand: string;
     Paths: TStringArray;
     Unbounded: Boolean;
+
+    procedure AddDirectory(var APaths: TStringArray);
+    var
+      First, I: Integer;
+      Root: string;
+    begin
+      First := Length(APaths);
+      AppendUnitDirectory(APaths, Path, AResponse);
+      if Pos('*', Path) = 0 then Exit;
+      { The directory fingerprint sorts entries. FPC reads them in
+        enumeration order, which can differ across matching checkouts. }
+      Root := GetCurrentDir;
+      for I := First to High(APaths) do
+        Append(Search.ExpandedSearch, 'wildcard:' + Flag
+          + ProjectRelativePath(Root, ExpandFileName(APaths[I])));
+    end;
+
   begin
     if (Copy(AOption, 1, 3) = '-FN') or (Copy(AOption, 1, 3) = '-Fa') then
       Search.Unsupported := 'compiler unit namespace or alias';
@@ -696,8 +715,8 @@ var
       if Pos('*', Path) > 0 then
         Append(Search.WildcardRoots, ExtractFilePath(Copy(Path, 1, Pos('*', Path))));
       if PathContains(UnitViewRoot, Path) then Search.Installed := True
-      else if Flag = '-Fu' then AppendUnitDirectory(Search.UnitPaths, Path, AResponse)
-      else AppendUnitDirectory(Search.IncludePaths, Path, AResponse);
+      else if Flag = '-Fu' then AddDirectory(Search.UnitPaths)
+      else AddDirectory(Search.IncludePaths);
     end;
   end;
 
@@ -742,6 +761,7 @@ var
   var
     Lines: TStringList;
     FileIndex, I, Level, First: Integer;
+    Generated: Boolean;
     Line, Directive, Operand: string;
     Skip: array[0..MAXIMUM_OPTION_FILE_DEPTH] of Boolean;
     Unbounded: Boolean;
@@ -764,6 +784,7 @@ var
     try
       Lines.Text := AFiles.Contents[FileIndex];
       First := Length(Response);
+      Generated := GeneratedSearchPaths(Lines);
       Level := 0;
       Skip[0] := False;
       for I := 0 to Lines.Count - 1 do
@@ -813,6 +834,8 @@ var
         end;
         if Skip[Level] then Continue;
         if Line[1] = '-' then CommandSymbol(Line);
+        if Generated and (Line[1] = '-') then
+          Append(Search.Configurations[ConfigIndex].GeneratedPaths, Line);
         Append(Search.Configurations[ConfigIndex].Lines, Line);
         Append(Response, Line);
       end;

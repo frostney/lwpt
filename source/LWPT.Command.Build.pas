@@ -13,6 +13,7 @@ uses
   SysUtils,
 
   LWPT.BuildRequest,
+  LWPT.CompilerDriver,
   LWPT.CompilerRegistry,
   LWPT.Core,
   LWPT.Manifest,
@@ -85,7 +86,7 @@ function FindBuildEntryIndex(const AEntries: array of TLWPTBuildEntry;
 function ChooseBuild(const AManifestPath: string; const AManifest: TManifest;
   const AEntryNames: array of string; var ASelected: TLWPTBooleanArray): Integer;
 function ConfigureBuildInputs(var ARequest: TLWPTBuildRequest;
-  const AMan: TManifest; const T: TLWPTBuildEntry; const ANative: Boolean): string;
+  const AMan: TManifest; const T: TLWPTBuildEntry; const ADriver: TLWPTCompilerDriver): string;
 
 implementation
 
@@ -95,7 +96,6 @@ uses
   LWPT.BuildSession,
   LWPT.Command.Common,
   LWPT.Command.Selection,
-  LWPT.CompilerDriver,
   LWPT.CompilerDriver.FPC,
   LWPT.Observability,
   LWPT.ProducerLease,
@@ -595,7 +595,7 @@ begin
 end;
 
 function ConfigureBuildInputs(var ARequest: TLWPTBuildRequest;
-  const AMan: TManifest; const T: TLWPTBuildEntry; const ANative: Boolean): string;
+  const AMan: TManifest; const T: TLWPTBuildEntry; const ADriver: TLWPTCompilerDriver): string;
 begin
   ARequest.Inputs.UnitPaths :=
     Copy(AMan.Units, 0, Length(AMan.Units));
@@ -603,7 +603,7 @@ begin
     Copy(AMan.Includes, 0, Length(AMan.Includes));
   ARequest.Inputs.ExtraArguments :=
     Copy(T.Flags, 0, Length(T.Flags));
-  Result := ConfigureProjectSearch(ARequest, ResolveCfgFile(AMan), ANative, False);
+  Result := ConfigureProjectSearch(ARequest, ResolveCfgFile(AMan), ADriver, False);
 end;
 
 function BuildEntryRequest(const AEntry: TLWPTBuildEntry;
@@ -897,8 +897,7 @@ begin
   SetLength(Request.Environment, 1);
   Request.Environment[0] := PROJECT_NAME + '_FPC_UNIT_PATHS='
     + GetEnvironmentVariable(PROJECT_NAME + '_FPC_UNIT_PATHS');
-  Request.ConfigurationState := ConfigureBuildInputs(Request.BuildRequest, AMan, T,
-    ADriver.ConfigurationUnits = cuNative);
+  Request.ConfigurationState := ConfigureBuildInputs(Request.BuildRequest, AMan, T, ADriver);
   SetLength(Request.WorkspacePaths, Length(AMan.Workspaces));
   for i := 0 to High(AMan.Workspaces) do
     Request.WorkspacePaths[i] := AMan.Workspaces[i].Path;

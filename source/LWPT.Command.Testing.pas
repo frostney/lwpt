@@ -613,7 +613,7 @@ var
     try
       Lines.Text := AConfiguration;
       if HasConfigurationDirectives(Lines) or
-        ((FCompilerDriver.ConfigurationUnits = cuNative) and GeneratedSearchPaths(Lines)) then
+        ((FCompilerDriver is TLWPTFPCCompilerDriver) and GeneratedSearchPaths(Lines)) then
         AddOption('@' + FCacheContext.ConfigurationPath)
       else
       begin

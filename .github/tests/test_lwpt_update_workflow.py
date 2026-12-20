@@ -61,6 +61,7 @@ class LWPTUpdateWorkflowTests(unittest.TestCase):
             "timeout-minutes: 30",
         ):
             self.assertIn(expected, workflow)
+        self.assertIn("python-version: '3.15.3'", workflow)
         self.assertIn("git push --force-with-lease", workflow)
         self.assertIn('if [ "$BRANCH_NAME" = "$default_branch" ]', workflow)
         self.assertNotIn("git add -A -- lwpt.toml lwpt.lock lwpt.cfg .lwpt || true", workflow)
@@ -164,7 +165,9 @@ class LWPTUpdateWorkflowTests(unittest.TestCase):
             project.mkdir()
             subprocess.run(["git", "init", "-q"], check=True, cwd=root)
             manifest = project / "lwpt.toml"
+            # LWPT accepts TOML 1.1, including multiline inline tables.
             manifest.write_text(
+                '[build]\napp = { source = "main.pas",\n  output = "build/app" }\n'
                 '[lwpt]\ncfg-file = "custom[1].cfg"\nmodules-dir = "vendor/modules"\n'
                 'archives-dir = "vendor/archives"\n'
             )
@@ -187,12 +190,13 @@ class LWPTUpdateWorkflowTests(unittest.TestCase):
             verifier.write_text(
                 '#!/bin/sh\nset -eu\ntest "$*" = "install --frozen"\n'
                 'test -f "../sibling"\ntest ! -f ".lwpt/sessions/unrelated"\n'
+                'test "$HOME" != "$OLD_HOME"\ntest -d "$HOME"\n'
                 f'test -f "{generation}/u.pas"\n'
             )
             verifier.chmod(0o755)
             (root / "sibling").touch()
             subprocess.run(["git", "add", "sibling"], check=True, cwd=root)
-            env = dict(os.environ, LWPT_BIN=str(verifier))
+            env = dict(os.environ, LWPT_BIN=str(verifier), OLD_HOME=str(Path.home()))
             subprocess.run(["python3", "-c", code], cwd=project, check=True, env=env)
             staged = subprocess.check_output(
                 ["git", "ls-files"], cwd=project, text=True
@@ -207,7 +211,8 @@ class LWPTUpdateWorkflowTests(unittest.TestCase):
             (root / "lwpt.cfg").touch()
             (root / "lwpt.lock").touch()
             for key, path in [("modules-dir", "."), ("cfg-file", "../other.cfg"),
-                              ("archives-dir", "/tmp"), ("modules-dir", ".lwpt")]:
+                              ("archives-dir", "/tmp"), ("modules-dir", ".lwpt"),
+                              ("archives-dir", "~/vendor/archives")]:
                 with self.subTest(key=key, path=path):
                     (root / "lwpt.toml").write_text(f'[lwpt]\n{key} = "{path}"\n')
                     run = subprocess.run(["python3", "-c", code], cwd=root,

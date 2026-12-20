@@ -128,9 +128,11 @@ exists.)
 1. Discovers every `*.Test.pas` under the manifest's `Units` dirs (plus `.` for the project root) — skipping `.lwpt/`, `build/`, `.git/`, every nested Git repository (a directory other than the project root and its ancestors that holds its own `.git` directory or file), and every path the project's Git ignore rules ignore, read natively by `LWPT.GitIgnore` without running `git` (see [Generator hooks](../user/build-system.md#generator-hooks-formerly-generated) for the rules).
 2. Schedules independent programs concurrently through the machine-wide
    worker budget and the selected project compiler profile. The built-in
-   `fpc` profile compiles each via
-   `fpc -Sh -Fu<units> -Fu.lwpt/modules <file> -o<bin>` in its own
-   session-private output directory.
+   `fpc` profile uses `-Sh`, private unit and executable directories and
+   `@<test-job-root>/run-configuration.cfg`, a copy of the generated response
+   file. A job selecting a target-specific unit can use its own copy.
+   LWPT keeps extra test roots and explicit overrides on the command line.
+   External drivers receive unit paths in their serialized request.
 3. Runs each successfully compiled binary under the same worker lease and
    reads the exit code (0 = pass; non-zero = fail). Before it runs, the
    program checks that no compiler input changed since the run started;
