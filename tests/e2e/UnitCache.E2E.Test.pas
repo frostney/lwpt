@@ -39,6 +39,7 @@ type
     procedure TestInvalidation;
     procedure TestRetry;
     procedure TestShared;
+    procedure TestIndependentConsumers;
     procedure TestAdjacentUnits;
     procedure TestDifferentConsumers;
     procedure TestSearchInputs;
@@ -243,6 +244,34 @@ begin
   Expect<Boolean>(Pos('retrying from empty units', Log) > 0).ToBe(True);
   Expect<Boolean>(Pos('total=54', Log) > 0).ToBe(True);
   Expect<Integer>(Pos('total=53', Log)).ToBe(0);
+end;
+
+procedure TLWPTPrivateUnits.TestIndependentConsumers;
+var
+  Name, Log: string;
+  I: Integer;
+begin
+  for I := 1 to 4 do
+  begin
+    Name := 'Side' + IntToStr(I);
+    WriteTextFile(FRoot + '/src/' + Name + '.pas', 'unit ' + Name + '; interface '
+      + 'const Extra = ' + IntToStr(I) + '; implementation end.'#10);
+    WriteTextFile(FRoot + '/src/' + Name + '.Test.pas',
+      'program Consumer; uses Provider, ' + Name + '; begin WriteLn('''
+      + Name + '='', Get + Extra) end.'#10);
+  end;
+  Log := Invoke(['test', '--jobs=4', '--verbose']);
+  Compilations(Log, 'Provider.pas', 1);
+  for I := 1 to 4 do
+  begin
+    Compilations(Log, 'Side' + IntToStr(I) + '.pas', 1);
+    Expect<Boolean>(Pos('Side' + IntToStr(I) + '=' + IntToStr(42 + I), Log) > 0).ToBe(True);
+  end;
+  Provider(50);
+  Log := Invoke(['test', '--jobs=4', '--verbose']);
+  Compilations(Log, 'Provider.pas', 1);
+  for I := 1 to 4 do
+    Expect<Boolean>(Pos('Side' + IntToStr(I) + '=' + IntToStr(50 + I), Log) > 0).ToBe(True);
 end;
 
 procedure TLWPTPrivateUnits.TestDifferentConsumers;
@@ -626,6 +655,7 @@ begin
   Test('same-time implementation edits and interface edits recompile different units', TestEdits);
   Test('includes, profiles, clean builds and cache bypasses start from empty units', TestInvalidation);
   Test('a warm internal error retries once and a failed attempt cannot publish units', TestRetry);
+  Test('independent compiles run every consumer after a shared edit', TestIndependentConsumers);
   Test('different programs refresh a changed interface and a shared include once', TestDifferentConsumers);
   Test('expanded search order is part of unit identity', TestSearchInputs);
   Test('only active or uncertain response options force a rebuild', TestResponseFile);

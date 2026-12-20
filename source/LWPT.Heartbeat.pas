@@ -19,7 +19,7 @@ type
   protected
     procedure Execute; override;
   public
-    constructor Create(const AInterval: Integer; const ATouch: TThreadMethod);
+    constructor Create(const AStaleSeconds: Integer; const ATouch: TThreadMethod);
     destructor Destroy; override;
   end;
 
@@ -28,10 +28,12 @@ implementation
 uses
   SysUtils;
 
-constructor TLWPTHeartbeat.Create(const AInterval: Integer; const ATouch: TThreadMethod);
+constructor TLWPTHeartbeat.Create(const AStaleSeconds: Integer; const ATouch: TThreadMethod);
 begin
   inherited Create(False);
-  FInterval := AInterval;
+  { Refresh three times per stale window, at most once a second. }
+  FInterval := (AStaleSeconds * 1000) div 3;
+  if FInterval < 1000 then FInterval := 1000;
   FTouch := ATouch;
   FWake := RTLEventCreate;
 end;

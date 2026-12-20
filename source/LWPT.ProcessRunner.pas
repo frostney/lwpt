@@ -59,6 +59,11 @@ type
       read FUsedStandardInputWriter;
   end;
 
+{$IF DEFINED(UNIX) AND DEFINED(PROCESSTREE_TESTING)}
+threadvar
+  IdlePollsForTesting: QWord;
+{$ENDIF}
+
 function ManagedProcessRunning(const AProcess: TProcess): Boolean;
 function DefaultProcessRunOptions(const AOperationName: string):
   TLWPTProcessRunOptions;
@@ -524,6 +529,9 @@ var
 {$ENDIF}
 begin
   {$IFDEF UNIX}
+  {$IFDEF PROCESSTREE_TESTING}
+  Inc(IdlePollsForTesting);
+  {$ENDIF}
   Descriptors[0].fd := AProcess.Output.Handle;
   Descriptors[0].events := POLLIN;
   Count := 1;
@@ -537,8 +545,9 @@ begin
   if Ready = 0 then Exit;
   if Ready > 0 then
     for I := 0 to Count - 1 do
-      if (Descriptors[I].revents and POLLIN) <> 0 then Exit;
-  { A child may close a stream before it exits. Avoid spinning on HUP. }
+      { macOS also sets POLLIN at EOF. A closed pipe stays ready until
+        the child exits. Back off unless a live stream can be read. }
+      if Descriptors[I].revents = POLLIN then Exit;
   {$ENDIF}
   Sleep(PROCESS_RUNNER_POLL_MILLISECONDS);
 end;

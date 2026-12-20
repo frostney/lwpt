@@ -34,6 +34,7 @@ uses
   LWPT.CacheLifecycle,
   LWPT.Command.Testing,
   LWPT.Core,
+  LWPT.Heartbeat,
   LWPT.ObjectStore,
   LWPT.ProcessTree,
   LWPT.ProgressReporter,
@@ -208,6 +209,8 @@ type
     procedure TestJobsOneRunsInSourceOrder;
     procedure TestPriorityOrder;
     procedure TestUnitCompiles;
+    procedure TestUnitHandoff;
+    procedure TestHeartbeatShutdown;
     procedure TestPriorityBail;
     procedure TestBailZeroOverridesManifestAndRunsAll;
     procedure TestCompileFailureCountsTowardBail;
@@ -1169,6 +1172,97 @@ begin
     Expect<string>(Lines[1]).ToBe('second');
   finally
     Lines.Free;
+  end;
+end;
+
+type
+  TUnitWorker = class(TThread)
+  public
+    Group: TLWPTUnitGroup;
+    Required: LWPT.Core.TStringArray;
+    Producer: Boolean;
+    procedure Execute; override;
+  end;
+
+procedure TUnitWorker.Execute;
+var
+  Name: string;
+begin
+  Producer := Group.Acquire(Required);
+  if not Producer then Exit;
+  try
+    for Name in Required do Group.Available.Add(Name);
+  finally
+    Group.Release;
+  end;
+end;
+
+procedure TTestScheduling.TestUnitHandoff;
+var
+  Group: TLWPTUnitGroup;
+  Workers: array[0..2] of TUnitWorker;
+  I: Integer;
+  Started: QWord;
+begin
+  Group := TLWPTUnitGroup.Create;
+  for I := 0 to High(Workers) do Workers[I] := nil;
+  try
+    Expect<Boolean>(Group.Acquire(['Common'])).ToBe(True);
+    try
+      for I := 0 to High(Workers) do
+      begin
+        Workers[I] := TUnitWorker.Create(True);
+        Workers[I].Group := Group;
+        case I of
+          0: Workers[I].Required := ['Common', 'Bridge'];
+          1: Workers[I].Required := ['Common', 'Extra'];
+          2: Workers[I].Required := ['Common', 'Bridge', 'Leaf'];
+        end;
+        Workers[I].Start;
+      end;
+      Started := GetTickCount64;
+      while (Group.WaitingForTesting < Length(Workers))
+        and (GetTickCount64 - Started < 10000) do Sleep(1);
+      Expect<Integer>(Group.WaitingForTesting).ToBe(Length(Workers));
+      Group.Available.Add('Common');
+    finally
+      Group.Release;
+    end;
+    for I := 0 to High(Workers) do
+    begin
+      Workers[I].WaitFor;
+      Expect<Boolean>(Workers[I].FatalException = nil).ToBe(True);
+      Expect<Boolean>(Workers[I].Producer).ToBe(I = 2);
+    end;
+    { The private worker ran, but only the producer extended the set. }
+    Expect<Integer>(Group.Available.IndexOf('Extra')).ToBe(-1);
+    Expect<Boolean>(Group.Available.IndexOf('Leaf') >= 0).ToBe(True);
+    Expect<Integer>(Group.WaitingForTesting).ToBe(0);
+  finally
+    for I := 0 to High(Workers) do Workers[I].Free;
+    Group.Free;
+  end;
+end;
+
+procedure TTestScheduling.TestHeartbeatShutdown;
+var
+  Heartbeat: TLWPTHeartbeat;
+  Touches: TStringList;
+  Started: QWord;
+begin
+  { A 30 second interval leaves plenty of margin for a busy worker.
+    Destruction must signal the thread even before its first touch. }
+  Touches := TStringList.Create;
+  try
+    Touches.Add('initial');
+    Heartbeat := TLWPTHeartbeat.Create(90, Touches.Clear);
+    Sleep(20);
+    Started := GetTickCount64;
+    Heartbeat.Free;
+    Expect<Boolean>(GetTickCount64 - Started < 10000).ToBe(True);
+    Expect<Integer>(Touches.Count).ToBe(1);
+  finally
+    Touches.Free;
   end;
 end;
 
@@ -3273,6 +3367,8 @@ begin
     TestPreparedCacheFailureReportsSourceDecisions);
   Test('--jobs=1 runs in source order', TestJobsOneRunsInSourceOrder);
   Test('one producer covers shared units while independent compiles proceed', TestUnitCompiles);
+  Test('waiting compilers hand the shared units to one producer', TestUnitHandoff);
+  Test('shutdown wakes a heartbeat before its long interval expires', TestHeartbeatShutdown);
   Test('priority changes claims and keeps results sorted and complete', TestPriorityOrder);
   Test('a positive bail threshold keeps the original queue', TestPriorityBail);
   Test('--bail=0 overrides manifest and runs all',

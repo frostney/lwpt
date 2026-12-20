@@ -498,7 +498,9 @@ jobs:
           fpc -iV
 
       - name: Bootstrap (cold build of build/lwpt)
-        run: ./bootstrap.sh
+        run: |
+          ./bootstrap.sh
+          git diff --exit-code -- source/Version.inc
 
       - name: Test inventory documentation is generated
         run: instantfpc -Fu./source -Fi./source scripts/update-test-inventory.pas --check
@@ -526,7 +528,9 @@ jobs:
         run: ./build/lwpt format --check
 
       - name: lwpt build (compile every [build] entry)
-        run: ./build/lwpt build
+        run: |
+          ./build/lwpt build
+          git diff --exit-code -- source/Version.inc
 
       # Runs after `lwpt build` so the freshly compiled binary, the change's
       # own command surface, is what the committed AGENTS.md block is checked

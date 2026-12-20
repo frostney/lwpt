@@ -835,7 +835,7 @@ constant-only = true
 
 For version `1.2.3` the include declares `APP_VERSION = '1.2.3';`.
 It contains no `const` keyword or build date. LWPT itself uses this mode
-to avoid compiling a separate generator when the version is unchanged.
+to avoid compiling a separate generator.
 
 Leave out `constant-only` or set it to `false` to start a new `const`
 section that also declares `APP_BUILD_DATE` as the local date in
@@ -1251,7 +1251,7 @@ example). Write scratch and state files to a temporary directory or a
 subdirectory that is not an input. `lwpt build` has no such check, because
 its prebuild hooks may generate inputs between entries.
 
-LWPT's own root manifest previously carried a paired `[prebuild]` + `[pretest]` `embed-testing-library` hook that regenerated `source/LWPT.Embedded.TestingLibrary.inc`. [ADR-0015](../adr/0015-drop-export-testing-becomes-workspace-package.md) removed that embedded-blob hook. The current root manifest instead declares the `[prebuild]` `stamp-version` hook, which derives `source/Version.inc` from `lwpt.toml`, and a `[pretest]` `lwpt-testing` hook that runs `./build/lwpt build lwpt-testing` so the test-flavoured binary is current before any test program spawns it ([ADR-0044](../adr/0044-test-seams-only-in-test-builds.md)).
+LWPT's own root manifest previously carried a paired `[prebuild]` + `[pretest]` `embed-testing-library` hook that regenerated `source/LWPT.Embedded.TestingLibrary.inc`. [ADR-0015](../adr/0015-drop-export-testing-becomes-workspace-package.md) removed that embedded-blob hook. The root manifest now [generates the version include](#generate-a-version-include) from `[package].version`. Its `[pretest]` `lwpt-testing` hook runs `./build/lwpt build lwpt-testing` so the test-flavoured binary is current before any test program spawns it ([ADR-0044](../adr/0044-test-seams-only-in-test-builds.md)).
 
 ## Pre-commit hook (Lefthook)
 

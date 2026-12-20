@@ -90,6 +90,9 @@ const
   { Pipe inheritance (#448). The sibling outlives every end-of-input bound
     by far, so a reader that only finishes when the sibling ends fails its
     bound instead of passing late. }
+  {$IFDEF UNIX}
+  EarlyCloseSwitch = '--process-tree-close-output';
+  {$ENDIF}
   StdinReaderSwitch = '--process-tree-read-stdin';
   LingeringSiblingSwitch = '--process-tree-linger';
   StdinReaderReadyLine = 'stdin reader ready';
@@ -426,6 +429,7 @@ type
     procedure TestWriterCopySeesEndOfInput;
     {$IFDEF UNIX}
     procedure TestProtectionFailureEndsTheChild;
+    procedure TestEarlyOutputClose;
     {$ENDIF}
   end;
 
@@ -763,6 +767,32 @@ begin
 end;
 
 {$IFDEF UNIX}
+procedure TProcessTreePipeInheritance.TestEarlyOutputClose;
+var
+  Child: TProcess;
+  Runner: TLWPTDuplexProcessRunner;
+  OutText, ErrText: string;
+  Started: QWord;
+begin
+  Child := NewPipeChild(EarlyCloseSwitch, '');
+  try
+    Runner := TLWPTDuplexProcessRunner.Create(Child);
+    try
+      IdlePollsForTesting := 0;
+      Started := GetTickCount64;
+      Expect<Integer>(Runner.Run('', PipeRunOptions, OutText, ErrText)).ToBe(0);
+      Expect<Boolean>(OutputHasLine(ErrText, 'still running')).ToBe(True);
+      { A closed pipe can report both readable and hung up. Allow ten
+        times the normal poll rate, plus startup and final delivery. }
+      Expect<Boolean>(IdlePollsForTesting < GetTickCount64 - Started + 100).ToBe(True);
+    finally
+      Runner.Free;
+    end;
+  finally
+    Child.Free;
+  end;
+end;
+
 { A pipe end that cannot be made close-on-exec fails the spawn: the child is
   ended and reaped, and the error names the cause, on both guarded paths
   and for the writer's duplicate. }
@@ -857,6 +887,8 @@ begin
   Test('the writer''s stdin copy does not leak into a sibling',
     TestWriterCopySeesEndOfInput);
   {$IFDEF UNIX}
+  Test('an early stdout close leaves stderr readable without a busy wait',
+    TestEarlyOutputClose);
   Test('a pipe end that cannot be protected ends the child and raises',
     TestProtectionFailureEndsTheChild);
   {$ENDIF}
@@ -1318,6 +1350,13 @@ begin
     Exit;
   end;
   {$IFDEF UNIX}
+  if ParamStr(1) = EarlyCloseSwitch then
+  begin
+    if FpClose(StdOutputHandle) <> 0 then Halt(1);
+    Sleep(150);
+    WriteLn(ErrOutput, 'still running');
+    Exit;
+  end;
   if ParamStr(1) = ReportGroupSwitch then
   begin
     WriteLn(FpGetpid, ' ', FpGetpgrp);

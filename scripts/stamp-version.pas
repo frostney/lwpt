@@ -49,8 +49,8 @@ program StampVersion;
       written again, a bounded number of times;
     - every temporary file that is not published is deleted; one that
       cannot be deleted is reported on stderr.
-  The bootstrap and [version] constant-only paths emit the same
-  declaration for the manifest version. }
+  The bootstrap and [version] with constant-only and prefix PROGRAM
+  emit the same declaration for the manifest version. }
 
 {$mode delphi}{$H+}
 

@@ -121,6 +121,11 @@ begin
   Expect<string>(Refs.Items[1].Name).ToBe('uses');
   Refs := SourceReferences('{$UNITPATH ..}', 'p.pas', nil, False);
   Expect<Boolean>(Refs.Uncertain <> '').ToBe(True);
+  Expect<Boolean>(Refs.ChangesSearchPath).ToBe(True);
+  Refs := SourceReferences('uses A, {$I list.inc}, B; {$INCLUDEPATH ..}', 'p.pas', nil, False);
+  Expect<Boolean>(Refs.ChangesSearchPath).ToBe(True);
+  Refs := SourceReferences('{$LINKLIB c}', 'p.pas', nil, False);
+  Expect<Boolean>(Refs.ChangesSearchPath).ToBe(False);
 end;
 
 procedure TLWPTReferenceTests.GuardedFiles;

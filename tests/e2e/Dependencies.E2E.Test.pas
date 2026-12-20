@@ -107,6 +107,7 @@ end;
 procedure TLWPTDependencyTests.TestRepeatedImports;
 var
   Doc: TJSONData;
+  Text: string;
 begin
   Put('main.pas', 'program Demo; uses First, Second, Third; begin end.');
   Put('src/First.pas', 'unit First; interface uses Helper; implementation {$I Value.inc} end.');
@@ -126,6 +127,12 @@ begin
   finally
     Doc.Free;
   end;
+  Put('src/First.pas', 'unit First; interface uses Legacy; implementation end.');
+  Put('src/Third.pas', 'unit Third; interface uses Legacy; implementation end.');
+  Put('src/Legacy.p', 'unit Legacy; interface implementation end.');
+  Text := Query(['deps', '--json', 'app']);
+  Expect<Boolean>(Pos('src/First.pas: mode-specific .p unit', Text) > 0).ToBe(True);
+  Expect<Boolean>(Pos('src/Third.pas: mode-specific .p unit', Text) > 0).ToBe(True);
 end;
 
 procedure TLWPTDependencyTests.TestClosure;

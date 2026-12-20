@@ -1773,11 +1773,12 @@ begin
         else ABypass := 'unresolved explicit compiler input';
       end;
     if Graph.TraceFailed then ABypass := 'incomplete compiler input trace'
-    else if not Graph.Aliases and (AView.Search.Unsupported = '')
-      and (AView.Search.Uncertain = '') then
+    else if not Graph.Aliases and not Graph.ChangesSearchPath
+      and (AView.Search.Unsupported = '') and (AView.Search.Uncertain = '') then
       { Conditional imports can overestimate the work. Use the discovered
-        paths only to schedule it. A namespace or alias can hide the real
-        unit name, so leave those programs to the producer in turn. }
+        paths only to schedule it. A namespace, alias or source path
+        directive can hide the real unit. DescribeUnitInputs already
+        excludes dynamic compiler search paths from unit reuse. }
       ARequired := Graph.Files;
   finally
     Index.Free;

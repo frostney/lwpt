@@ -42,7 +42,7 @@ type
   TLWPTDependencyGraph = record
     Inputs: TLWPTDependencyInputs;
     Files, Uncertainties: TStringArray;
-    TraceFailed, Aliases: Boolean;
+    TraceFailed, Aliases, ChangesSearchPath: Boolean;
     Edges: array of TLWPTDependencyEdge;
   end;
   TLWPTDependencyGraphs = array of TLWPTDependencyGraph;
@@ -404,11 +404,7 @@ begin
     for Ext in UnitSourceExtensions do
     begin
       Result := Find(AEdge, Directory, Name + Ext);
-      if Result <> '' then
-      begin
-        if Ext = '.p' then Warn(AEdge.Source + ': mode-specific .p unit');
-        Exit;
-      end;
+      if Result <> '' then Exit;
     end;
   end;
   Result := '';
@@ -486,6 +482,9 @@ begin
     else if ARef.Kind = rkInclude then
       Warn(Edge.Source + ': unresolved include "' + ARef.Name + '"');
   end;
+  if (ARef.Kind = rkUnit) and (ARef.ExplicitPath = '')
+    and SameText(ExtractFileExt(Edge.Resolved), '.p') then
+    Warn(Edge.Source + ': mode-specific .p unit');
   if FEdges = Length(FGraph.Edges) then SetLength(FGraph.Edges, 16 + FEdges * 2);
   FGraph.Edges[FEdges] := Edge;
   Inc(FEdges);
@@ -506,6 +505,7 @@ begin
       Exit;
     end;
   end;
+  if Refs.ChangesSearchPath then FGraph.ChangesSearchPath := True;
   if Refs.Uncertain <> '' then
     Warn(DependencyPath(AVisit.Path) + ': ' + Refs.Uncertain);
   for Ref in Refs.Items do Follow(AVisit.Path, Ref);

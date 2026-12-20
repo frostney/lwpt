@@ -28,6 +28,23 @@ type
     Fingerprint, Bundle: string;
   end;
 
+  TLWPTUnitGroup = class
+  private
+    FLock: TRTLCriticalSection;
+    FPending: TList;
+    FBusy: Boolean; { Access only under FLock. }
+    function Covers(const ARequired: TStringArray): Boolean;
+  public
+    Available: TStringList;
+    constructor Create;
+    destructor Destroy; override;
+    function Acquire(const ARequired: TStringArray): Boolean;
+    procedure Release;
+    {$IFDEF INSTALL_TESTING}
+    function WaitingForTesting: Integer;
+    {$ENDIF}
+  end;
+
   { A test program may need new units even when it restored a set from
     another program. Coordinate producers within this invocation only.
     Ready programs can link and run concurrently. }
@@ -35,7 +52,7 @@ type
   private
     FLock: TRTLCriticalSection;
     FGroups: TStringList;
-    function Group(const AKey: string): TObject;
+    function Group(const AKey: string): TLWPTUnitGroup;
   public
     constructor Create;
     destructor Destroy; override;
@@ -47,7 +64,7 @@ type
     FDirectory, FProgram, FContext, FDiagnostic, FExecutable: string;
     FRunConfiguration, FConfiguration: string;
     FNames, FExternal, FCompiled, FPaths, FLoaded: TStringList;
-    FGroup: TObject;
+    FGroup: TLWPTUnitGroup;
     FTrace, FObservedCompiler, FObservedSystem, FChanged: Boolean;
     FRestored: Integer;
     function RememberSource(const AFile: string): string;
@@ -105,20 +122,6 @@ type
     Turn: TLWPTUnitTurn;
   end;
 
-  TLWPTUnitGroup = class
-  private
-    FLock: TRTLCriticalSection;
-    FPending: TList;
-    FBusy: Boolean; { Access only under FLock. }
-    function Covers(const ARequired: TStringArray): Boolean;
-  public
-    Available: TStringList;
-    constructor Create;
-    destructor Destroy; override;
-    function Acquire(const ARequired: TStringArray): Boolean;
-    procedure Release;
-  end;
-
 constructor TLWPTUnitGroup.Create;
 begin
   inherited Create;
@@ -137,6 +140,18 @@ begin
   DoneCriticalSection(FLock);
   inherited Destroy;
 end;
+
+{$IFDEF INSTALL_TESTING}
+function TLWPTUnitGroup.WaitingForTesting: Integer;
+begin
+  EnterCriticalSection(FLock);
+  try
+    Result := FPending.Count;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+{$ENDIF}
 
 function TLWPTUnitGroup.Covers(const ARequired: TStringArray): Boolean;
 var
@@ -269,7 +284,7 @@ begin
   inherited Destroy;
 end;
 
-function TLWPTUnitPool.Group(const AKey: string): TObject;
+function TLWPTUnitPool.Group(const AKey: string): TLWPTUnitGroup;
 var
   I: Integer;
 begin
@@ -277,7 +292,7 @@ begin
   try
     I := FGroups.IndexOf(AKey);
     if I < 0 then I := FGroups.AddObject(AKey, TLWPTUnitGroup.Create);
-    Result := FGroups.Objects[I];
+    Result := TLWPTUnitGroup(FGroups.Objects[I]);
   finally
     LeaveCriticalSection(FLock);
   end;
@@ -286,7 +301,7 @@ end;
 procedure TLWPTUnitRun.ReleaseGroup;
 begin
   if FGroup = nil then Exit;
-  TLWPTUnitGroup(FGroup).Release;
+  FGroup.Release;
   FGroup := nil;
 end;
 
@@ -480,16 +495,14 @@ end;
 procedure TLWPTUnitRun.Ready;
 var
   I: Integer;
-  Group: TLWPTUnitGroup;
 begin
   if FGroup = nil then Exit;
-  Group := TLWPTUnitGroup(FGroup);
   { A retained PPU may be stale after an interface change. Only its
     first actual consumer can promote it to a checked unit. }
-  if FChanged then Group.Available.Clear;
+  if FChanged then FGroup.Available.Clear;
   for I := 0 to FNames.Count - 1 do
     if FLoaded.IndexOf(FNames[I]) >= 0 then
-      Group.Available.Add(FInputs.Sources[PtrInt(FNames.Objects[I])]);
+      FGroup.Available.Add(FInputs.Sources[PtrInt(FNames.Objects[I])]);
 end;
 
 function TLWPTUnitRun.RequiredSources: TStringArray;
@@ -584,7 +597,7 @@ begin
     Required := RequiredSources;
     if APool <> nil then
     begin
-      Group := TLWPTUnitGroup(APool.Group(FContext));
+      Group := APool.Group(FContext);
       if Group.Acquire(Required) then FGroup := Group;
     end;
     try

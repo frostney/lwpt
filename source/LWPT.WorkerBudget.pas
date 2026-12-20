@@ -1457,7 +1457,6 @@ var
   Entry : TLWPTWorkerBudgetEntry;
   Index : Integer;
   Current : Int64;
-  Interval : Integer;
   InheritedToken, LeaseDigest : string;
 begin
   inherited Create;
@@ -1555,9 +1554,7 @@ begin
   end;
   if FInherited then ClearWorkerLeaseEnvironment;
 
-  Interval := (StaleSeconds * 1000) div 3;
-  if Interval < 1000 then Interval := 1000;
-  FHeartbeat := TLWPTHeartbeat.Create(Interval, TouchHeartbeat);
+  FHeartbeat := TLWPTHeartbeat.Create(StaleSeconds, TouchHeartbeat);
 end;
 
 destructor TLWPTWorkerBudgetSession.Destroy;

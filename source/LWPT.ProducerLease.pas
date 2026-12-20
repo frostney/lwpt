@@ -582,7 +582,6 @@ function TLWPTProducerLeaseCoordinator.TryAcquire(const AObjectKey,
 var
   Guard: TLWPTProducerGuard;
   KeyDirectory, Digest: string;
-  Interval: Integer;
 begin
   Result := nil;
   Digest := KeyDigest(AObjectKey);
@@ -605,9 +604,7 @@ begin
     InitCriticalSection(Result.FCriticalSection);
     Result.FCriticalSectionReady := True;
     Result.WriteState(Result.FStartedAt);
-    Interval := (StaleSeconds * 1000) div 3;
-    if Interval < 1000 then Interval := 1000;
-    Result.FHeartbeat := TLWPTHeartbeat.Create(Interval, Result.TouchHeartbeat);
+    Result.FHeartbeat := TLWPTHeartbeat.Create(StaleSeconds, Result.TouchHeartbeat);
   except
     Result.Free;
     Result := nil;
