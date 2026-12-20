@@ -16,7 +16,7 @@ uses
 type
   TLWPTLintInterpreter = class
   private type
-    TValue = record
+    TLWPTLintValue = record
       Text: string;
       Number: Integer;
       Item: TLWPTLintItem;
@@ -25,15 +25,15 @@ type
   private
     FFiles: TFPList;
     FRule: TLWPTLintRule;
-    FSlots: array of TValue;
+    FSlots: array of TLWPTLintValue;
     FSteps, FAllocated, FDepth: Integer;
     FReport: TLWPTLintReport;
     procedure Fail(const ATerm: TLWPTLintTerm; const AMessage: string);
     procedure Visit(const ATerm: TLWPTLintTerm);
     procedure Allocate(const ATerm: TLWPTLintTerm; const ALength: Integer);
     function Severity(const AFile: TLWPTLintFile): string;
-    function Evaluate(const ATerm: TLWPTLintTerm): TValue;
-    function PropertyValue(const AOp: TLWPTLintOp; const AItem: TLWPTLintItem): TValue;
+    function Evaluate(const ATerm: TLWPTLintTerm): TLWPTLintValue;
+    function PropertyValue(const AOp: TLWPTLintOp; const AItem: TLWPTLintItem): TLWPTLintValue;
     procedure Emit(const ATerm: TLWPTLintTerm; const AItem: TLWPTLintItem;
       const AMessage: string);
     procedure Execute(const ATerm: TLWPTLintTerm);
@@ -53,7 +53,7 @@ constructor TLWPTLintInterpreter.Create(const AFiles: TFPList);
 begin
   inherited Create;
   FFiles := AFiles;
-  FSteps := LINT_MAX_STEPS;
+  FSteps := LintMaxSteps;
 end;
 
 procedure TLWPTLintInterpreter.Fail(const ATerm: TLWPTLintTerm; const AMessage: string);
@@ -67,14 +67,14 @@ begin
   Dec(FSteps);
   if FSteps < 0 then Fail(ATerm, 'instruction budget exceeded');
   Inc(FDepth);
-  if FDepth > LINT_MAX_DEPTH then Fail(ATerm, 'execution depth budget exceeded');
+  if FDepth > LintMaxDepth then Fail(ATerm, 'execution depth budget exceeded');
 end;
 
 procedure TLWPTLintInterpreter.Allocate(const ATerm: TLWPTLintTerm; const ALength: Integer);
 begin
-  if ALength > LINT_MAX_STRING_BYTES then Fail(ATerm, 'string size budget exceeded');
+  if ALength > LintMaxStringBytes then Fail(ATerm, 'string size budget exceeded');
   Inc(FAllocated, ALength);
-  if FAllocated > LINT_MAX_ALLOCATION then Fail(ATerm, 'allocation budget exceeded');
+  if FAllocated > LintMaxAllocation then Fail(ATerm, 'allocation budget exceeded');
 end;
 
 function TLWPTLintInterpreter.Severity(const AFile: TLWPTLintFile): string;
@@ -84,9 +84,9 @@ begin
 end;
 
 function TLWPTLintInterpreter.PropertyValue(const AOp: TLWPTLintOp;
-  const AItem: TLWPTLintItem): TValue;
+  const AItem: TLWPTLintItem): TLWPTLintValue;
 begin
-  Result := Default(TValue);
+  Result := Default(TLWPTLintValue);
   if AItem = nil then Exit;
   case AOp of
     loExists: Result.Number := 1;
@@ -112,14 +112,14 @@ begin
   end;
 end;
 
-function TLWPTLintInterpreter.Evaluate(const ATerm: TLWPTLintTerm): TValue;
+function TLWPTLintInterpreter.Evaluate(const ATerm: TLWPTLintTerm): TLWPTLintValue;
 var
-  Left, Right: TValue;
+  Left, Right: TLWPTLintValue;
   Number, Work: Int64;
   Equal: Boolean;
 begin
   Visit(ATerm);
-  Result := Default(TValue);
+  Result := Default(TLWPTLintValue);
   case ATerm.Op of
     loLiteral:
     begin
@@ -143,7 +143,7 @@ begin
       if Work > FSteps then Fail(ATerm, 'instruction budget exceeded');
       Dec(FSteps, Integer(Work));
     end
-    else Right := Default(TValue);
+    else Right := Default(TLWPTLintValue);
     case ATerm.Op of
       loPath..loExists: Result := PropertyValue(ATerm.Op, Left.Item);
       loApplies: Result.Number := Ord(Severity(TLWPTLintFile(Left.Item)) <> '');
@@ -209,7 +209,7 @@ begin
   Level := Severity(AItem.Owner);
   if Level = '' then Exit;
   N := Length(FReport.Findings);
-  if N >= LINT_MAX_FINDINGS then Fail(ATerm, 'diagnostic count budget exceeded');
+  if N >= LintMaxFindings then Fail(ATerm, 'diagnostic count budget exceeded');
   if (Length(AMessage) > 4096) or (Trim(AMessage) = '') then
     Fail(ATerm, 'report requires a nonempty message of at most 4096 bytes');
   for I := 1 to Length(AMessage) do
@@ -229,7 +229,7 @@ end;
 procedure TLWPTLintInterpreter.Execute(const ATerm: TLWPTLintTerm);
 var
   Item: TLWPTLintTerm;
-  Value: TValue;
+  Value: TLWPTLintValue;
   I: Integer;
 begin
   Visit(ATerm);

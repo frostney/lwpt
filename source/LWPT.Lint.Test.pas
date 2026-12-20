@@ -15,7 +15,7 @@ uses
   TestingPascalLibrary;
 
 type
-  TLintTests = class(TTestSuite)
+  TLWPTLintTests = class(TTestSuite)
   private
     function Evaluate(const ABody: string): TLWPTLintReport;
     procedure Reject(const ABody, AReason: string);
@@ -27,7 +27,7 @@ type
     procedure TestRunLimits;
   end;
 
-function TLintTests.Evaluate(const ABody: string): TLWPTLintReport;
+function TLWPTLintTests.Evaluate(const ABody: string): TLWPTLintReport;
 var
   Files: TFPList;
   Source: TLWPTAnalysisFile;
@@ -68,7 +68,7 @@ begin
   end;
 end;
 
-procedure TLintTests.Reject(const ABody, AReason: string);
+procedure TLWPTLintTests.Reject(const ABody, AReason: string);
 var
   MessageText: string;
 begin
@@ -82,7 +82,7 @@ begin
   Expect<Boolean>(Pos(AReason, MessageText) > 0).ToBe(True);
 end;
 
-procedure TLintTests.TestSemantics;
+procedure TLWPTLintTests.TestSemantics;
 var
   R: TLWPTLintReport;
   I: Integer;
@@ -105,7 +105,7 @@ begin
   end;
 end;
 
-procedure TLintTests.TestTypeErrors;
+procedure TLWPTLintTests.TestTypeErrors;
 begin
   Reject('begin if false then for f in files do report(f, f.typo) end;', 'unknown file property');
   Reject('var n: integer; begin n := true end;', 'expected integer');
@@ -116,7 +116,7 @@ begin
   Reject('begin end; end. more', 'unexpected text');
 end;
 
-procedure TLintTests.TestNoCapabilities;
+procedure TLWPTLintTests.TestNoCapabilities;
 begin
   Reject('begin WriteLn(''never'') end;', 'unknown statement');
   Reject('begin if false then execute(''never'') end;', 'unknown statement');
@@ -125,13 +125,13 @@ begin
   Reject('begin {$I other.rules} end;', 'expected an identifier');
 end;
 
-procedure TLintTests.TestRunLimits;
+procedure TLWPTLintTests.TestRunLimits;
 var
   S: string;
   I: Integer;
 begin
   Reject('var n: integer; begin n := 2147483647 + 1 end;', 'integer overflow');
-  Reject('begin if ' + StringOfChar('(', LINT_MAX_DEPTH + 1) + 'true then begin end end;',
+  Reject('begin if ' + StringOfChar('(', LintMaxDepth + 1) + 'true then begin end end;',
     'nesting budget');
   S := 'var s: string; begin s := ''abc'';';
   for I := 1 to 16 do S := S + 's := s + s;';
@@ -145,7 +145,7 @@ begin
   Reject(S + 'report(item1, ''flood'') end;', 'diagnostic count budget');
 end;
 
-procedure TLintTests.SetupTests;
+procedure TLWPTLintTests.SetupTests;
 begin
   Test('aggregate the selection and isolate slots per rule and invocation', TestSemantics);
   Test('type-check unreachable code and lexical scope', TestTypeErrors);
@@ -154,7 +154,7 @@ begin
 end;
 
 begin
-  TestRunnerProgram.AddSuite(TLintTests.Create(PROJECT_NAME + '.Lint'));
+  TestRunnerProgram.AddSuite(TLWPTLintTests.Create(PROJECT_NAME + '.Lint'));
   TestRunnerProgram.Run;
   ExitCode := TestResultToExitCode;
 end.

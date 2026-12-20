@@ -39,12 +39,12 @@ const
 
 type
   {$IF FPC_FULLVERSION >= 30301}
-  TSourceString = TPasScannerString;
+  TLWPTLintSourceString = TPasScannerString;
   {$ELSE}
-  TSourceString = string;
+  TLWPTLintSourceString = string;
   {$ENDIF}
 
-  TSource = class
+  TLWPTLintSource = class
   public
     Info: TLWPTAnalysisFile;
     Selected: TLWPTLintFile;
@@ -57,33 +57,33 @@ type
     function TokenIndex(const AName: string; const ALine, AColumn: Integer): Integer;
   end;
 
-  TInputs = class(TStreamResolver)
+  TLWPTLintInputs = class(TStreamResolver)
   private
     FRoot: string;
     FProjects: TLWPTAnalysisProjectArray;
     FSources: TStringList;
     FBytes, FExpanded, FIncludes, FItems: Integer;
-    procedure Load(const ASource: TSource);
-    procedure AddTokens(const ASource: TSource);
-    function Reader(const AName: string; AInclude: Boolean): TLineReader;
+    procedure Load(const ASource: TLWPTLintSource);
+    procedure AddTokens(const ASource: TLWPTLintSource);
+    function Reader(const AName: string; const AInclude: Boolean): TLineReader;
   public
     constructor Create(const AScope: TLWPTAnalysisScope); reintroduce;
     destructor Destroy; override;
     procedure ChargeItem;
-    function Find(const APath: string): TSource;
+    function Find(const APath: string): TLWPTLintSource;
     function IncludePath(const ACurrent, APath: string): string;
     function FindSourceFile(const AName: string): TLineReader; override;
     function FindIncludeFile(const AName: string): TLineReader; override;
   end;
 
-  TScanner = class(TPascalScanner)
+  TLWPTLintScanner = class(TPascalScanner)
   protected
-    procedure HandleIncludeFile(AParam: TSourceString); override;
-    procedure HandleResource(AParam: TSourceString); override;
+    procedure HandleIncludeFile(AParam: TLWPTLintSourceString); override;
+    procedure HandleResource(AParam: TLWPTLintSourceString); override;
     function HandleMacro(AIndex: Integer): TToken; override;
   end;
 
-  TPosition = class
+  TLWPTLintPosition = class
   public
     Column: Integer;
     OriginalType: string;
@@ -92,16 +92,16 @@ type
     Visited: Boolean;
   end;
 
-  TTree = class(TPasTreeContainer)
+  TLWPTLintTree = class(TPasTreeContainer)
   private
-    FInputs: TInputs;
-    FSource: TSource;
+    FInputs: TLWPTLintInputs;
+    FSource: TLWPTLintSource;
     FPositions: TObjectList;
-    function Position(const AElement: TPasElement): TPosition;
+    function Position(const AElement: TPasElement): TLWPTLintPosition;
     procedure Visit(AElement: TPasElement; AArgument: Pointer);
     procedure Connect;
   public
-    constructor Create(const AInputs: TInputs; const ASource: TSource);
+    constructor Create(const AInputs: TLWPTLintInputs; const ASource: TLWPTLintSource);
     destructor Destroy; override;
     function CreateElement(AClass: TPTreeElement; const AName: string;
       AParent: TPasElement; AVisibility: TPasMemberVisibility;
@@ -113,10 +113,10 @@ type
     procedure Parse;
   end;
 
-constructor TInputs.Create(const AScope: TLWPTAnalysisScope);
+constructor TLWPTLintInputs.Create(const AScope: TLWPTAnalysisScope);
 var
   Entry: TLWPTAnalysisFile;
-  Input: TSource;
+  Input: TLWPTLintSource;
 begin
   inherited Create;
   FRoot := AScope.Root;
@@ -130,35 +130,35 @@ begin
   FSources.Sorted := True;
   for Entry in AScope.Files do
   begin
-    Input := TSource.Create;
+    Input := TLWPTLintSource.Create;
     Input.Info := Entry;
     FSources.AddObject(Entry.RootRelativePath, Input);
   end;
 end;
 
-destructor TInputs.Destroy;
+destructor TLWPTLintInputs.Destroy;
 begin
   FSources.Free;
   inherited Destroy;
 end;
 
-procedure TInputs.ChargeItem;
+procedure TLWPTLintInputs.ChargeItem;
 begin
   Inc(FItems);
-  if FItems > LINT_MAX_ITEMS then
+  if FItems > LintMaxItems then
     raise ELWPTLintError.Create('lint syntax item budget exceeded');
 end;
 
-function TInputs.Find(const APath: string): TSource;
+function TLWPTLintInputs.Find(const APath: string): TLWPTLintSource;
 var
   I: Integer;
 begin
   I := FSources.IndexOf(APath);
   if I < 0 then Exit(nil);
-  Result := TSource(FSources.Objects[I]);
+  Result := TLWPTLintSource(FSources.Objects[I]);
 end;
 
-procedure TInputs.Load(const ASource: TSource);
+procedure TLWPTLintInputs.Load(const ASource: TLWPTLintSource);
 var
   I, Depth, Prefixes: Integer;
   Token: TLWPTPascalToken;
@@ -166,9 +166,9 @@ begin
   if ASource.Loaded then Exit;
   ASource.Loaded := True;
   ASource.Bytes := ReadLintInput(FRoot, ASource.Info.AbsolutePath,
-    ASource.Info.RootRelativePath, LINT_MAX_FILE_BYTES);
+    ASource.Info.RootRelativePath, LintMaxFileBytes);
   Inc(FBytes, Length(ASource.Bytes));
-  if FBytes > LINT_MAX_SOURCE_BYTES then
+  if FBytes > LintMaxSourceBytes then
     raise ELWPTLintError.Create('lint source byte budget exceeded');
   ASource.Tokens := TokenizePascal(ASource.Bytes, ASource.Info.RootRelativePath);
   Depth := 0;
@@ -177,6 +177,13 @@ begin
   begin
     ChargeItem;
     Token := ASource.Tokens[I];
+    { Escaped identifiers retain their keyword spelling (e.g. &begin).
+      They never open a block and cannot extend a chain of prefixes. }
+    if not (Token.Kind in [ptKeyword, ptSymbol]) then
+    begin
+      Prefixes := 0;
+      Continue;
+    end;
     if (Token.Text = '(') or (Token.Text = '[') or (Token.Text = 'begin')
       or (Token.Text = 'try') or (Token.Text = 'case') or (Token.Text = 'repeat') then Inc(Depth)
     else if (Depth > 0) and ((Token.Text = ')') or (Token.Text = ']')
@@ -192,7 +199,7 @@ begin
   if ASource.Selected <> nil then AddTokens(ASource);
 end;
 
-procedure TInputs.AddTokens(const ASource: TSource);
+procedure TLWPTLintInputs.AddTokens(const ASource: TLWPTLintSource);
 var
   Token: TLWPTPascalToken;
   Item, Previous: TLWPTLintItem;
@@ -222,9 +229,9 @@ begin
   end;
 end;
 
-function TInputs.Reader(const AName: string; AInclude: Boolean): TLineReader;
+function TLWPTLintInputs.Reader(const AName: string; const AInclude: Boolean): TLineReader;
 var
-  Input: TSource;
+  Input: TLWPTLintSource;
 begin
   Input := Find(AName);
   if Input = nil then Exit(nil);
@@ -233,30 +240,30 @@ begin
   begin
     Inc(FIncludes);
     Inc(FExpanded, Length(Input.Bytes));
-    if (FIncludes > MaxIncludes) or (FExpanded > LINT_MAX_SOURCE_BYTES) then
+    if (FIncludes > MaxIncludes) or (FExpanded > LintMaxSourceBytes) then
       raise ELWPTLintError.Create(AName + ': include expansion budget exceeded');
     Input.Included := True;
   end;
   Result := TStringStreamLineReader.Create(AName, Input.ParserBytes);
 end;
 
-function TInputs.FindSourceFile(const AName: string): TLineReader;
+function TLWPTLintInputs.FindSourceFile(const AName: string): TLineReader;
 begin
   Result := Reader(AName, False);
 end;
 
-function TInputs.FindIncludeFile(const AName: string): TLineReader;
+function TLWPTLintInputs.FindIncludeFile(const AName: string): TLineReader;
 begin
   Result := Reader(AName, True);
 end;
 
-function TInputs.IncludePath(const ACurrent, APath: string): string;
+function TLWPTLintInputs.IncludePath(const ACurrent, APath: string): string;
 var
-  Origin, Candidate: TSource;
+  Origin, Candidate: TLWPTLintSource;
   Project: TLWPTAnalysisProject;
   Path, Dir: string;
 
-  function InDirectory(const ADirectory: string): TSource;
+  function InDirectory(const ADirectory: string): TLWPTLintSource;
   var
     Full: string;
   begin
@@ -288,23 +295,23 @@ begin
   Result := Candidate.Info.RootRelativePath;
 end;
 
-procedure TScanner.HandleIncludeFile(AParam: TSourceString);
+procedure TLWPTLintScanner.HandleIncludeFile(AParam: TLWPTLintSourceString);
 begin
-  inherited HandleIncludeFile(TInputs(FileResolver).IncludePath(CurFilename, AParam));
+  inherited HandleIncludeFile(TLWPTLintInputs(FileResolver).IncludePath(CurFilename, AParam));
 end;
 
-procedure TScanner.HandleResource(AParam: TSourceString);
+procedure TLWPTLintScanner.HandleResource(AParam: TLWPTLintSourceString);
 begin
   { A resource directive is visible as a token. No resource is read. }
 end;
 
-function TScanner.HandleMacro(AIndex: Integer): TToken;
+function TLWPTLintScanner.HandleMacro(AIndex: Integer): TToken;
 begin
   Result := tkEOF;
   raise ELWPTLintError.Create(CurFilename + ': macro expansion is unsupported by lint AST v1');
 end;
 
-procedure TSource.AdaptSyntax;
+procedure TLWPTLintSource.AdaptSyntax;
 var
   I, J, K, Start: Integer;
 begin
@@ -315,7 +322,8 @@ begin
   for I := 1 to High(Tokens) do
   begin
     Start := Tokens[I].Offset + 1;
-    if (Tokens[I - 1].Text = 'external') and (Tokens[I].Kind = ptString)
+    if (Tokens[I - 1].Kind = ptKeyword) and (Tokens[I - 1].Text = 'external')
+      and (Tokens[I].Kind = ptString)
       and (Tokens[I].Length = 3) and (Bytes[Start] = '''') then
     begin
       ParserBytes[Start + 1] := '''';
@@ -324,14 +332,20 @@ begin
     { nostackframe only affects assembly generation, which is outside
       this syntax tree. Keep the modifier in the raw token stream. }
     if (I > 1) and (I + 2 <= High(Tokens)) and (Tokens[I].Text = 'nostackframe')
+      and (Tokens[I].Length = Length('nostackframe')) and (Tokens[I - 2].Kind = ptKeyword)
       and (Tokens[I - 2].Text = 'assembler') and (Tokens[I - 1].Text = ';')
       and (Tokens[I + 1].Text = ';') and (Tokens[I + 2].Text = 'asm') then
     begin
       for K := Start to Start + Tokens[I].Length - 1 do ParserBytes[K] := ' ';
       ParserBytes[Tokens[I + 1].Offset + 1] := ' ';
     end;
+    { FCL reinterprets even &Operator at the start of a statement.
+      Keep the escape and avoid changing the scanner's keyword table. }
+    if (Tokens[I].Kind = ptIdentifier) and (Tokens[I].Text = 'operator')
+      and (Bytes[Start] = '&') then ParserBytes[Start + 1] := '_';
     { In expression positions Operator can be a Delphi identifier. }
-    if (Tokens[I].Text = 'operator') and (I < High(Tokens)) then
+    if (Tokens[I].Kind = ptKeyword) and (Tokens[I].Text = 'operator')
+      and (I < High(Tokens)) then
     begin
       if (Tokens[I - 1].Text = '.') or (Tokens[I + 1].Text = ':=') then
         OperatorIdentifier := True;
@@ -362,7 +376,7 @@ begin
   end;
 end;
 
-function TSource.FirstToken(const ALine, AColumn: Integer): Integer;
+function TLWPTLintSource.FirstToken(const ALine, AColumn: Integer): Integer;
 var
   L, H, M: Integer;
 begin
@@ -382,7 +396,7 @@ end;
   Match its complete dotted name backwards, stepping over argument lists
   blanked in AdaptSyntax. A shared type in "a, b: TMap<K>.TKey" needs just
   one original spelling, irrespective of the positions of a and b. }
-function TSource.GenericType(const AName: string; const ALine, AColumn: Integer): string;
+function TLWPTLintSource.GenericType(const AName: string; const ALine, AColumn: Integer): string;
 var
   I, Stop, Remaining, Size: Integer;
   Adapted: Boolean;
@@ -414,7 +428,7 @@ end;
 
 { The parser sometimes locates a declaration immediately after the name.
   Match that name to the adjacent original token to report its first byte. }
-function TSource.TokenIndex(const AName: string; const ALine, AColumn: Integer): Integer;
+function TLWPTLintSource.TokenIndex(const AName: string; const ALine, AColumn: Integer): Integer;
 var
   L, I: Integer;
 begin
@@ -430,7 +444,7 @@ begin
   Result := -1;
 end;
 
-constructor TTree.Create(const AInputs: TInputs; const ASource: TSource);
+constructor TLWPTLintTree.Create(const AInputs: TLWPTLintInputs; const ASource: TLWPTLintSource);
 begin
   inherited Create;
   FInputs := AInputs;
@@ -438,24 +452,24 @@ begin
   FPositions := TObjectList.Create(True);
 end;
 
-destructor TTree.Destroy;
+destructor TLWPTLintTree.Destroy;
 begin
   FPositions.Free;
   inherited Destroy;
 end;
 
-function TTree.Position(const AElement: TPasElement): TPosition;
+function TLWPTLintTree.Position(const AElement: TPasElement): TLWPTLintPosition;
 begin
   if AElement.CustomData = nil then
   begin
     FInputs.ChargeItem;
-    AElement.CustomData := TPosition.Create;
+    AElement.CustomData := TLWPTLintPosition.Create;
     FPositions.Add(AElement.CustomData);
   end;
-  Result := TPosition(AElement.CustomData);
+  Result := TLWPTLintPosition(AElement.CustomData);
 end;
 
-function TTree.CreateElement(AClass: TPTreeElement; const AName: string;
+function TLWPTLintTree.CreateElement(AClass: TPTreeElement; const AName: string;
   AParent: TPasElement; AVisibility: TPasMemberVisibility;
   const ASourceFilename: string; ASourceLinenumber: Integer): TPasElement;
 var
@@ -477,12 +491,12 @@ begin
   Result.SourceFilename := ASourceFilename;
 end;
 
-function TTree.CreateElement(AClass: TPTreeElement; const AName: string;
+function TLWPTLintTree.CreateElement(AClass: TPTreeElement; const AName: string;
   AParent: TPasElement; AVisibility: TPasMemberVisibility;
   const ASrcPos: TPasSourcePos; ATypeParams: TFPList): TPasElement;
 var
-  Source: TSource;
-  Info: TPosition;
+  Source: TLWPTLintSource;
+  Info: TLWPTLintPosition;
 begin
   Result := inherited CreateElement(AClass, AName, AParent, AVisibility, ASrcPos, ATypeParams);
   Info := Position(Result);
@@ -495,7 +509,7 @@ begin
   end;
 end;
 
-function TTree.FindElement(const AName: string): TPasElement;
+function TLWPTLintTree.FindElement(const AName: string): TPasElement;
 begin
   Result := nil; { No symbol or type resolution. }
 end;
@@ -513,8 +527,8 @@ begin
     and (TPasFunction(AElement).FuncType.ResultEl <> nil) then
     Decl := TPasFunction(AElement).FuncType.ResultEl.ResultType;
   if Decl = nil then Exit('');
-  if (Decl.CustomData <> nil) and (TPosition(Decl.CustomData).OriginalType <> '') then
-    Exit(TPosition(Decl.CustomData).OriginalType);
+  if (Decl.CustomData <> nil) and (TLWPTLintPosition(Decl.CustomData).OriginalType <> '') then
+    Exit(TLWPTLintPosition(Decl.CustomData).OriginalType);
   Result := Decl.Name;
 end;
 
@@ -542,14 +556,14 @@ begin
 end;
 
 type
-  TElementKind = record
+  TLWPTLintElementKind = record
     Element: TClass;
     Kind: string[16];
   end;
 
 const
   { Specific subclasses precede their bases, e.g. property before variable. }
-  StatementKinds: array[0..9] of TElementKind = (
+  StatementKinds: array[0..9] of TLWPTLintElementKind = (
     (Element: TPasImplIfElse; Kind: 'if'),
     (Element: TPasImplAssign; Kind: 'assign'),
     (Element: TPasImplForLoop; Kind: 'for'),
@@ -561,7 +575,7 @@ const
     (Element: TPasImplWithDo; Kind: 'with'),
     (Element: TPasImplBeginBlock; Kind: 'block')
   );
-  DeclarationKinds: array[0..10] of TElementKind = (
+  DeclarationKinds: array[0..10] of TLWPTLintElementKind = (
     (Element: TPasOperator; Kind: 'operator'),
     (Element: TPasFunction; Kind: 'function'),
     (Element: TPasConstructor; Kind: 'constructor'),
@@ -575,7 +589,7 @@ const
     (Element: TPasResultElement; Kind: 'result')
   );
 
-function ElementKind(const AElement: TPasElement; const AKinds: array of TElementKind;
+function ElementKind(const AElement: TPasElement; const AKinds: array of TLWPTLintElementKind;
   const AFallback: string): string;
 var
   I: Integer;
@@ -638,10 +652,10 @@ begin
   end;
 end;
 
-procedure TTree.Visit(AElement: TPasElement; AArgument: Pointer);
+procedure TLWPTLintTree.Visit(AElement: TPasElement; AArgument: Pointer);
 var
-  PosInfo: TPosition;
-  Source: TSource;
+  PosInfo: TLWPTLintPosition;
+  Source: TLWPTLintSource;
   Item: TLWPTLintItem;
   Index: Integer;
 begin
@@ -666,37 +680,41 @@ begin
   begin
     Item.Column := Source.Tokens[Index].Column;
     Item.Text := TLWPTLintItem(Source.Selected.Tokens[Index]).Text;
-    if ((AElement is TPrimitiveExpr) and (Source.Tokens[Index].Kind = ptString))
-      or ((Source.Tokens[Index].Text = 'operator') and SameText(Item.Name, '_perator')) then
+    if (AElement is TPrimitiveExpr) and (Source.Tokens[Index].Kind = ptString) then
       Item.Name := Item.Text;
+    if (Source.Tokens[Index].Text = 'operator') and SameText(Item.Name, '_perator') then
+    begin
+      Item.Name := Item.Text;
+      if Copy(Item.Name, 1, 1) = '&' then Delete(Item.Name, 1, 1);
+    end;
   end;
 end;
 
-procedure TTree.Connect;
+procedure TLWPTLintTree.Connect;
 var
   I: Integer;
-  Child: TPosition;
+  Child: TLWPTLintPosition;
 begin
   { The FCL visitor can emit the condition before its if statement. }
   for I := 0 to FPositions.Count - 1 do
   begin
-    Child := TPosition(FPositions[I]);
+    Child := TLWPTLintPosition(FPositions[I]);
     if (Child.Item <> nil) and (Child.Parent <> nil)
       and (Child.Parent.CustomData <> nil) then
-      Child.Item.Attach(TPosition(Child.Parent.CustomData).Item);
+      Child.Item.Attach(TLWPTLintPosition(Child.Parent.CustomData).Item);
   end;
 end;
 
-procedure TTree.Parse;
+procedure TLWPTLintTree.Parse;
 var
-  Scanner: TScanner;
+  Scanner: TLWPTLintScanner;
   Parser: TPasParser;
   Module: TPasModule;
   Path: string;
   Tail: TToken;
 begin
   Path := FSource.Info.RootRelativePath;
-  Scanner := TScanner.Create(FInputs);
+  Scanner := TLWPTLintScanner.Create(FInputs);
   Parser := nil;
   Module := nil;
   try
@@ -743,7 +761,7 @@ begin
   end;
 end;
 
-procedure CheckFragment(const ASource: TSource);
+procedure CheckFragment(const ASource: TLWPTLintSource);
 var
   Token: TLWPTPascalToken;
 begin
@@ -757,14 +775,14 @@ end;
 function BuildLintFiles(const AScope: TLWPTAnalysisScope;
   const ASelected: TLWPTAnalysisFileArray): TFPList;
 var
-  Inputs: TInputs;
-  Source: TSource;
+  Inputs: TLWPTLintInputs;
+  Source: TLWPTLintSource;
   Entry: TLWPTAnalysisFile;
-  Tree: TTree;
+  Tree: TLWPTLintTree;
 begin
-  if Length(ASelected) > LINT_MAX_FILES then
+  if Length(ASelected) > LintMaxFiles then
     raise ELWPTLintError.Create('lint file count budget exceeded');
-  Inputs := TInputs.Create(AScope);
+  Inputs := TLWPTLintInputs.Create(AScope);
   try
     Result := TFPList.Create;
     try
@@ -781,7 +799,7 @@ begin
       for Entry in ASelected do
         if not SameText(ExtractFileExt(Entry.RootRelativePath), '.inc') then
         begin
-          Tree := TTree.Create(Inputs, Inputs.Find(Entry.RootRelativePath));
+          Tree := TLWPTLintTree.Create(Inputs, Inputs.Find(Entry.RootRelativePath));
           try
             Tree.Parse;
           finally

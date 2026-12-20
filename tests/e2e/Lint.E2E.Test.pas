@@ -4,6 +4,10 @@ program Lint.E2E.Test;
 {$mode delphi}{$H+}
 
 uses
+  {$IFDEF MSWINDOWS}
+  Process,
+  Tests.ProcessSupport,
+  {$ENDIF}
   Classes,
   SysUtils,
 
@@ -20,7 +24,7 @@ const
     + 'begin for f in files do report(f, f.name) end;'#10'end.'#10;
 
 type
-  TLintE2E = class(TTestSuite)
+  TLWPTLintE2E = class(TTestSuite)
   private
     FRoot, FTool, FManifest, FRuleFile, FFile: string;
     procedure Configure(const APolicy: string);
@@ -33,6 +37,9 @@ type
     procedure SetupTests; override;
     procedure TestNoRules;
     procedure TestSelection;
+    procedure TestWorkspaceInventory;
+    procedure TestSelectorEncoding;
+    procedure TestEscapedNames;
     procedure TestPolicy;
     procedure TestAST;
     procedure TestDirectives;
@@ -45,7 +52,7 @@ type
     procedure TestFCLForms;
   end;
 
-procedure TLintE2E.Configure(const APolicy: string);
+procedure TLWPTLintE2E.Configure(const APolicy: string);
 begin
   WriteTextFile(FManifest, '[package]'#10'name = "root"'#10'version = "1.0.0"'#10
     + 'units = ["src"]'#10
@@ -57,7 +64,7 @@ begin
     + APolicy);
 end;
 
-procedure TLintE2E.Workspace(const AName, AConfig: string);
+procedure TLWPTLintE2E.Workspace(const AName, AConfig: string);
 var
   Dir: string;
 begin
@@ -67,7 +74,7 @@ begin
   WriteTextFile(Dir + '/src/Child.pp', 'unit Child; interface implementation end.');
 end;
 
-procedure TLintE2E.BeforeEach;
+procedure TLWPTLintE2E.BeforeEach;
 begin
   FTool := ChangeFileExt(ExtractFileName(LwptBinaryPath), '');
   FRoot := CreateScratchRoot('lint') + '/project';
@@ -79,7 +86,7 @@ begin
   Configure(TeamPolicy);
 end;
 
-function TLintE2E.Query(const AArgs: array of string; const ACode: Integer): string;
+function TLWPTLintE2E.Query(const AArgs: array of string; const ACode: Integer): string;
 var
   Run: TLwptResult;
 begin
@@ -90,7 +97,7 @@ begin
   Result := Run.Stdout;
 end;
 
-procedure TLintE2E.Failure(const AReason: string);
+procedure TLWPTLintE2E.Failure(const AReason: string);
 var
   Doc: TJSONData;
   MessageText: string;
@@ -105,7 +112,7 @@ begin
   end;
 end;
 
-procedure TLintE2E.TestNoRules;
+procedure TLWPTLintE2E.TestNoRules;
 var
   Doc: TJSONData;
 begin
@@ -126,7 +133,7 @@ begin
   Query(['lint', 'missing'], 1);
 end;
 
-procedure TLintE2E.TestSelection;
+procedure TLWPTLintE2E.TestSelection;
 var
   Doc: TJSONData;
   Text: string;
@@ -155,7 +162,108 @@ begin
   Query(['lint', '.' + FTool + '/modules/pkg/Toolkit.pas'], 1);
 end;
 
-procedure TLintE2E.TestPolicy;
+procedure TLWPTLintE2E.TestWorkspaceInventory;
+var
+  Text: string;
+begin
+  Workspace('first', '');
+  WriteTextFile(FRoot + '/members/first/src/vendor/Owned.pas', 'generated state');
+  Configure(TeamPolicy + '[' + FTool + ']'#10'modules-dir = "members/first/src/vendor"'#10);
+  Text := Query(['lint']);
+  Expect<Boolean>(Pos('2 files, 2 findings', Text) > 0).ToBe(True);
+  Query(['lint', 'members/first/src/vendor/Owned.pas'], 1);
+  if not DirectoryExists(FRoot + '/members/FIRST') then
+  begin
+    Workspace('FIRST', '');
+    WriteTextFile(FRoot + '/members/FIRST/' + ExtractFileName(FManifest),
+      '[package]'#10'name = "upper"'#10'version = "1.0.0"'#10'units = ["src"]'#10);
+    Text := Query(['lint']);
+    Expect<Boolean>(Pos('members/first/src/Child.pp', Text) > 0).ToBe(True);
+    Expect<Boolean>(Pos('members/FIRST/src/Child.pp', Text) > 0).ToBe(True);
+  end;
+end;
+
+procedure TLWPTLintE2E.TestSelectorEncoding;
+var
+  Text: string;
+  {$IFDEF MSWINDOWS}
+  Child: TProcess;
+  Bytes: RawByteString;
+  Stdout, Stderr: string;
+  {$ELSE}
+  Doc: TJSONData;
+  {$ENDIF}
+begin
+  WriteTextFile(FRoot + '/src/a.pas', 'unit A; interface implementation end.');
+  Text := Query(['lint', 'src/?.pas']);
+  Expect<Boolean>(Pos('src/a.pas', Text) > 0).ToBe(True);
+  {$IFDEF MSWINDOWS}
+  { A replacement question mark must never select the existing a.pas. }
+  Child := TProcess.Create(nil);
+  try
+    Child.CurrentDirectory := FRoot;
+    Child.Options := [poUsePipes];
+    Bytes := UTF8Encode('"' + UnicodeString(LwptBinaryPath)
+      + '" lint "src/' + WideChar($4F60) + '.pas"');
+    {$PUSH}
+    {$WARN SYMBOL_DEPRECATED OFF}
+    Child.CommandLine := Bytes;
+    {$POP}
+    ConfigureLwptChildEnvironment(Child, []);
+    ExecuteOwnedChild(Child);
+    Expect<Integer>(FinishChild(Child, Stdout, Stderr, 30000, 'wide selector')).ToBe(1);
+    Expect<Integer>(Pos('src/a.pas', Stdout)).ToBe(0);
+  finally
+    Child.Free;
+  end;
+  {$ELSE}
+  WriteTextFile(FRoot + '/src/a\b.pas', 'program Flat; begin end.');
+  WriteTextFile(FRoot + '/src/a/b.pas', 'program Nested; begin end.');
+  WriteTextFile(FRuleFile, Header + 'rule Paths info; begin for f in files do '
+    + 'for n in f.nodes do if n.kind = ''program'' then report(n, n.name) end; end.');
+  Text := Query(['lint']);
+  Expect<Boolean>(Pos('src/a\b.pas:1:9: info [Team.Paths] Flat', Text) > 0).ToBe(True);
+  Expect<Boolean>(Pos('src/a/b.pas:1:9: info [Team.Paths] Nested', Text) > 0).ToBe(True);
+  Text := Query(['lint', 'src/a\b.pas']);
+  Expect<Boolean>(Pos('Flat', Text) > 0).ToBe(True);
+  Expect<Integer>(Pos('Nested', Text)).ToBe(0);
+  Text := Query(['lint', '--json', 'src/'#$FF'.pas'], 1);
+  Expect<Integer>(Pos(#$FF, Text)).ToBe(0);
+  Doc := GetJSON(Text);
+  try
+    Expect<Boolean>(Pos('\xff', Doc.GetPath('diagnostics[0]').AsString) > 0).ToBe(True);
+  finally
+    Doc.Free;
+  end;
+  WriteTextFile(FRuleFile, Header + 'rule Bytes info; begin for f in files do '
+    + 'report(f, ''bad'#$FF''') end; end.');
+  Text := Query(['lint', '--json', 'src/Demo.pas']);
+  Expect<Integer>(Pos(#$FF, Text)).ToBe(0);
+  Doc := GetJSON(Text);
+  try
+    Expect<string>(Doc.GetPath('payload.findings[0].message').AsString).ToBe('bad\xff');
+  finally
+    Doc.Free;
+  end;
+  {$ENDIF}
+end;
+
+procedure TLWPTLintE2E.TestEscapedNames;
+var
+  I: Integer;
+  Text: string;
+begin
+  Text := 'program Demo; {$mode delphi} var &Operator, &begin: Integer; begin '#10;
+  for I := 1 to 220 do Text := Text + '&begin := 1;'#10;
+  WriteTextFile(FFile, Text + '&Operator := &begin; end.');
+  WriteTextFile(FRuleFile, Header + 'rule Names info; begin for f in files do '
+    + 'for n in f.nodes do if n.kind = ''variable'' then report(n, n.name) end; end.');
+  Text := Query(['lint']);
+  Expect<Boolean>(Pos('[Team.Names] Operator', Text) > 0).ToBe(True);
+  Expect<Boolean>(Pos('[Team.Names] begin', Text) > 0).ToBe(True);
+end;
+
+procedure TLWPTLintE2E.TestPolicy;
 var
   Doc: TJSONData;
   Findings: TJSONData;
@@ -190,7 +298,7 @@ begin
   Expect<Boolean>(Pos('error [Team.Names]', Query(['lint', 'members/added'], 1)) > 0).ToBe(True);
 end;
 
-procedure TLintE2E.TestAST;
+procedure TLWPTLintE2E.TestAST;
 var
   Doc, Findings: TJSONData;
   Text: string;
@@ -227,7 +335,7 @@ begin
     Query(['lint'], 1)) > 0).ToBe(True);
 end;
 
-procedure TLintE2E.TestDirectives;
+procedure TLWPTLintE2E.TestDirectives;
 var
   Text: string;
 begin
@@ -248,7 +356,7 @@ begin
   Query(['lint', 'src/Values.inc'], 1);
 end;
 
-procedure TLintE2E.TestAggregate;
+procedure TLWPTLintE2E.TestAggregate;
 var
   Text: string;
 begin
@@ -264,7 +372,7 @@ begin
   Expect<Boolean>(Pos('[Team.Names] Demo.pas', Query(['lint'])) > 0).ToBe(True);
 end;
 
-procedure TLintE2E.TestRecommended;
+procedure TLWPTLintE2E.TestRecommended;
 var
   Doc: TJSONData;
 begin
@@ -284,7 +392,7 @@ begin
   end;
 end;
 
-procedure TLintE2E.TestSyntax;
+procedure TLWPTLintE2E.TestSyntax;
 begin
   WriteTextFile(FFile, 'program Demo; begin if then end.');
   Failure('cannot construct Pascal AST');
@@ -299,7 +407,7 @@ begin
   Query(['lint'], 1);
 end;
 
-procedure TLintE2E.TestInvalidPolicy;
+procedure TLWPTLintE2E.TestInvalidPolicy;
 begin
   Configure('[lint]'#10'rulesets = [false]'#10);
   Query(['lint'], 1);
@@ -320,7 +428,7 @@ begin
   Failure('expected "then"');
 end;
 
-procedure TLintE2E.TestSandbox;
+procedure TLWPTLintE2E.TestSandbox;
 var
   Original: string;
 begin
@@ -346,7 +454,7 @@ begin
   Expect<Boolean>(DirectoryExists(FRoot + '/.' + FTool)).ToBe(False);
 end;
 
-procedure TLintE2E.TestBudget;
+procedure TLWPTLintE2E.TestBudget;
 var
   S: string;
   I: Integer;
@@ -367,7 +475,7 @@ begin
   Failure('allocation budget');
 end;
 
-procedure TLintE2E.TestFCLForms;
+procedure TLWPTLintE2E.TestFCLForms;
 var
   Text: string;
 begin
@@ -395,10 +503,13 @@ begin
   Expect<Boolean>(Pos('9 findings', Text) > 0).ToBe(True);
 end;
 
-procedure TLintE2E.SetupTests;
+procedure TLWPTLintE2E.SetupTests;
 begin
   Test('no implicit rules and versioned empty results', TestNoRules);
   Test('strict selectors narrow the effective analysis inventory', TestSelection);
+  Test('protect redirected storage across distinct member roots', TestWorkspaceInventory);
+  Test('selectors and findings retain native path identities and valid JSON', TestSelectorEncoding);
+  Test('escaped identifiers keep their spelling and do not increase nesting', TestEscapedNames);
   Test('root policy, local additions, severity overrides and opt-out', TestPolicy);
   Test('typed syntax, child relationships, positions and deterministic output', TestAST);
   Test('directives, tokens and includes retain source locations', TestDirectives);
@@ -417,7 +528,7 @@ begin
     WriteTextFile(GetEnvironmentVariable('LINT_COMPILER_MARKER'), 'unexpected invocation');
     Halt(2);
   end;
-  TestRunnerProgram.AddSuite(TLintE2E.Create('lint'));
+  TestRunnerProgram.AddSuite(TLWPTLintE2E.Create('lint'));
   TestRunnerProgram.Run;
   ExitCode := TestResultToExitCode;
 end.

@@ -2171,7 +2171,7 @@ begin
         Result.AnalysisExcludes);
     end;
 
-    ReadLintPolicy(TomlGet(Root, 'lint'), Result.Lint);
+    if AIsRoot then ReadLintPolicy(TomlGet(Root, 'lint'), Result.Lint);
     ReadAnalysisPolicy(TomlGet(Root, 'health'), 'health',
       alsRoutineCyclomatic, alsHotspotScore, Result.AnalysisPolicies[acHealth]);
     ReadAnalysisPolicy(TomlGet(Root, 'duplication'), 'duplication',

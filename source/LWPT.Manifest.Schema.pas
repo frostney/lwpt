@@ -316,7 +316,7 @@ const
       FirstField: msfAnalysisInclude; LastField: msfAnalysisExclude;
       Description: 'Shared Pascal analysis source scope.'),
     (Path: '[lint]'; TopLevelNames: 'lint'; Shape: 'table';
-      Scope: mscAllManifests;
+      Scope: mscRootOnly;
       InvalidPolicy: mipError; UnknownKeyPolicy: mukError;
       FirstField: msfLintRuleSets; LastField: msfLintSeverity;
       Description: 'Explicit interpreted lint rules and workspace policy.'),
@@ -619,15 +619,15 @@ const
       InvalidPolicy: mipError; NonEmpty: False;
       Description: 'Analysis-scope subtraction.'),
     (Name: 'rulesets'; ValueKind: mvkStringArray; Requirement: mrOptional;
-      DefaultValue: 'empty'; Scope: mscAllManifests;
+      DefaultValue: 'empty'; Scope: mscRootOnly;
       InvalidPolicy: mipError; NonEmpty: True;
       Description: 'Local ruleset paths or builtin:recommended. No implicit rules.'),
     (Name: 'inherit'; ValueKind: mvkBoolean; Requirement: mrOptional;
-      DefaultValue: 'true'; Scope: mscAllManifests;
+      DefaultValue: 'true'; Scope: mscRootOnly;
       InvalidPolicy: mipError; NonEmpty: False;
       Description: 'Apply root lint policy to this workspace.'),
     (Name: 'severity'; ValueKind: mvkTable; Requirement: mrOptional;
-      DefaultValue: 'empty'; Scope: mscAllManifests;
+      DefaultValue: 'empty'; Scope: mscRootOnly;
       InvalidPolicy: mipError; NonEmpty: False;
       Description: 'Map quoted ruleset.rule identifiers to info, warning, error or off.'),
     (Name: 'paths'; ValueKind: mvkTable; Requirement: mrOptional;
@@ -1039,6 +1039,10 @@ begin
   Node := ValidateSectionNode(ARoot, 'analysis', mssAnalysis, AIsRoot);
   ValidateTableFields(Node, mssAnalysis, 'analysis', AIsRoot);
   Node := ValidateSectionNode(ARoot, 'lint', mssLint, AIsRoot);
+  if TomlIsTable(Node) and (TomlGet(Node, 'command') <> nil) then
+    raise EManifestError.Create(
+      'section [lint] shadows the built-in subcommand. Rename the section to [lint-task] '
+      + 'and use [lint] for lint rules.');
   ValidateTableFields(Node, mssLint, 'lint', AIsRoot);
   Node := ValidateSectionNode(ARoot, 'health', mssHealth, AIsRoot);
   ValidateTableFields(Node, mssHealth, 'health', AIsRoot);

@@ -15,20 +15,20 @@ uses
   LWPT.Core;
 
 const
-  LINT_LANGUAGE_VERSION = 1;
-  LINT_AST_VERSION = 1;
-  LINT_REPORT_VERSION = 1;
-  LINT_MAX_FILES = 4096;
-  LINT_MAX_SOURCE_BYTES = 32 * 1024 * 1024;
-  LINT_MAX_FILE_BYTES = 2 * 1024 * 1024;
-  LINT_MAX_RULE_BYTES = 128 * 1024;
-  LINT_MAX_ITEMS = 3000000;
-  LINT_MAX_RULES = 128;
-  LINT_MAX_DEPTH = 64;
-  LINT_MAX_STEPS = 50000000;
-  LINT_MAX_STRING_BYTES = 65536;
-  LINT_MAX_ALLOCATION = 64 * 1024 * 1024;
-  LINT_MAX_FINDINGS = 1000;
+  LintLanguageVersion = 1;
+  LintASTVersion = 1;
+  LintReportVersion = 1;
+  LintMaxFiles = 4096;
+  LintMaxSourceBytes = 32 * 1024 * 1024;
+  LintMaxFileBytes = 2 * 1024 * 1024;
+  LintMaxRuleBytes = 128 * 1024;
+  LintMaxItems = 3000000;
+  LintMaxRules = 128;
+  LintMaxDepth = 64;
+  LintMaxSteps = 50000000;
+  LintMaxStringBytes = 65536;
+  LintMaxAllocation = 64 * 1024 * 1024;
+  LintMaxFindings = 1000;
 
 type
   ELWPTLintError = class(ELWPTError);
@@ -123,7 +123,8 @@ begin
   inherited Create;
   Source := ASource;
   Owner := Self;
-  Name := ExtractFileName(Source.ProjectRelativePath);
+  Name := Copy(Source.ProjectRelativePath,
+    LastDelimiter('/', Source.ProjectRelativePath) + 1, MaxInt);
   Category := 'file';
   Kind := 'file';
   Line := 1;

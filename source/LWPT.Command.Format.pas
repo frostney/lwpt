@@ -18,17 +18,8 @@ procedure ExpandFormatPattern(const APattern: string; AList: TStringList;
 implementation
 
 uses
-  {$IFDEF UNIX}
-  BaseUnix,
-  {$ENDIF}
-  {$IFDEF MSWINDOWS}
-  Windows,
-  {$ENDIF}
   SysUtils,
 
-  {$IFDEF MSWINDOWS}
-  LWPT.WatchState,
-  {$ENDIF}
   LWPT.BuildSession,
   LWPT.Core,
   LWPT.Formatter,
@@ -165,53 +156,6 @@ begin
 end;
 {$ENDIF}
 
-function FormatDirectory(const ADir: string): string;
-begin
-  Result := ADir;
-  if (Result <> '') and (Result[Length(Result)] <> PathDelim) then
-    Result := Result + PathDelim;
-end;
-
-{ FindFirst in FPC 3.2.2 drops the part of a Unix name before the last
-  backslash. Preserve raw names in the inventory used by selectors. }
-function FormatEntries(const ADir: string; const AFollowLinks: Boolean): TLWPTDirectoryEntries;
-{$IFDEF UNIX}
-var
-  Dir: pDir;
-  Entry: pDirent;
-  Name, Base: string;
-  Attr, Count: Integer;
-begin
-  if AFollowLinks then Exit(ListDirectoryEntries(ADir, '*', faAnyFile));
-  Result := nil;
-  Count := 0;
-  Dir := FpOpenDir(PChar(ADir));
-  if Dir = nil then Exit;
-  try
-    Base := FormatDirectory(ADir);
-    repeat
-      Entry := FpReadDir(Dir^);
-      if Entry = nil then Break;
-      Name := StrPas(PChar(@Entry^.d_name[0]));
-      if (Name = '.') or (Name = '..') then Continue;
-      Attr := FileGetAttr(Base + Name);
-      if Attr = -1 then Continue;
-      if Count >= Length(Result) then SetLength(Result, Count * 2 + 16);
-      Result[Count].Name := Name;
-      Result[Count].Attr := Attr;
-      Inc(Count);
-    until False;
-    SetLength(Result, Count);
-  finally
-    FpCloseDir(Dir^);
-  end;
-end;
-{$ELSE}
-begin
-  Result := ListDirectoryEntries(ADir, '*', faAnyFile);
-end;
-{$ENDIF}
-
 { Non-recursive walk for a unit root or manifest directory shorthand. }
 procedure CollectFormattableInDir(const ADir: string; AList: TStringList;
   const AFollowLinks: Boolean);
@@ -220,8 +164,8 @@ var
   Base: string;
 begin
   if not DirectoryExists(ADir) then Exit;
-  Base := FormatDirectory(ADir);
-  for Entry in FormatEntries(Base, AFollowLinks) do
+  Base := SourceDirectory(ADir);
+  for Entry in SourceEntries(Base, AFollowLinks) do
     if not IsHiddenName(Entry.Name) and ((Entry.Attr and faDirectory) = 0)
        and IsFormattableExt(Entry.Name) then
     begin
@@ -253,12 +197,12 @@ begin
   if Recursive then
     WalkSegments(ABase, ASegments, AIndex + 1, AList, AFollowLinks);
 
-  for Entry in FormatEntries(ABase, AFollowLinks) do
+  for Entry in SourceEntries(ABase, AFollowLinks) do
   begin
     { A leading dot opts into hidden entries for this segment only. }
     if IsHiddenName(Entry.Name) and not IsHiddenName(Seg) then Continue;
     if not Recursive and not MatchSegment(Seg, Entry.Name) then Continue;
-    EntryPath := FormatDirectory(ABase) + Entry.Name;
+    EntryPath := SourceDirectory(ABase) + Entry.Name;
     if (Entry.Attr and faDirectory) = 0 then
     begin
       if Last and not Recursive and IsFormattableExt(Entry.Name) then
@@ -332,8 +276,8 @@ begin
   end;
 end;
 
-function FormatProject(const AManifestPath: string; ACheckOnly: Boolean;
-  const ASelectors: TStrings): Integer;
+function FormatProject(const AManifestPath: string; const ASelectors: TStrings;
+  const ACheckOnly: Boolean): Integer;
 var
   Man : TManifest;
   Files, ExplicitIncludeSet, ExcludeSet, FinalFiles : TStringList;
@@ -557,53 +501,10 @@ end;
 
 function CmdFormat(const AManifestPath: string; ACheckOnly: Boolean;
   const ASelectors: TStrings): Integer;
-{$IFDEF MSWINDOWS}
-var
-  AnsiPage, FilePage, RTLPage: TSystemCodePage;
-  Manifest: UnicodeString;
-  NativeCommand: RawByteString;
-  Selectors: array of UnicodeString;
-  Choices: TStringList;
-  I: Integer;
 begin
   if (ASelectors = nil) or (ASelectors.Count = 0) then
-    Exit(FormatProject(AManifestPath, ACheckOnly, ASelectors));
-  { The registry obtains ParamStr from the ANSI command line. Never
-    interpret a replacement '?' as a wildcard, or a best-fit replacement
-    as a different literal filename. }
-  NativeCommand := Windows.GetCommandLineA;
-  SetCodePage(NativeCommand, Windows.GetACP, False);
-  if UnicodeString(NativeCommand) <> UnicodeString(Windows.GetCommandLineW) then
-    raise ELWPTError.Create('format selector cannot be represented by the current Windows code page');
-  { Keep discovery, comparison and file access in the same encoding.
-    A DBCS directory name can end in a backslash byte in the native
-    code page. Convert the caller's arguments before changing pages. }
-  Manifest := UnicodeString(AManifestPath);
-  SetLength(Selectors, ASelectors.Count);
-  for I := 0 to High(Selectors) do Selectors[I] := UnicodeString(ASelectors[I]);
-  Choices := TStringList.Create;
-  LockWatchEncoding;
-  AnsiPage := DefaultSystemCodePage;
-  FilePage := DefaultFileSystemCodePage;
-  RTLPage := DefaultRTLFileSystemCodePage;
-  try
-    SetMultiByteConversionCodePage(CP_UTF8);
-    SetMultiByteFileSystemCodePage(CP_UTF8);
-    SetMultiByteRTLFileSystemCodePage(CP_UTF8);
-    for I := 0 to High(Selectors) do Choices.Add(string(Selectors[I]));
-    Result := FormatProject(string(Manifest), ACheckOnly, Choices);
-  finally
-    SetMultiByteRTLFileSystemCodePage(RTLPage);
-    SetMultiByteFileSystemCodePage(FilePage);
-    SetMultiByteConversionCodePage(AnsiPage);
-    UnlockWatchEncoding;
-    Choices.Free;
-  end;
+    Exit(FormatProject(AManifestPath, ASelectors, ACheckOnly));
+  Result := RunWithSourceSelectors('format', AManifestPath, ASelectors, ACheckOnly, @FormatProject);
 end;
-{$ELSE}
-begin
-  Result := FormatProject(AManifestPath, ACheckOnly, ASelectors);
-end;
-{$ENDIF}
 
 end.

@@ -143,6 +143,9 @@ printf '%s\\n' "$file" > "$file"
                 self.assertEqual(args[1], f"-T{system}")
                 self.assertIn("-dPRODUCTION", args)
                 self.assertIn(f"-Fu{units}/rtl", args)
+                parser = self.prefix / "share/fpcsrc/packages/fcl-passrc/src"
+                self.assertIn(f"-Fu{parser}", args)
+                self.assertIn(f"-Fi{parser}", args)
                 self.assertEqual(args[-1], "source/lwpt.pas")
                 if system == "darwin":
                     self.assertIn(f"-Fl{sdk}/usr/lib", args)

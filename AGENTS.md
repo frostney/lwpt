@@ -307,7 +307,7 @@ Generated from the same immutable structural registry used by manifest validatio
 - `[analysis]` — table; all manifests; invalid values are errors; unknown keys are ignored. Shared Pascal analysis source scope.
   - `include`: array of strings; optional; default: `empty`; invalid values are errors. Analysis-scope additions.
   - `exclude`: array of strings; optional; default: `empty`; invalid values are errors. Analysis-scope subtraction.
-- `[lint]` — table; all manifests; invalid values are errors; unknown keys are errors. Explicit interpreted lint rules and workspace policy.
+- `[lint]` — table; root manifest only; invalid values are errors; unknown keys are errors. Explicit interpreted lint rules and workspace policy.
   - `rulesets`: array of strings; optional; default: `empty`; invalid values are errors. Local ruleset paths or builtin:recommended. No implicit rules.
   - `inherit`: boolean; optional; default: `true`; invalid values are errors. Apply root lint policy to this workspace.
   - `severity`: table; optional; default: `empty`; invalid values are errors. Map quoted ruleset.rule identifiers to info, warning, error or off.

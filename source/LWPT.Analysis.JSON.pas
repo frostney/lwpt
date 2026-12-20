@@ -308,13 +308,28 @@ end;
 
 function JSONString(const AValue: string): string;
 var
-  CharacterIndex: Integer;
+  CharacterIndex, Width: Integer;
   ValueByte: Byte;
 begin
   Result := '"';
-  for CharacterIndex := 1 to Length(AValue) do
+  CharacterIndex := 1;
+  while CharacterIndex <= Length(AValue) do
   begin
     ValueByte := Byte(AValue[CharacterIndex]);
+    if ValueByte >= $80 then
+    begin
+      { Unix filenames and source tokens may contain invalid UTF-8.
+        Render those bytes visibly, keeping valid Unicode unchanged. }
+      Width := UTF8CharacterLength(AValue, CharacterIndex);
+      if Width = 0 then
+      begin
+        Result := Result + '\\x' + LowerCase(IntToHex(ValueByte, 2));
+        Width := 1;
+      end
+      else Result := Result + Copy(AValue, CharacterIndex, Width);
+      Inc(CharacterIndex, Width);
+      Continue;
+    end;
     case AValue[CharacterIndex] of
       '"': Result := Result + '\"';
       '\': Result := Result + '\\';
@@ -329,6 +344,7 @@ begin
       else
         Result := Result + AValue[CharacterIndex];
     end;
+    Inc(CharacterIndex);
   end;
   Result := Result + '"';
 end;

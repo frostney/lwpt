@@ -74,18 +74,18 @@ const
      'files', 'nodes', 'tokens');
 
 type
-  TSlot = record
+  TLWPTLintSlot = record
     Name: string;
     ValueType: TLWPTLintType;
     ReadOnly: Boolean;
   end;
 
-  TParser = class
+  TLWPTLintParser = class
   private
     FName, FSource: string;
     FTokens: TLWPTPascalTokenArray;
     FIndex, FDepth, FCount: Integer;
-    FSlots: array[0..MaxSlots - 1] of TSlot;
+    FSlots: array[0..MaxSlots - 1] of TLWPTLintSlot;
     FRule: TLWPTLintRule;
     FSet: TLWPTLintRuleSet;
     procedure Fail(const AMessage: string);
@@ -94,10 +94,10 @@ type
     function Take(const AText: string): Boolean;
     procedure Require(const AText: string);
     function Identifier: string;
-    function NewTerm(AOp: TLWPTLintOp; AType: TLWPTLintType): TLWPTLintTerm;
-    procedure CheckType(const AValue: TLWPTLintTerm; AType: TLWPTLintType);
+    function NewTerm(const AOp: TLWPTLintOp; const AType: TLWPTLintType): TLWPTLintTerm;
+    procedure CheckType(const AValue: TLWPTLintTerm; const AType: TLWPTLintType);
     function FindSlot(const AName: string): Integer;
-    function DeclareSlot(const AName: string; AType: TLWPTLintType;
+    function DeclareSlot(const AName: string; const AType: TLWPTLintType;
       const AReadOnly: Boolean): Integer;
     function ReadProperty(const AValue: TLWPTLintTerm): TLWPTLintTerm;
     function ReadFunction(const AName: string): TLWPTLintTerm;
@@ -121,7 +121,7 @@ begin
   inherited Destroy;
 end;
 
-procedure TParser.Fail(const AMessage: string);
+procedure TLWPTLintParser.Fail(const AMessage: string);
 var
   I, Line, Column: Integer;
 begin
@@ -138,30 +138,30 @@ begin
   raise ELWPTLintError.CreateFmt('%s:%d:%d: %s', [FName, Line, Column, AMessage]);
 end;
 
-procedure TParser.Enter;
+procedure TLWPTLintParser.Enter;
 begin
   Inc(FDepth);
-  if FDepth > LINT_MAX_DEPTH then Fail('rule nesting budget exceeded');
+  if FDepth > LintMaxDepth then Fail('rule nesting budget exceeded');
 end;
 
-function TParser.Current: string;
+function TLWPTLintParser.Current: string;
 begin
   if FIndex >= Length(FTokens) then Exit('');
   Result := FTokens[FIndex].Text;
 end;
 
-function TParser.Take(const AText: string): Boolean;
+function TLWPTLintParser.Take(const AText: string): Boolean;
 begin
   Result := Current = AText;
   if Result then Inc(FIndex);
 end;
 
-procedure TParser.Require(const AText: string);
+procedure TLWPTLintParser.Require(const AText: string);
 begin
   if not Take(AText) then Fail('expected "' + AText + '"');
 end;
 
-function TParser.Identifier: string;
+function TLWPTLintParser.Identifier: string;
 var
   I: Integer;
 begin
@@ -175,7 +175,7 @@ begin
   Inc(FIndex);
 end;
 
-function TParser.NewTerm(AOp: TLWPTLintOp; AType: TLWPTLintType): TLWPTLintTerm;
+function TLWPTLintParser.NewTerm(const AOp: TLWPTLintOp; const AType: TLWPTLintType): TLWPTLintTerm;
 var
   I: Integer;
 begin
@@ -194,13 +194,13 @@ begin
   end;
 end;
 
-procedure TParser.CheckType(const AValue: TLWPTLintTerm; AType: TLWPTLintType);
+procedure TLWPTLintParser.CheckType(const AValue: TLWPTLintTerm; const AType: TLWPTLintType);
 begin
   if AValue.ValueType <> AType then
     Fail('expected ' + TypeNames[AType] + ', got ' + TypeNames[AValue.ValueType]);
 end;
 
-function TParser.FindSlot(const AName: string): Integer;
+function TLWPTLintParser.FindSlot(const AName: string): Integer;
 var
   I: Integer;
 begin
@@ -209,7 +209,7 @@ begin
   Result := -1;
 end;
 
-function TParser.DeclareSlot(const AName: string; AType: TLWPTLintType;
+function TLWPTLintParser.DeclareSlot(const AName: string; const AType: TLWPTLintType;
   const AReadOnly: Boolean): Integer;
 begin
   if FCount >= MaxSlots then Fail('variable budget exceeded');
@@ -226,12 +226,12 @@ begin
   if FCount > FRule.SlotCount then FRule.SlotCount := FCount;
 end;
 
-function TParser.ReadProperty(const AValue: TLWPTLintTerm): TLWPTLintTerm;
+function TLWPTLintParser.ReadProperty(const AValue: TLWPTLintTerm): TLWPTLintTerm;
 var
   Name: string;
   Value: TLWPTLintTerm;
 
-  procedure Select(AOp: TLWPTLintOp; AType: TLWPTLintType);
+  procedure Select(const AOp: TLWPTLintOp; const AType: TLWPTLintType);
   begin
     Value.Op := AOp;
     Value.ValueType := AType;
@@ -278,11 +278,11 @@ begin
   if Value.ValueType = ltVoid then
     Fail('unknown ' + TypeNames[AValue.ValueType] + ' property "' + Name + '"');
   Value.Depth := AValue.Depth + 1;
-  if Value.Depth > LINT_MAX_DEPTH then Fail('rule expression depth exceeded');
+  if Value.Depth > LintMaxDepth then Fail('rule expression depth exceeded');
   Result := Value;
 end;
 
-function TParser.ReadFunction(const AName: string): TLWPTLintTerm;
+function TLWPTLintParser.ReadFunction(const AName: string): TLWPTLintTerm;
 begin
   if AName = 'length' then Result := NewTerm(loLength, ltInteger)
   else if AName = 'lowercase' then Result := NewTerm(loLower, ltString)
@@ -314,7 +314,7 @@ begin
   Require(')');
 end;
 
-function TParser.Primary: TLWPTLintTerm;
+function TLWPTLintParser.Primary: TLWPTLintTerm;
 var
   Name, Value: string;
   Slot, I: Integer;
@@ -348,7 +348,7 @@ begin
     Value := Current;
     if Value[1] <> '''' then Fail('expected a single-quoted string');
     Result.Text := AnsiDequotedStr(Value, '''');
-    if Length(Result.Text) > LINT_MAX_STRING_BYTES then Fail('rule string budget exceeded');
+    if Length(Result.Text) > LintMaxStringBytes then Fail('rule string budget exceeded');
     Inc(FIndex);
   end
   else if FTokens[FIndex].Kind = ptNumber then
@@ -397,7 +397,7 @@ begin
   end;
 end;
 
-function TParser.Expression(const APrecedence: Integer): TLWPTLintTerm;
+function TLWPTLintParser.Expression(const APrecedence: Integer): TLWPTLintTerm;
 var
   Op: TLWPTLintOp;
   Level: Integer;
@@ -426,13 +426,13 @@ begin
       CheckType(Term.A, ltInteger);
     end;
     Term.Depth := Term.A.Depth + 1;
-    if Term.Depth > LINT_MAX_DEPTH then Fail('rule expression depth exceeded');
+    if Term.Depth > LintMaxDepth then Fail('rule expression depth exceeded');
     Result := Term;
   until False;
   Dec(FDepth);
 end;
 
-function TParser.Block: TLWPTLintTerm;
+function TLWPTLintParser.Block: TLWPTLintTerm;
 var
   Last, Item: TLWPTLintTerm;
 begin
@@ -453,7 +453,7 @@ begin
   end;
 end;
 
-function TParser.Statement: TLWPTLintTerm;
+function TLWPTLintParser.Statement: TLWPTLintTerm;
 var
   Name: string;
   ItemType: TLWPTLintType;
@@ -516,13 +516,13 @@ begin
   Dec(FDepth);
 end;
 
-procedure TParser.ReadRule;
+procedure TLWPTLintParser.ReadRule;
 var
   Name: string;
   Rule: TLWPTLintRule;
   ValueType: TLWPTLintType;
 begin
-  if Length(FSet.Rules) >= LINT_MAX_RULES then Fail('rule count budget exceeded');
+  if Length(FSet.Rules) >= LintMaxRules then Fail('rule count budget exceeded');
   FCount := 0;
   FRule := TLWPTLintRule.Create;
   FSet.FObjects.Add(FRule);
@@ -556,14 +556,14 @@ begin
   Require(';');
 end;
 
-procedure TParser.Parse;
+procedure TLWPTLintParser.Parse;
 begin
   Require('ruleset');
   FSet.Name := Identifier;
   Require('version');
-  if not Take(IntToStr(LINT_LANGUAGE_VERSION)) then Fail('unsupported lint language version');
+  if not Take(IntToStr(LintLanguageVersion)) then Fail('unsupported lint language version');
   Require('ast');
-  if not Take(IntToStr(LINT_AST_VERSION)) then Fail('unsupported lint AST version');
+  if not Take(IntToStr(LintASTVersion)) then Fail('unsupported lint AST version');
   Require(';');
   while Take('rule') do ReadRule;
   if Length(FSet.Rules) = 0 then Fail('expected at least one rule');
@@ -574,11 +574,11 @@ end;
 
 function ParseLintRules(const ASource, AName: string): TLWPTLintRuleSet;
 var
-  Parser: TParser;
+  Parser: TLWPTLintParser;
 begin
-  if Length(ASource) > LINT_MAX_RULE_BYTES then
+  if Length(ASource) > LintMaxRuleBytes then
     raise ELWPTLintError.Create(AName + ': ruleset byte budget exceeded');
-  Parser := TParser.Create;
+  Parser := TLWPTLintParser.Create;
   try
     Parser.FName := AName;
     Parser.FSource := ASource;

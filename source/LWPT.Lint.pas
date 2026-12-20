@@ -44,7 +44,7 @@ const
     + 'end.';
 
 type
-  TPolicy = class
+  TLWPTLintRulePolicy = class
   private
     FSets: TObjectList;
     FRules: array of TLWPTLintRule;
@@ -89,7 +89,7 @@ begin
   end;
 end;
 
-constructor TPolicy.Create(const AScope: TLWPTAnalysisScope;
+constructor TLWPTLintRulePolicy.Create(const AScope: TLWPTAnalysisScope;
   const ASelected: TLWPTAnalysisFileArray);
 var
   Entry: TLWPTAnalysisFile;
@@ -103,13 +103,13 @@ begin
   for I := 0 to High(FScope.Projects) do Apply(I);
 end;
 
-destructor TPolicy.Destroy;
+destructor TLWPTLintRulePolicy.Destroy;
 begin
   FSets.Free;
   inherited Destroy;
 end;
 
-procedure TPolicy.Add(const AProject: Integer; const AReference: string);
+procedure TLWPTLintRulePolicy.Add(const AProject: Integer; const AReference: string);
 var
   Project: TLWPTAnalysisProject;
   RuleSet: TLWPTLintRuleSet;
@@ -132,7 +132,7 @@ begin
         [BuiltinName, AReference]);
     Full := ResolveStoragePath(Project.Root, NativePath(AReference));
     LabelText := ProjectRelativePath(FScope.Root, Full);
-    Text := ReadLintInput(FScope.Root, Full, LabelText, LINT_MAX_RULE_BYTES);
+    Text := ReadLintInput(FScope.Root, Full, LabelText, LintMaxRuleBytes);
   end;
   RuleSet := ParseLintRules(Text, LabelText);
   FSets.Add(RuleSet);
@@ -140,7 +140,7 @@ begin
     if (FRules[I].Severity[AProject] <> '') and SameText(FRules[I].RuleSet, RuleSet.Name) then
       raise ELWPTLintError.CreateFmt('%s: duplicate ruleset "%s" for %s',
         [LabelText, RuleSet.Name, Project.RelativeRoot]);
-  if Length(FRules) + Length(RuleSet.Rules) > LINT_MAX_RULES then
+  if Length(FRules) + Length(RuleSet.Rules) > LintMaxRules then
     raise ELWPTLintError.Create('lint rule count budget exceeded');
   for Rule in RuleSet.Rules do
   begin
@@ -151,7 +151,7 @@ begin
   end;
 end;
 
-procedure TPolicy.Apply(const AProject: Integer);
+procedure TLWPTLintRulePolicy.Apply(const AProject: Integer);
 var
   Config: TLWPTLintPolicy;
   Rule: TLWPTLintRule;
@@ -180,7 +180,7 @@ begin
   end;
 end;
 
-function TPolicy.Enabled(const ARule: TLWPTLintRule): Boolean;
+function TLWPTLintRulePolicy.Enabled(const ARule: TLWPTLintRule): Boolean;
 var
   I: Integer;
 begin
@@ -189,7 +189,7 @@ begin
   Result := False;
 end;
 
-function TPolicy.Run(const ASelected: TLWPTAnalysisFileArray;
+function TLWPTLintRulePolicy.Run(const ASelected: TLWPTAnalysisFileArray;
   var AMetadata: TLWPTAnalysisMetadata): TLWPTLintReport;
 var
   Rule: TLWPTLintRule;
@@ -264,13 +264,13 @@ end;
 function AnalyzeLint(const AScope: TLWPTAnalysisScope; const ASelectors: TStrings;
   out AMetadata: TLWPTAnalysisMetadata): TLWPTLintReport;
 var
-  Policy: TPolicy;
+  Policy: TLWPTLintRulePolicy;
   Selected: TLWPTAnalysisScope;
 begin
   Selected := AScope;
   Selected.Files := SelectFiles(AScope, ASelectors);
-  AMetadata := AnalysisMetadataFromScope('lint', LINT_REPORT_VERSION, Selected);
-  Policy := TPolicy.Create(AScope, Selected.Files);
+  AMetadata := AnalysisMetadataFromScope('lint', LintReportVersion, Selected);
+  Policy := TLWPTLintRulePolicy.Create(AScope, Selected.Files);
   try
     Result := Policy.Run(Selected.Files, AMetadata);
   finally

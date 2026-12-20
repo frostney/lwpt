@@ -9,7 +9,20 @@ unit LWPT.SourceSelection;
 interface
 
 uses
-  Classes;
+  Classes,
+
+  LWPT.Core;
+
+function SourceDirectory(const ADir: string): string;
+function SourceEntries(const ADir: string; const AFollowLinks: Boolean): TLWPTDirectoryEntries;
+
+type
+  TLWPTSourceCommand = function(const AManifestPath: string;
+    const ASelectors: TStrings; const AFlag: Boolean): Integer;
+
+function RunWithSourceSelectors(const ACommand, AManifestPath: string;
+  const ASelectors: TStrings; const AFlag: Boolean;
+  const ARun: TLWPTSourceCommand): Integer;
 
 { Shared by selected source files and manifest-local lint inputs. }
 function IsLocalSource(const ARoot, AFile: string): Boolean;
@@ -25,9 +38,108 @@ uses
   {$IFDEF UNIX}
   BaseUnix,
   {$ENDIF}
-  SysUtils,
+  {$IFDEF MSWINDOWS}
+  Windows,
+  LWPT.WatchState,
+  {$ENDIF}
+  SysUtils;
 
-  LWPT.Core;
+function SourceDirectory(const ADir: string): string;
+begin
+  Result := ADir;
+  if (Result <> '') and (Result[Length(Result)] <> PathDelim) then
+    Result := Result + PathDelim;
+end;
+
+{ FindFirst in FPC 3.2.2 drops the part of a Unix name before the last
+  backslash. Preserve raw names in the inventory used by selectors. }
+function SourceEntries(const ADir: string; const AFollowLinks: Boolean): TLWPTDirectoryEntries;
+{$IFDEF UNIX}
+var
+  Dir: pDir;
+  Entry: pDirent;
+  Name, Base: string;
+  Attr, Count: Integer;
+begin
+  if AFollowLinks then Exit(ListDirectoryEntries(ADir, '*', faAnyFile));
+  Result := nil;
+  Count := 0;
+  Dir := FpOpenDir(PChar(ADir));
+  if Dir = nil then Exit;
+  try
+    Base := SourceDirectory(ADir);
+    repeat
+      Entry := FpReadDir(Dir^);
+      if Entry = nil then Break;
+      Name := StrPas(PChar(@Entry^.d_name[0]));
+      if (Name = '.') or (Name = '..') then Continue;
+      Attr := FileGetAttr(Base + Name);
+      if Attr = -1 then Continue;
+      if Count >= Length(Result) then SetLength(Result, Count * 2 + 16);
+      Result[Count].Name := Name;
+      Result[Count].Attr := Attr;
+      Inc(Count);
+    until False;
+    SetLength(Result, Count);
+  finally
+    FpCloseDir(Dir^);
+  end;
+end;
+{$ELSE}
+begin
+  Result := ListDirectoryEntries(ADir, '*', faAnyFile);
+end;
+{$ENDIF}
+
+function RunWithSourceSelectors(const ACommand, AManifestPath: string;
+  const ASelectors: TStrings; const AFlag: Boolean;
+  const ARun: TLWPTSourceCommand): Integer;
+{$IFDEF MSWINDOWS}
+var
+  AnsiPage, FilePage, RTLPage: TSystemCodePage;
+  Manifest: UnicodeString;
+  NativeCommand: RawByteString;
+  Selectors: array of UnicodeString;
+  Choices: TStringList;
+  I: Integer;
+begin
+  { The registry obtains ParamStr from the ANSI command line. Never
+    interpret a replacement '?' as a wildcard, or a best-fit replacement
+    as a different literal filename. }
+  NativeCommand := Windows.GetCommandLineA;
+  SetCodePage(NativeCommand, Windows.GetACP, False);
+  if UnicodeString(NativeCommand) <> UnicodeString(Windows.GetCommandLineW) then
+    raise ELWPTError.Create(ACommand + ' selector cannot be represented by the current Windows code page');
+  { Keep discovery, comparison and file access in the same encoding.
+    A DBCS directory name can end in a backslash byte in the native
+    code page. Convert the caller's arguments before changing pages. }
+  Manifest := UnicodeString(AManifestPath);
+  if ASelectors <> nil then SetLength(Selectors, ASelectors.Count);
+  for I := 0 to High(Selectors) do Selectors[I] := UnicodeString(ASelectors[I]);
+  Choices := TStringList.Create;
+  LockWatchEncoding;
+  AnsiPage := DefaultSystemCodePage;
+  FilePage := DefaultFileSystemCodePage;
+  RTLPage := DefaultRTLFileSystemCodePage;
+  try
+    SetMultiByteConversionCodePage(CP_UTF8);
+    SetMultiByteFileSystemCodePage(CP_UTF8);
+    SetMultiByteRTLFileSystemCodePage(CP_UTF8);
+    for I := 0 to High(Selectors) do Choices.Add(string(Selectors[I]));
+    Result := ARun(string(Manifest), Choices, AFlag);
+  finally
+    SetMultiByteRTLFileSystemCodePage(RTLPage);
+    SetMultiByteFileSystemCodePage(FilePage);
+    SetMultiByteConversionCodePage(AnsiPage);
+    UnlockWatchEncoding;
+    Choices.Free;
+  end;
+end;
+{$ELSE}
+begin
+  Result := ARun(AManifestPath, ASelectors, AFlag);
+end;
+{$ENDIF}
 
 function MatchBytes(const AName: string): string;
 {$IFDEF MSWINDOWS}

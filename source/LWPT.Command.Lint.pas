@@ -22,7 +22,8 @@ uses
   LWPT.Analysis.Scope,
   LWPT.Lint,
   LWPT.Lint.Model,
-  LWPT.OutputRenderer;
+  LWPT.OutputRenderer,
+  LWPT.SourceSelection;
 
 function LintJSON(const AReport: TLWPTLintReport): string;
 var
@@ -72,7 +73,7 @@ begin
     + CountLabel(AFileCount, 'file') + ', ' + CountLabel(Length(AReport.Findings), 'finding'));
 end;
 
-function CmdLint(const AManifestPath: string; const ASelectors: TStrings;
+function LintProject(const AManifestPath: string; const ASelectors: TStrings;
   const AJSON: Boolean): Integer;
 var
   Scope: TLWPTAnalysisScope;
@@ -89,7 +90,7 @@ begin
       if Metadata.CommandName = '' then
       begin
         Scope.Files := nil;
-        Metadata := AnalysisMetadataFromScope('lint', LINT_REPORT_VERSION, Scope);
+        Metadata := AnalysisMetadataFromScope('lint', LintReportVersion, Scope);
       end;
       Metadata.ThresholdOutcome := atoFailed;
       AddAnalysisDiagnostic(Metadata, E.Message);
@@ -100,6 +101,12 @@ begin
   if AJSON then WriteCommandResult(SerializeAnalysisEnvelope(Metadata, LintJSON(Report)))
   else PrintFindings(Report, Length(Metadata.Files));
   if Report.Failed then Result := 1 else Result := 0;
+end;
+
+function CmdLint(const AManifestPath: string; const ASelectors: TStrings;
+  const AJSON: Boolean): Integer;
+begin
+  Result := RunWithSourceSelectors('lint', AManifestPath, ASelectors, AJSON, @LintProject);
 end;
 
 end.
