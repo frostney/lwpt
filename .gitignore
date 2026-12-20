@@ -6,6 +6,7 @@ build/
 # lock. The committed state under .lwpt/modules/ and .lwpt/archives/ is
 # NOT gitignored (per ADR-0002 zero-install).
 .lwpt/tmp/
+.lwpt/edits/
 .lwpt/install.lock
 .lwpt/sessions/
 .lwpt/session-roots

@@ -14,7 +14,7 @@ const
 
 type
   TLWPTSelectionReason = (srDefault, srProtected, srAuthor,
-    srNotIncluded, srExcluded, srIncluded);
+    srNotIncluded, srExcluded, srIncluded, srPatch);
 
   TLWPTPackageFile = record
     Path, Pattern: string;
@@ -35,6 +35,8 @@ var
   LocalSnapshotCopiedTestHook: procedure(const ATarget: string);
 {$ENDIF}
 
+function PackageWouldSelect(const ASource, AFile: string;
+  const AIncludes, AExcludes: LWPT.Core.TStringArray): Boolean;
 procedure CopyPackageTree(const ASource, ATarget: string;
   const AIncludes, AExcludes: LWPT.Core.TStringArray;
   const APreview: PLWPTPackagePreview; const AName: string);
@@ -225,6 +227,29 @@ begin
   Result := SameText(ARelative, MANIFEST_FILE)
     or SameText(ARelative, PackageIgnoreFile) or Select(ARelative, '').Included;
   if not Result then FSkipped.Add(ARelative, '');
+end;
+
+{ Apply the same rules to a file about to be created inside a live
+  local package. Its inclusion would invalidate the install snapshot. }
+function PackageWouldSelect(const ASource, AFile: string;
+  const AIncludes, AExcludes: LWPT.Core.TStringArray): Boolean;
+var
+  Root, Path, Relative: string;
+  Filter: TLWPTPackageFilter;
+begin
+  Root := IncludeTrailingPathDelimiter(ResolvedOutputPath(ASource, 'local dependency'));
+  Path := ResolvedOutputPath(AFile, 'patch destination');
+  if not PathContains(Root, Path) then Exit(False);
+  Relative := Copy(Path, Length(Root) + 1, MaxInt);
+  {$IFDEF MSWINDOWS}
+  Relative := StringReplace(Relative, '\', '/', [rfReplaceAll]);
+  {$ENDIF}
+  Filter := TLWPTPackageFilter.Create(ASource, AIncludes, AExcludes);
+  try
+    Result := Filter.Select(Relative, Path).Included;
+  finally
+    Filter.Free;
+  end;
 end;
 
 procedure TLWPTPackageFilter.RecordChoice(const AFile: TLWPTPackageFile);

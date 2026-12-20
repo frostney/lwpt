@@ -136,6 +136,9 @@ type
       becomes IncludeGlobs = ["src/foo/**"] under the new design). }
     IncludeGlobs : TStringArray;
     ExcludeGlobs : TStringArray;
+    { Only a root declaration can supply a patch. Install snapshots its
+      contents once, independently of the source archive identity. }
+    PatchFile, PatchText, PatchHash: string;
     { skRegistry only (ADR-0051): the alias of `registry:<alias>/<name>`,
       and the origin identity of a dependency read from a signed record. }
     RegistryAlias : string;
@@ -1807,7 +1810,8 @@ begin
 end;
 
 procedure ReadDependencySection(const ANode: TTOMLNode;
-  const ASection: TLWPTDependencySection; var AManifest: TManifest);
+  const ASection: TLWPTDependencySection; var AManifest: TManifest;
+  const AIsRoot: Boolean);
 var
   Pair: TTOMLNodeMap.TKeyValuePair;
   Dep: TDependency;
@@ -1819,16 +1823,23 @@ begin
     Dep := Default(TDependency);
     Dep.Name := Pair.Key;
     Dep.DeclaredIn := ASection;
-    if ASection = dsDevDependencies then
-      for i := 0 to High(AManifest.Deps) do
-        if SameText(AManifest.Deps[i].Name, Pair.Key) then
+    for i := 0 to High(AManifest.Deps) do
+      if SameText(AManifest.Deps[i].Name, Pair.Key) then
+      begin
+        if ASection = dsDevDependencies then
           raise EManifestError.CreateFmt(
             'duplicate dependency "%s" in [dev-dependencies]. Use one declaration across both sections.',
             [Pair.Key]);
+        raise EManifestError.CreateFmt(
+          'ambiguous direct dependency "%s". Keep one declaration per package', [Pair.Key]);
+      end;
     if TomlIsString(Pair.Value) then
       ParseBareDepString(Pair.Value.ScalarText, AManifest.CustomSources, Dep)
     else if TomlIsTable(Pair.Value) then
+    begin
       ParseTableDep(Pair.Value, AManifest.CustomSources, Dep);
+      if AIsRoot then Dep.PatchFile := TomlStr(Pair.Value, 'patch', '');
+    end;
     i := Length(AManifest.Deps);
     SetLength(AManifest.Deps, i + 1);
     AManifest.Deps[i] := Dep;
@@ -2005,8 +2016,8 @@ begin
       source/repo/ref
       keys with source = "github|gitlab|...") is hard-errored with
       a migration hint. }
-    ReadDependencySection(TomlGet(Root, 'dependencies'), dsDependencies, Result);
-    ReadDependencySection(TomlGet(Root, 'dev-dependencies'), dsDevDependencies, Result);
+    ReadDependencySection(TomlGet(Root, 'dependencies'), dsDependencies, Result, AIsRoot);
+    ReadDependencySection(TomlGet(Root, 'dev-dependencies'), dsDevDependencies, Result, AIsRoot);
     { Root registry dependencies must name a declared registry now; members
       and packages are resolved through the root during installation. }
     if AIsRoot then

@@ -5807,6 +5807,20 @@ begin
   WriteBareFile(Backup + '.rollback', Marker);
   Expect<Boolean>(AtomicRestorePath(Backup, 'manifest')).ToBe(True);
   Expect<string>(ReadBareFile('manifest')).ToBe('initial');
+
+  WriteBareFile('incoming.tmp', 'publish');
+  Expect<Boolean>(AtomicRetainPath('new.patch', FScratch, 'patch',
+    Backup, Proposed)).ToBe(True);
+  Expect<Boolean>(AtomicMoveFileIfUnchanged('incoming.tmp', 'new.patch',
+    '', Changed, True)).ToBe(True);
+  WriteBareFile('new.patch', 'editor save');
+  Expect<Boolean>(AtomicRestorePath(Backup, 'new.patch')).ToBe(True);
+  Expect<string>(ReadBareFile('new.patch')).ToBe('editor save');
+  WriteBareFile('incoming.tmp', 'publish');
+  Expect<Boolean>(AtomicMoveFileIfUnchanged('incoming.tmp', 'new.patch',
+    '', Changed, True)).ToBe(False);
+  Expect<Boolean>(Changed).ToBe(True);
+  Expect<string>(ReadBareFile('new.patch')).ToBe('editor save');
 end;
 
 procedure TAtomicMoveBareDestination.TestMoveDirReplacesExistingBareDestination;

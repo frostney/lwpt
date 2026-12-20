@@ -32,6 +32,8 @@ procedure CheckManifestEdit(var AContext: TManifestContext; const ALines: TStrin
 procedure SetDependencyLine(ALines: TStringList; const AName, ABareSpec: string;
   out AReplaced: Boolean; const ASection: TLWPTDependencySection = dsDependencies;
   const APrevious: TLWPTDependencySection = dsUnspecified);
+function SetDependencyPatch(ALines: TStringList; const ADep: TDependency;
+  const APath: string): Boolean;
 function  SetDependencyVersionConstraint(ALines: TStringList;
   const AName, ANewConstraint: string;
   const ASection: TLWPTDependencySection = dsDependencies): Boolean;
@@ -158,6 +160,7 @@ begin
     Found := Edited.Deps[j];
     if (Found.DeclaredIn <> Expected.DeclaredIn)
        or (Found.SrcOriginal <> Expected.SrcOriginal)
+       or (Found.PatchFile <> Expected.PatchFile)
        or (Found.SrcLocator <> Expected.SrcLocator)
        or (Found.VersionKind <> Expected.VersionKind)
        or (Found.VersionSpec <> Expected.VersionSpec) then Refuse;
@@ -588,7 +591,7 @@ begin
   end;
 end;
 
-function ReplaceInlineTableVersion(const ALine, ANewConstraint: string;
+function ReplaceInlineTableValue(const ALine, AField, ANewValue: string;
   out ANewLine: string): Boolean;
 var
   Brace, CloseBrace, i, KeyStart, KeyEnd: Integer;
@@ -618,20 +621,47 @@ begin
     end;
     Inc(i);
     while (i < CloseBrace) and (ALine[i] in [' ', #9]) do Inc(i);
-    if SameText(Key, 'version') and (i < CloseBrace)
+    if (Key = AField) and (i < CloseBrace)
        and (ALine[i] in ['"', #39]) then
     begin
-      ANewLine := ReplaceQuotedValueAt(ALine, i, ANewConstraint);
+      ANewLine := ReplaceQuotedValueAt(ALine, i, ANewValue);
       Exit(True);
     end;
     SkipInlineTableValue(ALine, i, CloseBrace);
   end;
 
   ANewLine := TrimRight(Copy(ALine, 1, CloseBrace - 1));
-  if (ANewLine <> '') and (ANewLine[Length(ANewLine)] <> '{') then
+  if (ANewLine <> '') and not (ANewLine[Length(ANewLine)] in ['{', ',']) then
     ANewLine := ANewLine + ',';
-  ANewLine := ANewLine + ' version = "' + TomlEscape(ANewConstraint) + '" '
+  ANewLine := ANewLine + ' ' + AField + ' = "' + TomlEscape(ANewValue) + '" '
     + Copy(ALine, CloseBrace, MaxInt);
+  Result := True;
+end;
+
+function SetDependencyPatch(ALines: TStringList; const ADep: TDependency;
+  const APath: string): Boolean;
+var
+  First, Last, Idx, Eq: Integer;
+  Value, Line: string;
+begin
+  Result := False;
+  Idx := DependencyLine(ALines, ADep.Name, ADep.DeclaredIn, First, Last);
+  if Idx < 0 then Exit;
+  Eq := Pos('=', ALines[Idx]);
+  if Eq = 0 then Exit;
+  Value := Trim(Copy(ALines[Idx], Eq + 1, MaxInt));
+  if (Value <> '') and (Value[1] = '{') then
+  begin
+    if not ReplaceInlineTableValue(ALines[Idx], 'patch', APath, Line) then Exit;
+  end
+  else
+  begin
+    Line := Copy(ALines[Idx], 1, Eq) + ' { source = "' + TomlEscape(ADep.SrcOriginal) + '"';
+    if ADep.VersionSpec <> '' then
+      Line := Line + ', version = "' + TomlEscape(ADep.VersionSpec) + '"';
+    Line := Line + ', patch = "' + TomlEscape(APath) + '" }' + ValueTail(ALines[Idx], Eq);
+  end;
+  ALines[Idx] := Line;
   Result := True;
 end;
 
@@ -649,7 +679,7 @@ begin
   ValuePart := Trim(Copy(ALines[i], Eq + 1, MaxInt));
   if (ValuePart <> '') and (ValuePart[1] = '{') then
   begin
-    if not ReplaceInlineTableVersion(ALines[i], ANewConstraint, NewLine) then
+    if not ReplaceInlineTableValue(ALines[i], 'version', ANewConstraint, NewLine) then
       Exit;
   end
   else if not ReplaceBareSpecVersion(ALines[i], ANewConstraint, NewLine) then

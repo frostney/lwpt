@@ -24,7 +24,8 @@ type
     FOriginalDir, FScratch, FFixtureRoot, FCacheRoot: string;
     procedure WriteRoot(const ARoot, AName, ADependencies: string);
     procedure WriteRefs(const ARepository, AContent: string);
-    procedure WriteArchive(const AName, ACommit, AManifest: string);
+    procedure WriteArchive(const AName, ACommit, AManifest: string;
+      const AHeader: string = '');
     procedure PrepareOfflineSeed(const AScenario: string;
       out ARoot, ALockText: string);
     procedure AdvertiseShared(const AUpdate: Boolean; const ADependencies: string);
@@ -120,15 +121,19 @@ var Root, LockText, Combined: string; Run: TLwptResult;
 begin
   Root := FScratch + '/second-round';
   WriteRoot(Root, 'second-round',
-    'parent = "fixture/parent@>=1.0.0 <3.0.0"'#10
+    'parent = { source = "fixture/parent", version = ">=1.0.0 <3.0.0", patch = "fix.patch" }'#10
     + 'anchor = "fixture/anchor@1.0.0"'#10);
+  { Only the final selection has this line. The first candidate must
+    remain available for graph discovery even though the fix conflicts. }
+  WriteTextFile(Root + '/fix.patch', '--- a/source/parent.pas'#10'+++ b/source/parent.pas'#10
+    + '@@ -1,1 +1,1 @@'#10'-{ version one }'#10'+{ patched }'#10);
   WriteRefs('parent',
     'tag|v1.0.0|' + PARENT_V1_COMMIT + '|'#10
     + 'tag|v2.0.0|' + PARENT_V2_COMMIT + '|'#10);
   WriteRefs('anchor', 'tag|v1.0.0|' + ANCHOR_COMMIT + '|'#10);
   WriteArchive('parent', PARENT_V1_COMMIT,
     '[package]'#10 + 'name = "parent"'#10 + 'version = "1.0.0"'#10
-    + 'units = ["source"]'#10);
+    + 'units = ["source"]'#10, '{ version one }'#10);
   WriteArchive('parent', PARENT_V2_COMMIT,
     '[package]'#10 + 'name = "parent"'#10 + 'version = "2.0.0"'#10
     + 'units = ["source"]'#10);
@@ -144,6 +149,8 @@ begin
     WriteLn('--- second round ---'#10, Combined, '---');
   Expect<Integer>(Run.ExitCode).ToBe(0);
   Expect<Boolean>(Pos('resolver round 2', Combined) > 0).ToBe(True);
+  Expect<Boolean>(Pos('{ patched }',
+    ReadText(Root + '/' + MODULES_DIR + '/parent/source/parent.pas')) > 0).ToBe(True);
   LockText := ReadText(Root + '/lwpt.lock');
   Expect<Boolean>(Pos('resolvedRef = "v1.0.0"', LockText) > 0)
     .ToBe(True);
@@ -221,7 +228,7 @@ begin
 end;
 
 procedure TInstallGitGraph.WriteArchive(const AName, ACommit,
-  AManifest: string);
+  AManifest: string; const AHeader: string);
 var Entries: TByteArrays; UnitName, RootName, Path: string;
 begin
   RootName := AName + '-fixture';
@@ -231,7 +238,7 @@ begin
     BytesOf(AManifest));
   Entries[1] := MakeRegularFileEntry(
     RootName + '/source/' + UnitName + '.pas',
-    BytesOf('unit ' + UnitName + ';'#10 + 'interface'#10
+    BytesOf(AHeader + 'unit ' + UnitName + ';'#10 + 'interface'#10
       + 'implementation'#10 + 'end.'#10));
   Path := FFixtureRoot + '/archives/' + AName + '/' + ACommit + '.tar.gz';
   ForceDirectories(ExtractFileDir(Path));

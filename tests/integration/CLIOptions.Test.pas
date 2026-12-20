@@ -735,7 +735,7 @@ end;
 
 procedure TCLIOptionsE2E.TestSubcommandHelpSurface;
 const
-  Commands: array[0..16] of string = ('install', 'add', 'remove', 'outdated',
+  Commands: array[0..17] of string = ('install', 'add', 'patch', 'remove', 'outdated',
     'update', 'build', 'deps', 'affected', 'format', 'duplication', 'test', 'repair', 'init',
     'run', 'health', 'agents', 'registry');
 var

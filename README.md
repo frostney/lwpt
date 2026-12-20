@@ -9,6 +9,7 @@ the response file and your entry point. For the [starter](docs/user/consumer-gui
 lwpt init      start a project or adopt a manifest or program         [--adopt | --from <program>]
 lwpt install   resolve + fetch dependencies, write lwpt.lock + lwpt.cfg
 lwpt add       add a dependency and install it   [--name <name>] [--dev]
+lwpt patch     edit a dependency and capture a project-owned diff   <name> [--commit]
 lwpt remove    remove dependencies from lwpt.toml + prune their modules
 lwpt outdated  compare locked git-host deps to advertised tags   [--json]
 lwpt update    bump constraints + reinstall newer git-host deps   [name ...]
