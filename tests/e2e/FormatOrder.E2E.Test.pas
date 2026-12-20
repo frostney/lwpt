@@ -159,6 +159,10 @@ begin
   WriteTextFile(FManifest, ReadBinaryFile(FManifest)
     + '[workspaces]'#10'include = ["packages/*"]'#10
     + '[format]'#10'group-uses = true'#10'exclude = ["src/Alpha.pas"]'#10);
+  WriteTextFile(FRoot + '/packages/flat/' + ExtractFileName(FManifest),
+    '[package]'#10'name = "flat"'#10'version = "1.0.0"'#10);
+  WriteTextFile(FRoot + '/packages/flat/TypInfo.pas', 'unit TypInfo; interface implementation end.');
+  CheckFormatted('TypInfo, SysUtils, Zulu', '  SysUtils,'#10#10'  TypInfo,'#10#10'  Zulu');
   { Shadow real compiler units with files from a workspace, an installed
     dependency and the project. The selected program need not own them. }
   WriteTextFile(FRoot + '/packages/lib/' + ExtractFileName(FManifest),
@@ -189,6 +193,7 @@ begin
   Text := 'unit Demo;'#10'interface'#10'uses Zulu, { keep } SysUtils;'#10
     + 'implementation'#10'uses Zulu, {$IFDEF TEST}Classes,{$ENDIF} Alpha;'#10'end.'#10;
   WriteTextFile(FSource, Text);
+  Text := ReadBinaryFile(FSource);
   R := RunLwpt(['format'], FRoot);
   if R.ExitCode <> 0 then Fail(R.Stdout + R.Stderr);
   Expect<string>(ReadBinaryFile(FSource)).ToBe(Text);
@@ -218,6 +223,9 @@ begin
   CheckFormatted('Zulu, &Unit.Name, Alpha', '  Zulu,'#10'  &Unit.Name,'#10'  Alpha');
   Configure('true');
   CheckFormatted('Zulu, &Unit.Name, Alpha', '  Alpha,'#10'  &Unit.Name,'#10'  Zulu');
+  CheckFormatted('Zulu, &Unit '#12'. Name, Alpha', '  Alpha,'#10'  &Unit '#12'. Name,'#10'  Zulu');
+  CheckFormatted('Zulu, &Unit . Name in '#12'''src/Unit.Name.pas'', Alpha',
+    '  Alpha,'#10'  &Unit . Name in '#12'''src/Unit.Name.pas'','#10'  Zulu');
   Text := 'program demo;'#10'uses Zulu , { keep } Alpha ;'#10'begin end.'#10;
   WriteTextFile(FSource, Text);
   R := RunLwpt(['format', 'src/demo.pas'], FRoot);
@@ -232,7 +240,14 @@ var
   I: Integer;
 begin
   Root := GetEnvironmentVariable('ORIGIN_PROBE_ROOT');
+  if SameText(ExtractFileName(ParamStr(0)), ExpectedExe('profile')) then
+  begin
+    WriteTextFile(Root + '/profile-invoked', 'yes');
+    Halt(1);
+  end;
   Mode := GetEnvironmentVariable('ORIGIN_PROBE_MODE');
+  if (ParamStr(1) <> '-vt') or (ParamStr(4) <> '-Fu' + Root + PathDelim + 'relative')
+    or (ParamStr(5) <> '-Fi' + Root + PathDelim + 'relative') then Halt(2);
   Marker := Root + '/calls';
   WriteTextFile(Marker, Trim(ReadBinaryFile(Marker)) + 'x');
   if Mode = 'timeout' then Sleep(6500);
@@ -273,6 +288,7 @@ begin
   Put('z/library/Beta', Valid);
   Put('a/rtl/system', Valid);
   Put('a/rtl/Old', Valid);
+  MakeHardLink(ExpandFileName(ParamStr(0)), ExpectedExe(FRoot + '/profile'));
 end;
 
 const
@@ -283,21 +299,23 @@ procedure TFormatOrder.Probe(const AMode, AExpected, AInvocations: string);
 var
   R: TLwptResult;
   Env: TStringArray;
-  Root, Source, Expected, Second: string;
+  Root, Source, Expected, Second, Tool: string;
 begin
   Root := ExpandFileName(FRoot);
   WriteTextFile(FManifest, ReadBinaryFile(FManifest)
     + '[compiler]'#10'default = "project"'#10'[compiler.profiles.project]'#10
-    + 'driver = "fpc"'#10'command = "unavailable-profile-compiler"'#10);
+    + 'driver = "fpc"'#10'command = "./' + ExpectedExe('profile') + '"'#10);
   Source := 'program demo;'#10'uses Old, Broken, Beta, Zulu, Other, First, Future;'#10'begin end.'#10;
   Second := FRoot + '/src/second.pas';
   WriteTextFile(FSource, Source);
   WriteTextFile(Second, Source);
   WriteTextFile(FRoot + '/calls', '');
-  Env := TStringArray.Create(UpperCase(ChangeFileExt(ExtractFileName(LwptBinaryPath), ''))
-    + '_FPC=' + ExpandFileName(ParamStr(0)), 'ORIGIN_PROBE_ROOT=' + Root, 'ORIGIN_PROBE_MODE=' + AMode);
+  Tool := UpperCase(ChangeFileExt(ExtractFileName(LwptBinaryPath), ''));
+  Env := TStringArray.Create(Tool + '_FPC=' + ExpandFileName(ParamStr(0)),
+    Tool + '_FPC_UNIT_PATHS=relative', 'ORIGIN_PROBE_ROOT=' + Root, 'ORIGIN_PROBE_MODE=' + AMode);
   R := RunLwpt(['format'], FRoot, Env);
   if R.ExitCode <> 0 then Fail(R.Stdout + R.Stderr);
+  Expect<Boolean>(FileExists(FRoot + '/profile-invoked')).ToBe(False);
   Expect<string>(Trim(ReadBinaryFile(FRoot + '/calls'))).ToBe(AInvocations);
   if AExpected = '' then Expected := Source
   else Expected := 'program demo;'#10'uses'#10 + AExpected + ';'#10'begin end.'#10;
@@ -331,6 +349,19 @@ var
   I: Integer;
 begin
   PrepareProbe;
+  if not FileExists(FRoot + '/z/rtl/first.ppu') then
+  begin
+    { Both creation orders must keep a case-ambiguous runtime unit with
+      the library, even when only one spelling has readable imports. }
+    WriteTextFile(FRoot + '/z/rtl/first.ppu', 'unreadable');
+    Configure('true');
+    Probe('ordinary', MetadataAbsent, 'x');
+    Expect<Boolean>(RenameFile(FRoot + '/z/rtl/First.ppu', FRoot + '/save')).ToBe(True);
+    Expect<Boolean>(RenameFile(FRoot + '/save', FRoot + '/z/rtl/First.ppu')).ToBe(True);
+    Configure('true');
+    Probe('ordinary', MetadataAbsent, 'x');
+    Expect<Boolean>(DeleteFile(FRoot + '/z/rtl/first.ppu')).ToBe(True);
+  end;
   for I := 1 to 4 do
     CreateSparseFile(FRoot + '/z/rtl/Large' + IntToStr(I) + '.ppu', 16 * 1024 * 1024);
   Configure('true');
@@ -357,7 +388,7 @@ begin
 end;
 
 begin
-  if (ParamStr(1) = '-vt') and (GetEnvironmentVariable('ORIGIN_PROBE_ROOT') <> '') then ReportPaths;
+  if GetEnvironmentVariable('ORIGIN_PROBE_ROOT') <> '' then ReportPaths;
   TestRunnerProgram.AddSuite(TFormatOrder.Create('uses order'));
   TestRunnerProgram.Run;
   ExitCode := TestResultToExitCode;

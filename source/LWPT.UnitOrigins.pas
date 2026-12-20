@@ -70,13 +70,13 @@ begin
   else
   begin
     Dec(Last);
-    while (Last > 0) and (AEntry[Last] in [' ', #9]) do Dec(Last);
+    while (Last > 0) and (AEntry[Last] in [' ', #9, #12]) do Dec(Last);
     Dec(Last, Length('in'));
   end;
   SetLength(Result, Length(AEntry));
   N := 0;
   for I := 1 to Last do
-    if not (AEntry[I] in ['&', ' ', #9]) then
+    if not (AEntry[I] in ['&', ' ', #9, #12]) then
     begin
       Inc(N);
       Result[N] := AEntry[I];
@@ -137,8 +137,11 @@ begin
     IndexUnits(Full, FProject, False);
   end;
   for Member in AManifest.Workspaces do
-    for Dir in Member.Units do
-      IndexUnits(ResolveStoragePath(Member.Path, Dir), FPackages, False);
+    if Length(Member.Units) = 0 then
+      IndexUnits(Member.Path, FPackages, False)
+    else
+      for Dir in Member.Units do
+        IndexUnits(ResolveStoragePath(Member.Path, Dir), FPackages, False);
 
   { Use the installed -Fu directories, including transitive packages. Avoid
     treating an arbitrary additional search path as a project unit root. }
@@ -179,6 +182,7 @@ var
   Runner: TLWPTDuplexProcessRunner;
   Options: TLWPTProcessRunOptions;
   Lines: TStringList;
+  I, FirstPath: Integer;
 begin
   Exe := FPCExecutable;
   if ExtractFileDir(Exe) = '' then
@@ -193,7 +197,13 @@ begin
     P.Parameters.Add('-vt');
     P.Parameters.Add('-s');
     P.Parameters.Add('-Cn');
+    { The probe runs in an empty directory. Preserve the caller's base
+      directory for relative -Fu and -Fi environment entries. }
+    FirstPath := P.Parameters.Count;
     AddEnvUnitPathParameters(P.Parameters);
+    for I := FirstPath to P.Parameters.Count - 1 do
+      P.Parameters[I] := Copy(P.Parameters[I], 1, 3)
+        + ExpandFileName(Copy(P.Parameters[I], 4, MaxInt));
     P.Parameters.Add('absent.pas');
     Runner := TLWPTDuplexProcessRunner.Create(P);
     try
@@ -314,29 +324,40 @@ procedure TLWPTUnitOrigins.ReadRuntime(const ADirectory: string);
 var
   Entry: TLWPTDirectoryEntry;
   Name, Used: string;
-  Names: TStringList;
+  Names, Files: TStringList;
   Budget: Int64;
   I, Previous: Integer;
 begin
   { Platform support and high-level RTL units share a directory. Find
     the largest closed set below SysUtils, including cycles. }
   Budget := MaxRuntimeBytes;
-  for Entry in ListDirectoryEntries(ADirectory, '*', faAnyFile) do
-  begin
-    if ((Entry.Attr and faDirectory) <> 0)
-       or not SameText(ExtractFileExt(Entry.Name), CompiledUnitExtension) then Continue;
-    Name := ChangeFileExt(Entry.Name, '');
-    if SameText(Name, 'SysUtils') or (FPlatform.IndexOf(Name) >= 0) then Continue;
-    Names := TStringList.Create;
-    try
-      if RuntimeImports(IncludeTrailingPathDelimiter(ADirectory) + Entry.Name, Names, Budget) then
-      begin
-        FPlatform.AddObject(Name, Names);
-        Names := nil;
+  Files := NewSet;
+  try
+    Files.Duplicates := dupAccept;
+    for Entry in ListDirectoryEntries(ADirectory, '*', faAnyFile) do
+      if ((Entry.Attr and faDirectory) = 0)
+         and SameText(ExtractFileExt(Entry.Name), CompiledUnitExtension) then
+        Files.Add(Entry.Name);
+    for I := 0 to Files.Count - 1 do
+    begin
+      { Ambiguous spellings stay in the library group. }
+      if ((I > 0) and SameText(Files[I - 1], Files[I]))
+         or ((I + 1 < Files.Count) and SameText(Files[I + 1], Files[I])) then Continue;
+      Name := ChangeFileExt(Files[I], '');
+      if SameText(Name, 'SysUtils') then Continue;
+      Names := TStringList.Create;
+      try
+        if RuntimeImports(IncludeTrailingPathDelimiter(ADirectory) + Files[I], Names, Budget) then
+        begin
+          FPlatform.AddObject(Name, Names);
+          Names := nil;
+        end;
+      finally
+        Names.Free;
       end;
-    finally
-      Names.Free;
     end;
+  finally
+    Files.Free;
   end;
   repeat
     Previous := FPlatform.Count;

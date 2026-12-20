@@ -63,7 +63,7 @@ order. A comment or compiler directive inside a clause pins the whole clause.
 
 | Desired result | `group-uses` | `sort-uses` |
 | --- | --- | --- |
-| Preserve the clause | omit both | omit both |
+| Keep grouping and order | omit both | omit both |
 | Group and alphabetise within groups | `true` | omit or `true` |
 | Group and keep author order within each group | `true` | `false` |
 | Alphabetise without grouping | `false` | `true` |
