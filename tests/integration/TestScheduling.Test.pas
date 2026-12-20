@@ -1191,54 +1191,73 @@ begin
   Producer := Group.Acquire(Required);
   if not Producer then Exit;
   try
-    for Name in Required do Group.Available.Add(Name);
+    for Name in Required do Group.AddReadyForTesting(Name);
   finally
     Group.Release;
   end;
 end;
 
 procedure TTestScheduling.TestUnitHandoff;
-var
-  Group: TLWPTUnitGroup;
-  Workers: array[0..2] of TUnitWorker;
-  I: Integer;
-  Started: QWord;
-begin
-  Group := TLWPTUnitGroup.Create;
-  for I := 0 to High(Workers) do Workers[I] := nil;
-  try
-    Expect<Boolean>(Group.Acquire(['Common'])).ToBe(True);
+
+  procedure CheckHandoff(const AStopSharing: Boolean);
+  var
+    Group: TLWPTUnitGroup;
+    Workers: array[0..2] of TUnitWorker;
+    I: Integer;
+    Started: QWord;
+  begin
+    Group := TLWPTUnitGroup.Create;
+    for I := 0 to High(Workers) do Workers[I] := nil;
     try
-      for I := 0 to High(Workers) do
-      begin
-        Workers[I] := TUnitWorker.Create(True);
-        Workers[I].Group := Group;
-        case I of
-          0: Workers[I].Required := ['Common', 'Bridge'];
-          1: Workers[I].Required := ['Common', 'Extra'];
-          2: Workers[I].Required := ['Common', 'Bridge', 'Leaf'];
+      Expect<Boolean>(Group.Acquire(['Common'])).ToBe(True);
+      try
+        for I := 0 to High(Workers) do
+        begin
+          Workers[I] := TUnitWorker.Create(True);
+          Workers[I].Group := Group;
+          case I of
+            0: Workers[I].Required := ['Common', 'Bridge'];
+            1: Workers[I].Required := ['Common', 'Extra'];
+            2: Workers[I].Required := ['Common', 'Bridge', 'Leaf'];
+          end;
+          Workers[I].Start;
         end;
-        Workers[I].Start;
+        Started := GetTickCount64;
+        while (Group.WaitingForTesting < Length(Workers))
+          and (GetTickCount64 - Started < 10000) do Sleep(1);
+        Expect<Integer>(Group.WaitingForTesting).ToBe(Length(Workers));
+        Group.AddReadyForTesting('Common');
+      finally
+        Group.Release(AStopSharing);
       end;
       Started := GetTickCount64;
-      while (Group.WaitingForTesting < Length(Workers))
-        and (GetTickCount64 - Started < 10000) do Sleep(1);
-      Expect<Integer>(Group.WaitingForTesting).ToBe(Length(Workers));
-      Group.Available.Add('Common');
+      for I := 0 to High(Workers) do
+      begin
+        while not Workers[I].Finished and (GetTickCount64 - Started < 10000) do Sleep(1);
+        if not Workers[I].Finished then
+        begin
+          { Free would wait indefinitely on the broken handoff. }
+          WriteLn(StdErr, 'Timed out waiting for unit handoff to worker ', I);
+          Halt(1);
+        end;
+        Workers[I].WaitFor;
+      end;
+      for I := 0 to High(Workers) do
+      begin
+        Expect<Boolean>(Workers[I].FatalException = nil).ToBe(True);
+        Expect<Boolean>(Workers[I].Producer).ToBe((I = 2) and not AStopSharing);
+      end;
+      if AStopSharing then Expect<Boolean>(Group.Acquire(['Later'])).ToBe(False);
+      Expect<Integer>(Group.WaitingForTesting).ToBe(0);
     finally
-      Group.Release;
+      for I := 0 to High(Workers) do Workers[I].Free;
+      Group.Free;
     end;
-    for I := 0 to High(Workers) do
-    begin
-      Workers[I].WaitFor;
-      Expect<Boolean>(Workers[I].FatalException = nil).ToBe(True);
-      Expect<Boolean>(Workers[I].Producer).ToBe(I = 2);
-    end;
-    Expect<Integer>(Group.WaitingForTesting).ToBe(0);
-  finally
-    for I := 0 to High(Workers) do Workers[I].Free;
-    Group.Free;
   end;
+
+begin
+  CheckHandoff(False);
+  CheckHandoff(True);
 end;
 
 procedure TTestScheduling.TestHeartbeatShutdown;
@@ -3364,7 +3383,7 @@ begin
     TestPreparedCacheFailureReportsSourceDecisions);
   Test('--jobs=1 runs in source order', TestJobsOneRunsInSourceOrder);
   Test('one producer covers shared units while independent compiles proceed', TestUnitCompiles);
-  Test('waiting compilers hand the shared units to one producer', TestUnitHandoff);
+  Test('waiting compilers hand off once or run privately after a refused store', TestUnitHandoff);
   Test('shutdown wakes a heartbeat before its long interval expires', TestHeartbeatShutdown);
   Test('priority changes claims and keeps results sorted and complete', TestPriorityOrder);
   Test('a positive bail threshold keeps the original queue', TestPriorityBail);

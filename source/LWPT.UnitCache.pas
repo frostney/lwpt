@@ -26,22 +26,24 @@ type
 
   TLWPTUnitCandidate = record
     Fingerprint, Bundle: string;
+    CheckedExisting: Boolean;
   end;
 
   TLWPTUnitGroup = class
   private
     FLock: TRTLCriticalSection;
     FPending: TList;
-    FBusy: Boolean; { Access only under FLock. }
+    FAvailable: TStringList;
+    FBusy, FPrivateOnly: Boolean; { Access only under FLock. }
     function Covers(const ARequired: TStringArray): Boolean;
   public
-    Available: TStringList;
     constructor Create;
     destructor Destroy; override;
     function Acquire(const ARequired: TStringArray): Boolean;
-    procedure Release;
+    procedure Release(const AStopSharing: Boolean = False);
     {$IFDEF INSTALL_TESTING}
     function WaitingForTesting: Integer;
+    procedure AddReadyForTesting(const AName: string);
     {$ENDIF}
   end;
 
@@ -69,7 +71,7 @@ type
     FRestored: Integer;
     function RememberSource(const AFile: string): string;
     function Source(const AUnit: string): string;
-    procedure ReleaseGroup;
+    procedure ReleaseGroup(const AStopSharing: Boolean = False);
     function Current(const AFile: string): string;
     procedure ObserveFile(const AFile: string; const AMayBeMissing: Boolean = False);
     function TraceLine(const ALine: string): Boolean;
@@ -129,21 +131,26 @@ begin
   inherited Create;
   InitCriticalSection(FLock);
   FPending := TList.Create;
-  Available := TStringList.Create;
-  Available.CaseSensitive := True;
-  Available.Sorted := True;
-  Available.Duplicates := dupIgnore;
+  FAvailable := TStringList.Create;
+  FAvailable.CaseSensitive := True;
+  FAvailable.Sorted := True;
+  FAvailable.Duplicates := dupIgnore;
 end;
 
 destructor TLWPTUnitGroup.Destroy;
 begin
-  Available.Free;
+  FAvailable.Free;
   FPending.Free;
   DoneCriticalSection(FLock);
   inherited Destroy;
 end;
 
 {$IFDEF INSTALL_TESTING}
+procedure TLWPTUnitGroup.AddReadyForTesting(const AName: string);
+begin
+  FAvailable.Add(AName);
+end;
+
 function TLWPTUnitGroup.WaitingForTesting: Integer;
 begin
   EnterCriticalSection(FLock);
@@ -159,14 +166,14 @@ function TLWPTUnitGroup.Covers(const ARequired: TStringArray): Boolean;
 var
   Entry: string;
 begin
-  if (Length(ARequired) = 0) or (Available.Count = 0) then Exit(False);
+  if (Length(ARequired) = 0) or (FAvailable.Count = 0) then Exit(False);
   for Entry in ARequired do
-    if Available.IndexOf(Entry) < 0 then Exit(False);
+    if FAvailable.IndexOf(Entry) < 0 then Exit(False);
   Result := True;
 end;
 
 { The first producer starts immediately. Only that worker updates
-  Available until it hands the group back. The lock protects the queue
+  FAvailable until it hands the group back. The lock protects the queue
   without spanning a compiler process. }
 function TLWPTUnitGroup.Acquire(const ARequired: TStringArray): Boolean;
 var
@@ -176,6 +183,7 @@ begin
   try
     EnterCriticalSection(FLock);
     try
+      if FPrivateOnly then Exit(False);
       if not FBusy then
       begin
         FBusy := not Covers(ARequired);
@@ -242,7 +250,7 @@ begin
   end;
 end;
 
-procedure TLWPTUnitGroup.Release;
+procedure TLWPTUnitGroup.Release(const AStopSharing: Boolean);
 var
   Required: array of TStringArray;
   Turns: TLWPTUnitTurns;
@@ -252,10 +260,25 @@ begin
   EnterCriticalSection(FLock);
   try
     FBusy := False;
+    if AStopSharing then
+    begin
+      { The store refused the set. Queuing other producers would only
+        serialize their compiles behind a publication they cannot use. }
+      FPrivateOnly := True;
+      FAvailable.Clear;
+    end;
     if FPending.Count = 0 then Exit;
-    SetLength(Required, FPending.Count);
-    for I := 0 to FPending.Count - 1 do Required[I] := TLWPTUnitWaiter(FPending[I]).Required;
-    Turns := PlanUnitCompiles(Available, Required);
+    if FPrivateOnly then
+    begin
+      SetLength(Turns, FPending.Count);
+      for I := 0 to High(Turns) do Turns[I] := utPrivate;
+    end
+    else
+    begin
+      SetLength(Required, FPending.Count);
+      for I := 0 to FPending.Count - 1 do Required[I] := TLWPTUnitWaiter(FPending[I]).Required;
+      Turns := PlanUnitCompiles(FAvailable, Required);
+    end;
     for I := FPending.Count - 1 downto 0 do
     begin
       if Turns[I] = utWait then Continue;
@@ -300,10 +323,10 @@ begin
   end;
 end;
 
-procedure TLWPTUnitRun.ReleaseGroup;
+procedure TLWPTUnitRun.ReleaseGroup(const AStopSharing: Boolean);
 begin
   if FGroup = nil then Exit;
-  FGroup.Release;
+  FGroup.Release(AStopSharing);
   FGroup := nil;
 end;
 
@@ -501,10 +524,10 @@ begin
   if FGroup = nil then Exit;
   { A retained PPU may be stale after an interface change. Only its
     first actual consumer can promote it to a checked unit. }
-  if FChanged then FGroup.Available.Clear;
+  if FChanged then FGroup.FAvailable.Clear;
   for I := 0 to FNames.Count - 1 do
     if FLoaded.IndexOf(FNames[I]) >= 0 then
-      FGroup.Available.Add(FInputs.Sources[PtrInt(FNames.Objects[I])]);
+      FGroup.FAvailable.Add(FInputs.Sources[PtrInt(FNames.Objects[I])]);
 end;
 
 function TLWPTUnitRun.RequiredSources: TStringArray;
@@ -792,7 +815,7 @@ begin
   if (FCompiled.Count = 0) and not FChanged then
   begin
     { No additions to publish. FPC checked the existing stored set. }
-    Ready;
+    Result.CheckedExisting := True;
     Exit;
   end;
   Index := TStringList.Create;
@@ -847,11 +870,16 @@ var
 begin
   if FGroup = nil then Exit;
   Units := Candidate;
+  if Units.CheckedExisting then
+  begin
+    Ready;
+    Exit;
+  end;
   if Units.Fingerprint = '' then Exit;
   if StoreUnitCandidate(ACache, Units) then Ready
   else
   begin
-    FGroup.Available.Clear;
+    ReleaseGroup(True);
     AOutput := AOutput + 'unit cache: store skipped' + LineEnding;
   end;
 end;

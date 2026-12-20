@@ -176,12 +176,13 @@ type
       out AStats: TReadStats): TChildren;
     procedure ExpectSucceeded(const AChildren: TChildren);
     procedure FreeChildren(var AChildren: TChildren);
-    function RunStamp(const ADirectory: string): TChild;
+    function RunStamp(const ADirectory: string; const AOverride: string = ''): TChild;
   protected
     procedure BeforeAll; override;
     procedure AfterAll; override;
   public
     procedure SetupTests; override;
+    procedure TestTagOverride;
     procedure TestConcurrentRunsPublishCompleteText;
     procedure TestCurrentTextIsLeftUntouched;
     procedure TestConcurrentBuildsSmoke;
@@ -201,9 +202,8 @@ function CSetProcessGroup(const APID,
   {$ENDIF}
 {$ENDIF}
 
-function VersionOverrideCleared: string;
+function VersionOverridePrefix: string;
 begin
-  { The release-tag override would change the expected text. }
   Result := PROJECT_NAME + '_VERSION_OVERRIDE=';
 end;
 
@@ -586,7 +586,7 @@ begin
       Result[Index] := TChild.Create(ExpandFileName(ParamStr(0)), FTarget,
         [GATE_ARGUMENT, Ready[Index], Release, FStampExe,
          IntToStr(GateDeadline)],
-        [VersionOverrideCleared], True);
+        [VersionOverridePrefix], True);
     end;
 
     Deadline := GetTickCount64 + BARRIER_MILLISECONDS;
@@ -655,15 +655,30 @@ begin
   SetLength(AChildren, 0);
 end;
 
-function TStampVersionTest.RunStamp(const ADirectory: string): TChild;
+function TStampVersionTest.RunStamp(const ADirectory, AOverride: string): TChild;
 begin
   Result := TChild.Create(FStampExe, ADirectory, [],
-    [VersionOverrideCleared], True);
+    [VersionOverridePrefix + AOverride], True);
   try
     Result.Finish(GetTickCount64 + CHILD_MILLISECONDS);
   except
     Result.Free;
     raise;
+  end;
+end;
+
+procedure TStampVersionTest.TestTagOverride;
+var
+  Stamp: TChild;
+begin
+  ResetTarget(True);
+  WriteTargetManifest('1.0.0');
+  Stamp := RunStamp(FTarget, '1.2.3-rc.4');
+  try
+    Expect<Integer>(Stamp.ExitCode).ToBe(0);
+    Expect<string>(ReadBinaryFile(IncludePath)).ToBe(ExpectedText('1.2.3-rc.4'));
+  finally
+    Stamp.Free;
   end;
 end;
 
@@ -786,7 +801,7 @@ begin
     try
       for Index := 0 to High(Builds) do
         Builds[Index] := TChild.Create(LwptBinaryPath, FTarget, ['build'],
-          [VersionOverrideCleared,
+          [VersionOverridePrefix,
            WORKER_STATE_DIR_ENV + '=' + WorkerState,
            WORKER_BUDGET_ENV + '=' + IntToStr(BUILD_COUNT),
            WORKER_LEASE_TOKEN_ENV + '='], True);
@@ -884,6 +899,7 @@ end;
 
 procedure TStampVersionTest.SetupTests;
 begin
+  Test('a release tag overrides the manifest version', TestTagOverride);
   Test('concurrent runs across changing versions publish complete text '
     + 'and leave no temporary file', TestConcurrentRunsPublishCompleteText);
   Test('concurrent runs whose text is already present leave the file '

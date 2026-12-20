@@ -358,11 +358,13 @@ begin
   Child := RunLwpt(['test', '--jobs=3', '--verbose'], FRoot,
     [UpperCase(FTool) + '_CACHE_DIR=' + FCache, UpperCase(FTool) + '_CACHE_MAX_BYTES=0']);
   if Child.ExitCode <> 0 then Fail(Child.Stdout + Child.Stderr);
-  { A refused set is still missing, so every compiler tries to publish.
-    A false claim of coverage would make later workers read-only. }
+  { Only the first producer tries to publish. Every worker must still
+    compile the missing unit and run its program. }
   Compilations(Child.Stdout, 'Provider.pas', 3);
   Expect<Integer>(Length(Child.Stdout)
-    - Length(StringReplace(Child.Stdout, Refused, '', [rfReplaceAll]))).ToBe(3 * Length(Refused));
+    - Length(StringReplace(Child.Stdout, Refused, '', [rfReplaceAll]))).ToBe(Length(Refused));
+  Expect<Integer>(Length(Child.Stdout)
+    - Length(StringReplace(Child.Stdout, 'total=52', '', [rfReplaceAll]))).ToBe(3 * Length('total=52'));
 end;
 
 procedure TLWPTPrivateUnits.TestDifferentConsumers;
@@ -746,9 +748,9 @@ begin
   Test('same-time implementation edits and interface edits recompile different units', TestEdits);
   Test('includes, profiles, clean builds and cache bypasses start from empty units', TestInvalidation);
   Test('a warm internal error retries once and a failed attempt cannot publish units', TestRetry);
-  Test('independent compiles run every consumer after a shared edit', TestIndependentConsumers);
+  Test('each consumer sees a shared edit and its own private units', TestIndependentConsumers);
   Test('a hidden unit stays private until a producer compiles it', TestPrivateAddition);
-  Test('a refused unit set leaves the next producer eligible', TestRefusedPublication);
+  Test('a refused unit set releases the remaining workers to compile privately', TestRefusedPublication);
   Test('different programs refresh a changed interface and a shared include once', TestDifferentConsumers);
   Test('expanded search order is part of unit identity', TestSearchInputs);
   Test('only active or uncertain response options force a rebuild', TestResponseFile);

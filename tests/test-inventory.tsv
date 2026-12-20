@@ -179,7 +179,7 @@ program	windows/*	tests/integration/Repair.Test.pas	1	19
 program	*	tests/integration/Run.Test.pas	1	9
 program	*	tests/integration/Scratch.Test.pas	1	6
 program	windows/*	tests/integration/Scratch.Test.pas	1	7
-program	*	tests/integration/StampVersion.Test.pas	1	6
+program	*	tests/integration/StampVersion.Test.pas	1	7
 program	*	tests/integration/TCPRelay.Test.pas	1	9
 program	*	tests/integration/TestCache.Test.pas	1	25
 program	windows/*	tests/integration/TestCache.Test.pas	1	23
@@ -190,5 +190,5 @@ program	*	tests/integration/TestScheduling.Test.pas	1	38
 program	windows/*	tests/integration/TestScheduling.Test.pas	1	34
 program	*	tests/integration/TestSeamIsolation.Test.pas	1	5
 program	windows/*	tests/integration/TestSeamIsolation.Test.pas	1	4
-program	*	tests/integration/UnitReuse.Test.pas	1	5
+program	*	tests/integration/UnitReuse.Test.pas	1	6
 program	*	tests/integration/Version.Test.pas	1	4

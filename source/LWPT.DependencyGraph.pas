@@ -43,6 +43,9 @@ type
     ModeSpecificUnit: Boolean;
   end;
   TLWPTDependencyGraph = record
+    {$IFDEF INSTALL_TESTING}
+    UnitLookupsForTesting: Integer;
+    {$ENDIF}
     Inputs: TLWPTDependencyInputs;
     Files, Uncertainties: TStringArray;
     TraceFailed, Aliases, ChangesSearchPath: Boolean;
@@ -363,6 +366,9 @@ var
   View: ^TLWPTUnitView;
   Paths: LWPT.Core.TStringArray;
 begin
+  {$IFDEF INSTALL_TESTING}
+  Inc(FGraph.UnitLookupsForTesting);
+  {$ENDIF}
   Name := AEdge.Reference.Name;
   for Directory in FUnits do
   begin

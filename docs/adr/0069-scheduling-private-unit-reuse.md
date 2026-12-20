@@ -33,6 +33,10 @@ with another waiting program waits for a producer. If a verified set has
 already provided units, independent programs can start alongside the next
 producer. Those compilers can add units to their private directories only.
 
+If the cache refuses a set, release all waiters and let the rest of that
+group compile privately for this invocation. The failed store provides no
+coverage. A compile failure by itself leaves another producer eligible.
+
 Conditional branches can overestimate the work. An incomplete prediction
 can also cost an extra compile. Keep the conservative producer path when
 a namespace, alias or uncertain search path can hide the selected file.

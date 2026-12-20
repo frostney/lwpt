@@ -556,6 +556,9 @@ One compiler extends the set. Programs waiting for the same missing
 unit can use that compiler's work, while
 [independent programs can compile together](../adr/0069-scheduling-private-unit-reuse.md).
 A unit compiled only in a private copy may compile again on the next edit.
+If the cache cannot store the set, the remaining programs in that group
+compile privately without waiting for another attempt. The next test
+invocation can try again.
 A configured compiler command might change flags based on the program
 name, so each of its test programs keeps a separate unit set. Each compiler still owns a private copy and each
 selected test still runs. An internal compiler error after restoration gets
