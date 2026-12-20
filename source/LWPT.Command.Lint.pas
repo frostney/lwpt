@@ -20,6 +20,7 @@ uses
 
   LWPT.Analysis.JSON,
   LWPT.Analysis.Scope,
+  LWPT.Command.Selection,
   LWPT.Lint,
   LWPT.Lint.Model,
   LWPT.OutputRenderer,
@@ -67,8 +68,8 @@ var
 begin
   for Finding in AReport.Findings do
     WriteCommandResultLine(Format('%s:%d:%d: %s [%s.%s] %s (%s)',
-      [Finding.Path, Finding.Line, Finding.Column, Finding.Severity,
-       Finding.RuleSet, Finding.Rule, Finding.Message, Finding.ProjectName]));
+      [ListingText(Finding.Path), Finding.Line, Finding.Column, Finding.Severity,
+       Finding.RuleSet, Finding.Rule, ListingText(Finding.Message), ListingText(Finding.ProjectName)]));
   WriteCommandResultLine('lint: ' + CountLabel(AReport.RulesRun, 'rule') + ' run, '
     + CountLabel(AFileCount, 'file') + ', ' + CountLabel(Length(AReport.Findings), 'finding'));
 end;
@@ -105,8 +106,24 @@ end;
 
 function CmdLint(const AManifestPath: string; const ASelectors: TStrings;
   const AJSON: Boolean): Integer;
+{$IFDEF UNIX}
+var
+  Encoding: TLWPTQueryEncoding;
+begin
+  { Keep Pascal's filename routines on native separators for discovery,
+    ownership, selectors and includes throughout this foreground command. }
+  Encoding := TLWPTQueryEncoding.Create;
+  try
+    Encoding.Enter(True);
+    Result := LintProject(AManifestPath, ASelectors, AJSON);
+  finally
+    Encoding.Free;
+  end;
+end;
+{$ELSE}
 begin
   Result := RunWithSourceSelectors('lint', AManifestPath, ASelectors, AJSON, @LintProject);
 end;
+{$ENDIF}
 
 end.

@@ -308,21 +308,22 @@ end;
 
 procedure AddProtectedPaths(const AProjectManifest: TManifest;
   const AProjectRoot: string; const ARoots: TStrings);
-  function ProjectPath(const APath: string): string;
+  procedure Protect(const APath: string);
+  var
+    Identity: string;
   begin
-    if IsAbsoluteFilesystemPath(APath) then
-      Result := ExpandFileName(APath)
-    else
-      Result := ExpandFileName(IncludeTrailingPathDelimiter(AProjectRoot)
-        + APath);
+    if APath = '' then Exit;
+    Identity := FilesystemIdentity(ResolveStoragePath(AProjectRoot, APath));
+    if Identity <> '' then ARoots.Add(Identity);
   end;
 
 begin
-  ARoots.Add(ProjectPath(ResolveModulesDir(AProjectManifest)));
-  ARoots.Add(ProjectPath(ResolveArchivesDir(AProjectManifest)));
-  ARoots.Add(ProjectPath(ResolveTmpDir(AProjectManifest)));
-  ARoots.Add(ProjectPath(ResolveCfgFile(AProjectManifest)));
-  ARoots.Add(BuildSessionsProjectRoot(AProjectRoot,
+  Protect(LWPT_DIR);
+  Protect(ResolveModulesDir(AProjectManifest));
+  Protect(ResolveArchivesDir(AProjectManifest));
+  Protect(ResolveTmpDir(AProjectManifest));
+  Protect(ResolveCfgFile(AProjectManifest));
+  Protect(BuildSessionsProjectRoot(AProjectRoot,
     ResolveBuildSessionsRoot(AProjectRoot,
       ResolveSessionsDir(AProjectManifest), GetCurrentDir)));
 end;
@@ -332,16 +333,12 @@ procedure CollectProjectFiles(const AProjectManifest: TManifest;
   TLWPTAnalysisConfiguration; const AProtectedRoots: TStrings;
   var AFiles: TLWPTAnalysisFileArray);
 var
-  ProtectedRoots: TStringArray;
-  Root: string;
+  Parent: string;
 
   function IsProtectedToolkitPath(const APath: string): Boolean;
-  var
-    Storage: string;
   begin
-    for Storage in ProtectedRoots do
-      if PathContains(Storage, APath) then Exit(True);
-    Result := False;
+    Result := (AProtectedRoots.Count > 0)
+      and (AProtectedRoots.IndexOf(FilesystemIdentity(APath)) >= 0);
   end;
 
   procedure Walk(const ADirectory: string);
@@ -354,15 +351,14 @@ var
       if (Length(Entry.Name) > 0) and (Entry.Name[1] = '.') then Continue;
       AbsolutePath := SourceDirectory(ADirectory)
         + Entry.Name;
-      if IsProtectedToolkitPath(AbsolutePath) then Continue;
+      if (Entry.Attr and faSymLink) <> 0 then Continue;
       if (Entry.Attr and faDirectory) <> 0 then
       begin
-        if IsDirSymlinkOrJunction(AbsolutePath) then Continue;
+        if IsDirSymlinkOrJunction(AbsolutePath) or IsProtectedToolkitPath(AbsolutePath) then Continue;
         Walk(AbsolutePath);
         Continue;
       end;
-      if (Entry.Attr and faSymLink) <> 0 then Continue;
-      if not IsPascalAnalysisSource(AbsolutePath) then Continue;
+      if not IsPascalAnalysisSource(AbsolutePath) or IsProtectedToolkitPath(AbsolutePath) then Continue;
       if OwnedByWorkspace(AbsolutePath, AProjectManifest.Workspaces) then
         Continue;
       RelativePath := LWPT.Core.ProjectRelativePath(AProjectRoot, AbsolutePath);
@@ -377,15 +373,14 @@ var
 
 begin
   SetLength(AFiles, 0);
-  { A project can redirect generated state into another member's units.
-    Keep just the overlapping paths for this walk. }
-  ProtectedRoots := nil;
-  for Root in AProtectedRoots do
+  { A redirect in any member can cover an entire project. Check its
+    ancestors once and prune matching directory identities as we walk. }
+  Parent := AProjectRoot;
+  while Parent <> '' do
   begin
-    if PathContains(Root, AProjectRoot) then Exit;
-    if not PathContains(AProjectRoot, Root) then Continue;
-    SetLength(ProtectedRoots, Length(ProtectedRoots) + 1);
-    ProtectedRoots[High(ProtectedRoots)] := Root;
+    if IsProtectedToolkitPath(Parent) then Exit;
+    if ExtractFileDir(Parent) = Parent then Break;
+    Parent := ExtractFileDir(Parent);
   end;
   Walk(AProjectRoot);
   SortFiles(AFiles);
@@ -498,6 +493,8 @@ begin
   VisitedManifests := TStringList.Create;
   VisitedManifests.CaseSensitive := True;
   ProtectedRoots := TStringList.Create;
+  ProtectedRoots.Sorted := True;
+  ProtectedRoots.Duplicates := dupIgnore;
   try
     Result.ManifestPath := ExpandFileName(AManifestPath);
     Result.Root := ExtractFileDir(Result.ManifestPath);

@@ -52,7 +52,7 @@ type
     Tokens: TLWPTPascalTokenArray;
     Loaded, Included, OperatorIdentifier, QualifiedGenerics: Boolean;
     function FirstToken(const ALine, AColumn: Integer): Integer;
-    function GenericType(const AName: string; const ALine, AColumn: Integer): string;
+    function SyntaxType(const AName: string; const ALine, AColumn: Integer): string;
     procedure AdaptSyntax;
     function TokenIndex(const AName: string; const ALine, AColumn: Integer): Integer;
   end;
@@ -100,6 +100,8 @@ type
     function Position(const AElement: TPasElement): TLWPTLintPosition;
     procedure Visit(AElement: TPasElement; AArgument: Pointer);
     procedure Connect;
+    function NewScanner: TLWPTLintScanner;
+    procedure CheckNesting;
   public
     constructor Create(const AInputs: TLWPTLintInputs; const ASource: TLWPTLintSource);
     destructor Destroy; override;
@@ -160,8 +162,7 @@ end;
 
 procedure TLWPTLintInputs.Load(const ASource: TLWPTLintSource);
 var
-  I, Depth, Prefixes: Integer;
-  Token: TLWPTPascalToken;
+  I: Integer;
 begin
   if ASource.Loaded then Exit;
   ASource.Loaded := True;
@@ -171,30 +172,7 @@ begin
   if FBytes > LintMaxSourceBytes then
     raise ELWPTLintError.Create('lint source byte budget exceeded');
   ASource.Tokens := TokenizePascal(ASource.Bytes, ASource.Info.RootRelativePath);
-  Depth := 0;
-  Prefixes := 0;
-  for I := 0 to High(ASource.Tokens) do
-  begin
-    ChargeItem;
-    Token := ASource.Tokens[I];
-    { Escaped identifiers retain their keyword spelling (e.g. &begin).
-      They never open a block and cannot extend a chain of prefixes. }
-    if not (Token.Kind in [ptKeyword, ptSymbol]) then
-    begin
-      Prefixes := 0;
-      Continue;
-    end;
-    if (Token.Text = '(') or (Token.Text = '[') or (Token.Text = 'begin')
-      or (Token.Text = 'try') or (Token.Text = 'case') or (Token.Text = 'repeat') then Inc(Depth)
-    else if (Depth > 0) and ((Token.Text = ')') or (Token.Text = ']')
-      or (Token.Text = 'end') or (Token.Text = 'until')) then Dec(Depth);
-    if (Token.Text = 'not') or (Token.Text = '-') or (Token.Text = '+')
-      or (Token.Text = '@') or (Token.Text = '^') then Inc(Prefixes)
-    else Prefixes := 0;
-    if (Depth > MaxSyntaxDepth) or (Prefixes > MaxSyntaxDepth) then
-      raise ELWPTLintError.CreateFmt('%s:%d:%d: syntax depth budget exceeded',
-        [ASource.Info.RootRelativePath, Token.Line, Token.Column]);
-  end;
+  for I := 0 to High(ASource.Tokens) do ChargeItem;
   ASource.AdaptSyntax;
   if ASource.Selected <> nil then AddTokens(ASource);
 end;
@@ -396,13 +374,15 @@ end;
   Match its complete dotted name backwards, stepping over argument lists
   blanked in AdaptSyntax. A shared type in "a, b: TMap<K>.TKey" needs just
   one original spelling, irrespective of the positions of a and b. }
-function TLWPTLintSource.GenericType(const AName: string; const ALine, AColumn: Integer): string;
+function TLWPTLintSource.SyntaxType(const AName: string; const ALine, AColumn: Integer): string;
 var
-  I, Stop, Remaining, Size: Integer;
+  I, Stop, Remaining, Size, Start: Integer;
+  Name: string;
   Adapted: Boolean;
 begin
   Result := '';
-  if not QualifiedGenerics or (Pos('.', AName) = 0) then Exit;
+  if not (QualifiedGenerics and (Pos('.', AName) <> 0))
+    and (Pos('_perator', LowerCase(AName)) = 0) then Exit;
   I := FirstToken(ALine, AColumn) - 1;
   if I < 0 then Exit;
   Stop := Tokens[I].Offset + Tokens[I].Length;
@@ -417,11 +397,18 @@ begin
       Dec(I);
       Continue;
     end;
+    Start := Tokens[I].Offset + 1;
     Size := Tokens[I].Length;
+    if Bytes[Start] = '&' then
+    begin
+      Inc(Start);
+      Dec(Size);
+    end;
+    Name := Copy(ParserBytes, Start, Size);
+    if (Tokens[I].Text = 'operator') and SameText(Name, '_perator') then Adapted := True;
     Dec(Remaining, Size);
-    if (Remaining < 0) or not SameText(Copy(AName, Remaining + 1, Size), Tokens[I].Text) then Exit;
-    if (Remaining = 0) and Adapted then
-      Result := Copy(Bytes, Tokens[I].Offset + 1, Stop - Tokens[I].Offset);
+    if (Remaining < 0) or not SameText(Copy(AName, Remaining + 1, Size), Name) then Exit;
+    if (Remaining = 0) and Adapted then Result := Copy(Bytes, Start, Stop - Start + 1);
     Dec(I);
   end;
 end;
@@ -501,11 +488,11 @@ begin
   Result := inherited CreateElement(AClass, AName, AParent, AVisibility, ASrcPos, ATypeParams);
   Info := Position(Result);
   Info.Column := ASrcPos.Column;
-  if (Result is TPasUnresolvedTypeRef) and (Pos('.', AName) <> 0) then
+  if Result is TPasUnresolvedTypeRef then
   begin
     Source := FInputs.Find(Result.SourceFilename);
     if Source <> nil then
-      Info.OriginalType := Source.GenericType(AName, Result.SourceLinenumber, ASrcPos.Column);
+      Info.OriginalType := Source.SyntaxType(AName, Result.SourceLinenumber, ASrcPos.Column);
   end;
 end;
 
@@ -705,6 +692,71 @@ begin
   end;
 end;
 
+function TLWPTLintTree.NewScanner: TLWPTLintScanner;
+begin
+  Result := TLWPTLintScanner.Create(FInputs);
+  try
+    { One documented syntax profile on every host. All conditional arms
+      remain visible in the original tokens and directives. }
+    Result.SetCompilerMode('OBJFPC');
+    Result.AddDefine('FPC', True);
+    Result.AddDefine('UNIX', True);
+    Result.AddDefine('LINUX', True);
+    Result.AddDefine('CPUX86_64', True);
+    Result.AddDefine('CPU64', True);
+    Result.AddDefine('ENDIAN_LITTLE', True);
+    Result.AddMacro('FPC_FULLVERSION', '30202', True);
+    Result.MaxIncludeStackDepth := MaxIncludeDepth;
+    if FSource.OperatorIdentifier then Result.SetNonToken(tkOperator);
+  except
+    Result.Free;
+    raise;
+  end;
+end;
+
+{ Guard recursive parser calls using the active token stream. Lexical
+  tokens contain every conditional arm, including inactive openings.
+  Use the same resolver, expansion limits and defines on both passes. }
+procedure TLWPTLintTree.CheckNesting;
+var
+  Scanner: TLWPTLintScanner;
+  Token: TToken;
+  Depth, Prefixes, Includes, Expanded: Integer;
+begin
+  Depth := 0;
+  Prefixes := 0;
+  Includes := FInputs.FIncludes;
+  Expanded := FInputs.FExpanded;
+  Scanner := NewScanner;
+  try
+    Scanner.OpenFile(FSource.Info.RootRelativePath);
+    repeat
+      Token := Scanner.FetchToken;
+      case Token of
+        tkComment, tkWhitespace, tkLineEnding: Continue;
+        tkAsm:
+          begin
+            repeat
+              Token := Scanner.ReadNonPascalTillEndToken(False);
+            until Token in [tkEnd, tkEOF];
+          end;
+        tkBraceOpen, tkSquaredBraceOpen, tkBegin, tkTry, tkCase, tkRepeat: Inc(Depth);
+        tkBraceClose, tkSquaredBraceClose, tkEnd, tkUntil:
+          if Depth > 0 then Dec(Depth);
+      end;
+      if Token in [tkNot, tkMinus, tkPlus, tkAt, tkCaret] then Inc(Prefixes)
+      else Prefixes := 0;
+      if (Depth > MaxSyntaxDepth) or (Prefixes > MaxSyntaxDepth) then
+        raise ELWPTLintError.CreateFmt('%s:%d:%d: syntax depth budget exceeded',
+          [Scanner.CurFilename, Scanner.CurTokenPos.Row, Scanner.CurTokenPos.Column]);
+    until Token = tkEOF;
+  finally
+    Scanner.Free;
+    FInputs.FIncludes := Includes;
+    FInputs.FExpanded := Expanded;
+  end;
+end;
+
 procedure TLWPTLintTree.Parse;
 var
   Scanner: TLWPTLintScanner;
@@ -714,22 +766,11 @@ var
   Tail: TToken;
 begin
   Path := FSource.Info.RootRelativePath;
-  Scanner := TLWPTLintScanner.Create(FInputs);
+  CheckNesting;
+  Scanner := NewScanner;
   Parser := nil;
   Module := nil;
   try
-    { One documented syntax profile on every host. All conditional arms
-      remain visible in the original tokens and directives. }
-    Scanner.SetCompilerMode('OBJFPC');
-    Scanner.AddDefine('FPC', True);
-    Scanner.AddDefine('UNIX', True);
-    Scanner.AddDefine('LINUX', True);
-    Scanner.AddDefine('CPUX86_64', True);
-    Scanner.AddDefine('CPU64', True);
-    Scanner.AddDefine('ENDIAN_LITTLE', True);
-    Scanner.AddMacro('FPC_FULLVERSION', '30202', True);
-    Scanner.MaxIncludeStackDepth := MaxIncludeDepth;
-    if FSource.OperatorIdentifier then Scanner.SetNonToken(tkOperator);
     Parser := TPasParser.Create(Scanner, FInputs, Self);
     Parser.ImplicitUses.Clear;
     try

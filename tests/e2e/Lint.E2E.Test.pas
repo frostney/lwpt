@@ -6,7 +6,10 @@ program Lint.E2E.Test;
 uses
   {$IFDEF MSWINDOWS}
   Process,
+  Windows,
   Tests.ProcessSupport,
+  {$ELSE}
+  BaseUnix,
   {$ENDIF}
   Classes,
   SysUtils,
@@ -38,6 +41,7 @@ type
     procedure TestNoRules;
     procedure TestSelection;
     procedure TestWorkspaceInventory;
+    procedure TestSourceAccess;
     procedure TestSelectorEncoding;
     procedure TestEscapedNames;
     procedure TestPolicy;
@@ -183,6 +187,39 @@ begin
   end;
 end;
 
+procedure TLWPTLintE2E.TestSourceAccess;
+var
+  Run: TLwptResult;
+begin
+  WriteTextFile(FRoot + '/src/vendor/A.pas', 'generated state');
+  Configure(TeamPolicy + '[' + FTool + ']'#10'modules-dir = "~/src/vendor"'#10);
+  Run := RunLwpt(['lint'], FRoot, ['HOME=' + FRoot]);
+  if Run.ExitCode <> 0 then Fail(Run.Stderr + Run.Stdout);
+  Expect<Boolean>(Pos('1 file, 1 finding', Run.Stdout) > 0).ToBe(True);
+  Run := RunLwpt(['lint', 'src/vendor/A.pas'], FRoot, ['HOME=' + FRoot]);
+  Expect<Integer>(Run.ExitCode).ToBe(1);
+  if DirectoryExists(FRoot + '/src/VENDOR') then
+  begin
+    Configure(TeamPolicy + '[' + FTool + ']'#10'modules-dir = "src/VENDOR"'#10);
+    Expect<Boolean>(Pos('1 file, 1 finding', Query(['lint'])) > 0).ToBe(True);
+    Query(['lint', 'src/vendor/A.pas'], 1);
+  end;
+  {$IFDEF UNIX}
+  if FpGetEUid <> 0 then
+  begin
+    Expect<Integer>(FpChmod(FRoot + '/src', 0)).ToBe(0);
+    try
+      Run := RunLwpt(['lint'], FRoot, ['HOME=' + FRoot]);
+      Expect<Integer>(Run.ExitCode).ToBe(1);
+      Expect<Boolean>(Pos('cannot scan source directory', Run.Stderr) > 0).ToBe(True);
+      Expect<Integer>(Pos('0 rules run', Run.Stdout)).ToBe(0);
+    finally
+      FpChmod(FRoot + '/src', &755);
+    end;
+  end;
+  {$ENDIF}
+end;
+
 procedure TLWPTLintE2E.TestSelectorEncoding;
 var
   Text: string;
@@ -190,8 +227,12 @@ var
   Child: TProcess;
   Bytes: RawByteString;
   Stdout, Stderr: string;
+  Handle: THandle;
+  WideName: UnicodeString;
+  Written: DWORD;
   {$ELSE}
   Doc: TJSONData;
+  Run: TLwptResult;
   {$ENDIF}
 begin
   WriteTextFile(FRoot + '/src/a.pas', 'unit A; interface implementation end.');
@@ -216,24 +257,73 @@ begin
   finally
     Child.Free;
   end;
+  WideName := UnicodeString(FRoot) + '\src\caf' + WideChar($00E9) + WideChar($732B) + '.pas';
+  Handle := CreateFileW(PWideChar(WideName), GENERIC_WRITE, 0, nil,
+    CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
+  if Handle = INVALID_HANDLE_VALUE then Fail('cannot create Unicode filename');
+  try
+    try
+      Bytes := 'program Wide; begin end.';
+      if not Windows.WriteFile(Handle, Bytes[1], Length(Bytes), Written, nil)
+        or (Written <> Length(Bytes)) then Fail('cannot write Unicode filename');
+    finally
+      CloseHandle(Handle);
+    end;
+    Text := Query(['lint', '--json', 'src/caf*.pas']);
+    Expect<Boolean>(Pos('"path":"src/caf'#$C3#$A9#$E7#$8C#$AB'.pas"', Text) > 0).ToBe(True);
+    Expect<Boolean>(Pos('"message":"caf'#$C3#$A9#$E7#$8C#$AB'.pas"', Text) > 0).ToBe(True);
+  finally
+    DeleteFileW(PWideChar(WideName));
+  end;
   {$ELSE}
   WriteTextFile(FRoot + '/src/a\b.pas', 'program Flat; begin end.');
-  WriteTextFile(FRoot + '/src/a/b.pas', 'program Nested; begin end.');
-  WriteTextFile(FRuleFile, Header + 'rule Paths info; begin for f in files do '
-    + 'for n in f.nodes do if n.kind = ''program'' then report(n, n.name) end; end.');
-  Text := Query(['lint']);
-  Expect<Boolean>(Pos('src/a\b.pas:1:9: info [Team.Paths] Flat', Text) > 0).ToBe(True);
-  Expect<Boolean>(Pos('src/a/b.pas:1:9: info [Team.Paths] Nested', Text) > 0).ToBe(True);
-  Text := Query(['lint', 'src/a\b.pas']);
-  Expect<Boolean>(Pos('Flat', Text) > 0).ToBe(True);
-  Expect<Integer>(Pos('Nested', Text)).ToBe(0);
-  Text := Query(['lint', '--json', 'src/'#$FF'.pas'], 1);
-  Expect<Integer>(Pos(#$FF, Text)).ToBe(0);
-  Doc := GetJSON(Text);
   try
-    Expect<Boolean>(Pos('\xff', Doc.GetPath('diagnostics[0]').AsString) > 0).ToBe(True);
+    WriteTextFile(FRoot + '/src/a/b.pas', 'program Nested; begin end.');
+    WriteTextFile(FRoot + '/src\Other.pas', 'outside the unit directory');
+    WriteTextFile(FRuleFile, Header + 'rule Paths info; begin for f in files do '
+      + 'for n in f.nodes do if n.kind = ''program'' then report(n, n.name) end; end.');
+    Text := Query(['lint']);
+    Expect<Boolean>(Pos('src/a\b.pas:1:9: info [Team.Paths] Flat', Text) > 0).ToBe(True);
+    Expect<Boolean>(Pos('src/a/b.pas:1:9: info [Team.Paths] Nested', Text) > 0).ToBe(True);
+    Query(['lint', 'src\Other.pas'], 1);
+    WriteTextFile(FRoot + '/src/a\b.pas', 'program Flat; {$I Here.inc} begin end.');
+    WriteTextFile(FRoot + '/src/Here.inc', 'const Local = 1;');
+    WriteTextFile(FRoot + '/src/a/Here.inc', 'not Pascal');
+    Text := Query(['lint', 'src/a\b.pas']);
+    Expect<Boolean>(Pos('Flat', Text) > 0).ToBe(True);
+    Expect<Integer>(Pos('Nested', Text)).ToBe(0);
+    WriteTextFile(FRoot + '/src/\xff.pas', 'program Literal; begin end.');
+    {$IFDEF LINUX}
+    { APFS rejects an invalid UTF-8 directory entry before lint can read it. }
+    WriteTextFile(FRoot + '/src/'#$FF'.pas', 'program Raw; begin end.');
+    Failure('UTF-8 path (escaped bytes)');
+    {$ENDIF}
+    Text := Query(['lint', '--json', 'src/\xff.pas']);
+    Expect<Boolean>(Pos('Literal', Text) > 0).ToBe(True);
+    Text := Query(['lint', '--json', 'src/'#$FF'.pas'], 1);
+    Expect<Integer>(Pos(#$FF, Text)).ToBe(0);
+    Doc := GetJSON(Text);
+    try
+      Expect<Boolean>(Pos('UTF-8 path (escaped bytes): src/\xff.pas',
+        Doc.GetPath('diagnostics[0]').AsString) > 0).ToBe(True);
+    finally
+      Doc.Free;
+    end;
+    WriteTextFile(FRoot + '/src/Line'#10'Break.pas', 'program Lines; begin end.');
+    Text := Query(['lint', 'src/Line'#10'Break.pas']);
+    Expect<Boolean>(Pos('src/Line Break.pas:1:9:', Text) > 0).ToBe(True);
+    Text := Query(['lint', '--json', 'src/Line'#10'Break.pas']);
+    Expect<Boolean>(Pos('src/Line\nBreak.pas', Text) > 0).ToBe(True);
+    Run := RunLwpt(['lint', 'bad'#10'selector'], FRoot, []);
+    Expect<Integer>(Run.ExitCode).ToBe(1);
+    Expect<Boolean>(Pos('bad selector', Run.Stderr) > 0).ToBe(True);
   finally
-    Doc.Free;
+    { The generic FPC directory iterator loses prefixes before backslashes. }
+    FpUnlink(PChar(FRoot + '/src/a\b.pas'));
+    FpUnlink(PChar(FRoot + '/src\Other.pas'));
+    FpUnlink(PChar(FRoot + '/src/\xff.pas'));
+    FpUnlink(PChar(FRoot + '/src/'#$FF'.pas'));
+    FpUnlink(PChar(FRoot + '/src/Line'#10'Break.pas'));
   end;
   WriteTextFile(FRuleFile, Header + 'rule Bytes info; begin for f in files do '
     + 'report(f, ''bad'#$FF''') end; end.');
@@ -261,6 +351,20 @@ begin
   Text := Query(['lint']);
   Expect<Boolean>(Pos('[Team.Names] Operator', Text) > 0).ToBe(True);
   Expect<Boolean>(Pos('[Team.Names] begin', Text) > 0).ToBe(True);
+  WriteTextFile(FFile, 'program Demo; {$mode delphi}'#10
+    + 'type &Operator = Integer; _perator = Boolean;'#10
+    + 'var Value: &Operator; Other: _perator;'#10
+    + 'function Transform(Arg: &Operator): &Operator; begin Result := Arg end;'#10
+    + 'begin end.');
+  WriteTextFile(FRuleFile, Header + 'rule Types info; begin for f in files do '
+    + 'for n in f.nodes do if n.typeName <> '''' then report(n, n.name + ''='' + n.typeName) end; end.');
+  Text := Query(['lint']);
+  if (Pos('Value=Operator', Text) = 0) or (Pos('Other=_perator', Text) = 0)
+    or (Pos('Transform=Operator', Text) = 0) or (Pos('Arg=Operator', Text) = 0) then Fail(Text);
+  Text := 'program Demo; begin '#10;
+  for I := 1 to 220 do Text := Text + '{$ifdef UNIX} begin {$else} begin {$endif} end;'#10;
+  WriteTextFile(FFile, Text + 'end.');
+  Query(['lint']);
 end;
 
 procedure TLWPTLintE2E.TestPolicy;
@@ -508,6 +612,7 @@ begin
   Test('no implicit rules and versioned empty results', TestNoRules);
   Test('strict selectors narrow the effective analysis inventory', TestSelection);
   Test('protect redirected storage across distinct member roots', TestWorkspaceInventory);
+  Test('home and case aliases stay protected and incomplete scans fail', TestSourceAccess);
   Test('selectors and findings retain native path identities and valid JSON', TestSelectorEncoding);
   Test('escaped identifiers keep their spelling and do not increase nesting', TestEscapedNames);
   Test('root policy, local additions, severity overrides and opt-out', TestPolicy);

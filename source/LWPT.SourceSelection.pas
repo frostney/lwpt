@@ -54,49 +54,112 @@ end;
 { FindFirst in FPC 3.2.2 drops the part of a Unix name before the last
   backslash. Preserve raw names in the inventory used by selectors. }
 function SourceEntries(const ADir: string; const AFollowLinks: Boolean): TLWPTDirectoryEntries;
-{$IFDEF UNIX}
 var
+  Name, Base: string;
+  Attr, Count, Error: Integer;
+  {$IFDEF UNIX}
   Dir: pDir;
   Entry: pDirent;
-  Name, Base: string;
-  Attr, Count: Integer;
+  Info: BaseUnix.Stat;
+  {$ELSE}
+  Handle: THandle;
+  Data: TWin32FindDataW;
+  Wide: UnicodeString;
+  {$ENDIF}
+
+  procedure Refuse(const ACode: Integer);
+  begin
+    raise ELWPTError.CreateFmt('cannot scan source directory "%s": %s',
+      [ADir, SysErrorMessage(ACode)]);
+  end;
+
+  procedure Add;
+  begin
+    if Count >= Length(Result) then SetLength(Result, Count * 2 + 16);
+    Result[Count].Name := Name;
+    Result[Count].Attr := Attr;
+    Inc(Count);
+  end;
+
 begin
   if AFollowLinks then Exit(ListDirectoryEntries(ADir, '*', faAnyFile));
   Result := nil;
   Count := 0;
+  Base := SourceDirectory(ADir);
+  {$IFDEF UNIX}
   Dir := FpOpenDir(PChar(ADir));
-  if Dir = nil then Exit;
+  if Dir = nil then
+  begin
+    Error := FpGetErrno;
+    if Error in [ESysENOENT, ESysENOTDIR] then Exit;
+    Refuse(Error);
+  end;
   try
-    Base := SourceDirectory(ADir);
     repeat
+      FpSetErrno(0);
       Entry := FpReadDir(Dir^);
-      if Entry = nil then Break;
+      if Entry = nil then
+      begin
+        Error := FpGetErrno;
+        if Error <> 0 then Refuse(Error);
+        Break;
+      end;
       Name := StrPas(PChar(@Entry^.d_name[0]));
       if (Name = '.') or (Name = '..') then Continue;
-      Attr := FileGetAttr(Base + Name);
-      if Attr = -1 then Continue;
-      if Count >= Length(Result) then SetLength(Result, Count * 2 + 16);
-      Result[Count].Name := Name;
-      Result[Count].Attr := Attr;
-      Inc(Count);
+      if FpLStat(PChar(Base + Name), Info) <> 0 then
+      begin
+        Error := FpGetErrno;
+        if Error in [ESysENOENT, ESysENOTDIR] then Continue;
+        Refuse(Error);
+      end;
+      if FpS_ISDIR(Info.st_mode) then Attr := faDirectory
+      else if FpS_ISLNK(Info.st_mode) then Attr := faSymLink
+      else Attr := 0;
+      Add;
     until False;
-    SetLength(Result, Count);
   finally
     FpCloseDir(Dir^);
   end;
+  {$ELSE}
+  Handle := Windows.FindFirstFileW(PWideChar(WindowsExtendedPath(Base + '*')), Data);
+  if Handle = INVALID_HANDLE_VALUE then
+  begin
+    Error := Windows.GetLastError;
+    if Error in [ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND] then Exit;
+    Refuse(Error);
+  end;
+  try
+    repeat
+      Wide := UnicodeString(PWideChar(@Data.cFileName[0]));
+      Name := string(Wide);
+      if UnicodeString(Name) <> Wide then
+        raise ELWPTError.Create('cannot represent source path in ' + ADir);
+      if (Name <> '.') and (Name <> '..') then
+      begin
+        Attr := Data.dwFileAttributes;
+        if (Attr and FILE_ATTRIBUTE_REPARSE_POINT) <> 0 then Attr := Attr or faSymLink;
+        Add;
+      end;
+      if not Windows.FindNextFileW(Handle, Data) then
+      begin
+        Error := Windows.GetLastError;
+        if Error <> ERROR_NO_MORE_FILES then Refuse(Error);
+        Break;
+      end;
+    until False;
+  finally
+    Windows.FindClose(Handle);
+  end;
+  {$ENDIF}
+  SetLength(Result, Count);
 end;
-{$ELSE}
-begin
-  Result := ListDirectoryEntries(ADir, '*', faAnyFile);
-end;
-{$ENDIF}
 
 function RunWithSourceSelectors(const ACommand, AManifestPath: string;
   const ASelectors: TStrings; const AFlag: Boolean;
   const ARun: TLWPTSourceCommand): Integer;
 {$IFDEF MSWINDOWS}
 var
-  AnsiPage, FilePage, RTLPage: TSystemCodePage;
+  AnsiPage, FilePage, RTLPage, OutputPage: TSystemCodePage;
   Manifest: UnicodeString;
   NativeCommand: RawByteString;
   Selectors: array of UnicodeString;
@@ -118,6 +181,7 @@ begin
   for I := 0 to High(Selectors) do Selectors[I] := UnicodeString(ASelectors[I]);
   Choices := TStringList.Create;
   LockWatchEncoding;
+  OutputPage := GetTextCodePage(Output);
   AnsiPage := DefaultSystemCodePage;
   FilePage := DefaultFileSystemCodePage;
   RTLPage := DefaultRTLFileSystemCodePage;
@@ -125,9 +189,11 @@ begin
     SetMultiByteConversionCodePage(CP_UTF8);
     SetMultiByteFileSystemCodePage(CP_UTF8);
     SetMultiByteRTLFileSystemCodePage(CP_UTF8);
+    SetTextCodePage(Output, CP_UTF8);
     for I := 0 to High(Selectors) do Choices.Add(string(Selectors[I]));
     Result := ARun(string(Manifest), Choices, AFlag);
   finally
+    SetTextCodePage(Output, OutputPage);
     SetMultiByteRTLFileSystemCodePage(RTLPage);
     SetMultiByteFileSystemCodePage(FilePage);
     SetMultiByteConversionCodePage(AnsiPage);

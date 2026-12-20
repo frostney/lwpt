@@ -71,7 +71,9 @@ function, disable the rule there.
 `[analysis]` controls the shared [source scope](health.md#scope-and-configuration).
 Package unit directories and exact build sources seed it. Include globs add
 files, exclude globs remove them, and the deepest workspace owns a file.
-Hidden directories and toolkit state stay outside the scope.
+Hidden directories and toolkit state stay outside the scope, including
+redirected storage and its filesystem aliases. An unreadable directory
+during discovery fails the run.
 
 Without selectors, rules see that whole collection. A selector is a
 project-root-relative file, recursive directory or LWPT glob. `*` and `?`
@@ -79,7 +81,10 @@ match within one component and `**` spans components. Quote globs to let
 LWPT expand them. Every selector must match at least one eligible file,
 including when zero rules are enabled. Overlapping selectors yield one
 ordered, deduplicated collection. Absolute paths and traversal outside the
-project fail. Linked inputs cannot supply source or rules.
+project fail. Linked inputs cannot supply source or rules. Selected
+filenames and selectors must use UTF-8. Lint reports malformed paths as
+escaped bytes and stops before emitting any findings. A literal backslash
+in a Unix filename stays distinct from a directory separator.
 
 Select the including module along with a code-bearing `.inc` fragment.
 A fragment can start inside a declaration or expression. Without that
@@ -219,8 +224,9 @@ with command `lint`, payload version 1, `payload.rulesRun` and
 `payload.findings`. A finding has `ruleset`, `rule`, `project`, `path`,
 `line`, `column`, `severity` and `message`. The sort key is path, location,
 ruleset, rule and message. On evaluation failure, read `diagnostics`.
-There is no partial findings list. Errors before a manifest can be loaded
-go to standard error.
+There is no partial findings list. Errors during manifest loading or
+source discovery go to standard error. The human display keeps each
+finding on one line. Use JSON for the original path and message.
 
 Start with a single file and run without `--json` to read the diagnostic.
 Check the spelling of the rule ID, narrow the selected files, and include

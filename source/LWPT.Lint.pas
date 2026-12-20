@@ -266,9 +266,22 @@ function AnalyzeLint(const AScope: TLWPTAnalysisScope; const ASelectors: TString
 var
   Policy: TLWPTLintRulePolicy;
   Selected: TLWPTAnalysisScope;
+  Entry: TLWPTAnalysisFile;
+  Selector: string;
+
+  procedure CheckPath(const APath: string);
+  begin
+    if (APath <> '') and not IsWellFormedTreePath(APath) then
+      raise ELWPTLintError.Create('lint requires a UTF-8 path (escaped bytes): '
+        + EscapeTreePath(APath));
+  end;
+
 begin
+  if ASelectors <> nil then
+    for Selector in ASelectors do CheckPath(Selector);
   Selected := AScope;
   Selected.Files := SelectFiles(AScope, ASelectors);
+  for Entry in Selected.Files do CheckPath(Entry.RootRelativePath);
   AMetadata := AnalysisMetadataFromScope('lint', LintReportVersion, Selected);
   Policy := TLWPTLintRulePolicy.Create(AScope, Selected.Files);
   try

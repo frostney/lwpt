@@ -573,7 +573,7 @@ begin
   except
     on E: Exception do
     begin
-      ReportCommandError('lint', E.Message);
+      ReportCommandError('lint', BoundedSingleLine(E.Message, Length(E.Message)));
       Result := 1;
     end;
   end;
