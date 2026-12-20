@@ -2715,15 +2715,25 @@ end;
 
 procedure TLockfileLoading.TestMalformedTablesAreNotEmpty;
 const
-  ENTRY = 'version = 4'#10'[package.alpha]'#10'source = "owner/alpha"'#10
+  ENTRY = 'version = 4'#10'[package.alpha]'#10
     + 'computedHash = "sha256-tree2:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"'#10;
+  SOURCE = 'source = "owner/alpha"'#10;
+  IDENTITY = 'sourceIdentity = "git|github|owner/alpha"'#10;
+  FINGERPRINT = 'constraintFingerprint = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"'#10;
+  COMMIT = 'resolvedCommit = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"'#10;
 begin
-  ExpectLockfileLoadError(WriteLockfileContent('incomplete-identity', ENTRY),
-    'requires source, sourceIdentity and constraintFingerprint', Self);
+  ExpectLockfileLoadError(WriteLockfileContent('missing-source', ENTRY
+    + IDENTITY + FINGERPRINT + COMMIT), 'requires source.', Self);
+  ExpectLockfileLoadError(WriteLockfileContent('missing-identity', ENTRY
+    + SOURCE + FINGERPRINT + COMMIT), 'requires sourceIdentity.', Self);
+  ExpectLockfileLoadError(WriteLockfileContent('missing-constraints', ENTRY
+    + SOURCE + IDENTITY + COMMIT), 'requires constraintFingerprint.', Self);
+  ExpectLockfileLoadError(WriteLockfileContent('malformed-source', ENTRY
+    + 'source = "broken"'#10 + IDENTITY + FINGERPRINT + COMMIT),
+    'entry "alpha" has invalid source', Self);
   ExpectLockfileLoadError(WriteLockfileContent('short-commit', ENTRY
-    + 'sourceIdentity = "git|github|owner/alpha"'#10
-    + 'constraintFingerprint = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"'#10
-    + 'resolvedCommit = "bbbbbbb"'#10), 'requires a full resolvedCommit', Self);
+    + SOURCE + IDENTITY + FINGERPRINT + 'resolvedCommit = "bbbbbbb"'#10),
+    'requires a full resolvedCommit', Self);
   ExpectLockfileLoadError(WriteLockfileContent('package-scalar',
     'version = 4'#10'package = "broken"'#10), 'expects a table for "package"', Self);
   ExpectLockfileLoadError(WriteLockfileContent('package-entry',

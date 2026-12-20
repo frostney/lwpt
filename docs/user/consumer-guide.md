@@ -516,20 +516,14 @@ Project install hooks run even in frozen mode.
 With the default filename, a program with no build-specific flags or
 hooks can use `fpc @lwpt.cfg main.pas` directly. For
 `cfg-file = "custom.cfg"`, run `fpc @custom.cfg main.pas` instead.
-Older custom files may need a one-time offline refresh of their header.
 See the [comparison rules](../contributor/compatibility.md#reading-and-restoring-generated-state)
 and the [limits on duplicate unit names](../contributor/compatibility.md#what-a-project-owns).
 
 ## Verify the lockfile
 
-Run `lwpt install --frozen` on a clean checkout. If the lock is complete
-and only the compiler paths are stale, run `lwpt install --offline` with
-the matching inputs and verify again.
-
-An older CLI could write a v4 lock with missing dependency identities.
-See the [recovery options](../contributor/compatibility.md#reading-and-restoring-generated-state)
-before resolving again. A fresh install without the lock may select
-different versions.
+Run `lwpt install --frozen` on a clean checkout. If LWPT refuses the lock,
+[check the recovery options](../contributor/compatibility.md#reading-and-restoring-generated-state)
+before resolving again.
 
 ## Choose a dependency version
 

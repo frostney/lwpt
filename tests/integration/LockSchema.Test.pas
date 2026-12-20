@@ -305,15 +305,17 @@ begin
     + '[dependencies]'#10'local = "./local"'#10);
   Interrupted := RunLwptTesting(['install'], Root,
     [PROJECT_NAME + '_CACHE_DIR=' + FCacheRoot,
-     PROJECT_NAME + '_TEST_HALT_AFTER_MODULE_RETAIN=local']);
-  Expect<Integer>(Interrupted.ExitCode).ToBe(87);
+     PROJECT_NAME + '_TEST_HALT_AFTER_ORPHAN_PRUNE=1']);
+  Expect<Integer>(Interrupted.ExitCode).ToBe(90);
   Expect<Boolean>(HasPendingRollback(Root + '/.lwpt/tmp')).ToBe(True);
-  { Simulate the remaining publications without the commit marker. }
-  WriteExactFile(Root + '/' + LOCKFILE, 'version = 4'#10);
-  WriteExactFile(Root + '/' + CFG_FILE, '# partial'#10);
+  { All three outputs were published by the interrupted process. }
+  Expect<Boolean>(FileExists(Root + '/' + LOCKFILE)).ToBe(True);
+  Expect<Boolean>(FileExists(Root + '/' + CFG_FILE)).ToBe(True);
+  Expect<Boolean>(DirectoryExists(Root + '/.lwpt/modules/local')).ToBe(True);
   ExpectSuccess('repair first install', Run(Root, ['repair']));
   Expect<Boolean>(FileExists(Root + '/' + LOCKFILE)).ToBe(False);
   Expect<Boolean>(FileExists(Root + '/' + CFG_FILE)).ToBe(False);
+  Expect<Boolean>(DirectoryExists(Root + '/.lwpt/modules/local')).ToBe(False);
   Expect<Boolean>(HasPendingRollback(Root + '/.lwpt/tmp')).ToBe(False);
   ExpectSuccess('retry first install', Run(Root, ['install']));
 end;
@@ -350,6 +352,14 @@ begin
   Before := ProjectSnapshot(Root, []);
   ExpectFailureWith('unrelated destination', Run(Root, ['repair']), 'rollback destination');
   Expect<string>(ProjectSnapshot(Root, [])).ToBe(Before);
+  AtomicDiscardRetainedPath(Backup);
+
+  { The writer always records an absolute destination in normal form. }
+  Notes := ExpandFileName(Root + '/.lwpt/modules') + PathDelim + '.' + PathDelim + 'shared';
+  Expect<Boolean>(AtomicRetainPath(Notes, Transaction, 'module-shared', Backup)).ToBe(True);
+  Before := ProjectSnapshot(Root, []);
+  ExpectFailureWith('noncanonical destination', Run(Root, ['repair']), 'rollback destination');
+  Expect<string>(ProjectSnapshot(Root, [])).ToBe(Before);
 end;
 
 procedure TLockSchema.TestUnsupportedRetainedLock;
@@ -379,6 +389,7 @@ begin
   Expect<Boolean>(DeleteFile(UnitPath)).ToBe(True);
   ClearRequests;
   Check(UnsupportedLock(Current), 'requires v4');
+  Check(StringReplace(Current, 'sourceIdentity = ', 'unknown = ', []), 'sourceIdentity');
   Check(StringReplace(Current, 'sha256-tree2:', 'sha256:', []), 'computedHash');
   Expect<string>(Requests).ToBe('');
   ExpectSuccess('recover after restoring evidence', Run(Root, ['repair']));

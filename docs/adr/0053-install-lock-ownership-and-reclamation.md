@@ -1,5 +1,9 @@
 # Install lock ownership and reclamation
 
+> **Amended by [ADR-0070](./0070-one-x-baseline.md) for 1.x.**
+> Repair still holds the install lock during recovery. The subsequent
+> schema-v3 upgrade no longer runs.
+
 ## Status
 
 Accepted on 2026-10-05 by the maintainer. Issue

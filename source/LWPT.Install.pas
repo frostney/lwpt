@@ -193,6 +193,7 @@ uses
   LWPT.GitPack,
   LWPT.GitProtocol,
   LWPT.Gzip,
+  LWPT.InstallJournal,
   LWPT.InstallLock,
   LWPT.ObjectStore,
   LWPT.ProducerLease,
@@ -636,7 +637,7 @@ begin
   else
     ArchiveTag := SafeArchiveTag(AResolvedRef);
   Result := IncludeTrailingPathDelimiter(AArchivesRoot)
-          + AName + '-' + ArchiveTag + '.tar.gz';
+          + AName + '-' + ArchiveTag + DEPENDENCY_ARCHIVE_SUFFIX;
 end;
 
 {$IFDEF INSTALL_TESTING}
@@ -1661,10 +1662,48 @@ begin
     'it belongs to the repository''s branches or tags');
 end;
 
+{ A lock the writer publishes must be readable by the same CLI.
+  Interpret the recorded source the same way in both directions. }
+procedure ValidateLockEntry(const APath: string; var AEntry: TResolved);
+var Empty: TCustomSourceArray;
+
+  procedure RequireField(const AValue, AName: string);
+  begin
+    if AValue = '' then
+      raise ELockfileError.CreateFmt('lockfile %s entry "%s" requires %s. '
+        + LOCKFILE_RECOVERY_ADVICE, [APath, AEntry.Name, AName]);
+  end;
+
+begin
+  if not IsTreeDigest(AEntry.Hash) then
+    raise ELockfileError.CreateFmt(
+      'lockfile %s is incompatible: entry "%s" has computedHash "%s", but '
+      + 'schema v%d requires "%s" followed by 64 lowercase hex digits. '
+      + LOCKFILE_RECOVERY_ADVICE,
+      [APath, AEntry.Name, AEntry.Hash, LOCKFILE_SCHEMA_VERSION, TREE_DIGEST_PREFIX]);
+  RequireField(AEntry.SrcOriginal, 'source');
+  RequireField(AEntry.SourceIdentity, 'sourceIdentity');
+  RequireField(AEntry.ConstraintFingerprint, 'constraintFingerprint');
+  { The manifest supplies custom host declarations later. }
+  SetLength(Empty, 0);
+  try
+    ParseDependencySourceCore(AEntry.SrcOriginal, Empty, True,
+      AEntry.SrcKind, AEntry.SrcHost, AEntry.SrcHostName, AEntry.SrcLocator);
+  except
+    on E: EManifestError do
+      raise ELockfileError.CreateFmt('lockfile %s entry "%s" has invalid source. %s'
+        + LineEnding + LOCKFILE_RECOVERY_ADVICE, [APath, AEntry.Name, E.Message]);
+  end;
+  if (AEntry.SrcKind = skGitHost) and not IsFullGitObjectId(AEntry.CommitSHA) then
+    raise ELockfileError.CreateFmt('lockfile %s entry "%s" requires a full resolvedCommit. '
+      + LOCKFILE_RECOVERY_ADVICE, [APath, AEntry.Name]);
+end;
+
 procedure RenderLock(ASL: TStringList; const AResolved: array of TResolved;
   const ARegistryTables: TLWPTRegistryLockTableArray);
 var
-  i  : Integer;
+  i: Integer;
+  Entry: TResolved;
 
   procedure KV(const AKey, AValue: string);
   begin
@@ -1677,14 +1716,8 @@ begin
   ASL.Add('version = ' + IntToStr(LOCKFILE_SCHEMA_VERSION));
   for i := 0 to High(AResolved) do
   begin
-    { The writer never emits anything but a tree2 digest (ADR-0052): the
-      in-memory "unfetched" placeholder, or a malformed value, is an error
-      before any lock is written. }
-    if not IsTreeDigest(AResolved[i].Hash) then
-      raise ELockfileError.CreateFmt(
-        'refusing to write %s: "%s" has no %s tree digest (computedHash "%s")',
-        [LWPT.Core.LOCKFILE, AResolved[i].Name, TREE_DIGEST_ALGORITHM,
-         AResolved[i].Hash]);
+    Entry := AResolved[i];
+    ValidateLockEntry(LWPT.Core.LOCKFILE, Entry);
     ASL.Add('');
     ASL.Add('[package.' + AResolved[i].Name + ']');
     { Schema v4 (ADR-0009 / ADR-0010 / ADR-0052):
@@ -1887,11 +1920,6 @@ var
   Pair : TTOMLNodeMap.TKeyValuePair;
   n : Integer;
   Entry : TResolved;
-  Empty : TCustomSourceArray;
-const
-  INCOMPLETE_LOCK_HELP = 'Restore a complete lock from a matching checkout. '
-    + 'To resolve again, move the lock aside and run "' + PROGRAM_NAME
-    + ' install". This may select different versions.';
 begin
   if (ASnapshot = nil) and not LongPathFileExists(APath) then
     raise ELockfileError.CreateFmt(
@@ -1922,29 +1950,9 @@ begin
       Entry.ResolvedURL := TomlStr(EntryNode, 'resolvedURL', '');
       Entry.Hash        := TomlStr(EntryNode, 'computedHash', '');
       Entry.ArchiveHash := TomlStr(EntryNode, 'archiveHash',  '');
-      if not IsTreeDigest(Entry.Hash) then
-        raise ELockfileError.CreateFmt(
-          'lockfile %s is incompatible: entry "%s" has computedHash "%s", but '
-          + 'schema v%d requires "%s" followed by 64 lowercase hex digits. '
-          + 'Do not edit %s by hand; restore it from version control.',
-          [APath, Entry.Name, Entry.Hash, LOCKFILE_SCHEMA_VERSION,
-           TREE_DIGEST_PREFIX, LWPT.Core.LOCKFILE]);
-      if (Entry.SrcOriginal = '') or (Entry.SourceIdentity = '')
-         or (Entry.ConstraintFingerprint = '') then
-        raise ELockfileError.CreateFmt(
-          'lockfile %s entry "%s" requires source, sourceIdentity and '
-          + 'constraintFingerprint. ' + INCOMPLETE_LOCK_HELP,
-          [APath, Entry.Name]);
       Entry.RegistryOrigin := TomlStr(EntryNode, 'registryOrigin', '');
       Entry.RegistryRecord := TomlStr(EntryNode, 'registryRecord', '');
-      { The manifest supplies custom host declarations later. }
-      SetLength(Empty, 0);
-      ParseDependencySourceCore(Entry.SrcOriginal, Empty, True,
-        Entry.SrcKind, Entry.SrcHost, Entry.SrcHostName, Entry.SrcLocator);
-      if (Entry.SrcKind = skGitHost) and not IsFullGitObjectId(Entry.CommitSHA) then
-        raise ELockfileError.CreateFmt(
-          'lockfile %s entry "%s" requires a full resolvedCommit. '
-          + INCOMPLETE_LOCK_HELP, [APath, Entry.Name]);
+      ValidateLockEntry(APath, Entry);
       n := Length(Result);
       SetLength(Result, n + 1);
       Result[n] := Entry;
@@ -2062,185 +2070,6 @@ begin
   {$IFDEF MSWINDOWS}
   Result := StringReplace(Result, '\', '/', [rfReplaceAll]);
   {$ENDIF}
-end;
-
-procedure AppendRollbackFailure(var AFailures: string;
-  const AMessage: string);
-begin
-  if AMessage = '' then Exit;
-  if AFailures <> '' then AFailures := AFailures + LineEnding;
-  AFailures := AFailures + AMessage;
-end;
-
-function TryRollbackRestore(const ABackupPath, ADestination,
-  AFailureMessage: string; var AFailures: string): Boolean;
-begin
-  Result := False;
-  try
-    Result := AtomicRestorePath(ABackupPath, ADestination);
-    if not Result then AppendRollbackFailure(AFailures, AFailureMessage);
-  except
-    on E: Exception do
-      AppendRollbackFailure(AFailures,
-        AFailureMessage + ': ' + E.Message);
-  end;
-end;
-
-procedure WriteTransactionState(const ARollbackRoot, AState: string);
-var Lines: TStringList;
-begin
-  LongPathForceDirectories(ARollbackRoot);
-  Lines := TStringList.Create;
-  try
-    Lines.Add(AState);
-    AtomicWriteText(ARollbackRoot + '/transaction.state',
-      ARollbackRoot, Lines);
-  finally
-    Lines.Free;
-  end;
-end;
-
-procedure MarkTransactionCommitted(const ARollbackRoot: string);
-var Lines: TStringList;
-begin
-  Lines := TStringList.Create;
-  try
-    Lines.Add('committed');
-    AtomicWriteText(ARollbackRoot + '/transaction.committed',
-      ARollbackRoot, Lines);
-  finally
-    Lines.Free;
-  end;
-end;
-
-function RollbackRootHasMarkers(const ARollbackRoot: string): Boolean;
-begin
-  Result := Length(ListDirectoryEntries(ARollbackRoot, '*.rollback',
-    faAnyFile)) > 0;
-end;
-
-{ Patches can be published before the manifest that declares them. Use
-  the same default for a first patch as the command does. }
-function IsRecoveryPatch(const AContext: TManifestContext;
-  const ADestination: string): Boolean;
-var i: Integer; Patch: string;
-begin
-  for i := 0 to High(AContext.Manifest.Deps) do
-  begin
-    Patch := ProjectPatchFile(AContext.Manifest.Deps[i]);
-    if not SameFileName(ResolveProjectPath(AContext.ProjectRoot, Patch),
-      ADestination) then Continue;
-    if not SameFileName(PatchFilePath(AContext.ProjectRoot, Patch), ADestination) then Exit(False);
-    RequirePatchStorage(AContext.ProjectRoot, AContext.Manifest, ADestination);
-    Exit(True);
-  end;
-  Result := False;
-end;
-
-{ Inspect the whole set before changing anything. Valid bytes alone do
-  not establish that a saved lock is supported, or that the destination
-  belongs to this checkout. }
-function CheckRecoveryEntry(const AContext: TManifestContext;
-  const ABackupPath: string): string;
-var Destination, Root, Parent, Name: string; Authored: Boolean;
-begin
-  Result := AtomicRetainedDestination(ABackupPath, Authored);
-  if Result = '' then
-    raise EExtractError.Create('invalid rollback metadata or retained copy');
-  Destination := ExpandFileName(Result);
-  Root := AContext.ProjectRoot;
-  if SameFileName(Destination, ExcludeTrailingPathDelimiter(Root)) then
-    raise EExtractError.Create('rollback destination is the project root');
-  if Authored then
-  begin
-    if SameFileName(Destination, ExpandFileName(AContext.Path))
-      or IsRecoveryPatch(AContext, Destination) then Exit;
-  end
-  else if SameFileName(Destination, ResolveProjectPath(Root, LWPT.Core.LOCKFILE)) then
-  begin
-    { The first install retains absence instead of a file. }
-    if IsDirSymlinkOrJunction(ABackupPath) or LongPathDirectoryExists(ABackupPath) then
-      raise ELockfileError.Create('expected a regular saved lockfile');
-    if LongPathFileExists(ABackupPath) then LoadLockfile(ABackupPath);
-    Exit;
-  end
-  else
-  begin
-    if SameFileName(Destination, ResolveProjectPath(Root, ResolveCfgFile(AContext.Manifest))) then Exit;
-    { All module, archive, orphan and registry-proof publications are
-      direct children of the configured stores, including external ones. }
-    Parent := ExtractFileDir(Destination);
-    Name := ExtractFileName(Destination);
-    if (Name <> '') and SameFileName(Parent, ExcludeTrailingPathDelimiter(
-      ResolveProjectPath(Root, ResolveModulesDir(AContext.Manifest)))) then Exit;
-    if SameFileName(Parent, ExcludeTrailingPathDelimiter(
-      ResolveProjectPath(Root, ResolveArchivesDir(AContext.Manifest))))
-      and ((Name = REGISTRY_PROOFS_DIR) or Name.EndsWith('.tar.gz')) then Exit;
-  end;
-  raise EExtractError.Create('rollback destination is outside this project''s install outputs: ' + Result);
-end;
-
-function RecoverRollbackRoot(const AContext: TManifestContext;
-  const ARollbackRoot: string): string;
-var
-  Entries: TLWPTDirectoryEntries;
-  Destinations: LWPT.Core.TStringArray;
-  EntryIndex, MarkerIndex: Integer;
-  Markers: TStringList;
-begin
-  Result := '';
-  if LongPathFileExists(ARollbackRoot + '/transaction.committed') then
-  begin
-    WipeDir(ARollbackRoot);
-    Exit;
-  end;
-  Markers := TStringList.Create;
-  try
-    Markers.Sorted := True;
-    Entries := ListDirectoryEntries(ARollbackRoot, '*.rollback', faAnyFile);
-    for EntryIndex := 0 to High(Entries) do
-      Markers.Add(ARollbackRoot + '/' + Copy(Entries[EntryIndex].Name, 1,
-        Length(Entries[EntryIndex].Name) - Length('.rollback')));
-    SetLength(Destinations, Markers.Count);
-    for MarkerIndex := 0 to Markers.Count - 1 do
-      try
-        Destinations[MarkerIndex] := CheckRecoveryEntry(AContext, Markers[MarkerIndex]);
-      except
-        on E: Exception do
-          AppendRollbackFailure(Result,
-            'failed to inspect rollback entry "' + Markers[MarkerIndex]
-            + '": ' + E.Message);
-      end;
-    if Result <> '' then Exit;
-    for MarkerIndex := 0 to Markers.Count - 1 do
-      TryRollbackRestore(Markers[MarkerIndex], Destinations[MarkerIndex],
-        'failed to recover "' + Destinations[MarkerIndex] + '" from '
-        + Markers[MarkerIndex], Result);
-  finally
-    Markers.Free;
-  end;
-  if Result = '' then WipeDir(ARollbackRoot);
-end;
-
-function RecoverPendingTransactions(const AContext: TManifestContext;
-  const ATmpRoot: string): string;
-var
-  Entries: TLWPTDirectoryEntries;
-  i: Integer;
-  Candidate, Failures: string;
-begin
-  Result := '';
-  if not LongPathDirectoryExists(ATmpRoot) then Exit;
-  Entries := ListDirectoryEntries(ATmpRoot, '*', faAnyFile);
-  for i := 0 to High(Entries) do
-  begin
-    if (Entries[i].Attr and faDirectory) = 0 then Continue;
-    Candidate := IncludeTrailingPathDelimiter(ATmpRoot) + Entries[i].Name;
-    if not LongPathFileExists(Candidate + '/transaction.state') then Continue;
-    Failures := RecoverRollbackRoot(AContext, Candidate);
-    if Failures <> '' then
-      AppendRollbackFailure(Result, Failures);
-  end;
 end;
 
 type
@@ -3679,7 +3508,7 @@ var
     for k := 0 to High(AMutation.UpdateNames) do
       if SameText(AMutation.UpdateNames[k], ANode.Name) then Exit;
     if not FindPriorLock(ANode, AEntry) or (AEntry.ArchiveHash = '')
-       or (Length(AEntry.CommitSHA) <> GIT_OBJECT_ID_LENGTH)
+       or not IsFullGitObjectId(AEntry.CommitSHA)
        or not PriorSelectionSatisfies(ANode, AEntry) then Exit;
     for k := 0 to High(ANode.Kinds) do
       if (ANode.Kinds[k] = vkCommitSha) and
@@ -6017,7 +5846,7 @@ var
   Lock : TLWPTInstallLock;
   ObjectStore : TLWPTImmutableObjectStore;
   ModulesRoot, ArchivesRoot, TmpRoot, CfgPath, LockPath, LockfilePath,
-    ManifestPath, RollbackRoot, RecoveryFailures, RollbackFailures : string;
+    ManifestPath, RollbackRoot, RollbackFailures : string;
   i, j : Integer;
   Frozen, Offline : Boolean;
   FrozenLock: TResolved;
@@ -6087,10 +5916,7 @@ begin
     begin
       { Recover an interrupted writer before deleting any tmp state. Frozen
         verification is strictly read-only and never enters this path. }
-      RecoveryFailures := RecoverPendingTransactions(AContext, TmpRoot);
-      if RecoveryFailures <> '' then
-        raise EExtractError.Create('could not recover interrupted install:'
-          + LineEnding + RecoveryFailures);
+      RecoverInterruptedInstall(AContext);
       { Recovery may itself restore an older document. Validate under the
         writer lock before staging anything or taking rollback copies. }
       if AMutation.Planned then
@@ -6249,14 +6075,10 @@ begin
                   + 'for "%s"', [R.Nodes[i].Specs[j], Resolved[i].Name]);
             vkLiteralTag:
               if (FrozenLock.Version <> R.Nodes[i].Specs[j])
-                 and not ProvesLiteralAlias(FrozenLock) then
+                 and not ((Resolved[i].SrcKind = skGitHost) and ProvesLiteralAlias(FrozenLock)) then
                 raise EVerifyError.CreateFmt(
-                  '[frozen] locked ref "%s" does not prove '
-                  + 'literal ref "%s" for "%s". Run `' + PROGRAM_NAME
-                  + ' install` '
-                  + 'without --frozen to regenerate authoritative '
-                  + 'identity evidence.', [FrozenLock.Version,
-                  R.Nodes[i].Specs[j], Resolved[i].Name]);
+                  '[frozen] locked ref "%s" does not match literal ref "%s" for "%s"',
+                  [FrozenLock.Version, R.Nodes[i].Specs[j], Resolved[i].Name]);
             vkNone:;
           end;
         end;
@@ -6641,15 +6463,14 @@ begin
   end;
 end;
 
-procedure RecoverInterruptedInstall(const AContext: TManifestContext);
-var TmpRoot, Failures: string;
+procedure CheckSavedLock(const APath: string);
 begin
-  TmpRoot := ResolveProjectPath(AContext.ProjectRoot,
-    ResolveTmpDir(AContext.Manifest));
-  Failures := RecoverPendingTransactions(AContext, TmpRoot);
-  if Failures <> '' then
-    raise EExtractError.Create('could not recover interrupted install:'
-      + LineEnding + Failures);
+  LoadLockfile(APath);
+end;
+
+procedure RecoverInterruptedInstall(const AContext: TManifestContext);
+begin
+  RecoverInstallJournal(AContext, CheckSavedLock);
 end;
 
 function RunManifestMutationTransaction(const AContext: TManifestContext;

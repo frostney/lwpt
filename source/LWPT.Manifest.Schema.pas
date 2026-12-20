@@ -684,10 +684,10 @@ begin
   Result := MANIFEST_SECTIONS[ASection];
   case ASection of
     mssDependencyEntry:
-      Result.Description := Result.Description + ' LWPT rejects the fields '
+      Result.Description := Result.Description + ' ' + PROJECT_NAME + ' rejects the fields '
         + string.Join(', ', UNSUPPORTED_DEPENDENCY_FIELDS) + '.';
     mssCompilerProfile:
-      Result.Description := Result.Description + ' LWPT rejects the fields '
+      Result.Description := Result.Description + ' ' + PROJECT_NAME + ' rejects the fields '
         + string.Join(', ', UNSUPPORTED_PROFILE_FIELDS) + '.';
   end;
 end;

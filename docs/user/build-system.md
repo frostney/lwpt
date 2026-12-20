@@ -136,8 +136,8 @@ and test. A wildcard follows FPC's filesystem enumeration, which can
 vary across checkouts. In a response file, a wildcard skips directories
 FPC has already seen. Avoid overlapping wildcards and explicit roots.
 List each directory separately to pin the order.
-[Refresh older files](./consumer-guide.md#restore-the-compiler-search-paths)
-when changing CLI versions.
+If frozen verification reports a stale response file,
+[restore the compiler search paths](./consumer-guide.md#restore-the-compiler-search-paths).
 
 Use `--json` to diagnose shadowing. In the single `lwpt.deps` version 1
 object, find the entry in `targets` and look up the unit in `references`.

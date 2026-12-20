@@ -31,6 +31,7 @@ const
   LWPT_DIR      = '.' + PROGRAM_NAME;
   MODULES_DIR   = LWPT_DIR + '/modules';
   ARCHIVES_DIR  = LWPT_DIR + '/archives';
+  DEPENDENCY_ARCHIVE_SUFFIX = '.tar.gz';
   TMP_DIR       = LWPT_DIR + '/tmp';
   PATCH_EDITS_DIR = LWPT_DIR + '/edits';
   INSTALL_LOCK  = LWPT_DIR + '/install.lock';
@@ -486,6 +487,8 @@ function  FindTreeLink(const ADirectory: string): string;
 const
   { The only lock schema accepted by this CLI. }
   LOCKFILE_SCHEMA_VERSION = 4;
+  LOCKFILE_RECOVERY_ADVICE = 'Restore a complete lock. Moving it aside and '
+    + 'running "' + PROGRAM_NAME + ' install" may select different versions.';
 
 function  LockCommitAdvice(const ACfgFile: string): string;
 { Read one supported lock document from disk or from a planned edit.
@@ -814,15 +817,14 @@ begin
   if not TomlIsInt(VersionNode) then
     raise ELockfileError.CreateFmt(
       'lockfile %s has no integer schema version. %s requires v%d. '
-      + 'Restore a current lockfile from version control.',
+      + LOCKFILE_RECOVERY_ADVICE,
       [APath, PROGRAM_NAME, LOCKFILE_SCHEMA_VERSION]);
   Version := StrToInt64Def(VersionNode.ScalarText, -1);
   if Version <> LOCKFILE_SCHEMA_VERSION then
     raise ELockfileError.CreateFmt(
       'lockfile %s is schema v%s. This %s requires v%d. '
-      + 'Restore a current lockfile or use a release that reads v%s.',
-      [APath, VersionNode.ScalarText, PROGRAM_NAME, LOCKFILE_SCHEMA_VERSION,
-       VersionNode.ScalarText]);
+      + LOCKFILE_RECOVERY_ADVICE,
+      [APath, VersionNode.ScalarText, PROGRAM_NAME, LOCKFILE_SCHEMA_VERSION]);
 end;
 
 function ReadLockfileDocument(const APath: string;
@@ -839,12 +841,12 @@ var
     Tables := TomlGet(ARoot, AName);
     if Tables = nil then Exit;
     if not TomlIsTable(Tables) then
-      raise ELockfileError.CreateFmt('lockfile %s expects a table for "%s"',
-        [APath, AName]);
+      raise ELockfileError.CreateFmt('lockfile %s expects a table for "%s". '
+        + LOCKFILE_RECOVERY_ADVICE, [APath, AName]);
     for Pair in Tables.Children do
       if not TomlIsTable(Pair.Value) then
-        raise ELockfileError.CreateFmt('lockfile %s expects a table for %s "%s"',
-          [APath, AName, Pair.Key]);
+        raise ELockfileError.CreateFmt('lockfile %s expects a table for %s "%s". '
+          + LOCKFILE_RECOVERY_ADVICE, [APath, AName, Pair.Key]);
   end;
 
 begin
@@ -860,7 +862,7 @@ begin
     except
       on E: ETOMLParseError do
         raise ELockfileError.CreateFmt(
-          'lockfile %s is corrupt: %s. Restore the lockfile from version control.',
+          'lockfile %s is corrupt: %s' + LineEnding + LOCKFILE_RECOVERY_ADVICE,
           [APath, E.Message]);
     end;
   finally

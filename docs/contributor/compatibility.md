@@ -137,15 +137,25 @@ with `lwpt install --frozen`.
 `lwpt repair` recovers interrupted writes and cleans caches. It never
 converts locks or selects dependencies. Recovery checks the destinations,
 retained copies and saved lock before it restores the first entry.
-If those checks fail, keep the transaction files with the checkout.
+If a check fails, save the entire checkout, including ignored files and
+the transaction directory named in the error. Check any custom storage
+paths in `lwpt.toml` before copying or restoring files.
+
+Restore a complete, known-good revision in a separate directory with its
+own storage paths. Run `lwpt install --frozen` there. Once it passes, use
+that checkout. To reuse the original location, first stop all installs
+and repairs that share it. With the backup safe, move the failed
+`install-transaction.*` directory outside the configured temporary
+directory (by default `.lwpt/tmp/`). Restore the verified revision and its
+generated files together, then repeat `lwpt install --frozen` there.
 
 [ADR-0052](../adr/0052-lockfile-schema-v4-framed-tree-digest.md) defines
 the tree digest. For patched dependencies `patchHash` identifies the
 normalized diff and `computedHash` covers the installed patched tree.
 Frozen verification compares generated cfg lines in order, including the
 header, `-Fu` and `-Fi`. LF and CRLF checkouts are accepted. Extra lines
-and embedded NULs fail. Even a header for a custom `cfg-file` can require
-a one-time refresh.
+and embedded NULs fail. These checks also cover the header of a
+custom `cfg-file`.
 
 ### Publication and concurrent work
 
