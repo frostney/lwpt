@@ -73,13 +73,17 @@ jobs:
       pull-requests: write
 ```
 
-The reusable job prefers a compatible `build/lwpt`, then `lwpt` on `PATH`, and
-otherwise bootstraps the selected `lwpt-ref` from source. It runs `lwpt
-outdated --json`, exits without a branch when everything is current, and runs
-`lwpt update` when a `newer` or `major` entry exists. It requires
-[`lwpt.outdated` version 1](../user/consumer-guide.md#check-for-newer-dependencies-in-automation).
-A missing, partial or unknown report header stops the job before it edits
-the manifest.
+The job tries `build/lwpt` first, then `lwpt` on `PATH`. It selects the
+first executable for which `outdated --help` succeeds. Only if neither
+passes that check does it bootstrap `lwpt-ref` from source.
+
+The selected executable must emit
+[`lwpt.outdated` version 1](../user/consumer-guide.md#check-for-newer-dependencies-in-automation)
+for `lwpt outdated --json`. A missing, partial or unknown header stops
+the job before it edits the manifest. It does not try a second executable.
+Check the local binary first if setting `lwpt-ref` appears to have no effect.
+The job exits without a branch when everything is current and runs
+`lwpt update` when it finds a `newer` or `major` entry.
 
 The updater stages `lwpt.toml`, `lwpt.lock`, the compiler response file,
 its active `.lwpt/variants/` generation and the modules and archives
