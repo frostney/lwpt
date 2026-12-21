@@ -321,6 +321,8 @@ end;
   directory we hold cannot be renamed until we release it. }
 const
   DirectoryOnly = $00000001;
+  TraverseDirectory = $00000020;
+  RenameInformation = 10;
   SynchronousIO = $00000020;
   NonDirectoryOnly = $00000040;
   ObjectCaseInsensitive = $40;
@@ -372,6 +374,9 @@ function NativeOpen(out AFile: THandle; AAccess: DWORD;
   var AAttributes: TNativeAttributes; out AStatus: TNativeStatus;
   AAllocation: Pointer; AFileAttributes, AShare, ADisposition, AOptions: DWORD;
   AEA: Pointer; AEASize: DWORD): LongInt; stdcall; external 'ntdll' name 'NtCreateFile';
+function NativeSetInformation(AFile: THandle; out AStatus: TNativeStatus;
+  AInfo: Pointer; ASize, AClass: DWORD): LongInt; stdcall;
+  external 'ntdll' name 'NtSetInformationFile';
 function FileInformation(AFile: THandle; AClass: DWORD; AInfo: Pointer;
   ASize: DWORD): BOOL; stdcall; external 'kernel32' name 'SetFileInformationByHandle';
 function SecurityString(AString: PWideChar; ARevision: DWORD; out AData: Pointer;
@@ -382,6 +387,14 @@ function ObjectSecurity(AHandle: THandle; AType, AInfo: DWORD; AOwner, AGroup,
   name 'GetSecurityInfo';
 function SIDString(ASID: Pointer; out AText: PWideChar): BOOL; stdcall;
   external 'advapi32' name 'ConvertSidToStringSidW';
+
+{ Keep the path and identity local. The failing operation and status
+  distinguish a sharing violation from a denied open or rename. }
+procedure WindowsWriteError(const AOperation: string; const AStatus: DWORD);
+begin
+  raise ELWPTRegistryError.CreateStable('state_write_failed',
+    AOperation + ' failed (Windows status 0x' + IntToHex(AStatus, 8) + ')');
+end;
 
 function SIDText(const ASID: Pointer): UnicodeString;
 var
@@ -456,6 +469,7 @@ var
   Status: TNativeStatus;
   Native, Security: UnicodeString;
   Access, Options, Disposition, Share: DWORD;
+  OpenStatus: LongInt;
   Information: TByHandleFileInformation;
 begin
   Native := UnicodeString(ALeaf);
@@ -476,6 +490,7 @@ begin
   if IsDirectory then
   begin
     Options := Options or DirectoryOnly;
+    Access := Access or TraverseDirectory;
     if APurpose = cpMoveDirectory then Access := Access or DeleteAccess;
     if AOwned then Access := Access or $00020000 { READ_CONTROL }
     else Share := Share or FILE_SHARE_DELETE;
@@ -504,14 +519,22 @@ begin
   if ACreate and not SecurityString(PWideChar(Security), 1,
     Attributes.SecurityDescriptor, nil) then RefusePermissions;
   try
-    if NativeOpen(Result, Access, Attributes, Status, nil, FILE_ATTRIBUTE_NORMAL,
-      Share, Disposition, Options, nil, 0) < 0 then FailWrite;
+    OpenStatus := NativeOpen(Result, Access, Attributes, Status, nil,
+      FILE_ATTRIBUTE_NORMAL, Share, Disposition, Options, nil, 0);
+    if OpenStatus < 0 then
+    begin
+      if IsDirectory then
+        WindowsWriteError('opening a registry directory', DWORD(OpenStatus))
+      else
+        WindowsWriteError('opening a registry file', DWORD(OpenStatus));
+    end;
   finally
     if Attributes.SecurityDescriptor <> nil then
       Windows.LocalFree(HLOCAL(Attributes.SecurityDescriptor));
   end;
   try
-    if not GetFileInformationByHandle(Result, Information) then FailWrite;
+    if not GetFileInformationByHandle(Result, Information) then
+      WindowsWriteError('reading registry file attributes', Windows.GetLastError);
     if (Information.dwFileAttributes and FILE_ATTRIBUTE_REPARSE_POINT) <> 0 then
       RefusePath;
     if ((Information.dwFileAttributes and FILE_ATTRIBUTE_DIRECTORY) <> 0)
@@ -540,6 +563,8 @@ procedure MoveStage(const AHandle, ATarget: THandle; const ALeaf: string;
   const AReplace: Boolean);
 var
   Info: TRenameInformation;
+  Status: TNativeStatus;
+  MoveStatus: LongInt;
   Native: UnicodeString;
 begin
   Native := UnicodeString(ALeaf);
@@ -549,12 +574,18 @@ begin
   Info.Parent := ATarget;
   Info.NameLength := Length(Native) * SizeOf(WideChar);
   Move(Native[1], Info.Name[0], Info.NameLength);
-  if not FileInformation(AHandle, 3, @Info, SizeOf(Info)) then FailWrite;
+  { Pass the target handle and one component directly to the same native
+    file API used for creation. No conversion to a DOS pathname is needed. }
+  MoveStatus := NativeSetInformation(AHandle, Status, @Info, SizeOf(Info),
+    RenameInformation);
+  if MoveStatus < 0 then
+    WindowsWriteError('renaming a registry file', DWORD(MoveStatus));
 end;
 
 procedure TLWPTRegistryStage.FlushPrivate;
 begin
-  if not FlushFileBuffers(Handle) then FailWrite;
+  if not FlushFileBuffers(Handle) then
+    WindowsWriteError('flushing a registry file', Windows.GetLastError);
 end;
 
 procedure TLWPTRegistryStage.StampCompletion;
@@ -562,7 +593,8 @@ var
   NowUTC: TFileTime;
 begin
   GetSystemTimeAsFileTime(NowUTC);
-  if not SetFileTime(Handle, nil, nil, @NowUTC) then FailWrite;
+  if not SetFileTime(Handle, nil, nil, @NowUTC) then
+    WindowsWriteError('updating a registry file time', Windows.GetLastError);
 end;
 
 function MarkForRemoval(const AHandle: THandle): Boolean;

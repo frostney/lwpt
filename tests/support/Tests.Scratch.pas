@@ -403,6 +403,33 @@ begin
   end;
 end;
 
+{$IFDEF MSWINDOWS}
+function ScratchExtendedPath(const APath: string): UnicodeString; forward;
+
+function ScratchSecurityDescriptor(AString: PWideChar; ARevision: DWORD;
+  out AData: Pointer; ASize: Pointer): BOOL; stdcall; external 'advapi32'
+  name 'ConvertStringSecurityDescriptorToSecurityDescriptorW';
+
+{ An invocation-private root cannot inherit the checkout's write grants.
+  Create it with its own inheritable ACL so nested registry fixtures meet
+  the same ownership rules as directories created by registry init. }
+procedure CreatePrivateRoot(const APath: string);
+var
+  Attributes: TSecurityAttributes;
+begin
+  FillChar(Attributes, SizeOf(Attributes), 0);
+  Attributes.nLength := SizeOf(Attributes);
+  if not ScratchSecurityDescriptor('D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)', 1,
+    Attributes.lpSecurityDescriptor, nil) then RaiseLastOSError;
+  try
+    if not Windows.CreateDirectoryW(PWideChar(ScratchExtendedPath(APath)),
+      @Attributes) then RaiseLastOSError;
+  finally
+    Windows.LocalFree(HLOCAL(Attributes.lpSecurityDescriptor));
+  end;
+end;
+{$ENDIF}
+
 function CreateScratchRoot(const ASuite: string): string;
 var
   Base, ProcessIDSlug: string;
@@ -420,10 +447,14 @@ begin
       + OwnerSeparator + ProcessIDSlug + OwnerSeparator
       + EncodeBase36(NextScratchTimestamp);
   until not PathExists(Result);
+  {$IFDEF MSWINDOWS}
+  CreatePrivateRoot(Result);
+  {$ELSE}
   if not ForceDirectories(Result) and not DirectoryExists(Result) then
     raise Exception.CreateFmt(
       'CreateScratchRoot: failed to create root "%s": %s',
       [Result, SysErrorMessage(GetLastOSError)]);
+  {$ENDIF}
 end;
 
 procedure WriteTextFile(const APath, AContent: string);
@@ -443,8 +474,6 @@ end;
 {$IFDEF MSWINDOWS}
 const
   ERROR_SHARING_VIOLATION_LWPT = 32;
-
-function ScratchExtendedPath(const APath: string): UnicodeString; forward;
 
 { Opens APath for reading with full sharing, retrying only a sharing
   violation within READ_SHARING_RETRY_MILLISECONDS. The caller closes the
