@@ -1228,7 +1228,7 @@ var
   PublicationRequest: TLWPTBuildPublicationRequest;
   Code, InventorySuites, InventoryCases: Integer;
   LastProgressAt, WaitNow, WaitStartedAt: QWord;
-  ReleasingWorkerForWait: Boolean;
+  FoundResult, ReleasingWorkerForWait, WaitedForProducer: Boolean;
 
   procedure PrepareCompiler;
   var
@@ -1310,6 +1310,12 @@ var
       ALease := AcquireLease;
     end;
     Result := True;
+  end;
+
+  function MaterializeResult: Boolean;
+  begin
+    Result := FCacheContext.Cache.Materialize(CacheFingerprint, ArtifactSetPath,
+      ExtractFileDir(Binary) + '/cache-tmp', CachedResult, CacheReason);
   end;
 
   function AcceptCachedResult(const ADiagnostic: string): Boolean;
@@ -1402,9 +1408,18 @@ begin
       if FCompilerDriver is TLWPTFPCCompilerDriver then
         CacheFingerprint := CaptureFingerprint(@UnitInputs)
       else CacheFingerprint := CaptureFingerprint;
-      if FCacheContext.Cache.Materialize(CacheFingerprint, ArtifactSetPath,
-           ExtractFileDir(Binary) + '/cache-tmp', CachedResult, CacheReason)
-         and AcceptCachedResult('cache hit') then
+      {$IFDEF INSTALL_TESTING}
+      { Model another producer publishing after our initial miss. Only
+        the first lookup is hidden. Lease acquisition and reuse stay real. }
+      if TestSeamValue('MISS_INITIAL_TEST_RESULT') = '1' then
+      begin
+        CacheReason := 'no-result';
+        FoundResult := False;
+      end
+      else
+      {$ENDIF}
+        FoundResult := MaterializeResult;
+      if FoundResult and AcceptCachedResult('cache hit') then
       begin
         CompilerProcess.Free;
         CompilerProcess := nil;
@@ -1415,7 +1430,8 @@ begin
           + CacheFingerprint + LineEnding;
         ProducerLease := FCacheContext.Cache.TryAcquireProducer(
           CacheFingerprint, 'test program "' + RelativeSource + '"');
-        if not Assigned(ProducerLease) then
+        WaitedForProducer := not Assigned(ProducerLease);
+        if WaitedForProducer then
         begin
           ReleasingWorkerForWait := True;
           ALease.Release;
@@ -1433,9 +1449,7 @@ begin
               Exit;
             end;
             Sleep(PRODUCER_LEASE_POLL_MILLISECONDS);
-            if FCacheContext.Cache.Materialize(CacheFingerprint,
-                 ArtifactSetPath,
-                 ExtractFileDir(Binary) + '/cache-tmp', CachedResult, CacheReason) then
+            if MaterializeResult then
             begin
               if not ReacquireWorkerLease then
               begin
@@ -1458,33 +1472,7 @@ begin
             end;
             ProducerLease := FCacheContext.Cache.TryAcquireProducer(
               CacheFingerprint, 'test program "' + RelativeSource + '"');
-            if Assigned(ProducerLease) then
-            begin
-              if not ReacquireWorkerLease then
-              begin
-                CompilerProcess.Free;
-                FreeAndNil(ProducerLease);
-                CompleteJob(AIndex, tjsCancelled);
-                Exit;
-              end;
-              if CaptureFingerprint <> CacheFingerprint then
-              begin
-                CompilerProcess.Free;
-                FreeAndNil(ProducerLease);
-                VoidForMovedInputs;
-                Exit;
-              end;
-              if FCacheContext.Cache.Materialize(CacheFingerprint,
-                   ArtifactSetPath,
-                   ExtractFileDir(Binary) + '/cache-tmp', CachedResult, CacheReason)
-                 and AcceptCachedResult('cache takeover hit') then
-              begin
-                CompilerProcess.Free;
-                CompilerProcess := nil;
-                FreeAndNil(ProducerLease);
-              end;
-              Break;
-            end;
+            if Assigned(ProducerLease) then Break;
             WaitNow := GetTickCount64;
             if WaitNow - LastProgressAt >=
                PRODUCER_LEASE_PROGRESS_MILLISECONDS then
@@ -1500,6 +1488,34 @@ begin
               LastProgressAt := WaitNow;
             end;
           until False;
+        end;
+        { A producer can finish between the first miss and our very first
+          attempt at the lease. Check again under the guard in both cases. }
+        if Assigned(ProducerLease) then
+        begin
+          if not ReacquireWorkerLease then
+          begin
+            CompilerProcess.Free;
+            FreeAndNil(ProducerLease);
+            CompleteJob(AIndex, tjsCancelled);
+            Exit;
+          end;
+          FoundResult := MaterializeResult;
+          { Revalidate after a wait and before using a late result. A cold
+            miss with no contention needs no extra input scan. }
+          if (WaitedForProducer or FoundResult)
+            and (CaptureFingerprint <> CacheFingerprint) then
+          begin
+            CompilerProcess.Free;
+            FreeAndNil(ProducerLease);
+            VoidForMovedInputs;
+            Exit;
+          end;
+          if FoundResult and AcceptCachedResult('cache takeover hit') then
+          begin
+            FreeAndNil(CompilerProcess);
+            FreeAndNil(ProducerLease);
+          end;
         end;
       end;
     except

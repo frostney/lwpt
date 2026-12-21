@@ -18,6 +18,7 @@ uses
 
   LWPT.BuildSession,
   LWPT.CacheLifecycle,
+  LWPT.Core,
   LWPT.ObjectStore,
   LWPT.WorkerBudget;
 
@@ -58,6 +59,7 @@ type
   public
     procedure SetupTests; override;
     procedure TestEquivalentWorktreesReuseCompileAndRunFresh;
+    procedure TestResultPublishedBeforeFirstLease;
     procedure TestSourceUnitAndFlagsInvalidateFingerprint;
     procedure TestImplicitRootUnitInvalidatesFingerprint;
     procedure TestConfiguredCompilerFileIsEffective;
@@ -346,6 +348,38 @@ begin
   RequireSuccess('test cache bypass run', Bypass);
   Expect<Boolean>(Pos('cache bypass: disabled', Bypass.Stdout) > 0).ToBe(True);
   Expect<Integer>(CountMarkerLines(Marker)).ToBe(3);
+end;
+
+procedure TTestCache.TestResultPublishedBeforeFirstLease;
+var
+  CacheRoot, Marker, ProjectRoot: string;
+  Environment: TStringArray;
+  Producer, Consumer: TLwptResult;
+begin
+  CacheRoot := FScratch + '/first-lease-cache';
+  Marker := FScratch + '/first-lease-marker';
+  ProjectRoot := FScratch + '/first-lease-project';
+  RecursiveDelete(CacheRoot);
+  WriteProject(ProjectRoot, MarkerProgram(0));
+  Environment := CacheEnvironment(CacheRoot, Marker);
+
+  Producer := RunLwpt(['test', '--verbose', '--jobs=1'], ProjectRoot, Environment);
+  RequireSuccess('publish before first lease', Producer);
+  Expect<Integer>(CountSubstring(Producer.Stdout, 'cache stored: sha256:')).ToBe(1);
+  Expect<Integer>(CountMarkerLines(Marker)).ToBe(1);
+
+  { Hide the result only at the first lookup. There is no other lease
+    holder when the consumer takes its first turn as producer. }
+  SetLength(Environment, Length(Environment) + 1);
+  Environment[High(Environment)] := PROJECT_NAME + '_TEST_MISS_INITIAL_TEST_RESULT=1';
+  Consumer := RunLwptTesting(['test', '--verbose', '--jobs=1'], ProjectRoot, Environment);
+  RequireSuccess('reuse after first lease', Consumer);
+  if (CountSubstring(Consumer.Stdout, 'cache takeover hit: sha256:') <> 1)
+    or (Pos('cache wait:', Consumer.Stdout) > 0)
+    or (Pos('cache stored:', Consumer.Stdout) > 0)
+    or (Pos('Compiling ', Consumer.Stdout) > 0) then
+    Fail('expected reuse without waiting or compiling' + LineEnding + Consumer.Stdout);
+  Expect<Integer>(CountMarkerLines(Marker)).ToBe(2);
 end;
 
 procedure TTestCache.TestSourceUnitAndFlagsInvalidateFingerprint;
@@ -1274,6 +1308,8 @@ procedure TTestCache.SetupTests;
 begin
   Test('equivalent worktrees compile once and execute every run',
     TestEquivalentWorktreesReuseCompileAndRunFresh);
+  Test('a result published before the first producer lease is reused',
+    TestResultPublishedBeforeFirstLease);
   Test('source, transitive unit and test flags invalidate the fingerprint',
     TestSourceUnitAndFlagsInvalidateFingerprint);
   Test('implicit project-root units invalidate the fingerprint',
