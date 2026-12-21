@@ -1,6 +1,94 @@
 # Changelog
 
 All notable changes to LWPT are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the GitHub Release notes are published from the matching section below.
+## [0.12.1] - 2026-12-20
+
+### Bug Fixes
+
+- fix(watch): tolerate concurrent ignore-file deletes and Windows contention (#534)
+## [0.12.0] - 2026-12-16
+
+### Upgrade notes
+
+- **Rename `[deps]` and `[affected]` tasks before upgrading.** `lwpt deps` and `lwpt affected` reserve `deps` and `affected` (including case variants) as command names when `lwpt.toml` loads, even for unrelated commands; rename any existing `[deps]` or `[affected]` run task and update its callers (#519, #521).
+- **Rename any `[dev-dependencies]` task before upgrading.** `[dev-dependencies]` is now a manifest dependency section (included for the current project and its workspaces only) and is reserved as a task name; rename any existing `[dev-dependencies]` task and update its callers (#512).
+- **HTTPClient 0.10.0 adds bounded client TLS reads and nonblocking polls.** Consumers can call `TransportSecurityReadBounded` on an established blocking client connection with no active session deadline to bound per-read waits or poll nonblockingly (`0` ms) while draining buffered plaintext/records and preserving partial TLS state across timeouts (#528).
+
+### Bug Fixes
+
+- fix(docs): put guides with the requested command options first (#533)
+- fix: forward Unix signals only in the process that owns the pipe (#529)
+- fix: verify generated compiler paths on every frozen install (#523)
+
+### Documentation
+
+- docs: show pinned LWPT setup in GitHub Actions (#517)
+- docs: publish the LWPT guide and architecture decisions on GitHub Pages (#515)
+
+### Internal
+
+- test: pilot private reuse of verified FPC unit pairs (#525)
+
+### New Features
+
+- feat(httpclient): add bounded client TLS reads and nonblocking polls (#528)
+- feat: watch build and test inputs across saves (#530)
+- feat: explain how local changes affect Pascal builds and tests (#521)
+- feat(registry): verify complete client proofs and restored archives (#520)
+- feat: trace Pascal source dependencies without compiling (#519)
+- feat(build): resolve Pascal unit siblings for the requested target (#516)
+- feat(install): preview package files and honor author exclusions (#514)
+- feat(build): run one published host executable (#513)
+- feat(install): keep development dependencies local to the project (#512)
+- feat(test): save command results and failed paths as JSON (#511)
+- feat(analysis): apply health and duplication settings by path (#509)
+
+### Performance
+
+- perf(health): read file history in bounded batches (#524)
+- perf(test): start two long end-to-end programs early in CI (#522)
+- perf(install): skip excluded local file contents (#518)
+## [0.11.0] - 2026-12-16
+
+### Upgrade notes
+
+- **Reusable results miss once.** Build and test-executable cache fingerprints now include the compiler's full build identity (`-iW` and `-iD`) and implicit project-root inputs, so the first `lwpt build` and `lwpt test` after upgrading recompile and store new entries (#493, #502).
+- **`lwpt format` preserves authored `uses` order by default.** Projects that relied on automatic `uses` grouping and alphabetical sorting can opt back in with `[format] sort-uses = true` after checking unit initialization and name-resolution order (#507).
+- **Dependency edits reject concurrent manifest or lock changes.** `lwpt add`, `lwpt remove` and `lwpt update` stop before publishing if `lwpt.toml` or `lwpt.lock` changed while planning the edit; move any `preinstall` hook that rewrites either file into a separate step first (#500).
+- **`lwpt init` protects existing source files.** Fresh scaffolding now stops if `lwpt.toml` or the starter program already exists unless `--force` is passed, and `--force` requires the existing manifest to parse so configured module and archive directories stay protected (#496).
+- **HTTPClient 0.9.0 adds bounded client TLS startup.** Consumers can call `StartBoundedTransportSecurity` and `TransportSecurityClearDeadline` to bound TLS negotiation and an opening exchange on a blocking socket without expiring long-lived connections; existing `StartTransportSecurity` overloads keep whole-request behavior (#497).
+
+### Bug Fixes
+
+- fix(format): preserve authored uses order by default (#507)
+- fix(release): verify the six archives and run the packaged starter (#503)
+- fix(build): include implicit project-root files in FPC results (#502)
+- fix(hooks): isolate InstantFPC scripts and honor the Windows tool path (#501)
+- fix(install): reject stale dependency edits before publication (#500)
+- fix(init): preserve existing source files during scaffolding (#496)
+- fix(build): key cached results on the compiler's full build, not only its release (#493)
+
+### Internal
+
+- ci: verify every discovered test runs in exactly one group (#508)
+- refactor(install): share workspace matching across resolution and verification (#506)
+- fix(ci): pin cross-compiler inputs and restore runner-specific paths (#499)
+- fix(ci): run macOS tests with verified native FPC packages (#494)
+- ci(skills): publish the weekly skills refresh as the skills App so its pull request checks run (#491)
+- chore(skills): refresh project Agent Skills and move the weekly refresh to known-good-route 8ee85dc (#488)
+- test(httpclient): give Secure Transport stale-keychain fixtures a live owner (#487)
+- ci(skills): refresh the project skills every week from known-good-route in one draft pull request (#486)
+- chore(skills): refresh project skills from known-good-route, so deliveries here go through to merged (#485)
+
+### New Features
+
+- feat(httpclient): bound TLS handshakes without expiring long-lived connections (#497)
+- feat(cli): list build entries and tests before setup (#505)
+- feat(init): adopt an existing Pascal program with --from (#504)
+
+### Performance
+
+- perf(build): resolve output exclusions once per input walk (#495)
 ## [0.10.1] - 2026-12-02
 
 ### Upgrade notes

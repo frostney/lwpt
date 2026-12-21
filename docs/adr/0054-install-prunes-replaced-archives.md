@@ -1,5 +1,9 @@
 # Every install prunes the archives its lock replaces
 
+> **Amended by [ADR-0070](./0070-one-x-baseline.md) for 1.x.**
+> The archive pruning rules still apply to installs. Repair no longer
+> performs the schema upgrade described below.
+
 ## Status
 
 Accepted on 2026-11-29 by the maintainer. Issue

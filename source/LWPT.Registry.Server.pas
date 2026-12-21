@@ -181,6 +181,7 @@ uses
   LWPT.Registry.Filesystem,
   LWPT.Registry.Publication,
   LWPT.Registry.Verification,
+  LWPT.Registry.Control,
   TransportSecurity;
 
 const
@@ -612,14 +613,10 @@ function RotationPageResponse(AStore: TLWPTRegistryStore;
   AProgress: TSHA256Progress): TLWPTRegistryHTTPResponse;
 var
   Parameters, Sequences, Seen: TStringList;
-  Entry, Name, Value, Cursor, NextCursor, Scope, Prefix, Body: string;
+  Entry, Name, Value, Cursor, Scope: string;
+  Body: TBytes;
   AfterSequence, LastSequence, Sequence, PageLimit: Int64;
-  EqualsAt, Count: Integer;
-  function CursorFor(const ASequence: Int64): string;
-  begin
-    Result := SHA256Hex(Bytes(AStore.Config.Identity + #10 + IntToStr(AfterSequence)
-      + #10 + IntToStr(ASequence))) + '.' + IntToStr(ASequence);
-  end;
+  EqualsAt: Integer;
 begin
   Parameters := TStringList.Create;
   Sequences := nil;
@@ -658,36 +655,12 @@ begin
     begin
       Scope := Copy(Cursor, 66, MaxInt);
       if not TryStrToInt64(Scope, LastSequence) or (LastSequence <= AfterSequence)
-        or (Cursor <> CursorFor(LastSequence)) then
+        or (Cursor <> RegistryRotationCursor(AStore.Config.Identity, AfterSequence, LastSequence)) then
         Exit(ErrorResponse(400, 'Bad Request', 'invalid_cursor', 'rotation cursor scope mismatch'));
     end;
     Sequences := AView.RotationSequences(AProgress);
-    Count := 0;
-    NextCursor := '';
-    Body := 'schema = ' + RegistryTOMLQuote(PROGRAM_NAME + '-registry-rotation-page-v1') + #10
-      + 'origin = ' + RegistryTOMLQuote(AStore.Config.Identity) + #10 + 'items = [';
-    for Entry in Sequences do
-    begin
-      Sequence := StrToInt64(Entry);
-      if Sequence <= LastSequence then Continue;
-      if Count >= PageLimit then
-      begin
-        NextCursor := CursorFor(LastSequence);
-        Break;
-      end;
-      if Count > 0 then Body := Body + ', ';
-      Prefix := AStore.Config.BaseURL + '/v1/';
-      Body := Body + '{ effective_sequence = ' + Entry
-        + ', rotation = ' + RegistryTOMLQuote(Prefix + RegistryRotationPath(Sequence,
-          RegistryRotationDocumentSuffix))
-        + ', old_signature = ' + RegistryTOMLQuote(Prefix + RegistryRotationPath(Sequence,
-          RegistryRotationOldSignatureSuffix))
-        + ', new_signature = ' + RegistryTOMLQuote(Prefix + RegistryRotationPath(Sequence,
-          RegistryRotationNewSignatureSuffix)) + ' }';
-      Inc(Count);
-      LastSequence := Sequence;
-    end;
-    Body := Body + ']' + #10 + 'next_cursor = ' + RegistryTOMLQuote(NextCursor) + #10;
+    Body := RegistryRotationPageBody(AStore.Config, Sequences,
+      AfterSequence, LastSequence, PageLimit);
     if Length(Body) > MAX_REGISTRY_CONTROL_DOCUMENT_BYTES then
       Exit(ErrorResponse(500, 'Internal Server Error', 'resource_too_large', 'rotation page exceeds metadata limit'));
     Result := Default(TLWPTRegistryHTTPResponse);
@@ -696,7 +669,7 @@ begin
     Result.ContentType := 'application/vnd.' + PROGRAM_NAME + '.registry-rotation-page+toml';
     Result.Location := '';
     Result.CacheControl := 'no-cache';
-    Result.Body := Bytes(Body);
+    Result.Body := Body;
   finally
     Seen.Free;
     Parameters.Free;
@@ -934,42 +907,11 @@ begin
   end;
 end;
 
-function RegistryCapabilitiesBody(AStore: TLWPTRegistryStore): string;
-var
-  Publication: Boolean;
-begin
-  Publication := (AStore.Config.Role = rrOrigin)
-    and RegistryPublicationEnabled(AStore.Root, RegistryTimestampNow);
-  Result := 'schema = "' + PROGRAM_NAME
-    + '-registry-capabilities-v1"' + #10 + 'protocol = 1' + #10
-    + 'hashes = ["sha256"]' + #10 + 'signatures = ["ed25519"]' + #10
-    + 'schemas = ["' + PROGRAM_NAME + '-registry-capabilities-v1", "'
-    + PROGRAM_NAME + '-registry-checkpoint-v1", "' + PROGRAM_NAME
-    + '-registry-discovery-v1", "' + PROGRAM_NAME
-    + '-registry-error-v1", "' + PROGRAM_NAME
-    + '-registry-key-rotation-v1", "' + PROGRAM_NAME
-    + '-registry-key-v1", "' + PROGRAM_NAME
-    + '-registry-package-v1", "' + PROGRAM_NAME
-    + '-registry-page-v1", "' + PROGRAM_NAME
-    + '-registry-rotation-page-v1", "' + PROGRAM_NAME
-    + '-registry-signature-v1", "' + PROGRAM_NAME
-    + '-registry-snapshot-v1"]' + #10;
-  if Publication then
-    Result := Result + 'features = ["package-list-v1", "publication-v1", '
-      + '"rotation-chain-v1", "snapshot-sync-v1"]' + #10
-      + 'auth_schemes = ["bearer"]' + #10
-  else
-    Result := Result + 'features = ["package-list-v1", "rotation-chain-v1", '
-      + '"snapshot-sync-v1"]' + #10 + 'auth_schemes = []' + #10;
-  Result := Result + 'max_page_size = ' + IntToStr(RegistryRotationPageLimit)
-    + #10;
-end;
-
 function RegistryHTTPResponse(AStore: TLWPTRegistryStore;
   const AMethod, ATarget: string; AProgress: TSHA256Progress):
   TLWPTRegistryHTTPResponse;
 var
-  APIPath, Digest, KeyID, Prefix, Relative, RequestID, RoleName, Target, Query,
+  APIPath, Digest, KeyID, Prefix, Relative, RequestID, Target, Query,
     MediaType, ETag, Name, StoredPath, ContentType, PackageVersion: string;
   Sequence: Int64;
   Immutable, HasQuery: Boolean;
@@ -977,8 +919,6 @@ var
   View: TLWPTRegistryReadView;
 begin
   Result := Default(TLWPTRegistryHTTPResponse);
-  RoleName := 'origin';
-  if AStore.Config.Role = rrMirror then RoleName := 'mirror';
   try
     AStore.EnsureFreshCheckpoint(RegistryTimestampNow, AProgress);
   except
@@ -1025,14 +965,14 @@ begin
   APIPath := Copy(Target, Length(Prefix) + 1, MaxInt);
   { Queries are accepted only where the protocol defines them: rotation
     discovery and the package views. }
-  if HasQuery and (APIPath <> '/v1/rotations') and (APIPath <> '/v1/packages')
+  if HasQuery and (APIPath <> RegistryRotationsRoute) and (APIPath <> '/v1/packages')
     and not StartsStr('/v1/packages/', APIPath) then
     Exit(ErrorResponse(400, 'Bad Request', 'invalid_request_target',
       'query is only supported for rotation and package pages'));
   if RegistryPathHasDotSegment(APIPath) or (Pos('%', APIPath) > 0) then
     Exit(ErrorResponse(400, 'Bad Request', 'invalid_request_target',
       'request target is not canonical'));
-  if APIPath = '/.well-known/' + PROGRAM_NAME + '-registry' then
+  if APIPath = RegistryDiscoveryRoute then
   begin
     Result.Status := 200;
     Result.Reason := 'OK';
@@ -1043,18 +983,10 @@ begin
     Result.ResourcePath := '';
     Result.ResourceLength := 0;
     Result.ResourceDigest := '';
-    Result.Body := Bytes('schema = "' + PROGRAM_NAME
-      + '-registry-discovery-v1"' + #10 + 'protocol = 1' + #10
-      + 'origin = "' + AStore.Config.Identity + '"' + #10
-      + 'base_url = "' + AStore.Config.BaseURL + '"' + #10
-      + 'role = "' + RoleName + '"' + #10 + 'api = "' + AStore.Config.BaseURL
-      + '/v1"' + #10 + 'capabilities = "' + AStore.Config.BaseURL
-      + '/v1/capabilities"' + #10 + 'checkpoint = "'
-      + AStore.Config.BaseURL + '/v1/checkpoints/latest.toml"' + #10
-      + 'rotations = "' + AStore.Config.BaseURL + '/v1/rotations"' + #10);
+    Result.Body := RegistryDiscoveryBody(AStore.Config);
     Exit;
   end;
-  if APIPath = '/v1/capabilities' then
+  if APIPath = RegistryCapabilitiesRoute then
   begin
     Result.Status := 200;
     Result.Reason := 'OK';
@@ -1065,7 +997,8 @@ begin
     Result.ResourcePath := '';
     Result.ResourceLength := 0;
     Result.ResourceDigest := '';
-    Result.Body := Bytes(RegistryCapabilitiesBody(AStore));
+    Result.Body := RegistryCapabilitiesBody((AStore.Config.Role = rrOrigin)
+      and RegistryPublicationEnabled(AStore.Root, RegistryTimestampNow));
     Exit;
   end;
   if (APIPath = '/v1/packages') or StartsStr('/v1/packages/', APIPath) then
@@ -1107,9 +1040,9 @@ begin
   MediaType := '';
   ETag := '';
   Immutable := True;
-  if APIPath = '/v1/rotations' then
+  if APIPath = RegistryRotationsRoute then
     Relative := ''
-  else if StartsStr('/v1/rotations/', APIPath) then
+  else if StartsStr(RegistryRotationsRoute + '/', APIPath) then
   begin
     Relative := Copy(APIPath, Length('/v1/') + 1, MaxInt);
     Name := Copy(Relative, Length('rotations/') + 1, MaxInt);
@@ -1125,12 +1058,12 @@ begin
       or (IntToStr(Sequence) <> Name) then
       Exit(ErrorResponse(404, 'Not Found', 'not_found', 'registry resource was not found'));
   end
-  else if APIPath = '/v1/checkpoints/latest.toml' then
+  else if APIPath = RegistryCheckpointRoute then
   begin
     MediaType := 'checkpoint';
     Immutable := False;
   end
-  else if APIPath = '/v1/checkpoints/latest.sig.toml' then
+  else if APIPath = RegistrySignatureRoute then
   begin
     MediaType := 'signature';
     Immutable := False;
@@ -1160,11 +1093,11 @@ begin
     else MediaType := 'snapshot';
     ETag := '"sha256:' + Digest + '"';
   end
-  else if StartsStr('/v1/keys/ed25519:', APIPath) then
+  else if StartsStr(RegistryKeyPrefix + 'ed25519:', APIPath) then
   begin
-    KeyID := Copy(APIPath, Length('/v1/keys/') + 1,
-      Length(APIPath) - Length('/v1/keys/') - Length('.toml'));
-    if not EndsStr('.toml', APIPath) or not StartsStr('ed25519:', KeyID)
+    KeyID := Copy(APIPath, Length(RegistryKeyPrefix) + 1,
+      Length(APIPath) - Length(RegistryKeyPrefix) - Length(RegistryKeySuffix));
+    if not EndsStr(RegistryKeySuffix, APIPath) or not StartsStr('ed25519:', KeyID)
       or not IsLowerHex64(Copy(KeyID, Length('ed25519:') + 1,
         MaxInt)) then
       Exit(ErrorResponse(404, 'Not Found', 'not_found',
@@ -1190,9 +1123,9 @@ begin
   View := AStore.CaptureReadView(AProgress);
   try
     State := View.State;
-    if APIPath = '/v1/rotations' then Exit(RotationPageResponse(AStore, View, Query, AProgress));
-    if APIPath = '/v1/checkpoints/latest.toml' then Relative := State.CheckpointPath
-    else if APIPath = '/v1/checkpoints/latest.sig.toml' then Relative := State.SignaturePath;
+    if APIPath = RegistryRotationsRoute then Exit(RotationPageResponse(AStore, View, Query, AProgress));
+    if APIPath = RegistryCheckpointRoute then Relative := State.CheckpointPath
+    else if APIPath = RegistrySignatureRoute then Relative := State.SignaturePath;
     if not View.Resolve(Relative, StoredPath, Digest, AProgress) then
       Exit(ErrorResponse(404, 'Not Found', 'not_found', 'registry resource was not found'));
     if MediaType = '' then ContentType := 'application/gzip'

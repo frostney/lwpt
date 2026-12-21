@@ -39,8 +39,21 @@ jobs:
   toolchain:
     uses: ./.github/workflows/toolchain.yml
 
+  targets:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      build-matrix: ${{ steps.route.outputs.build-matrix }}
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+      - id: route
+        run: python3 .github/ci/targets.py >> "$GITHUB_OUTPUT"
+
   build:
-    needs: toolchain
+    needs: [targets, toolchain]
     runs-on: macos-latest
     env:
       # Sourced from toolchain.yml (the single source of truth) so the
@@ -48,33 +61,7 @@ jobs:
       FPC_VERSION: ${{ needs.toolchain.outputs.fpc-version }}
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - target: aarch64-darwin
-            cpu: aarch64
-            os: darwin
-            display: macos-arm64
-            native: true
-          - target: x86_64-darwin
-            cpu: x86_64
-            os: darwin
-            display: macos-x64
-          - target: x86_64-linux
-            cpu: x86_64
-            os: linux
-            display: linux-x64
-          - target: aarch64-linux
-            cpu: aarch64
-            os: linux
-            display: linux-arm64
-          - target: x86_64-win64
-            cpu: x86_64
-            os: win64
-            display: windows-x64
-          - target: i386-win32
-            cpu: i386
-            os: win32
-            display: windows-x86
+      matrix: ${{ fromJSON(needs.targets.outputs.build-matrix) }}
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
@@ -91,6 +78,9 @@ jobs:
           key: ${{ needs.toolchain.outputs.cache-key }}
           fail-on-cache-miss: true
 
+      - name: Configure the restored compiler for this checkout and SDK
+        run: .github/ci/configure-cross-fpc.sh
+
       - name: Stamp release version from tag
         if: github.ref_type == 'tag'
         run: |
@@ -98,171 +88,25 @@ jobs:
           # Stamp the release version FROM THE TAG so the binary's
           # `lwpt --version` matches the release it ships in (e.g. a
           # 0.1.0-rc.3 release reports `lwpt 0.1.0-rc.3`). release.yml
-          # compiles the cross-FPC directly — it does NOT go through
-          # `lwpt build`, so the [prebuild] stamp-version hook never
-          # fires here; we regenerate Version.inc explicitly. A manual
+          # invokes FPC directly, so [version] does not run here.
+          # Generate Version.inc with the tag explicitly. A manual
           # invocation without a tag keeps the committed (manifest)
           # version. See docs/contributor/ci.md "Release version stamping".
-          #
-          # This is a NATIVE host compile: the cross toolchain in
-          # fpc-cross/ cannot link a host binary on this macOS runner
-          # (ld: library 'c' not found under the current Xcode linker),
-          # so use a host-linkable FPC — the same treatment as the
-          # Windows TLS-linkage checker below. The cache-prefix PATH
-          # export happens inside the cross-compile step, so brew's
-          # instantfpc is unshadowed here.
-          brew list fpc >/dev/null 2>&1 || brew install fpc
           echo "=== Stamping release version from tag ${GITHUB_REF_NAME} ==="
           LWPT_VERSION_OVERRIDE="${GITHUB_REF_NAME#v}" instantfpc scripts/stamp-version.pas
 
       - name: Cross-compile lwpt
+        run: .github/ci/compile-target.sh "${{ matrix.cpu }}" "${{ matrix.os }}"
+
+      - name: Verify stamped binary on the native target
+        if: matrix.native && github.ref_type == 'tag'
         run: |
           set -euo pipefail
-          PREFIX="$PWD/fpc-cross"
-          export PATH="$PREFIX/bin:$PWD/cross-binutils/bin:$PATH"
-
-          CPU="${{ matrix.cpu }}"
-          OS="${{ matrix.os }}"
-          TARGET="${CPU}-${OS}"
-          NATIVE="${{ matrix.native }}"
-
-          echo "Target: ${TARGET}"
-
-          if [ "$NATIVE" = "true" ]; then
-            CROSS_FPC="$PREFIX/lib/fpc/${FPC_VERSION}/ppca64"
-          else
-            case "$CPU" in
-              x86_64)  CROSS_FPC="$PREFIX/lib/fpc/${FPC_VERSION}/ppcrossx64" ;;
-              i386)    CROSS_FPC="$PREFIX/lib/fpc/${FPC_VERSION}/ppcross386" ;;
-              aarch64) CROSS_FPC="$PREFIX/lib/fpc/${FPC_VERSION}/ppca64" ;;
-            esac
-          fi
-
-          EXTRA_FLAGS=""
-          case "$OS" in
-            linux)
-              LIBDIR=$(find "$PWD/cross-libs/${CPU}-linux" -name "libc.so" -exec dirname {} \; | head -1)
-              if [ -z "$LIBDIR" ]; then echo "::error::libc.so not found in cross-libs/${CPU}-linux"; exit 1; fi
-              EXTRA_FLAGS="-XP${CPU}-linux- -Fl${LIBDIR}"
-              ;;
-            win32|win64)
-              EXTRA_FLAGS="-Xm"
-              ;;
-            darwin)
-              SDK_ROOT="$(xcrun --show-sdk-path)"
-              SDK_LIB="${SDK_ROOT}/usr/lib"
-              SDK_FRAMEWORKS="${SDK_ROOT}/System/Library/Frameworks"
-              EXTRA_FLAGS="-Fl${SDK_LIB} -k-F${SDK_FRAMEWORKS}"
-              ;;
-          esac
-
-          RTL_DIR="$PREFIX/lib/fpc/${FPC_VERSION}/units/${TARGET}/rtl"
-          RTL_EXTRA_DIR="$PREFIX/lib/fpc/${FPC_VERSION}/units/${TARGET}/rtl-extra"
-          OBJPAS_DIR="$PREFIX/lib/fpc/${FPC_VERSION}/units/${TARGET}/rtl-objpas"
-          GEN_DIR="$PREFIX/lib/fpc/${FPC_VERSION}/units/${TARGET}/rtl-generics"
-          FCL_DIR="$PREFIX/lib/fpc/${FPC_VERSION}/units/${TARGET}/fcl-process"
-          PASZLIB_DIR="$PREFIX/lib/fpc/${FPC_VERSION}/units/${TARGET}/paszlib"
-          HASH_DIR="$PREFIX/lib/fpc/${FPC_VERSION}/units/${TARGET}/hash"
-          FCL_BASE_SRC="$PREFIX/share/fpcsrc/packages/fcl-base/src"
-          FCL_NET_SRC="$PREFIX/share/fpcsrc/packages/fcl-net/src"
-          OPENSSL_SRC="$PREFIX/share/fpcsrc/packages/openssl/src"
-          HASH_FLAGS=""
-          if [ -d "$HASH_DIR" ]; then
-            HASH_FLAGS="-Fu${HASH_DIR}"
-            echo "hash units: $(find "$HASH_DIR" -maxdepth 1 -name '*.ppu' | wc -l | tr -d ' ') .ppu files"
-          fi
-          RTL_EXTRA_FLAGS=""
-          if [ -d "$RTL_EXTRA_DIR" ]; then
-            RTL_EXTRA_FLAGS="-Fu${RTL_EXTRA_DIR}"
-            echo "rtl-extra units: $(find "$RTL_EXTRA_DIR" -maxdepth 1 -name '*.ppu' | wc -l | tr -d ' ') .ppu files"
-          fi
-
-          require_dir() {
-            local dir="$1"
-            if [ ! -d "$dir" ]; then
-              echo "::error::Missing directory for ${TARGET}: ${dir}"
-              exit 1
-            fi
-          }
-
-          require_unit() {
-            local dir="$1"
-            local unit="$2"
-            if [ ! -f "$dir/${unit}.ppu" ]; then
-              echo "::error::Missing ${unit}.ppu in ${dir} for ${TARGET}"
-              exit 1
-            fi
-          }
-
-          require_dir "$PASZLIB_DIR"
-          PASZLIB_COUNT="$(find "$PASZLIB_DIR" -maxdepth 1 -name '*.ppu' | wc -l | tr -d ' ')"
-          echo "paszlib units: ${PASZLIB_COUNT} .ppu files"
-          for unit in strutils dateutils variants; do
-            require_unit "$OBJPAS_DIR" "$unit"
-          done
-          for unit in generics.collections generics.defaults; do
-            require_unit "$GEN_DIR" "$unit"
-          done
-          for unit in process pipes; do
-            require_unit "$FCL_DIR" "$unit"
-          done
-          # zdeflate backs the canonical tar.gz writer (ADR-0049); zinflate
-          # backs the gzip and zip readers.
-          for unit in zstream zdeflate zinflate; do
-            require_unit "$PASZLIB_DIR" "$unit"
-          done
-          if [ ! -f "$PASZLIB_DIR/crc.ppu" ] && [ ! -f "$HASH_DIR/crc.ppu" ]; then
-            echo "::error::Missing crc.ppu in paszlib/hash unit dirs for ${TARGET}"
+          reported=$(build/lwpt --version)
+          expected="lwpt ${GITHUB_REF_NAME#v}"
+          if [[ $reported != "$expected" ]]; then
+            echo "::error::Release binary reported '$reported', expected '$expected'"
             exit 1
-          fi
-          case "$OS" in
-            win32|win64) require_unit "$RTL_DIR" winsock2 ;;
-            *)
-              if [ ! -f "$RTL_DIR/sockets.ppu" ] && [ ! -f "$RTL_EXTRA_DIR/sockets.ppu" ]; then
-                echo "::error::Missing sockets.ppu in rtl/rtl-extra unit dirs for ${TARGET}"
-                exit 1
-              fi
-              ;;
-          esac
-
-          mkdir -p build/compiled
-
-          # Release-grade build: -O4 -dPRODUCTION -Xs -CX -XX -B.
-          # Same flag set as ci.yml's build stage, so a tagged commit's
-          # binary equals what CI produces — single artefact provenance.
-          # Keep both in sync.
-          echo "=== Building lwpt for ${TARGET} (release) ==="
-          # shellcheck disable=SC2086  # $EXTRA_FLAGS is intentionally word-split
-          "$CROSS_FPC" -T"${OS}" -O4 -dPRODUCTION -Xs -CX -XX -B \
-            -Sh \
-            -Fusource -Fisource \
-            -Fupackages/httpclient/source -Fipackages/httpclient/source \
-            -Fupackages/cli/source        -Fipackages/cli/source \
-            -Fupackages/semver/source     -Fipackages/semver/source \
-            -Fupackages/toml/source       -Fipackages/toml/source \
-            -Fupackages/testing/source    -Fipackages/testing/source \
-            -Fu"$RTL_DIR" $RTL_EXTRA_FLAGS -Fu"$OBJPAS_DIR" -Fu"$GEN_DIR" -Fu"$FCL_DIR" -Fu"$PASZLIB_DIR" $HASH_FLAGS \
-            -Fu"$FCL_BASE_SRC" -Fu"$FCL_NET_SRC" -Fu"$OPENSSL_SRC" \
-            -FU"build/compiled" -FE"build" \
-            $EXTRA_FLAGS \
-            -dFPC_SOFT_FPUX80 \
-            source/lwpt.pas
-
-          ls -la build/
-
-          # Validate stamp-from-tag on the native target (the only one
-          # executable on this build host). Version.inc is shared across
-          # all targets, so a correct native stamp proves it for the
-          # whole matrix. Guarded to tag pushes; skipped for cross
-          # targets (can't run a foreign binary) + manual dispatch.
-          if [ "$NATIVE" = "true" ] && [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
-            REPORTED="$(build/lwpt --version | head -1)"
-            EXPECTED="lwpt ${GITHUB_REF_NAME#v}"
-            echo "version check: reported='${REPORTED}' expected='${EXPECTED}'"
-            if [ "$REPORTED" != "$EXPECTED" ]; then
-              echo "::error::Release binary version mismatch: got '${REPORTED}', expected '${EXPECTED}' — stamp-from-tag failed"
-              exit 1
-            fi
           fi
 
       - name: Stage + strip binary
@@ -319,11 +163,6 @@ jobs:
         if: matrix.os == 'win64' || matrix.os == 'win32'
         run: |
           set -euo pipefail
-          # The checker is a HOST InstantFPC program that only reads the
-          # already-built PE + map. The cross toolchain in fpc-cross/ cannot
-          # link a host binary on this macOS runner (ld: library 'c' not
-          # found), so use a host-linkable FPC (brew puts instantfpc on PATH).
-          brew list fpc >/dev/null 2>&1 || brew install fpc
           instantfpc packages/httpclient/scripts/check-windows-tls-imports.pas \
             --self-test
           instantfpc packages/httpclient/scripts/check-windows-tls-imports.pas \
@@ -359,7 +198,7 @@ jobs:
           VERSION="${TAG#v}"
 
           # Pre-release iff the version contains a hyphen (`-rc.1`, `-alpha`).
-          if echo "$VERSION" | grep -q -- '-'; then
+          if [[ "$VERSION" == *-* ]]; then
             PRERELEASE=true
           else
             PRERELEASE=false
@@ -381,97 +220,22 @@ jobs:
           path: artifacts/
           pattern: lwpt-release-*
 
-      - name: Package per-target archives
+      - name: Package and verify the complete release
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
         run: |
           set -euo pipefail
-          VERSION="${{ steps.ver.outputs.version }}"
+          python3 .github/ci/release_archives.py "$VERSION" "$GITHUB_SHA"
+          (cd dist && sha256sum --strict --check "lwpt-$VERSION-checksums.txt")
 
-          declare -A DISPLAY=(
-            ["aarch64-darwin"]="macos-arm64"
-            ["x86_64-darwin"]="macos-x64"
-            ["x86_64-linux"]="linux-x64"
-            ["aarch64-linux"]="linux-arm64"
-            ["x86_64-win64"]="windows-x64"
-            ["i386-win32"]="windows-x86"
-          )
-
-          targets=("aarch64-darwin" "x86_64-darwin" "x86_64-linux" "aarch64-linux" "x86_64-win64" "i386-win32")
-
-          mkdir -p dist
-
-          for target in "${targets[@]}"; do
-            artefact_dir="artifacts/lwpt-release-${target}"
-            if [ ! -d "$artefact_dir" ]; then
-              echo "::warning::Skipping $target (no artefact present)"
-              continue
-            fi
-
-            display="${DISPLAY[$target]}"
-            archive_base="lwpt-${VERSION}-${display}"
-            pkg_dir="dist/${archive_base}"
-            mkdir -p "$pkg_dir"
-
-            # Binary (Windows ships .exe, Unix ships extension-less).
-            if [ -f "$artefact_dir/lwpt.exe" ]; then
-              cp "$artefact_dir/lwpt.exe" "$pkg_dir/"
-            elif [ -f "$artefact_dir/lwpt" ]; then
-              cp "$artefact_dir/lwpt" "$pkg_dir/"
-              chmod +x "$pkg_dir/lwpt"
-            else
-              echo "::error::No lwpt binary inside $artefact_dir"
-              exit 1
-            fi
-
-            # Bundle docs the installer scripts and humans alike will look at.
-            for f in README.md CONTEXT.md CONTRIBUTING.md AGENTS.md; do
-              if [ -f "$f" ]; then cp "$f" "$pkg_dir/"; fi
-            done
-            # Keep the user/ and contributor/ layout so the bundled
-            # README.md, CONTRIBUTING.md and quick start links resolve.
-            mkdir -p "$pkg_dir/docs/contributor" "$pkg_dir/docs/user"
-            cp docs/contributor/quick-start.md "$pkg_dir/docs/contributor/" 2>/dev/null || true
-            cp docs/contributor/architecture.md "$pkg_dir/docs/contributor/" 2>/dev/null || true
-            cp docs/user/build-system.md "$pkg_dir/docs/user/" 2>/dev/null || true
-
-            cd dist
-            # Format per target: zip for Windows, tar.gz for Unix.
-            # Match the target's suffix anchored ("-win64" / "-win32")
-            # rather than the substring "win" — `*win*` accidentally
-            # matches `darwin` because "darwin" contains "win", which
-            # earlier produced .zip artefacts on macOS instead of the
-            # expected .tar.gz the install scripts download.
-            case "$target" in
-              *-win64|*-win32) zip -qr "${archive_base}.zip" "${archive_base}" ;;
-              *)               tar -czf "${archive_base}.tar.gz" "${archive_base}" ;;
-            esac
-            cd ..
-
-            rm -rf "$pkg_dir"
-          done
-
-          echo ""
-          echo "=== Release archives ==="
-          ls -la dist/
-
-      - name: Generate SHA-256 checksums
+      - name: Build and run the starter with the packaged Linux executable
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
         run: |
           set -euo pipefail
-          cd dist
-          sums_tmp="$(mktemp)"
-          # Globs are restricted to the archive extensions so the checksums
-          # file (lwpt-<v>-checksums.txt) is never hashed against itself.
-          if command -v sha256sum >/dev/null 2>&1; then
-            sha256sum lwpt-*.tar.gz lwpt-*.zip > "$sums_tmp" 2>/dev/null || true
-          else
-            shasum -a 256 lwpt-*.tar.gz lwpt-*.zip > "$sums_tmp" 2>/dev/null || true
-          fi
-          if [ ! -s "$sums_tmp" ]; then
-            echo "::error::No archives found to checksum in dist/"
-            ls -la
-            exit 1
-          fi
-          mv "$sums_tmp" "lwpt-${{ steps.ver.outputs.version }}-checksums.txt"
-          cat "lwpt-${{ steps.ver.outputs.version }}-checksums.txt"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fp-compiler
+          timeout --kill-after=15s 5m bash .github/ci/release-starter.sh "$VERSION"
 
       - name: Extract release notes from CHANGELOG.md
         run: |

@@ -28,10 +28,8 @@ run-name: >-
 #           Per-target artefacts are the lwpt binary itself; tests
 #           compile at run time on the native runner (Q22=b).
 #
-#   test:   Per-platform native runners — install FPC via the
-#           platform's package manager, download the cross-built lwpt
-#           binary, then run the
-#           full pipeline:
+#   test:   Provision the target's native compiler, download the
+#           cross-built lwpt binary, then run the full pipeline:
 #             ./build/lwpt install --frozen
 #             ./build/lwpt install
 #             ./build/lwpt test <ordinary paths> --bail=0
@@ -123,46 +121,16 @@ jobs:
             exit 1
           fi
 
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
       - name: Select exact matrix
         id: route
         env:
           DIAGNOSTIC_TARGET: ${{ inputs.diagnostic_target }}
-        run: |
-          set -euo pipefail
-          if [ -n "$DIAGNOSTIC_TARGET" ]; then
-            DIAGNOSTIC=true
-            case "$DIAGNOSTIC_TARGET" in
-              aarch64-darwin)
-                BUILD='{"include":[{"target":"aarch64-darwin","cpu":"aarch64","os":"darwin","native":true}]}'
-                TEST='{"include":[{"target":"aarch64-darwin","runner":"macos-latest","fpc-install":"brew"}]}'
-                ;;
-              x86_64-darwin)
-                BUILD='{"include":[{"target":"x86_64-darwin","cpu":"x86_64","os":"darwin"}]}'
-                TEST='{"include":[{"target":"x86_64-darwin","runner":"macos-15-intel","fpc-install":"brew"}]}'
-                ;;
-              x86_64-linux)
-                BUILD='{"include":[{"target":"x86_64-linux","cpu":"x86_64","os":"linux"}]}'
-                TEST='{"include":[{"target":"x86_64-linux","runner":"ubuntu-latest","fpc-install":"apt"}]}'
-                ;;
-              x86_64-win64)
-                BUILD='{"include":[{"target":"x86_64-win64","cpu":"x86_64","os":"win64"}]}'
-                TEST='{"include":[{"target":"x86_64-win64","runner":"windows-latest","fpc-install":"official"}]}'
-                ;;
-              i386-win32)
-                BUILD='{"include":[{"target":"i386-win32","cpu":"i386","os":"win32"}]}'
-                TEST='{"include":[{"target":"i386-win32","runner":"windows-latest","fpc-install":"official"}]}'
-                ;;
-            esac
-          else
-            DIAGNOSTIC=false
-            BUILD='{"include":[{"target":"aarch64-darwin","cpu":"aarch64","os":"darwin","native":true},{"target":"x86_64-darwin","cpu":"x86_64","os":"darwin"},{"target":"x86_64-linux","cpu":"x86_64","os":"linux"},{"target":"aarch64-linux","cpu":"aarch64","os":"linux"},{"target":"x86_64-win64","cpu":"x86_64","os":"win64"},{"target":"i386-win32","cpu":"i386","os":"win32"}]}'
-            TEST='{"include":[{"target":"aarch64-darwin","runner":"macos-latest","fpc-install":"brew","bootstrap-check":true},{"target":"x86_64-darwin","runner":"macos-15-intel","fpc-install":"brew"},{"target":"x86_64-linux","runner":"ubuntu-latest","fpc-install":"apt"},{"target":"aarch64-linux","runner":"ubuntu-24.04-arm","fpc-install":"apt"},{"target":"x86_64-win64","runner":"windows-latest","fpc-install":"official","bootstrap-check":true},{"target":"i386-win32","runner":"windows-latest","fpc-install":"official"}]}'
-          fi
-          {
-            echo "diagnostic=$DIAGNOSTIC"
-            echo "build-matrix=$BUILD"
-            echo "test-matrix=$TEST"
-          } >> "$GITHUB_OUTPUT"
+        run: python3 .github/ci/targets.py >> "$GITHUB_OUTPUT"
 
   toolchain:
     needs: validate-inputs
@@ -197,162 +165,16 @@ jobs:
           key: ${{ needs.toolchain.outputs.cache-key }}
           fail-on-cache-miss: true
 
+      - name: Configure the restored compiler for this checkout and SDK
+        run: .github/ci/configure-cross-fpc.sh
+
       - name: Cross-compile lwpt
-        run: |
-          set -euo pipefail
-          PREFIX="$PWD/fpc-cross"
-          export PATH="$PREFIX/bin:$PWD/cross-binutils/bin:$PATH"
-
-          CPU="${{ matrix.cpu }}"
-          OS="${{ matrix.os }}"
-          TARGET="${CPU}-${OS}"
-          NATIVE="${{ matrix.native }}"
-
-          echo "Target: ${TARGET}"
-
-          if [ "$NATIVE" = "true" ]; then
-            CROSS_FPC="$PREFIX/lib/fpc/${FPC_VERSION}/ppca64"
-          else
-            case "$CPU" in
-              x86_64)  CROSS_FPC="$PREFIX/lib/fpc/${FPC_VERSION}/ppcrossx64" ;;
-              i386)    CROSS_FPC="$PREFIX/lib/fpc/${FPC_VERSION}/ppcross386" ;;
-              aarch64) CROSS_FPC="$PREFIX/lib/fpc/${FPC_VERSION}/ppca64" ;;
-            esac
-          fi
-
-          # Linker flags per target.
-          EXTRA_FLAGS=""
-          case "$OS" in
-            linux)
-              LIBDIR=$(find "$PWD/cross-libs/${CPU}-linux" -name "libc.so" -exec dirname {} \; | head -1)
-              if [ -z "$LIBDIR" ]; then echo "::error::libc.so not found in cross-libs/${CPU}-linux"; exit 1; fi
-              EXTRA_FLAGS="-XP${CPU}-linux- -Fl${LIBDIR}"
-              ;;
-            win32|win64)
-              EXTRA_FLAGS="-Xm"
-              ;;
-            darwin)
-              SDK_ROOT="$(xcrun --show-sdk-path)"
-              SDK_LIB="${SDK_ROOT}/usr/lib"
-              SDK_FRAMEWORKS="${SDK_ROOT}/System/Library/Frameworks"
-              EXTRA_FLAGS="-Fl${SDK_LIB} -k-F${SDK_FRAMEWORKS}"
-              ;;
-          esac
-
-          # RTL + package paths per target.
-          RTL_DIR="$PREFIX/lib/fpc/${FPC_VERSION}/units/${TARGET}/rtl"
-          RTL_EXTRA_DIR="$PREFIX/lib/fpc/${FPC_VERSION}/units/${TARGET}/rtl-extra"
-          OBJPAS_DIR="$PREFIX/lib/fpc/${FPC_VERSION}/units/${TARGET}/rtl-objpas"
-          GEN_DIR="$PREFIX/lib/fpc/${FPC_VERSION}/units/${TARGET}/rtl-generics"
-          FCL_DIR="$PREFIX/lib/fpc/${FPC_VERSION}/units/${TARGET}/fcl-process"
-          PASZLIB_DIR="$PREFIX/lib/fpc/${FPC_VERSION}/units/${TARGET}/paszlib"
-          HASH_DIR="$PREFIX/lib/fpc/${FPC_VERSION}/units/${TARGET}/hash"
-          FCL_BASE_SRC="$PREFIX/share/fpcsrc/packages/fcl-base/src"
-          FCL_NET_SRC="$PREFIX/share/fpcsrc/packages/fcl-net/src"
-          OPENSSL_SRC="$PREFIX/share/fpcsrc/packages/openssl/src"
-          HASH_FLAGS=""
-          if [ -d "$HASH_DIR" ]; then
-            HASH_FLAGS="-Fu${HASH_DIR}"
-            echo "hash units: $(find "$HASH_DIR" -maxdepth 1 -name '*.ppu' | wc -l | tr -d ' ') .ppu files"
-          fi
-          RTL_EXTRA_FLAGS=""
-          if [ -d "$RTL_EXTRA_DIR" ]; then
-            RTL_EXTRA_FLAGS="-Fu${RTL_EXTRA_DIR}"
-            echo "rtl-extra units: $(find "$RTL_EXTRA_DIR" -maxdepth 1 -name '*.ppu' | wc -l | tr -d ' ') .ppu files"
-          fi
-
-          require_dir() {
-            local dir="$1"
-            if [ ! -d "$dir" ]; then
-              echo "::error::Missing directory for ${TARGET}: ${dir}"
-              exit 1
-            fi
-          }
-
-          require_unit() {
-            local dir="$1"
-            local unit="$2"
-            if [ ! -f "$dir/${unit}.ppu" ]; then
-              echo "::error::Missing ${unit}.ppu in ${dir} for ${TARGET}"
-              exit 1
-            fi
-          }
-
-          echo "RTL units: $(ls "$RTL_DIR"/*.ppu 2>/dev/null | wc -l) .ppu files"
-          require_dir "$OBJPAS_DIR"
-          require_dir "$GEN_DIR"
-          require_dir "$FCL_DIR"
-          require_dir "$PASZLIB_DIR"
-          require_dir "$FCL_BASE_SRC"
-          require_dir "$FCL_NET_SRC"
-          require_dir "$OPENSSL_SRC"
-          PASZLIB_COUNT="$(find "$PASZLIB_DIR" -maxdepth 1 -name '*.ppu' | wc -l | tr -d ' ')"
-          echo "paszlib units: ${PASZLIB_COUNT} .ppu files"
-          for unit in strutils dateutils variants; do
-            require_unit "$OBJPAS_DIR" "$unit"
-          done
-          for unit in generics.collections generics.defaults; do
-            require_unit "$GEN_DIR" "$unit"
-          done
-          for unit in process pipes; do
-            require_unit "$FCL_DIR" "$unit"
-          done
-          # zdeflate backs the canonical tar.gz writer (ADR-0049); zinflate
-          # backs the gzip and zip readers.
-          for unit in zstream zdeflate zinflate; do
-            require_unit "$PASZLIB_DIR" "$unit"
-          done
-          if [ ! -f "$PASZLIB_DIR/crc.ppu" ] && [ ! -f "$HASH_DIR/crc.ppu" ]; then
-            echo "::error::Missing crc.ppu in paszlib/hash unit dirs for ${TARGET}"
-            exit 1
-          fi
-          case "$OS" in
-            win32|win64) require_unit "$RTL_DIR" winsock2 ;;
-            *)
-              if [ ! -f "$RTL_DIR/sockets.ppu" ] && [ ! -f "$RTL_EXTRA_DIR/sockets.ppu" ]; then
-                echo "::error::Missing sockets.ppu in rtl/rtl-extra unit dirs for ${TARGET}"
-                exit 1
-              fi
-              ;;
-          esac
-
-          mkdir -p build/compiled
-
-          # Single entry point: source/lwpt.pas. -Fu / -Fi paths mirror
-          # scripts/bootstrap.pas (LWPT's own bootstrap), extended with
-          # the cross-toolchain RTL + packages.
-          # Mirrored by release.yml's build job — flag or unit-path
-          # changes here must be copied there.
-          echo ""
-          echo "=== Building lwpt for ${TARGET} ==="
-          "$CROSS_FPC" -T"${OS}" -O4 -dPRODUCTION -Xs -CX -XX -B \
-            -Sh \
-            -Fusource -Fisource \
-            -Fupackages/httpclient/source -Fipackages/httpclient/source \
-            -Fupackages/cli/source        -Fipackages/cli/source \
-            -Fupackages/semver/source     -Fipackages/semver/source \
-            -Fupackages/toml/source       -Fipackages/toml/source \
-            -Fupackages/testing/source    -Fipackages/testing/source \
-            -Fu"$RTL_DIR" $RTL_EXTRA_FLAGS -Fu"$OBJPAS_DIR" -Fu"$GEN_DIR" -Fu"$FCL_DIR" -Fu"$PASZLIB_DIR" $HASH_FLAGS \
-            -Fu"$FCL_BASE_SRC" -Fu"$FCL_NET_SRC" -Fu"$OPENSSL_SRC" \
-            -FU"build/compiled" -FE"build" \
-            $EXTRA_FLAGS \
-            -dFPC_SOFT_FPUX80 \
-            source/lwpt.pas
-
-          echo ""
-          echo "=== Build artefacts for ${TARGET} ==="
-          ls -la build/
+        run: .github/ci/compile-target.sh "${{ matrix.cpu }}" "${{ matrix.os }}"
 
       - name: Check Windows TLS linkage (native SChannel, no OpenSSL)
         if: matrix.os == 'win64' || matrix.os == 'win32'
         run: |
           set -euo pipefail
-          # The checker is a HOST InstantFPC program that only reads the
-          # already-built PE + map. The cross toolchain in fpc-cross/ cannot
-          # link a host binary on this macOS runner (ld: library 'c' not
-          # found), so use a host-linkable FPC (brew puts instantfpc on PATH).
-          brew list fpc >/dev/null 2>&1 || brew install fpc
           instantfpc packages/httpclient/scripts/check-windows-tls-imports.pas \
             --self-test
           instantfpc packages/httpclient/scripts/check-windows-tls-imports.pas \
@@ -388,7 +210,9 @@ jobs:
     needs:
       - validate-inputs
       - build
-    timeout-minutes: 20
+    # Slow Intel runners can reach the old limit while still completing
+    # ordinary tests. See #498 for the timing comparison and investigation.
+    timeout-minutes: ${{ matrix.target == 'x86_64-darwin' && 35 || 20 }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.validate-inputs.outputs.test-matrix) }}
@@ -403,11 +227,9 @@ jobs:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
-      - name: Install FPC (brew)
-        if: matrix.fpc-install == 'brew'
-        run: |
-          brew install fpc
-          fpc -iV
+      - name: Install and exercise the pinned macOS compiler
+        if: matrix.fpc-install == 'macos'
+        run: .github/ci/install-macos-fpc.sh "${{ matrix.target }}"
 
       - name: Install FPC (apt)
         if: matrix.fpc-install == 'apt'
@@ -425,7 +247,7 @@ jobs:
           LWPT_WINDOWS_TEST_TARGET: ${{ matrix.target }}
         run: .github/ci/install-windows-fpc.sh "$LWPT_WINDOWS_TEST_TARGET"
 
-      # The README's macOS path: a cold bootstrap.sh build with brew FPC.
+      # The README's macOS path: a cold bootstrap.sh build with native FPC.
       # build/ is removed again so the rest of the job validates the
       # downloaded cross-built artefact.
       - name: bootstrap.sh (macOS cold build)
@@ -509,6 +331,17 @@ jobs:
             ./build/lwpt --help
           fi
 
+      - name: Build and run the packaged starter with FPC and LWPT
+        if: needs.validate-inputs.outputs.diagnostic != 'true'
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            python .github/ci/packaged_starter.py "$TARGET"
+          else
+            python3 .github/ci/packaged_starter.py "$TARGET"
+          fi
+
       # Before the plain install, which rewrites lwpt.lock on the runner and
       # so could never detect a committed lockfile that drifted from the
       # committed trees. On Windows this is the leg that verifies a
@@ -535,20 +368,7 @@ jobs:
           needs.validate-inputs.outputs.diagnostic != 'true' ||
           (inputs.diagnostic_selector == 'default' &&
            inputs.diagnostic_target != 'x86_64-darwin')
-        run: |
-          if [ "${{ runner.os }}" = "Windows" ]; then
-            ./build/lwpt.exe test \
-              'source/*.Test.pas' \
-              'packages/*/source/*.Test.pas' \
-              'tests/integration/*.Test.pas' \
-              --bail=0
-          else
-            ./build/lwpt test \
-              'source/*.Test.pas' \
-              'packages/*/source/*.Test.pas' \
-              'tests/integration/*.Test.pas' \
-              --bail=0
-          fi
+        run: bash .github/ci/test-groups.sh ordinary
 
       - name: lwpt test --bail=0 (E2E project paths, live network — every platform per Q23=c)
         # Run even when the ordinary queue failed, so one run reports both.
@@ -557,18 +377,7 @@ jobs:
           (needs.validate-inputs.outputs.diagnostic != 'true' || inputs.diagnostic_selector == 'e2e')
         env:
           LWPT_ENABLE_NETWORK: "1"
-        run: |
-          if [ "${{ runner.os }}" = "Windows" ]; then
-            ./build/lwpt.exe test \
-              'tests/e2e/*.Test.pas' \
-              'packages/*/tests/e2e/*.Test.pas' \
-              --bail=0
-          else
-            ./build/lwpt test \
-              'tests/e2e/*.Test.pas' \
-              'packages/*/tests/e2e/*.Test.pas' \
-              --bail=0
-          fi
+        run: bash .github/ci/test-groups.sh e2e
 
       # The registry matrix keeps a failing case's scratch directory (data
       # directories, consumer projects, and command logs of loopback-only
@@ -689,7 +498,11 @@ jobs:
           fpc -iV
 
       - name: Bootstrap (cold build of build/lwpt)
-        run: ./bootstrap.sh
+        run: |
+          ./bootstrap.sh
+          git diff --exit-code -- source/Version.inc
+          instantfpc scripts/stamp-version.pas
+          git diff --exit-code -- source/Version.inc
 
       - name: Test inventory documentation is generated
         run: instantfpc -Fu./source -Fi./source scripts/update-test-inventory.pas --check
@@ -717,7 +530,9 @@ jobs:
         run: ./build/lwpt format --check
 
       - name: lwpt build (compile every [build] entry)
-        run: ./build/lwpt build
+        run: |
+          ./build/lwpt build
+          git diff --exit-code -- source/Version.inc
 
       # Runs after `lwpt build` so the freshly compiled binary, the change's
       # own command surface, is what the committed AGENTS.md block is checked
@@ -726,16 +541,16 @@ jobs:
         id: agents-check
         run: ./build/lwpt agents --check
 
+      - name: Verify disjoint and complete test selection
+        run: bash .github/ci/test-groups.sh check
+
       # The test legs run the cross-built release binary. These passes run
       # the bootstrapped dev-mode binary instead, built with range, stack and
       # assertion checks (-Ct -Cr -Sa), which the subprocess tests spawn.
       - name: lwpt test --bail=0 (ordinary project paths, checked binary)
-        run: >-
-          ./build/lwpt test
-          'source/*.Test.pas'
-          'packages/*/source/*.Test.pas'
-          'tests/integration/*.Test.pas'
-          --bail=0
+        # A selector error must not hide independent program failures.
+        if: ${{ !cancelled() && steps.agents-check.outcome == 'success' }}
+        run: bash .github/ci/test-groups.sh ordinary
 
       - name: lwpt test --bail=0 (E2E project paths, live network, checked binary)
         # Run even when the ordinary queue failed, so one run reports both;
@@ -744,11 +559,7 @@ jobs:
         timeout-minutes: 15
         env:
           LWPT_ENABLE_NETWORK: "1"
-        run: >-
-          ./build/lwpt test
-          'tests/e2e/*.Test.pas'
-          'packages/*/tests/e2e/*.Test.pas'
-          --bail=0
+        run: bash .github/ci/test-groups.sh e2e
 
       # #381: the passes above verify registrations in report mode, which
       # runs test bodies. Inventory-only mode exits before them, so a program
@@ -777,6 +588,11 @@ jobs:
         uses: DavidAnson/markdownlint-cli2-action@05f32210e84442804257b2a6f20b273450ec8265 # v19.1.0
         with:
           globs: "**/*.md"
+
+      - name: Match the dependency updater's TOML 1.1 parser
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.15.3'
 
       - name: Exercise CI tooling and workflow fixtures
         run: |

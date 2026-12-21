@@ -72,6 +72,7 @@ type
   TLWPTVersionIncludeTests = class(TTestSuite)
   public
     procedure SetupTests; override;
+    procedure TestConstantOnlyInclude;
     procedure TestConcurrentGenerationNeverAborts;
     procedure TestGenerationStagesOnlyUnderTheLock;
   end;
@@ -366,13 +367,32 @@ function WriteVersionProject(const ASuite: string): string;
 begin
   Result := CreateScratchRoot(ASuite);
   ForceDirectories(Result + '/source');
-  WriteTextFile(Result + '/lwpt.toml',
+  WriteTextFile(Result + '/' + MANIFEST_FILE,
       '[package]'#10
     + 'name = "version-concurrency"'#10
     + 'version = "1.2.3"'#10
     + #10
     + '[version]'#10
     + 'output = "source/Version.Generated.inc"'#10);
+end;
+
+procedure TLWPTVersionIncludeTests.TestConstantOnlyInclude;
+var
+  Manifest: TManifest;
+  Project, Include: string;
+begin
+  Project := WriteVersionProject('version-constant-only');
+  try
+    WriteTextFile(Project + '/' + MANIFEST_FILE, ReadBinaryFile(Project + '/' + MANIFEST_FILE)
+      + 'prefix = "APP"'#10 + 'constant-only = true'#10);
+    Manifest := LoadManifest(Project + '/' + MANIFEST_FILE);
+    GenerateVersionInclude(Project, Manifest);
+    Include := ReadBinaryFile(Project + '/source/Version.Generated.inc');
+    Expect<string>(Include).ToBe('{ Auto-generated. Do not hand-edit. }'
+      + LineEnding + '  APP_VERSION = ''1.2.3'';' + LineEnding);
+  finally
+    RecursiveDelete(Project);
+  end;
 end;
 
 procedure TLWPTVersionIncludeTests.TestConcurrentGenerationNeverAborts;
@@ -393,7 +413,7 @@ begin
     the include must equal one writer's complete text, and no staging or
     backup file may remain beside it. }
   Project := WriteVersionProject('version-include-concurrency');
-  Manifest := LoadManifest(Project + '/lwpt.toml');
+  Manifest := LoadManifest(Project + '/' + MANIFEST_FILE);
   for Index := 0 to High(Threads) do Threads[Index] := nil;
   try
     StartDate := FormatDateTime('yyyy-mm-dd', Now);
@@ -444,7 +464,7 @@ begin
   Project := WriteVersionProject('version-include-ordering');
   Source := Project + '/source';
   WriteTextFile(Source + '/Version.Generated.inc', 'stale');
-  Manifest := LoadManifest(Project + '/lwpt.toml');
+  Manifest := LoadManifest(Project + '/' + MANIFEST_FILE);
   Coordination := nil;
   Writer := nil;
   try
@@ -475,6 +495,8 @@ end;
 
 procedure TLWPTVersionIncludeTests.SetupTests;
 begin
+  Test('constant-only emits one declaration without a build date',
+    TestConstantOnlyInclude);
   Test('concurrent version-include generation never aborts',
     TestConcurrentGenerationNeverAborts);
   Test('version-include staging waits for the coordination lock',

@@ -16,6 +16,7 @@ Using LWPT in your own project or running a registry. Landing page: [`user/`](./
 | [`consumer-guide.md`](./user/consumer-guide.md) | Released-tool installation, CLI and testing dependencies, runnable consumer example, tasks, and capability references |
 | [`cli-package.md`](./user/cli-package.md) | Building a program's command line on the `cli` package: host description, top-level flags, argument pass-through, the end-of-options marker, subcommand aliasing, usage errors, and in-process tests |
 | [`build-system.md`](./user/build-system.md) | Bootstrap pattern, `lwpt build` contract, `[build]` section + lifecycle hooks (`[prebuild]` / `[postbuild]` / `[pretest]` / etc.), `build/` output rules, cross-compile |
+| [`lint.md`](./user/lint.md) | Write diagnostic rules for selected Pascal files and configure workspace severities |
 | [`health.md`](./user/health.md) | `lwpt health` scope, Pascal complexity scoring, thresholds, Git hotspot formula, and JSON schema |
 | [`registry-spec.md`](./user/registry-spec.md) | Open origin-and-mirror HTTP registry protocol: stable identity, immutable records/objects, signed snapshots, publication, synchronization, and conformance fixtures |
 | [`registry-deployment.md`](./user/registry-deployment.md) | Running a registry origin or mirror: the example container image in [`examples/registry/`](./examples/registry/), TLS and reverse-proxy shapes, secrets and tokens, graceful shutdown, backup and restore, upgrades, operational limits, portability assumptions, and the CI evidence |
@@ -26,6 +27,7 @@ Building, testing, and releasing LWPT itself. Landing page: [`contributor/`](./c
 
 | File | Covers |
 | --- | --- |
+| [`compatibility.md`](./contributor/compatibility.md) | 1.x compatibility, supported project formats, machine reports and release checks. |
 | [`architecture.md`](./contributor/architecture.md) | Tech stack, the package-manager-is-the-foundation through-line, manifest model, resolver shape, fetch/extract/build/test pipeline, `.lwpt/` layout, error/idempotency model, deferred-contracts note |
 | [`quick-start.md`](./contributor/quick-start.md) | Contributor setup: install FPC + InstantFPC + Lefthook, bootstrap LWPT itself, build, test, and common errors |
 | [`tooling.md`](./contributor/tooling.md) | Pinned tool versions, environment variables, lint/format/test commands, per-platform TLS backend (SChannel / SecureTransport / OpenSSL), EXDEV fallback, where each deferred contract lives |
@@ -92,9 +94,25 @@ Building, testing, and releasing LWPT itself. Landing page: [`contributor/`](./c
 | [0049](./adr/0049-registry-remote-publication.md) | Remote registry publication: `registry publish` (tar.gz, or zip normalized to one deterministic tar.gz), `issue-token`, and `revoke-token`, expiring Bearer-scoped tokens, content-identity idempotency, lease-serialized commits, audit records, and post-publish inclusion and consistency verification; amends [0043](./adr/0043-self-hosted-registry-origin.md) |
 | [0050](./adr/0050-outbound-tls-client-options.md) | Outbound TLS client options: per-backend trust-anchor semantics (anchors-only or system plus anchors), PKCS#12 client identities, an explicit `InsecureSkipVerify`, peer-certificate DER, and HTTPClient options confined to the request's origin; amends [0016](./adr/0016-tls-backend-per-platform.md) |
 | [0051](./adr/0051-registry-dependency-sources.md) | Registry dependency sources: `registry:` source syntax and root-only `[registries]` declarations, default-origin precedence, manifest trust pins without trust on first use, contact failover under one origin pin, additive lock fields in schema v3 (since amended to v4 by [0052](./adr/0052-lockfile-schema-v4-framed-tree-digest.md), which leaves them unchanged) with committed selection proofs for network-free `--frozen` and `--offline`, and per-user accepted state; amends [0009](./adr/0009-source-syntax-and-tag-resolution.md), [0048](./adr/0048-git-host-fetch-trust.md), and [0049](./adr/0049-registry-remote-publication.md) |
-| [0052](./adr/0052-lockfile-schema-v4-framed-tree-digest.md) | Lockfile schema v4: `computedHash` becomes a framed, streamed `sha256-tree2` digest (length-prefixed UTF-8 paths and per-file normalized-content SHA-256 in the existing order), links refused inside installed modules under `--frozen`, a v3 lock is a hard error for every lock reader, and `lwpt repair` is the only, network-free and version-stable, v3-to-v4 upgrade; amends [0008](./adr/0008-lockfile-schema-v2-archive-hash.md), [0009](./adr/0009-source-syntax-and-tag-resolution.md), and [0051](./adr/0051-registry-dependency-sources.md) |
-| [0053](./adr/0053-install-lock-ownership-and-reclamation.md) | `LWPT.InstallLock` owns `.lwpt/install.lock`, shared by install and `lwpt repair`; a kernel record lock is the liveness signal, repair takes a lock over only when that lock proves the owner dead and otherwise fails without changes, and a filesystem without record locks or a 0.7.0 record needs manual recovery; amends [0018](./adr/0018-install-transaction-module.md) |
+| [0052](./adr/0052-lockfile-schema-v4-framed-tree-digest.md) | Lock schema v4 and the framed `sha256-tree2` digest. [0070](./adr/0070-one-x-baseline.md) supersedes the conversion and older reader rules. |
+| [0053](./adr/0053-install-lock-ownership-and-reclamation.md) | Install and repair share `.lwpt/install.lock`. Repair can take over only when the kernel lock proves the owner has gone. A record without the kernel lock marker needs manual recovery. Amends [0018](./adr/0018-install-transaction-module.md). [0070](./adr/0070-one-x-baseline.md) removes the upgrade after recovery. |
 | [0054](./adr/0054-install-prunes-replaced-archives.md) | Every online install, plain `install` included, prunes the archive its new lock replaces for a package that stays in the lock, through `add`'s rollback retention and crash journal; plain `install` never removes a module tree, a package that left the lock, or an archive no lock diff names; amends [0019](./adr/0019-add-remove-subcommands.md) and [0039](./adr/0039-outdated-update-subcommands.md) |
+| [0055](./adr/0055-private-task-arguments.md) | Task argument diagnostics identify positions without echoing private values. |
+| [0056](./adr/0056-development-dependencies.md) | Root and workspace test tools share the local graph and stay out of dependent projects. |
+| [0057](./adr/0057-static-documentation-site.md) | Render the canonical Markdown and a local search index on GitHub Pages. |
+| [0058](./adr/0058-package-file-selection.md) | Package authors can exclude files from installed trees. |
+| [0059](./adr/0059-target-qualified-units.md) | Choose Pascal unit siblings by target and preserve compiler-only checkouts. |
+| [0060](./adr/0060-source-dependencies.md) | Inspect the source files and search paths behind a build or test. |
+| [0061](./adr/0061-affected-targets.md) | Separate compiler readers from the targets to run after a change. |
+| [0062](./adr/0062-origin-restore.md) | Check client metadata limits before origin activation and verify archive bytes on restore. |
+| [0063](./adr/0063-watch-cycles.md) | Coalesce saves, cancel obsolete work and rerun builds and tests. |
+| [0064](./adr/0064-dependency-patches.md) | Carry a project edit across dependency installs. |
+| [0065](./adr/0065-private-fpc-unit-reuse.md) | Reuse verified FPC units in private build and test directories. |
+| [0066](./adr/0066-uses-origins.md) | Group uses clauses by compiler and manifest origin on request. |
+| [0067](./adr/0067-interpreted-lint-rules.md) | Interpret diagnostic rules over selected Pascal syntax. |
+| [0068](./adr/0068-compiler-search-order.md) | Preserve manifest priority in generated compiler paths. [0070](./adr/0070-one-x-baseline.md) removes the exception for old forwarding lists. |
+| [0069](./adr/0069-scheduling-private-unit-reuse.md) | Schedule independent test compiles while one worker extends the shared set. |
+| [0070](./adr/0070-one-x-baseline.md) | Start the 1.x compatibility promise with current project formats. |
 
 ## Spikes
 
@@ -103,6 +121,7 @@ Building, testing, and releasing LWPT itself. Landing page: [`contributor/`](./c
 | Spike | Topic |
 | --- | --- |
 | [`http-registry-spike.md`](./spikes/http-registry-spike.md) | The removed spike consumer, preserved as prior art for the self-hosted registry that shipped under [issue #29](https://github.com/frostney/lwpt/issues/29) ([ADR-0043](./adr/0043-self-hosted-registry-origin.md), [ADR-0051](./adr/0051-registry-dependency-sources.md)) |
+| [`unit-reuse.md`](./spikes/unit-reuse.md) | Test-only FPC unit reuse, correctness checks and the measured cost of tracing compiler reads. |
 
 ## Conventions
 

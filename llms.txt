@@ -2,7 +2,7 @@
 
 > A Pascal toolkit for dependency management (including dependency updates and
 > a self-hosted signed package registry), builds, tests, CLI libraries,
-> formatting, health, duplication, run tasks, lifecycle hooks, repair, and
+> formatting, lint, health, duplication, run tasks, lifecycle hooks, repair, and
 > agent sync.
 
 Use the consumer guide when creating a project with LWPT. The contributor guide
@@ -14,6 +14,7 @@ released packages; main-branch references may describe newer behavior.
 
 - [Consumer guide](https://raw.githubusercontent.com/frostney/lwpt/main/docs/user/consumer-guide.md): Homebrew installation, a complete CLI and native test, and capability selection.
 - [README](https://raw.githubusercontent.com/frostney/lwpt/main/README.md): Command overview and manifest examples.
+- [1.x compatibility and upgrades](https://raw.githubusercontent.com/frostney/lwpt/main/docs/contributor/compatibility.md) covers manifest rules, generated state, automation and release support.
 - [Documentation index](https://raw.githubusercontent.com/frostney/lwpt/main/docs/README.md): Canonical topic references.
 
 ## Capabilities
@@ -21,10 +22,11 @@ released packages; main-branch references may describe newer behavior.
 - [Registry dependencies](https://raw.githubusercontent.com/frostney/lwpt/main/docs/adr/0051-registry-dependency-sources.md): Consume `registry:` dependencies from a pinned, signed registry origin.
 - [Registry deployment](https://raw.githubusercontent.com/frostney/lwpt/main/docs/user/registry-deployment.md): Run a registry origin or mirror and publish packages with `lwpt registry`.
 - [Dependency updates](https://raw.githubusercontent.com/frostney/lwpt/main/docs/adr/0039-outdated-update-subcommands.md): `lwpt outdated` and `lwpt update` for git-host dependencies.
-- [Recovery](https://raw.githubusercontent.com/frostney/lwpt/main/docs/contributor/quick-start.md#common-errors): `lwpt repair` recovers interrupted installs and residue and upgrades a v3 lockfile.
-- [Build system](https://raw.githubusercontent.com/frostney/lwpt/main/docs/user/build-system.md): Build entries and lifecycle integration.
+- [Recovery](https://raw.githubusercontent.com/frostney/lwpt/main/docs/contributor/quick-start.md#common-errors): `lwpt repair` recovers interrupted installs and cleans caches. It never converts lockfiles.
+- [Build system](https://raw.githubusercontent.com/frostney/lwpt/main/docs/user/build-system.md): Build entries, source dependencies with `lwpt deps`, change impact with `lwpt affected` and lifecycle integration.
 - [Testing](https://raw.githubusercontent.com/frostney/lwpt/main/docs/contributor/testing.md): Native test programs, selectors, and compiled-test reuse.
 - [Code style](https://raw.githubusercontent.com/frostney/lwpt/main/docs/contributor/code-style.md): Formatter behavior and source scope.
+- [Lint](https://raw.githubusercontent.com/frostney/lwpt/main/docs/user/lint.md) explains local rules, workspace policies and diagnostic output.
 - [Health](https://raw.githubusercontent.com/frostney/lwpt/main/docs/user/health.md): Complexity thresholds and reports.
 - [Tooling](https://raw.githubusercontent.com/frostney/lwpt/main/docs/contributor/tooling.md): Duplication checks and tool configuration.
 - [Run tasks](https://raw.githubusercontent.com/frostney/lwpt/main/docs/adr/0013-run-subcommand-and-build-rename.md): Manifest commands for project-specific work.

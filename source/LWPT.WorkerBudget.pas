@@ -141,6 +141,8 @@ implementation
 
 uses
   DateUtils,
+  LWPT.Heartbeat,
+  LWPT.WatchState,
   {$IFDEF UNIX}
   BaseUnix,
   Unix
@@ -208,17 +210,6 @@ type
   public
     constructor Create(const ASessionId: string);
     destructor Destroy; override;
-  end;
-
-  TLWPTWorkerHeartbeat = class(TThread)
-  private
-    FOwner : TLWPTWorkerBudgetSession;
-    FIntervalMilliseconds : Integer;
-  protected
-    procedure Execute; override;
-  public
-    constructor Create(AOwner: TLWPTWorkerBudgetSession;
-      AIntervalMilliseconds: Integer);
   end;
 
 var
@@ -1458,38 +1449,6 @@ begin
     end;
 end;
 
-constructor TLWPTWorkerHeartbeat.Create(AOwner: TLWPTWorkerBudgetSession;
-  AIntervalMilliseconds: Integer);
-begin
-  FOwner := AOwner;
-  FIntervalMilliseconds := AIntervalMilliseconds;
-  FreeOnTerminate := False;
-  inherited Create(True);
-end;
-
-procedure TLWPTWorkerHeartbeat.Execute;
-var
-  Waited : Integer;
-begin
-  while not Terminated do
-  begin
-    Waited := 0;
-    while (not Terminated) and (Waited < FIntervalMilliseconds) do
-    begin
-      Sleep(100);
-      Inc(Waited, 100);
-    end;
-    if Terminated then Break;
-    try
-      FOwner.TouchHeartbeat;
-    except
-      { A transient state-directory or lock error must not terminate the
-        owner process. The next interval retries; the stale window is at
-        least three times the heartbeat interval. }
-    end;
-  end;
-end;
-
 constructor TLWPTWorkerBudgetSession.Create(const ASessionId: string;
   ARequestedWorkers: Integer);
 var
@@ -1498,7 +1457,6 @@ var
   Entry : TLWPTWorkerBudgetEntry;
   Index : Integer;
   Current : Int64;
-  Interval : Integer;
   InheritedToken, LeaseDigest : string;
 begin
   inherited Create;
@@ -1596,10 +1554,7 @@ begin
   end;
   if FInherited then ClearWorkerLeaseEnvironment;
 
-  Interval := (StaleSeconds * 1000) div 3;
-  if Interval < 1000 then Interval := 1000;
-  FHeartbeat := TLWPTWorkerHeartbeat.Create(Self, Interval);
-  FHeartbeat.Start;
+  FHeartbeat := TLWPTHeartbeat.Create(StaleSeconds, TouchHeartbeat);
 end;
 
 destructor TLWPTWorkerBudgetSession.Destroy;
@@ -1621,13 +1576,7 @@ begin
 
   if FAcquireCriticalSectionReady then
     EnterCriticalSection(FAcquireCriticalSection);
-  if FHeartbeat <> nil then
-  begin
-    FHeartbeat.Terminate;
-    FHeartbeat.WaitFor;
-    FHeartbeat.Free;
-    FHeartbeat := nil;
-  end;
+  FreeAndNil(FHeartbeat);
   if FRegistered then
   begin
     try
@@ -1803,6 +1752,7 @@ begin
     LeaseToken := NewOpaqueToken;
     Started := GetTickCount64;
     repeat
+      CheckWatchCancellation;
       if IsClosed then
         raise ELWPTWorkerBudgetError.Create('cannot acquire from a closed session');
       Granted := False;

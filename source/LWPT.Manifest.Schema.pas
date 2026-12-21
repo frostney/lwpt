@@ -15,10 +15,17 @@ const
   MANIFEST_DEFAULT_COMPILER_VERSION = '*';
   MANIFEST_DEFAULT_VERSION_PREFIX = 'BAKED';
 
+  { Explicit errors even in otherwise extensible tables. The parser and
+    generated reference both use these keys. }
+  UNSUPPORTED_DEPENDENCY_FIELDS: array[0..5] of string =
+    ('repo', 'ref', 'tag', 'asset', 'path', 'subdir');
+  UNSUPPORTED_PROFILE_FIELDS: array[0..1] of string = ('executable', 'script');
+
 type
   TLWPTManifestSchemaSection = (
     mssPackage,
     mssDependencies,
+    mssDevDependencies,
     mssDependencyEntry,
     mssSources,
     mssSourceEntry,
@@ -34,8 +41,11 @@ type
     mssToolkit,
     mssFormat,
     mssAnalysis,
+    mssLint,
     mssHealth,
+    mssHealthPath,
     mssDuplication,
+    mssDuplicationPath,
     mssTest,
     mssLifecycleHooks,
     mssHookEntry,
@@ -47,16 +57,12 @@ type
     msfPackageVersion,
     msfPackageUnits,
     msfDependencyEntry,
+    msfDevelopmentEntry,
     msfDependencySource,
     msfDependencyVersion,
     msfDependencyInclude,
     msfDependencyExclude,
-    msfDependencyRepo,
-    msfDependencyRef,
-    msfDependencyTag,
-    msfDependencyAsset,
-    msfDependencyPath,
-    msfDependencySubdir,
+    msfDependencyPatch,
     msfSourceEntry,
     msfSourceArchive,
     msfSourceGit,
@@ -89,10 +95,9 @@ type
     msfCompilerArgs,
     msfCompilerVersion,
     msfCompilerInputs,
-    msfCompilerExecutable,
-    msfCompilerScript,
     msfVersionOutput,
     msfVersionPrefix,
+    msfVersionConstantOnly,
     msfToolkitModulesDir,
     msfToolkitArchivesDir,
     msfToolkitTmpDir,
@@ -100,29 +105,37 @@ type
     msfToolkitCfgFile,
     msfFormatInclude,
     msfFormatExclude,
+    msfFormatSortUses,
+    msfFormatGroupUses,
     msfAnalysisInclude,
     msfAnalysisExclude,
+    msfLintRuleSets,
+    msfLintInherit,
+    msfLintSeverity,
+    msfHealthPaths,
     msfHealthRoutineCyclomatic,
     msfHealthRoutineCognitive,
     msfHealthFileCyclomatic,
     msfHealthFileCognitive,
     msfHealthHotspotScore,
-    msfDuplicationMinimumTokens,
+    msfHealthPathExclude,
+    msfDuplicationPaths,
     msfDuplicationMaximumPercent,
+    msfDuplicationMinimumTokens,
+    msfDuplicationPathExclude,
     msfTestBail,
     msfTestFlags,
     msfLifecycleHookEntry,
     msfHookCommand,
     msfHookArgs,
     msfHookInputs,
-    msfHookOutput,
-    msfHookScript
+    msfHookOutput
   );
 
   TLWPTManifestValueKind = (
-    mvkAny,
     mvkString,
     mvkInteger,
+    mvkBoolean,
     mvkStringArray,
     mvkTable,
     mvkStringOrTable
@@ -132,8 +145,7 @@ type
     mipError,
     mipDomainError,
     mipIgnoreAsAbsent,
-    mipSkipInvalidItems,
-    mipLegacyPassThrough
+    mipSkipInvalidItems
   );
 
   TLWPTManifestUnknownKeyPolicy = (
@@ -180,6 +192,8 @@ function ManifestSchemaSection(
   ASection: TLWPTManifestSchemaSection): TLWPTManifestSectionSpec;
 function ManifestSchemaField(
   AField: TLWPTManifestSchemaField): TLWPTManifestFieldSpec;
+function ManifestSectionField(const ASection: TLWPTManifestSchemaSection;
+  const AField: TLWPTManifestSchemaField): TLWPTManifestFieldSpec;
 function ManifestValueKindText(AKind: TLWPTManifestValueKind): string;
 function ManifestInvalidPolicyText(
   APolicy: TLWPTManifestInvalidPolicy): string;
@@ -205,23 +219,29 @@ const
     of TLWPTManifestSectionSpec = (
     (Path: '[package]'; TopLevelNames: 'package'; Shape: 'table';
       Scope: mscAllManifests;
-      InvalidPolicy: mipIgnoreAsAbsent; UnknownKeyPolicy: mukIgnore;
+      InvalidPolicy: mipError; UnknownKeyPolicy: mukIgnore;
       FirstField: msfPackageName; LastField: msfPackageUnits;
       Description: 'Package identity and Pascal unit roots.'),
     (Path: '[dependencies]'; TopLevelNames: 'dependencies'; Shape: 'table';
       Scope: mscAllManifests;
-      InvalidPolicy: mipIgnoreAsAbsent; UnknownKeyPolicy: mukIgnore;
+      InvalidPolicy: mipError; UnknownKeyPolicy: mukIgnore;
       FirstField: msfDependencyEntry; LastField: msfDependencyEntry;
       Description: 'Named dependency declarations.'),
+    (Path: '[dev-dependencies]'; TopLevelNames: 'dev-dependencies'; Shape: 'table';
+      Scope: mscAllManifests;
+      InvalidPolicy: mipError; UnknownKeyPolicy: mukIgnore;
+      FirstField: msfDevelopmentEntry; LastField: msfDevelopmentEntry;
+      Description: 'Like [dependencies], included for the current project and '
+        + 'its discovered workspaces only. Tools contribute regular dependencies.'),
     (Path: '[dependencies].<name>'; TopLevelNames: '';
       Shape: 'string or inline table';
-      Scope: mscAllManifests; InvalidPolicy: mipLegacyPassThrough;
+      Scope: mscAllManifests; InvalidPolicy: mipError;
       UnknownKeyPolicy: mukIgnore; FirstField: msfDependencySource;
-      LastField: msfDependencySubdir;
+      LastField: msfDependencyPatch;
       Description: 'A source shorthand or expanded dependency declaration.'),
     (Path: '[sources]'; TopLevelNames: 'sources'; Shape: 'table';
       Scope: mscAllManifests;
-      InvalidPolicy: mipIgnoreAsAbsent; UnknownKeyPolicy: mukIgnore;
+      InvalidPolicy: mipError; UnknownKeyPolicy: mukIgnore;
       FirstField: msfSourceEntry; LastField: msfSourceEntry;
       Description: 'Named custom Git-host URL templates.'),
     (Path: '[sources].<name>'; TopLevelNames: ''; Shape: 'inline table';
@@ -243,16 +263,16 @@ const
       + 'ordered contacts.'),
     (Path: '[workspaces]'; TopLevelNames: 'workspaces'; Shape: 'table';
       Scope: mscAllManifests;
-      InvalidPolicy: mipIgnoreAsAbsent; UnknownKeyPolicy: mukIgnore;
+      InvalidPolicy: mipError; UnknownKeyPolicy: mukIgnore;
       FirstField: msfWorkspaceInclude; LastField: msfWorkspaceExclude;
       Description: 'Workspace discovery globs.'),
     (Path: '[build]'; TopLevelNames: 'build'; Shape: 'table';
       Scope: mscAllManifests;
-      InvalidPolicy: mipIgnoreAsAbsent; UnknownKeyPolicy: mukIgnore;
+      InvalidPolicy: mipError; UnknownKeyPolicy: mukIgnore;
       FirstField: msfBuildEntry; LastField: msfBuildEntry;
       Description: 'Single-entry shorthand or named build entries.'),
     (Path: '[build].<name>'; TopLevelNames: ''; Shape: 'string or table';
-      Scope: mscAllManifests; InvalidPolicy: mipLegacyPassThrough;
+      Scope: mscAllManifests; InvalidPolicy: mipError;
       UnknownKeyPolicy: mukIgnore; FirstField: msfBuildSource;
       LastField: msfBuildPostbuild;
       Description: 'One compiler-neutral build entry.'),
@@ -269,72 +289,89 @@ const
     (Path: '[compiler.profiles].<name>'; TopLevelNames: ''; Shape: 'table';
       Scope: mscRootOnly; InvalidPolicy: mipError;
       UnknownKeyPolicy: mukIgnore; FirstField: msfCompilerDriver;
-      LastField: msfCompilerScript;
+      LastField: msfCompilerInputs;
       Description: 'One built-in or external compiler profile.'),
     (Path: '[version]'; TopLevelNames: 'version'; Shape: 'table';
       Scope: mscAllManifests;
-      InvalidPolicy: mipIgnoreAsAbsent; UnknownKeyPolicy: mukIgnore;
-      FirstField: msfVersionOutput; LastField: msfVersionPrefix;
+      InvalidPolicy: mipError; UnknownKeyPolicy: mukIgnore;
+      FirstField: msfVersionOutput; LastField: msfVersionConstantOnly;
       Description: 'Generated version-include settings.'),
     (Path: '[' + PROGRAM_NAME + ']'; TopLevelNames: PROGRAM_NAME;
       Shape: 'table';
-      Scope: mscAllManifests; InvalidPolicy: mipIgnoreAsAbsent;
+      Scope: mscAllManifests; InvalidPolicy: mipError;
       UnknownKeyPolicy: mukIgnore; FirstField: msfToolkitModulesDir;
       LastField: msfToolkitCfgFile;
       Description: 'Toolkit-state path overrides.'),
     (Path: '[format]'; TopLevelNames: 'format'; Shape: 'table';
       Scope: mscAllManifests;
-      InvalidPolicy: mipIgnoreAsAbsent; UnknownKeyPolicy: mukIgnore;
-      FirstField: msfFormatInclude; LastField: msfFormatExclude;
-      Description: 'Formatter scope additions and subtractions.'),
+      InvalidPolicy: mipError; UnknownKeyPolicy: mukIgnore;
+      FirstField: msfFormatInclude; LastField: msfFormatGroupUses;
+      Description: 'Formatter scope and uses-clause policy.'),
     (Path: '[analysis]'; TopLevelNames: 'analysis'; Shape: 'table';
       Scope: mscAllManifests;
       InvalidPolicy: mipError; UnknownKeyPolicy: mukIgnore;
       FirstField: msfAnalysisInclude; LastField: msfAnalysisExclude;
       Description: 'Shared Pascal analysis source scope.'),
+    (Path: '[lint]'; TopLevelNames: 'lint'; Shape: 'table';
+      Scope: mscRootOnly;
+      InvalidPolicy: mipError; UnknownKeyPolicy: mukError;
+      FirstField: msfLintRuleSets; LastField: msfLintSeverity;
+      Description: 'Explicit interpreted lint rules and workspace policy.'),
     (Path: '[health]'; TopLevelNames: 'health'; Shape: 'table';
       Scope: mscAllManifests;
       InvalidPolicy: mipError; UnknownKeyPolicy: mukError;
-      FirstField: msfHealthRoutineCyclomatic;
-      LastField: msfHealthHotspotScore;
+      FirstField: msfHealthPaths; LastField: msfHealthHotspotScore;
       Description: 'Optional complexity and hotspot limits.'),
+    (Path: '[health.paths."<pattern>"]'; TopLevelNames: ''; Shape: 'table';
+      Scope: mscAllManifests;
+      InvalidPolicy: mipError; UnknownKeyPolicy: mukError;
+      FirstField: msfHealthRoutineCyclomatic; LastField: msfHealthPathExclude;
+      Description: 'Per-file overrides for health. A literal file wins over a matching folder or glob.'),
     (Path: '[duplication]'; TopLevelNames: 'duplication'; Shape: 'table';
       Scope: mscAllManifests;
       InvalidPolicy: mipError; UnknownKeyPolicy: mukIgnore;
-      FirstField: msfDuplicationMinimumTokens;
-      LastField: msfDuplicationMaximumPercent;
+      FirstField: msfDuplicationPaths; LastField: msfDuplicationMinimumTokens;
       Description: 'Token-clone floor and optional percentage limit.'),
+    (Path: '[duplication.paths."<pattern>"]'; TopLevelNames: ''; Shape: 'table';
+      Scope: mscAllManifests;
+      InvalidPolicy: mipError; UnknownKeyPolicy: mukError;
+      FirstField: msfDuplicationMinimumTokens; LastField: msfDuplicationPathExclude;
+      Description: 'Per-file clone floor and exclusion. The percentage remains project-wide.'),
     (Path: '[test]'; TopLevelNames: 'test'; Shape: 'table';
       Scope: mscAllManifests;
-      InvalidPolicy: mipIgnoreAsAbsent; UnknownKeyPolicy: mukIgnore;
+      InvalidPolicy: mipError; UnknownKeyPolicy: mukIgnore;
       FirstField: msfTestBail; LastField: msfTestFlags;
       Description: 'Test compiler and scheduler policy.'),
     (Path: '[preinstall] / [postinstall] / [prebuild] / [postbuild] / '
       + '[pretest] / [posttest]'; TopLevelNames: 'preinstall|postinstall|'
       + 'prebuild|postbuild|pretest|posttest'; Shape: 'table';
       Scope: mscRootOnly;
-      InvalidPolicy: mipIgnoreAsAbsent; UnknownKeyPolicy: mukIgnore;
+      InvalidPolicy: mipError; UnknownKeyPolicy: mukIgnore;
       FirstField: msfLifecycleHookEntry; LastField: msfLifecycleHookEntry;
       Description: 'Root lifecycle command maps.'),
     (Path: '<hook entry>'; TopLevelNames: '';
       Shape: 'string or inline table';
-      Scope: mscAllManifests; InvalidPolicy: mipError;
+      Scope: mscRootOnly; InvalidPolicy: mipError;
       UnknownKeyPolicy: mukError; FirstField: msfHookCommand;
-      LastField: msfHookScript;
+      LastField: msfHookOutput;
       Description: 'A direct command with optional staleness gating.'),
     (Path: '[<task-name>]'; TopLevelNames: ''; Shape: 'table';
       Scope: mscRootOnly;
       InvalidPolicy: mipError; UnknownKeyPolicy: mukError;
-      FirstField: msfHookCommand; LastField: msfHookScript;
+      FirstField: msfHookCommand; LastField: msfHookOutput;
       Description: 'An otherwise-unknown top-level section carrying command.')
   );
 
+  PathMatchDescription =
+    'Patterns start at the declaring manifest. The last match per field wins among folders and globs.';
+  PathExcludeDescription =
+    'Omit matching files from this command only.';
   MANIFEST_FIELDS: array[TLWPTManifestSchemaField]
     of TLWPTManifestFieldSpec = (
     (Name: 'name'; ValueKind: mvkString; Requirement: mrOptional;
       DefaultValue: MANIFEST_DEFAULT_NAME; Scope: mscAllManifests;
       InvalidPolicy: mipIgnoreAsAbsent; NonEmpty: False;
-      Description: 'Package name; the legacy root name fallback still warns.'),
+      Description: 'Package name.'),
     (Name: 'version'; ValueKind: mvkString; Requirement: mrOptional;
       DefaultValue: MANIFEST_DEFAULT_PACKAGE_VERSION; Scope: mscAllManifests;
       InvalidPolicy: mipIgnoreAsAbsent; NonEmpty: False;
@@ -345,8 +382,12 @@ const
       Description: 'Pascal unit-root paths.'),
     (Name: '<name>'; ValueKind: mvkStringOrTable; Requirement: mrOptional;
       DefaultValue: ''; Scope: mscAllManifests;
-      InvalidPolicy: mipLegacyPassThrough; NonEmpty: False;
+      InvalidPolicy: mipError; NonEmpty: False;
       Description: 'Bare `<source>@<version>` shorthand or an inline table.'),
+    (Name: '<name>'; ValueKind: mvkStringOrTable; Requirement: mrOptional;
+      DefaultValue: ''; Scope: mscAllManifests;
+      InvalidPolicy: mipError; NonEmpty: False;
+      Description: 'Development source or an inline dependency table.'),
     (Name: 'source'; ValueKind: mvkString; Requirement: mrRequiredDomain;
       DefaultValue: ''; Scope: mscAllManifests;
       InvalidPolicy: mipDomainError;
@@ -366,30 +407,10 @@ const
       DefaultValue: 'none'; Scope: mscAllManifests;
       InvalidPolicy: mipSkipInvalidItems; NonEmpty: False;
       Description: 'Post-extraction exclude globs.'),
-    (Name: 'repo'; ValueKind: mvkAny; Requirement: mrOptional;
-      DefaultValue: ''; Scope: mscAllManifests;
-      InvalidPolicy: mipDomainError;
-      NonEmpty: False; Description: 'Retired; any declaration is an error.'),
-    (Name: 'ref'; ValueKind: mvkAny; Requirement: mrOptional;
-      DefaultValue: ''; Scope: mscAllManifests;
-      InvalidPolicy: mipDomainError;
-      NonEmpty: False; Description: 'Retired; any declaration is an error.'),
-    (Name: 'tag'; ValueKind: mvkAny; Requirement: mrOptional;
-      DefaultValue: ''; Scope: mscAllManifests;
-      InvalidPolicy: mipDomainError;
-      NonEmpty: False; Description: 'Retired; any declaration is an error.'),
-    (Name: 'asset'; ValueKind: mvkAny; Requirement: mrOptional;
-      DefaultValue: ''; Scope: mscAllManifests;
-      InvalidPolicy: mipDomainError;
-      NonEmpty: False; Description: 'Retired; any declaration is an error.'),
-    (Name: 'path'; ValueKind: mvkAny; Requirement: mrOptional;
-      DefaultValue: ''; Scope: mscAllManifests;
-      InvalidPolicy: mipDomainError;
-      NonEmpty: False; Description: 'Retired; any declaration is an error.'),
-    (Name: 'subdir'; ValueKind: mvkAny; Requirement: mrOptional;
-      DefaultValue: ''; Scope: mscAllManifests;
-      InvalidPolicy: mipDomainError;
-      NonEmpty: False; Description: 'Retired; use include globs.'),
+    (Name: 'patch'; ValueKind: mvkString; Requirement: mrOptional;
+      DefaultValue: 'none'; Scope: mscRootOnly;
+      InvalidPolicy: mipError; NonEmpty: True;
+      Description: 'Project-relative unified diff applied after filtering, before hashing.'),
     (Name: '<name>'; ValueKind: mvkTable; Requirement: mrOptional;
       DefaultValue: ''; Scope: mscAllManifests;
       InvalidPolicy: mipIgnoreAsAbsent; NonEmpty: False;
@@ -442,7 +463,7 @@ const
       Description: 'Workspace exclusion globs.'),
     (Name: '<name>'; ValueKind: mvkStringOrTable; Requirement: mrOptional;
       DefaultValue: ''; Scope: mscAllManifests;
-      InvalidPolicy: mipLegacyPassThrough; NonEmpty: False;
+      InvalidPolicy: mipError; NonEmpty: False;
       Description: 'Named entry; build.source enables single-entry shorthand.'),
     (Name: 'source'; ValueKind: mvkString; Requirement: mrConditional;
       DefaultValue: ''; Scope: mscAllManifests;
@@ -469,11 +490,11 @@ const
       InvalidPolicy: mipError; NonEmpty: False;
       Description: 'Explicit target tuple.'),
     (Name: 'prebuild'; ValueKind: mvkTable; Requirement: mrOptional;
-      DefaultValue: 'empty'; Scope: mscAllManifests;
+      DefaultValue: 'empty'; Scope: mscRootOnly;
       InvalidPolicy: mipIgnoreAsAbsent; NonEmpty: False;
       Description: 'Per-entry prebuild command map.'),
     (Name: 'postbuild'; ValueKind: mvkTable; Requirement: mrOptional;
-      DefaultValue: 'empty'; Scope: mscAllManifests;
+      DefaultValue: 'empty'; Scope: mscRootOnly;
       InvalidPolicy: mipIgnoreAsAbsent; NonEmpty: False;
       Description: 'Per-entry postbuild command map.'),
     (Name: 'os'; ValueKind: mvkString; Requirement: mrRequired;
@@ -514,14 +535,6 @@ const
       NonEmpty: True;
       Description: 'Files and directories the command reads that the '
         + 'reusable-result fingerprint must cover.'),
-    (Name: 'executable'; ValueKind: mvkAny; Requirement: mrOptional;
-      DefaultValue: ''; Scope: mscRootOnly;
-      InvalidPolicy: mipDomainError;
-      NonEmpty: False; Description: 'Retired; use command and args.'),
-    (Name: 'script'; ValueKind: mvkAny; Requirement: mrOptional;
-      DefaultValue: ''; Scope: mscRootOnly;
-      InvalidPolicy: mipDomainError;
-      NonEmpty: False; Description: 'Retired; use command and args.'),
     (Name: 'output'; ValueKind: mvkString; Requirement: mrOptional;
       DefaultValue: 'empty'; Scope: mscAllManifests;
       InvalidPolicy: mipIgnoreAsAbsent; NonEmpty: False;
@@ -530,6 +543,10 @@ const
       DefaultValue: MANIFEST_DEFAULT_VERSION_PREFIX; Scope: mscAllManifests;
       InvalidPolicy: mipIgnoreAsAbsent; NonEmpty: False;
       Description: 'Generated constant prefix.'),
+    (Name: 'constant-only'; ValueKind: mvkBoolean; Requirement: mrOptional;
+      DefaultValue: 'false'; Scope: mscAllManifests;
+      InvalidPolicy: mipError; NonEmpty: False;
+      Description: 'Write only the version declaration inside an existing const section, without a build date.'),
     (Name: 'modules-dir'; ValueKind: mvkString; Requirement: mrOptional;
       DefaultValue: 'toolkit default'; Scope: mscAllManifests;
       InvalidPolicy: mipIgnoreAsAbsent; NonEmpty: False;
@@ -558,6 +575,14 @@ const
       DefaultValue: 'empty'; Scope: mscAllManifests;
       InvalidPolicy: mipSkipInvalidItems; NonEmpty: False;
       Description: 'Formatter-scope subtraction.'),
+    (Name: 'sort-uses'; ValueKind: mvkBoolean; Requirement: mrOptional;
+      DefaultValue: 'same as group-uses, otherwise false'; Scope: mscAllManifests;
+      InvalidPolicy: mipError; NonEmpty: False;
+      Description: 'Alphabetise eligible uses clauses within each group. Changing unit order can change program behavior.'),
+    (Name: 'group-uses'; ValueKind: mvkBoolean; Requirement: mrOptional;
+      DefaultValue: 'same as sort-uses, otherwise false'; Scope: mscAllManifests;
+      InvalidPolicy: mipError; NonEmpty: False;
+      Description: 'Group platform, compiler library, package and project units. Comments or directives preserve order.'),
     (Name: 'include'; ValueKind: mvkStringArray; Requirement: mrOptional;
       DefaultValue: 'empty'; Scope: mscAllManifests;
       InvalidPolicy: mipError; NonEmpty: False;
@@ -566,6 +591,22 @@ const
       DefaultValue: 'empty'; Scope: mscAllManifests;
       InvalidPolicy: mipError; NonEmpty: False;
       Description: 'Analysis-scope subtraction.'),
+    (Name: 'rulesets'; ValueKind: mvkStringArray; Requirement: mrOptional;
+      DefaultValue: 'empty'; Scope: mscRootOnly;
+      InvalidPolicy: mipError; NonEmpty: True;
+      Description: 'Local ruleset paths or builtin:recommended. No implicit rules.'),
+    (Name: 'inherit'; ValueKind: mvkBoolean; Requirement: mrOptional;
+      DefaultValue: 'true'; Scope: mscRootOnly;
+      InvalidPolicy: mipError; NonEmpty: False;
+      Description: 'Apply root lint policy to this workspace.'),
+    (Name: 'severity'; ValueKind: mvkTable; Requirement: mrOptional;
+      DefaultValue: 'empty'; Scope: mscRootOnly;
+      InvalidPolicy: mipError; NonEmpty: False;
+      Description: 'Map quoted ruleset.rule identifiers to info, warning, error or off.'),
+    (Name: 'paths'; ValueKind: mvkTable; Requirement: mrOptional;
+      DefaultValue: 'unset'; Scope: mscAllManifests;
+      InvalidPolicy: mipError; NonEmpty: False;
+      Description: PathMatchDescription),
     (Name: 'max-routine-cyclomatic'; ValueKind: mvkInteger;
       Requirement: mrOptional; DefaultValue: 'unset';
       Scope: mscAllManifests; InvalidPolicy: mipError; NonEmpty: False;
@@ -586,14 +627,26 @@ const
       Requirement: mrOptional; DefaultValue: 'unset';
       Scope: mscAllManifests; InvalidPolicy: mipError; NonEmpty: False;
       Description: 'Integer hotspot limit from 0 to 100.'),
-    (Name: 'minimum-tokens'; ValueKind: mvkInteger;
-      Requirement: mrOptional; DefaultValue: '100';
-      Scope: mscAllManifests; InvalidPolicy: mipError; NonEmpty: False;
-      Description: 'Clone floor; minimum accepted value is 25.'),
+    (Name: 'exclude'; ValueKind: mvkBoolean; Requirement: mrOptional;
+      DefaultValue: 'inherit'; Scope: mscAllManifests;
+      InvalidPolicy: mipError; NonEmpty: False;
+      Description: PathExcludeDescription),
+    (Name: 'paths'; ValueKind: mvkTable; Requirement: mrOptional;
+      DefaultValue: 'unset'; Scope: mscAllManifests;
+      InvalidPolicy: mipError; NonEmpty: False;
+      Description: PathMatchDescription),
     (Name: 'maximum-percent'; ValueKind: mvkInteger;
       Requirement: mrOptional; DefaultValue: 'unset';
       Scope: mscAllManifests; InvalidPolicy: mipError; NonEmpty: False;
       Description: 'Integer duplication limit from 0 to 100.'),
+    (Name: 'minimum-tokens'; ValueKind: mvkInteger;
+      Requirement: mrOptional; DefaultValue: '100';
+      Scope: mscAllManifests; InvalidPolicy: mipError; NonEmpty: False;
+      Description: 'Clone floor; minimum accepted value is 25.'),
+    (Name: 'exclude'; ValueKind: mvkBoolean; Requirement: mrOptional;
+      DefaultValue: 'inherit'; Scope: mscAllManifests;
+      InvalidPolicy: mipError; NonEmpty: False;
+      Description: PathExcludeDescription),
     (Name: 'bail'; ValueKind: mvkInteger; Requirement: mrOptional;
       DefaultValue: '0'; Scope: mscAllManifests;
       InvalidPolicy: mipError; NonEmpty: False;
@@ -616,23 +669,27 @@ const
       NonEmpty: True; Description: 'Non-empty staleness input globs.'),
     (Name: 'output'; ValueKind: mvkString; Requirement: mrConditional;
       DefaultValue: 'empty'; Scope: mscAllManifests; InvalidPolicy: mipError;
-      NonEmpty: False; Description: 'Staleness output, paired with inputs.'),
-    (Name: 'script'; ValueKind: mvkAny; Requirement: mrOptional;
-      DefaultValue: ''; Scope: mscAllManifests;
-      InvalidPolicy: mipDomainError;
-      NonEmpty: False; Description: 'Retired; use command and args.')
+      NonEmpty: False; Description: 'Staleness output, paired with inputs.')
   );
 
-  RESERVED_TASK_NAMES: array[0..23] of string = (
-    'install', 'add', 'remove', 'outdated', 'update', 'build', 'format',
-    'test', 'repair', 'init', 'run', 'agents', 'health', 'duplication',
-    'package', 'dependencies', 'sources', 'workspaces', 'version',
+  RESERVED_TASK_NAMES: array[0..29] of string = (
+    'install', 'add', 'patch', 'remove', 'outdated', 'update', 'build', 'deps', 'affected', 'format',
+    'test', 'repair', 'registry', 'init', 'run', 'agents', 'health', 'duplication', 'lint',
+    'package', 'dependencies', 'dev-dependencies', 'sources', 'workspaces', 'version',
     PROGRAM_NAME, 'analysis', 'compiler', 'generated', 'registries');
 
 function ManifestSchemaSection(
   ASection: TLWPTManifestSchemaSection): TLWPTManifestSectionSpec;
 begin
   Result := MANIFEST_SECTIONS[ASection];
+  case ASection of
+    mssDependencyEntry:
+      Result.Description := Result.Description + ' ' + PROJECT_NAME + ' rejects the fields '
+        + string.Join(', ', UNSUPPORTED_DEPENDENCY_FIELDS) + '.';
+    mssCompilerProfile:
+      Result.Description := Result.Description + ' ' + PROJECT_NAME + ' rejects the fields '
+        + string.Join(', ', UNSUPPORTED_PROFILE_FIELDS) + '.';
+  end;
 end;
 
 function ManifestSchemaField(
@@ -641,12 +698,21 @@ begin
   Result := MANIFEST_FIELDS[AField];
 end;
 
+function ManifestSectionField(const ASection: TLWPTManifestSchemaSection;
+  const AField: TLWPTManifestSchemaField): TLWPTManifestFieldSpec;
+begin
+  Result := ManifestSchemaField(AField);
+  if (ASection in [mssHealthPath, mssDuplicationPath])
+    and not (AField in [msfHealthPathExclude, msfDuplicationPathExclude]) then
+    Result.DefaultValue := 'inherit';
+end;
+
 function ManifestValueKindText(AKind: TLWPTManifestValueKind): string;
 begin
   case AKind of
-    mvkAny: Result := 'retired';
     mvkString: Result := 'string';
     mvkInteger: Result := 'integer';
+    mvkBoolean: Result := 'boolean';
     mvkStringArray: Result := 'array of strings';
     mvkTable: Result := 'table';
     mvkStringOrTable: Result := 'string or table';
@@ -661,7 +727,6 @@ begin
     mipDomainError: Result := 'invalid values are errors';
     mipIgnoreAsAbsent: Result := 'invalid values are ignored as absent';
     mipSkipInvalidItems: Result := 'invalid values and items are skipped';
-    mipLegacyPassThrough: Result := 'other values retain legacy handling';
   end;
 end;
 
@@ -734,9 +799,9 @@ function NodeMatchesKind(ANode: TTOMLNode;
   AKind: TLWPTManifestValueKind): Boolean;
 begin
   case AKind of
-    mvkAny: Result := True;
     mvkString: Result := TomlIsString(ANode);
     mvkInteger: Result := TomlIsInt(ANode);
+    mvkBoolean: Result := (ANode.Kind = tnkScalar) and (ANode.ScalarKind = tskBool);
     mvkStringArray: Result := TomlIsArray(ANode);
     mvkTable: Result := TomlIsTable(ANode);
     mvkStringOrTable: Result := TomlIsString(ANode) or TomlIsTable(ANode);
@@ -768,9 +833,6 @@ begin
       raise EManifestError.CreateFmt('%s is required', [APath]);
     Exit;
   end;
-  if (FieldSpec.ValueKind = mvkAny)
-    and (FieldSpec.InvalidPolicy = mipError) then
-    raise EManifestError.CreateFmt('%s is retired', [APath]);
   if not NodeMatchesKind(ANode, FieldSpec.ValueKind) then
   begin
     if FieldSpec.InvalidPolicy = mipError then
@@ -848,11 +910,60 @@ begin
   Result := nil;
 end;
 
+procedure ValidateDependencySection(const ARoot: TTOMLNode;
+  const ASection: TLWPTManifestSchemaSection; const AIsRoot: Boolean);
+var
+  Section: string;
+  Node: TTOMLNode;
+  Pair: TTOMLNodeMap.TKeyValuePair;
+begin
+  Section := MANIFEST_SECTIONS[ASection].TopLevelNames;
+  Node := ValidateSectionNode(ARoot, Section, ASection, AIsRoot);
+  if not TomlIsTable(Node) then Exit;
+  for Pair in Node.Children do
+    if TomlIsTable(Pair.Value) then
+      ValidateTableFields(Pair.Value, mssDependencyEntry,
+        Section + '.' + Pair.Key, AIsRoot)
+    else
+      ValidateFieldValue(Pair.Value, MANIFEST_SECTIONS[ASection].FirstField,
+        Section + '.' + Pair.Key, AIsRoot);
+end;
+
+procedure ValidatePathPolicies(const ANode: TTOMLNode;
+  const ASection: TLWPTManifestSchemaSection; const APath: string;
+  const AIsRoot: Boolean);
+var
+  Paths: TTOMLNode;
+  Pair: TTOMLNodeMap.TKeyValuePair;
+  Pattern, LabelPath: string;
+begin
+  Paths := TomlGet(ANode, 'paths');
+  if not TomlIsTable(Paths) then Exit;
+  for Pair in Paths.Children do
+  begin
+    Pattern := StringReplace(Pair.Key, '\', '/', [rfReplaceAll]);
+    LabelPath := APath + '.paths."' + Pair.Key + '"';
+    if (Trim(Pattern) = '') or (Pattern[1] = '/')
+       or ((Length(Pattern) >= 2) and (Pattern[2] = ':'))
+       or (Pos('/../', '/' + Pattern + '/') > 0)
+       or (Pos('/./', '/' + Pattern + '/') > 0)
+       or (Pos('//', Pattern) > 0) then
+      raise EManifestError.CreateFmt(
+        '%s must be relative to the declaring manifest', [LabelPath]);
+    if not TomlIsTable(Pair.Value) then
+      raise EManifestError.CreateFmt('%s must be a table', [LabelPath]);
+    ValidateTableFields(Pair.Value, ASection, LabelPath, AIsRoot);
+  end;
+end;
+
 procedure ValidateHookMap(ANode: TTOMLNode; const APath: string;
   AIsRoot: Boolean);
 var
   Pair: TTOMLNodeMap.TKeyValuePair;
 begin
+  { A locked dependency can still carry scripts from an older CLI.
+    Only the project being built owns these commands. }
+  if not AIsRoot then Exit;
   if not TomlIsTable(ANode) then Exit;
   for Pair in ANode.Children do
   begin
@@ -893,23 +1004,26 @@ begin
         ValidateTableFields(Pair.Value, mssRegistryEntry,
           'registries.' + Pair.Key, AIsRoot);
 
-  Node := ValidateSectionNode(ARoot, 'dependencies', mssDependencies,
-    AIsRoot);
-  if TomlIsTable(Node) then
-    for Pair in Node.Children do
-      if TomlIsTable(Pair.Value) then
-        ValidateTableFields(Pair.Value, mssDependencyEntry,
-          'dependencies.' + Pair.Key, AIsRoot);
+  ValidateDependencySection(ARoot, mssDependencies, AIsRoot);
+  ValidateDependencySection(ARoot, mssDevDependencies, AIsRoot);
 
   Node := ValidateSectionNode(ARoot, 'workspaces', mssWorkspaces, AIsRoot);
   ValidateTableFields(Node, mssWorkspaces, 'workspaces', AIsRoot);
 
   Node := ValidateSectionNode(ARoot, 'analysis', mssAnalysis, AIsRoot);
   ValidateTableFields(Node, mssAnalysis, 'analysis', AIsRoot);
+  Node := ValidateSectionNode(ARoot, 'lint', mssLint, AIsRoot);
+  if TomlIsTable(Node) and (TomlGet(Node, 'command') <> nil) then
+    raise EManifestError.Create(
+      'section [lint] shadows the built-in subcommand. Rename the section to [check-style] '
+      + 'and use [lint] for lint rules.');
+  ValidateTableFields(Node, mssLint, 'lint', AIsRoot);
   Node := ValidateSectionNode(ARoot, 'health', mssHealth, AIsRoot);
   ValidateTableFields(Node, mssHealth, 'health', AIsRoot);
+  ValidatePathPolicies(Node, mssHealthPath, 'health', AIsRoot);
   Node := ValidateSectionNode(ARoot, 'duplication', mssDuplication, AIsRoot);
   ValidateTableFields(Node, mssDuplication, 'duplication', AIsRoot);
+  ValidatePathPolicies(Node, mssDuplicationPath, 'duplication', AIsRoot);
   Node := ValidateSectionNode(ARoot, 'test', mssTest, AIsRoot);
   ValidateTableFields(Node, mssTest, 'test', AIsRoot);
 
@@ -948,7 +1062,9 @@ begin
     end
     else
       for Pair in Node.Children do
-        if TomlIsTable(Pair.Value) then
+        if not TomlIsTable(Pair.Value) then
+          ValidateFieldValue(Pair.Value, msfBuildEntry, 'build.' + Pair.Key, AIsRoot)
+        else
         begin
           ValidateTableFields(Pair.Value, mssBuildEntry,
             'build.' + Pair.Key, AIsRoot);

@@ -28,11 +28,15 @@ type
     Recovery: string;
   end;
 
+  { Drivers that translate the generated unit paths into their own
+    flags declare their position relative to the project unit paths. }
+  TLWPTConfigurationUnits = (cuNative, cuFirst, cuLast);
   TLWPTCompilerArgumentProfile = (capBuild, capPascalSource);
   TLWPTCompilerRebuildPolicy = (crpIncremental, crpForce);
 
   TLWPTCompilerInvocationOptions = record
     ConfigurationFile: string;
+    UnitViewDirectory: string;
     ArgumentProfile: TLWPTCompilerArgumentProfile;
     RebuildPolicy: TLWPTCompilerRebuildPolicy;
   end;
@@ -49,6 +53,7 @@ type
     FCommandWorkingDirectory: string;
     FCacheInputs: LWPT.Core.TStringArray;
     FProbeLogger: TLWPTCompilerProbeLogger;
+    FSessionRoot: string;
   protected
     function ConfiguredCommand(const ADefault: string): string;
     function CommandArgumentCount: Integer;
@@ -61,6 +66,7 @@ type
       const AArguments: array of string;
       const AWorkingDirectory: string = '');
     { Set before probing or sharing this driver with workers. }
+    property SessionRoot: string read FSessionRoot write FSessionRoot;
     property ProbeLogger: TLWPTCompilerProbeLogger read FProbeLogger
       write FProbeLogger;
     function InvocationArguments(
@@ -73,12 +79,20 @@ type
       the driver is shared with workers. }
     procedure ConfigureCacheInputs(const AInputs: LWPT.Core.TStringArray);
     function CacheInputs: LWPT.Core.TStringArray;
+    function ConfigurationUnits: TLWPTConfigurationUnits; virtual;
+    { Whether the compiler implicitly searches its working directory for
+      inputs even when no argument names it. }
+    function SearchesProjectRoot: Boolean; virtual;
+    function DefaultArtifactOS(const ADefault: TLWPTTarget): string; virtual;
     function CompilerID: string; virtual; abstract;
     function VersionConstraint: string; virtual;
     function CreateBuildRequest(const ASource, AArtifact: string):
       TLWPTBuildRequest; virtual;
     function CreateBuildRequestForTarget(const ASource, AArtifact: string;
       const ATarget: TLWPTTarget): TLWPTBuildRequest; virtual;
+    { Return only statically known dimensions. A probe may depend on
+      generated tools and must wait for normal worker admission. }
+    function ConfiguredTarget: TLWPTTarget; virtual;
     function DefaultTarget: TLWPTTarget; virtual; abstract;
     function ProbeCapabilities(const ATarget: TLWPTTarget;
       const ARefresh: Boolean = False): TLWPTCompilerCapabilities; virtual;
@@ -104,6 +118,7 @@ type
       AStandardError: string): string; virtual;
   end;
 
+function TargetArtifactPath(const AOutput, ATargetOS: string): string;
 function BuildCompilerInvocationOptions(const AConfigurationFile: string;
   const AForceRebuild: Boolean): TLWPTCompilerInvocationOptions;
 function PascalSourceCompilerInvocationOptions(
@@ -142,6 +157,27 @@ end;
 function TLWPTCompilerDriver.CacheInputs: LWPT.Core.TStringArray;
 begin
   Result := Copy(FCacheInputs, 0, Length(FCacheInputs));
+end;
+
+function TLWPTCompilerDriver.ConfiguredTarget: TLWPTTarget;
+begin
+  Result := Default(TLWPTTarget);
+end;
+
+function TLWPTCompilerDriver.DefaultArtifactOS(
+  const ADefault: TLWPTTarget): string;
+begin
+  Result := ADefault.OS;
+end;
+
+function TLWPTCompilerDriver.ConfigurationUnits: TLWPTConfigurationUnits;
+begin
+  Result := cuNative;
+end;
+
+function TLWPTCompilerDriver.SearchesProjectRoot: Boolean;
+begin
+  Result := False;
 end;
 
 function TLWPTCompilerDriver.WorkingDirectory: string;
@@ -198,6 +234,13 @@ begin
   Result := '*';
 end;
 
+function TargetArtifactPath(const AOutput, ATargetOS: string): string;
+begin
+  Result := AOutput;
+  if (Result <> '') and IsWindowsOperatingSystem(ATargetOS)
+     and (ExtractFileExt(Result) = '') then Result := Result + '.exe';
+end;
+
 function TLWPTCompilerDriver.CreateBuildRequest(const ASource,
   AArtifact: string): TLWPTBuildRequest;
 begin
@@ -216,10 +259,7 @@ begin
   Result.Inputs.EntryPoint := ASource;
   SetLength(Result.Inputs.Sources, 1);
   Result.Inputs.Sources[0] := ASource;
-  Result.Outputs.Artifact := AArtifact;
-  if IsWindowsOperatingSystem(Result.Target.OS)
-     and (ExtractFileExt(Result.Outputs.Artifact) = '') then
-    Result.Outputs.Artifact := Result.Outputs.Artifact + '.exe';
+  Result.Outputs.Artifact := TargetArtifactPath(AArtifact, Result.Target.OS);
 end;
 
 function TLWPTCompilerDriver.BuildStandardInput(

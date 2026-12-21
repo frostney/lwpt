@@ -19,7 +19,9 @@ interface
 
 uses
   Classes,
-  SysUtils;
+  SysUtils,
+
+  LWPT.UnitOrigins;
 
 type
   TRunMode = (rmFormat, rmCheck);
@@ -29,7 +31,8 @@ function FormatFile(const AFilePath: string; const AMode: TRunMode): Boolean; ov
   Pascal (an unterminated comment or string) and was therefore left
   untouched. }
 function FormatFile(const AFilePath: string; const AMode: TRunMode;
-  out ASkipReason: string): Boolean; overload;
+  out ASkipReason: string; const ASortUses: Boolean = False;
+  const AOrigins: TLWPTUnitOrigins = nil): Boolean; overload;
 
 implementation
 
@@ -39,8 +42,6 @@ uses
   LWPT.Analysis.Pascal;
 
 type
-  TUnitCategory = (ucSystem, ucThirdParty, ucProject, ucRelative);
-
   { Lower-case name to text. }
   TNameMap = TDictionary<string, string>;
 
@@ -48,91 +49,43 @@ type
   Uses-Clause Formatting
   ═══════════════════════════════════════════════════════════════════════════ }
 
-function ClassifyUnit(const AName: string): TUnitCategory;
-const
-  SystemUnits: array[0..20] of string = (
-    'classes', 'sysutils', 'generics.collections', 'generics.defaults',
-    'dateutils', 'strutils', 'math', 'typinfo', 'process', 'types',
-    'windows', 'ctypes', 'unix', 'baseunix', 'crt', 'dos', 'variants',
-    'syncobjs', 'contnrs', 'fgl', 'character'
-  );
-var
-  Lower: string;
-  I: Integer;
-begin
-  Lower := LowerCase(Trim(AName));
-
-  if Pos(' in ', Lower) > 0 then
-    Exit(ucRelative);
-
-  for I := Low(SystemUnits) to High(SystemUnits) do
-    if Lower = SystemUnits[I] then
-      Exit(ucSystem);
-
-  if Pos('goccia.', Lower) = 1 then
-    Exit(ucProject);
-
-  Result := ucThirdParty;
-end;
-
 function CompareUnitsCI(AList: TStringList; AIdx1, AIdx2: Integer): Integer;
 begin
-  Result := CompareText(AList[AIdx1], AList[AIdx2]);
+  Result := CompareText(UsesIdentifier(AList[AIdx1]), UsesIdentifier(AList[AIdx2]));
 end;
 
-function FormatUsesClause(const AUnits: TStringList): TStringList;
-const
-  SectionCount = 4;
+function FormatUsesClause(const AUnits: TStringList; const ASort: Boolean;
+  const AOrigins: TLWPTUnitOrigins): TStringList;
 var
-  Lists: array[0..SectionCount - 1] of TStringList;
-  I, J, SecIdx, NonEmpty: Integer;
-  IsLast: Boolean;
+  Lists: array[TLWPTUnitOrigin] of TStringList;
+  Group: TLWPTUnitOrigin;
+  I, Remaining: Integer;
 begin
   Result := TStringList.Create;
-  for I := 0 to SectionCount - 1 do
-    Lists[I] := TStringList.Create;
+  for Group := Low(Group) to High(Group) do Lists[Group] := TStringList.Create;
   try
     for I := 0 to AUnits.Count - 1 do
     begin
-      case ClassifyUnit(AUnits[I]) of
-        ucSystem:     Lists[0].Add(AUnits[I]);
-        ucThirdParty: Lists[1].Add(AUnits[I]);
-        ucProject:    Lists[2].Add(AUnits[I]);
-        ucRelative:   Lists[3].Add(AUnits[I]);
-      end;
+      if AOrigins = nil then Group := uoPackage
+      else Group := AOrigins.Origin(AUnits[I]);
+      Lists[Group].Add(AUnits[I]);
     end;
 
-    for I := 0 to SectionCount - 1 do
-      Lists[I].CustomSort(@CompareUnitsCI);
-
-    NonEmpty := 0;
-    for I := 0 to SectionCount - 1 do
-      if Lists[I].Count > 0 then
-        Inc(NonEmpty);
-
-    SecIdx := 0;
-    for I := 0 to SectionCount - 1 do
+    Remaining := AUnits.Count;
+    for Group := Low(Group) to High(Group) do
     begin
-      if Lists[I].Count = 0 then
-        Continue;
-
-      Inc(SecIdx);
-
-      for J := 0 to Lists[I].Count - 1 do
+      if Lists[Group].Count = 0 then Continue;
+      if ASort then Lists[Group].CustomSort(@CompareUnitsCI);
+      if Result.Count > 0 then Result.Add('');
+      for I := 0 to Lists[Group].Count - 1 do
       begin
-        IsLast := (SecIdx = NonEmpty) and (J = Lists[I].Count - 1);
-        if IsLast then
-          Result.Add('  ' + Lists[I][J] + ';')
-        else
-          Result.Add('  ' + Lists[I][J] + ',');
+        Dec(Remaining);
+        if Remaining = 0 then Result.Add('  ' + Lists[Group][I] + ';')
+        else Result.Add('  ' + Lists[Group][I] + ',');
       end;
-
-      if SecIdx < NonEmpty then
-        Result.Add('');
     end;
   finally
-    for I := 0 to SectionCount - 1 do
-      Lists[I].Free;
+    for Group := Low(Group) to High(Group) do Lists[Group].Free;
   end;
 end;
 
@@ -300,37 +253,13 @@ end;
 { The lower-case directive name and the character after it, or '' for a
   token that is not a directive. }
 function TSourceTokens.DirectiveWord(const AIndex: Integer; out AFollowing: Char): string;
-var
-  Directive: string;
-  Position: Integer;
 begin
-  Result := '';
-  AFollowing := #0;
-  if FTokens[AIndex].Kind <> ptDirective then
-    Exit;
-  Directive := LowerCase(FTokens[AIndex].Text);
-  if Copy(Directive, 1, 2) = '{$' then
-    Position := 3
-  else
-    Position := 4;
-  while (Position <= Length(Directive)) and (Directive[Position] in ['a'..'z']) do
-  begin
-    Result := Result + Directive[Position];
-    Inc(Position);
-  end;
-  if Position <= Length(Directive) then
-    AFollowing := Directive[Position];
+  Result := PascalDirectiveWord(FTokens[AIndex], AFollowing);
 end;
 
-(* `{$I file}` or `{$INCLUDE file}`, as opposed to the `{$I+}` / `{$I-}`
-   switch. *)
 function TSourceTokens.IsIncludeDirective(const AIndex: Integer): Boolean;
-var
-  Word: string;
-  Following: Char;
 begin
-  Word := DirectiveWord(AIndex, Following);
-  Result := (Word = 'include') or ((Word = 'i') and (Following in [' ', #9]));
+  Result := PascalIncludeDirective(FTokens[AIndex]);
 end;
 
 { Any directive that opens, switches or closes a conditional block. }
@@ -553,7 +482,7 @@ end;
 { Rewrites AInput into AOutput with each formattable uses clause grouped
   and sorted. ASource is the tokenized AInput. }
 procedure FormatUsesInLines(const AInput: TStringList; const ASource: TSourceTokens;
-  const AOutput: TStringList);
+  const AOutput: TStringList; const ASort: Boolean; const AOrigins: TLWPTUnitOrigins);
 var
   I, K: Integer;
   Clauses: TUsesClauseArray;
@@ -582,7 +511,7 @@ begin
     try
       for K := 0 to High(Clauses[I].Units) do
         Units.Add(Clauses[I].Units[K]);
-      Formatted := FormatUsesClause(Units);
+      Formatted := FormatUsesClause(Units, ASort, AOrigins);
       try
         AOutput.Add('uses');
         AOutput.AddStrings(Formatted);
@@ -1830,29 +1759,10 @@ end;
    so its unescaped occurrences are syntax and do not block the rename. *)
 function TParameterRenamer.KeywordSpelledAs(const AName: string;
   const AFirst, ALast: Integer): Boolean;
-const
-  { The words FPC 3.2.2 reserves in every mode that accepts `&` escapes:
-    the keyword:alllanguagemodes entries of compiler/tokens.pas, including
-    those excluded only from the ISO and Extended Pascal modes, which have
-    no `&` escapes. They can only be used escaped, so every unescaped
-    occurrence is syntax, not a use. Mode-dependent (class, try, property,
-    ...) and context-sensitive (inline, on, out, operator) words are
-    deliberately absent. }
-  ReservedWords: array[0..53] of string = (
-    'do', 'if', 'in', 'of', 'or', 'to', 'and', 'asm', 'div', 'end', 'for',
-    'mod', 'nil', 'not', 'set', 'shl', 'shr', 'var', 'xor', 'case', 'else',
-    'file', 'goto', 'then', 'type', 'unit', 'uses', 'with', 'array', 'begin',
-    'const', 'label', 'until', 'while', 'downto', 'object', 'packed',
-    'record', 'repeat', 'string', 'exports', 'library', 'program',
-    'function', 'bitpacked', 'inherited', 'interface', 'otherwise',
-    'procedure', 'threadvar', 'destructor', 'constructor', 'implementation',
-    'resourcestring');
 var
-  TokenIndex, WordIndex: Integer;
+  TokenIndex: Integer;
 begin
-  for WordIndex := Low(ReservedWords) to High(ReservedWords) do
-    if SameText(AName, ReservedWords[WordIndex]) then
-      Exit(False);
+  if PascalReservedWord(AName) then Exit(False);
   for TokenIndex := AFirst to ALast do
     if FSource.IsName(TokenIndex) and not FSource.IsIdentifier(TokenIndex) and
        not FSource.IsText(TokenIndex - 1, '.') and
@@ -2014,7 +1924,8 @@ end;
    file is tokenized twice at most: once as read, and once more only when
    the uses pass changed it. *)
 function FormatFile(const AFilePath: string; const AMode: TRunMode;
-  out ASkipReason: string): Boolean;
+  out ASkipReason: string; const ASortUses: Boolean;
+  const AOrigins: TLWPTUnitOrigins): Boolean;
 var
   Lines, ResultLines: TStringList;
   Source: TSourceTokens;
@@ -2033,8 +1944,12 @@ begin
         string — is left exactly as it is: without a trustworthy view of
         what is code, no rewrite is safe. }
       Source := TSourceTokens.Create(Lines, ExtractFileName(AFilePath));
-      FormatUsesInLines(Lines, Source, ResultLines);
-      if ResultLines.Text = Lines.Text then
+      { Both grouping and sorting can change unit initialization order
+        and the binding of unqualified names. Only reorder on request. }
+      if ASortUses or (AOrigins <> nil) then
+        FormatUsesInLines(Lines, Source, ResultLines, ASortUses, AOrigins)
+      else ResultLines.Assign(Lines);
+      if ((not ASortUses) and (AOrigins = nil)) or (ResultLines.Text = Lines.Text) then
         Source.Rebind(ResultLines)
       else
       begin

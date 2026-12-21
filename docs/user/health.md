@@ -59,6 +59,42 @@ including synthetic program, initialization, and finalization regions. File
 values are the sums of those independent regions; nested routines are scored
 separately and are not folded into their parent's body.
 
+### Limits for a file or folder
+
+Keep the project ceiling for new code while allowing one larger file a
+higher limit. Each path can set any health maximum, including
+`max-hotspot-score`, and a boolean `exclude`.
+
+```toml
+[health]
+max-file-cyclomatic = 80
+max-routine-cognitive = 20
+
+[health.paths."src/importer.pas"]
+max-file-cyclomatic = 120
+
+[health.paths."src/generated"]
+exclude = true
+```
+
+Here `src/importer.pas` still has a routine limit of 20. The generated
+folder stays in [duplication analysis](../contributor/tooling.md#duplication-analysis).
+An exclusion under `[analysis]` removes a file from health, duplication and [lint](./lint.md).
+
+- Quote each path. Use a filename, a folder including its descendants, or
+  an analysis glob such as `src/**/*.pas`. Start at the manifest that declares
+  the rule. Absolute paths and `.` or `..` path components are errors.
+- Each setting resolves separately. An exact filename wins. Among folders
+  and globs, the last matching rule that specifies the setting wins. An
+  explicit `exclude = false` can override another health rule. It cannot
+  restore a file excluded by `[analysis]`.
+- A workspace inherits the root table, paths included, until it defines its
+  own health table. Inherited patterns are relative to the root. Workspace
+  patterns are relative to that workspace.
+- Violations name the applied limit, observed value and ceiling. A path
+  override also shows the matching pattern. A hotspot limit in a path rule
+  requires Git only when the rule applies to an included file.
+
 ## Pascal scoring table
 
 Cyclomatic complexity starts at `1` for each routine body and each synthetic
@@ -89,7 +125,13 @@ unit-section boundaries before scoring.
 
 Git enrichment sums added and deleted text lines for each analyzed file across
 the latest 100 commits that touched its rename-followed history. Binary
-`numstat` entries do not contribute changed lines. The report always exposes:
+changes use one of those 100 slots but contribute no changed lines. In a
+shallow clone, the window ends at the available history. For larger scopes
+LWPT reads several files at a time. It asks Git to follow individual paths
+when a rename, copy, merge or incomplete window makes the count uncertain.
+It also delegates non-ASCII paths and files that previously held a
+directory to Git's individual history query.
+The report always exposes:
 
 - raw file cyclomatic complexity;
 - raw file cognitive complexity;
@@ -120,7 +162,17 @@ payload contains:
 - `git.historyCommits`: the fixed history window;
 - `files`: stable file records with project, path, file metrics, raw churn,
   hotspot score, and stable region records with source locations; and
-- `violations`: every observed/maximum pair that breached a configured limit.
+- `violations` gives every observed value above its maximum. The `rule` field
+  holds the matching pattern or an empty string for a project limit.
+
+The top-level `files` array reflects health exclusions. Keys such as
+`health.paths[0].pattern` in `configuration` preserve the zero-based order of
+the rules in the declaring manifest. For each project with rules,
+`health.paths.base` gives the declaring directory relative to the root. An
+inherited rule uses `.`, while a local rule might use `packages/core`.
+Each configuration entry names the project directory in `owner` relative to
+the root (`.`). This distinguishes projects with the same package name, even
+when both inherit rules from the same manifest.
 
 Serialization uses fixed field order, LF line endings, locale-independent
 decimal points, and stable root-relative paths. Clone groups remain owned by

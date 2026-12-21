@@ -24,6 +24,7 @@
   "ignores": [
     "build/",
     "node_modules/",
+    "website/node_modules/",
     ".lwpt/",
     ".agents/",
     ".claude/",

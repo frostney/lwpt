@@ -8,7 +8,8 @@ interface
 
 uses
   LWPT.Analysis.Scope,
-  LWPT.Core;
+  LWPT.Core,
+  LWPT.Manifest;
 
 const
   ANALYSIS_ENVELOPE_SCHEMA = PROGRAM_NAME + '.analysis';
@@ -19,6 +20,7 @@ type
 
   TLWPTAnalysisConfigurationValue = record
     ProjectName: string;
+    Owner: string;
     Name: string;
     Value: string;
   end;
@@ -36,14 +38,17 @@ type
     Diagnostics: TStringArray;
   end;
 
+procedure AddPathConfiguration(var AMetadata: TLWPTAnalysisMetadata;
+  const AScope: TLWPTAnalysisScope; const ACommand: TLWPTAnalysisCommand);
 procedure AddAnalysisConfigurationValue(var AMetadata: TLWPTAnalysisMetadata;
-  const AProjectName, AName, AValue: string);
+  const AProjectName, AName, AValue: string; const AOwner: string = '');
 procedure AddAnalysisDiagnostic(var AMetadata: TLWPTAnalysisMetadata;
   const AMessage: string);
 function AnalysisMetadataFromScope(const ACommandName: string;
   const ACommandSchemaVersion: Integer; const AScope: TLWPTAnalysisScope):
   TLWPTAnalysisMetadata;
 function JSONString(const AValue: string): string;
+function SerializeStringArray(const AValues: array of string): string;
 function SerializeAnalysisEnvelope(const AMetadata: TLWPTAnalysisMetadata;
   const APayloadJSON: string): string;
 
@@ -120,6 +125,8 @@ function CompareConfiguration(const ALeft,
 begin
   if ALeft.ProjectName < ARight.ProjectName then Exit(-1);
   if ALeft.ProjectName > ARight.ProjectName then Exit(1);
+  if ALeft.Owner < ARight.Owner then Exit(-1);
+  if ALeft.Owner > ARight.Owner then Exit(1);
   if ALeft.Name < ARight.Name then Exit(-1);
   if ALeft.Name > ARight.Name then Exit(1);
   if ALeft.Value < ARight.Value then Exit(-1);
@@ -195,21 +202,23 @@ end;
 
 procedure AddConfigurationValue(
   var AValues: TLWPTAnalysisConfigurationValueArray;
-  const AProjectName, AName, AValue: string);
+  const AProjectName, AName, AValue, AOwner: string);
 var
   ValueCount: Integer;
 begin
   ValueCount := Length(AValues);
   SetLength(AValues, ValueCount + 1);
   AValues[ValueCount].ProjectName := AProjectName;
+  AValues[ValueCount].Owner := AOwner;
   AValues[ValueCount].Name := AName;
   AValues[ValueCount].Value := AValue;
 end;
 
 procedure AddAnalysisConfigurationValue(var AMetadata: TLWPTAnalysisMetadata;
-  const AProjectName, AName, AValue: string);
+  const AProjectName, AName, AValue, AOwner: string);
 begin
-  AddConfigurationValue(AMetadata.Configuration, AProjectName, AName, AValue);
+  AddConfigurationValue(AMetadata.Configuration, AProjectName, AName, AValue,
+    AOwner);
 end;
 
 procedure AddAnalysisDiagnostic(var AMetadata: TLWPTAnalysisMetadata;
@@ -220,6 +229,48 @@ begin
   DiagnosticCount := Length(AMetadata.Diagnostics);
   SetLength(AMetadata.Diagnostics, DiagnosticCount + 1);
   AMetadata.Diagnostics[DiagnosticCount] := AMessage;
+end;
+
+procedure AddProjectRules(var AMetadata: TLWPTAnalysisMetadata;
+  const AProject: TLWPTAnalysisProject; const APolicy: TLWPTAnalysisPolicy);
+var
+  Index: Integer;
+  Setting: TLWPTAnalysisSetting;
+  Prefix, Value: string;
+begin
+  for Index := 0 to High(APolicy.Rules) do
+  begin
+    { Metadata is sorted by key. Preserve declaration order explicitly. }
+    Prefix := AMetadata.CommandName + '.paths[' + IntToStr(Index) + '].';
+    AddAnalysisConfigurationValue(AMetadata, AProject.Name,
+      Prefix + 'pattern', APolicy.Rules[Index].Pattern, AProject.RelativeRoot);
+    for Setting := Low(Setting) to High(Setting) do
+      if APolicy.Rules[Index].Values[Setting] >= 0 then
+      begin
+        if Setting = alsExclude then
+          Value := LowerCase(BoolToStr(APolicy.Rules[Index].Values[Setting] = 1, True))
+        else Value := IntToStr(APolicy.Rules[Index].Values[Setting]);
+        AddAnalysisConfigurationValue(AMetadata, AProject.Name,
+          Prefix + AnalysisSettingName(Setting), Value, AProject.RelativeRoot);
+      end;
+  end;
+end;
+
+procedure AddPathConfiguration(var AMetadata: TLWPTAnalysisMetadata;
+  const AScope: TLWPTAnalysisScope; const ACommand: TLWPTAnalysisCommand);
+var
+  Base: string;
+  Project: TLWPTAnalysisProject;
+begin
+  for Project in AScope.Projects do
+  begin
+    if Length(Project.Configuration.Policies[ACommand].Rules) = 0 then Continue;
+    Base := Project.RelativeRoot;
+    if ACommand in Project.Configuration.FromRoot then Base := '.';
+    AddAnalysisConfigurationValue(AMetadata, Project.Name,
+      AMetadata.CommandName + '.paths.base', Base, Project.RelativeRoot);
+    AddProjectRules(AMetadata, Project, Project.Configuration.Policies[ACommand]);
+  end;
 end;
 
 function AnalysisMetadataFromScope(const ACommandName: string;
@@ -243,25 +294,42 @@ begin
       High(AScope.Projects[ProjectIndex].Configuration.Includes) do
       AddConfigurationValue(Result.Configuration,
         AScope.Projects[ProjectIndex].Name, 'analysis.include',
-        AScope.Projects[ProjectIndex].Configuration.Includes[PatternIndex]);
+        AScope.Projects[ProjectIndex].Configuration.Includes[PatternIndex],
+        AScope.Projects[ProjectIndex].RelativeRoot);
     for PatternIndex := 0 to
       High(AScope.Projects[ProjectIndex].Configuration.Excludes) do
       AddConfigurationValue(Result.Configuration,
         AScope.Projects[ProjectIndex].Name, 'analysis.exclude',
-        AScope.Projects[ProjectIndex].Configuration.Excludes[PatternIndex]);
+        AScope.Projects[ProjectIndex].Configuration.Excludes[PatternIndex],
+        AScope.Projects[ProjectIndex].RelativeRoot);
   end;
   SortAndDeduplicateConfiguration(Result.Configuration);
 end;
 
 function JSONString(const AValue: string): string;
 var
-  CharacterIndex: Integer;
+  CharacterIndex, Width: Integer;
   ValueByte: Byte;
 begin
   Result := '"';
-  for CharacterIndex := 1 to Length(AValue) do
+  CharacterIndex := 1;
+  while CharacterIndex <= Length(AValue) do
   begin
     ValueByte := Byte(AValue[CharacterIndex]);
+    if ValueByte >= $80 then
+    begin
+      { Unix filenames and source tokens may contain invalid UTF-8.
+        Render those bytes visibly, keeping valid Unicode unchanged. }
+      Width := UTF8CharacterLength(AValue, CharacterIndex);
+      if Width = 0 then
+      begin
+        Result := Result + '\\x' + LowerCase(IntToHex(ValueByte, 2));
+        Width := 1;
+      end
+      else Result := Result + Copy(AValue, CharacterIndex, Width);
+      Inc(CharacterIndex, Width);
+      Continue;
+    end;
     case AValue[CharacterIndex] of
       '"': Result := Result + '\"';
       '\': Result := Result + '\\';
@@ -276,6 +344,7 @@ begin
       else
         Result := Result + AValue[CharacterIndex];
     end;
+    Inc(CharacterIndex);
   end;
   Result := Result + '"';
 end;
@@ -481,7 +550,7 @@ begin
   ValidatePayloadJSON(APayloadJSON);
 end;
 
-function SerializeStringArray(const AValues: TStringArray): string;
+function SerializeStringArray(const AValues: array of string): string;
 var
   ValueIndex: Integer;
 begin
@@ -505,7 +574,10 @@ begin
     if ValueIndex > 0 then Result := Result + ',';
     Result := Result + '{"project":' + JSONString(AValues[ValueIndex].ProjectName)
       + ',"name":' + JSONString(AValues[ValueIndex].Name)
-      + ',"value":' + JSONString(AValues[ValueIndex].Value) + '}';
+      + ',"value":' + JSONString(AValues[ValueIndex].Value);
+    if AValues[ValueIndex].Owner <> '' then
+      Result := Result + ',"owner":' + JSONString(AValues[ValueIndex].Owner);
+    Result := Result + '}';
   end;
   Result := Result + ']';
 end;

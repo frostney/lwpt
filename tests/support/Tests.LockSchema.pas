@@ -1,26 +1,18 @@
-{ Tests.LockSchema — fixtures for the schema-v4 lockfile and its v3 upgrade
-  (ADR-0052), shared by the integration programs that drive them.
-
-  DowngradeLockToV3 turns a lock this binary wrote into the lock a pre-v4
-  binary would have written for the same committed modules: `version = 3`
-  and every computedHash replaced by the legacy digest of its module. It
-  keeps the file's line endings. SubstituteModuleLayout applies the layout
-  substitution from #352, which the legacy digest cannot see.
-  ProjectSnapshot lists every file below a root with its SHA-256, so a
-  refused command can be shown to change nothing. }
-
+{ Fixtures for the schema-v4 reader, frozen installs and rollback. }
 unit Tests.LockSchema;
 
 {$mode delphi}{$H+}
 
 interface
 
-{ Rewrites AProject/lwpt.lock in place as schema v3 and returns the text. }
-function DowngradeLockToV3(const AProject: string): string;
+procedure RemoveLockKeys(const APath: string; const AKeys: array of string);
+function UnsupportedLock(const ALock: string): string;
+{ Change only the version, leaving a readable document with real entries. }
+procedure SetUnsupportedSchema(const AProject: string);
 { The value of AField in the [package.<AName>] entry of ALock, or ''. }
 function LockEntryField(const ALock, AName, AField: string): string;
 { Empties AModule/AUnit and adds a root file named after the unit's first
-  line, holding the rest: the legacy digest of the module is unchanged. }
+  line, holding the rest. The framed digest must detect both changes. }
 procedure SubstituteModuleLayout(const AModule, AUnit: string);
 { Every file and directory below ARoot, one per line, with each file's
   SHA-256. Relative paths starting with an entry of AExcludes are left out. }
@@ -28,10 +20,8 @@ function ProjectSnapshot(const ARoot: string;
   const AExcludes: array of string): string;
 { Writes exact bytes, creating parent directories. }
 procedure WriteExactFile(const APath, AContent: string);
-{ Leaves a pending install transaction below AProject/.lwpt/tmp whose
-  rollback file for module AName records the legacy `tree:sha256:` digest,
-  as a pre-v4 binary interrupted after retaining the module would have. }
-procedure PlantLegacyModuleRollback(const AProject, AName: string);
+{ Simulate a retry after earlier restores consumed the lock and cfg records. }
+procedure PlantModuleRollback(const AProject, AName: string);
 { True while any *.rollback marker is left below ATmpRoot's transactions. }
 function HasPendingRollback(const ATmpRoot: string): Boolean;
 
@@ -68,38 +58,36 @@ begin
   end;
 end;
 
-function DowngradeLockToV3(const AProject: string): string;
-var
-  Text, Ending, Line, Current, Output: string;
-  Lines: TStringList;
-  i: Integer;
+procedure RemoveLockKeys(const APath: string; const AKeys: array of string);
+var Lines: TStringList; i, k: Integer;
 begin
-  Text := ReadExactFile(AProject + '/lwpt.lock');
-  if Pos(#13#10, Text) > 0 then Ending := #13#10 else Ending := #10;
   Lines := TStringList.Create;
   try
-    Lines.Text := Text;
-    Current := '';
-    Output := '';
-    for i := 0 to Lines.Count - 1 do
-    begin
-      Line := Lines[i];
-      if Line = 'version = 4' then
-        Line := 'version = 3'
-      else if (Copy(Line, 1, 9) = '[package.') and (Line[Length(Line)] = ']') then
-        Current := Copy(Line, 10, Length(Line) - 10)
-      else if (Current <> '') and (Copy(Line, 1, 15) = 'computedHash = ') then
-        Line := 'computedHash = "' + LegacyHashTree(AProject
-          + '/.lwpt/modules/' + Current) + '"'
-      else if Copy(Line, 1, 1) = '[' then
-        Current := '';
-      Output := Output + Line + Ending;
-    end;
+    Lines.LoadFromFile(APath);
+    for i := Lines.Count - 1 downto 0 do
+      for k := 0 to High(AKeys) do
+        if Pos(AKeys[k] + ' = ', Lines[i]) = 1 then
+        begin
+          Lines.Delete(i);
+          Break;
+        end;
+    Lines.SaveToFile(APath);
   finally
     Lines.Free;
   end;
-  WriteExactFile(AProject + '/lwpt.lock', Output);
-  Result := Output;
+end;
+
+function UnsupportedLock(const ALock: string): string;
+begin
+  Result := StringReplace(ALock, 'version = 4', 'version = 3', []);
+  if Result = ALock then raise Exception.Create('missing lock schema');
+end;
+
+procedure SetUnsupportedSchema(const AProject: string);
+var Path: string;
+begin
+  Path := AProject + '/' + LOCKFILE;
+  WriteExactFile(Path, UnsupportedLock(ReadExactFile(Path)));
 end;
 
 function LockEntryField(const ALock, AName, AField: string): string;
@@ -169,35 +157,15 @@ begin
   end;
 end;
 
-procedure CopyFiles(const ASource, ATarget: string);
-var Search: TSearchRec;
+procedure PlantModuleRollback(const AProject, AName: string);
+var
+  Transaction, Backup, Destination: string;
 begin
-  ForceDirectories(ATarget);
-  if FindFirst(ASource + '/*', faAnyFile, Search) <> 0 then Exit;
-  try
-    repeat
-      if (Search.Name = '.') or (Search.Name = '..') then Continue;
-      if (Search.Attr and faDirectory) <> 0 then
-        CopyFiles(ASource + '/' + Search.Name, ATarget + '/' + Search.Name)
-      else
-        WriteExactFile(ATarget + '/' + Search.Name,
-          ReadExactFile(ASource + '/' + Search.Name));
-    until FindNext(Search) <> 0;
-  finally
-    FindClose(Search);
-  end;
-end;
-
-procedure PlantLegacyModuleRollback(const AProject, AName: string);
-var Transaction, Backup, Destination: string;
-begin
-  Transaction := AProject + '/.lwpt/tmp/install-transaction.legacy';
-  Backup := Transaction + '/rollback-module-' + AName + '.legacy';
+  Transaction := AProject + '/.lwpt/tmp/install-transaction.test';
   Destination := ExpandFileName(AProject + '/.lwpt/modules/' + AName);
-  WriteExactFile(Transaction + '/transaction.state', 'pending'#10);
-  CopyFiles(AProject + '/.lwpt/modules/' + AName, Backup);
-  WriteExactFile(Backup + '.rollback', Destination + #10 + 'tree:'
-    + LegacyHashTree(Backup) + #10);
+  WriteExactFile(Transaction + '/transaction.state', 'restoring'#10);
+  if not AtomicRetainPath(Destination, Transaction, 'module-' + AName, Backup) then
+    raise Exception.Create('cannot retain test module');
 end;
 
 function HasPendingRollback(const ATmpRoot: string): Boolean;

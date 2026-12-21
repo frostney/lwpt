@@ -135,6 +135,10 @@ function ExpectedExe(const APath: string): string;
 procedure SetLwptBinaryPath(const APath: string);
 procedure ConfigureProcessEnvironment(const AProcess: TProcess;
   const AOverrides: array of string);
+{ Also honors RunLwpt's one-shot delegation for a custom command line.
+  Returns true if this process will inherit a live delegation. }
+function ConfigureLwptChildEnvironment(const P: TProcess;
+  const AExtraEnv: array of string): Boolean;
 
 { When a nested LWPT run exits with an unexpected code, its captured
   output is the only evidence of why. Call this before the exit-code
@@ -169,9 +173,19 @@ function SkipNetworkTests: Boolean;
   fail. }
 function IsNetworkUnavailable(const AResult: TLwptResult): Boolean;
 
+{$IFDEF UNIX}
+{ TProcess 3.2.2 drops empty Unix arguments. Call RelayLwptArguments
+  before test-suite registration, then RunLwptRelay in the test. }
+procedure RelayLwptArguments(const AArguments: array of string);
+function RunLwptRelay(const AInDir: string): TLwptResult;
+{$ENDIF}
+
 implementation
 
 uses
+  {$IFDEF UNIX}
+  BaseUnix,
+  {$ENDIF}
   Pipes;
 
 {$IFDEF MSWINDOWS}
@@ -222,6 +236,34 @@ function RunLwptBinary(const ABinaryPath: string;
   const AArgs: array of string; const AInDir: string;
   const AExtraEnv: array of string;
   const ATimeoutMilliseconds: QWord): TLwptResult; forward;
+
+{$IFDEF UNIX}
+procedure RelayLwptArguments(const AArguments: array of string);
+var
+  Binary: string;
+  Args: array of PChar;
+  Empty: Char;
+  I: Integer;
+begin
+  if (ParamCount <> 2) or (ParamStr(1) <> '--relay') then Exit;
+  Binary := ParamStr(2);
+  Empty := #0;
+  SetLength(Args, Length(AArguments) + 2);
+  Args[0] := PChar(Binary);
+  for I := 0 to High(AArguments) do
+    if AArguments[I] = '' then Args[I + 1] := @Empty
+    else Args[I + 1] := PChar(AArguments[I]);
+  Args[High(Args)] := nil;
+  FpExecV(Args[0], @Args[0]);
+  Halt(127);
+end;
+
+function RunLwptRelay(const AInDir: string): TLwptResult;
+begin
+  Result := RunLwptBinary(ExpandFileName(ParamStr(0)),
+    ['--relay', LwptBinaryPath], AInDir, [], LWPT_RUN_DEFAULT_TIMEOUT_MILLISECONDS);
+end;
+{$ENDIF}
 
 { The binary is passed to this one run, never through the configured path,
   so a test-binary run on one thread cannot change which binary a
@@ -389,6 +431,32 @@ begin
   end;
 end;
 
+function ConfigureLwptChildEnvironment(const P: TProcess;
+  const AExtraEnv: array of string): Boolean;
+var
+  WorkerLeaseTokenEnvironment: string;
+  i: Integer;
+begin
+  { Always materialise the child environment so a consumed one-shot worker
+    token can be omitted from later LWPT children without mutating this test
+    process's own environment. Extras replace matching parent entries. }
+  WorkerLeaseTokenEnvironment := FindWorkerLeaseTokenEnvironment;
+  Result := GForwardWorkerLease
+    and (WorkerLeaseTokenEnvironment <> '')
+    and not EnvironmentEntryIsOverridden(
+      WorkerLeaseTokenEnvironment + '=', AExtraEnv);
+  for i := 1 to GetEnvironmentVariableCount do
+    if not EnvironmentEntryIsOverridden(GetEnvironmentString(i), AExtraEnv)
+       and (GForwardWorkerLease
+         or (WorkerLeaseTokenEnvironment = '')
+         or not EnvironmentNamesEqual(
+           EnvironmentEntryName(GetEnvironmentString(i)),
+           WorkerLeaseTokenEnvironment)) then
+      P.Environment.Add(GetEnvironmentString(i));
+  for i := 0 to High(AExtraEnv) do
+    P.Environment.Add(AExtraEnv[i]);
+end;
+
 function RunLwpt(const AArgs: array of string;
   const AInDir: string): TLwptResult;
 var Empty: array of string;
@@ -422,7 +490,6 @@ var
   P: TProcess;
   i: Integer;
   SavedDir: string;
-  WorkerLeaseTokenEnvironment: string;
   ForwardedWorkerLease, Terminated: Boolean;
   Survivors: string;
   StartedAt, Deadline: QWord;
@@ -446,24 +513,7 @@ begin
     P.Options := [poUsePipes];
     if AInDir <> '' then P.CurrentDirectory := AInDir;
 
-    { Always materialise the child environment so a consumed one-shot worker
-      token can be omitted from later LWPT children without mutating this test
-      process's own environment. Extras replace matching parent entries. }
-    WorkerLeaseTokenEnvironment := FindWorkerLeaseTokenEnvironment;
-    ForwardedWorkerLease := GForwardWorkerLease
-      and (WorkerLeaseTokenEnvironment <> '')
-      and not EnvironmentEntryIsOverridden(
-        WorkerLeaseTokenEnvironment + '=', AExtraEnv);
-    for i := 1 to GetEnvironmentVariableCount do
-      if not EnvironmentEntryIsOverridden(GetEnvironmentString(i), AExtraEnv)
-         and (GForwardWorkerLease
-           or (WorkerLeaseTokenEnvironment = '')
-           or not EnvironmentNamesEqual(
-             EnvironmentEntryName(GetEnvironmentString(i)),
-             WorkerLeaseTokenEnvironment)) then
-        P.Environment.Add(GetEnvironmentString(i));
-    for i := 0 to High(AExtraEnv) do
-      P.Environment.Add(AExtraEnv[i]);
+    ForwardedWorkerLease := ConfigureLwptChildEnvironment(P, AExtraEnv);
 
     { Run + drain. We do NOT use poWaitOnExit with poUsePipes; on
       Linux+macOS that pair can deadlock when the child blocks

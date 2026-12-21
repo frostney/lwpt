@@ -1,8 +1,7 @@
 # CI
 
-Seven GitHub Actions workflows provide the build-once/test-natively matrix, the
-release pipeline, the reusable LWPT dependency updater, and the weekly skills
-refresh. Workflows that
+Eight GitHub Actions workflows build and test the toolkit, publish releases
+and documentation, update dependencies and refresh skills. Workflows that
 execute pull-request code have read-only permissions. Delivery itself (waiting
 for CI, converging review, merging, and verifying integration) belongs to the
 known-good-route skills under [`ORCHESTRATION.md`](../../ORCHESTRATION.md), per
@@ -10,6 +9,7 @@ known-good-route skills under [`ORCHESTRATION.md`](../../ORCHESTRATION.md), per
 
 | Workflow | Trigger | Purpose |
 |----------|---------|---------|
+| `pages.yml` | All PRs, pushes to `main` that change site inputs, manual dispatch | Check repository links on every PR. Changes to the website, docs, README, toolkit constants or workflow build the [static site](tooling.md#documentation-site). Only `main` deploys it. |
 | `toolchain.yml` | `workflow_call` (reusable), `workflow_dispatch`, weekly `schedule` | Build + cache the cross-FPC toolchain |
 | `ci.yml` | `pull_request`, `push` to `main`, `workflow_dispatch`, `workflow_call` | Full native matrix on every PR and every `main` commit, or on any dispatched ref; `diagnostic.yml` calls it for one slice |
 | `diagnostic.yml` | `workflow_dispatch` | One allow-listed `ci.yml` target/selector slice for remediation; never evidence |
@@ -73,11 +73,28 @@ jobs:
       pull-requests: write
 ```
 
-The reusable job prefers a compatible `build/lwpt`, then `lwpt` on `PATH`, and
-otherwise bootstraps the selected `lwpt-ref` from source. It runs `lwpt
-outdated --json`, exits without a branch when everything is current, and runs
-`lwpt update` when a `newer` or `major` entry exists. Only `lwpt.toml`,
-`lwpt.lock`, `lwpt.cfg`, `.lwpt/modules/`, and `.lwpt/archives/` are staged.
+The job tries `build/lwpt` first, then `lwpt` on `PATH`. It selects the
+first executable for which `outdated --help` succeeds. Only if neither
+passes that check does it bootstrap `lwpt-ref` from source.
+
+The updater checks the [`outdated --json` report header](../user/consumer-guide.md#check-for-newer-dependencies-in-automation).
+A missing, partial or unknown header stops
+the job before it edits the manifest. It does not try a second executable.
+Check the local binary first if setting `lwpt-ref` appears to have no effect.
+The job exits without a branch when everything is current and runs
+`lwpt update` when it finds a `newer` or `major` entry.
+
+The updater stages `lwpt.toml`, `lwpt.lock`, the compiler response file,
+its active `.lwpt/variants/` generation and the modules and archives
+directories. It respects `[lwpt]` overrides for `cfg-file`, `modules-dir`
+and `archives-dir`. The updater and its tests use Python 3.15.3 to read
+TOML 1.1 manifests, including multiline inline tables. Use dedicated
+project-relative paths without links, home expansion or parent traversal.
+After staging, the updater exports the Git index to a new directory and
+runs `lwpt install --frozen` there with an empty home and cache. Install
+hooks also run in that copy. A missing generation, ignored dependency
+file or unsupported layout stops publication.
+
 The fixed `lwpt/update-dependencies` branch is bot-owned and replaced with
 `--force-with-lease`; do not put manual commits on it.
 
@@ -153,7 +170,7 @@ diagnostic on the same ref cancels the prior run. The scheduling probe lives at
 
 ### `toolchain.yml` — cross-FPC toolchain build
 
-Runs on `macos-latest`. Seeds native `aarch64-darwin` from Homebrew's FPC 3.2.2 install, then builds the cross-compilation toolchain and FPC packages slice needed for the non-native build targets:
+Runs on `macos-latest`. Seeds native `aarch64-darwin` from the pinned FPC 3.2.2 bottle, then builds the cross-compilation toolchain and FPC packages slice needed for the non-native build targets:
 
 | Target | CPU | OS |
 | --- | --- | --- |
@@ -166,17 +183,33 @@ Runs on `macos-latest`. Seeds native `aarch64-darwin` from Homebrew's FPC 3.2.2 
 
 The build steps:
 
-1. Install native FPC via Homebrew (`brew install fpc`) — the seed compiler.
+1. Install and exercise the same verified FPC bottle as the native macOS test job. Verify the matching source, Linux startup patch, binutils and cross libraries against the SHA-256 values in [fetch-cross-inputs.sh](../../.github/ci/fetch-cross-inputs.sh) before extracting them.
 2. Build GNU binutils 2.44 for the two Linux targets (`x86_64-linux`, `aarch64-linux`).
-3. Download Linux crosslibs from `LongDirtyAnimAlf/fpcupdeluxe` (Ubuntu 22.04 amd64, Ubuntu 18.04 aarch64).
+3. Seed the native units and host tools in the cache prefix. The verified cross libraries supply Ubuntu 22.04 amd64 and Ubuntu 18.04 aarch64 link inputs.
 4. Compile soft-float units (`softfpu`, `ufloatx80`, `sfpux80`) for the native RTL.
 5. Build cross-compilers `ppcrossx64` (x86_64 → for x86_64-darwin and x86_64-linux) and `ppcross386` (i386 → for i386-win32) by compiling `pp.pas` directly with the native `ppca64`.
-6. Build the per-target FPC packages slice LWPT needs for the non-native targets: `rtl`, `rtl-objpas` (variants/strutils/dateutils), `rtl-generics` (Generics.Collections), `fcl-process` (Process), `paszlib` (ZStream), and the platform-appropriate socket package coverage (Sockets on Unix/Darwin, WinSock2 on Windows). Native `aarch64-darwin` keeps Homebrew's package layout, including `hash/crc.ppu` for `ZStream`'s dependency closure and `rtl-extra/sockets.ppu` for socket APIs.
-7. Save the lot — `fpc-cross/`, `cross-binutils/`, `cross-libs/` — under the cache key `lwpt-fpc-cross-3.2.2-macos-arm64-v5`.
+6. Build the per-target RTL and package units for cross-compilation, including `rtl-objpas`, `rtl-generics`, `fcl-process`, `paszlib` and the platform socket units. The [cross build](../../.github/ci/compile-target.sh) also uses matching source trees for `fcl-passrc` (the lint parser), `fcl-base`, `fcl-net` and `openssl`. Native `aarch64-darwin` uses Homebrew's package layout, including `hash/crc.ppu` and `rtl-extra/sockets.ppu`.
+7. Save the lot — `fpc-cross/`, `cross-binutils/`, `cross-libs/` — under the cache key `lwpt-fpc-cross-<fpc>-macos-arm64-<sdk>-<recipe>`.
 
 The whole job is `if: steps.cache-check.outputs.cache-hit != 'true'`-gated. On a cache hit, the workflow exits in seconds with `Toolchain already cached — nothing to build.`.
 
 ### `ci.yml` — build + test
+
+The [test group script](../../.github/ci/test-groups.sh) owns both sets
+of selectors. Run `bash .github/ci/test-groups.sh check` after adding a
+test. This uses `lwpt test --list --json` to compare both groups with
+unfiltered discovery and reports each missing or overlapping path. The
+native job checks that partition before executing the groups. The existing
+inventory pass checks the compiled suite and case registrations separately.
+
+The same script supplies `--priority` hints only for the parallel E2E
+group. The mirror and publication failure tests took longest in recent
+runs. Giving many long tests priority also delayed the first failure in
+a short test. Keep the list short and compare runs of the same selection
+with and without hints. Check time to first failure, total runner time
+and time to the last required check. Remove the hints if the timing
+benefit disappears. The ordinary group, inventory, single-worker
+diagnostics and worker limits are unchanged.
 
 **Build stage** (`macos-latest`, six-target matrix): restores the cached toolchain via the `toolchain.outputs.cache-key` value, invokes the matched cross-FPC against `source/lwpt.pas` with the `-Fu` / `-Fi` paths LWPT needs (`source/`, `packages/httpclient/source/`, `packages/cli/source/`, `packages/semver/source/`, `packages/toml/source/`, `packages/testing/source/`, plus the target's FPC packages slice, including `paszlib` for `ZStream`). Release flags `-O4 -dPRODUCTION -Xs -CX -XX -B` mirror `TLWPTFPCCompilerDriver.BuildArguments`' release translation. The resulting `lwpt` binary (or `lwpt.exe` for Windows targets) is `llvm-strip`-ped and uploaded as `lwpt-<target>`.
 
@@ -191,11 +224,22 @@ The whole job is `if: steps.cache-check.outputs.cache-hit != 'true'`-gated. On a
 | `x86_64-win64` | `windows-latest` |
 | `i386-win32` | `windows-latest` |
 
-Each runner installs FPC natively (`brew`, `apt`, or the pinned official Windows distribution through `.github/ci/install-windows-fpc.sh <target>`), then the `aarch64-darwin` leg runs a cold `bootstrap.sh` build with brew FPC and the `x86_64-win64` leg runs a one-off `bootstrap.bat` cold-build smoke through both the direct-`fpc` fallback and the InstantFPC path, rebuilds LWPT twice with the InstantFPC-bootstrapped `build\lwpt.exe` (each rebuild replaces the running image), and deletes `build/` again so the rest of the stage still validates the downloaded cross-built artefact. Every native test-matrix job has a 20-minute ceiling, containing a stalled test process without treating the bound as a root-cause fix. The Windows installer verifies the download's SHA-256 and retries only the download. Tests themselves are never retried. After setup, every runner downloads the cross-built `lwpt` binary and runs the full pipeline:
+The two macOS jobs run [install-macos-fpc.sh](../../.github/ci/install-macos-fpc.sh).
+It downloads a pinned Homebrew bottle for the requested CPU, verifies its SHA-256
+before extraction, regenerates the configuration in a private prefix and checks
+the compiler version and target. Both FPC and InstantFPC must compile and run a
+native program before the job puts the compiler on the path. To update the pins,
+use the bottle digests in the [pinned Homebrew formula](https://github.com/Homebrew/homebrew-core/blob/94c30bd1ad2d70aee21702e42d84ec7519a277c8/Formula/f/fpc.rb)
+as a guide and run both macOS jobs with the new digests.
 
-1. **Sanity** — `lwpt --help` (does the binary even load?)
+The Intel macOS test job has a 35-minute limit while [#498](https://github.com/frostney/lwpt/issues/498)
+investigates slow runs. Other target jobs retain 20 minutes. Every target runs the same ordinary and end-to-end groups.
+
+Each runner installs FPC natively (the pinned macOS bottle, `apt`, or the pinned official Windows distribution through `.github/ci/install-windows-fpc.sh <target>`), then the `aarch64-darwin` leg runs a cold `bootstrap.sh` build with native FPC and the `x86_64-win64` leg runs a one-off `bootstrap.bat` cold-build smoke through both the direct-`fpc` fallback and the InstantFPC path, rebuilds LWPT twice with the InstantFPC-bootstrapped `build\lwpt.exe` (each rebuild replaces the running image), and deletes `build/` again so the rest of the stage still validates the downloaded cross-built artefact. The Windows installer verifies the download's SHA-256 and retries only the download. Tests themselves are never retried. After setup, every runner downloads the cross-built `lwpt` binary and runs the full pipeline:
+
+1. **Check the CLI and its archive.** Run `lwpt --help`. In the full matrix, [package the candidate](../../.github/ci/packaged_starter.py) using the release writer, verify the executable and documents, then extract it on its target. Check the version, scaffold and install `hello`, then compile it with plain FPC and with the extracted LWPT. Each starter must have the target architecture and print `hello from hello`. The diagnostic route skips packaging.
 2. **`lwpt install --frozen`** — the committed lockfile matches the committed trees, and every local and workspace module still matches the snapshot re-derived from its source. It runs *before* the plain install, so regeneration cannot mask lock drift. On Windows this verifies a POSIX-written lockfile on a CRLF-defaulting, word-sorting host.
-3. **`lwpt install`** — workspace auto-discovery + symlink/junction creation
+3. **`lwpt install`** — workspace discovery and installation of filtered module snapshots
 4. **`lwpt test <ordinary paths> --bail=0`** — the repository's co-located and integration programs; compiles them via the runner's FPC (on Windows, the leg's compiler from the table below), runs them concurrently, and runs the full queue so one run reports every failing program (a first-failure bail hid independent intermittent failures behind separate reruns, #299)
 5. **`lwpt test <E2E paths> --bail=0`** — with `LWPT_ENABLE_NETWORK=1` set in that step's environment, the repository's E2E programs run on every platform (Q23 decision: surface platform-specific HTTP / TLS / wire-format regressions that offline mocking misses)
 
@@ -208,7 +252,7 @@ The official FPC 3.2.2 Windows distribution's native compiler is i386, so both W
 
 Both installers are SHA-256-pinned. The setup script fails unless the selected compiler reports the leg's `-iTO -iTP` target, then compiles and runs a probe, so the setup log shows the compiler banner and the probe's pointer width. On the `x86_64-win64` leg the `bootstrap.bat` smoke uses the same `LWPT_FPC` and therefore builds a 64-bit `lwpt.exe`. The `fpc` and `instantfpc` on `PATH` remain the i386 host tools on both legs; they run host-side scripts, not test programs.
 
-Per [Q22=b](../adr/0014-packages-extraction.md), the runner side compiles tests at runtime via `lwpt test` rather than pre-compiling them on the cross-build stage. This exercises the full LWPT pipeline natively — including the resolver, the per-target cfg emitter, FPC's per-platform `{$IFDEF}` paths, and the install loop's symlink-vs-copy decision (junctions on Windows, symlinks on Unix).
+Per [Q22=b](../adr/0014-packages-extraction.md), the runner side compiles tests at runtime via `lwpt test` rather than pre-compiling them on the cross-build stage. This exercises the full LWPT pipeline natively — including the resolver, the per-target cfg emitter, FPC's per-platform `{$IFDEF}` paths, and installation of workspace snapshots on the runner's filesystem.
 
 When a test step fails, the job uploads `registry-matrix-<target>`: the
 scratch directory that [`RegistryMatrix.E2E.Test.pas`](../../tests/e2e/RegistryMatrix.E2E.Test.pas)
@@ -258,8 +302,9 @@ older RTL gets caught, and `bootstrap.sh` gets a cold build:
 6. `./build/lwpt format --check`
 7. `./build/lwpt build` (manifest build-entry compile)
 8. `./build/lwpt agents --check` (generated command-reference drift)
-9. `./build/lwpt test <ordinary paths> --bail=0`, then `./build/lwpt test <E2E paths> --bail=0` with `LWPT_ENABLE_NETWORK=1`, both spawning the checked binary
-10. `./build/lwpt test --inventory` — both test passes verify registrations in report mode, which runs test bodies. Inventory-only mode exits before them, so per [issue #381](https://github.com/frostney/lwpt/issues/381) this pass lists every discovered program from the executables the earlier passes cached, compares each record with `tests/test-inventory.tsv`, and checks that the published JSON parses. It never touches the network.
+9. `bash .github/ci/test-groups.sh check` verifies complete, disjoint coverage. After setup succeeds, a failed check still leaves both test passes and the inventory check enabled.
+10. `./build/lwpt test <ordinary paths> --bail=0`, then `./build/lwpt test <E2E paths> --bail=0` with `LWPT_ENABLE_NETWORK=1`, both spawning the checked binary
+11. `./build/lwpt test --inventory` — both test passes verify registrations in report mode, which runs test bodies. Inventory-only mode exits before them, so per [issue #381](https://github.com/frostney/lwpt/issues/381) this pass lists every discovered program from the executables the earlier passes cached, compares each record with `tests/test-inventory.tsv`, and checks that the published JSON parses. It never touches the network.
 
 **Docs stage** (`docs`, skipped in diagnostic mode) runs `markdownlint-cli2`
 against the Markdown corpus, then the unit tests of the CI tooling under
@@ -271,7 +316,7 @@ single required check, so the ruleset names one stable context. In a
 diagnostic slice it is skipped, and its check is named
 `diagnose / delivery-admission`, which the ruleset does not accept.
 
-Cache economics: the toolchain cache key (`lwpt-fpc-cross-<fpc>-macos-arm64-<n>`) has no branch component, and GitHub Actions lets PR runs restore caches created on the base branch — so PR runs hit the toolchain that `ci.yml` pushes to `main` keep warm, and the `toolchain` job is a seconds-long cache lookup. On eviction, the PR run rebuilds the toolchain (~30 min) into its own cache scope (not shared across PRs); a weekly `schedule` cron on `toolchain.yml` re-warms the default-branch copy so that window is bounded even when `main` is quiet.
+Cache economics: the toolchain cache key (`lwpt-fpc-cross-<fpc>-macos-arm64-<sdk>-<recipe>`) has no branch component, and GitHub Actions lets PR runs restore caches created on the base branch — so PR runs hit the toolchain that `ci.yml` pushes to `main` keep warm, and the `toolchain` job is a seconds-long cache lookup. On eviction, the PR run rebuilds the toolchain (~30 min) into its own cache scope (not shared across PRs); a weekly `schedule` cron on `toolchain.yml` re-warms the default-branch copy so that window is bounded even when `main` is quiet.
 
 #### Why the full matrix on every PR?
 
@@ -292,11 +337,16 @@ Triggers on tags matching `v?N.N.N` or `v?N.N.N-*` (e.g. `0.1.0`, `0.1.0-rc.1` �
 The pipeline runs:
 
 1. **`toolchain`** — reuses `toolchain.yml` via `workflow_call`. Cache hit ⇒ instant; cold ⇒ ~30 min rebuild on `macos-latest`.
-2. **`build`** — six-target matrix, identical to `ci.yml`'s `build` stage, so the tagged binary equals the CI-validated binary.
-3. **`publish`** — waits for approval through the protected `release`
-   environment, packages each target as an archive, generates SHA-256
-   checksums, extracts that tag's notes from the committed `CHANGELOG.md`, and
-   creates the GitHub Release with all archives + the checksums file attached.
+2. **`targets` and `build`** use [the same six targets](../../.github/ci/targets.py)
+   and compiler script as CI. Release builds stamp the tag's version.
+3. **`publish`** waits for approval through the protected `release`
+   environment. The [packaging script](../../.github/ci/release_archives.py)
+   requires one binary for each target. It reopens each archive to check
+   every member, the executable header and architecture, and Unix execute
+   permissions. It then checks the exact archive names and one SHA-256
+   digest per archive. The job extracts the Linux x64 build and runs the
+   starter from the consumer guide. Only then does it publish the archives,
+   checksums and release notes from `CHANGELOG.md`.
 4. **`install-smoke`** — runs `scripts/install.sh` against the published
    release and checks the reported version.
 5. **`registry-container-smoke`** — builds the example registry image from
@@ -319,8 +369,22 @@ The pipeline runs:
 Each archive contains a single top-level directory `lwpt-<version>-<display>/` with:
 
 - The `lwpt` binary (or `lwpt.exe` on Windows)
-- `README.md`, `CONTEXT.md`, `CONTRIBUTING.md`, `AGENTS.md`
-- `docs/contributor/quick-start.md`, `docs/contributor/architecture.md` and `docs/user/build-system.md`
+- `README.md`, `CONTEXT.md`, `CONTRIBUTING.md`, `AGENTS.md` and `llms.txt`
+- `docs/contributor/quick-start.md` and `docs/contributor/architecture.md`
+- `docs/user/build-system.md` and `docs/user/consumer-guide.md`
+
+The packager checks relative links and heading anchors against the checkout.
+Links within that set of files stay local. Other project files and directories
+must exist in the release commit. The packager pins those links to that commit.
+Third-party links must use HTTPS. The offline package checks
+do not depend on third-party site availability.
+
+Run `python3 -m unittest discover -s .github/ci -p test_release_archives.py`
+to exercise the archive fixtures. To inspect a local release, place the six
+build outputs under `artifacts/lwpt-release-<target>/` and run
+`python3 .github/ci/release_archives.py 0.10.1 "$(git rev-parse HEAD)"`
+from a clean checkout without a `dist/` directory. This writes local
+archives and checksums without publishing a release.
 
 #### Install scripts
 
@@ -370,23 +434,35 @@ and runs the resulting executable. It does not run on pull requests, pushes,
 tags, or schedules and cannot consume hosted-runner minutes while no licensed
 runner is available.
 
-## When to bump `CACHE_VERSION`
+## Updating the cross compiler
 
-Bump `toolchain.yml`'s `CACHE_VERSION` env var (currently `v5`) when:
+Both workflows invoke [compile-target.sh](../../.github/ci/compile-target.sh)
+with the target CPU and OS. It owns the compiler flags, unit
+search paths and target-specific linker options. The release job also
+verifies the version on the native binary.
 
-- FPC version changes (`FPC_VERSION` lives **only** in `toolchain.yml`; `ci.yml` and `release.yml` consume it via the workflow's `fpc-version` output, so one edit covers all consumers)
-- A new target is added to the matrix
-- The FPC packages slice is rescoped (e.g. when a future LWPT change requires a package not in the current set)
-- Toolchain scripts themselves change in a way that affects the binary content of the cache
+The key includes the FPC version, SDK build and a digest of the workflow
+and its three installation scripts. Changes to pins, patches or build flags
+in those files force a cold build. Ordinary project changes reuse the cache.
+Update the source, patch and matching native bottle pins together. Compare
+hashes with the publisher's records before updating.
 
-A bump invalidates the cache on the next workflow run; the toolchain rebuild takes ~30 minutes on macos-latest. Pure consumer changes (LWPT source edits, package additions inside `packages/`, manifest tweaks) do not require a cache bump — the cached cross-toolchain is reused as-is.
+On every restore, [configure-cross-fpc.sh](../../.github/ci/configure-cross-fpc.sh)
+regenerates the unit and SDK paths and checks that both executables are
+ready and the compiler version matches. The
+release version stamp and Windows TLS checks use InstantFPC from that same
+installation. Verify a new recipe in a full six-target CI run, then dispatch
+CI again on the same ref and confirm the cache hit and six native test jobs.
 
 ## Adding a new target
 
 1. Add the target to `toolchain.yml`'s `build_target` invocations.
-2. In `ci.yml`'s `validate-inputs` job, add it to the `BUILD` and `TEST` JSON matrices, in both the default list and the single-target diagnostic branch, and to the diagnostic allow-lists above them. The `TEST` entry maps it to a GitHub Actions runner. A target with native tests also goes in `diagnostic.yml`'s `diagnostic_target` choices, or the diagnostic dispatch cannot select it.
-3. In `release.yml`, add it to the build matrix with its `cpu`, `os` and `display` name, and to the `DISPLAY` map and the `targets` array in the "Package per-target archives" step. A target missing from `targets` is built but silently never packaged.
-4. Bump `CACHE_VERSION` in `toolchain.yml`.
+2. Add its build and test settings, installer and archive name to
+   [targets.py](../../.github/ci/targets.py). Adjust the target count and
+   extend the architecture checks and release fixtures.
+3. Update the diagnostic allowlist in `ci.yml` and `diagnostic.yml` if the
+   target supports a diagnostic slice. Check both install scripts.
+4. Check that the changed toolchain recipe builds cold and restores on a second run.
 5. Update the targets table above.
 
 ## Live-network E2E exercise
@@ -410,20 +486,33 @@ Crucially, this is **not** a blanket "ignore e2e failures". An install that *con
 
 - **`lwpt build` doesn't rebuild `lwpt` on the test runner** — doing so would rebuild `lwpt` with the runner's native FPC, defeating the cross-build verification. The one exception is the root `[pretest]` hook, which runs `build/lwpt build lwpt-testing` to produce the test-seam binary ([ADR-0044](../adr/0044-test-seams-only-in-test-builds.md)) that the subprocess tests need. The pipeline tests the cross-built binary's *behavior* (install / format / test); the cross-build *itself* is verified by the build-stage compile.
 - **No artefact retention beyond 7 days** — set in `upload-artifact`. CI artefacts are debugging aids, not release artefacts. The release artefacts published by `release.yml` are permanent (GitHub Releases).
-- **No Pascal lint beyond `lwpt format --check`** — there's no `flake8`-style linter for FPC. Format check is the closest equivalent.
+- **Project lint policy is opt-in.** CI checks formatting with `lwpt format --check` and tests the [lint command](../user/lint.md). Projects choose rules in `[lint]`. Running the command without configured rules checks no policy.
 - **No post-tag changelog PR** — `CHANGELOG.md` is generated on the release branch before the tag exists, so the tag points at a commit that already contains its own changelog. `release.yml` publishes artifacts from that tag after protected-environment approval; it does not commit back to `main`.
 - **No automatic version bump** — tagging is a manual maintainer step. The version embedded in archive names is the tag with any leading `v` stripped (the canonical form per [ADR-0009](../adr/0009-source-syntax-and-tag-resolution.md) has no `v`; the strip handles the courtesy-accepted prefixed form).
 
 ## Release version stamping
 
-`lwpt --version` reports `PROGRAM_VERSION`, a compile-time constant generated into `source/Version.inc` by `scripts/stamp-version.pas`. The value depends on *how* the binary was built:
+The binary prints `PROGRAM_VERSION` from `source/Version.inc`. The choice
+of version still follows [ADR-0026](../adr/0026-release-version-stamp-from-tag.md).
+The native generator replaces the local prebuild hook described there.
 
-- **Dev / local builds** (`./bootstrap.sh`, `lwpt build`): the constant is sourced from `[package].version` in `lwpt.toml`. `Version.Test.pas`'s drift guard asserts `lwpt --version` matches the manifest for these. There is no way for a locally-built binary to disagree with the manifest.
-- **Release builds** (`release.yml`, tag push): the build step exports `LWPT_VERSION_OVERRIDE=<tag-without-v>` and re-runs `stamp-version.pas` before the cross-FPC compile, so the released binary reports **the git tag**. A 0.1.0-rc.3 release reports `lwpt 0.1.0-rc.3`.
+- A local build reads `[package].version` from `lwpt.toml`. The bootstrap
+  writes the declaration before the CLI exists. Then `lwpt build` uses
+  [the native version generator](../user/build-system.md#generate-a-version-include).
+  The native CI job compares the bootstrap, generator and release script
+  output against the committed include.
+- The release workflow calls FPC directly. It sets `LWPT_VERSION_OVERRIDE`
+  to the tag without the leading `v` and runs `scripts/stamp-version.pas`
+  first. For example, tag `v0.1.0-rc.3` produces `lwpt 0.1.0-rc.3`. Without
+  an override the script emits the same declaration as the bootstrap.
 
-Concurrent self-builds can run the hook at the same moment while another build compiles against `Version.inc`, so the script never rewrites the file in place ([#361](https://github.com/frostney/lwpt/issues/361)). When the file already holds exactly the text it would write, the script leaves it untouched, modification time included. Otherwise it writes a uniquely named, exclusively created temporary file in the project's own `.lwpt/tmp/` (beside `lwpt.toml`, created when missing) and replaces the destination atomically: `rename(2)` on Unix, `MoveFileExW` with `MOVEFILE_REPLACE_EXISTING` and `MOVEFILE_WRITE_THROUGH` on Windows, where a destination held open is retried up to 40 times with configured sleeps totalling 3,555 ms; exhausting the attempts fails the run unless the destination already holds the expected text. Staging outside `source/` keeps the transient file out of the tree builds fingerprint. The script does not read an `[lwpt] tmp-dir` override: its naive manifest scan cannot parse TOML faithfully, and a misread path could point outside the project. There is no other staging place. When `.lwpt/tmp/` cannot be created or written, or the rename crosses file systems (`EXDEV`, `ERROR_NOT_SAME_DEVICE`), the run fails with a message naming the path and leaves `Version.inc` as it was. A temporary file removed under the script, as `lwpt install` does when it wipes `.lwpt/tmp/`, is written again, at most three times in all. A failed replacement whose destination already holds the expected text counts as success. Every temporary file that is not published is deleted, and one that cannot be deleted is reported on stderr. The bytes are unchanged: each line ends with the platform line ending. Because an unchanged file keeps its old modification time, a manifest edit that leaves the version alone makes the staleness-gated hook run again on later builds, each time as a no-op. `tests/integration/StampVersion.Test.pas` covers concurrent runs, an end-to-end smoke of concurrent `lwpt build` runs using the hook, and the failure paths.
-
-This split keeps the tag, the archive name, and the binary's self-report consistent for anything a user downloads, while leaving local builds pinned to the manifest version (the dev/unreleased number). Release PRs still bump `[package].version` so local builds, `CHANGELOG.md`, and the eventual release tag move together, but the tag remains the source of truth for published binaries. The rationale and rejected alternatives live in [ADR-0026](../adr/0026-release-version-stamp-from-tag.md).
+The standalone script uses a unique file in `.lwpt/tmp/` and replaces
+the destination atomically ([#361](https://github.com/frostney/lwpt/issues/361)).
+A failed replacement leaves the previous include intact. The script
+honors no project overrides for its temporary directory because it runs
+before it can depend on the manifest parser. `StampVersion.Test.pas`
+covers concurrent writers and failure paths. `Version.Test.pas` compares
+the local binary with the manifest.
 
 Three independent layers keep the tag, archive name, and binary self-report in agreement — each catches what the others can't:
 

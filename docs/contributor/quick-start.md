@@ -8,17 +8,17 @@ To install the released toolkit and scaffold another project, follow the
 ## Executive Summary
 
 - **Bootstrap is one command, run once.** `./bootstrap.sh` (or `bootstrap.bat` on Windows) produces `build/lwpt` from `source/lwpt.pas`. After that, `./build/lwpt build` is the canonical build entry point.
-- **No `lwpt install` needed after clone.** Per [ADR-0002](../adr/0002-lwpt-namespace-zero-install.md) every LWPT project commits `.lwpt/modules/` and `.lwpt/archives/`; `fpc @lwpt.cfg` works without LWPT being involved.
-- **Two prerequisites:** FPC 3.2.2 (with InstantFPC bundled) and Lefthook for pre-commit hooks. TLS is platform-native in both directions on Windows and macOS (SChannel per [ADR-0016](../adr/0016-tls-backend-per-platform.md) and [ADR-0033](../adr/0033-schannel-server-tls-accept-on-windows.md), SecureTransport on macOS, system OpenSSL on Linux); no DLLs to bundle.
-- **A new test is one `.Test.pas` file.** Add `testing` to `[dependencies]` (or rely on workspace auto-discovery in a monorepo), run `lwpt install` once, then write `program <Name>.Test;` files using `TestingPascalLibrary`. `lwpt test` discovers and runs them.
-- **Pre-commit auto-formats.** `lwpt format` and `lwpt agents` run on every commit via Lefthook and re-stage any rewrites (`stage_fixed: true`). The heavyweight gates (`lwpt build`, `lwpt test`, `lwpt format --check`, `lwpt agents --check`) run on the PR workflow in CI. Install the local hook once with `lefthook install`.
+- **No `lwpt install` needed after clone.** Per [ADR-0002](../adr/0002-lwpt-namespace-zero-install.md) every LWPT project commits `.lwpt/modules/` and `.lwpt/archives/`; `fpc @lwpt.cfg <program>.pas` works without LWPT being involved. See the [starter program](../user/consumer-guide.md#scaffold-a-cli-with-a-native-test) for a runnable example.
+- **Install FPC 3.2.2 and its Free Component Library.** Use InstantFPC for contributor scripts and Lefthook for local commit checks. Windows and macOS use system TLS. Linux needs system OpenSSL. See [deployment](./deployment.md#tls-backends-per-platform).
+- **A new test is one `.Test.pas` file.** Add `testing` to `[dev-dependencies]` (or rely on workspace auto-discovery in a monorepo), run `lwpt install` once, then write `program <Name>.Test;` files using `TestingPascalLibrary`. `lwpt test` discovers and runs them.
+- **Lefthook selects checks by staged filename.** It runs `lwpt format` for `.pas`, `.inc`, `.dpr` or `.toml` and `lwpt agents` for `.pas`, `.toml` or `.md`. Both re-stage rewrites. Run `lefthook install` once.
 
 ## Prerequisites
 
 | Tool | Version | Where it comes from |
 | --- | --- | --- |
-| FreePascal | 3.2.2 (verified live with `fpc -iV`) | [freepascal.org/download](https://www.freepascal.org/download.html) or `fpcupdeluxe` |
-| InstantFPC | bundled with FPC | `instantfpc --help` should work; if not, install FPC's `fcl-fpcunit` package |
+| FreePascal | 3.2.2 with matching FCL units, including `fcl-passrc` for the Pascal parser | [freepascal.org/download](https://www.freepascal.org/download.html) or `fpcupdeluxe` |
+| InstantFPC | Matching FPC tools | Check `instantfpc --help`. The bootstrap wrappers can fall back to `fpc`. Normal builds generate the version constant directly. |
 | Lefthook | 2.x | `brew install lefthook` / `winget install evilmartians.lefthook` / `go install github.com/evilmartians/lefthook@latest` |
 | TLS library | platform-native | Windows: SChannel (built-in). macOS: SecureTransport (built-in). Linux: distro libssl (`apt install libssl3` / `dnf install openssl-libs` / `apk add openssl3-libs`). See [`deployment.md`](./deployment.md) for the per-platform story. |
 
@@ -49,7 +49,7 @@ Both code paths are dev-mode only; release builds always go through `./build/lwp
 After bootstrap:
 
 ```sh
-./build/lwpt --help     # top-level help; lists the 15 command families
+./build/lwpt --help     # top-level help; lists the available commands
 ```
 
 ## Daily commands
@@ -81,7 +81,7 @@ After bootstrap:
 ./build/lwpt remove <name>      # remove a dependency + prune its modules
 ./build/lwpt outdated           # compare locked git-host deps to advertised tags
 ./build/lwpt update             # bump constraints + reinstall newer git-host deps
-./build/lwpt repair             # recover residue; upgrade a v3 lockfile to v4
+./build/lwpt repair             # recover interrupted installs and clean caches
 ./build/lwpt registry init      # initialize a self-hosted registry origin
 ./build/lwpt registry serve     # serve the origin in the foreground
 ./build/lwpt registry issue-token --packages 'my-*'   # print a scoped, expiring publication token once
@@ -114,6 +114,12 @@ can't be proven current. The re-derived copy lives in private scratch below
 `.lwpt/tmp/` and is removed afterwards; nothing committed changes.
 `--offline` copies local and workspace sources again, so it refuses an edited
 source the same way rather than restoring the old snapshot.
+
+Frozen verification also re-extracts Git, direct URL and registry
+archives into scratch. It applies the current author and consumer file
+rules and compares the result with the lock and installed files. A
+matching archive hash alone cannot establish which files belong in
+the selected tree.
 
 Registry dependencies follow the same two modes without contacting any
 registry. Both verify each locked selection from the signed documents
@@ -180,7 +186,10 @@ the manifest's project root.
 
 ## Install the pre-commit hook
 
-Lefthook runs `lwpt format` and `lwpt agents` on every `git commit` with `stage_fixed: true` — any files they rewrite (formatted sources, the refreshed AGENTS.md agents block) are auto-staged into the same commit, so the local hook never blocks. The heavyweight gates (`lwpt build`, `lwpt test`, `lwpt format --check`, `lwpt agents --check`) run on the PR workflow on every pull request. Install the local hook once per fresh clone:
+Lefthook selects checks by staged filename. It re-stages files rewritten
+by the selected commands. A command failure can block the commit. See the
+[hook patterns](./tooling.md#pre-commit-hook) for each command. Install
+the hook once per fresh clone.
 
 ```sh
 lefthook install
@@ -222,13 +231,17 @@ Source kinds:
 
 See the [README manifest section](../../README.md#manifest) for an annotated example, [ADR-0009](../adr/0009-source-syntax-and-tag-resolution.md) for the source syntax, and [ADR-0051](../adr/0051-registry-dependency-sources.md) for registry sources.
 
+For a local tool, `./build/lwpt add ../checks --dev` writes the declaration
+under `[dev-dependencies]`. Read [how a project shares dependencies](../user/consumer-guide.md#choose-who-needs-a-package)
+before moving an existing declaration.
+
 ## Writing a test
 
 `TestingPascalLibrary` lives in the `testing` workspace package; add it to your manifest (or rely on the auto-discovery glob in a monorepo) and run install:
 
 ```toml
 # lwpt.toml — non-monorepo consumer
-[dependencies]
+[dev-dependencies]
 testing = { source = "frostney/lwpt", version = "0.8.0", include = ["packages/testing/**"] }
 ```
 
@@ -293,15 +306,14 @@ mock HTTP server; and the binary-fetch regression) is in
 
 **`bootstrap.sh: instantfpc not found; falling back to direct fpc`** — informational. Both code paths produce the same `build/lwpt`; the fallback just skips the InstantFPC wrapper.
 
-**`lwpt install: dependency "<name>": the legacy manifest shape ... is no longer supported`** — per [ADR-0009](../adr/0009-source-syntax-and-tag-resolution.md): no more `source = "github|gitlab|..."` selector, no separate `repo` / `ref` / `tag` / `path` keys. Rewrite as a bare-string shorthand or a slim inline table:
+**`cannot parse dependency source`** — use a locator such as `owner/repo`,
+a filesystem path or the URL of an HTTPS tarball.
 
 ```toml
 [dependencies]
 foo = "owner/foo@v1.2.3"                                           # bare-string
 bar = { source = "owner/bar", version = "^1.0", include = ["src/**"] } # inline-table
 ```
-
-**`lwpt install: source = "http" is a legacy kind selector`** — same migration. The current syntax puts the locator in the source value: `"https://example.com/foo.tar.gz"` for an arbitrary tarball.
 
 **`lwpt install: CONFLICT on package "X"`** — two requirers want incompatible versions of the same package; FPC's single global unit namespace forbids both. The output names both requirers — edit the manifest tree to align them.
 
@@ -323,11 +335,16 @@ committed project archive nor the shared content-addressed cache contains the
 archive hash recorded in `lwpt.lock`. Restore the committed archive or run
 `lwpt install` online once to seed verified content.
 
-**`[frozen] module tree of "<name>" differs from the tree re-derived from its
-proof-authenticated archive`** — an installed file of a registry dependency
-differs from its signed archive, even though `lwpt.lock` may have been
-updated to match. Restore `.lwpt/modules/<name>/` from version control, or run
-`lwpt install --offline` to re-extract it from the archive.
+**`[frozen] locked module tree` differs from the archive.** Review the
+file rules with `lwpt install --preview <name>` for a direct dependency.
+Restore the matching committed lock and archive if the change was accidental.
+For an intended selection change, run `lwpt install`, inspect the diff and
+commit the refreshed state. Offline restore requires a matching lock.
+
+**`[frozen] module tree` differs and the lock agrees with the archive.**
+Restore `.lwpt/modules/<name>/` from version control or run
+`lwpt install --offline` to re-extract it. Check `lwpt install --frozen`
+again after either repair.
 
 **`trust pin for <identity> changed`** — the `key-id` or `public-key` of a
 `[registries.<alias>]` declaration no longer matches the key the lock was
@@ -358,16 +375,7 @@ index, and reports the sizes. A cache root that is not trusted is left
 unchanged, with a warning. It also reports the per-user
 registry document store's size, live and evictable documents, and budget, and
 removes nothing there.
-Repair never touches the last successfully published build output. It
-changes `.lwpt/modules/`, `.lwpt/archives/`, `lwpt.cfg`, and `lwpt.lock` in
-two cases only. When an install was interrupted mid-publication, on any
-lockfile schema, it restores the install's validated rollback snapshot, so the
-committed state returns to what it was before that install. When the lockfile
-is schema v3, it upgrades the lockfile to v4 without network access and
-without changing dependency versions, re-deriving each module from its
-committed archive or source
-([ADR-0052](../adr/0052-lockfile-schema-v4-framed-tree-digest.md)). Commit the
-resulting `lwpt.lock`. The upgrade runs right after the project's own
-recovery and before the per-user worker and shared-cache steps, so a
-manifest that no longer matches the lock, or a locked archive that is gone,
-is reported at once, naming every file to restore; repair stops there.
+Repair leaves the last successful build in place. For an interrupted
+install or an incompatible lock, follow the
+[recovery instructions](./compatibility.md#reading-and-restoring-generated-state)
+and verify the result with `lwpt install --frozen`.

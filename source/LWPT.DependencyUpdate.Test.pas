@@ -346,6 +346,8 @@ begin
   SecondJSON := FormatOutdatedJSON(Entries);
   Expect<string>(FirstTable).ToBe(SecondTable);
   Expect<string>(FirstJSON).ToBe(SecondJSON);
+  Expect<string>(FormatOutdatedJSON(nil)).ToBe('{"schema":"' + PROGRAM_NAME
+    + '.outdated","version":1,"packages":[]}'#10);
   Expect<Boolean>(Pos('"status":"newer"', FirstJSON) > 0).ToBe(True);
   Expect<Boolean>(Pos('widget', FirstTable) > 0).ToBe(True);
 end;

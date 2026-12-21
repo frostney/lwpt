@@ -19,6 +19,7 @@ uses
   LWPT.CacheLifecycle,
   LWPT.CacheTrust,
   LWPT.Core,
+  LWPT.DependencyPatch,
   LWPT.Install,
   LWPT.InstallLock,
   LWPT.Manifest,
@@ -64,9 +65,7 @@ begin
     Directories.Duplicates := dupIgnore;
     for i := 0 to High(ACtx.Manifest.BuildEntries) do
     begin
-      OutputPath := ACtx.Manifest.BuildEntries[i].Output;
-      if OutputPath = '' then
-        OutputPath := ChangeFileExt(ACtx.Manifest.BuildEntries[i].Source, '');
+      OutputPath := DeclaredOutputBase(ACtx.Manifest.BuildEntries[i]);
       if OutputPath = '' then Continue;
       Directories.Add(ExtractFileDir(
         ResolveRepairPath(ACtx.ProjectRoot, OutputPath)));
@@ -88,58 +87,6 @@ begin
   finally
     Directories.Free;
   end;
-end;
-
-{ The only reader that accepts a schema-v3 lock (ADR-0052): after the
-  project's other recovery steps, it upgrades the lock to v4 without network access and
-  without moving versions, re-deriving each module from its archive, proof,
-  or source through the install transaction. A v4 lock, or none, is left
-  alone. Returns True when it upgraded. }
-function UpgradeLegacyLockfile(const ACtx: TManifestContext): Boolean;
-var LockfilePath: string; SchemaVersion, Removed, LeasesReclaimed: Integer;
-
-  function Plural(ACount: Integer): string;
-  begin
-    if ACount = 1 then Result := 'y' else Result := 'ies';
-  end;
-
-begin
-  Result := False;
-  LockfilePath := ResolveRepairPath(ACtx.ProjectRoot, LOCKFILE);
-  SchemaVersion := ReadLockfileSchemaVersion(LockfilePath);
-  if SchemaVersion = 0 then
-    WriteLn('repair: no ', LOCKFILE, ' to upgrade')
-  else if SchemaVersion = LOCKFILE_SCHEMA_VERSION then
-    WriteLn('repair: ', LOCKFILE, ' is schema v', LOCKFILE_SCHEMA_VERSION,
-      '; no upgrade needed')
-  else if SchemaVersion = LOCKFILE_SCHEMA_V3 then
-  begin
-    WriteLn('repair: upgrading ', LOCKFILE, ' from schema v',
-      LOCKFILE_SCHEMA_V3, ' to v', LOCKFILE_SCHEMA_VERSION,
-      ' without network access or version changes');
-    { The upgrade reads the per-user archive store before the shared-cache
-      step below: give it the same link safety that step gives. }
-    try
-      Removed := RemoveDependencyArchiveLinks(ResolveCacheRoot,
-        LeasesReclaimed);
-      if (Removed > 0) or (LeasesReclaimed > 0) then
-        WriteLn('repair: reclaimed ', LeasesReclaimed, ' abandoned ',
-          'producer lease(s) and removed ', Removed, ' linked or malformed ',
-          'per-user archive-store entr', Plural(Removed),
-          ' before the upgrade');
-    except
-      { The upgrade's install then finds the archive store unavailable
-        too, and re-derives every module from the project's own state. }
-      on E: ELWPTCacheTrustError do
-        WriteLn(ErrOutput, 'warning: ', E.Message,
-          '; leaving it unchanged');
-    end;
-    RunInstallTransaction(ACtx, itmSchemaUpgrade);
-    Result := True;
-  end
-  else
-    WriteLn('repair: ', LOCKFILE, ' is not a schema-v', LOCKFILE_SCHEMA_V3,
-      ' lockfile; left unchanged');
 end;
 
 { Reports the per-user registry document store (ADR-0051). Repair removes
@@ -186,19 +133,18 @@ var
   Ctx : TManifestContext;
   TmpRoot, LockPath : string;
   InstallLock: TLWPTInstallLock;
-  Upgraded: Boolean;
   SessionsRemoved, SessionsRetained: Integer;
   TmpRootCleaned: Boolean;
   WorkerLines : TStringList;
   WorkerSnapshot : TLWPTWorkerBudgetSnapshot;
   CacheReport: TLWPTCacheRepairReport;
   CacheRepaired: Boolean;
-  CacheSummary: string;
   Reclaimed, i : Integer;
   RetiredRemoved, RetiredInUse : Integer;
 begin
   Ctx := LoadManifestContext(AManifestPath);
-  TmpRoot := ResolveRepairPath(Ctx.ProjectRoot, ResolveTmpDir(Ctx.Manifest));
+  RequirePatchLayout(Ctx.ProjectRoot, Ctx.Manifest);
+  TmpRoot := ResolveStoragePath(Ctx.ProjectRoot, ResolveTmpDir(Ctx.Manifest));
   LockPath := ResolveRepairPath(Ctx.ProjectRoot, INSTALL_LOCK);
 
   { Install recovery and the tmp sweep write install-owned state, so they
@@ -220,13 +166,11 @@ begin
     RepairBuildSessions(Ctx.ProjectRoot, TmpRoot, SessionsRemoved,
       SessionsRetained, TmpRootCleaned);
   finally
-    { Released before the schema upgrade below, whose install transaction
-      takes the lock itself. }
     InstallLock.Free;
   end;
   if TmpRootCleaned then
   begin
-    WriteLn('repair: recovered interrupted publication and cleaned ',
+    WriteLn('repair: checked for interrupted installs and cleaned ',
       TmpRoot, '/');
   end
   else
@@ -238,15 +182,6 @@ begin
   RemoveRetiredBuildOutputs(Ctx, RetiredRemoved, RetiredInUse);
   WriteLn('repair: removed ', RetiredRemoved, ' retired executable image(s), ',
     RetiredInUse, ' still in use');
-
-  { The project's own recovery ends with the lock upgrade, before the
-    per-user steps below: re-verifying a large shared cache can take
-    minutes, and a manifest or archive the upgrade needs restored must be
-    reported without that wait. The upgrade's install transaction needs no
-    per-user recovery first, as no install does: a cache read verifies the
-    object it returns, and its guard is a kernel lock, which a dead owner
-    no longer holds. }
-  Upgraded := UpgradeLegacyLockfile(Ctx);
 
   Reclaimed := RepairWorkerBudget;
   WorkerSnapshot := GetWorkerBudgetSnapshot;
@@ -295,21 +230,13 @@ begin
   ReportRegistryDocumentStore;
 
   if CacheRepaired then
-    CacheSummary := 'per-user shared-cache recovery'
-  else
-    CacheSummary := 'per-user shared-cache recovery skipped for an '
-      + 'untrusted root';
-  if Upgraded then
-    WriteLn('repair complete. Project install recovery, ', CacheSummary,
-      ', and the ', LOCKFILE, ' schema upgrade completed; commit ',
-      LOCKFILE, '.')
-  else if CacheRepaired then
     WriteLn('repair complete. Project install recovery and per-user '
       + 'shared-cache recovery completed; committed project state changed '
       + 'only if an interrupted install was rolled back.')
   else
     WriteLn('repair complete. Project install recovery completed, ',
-      CacheSummary, '; committed project state changed only if an ',
+      'per-user shared-cache recovery skipped for an untrusted root. ',
+      'Committed project state changed only if an ',
       'interrupted install was rolled back.');
 end;
 

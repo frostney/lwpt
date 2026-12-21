@@ -26,6 +26,12 @@ type
     Column: Integer; { one-based byte column }
   end;
   TLWPTPascalTokenArray = array of TLWPTPascalToken;
+  TLWPTPascalDirective = record
+    Name, Operand: string;
+    Following: Char;
+    ConditionalDelta: Integer;
+    IsInclude: Boolean;
+  end;
 
   TLWPTPascalTokenRange = record
     StartToken: Integer;
@@ -61,6 +67,9 @@ type
     Regions: TLWPTPascalRegionArray;
   end;
 
+{ True only for words reserved across the supported escaped-identifier
+  modes. A token marked ptKeyword may still name a program or parameter. }
+function PascalReservedWord(const AName: string): Boolean;
 { AStrictStrings rejects a quoted string that reaches the end of its line,
   as FPC does for code it compiles. The analyses keep the default: they
   also read inactive conditional branches, where FPC tolerates such
@@ -68,11 +77,20 @@ type
   rewrites the source (the formatter) asks for the strict reading. }
 function TokenizePascal(const ASource: string;
   const ASourceName: string = '';
-  const AStrictStrings: Boolean = False): TLWPTPascalTokenArray;
+  const AStrictStrings: Boolean = False;
+  const AStopAtSemicolon: Boolean = False): TLWPTPascalTokenArray;
+{ Read the same source and report the same lexical errors, retaining
+  only the tokens the reference reader can observe. }
+function TokenizeReferences(const ASource, ASourceName: string;
+  const AInUses: Boolean): TLWPTPascalTokenArray;
 function AnalyzePascal(const ASource: string;
   const ASourceName: string = ''): TLWPTPascalDocument;
 function PascalRegionIsExecutable(const AKind: TLWPTPascalRegionKind):
   Boolean;
+function PascalDirectiveWord(const AToken: TLWPTPascalToken;
+  out AFollowing: Char): string;
+function ParsePascalDirective(const AToken: TLWPTPascalToken): TLWPTPascalDirective;
+function PascalIncludeDirective(const AToken: TLWPTPascalToken): Boolean;
 { +1 for a directive token that opens a conditional block ($IF, $IFDEF,
   $IFNDEF, $IFOPT), -1 for one that closes it ($ENDIF, $IFEND), and 0 for
   every other token. }
@@ -110,6 +128,32 @@ end;
 function IsIdentifierPart(const ACharacter: Char): Boolean; inline;
 begin
   Result := IsIdentifierStart(ACharacter) or (ACharacter in ['0'..'9']);
+end;
+
+function PascalReservedWord(const AName: string): Boolean;
+const
+  { The words FPC 3.2.2 reserves in every mode that accepts `&` escapes:
+    the keyword:alllanguagemodes entries of compiler/tokens.pas, including
+    those excluded only from the ISO and Extended Pascal modes, which have
+    no `&` escapes. They can only be used escaped, so every unescaped
+    occurrence is syntax, not a use. Mode-dependent (class, try, property,
+    ...) and context-sensitive (inline, on, out, operator) words are
+    deliberately absent. }
+  ReservedWords: array[0..53] of string = (
+    'do', 'if', 'in', 'of', 'or', 'to', 'and', 'asm', 'div', 'end', 'for',
+    'mod', 'nil', 'not', 'set', 'shl', 'shr', 'var', 'xor', 'case', 'else',
+    'file', 'goto', 'then', 'type', 'unit', 'uses', 'with', 'array', 'begin',
+    'const', 'label', 'until', 'while', 'downto', 'object', 'packed',
+    'record', 'repeat', 'string', 'exports', 'library', 'program',
+    'function', 'bitpacked', 'inherited', 'interface', 'otherwise',
+    'procedure', 'threadvar', 'destructor', 'constructor', 'implementation',
+    'resourcestring');
+var
+  WordIndex: Integer;
+begin
+  for WordIndex := Low(ReservedWords) to High(ReservedWords) do
+    if SameText(AName, ReservedWords[WordIndex]) then Exit(True);
+  Result := False;
 end;
 
 function IsKeyword(const AValue: string): Boolean;
@@ -153,12 +197,17 @@ begin
     [Prefix, ALine, AColumn, AMessage]);
 end;
 
-function TokenizePascal(const ASource, ASourceName: string;
-  const AStrictStrings: Boolean): TLWPTPascalTokenArray;
+type
+  TLWPTTokenSelection = (tsAllTokens, tsReferences, tsUsesFragment);
+
+function ScanPascal(const ASource, ASourceName: string;
+  const AStrictStrings, AStopAtSemicolon: Boolean;
+  const ASelection: TLWPTTokenSelection): TLWPTPascalTokenArray;
 var
   Column, Index, Line, StartColumn, StartIndex, StartLine, TokenCapacity,
     TokenCount: Integer;
-  NestedComments: Boolean;
+  NestedComments, InUses: Boolean;
+  ConditionalDepth: Integer;
 
   procedure Advance;
   begin
@@ -187,6 +236,8 @@ var
   procedure AddToken(const AKind: TLWPTPascalTokenKind;
     const ANormalize: Boolean = True; const AStripEscape: Boolean = False);
   begin
+    if (ASelection <> tsAllTokens) and not InUses and (AKind <> ptDirective)
+      and not ((AKind = ptString) and (StartLine <> Line)) then Exit;
     if TokenCount = TokenCapacity then
     begin
       if TokenCapacity = 0 then TokenCapacity := 64
@@ -204,6 +255,18 @@ var
     Result[TokenCount].Length := Index - StartIndex;
     Result[TokenCount].Line := StartLine;
     Result[TokenCount].Column := StartColumn;
+    if ASelection <> tsAllTokens then
+    begin
+      { Only an unconditional semicolon closes every possible uses arm.
+        Keep the whole conditional for the reader to interpret. }
+      if AKind = ptDirective then
+      begin
+        Inc(ConditionalDepth, PascalConditionalDirectiveDelta(Result[TokenCount]));
+        if ConditionalDepth < 0 then ConditionalDepth := 0;
+      end
+      else if (ConditionalDepth = 0) and (AKind = ptSymbol)
+        and (ASource[StartIndex] = ';') then InUses := False;
+    end;
     Inc(TokenCount);
   end;
 
@@ -421,6 +484,8 @@ begin
   TokenCapacity := 0;
   TokenCount := 0;
   NestedComments := True;
+  ConditionalDepth := 0;
+  InUses := ASelection = tsUsesFragment;
   Index := 1;
   Line := 1;
   Column := 1;
@@ -478,6 +543,15 @@ begin
       if ASource[Index] = '&' then Advance;
       while (Index <= Length(ASource))
         and IsIdentifierPart(ASource[Index]) do Advance;
+      { Avoid allocating and classifying identifiers in routine bodies. }
+      if (ASelection <> tsAllTokens) and not InUses then
+      begin
+        if (Index - StartIndex <> 4) or not (ASource[StartIndex] in ['u', 'U'])
+           or not (ASource[StartIndex + 1] in ['s', 'S'])
+           or not (ASource[StartIndex + 2] in ['e', 'E'])
+           or not (ASource[StartIndex + 3] in ['s', 'S']) then Continue;
+        InUses := True;
+      end;
       Value := LowerCase(Copy(ASource, StartIndex, Index - StartIndex));
       if Value[1] = '&' then
         AddToken(ptIdentifier, True, True)
@@ -488,8 +562,23 @@ begin
       Continue;
     end;
     ScanSymbol;
+    if AStopAtSemicolon and (Result[TokenCount - 1].Text = ';') then Break;
   end;
   SetLength(Result, TokenCount);
+end;
+
+function TokenizePascal(const ASource, ASourceName: string;
+  const AStrictStrings, AStopAtSemicolon: Boolean): TLWPTPascalTokenArray;
+begin
+  Result := ScanPascal(ASource, ASourceName, AStrictStrings, AStopAtSemicolon, tsAllTokens);
+end;
+
+function TokenizeReferences(const ASource, ASourceName: string;
+  const AInUses: Boolean): TLWPTPascalTokenArray;
+const
+  Selection: array[Boolean] of TLWPTTokenSelection = (tsReferences, tsUsesFragment);
+begin
+  Result := ScanPascal(ASource, ASourceName, False, False, Selection[AInUses]);
 end;
 
 type
@@ -665,31 +754,78 @@ begin
     Result := PascalConditionalDirectiveDelta(FDocument.Tokens[AIndex]);
 end;
 
+function ReadDirective(const AToken: TLWPTPascalToken;
+  out AFollowing: Char; out APosition: Integer): string;
+var
+  Directive: string;
+begin
+  Result := '';
+  AFollowing := #0;
+  if AToken.Kind <> ptDirective then Exit;
+  Directive := LowerCase(AToken.Text);
+  if Copy(Directive, 1, 2) = '{$' then APosition := 3
+  else if Copy(Directive, 1, 3) = '(*$' then APosition := 4
+  else Exit;
+  while (APosition <= Length(Directive)) and (Directive[APosition] <= ' ') do
+    Inc(APosition);
+  while (APosition <= Length(Directive)) and (Directive[APosition] in ['a'..'z']) do
+  begin
+    Result := Result + Directive[APosition];
+    Inc(APosition);
+  end;
+  if APosition <= Length(Directive) then AFollowing := Directive[APosition];
+end;
+
+function PascalDirectiveWord(const AToken: TLWPTPascalToken;
+  out AFollowing: Char): string;
+var
+  Position: Integer;
+begin
+  Result := ReadDirective(AToken, AFollowing, Position);
+end;
+
+function IsInclude(const AName: string; const AFollowing: Char): Boolean;
+begin
+  Result := (AName = 'include') or ((AName = 'i') and not (AFollowing in ['+', '-']));
+end;
+
+function ConditionalDelta(const AName: string): Integer;
+begin
+  if (AName = 'if') or (AName = 'ifdef')
+    or (AName = 'ifndef') or (AName = 'ifopt') then Exit(1);
+  if (AName = 'endif') or (AName = 'ifend') then Exit(-1);
+  Result := 0;
+end;
+
+function ParsePascalDirective(const AToken: TLWPTPascalToken): TLWPTPascalDirective;
+var
+  Position, Last: Integer;
+begin
+  Result := Default(TLWPTPascalDirective);
+  Result.Name := ReadDirective(AToken, Result.Following, Position);
+  if Result.Name = '' then Exit;
+  Last := Length(AToken.Text) - 1;
+  if AToken.Text[1] = '(' then Dec(Last);
+  Result.Operand := Trim(Copy(AToken.Text, Position, Last - Position + 1));
+  Result.IsInclude := IsInclude(Result.Name, Result.Following);
+  Result.ConditionalDelta := ConditionalDelta(Result.Name);
+end;
+
+function PascalIncludeDirective(const AToken: TLWPTPascalToken): Boolean;
+var
+  Word: string;
+  Following: Char;
+begin
+  Word := PascalDirectiveWord(AToken, Following);
+  Result := IsInclude(Word, Following);
+end;
+
 function PascalConditionalDirectiveDelta(const AToken: TLWPTPascalToken):
   Integer;
 var
-  DirectiveText, DirectiveWord: string;
-  WordEnd: Integer;
+  Following: Char;
 begin
-  Result := 0;
-  if AToken.Kind <> ptDirective then Exit;
-  DirectiveText := LowerCase(Trim(AToken.Text));
-  if Copy(DirectiveText, 1, 2) = '{$' then
-    DirectiveText := Copy(DirectiveText, 3, Length(DirectiveText) - 3)
-  else if Copy(DirectiveText, 1, 3) = '(*$' then
-    DirectiveText := Copy(DirectiveText, 4, Length(DirectiveText) - 5)
-  else
-    Exit;
-  DirectiveText := Trim(DirectiveText);
-  WordEnd := 1;
-  while (WordEnd <= Length(DirectiveText))
-    and not (DirectiveText[WordEnd] in [' ', #9]) do Inc(WordEnd);
-  DirectiveWord := Copy(DirectiveText, 1, WordEnd - 1);
-  if (DirectiveWord = 'if') or (DirectiveWord = 'ifdef')
-    or (DirectiveWord = 'ifndef') or (DirectiveWord = 'ifopt') then
-    Result := 1
-  else if (DirectiveWord = 'endif') or (DirectiveWord = 'ifend') then
-    Result := -1;
+  Result := ConditionalDelta(PascalDirectiveWord(AToken, Following));
 end;
 
 function TLWPTPascalStructureParser.ExtendConditionalBody(

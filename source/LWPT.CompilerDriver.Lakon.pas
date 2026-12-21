@@ -27,8 +27,10 @@ type
   public
     constructor Create(const AExecutableName: string = '';
       const AVersionConstraint: string = '*');
+    function ConfigurationUnits: TLWPTConfigurationUnits; override;
     function CompilerID: string; override;
     function VersionConstraint: string; override;
+    function ConfiguredTarget: TLWPTTarget; override;
     function DefaultTarget: TLWPTTarget; override;
     function ProbeCapabilities(const ATarget: TLWPTTarget;
       const ARefresh: Boolean = False): TLWPTCompilerCapabilities; override;
@@ -161,6 +163,11 @@ begin
   FVersionConstraint := AVersionConstraint;
 end;
 
+function TLWPTLakonCompilerDriver.ConfigurationUnits: TLWPTConfigurationUnits;
+begin
+  Result := cuLast;
+end;
+
 function TLWPTLakonCompilerDriver.CompilerID: string;
 begin
   Result := LAKON_COMPILER_ID;
@@ -225,6 +232,11 @@ begin
 end;
 
 function TLWPTLakonCompilerDriver.DefaultTarget: TLWPTTarget;
+begin
+  Result := ConfiguredTarget;
+end;
+
+function TLWPTLakonCompilerDriver.ConfiguredTarget: TLWPTTarget;
 begin
   Result := Default(TLWPTTarget);
   Result.OS := LAKON_TARGET_OS;

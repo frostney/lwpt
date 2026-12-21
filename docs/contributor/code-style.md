@@ -7,7 +7,7 @@ Naming, file layout, formatter rules, manifest scope with protected toolkit stat
 - **Identifiers are PascalCase, no underscores, no abbreviations.** Industry-standard acronyms (HTTP, JSON, UUID, **LWPT**) stay as-is. Type prefix `T`, exception `E`, interface `I`, private field `F`, parameter `A` (when ≥ 2 letters).
 - **The project name lives in two constants.** `PROGRAM_NAME = 'lwpt'` (lowercase Unix convention; derives filenames and shell commands) and `PROJECT_NAME = 'LWPT'` (uppercase acronym in prose). See [ADR-0001](../adr/0001-program-name-as-constant.md). Never hardcode either spelling.
 - **LWPT-internal units use the dotted `LWPT.<Subsys>.pas` form.** Workspace packages under `packages/<name>/source/` follow their own naming and public-surface contracts (see [`packages.md`](./packages.md)). The root formats workspace packages through its own `[format].include` globs and leaves one out through its own `[format].exclude`.
-- **`lwpt format` is the canonical formatter.** No-flag invocation rewrites in place and is used by pre-commit; `--check` is the non-mutating CI form. Rules are encoded in the Pascal source of `LWPT.Formatter`, not in a config file.
+- **`lwpt format` is the canonical formatter.** No-flag invocation rewrites in place and is used by pre-commit; `--check` is the non-mutating CI form. `LWPT.Formatter` implements the rules and the manifest controls [uses sorting](#uses-clauses).
 - **Formatter scope is manifest-declared with one safety boundary**: `[package].units` + `[format].include`, root `.lwpt/**` excluded unless explicitly included, then `[format].exclude`. Globs are supported; recursion is explicit via `**`. See [ADR-0007](../adr/0007-formatter-scope-manifest-declared.md) and [ADR-0028](../adr/0028-default-toolkit-state-format-exclusion.md). Root LWPT's `[format].include` covers `tests/integration/`, `tests/support/`, `tests/e2e/`, and every workspace package (`packages/**/*.{pas,inc}`) so the canonical style applies across the monorepo. `lwpt format` loads only the manifest it is invoked on, so run inside a package it uses that package's manifest, and the root leaves a package out through its own `[format].exclude`.
 - **Line endings: LF everywhere, trailing whitespace stripped.** The two scope additions from Q8; both are zero-controversy.
 
@@ -52,20 +52,47 @@ The reasoning is in [ADR-0001](../adr/0001-program-name-as-constant.md).
 
 ## Uses clauses
 
-- **One unit per line.** Alphabetised within groups. Blank line between groups.
-- **Group order:**
-  1. System / RTL units (`SysUtils`, `Classes`, `zstream`, `Process`).
-  2. Third-party / non-prefixed project units (`CLI.Options`, `HTTPClient`, `Semver`).
-  3. Namespaced project units (`LWPT.Core`, `LWPT.Manifest`, `LWPT.Formatter`, `CLI.Subcommands`, `CLI.Prompts`).
-  4. Relative-path units (rare in LWPT; reserve for future submodules).
+Pascal uses unit order to decide which initializer runs first and which
+declaration wins. If two units export `DeleteFile`, placing one last can
+change a call even when the program still compiles. Qualify shadow-prone
+names such as `SysUtils.DeleteFile`. Check runtime behavior after changing
+order. A comment or compiler directive inside a clause pins the whole clause.
 
-`lwpt format` enforces all of this. Example after formatting:
+`lwpt format` and `lwpt format --check` preserve the order and grouping of
+`uses` clauses by default. Choose a policy in `[format]`.
+
+| Desired result | `group-uses` | `sort-uses` |
+| --- | --- | --- |
+| Keep grouping and order | omit both | omit both |
+| Group and alphabetise within groups | `true` | omit or `true` |
+| Group and keep author order within each group | `true` | `false` |
+| Alphabetise without grouping | `false` | `true` |
+
+When you specify only one setting the other takes the same value.
+`sort-uses = true` on its own therefore still groups and sorts. Grouping
+alone can also change behavior.
+
+Grouping puts each unit on a separate line and separates nonempty groups
+with one blank line. The [origin rules](../adr/0066-uses-origins.md) use
+the complete manifest even when you format a single file.
+
+1. System and platform units such as `System`, `cthreads` and `BaseUnix`.
+2. Other libraries shipped with the host compiler, including `SysUtils`,
+   `Classes` and `Generics.Collections`.
+3. Workspace and installed packages, plus unknown units.
+4. The project's own units from `[package].units`.
+
+For consistent CI output, install the same FPC version, target and packages.
+Without compiler metadata, unfamiliar units fall into group 3. A project's
+namespace or a common prefix has no special meaning.
 
 ```pascal
 uses
+  cthreads,
+
   Classes,
-  SysUtils,
   Process,
+  SysUtils,
 
   CLI.Options,
   CLI.Subcommands,
@@ -97,12 +124,16 @@ and stay unqualified.
 
 ## Formatter contract
 
-`lwpt format` enforces the rules above plus:
+The formatter applies the following rules.
 
-- Trailing whitespace stripped.
-- Line endings normalised to LF.
-- Uses-clause grouped, alphabetised within groups, blank line between groups.
-- Identifier casing for declared types (auto-cased to declared form).
+- Capitalise the first letter of eligible routine names and matching
+  unqualified identifiers. Leave external declarations out of the name map.
+- Prefix eligible parameters with `A` under the scoping rules below.
+- Remove stray spaces before `;`, `)` and `,` except after tabs, `(` and `,`.
+- Apply the chosen [unit ordering policy](#uses-clauses) to eligible clauses.
+
+Use LF and remove trailing whitespace when editing. The formatter does
+not enforce either preference on an otherwise unchanged file.
 
 **Comments, compiler directives, and string literals are never rewritten.** Every pass reads the file through the same mode-aware tokenizer as `lwpt health` and `lwpt duplication`, and rewrites whole code tokens only. Prose inside `{ … }`, `(* … *)`, or `//` that happens to begin with `function`, `procedure`, or `uses` is left alone, and a rename never touches a comment, directive, or string that mentions the old name. Comment nesting follows the file's own `{$mode}` and `{$modeswitch nestedcomments}` directives; with neither, comments nest as in FPC's default mode. A mode chosen only on the command line or in an include file is not seen, and a mode directive counts wherever it appears, even inside a conditional branch the build does not take. A file that is not lexically valid (an unterminated comment, or a string whose closing quote is not on its line) is left untouched. The formatter applies that string rule even inside a conditional branch the build does not take, where FPC tolerates such text. `lwpt health` and `lwpt duplication` keep reading those strings on to their closing quote. `lwpt format` names it and the reason. `lwpt format --check` counts it as a file it could not check and exits non-zero, because it cannot vouch for the file's formatting. An InstantFPC script's leading `#!` line is skipped.
 
@@ -131,7 +162,13 @@ Two known limits err on the side of leaving a parameter as it is:
 
 Parameter renaming is heuristic and token-based; a move to syntax-tree-based renaming is tracked separately.
 
-**A uses clause that carries a compiler directive or a comment is left exactly as written.** Reordering across `{$IFDEF}` would change which units a build sees, and a comment inside a uses clause exists to pin a position — see the `cthreads, { must come first so TThread has a driver }` clauses in the test programs. The formatter therefore treats any clause containing `{$…}`, `//`, `{ … }`, or `(* … *)` as author-owned and emits it verbatim; grouping and alphabetisation are on you in those clauses. A clause that no semicolon closes before the next declaration or the end of the file, or that has more code after its semicolon on the same line, is also emitted as written, as is one whose unit entry spans lines. Entries are split at comma tokens, so a comma inside an `in 'path'` string stays in its entry. Sorting can change which unit a name resolves to when two units declare it; such a clause needs a comment to pin its order. Everything else the formatter does (trailing whitespace, line endings, identifier casing) still applies to the rest of the file.
+**The ordering pass skips annotated or incomplete clauses.** Keep a comment
+beside order-sensitive entries such as `cthreads`. A directive or a comment
+inside the clause prevents grouping and sorting. The pass also skips an
+unterminated clause, one followed by code on the same line, and one whose
+entry spans lines. A comma inside an `in 'path'` string stays part of its
+entry. The separate spacing pass can still remove a space before a comma
+or semicolon.
 
 What the formatter does *not* do (today):
 
@@ -148,6 +185,33 @@ What the formatter does *not* do (today):
 
 `--check` is the form CI uses; pre-commit runs the rewriting form and stages
 the formatter's fixes.
+
+### Format part of a project
+
+From the project root, name one or more files, directories or quoted patterns.
+
+```sh
+lwpt format source/Parser.pas
+lwpt format --check src/ 'tests/**/Test?.pas'
+lwpt run format 'src/*.pas' --check
+```
+
+First LWPT resolves the full scope below. Each selector must match at least
+one file in that scope. Directories include eligible descendants at any depth.
+A directory selector does not make a non-recursive unit root recursive.
+Use `*` and `?` within a path segment and `**` for any number of directories.
+Matching is case-sensitive. On Unix an existing name with a literal backslash
+takes precedence over treating it as a separator. Overlapping selectors visit
+each file once in the usual order. With no selectors the formatter visits the
+entire scope.
+
+An empty selector, an absolute path, a `..` segment, a symbolic or hard link or a
+selector with no eligible matches stops the command before any rewrite.
+On Windows a command line that loses characters in the local code page
+also fails before selection. This keeps a replacement `?` from becoming a
+wildcard. Exclusions and protected directories cover aliases of the same
+filesystem object. Check mode reports only the selected files and leaves
+them unchanged.
 
 ### Scope: include + exclude
 
@@ -184,7 +248,11 @@ exclude = [
 | `?` | single non-`/` character |
 | literal anything else | itself |
 
-Plain dir names are shorthand for `<dir>/*.{pas,inc,dpr,lpr}` — **top-level only**. Recursion requires explicit `**`. `tests`, `tests/`, and `tests/*.{pas,inc,dpr,lpr}` all mean the same thing for the formatter (top-level `tests/` formattable files).
+In `[format].include` and `[format].exclude`, directory names are
+**top-level only**. For example, `tests` and `tests/` each mean the
+formattable files directly in `tests/`. Use `tests/**` to add descendants.
+A [command-line directory selector](#format-part-of-a-project) can then
+select those descendants recursively.
 
 #### Behavior matrix
 

@@ -113,6 +113,11 @@ jobs:
           except (OSError, json.JSONDecodeError) as error:
               raise SystemExit(f'lwpt outdated did not emit valid JSON: {error}')
 
+          if not isinstance(data, dict):
+              raise SystemExit('lwpt outdated JSON must be an object')
+          if (data.get('schema') != 'lwpt.outdated'
+                  or type(data.get('version')) is not int or data['version'] != 1):
+              raise SystemExit('unsupported lwpt outdated JSON schema or version')
           packages = data.get('packages')
           if not isinstance(packages, list):
               raise SystemExit('lwpt outdated JSON has no packages array')
@@ -239,7 +244,7 @@ jobs:
               'These git-host dependencies have a newer advertised tag than the lockfile.',
               'Constraints were rewritten only when the latest tag is outside the authored',
               '`^` / `~` / exact spec. `lwpt update` then ran the install transaction so',
-              '`lwpt.lock`, `lwpt.cfg`, and committed dependency state stay consistent.',
+              '`lwpt.lock`, the compiler response file and installed packages stay consistent.',
               '',
               '| Package | Constraint | Locked | Latest | Status |',
               '| --- | --- | --- | --- | --- |',
@@ -297,6 +302,12 @@ jobs:
           )
           PY
 
+      - name: Select Python with TOML 1.1 support
+        if: steps.scan.outputs.pending != '0'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.15.3'
+
       - name: Open or update pull request
         if: steps.scan.outputs.pending != '0'
         working-directory: ${{ inputs.working-directory || '.' }}
@@ -315,13 +326,57 @@ jobs:
           git check-ref-format "refs/heads/$BRANCH_NAME"
 
           git checkout -B "$BRANCH_NAME"
-          git add -A -- lwpt.toml
-          for path in lwpt.lock lwpt.cfg .lwpt/modules .lwpt/archives; do
-            tracked_path=$(git ls-files -- "$path")
-            if [ -e "$path" ] || [ -n "$tracked_path" ]; then
-              git add -A -- "$path"
-            fi
-          done
+          python3 - <<'PY'
+          import os
+          import re
+          import subprocess
+          import tempfile
+          import tomllib
+          from pathlib import Path
+
+          with open('lwpt.toml', 'rb') as manifest:
+              settings = tomllib.load(manifest).get('lwpt', {})
+
+          def generated(name, default):
+              path = Path(settings.get(name) or default)
+              if (not path.parts or path.parts[0] == '~' or path.is_absolute() or '..' in path.parts
+                      or '.git' in path.parts or path == Path('.lwpt')
+                      or path.resolve() != Path.cwd() / path):
+                  raise SystemExit(f'Expected a project-relative {name} without links')
+              return path
+
+          def git(*args):
+              return subprocess.check_output(['git', '--literal-pathspecs', *args])
+
+          config = generated('cfg-file', 'lwpt.cfg')
+          paths = ['lwpt.toml', 'lwpt.lock', config]
+          for key, default in [('modules-dir', '.lwpt/modules'),
+                               ('archives-dir', '.lwpt/archives')]:
+              path = generated(key, default)
+              if path.is_dir() or git('ls-files', '--', path):
+                  paths.append(path)
+          for line in config.read_text(encoding='utf-8').splitlines():
+              if line.startswith('-Fu.lwpt/variants/'):
+                  if not re.fullmatch(r'-Fu\.lwpt/variants/[0-9a-f]{24}', line):
+                      raise SystemExit('Unrecognized LWPT variant generation')
+                  paths.append(Path(line[3:]))
+          git('add', '-A', '--', *paths)
+
+          # Verify exactly what a fresh checkout will contain, including a
+          # consumer nested inside a larger repository. Ignore the runner cache.
+          root = git('rev-parse', '--show-toplevel').decode().rstrip('\n')
+          project = Path.cwd().relative_to(root)
+          with tempfile.TemporaryDirectory() as tmp:
+              tree = Path(tmp) / 'tree'
+              git('-C', root, 'checkout-index', '--all', f'--prefix={tree}/')
+              home = Path(tmp) / 'home'
+              home.mkdir()
+              env = dict(os.environ, HOME=str(home), LWPT_CACHE_DIR=str(Path(tmp) / 'cache'))
+              env.pop('GH_TOKEN', None)
+              env.pop('GITHUB_TOKEN', None)
+              subprocess.run([os.environ['LWPT_BIN'], 'install', '--frozen'],
+                             cwd=tree / project, check=True, env=env)
+          PY
           if git diff --cached --quiet; then
             echo "Update ran but produced no file changes."
             exit 0

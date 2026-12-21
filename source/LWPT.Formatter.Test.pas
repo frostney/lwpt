@@ -17,6 +17,7 @@ uses
   LWPT.Command.Format,
   LWPT.Core,
   LWPT.Formatter,
+  LWPT.SourceSelection,
   TestingPascalLibrary,
   Tests.ProcessSupport,
   Tests.Scratch;
@@ -60,7 +61,7 @@ type
     procedure TestDirectiveClauseStaysVerbatim;
     procedure TestCommentedClauseIsIdempotent;
     procedure TestCheckAgreesWithRewrite;
-    procedure TestUncommentedClauseIsStillSorted;
+    procedure TestUncommentedClauseSortsOnlyOnRequest;
   end;
 
   { Issue #301: prose inside a comment whose line began with `function`
@@ -163,6 +164,7 @@ type
     procedure TestExplicitDotSegmentReachesHiddenDir;
     procedure TestExplicitDotFileGlobReachesHiddenDir;
     procedure TestWildcardSegmentsStillSkipHiddenDirs;
+    procedure TestNativeSelectorBytes;
   end;
 
   { Toolkit state is excluded by default even when a [package].units
@@ -181,6 +183,7 @@ type
   public
     procedure SetupTests; override;
     procedure TestSeededToolkitStateIsExcludedByDefault;
+    procedure TestNativeSelectorDirectory;
     procedure TestExplicitIncludeOverridesDefaultExclusion;
     procedure TestExplicitExcludeStillWinsOverInclude;
     procedure TestExplicitIncludeMatchIsCaseSensitive;
@@ -242,11 +245,12 @@ begin
   end;
 end;
 
-function FormatAndRead(const ASuffix, ASource: string): string;
-var Path: string;
+function FormatAndRead(const ASuffix, ASource: string;
+  const ASortUses: Boolean = False): string;
+var Path, SkipReason: string;
 begin
   Path := WriteTempPas(ASuffix, ASource);
-  FormatFile(Path, rmFormat);
+  FormatFile(Path, rmFormat, SkipReason, ASortUses);
   Result := ReadFile(Path);
 end;
 
@@ -301,17 +305,17 @@ end;
    requires a unit's file to carry. ADefine selects a conditional branch
    for one more compile of the result. *)
 procedure ExpectFormats(const AName, AInput, AExpected: string;
-  const ADefine: string = '');
+  const ADefine: string = ''; const ASortUses: Boolean = False);
 var
-  Path, Original, Formatted: string;
+  Path, Original, Formatted, SkipReason: string;
 begin
   Path := WriteTempPas(AName, AInput);
   Original := ReadFile(Path);
   Expect<Boolean>(CompilesWithFPC(Path)).ToBe(True);
-  FormatFile(Path, rmFormat);
+  FormatFile(Path, rmFormat, SkipReason, ASortUses);
   Formatted := ReadFile(Path);
   Expect<string>(Formatted).ToBe(AExpected);
-  FormatFile(Path, rmFormat);
+  FormatFile(Path, rmFormat, SkipReason, ASortUses);
   Expect<string>(ReadFile(Path)).ToBe(Formatted);
   { An unchanged file was already proven to compile above. }
   if Formatted <> Original then
@@ -703,11 +707,11 @@ const
 function FormatLeavesFileUnchanged(const ASuffix, ASource: string;
   out AAfter: string): Boolean;
 var
-  Path, Before: string;
+  Path, Before, SkipReason: string;
 begin
   Path   := WriteTempPas(ASuffix, ASource);
   Before := ReadFile(Path);
-  FormatFile(Path, rmFormat);
+  FormatFile(Path, rmFormat, SkipReason, True);
   AAfter := ReadFile(Path);
   Result := AAfter = Before;
 end;
@@ -775,35 +779,37 @@ end;
 
 procedure TFormatUsesComments.TestCommentedClauseIsIdempotent;
 var
-  Path, FirstPass, SecondPass: string;
+  Path, FirstPass, SecondPass, SkipReason: string;
 begin
   Path := WriteTempPas('uses-comment-idempotence', USES_LINE_COMMENT);
 
-  FormatFile(Path, rmFormat);
+  FormatFile(Path, rmFormat, SkipReason, True);
   FirstPass := ReadFile(Path);
-  FormatFile(Path, rmFormat);
+  FormatFile(Path, rmFormat, SkipReason, True);
   SecondPass := ReadFile(Path);
 
   Expect<string>(SecondPass).ToBe(FirstPass);
 end;
 
 procedure TFormatUsesComments.TestCheckAgreesWithRewrite;
-var Path: string;
+var Path, SkipReason: string;
 begin
   { The correctness contract behind --check: it must not claim a change
     the rewrite would not make. Pre-fix, check reported True ("needs
     formatting") and the rewrite it stood for destroyed the file. }
   Path := WriteTempPas('uses-comment-check', USES_LINE_COMMENT);
-  Expect<Boolean>(FormatFile(Path, rmCheck)).ToBe(False);
-  Expect<Boolean>(FormatFile(Path, rmFormat)).ToBe(False);
+  Expect<Boolean>(FormatFile(Path, rmCheck, SkipReason, True)).ToBe(False);
+  Expect<Boolean>(FormatFile(Path, rmFormat, SkipReason, True)).ToBe(False);
 end;
 
-procedure TFormatUsesComments.TestUncommentedClauseIsStillSorted;
-var Formatted: string;
+procedure TFormatUsesComments.TestUncommentedClauseSortsOnlyOnRequest;
+var Formatted, Path: string;
 begin
-  { The passthrough must stay scoped to commented clauses — an ordinary
-    clause is still regrouped and alphabetised. }
-  Formatted := FormatAndRead('uses-uncommented', USES_UNCOMMENTED);
+  Path := WriteTempPas('uses-default', USES_UNCOMMENTED);
+  Formatted := ReadFile(Path);
+  FormatFile(Path, rmFormat);
+  Expect<string>(ReadFile(Path)).ToBe(Formatted);
+  Formatted := FormatAndRead('uses-uncommented', USES_UNCOMMENTED, True);
   Expect<Boolean>(Contains(Formatted,
     'uses' + LineEnding + '  Classes,' + LineEnding + '  SysUtils;'))
     .ToBe(True);
@@ -812,16 +818,16 @@ end;
 procedure TFormatUsesComments.TestMarkersInsideStringLiteralsAreNotComments;
 var Formatted: string;
 begin
-  Formatted := FormatAndRead('uses-markers-in-string', USES_MARKERS_IN_STRING);
+  Formatted := FormatAndRead('uses-markers-in-string', USES_MARKERS_IN_STRING, True);
 
-  { Grouped and alphabetised — proof the clause was NOT diverted to the
-    verbatim path by the `{` and `//` inside the two path literals. }
+  { Without a project origin map this is a flat sort. Markers inside
+    quoted paths do not turn the clause into a comment. }
   Expect<Boolean>(Contains(Formatted,
-    'uses' + LineEnding + '  Classes,' + LineEnding + '  SysUtils,'))
-    .ToBe(True);
-  Expect<Boolean>(Contains(Formatted,
+    'uses' + LineEnding +
     '  Braced in ''gen/a{0}.pas'',' + LineEnding +
-    '  Slashed in ''gen//legacy.pas'';')).ToBe(True);
+    '  Classes,' + LineEnding +
+    '  Slashed in ''gen//legacy.pas'',' + LineEnding +
+    '  SysUtils;')).ToBe(True);
 end;
 
 procedure TFormatUsesComments.TestBlockCommentOpenPastTheTerminatorScan;
@@ -860,8 +866,8 @@ begin
     TestCommentedClauseIsIdempotent);
   Test('--check agrees with the rewrite on a commented clause',
     TestCheckAgreesWithRewrite);
-  Test('uncommented clause is still grouped and alphabetised',
-    TestUncommentedClauseIsStillSorted);
+  Test('uncommented clause is grouped and alphabetised only on request',
+    TestUncommentedClauseSortsOnlyOnRequest);
 end;
 
 { ───────── TFormatCommentsAndStrings ───────── }
@@ -934,9 +940,10 @@ begin
   end;
 end;
 
-procedure ExpectUnchanged(const AName, AInput: string);
+procedure ExpectUnchanged(const AName, AInput: string;
+  const ASortUses: Boolean = False);
 begin
-  ExpectFormats(AName, AInput, Normalized(AInput));
+  ExpectFormats(AName, AInput, Normalized(AInput), '', ASortUses);
 end;
 
 procedure TFormatCommentsAndStrings.TestIssueProbeIsUnchanged;
@@ -1264,11 +1271,10 @@ begin
     'program CommaPath;',
     'uses',
     '  Classes,',
-    '  SysUtils,',
-    '',
-    '  CommaUnit in ''' + UnitPath + ''';',
+    '  CommaUnit in ''' + UnitPath + ''',',
+    '  SysUtils;',
     'begin',
-    'end.']));
+    'end.']), '', True);
 end;
 
 procedure TFormatCommentsAndStrings.TestShebangScriptIsStillFormatted;
@@ -1313,7 +1319,7 @@ begin
     '(* Callers pick their own order:',
     '  uses C, B; would be a clause if this were code. *)',
     'implementation',
-    'end.']));
+    'end.']), True);
 end;
 
 procedure TFormatCommentsAndStrings.TestParenStarProseKeepsItsSpacing;
@@ -3249,8 +3255,58 @@ begin
   end;
 end;
 
+procedure TFormatScopeExpansion.TestNativeSelectorBytes;
+var
+  Files, Selectors: TStringList;
+  Root, Path, Name: string;
+  {$IFDEF MSWINDOWS}
+  OriginalPage: TSystemCodePage;
+  Native: RawByteString;
+  {$ENDIF}
+begin
+  Root := ExpandFileName(ScopeFixture);
+  Files := TStringList.Create;
+  Selectors := TStringList.Create;
+  {$IFDEF MSWINDOWS}
+  OriginalPage := DefaultSystemCodePage;
+  {$ENDIF}
+  try
+    {$IFDEF MSWINDOWS}
+    { U+8868 has a trailing backslash byte in code page 932. }
+    SetMultiByteConversionCodePage(932);
+    Native := 'XXdata.pas';
+    Native[1] := #$95;
+    Native[2] := #$5C;
+    SetCodePage(Native, 932, False);
+    Name := Native;
+    Expect<Integer>(Ord(UnicodeString(Name)[1])).ToBe($8868);
+    {$ELSE}
+    Name := #$E8#$A1#$A8'data.pas';
+    {$ENDIF}
+    Path := IncludeTrailingPathDelimiter(Root) + Name;
+    OpenProtectedFileStream(Path, fmCreate).Free;
+    try
+      Files.Add(IncludeTrailingPathDelimiter(Root) + 'top.pas');
+      Files.Add(Path);
+      Selectors.Add(Name);
+      NarrowSourceFiles('format', Root, Selectors, Files);
+      Expect<Integer>(Files.Count).ToBe(1);
+      Expect<string>(Files[0]).ToBe(Path);
+    finally
+      LongPathDeleteFile(Path);
+    end;
+  finally
+    {$IFDEF MSWINDOWS}
+    SetMultiByteConversionCodePage(OriginalPage);
+    {$ENDIF}
+    Selectors.Free;
+    Files.Free;
+  end;
+end;
+
 procedure TFormatScopeExpansion.SetupTests;
 begin
+  Test('native multi-byte selectors retain their full name', TestNativeSelectorBytes);
   Test('plain dir shorthand: tests → tests/*.{pas,inc,dpr,lpr}, no recursion',
     TestPlainDirShorthandIncludesFormattableExts);
   Test('trailing slash equivalent to plain dir',
@@ -3290,6 +3346,7 @@ const
     + '  SysUtils,'#10
     + '  Classes;'#10#10
     + 'implementation'#10#10
+    + 'procedure lowerCaseName; begin end;'#10
     + 'end.'#10;
   ALREADY_FORMATTED =
     'unit Good;'#10#10
@@ -3387,6 +3444,61 @@ begin
   SetCurrentDir(FOrigDir);
 end;
 
+procedure TLWPTFormatToolkitStateDefault.TestNativeSelectorDirectory;
+var
+  Selectors: TStringList;
+  Child, Sibling, Original: string;
+  {$IFDEF MSWINDOWS}
+  AnsiPage, FilePage, RTLPage: TSystemCodePage;
+  {$ENDIF}
+begin
+  Selectors := TStringList.Create;
+  {$IFDEF MSWINDOWS}
+  AnsiPage := DefaultSystemCodePage;
+  FilePage := DefaultFileSystemCodePage;
+  RTLPage := DefaultRTLFileSystemCodePage;
+  {$ENDIF}
+  try
+    {$IFDEF MSWINDOWS}
+    SetMultiByteConversionCodePage(CP_UTF8);
+    SetMultiByteFileSystemCodePage(CP_UTF8);
+    SetMultiByteRTLFileSystemCodePage(CP_UTF8);
+    {$ENDIF}
+    { U+8868 ends with byte $5c on CP932. Losing the directory
+      separator turns the child path into the sibling. }
+    Child := 'encoded/'#$E8#$A1#$A8'/data.pas';
+    Sibling := 'encoded/'#$E8#$A1#$A8'data.pas';
+    WriteTextFile('./encoded.toml', '[package]'#10'name = "encoded"'#10
+      + 'version = "0.0.0"'#10'[format]'#10'include = ["encoded/**"]'#10);
+    Original := ReadBinaryFile('session-source/NeedsFormat.pas');
+    WriteTextFile(Child, Original);
+    WriteTextFile(Sibling, Original);
+    Original := ReadBinaryFile(Child);
+    {$IFDEF MSWINDOWS}
+    SetMultiByteConversionCodePage(932);
+    SetMultiByteFileSystemCodePage(932);
+    SetMultiByteRTLFileSystemCodePage(932);
+    {$ENDIF}
+    Selectors.Add('encoded/*/data.pas');
+    Expect<Integer>(CmdFormat('encoded.toml', False, Selectors)).ToBe(0);
+    {$IFDEF MSWINDOWS}
+    Expect<Integer>(DefaultSystemCodePage).ToBe(932);
+    SetMultiByteConversionCodePage(CP_UTF8);
+    SetMultiByteFileSystemCodePage(CP_UTF8);
+    SetMultiByteRTLFileSystemCodePage(CP_UTF8);
+    {$ENDIF}
+    Expect<Boolean>(ReadBinaryFile(Child) <> Original).ToBe(True);
+    Expect<string>(ReadBinaryFile(Sibling)).ToBe(Original);
+  finally
+    {$IFDEF MSWINDOWS}
+    SetMultiByteRTLFileSystemCodePage(RTLPage);
+    SetMultiByteFileSystemCodePage(FilePage);
+    SetMultiByteConversionCodePage(AnsiPage);
+    {$ENDIF}
+    Selectors.Free;
+  end;
+end;
+
 procedure TLWPTFormatToolkitStateDefault.TestSeededToolkitStateIsExcludedByDefault;
 begin
   Expect<Integer>(CmdFormat('default.toml', True)).ToBe(0);
@@ -3436,6 +3548,8 @@ end;
 
 procedure TLWPTFormatToolkitStateDefault.SetupTests;
 begin
+  Test('selected children keep their full multi-byte directory name',
+    TestNativeSelectorDirectory);
   Test('units-seeded .lwpt source is excluded by default',
     TestSeededToolkitStateIsExcludedByDefault);
   Test('explicit include overrides the .lwpt default exclusion',

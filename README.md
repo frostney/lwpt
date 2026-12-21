@@ -1,38 +1,52 @@
 # LWPT — lightweight Pascal toolkit
 
 A small, dependency-light toolkit for FreePascal / Delphi projects.
-One executable, fifteen command families, driven by a single `lwpt.toml`
-manifest. Zero-install by default — `git clone && fpc @lwpt.cfg`
-builds a project without running `lwpt install` first.
+One executable reads a single `lwpt.toml` manifest. After cloning a project with committed dependencies, give FPC
+the response file and your entry point. For the [starter](docs/user/consumer-guide.md#scaffold-a-cli-with-a-native-test),
+`fpc @lwpt.cfg source/hello.pas` builds the program without an install step.
 
 ```text
-lwpt init      scaffold a new project or adopt an existing manifest   [--adopt]
+lwpt init      start a project or adopt a manifest or program         [--adopt | --from <program>]
 lwpt install   resolve + fetch dependencies, write lwpt.lock + lwpt.cfg
-lwpt add       add a dependency to lwpt.toml + install it   [--name <name>]
+lwpt add       add a dependency and install it   [--name <name>] [--dev]
+lwpt patch     edit a dependency and capture a project-owned diff   <name> [--commit]
 lwpt remove    remove dependencies from lwpt.toml + prune their modules
 lwpt outdated  compare locked git-host deps to advertised tags   [--json]
 lwpt update    bump constraints + reinstall newer git-host deps   [name ...]
 lwpt build     compile manifest build entries   [--mode dev|release] [--clean] [--jobs N]
-lwpt format    format uses-clauses + identifiers   [--check]
+lwpt build --list   inspect entries and prerequisites before setup   [--json]
+lwpt deps      trace Pascal units and includes   <entry|test|file>... [--define NAME] [--json]
+lwpt affected  explain compiler readers and suggested targets   --changed src/main.pas [--json]
+lwpt build app --run -- --port 8080    build and run one host executable
+lwpt build app --watch       rebuild the selected graph after a save
+lwpt format    format identifiers and whitespace   [--check]
+lwpt lint      run configured Pascal rules   [selector...] [--json]
 lwpt duplication report manifest-scoped Pascal token clones   [--json]
 lwpt test      discover, compile and run *.Test.pas files   [--jobs N] [--bail N]
-lwpt repair    recover project and shared-cache residue, and upgrade a v3 lockfile to v4
+lwpt test --watch            run the selection again after a save
+lwpt test --list    inspect selected test programs before setup   [--json]
+lwpt test --report <file>    save command status, jobs and failed paths as JSON
+lwpt repair    recover interrupted installs and clean up project and shared caches
 lwpt registry  run a self-hosted registry origin or verified mirror, or publish to one   <init|sync|verify|rotate-key|publish|issue-token|revoke-token|serve>
-lwpt run       invoke a user-declared run task (or alias a subcommand)
+lwpt run       list tasks and aliases, or invoke one by name
 lwpt health    report Pascal complexity and optional Git hotspots   [--json] [--hotspots]
+lwpt registry verify --full   check a restored proof and every referenced archive   --data-dir <dir>
 lwpt agents    write/verify the agent-facing command reference in AGENTS.md   [--check]
 ```
 
 ## Status
 
-LWPT is pre-1.0. The package model, install pipeline, formatter, test runner,
-duplication analysis, codebase-health report, and release flow are in place.
-The project-only release architecture check remains separate from the customer
-commands originally deferred by
-[ADR-0006](./docs/adr/0006-stack-contracts-deferred-from-v1.md). See the [consumer guide](./docs/user/consumer-guide.md) for using LWPT,
-[`AGENTS.md`](./AGENTS.md) for contributing to LWPT, and
-[`docs/adr/`](./docs/adr/) for the architectural decisions that shape
-the v1 design.
+The [1.x compatibility contract](./docs/contributor/compatibility.md)
+defines what projects and automation can rely on starting with 1.0.0.
+This branch can include changes newer than the
+[latest release](https://github.com/frostney/lwpt/releases/latest).
+Pin the same CLI locally and in CI. The [1.0 baseline](./docs/contributor/compatibility.md#starting-with-1x)
+uses the current manifest, lockfile and report formats. It provides no
+migration from 0.x.
+
+Start with the [consumer guide](./docs/user/consumer-guide.md). For work on
+LWPT itself see [AGENTS.md](./AGENTS.md) and the
+[architecture decisions](./docs/adr/).
 
 The project's durable direction and delivery gates live in
 [`VISION.md`](./VISION.md),
@@ -66,12 +80,12 @@ canonical Markdown guides and references.
 
 ## Architecture
 
-The package manager is the foundation. `install` resolves the
-dependency graph and emits `lwpt.cfg` (an FPC response fragment of
-`-Fu` search paths). Every other subcommand consumes that same cfg.
-The manifest is the single source of truth. This through-line is
-deliberate — see [`docs/adr/0002-lwpt-namespace-zero-install.md`](./docs/adr/0002-lwpt-namespace-zero-install.md)
-for the full rationale.
+The manifest describes the project. `lwpt install` resolves its dependencies
+and writes unit (`-Fu`) and include (`-Fi`) paths to `lwpt.cfg`. Plain FPC,
+`lwpt build` and `lwpt test` can use those same paths from a fresh clone.
+See [zero-install](./docs/adr/0002-lwpt-namespace-zero-install.md).
+Lint, health and duplication select sources from manifests and can run
+before installation.
 
 | File | Origin | Role |
 |------|--------|------|
@@ -102,6 +116,9 @@ adoption (full toolchain migration to `lwpt build / install / test /
 format`). Phase 2 graduates individual packages to standalone repos
 when warranted; the per-package roadmap lives in
 [`docs/contributor/packages.md`](./docs/contributor/packages.md).
+
+Use [`.lwptignore` and `lwpt install --preview`](./docs/user/consumer-guide.md#choose-the-files-a-package-installs)
+to see which files a dependency installs and why.
 
 ## On-disk layout
 
@@ -146,6 +163,10 @@ horse-no-tests = { source = "HashLoad/horse", version = "^4.0.0", exclude = ["te
 # Custom hosts via [sources.<name>] — gitea/forgejo/self-hosted/etc.
 mylib        = "gitea:team/mylib@^1.0.0"                # uses the [sources.gitea] entry below
 json         = "registry:json@^1.2.0"                   # signed registry record (ADR-0051); see [registries] below
+
+[dev-dependencies]
+# The library author needs this package for tests. Consumers can choose their own.
+testing = { source = "frostney/lwpt", version = "0.8.0", include = ["packages/testing/**"] }
 
 [sources]
 # Per-project custom prefix definitions. Each entry is an inline
@@ -236,6 +257,9 @@ prefix = "APP"   # generates APP_VERSION, APP_BUILD_DATE
 # cfg-file     = "lwpt.cfg"
 
 [format]
+# Keep authored uses order. Set sort-uses to true for grouping and sorting.
+# To group without sorting, keep false and add group-uses = true.
+sort-uses = false
 # include = additive glob list on top of [package].units;
 # exclude = glob list subtracted from the resolved set.
 # Plain dir names are top-level shorthand; recursion via ** is explicit.
@@ -244,13 +268,22 @@ include = ["tests/**/*.pas"]
 exclude = ["src/legacy/Vendored.pas"]
 ```
 
+Before enabling `group-uses` or `sort-uses`, check how [unit order affects initialization
+and name resolution](docs/contributor/code-style.md#uses-clauses).
+
 Source kinds: `skGitHost` (default `github`, with `gitlab:` / `bitbucket:` / any user-declared `[sources.<name>]` prefix), `skURL` (any `https://...`), `skLocal` (any path or `local:` prefix), `skWorkspace` (`workspace:*` or `workspace:^X.Y.Z`, naming a member discovered through `[workspaces]`), and `skRegistry` (`registry:[<alias>/]<package>`, selected from the registry snapshot named by the signed checkpoint of an origin declared in the root `[registries]` table; see [ADR-0051](./docs/adr/0051-registry-dependency-sources.md)). Version specs go through the LWPT-canonical `Semver` unit (a node-semver port adapted from GocciaScript's earlier copy) for ranges + exact matches, then fall through to literal Git tag / commit-SHA lookup. Tag listing uses git smart-HTTP `info/refs?service=git-upload-pack` — works against any git host with one URL pattern, no JSON, no auth tokens. Custom hosts (Gitea, Forgejo, self-hosted GitHub Enterprise / GitLab / Bitbucket Server) plug in via the `[sources]` table — no code change needed. See [ADR-0009](./docs/adr/0009-source-syntax-and-tag-resolution.md).
+
+## Run a built program
+
+See [build and run](docs/user/build-system.md#build-and-run) for program arguments and exit codes.
 
 ## Writing tests
 
 For a consumer dependency manifest and a runnable example, start with the
 [consumer guide](docs/user/consumer-guide.md#scaffold-a-cli-with-a-native-test).
-The workspace auto-discovery below describes LWPT’s own monorepo.
+Declare test tools under [`[dev-dependencies]`](docs/user/consumer-guide.md#choose-who-needs-a-package)
+to keep them out of a library consumer's install. The workspace example
+below describes LWPT’s own monorepo.
 
 `TestingPascalLibrary` lives in the `testing` workspace package and is
 auto-discovered via `[workspaces] include = ["packages/*"]` in the
@@ -293,18 +326,22 @@ runtime failures, terminates and reaps active children, and leaves later
 programs unstarted; zero runs the complete queue. The project default is
 configured with `[test] bail = N` and defaults to zero. Results are printed
 in source-path order, and the command exits 1 if any test or compile fails.
+Use `lwpt test --report build/results.json` to keep a [machine-readable
+result](docs/user/build-system.md#save-test-results) alongside terminal output.
 
 Every subcommand accepts a long-only `--silent` option after the command name.
-On success it suppresses progress and child output and prints only the final
+In [watch mode](docs/user/build-system.md#watch-a-project) it prints one result
+per cycle on stdout and sends retained failure diagnostics to stderr. Watch
+mode skips the final timing line. For one-shot commands, silent success
+suppresses progress and child output and prints only the final
 `lwpt <command>: completed in ...` line on stdout. The exception is a command
 whose result is a single outcome line: silent `registry publish` writes only its
 `published ...` or `already published ...` line, and silent `registry
 issue-token` only the token. On failure it replays the
 retained diagnostic and failed child output before one final failure line on
 stderr. `--silent` cannot be combined with `--verbose`; aliases such as
-`lwpt run build --silent` report the resolved `build` identity. Because silent
-mode cannot display prompts, `lwpt init --silent` additionally requires
-`--yes` or `--adopt`.
+`lwpt run build --silent` report the resolved `build` identity. See the [non-interactive initialization
+rules](docs/contributor/tooling.md#command-completion-timing) for `lwpt init --silent`.
 
 ## Notable canonical-version choices
 
@@ -353,7 +390,7 @@ story.
   [issue #29](https://github.com/frostney/lwpt/issues/29)).
 
 - [User guide](docs/user/README.md) — using LWPT in a project: the
-  consumer guide, build system, health, and registry use and deployment.
+  consumer guide, build system, [lint](./docs/user/lint.md), health, and registry use and deployment.
 - [Contributor guide](docs/contributor/README.md) — changing LWPT itself:
   architecture, quick start, tooling, code style, deployment, testing,
   packages, and CI.

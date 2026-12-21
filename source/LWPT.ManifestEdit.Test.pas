@@ -38,9 +38,7 @@ type
     procedure TestPreservesTrailingCommentPastEscapedQuote;
   end;
 
-  TLoadManifestLinesSuite = class(TTestSuite)
-  private
-    function WriteRaw(const AName, AContent: string): string;
+  TLWPTSetManifestLinesSuite = class(TTestSuite)
   public
     procedure SetupTests; override;
     procedure TestDetectsCrlfStyle;
@@ -344,34 +342,15 @@ begin
     TestPreservesTrailingCommentPastEscapedQuote);
 end;
 
-{ --- LoadManifestLines ----------------------------------------------------- }
+{ --- SetManifestLines ----------------------------------------------------- }
 
-function TLoadManifestLinesSuite.WriteRaw(const AName,
-  AContent: string): string;
-var
-  Stream: TFileStream;
-begin
-  Result := ExpandFileName('build/tests/tmp/manifestedit/' + AName);
-  ForceDirectories(ExtractFileDir(Result));
-  Stream := TFileStream.Create(Result, fmCreate);
-  try
-    if AContent <> '' then
-      Stream.WriteBuffer(AContent[1], Length(AContent));
-  finally
-    Stream.Free;
-  end;
-end;
-
-procedure TLoadManifestLinesSuite.TestDetectsCrlfStyle;
+procedure TLWPTSetManifestLinesSuite.TestDetectsCrlfStyle;
 var
   SL: TStringList;
-  Path: string;
 begin
-  Path := WriteRaw('crlf.toml',
-    '[package]'#13#10'name = "x"'#13#10);
   SL := TStringList.Create;
   try
-    LoadManifestLines(Path, SL);
+    SetManifestLines('[package]'#13#10'name = "x"'#13#10, SL);
     Expect<Boolean>(SL.TextLineBreakStyle = tlbsCRLF).ToBe(True);
     { the round-trip text carries the authored line breaks }
     Expect<Boolean>(Pos(#13#10, SL.Text) > 0).ToBe(True);
@@ -380,16 +359,13 @@ begin
   end;
 end;
 
-procedure TLoadManifestLinesSuite.TestDetectsLfStyle;
+procedure TLWPTSetManifestLinesSuite.TestDetectsLfStyle;
 var
   SL: TStringList;
-  Path: string;
 begin
-  Path := WriteRaw('lf.toml',
-    '[package]'#10'name = "x"'#10);
   SL := TStringList.Create;
   try
-    LoadManifestLines(Path, SL);
+    SetManifestLines('[package]'#10'name = "x"'#10, SL);
     Expect<Boolean>(SL.TextLineBreakStyle = tlbsLF).ToBe(True);
     Expect<Integer>(Pos(#13, SL.Text)).ToBe(0);
   finally
@@ -397,7 +373,7 @@ begin
   end;
 end;
 
-procedure TLoadManifestLinesSuite.SetupTests;
+procedure TLWPTSetManifestLinesSuite.SetupTests;
 begin
   Test('a CRLF manifest round-trips as CRLF', TestDetectsCrlfStyle);
   Test('an LF manifest round-trips as LF', TestDetectsLfStyle);
@@ -683,7 +659,7 @@ begin
   TestRunnerProgram.AddSuite(
     TDeriveDependencyNameSuite.Create(PROJECT_NAME + '.ManifestEdit: DeriveDependencyName'));
   TestRunnerProgram.AddSuite(
-    TLoadManifestLinesSuite.Create(PROJECT_NAME + '.ManifestEdit: LoadManifestLines'));
+    TLWPTSetManifestLinesSuite.Create(PROJECT_NAME + '.ManifestEdit: SetManifestLines'));
   TestRunnerProgram.AddSuite(
     TSetDependencyVersionSuite.Create(PROJECT_NAME + '.ManifestEdit: SetDependencyVersionConstraint'));
   TestRunnerProgram.Run;

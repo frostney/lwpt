@@ -34,6 +34,7 @@ uses
   Classes,
   SysUtils,
 
+  LWPT.Manifest.Schema,
   TestingPascalLibrary,
   Tests.LwptSubprocess,
   Tests.Scratch;
@@ -148,10 +149,12 @@ begin
   Expect<Boolean>(Pos(MARKER_END, Content) > 0).ToBe(True);
   { Representative built-ins with their usage + option detail. }
   Expect<Boolean>(Pos(
-    '- `lwpt install [--frozen] [--offline] [--accept-moved-tags] [--silent]`',
+    '- `' + ChangeFileExt(ExtractFileName(LwptBinaryPath), '')
+      + ' install [--preview <name> [--json] | [--frozen | --offline | --accept-moved-tags] [--silent]]`',
     Content) > 0)
     .ToBe(True);
   Expect<Boolean>(Pos('`--frozen`', Content) > 0).ToBe(True);
+  Expect<Boolean>(Pos('`--preview=<value>`', Content) > 0).ToBe(True);
   Expect<Boolean>(Pos('`--offline`', Content) > 0).ToBe(True);
   Expect<Boolean>(Pos('- `lwpt agents [--check] [--silent]`', Content) > 0)
     .ToBe(True);
@@ -464,10 +467,13 @@ begin
       if (InOptions = 1) and (Pos('  --', Line) = 1) then
       begin
         OptName := Trim(Line);
-        SpacePos := Pos(' ', OptName);
+        { A repeatable option has a space before <value>. Split on
+          the gap between the displayed syntax and the description. }
+        SpacePos := Pos('  ', OptName);
+        Expect<Boolean>(SpacePos > 0).ToBe(True);
         OptHelp := Trim(Copy(OptName, SpacePos + 1, MaxInt));
         OptName := Copy(OptName, 1, SpacePos - 1);
-        Expect<Boolean>(Pos(OptName, AContent) > 0).ToBe(True);
+        Expect<Boolean>(Pos('`' + OptName + '`', AContent) > 0).ToBe(True);
         Expect<Boolean>(Pos(OptHelp, AContent) > 0).ToBe(True);
       end;
     end;
@@ -516,6 +522,10 @@ begin
         Name := Copy(Name, 1, SpacePos - 1);
       Expect<Boolean>(Pos('- `lwpt ' + Name, Content) > 0).ToBe(True);
       ExpectCommandHelpInBlock(Name, Content);
+      { A command also participates in run dispatch. A missing reservation
+        would let the manifest advertise a task shadowed by the CLI. }
+      if not IsReservedManifestTaskName(Name) then
+        Fail('Unreserved command name: ' + Name);
     end;
     { Sanity: the loop actually saw the commands section. }
     Expect<Integer>(InCommands).ToBe(1);
@@ -554,7 +564,7 @@ begin
     TestMixedCaseReservedTaskNameFailsAtLoad);
   Test('missing lwpt.toml exits non-zero (agents is project-scoped)',
     TestMissingManifestExitsNonZero);
-  Test('every --help command appears in the generated block',
+  Test('every --help command appears in the generated block and is reserved',
     TestHelpAndGeneratedBlockAgree);
 end;
 

@@ -20,7 +20,7 @@ Platform support tiers, the per-platform TLS backend story, the release process,
 | **Tier 2** | Other Win64 SKUs (server, arm64) | CI is x86_64 only at the Windows runner level; arm64-windows would need separate runners. |
 | **Tier 3** | FreeBSD, OpenBSD, Linux ARM32, NetBSD, others | Documented as "should work, no automation". Issues accepted but not blocking. No published binaries. PRs to elevate to Tier 1 welcome. |
 
-The Tier 1 set matches the six-target cross-build matrix in `toolchain.yml` + `ci.yml` + `release.yml`. If a real user need elevates a Tier 2 / Tier 3 platform, edit this file, the workflows, and the toolchain's `CACHE_VERSION` together.
+The Tier 1 set matches the six-target cross-build matrix in `toolchain.yml` + `ci.yml` + `release.yml`. If a real user need elevates a Tier 2 / Tier 3 platform, follow [Adding a new target](./ci.md#adding-a-new-target).
 
 ## TLS backends per platform
 
@@ -33,6 +33,36 @@ Per [ADR-0016](../adr/0016-tls-backend-per-platform.md), [ADR-0024](../adr/0024-
 | **Linux + other Unix** | OpenSSL, runtime-loaded | OpenSSL 3+, runtime-loaded | Distro's libssl package — see "Linux" below |
 
 `HTTPClient` consumes the blocking `StartTransportSecurity` surface for outbound connections. Per [ADR-0050](../adr/0050-outbound-tls-client-options.md), an overload takes `TTransportSecurityClientOptions`: PEM or DER trust anchors used alone (`tstmAnchorsOnly`) or with the platform store (`tstmSystemAndAnchors`), a PKCS#12 client identity for servers that require one, and an explicit `InsecureSkipVerify` that skips chain and host-name checks and cannot be combined with anchors. The zero-valued record is exactly the option-less path. OpenSSL adds anchors to the context store, Secure Transport evaluates the peer `SecTrust` with the anchors after `kSSLSessionOptionBreakOnServerAuth`, and SChannel uses manual validation with an exclusive-anchor chain engine. Anchor evaluation is offline on every backend: it never fetches an issuer (AIA), OCSP or CRL response, or root update, so a private CA never waits on the network. On Windows and macOS the anchors are evaluated first, and system-plus-anchors falls back to the platform's normal system-store evaluation only when the anchors do not accept the server. OpenSSL, which never fetches, makes one evaluation against a single store holding the default verify paths (system-plus-anchors only) and the anchors. LWPT adds no revocation policy of its own; macOS may still apply revocation information it already holds. Client identities reuse each platform's server importer, so on Windows each connection with an identity owns a persisted CNG key container that it deletes on close, and publishes the bundle's intermediates for its lifetime, and on macOS a temporary keychain. Windows rejects a PKCS#12 bundle with more than one keyed certificate, for servers and clients alike, after deleting every container the import persisted. `ValidateTransportSecurityClientOptions` parses the anchors and opens the identity natively without persisting anything, and HTTPClient runs it before dialing. `TransportSecurityPeerCertificate` returns the peer leaf as DER. `THTTPRequestOptions.TLS` carries the same record and applies it only to hops with the initial URL's scheme, host, and port; other origins get the default client. Fd-owning servers create one `TTransportSecurityServerContext` from caller-supplied PKCS#12 bytes plus a passphrase; the byte input is copied, parsed synchronously, and wiped. The convenience path overload walks every component without following symbolic links or reparse points, retains the validated parent handles until the final file is open, reads through that final handle, then delegates to the byte API. Strict validation is the default: the leaf and bundled chain must be currently valid, the leaf must explicitly support server authentication and must not assert `CA:TRUE` (basic constraints may be absent), every bundled issuer must assert `CA:TRUE`, permit certificate signing when key usage is present, and satisfy its path-length constraint, and every bundled link must have coherent names and signatures. The `issuer-no-certsign` fixture is rejected because its key-usage extension omits `keyCertSign`. This policy validates the supplied identity, not platform system trust. Self-signed development identities require explicit `tsivPermissive` validation.
+
+A client opening a long-lived connection on a **blocking** TCP socket
+can call `StartBoundedTransportSecurity(Connection, Socket, Host, Options,
+TimeoutMilliseconds)`. The positive timeout starts at that call. The
+client switches the socket to nonblocking mode and bounds its TLS waits
+until `TransportSecurityClearDeadline(Connection)`. Clear the deadline
+after TLS negotiation or keep it through the opening exchange, such as
+an HTTP upgrade. The socket must belong exclusively to that connection.
+Clearing the deadline, closing the session or failing the handshake
+restores blocking mode. A socket timeout raises `ETransportSecurityTimeout`.
+Local certificate operations cannot be interrupted by a socket deadline.
+The existing `StartTransportSecurity` overloads keep the caller's socket
+mode and whole-request deadline. On Unix, interrupted socket calls retry
+within the original budget.
+
+Once an established blocking client connection has no session deadline armed
+(after `TransportSecurityClearDeadline` or after an unbounded
+`StartTransportSecurity`), `TransportSecurityReadBounded(Connection, Buffer,
+Length, TimeoutMilliseconds, TimedOut)` bounds one read to a monotonic timeout
+(`0` for a nonblocking poll). It drains buffered plaintext and buffered complete
+ciphertext records before waiting on the socket, preserves partial TLS record
+and session state when `TimedOut` is `True`, distinguishes authenticated peer
+close (`0` bytes with `TimedOut = False`) from timeout (`0` bytes with
+`TimedOut = True`) and unauthenticated EOF, truncated records, or transport
+errors (`ETransportSecurityError`). Negative timeouts and active session
+deadlines are rejected on every platform without changing socket mode; Unix also
+rejects an already-nonblocking socket without changing its mode, while Windows
+WinSock2 exposes no `FIONBIO` query so the caller must supply a blocking socket
+as with `StartBoundedTransportSecurity`. Every return path after mode
+acquisition restores blocking mode and clears the per-read deadline.
 
 Contexts expose the same byte and path inputs through `Reload`. A replacement is completely parsed and validated before an atomic swap. Each accepted connection retains an immutable reference-counted snapshot, so an old identity remains alive until its last connection closes; a failed reload leaves the current snapshot active. The listener must stop and join all paths that can call `BeginTransportSecurityServer` or `Reload` before closing the context holder; established connections may continue through their retained snapshots. `BeginTransportSecurityServer` gives each connection a capacity-gated read memory BIO and bounded write-side memory BIO pair. Encrypted-input and encrypted-output capacities are independent: each defaults to 64 KiB and is configurable from 17–256 KiB; input also uses a configurable low watermark that defaults to half. `TransportSecurityFeedCiphertext` accepts only the prefix that fits, while `TransportSecurityServerInputFlow` exposes buffered, accepted, and consumed counts plus hysteretic backpressure. `TransportSecurityServerOutputFlow` exposes exact capacity, pending bytes, and remaining bytes across retained output and the BIO. `Active` remains false until the handshake authenticates. The transport feeds receive completions, steps one operation at a time, and drains the retained ciphertext queue before any later protocol operation. Returned ciphertext spans remain stable until consumed, and WANT-write plaintext is retained inside the connection for a nil, zero-length resume call. Reads distinguish peer `close_notify` as `tssPeerClosed`. Graceful close queues `close_notify`; abortive or fatal close discards TLS state. Neither path owns or closes the transport socket. The socket owner **must** start a monotonic handshake deadline after `BeginTransportSecurityServer` and count every socket-read ciphertext byte against its handshake budget before feeding the accepted prefix. Per [ADR-0017](../adr/0017-packages-lwpt-canonical.md), LWPT is the canonical source for this package.
 
@@ -114,23 +144,7 @@ these errors:
 
 ### Windows: SChannel clients and SChannel servers
 
-Outbound HTTPS calls into Windows' Security Service Provider Interface (SSPI) directly via the `Windows` unit and the SChannel constants in `TransportSecurity.pas`. Running LWPT as a client therefore has no third-party DLL prerequisite. The Windows release archive contains exactly:
-
-```text
-lwpt-<version>-windows-x64.zip
-└── lwpt-<version>-windows-x64/
-    ├── lwpt.exe
-    ├── README.md
-    ├── CONTEXT.md
-    ├── CONTRIBUTING.md
-    ├── AGENTS.md
-    └── docs/
-        ├── contributor/
-        │   ├── quick-start.md
-        │   └── architecture.md
-        └── user/
-            └── build-system.md
-```
+Outbound HTTPS calls into Windows' Security Service Provider Interface (SSPI) directly via the `Windows` unit and the SChannel constants in `TransportSecurity.pas`. Running LWPT as a client therefore has no third-party DLL prerequisite. The Windows archives contain `lwpt.exe` and the [shared documentation set](./ci.md#release-artefact-naming).
 
 Server accept has the same story per [ADR-0033](../adr/0033-schannel-server-tls-accept-on-windows.md): `AcceptSecurityContext` from `secur32.dll` terminates TLS and `crypt32.dll` imports the PKCS#12 identity, both operating-system components. The private key is imported into the invoking user's CNG key-storage provider (`PKCS12_ALWAYS_CNG_KSP | CRYPT_USER_KEYSET`) because SChannel runs server key operations in lsass and cannot use an ephemeral in-process key; each identity snapshot owns its container and deletes it via `NCryptDeleteKey` when its last reference is released. The bundle's intermediates are published into the current user's Intermediate Certification Authorities store for as long as the snapshot lives and withdrawn when it is released, because SChannel builds the outgoing certificate flight from the Windows stores rather than from an in-process one. Each snapshot adds and owns an exact duplicate store entry, so retiring one snapshot cannot withdraw another snapshot's issuer or a user-installed entry. Nothing is ever written to a root store, and the credential is built from the caller's bundle alone rather than from the Windows trust store. A hard kill can leave the snapshot's CNG key container and non-root issuer entries behind; ordinary teardown and reload remove them. On Windows 10 version 1809 / Server 2019 and newer, `SCH_CREDENTIALS` version 5 disables protocols below TLS 1.2 while leaving the ceiling to SChannel, so Windows 11 / Server 2022 and newer can negotiate TLS 1.3. Older supported hosts use `SCHANNEL_CRED` version 4 pinned to TLS 1.2. LWPT no longer import-links, runtime-loads, or requires OpenSSL anywhere on Windows.
 
@@ -140,7 +154,7 @@ Server accept has the same story per [ADR-0033](../adr/0033-schannel-server-tls-
 
 ### macOS: Secure Transport and Network.framework (no Homebrew dependency)
 
-The `Darwin` client branch of `TransportSecurity.pas` calls into Apple's SecureTransport framework, which is built into every macOS install. No `brew install openssl@3`, no `DYLD_LIBRARY_PATH` shenanigans, no library version pinning. macOS release archives bundle no libraries: like every release archive, they contain the binary (without the `.exe` suffix) plus the bundled documentation (`README.md`, `CONTEXT.md`, `CONTRIBUTING.md`, `AGENTS.md`, and a `docs/` subset).
+The `Darwin` client branch of `TransportSecurity.pas` calls into Apple's SecureTransport framework, which is built into every macOS install. No `brew install openssl@3`, no `DYLD_LIBRARY_PATH` shenanigans, no library version pinning. macOS archives contain `lwpt` and the [shared documentation set](./ci.md#release-artefact-naming). They bundle no libraries.
 
 Darwin implements `TTransportSecurityServerContext` with the public Secure
 Transport server API and the same feed/drain state-machine contract used by
@@ -211,6 +225,24 @@ The library is almost always already installed (most distros pull it in transiti
 
 If `lwpt install` fails with `HTTPS requires OpenSSL but it could not be loaded`, the distro's libssl package is missing or the binary's `dlopen` could not find it. Install the package; LWPT does not bundle a fallback.
 
+## Watch process lifecycle
+
+[Watch mode](../user/build-system.md#watch-a-project) remains active
+without a terminal. A supervisor should send Ctrl-C to the foreground
+command and wait for it to exit. A save invalidates the current cycle,
+stops new child launches and requests bounded termination of the current
+managed trees. The foreground joins workers and the observer before
+admitting another cycle. Interrupting the watcher exits with 130.
+An unrecoverable observation or cleanup failure ends the invocation.
+
+A supervised `build --watch --run` child is stopped before recompilation.
+Its exit code belongs to its cycle. When a launcher exits, remaining
+members of its process group or Job Object are stopped. On Unix, LWPT
+keeps the terminal for Ctrl-C and gives foreground programs and hooks
+end of input when stdin is a terminal. Use the ordinary one-shot commands
+for CI and release jobs that require a final pass or fail status.
+[ADR-0063](../adr/0063-watch-cycles.md) explains these boundaries.
+
 ## Release process
 
 1. **Release PR.** Create `release/<version>` from green `main`. Write the release's upgrade notes, if it has any, to a file outside the repository (`<notes-file>` below, given as its path) as bullet lines without a heading; the template renders a message only when it spans two or more lines. Prepend only the new section, so published sections stay byte-identical: `git-cliff --unreleased --tag <version> --with-tag-message="$(cat <notes-file>)" --prepend CHANGELOG.md` (the `=` form, because the notes start with `-`; omit `--with-tag-message` when there are no notes). Bump `[package].version`, regenerate `source/Version.inc`, validate, and open a draft PR titled `chore(release): <version>`. `cliff.toml` documents the template.
@@ -238,6 +270,28 @@ If `lwpt install` fails with `HTTPS requires OpenSSL but it could not be loaded`
    ```
 
 6. **Install scripts** at `scripts/install.sh` (Linux/macOS) + `scripts/install.ps1` (Windows) point at the GitHub Releases asset URLs; both download the per-platform archive + checksums file and verify SHA-256 before installing.
+
+7. **Exercise each published download** on its target as required by the
+   [compatibility contract](./compatibility.md#installation-platforms-and-release-checks).
+   Compare the archive's SHA-256 with its entry in the release checksum
+   file. Stop on any mismatch. Extract it to a fresh directory. From a
+   checkout of the tag, pass the target from the
+   [platform matrix](#platform-tier-matrix), the release tag and the
+   absolute path to the extracted binary. The tag determines the expected
+   version, including any prerelease suffix. For Linux x64 substitute
+   the actual path and set `tag` to the release tag.
+
+   ```sh
+   python3 .github/ci/packaged_starter.py x86_64-linux --tag "$tag" --executable /path/to/lwpt
+   ```
+
+   Use `python` and the extracted `lwpt.exe` on Windows. Set `LWPT_FPC`
+   if the default compiler targets a different architecture. The check
+   validates the executable's target and version, creates a fresh starter
+   and installs its dependencies. It runs both `fpc @lwpt.cfg source/hello.pas`
+   and the extracted CLI's `build --no-cache`. Both outputs must match the target and
+   print `hello from hello`. Record each archive name, digest, target and
+   result. A native CI run before tagging exercises a candidate package.
 
 There are no hand-built release artefacts. If `ci.yml` is broken at tag time, fix it first (the `ci.yml` push-to-main run validates the same flag set + matrix that `release.yml` uses).
 

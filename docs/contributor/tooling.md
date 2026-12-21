@@ -12,17 +12,18 @@ Pinned tool versions, environment variables, lint/format/test commands, OpenSSL 
   machine budget remains authoritative across processes and worktrees.
 - **Worker capacity is coordinated across worktrees.** The internal worker-budget module uses per-user, reclaimable filesystem leases. Its default budget is the host's logical processor count; `LWPT_WORKER_BUDGET` overrides it.
 - **TLS is platform-native on Windows and macOS in both directions.** Clients use SChannel on Windows, SecureTransport on macOS, and system OpenSSL on other Unix. Server accept is native SChannel on Windows, Secure Transport on macOS, and requires runtime-loaded OpenSSL 3 or newer on Unix-not-Darwin. Only the registry's HTTPS listener uses Network.framework, and only on Darwin kernel 25 and newer (macOS 26 and newer); on kernel 24 and older it uses the portable listener with Secure Transport. Per [ADR-0016](../adr/0016-tls-backend-per-platform.md), [ADR-0024](../adr/0024-openssl-server-tls-accept.md), [ADR-0033](../adr/0033-schannel-server-tls-accept-on-windows.md), and [ADR-0043](../adr/0043-self-hosted-registry-origin.md); see [`deployment.md`](./deployment.md#tls-backends-per-platform).
-- **EXDEV-rename failures fall back safely.** When `.lwpt/tmp/` and a file destination end up on different filesystems, `AtomicMoveFile` copies into an unaddressed sibling on the destination filesystem and atomically replaces the destination before deleting the source. Directory moves retain their recursive copy-then-delete fallback.
+- **EXDEV-rename failures fall back safely.** When `.lwpt/tmp/` and a file destination end up on different filesystems, `AtomicMoveFile` stages a complete sibling on the destination filesystem and replaces the destination before deleting the source. A Windows reader can briefly see a missing path. Directory moves retain their recursive copy-then-delete fallback.
 - **Compiler outputs are session-private.** Build and test invocations write
   below the resolved project-owned build-session root; only a successful,
   revalidated build
-  result is atomically published to its manifest output.
-- **Every resolved subcommand reports completion.** A status-aware elapsed-time
+  result is published to its manifest output.
+- **One-shot commands report completion.** A status-aware elapsed-time
   line is written to stderr after ordinary success or failure diagnostics.
   Every command also inherits long-only `--silent` for final-result-only use;
   silent success writes its sole completion line to stdout (or, for
   `registry publish` and `registry issue-token`, their one outcome line
-  instead), and neither mode changes the command's exit code.
+  instead). Watch mode reports each cycle. Neither output mode changes the
+  command's exit code.
 - **Local Win32 iteration is cached.** On the maintainer Mac,
   [`.github/ci/windows-wine/run.sh`](../../.github/ci/windows-wine/run.sh)
   uses OrbStack's Docker engine to cross-compile i386-win32 and run bounded
@@ -39,6 +40,7 @@ Pinned tool versions, environment variables, lint/format/test commands, OpenSSL 
 
 | Tool | Pinned for v1 | Verify with |
 | --- | --- | --- |
+| Node.js for the website | 24.18.0 | `node --version` in `website/` |
 | FreePascal | 3.2.2 | `fpc -iV` |
 | InstantFPC | bundled with FPC | `instantfpc --help` |
 | Lefthook | 2.x | `lefthook version` |
@@ -48,9 +50,35 @@ Pinned tool versions, environment variables, lint/format/test commands, OpenSSL 
 
 When you touch code that depends on the version, **verify it live, not from memory.** The Hard Constraint in `AGENTS.md` is explicit about this. If you bump a version, the new pin lives in this file and in the relevant CI workflow.
 
+## Documentation site
+
+The [website](https://frostney.github.io/lwpt/) renders the checked-out
+documentation. Edit guides in `docs/` and web presentation in `website/`.
+Use the Node version in [the version file](../../website/.node-version).
+From a Git checkout, run the following commands.
+
+```sh
+cd website
+npm ci
+npm test
+npm run build
+```
+
+The build writes `website/out/` for deployment under `/lwpt/`. It checks
+links against tracked files, so add new guides and link destinations to
+the Git index before building. Search uses the generated local index.
+The site workflow builds on pull requests and deploys from `main`.
+See [ADR-0057](../adr/0057-static-documentation-site.md) for the content
+and deployment decisions.
+
 ## Command completion timing
 
-Every registered subcommand invocation ends with one status-aware line.
+[Watch mode](../user/build-system.md#watch-a-project) reports each cycle on
+stdout and skips the final timing line. With `--silent` it retains one
+result per cycle on stdout, including failures and cancellations, and
+replays bounded failure diagnostics on stderr.
+
+Each one-shot subcommand invocation ends with one status-aware line.
 Ordinary successful and failed completion are written to stderr, with failure
 following its diagnostics:
 
@@ -69,7 +97,7 @@ payload ownership are documented in the
 [architecture guide](./architecture.md#output-and-observability-boundary).
 
 Every registered subcommand also inherits the long-only `--silent` flag after
-the command name. Silent success suppresses progress, summaries, and successful
+the command name. For one-shot commands, silent success suppresses progress, summaries and successful
 child output and writes exactly the final completion line to stdout. The
 exception is a command whose result is a single outcome line: silent
 `registry publish` writes only its `published ...` or `already published ...`
@@ -78,8 +106,8 @@ completion line ([ADR-0049](../adr/0049-registry-remote-publication.md)). Silent
 failure suppresses ordinary progress, replays retained diagnostics and failed
 child output in event order, and ends with exactly one failed completion line
 on stderr. `--silent --verbose` is rejected because the two policies
-contradict each other. `init --silent` also requires `--yes` or `--adopt` so an
-invisible prompt cannot block the invocation. Aliases follow the resolved identity, so
+contradict each other. `init --silent` also requires `--yes`, `--adopt` or
+`--from <program>` so an invisible prompt cannot block the invocation. Aliases follow the resolved identity, so
 `lwpt run build --silent` finishes as `lwpt build: ...`; there is deliberately
 no `lwpt --silent build`, short alias, or silent top-level help/version mode.
 
@@ -136,10 +164,12 @@ Do **not** use `--no-verify` unless a maintainer explicitly authorises it on the
 | `FPC_TARGET_CPU` | Requested compiler target processor. A non-host value is probed and passed as `-P<value>`; unavailable dispatch fails without fallback. | unset (host CPU) |
 | `FPC_TARGET_OS` | Requested compiler target operating system. A non-host value is probed and passed as `-T<value>`; unavailable targets fail without fallback. | unset (host OS) |
 | `LWPT_FPC` | Path to the FPC binary; overrides `PATH` lookup. The bare `FPC` variable is honoured as a fallback. | unset (`fpc` on `PATH`) |
+| `LWPT_INSTANTFPC` | See [Windows InstantFPC lookup](../user/build-system.md#generator-hooks-formerly-generated). | unset |
 | `LWPT_FPC_UNIT_PATHS` | Path-separator-delimited unit directories appended as `-Fu`/`-Fi` to every compile (CI uses it for non-standard FPC installs; see the prose below) | unset |
 | `LWPT_COMPILER_TIMEOUT_MS` | Positive per-process compiler timeout in milliseconds, for each compile and each capability probe | 30 minutes |
 | `LWPT_HEARTBEAT_INTERVAL_MS` | Diagnostic tuning knob: build/test heartbeat interval; values are clamped to the default ceiling | `30000` |
-| `PATH` | Must contain `fpc`, `instantfpc`, `lefthook`; `git` too for `lwpt health` hotspot enrichment (`--hotspots`, or a configured `max-hotspot-score`), the only command that runs it | system default |
+| `PATH` | Keep `fpc` available for ordinary FPC builds. The bootstrap wrappers fall back to `fpc` without `instantfpc`. The release workflow and inventory script use `instantfpc`. Contributors use `lefthook` for local commit checks. Git supplies health hotspots and `affected --base`. Explicit paths and `--stdin` work without Git. | system default |
+| `GIT_GLOB_PATHSPECS`, `GIT_ICASE_PATHSPECS` | A nonempty value for either disables the batched Git history query for hotspots. LWPT uses per-file `git log --follow` so Git can report incompatible pathspec settings. | unset |
 | `LWPT_BUILD_ENTRY` | Per-entry postbuild hook context: selected build-entry name | supplied by LWPT |
 | `LWPT_BUILD_OUTPUT` | Per-entry postbuild hook context: session-private candidate path; transform this file before publication | supplied by LWPT |
 | `LWPT_BUILD_PUBLIC_OUTPUT` | Per-entry postbuild hook context: requested manifest output path | supplied by LWPT |
@@ -302,16 +332,36 @@ If `lwpt install` fails on Linux with `HTTPS requires OpenSSL but it could not b
 
 ## Atomic writes + EXDEV rename fallback
 
-Every committed-path write in LWPT goes through `.lwpt/tmp/` first. The helpers in `LWPT.Core` are:
+Install stages changes below the configured temporary root (`.lwpt/tmp/`
+by default). It records a journal so an interrupted publication can be
+recovered. Individual file replacements use the helpers below. The complete
+install may involve several replacements. See [recovery](#install-lock--crash-recovery).
+
+Source edits have their own rules. `lwpt format` can rewrite a source file in
+place. Use `--check` to inspect drift without writing. Project hooks and
+scaffolding commands can also write directly to project files.
 
 | Helper | Used by |
 | --- | --- |
-| `AtomicWriteText(Dst, TmpRoot, StringList)` | `WriteLock`, `WriteCfg` |
+| `AtomicWriteText(Dst, TmpRoot, StringList)` | `WriteLock`, `ConfigureUnitPaths` |
 | `AtomicWriteBytes(Dst, TmpRoot, Bytes)` | `FetchToCache` (network archive download) |
-| `AtomicMoveFile(Src, Dst)` | Same-filesystem replacement, or cross-filesystem copy to an unaddressed destination sibling followed by atomic replacement |
+| `AtomicMoveFile(Src, Dst)` | Same-filesystem replacement or a copy to a destination sibling followed by replacement |
 | `AtomicMoveDir(Src, Dst)` | fixed-point resolver plan publication |
 
-On the same filesystem, `rename(2)` is one syscall. Across filesystems (a Docker bind mount of `.lwpt/` onto a different volume; a network drive; certain remote-pair-programming setups), `rename` fails with `EXDEV`. File moves then copy into a unique unaddressed sibling of the destination and atomically replace the public path only after that copy completes; the source is deleted last. A crash therefore leaves readers on the complete old destination and may leave only a sibling/tmp orphan for repair. Directory moves use recursive copy-then-delete because operating systems expose no portable atomic cross-filesystem directory replacement.
+On a cross-filesystem move (`EXDEV`), LWPT first copies the file to a
+temporary sibling of the destination. It replaces the destination from
+the same filesystem and removes the source last. A crash can leave a
+temporary sibling or the original source.
+
+On Unix the replacement rename leaves the name continuously available.
+On Windows `ReplaceFileW` can move the original to a backup before the
+new file takes its place. Readers may briefly see a missing path. Wait
+for the writer to finish before deciding a file has been removed. See
+[Windows reader coordination](#windows-paths-past-max_path) for the
+registry's approach.
+
+For directories the cross-filesystem fallback copies recursively and
+then deletes the source. Readers can see a partial directory.
 
 If EXDEV failures are persistent and the fallback is too slow, ensure `.lwpt/` lives on the same filesystem as the project root (don't bind-mount it).
 
@@ -322,14 +372,14 @@ Toolkit state nests 64-character hash names: committed registry proofs, and roll
 These paths use them:
 
 - the atomic helpers and everything they call: directory creation, enumeration and deletion, file open and copy, the EXDEV fallback, tree hashing, rollback retention and restore, and atomic replacement;
-- the install transaction (shared by `add`, `remove`, `update` and repair's lock upgrade): the install lock, the rollback journal and its crash recovery, resolver plan staging, archive staging and verification, registry proof publication and committed proof and lockfile reads, dependency manifest reads from staging, and object-store materialization into the project;
+- the install transaction (shared by `add`, `remove`, `update` and `patch --commit`): the install lock, the rollback journal and its crash recovery, resolver plan staging, archive staging and verification, registry proof publication and committed proof and lockfile reads, dependency manifest reads from staging, and object-store materialization into the project;
 - `lwpt repair`: the install lock, `.lwpt/tmp/`, abandoned build sessions (state, age, owner guard, root identity and ledger), and the retired-image sweep beside build outputs.
 
 Three limits remain by design. Archive extraction keeps the legacy budget (259 characters for a file, 247 for a directory) and fails before writing when an entry would exceed it, because an extracted module tree must stay usable by the compiler and by tools that are not long-path aware. Builds and tests stay bound by the compiler's own 255-character path limit ([#309](https://github.com/frostney/lwpt/issues/309)), so build-input fingerprinting and compilation use ordinary paths, and a project root that deep cannot build anyway. Per-user stores (the shared dependency cache, producer leases, registry consumer state, registry server data) and user files outside toolkit state (`lwpt format`, `lwpt init`, workspace discovery) are not covered.
 
 Toolkit-state streams take no `flock()` on Unix: `OpenProtectedFileStream` and the `AtomicWrite*` helpers open without FPC's share-mode lock, because an inherited flock wedged producer leases on Darwin (#312), and readers coordinate with writers through the install lock, producer leases and atomic rename rather than through advisory locks.
 
-On Windows, a shared read through `OpenProtectedFileStream` (`fmOpenRead or fmShareDenyNone`) shares read, write and delete access, as a Unix descriptor does ([#372](https://github.com/frostney/lwpt/issues/372)). FPC's `fmShareDenyNone` shares only read and write, and that conflicts with an atomic replacement in both directions. The write-through rename keeps its handle, with delete access, open while the renamed file is already visible, so such a reader failed with a sharing violation. `ReplaceFileW` refuses to replace a file that a reader holds without delete sharing, so the publication failed. A shared read also retries `ERROR_SHARING_VIOLATION`, and only that, for up to one second (`PROTECTED_READ_SHARING_RETRY_MILLISECONDS`), because a handle without read sharing, such as a scanner's, can hold a fresh file briefly. Other share modes keep FPC's meaning. The case that needs this most is the registry consumer, which reads per-user state and documents without the producer lease while another project's install publishes them. `ReplaceFileW` moves the replaced file to its backup name before it moves the replacement in: its `ERROR_UNABLE_TO_MOVE_REPLACEMENT_2` contract describes a failure of the second step after the first has completed, and Wine's implementation does both renames on every successful call. A reader can therefore find the path briefly absent during a replacement. Per-user documents are never replaced, only published once and evicted, so this does not affect them. Per-user state is replaced, and a reader that took that moment for a fresh state directory would lose the per-user sequence prior and clock floor and could accept an older, still valid checkpoint. `LoadRegistryConsumerStateAt` therefore reads an absent state file, or one it cannot open, again under the per-origin producer lease that every merge holds while it replaces the file, so the read waits for a replacement in progress and then sees its result. A merge, which already holds that lease, and an eviction pass, which holds the store lease that every merge also holds while it writes, read the file directly.
+On Windows, a shared read through `OpenProtectedFileStream` (`fmOpenRead or fmShareDenyNone`) shares read, write and delete access, as a Unix descriptor does ([#372](https://github.com/frostney/lwpt/issues/372)). FPC's `fmShareDenyNone` shares only read and write, and that conflicts with an atomic replacement in both directions. The write-through rename keeps its handle, with delete access, open while the renamed file is already visible, so such a reader failed with a sharing violation. `ReplaceFileW` refuses to replace a file that a reader holds without delete sharing, so the publication failed. A shared read also retries `ERROR_SHARING_VIOLATION` and delete-pending `ERROR_ACCESS_DENIED` (`STATUS_DELETE_PENDING`) for up to one second (`PROTECTED_READ_SHARING_RETRY_MILLISECONDS`), because a handle without read sharing, such as a scanner's, or a closing `FILE_SHARE_DELETE` handle after a concurrent delete or replace can hold a path briefly. Ordinary ACL denials (`STATUS_ACCESS_DENIED`) and missing-path errors fail immediately without retry. Other share modes keep FPC's meaning. The case that needs this most is the registry consumer, which reads per-user state and documents without the producer lease while another project's install publishes them. `ReplaceFileW` moves the replaced file to its backup name before it moves the replacement in: its `ERROR_UNABLE_TO_MOVE_REPLACEMENT_2` contract describes a failure of the second step after the first has completed, and Wine's implementation does both renames on every successful call. A reader can therefore find the path briefly absent during a replacement. Per-user documents are never replaced, only published once and evicted, so this does not affect them. Per-user state is replaced, and a reader that took that moment for a fresh state directory would lose the per-user sequence prior and clock floor and could accept an older, still valid checkpoint. `LoadRegistryConsumerStateAt` therefore reads an absent state file, or one it cannot open, again under the per-origin producer lease that every merge holds while it replaces the file, so the read waits for a replacement in progress and then sees its result. A merge, which already holds that lease, and an eviction pass, which holds the store lease that every merge also holds while it writes, read the file directly.
 
 ## Install lock + crash recovery
 
@@ -337,18 +387,31 @@ On Windows, a shared read through `OpenProtectedFileStream` (`fmOpenRead or fmSh
 
 Liveness is an operating-system record lock on the same file: `fcntl` `F_SETLK` on byte 0 on Unix, an exclusive `LockFileEx` on byte 1024 on Windows. After creating the file, the owner takes the record lock, checks that the path still names the file it created (an owner whose file was taken over, removed, or replaced meanwhile fails without touching it), and only then writes its owner record: the PID on the first line (the only line older binaries wrote), `holder=install` or `holder=repair`, and `lock=record`. It deletes the file before it releases the record lock. The kernel releases the record lock when the owner dies; it is not inherited by child processes and does not depend on PIDs. On a filesystem that keeps no record locks, the owner proceeds but writes no `lock=record` line.
 
-`lwpt repair` takes the same lock before it recovers an interrupted install and sweeps `.lwpt/tmp/`, and releases it before the schema-v3 upgrade, whose install transaction takes it again. When the file exists, repair takes it over only when the owner is provably dead: it holds the record lock, its open file is still the one at the path, and the owner record carries `lock=record`. That owner held the record lock when it wrote the record and holds it no more, so it has exited, whatever process its PID names now (repair's own included). Repair adopts the file in place, rewriting the owner record while it holds the record lock, so the path never disappears and no install can create a lock meanwhile. Otherwise repair fails with `EConcurrencyError` and changes nothing:
+`lwpt repair` takes the same lock before it recovers an interrupted install and sweeps `.lwpt/tmp/`. When the file exists, repair takes it over only when the owner is provably dead: it holds the record lock, its open file is still the one at the path, and the owner record carries `lock=record`. That owner held the record lock when it wrote the record and holds it no more, so it has exited, whatever process its PID names now (repair's own included). Repair adopts the file in place, rewriting the owner record while it holds the record lock, so the path never disappears and no install can create a lock meanwhile. Otherwise repair fails with `EConcurrencyError` and changes nothing:
 
 - the record lock is held: the owner runs, and the error names it; a second repair, or an install, finds a running repair the same way;
 - the filesystem keeps no record locks: nothing proves the owner dead or keeps a second repair out;
-- the record has no `lock=record` line: it was written by LWPT 0.7.0 or earlier, or on a filesystem without record locks. A PID cannot prove such an owner dead, because it may run in another PID namespace or on another host sharing the project;
+- the record has no `lock=record` line. A PID cannot prove such an owner dead, because it may run in another PID namespace or on another host sharing the project;
 - the file has no owner record: its creator is still starting, or died between creating the file and writing the record. No age proves which.
 
-Any other locking error is reported with its code. In the refused cases that name it, recover by hand: once no `lwpt install` or `lwpt repair` runs for the project anywhere, other hosts and containers sharing it included, delete `.lwpt/install.lock` and run `lwpt repair`. LWPT 0.7.0's `lwpt repair` still deletes the lock unconditionally, so never run it beside a newer install.
+Any other locking error is reported with its code. In the refused cases that name it, recover by hand: once no `lwpt install` or `lwpt repair` runs for the project anywhere, other hosts and containers sharing it included, delete `.lwpt/install.lock` and run `lwpt repair`.
 
 Within one process, `fcntl` record locks are released when any descriptor of the file is closed. A process therefore registers an install-lock path before opening it, refuses a second acquisition of a path it holds, and reads and writes the owner record only through the locked descriptor; a failing contender reads the holder's record through a read-only open.
 
-Before publication, old committed paths are copied and content-validated below one pending transaction directory in `.lwpt/tmp/`; they are not removed merely to create a backup. Paths the transaction prunes, such as an archive the new lock replaces ([ADR-0054](../adr/0054-install-prunes-replaced-archives.md)), are retained there the same way before they are removed. Retention preserves the exact object type, including raw symlink or junction target data instead of copying through links. Successful publication writes a committed marker before discarding those copies. After a crash, `lwpt repair` takes over the dead owner's install lock and, while it holds it, restores every pending entry before its ordinary tmp sweep. Rollback validates backups before touching the current path, catches each restore exception independently, attempts all later restores, retains failed evidence, and reports aggregate failures alongside the original error. Frozen verification neither performs recovery nor cleans tmp, keeping failure paths read-only for lockfile, cfg, and modules state.
+Before publication, old committed paths are copied and content-validated below one pending transaction directory in `.lwpt/tmp/`; they are not removed merely to create a backup. Paths the transaction prunes, such as an archive the new lock replaces ([ADR-0054](../adr/0054-install-prunes-replaced-archives.md)), are retained there the same way before they are removed. Retention preserves the exact object type, including raw symlink or junction target data instead of copying through links. Successful publication writes a committed marker before discarding those copies.
+
+After a crash, `lwpt repair` holds the install lock while it checks every destination and saved copy in a transaction, including the contents of a saved lockfile. Install records the lock first, then the compiler configuration, even when either file was absent. Recovery refuses a pending set missing one of those earlier records. It also refuses a journal that has rollback records but no transaction state.
+
+Recovery records that restoration has started before consuming any records. On a retry, it checks the remaining entries again. If a check fails, it keeps the transaction and restores none of its entries. If a write fails during restoration, recovery still attempts the remaining entries, reports all failures and keeps the transaction for another attempt. Recovery runs before the ordinary tmp sweep. Frozen verification neither performs recovery nor cleans tmp, keeping failure paths read-only for lockfile, cfg, and modules state.
+
+## Repeated builds and tests
+
+Use [watch mode](../user/build-system.md#watch-a-project) during editing.
+Each cycle owns an ordinary build or test invocation. Worker limits still
+apply. A cancelled cycle drains its workers and releases their leases
+before starting the next invocation. The watcher keeps its snapshots in
+memory. Repeated runs can leave the same session logs as one-shot runs.
+Stop the watch before using `lwpt repair` to clear old diagnostics.
 
 ## Build sessions and publication
 
@@ -359,7 +422,7 @@ shallow bases are recommended for dependable FPC path-budget relief. Each
 compiler
 invocation receives private executable and unit-output directories. A build
 captures a schema-versioned, compiler-neutral publication fingerprint covering
-the selected compiler identity, executable, and live version; the requested
+the selected compiler identity, executable, live version, and reported build; the requested
 build-entry source/output/mode plus target-tuple dimensions; the previous public-output content; and
 the manifest, cfg, lockfile, implicit source directory,
 source/include/resource paths, installed modules, the profile's command file
@@ -419,6 +482,14 @@ directory outside the project or reached through a symlink or junction.
 Relocated roots are atomically recorded in `.lwpt/session-roots`; repair reads
 only exact historical entries whose full project identity matches.
 
+## Lint rules
+
+`lwpt lint [selector...] [--json]` runs local diagnostic rules. Source builds
+need the FPC distribution's `fcl-passrc` and `fcl-base` units. The official
+cross build supplies those packages from the matching FPC source tree.
+The [lint guide](../user/lint.md) covers configuration, authoring, limits
+and CI output.
+
 ## Duplication analysis
 
 `lwpt duplication [--json]` scans only the Pascal files resolved from the
@@ -430,7 +501,9 @@ renamed when their token kinds and equality pattern remain consistent, which
 makes the detector Type-2 rather than text-only.
 
 Candidates are selected by descending normalized length and stable source
-coordinates. The report retains maximal non-overlapping occurrences, including
+coordinates of the first two eligible occurrences. When a longer group
+occupies part of a match, any remaining qualifying prefix competes at its
+new length and coordinates. The report retains maximal non-overlapping occurrences, including
 same-file and cross-file groups, and verifies each new occurrence against every
 member already accepted into its clone group. Aggregate duplication is duplicate
 tokens beyond each group's first occurrence divided by all analyzed region tokens.
@@ -448,8 +521,36 @@ percentage is strictly greater than that value. Without a maximum it is
 report-only. Root settings are inherited by workspaces; a workspace's own
 `[duplication]` table replaces them. The root maximum gates the complete scope,
 while workspace maxima also gate duplication internal to that package.
-`[analysis].include` and `[analysis].exclude` remain the single source-selection
-policy shared with `lwpt health`.
+The two commands first select the same files using `[analysis]`. Then
+each command applies its own path rules.
+
+```toml
+[duplication.paths."src/adapters"]
+minimum-tokens = 50
+
+[duplication.paths."src/generated/**"]
+exclude = true
+```
+
+Paths follow the [health matching and inheritance rules](../user/health.md#limits-for-a-file-or-folder).
+Each occurrence has to reach its own `minimum-tokens`, including occurrences
+in different folders. LWPT compares all included files together. It shows a
+matching path rule and its minimum beside the occurrence. In JSON, each
+occurrence has `minimumTokens` and `rule`, which is empty for a project default.
+For projects with rules, `duplication.paths.base` gives the declaring directory
+relative to the root. Inherited rules use `.`.
+The envelope lists the included files and the ordered rules in `configuration`.
+Each configuration entry names the project directory in `owner` relative to
+the root (`.`). This distinguishes projects with the same package name, even
+when both inherit rules from the same manifest. Each project summary also
+includes `owner` and `gateScope`. The `aggregate` gate uses totals over the
+whole analyzed tree. A `workspace` gate uses the member’s totals.
+
+An excluded file contributes neither duplicate nor total tokens. Raising a
+minimum leaves all tokens in the denominator while removing matches below
+that minimum from the numerator. A failing diagnostic reports both counts.
+`maximum-percent` is a project setting. Putting it inside a path rule is an
+error. Duplication exclusions leave `lwpt health` unchanged.
 
 Human output is the default. `--json` writes the versioned shared analysis
 envelope plus a duplication-owned payload containing effective project policy,

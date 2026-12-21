@@ -40,6 +40,7 @@ procedure CmdRemove(const AManifestPath: string;
 
 var
   Ctx : TManifestContext;
+  Mutation: TLWPTManifestMutation;
   Lines : TStringList;
   Res : TInstallTransactionResult;
   i, j, k : Integer;
@@ -48,48 +49,39 @@ begin
     raise EManifestError.Create(
       'remove needs at least one dependency name');
 
-  Ctx := LoadManifestContext(AManifestPath);
-  { A v3 lock is refused before hooks or any other change (ADR-0052). }
-  RequireProjectLockfileSchema(Ctx);
+  Ctx := LoadMutationContext(AManifestPath, Mutation);
 
   Lines := TStringList.Create;
   try
-    LoadManifestLines(Ctx.Path, Lines);
+    SetManifestLines(Mutation.Content, Lines);
 
     for i := 0 to High(ANames) do
     begin
       RequireNotWorkspacePackage(Ctx.Manifest, ANames[i]);
 
-      if not RemoveDependencyLine(Lines, ANames[i]) then
-      begin
-        if HasDirectDep(Ctx.Manifest, ANames[i]) then
-          raise EManifestError.CreateFmt(
-            'dependency "%s" is declared in a form `%s remove` cannot '
-            + 'edit (e.g. a [dependencies.%s] table); edit %s manually',
-            [ANames[i], PROGRAM_NAME, ANames[i], MANIFEST_FILE])
-        else
-          raise EManifestError.CreateFmt(
-            'no dependency named "%s" in %s', [ANames[i], MANIFEST_FILE]);
-      end;
+      j := DirectDependencyIndex(Ctx.Manifest, ANames[i]);
+      if j < 0 then
+        raise EManifestError.CreateFmt(
+          'no dependency named "%s" in %s', [ANames[i], MANIFEST_FILE]);
+      if not RemoveDependencyLine(Lines, Ctx.Manifest.Deps[j].Name,
+        Ctx.Manifest.Deps[j].DeclaredIn) then
+        raise EManifestError.CreateFmt(
+          'dependency "%s" is declared in a form `%s remove` cannot '
+          + 'edit (e.g. a dotted table for "%s"); edit %s manually',
+          [ANames[i], PROGRAM_NAME, ANames[i], MANIFEST_FILE]);
 
-      { Drop it from the in-memory manifest the transaction resolves
-        against. }
-      for j := 0 to High(Ctx.Manifest.Deps) do
-        if SameText(Ctx.Manifest.Deps[j].Name, ANames[i]) then
-        begin
-          for k := j to High(Ctx.Manifest.Deps) - 1 do
-            Ctx.Manifest.Deps[k] := Ctx.Manifest.Deps[k + 1];
-          SetLength(Ctx.Manifest.Deps, Length(Ctx.Manifest.Deps) - 1);
-          Break;
-        end;
+      for k := j to High(Ctx.Manifest.Deps) - 1 do
+        Ctx.Manifest.Deps[k] := Ctx.Manifest.Deps[k + 1];
+      SetLength(Ctx.Manifest.Deps, Length(Ctx.Manifest.Deps) - 1);
     end;
 
     WriteLn('package: ', Ctx.Manifest.Name, ' ', Ctx.Manifest.Version);
     for i := 0 to High(ANames) do
       WriteLn('removing ', ANames[i]);
+    CheckManifestEdit(Ctx, Lines);
     RunHooks('preinstall', Ctx.Manifest.PreInstall, Ctx.ProjectRoot,
       ResolveTmpDir(Ctx.Manifest));
-    Res := RunManifestMutationTransaction(Ctx, Lines);
+    Res := RunManifestMutationTransaction(Ctx, Mutation, Lines);
     RunHooks('postinstall', Ctx.Manifest.PostInstall, Ctx.ProjectRoot,
       ResolveTmpDir(Ctx.Manifest));
 

@@ -16,6 +16,7 @@ uses
   {$ENDIF}
 
   LWPT.BuildRequest,
+  LWPT.BuildSession,
   LWPT.Command.Common,
   LWPT.CompilerDriver,
   LWPT.CompilerDriver.FPC,
@@ -119,11 +120,13 @@ type
     procedure AssertExplicitProcessorOverrideStillDispatches;
     procedure AssertBuildArgumentsPreserveTestCompileFlagSet;
     {$IFDEF UNIX}
-    procedure TestConfigurationExpansionKeepsChildrenOut;
+    procedure TestConfigurationCaptureKeepsChildrenOut;
     {$ENDIF}
   public
     procedure SetupTests; override;
     procedure TestProbeCachesPerTargetAndRefreshesOnDemand;
+    procedure TestProbeRecordsCompilerBuildIdentity;
+    procedure TestTargetAliases;
     procedure TestProbeDispatchesOperatingSystemAndMapsWindows;
     procedure TestBareProbeSatisfactionLeavesDispatchOut;
     procedure TestDefaultBuildRequestUsesBareProbeTarget;
@@ -268,12 +271,22 @@ end;
 
 function TMockFPCCompilerDriver.ExecuteProbe(
   const AArguments: LWPT.Core.TStringArray; out AOutput: string): Integer;
+var
+  Dispatched: Boolean;
+  I: Integer;
 begin
   Inc(FProbeCount);
   FLastArguments := Copy(AArguments, 0, Length(AArguments));
-  if (Length(AArguments) > 3) and (FDispatchedProbeOutput <> '') then
+  { A dispatched probe names its processor (-P) or operating system (-T);
+    the probe's own -i flags never start that way. }
+  Dispatched := False;
+  for I := 0 to High(AArguments) do
+    if (Copy(AArguments[I], 1, 2) = '-P')
+      or (Copy(AArguments[I], 1, 2) = '-T') then
+      Dispatched := True;
+  if Dispatched and (FDispatchedProbeOutput <> '') then
     AOutput := FDispatchedProbeOutput
-  else if (Length(AArguments) = 3) and (FBareProbeOutput <> '') then
+  else if (not Dispatched) and (FBareProbeOutput <> '') then
     AOutput := FBareProbeOutput
   else
     AOutput := FProbeOutput;
@@ -458,14 +471,99 @@ begin
     Expect<string>(Capabilities.Targets[0].Architecture).ToBe(
       Target.Architecture);
     Expect<string>(Driver.LastArguments[
-      High(Driver.LastArguments) - 2]).ToBe('-iV');
+      High(Driver.LastArguments) - 4]).ToBe('-iV');
     Expect<string>(Driver.LastArguments[
-      High(Driver.LastArguments) - 1]).ToBe('-iTO');
+      High(Driver.LastArguments) - 3]).ToBe('-iTO');
     Expect<string>(Driver.LastArguments[
-      High(Driver.LastArguments)]).ToBe('-iTP');
+      High(Driver.LastArguments) - 2]).ToBe('-iTP');
+    Expect<string>(Driver.LastArguments[
+      High(Driver.LastArguments) - 1]).ToBe('-iW');
+    Expect<string>(Driver.LastArguments[
+      High(Driver.LastArguments)]).ToBe('-iD');
   finally
     Driver.Free;
   end;
+end;
+
+procedure TLWPTFPCCompilerDriverTests.TestProbeRecordsCompilerBuildIdentity;
+var
+  Capabilities: TLWPTCompilerCapabilities;
+  Driver: TMockFPCCompilerDriver;
+  Target: TLWPTTarget;
+begin
+  Target := Default(TLWPTTarget);
+  Target.OS := GetBuildOS;
+  Target.Architecture := GetBuildArch;
+  Driver := TMockFPCCompilerDriver.Create('mock-fpc');
+  try
+    { Two builds of one release: -iV agrees, -iW and -iD do not. }
+    Driver.ProbeOutput := FixtureProbeOutput('3.2.4', Target)
+      + ' 3.2.4-rc2+1 2026/10/23';
+    Capabilities := Driver.ProbeCapabilities(Target);
+    Expect<string>(Capabilities.VersionIdentity).ToBe('3.2.4');
+    Expect<string>(Capabilities.BuildIdentity).ToBe(
+      '3.2.4-rc2+1 2026/10/23');
+    Driver.ProbeOutput := FixtureProbeOutput('3.2.4', Target)
+      + ' 3.2.4-rc2+3 2026/12/01';
+    Capabilities := Driver.ProbeCapabilities(Target, True);
+    Expect<string>(Capabilities.VersionIdentity).ToBe('3.2.4');
+    Expect<string>(Capabilities.BuildIdentity).ToBe(
+      '3.2.4-rc2+3 2026/12/01');
+    { Only the two fields the probe asks for count. }
+    Driver.ProbeOutput := FixtureProbeOutput('3.2.4', Target)
+      + ' 3.2.4-rc2+3 2026/12/01 trailing noise';
+    Capabilities := Driver.ProbeCapabilities(Target, True);
+    Expect<string>(Capabilities.BuildIdentity).ToBe(
+      '3.2.4-rc2+3 2026/12/01');
+    { A wrapper that answers only version and target still probes, with no
+      build identity. }
+    Driver.ProbeOutput := FixtureProbeOutput('3.2.4', Target);
+    Capabilities := Driver.ProbeCapabilities(Target, True);
+    Expect<string>(Capabilities.VersionIdentity).ToBe('3.2.4');
+    Expect<string>(Capabilities.BuildIdentity).ToBe('');
+    { A notice such a wrapper prints after its answers is no build: a full
+      version starts with the version. }
+    Driver.ProbeOutput := FixtureProbeOutput('3.2.4', Target)
+      + ' using cached toolchain';
+    Capabilities := Driver.ProbeCapabilities(Target, True);
+    Expect<string>(Capabilities.VersionIdentity).ToBe('3.2.4');
+    Expect<string>(Capabilities.BuildIdentity).ToBe('');
+  finally
+    Driver.Free;
+  end;
+  { The default target's probe records the build too, and a later probe of
+    that target reuses it without asking again. }
+  Driver := TMockFPCCompilerDriver.Create('mock-fpc');
+  try
+    Driver.ProbeOutput := FixtureProbeOutput('3.2.4', Target)
+      + ' 3.2.4-rc2+3 2026/12/01';
+    Target := Driver.DefaultTarget;
+    Capabilities := Driver.ProbeCapabilities(Target);
+    Expect<Integer>(Driver.ProbeCount).ToBe(1);
+    Expect<string>(Capabilities.BuildIdentity).ToBe(
+      '3.2.4-rc2+3 2026/12/01');
+  finally
+    Driver.Free;
+  end;
+end;
+
+procedure TLWPTFPCCompilerDriverTests.TestTargetAliases;
+var
+  Host: TLWPTTarget;
+begin
+  Host := Default(TLWPTTarget);
+  Host.OS := 'windows';
+  Host.Architecture := 'x86';
+  Expect<Boolean>(MatchesFPCTarget(Host, 'win32', 'i386')).ToBe(True);
+  Expect<Boolean>(MatchesFPCTarget(Host, 'win64', 'i386')).ToBe(False);
+  Host.Architecture := 'x86_64';
+  Expect<Boolean>(MatchesFPCTarget(Host, 'win64', 'x86_64')).ToBe(True);
+  Expect<Boolean>(MatchesFPCTarget(Host, 'win32', 'i386')).ToBe(False);
+  Expect<Boolean>(MatchesFPCTarget(Host, 'win32', 'x86_64')).ToBe(False);
+  Expect<Boolean>(MatchesFPCTarget(Host, 'linux', 'x86_64')).ToBe(False);
+  Host.Architecture := 'aarch64';
+  Expect<Boolean>(MatchesFPCTarget(Host, 'win64', 'aarch64')).ToBe(True);
+  Expect<Boolean>(MatchesFPCTarget(Host, 'win64', 'x86_64')).ToBe(False);
 end;
 
 procedure TLWPTFPCCompilerDriverTests.
@@ -1054,7 +1152,7 @@ begin
     Driver.ProbeOutput := FixtureProbeOutput('3.2.2', Request.Target);
     Arguments := Driver.BuildArguments(Request, InvocationOptions);
     ExpectArguments(Arguments, ['-Sh', '-FEsession',
-      '-FUsession/units', '-Fuconfig/unit', '-Ficonfig/include', '-Fusource',
+      '-FUsession/units', '@' + ConfigurationPath, '-Fusource',
       '-Fisource', '-osession/example', 'source/example.pas']);
   finally
     Driver.Free;
@@ -1063,11 +1161,11 @@ begin
 end;
 
 {$IFDEF UNIX}
-{ Test workers expand lwpt.cfg while sibling workers launch compilers. A
+{ Test workers capture lwpt.cfg while sibling workers launch compilers. A
   child spawned inside that read must neither start in the open window nor
   keep the configuration descriptor. }
 procedure TLWPTFPCCompilerDriverTests.
-  TestConfigurationExpansionKeepsChildrenOut;
+  TestConfigurationCaptureKeepsChildrenOut;
 const
   PROBE_MAXIMUM_SPAWNS = 2;
 var
@@ -1087,8 +1185,8 @@ begin
     ArmSpawnGuardProbe(ConfigurationPath, Scratch + '/probe',
       PROBE_MAXIMUM_SPAWNS);
     try
-      Driver.BuildArguments(Request,
-        PascalSourceCompilerInvocationOptions(ConfigurationPath));
+      CaptureCompilerOptions(GetCurrentDir, Driver.BuildArguments(Request,
+        PascalSourceCompilerInvocationOptions(ConfigurationPath)), Request);
     finally
       DisarmSpawnGuardProbe;
     end;
@@ -1385,6 +1483,10 @@ procedure TLWPTFPCCompilerDriverTests.SetupTests;
 begin
   Test('capability probes cache per target and refresh on demand',
     TestProbeCachesPerTargetAndRefreshesOnDemand);
+  Test('capability probes record the compiler build identity',
+    TestProbeRecordsCompilerBuildIdentity);
+  Test('compiler target aliases keep the Windows architecture exact',
+    TestTargetAliases);
   Test('capability probes dispatch operating systems and map Windows',
     TestProbeDispatchesOperatingSystemAndMapsWindows);
   Test('a satisfying bare probe leaves dispatch flags out',
@@ -1414,8 +1516,8 @@ begin
   Test('build argument translation preserves the test-compile flag set',
     TestBuildArgumentsPreserveTestCompileFlagSet);
   {$IFDEF UNIX}
-  Test('configuration expansion keeps concurrent children out',
-    TestConfigurationExpansionKeepsChildrenOut);
+  Test('configuration capture keeps concurrent children out',
+    TestConfigurationCaptureKeepsChildrenOut);
   {$ENDIF}
   Test('version mismatch names compiler and requirement',
     TestIncompatibleVersionNamesCompilerAndRequirement);

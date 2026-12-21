@@ -14,10 +14,16 @@ program InstallFrozenSources.Test;
 {$mode delphi}{$H+}
 
 uses
+  {$IFDEF UNIX}
+  BaseUnix,
+  {$ENDIF}
   Classes,
   SysUtils,
 
+  fpjson,
+  jsonparser,
   LWPT.Core,
+  LWPT.PackageFiles,
   TestingPascalLibrary,
   Tests.LwptSubprocess,
   Tests.Scratch;
@@ -30,6 +36,8 @@ type
   TInstallFrozenSources = class(TTestSuite)
   private
     FOriginalDirectory, FScratch: string;
+    FVisited: string;
+    function ObserveFile(const AName: string): Boolean;
     procedure WritePackage(const ADirectory, AName, AManifestSuffix: string);
     function NewWorkspaceProject(const AName: string): string;
     function NewFilteredProject(const AName: string): string;
@@ -44,6 +52,15 @@ type
     procedure AfterAll; override;
   public
     procedure SetupTests; override;
+    procedure TestAuthorSelection;
+    procedure TestCopyPolicy;
+    procedure TestExactControlFile;
+    procedure TestRegularOnly;
+    {$IFDEF INSTALL_TESTING}
+    procedure TestStagedSelectionChange;
+    {$ENDIF}
+    procedure TestPreviewMigration;
+    procedure TestInvalidRules;
     procedure TestUnchangedWorkspacePasses;
     procedure TestEditedWorkspaceSourceFails;
     procedure TestAddedWorkspaceFileFails;
@@ -79,14 +96,17 @@ begin
 end;
 
 { A root with an explicit local dependency outside the project whose
-  docs/ directory is excluded from the installed snapshot. }
+  docs/ directory is excluded from the installed snapshot. Its name also
+  matches a discovered member, but the override selects another path. }
 function TInstallFrozenSources.NewFilteredProject(
   const AName: string): string;
 begin
   Result := FScratch + '/' + AName + '/root';
   WritePackage(Result, AName,
     '[dependencies]'#10
-    + 'filtered = { source = "../filtered", exclude = ["docs/**"] }'#10);
+    + 'filtered = { source = "../filtered", exclude = ["docs/**"] }'#10
+    + '[workspaces]'#10 + 'include = ["packages/*"]'#10);
+  WritePackage(Result + '/packages/filtered', 'filtered', '');
   WritePackage(FScratch + '/' + AName + '/filtered', 'filtered', '');
   WriteTextFile(FScratch + '/' + AName + '/filtered/docs/notes.txt',
     'first');
@@ -313,8 +333,301 @@ begin
   ExpectUnchanged(Root, Before);
 end;
 
+{$IFDEF INSTALL_TESTING}
+var
+  SawSkipped, SawKept: Boolean;
+
+procedure ObserveLocalSnapshot(const ATarget: string);
+begin
+  SawSkipped := (ReadBinaryFile(ATarget + '/docs/guide') = '')
+    and (ReadBinaryFile(ATarget + '/source/remove.pas') = '')
+    and (ReadBinaryFile(ATarget + '/notes.txt') = '');
+  SawKept := ReadBinaryFile(ATarget + '/source/value.pas') = 'kept' + LineEnding;
+end;
+
+procedure ChangeStagedRules(const ATarget: string);
+begin
+  WriteTextFile(ATarget + '/' + PackageIgnoreFile, '# changed'#10);
+end;
+
+procedure TInstallFrozenSources.TestStagedSelectionChange;
+var
+  Source, MessageText: string;
+begin
+  Source := FScratch + '/changed-input';
+  WriteTextFile(Source + '/' + PackageIgnoreFile, 'docs/**'#10);
+  WriteTextFile(Source + '/docs/guide', 'payload');
+  MessageText := '';
+  LocalSnapshotCopiedTestHook := ChangeStagedRules;
+  try
+    try
+      CopyPackageTree(Source, FScratch + '/changed-output', nil, nil, nil, 'changed');
+    except
+      on E: EExtractError do MessageText := E.Message;
+    end;
+  finally
+    LocalSnapshotCopiedTestHook := nil;
+  end;
+  Expect<Boolean>(Pos('selection changed', MessageText) > 0).ToBe(True);
+  Expect<string>(ReadBinaryFile(Source + '/docs/guide')).ToBe('payload' + LineEnding);
+end;
+{$ENDIF}
+
+procedure TInstallFrozenSources.TestExactControlFile;
+var
+  Source, Target, OtherSpelling: string;
+begin
+  OtherSpelling := '/' + UpperCase(PackageIgnoreFile);
+  Source := FScratch + '/case-input';
+  Target := FScratch + '/case-output';
+  ForceDirectories(Source + '/empty');
+  WriteTextFile(Source + OtherSpelling, 'empty/**');
+  CopyPackageTree(Source, Target, nil, nil, nil, 'sample');
+  Expect<Boolean>(FileExists(Target + OtherSpelling)).ToBe(True);
+  Expect<Boolean>(DirectoryExists(Target + '/empty')).ToBe(True);
+end;
+
+function TInstallFrozenSources.ObserveFile(const AName: string): Boolean;
+begin
+  FVisited := FVisited + AName;
+  Result := False;
+end;
+
+procedure TInstallFrozenSources.TestRegularOnly;
+var
+  Source: string;
+  {$IFDEF UNIX}
+  Pipe: LongInt;
+  Failure: string;
+  {$ENDIF}
+begin
+  Source := FScratch + '/types-input';
+  WriteTextFile(Source + '/regular', 'content');
+  FVisited := '';
+  CopyDirTree(Source, FScratch + '/types-output', ObserveFile);
+  Expect<string>(FVisited).ToBe('regular');
+  {$IFDEF UNIX}
+  Source := FScratch + '/fifo-input';
+  ForceDirectories(Source);
+  Expect<Integer>(FpMkfifo(Source + '/pipe', &600)).ToBe(0);
+  { Hold both ends open so the ordinary file open cannot block. }
+  Failure := '';
+  Pipe := FpOpen(Source + '/pipe', O_RDWR or O_NONBLOCK);
+  Expect<Boolean>(Pipe >= 0).ToBe(True);
+  try
+    try
+      CopyDirTree(Source, FScratch + '/fifo-output', ObserveFile);
+    except
+      { Seeking in a pipe can fail. It must never reach the filter. }
+      on E: EExtractError do Failure := E.Message;
+    end;
+  finally
+    FpClose(Pipe);
+  end;
+  Expect<Boolean>((Failure = '') or (Pos('pipe', Failure) > 0)).ToBe(True);
+  Expect<string>(FVisited).ToBe('regular');
+  {$ENDIF}
+end;
+
+procedure TInstallFrozenSources.TestCopyPolicy;
+var
+  Includes, Excludes: LWPT.Core.TStringArray;
+  Source, Target, Legacy, Digest: string;
+  Preview: TLWPTPackagePreview;
+begin
+  Source := FScratch + '/copy-input';
+  Target := FScratch + '/copy-output';
+  Legacy := FScratch + '/copy-reference';
+  WritePackage(Source, 'sample', '');
+  WriteTextFile(Source + '/' + PackageIgnoreFile, 'docs/**'#10);
+  WriteTextFile(Source + '/docs/guide', 'ignored by author');
+  WriteTextFile(Source + '/source/remove.pas', 'consumer exclusion');
+  WriteTextFile(Source + '/notes.txt', 'outside include set');
+  WriteTextFile(Source + '/source/value.pas', 'kept');
+  Includes := LWPT.Core.TStringArray.Create('docs/**', 'source/**', MANIFEST_FILE);
+  Excludes := LWPT.Core.TStringArray.Create('source/remove.pas');
+  CopyDirTree(Source, Legacy);
+  ApplyIncludeExclude(Legacy, Includes, Excludes);
+  Digest := HashTree(Legacy);
+  Preview := Default(TLWPTPackagePreview);
+  {$IFDEF INSTALL_TESTING}
+  SawSkipped := False;
+  SawKept := False;
+  LocalSnapshotCopiedTestHook := ObserveLocalSnapshot;
+  try
+  {$ENDIF}
+    CopyPackageTree(Source, Target, Includes, Excludes, @Preview, 'sample');
+  {$IFDEF INSTALL_TESTING}
+  finally
+    LocalSnapshotCopiedTestHook := nil;
+  end;
+  Expect<Boolean>(SawSkipped and SawKept).ToBe(True);
+  {$ENDIF}
+  Expect<Integer>(Length(Preview.Files)).ToBe(7);
+  Expect<string>(HashTree(Target)).ToBe(Digest);
+  Expect<Boolean>(DirectoryExists(Target + '/docs')).ToBe(False);
+  WriteTextFile(Source + '/source/value.pas', 'edited');
+  WipeDir(Target);
+  CopyPackageTree(Source, Target, Includes, Excludes, nil, 'sample');
+  Expect<Boolean>(HashTree(Target) <> Digest).ToBe(True);
+  Expect<string>(ReadBinaryFile(Target + '/source/value.pas')).ToBe('edited' + LineEnding);
+end;
+
+procedure TInstallFrozenSources.TestAuthorSelection;
+var
+  Root, Source, Installed, Name: string;
+  Run: TLwptResult;
+  Before: TCommittedState;
+  Document: TJSONData;
+  Workspace: Boolean;
+begin
+  for Workspace := False to True do
+  begin
+    if Workspace then Name := 'member' else Name := 'local';
+    Root := FScratch + '/author-' + Name;
+    if Workspace then
+    begin
+      WritePackage(Root, 'demo', '[workspaces]'#10'include = ["packages/*"]'#10);
+      Source := Root + '/packages/' + Name;
+    end
+    else
+    begin
+      WritePackage(Root, 'demo', '[dependencies]'#10'local = "./local"'#10);
+      Source := Root + '/' + Name;
+    end;
+    WritePackage(Source, Name, '');
+    WriteTextFile(Source + '/docs/notes.txt', 'omitted');
+    WriteTextFile(Source + '/source/foo.Test.pas', 'test');
+    WriteTextFile(Source + '/' + PackageIgnoreFile, #$EF#$BB#$BF'  # examples'#10#10
+      + '  docs/**  '#10'**/*.Test.pas'#10 + MANIFEST_FILE + #10 + PackageIgnoreFile + #10);
+    Run := RunLwpt(['install', '--preview', Name, '--json'], Root);
+    DumpRunFailure(Name + ' preview', Run, 0);
+    Expect<Integer>(Run.ExitCode).ToBe(0);
+    Expect<Boolean>(DirectoryExists(Root + '/' + LWPT_DIR)).ToBe(False);
+    Expect<Boolean>(FileExists(Root + '/' + LOCKFILE)).ToBe(False);
+    Document := GetJSON(Run.Stdout);
+    try
+      Expect<string>(Document.GetPath('schema').AsString).ToBe(PROGRAM_NAME + '.package-files');
+      Expect<Boolean>(Document.GetPath('hasAuthorRules').AsBoolean).ToBe(True);
+      Expect<Integer>(Document.GetPath('files').Count).ToBe(5);
+      Expect<string>(Document.GetPath('files[0].path').AsString).ToBe(PackageIgnoreFile);
+      Expect<string>(Document.GetPath('files[1].reason').AsString).ToBe('author-ignore');
+      Expect<string>(Document.GetPath('files[1].pattern').AsString).ToBe('docs/**');
+      InstallOrFail(Root, Name);
+      Installed := Root + '/' + MODULES_DIR + '/' + Name;
+      Expect<Boolean>(FileExists(Installed + '/' + PackageIgnoreFile)).ToBe(True);
+      Expect<Boolean>(FileExists(Installed + '/' + MANIFEST_FILE)).ToBe(True);
+      Expect<Boolean>(FileExists(Installed + '/source/' + Name + '.pas')).ToBe(True);
+      Expect<Boolean>(FileExists(Installed + '/source/foo.Test.pas')).ToBe(False);
+      Expect<Boolean>(DirectoryExists(Installed + '/docs')).ToBe(False);
+      Expect<string>(Document.GetPath('computedHash').AsString).ToBe(HashTree(Installed));
+      Before := Snapshot(Root);
+      WriteTextFile(Source + '/docs/notes.txt', 'still omitted');
+      InstallOrFail(Root, Name);
+      ExpectUnchanged(Root, Before);
+      RecursiveDelete(Installed);
+      Run := RunLwpt(['install', '--offline'], Root);
+      DumpRunFailure(Name + ' restore', Run, 0);
+      Expect<Integer>(Run.ExitCode).ToBe(0);
+      ExpectUnchanged(Root, Before);
+      Expect<Integer>(RunFrozen(Root).ExitCode).ToBe(0);
+      WriteTextFile(Source + '/' + PackageIgnoreFile, 'docs/**'#10);
+      Expect<Boolean>(RunFrozen(Root).ExitCode <> 0).ToBe(True);
+      ExpectUnchanged(Root, Before);
+    finally
+      Document.Free;
+    end;
+  end;
+end;
+
+procedure TInstallFrozenSources.TestPreviewMigration;
+const
+  Legacy = '[dependencies]'#10
+    + 'kit = { source = "./kit", exclude = ["' + MANIFEST_FILE + '"] }'#10;
+var
+  Root, Source, Installed: string;
+  Run: TLwptResult;
+  Before: TCommittedState;
+begin
+  Root := FScratch + '/migration';
+  Source := Root + '/kit';
+  Installed := Root + '/' + MODULES_DIR + '/kit';
+  WritePackage(Root, 'demo', Legacy);
+  WritePackage(Source, 'kit', '');
+  WriteTextFile(Source + '/docs/readme', 'read this');
+  WriteTextFile(Source + '/source/example.pas', 'an example');
+  InstallOrFail(Root, 'legacy');
+  Expect<Boolean>(FileExists(Installed + '/' + MANIFEST_FILE)).ToBe(False);
+  Before := Snapshot(Root);
+  WriteTextFile(Source + '/' + PackageIgnoreFile, 'docs/**'#10);
+  WritePackage(Root, 'demo', Legacy + '[preinstall]'#10'stop = "missing-install-hook"'#10);
+  Run := RunLwpt(['install', '--preview', 'KIT', '--json'], Root);
+  DumpRunFailure('preview with hook', Run, 0);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  Expect<Boolean>(Pos('"requiresMigration":true', Run.Stdout) > 0).ToBe(True);
+  ExpectUnchanged(Root, Before);
+  WritePackage(Root, 'demo', Legacy);
+  Run := RunLwpt(['install'], Root);
+  Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
+  Expect<Boolean>(Pos('protects ' + MANIFEST_FILE, Run.Stderr) > 0).ToBe(True);
+  ExpectUnchanged(Root, Before);
+  WritePackage(Root, 'demo', '[dependencies]'#10
+    + 'kit = { source = "./kit", include = ["docs/**", "source/**", "' + MANIFEST_FILE + '"], '
+    + 'exclude = ["source/example.pas"] }'#10);
+  Run := RunLwpt(['install', '--preview', 'kit'], Root);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  Expect<Boolean>(Pos('omit docs/readme (author-ignore docs/**)', Run.Stdout) > 0).ToBe(True);
+  Expect<Boolean>(Pos('omit source/example.pas (consumer-exclude', Run.Stdout) > 0).ToBe(True);
+  ExpectUnchanged(Root, Before);
+  InstallOrFail(Root, 'migrated');
+  Expect<Boolean>(FileExists(Installed + '/' + MANIFEST_FILE)).ToBe(True);
+  Expect<Boolean>(FileExists(Installed + '/docs/readme')).ToBe(False);
+  Expect<Boolean>(FileExists(Installed + '/source/example.pas')).ToBe(False);
+  Expect<Integer>(RunFrozen(Root).ExitCode).ToBe(0);
+end;
+
+procedure TInstallFrozenSources.TestInvalidRules;
+var Root: string; Run: TLwptResult;
+begin
+  Root := FScratch + '/invalid';
+  WritePackage(Root, 'demo', '[dependencies]'#10'kit = "./kit"'#10);
+  WritePackage(Root + '/kit', 'kit', '');
+  WriteTextFile(Root + '/kit/' + PackageIgnoreFile, '# header'#10'!negation'#10);
+  Run := RunLwpt(['install', '--preview', 'kit', '--json'], Root);
+  Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
+  Expect<Boolean>(Pos(PackageIgnoreFile + ' line 2', Run.Stderr) > 0).ToBe(True);
+  Expect<Boolean>(Pos('dependency "kit"', Run.Stderr) > 0).ToBe(True);
+  Expect<Boolean>(RunLwpt(['install'], Root).ExitCode <> 0).ToBe(True);
+  WriteTextFile(Root + '/kit/' + PackageIgnoreFile, 'docs/**');
+  Run := RunLwpt(['install', '--preview', 'absent'], Root);
+  Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
+  Expect<Boolean>(Pos('no direct dependency or workspace named "absent"', Run.Stderr) > 0).ToBe(True);
+  Run := RunLwpt(['install', '--preview', 'kit', '--offline'], Root);
+  Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
+  Expect<Boolean>(Pos('accepts only --json', Run.Stderr) > 0).ToBe(True);
+  Run := RunLwpt(['install', '--json'], Root);
+  Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
+  Expect<Boolean>(Pos('--json requires --preview', Run.Stderr) > 0).ToBe(True);
+  Expect<Boolean>(FileExists(Root + '/' + LOCKFILE)).ToBe(False);
+  Expect<Boolean>(FileExists(Root + '/' + MODULES_DIR + '/kit/' + MANIFEST_FILE)).ToBe(False);
+  WriteTextFile(Root + '/kit/' + PackageIgnoreFile, 'docs/'#0'**');
+  Run := RunLwpt(['install', '--preview', 'kit', '--json'], Root);
+  Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
+  Expect<Boolean>(Pos('UTF-8', Run.Stderr) > 0).ToBe(True);
+end;
+
 procedure TInstallFrozenSources.SetupTests;
 begin
+  Test('require the exact rules filename to prune empty directories', TestExactControlFile);
+  Test('offer only regular files to the content filter', TestRegularOnly);
+  Test('skip only excluded payloads and match copy-then-prune hashes', TestCopyPolicy);
+  {$IFDEF INSTALL_TESTING}
+  Test('never keep empty files when the staged selection changes', TestStagedSelectionChange);
+  {$ENDIF}
+  Test('preview, restore and verify local and workspace author rules', TestAuthorSelection);
+  Test('apply consumer narrowing after author exclusions and require migration',
+    TestPreviewMigration);
+  Test('stop invalid rules and preview requests before publication', TestInvalidRules);
   Test('frozen accepts an unchanged workspace package',
     TestUnchangedWorkspacePasses);
   Test('frozen names a workspace package whose source file was edited',

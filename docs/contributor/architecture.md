@@ -4,15 +4,15 @@ How LWPT is shaped: the through-line that ties every subcommand to the manifest,
 
 ## Executive Summary
 
-- **The package manager is the foundation.** `lwpt install` resolves the dependency graph and writes `lwpt.cfg`; every other subcommand consumes that same cfg. The manifest (`lwpt.toml`) is the single source of truth.
-- **Zero-install by default.** `.lwpt/modules/` (extracted) and `.lwpt/archives/` (verification) are committed; a fresh clone is buildable with `fpc @lwpt.cfg` before `lwpt install` is ever run. See [ADR-0002](../adr/0002-lwpt-namespace-zero-install.md).
+- **The package manager is the foundation.** `lwpt install` resolves the dependency graph declared by `lwpt.toml` and writes `lwpt.cfg` for the compiler. Source analysis can run before installation.
+- **Zero-install by default.** `.lwpt/modules/` (extracted) and `.lwpt/archives/` (verification) are committed; a fresh clone is buildable with `fpc @lwpt.cfg <program>.pas` before `lwpt install` is ever run. See [ADR-0002](../adr/0002-lwpt-namespace-zero-install.md). See the [starter program](../user/consumer-guide.md#scaffold-a-cli-with-a-native-test) for a runnable example.
 - **Dependency downloads are reused without weakening zero-install.** Verified
   archive bytes are admitted once into a per-user immutable SHA-256 store, then
   copied atomically back into each project's authoritative committed archive
   path when its lockfile proves the identity. See
   [ADR-0036](../adr/0036-per-user-dependency-archive-cas.md).
 - **Self-hosting from day one.** LWPT builds LWPT through `lwpt build` against the repo's own manifest; the one-time `scripts/bootstrap.pas` resolves the chicken-and-egg. See [ADR-0005](../adr/0005-self-host-build.md).
-- **RTL-only with LWPT-canonical packages.** No third-party FPC dependencies in the binary; HTTPS is `HTTPClient` from LWPT's `packages/httpclient/`. Per [ADR-0017](../adr/0017-packages-lwpt-canonical.md), LWPT is the canonical source for HTTPClient, CLI, Semver, TOML, and TestingPascalLibrary — all consumed as workspace packages via the root manifest's `[workspaces]` glob (Phase 1 done per ADR-0014 + ADR-0015). GocciaScript is the first named consumer and commits to Path A adoption; Phase 2 graduates individual packages to standalone repos when warranted.
+- **FPC libraries and LWPT-canonical packages.** The CLI links the RTL and bundled FCL units, including `fcl-passrc` for lint. HTTPS is `HTTPClient` from LWPT's `packages/httpclient/`. Per [ADR-0017](../adr/0017-packages-lwpt-canonical.md), LWPT is the canonical source for HTTPClient, CLI, Semver, TOML, and TestingPascalLibrary — all consumed as workspace packages via the root manifest's `[workspaces]` glob (Phase 1 done per ADR-0014 + ADR-0015). GocciaScript is the first named consumer and commits to Path A adoption; Phase 2 graduates individual packages to standalone repos when warranted.
 - **The registry origin is self-hosted.** `lwpt registry init|serve` owns stable
   identity, content-addressed archives and metadata, atomically activated
   snapshots under signed checkpoints, crash recovery, and the foreground HTTP/TLS lifecycle per
@@ -69,45 +69,36 @@ How LWPT is shaped: the through-line that ties every subcommand to the manifest,
   tokens and typed declaration/executable regions, and `LWPT.Analysis.JSON`
   wraps command-owned payloads in a deterministic versioned envelope. Matching,
   scoring, thresholds, and payload schemas remain owned by their commands.
+  [Lint rules](../user/lint.md) add a read-only syntax tree and interpreter.
 
 ## Tech stack
 
 - **Compiler:** FreePascal 3.2.2 (`fpc -iV` verified live; see `tooling.md`).
 - **Mode:** `delphi` everywhere. Project-owned units (`lwpt.pas`, the `LWPT.*` family) and the package units (`CLI.*`, `Semver`, `HTTPClient`, etc) flow through `{$I Shared.inc}` which sets `{$mode delphi} {$H+}` (a few test-support units declare their own mode instead). Several LWPT units additionally enable `{$modeswitch nestedcomments+}` so documentation prose can contain literal placeholder strings (the `{user}` / `{repository}` / `{ref}` substrings) without prematurely closing the surrounding `{ ... }` block.
-- **Runtime:** RTL only. No fcl-web, no fphttpclient, no third-party packages. The `HTTPClient` package exposes GET, HEAD, and byte-safe POST over one body-capable HTTP/1.1 request core. POST generates its own `Content-Length` and `Content-Type`; 301/302/303 redirects continue as bodyless GET, while 307/308 preserve the method and body. HTTPS uses `TransportSecurity` with platform-native TLS per ADR-0016: SChannel on Windows, SecureTransport on macOS, runtime-loaded system OpenSSL on Unix-not-Darwin. Server accept follows ADR-0024 (memory-BIO OpenSSL on Unix-not-Darwin) and ADR-0033 (native SChannel on Windows), and uses native Secure Transport on macOS. The registry's HTTPS listener alone uses Network.framework on Darwin kernel 25 and newer ([ADR-0043](../adr/0043-self-hosted-registry-origin.md); see [`deployment.md`](./deployment.md#tls-backends-per-platform)).
+- **Runtime:** FPC’s RTL and FCL plus the workspace packages. The HTTP implementation uses neither fcl-web nor fphttpclient. The `HTTPClient` package exposes GET, HEAD, and byte-safe POST over one body-capable HTTP/1.1 request core. POST generates its own `Content-Length` and `Content-Type`; 301/302/303 redirects continue as bodyless GET, while 307/308 preserve the method and body. HTTPS uses `TransportSecurity` with platform-native TLS per ADR-0016: SChannel on Windows, SecureTransport on macOS, runtime-loaded system OpenSSL on Unix-not-Darwin. Server accept follows ADR-0024 (memory-BIO OpenSSL on Unix-not-Darwin) and ADR-0033 (native SChannel on Windows), and uses native Secure Transport on macOS. The registry's HTTPS listener alone uses Network.framework on Darwin kernel 25 and newer ([ADR-0043](../adr/0043-self-hosted-registry-origin.md); see [`deployment.md`](./deployment.md#tls-backends-per-platform)).
 - **Scripts:** Pascal via InstantFPC (`scripts/bootstrap.pas`). Shell wrappers (`bootstrap.sh`, `bootstrap.bat`) fall back to direct `fpc` when InstantFPC is absent.
 
 ## The package-manager-is-the-foundation through-line
 
 ```text
-                  lwpt.toml  (manifest, hand-edited, single source of truth)
-                      │
-                      ▼
-              ┌──────────────────┐
-              │   lwpt install   │  ← resolves deps, fetches/reuses verified bytes,
-              │                  │     commits .lwpt state, writes lwpt.lock
-              └────┬─────────────┘
-                   │
-                   ▼
-            lwpt.lock           lwpt.cfg     ← FPC response fragment
-                                    │           (-Fu lines for every module)
-                                    │
-        ┌────────────────────┬──────┴──────┬────────────────┐
-        ▼                    ▼             ▼                ▼
-   lwpt build         lwpt test       lwpt format     lwpt run
-   (fpc @lwpt.cfg)    (compile +      (rewrite or     (invoke a
-                       run *.Test.pas) check sources)  user-defined
-                                                       run task)
-
-   ↕ per-user dependency-archive CAS stores immutable verified bytes only;
-     project .lwpt/archives/ remains authoritative.
-   ↑ lwpt repair operates on project residue, owned build-session roots,
-     and the per-user worker coordinator orthogonally, and reports the
-     per-user registry document store without changing it.
-   ↑ lwpt init scaffolds a new project (manifest, source dir, optional install/build).
+lwpt.toml and workspace manifests
+  ├─ install → lwpt.lock, module snapshots, archives and proofs
+  │          → lwpt.cfg and any referenced variant generation
+  │                ├─ fpc @lwpt.cfg
+  │                └─ FPC driver for build and test
+  ├─ analysis scope → lint, duplication and health
+  ├─ format scope → format
+  └─ run tasks → run
 ```
 
-The arrow from `lwpt install` to `lwpt.cfg` is the through-line. Every other subcommand reads `lwpt.cfg` (or skips it cleanly if `lwpt install` hasn't run — which only happens during the bootstrap window, since zero-install means consumers commit `lwpt.cfg`). Adding a new subcommand should not require teaching it about every source kind; it just consumes the resolved cfg.
+The compiler, manifest and source files have different roles. The generated
+response file supplies unit and include paths. A project can also specify
+build flags, hooks and compiler profiles. Plain FPC does not run the LWPT
+lifecycle. See the [1.x compatibility contract](./compatibility.md).
+
+The project archives remain authoritative when a per-user cache is empty.
+`lwpt repair` recovers interrupted installs and reclaims abandoned state.
+`lwpt init` scaffolds a project or adopts an existing manifest or program.
 
 ## Manifest model
 
@@ -125,7 +116,8 @@ Sections currently supported:
 | Section | Purpose |
 | --- | --- |
 | `[package]` | name, version, units (`-Fu` roots from the project's own source) |
-| `[dependencies]` | bare-string `"<source>@<version>"` shorthand or inline-table `{ source = "...", version = "...", include = [...], exclude = [...] }` — see [ADR-0009](../adr/0009-source-syntax-and-tag-resolution.md); the retired `subdir` field hard-errors with a migration hint |
+| `[dependencies]` | bare-string `"<source>@<version>"` shorthand or inline-table `{ source = "...", version = "...", include = [...], exclude = [...], patch = "patches/example.patch" }`. Only the root may supply a [dependency patch](../adr/0064-dependency-patches.md). See [ADR-0009](../adr/0009-source-syntax-and-tag-resolution.md). |
+| `[dev-dependencies]` | Same syntax as `[dependencies]`. The root and its discovered workspaces contribute these declarations to a single local graph. A package consumed elsewhere contributes only regular dependencies. See [ADR-0056](../adr/0056-development-dependencies.md). |
 | `[registries]` / `[registries.<alias>]` | root-only registry declarations per [ADR-0051](../adr/0051-registry-dependency-sources.md): an optional `default` alias, and per alias an optional canonical HTTPS `identity`, the pinned Ed25519 root key (`key-id`, `public-key`), an `origin` contact (required when `identity` is omitted), and ordered `mirrors`. Every value is validated at load; nothing is trusted on first use, and no secrets or machine-local data belong here. |
 | `[sources]` | per-project custom git-host declarations. Each entry is an inline table mapping a prefix name to `archive` + `git` URL templates with `{user}` / `{repository}` / `{ref}` placeholders; enables prefixes like `gitea:owner/repo` against the user's self-hosted instance |
 | `[build]` | one entry per binary; `lwpt build [<entry-name>]` consumes this. Inline entries may declare `depends = ["prerequisite"]`, ordered `flags = ["-dFEATURE"]`, a compiler profile, and an independent target tuple (`os`, `architecture`, optional `abi` and `environment`). Single-binary shorthand defaults the entry name to `[package].name`. |
@@ -133,27 +125,31 @@ Sections currently supported:
 | `[workspaces]` | `include` / `exclude` glob arrays for monorepo workspace auto-discovery (each matched dir with its own `lwpt.toml` is installed as a validated local snapshot) |
 | `[preinstall]` / `[postinstall]` / `[prebuild]` / `[postbuild]` / `[pretest]` / `[posttest]` | Root lifecycle hooks per [ADR-0011](../adr/0011-build-lifecycle-hooks.md); each entry is a direct `command` plus ordered `args`, with optional shared literal/glob `inputs` / `output` staleness gating. Plus per-`[build]`-entry inline `prebuild` / `postbuild`. |
 | Any other top-level section with a `command` field | A user-declared run task callable via `lwpt run <name>` per [ADR-0013](../adr/0013-run-subcommand-and-build-rename.md) |
-| `[version]` | optional version-baking: writes a generated `.inc` with `<prefix>_VERSION` + `<prefix>_BUILD_DATE` |
+| `[version]` | generated `.inc` with `<prefix>_VERSION` and `<prefix>_BUILD_DATE`, or just the declaration for the version with `constant-only = true` |
 | `[lwpt]` | toolkit-state overrides (`modules-dir`, `archives-dir`, `tmp-dir`, `sessions-dir`, `cfg-file`). Defaults match the constants in `LWPT.Core`; `sessions-dir` is overridden by `LWPT_SESSION_DIR` |
-| `[format]` | `include = [...]` adds format-scope globs; `exclude = [...]` subtracts them. Toolkit state (root `.lwpt/**`, redirected toolkit paths, and only the project-owned namespace below a shared `sessions-dir` base) is excluded by default unless an explicit include matches it (ADR-0028). Workspace packages are formatted by the root only because its `[format].include` lists them; the root leaves one out through its own `[format].exclude`. `lwpt format` run inside a package uses that package's manifest |
+| `[format]` | `group-uses` and `sort-uses` control [unit ordering](./code-style.md#uses-clauses). `include = [...]` adds format-scope globs; `exclude = [...]` subtracts them. Toolkit state (root `.lwpt/**`, redirected toolkit paths, and only the project-owned namespace below a shared `sessions-dir` base) is excluded by default unless an explicit include matches it (ADR-0028). Workspace packages are formatted by the root only because its `[format].include` lists them; the root leaves one out through its own `[format].exclude`. `lwpt format` run inside a package uses that package's manifest |
 | `[test]` | test runner and compiler policy: `bail` (a non-negative failure count; `0`, the default, runs the full queue; `--bail` overrides it) and root-only ordered `flags` passed to every test-program compile. See [`testing.md`](./testing.md). |
 | `[analysis]` | shared analysis source scope only: `include = [...]` adds Pascal source globs on top of `[package].units` and exact `[build]` sources; `exclude = [...]` subtracts them. Workspaces inherit the root configuration unless they declare their own `[analysis]` table. Command-specific thresholds and policy do not live here. |
+| `[lint]` | Explicit local or bundled rulesets, inheritance and severity overrides. See [lint configuration](../user/lint.md#set-workspace-policy). |
 | `[health]` | optional strict maxima for routine/file cyclomatic and cognitive complexity plus the separate `0..100` hotspot score. Workspaces inherit root limits unless they declare their own table. See [`health.md`](../user/health.md). |
 | `[duplication]` | command-owned clone policy: `minimum-tokens` defaults to 100 and must be at least 25; optional integer `maximum-percent` fails only when aggregate duplication is greater than the configured value. Workspaces inherit the root table unless they declare their own. |
 
-Dependency source shapes (per [ADR-0009](../adr/0009-source-syntax-and-tag-resolution.md)): bare `owner/repo` defaults to GitHub; `gitlab:owner/repo` and `bitbucket:owner/repo` prefixes route to those hosts; any `[sources.<name>]` table declares a custom prefix (Gitea, Forgejo, self-hosted GitHub Enterprise / GitLab / Bitbucket Server); `https://...` is an arbitrary tarball URL; paths (`./foo`, `../foo`, `/abs/foo`, `~/foo`, or `local:./foo`) are local sources; `registry:<package>` and `registry:<alias>/<package>` name a package from a declared registry origin ([ADR-0051](../adr/0051-registry-dependency-sources.md)), whose dependency key must equal the package name and whose version is a SemVer range or exact version without `v`, selected from the registry snapshot named by the origin's signed checkpoint. Registry dependencies may be declared by the root and by workspace members (through the root's `[registries]`); a git-host, URL, or local package manifest that declares one fails. Version specs accept SemVer 2.0.0 ranges (`^1.0.0`, `>=1.0.0 <2.0.0`), exact SemVer versions (`1.0.0` — preferred per [semver.org](https://semver.org/#is-v123-a-semantic-version)), commit SHAs, or arbitrary Git tag names (`v1.0.0`, `release-2024`). SemVer-shaped specs resolve through git smart-HTTP tag listing (uniform across GitHub / GitLab / Bitbucket / Gitea / Forgejo / self-hosted, no JSON, no auth). Explicitly *not* supported: `[[target]]` array-of-tables syntax, the legacy separate `source = "github|gitlab|..." + repo/ref/tag/asset/path` shape (hard-errored with a migration hint), and `git clone` (HTTP archives only — preserves the single-binary RTL-only constraint).
+Dependency source shapes (per [ADR-0009](../adr/0009-source-syntax-and-tag-resolution.md)): bare `owner/repo` defaults to GitHub; `gitlab:owner/repo` and `bitbucket:owner/repo` prefixes route to those hosts; any `[sources.<name>]` table declares a custom prefix (Gitea, Forgejo, self-hosted GitHub Enterprise / GitLab / Bitbucket Server); `https://...` is an arbitrary tarball URL; paths (`./foo`, `../foo`, `/abs/foo`, `~/foo`, or `local:./foo`) are local sources; `registry:<package>` and `registry:<alias>/<package>` name a package from a declared registry origin ([ADR-0051](../adr/0051-registry-dependency-sources.md)), whose dependency key must equal the package name and whose version is a SemVer range or exact version without `v`, selected from the registry snapshot named by the origin's signed checkpoint. Registry dependencies may be declared by the root and by workspace members (through the root's `[registries]`). A regular registry dependency of an external Git-host, URL or local package fails. That package’s private development declarations are skipped. Version specs accept SemVer 2.0.0 ranges (`^1.0.0`, `>=1.0.0 <2.0.0`), exact SemVer versions (`1.0.0` — preferred per [semver.org](https://semver.org/#is-v123-a-semantic-version)), commit SHAs, or arbitrary Git tag names (`v1.0.0`, `release-2024`). SemVer-shaped specs resolve through git smart-HTTP tag listing (uniform across GitHub / GitLab / Bitbucket / Gitea / Forgejo / self-hosted, no JSON, no auth). Explicitly *not* supported: `[[target]]` array-of-tables syntax, and `git clone` (HTTP archives only — preserves the single-binary RTL-only constraint).
 
 Commit-SHA pins (per [ADR-0047](../adr/0047-commit-pins-must-be-reachable.md)): every commit requirement must use the full 40-character SHA and be reachable from an advertised `refs/heads/*` or `refs/tags/*` tip, whether it stands alone or beside a named requirement. Hosts serve fork-only and pull-request commits under the upstream name, so the archive endpoint alone proves nothing. A pin equal to the object an advertised branch or tag names is accepted from the tag listing; peel claims never count. Otherwise `LWPT.GitProtocol.ProveCommitReachable` asks the host's upload-pack service (protocol v2, `filter tree:0`, commits and annotated tags only) for the objects between the tips and the pin, and `LWPT.GitPack` recomputes their ids and walks tag targets and parents. A pin that is unknown, unreachable, abbreviated, or unprovable (host without `filter`, invalid listing, response or proof budget exceeded) fails before its archive is fetched. The lock records the proving ref as `reachableFrom`. The proof runs when a lock entry is created, its commit changes, or it lacks a valid `reachableFrom` (a ref under `refs/heads/` or `refs/tags/`); `--frozen` and `--offline` never contact the host and warn about unproven entries. The resolver's legacy ref listing is parsed with the same name rules, strict framing, and its own count limits; the proof-only 20,000-tip cap does not restrict named requirements. The proof trusts the host for archive contents; see the ADR's threat model.
 
 ## Shared analysis foundation
 
-The pre-approved duplication and health commands depend on three neutral deep
-modules. `ResolveAnalysisScope` recursively resolves each declared workspace,
+Lint, duplication and health share three modules. `ResolveAnalysisScope` recursively resolves each declared workspace,
 assigns every Pascal source to its globally deepest discovered project owner,
 skips hidden and linked walks, and returns stable root-relative ordering.
 Package unit roots and exact build entry sources seed the scope;
-`[analysis].include` adds files and `[analysis].exclude` is the final
-subtraction.
+`[analysis].include` adds files and `[analysis].exclude` removes files for
+all three. For health and duplication, `CommandFiles` applies the selected command's
+[path settings](../user/health.md#limits-for-a-file-or-folder) to that
+ordered set after ownership is settled. The scope carries parsed settings
+from the declaring manifest, so neither command reopens the manifests to
+find thresholds.
 
 `AnalyzePascal` is an RTL-only lexical/structural pass. It strips whitespace and
 comments, retains compiler directives, normalizes case-insensitive tokens, and
@@ -169,8 +165,14 @@ schema, LWPT name/version, project identity, sorted analyzed-file list, neutral
 effective-configuration name/value entries, threshold outcome, and diagnostics.
 The caller supplies one validated JSON object or array as its payload. Shared
 code does not know duplication matches, health metrics, hotspot scores,
-command-specific configuration schemas, or either command's presentation
+command-specific configuration schemas, or presentation
 policy.
+
+`LWPT.Lint` narrows the resolved scope before interpreting local policy.
+`LWPT.Lint.AST` projects FPC syntax onto source positions and links between
+nodes. `LWPT.Lint.Language` checks local rules and `LWPT.Lint.Runtime`
+evaluates the finite operation set against the selected files. See
+[ADR-0067](../adr/0067-interpreted-lint-rules.md).
 
 `LWPT.Health` and `LWPT.Command.Health` consume that neutral foundation for the
 shipped `lwpt health` command. The exact structural scoring table, threshold
@@ -183,7 +185,8 @@ each typed region, verifies candidates with a bidirectional identifier/literal
 mapping, extends them to their maximal forward length, then selects
 non-overlapping groups by descending length and stable coordinates. The command
 owns its `[duplication]` inheritance, thresholds, human report, and versioned
-JSON payload; `[analysis]` remains the only source-scope contract.
+JSON payload. All included files share one corpus even when their
+[minimum token counts](tooling.md#duplication-analysis) differ.
 
 ## Resolver shape
 
@@ -254,6 +257,8 @@ installs are not supported.
   known dependency archive hashes are separate key domains. Waiters report the
   object and elapsed wait, verified publication remains atomic, different keys
   proceed independently, and owner death releases the guard for takeover.
+  The worker budget and producer leases use `LWPT.Heartbeat`. Closing the
+  owner wakes and joins its heartbeat before releasing the guard.
   Heartbeat age is diagnostic rather than authority, preserving a healthy
   long-running producer.
 - **Cache trust:** `LWPT.CacheTrust` decides whether the shared cache root may
@@ -357,10 +362,13 @@ See [ADR-0002](../adr/0002-lwpt-namespace-zero-install.md) for the full design r
 
 | Path | Status | Purpose |
 | --- | --- | --- |
+| `lwpt.cfg` | **Committed** | Generated FPC unit and include paths. Frozen installs [verify the ordered lines](./compatibility.md#reading-and-restoring-generated-state) without rewriting them. |
+| `.lwpt/variants/<digest>/` | **Committed when referenced** | [Generated units](../user/build-system.md#platform-specific-units) named by the current compiler configuration. |
 | `.lwpt/modules/<dep>/` | **Committed** | Exact extracted or copied dependency snapshots from the stable resolver plan. Include/exclude policy has already been applied; the thing `-Fu` paths point at is never a live reread of a mutable local/workspace source. ADR-0031 supersedes ADR-0014's earlier publication-time monorepo-link amendment for materializing installs. |
 | `.lwpt/archives/<dep>-<safe-ref>.tar.gz` | **Committed** | Source-of-truth tarballs, named after the resolved ref (tag or SHA) with characters outside `[A-Za-z0-9._-]` replaced by `_`; a URL source uses `<dep>-url.tar.gz`. Used for hash verification on `--frozen` and exact reconstruction by `install --offline`. An install that changes a package's locked archive removes the one the previous lock referenced ([ADR-0054](../adr/0054-install-prunes-replaced-archives.md)); `remove` also drops a removed package's archive ([ADR-0019](../adr/0019-add-remove-subcommands.md)). |
 | `.lwpt/archives/registry-proofs/sha256/<hex>.toml` | **Committed** | Exact bytes of each registry origin's locked selection proof: checkpoint, signature envelope, rotation triplets, head snapshot, and selected records ([ADR-0051](../adr/0051-registry-dependency-sources.md)). A set derived from `lwpt.lock`: the install transaction stages exactly the referenced documents, publishes them with the lockfile and cfg, and removes unreferenced ones. `--frozen` and `--offline` verify each registry selection from these documents and the manifest pin without network; `--offline` restores a missing document from the per-user document store by hash. Follows the `[lwpt] archives-dir` override. The deepest path an install writes is a retained proof document below the journaled transaction root, about 170 characters below the project root, so without Windows long-path support keep project roots under about 85 characters ([#347](https://github.com/frostney/lwpt/issues/347)). |
-| `.lwpt/tmp/` | Gitignored | Install workspace and journaled rollback copies. A normal or offline materializing install, or `lwpt repair`, recovers pending state before ordinary residue cleanup. Frozen verification recovers and cleans nothing; it only creates, and removes on exit, a uniquely named scratch directory in which it re-derives each registry module from its archive and each local or workspace module from its source. An interrupted run's scratch is reclaimed by the next materializing install or `lwpt repair`. |
+| `.lwpt/edits/<dep>/` | Gitignored | Private editable dependency and the starting manifest, lock and module digests for `lwpt patch`. Keep this directory until the user moves or discards it. |
+| `.lwpt/tmp/` | Gitignored | Install workspace and journaled rollback copies. A normal or offline materializing install, or `lwpt repair`, recovers pending state before ordinary residue cleanup. Frozen verification recovers and cleans nothing; it only creates, and removes on exit, a uniquely named scratch directory in which it re-derives each Git, direct URL or registry module from its archive and each local or workspace module from its source, applying author and consumer file rules before hashing. An interrupted run's scratch is reclaimed by the next materializing install or `lwpt repair`. |
 | `.lwpt/install.lock` | Gitignored | Cross-process install lock (`LWPT.InstallLock`, [ADR-0053](../adr/0053-install-lock-ownership-and-reclamation.md)). Created with O_CREAT\|O_EXCL (Windows: `CREATE_NEW`) by `lwpt install` or `lwpt repair`, whose kernel record lock on it (`fcntl`; Windows: `LockFileEx`) is the liveness signal; a second concurrent install fails with `EConcurrencyError` naming the lock holder's PID. Deleted by the normally-completing owner; a crashed owner leaves it, and `lwpt repair` takes it over only when the record lock proves that owner dead. See [`tooling.md`](./tooling.md#install-lock--crash-recovery). |
 | `.lwpt/sessions/<session-id>/` | Gitignored | Build/test compiler staging. Every invocation owns distinct, bounded, hash-qualified job, unit, and executable paths. Completed sessions retain stable job logs until `lwpt repair`; failed/crashed sessions retain their private diagnostics. The sibling `locks/` directory contains stable publication-lock files and per-session owner guards, and the sibling `hook-runs/` directory holds the run records and in-flight markers of staleness-gated hooks and run tasks. |
 | `.lwpt/session-roots` | Gitignored | Atomic schema-versioned ledger of exact identity-verified relocated session namespaces used by `lwpt repair`. |
@@ -412,12 +420,13 @@ Each error class carries an `Operation` and a `Recovery` field. The subcommand w
 | --- | --- | --- |
 | `source` | string | The verbatim source string from the manifest (e.g. `"HashLoad/horse"`, `"gitlab:org/repo"`, `"../path"`). Host + kind are inferable by re-running `ParseDependencySource` on this value. |
 | `resolvedRef` | string | The concrete tag name or commit SHA the resolver picked. Empty for `skLocal` + `skURL`. |
-| `resolvedCommit` | string | The authoritative advertised commit fetched for a Git ref. Newly generated entries record it; v4 entries carried from early v3 locks by repair, which may lack it, remain frozen-verifiable when their existing fields prove an unambiguous identity. |
-| `resolvedRefKind` | string | `tag` or `branch` for a dependency selected from a named Git ref; omitted for SHA pins and non-Git sources. Additive field (introduced in v3, unchanged in v4; [ADR-0048](../adr/0048-git-host-fetch-trust.md)): a locked tag is immutable, a locked branch may move. |
-| `reachableFrom` | string | For a commit-SHA pin, the branch or tag ref that proved the commit reachable (for example `refs/tags/v1.2.0`); omitted otherwise. Additive field (introduced in v3, unchanged in v4; [ADR-0047](../adr/0047-commit-pins-must-be-reachable.md)): an online install proves an entry without it again, and `--frozen` / `--offline` warn. |
+| `resolvedCommit` | string | The full commit fetched for a Git dependency. Required for Git sources, omitted for registry entries and empty for other sources. |
+| `resolvedRefKind` | string | `tag` or `branch` for a dependency selected from a named Git ref; omitted for SHA pins and non-Git sources. See [ADR-0048](../adr/0048-git-host-fetch-trust.md). A locked tag is immutable. A locked branch may move. |
+| `reachableFrom` | string | For a commit-SHA pin, the branch or tag ref that proved the commit reachable (for example `refs/tags/v1.2.0`); omitted otherwise. See [ADR-0047](../adr/0047-commit-pins-must-be-reachable.md). An online install proves an entry without it again, and `--frozen` / `--offline` warn. |
 | `sourceIdentity` | string | Canonical source plus normalized include/exclude extraction policy. |
-| `constraintFingerprint` | string | Digest of every accumulated requirement and requirer used to select this package. Requirement lines are sorted by ordinal byte value and each — including the last — is terminated with a pinned LF (never the platform line ending, and never a between-lines join), so the digest is byte-identical on every platform and a lockfile written on one verifies on another. Missing additive evidence in a v4 entry carried from an early v3 lock by repair is accepted only when the remaining identity is unambiguous; mixed named-ref/SHA identity without an authoritative commit requires regeneration. |
+| `constraintFingerprint` | string | Digest of every accumulated requirement and requirer used to select this package. Requirement lines are sorted by ordinal byte value and each — including the last — is terminated with a pinned LF (never the platform line ending, and never a between-lines join), so the digest is byte-identical on every platform and a lockfile written on one verifies on another. |
 | `resolvedURL` | string | The actual archive URL fetched. Empty for `skLocal`. Self-documents the host: a `gitlab:` dep shows up as `https://gitlab.com/...`. |
+| `patchHash` | string | Optional `sha256:<hex>` of the root project's LF-normalized patch. The tree digest covers the patched files. |
 | `computedHash` | string | `sha256-tree2:<hex>`, the framed digest of the extracted tree under `.lwpt/modules/<dep>/`: SHA-256 over the magic `sha256-tree2` NUL and one record per file in `TreeHashPathCompare` order (type byte `0x01`, 4-byte path length, the strictly validated UTF-8 relative path, 8-byte normalized content length, and the SHA-256 of the CRLF-normalized content; NUL-bearing files are hashed verbatim), integers big-endian. Files are streamed in 64 KiB chunks. Regular files and resolving file links count; directories, directory links, and dangling links do not. A v4 lock holds no other form. |
 | `archiveHash` | string | `sha256:<hex>` of the cached `.tar.gz` under `.lwpt/archives/`; empty for `skLocal` (no archive). For a registry entry it equals the signed record's `archive` digest. |
 | `registryOrigin` | string | Registry entries only: the origin identity. Contact URLs never enter identity, so moving an origin or its mirrors changes no lock byte ([ADR-0051](../adr/0051-registry-dependency-sources.md)). A record-derived entry's `source` is `registry:<name>`; `sourceIdentity` is `registry\|<identity>\|<name>` plus extraction policy. Registry entries omit `resolvedCommit`, `resolvedRefKind`, and `reachableFrom`. |
@@ -427,17 +436,20 @@ Each registry origin adds one `[registry."<identity>"]` table. `trustKeyId` is t
 
 Registry requests are time-bounded. One contact attempt, including history verification, has 10 minutes (`RegistryContactAttemptMilliseconds` in `LWPT.Registry.Consumer`); each metadata request within it gets the smaller of that remainder and 120 seconds (`RegistryRequestTimeoutMilliseconds` in `LWPT.Registry.Client`). An archive fetch, which never switches contacts, gets 5 minutes (`RegistryArchiveRequestMilliseconds`) and at most the signed `archive_size` bytes, never above 256 MiB.
 
-Older lockfile schemas (v1 or v2) fail to load with a clear migration hint: delete `lwpt.lock` and re-run `lwpt install`. See [ADR-0008](../adr/0008-lockfile-schema-v2-archive-hash.md) for the archiveHash split (v1 → v2) and [ADR-0009](../adr/0009-source-syntax-and-tag-resolution.md) for the source-syntax + resolvedURL refactor (v2 → v3). A v3 lock, whose unframed tree hash cannot detect a rearranged module tree (#352), is a hard error for every command that reads the lock (`install`, `add`, `remove`, `update`, `outdated`, `--frozen`, `--offline`): the shared gate refuses it before any recovery, cleanup, or write and points to `lwpt repair`. Repair is the only reader that accepts v3: under the install lock and through the install transaction it re-derives every module without network from its committed archive or per-user cache copy, proof, or source, never consulting the v3 `computedHash`, reports and replaces a committed module that differs, and writes the v4 lock without moving versions; a missing anchor or a disagreeing manifest fails with a migration-specific message and leaves the lock v3 ([ADR-0052](../adr/0052-lockfile-schema-v4-framed-tree-digest.md)). A lock newer than v4 names the schema it needs. Any further schema break requires an ADR that ships a machine migration. Rollback files written with the legacy digest (`tree:sha256:`) are still validated with it, so a transaction a pre-v4 binary interrupted is recovered after the upgrade. Entries that an early v3 file wrote without the additive authoritative identity fields, and that repair carried into v4, remain frozen-verifiable when their existing source and ref fields prove an unambiguous identity. Ambiguous mixed named-ref/SHA entries fail with an instruction to run the machine writer; lockfiles must never be hand-edited.
+All lock readers validate the same required fields. See the
+[recovery rules](./compatibility.md#reading-and-restoring-generated-state)
+for missing files and incomplete entries.
 
 ## Self-host
 
-LWPT's own `lwpt.toml` lists `lwpt` as a `[build]` entry with `source = "source/{item.name}.pas"` and `output = "build/{item.name}"` (placeholder interpolation per [ADR-0012](../adr/0012-manifest-placeholder-interpolation.md)). A second entry, `lwpt-testing`, compiles the same program with `-dINSTALL_TESTING` into `build/lwpt-testing`, the only binary that honours the `LWPT_TEST_*` seams; a `[pretest]` hook rebuilds it before every `lwpt test` ([ADR-0044](../adr/0044-test-seams-only-in-test-builds.md)). The pre-commit hook runs `./build/lwpt format` and `./build/lwpt agents`; `./build/lwpt build` recompiles LWPT against itself when needed. The bootstrap (`scripts/bootstrap.pas` + `bootstrap.sh` / `bootstrap.bat`) is the once-per-fresh-clone seed that produces the first `build/lwpt`. See [`build-system.md`](../user/build-system.md) and [ADR-0005](../adr/0005-self-host-build.md).
+LWPT's own `lwpt.toml` lists `lwpt` as a `[build]` entry with `source = "source/{item.name}.pas"` and `output = "build/{item.name}"` (placeholder interpolation per [ADR-0012](../adr/0012-manifest-placeholder-interpolation.md)). A second entry, `lwpt-testing`, compiles the same program with `-dINSTALL_TESTING` into `build/lwpt-testing`, the only binary that honours the `LWPT_TEST_*` seams; a `[pretest]` hook rebuilds it before test execution (listing and inventory skip this hook) ([ADR-0044](../adr/0044-test-seams-only-in-test-builds.md)). The pre-commit hook runs `./build/lwpt format` and `./build/lwpt agents`; `./build/lwpt build` recompiles LWPT against itself when needed. The bootstrap (`scripts/bootstrap.pas` + `bootstrap.sh` / `bootstrap.bat`) is the once-per-fresh-clone seed that produces the first `build/lwpt`. See [`build-system.md`](../user/build-system.md) and [ADR-0005](../adr/0005-self-host-build.md).
 
 ## Source layout and package code
 
 `source/` carries LWPT-internal code (`lwpt.pas`, `LWPT.Core.pas`,
 `LWPT.Manifest.pas`, `LWPT.Manifest.Schema.pas`, `LWPT.Install.pas`,
-`LWPT.InstallLock.pas` (the install lock install and repair share),
+`LWPT.InstallLock.pas` (the lock that install and repair share),
+`LWPT.InstallJournal.pas` (interrupted transaction recovery),
 `LWPT.WorkerBudget.pas`,
 `LWPT.Command.*.pas`, `LWPT.CompilerDriver.pas`,
 `LWPT.CompilerDriver.FPC.pas`, `LWPT.CompilerDriver.Delphi.pas`,
@@ -498,6 +510,6 @@ The production gaps the spike's handoff flagged + the current status of each:
 | Live network tests against GitLab + Bitbucket + fetch-failure-mode tests | Done | Live GitHub (`octocat/Hello-World`), GitLab (`gitlab-examples/ci-debug-trace`), and Bitbucket (`atlassian/atlaskit`) suites ship under the repository's `tests/e2e/` path. The cross-platform loopback suite covers HTTP 500, refused connections, redirect confinement, stalled deadlines, truncated bodies, transaction cleanup, and preserved canonical production URLs. |
 | Error handling hardened | Done | Validated journaled rollback under `.lwpt/tmp/`, stable-plan publication, recovery before tmp cleanup, aggregate rollback diagnostics, EXDEV fallback, `O_CREAT\|O_EXCL` cross-process install lock, lockfile schema v4 with `archiveHash`, `resolvedURL`, and the framed `sha256-tree2` tree digest, and read-only `--frozen` two-hash verification. |
 | CI on the platform tier matrix | Done | Tier 1 cross-build and native-test coverage ships for Linux, Windows, and macOS (see [`deployment.md`](./deployment.md)). Windows install locking (`LockFileEx`), subprocess paths, and WinSock-backed HTTP mock-server regressions run natively. |
-| Release artifacts | Done | Windows + macOS releases ship the binary alone; Linux relies on distro libssl per [ADR-0016](../adr/0016-tls-backend-per-platform.md). |
+| Release artifacts | Done | Each [release archive](./deployment.md#platform-tier-matrix) includes the CLI and nine documents. Windows and macOS provide TLS through the OS. Linux uses the distribution's libssl per [ADR-0016](../adr/0016-tls-backend-per-platform.md). |
 | Embedded testing library refresh wired into `lwpt build` | Retired per [ADR-0015](../adr/0015-drop-export-testing-becomes-workspace-package.md) | The embedded blob is gone; the testing framework is the workspace `testing` package, consumed via `lwpt install` like any other dep. |
 | GocciaScript adopts LWPT-canonical packages | Direction set per [ADR-0017](../adr/0017-packages-lwpt-canonical.md); migration on the GocciaScript side | LWPT is now canonical for the shared packages; GocciaScript commits to Path A (full toolchain adoption). Until adoption lands, GocciaScript's older copies are frozen; backports only for P0 bugs. |

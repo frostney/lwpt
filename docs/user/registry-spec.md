@@ -329,8 +329,8 @@ LWPT's `registry publish` derives `dependencies` from the archive
 `lwpt.toml`'s `registry:` dependencies, as
 [ADR-0051](../adr/0051-registry-dependency-sources.md) ("Dependency-bearing
 publication") specifies. A manifest dependency this list cannot express, such
-as another source kind or one with extraction filters, is refused before
-anything is uploaded, never dropped.
+as another source kind or one with extraction filters or a patch, is
+refused before upload. Development dependencies stay local to the author.
 
 Records are immutable. Yank status changes through the dedicated lifecycle
 operation below, which publishes a new record for the same package identity
@@ -511,6 +511,12 @@ atomic persistence, and the configured trust root. Default limits are 4 MiB
 per metadata document, 64 MiB total metadata, 10,000 documents, 10,000
 snapshots, and 1,000 rotations. Exceeding a limit fails closed; it never
 truncates history or accepts partial verification.
+
+The LWPT origin checks a candidate against this complete budget before
+activating it. It uses a fresh client starting at the original key, counts
+the root key read and reserves the publication-enabled capabilities size.
+See [ADR-0062](../adr/0062-origin-restore.md) for the local proof and the
+operator's archive check.
 
 Discovery and capability parsing share the same canonical decoder.
 `InspectRegistryCheckpoint` returns untrusted retrieval hints only; its result

@@ -46,6 +46,227 @@ The contract LWPT's build system satisfies, the self-host pattern that makes `lw
   [ADR-0023](../adr/0023-parallel-build-target-scheduler.md).
 - **Generator hooks** are declared in `[prebuild]` / `[postbuild]` / `[pretest]` per [ADR-0011](../adr/0011-build-lifecycle-hooks.md). Each entry directly executes its declared `command` and ordered `args`; paired literal/glob `inputs` and `output` apply shared strict staleness evaluation by modification time and by the content recorded at the last successful run. The earlier `[generated]` shape is no longer parsed.
 
+## Inspect a project before setup
+
+From the project root, run `lwpt run` to see named tasks and aliases.
+For tasks launched through InstantFPC the listing also shows the script
+filename when it is the first argument. Other arguments stay private.
+
+```sh
+lwpt build --list
+lwpt build --list app --json
+lwpt test --list
+lwpt test --list 'tests/unit/*.Test.pas' --json
+```
+
+These queries read the current manifest. Test selection also scans the
+filesystem. They work before installation, without a compiler, cache,
+build session or project hooks. A listing cannot validate a compiler,
+confirm a source will compile or predict what a hook might generate.
+
+`--json` writes one `lwpt.selection` object, version 1, to stdout. The
+`kind` identifies these two forms.
+
+- `build` includes `prebuild`, `postbuild` and `entries` in manifest order.
+  Each entry shows its name, source, declared output base, compiler profile,
+  target, hook names and direct dependencies. Entries selected only as
+  prerequisites have `requested: false`. Output suffixes and defaults
+  can depend on the compiler and remain unresolved. An unresolved
+  `compilerProfile` or `target` is `null`. An explicit target is an object
+  with `os`, `architecture`, `abi` and `environment` strings. An empty
+  ABI or environment means that qualifier is unspecified.
+- `test` includes `pretest`, `posttest`, the full `discovered` count and
+  the selected `programs` as unique project-relative paths. An empty
+  unfiltered project returns an empty array. Use `test --inventory` to
+  compile the programs and inspect registered suites and cases.
+
+Use `--list` with positional selectors and optional `--json` only.
+Unknown targets, dependency cycles, unmatched selectors and incompatible
+options fail with diagnostics on stderr and leave stdout empty.
+
+## Start longer tests early
+
+To give long tests priority, use the paths in `programs` from
+`lwpt test --list --json`. Decode each JSON string to preserve the exact
+filename. For example, run the whole suite with two long tests first
+in the queue.
+
+```sh
+lwpt test --bail=0 --priority tests/Database.Test.pas --priority tests/Import.Test.pas
+```
+
+Each `--priority` names one selected path, relative to the project with
+forward slashes. For a path that starts with a dash, attach the value to
+the option with `--priority="$path"`. The first occurrence wins. Unknown
+paths are ignored.
+Workers claim the other tests in the usual sorted order. Compilation and
+worker availability can change when each executable starts. A priority never
+adds or drops a test, and the final summary and JSON report keep their
+normal order. A single worker, a positive bail threshold and `--inventory`
+ignore priorities. Use `--list` separately.
+
+## Trace units and includes
+
+When one target finds the wrong copy of a unit, start with its name.
+The second command also inspects a test selection. The third accepts a
+Pascal source file even in a directory without a manifest.
+
+```sh
+lwpt deps app
+lwpt deps app 'tests/*.Test.pas' --json
+lwpt deps src/main.lpr --define TRACING
+```
+
+The text report lists paths for each target. A `?` marks a name the local
+search did not resolve. An RTL unit such as `SysUtils` often appears here.
+A `!` explains uncertainty, for example a missing generated include. Run
+your normal build to generate inputs, then repeat the query. The query
+itself never installs packages, runs hooks or launches the compiler.
+
+For generated paths, the first matching project directory in `units`
+wins, followed by installed packages. With `units = ["one", "two"]`,
+put the program outside both and look for `one/Greeting.pas` and
+`one/choice.inc` when both directories supply those names. A generated
+[response file](../adr/0068-compiler-search-order.md) lists the paths
+in reverse because FPC prepends each one. Pass `@lwpt.cfg` directly.
+Pasting its lines onto the command line changes the search order.
+Both `lwpt build` and `lwpt test` keep response-file order for hand-written
+configs too. Keep the forwarding directory last so FPC searches it first.
+An explicit `-Fu` or `-Fi` option, including a path in `LWPT_FPC_UNIT_PATHS`,
+can override the generated list. Keep overrides consistent across build
+and test. A wildcard follows FPC's filesystem enumeration, which can
+vary across checkouts. In a response file, a wildcard skips directories
+FPC has already seen. Avoid overlapping wildcards and explicit roots.
+List each directory separately to pin the order.
+If frozen verification reports a stale response file,
+[restore the compiler search paths](./consumer-guide.md#restore-the-compiler-search-paths).
+
+Use `--json` to diagnose shadowing. In the single `lwpt.deps` version 1
+object, find the entry in `targets` and look up the unit in `references`.
+Each reference records the source in `from`, its one-based `line`, the
+requested `name` and the selected `path`, or `null` for an unresolved
+name. Read `searched` in order. If `src` precedes `vendor` there, adding
+`src/Clock.pp` can change a reference currently resolved to
+`vendor/Clock.pas`. Follow the same edges backwards to trace a chain.
+The sorted `files` list contains the root and all resolved source files.
+Paths are relative to the working directory where possible.
+
+The default includes both sides of Pascal conditionals. Repeat `--define`
+to select known `IFDEF` and `IFNDEF` arms. Unknown symbols and complex
+conditions keep both arms. An include can change definitions, so later
+guards can widen again. The option applies to source inspection only.
+Check `target.assumed` for a host default and `uncertainties` for search
+inputs the query cannot reproduce. An include that opens or continues a
+`uses` clause can hide names across that boundary. The query flags these
+fragments and limits a single name to 256 conditional alternatives.
+Runtime files, system compiler
+configuration and precompiled units can change what a build or test
+actually reads. Keep running the full checks. See
+[ADR-0060](../adr/0060-source-dependencies.md) for the contract.
+
+## Inspect the impact of a change
+
+**Before upgrading**, rename any existing `[affected]` task and update its
+callers. Use a name such as `[check-changes]`. The new command reserves
+every spelling of that name, including `[Affected]`, when any command
+loads the manifest.
+
+`lwpt affected` reports which programs may read a changed source file
+and which targets to run. Without selectors it inspects manifest builds
+and runnable tests. Give it the same build names, test selectors or
+explicit files as `lwpt deps` to limit the question.
+
+```sh
+lwpt affected --changed src/Parser.pas --changed src/flags.inc
+lwpt affected app --added src/Parser.Unix.pas --deleted src/old.pp
+lwpt affected --renamed src/Old.pas=src/New.pas --extra-inputs 'docs/**'
+lwpt affected --base main --head HEAD --json
+printf 'M\tsrc/Parser.pas\nR\ta.inc\tb.inc\n' | lwpt affected --stdin --json
+```
+
+Repeat path options as needed. Use paths relative to the project directory.
+With `--stdin`, pass one path per line or a tab-separated record. Start
+with `M`, `A` or `D` and one path, or `R` followed by the old and new paths.
+Use the latter form when an old path contains `=`. Empty input reports
+no changes. An extra input glob selects the whole scope on a match.
+
+Use `--base` separately from explicit changes. It compares a local Git
+revision with staged, unstaged and non-ignored untracked files under the
+project. Add `--head` to require that exact clean checkout. Missing
+history, a changed submodule or a mismatched checkout keeps the full
+scope. Even an empty Git diff can require the full run if a source lies
+outside the project or a failed trace leaves its inputs unknown. For
+ignored or generated files, supply explicit changes instead.
+
+The JSON `readers` list identifies possible compiler reads. The `targets`
+list includes dependent builds and every selected test on a change.
+A test can open a source file, fixture or manual at runtime. Inspect
+`fallback` for the reason a query widened to the whole selection. Use
+the report to investigate a change and keep the full verification run.
+See [ADR-0061](../adr/0061-affected-targets.md) for fields and limits.
+
+## Save test results
+
+Run `lwpt test --report build/results.json --bail=0` to record the complete
+queue. Selectors, `--jobs`, `--bail`, `--no-cache` and output options work as
+usual. The report is separate from terminal output. Use `--list` and
+`--inventory` in separate invocations. Keep the report under `build/`
+or another directory outside compiler inputs. A file in the project root
+or a unit directory can force recompilation on the next run. Publishing it
+during a concurrent run can also invalidate that run's input snapshot.
+
+Read the command status first. A posttest hook can fail after every test
+passed. Inspect `commandError` and the terminal diagnostic in that case.
+When inputs changed, run the whole selection again. For an ordinary test
+failure, pass each ordinary path in `failedPaths` as a separate argument to
+`lwpt test`. Selectors interpret glob characters and reject some names,
+including parent directory components. Check the selection with `--list`.
+If a path contains a glob or cannot be selected literally, repeat the
+original selection. A cancelled or unstarted program still needs a run.
+
+For example, a run stopped by a program returning 17 can produce this file.
+
+```json
+{
+  "schema": "lwpt.test-report",
+  "version": 1,
+  "session": "s-example",
+  "status": "failed",
+  "exitCode": 1,
+  "commandError": null,
+  "voidedInput": null,
+  "jobs": [
+    {"path":"src/A.Test.pas","status":"run-failed","exitCode":17,"log":".lwpt/sessions/s-example/logs/A.log"},
+    {"path":"src/B.Test.pas","status":"cancelled","exitCode":null,"log":null}
+  ],
+  "failedPaths": ["src/A.Test.pas"]
+}
+```
+
+- `status` is `passed`, `failed` or `void`. `exitCode` is the command result.
+  `voidedInput` names the input that invalidated a run, otherwise it is null.
+  Unix names keep literal backslashes. For a name with invalid UTF-8, the
+  diagnostic spells non-printable bytes and backslashes as `\xhh`.
+  `commandError` identifies a failed phase such as `manifest`, `selection`,
+  `pretest`, `inventory` or `posttest`. It is null for ordinary test failures.
+  `session` is null if execution stopped before session creation.
+- `jobs` follows discovery order. Each entry has a project-relative path,
+  status, process result when available and the retained log path, if any.
+  A relative log path starts at the project root. Relocated sessions can
+  supply an absolute path. A missing process result is null. An executable
+  that exits zero but omits a required inventory record still fails its job.
+  Job states are `not-run`, `passed`, `compile-failed`, `run-failed`,
+  `cancelled`, `worker-error` and `void`. The report omits test output.
+- `failedPaths` contains only compilation and execution failures. It is
+  empty when the run is void. An empty list alone never proves success.
+
+Choose a new file or an unchanged report written by this version. Keep
+reports outside toolkit state, including redirected package, archive,
+temporary and session directories, the lockfile and compiler response file.
+LWPT publishes a single UTF-8 document atomically after the run, including handled
+setup failures. Invalid arguments and destination errors can leave an old
+report in place. Use a fresh path per invocation when collecting CI artifacts.
+
 ## The contract
 
 Every project on this stack satisfies the build-system contract from `native-nostalgia-stack`:
@@ -53,12 +274,12 @@ Every project on this stack satisfies the build-system contract from `native-nos
 | Contract item | How LWPT satisfies it |
 | --- | --- |
 | Single entry point from repo root | `./build/lwpt build` |
-| Clean development build of every binary by default | `lwpt build` (no args) builds every `[build]` entry in dev mode |
+| Default development build | `lwpt build` selects all entries in dev mode and can reuse verified results or compiled FPC units. |
 | Named build entries as positional args | `lwpt build cli` builds only `cli`; multiple entries are selected by passing more positionals |
 | Bounded parallelism | Ready entries overlap by default; `--jobs=<n>` sets the invocation ceiling and the machine worker budget may lower it |
 | Dev / prod distinction | `--mode dev` (default) / `--mode release` |
 | Clean selection | `--clean` flag; combined: `lwpt build --clean cli` forces a full compile in fresh private staging |
-| Cache bypass | `--no-cache` forces compilation without reading or writing reusable build results |
+| Cache bypass | `--no-cache` forces compilation without reading or writing reusable results or unit sets |
 | Single public output directory | Completed binaries land at the selected entry's `output`, conventionally under `build/`; compiler intermediates remain session-private |
 
 ### Build output
@@ -79,6 +300,123 @@ omits fingerprints, process identities, and producer descriptions unless
 verbose. `--silent` retains the shared one-result-line contract described by
 the command reference.
 
+## Build and run
+
+Use `--run` to launch one host executable as soon as a build succeeds.
+
+```bash
+lwpt build --list
+lwpt build server --run -- --port 8080
+lwpt run build server --run -- --help
+```
+
+Name one build entry. You can omit its name when the manifest declares
+exactly one. Names must identify a single entry even when case is ignored.
+LWPT checks explicit targets before setup. When a compiler needs a generated
+wrapper, LWPT lets its prerequisites and setup run before probing the actual
+target. Only host executables with no extra ABI or environment requirement
+can run. LWPT rejects units, packages and libraries before compiling the
+selected entry. Place the program header before any included text and
+outside conditional directives so LWPT can determine the program kind
+before compiling. The compiler checks headerless programs. Only the selected entry
+starts, after publication and all
+required hooks. A failed build leaves any older executable unlaunched.
+If another build replaces the output before launch, rerun the command.
+
+Put the program's arguments after `--`. The example's `--help` reaches
+the server. The program runs from the project root with the inherited
+environment and terminal streams. LWPT returns its exit code. For
+noninteractive runs, `--silent` suppresses successful output and replays
+bounded diagnostics on failure. The `run build` alias accepts the same
+arguments and keeps ordinary task lookup intact.
+
+## Watch a project
+
+Run the first cycle immediately and wait for edits, even through a pipe.
+
+```sh
+lwpt build app --watch
+lwpt build app --watch --run -- --port 8080
+lwpt test tests --watch --jobs 4 --bail=0
+lwpt test --watch --silent --report build/latest.json
+```
+
+Replace `app` and `tests` with your entry and selectors. Leave them out
+to watch the whole command. Use `--list` or `--inventory` separately.
+The ordinary cache, job, mode, clean, bail and verbosity settings apply
+to each cycle where the command supports them. Watch skips the result
+cache when tracing fails or a source reference names an explicit path
+such as `{$I ../../shared/version.inc}`. These files can lie outside
+the directories in a one-shot fingerprint. Use `--verbose` to see this
+decision.
+
+**On a save.** LWPT compares file content, so replacing a file with the
+same timestamp still works. A burst of edits settles for 160 ms. The
+observer normally waits 400 ms between scans and up to 1.6 seconds for
+more expensive scans. These are implementation defaults. A file changed
+and restored between scans can go unnoticed.
+
+- A build uses the [impact graph](#inspect-the-impact-of-a-change) to
+  select affected entries and their selected dependents. The ordinary
+  build command still includes their prerequisites. Configuration
+  changes, generated inputs, an unexpected default compiler target and
+  uncertain impact repeat the original selection. So does the next save
+  after a cancelled or failed build. One failed entry may have prevented
+  publication of other entries in the batch.
+- A test cycle rediscovers the original selectors, including added and
+  removed programs. It reruns every selected test because another
+  program may read an edited source file or fixture at runtime.
+  Verified executables may skip compilation. Execution stays fresh.
+- With `--run`, select one host-runnable entry. A relevant change stops
+  the running process tree before the next build. A broken build leaves
+  it stopped. The next successful build publishes and launches the new
+  program with the same arguments. A program exit, even a nonzero exit,
+  ends that cycle and leaves the watcher available for another save.
+  Keep the launcher running for as long as its helpers are needed.
+  LWPT stops remaining child processes when the launcher exits.
+  On Unix the watcher keeps control of the terminal for Ctrl-C. Programs
+  and hooks that would read from that terminal get end of input. Use
+  a one-shot `build --run` for an interactive program.
+
+**What to expect.** Normal output appends the cycle number, trigger,
+command output and result, followed by the idle scope. `--silent` keeps
+one result line per cycle on stdout and bounded failure diagnostics on
+stderr. Watch mode skips the final command timing line. For example,
+a save during a slow test and a subsequent passing run can produce
+
+```text
+lwpt test watch #1 cancelled
+lwpt test watch #2 passed
+```
+
+A report path holds the latest published test report. Wait for the
+cycle result before reading it. A cancelled cycle can be superseded.
+Invalid initial arguments, manifest, selectors or compiler setup end the
+command. After startup a temporary syntax error, failed compile or failed
+test can be fixed on the next save. Press Ctrl-C to end the watch (exit
+130). A failure to observe inputs or stop work safely ends the watch.
+
+**Keep outputs separate.** Put scratch data under `build/` or outside
+the project. Declare hook outputs and keep report files outside source
+directories. LWPT watches the project and declared input roots, including
+installed modules, local dependencies, compiler configuration and search
+paths. The project scan skips Git-ignored paths, private tool state and
+the top-level `build/` directory. Explicit input roots can still bring
+ignored sources into scope. A hook that reads `build/*.txt` watches matching
+files only when that hook belongs to the current command or one of its
+selected entries or prerequisites. Writing `build/run.log` leaves that glob
+unchanged. Published binaries, hook outputs, session directories, caches and
+the report itself are excluded.
+
+LWPT checks the sources again after generators run. If a generated include
+itself includes `../shared/value.inc`, editing that file can wake the next
+cycle. Restoring a missing nested include can also recover a failed compile.
+Test watch rechecks which sibling directories are eligible for discovery
+when repository markers or ignore rules change.
+
+A test that writes into an input can keep triggering new cycles. Run a fresh command for
+changes outside the observed paths, including environment changes.
+
 ## Self-host
 
 LWPT's own `lwpt.toml` registers itself with two build entries (excerpt):
@@ -98,8 +436,9 @@ lwpt-testing = { source = "source/lwpt.pas",
 
 The `lwpt-testing` entry compiles the test-seam binary
 ([ADR-0044](../adr/0044-test-seams-only-in-test-builds.md)); the manifest's
-`[prebuild]` hook stamps `source/Version.inc` and its `[pretest]` hook
-rebuilds `lwpt-testing` before every `lwpt test`.
+[`[version]` settings](#generate-a-version-include) generate
+`source/Version.inc`. The `[pretest]` hook rebuilds `lwpt-testing` before
+test execution. Listing generates no files and runs no hooks.
 
 `./build/lwpt build` first probes and validates the requested target, then the
 FPC driver produces:
@@ -107,8 +446,9 @@ FPC driver produces:
 - `-Sh` (Delphi-compatible string handling; objfpc/delphi-safe)
 - `-FE .lwpt/sessions/<session>/jobs/lwpt-<mode>-<12 hex>/bin`
 - `-FU .lwpt/sessions/<session>/jobs/lwpt-<mode>-<12 hex>/units`
-- `@lwpt.cfg` (the cfg emitted by `lwpt install`; lists `-Fu source` since `units = ["source"]`)
-- `-Fu source` (also added explicitly from `Man.Units`; redundant with the cfg but harmless)
+- `@lwpt.cfg` from `lwpt install`. The generated file supplies `-Fusource`
+  and `-Fisource`. Repeating them on the command line would give them
+  priority over other paths in the response file.
 - The driver's dev-mode flags (or release flags when `--mode release`)
 - `-o .lwpt/sessions/<session>/jobs/lwpt-<mode>-<12 hex>/bin/lwpt`
 - `source/lwpt.pas`
@@ -145,10 +485,23 @@ already includes it) to force recompilation. The last successful executable,
 another live session, legacy `build/targets/` directories, source-adjacent
 artefacts, and the currently running LWPT executable remain untouched.
 
+FPC also looks for includes in the project root. LWPT checks the files
+there before compilation and again before publishing, even with `--no-cache`.
+An include can have any extension, so put logs and postbuild markers in a
+separate directory. This implicit search excludes declared outputs whose
+final paths are known. LWPT uses explicit targets, already resolved jobs and
+the active profile's default target when available. It never runs a blocked
+or unselected compiler to guess a suffix. When the suffix remains unknown,
+both possible names remain inputs. A named input still counts when it is
+also an output.
+
 Without `--clean` or `--no-cache`, LWPT first captures a versioned neutral
 cache fingerprint. It covers source and resource content, resolved lockfile and
-module state, workspace inputs, the compiler driver identity, executable and
-live version, the target tuple, effective translated arguments, hooks, and
+module state, workspace inputs, the compiler driver identity, executable,
+live version and the build of the compiler that reports it (for FPC, the
+full version with its build suffix and the build date, from `-iW -iD`, so
+3.2.4-rc2+1 and 3.2.4-rc2+3 differ although both report 3.2.4), the target
+tuple, effective translated arguments, hooks, and
 compiler-relevant environment. It also covers the content of every search
 directory the compile receives: the manifest's units and includes, and the
 unit, include, object, and library directories (`-Fu`, `-Fi`, `-Fo`, `-Fl`,
@@ -174,10 +527,46 @@ aside the same way, because those directories and the hash would describe
 different versions. Every input is read without blocking, and only a regular file is hashed: a file of another
 kind, such as a FIFO, is recorded by its type and mode, so it can neither hang
 the fingerprint nor make it change from run to run. An input that cannot be
-read makes the cache step aside for that compile. A verified hit is copied into
+read makes the cache step aside for that compile. A root file that cannot
+be opened contributes its metadata to the publication check. An incomplete listing of
+implicit project-root inputs stops publication. The cache key and publication check
+share one input capture and the latter runs again before replacement.
+A verified hit is copied into
 the invocation's private session and follows the same postbuild, live-probe,
 fingerprint revalidation, and atomic-publication path as a newly compiled
 artifact.
+
+On a complete-result miss, the FPC driver can
+[reuse compiled units](../adr/0065-private-fpc-unit-reuse.md). Try a
+development build with `lwpt build --verbose`, edit a function body and
+build again. The log reports how many private units LWPT restored. FPC's
+`Compiling` lines show the actual work. Even an edit with an unchanged
+file timestamp discards that unit. An interface change can recompile
+callers. Changes to includes, dependencies, search paths, flags or the
+compiler can require a fresh set.
+
+A source file or include can add search directories with
+`{$UNITPATH ...}` or `{$INCLUDEPATH ...}`. If the source trace finds
+either directive, LWPT compiles that program without reusing or storing
+units or executables. An extra directory can change which source wins
+or introduce a file outside the recorded inputs. Other programs can
+still use the cache.
+
+Test programs that use the default FPC executable, the same compiler
+options and the same implicit source directory can share this work.
+One compiler extends the set. Programs waiting for the same missing
+unit can use that compiler's work, while
+[independent programs can compile together](../adr/0069-scheduling-private-unit-reuse.md).
+A unit compiled only in a private copy may compile again on the next edit.
+If the cache cannot store the set, the remaining programs in that group
+compile privately without waiting for another attempt. The next test
+invocation can try again.
+A configured compiler command might change flags based on the program
+name, so each of its test programs keeps a separate unit set. Each compiler still owns a private copy and each
+selected test still runs. An internal compiler error after restoration gets
+one retry from empty units. `build --clean` and `--no-cache` skip restoration.
+Unit sets count against the existing shared cache limit and `lwpt repair`
+checks them with other build results.
 
 A compiler profile's command can read files that no argument names, such as
 a wrapper script that adds a linker option naming an order file. LWPT cannot
@@ -186,9 +575,10 @@ test fingerprints hash each one, as does the test run's input record below.
 The command itself counts too when it names a file inside the project, whether
 the profile's `command` or, for a profile without one, the command an
 embedding host registered for its driver. A program found on `PATH`, or a
-compiler installed outside the project, is covered by its live version
-instead. For a wrapper script outside the project, only the live version is
-covered, not the script's content: list it in `inputs` by its absolute path.
+compiler installed outside the project, is covered by its live version and
+the build it reports instead. For a wrapper script outside the project, only
+the live version and reported build are covered, not the script's content: list
+it in `inputs` by its absolute path.
 
 ```toml
 [compiler.profiles.pinned]
@@ -198,7 +588,7 @@ inputs = ["tools/app.order", "toolchain.lock"]
 ```
 
 Each entry is a project-relative or absolute path to a file or directory, and
-a directory covers everything below it except declared outputs and build
+a directory covers everything below it except known output paths and build
 sessions. An entry with `*`, `?`, `[` or `{` is refused as a pattern, even
 where a file's name holds that character: name each path. A path that does not exist is
 recorded as missing, so creating it later changes the fingerprint too. Name
@@ -340,7 +730,7 @@ LWPT's own `lwpt.toml` is the reference: two build entries, `lwpt` and `lwpt-tes
 
 ## Session staging and public outputs
 
-Every `lwpt build` and `lwpt test` invocation creates a unique build-session
+Each build or test execution creates a unique build-session
 directory. The storage root is selected in this order: `LWPT_SESSION_DIR`,
 `[lwpt].sessions-dir`, then `.lwpt/sessions/`. The default remains
 `.lwpt/sessions/s-<pid>-<timestamp>-<counter>-<n>/` (PID and
@@ -368,7 +758,8 @@ target OS/architecture/ABI/environment tuple, and requested compiler
 identity/version. Build-request schema
 v2 adds the `extra_arguments` array. The canonical TOML serialization is
 embedded in a separate publication fingerprint. That fingerprint also covers
-the selected compiler command, configured prefix arguments, and live version,
+the selected compiler command, configured prefix arguments, live version, and
+the build the compiler reports,
 the profile's command file and declared `inputs`, the previous public-output content, the implicit source directory, declared
 unit/include/resource inputs, the search directories and response files that
 the compile's arguments name (as the cache fingerprint above reads them),
@@ -378,8 +769,8 @@ postbuild, live compiler refresh, fingerprint revalidation, and atomic
 publication. Publication takes a short output-specific lock, combining an
 in-process critical section with an OS-held lock, and captures the same
 fingerprint again. Search-root
-hashing excludes the resolved build-session root and all declared build
-outputs, so a project
+hashing excludes the resolved build-session root and known build output
+paths, so a project
 that declares `units = ["."]` tracks compiler inputs without treating private
 staging or another entry's publication as an input. Explicit file inputs are
 still hashed when they are also declared outputs. Workspace-package
@@ -442,10 +833,29 @@ sessions only after their OS-held owner guard is absent; malformed state fails
 closed while its guard remains held. Reusable artifacts remain separate from
 session ownership and are admitted only after successful publication.
 
-`[version]` include files are staged beside their destination and generated
-through true same-filesystem replacement before fingerprinting, so concurrent
-builds never expose a missing or partially rewritten
-compiler input.
+## Generate a version include
+
+To use your package version inside an existing Pascal `const` section,
+add this to the manifest and put `{$I Version.inc}` inside that section.
+
+```toml
+[version]
+output = "source/Version.inc"
+prefix = "APP"
+constant-only = true
+```
+
+For version `1.2.3` the include declares `APP_VERSION = '1.2.3';`.
+It contains no `const` keyword or build date. LWPT itself uses this mode
+to avoid compiling a separate generator.
+
+Leave out `constant-only` or set it to `false` to start a new `const`
+section that also declares `APP_BUILD_DATE` as the local date in
+`yyyy-mm-dd` format. The default prefix is `BAKED`.
+
+The generator runs before LWPT fingerprints the compiler inputs. It
+leaves matching content untouched and stages updates beside the include
+for atomic replacement, so concurrent builds see a complete file.
 
 ## Cross-compile
 
@@ -454,20 +864,73 @@ FPC_TARGET_CPU=aarch64 ./build/lwpt build --mode release
 ```
 
 With neither target environment variable set, the request uses the target
-reported by the compiler's bare `-iV -iTO -iTP` probe and compilation stays
+reported by the compiler's bare `-iV -iTO -iTP -iW -iD` probe and compilation
+stays
 bare. `FPC_TARGET_CPU` and `FPC_TARGET_OS` replace their corresponding default
 dimensions; the completed explicit request is validated strictly. The driver
 adds `-P<value>` and `-T<value>` only when the bare compiler target does not
 satisfy that request. The standard FPC target values apply
 (`x86_64`, `aarch64`, `i386`, `arm`, `darwin`, `linux`, and the values reported
 by `fpc -h`). Before compiling, the driver runs the requested dispatch with
-`-iV -iTO -iTP`, validates the returned version/target through
-`BuildRequestIsCompatible`, and caches that result for the invocation. A
+`-iV -iTO -iTP -iW -iD`, validates the returned version and target through
+`BuildRequestIsCompatible`, records the build it reports, and caches that
+result for the invocation. A
 missing `ppcross*` compiler or unsupported target fails with a message naming
 FPC and the requested tuple; LWPT never falls back to the host compiler. The
 publish step refreshes the probe and repeats the complete compatibility check;
-a changed compiler identity/version, target, output kind, or mode during
-compilation withholds the candidate.
+a changed compiler identity/version, compiler build (`-iW -iD`), target,
+output kind, or mode during compilation withholds the candidate.
+
+## Platform-specific units
+
+Keep the shared implementation in `src/Greeting.pas`. Add a sibling for
+each platform that needs a different implementation. Each file declares
+`unit Greeting;`. Callers use `uses Greeting;` everywhere.
+
+| Requested target | First existing implementation |
+|---|---|
+| Darwin | `Greeting.Darwin.pas`, `Greeting.Unix.pas`, `Greeting.pas` |
+| Linux and other recognized Unix targets | `Greeting.Unix.pas`, `Greeting.pas` |
+| Windows | `Greeting.Windows.pas`, `Greeting.pas` |
+| Other targets | `Greeting.pas` |
+
+Use the spelling in the table, the same base name and extension, and
+a plain unit declaration. A file such as `Net.Windows.pas` without a
+`Net.pas` sibling remains a dotted unit. Program, test and include paths
+still name individual files. Use `.pas` if every implementation should
+be available to both formatting and analysis. Selection also supports
+`.pp` and `.p`, which retain the tools' existing extension limits.
+
+Ship the common file, each supported variant and its includes. A package
+filter that removes a variant changes the available choices. Removing the
+common file stops the remaining files from being recognized as variants.
+The convention applies to project unit paths, workspace packages and
+installed dependencies.
+
+LWPT follows explicit unit paths, target macros such as `$FPCTARGET`,
+environment paths and nested `#INCLUDE` files. Prefer explicit paths
+when a custom profile depends on symbols defined only inside the
+compiler. If LWPT cannot determine which directory supplies a variant,
+it reports the unresolved option or condition. Move the family to a
+declared unit directory in that case.
+
+Run `lwpt install` after adding, renaming or removing variants. Commit
+`lwpt.cfg` and the directory under `.lwpt/variants/` named in it. The
+generated units contain relative includes. From a fresh checkout with
+the main program at the root and units under `src/`, run
+
+```sh
+mkdir -p build/units
+fpc @lwpt.cfg -FUbuild/units -FEbuild main.pas
+```
+
+Use a clean output directory when changing targets. FPC checks its
+current directory and the main program's directory before configured
+paths. For builds with FPC alone, place the unit family in a separate
+unit directory. `lwpt build` and `lwpt test` also handle families beside
+the program or at the project root through private compiler staging.
+See [ADR-0059](../adr/0059-target-qualified-units.md) for selection and
+publication details.
 
 ## Lakon compiler profile
 
@@ -640,7 +1103,25 @@ build-foo = { command = "instantfpc",
               output = "source/Foo.inc" }
 ```
 
-`lwpt build` (and `lwpt test`, for `[pretest]`) walks each hook before the phase runs. Every input expression is a project-relative literal or LWPT glob and must match at least one file. A missing output, any match that is not older than the output, or inputs or an output whose content differs from the record of the last successful run runs the command; otherwise it skips. Run tasks with `inputs` and `output` use the same gate. Commands containing a path resolve from the project root, bare names use inherited `PATH`, and arguments are passed directly without shell or interpreter inference. Pascal hooks therefore select `instantfpc` explicitly, as LWPT's own stamping hook does on every supported platform.
+InstantFPC normally shares a cache by script filename. LWPT gives each
+InstantFPC hook, run task and FPC profile invocation its own temporary
+`INSTANTFPCCACHE`, then removes it when the process finishes. Two projects
+can run different `scripts/stamp.pas` files concurrently. Output freshness
+still follows the hook's declared inputs and output. Builds and tests put
+these caches under the active session, including a relocated session.
+Commands outside a session use a private directory under the system's
+temporary directory. Leave `--set-cache` out of the InstantFPC options.
+Pass options and the script path as separate arguments without literal
+quotes or control characters on Windows. Arguments after the script name
+go to the script unchanged.
+
+On Windows, a hook or task naming `instantfpc` or `instantfpc.exe` uses
+`LWPT_INSTANTFPC` when set. Set it to the executable path without quoting
+the value. Otherwise LWPT searches `PATH`. Explicit paths and compiler
+profile commands keep their own lookup rules. See the [environment variable
+reference](../contributor/tooling.md).
+
+`lwpt build` (and `lwpt test`, for `[pretest]`) walks each hook before the phase runs. Every input expression is a project-relative literal or LWPT glob and must match at least one file. A missing output, any match that is not older than the output, or inputs or an output whose content differs from the record of the last successful run runs the command; otherwise it skips. Run tasks with `inputs` and `output` use the same gate. Commands containing a path resolve from the project root, bare names follow the host lookup rules described above (on Unix, the current directory first and then `PATH`), and arguments are passed directly without shell or interpreter inference. Pascal hooks therefore select `instantfpc` explicitly, as LWPT's own stamping hook does on every supported platform.
 
 The gate compares last-write times at the filesystem's full resolution: `stat`'s nanosecond field on Linux and macOS, and the raw UTC `FILETIME` (100-nanosecond ticks) on Windows. It does not use `FileAge`'s whole-second (Unix) or 2-second local DOS (Windows) times, which made an input edited in the same tick as the output's last write look as old as the output, so the edit was skipped ([#367](https://github.com/frostney/lwpt/issues/367)). An input whose time equals the output's counts as stale. At full resolution equal times are rare. On filesystems that keep coarse timestamps (FAT, some network filesystems, and HFS+ at one second), a later edit can carry the output's exact time. Running in that case means an edit is never missed. The cost is that the command re-runs until its output is strictly newer than every input. That is usually one extra run, but it repeats while the equality persists: for example, when several invocations land in one coarse tick, or when a generator skips rewriting an unchanged output or preserves its time.
 
@@ -648,7 +1129,7 @@ Times alone cannot tell whether an output was generated from the inputs that are
 
 A missing record runs the command; a successful run then records it, so the next invocation can skip. That happens after a fresh clone or the upgrade to this behavior. Some runs leave no record and therefore run every time: the run of a postbuild output that is retargeted to the session's private candidate (per-entry postbuild, and whole-build postbuild in builds without dependency edges), whose path changes with every build; a run during which an input changed; and a run whose output or inputs could not be read, such as a matched FIFO, which is never opened in a way that blocks. "An input changed" means its digest after the command differs from the one taken before it, so a change reverted while the command ran is not seen. Two invocations in one checkout can run the same gated output at the same time. Neither waits for the other, but a run that overlapped another run of the same output keeps no record: the output it found after its command may be the other run's, generated from other inputs. The output then stays stale, and the next invocation runs the command again. Each gated run registers a marker in `.lwpt/sessions/hook-runs/` while it runs, held under an operating-system lock so that a crashed run's marker counts as gone; registering and finishing take a short per-output lock that is never held while a command runs, and LWPT removes a crashed run's marker the next time that output runs. A command that runs a nested LWPT command for the same output, such as a hook that calls `lwpt run`, does not overlap it: LWPT passes the IDs of the enclosing runs to the command in `LWPT_HOOK_RUN_ANCESTORS`. The nested run keeps no record of its own while the enclosing run is still going, because the enclosing command may write the output after it; the enclosing run's record covers both. Each run registers under the output's normalised path, the file's identity and the path with every link resolved, and runs that share any of them see each other: hooks that spell one output differently (`out.inc`, `./out.inc`) meet even while a command deletes and recreates the output's directory, a path through a linked directory meets the real path even after a command replaces the directory it reaches, and on Unix an output that is a symbolic link shares runs with the file it names. A gated output that is a link is refused on Windows. An output file with more than one name (a hard link) keeps no record, both when it has one at the end of the run and when it had one as the run started. A gated hook or run task fails when LWPT cannot register its run.
 
-With `--silent`, LWPT runs a hook or run-task command as its own process tree (its own process group on Unix, a Job Object on Windows). When LWPT receives SIGINT or SIGTERM, or Ctrl-C or Ctrl-Break on Windows, it ends that tree before it exits, whichever command started it ([#478](https://github.com/frostney/lwpt/issues/478), [ADR-0025](../adr/0025-cascading-process-tree-cancellation.md)). Without `--silent`, the command runs in LWPT's own process group and console: a terminal Ctrl-C reaches it directly, and it ends unless it handles the interrupt, but a signal sent to LWPT's process alone does not reach it. LWPT forwards nothing else. When it ends any other way, for example by SIGKILL, by SIGHUP when its terminal closes, by SIGQUIT, by `TerminateProcess`, or by a console close, logoff or shutdown on Windows, a `--silent` command can keep running.
+With `--silent`, LWPT runs a hook or run-task command as its own process tree (its own process group on Unix, a Job Object on Windows). When LWPT receives SIGINT or SIGTERM, or Ctrl-C or Ctrl-Break on Windows, it ends that tree before it exits, whichever command started it ([#478](https://github.com/frostney/lwpt/issues/478), [ADR-0025](../adr/0025-cascading-process-tree-cancellation.md)). [Watch mode](#watch-a-project) also manages the command tree in normal output mode so it can retire a cycle before starting its replacement. In a one-shot invocation without `--silent`, the command runs in LWPT's own process group and console: a terminal Ctrl-C reaches it directly, and it ends unless it handles the interrupt, but a signal sent to LWPT's process alone does not reach it. LWPT forwards nothing else. When it ends any other way, for example by SIGKILL, by SIGHUP when its terminal closes, by SIGQUIT, by `TerminateProcess`, or by a console close, logoff or shutdown on Windows, a `--silent` command can keep running.
 
 Test discovery is the exception to the general `pre*` naming intuition:
 `lwpt test` freezes its discovered inventory and positional file, directory,
@@ -750,13 +1231,13 @@ counted and every `#CFGDIR` candidate read. Each option file, and each
 candidate's absence, must still hold when the record is taken, or the record
 is taken again. A file a program reads
 from outside this set, such as `{$I ../elsewhere/Value.inc}`, is not watched.
-Session staging and declared build outputs, including outputs at the project
+Session staging and known build outputs, including outputs at the project
 root, are excluded, and each path is hashed once. A file that appears at the
 project root also counts as a change. The cfg file is read once for the
 record, without blocking, and must be a regular file; otherwise the command
-stops before any program starts. Every program compiles from the run's copy
-of those bytes, so a cfg edited, replaced, or removed during the run voids
-the run instead of reaching a compile.
+stops before any program starts. When compilation is needed, FPC uses the run's private copy of
+the cfg. Editing, replacing or removing the original during the run can
+invalidate a reused executable as well as a fresh compile.
 
 Every program checks that record again after its executable exists, compiled
 or reused, and before it runs, and also when its compile or compile
@@ -782,7 +1263,7 @@ example). Write scratch and state files to a temporary directory or a
 subdirectory that is not an input. `lwpt build` has no such check, because
 its prebuild hooks may generate inputs between entries.
 
-LWPT's own root manifest previously carried a paired `[prebuild]` + `[pretest]` `embed-testing-library` hook that regenerated `source/LWPT.Embedded.TestingLibrary.inc`. [ADR-0015](../adr/0015-drop-export-testing-becomes-workspace-package.md) removed that embedded-blob hook. The current root manifest instead declares the `[prebuild]` `stamp-version` hook, which derives `source/Version.inc` from `lwpt.toml`, and a `[pretest]` `lwpt-testing` hook that runs `./build/lwpt build lwpt-testing` so the test-flavoured binary is current before any test program spawns it ([ADR-0044](../adr/0044-test-seams-only-in-test-builds.md)).
+LWPT's own root manifest previously carried a paired `[prebuild]` + `[pretest]` `embed-testing-library` hook that regenerated `source/LWPT.Embedded.TestingLibrary.inc`. [ADR-0015](../adr/0015-drop-export-testing-becomes-workspace-package.md) removed that embedded-blob hook. The root manifest now [generates the version include](#generate-a-version-include) from `[package].version`. Its `[pretest]` `lwpt-testing` hook runs `./build/lwpt build lwpt-testing` so the test-flavoured binary is current before any test program spawns it ([ADR-0044](../adr/0044-test-seams-only-in-test-builds.md)).
 
 ## Pre-commit hook (Lefthook)
 

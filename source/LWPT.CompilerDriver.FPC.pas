@@ -20,11 +20,13 @@ type
   TLWPTFPCCompilerDriver = class(TLWPTCompilerDriver)
   private
     FExecutableName: string;
+    FConfiguredExecutable: Boolean;
     FVersionConstraint: string;
     FDefaultTarget: TLWPTTarget;
     FDefaultTargetError: string;
     FDefaultTargetProbed: Boolean;
     FDefaultVersion: string;
+    FDefaultBuildIdentity: string;
     FProbeCache: TList;
     FProbeCriticalSection: TRTLCriticalSection;
     function FindProbe(const ATarget: TLWPTTarget): Integer;
@@ -36,9 +38,13 @@ type
     function ExecuteProbe(const AArguments: LWPT.Core.TStringArray;
       out AOutput: string): Integer; virtual;
   public
+    property ConfiguredExecutable: Boolean read FConfiguredExecutable;
     constructor Create(const AExecutableName: string = '';
       const AVersionConstraint: string = '*');
     destructor Destroy; override;
+    function SearchesProjectRoot: Boolean; override;
+    function ConfiguredTarget: TLWPTTarget; override;
+    function DefaultArtifactOS(const ADefault: TLWPTTarget): string; override;
     function CompilerID: string; override;
     function VersionConstraint: string; override;
     function CreateBuildRequest(const ASource, AArtifact: string):
@@ -46,6 +52,10 @@ type
     function DefaultTarget: TLWPTTarget; override;
     function ProbeCapabilities(const ATarget: TLWPTTarget;
       const ARefresh: Boolean = False): TLWPTCompilerCapabilities; override;
+    { Use the same option translation for inspection without asking
+      an executable whether this target needs dispatch flags. }
+    function InputArguments(const ARequest: TLWPTBuildRequest;
+      const AOptions: TLWPTCompilerInvocationOptions): LWPT.Core.TStringArray;
     function BuildArguments(const ARequest: TLWPTBuildRequest;
       const AOptions: TLWPTCompilerInvocationOptions):
       LWPT.Core.TStringArray; override;
@@ -57,6 +67,10 @@ type
       TLWPTBuildResult; override;
   end;
 
+function IsFPCDiagnostic(const ALine: string): Boolean;
+function MatchesFPCTarget(const ARequested: TLWPTTarget;
+  const AActualOS, AActualProcessor: string): Boolean;
+function FPCOperatingSystemName(const ATarget: TLWPTTarget): string;
 function CreateFPCBuildRequest(const ASource, AArtifact: string;
   const ADriver: TLWPTCompilerDriver): TLWPTBuildRequest;
 
@@ -69,7 +83,8 @@ uses
   SysUtils,
 
   LWPT.ProcessRunner,
-  LWPT.ProcessTree;
+  LWPT.ProcessTree,
+  LWPT.ToolProcess;
 
 const
   FPC_PROCESSOR_X86 = 'x86';
@@ -84,6 +99,11 @@ const
   FPC_PROBE_VERSION_FLAG = '-iV';
   FPC_PROBE_OS_FLAG = '-iTO';
   FPC_PROBE_PROCESSOR_FLAG = '-iTP';
+  { -iV gives only the release (3.2.4), which every build of it shares;
+    -iW adds the build suffix (3.2.4-rc2+3) and -iD the date the compiler
+    was built, so the build identity tells those builds apart. }
+  FPC_PROBE_FULL_VERSION_FLAG = '-iW';
+  FPC_PROBE_BUILD_DATE_FLAG = '-iD';
   FPC_SHARED_STRING_FLAG = '-Sh';
   FPC_RELEASE_OPTIMIZATION_FLAG = '-O4';
   FPC_RELEASE_STRIP_FLAG = '-Xs';
@@ -217,6 +237,13 @@ begin
     Result := AActual = FPC_OS_WIN64;
 end;
 
+function MatchesFPCTarget(const ARequested: TLWPTTarget;
+  const AActualOS, AActualProcessor: string): Boolean;
+begin
+  Result := EquivalentOperatingSystem(ARequested, AActualOS)
+    and EquivalentProcessor(ARequested.Architecture, AActualProcessor);
+end;
+
 function FPCOperatingSystemName(const ATarget: TLWPTTarget): string;
 begin
   if ATarget.OS <> FPC_OS_WINDOWS then Exit(ATarget.OS);
@@ -251,6 +278,20 @@ begin
   Result := ADriver.CreateBuildRequest(ASource, AArtifact);
 end;
 
+function TLWPTFPCCompilerDriver.ConfiguredTarget: TLWPTTarget;
+begin
+  Result := Default(TLWPTTarget);
+  Result.OS := SysUtils.GetEnvironmentVariable('FPC_TARGET_OS');
+  Result.Architecture := SysUtils.GetEnvironmentVariable('FPC_TARGET_CPU');
+end;
+
+function TLWPTFPCCompilerDriver.DefaultArtifactOS(
+  const ADefault: TLWPTTarget): string;
+begin
+  Result := ConfiguredTarget.OS;
+  if Result = '' then Result := ADefault.OS;
+end;
+
 function TLWPTFPCCompilerDriver.CreateBuildRequest(const ASource,
   AArtifact: string): TLWPTBuildRequest;
 var
@@ -259,9 +300,7 @@ begin
   Result := DefaultBuildRequest;
   Result.Compiler.ID := FPC_COMPILER_ID;
   Result.Compiler.VersionConstraint := FVersionConstraint;
-  Result.Target.OS := SysUtils.GetEnvironmentVariable('FPC_TARGET_OS');
-  Result.Target.Architecture := SysUtils.GetEnvironmentVariable(
-    'FPC_TARGET_CPU');
+  Result.Target := ConfiguredTarget;
   if (Result.Target.OS = '') or (Result.Target.Architecture = '') then
   begin
     CompilerDefaultTarget := Self.DefaultTarget;
@@ -275,10 +314,7 @@ begin
   Result.Inputs.EntryPoint := ASource;
   SetLength(Result.Inputs.Sources, 1);
   Result.Inputs.Sources[0] := ASource;
-  Result.Outputs.Artifact := AArtifact;
-  if IsWindowsOperatingSystem(Result.Target.OS)
-     and (ExtractFileExt(Result.Outputs.Artifact) = '') then
-    Result.Outputs.Artifact := Result.Outputs.Artifact + '.exe';
+  Result.Outputs.Artifact := TargetArtifactPath(AArtifact, Result.Target.OS);
 end;
 
 function FirstOutputLine(const AOutput: string): string;
@@ -290,8 +326,20 @@ begin
   if LineEnd > 0 then Result := Trim(Copy(Result, 1, LineEnd - 1));
 end;
 
+{ The probe prints its answers in argument order: version, OS, processor,
+  then the full version and build date that make up the build identity.
+  Those last two are optional, so a wrapper that answers only the first
+  three still probes; its build identity is then empty. A fourth field
+  counts only when it starts with the version, as FPC's full version does,
+  so a notice such a wrapper prints after its answers never becomes one. }
 function ParseProbeOutput(const AOutput: string; out AVersion,
-  AOperatingSystem, AProcessor: string): Boolean;
+  AOperatingSystem, AProcessor, ABuildIdentity: string): Boolean;
+const
+  VERSION_FIELD = 0;
+  OPERATING_SYSTEM_FIELD = 1;
+  PROCESSOR_FIELD = 2;
+  FULL_VERSION_FIELD = 3;
+  BUILD_DATE_FIELD = 4;
 var
   Fields: TStringList;
   Normalized: string;
@@ -300,6 +348,7 @@ begin
   AVersion := '';
   AOperatingSystem := '';
   AProcessor := '';
+  ABuildIdentity := '';
   Normalized := StringReplace(Trim(AOutput), #13, ' ', [rfReplaceAll]);
   Normalized := StringReplace(Normalized, #10, ' ', [rfReplaceAll]);
   Fields := TStringList.Create;
@@ -307,51 +356,27 @@ begin
     Fields.Delimiter := ' ';
     Fields.StrictDelimiter := True;
     Fields.DelimitedText := Normalized;
-    FieldIndex := 0;
-    while (FieldIndex < Fields.Count) and (Fields[FieldIndex] = '') do
-      Inc(FieldIndex);
-    if FieldIndex < Fields.Count then AVersion := Fields[FieldIndex];
-    Inc(FieldIndex);
-    while (FieldIndex < Fields.Count) and (Fields[FieldIndex] = '') do
-      Inc(FieldIndex);
-    if FieldIndex < Fields.Count then AOperatingSystem := Fields[FieldIndex];
-    Inc(FieldIndex);
-    while (FieldIndex < Fields.Count) and (Fields[FieldIndex] = '') do
-      Inc(FieldIndex);
-    if FieldIndex < Fields.Count then AProcessor := Fields[FieldIndex];
+    for FieldIndex := Fields.Count - 1 downto 0 do
+      if Fields[FieldIndex] = '' then Fields.Delete(FieldIndex);
+    if Fields.Count > PROCESSOR_FIELD then
+    begin
+      AVersion := Fields[VERSION_FIELD];
+      AOperatingSystem := Fields[OPERATING_SYSTEM_FIELD];
+      AProcessor := Fields[PROCESSOR_FIELD];
+    end;
+    if (Fields.Count > FULL_VERSION_FIELD) and (AVersion <> '')
+      and (Copy(Fields[FULL_VERSION_FIELD], 1, Length(AVersion)) = AVersion)
+    then
+    begin
+      ABuildIdentity := Fields[FULL_VERSION_FIELD];
+      if Fields.Count > BUILD_DATE_FIELD then
+        ABuildIdentity := ABuildIdentity + ' ' + Fields[BUILD_DATE_FIELD];
+    end;
   finally
     Fields.Free;
   end;
   Result := (AVersion <> '') and (AOperatingSystem <> '')
     and (AProcessor <> '');
-end;
-
-procedure AddConfigurationArguments(const APath: string;
-  const AExpand: Boolean; const AArguments: TStrings);
-var
-  ConfigurationLines: TStringList;
-  ConfigurationLine: string;
-  LineIndex: Integer;
-begin
-  if (APath = '') or (not FileExists(APath)) then Exit;
-  if not AExpand then
-  begin
-    AArguments.Add('@' + APath);
-    Exit;
-  end;
-  ConfigurationLines := TStringList.Create;
-  try
-    LoadProtectedStrings(ConfigurationLines, APath);
-    for LineIndex := 0 to ConfigurationLines.Count - 1 do
-    begin
-      ConfigurationLine := Trim(ConfigurationLines[LineIndex]);
-      if (ConfigurationLine = '') or (ConfigurationLine[1] = '#') then
-        Continue;
-      AArguments.Add(ConfigurationLine);
-    end;
-  finally
-    ConfigurationLines.Free;
-  end;
 end;
 
 procedure AddBuildModeArguments(const ARequest: TLWPTBuildRequest;
@@ -507,6 +532,14 @@ begin
   end;
 end;
 
+function IsFPCDiagnostic(const ALine: string): Boolean;
+var
+  Marker: string;
+  Offset: Integer;
+begin
+  Result := DiagnosticSeverity(ALine, Marker, Offset) <> '';
+end;
+
 function OutputHasErrorDiagnostic(
   const ADiagnostics: TLWPTDiagnosticArray): Boolean;
 var
@@ -536,13 +569,19 @@ constructor TLWPTFPCCompilerDriver.Create(const AExecutableName: string;
   const AVersionConstraint: string);
 begin
   inherited Create;
-  if AExecutableName <> '' then
+  FConfiguredExecutable := AExecutableName <> '';
+  if FConfiguredExecutable then
     FExecutableName := AExecutableName
   else
     FExecutableName := FPCExecutable;
   FVersionConstraint := AVersionConstraint;
   FProbeCache := TList.Create;
   InitCriticalSection(FProbeCriticalSection);
+end;
+
+function TLWPTFPCCompilerDriver.SearchesProjectRoot: Boolean;
+begin
+  Result := True;
 end;
 
 function TLWPTFPCCompilerDriver.CompilerID: string;
@@ -588,6 +627,8 @@ begin
     Arguments.Add(FPC_PROBE_VERSION_FLAG);
     Arguments.Add(FPC_PROBE_OS_FLAG);
     Arguments.Add(FPC_PROBE_PROCESSOR_FLAG);
+    Arguments.Add(FPC_PROBE_FULL_VERSION_FLAG);
+    Arguments.Add(FPC_PROBE_BUILD_DATE_FLAG);
     SetLength(Result, Arguments.Count);
     for ArgumentIndex := 0 to Arguments.Count - 1 do
       Result[ArgumentIndex] := Arguments[ArgumentIndex];
@@ -653,7 +694,7 @@ function TLWPTFPCCompilerDriver.ExecuteProbe(
 var
   ArgumentIndex, BytesRead: Integer;
   Buffer: array[0..PROCESS_OUTPUT_BUFFER_SIZE - 1] of Byte;
-  CompilerProcess: TProcess;
+  CompilerProcess: TLWPTToolProcess;
   ProcessTree: TLWPTProcessTree;
   StartedAt, TimeoutMilliseconds: QWord;
   TerminationThread: TLWPTFPCProbeTerminationThread;
@@ -683,7 +724,8 @@ var
 begin
   AOutput := '';
   OutputOverflowed := False;
-  CompilerProcess := TProcess.Create(nil);
+  CompilerProcess := TLWPTToolProcess.Create(nil);
+  CompilerProcess.SessionRoot := SessionRoot;
   ProcessTree := nil;
   TerminationThread := nil;
   LogTiming := Assigned(ProbeLogger);
@@ -837,7 +879,8 @@ begin
             + '" failed (exit ' + IntToStr(ExitCode) + '): '
             + FirstOutputLine(Output)
         else if not ParseProbeOutput(Output, FDefaultVersion,
-          FDefaultTarget.OS, FDefaultTarget.Architecture) then
+          FDefaultTarget.OS, FDefaultTarget.Architecture,
+          FDefaultBuildIdentity) then
           FDefaultTargetError := 'probe via "' + FExecutableName
             + '" returned incomplete capability output: '
             + FirstOutputLine(Output);
@@ -851,6 +894,7 @@ begin
         Capabilities := DefaultCompilerCapabilities;
         Capabilities.CompilerID := FPC_COMPILER_ID;
         Capabilities.VersionIdentity := FDefaultVersion;
+        Capabilities.BuildIdentity := FDefaultBuildIdentity;
         SetLength(Capabilities.Targets, 1);
         Capabilities.Targets[0] := FDefaultTarget;
         SetLength(Capabilities.OutputKinds, 2);
@@ -887,8 +931,8 @@ function TLWPTFPCCompilerDriver.ProbeCapabilities(
   const ATarget: TLWPTTarget; const ARefresh: Boolean):
   TLWPTCompilerCapabilities;
 var
-  ActualOperatingSystem, ActualProcessor, ErrorMessage, Output,
-    Version: string;
+  ActualOperatingSystem, ActualProcessor, BuildIdentity, ErrorMessage,
+    Output, Version: string;
   CacheIndex, ExitCode: Integer;
   Arguments: LWPT.Core.TStringArray;
   DefaultTargetAvailable, DispatchRequired, TargetSatisfied: Boolean;
@@ -922,11 +966,11 @@ begin
       if (not ARefresh) and DefaultTargetAvailable then
       begin
         Version := FDefaultVersion;
+        BuildIdentity := FDefaultBuildIdentity;
         ActualOperatingSystem := FDefaultTarget.OS;
         ActualProcessor := FDefaultTarget.Architecture;
-        TargetSatisfied :=
-          EquivalentOperatingSystem(ATarget, ActualOperatingSystem)
-          and EquivalentProcessor(ATarget.Architecture, ActualProcessor);
+        TargetSatisfied := MatchesFPCTarget(ATarget, ActualOperatingSystem,
+          ActualProcessor);
       end
       else
       begin
@@ -935,9 +979,8 @@ begin
           ExitCode := ExecuteProbe(Arguments, Output);
           TargetSatisfied := (ExitCode = 0)
             and ParseProbeOutput(Output, Version, ActualOperatingSystem,
-              ActualProcessor)
-            and EquivalentOperatingSystem(ATarget, ActualOperatingSystem)
-            and EquivalentProcessor(ATarget.Architecture, ActualProcessor);
+              ActualProcessor, BuildIdentity)
+            and MatchesFPCTarget(ATarget, ActualOperatingSystem, ActualProcessor);
         except
           on E: Exception do TargetSatisfied := False;
         end;
@@ -952,13 +995,12 @@ begin
             + '" failed (exit ' + IntToStr(ExitCode) + '): '
             + FirstOutputLine(Output)
         else if not ParseProbeOutput(Output, Version,
-          ActualOperatingSystem, ActualProcessor) then
+          ActualOperatingSystem, ActualProcessor, BuildIdentity) then
           ErrorMessage := 'probe via "' + FExecutableName
             + '" returned incomplete capability output: '
             + FirstOutputLine(Output)
-        else if not EquivalentOperatingSystem(ATarget,
-          ActualOperatingSystem) or not EquivalentProcessor(
-          ATarget.Architecture, ActualProcessor) then
+        else if not MatchesFPCTarget(ATarget, ActualOperatingSystem,
+          ActualProcessor) then
           ErrorMessage := 'probe via "' + FExecutableName + '" returned target "'
             + ActualOperatingSystem + '/' + ActualProcessor + '"';
       except
@@ -971,6 +1013,7 @@ begin
         Result := DefaultCompilerCapabilities;
         Result.CompilerID := FPC_COMPILER_ID;
         Result.VersionIdentity := Version;
+        Result.BuildIdentity := BuildIdentity;
         SetLength(Result.Targets, 1);
         Result.Targets[0].OS := ATarget.OS;
         Result.Targets[0].Architecture := ATarget.Architecture;
@@ -1000,20 +1043,18 @@ begin
       [FPC_COMPILER_ID, ATarget.OS, ATarget.Architecture, ErrorMessage]);
 end;
 
-function TLWPTFPCCompilerDriver.BuildArguments(
-  const ARequest: TLWPTBuildRequest;
-  const AOptions: TLWPTCompilerInvocationOptions):
-  LWPT.Core.TStringArray;
+function TranslateArguments(const ARequest: TLWPTBuildRequest;
+  const AOptions: TLWPTCompilerInvocationOptions;
+  const ADispatch: Boolean): LWPT.Core.TStringArray;
 var
   Arguments: TStringList;
   ArgumentIndex, PathIndex: Integer;
   ForceRebuildAdded: Boolean;
 begin
   Result := nil;
-  ValidateBuildRequest(ARequest);
   Arguments := TStringList.Create;
   try
-    if TargetRequiresDispatch(ARequest.Target) then
+    if ADispatch then
       AddDispatchArguments(ARequest.Target, Arguments);
     ForceRebuildAdded := False;
     if AOptions.ArgumentProfile = capPascalSource then
@@ -1022,12 +1063,18 @@ begin
       Arguments.Add('-FE' + ARequest.Outputs.ExecutableDirectory);
     if ARequest.Outputs.UnitDirectory <> '' then
       Arguments.Add('-FU' + ARequest.Outputs.UnitDirectory);
-    AddConfigurationArguments(AOptions.ConfigurationFile,
-      AOptions.ArgumentProfile = capPascalSource, Arguments);
+    { The live selection must precede explicit paths. }
+    if AOptions.UnitViewDirectory <> '' then
+      Arguments.Add('-Fu' + AOptions.UnitViewDirectory);
+    { FPC prepends paths in response files but appends command-line
+      paths. Expanding the file here would change which unit wins. }
+    if (AOptions.ConfigurationFile <> '') and FileExists(AOptions.ConfigurationFile) then
+      Arguments.Add('@' + AOptions.ConfigurationFile);
     if AOptions.ArgumentProfile = capPascalSource then
       AddEnvUnitPathParameters(Arguments);
     for PathIndex := 0 to High(ARequest.Inputs.UnitPaths) do
-      if ARequest.Inputs.UnitPaths[PathIndex] <> '' then
+      if (ARequest.Inputs.UnitPaths[PathIndex] <> '')
+         and (ARequest.Inputs.UnitPaths[PathIndex] <> AOptions.UnitViewDirectory) then
         Arguments.Add('-Fu' + ARequest.Inputs.UnitPaths[PathIndex]);
     for PathIndex := 0 to High(ARequest.Inputs.IncludePaths) do
       if ARequest.Inputs.IncludePaths[PathIndex] <> '' then
@@ -1048,6 +1095,24 @@ begin
   finally
     Arguments.Free;
   end;
+end;
+
+function TLWPTFPCCompilerDriver.InputArguments(
+  const ARequest: TLWPTBuildRequest;
+  const AOptions: TLWPTCompilerInvocationOptions):
+  LWPT.Core.TStringArray;
+begin
+  ValidateBuildRequest(ARequest);
+  Result := TranslateArguments(ARequest, AOptions, False);
+end;
+
+function TLWPTFPCCompilerDriver.BuildArguments(
+  const ARequest: TLWPTBuildRequest;
+  const AOptions: TLWPTCompilerInvocationOptions):
+  LWPT.Core.TStringArray;
+begin
+  ValidateBuildRequest(ARequest);
+  Result := TranslateArguments(ARequest, AOptions, TargetRequiresDispatch(ARequest.Target));
 end;
 
 function TLWPTFPCCompilerDriver.ExecutableName: string;
@@ -1119,10 +1184,9 @@ begin
     SetLength(Result.Artifacts, 1);
     Result.Artifacts[0].Kind := ARequest.OutputKind;
     Result.Artifacts[0].Path := ARequest.Outputs.Artifact;
-    if IsWindowsOperatingSystem(ARequest.Target.OS)
-       and (ARequest.OutputKind = BUILD_OUTPUT_EXECUTABLE)
-       and (ExtractFileExt(Result.Artifacts[0].Path) = '') then
-      Result.Artifacts[0].Path := Result.Artifacts[0].Path + '.exe';
+    if ARequest.OutputKind = BUILD_OUTPUT_EXECUTABLE then
+      Result.Artifacts[0].Path := TargetArtifactPath(ARequest.Outputs.Artifact,
+        ARequest.Target.OS);
   end;
   ValidateBuildResult(Result);
 end;

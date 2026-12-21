@@ -59,7 +59,7 @@ uses
 
 function CanonicalInventoryPath(const APath: string): string;
 begin
-  Result := StringReplace(APath, '\', '/', [rfReplaceAll]);
+  Result := StringReplace(APath, PathDelim, '/', [rfReplaceAll]);
   while Copy(Result, 1, 2) = './' do Delete(Result, 1, 2);
 end;
 
@@ -85,7 +85,13 @@ begin
     if not FileExists(APath) then
       raise ELWPTTestInventoryError.CreateFmt(
         'test inventory file not found: %s', [APath]);
-    Lines.LoadFromFile(APath);
+    try
+      Lines.LoadFromFile(APath);
+    except
+      on E: Exception do
+        raise ELWPTTestInventoryError.CreateFmt(
+          'cannot read test inventory "%s": %s', [APath, E.Message]);
+    end;
     if (Lines.Count = 0) or (Trim(Lines[0]) <> TEST_INVENTORY_SCHEMA) then
       raise ELWPTTestInventoryError.CreateFmt(
         'test inventory "%s" must begin with %s',

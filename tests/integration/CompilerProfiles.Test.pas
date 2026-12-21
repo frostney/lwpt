@@ -11,8 +11,8 @@ uses
   SysUtils,
 
   LWPT.BuildRequest,
-  LWPT.Command.Testing,
   LWPT.CompilerDriver,
+  LWPT.CompilerOptions,
   LWPT.Core,
   LWPT.ProcessRunner,
   LWPT.WorkerBudget,
@@ -49,6 +49,7 @@ type
     procedure TestLakonBuildConsumesCfgUnitPaths;
     procedure TestTargetMismatchFails;
     procedure TestMalformedStdoutRetainsStderr;
+    procedure TestFinalDrain;
     procedure TestMalformedTestResultDoesNotAbortSibling;
     procedure TestCompileTimeoutCleansUp;
     procedure TestExtraArtifactIsRejected;
@@ -643,25 +644,50 @@ end;
 
 procedure TCompilerProfiles.TestExternalBuildAndTestSucceed;
 var
-  EnvironmentUnitPaths: string;
+  EnvironmentUnitPaths, Original, TestingPath: string;
+  Response: TStringList;
   R: TLwptResult;
 begin
   SetMode('success');
   WriteManifest('external');
-  R := RunLwpt(['build', '--no-cache', '--jobs', '1'], FScratch);
-  DumpRunFailure('external build', R, 0);
-  Expect<Integer>(R.ExitCode).ToBe(0);
-  Expect<Boolean>(FileExists(ExpectedExe(FScratch + '/build/app'))).ToBe(True);
-  EnvironmentUnitPaths := GetEnvironmentVariable(
-    PROJECT_NAME + '_FPC_UNIT_PATHS');
-  if EnvironmentUnitPaths <> '' then
-    EnvironmentUnitPaths := EnvironmentUnitPaths + PathSeparator;
-  EnvironmentUnitPaths := EnvironmentUnitPaths
-    + FScratch + '/environment-units';
-  R := RunLwpt(['test', '--jobs', '1'], FScratch,
-    [PROJECT_NAME + '_FPC_UNIT_PATHS=' + EnvironmentUnitPaths]);
-  DumpRunFailure('external test', R, 0);
-  Expect<Integer>(R.ExitCode).ToBe(0);
+  { External drivers receive only the serialized request. Exercise a
+    manifest-only root for a build and a response-only root for a test. }
+  WriteTextFile(FScratch + '/lwpt.toml',
+    StringReplace(ReadBinaryFile(FScratch + '/lwpt.toml'),
+      'source/app.pas', 'programs/project.pas', []));
+  WriteTextFile(FScratch + '/programs/project.pas',
+    'program project; uses ProjectUnit; begin end.'#10);
+  WriteTextFile(FScratch + '/source/ProjectUnit.pas',
+    'unit ProjectUnit; interface implementation end.'#10);
+  Original := ReadBinaryFile(FScratch + '/lwpt.cfg');
+  TestingPath := ExpandFileName('.lwpt/modules/testing/source');
+  Response := TStringList.Create;
+  try
+    Response.Add(GeneratedResponseHeader(True));
+    Response.Add('-Fusource');
+    Response.Add('-Fisource');
+    Response.Add('-Fu' + TestingPath);
+    Response.Add('-Fi' + TestingPath);
+    WriteSearchOrder(Response);
+    WriteTextFile(FScratch + '/lwpt.cfg', Response.Text);
+    R := RunLwpt(['build', '--no-cache', '--jobs', '1'], FScratch);
+    DumpRunFailure('external build', R, 0);
+    Expect<Integer>(R.ExitCode).ToBe(0);
+    Expect<Boolean>(FileExists(ExpectedExe(FScratch + '/build/app'))).ToBe(True);
+    EnvironmentUnitPaths := GetEnvironmentVariable(
+      PROJECT_NAME + '_FPC_UNIT_PATHS');
+    if EnvironmentUnitPaths <> '' then
+      EnvironmentUnitPaths := EnvironmentUnitPaths + PathSeparator;
+    EnvironmentUnitPaths := EnvironmentUnitPaths
+      + FScratch + '/environment-units';
+    R := RunLwpt(['test', '--jobs', '1'], FScratch,
+      [PROJECT_NAME + '_FPC_UNIT_PATHS=' + EnvironmentUnitPaths]);
+    DumpRunFailure('external test', R, 0);
+    Expect<Integer>(R.ExitCode).ToBe(0);
+  finally
+    Response.Free;
+    WriteTextFile(FScratch + '/lwpt.cfg', Original);
+  end;
 end;
 
 procedure TCompilerProfiles.TestLakonBuildConsumesCfgUnitPaths;
@@ -939,17 +965,58 @@ var
 begin
   Target.OS := 'win32';
   Target.Architecture := 'i386';
-  Expect<Boolean>(TestTargetRunsOnHost(Target, 'windows', 'x86_64'))
+  Expect<Boolean>(TargetRunsOnHost(Target, 'windows', 'x86_64'))
     .ToBe(True);
-  Expect<Boolean>(TestTargetRunsOnHost(Target, 'linux', 'x86_64'))
+  Expect<Boolean>(TargetRunsOnHost(Target, 'linux', 'x86_64'))
     .ToBe(False);
   Target.Architecture := 'x86_64';
-  Expect<Boolean>(TestTargetRunsOnHost(Target, 'windows', 'x86'))
+  Expect<Boolean>(TargetRunsOnHost(Target, 'windows', 'x86'))
     .ToBe(False);
+end;
+
+procedure TCompilerProfiles.TestFinalDrain;
+var
+  Child: TProcess;
+  Runner: TLWPTDuplexProcessRunner;
+  Options: TLWPTProcessRunOptions;
+  Output, Diagnostic: string;
+  Rejected: Boolean;
+begin
+  Child := TProcess.Create(nil);
+  Runner := nil;
+  try
+    Child.Executable := LwptBinaryPath;
+    Child.CurrentDirectory := FScratch;
+    Child.Parameters.Add('--version');
+    Options := DefaultProcessRunOptions('short query');
+    Options.MaximumStandardOutputBytes := 1;
+    Options.TimeoutMilliseconds := 10000;
+    Runner := TLWPTDuplexProcessRunner.Create(Child);
+    Runner.Start(Options);
+    { Leave the short response in the pipe until the only read will
+      be Communicate's final drain. }
+    if not Child.WaitOnExit(10000) then
+    begin
+      Runner.CancelAndReap;
+      Fail('short query did not finish');
+    end;
+    Rejected := False;
+    try
+      Runner.Communicate('', Options, Output, Diagnostic);
+    except
+      on E: ELWPTProcessRunnerError do
+        Rejected := Pos('standard output exceeded', E.Message) > 0;
+    end;
+    Expect<Boolean>(Rejected).ToBe(True);
+  finally
+    Runner.Free;
+    Child.Free;
+  end;
 end;
 
 procedure TCompilerProfiles.SetupTests;
 begin
+  Test('a bounded query refuses excess output after exit', TestFinalDrain);
   Test('root external profile drives real build and test',
     TestExternalBuildAndTestSucceed);
   Test('Lakon build consumes cfg-only dependency unit paths',

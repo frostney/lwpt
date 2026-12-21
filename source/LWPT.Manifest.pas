@@ -93,19 +93,6 @@ type
   end;
   TCustomSourceArray = array of TCustomSource;
 
-  { A discovered workspace (ADR-0014 amendment "Workspaces"). The
-    root manifest's [workspaces] include / exclude globs are expanded
-    + matched against dirs containing their own lwpt.toml; each match
-    becomes a TWorkspace keyed by its [package].name. The set is
-    consulted at resolve-time for skWorkspace deps + auto-added to
-    Result.Deps as virtual skLocal entries (per Q21 = auto-install). }
-  TWorkspace = record
-    Name    : string;     { from [package].name in the workspace's lwpt.toml }
-    Path    : string;     { resolved absolute path to the workspace dir }
-    Version : string;     { [package].version, used for `workspace:^X.Y.Z` checks }
-  end;
-  TWorkspaceArray = array of TWorkspace;
-
   { How a dep's version spec was authored (ADR-0009 §"Spec parsing"):
       vkSemverRange  — npm-style range like ^1.0.0, ~1.0, >=1.0,<2.0.
                        Resolves via ListRemoteTags + MaxSatisfying.
@@ -125,7 +112,12 @@ type
   TVersionKind = (vkNone, vkSemverRange, vkSemverExact,
                   vkCommitSha, vkLiteralTag);
 
+  { Origin belongs to the declaration, not the package identity. A virtual
+    workspace entry has no authored section to edit. }
+  TLWPTDependencySection = (dsUnspecified, dsDependencies, dsDevDependencies);
+
   TDependency = record
+    DeclaredIn  : TLWPTDependencySection;
     Name        : string;
     SrcOriginal : string;        { the manifest's source string, verbatim
                                    (e.g. "gitlab:org/repo", "../c") }
@@ -144,6 +136,9 @@ type
       becomes IncludeGlobs = ["src/foo/**"] under the new design). }
     IncludeGlobs : TStringArray;
     ExcludeGlobs : TStringArray;
+    { Only a root declaration can supply a patch. Install snapshots its
+      contents once, independently of the source archive identity. }
+    PatchFile, PatchText, PatchHash: string;
     { skRegistry only (ADR-0051): the alias of `registry:<alias>/<name>`,
       and the origin identity of a dependency read from a signed record. }
     RegistryAlias : string;
@@ -163,6 +158,26 @@ type
   end;
   TLWPTRegistryDeclarationArray = array of TLWPTRegistryDeclaration;
 
+
+  { A discovered workspace (ADR-0014 amendment "Workspaces"). The
+    root manifest's [workspaces] include / exclude globs are expanded
+    + matched against dirs containing their own lwpt.toml; each match
+    becomes a TWorkspace keyed by its [package].name. The set is
+    consulted at resolve-time for skWorkspace deps + auto-added to
+    Result.Deps as virtual skLocal entries (per Q21 = auto-install). }
+  TWorkspace = record
+    Name    : string;     { from [package].name in the workspace's lwpt.toml }
+    Path    : string;     { resolved absolute path to the workspace dir }
+    Version : string;     { [package].version, used for `workspace:^X.Y.Z` checks }
+    { The member is an authoring root. Extraction rules affect only
+      the installed tree, never the declarations read at discovery. }
+    ManifestHash: string;
+    Units: TStringArray;
+    Deps: array of TDependency;
+    CustomSources: TCustomSourceArray;
+    Registries: TLWPTRegistryDeclarationArray;
+  end;
+  TWorkspaceArray = array of TWorkspace;
 
   { A single lifecycle hook entry (ADR-0011). The command is
     required; Args is optional (and may be empty). The Inputs/Output
@@ -202,6 +217,32 @@ type
     PostBuild : THookArray;        { per-entry postbuild hooks (ADR-0011) }
   end;
 
+  TLWPTLintOverride = record
+    RuleID, Severity: string;
+  end;
+
+  TLWPTLintPolicy = record
+    RuleSets: TStringArray;
+    Inherit: Boolean;
+    Overrides: array of TLWPTLintOverride;
+  end;
+
+  TLWPTAnalysisCommand = (acHealth, acDuplication);
+  TLWPTAnalysisSetting = (alsRoutineCyclomatic, alsRoutineCognitive,
+    alsFileCyclomatic, alsFileCognitive, alsHotspotScore, alsMinimumTokens,
+    alsMaximumPercent, alsExclude);
+  { -1 is absent. Zero is a valid limit or an explicit false. }
+  TLWPTAnalysisValues = array[TLWPTAnalysisSetting] of Integer;
+  TLWPTAnalysisPathRule = record
+    Pattern: string;
+    Values: TLWPTAnalysisValues;
+  end;
+  TLWPTAnalysisPolicy = record
+    Configured: Boolean;
+    Defaults: TLWPTAnalysisValues;
+    Rules: array of TLWPTAnalysisPathRule;
+  end;
+
   TManifest = record
     Name    : string;
     Version : string;
@@ -212,6 +253,7 @@ type
     BuildEntries : array of TLWPTBuildEntry; { [build] entries for `lwpt build` }
     VersionIncOut : string;      { [version] output: generated .inc path }
     VersionPrefix : string;      { [version] constant prefix, default BAKED }
+    VersionConstantOnly: Boolean; { One declaration in an existing const section }
     { Whole-build/run lifecycle hooks (ADR-0011). Each pair fires
       around its named subcommand: PreInstall + PostInstall around
       `lwpt install`, etc. Loaded ONLY from root manifests; dep
@@ -253,6 +295,9 @@ type
       to [package].units; exclude subtracts from the resolved set. }
     FormatIncludes      : array of string;
     FormatExcludes      : array of string;
+    FormatSortUses      : Boolean;
+    FormatGroupUses     : Boolean;
+    Lint: TLWPTLintPolicy;
     { [analysis] owns only the shared source scope. Command-specific
       thresholds and policy remain in their command sections. A workspace
       that declares this section replaces the root defaults; otherwise the
@@ -260,22 +305,8 @@ type
     AnalysisConfigured  : Boolean;
     AnalysisIncludes    : TStringArray;
     AnalysisExcludes    : TStringArray;
-    { [health] owns command-specific limits. -1 means absent. Workspaces
-      inherit the root limits unless they declare their own [health] table. }
-    HealthConfigured          : Boolean;
-    HealthMaxRoutineCyclomatic: Integer;
-    HealthMaxRoutineCognitive : Integer;
-    HealthMaxFileCyclomatic   : Integer;
-    HealthMaxFileCognitive    : Integer;
-    HealthMaxHotspotScore     : Integer;
-    { [duplication] owns clone-policy settings. A workspace with its own
-      section replaces the inherited root settings; otherwise callers apply
-      the root configuration. Zero MaximumPercent is meaningful, so the
-      separate flag records whether a threshold was authored. }
-    DuplicationConfigured: Boolean;
-    DuplicationMinimumTokens: Integer;
-    DuplicationMaximumPercentConfigured: Boolean;
-    DuplicationMaximumPercent: Integer;
+    { Each declared section replaces the corresponding root policy. }
+    AnalysisPolicies: array[TLWPTAnalysisCommand] of TLWPTAnalysisPolicy;
     { [sources.<name>] entries — user-declared custom git hosts that
       extend the built-in github/gitlab/bitbucket prefixes. See
       ADR-0009 §"Custom hosts". Empty for projects that only use the
@@ -299,12 +330,18 @@ type
     RegistryDefault     : string;
   end;
 
+  { A diagnostic writer may need the configured storage boundaries even
+    when an unrelated setting fails validation. Never re-open the file. }
+  TLWPTManifestPathsObserver = procedure(const AManifest: TManifest) of object;
+
   TManifestContext = record
     Path        : string;
+    ContentHash : string;
     ProjectRoot : string;
     Manifest    : TManifest;
   end;
 
+function AnalysisSettingName(const ASetting: TLWPTAnalysisSetting): string;
 function  SourceKindToStr(K: TSourceKind): string;
 function  HostKindToStr(H: THostKind): string;
 function  FindCustomSource(const ASources: TCustomSourceArray; const AName: string; out AOut: TCustomSource): Boolean;
@@ -335,11 +372,16 @@ function  DefaultRegistryAlias(const AMan: TManifest;
   default), or an actionable EManifestError. }
 function  RegistryAliasFor(const AMan: TManifest;
   const ADep: TDependency): string;
+function DeclaredOutputBase(const AEntry: TLWPTBuildEntry): string;
+function  ParseManifestContent(const APath, AContent: string;
+  AIsRoot: Boolean; APaths: TLWPTManifestPathsObserver = nil): TManifest;
 function  LoadManifest(const APath: string): TManifest; overload;
 function  LoadManifest(const APath: string; AIsRoot: Boolean): TManifest; overload;
 function  LoadManifestSnapshot(const APath: string;
-  out AContentHash: string): TManifest;
-function  LoadManifestContext(const APath: string): TManifestContext;
+  out AContentHash: string; APaths: TLWPTManifestPathsObserver = nil): TManifest;
+function  LoadManifestContext(const APath: string): TManifestContext; overload;
+function  LoadManifestContext(const APath: string; out AContent,
+  AContentHash: string): TManifestContext; overload;
 
 implementation
 
@@ -351,6 +393,88 @@ uses
   OrderedStringMap,
   Platform,
   Semver;
+
+function AnalysisSettingName(const ASetting: TLWPTAnalysisSetting): string;
+const
+  Fields: array[TLWPTAnalysisSetting] of TLWPTManifestSchemaField = (
+    msfHealthRoutineCyclomatic, msfHealthRoutineCognitive,
+    msfHealthFileCyclomatic, msfHealthFileCognitive, msfHealthHotspotScore,
+    msfDuplicationMinimumTokens, msfDuplicationMaximumPercent,
+    msfHealthPathExclude);
+begin
+  Result := ManifestSchemaField(Fields[ASetting]).Name;
+end;
+
+procedure ReadAnalysisPolicy(const ANode: TTOMLNode; const AName: string;
+  const AFirst, ALast: TLWPTAnalysisSetting; out APolicy: TLWPTAnalysisPolicy);
+var
+  Paths: TTOMLNode;
+  Pair: TTOMLNodeMap.TKeyValuePair;
+  Index: Integer;
+
+  procedure ReadValues(const ATable: TTOMLNode; const ALabel: string;
+    const APath: Boolean; out AValues: TLWPTAnalysisValues);
+  var
+    Setting: TLWPTAnalysisSetting;
+    Field: string;
+    Value: Int64;
+    Exclude: TTOMLNode;
+  begin
+    for Setting := Low(Setting) to High(Setting) do AValues[Setting] := -1;
+    if not TomlIsTable(ATable) then Exit;
+    for Setting := AFirst to ALast do
+    begin
+      Field := AnalysisSettingName(Setting);
+      if TomlGet(ATable, Field) = nil then Continue;
+      Value := TomlInt(ATable, Field, -1);
+      case Setting of
+        alsHotspotScore, alsMaximumPercent:
+          if (Value < 0) or (Value > 100) then
+            raise EManifestError.CreateFmt(
+              '[%s] %s must be an integer from 0 to 100', [ALabel, Field]);
+        alsMinimumTokens:
+          if (Value < MANIFEST_DUPLICATION_MINIMUM_TOKEN_FLOOR)
+             or (Value > High(Integer)) then
+            raise EManifestError.CreateFmt(
+              '[%s] %s must be an integer of at least %d',
+              [ALabel, Field, MANIFEST_DUPLICATION_MINIMUM_TOKEN_FLOOR]);
+      else
+        if (Value < 0) or (Value > High(Integer)) then
+          raise EManifestError.CreateFmt(
+            '[%s] %s must be a non-negative integer', [ALabel, Field]);
+      end;
+      AValues[Setting] := Integer(Value);
+    end;
+    if not APath then Exit;
+    Exclude := TomlGet(ATable, 'exclude');
+    if Exclude <> nil then AValues[alsExclude] := Ord(Exclude.ScalarText = 'true');
+  end;
+
+begin
+  APolicy := Default(TLWPTAnalysisPolicy);
+  APolicy.Configured := TomlIsTable(ANode);
+  ReadValues(ANode, AName, False, APolicy.Defaults);
+  if (AFirst = alsMinimumTokens) and (APolicy.Defaults[alsMinimumTokens] < 0) then
+    APolicy.Defaults[alsMinimumTokens] := MANIFEST_DUPLICATION_DEFAULT_MINIMUM_TOKENS;
+  if not APolicy.Configured then Exit;
+  Paths := TomlGet(ANode, 'paths');
+  if not TomlIsTable(Paths) then Exit;
+  SetLength(APolicy.Rules, Paths.Children.Count);
+  Index := 0;
+  for Pair in Paths.Children do
+  begin
+    APolicy.Rules[Index].Pattern := Pair.Key;
+    ReadValues(Pair.Value, AName + '.paths."' + Pair.Key + '"', True,
+      APolicy.Rules[Index].Values);
+    Inc(Index);
+  end;
+end;
+
+function DeclaredOutputBase(const AEntry: TLWPTBuildEntry): string;
+begin
+  Result := AEntry.Output;
+  if Result = '' then Result := ChangeFileExt(AEntry.Source, '');
+end;
 
 function SourceKindToStr(K: TSourceKind): string;
 begin
@@ -648,7 +772,7 @@ begin
 end;
 
 { Public 4-arg form: backward-compatible signature used by tests +
-  legacy callers that don't have a [sources] context. Equivalent
+  callers that don't have a [sources] context. Equivalent
   to passing an empty custom-source list, strict mode. }
 procedure ParseDependencySource(const ASource: string;
   out AKind: TSourceKind; out AHost: THostKind; out ALocator: string);
@@ -773,9 +897,6 @@ end;
   `name = { source = "...", version = "...", include = [...],
             exclude = [...] }`
   go through ParseDependencySource + ParseVersionSpec for consistency.
-  The earlier inline-table shape (source = "github|gitlab|..." +
-  separate repo/ref/tag/asset keys) is rejected with a migration
-  hint pointing at ADR-0009.
   ─────────────────────────────────────────────────────────────────── }
 procedure SplitBareDepString(const ABare: string;
   out ASource, ASpec: string);
@@ -907,6 +1028,36 @@ begin
   ReadValidatedStringArray(ANode, AKey, AValues);
 end;
 
+procedure ReadLintPolicy(const ANode: TTOMLNode; out APolicy: TLWPTLintPolicy);
+var
+  Node: TTOMLNode;
+  Pair: TTOMLNodeMap.TKeyValuePair;
+  I: Integer;
+  Value: string;
+begin
+  APolicy := Default(TLWPTLintPolicy);
+  APolicy.Inherit := True;
+  if not TomlIsTable(ANode) then Exit;
+  ReadValidatedStringArray(ANode, 'rulesets', APolicy.RuleSets);
+  Node := TomlGet(ANode, 'inherit');
+  if Node <> nil then APolicy.Inherit := Node.ScalarText = 'true';
+  Node := TomlGet(ANode, 'severity');
+  if not TomlIsTable(Node) then Exit;
+  SetLength(APolicy.Overrides, Node.Children.Count);
+  I := 0;
+  for Pair in Node.Children do
+  begin
+    Value := Pair.Value.ScalarText;
+    if not TomlIsString(Pair.Value) or ((Value <> 'info') and (Value <> 'warning')
+      and (Value <> 'error') and (Value <> 'off')) then
+      raise EManifestError.CreateFmt(
+        '[lint.severity] "%s" must be info, warning, error or off', [Pair.Key]);
+    APolicy.Overrides[I].RuleID := Pair.Key;
+    APolicy.Overrides[I].Severity := Value;
+    Inc(I);
+  end;
+end;
+
 { A profile input is a literal path: the fingerprint hashes the file or the
   directory tree it names, and does not expand a wildcard. }
 procedure ValidateCompilerProfileInputs(const AProfileName: string;
@@ -934,42 +1085,20 @@ end;
 
 procedure ParseTableDep(ANode: TTOMLNode;
   const ACustomSources: TCustomSourceArray; var ADep: TDependency);
-var SrcStr, SpecStr, Legacy: string;
+var SrcStr, SpecStr, InvalidKey: string;
 begin
-  { Detect the earlier schema before doing anything else. The migration
-    hint points at the ADR; the old shape is irrecoverable since
-    "github"/"gitlab"/"bitbucket"/"release"/"local" as a literal
-    source value has different semantics per the current schema (everything but
-    "local" is now ambiguous with the new locator-as-source design). }
-  Legacy := HasAnyKey(ANode, ['repo', 'ref', 'tag', 'asset', 'path']);
-  if Legacy <> '' then
+  { Registry archives also use this parser directly. Do not silently drop
+    an extra locator, version or extraction constraint in either path. }
+  InvalidKey := HasAnyKey(ANode, UNSUPPORTED_DEPENDENCY_FIELDS);
+  if InvalidKey <> '' then
     raise EManifestError.CreateFmt(
-      'dependency "%s": the earlier manifest shape (separate "%s" key '
-      + 'alongside source) is no longer supported. The source string '
-      + 'itself now carries the locator. Rewrite as a bare shorthand '
-      + '"name = ''<source>@<version>''" or an inline table with just '
-      + '{ source = "...", version = "...", include = [...], '
-      + 'exclude = [...] }. '
-      + 'See ADR-0009 for the syntax reference.',
-      [ADep.Name, Legacy]);
+      'dependency "%s" has unsupported field "%s". Use source, version, '
+      + 'include and exclude to describe the dependency.', [ADep.Name, InvalidKey]);
 
   SrcStr := TomlStr(ANode, 'source', '');
   if SrcStr = '' then
     raise EManifestError.CreateFmt(
       'dependency "%s": missing required "source" key', [ADep.Name]);
-
-  { Detect the earlier source-kind literal values too — they're now
-    invalid as a source string because they don't match any locator
-    shape. The error message names the current replacement. }
-  if (SrcStr = 'github') or (SrcStr = 'gitlab') or (SrcStr = 'bitbucket')
-     or (SrcStr = 'release') or (SrcStr = 'http') then
-    raise EManifestError.CreateFmt(
-      'dependency "%s": source = "%s" is the earlier kind selector. '
-      + 'In a later cycle the source value IS the locator. Rewrite as e.g. '
-      + '"owner/repo" (github), "gitlab:owner/repo", '
-      + '"bitbucket:owner/repo", or "https://example.com/x.tar.gz". '
-      + 'See ADR-0009.',
-      [ADep.Name, SrcStr]);
 
   SpecStr := TomlStr(ANode, 'version', '');
   ADep.SrcOriginal := SrcStr;
@@ -981,16 +1110,6 @@ begin
     raise EManifestError.CreateFmt(
       'dependency "%s": local source "%s" cannot have a version spec '
       + '(got version = "%s")', [ADep.Name, SrcStr, SpecStr]);
-
-  { earlier had a single `subdir` string for re-rooting extraction;
-    that form is rejected with a migration hint. The new include /
-    exclude shape covers the same use case and more (multiple
-    subdirs, exclude patterns) and mirrors [format] semantics. }
-  if TomlGet(ANode, 'subdir') <> nil then
-    raise EManifestError.CreateFmt(
-      'dependency "%s": the `subdir = "..."` field was removed in a later cycle. '
-      + 'Use `include = ["<subdir>/**"]` instead. See ADR-0009.',
-      [ADep.Name]);
 
   ReadGlobArray(ANode, 'include', ADep.IncludeGlobs);
   ReadGlobArray(ANode, 'exclude', ADep.ExcludeGlobs);
@@ -1034,11 +1153,6 @@ begin
     Exit;
   end;
 
-  if TomlGet(ANode, 'script') <> nil then
-    raise EManifestError.CreateFmt(
-      '%s "%s": legacy "script" is no longer supported; use '
-      + '"command" and explicit "args" (for Pascal, command = '
-      + '"instantfpc"). See ADR-0011.', [AContext, AName]);
   if (TomlGet(ANode, 'command') <> nil)
      and not TomlIsString(TomlGet(ANode, 'command')) then
     raise EManifestError.CreateFmt(
@@ -1107,6 +1221,8 @@ end;
   Syntax: single {ident} braces; doubled {{ }} escapes to a literal { }.
   Unknown placeholder name is a manifest-load error with the field path,
   the unknown name, and the available namespace listed in the message.
+  In a task argument use its index and position instead of quoting any
+  part of the private value (ADR-0055).
   =========================================================================== }
 type
   { Placeholder namespace (ADR-0012, revised by ADR-0013):
@@ -1160,7 +1276,8 @@ begin
 end;
 
 function ExpandPlaceholders(const AInput: string;
-  const ACtx: TPlaceholderCtx; const AFieldPath: string): string;
+  const ACtx: TPlaceholderCtx; const AFieldPath: string;
+  const APrivateValue: Boolean = False): string;
 var
   i, n: Integer;
   Key, Value, Buf: string;
@@ -1188,12 +1305,15 @@ begin
       CloseIdx := PosEx('}', AInput, i + 1);
       if CloseIdx = 0 then
         raise EManifestError.CreateFmt(
-          '%s: unterminated placeholder near position %d in "%s". '
-          + 'Use {{ to escape a literal "{".',
-          [AFieldPath, i, AInput]);
+          '%s: unterminated placeholder near position %d. '
+          + 'Use {{ to escape a literal "{".', [AFieldPath, i]);
       Key := Copy(AInput, i + 1, CloseIdx - i - 1);
       if not ResolvePlaceholder(Key, ACtx, Value) then
       begin
+        if APrivateValue then
+          raise EManifestError.CreateFmt(
+            '%s: unknown placeholder near position %d. Available here: %s.',
+            [AFieldPath, i, PlaceholderNamespace(ACtx)]);
         if (not ACtx.HasItemName)
            and (Copy(Key, 1, 5) = 'item.') then
           raise EManifestError.CreateFmt(
@@ -1218,11 +1338,13 @@ begin
 end;
 
 procedure ExpandStringArray(var A: array of string;
-  const ACtx: TPlaceholderCtx; const AFieldPath: string);
+  const ACtx: TPlaceholderCtx; const AFieldPath: string;
+  const APrivateValue: Boolean = False);
 var i: Integer;
 begin
   for i := 0 to High(A) do
-    A[i] := ExpandPlaceholders(A[i], ACtx, AFieldPath + '[' + IntToStr(i) + ']');
+    A[i] := ExpandPlaceholders(A[i], ACtx,
+      AFieldPath + '[' + IntToStr(i) + ']', APrivateValue);
 end;
 
 procedure ExpandHookArray(var AHooks: THookArray;
@@ -1238,7 +1360,7 @@ begin
       AHooks[i].Runnable.Command, ACtx, HookPath + '.command');
     AHooks[i].Output := ExpandPlaceholders(AHooks[i].Output, ACtx,
       HookPath + '.output');
-    ExpandStringArray(AHooks[i].Runnable.Args, ACtx, HookPath + '.args');
+    ExpandStringArray(AHooks[i].Runnable.Args, ACtx, HookPath + '.args', True);
     ExpandStringArray(AHooks[i].Inputs, ACtx, HookPath + '.inputs');
   end;
 end;
@@ -1453,9 +1575,6 @@ begin
   end;
 end;
 
-function ParseManifestContent(const APath, AContent: string;
-  AIsRoot: Boolean): TManifest; forward;
-
 procedure ReadManifestSnapshot(const APath: string; out AContent,
   AContentHash: string);
 var
@@ -1500,12 +1619,12 @@ begin
 end;
 
 function LoadManifestSnapshot(const APath: string;
-  out AContentHash: string): TManifest;
+  out AContentHash: string; APaths: TLWPTManifestPathsObserver): TManifest;
 var
   Content: string;
 begin
   ReadManifestSnapshot(APath, Content, AContentHash);
-  Result := ParseManifestContent(APath, Content, True);
+  Result := ParseManifestContent(APath, Content, True, APaths);
 end;
 
 { ===========================================================================
@@ -1547,7 +1666,7 @@ procedure CollectWorkspaceCandidates(const APattern, ABaseDir: string;
         Child := Base + SR.Name;
         if ARel = '' then Rel := SR.Name else Rel := ARel + '/' + SR.Name;
         if MatchPathGlob(Rel, APattern) then
-          ACandidates.Add(Child);
+          ACandidates.Add(Rel);
         { Recurse — the glob may match deeper (e.g. "apps/*/widgets"). }
         Walk(Rel, Child);
       until FindNext(SR) <> 0;
@@ -1564,11 +1683,12 @@ procedure DiscoverWorkspaces(const AIncludes, AExcludes: array of string;
 var
   Candidates, UniqueCandidates : TStringList;
   i, j, n : Integer;
-  Manifest : string;
+  Manifest, CandidateDir : string;
   Excluded : Boolean;
   RelPath : string;
   WS : TWorkspace;
   WSManifest : TManifest;
+  MemberContent, MemberHash: string;
   k : Integer;
 begin
   AWorkspaces := nil;
@@ -1576,9 +1696,13 @@ begin
   try
     for i := Low(AIncludes) to High(AIncludes) do
       CollectWorkspaceCandidates(AIncludes[i], ABaseDir, Candidates);
-    { Dedupe + sort for deterministic ordering across runs. }
+    { The resolver emits paths in discovery order. Sort slash-separated
+      relative names by ordinal value so punctuation and directory
+      separators cannot change the committed configuration across hosts. }
     UniqueCandidates := TStringList.Create;
     try
+      UniqueCandidates.CaseSensitive := True;
+      UniqueCandidates.UseLocale := False;
       UniqueCandidates.Sorted := True;
       UniqueCandidates.Duplicates := dupIgnore;
       for i := 0 to Candidates.Count - 1 do
@@ -1594,13 +1718,12 @@ begin
       { Only dirs containing a lwpt.toml are workspaces. Silently skip
         others (a parallel directory tree, fixture, etc, that happened
         to match the glob but doesn't carry a manifest). }
-      Manifest := IncludeTrailingPathDelimiter(Candidates[i]) + MANIFEST_FILE;
+      RelPath := Candidates[i];
+      CandidateDir := IncludeTrailingPathDelimiter(ABaseDir) + NativePath(RelPath);
+      Manifest := IncludeTrailingPathDelimiter(CandidateDir) + MANIFEST_FILE;
       if not FileExists(Manifest) then Continue;
 
       { Exclude check — same glob format, relative to ABaseDir. }
-      RelPath := Copy(Candidates[i],
-        Length(IncludeTrailingPathDelimiter(ABaseDir)) + 1, MaxInt);
-      RelPath := StringReplace(RelPath, '\', '/', [rfReplaceAll]);
       Excluded := False;
       for j := Low(AExcludes) to High(AExcludes) do
         if MatchPathGlob(RelPath, AExcludes[j]) then
@@ -1613,28 +1736,34 @@ begin
         version. AIsRoot=False — supply-chain stance applies the same
         way as transitive dep manifest reads. }
       try
-        WSManifest := LoadManifest(Manifest, False);
+        ReadManifestSnapshot(Manifest, MemberContent, MemberHash);
+        WSManifest := ParseManifestContent(Manifest, MemberContent, False);
       except
         on E: Exception do
           raise EManifestError.CreateFmt(
             '[workspaces] candidate %s: failed to load manifest (%s)',
-            [Candidates[i], E.Message]);
+            [CandidateDir, E.Message]);
       end;
 
       WS := Default(TWorkspace);
       WS.Name    := WSManifest.Name;
-      WS.Path    := IncludeTrailingPathDelimiter(Candidates[i]);
+      WS.Path    := IncludeTrailingPathDelimiter(CandidateDir);
       WS.Version := WSManifest.Version;
+      WS.ManifestHash := MemberHash;
+      WS.Units := WSManifest.Units;
+      WS.Deps := WSManifest.Deps;
+      WS.CustomSources := WSManifest.CustomSources;
+      WS.Registries := WSManifest.Registries;
 
       if WS.Name = '' then
         raise EManifestError.CreateFmt(
           '[workspaces] candidate %s: lwpt.toml has no [package].name',
-          [Candidates[i]]);
+          [CandidateDir]);
 
       { Duplicate-name detection — two workspaces with the same
         [package].name would race for .lwpt/modules/<name>/. }
       for k := 0 to High(AWorkspaces) do
-        if AWorkspaces[k].Name = WS.Name then
+        if SameText(AWorkspaces[k].Name, WS.Name) then
           raise EManifestError.CreateFmt(
             '[workspaces] duplicate name "%s" found at %s and %s — '
             + 'workspace names must be unique', [WS.Name,
@@ -1682,13 +1811,49 @@ begin
   AEntry.Target.Environment := TomlStr(ANode, 'environment', '');
 end;
 
-function ParseManifestContent(const APath, AContent: string;
-  AIsRoot: Boolean): TManifest;
+procedure ReadDependencySection(const ANode: TTOMLNode;
+  const ASection: TLWPTDependencySection; var AManifest: TManifest;
+  const AIsRoot: Boolean);
 var
-  Root, Deps, DepNode, ArrNode : TTOMLNode;
-  BuildNode, EntryNode, VerNode   : TTOMLNode;
-  LwptCfgNode, FmtNode, AnalysisNode, HealthNode, DuplicationNode,
-    MinimumTokensNode, MaximumPercentNode, TestNode, BailNode,
+  Pair: TTOMLNodeMap.TKeyValuePair;
+  Dep: TDependency;
+  i: Integer;
+begin
+  if not TomlIsTable(ANode) then Exit;
+  for Pair in ANode.Children do
+  begin
+    Dep := Default(TDependency);
+    Dep.Name := Pair.Key;
+    Dep.DeclaredIn := ASection;
+    for i := 0 to High(AManifest.Deps) do
+      if SameText(AManifest.Deps[i].Name, Pair.Key) then
+      begin
+        if ASection = dsDevDependencies then
+          raise EManifestError.CreateFmt(
+            'duplicate dependency "%s" in [dev-dependencies]. Use one declaration across both sections.',
+            [Pair.Key]);
+        raise EManifestError.CreateFmt(
+          'ambiguous direct dependency "%s". Keep one declaration per package', [Pair.Key]);
+      end;
+    if TomlIsString(Pair.Value) then
+      ParseBareDepString(Pair.Value.ScalarText, AManifest.CustomSources, Dep)
+    else if TomlIsTable(Pair.Value) then
+    begin
+      ParseTableDep(Pair.Value, AManifest.CustomSources, Dep);
+      if AIsRoot then Dep.PatchFile := TomlStr(Pair.Value, 'patch', '');
+    end;
+    i := Length(AManifest.Deps);
+    SetLength(AManifest.Deps, i + 1);
+    AManifest.Deps[i] := Dep;
+  end;
+end;
+
+function ParseManifestContent(const APath, AContent: string;
+  AIsRoot: Boolean; APaths: TLWPTManifestPathsObserver): TManifest;
+var
+  Root, ArrNode : TTOMLNode;
+  BuildNode, EntryNode, VerNode, ConstantOnlyNode: TTOMLNode;
+  LwptCfgNode, FmtNode, SortUsesNode, GroupUsesNode, AnalysisNode, TestNode, BailNode,
     ExclArr : TTOMLNode;
   SourcesNode, SourceEntry     : TTOMLNode;
   CompilerNode, ProfilesNode, ProfileNode: TTOMLNode;
@@ -1698,11 +1863,12 @@ var
   D        : TDependency;
   Entry        : TLWPTBuildEntry;
   CompilerProfile: TLWPTCompilerProfile;
+  InvalidKey: string;
   CS       : TCustomSource;
   Hook     : THook;
   Ctx      : TPlaceholderCtx;
   IsKnown  : Boolean;
-  BailValue, DuplicationValue: Int64;
+  BailValue: Int64;
   k        : Integer;
   EntryCtx   : TPlaceholderCtx;
   EntryPath  : string;
@@ -1715,30 +1881,44 @@ begin
     contents survive + the new parse appends on top). Bites
     transitive-resolver walks that load N child manifests. }
   Result := Default(TManifest);
-  Result.HealthMaxRoutineCyclomatic := -1;
-  Result.HealthMaxRoutineCognitive := -1;
-  Result.HealthMaxFileCyclomatic := -1;
-  Result.HealthMaxFileCognitive := -1;
-  Result.HealthMaxHotspotScore := -1;
-  Result.DuplicationMinimumTokens :=
-    MANIFEST_DUPLICATION_DEFAULT_MINIMUM_TOKENS;
   Parser := TTOMLParser.Create;
   Root := nil;
   try
-    Root := Parser.ParseDocument(AContent);
+    try
+      Root := Parser.ParseDocument(AContent);
+    except
+      { Parse errors can include complete bare argument values. The
+        parser has no safe field or offset until parsing succeeds. }
+      on ETOMLLimitError do raise;
+      on ETOMLParseError do
+        raise EManifestError.CreateFmt(
+          'invalid TOML in "%s". Check quoting and table syntax.', [APath]);
+    end;
   finally
     Parser.Free;
   end;
 
   try
+    { [lwpt] — toolkit-state overrides. Empty string in the slot means
+      "use the default" from the LWPT_DIR / MODULES_DIR / ... constants. }
+    LwptCfgNode := TomlGet(Root, PROGRAM_NAME);
+    if TomlIsTable(LwptCfgNode) then
+    begin
+      Result.ModulesDirOverride  := TomlStr(LwptCfgNode, 'modules-dir', '');
+      Result.ArchivesDirOverride := TomlStr(LwptCfgNode, 'archives-dir', '');
+      Result.TmpDirOverride      := TomlStr(LwptCfgNode, 'tmp-dir', '');
+      Result.SessionsDirOverride := TomlStr(LwptCfgNode, 'sessions-dir', '');
+      Result.CfgFileOverride     := TomlStr(LwptCfgNode, 'cfg-file', '');
+    end;
+
+    if Assigned(APaths) then APaths(Result);
     ValidateManifestStructure(Root, AIsRoot);
     Result.Name    := TomlStr(TomlGet(Root, 'package'), 'name', '');
     Result.Version := TomlStr(TomlGet(Root, 'package'), 'version',
       MANIFEST_DEFAULT_PACKAGE_VERSION);
-    if Result.Name = '' then
-      Result.Name := TomlStr(Root, 'name', MANIFEST_DEFAULT_NAME);
+    if Result.Name = '' then Result.Name := MANIFEST_DEFAULT_NAME;
 
-    { [package] units/includes arrays }
+    { [package].units supplies both unit and include search roots. }
     ArrNode := TomlGet(TomlGet(Root, 'package'), 'units');
     if TomlIsArray(ArrNode) then
       for i := 0 to ArrNode.Items.Count - 1 do
@@ -1834,25 +2014,9 @@ begin
     { [dependencies] — each child is either a bare string in the
       ADR-0009 shorthand form `name = "<source>@<spec>"`, or an
       inline table `name = { source = "...", version = "...",
-      include = [...], exclude = [...] }`. The earlier shape (separate
-      source/repo/ref
-      keys with source = "github|gitlab|...") is hard-errored with
-      a migration hint. }
-    Deps := TomlGet(Root, 'dependencies');
-    if TomlIsTable(Deps) then
-      for Pair in Deps.Children do
-      begin
-        DepNode := Pair.Value;
-        D := Default(TDependency);
-        D.Name := Pair.Key;
-        if TomlIsString(DepNode) then
-          ParseBareDepString(DepNode.ScalarText, Result.CustomSources, D)
-        else if TomlIsTable(DepNode) then
-          ParseTableDep(DepNode, Result.CustomSources, D);
-        j := Length(Result.Deps);
-        SetLength(Result.Deps, j + 1);
-        Result.Deps[j] := D;
-      end;
+      include = [...], exclude = [...] }`. }
+    ReadDependencySection(TomlGet(Root, 'dependencies'), dsDependencies, Result, AIsRoot);
+    ReadDependencySection(TomlGet(Root, 'dev-dependencies'), dsDevDependencies, Result, AIsRoot);
     { Root registry dependencies must name a declared registry now; members
       and packages are resolved through the root during installation. }
     if AIsRoot then
@@ -1860,8 +2024,7 @@ begin
         if Result.Deps[j].SrcKind = skRegistry then
           RegistryAliasFor(Result, Result.Deps[j]);
 
-    (* [build] — replaces the legacy [targets] section (ADR-0011 §
-       "build-section rename"). Two recognised shapes:
+    (* [build] has two shapes.
 
          (1) Multi-entry: each child is one build item.
              [build.cli]
@@ -1888,7 +2051,7 @@ begin
       manifest's directory, intersects with dirs containing a valid
       lwpt.toml, then auto-adds each match as a virtual local-path
       dep on Result.Deps (Q21=auto-install). Explicit entries
-      already-present in [dependencies] with the same name take
+      already present in either dependency section with the same name take
       precedence (skip auto-add for those — the user has overriden).
 
       Supply-chain note: unlike hooks (which fire arbitrary code on
@@ -1932,7 +2095,7 @@ begin
         begin
           IsKnown := False;  { reusing IsKnown as 'already-in-deps' here }
           for j := 0 to High(Result.Deps) do
-            if Result.Deps[j].Name = Result.Workspaces[k].Name then
+            if SameText(Result.Deps[j].Name, Result.Workspaces[k].Name) then
             begin
               IsKnown := True; Break;
             end;
@@ -1966,84 +2129,11 @@ begin
         Result.AnalysisExcludes);
     end;
 
-    { [health] limits are strict non-negative integers. Limits are optional;
-      absent values preserve report-only behavior. Hotspot scores use the
-      documented 0..100 normalized scale. }
-    HealthNode := TomlGet(Root, 'health');
-    if TomlIsTable(HealthNode) then
-    begin
-      Result.HealthConfigured := True;
-
-      BailNode := TomlGet(HealthNode, 'max-routine-cyclomatic');
-      BailValue := TomlInt(HealthNode, 'max-routine-cyclomatic', -1);
-      if ((BailNode <> nil) and (BailValue < 0))
-        or (BailValue > High(Integer)) then
-        raise EManifestError.Create(
-          '[health] max-routine-cyclomatic must be a non-negative integer');
-      Result.HealthMaxRoutineCyclomatic := Integer(BailValue);
-
-      BailNode := TomlGet(HealthNode, 'max-routine-cognitive');
-      BailValue := TomlInt(HealthNode, 'max-routine-cognitive', -1);
-      if ((BailNode <> nil) and (BailValue < 0))
-        or (BailValue > High(Integer)) then
-        raise EManifestError.Create(
-          '[health] max-routine-cognitive must be a non-negative integer');
-      Result.HealthMaxRoutineCognitive := Integer(BailValue);
-
-      BailNode := TomlGet(HealthNode, 'max-file-cyclomatic');
-      BailValue := TomlInt(HealthNode, 'max-file-cyclomatic', -1);
-      if ((BailNode <> nil) and (BailValue < 0))
-        or (BailValue > High(Integer)) then
-        raise EManifestError.Create(
-          '[health] max-file-cyclomatic must be a non-negative integer');
-      Result.HealthMaxFileCyclomatic := Integer(BailValue);
-
-      BailNode := TomlGet(HealthNode, 'max-file-cognitive');
-      BailValue := TomlInt(HealthNode, 'max-file-cognitive', -1);
-      if ((BailNode <> nil) and (BailValue < 0))
-        or (BailValue > High(Integer)) then
-        raise EManifestError.Create(
-          '[health] max-file-cognitive must be a non-negative integer');
-      Result.HealthMaxFileCognitive := Integer(BailValue);
-
-      BailNode := TomlGet(HealthNode, 'max-hotspot-score');
-      BailValue := TomlInt(HealthNode, 'max-hotspot-score', -1);
-      if ((BailNode <> nil) and (BailValue < 0)) or (BailValue > 100) then
-        raise EManifestError.Create(
-          '[health] max-hotspot-score must be an integer from 0 to 100');
-      Result.HealthMaxHotspotScore := Integer(BailValue);
-    end;
-
-    { [duplication] — command-owned clone floor and optional quality gate.
-      The shared [analysis] section continues to own file inclusion and
-      exclusion. Integer percentages keep comparison and serialization
-      deterministic on every supported RTL. }
-    DuplicationNode := TomlGet(Root, 'duplication');
-    if TomlIsTable(DuplicationNode) then
-    begin
-      Result.DuplicationConfigured := True;
-      MinimumTokensNode := TomlGet(DuplicationNode, 'minimum-tokens');
-      if MinimumTokensNode <> nil then
-      begin
-        DuplicationValue := TomlInt(DuplicationNode, 'minimum-tokens', -1);
-        if (DuplicationValue < MANIFEST_DUPLICATION_MINIMUM_TOKEN_FLOOR)
-          or (DuplicationValue > High(Integer)) then
-          raise EManifestError.CreateFmt(
-            '[duplication] minimum-tokens must be an integer of at least %d',
-            [MANIFEST_DUPLICATION_MINIMUM_TOKEN_FLOOR]);
-        Result.DuplicationMinimumTokens := Integer(DuplicationValue);
-      end;
-      MaximumPercentNode := TomlGet(DuplicationNode, 'maximum-percent');
-      if MaximumPercentNode <> nil then
-      begin
-        DuplicationValue := TomlInt(DuplicationNode, 'maximum-percent', -1);
-        if (DuplicationValue < 0) or (DuplicationValue > 100) then
-          raise EManifestError.Create(
-            '[duplication] maximum-percent must be an integer from 0 to 100');
-        Result.DuplicationMaximumPercentConfigured := True;
-        Result.DuplicationMaximumPercent := Integer(DuplicationValue);
-      end;
-    end;
+    if AIsRoot then ReadLintPolicy(TomlGet(Root, 'lint'), Result.Lint);
+    ReadAnalysisPolicy(TomlGet(Root, 'health'), 'health',
+      alsRoutineCyclomatic, alsHotspotScore, Result.AnalysisPolicies[acHealth]);
+    ReadAnalysisPolicy(TomlGet(Root, 'duplication'), 'duplication',
+      alsMinimumTokens, alsMaximumPercent, Result.AnalysisPolicies[acDuplication]);
 
     { [test] — scheduler policy. Configuration supplies the project
       default; the command-line --bail option can override it. }
@@ -2084,15 +2174,11 @@ begin
               raise EManifestError.CreateFmt(
                 '[compiler.profiles] duplicate profile name "%s" '
                 + '(profile names are case-insensitive)', [Pair.Key]);
-            if TomlGet(ProfileNode, 'executable') <> nil then
+            InvalidKey := HasAnyKey(ProfileNode, UNSUPPORTED_PROFILE_FIELDS);
+            if InvalidKey <> '' then
               raise EManifestError.CreateFmt(
-                '[compiler.profiles.%s] legacy executable is no longer '
-                + 'supported; use command and args', [Pair.Key]);
-            if TomlGet(ProfileNode, 'script') <> nil then
-              raise EManifestError.CreateFmt(
-                '[compiler.profiles.%s] legacy script is no longer '
-                + 'supported; use command = "instantfpc" and put the '
-                + 'script path first in args', [Pair.Key]);
+                '[compiler.profiles.%s] unsupported field "%s". '
+                + 'Use command and args', [Pair.Key, InvalidKey]);
             CompilerProfile.Driver := TomlStr(ProfileNode, 'driver', '');
             CompilerProfile.Runnable.Command := TomlStr(ProfileNode,
               'command', '');
@@ -2133,12 +2219,12 @@ begin
             Entry.Flags);
           Entry.CompilerProfile := TomlStr(BuildNode, 'compiler', '');
           ParseBuildTarget(TomlGet(BuildNode, 'target'), Entry);
+          ParseHookSection(TomlGet(BuildNode, 'prebuild'),
+            'build.prebuild', Entry.PreBuild);
+          ParseHookSection(TomlGet(BuildNode, 'postbuild'),
+            'build.postbuild', Entry.PostBuild);
         end;
         if Entry.Output = '' then Entry.Output := 'build/' + Result.Name;
-        ParseHookSection(TomlGet(BuildNode, 'prebuild'),
-          'build.prebuild', Entry.PreBuild);
-        ParseHookSection(TomlGet(BuildNode, 'postbuild'),
-          'build.postbuild', Entry.PostBuild);
         SetLength(Result.BuildEntries, 1);
         Result.BuildEntries[0] := Entry;
       end
@@ -2161,11 +2247,11 @@ begin
               ReadValidatedNonEmptyStringArray(EntryNode, 'flags', Entry.Flags);
               Entry.CompilerProfile := TomlStr(EntryNode, 'compiler', '');
               ParseBuildTarget(TomlGet(EntryNode, 'target'), Entry);
+              ParseHookSection(TomlGet(EntryNode, 'prebuild'),
+                'build.' + Entry.Name + '.prebuild', Entry.PreBuild);
+              ParseHookSection(TomlGet(EntryNode, 'postbuild'),
+                'build.' + Entry.Name + '.postbuild', Entry.PostBuild);
             end;
-            ParseHookSection(TomlGet(EntryNode, 'prebuild'),
-              'build.' + Entry.Name + '.prebuild', Entry.PreBuild);
-            ParseHookSection(TomlGet(EntryNode, 'postbuild'),
-              'build.' + Entry.Name + '.postbuild', Entry.PostBuild);
           end;
           j := Length(Result.BuildEntries);
           SetLength(Result.BuildEntries, j + 1);
@@ -2196,23 +2282,14 @@ begin
     if TomlIsTable(VerNode) then
     begin
       Result.VersionIncOut := TomlStr(VerNode, 'output', '');
+      ConstantOnlyNode := TomlGet(VerNode, 'constant-only');
+      if ConstantOnlyNode <> nil then
+        Result.VersionConstantOnly := ConstantOnlyNode.ScalarText = 'true';
       Result.VersionPrefix := TomlStr(VerNode, 'prefix',
         MANIFEST_DEFAULT_VERSION_PREFIX);
     end
     else
       Result.VersionPrefix := MANIFEST_DEFAULT_VERSION_PREFIX;
-
-    { [lwpt] — toolkit-state overrides. Empty string in the slot means
-      "use the default" from the LWPT_DIR / MODULES_DIR / ... constants. }
-    LwptCfgNode := TomlGet(Root, PROGRAM_NAME);
-    if TomlIsTable(LwptCfgNode) then
-    begin
-      Result.ModulesDirOverride  := TomlStr(LwptCfgNode, 'modules-dir', '');
-      Result.ArchivesDirOverride := TomlStr(LwptCfgNode, 'archives-dir', '');
-      Result.TmpDirOverride      := TomlStr(LwptCfgNode, 'tmp-dir', '');
-      Result.SessionsDirOverride := TomlStr(LwptCfgNode, 'sessions-dir', '');
-      Result.CfgFileOverride     := TomlStr(LwptCfgNode, 'cfg-file', '');
-    end;
 
     { [format] — formatter scoping per ADR-0007. include adds globs to
       the format scope on top of [package].units; exclude subtracts.
@@ -2220,6 +2297,17 @@ begin
     FmtNode := TomlGet(Root, 'format');
     if TomlIsTable(FmtNode) then
     begin
+      { Keep an unconfigured project order-safe. Either opt-in enables
+        both steps unless the manifest explicitly switches one off. }
+      SortUsesNode := TomlGet(FmtNode, 'sort-uses');
+      GroupUsesNode := TomlGet(FmtNode, 'group-uses');
+      if SortUsesNode <> nil then
+        Result.FormatSortUses := SortUsesNode.ScalarText = 'true';
+      if GroupUsesNode <> nil then
+        Result.FormatGroupUses := GroupUsesNode.ScalarText = 'true'
+      else
+        Result.FormatGroupUses := Result.FormatSortUses;
+      if SortUsesNode = nil then Result.FormatSortUses := Result.FormatGroupUses;
       ExclArr := TomlGet(FmtNode, 'include');
       if TomlIsArray(ExclArr) then
         for i := 0 to ExclArr.Items.Count - 1 do
@@ -2265,13 +2353,11 @@ begin
         section is either:
           (a) a run task (ADR-0013) — when the section is a table
               with a `command` field. The section name becomes the
-              `lwpt run <name>` invocation. Reserved subcommand
-              names (install/build/format/test/repair/init/
-              run) are a hard error here.
+              `lwpt run <name>` invocation. Names reserved for
+              built-in commands are a hard error here.
           (b) a typo / dead config — anything else. One-line warning
               to stderr; section silently dropped (the [teddybear]
-              case). Includes the legacy [generated] + [targets]
-              names removed in earlier waves. }
+              case). }
       for Pair in Root.Children do
       begin
         if IsKnownManifestSection(Pair.Key) then Continue;
@@ -2279,12 +2365,6 @@ begin
         { Run-task detection: section is a table carrying a
           `command` field. Bare-string sections aren't possible in
           TOML (section values are always tables). }
-        if TomlIsTable(Pair.Value)
-           and (TomlGet(Pair.Value, 'script') <> nil) then
-          raise EManifestError.CreateFmt(
-            'section [%s]: legacy "script" is no longer supported; '
-            + 'use "command" and explicit "args" (for Pascal, command '
-            + '= "instantfpc")', [Pair.Key]);
         if TomlIsTable(Pair.Value)
            and (TomlGet(Pair.Value, 'command') <> nil) then
         begin
@@ -2376,11 +2456,20 @@ begin
   end;
 end;
 
-function LoadManifestContext(const APath: string): TManifestContext;
+function LoadManifestContext(const APath: string; out AContent,
+  AContentHash: string): TManifestContext;
 begin
   Result.Path := APath;
   Result.ProjectRoot := ExtractFilePath(ExpandFileName(APath));
-  Result.Manifest := LoadManifest(APath);
+  ReadManifestSnapshot(APath, AContent, AContentHash);
+  Result.ContentHash := AContentHash;
+  Result.Manifest := ParseManifestContent(APath, AContent, True);
+end;
+
+function LoadManifestContext(const APath: string): TManifestContext;
+var Content, ContentHash: string;
+begin
+  Result := LoadManifestContext(APath, Content, ContentHash);
 end;
 
 end.

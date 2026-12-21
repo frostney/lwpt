@@ -1,15 +1,18 @@
 { LWPT — lightweight Pascal toolkit.
 
-  One executable, fifteen command families sharing a common core (manifest,
+  One executable with commands sharing a common core (manifest,
   TOML, resolver, cfg emitter):
-    init      scaffold a new project or adopt an existing manifest
+    init      start a new project or adopt a manifest or Pascal program
     install   resolve + fetch dependencies, write lwpt.lock + lwpt.cfg
     add       add a dependency to lwpt.toml + install it (ADR-0019)
+    patch     edit a private copy and capture a dependency patch (ADR-0064)
     remove    remove dependencies from lwpt.toml + prune their modules
     outdated  compare locked git-host deps to advertised tags (ADR-0039)
     update    bump constraints + reinstall newer git-host deps (ADR-0039)
     build     compile manifest [build] entries
-    format    format uses-clauses and identifiers (--check to verify only)
+    deps      inspect Pascal units and includes (ADR-0060)
+    format    format identifiers and whitespace (--check to verify only)
+    lint      apply explicitly configured Pascal lint rules
     duplication report manifest-scoped Type-2 Pascal token clones
     test      discover + compile + run *.Test.pas files
     repair    recover project and shared-cache residue
@@ -43,22 +46,30 @@ uses
   SysUtils,
 
   CLI.Options,
+  CLI.Parser,
   CLI.Subcommands,
   LWPT.Command.Add,
   LWPT.Command.Agents,
   LWPT.Command.Build,
+  LWPT.ProgramProcess,
+  LWPT.Command.Affected,
+  LWPT.Command.Deps,
   LWPT.Command.Duplication,
   LWPT.Command.Format,
   LWPT.Command.Health,
   LWPT.Command.Init,
   LWPT.Command.Install,
+  LWPT.Command.Lint,
   LWPT.Command.Outdated,
+  LWPT.Command.Patch,
   LWPT.Command.Remove,
   LWPT.Command.Registry,
   LWPT.Command.Update,
   LWPT.Command.Repair,
   LWPT.Command.Run,
+  LWPT.Command.Selection,
   LWPT.Command.Testing,
+  LWPT.Command.Watch,
   LWPT.Core,
   LWPT.OutputRenderer,
   LWPT.ProcessTree,
@@ -71,6 +82,7 @@ const
 
 var
   OutputRenderer : TLWPTOutputRenderer;
+  WatchDispatched: Boolean;
 
 function FormatElapsedMilliseconds(const AMilliseconds: QWord): string;
 var
@@ -94,6 +106,7 @@ var
   StatusText : string;
   WasSilent : Boolean;
 begin
+  if WatchDispatched then Exit;
   WasSilent := Assigned(OutputRenderer) and OutputRenderer.Capturing;
   if WasSilent then
     OutputRenderer.FinishSilent(ACompletion.ExitCode,
@@ -150,14 +163,16 @@ var
 function PrepareCommandOutput(const ACommandName: string;
   const AOptions: TOptionArray): string;
 var
-  HasAdopt, HasSilent, HasVerbose, HasYes: Boolean;
+  HasAdoption, HasList, HasPreview, HasSilent, HasVerbose, HasYes: Boolean;
   OptionIndex: Integer;
 begin
   Result := '';
   HasSilent := False;
   HasVerbose := False;
   HasYes := False;
-  HasAdopt := False;
+  HasAdoption := False;
+  HasList := False;
+  HasPreview := False;
   for OptionIndex := 0 to High(AOptions) do
     if AOptions[OptionIndex].Present then
       if SameText(AOptions[OptionIndex].LongName, 'silent') then
@@ -166,13 +181,22 @@ begin
         HasVerbose := True
       else if SameText(AOptions[OptionIndex].LongName, 'yes') then
         HasYes := True
-      else if SameText(AOptions[OptionIndex].LongName, 'adopt') then
-        HasAdopt := True;
+      else if SameText(AOptions[OptionIndex].LongName, 'list') then
+        HasList := True
+      else if SameText(AOptions[OptionIndex].LongName, 'preview') then
+        HasPreview := True
+      else if SameText(AOptions[OptionIndex].LongName, 'adopt')
+           or SameText(AOptions[OptionIndex].LongName, 'from') then
+        HasAdoption := True;
+  if HasSilent and HasPreview then
+    Exit('--silent cannot be combined with --preview');
+  if HasSilent and HasList then
+    Exit('--silent cannot be combined with --list');
   if HasSilent and HasVerbose then
     Exit('--silent cannot be combined with --verbose');
   if not HasSilent then Exit;
-  if SameText(ACommandName, 'init') and not (HasYes or HasAdopt) then
-    Exit('--silent requires --yes or --adopt for non-interactive init');
+  if SameText(ACommandName, 'init') and not (HasYes or HasAdoption) then
+    Exit('--silent requires --yes, --adopt or --from for non-interactive init');
   try
     OutputRenderer.BeginSilent(ACommandName);
   except
@@ -185,10 +209,14 @@ end;
 function HandleInstall(const APositionals: TStringList;
   const AOptions: TOptionArray): Integer;
 var
-  Frozen, Offline, AcceptMovedTags : Boolean;
+  Frozen, Offline, AcceptMovedTags, Preview, JSON: Boolean;
+  Name: string;
   i : Integer;
 begin
   if RejectUnexpectedPositionals('install', APositionals) then Exit(1);
+  Name := '';
+  Preview := False;
+  JSON := False;
   Frozen := False;
   Offline := False;
   AcceptMovedTags := False;
@@ -201,7 +229,25 @@ begin
       Offline := True
     else if SameText(AOptions[i].LongName, 'accept-moved-tags')
        and AOptions[i].Present then
-      AcceptMovedTags := True;
+      AcceptMovedTags := True
+    else if AOptions[i].Present and SameText(AOptions[i].LongName, 'json') then
+      JSON := True
+    else if AOptions[i].Present and SameText(AOptions[i].LongName, 'preview') then
+    begin
+      Preview := True;
+      Name := TStringOption(AOptions[i]).ValueOr('');
+    end;
+  if JSON and not Preview then
+  begin
+    WriteLn(ErrOutput, ErrPrefix('install'), '--json requires --preview');
+    Exit(1);
+  end;
+  if Preview and ((Trim(Name) = '') or Frozen or Offline or AcceptMovedTags) then
+  begin
+    WriteLn(ErrOutput, ErrPrefix('install'),
+      '--preview requires a dependency name and accepts only --json');
+    Exit(1);
+  end;
   if Frozen and Offline then
   begin
     WriteLn(ErrOutput, ErrPrefix('install'),
@@ -217,7 +263,8 @@ begin
     Exit(1);
   end;
   try
-    CmdInstall(MANIFEST_FILE, Frozen, Offline, AcceptMovedTags);
+    if Preview then CmdInstallPreview(MANIFEST_FILE, Name, JSON)
+    else CmdInstall(MANIFEST_FILE, Frozen, Offline, AcceptMovedTags);
     Result := 0;
   except
     on E: Exception do
@@ -233,6 +280,7 @@ function HandleAdd(const APositionals: TStringList;
   const AOptions: TOptionArray): Integer;
 var
   NameOverride : string;
+  Development: Boolean;
   i : Integer;
 begin
   if APositionals.Count <> 1 then
@@ -242,17 +290,46 @@ begin
     Exit(1);
   end;
   NameOverride := '';
+  Development := False;
   for i := 0 to High(AOptions) do
     if SameText(AOptions[i].LongName, 'name')
        and (AOptions[i] is TStringOption) then
-      NameOverride := TStringOption(AOptions[i]).ValueOr('');
+      NameOverride := TStringOption(AOptions[i]).ValueOr('')
+    else if SameText(AOptions[i].LongName, 'dev') and AOptions[i].Present then
+      Development := True;
   try
-    CmdAdd(MANIFEST_FILE, APositionals[0], NameOverride);
+    CmdAdd(MANIFEST_FILE, APositionals[0], NameOverride, Development);
     Result := 0;
   except
     on E: Exception do
     begin
       ReportCommandError('add', E.Message);
+      Result := 1;
+    end;
+  end;
+end;
+
+function HandlePatch(const APositionals: TStringList;
+  const AOptions: TOptionArray): Integer;
+var
+  Commit: Boolean;
+  I: Integer;
+begin
+  if APositionals.Count <> 1 then
+  begin
+    WriteLn(ErrOutput, ErrPrefix('patch'), 'expected exactly one dependency name');
+    Exit(1);
+  end;
+  Commit := False;
+  for I := 0 to High(AOptions) do
+    if SameText(AOptions[I].LongName, 'commit') then Commit := AOptions[I].Present;
+  try
+    CmdPatch(MANIFEST_FILE, APositionals[0], Commit);
+    Result := 0;
+  except
+    on E: Exception do
+    begin
+      ReportCommandError('patch', E.Message);
       Result := 1;
     end;
   end;
@@ -286,14 +363,42 @@ begin
   end;
 end;
 
+{ Listing never accepts execution flags, including explicitly supplied
+  defaults. Validate before constructing any compiler or build session. }
+procedure SelectionOptions(const AOptions: TOptionArray;
+  out AList, AJSON: Boolean);
+var
+  i: Integer;
+  Other: string;
+begin
+  AList := False;
+  AJSON := False;
+  Other := '';
+  for i := 0 to High(AOptions) do
+    if AOptions[i].Present then
+    begin
+      if SameText(AOptions[i].LongName, 'list') then AList := True
+      else if SameText(AOptions[i].LongName, 'json') then AJSON := True
+      else if Other = '' then Other := AOptions[i].LongName;
+    end;
+  if AJSON and not AList then
+    raise ELWPTError.Create('--json requires --list');
+  if AList and (Other <> '') then
+    raise ELWPTError.Create('--list cannot be combined with --' + Other);
+end;
+
 { --- build -------------------------------------------------------------- }
 function HandleBuild(const APositionals: TStringList;
   const AOptions: TOptionArray): Integer;
 var
+  List, JSON, Run, Watch: Boolean;
+  Options: TLWPTWatchOptions;
+  Requested: TStringList;
   Release, Clean, JobsPresent, UseCache, Verbose : Boolean;
   Jobs : Integer;
   ModeVal : string;
-  EntryNames : array of string;
+  EntryNames, Arguments: LWPT.Core.TStringArray;
+  EntryCount: Integer;
   i : Integer;
 begin
   Release := False;          { dev is the default }
@@ -301,9 +406,15 @@ begin
   Jobs    := 0;              { auto: bounded by graph + machine budget }
   JobsPresent := False;
   UseCache := True;
+  Run := False;
+  Watch := False;
   Verbose := False;
   for i := 0 to High(AOptions) do
   begin
+    if SameText(AOptions[i].LongName, 'watch') and AOptions[i].Present then
+      Watch := True;
+    if SameText(AOptions[i].LongName, 'run') and AOptions[i].Present then
+      Run := True;
     if SameText(AOptions[i].LongName, 'clean') and AOptions[i].Present then
       Clean := True;
     if SameText(AOptions[i].LongName, 'verbose')
@@ -339,17 +450,88 @@ begin
       '--jobs must be a positive integer, got ', Jobs);
     Exit(1);
   end;
-  SetLength(EntryNames, APositionals.Count);
-  for i := 0 to APositionals.Count - 1 do
-    EntryNames[i] := APositionals[i];
+  EntryCount := APositionals.Count;
+  if Run then Dec(EntryCount, ArgumentsAfterMarker(APositionals));
+  SetLength(EntryNames, EntryCount);
+  for i := 0 to High(EntryNames) do EntryNames[i] := APositionals[i];
+  SetLength(Arguments, APositionals.Count - EntryCount);
+  for i := 0 to High(Arguments) do Arguments[i] := APositionals[EntryCount + i];
   try
+    SelectionOptions(AOptions, List, JSON);
+    if List then Exit(ListBuild(MANIFEST_FILE, EntryNames, JSON));
     InstallProcessTreeSignalForwarding;
+    if Watch then
+    begin
+      Requested := TStringList.Create;
+      try
+        for i := 0 to High(EntryNames) do Requested.Add(EntryNames[i]);
+        Options := Default(TLWPTWatchOptions);
+        Options.Kind := 'build';
+        Options.Selectors := Requested;
+        Options.Entries := EntryNames;
+        Options.Arguments := Arguments;
+        Options.ForwardedTail := ForwardedProgramTail(Length(Arguments));
+        Options.Release := Release;
+        Options.Clean := Clean;
+        Options.Jobs := Jobs;
+        Options.Verbose := Verbose;
+        Options.UseCache := UseCache;
+        Options.Run := Run;
+        WatchDispatched := True;
+        Result := CmdWatch(Options, OutputRenderer);
+        Exit;
+      finally
+        Requested.Free;
+      end;
+    end;
     Result := CmdBuild(MANIFEST_FILE, EntryNames, Release, Clean, Jobs,
-      Verbose, UseCache, nil);
+      Verbose, UseCache, nil, Run, Arguments, ForwardedProgramTail(Length(Arguments)));
   except
     on E: Exception do
     begin
       ReportCommandError('build', E.Message);
+      Result := 1;
+    end;
+  end;
+end;
+
+function HandleAffected(const APositionals: TStringList;
+  const AOptions: TOptionArray): Integer;
+var
+  Options: TLWPTAffectedOptions;
+begin
+  try
+    Options.Modified := TRepeatableOption(AOptions[0]).Values;
+    Options.Added := TRepeatableOption(AOptions[1]).Values;
+    Options.Deleted := TRepeatableOption(AOptions[2]).Values;
+    Options.Renamed := TRepeatableOption(AOptions[3]).Values;
+    Options.ExtraInputs := TRepeatableOption(AOptions[4]).Values;
+    Options.FromStdin := AOptions[5].Present;
+    Options.HasBase := AOptions[6].Present;
+    Options.Base := TStringOption(AOptions[6]).ValueOr('');
+    Options.HasHead := AOptions[7].Present;
+    Options.Head := TStringOption(AOptions[7]).ValueOr('');
+    Options.JSON := AOptions[8].Present;
+    Result := CmdAffected(APositionals, Options);
+  except
+    on E: Exception do
+    begin
+      ReportCommandError('affected', E.Message);
+      Result := 1;
+    end;
+  end;
+end;
+
+function HandleDeps(const APositionals: TStringList;
+  const AOptions: TOptionArray): Integer;
+begin
+  try
+    Result := CmdDeps(APositionals, TRepeatableOption(AOptions[0]).Values,
+      AOptions[1].Present);
+  except
+    on E: Exception do
+    begin
+      ReportCommandError('deps', E.Message);
       Result := 1;
     end;
   end;
@@ -362,14 +544,13 @@ var
   CheckOnly : Boolean;
   i : Integer;
 begin
-  if RejectUnexpectedPositionals('format', APositionals) then Exit(1);
   CheckOnly := False;
   for i := 0 to High(AOptions) do
     if SameText(AOptions[i].LongName, 'check')
        and AOptions[i].Present then
       CheckOnly := True;
   try
-    Result := CmdFormat(MANIFEST_FILE, CheckOnly);
+    Result := CmdFormat(MANIFEST_FILE, CheckOnly, APositionals);
   except
     on E: Exception do
     begin
@@ -379,10 +560,31 @@ begin
   end;
 end;
 
+function HandleLint(const APositionals: TStringList;
+  const AOptions: TOptionArray): Integer;
+var
+  JSON: Boolean;
+  Option: TOptionBase;
+begin
+  JSON := False;
+  for Option in AOptions do
+    if SameText(Option.LongName, 'json') and Option.Present then JSON := True;
+  try
+    Result := CmdLint(MANIFEST_FILE, APositionals, JSON);
+  except
+    on E: Exception do
+    begin
+      ReportCommandError('lint', BoundedSingleLine(E.Message, Length(E.Message)));
+      Result := 1;
+    end;
+  end;
+end;
+
 { --- duplication -------------------------------------------------------- }
 function HandleDuplication(const APositionals: TStringList;
   const AOptions: TOptionArray): Integer;
 var
+  Encoding: TLWPTQueryEncoding;
   JSON: Boolean;
   i: Integer;
 begin
@@ -398,7 +600,13 @@ begin
     if SameText(AOptions[i].LongName, 'json') and AOptions[i].Present then
       JSON := True;
   try
-    Result := CmdDuplication(MANIFEST_FILE, JSON);
+    Encoding := TLWPTQueryEncoding.Create;
+    try
+      Encoding.Enter;
+      Result := CmdDuplication(MANIFEST_FILE, JSON);
+    finally
+      Encoding.Free;
+    end;
   except
     on E: Exception do
     begin
@@ -412,9 +620,17 @@ end;
 function HandleTest(const APositionals: TStringList;
   const AOptions: TOptionArray): Integer;
 var
+  List, JSON, HaveReport, Watch: Boolean;
+  Options: TLWPTWatchOptions;
+  Priorities: TStrings;
+  ReportPath: string;
   Inventory, UseCache, Verbose : Boolean;
   Jobs, Bail, i : Integer;
 begin
+  Priorities := nil;
+  Watch := False;
+  HaveReport := False;
+  ReportPath := '';
   Inventory := False;
   UseCache := True;
   Verbose := False;
@@ -424,6 +640,15 @@ begin
     if SameText(AOptions[i].LongName, 'verbose')
        and AOptions[i].Present then
       Verbose := True
+    else if SameText(AOptions[i].LongName, 'watch') and AOptions[i].Present then
+      Watch := True
+    else if SameText(AOptions[i].LongName, 'priority') and AOptions[i].Present then
+      Priorities := TRepeatableOption(AOptions[i]).Values
+    else if SameText(AOptions[i].LongName, 'report') and AOptions[i].Present then
+    begin
+      HaveReport := True;
+      ReportPath := TStringOption(AOptions[i]).Value;
+    end
     else if SameText(AOptions[i].LongName, 'inventory')
        and AOptions[i].Present then
       Inventory := True
@@ -453,9 +678,32 @@ begin
       end;
     end;
   try
+    SelectionOptions(AOptions, List, JSON);
+    if List then Exit(ListTests(MANIFEST_FILE, APositionals, JSON));
+    if Watch and Inventory then
+      raise ELWPTError.Create('--watch cannot be combined with --inventory');
+    if HaveReport and Inventory then
+      raise ELWPTError.Create('--report cannot be combined with --inventory');
+    if HaveReport and (Trim(ReportPath) = '') then
+      raise ELWPTError.Create('--report requires a file path');
     InstallProcessTreeSignalForwarding;
+    if Watch then
+    begin
+      Options := Default(TLWPTWatchOptions);
+      Options.Kind := 'test';
+      Options.Selectors := APositionals;
+      Options.Jobs := Jobs;
+      Options.Bail := Bail;
+      Options.Verbose := Verbose;
+      Options.UseCache := UseCache;
+      Options.ReportPath := ReportPath;
+      Options.Priorities := Priorities;
+      WatchDispatched := True;
+      Result := CmdWatch(Options, OutputRenderer);
+      Exit;
+    end;
     Result := CmdTest(MANIFEST_FILE, Jobs, Bail, Verbose, Inventory,
-      APositionals, UseCache);
+      APositionals, nil, UseCache, ReportPath, Priorities);
   except
     on E: Exception do
     begin
@@ -492,7 +740,7 @@ var
   FromKey, Packages, Actions, ExpiresDays, TokenLabel, TokenID, Operation,
     OptionName, Origin, TokenEnvironment: string;
   Index: Integer;
-  ServeConfigurationPresent, FromKeyPresent: Boolean;
+  ServeConfigurationPresent, FromKeyPresent, Full: Boolean;
 
   function TokenOption(const AName: string): Boolean;
   begin
@@ -545,6 +793,7 @@ begin
   TokenID := '';
   FromKeyPresent := False;
   ServeConfigurationPresent := False;
+  Full := False;
   try
     for Index := 0 to High(AOptions) do
     begin
@@ -557,6 +806,14 @@ begin
           and not OwnOption(OptionName) then
           raise ELWPTRegistryError.CreateStable('invalid_configuration',
             Operation + ' does not accept --' + OptionName);
+        if SameText(OptionName, 'full') then
+        begin
+          if not SameText(Operation, 'verify') then
+            raise ELWPTRegistryError.CreateStable('invalid_configuration',
+              '--full is accepted only by verify');
+          Full := True;
+          Continue;
+        end;
         if PublishOption(OptionName) and not SameText(Operation, 'publish') then
           raise ELWPTRegistryError.CreateStable('invalid_configuration',
             '--' + OptionName + ' is accepted only by publish');
@@ -639,12 +896,14 @@ begin
       begin
         if SameText(Operation, 'rotate-key') then
           WriteLn(ErrOutput, ErrPrefix('registry'), 'rotate-key accepts only --data-dir and --from-key')
+        else if SameText(Operation, 'verify') then
+          WriteLn(ErrOutput, ErrPrefix('registry'), 'verify accepts only --data-dir and --full')
         else WriteLn(ErrOutput, ErrPrefix('registry'),
           Operation, ' accepts only --data-dir; change persisted configuration with init');
         Exit(1);
       end;
       if SameText(Operation, 'sync') then Result := CmdRegistrySync(Init.DataDirectory)
-      else if SameText(Operation, 'verify') then Result := CmdRegistryVerify(Init.DataDirectory)
+      else if SameText(Operation, 'verify') then Result := CmdRegistryVerify(Init.DataDirectory, Full)
       else if SameText(Operation, 'rotate-key') then Result := CmdRegistryRotateKey(Init.DataDirectory, FromKey)
       else Result := CmdRegistryServe(Init.DataDirectory);
     end
@@ -667,13 +926,16 @@ end;
 function HandleInit(const APositionals: TStringList;
   const AOptions: TOptionArray): Integer;
 var
-  Yes, Force, Adopt : Boolean;
+  Yes, Force, Adopt, FromProgram: Boolean;
+  Source: string;
   i : Integer;
 begin
   if RejectUnexpectedPositionals('init', APositionals) then Exit(1);
   Yes := False;
   Force := False;
   Adopt := False;
+  Source := '';
+  FromProgram := False;
   for i := 0 to High(AOptions) do
   begin
     if (SameText(AOptions[i].LongName, 'yes')
@@ -683,9 +945,20 @@ begin
        and AOptions[i].Present then Force := True;
     if SameText(AOptions[i].LongName, 'adopt')
        and AOptions[i].Present then Adopt := True;
+    if SameText(AOptions[i].LongName, 'from') and AOptions[i].Present then
+    begin
+      FromProgram := True;
+      Source := TStringOption(AOptions[i]).ValueOr('');
+    end;
   end;
   try
-    CmdInit(Yes, Force, Adopt);
+    if FromProgram then
+    begin
+      if Force or Adopt then
+        raise EManifestError.Create('--from cannot be combined with --force or --adopt');
+      CmdInitFrom(Source);
+    end
+    else CmdInit(Yes, Force, Adopt);
     Result := 0;
   except
     on E: Exception do
@@ -751,6 +1024,7 @@ end;
 function HandleHealth(const APositionals: TStringList;
   const AOptions: TOptionArray): Integer;
 var
+  Encoding: TLWPTQueryEncoding;
   IncludeHotspots, JSON: Boolean;
   OptionIndex: Integer;
 begin
@@ -770,7 +1044,13 @@ begin
         IncludeHotspots := True;
     end;
   try
-    Result := CmdHealth(MANIFEST_FILE, JSON, IncludeHotspots);
+    Encoding := TLWPTQueryEncoding.Create;
+    try
+      Encoding.Enter;
+      Result := CmdHealth(MANIFEST_FILE, JSON, IncludeHotspots);
+    finally
+      Encoding.Free;
+    end;
   except
     on E: Exception do
     begin
@@ -863,12 +1143,23 @@ begin
   Result := 0;
 end;
 
+procedure AddAlternativeUsage(const AName, APrefix, AAlternative: string;
+  const AExecutionTail: string = '');
+var Command: TSubcommand;
+begin
+  { Registration appends shared execution flags, including --silent.
+    Wrap that complete form so none apply to listing or preview. }
+  Command := Registry.Find(AName);
+  Command.UsageArg := APrefix + '[' + AAlternative + ' [--json] | '
+    + Command.UsageArg + AExecutionTail + ']';
+end;
+
 { --- registration -------------------------------------------------------- }
 const
   PROGRAM_DESCRIPTION = 'lightweight Pascal toolkit';
 var
-  InstallOpts, AddOpts, RemoveOpts, OutdatedOpts, UpdateOpts, TestOpts,
-    BuildOpts, InitOpts, RunOpts, FormatOpts, HealthOpts, DuplicationOpts,
+  InstallOpts, AddOpts, PatchOpts, RemoveOpts, OutdatedOpts, UpdateOpts, TestOpts,
+    BuildOpts, DepsOpts, AffectedOpts, InitOpts, RunOpts, FormatOpts, HealthOpts, LintOpts, DuplicationOpts,
     RepairOpts, RegistryOpts, AgentsOpts : TOptionArray;
   VersionFlag : TTopLevelFlag;
   RunCommand : TSubcommand;
@@ -890,30 +1181,44 @@ begin
     VersionFlag.BareWord := True;
     Registry.AddTopLevelFlag(VersionFlag);
     Registry.AddSharedFlag('silent',
-      'Suppress ordinary output and emit only the final command result');
+      'Suppress progress and print the result of each command or watch cycle');
     Registry.OnCommandPrepared := @PrepareCommandOutput;
     Registry.OnCommandCompleted := @ReportCommandCompletion;
 
-    SetLength(InstallOpts, 3);
+    SetLength(InstallOpts, 5);
     InstallOpts[0] := TFlagOption.Create('frozen',
-      'Verify the lockfile and committed state without network access; never '
-      + 'update them');
+      'Verify the lockfile, installed packages and generated compiler paths offline '
+      + 'without updating them');
     InstallOpts[1] := TFlagOption.Create('offline',
       'Restore locked dependency state without network access');
     InstallOpts[2] := TFlagOption.Create('accept-moved-tags',
       'Re-pin locked tags that now point at a different commit (after review)');
+    InstallOpts[3] := TStringOption.Create('preview',
+      'Show files selected from a direct dependency or workspace without installing');
+    InstallOpts[4] := TFlagOption.Create('json',
+      'Emit the file preview as a machine-readable document');
     Registry.Add(TSubcommand.Create('install',
       'Resolve and fetch dependencies',
-      '[--frozen] [--offline] [--accept-moved-tags]',
+      '[--frozen | --offline | --accept-moved-tags]',
       @HandleInstall, InstallOpts));
+    AddAlternativeUsage('install', '', '--preview <name>');
 
-    SetLength(AddOpts, 1);
+    SetLength(AddOpts, 2);
     AddOpts[0] := TStringOption.Create('name',
       'Dependency name in the manifest (default: the source''s last path segment)');
+    AddOpts[1] := TFlagOption.Create('dev',
+      'Install a development dependency for this project and keep it out of consumers');
     Registry.Add(TSubcommand.Create('add',
       'Add a dependency to the manifest and install it',
-      '<source[@version]> [--name <name>]',
+      '<source[@version]> [--name <name>] [--dev]',
       @HandleAdd, AddOpts));
+
+    SetLength(PatchOpts, 1);
+    PatchOpts[0] := TFlagOption.Create('commit',
+      'Capture the editable copy as a unified diff and install the patched dependency');
+    Registry.Add(TSubcommand.Create('patch',
+      'Edit a private copy of an installed direct dependency',
+      '<name> [--commit]', @HandlePatch, PatchOpts));
 
     SetLength(RemoveOpts, 0);
     Registry.Add(TSubcommand.Create('remove',
@@ -936,7 +1241,7 @@ begin
       '[name ...]',
       @HandleUpdate, UpdateOpts));
 
-    SetLength(BuildOpts, 5);
+    SetLength(BuildOpts, 9);
     BuildOpts[0] := TStringOption.Create('mode',
       'Build mode: dev (default) or release');
     BuildOpts[1] := TFlagOption.Create('clean',
@@ -947,18 +1252,59 @@ begin
       'Replay successful build-entry logs');
     BuildOpts[4] := TFlagOption.Create('no-cache',
       'Compile without reading or writing reusable build results');
+    BuildOpts[5] := TFlagOption.Create('list',
+      'List entries and prerequisites without setup. Accepts entry names and --json only');
+    BuildOpts[6] := TFlagOption.Create('json',
+      'With --list, print one versioned JSON object');
+    BuildOpts[7] := TFlagOption.Create('run',
+      'Run one host executable after publication. Pass program arguments after --');
+    BuildOpts[8] := TFlagOption.Create('watch',
+      'Build immediately and rebuild affected entries after saves');
     Registry.Add(TSubcommand.Create('build',
       'Compile manifest build entries',
-      '[entry...] [--mode dev|release] [--clean] [--jobs N] [--verbose] '
-        + '[--no-cache]',
+      '[--mode dev|release] [--clean] [--jobs N] [--verbose] '
+        + '[--no-cache] [--watch]',
       @HandleBuild, BuildOpts));
+    AddAlternativeUsage('build', '[entry...] ', '--list', ' [--run [-- args...]]');
+
+    SetLength(DepsOpts, 2);
+    DepsOpts[0] := TRepeatableOption.Create('define',
+      'Assume this symbol for simple conditional guards. Repeat for more symbols');
+    DepsOpts[1] := TFlagOption.Create('json', 'Print one versioned JSON object');
+    Registry.Add(TSubcommand.Create('deps',
+      'Explain Pascal unit and include dependencies without compiling',
+      '<entry|test|file>... [--define NAME] [--json]', @HandleDeps, DepsOpts));
+
+    SetLength(AffectedOpts, 9);
+    AffectedOpts[0] := TRepeatableOption.Create('changed', 'A modified file. Repeat for more files');
+    AffectedOpts[1] := TRepeatableOption.Create('added', 'A new file');
+    AffectedOpts[2] := TRepeatableOption.Create('deleted', 'A removed file');
+    AffectedOpts[3] := TRepeatableOption.Create('renamed', 'A rename written as OLD=NEW');
+    AffectedOpts[4] := TRepeatableOption.Create('extra-inputs',
+      'Select the full scope when a path matches this glob');
+    AffectedOpts[5] := TFlagOption.Create('stdin', 'Read paths or tab-separated M/A/D/R records');
+    AffectedOpts[6] := TStringOption.Create('base', 'Compare a local Git revision to the checkout');
+    AffectedOpts[7] := TStringOption.Create('head', 'Require a clean checkout at this revision');
+    AffectedOpts[8] := TFlagOption.Create('json', 'Print one versioned JSON object');
+    Registry.Add(TSubcommand.Create('affected',
+      'Explain compiler readers and suggest targets for changed paths',
+      '[entry|test|file...] (--changed PATH | --added PATH | --deleted PATH'
+      + ' | --renamed OLD=NEW | --stdin | --base REF [--head REF])'
+      + ' [--extra-inputs GLOB] [--json]', @HandleAffected, AffectedOpts));
 
     SetLength(FormatOpts, 1);
     FormatOpts[0] := TFlagOption.Create('check',
       'Report files needing formatting without rewriting; exit 1 if any');
     Registry.Add(TSubcommand.Create('format',
-      'Format uses-clauses and identifiers', '[--check]',
+      'Format code (opt into unit ordering with format.group-uses or format.sort-uses)', '[selector...] [--check]',
       @HandleFormat, FormatOpts));
+
+    SetLength(LintOpts, 1);
+    LintOpts[0] := TFlagOption.Create('json',
+      'Emit the deterministic machine-readable analysis envelope');
+    Registry.Add(TSubcommand.Create('lint',
+      'Run configured Pascal lint rules over the analysis scope', '[selector...] [--json]',
+      @HandleLint, LintOpts));
 
     SetLength(DuplicationOpts, 1);
     DuplicationOpts[0] := TFlagOption.Create('json',
@@ -967,7 +1313,7 @@ begin
       'Report manifest-scoped Pascal token clones', '[--json]',
       @HandleDuplication, DuplicationOpts));
 
-    SetLength(TestOpts, 5);
+    SetLength(TestOpts, 10);
     TestOpts[0] := TIntegerOption.Create('jobs',
       'Maximum concurrent test programs (default: shared machine budget)');
     TestOpts[1] := TIntegerOption.Create('bail',
@@ -978,19 +1324,29 @@ begin
       'Emit registered suites and cases as deterministic JSON without running tests');
     TestOpts[4] := TFlagOption.Create('no-cache',
       'Compile without reading or writing reusable test executables');
+    TestOpts[5] := TFlagOption.Create('list',
+      'List matching files without setup. Accepts selectors and --json only');
+    TestOpts[6] := TFlagOption.Create('json',
+      'With --list, print one versioned JSON object');
+    TestOpts[7] := TStringOption.Create('report',
+      'Write test results and failed paths as JSON after hooks and cleanup');
+    TestOpts[8] := TRepeatableOption.Create('priority',
+      'Claim this selected path early on parallel runs with bail disabled. Repeat for more paths');
+    TestOpts[9] := TFlagOption.Create('watch',
+      'Run immediately and rerun the selection after saves');
     Registry.Add(TSubcommand.Create('test',
       'Discover and run *.Test.pas files',
-      '[selector...] [--jobs N] [--bail N] [--verbose] '
-        + '[--inventory] [--no-cache]',
+      '[--jobs N] [--bail N] [--verbose] '
+        + '[--inventory | [--report <file>] [--watch]] [--no-cache] [--priority PATH]',
       @HandleTest, TestOpts));
+    AddAlternativeUsage('test', '[selector...] ', '--list');
 
     SetLength(RepairOpts, 0);
     Registry.Add(TSubcommand.Create('repair',
-      'Recover project and shared-cache residue and upgrade a v3 lockfile '
-      + 'to v4', '',
+      'Recover interrupted installs and clean up project and shared caches', '',
       @HandleRepair, RepairOpts));
 
-    SetLength(RegistryOpts, 21);
+    SetLength(RegistryOpts, 22);
     RegistryOpts[0] := TStringOption.Create('data-dir',
       'Registry data directory (default: ' + REGISTRY_DEFAULT_DATA_DIR + ')');
     RegistryOpts[1] := TStringOption.Create('identity',
@@ -1034,27 +1390,31 @@ begin
     RegistryOpts[20] := TStringOption.Create('token-env',
       'Environment variable holding the publication token (publish only; default: '
       + REGISTRY_DEFAULT_TOKEN_ENVIRONMENT + ')');
+    RegistryOpts[21] := TFlagOption.Create('full',
+      'Verify the client proof and read every referenced archive (verify only)');
     Registry.Add(TSubcommand.Create('registry',
       'Initialize, synchronize, verify, rotate keys, publish, manage publication tokens or serve a self-hosted registry',
       '<init|sync|verify|rotate-key|publish|issue-token|revoke-token|serve> [<archive>] [--data-dir <path>] [configuration options]',
       @HandleRegistry, RegistryOpts));
 
-    SetLength(InitOpts, 3);
+    SetLength(InitOpts, 4);
     InitOpts[0] := TFlagOption.Create('yes',
       'Skip prompts and use defaults derived from the directory name');
     InitOpts[1] := TFlagOption.Create('force',
-      'Overwrite an existing lwpt.toml without asking');
+      'Overwrite the manifest and starter program without asking');
     InitOpts[2] := TFlagOption.Create('adopt',
       'Fill in missing scaffold around an existing manifest without modifying it');
+    InitOpts[3] := TStringOption.Create('from',
+      'Create a manifest for an existing project-relative Pascal program');
     Registry.Add(TSubcommand.Create('init',
-      'Scaffold a new LWPT project or adopt an existing manifest',
-      '[--yes] [--force] [--adopt]',
+      'Start a ' + PROJECT_NAME + ' project or adopt a manifest or Pascal program',
+      '[--yes] [--force | --adopt | --from <program>]',
       @HandleInit, InitOpts));
 
     SetLength(RunOpts, 0);
     RunCommand := TSubcommand.Create('run',
-      'Invoke a user-declared run task (or a built-in subcommand by name)',
-      '<task-name> | <subcommand> [subcommand-args...]',
+      'List tasks and aliases with no arguments, or run one by name',
+      '[<task-name> | <subcommand> [subcommand-args...]]',
       @HandleRun, RunOpts);
     RunCommand.AliasesSubcommands := True;
     Registry.Add(RunCommand);

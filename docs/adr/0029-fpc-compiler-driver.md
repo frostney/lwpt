@@ -3,6 +3,9 @@
 > **Amended 2026-11-25:** the 30-second probe deadline below is superseded.
 > Each probe process now gets the compile's per-process deadline; see
 > [the amendment](#amendment--2026-11-25).
+>
+> **Amended 2026-12-07:** the probe also asks for `-iW -iD`, the compiler's
+> build; see [the amendment](#amendment--2026-12-07).
 
 ADR-0022 established `TLWPTBuildRequest`, compiler capabilities, and
 `TLWPTBuildResult`, but deliberately left FPC argument construction and output
@@ -117,3 +120,22 @@ longer, its retained output is capped at the shared 16 MiB capture budget, and
 output past it fails the probe. The longer deadline mitigates the stalls;
 their cause is not established and is tracked in
 [#440](https://github.com/frostney/lwpt/issues/440).
+
+## Amendment — 2026-12-07
+
+The probe also asks for `-iW` and `-iD`: the full version with its build
+suffix, and the date the compiler was built. `-iV` names only the release, so
+two builds of one release, such as 3.2.4-rc2+1 and 3.2.4-rc2+3, gave the same
+answer, and a shim that moved to the newer build behind the same command name
+reused results the older one compiled. The two fields arrive in the same
+process as the others and become the capabilities' build identity, which the
+build and test cache fingerprints and the publication fingerprint include and
+which publication compares with the identity probed before compiling. The
+version identity stays `-iV`, because version constraints match it. A compiler
+or wrapper that answers only the first three fields still probes, with an
+empty build identity; a fourth field counts only when it starts with the `-iV`
+version, as FPC's full version does, so a notice such a wrapper prints after
+its answers never becomes a build identity. The build identity is not part of
+any versioned request or capabilities document. FPC 3.0.4 and 3.2.2 both
+answer `-iW` and `-iD` (`compiler/options.pas`); a stock release has an empty
+`minorpatch`, so its `-iW` is the same as its `-iV`.

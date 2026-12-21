@@ -1,0 +1,98 @@
+@import 'tailwindcss';
+@import 'fumadocs-ui/css/neutral.css';
+@import 'fumadocs-ui/css/preset.css';
+
+:root {
+  --ink: #073945;
+  --accent: #026963;
+  --paper: #f7f7ef;
+  --secondary: #405d63;
+  --rule: #c8d6d1;
+  --color-fd-primary: var(--accent);
+}
+.dark {
+  --ink: #edf8f3;
+  --accent: #4fe4d7;
+  --paper: #0d1c23;
+  --secondary: #b4cbc9;
+  --rule: #354950;
+}
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 4px; }
+#fd-search-dialog-content [role="listbox"] {
+  max-height: min(460px, calc(100dvh - 6rem));
+}
+#fd-search-dialog-content [role="option"][aria-selected="true"] {
+  outline: 2px solid var(--ink);
+  outline-offset: -3px;
+}
+.markdown { overflow-wrap: anywhere; }
+.markdown pre { overflow-x: auto; padding: 1.1rem; background: var(--color-fd-muted); border-radius: .5rem; }
+.markdown table { display: block; overflow-x: auto; }
+.markdown :is(h1, h2, h3, h4) { scroll-margin-top: 7rem; }
+.markdown h1 { font-size: 2.25rem; line-height: 1.15; font-weight: 700; letter-spacing: -.025em; }
+.landing {
+  color: var(--ink);
+  background: var(--paper);
+  padding-inline: max(1.35rem, calc((100vw - 74rem) / 2));
+  text-rendering: optimizeLegibility;
+}
+.landing section { scroll-margin-top: 4rem; }
+.landing .intro, .landing .start, .landing #commands { display: grid; align-items: center; gap: 2.25rem; }
+.landing .intro { grid-template-columns: 1.12fr 1fr; padding-block: clamp(3rem, 7vw, 6rem); }
+.landing .label {
+  font: 650 .8rem/1.4 var(--font-mono);
+  text-transform: uppercase;
+  letter-spacing: .12em;
+  color: var(--accent);
+}
+.label::before { content: ''; display: inline-block; background: #f18c24; width: .6em; height: .6em; margin-right: .7em; }
+.landing h1 {
+  font-size: clamp(6.5rem, 13.2vw, 11rem);
+  line-height: 1;
+  letter-spacing: -.055em;
+  font-weight: 830;
+  margin: 1.1rem 0 1.6rem -.045em;
+}
+.landing .lead { font-size: clamp(1.3rem, 2.3vw, 2rem); max-width: 26ch; line-height: 1.35; letter-spacing: -.017em; }
+.actions { display: flex; flex-wrap: wrap; gap: .8rem; margin-top: 2.4rem; }
+.actions a { display: inline-flex; gap: 1.25rem; border-radius: .45rem; align-items: center; padding: .87rem 1.3rem; border: 1px solid var(--ink); font-weight: 650; }
+.actions a:first-child { color: var(--paper); background: var(--ink); }
+.actions a:hover { color: var(--paper); background: var(--accent); border-color: var(--accent); }
+.hero-mark { display: grid; place-items: center; position: relative; }
+.hero-mark::before {
+  content: ''; position: absolute; inset: -6% 0;
+  background: radial-gradient(var(--secondary) .75px, transparent 1px) center / 18px 18px;
+  opacity: .28; mask-image: radial-gradient(ellipse, #000 40%, transparent 75%);
+}
+.hero-mark img { width: 91%; height: auto; z-index: 1; }
+.dark .hero-mark img { background: #ecf6ef; border-radius: 50%; padding: 3%; }
+.landing .start, .landing .principles, .landing #commands, .landing footer {
+  border-top: 1px solid var(--rule); padding-block: clamp(2.75rem, 6vw, 5rem);
+}
+.landing .start, .landing #commands { grid-template-columns: 4fr 5fr; align-items: start; gap: clamp(2rem, 8vw, 8rem); }
+.landing h2 { font-size: clamp(2.2rem, 3.8vw, 3.45rem); font-weight: 690; letter-spacing: -.035em; line-height: 1.06; text-wrap: balance; }
+.landing :is(.start, #commands, .principles) p:not(.label) { margin-top: 1.25rem; color: var(--secondary); line-height: 1.65; }
+.landing :is(.start, footer) a, .landing #commands a { color: var(--accent); text-underline-offset: .25em; text-decoration: underline; }
+.sample { border-radius: .65rem; padding: clamp(1.6rem, 3vw, 2.4rem); background: #063542; color: #f4fffa; }
+.sample .label, .landing .sample a { color: #9ff3dc; }
+.landing .sample a:focus-visible { outline-color: currentColor; }
+.sample pre { margin: 1.45rem 0; font-size: clamp(1rem, 1.5vw, 1.3rem); line-height: 1.7; }
+.landing .principles { display: grid; grid-template-columns: repeat(4,1fr); gap: 2.5rem; }
+.landing .principles h2 { font-size: 1.35rem; letter-spacing: -.017em; }
+.landing dl > div { display: grid; grid-template-columns: 10rem 1fr; gap: .8rem; padding-block: .85rem; border-bottom: 1px solid var(--rule); }
+.landing dt { font-weight: 650; color: var(--accent); }
+.landing dd { color: var(--secondary); overflow-wrap: anywhere; }
+.landing footer { display: flex; flex-wrap: wrap; gap: 1rem 2rem; }
+@media (max-width: 920px) {
+  .landing .principles { grid-template-columns: 1fr 1fr; }
+  .landing dl > div { grid-template-columns: 1fr; gap: .15rem; }
+  .landing .start, .landing #commands { gap: 2rem; }
+}
+@media (max-width: 740px) {
+  .landing .intro, .landing .start, .landing #commands, .landing .principles { grid-template-columns: 1fr; }
+  .hero-mark { grid-row: 1; width: 43%; margin-inline: auto; }
+  .landing .intro { gap: 1.7rem; padding-top: 1.6rem; }
+  .landing h1 { font-size: clamp(5.5rem, 23vw, 8rem); }
+  .landing .label { font-size: .72rem; }
+  .actions a { gap: .65rem; padding: .8rem 1rem; }
+}

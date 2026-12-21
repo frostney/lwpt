@@ -115,6 +115,27 @@ type
 function GitWildMatch(const APattern, AText: string;
   const APathname: Boolean = True): Boolean;
 
+{ Normalize a single LF-delimited pattern without discarding significant
+  leading spaces. Empty results are comments or empty lines. }
+function IgnorePatternLine(const ALine: string; const AFirst: Boolean): string;
+
+{$IFDEF OBJECTSTORE_TESTING}
+type
+  TLWPTIgnoreFileHook = procedure(const APath: string);
+
+var
+  { Test-only: runs in ReadIgnoreFile after metadata inspection succeeds and
+    immediately before opening APath, so tests can interpose concurrent
+    deletions or replacements deterministically. Production must leave nil. }
+  IgnoreFileBeforeOpenTestHook: TLWPTIgnoreFileHook = nil;
+  {$IFDEF MSWINDOWS}
+  { Test-only: forces the non-symlink reparse-point ReOpenFile branch and runs
+    immediately before ReOpenFile, so tests can prove a pathname swap to a
+    symlink cannot redirect the reopen. Production must leave nil. }
+  IgnoreFileBeforeReopenTestHook: TLWPTIgnoreFileHook = nil;
+  {$ENDIF}
+{$ENDIF}
+
 implementation
 
 uses
@@ -129,6 +150,7 @@ uses
   LWPT.Core;
 
 const
+  {$I LWPT.FileFlags.inc}
   WM_MATCH = 0;
   WM_NOMATCH = 1;
   WM_ABORT_ALL = -1;
@@ -415,30 +437,31 @@ begin
   if LastSpace > 0 then SetLength(Result, LastSpace - 1);
 end;
 
+function IgnorePatternLine(const ALine: string; const AFirst: Boolean): string;
+begin
+  Result := ALine;
+  if AFirst and (Copy(Result, 1, Length(UTF8_BOM)) = UTF8_BOM) then
+    Delete(Result, 1, Length(UTF8_BOM));
+  if (Result = '') or (Result[1] = '#') then Exit('');
+  if Result[Length(Result)] = #13 then SetLength(Result, Length(Result) - 1);
+  { Git treats a pattern as a C string, ending at a NUL byte. }
+  if Pos(#0, Result) > 0 then SetLength(Result, Pos(#0, Result) - 1);
+  Result := TrimTrailingSpaces(Result);
+end;
+
 procedure ParseIgnoreText(const AText, ASource: string;
   const AFile: TIgnoreFile);
 var
   Lines: TStringArray;
-  Body, Line, Text: string;
+  Body, Line: string;
   I, Count: Integer;
   Pattern: TIgnorePattern;
 begin
-  Text := AText;
-  if Copy(Text, 1, Length(UTF8_BOM)) = UTF8_BOM then
-    Delete(Text, 1, Length(UTF8_BOM));
-  Lines := Text.Split([#10]);
+  Lines := AText.Split([#10]);
   Count := Length(Lines);
-  { A final newline ends the last line rather than starting another. }
-  if (Count > 0) and (Text <> '') and (Text[Length(Text)] = #10) then
-    Dec(Count);
   for I := 0 to Count - 1 do
   begin
-    Line := Lines[I];
-    if (Line = '') or (Line[1] = '#') then Continue;
-    if Line[Length(Line)] = #13 then SetLength(Line, Length(Line) - 1);
-    { Git handles each pattern as a C string, which ends at a NUL byte. }
-    if Pos(#0, Line) > 0 then SetLength(Line, Pos(#0, Line) - 1);
-    Line := TrimTrailingSpaces(Line);
+    Line := IgnorePatternLine(Lines[I], I = 0);
     if Line = '' then Continue;
 
     Pattern := Default(TIgnorePattern);
@@ -464,6 +487,26 @@ begin
   end;
 end;
 
+{$IFDEF MSWINDOWS}
+const
+  FileAttributeTagInfoClass = 9;
+
+type
+  TFileAttributeTagInfo = packed record
+    FileAttributes: DWORD;
+    ReparseTag: DWORD;
+  end;
+
+function GetFileInformationByHandleEx(AFile: THandle;
+  AInfoClass: DWORD; AFileInformation: Pointer;
+  ABufferSize: DWORD): BOOL; stdcall;
+  external 'kernel32' name 'GetFileInformationByHandleEx';
+
+function ReOpenFile(AOriginalFile: THandle;
+  ADesiredAccess, AShareMode, AFlagsAndAttributes: DWORD): THandle; stdcall;
+  external 'kernel32' name 'ReOpenFile';
+{$ENDIF}
+
 { Reads APath when it is a regular file. False when it is missing, is not
   a regular file (an in-tree `.gitignore` that is a symlink is skipped, as
   Git skips it, unless AFollowLinks), or is larger than Git reads. Raises
@@ -474,7 +517,7 @@ function ReadIgnoreFile(const APath: string; const AFollowLinks: Boolean;
 {$IFDEF UNIX}
 var
   Info: Stat;
-  Descriptor, Count, Previous, StatResult, Error: LongInt;
+  Descriptor, Count, Previous, StatResult, Error, OpenFlags: LongInt;
   Buffer: array[0..8191] of Byte;
 begin
   AText := '';
@@ -490,14 +533,31 @@ begin
       [APath, SysErrorMessage(Error)]);
   end;
   if not FpS_ISREG(Info.st_mode) then Exit(False);
+  {$IFDEF OBJECTSTORE_TESTING}
+  if Assigned(IgnoreFileBeforeOpenTestHook) then
+    IgnoreFileBeforeOpenTestHook(APath);
+  {$ENDIF}
   { Non-blocking, so a file swapped for a FIFO after the check fails the
     regular-file test below instead of blocking the open. }
-  Descriptor := OpenProtectedDescriptor(APath, O_RDONLY or O_NONBLOCK, 0);
+  OpenFlags := O_RDONLY or NonBlockingFlag;
+  if not AFollowLinks then OpenFlags := OpenFlags or NoFollowFlag;
+  Descriptor := OpenProtectedDescriptor(APath, OpenFlags, 0);
   if Descriptor < 0 then
+  begin
+    Error := FpGetErrNo;
+    if (Error = ESysENOENT) or (Error = ESysENOTDIR) then Exit(False);
+    if (not AFollowLinks)
+       and ((Error = ESysELOOP) or (Error = ESysEMLINK)) then
+      Exit(False);
     raise ELWPTError.CreateFmt('cannot read ignore file "%s": %s',
-      [APath, SysErrorMessage(FpGetErrNo)]);
+      [APath, SysErrorMessage(Error)]);
+  end;
   try
-    if (FpFStat(Descriptor, Info) <> 0) or not FpS_ISREG(Info.st_mode) then
+    if FpFStat(Descriptor, Info) <> 0 then
+      raise ELWPTError.CreateFmt('cannot read ignore file "%s": %s',
+        [APath, SysErrorMessage(FpGetErrNo)]);
+    if FpS_ISDIR(Info.st_mode) then Exit(False);
+    if not FpS_ISREG(Info.st_mode) then
       raise ELWPTError.CreateFmt(
         'cannot read ignore file "%s": not a regular file', [APath]);
     if Info.st_size > MAX_IGNORE_FILE_BYTES then Exit(False);
@@ -512,6 +572,11 @@ begin
       if Count > 0 then
       begin
         Previous := Length(AText);
+        if Previous + Count > MAX_IGNORE_FILE_BYTES then
+        begin
+          AText := '';
+          Exit(False);
+        end;
         SetLength(AText, Previous + Count);
         Move(Buffer[0], AText[Previous + 1], Count);
       end;
@@ -528,44 +593,153 @@ const
 var
   Stream: TLWPTProtectedFileStream;
   Data: TWin32FindDataW;
-  Handle: THandle;
-  Error: DWORD;
-begin
-  AText := '';
-  { FindFirstFileW reports a reparse point's tag, which Git for Windows'
-    lstat uses to tell a symlink from a regular file. }
-  Handle := Windows.FindFirstFileW(PWideChar(WindowsExtendedPath(APath)),
-    Data);
-  if Handle = THandle(Windows.INVALID_HANDLE_VALUE) then
+  TagInfo: TFileAttributeTagInfo;
+  Handle, Reopened: THandle;
+  Error, NtStatus, Attributes, OpenFlags: LongWord;
+  BytesRead: DWORD;
+  WidePath: UnicodeString;
+  Buffer: array[0..8191] of Byte;
+  Previous: LongInt;
+  NeedsReopen: Boolean;
+
+  function InspectMetadata: Boolean;
+  var
+    FindHandle: THandle;
+    FindError: DWORD;
   begin
-    Error := Windows.GetLastError;
+    { FindFirstFileW reports a reparse point's tag, which Git for Windows'
+      lstat uses to tell a symlink from a regular file. }
+    FindHandle := Windows.FindFirstFileW(PWideChar(WidePath), Data);
+    if FindHandle = THandle(Windows.INVALID_HANDLE_VALUE) then
+    begin
+      FindError := Windows.GetLastError;
+      if (FindError = Windows.ERROR_FILE_NOT_FOUND)
+         or (FindError = Windows.ERROR_PATH_NOT_FOUND) then
+        Exit(False);
+      raise ELWPTError.CreateFmt('cannot read ignore file "%s": %s',
+        [APath, SysErrorMessage(FindError)]);
+    end;
+    Windows.FindClose(FindHandle);
+    if (Data.dwFileAttributes and Windows.FILE_ATTRIBUTE_DIRECTORY) <> 0 then
+      Exit(False);
+    if not AFollowLinks
+       and ((Data.dwFileAttributes and FILE_ATTRIBUTE_REPARSE_POINT) <> 0)
+       and (Data.dwReserved0 = IO_REPARSE_TAG_SYMLINK) then
+      Exit(False);
+    Result := True;
+  end;
+
+  function OpenForRead(const AExtraFlags: LongWord;
+    out AHandle: THandle): Boolean;
+  begin
+    AHandle := OpenSharedReadHandleStatus(WidePath, APath, Error, NtStatus,
+      AExtraFlags);
+    if AHandle <> THandle(Windows.INVALID_HANDLE_VALUE) then Exit(True);
     if (Error = Windows.ERROR_FILE_NOT_FOUND)
        or (Error = Windows.ERROR_PATH_NOT_FOUND) then
       Exit(False);
+    if Error = Windows.ERROR_ACCESS_DENIED then
+    begin
+      if (NtStatus = StatusDeletePending)
+         or (NtStatus = StatusFileIsADirectory) then
+        Exit(False);
+      Attributes := Windows.GetFileAttributesW(PWideChar(WidePath));
+      if (Attributes <> INVALID_FILE_ATTRIBUTES)
+         and ((Attributes and Windows.FILE_ATTRIBUTE_DIRECTORY) <> 0) then
+        Exit(False);
+    end;
     raise ELWPTError.CreateFmt('cannot read ignore file "%s": %s',
       [APath, SysErrorMessage(Error)]);
   end;
-  Windows.FindClose(Handle);
-  if (Data.dwFileAttributes and Windows.FILE_ATTRIBUTE_DIRECTORY) <> 0 then
-    Exit(False);
-  if not AFollowLinks
-     and ((Data.dwFileAttributes and FILE_ATTRIBUTE_REPARSE_POINT) <> 0)
-     and (Data.dwReserved0 = IO_REPARSE_TAG_SYMLINK) then
-    Exit(False);
+
+begin
+  AText := '';
+  WidePath := WindowsExtendedPath(APath);
+  if not InspectMetadata then Exit(False);
+  {$IFDEF OBJECTSTORE_TESTING}
+  if Assigned(IgnoreFileBeforeOpenTestHook) then
+    IgnoreFileBeforeOpenTestHook(APath);
+  {$ENDIF}
+  { Open in-tree ignore files with FILE_FLAG_OPEN_REPARSE_POINT so a file
+    swapped for a symlink before open is inspected directly and never
+    followed to a potentially unreadable target. }
+  if AFollowLinks then OpenFlags := 0
+  else OpenFlags := OpenReparsePoint;
+  if not OpenForRead(OpenFlags, Handle) then Exit(False);
+  Stream := TLWPTProtectedFileStream.Create(Handle);
   try
-    Stream := OpenProtectedFileStream(APath, fmOpenRead or fmShareDenyNone);
+    if not AFollowLinks then
+    begin
+      if not GetFileInformationByHandleEx(Stream.Handle,
+           FileAttributeTagInfoClass, @TagInfo, SizeOf(TagInfo)) then
+        raise ELWPTError.CreateFmt('cannot read ignore file "%s": %s',
+          [APath, SysErrorMessage(Windows.GetLastError)]);
+      if (TagInfo.FileAttributes and Windows.FILE_ATTRIBUTE_DIRECTORY) <> 0 then
+        Exit(False);
+      NeedsReopen := (TagInfo.FileAttributes and FILE_ATTRIBUTE_REPARSE_POINT)
+        <> 0;
+      if NeedsReopen and (TagInfo.ReparseTag = IO_REPARSE_TAG_SYMLINK) then
+        Exit(False);
+      {$IFDEF OBJECTSTORE_TESTING}
+      if Assigned(IgnoreFileBeforeReopenTestHook) then
+      begin
+        NeedsReopen := True;
+        IgnoreFileBeforeReopenTestHook(APath);
+      end;
+      {$ENDIF}
+      if NeedsReopen then
+      begin
+        { Non-symlink reparse point (for example a cloud placeholder): reopen
+          the already-opened file object via ReOpenFile without
+          FILE_FLAG_OPEN_REPARSE_POINT, never via the pathname, so a concurrent
+          symlink replacement cannot be followed. }
+        Reopened := ReOpenFile(Stream.Handle, Windows.GENERIC_READ,
+          Windows.FILE_SHARE_READ or Windows.FILE_SHARE_WRITE
+            or Windows.FILE_SHARE_DELETE, 0);
+        if Reopened = THandle(Windows.INVALID_HANDLE_VALUE) then
+        begin
+          NtStatus := LastWindowsNtStatus;
+          Error := Windows.GetLastError;
+          if (Error = Windows.ERROR_ACCESS_DENIED)
+             and (NtStatus = StatusDeletePending) then
+            Exit(False);
+          raise ELWPTError.CreateFmt('cannot read ignore file "%s": %s',
+            [APath, SysErrorMessage(Error)]);
+        end;
+        FreeAndNil(Stream);
+        Stream := TLWPTProtectedFileStream.Create(Reopened);
+      end;
+    end;
+    if Windows.GetFileType(Stream.Handle) <> FILE_TYPE_DISK then
+      raise ELWPTError.CreateFmt(
+        'cannot read ignore file "%s": not a regular file', [APath]);
     try
       if Stream.Size > MAX_IGNORE_FILE_BYTES then Exit(False);
-      SetLength(AText, Stream.Size);
-      if AText <> '' then Stream.ReadBuffer(AText[1], Length(AText));
-    finally
-      Stream.Free;
+      repeat
+        if not Windows.ReadFile(Stream.Handle, Buffer[0], SizeOf(Buffer),
+             BytesRead, nil) then
+          raise ELWPTError.CreateFmt('cannot read ignore file "%s": %s',
+            [APath, SysErrorMessage(Windows.GetLastError)]);
+        if BytesRead > 0 then
+        begin
+          Previous := Length(AText);
+          if Previous + LongInt(BytesRead) > MAX_IGNORE_FILE_BYTES then
+          begin
+            AText := '';
+            Exit(False);
+          end;
+          SetLength(AText, Previous + LongInt(BytesRead));
+          Move(Buffer[0], AText[Previous + 1], BytesRead);
+        end;
+      until BytesRead = 0;
+    except
+      on E: ELWPTError do raise;
+      on E: Exception do
+        raise ELWPTError.CreateFmt('cannot read ignore file "%s": %s',
+          [APath, E.Message]);
     end;
-  except
-    on E: ELWPTError do raise;
-    on E: Exception do
-      raise ELWPTError.CreateFmt('cannot read ignore file "%s": %s',
-        [APath, E.Message]);
+  finally
+    Stream.Free;
   end;
   Result := True;
 end;
@@ -629,10 +803,17 @@ begin
   if DirectoryExists(GitPath) then GitDir := GitPath
   else
   begin
-    if not ReadIgnoreFile(GitPath, True, Text) then Exit;
-    Text := FirstLine(Text);
-    if Copy(Text, 1, 8) <> 'gitdir: ' then Exit;
-    GitDir := ResolveFrom(ATop, Trim(Copy(Text, 9, MaxInt)));
+    if not ReadIgnoreFile(GitPath, True, Text) then
+    begin
+      if DirectoryExists(GitPath) then GitDir := GitPath
+      else Exit;
+    end
+    else
+    begin
+      Text := FirstLine(Text);
+      if Copy(Text, 1, 8) <> 'gitdir: ' then Exit;
+      GitDir := ResolveFrom(ATop, Trim(Copy(Text, 9, MaxInt)));
+    end;
   end;
   if ReadIgnoreFile(IncludeTrailingPathDelimiter(GitDir) + 'commondir', True,
     Text) and (Trim(FirstLine(Text)) <> '') then

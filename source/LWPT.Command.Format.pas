@@ -10,8 +10,10 @@ interface
 uses
   Classes;
 
-function  CmdFormat(const AManifestPath: string; ACheckOnly: Boolean): Integer;
-procedure ExpandFormatPattern(const APattern: string; AList: TStringList; AErrorOnMissingLiteral: Boolean);
+function CmdFormat(const AManifestPath: string; ACheckOnly: Boolean;
+  const ASelectors: TStrings = nil): Integer;
+procedure ExpandFormatPattern(const APattern: string; AList: TStringList;
+  AErrorOnMissingLiteral: Boolean; const AFollowLinks: Boolean = True);
 
 implementation
 
@@ -22,7 +24,9 @@ uses
   LWPT.Core,
   LWPT.Formatter,
   LWPT.Manifest,
-  LWPT.OutputRenderer;
+  LWPT.OutputRenderer,
+  LWPT.SourceSelection,
+  LWPT.UnitOrigins;
 
 { Wraps the LWPT.Formatter unit (converted from GocciaScript format.pas).
   `lwpt format`         rewrites files in place
@@ -125,24 +129,49 @@ begin
     ASegments.Add(Copy(APattern, Start, MaxInt));
 end;
 
-{ Non-recursive walk: add formattable files at the top level of ADir.
-  Used by the [package].units seed and by plain-dir-shorthand expansion. }
-procedure CollectFormattableInDir(const ADir: string; AList: TStringList);
-var SR: TSearchRec; Base: string;
+{ Expand authored roots once. FPC's ExpandFileName treats backslashes
+  as separators even on Unix. Keep the native bytes when normalizing
+  those paths, including absolute spellings containing '.' and '..'. }
+function FormatPath(const APath: string): string;
+{$IFDEF UNIX}
+var
+  Part: string;
+begin
+  if APath = '' then Exit('');
+  if (Pos('\', APath) = 0) and (APath[1] <> '~') then Exit(ExpandFileName(APath));
+  if APath[1] = '/' then Result := '' else Result := GetCurrentDir;
+  if Result = '/' then Result := '';
+  for Part in APath.Split(['/']) do
+    if (Part <> '') and (Part <> '.') then
+    begin
+      if Part = '..' then
+        Result := Copy(Result, 1, LastDelimiter('/', Result) - 1)
+      else
+        Result := Result + '/' + Part;
+    end;
+  if Result = '' then Result := '/';
+end;
+{$ELSE}
+begin
+  Result := ExpandFileName(APath);
+end;
+{$ENDIF}
+
+{ Non-recursive walk for a unit root or manifest directory shorthand. }
+procedure CollectFormattableInDir(const ADir: string; AList: TStringList;
+  const AFollowLinks: Boolean);
+var
+  Entry: TLWPTDirectoryEntry;
+  Base: string;
 begin
   if not DirectoryExists(ADir) then Exit;
-  Base := IncludeTrailingPathDelimiter(ADir);
-  if FindFirst(Base + '*', faAnyFile, SR) = 0 then
-    try
-      repeat
-        if (SR.Name = '.') or (SR.Name = '..') then Continue;
-        if IsHiddenName(SR.Name) then Continue;
-        if (SR.Attr and faDirectory) <> 0 then Continue;
-        if IsFormattableExt(SR.Name) then
-          AList.Add(ExpandFileName(Base + SR.Name));
-      until FindNext(SR) <> 0;
-    finally
-      FindClose(SR);
+  Base := SourceDirectory(ADir);
+  for Entry in SourceEntries(Base, AFollowLinks) do
+    if not IsHiddenName(Entry.Name) and ((Entry.Attr and faDirectory) = 0)
+       and IsFormattableExt(Entry.Name) then
+    begin
+      if AFollowLinks then AList.Add(ExpandFileName(Base + Entry.Name))
+      else AList.Add(Base + Entry.Name);
     end;
 end;
 
@@ -151,71 +180,45 @@ end;
   matching file to AList (only files, only formattable extensions).
   Handles `**` as zero-or-more directory levels. }
 procedure WalkSegments(const ABase: string; ASegments: TStringList;
-  AIndex: Integer; AList: TStringList);
+  AIndex: Integer; AList: TStringList; const AFollowLinks: Boolean);
 var
-  SR: TSearchRec;
+  Entry: TLWPTDirectoryEntry;
   Seg, EntryPath: string;
-  IsDir: Boolean;
+  Recursive, Last: Boolean;
 begin
   if AIndex >= ASegments.Count then
   begin
-    { Pattern exhausted at ABase — add all formattable files at this
-      level. Reached only via `tests/**` style patterns where the
-      trailing ** has matched zero+ segments. }
-    CollectFormattableInDir(ABase, AList);
+    CollectFormattableInDir(ABase, AList, AFollowLinks);
     Exit;
   end;
 
   Seg := ASegments[AIndex];
+  Recursive := Seg = '**';
+  Last := AIndex = ASegments.Count - 1;
+  if Recursive then
+    WalkSegments(ABase, ASegments, AIndex + 1, AList, AFollowLinks);
 
-  if Seg = '**' then
+  for Entry in SourceEntries(ABase, AFollowLinks) do
   begin
-    { ** matches zero levels (advance to next segment at this base) ... }
-    WalkSegments(ABase, ASegments, AIndex + 1, AList);
-    { ... or one+ levels (descend into each subdir, ** still here). }
-    if FindFirst(IncludeTrailingPathDelimiter(ABase) + '*', faAnyFile, SR) = 0 then
-      try
-        repeat
-          if (SR.Name = '.') or (SR.Name = '..') then Continue;
-          if IsHiddenName(SR.Name) then Continue;
-          if (SR.Attr and faDirectory) <> 0 then
-          begin
-            EntryPath := IncludeTrailingPathDelimiter(ABase) + SR.Name;
-            WalkSegments(EntryPath, ASegments, AIndex, AList);
-          end;
-        until FindNext(SR) <> 0;
-      finally
-        FindClose(SR);
+    { A leading dot opts into hidden entries for this segment only. }
+    if IsHiddenName(Entry.Name) and not IsHiddenName(Seg) then Continue;
+    if not Recursive and not MatchSegment(Seg, Entry.Name) then Continue;
+    EntryPath := SourceDirectory(ABase) + Entry.Name;
+    if (Entry.Attr and faDirectory) = 0 then
+    begin
+      if Last and not Recursive and IsFormattableExt(Entry.Name) then
+      begin
+        if AFollowLinks then AList.Add(ExpandFileName(EntryPath))
+        else AList.Add(EntryPath);
       end;
-    Exit;
-  end;
-
-  { Plain segment (may contain * / ?). Match against entries at ABase.
-    Hidden entries are skipped UNLESS the segment itself starts with
-    '.' — naming the hidden dir/file explicitly opts in, matching
-    shell glob convention (`*` hides dotfiles; `.lwpt/*` does not).
-    This is what lets [format].exclude carve [package].units entries
-    that point into .lwpt/ back out of the scope. }
-  if FindFirst(IncludeTrailingPathDelimiter(ABase) + '*', faAnyFile, SR) = 0 then
-    try
-      repeat
-        if (SR.Name = '.') or (SR.Name = '..') then Continue;
-        if IsHiddenName(SR.Name) and not IsHiddenName(Seg) then Continue;
-        if not MatchSegment(Seg, SR.Name) then Continue;
-        EntryPath := IncludeTrailingPathDelimiter(ABase) + SR.Name;
-        IsDir := (SR.Attr and faDirectory) <> 0;
-        if AIndex = ASegments.Count - 1 then
-        begin
-          { Last segment — only files at this position contribute. }
-          if not IsDir and IsFormattableExt(SR.Name) then
-            AList.Add(ExpandFileName(EntryPath));
-        end
-        else if IsDir then
-          WalkSegments(EntryPath, ASegments, AIndex + 1, AList);
-      until FindNext(SR) <> 0;
-    finally
-      FindClose(SR);
+      Continue;
     end;
+    if not AFollowLinks and IsDirSymlinkOrJunction(EntryPath) then Continue;
+    if Recursive then
+      WalkSegments(EntryPath, ASegments, AIndex, AList, AFollowLinks)
+    else if not Last then
+      WalkSegments(EntryPath, ASegments, AIndex + 1, AList, AFollowLinks);
+  end;
 end;
 
 { Expand one [format] include/exclude entry into AList. Literal paths
@@ -225,7 +228,7 @@ end;
   entry has no glob chars and resolves to nothing (per ADR-0007:
   literals assert presence; globs are silent on zero match). }
 procedure ExpandFormatPattern(const APattern: string; AList: TStringList;
-  AErrorOnMissingLiteral: Boolean);
+  AErrorOnMissingLiteral: Boolean; const AFollowLinks: Boolean);
 var
   Cleaned: string;
   Segments: TStringList;
@@ -242,10 +245,10 @@ begin
     if FileExists(Cleaned) then
     begin
       if IsFormattableExt(Cleaned) then
-        AList.Add(ExpandFileName(Cleaned));
+        AList.Add(FormatPath(Cleaned));
     end
     else if DirectoryExists(Cleaned) then
-      CollectFormattableInDir(Cleaned, AList)
+      CollectFormattableInDir(FormatPath(Cleaned), AList, AFollowLinks)
     else if AErrorOnMissingLiteral then
       raise EManifestError.CreateFmt(
         '[format] literal path "%s" does not exist', [APattern]);
@@ -256,7 +259,7 @@ begin
   try
     SplitGlobSegments(Cleaned, Segments);
     if Segments.Count > 0 then
-      WalkSegments('.', Segments, 0, AList);
+      WalkSegments(ExpandFileName('.'), Segments, 0, AList, AFollowLinks);
   finally
     Segments.Free;
   end;
@@ -274,44 +277,73 @@ begin
   end;
 end;
 
-function CmdFormat(const AManifestPath: string; ACheckOnly: Boolean): Integer;
+function FormatProject(const AManifestPath: string; const ASelectors: TStrings;
+  const ACheckOnly: Boolean): Integer;
 var
   Man : TManifest;
+  Origins: TLWPTUnitOrigins;
   Files, ExplicitIncludeSet, ExcludeSet, FinalFiles : TStringList;
-  ProtectedRoots : TStringList;
-  i, Changed, Skipped : Integer;
-  Path, ProtectedCfgFile, SkipReason : string;
+  ProtectedRoots, ExcludedObjects, SeenObjects: TStringList;
+  i, Changed, Skipped, Kept : Integer;
+  Path, Root, ProtectedCfgFile, SkipReason, Identity: string;
+  LastParent: string;
+  LastProtected: Boolean;
   RunMode : TRunMode;
+  Focused: Boolean;
 
+  { Match patterns by case-sensitive spelling. Once an entry resolves,
+    exclusions and toolkit protection cover other names of the same object
+    too. Reuse the parent's answer across files in the same directory. }
   procedure AddProtectedRoot(const ADir: string);
+  var
+    Key: string;
   begin
     if ADir = '' then Exit;
-    ProtectedRoots.Add(IncludeTrailingPathDelimiter(ExpandFileName(ADir)));
+    Key := FilesystemIdentity(ResolveStoragePath(Root, ADir));
+    if Key <> '' then ProtectedRoots.Add(Key);
   end;
 
-  function IsToolkitStatePath(const AAbsPath: string): Boolean;
-  var r: Integer;
+  function IsToolkitStatePath(const AAbsPath, AKey: string): Boolean;
+  var
+    Parent: string;
+    Cut: Integer;
   begin
-    if AAbsPath = ProtectedCfgFile then Exit(True);
-    for r := 0 to ProtectedRoots.Count - 1 do
-      if Copy(AAbsPath, 1, Length(ProtectedRoots[r])) = ProtectedRoots[r] then
-        Exit(True);
-    Result := False;
+    if (AKey <> '') and (AKey = ProtectedCfgFile) then Exit(True);
+    Cut := LastDelimiter(PathDelim, AAbsPath);
+    Parent := Copy(AAbsPath, 1, Cut - 1);
+    if Parent = LastParent then Exit(LastProtected);
+    LastParent := Parent;
+    LastProtected := False;
+    while Parent <> '' do
+    begin
+      if ProtectedRoots.IndexOf(FilesystemIdentity(Parent)) >= 0 then
+      begin
+        LastProtected := True;
+        Break;
+      end;
+      Cut := LastDelimiter(PathDelim, Parent);
+      Parent := Copy(Parent, 1, Cut - 1);
+    end;
+    Result := LastProtected;
   end;
 
 begin
   Man := LoadManifest(AManifestPath);
+  Focused := (ASelectors <> nil) and (ASelectors.Count > 0);
 
   if ACheckOnly then
     RunMode := rmCheck
   else
     RunMode := rmFormat;
 
+  Origins := nil;
   Files              := TStringList.Create;
   ExplicitIncludeSet := TStringList.Create;
   ExcludeSet         := TStringList.Create;
   FinalFiles         := TStringList.Create;
   ProtectedRoots     := TStringList.Create;
+  SeenObjects        := TStringList.Create;
+  ExcludedObjects    := TStringList.Create;
   try
     { Paths and globs are case-sensitive on every platform (ADR-0007).
       TStringList defaults to case-insensitive lookup, so make the
@@ -320,26 +352,29 @@ begin
     ExplicitIncludeSet.CaseSensitive := True;
     ExcludeSet.CaseSensitive         := True;
     FinalFiles.CaseSensitive         := True;
-    ProtectedRoots.CaseSensitive     := True;
+    SeenObjects.Sorted := True;
+    ExcludedObjects.Sorted := True;
+    ExcludedObjects.Duplicates := dupIgnore;
 
     { Seed: [package].units (non-recursive — see ADR-0007). }
     for i := 0 to High(Man.Units) do
-      CollectFormattableInDir(Man.Units[i], Files);
+      if DirectoryExists(Man.Units[i]) then
+        CollectFormattableInDir(FormatPath(Man.Units[i]), Files, not Focused);
 
     { Add: [format].include. Keep the resolved set separately because
       explicit includes override the default toolkit-state exclusion. }
     for i := 0 to High(Man.FormatIncludes) do
-      ExpandFormatPattern(Man.FormatIncludes[i], ExplicitIncludeSet, True);
+      ExpandFormatPattern(Man.FormatIncludes[i], ExplicitIncludeSet, True, not Focused);
     Files.AddStrings(ExplicitIncludeSet);
 
     { Fallback: both sources empty → walk cwd non-recursively. Lets
       single-file scripts work without manifest ceremony. }
     if (Length(Man.Units) = 0) and (Length(Man.FormatIncludes) = 0) then
-      CollectFormattableInDir('.', Files);
+      CollectFormattableInDir(FormatPath('.'), Files, not Focused);
 
     { Subtract: [format].exclude. Same expansion rules as include. }
     for i := 0 to High(Man.FormatExcludes) do
-      ExpandFormatPattern(Man.FormatExcludes[i], ExcludeSet, True);
+      ExpandFormatPattern(Man.FormatExcludes[i], ExcludeSet, True, not Focused);
 
     DedupAbsolutePaths(Files);
     DedupAbsolutePaths(ExplicitIncludeSet);
@@ -347,25 +382,49 @@ begin
 
     { [lwpt] can redirect any of these outside .lwpt/, so each resolved
       path is protected individually alongside the fixed root. }
+    Root := ExtractFileDir(ExpandFileName(AManifestPath));
+    LastParent := '';
+    LastProtected := False;
     AddProtectedRoot(LWPT_DIR);
     AddProtectedRoot(ResolveModulesDir(Man));
     AddProtectedRoot(ResolveArchivesDir(Man));
     AddProtectedRoot(ResolveTmpDir(Man));
-    Path := ExtractFileDir(ExpandFileName(AManifestPath));
-    AddProtectedRoot(BuildSessionsProjectRoot(Path,
-      ResolveBuildSessionsRoot(Path, ResolveSessionsDir(Man),
+    AddProtectedRoot(BuildSessionsProjectRoot(Root,
+      ResolveBuildSessionsRoot(Root, ResolveSessionsDir(Man),
         GetCurrentDir)));
-    ProtectedCfgFile := ExpandFileName(ResolveCfgFile(Man));
-
+    ProtectedCfgFile := FilesystemIdentity(ResolveStoragePath(Root, ResolveCfgFile(Man)));
+    for i := 0 to ExcludeSet.Count - 1 do
+    begin
+      Identity := FilesystemIdentity(ExcludeSet[i]);
+      if Identity <> '' then ExcludedObjects.Add(Identity);
+    end;
     for i := 0 to Files.Count - 1 do
     begin
       Path := Files[i];
       if ExcludeSet.IndexOf(Path) >= 0 then Continue;
-      if IsToolkitStatePath(Path)
+      Identity := FilesystemIdentity(Path);
+      if (Identity <> '') and (ExcludedObjects.IndexOf(Identity) >= 0) then Continue;
+      if IsToolkitStatePath(Path, Identity)
          and (ExplicitIncludeSet.IndexOf(Path) < 0) then Continue;
       FinalFiles.Add(Path);
     end;
 
+    NarrowSourceFiles('format', Root, ASelectors, FinalFiles);
+    { Deduplicate after selection so either eligible spelling can match.
+      Keep the first spelling in the inventory's established order. }
+    Kept := 0;
+    for i := 0 to FinalFiles.Count - 1 do
+    begin
+      Identity := FilesystemIdentity(FinalFiles[i]);
+      if Identity <> '' then
+      begin
+        if SeenObjects.IndexOf(Identity) >= 0 then Continue;
+        SeenObjects.Add(Identity);
+      end;
+      if Kept <> i then FinalFiles[Kept] := FinalFiles[i];
+      Inc(Kept);
+    end;
+    while FinalFiles.Count > Kept do FinalFiles.Delete(FinalFiles.Count - 1);
     if FinalFiles.Count = 0 then
     begin
       if ACheckOnly then
@@ -375,10 +434,11 @@ begin
       Exit(0);
     end;
 
+    if Man.FormatGroupUses then Origins := TLWPTUnitOrigins.Create(Man, Root);
     Changed := 0;
     Skipped := 0;
     for i := 0 to FinalFiles.Count - 1 do
-      if FormatFile(FinalFiles[i], RunMode, SkipReason) then
+      if FormatFile(FinalFiles[i], RunMode, SkipReason, Man.FormatSortUses, Origins) then
       begin
         Inc(Changed);
         if ACheckOnly then
@@ -401,7 +461,7 @@ begin
     if ACheckOnly then
     begin
       WriteCommandResultLine('');
-      if ExcludeSet.Count > 0 then
+      if (ExcludeSet.Count > 0) and not Focused then
         WriteCommandResultLine(IntToStr(ExcludeSet.Count)
           + ' file(s) skipped via [format] exclude');
       if Skipped > 0 then
@@ -423,7 +483,7 @@ begin
     else
     begin
       WriteLn;
-      if ExcludeSet.Count > 0 then
+      if (ExcludeSet.Count > 0) and not Focused then
         WriteLn(ExcludeSet.Count, ' file(s) skipped via [format] exclude');
       if Skipped > 0 then
         WriteLn(Skipped, ' of ', FinalFiles.Count,
@@ -433,12 +493,23 @@ begin
       Result := 0;
     end;
   finally
+    Origins.Free;
     Files.Free;
     ExplicitIncludeSet.Free;
     ExcludeSet.Free;
     FinalFiles.Free;
     ProtectedRoots.Free;
+    ExcludedObjects.Free;
+    SeenObjects.Free;
   end;
+end;
+
+function CmdFormat(const AManifestPath: string; ACheckOnly: Boolean;
+  const ASelectors: TStrings): Integer;
+begin
+  if (ASelectors = nil) or (ASelectors.Count = 0) then
+    Exit(FormatProject(AManifestPath, ASelectors, ACheckOnly));
+  Result := RunWithSourceSelectors('format', AManifestPath, ASelectors, ACheckOnly, @FormatProject);
 end;
 
 end.

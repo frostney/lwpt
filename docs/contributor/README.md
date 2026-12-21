@@ -6,6 +6,7 @@ Some of these pages are also the reference for projects that use LWPT: the [envi
 
 | File | Covers |
 | --- | --- |
+| [`compatibility.md`](./compatibility.md) | 1.x compatibility, upgrade steps, machine reports and release checks. |
 | [`architecture.md`](./architecture.md) | Tech stack, the package-manager-is-the-foundation through-line, manifest model, resolver shape, fetch/extract/build/test pipeline, `.lwpt/` layout, error/idempotency model, deferred-contracts note |
 | [`quick-start.md`](./quick-start.md) | Contributor setup: install FPC + InstantFPC + Lefthook, bootstrap LWPT itself, build, test, and common errors |
 | [`tooling.md`](./tooling.md) | Pinned tool versions, environment variables, lint/format/test commands, per-platform TLS backend (SChannel / SecureTransport / OpenSSL), EXDEV fallback, where each deferred contract lives |

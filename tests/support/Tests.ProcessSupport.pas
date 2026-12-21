@@ -8,7 +8,8 @@
   process.inc in FPC 3.2.2) all hang a test program until CI's job bound
   when a child never exits. ChildWaitGuard.Test enforces the rule.
 
-  The waits here poll TProcess.Running, a nonblocking status query that also
+  On Windows use a zero-timeout handle wait because 259 is a valid exit.
+  Unix waits poll TProcess.Running, a nonblocking status query that also
   reaps an exited child on Unix. That reap stores the raw waitpid(2) status,
   so read the result with ChildProcessExitCode, never ExitStatus alone: on
   Unix ExitStatus then holds the raw status (an exit code shifted left by
@@ -66,6 +67,10 @@ type
   { A child started with ExecuteOwnedChild finished while members of its
     Job Object or process group still ran; see OwnedChildSurvivors. }
   EChildProcessSurvivors = class(Exception);
+
+{ Change the live environment in the test process. Use this only in
+  isolated test programs, restoring the original setting in teardown. }
+procedure SetProcessEnvironment(const AName, AValue: string);
 
 function ProcessIsRunning(const APID: Integer): Boolean;
 { ProcessIsRunning that treats an exited process as gone even before its
@@ -153,6 +158,9 @@ function CapturedOutputTail(const AText: string): string;
   an empty one, so no platform depends on OwnedChildSurvivors listing them.
   Never raises for a child that will not stop; True when it and its owned
   tree are gone. A nil or never-started AProcess is gone. }
+
+{ Point a test-only directory symlink or Windows junction at ATarget. }
+procedure CreateDirectoryAlias(const ATarget, AAlias: string);
 
 { Runs AExecutable with AArguments in ADirectory (the current directory when
   empty) and returns its exit code, its standard output and error merged
@@ -253,6 +261,58 @@ uses
   {$IFDEF MSWINDOWS}
   Windows
   {$ENDIF};
+
+{$IFDEF UNIX}
+function CSetEnvironmentVariable(AName, AValue: PAnsiChar;
+  AOverwrite: LongInt): LongInt; cdecl;
+  {$IFDEF LINUX}
+  external 'c' name 'setenv';
+  {$ELSE}
+  external name 'setenv';
+  {$ENDIF}
+function CUnsetEnvironmentVariable(AName: PAnsiChar): LongInt; cdecl;
+  {$IFDEF LINUX}
+  external 'c' name 'unsetenv';
+  {$ELSE}
+  external name 'unsetenv';
+  {$ENDIF}
+{$ENDIF}
+
+procedure SetProcessEnvironment(const AName, AValue: string);
+{$IFDEF UNIX}
+var
+  Name, Value: AnsiString;
+{$ENDIF}
+{$IFDEF MSWINDOWS}
+var
+  Name, Value: UnicodeString;
+{$ENDIF}
+begin
+  {$IFDEF UNIX}
+  Name := AnsiString(AName);
+  Value := AnsiString(AValue);
+  if AValue = '' then
+  begin
+    if CUnsetEnvironmentVariable(PAnsiChar(Name)) <> 0 then
+      raise Exception.Create('failed to clear ' + AName);
+  end
+  else if CSetEnvironmentVariable(PAnsiChar(Name), PAnsiChar(Value), 1) <> 0
+    then
+    raise Exception.Create('failed to set ' + AName);
+  {$ENDIF}
+  {$IFDEF MSWINDOWS}
+  Name := UnicodeString(AName);
+  Value := UnicodeString(AValue);
+  if AValue = '' then
+  begin
+    if not Windows.SetEnvironmentVariableW(PWideChar(Name), nil) then
+      raise Exception.Create('failed to clear ' + AName);
+  end
+  else if not Windows.SetEnvironmentVariableW(PWideChar(Name),
+    PWideChar(Value)) then
+    raise Exception.Create('failed to set ' + AName);
+  {$ENDIF}
+end;
 
 {$IFDEF MSWINDOWS}
 const
@@ -404,21 +464,17 @@ begin
   Result := nil;
 end;
 
-{ What is left of ATimeoutMilliseconds since AStartedAt; zero once spent. }
-function RemainingMilliseconds(const AStartedAt,
-  ATimeoutMilliseconds: QWord): DWord;
-var
-  Elapsed: QWord;
+function ChildIsRunning(AProcess: TProcess): Boolean;
 begin
-  Elapsed := GetTickCount64 - AStartedAt;
-  if Elapsed >= ATimeoutMilliseconds then Exit(0);
-  if ATimeoutMilliseconds - Elapsed > High(DWord) then Exit(High(DWord));
-  Result := DWord(ATimeoutMilliseconds - Elapsed);
+  { Exit code 259 is also STILL_ACTIVE. Only the handle tells whether a
+    Windows child exited. WaitOnExit records the code when signalled. }
+  {$IFDEF MSWINDOWS}
+  Result := not AProcess.WaitOnExit(0);
+  {$ELSE}
+  Result := AProcess.Running;
+  {$ENDIF}
 end;
 
-{ Polls Running, draining when ADrain, until the child exits or the
-  allowance passes, then (Windows) waits for the handle rundown within what
-  remains of it. }
 function PollChildExit(AProcess: TProcess; const ADrain: Boolean;
   var AStdout, AStderr: string; const ATimeoutMilliseconds: QWord): Boolean;
 var
@@ -427,20 +483,14 @@ begin
   { A child that was never started has nothing to wait for. }
   if AProcess.ProcessID <= 0 then Exit(True);
   StartedAt := GetTickCount64;
-  while AProcess.Running
+  while ChildIsRunning(AProcess)
     and (GetTickCount64 - StartedAt < ATimeoutMilliseconds) do
   begin
     if ADrain then DrainChildPipes(AProcess, AStdout, AStderr);
     Sleep(ProcessPollMilliseconds);
   end;
   if ADrain then DrainChildPipes(AProcess, AStdout, AStderr);
-  Result := not AProcess.Running;
-  {$IFDEF MSWINDOWS}
-  { The handle is signalled only after the exited child's rundown. }
-  if Result then
-    Result := AProcess.WaitOnExit(RemainingMilliseconds(StartedAt,
-      ATimeoutMilliseconds));
-  {$ENDIF}
+  Result := not ChildIsRunning(AProcess);
 end;
 
 function WaitForChildExit(AProcess: TProcess;
@@ -604,14 +654,11 @@ begin
   StartedAt := GetTickCount64;
   repeat
     DrainChildPipes(AProcess, AStdout, AStderr);
-    Result := not JobHasActiveProcesses(AJob) and not AProcess.Running;
+    Result := not JobHasActiveProcesses(AJob) and not ChildIsRunning(AProcess);
     if Result or (GetTickCount64 - StartedAt >= ATimeoutMilliseconds) then
       Break;
     Sleep(ProcessPollMilliseconds);
   until False;
-  if Result then
-    Result := AProcess.WaitOnExit(RemainingMilliseconds(StartedAt,
-      ATimeoutMilliseconds));
 end;
 {$ENDIF}
 
@@ -871,6 +918,24 @@ begin
   finally
     Process.Free;
   end;
+end;
+
+procedure CreateDirectoryAlias(const ATarget, AAlias: string);
+{$IFDEF MSWINDOWS}
+var
+  Shell, Output: string;
+{$ENDIF}
+begin
+  {$IFDEF UNIX}
+  if FpSymlink(PChar(ATarget), PChar(AAlias)) <> 0 then RaiseLastOSError;
+  {$ELSE}
+  Shell := SysUtils.GetEnvironmentVariable('COMSPEC');
+  if Shell = '' then Shell := 'cmd.exe';
+  if RunChildCommand('', Shell, ['/C', 'mklink /J "' +
+    StringReplace(AAlias, '/', PathDelim, [rfReplaceAll]) + '" "' +
+    StringReplace(ATarget, '/', PathDelim, [rfReplaceAll]) + '"'], Output) <> 0 then
+    raise Exception.Create('could not create directory alias: ' + Output);
+  {$ENDIF}
 end;
 
 {$IFDEF MSWINDOWS}

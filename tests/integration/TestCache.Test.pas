@@ -17,6 +17,7 @@ uses
   Tests.Scratch,
 
   LWPT.BuildSession,
+  LWPT.CacheLifecycle,
   LWPT.ObjectStore,
   LWPT.WorkerBudget;
 
@@ -24,13 +25,13 @@ type
   TLWPTThreadRun = class(TThread)
   private
     FEnvironment: array of string;
-    FProjectRoot: string;
+    FProjectRoot, FSelector: string;
     FResult: TLwptResult;
   protected
     procedure Execute; override;
   public
     constructor Create(const AProjectRoot: string;
-      const AEnvironment: array of string);
+      const AEnvironment: array of string; const ASelector: string = '');
     property RunResult: TLwptResult read FResult;
   end;
 
@@ -41,7 +42,7 @@ type
     function CacheEnvironment(const ACacheRoot, AMarker: string): TStringArray;
     function CountFiles(const ARoot: string): Integer;
     function CountMarkerLines(const APath: string): Integer;
-    function FindOnlyFile(const ARoot: string): string;
+    function FindReference(const ACacheRoot, ARoot, AKind: string): string;
     function ObjectPath(const ACacheRoot, ADigest: string): string;
     function ManifestField(const AText, AName: string): string;
     procedure WriteProject(const AProjectRoot, AProgramBody: string;
@@ -63,9 +64,11 @@ type
     procedure TestBypassDoesNotCaptureCacheFingerprint;
     procedure TestInventoryReusesExecutableButQueriesRegistrations;
     procedure TestCorruptArtifactIsRejectedAndRebuilt;
+    procedure TestDamagedUnitSet;
     procedure TestFailedCompileNeverBecomesHit;
     procedure TestFailingExecutionIsAlwaysFresh;
     procedure TestConcurrentMissCompilesOnce;
+    procedure TestConcurrentUnitSets;
     procedure TestPassingRerunRemovesSupersededExecutable;
     procedure TestFlagUnitDirectoryInvalidatesFingerprint;
     procedure TestProfileIncludeDirectoryInvalidatesFingerprint;
@@ -76,6 +79,7 @@ type
     procedure TestExhaustedMacroExpansionIsNeverReused;
     procedure TestRepeatedIncludeUnderNewDirectoryInvalidates;
     procedure TestDeclaredCompilerInputInvalidatesFingerprint;
+    procedure TestCompilerBuildChangeInvalidatesFingerprint;
     {$IFDEF UNIX}
     procedure TestFifoInUnitDirectoryDoesNotHangCachedRun;
     procedure TestConfigurationSwappedForFifoDoesNotHangCachedRun;
@@ -87,11 +91,12 @@ const
   FIFO_RUN_TIMEOUT_MILLISECONDS = 120000;
 
 constructor TLWPTThreadRun.Create(const AProjectRoot: string;
-  const AEnvironment: array of string);
+  const AEnvironment: array of string; const ASelector: string);
 var
   i: Integer;
 begin
   inherited Create(True);
+  FSelector := ASelector;
   FreeOnTerminate := False;
   FProjectRoot := AProjectRoot;
   SetLength(FEnvironment, Length(AEnvironment));
@@ -102,8 +107,10 @@ end;
 procedure TLWPTThreadRun.Execute;
 begin
   try
-    FResult := RunLwpt(['test', '--verbose', '--jobs=1'], FProjectRoot,
-      FEnvironment);
+    if FSelector <> '' then
+      FResult := RunLwpt(['test', '--verbose', '--jobs=1', FSelector], FProjectRoot, FEnvironment)
+    else
+      FResult := RunLwpt(['test', '--verbose', '--jobs=1'], FProjectRoot, FEnvironment);
   except
     { A thread swallows exceptions; report a timed-out run as a failure
       the caller's exit-code check cannot mistake for success. }
@@ -183,7 +190,7 @@ begin
   end;
 end;
 
-function TTestCache.FindOnlyFile(const ARoot: string): string;
+function TTestCache.FindReference(const ACacheRoot, ARoot, AKind: string): string;
 var
   Search: TSearchRec;
   Base, Found: string;
@@ -196,9 +203,14 @@ begin
     repeat
       if (Search.Name = '.') or (Search.Name = '..') then Continue;
       if (Search.Attr and faDirectory) <> 0 then
-        Found := FindOnlyFile(Base + Search.Name)
+        Found := FindReference(ACacheRoot, Base + Search.Name, AKind)
       else
+      begin
         Found := Base + Search.Name;
+        { Unit sets share the build-results budget and reference tree. }
+        if ManifestField(ReadBinaryFile(ObjectPath(ACacheRoot,
+             Trim(ReadBinaryFile(Found)))), 'artifact_kind') <> AKind then Continue;
+      end;
       if Found = '' then Continue;
       if Result <> '' then
         raise Exception.CreateFmt('expected one file below %s', [ARoot]);
@@ -552,8 +564,8 @@ begin
   First := RunLwpt(['test', 'tests/Inventory.Test.pas', '--inventory',
     '--jobs=1'], ProjectRoot, Environment);
   RequireSuccess('first inventory query', First);
-  ReferencePath := FindOnlyFile(CacheRoot
-    + '/build-results/refs/sha256');
+  ReferencePath := FindReference(CacheRoot, CacheRoot
+    + '/build-results/refs/sha256', 'test-executable-set');
   Expect<Boolean>(ReferencePath <> '').ToBe(True);
   ReferenceAge := FileAge(ReferencePath);
   Sleep(1100);
@@ -563,6 +575,70 @@ begin
   Expect<Boolean>(Pos('"suites":1,"cases":1', Second.Stdout) > 0).ToBe(True);
   Expect<Integer>(CountMarkerLines(Marker)).ToBe(2);
   Expect<Integer>(FileAge(ReferencePath)).ToBe(ReferenceAge);
+end;
+
+procedure TTestCache.TestDamagedUnitSet;
+var
+  CacheRoot, Marker, Project, Source, Reference, Manifest, Bundle: string;
+  Environment: TStringArray;
+  Child: TLwptResult;
+  Attempt: Integer;
+begin
+  CacheRoot := FScratch + '/damaged-units';
+  Marker := FScratch + '/unit-marker';
+  Project := FScratch + '/unit-project';
+  Source := Project + '/tests/CacheFixture.Test.pas';
+  WriteProject(Project, MarkerProgram(0, True),
+    'unit CacheFixtureUnit; interface const Answer = 42; implementation end.'#10);
+  Environment := CacheEnvironment(CacheRoot, Marker);
+  Child := RunLwpt(['test', '--verbose'], Project, Environment);
+  RequireSuccess('test unit seed', Child);
+  for Attempt := 1 to 3 do
+  begin
+    Reference := FindReference(CacheRoot, CacheRoot
+      + '/build-results/refs/sha256', 'fpc-unit-set-v1');
+    Expect<Boolean>(Reference <> '').ToBe(True);
+    Manifest := ObjectPath(CacheRoot, Trim(ReadBinaryFile(Reference)));
+    Bundle := ObjectPath(CacheRoot, ManifestField(ReadBinaryFile(Manifest),
+      'artifact_digest'));
+    case Attempt of
+      1: WriteTextFile(Bundle, 'truncated');
+      2: Expect<Boolean>(DeleteFile(Bundle)).ToBe(True);
+      3: begin
+           WriteTextFile(Bundle, 'invalid');
+           Child := RunLwpt(['repair'], Project, Environment);
+           RequireSuccess('repair unit cache', Child);
+           Expect<string>(FindReference(CacheRoot, CacheRoot
+             + '/build-results/refs/sha256', 'fpc-unit-set-v1')).ToBe('');
+         end;
+    end;
+    WriteTextFile(Source, MarkerProgram(0, True) + StringOfChar(' ', Attempt));
+    Child := RunLwpt(['test', '--verbose'], Project, Environment);
+    RequireSuccess('rebuild after damaged units', Child);
+    Expect<Integer>(Pos('unit cache: restored', Child.Stdout)).ToBe(0);
+    Expect<Boolean>(Pos('cachefixtureunit.pas', LowerCase(Child.Stdout)) > 0).ToBe(True);
+  end;
+  { Evict a *valid* object under the byte budget and prove the next edit
+    starts cold. Repair of corrupt metadata alone cannot establish this. }
+  Reference := FindReference(CacheRoot, CacheRoot
+    + '/build-results/refs/sha256', 'fpc-unit-set-v1');
+  Expect<Boolean>(Reference <> '').ToBe(True);
+  Manifest := ObjectPath(CacheRoot, Trim(ReadBinaryFile(Reference)));
+  Bundle := ObjectPath(CacheRoot, ManifestField(ReadBinaryFile(Manifest), 'artifact_digest'));
+  Expect<Boolean>(FileExists(Bundle)).ToBe(True);
+  SetLength(Environment, Length(Environment) + 1);
+  Environment[High(Environment)] := CACHE_MAX_BYTES_ENV + '=0';
+  Child := RunLwpt(['repair'], Project, Environment);
+  RequireSuccess('evict valid units', Child);
+  Expect<string>(FindReference(CacheRoot, CacheRoot
+    + '/build-results/refs/sha256', 'fpc-unit-set-v1')).ToBe('');
+  Expect<Boolean>(FileExists(Bundle)).ToBe(False);
+  WriteTextFile(Source, MarkerProgram(0, True) + '    ');
+  Child := RunLwpt(['test', '--verbose'], Project, CacheEnvironment(CacheRoot, Marker));
+  RequireSuccess('rebuild after eviction', Child);
+  Expect<Integer>(Pos('unit cache: restored', Child.Stdout)).ToBe(0);
+  Expect<Boolean>(Pos('cachefixtureunit.pas', LowerCase(Child.Stdout)) > 0).ToBe(True);
+  Expect<Integer>(CountMarkerLines(Marker)).ToBe(5);
 end;
 
 procedure TTestCache.TestCorruptArtifactIsRejectedAndRebuilt;
@@ -581,8 +657,8 @@ begin
   First := RunLwpt(['test', '--verbose', '--jobs=1'], ProjectRoot, Environment);
   RequireSuccess('corrupt cache seed', First);
 
-  ReferencePath := FindOnlyFile(CacheRoot
-    + '/build-results/refs/sha256');
+  ReferencePath := FindReference(CacheRoot, CacheRoot
+    + '/build-results/refs/sha256', 'test-executable-set');
   ManifestDigest := Trim(ReadBinaryFile(ReferencePath));
   ManifestPath := ObjectPath(CacheRoot, ManifestDigest);
   ArtifactDigest := ManifestField(ReadBinaryFile(ManifestPath),
@@ -643,6 +719,60 @@ begin
   Expect<Integer>(Second.ExitCode).ToBe(1);
   Expect<Boolean>(Pos('cache hit:', Second.Stdout) > 0).ToBe(True);
   Expect<Integer>(CountMarkerLines(Marker)).ToBe(2);
+end;
+
+procedure TTestCache.TestConcurrentUnitSets;
+const
+  ProgramBody = 'program Fixture; uses CacheFixtureUnit, Shared; '
+    + 'begin if Shared.Check <> Expected then Halt(29); WriteLn(''ok='', Expected) end.'#10;
+  Common = 'unit Shared; interface function Check: Integer; implementation '
+    + 'uses CacheFixtureUnit; function Check: Integer; begin Check := Expected end; end.'#10;
+var
+  Project, CacheRoot: string;
+  Environment: TStringArray;
+  First, Second: TLWPTThreadRun;
+  Child: TLwptResult;
+  I: Integer;
+
+  procedure Change(const AValue: Integer);
+  begin
+    WriteTextFile(Project + '/source/CacheFixtureUnit.pas',
+      'unit CacheFixtureUnit; interface const Expected = ' + IntToStr(AValue)
+      + '; implementation end.'#10);
+    SetFileModificationTime(Project + '/source/CacheFixtureUnit.pas', 1650000000, 0);
+  end;
+
+begin
+  Project := FScratch + '/two-programs';
+  CacheRoot := FScratch + '/two-cache';
+  Environment := CacheEnvironment(CacheRoot, '');
+  WriteProject(Project, ProgramBody);
+  WriteTextFile(Project + '/tests/Second.Test.pas', ProgramBody);
+  WriteTextFile(Project + '/source/Shared.pas', Common);
+  Change(10);
+  Child := RunLwpt(['test', 'tests/CacheFixture.Test.pas'], Project, Environment);
+  RequireSuccess('concurrent warm seed', Child);
+  for I := 11 to 12 do
+  begin
+    Change(I);
+    First := TLWPTThreadRun.Create(Project, Environment, 'tests/CacheFixture.Test.pas');
+    Second := TLWPTThreadRun.Create(Project, Environment, 'tests/Second.Test.pas');
+    try
+      First.Start;
+      Second.Start;
+      First.WaitFor;
+      Second.WaitFor;
+      RequireSuccess('concurrent first program', First.RunResult);
+      RequireSuccess('concurrent second program', Second.RunResult);
+      Expect<Boolean>(Pos('ok=' + IntToStr(I), First.RunResult.Stdout) > 0).ToBe(True);
+      Expect<Boolean>(Pos('ok=' + IntToStr(I), Second.RunResult.Stdout) > 0).ToBe(True);
+      Expect<Boolean>(Pos('unit cache: restored', First.RunResult.Stdout
+        + Second.RunResult.Stdout) > 0).ToBe(True);
+    finally
+      Second.Free;
+      First.Free;
+    end;
+  end;
 end;
 
 procedure TTestCache.TestConcurrentMissCompilesOnce;
@@ -863,6 +993,25 @@ begin
     WRAPPER_LAYOUT_FILE, 'ONE'#10);
   WriteLayoutWrapper(ProjectRoot, 'ONE');
   RequireEditRecompiles('declared-compiler-input', ProjectRoot,
+    ProjectRoot + '/' + WRAPPER_LAYOUT_FILE, 'TWO'#10,
+    [BUILD_SESSION_DIR_ENV + '=' + FScratch + '/relocated',
+     WRAPPER_LOG_ENV + '=' + FScratch + '/wrapper-log']);
+  CheckWrapperCaches(ProjectRoot, FScratch + '/relocated', FScratch + '/wrapper-log');
+end;
+
+procedure TTestCache.TestCompilerBuildChangeInvalidatesFingerprint;
+var
+  ProjectRoot: string;
+begin
+  ProjectRoot := FScratch + '/compiler-build';
+  { The wrapper declares no inputs and stays the same on disk; only the
+    build it reports for the compiler (-iW) follows tools/layout.txt, as a
+    shim's does when its target is relinked to another build. }
+  WriteSearchProject(ProjectRoot, LayoutWrapperCompilerSection(''),
+    '{$IFDEF TWO}const V = 2;{$ELSE}const V = 1;{$ENDIF}'#10,
+    WRAPPER_LAYOUT_FILE, 'ONE'#10);
+  WriteLayoutWrapper(ProjectRoot, 'ONE', True);
+  RequireEditRecompiles('compiler-build', ProjectRoot,
     ProjectRoot + '/' + WRAPPER_LAYOUT_FILE, 'TWO'#10, []);
 end;
 
@@ -1135,6 +1284,7 @@ begin
     TestBypassDoesNotCaptureCacheFingerprint);
   Test('inventory reuses the executable but queries registrations every time',
     TestInventoryReusesExecutableButQueriesRegistrations);
+  Test('damaged, evicted and repaired unit sets compile cold', TestDamagedUnitSet);
   Test('corrupt cached artifacts are rejected and rebuilt',
     TestCorruptArtifactIsRejectedAndRebuilt);
   Test('failed compiles never become cache hits',
@@ -1143,6 +1293,7 @@ begin
     TestFailingExecutionIsAlwaysFresh);
   Test('concurrent identical misses compile once',
     TestConcurrentMissCompilesOnce);
+  Test('concurrent sessions consume whole verified unit sets', TestConcurrentUnitSets);
   Test('a passing rerun removes the superseded failed executable',
     TestPassingRerunRemovesSupersededExecutable);
   Test('a unit directory named by a test flag invalidates the fingerprint',
@@ -1163,6 +1314,8 @@ begin
     TestRepeatedIncludeUnderNewDirectoryInvalidates);
   Test('a declared compiler-profile input invalidates the fingerprint',
     TestDeclaredCompilerInputInvalidatesFingerprint);
+  Test('another build of the compiler invalidates the fingerprint',
+    TestCompilerBuildChangeInvalidatesFingerprint);
   {$IFDEF UNIX}
   Test('a FIFO in a unit directory neither hangs nor defeats the cache',
     TestFifoInUnitDirectoryDoesNotHangCachedRun);

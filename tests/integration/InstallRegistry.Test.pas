@@ -16,7 +16,10 @@ uses
   Classes,
   SysUtils,
 
+  fpjson,
+  jsonparser,
   LWPT.Core,
+  LWPT.PackageFiles,
   LWPT.ProducerLease,
   LWPT.Registry.Consumer,
   LWPT.Registry.ConsumerStore,
@@ -134,6 +137,7 @@ type
     procedure TestLaggingMirrorLackingHistoryIsStale;
     procedure TestEarlierOriginAdvanceSurvivesLaterFailure;
     procedure TestConcurrentProcessesMergeSharedState;
+    procedure TestRegistryPreview;
     procedure TestOfflineRestoreSurvivesEvictionPressure;
     procedure TestInvalidStateBudgetFailsBeforeRequests;
     procedure TestRepairReportsDocumentStore;
@@ -1234,7 +1238,7 @@ procedure TInstallRegistry.TestWorkspaceMemberUsesRootRegistries;
 var
   Registry, Other: TSyntheticRegistry;
   Origin: TSyntheticContact;
-  CaseRoot: string;
+  CaseRoot, Proof, ModulePath: string;
 begin
   CaseRoot := NewCase('workspace');
   Registry := NewRegistry(IDENTITY, Origin);
@@ -1242,20 +1246,42 @@ begin
   try
     Registry.AddPackage('json', '1.0.0', RegistryPackageArchive('json', '1.0.0'), []);
     Window(Registry);
-    ForceDirectories(CaseRoot + '/project/packages/member/source');
-    WriteTextFile(CaseRoot + '/project/packages/member/lwpt.toml',
-      '[package]'#10 + 'name = "member"'#10 + 'version = "1.0.0"'#10
-      + 'units = ["source"]'#10 + '[dependencies]'#10
+    WriteMember(CaseRoot, '[dependencies]'#10
       + 'json = "registry:corp/json@^1.0.0"'#10);
     WriteProject(CaseRoot, Declaration('corp', Registry, Origin.BaseURL, []), '',
       '[workspaces]'#10 + 'include = ["packages/*"]'#10);
     ExpectSuccess('workspace member', Install(CaseRoot, ['install']));
     Expect<Boolean>(Pos('[package.json]', LockText(CaseRoot)) > 0).ToBe(True);
+    { An authored path still selects this member, including Windows case
+      variants. Exercise both the staged and the locked resolver. }
+    WriteProject(CaseRoot, Declaration('corp', Registry, Origin.BaseURL, []),
+      {$IFDEF MSWINDOWS}
+      'member = "./PACKAGES/MEMBER"'#10,
+      {$ELSE}
+      'member = "./packages/member"'#10,
+      {$ENDIF}
+      '[workspaces]'#10 + 'include = ["packages/*"]'#10);
+    ExpectSuccess('explicit member', Install(CaseRoot, ['install']));
+    ExpectSuccess('frozen explicit member', Install(CaseRoot, ['install', '--frozen']));
+    WriteMember(CaseRoot, '[dev-dependencies]'#10
+      + 'json = "registry:corp/json@^1.0.0"'#10);
+    ExpectSuccess('member tool', Install(CaseRoot, ['install']));
+    Expect<Boolean>(Pos('[package.json]', LockText(CaseRoot)) > 0).ToBe(True);
+    Proof := Registry.RecordHash('json', '1.0.0');
+    Expect<Boolean>(Pos(Proof, LockText(CaseRoot)) > 0).ToBe(True);
+    Expect<Boolean>(FileExists(CaseRoot + '/project/' + ARCHIVES_DIR
+      + '/' + REGISTRY_PROOFS_DIR + '/sha256/' + Copy(Proof, 8, 64) + '.toml'))
+      .ToBe(True);
+    ExpectSuccess('member tool frozen', Install(CaseRoot, ['install', '--frozen']));
+    ModulePath := CaseRoot + '/project/' + MODULES_DIR + '/json';
+    RecursiveDelete(ModulePath);
+    Expect<Boolean>(DirectoryExists(ModulePath)).ToBe(False);
+    ExpectSuccess('member tool offline', Install(CaseRoot, ['install', '--offline']));
+    Expect<Boolean>(FileExists(ModulePath + '/' + MANIFEST_FILE)).ToBe(True);
+    ExpectSuccess('member tool restored', Install(CaseRoot, ['install', '--frozen']));
     { A member alias with a different pin fails. }
-    WriteTextFile(CaseRoot + '/project/packages/member/lwpt.toml',
-      '[package]'#10 + 'name = "member"'#10 + 'version = "1.0.0"'#10
-      + 'units = ["source"]'#10 + Declaration('corp', Other, Origin.BaseURL, [])
-      + '[dependencies]'#10 + 'json = "registry:corp/json@^1.0.0"'#10);
+    WriteMember(CaseRoot, Declaration('corp', Other, Origin.BaseURL, [])
+      + '[dev-dependencies]'#10 + 'json = "registry:corp/json@^1.0.0"'#10);
     ExpectFailure(Install(CaseRoot, ['install']), 'different identity or pin');
   finally
     Origin.Free;
@@ -1275,17 +1301,27 @@ begin
   try
     Registry.AddPackage('json', '1.0.0', RegistryPackageArchive('json', '1.0.0'), []);
     Window(Registry);
+    { The explicit local override must not inherit membership by name. }
+    ForceDirectories(CaseRoot + '/project/packages/lib/source');
+    WriteTextFile(CaseRoot + '/project/packages/lib/' + MANIFEST_FILE,
+      '[package]'#10 + 'name = "lib"'#10 + 'version = "1.0.0"'#10);
     ForceDirectories(CaseRoot + '/project/vendor/lib/source');
-    WriteTextFile(CaseRoot + '/project/vendor/lib/lwpt.toml',
+    WriteTextFile(CaseRoot + '/project/vendor/lib/' + MANIFEST_FILE,
       '[package]'#10 + 'name = "lib"'#10 + 'version = "1.0.0"'#10
       + '[dependencies]'#10 + 'json = "registry:json"'#10);
     WriteProject(CaseRoot, Declaration('corp', Registry, Origin.BaseURL, []),
-      'lib = "./vendor/lib"'#10);
+      'lib = "./vendor/lib"'#10, '[workspaces]'#10 + 'include = ["packages/*"]'#10);
     ExpectFailure(Install(CaseRoot, ['install']),
       'registry dependencies may be declared only in the root manifest and '
       + 'workspace members');
     Expect<Boolean>(FileExists(CaseRoot + '/project/lwpt.lock')).ToBe(False);
     Expect<Boolean>(DirectoryExists(CaseRoot + '/project/.lwpt/modules/lib')).ToBe(False);
+    WriteTextFile(CaseRoot + '/project/vendor/lib/' + MANIFEST_FILE,
+      '[package]'#10 + 'name = "lib"'#10 + 'version = "1.0.0"'#10
+      + '[dev-dependencies]'#10 + 'json = "registry:private/json"'#10);
+    ExpectSuccess('private package tool', Install(CaseRoot, ['install']));
+    Expect<Integer>(Pos('[package.json]', LockText(CaseRoot))).ToBe(0);
+    ExpectSuccess('private tool frozen', Install(CaseRoot, ['install', '--frozen']));
   finally
     Origin.Free;
     Registry.Free;
@@ -1396,7 +1432,7 @@ end;
 procedure TInstallRegistry.WriteMember(const ACase, AContent: string);
 begin
   ForceDirectories(ACase + '/project/packages/member/source');
-  WriteTextFile(ACase + '/project/packages/member/lwpt.toml',
+  WriteTextFile(ACase + '/project/packages/member/' + MANIFEST_FILE,
     '[package]'#10 + 'name = "member"'#10 + 'version = "1.0.0"'#10
     + 'units = ["source"]'#10 + AContent);
 end;
@@ -1442,6 +1478,22 @@ begin
     ExpectFailure(Install(CaseRoot, ['install']),
       'records several origins pinned to the key of [registries.corp]');
     ExpectUnchanged(CaseRoot, Before);
+
+    { The explicit local source shadows a member with the same package
+      name. The unselected member cannot bind the oss alias to json. }
+    CaseRoot := NewCase('shadowed-workspace-bindings');
+    WriteMember(CaseRoot, '[dev-dependencies]'#10'json = "registry:oss/json"'#10);
+    WriteTextFile(CaseRoot + '/project/vendor/member/' + MANIFEST_FILE,
+      '[package]'#10'name = "member"'#10'version = "1.0.0"'#10);
+    WriteProject(CaseRoot,
+      Declaration('corp', First, FirstContact.BaseURL, [], False)
+      + Declaration('oss', Second, SecondContact.BaseURL, [], False),
+      'json = "registry:corp/json"'#10'util = "registry:oss/util"'#10
+      + 'member = "./vendor/member"'#10,
+      '[workspaces]'#10'include = ["packages/*"]'#10);
+    ExpectSuccess('external member baseline', Install(CaseRoot, ['install']));
+    ExpectSuccess('external member frozen', Install(CaseRoot, ['install', '--frozen']));
+    ExpectSuccess('external member offline', Install(CaseRoot, ['install', '--offline']));
   finally
     FirstContact.Free;
     SecondContact.Free;
@@ -2260,6 +2312,60 @@ begin
   end;
 end;
 
+procedure TInstallRegistry.TestRegistryPreview;
+var
+  Registry: TSyntheticRegistry;
+  Origin: TSyntheticContact;
+  CaseRoot, Lock, Before: string;
+  Entries: TByteArrays;
+  Requests: Integer;
+  Run: TLwptResult;
+  Doc: TJSONData;
+begin
+  CaseRoot := NewCase('package-preview');
+  Registry := NewRegistry(IDENTITY, Origin);
+  try
+    SetLength(Entries, 4);
+    Entries[0] := MakeRegularFileEntry('kit-1.0.0/' + MANIFEST_FILE,
+      BytesOf('[package]'#10'name = "kit"'#10'version = "1.0.0"'#10));
+    Entries[1] := MakeRegularFileEntry('kit-1.0.0/source/Kit.pas',
+      BytesOf('unit Kit; interface implementation end.'#10));
+    Entries[2] := MakeRegularFileEntry('kit-1.0.0/docs/note', BytesOf('omit'));
+    Entries[3] := MakeRegularFileEntry('kit-1.0.0/' + PackageIgnoreFile,
+      BytesOf('docs/**'#10));
+    Registry.AddPackage('kit', '1.0.0', Gzip(BuildTar(Entries)), []);
+    Registry.Publish(RegistryStamp(-7200), RegistryStamp(6 * DAY));
+    WriteProject(CaseRoot, Declaration('corp', Registry, Origin.BaseURL, []),
+      'kit = "registry:kit@^1"'#10);
+    ExpectSuccess('seed registry preview', Install(CaseRoot, ['install']));
+    Lock := LockText(CaseRoot);
+    Before := ProjectFingerprint(CaseRoot);
+    Requests := Origin.Requests;
+    Origin.Mode := scmFail;
+    Run := Install(CaseRoot, ['install', '--preview', 'kit', '--json']);
+    ExpectSuccess('registry preview', Run);
+    Expect<Integer>(Origin.Requests).ToBe(Requests);
+    Doc := GetJSON(Run.Stdout);
+    try
+      Expect<string>(Doc.GetPath('computedHash').AsString)
+        .ToBe(EntryField(Lock, 'kit', 'computedHash'));
+      Expect<string>(Doc.GetPath('archiveHash').AsString)
+        .ToBe(EntryField(Lock, 'kit', 'archiveHash'));
+      Expect<Integer>(Doc.GetPath('files').Count).ToBe(4);
+      Expect<string>(Doc.GetPath('files[1].path').AsString).ToBe('docs/note');
+      Expect<string>(Doc.GetPath('files[1].reason').AsString).ToBe('author-ignore');
+      Expect<Boolean>(Doc.GetPath('files[1].included').AsBoolean).ToBe(False);
+    finally
+      Doc.Free;
+    end;
+    Expect<string>(ProjectFingerprint(CaseRoot)).ToBe(Before);
+    ExpectSuccess('frozen registry selection', Install(CaseRoot, ['install', '--frozen']));
+  finally
+    Origin.Free;
+    Registry.Free;
+  end;
+end;
+
 procedure TInstallRegistry.TestOfflineRestoreSurvivesEvictionPressure;
 var
   Registry: TSyntheticRegistry;
@@ -2517,6 +2623,7 @@ begin
   Test('#345: two install processes merge one per-user state directory under '
     + 'the store lease, and neither evicts the other''s accepted documents',
     TestConcurrentProcessesMergeSharedState);
+  Test('preview verifies signed archives without contacting the origin', TestRegistryPreview);
   Test('#345: --offline restores locked proof documents from the store after '
     + 'eviction pressure', TestOfflineRestoreSurvivesEvictionPressure);
   Test('#345: an invalid document budget fails before any request',

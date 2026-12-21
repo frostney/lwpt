@@ -31,7 +31,9 @@ const
   LWPT_DIR      = '.' + PROGRAM_NAME;
   MODULES_DIR   = LWPT_DIR + '/modules';
   ARCHIVES_DIR  = LWPT_DIR + '/archives';
+  DEPENDENCY_ARCHIVE_SUFFIX = '.tar.gz';
   TMP_DIR       = LWPT_DIR + '/tmp';
+  PATCH_EDITS_DIR = LWPT_DIR + '/edits';
   INSTALL_LOCK  = LWPT_DIR + '/install.lock';
 
   GITIGNORE_LINE = LWPT_DIR + '/tmp/';
@@ -71,7 +73,11 @@ function  TestSeamValue(const AName: string): string;
 {$ENDIF}
 function  FPCExecutable: string;
 procedure AddEnvUnitPathParameters(AParameters: TStrings);
+{ Project-relative and home-relative paths in dependency declarations
+  and redirected toolkit storage share the same resolution rules. }
+function  ResolveStoragePath(const AProjectRoot, APath: string): string;
 function  NativePath(const APath: string): string;
+function  ProjectRelativePath(const AProjectRoot, APath: string): string;
 function  SanitisePathSegment(const AValue: string): string;
 procedure AppendRawBytes(var ADestination: string; const ABuffer;
   const ACount: Integer);
@@ -88,7 +94,6 @@ function  TomlInt(ANode: TTOMLNode; const AKey: string; ADefault: Int64): Int64;
 function  MatchPathGlob(const APath, APattern: string): Boolean;
 function  CanonicalPathGlob(const AGlob: string): string;
 procedure CanonicalizePathGlobs(var AGlobs: TStringArray);
-procedure ApplyIncludeExclude(const ARoot: string; const AIncludes, AExcludes: TStringArray);
 
 { Long-path-safe filesystem primitives (#347). Toolkit state nests 64-hex
   names (registry proofs, rollback copies of modules and proofs), so a deep
@@ -167,28 +172,60 @@ function  ListDirectoryEntries(const ADirectory, AMask: string;
 function  WindowsExtendedPath(const APath: string): UnicodeString;
 {$ENDIF}
 
+type
+  { A False result leaves an empty file for the caller's pruning pass.
+    Path checks and file opens still happen. File links always copy. }
+  TLWPTCopyContents = function(const ARelative: string): Boolean of object;
+
 function  CopyFileContent(const ASrc, ADst: string): Boolean;
 function  PathContains(const AParent, AChild: string): Boolean;
 { True when both paths resolve to the same filesystem object. }
 function  PathsReferToSameObject(const A, B: string): Boolean;
+function  HasMultipleFileLinks(const APath: string): Boolean;
+function  ResolvedDirectory(const ADirectory: string): string;
+{ Resolve the deepest existing directory without creating any missing
+  output parents. Preserve the final filename, which can be replaced. }
+function  ResolvedOutputPath(const APath, AContext: string): string;
 function  IsDirSymlinkOrJunction(const APath: string): Boolean;
-procedure CopyDirTree(const ASrc, ADst: string);
+procedure CopyDirTree(const ASrc, ADst: string;
+  const ACopyContents: TLWPTCopyContents = nil);
 const
   TmpPathDelimiter = '.';
   TmpPathExtension = '.tmp';
+  RollbackMarkerSuffix = '.rollback';
   { Prefix of old executable images retired by AtomicReplaceExecutable. }
   RetiredExecutablePrefix = '.' + PROGRAM_NAME + '-retired-';
 
 function  MakeTmpPath(const ATmpRoot, AHint: string): string;
+{ Recognize this process's staging files during observation, never for deletion. }
+function  IsOwnTempName(const AName: string): Boolean;
 function  MakeSiblingTmpPath(const APath, ATag: string): string;
 procedure WipeDir(const APath: string);
 function  AtomicMoveFile(const ASrc, ADst: string): Boolean;
+{ Like AtomicMoveFile, but compare the previous file immediately before
+  each replacement attempt, including the destination-side copy. }
+function  AtomicMoveFileIfUnchanged(const ASrc, ADst, APreviousHash: string;
+  out AChanged: Boolean; const ARequireAbsent: Boolean = False): Boolean;
+{$IFDEF UNIX}
+function  RenameExclusiveAt(AFrom: LongInt; AName: PChar; ATo: LongInt; ATarget: PChar): Boolean;
+{$ENDIF}
+{ Same-volume file or directory creation with no overwrite window. }
+function  AtomicCreatePath(const ASrc, ADst: string): Boolean;
+{ Replace a patch and check the bytes actually displaced by the rename.
+  Preserve a conflicting editor save even if it arrived during handoff. }
+function  ReplaceAuthoredPatch(const ASrc, ADst, AExpectedHash: string;
+  out AChanged: Boolean; const ARecovery: Boolean = False): Boolean;
 function  AtomicMoveDir(const ASrc, ADst: string): Boolean;
+{ For an authored file, journal the hash of the proposed publication.
+  Both live rollback and crash recovery preserve a later editor save. }
 function  AtomicRetainPath(const APath, ATmpRoot, AHint: string;
-  out ABackupPath: string): Boolean;
+  out ABackupPath: string; const APublishedHash: string = ''): Boolean;
 function  AtomicRestorePath(const ABackupPath, ADestination: string): Boolean;
 function  AtomicRemovePath(const APath: string): Boolean;
-function  AtomicRetainedDestination(const ABackupPath: string): string;
+{ Read the destination only after validating the marker and retained bytes.
+  Authored files also carry the digest of the intended publication. }
+function  AtomicRetainedDestination(const ABackupPath: string;
+  out AAuthored: Boolean): string;
 procedure AtomicDiscardRetainedPath(const ABackupPath: string);
 function  AtomicReplaceFile(const ASrc, ADst: string): Boolean;
 { AtomicReplaceFile for a published executable image that a running process
@@ -244,6 +281,13 @@ type
     TFileStream's share modes, except as OpenProtectedFileStream describes
     for shared reads. }
   TLWPTProtectedFileStream = class(THandleStream)
+  private
+    { Only regular files are eligible for payload omission. On Unix,
+      remember what the existing descriptor check established. }
+    {$IFDEF UNIX}
+    FRegular: Boolean;
+    {$ENDIF}
+    function RegularFile: Boolean;
   public
     destructor Destroy; override;
   end;
@@ -261,12 +305,31 @@ const
   delete access an atomic replacement holds: the write-through rename keeps
   its handle open while the new file is already visible, and ReplaceFileW
   refuses to replace a file that a reader holds without delete sharing.
-  Such a read also retries ERROR_SHARING_VIOLATION, and only that, for up
-  to PROTECTED_READ_SHARING_RETRY_MILLISECONDS before it fails. }
+  Such a read also retries ERROR_SHARING_VIOLATION and delete-pending
+  ERROR_ACCESS_DENIED (STATUS_DELETE_PENDING) for up to
+  PROTECTED_READ_SHARING_RETRY_MILLISECONDS before it fails. }
 function  OpenProtectedFileStream(const APath: string;
   const AMode: Word): TLWPTProtectedFileStream;
 { Replaces AStrings with the file's lines through OpenProtectedFileStream. }
 procedure LoadProtectedStrings(const AStrings: TStrings; const APath: string);
+{$IFDEF MSWINDOWS}
+const
+  StatusDeletePending = LongWord($C0000056);
+  StatusFileIsADirectory = LongWord($C00000BA);
+
+{ Returns the calling thread's latest NTSTATUS from ntdll.dll, or 0 when
+  unavailable. Call immediately after a failing Windows API call. }
+function  LastWindowsNtStatus: LongWord;
+{ Opens AWidePath for reading with read, write, and delete sharing, retrying
+  ERROR_SHARING_VIOLATION and delete-pending ERROR_ACCESS_DENIED up to
+  PROTECTED_READ_SHARING_RETRY_MILLISECONDS. AExtraFlags are ORed into
+  CreateFileW's dwFlagsAndAttributes (for example FILE_FLAG_OPEN_REPARSE_POINT).
+  On failure returns INVALID_HANDLE_VALUE with AErrorCode, ANtStatus, and
+  GetLastError set. }
+function  OpenSharedReadHandleStatus(const AWidePath: UnicodeString;
+  const APath: string; out AErrorCode, ANtStatus: LongWord;
+  const AExtraFlags: LongWord = 0): THandle;
+{$ENDIF}
 {$IFDEF UNIX}
 { FpOpen equivalent for lock and marker files. Returns -1, leaving errno set,
   when the open or the close-on-exec protection fails. }
@@ -375,9 +438,6 @@ const
     wire constant, not a program-name literal (ADR-0001). }
   TREE_DIGEST_ALGORITHM = 'sha256-tree2';
   TREE_DIGEST_PREFIX = TREE_DIGEST_ALGORITHM + ':';
-  { The flawed v3 digest, kept only to recover rollback files that a
-    pre-v4 binary wrote and to pin its own tests. }
-  LEGACY_TREE_DIGEST_PREFIX = 'sha256:';
   { Files are read in chunks of this size. The digest does not depend on
     it. }
   TREE_DIGEST_CHUNK_BYTES = 64 * 1024;
@@ -388,7 +448,7 @@ type
     listed. }
   TTreeEntryKind = (tekFile, tekFileLink, tekDirectoryLink, tekDanglingLink);
 
-{ Fold-order comparator shared by both tree digests: ASCII case-insensitive,
+{ Fold-order comparator for tree paths: ASCII case-insensitive,
   byte-wise, shorter first, ordinal tiebreak. }
 function  TreeHashPathCompare(AList: TStringList;
   AIndex1, AIndex2: Integer): Integer;
@@ -401,14 +461,13 @@ function  TreeContentDigest(AStream: TStream; out ASize: Int64): TSHA256Digest;
   EVerifyError for a missing directory, and for a path that is not
   well-formed UTF-8 (or, on Windows, well-formed UTF-16). }
 function  HashTree(const ADirectory: string): string;
-{ The v3 `sha256:` digest. Used only to validate rollback files written by a
-  pre-v4 binary, never for lock verification. }
-function  LegacyHashTree(const APathOrArchive: string): string;
 { True for `sha256-tree2:` followed by 64 lowercase hex digits. }
 function  IsTreeDigest(const AValue: string): Boolean;
 { Strict UTF-8: no overlong forms, no surrogates, nothing above U+10FFFF, no
   NUL. }
 function  IsWellFormedTreePath(const APath: RawByteString): Boolean;
+{ Width of a non-ASCII UTF-8 sequence, or zero for an invalid lead or sequence. }
+function  UTF8CharacterLength(const AValue: string; const AIndex: Integer): Integer;
 { Printable ASCII kept, every other byte as \xHH. }
 function  EscapeTreePath(const APath: RawByteString): string;
 { Strict UTF-16 to UTF-8: an unpaired surrogate fails, it is never replaced
@@ -427,23 +486,17 @@ procedure CollectTreeEntries(const ADirectory: string; AEntries: TStringList);
 function  FindTreeLink(const ADirectory: string): string;
 
 const
-  { Lockfile schema (ADR-0052). v3 is read only by `lwpt repair` to upgrade
-    it. }
+  { The only lock schema accepted by this CLI. }
   LOCKFILE_SCHEMA_VERSION = 4;
-  LOCKFILE_SCHEMA_V3 = 3;
+  LOCKFILE_RECOVERY_ADVICE = 'Restore a complete lock. Moving it aside and '
+    + 'running "' + PROGRAM_NAME + ' install" may select different versions.';
 
-{ The one message every lock reader raises for a schema-v3 lock. }
-function  LockfileSchemaV3Message: string;
-{ The shared lock version gate. Returns the schema version; raises
-  ELockfileError for anything but v4, except v3 when AAcceptSchemaV3. }
-function  CheckLockfileSchema(ARoot: TTOMLNode; const APath: string;
-  const AAcceptSchemaV3: Boolean): Integer;
-{ The gate for a lock on disk, run before a command changes anything. A
-  missing lock passes. }
-procedure RequireCurrentLockfileSchema(const APath: string);
-{ The schema version of the lock at APath: 0 when it is missing, -1 when it
-  cannot be parsed or has no integer version. Never raises for content. }
-function  ReadLockfileSchemaVersion(const APath: string): Integer;
+function  LockCommitAdvice(const ACfgFile: string): string;
+{ Read one supported lock document from disk or from a planned edit.
+  The caller owns the result. Missing package and registry tables are
+  empty. Present tables and their entries must be tables. }
+function  ReadLockfileDocument(const APath: string;
+  const ASnapshot: TStream = nil): TTOMLNode;
 
 { Appends every entry of the process environment to ATarget, safe to call
   from concurrent threads. The RTL's GetEnvironmentVariableCount lazily
@@ -476,6 +529,9 @@ implementation
 
 uses
   {$IFDEF UNIX}
+  {$IFDEF LINUX}
+  Syscall,
+  {$ENDIF}
   BaseUnix
   {$ENDIF}
   {$IFDEF MSWINDOWS}
@@ -580,6 +636,74 @@ begin
     end;
 end;
 
+function ExpandLocalPath(const APath: string): string;
+begin
+  if (Length(APath) >= 2) and (APath[1] = '~') and (APath[2] = '/') then
+    Result := IncludeTrailingPathDelimiter(SysUtils.GetEnvironmentVariable('HOME'))
+              + Copy(APath, 3, MaxInt)
+  else
+    Result := APath;
+end;
+
+function IsAbsoluteFilesystemPath(const APath: string): Boolean; inline;
+begin
+  Result := False;
+  if APath = '' then Exit;
+  if APath[1] in ['/', '\'] then Exit(True);
+  if (Length(APath) >= 3)
+     and (APath[2] = ':')
+     and (APath[3] in ['/', '\']) then
+    Exit(True);
+end;
+
+function ResolveStoragePath(const AProjectRoot, APath: string): string;
+var
+  Root : string;
+begin
+  if APath = '' then Exit('');
+  if (Length(APath) >= 2) and (APath[1] = '~') and (APath[2] = '/') then
+    Exit(ExpandFileName(ExpandLocalPath(APath)));
+  if IsAbsoluteFilesystemPath(APath) then
+    Exit(ExpandFileName(APath));
+
+  Root := AProjectRoot;
+  if Root = '' then Root := GetCurrentDir;
+  Result := ExpandFileName(IncludeTrailingPathDelimiter(Root) + APath);
+end;
+
+function ProjectRelativePath(const AProjectRoot, APath: string): string;
+var
+  Prefix: string;
+  {$IFDEF MSWINDOWS}
+  RootBytes, NameBytes: RawByteString;
+  {$ENDIF}
+begin
+  {$IFDEF UNIX}
+  Prefix := IncludeTrailingPathDelimiter(AProjectRoot);
+  { ExtractRelativePath can drop a prefix ending in a literal backslash on
+    Unix and compares directory names without case. Walk back only as far
+    as a sibling unit root needs and keep the actual filename bytes. }
+  Result := '';
+  while (Length(Prefix) > 1) and (Copy(APath, 1, Length(Prefix)) <> Prefix) do
+  begin
+    Delete(Prefix, Length(Prefix), 1);
+    SetLength(Prefix, LastDelimiter('/', Prefix));
+    Result := Result + '../';
+  end;
+  Result := Result + Copy(APath, Length(Prefix) + 1, MaxInt);
+  {$ELSE}
+  { Work on UTF-8 bytes so a trail byte in a native multi-byte name
+    can never be mistaken for a path separator by the RTL. }
+  RootBytes := UTF8Encode(UnicodeString(AProjectRoot));
+  NameBytes := UTF8Encode(UnicodeString(APath));
+  SetCodePage(RootBytes, DefaultSystemCodePage, False);
+  SetCodePage(NameBytes, DefaultSystemCodePage, False);
+  Prefix := IncludeTrailingPathDelimiter(RootBytes);
+  Result := string(UTF8Decode(CanonicalTreeHashPath(
+    ExtractRelativePath(Prefix, NameBytes), PathDelim)));
+  {$ENDIF}
+end;
+
 function NativePath(const APath: string): string;
 begin
   Result := APath;
@@ -679,101 +803,80 @@ begin
   else Result := ADefault;
 end;
 
-{ ===========================================================================
-  Lockfile schema gate (ADR-0052). Every reader of lwpt.lock goes through
-  CheckLockfileSchema, so v3 is refused with one message everywhere and only
-  `lwpt repair` accepts it, to upgrade it.
-  =========================================================================== }
-function LockfileSchemaV3Message: string;
+function LockCommitAdvice(const ACfgFile: string): string;
 begin
-  Result := '`' + LOCKFILE + '` is schema v3, whose tree hash cannot detect '
-    + 'a rearranged module tree (ADR-0052). Run `' + PROGRAM_NAME
-    + ' repair` to upgrade it to v4 without network access and without '
-    + 'changing dependency versions, then commit `' + LOCKFILE + '`. '
-    + 'Deleting `' + LOCKFILE + '` and running `' + PROGRAM_NAME
-    + ' install` also works, but needs network access and moves range '
-    + 'dependencies to their newest matching versions.';
+  Result := 'commit `' + LOCKFILE + '` and any changes to ' + ACfgFile
+    + ' and the variant generation it references';
 end;
 
-function CheckLockfileSchema(ARoot: TTOMLNode; const APath: string;
-  const AAcceptSchemaV3: Boolean): Integer;
-var VersionNode: TTOMLNode;
+procedure CheckLockfileSchema(ARoot: TTOMLNode; const APath: string);
+var
+  VersionNode: TTOMLNode;
+  Version: Int64;
 begin
   VersionNode := TomlGet(ARoot, 'version');
   if not TomlIsInt(VersionNode) then
     raise ELockfileError.CreateFmt(
-      'lockfile %s has no schema version. Delete and re-run `%s install`.',
-      [APath, PROGRAM_NAME]);
-  Result := StrToIntDef(VersionNode.ScalarText, -1);
-  if Result = LOCKFILE_SCHEMA_VERSION then Exit;
-  if Result = LOCKFILE_SCHEMA_V3 then
-  begin
-    if AAcceptSchemaV3 then Exit;
-    raise ELockfileError.Create(LockfileSchemaV3Message);
-  end;
-  if Result > LOCKFILE_SCHEMA_VERSION then
+      'lockfile %s has no integer schema version. %s requires v%d. '
+      + LOCKFILE_RECOVERY_ADVICE,
+      [APath, PROGRAM_NAME, LOCKFILE_SCHEMA_VERSION]);
+  Version := StrToInt64Def(VersionNode.ScalarText, -1);
+  if Version <> LOCKFILE_SCHEMA_VERSION then
     raise ELockfileError.CreateFmt(
-      'lockfile %s is schema v%d; this %s reads up to v%d. Use a %s release '
-      + 'that reads schema v%d.', [APath, Result, PROGRAM_NAME,
-      LOCKFILE_SCHEMA_VERSION, PROGRAM_NAME, Result]);
-  raise ELockfileError.CreateFmt(
-    'lockfile %s is schema v%d; this %s expects v%d. '
-    + 'Delete %s and run `%s install` to regenerate.',
-    [APath, Result, PROGRAM_NAME, LOCKFILE_SCHEMA_VERSION, APath,
-     PROGRAM_NAME]);
+      'lockfile %s is schema v%s. This %s requires v%d. '
+      + LOCKFILE_RECOVERY_ADVICE,
+      [APath, VersionNode.ScalarText, PROGRAM_NAME, LOCKFILE_SCHEMA_VERSION]);
 end;
 
-function ParseLockfileDocument(const APath: string): TTOMLNode;
-var Lines: TStringList; Parser: TTOMLParser;
+function ReadLockfileDocument(const APath: string;
+  const ASnapshot: TStream): TTOMLNode;
+var
+  Lines: TStringList;
+  Parser: TTOMLParser;
+
+  procedure CheckTables(ARoot: TTOMLNode; const AName: string);
+  var
+    Tables: TTOMLNode;
+    Pair: TTOMLNodeMap.TKeyValuePair;
+  begin
+    Tables := TomlGet(ARoot, AName);
+    if Tables = nil then Exit;
+    if not TomlIsTable(Tables) then
+      raise ELockfileError.CreateFmt('lockfile %s expects a table for "%s". '
+        + LOCKFILE_RECOVERY_ADVICE, [APath, AName]);
+    for Pair in Tables.Children do
+      if not TomlIsTable(Pair.Value) then
+        raise ELockfileError.CreateFmt('lockfile %s expects a table for %s "%s". '
+          + LOCKFILE_RECOVERY_ADVICE, [APath, AName, Pair.Key]);
+  end;
+
 begin
   Lines := TStringList.Create;
   Parser := TTOMLParser.Create;
   try
-    LoadProtectedStrings(Lines, APath);
+    if ASnapshot = nil then
+      LoadProtectedStrings(Lines, APath)
+    else
+      Lines.LoadFromStream(ASnapshot);
     try
       Result := Parser.ParseDocument(Lines.Text);
     except
       on E: ETOMLParseError do
         raise ELockfileError.CreateFmt(
-          'lockfile %s is corrupt: %s. Delete it and run `%s install` '
-          + 'to regenerate from the manifest.', [APath, E.Message,
-          PROGRAM_NAME]);
+          'lockfile %s is corrupt: %s' + LineEnding + LOCKFILE_RECOVERY_ADVICE,
+          [APath, E.Message]);
     end;
   finally
     Parser.Free;
     Lines.Free;
   end;
-end;
-
-procedure RequireCurrentLockfileSchema(const APath: string);
-var Root: TTOMLNode;
-begin
-  if not LongPathFileExists(APath) then Exit;
-  Root := ParseLockfileDocument(APath);
   try
-    CheckLockfileSchema(Root, APath, False);
-  finally
-    Root.Free;
-  end;
-end;
-
-function ReadLockfileSchemaVersion(const APath: string): Integer;
-var Root, VersionNode: TTOMLNode;
-begin
-  if not LongPathFileExists(APath) then Exit(0);
-  try
-    Root := ParseLockfileDocument(APath);
+    CheckLockfileSchema(Result, APath);
+    CheckTables(Result, 'package');
+    CheckTables(Result, 'registry');
   except
-    on E: ELockfileError do Exit(-1);
-  end;
-  try
-    VersionNode := TomlGet(Root, 'version');
-    if TomlIsInt(VersionNode) then
-      Result := StrToIntDef(VersionNode.ScalarText, -1)
-    else
-      Result := -1;
-  finally
-    Root.Free;
+    Result.Free;
+    raise;
   end;
 end;
 
@@ -884,62 +987,8 @@ begin
   end;
 end;
 
-{ Apply [dependencies].<name>.include / .exclude globs against the
-  freshly-extracted modules tree under ARoot. Files outside the
-  include set OR inside the exclude set are deleted; empty dirs are
-  reaped after the file pass. ARoot itself is never deleted. }
-function PathMatchesAny(const ARelPath: string;
-  const AGlobs: TStringArray): Boolean;
-var i: Integer;
-begin
-  for i := 0 to High(AGlobs) do
-    if MatchPathGlob(ARelPath, AGlobs[i]) then Exit(True);
-  Result := False;
-end;
-
-procedure ApplyIncludeExclude(const ARoot: string;
-  const AIncludes, AExcludes: TStringArray);
-
-  function ShouldKeep(const ARelPath: string): Boolean;
-  begin
-    Result := True;
-    if (Length(AIncludes) > 0) and not PathMatchesAny(ARelPath, AIncludes) then
-      Exit(False);
-    if PathMatchesAny(ARelPath, AExcludes) then
-      Exit(False);
-  end;
-
-  function WalkAndPrune(const ADir, ARelDir: string): Integer;
-  var Entries: TLWPTDirectoryEntries; i: Integer; Base, RelPath, Full: string;
-  begin
-    Result := 0;
-    Base := IncludeTrailingPathDelimiter(ADir);
-    Entries := ListDirectoryEntries(ADir, '*', faAnyFile);
-    for i := 0 to High(Entries) do
-    begin
-      if ARelDir = '' then RelPath := Entries[i].Name
-      else RelPath := ARelDir + '/' + Entries[i].Name;
-      Full := Base + Entries[i].Name;
-      if (Entries[i].Attr and faDirectory) <> 0 then
-      begin
-        if WalkAndPrune(Full, RelPath) = 0 then
-          LongPathRemoveDir(Full)
-        else
-          Inc(Result);
-      end
-      else if ShouldKeep(RelPath) then
-        Inc(Result)
-      else
-        LongPathDeleteFile(Full);
-    end;
-  end;
-
-begin
-  if (Length(AIncludes) = 0) and (Length(AExcludes) = 0) then Exit;
-  WalkAndPrune(ARoot, '');
-end;
-
-function CopyFileContent(const ASrc, ADst: string): Boolean;
+function CopyFileData(const ASrc, ADst, ARelative: string;
+  const ACopyContents: TLWPTCopyContents): Boolean;
 var SrcS, DstS: TLWPTProtectedFileStream;
 begin
   Result := False;
@@ -949,7 +998,9 @@ begin
     try
       DstS := OpenProtectedFileStream(ADst, fmCreate);
       try
-        if SrcS.Size > 0 then DstS.CopyFrom(SrcS, SrcS.Size);
+        if (not Assigned(ACopyContents) or not SrcS.RegularFile
+          or ACopyContents(ARelative)) and (SrcS.Size > 0) then
+          DstS.CopyFrom(SrcS, SrcS.Size);
       finally
         DstS.Free;
       end;
@@ -958,8 +1009,16 @@ begin
     end;
     Result := True;
   except
-    Result := False;
+    { Keep the filter's actionable diagnostic, including the escaped
+      spelling of a selected name that is not valid UTF-8. }
+    on E: EExtractError do raise;
+    else Result := False;
   end;
+end;
+
+function CopyFileContent(const ASrc, ADst: string): Boolean;
+begin
+  Result := CopyFileData(ASrc, ADst, '', nil);
 end;
 
 { True when AChild sits inside (or is) the directory AParent. Both
@@ -996,18 +1055,17 @@ begin
 end;
 {$ENDIF}
 {$IFDEF MSWINDOWS}
+function OpenPath(const APath: string): THandle;
+begin
+  { zero access: metadata only. FILE_FLAG_BACKUP_SEMANTICS is
+    required to open a directory handle; reparse points are
+    followed so the identity is the final target's. }
+  Result := Windows.CreateFileW(PWideChar(WindowsExtendedPath(APath)), 0,
+    FILE_SHARE_READ or FILE_SHARE_WRITE or FILE_SHARE_DELETE, nil,
+    OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, 0);
+end;
+
 function PathsReferToSameObject(const A, B: string): Boolean;
-
-  function OpenPath(const APath: string): THandle;
-  begin
-    { zero access: metadata only. FILE_FLAG_BACKUP_SEMANTICS is
-      required to open a directory handle; reparse points are
-      followed so the identity is the final target's. }
-    Result := Windows.CreateFileW(PWideChar(WindowsExtendedPath(APath)), 0,
-      FILE_SHARE_READ or FILE_SHARE_WRITE or FILE_SHARE_DELETE, nil,
-      OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, 0);
-  end;
-
 var
   HA, HB: THandle;
   IA, IB: TByHandleFileInformation;
@@ -1029,6 +1087,33 @@ begin
     end;
   finally
     Windows.CloseHandle(HA);
+  end;
+end;
+{$ENDIF}
+
+{ A different spelling can edit the same inode without any symbolic
+  link along either path. Directory link counts include subdirectories. }
+function HasMultipleFileLinks(const APath: string): Boolean;
+{$IFDEF UNIX}
+var
+  Info: BaseUnix.Stat;
+begin
+  Result := (FpStat(APath, Info) = 0) and fpS_ISREG(Info.st_mode)
+    and (Info.st_nlink > 1);
+end;
+{$ELSE}
+var
+  Handle: THandle;
+  Info: TByHandleFileInformation;
+begin
+  Handle := OpenPath(APath);
+  if Handle = INVALID_HANDLE_VALUE then Exit(False);
+  try
+    Result := Windows.GetFileInformationByHandle(Handle, Info)
+      and (Info.dwFileAttributes and FILE_ATTRIBUTE_DIRECTORY = 0)
+      and (Info.nNumberOfLinks > 1);
+  finally
+    Windows.CloseHandle(Handle);
   end;
 end;
 {$ENDIF}
@@ -1058,10 +1143,15 @@ end;
   the destination's existing ancestors are additionally compared
   against the source by physical directory identity. Copying FROM an
   aliased root into a disjoint destination stays legal. }
-procedure CopyDirTree(const ASrc, ADst: string);
+procedure CopyDirTree(const ASrc, ADst: string;
+  const ACopyContents: TLWPTCopyContents = nil);
 
-  procedure CopyRec(const ASrcDir, ADstDir: string);
-  var Entries: TLWPTDirectoryEntries; i: Integer; S, D, Name: string;
+  procedure CopyRec(const ASrcDir, ADstDir, ARelative: string);
+  var
+    Entries: TLWPTDirectoryEntries;
+    i: Integer;
+    S, D, Name, Relative: string;
+    Copied: Boolean;
   begin
     S := IncludeTrailingPathDelimiter(ASrcDir);
     D := IncludeTrailingPathDelimiter(ADstDir);
@@ -1079,10 +1169,20 @@ procedure CopyDirTree(const ASrc, ADst: string);
             'failed to copy "%s" to "%s"', [S + Name, D + Name]);
       end
       else if (Entries[i].Attr and faDirectory) <> 0 then
-        CopyRec(S + Name, D + Name)
-      else if not CopyFileContent(S + Name, D + Name) then
-        raise EExtractError.CreateFmt(
-          'failed to copy "%s" to "%s"', [S + Name, D + Name]);
+      begin
+        if Assigned(ACopyContents) then Relative := ARelative + Name + '/'
+        else Relative := '';
+        CopyRec(S + Name, D + Name, Relative);
+      end
+      else
+      begin
+        if Assigned(ACopyContents) then
+          Copied := CopyFileData(S + Name, D + Name, ARelative + Name, ACopyContents)
+        else Copied := CopyFileContent(S + Name, D + Name);
+        if not Copied then
+          raise EExtractError.CreateFmt(
+            'failed to copy "%s" to "%s"', [S + Name, D + Name]);
+      end;
     end;
   end;
 
@@ -1110,7 +1210,60 @@ begin
     if Parent = Anc then Break;
     Anc := Parent;
   end;
-  CopyRec(ASrc, ADst);
+  CopyRec(ASrc, ADst, '');
+end;
+
+{$IFDEF MSWINDOWS}
+function DirectoryFinalPathW(AHandle: THandle; ABuffer: PWideChar;
+  ALength, AFlags: LongWord): LongWord; stdcall;
+  external 'kernel32' name 'GetFinalPathNameByHandleW';
+{$ENDIF}
+
+{ ADirectory with every link along it resolved, or '' when it cannot be
+  resolved (it does not exist, or the platform call fails). }
+function ResolvedDirectory(const ADirectory: string): string;
+{$IFDEF UNIX}
+begin
+  Result := ResolvedRealPath(ADirectory);
+end;
+{$ENDIF}
+{$IFDEF MSWINDOWS}
+var
+  Handle: THandle;
+  Buffer: array[0..32767] of WideChar;
+  Count: LongWord;
+begin
+  Result := '';
+  Handle := OpenPath(ADirectory);
+  if Handle = INVALID_HANDLE_VALUE then Exit;
+  try
+    Count := DirectoryFinalPathW(Handle, @Buffer[0],
+      Length(Buffer), 0);
+    if (Count > 0) and (Count < Length(Buffer)) then
+      SetString(Result, PWideChar(@Buffer[0]), Count);
+  finally
+    FileClose(Handle);
+  end;
+end;
+{$ENDIF}
+
+function ResolvedOutputPath(const APath, AContext: string): string;
+var
+  Current, Suffix, Parent: string;
+begin
+  Current := APath;
+  Suffix := '';
+  while not LongPathDirectoryExists(Current) do
+  begin
+    Parent := ExtractFileDir(Current);
+    if (Parent = '') or (Parent = Current) then Break;
+    Suffix := PathDelim + ExtractFileName(Current) + Suffix;
+    Current := Parent;
+  end;
+  Result := ResolvedDirectory(Current);
+  if Result = '' then
+    raise ELWPTError.CreateFmt('%s cannot resolve directory "%s"', [AContext, Current]);
+  Result := ExcludeTrailingPathDelimiter(Result) + Suffix;
 end;
 
 function ProcessIdStr: string;
@@ -1663,6 +1816,19 @@ begin
     and (not LongPathDirectoryExists(Result));
 end;
 
+function IsOwnTempName(const AName: string): Boolean;
+var
+  Stamp: string;
+begin
+  Result := False;
+  if Copy(AName, Length(AName) - Length(TmpPathExtension) + 1, MaxInt)
+    <> TmpPathExtension then Exit;
+  Stamp := EncodeBase36(TmpPathStartedAt);
+  Result := (Pos(TmpPathDelimiter + ProcessIdStr + TmpPathDelimiter + Stamp
+    + TmpPathDelimiter, AName) > 0) or (Pos('.r-' + ProcessIdStr + '-' + Stamp
+    + '-', AName) = 1);
+end;
+
 function MakeSiblingTmpPath(const APath, ATag: string): string;
 var
   Dir: string;
@@ -1899,10 +2065,97 @@ begin
     raise EExtractError.CreateFmt('failed to remove directory "%s"', [APath]);
 end;
 
+const
+  FileDigestPrefix = 'file:';
+  DigestHexLength = 64;
+
+function SnapshotPathHash(const APath: string): string; forward;
+
+{$IFDEF UNIX}
+const
+  CurrentDirectoryFD = {$IFDEF DARWIN}-2{$ELSE}-100{$ENDIF};  { AT_FDCWD }
+  ExchangeFlag = 2;  { RENAME_SWAP on macOS, RENAME_EXCHANGE on Linux }
+  { The destination must be absent at the instant of the rename. }
+  {$IFDEF DARWIN}
+  NoReplaceFlag = $00000004;  { RENAME_EXCL }
+
+function RenameWithFlags(AFrom: cint; AName: PChar; ATo: cint; ATarget: PChar;
+  AFlags: cuint): cint; cdecl; external 'c' name 'renameatx_np';
+  {$ELSE}
+  NoReplaceFlag = 1;  { RENAME_NOREPLACE }
+
+  {$IF defined(LINUX) and (defined(CPUAARCH64) or defined(CPUX86_64))}
+{ The arm64 cross sysroot predates the libc wrapper for renameat2. The
+  FPC 3.2.2 Linux x86-64 syscall unit also predates its syscall constant. }
+function RenameWithFlags(AFrom: cint; AName: PChar; ATo: cint; ATarget: PChar;
+  AFlags: cuint): cint;
+const
+  {$IF declared(syscall_nr_renameat2)}
+  RenameNumber = syscall_nr_renameat2;
+  {$ELSE}
+  RenameNumber = 316;  { Linux x86-64 }
+  {$ENDIF}
+begin
+  Result := Do_SysCall(RenameNumber, AFrom, TSysParam(AName), ATo,
+    TSysParam(ATarget), AFlags);
+end;
+  {$ELSE}
+function RenameWithFlags(AFrom: cint; AName: PChar; ATo: cint; ATarget: PChar;
+  AFlags: cuint): cint; cdecl; external 'c' name 'renameat2';
+  {$ENDIF}
+  {$ENDIF}
+
+function RenameExclusiveAt(AFrom: LongInt; AName: PChar; ATo: LongInt; ATarget: PChar): Boolean;
+begin
+  Result := RenameWithFlags(AFrom, AName, ATo, ATarget, NoReplaceFlag) = 0;
+end;
+{$ENDIF}
+
+function AtomicCreatePath(const ASrc, ADst: string): Boolean;
+begin
+  {$IFDEF UNIX}
+  Result := RenameExclusiveAt(CurrentDirectoryFD, PChar(ASrc), CurrentDirectoryFD, PChar(ADst));
+  {$ENDIF}
+  {$IFDEF MSWINDOWS}
+  Result := Windows.MoveFileExW(PWideChar(WindowsExtendedPath(ASrc)),
+    PWideChar(WindowsExtendedPath(ADst)), MOVEFILE_WRITE_THROUGH_LWPT);
+  {$ENDIF}
+end;
+
 function AtomicMoveFile(const ASrc, ADst: string): Boolean;
+var Changed: Boolean;
+begin
+  Result := AtomicMoveFileIfUnchanged(ASrc, ADst, '', Changed);
+end;
+
+function AtomicMoveFileIfUnchanged(const ASrc, ADst, APreviousHash: string;
+  out AChanged: Boolean; const ARequireAbsent: Boolean): Boolean;
 var
   DstDir, StagedCopy: string;
+
+  function PreviousStillCurrent: Boolean;
+  begin
+    if ARequireAbsent then
+      AChanged := SnapshotPathHash(ADst) <> 'absent'
+    else
+      AChanged := (APreviousHash <> '') and
+        (SnapshotPathHash(ADst) <> FileDigestPrefix + APreviousHash);
+    Result := not AChanged;
+  end;
+
+  function Publish(const ASource: string): Boolean;
+  begin
+    if not ARequireAbsent then Exit(AtomicReplaceFile(ASource, ADst));
+    {$IFDEF INSTALL_TESTING}
+    if TestSeamValue('SAVE_BEFORE_PATCH_CREATE') = '1' then
+      AtomicWriteBytes(ADst, DstDir, TBytes.Create(65));
+    {$ENDIF}
+    Result := AtomicCreatePath(ASource, ADst);
+    if not Result then AChanged := PathExists(ADst);
+  end;
+
 begin
+  AChanged := False;
   if not LongPathFileExists(ASrc) then Exit(False);
   DstDir := ExtractFileDir(ADst);
   if DstDir <> '' then LongPathForceDirectories(DstDir);
@@ -1910,17 +2163,30 @@ begin
     old destination aside first, it creates no reader-visible gap on Unix; on
     Windows ReplaceFileW can leave the path briefly absent (see
     ReplaceFileInOneOperation). }
-  if AtomicReplaceFile(ASrc, ADst) then Exit(True);
+  if not PreviousStillCurrent then Exit(False);
+  if Publish(ASrc) then
+  begin
+    {$IFDEF INSTALL_TESTING}
+    if (APreviousHash <> '') and (ExtractFileName(ADst) = MANIFEST_FILE)
+       and not LongPathFileExists(ASrc + RollbackMarkerSuffix)
+       and (TestSeamValue('FAIL_REPLACE_CLEANUP') = '1') then
+      raise EExtractError.Create('injected failure cleaning up a completed replacement');
+    {$ENDIF}
+    Exit(True);
+  end;
 
+  if AChanged then Exit(False);
   { EXDEV (or its Windows equivalent): copy to a unique sibling on the
     destination filesystem, then perform the same one-operation replacement.
-    A crash can leave only the unaddressed sibling; readers keep seeing either
-    the complete old destination or the complete new one. }
+    A crash can leave the sibling or source behind. Readers never see a
+    partial copy at the destination, but on Windows the path can briefly
+    disappear during replacement. }
   StagedCopy := MakeSiblingTmpPath(ADst, 'copy');
   Result := False;
   try
     if not CopyFileContent(ASrc, StagedCopy) then Exit;
-    if not AtomicReplaceFile(StagedCopy, ADst) then Exit;
+    if not PreviousStillCurrent then Exit;
+    if not Publish(StagedCopy) then Exit;
     { Publication is already complete. A failed source cleanup is recoverable
       residue, not a failed move that should trigger rollback of the new path. }
     LongPathDeleteFile(ASrc);
@@ -1999,25 +2265,9 @@ begin
   else if LongPathDirectoryExists(APath) then
     Result := 'tree:' + HashTree(APath)
   else if LongPathFileExists(APath) then
-    Result := 'file:' + SHA256File(APath)
+    Result := FileDigestPrefix + SHA256File(APath)
   else
     Result := 'absent';
-end;
-
-{ True when APath still holds the snapshot AExpected describes. A sidecar
-  that a pre-v4 binary wrote records `tree:sha256:<hex>`; it is validated
-  with the legacy digest, so a transaction interrupted before an upgrade can
-  still be recovered after it (ADR-0052). This is the legacy digest's only
-  use outside its pinned tests. }
-function SnapshotMatches(const APath, AExpected: string): Boolean;
-const LEGACY_TREE_SNAPSHOT = 'tree:' + LEGACY_TREE_DIGEST_PREFIX;
-begin
-  if Copy(AExpected, 1, Length(LEGACY_TREE_SNAPSHOT)) = LEGACY_TREE_SNAPSHOT then
-    Result := (not IsDirSymlinkOrJunction(APath))
-      and LongPathDirectoryExists(APath)
-      and ('tree:' + LegacyHashTree(APath) = AExpected)
-  else
-    Result := SnapshotPathHash(APath) = AExpected;
 end;
 
 { Copy the current transaction target below the caller-owned rollback root.
@@ -2025,7 +2275,7 @@ end;
   sidecar records both the destination and validated content identity, so an
   interrupted transaction can be recovered before tmp cleanup. }
 function AtomicRetainPath(const APath, ATmpRoot, AHint: string;
-  out ABackupPath: string): Boolean;
+  out ABackupPath: string; const APublishedHash: string): Boolean;
 var Meta: TStringList; Expected, Actual: string;
 begin
   ABackupPath := MakeTmpPath(ATmpRoot, 'rollback-' + AHint);
@@ -2055,14 +2305,15 @@ begin
     try
       Meta.Add(APath);
       Meta.Add(Expected);
-      AtomicWriteText(ABackupPath + '.rollback', ATmpRoot, Meta);
+      if APublishedHash <> '' then Meta.Add(FileDigestPrefix + APublishedHash);
+      AtomicWriteText(ABackupPath + RollbackMarkerSuffix, ATmpRoot, Meta);
     finally
       Meta.Free;
     end;
     Result := True;
   except
     AtomicRemovePath(ABackupPath);
-    AtomicRemovePath(ABackupPath + '.rollback');
+    AtomicRemovePath(ABackupPath + RollbackMarkerSuffix);
     raise;
   end;
 end;
@@ -2078,11 +2329,144 @@ begin
   end;
 end;
 
-{ Restore a retained path after validating its sidecar and saved bytes. An
-  `absent` sidecar means the destination did not exist before the transaction,
-  so rollback consists only of removing the replacement. }
+function IsPrefixedDigest(const AValue, APrefix: string): Boolean;
+var i: Integer;
+begin
+  Result := (Length(AValue) = Length(APrefix) + DigestHexLength)
+    and (Copy(AValue, 1, Length(APrefix)) = APrefix);
+  if not Result then Exit;
+  for i := Length(APrefix) + 1 to Length(AValue) do
+    if not (AValue[i] in ['0'..'9', 'a'..'f']) then Exit(False);
+end;
+
+{ Claim the candidate before checking its bytes. If an editor saved
+  between the journal check and the rename, return that exact object
+  without replacing anything that arrived afterwards. }
+function RemovePublishedFile(const APath, APublished: string): Boolean;
+var
+  Held: string;
+  Unchanged: Boolean;
+begin
+  Held := MakeSiblingTmpPath(APath, 'rollback');
+  {$IFDEF INSTALL_TESTING}
+  if TestSeamValue('SAVE_BEFORE_PATCH_ROLLBACK') = '1' then
+    AtomicWriteBytes(APath, ExtractFileDir(APath), TBytes.Create(66));
+  {$ENDIF}
+  if not AtomicCreatePath(APath, Held) then Exit(not PathExists(APath));
+  Result := False;
+  Unchanged := False;
+  try
+    Unchanged := SnapshotPathHash(Held) = APublished;
+    {$IFDEF INSTALL_TESTING}
+    if TestSeamValue('FAIL_PATCH_ROLLBACK_DELETE') = '1' then Exit;
+    {$ENDIF}
+    if Unchanged then Result := LongPathDeleteFile(Held);
+  finally
+    if not Result then
+    begin
+      if AtomicCreatePath(Held, APath) then
+        { Restoring an editor save is success. Restoring a file we
+          could not delete must keep the journal available for repair. }
+        Result := not Unchanged
+      else WriteLn(StdErr, 'warning: concurrent edit retained at ', Held);
+    end;
+  end;
+end;
+
+function ReplaceAuthoredPatch(const ASrc, ADst, AExpectedHash: string;
+  out AChanged: Boolean; const ARecovery: Boolean): Boolean;
+var
+  Stage, Displaced, Expected, Published: string;
+  Exchanged: Boolean;
+begin
+  Result := False;
+  Expected := FileDigestPrefix + AExpectedHash;
+  AChanged := SnapshotPathHash(ADst) <> Expected;
+  if AChanged then Exit;
+  Stage := MakeSiblingTmpPath(ADst, 'incoming');
+  Displaced := MakeSiblingTmpPath(ADst, 'saved');
+  if not CopyFileContent(ASrc, Stage) then Exit;
+  Exchanged := False;
+  try
+    Published := SnapshotPathHash(Stage);
+    if (Published <> SnapshotPathHash(ASrc)) or (Published = 'absent') then Exit;
+    {$IFDEF INSTALL_TESTING}
+    if (not ARecovery and (TestSeamValue('SAVE_DURING_PATCH') = 'replace'))
+       or (ARecovery and (TestSeamValue('SAVE_DURING_PATCH') = 'rollback')) then
+      AtomicWriteBytes(ADst, ExtractFileDir(ADst), TBytes.Create(68));
+    {$ENDIF}
+    {$IFDEF UNIX}
+    { The swapped-out path now contains the exact object we displaced. }
+    Displaced := Stage;
+    Exchanged := RenameWithFlags(CurrentDirectoryFD, PChar(Stage),
+      CurrentDirectoryFD, PChar(ADst), ExchangeFlag) = 0;
+    {$ENDIF}
+    {$IFDEF MSWINDOWS}
+    Exchanged := LWPTReplaceFileW(PWideChar(WindowsExtendedPath(ADst)),
+      PWideChar(WindowsExtendedPath(Stage)), PWideChar(WindowsExtendedPath(Displaced)),
+      0, nil, nil);
+    if not Exchanged and PathExists(Displaced) then
+      if not AtomicCreatePath(Displaced, ADst) then
+        WriteLn(StdErr, 'warning: retained displaced file at ', Displaced);
+    {$ENDIF}
+    if not Exchanged then Exit;
+    if SnapshotPathHash(Displaced) = Expected then
+    begin
+      if not LongPathDeleteFile(Displaced) then
+        WriteLn(StdErr, 'warning: previous patch retained at ', Displaced);
+      Exit(True);
+    end;
+    AChanged := True;
+    { A second editor may already own the destination. Restore the
+      displaced version exclusively or leave BOTH versions recoverable. }
+    if not RemovePublishedFile(ADst, Published) or not AtomicCreatePath(Displaced, ADst) then
+      WriteLn(StdErr, 'warning: concurrent edit retained at ', Displaced);
+  finally
+    if not Exchanged and LongPathFileExists(Stage) then LongPathDeleteFile(Stage);
+  end;
+end;
+
+function ReadRetainedPath(const ABackupPath: string;
+  out ADestination, AExpected, APublished: string): Boolean;
+var Meta: TStringList;
+begin
+  Result := False;
+  if (ABackupPath = '') or not LongPathFileExists(ABackupPath + RollbackMarkerSuffix) then Exit;
+  Meta := TStringList.Create;
+  try
+    LoadProtectedStrings(Meta, ABackupPath + RollbackMarkerSuffix);
+    if (Meta.Count < 2) or (Meta.Count > 3) or (Meta[0] = '') then Exit;
+    ADestination := Meta[0];
+    AExpected := Meta[1];
+    APublished := '';
+    if Meta.Count = 3 then
+    begin
+      APublished := Meta[2];
+      if not IsPrefixedDigest(APublished, FileDigestPrefix)
+        or ((AExpected <> 'absent') and
+          not IsPrefixedDigest(AExpected, FileDigestPrefix)) then Exit;
+    end;
+    Result := SnapshotPathHash(ABackupPath) = AExpected;
+  finally
+    Meta.Free;
+  end;
+end;
+
+function AtomicRetainedDestination(const ABackupPath: string;
+  out AAuthored: Boolean): string;
+var Expected, Published: string;
+begin
+  if not ReadRetainedPath(ABackupPath, Result, Expected, Published) then
+    Result := '';
+  AAuthored := (Result <> '') and (Published <> '');
+end;
+
+{ Recheck even after transaction preflight. Live rollback also uses this
+  path directly. An absent snapshot removes only the new publication. }
 function AtomicRestorePath(const ABackupPath, ADestination: string): Boolean;
-var Meta: TStringList; Expected: string;
+var
+  Destination, Expected, Published: string;
+  Changed: Boolean;
 begin
   {$IFDEF INSTALL_TESTING}
   if SameText(TestSeamValue('THROW_RESTORE_FOR'),
@@ -2091,55 +2475,57 @@ begin
       'injected restore exception for "%s"', [ADestination]);
   {$ENDIF}
   Result := False;
-  if not LongPathFileExists(ABackupPath + '.rollback') then Exit;
-  Meta := TStringList.Create;
-  try
-    LoadProtectedStrings(Meta, ABackupPath + '.rollback');
-    if Meta.Count < 2 then Exit;
-    if Meta[0] <> ADestination then Exit;
-    Expected := Meta[1];
-  finally
-    Meta.Free;
+  if not ReadRetainedPath(ABackupPath, Destination, Expected, Published)
+    or (Destination <> ADestination) then Exit;
+  if Published <> '' then
+  begin
+    { A partial transaction may never have published, or another
+      writer may have saved or deleted the file since publication. }
+    if SnapshotPathHash(ADestination) <> Published then
+    begin
+      AtomicDiscardRetainedPath(ABackupPath);
+      Exit(True);
+    end;
+    if Expected = 'absent' then
+    begin
+      { Only remove the file we published. Never recursively remove a
+        directory if another writer changes the path during recovery. }
+      Result := RemovePublishedFile(ADestination, Published);
+      if Result then AtomicDiscardRetainedPath(ABackupPath);
+      Exit;
+    end;
+    if SameText(ExtractFileName(ADestination), MANIFEST_FILE) then
+    begin
+      if not AtomicMoveFileIfUnchanged(ABackupPath, ADestination,
+        Copy(Published, Length(FileDigestPrefix) + 1, DigestHexLength), Changed)
+        and not Changed then Exit;
+    end
+    else if not ReplaceAuthoredPatch(ABackupPath, ADestination,
+      Copy(Published, Length(FileDigestPrefix) + 1, DigestHexLength), Changed, True)
+      and not Changed then Exit;
+    AtomicDiscardRetainedPath(ABackupPath);
+    Exit(True);
   end;
   if Expected = 'absent' then
   begin
     Result := AtomicRemovePath(ADestination);
-    if Result then AtomicRemovePath(ABackupPath + '.rollback');
+    if Result then AtomicRemovePath(ABackupPath + RollbackMarkerSuffix);
     Exit;
   end;
-  { Validate before touching the published destination. A corrupt or missing
-    backup remains available for diagnosis and never destroys the current
-    readable tree while rollback is already degraded. }
-  if not SnapshotMatches(ABackupPath, Expected) then Exit;
   if not AtomicRemovePath(ADestination) then Exit(False);
   if LongPathFileExists(ABackupPath)
     and not IsDirSymlinkOrJunction(ABackupPath) then
     Result := AtomicMoveFile(ABackupPath, ADestination)
   else
     Result := AtomicMoveDir(ABackupPath, ADestination);
-  if Result then AtomicRemovePath(ABackupPath + '.rollback');
-end;
-
-function AtomicRetainedDestination(const ABackupPath: string): string;
-var Meta: TStringList;
-begin
-  Result := '';
-  if ABackupPath = '' then Exit;
-  if not LongPathFileExists(ABackupPath + '.rollback') then Exit;
-  Meta := TStringList.Create;
-  try
-    LoadProtectedStrings(Meta, ABackupPath + '.rollback');
-    if Meta.Count > 0 then Result := Meta[0];
-  finally
-    Meta.Free;
-  end;
+  if Result then AtomicRemovePath(ABackupPath + RollbackMarkerSuffix);
 end;
 
 procedure AtomicDiscardRetainedPath(const ABackupPath: string);
 begin
   if ABackupPath = '' then Exit;
   AtomicRemovePath(ABackupPath);
-  AtomicRemovePath(ABackupPath + '.rollback');
+  AtomicRemovePath(ABackupPath + RollbackMarkerSuffix);
 end;
 
 {$IFDEF MSWINDOWS}
@@ -2451,32 +2837,66 @@ end;
 const
   PROTECTED_READ_SHARING_RETRY_SLEEP_MILLISECONDS = 10;
 
+type
+  TRtlGetLastNtStatus = function: LongWord; stdcall;
+
+var
+  RtlGetLastNtStatusProc: TRtlGetLastNtStatus = nil;
+
+procedure InitWindowsNtStatus;
+var
+  Module: Windows.HMODULE;
+begin
+  Module := Windows.GetModuleHandle('ntdll.dll');
+  if Module <> 0 then
+    RtlGetLastNtStatusProc := TRtlGetLastNtStatus(
+      Windows.GetProcAddress(Module, 'RtlGetLastNtStatus'));
+end;
+
+function LastWindowsNtStatus: LongWord;
+begin
+  if Assigned(RtlGetLastNtStatusProc) then
+    Result := RtlGetLastNtStatusProc
+  else
+    Result := 0;
+end;
+
 { Opens AWidePath for reading with read, write, and delete sharing, so
   neither an atomic replacement's rename handle nor a later replacement
-  conflicts with it. Only ERROR_SHARING_VIOLATION, which a briefly held
-  handle without read sharing (a replacement's own handle, a scanner)
-  produces, is retried, within PROTECTED_READ_SHARING_RETRY_MILLISECONDS.
-  Returns INVALID_HANDLE_VALUE with the last error set on failure. APath
-  names the file for the test hook. The handle is non-inheritable. }
-function OpenSharedReadHandle(const AWidePath: UnicodeString;
-  const APath: string): THandle;
+  conflicts with it. Retries ERROR_SHARING_VIOLATION (a briefly held handle
+  without read sharing) and ERROR_ACCESS_DENIED caused by
+  STATUS_DELETE_PENDING (a concurrent delete or replace while another
+  FILE_SHARE_DELETE handle is closing) within
+  PROTECTED_READ_SHARING_RETRY_MILLISECONDS. Persistent ACL denials
+  (STATUS_ACCESS_DENIED) fail immediately. Returns INVALID_HANDLE_VALUE with
+  AErrorCode, ANtStatus, and GetLastError set on failure. APath names the
+  file for the test hook. The handle is non-inheritable. }
+function OpenSharedReadHandleStatus(const AWidePath: UnicodeString;
+  const APath: string; out AErrorCode, ANtStatus: LongWord;
+  const AExtraFlags: LongWord): THandle;
 var
-  ErrorCode: DWORD;
   StartedAt: QWord;
+  Retryable: Boolean;
 begin
+  AErrorCode := 0;
+  ANtStatus := 0;
   StartedAt := GetTickCount64;
   repeat
     Result := Windows.CreateFileW(PWideChar(AWidePath), Windows.GENERIC_READ,
       Windows.FILE_SHARE_READ or Windows.FILE_SHARE_WRITE
         or Windows.FILE_SHARE_DELETE, nil, Windows.OPEN_EXISTING,
-      Windows.FILE_ATTRIBUTE_NORMAL, 0);
+      Windows.FILE_ATTRIBUTE_NORMAL or AExtraFlags, 0);
     if Result <> THandle(Windows.INVALID_HANDLE_VALUE) then Exit;
-    ErrorCode := Windows.GetLastError;
-    if (ErrorCode <> Windows.ERROR_SHARING_VIOLATION)
+    ANtStatus := LastWindowsNtStatus;
+    AErrorCode := Windows.GetLastError;
+    Retryable := (AErrorCode = Windows.ERROR_SHARING_VIOLATION)
+      or ((AErrorCode = Windows.ERROR_ACCESS_DENIED)
+        and (ANtStatus = StatusDeletePending));
+    if (not Retryable)
       or (GetTickCount64 - StartedAt
         >= PROTECTED_READ_SHARING_RETRY_MILLISECONDS) then
     begin
-      Windows.SetLastError(ErrorCode);
+      Windows.SetLastError(AErrorCode);
       Exit;
     end;
     {$IFDEF OBJECTSTORE_TESTING}
@@ -2486,6 +2906,14 @@ begin
     {$ENDIF}
     SysUtils.Sleep(PROTECTED_READ_SHARING_RETRY_SLEEP_MILLISECONDS);
   until False;
+end;
+
+function OpenSharedReadHandle(const AWidePath: UnicodeString;
+  const APath: string): THandle;
+var
+  ErrorCode, NtStatus: LongWord;
+begin
+  Result := OpenSharedReadHandleStatus(AWidePath, APath, ErrorCode, NtStatus);
 end;
 {$ENDIF}
 
@@ -2553,6 +2981,18 @@ begin
   end;
   {$ENDIF}
   Result := TLWPTProtectedFileStream.Create(Handle);
+  {$IFDEF UNIX}
+  Result.FRegular := FpS_ISREG(Info.st_mode);
+  {$ENDIF}
+end;
+
+function TLWPTProtectedFileStream.RegularFile: Boolean;
+begin
+  {$IFDEF UNIX}
+  Result := FRegular;
+  {$ELSE}
+  Result := Windows.GetFileType(Handle) = FILE_TYPE_DISK;
+  {$ENDIF}
 end;
 
 {$IFDEF UNIX}
@@ -3130,12 +3570,7 @@ end;
   Tree digests.
 
   HashTree is the framed `sha256-tree2` digest of ADR-0052, the value of
-  every schema-v4 computedHash. LegacyHashTree is the v3 digest, whose
-  unframed "path LF contents" stream lets a rearranged tree hash like the
-  original (#352); it survives only to validate rollback files that a
-  pre-v4 binary wrote.
-
-  Both cover the same files: regular files, and file links whose target
+  every schema-v4 computedHash. It covers regular files and file links whose target
   resolves, read through the link. Directory links are never descended into
   (a link cycle would recurse forever, and the linked bytes are hashed where
   they really live) and dangling links are skipped, so a CopyDirTree copy
@@ -3144,29 +3579,7 @@ end;
   dangling, vanish entirely).
   =========================================================================== }
 
-{ The v3 inventory, unchanged: native-name relative paths. }
-procedure CollectFiles(const ARoot, ARel: string; AList: TStringList);
-var Entries: TLWPTDirectoryEntries; i: Integer; Path, RelPath: string;
-begin
-  Path := IncludeTrailingPathDelimiter(ARoot + ARel);
-  Entries := ListDirectoryEntries(Path, '*', faAnyFile or faSymLink);
-  for i := 0 to High(Entries) do
-  begin
-    RelPath := ARel + Entries[i].Name;
-    if (Entries[i].Attr and faSymLink) <> 0 then
-    begin
-      if ((Entries[i].Attr and faDirectory) = 0)
-         and LongPathFileExists(Path + Entries[i].Name) then
-        AList.Add(CanonicalTreeHashPath(RelPath, PathDelim));
-    end
-    else if (Entries[i].Attr and faDirectory) <> 0 then
-      CollectFiles(ARoot, RelPath + PathDelim, AList)
-    else
-      AList.Add(CanonicalTreeHashPath(RelPath, PathDelim));
-  end;
-end;
-
-{ Fold-order comparator for both tree digests: ASCII case-insensitive,
+{ Fold-order comparator for tree paths: ASCII case-insensitive,
   byte-wise, ordinal tiebreak — a platform-independent pin of the order every
   lockfile was written with. TStringList.Sort compares with AnsiCompareText,
   which is ASCII-uppercase byte compare on POSIX but CompareStringW
@@ -3208,66 +3621,9 @@ begin
   if Result = 0 then Result := CompareStr(A, B);
 end;
 
-function LegacyHashTree(const APathOrArchive: string): string;
-var
-  Files : TStringList;
-  Acc   : TBytes;
-  i, n  : Integer;
-  Chunk : TBytes;
-  FileBytes : TBytes;
-  FS    : TLWPTProtectedFileStream;
-  FullPath : string;
-begin
-  { directory: hash the sorted file tree }
-  if LongPathDirectoryExists(APathOrArchive) then
-  begin
-    Files := TStringList.Create;
-    try
-      CollectFiles(IncludeTrailingPathDelimiter(APathOrArchive), '', Files);
-      Files.CustomSort(@TreeHashPathCompare);
-      SetLength(Acc, 0);
-      for i := 0 to Files.Count - 1 do
-      begin
-        Chunk := BytesOf(Files[i] + #10);
-        n := Length(Acc);
-        SetLength(Acc, n + Length(Chunk));
-        if Length(Chunk) > 0 then Move(Chunk[0], Acc[n], Length(Chunk));
-
-        FullPath := NativePath(IncludeTrailingPathDelimiter(APathOrArchive)
-          + Files[i]);
-        FS := OpenProtectedFileStream(FullPath, fmOpenRead or fmShareDenyNone);
-        try
-          SetLength(FileBytes, FS.Size);
-          if FS.Size > 0 then FS.ReadBuffer(FileBytes[0], FS.Size);
-        finally
-          FS.Free;
-        end;
-        FileBytes := NormalizeTreeHashContent(FileBytes);
-        n := Length(Acc);
-        SetLength(Acc, n + Length(FileBytes));
-        if Length(FileBytes) > 0 then
-          Move(FileBytes[0], Acc[n], Length(FileBytes));
-      end;
-      Result := LEGACY_TREE_DIGEST_PREFIX + SHA256Hex(Acc);
-    finally
-      Files.Free;
-    end;
-  end
-  { file (e.g. the archive itself): hash its bytes }
-  else if LongPathFileExists(APathOrArchive) then
-    Result := LEGACY_TREE_DIGEST_PREFIX + SHA256File(APathOrArchive)
-  else
-    Result := LEGACY_TREE_DIGEST_PREFIX + SHA256Hex(BytesOf(APathOrArchive));
-end;
-
 function IsTreeDigest(const AValue: string): Boolean;
-var i: Integer;
 begin
-  Result := (Length(AValue) = Length(TREE_DIGEST_PREFIX) + 64)
-    and (Copy(AValue, 1, Length(TREE_DIGEST_PREFIX)) = TREE_DIGEST_PREFIX);
-  if not Result then Exit;
-  for i := Length(TREE_DIGEST_PREFIX) + 1 to Length(AValue) do
-    if not (AValue[i] in ['0'..'9', 'a'..'f']) then Exit(False);
+  Result := IsPrefixedDigest(AValue, TREE_DIGEST_PREFIX);
 end;
 
 function IsWellFormedTreePath(const APath: RawByteString): Boolean;
@@ -3976,6 +4332,7 @@ initialization
   InitCriticalSection(ProcessHandleSetupObservationCriticalSection);
   {$ENDIF}
   {$IFDEF MSWINDOWS}
+  InitWindowsNtStatus;
   InitWindowsSHA256;
 
 finalization

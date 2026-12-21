@@ -35,6 +35,9 @@ type
     ID: string;
     VersionConstraint: string;
     VersionIdentity: string;
+    { The selected compiler's full build identity, from its capabilities.
+      It stays in this process: no versioned document carries it. }
+    BuildIdentity: string;
   end;
 
   TLWPTTarget = record
@@ -115,6 +118,11 @@ type
     SchemaVersion: Integer;
     CompilerID: string;
     VersionIdentity: string;
+    { What the compiler reports about its own build beyond VersionIdentity,
+      which constraints compare and which two builds of one release share
+      (FPC: its full version and build date). Empty when the driver has no
+      such report. Not part of the version-1 capabilities document. }
+    BuildIdentity: string;
     Targets: TLWPTTargetArray;
     OutputKinds: TStringArray;
     Modes: TStringArray;
@@ -124,6 +132,8 @@ function DefaultBuildRequest: TLWPTBuildRequest;
 function DefaultBuildResult: TLWPTBuildResult;
 function DefaultCompilerCapabilities: TLWPTCompilerCapabilities;
 function DefaultCompilerProbeRequest: TLWPTCompilerProbeRequest;
+function TargetRunsOnHost(const ATarget: TLWPTTarget;
+  const AHostOS, AHostArchitecture: string): Boolean;
 function IsWindowsOperatingSystem(const AOS: string): Boolean;
 procedure ValidateCompilerProbeRequest(
   const ARequest: TLWPTCompilerProbeRequest);
@@ -154,6 +164,29 @@ uses
 
   Semver,
   TOML;
+
+function TargetRunsOnHost(const ATarget: TLWPTTarget;
+  const AHostOS, AHostArchitecture: string): Boolean;
+var
+  OSMatches, ArchitectureMatches: Boolean;
+begin
+  OSMatches := SameText(ATarget.OS, AHostOS)
+    or (IsWindowsOperatingSystem(ATarget.OS)
+        and IsWindowsOperatingSystem(AHostOS));
+  ArchitectureMatches := SameText(ATarget.Architecture,
+    AHostArchitecture)
+    or ((SameText(ATarget.Architecture, 'i386')
+         or SameText(ATarget.Architecture, 'x86'))
+        and (SameText(AHostArchitecture, 'i386')
+             or SameText(AHostArchitecture, 'x86')))
+    { WOW64 makes a 32-bit Windows executable a native-runnable host
+      artifact on 64-bit x86 Windows. }
+    or (OSMatches and IsWindowsOperatingSystem(AHostOS)
+        and (SameText(ATarget.Architecture, 'i386')
+             or SameText(ATarget.Architecture, 'x86'))
+        and SameText(AHostArchitecture, 'x86_64'));
+  Result := OSMatches and ArchitectureMatches;
+end;
 
 function IsWindowsOperatingSystem(const AOS: string): Boolean;
 begin
@@ -788,6 +821,12 @@ begin
     and (ARequest.Compiler.VersionIdentity
       <> ACapabilities.VersionIdentity) then
     AReason := 'compiler version identity is not supported'
+  else if (ARequest.Compiler.BuildIdentity <> '')
+    and (ARequest.Compiler.BuildIdentity
+      <> ACapabilities.BuildIdentity) then
+    AReason := 'compiler build identity changed from "'
+      + ARequest.Compiler.BuildIdentity + '" to "'
+      + ACapabilities.BuildIdentity + '"'
   else if (ARequest.Compiler.VersionConstraint <> '') then
   begin
     try

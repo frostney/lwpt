@@ -153,7 +153,7 @@ begin
   if FSkipped then begin Expect<Boolean>(True).ToBe(True); Exit; end;
   Lock := ReadFileText(FRoot + '/lwpt.lock');
   Expect<Boolean>(Pos('[package.' + DEP_NAME + ']', Lock) > 0).ToBe(True);
-  { Schema v3: the `source` field is the verbatim manifest
+  { Schema v4: the `source` field is the verbatim manifest
     string ("gitlab:gitlab-examples/ci-debug-trace") — the gitlab: prefix
     encodes the host. No more lossy `sourceType = "github"` for all
     three hosts. The host is also recoverable from the resolvedURL. }

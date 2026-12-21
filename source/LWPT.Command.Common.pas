@@ -13,7 +13,9 @@ uses
   SysUtils,
 
   LWPT.BuildRequest,
+  LWPT.BuildSession,
   LWPT.CompilerDriver,
+  LWPT.CompilerRegistry,
   LWPT.Core,
   LWPT.HookRuns,
   LWPT.Manifest;
@@ -31,15 +33,33 @@ uses
 function  NormalisedExitCode(const AProcess: TProcess): Integer;
 function  IsAbsoluteFilesystemPath(const APath: string): Boolean;
 function  PatternHasGlob(const APattern: string): Boolean;
+function  StaticGlobPrefix(const APattern: string): string;
 function  ResolveProjectPath(const AProjectRoot, APath: string): string;
 function  ResolveRunnableCommand(const AProjectRoot,
   ACommand: string): string;
 
+type
+  PLWPTCompilerInput = ^TLWPTCompilerInput;
+  TLWPTCompilerInput = record
+    UnitViewKey, StandardInput: string;
+    ProjectSearch: TLWPTProjectSearchState;
+  end;
+
+function ConfigureProjectSearch(var ARequest: TLWPTBuildRequest;
+  const AConfigurationFile: string; const ADriver: TLWPTCompilerDriver;
+  const APascalSource: Boolean): TLWPTProjectSearchState;
+function ConfigurePascalSourceInputs(var ARequest: TLWPTBuildRequest;
+  const AUnitPaths, AExtraArguments: array of string;
+  const AConfigurationFile: string; const ADriver: TLWPTCompilerDriver): TLWPTProjectSearchState;
 function  CreatePascalCompilerProcess(const ASrcFile: string;
   const AUnitPaths, AExtraArguments: array of string; out AOutBin: string;
   out ARequest: TLWPTBuildRequest; const ABuildRoot: string;
   const ADriver: TLWPTCompilerDriver;
-  const AConfigurationFile: string = CFG_FILE): TProcess;
+  const AConfigurationFile: string = CFG_FILE;
+  const AInput: PLWPTCompilerInput = nil): TProcess;
+procedure AddDeclaredOutputs(const AMan: TManifest;
+  const ASelection: TLWPTCompilerSelection; const AProfile, ADefaultOS: string;
+  var APaths: TStringArray);
 procedure AppendCompilerEnvironmentSearchPaths(
   var AUnitPaths, AIncludePaths: TStringArray);
 { True when AHook must run: it declares no staleness gate (inputs plus
@@ -53,6 +73,7 @@ function  HookIsStale(const AHook: THook;
   const AProjectRoot: string): Boolean; overload;
 function  HookIsStale(const AHook: THook; const AProjectRoot: string;
   out AInputDigest: string): Boolean; overload;
+function  HookOutputCoordinationPath(const APath: string): string;
 { Registers a run of AHook's output that is about to start (#442), or
   returns nil for a hook that keeps no record: an ungated hook, or a
   postbuild output retargeted to its session's private candidate. The
@@ -69,13 +90,19 @@ function  BeginHookRun(const AHook: THook;
 procedure RecordHookRun(const AHook: THook;
   const AProjectRoot, ATmpRoot, AInputDigest: string;
   ARun: TLWPTHookRun = nil);
+function RunPublishedBuild(const AReceipt: TLWPTPublishedBuild;
+  const AArgs: array of string; const AForwardedTail: UnicodeString): Integer;
 function  RunUserTask(const ATask: THook;
   const AProjectRoot, ATmpRoot: string): Integer;
+{ The watcher must continue observing expressions with no current matches.
+  Normal hook execution still requires every expression to match. }
+function CollectHookInputs(const AHook: THook; const AProjectRoot: string;
+  const AAllowMissing: Boolean = False): TStringList;
 procedure RunHooks(const APhase: string; const AHooks: THookArray;
-  const AProjectRoot, ATmpRoot: string);
+  const AProjectRoot, ATmpRoot: string; const ASessionRoot: string = '');
 procedure RunHooksWithEnvironment(const APhase: string;
   const AHooks: THookArray; const AProjectRoot, ATmpRoot: string;
-  const AEnvironment: array of string);
+  const AEnvironment: array of string; const ASessionRoot: string = '');
 
 implementation
 
@@ -83,11 +110,15 @@ uses
   {$IFDEF UNIX}
   BaseUnix,
   {$ENDIF}
-  LWPT.BuildSession,
   LWPT.CompilerDriver.FPC,
+  LWPT.CompilerOptions,
+  LWPT.UnitView,
   LWPT.OutputRenderer,
   LWPT.ProcessRunner,
-  LWPT.ProcessTree;
+  LWPT.ProcessTree,
+  LWPT.ProgramProcess,
+  LWPT.ToolProcess,
+  LWPT.WatchState;
 
 procedure CaptureSilentProcessChunk(const AData: RawByteString;
   const AStandardError: Boolean);
@@ -101,6 +132,36 @@ begin
   Result := AProcess.ExitCode;
   if (Result = 0) and (AProcess.ExitStatus <> 0) then
     Result := AProcess.ExitStatus;
+end;
+
+procedure AddDeclaredOutputs(const AMan: TManifest;
+  const ASelection: TLWPTCompilerSelection; const AProfile, ADefaultOS: string;
+  var APaths: TStringArray);
+var
+  i: Integer;
+  Entry: TLWPTBuildEntry;
+  OutputPath, TargetOS, Profile, Active: string;
+begin
+  Active := ASelection.ResolveProfileName(AProfile);
+  SetLength(APaths, Length(AMan.BuildEntries));
+  for i := 0 to High(AMan.BuildEntries) do
+  begin
+    { Jobs already dispatched carry their actual driver outputs. }
+    if APaths[i] <> '' then Continue;
+    Entry := AMan.BuildEntries[i];
+    OutputPath := DeclaredOutputBase(Entry);
+    if Entry.HasTarget then TargetOS := Entry.Target.OS
+    else
+    begin
+      Profile := ASelection.ResolveProfileName(Entry.CompilerProfile);
+      TargetOS := '';
+      if SameText(Active, Profile) then TargetOS := ADefaultOS;
+      { Never probe another profile or a blocked entry to guess its suffix.
+        When that suffix is unknown, retain both possible inputs. }
+      if (TargetOS = '') and (ExtractFileExt(OutputPath) = '') then Continue;
+    end;
+    APaths[i] := TargetArtifactPath(OutputPath, TargetOS);
+  end;
 end;
 
 procedure AppendCompilerEnvironmentSearchPaths(
@@ -129,17 +190,106 @@ begin
     end;
 end;
 
+function ConfigureProjectSearch(var ARequest: TLWPTBuildRequest;
+  const AConfigurationFile: string; const ADriver: TLWPTCompilerDriver;
+  const APascalSource: Boolean): TLWPTProjectSearchState;
+var
+  Content: string;
+  Lines: TStringList;
+  FPC, Directives: Boolean;
+
+  function IncludedOptions: string;
+  var
+    Arguments: TStringArray;
+    Options: TLWPTCompilerInvocationOptions;
+    Files: TLWPTOptionFiles;
+  begin
+    { Include release defines, profile arguments and user flags through
+      the same translation that describes the actual operation. }
+    if APascalSource then Options := PascalSourceCompilerInvocationOptions(AConfigurationFile)
+    else Options := BuildCompilerInvocationOptions(AConfigurationFile, False);
+    Arguments := ADriver.InvocationArguments(TLWPTFPCCompilerDriver(ADriver).InputArguments(
+      ARequest, Options));
+    Files := CaptureCompilerOptions(GetCurrentDir, Arguments, ARequest);
+    Result := GeneratedOptions(CompilerSearch(ARequest, Arguments, Files),
+      AConfigurationFile);
+  end;
+begin
+  Result := Default(TLWPTProjectSearchState);
+  { External drivers also use cuNative, but their request protocol
+    passes no FPC response file. Keep every serialized root for them. }
+  FPC := ADriver is TLWPTFPCCompilerDriver;
+  if (FPC or APascalSource) and (AConfigurationFile <> '') then
+  begin
+    Result.FileState := CaptureInputFile(GetCurrentDir, AConfigurationFile, Content);
+    if Result.FileState <> 'missing' then
+    begin
+      Lines := TStringList.Create;
+      try
+        Lines.Text := Content;
+        Directives := HasConfigurationDirectives(Lines);
+        if FPC and (GeneratedSearchPaths(Lines) or Directives) then
+        begin
+          if Directives then
+          begin
+            Result.CheckIncludes := True;
+            Result.GeneratedOptions := IncludedOptions;
+            Lines.Text := Result.GeneratedOptions;
+          end;
+          RemoveGeneratedPaths(Lines, ARequest.Inputs.UnitPaths,
+            ARequest.Inputs.IncludePaths);
+        end
+        else if not FPC and APascalSource and not Directives then
+        begin
+          InlineSearchOrder(Lines);
+          AppendUnitDirsFromOptions(Lines, ARequest.Inputs.UnitPaths);
+          AppendUnitDirsFromOptions(Lines, ARequest.Inputs.IncludePaths);
+        end;
+      finally
+        Lines.Free;
+      end;
+    end;
+  end;
+  { Explicit environment paths are separate even when the project names
+    the same directory. They take priority over response-file options. }
+  AppendCompilerEnvironmentSearchPaths(ARequest.Inputs.UnitPaths,
+    ARequest.Inputs.IncludePaths);
+end;
+
+function ConfigurePascalSourceInputs(var ARequest: TLWPTBuildRequest;
+  const AUnitPaths, AExtraArguments: array of string;
+  const AConfigurationFile: string; const ADriver: TLWPTCompilerDriver): TLWPTProjectSearchState;
+var
+  i: Integer;
+begin
+  SetLength(ARequest.Inputs.UnitPaths, Length(AUnitPaths));
+  SetLength(ARequest.Inputs.IncludePaths, Length(AUnitPaths));
+  for i := 0 to High(AUnitPaths) do
+  begin
+    ARequest.Inputs.UnitPaths[i] := AUnitPaths[i];
+    ARequest.Inputs.IncludePaths[i] := AUnitPaths[i];
+  end;
+  SetLength(ARequest.Inputs.ExtraArguments, Length(AExtraArguments));
+  for i := 0 to High(AExtraArguments) do
+    ARequest.Inputs.ExtraArguments[i] := AExtraArguments[i];
+  Result := ConfigureProjectSearch(ARequest, AConfigurationFile, ADriver, True);
+end;
+
 function CreatePascalCompilerProcess(const ASrcFile: string;
   const AUnitPaths, AExtraArguments: array of string; out AOutBin: string;
   out ARequest: TLWPTBuildRequest; const ABuildRoot: string;
   const ADriver: TLWPTCompilerDriver;
-  const AConfigurationFile: string): TProcess;
+  const AConfigurationFile: string; const AInput: PLWPTCompilerInput): TProcess;
 var
+  Invocation: TLWPTBuildRequest;
+  View: TLWPTUnitView;
+  ProjectSearch: TLWPTProjectSearchState;
+  Options: TLWPTCompilerInvocationOptions;
+  Directory: string;
   Arguments: LWPT.Core.TStringArray;
   BuildDir: string;
   Capabilities: TLWPTCompilerCapabilities;
-  ConfigurationUnitPaths: TStringArray;
-  i, UnitPathCount: Integer;
+  i: Integer;
   ScanDirs: TStringArray;
 
   function SourceBuildKey(const APath: string): string;
@@ -152,8 +302,9 @@ var
 begin
   if not Assigned(ADriver) then
     raise ELWPTCompilerDriverError.Create('compiler driver is required');
-  Result := TProcess.Create(nil);
+  Result := TLWPTToolProcess.Create(nil);
   try
+    TLWPTToolProcess(Result).SessionRoot := ADriver.SessionRoot;
     if ABuildRoot <> '' then
       BuildDir := IncludeTrailingPathDelimiter(ABuildRoot)
         + SourceBuildKey(ASrcFile)
@@ -168,28 +319,8 @@ begin
     { Describe the compilation before the selected driver adapts it. }
     ARequest := ADriver.CreateBuildRequest(ASrcFile, AOutBin);
     AOutBin := ARequest.Outputs.Artifact;
-    SetLength(ConfigurationUnitPaths, 0);
-    AppendUnitDirsFromCfg(AConfigurationFile, ConfigurationUnitPaths);
-    UnitPathCount := Length(AUnitPaths) + Length(ConfigurationUnitPaths);
-    SetLength(ARequest.Inputs.UnitPaths, UnitPathCount);
-    SetLength(ARequest.Inputs.IncludePaths, UnitPathCount);
-    for i := 0 to High(AUnitPaths) do
-    begin
-      ARequest.Inputs.UnitPaths[i] := AUnitPaths[i];
-      ARequest.Inputs.IncludePaths[i] := AUnitPaths[i];
-    end;
-    for i := 0 to High(ConfigurationUnitPaths) do
-    begin
-      ARequest.Inputs.UnitPaths[Length(AUnitPaths) + i] :=
-        ConfigurationUnitPaths[i];
-      ARequest.Inputs.IncludePaths[Length(AUnitPaths) + i] :=
-        ConfigurationUnitPaths[i];
-    end;
-    SetLength(ARequest.Inputs.ExtraArguments, Length(AExtraArguments));
-    for i := 0 to High(AExtraArguments) do
-      ARequest.Inputs.ExtraArguments[i] := AExtraArguments[i];
-    AppendCompilerEnvironmentSearchPaths(ARequest.Inputs.UnitPaths,
-      ARequest.Inputs.IncludePaths);
+    ProjectSearch := ConfigurePascalSourceInputs(ARequest, AUnitPaths, AExtraArguments,
+      AConfigurationFile, ADriver);
     ARequest.Outputs.ExecutableDirectory := BuildDir;
     ARequest.Outputs.UnitDirectory := BuildDir + '/units';
     ARequest.Outputs.ObjectDirectory := BuildDir + '/units';
@@ -199,23 +330,34 @@ begin
     Capabilities := ADriver.ProbeCapabilities(ARequest.Target, True);
     EnsureBuildRequestCompatible(ARequest, Capabilities);
     ARequest.Compiler.VersionIdentity := Capabilities.VersionIdentity;
-
-    Arguments := ADriver.InvocationArguments(ADriver.BuildArguments(ARequest,
-      PascalSourceCompilerInvocationOptions(AConfigurationFile)));
+    ARequest.Compiler.BuildIdentity := Capabilities.BuildIdentity;
+    Options := PascalSourceCompilerInvocationOptions(AConfigurationFile);
+    Arguments := ADriver.InvocationArguments(ADriver.BuildArguments(ARequest, Options));
+    View := ResolveUnitView(ARequest, ADriver.SearchesProjectRoot,
+      Arguments, CaptureCompilerOptions(GetCurrentDir, Arguments, ARequest));
+    Directory := ADriver.WorkingDirectory;
+    Invocation := PrepareUnitView(View, ARequest, BuildDir, Options, Directory);
+    if AInput <> nil then
+    begin
+      AInput^.UnitViewKey := View.Key;
+      AInput^.ProjectSearch := ProjectSearch;
+      AInput^.StandardInput := ADriver.BuildStandardInput(Invocation);
+    end;
+    if (View.Key <> '') or View.HasInstalledView then
+    begin
+      Arguments := ADriver.InvocationArguments(ADriver.BuildArguments(Invocation, Options));
+      PrepareUnitArguments(View, Options, ADriver.ExecutableName, Arguments);
+    end;
     Result.Executable := ADriver.ExecutableName;
-    if ADriver.WorkingDirectory <> '' then
-      Result.CurrentDirectory := ADriver.WorkingDirectory;
+    if Directory <> '' then Result.CurrentDirectory := Directory;
     for i := 0 to High(Arguments) do
       Result.Parameters.Add(Arguments[i]);
 
-    { Every -Fu directory is now on the parameter list (explicit, cfg and
-      environment additions alike), so the staging path budget can be
-      checked against the real worst-case assembly file name. }
-    SetLength(ScanDirs, 0);
-    AppendUnitDirsFromOptions(Result.Parameters, ScanDirs);
+    ScanDirs := View.Paths;
     EnsureCompilerPathBudget(BuildDir + '/units', BuildDir,
       LongestCompiledBaseNameLength(ScanDirs, ASrcFile));
   except
+    MarkWatchSetupError;
     Result.Free;
     raise;
   end;
@@ -291,9 +433,17 @@ begin
   end;
 
   {$IFDEF WINDOWS}
+  { A drive-relative command already selects a path. Never replace it
+    with an override or search for it on other drives. }
+  if ExtractFileDrive(ACommand) <> '' then Exit(ACommand);
   { TProcess.Executable does not apply PATH or PATHEXT when it passes an
     application name directly to CreateProcess. Search only the inherited
     PATH (never the implicit current directory), without involving a shell. }
+  if IsInstantFPCCommand(ACommand) then
+  begin
+    Result := GetEnvironmentVariable(PROJECT_NAME + '_INSTANTFPC');
+    if Result <> '' then Exit;
+  end;
   SearchPath := GetEnvironmentVariable('PATH');
   Result := FileSearch(ACommand, SearchPath, [sfoStripQuotes]);
   if (Result = '') and (ExtractFileExt(ACommand) = '') then
@@ -304,8 +454,7 @@ begin
   end;
   if Result = '' then Result := ACommand;
   {$ELSE}
-  { Leave Unix lookup to execvp so a non-executable entry does not mask a
-    later executable with the same name in PATH. }
+  { TProcess checks the current directory, then searches PATH. }
   Result := ACommand;
   {$ENDIF}
 end;
@@ -368,7 +517,8 @@ begin
 end;
 
 procedure ResolveInputExpression(const AHook: THook;
-  const AProjectRoot, AExpression: string; const AFiles: TStringList);
+  const AProjectRoot, AExpression: string; const AFiles: TStringList;
+  const AAllowMissing: Boolean);
 var
   i: Integer;
   Canonical, Prefix, SearchRoot: string;
@@ -408,7 +558,7 @@ begin
     if DirectoryExists(SearchRoot) then
       CollectGlobFiles(AProjectRoot, SearchRoot, Canonical, Matches);
   end;
-  if Matches.Count = 0 then
+  if (Matches.Count = 0) and not AAllowMissing then
     raise EManifestError.CreateFmt(
       'runnable "%s": input expression "%s" matched no files',
       [AHook.Name, AExpression]);
@@ -697,51 +847,6 @@ begin
   Result := Copy(HookTextDigest(AText), Length('sha256:') + 1, 32);
 end;
 
-{$IFDEF MSWINDOWS}
-function HookCreateFileW(AFileName: PWideChar; ADesiredAccess,
-  AShareMode: LongWord; ASecurityAttributes: Pointer;
-  ACreationDisposition, AFlagsAndAttributes: LongWord;
-  ATemplateFile: THandle): THandle; stdcall;
-  external 'kernel32' name 'CreateFileW';
-function HookGetFinalPathNameByHandleW(AHandle: THandle; ABuffer: PWideChar;
-  ALength, AFlags: LongWord): LongWord; stdcall;
-  external 'kernel32' name 'GetFinalPathNameByHandleW';
-{$ENDIF}
-
-{ ADirectory with every link along it resolved, or '' when it cannot be
-  resolved (it does not exist, or the platform call fails). }
-function HookResolvedDirectory(const ADirectory: string): string;
-{$IFDEF UNIX}
-begin
-  Result := ResolvedRealPath(ADirectory);
-end;
-{$ENDIF}
-{$IFDEF MSWINDOWS}
-const
-  OPEN_EXISTING_HOOK = 3;
-  FILE_SHARE_ALL_HOOK = 7;
-  FILE_FLAG_BACKUP_SEMANTICS_HOOK = $02000000;
-var
-  Handle: THandle;
-  Buffer: array[0..32767] of WideChar;
-  Count: LongWord;
-begin
-  Result := '';
-  Handle := HookCreateFileW(PWideChar(UnicodeString(ADirectory)), 0,
-    FILE_SHARE_ALL_HOOK, nil, OPEN_EXISTING_HOOK,
-    FILE_FLAG_BACKUP_SEMANTICS_HOOK, 0);
-  if Handle = THandle(-1) then Exit;
-  try
-    Count := HookGetFinalPathNameByHandleW(Handle, @Buffer[0],
-      Length(Buffer), 0);
-    if (Count > 0) and (Count < Length(Buffer)) then
-      SetString(Result, PWideChar(@Buffer[0]), Count);
-  finally
-    FileClose(Handle);
-  end;
-end;
-{$ENDIF}
-
 { A registry key's text, folded to lower case where the filesystem usually
   ignores case. }
 function HookFoldedPath(const APath: string): string;
@@ -787,7 +892,7 @@ begin
   { BuildOutputIdentity creates the parent directory, which the resolved
     path below needs. }
   Keys[1] := 'file-' + HookRunRegistryKey(BuildOutputIdentity(LinkedPath));
-  Resolved := HookResolvedDirectory(ExtractFileDir(ExpandFileName(
+  Resolved := ResolvedDirectory(ExtractFileDir(ExpandFileName(
     LinkedPath)));
   if Resolved = '' then
     raise ELWPTError.CreateFmt(
@@ -848,8 +953,8 @@ end;
   rather than one. The gate and the post-run check use this one collector
   so their snapshots cover the same set. Raises as ResolveInputExpression
   does; the caller owns the list. }
-function CollectHookInputs(const AHook: THook;
-  const AProjectRoot: string): TStringList;
+function CollectHookInputs(const AHook: THook; const AProjectRoot: string;
+  const AAllowMissing: Boolean): TStringList;
 var
   i: Integer;
 begin
@@ -859,7 +964,7 @@ begin
     Result.Sorted := True;
     Result.Duplicates := dupIgnore;
     for i := 0 to High(AHook.Inputs) do
-      ResolveInputExpression(AHook, AProjectRoot, AHook.Inputs[i], Result);
+      ResolveInputExpression(AHook, AProjectRoot, AHook.Inputs[i], Result, AAllowMissing);
   except
     Result.Free;
     raise;
@@ -1051,22 +1156,96 @@ begin
   end;
 end;
 
-function RunRunnableWithEnvironment(const AHook: THook;
-  out AError: string; const AProjectRoot: string;
-  const AEnvironment: array of string): Integer;
+function RunForeground(const P: TProcess; const AOperation: string): Integer;
 var
-  P: TProcess;
-  InheritedEnvironment: TStringList;
-  i, j, SeparatorAt: Integer;
-  Existing, ExistingName, ExtraName: string;
   CapturedError, CapturedOutput: string;
   ChildFailed: Boolean;
   ProcessOptions: TLWPTProcessRunOptions;
   ProcessRunner: TLWPTDuplexProcessRunner;
+  Tree: TLWPTProcessTree;
+begin
+  ProcessRunner := nil;
+  ChildFailed := True;
+  try
+    if SilentOutputActive then
+    begin
+      ProcessRunner := TLWPTDuplexProcessRunner.Create(P);
+      ProcessOptions := DefaultProcessRunOptions(AOperation);
+      ProcessOptions.SeparateStandardError := True;
+      ProcessOptions.DiscardCapturedOutput := True;
+      ProcessOptions.OnOutputChunk := @CaptureSilentProcessChunk;
+      BeginSilentChildOperation;
+    end;
+    try
+      if Assigned(ProcessRunner) then
+        Result := ProcessRunner.Run('', ProcessOptions, CapturedOutput,
+          CapturedError)
+      else
+      begin
+        Tree := nil;
+        try
+          if Watching then
+          begin
+            Tree := TLWPTProcessTree.Create(P);
+            Tree.Execute;
+          end
+          else ExecuteUnmanagedProcess(P);
+          P.WaitOnExit;
+          Result := NormalisedExitCode(P);
+        finally
+          Tree.Free;
+        end;
+      end;
+      ChildFailed := Result <> 0;
+    finally
+      if Assigned(ProcessRunner) then FinishSilentChildOperation(ChildFailed);
+    end;
+  finally
+    ProcessRunner.Free;
+  end;
+end;
+
+function RunPublishedBuild(const AReceipt: TLWPTPublishedBuild;
+  const AArgs: array of string; const AForwardedTail: UnicodeString): Integer;
+var
+  Running: TLWPTRunningProgram;
+  Capture: TLWPTProcessOutputHandler;
+begin
+  Result := 1;
+  Capture := nil;
+  if SilentOutputActive then
+  begin
+    Capture := @CaptureSilentProcessChunk;
+    BeginSilentChildOperation;
+  end;
+  try
+    Running := TLWPTRunningProgram.Create(AReceipt, AArgs, Capture, AForwardedTail);
+    try
+      Result := Running.Wait;
+    finally
+      Running.Free;
+    end;
+  finally
+    if Assigned(Capture) then FinishSilentChildOperation(Result <> 0);
+  end;
+end;
+
+function RunRunnableWithEnvironment(const AHook: THook;
+  out AError: string; const AProjectRoot: string;
+  const AEnvironment: array of string; const ASessionRoot: string): Integer;
+var
+  P: TLWPTToolProcess;
+  InheritedEnvironment: TStringList;
+  i, j, SeparatorAt: Integer;
+  Existing, ExistingName, ExtraName: string;
 begin
   AError := '';
-  P := TProcess.Create(nil);
+  P := TLWPTToolProcess.Create(nil);
   try
+    P.SessionRoot := ASessionRoot;
+    {$IFDEF WINDOWS}
+    P.InstantFPC := IsInstantFPCCommand(AHook.Runnable.Command);
+    {$ENDIF}
     P.Executable := ResolveRunnableCommand(AProjectRoot,
       AHook.Runnable.Command);
     P.CurrentDirectory := AProjectRoot;
@@ -1110,35 +1289,13 @@ begin
     for j := 0 to High(AHook.Runnable.Args) do
       P.Parameters.Add(AHook.Runnable.Args[j]);
     try
-      if SilentOutputActive then
-      begin
-        ProcessRunner := TLWPTDuplexProcessRunner.Create(P);
-        try
-          ProcessOptions := DefaultProcessRunOptions(
-            'runnable "' + AHook.Name + '"');
-          ProcessOptions.SeparateStandardError := True;
-          ProcessOptions.DiscardCapturedOutput := True;
-          ProcessOptions.OnOutputChunk := @CaptureSilentProcessChunk;
-          BeginSilentChildOperation;
-          ChildFailed := True;
-          try
-            Result := ProcessRunner.Run('', ProcessOptions, CapturedOutput,
-              CapturedError);
-            ChildFailed := Result <> 0;
-          finally
-            FinishSilentChildOperation(ChildFailed);
-          end;
-        finally
-          ProcessRunner.Free;
-        end;
-      end
-      else
-      begin
-        ExecuteUnmanagedProcess(P);
-        P.WaitOnExit;
-        Result := NormalisedExitCode(P);
-      end;
+      Result := RunForeground(P, 'runnable "' + AHook.Name + '"');
     except
+      on E: ELWPTError do
+      begin
+        AError := 'command preparation failed (' + E.Message + ')';
+        Exit(1);
+      end;
       on E: Exception do
       begin
         AError := 'command unavailable (' + E.Message + ')';
@@ -1168,7 +1325,7 @@ end;
 
 procedure RunHooksWithEnvironment(const APhase: string;
   const AHooks: THookArray; const AProjectRoot, ATmpRoot: string;
-  const AEnvironment: array of string);
+  const AEnvironment: array of string; const ASessionRoot: string);
 var
   i, Code: Integer;
   H: THook;
@@ -1191,7 +1348,7 @@ begin
     Run := BeginHookRun(H, AProjectRoot);
     try
       Code := RunRunnableWithEnvironment(H, RunnableError, AProjectRoot,
-        RunEnvironment(AEnvironment, Run));
+        RunEnvironment(AEnvironment, Run), ASessionRoot);
       if RunnableError <> '' then
         raise ELWPTError.CreateFmt(
           '[%s] %s: %s while running %s',
@@ -1209,9 +1366,10 @@ begin
 end;
 
 procedure RunHooks(const APhase: string; const AHooks: THookArray;
-  const AProjectRoot, ATmpRoot: string);
+  const AProjectRoot, ATmpRoot: string; const ASessionRoot: string);
 begin
-  RunHooksWithEnvironment(APhase, AHooks, AProjectRoot, ATmpRoot, []);
+  RunHooksWithEnvironment(APhase, AHooks, AProjectRoot, ATmpRoot, [],
+    ASessionRoot);
 end;
 
 function RunUserTask(const ATask: THook;
@@ -1224,7 +1382,7 @@ begin
   Run := BeginHookRun(ATask, AProjectRoot);
   try
     Result := RunRunnableWithEnvironment(ATask, TaskError, AProjectRoot,
-      RunEnvironment([], Run));
+      RunEnvironment([], Run), '');
     if (Result = 0) and (TaskError = '') then
       RecordHookRun(ATask, AProjectRoot, ATmpRoot, InputDigest, Run);
   finally

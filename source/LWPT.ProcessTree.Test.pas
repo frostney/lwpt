@@ -55,6 +55,11 @@ const
   ShutdownAbandoned = 'abandoned';
   { Queues a cancellation while forwarder startup is held until shutdown. }
   ShutdownWithPendingCancellation = 'pending-cancellation';
+  {$IFDEF UNIX}
+  ForkReceivesTerminate = 'fork-term';
+  ForkReceivesInterrupt = 'fork-int';
+  ForkWaitMilliseconds = 5000;
+  {$ENDIF}
   {$IFDEF MSWINDOWS}
   { Managed child: waits for its parent's CANCEL frame while startup is held. }
   ShutdownWithPendingCancelFrame = 'pending-cancel-frame';
@@ -85,6 +90,9 @@ const
   { Pipe inheritance (#448). The sibling outlives every end-of-input bound
     by far, so a reader that only finishes when the sibling ends fails its
     bound instead of passing late. }
+  {$IFDEF UNIX}
+  EarlyCloseSwitch = '--process-tree-close-output';
+  {$ENDIF}
   StdinReaderSwitch = '--process-tree-read-stdin';
   LingeringSiblingSwitch = '--process-tree-linger';
   StdinReaderReadyLine = 'stdin reader ready';
@@ -113,12 +121,20 @@ type
   end;
 
   TProcessTreeShutdown = class(TTestSuite)
+    {$IFDEF UNIX}
+  private
+    procedure ExpectChildSignal(const AMode: string);
+    {$ENDIF}
   public
     procedure SetupTests; override;
     procedure TestUnmanagedChildJoinsForwarders;
     procedure TestManagedChildJoinsForwarders;
     procedure TestEmergencyExitFailsTheShutdownCheck;
     procedure TestPendingCancellationSurvivesShutdown;
+    {$IFDEF UNIX}
+    procedure TestChildTerminateBeforeExec;
+    procedure TestChildInterruptBeforeExec;
+    {$ENDIF}
     {$IFDEF MSWINDOWS}
     procedure TestPendingCancelFrameSurvivesShutdown;
     {$ENDIF}
@@ -350,6 +366,30 @@ begin
 end;
 {$ENDIF}
 
+{$IFDEF UNIX}
+procedure TProcessTreeShutdown.ExpectChildSignal(const AMode: string);
+var
+  R: TSpawnResult;
+begin
+  R := SpawnShutdownChild(False, AMode);
+  if not ShutdownWasClean(R) then
+    Fail(Format('%s parent exit %d (wait status %d), expected %d and clean shutdown. %s %s',
+      [AMode, R.ExitCode, R.ExitStatus, ShutdownChildExitCode, R.ErrorMessage,
+       Trim(R.Stdout + R.Stderr)]));
+  Expect<Integer>(R.ExitCode).ToBe(ShutdownChildExitCode);
+end;
+
+procedure TProcessTreeShutdown.TestChildTerminateBeforeExec;
+begin
+  ExpectChildSignal(ForkReceivesTerminate);
+end;
+
+procedure TProcessTreeShutdown.TestChildInterruptBeforeExec;
+begin
+  ExpectChildSignal(ForkReceivesInterrupt);
+end;
+{$ENDIF}
+
 procedure TProcessTreeShutdown.SetupTests;
 begin
   Test('unmanaged child joins its forwarders before the runtime finalizes',
@@ -360,6 +400,12 @@ begin
     TestEmergencyExitFailsTheShutdownCheck);
   Test('a cancellation pending at shutdown is still forwarded',
     TestPendingCancellationSurvivesShutdown);
+  {$IFDEF UNIX}
+  Test('a child receiving SIGTERM before exec leaves its parent running',
+    TestChildTerminateBeforeExec);
+  Test('a child receiving SIGINT before exec leaves its parent running',
+    TestChildInterruptBeforeExec);
+  {$ENDIF}
   {$IFDEF MSWINDOWS}
   Test('a CANCEL frame pending at shutdown is still acknowledged',
     TestPendingCancelFrameSurvivesShutdown);
@@ -383,6 +429,7 @@ type
     procedure TestWriterCopySeesEndOfInput;
     {$IFDEF UNIX}
     procedure TestProtectionFailureEndsTheChild;
+    procedure TestEarlyOutputClose;
     {$ENDIF}
   end;
 
@@ -720,6 +767,48 @@ begin
 end;
 
 {$IFDEF UNIX}
+procedure RunEarlyCloseChild;
+var
+  OutputInfo, Info: Stat;
+  FD: Integer;
+begin
+  { FPC can leave another copy of the pipe writer open across exec.
+    Close those copies too, or the parent sees EOF only at child exit. }
+  if FpFStat(StdOutputHandle, OutputInfo) <> 0 then Halt(1);
+  for FD := 3 to 1023 do
+    if (FpFStat(FD, Info) = 0) and (Info.st_dev = OutputInfo.st_dev)
+      and (Info.st_ino = OutputInfo.st_ino) then FpClose(FD);
+  if FpClose(StdOutputHandle) <> 0 then Halt(1);
+  Sleep(150);
+  WriteLn(ErrOutput, 'still running');
+end;
+
+procedure TProcessTreePipeInheritance.TestEarlyOutputClose;
+var
+  Child: TProcess;
+  Runner: TLWPTDuplexProcessRunner;
+  OutText, ErrText: string;
+  Started: QWord;
+begin
+  Child := NewPipeChild(EarlyCloseSwitch, '');
+  try
+    Runner := TLWPTDuplexProcessRunner.Create(Child);
+    try
+      IdlePollsForTesting := 0;
+      Started := GetTickCount64;
+      Expect<Integer>(Runner.Run('', PipeRunOptions, OutText, ErrText)).ToBe(0);
+      Expect<Boolean>(OutputHasLine(ErrText, 'still running')).ToBe(True);
+      { A closed pipe can report both readable and hung up. Allow ten
+        times the normal poll rate, plus startup and final delivery. }
+      Expect<Boolean>(IdlePollsForTesting < GetTickCount64 - Started + 100).ToBe(True);
+    finally
+      Runner.Free;
+    end;
+  finally
+    Child.Free;
+  end;
+end;
+
 { A pipe end that cannot be made close-on-exec fails the spawn: the child is
   ended and reaped, and the error names the cause, on both guarded paths
   and for the writer's duplicate. }
@@ -814,10 +903,72 @@ begin
   Test('the writer''s stdin copy does not leak into a sibling',
     TestWriterCopySeesEndOfInput);
   {$IFDEF UNIX}
+  Test('an early stdout close leaves stderr readable without a busy wait',
+    TestEarlyOutputClose);
   Test('a pipe end that cannot be protected ends the child and raises',
     TestProtectionFailureEndsTheChild);
   {$ENDIF}
 end;
+
+{$IFDEF UNIX}
+{ Exercise the interval before even the first instruction of a child's
+  fork callback. Only the new process receives the signal. Its parent
+  checks the raw wait status and still has to finalize cleanly. }
+function ForkSignalStayedLocal(const ASignal: LongInt): Boolean;
+var
+  Child, Reaped, ChildStatus, ErrorCode: LongInt;
+  StartedAt: QWord;
+  Escalated: Boolean;
+begin
+  Result := False;
+  Child := FpFork;
+  if Child < 0 then
+  begin
+    ErrorCode := FpGetErrNo;
+    WriteLn(ErrOutput, 'fork failed with errno ', ErrorCode);
+    Exit;
+  end;
+  if Child = 0 then
+  begin
+    FpKill(FpGetPid, ASignal);
+    FpExit(1);
+  end;
+  StartedAt := GetTickCount64;
+  Escalated := False;
+  repeat
+    Reaped := FpWaitPid(Child, @ChildStatus, WNOHANG);
+    if Reaped = Child then
+    begin
+      Result := not Escalated and wifsignaled(ChildStatus) and (wtermsig(ChildStatus) = ASignal);
+      if not Result then
+        WriteLn(ErrOutput, 'child wait status ', ChildStatus, ', expected signal ', ASignal);
+      Exit;
+    end;
+    if Reaped < 0 then
+    begin
+      ErrorCode := FpGetErrNo;
+      if ErrorCode <> ESysEINTR then
+      begin
+        WriteLn(ErrOutput, 'waitpid failed with errno ', ErrorCode);
+        Exit;
+      end;
+    end;
+    if GetTickCount64 - StartedAt >= ForkWaitMilliseconds then
+    begin
+      if Escalated then
+      begin
+        WriteLn(ErrOutput, 'child did not exit after SIGKILL');
+        Exit;
+      end;
+      WriteLn(ErrOutput, 'child did not exit after signal ', ASignal);
+      FpKill(Child, SIGKILL);
+      Escalated := True;
+      StartedAt := GetTickCount64;
+    end;
+    Sleep(ShutdownPollMilliseconds);
+  until False;
+end;
+{$ENDIF}
 
 procedure RunShutdownChild;
 {$IFDEF MSWINDOWS}
@@ -827,6 +978,10 @@ var
 begin
   ArmShutdownProbe(ProcessTreeLiveForwardersForTesting);
   if (ParamStr(2) = ShutdownWithPendingCancellation)
+     {$IFDEF UNIX}
+     or (ParamStr(2) = ForkReceivesTerminate)
+     or (ParamStr(2) = ForkReceivesInterrupt)
+     {$ENDIF}
      {$IFDEF MSWINDOWS}
      or (ParamStr(2) = ShutdownWithPendingCancelFrame)
      {$ENDIF} then
@@ -834,6 +989,16 @@ begin
   else if ParamStr(2) = ShutdownAbandoned then
     ProcessTreeForwarderStartForTesting := fstNever;
   InstallProcessTreeSignalForwarding;
+  {$IFDEF UNIX}
+  { Drain the parent's pipe only at shutdown. An inherited write then
+    has to beat the stop sentinel, regardless of thread scheduling. }
+  if ((ParamStr(2) = ForkReceivesTerminate) and not ForkSignalStayedLocal(SIGTERM))
+    or ((ParamStr(2) = ForkReceivesInterrupt) and not ForkSignalStayedLocal(SIGINT)) then
+  begin
+    ExitCode := 1;
+    Exit;
+  end;
+  {$ENDIF}
   if ParamStr(2) = ShutdownAfterSettling then
     Sleep(ShutdownSettleMilliseconds);
   if ParamStr(2) = ShutdownWithPendingCancellation then
@@ -1201,6 +1366,11 @@ begin
     Exit;
   end;
   {$IFDEF UNIX}
+  if ParamStr(1) = EarlyCloseSwitch then
+  begin
+    RunEarlyCloseChild;
+    Exit;
+  end;
   if ParamStr(1) = ReportGroupSwitch then
   begin
     WriteLn(FpGetpid, ' ', FpGetpgrp);
