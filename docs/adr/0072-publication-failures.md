@@ -2,9 +2,9 @@
 
 ## Executive Summary
 
-A publisher stops when the proposed checkpoint exceeds the history budget
-or the origin cannot verify its stored state. Both need operator action.
-The response distinguishes history capacity from space for pending uploads.
+- A publisher stops when the proposed checkpoint exceeds the history budget.
+- It also stops when the origin cannot verify its stored state.
+- Operators can distinguish history limits from the space for pending uploads.
 
 ## Status
 
