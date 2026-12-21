@@ -156,7 +156,10 @@ var
   forwarder before the runtime tears down. }
 function ProcessTreeLiveForwardersForTesting: Integer;
 {$IFDEF DARWIN}
-procedure ForwardProcessTreeForTesting(ATree: TLWPTProcessTree);
+type
+  TAfterForwardSignal = procedure(AProcess: TProcess);
+procedure ForwardProcessTreeForTesting(ATree: TLWPTProcessTree;
+  AAfterSignal: TAfterForwardSignal);
 {$ENDIF}
 {$IFDEF MSWINDOWS}
 { Runs the console-control handler as Windows would for AControlType,
@@ -1518,6 +1521,24 @@ begin
   {$ENDIF}
 end;
 
+function ForwardedReapDeadline(const AAcknowledgementDeadline: QWord): QWord;
+begin
+  Result := AAcknowledgementDeadline + ProcessTreeReapTimeoutMilliseconds;
+end;
+
+{$IFDEF UNIX}
+{ ADR-0071: Darwin can return EPERM between exit and reap. Continue to
+  the bounded group check. Only ESRCH proves the group has disappeared. }
+function SignalErrorAwaitsGroupCheck(const AErrorCode: Integer): Boolean;
+begin
+  {$IFDEF DARWIN}
+  Result := AErrorCode = ESysEPERM;
+  {$ELSE}
+  Result := False;
+  {$ENDIF}
+end;
+{$ENDIF}
+
 procedure TLWPTProcessTree.BeginForwardedTermination(
   const ADescendantDeadline, AAcknowledgementDeadline: QWord);
 {$IFDEF UNIX}
@@ -1551,11 +1572,7 @@ begin
     end;
     ErrorCode := FpGetErrNo;
     if ErrorCode = ESysESRCH then Exit;
-    {$IFDEF DARWIN}
-    { A concurrently exiting group can still be visible while no
-      member accepts a signal. The forwarded wait must prove it empty. }
-    if ErrorCode = ESysEPERM then Exit;
-    {$ENDIF}
+    if SignalErrorAwaitsGroupCheck(ErrorCode) then Exit;
     TryTerminateDirectChild;
     raise EOSError.CreateFmt('could not signal process tree: %s',
       [SysErrorMessage(ErrorCode)]);
@@ -1812,12 +1829,7 @@ begin
     begin
       ErrorCode := FpGetErrNo;
       if ErrorCode = ESysESRCH then Exit;
-      {$IFDEF DARWIN}
-      { A child can exit just before SIGTERM. Darwin reports EPERM until
-        the process owner reaps it. CompleteTermination still verifies
-        that the entire group disappears within the existing bounds. }
-      if ErrorCode = ESysEPERM then Exit;
-      {$ENDIF}
+      if SignalErrorAwaitsGroupCheck(ErrorCode) then Exit;
       TryTerminateDirectChild;
       raise EOSError.CreateFmt('could not terminate process tree: %s',
         [SysErrorMessage(ErrorCode)]);
@@ -1862,8 +1874,7 @@ begin
   end;
   if AcknowledgementRegistered then
   begin
-    FinalReapDeadline := AcknowledgementDeadline
-      + ProcessTreeReapTimeoutMilliseconds;
+    FinalReapDeadline := ForwardedReapDeadline(AcknowledgementDeadline);
     WaitForForwardedTermination(AcknowledgementDeadline,
       FinalReapDeadline);
     Exit;
@@ -1893,11 +1904,7 @@ begin
       begin
         ErrorCode := FpGetErrNo;
         if ErrorCode = ESysESRCH then Exit;
-        {$IFDEF DARWIN}
-        { Wait below for actual group disappearance, even on EPERM.
-          A group which stays live is a fatal cleanup failure. }
-        if ErrorCode <> ESysEPERM then
-        {$ENDIF}
+        if not SignalErrorAwaitsGroupCheck(ErrorCode) then
         begin
           TryTerminateDirectChild;
           raise EOSError.CreateFmt('could not kill process tree: %s',
@@ -1982,8 +1989,7 @@ begin
         except
           on E: Exception do RecordFailure(E.Message);
         end;
-      FinalReapDeadline := AcknowledgementDeadline
-        + ProcessTreeReapTimeoutMilliseconds;
+      FinalReapDeadline := ForwardedReapDeadline(AcknowledgementDeadline);
       for Index := 0 to ActiveProcessTrees.Count - 1 do
         try
           TLWPTProcessTree(ActiveProcessTrees[Index])
@@ -2008,15 +2014,17 @@ begin
 end;
 
 {$IF DEFINED(DARWIN) AND DEFINED(PROCESSTREE_TESTING)}
-procedure ForwardProcessTreeForTesting(ATree: TLWPTProcessTree);
+procedure ForwardProcessTreeForTesting(ATree: TLWPTProcessTree;
+  AAfterSignal: TAfterForwardSignal);
 var
   DescendantDeadline, AcknowledgementDeadline: QWord;
 begin
   TLWPTProcessTree.NewTerminationDeadlines(DescendantDeadline,
     AcknowledgementDeadline);
   ATree.BeginForwardedTermination(DescendantDeadline, AcknowledgementDeadline);
+  if Assigned(AAfterSignal) then AAfterSignal(ATree.FProcess);
   ATree.WaitForForwardedTermination(DescendantDeadline,
-    AcknowledgementDeadline + ProcessTreeReapTimeoutMilliseconds);
+    ForwardedReapDeadline(AcknowledgementDeadline));
 end;
 {$ENDIF}
 
