@@ -211,8 +211,8 @@ jobs:
       - validate-inputs
       - build
     # Allow for #498's measured slowdown across both groups.
-    # docs/contributor/ci.md derives the Intel budget from the two attempts.
-    timeout-minutes: ${{ matrix.target == 'x86_64-darwin' && 35 || 20 }}
+    # docs/contributor/ci.md applies it to the 150-program suite.
+    timeout-minutes: ${{ matrix.target == 'x86_64-darwin' && 40 || 20 }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.validate-inputs.outputs.test-matrix) }}

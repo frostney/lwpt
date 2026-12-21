@@ -232,7 +232,7 @@ native program before the job puts the compiler on the path. To update the pins,
 use the bottle digests in the [pinned Homebrew formula](https://github.com/Homebrew/homebrew-core/blob/94c30bd1ad2d70aee21702e42d84ec7519a277c8/Formula/f/fpc.rb)
 as a guide and run both macOS jobs with the new digests.
 
-The [Intel macOS test budget](#intel-macos-test-budget) is 35 minutes.
+The [Intel macOS test budget](#intel-macos-test-budget) is 40 minutes.
 Other target jobs retain 20 minutes. Every target runs the same ordinary
 and end-to-end groups.
 
@@ -340,11 +340,22 @@ their durations was 3.40. The first run stopped during ordinary tests, so
 the live-network group could not have caused that timeout. Neither log
 recorded host load or separated waits from execution inside a program.
 
-Allow for that slowdown across both groups. The first attempt spent 80 s
-outside its ordinary step. Applying the median ratio to both complete
-steps gives `80 + 3.40 × (476 + 117) = 2,096` seconds, rounded up to 35 minutes.
-This estimates a sustained slow run. Keep the four workers, selectors,
-individual deadlines and single attempt unchanged.
+The two attempts covered 123 programs (108 ordinary, 15 E2E). GitHub's
+job and step timestamps give `1,228 − 1,148 = 80` seconds outside the
+cancelled step. The first and last lines of a log cover a shorter interval.
+Applying the observed slowdown to both complete steps gives about
+`80 + 3.40 × (476 + 117) = 2,096` seconds. That left almost no room in
+the interim 35-minute limit.
+
+The suite grew to 150 programs (118 ordinary, 32 E2E). Two complete
+four-worker Intel jobs took
+[375 + 218 seconds](https://github.com/frostney/lwpt/actions/runs/50687558634/job/156407756785)
+and [448 + 212 seconds](https://github.com/frostney/lwpt/actions/runs/50700351561/job/156448066914)
+in those groups. Use the longer pair to size the limit. A sustained slowdown
+of the same magnitude would take about `80 + 3.40 × (448 + 212) = 2,324`
+seconds. Round up to the next five minutes for a **40-minute** ceiling.
+This is a planning estimate. Keep four workers, the selectors, individual
+deadlines and a single attempt. Revisit the estimate when the suite grows.
 
 To compare two full Intel jobs on one commit, check the runner image,
 the load averages around each group, the FPC smoke time, the pretest
