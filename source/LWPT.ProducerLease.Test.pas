@@ -8,6 +8,10 @@ uses
   BaseUnix,
   cthreads,
   {$ENDIF}
+  {$IFDEF MSWINDOWS}
+  Windows,
+  LWPT.Heartbeat,
+  {$ENDIF}
   Classes,
   Process,
   SysUtils,
@@ -47,6 +51,9 @@ type
     procedure TestStaleHeartbeatDoesNotDisplaceLiveOwner;
     {$IFDEF UNIX}
     procedure TestRootSwapIsRejected;
+    {$ENDIF}
+    {$IFDEF MSWINDOWS}
+    procedure TestHeartbeatJoinsBeforeFree;
     {$ENDIF}
   end;
 
@@ -358,6 +365,72 @@ begin
 end;
 {$ENDIF}
 
+{$IFDEF MSWINDOWS}
+type
+  TExitingHeartbeat = class(TLWPTHeartbeat)
+  private
+    FTerminating: THandle;
+  protected
+    procedure Execute; override;
+    procedure DoTerminate; override;
+  public
+    constructor Create(const ATerminating: THandle);
+  end;
+
+constructor TExitingHeartbeat.Create(const ATerminating: THandle);
+begin
+  FTerminating := ATerminating;
+  inherited Create(3, nil);
+end;
+
+procedure TExitingHeartbeat.Execute;
+begin
+  { Reach the RTL's exit path without waiting for a heartbeat interval. }
+end;
+
+procedure TExitingHeartbeat.DoTerminate;
+begin
+  { FPC has already set Finished. Keep the native thread alive briefly
+    without touching the object after signalling the owner. }
+  Windows.SetEvent(FTerminating);
+  Sleep(250);
+end;
+
+procedure TProducerLeaseContract.TestHeartbeatJoinsBeforeFree;
+var
+  Heartbeat: TExitingHeartbeat;
+  Terminating, NativeThread: THandle;
+  ExitedAtFree: Boolean;
+begin
+  Terminating := Windows.CreateEvent(nil, True, False, nil);
+  if Terminating = 0 then RaiseLastOSError;
+  NativeThread := 0;
+  try
+    Heartbeat := TExitingHeartbeat.Create(Terminating);
+    try
+      if not Windows.DuplicateHandle(Windows.GetCurrentProcess, Heartbeat.Handle,
+        Windows.GetCurrentProcess, @NativeThread, 0, False,
+        Windows.DUPLICATE_SAME_ACCESS) then RaiseLastOSError;
+      Expect<Boolean>(Windows.WaitForSingleObject(Terminating,
+        WAIT_TIMEOUT_MILLISECONDS) = Windows.WAIT_OBJECT_0).ToBe(True);
+      Expect<Boolean>(Heartbeat.Finished).ToBe(True);
+    finally
+      Heartbeat.Free;
+    end;
+    ExitedAtFree := Windows.WaitForSingleObject(NativeThread, 0) =
+      Windows.WAIT_OBJECT_0;
+    Expect<Boolean>(ExitedAtFree).ToBe(True);
+  finally
+    if NativeThread <> 0 then
+    begin
+      Windows.WaitForSingleObject(NativeThread, WAIT_TIMEOUT_MILLISECONDS);
+      Windows.CloseHandle(NativeThread);
+    end;
+    Windows.CloseHandle(Terminating);
+  end;
+end;
+{$ENDIF}
+
 procedure TProducerLeaseContract.SetupTests;
 begin
   Test('one local producer owns an object key',
@@ -375,6 +448,10 @@ begin
   {$IFDEF UNIX}
   Test('a producer root swapped to a link is rejected',
     TestRootSwapIsRejected);
+  {$ENDIF}
+  {$IFDEF MSWINDOWS}
+  Test('freeing the heartbeat joins its Windows thread',
+    TestHeartbeatJoinsBeforeFree);
   {$ENDIF}
 end;
 
