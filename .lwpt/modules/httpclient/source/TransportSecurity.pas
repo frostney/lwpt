@@ -420,7 +420,7 @@ uses
   {$ENDIF}
   Math,
 
-  HTTPClient.Addresses;
+  HTTPClient.SocketSupport;
 
 const
   TSB_NONE = 0;
@@ -447,12 +447,10 @@ function SocketSend(const ASock: TSocket; const ABuffer: Pointer;
 begin
   {$IFDEF UNIX}
   repeat
-    Result := fpSend(ASock, ABuffer, ALength,
-      {$IFDEF LINUX}MSG_NOSIGNAL{$ELSE}0{$ENDIF});
+    Result := SendSocketBytes(ASock, ABuffer, ALength);
   until (Result >= 0) or (fpgeterrno <> ESysEINTR);
-  {$ENDIF}
-  {$IFDEF MSWINDOWS}
-  Result := WinSock2.send(ASock, ABuffer^, ALength, 0);
+  {$ELSE}
+  Result := SendSocketBytes(ASock, ABuffer, ALength);
   {$ENDIF}
 end;
 
@@ -4570,8 +4568,8 @@ var
   ErrorCode: Integer;
 begin
   ClientBIO.ClearFlags(ABIO, BIO_FLAGS_RETRY_MASK);
-  Result := fpSend(TSocket(PtrUInt(ClientBIO.GetData(ABIO))), ABuffer,
-    ALength, MSG_NOSIGNAL);
+  Result := SendSocketBytes(TSocket(PtrUInt(ClientBIO.GetData(ABIO))),
+    ABuffer, ALength);
   if Result < 0 then
   begin
     ErrorCode := fpgeterrno;

@@ -94,7 +94,7 @@ const
   SERVER_JOIN_MILLISECONDS = 15000;
   RECEIVE_CHUNK_SIZE = 4096;
   FAILED_SERVER_CONSTRUCTION_PROBE = '--failed-server-construction-probe';
-  {$IFDEF LINUX}
+  {$IFDEF UNIX}
   RESET_CLIENT_PROBE = '--reset-client-probe';
   {$ENDIF}
   IDENTITY_OPEN_FAILURE_EXIT_CODE = 1;
@@ -103,7 +103,7 @@ const
 
 type
   TLoopbackTiming = (ltNormal, ltSilent, ltSplitReply, ltInterruptedWrite,
-    {$IFDEF LINUX}ltResetAfterRequest,{$ENDIF}
+    {$IFDEF UNIX}ltResetAfterRequest,{$ENDIF}
     ltBufferedRecords, ltPartialThenComplete, ltCorruptRecord,
     ltCleanCloseOnly, ltEofWithoutCloseNotify, ltTruncatedHeaderEof,
     ltTruncatedBodyEof, ltTrickleProgress, ltPollBudgetBurst);
@@ -155,7 +155,7 @@ type
   public
     procedure SetupTests; override;
     procedure TestFailedServerConstructionReportsError;
-    {$IFDEF LINUX}
+    {$IFDEF UNIX}
     procedure TestClientResetDoesNotSignal;
     {$ENDIF}
     procedure TestSilentHandshake;
@@ -626,7 +626,7 @@ var
   Connection: TTransportSecurityConnection;
   Deadline: QWord;
   Pending, SentCount, SentOffset: Integer;
-  {$IFDEF LINUX}
+  {$IFDEF UNIX}
   Linger: record
     Enabled, Seconds: cint;
   end;
@@ -1066,7 +1066,7 @@ begin
       Sleep(1);
     until False;
 
-    {$IFDEF LINUX}
+    {$IFDEF UNIX}
     if FTiming = ltResetAfterRequest then
     begin
       Linger.Enabled := 1;
@@ -3068,7 +3068,7 @@ begin
     FAILED_SERVER_CONSTRUCTION_TIMEOUT_MILLISECONDS, IDENTITY_OPEN_FAILURE_EXIT_CODE);
 end;
 
-{$IFDEF LINUX}
+{$IFDEF UNIX}
 procedure RunResetClientProbe(const AWrite: Boolean);
 var
   Server: TLoopbackTLSServer;
@@ -3169,7 +3169,7 @@ begin
     TestBoundedReadRejectsInvalidArgumentsAndActiveSessionDeadline);
   Test('a failed loopback server constructor reports its identity open error',
     TestFailedServerConstructionReportsError);
-  {$IFDEF LINUX}
+  {$IFDEF UNIX}
   Test('TLS write and close survive a peer reset with default SIGPIPE',
     TestClientResetDoesNotSignal);
   {$ENDIF}
@@ -3249,7 +3249,7 @@ begin
     TestHTTPClientCrossOriginRedirectDropsClientIdentity);
 end;
 
-{$IFDEF LINUX}
+{$IFDEF UNIX}
 var
   PreviousHandler: SignalHandler;
 {$ENDIF}
@@ -3259,7 +3259,6 @@ var
 {$ENDIF}
 begin
   {$IFDEF UNIX}
-  {$IFDEF LINUX}
   if (ParamCount = 1) and (ParamStr(1) = RESET_CLIENT_PROBE) then
   begin
     FpSignal(SIGPIPE, SignalHandler(SIG_DFL));
@@ -3270,7 +3269,6 @@ begin
       raise Exception.Create('the TLS client changed the SIGPIPE handler');
     Exit;
   end;
-  {$ENDIF}
   { A peer that closes first must surface as EPIPE, not kill the runner. }
   FpSignal(SIGPIPE, SignalHandler(SIG_IGN));
   {$ENDIF}

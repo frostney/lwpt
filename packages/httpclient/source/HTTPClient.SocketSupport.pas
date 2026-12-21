@@ -1,11 +1,18 @@
-unit HTTPClient.Addresses;
+unit HTTPClient.SocketSupport;
 
-{ Strict literal parsing shared by the destination policy and TLS. An IP
+{ Socket writes and literal parsing shared by HTTP and TLS. An IP
   identity keeps its address family, even for IPv4 embedded in IPv6. }
 
 {$I Shared.inc}
 
 interface
+
+uses
+  {$IFDEF UNIX}
+  Sockets;
+  {$ELSE}
+  WinSock2;
+  {$ENDIF}
 
 type
   THTTPIPv4Octets = array[0..3] of Byte;
@@ -16,6 +23,9 @@ function TryParseIPv4(const AValue: string;
 function TryParseIPv6(const AValue: string;
   out AOctets: THTTPIPv6Octets): Boolean;
 
+function SendSocketBytes(const ASocket: TSocket; const ABuffer: Pointer;
+  const ALength: Integer): Integer; inline;
+
 const
   IPv4OctetCount = 4;
   IPv6GroupCount = 8;
@@ -24,6 +34,26 @@ implementation
 
 uses
   SysUtils;
+
+{ Suppress SIGPIPE on this send only. A caller can lend us the socket
+  and still own both its options and the process signal disposition. }
+function SendSocketBytes(const ASocket: TSocket; const ABuffer: Pointer;
+  const ALength: Integer): Integer; inline;
+{$IFDEF UNIX}
+const
+  {$IFDEF DARWIN}
+  SendFlags = $80000; { MSG_NOSIGNAL in sys/socket.h, missing in FPC 3.2.2 }
+  {$ELSE}
+  SendFlags = {$IFDEF LINUX}MSG_NOSIGNAL{$ELSE}0{$ENDIF};
+  {$ENDIF}
+{$ENDIF}
+begin
+  {$IFDEF UNIX}
+  Result := fpSend(ASocket, ABuffer, ALength, SendFlags);
+  {$ELSE}
+  Result := WinSock2.send(ASocket, ABuffer^, ALength, 0);
+  {$ENDIF}
+end;
 
 { Dotted-quad IPv4 text only. Deliberately strict: shortened forms ("127.1"),
   hexadecimal octets, octets with a leading zero ("010"), and bare integers

@@ -212,7 +212,7 @@ uses
   WinSock2,
   {$ENDIF}
 
-  HTTPClient.Addresses;
+  HTTPClient.SocketSupport;
 
 const
   CRLF            = #13#10;
@@ -791,18 +791,6 @@ end;
 // Platform-neutral socket I/O wrappers
 // ---------------------------------------------------------------------------
 
-function SocketSend(const ASock: TSocket; const ABuf: Pointer;
-  const ALen: Integer): Integer; inline;
-begin
-  {$IFDEF UNIX}
-  Result := fpSend(ASock, ABuf, ALen,
-      {$IFDEF LINUX}MSG_NOSIGNAL{$ELSE}0{$ENDIF});
-  {$ENDIF}
-  {$IFDEF MSWINDOWS}
-  Result := WinSock2.send(ASock, ABuf^, ALen, 0);
-  {$ENDIF}
-end;
-
 function SocketRecv(const ASock: TSocket; const ABuf: Pointer;
   const ALen: Integer): Integer; inline;
 begin
@@ -844,7 +832,7 @@ begin
     if ATransport.Active then
       N := TransportSecurityWrite(ATransport, PByte(AData) + Sent, Len)
     else
-      N := SocketSend(ASock, PByte(AData) + Sent, Len);
+      N := SendSocketBytes(ASock, PByte(AData) + Sent, Len);
     if (N < 0) and SocketWouldBlock then
     begin
       WaitForSocket(ASock, False, True, ADeadline,
