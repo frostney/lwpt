@@ -100,7 +100,7 @@ const
 
 type
   TLoopbackTiming = (ltNormal, ltSilent, ltSplitReply, ltInterruptedWrite,
-    ltBufferedRecords, ltPartialThenComplete, ltHeldSplit, ltCorruptRecord,
+    ltBufferedRecords, ltHeldSplit, ltCorruptRecord,
     ltCleanCloseOnly, ltEofWithoutCloseNotify, ltTruncatedHeaderEof,
     ltTruncatedBodyEof, ltTrickleProgress, ltPollBudgetBurst);
   TClientTiming = (ctRequest, ctBounded, ctHandshakeOnly, ctBlocking);
@@ -653,7 +653,7 @@ begin
     until False;
     FResults[AIndex].HandshakeSucceeded := True;
 
-    if FTiming in [ltBufferedRecords, ltPartialThenComplete, ltHeldSplit,
+    if FTiming in [ltBufferedRecords, ltHeldSplit,
        ltCorruptRecord, ltCleanCloseOnly, ltEofWithoutCloseNotify,
        ltTruncatedHeaderEof, ltTruncatedBodyEof, ltTrickleProgress,
        ltPollBudgetBurst] then
@@ -943,8 +943,8 @@ begin
         Exit;
       end;
 
-      { Both split cases send two bytes. The signal test holds the tail
-        until the client has measured the read, even if startup was slow. }
+      { Keep the two-byte prefix incomplete until the client has checked
+        all of its timeouts, even when its thread starts late. }
       Chunk := 'RECOVERED-AFTER-SPLIT';
       WriteResult := TransportSecurityServerWrite(Connection, @Chunk[1],
         Length(Chunk));
@@ -954,17 +954,13 @@ begin
          (TestSend(ASocket, Ciphertext, 2) <> 2) then
         raise Exception.Create('could not send partial TLS record prefix');
       TransportSecurityConsumeCiphertext(Connection, 2);
-      if FTiming = ltHeldSplit then
+      Deadline := GetTickCount64 + STEP_TIMEOUT_MILLISECONDS;
+      while InterlockedCompareExchange(FReleaseTail, 0, 0) = 0 do
       begin
-        while InterlockedCompareExchange(FReleaseTail, 0, 0) = 0 do
-        begin
-          if Terminated or (GetTickCount64 > Deadline) then
-            raise Exception.Create('client did not release the split record');
-          Sleep(1);
-        end;
-      end
-      else
-        Sleep(550);
+        if Terminated or (GetTickCount64 > Deadline) then
+          raise Exception.Create('client did not release the split record');
+        Sleep(1);
+      end;
       while TransportSecurityPendingCiphertext(Connection) > 0 do
       begin
         if Terminated or (GetTickCount64 > Deadline) then
@@ -1480,7 +1476,8 @@ begin
           Started := GetTickCount64;
           while InterlockedCompareExchange(SignalCount, 0, 0) = 0 do
           begin
-            if GetTickCount64 - Started >= STEP_TIMEOUT_MILLISECONDS then
+            { Leave the other half of the server step for the read and retry. }
+            if GetTickCount64 - Started >= STEP_TIMEOUT_MILLISECONDS div 2 then
               Fail('signal sender did not deliver its first signal');
             Sleep(1);
           end;
@@ -1638,7 +1635,7 @@ var
   TimedOut: Boolean;
 begin
   Server := TLoopbackTLSServer.Create(SERVER_PKCS12_PATH, tsivStrict,
-    [OK_RESPONSE], False, ltPartialThenComplete);
+    [OK_RESPONSE], False, ltHeldSplit);
   try
     FillChar(Connection, SizeOf(Connection), 0);
     Socket := ConnectLoopback(Server.Port);
@@ -1680,6 +1677,7 @@ begin
         Expect<Boolean>(TimedOut).ToBe(True);
 
         { Retry succeeds once the peer sends the rest of the split record. }
+        InterlockedExchange(Server.FReleaseTail, 1);
         Received := '';
         while Length(Received) < Length('RECOVERED-AFTER-SPLIT') do
         begin
