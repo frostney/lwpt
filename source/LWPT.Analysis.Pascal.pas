@@ -33,6 +33,11 @@ type
     IsInclude: Boolean;
   end;
 
+  { The formatter supplies a reader for local includes. Other callers
+    analyze only the text they passed in. }
+  TLWPTPascalIncludeReader = function(const AFrom, AName: string;
+    out APath, AContents: string): Boolean of object;
+
   TLWPTPascalTokenRange = record
     StartToken: Integer;
     EndToken: Integer; { exclusive }
@@ -78,7 +83,9 @@ function PascalReservedWord(const AName: string): Boolean;
 function TokenizePascal(const ASource: string;
   const ASourceName: string = '';
   const AStrictStrings: Boolean = False;
-  const AStopAtSemicolon: Boolean = False): TLWPTPascalTokenArray;
+  const AStopAtSemicolon: Boolean = False;
+  const AReadInclude: TLWPTPascalIncludeReader = nil): TLWPTPascalTokenArray;
+function UnquotePascalPath(const AText: string): string;
 { Read the same source and report the same lexical errors, retaining
   only the tokens the reference reader can observe. }
 function TokenizeReferences(const ASource, ASourceName: string;
@@ -197,16 +204,30 @@ begin
     [Prefix, ALine, AColumn, AMessage]);
 end;
 
+function UnquotePascalPath(const AText: string): string;
+begin
+  if (Length(AText) >= 2) and (AText[1] in ['''', '"'])
+    and (AText[Length(AText)] = AText[1]) then
+    Result := AnsiDequotedStr(AText, AText[1])
+  else Result := AText;
+end;
+
 type
-  TLWPTTokenSelection = (tsAllTokens, tsReferences, tsUsesFragment);
+  TLWPTTokenSelection = (tsAllTokens, tsReferences, tsUsesFragment, tsCommentMode);
+  TCommentMode = record
+    Nested: Boolean;
+    ReadInclude: TLWPTPascalIncludeReader;
+  end;
 
 function ScanPascal(const ASource, ASourceName: string;
   const AStrictStrings, AStopAtSemicolon: Boolean;
-  const ASelection: TLWPTTokenSelection): TLWPTPascalTokenArray;
+  const ASelection: TLWPTTokenSelection; var AMode: TCommentMode;
+  const ADepth: Integer = 0): TLWPTPascalTokenArray;
 var
   Column, Index, Line, StartColumn, StartIndex, StartLine, TokenCapacity,
     TokenCount: Integer;
-  NestedComments, InUses: Boolean;
+  InUses: Boolean;
+  DiagnosticName: string;
   ConditionalDepth: Integer;
 
   procedure Advance;
@@ -236,6 +257,7 @@ var
   procedure AddToken(const AKind: TLWPTPascalTokenKind;
     const ANormalize: Boolean = True; const AStripEscape: Boolean = False);
   begin
+    if ASelection = tsCommentMode then Exit;
     if (ASelection <> tsAllTokens) and not InUses and (AKind <> ptDirective)
       and not ((AKind = ptString) and (StartLine <> Line)) then Exit;
     if TokenCount = TokenCapacity then
@@ -276,42 +298,52 @@ var
       and not (ASource[Index] in [#10, #13]) do Advance;
   end;
 
-  procedure ApplyCommentDirective(const ADirectiveText: string);
+  procedure ApplyCommentDirective;
+  const
+    MaxIncludeDepth = 32;
   var
-    Argument, DirectiveText: string;
+    Token: TLWPTPascalToken;
+    Info: TLWPTPascalDirective;
+    Argument, Path, Contents: string;
   begin
-    DirectiveText := LowerCase(Trim(ADirectiveText));
-    if Copy(DirectiveText, 1, 2) = '{$' then
-      DirectiveText := Copy(DirectiveText, 3, Length(DirectiveText) - 3)
-    else if Copy(DirectiveText, 1, 3) = '(*$' then
-      DirectiveText := Copy(DirectiveText, 4, Length(DirectiveText) - 5)
-    else
-      Exit;
-    DirectiveText := Trim(StringReplace(DirectiveText, #9, ' ',
-      [rfReplaceAll]));
-    while Pos('  ', DirectiveText) > 0 do
-      DirectiveText := StringReplace(DirectiveText, '  ', ' ',
-        [rfReplaceAll]);
-    if Copy(DirectiveText, 1, 5) = 'mode ' then
+    Token.Kind := ptDirective;
+    Token.Text := Copy(ASource, StartIndex, Index - StartIndex);
+    Info := ParsePascalDirective(Token);
+    if Info.IsInclude and Assigned(AMode.ReadInclude) then
     begin
-      Argument := Trim(Copy(DirectiveText, 6, MaxInt));
+      Argument := UnquotePascalPath(Info.Operand);
+      if (Argument = '') or (Argument[1] = '%') then Exit;
+      if not AMode.ReadInclude(ASourceName, Argument, Path, Contents) then Exit;
+      if ADepth >= MaxIncludeDepth then
+        RaiseLexicalError(DiagnosticName, 'include nesting limit exceeded',
+          StartLine, StartColumn);
+      { Only lexical state crosses the include boundary. No token from a
+        different file can become a rewrite location in the caller. }
+      ScanPascal(Contents, Path, False, False, tsCommentMode, AMode, ADepth + 1);
+      Exit;
+    end;
+    Argument := LowerCase(Info.Operand);
+    if Info.Name = 'mode' then
+    begin
       if (Argument = 'delphi') or (Argument = 'delphiunicode')
         or (Argument = 'tp') then
-        NestedComments := False
+        AMode.Nested := False
       else if (Argument = 'fpc') or (Argument = 'objfpc')
         or (Argument = 'macpas') or (Argument = 'iso')
         or (Argument = 'extendedpascal') then
-        NestedComments := True;
+        AMode.Nested := True;
       Exit;
     end;
-    if Copy(DirectiveText, 1, 11) <> 'modeswitch ' then Exit;
-    Argument := Trim(Copy(DirectiveText, 12, MaxInt));
+    if Info.Name <> 'modeswitch' then Exit;
+    Argument := StringReplace(Argument, #9, ' ', [rfReplaceAll]);
+    while Pos('  ', Argument) > 0 do
+      Argument := StringReplace(Argument, '  ', ' ', [rfReplaceAll]);
     if (Argument = 'nestedcomments') or (Argument = 'nestedcomments+')
       or (Argument = 'nestedcomments on') then
-      NestedComments := True
+      AMode.Nested := True
     else if (Argument = 'nestedcomments-')
       or (Argument = 'nestedcomments off') then
-      NestedComments := False;
+      AMode.Nested := False;
   end;
 
   procedure ScanComment(const ABraceComment: Boolean;
@@ -329,12 +361,12 @@ var
     end;
     while (Index <= Length(ASource)) and (Depth > 0) do
     begin
-      if NestedComments and ABraceComment and (ASource[Index] = '{') then
+      if AMode.Nested and ABraceComment and (ASource[Index] = '{') then
       begin
         Inc(Depth);
         Advance
       end
-      else if NestedComments and (not ABraceComment)
+      else if AMode.Nested and (not ABraceComment)
         and (ASource[Index] = '(')
         and (Index < Length(ASource))
         and (ASource[Index + 1] = '*') then
@@ -360,11 +392,11 @@ var
         Advance;
     end;
     if Depth > 0 then
-      RaiseLexicalError(ASourceName, 'unterminated comment', StartLine,
+      RaiseLexicalError(DiagnosticName, 'unterminated comment', StartLine,
         StartColumn);
     if ADirective then
     begin
-      ApplyCommentDirective(Copy(ASource, StartIndex, Index - StartIndex));
+      ApplyCommentDirective;
       AddToken(ptDirective, False);
     end;
   end;
@@ -393,7 +425,7 @@ var
       AddToken(ptString, False);
       Exit;
     end;
-    RaiseLexicalError(ASourceName, 'unterminated string literal', StartLine,
+    RaiseLexicalError(DiagnosticName, 'unterminated string literal', StartLine,
       StartColumn);
   end;
 
@@ -407,7 +439,7 @@ var
     while (Index <= Length(ASource))
       and (ASource[Index] in ['0'..'9', 'A'..'F', 'a'..'f']) do Advance;
     if Index = DigitStart then
-      RaiseLexicalError(ASourceName, 'character code requires digits',
+      RaiseLexicalError(DiagnosticName, 'character code requires digits',
         StartLine, StartColumn);
     AddToken(ptString);
   end;
@@ -483,7 +515,8 @@ begin
   SetLength(Result, 0);
   TokenCapacity := 0;
   TokenCount := 0;
-  NestedComments := True;
+  if Assigned(AMode.ReadInclude) then DiagnosticName := ExtractFileName(ASourceName)
+  else DiagnosticName := ASourceName;
   ConditionalDepth := 0;
   InUses := ASelection = tsUsesFragment;
   Index := 1;
@@ -543,6 +576,7 @@ begin
       if ASource[Index] = '&' then Advance;
       while (Index <= Length(ASource))
         and IsIdentifierPart(ASource[Index]) do Advance;
+      if ASelection = tsCommentMode then Continue;
       { Avoid allocating and classifying identifiers in routine bodies. }
       if (ASelection <> tsAllTokens) and not InUses then
       begin
@@ -568,17 +602,26 @@ begin
 end;
 
 function TokenizePascal(const ASource, ASourceName: string;
-  const AStrictStrings, AStopAtSemicolon: Boolean): TLWPTPascalTokenArray;
+  const AStrictStrings, AStopAtSemicolon: Boolean;
+  const AReadInclude: TLWPTPascalIncludeReader): TLWPTPascalTokenArray;
+var
+  Mode: TCommentMode;
 begin
-  Result := ScanPascal(ASource, ASourceName, AStrictStrings, AStopAtSemicolon, tsAllTokens);
+  Mode.Nested := True;
+  Mode.ReadInclude := AReadInclude;
+  Result := ScanPascal(ASource, ASourceName, AStrictStrings, AStopAtSemicolon, tsAllTokens, Mode);
 end;
 
 function TokenizeReferences(const ASource, ASourceName: string;
   const AInUses: Boolean): TLWPTPascalTokenArray;
 const
   Selection: array[Boolean] of TLWPTTokenSelection = (tsReferences, tsUsesFragment);
+var
+  Mode: TCommentMode;
 begin
-  Result := ScanPascal(ASource, ASourceName, False, False, Selection[AInUses]);
+  Mode.Nested := True;
+  Mode.ReadInclude := nil;
+  Result := ScanPascal(ASource, ASourceName, False, False, Selection[AInUses], Mode);
 end;
 
 type

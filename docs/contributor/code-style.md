@@ -135,7 +135,23 @@ The formatter applies the following rules.
 Use LF and remove trailing whitespace when editing. The formatter does
 not enforce either preference on an otherwise unchanged file.
 
-**Comments, compiler directives, and string literals are never rewritten.** Every pass reads the file through the same mode-aware tokenizer as `lwpt health` and `lwpt duplication`, and rewrites whole code tokens only. Prose inside `{ … }`, `(* … *)`, or `//` that happens to begin with `function`, `procedure`, or `uses` is left alone, and a rename never touches a comment, directive, or string that mentions the old name. Comment nesting follows the file's own `{$mode}` and `{$modeswitch nestedcomments}` directives; with neither, comments nest as in FPC's default mode. A mode chosen only on the command line or in an include file is not seen, and a mode directive counts wherever it appears, even inside a conditional branch the build does not take. A file that is not lexically valid (an unterminated comment, or a string whose closing quote is not on its line) is left untouched. The formatter applies that string rule even inside a conditional branch the build does not take, where FPC tolerates such text. `lwpt health` and `lwpt duplication` keep reading those strings on to their closing quote. `lwpt format` names it and the reason. `lwpt format --check` counts it as a file it could not check and exits non-zero, because it cannot vouch for the file's formatting. An InstantFPC script's leading `#!` line is skipped.
+**Comments, compiler directives, and string literals are never rewritten.** Every pass reads the file through the same mode-aware tokenizer as `lwpt health` and `lwpt duplication`, and rewrites whole code tokens only. Prose inside `{ … }`, `(* … *)`, or `//` that happens to begin with `function`, `procedure`, or `uses` is left alone, and a rename never touches a comment, directive, or string that mentions the old name.
+
+Comment nesting starts in FPC's default mode. The formatter follows
+`{$mode}` and `{$modeswitch nestedcomments}` in source order, including in
+local `{$I …}` and `{$INCLUDE …}` files. For example, if `Shared.inc` sets
+`{$mode delphi}`, a literal `{` in a later brace comment does not start a
+nested comment. Each include is resolved beside the file that names it.
+Reading an include for its mode leaves it outside the set of files to edit
+unless the manifest selects it separately.
+
+This is a lexical scan. The formatter reads regular, unlinked project
+files and does not search compiler paths or apply command-line modes.
+Missing includes leave the current mode in effect. Directives count even
+in conditional branches the build skips. More than 32 levels or 16 MiB of
+included text in one pass stops formatting that file.
+
+A file that is not lexically valid (an unterminated comment, or a string whose closing quote is not on its line) is left untouched. The formatter applies that string rule even inside a conditional branch the build does not take, where FPC tolerates such text. `lwpt health` and `lwpt duplication` keep reading those strings on to their closing quote. `lwpt format` names it and the reason. `lwpt format --check` counts it as a file it could not check and exits non-zero, because it cannot vouch for the file's formatting. An InstantFPC script's leading `#!` line is skipped.
 
 **Parameter renames are scoped, and skipped when the binding is uncertain.** A parameter's `A`-prefix rename covers every header of its routine in the file and the body each header owns: FPC rejects an implementation whose parameter names differ from its declaration. Headers belong to one routine when they share the qualified name, the enclosing routine, and each parameter's modifier and type, so overloads and same-named nested routines are decided separately. The body is found even when `begin` shares the header's line. It includes every branch when alternative bodies sit in a conditional block with nothing else between them. A header without a body keeps the rename in the header: a class or record member, a `forward` or `abstract` declaration (whose directive may be on a later line), or an interface-section declaration.
 

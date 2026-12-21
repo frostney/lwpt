@@ -32,14 +32,17 @@ function FormatFile(const AFilePath: string; const AMode: TRunMode): Boolean; ov
   untouched. }
 function FormatFile(const AFilePath: string; const AMode: TRunMode;
   out ASkipReason: string; const ASortUses: Boolean = False;
-  const AOrigins: TLWPTUnitOrigins = nil): Boolean; overload;
+  const AOrigins: TLWPTUnitOrigins = nil; const AProjectRoot: string = ''): Boolean; overload;
 
 implementation
 
 uses
   Generics.Collections,
 
-  LWPT.Analysis.Pascal;
+  LWPT.Analysis.Pascal,
+  LWPT.Core,
+  LWPT.DependencyGraph,
+  LWPT.SourceSelection;
 
 type
   { Lower-case name to text. }
@@ -105,12 +108,16 @@ type
   TSourceTokens = class
   private
     FLines: TStringList;
+    FProjectRoot: string;
+    FIncludeBytes: Int64;
     FTokens: TLWPTPascalTokenArray;
     FReplacements: array of string;
     FReplaced: array of Boolean;
     FSpacesBefore: array of Integer;
+    function ReadInclude(const AFrom, AName: string;
+      out APath, AContents: string): Boolean;
   public
-    constructor Create(const ALines: TStringList; const ASourceName: string);
+    constructor Create(const ALines: TStringList; const APath, AProjectRoot: string);
     function Count: Integer;
     function IsText(const AIndex: Integer; const AText: string): Boolean;
     function IsName(const AIndex: Integer): Boolean;
@@ -138,8 +145,50 @@ type
     procedure Rebind(const ALines: TStringList);
   end;
 
+function TSourceTokens.ReadInclude(const AFrom, AName: string;
+  out APath, AContents: string): Boolean;
+const
+  MaxIncludeBytes = 16 * 1024 * 1024;
+var
+  Name, Ext: string;
+  Stream: TLWPTProtectedFileStream;
+  Size: Int64;
+begin
+  Result := False;
+  if not IsWellFormedTreePath(AName) then Exit;
+  Name := ResolveStoragePath(ExtractFileDir(AFrom), NativePath(AName));
+  if Copy(ExtractFileName(Name), 1, 1) = '*' then
+    Name := ExtractFilePath(Name) + ChangeFileExt(ExtractFileName(AFrom), ExtractFileExt(Name));
+  if not InSourceRoot(FProjectRoot, Name) then Exit;
+  for Ext in IncludeExtensions do
+  begin
+    if (Ext <> '') and (ExtractFileExt(Name) <> '') then Break;
+    APath := Name + Ext;
+    if not LongPathFileExists(APath) then Continue;
+    if not IsLocalSource(FProjectRoot, APath) then Exit;
+    try
+      Stream := OpenProtectedFileStream(APath, fmOpenRead or fmShareDenyNone);
+      try
+        { Bound repeated expansion as well as the scanner's recursion depth. }
+        Size := Stream.Size;
+        if (Size < 0) or (Size > MaxIncludeBytes - FIncludeBytes) then
+          raise ELWPTPascalAnalysisError.Create('include size limit exceeded');
+        Inc(FIncludeBytes, Size);
+        SetLength(AContents, Size);
+        if Size > 0 then Stream.ReadBuffer(AContents[1], Size);
+      finally
+        Stream.Free;
+      end;
+    except
+      on E: EStreamError do
+        raise ELWPTPascalAnalysisError.Create('cannot read include ' + AName + ': ' + E.Message);
+    end;
+    Exit(True);
+  end;
+end;
+
 constructor TSourceTokens.Create(const ALines: TStringList;
-  const ASourceName: string);
+  const APath, AProjectRoot: string);
 var
   Source: string;
   Position: Integer;
@@ -160,7 +209,9 @@ begin
     end;
   end;
   { Strict strings: a rewrite must not read code as string text. }
-  FTokens := TokenizePascal(Source, ASourceName, True);
+  FProjectRoot := AProjectRoot;
+  if FProjectRoot = '' then FProjectRoot := ExtractFileDir(ExpandFileName(APath));
+  FTokens := TokenizePascal(Source, ExpandFileName(APath), True, False, ReadInclude);
   SetLength(FReplacements, Length(FTokens));
   SetLength(FReplaced, Length(FTokens));
   SetLength(FSpacesBefore, Length(FTokens));
@@ -1925,7 +1976,7 @@ end;
    the uses pass changed it. *)
 function FormatFile(const AFilePath: string; const AMode: TRunMode;
   out ASkipReason: string; const ASortUses: Boolean;
-  const AOrigins: TLWPTUnitOrigins): Boolean;
+  const AOrigins: TLWPTUnitOrigins; const AProjectRoot: string): Boolean;
 var
   Lines, ResultLines: TStringList;
   Source: TSourceTokens;
@@ -1943,7 +1994,7 @@ begin
       { A file the tokenizer cannot read — an unterminated comment or
         string — is left exactly as it is: without a trustworthy view of
         what is code, no rewrite is safe. }
-      Source := TSourceTokens.Create(Lines, ExtractFileName(AFilePath));
+      Source := TSourceTokens.Create(Lines, AFilePath, AProjectRoot);
       { Both grouping and sorting can change unit initialization order
         and the binding of unqualified names. Only reorder on request. }
       if ASortUses or (AOrigins <> nil) then
@@ -1954,7 +2005,7 @@ begin
       else
       begin
         FreeAndNil(Source);
-        Source := TSourceTokens.Create(ResultLines, ExtractFileName(AFilePath));
+        Source := TSourceTokens.Create(ResultLines, AFilePath, AProjectRoot);
       end;
       Index := TRoutineIndex.Create(Source);
       FixFuncNames(Source, Index);

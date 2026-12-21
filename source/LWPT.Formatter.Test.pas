@@ -81,6 +81,9 @@ type
     procedure TestNestedBraceCommentsInObjFPCAreUnchanged;
     procedure TestNestedCommentsUnderModeswitchAreUnchanged;
     procedure TestDelphiModeBraceCommentsDoNotNest;
+    procedure TestModeFromInclude;
+    procedure TestNestedIncludeSwitch;
+    procedure TestIncludeCycleLeavesFileUntouched;
     procedure TestDirectiveTextKeepsRoutineNameSpelling;
     procedure TestUnterminatedCommentLeavesTheFileUntouched;
     procedure TestShebangScriptIsStillFormatted;
@@ -1148,6 +1151,60 @@ begin
     'end.']));
 end;
 
+procedure TFormatCommentsAndStrings.TestModeFromInclude;
+var
+  Path, Content, SkipReason: string;
+begin
+  Content := SourceLines(['program IncludedMode;',
+    '{$I Choice.inc}', '{ A literal { in documentation. }',
+    'begin', '  WriteLn(1);', 'end.']);
+  Path := WriteTempPas('IncludedMode', Content);
+  WriteTextFile(FixtureDirectory + '/Choice.inc', '{$mode delphi}'#10);
+  Expect<Boolean>(CompilesWithFPC(Path)).ToBe(True);
+  Expect<Boolean>(FormatFile(Path, rmCheck, SkipReason)).ToBe(False);
+  Expect<string>(SkipReason).ToBe('');
+  Expect<string>(ReadFile(Path)).ToBe(Content);
+end;
+
+procedure TFormatCommentsAndStrings.TestNestedIncludeSwitch;
+var
+  Header, Input, Expected: string;
+begin
+  ForceDirectories(FixtureDirectory + '/config');
+  Header := SourceLines(['(*$include ''Mode.inc''*)',
+    '{ A literal { in the include. }',
+    '{$modeswitch nestedcomments+}',
+    '{ Outer { inner } procedure sample (count) ; }',
+    '{$modeswitch nestedcomments-}',
+    '(* {$modeswitch nestedcomments+} *)']);
+  WriteTextFile(FixtureDirectory + '/config/Options.inc', Header);
+  WriteTextFile(FixtureDirectory + '/config/Mode.inc', '{$mode delphi}'#10);
+  Input := SourceLines(['program IncludedSwitch;',
+    '{$i config/Options.inc}',
+    '{ Another literal { here. }',
+    'uses SysUtils, Classes;',
+    'begin', '  WriteLn(1) ;', 'end.']);
+  Expected := SourceLines(['program IncludedSwitch;',
+    '{$i config/Options.inc}', '{ Another literal { here. }',
+    'uses', '  Classes,', '  SysUtils;',
+    'begin', '  WriteLn(1);', 'end.']);
+  ExpectFormats('IncludedSwitch', Input, Expected, '', True);
+  Expect<string>(ReadFile(FixtureDirectory + '/config/Options.inc')).ToBe(Header);
+end;
+
+procedure TFormatCommentsAndStrings.TestIncludeCycleLeavesFileUntouched;
+var
+  Path, Content, SkipReason: string;
+begin
+  Content := SourceLines(['program IncludeCycle;', '{$i Loop.inc}',
+    'begin', '  WriteLn(1) ;', 'end.']);
+  Path := WriteTempPas('IncludeCycle', Content);
+  WriteTextFile(FixtureDirectory + '/Loop.inc', '{$I Loop.inc}'#10);
+  Expect<Boolean>(FormatFile(Path, rmFormat, SkipReason)).ToBe(False);
+  Expect<Boolean>(Contains(SkipReason, 'include')).ToBe(True);
+  Expect<string>(ReadFile(Path)).ToBe(Content);
+end;
+
 procedure TFormatCommentsAndStrings.TestDirectiveTextKeepsRoutineNameSpelling;
 begin
   { The function-name fix recases code references, never directive text. }
@@ -1399,6 +1456,12 @@ begin
     TestNestedCommentsUnderModeswitchAreUnchanged);
   Test('delphi-mode brace comments close at the first brace',
     TestDelphiModeBraceCommentsDoNotNest);
+  Test('a sibling include sets the mode for a literal brace in a comment',
+    TestModeFromInclude);
+  Test('nested includes inherit and return the comment mode across both passes',
+    TestNestedIncludeSwitch);
+  Test('an include cycle cannot cause a partial rewrite',
+    TestIncludeCycleLeavesFileUntouched);
   Test('directive text keeps a routine name''s spelling',
     TestDirectiveTextKeepsRoutineNameSpelling);
   Test('an unterminated comment leaves the file untouched and says why',
