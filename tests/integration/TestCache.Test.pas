@@ -768,7 +768,8 @@ var
   Environment: TStringArray;
   First, Second: TLWPTThreadRun;
 
-  function ResultKey(const AOutput: string; out AStored: Boolean): string;
+  function ResultKey(const ARunName, AOutput: string;
+    out AStored: Boolean): string;
   var
     Lines: TStringList;
     Line: string;
@@ -787,7 +788,8 @@ var
           and (Pos('cache wait hit: sha256:', Line) <> 1)
           and (Pos('cache takeover hit: sha256:', Line) <> 1) then Continue;
         if Result <> '' then
-          Fail('multiple cache results for one program' + LineEnding + AOutput);
+          Fail('multiple cache results in the ' + ARunName
+            + LineEnding + AOutput);
         AStored := Pos('cache stored:', Line) = 1;
         Result := Copy(Line, Pos('sha256:', Line), MaxInt);
       end;
@@ -795,7 +797,7 @@ var
       Lines.Free;
     end;
     if Result = '' then
-      Fail('missing cache result for one program' + LineEnding + AOutput);
+      Fail('missing cache result in the ' + ARunName + LineEnding + AOutput);
   end;
 begin
   CacheRoot := FScratch + '/concurrent-cache';
@@ -814,11 +816,12 @@ begin
     Second.WaitFor;
     RequireSuccess('first concurrent test run', First.RunResult);
     RequireSuccess('second concurrent test run', Second.RunResult);
-    FirstKey := ResultKey(First.RunResult.Stdout, FirstStored);
-    SecondKey := ResultKey(Second.RunResult.Stdout, SecondStored);
+    FirstKey := ResultKey('first run', First.RunResult.Stdout, FirstStored);
+    SecondKey := ResultKey('second run', Second.RunResult.Stdout, SecondStored);
     if (FirstStored = SecondStored) or (FirstKey <> SecondKey) then
       Fail('expected one store and one hit for the same test program'
-        + LineEnding + First.RunResult.Stdout + LineEnding + Second.RunResult.Stdout);
+        + LineEnding + 'First run' + LineEnding + First.RunResult.Stdout
+        + LineEnding + 'Second run' + LineEnding + Second.RunResult.Stdout);
     Expect<Integer>(CountFiles(Marker)).ToBe(2);
   finally
     Second.Free;
