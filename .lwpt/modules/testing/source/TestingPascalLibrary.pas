@@ -345,6 +345,24 @@ procedure TTestRunner.RunTest(const ASuite: TTestSuite; const ATest: TTestRegist
 var
   StartTime: TDateTime;
   Result: TTestResult;
+
+  procedure RunStep(const AStep: TTestMethod);
+  begin
+    try
+      AStep;
+    except
+      on E: Exception do
+      begin
+        if Result.Status = tsFail then
+          Result.ErrorMessage := Result.ErrorMessage +
+            ' (AfterEach also failed: ' + E.Message + ')'
+        else
+          Result.ErrorMessage := E.Message;
+        Result.Status := tsFail;
+      end;
+    end;
+  end;
+
 begin
   if ATest.Skip then
   begin
@@ -362,26 +380,20 @@ begin
   _ActiveTestSuite := ASuite;
 
   StartTime := Now;
-  try
-    ASuite.BeforeEach;
-    ATest.Method;
-    ASuite.AfterEach;
-
-    if not ASuite.FHasAssertions then
-      raise ETestAssertionError.Create('Test has no assertions');
-
-    Result.Status := tsPass;
-  except
-    on E: ETestAssertionError do
-    begin
-      Result.Status := tsFail;
-      Result.ErrorMessage := E.Message;
+  Result.Status := tsPass;
+  RunStep(ASuite.BeforeEach);
+  if Result.Status = tsPass then
+  begin
+    try
+      RunStep(ATest.Method);
+    finally
+      RunStep(ASuite.AfterEach);
     end;
-    on E: Exception do
-    begin
-      Result.Status := tsFail;
-      Result.ErrorMessage := E.Message;
-    end;
+  end;
+  if (Result.Status = tsPass) and not ASuite.FHasAssertions then
+  begin
+    Result.Status := tsFail;
+    Result.ErrorMessage := 'Test has no assertions';
   end;
 
   Result.Name := ATest.Name;
@@ -428,11 +440,8 @@ begin
         PublishActiveTestCase(ActiveTestCaseFile, Suite.Name, Test.Name);
         RunTest(Suite, Test);
       end;
-
+    finally
       Suite.AfterAll;
-    except
-      Suite.AfterAll;
-      raise;
     end;
   end;
 
