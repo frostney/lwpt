@@ -591,7 +591,7 @@ end;
 
 procedure TRegistryPublicationContract.BeforeEach;
 begin
-  { Partial setup or a failed cleanup can leave the origin running. }
+  { A failed cleanup can leave the origin running. }
   StopOrigin;
   if FScratch <> '' then RecursiveDelete(FScratch);
   FScratch := CreateScratchRoot('registry-publication');

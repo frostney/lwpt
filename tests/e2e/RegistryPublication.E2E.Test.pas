@@ -334,7 +334,7 @@ end;
 
 procedure TRegistryPublicationE2E.BeforeEach;
 begin
-  { Partial setup or a failed cleanup can leave the server running. }
+  { A failed cleanup can leave the server running. }
   StopServe;
   ReleaseScratch;
   FScratch := CreateScratchRoot('registry-publication-e2e');
