@@ -289,6 +289,15 @@ function CloseTransportSecurityServerGracefully(
   var AConnection: TTransportSecurityConnection): TTransportSecurityState;
 procedure AbortTransportSecurityServer(
   var AConnection: TTransportSecurityConnection);
+{$IF DEFINED(UNIX) AND NOT DEFINED(PRODUCTION)}
+{ A loopback test can substitute a real interrupted system wait on the
+  calling thread. Return False to use the normal socket poll. }
+type
+  TTransportSecurityTestWait = function(const ARemaining: Integer;
+    out AReady: Integer): Boolean;
+threadvar
+  TransportSecurityTestWait: TTransportSecurityTestWait;
+{$ENDIF}
 {$IFDEF TRANSPORT_SECURITY_SERVER}
 {$IFNDEF PRODUCTION}
 { Test-only seam: make a server connection returned by
@@ -601,7 +610,11 @@ begin
     if Remaining < 1 then
       Remaining := 1;
     Descriptor.revents := 0;
-    Ready := fpPoll(@Descriptor, 1, Remaining);
+    {$IFNDEF PRODUCTION}
+    if not Assigned(TransportSecurityTestWait) or
+       not TransportSecurityTestWait(Remaining, Ready) then
+    {$ENDIF}
+      Ready := fpPoll(@Descriptor, 1, Remaining);
   until (Ready >= 0) or (fpgeterrno <> ESysEINTR);
   {$ENDIF}
   {$IFDEF MSWINDOWS}

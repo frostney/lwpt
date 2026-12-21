@@ -8,7 +8,8 @@
   case exercises the platform's native client backend end to end. Requiring a
   client certificate uses the test-only server seam, and on macOS reading
   back the trust passes' network-fetch settings uses the test-only client
-  seam; nothing else reaches past the published API. }
+  seam. The Unix bounded-read test uses the thread's first two socket
+  waits to deliver signals through pselect. }
 
 program TransportSecurityClientOptions.E2E.Test;
 
@@ -22,6 +23,7 @@ uses
   SysUtils,
   {$IFDEF UNIX}
   BaseUnix,
+  InitC,
   Sockets,
   {$ENDIF}
   {$IFDEF MSWINDOWS}
@@ -1464,6 +1466,57 @@ begin
   CheckTimedExchange(ltInterruptedWrite, ctRequest);
 end;
 
+function SetThreadMask(AHow: cint; ASet, APrevious: PSigSet): cint; cdecl;
+  external 'c' name 'pthread_sigmask';
+
+function WaitWithMask(ACount: cint; ARead, AWrite, AExcept: Pointer;
+  ATimeout: PTimeSpec; AMask: PSigSet): cint; cdecl;
+  external 'c' name 'pselect';
+
+var
+  WaitBudgets: array[1..3] of Integer;
+  WaitCount: Integer;
+
+function InterruptFirstTwoWaits(const ARemaining: Integer;
+  out AReady: Integer): Boolean;
+var
+  Blocked, Previous: TSigSet;
+  Timeout: TTimeSpec;
+  WaitError: Integer;
+begin
+  if WaitCount = High(WaitBudgets) then Exit(False);
+  Inc(WaitCount);
+  WaitBudgets[WaitCount] := ARemaining;
+  if WaitCount = High(WaitBudgets) then Exit(False);
+
+  { Spend a measurable part of the budget. Queue a signal on this thread
+    while blocked, then let pselect atomically unblock it on entry. No
+    other thread has to run inside the 250 ms read. }
+  Sleep(5);
+  fpSigEmptySet(Blocked);
+  fpSigAddSet(Blocked, SIGUSR1);
+  if SetThreadMask(SIG_BLOCK, @Blocked, @Previous) <> 0 then
+    raise Exception.Create('cannot block the test signal');
+  try
+    if fpSigIsMember(Previous, SIGUSR1) <> 0 then
+      raise Exception.Create('test signal was already blocked');
+    if SignalThread(GetCurrentThreadID, SIGUSR1) <> 0 then
+      raise Exception.Create('cannot queue the test signal');
+    Timeout.tv_sec := ARemaining div 1000;
+    Timeout.tv_nsec := (ARemaining mod 1000) * 1000000;
+    AReady := WaitWithMask(0, nil, nil, nil, @Timeout, @Previous);
+    WaitError := fpgetCerrno;
+  finally
+    if SetThreadMask(SIG_SETMASK, @Previous, nil) <> 0 then
+      raise Exception.Create('cannot restore signal mask');
+  end;
+  if (AReady <> -1) or (WaitError <> ESysEINTR) then
+    raise Exception.CreateFmt('wait returned %d, errno %d', [AReady, WaitError]);
+  { The transport checks the RTL errno, which can differ from libc's. }
+  fpSetErrno(WaitError);
+  Result := True;
+end;
+
 procedure TTransportSecurityClientOptionsE2ETests.TestBoundedReadRetriesSignalsWithinBudget;
 var
   Action, Previous: SigActionRec;
@@ -1471,8 +1524,7 @@ var
   Chunk: AnsiString;
   Connection: TTransportSecurityConnection;
   Elapsed, Started: QWord;
-  Interrupt: TInterruptClient;
-  CleanupError: string;
+  Restored: Boolean;
   ReadCount: Integer;
   DuringRead, Flags: LongInt;
   Received: AnsiString;
@@ -1500,31 +1552,27 @@ begin
         if fpSigAction(SIGUSR1, @Action, @Previous) <> 0 then
           raise Exception.Create('cannot install test signal handler');
         SignalCount := 0;
-        Interrupt := TInterruptClient.Create(True);
-        Interrupt.Target := GetCurrentThreadID;
-        Interrupt.Start;
+        WaitCount := 0;
+        TransportSecurityTestWait := InterruptFirstTwoWaits;
         try
-          { A slow start is a fixture delay, outside the read budget.
-            Only signals received during the read count as evidence. }
-          Started := GetTickCount64;
-          while InterlockedCompareExchange(SignalCount, 0, 0) = 0 do
-          begin
-            { Leave the other half of the server step for the read and retry. }
-            if GetTickCount64 - Started >= STEP_TIMEOUT_MILLISECONDS div 2 then
-              Fail('signal sender did not deliver its first signal');
-            Sleep(1);
-          end;
-          InterlockedExchange(SignalCount, 0);
           Started := GetTickCount64;
           ReadCount := TransportSecurityReadBounded(Connection, Buffer,
             Length(Buffer), 250, TimedOut);
           Elapsed := GetTickCount64 - Started;
           DuringRead := InterlockedCompareExchange(SignalCount, 0, 0);
         finally
+          TransportSecurityTestWait := nil;
+          Restored := fpSigAction(SIGUSR1, @Previous, nil) = 0;
           Server.ReleaseTail;
-          CleanupError := StopInterrupts(Interrupt, Previous);
         end;
-        if CleanupError <> '' then Fail(CleanupError);
+        if not Restored then Fail('cannot restore previous signal handler');
+        if WaitCount <> High(WaitBudgets) then
+          Fail(Format('expected two interrupted waits and a poll, got %d waits',
+            [WaitCount]));
+        if (WaitBudgets[1] > 250) or (WaitBudgets[2] >= WaitBudgets[1]) or
+           (WaitBudgets[3] >= WaitBudgets[2]) or (WaitBudgets[3] < 1) then
+          Fail(Format('expected decreasing wait budgets, got %d, %d, %d',
+            [WaitBudgets[1], WaitBudgets[2], WaitBudgets[3]]));
         if DuringRead < 2 then
           Fail(Format('expected at least two signals during the read, got %d',
             [DuringRead]));
