@@ -26,6 +26,12 @@ set -e
 
 REPO="${LWPT_REPO:-frostney/lwpt}"
 INSTALL_DIR="${INSTALL_DIR:-/usr/local/bin}"
+# A relative INSTALL_DIR is under the folder this script was started in, not
+# under the temporary folder it downloads into and removes.
+case "$INSTALL_DIR" in
+  /*) ;;
+  *) INSTALL_DIR="$(pwd)/$INSTALL_DIR" ;;
+esac
 
 err() { printf 'install.sh: %s\n' "$*" >&2; exit 1; }
 
