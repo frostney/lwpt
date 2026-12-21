@@ -67,7 +67,7 @@ Building, testing, and releasing LWPT itself. Landing page: [`contributor/`](./c
 | [0022](./adr/0022-compiler-neutral-build-request.md) | Compiler-neutral versioned build requests, target tuples, capabilities, and normalized results; FPC was the only adapter at acceptance (Delphi, Blaise, and Lakon drivers have since shipped) |
 | [0023](./adr/0023-parallel-build-target-scheduler.md) | Dependency-aware, bounded parallel target scheduling with deterministic reporting and publication |
 | [0024](./adr/0024-openssl-server-tls-accept.md) | Server-side TLS accept via nonblocking memory-BIO OpenSSL 3 with PKCS#12 identities on Unix-not-Darwin (originally also Windows, superseded there by [0033](./adr/0033-schannel-server-tls-accept-on-windows.md)); on macOS the HTTPClient server context uses Secure Transport, and only the registry's HTTPS listener uses Network.framework, on Darwin kernel 25 and newer ([0043](./adr/0043-self-hosted-registry-origin.md)) |
-| [0025](./adr/0025-cascading-process-tree-cancellation.md) | Cascading process-tree cancellation via Unix signal-forwarding and Windows nested Job Objects |
+| [0025](./adr/0025-cascading-process-tree-cancellation.md) | Cascading process-tree cancellation via Unix signal-forwarding and Windows nested Job Objects. On macOS, [0071](./adr/0071-darwin-process-group-exit.md) requires checking group exit after `EPERM`. |
 | [0026](./adr/0026-release-version-stamp-from-tag.md) | Release binaries stamp the version from the git tag; dev builds stamp from the manifest |
 | [0027](./adr/0027-agents-subcommand.md) | `lwpt agents` writes/verifies the marker-fenced AGENTS.md command reference; subcommand surface 9 → 10 |
 | [0028](./adr/0028-default-toolkit-state-format-exclusion.md) | Formatter excludes root `.lwpt/**` by default while explicit includes opt matching files back in |
@@ -113,6 +113,7 @@ Building, testing, and releasing LWPT itself. Landing page: [`contributor/`](./c
 | [0068](./adr/0068-compiler-search-order.md) | Preserve manifest priority in generated compiler paths. [0070](./adr/0070-one-x-baseline.md) removes the exception for old forwarding lists. |
 | [0069](./adr/0069-scheduling-private-unit-reuse.md) | Schedule independent test compiles while one worker extends the shared set. |
 | [0070](./adr/0070-one-x-baseline.md) | Start the 1.x compatibility promise with current project formats. |
+| [0071](./adr/0071-darwin-process-group-exit.md) | Confirm group exit after a macOS signal error under [0025](./adr/0025-cascading-process-tree-cancellation.md). |
 
 ## Spikes
 
