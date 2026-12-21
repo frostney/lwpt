@@ -93,8 +93,10 @@ PKG_DIR="${ASSET%.tar.gz}"
 [ -f "${PKG_DIR}/lwpt" ] || err "lwpt binary not found in archive"
 
 # --- install ---------------------------------------------------------
+# Make INSTALL_DIR as this user when that works, at any depth. sudo is only
+# for a folder this user cannot make or cannot write to.
 SUDO=""
-if [ ! -d "$INSTALL_DIR" ] || [ ! -w "$INSTALL_DIR" ]; then
+if ! mkdir -p "$INSTALL_DIR" 2>/dev/null || [ ! -w "$INSTALL_DIR" ]; then
   if command -v sudo >/dev/null 2>&1; then
     SUDO="sudo"
   else
