@@ -127,6 +127,8 @@ type
     function AuditText: string;
     { Every audit record answering AStatus, concatenated. }
     function AuditsWithStatus(const AStatus: Integer): TStringList;
+    procedure ExpectPermanentFailure(const AResponse: TRawHTTPResponse;
+      const AStatus: Integer; const ACode: string);
     function LatestCheckpointHash: string;
     function Fixture(const APath: string): TBytes;
     function HexFixture(const APath: string): TBytes;
@@ -151,6 +153,8 @@ type
     procedure TestBodyConcurrencyAndLeaseWaits;
     procedure TestTimedOutCommitLeavesStagingUnchanged;
     procedure TestStorageBudget;
+    procedure TestHistoryBudget;
+    procedure TestCorruptCommitState;
     procedure TestAuditRecordsAreSecretFree;
     procedure TestServerClockBehindHeadRefuses;
     procedure TestFailureBeforePointerKeepsOldHead;
@@ -1157,6 +1161,86 @@ begin
   Expect<Integer>(Upload(Bytes('ten bytes!')).Status).ToBe(201);
 end;
 
+procedure TRegistryPublicationContract.ExpectPermanentFailure(
+  const AResponse: TRawHTTPResponse; const AStatus: Integer; const ACode: string);
+var
+  Audits: TStringList;
+  Body, Audit: string;
+begin
+  Expect<Integer>(AResponse.Status).ToBe(AStatus);
+  Expect<string>(RawHTTPHeader(AResponse, 'Retry-After')).ToBe('');
+  Body := RawHTTPBodyText(AResponse);
+  Expect<Boolean>(Pos('code = "' + ACode + '"', Body) > 0).ToBe(True);
+  Expect<Boolean>(Pos('retryable = false', Body) > 0).ToBe(True);
+  Expect<Boolean>(Pos('request_id = "', Body) > 0).ToBe(True);
+  Audits := AuditsWithStatus(AStatus);
+  try
+    Expect<Boolean>(Audits.Count > 0).ToBe(True);
+    for Audit in Audits do
+      Expect<Boolean>(Pos('code = "' + ACode + '"', Audit) > 0).ToBe(True);
+  finally
+    Audits.Free;
+  end;
+end;
+
+procedure TRegistryPublicationContract.TestHistoryBudget;
+var
+  Archive: TBytes;
+  Limits: TLWPTRegistryVerificationLimits;
+  Response: TRawHTTPResponse;
+begin
+  StartOrigin('', '', RegistryTimestampNow);
+  Archive := Bytes('history archive');
+  Expect<Integer>(Upload(Archive).Status).ToBe(201);
+  { Only the initial snapshot fits. Exercise the real checkpoint verifier. }
+  Limits := DefaultRegistryVerificationLimits;
+  Limits.Snapshots := 1;
+  SetRegistryVerificationLimitsForTesting(Limits, True);
+  try
+    Response := Publish('budget-lib', '1.0.0', Archive);
+  finally
+    SetRegistryVerificationLimitsForTesting(Limits, False);
+  end;
+  ExpectPermanentFailure(Response, 507, 'history_budget_exceeded');
+  Expect<Int64>(Sequence).ToBe(1);
+  { A byte budget can run out before the snapshot count does. }
+  Limits := DefaultRegistryVerificationLimits;
+  Limits.DocumentBytes := 1024;
+  Limits.TotalBytes := 1024;
+  SetRegistryVerificationLimitsForTesting(Limits, True);
+  try
+    Response := Publish('budget-lib', '1.0.0', Archive);
+  finally
+    SetRegistryVerificationLimitsForTesting(Limits, False);
+  end;
+  ExpectPermanentFailure(Response, 507, 'history_budget_exceeded');
+  Expect<Int64>(Sequence).ToBe(1);
+end;
+
+procedure TRegistryPublicationContract.TestCorruptCommitState;
+var
+  Archive: TBytes;
+  Location, RecordPath: string;
+  Response: TRawHTTPResponse;
+begin
+  StartOrigin('', '', RegistryTimestampNow);
+  Archive := Bytes('corrupt record archive');
+  Expect<Integer>(Upload(Archive).Status).ToBe(201);
+  Response := Publish('state-lib', '1.0.0', Archive);
+  Expect<Integer>(Response.Status).ToBe(201);
+  Location := RawHTTPHeader(Response, 'Location');
+  Expect<Boolean>(Pos(FBase + '/v1/records/sha256/', Location) = 1).ToBe(True);
+  RecordPath := FRoot + Copy(Location, Length(FBase + '/v1') + 1, MaxInt);
+  Expect<Boolean>(FileExists(RecordPath)).ToBe(True);
+  WriteTextFile(RecordPath, 'wrong bytes');
+  Response := Request('PUT', '/v1/packages/state-lib/1.0.0/yank', FToken, nil);
+  ExpectPermanentFailure(Response, 500, 'state_corrupt');
+  Expect<Boolean>(Pos(RecordPath, RawHTTPBodyText(Response)) = 0).ToBe(True);
+  WriteTextFile(FRoot + '/state/current.toml', 'invalid state');
+  Response := Publish('state-lib', '2.0.0', Archive);
+  ExpectPermanentFailure(Response, 500, 'state_corrupt');
+end;
+
 procedure TRegistryPublicationContract.TestAuditRecordsAreSecretFree;
 var
   Archive: TBytes;
@@ -1971,6 +2055,10 @@ begin
     TestTimedOutCommitLeavesStagingUnchanged);
   Test('the unreferenced-upload budget answers 507 before the body',
     TestStorageBudget);
+  Test('an exhausted snapshot history returns a permanent 507',
+    TestHistoryBudget);
+  Test('invalid active records and a corrupt pointer return a permanent 500',
+    TestCorruptCommitState);
   Test('audit records hold validated metadata and no secrets',
     TestAuditRecordsAreSecretFree);
   Test('a server clock behind the active checkpoint refuses to commit',

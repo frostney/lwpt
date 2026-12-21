@@ -873,7 +873,11 @@ Stable codes include:
 - `unsupported_protocol` (`426`);
 - `object_hash_mismatch` (`422`);
 - `rate_limited` (`429`);
+- `state_corrupt` (`500`), when the origin cannot verify stored state for a
+  publication;
 - `temporary_failure` (`503`);
+- `history_budget_exceeded` (`507`), when the proposed change would exceed
+  the origin's history verification limits;
 - `storage_budget_exceeded` (`507`).
 
 Error `message` fields are fixed server text. They never echo request content,
@@ -893,6 +897,11 @@ Conformance clients also report stable local validation reasons:
 - `checkpoint_lifetime_exceeded`;
 - `local_clock_behind_accepted_state`;
 - `rotation_chain_invalid`.
+
+Publication, yank and restore MUST report `history_budget_exceeded` and
+`state_corrupt` with `retryable = false` and no `Retry-After` header.
+A client receiving either code MUST stop retrying the mutation. Repeating
+the same request cannot repair the stored state or increase the budget.
 
 Servers SHOULD include `Retry-After` for retryable `429` and `503` responses.
 Redirects for discovery, checkpoints, signatures, keys, and publication MUST

@@ -35,7 +35,7 @@ type
   TProxyMode = (pmForward, pmRedirectDiscovery, pmRedirectUpload, pmForeignAPI,
     pmEchoError, pmEchoKnownError, pmEchoLocation, pmEchoETag,
     pmEchoRetryAfter, pmEchoTransport, pmEchoOrigin, pmEchoSchema, pmRetry, pmAlways503,
-    pmCheckpointAfter, pmFakeCreated, pmTamperSignature, pmTamperSnapshot,
+    pmHistoryFull, pmCorrupt, pmCheckpointAfter, pmFakeCreated, pmTamperSignature, pmTamperSnapshot,
     pmSwitchBackend);
 
   { Relays every request to a backend listener and rewrites responses as
@@ -89,6 +89,7 @@ type
     procedure TestDiscoveryCannotNameAnotherAuthority;
     procedure TestReflectedCredentialsAreNeverPrinted;
     procedure TestRetryableAnswersAreRetriedBoundedly;
+    procedure TestPermanentAnswersStopAfterOneCommit;
     procedure TestWithheldOrFakedPublicationFails;
     procedure TestDowngradedCheckpointFails;
     procedure TestTamperedSignatureOrSnapshotFails;
@@ -301,6 +302,14 @@ begin
         if IsObject then
           Exit(ErrorResponse(503, 'Busy', 'temporary_failure', 'busy', 'r3',
             CRLF + 'Retry-After: 0'));
+      pmHistoryFull:
+        if IsRecord then
+          Exit(ErrorResponse(507, 'Insufficient Storage', 'history_budget_exceeded',
+            'full', 'r4', ''));
+      pmCorrupt:
+        if IsRecord then
+          Exit(ErrorResponse(500, 'Internal Server Error', 'state_corrupt',
+            'invalid state', 'r5', ''));
       pmFakeCreated:
         if IsRecord then
         begin
@@ -572,6 +581,22 @@ begin
   ExpectNoCredentialPrinted;
 end;
 
+procedure TRegistryPublishHostileE2E.TestPermanentAnswersStopAfterOneCommit;
+begin
+  StartProxiedOrigin(pmHistoryFull);
+  ExpectRefused(PublishThroughProxy('full-lib', 'a'),
+    'registry: history_budget_exceeded: origin refused the record publication '
+    + 'with HTTP 507 (request r4)');
+  Expect<Integer>(FProxy.Count('record')).ToBe(1);
+  FProxy.SetMode(pmCorrupt);
+  ExpectRefused(PublishThroughProxy('broken-lib', 'b'),
+    'registry: state_corrupt: origin refused the record publication '
+    + 'with HTTP 500 (request r5)');
+  Expect<Integer>(FProxy.Count('record')).ToBe(1);
+  Expect<Integer>(FOrigin.LatestSequence).ToBe(1);
+  ExpectNoCredentialPrinted;
+end;
+
 procedure TRegistryPublishHostileE2E.TestWithheldOrFakedPublicationFails;
 begin
   { The origin commits, but keeps serving the first head afterwards. }
@@ -683,6 +708,8 @@ begin
     TestReflectedCredentialsAreNeverPrinted);
   Test('429 and 503 are retried at most five times',
     TestRetryableAnswersAreRetriedBoundedly);
+  Test('history and store errors stop after one record request',
+    TestPermanentAnswersStopAfterOneCommit);
   Test('a withheld or faked publication fails inclusion',
     TestWithheldOrFakedPublicationFails);
   Test('a downgraded checkpoint after the commit fails', TestDowngradedCheckpointFails);

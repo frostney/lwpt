@@ -86,7 +86,7 @@ program	*	source/LWPT.Registry.ConsumerStore.Test.pas	1	17
 program	*	source/LWPT.Registry.Crypto.Test.pas	1	8
 program	*	source/LWPT.Registry.Incoming.Test.pas	1	11
 program	*	source/LWPT.Registry.Mirror.Test.pas	1	40
-program	*	source/LWPT.Registry.Publication.Test.pas	1	30
+program	*	source/LWPT.Registry.Publication.Test.pas	1	32
 program	*	source/LWPT.Registry.Publish.Test.pas	1	10
 program	*	source/LWPT.Registry.Store.Test.pas	1	50
 program	*	source/LWPT.Registry.Tokens.Test.pas	1	9
@@ -128,7 +128,7 @@ program	*	tests/e2e/RegistryMatrix.E2E.Test.pas	1	9
 program	*	tests/e2e/RegistryMirror.E2E.Test.pas	1	14
 program	*	tests/e2e/RegistryPublication.E2E.Test.pas	1	7
 program	*	tests/e2e/RegistryPublish.E2E.Test.pas	1	10
-program	*	tests/e2e/RegistryPublishHostile.E2E.Test.pas	1	8
+program	*	tests/e2e/RegistryPublishHostile.E2E.Test.pas	1	9
 program	*	tests/e2e/Selection.E2E.Test.pas	1	7
 program	*	tests/e2e/Dependencies.E2E.Test.pas	1	15
 program	*	tests/e2e/TestReport.E2E.Test.pas	1	8

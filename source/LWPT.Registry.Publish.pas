@@ -135,12 +135,13 @@ uses
 
 const
   { ADR-0049 "Wire protocol" and the protocol's stable codes. }
-  KNOWN_SERVER_CODES: array[0..14] of string = (
-    'authentication_required', 'failed_dependency', 'identity_conflict',
-    'invalid_request', 'invalid_request_target', 'method_not_allowed',
-    'not_found', 'object_hash_mismatch', 'payload_too_large',
-    'permission_denied', 'rate_limited', 'snapshot_conflict',
-    'storage_budget_exceeded', 'temporary_failure', 'unsupported_protocol');
+  KNOWN_SERVER_CODES: array[0..16] of string = (
+    'authentication_required', 'failed_dependency', 'history_budget_exceeded',
+    'identity_conflict', 'invalid_request', 'invalid_request_target',
+    'method_not_allowed', 'not_found', 'object_hash_mismatch',
+    'payload_too_large', 'permission_denied', 'rate_limited', 'snapshot_conflict',
+    'state_corrupt', 'storage_budget_exceeded', 'temporary_failure',
+    'unsupported_protocol');
   UNRECOGNIZED_ERROR = 'unrecognized_error';
   LOCALHOST_HTTP_PREFIX = 'http://localhost';
   LOOPBACK_ADDRESS = '127.0.0.1';

@@ -155,6 +155,7 @@ begin
     422: Result := 'Unprocessable Content';
     424: Result := 'Failed Dependency';
     429: Result := 'Too Many Requests';
+    500: Result := 'Internal Server Error';
     503: Result := 'Service Unavailable';
     507: Result := 'Insufficient Storage';
   else
@@ -179,6 +180,10 @@ begin
     Result := 'declared request length exceeds the limit'
   else if ACode = 'storage_budget_exceeded' then
     Result := 'unreferenced uploads would exceed their budget'
+  else if ACode = 'history_budget_exceeded' then
+    Result := 'publication would exceed the registry history verification budget'
+  else if ACode = 'state_corrupt' then
+    Result := 'stored registry state failed verification'
   else if ACode = 'rate_limited' then
     Result := 'request rate exceeded; retry later'
   else if ACode = 'temporary_failure' then
@@ -690,7 +695,9 @@ var
   Outcome: TLWPTRegistryUploadOutcome;
   Status: Integer;
 
-  function CodeStatus(const ACode: string): Integer;
+  { Normalize the store's local diagnostics to the public code used by both
+    the response and the audit record. Keep verification details local. }
+  function CommitErrorStatus(var ACode: string): Integer;
   begin
     if ACode = 'invalid_request' then Result := 400
     else if ACode = 'not_found' then Result := 404
@@ -698,7 +705,29 @@ var
     else if ACode = 'identity_conflict' then Result := 409
     else if ACode = 'payload_too_large' then Result := 413
     else if ACode = 'failed_dependency' then Result := 424
-    else Result := 503;
+    else if ACode = 'proof_limit_exceeded' then
+    begin
+      ACode := 'history_budget_exceeded';
+      Result := 507;
+    end
+    else if MatchStr(ACode, ['state_corrupt', 'state_missing',
+      'snapshot_consistency_failed', 'snapshot_hash_mismatch',
+      'record_hash_mismatch', 'registry_record_hash_mismatch',
+      'checkpoint_hash_mismatch', 'checkpoint_origin_mismatch', 'checkpoint_state_mismatch',
+      'checkpoint_expiry_invalid', 'key_invalid', 'key_id_mismatch', 'key_origin_mismatch',
+      'signature_invalid', 'signature_key_mismatch', 'signature_payload_mismatch',
+      'rotation_chain_invalid', 'non_canonical_document']) then
+    begin
+      ACode := 'state_corrupt';
+      Result := 500;
+    end
+    else
+    begin
+      { An interrupted write may have activated the new head. An idempotent
+        retry resolves the outcome. }
+      ACode := 'temporary_failure';
+      Result := 503;
+    end;
   end;
 
 begin
@@ -790,11 +819,9 @@ begin
       end;
       on E: Exception do
       begin
-        Code := RegistryErrorCode(E.Message);
-        Status := CodeStatus(Code);
-        { Unexpected failures leave either the old or the new head; the
-          client's retry resolves which. }
-        if Status = 503 then Code := 'temporary_failure';
+        if E is ELWPTRegistryError then Code := RegistryErrorCode(E.Message)
+        else Code := '';
+        Status := CommitErrorStatus(Code);
         Result := PublicationError(Status, Code, RequestID);
       end;
     end;

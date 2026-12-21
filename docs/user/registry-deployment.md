@@ -484,10 +484,15 @@ and installation verify the whole chain. The 64 MiB budget is therefore
 reached after roughly 1,300 published versions or yank changes on one
 origin. This figure is estimated from the document sizes, not measured.
 Beyond it, the origin refuses the publication that would exceed the budget.
-That refusal currently reaches the client as a retryable HTTP 503
-`temporary_failure`, so `lwpt registry publish` makes all five attempts before
-failing with `temporary_failure` rather than a capacity-specific code; a
-distinct code is follow-up work.
+The response is HTTP 507 `history_budget_exceeded`. The publisher stops
+after that response. Clearing unreferenced uploads helps only with
+`storage_budget_exceeded`, which is a separate limit.
+
+HTTP 500 `state_corrupt` during publication means the origin could not
+verify stored state. Stop publication, use the request ID to find the
+audit record and verify the origin against a known good backup before
+resuming. The client stops on this response too.
+
 Verification time grows with history too. Plan capacity accordingly. A
 retention or checkpointed-history design would need a protocol change.
 
