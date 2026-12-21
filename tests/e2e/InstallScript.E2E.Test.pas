@@ -42,6 +42,8 @@
     - GitHub API rate limit          → skip (distinct from connectivity)
     - clean connect/DNS failure to
       github.com (transient downtime) → skip
+    - root user                      → skip the two cases that need a
+      folder the user cannot write to (root can write anywhere)
   Resolve-time HTTP/API errors, unclassified curl failures, and empty
   or malformed successful responses fail hard.
   A 404 / checksum mismatch / missing binary AFTER a tag resolved is NOT
@@ -105,11 +107,15 @@ type
 
   TInstallScriptVerificationTests = class(TTestSuite)
   private
-    FBinDir, FInstallPath, FScratch, FSudoCalls: string;
+    FBinDir, FInstallPath, FNoSudoBinDir, FScratch, FSudoCalls: string;
     FSkipped: Boolean;
+    function RunInstall(const AMode, AInstallDir, ASearchPath: string;
+      out AStderr: string;
+      const ATimeoutMilliseconds: QWord): Integer;
     function RunMode(const AMode: string; out AStderr: string): Integer;
-    function RunInstallable(const AInstallDir: string;
-      out AStderr: string): Integer;
+    function SearchPathWithSudo: string;
+    function RunIntoLockedFolder(const ASearchPath: string;
+      out AInstallDir, AStderr: string; out AExitCode: Integer): Boolean;
   protected
     procedure BeforeAll; override;
     procedure AfterAll; override;
@@ -118,7 +124,8 @@ type
     procedure TestMissingChecksumsFileFails;
     procedure TestMissingChecksumEntryFails;
     procedure TestMissingInstallDirIsMadeWithoutSudo;
-    procedure TestInstallDirThisUserCannotMakeUsesSudo;
+    procedure TestInstallDirThisUserCannotMakeAsksSudo;
+    procedure TestInstallDirThisUserCannotMakeStopsWithoutSudo;
     procedure ExpectStalledDownloadTerminated;
     procedure TestStalledDownloadIsTerminatedWithItsDescendants;
     procedure TestStalledDownloadUnderASubreaper;
@@ -644,40 +651,78 @@ begin
     TestInvalidSuccessfulResponseFails);
 end;
 
-function TInstallScriptVerificationTests.RunMode(const AMode: string;
-  out AStderr: string): Integer;
+{ Runs install.sh with the fake curl in mode AMode, into AInstallDir, with
+  ASearchPath as its PATH. }
+function TInstallScriptVerificationTests.RunInstall(const AMode, AInstallDir,
+  ASearchPath: string; out AStderr: string;
+  const ATimeoutMilliseconds: QWord): Integer;
 var InstallOut: string;
 begin
   Result := RunSh(
     [FInstallPath],
     FScratch,
-    ['PATH=' + FBinDir + ':/usr/bin:/bin',
-     'LWPT_VERSION=v1.2.3',
-     'INSTALL_DIR=' + FScratch + '/install',
-     'INSTALL_CHECKSUM_MODE=' + AMode],
-    InstallOut,
-    AStderr);
-end;
-
-{ Runs install.sh against the stand-in release the fake curl builds, into
-  AInstallDir. The fake sudo beside that curl is first on PATH. }
-function TInstallScriptVerificationTests.RunInstallable(
-  const AInstallDir: string; out AStderr: string): Integer;
-var InstallOut: string;
-begin
-  Result := RunSh(
-    [FInstallPath],
-    FScratch,
-    ['PATH=' + FBinDir + ':/usr/bin:/bin',
+    ['PATH=' + ASearchPath,
      'LWPT_VERSION=v1.2.3',
      'INSTALL_DIR=' + AInstallDir,
-     'INSTALL_CHECKSUM_MODE=installable'],
+     'INSTALL_CHECKSUM_MODE=' + AMode],
     InstallOut,
-    AStderr);
+    AStderr,
+    ATimeoutMilliseconds);
+end;
+
+{ The fake curl and the fake sudo first, then the system's tools. }
+function TInstallScriptVerificationTests.SearchPathWithSudo: string;
+begin
+  Result := FBinDir + ':/usr/bin:/bin';
+end;
+
+function TInstallScriptVerificationTests.RunMode(const AMode: string;
+  out AStderr: string): Integer;
+begin
+  Result := RunInstall(AMode, FScratch + '/install', SearchPathWithSudo,
+    AStderr, SH_RUN_TIMEOUT_MILLISECONDS);
+end;
+
+{ Installs the stand-in release into a folder that does not exist under one
+  this user cannot write to. False for root, which can write anywhere. }
+function TInstallScriptVerificationTests.RunIntoLockedFolder(
+  const ASearchPath: string; out AInstallDir, AStderr: string;
+  out AExitCode: Integer): Boolean;
+var Locked: string;
+begin
+  Result := False;
+  AInstallDir := '';
+  AStderr := '';
+  AExitCode := -1;
+  {$IFDEF UNIX}
+  if FpGetuid = 0 then
+  begin
+    WriteLn('  [skip] root can write to any folder, so it never needs sudo');
+    Exit;
+  end;
+  Locked := FScratch + '/locked';
+  AInstallDir := Locked + '/bin';
+  ForceDirectories(Locked);
+  if FpChmod(PChar(Locked), &555) <> 0 then RaiseLastOSError;
+  try
+    AExitCode := RunInstall('installable', AInstallDir, ASearchPath, AStderr,
+      SH_RUN_TIMEOUT_MILLISECONDS);
+  finally
+    if FpChmod(PChar(Locked), &755) <> 0 then RaiseLastOSError;
+  end;
+  Result := True;
+  {$ENDIF}
 end;
 
 procedure TInstallScriptVerificationTests.BeforeAll;
-var CurlPath, SudoPath: string;
+const
+  { What install.sh and the fake curl run, apart from sudo. }
+  TOOLS: array[0..16] of string = ('awk', 'basename', 'chmod', 'dirname',
+    'grep', 'gzip', 'head', 'mkdir', 'mktemp', 'mv', 'rm', 'sed', 'sha256sum',
+    'shasum', 'sleep', 'tar', 'uname');
+var
+  CurlPath, SudoPath, Tool: string;
+  i: Integer;
 begin
   FSkipped := False;
   {$IFNDEF UNIX}
@@ -753,6 +798,20 @@ begin
   {$IFDEF UNIX}
   if FpChmod(PChar(CurlPath), &755) <> 0 then RaiseLastOSError;
   if FpChmod(PChar(SudoPath), &755) <> 0 then RaiseLastOSError;
+  { A PATH with no sudo on it: the fake curl and links to the system's
+    tools. A tool this system lacks, such as sha256sum on macOS, is left
+    out. }
+  FNoSudoBinDir := FScratch + '/no-sudo-bin';
+  ForceDirectories(FNoSudoBinDir);
+  if FpSymlink(PChar(CurlPath), PChar(FNoSudoBinDir + '/curl')) <> 0 then
+    RaiseLastOSError;
+  for i := Low(TOOLS) to High(TOOLS) do
+  begin
+    Tool := FileSearch(TOOLS[i], '/usr/bin:/bin');
+    if (Tool <> '')
+      and (FpSymlink(PChar(Tool), PChar(FNoSudoBinDir + '/' + TOOLS[i])) <> 0) then
+      RaiseLastOSError;
+  end;
   {$ENDIF}
 end;
 
@@ -782,42 +841,64 @@ end;
 { An INSTALL_DIR that does not exist yet, under a folder this user can write
   to, needs no sudo (#550). }
 procedure TInstallScriptVerificationTests.TestMissingInstallDirIsMadeWithoutSudo;
-var InstallDir, InstallStderr: string;
+var
+  InstallDir, InstallStderr: string;
+  InstallCode: Integer;
 begin
   if FSkipped then begin Expect<Boolean>(True).ToBe(True); Exit; end;
+  DeleteFile(FSudoCalls);
   InstallDir := FScratch + '/fresh/nested/bin';
-  Expect<Integer>(RunInstallable(InstallDir, InstallStderr)).ToBe(0);
+  InstallCode := RunInstall('installable', InstallDir, SearchPathWithSudo,
+    InstallStderr, SH_RUN_TIMEOUT_MILLISECONDS);
+  if InstallCode <> 0 then WriteLn('  install.sh stderr: ', InstallStderr);
+  Expect<Integer>(InstallCode).ToBe(0);
   Expect<Boolean>(FileExists(InstallDir + '/lwpt')).ToBe(True);
   Expect<Boolean>(FileExists(FSudoCalls)).ToBe(False);
 end;
 
-{ sudo is still what makes a folder this user cannot make. The fake sudo
-  refuses, so the install stops there. }
-procedure TInstallScriptVerificationTests.TestInstallDirThisUserCannotMakeUsesSudo;
-var Locked, InstallStderr: string;
+{ sudo is still asked to make a folder this user cannot make. The fake sudo
+  refuses, so the install stops there and the folder is not made. }
+procedure TInstallScriptVerificationTests.TestInstallDirThisUserCannotMakeAsksSudo;
+var
+  InstallDir, InstallStderr, SudoCalls: string;
   InstallCode: Integer;
 begin
   if FSkipped then begin Expect<Boolean>(True).ToBe(True); Exit; end;
-  {$IFDEF UNIX}
-  if FpGetuid = 0 then
+  DeleteFile(FSudoCalls);
+  if not RunIntoLockedFolder(SearchPathWithSudo, InstallDir, InstallStderr,
+    InstallCode) then
   begin
-    WriteLn('  [skip] root can write to any folder, so it never needs sudo');
     Expect<Boolean>(True).ToBe(True);
     Exit;
   end;
-  Locked := FScratch + '/locked';
-  ForceDirectories(Locked);
-  if FpChmod(PChar(Locked), &555) <> 0 then RaiseLastOSError;
-  try
-    InstallCode := RunInstallable(Locked + '/bin', InstallStderr);
-  finally
-    if FpChmod(PChar(Locked), &755) <> 0 then RaiseLastOSError;
+  SudoCalls := '';
+  if FileExists(FSudoCalls) then SudoCalls := ReadBinaryFile(FSudoCalls);
+  if (InstallCode = 0) or (SudoCalls = '') then
+    WriteLn('  install.sh stderr: ', InstallStderr);
+  Expect<Boolean>(InstallCode <> 0).ToBe(True);
+  Expect<Boolean>(DirectoryExists(InstallDir)).ToBe(False);
+  Expect<Boolean>(Pos('mkdir -p ' + InstallDir, SudoCalls) > 0).ToBe(True);
+end;
+
+{ With no sudo on PATH, the same folder stops the install with a message
+  that says what to do. }
+procedure TInstallScriptVerificationTests.TestInstallDirThisUserCannotMakeStopsWithoutSudo;
+var
+  InstallDir, InstallStderr: string;
+  InstallCode: Integer;
+begin
+  if FSkipped then begin Expect<Boolean>(True).ToBe(True); Exit; end;
+  if not RunIntoLockedFolder(FNoSudoBinDir, InstallDir, InstallStderr,
+    InstallCode) then
+  begin
+    Expect<Boolean>(True).ToBe(True);
+    Exit;
   end;
   Expect<Boolean>(InstallCode <> 0).ToBe(True);
-  Expect<Boolean>(DirectoryExists(Locked + '/bin')).ToBe(False);
-  Expect<Boolean>(Pos('mkdir -p ' + Locked + '/bin',
-    ReadBinaryFile(FSudoCalls)) > 0).ToBe(True);
-  {$ENDIF}
+  Expect<Boolean>(DirectoryExists(InstallDir)).ToBe(False);
+  Expect<string>(Trim(InstallStderr)).ToBe('install.sh: ' + InstallDir
+    + ' is not writable and sudo is not available — set INSTALL_DIR to a'
+    + ' writable location');
 end;
 
 { install.sh prints "Downloading" and then waits on curl, which forwards
@@ -827,7 +908,7 @@ procedure TInstallScriptVerificationTests.ExpectStalledDownloadTerminated;
 const
   DEADLINE_MILLISECONDS = 1500;
 var
-  InstallOut, InstallStderr, Failure, Line: string;
+  InstallStderr, Failure, Line: string;
   Lines: TStringList;
   StartedAt, Elapsed: QWord;
   Pids: array of LongInt;
@@ -837,11 +918,8 @@ begin
   Failure := '';
   StartedAt := GetTickCount64;
   try
-    RunSh([FInstallPath], FScratch,
-      ['PATH=' + FBinDir + ':/usr/bin:/bin', 'LWPT_VERSION=v1.2.3',
-       'INSTALL_DIR=' + FScratch + '/install',
-       'INSTALL_CHECKSUM_MODE=stalled'],
-      InstallOut, InstallStderr, DEADLINE_MILLISECONDS);
+    RunInstall('stalled', FScratch + '/install', SearchPathWithSudo,
+      InstallStderr, DEADLINE_MILLISECONDS);
   except
     on E: Exception do Failure := E.Message;
   end;
@@ -954,8 +1032,10 @@ begin
     TestMissingChecksumEntryFails);
   Test('an INSTALL_DIR that does not exist yet is made without sudo',
     TestMissingInstallDirIsMadeWithoutSudo);
-  Test('an INSTALL_DIR this user cannot make is made with sudo',
-    TestInstallDirThisUserCannotMakeUsesSudo);
+  Test('an INSTALL_DIR this user cannot make asks sudo to make it',
+    TestInstallDirThisUserCannotMakeAsksSudo);
+  Test('an INSTALL_DIR this user cannot make stops the install without sudo',
+    TestInstallDirThisUserCannotMakeStopsWithoutSudo);
   Test('a stalled download is terminated with its descendants',
     TestStalledDownloadIsTerminatedWithItsDescendants);
   {$IFDEF LINUX}
