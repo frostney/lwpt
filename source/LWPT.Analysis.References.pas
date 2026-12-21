@@ -205,8 +205,8 @@ begin
   begin
     if Info.IsInclude then
     begin
-      if IsPascalSubstitution(Argument) then Exit;
-      Argument := UnquotePascalPath(Argument);
+      Argument := PascalIncludeName(Argument);
+      if Argument = '' then Exit;
       { A substitution reads no source. A real include can change symbols. }
       FDefines := nil;
       if FInUses then Unknown('include fragments in a uses clause');

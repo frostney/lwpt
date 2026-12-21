@@ -183,26 +183,19 @@ const
   MaxIncludeBytes = 16 * 1024 * 1024;
 var
   Local: string;
-  Stream: TLWPTProtectedFileStream;
-  Size: Int64;
 begin
   Local := FindLocalInclude(FProjectRoot, AFrom, AName);
-  Result := (Local <> '') and IsLocalSource(FProjectRoot, Local);
-  if not Result or AProbeOnly then Exit;
+  if Local = '' then Exit(False);
+  if AProbeOnly then Exit(IsLocalSource(FProjectRoot, Local));
   APath := ProjectRelativePath(FProjectRoot, Local);
   try
-    Stream := OpenLocalSource(Local);
-    try
-      { Bound repeated expansion as well as the scanner's recursion depth. }
-      Size := Stream.Size;
-      if (Size < 0) or (Size > MaxIncludeBytes - FIncludeBytes) then
+    case ReadLocalSource(FProjectRoot, Local, MaxIncludeBytes - FIncludeBytes, AContents) of
+      lsrNotLocal: Exit(False);
+      lsrTooLarge:
         raise ELWPTPascalAnalysisError.Create('include size limit exceeded: ' + AName);
-      Inc(FIncludeBytes, Size);
-      SetLength(AContents, Size);
-      if Size > 0 then Stream.ReadBuffer(AContents[1], Size);
-    finally
-      Stream.Free;
     end;
+    Inc(FIncludeBytes, Length(AContents));
+    Result := True;
   except
     on E: EStreamError do
       raise ELWPTPascalAnalysisError.Create('cannot read include ' + APath + ': ' + E.Message);

@@ -85,8 +85,8 @@ function TokenizePascal(const ASource: string;
   const AStrictStrings: Boolean = False;
   const AStopAtSemicolon: Boolean = False;
   const AReadInclude: TLWPTPascalIncludeReader = nil): TLWPTPascalTokenArray;
-function IsPascalSubstitution(const AOperand: string): Boolean;
 function UnquotePascalPath(const AText: string): string;
+function PascalIncludeName(const AOperand: string): string;
 { Read the same source and report the same lexical errors, retaining
   only the tokens the reference reader can observe. }
 function TokenizeReferences(const ASource, ASourceName: string;
@@ -205,18 +205,20 @@ begin
     [Prefix, ALine, AColumn, AMessage]);
 end;
 
-function IsPascalSubstitution(const AOperand: string): Boolean;
-begin
-  { FPC accepts the opening percent with or without a closing one. }
-  Result := (AOperand <> '') and (AOperand[1] = '%');
-end;
-
 function UnquotePascalPath(const AText: string): string;
 begin
   if (Length(AText) >= 2) and (AText[1] in ['''', '"'])
     and (AText[Length(AText)] = AText[1]) then
     Result := AnsiDequotedStr(AText, AText[1])
   else Result := AText;
+end;
+
+function PascalIncludeName(const AOperand: string): string;
+begin
+  { FPC removes quotes before looking for a substitution. The trailing
+    percent is optional. Neither a substitution nor an empty name reads a file. }
+  Result := UnquotePascalPath(AOperand);
+  if (Result <> '') and (Result[1] = '%') then Result := '';
 end;
 
 type
@@ -317,8 +319,7 @@ var
     Info := ParsePascalDirective(Token);
     if Info.IsInclude and Assigned(AMode.ReadInclude) then
     begin
-      if IsPascalSubstitution(Info.Operand) then Exit;
-      Argument := UnquotePascalPath(Info.Operand);
+      Argument := PascalIncludeName(Info.Operand);
       if Argument = '' then Exit;
       try
         if not AMode.ReadInclude(ASourceName, Argument, ADepth >= MaxIncludeDepth,
@@ -333,7 +334,7 @@ var
       try
         { Only lexical state crosses the include boundary. No token from a
           different file can become a rewrite location in the caller. }
-        ScanPascal(Contents, Path, False, False, tsCommentMode, AMode, ADepth + 1);
+        ScanPascal(Contents, Path, AStrictStrings, False, tsCommentMode, AMode, ADepth + 1);
       except
         on E: ELWPTPascalAnalysisError do
         begin

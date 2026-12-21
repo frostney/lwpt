@@ -77,22 +77,13 @@ uses
 
 function ReadLintInput(const ARoot, APath, ALabel: string;
   const AMaxBytes: Integer): string;
-var
-  Input: TLWPTProtectedFileStream;
-  Size: Int64;
 begin
-  if not IsLocalSource(ARoot, APath) then
-    raise ELWPTLintError.Create(ALabel + ': expected a regular unlinked file inside the project');
   try
-    Input := OpenProtectedFileStream(APath, fmOpenRead or fmShareDenyNone);
-    try
-      Size := Input.Size;
-      if (Size < 0) or (Size > AMaxBytes) then
+    case ReadLocalSource(ARoot, APath, AMaxBytes, Result) of
+      lsrNotLocal:
+        raise ELWPTLintError.Create(ALabel + ': expected a regular unlinked file inside the project');
+      lsrTooLarge:
         raise ELWPTLintError.Create(ALabel + ': input byte budget exceeded');
-      SetLength(Result, Size);
-      if Size <> 0 then Input.ReadBuffer(Result[1], Size);
-    finally
-      Input.Free;
     end;
   except
     on E: ELWPTLintError do raise;

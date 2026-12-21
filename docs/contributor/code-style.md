@@ -142,8 +142,17 @@ Comment nesting starts in FPC's default mode. The formatter follows
 `{$mode}` and `{$modeswitch nestedcomments}` in source order, including in
 local `{$I …}` and `{$INCLUDE …}` files. For example, if `Shared.inc` sets
 `{$mode delphi}`, a literal `{` in a later brace comment does not start a
-nested comment. Beside the file that names the include, the formatter
-tries the spelling in the directive, then lowercase, then uppercase.
+nested comment.
+
+The formatter looks beside the file that names the include. It tries the
+relative path as written, then in lowercase, then in uppercase. For an
+absolute path it varies only the file name. A leading `*` in a file name
+uses the name of the source or include that contains the directive, so
+`{$I *.inc}` in `App.pas` looks for `App.inc`. If the name has no
+extension, the formatter tries the literal name before adding `.inc`,
+`.pp` and `.pas` in that order. A substitution such as `{$I '%FILE%'}`
+reads no file.
+
 Reading an include for its mode leaves it outside the set of files to edit
 unless the manifest selects it separately.
 
@@ -152,8 +161,9 @@ files and does not search compiler paths or apply command-line modes.
 Missing includes and links leave the current mode in effect. Directives
 count even in conditional branches the build skips. If a local include
 cannot be read or scanned, the formatter leaves the source untouched and
-`--check` exits non-zero. The same applies if a pass would read more than
-32 levels or 16 MiB of included text.
+`--check` exits non-zero. Each scan allows up to 32 levels of nesting and
+16 MiB of included text in total. A second scan after sorting a `uses`
+clause has its own allowance.
 
 A file that is not lexically valid (an unterminated comment, or a string whose closing quote is not on its line) is left untouched. The formatter applies that string rule even inside a conditional branch the build does not take, where FPC tolerates such text. `lwpt health` and `lwpt duplication` keep reading those strings on to their closing quote. `lwpt format` names it and the reason. `lwpt format --check` counts it as a file it could not check and exits non-zero, because it cannot vouch for the file's formatting. An InstantFPC script's leading `#!` line is skipped.
 

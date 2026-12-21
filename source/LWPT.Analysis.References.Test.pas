@@ -68,6 +68,7 @@ var
   Refs: TLWPTSourceReferences;
 begin
   Refs := SourceReferences('{$I-}{$I+}{$I %FILE%}{$I %DATE}{$I "A B.inc"}'
+    + '{$I ''%DATE%''}{$I "%FILE%"}{$I ''%FILENUM''}'
     + '(*$INCLUDE ''Inner.inc''*){$i local}', 'p.pas', nil, False);
   Expect<Integer>(Length(Refs.Items)).ToBe(3);
   Expect<Boolean>(Refs.Items[0].Kind = rkInclude).ToBe(True);
@@ -160,7 +161,7 @@ var
   Assumptions: LWPT.Core.TStringArray;
 begin
   Assumptions := ['X', 'Y'];
-  Refs := SourceReferences('{$undef Other}{$define X}{$I %FILE%}{$undef Y}'
+  Refs := SourceReferences('{$undef Other}{$define X}{$I ''%FILE%''}{$undef Y}'
     + 'uses {$ifdef X}First{$else}Incorrect{$endif},'
     + '{$ifdef Y}Second{$else}Third{$endif};', 'app.pas', Assumptions, False);
   Expect<Integer>(Length(Refs.Items)).ToBe(3);

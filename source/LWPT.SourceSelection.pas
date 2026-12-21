@@ -27,9 +27,14 @@ function RunWithSourceSelectors(const ACommand, AManifestPath: string;
 { Shared by selected source files and manifest-local lint inputs. }
 function InSourceRoot(const ARoot, AFile: string): Boolean;
 function IsLocalSource(const ARoot, AFile: string): Boolean;
-{ After IsLocalSource, recheck the opened file before reading any text.
-  The caller owns the stream. }
-function OpenLocalSource(const AFile: string): TLWPTProtectedFileStream;
+
+type
+  TLWPTLocalSourceRead = (lsrNotLocal, lsrTooLarge, lsrRead);
+
+{ Only read regular, unlinked files under ARoot. Stream errors propagate
+  so that each command can report them in its own terms. }
+function ReadLocalSource(const ARoot, AFile: string; const AMaxBytes: Int64;
+  out AContents: string): TLWPTLocalSourceRead;
 
 { Files are absolute. The caller owns discovery, exclusions and whether
   toolkit paths explicitly included by the manifest may be selected. }
@@ -342,6 +347,25 @@ begin
   end;
   {$ENDIF}
   Result := TLWPTProtectedFileStream.Create(Handle);
+end;
+
+function ReadLocalSource(const ARoot, AFile: string; const AMaxBytes: Int64;
+  out AContents: string): TLWPTLocalSourceRead;
+var
+  Stream: TLWPTProtectedFileStream;
+  Size: Int64;
+begin
+  if not IsLocalSource(ARoot, AFile) then Exit(lsrNotLocal);
+  Stream := OpenLocalSource(AFile);
+  try
+    Size := Stream.Size;
+    if (Size < 0) or (Size > AMaxBytes) then Exit(lsrTooLarge);
+    SetLength(AContents, Size);
+    if Size > 0 then Stream.ReadBuffer(AContents[1], Size);
+    Result := lsrRead;
+  finally
+    Stream.Free;
+  end;
 end;
 
 procedure NarrowSourceFiles(const ACommand, ARoot: string;

@@ -85,6 +85,7 @@ type
     procedure TestNestedCommentsUnderModeswitchAreUnchanged;
     procedure TestDelphiModeBraceCommentsDoNotNest;
     procedure TestModeFromInclude;
+    procedure TestIncludeNames;
     procedure TestProjectInclude;
     procedure TestIgnoredIncludes;
     procedure TestIncludeDepth;
@@ -1180,7 +1181,33 @@ begin
     WriteTextFile(FixtureDirectory + '/CHOICE.INC', '{$mode objfpc}');
     Expect<Boolean>(FormatFile(Path, rmCheck, SkipReason)).ToBe(False);
     Expect<Boolean>(Contains(SkipReason, 'unterminated comment')).ToBe(True);
+  end
+  else WriteLn('[skip] exact-case precedence needs a case-sensitive directory');
+end;
+
+procedure TFormatCommentsAndStrings.TestIncludeNames;
+var
+  Root: string;
+
+  procedure ExpectMode(const AName, AFile: string);
+  var
+    Path, SkipReason: string;
+  begin
+    WriteTextFile(Root + '/' + AFile, '{$mode delphi}');
+    Path := WriteTempPas('Spelling', SourceLines(['program Spelling;',
+      '{$I ''' + AName + '''}', '{ A literal { here. }', 'begin', 'end.']));
+    Expect<Boolean>(CompilesWithFPC(Path)).ToBe(True);
+    Expect<Boolean>(FormatFile(Path, rmCheck, SkipReason, False, nil, Root)).ToBe(False);
+    Expect<string>(SkipReason).ToBe('');
   end;
+
+begin
+  Root := ExpandFileName(FixtureDirectory);
+  ExpectMode('Upper.Inc', 'UPPER.INC');
+  ExpectMode('DefaultInc', 'DefaultInc.inc');
+  ExpectMode('DefaultPP', 'DefaultPP.pp');
+  ExpectMode('DefaultPas', 'DefaultPas.pas');
+  ExpectMode(Root + '/Absolute.inc', 'Absolute.inc');
 end;
 
 procedure TFormatCommentsAndStrings.TestProjectInclude;
@@ -1189,7 +1216,7 @@ var
   CheckResult: Integer;
 begin
   Project := ExpandFileName(ScratchRoot + '/include-project');
-  WriteTextFile(Project + '/lwpt.toml',
+  WriteTextFile(Project + '/' + MANIFEST_FILE,
     '[package]'#10'name = "included"'#10'version = "0.0.0"'#10'units = ["src"]'#10);
   WriteTextFile(Project + '/src/ProjectMode.pas', SourceLines(['program ProjectMode;',
     '{$I ../config/*.inc}', '{ A literal { here. }', 'begin', 'end.']));
@@ -1197,7 +1224,7 @@ begin
   OriginalDirectory := GetCurrentDir;
   SetCurrentDir(Project);
   try
-    CheckResult := CmdFormat('lwpt.toml', True);
+    CheckResult := CmdFormat(MANIFEST_FILE, True);
   finally
     SetCurrentDir(OriginalDirectory);
   end;
@@ -1226,11 +1253,19 @@ begin
   WriteTextFile(Root + '/%Macro.inc', '{$mode delphi}');
   ExpectIgnored('Missing.inc');
   ExpectIgnored('../Outside.inc');
+  ExpectIgnored('');
+  ExpectIgnored('''''');
   ExpectIgnored('%Macro.inc');
+  ExpectIgnored('''%Macro.inc''');
+  ExpectIgnored('"%Macro.inc"');
   {$IFDEF UNIX}
   WriteTextFile(Root + '/Target.inc', '{$mode delphi}');
   Expect<Integer>(FpSymlink(PChar('Target.inc'), PChar(Root + '/Linked.inc'))).ToBe(0);
   ExpectIgnored('Linked.inc');
+  Expect<Integer>(FpLink(PChar(Root + '/Target.inc'), PChar(Root + '/Hard.inc'))).ToBe(0);
+  ExpectIgnored('Hard.inc');
+  {$ELSE}
+  WriteLn('[skip] the symbolic and hard link fixtures use Unix link calls');
   {$ENDIF}
 end;
 
@@ -1295,12 +1330,21 @@ begin
   Expect<Boolean>(FormatFile(Path, rmFormat, SkipReason, False, nil, Root)).ToBe(False);
   Expect<Boolean>(Contains(SkipReason, 'options/Broken.inc(1,1): unterminated comment')).ToBe(True);
   Expect<string>(ReadFile(Path)).ToBe(Content);
+  WriteTextFile(Header, SourceLines(['{$if 0}', 'it''s skipped', '{$endif}',
+    '{$mode delphi}', 'const S = ''a string'';']));
+  Expect<Boolean>(FormatFile(Path, rmFormat, SkipReason, False, nil, Root)).ToBe(False);
+  Expect<Boolean>(Contains(SkipReason, 'options/Broken.inc(2,3): unterminated string literal')).ToBe(True);
+  Expect<string>(ReadFile(Path)).ToBe(Content);
   {$IFDEF UNIX}
   Expect<Integer>(FpChmod(Header, 0)).ToBe(0);
   try
     { A privileged process can still read a file with no permission bits. }
     Descriptor := FileOpen(Header, fmOpenRead);
-    if Descriptor <> THandle(-1) then FileClose(Descriptor)
+    if Descriptor <> THandle(-1) then
+    begin
+      FileClose(Descriptor);
+      WriteLn('[skip] this user can read a file with no permission bits');
+    end
     else
     begin
       Expect<Boolean>(FormatFile(Path, rmFormat, SkipReason, False, nil, Root)).ToBe(False);
@@ -1310,6 +1354,8 @@ begin
   finally
     FpChmod(Header, &600);
   end;
+  {$ELSE}
+  WriteLn('[skip] the unreadable include fixture uses Unix permission bits');
   {$ENDIF}
 end;
 
@@ -1606,6 +1652,8 @@ begin
     TestDelphiModeBraceCommentsDoNotNest);
   Test('a sibling include sets the mode for a literal brace in a comment',
     TestModeFromInclude);
+  Test('include names use FPC spelling and default extension rules',
+    TestIncludeNames);
   Test('format uses the project root for a wildcard include outside the source directory',
     TestProjectInclude);
   Test('missing, external and linked includes leave the current mode alone',
