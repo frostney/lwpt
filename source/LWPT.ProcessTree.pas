@@ -155,6 +155,12 @@ var
   finalizes after this one can call it to verify that shutdown joined every
   forwarder before the runtime tears down. }
 function ProcessTreeLiveForwardersForTesting: Integer;
+{$IFDEF DARWIN}
+type
+  TAfterForwardSignal = procedure(AProcess: TProcess);
+procedure ForwardProcessTreeForTesting(ATree: TLWPTProcessTree;
+  AAfterSignal: TAfterForwardSignal);
+{$ENDIF}
 {$IFDEF MSWINDOWS}
 { Runs the console-control handler as Windows would for AControlType,
   without broadcasting a real event to every process on the console. }
@@ -1515,6 +1521,24 @@ begin
   {$ENDIF}
 end;
 
+function ForwardedReapDeadline(const AAcknowledgementDeadline: QWord): QWord;
+begin
+  Result := AAcknowledgementDeadline + ProcessTreeReapTimeoutMilliseconds;
+end;
+
+{$IFDEF UNIX}
+{ ADR-0071: Darwin can return EPERM between exit and reap. Continue to
+  the bounded group check. Only ESRCH proves the group has disappeared. }
+function SignalErrorAwaitsGroupCheck(const AErrorCode: Integer): Boolean;
+begin
+  {$IFDEF DARWIN}
+  Result := AErrorCode = ESysEPERM;
+  {$ELSE}
+  Result := False;
+  {$ENDIF}
+end;
+{$ENDIF}
+
 procedure TLWPTProcessTree.BeginForwardedTermination(
   const ADescendantDeadline, AAcknowledgementDeadline: QWord);
 {$IFDEF UNIX}
@@ -1548,11 +1572,7 @@ begin
     end;
     ErrorCode := FpGetErrNo;
     if ErrorCode = ESysESRCH then Exit;
-    {$IFDEF DARWIN}
-    { A concurrently exiting group can still be visible while no
-      member accepts a signal. The forwarded wait must prove it empty. }
-    if Watching and (ErrorCode = ESysEPERM) then Exit;
-    {$ENDIF}
+    if SignalErrorAwaitsGroupCheck(ErrorCode) then Exit;
     TryTerminateDirectChild;
     raise EOSError.CreateFmt('could not signal process tree: %s',
       [SysErrorMessage(ErrorCode)]);
@@ -1574,6 +1594,17 @@ begin
     LeaveCriticalSection(FTerminationCriticalSection);
   end;
 end;
+
+{$IFDEF UNIX}
+function GroupProbeDetail(const AErrorCode: Integer): string;
+begin
+  Result := '';
+  {$IFDEF DARWIN}
+  if AErrorCode = ESysEPERM then
+    Result := ' (EPERM: ' + SysErrorMessage(AErrorCode) + ')';
+  {$ENDIF}
+end;
+{$ENDIF}
 
 procedure TLWPTProcessTree.WaitForForwardedTermination(
   const ADeadline, AFinalReapDeadline: QWord);
@@ -1688,8 +1719,8 @@ begin
   begin
     TryTerminateDirectChild;
     raise EOSError.CreateFmt(
-      'process group %d still had members after forwarded termination',
-      [ProcessGroupID]);
+      'process group %d still had members after forwarded termination%s',
+      [ProcessGroupID, GroupProbeDetail(ErrorCode)]);
   end;
   {$ENDIF}
   {$IFDEF MSWINDOWS}
@@ -1754,8 +1785,8 @@ begin
   end;
   if ProcessGroupExists(AProcessGroupID, ErrorCode) then
     raise EOSError.CreateFmt(
-      'process group %d still had members after termination',
-      [AProcessGroupID]);
+      'process group %d still had members after termination%s',
+      [AProcessGroupID, GroupProbeDetail(ErrorCode)]);
 end;
 {$ENDIF}
 
@@ -1798,9 +1829,7 @@ begin
     begin
       ErrorCode := FpGetErrNo;
       if ErrorCode = ESysESRCH then Exit;
-      {$IFDEF DARWIN}
-      if Watching and (ErrorCode = ESysEPERM) then Exit;
-      {$ENDIF}
+      if SignalErrorAwaitsGroupCheck(ErrorCode) then Exit;
       TryTerminateDirectChild;
       raise EOSError.CreateFmt('could not terminate process tree: %s',
         [SysErrorMessage(ErrorCode)]);
@@ -1845,8 +1874,7 @@ begin
   end;
   if AcknowledgementRegistered then
   begin
-    FinalReapDeadline := AcknowledgementDeadline
-      + ProcessTreeReapTimeoutMilliseconds;
+    FinalReapDeadline := ForwardedReapDeadline(AcknowledgementDeadline);
     WaitForForwardedTermination(AcknowledgementDeadline,
       FinalReapDeadline);
     Exit;
@@ -1876,11 +1904,7 @@ begin
       begin
         ErrorCode := FpGetErrNo;
         if ErrorCode = ESysESRCH then Exit;
-        {$IFDEF DARWIN}
-        { Wait below for actual group disappearance, even on EPERM.
-          A group which stays live is a fatal cleanup failure. }
-        if not (Watching and (ErrorCode = ESysEPERM)) then
-        {$ENDIF}
+        if not SignalErrorAwaitsGroupCheck(ErrorCode) then
         begin
           TryTerminateDirectChild;
           raise EOSError.CreateFmt('could not kill process tree: %s',
@@ -1965,8 +1989,7 @@ begin
         except
           on E: Exception do RecordFailure(E.Message);
         end;
-      FinalReapDeadline := AcknowledgementDeadline
-        + ProcessTreeReapTimeoutMilliseconds;
+      FinalReapDeadline := ForwardedReapDeadline(AcknowledgementDeadline);
       for Index := 0 to ActiveProcessTrees.Count - 1 do
         try
           TLWPTProcessTree(ActiveProcessTrees[Index])
@@ -1989,6 +2012,21 @@ begin
   if FirstFailure <> '' then
     raise EOSError.Create(FirstFailure);
 end;
+
+{$IF DEFINED(DARWIN) AND DEFINED(PROCESSTREE_TESTING)}
+procedure ForwardProcessTreeForTesting(ATree: TLWPTProcessTree;
+  AAfterSignal: TAfterForwardSignal);
+var
+  DescendantDeadline, AcknowledgementDeadline: QWord;
+begin
+  TLWPTProcessTree.NewTerminationDeadlines(DescendantDeadline,
+    AcknowledgementDeadline);
+  ATree.BeginForwardedTermination(DescendantDeadline, AcknowledgementDeadline);
+  if Assigned(AAfterSignal) then AAfterSignal(ATree.FProcess);
+  ATree.WaitForForwardedTermination(DescendantDeadline,
+    ForwardedReapDeadline(AcknowledgementDeadline));
+end;
+{$ENDIF}
 
 procedure CancelWatchedProcesses;
 begin

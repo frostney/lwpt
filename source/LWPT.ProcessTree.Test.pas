@@ -1034,6 +1034,12 @@ type
     procedure AfterEach; override;
     procedure SetupTests; override;
     procedure TestChildLeadsItsOwnGroup;
+    {$IFDEF DARWIN}
+    procedure TestExitBeforeTermination;
+    procedure TestGroupStillPresent;
+    procedure TestForwardedExit;
+    procedure TestForwardedGroupStillPresent;
+    {$ENDIF}
     procedure TestChildToleratesEPERMAfterItsCallApplied;
     procedure TestParentToleratesEPERMAfterItsCallApplied;
     procedure TestParentRetriesUntilTheGroupExists;
@@ -1146,8 +1152,7 @@ begin
   ProcessTreeParentGroupScript := Default(TLWPTProcessGroupScript);
 end;
 
-{ The runner skips AfterEach when a case raises, so each case also starts
-  from real kernel behavior. }
+{ Start each case with real kernel behavior. }
 procedure TProcessTreeIsolation.BeforeEach;
 begin
   ResetGroupScripts;
@@ -1314,10 +1319,129 @@ begin
   Expect<string>(Trim(R.Stdout)).ToBe('');
 end;
 
+{$IFDEF DARWIN}
+{ Hold an exited child until the test reaps it. On Darwin, a group with
+  only this child returns EPERM to a probe and to termination signals. }
+procedure WaitForExitedGroup(P: TProcess);
+var
+  Deadline: QWord;
+  ErrorCode: Integer;
+begin
+  { Reading P.Running here would collect the exit status. }
+  Deadline := GetTickCount64 + ReporterTimeoutMilliseconds;
+  repeat
+    if FpKill(-P.ProcessID, 0) <> 0 then Break;
+    if GetTickCount64 >= Deadline then
+      raise Exception.Create('child did not exit before the deadline');
+    Sleep(1);
+  until False;
+  ErrorCode := FpGetErrNo;
+  Expect<Integer>(ErrorCode).ToBe(ESysEPERM);
+end;
+
+procedure CollectExitedChild(AProcess: TProcess);
+var
+  Output, Errors: string;
+begin
+  Expect<Boolean>(WaitForChildExit(AProcess, Output, Errors,
+    ReporterTimeoutMilliseconds)).ToBe(True);
+end;
+
+procedure CheckExitedGroup(const AReapBeforeCompletion, AForward: Boolean);
+var
+  P: TProcess;
+  Tree: TLWPTProcessTree;
+  DescendantDeadline, AcknowledgementDeadline: QWord;
+  Failure: string;
+begin
+  P := TProcess.Create(nil);
+  try
+    P.Executable := ExpandFileName(ParamStr(0));
+    P.Parameters.Add(ReportGroupSwitch);
+    P.Options := [poUsePipes];
+    Tree := TLWPTProcessTree.Create(P);
+    try
+      Tree.Execute;
+      try
+        WaitForExitedGroup(P);
+        Failure := '';
+        try
+          if AForward then
+          begin
+            if AReapBeforeCompletion then
+              ForwardProcessTreeForTesting(Tree, CollectExitedChild)
+            else
+              ForwardProcessTreeForTesting(Tree, nil);
+          end
+          else
+          begin
+            TLWPTProcessTree.NewTerminationDeadlines(DescendantDeadline,
+              AcknowledgementDeadline);
+            Tree.BeginTermination(DescendantDeadline, AcknowledgementDeadline);
+            if AReapBeforeCompletion then CollectExitedChild(P);
+            Tree.CompleteTermination;
+          end;
+        except
+          on E: EOSError do Failure := E.Message;
+        end;
+        if AReapBeforeCompletion then
+          Expect<string>(Failure).ToBe('')
+        else
+        begin
+          if AForward then
+            Expect<Boolean>(Pos('still had members after forwarded termination',
+              Failure) > 0).ToBe(True)
+          else
+            Expect<Boolean>(Pos('still had members', Failure) > 0).ToBe(True);
+          Expect<Boolean>(Pos('EPERM', Failure) > 0).ToBe(True);
+        end;
+      finally
+        Expect<Boolean>(ReapChild(P, ReporterTimeoutMilliseconds)).ToBe(True);
+      end;
+      Expect<Integer>(ChildProcessExitCode(P)).ToBe(0);
+    finally
+      Tree.Free;
+    end;
+  finally
+    P.Free;
+  end;
+end;
+
+procedure TProcessTreeIsolation.TestExitBeforeTermination;
+begin
+  CheckExitedGroup(True, False);
+end;
+
+procedure TProcessTreeIsolation.TestGroupStillPresent;
+begin
+  CheckExitedGroup(False, False);
+end;
+
+procedure TProcessTreeIsolation.TestForwardedExit;
+begin
+  CheckExitedGroup(True, True);
+end;
+
+procedure TProcessTreeIsolation.TestForwardedGroupStillPresent;
+begin
+  CheckExitedGroup(False, True);
+end;
+{$ENDIF}
+
 procedure TProcessTreeIsolation.SetupTests;
 begin
   Test('managed child leads its own process group',
     TestChildLeadsItsOwnGroup);
+  {$IFDEF DARWIN}
+  Test('termination succeeds when the exited group is reaped',
+    TestExitBeforeTermination);
+  Test('termination fails when the exited group stays present',
+    TestGroupStillPresent);
+  Test('forwarded termination succeeds when the exited group is reaped',
+    TestForwardedExit);
+  Test('forwarded termination fails when the exited group stays present',
+    TestForwardedGroupStillPresent);
+  {$ENDIF}
   Test('child accepts EPERM when its own call took effect',
     TestChildToleratesEPERMAfterItsCallApplied);
   Test('parent accepts EPERM when its own call took effect',

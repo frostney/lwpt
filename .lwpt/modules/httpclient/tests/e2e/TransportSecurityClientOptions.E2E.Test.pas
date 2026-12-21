@@ -8,7 +8,8 @@
   case exercises the platform's native client backend end to end. Requiring a
   client certificate uses the test-only server seam, and on macOS reading
   back the trust passes' network-fetch settings uses the test-only client
-  seam; nothing else reaches past the published API. }
+  seam. The Unix bounded-read test uses the thread's first two socket
+  waits to deliver signals through pselect. }
 
 program TransportSecurityClientOptions.E2E.Test;
 
@@ -22,6 +23,7 @@ uses
   SysUtils,
   {$IFDEF UNIX}
   BaseUnix,
+  InitC,
   Sockets,
   {$ENDIF}
   {$IFDEF MSWINDOWS}
@@ -89,6 +91,8 @@ const
   OK_RESPONSE = 'HTTP/1.1 200 OK'#13#10'Content-Length: 2'#13#10 +
     'Connection: close'#13#10#13#10 + RESPONSE_BODY;
   STEP_TIMEOUT_MILLISECONDS = 10000;
+  SPLIT_PREFIX_SENT = 1;
+  SPLIT_RELEASED = 2;
   OPENING_BUDGET_MS = 1200;
   DELAYED_BYTES = 192 * 1024;
   SERVER_JOIN_MILLISECONDS = 15000;
@@ -104,7 +108,7 @@ const
 type
   TLoopbackTiming = (ltNormal, ltSilent, ltSplitReply, ltInterruptedWrite,
     {$IFDEF UNIX}ltResetAfterRequest,{$ENDIF}
-    ltBufferedRecords, ltPartialThenComplete, ltCorruptRecord,
+    ltBufferedRecords, ltHeldSplit, ltCorruptRecord,
     ltCleanCloseOnly, ltEofWithoutCloseNotify, ltTruncatedHeaderEof,
     ltTruncatedBodyEof, ltTrickleProgress, ltPollBudgetBurst);
   TClientTiming = (ctRequest, ctBounded, ctHandshakeOnly, ctBlocking);
@@ -129,6 +133,7 @@ type
     FServed: Integer;
     FStarted: Boolean;
     FTiming: TLoopbackTiming;
+    FSplitState: LongInt;
     procedure Flush(const ASocket: TSocket;
       var AConnection: TTransportSecurityConnection);
     function Receive(const ASocket: TSocket;
@@ -146,6 +151,8 @@ type
     destructor Destroy; override;
     procedure Join;
     procedure WaitServed(const ACount: Integer);
+    procedure WaitForSplitPrefix;
+    procedure ReleaseTail;
     function Outcome(const AIndex: Integer): TServedConnection;
     property Port: Word read FPort;
     property Served: Integer read FServed;
@@ -555,6 +562,24 @@ begin
     Sleep(1);
 end;
 
+procedure TLoopbackTLSServer.WaitForSplitPrefix;
+var
+  Started: QWord;
+begin
+  Started := GetTickCount64;
+  while InterlockedCompareExchange(FSplitState, 0, 0) <> SPLIT_PREFIX_SENT do
+  begin
+    if Finished or (GetTickCount64 - Started >= STEP_TIMEOUT_MILLISECONDS) then
+      raise Exception.Create('server did not send the split record prefix');
+    Sleep(1);
+  end;
+end;
+
+procedure TLoopbackTLSServer.ReleaseTail;
+begin
+  InterlockedExchange(FSplitState, SPLIT_RELEASED);
+end;
+
 function TLoopbackTLSServer.Outcome(const AIndex: Integer): TServedConnection;
 begin
   Result := FResults[AIndex];
@@ -678,7 +703,7 @@ begin
     until False;
     FResults[AIndex].HandshakeSucceeded := True;
 
-    if FTiming in [ltBufferedRecords, ltPartialThenComplete,
+    if FTiming in [ltBufferedRecords, ltHeldSplit,
        ltCorruptRecord, ltCleanCloseOnly, ltEofWithoutCloseNotify,
        ltTruncatedHeaderEof, ltTruncatedBodyEof, ltTrickleProgress,
        ltPollBudgetBurst] then
@@ -968,8 +993,8 @@ begin
         Exit;
       end;
 
-      { ltPartialThenComplete: send 2 ciphertext bytes, stall past successive
-        client timeouts, then finish the record and exchange an ack + tail. }
+      { Keep the two-byte prefix incomplete until the client has checked
+        all of its timeouts, even when its thread starts late. }
       Chunk := 'RECOVERED-AFTER-SPLIT';
       WriteResult := TransportSecurityServerWrite(Connection, @Chunk[1],
         Length(Chunk));
@@ -979,7 +1004,14 @@ begin
          (TestSend(ASocket, Ciphertext, 2) <> 2) then
         raise Exception.Create('could not send partial TLS record prefix');
       TransportSecurityConsumeCiphertext(Connection, 2);
-      Sleep(550);
+      Deadline := GetTickCount64 + STEP_TIMEOUT_MILLISECONDS;
+      InterlockedExchange(FSplitState, SPLIT_PREFIX_SENT);
+      while InterlockedCompareExchange(FSplitState, 0, 0) <> SPLIT_RELEASED do
+      begin
+        if Terminated or (GetTickCount64 > Deadline) then
+          raise Exception.Create('client did not release the split record');
+        Sleep(1);
+      end;
       while TransportSecurityPendingCiphertext(Connection) > 0 do
       begin
         if Terminated or (GetTickCount64 > Deadline) then
@@ -1336,6 +1368,29 @@ begin
   InterlockedIncrement(SignalCount);
 end;
 
+{ Return cleanup errors so a failure in the read keeps its own diagnostic. }
+function StopInterrupts(AInterrupt: TInterruptClient;
+  var APrevious: SigActionRec): string;
+var
+  Started: QWord;
+begin
+  AInterrupt.Terminate;
+  Started := GetTickCount64;
+  while not AInterrupt.Finished do
+  begin
+    { Never join an active thread or restore the default action while
+      a signal can still be in flight. }
+    if GetTickCount64 - Started >= STEP_TIMEOUT_MILLISECONDS then
+      Exit('signal sender did not finish');
+    Sleep(1);
+  end;
+  AInterrupt.WaitFor;
+  AInterrupt.Free;
+  if fpSigAction(SIGUSR1, @APrevious, nil) <> 0 then
+    Exit('cannot restore previous signal handler');
+  Result := '';
+end;
+
 procedure TInterruptClient.Execute;
 begin
   while not Terminated do
@@ -1358,6 +1413,7 @@ var
   {$IFDEF UNIX}
   Action, Previous: SigActionRec;
   Interrupt: TInterruptClient;
+  CleanupError: string;
   {$ENDIF}
 begin
   Server := TLoopbackTLSServer.Create(SERVER_PKCS12_PATH, tsivStrict,
@@ -1388,11 +1444,10 @@ begin
       Elapsed := GetTickCount64 - Started;
     {$IFDEF UNIX}
     finally
-      Interrupt.Terminate;
-      Interrupt.WaitFor;
-      Interrupt.Free;
-      fpSigAction(SIGUSR1, @Previous, nil);
+      CleanupError := StopInterrupts(Interrupt, Previous);
     end;
+    if CleanupError <> '' then
+      raise Exception.Create(CleanupError);
     Expect<Boolean>(SignalCount >= 2).ToBe(True);
     {$ENDIF}
     Expect<Boolean>(TimedOut).ToBe(AClientTiming = ctBounded);
@@ -1447,6 +1502,57 @@ begin
   CheckTimedExchange(ltInterruptedWrite, ctRequest);
 end;
 
+function SetThreadMask(AHow: cint; ASet, APrevious: PSigSet): cint; cdecl;
+  external 'c' name 'pthread_sigmask';
+
+function WaitWithMask(ACount: cint; ARead, AWrite, AExcept: Pointer;
+  ATimeout: PTimeSpec; AMask: PSigSet): cint; cdecl;
+  external 'c' name 'pselect';
+
+var
+  WaitBudgets: array[1..3] of Integer;
+  WaitCount: Integer;
+
+function InterruptFirstTwoWaits(const ARemaining: Integer;
+  out AReady: Integer): Boolean;
+var
+  Blocked, Previous: TSigSet;
+  Timeout: TTimeSpec;
+  WaitError: Integer;
+begin
+  if WaitCount = High(WaitBudgets) then Exit(False);
+  Inc(WaitCount);
+  WaitBudgets[WaitCount] := ARemaining;
+  if WaitCount = High(WaitBudgets) then Exit(False);
+
+  { Spend a measurable part of the budget. Queue a signal on this thread
+    while blocked, then let pselect atomically unblock it on entry. No
+    other thread has to run inside the 250 ms read. }
+  Sleep(5);
+  fpSigEmptySet(Blocked);
+  fpSigAddSet(Blocked, SIGUSR1);
+  if SetThreadMask(SIG_BLOCK, @Blocked, @Previous) <> 0 then
+    raise Exception.Create('cannot block the test signal');
+  try
+    if fpSigIsMember(Previous, SIGUSR1) <> 0 then
+      raise Exception.Create('test signal was already blocked');
+    if SignalThread(GetCurrentThreadID, SIGUSR1) <> 0 then
+      raise Exception.Create('cannot queue the test signal');
+    Timeout.tv_sec := ARemaining div 1000;
+    Timeout.tv_nsec := (ARemaining mod 1000) * 1000000;
+    AReady := WaitWithMask(0, nil, nil, nil, @Timeout, @Previous);
+    WaitError := fpgetCerrno;
+  finally
+    if SetThreadMask(SIG_SETMASK, @Previous, nil) <> 0 then
+      raise Exception.Create('cannot restore signal mask');
+  end;
+  if (AReady <> -1) or (WaitError <> ESysEINTR) then
+    raise Exception.CreateFmt('wait returned %d, errno %d', [AReady, WaitError]);
+  { The transport checks the RTL errno, which can differ from libc's. }
+  fpSetErrno(WaitError);
+  Result := True;
+end;
+
 procedure TTransportSecurityClientOptionsE2ETests.TestBoundedReadRetriesSignalsWithinBudget;
 var
   Action, Previous: SigActionRec;
@@ -1454,15 +1560,16 @@ var
   Chunk: AnsiString;
   Connection: TTransportSecurityConnection;
   Elapsed, Started: QWord;
-  Interrupt: TInterruptClient;
+  Restored: Boolean;
   ReadCount: Integer;
+  DuringRead, Flags: LongInt;
   Received: AnsiString;
   Server: TLoopbackTLSServer;
   Socket: TSocket;
   TimedOut: Boolean;
 begin
   Server := TLoopbackTLSServer.Create(SERVER_PKCS12_PATH, tsivStrict,
-    [OK_RESPONSE], False, ltPartialThenComplete);
+    [OK_RESPONSE], False, ltHeldSplit);
   try
     FillChar(Connection, SizeOf(Connection), 0);
     Socket := ConnectLoopback(Server.Port);
@@ -1474,39 +1581,52 @@ begin
         Chunk := 'GO';
         Expect<Integer>(TransportSecurityWrite(Connection, @Chunk[1],
           Length(Chunk))).ToBe(Length(Chunk));
+        Server.WaitForSplitPrefix;
 
         FillChar(Action, SizeOf(Action), 0);
         Action.sa_handler := SigActionHandler(@CountSignal);
         if fpSigAction(SIGUSR1, @Action, @Previous) <> 0 then
           raise Exception.Create('cannot install test signal handler');
         SignalCount := 0;
-        Interrupt := TInterruptClient.Create(True);
-        Interrupt.Target := GetCurrentThreadID;
-        Interrupt.Start;
+        WaitCount := 0;
+        TransportSecurityTestWait := InterruptFirstTwoWaits;
         try
           Started := GetTickCount64;
           ReadCount := TransportSecurityReadBounded(Connection, Buffer,
             Length(Buffer), 250, TimedOut);
           Elapsed := GetTickCount64 - Started;
+          DuringRead := InterlockedCompareExchange(SignalCount, 0, 0);
         finally
-          Interrupt.Terminate;
-          Interrupt.WaitFor;
-          Interrupt.Free;
-          fpSigAction(SIGUSR1, @Previous, nil);
+          TransportSecurityTestWait := nil;
+          Restored := fpSigAction(SIGUSR1, @Previous, nil) = 0;
+          Server.ReleaseTail;
         end;
-        Expect<Boolean>(SignalCount >= 2).ToBe(True);
+        if not Restored then Fail('cannot restore previous signal handler');
+        if WaitCount <> High(WaitBudgets) then
+          Fail(Format('expected two interrupted waits and a poll, got %d waits',
+            [WaitCount]));
+        if (WaitBudgets[1] > 250) or (WaitBudgets[2] >= WaitBudgets[1]) or
+           (WaitBudgets[3] >= WaitBudgets[2]) or (WaitBudgets[3] < 1) then
+          Fail(Format('expected decreasing wait budgets, got %d, %d, %d',
+            [WaitBudgets[1], WaitBudgets[2], WaitBudgets[3]]));
+        if DuringRead < 2 then
+          Fail(Format('expected at least two signals during the read, got %d',
+            [DuringRead]));
         Expect<Integer>(ReadCount).ToBe(0);
-        Expect<Boolean>(TimedOut).ToBe(True);
-        Expect<Boolean>((Elapsed >= 220) and (Elapsed < 1500)).ToBe(True);
-        Expect<Boolean>((fpFcntl(Socket, F_GETFL, 0) and O_NONBLOCK) = 0).ToBe(True);
+        if not TimedOut then Fail('bounded read did not report a timeout');
+        if (Elapsed < 220) or (Elapsed >= 1500) then
+          Fail(Format('250 ms bounded read took %d ms', [Elapsed]));
+        Flags := fpFcntl(Socket, F_GETFL, 0);
+        if (Flags < 0) or ((Flags and O_NONBLOCK) <> 0) then
+          Fail('bounded read did not restore blocking mode');
 
         Received := '';
         while Length(Received) < Length('RECOVERED-AFTER-SPLIT') do
         begin
           ReadCount := TransportSecurityReadBounded(Connection, Buffer,
             Length(Buffer), 3000, TimedOut);
-          Expect<Boolean>(TimedOut).ToBe(False);
-          Expect<Boolean>(ReadCount > 0).ToBe(True);
+          if TimedOut then Fail('retry timed out after the record was released');
+          if ReadCount <= 0 then Fail('no plaintext on the retry');
           SetString(Chunk, PAnsiChar(@Buffer[0]), ReadCount);
           Received := Received + Chunk;
         end;
@@ -1633,7 +1753,7 @@ var
   TimedOut: Boolean;
 begin
   Server := TLoopbackTLSServer.Create(SERVER_PKCS12_PATH, tsivStrict,
-    [OK_RESPONSE], False, ltPartialThenComplete);
+    [OK_RESPONSE], False, ltHeldSplit);
   try
     FillChar(Connection, SizeOf(Connection), 0);
     Socket := ConnectLoopback(Server.Port);
@@ -1646,8 +1766,9 @@ begin
         Chunk := 'GO';
         Expect<Integer>(TransportSecurityWrite(Connection, @Chunk[1],
           Length(Chunk))).ToBe(Length(Chunk));
+        Server.WaitForSplitPrefix;
 
-        { First timeout while only 2 ciphertext bytes of the record arrived. }
+        { First timeout after the server sent only two ciphertext bytes. }
         Started := GetTickCount64;
         ReadCount := TransportSecurityReadBounded(Connection, Buffer,
           Length(Buffer), 150, TimedOut);
@@ -1675,6 +1796,7 @@ begin
         Expect<Boolean>(TimedOut).ToBe(True);
 
         { Retry succeeds once the peer sends the rest of the split record. }
+        Server.ReleaseTail;
         Received := '';
         while Length(Received) < Length('RECOVERED-AFTER-SPLIT') do
         begin
