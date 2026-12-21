@@ -113,6 +113,7 @@ Building, testing, and releasing LWPT itself. Landing page: [`contributor/`](./c
 | [0068](./adr/0068-compiler-search-order.md) | Preserve manifest priority in generated compiler paths. [0070](./adr/0070-one-x-baseline.md) removes the exception for old forwarding lists. |
 | [0069](./adr/0069-scheduling-private-unit-reuse.md) | Schedule independent test compiles while one worker extends the shared set. |
 | [0070](./adr/0070-one-x-baseline.md) | Start the 1.x compatibility promise with current project formats. |
+| [0074](./adr/0074-registry-directory-handles.md) | Check registry directory ownership and publish files through verified directory handles. |
 
 ## Spikes
 

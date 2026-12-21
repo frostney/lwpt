@@ -25,6 +25,7 @@ uses
   LWPT.Registry.Store,
   LWPT.Registry.StoredArchives,
   LWPT.Registry.Verification,
+  LWPT.Registry.Writes,
   TransportSecurity,
   TestingPascalLibrary,
   Tests.LwptSubprocess,
@@ -217,6 +218,8 @@ type
     procedure TestCheckpointRenewsWithoutNewSequence;
     procedure TestOriginSignsOnlyTheMaximumLifetime;
     procedure TestRegistryPathsRejectLinks;
+    procedure TestActivationRechecksDirectory;
+    procedure TestRegistryDirectoryPermissions;
     procedure TestCanonicalURLValidation;
     procedure TestConfiguredEncodedBasePathRoutes;
     procedure TestUnsupportedListenerFamilyFailsDuringInitialization;
@@ -951,6 +954,150 @@ begin
   {$ELSE}
   Expect<Boolean>(True).ToBe(True);
   {$ENDIF}
+end;
+
+procedure ReplaceActivationParent(const ADestination: string);
+var
+  Parent, Aside: string;
+begin
+  if ExtractFileName(ADestination) <> 'current.toml' then Exit;
+  Parent := ExtractFileDir(ADestination);
+  Aside := Parent + '-target';
+  if not RenameFile(Parent, Parent + '-original') then
+    raise Exception.Create('could not move activation fixture');
+  {$IFDEF UNIX}
+  if FpSymlink(PChar(Aside), PChar(Parent)) <> 0 then RaiseLastOSError;
+  {$ENDIF}
+  {$IFDEF MSWINDOWS}
+  if not TryCreateWindowsJunction(Parent, Aside) then
+    raise Exception.Create('could not create activation junction');
+  {$ENDIF}
+end;
+
+procedure TRegistryStoreContract.TestActivationRechecksDirectory;
+var
+  Store: TLWPTRegistryStore;
+  Parent, Original, Target, Diagnostic, Before: string;
+begin
+  Store := InitializeStore;
+  try
+    Parent := IncludeTrailingPathDelimiter(FScratch) + 'state';
+    Original := Parent + '-original';
+    Target := Parent + '-target';
+    Expect<Boolean>(CreateDir(Target)).ToBe(True);
+    Before := SHA256File(Parent + '/current.toml');
+    Diagnostic := '';
+    RegistryBeforeCommitForTesting := ReplaceActivationParent;
+    try
+      try
+        PublishExample(Store, $71);
+      except
+        on E: ELWPTRegistryError do Diagnostic := E.Message;
+      end;
+      Expect<Boolean>(IsDirSymlinkOrJunction(Parent)).ToBe(True);
+      Expect<Boolean>(Pos('registry_path_link:', Diagnostic) = 1).ToBe(True);
+      Expect<Boolean>(FileExists(Target + '/current.toml')).ToBe(False);
+      Expect<string>(SHA256File(Original + '/current.toml')).ToBe(Before);
+    finally
+      RegistryBeforeCommitForTesting := nil;
+      if DirectoryExists(Original) then
+      begin
+        {$IFDEF UNIX}
+        if IsDirSymlinkOrJunction(Parent) then SysUtils.DeleteFile(Parent);
+        {$ENDIF}
+        {$IFDEF MSWINDOWS}
+        RemoveWindowsJunctionIfPresent(Parent);
+        {$ENDIF}
+        Expect<Boolean>(RenameFile(Original, Parent)).ToBe(True);
+      end;
+    end;
+    Expect<string>(SHA256File(Parent + '/current.toml')).ToBe(Before);
+  finally
+    Store.Free;
+  end;
+end;
+
+{$IFDEF MSWINDOWS}
+function TestDirectorySecurity(AString: PWideChar; ARevision: DWORD;
+  out AData: Pointer; ASize: Pointer): BOOL; stdcall; external 'advapi32'
+  name 'ConvertStringSecurityDescriptorToSecurityDescriptorW';
+
+procedure SetDirectoryAccess(const APath: string; const AShared: Boolean);
+var
+  Data: Pointer;
+  ACL: UnicodeString;
+begin
+  ACL := 'D:P(A;;FA;;;OW)(A;;FA;;;SY)';
+  if AShared then ACL := ACL + '(A;;GW;;;WD)';
+  if not TestDirectorySecurity(PWideChar(ACL), 1, Data, nil) then
+    RaiseLastOSError;
+  try
+    if not SetFileSecurityW(PWideChar(UnicodeString(APath)), $80000004,
+      Data) then RaiseLastOSError;
+  finally
+    Windows.LocalFree(HLOCAL(Data));
+  end;
+end;
+{$ELSE}
+procedure SetDirectoryAccess(const APath: string; const AShared: Boolean);
+begin
+  if AShared then
+  begin
+    if FpChmod(APath, &770) <> 0 then RaiseLastOSError;
+  end
+  else if FpChmod(APath, &700) <> 0 then RaiseLastOSError;
+end;
+{$ENDIF}
+
+procedure TRegistryStoreContract.TestRegistryDirectoryPermissions;
+var
+  Store: TLWPTRegistryStore;
+  Nested, Suffix: string;
+
+  procedure ExpectRefusal(const AInitialize: Boolean);
+  var
+    Diagnostic: string;
+    Opened: TLWPTRegistryStore;
+  begin
+    Diagnostic := '';
+    Opened := nil;
+    try
+      if AInitialize then Opened := InitializeStore
+      else Opened := TLWPTRegistryStore.Create(FScratch);
+    except
+      on E: ELWPTRegistryError do Diagnostic := E.Message;
+    end;
+    Opened.Free;
+    Expect<Boolean>(Pos('registry_directory_permissions:', Diagnostic) = 1)
+      .ToBe(True);
+  end;
+
+begin
+  SetDirectoryAccess(FScratch, True);
+  try
+    ExpectRefusal(True);
+    Expect<Boolean>(FileExists(FScratch + '/keys/root.seed')).ToBe(False);
+  finally
+    SetDirectoryAccess(FScratch, False);
+  end;
+  Store := InitializeStore;
+  Store.Free;
+  { Cover a fixed origin directory, mirror proof storage and the
+    variable-depth layout used for audit records. }
+  for Suffix in ['/snapshots/sha256', '/proofs/sha256', '/audit/2000/01/01'] do
+  begin
+    Nested := FScratch + Suffix;
+    Expect<Boolean>(ForceDirectories(Nested)).ToBe(True);
+    SetDirectoryAccess(Nested, True);
+    try
+      ExpectRefusal(False);
+      ExpectRefusal(True);
+    finally
+      SetDirectoryAccess(Nested, False);
+    end;
+  end;
+  Store := TLWPTRegistryStore.Create(FScratch);
+  Store.Free;
 end;
 
 procedure TRegistryStoreContract.TestCanonicalURLValidation;
@@ -2386,6 +2533,8 @@ begin
   Test('origin signs every checkpoint for exactly the maximum lifetime',
     TestOriginSignsOnlyTheMaximumLifetime);
   Test('registry paths reject links', TestRegistryPathsRejectLinks);
+  Test('a changed parent cannot redirect activation', TestActivationRechecksDirectory);
+  Test('registry directories restrict ownership and writes', TestRegistryDirectoryPermissions);
   Test('canonical URL validation', TestCanonicalURLValidation);
   Test('configured encoded base path routes',
     TestConfiguredEncodedBasePathRoutes);

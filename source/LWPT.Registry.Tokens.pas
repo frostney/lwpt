@@ -96,6 +96,7 @@ uses
   LWPT.Registry.Crypto,
   LWPT.Registry.Filesystem,
   LWPT.Registry.Verification,
+  LWPT.Registry.Writes,
   TOML;
 
 const
@@ -573,8 +574,7 @@ begin
         '--packages entries must be unique');
   { Counting and creating form one step, serialized across processes, so
     concurrent issuance cannot pass the active-token cap. }
-  Coordinator := TLWPTProducerLeaseCoordinator.Create(
-    IncludeTrailingPathDelimiter(ExpandFileName(ARoot)) + 'locks');
+  Coordinator := RegistryLeaseCoordinator(ExpandFileName(ARoot));
   Lease := nil;
   try
     Deadline := GetTickCount64 + TOKEN_ISSUANCE_WAIT_MILLISECONDS;
@@ -623,8 +623,7 @@ begin
       IncDay(ACreated, AExpiresDays));
     ARecord.RevokedAt := '';
     ARecord.SecretHash := SecretHash(Secret);
-    ForceDirectories(TokenDirectory(ARoot));
-    RegistryWritePrivateFile(TokenPath(ARoot, ARecord.ID),
+    RegistryWritePrivateFile(ARoot, TokenPath(ARoot, ARecord.ID),
       StagingDirectory(ARoot), BytesOf(RegistryTokenDocument(ARecord)), False);
     Result := TOKEN_PREFIX + ARecord.ID + '_' + Secret;
   finally
@@ -652,7 +651,7 @@ begin
   if Token.ID <> ATokenID then CorruptToken;
   if Token.RevokedAt <> '' then Exit(False);
   Token.RevokedAt := ANow;
-  RegistryWritePrivateFile(TokenPath(ARoot, ATokenID), StagingDirectory(ARoot),
+  RegistryWritePrivateFile(ARoot, TokenPath(ARoot, ATokenID), StagingDirectory(ARoot),
     BytesOf(RegistryTokenDocument(Token)), True);
   Result := True;
 end;

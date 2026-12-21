@@ -25,6 +25,9 @@ How LWPT is shaped: the through-line that ties every subcommand to the manifest,
   five minutes of clock skew, and refuses to run while the local UTC clock is
   behind the highest accepted `published_at`, so mirror hosts need a
   synchronized clock that is never set back.
+  Origins and mirrors check directory ownership on open. They create and
+  publish files relative to verified directory handles
+  ([ADR-0074](../adr/0074-registry-directory-handles.md)).
   An origin with an active token accepts authenticated publication while it
   serves: uploads stage in accounted `incoming/` reservations, commits use the
   existing publication lease and checkpoint path with the server clock, and

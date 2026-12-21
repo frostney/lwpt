@@ -36,6 +36,15 @@ type
     HeartbeatStale: Boolean;
   end;
 
+  { A data store can require its own handle-relative file operations while
+    sharing the same advisory locking, ownership and heartbeat protocol. }
+  ILWPTLeaseStorage = interface
+    function OpenGuard(const APath: string): THandle;
+    procedure WriteState(const APath, ATemporaryRoot, AText: string);
+    procedure RemoveState(const APath: string);
+    function Retire(const APath, AQuarantine: string): Boolean;
+  end;
+
   TLWPTProducerLease = class
   private
     FDescription: string;
@@ -44,6 +53,7 @@ type
     FKeyDigest: string;
     FObjectKey: string;
     FRoot: string;
+    FStorage: ILWPTLeaseStorage;
     FStartedAt: Int64;
     FToken: string;
     FClosed: Boolean;
@@ -61,10 +71,11 @@ type
   TLWPTProducerLeaseCoordinator = class
   private
     FRoot: string;
+    FStorage: ILWPTLeaseStorage;
     function KeyDigest(const AObjectKey: string): string;
     function KeyRoot(const AKeyDigest: string): string;
   public
-    constructor Create(const ARoot: string);
+    constructor Create(const ARoot: string; const AStorage: ILWPTLeaseStorage = nil);
     function TryAcquireGuard(const AObjectKey: string): TObject;
     function TryAcquire(const AObjectKey,
       ADescription: string): TLWPTProducerLease;
@@ -132,7 +143,7 @@ type
     {$ENDIF}
   public
     class function TryCreate(const APath: string;
-      out AGuard: TLWPTProducerGuard): Boolean;
+      out AGuard: TLWPTProducerGuard; const AStorage: ILWPTLeaseStorage = nil): Boolean;
     destructor Destroy; override;
   end;
 
@@ -250,7 +261,7 @@ end;
 {$ENDIF}
 
 class function TLWPTProducerGuard.TryCreate(const APath: string;
-  out AGuard: TLWPTProducerGuard): Boolean;
+  out AGuard: TLWPTProducerGuard; const AStorage: ILWPTLeaseStorage): Boolean;
 {$IFDEF MSWINDOWS}
 var
   ErrorCode: DWORD;
@@ -265,7 +276,13 @@ begin
   AGuard.FRegistered := True;
   {$IFDEF UNIX}
   AGuard.FDescriptor := -1;
-  AGuard.FDescriptor := OpenProtectedDescriptor(APath, O_RDWR or O_CREAT);
+  try
+    if Assigned(AStorage) then AGuard.FDescriptor := AStorage.OpenGuard(APath)
+    else AGuard.FDescriptor := OpenProtectedDescriptor(APath, O_RDWR or O_CREAT);
+  except
+    FreeAndNil(AGuard);
+    raise;
+  end;
   if AGuard.FDescriptor < 0 then
   begin
     AGuard.Free;
@@ -289,10 +306,16 @@ begin
   {$ENDIF}
   {$IFDEF MSWINDOWS}
   AGuard.FHandle := THandle(INVALID_HANDLE_VALUE);
-  AGuard.FHandle := CreateFileW(PWideChar(UnicodeString(APath)),
-    GENERIC_READ or GENERIC_WRITE,
-    FILE_SHARE_READ or FILE_SHARE_WRITE or FILE_SHARE_DELETE,
-    nil, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
+  try
+    if Assigned(AStorage) then AGuard.FHandle := AStorage.OpenGuard(APath)
+    else AGuard.FHandle := CreateFileW(PWideChar(UnicodeString(APath)),
+      GENERIC_READ or GENERIC_WRITE,
+      FILE_SHARE_READ or FILE_SHARE_WRITE or FILE_SHARE_DELETE,
+      nil, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
+  except
+    FreeAndNil(AGuard);
+    raise;
+  end;
   if AGuard.FHandle = THandle(INVALID_HANDLE_VALUE) then
   begin
     AGuard.Free;
@@ -506,12 +529,14 @@ begin
   end;
 end;
 
-constructor TLWPTProducerLeaseCoordinator.Create(const ARoot: string);
+constructor TLWPTProducerLeaseCoordinator.Create(const ARoot: string;
+  const AStorage: ILWPTLeaseStorage);
 begin
   inherited Create;
   if ARoot = '' then
     raise ELWPTProducerLeaseError.Create(
       'producer-lease root cannot be empty');
+  FStorage := AStorage;
   FRoot := ExcludeTrailingPathDelimiter(ExpandFileName(ARoot));
   if IsDirSymlinkOrJunction(FRoot) then
     raise ELWPTProducerLeaseError.Create(
@@ -569,11 +594,12 @@ var
 begin
   Result := nil;
   Digest := KeyDigest(AObjectKey);
-  EnsureLeaseDirectory(FRoot, Digest, KeyDirectory);
+  if Assigned(FStorage) then KeyDirectory := KeyRoot(Digest)
+  else EnsureLeaseDirectory(FRoot, Digest, KeyDirectory);
   Guard := nil;
   if TLWPTProducerGuard.TryCreate(
        IncludeTrailingPathDelimiter(KeyDirectory) + GUARD_FILE,
-       Guard) then
+       Guard, FStorage) then
     Result := Guard;
 end;
 
@@ -585,13 +611,15 @@ var
 begin
   Result := nil;
   Digest := KeyDigest(AObjectKey);
-  EnsureLeaseDirectory(FRoot, Digest, KeyDirectory);
+  if Assigned(FStorage) then KeyDirectory := KeyRoot(Digest)
+  else EnsureLeaseDirectory(FRoot, Digest, KeyDirectory);
   Guard := nil;
   if not TLWPTProducerGuard.TryCreate(
        IncludeTrailingPathDelimiter(KeyDirectory) + GUARD_FILE,
-       Guard) then Exit;
+       Guard, FStorage) then Exit;
   Result := TLWPTProducerLease.Create;
   try
+    Result.FStorage := FStorage;
     Result.FRoot := KeyDirectory;
     Result.FKeyDigest := Digest;
     Result.FObjectKey := AObjectKey;
@@ -625,9 +653,17 @@ begin
   if not DirectoryExists(KeyRootPath) then Exit(True);
   Guard := nil;
   if not TLWPTProducerGuard.TryCreate(
-       IncludeTrailingPathDelimiter(KeyRootPath) + GUARD_FILE, Guard) then Exit;
+       IncludeTrailingPathDelimiter(KeyRootPath) + GUARD_FILE, Guard, FStorage) then Exit;
   try
     QuarantinePath := KeyRootPath + '.retire-' + NewToken(KeyDigest(AObjectKey));
+    if Assigned(FStorage) then
+    begin
+      {$IFDEF MSWINDOWS}
+      { The directory rename fails if another producer reopens the guard. }
+      FreeAndNil(Guard);
+      {$ENDIF}
+      Exit(FStorage.Retire(KeyRootPath, QuarantinePath));
+    end;
     if not TryDetachAbandonedKey(KeyRootPath, QuarantinePath, Guard) then Exit;
     if DirectoryExists(QuarantinePath) and not IsDirSymlinkOrJunction(QuarantinePath) then
       WipeDir(QuarantinePath);
@@ -707,7 +743,7 @@ var
   TemporaryRoot: string;
 begin
   TemporaryRoot := IncludeTrailingPathDelimiter(FRoot) + 'tmp';
-  EnsureDirectory(TemporaryRoot);
+  if not Assigned(FStorage) then EnsureDirectory(TemporaryRoot);
   Lines := TStringList.Create;
   try
     Lines.LineBreak := #10;
@@ -718,7 +754,10 @@ begin
     Lines.Add('started=' + IntToStr(FStartedAt));
     Lines.Add('heartbeat=' + IntToStr(AHeartbeatAt));
     Lines.Add('token=' + FToken);
-    AtomicWriteText(IncludeTrailingPathDelimiter(FRoot) + STATE_FILE,
+    if Assigned(FStorage) then
+      FStorage.WriteState(IncludeTrailingPathDelimiter(FRoot) + STATE_FILE,
+        TemporaryRoot, Lines.Text)
+    else AtomicWriteText(IncludeTrailingPathDelimiter(FRoot) + STATE_FILE,
       TemporaryRoot, Lines);
   finally
     Lines.Free;
@@ -746,7 +785,11 @@ begin
     FClosed := True;
   FreeAndNil(FHeartbeat);
   if FRoot <> '' then
-    SysUtils.DeleteFile(IncludeTrailingPathDelimiter(FRoot) + STATE_FILE);
+  begin
+    if Assigned(FStorage) then
+      FStorage.RemoveState(IncludeTrailingPathDelimiter(FRoot) + STATE_FILE)
+    else SysUtils.DeleteFile(IncludeTrailingPathDelimiter(FRoot) + STATE_FILE);
+  end;
   FGuard.Free;
   FGuard := nil;
   if FCriticalSectionReady then

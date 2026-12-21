@@ -79,6 +79,28 @@ declares `/var/lib/lwpt-registry` as its data volume, owned by UID and GID
 10001 with mode `0700`. A named volume inherits that ownership. A bind mount
 must be `chown`ed to 10001 first.
 
+## Directory access
+
+Run the origin or mirror as the account that owns its data directory.
+Keep the parent under trusted control. On Unix, LWPT creates directories
+with mode `0700` and files with mode `0600`, subject to the process umask.
+On Windows it uses a protected access list. For a bind mount, prepare the
+directory for the container's UID before running `registry init`.
+
+If opening or initializing a store reports `registry_directory_permissions`,
+stop the service and check the root **and its subdirectories**. Restore the
+service account as owner. On Unix remove group and other write permission
+and check ACLs for additional write grants. On Windows remove write grants
+to other accounts. The registry permits the service identity, owner rights,
+SYSTEM and local administrators. LWPT does not fix permissions automatically.
+
+A `registry_path_link` error means a path contains a symbolic link or
+reparse point. Restore the real directory from a trusted copy. Run
+`lwpt registry verify --data-dir <directory>` as the service account
+before restarting an existing deployment. For a new, empty store, retry
+`registry init`. [ADR-0074](../adr/0074-registry-directory-handles.md)
+describes how the checks protect a write.
+
 ## Run an origin with direct TLS
 
 The examples use a named volume `lwpt-registry` and a host directory of

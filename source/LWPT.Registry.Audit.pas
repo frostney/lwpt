@@ -43,7 +43,8 @@ function RegistryAuditMethod(const AMethod: string): string;
 implementation
 
 uses
-  LWPT.Registry.Store;
+  LWPT.Registry.Store,
+  LWPT.Registry.Writes;
 
 function RegistryAuditMethod(const AMethod: string): string;
 begin
@@ -102,9 +103,9 @@ begin
   if FileExists(Destination) then
     raise ELWPTRegistryError.CreateStable('audit_write_failed',
       'audit record already exists');
-  AtomicWriteBytes(Destination, Root + StringReplace(
+  RegistryWriteBytes(ARoot, Destination, Root + StringReplace(
     REGISTRY_AUDIT_STAGING_DIRECTORY, '/', PathDelim, [rfReplaceAll]),
-    BytesOf(RegistryAuditDocument(ARecord)));
+    BytesOf(RegistryAuditDocument(ARecord)), False);
 end;
 
 end.
