@@ -1037,6 +1037,8 @@ type
     {$IFDEF DARWIN}
     procedure TestExitBeforeTermination;
     procedure TestGroupStillPresent;
+    procedure TestForwardedExit;
+    procedure TestLimitAfterExit;
     {$ENDIF}
     procedure TestChildToleratesEPERMAfterItsCallApplied;
     procedure TestParentToleratesEPERMAfterItsCallApplied;
@@ -1321,12 +1323,28 @@ end;
 {$IFDEF DARWIN}
 { Hold an exited child until the test reaps it. On Darwin, a group with
   only this child returns EPERM to a probe and to termination signals. }
-procedure CheckExitedGroup(const AReapBeforeCompletion: Boolean);
+procedure WaitForExitedGroup(P: TProcess);
+var
+  Deadline: QWord;
+  ErrorCode: Integer;
+begin
+  { Reading P.Running here would collect the exit status. }
+  Deadline := GetTickCount64 + ReporterTimeoutMilliseconds;
+  repeat
+    if FpKill(-P.ProcessID, 0) <> 0 then Break;
+    if GetTickCount64 >= Deadline then
+      raise Exception.Create('child did not exit before the deadline');
+    Sleep(1);
+  until False;
+  ErrorCode := FpGetErrNo;
+  Expect<Integer>(ErrorCode).ToBe(ESysEPERM);
+end;
+
+procedure CheckExitedGroup(const AReapBeforeCompletion, AForward: Boolean);
 var
   P: TProcess;
   Tree: TLWPTProcessTree;
-  Deadline, DescendantDeadline, AcknowledgementDeadline: QWord;
-  ErrorCode: Integer;
+  DescendantDeadline, AcknowledgementDeadline: QWord;
   Failure: string;
 begin
   P := TProcess.Create(nil);
@@ -1338,16 +1356,20 @@ begin
     try
       Tree.Execute;
       try
-        { Reading P.Running here would collect the exit status. }
-        Deadline := GetTickCount64 + ReporterTimeoutMilliseconds;
-        repeat
-          if FpKill(-P.ProcessID, 0) <> 0 then Break;
-          if GetTickCount64 >= Deadline then
-            raise Exception.Create('child did not exit before the deadline');
-          Sleep(1);
-        until False;
-        ErrorCode := FpGetErrNo;
-        Expect<Integer>(ErrorCode).ToBe(ESysEPERM);
+        WaitForExitedGroup(P);
+        if AForward then
+        begin
+          Failure := '';
+          try
+            ForwardProcessTreeForTesting(Tree);
+          except
+            on E: EOSError do Failure := E.Message;
+          end;
+          Expect<Boolean>(Pos('still had members after forwarded termination',
+            Failure) > 0).ToBe(True);
+          Expect<Boolean>(Pos('EPERM', Failure) > 0).ToBe(True);
+          Exit;
+        end;
         TLWPTProcessTree.NewTerminationDeadlines(DescendantDeadline,
           AcknowledgementDeadline);
         Tree.BeginTermination(DescendantDeadline, AcknowledgementDeadline);
@@ -1363,7 +1385,10 @@ begin
         if AReapBeforeCompletion then
           Expect<string>(Failure).ToBe('')
         else
+        begin
           Expect<Boolean>(Pos('still had members', Failure) > 0).ToBe(True);
+          Expect<Boolean>(Pos('EPERM', Failure) > 0).ToBe(True);
+        end;
       finally
         if not WaitForChildExit(P, ReporterTimeoutMilliseconds) then
           TerminateChildProcess(P);
@@ -1379,12 +1404,56 @@ end;
 
 procedure TProcessTreeIsolation.TestExitBeforeTermination;
 begin
-  CheckExitedGroup(True);
+  CheckExitedGroup(True, False);
 end;
 
 procedure TProcessTreeIsolation.TestGroupStillPresent;
 begin
-  CheckExitedGroup(False);
+  CheckExitedGroup(False, False);
+end;
+
+procedure TProcessTreeIsolation.TestForwardedExit;
+begin
+  CheckExitedGroup(False, True);
+end;
+
+procedure TProcessTreeIsolation.TestLimitAfterExit;
+var
+  P: TProcess;
+  Runner: TLWPTDuplexProcessRunner;
+  Options: TLWPTProcessRunOptions;
+  Captured, Errors: string;
+  HitLimit: Boolean;
+begin
+  P := TProcess.Create(nil);
+  try
+    P.Executable := ExpandFileName(ParamStr(0));
+    P.Parameters.Add(ReportGroupSwitch);
+    Options := Default(TLWPTProcessRunOptions);
+    Options.TimeoutMilliseconds := ReporterTimeoutMilliseconds;
+    Options.MaximumStandardOutputBytes := 1;
+    Runner := TLWPTDuplexProcessRunner.Create(P);
+    try
+      Runner.Start(Options);
+      try
+        WaitForExitedGroup(P);
+        HitLimit := False;
+        try
+          Runner.Communicate('', Options, Captured, Errors);
+        except
+          on ELWPTStandardOutputLimit do HitLimit := True;
+        end;
+        Expect<Boolean>(HitLimit).ToBe(True);
+      finally
+        if not WaitForChildExit(P, ReporterTimeoutMilliseconds) then
+          TerminateChildProcess(P);
+      end;
+    finally
+      Runner.Free;
+    end;
+  finally
+    P.Free;
+  end;
 end;
 {$ENDIF}
 
@@ -1397,6 +1466,10 @@ begin
     TestExitBeforeTermination);
   Test('termination fails when the exited group stays present',
     TestGroupStillPresent);
+  Test('forwarded termination checks the group after a signal error',
+    TestForwardedExit);
+  Test('a capture limit survives cleanup of an already exited process',
+    TestLimitAfterExit);
   {$ENDIF}
   Test('child accepts EPERM when its own call took effect',
     TestChildToleratesEPERMAfterItsCallApplied);

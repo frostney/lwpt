@@ -155,6 +155,9 @@ var
   finalizes after this one can call it to verify that shutdown joined every
   forwarder before the runtime tears down. }
 function ProcessTreeLiveForwardersForTesting: Integer;
+{$IFDEF DARWIN}
+procedure ForwardProcessTreeForTesting(ATree: TLWPTProcessTree);
+{$ENDIF}
 {$IFDEF MSWINDOWS}
 { Runs the console-control handler as Windows would for AControlType,
   without broadcasting a real event to every process on the console. }
@@ -1575,6 +1578,17 @@ begin
   end;
 end;
 
+{$IFDEF UNIX}
+function GroupProbeDetail(const AErrorCode: Integer): string;
+begin
+  Result := '';
+  {$IFDEF DARWIN}
+  if AErrorCode = ESysEPERM then
+    Result := ' (EPERM: ' + SysErrorMessage(AErrorCode) + ')';
+  {$ENDIF}
+end;
+{$ENDIF}
+
 procedure TLWPTProcessTree.WaitForForwardedTermination(
   const ADeadline, AFinalReapDeadline: QWord);
 var
@@ -1688,8 +1702,8 @@ begin
   begin
     TryTerminateDirectChild;
     raise EOSError.CreateFmt(
-      'process group %d still had members after forwarded termination',
-      [ProcessGroupID]);
+      'process group %d still had members after forwarded termination%s',
+      [ProcessGroupID, GroupProbeDetail(ErrorCode)]);
   end;
   {$ENDIF}
   {$IFDEF MSWINDOWS}
@@ -1754,8 +1768,8 @@ begin
   end;
   if ProcessGroupExists(AProcessGroupID, ErrorCode) then
     raise EOSError.CreateFmt(
-      'process group %d still had members after termination',
-      [AProcessGroupID]);
+      'process group %d still had members after termination%s',
+      [AProcessGroupID, GroupProbeDetail(ErrorCode)]);
 end;
 {$ENDIF}
 
@@ -1801,7 +1815,7 @@ begin
       {$IFDEF DARWIN}
       { A child can exit just before SIGTERM. Darwin reports EPERM until
         the process owner reaps it. CompleteTermination still verifies
-        that the entire group disappears within the original deadline. }
+        that the entire group disappears within the existing bounds. }
       if ErrorCode = ESysEPERM then Exit;
       {$ENDIF}
       TryTerminateDirectChild;
@@ -1992,6 +2006,19 @@ begin
   if FirstFailure <> '' then
     raise EOSError.Create(FirstFailure);
 end;
+
+{$IF DEFINED(DARWIN) AND DEFINED(PROCESSTREE_TESTING)}
+procedure ForwardProcessTreeForTesting(ATree: TLWPTProcessTree);
+var
+  DescendantDeadline, AcknowledgementDeadline: QWord;
+begin
+  TLWPTProcessTree.NewTerminationDeadlines(DescendantDeadline,
+    AcknowledgementDeadline);
+  ATree.BeginForwardedTermination(DescendantDeadline, AcknowledgementDeadline);
+  ATree.WaitForForwardedTermination(DescendantDeadline,
+    AcknowledgementDeadline + ProcessTreeReapTimeoutMilliseconds);
+end;
+{$ENDIF}
 
 procedure CancelWatchedProcesses;
 begin
