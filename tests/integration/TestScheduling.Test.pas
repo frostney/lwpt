@@ -25,6 +25,7 @@ uses
 
   Platform,
   TestingPascalLibrary,
+  TestingPascalLibrary.Protocol,
   Tests.LwptSubprocess,
   Tests.PayloadHandoff,
   Tests.ProcessSupport,
@@ -938,8 +939,8 @@ begin
   Args[0] := 'test';
   for ArgumentIndex := 0 to High(AArgs) do
     Args[ArgumentIndex + 1] := AArgs[ArgumentIndex];
-  if AHeartbeatMilliseconds > 0 then SetLength(Environment, 6)
-  else SetLength(Environment, 5);
+  if AHeartbeatMilliseconds > 0 then SetLength(Environment, 7)
+  else SetLength(Environment, 6);
   Environment[0] := WORKER_LEASE_TOKEN_ENV + '=';
   Environment[1] := WORKER_STATE_DIR_ENV + '='
     + FScratch + '/worker-state';
@@ -948,9 +949,13 @@ begin
     + FScratch + '/shared-cache';
   Environment[4] := CACHE_MAX_BYTES_ENV + '='
     + IntToStr(DEFAULT_CACHE_MAX_BYTES);
+  Environment[5] := PROJECT_NAME + '_TIMING_TESTS=';
   if AHeartbeatMilliseconds > 0 then
-    Environment[5] := ObservabilityHeartbeatIntervalEnvironment + '='
+  begin
+    Environment[5] := PROJECT_NAME + '_TIMING_TESTS=1';
+    Environment[6] := ObservabilityHeartbeatIntervalEnvironment + '='
       + IntToStr(AHeartbeatMilliseconds);
+  end;
   Result := RunLwpt(Args, FScratch, Environment, ATimeoutMilliseconds);
 end;
 
@@ -991,7 +996,12 @@ begin
   WriteTextFile(FScratch + '/tests/e2e/B.Selected.Test.pas',
       'program SelectedFixture;'#10
     + '{$mode delphi}{$H+}'#10
-    + 'begin end.'#10);
+    + 'uses SysUtils;'#10
+    + 'begin'#10
+    + '  if GetEnvironmentVariable(' + PascalString(TEST_INVENTORY_ENVIRONMENT)
+    + ') <> '''' then'#10
+    + '    WriteLn(' + PascalString(TEST_INVENTORY_PREFIX + '1'#9'1') + ');'#10
+    + 'end.'#10);
   RunResult := RunTestsWithHeartbeat([], TestHeartbeatIntervalMilliseconds);
   DumpRunFailure('silent heartbeat run', RunResult, 0);
   Expect<Integer>(RunResult.ExitCode).ToBe(0);
@@ -1003,6 +1013,12 @@ begin
     .ToBe(True);
   Expect<Boolean>(Pos('START tests/A.Silent.Test.pas',
     SlashNorm(RunResult.Stdout)) > 0).ToBe(True);
+  Expect<Integer>(OccurrenceCount('TIMING test worker_ms=',
+    RunResult.Stdout)).ToBe(2);
+  Expect<Integer>(OccurrenceCount(' unit_wait_ms=', RunResult.Stdout)).ToBe(2);
+  Expect<Integer>(OccurrenceCount(' compiler_ms=', RunResult.Stdout)).ToBe(2);
+  Expect<Integer>(OccurrenceCount(' execute_ms=', RunResult.Stdout)).ToBe(2);
+  Expect<Integer>(OccurrenceCount(' elapsed_ms=', RunResult.Stdout)).ToBe(2);
   Expect<Boolean>(Pos('HEARTBEAT test elapsed ', RunResult.Stdout) > 0)
     .ToBe(True);
   Expect<Boolean>(Pos('active: tests/A.Silent.Test.pas',
@@ -1014,6 +1030,24 @@ begin
   Expect<Boolean>(Pos('summary: 2 passed, 0 failed, 0 did not compile, '
     + '0 cancelled; elapsed ', RunResult.Stdout) > 0).ToBe(True);
   Expect<Boolean>(Pos(' ms', RunResult.Stdout) > 0).ToBe(True);
+
+  { A warm cache hit skips compilation and unit waits, while --inventory
+    suppresses timing lines so its JSON output stays clean. }
+  RunResult := RunTestsWithHeartbeat(['tests/e2e/B.Selected.Test.pas'],
+    TestHeartbeatIntervalMilliseconds);
+  DumpRunFailure('cached timing run', RunResult, 0);
+  Expect<Integer>(RunResult.ExitCode).ToBe(0);
+  Expect<Integer>(OccurrenceCount('TIMING test worker_ms=',
+    RunResult.Stdout)).ToBe(1);
+  Expect<Integer>(OccurrenceCount(' unit_wait_ms=0 compiler_ms=0 execute_ms=',
+    RunResult.Stdout)).ToBe(1);
+
+  RunResult := RunTestsWithHeartbeat(['--inventory',
+    'tests/e2e/B.Selected.Test.pas'], TestHeartbeatIntervalMilliseconds);
+  DumpRunFailure('inventory suppresses timings', RunResult, 0);
+  Expect<Integer>(RunResult.ExitCode).ToBe(0);
+  Expect<Integer>(OccurrenceCount('TIMING test ', RunResult.Stdout)).ToBe(0);
+  Expect<Boolean>(Pos('{"schema":"', Trim(RunResult.Stdout)) = 1).ToBe(True);
 end;
 
 procedure TTestScheduling.TestFailureReplaysAndPreservesIsolatedLog;
@@ -1029,6 +1063,7 @@ begin
     + 'begin Write(''failure-detail-41''); Halt(7) end.'#10);
   RunResult := RunTests([]);
   Expect<Integer>(RunResult.ExitCode).ToBe(1);
+  Expect<Integer>(OccurrenceCount('TIMING test ', RunResult.Stdout)).ToBe(0);
   Expect<Boolean>(Pos('FAIL tests/A.Fail.Test.pas (exit 7;',
     SlashNorm(RunResult.Stdout)) > 0)
     .ToBe(True);
@@ -1056,6 +1091,13 @@ begin
   Expect<Boolean>(LogPath <> '').ToBe(True);
   Expect<Boolean>(Pos('failure-detail-41', ReadBinaryFile(LogPath)) > 0)
     .ToBe(True);
+
+  RunResult := RunTestsWithHeartbeat([], TestHeartbeatIntervalMilliseconds);
+  Expect<Integer>(RunResult.ExitCode).ToBe(1);
+  Expect<Integer>(OccurrenceCount('TIMING test worker_ms=',
+    RunResult.Stdout)).ToBe(1);
+  Expect<Integer>(OccurrenceCount(' unit_wait_ms=0 compiler_ms=0 execute_ms=',
+    RunResult.Stdout)).ToBe(1);
 end;
 
 procedure TTestScheduling.TestVerboseSuccessLogsNeverInterleave;
@@ -1423,9 +1465,16 @@ begin
   WriteTextFile(FScratch + '/tests/A.Bad.Test.pas',
     'program BadFixture; begin this is not valid pascal end.'#10);
   WriteMarkerProgram('B.Pending.Test.pas', 'pending-ran', 0);
-  CommandResult := RunTests(['--jobs=1', '--bail=1']);
+  CommandResult := RunTestsWithHeartbeat(['--jobs=1', '--bail=1'],
+    TestHeartbeatIntervalMilliseconds);
   Expect<Integer>(CommandResult.ExitCode).ToBe(1);
   Expect<Boolean>(FileExists(FScratch + '/control/pending-ran')).ToBe(False);
+  Expect<Integer>(OccurrenceCount('TIMING test worker_ms=',
+    CommandResult.Stdout)).ToBe(1);
+  Expect<Integer>(OccurrenceCount(' execute_ms=0 elapsed_ms=',
+    CommandResult.Stdout)).ToBe(1);
+  Expect<Boolean>(Pos('tests/A.Bad.Test.pas',
+    SlashNorm(CommandResult.Stdout)) > 0).ToBe(True);
   Expect<Boolean>(Pos('A.Bad.Test.pas ... COMPILE FAILED',
     CommandResult.Stdout) > 0)
     .ToBe(True);

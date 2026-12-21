@@ -154,6 +154,11 @@ procedure DumpRunFailure(const ALabel: string; const ARun: TLwptResult;
   userland route explicitly enables network access. }
 function SkipNetworkTests: Boolean;
 
+{ Measure only the operation that can use the network. The CI timing
+  summary reads these spans from the completed program's retained log. }
+procedure RecordLiveOperation(const AStartedAt: QWord);
+function RunLiveInstall(const ADirectory: string): TLwptResult;
+
 { Did a non-zero `lwpt` result fail purely because the network / host
   was unreachable — as opposed to LWPT producing wrong output? E2E
   tests call this after their install run and SKIP (rather than FAIL)
@@ -303,6 +308,24 @@ end;
 function SkipNetworkTests: Boolean;
 begin
   Result := GetEnvironmentVariable('LWPT_ENABLE_NETWORK') <> '1';
+end;
+
+procedure RecordLiveOperation(const AStartedAt: QWord);
+begin
+  if GetEnvironmentVariable('LWPT_TIMING_TESTS') = '1' then
+    WriteLn('TIMING live_ms=', GetTickCount64 - AStartedAt);
+end;
+
+function RunLiveInstall(const ADirectory: string): TLwptResult;
+var
+  StartedAt: QWord;
+begin
+  StartedAt := GetTickCount64;
+  try
+    Result := RunLwpt(['install'], ADirectory);
+  finally
+    RecordLiveOperation(StartedAt);
+  end;
 end;
 
 function IsNetworkUnavailable(const AResult: TLwptResult): Boolean;

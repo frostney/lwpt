@@ -877,6 +877,7 @@ end;
 
 procedure TInstallScriptE2E.BeforeAll;
 var
+  StartedAt: QWord;
   InstallOut: string;
   Resolution: TLatestTagResolution;
 begin
@@ -906,7 +907,9 @@ begin
   { Resolve "latest" — the single source of truth. Only an explicit 404,
     a documented GitHub rate-limit response, or a narrowly classified
     connectivity failure skips. }
+  StartedAt := GetTickCount64;
   Resolution := ResolveLatestTag(FScratch + '/latest-release.json', []);
+  RecordLiveOperation(StartedAt);
   case LatestTagOutcome(Resolution) of
     ltoNoRelease:
       begin
@@ -949,12 +952,14 @@ begin
 
   { Pass the resolved tag explicitly so install.sh installs exactly what
     we resolved (no re-resolution race) and we know the expected version. }
+  StartedAt := GetTickCount64;
   FInstallExitCode := RunSh(
     [FRepoRoot + '/scripts/install.sh'],
     FRepoRoot,
     ['LWPT_VERSION=' + FResolvedTag, 'INSTALL_DIR=' + FBinDir],
     InstallOut,
     FInstallStderr);
+  RecordLiveOperation(StartedAt);
 
   if (FInstallExitCode <> 0) and InstallFailureIsSkippable(FInstallStderr) then
   begin
