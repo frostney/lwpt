@@ -83,8 +83,7 @@ type
 
 procedure TLWPTWatchTests.BeforeEach;
 begin
-  { The runner skips AfterEach on an assertion failure. Always retire
-    the previous watcher before opening another scratch root. }
+  { Retire any fixture left by incomplete setup or cleanup. }
   if FRoot <> '' then AfterEach;
   FRoot := CreateScratchRoot('watch');
   FProject := FRoot + '/project with spaces';
