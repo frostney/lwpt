@@ -192,9 +192,11 @@ type
     procedure RunSignalForwardingTest(const ASignal: Integer;
       const AProjectName: string);
     {$ENDIF}
-    function RunTestsWithHeartbeat(const AArgs: array of string;
+    function RunTestsWithDiagnostics(const AArgs: array of string;
       const AHeartbeatMilliseconds: Integer;
       const ATimeoutMilliseconds: QWord = 0): TLwptResult;
+    procedure CheckColdTiming(const AOutput, APath: string;
+      const ACompileFailed: Boolean);
     procedure CheckBufferedAcknowledgement(const ASucceeded: Boolean);
   protected
     procedure BeforeAll; override;
@@ -615,7 +617,7 @@ begin
   SetupTimeoutMilliseconds := QWord(ProcessStartupCeilingSeconds) * 1000
     * QWord(Length(ASelectors));
   try
-    SetupResult := RunTestsWithHeartbeat(Args, 0, SetupTimeoutMilliseconds);
+    SetupResult := RunTestsWithDiagnostics(Args, 0, SetupTimeoutMilliseconds);
     DumpRunFailure('fixture setup run', SetupResult, 0);
     if SetupResult.TimedOut then
       Fail('fixture setup exceeded its parent-owned '
@@ -924,10 +926,10 @@ end;
 
 function TTestScheduling.RunTests(const AArgs: array of string): TLwptResult;
 begin
-  Result := RunTestsWithHeartbeat(AArgs, 0);
+  Result := RunTestsWithDiagnostics(AArgs, 0);
 end;
 
-function TTestScheduling.RunTestsWithHeartbeat(
+function TTestScheduling.RunTestsWithDiagnostics(
   const AArgs: array of string;
   const AHeartbeatMilliseconds: Integer;
   const ATimeoutMilliseconds: QWord): TLwptResult;
@@ -982,6 +984,43 @@ begin
   Result := RunLwpt(Args, FScratch, Environment);
 end;
 
+procedure TTestScheduling.CheckColdTiming(const AOutput, APath: string;
+  const ACompileFailed: Boolean);
+var
+  Lines, Fields: TStringList;
+  Line: string;
+  Compiler, Execution, Total: QWord;
+  Matches: Integer;
+begin
+  Lines := TStringList.Create;
+  Fields := TStringList.Create;
+  try
+    Lines.Text := SlashNorm(AOutput);
+    Fields.StrictDelimiter := True;
+    Fields.Delimiter := ' ';
+    Matches := 0;
+    for Line in Lines do
+    begin
+      if Pos('TIMING test ', Line) <> 1 then Continue;
+      Fields.DelimitedText := Line;
+      if Fields[Fields.Count - 1] <> APath then Continue;
+      Inc(Matches);
+      Compiler := StrToQWord(Fields.Values['compiler_ms']);
+      Execution := StrToQWord(Fields.Values['execute_ms']);
+      Total := Compiler + Execution + StrToQWord(Fields.Values['worker_ms'])
+        + StrToQWord(Fields.Values['unit_wait_ms']);
+      Expect<Boolean>(Compiler > 0).ToBe(True);
+      Expect<Boolean>(Execution = 0).ToBe(ACompileFailed);
+      Expect<Boolean>(Total <= StrToQWord(Fields.Values['elapsed_ms']))
+        .ToBe(True);
+    end;
+    Expect<Integer>(Matches).ToBe(1);
+  finally
+    Fields.Free;
+    Lines.Free;
+  end;
+end;
+
 procedure TTestScheduling.TestSilentJobEmitsHeartbeatAndProgress;
 var
   RunResult: TLwptResult;
@@ -1002,7 +1041,7 @@ begin
     + ') <> '''' then'#10
     + '    WriteLn(' + PascalString(TEST_INVENTORY_PREFIX + '1'#9'1') + ');'#10
     + 'end.'#10);
-  RunResult := RunTestsWithHeartbeat([], TestHeartbeatIntervalMilliseconds);
+  RunResult := RunTestsWithDiagnostics([], TestHeartbeatIntervalMilliseconds);
   DumpRunFailure('silent heartbeat run', RunResult, 0);
   Expect<Integer>(RunResult.ExitCode).ToBe(0);
   Expect<Boolean>(Pos('test session: ', RunResult.Stdout) > 0).ToBe(True);
@@ -1015,10 +1054,7 @@ begin
     SlashNorm(RunResult.Stdout)) > 0).ToBe(True);
   Expect<Integer>(OccurrenceCount('TIMING test worker_ms=',
     RunResult.Stdout)).ToBe(2);
-  Expect<Integer>(OccurrenceCount(' unit_wait_ms=', RunResult.Stdout)).ToBe(2);
-  Expect<Integer>(OccurrenceCount(' compiler_ms=', RunResult.Stdout)).ToBe(2);
-  Expect<Integer>(OccurrenceCount(' execute_ms=', RunResult.Stdout)).ToBe(2);
-  Expect<Integer>(OccurrenceCount(' elapsed_ms=', RunResult.Stdout)).ToBe(2);
+  CheckColdTiming(RunResult.Stdout, 'tests/A.Silent.Test.pas', False);
   Expect<Boolean>(Pos('HEARTBEAT test elapsed ', RunResult.Stdout) > 0)
     .ToBe(True);
   Expect<Boolean>(Pos('active: tests/A.Silent.Test.pas',
@@ -1033,7 +1069,7 @@ begin
 
   { A warm cache hit skips compilation and unit waits, while --inventory
     suppresses timing lines so its JSON output stays clean. }
-  RunResult := RunTestsWithHeartbeat(['tests/e2e/B.Selected.Test.pas'],
+  RunResult := RunTestsWithDiagnostics(['tests/e2e/B.Selected.Test.pas'],
     TestHeartbeatIntervalMilliseconds);
   DumpRunFailure('cached timing run', RunResult, 0);
   Expect<Integer>(RunResult.ExitCode).ToBe(0);
@@ -1042,7 +1078,7 @@ begin
   Expect<Integer>(OccurrenceCount(' unit_wait_ms=0 compiler_ms=0 execute_ms=',
     RunResult.Stdout)).ToBe(1);
 
-  RunResult := RunTestsWithHeartbeat(['--inventory',
+  RunResult := RunTestsWithDiagnostics(['--inventory',
     'tests/e2e/B.Selected.Test.pas'], TestHeartbeatIntervalMilliseconds);
   DumpRunFailure('inventory suppresses timings', RunResult, 0);
   Expect<Integer>(RunResult.ExitCode).ToBe(0);
@@ -1092,7 +1128,7 @@ begin
   Expect<Boolean>(Pos('failure-detail-41', ReadBinaryFile(LogPath)) > 0)
     .ToBe(True);
 
-  RunResult := RunTestsWithHeartbeat([], TestHeartbeatIntervalMilliseconds);
+  RunResult := RunTestsWithDiagnostics([], TestHeartbeatIntervalMilliseconds);
   Expect<Integer>(RunResult.ExitCode).ToBe(1);
   Expect<Integer>(OccurrenceCount('TIMING test worker_ms=',
     RunResult.Stdout)).ToBe(1);
@@ -1465,16 +1501,13 @@ begin
   WriteTextFile(FScratch + '/tests/A.Bad.Test.pas',
     'program BadFixture; begin this is not valid pascal end.'#10);
   WriteMarkerProgram('B.Pending.Test.pas', 'pending-ran', 0);
-  CommandResult := RunTestsWithHeartbeat(['--jobs=1', '--bail=1'],
+  CommandResult := RunTestsWithDiagnostics(['--jobs=1', '--bail=1'],
     TestHeartbeatIntervalMilliseconds);
   Expect<Integer>(CommandResult.ExitCode).ToBe(1);
   Expect<Boolean>(FileExists(FScratch + '/control/pending-ran')).ToBe(False);
   Expect<Integer>(OccurrenceCount('TIMING test worker_ms=',
     CommandResult.Stdout)).ToBe(1);
-  Expect<Integer>(OccurrenceCount(' execute_ms=0 elapsed_ms=',
-    CommandResult.Stdout)).ToBe(1);
-  Expect<Boolean>(Pos('tests/A.Bad.Test.pas',
-    SlashNorm(CommandResult.Stdout)) > 0).ToBe(True);
+  CheckColdTiming(CommandResult.Stdout, 'tests/A.Bad.Test.pas', True);
   Expect<Boolean>(Pos('A.Bad.Test.pas ... COMPILE FAILED',
     CommandResult.Stdout) > 0)
     .ToBe(True);

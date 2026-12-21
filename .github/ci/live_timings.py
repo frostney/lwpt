@@ -36,6 +36,12 @@ def live_operations(report):
         samples = []
         if job.get("log"):
             path = Path(job["log"])
+            # Custom session roots produce absolute references. Never use the
+            # report to choose a directory outside the CI session tree.
+            if (path.is_absolute() and path.suffix == ".log"
+                    and path.parent.parts[-2:] == (session, "logs")):
+                yield name, samples
+                continue
             if (path.parent != directory or path.suffix != ".log"
                     or path.resolve() != cwd / path or not path.is_file()):
                 raise ValueError(f"invalid session log for {name}")

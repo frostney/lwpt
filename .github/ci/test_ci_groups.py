@@ -209,6 +209,26 @@ sys.exit(int(os.getenv("FAIL_GROUP", "0")))
         self.assertIn("e2e-timings.json", result.stderr)
         self.assertEqual(result.stdout.count("load average"), 2)
 
+    def test_unavailable_runner_load_keeps_the_group_exit_code(self):
+        uptime = self.root / "uptime"
+        uptime.write_text("#!/bin/sh\nexit 42\n", encoding="utf-8")
+        uptime.chmod(0o755)
+        for group in ("ordinary", "e2e"):
+            for code in (0, 17):
+                commands, result = self.invoke_result(
+                    group, expected=code, timed=True,
+                    extra_env={"PATH": str(self.root) + os.pathsep + os.environ["PATH"]},
+                )
+                self.assertEqual(len(commands), 1)
+                self.assertEqual(result.stdout.count("load unavailable"), 2)
+
+    def test_relocated_session_is_reported_without_reading_its_logs(self):
+        log = self.root / "elsewhere/s-1/logs/script.log"
+        log.parent.mkdir(parents=True)
+        log.write_text("TIMING live_ms=99\n", encoding="utf-8")
+        _, result = self.invoke_result("e2e", timed=True, extra_env={"LIVE_LOG": str(log)})
+        self.assertIn("TIMING live Script operations=0 elapsed_ms=unavailable", result.stdout)
+
     def test_only_live_operations_from_the_current_session_are_summarized(self):
         logs = Path(".lwpt/sessions/s-1/logs")
         (self.root / logs).mkdir(parents=True)

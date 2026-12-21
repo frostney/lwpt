@@ -311,9 +311,13 @@ begin
 end;
 
 procedure RecordLiveOperation(const AStartedAt: QWord);
+var
+  FinishedAt: QWord;
 begin
-  if GetEnvironmentVariable('LWPT_TIMING_TESTS') = '1' then
-    WriteLn('TIMING live_ms=', GetTickCount64 - AStartedAt);
+  if GetEnvironmentVariable('LWPT_TIMING_TESTS') <> '1' then Exit;
+  FinishedAt := GetTickCount64;
+  if FinishedAt >= AStartedAt then
+    WriteLn('TIMING live_ms=', FinishedAt - AStartedAt);
 end;
 
 function RunLiveInstall(const ADirectory: string): TLwptResult;

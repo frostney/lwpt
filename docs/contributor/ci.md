@@ -321,33 +321,15 @@ Cache economics: the toolchain cache key (`lwpt-fpc-cross-<fpc>-macos-arm64-<sdk
 
 #### Intel macOS test budget
 
-In [#498](https://github.com/frostney/lwpt/issues/498), the
-[first attempt](https://github.com/frostney/lwpt/actions/runs/49620653628/job/152816333507)
-and [second attempt](https://github.com/frostney/lwpt/actions/runs/49620653628/job/152832646824)
-ran commit `8b7d6af` on image `20261207.0896.2` with four workers.
+The Intel job allows for a slow runner. In [#498](https://github.com/frostney/lwpt/issues/498),
+standalone FPC was already slow before the tests started. The
+[timed-out job](https://github.com/frostney/lwpt/actions/runs/49620653628/job/152816333507)
+spent 80 seconds outside the ordinary step, from GitHub's job and step
+timestamps. Its 101 completed programs took a median 3.40 times as long
+as the same programs in a [full run](https://github.com/frostney/lwpt/actions/runs/49620653628/job/152832646824)
+on the same revision and runner image.
 
-| Phase | First attempt | Second attempt |
-| --- | ---: | ---: |
-| Install and exercise FPC | 38 s | 11 s |
-| Seven-line FPC smoke, included above | 5.8 s | 1.5 s |
-| Pretest build, included in ordinary tests | 75.89 s | 21.54 s |
-| Ordinary step | Cancelled after 1,148 s | 476 s |
-| Live-network E2E step | Never started | 117 s |
-
-The slowdown was already present in standalone FPC. All 101 programs that
-finished on both attempts took longer the first time. The median ratio of
-their durations was 3.40. The first run stopped during ordinary tests, so
-the live-network group could not have caused that timeout. Neither log
-recorded host load or separated waits from execution inside a program.
-
-The two attempts covered 123 programs (108 ordinary, 15 E2E). GitHub's
-job and step timestamps give `1,228 − 1,148 = 80` seconds outside the
-cancelled step. The first and last lines of a log cover a shorter interval.
-Applying the observed slowdown to both complete steps gives about
-`80 + 3.40 × (476 + 117) = 2,096` seconds. That left almost no room in
-the interim 35-minute limit.
-
-The suite grew to 150 programs (118 ordinary, 32 E2E). Two complete
+For 150 programs (118 ordinary, 32 E2E), two complete
 four-worker Intel jobs took
 [375 + 218 seconds](https://github.com/frostney/lwpt/actions/runs/50687558634/job/156407756785)
 and [448 + 212 seconds](https://github.com/frostney/lwpt/actions/runs/50700351561/job/156448066914)
@@ -369,8 +351,11 @@ partial comparison. Treat unfinished programs as missing.
 After the E2E step publishes its report, `TIMING live` lines separate the
 hosted package installs, release lookup and installation, and the TLS
 trust case from local test work. They measure whole operations including
-local processing. They overlap the executable times. A missing sample
-is reported as unavailable. Check the session log for a skipped operation.
+local processing. They overlap the executable times. A sample can include
+a local repair or an unsuccessful attempt that the test later skips.
+Check the test log for the outcome. The summary reports `unavailable`
+when it finds no sample or the logs live in a custom session directory.
+It reads only the current session under `.lwpt/sessions`.
 
 #### Why the full matrix on every PR?
 

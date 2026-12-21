@@ -112,7 +112,8 @@ uses
 
   LWPT.CompilerDriver.FPC,
   LWPT.DependencyGraph,
-  LWPT.TestArtifactSet;
+  LWPT.TestArtifactSet,
+  LWPT.Timing;
 
 const
   UnitSetKind = 'fpc-unit-set-v1';
@@ -626,11 +627,11 @@ begin
     if APool <> nil then
     begin
       Group := APool.Group(FContext);
-      StartedAt := GetTickCount64;
+      StartedAt := TimingMilliseconds;
       try
         if Group.Acquire(Required) then FGroup := Group;
       finally
-        FGroupWaitMilliseconds := GetTickCount64 - StartedAt;
+        FGroupWaitMilliseconds := TimingMilliseconds - StartedAt;
       end;
     end;
     try

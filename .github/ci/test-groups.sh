@@ -28,7 +28,7 @@ run_group() {
   fi
 
   # Leave load samples around both passing and failing runs.
-  uptime
+  uptime || printf '%s\n' 'load unavailable'
   local rc=0 summary_rc=0
   if [[ $group == e2e ]]; then
     rm -f build/e2e-timings.json
@@ -41,7 +41,7 @@ run_group() {
   else
     "$binary" test "$@" || rc=$?
   fi
-  uptime
+  uptime || printf '%s\n' 'load unavailable'
   if (( rc != 0 )); then return "$rc"; fi
   return "$summary_rc"
 }

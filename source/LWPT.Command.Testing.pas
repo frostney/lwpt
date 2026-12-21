@@ -80,6 +80,7 @@ uses
   LWPT.ProgressReporter,
   LWPT.TestArtifactSet,
   LWPT.TestInventory,
+  LWPT.Timing,
   LWPT.UnitCache,
   LWPT.WatchState,
   LWPT.WorkerBudget,
@@ -197,7 +198,8 @@ type
       const AProcessRunner: TLWPTDuplexProcessRunner;
       const AOptions: TLWPTProcessRunOptions): Boolean;
     procedure FinishProcess(const AIndex: Integer;
-      const AProcessRunner: TLWPTDuplexProcessRunner);
+      const AProcessRunner: TLWPTDuplexProcessRunner;
+      const APhase: TTestPhase; const AStartedAt: QWord);
     function RunProcess(const AIndex: Integer; const APhase: TTestPhase;
       const AProcess: TProcess;
       const AStandardInput: string; const ASeparateStandardError: Boolean;
@@ -885,7 +887,7 @@ begin
       if FJobs[AIndex].Status = tjsPending then
       begin
         FJobs[AIndex].Status := tjsCompiling;
-        FJobs[AIndex].StartedAt := GetTickCount64;
+        FJobs[AIndex].StartedAt := TimingMilliseconds;
         Exit(True);
       end;
     end;
@@ -911,7 +913,7 @@ function TTestScheduler.AcquireLease(const AIndex: Integer): TLWPTWorkerLease;
 var
   StartedAt: QWord;
 begin
-  StartedAt := GetTickCount64;
+  StartedAt := TimingMilliseconds;
   try
     Result := nil;
     { One ticket holds the scheduler's place for the whole wait. A finite
@@ -924,7 +926,7 @@ begin
     end;
     FBudgetSession.CancelPendingAcquire;
   finally
-    RecordTime(AIndex, tpWorker, GetTickCount64 - StartedAt);
+    RecordTime(AIndex, tpWorker, TimingMilliseconds - StartedAt);
   end;
 end;
 
@@ -950,10 +952,13 @@ begin
 end;
 
 procedure TTestScheduler.FinishProcess(const AIndex: Integer;
-  const AProcessRunner: TLWPTDuplexProcessRunner);
+  const AProcessRunner: TLWPTDuplexProcessRunner;
+  const APhase: TTestPhase; const AStartedAt: QWord);
 begin
   EnterCriticalSection(FCriticalSection);
   try
+    if FShowTimings then
+      Inc(FJobs[AIndex].Times[APhase], TimingMilliseconds - AStartedAt);
     if FJobs[AIndex].ActiveProcessRunner = AProcessRunner then
       FJobs[AIndex].ActiveProcessRunner := nil;
   finally
@@ -978,19 +983,15 @@ begin
   Options := DefaultProcessRunOptions(AOperationName);
   Options.SeparateStandardError := ASeparateStandardError;
   Options.TimeoutMilliseconds := ATimeoutMilliseconds;
-  StartedAt := GetTickCount64;
+  StartedAt := TimingMilliseconds;
   ProcessRunner := TLWPTDuplexProcessRunner.Create(AProcess);
   try
     if not StartProcess(AIndex, ProcessRunner, Options) then Exit;
-    try
-      Result := ProcessRunner.Communicate(AStandardInput, Options,
-        AStandardOutput, AStandardError);
-    finally
-      FinishProcess(AIndex, ProcessRunner);
-    end;
+    Result := ProcessRunner.Communicate(AStandardInput, Options,
+      AStandardOutput, AStandardError);
   finally
+    FinishProcess(AIndex, ProcessRunner, APhase, StartedAt);
     ProcessRunner.Free;
-    RecordTime(AIndex, APhase, GetTickCount64 - StartedAt);
   end;
 end;
 
@@ -1796,6 +1797,9 @@ begin
       end;
     for i := 0 to High(FJobs) do
       if IsTerminalTestStatus(FJobs[i].Status)
+         { Cancellation can report a worker error before the process returns.
+           Take the timing snapshot after it has recorded its final phase. }
+         and (not FShowTimings or (FJobs[i].ActiveProcessRunner = nil))
          and not FTerminalReported[i] then
       begin
         FTerminalReported[i] := True;
@@ -1889,7 +1893,7 @@ begin
   end;
   JobEvent := TLWPTJobEvent.Create(
     ObservabilityTestIdentityNamespace + AEvent.Source,
-    FSession.SessionID, JobState, GetTickCount64 - AEvent.StartedAt,
+    FSession.SessionID, JobState, TimingMilliseconds - AEvent.StartedAt,
     AEvent.ExitCode, Detail, LogReference);
   try
     FReporter.ReportJob(JobEvent, LogOutput, AEvent.ErrorMessage, FVerbose);
@@ -1921,7 +1925,7 @@ var
   HeartbeatEvent: TLWPTHeartbeatEvent;
 begin
   CaptureRunInputs;
-  InvocationStartedAt := GetTickCount64;
+  InvocationStartedAt := TimingMilliseconds;
   FReporter.StartHeartbeatClock(InvocationStartedAt, InvocationStartedAt);
   Started := 0;
   try
@@ -1957,7 +1961,7 @@ begin
       while NextProgressEvent(Event) do
         if not FInventory then PrintProgressEvent(Event);
       if AllJobsTerminal then Break;
-      NowTick := GetTickCount64;
+      NowTick := TimingMilliseconds;
       if (not FInventory) and FReporter.HeartbeatDue(NowTick) then
       begin
         HeartbeatEvent := TLWPTHeartbeatEvent.Create('test',
