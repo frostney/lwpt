@@ -33,10 +33,11 @@ type
     IsInclude: Boolean;
   end;
 
-  { At the nesting limit the formatter resolves the name without reading it.
-    Other callers analyze only the text they passed in. }
+  { The formatter uses the nesting depth and the conditional context of
+    the directive to bound local reads. Other callers scan only their text. }
   TLWPTPascalIncludeReader = function(const AFrom, AName: string;
-    const AProbeOnly: Boolean; out APath, AContents: string): Boolean of object;
+    const ADepth: Integer; const AConditional: Boolean;
+    out APath, AContents: string): Boolean of object;
 
   TLWPTPascalTokenRange = record
     StartToken: Integer;
@@ -214,10 +215,35 @@ begin
 end;
 
 function PascalIncludeName(const AOperand: string): string;
+var
+  I: Integer;
 begin
-  { FPC removes quotes before looking for a substitution. The trailing
-    percent is optional. Neither a substitution nor an empty name reads a file. }
-  Result := UnquotePascalPath(AOperand);
+  { FPC takes one token, removing quotes and doubled quote escapes
+    before testing for a substitution. The trailing percent is optional. }
+  Result := AOperand;
+  if Result = '' then Exit;
+  if Result[1] in ['''', '"'] then
+  begin
+    I := 2;
+    while I <= Length(AOperand) do
+    begin
+      if AOperand[I] = AOperand[1] then
+      begin
+        if (I = Length(AOperand)) or (AOperand[I + 1] <> AOperand[1]) then
+        begin
+          Result := UnquotePascalPath(Copy(AOperand, 1, I));
+          Break;
+        end;
+        Inc(I);
+      end;
+      Inc(I);
+    end;
+  end
+  else
+  begin
+    I := Pos(' ', Result);
+    if I <> 0 then SetLength(Result, I - 1);
+  end;
   if (Result <> '') and (Result[1] = '%') then Result := '';
 end;
 
@@ -285,18 +311,10 @@ var
     Result[TokenCount].Length := Index - StartIndex;
     Result[TokenCount].Line := StartLine;
     Result[TokenCount].Column := StartColumn;
-    if ASelection <> tsAllTokens then
-    begin
-      { Only an unconditional semicolon closes every possible uses arm.
-        Keep the whole conditional for the reader to interpret. }
-      if AKind = ptDirective then
-      begin
-        Inc(ConditionalDepth, PascalConditionalDirectiveDelta(Result[TokenCount]));
-        if ConditionalDepth < 0 then ConditionalDepth := 0;
-      end
-      else if (ConditionalDepth = 0) and (AKind = ptSymbol)
-        and (ASource[StartIndex] = ';') then InUses := False;
-    end;
+    { Only an unconditional semicolon closes every possible uses arm.
+      Keep the whole conditional for the reader to interpret. }
+    if (ASelection <> tsAllTokens) and (ConditionalDepth = 0) and (AKind = ptSymbol)
+      and (ASource[StartIndex] = ';') then InUses := False;
     Inc(TokenCount);
   end;
 
@@ -307,8 +325,6 @@ var
   end;
 
   procedure ApplyCommentDirective;
-  const
-    MaxIncludeDepth = 32;
   var
     Token: TLWPTPascalToken;
     Info: TLWPTPascalDirective;
@@ -317,20 +333,19 @@ var
     Token.Kind := ptDirective;
     Token.Text := Copy(ASource, StartIndex, Index - StartIndex);
     Info := ParsePascalDirective(Token);
+    Inc(ConditionalDepth, Info.ConditionalDelta);
+    if ConditionalDepth < 0 then ConditionalDepth := 0;
     if Info.IsInclude and Assigned(AMode.ReadInclude) then
     begin
       Argument := PascalIncludeName(Info.Operand);
       if Argument = '' then Exit;
       try
-        if not AMode.ReadInclude(ASourceName, Argument, ADepth >= MaxIncludeDepth,
+        if not AMode.ReadInclude(ASourceName, Argument, ADepth, ConditionalDepth > 0,
           Path, Contents) then Exit;
       except
         on E: ELWPTPascalAnalysisError do
           RaiseLexicalError(ASourceName, E.Message, StartLine, StartColumn);
       end;
-      if ADepth >= MaxIncludeDepth then
-        RaiseLexicalError(ASourceName, 'include nesting limit exceeded',
-          StartLine, StartColumn);
       try
         { Only lexical state crosses the include boundary. No token from a
           different file can become a rewrite location in the caller. }

@@ -173,6 +173,12 @@ begin
   end;
   Expect<Boolean>(Pos('src/nested/B.inc', Text) > 0).ToBe(True);
   Expect<Integer>(Pos('src/HelperOne.pas', Text)).ToBe(0);
+
+  Put('src/App.One.pas', 'unit App.One; interface implementation {$I NESTED/VALUE.INC extra} end.');
+  Put('src/nested/value.inc', '');
+  Text := Query(['deps', '--json', 'app']);
+  Expect<Boolean>(Pos('src/nested/value.inc', LowerCase(Text)) > 0).ToBe(True);
+  Expect<Integer>(Pos('unresolved include', Text)).ToBe(0);
 end;
 
 procedure TLWPTDependencyTests.TestLookup;

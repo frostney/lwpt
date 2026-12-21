@@ -95,8 +95,15 @@ end;
   Lexical View
   ═══════════════════════════════════════════════════════════════════════════ }
 
+const
+  MaxIncludeDepth = 32;
+
 type
   TLineIndexArray = array of Integer;
+  TIncludeFrame = record
+    Source: string;
+    Conditional: Boolean;
+  end;
 
   (* The formatter's view of one file: its lines plus the shared
      tokenizer's tokens over them. Token lines and columns index the line
@@ -109,12 +116,14 @@ type
     FLines: TStringList;
     FProjectRoot: string;
     FIncludeBytes: Int64;
+    FIncludes: array[0..MaxIncludeDepth] of TIncludeFrame;
     FTokens: TLWPTPascalTokenArray;
     FReplacements: array of string;
     FReplaced: array of Boolean;
     FSpacesBefore: array of Integer;
     function ReadInclude(const AFrom, AName: string;
-      const AProbeOnly: Boolean; out APath, AContents: string): Boolean;
+      const ADepth: Integer; const AConditional: Boolean;
+      out APath, AContents: string): Boolean;
   public
     constructor Create(const ALines: TStringList; const APath, AProjectRoot: string);
     function Count: Integer;
@@ -147,47 +156,57 @@ type
 function FindLocalInclude(const ARoot, AFrom, AName: string): string;
 var
   Directory, Name, Ext, Spelling, Candidate: string;
-
-  function Exists(const ASpelling: string): Boolean;
-  begin
-    Candidate := ResolveStoragePath(Directory, ASpelling);
-    Result := InSourceRoot(ARoot, Candidate) and LongPathFileExists(Candidate);
-  end;
-
 begin
   Result := '';
   if not IsWellFormedTreePath(AName) then Exit;
   Directory := ExtractFileDir(IncludeTrailingPathDelimiter(ARoot) + NativePath(AFrom));
-  Name := EffectiveIncludeName(AFrom, NativePath(StringReplace(AName, '\', '/', [rfReplaceAll])));
+  Name := EffectiveIncludeName(AFrom, AName);
   if Name = '' then Exit;
-  { For an absolute path FPC varies just the file name. For a relative
-    path it tries the entire operand, leaving the source directory alone. }
-  if (Name[1] = PathDelim) or (ExtractFileDrive(Name) <> '') then
-  begin
-    Directory := ExtractFileDir(Name);
-    Name := ExtractFileName(Name);
-  end;
   for Ext in IncludeExtensions do
   begin
     if (Ext <> '') and (ExtractFileExt(Name) <> '') then Break;
-    Spelling := Name + Ext;
-    if Exists(Spelling) or ((LowerCase(Spelling) <> Spelling) and Exists(LowerCase(Spelling)))
-      or ((UpperCase(Spelling) <> Spelling) and Exists(UpperCase(Spelling))) then
-      Exit(Candidate);
+    for Spelling in IncludeSpellings(Name + Ext) do
+    begin
+      Candidate := ResolveStoragePath(Directory, Spelling);
+      if InSourceRoot(ARoot, Candidate) and LongPathFileExists(Candidate) then Exit(Candidate);
+    end;
   end;
 end;
 
 function TSourceTokens.ReadInclude(const AFrom, AName: string;
-  const AProbeOnly: Boolean; out APath, AContents: string): Boolean;
+  const ADepth: Integer; const AConditional: Boolean;
+  out APath, AContents: string): Boolean;
 const
   MaxIncludeBytes = 16 * 1024 * 1024;
 var
   Local: string;
+  I: Integer;
+  Conditional: Boolean;
 begin
   Local := FindLocalInclude(FProjectRoot, AFrom, AName);
   if Local = '' then Exit(False);
-  if AProbeOnly then Exit(IsLocalSource(FProjectRoot, Local));
   APath := ProjectRelativePath(FProjectRoot, Local);
+  { A guard can stop a recursive include. Follow each file once along
+    such a cycle without guessing which branch the compiler takes.
+    Only directives within the cycle count. A later, separate include
+    must still be scanned in its own incoming mode. }
+  FIncludes[ADepth].Source := AFrom;
+  FIncludes[ADepth].Conditional := AConditional;
+  Conditional := False;
+  for I := ADepth downto 0 do
+  begin
+    Conditional := Conditional or FIncludes[I].Conditional;
+    if SameFileName(FIncludes[I].Source, APath) then
+    begin
+      if Conditional then Exit(False);
+      raise ELWPTPascalAnalysisError.Create('include cycle: ' + APath);
+    end;
+  end;
+  if ADepth = MaxIncludeDepth then
+  begin
+    if not IsLocalSource(FProjectRoot, Local) then Exit(False);
+    raise ELWPTPascalAnalysisError.Create('include nesting limit exceeded');
+  end;
   try
     case ReadLocalSource(FProjectRoot, Local, MaxIncludeBytes - FIncludeBytes, AContents) of
       lsrNotLocal: Exit(False);

@@ -92,6 +92,7 @@ type
     procedure TestIncludeBudget;
     procedure TestIncludeReadFailure;
     procedure TestNestedIncludeSwitch;
+    procedure TestGuardedIncludeCycles;
     procedure TestIncludeCycleLeavesFileUntouched;
     procedure TestDirectiveTextKeepsRoutineNameSpelling;
     procedure TestUnterminatedCommentLeavesTheFileUntouched;
@@ -1195,7 +1196,7 @@ var
   begin
     WriteTextFile(Root + '/' + AFile, '{$mode delphi}');
     Path := WriteTempPas('Spelling', SourceLines(['program Spelling;',
-      '{$I ''' + AName + '''}', '{ A literal { here. }', 'begin', 'end.']));
+      '{$I ' + AName + '}', '{ A literal { here. }', 'begin', 'end.']));
     Expect<Boolean>(CompilesWithFPC(Path)).ToBe(True);
     Expect<Boolean>(FormatFile(Path, rmCheck, SkipReason, False, nil, Root)).ToBe(False);
     Expect<string>(SkipReason).ToBe('');
@@ -1207,7 +1208,10 @@ begin
   ExpectMode('DefaultInc', 'DefaultInc.inc');
   ExpectMode('DefaultPP', 'DefaultPP.pp');
   ExpectMode('DefaultPas', 'DefaultPas.pas');
-  ExpectMode(Root + '/Absolute.inc', 'Absolute.inc');
+  ExpectMode(QuotedStr(Root + '/Absolute.inc'), 'Absolute.inc');
+  ExpectMode('Trailing.inc extra', 'Trailing.inc');
+  ExpectMode('''With space.inc'' extra', 'With space.inc');
+  ExpectMode('FOLDER/mixed.inc', 'folder/mixed.inc');
 end;
 
 procedure TFormatCommentsAndStrings.TestProjectInclude;
@@ -1258,14 +1262,15 @@ begin
   ExpectIgnored('%Macro.inc');
   ExpectIgnored('''%Macro.inc''');
   ExpectIgnored('"%Macro.inc"');
-  {$IFDEF UNIX}
   WriteTextFile(Root + '/Target.inc', '{$mode delphi}');
-  Expect<Integer>(FpSymlink(PChar('Target.inc'), PChar(Root + '/Linked.inc'))).ToBe(0);
-  ExpectIgnored('Linked.inc');
-  Expect<Integer>(FpLink(PChar(Root + '/Target.inc'), PChar(Root + '/Hard.inc'))).ToBe(0);
+  MakeHardLink(Root + '/Target.inc', Root + '/Hard.inc');
   ExpectIgnored('Hard.inc');
+  {$IFDEF UNIX}
+  WriteTextFile(Root + '/Original.inc', '{$mode delphi}');
+  Expect<Integer>(FpSymlink(PChar('Original.inc'), PChar(Root + '/Linked.inc'))).ToBe(0);
+  ExpectIgnored('Linked.inc');
   {$ELSE}
-  WriteLn('[skip] the symbolic and hard link fixtures use Unix link calls');
+  WriteLn('[skip] the symbolic link fixture uses a Unix link call');
   {$ENDIF}
 end;
 
@@ -1294,20 +1299,14 @@ end;
 procedure TFormatCommentsAndStrings.TestIncludeBudget;
 var
   Root, Content, Path, SkipReason: string;
-  Stream: TLWPTProtectedFileStream;
 begin
   Root := ExpandFileName(FixtureDirectory);
   Content := SourceLines(['program TooLarge;', '{$I options/Header.inc}',
     'begin', '  WriteLn(1) ;', 'end.']);
   Path := WriteTempPas('TooLarge', Content);
   WriteTextFile(Root + '/options/Header.inc', '// header'#10'{$I Large.inc}');
-  Stream := OpenProtectedFileStream(Root + '/options/Large.inc', fmCreate);
-  try
-    { The header has already used part of this pass's allowance. }
-    Stream.Size := 16 * 1024 * 1024;
-  finally
-    Stream.Free;
-  end;
+  { The header has already used part of this pass's allowance. }
+  CreateSparseFile(Root + '/options/Large.inc', 16 * 1024 * 1024);
   Expect<Boolean>(FormatFile(Path, rmFormat, SkipReason, False, nil, Root)).ToBe(False);
   Expect<Boolean>(Contains(SkipReason, 'TooLarge.pas(2,1):')).ToBe(True);
   Expect<Boolean>(Contains(SkipReason, 'options/Header.inc(2,1): include size limit exceeded: Large.inc')).ToBe(True);
@@ -1385,6 +1384,40 @@ begin
   Expect<string>(ReadFile(FixtureDirectory + '/config/Options.inc')).ToBe(Header);
 end;
 
+procedure TFormatCommentsAndStrings.TestGuardedIncludeCycles;
+var
+  Root: string;
+
+  procedure ExpectScanned(const AName: string);
+  var
+    Path, SkipReason: string;
+  begin
+    Path := Root + '/' + AName;
+    Expect<Boolean>(FormatFile(Path, rmCheck, SkipReason, False, nil, Root)).ToBe(False);
+    Expect<string>(SkipReason).ToBe('');
+  end;
+
+  procedure ExpectProgram(const AHeader: string);
+  begin
+    WriteTextFile(Root + '/Guarded.pas', SourceLines(['program Guarded;',
+      '{$I ' + AHeader + '}', '{ A literal { here. }', 'begin', 'end.']));
+    Expect<Boolean>(CompilesWithFPC(Root + '/Guarded.pas')).ToBe(True);
+    ExpectScanned('Guarded.pas');
+    ExpectScanned(AHeader);
+  end;
+
+begin
+  Root := ExpandFileName(ScratchRoot + '/guarded');
+  WriteTextFile(Root + '/Self.inc', SourceLines(['{$ifndef SELF_INC}', '{$define SELF_INC}',
+    '{$mode delphi}', '{$I Self.inc}', '{$endif}']));
+  ExpectProgram('Self.inc');
+  WriteTextFile(Root + '/First.inc', '{$I Second.inc}');
+  WriteTextFile(Root + '/Second.inc', SourceLines(['{$ifndef SECOND_INC}', '{$define SECOND_INC}',
+    '{$mode delphi}', '{$I First.inc}', '{$endif}']));
+  ExpectProgram('First.inc');
+  ExpectScanned('Second.inc');
+end;
+
 procedure TFormatCommentsAndStrings.TestIncludeCycleLeavesFileUntouched;
 var
   Path, Content, SkipReason: string;
@@ -1395,7 +1428,7 @@ begin
   WriteTextFile(FixtureDirectory + '/Loop.inc', '{$I Loop.inc}'#10);
   Expect<Boolean>(FormatFile(Path, rmFormat, SkipReason)).ToBe(False);
   Expect<Boolean>(Contains(SkipReason, 'IncludeCycle.pas(2,1):')).ToBe(True);
-  Expect<Boolean>(Contains(SkipReason, 'Loop.inc(1,1): include nesting limit exceeded')).ToBe(True);
+  Expect<Boolean>(Contains(SkipReason, 'Loop.inc(1,1): include cycle: Loop.inc')).ToBe(True);
   Expect<string>(ReadFile(Path)).ToBe(Content);
 end;
 
@@ -1666,7 +1699,9 @@ begin
     TestIncludeReadFailure);
   Test('nested includes inherit and return the comment mode across both passes',
     TestNestedIncludeSwitch);
-  Test('an include cycle cannot cause a partial rewrite',
+  Test('guarded self and mutual includes preserve the comment mode',
+    TestGuardedIncludeCycles);
+  Test('an unguarded include cycle cannot cause a partial rewrite',
     TestIncludeCycleLeavesFileUntouched);
   Test('directive text keeps a routine name''s spelling',
     TestDirectiveTextKeepsRoutineNameSpelling);

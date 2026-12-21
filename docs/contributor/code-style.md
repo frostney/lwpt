@@ -151,7 +151,8 @@ uses the name of the source or include that contains the directive, so
 `{$I *.inc}` in `App.pas` looks for `App.inc`. If the name has no
 extension, the formatter tries the literal name before adding `.inc`,
 `.pp` and `.pas` in that order. A substitution such as `{$I '%FILE%'}`
-reads no file.
+reads no file. Quote a file name with spaces. FPC and the formatter take
+only the first operand.
 
 Reading an include for its mode leaves it outside the set of files to edit
 unless the manifest selects it separately.
@@ -159,9 +160,12 @@ unless the manifest selects it separately.
 This is a lexical scan. The formatter reads regular, unlinked project
 files and does not search compiler paths or apply command-line modes.
 Missing includes and links leave the current mode in effect. Directives
-count even in conditional branches the build skips. If a local include
-cannot be read or scanned, the formatter leaves the source untouched and
-`--check` exits non-zero. Each scan allows up to 32 levels of nesting and
+count even in conditional branches the build skips. When a chain of
+includes leads back to a file on that chain, the formatter skips the
+repeat if any step in the cycle is conditional. An unconditional cycle
+stops the scan. If a local include cannot be read or scanned, the
+formatter leaves the source untouched and `--check` exits non-zero.
+Each scan allows up to 32 levels of nesting and
 16 MiB of included text in total. A second scan after sorting a `uses`
 clause has its own allowance.
 
