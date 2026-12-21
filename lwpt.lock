@@ -18,7 +18,7 @@ resolvedCommit = ""
 sourceIdentity = "local|packages/httpclient/"
 constraintFingerprint = "sha256:5a56a5d7afa211636d2b842b66c70e40640d0427ecd50f2a338a920ee46a9028"
 resolvedURL = ""
-computedHash = "sha256-tree2:7a822dc06929b805de9e5c6030f074c7483e5812287d1aaa4a01549083e4f934"
+computedHash = "sha256-tree2:8eeb52bef120b42a4857f61992472874f853aa7a5a4a972b36ef660a7be7c43d"
 archiveHash = ""
 
 [package.semver]
@@ -38,7 +38,7 @@ resolvedCommit = ""
 sourceIdentity = "local|packages/testing/"
 constraintFingerprint = "sha256:2adf1524a6a74e1de84d2c4edccf481f22d762189476c6063cfc6da5341959e9"
 resolvedURL = ""
-computedHash = "sha256-tree2:0f93470d00252e58b9c52cc0a311ebf0915713d1a1c5ef7b6cde85a39bd0f4b9"
+computedHash = "sha256-tree2:ae1fbe81f6fe8158278d67553cb6d7aa26c9e78648be08b4609b8ad162f82b58"
 archiveHash = ""
 
 [package.toml]

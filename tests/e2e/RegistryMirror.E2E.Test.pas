@@ -27,6 +27,7 @@ type
     FScratch, FMirrorRoot, FMirrorURL: string;
     FOrigin: TRegistryOriginFixture;
     FMirrorServer: TProcess;
+    procedure ReleaseOriginAndScratch;
     function InitMirror(const AKeyID, APublicKey: string; const AUpstream: string = ''): TLwptResult;
     function Sync: TLwptResult;
     procedure RequireSuccess(const ALabel: string; const ARun: TLwptResult);
@@ -109,17 +110,33 @@ var
   Port: Word;
 begin
   FScratch := CreateScratchRoot('registry-mirror-e2e');
-  FOrigin := TRegistryOriginFixture.Create(FScratch + '/origin');
-  FMirrorRoot := FScratch + '/mirror';
-  Port := FindAvailableRegistryTestPort;
-  FMirrorURL := 'http://localhost:' + IntToStr(Port) + '/mirror';
+  try
+    FOrigin := TRegistryOriginFixture.Create(FScratch + '/origin');
+    FMirrorRoot := FScratch + '/mirror';
+    Port := FindAvailableRegistryTestPort;
+    FMirrorURL := 'http://localhost:' + IntToStr(Port) + '/mirror';
+  except
+    ReleaseOriginAndScratch;
+    raise;
+  end;
+end;
+
+procedure TRegistryMirrorE2E.ReleaseOriginAndScratch;
+begin
+  try
+    FreeAndNil(FOrigin);
+  finally
+    RecursiveDelete(FScratch);
+  end;
 end;
 
 procedure TRegistryMirrorE2E.AfterEach;
 begin
-  StopRegistryCLI(FMirrorServer);
-  FreeAndNil(FOrigin);
-  RecursiveDelete(FScratch);
+  try
+    StopRegistryCLI(FMirrorServer);
+  finally
+    ReleaseOriginAndScratch;
+  end;
 end;
 
 procedure TRegistryMirrorE2E.RequireSuccess(const ALabel: string; const ARun: TLwptResult);
