@@ -22,7 +22,8 @@ consumer owns only its thin caller and generated project inventory.
   it needs: the refresh job gets `contents: read`; the publish job gets the
   artifact read and repository write capabilities (`actions: read`,
   `contents: write`, `pull-requests: write`); the report job gets
-  `issues: write` for the blocked-refresh issue.
+  `issues: write` for the blocked-refresh issue and `pull-requests: read`
+  to check for a previous draft when there is nothing to publish.
 - Pass a GitHub App's ID as `app-id` and its private key as the
   `app-private-key` secret, so the publish job pushes and opens the pull
   request as the App and its `pull_request` runs start at once. Install the
@@ -195,8 +196,15 @@ already select it.
 - Existing branch ownership failure: preserve the foreign changes and select a
   dedicated automation branch. Never force-push or delete work to satisfy the
   updater.
-- No-change run: confirm the refresh job passed. The absent publish job is the
-  expected terminal state.
+- A conflicting or indeterminate draft after a push: compare the head in the
+  job summary with the pull request's current head and check its base. Rerun
+  the refresh from the default branch. A generated branch can incorporate a
+  newer base without rewriting history. Preserve any manual commits separately
+  before retrying.
+- No-change run: publication is skipped. Check the report job too. If the
+  default branch already has the current skills and an older draft remains
+  open, inspect its changes and preserve any work that still matters before
+  closing it. Rerun to confirm the blocked-refresh issue closes.
 - `AGENTS.md` block failure: a corrupt or repeated marker, or an installed
   skill with an invalid `agents-role` or `agents-text`, stops the run. Fix the
   marker or the declaration; never hand-edit text between the markers.
