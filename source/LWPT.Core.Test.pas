@@ -77,14 +77,12 @@ type
     procedure BeforeAll; override;
   public
     procedure SetupTests; override;
-    procedure TestPinnedNestedTreeDigest;
     procedure TestCanonicalPathReplacesSourceDelimiter;
     procedure TestNormalizeConvertsCrlfToLf;
     procedure TestNormalizePreservesLoneCr;
     procedure TestNormalizeLeavesBinaryVerbatim;
     procedure TestNormalizeEmptyInput;
     procedure TestCrlfTreeHashesEqualLf;
-    procedure TestFoldOrderIsAsciiCaseInsensitive;
   end;
 
   { The framed sha256-tree2 digest of ADR-0052: every vector of its section
@@ -94,7 +92,7 @@ type
     FScratch: string;
     procedure ResetScratch;
     procedure Put(const ARelative: string; const AContent: string);
-    procedure ExpectDigests(const ALegacy, ATree2: string);
+    procedure ExpectDigest(const ATree2: string);
     procedure ExpectDigestFailure(const AContains: string);
   protected
     procedure AfterAll; override;
@@ -121,7 +119,7 @@ type
     procedure TestMissingDirectoryFails;
     procedure TestIsTreeDigest;
     procedure TestRetentionRecordsTree2Snapshot;
-    procedure TestLegacySidecarIsRecovered;
+    procedure TestUnsupportedSidecarIsRefused;
   end;
 
   TLoadManifestHappy = class(TTestSuite)
@@ -151,7 +149,7 @@ type
     procedure TestTestFlagsMustBeStringArrayAndAreRootOnly;
     procedure TestUndeclaredCompilerProfilesAreRejected;
     procedure TestArrayCannotBecomeTablePath;
-    procedure TestLegacyRunnableFieldsAreRejected;
+    procedure TestUnsupportedRunnableFieldsAreRejected;
   end;
 
   TLoadManifestExtensions = class(TTestSuite)
@@ -174,12 +172,11 @@ type
     procedure TestMissingLockfileRaisesELockfileError;
     procedure TestCorruptTOMLRaisesELockfileError;
     procedure TestMissingSchemaVersionRaisesELockfileError;
-    procedure TestSchemaV1RaisesWithMigrationHint;
-    procedure TestSchemaV3RaisesWithRepairHint;
-    procedure TestSchemaV3LoadsOnlyForTheUpgrade;
+    procedure TestUnsupportedSchemaIsRejected;
     procedure TestNewerSchemaNamesTheReader;
     procedure TestLegacyDigestInV4Fails;
     procedure TestRegistryTablesShareTheGate;
+    procedure TestMalformedTablesAreNotEmpty;
     procedure TestEmptyPackageTableReturnsEmptyArray;
     procedure TestPackageEntriesRoundTripFields;
   end;
@@ -958,23 +955,6 @@ begin
   WipeDir(FScratch);
 end;
 
-procedure THashTreePaths.TestPinnedNestedTreeDigest;
-const
-  EXPECTED = 'sha256:5c970f737e82874a0c3c6bde83813385951ef2a78125d709ac4b46f5812ba4d4';
-begin
-  ResetScratch;
-  WriteFixtureBytes(FScratch + PathDelim + 'alpha.txt',
-    StringAsBytes('alpha'));
-  WriteFixtureBytes(FScratch + PathDelim + 'nested' + PathDelim + 'beta.bin',
-    StringAsBytes('beta'));
-  WriteFixtureBytes(FScratch + PathDelim + 'nested' + PathDelim + 'deeper'
-    + PathDelim + 'gamma.txt', StringAsBytes('gamma'));
-
-  { The legacy v3 digest stays pinned: rollback recovery still validates
-    sidecars that a pre-v4 binary wrote with it. }
-  Expect<string>(LegacyHashTree(FScratch)).ToBe(EXPECTED);
-end;
-
 procedure THashTreePaths.TestCanonicalPathReplacesSourceDelimiter;
 begin
   Expect<string>(CanonicalTreeHashPath('nested\file.txt', '\'))
@@ -1034,35 +1014,8 @@ begin
   Expect<string>(CrlfDigest).ToBe(LfDigest);
 end;
 
-procedure THashTreePaths.TestFoldOrderIsAsciiCaseInsensitive;
-const
-  { Independently computed (SHA-256 over path + #10 + bytes, folded in
-    ASCII case-insensitive path order): the exact order every existing
-    lockfile was written with. Windows word-sort ranks 'leaf.cnf' BEFORE
-    'leaf-ca-true.cnf' (hyphens are primary-ignorable) and would yield
-    c7e20c2d... instead — the real-world "tree hash mismatch" this
-    comparator pin fixes. }
-  EXPECTED = 'sha256:77386de0b4e46c60b337ea3255b2f68ddb48a46a1a216a828dce604a2f84ad85';
-begin
-  ResetScratch;
-  WriteFixtureBytes(FScratch + PathDelim + 'leaf-ca-true.cnf',
-    StringAsBytes('ca=true'#10));
-  WriteFixtureBytes(FScratch + PathDelim + 'leaf.cnf',
-    StringAsBytes('leaf'#10));
-  WriteFixtureBytes(FScratch + PathDelim + 'README.md',
-    StringAsBytes('# fixture'#10));
-  WriteFixtureBytes(FScratch + PathDelim + 'sub' + PathDelim + 'a-b.pas',
-    StringAsBytes('unit ab;'#10));
-  WriteFixtureBytes(FScratch + PathDelim + 'sub' + PathDelim + 'ab.pas',
-    StringAsBytes('unit ab2;'#10));
-
-  Expect<string>(LegacyHashTree(FScratch)).ToBe(EXPECTED);
-end;
-
 procedure THashTreePaths.SetupTests;
 begin
-  Test('nested tree digest matches the pinned hash layout',
-    TestPinnedNestedTreeDigest);
   Test('canonical path replaces the supplied source delimiter',
     TestCanonicalPathReplacesSourceDelimiter);
   Test('normalize folds CRLF content to its LF form',
@@ -1075,8 +1028,6 @@ begin
     TestNormalizeEmptyInput);
   Test('CRLF tree hashes equal its LF twin',
     TestCrlfTreeHashesEqualLf);
-  Test('fold order is ASCII case-insensitive on every platform',
-    TestFoldOrderIsAsciiCaseInsensitive);
 end;
 
 function ReadFixtureText(const APath: string): RawByteString;
@@ -1261,18 +1212,15 @@ begin
     PathDelim, [rfReplaceAll]), StringAsBytes(AContent));
 end;
 
-procedure TTreeDigestV2.ExpectDigests(const ALegacy, ATree2: string);
+procedure TTreeDigestV2.ExpectDigest(const ATree2: string);
 begin
-  if ALegacy <> '' then
-    Expect<string>(LegacyHashTree(FScratch)).ToBe('sha256:' + ALegacy);
   Expect<string>(HashTree(FScratch)).ToBe(TREE_DIGEST_PREFIX + ATree2);
 end;
 
 procedure TTreeDigestV2.TestEmptyDirectoryVector;
 begin
   ResetScratch;
-  ExpectDigests(
-    'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+  ExpectDigest(
     '27822f587b72b705a08f0c9865fe020a44bbd681b87df7462f2cc46af0e33ab7');
 end;
 
@@ -1282,8 +1230,7 @@ begin
   Put('alpha.txt', 'alpha');
   Put('nested/beta.bin', 'beta');
   Put('nested/deeper/gamma.txt', 'gamma');
-  ExpectDigests(
-    '5c970f737e82874a0c3c6bde83813385951ef2a78125d709ac4b46f5812ba4d4',
+  ExpectDigest(
     '24a5a83e163c4c78a47b5c93c5f7061ed40cff21bf794d2237e88d40114947ae');
 end;
 
@@ -1295,8 +1242,7 @@ begin
   Put('README.md', '# fixture'#10);
   Put('sub/a-b.pas', 'unit ab;'#10);
   Put('sub/ab.pas', 'unit ab2;'#10);
-  ExpectDigests(
-    '77386de0b4e46c60b337ea3255b2f68ddb48a46a1a216a828dce604a2f84ad85',
+  ExpectDigest(
     'c832919ae78620edac02c29d991b78b2895023c181110c3095d4b1759ed666b1');
 end;
 
@@ -1306,26 +1252,21 @@ const
   JSON_UNIT_TAIL = '{ 1.3.0 }'#10'interface'#10'implementation'#10'end.'#10;
 
 procedure TTreeDigestV2.TestIssue352Vectors;
-var LegacyOriginal, Tree2Original: string;
+var Tree2Original: string;
 begin
-  { The #352 layout substitution: equal legacy digests, different tree2
-    digests. }
+  { #352 moved bytes from a unit to a filename. }
   ResetScratch;
   Put('lwpt.toml', JSON_MANIFEST);
   Put('source/json.pas', 'unit json;'#10 + JSON_UNIT_TAIL);
-  ExpectDigests(
-    '68f88ceb5c7c6ff44ff90c66861ad33fba687776194988f2aee59078b8c4508f',
+  ExpectDigest(
     '10e083e1804357e2376467dedbb598b3059e7a69bd18f125498e5e92efca1c1a');
-  LegacyOriginal := LegacyHashTree(FScratch);
   Tree2Original := HashTree(FScratch);
   ResetScratch;
   Put('lwpt.toml', JSON_MANIFEST);
   Put('source/json.pas', '');
   Put('unit json;', JSON_UNIT_TAIL);
-  ExpectDigests(
-    '68f88ceb5c7c6ff44ff90c66861ad33fba687776194988f2aee59078b8c4508f',
+  ExpectDigest(
     '67817df420cfac5318569f13b72d82082cc28f3e889aacaf392e37bfaf14943d');
-  Expect<string>(LegacyHashTree(FScratch)).ToBe(LegacyOriginal);
   Expect<Boolean>(HashTree(FScratch) <> Tree2Original).ToBe(True);
 end;
 
@@ -1333,55 +1274,37 @@ procedure TTreeDigestV2.TestContentVectors;
 begin
   ResetScratch;
   Put('unit.pas', 'unit A;'#13#10'begin'#13#10'end.'#13#10);
-  ExpectDigests(
-    '2bb80f3322fc70ef3ab7bda3fc07e71bbbbc153c0618e655bf4139af6bedbb05',
+  ExpectDigest(
     '7c177c9e38d6e6f87d4fcbc81e5af3e89d41ab13806c2ecc13cedcd74681bd8c');
   ResetScratch;
   Put('unit.pas', 'unit A;'#10'begin'#10'end.'#10);
-  ExpectDigests(
-    '2bb80f3322fc70ef3ab7bda3fc07e71bbbbc153c0618e655bf4139af6bedbb05',
+  ExpectDigest(
     '7c177c9e38d6e6f87d4fcbc81e5af3e89d41ab13806c2ecc13cedcd74681bd8c');
   ResetScratch;
   Put('blob.bin', 'a'#13#10#0'b'#13#10);
-  ExpectDigests(
-    '69934cb6a9d50a2d61ebb273ddbbcd6f8f29806a652a57e8e6bef1305d2d2782',
+  ExpectDigest(
     'cf31319e6c1d6b3e75f2fbece1f5f6d4d97f9105a455a7ca4511a123808c3836');
   ResetScratch;
   Put('blob.bin', 'a'#10#0'b'#10);
-  ExpectDigests(
-    '4c3f6771f755d55099b1a72e54e0665187931cfb0ce5d2852d8d37569d1e12d6',
+  ExpectDigest(
     'e51425a5ce78cb9d69d51f068373e691b794c9b31c8b65ec522c5761a6650d7e');
   ResetScratch;
   Put('cr.txt', 'a'#13'b'#13);
-  ExpectDigests(
-    '62f79a9f6fe3a6805be13d8d9a6040422b06f6bf9c39e172693c0d52f4831f8c',
+  ExpectDigest(
     '6767b67a1459191651578f01c861b4e6b7681825da5449dbdb7087c74bb1b5eb');
   ResetScratch;
   Put('empty.pas', '');
-  ExpectDigests(
-    '7de1b0d19b3467c2191240d86d4479c6635e73c0c30cb99f005e3213c45a17bb',
+  ExpectDigest(
     '86d302c47f0b9d1c94fd0385467be28c3d31fef8f03df93345c0203295b9df32');
 end;
 
 procedure TTreeDigestV2.TestNonAsciiVectors;
-const
-  { The legacy digest read names through the ANSI code page on Windows, so
-    it is pinned for these names on POSIX only. }
-  {$IFDEF MSWINDOWS}
-  LEGACY_SUSS = '';
-  LEGACY_SUPPLEMENTARY = '';
-  {$ELSE}
-  LEGACY_SUSS =
-    '2ac8aeee577349918473caaebe1f3cd79a1cd83c749c1c2a0c80969a206b9616';
-  LEGACY_SUPPLEMENTARY =
-    'd4beb95e5f9d918a1a7beddc50331157c88d431063f5e3d3483520594ffa10bb';
-  {$ENDIF}
 begin
   ResetScratch;
   try
     WriteNamedFixture(FScratch, Utf16([Ord('s'), $00FC, $00DF, Ord('.'),
       Ord('p'), Ord('a'), Ord('s')]), StringAsBytes('unit s;'#10));
-    ExpectDigests(LEGACY_SUSS,
+    ExpectDigest(
       '8398b468076302b8f9cf0a930f6e7d129f7201c6896bafabe2674385c7a25069');
   finally
     RemoveNamedFixtures(FScratch);
@@ -1392,7 +1315,7 @@ begin
   try
     WriteNamedFixture(FScratch, Utf16([$D835, $DD18, Ord('.'), Ord('p'),
       Ord('a'), Ord('s')]), StringAsBytes('unit u;'#10));
-    ExpectDigests(LEGACY_SUPPLEMENTARY,
+    ExpectDigest(
       '07c9aecdbc478349c8f2c275ff6e01717a166118cd2e2e8f1089b9be5486fe8a');
   finally
     RemoveNamedFixtures(FScratch);
@@ -1406,14 +1329,12 @@ begin
   ResetScratch;
   Put('a.pas', 'unit a;'#10);
   Put('A.pas', 'unit A;'#10);
-  ExpectDigests(
-    'c179b461d81015e4bfdcaa89a916b3b84f473b00f4466ee5412f8cda08b39d37',
+  ExpectDigest(
     'ce003a228b9696df3a9f38e525a88fc8e295feb855f7850e9ac49a6615c4256a');
   ResetScratch;
   Put('A.pas', 'unit A;'#10);
   Put('a.pas', 'unit a;'#10);
-  ExpectDigests(
-    'c179b461d81015e4bfdcaa89a916b3b84f473b00f4466ee5412f8cda08b39d37',
+  ExpectDigest(
     'ce003a228b9696df3a9f38e525a88fc8e295feb855f7850e9ac49a6615c4256a');
 end;
 
@@ -1792,38 +1713,31 @@ begin
   AtomicDiscardRetainedPath(Backup);
 end;
 
-procedure TTreeDigestV2.TestLegacySidecarIsRecovered;
+procedure TTreeDigestV2.TestUnsupportedSidecarIsRefused;
 var Live, Backup: string; Meta: TStringList;
 begin
-  { A rollback file that a pre-v4 binary wrote records the legacy digest;
-    recovery still validates and restores it. }
   ResetScratch;
   Live := FScratch + PathDelim + 'module';
   Backup := FScratch + PathDelim + 'rollback-module';
-  WriteFixtureBytes(Backup + PathDelim + 'a.pas', StringAsBytes('unit a;'#10));
+  { The previous writer's pinned digest below matches exactly this tree. }
+  WriteFixtureBytes(Backup + PathDelim + 'alpha.txt', StringAsBytes('alpha'));
+  WriteFixtureBytes(Backup + PathDelim + 'nested' + PathDelim + 'beta.bin',
+    StringAsBytes('beta'));
+  WriteFixtureBytes(Backup + PathDelim + 'nested' + PathDelim + 'deeper'
+    + PathDelim + 'gamma.txt', StringAsBytes('gamma'));
   WriteFixtureBytes(Live + PathDelim + 'a.pas', StringAsBytes('changed'#10));
   Meta := TStringList.Create;
   try
     Meta.Add(Live);
-    Meta.Add('tree:' + LegacyHashTree(Backup));
-    Meta.SaveToFile(Backup + '.rollback');
-  finally
-    Meta.Free;
-  end;
-  Expect<Boolean>(AtomicRestorePath(Backup, Live)).ToBe(True);
-  Expect<string>(BytesToHex(ReadFixtureText(Live + PathDelim + 'a.pas')))
-    .ToBe(BytesToHex('unit a;'#10));
-  { A legacy sidecar that does not match its copy is refused. }
-  WriteFixtureBytes(Backup + PathDelim + 'a.pas', StringAsBytes('unit b;'#10));
-  Meta := TStringList.Create;
-  try
-    Meta.Add(Live);
-    Meta.Add('tree:sha256:' + StringOfChar('0', 64));
+    Meta.Add('tree:sha256:5c970f737e82874a0c3c6bde83813385951ef2a78125d709ac4b46f5812ba4d4');
     Meta.SaveToFile(Backup + '.rollback');
   finally
     Meta.Free;
   end;
   Expect<Boolean>(AtomicRestorePath(Backup, Live)).ToBe(False);
+  Expect<string>(BytesToHex(ReadFixtureText(Live + PathDelim + 'a.pas')))
+    .ToBe(BytesToHex('changed'#10));
+  Expect<Boolean>(FileExists(Backup + '.rollback')).ToBe(True);
 end;
 
 procedure TTreeDigestV2.SetupTests;
@@ -1831,7 +1745,7 @@ begin
   Test('ADR-0052 vector: empty directory', TestEmptyDirectoryVector);
   Test('ADR-0052 vector: nested tree', TestNestedVector);
   Test('ADR-0052 vector: fold order', TestFoldOrderVector);
-  Test('ADR-0052 vector: the #352 substitution changes only tree2',
+  Test('ADR-0052 vector: the #352 substitution changes the tree digest',
     TestIssue352Vectors);
   Test('ADR-0052 vectors: CRLF, LF, binary, lone CR, and empty content',
     TestContentVectors);
@@ -1886,8 +1800,8 @@ begin
   Test('IsTreeDigest accepts only the canonical tree2 form', TestIsTreeDigest);
   Test('rollback retention records a tree2 snapshot',
     TestRetentionRecordsTree2Snapshot);
-  Test('a legacy tree sidecar from a pre-v4 binary is still recovered',
-    TestLegacySidecarIsRecovered);
+  Test('a rollback with an unsupported tree digest leaves the module alone',
+    TestUnsupportedSidecarIsRefused);
 end;
 
 { ── TLoadManifestHappy ────────────────────────────────────────────── }
@@ -2133,11 +2047,9 @@ const
     '[dependencies]'#10 +
     'horse = { version = "^1.0.0", source = "http" }'#10;
 begin
-  { "http" as a source literal is the earlier kind selector;
-    rejected with a migration hint pointing at ADR-0009. }
   ExpectManifestLoadError(
     WriteManifest('http-source', INPUT),
-    'earlier kind selector',
+    'cannot parse dependency source',
     Self);
 end;
 
@@ -2440,7 +2352,7 @@ begin
   end;
 end;
 
-procedure TLoadManifestValidation.TestLegacyRunnableFieldsAreRejected;
+procedure TLoadManifestValidation.TestUnsupportedRunnableFieldsAreRejected;
 const
   LEGACY_HOOK =
     '[package]'#10 + 'name = "legacy-hook"'#10 + 'version = "1.0.0"'#10 +
@@ -2454,16 +2366,16 @@ const
     'executable = "fpc"'#10;
 begin
   ExpectManifestLoadError(WriteManifest('legacy-hook', LEGACY_HOOK),
-    'use "command" and explicit "args"', Self);
+    'unknown field "script"', Self);
   ExpectManifestLoadError(WriteManifest('legacy-run', LEGACY_RUN),
-    'use "command" and explicit "args"', Self);
+    'unknown field "script"', Self);
   ExpectManifestLoadError(WriteManifest('legacy-compiler', LEGACY_COMPILER),
-    'use command and args', Self);
+    'unsupported field "executable"', Self);
 end;
 
 procedure TLoadManifestValidation.SetupTests;
 begin
-  Test('bare-string dep shorthand rejected (ADR-0004 migration)',
+  Test('a version range alone is not a dependency source',
     TestBareStringDepShorthandRejected);
   Test('dep without "source" key rejected', TestDepWithoutSourceRejected);
   Test('dep with source = "http" rejected (ADR-0004)',
@@ -2482,8 +2394,8 @@ begin
     TestUndeclaredCompilerProfilesAreRejected);
   Test('value arrays cannot become table paths',
     TestArrayCannotBecomeTablePath);
-  Test('legacy runnable fields hard-error with migration guidance',
-    TestLegacyRunnableFieldsAreRejected);
+  Test('unsupported runnable fields are refused',
+    TestUnsupportedRunnableFieldsAreRejected);
 end;
 
 { ── TLoadManifestExtensions ───────────────────────────────────────── }
@@ -2745,107 +2657,88 @@ begin
     WriteLockfileContent('no-schema',
       '[package.foo]'#10 +
       'version = "1.0.0"'#10),
-    'no schema version', Self);
+    'no integer schema version', Self);
 end;
 
-procedure TLockfileLoading.TestSchemaV1RaisesWithMigrationHint;
+procedure TLockfileLoading.TestUnsupportedSchemaIsRejected;
+var
+  Version: Integer;
+  Path: string;
 begin
-  ExpectLockfileLoadError(
-    WriteLockfileContent('schema-v1',
-      'version = 1'#10 +
-      '[package.foo]'#10 +
-      'version = "1.0.0"'#10),
-    'schema v1', Self);
-  ExpectLockfileLoadError(
-    WriteLockfileContent('schema-v2',
-      'version = 2'#10 +
-      '[package.foo]'#10 +
-      'version = "1.0.0"'#10 +
-      'source = "owner/repo"'#10 +
-      'sourceType = "github"'#10 +
-      'computedHash = "sha256:abc"'#10 +
-      'archiveHash = "sha256:def"'#10),
-    'schema v2', Self);
-end;
-
-const
-  V3_LOCK = 'version = 3'#10 + ''#10 + '[package.alpha]'#10
-    + 'source = "owner/alpha"'#10 + 'resolvedRef = "v1.2.3"'#10
-    + 'computedHash = "sha256:aaa"'#10 + 'archiveHash = "sha256:bbb"'#10;
-
-procedure TLockfileLoading.TestSchemaV3RaisesWithRepairHint;
-var Raised: Boolean;
-begin
-  { One message, naming repair and the delete-and-install alternative with
-    its consequences (ADR-0052 section 5). }
-  Expect<string>(LockfileSchemaV3Message).ToBe('`' + LOCKFILE
-    + '` is schema v3, whose tree hash cannot detect a rearranged module '
-    + 'tree (ADR-0052). Run `' + PROGRAM_NAME + ' repair` to upgrade it to '
-    + 'v4 without network access and without changing dependency versions, '
-    + 'then commit `' + LOCKFILE + '` and any changes to the configured '
-    + 'FPC response file and the variant generation it references. '
-    + 'Deleting `' + LOCKFILE
-    + '` and running `' + PROGRAM_NAME + ' install` also works, but needs '
-    + 'network access and moves range dependencies to their newest matching '
-    + 'versions.');
-  ExpectLockfileLoadError(WriteLockfileContent('schema-v3', V3_LOCK),
-    LockfileSchemaV3Message, Self);
-  Raised := False;
-  try
-    RequireCurrentLockfileSchema(WriteLockfileContent('schema-v3-gate',
-      V3_LOCK));
-  except
-    on E: ELockfileError do
-      Raised := E.Message = LockfileSchemaV3Message;
+  for Version := 1 to LOCKFILE_SCHEMA_VERSION - 1 do
+  begin
+    Path := WriteLockfileContent('schema-v' + IntToStr(Version),
+      'version = ' + IntToStr(Version) + #10 + '[package.alpha]'#10);
+    ExpectLockfileLoadError(Path, 'schema v' + IntToStr(Version), Self);
   end;
-  Expect<Boolean>(Raised).ToBe(True);
-end;
-
-procedure TLockfileLoading.TestSchemaV3LoadsOnlyForTheUpgrade;
-var Entries: TResolvedArray;
-begin
-  Entries := LoadLockfile(WriteLockfileContent('schema-v3-upgrade', V3_LOCK),
-    True);
-  Expect<Integer>(Length(Entries)).ToBe(1);
-  Expect<string>(Entries[0].Hash).ToBe('sha256:aaa');
-  Expect<Integer>(ReadLockfileSchemaVersion(
-    WriteLockfileContent('schema-v3-version', V3_LOCK))).ToBe(3);
-  Expect<Integer>(ReadLockfileSchemaVersion(LOCK_TMP_DIR + '/absent.lock'))
-    .ToBe(0);
-  Expect<Integer>(ReadLockfileSchemaVersion(WriteLockfileContent(
-    'schema-corrupt', 'this is { not'#10))).ToBe(-1);
 end;
 
 procedure TLockfileLoading.TestNewerSchemaNamesTheReader;
 begin
   ExpectLockfileLoadError(WriteLockfileContent('schema-v5', 'version = 5'#10),
-    'schema v5; this ' + PROGRAM_NAME + ' reads up to v4', Self);
+    'schema v5. This ' + PROGRAM_NAME + ' requires v4', Self);
 end;
 
 procedure TLockfileLoading.TestLegacyDigestInV4Fails;
 begin
   { A v4 lock never holds a legacy digest; the entry is named. }
   ExpectLockfileLoadError(WriteLockfileContent('v4-legacy-digest',
-    'version = 4'#10 + ''#10 + '[package.good]'#10
-    + 'source = "owner/good"'#10 + 'computedHash = "sha256-tree2:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"'#10
-    + ''#10 + '[package.forged]'#10 + 'source = "owner/forged"'#10
+    'version = 4'#10 + '[package.forged]'#10 + 'source = "owner/forged"'#10
     + 'computedHash = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"'#10),
     'entry "forged" has computedHash', Self);
 end;
 
 procedure TLockfileLoading.TestRegistryTablesShareTheGate;
-var Raised: Boolean; Path: string;
-begin
-  Path := WriteLockfileContent('registry-v3', V3_LOCK);
-  Raised := False;
-  try
-    LoadRegistryLockTables(Path);
-  except
-    on E: ELockfileError do
-      Raised := E.Message = LockfileSchemaV3Message;
+
+  procedure Refuse(const AName, AText, AReason: string);
+  var
+    Path: string;
+    Raised: Boolean;
+  begin
+    Path := WriteLockfileContent(AName, AText);
+    Raised := False;
+    try
+      LoadRegistryLockTables(Path);
+    except
+      on E: ELockfileError do Raised := Pos(AReason, E.Message) > 0;
+    end;
+    Expect<Boolean>(Raised).ToBe(True);
   end;
-  Expect<Boolean>(Raised).ToBe(True);
-  Expect<Integer>(Length(LoadRegistryLockTables(Path, True))).ToBe(0);
+
+begin
+  Refuse('registry-v3', 'version = 3'#10, 'requires v4');
+  Refuse('registry-broken', '[registry.'#10, 'corrupt');
+  Refuse('registry-scalar', 'version = 4'#10'registry = true'#10, 'expects a table');
+  Refuse('registry-entry', 'version = 4'#10'[registry]'#10'broken = 3'#10,
+    'expects a table for registry "broken"');
+end;
+
+procedure TLockfileLoading.TestMalformedTablesAreNotEmpty;
+const
+  ENTRY = 'version = 4'#10'[package.alpha]'#10
+    + 'computedHash = "sha256-tree2:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"'#10;
+  SOURCE = 'source = "owner/alpha"'#10;
+  IDENTITY = 'sourceIdentity = "git|github|owner/alpha"'#10;
+  FINGERPRINT = 'constraintFingerprint = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"'#10;
+  COMMIT = 'resolvedCommit = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"'#10;
+begin
+  ExpectLockfileLoadError(WriteLockfileContent('missing-source', ENTRY
+    + IDENTITY + FINGERPRINT + COMMIT), 'requires source.', Self);
+  ExpectLockfileLoadError(WriteLockfileContent('missing-identity', ENTRY
+    + SOURCE + FINGERPRINT + COMMIT), 'requires sourceIdentity.', Self);
+  ExpectLockfileLoadError(WriteLockfileContent('missing-constraints', ENTRY
+    + SOURCE + IDENTITY + COMMIT), 'requires constraintFingerprint.', Self);
+  ExpectLockfileLoadError(WriteLockfileContent('malformed-source', ENTRY
+    + 'source = "broken"'#10 + IDENTITY + FINGERPRINT + COMMIT),
+    'entry "alpha" has invalid source', Self);
+  ExpectLockfileLoadError(WriteLockfileContent('short-commit', ENTRY
+    + SOURCE + IDENTITY + FINGERPRINT + 'resolvedCommit = "bbbbbbb"'#10),
+    'requires a full resolvedCommit', Self);
+  ExpectLockfileLoadError(WriteLockfileContent('package-scalar',
+    'version = 4'#10'package = "broken"'#10), 'expects a table for "package"', Self);
+  ExpectLockfileLoadError(WriteLockfileContent('package-entry',
+    'version = 4'#10'[package]'#10'broken = 3'#10),
+    'expects a table for package "broken"', Self);
 end;
 
 procedure TLockfileLoading.TestEmptyPackageTableReturnsEmptyArray;
@@ -2866,6 +2759,9 @@ begin
       ''#10 +
       '[package.alpha]'#10 +
       'source = "owner/alpha"'#10 +
+      'sourceIdentity = "git|github|owner/alpha"'#10 +
+      'constraintFingerprint = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"'#10 +
+      'resolvedCommit = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"'#10 +
       'resolvedRef = "v1.2.3"'#10 +
       'resolvedURL = "https://github.com/owner/alpha/archive/v1.2.3.tar.gz"'#10 +
       'computedHash = "sha256-tree2:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"'#10 +
@@ -2873,10 +2769,16 @@ begin
       ''#10 +
       '[package.beta]'#10 +
       'source = "../local-beta"'#10 +
+      'sourceIdentity = "local|../local-beta/"'#10 +
+      'constraintFingerprint = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"'#10 +
       'resolvedRef = ""'#10 +
       'resolvedURL = ""'#10 +
       'computedHash = "sha256-tree2:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"'#10 +
       'archiveHash = ""'#10));
+  {$IFDEF INSTALL_TESTING}
+  Entries := LoadLockfile(WriteLockfileContent('roundtrip',
+    RenderPackageLockForTesting(Entries)));
+  {$ENDIF}
   Expect<Integer>(Length(Entries)).ToBe(2);
   Expect<string>(Entries[0].Name).ToBe('alpha');
   Expect<string>(Entries[0].Version).ToBe('v1.2.3');
@@ -2887,6 +2789,16 @@ begin
   Expect<string>(Entries[1].Name).ToBe('beta');
   Expect<string>(Entries[1].SrcOriginal).ToBe('../local-beta');
   Expect<string>(Entries[1].ArchiveHash).ToBe('');
+  {$IFDEF INSTALL_TESTING}
+  Entries[0].SourceIdentity := '';
+  try
+    RenderPackageLockForTesting(Entries);
+    Fail('the writer accepted a package without its source identity');
+  except
+    on E: ELockfileError do
+      if Pos('requires sourceIdentity.', E.Message) = 0 then raise;
+  end;
+  {$ENDIF}
 end;
 
 procedure TLockfileLoading.SetupTests;
@@ -2897,18 +2809,16 @@ begin
     TestCorruptTOMLRaisesELockfileError);
   Test('missing schema version raises ELockfileError',
     TestMissingSchemaVersionRaisesELockfileError);
-  Test('schema v1 raises with migration hint',
-    TestSchemaV1RaisesWithMigrationHint);
-  Test('schema v3 raises the repair hint for every reader',
-    TestSchemaV3RaisesWithRepairHint);
-  Test('schema v3 loads only for the repair upgrade',
-    TestSchemaV3LoadsOnlyForTheUpgrade);
-  Test('a newer schema names the highest version this reader reads',
+  Test('earlier lock schemas are refused before reading package entries',
+    TestUnsupportedSchemaIsRejected);
+  Test('a newer schema names the version this reader expects',
     TestNewerSchemaNamesTheReader);
   Test('a legacy computedHash in a v4 lock fails and names the entry',
     TestLegacyDigestInV4Fails);
   Test('registry lock tables share the schema gate',
     TestRegistryTablesShareTheGate);
+  Test('malformed package tables do not represent a project without dependencies',
+    TestMalformedTablesAreNotEmpty);
   Test('empty [package] table returns empty array (legal: 0 deps)',
     TestEmptyPackageTableReturnsEmptyArray);
   Test('package entries round-trip every field',
@@ -4046,7 +3956,6 @@ begin
   CopyDirTree(Source, Copied);
   Expect<string>(ReadLong(Copied + '/nested/inner/b.bin')).ToBe('b'#0'c');
   Expect<string>(HashTree(Copied)).ToBe(HashTree(Source));
-  Expect<string>(LegacyHashTree(Copied)).ToBe(LegacyHashTree(Source));
   Expect<string>(FindTreeLink(Copied)).ToBe('');
 
   SetLength(Globs, 1);
@@ -4065,6 +3974,7 @@ end;
 procedure TLongPathHelpers.TestRetainAndRestoreThroughDeepRollbackRoot;
 var
   Live, RollbackRoot, Backup, FileBackup, Original: string;
+  Authored: Boolean;
 begin
   Live := IncludeTrailingPathDelimiter(FScratch) + 'live';
   LongPathForceDirectories(Live + '/sha256');
@@ -4081,7 +3991,8 @@ begin
     + '.toml') > LEGACY_WINDOWS_MAX_PATH).ToBe(True);
   Expect<string>(ReadLong(Backup + '/sha256/' + StringOfChar('a', 64)
     + '.toml')).ToBe('proof');
-  Expect<string>(AtomicRetainedDestination(Backup)).ToBe(Live);
+  Expect<string>(AtomicRetainedDestination(Backup, Authored)).ToBe(Live);
+  Expect<Boolean>(Authored).ToBe(False);
 
   WriteLong(Live + '/sha256/' + StringOfChar('b', 64) + '.toml', 'new');
   WriteLong(Live + '/top.txt', 'changed');
@@ -5072,6 +4983,9 @@ begin
       ''#10 +
       '[package.mylib]'#10 +
       'source = "gitea:team/mylib"'#10 +
+      'sourceIdentity = "git|gitea|team/mylib"'#10 +
+      'constraintFingerprint = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"'#10 +
+      'resolvedCommit = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"'#10 +
       'resolvedRef = "v1.0.0"'#10 +
       'resolvedURL = "https://git.example.com/team/mylib/archive/v1.0.0.tar.gz"'#10 +
       'computedHash = "sha256-tree2:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"'#10 +

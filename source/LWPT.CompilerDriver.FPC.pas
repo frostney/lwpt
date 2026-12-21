@@ -82,7 +82,6 @@ uses
   StrUtils,
   SysUtils,
 
-  LWPT.CompilerOptions,
   LWPT.ProcessRunner,
   LWPT.ProcessTree,
   LWPT.ToolProcess;
@@ -378,42 +377,6 @@ begin
   end;
   Result := (AVersion <> '') and (AOperatingSystem <> '')
     and (AProcessor <> '');
-end;
-
-procedure AddConfigurationArguments(const APath: string;
-  const AExpand: Boolean; const AArguments: TStrings);
-var
-  ConfigurationLines: TStringList;
-  ConfigurationLine: string;
-  LineIndex: Integer;
-begin
-  if (APath = '') or (not FileExists(APath)) then Exit;
-  if not AExpand then
-  begin
-    AArguments.Add('@' + APath);
-    Exit;
-  end;
-  ConfigurationLines := TStringList.Create;
-  try
-    LoadProtectedStrings(ConfigurationLines, APath);
-    { Keep FPC's response-file precedence and wildcard expansion. Only
-      plain, unmarked lists retain the old inline test semantics. }
-    if GeneratedSearchPaths(ConfigurationLines)
-      or HasConfigurationDirectives(ConfigurationLines) then
-    begin
-      AArguments.Add('@' + APath);
-      Exit;
-    end;
-    for LineIndex := 0 to ConfigurationLines.Count - 1 do
-    begin
-      ConfigurationLine := Trim(ConfigurationLines[LineIndex]);
-      if (ConfigurationLine = '') or (ConfigurationLine[1] = '#') then
-        Continue;
-      AArguments.Add(ConfigurationLine);
-    end;
-  finally
-    ConfigurationLines.Free;
-  end;
 end;
 
 procedure AddBuildModeArguments(const ARequest: TLWPTBuildRequest;
@@ -1100,11 +1063,13 @@ begin
       Arguments.Add('-FE' + ARequest.Outputs.ExecutableDirectory);
     if ARequest.Outputs.UnitDirectory <> '' then
       Arguments.Add('-FU' + ARequest.Outputs.UnitDirectory);
-    { The live selection must also precede any inline paths. }
+    { The live selection must precede explicit paths. }
     if AOptions.UnitViewDirectory <> '' then
       Arguments.Add('-Fu' + AOptions.UnitViewDirectory);
-    AddConfigurationArguments(AOptions.ConfigurationFile,
-      (AOptions.ArgumentProfile = capPascalSource) and not AOptions.KeepResponseFile, Arguments);
+    { FPC prepends paths in response files but appends command-line
+      paths. Expanding the file here would change which unit wins. }
+    if (AOptions.ConfigurationFile <> '') and FileExists(AOptions.ConfigurationFile) then
+      Arguments.Add('@' + AOptions.ConfigurationFile);
     if AOptions.ArgumentProfile = capPascalSource then
       AddEnvUnitPathParameters(Arguments);
     for PathIndex := 0 to High(ARequest.Inputs.UnitPaths) do

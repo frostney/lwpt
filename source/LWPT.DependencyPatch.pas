@@ -15,6 +15,7 @@ uses
   LWPT.Manifest,
   LWPT.PackageFiles;
 
+function ProjectPatchFile(const ADep: TDependency): string;
 function PatchFilePath(const ARoot, ARelative: string): string;
 procedure RequirePatchLayout(const ARoot: string; const AMan: TManifest);
 procedure RequirePatchStorage(const ARoot: string; const AMan: TManifest; const APath: string);
@@ -111,6 +112,12 @@ begin
   end;
   if not PathContains(ARoot, Result) or HasMultipleFileLinks(Result) then
     Invalid('expected an unlinked file inside its root');
+end;
+
+function ProjectPatchFile(const ADep: TDependency): string;
+begin
+  Result := ADep.PatchFile;
+  if Result = '' then Result := 'patches/' + ADep.Name + '.patch';
 end;
 
 function PatchFilePath(const ARoot, ARelative: string): string;

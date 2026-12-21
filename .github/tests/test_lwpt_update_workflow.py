@@ -70,6 +70,8 @@ class LWPTUpdateWorkflowTests(unittest.TestCase):
     def test_scan_accepts_only_the_documented_statuses_and_writes_one_output(self) -> None:
         code = embedded_python(step_script(self.workflow, "Scan and update"))
         report = {
+            "schema": "lwpt.outdated",
+            "version": 1,
             "packages": [
                 {"name": "current", "locked": "1.0.0", "latest": "1.0.0", "status": "current"},
                 {"name": "newer", "locked": "1.0.0", "latest": "1.1.0", "status": "newer"},
@@ -103,7 +105,7 @@ class LWPTUpdateWorkflowTests(unittest.TestCase):
             self.assertEqual("pending=2\n", output.read_text())
             self.assertIn("Compared 3 git-host dependencies; 2 pending.", result.stdout)
 
-            report.update(schema="lwpt.outdated", version=1, extra="additive")
+            report["extra"] = "additive"
             report["packages"] = [
                 {"name": "current", "locked": "1.0.0", "latest": "1.0.0", "status": "current"}
             ]
@@ -141,6 +143,7 @@ class LWPTUpdateWorkflowTests(unittest.TestCase):
             env = dict(os.environ, LWPT_OUTDATED_JSON=str(outdated), LWPT_SCAN_EXIT="0",
                        LWPT_PENDING_JSON=str(root / "pending"), GITHUB_OUTPUT=str(root / "output"))
             for header in [
+                {},
                 {"schema": "lwpt.outdated"},
                 {"version": 1},
                 {"schema": "other", "version": 1},

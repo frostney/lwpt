@@ -31,6 +31,7 @@ const
   LWPT_DIR      = '.' + PROGRAM_NAME;
   MODULES_DIR   = LWPT_DIR + '/modules';
   ARCHIVES_DIR  = LWPT_DIR + '/archives';
+  DEPENDENCY_ARCHIVE_SUFFIX = '.tar.gz';
   TMP_DIR       = LWPT_DIR + '/tmp';
   PATCH_EDITS_DIR = LWPT_DIR + '/edits';
   INSTALL_LOCK  = LWPT_DIR + '/install.lock';
@@ -191,6 +192,7 @@ procedure CopyDirTree(const ASrc, ADst: string;
 const
   TmpPathDelimiter = '.';
   TmpPathExtension = '.tmp';
+  RollbackMarkerSuffix = '.rollback';
   { Prefix of old executable images retired by AtomicReplaceExecutable. }
   RetiredExecutablePrefix = '.' + PROGRAM_NAME + '-retired-';
 
@@ -220,7 +222,10 @@ function  AtomicRetainPath(const APath, ATmpRoot, AHint: string;
   out ABackupPath: string; const APublishedHash: string = ''): Boolean;
 function  AtomicRestorePath(const ABackupPath, ADestination: string): Boolean;
 function  AtomicRemovePath(const APath: string): Boolean;
-function  AtomicRetainedDestination(const ABackupPath: string): string;
+{ Read the destination only after validating the marker and retained bytes.
+  Authored files also carry the digest of the intended publication. }
+function  AtomicRetainedDestination(const ABackupPath: string;
+  out AAuthored: Boolean): string;
 procedure AtomicDiscardRetainedPath(const ABackupPath: string);
 function  AtomicReplaceFile(const ASrc, ADst: string): Boolean;
 { AtomicReplaceFile for a published executable image that a running process
@@ -433,9 +438,6 @@ const
     wire constant, not a program-name literal (ADR-0001). }
   TREE_DIGEST_ALGORITHM = 'sha256-tree2';
   TREE_DIGEST_PREFIX = TREE_DIGEST_ALGORITHM + ':';
-  { The flawed v3 digest, kept only to recover rollback files that a
-    pre-v4 binary wrote and to pin its own tests. }
-  LEGACY_TREE_DIGEST_PREFIX = 'sha256:';
   { Files are read in chunks of this size. The digest does not depend on
     it. }
   TREE_DIGEST_CHUNK_BYTES = 64 * 1024;
@@ -446,7 +448,7 @@ type
     listed. }
   TTreeEntryKind = (tekFile, tekFileLink, tekDirectoryLink, tekDanglingLink);
 
-{ Fold-order comparator shared by both tree digests: ASCII case-insensitive,
+{ Fold-order comparator for tree paths: ASCII case-insensitive,
   byte-wise, shorter first, ordinal tiebreak. }
 function  TreeHashPathCompare(AList: TStringList;
   AIndex1, AIndex2: Integer): Integer;
@@ -459,9 +461,6 @@ function  TreeContentDigest(AStream: TStream; out ASize: Int64): TSHA256Digest;
   EVerifyError for a missing directory, and for a path that is not
   well-formed UTF-8 (or, on Windows, well-formed UTF-16). }
 function  HashTree(const ADirectory: string): string;
-{ The v3 `sha256:` digest. Used only to validate rollback files written by a
-  pre-v4 binary, never for lock verification. }
-function  LegacyHashTree(const APathOrArchive: string): string;
 { True for `sha256-tree2:` followed by 64 lowercase hex digits. }
 function  IsTreeDigest(const AValue: string): Boolean;
 { Strict UTF-8: no overlong forms, no surrogates, nothing above U+10FFFF, no
@@ -487,24 +486,17 @@ procedure CollectTreeEntries(const ADirectory: string; AEntries: TStringList);
 function  FindTreeLink(const ADirectory: string): string;
 
 const
-  { Lockfile schema (ADR-0052). v3 is read only by `lwpt repair` to upgrade
-    it. }
+  { The only lock schema accepted by this CLI. }
   LOCKFILE_SCHEMA_VERSION = 4;
-  LOCKFILE_SCHEMA_V3 = 3;
+  LOCKFILE_RECOVERY_ADVICE = 'Restore a complete lock. Moving it aside and '
+    + 'running "' + PROGRAM_NAME + ' install" may select different versions.';
 
-{ The one message every lock reader raises for a schema-v3 lock. }
-function  UpgradeCommitAdvice(const ACfgFile: string): string;
-function  LockfileSchemaV3Message: string;
-{ The shared lock version gate. Returns the schema version; raises
-  ELockfileError for anything but v4, except v3 when AAcceptSchemaV3. }
-function  CheckLockfileSchema(ARoot: TTOMLNode; const APath: string;
-  const AAcceptSchemaV3: Boolean): Integer;
-{ The gate for a lock on disk, run before a command changes anything. A
-  missing lock passes. }
-procedure RequireCurrentLockfileSchema(const APath: string);
-{ The schema version of the lock at APath: 0 when it is missing, -1 when it
-  cannot be parsed or has no integer version. Never raises for content. }
-function  ReadLockfileSchemaVersion(const APath: string): Integer;
+function  LockCommitAdvice(const ACfgFile: string): string;
+{ Read one supported lock document from disk or from a planned edit.
+  The caller owns the result. Missing package and registry tables are
+  empty. Present tables and their entries must be tables. }
+function  ReadLockfileDocument(const APath: string;
+  const ASnapshot: TStream = nil): TTOMLNode;
 
 { Appends every entry of the process environment to ATarget, safe to call
   from concurrent threads. The RTL's GetEnvironmentVariableCount lazily
@@ -811,108 +803,80 @@ begin
   else Result := ADefault;
 end;
 
-{ ===========================================================================
-  Lockfile schema gate (ADR-0052). Every reader of lwpt.lock goes through
-  CheckLockfileSchema, so v3 is refused with one message everywhere and only
-  `lwpt repair` accepts it, to upgrade it.
-  =========================================================================== }
-function UpgradeCommitAdvice(const ACfgFile: string): string;
+function LockCommitAdvice(const ACfgFile: string): string;
 begin
   Result := 'commit `' + LOCKFILE + '` and any changes to ' + ACfgFile
     + ' and the variant generation it references';
 end;
 
-function LockfileSchemaV3Message: string;
-begin
-  Result := '`' + LOCKFILE + '` is schema v3, whose tree hash cannot detect '
-    + 'a rearranged module tree (ADR-0052). Run `' + PROGRAM_NAME
-    + ' repair` to upgrade it to v4 without network access and without '
-    + 'changing dependency versions, then '
-    + UpgradeCommitAdvice('the configured FPC response file') + '. '
-    + 'Deleting `' + LOCKFILE + '` and running `' + PROGRAM_NAME
-    + ' install` also works, but needs network access and moves range '
-    + 'dependencies to their newest matching versions.';
-end;
-
-function CheckLockfileSchema(ARoot: TTOMLNode; const APath: string;
-  const AAcceptSchemaV3: Boolean): Integer;
-var VersionNode: TTOMLNode;
+procedure CheckLockfileSchema(ARoot: TTOMLNode; const APath: string);
+var
+  VersionNode: TTOMLNode;
+  Version: Int64;
 begin
   VersionNode := TomlGet(ARoot, 'version');
   if not TomlIsInt(VersionNode) then
     raise ELockfileError.CreateFmt(
-      'lockfile %s has no schema version. Delete and re-run `%s install`.',
-      [APath, PROGRAM_NAME]);
-  Result := StrToIntDef(VersionNode.ScalarText, -1);
-  if Result = LOCKFILE_SCHEMA_VERSION then Exit;
-  if Result = LOCKFILE_SCHEMA_V3 then
-  begin
-    if AAcceptSchemaV3 then Exit;
-    raise ELockfileError.Create(LockfileSchemaV3Message);
-  end;
-  if Result > LOCKFILE_SCHEMA_VERSION then
+      'lockfile %s has no integer schema version. %s requires v%d. '
+      + LOCKFILE_RECOVERY_ADVICE,
+      [APath, PROGRAM_NAME, LOCKFILE_SCHEMA_VERSION]);
+  Version := StrToInt64Def(VersionNode.ScalarText, -1);
+  if Version <> LOCKFILE_SCHEMA_VERSION then
     raise ELockfileError.CreateFmt(
-      'lockfile %s is schema v%d; this %s reads up to v%d. Use a %s release '
-      + 'that reads schema v%d.', [APath, Result, PROGRAM_NAME,
-      LOCKFILE_SCHEMA_VERSION, PROGRAM_NAME, Result]);
-  raise ELockfileError.CreateFmt(
-    'lockfile %s is schema v%d; this %s expects v%d. '
-    + 'Delete %s and run `%s install` to regenerate.',
-    [APath, Result, PROGRAM_NAME, LOCKFILE_SCHEMA_VERSION, APath,
-     PROGRAM_NAME]);
+      'lockfile %s is schema v%s. This %s requires v%d. '
+      + LOCKFILE_RECOVERY_ADVICE,
+      [APath, VersionNode.ScalarText, PROGRAM_NAME, LOCKFILE_SCHEMA_VERSION]);
 end;
 
-function ParseLockfileDocument(const APath: string): TTOMLNode;
-var Lines: TStringList; Parser: TTOMLParser;
+function ReadLockfileDocument(const APath: string;
+  const ASnapshot: TStream): TTOMLNode;
+var
+  Lines: TStringList;
+  Parser: TTOMLParser;
+
+  procedure CheckTables(ARoot: TTOMLNode; const AName: string);
+  var
+    Tables: TTOMLNode;
+    Pair: TTOMLNodeMap.TKeyValuePair;
+  begin
+    Tables := TomlGet(ARoot, AName);
+    if Tables = nil then Exit;
+    if not TomlIsTable(Tables) then
+      raise ELockfileError.CreateFmt('lockfile %s expects a table for "%s". '
+        + LOCKFILE_RECOVERY_ADVICE, [APath, AName]);
+    for Pair in Tables.Children do
+      if not TomlIsTable(Pair.Value) then
+        raise ELockfileError.CreateFmt('lockfile %s expects a table for %s "%s". '
+          + LOCKFILE_RECOVERY_ADVICE, [APath, AName, Pair.Key]);
+  end;
+
 begin
   Lines := TStringList.Create;
   Parser := TTOMLParser.Create;
   try
-    LoadProtectedStrings(Lines, APath);
+    if ASnapshot = nil then
+      LoadProtectedStrings(Lines, APath)
+    else
+      Lines.LoadFromStream(ASnapshot);
     try
       Result := Parser.ParseDocument(Lines.Text);
     except
       on E: ETOMLParseError do
         raise ELockfileError.CreateFmt(
-          'lockfile %s is corrupt: %s. Delete it and run `%s install` '
-          + 'to regenerate from the manifest.', [APath, E.Message,
-          PROGRAM_NAME]);
+          'lockfile %s is corrupt: %s' + LineEnding + LOCKFILE_RECOVERY_ADVICE,
+          [APath, E.Message]);
     end;
   finally
     Parser.Free;
     Lines.Free;
   end;
-end;
-
-procedure RequireCurrentLockfileSchema(const APath: string);
-var Root: TTOMLNode;
-begin
-  if not LongPathFileExists(APath) then Exit;
-  Root := ParseLockfileDocument(APath);
   try
-    CheckLockfileSchema(Root, APath, False);
-  finally
-    Root.Free;
-  end;
-end;
-
-function ReadLockfileSchemaVersion(const APath: string): Integer;
-var Root, VersionNode: TTOMLNode;
-begin
-  if not LongPathFileExists(APath) then Exit(0);
-  try
-    Root := ParseLockfileDocument(APath);
+    CheckLockfileSchema(Result, APath);
+    CheckTables(Result, 'package');
+    CheckTables(Result, 'registry');
   except
-    on E: ELockfileError do Exit(-1);
-  end;
-  try
-    VersionNode := TomlGet(Root, 'version');
-    if TomlIsInt(VersionNode) then
-      Result := StrToIntDef(VersionNode.ScalarText, -1)
-    else
-      Result := -1;
-  finally
-    Root.Free;
+    Result.Free;
+    raise;
   end;
 end;
 
@@ -2204,7 +2168,7 @@ begin
   begin
     {$IFDEF INSTALL_TESTING}
     if (APreviousHash <> '') and (ExtractFileName(ADst) = MANIFEST_FILE)
-       and not LongPathFileExists(ASrc + '.rollback')
+       and not LongPathFileExists(ASrc + RollbackMarkerSuffix)
        and (TestSeamValue('FAIL_REPLACE_CLEANUP') = '1') then
       raise EExtractError.Create('injected failure cleaning up a completed replacement');
     {$ENDIF}
@@ -2306,22 +2270,6 @@ begin
     Result := 'absent';
 end;
 
-{ True when APath still holds the snapshot AExpected describes. A sidecar
-  that a pre-v4 binary wrote records `tree:sha256:<hex>`; it is validated
-  with the legacy digest, so a transaction interrupted before an upgrade can
-  still be recovered after it (ADR-0052). This is the legacy digest's only
-  use outside its pinned tests. }
-function SnapshotMatches(const APath, AExpected: string): Boolean;
-const LEGACY_TREE_SNAPSHOT = 'tree:' + LEGACY_TREE_DIGEST_PREFIX;
-begin
-  if Copy(AExpected, 1, Length(LEGACY_TREE_SNAPSHOT)) = LEGACY_TREE_SNAPSHOT then
-    Result := (not IsDirSymlinkOrJunction(APath))
-      and LongPathDirectoryExists(APath)
-      and ('tree:' + LegacyHashTree(APath) = AExpected)
-  else
-    Result := SnapshotPathHash(APath) = AExpected;
-end;
-
 { Copy the current transaction target below the caller-owned rollback root.
   The live destination remains readable until publication's final swap. A
   sidecar records both the destination and validated content identity, so an
@@ -2358,14 +2306,14 @@ begin
       Meta.Add(APath);
       Meta.Add(Expected);
       if APublishedHash <> '' then Meta.Add(FileDigestPrefix + APublishedHash);
-      AtomicWriteText(ABackupPath + '.rollback', ATmpRoot, Meta);
+      AtomicWriteText(ABackupPath + RollbackMarkerSuffix, ATmpRoot, Meta);
     finally
       Meta.Free;
     end;
     Result := True;
   except
     AtomicRemovePath(ABackupPath);
-    AtomicRemovePath(ABackupPath + '.rollback');
+    AtomicRemovePath(ABackupPath + RollbackMarkerSuffix);
     raise;
   end;
 end;
@@ -2478,13 +2426,46 @@ begin
   end;
 end;
 
-{ Restore a retained path after validating its sidecar and saved bytes. An
-  `absent` sidecar means the destination did not exist before the transaction,
-  so rollback consists only of removing the replacement. }
+function ReadRetainedPath(const ABackupPath: string;
+  out ADestination, AExpected, APublished: string): Boolean;
+var Meta: TStringList;
+begin
+  Result := False;
+  if (ABackupPath = '') or not LongPathFileExists(ABackupPath + RollbackMarkerSuffix) then Exit;
+  Meta := TStringList.Create;
+  try
+    LoadProtectedStrings(Meta, ABackupPath + RollbackMarkerSuffix);
+    if (Meta.Count < 2) or (Meta.Count > 3) or (Meta[0] = '') then Exit;
+    ADestination := Meta[0];
+    AExpected := Meta[1];
+    APublished := '';
+    if Meta.Count = 3 then
+    begin
+      APublished := Meta[2];
+      if not IsPrefixedDigest(APublished, FileDigestPrefix)
+        or ((AExpected <> 'absent') and
+          not IsPrefixedDigest(AExpected, FileDigestPrefix)) then Exit;
+    end;
+    Result := SnapshotPathHash(ABackupPath) = AExpected;
+  finally
+    Meta.Free;
+  end;
+end;
+
+function AtomicRetainedDestination(const ABackupPath: string;
+  out AAuthored: Boolean): string;
+var Expected, Published: string;
+begin
+  if not ReadRetainedPath(ABackupPath, Result, Expected, Published) then
+    Result := '';
+  AAuthored := (Result <> '') and (Published <> '');
+end;
+
+{ Recheck even after transaction preflight. Live rollback also uses this
+  path directly. An absent snapshot removes only the new publication. }
 function AtomicRestorePath(const ABackupPath, ADestination: string): Boolean;
 var
-  Meta: TStringList;
-  Expected, Published: string;
+  Destination, Expected, Published: string;
   Changed: Boolean;
 begin
   {$IFDEF INSTALL_TESTING}
@@ -2494,24 +2475,8 @@ begin
       'injected restore exception for "%s"', [ADestination]);
   {$ENDIF}
   Result := False;
-  if not LongPathFileExists(ABackupPath + '.rollback') then Exit;
-  Meta := TStringList.Create;
-  try
-    LoadProtectedStrings(Meta, ABackupPath + '.rollback');
-    if Meta.Count < 2 then Exit;
-    if Meta[0] <> ADestination then Exit;
-    Expected := Meta[1];
-    Published := '';
-    if Meta.Count > 2 then
-    begin
-      Published := Meta[2];
-      if (Meta.Count <> 3) or not IsPrefixedDigest(Published, FileDigestPrefix)
-         or ((Expected <> 'absent') and
-           not IsPrefixedDigest(Expected, FileDigestPrefix)) then Exit;
-    end;
-  finally
-    Meta.Free;
-  end;
+  if not ReadRetainedPath(ABackupPath, Destination, Expected, Published)
+    or (Destination <> ADestination) then Exit;
   if Published <> '' then
   begin
     { A partial transaction may never have published, or another
@@ -2521,7 +2486,6 @@ begin
       AtomicDiscardRetainedPath(ABackupPath);
       Exit(True);
     end;
-    if not SnapshotMatches(ABackupPath, Expected) then Exit;
     if Expected = 'absent' then
     begin
       { Only remove the file we published. Never recursively remove a
@@ -2545,42 +2509,23 @@ begin
   if Expected = 'absent' then
   begin
     Result := AtomicRemovePath(ADestination);
-    if Result then AtomicRemovePath(ABackupPath + '.rollback');
+    if Result then AtomicRemovePath(ABackupPath + RollbackMarkerSuffix);
     Exit;
   end;
-  { Validate before touching the published destination. A corrupt or missing
-    backup remains available for diagnosis and never destroys the current
-    readable tree while rollback is already degraded. }
-  if not SnapshotMatches(ABackupPath, Expected) then Exit;
   if not AtomicRemovePath(ADestination) then Exit(False);
   if LongPathFileExists(ABackupPath)
     and not IsDirSymlinkOrJunction(ABackupPath) then
     Result := AtomicMoveFile(ABackupPath, ADestination)
   else
     Result := AtomicMoveDir(ABackupPath, ADestination);
-  if Result then AtomicRemovePath(ABackupPath + '.rollback');
-end;
-
-function AtomicRetainedDestination(const ABackupPath: string): string;
-var Meta: TStringList;
-begin
-  Result := '';
-  if ABackupPath = '' then Exit;
-  if not LongPathFileExists(ABackupPath + '.rollback') then Exit;
-  Meta := TStringList.Create;
-  try
-    LoadProtectedStrings(Meta, ABackupPath + '.rollback');
-    if Meta.Count > 0 then Result := Meta[0];
-  finally
-    Meta.Free;
-  end;
+  if Result then AtomicRemovePath(ABackupPath + RollbackMarkerSuffix);
 end;
 
 procedure AtomicDiscardRetainedPath(const ABackupPath: string);
 begin
   if ABackupPath = '' then Exit;
   AtomicRemovePath(ABackupPath);
-  AtomicRemovePath(ABackupPath + '.rollback');
+  AtomicRemovePath(ABackupPath + RollbackMarkerSuffix);
 end;
 
 {$IFDEF MSWINDOWS}
@@ -3625,12 +3570,7 @@ end;
   Tree digests.
 
   HashTree is the framed `sha256-tree2` digest of ADR-0052, the value of
-  every schema-v4 computedHash. LegacyHashTree is the v3 digest, whose
-  unframed "path LF contents" stream lets a rearranged tree hash like the
-  original (#352); it survives only to validate rollback files that a
-  pre-v4 binary wrote.
-
-  Both cover the same files: regular files, and file links whose target
+  every schema-v4 computedHash. It covers regular files and file links whose target
   resolves, read through the link. Directory links are never descended into
   (a link cycle would recurse forever, and the linked bytes are hashed where
   they really live) and dangling links are skipped, so a CopyDirTree copy
@@ -3639,29 +3579,7 @@ end;
   dangling, vanish entirely).
   =========================================================================== }
 
-{ The v3 inventory, unchanged: native-name relative paths. }
-procedure CollectFiles(const ARoot, ARel: string; AList: TStringList);
-var Entries: TLWPTDirectoryEntries; i: Integer; Path, RelPath: string;
-begin
-  Path := IncludeTrailingPathDelimiter(ARoot + ARel);
-  Entries := ListDirectoryEntries(Path, '*', faAnyFile or faSymLink);
-  for i := 0 to High(Entries) do
-  begin
-    RelPath := ARel + Entries[i].Name;
-    if (Entries[i].Attr and faSymLink) <> 0 then
-    begin
-      if ((Entries[i].Attr and faDirectory) = 0)
-         and LongPathFileExists(Path + Entries[i].Name) then
-        AList.Add(CanonicalTreeHashPath(RelPath, PathDelim));
-    end
-    else if (Entries[i].Attr and faDirectory) <> 0 then
-      CollectFiles(ARoot, RelPath + PathDelim, AList)
-    else
-      AList.Add(CanonicalTreeHashPath(RelPath, PathDelim));
-  end;
-end;
-
-{ Fold-order comparator for both tree digests: ASCII case-insensitive,
+{ Fold-order comparator for tree paths: ASCII case-insensitive,
   byte-wise, ordinal tiebreak — a platform-independent pin of the order every
   lockfile was written with. TStringList.Sort compares with AnsiCompareText,
   which is ASCII-uppercase byte compare on POSIX but CompareStringW
@@ -3701,58 +3619,6 @@ begin
     ordinally so the order is still deterministic everywhere ('A.pas'
     before 'a.pas'). }
   if Result = 0 then Result := CompareStr(A, B);
-end;
-
-function LegacyHashTree(const APathOrArchive: string): string;
-var
-  Files : TStringList;
-  Acc   : TBytes;
-  i, n  : Integer;
-  Chunk : TBytes;
-  FileBytes : TBytes;
-  FS    : TLWPTProtectedFileStream;
-  FullPath : string;
-begin
-  { directory: hash the sorted file tree }
-  if LongPathDirectoryExists(APathOrArchive) then
-  begin
-    Files := TStringList.Create;
-    try
-      CollectFiles(IncludeTrailingPathDelimiter(APathOrArchive), '', Files);
-      Files.CustomSort(@TreeHashPathCompare);
-      SetLength(Acc, 0);
-      for i := 0 to Files.Count - 1 do
-      begin
-        Chunk := BytesOf(Files[i] + #10);
-        n := Length(Acc);
-        SetLength(Acc, n + Length(Chunk));
-        if Length(Chunk) > 0 then Move(Chunk[0], Acc[n], Length(Chunk));
-
-        FullPath := NativePath(IncludeTrailingPathDelimiter(APathOrArchive)
-          + Files[i]);
-        FS := OpenProtectedFileStream(FullPath, fmOpenRead or fmShareDenyNone);
-        try
-          SetLength(FileBytes, FS.Size);
-          if FS.Size > 0 then FS.ReadBuffer(FileBytes[0], FS.Size);
-        finally
-          FS.Free;
-        end;
-        FileBytes := NormalizeTreeHashContent(FileBytes);
-        n := Length(Acc);
-        SetLength(Acc, n + Length(FileBytes));
-        if Length(FileBytes) > 0 then
-          Move(FileBytes[0], Acc[n], Length(FileBytes));
-      end;
-      Result := LEGACY_TREE_DIGEST_PREFIX + SHA256Hex(Acc);
-    finally
-      Files.Free;
-    end;
-  end
-  { file (e.g. the archive itself): hash its bytes }
-  else if LongPathFileExists(APathOrArchive) then
-    Result := LEGACY_TREE_DIGEST_PREFIX + SHA256File(APathOrArchive)
-  else
-    Result := LEGACY_TREE_DIGEST_PREFIX + SHA256Hex(BytesOf(APathOrArchive));
 end;
 
 function IsTreeDigest(const AValue: string): Boolean;

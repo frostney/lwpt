@@ -81,7 +81,7 @@ After bootstrap:
 ./build/lwpt remove <name>      # remove a dependency + prune its modules
 ./build/lwpt outdated           # compare locked git-host deps to advertised tags
 ./build/lwpt update             # bump constraints + reinstall newer git-host deps
-./build/lwpt repair             # recover residue; upgrade a v3 lockfile to v4
+./build/lwpt repair             # recover interrupted installs and clean caches
 ./build/lwpt registry init      # initialize a self-hosted registry origin
 ./build/lwpt registry serve     # serve the origin in the foreground
 ./build/lwpt registry issue-token --packages 'my-*'   # print a scoped, expiring publication token once
@@ -306,15 +306,14 @@ mock HTTP server; and the binary-fetch regression) is in
 
 **`bootstrap.sh: instantfpc not found; falling back to direct fpc`** — informational. Both code paths produce the same `build/lwpt`; the fallback just skips the InstantFPC wrapper.
 
-**`lwpt install: dependency "<name>": the legacy manifest shape ... is no longer supported`** — per [ADR-0009](../adr/0009-source-syntax-and-tag-resolution.md): no more `source = "github|gitlab|..."` selector, no separate `repo` / `ref` / `tag` / `path` keys. Rewrite as a bare-string shorthand or a slim inline table:
+**`cannot parse dependency source`** — use a locator such as `owner/repo`,
+a filesystem path or the URL of an HTTPS tarball.
 
 ```toml
 [dependencies]
 foo = "owner/foo@v1.2.3"                                           # bare-string
 bar = { source = "owner/bar", version = "^1.0", include = ["src/**"] } # inline-table
 ```
-
-**`lwpt install: source = "http" is a legacy kind selector`** — same migration. The current syntax puts the locator in the source value: `"https://example.com/foo.tar.gz"` for an arbitrary tarball.
 
 **`lwpt install: CONFLICT on package "X"`** — two requirers want incompatible versions of the same package; FPC's single global unit namespace forbids both. The output names both requirers — edit the manifest tree to align them.
 
@@ -376,20 +375,7 @@ index, and reports the sizes. A cache root that is not trusted is left
 unchanged, with a warning. It also reports the per-user
 registry document store's size, live and evictable documents, and budget, and
 removes nothing there.
-Repair never touches the last successfully published build output. It
-changes `.lwpt/modules/`, `.lwpt/archives/`, the configured FPC response
-file and its referenced variant generation, and `lwpt.lock` in
-two cases only. When an install was interrupted mid-publication, on any
-lockfile schema, it restores the install's validated rollback snapshot, so the
-committed state returns to what it was before that install. When the lockfile
-is schema v3, it upgrades the lockfile to v4 without network access and
-without changing dependency versions, re-deriving each module from its
-committed archive or source
-([ADR-0052](../adr/0052-lockfile-schema-v4-framed-tree-digest.md)). Commit the
-resulting `lwpt.lock` along with any changes to the response file
-(`lwpt.cfg` or the path in `cfg-file`) and any new variant generation it
-references. A custom file may change only in its generated header.
-The upgrade runs right after the project's own
-recovery and before the per-user worker and shared-cache steps, so a
-manifest that no longer matches the lock, or a locked archive that is gone,
-is reported at once, naming every file to restore; repair stops there.
+Repair leaves the last successful build in place. For an interrupted
+install or an incompatible lock, follow the
+[recovery instructions](./compatibility.md#reading-and-restoring-generated-state)
+and verify the result with `lwpt install --frozen`.

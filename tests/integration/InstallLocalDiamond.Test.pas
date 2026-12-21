@@ -45,6 +45,7 @@ uses
   LWPT.Command.Install,
   LWPT.Core,
   TestingPascalLibrary,
+  Tests.LockSchema,
   Tests.ProcessSupport,
   Tests.Scratch;
 
@@ -64,7 +65,7 @@ type
     procedure TestInstallReplacesBrokenModuleLink;
     procedure TestManifestPathInstallUsesManifestDirectory;
     procedure TestFrozenSucceedsWithoutRewritingLock;
-    procedure TestLegacyV3FrozenSucceeds;
+    procedure TestLocalRequiresFingerprint;
   end;
 
   { --frozen must detect tampered modules trees (and tampered
@@ -162,23 +163,6 @@ begin
   end;
 end;
 
-procedure RemoveAdditiveIdentityFields(const APath: string);
-var Lines: TStringList; i: Integer;
-begin
-  Lines := TStringList.Create;
-  try
-    Lines.LoadFromFile(APath);
-    for i := Lines.Count - 1 downto 0 do
-      if (Pos('resolvedCommit = ', Lines[i]) = 1)
-         or (Pos('sourceIdentity = ', Lines[i]) = 1)
-         or (Pos('constraintFingerprint = ', Lines[i]) = 1) then
-        Lines.Delete(i);
-    Lines.SaveToFile(APath);
-  finally
-    Lines.Free;
-  end;
-end;
-
 { ── lifecycle ─────────────────────────────────────────────────────── }
 
 procedure TInstallLocalDiamond.BeforeAll;
@@ -210,7 +194,7 @@ begin
   Expect<Boolean>(Pos('[package.branch-a]', Lock) > 0).ToBe(True);
   Expect<Boolean>(Pos('[package.branch-b]', Lock) > 0).ToBe(True);
   Expect<Boolean>(Pos('[package.leaf-c]', Lock) > 0).ToBe(True);
-  { Schema v3: source kind is inferable from the locator string, so
+  { The source kind is inferable from the locator string, so
     no sourceType field; the local-source locators are paths
     (../a, ../b, ../c). }
   Expect<Boolean>(Pos('source = "../a"', Lock) > 0).ToBe(True);
@@ -357,22 +341,18 @@ begin
   Expect<string>(LockAfter).ToBe(LockBefore);
 end;
 
-procedure TInstallLocalDiamond.TestLegacyV3FrozenSucceeds;
+procedure TInstallLocalDiamond.TestLocalRequiresFingerprint;
 var LockBefore, LockAfter: string; Raised: Boolean;
 begin
-  { A v4 lock without the optional identity fields (as repair carries from
-    early v3) has complete source/ref/hash evidence but not the additive
-    resolver identity fields. An unambiguous local graph remains valid and
-    must verify without regeneration. }
-  RemoveAdditiveIdentityFields(FRoot + '/lwpt.lock');
+  RemoveLockKeys(FRoot + '/lwpt.lock', ['constraintFingerprint']);
   LockBefore := ReadFileText(FRoot + '/lwpt.lock');
   Raised := False;
   try
     CmdInstall('lwpt.toml', True);
   except
-    on E: Exception do Raised := True;
+    on E: ELockfileError do Raised := Pos('constraintFingerprint', E.Message) > 0;
   end;
-  Expect<Boolean>(Raised).ToBe(False);
+  Expect<Boolean>(Raised).ToBe(True);
   LockAfter := ReadFileText(FRoot + '/lwpt.lock');
   Expect<string>(LockAfter).ToBe(LockBefore);
 end;
@@ -393,9 +373,8 @@ begin
     TestManifestPathInstallUsesManifestDirectory);
   Test('install --frozen: succeeds + leaves the lockfile unchanged',
     TestFrozenSucceedsWithoutRewritingLock);
-  Test('install --frozen: accepts an unambiguous v4 lock without the '
-    + 'optional identity fields (as repair carries from early v3)',
-    TestLegacyV3FrozenSucceeds);
+  Test('install --frozen requires every local constraint fingerprint',
+    TestLocalRequiresFingerprint);
 end;
 
 { ── TFrozenTamperDetection ────────────────────────────────────── }

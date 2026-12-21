@@ -75,8 +75,7 @@ procedure SplitConfigurationDirective(const ALine: string;
 function ConfigurationCandidates(const ADirectories: TStringArray;
   const AName: string): TStringArray;
 function CompilerSearch(const ARequest: TLWPTBuildRequest;
-  const AArguments: array of string; const AFiles: TLWPTOptionFiles;
-  const AForwardingOrder: Boolean = True): TLWPTCompilerSearch;
+  const AArguments: array of string; const AFiles: TLWPTOptionFiles): TLWPTCompilerSearch;
 function RebaseSearchOption(const AOption: string;
   const ARequest: TLWPTBuildRequest): string;
 
@@ -399,19 +398,6 @@ begin
     and SearchLines(ALines, 1 + Ord(ALines[1] = FPCResponseOrder));
 end;
 
-function LegacyForwardingList(const ALines: TStrings): Boolean;
-var
-  Last: string;
-begin
-  if ALines.Count < 2 then Exit(False);
-  Last := ALines[ALines.Count - 1];
-  { Older forwarding lists, including the bare option lists used by
-    callers, end with the installed generation and have no directives. }
-  Result := (Copy(Last, 1, 3) = '-Fu') and PathContains(UnitViewRoot, Copy(Last, 4, MaxInt))
-    and (ALines[1] <> FPCResponseOrder)
-    and (GeneratedList(ALines) or SearchLines(ALines, 0));
-end;
-
 function GeneratedSearchPaths(const ALines: TStrings): Boolean;
 begin
   { A single generated unit/include pair needs no order marker. }
@@ -731,8 +717,7 @@ end;
   Selection only follows the first matching file in the active search
   context, consuming the bytes that walker already captured. }
 function CompilerSearch(const ARequest: TLWPTBuildRequest;
-  const AArguments: array of string; const AFiles: TLWPTOptionFiles;
-  const AForwardingOrder: Boolean): TLWPTCompilerSearch;
+  const AArguments: array of string; const AFiles: TLWPTOptionFiles): TLWPTCompilerSearch;
 var
   Search: TLWPTCompilerSearch;
   Response, Directories, ResponseUnits, ResponseIncludes: TStringArray;
@@ -861,7 +846,7 @@ var
   procedure ReadConfiguration(const AName: string; const ADepth: Integer);
   var
     Lines: TStringList;
-    FileIndex, I, Level, First: Integer;
+    FileIndex, I, Level: Integer;
     Generated: Boolean;
     Line, Directive, Operand: string;
     Skip: array[0..MAXIMUM_OPTION_FILE_DEPTH] of Boolean;
@@ -884,7 +869,6 @@ var
     Lines := TStringList.Create;
     try
       Lines.Text := AFiles.Contents[FileIndex];
-      First := Length(Response);
       Generated := GeneratedSearchPaths(Lines);
       Level := 0;
       Skip[0] := False;
@@ -940,11 +924,6 @@ var
         Append(Search.Configurations[ConfigIndex].Lines, Line);
         Append(Response, Line);
       end;
-      { Only variant discovery uses the old manifest ordering. Preserve
-        the original file order for the compiler and ordinary lookups.
-        A nested file owns only the options it contributed. }
-      if AForwardingOrder and LegacyForwardingList(Lines) then
-        ReverseTail(Response, First);
       if Level <> 0 then Uncertain('unclosed conditional in "' + AName + '"');
     finally
       Lines.Free;

@@ -114,20 +114,16 @@ begin
       AInputs.View := UnitSearchView(Logical, ADriver.SearchesProjectRoot, Args, Files);
     end;
   end;
-  if (ADriver is TLWPTFPCCompilerDriver) and (AInputs.View.RelocateEntry
-    or AInputs.View.HasInstalledView) then
+  if (ADriver is TLWPTFPCCompilerDriver) and AInputs.View.RelocateEntry then
   begin
     { Keep the chosen forwarding units. Reconstruct ordinary compiler
       lookups with the same implicit paths that staging restores. }
     AInputs.ForwardingPaths := AInputs.View.Paths;
-    if AInputs.View.RelocateEntry then
-    begin
-      Staged := ARequest;
-      RestoreImplicitPaths(AInputs.View, Staged);
-      Args := ADriver.InvocationArguments(
-        TLWPTFPCCompilerDriver(ADriver).InputArguments(Staged, AOptions));
-    end;
-    Effective := UnitSearchView(Logical, ADriver.SearchesProjectRoot, Args, Files, False);
+    Staged := ARequest;
+    RestoreImplicitPaths(AInputs.View, Staged);
+    Args := ADriver.InvocationArguments(
+      TLWPTFPCCompilerDriver(ADriver).InputArguments(Staged, AOptions));
+    Effective := UnitSearchView(Logical, ADriver.SearchesProjectRoot, Args, Files);
     AInputs.View.Paths := Effective.Paths;
     AInputs.View.Search := Effective.Search;
   end;

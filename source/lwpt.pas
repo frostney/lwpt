@@ -1343,8 +1343,7 @@ begin
 
     SetLength(RepairOpts, 0);
     Registry.Add(TSubcommand.Create('repair',
-      'Recover project and shared-cache residue and upgrade a v3 lockfile '
-      + 'to v4', '',
+      'Recover interrupted installs and clean up project and shared caches', '',
       @HandleRepair, RepairOpts));
 
     SetLength(RegistryOpts, 22);

@@ -32,11 +32,9 @@ var
   LockPath: string;
 begin
   Ctx := LoadManifestContext(AManifestPath);
-  { A v3 lock is refused before hooks or any other change (ADR-0052). }
-  RequireProjectLockfileSchema(Ctx);
   SetLength(Lock, 0);
   LockPath := IncludeTrailingPathDelimiter(Ctx.ProjectRoot) + LOCKFILE;
-  if FileExists(LockPath) then
+  if LongPathFileExists(LockPath) then
     Lock := LoadLockfile(LockPath);
   Entries := CollectOutdated(Ctx.Manifest, Lock, @ListRemoteRefs);
   if AJSON then

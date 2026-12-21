@@ -28,8 +28,7 @@ function ConfigureBuildUnitPaths(const AOrder: TLWPTConfigurationUnits;
   var ARequest: TLWPTBuildRequest; var AOptions: TLWPTCompilerInvocationOptions): string;
 function UnitSearchView(const ARequest: TLWPTBuildRequest;
   const ASearchesRoot: Boolean; const AArguments: LWPT.Core.TStringArray;
-  const AFiles: TLWPTOptionFiles;
-  const AForwardingOrder: Boolean = True): TLWPTUnitView;
+  const AFiles: TLWPTOptionFiles): TLWPTUnitView;
 function ResolveUnitView(const ARequest: TLWPTBuildRequest;
   const ASearchesRoot: Boolean; const AArguments: LWPT.Core.TStringArray;
   const AFiles: TLWPTOptionFiles): TLWPTUnitView;
@@ -106,8 +105,7 @@ end;
 
 function UnitSearchView(const ARequest: TLWPTBuildRequest;
   const ASearchesRoot: Boolean; const AArguments: LWPT.Core.TStringArray;
-  const AFiles: TLWPTOptionFiles;
-  const AForwardingOrder: Boolean): TLWPTUnitView;
+  const AFiles: TLWPTOptionFiles): TLWPTUnitView;
 var
   Paths: LWPT.Core.TStringArray;
   EntryDir, Path, Root: string;
@@ -119,7 +117,7 @@ begin
   EntryDir := ExtractFileDir(ExpandFileName(ARequest.Inputs.EntryPoint));
   if ASearchesRoot then AddPath(Paths, Root);
   AddPath(Paths, EntryDir);
-  Result.Search := CompilerSearch(ARequest, AArguments, AFiles, AForwardingOrder);
+  Result.Search := CompilerSearch(ARequest, AArguments, AFiles);
   Result.HasInstalledView := Result.Search.Installed;
   for Path in Result.Search.UnitPaths do AddPath(Paths, Path);
   for Path in ARequest.Inputs.UnitPaths do
@@ -239,7 +237,7 @@ begin
       end;
     if not Captured then
     begin
-      { A plain inline list has no captured response entry. }
+      { A driver that extracts paths may have no captured response entry. }
       if CaptureInputFile(GetCurrentDir, ASource, Content) = 'missing' then Exit;
       Lines.Text := Content;
     end;
@@ -355,17 +353,12 @@ function PrepareUnitView(const AView: TLWPTUnitView;
 var
   Family: TLWPTUnitFamily;
   Directory, Selected, Entry: string;
-  Configuration: TLWPTConfiguration;
   I: Integer;
 begin
   Result := ARequest;
   if (AView.Key = '') and not AView.HasInstalledView then Exit;
   Directory := ExpandFileName(AJobRoot + '/v');
   LongPathForceDirectories(Directory);
-  for Configuration in AView.Search.Configurations do
-    if (AOptions.ConfigurationFile <> '') and SameFileName(
-      ExpandFileName(Configuration.Name), ExpandFileName(AOptions.ConfigurationFile)) then
-      AOptions.KeepResponseFile := True;
   AOptions.ConfigurationFile := PrivateConfiguration(AView, Directory,
     AOptions.ConfigurationFile);
   for I := 0 to High(AView.Families) do

@@ -304,6 +304,17 @@ begin
   Expect<Boolean>(FileExists(FRoot + '/' + Patch)).ToBe(False);
   Expect<Boolean>(Pos('after', Read(EditFiles + UnitPath)) > 0).ToBe(True);
   Run(['install', '--frozen']);
+
+  { The original manifest can still be present when the patch has
+    already landed. Its default location belongs to this dependency. }
+  Child := RunLwptTesting(['patch', 'leaf', '--commit'], FRoot,
+    [PROJECT_NAME + '_TEST_HALT_AFTER_MANIFEST=1']);
+  if Child.ExitCode <> 90 then Fail(Child.Stderr);
+  WriteTextFile(FRoot + '/' + MANIFEST_FILE, PreviousManifest);
+  Run(['repair']);
+  Expect<Boolean>(FileExists(FRoot + '/' + Patch)).ToBe(False);
+  Expect<string>(Read(LOCKFILE)).ToBe(PreviousLock);
+  Expect<string>(Read(MANIFEST_FILE)).ToBe(PreviousManifest);
   Run(['patch', 'leaf', '--commit']);
   Run(['install', '--frozen']);
 end;

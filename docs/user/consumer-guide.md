@@ -323,11 +323,6 @@ when that package is a test tool. A package you consume does not bring its
 own test tools. Two local packages that require incompatible versions still
 conflict. The project has one version per name and one `lwpt.cfg`.
 
-Before moving a declaration, upgrade the CLI locally and in CI. Check that
-`lwpt add --help` lists `--dev`. Choose the CLI version independently of
-the testing library. Older tools can ignore the section, even in a frozen
-check. Existing regular dependencies keep their behavior.
-
 ```sh
 lwpt add ../checks --dev
 lwpt add ../checks
@@ -376,10 +371,9 @@ is available. A higher major or a higher minor within major zero counts
 as `major`. A missing lock entry with an available version also counts
 as `major`. A changed non-version ref counts as `newer`.
 
-Releases through 0.12.1 return the same array without `schema` and
-`version`. Support that legacy form only if both fields are absent.
-Otherwise check the schema and integer version before reading the rows.
-Allow additional fields within a supported version.
+Require `schema = "lwpt.outdated"` and integer `version = 1` before
+reading the rows. Stop on a missing or unknown header. Additional
+fields are allowed within a supported version.
 
 ## Choose the files a package installs
 
@@ -460,8 +454,7 @@ download and its `archiveHash` intact. See
 
 ## Patch an installed dependency
 
-Use a CLI that lists `lwpt patch` in its help. If you have a `[patch]`
-run task, rename it before upgrading. Start from a verified install.
+Start from a verified install. The CLI reserves `patch` for this command.
 For a direct dependency named `parser`, run the following commands.
 
 ```sh
@@ -508,13 +501,9 @@ for the format limits and recovery rules.
 
 ## Restore the compiler search paths
 
-Use the same CLI locally and in CI. The 0.12.1 Actions example checks
-generated paths but still writes older multi-directory response files.
-On that release keep a single visible provider for each unit and include.
-When upgrading both environments to the new
-[search order](./build-system.md#trace-units-and-includes), refresh
-generated paths once. Check which provider wins if duplicates exist.
-Move the intended directory earlier in `units` where necessary.
+Use the same CLI locally and in CI. If directories contain duplicate
+units, [check the search order](./build-system.md#trace-units-and-includes).
+Put the intended directory first in `units`.
 
 Run `lwpt install --frozen` in CI. If it reports a missing or stale
 response file, review the manifest and lock. Restore any missing archives
@@ -527,83 +516,18 @@ Project install hooks run even in frozen mode.
 With the default filename, a program with no build-specific flags or
 hooks can use `fpc @lwpt.cfg main.pas` directly. For
 `cfg-file = "custom.cfg"`, run `fpc @custom.cfg main.pas` instead.
-Older custom files may need a one-time offline refresh of their header.
 See the [comparison rules](../contributor/compatibility.md#reading-and-restoring-generated-state)
 and the [limits on duplicate unit names](../contributor/compatibility.md#what-a-project-owns).
 
-## Upgrade from LWPT 0.7.0 or earlier
+## Verify the lockfile
 
-A project from these releases can have a schema-v3 `lwpt.lock`. Modern
-installers require v4. [Repair](../adr/0052-lockfile-schema-v4-framed-tree-digest.md)
-can upgrade v3 offline with the original dependency declarations, local
-sources, archives and any registry proofs. Keep a clean copy of the project.
-Migrate and verify it before upgrading any dependency.
+Run `lwpt install --frozen` on a clean checkout. If LWPT refuses the lock,
+[check the recovery options](../contributor/compatibility.md#reading-and-restoring-generated-state)
+before resolving again.
 
-1. Install the new CLI. Keep `lwpt.lock` and `.lwpt/` intact. Check old
-   hooks and commands in the root and each workspace manifest. Convert
-   [legacy commands](#convert-a-legacy-command) before running any hooks.
-2. Run `lwpt repair`. It upgrades the lock, then maintains the per-user
-   cache. The second step can take minutes for a large cache.
-3. Review the diff. Check the locked versions and sources. Compare installed
-   files with their workspace sources. Older workspace links become
-   snapshots and stale copies can change. Check the generated compiler
-   paths and the generation under `.lwpt/variants/` if the file names one.
-4. Run `lwpt install --frozen`. A successful `repair` alone does not verify
-   the lock. Run `lwpt agents` if the project keeps a generated block.
-   Review [test selection](../contributor/testing.md#upgrade-from-test-tiers)
-   and inventory readers before running tests. Check for `--tier` even
-   without an inventory file. Apply the
-   [column change](../contributor/testing.md#upgrade-a-v1-test-inventory)
-   if the project has a v1 inventory. Build and test the project.
-5. Commit the manifest edits, `lwpt.lock`, the configured response file
-   (normally `lwpt.cfg`), installed state and any updated inventory and
-   agent references together.
+## Choose a dependency version
 
-### Convert a legacy command
-
-Before 0.6.0 a bare path such as `touch = "scripts/touch-pre.pas"`
-ran a Pascal hook through InstantFPC. The same string still parses but
-now names an executable directly. A frozen install can pass before a
-later build fails to run the script. Check both project hooks and hooks
-inside individual build entries. Keep each hook in its original scope
-and convert the value to an explicit command.
-
-```toml
-[prebuild]
-touch = { command = "instantfpc", args = ["scripts/touch-pre.pas"] }
-```
-
-LWPT parses the manifest before repair. For a Pascal hook that used
-`script = "scripts/stamp-version.pas"`, put the script first in `args`
-and keep the existing inputs and output. For example, the earlier LWPT
-self-build hook becomes
-
-```toml
-[prebuild]
-stamp-version = { command = "instantfpc",
-                  args = ["scripts/stamp-version.pas"],
-                  inputs = ["lwpt.toml"],
-                  output = "source/Version.inc" }
-```
-
-Keep any original arguments after the script. Use the same command form
-for Pascal run tasks. In a [compiler profile](../adr/0030-root-compiler-profiles.md),
-replace `executable` with `command` or convert a Pascal `script` as above.
-Rename tasks that [collide with built-ins](../contributor/compatibility.md#upgrade-an-existing-project).
-Leave locked dependency archives intact. When consumed as dependencies,
-their project and per-entry hooks are ignored, including legacy scripts.
-If you build a package itself, convert its own hooks in its source project.
-These edits leave the dependency declarations alone.
-
-### Recover missing inputs
-
-If dependency declarations already changed or an archive is missing, repair
-can stop before cache maintenance. Restore the locked declarations and any
-files named in the diagnostic from the same revision. Reapply any syntax
-fixes and retry. A constraint change can matter even if the locked version
-still satisfies it. Do not discard a lock to work around missing inputs.
-
-After verifying the migration, use `lwpt update <name>` to move a git-host
+Use `lwpt update <name>` to move a git-host
 dependency to its newest tag. It keeps an exact pin exact and preserves
 inline `include` and `exclude`. It leaves `lwpt.toml` unchanged when the
 new tag already satisfies the constraint.
@@ -641,7 +565,7 @@ rewrites one of these files on every run, move that edit to a separate step firs
 | Find and apply newer git-host dependency versions | `lwpt outdated`, `lwpt update` | [Outdated and update](../adr/0039-outdated-update-subcommands.md) |
 | Consume packages from a self-hosted registry | `registry:` dependencies and a root `[registries]` table | [Registry dependencies](../adr/0051-registry-dependency-sources.md) |
 | Run a registry origin or mirror, or publish to one | `lwpt registry` | [Registry deployment](registry-deployment.md) |
-| Recover from an interrupted install or upgrade a v3 lockfile | `lwpt repair` | `lwpt repair --help` |
+| Recover from an interrupted install | `lwpt repair` | `lwpt repair --help` |
 | Parse application arguments and provide help | `cli` package | [Build a command line on the `cli` package](cli-package.md), [CLI public types](../../packages/cli/source/CLI.Options.pas), [subcommands](../../packages/cli/source/CLI.Subcommands.pas) |
 | Build selected binaries | `lwpt build` | [Build system](build-system.md) |
 | Run native tests | `testing` package and `lwpt test` | [Testing](../contributor/testing.md) |

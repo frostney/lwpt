@@ -239,7 +239,7 @@ begin
           RemoveGeneratedPaths(Lines, ARequest.Inputs.UnitPaths,
             ARequest.Inputs.IncludePaths);
         end
-        else if APascalSource and not Directives then
+        else if not FPC and APascalSource and not Directives then
         begin
           InlineSearchOrder(Lines);
           AppendUnitDirsFromOptions(Lines, ARequest.Inputs.UnitPaths);

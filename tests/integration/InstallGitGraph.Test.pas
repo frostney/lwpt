@@ -14,6 +14,7 @@ uses
   LWPT.PackageFiles,
   TestingPascalLibrary,
   Tests.HTTPMockServer,
+  Tests.LockSchema,
   Tests.LwptSubprocess,
   Tests.Scratch,
   Tests.TarSynth;
@@ -67,13 +68,13 @@ type
     procedure TestOfflineCorruptArchiveIsNotFetchedAround;
     procedure TestOfflineManifestDriftFailsBeforePublication;
     procedure TestOfflineCompatibleDriftFailsBeforePublication;
-    procedure TestOfflineAcceptsUnambiguousEarlyV3Lock;
-    procedure TestOfflineAcceptsEarlyV3SHAIdentity;
+    procedure TestOfflineRequiresIdentity;
+    procedure TestOfflineRequiresCommit;
     procedure TestOfflineRestoresLocalAndWorkspaceDependencies;
     procedure TestOfflineRestoresDirectURLWithoutTransport;
     procedure TestOfflineRequiresExistingLock;
     procedure TestOfflineAndFrozenAreMutuallyExclusive;
-    procedure TestMovedTagBehindEarlyLockFailsUntilAccepted;
+    procedure TestInstallRequiresCommit;
     procedure TestMovedLockedTagFailsUntilAccepted;
     procedure TestMovedLockedTagFailsManifestMutation;
     procedure TestMovedBranchKeepsFollowing;
@@ -162,51 +163,6 @@ begin
     'archive|parent|' + PARENT_V1_COMMIT)).ToBe(1);
   Expect<Integer>(RequestCount(
     'archive|anchor|' + ANCHOR_COMMIT)).ToBe(1);
-end;
-
-procedure RemoveAdditiveIdentityFields(const APath: string);
-var Lines: TStringList; i: Integer;
-begin
-  Lines := TStringList.Create;
-  try
-    Lines.LoadFromFile(APath);
-    for i := Lines.Count - 1 downto 0 do
-      if (Pos('resolvedCommit = ', Lines[i]) = 1)
-         or (Pos('sourceIdentity = ', Lines[i]) = 1)
-         or (Pos('constraintFingerprint = ', Lines[i]) = 1) then
-        Lines.Delete(i);
-    Lines.SaveToFile(APath);
-  finally
-    Lines.Free;
-  end;
-end;
-
-procedure RemoveLockKey(const APath, AKey: string);
-var Lines: TStringList; LineIndex: Integer;
-begin
-  Lines := TStringList.Create;
-  try
-    Lines.LoadFromFile(APath);
-    for LineIndex := Lines.Count - 1 downto 0 do
-      if Pos(AKey + ' = ', Lines[LineIndex]) = 1 then Lines.Delete(LineIndex);
-    Lines.SaveToFile(APath);
-  finally
-    Lines.Free;
-  end;
-end;
-
-procedure RemoveResolvedCommit(const APath: string);
-var Lines: TStringList; i: Integer;
-begin
-  Lines := TStringList.Create;
-  try
-    Lines.LoadFromFile(APath);
-    for i := Lines.Count - 1 downto 0 do
-      if Pos('resolvedCommit = ', Lines[i]) = 1 then Lines.Delete(i);
-    Lines.SaveToFile(APath);
-  finally
-    Lines.Free;
-  end;
 end;
 
 procedure TInstallGitGraph.WriteRoot(const ARoot, AName,
@@ -587,11 +543,12 @@ begin
   Expect<Integer>(RequestCount('refs|shared')).ToBe(0);
 end;
 
-procedure TInstallGitGraph.TestOfflineAcceptsUnambiguousEarlyV3Lock;
+procedure TInstallGitGraph.TestOfflineRequiresIdentity;
 var Root, LockText: string; Run: TLwptResult;
 begin
-  PrepareOfflineSeed('offline-early-v3', Root, LockText);
-  RemoveAdditiveIdentityFields(Root + '/lwpt.lock');
+  PrepareOfflineSeed('offline-incomplete', Root, LockText);
+  RemoveLockKeys(Root + '/lwpt.lock',
+    ['resolvedCommit', 'sourceIdentity', 'constraintFingerprint']);
   LockText := ReadBinaryFile(Root + '/lwpt.lock');
   RecursiveDelete(Root + '/.lwpt/modules');
   SysUtils.DeleteFile(Root + '/lwpt.cfg');
@@ -602,22 +559,21 @@ begin
   WriteTextFile(FFixtureRoot + '/requests.log', '');
 
   Run := RunInstall(Root, ['install', '--offline']);
-  DumpRunFailure('offline restore without identity fields', Run, 0);
-  Expect<Integer>(Run.ExitCode).ToBe(0);
+  Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
+  Expect<Boolean>(Pos('sourceIdentity', Run.Stderr) > 0).ToBe(True);
   Expect<string>(ReadBinaryFile(Root + '/lwpt.lock')).ToBe(LockText);
-  Expect<Boolean>(FileExists(Root
-    + '/.lwpt/modules/shared/source/shared.pas')).ToBe(True);
-  Expect<Boolean>(FileExists(Root + '/lwpt.cfg')).ToBe(True);
+  Expect<Boolean>(DirectoryExists(Root + '/.lwpt/modules/shared')).ToBe(False);
+  Expect<Boolean>(FileExists(Root + '/lwpt.cfg')).ToBe(False);
   Expect<Integer>(RequestCount('refs|shared')).ToBe(0);
 end;
 
-procedure TInstallGitGraph.TestOfflineAcceptsEarlyV3SHAIdentity;
+procedure TInstallGitGraph.TestOfflineRequiresCommit;
 var Root, LockText: string; Run: TLwptResult;
 begin
-  FCacheRoot := FScratch + '/offline-early-v3-sha-cache';
+  FCacheRoot := FScratch + '/offline-incomplete-sha-cache';
   RecursiveDelete(FCacheRoot);
-  Root := FScratch + '/offline-early-v3-sha';
-  WriteRoot(Root, 'offline-early-v3-sha',
+  Root := FScratch + '/offline-incomplete-sha';
+  WriteRoot(Root, 'offline-incomplete-sha',
     'shared = "fixture/shared@' + SHARED_COMMIT + '"'#10);
   { A commit pin is verified online (ADR-0047); advertising it as a tag tip
     proves it without an upload-pack fixture. }
@@ -628,7 +584,7 @@ begin
   Run := RunInstall(Root, ['install']);
   DumpRunFailure('offline SHA seed', Run, 0);
   Expect<Integer>(Run.ExitCode).ToBe(0);
-  RemoveAdditiveIdentityFields(Root + '/lwpt.lock');
+  RemoveLockKeys(Root + '/lwpt.lock', ['resolvedCommit']);
   LockText := ReadBinaryFile(Root + '/lwpt.lock');
   RecursiveDelete(Root + '/.lwpt/modules');
   SysUtils.DeleteFile(Root + '/lwpt.cfg');
@@ -638,12 +594,11 @@ begin
   WriteTextFile(FFixtureRoot + '/requests.log', '');
 
   Run := RunInstall(Root, ['install', '--offline']);
-  DumpRunFailure('offline SHA restore without identity fields', Run, 0);
-  Expect<Integer>(Run.ExitCode).ToBe(0);
+  Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
+  Expect<Boolean>(Pos('resolvedCommit', Run.Stderr) > 0).ToBe(True);
   Expect<string>(ReadBinaryFile(Root + '/lwpt.lock')).ToBe(LockText);
-  Expect<Boolean>(FileExists(Root
-    + '/.lwpt/modules/shared/source/shared.pas')).ToBe(True);
-  Expect<Boolean>(FileExists(Root + '/lwpt.cfg')).ToBe(True);
+  Expect<Boolean>(DirectoryExists(Root + '/.lwpt/modules/shared')).ToBe(False);
+  Expect<Boolean>(FileExists(Root + '/lwpt.cfg')).ToBe(False);
   Expect<Integer>(RequestCount('refs|shared')).ToBe(0);
 end;
 
@@ -794,62 +749,20 @@ begin
   Expect<Integer>(RequestCount('refs|shared')).ToBe(0);
 end;
 
-procedure TInstallGitGraph.
-  TestMovedTagBehindEarlyLockFailsUntilAccepted;
+procedure TInstallGitGraph.TestInstallRequiresCommit;
 var
-  Root, ArchivePath, LockText, LockBefore, Combined: string;
+  Root, LockText: string;
   Run: TLwptResult;
 begin
-  Root := FScratch + '/moved-tag-with-early-lock';
-  WriteRoot(Root, 'moved-tag-with-early-lock',
-    'shared = "fixture/shared@^1.0.0"'#10);
-  WriteRefs('shared', 'tag|v1.0.0|' + SHARED_COMMIT + '|'#10);
-  WriteArchive('shared', SHARED_COMMIT,
-    '[package]'#10 + 'name = "shared"'#10 + 'version = "1.0.0"'#10
-    + 'units = ["source"]'#10);
-  WriteTextFile(FFixtureRoot + '/requests.log', '');
-
-  Run := RunInstall(Root, ['install']);
-  if Run.ExitCode <> 0 then
-    WriteLn('--- original tag install ---'#10, Run.Stdout, Run.Stderr, '---');
-  Expect<Integer>(Run.ExitCode).ToBe(0);
-  RemoveResolvedCommit(Root + '/lwpt.lock');
-  LockBefore := ReadBinaryFile(Root + '/lwpt.lock');
-
-  { A lock without the optional commit field (as repair carries from early
-    v3) records no commit, so the move is caught by the archive it pinned:
-    the new commit serves different bytes. }
-  WriteRefs('shared', 'tag|v1.0.0|' + MUTATED_SHARED_COMMIT + '|'#10);
-  WriteArchive('shared', MUTATED_SHARED_COMMIT,
-    '[package]'#10 + 'name = "shared"'#10 + 'version = "1.0.1"'#10
-    + 'units = ["source"]'#10);
-  WriteTextFile(FFixtureRoot + '/requests.log', '');
-
-  Run := RunInstall(Root, ['install']);
-  Combined := Run.Stdout + Run.Stderr;
-  Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
-  Expect<Boolean>(Pos('dependency "shared": tag "v1.0.0" moved upstream '
-    + 'since it was locked: its archive no longer matches lwpt.lock',
-    Combined) > 0).ToBe(True);
-  Expect<Boolean>(Pos('install --accept-moved-tags', Combined) > 0)
-    .ToBe(True);
-  Expect<string>(ReadBinaryFile(Root + '/lwpt.lock')).ToBe(LockBefore);
-
+  PrepareOfflineSeed('missing-commit', Root, LockText);
+  RemoveLockKeys(Root + '/lwpt.lock', ['resolvedCommit']);
+  LockText := ReadBinaryFile(Root + '/lwpt.lock');
   WriteTextFile(FFixtureRoot + '/requests.log', '');
   Run := RunInstall(Root, ['install', '--accept-moved-tags']);
-  Combined := Run.Stdout + Run.Stderr;
-  if Run.ExitCode <> 0 then
-    WriteLn('--- moved tag install ---'#10, Combined, '---');
-  Expect<Integer>(Run.ExitCode).ToBe(0);
-  Expect<Integer>(RequestCount(
-    'archive|shared|' + MUTATED_SHARED_COMMIT)).ToBe(1);
-  ArchivePath := Root + '/.lwpt/archives/shared-v1.0.0.tar.gz';
-  LockText := ReadText(Root + '/lwpt.lock');
-  Expect<Boolean>(Pos('resolvedCommit = "' + MUTATED_SHARED_COMMIT + '"',
-    LockText) > 0).ToBe(True);
-  Expect<Boolean>(Pos('resolvedRefKind = "tag"', LockText) > 0).ToBe(True);
-  Expect<Boolean>(Pos('archiveHash = "sha256:' + SHA256File(ArchivePath)
-    + '"', LockText) > 0).ToBe(True);
+  Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
+  Expect<Boolean>(Pos('resolvedCommit', Run.Stderr) > 0).ToBe(True);
+  Expect<string>(ReadBinaryFile(Root + '/lwpt.lock')).ToBe(LockText);
+  Expect<Integer>(RequestCount('refs|shared')).ToBe(0);
 end;
 
 procedure TInstallGitGraph.TestMovedTagRespelledAsSemverFails;
@@ -957,7 +870,7 @@ begin
   DumpRunFailure('branch seed', Run, 0);
   Expect<Integer>(Run.ExitCode).ToBe(0);
   { A lock written before ref kinds were recorded. }
-  RemoveLockKey(Root + '/lwpt.lock', 'resolvedRefKind');
+  RemoveLockKeys(Root + '/lwpt.lock', ['resolvedRefKind']);
   LockBefore := ReadBinaryFile(Root + '/lwpt.lock');
 
   WriteRefs('shared', 'branch|main|' + MUTATED_SHARED_COMMIT + '|'#10);
@@ -1238,7 +1151,7 @@ begin
   Run := RunInstall(Root, ['install']);
   DumpRunFailure('legacy tag seed', Run, 0);
   Expect<Integer>(Run.ExitCode).ToBe(0);
-  RemoveLockKey(Root + '/lwpt.lock', 'resolvedRefKind');
+  RemoveLockKeys(Root + '/lwpt.lock', ['resolvedRefKind']);
 
   { Same commit, now advertised as a branch: the install may proceed, but
     the lock keeps the kind unknown. }
@@ -1517,17 +1430,11 @@ begin
   Expect<Integer>(RequestCount(
     'archive|shared|' + SHARED_COMMIT)).ToBe(0);
 
-  { The same graph is genuinely ambiguous in a v4 lock without the optional
-    identity fields (as repair carries from early v3): its named
-    ref and SHA constraint cannot be proven equivalent without the additive
-    authoritative commit field. Frozen mode must explain regeneration. }
-  RemoveAdditiveIdentityFields(Root + '/lwpt.lock');
+  { A named ref cannot stand in for its missing commit. }
+  RemoveLockKeys(Root + '/lwpt.lock', ['resolvedCommit']);
   Run := RunInstall(Root, ['install', '--frozen']);
   Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
-  Expect<Boolean>(Pos('records no authoritative commit identity',
-    Run.Stdout + Run.Stderr) > 0).ToBe(True);
-  Expect<Boolean>(Pos('without --frozen', Run.Stdout + Run.Stderr) > 0)
-    .ToBe(True);
+  Expect<Boolean>(Pos('resolvedCommit', Run.Stderr) > 0).ToBe(True);
 end;
 
 function LockValue(const ALockText, AKey: string): string;
@@ -2455,12 +2362,10 @@ begin
     TestOfflineManifestDriftFailsBeforePublication);
   Test('offline rejects compatible manifest drift before publication starts',
     TestOfflineCompatibleDriftFailsBeforePublication);
-  Test('offline accepts an unambiguous v4 lock without the optional '
-    + 'identity fields (as repair carries from early v3)',
-    TestOfflineAcceptsUnambiguousEarlyV3Lock);
-  Test('offline derives a SHA identity from the locked ref of a v4 lock '
-    + 'without the optional identity fields (as repair carries from early v3)',
-    TestOfflineAcceptsEarlyV3SHAIdentity);
+  Test('offline requires the source identity and constraint fingerprint',
+    TestOfflineRequiresIdentity);
+  Test('offline requires a commit even when the ref is a SHA',
+    TestOfflineRequiresCommit);
   Test('offline restores local and workspace dependencies from their paths',
     TestOfflineRestoresLocalAndWorkspaceDependencies);
   Test('offline restores a direct URL archive without touching transport',
@@ -2469,9 +2374,8 @@ begin
     TestOfflineRequiresExistingLock);
   Test('offline and frozen install modes are mutually exclusive',
     TestOfflineAndFrozenAreMutuallyExclusive);
-  Test('a tag moved behind a lock without commit identity fails on its '
-    + 'archive until accepted',
-    TestMovedTagBehindEarlyLockFailsUntilAccepted);
+  Test('accepting moved tags still requires a locked commit',
+    TestInstallRequiresCommit);
   Test('a locked tag moved upstream fails until explicitly accepted',
     TestMovedLockedTagFailsUntilAccepted);
   Test('a manifest mutation refuses a moved locked tag and keeps the manifest',

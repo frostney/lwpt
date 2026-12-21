@@ -1084,7 +1084,7 @@ begin
   Refused(REGISTRIES + '[dependencies]'#10'json = "registry:default/json@^1.0.0"'#10,
     'must not be "default"');
   Refused(REGISTRIES + '[dependencies]'#10'json = { source = "registry:json", '
-    + 'version = "^1.0.0", tag = "v1" }'#10, 'earlier manifest shape');
+    + 'version = "^1.0.0", tag = "v1" }'#10, 'unsupported field "tag"');
   { Never on the package's own name, on its own origin or another. }
   Refused(REGISTRIES + '[dependencies]'#10'dep = "registry:dep@^1.0.0"'#10,
     'dependency "dep" names this package itself');

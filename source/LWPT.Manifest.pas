@@ -772,7 +772,7 @@ begin
 end;
 
 { Public 4-arg form: backward-compatible signature used by tests +
-  legacy callers that don't have a [sources] context. Equivalent
+  callers that don't have a [sources] context. Equivalent
   to passing an empty custom-source list, strict mode. }
 procedure ParseDependencySource(const ASource: string;
   out AKind: TSourceKind; out AHost: THostKind; out ALocator: string);
@@ -897,9 +897,6 @@ end;
   `name = { source = "...", version = "...", include = [...],
             exclude = [...] }`
   go through ParseDependencySource + ParseVersionSpec for consistency.
-  The earlier inline-table shape (source = "github|gitlab|..." +
-  separate repo/ref/tag/asset keys) is rejected with a migration
-  hint pointing at ADR-0009.
   ─────────────────────────────────────────────────────────────────── }
 procedure SplitBareDepString(const ABare: string;
   out ASource, ASpec: string);
@@ -1088,42 +1085,20 @@ end;
 
 procedure ParseTableDep(ANode: TTOMLNode;
   const ACustomSources: TCustomSourceArray; var ADep: TDependency);
-var SrcStr, SpecStr, Legacy: string;
+var SrcStr, SpecStr, InvalidKey: string;
 begin
-  { Detect the earlier schema before doing anything else. The migration
-    hint points at the ADR; the old shape is irrecoverable since
-    "github"/"gitlab"/"bitbucket"/"release"/"local" as a literal
-    source value has different semantics per the current schema (everything but
-    "local" is now ambiguous with the new locator-as-source design). }
-  Legacy := HasAnyKey(ANode, ['repo', 'ref', 'tag', 'asset', 'path']);
-  if Legacy <> '' then
+  { Registry archives also use this parser directly. Do not silently drop
+    an extra locator, version or extraction constraint in either path. }
+  InvalidKey := HasAnyKey(ANode, UNSUPPORTED_DEPENDENCY_FIELDS);
+  if InvalidKey <> '' then
     raise EManifestError.CreateFmt(
-      'dependency "%s": the earlier manifest shape (separate "%s" key '
-      + 'alongside source) is no longer supported. The source string '
-      + 'itself now carries the locator. Rewrite as a bare shorthand '
-      + '"name = ''<source>@<version>''" or an inline table with just '
-      + '{ source = "...", version = "...", include = [...], '
-      + 'exclude = [...] }. '
-      + 'See ADR-0009 for the syntax reference.',
-      [ADep.Name, Legacy]);
+      'dependency "%s" has unsupported field "%s". Use source, version, '
+      + 'include and exclude to describe the dependency.', [ADep.Name, InvalidKey]);
 
   SrcStr := TomlStr(ANode, 'source', '');
   if SrcStr = '' then
     raise EManifestError.CreateFmt(
       'dependency "%s": missing required "source" key', [ADep.Name]);
-
-  { Detect the earlier source-kind literal values too — they're now
-    invalid as a source string because they don't match any locator
-    shape. The error message names the current replacement. }
-  if (SrcStr = 'github') or (SrcStr = 'gitlab') or (SrcStr = 'bitbucket')
-     or (SrcStr = 'release') or (SrcStr = 'http') then
-    raise EManifestError.CreateFmt(
-      'dependency "%s": source = "%s" is the earlier kind selector. '
-      + 'In a later cycle the source value IS the locator. Rewrite as e.g. '
-      + '"owner/repo" (github), "gitlab:owner/repo", '
-      + '"bitbucket:owner/repo", or "https://example.com/x.tar.gz". '
-      + 'See ADR-0009.',
-      [ADep.Name, SrcStr]);
 
   SpecStr := TomlStr(ANode, 'version', '');
   ADep.SrcOriginal := SrcStr;
@@ -1135,16 +1110,6 @@ begin
     raise EManifestError.CreateFmt(
       'dependency "%s": local source "%s" cannot have a version spec '
       + '(got version = "%s")', [ADep.Name, SrcStr, SpecStr]);
-
-  { earlier had a single `subdir` string for re-rooting extraction;
-    that form is rejected with a migration hint. The new include /
-    exclude shape covers the same use case and more (multiple
-    subdirs, exclude patterns) and mirrors [format] semantics. }
-  if TomlGet(ANode, 'subdir') <> nil then
-    raise EManifestError.CreateFmt(
-      'dependency "%s": the `subdir = "..."` field was removed in a later cycle. '
-      + 'Use `include = ["<subdir>/**"]` instead. See ADR-0009.',
-      [ADep.Name]);
 
   ReadGlobArray(ANode, 'include', ADep.IncludeGlobs);
   ReadGlobArray(ANode, 'exclude', ADep.ExcludeGlobs);
@@ -1188,11 +1153,6 @@ begin
     Exit;
   end;
 
-  if TomlGet(ANode, 'script') <> nil then
-    raise EManifestError.CreateFmt(
-      '%s "%s": legacy "script" is no longer supported; use '
-      + '"command" and explicit "args" (for Pascal, command = '
-      + '"instantfpc"). See ADR-0011.', [AContext, AName]);
   if (TomlGet(ANode, 'command') <> nil)
      and not TomlIsString(TomlGet(ANode, 'command')) then
     raise EManifestError.CreateFmt(
@@ -1903,6 +1863,7 @@ var
   D        : TDependency;
   Entry        : TLWPTBuildEntry;
   CompilerProfile: TLWPTCompilerProfile;
+  InvalidKey: string;
   CS       : TCustomSource;
   Hook     : THook;
   Ctx      : TPlaceholderCtx;
@@ -1955,8 +1916,7 @@ begin
     Result.Name    := TomlStr(TomlGet(Root, 'package'), 'name', '');
     Result.Version := TomlStr(TomlGet(Root, 'package'), 'version',
       MANIFEST_DEFAULT_PACKAGE_VERSION);
-    if Result.Name = '' then
-      Result.Name := TomlStr(Root, 'name', MANIFEST_DEFAULT_NAME);
+    if Result.Name = '' then Result.Name := MANIFEST_DEFAULT_NAME;
 
     { [package].units supplies both unit and include search roots. }
     ArrNode := TomlGet(TomlGet(Root, 'package'), 'units');
@@ -2054,10 +2014,7 @@ begin
     { [dependencies] — each child is either a bare string in the
       ADR-0009 shorthand form `name = "<source>@<spec>"`, or an
       inline table `name = { source = "...", version = "...",
-      include = [...], exclude = [...] }`. The earlier shape (separate
-      source/repo/ref
-      keys with source = "github|gitlab|...") is hard-errored with
-      a migration hint. }
+      include = [...], exclude = [...] }`. }
     ReadDependencySection(TomlGet(Root, 'dependencies'), dsDependencies, Result, AIsRoot);
     ReadDependencySection(TomlGet(Root, 'dev-dependencies'), dsDevDependencies, Result, AIsRoot);
     { Root registry dependencies must name a declared registry now; members
@@ -2067,8 +2024,7 @@ begin
         if Result.Deps[j].SrcKind = skRegistry then
           RegistryAliasFor(Result, Result.Deps[j]);
 
-    (* [build] — replaces the legacy [targets] section (ADR-0011 §
-       "build-section rename"). Two recognised shapes:
+    (* [build] has two shapes.
 
          (1) Multi-entry: each child is one build item.
              [build.cli]
@@ -2218,15 +2174,11 @@ begin
               raise EManifestError.CreateFmt(
                 '[compiler.profiles] duplicate profile name "%s" '
                 + '(profile names are case-insensitive)', [Pair.Key]);
-            if TomlGet(ProfileNode, 'executable') <> nil then
+            InvalidKey := HasAnyKey(ProfileNode, UNSUPPORTED_PROFILE_FIELDS);
+            if InvalidKey <> '' then
               raise EManifestError.CreateFmt(
-                '[compiler.profiles.%s] legacy executable is no longer '
-                + 'supported; use command and args', [Pair.Key]);
-            if TomlGet(ProfileNode, 'script') <> nil then
-              raise EManifestError.CreateFmt(
-                '[compiler.profiles.%s] legacy script is no longer '
-                + 'supported; use command = "instantfpc" and put the '
-                + 'script path first in args', [Pair.Key]);
+                '[compiler.profiles.%s] unsupported field "%s". '
+                + 'Use command and args', [Pair.Key, InvalidKey]);
             CompilerProfile.Driver := TomlStr(ProfileNode, 'driver', '');
             CompilerProfile.Runnable.Command := TomlStr(ProfileNode,
               'command', '');
@@ -2405,8 +2357,7 @@ begin
               built-in commands are a hard error here.
           (b) a typo / dead config — anything else. One-line warning
               to stderr; section silently dropped (the [teddybear]
-              case). Includes the legacy [generated] + [targets]
-              names removed in earlier waves. }
+              case). }
       for Pair in Root.Children do
       begin
         if IsKnownManifestSection(Pair.Key) then Continue;
@@ -2414,12 +2365,6 @@ begin
         { Run-task detection: section is a table carrying a
           `command` field. Bare-string sections aren't possible in
           TOML (section values are always tables). }
-        if TomlIsTable(Pair.Value)
-           and (TomlGet(Pair.Value, 'script') <> nil) then
-          raise EManifestError.CreateFmt(
-            'section [%s]: legacy "script" is no longer supported; '
-            + 'use "command" and explicit "args" (for Pascal, command '
-            + '= "instantfpc")', [Pair.Key]);
         if TomlIsTable(Pair.Value)
            and (TomlGet(Pair.Value, 'command') <> nil) then
         begin
