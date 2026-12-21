@@ -191,7 +191,9 @@ uses
   {$IFDEF UNIX}
   BaseUnix,
   {$ENDIF}
-  Pipes;
+  Pipes,
+
+  LWPT.Timing;
 
 {$IFDEF MSWINDOWS}
 { Declared here rather than through the Windows unit, which would shadow
@@ -311,20 +313,16 @@ begin
 end;
 
 procedure RecordLiveOperation(const AStartedAt: QWord);
-var
-  FinishedAt: QWord;
 begin
-  if GetEnvironmentVariable('LWPT_TIMING_TESTS') <> '1' then Exit;
-  FinishedAt := GetTickCount64;
-  if FinishedAt >= AStartedAt then
-    WriteLn('TIMING live_ms=', FinishedAt - AStartedAt);
+  if GetEnvironmentVariable('LWPT_TIMING_TESTS') = '1' then
+    WriteLn('TIMING live_ms=', TimingMilliseconds - AStartedAt);
 end;
 
 function RunLiveInstall(const ADirectory: string): TLwptResult;
 var
   StartedAt: QWord;
 begin
-  StartedAt := GetTickCount64;
+  StartedAt := TimingMilliseconds;
   try
     Result := RunLwpt(['install'], ADirectory);
   finally

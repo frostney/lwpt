@@ -355,7 +355,9 @@ local processing. They overlap the executable times. A sample can include
 a local repair or an unsuccessful attempt that the test later skips.
 Check the test log for the outcome. The summary reports `unavailable`
 when it finds no sample or the logs live in a custom session directory.
-It reads only the current session under `.lwpt/sessions`.
+It reads only the current session under `.lwpt/sessions`. If a passing
+group leaves no report or supplies an invalid log reference, the summary
+fails the step. A failing group keeps its original exit code.
 
 #### Why the full matrix on every PR?
 

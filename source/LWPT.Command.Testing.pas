@@ -18,6 +18,9 @@ uses
   LWPT.Manifest,
   LWPT.TestReport;
 
+const
+  TEST_TIMING_ENV = PROJECT_NAME + '_TIMING_TESTS';
+
 type
   TLWPTTestClaimOrder = array of Integer;
 
@@ -527,8 +530,7 @@ begin
   FProjectRoot := AProjectRoot;
   FVerbose := AVerbose;
   FInventory := AInventory;
-  FShowTimings := not AInventory and
-    (GetEnvironmentVariable(PROJECT_NAME + '_TIMING_TESTS') = '1');
+  FShowTimings := not AInventory and (GetEnvironmentVariable(TEST_TIMING_ENV) = '1');
   FCompleteDiscovery := ACompleteDiscovery;
   if AInventoryPath <> '' then
     FExpectedInventory := TLWPTTestInventory.Create(AInventoryPath);
@@ -2481,7 +2483,7 @@ var
   end;
 
 begin
-  StartedAt := GetTickCount64;
+  StartedAt := TimingMilliseconds;
   Passed := 0;
   Failed := 0;
   CompileFailed := 0;
@@ -2713,7 +2715,7 @@ begin
       WriteLn('summary: ', Passed, ' passed, ', Failed, ' failed, ',
         CompileFailed, ' did not compile, ', Cancelled, ' cancelled',
         RunVoidSummary(Voided, VoidedInput), '; elapsed ',
-        FormatElapsedMilliseconds(GetTickCount64 - StartedAt));
+        FormatElapsedMilliseconds(TimingMilliseconds - StartedAt));
   end;
 end;
 

@@ -114,6 +114,8 @@ const
     TestHeartbeatIntervalMilliseconds * 4;
 
 type
+  TExpectedTiming = (etColdRun, etCompileFailure, etCachedRun);
+
   TProcessWaitThread = class(TThread)
   private
     FProcess: TProcess;
@@ -195,8 +197,8 @@ type
     function RunTestsWithDiagnostics(const AArgs: array of string;
       const AHeartbeatMilliseconds: Integer;
       const ATimeoutMilliseconds: QWord = 0): TLwptResult;
-    procedure CheckColdTiming(const AOutput, APath: string;
-      const ACompileFailed: Boolean);
+    procedure CheckProgramTiming(const AOutput, APath: string;
+      const AExpected: TExpectedTiming);
     procedure CheckBufferedAcknowledgement(const ASucceeded: Boolean);
   protected
     procedure BeforeAll; override;
@@ -951,10 +953,10 @@ begin
     + FScratch + '/shared-cache';
   Environment[4] := CACHE_MAX_BYTES_ENV + '='
     + IntToStr(DEFAULT_CACHE_MAX_BYTES);
-  Environment[5] := PROJECT_NAME + '_TIMING_TESTS=';
+  Environment[5] := TEST_TIMING_ENV + '=';
   if AHeartbeatMilliseconds > 0 then
   begin
-    Environment[5] := PROJECT_NAME + '_TIMING_TESTS=1';
+    Environment[5] := TEST_TIMING_ENV + '=1';
     Environment[6] := ObservabilityHeartbeatIntervalEnvironment + '='
       + IntToStr(AHeartbeatMilliseconds);
   end;
@@ -984,8 +986,8 @@ begin
   Result := RunLwpt(Args, FScratch, Environment);
 end;
 
-procedure TTestScheduling.CheckColdTiming(const AOutput, APath: string;
-  const ACompileFailed: Boolean);
+procedure TTestScheduling.CheckProgramTiming(const AOutput, APath: string;
+  const AExpected: TExpectedTiming);
 var
   Lines, Fields: TStringList;
   Line: string;
@@ -1009,8 +1011,8 @@ begin
       Execution := StrToQWord(Fields.Values['execute_ms']);
       Total := Compiler + Execution + StrToQWord(Fields.Values['worker_ms'])
         + StrToQWord(Fields.Values['unit_wait_ms']);
-      Expect<Boolean>(Compiler > 0).ToBe(True);
-      Expect<Boolean>(Execution = 0).ToBe(ACompileFailed);
+      Expect<Boolean>(Compiler = 0).ToBe(AExpected = etCachedRun);
+      Expect<Boolean>(Execution = 0).ToBe(AExpected = etCompileFailure);
       Expect<Boolean>(Total <= StrToQWord(Fields.Values['elapsed_ms']))
         .ToBe(True);
     end;
@@ -1054,7 +1056,7 @@ begin
     SlashNorm(RunResult.Stdout)) > 0).ToBe(True);
   Expect<Integer>(OccurrenceCount('TIMING test worker_ms=',
     RunResult.Stdout)).ToBe(2);
-  CheckColdTiming(RunResult.Stdout, 'tests/A.Silent.Test.pas', False);
+  CheckProgramTiming(RunResult.Stdout, 'tests/A.Silent.Test.pas', etColdRun);
   Expect<Boolean>(Pos('HEARTBEAT test elapsed ', RunResult.Stdout) > 0)
     .ToBe(True);
   Expect<Boolean>(Pos('active: tests/A.Silent.Test.pas',
@@ -1507,7 +1509,8 @@ begin
   Expect<Boolean>(FileExists(FScratch + '/control/pending-ran')).ToBe(False);
   Expect<Integer>(OccurrenceCount('TIMING test worker_ms=',
     CommandResult.Stdout)).ToBe(1);
-  CheckColdTiming(CommandResult.Stdout, 'tests/A.Bad.Test.pas', True);
+  CheckProgramTiming(CommandResult.Stdout, 'tests/A.Bad.Test.pas',
+    etCompileFailure);
   Expect<Boolean>(Pos('A.Bad.Test.pas ... COMPILE FAILED',
     CommandResult.Stdout) > 0)
     .ToBe(True);
@@ -1606,10 +1609,17 @@ begin
   WriteMarkerProgram('C.Pending.Test.pas', 'pending-ran', 0);
   PrepareTestFixtures(['tests/A.Slow.Test.pas',
     'tests/B.Fail.Test.pas'], ['slow', 'failure']);
-  CommandResult := RunTests(['--jobs=2', '--bail=1']);
+  CommandResult := RunTestsWithDiagnostics(['--jobs=2', '--bail=1'],
+    TestHeartbeatIntervalMilliseconds);
   ReturnedAt := GetTickCount64;
   AssertPreparedFixturesUsed(CommandResult, 2);
   Expect<Integer>(CommandResult.ExitCode).ToBe(1);
+  Expect<Integer>(OccurrenceCount('TIMING test ', CommandResult.Stdout))
+    .ToBe(2);
+  CheckProgramTiming(CommandResult.Stdout, 'tests/A.Slow.Test.pas',
+    etCachedRun);
+  CheckProgramTiming(CommandResult.Stdout, 'tests/B.Fail.Test.pas',
+    etCachedRun);
   if not FileExists(SlowTestStartedPath) then
     Fail('slow test did not reach its runtime startup barrier');
   if not PayloadIsReadable(SlowStartedAtPath) then

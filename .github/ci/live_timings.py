@@ -12,12 +12,10 @@ INSTALLS = {
 }
 TLS = "packages/httpclient/tests/e2e/TransportSecurityClientOptions.E2E.Test.pas"
 SPAN = re.compile(rb"^TIMING live_ms=(\d{1,12})\s*$")
-# This case alone in the mixed TLS suite uses the public network.
-TLS_CASE = re.compile(
-    rb"TransportSecurity: client options E2E .*? live: anchors-only "
-    rb"ignores the system store, system-plus-anchors keeps it \((\d{1,12}) ms\)"
-)
-TLS_DISABLED = b"[skip] LWPT_ENABLE_NETWORK=1 not set; live trust-mode check skipped"
+# The mixed TLS suite marks its network case with "live:". Match the
+# marker and the runner's duration without depending on the case wording.
+TLS_CASE = re.compile(rb"TransportSecurity: client options E2E .*? live: .+ \((\d{1,12}) ms\)")
+TLS_DISABLED = b"[skip] LWPT_ENABLE_NETWORK=1 "
 
 
 def live_operations(report):

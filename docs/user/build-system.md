@@ -219,11 +219,16 @@ Each line gives milliseconds and the program path.
 | `execute_ms` | Running the test executable, including children it waits for |
 | `elapsed_ms` | From the worker claiming the program to reporting its result |
 
-The remaining time includes setup, cache lookup, artifact handling and reporting
-delay. A wait in the queue before a worker claims a program falls outside
-these intervals. Programs can run together, so their durations overlap.
-Use the group's elapsed time to compare wall clocks. Timing lines are for
-diagnosis and leave the inventory and test report formats unchanged.
+The remaining time includes setup, cache lookup, waiting for another process
+to build the same program, artifact handling and reporting delay. Queue time
+before a worker claims a program falls outside these intervals. Programs can
+run together, so their durations overlap. Use the group's elapsed time to
+compare wall clocks.
+
+With timing enabled, a worker that fails to stop a child reports its error
+and final timing together when the child process runner returns. A job
+timeout can leave that program without a final line. Inventory and test
+report formats stay the same.
 
 ## Save test results
 

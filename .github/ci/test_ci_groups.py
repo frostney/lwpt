@@ -243,13 +243,11 @@ sys.exit(int(os.getenv("FAIL_GROUP", "0")))
                                          "Time: 755 ms\n", encoding="utf-8")
         (self.root / tls).write_text(
             "TransportSecurity: client options E2E › local (1200 ms)\n"
-            "TransportSecurity: client options E2E › live: anchors-only ignores "
-            "the system store, system-plus-anchors keeps it (87 ms)\n",
+            "TransportSecurity: client options E2E › live: a renamed trust case (87 ms)\n",
             encoding="utf-8")
         (self.root / tls_disabled).write_text(
-            "  [skip] LWPT_ENABLE_NETWORK=1 not set; live trust-mode check skipped\n"
-            "TransportSecurity: client options E2E › live: anchors-only ignores "
-            "the system store, system-plus-anchors keeps it (1 ms)\n",
+            "  [skip] LWPT_ENABLE_NETWORK=1 required for this check\n"
+            "TransportSecurity: client options E2E › live: a renamed trust case (1 ms)\n",
             encoding="utf-8")
         report = dict(schema="lwpt.test-report", version=1, session="s-1", jobs=[
             dict(path="tests/e2e/InstallScript.E2E.Test.pas", log=str(archive)),

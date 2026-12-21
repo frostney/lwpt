@@ -64,6 +64,7 @@ uses
   Process,
   SysUtils,
 
+  LWPT.Timing,
   TestingPascalLibrary,
   Tests.Scratch,
   Tests.LwptSubprocess,
@@ -1143,7 +1144,7 @@ begin
   { Resolve "latest" — the single source of truth. Only an explicit 404,
     a documented GitHub rate-limit response, or a narrowly classified
     connectivity failure skips. }
-  StartedAt := GetTickCount64;
+  StartedAt := TimingMilliseconds;
   Resolution := ResolveLatestTag(FScratch + '/latest-release.json', []);
   RecordLiveOperation(StartedAt);
   case LatestTagOutcome(Resolution) of
@@ -1188,7 +1189,7 @@ begin
 
   { Pass the resolved tag explicitly so install.sh installs exactly what
     we resolved (no re-resolution race) and we know the expected version. }
-  StartedAt := GetTickCount64;
+  StartedAt := TimingMilliseconds;
   FInstallExitCode := RunSh(
     [FRepoRoot + '/scripts/install.sh'],
     FRepoRoot,
