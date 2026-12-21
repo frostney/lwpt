@@ -334,8 +334,7 @@ end;
 
 procedure TRegistryPublicationE2E.BeforeEach;
 begin
-  { A failed assertion skips AfterEach; stop a server the previous case
-    left running before its scratch is removed. }
+  { Stop any remaining server before removing its scratch directory. }
   StopServe;
   ReleaseScratch;
   FScratch := CreateScratchRoot('registry-publication-e2e');

@@ -626,6 +626,18 @@ inventory never touches the network.
 | **150** | **2553 Darwin / 2558 Linux / 2457 windows/x86 / 2458 windows/x86_64** |
 <!-- lwpt:test-inventory-counts:end -->
 
+## Fixture cleanup
+
+After a successful `BeforeEach`, the runner calls `AfterEach` once even
+when an assertion fails or the test raises. When both fail, the result
+shows the body error first and the cleanup error second. A cleanup error
+alone fails the case. The runner continues to the next case.
+
+A skipped case runs neither hook. If setup raises, the body and cleanup
+do not run, so setup must release any resources it has already acquired.
+After a successful `BeforeAll`, the runner calls `AfterAll` once and
+propagates a failure from that hook.
+
 ## TestingPascalLibrary self-test
 
 LWPT (and every other LWPT-using project) consumes `TestingPascalLibrary` via the `testing` workspace package, then uses it to test everything else. If `TestingPascalLibrary` breaks, none of the project's `*.Test.pas` files can tell us so. Mitigation: the `packages/testing/source/TestingPascalLibrary.Test.pas` canary exercises the framework's basic assertions and opt-in active-case diagnostic protocol through throwaway runners with distinct fatal exit codes — using TPL itself at arm's length. One file; catches the catastrophe.

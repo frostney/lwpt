@@ -591,8 +591,7 @@ end;
 
 procedure TRegistryPublicationContract.BeforeEach;
 begin
-  { A failed assertion skips AfterEach; stop an origin the previous case
-    left serving before its scratch is removed. }
+  { Stop any remaining origin before removing its scratch directory. }
   StopOrigin;
   if FScratch <> '' then RecursiveDelete(FScratch);
   FScratch := CreateScratchRoot('registry-publication');

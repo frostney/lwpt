@@ -1146,8 +1146,7 @@ begin
   ProcessTreeParentGroupScript := Default(TLWPTProcessGroupScript);
 end;
 
-{ The runner skips AfterEach when a case raises, so each case also starts
-  from real kernel behavior. }
+{ Start each case with real kernel behavior. }
 procedure TProcessTreeIsolation.BeforeEach;
 begin
   ResetGroupScripts;

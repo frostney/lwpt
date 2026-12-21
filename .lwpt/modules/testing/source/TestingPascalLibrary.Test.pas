@@ -60,6 +60,16 @@ type
     procedure TestDeliberateFailure;
   end;
 
+  TCleanupCanarySuite = class(TTestSuite)
+  public
+    Setups, Cleanups, SuiteCleanups: Integer;
+    procedure SetupTests; override;
+    procedure BeforeEach; override;
+    procedure AfterEach; override;
+    procedure AfterAll; override;
+    procedure Body;
+  end;
+
   TActiveCaseCanarySuite = class(TTestSuite)
   public
     procedure SetupTests; override;
@@ -100,6 +110,94 @@ end;
 procedure TFailingCanarySuite.SetupTests;
 begin
   Test('deliberately failing assertion', TestDeliberateFailure);
+end;
+
+procedure TCleanupCanarySuite.SetupTests;
+begin
+  Test('assertion', Body);
+  Test('body and cleanup', Body);
+  Test('cleanup only', Body);
+  Skip('no hooks', Body);
+  Test('setup only', Body);
+  Test('still runs', Body);
+end;
+
+procedure TCleanupCanarySuite.BeforeEach;
+begin
+  Inc(Setups);
+  if Setups = 4 then raise Exception.Create('setup failed');
+end;
+
+procedure TCleanupCanarySuite.Body;
+begin
+  case Setups of
+    1: Fail('assertion failed');
+    2: raise Exception.Create('body failed');
+  else
+    Expect<Boolean>(True).ToBe(True);
+  end;
+end;
+
+procedure TCleanupCanarySuite.AfterEach;
+begin
+  Inc(Cleanups);
+  if Setups in [2, 3] then raise Exception.Create('cleanup failed');
+end;
+
+procedure TCleanupCanarySuite.AfterAll;
+begin
+  Inc(SuiteCleanups);
+  raise Exception.Create('suite cleanup failed');
+end;
+
+procedure TestCleanupProtocol;
+var
+  Runner: TTestRunner;
+  Suite: TCleanupCanarySuite;
+  Raised: Boolean;
+
+  procedure CheckCase(const AIndex: Integer; const AStatus: TTestStatus;
+    const AMessage: string);
+  var
+    Actual: TTestResult;
+  begin
+    Actual := Runner.Results[AIndex];
+    if (Actual.Status = AStatus) and (Actual.ErrorMessage = AMessage) then
+      Exit;
+    WriteLn(ErrOutput, 'FATAL: unexpected result for ', Actual.Name, ' (',
+      Ord(Actual.Status), ') ', Actual.ErrorMessage);
+    Halt(24);
+  end;
+
+begin
+  Runner := TTestRunner.Create;
+  try
+    Suite := TCleanupCanarySuite.Create('cleanup canary');
+    Runner.AddSuite(Suite);
+    Raised := False;
+    try
+      Runner.Run;
+    except
+      on E: Exception do
+        Raised := E.Message = 'suite cleanup failed';
+    end;
+    if not Raised or (Suite.Setups <> 5) or (Suite.Cleanups <> 4) or
+       (Suite.SuiteCleanups <> 1) or (Runner.Results.Count <> 6) then
+    begin
+      WriteLn(ErrOutput, 'FATAL: unexpected fixture calls. Setups=',
+        Suite.Setups, ' cleanups=', Suite.Cleanups, ' suite cleanups=',
+        Suite.SuiteCleanups, ' results=', Runner.Results.Count);
+      Halt(23);
+    end;
+    CheckCase(0, tsFail, 'assertion failed');
+    CheckCase(1, tsFail, 'body failed (AfterEach also failed: cleanup failed)');
+    CheckCase(2, tsFail, 'cleanup failed');
+    CheckCase(3, tsSkip, '');
+    CheckCase(4, tsFail, 'setup failed');
+    CheckCase(5, tsPass, '');
+  finally
+    Runner.Free;
+  end;
 end;
 
 procedure TActiveCaseCanarySuite.SetupTests;
@@ -380,6 +478,7 @@ begin
     Runner.Free;
   end;
 
+  TestCleanupProtocol;
   WriteLn('TestingPascalLibrary canary green');
   ExitCode := 0;
 end.
