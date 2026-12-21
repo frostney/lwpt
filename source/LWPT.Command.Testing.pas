@@ -18,6 +18,9 @@ uses
   LWPT.Manifest,
   LWPT.TestReport;
 
+const
+  TEST_TIMING_ENV = PROJECT_NAME + '_TIMING_TESTS';
+
 type
   TLWPTTestClaimOrder = array of Integer;
 
@@ -80,6 +83,7 @@ uses
   LWPT.ProgressReporter,
   LWPT.TestArtifactSet,
   LWPT.TestInventory,
+  LWPT.Timing,
   LWPT.UnitCache,
   LWPT.WatchState,
   LWPT.WorkerBudget,
@@ -105,6 +109,9 @@ type
     ExcludedPaths: TStringArray;
   end;
 
+  TTestPhase = (tpWorker, tpUnits, tpCompiler, tpExecution);
+  TTestPhaseTimes = array[TTestPhase] of QWord;
+
   TTestJob = record
     Source: string;
     Binary: string;
@@ -115,6 +122,7 @@ type
     HasProcessResult: Boolean;
     Status: TLWPTTestJobStatus;
     StartedAt: QWord;
+    Times: TTestPhaseTimes;
     ActiveProcessRunner: TLWPTDuplexProcessRunner;
     InventorySuites: Integer;
     InventoryCases: Integer;
@@ -131,6 +139,7 @@ type
     ExitCode: Integer;
     Status: TLWPTTestJobStatus;
     StartedAt: QWord;
+    Times: TTestPhaseTimes;
     RunVoided: Boolean;
   end;
 
@@ -165,6 +174,7 @@ type
     FProjectRoot: string;
     FVerbose: Boolean;
     FInventory: Boolean;
+    FShowTimings: Boolean;
     FExpectedInventory: TLWPTTestInventory;
     FCompleteDiscovery: Boolean;
     FReporter: TLWPTProgressReporter;
@@ -184,13 +194,17 @@ type
     function VoidIfInputsChanged(const AIndex: Integer): Boolean;
     procedure Prioritize(const APaths: TStrings);
     function ClaimJob(out AIndex: Integer): Boolean;
-    function AcquireLease: TLWPTWorkerLease;
+    procedure RecordTime(const AIndex: Integer; const APhase: TTestPhase;
+      const AMilliseconds: QWord);
+    function AcquireLease(const AIndex: Integer): TLWPTWorkerLease;
     function StartProcess(const AIndex: Integer;
       const AProcessRunner: TLWPTDuplexProcessRunner;
       const AOptions: TLWPTProcessRunOptions): Boolean;
     procedure FinishProcess(const AIndex: Integer;
-      const AProcessRunner: TLWPTDuplexProcessRunner);
-    function RunProcess(const AIndex: Integer; const AProcess: TProcess;
+      const AProcessRunner: TLWPTDuplexProcessRunner;
+      const APhase: TTestPhase; const AStartedAt: QWord);
+    function RunProcess(const AIndex: Integer; const APhase: TTestPhase;
+      const AProcess: TProcess;
       const AStandardInput: string; const ASeparateStandardError: Boolean;
       const ATimeoutMilliseconds: QWord; const AOperationName: string;
       out AStandardOutput, AStandardError: string): Integer;
@@ -472,7 +486,7 @@ begin
   try
     while FScheduler.ClaimJob(Index) do
     begin
-      Lease := FScheduler.AcquireLease;
+      Lease := FScheduler.AcquireLease(Index);
       if Lease = nil then
       begin
         FScheduler.CompleteJob(Index, tjsCancelled);
@@ -516,6 +530,7 @@ begin
   FProjectRoot := AProjectRoot;
   FVerbose := AVerbose;
   FInventory := AInventory;
+  FShowTimings := not AInventory and (GetEnvironmentVariable(TEST_TIMING_ENV) = '1');
   FCompleteDiscovery := ACompleteDiscovery;
   if AInventoryPath <> '' then
     FExpectedInventory := TLWPTTestInventory.Create(AInventoryPath);
@@ -874,7 +889,7 @@ begin
       if FJobs[AIndex].Status = tjsPending then
       begin
         FJobs[AIndex].Status := tjsCompiling;
-        FJobs[AIndex].StartedAt := GetTickCount64;
+        FJobs[AIndex].StartedAt := TimingMilliseconds;
         Exit(True);
       end;
     end;
@@ -884,18 +899,37 @@ begin
   end;
 end;
 
-function TTestScheduler.AcquireLease: TLWPTWorkerLease;
+procedure TTestScheduler.RecordTime(const AIndex: Integer;
+  const APhase: TTestPhase; const AMilliseconds: QWord);
 begin
-  Result := nil;
-  { One ticket holds the scheduler's place for the whole wait. A finite
-    Acquire withdraws its ticket on timeout, so looping on it would re-queue
-    at the back on every pass. }
-  while not IsCancelled do
-  begin
-    Result := FBudgetSession.PollAcquire(100);
-    if Result <> nil then Exit;
+  if not FShowTimings then Exit;
+  EnterCriticalSection(FCriticalSection);
+  try
+    Inc(FJobs[AIndex].Times[APhase], AMilliseconds);
+  finally
+    LeaveCriticalSection(FCriticalSection);
   end;
-  FBudgetSession.CancelPendingAcquire;
+end;
+
+function TTestScheduler.AcquireLease(const AIndex: Integer): TLWPTWorkerLease;
+var
+  StartedAt: QWord;
+begin
+  StartedAt := TimingMilliseconds;
+  try
+    Result := nil;
+    { One ticket holds the scheduler's place for the whole wait. A finite
+      Acquire withdraws its ticket on timeout, so looping on it would re-queue
+      at the back on every pass. }
+    while not IsCancelled do
+    begin
+      Result := FBudgetSession.PollAcquire(100);
+      if Result <> nil then Exit;
+    end;
+    FBudgetSession.CancelPendingAcquire;
+  finally
+    RecordTime(AIndex, tpWorker, TimingMilliseconds - StartedAt);
+  end;
 end;
 
 function TTestScheduler.StartProcess(const AIndex: Integer;
@@ -920,10 +954,13 @@ begin
 end;
 
 procedure TTestScheduler.FinishProcess(const AIndex: Integer;
-  const AProcessRunner: TLWPTDuplexProcessRunner);
+  const AProcessRunner: TLWPTDuplexProcessRunner;
+  const APhase: TTestPhase; const AStartedAt: QWord);
 begin
   EnterCriticalSection(FCriticalSection);
   try
+    if FShowTimings then
+      Inc(FJobs[AIndex].Times[APhase], TimingMilliseconds - AStartedAt);
     if FJobs[AIndex].ActiveProcessRunner = AProcessRunner then
       FJobs[AIndex].ActiveProcessRunner := nil;
   finally
@@ -932,6 +969,7 @@ begin
 end;
 
 function TTestScheduler.RunProcess(const AIndex: Integer;
+  const APhase: TTestPhase;
   const AProcess: TProcess; const AStandardInput: string;
   const ASeparateStandardError: Boolean; const ATimeoutMilliseconds: QWord;
   const AOperationName: string; out AStandardOutput, AStandardError: string):
@@ -939,6 +977,7 @@ function TTestScheduler.RunProcess(const AIndex: Integer;
 var
   ProcessRunner: TLWPTDuplexProcessRunner;
   Options: TLWPTProcessRunOptions;
+  StartedAt: QWord;
 begin
   Result := 1;
   AStandardOutput := '';
@@ -946,16 +985,14 @@ begin
   Options := DefaultProcessRunOptions(AOperationName);
   Options.SeparateStandardError := ASeparateStandardError;
   Options.TimeoutMilliseconds := ATimeoutMilliseconds;
+  StartedAt := TimingMilliseconds;
   ProcessRunner := TLWPTDuplexProcessRunner.Create(AProcess);
   try
     if not StartProcess(AIndex, ProcessRunner, Options) then Exit;
-    try
-      Result := ProcessRunner.Communicate(AStandardInput, Options,
-        AStandardOutput, AStandardError);
-    finally
-      FinishProcess(AIndex, ProcessRunner);
-    end;
+    Result := ProcessRunner.Communicate(AStandardInput, Options,
+      AStandardOutput, AStandardError);
   finally
+    FinishProcess(AIndex, ProcessRunner, APhase, StartedAt);
     ProcessRunner.Free;
   end;
 end;
@@ -1307,7 +1344,7 @@ var
     while not Assigned(ALease) do
     begin
       if IsCancelled then Exit;
-      ALease := AcquireLease;
+      ALease := AcquireLease(AIndex);
     end;
     Result := True;
   end;
@@ -1544,6 +1581,7 @@ begin
       UnitRun := TLWPTUnitRun.Create(FCacheContext.Cache, UnitInputs, PublicationRequest,
         BuildRequest.Outputs.UnitDirectory, Binary, FUnitPool, FRunConfigurationPath,
         FCacheContext.ConfigurationPath);
+      RecordTime(AIndex, tpUnits, UnitRun.GroupWaitMilliseconds);
       repeat
         if IsCancelled then
         begin
@@ -1553,7 +1591,8 @@ begin
         if UnitRun.Trace then CompilerProcess.Parameters.Insert(
           CompilerProcess.Parameters.Count - 1, UnitTraceOption);
         try
-          Code := RunProcess(AIndex, CompilerProcess, CompilerInput.StandardInput,
+          Code := RunProcess(AIndex, tpCompiler, CompilerProcess,
+            CompilerInput.StandardInput,
             FCompilerDriver.SeparateStandardError,
             FCompilerDriver.CompilationTimeoutMilliseconds,
             'compiler "' + FCompilerDriver.CompilerID + '" compile',
@@ -1684,7 +1723,7 @@ begin
         TEST_INVENTORY_EXECUTABLE_ENVIRONMENT, Binary);
     end;
     try
-      Code := RunProcess(AIndex, TestProcess, '', False, 0,
+      Code := RunProcess(AIndex, tpExecution, TestProcess, '', False, 0,
         'test executable', Output, StandardError);
       FJobs[AIndex].ProcessResult := Code;
       FJobs[AIndex].HasProcessResult := True;
@@ -1776,6 +1815,9 @@ begin
       end;
     for i := 0 to High(FJobs) do
       if IsTerminalTestStatus(FJobs[i].Status)
+         { Cancellation can report a worker error before the process returns.
+           Take the timing snapshot after it has recorded its final phase. }
+         and (not FShowTimings or (FJobs[i].ActiveProcessRunner = nil))
          and not FTerminalReported[i] then
       begin
         FTerminalReported[i] := True;
@@ -1787,6 +1829,7 @@ begin
         AEvent.ExitCode := FJobs[i].ExitCode;
         AEvent.Status := FJobs[i].Status;
         AEvent.StartedAt := FJobs[i].StartedAt;
+        AEvent.Times := FJobs[i].Times;
         AEvent.RunVoided := FVoidedInput <> '';
         Exit(True);
       end;
@@ -1868,10 +1911,20 @@ begin
   end;
   JobEvent := TLWPTJobEvent.Create(
     ObservabilityTestIdentityNamespace + AEvent.Source,
-    FSession.SessionID, JobState, GetTickCount64 - AEvent.StartedAt,
+    FSession.SessionID, JobState, TimingMilliseconds - AEvent.StartedAt,
     AEvent.ExitCode, Detail, LogReference);
   try
     FReporter.ReportJob(JobEvent, LogOutput, AEvent.ErrorMessage, FVerbose);
+    if FShowTimings then
+    begin
+      WriteLn('TIMING test worker_ms=', AEvent.Times[tpWorker],
+        ' unit_wait_ms=', AEvent.Times[tpUnits],
+        ' compiler_ms=', AEvent.Times[tpCompiler],
+        ' execute_ms=', AEvent.Times[tpExecution],
+        ' elapsed_ms=', JobEvent.ElapsedMilliseconds, ' ',
+        TestDisplayPath(FProjectRoot, AEvent.Source));
+      Flush(Output);
+    end;
   finally
     JobEvent.Free;
   end;
@@ -1890,7 +1943,7 @@ var
   HeartbeatEvent: TLWPTHeartbeatEvent;
 begin
   CaptureRunInputs;
-  InvocationStartedAt := GetTickCount64;
+  InvocationStartedAt := TimingMilliseconds;
   FReporter.StartHeartbeatClock(InvocationStartedAt, InvocationStartedAt);
   Started := 0;
   try
@@ -1926,7 +1979,7 @@ begin
       while NextProgressEvent(Event) do
         if not FInventory then PrintProgressEvent(Event);
       if AllJobsTerminal then Break;
-      NowTick := GetTickCount64;
+      NowTick := TimingMilliseconds;
       if (not FInventory) and FReporter.HeartbeatDue(NowTick) then
       begin
         HeartbeatEvent := TLWPTHeartbeatEvent.Create('test',
@@ -2446,7 +2499,7 @@ var
   end;
 
 begin
-  StartedAt := GetTickCount64;
+  StartedAt := TimingMilliseconds;
   Passed := 0;
   Failed := 0;
   CompileFailed := 0;
@@ -2678,7 +2731,7 @@ begin
       WriteLn('summary: ', Passed, ' passed, ', Failed, ' failed, ',
         CompileFailed, ' did not compile, ', Cancelled, ' cancelled',
         RunVoidSummary(Voided, VoidedInput), '; elapsed ',
-        FormatElapsedMilliseconds(GetTickCount64 - StartedAt));
+        FormatElapsedMilliseconds(TimingMilliseconds - StartedAt));
   end;
 end;
 

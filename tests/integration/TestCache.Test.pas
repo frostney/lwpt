@@ -41,6 +41,8 @@ type
     FScratch: string;
     FRepositoryRoot: string;
     function CacheEnvironment(const ACacheRoot, AMarker: string): TStringArray;
+    function ResultKey(const ARunName, AOutput: string;
+      out AStored: Boolean): string;
     function CountFiles(const ARoot: string): Integer;
     function CountMarkerLines(const APath: string): Integer;
     function FindReference(const ACacheRoot, ARoot, AKind: string): string;
@@ -125,20 +127,6 @@ begin
   end;
 end;
 
-function CountSubstring(const AText, ANeedle: string): Integer;
-var
-  Offset, Position: Integer;
-begin
-  Result := 0;
-  Offset := 1;
-  repeat
-    Position := Pos(ANeedle, Copy(AText, Offset, MaxInt));
-    if Position = 0 then Exit;
-    Inc(Result);
-    Inc(Offset, Position + Length(ANeedle) - 1);
-  until False;
-end;
-
 procedure TTestCache.BeforeAll;
 begin
   FScratch := CreateScratchRoot('test-cache');
@@ -154,6 +142,38 @@ begin
   Result[2] := WORKER_STATE_DIR_ENV + '=' + FScratch + '/worker-state';
   Result[3] := WORKER_BUDGET_ENV + '=2';
   Result[4] := WORKER_LEASE_TOKEN_ENV + '=';
+end;
+
+function TTestCache.ResultKey(const ARunName, AOutput: string;
+  out AStored: Boolean): string;
+var
+  Lines: TStringList;
+  Line: string;
+begin
+  Result := '';
+  AStored := False;
+  Lines := TStringList.Create;
+  try
+    Lines.Text := AOutput;
+    for Line in Lines do
+    begin
+      { A waiter can miss, acquire the lease and find the result on
+        the required recheck after the producer releases it (ADR-0038). }
+      if (Pos('cache stored: sha256:', Line) <> 1)
+        and (Pos('cache hit: sha256:', Line) <> 1)
+        and (Pos('cache wait hit: sha256:', Line) <> 1)
+        and (Pos('cache takeover hit: sha256:', Line) <> 1) then Continue;
+      if Result <> '' then
+        Fail('multiple cache results in the ' + ARunName
+          + LineEnding + AOutput);
+      AStored := Pos('cache stored:', Line) = 1;
+      Result := Copy(Line, Pos('sha256:', Line), MaxInt);
+    end;
+  finally
+    Lines.Free;
+  end;
+  if Result = '' then
+    Fail('missing cache result in the ' + ARunName + LineEnding + AOutput);
 end;
 
 function TTestCache.CountFiles(const ARoot: string): Integer;
@@ -355,6 +375,8 @@ var
   CacheRoot, Marker, ProjectRoot: string;
   Environment: TStringArray;
   Producer, Consumer: TLwptResult;
+  ProducerKey, ConsumerKey: string;
+  ProducerStored, ConsumerStored: Boolean;
 begin
   CacheRoot := FScratch + '/first-lease-cache';
   Marker := FScratch + '/first-lease-marker';
@@ -365,7 +387,9 @@ begin
 
   Producer := RunLwpt(['test', '--verbose', '--jobs=1'], ProjectRoot, Environment);
   RequireSuccess('publish before first lease', Producer);
-  Expect<Integer>(CountSubstring(Producer.Stdout, 'cache stored: sha256:')).ToBe(1);
+  ProducerKey := ResultKey('producer', Producer.Stdout, ProducerStored);
+  if not ProducerStored then
+    Fail('expected the producer to store the result' + LineEnding + Producer.Stdout);
   Expect<Integer>(CountMarkerLines(Marker)).ToBe(1);
 
   { Hide the result only at the first lookup. There is no other lease
@@ -374,9 +398,10 @@ begin
   Environment[High(Environment)] := PROJECT_NAME + '_TEST_MISS_INITIAL_TEST_RESULT=1';
   Consumer := RunLwptTesting(['test', '--verbose', '--jobs=1'], ProjectRoot, Environment);
   RequireSuccess('reuse after first lease', Consumer);
-  if (CountSubstring(Consumer.Stdout, 'cache takeover hit: sha256:') <> 1)
+  ConsumerKey := ResultKey('consumer', Consumer.Stdout, ConsumerStored);
+  if ConsumerStored or (ConsumerKey <> ProducerKey)
+    or (Pos('cache takeover hit: ' + ProducerKey, Consumer.Stdout) = 0)
     or (Pos('cache wait:', Consumer.Stdout) > 0)
-    or (Pos('cache stored:', Consumer.Stdout) > 0)
     or (Pos('Compiling ', Consumer.Stdout) > 0) then
     Fail('expected reuse without waiting or compiling' + LineEnding + Consumer.Stdout);
   Expect<Integer>(CountMarkerLines(Marker)).ToBe(2);
@@ -811,7 +836,8 @@ end;
 
 procedure TTestCache.TestConcurrentMissCompilesOnce;
 var
-  CacheRoot, Combined, Marker, ProjectRoot: string;
+  CacheRoot, FirstKey, Marker, ProjectRoot, SecondKey: string;
+  FirstStored, SecondStored: Boolean;
   Environment: TStringArray;
   First, Second: TLWPTThreadRun;
 begin
@@ -831,10 +857,12 @@ begin
     Second.WaitFor;
     RequireSuccess('first concurrent test run', First.RunResult);
     RequireSuccess('second concurrent test run', Second.RunResult);
-    Combined := First.RunResult.Stdout + Second.RunResult.Stdout;
-    Expect<Integer>(CountSubstring(Combined, 'cache stored:')).ToBe(1);
-    Expect<Boolean>((Pos('cache wait hit:', Combined) > 0)
-      or (Pos('cache hit:', Combined) > 0)).ToBe(True);
+    FirstKey := ResultKey('first run', First.RunResult.Stdout, FirstStored);
+    SecondKey := ResultKey('second run', Second.RunResult.Stdout, SecondStored);
+    if (FirstStored = SecondStored) or (FirstKey <> SecondKey) then
+      Fail('expected one store and one hit for the same test program'
+        + LineEnding + 'First run' + LineEnding + First.RunResult.Stdout
+        + LineEnding + 'Second run' + LineEnding + Second.RunResult.Stdout);
     Expect<Integer>(CountFiles(Marker)).ToBe(2);
   finally
     Second.Free;

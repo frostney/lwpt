@@ -110,7 +110,7 @@ begin
   ForceDirectories(FRoot);
   SetupScratchProject;
 
-  R := RunLwpt(['install'], FRoot);
+  R := RunLiveInstall(FRoot);
   FInstallExitCode := R.ExitCode;
   FInstallStderr   := R.Stderr;
 
@@ -210,7 +210,7 @@ begin
 
   { Heal the state for any subsequent tests: re-run install (non-
     frozen) to re-fetch the legitimate archive. }
-  RunLwpt(['install'], FRoot);
+  RunLiveInstall(FRoot);
 end;
 
 procedure TInstallGithubE2E.SetupTests;
