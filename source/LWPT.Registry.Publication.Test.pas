@@ -591,7 +591,7 @@ end;
 
 procedure TRegistryPublicationContract.BeforeEach;
 begin
-  { Stop any remaining origin before removing its scratch directory. }
+  { Partial setup or a failed cleanup can leave the origin running. }
   StopOrigin;
   if FScratch <> '' then RecursiveDelete(FScratch);
   FScratch := CreateScratchRoot('registry-publication');

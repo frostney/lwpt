@@ -12,10 +12,8 @@
   If THIS file fails or fails to compile, the framework is what's
   broken, not the project's tests of it.
 
-  The canary uses TestingPascalLibrary at arm's length: the simplest
-  possible assertion (Expect<Boolean>(True).ToBe(True)) and a one-test
-  suite. If TPL is genuinely broken, this file is what we look at first
-  to narrow the blame; everything else stays opaque.
+  Separate runners exercise failure reporting and fixture cleanup
+  without adding deliberate failures to the public test inventory.
 
   earlier this lived in source/Tests.TestingPascalLibrary.Canary.Test.pas
   while TestingPascalLibrary was an embedded-blob in the lwpt binary
@@ -62,7 +60,7 @@ type
 
   TCleanupCanarySuite = class(TTestSuite)
   public
-    Setups, Cleanups, SuiteCleanups: Integer;
+    Setups, Bodies, Cleanups, SuiteCleanups: Integer;
     procedure SetupTests; override;
     procedure BeforeEach; override;
     procedure AfterEach; override;
@@ -119,6 +117,7 @@ begin
   Test('cleanup only', Body);
   Skip('no hooks', Body);
   Test('setup only', Body);
+  Test('no assertions', Body);
   Test('still runs', Body);
 end;
 
@@ -130,9 +129,11 @@ end;
 
 procedure TCleanupCanarySuite.Body;
 begin
+  Inc(Bodies);
   case Setups of
     1: Fail('assertion failed');
     2: raise Exception.Create('body failed');
+    5: Exit;  { A body with no assertions must fail. }
   else
     Expect<Boolean>(True).ToBe(True);
   end;
@@ -181,12 +182,13 @@ begin
       on E: Exception do
         Raised := E.Message = 'suite cleanup failed';
     end;
-    if not Raised or (Suite.Setups <> 5) or (Suite.Cleanups <> 4) or
-       (Suite.SuiteCleanups <> 1) or (Runner.Results.Count <> 6) then
+    if not Raised or (Suite.Setups <> 6) or (Suite.Bodies <> 5) or
+       (Suite.Cleanups <> 5) or (Suite.SuiteCleanups <> 1) or
+       (Runner.Results.Count <> 7) then
     begin
       WriteLn(ErrOutput, 'FATAL: unexpected fixture calls. Setups=',
-        Suite.Setups, ' cleanups=', Suite.Cleanups, ' suite cleanups=',
-        Suite.SuiteCleanups, ' results=', Runner.Results.Count);
+        Suite.Setups, ' bodies=', Suite.Bodies, ' cleanups=', Suite.Cleanups,
+        ' suite cleanups=', Suite.SuiteCleanups, ' results=', Runner.Results.Count);
       Halt(23);
     end;
     CheckCase(0, tsFail, 'assertion failed');
@@ -194,7 +196,8 @@ begin
     CheckCase(2, tsFail, 'cleanup failed');
     CheckCase(3, tsSkip, '');
     CheckCase(4, tsFail, 'setup failed');
-    CheckCase(5, tsPass, '');
+    CheckCase(5, tsFail, 'Test has no assertions');
+    CheckCase(6, tsPass, '');
   finally
     Runner.Free;
   end;

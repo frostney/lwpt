@@ -640,7 +640,7 @@ propagates a failure from that hook.
 
 ## TestingPascalLibrary self-test
 
-LWPT (and every other LWPT-using project) consumes `TestingPascalLibrary` via the `testing` workspace package, then uses it to test everything else. If `TestingPascalLibrary` breaks, none of the project's `*.Test.pas` files can tell us so. Mitigation: the `packages/testing/source/TestingPascalLibrary.Test.pas` canary exercises the framework's basic assertions and opt-in active-case diagnostic protocol through throwaway runners with distinct fatal exit codes — using TPL itself at arm's length. One file; catches the catastrophe.
+LWPT uses the `testing` workspace package to test the rest of the project. Its [self-test](../../packages/testing/source/TestingPascalLibrary.Test.pas) uses separate runners to check assertions, fixture cleanup and the opt-in active-case marker. It checks results and exit codes directly so a broken assertion or cleanup hook cannot make the self-test pass silently.
 
 **Status:** in place; lives in `packages/testing/` per [ADR-0015](../adr/0015-drop-export-testing-becomes-workspace-package.md).
 

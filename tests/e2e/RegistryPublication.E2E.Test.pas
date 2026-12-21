@@ -334,7 +334,7 @@ end;
 
 procedure TRegistryPublicationE2E.BeforeEach;
 begin
-  { Stop any remaining server before removing its scratch directory. }
+  { Partial setup or a failed cleanup can leave the server running. }
   StopServe;
   ReleaseScratch;
   FScratch := CreateScratchRoot('registry-publication-e2e');

@@ -1,7 +1,7 @@
 # Testing — assertion + suite + runner framework for *.Test.pas files.
 #
-# Co-developed with GocciaScript. LWPT adds opt-in test-case diagnostics for
-# native recurrence capture. Established as an in-monorepo LWPT package per
+# Co-developed with GocciaScript. LWPT adds opt-in case diagnostics and
+# runs fixture cleanup after failed tests. Established as a package per
 # ADR-0015. This replaces the earlier embedded-blob + `lwpt export testing`
 # model with regular workspace-package consumption. The CmdTest discovery loop
 # in LWPT.Command.Testing finds tests
@@ -16,5 +16,5 @@
 
 [package]
 name    = "testing"
-version = "0.4.0"
+version = "0.5.0"
 units   = ["source"]
