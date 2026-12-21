@@ -56,7 +56,8 @@ type
     procedure TestStartedUnconnectedTeardownIsBounded;
     {$IF DEFINED(UNIX) AND DEFINED(HTTPCLIENT_TESTING)}
     procedure TestConnectWaitFailureClosesClientSocket;
-    procedure TestSelectRetriesAfterInterruption;
+    procedure TestWaitRetriesAfterInterruption;
+    procedure TestHighSocketDescriptor;
     {$ENDIF}
   end;
 
@@ -156,29 +157,37 @@ const
 {$IF DEFINED(UNIX) AND DEFINED(HTTPCLIENT_TESTING)}
 var
   CapturedClientSocket: PtrInt;
-  SelectTestCallCount: Integer;
+  WaitTestCallCount: Integer;
 
-function FailConnectWaitSelect(const ASocket: PtrInt;
+function FailConnectWait(const ASocket: PtrInt;
   const ARead, AWrite: Boolean;
-  const AAttempt: Integer): THTTPClientSelectTestAction;
+  const AAttempt: Integer): THTTPClientWaitTestAction;
 begin
-  Inc(SelectTestCallCount);
+  Inc(WaitTestCallCount);
   if AWrite then
   begin
     CapturedClientSocket := ASocket;
-    Exit(selectFailed);
+    Exit(waitFailed);
   end;
-  Result := selectUseSystem;
+  Result := waitUseSystem;
 end;
 
-function InterruptFirstSelect(const ASocket: PtrInt;
+function ObserveClientSocket(const ASocket: PtrInt;
   const ARead, AWrite: Boolean;
-  const AAttempt: Integer): THTTPClientSelectTestAction;
+  const AAttempt: Integer): THTTPClientWaitTestAction;
 begin
-  Inc(SelectTestCallCount);
-  if SelectTestCallCount = 1 then
-    Exit(selectInterrupted);
-  Result := selectUseSystem;
+  CapturedClientSocket := ASocket;
+  Result := waitUseSystem;
+end;
+
+function InterruptFirstWait(const ASocket: PtrInt;
+  const ARead, AWrite: Boolean;
+  const AAttempt: Integer): THTTPClientWaitTestAction;
+begin
+  Inc(WaitTestCallCount);
+  if WaitTestCallCount = 1 then
+    Exit(waitInterrupted);
+  Result := waitUseSystem;
 end;
 {$ENDIF}
 
@@ -710,12 +719,12 @@ var
   NoHeaders: THTTPHeaders;
 begin
   CapturedClientSocket := -1;
-  SelectTestCallCount := 0;
+  WaitTestCallCount := 0;
   ErrorMessage := '';
   NoHeaders := nil;
   Endpoint := TMockRefusedEndpoint.Create;
   try
-    HTTPClientSelectTestHook := @FailConnectWaitSelect;
+    HTTPClientWaitTestHook := @FailConnectWait;
     try
       try
         HTTPGet('http://' + Endpoint.Host + ':' + IntToStr(Endpoint.Port) +
@@ -725,31 +734,81 @@ begin
           ErrorMessage := E.Message;
       end;
     finally
-      HTTPClientSelectTestHook := nil;
+      HTTPClientWaitTestHook := nil;
     end;
   finally
     Endpoint.Free;
   end;
   Expect<string>(ErrorMessage).ToBe('HTTP socket readiness wait failed');
-  Expect<Boolean>(SelectTestCallCount > 0).ToBe(True);
+  Expect<Boolean>(WaitTestCallCount > 0).ToBe(True);
   Expect<Boolean>(CapturedClientSocket >= 0).ToBe(True);
   Expect<Integer>(fpFcntl(CapturedClientSocket, F_GETFD, 0)).ToBe(-1);
 end;
 
-procedure THTTPMockServerLifecycle.TestSelectRetriesAfterInterruption;
+procedure THTTPMockServerLifecycle.TestWaitRetriesAfterInterruption;
 var
   ExpectedBody, GotBody: TBytes;
 begin
-  SelectTestCallCount := 0;
+  WaitTestCallCount := 0;
   ExpectedBody := MakeBytes([$00, $7f, $ff]);
-  HTTPClientSelectTestHook := @InterruptFirstSelect;
+  HTTPClientWaitTestHook := @InterruptFirstWait;
   try
     GotBody := ServeAndFetch(BuildSimpleResponse(ExpectedBody));
   finally
-    HTTPClientSelectTestHook := nil;
+    HTTPClientWaitTestHook := nil;
   end;
   Expect<string>(BytesToHex(GotBody)).ToBe(BytesToHex(ExpectedBody));
-  Expect<Boolean>(SelectTestCallCount > 1).ToBe(True);
+  Expect<Boolean>(WaitTestCallCount > 1).ToBe(True);
+end;
+
+procedure THTTPMockServerLifecycle.TestHighSocketDescriptor;
+const
+  FirstHigh = 1024;
+  Required = FirstHigh + 32;
+var
+  Original, Raised: TRLimit;
+  Files: array[0..FirstHigh] of Integer;
+  Count, Descriptor: Integer;
+  Expected, Actual: TBytes;
+begin
+  Expect<Integer>(FpGetRLimit(RLIMIT_NOFILE, @Original)).ToBe(0);
+  if QWord(Original.rlim_cur) < Required then
+  begin
+    if QWord(Original.rlim_max) < Required then
+    begin
+      WriteLn('note: hard file limit prevents the high-descriptor test');
+      Exit;
+    end;
+    Raised := Original;
+    Raised.rlim_cur := Required;
+    Expect<Integer>(FpSetRLimit(RLIMIT_NOFILE, @Raised)).ToBe(0);
+  end;
+  Count := 0;
+  CapturedClientSocket := -1;
+  try
+    repeat
+      Descriptor := FpOpen('/dev/null', O_RDONLY);
+      if Descriptor < 0 then
+        raise Exception.Create('could not reserve low descriptors');
+      Files[Count] := Descriptor;
+      Inc(Count);
+    until Descriptor >= FirstHigh;
+    Expected := MakeBytes([$00, $7F, $FF]);
+    HTTPClientWaitTestHook := @ObserveClientSocket;
+    Actual := ServeAndFetch(BuildSimpleResponse(Expected),
+      TestOptions(4, 1024, 3000));
+  finally
+    HTTPClientWaitTestHook := nil;
+    while Count > 0 do
+    begin
+      Dec(Count);
+      FpClose(Files[Count]);
+    end;
+    if QWord(Original.rlim_cur) < Required then
+      Expect<Integer>(FpSetRLimit(RLIMIT_NOFILE, @Original)).ToBe(0);
+  end;
+  Expect<Boolean>(CapturedClientSocket >= FirstHigh).ToBe(True);
+  Expect<string>(BytesToHex(Actual)).ToBe(BytesToHex(Expected));
 end;
 {$ENDIF}
 
@@ -764,8 +823,10 @@ begin
   {$IF DEFINED(UNIX) AND DEFINED(HTTPCLIENT_TESTING)}
   Test('connect-wait failure closes its client socket',
     TestConnectWaitFailureClosesClientSocket);
-  Test('select retries after an interrupted system call',
-    TestSelectRetriesAfterInterruption);
+  Test('socket wait retries after an interrupted system call',
+    TestWaitRetriesAfterInterruption);
+  Test('HTTP deadlines work above the Unix descriptor set limit',
+    TestHighSocketDescriptor);
   {$ENDIF}
 end;
 

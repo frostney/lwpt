@@ -99,14 +99,14 @@ type
   EHTTPTLSVerificationError = class(EHTTPError);
 
   {$IF DEFINED(UNIX) AND DEFINED(HTTPCLIENT_TESTING)}
-  { Test-only select seam. Production code must leave this nil. The hook can
+  { Test-only readiness seam. The hook can
     simulate the two syscall outcomes that otherwise depend on signal and
-    network timing while leaving ordinary readiness to the real select call. }
-  THTTPClientSelectTestAction = (selectUseSystem, selectInterrupted,
-    selectFailed);
-  THTTPClientSelectTestHook = function(const ASocket: PtrInt;
+    network timing while leaving ordinary readiness to the real poll call. }
+  THTTPClientWaitTestAction = (waitUseSystem, waitInterrupted,
+    waitFailed);
+  THTTPClientWaitTestHook = function(const ASocket: PtrInt;
     const ARead, AWrite: Boolean;
-    const AAttempt: Integer): THTTPClientSelectTestAction;
+    const AAttempt: Integer): THTTPClientWaitTestAction;
   {$ENDIF}
 
   {$IFDEF HTTPCLIENT_TESTING}
@@ -132,7 +132,7 @@ const
 
 {$IF DEFINED(UNIX) AND DEFINED(HTTPCLIENT_TESTING)}
 var
-  HTTPClientSelectTestHook: THTTPClientSelectTestHook;
+  HTTPClientWaitTestHook: THTTPClientWaitTestHook;
 {$ENDIF}
 {$IFDEF HTTPCLIENT_TESTING}
 var
@@ -197,21 +197,22 @@ uses
   Sockets,
   {$IFDEF DARWIN}
   CTypes,
-  InitC
+  InitC,
   {$ELSE}
   {$IFDEF HTTPCLIENT_NATIVE_RESOLVER}
-  cNetDB
+  cNetDB,
   {$ELSE}
   { Preserve the existing resolver on other Unix targets until their native
     bindings have platform evidence; do not infer their addrinfo ABI. }
-  NetDB
+  NetDB,
   {$ENDIF}
   {$ENDIF}
   {$ENDIF}
   {$IFDEF MSWINDOWS}
-  WinSock2
+  WinSock2,
   {$ENDIF}
-  ;
+
+  HTTPClient.Addresses;
 
 const
   CRLF            = #13#10;
@@ -465,11 +466,11 @@ procedure WaitForSocket(const ASock: TSocket; const ARead, AWrite: Boolean;
   const ADeadline, ATimeoutMilliseconds: QWord);
 {$IFDEF UNIX}
 var
-  ReadSet, WriteSet: TFDSet;
-  ReadSetPointer, WriteSetPointer: PFDSet;
+  Descriptor: TPollFd;
+  Ready, Remaining: Integer;
+  {$IFDEF HTTPCLIENT_TESTING}
   Attempt: Integer;
-  Interrupted: Boolean;
-  Ready: Integer;
+  {$ENDIF}
 {$ENDIF}
 {$IFDEF MSWINDOWS}
 var
@@ -481,61 +482,34 @@ var
 {$ENDIF}
 begin
   {$IFDEF UNIX}
-  { A signal delivered while select() blocks fails it with EINTR — a healthy
-    socket, not a fault. Recompute the remaining time to the deadline (which
-    raises once it lapses) and wait again; only a different error is fatal.
-    The fd sets are rebuilt each pass because select() leaves their contents
-    unspecified after an EINTR return. }
+  { The socket number can exceed the size of an fd_set. Keep a single
+    deadline even when a signal interrupts poll. }
+  Descriptor.fd := ASock;
+  Descriptor.events := 0;
+  if ARead then Descriptor.events := POLLIN;
+  if AWrite then Descriptor.events := Descriptor.events or POLLOUT;
+  {$IFDEF HTTPCLIENT_TESTING}
   Attempt := 0;
+  {$ENDIF}
   repeat
-    Inc(Attempt);
-    fpFD_ZERO(ReadSet);
-    fpFD_ZERO(WriteSet);
-    ReadSetPointer := nil;
-    WriteSetPointer := nil;
-    if ARead then
-    begin
-      fpFD_SET(ASock, ReadSet);
-      ReadSetPointer := @ReadSet;
-    end;
-    if AWrite then
-    begin
-      fpFD_SET(ASock, WriteSet);
-      WriteSetPointer := @WriteSet;
-    end;
+    Remaining := RemainingRequestMilliseconds(ADeadline, ATimeoutMilliseconds);
+    Descriptor.revents := 0;
     {$IFDEF HTTPCLIENT_TESTING}
-    if Assigned(HTTPClientSelectTestHook) then
-      case HTTPClientSelectTestHook(PtrInt(ASock), ARead, AWrite, Attempt) of
-        selectUseSystem:
-          begin
-            Ready := fpSelect(ASock + 1, ReadSetPointer, WriteSetPointer, nil,
-              RemainingRequestMilliseconds(ADeadline,
-                ATimeoutMilliseconds));
-            Interrupted := (Ready < 0) and (fpgeterrno = ESysEINTR);
-          end;
-        selectInterrupted:
-          begin
-            Ready := -1;
-            Interrupted := True;
-          end;
-        selectFailed:
-          begin
-            Ready := -1;
-            Interrupted := False;
-          end;
-      end
-    else
+    Inc(Attempt);
+    if Assigned(HTTPClientWaitTestHook) then
+      case HTTPClientWaitTestHook(PtrInt(ASock), ARead, AWrite, Attempt) of
+        waitInterrupted: Continue;
+        waitFailed: raise EHTTPError.Create('HTTP socket readiness wait failed');
+        waitUseSystem:;
+      end;
     {$ENDIF}
-    begin
-      Ready := fpSelect(ASock + 1, ReadSetPointer, WriteSetPointer, nil,
-        RemainingRequestMilliseconds(ADeadline, ATimeoutMilliseconds));
-      Interrupted := (Ready < 0) and (fpgeterrno = ESysEINTR);
-    end;
-    if Ready >= 0 then
-      Break;
-    if not Interrupted then
-      raise EHTTPError.Create('HTTP socket readiness wait failed');
+    Ready := fpPoll(@Descriptor, 1, Remaining);
+    if Ready >= 0 then Break;
+    if fpgeterrno <> ESysEINTR then Break;
   until False;
+  { POLLERR and POLLHUP wake the caller to read SO_ERROR, any last bytes
+    or EOF. Only an invalid descriptor is a failure of the wait itself. }
+  if (Descriptor.revents and POLLNVAL) <> 0 then Ready := -1;
   {$ENDIF}
   {$IFDEF MSWINDOWS}
   FillChar(ReadSet, SizeOf(ReadSet), 0);
@@ -583,10 +557,6 @@ end;
 // ---------------------------------------------------------------------------
 // Socket connect (cross-platform)
 // ---------------------------------------------------------------------------
-
-type
-  { An IPv4 address in network byte order, first octet first. }
-  THTTPIPv4Octets = array[0..3] of Byte;
 
 {$IFDEF UNIX}
 function ResolveSocketAddress(const AHost: string): in_addr;
@@ -667,7 +637,7 @@ begin
   end;
   if ConnectResult <> 0 then
   begin
-    { WaitForSocket can raise (deadline lapsed or select failure); the just
+    { WaitForSocket can raise (deadline lapsed or readiness failure); the just
       created socket must be closed on any exit through this block or its fd
       leaks. Mirrors the Windows connect path's try/except. The getsockopt
       failure path raises inside the try so the single except closes the fd
@@ -825,7 +795,8 @@ function SocketSend(const ASock: TSocket; const ABuf: Pointer;
   const ALen: Integer): Integer; inline;
 begin
   {$IFDEF UNIX}
-  Result := fpSend(ASock, ABuf, ALen, 0);
+  Result := fpSend(ASock, ABuf, ALen,
+      {$IFDEF LINUX}MSG_NOSIGNAL{$ELSE}0{$ENDIF});
   {$ENDIF}
   {$IFDEF MSWINDOWS}
   Result := WinSock2.send(ASock, ABuf^, ALen, 0);
@@ -1321,8 +1292,6 @@ end;
 // ---------------------------------------------------------------------------
 
 type
-  THTTPIPv6Octets = array[0..15] of Byte;
-
   { A parsed destination address. IPv4 occupies Octets[0..3]. }
   THTTPAddress = record
     IsIPv6: Boolean;
@@ -1444,8 +1413,6 @@ const
       PrefixBits: 96; Name: 'IPv4/IPv6 translation')
   );
 
-  IPv4OctetCount = 4;
-  IPv6GroupCount = 8;
   IPv6EmbeddedIPv4Offset = 12;
 
 { True when the first APrefixBits bits of AAddress equal APrefix. }
@@ -1469,144 +1436,6 @@ begin
     Mask := Byte($FF shl (8 - RemainingBits));
     if (AAddress[ByteIndex] and Mask) <> (APrefix[ByteIndex] and Mask) then
       Exit(False);
-  end;
-  Result := True;
-end;
-
-{ Dotted-quad IPv4 text only. Deliberately strict: shortened forms ("127.1"),
-  hexadecimal octets, octets with a leading zero ("010"), and bare integers
-  are not literals. They are left to name resolution, whose binary answer is
-  what gets classified and dialled. }
-function TryParseIPv4(const AValue: string;
-  out AOctets: THTTPIPv4Octets): Boolean;
-var
-  CharacterIndex, Part, Digits, Value: Integer;
-  Current: Char;
-begin
-  Result := False;
-  FillChar(AOctets, SizeOf(AOctets), 0);
-  Part := 0;
-  Value := 0;
-  Digits := 0;
-  for CharacterIndex := 1 to Length(AValue) do
-  begin
-    Current := AValue[CharacterIndex];
-    if (Current >= '0') and (Current <= '9') then
-    begin
-      { A multi-digit octet may not start with 0: other parsers read it as
-        octal, so it is not a canonical literal. }
-      if (Digits = 1) and (Value = 0) then Exit;
-      Inc(Digits);
-      if Digits > 3 then Exit;
-      Value := Value * 10 + (Ord(Current) - Ord('0'));
-      if Value > 255 then Exit;
-    end
-    else if Current = '.' then
-    begin
-      if (Digits = 0) or (Part >= IPv4OctetCount - 1) then Exit;
-      AOctets[Part] := Byte(Value);
-      Inc(Part);
-      Value := 0;
-      Digits := 0;
-    end
-    else
-      Exit;
-  end;
-  if (Digits = 0) or (Part <> IPv4OctetCount - 1) then Exit;
-  AOctets[IPv4OctetCount - 1] := Byte(Value);
-  Result := True;
-end;
-
-{ Parses colon-separated hexadecimal groups; the last group may be a dotted
-  IPv4 tail when AAllowIPv4Tail, counting as two groups. }
-function TryParseIPv6Groups(const AText: string;
-  const AAllowIPv4Tail: Boolean; var AGroups: array of Word;
-  out ACount: Integer): Boolean;
-var
-  Parts: TStringArray;
-  PartIndex, CharacterIndex, Digit: Integer;
-  Value: Cardinal;
-  Tail: THTTPIPv4Octets;
-begin
-  Result := False;
-  ACount := 0;
-  if AText = '' then Exit(True);
-  Parts := AText.Split([':']);
-  for PartIndex := 0 to High(Parts) do
-  begin
-    if (PartIndex = High(Parts)) and AAllowIPv4Tail
-       and (Pos('.', Parts[PartIndex]) > 0) then
-    begin
-      if (ACount + 2 > Length(AGroups))
-         or not TryParseIPv4(Parts[PartIndex], Tail) then Exit;
-      AGroups[ACount] := (Word(Tail[0]) shl 8) or Tail[1];
-      AGroups[ACount + 1] := (Word(Tail[2]) shl 8) or Tail[3];
-      Inc(ACount, 2);
-      Continue;
-    end;
-    if (Length(Parts[PartIndex]) = 0) or (Length(Parts[PartIndex]) > 4)
-       or (ACount >= Length(AGroups)) then Exit;
-    Value := 0;
-    for CharacterIndex := 1 to Length(Parts[PartIndex]) do
-    begin
-      case Parts[PartIndex][CharacterIndex] of
-        '0'..'9': Digit := Ord(Parts[PartIndex][CharacterIndex]) - Ord('0');
-        'a'..'f': Digit := Ord(Parts[PartIndex][CharacterIndex]) - Ord('a')
-          + 10;
-        'A'..'F': Digit := Ord(Parts[PartIndex][CharacterIndex]) - Ord('A')
-          + 10;
-      else
-        Exit;
-      end;
-      Value := Value * 16 + Cardinal(Digit);
-    end;
-    AGroups[ACount] := Word(Value);
-    Inc(ACount);
-  end;
-  Result := True;
-end;
-
-{ Parses every textual IPv6 form (compressed, uncompressed, mixed with a
-  dotted IPv4 tail) into its 16 bytes. Zone identifiers are refused. }
-function TryParseIPv6(const AValue: string;
-  out AOctets: THTTPIPv6Octets): Boolean;
-var
-  Head, Tail: array[0..IPv6GroupCount - 1] of Word;
-  Groups: array[0..IPv6GroupCount - 1] of Word;
-  HeadCount, TailCount, GroupIndex, CompressAt: Integer;
-  Text: string;
-begin
-  Result := False;
-  FillChar(AOctets, SizeOf(AOctets), 0);
-  Text := AValue;
-  if (Length(Text) >= 2) and (Text[1] = '[')
-     and (Text[Length(Text)] = ']') then
-    Text := Copy(Text, 2, Length(Text) - 2);
-  if (Text = '') or (Pos('%', Text) > 0) then Exit;
-  FillChar(Groups, SizeOf(Groups), 0);
-  CompressAt := Pos('::', Text);
-  if CompressAt > 0 then
-  begin
-    if Pos('::', Copy(Text, CompressAt + 2, MaxInt)) > 0 then Exit;
-    if not TryParseIPv6Groups(Copy(Text, 1, CompressAt - 1), False, Head,
-       HeadCount) then Exit;
-    if not TryParseIPv6Groups(Copy(Text, CompressAt + 2, MaxInt), True,
-       Tail, TailCount) then Exit;
-    if HeadCount + TailCount > IPv6GroupCount - 1 then Exit;
-    for GroupIndex := 0 to HeadCount - 1 do
-      Groups[GroupIndex] := Head[GroupIndex];
-    for GroupIndex := 0 to TailCount - 1 do
-      Groups[IPv6GroupCount - TailCount + GroupIndex] := Tail[GroupIndex];
-  end
-  else
-  begin
-    if not TryParseIPv6Groups(Text, True, Groups, HeadCount) then Exit;
-    if HeadCount <> IPv6GroupCount then Exit;
-  end;
-  for GroupIndex := 0 to IPv6GroupCount - 1 do
-  begin
-    AOctets[GroupIndex * 2] := Byte(Groups[GroupIndex] shr 8);
-    AOctets[GroupIndex * 2 + 1] := Byte(Groups[GroupIndex] and $FF);
   end;
   Result := True;
 end;

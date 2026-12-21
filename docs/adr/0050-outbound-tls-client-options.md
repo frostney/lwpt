@@ -114,6 +114,9 @@ self-issued anchor. LWPT does not set either flag, so only roots are portable.
 > [Offline anchor evaluation](#amendment-offline-anchor-evaluation): the
 > anchors are evaluated first and offline on every backend.
 
+For numeric peers, [IP address verification](#ip-address-verification)
+replaces the host name column in this table.
+
 | Backend | Anchors only | System plus anchors | Host name |
 | --- | --- | --- | --- |
 | OpenSSL | Anchors are added to the context store with `X509_STORE_add_cert`; default paths are not loaded. | `SSL_CTX_set_default_verify_paths`, then the anchors are added to the same store. One evaluation. | `SSL_set1_host`, as today. |
@@ -127,17 +130,39 @@ two-pass check can build. That is acceptable because anchors are roots.
 The failure message names verification on every backend:
 `TLS certificate verification failed: <reason>`. OpenSSL reports the
 `X509_verify_cert_error_string`, macOS the `CFError` code, and Windows the
-policy `HRESULT`. On OpenSSL the options path sets `SSL_VERIFY_PEER` on the
-context before `SSL_new`, so a failed verification aborts the handshake
-before a client certificate or any application data is sent. The option-less
-path keeps its historical post-handshake check unchanged. On Windows the
+policy `HRESULT` or an IP address mismatch. A verified OpenSSL client
+sets `SSL_VERIFY_PEER` on the context before `SSL_new`, including when
+the caller supplies no options. A failed verification aborts the handshake
+before a client certificate or any application data is sent. On Windows the
 check runs after SChannel completes the handshake, so a client certificate
 has already been sent when an untrusted server is rejected. It runs before
 any application data.
 
-Options that set neither anchors nor insecure mode leave each platform's
-default server evaluation in charge, exactly as without options. This covers
-an identity-only configuration.
+With no anchors and no insecure mode, the client uses system trust. This
+also applies when the caller supplies only a client identity.
+
+### IP address verification
+
+Pass the intended peer identity to `StartTransportSecurity` or
+`StartBoundedTransportSecurity`. A DNS name is sent as the TLS server name
+and verified as a name. A dotted IPv4 address or an IPv6 address, including
+a bracketed IPv6 literal, sends no server name, as required by
+[RFC 6066 section 3](https://www.rfc-editor.org/rfc/rfc6066#section-3).
+A verified IP address must match an `iPAddress` subject alternative name
+on the leaf certificate. A DNS entry with the same text cannot match.
+The identity keeps its address family even when an IPv6 address embeds
+IPv4. This rule does not add IPv6 dialing to the HTTP client.
+
+- OpenSSL uses `X509_VERIFY_PARAM_set1_ip` with the parsed bytes, including
+  on 1.1. The client checks that setting a DNS server name succeeded.
+- Secure Transport omits `SSLSetPeerDomainName` for an IP address and
+  evaluates a separate SSL policy with the unbracketed address.
+- SChannel gets no target name for an IP address. The client uses Crypt32
+  to check the server chain and purpose, then compares the parsed address
+  with the leaf's IP entries.
+
+Skipping verification also skips the identity check. It never enables SNI
+for an IP address.
 
 ### Client identity
 
