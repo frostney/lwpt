@@ -171,7 +171,13 @@ values unchanged, so depth cannot restart either allowance. Each level fans
 out before it waits, aggregating completion hop by hop. Hard escalation retains
 the existing 3,000 ms membership/process-exit verification bound.
 
-Only an already-empty group or job is a successful no-op. Permission errors,
+Only an already-empty group or job is a successful no-op. On Darwin, a
+process group whose last member has exited can return `EPERM` until the owner
+collects its exit status. For both ordinary and forwarded termination, keep
+checking that group within the existing deadline. Only `ESRCH` confirms
+the group is gone. A group that keeps returning `EPERM` fails cleanup.
+
+Other permission errors,
 unexpected membership-query errors, termination API failures, and bounded
 reap timeouts are surfaced into the build or test scheduler's failure state.
 LWPT also attempts to terminate the direct child before reporting such a

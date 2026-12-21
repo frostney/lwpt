@@ -1551,7 +1551,7 @@ begin
     {$IFDEF DARWIN}
     { A concurrently exiting group can still be visible while no
       member accepts a signal. The forwarded wait must prove it empty. }
-    if Watching and (ErrorCode = ESysEPERM) then Exit;
+    if ErrorCode = ESysEPERM then Exit;
     {$ENDIF}
     TryTerminateDirectChild;
     raise EOSError.CreateFmt('could not signal process tree: %s',
@@ -1799,7 +1799,10 @@ begin
       ErrorCode := FpGetErrNo;
       if ErrorCode = ESysESRCH then Exit;
       {$IFDEF DARWIN}
-      if Watching and (ErrorCode = ESysEPERM) then Exit;
+      { A child can exit just before SIGTERM. Darwin reports EPERM until
+        the process owner reaps it. CompleteTermination still verifies
+        that the entire group disappears within the original deadline. }
+      if ErrorCode = ESysEPERM then Exit;
       {$ENDIF}
       TryTerminateDirectChild;
       raise EOSError.CreateFmt('could not terminate process tree: %s',
@@ -1879,7 +1882,7 @@ begin
         {$IFDEF DARWIN}
         { Wait below for actual group disappearance, even on EPERM.
           A group which stays live is a fatal cleanup failure. }
-        if not (Watching and (ErrorCode = ESysEPERM)) then
+        if ErrorCode <> ESysEPERM then
         {$ENDIF}
         begin
           TryTerminateDirectChild;
