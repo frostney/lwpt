@@ -150,16 +150,10 @@ type
   end;
 
 function ReadFixture(const APath: string): TBytes;
-var
-  Stream: TFileStream;
 begin
-  Stream := TFileStream.Create(FIXTURE_ROOT + APath, fmOpenRead);
-  try
-    SetLength(Result, Stream.Size);
-    if Length(Result) > 0 then Stream.ReadBuffer(Result[0], Length(Result));
-  finally
-    Stream.Free;
-  end;
+  { The publication suite reads the same checked-in files concurrently.
+    Plain fmOpenRead denies even a second reader on Windows. }
+  Result := BytesOf(ReadBinaryFile(FIXTURE_ROOT + APath));
 end;
 
 function AsText(const ABytes: TBytes): string;
@@ -907,7 +901,18 @@ procedure TRegistryVerificationTests.CorpusBootstrapAndLifecycle;
 var
   Sequence, Index: Integer;
   Verified: TLWPTVerifiedRegistry;
+  RecordPath: string;
+  OtherReader: TStream;
 begin
+  { Keep the overlap deterministic even when this program runs alone. }
+  RecordPath := 'records/' + Copy(ROOT_RECORD, 8, 64) + '.toml';
+  OtherReader := OpenProtectedFileStream(FIXTURE_ROOT + RecordPath,
+    fmOpenRead or fmShareDenyNone);
+  try
+    Expect<string>(SHA256BytesPrefixed(ReadFixture(RecordPath))).ToBe(ROOT_RECORD);
+  finally
+    OtherReader.Free;
+  end;
   for Sequence := 1 to 5 do
   begin
     Verified := Verify(Proof(Sequence), Default(TLWPTRegistryAcceptedState));
