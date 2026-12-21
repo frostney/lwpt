@@ -59,7 +59,7 @@ and each package's `lwpt.toml` are not listed.
 ## HTTP and TLS clients
 
 `HTTPClient.SocketSupport` parses IPv4 and IPv6 literals for both the destination
-policy and [TLS peer verification](../adr/0050-outbound-tls-client-options.md#ip-address-verification).
+policy and [TLS peer verification](../adr/0073-tls-peer-identity.md#ip-address-verification).
 On Unix, the HTTP and TLS clients wait for socket readiness with `poll`, so
 a socket numbered 1024 or higher keeps its original deadline.
 
