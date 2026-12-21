@@ -33,10 +33,10 @@ type
     IsInclude: Boolean;
   end;
 
-  { The formatter supplies a reader for local includes. Other callers
-    analyze only the text they passed in. }
+  { At the nesting limit the formatter resolves the name without reading it.
+    Other callers analyze only the text they passed in. }
   TLWPTPascalIncludeReader = function(const AFrom, AName: string;
-    out APath, AContents: string): Boolean of object;
+    const AProbeOnly: Boolean; out APath, AContents: string): Boolean of object;
 
   TLWPTPascalTokenRange = record
     StartToken: Integer;
@@ -85,6 +85,7 @@ function TokenizePascal(const ASource: string;
   const AStrictStrings: Boolean = False;
   const AStopAtSemicolon: Boolean = False;
   const AReadInclude: TLWPTPascalIncludeReader = nil): TLWPTPascalTokenArray;
+function IsPascalSubstitution(const AOperand: string): Boolean;
 function UnquotePascalPath(const AText: string): string;
 { Read the same source and report the same lexical errors, retaining
   only the tokens the reference reader can observe. }
@@ -204,6 +205,12 @@ begin
     [Prefix, ALine, AColumn, AMessage]);
 end;
 
+function IsPascalSubstitution(const AOperand: string): Boolean;
+begin
+  { FPC accepts the opening percent with or without a closing one. }
+  Result := (AOperand <> '') and (AOperand[1] = '%');
+end;
+
 function UnquotePascalPath(const AText: string): string;
 begin
   if (Length(AText) >= 2) and (AText[1] in ['''', '"'])
@@ -227,7 +234,6 @@ var
   Column, Index, Line, StartColumn, StartIndex, StartLine, TokenCapacity,
     TokenCount: Integer;
   InUses: Boolean;
-  DiagnosticName: string;
   ConditionalDepth: Integer;
 
   procedure Advance;
@@ -311,13 +317,20 @@ var
     Info := ParsePascalDirective(Token);
     if Info.IsInclude and Assigned(AMode.ReadInclude) then
     begin
+      if IsPascalSubstitution(Info.Operand) then Exit;
       Argument := UnquotePascalPath(Info.Operand);
-      if (Argument = '') or (Argument[1] = '%') then Exit;
+      if Argument = '' then Exit;
       try
-        if not AMode.ReadInclude(ASourceName, Argument, Path, Contents) then Exit;
-        if ADepth >= MaxIncludeDepth then
-          RaiseLexicalError(DiagnosticName, 'include nesting limit exceeded',
-            StartLine, StartColumn);
+        if not AMode.ReadInclude(ASourceName, Argument, ADepth >= MaxIncludeDepth,
+          Path, Contents) then Exit;
+      except
+        on E: ELWPTPascalAnalysisError do
+          RaiseLexicalError(ASourceName, E.Message, StartLine, StartColumn);
+      end;
+      if ADepth >= MaxIncludeDepth then
+        RaiseLexicalError(ASourceName, 'include nesting limit exceeded',
+          StartLine, StartColumn);
+      try
         { Only lexical state crosses the include boundary. No token from a
           different file can become a rewrite location in the caller. }
         ScanPascal(Contents, Path, False, False, tsCommentMode, AMode, ADepth + 1);
@@ -327,7 +340,7 @@ var
           { Report the skipped source and the failing include once each,
             even for recursion or a long chain of nested includes. }
           if ADepth = 0 then
-            RaiseLexicalError(DiagnosticName, E.Message, StartLine, StartColumn);
+            RaiseLexicalError(ASourceName, E.Message, StartLine, StartColumn);
           raise;
         end;
       end;
@@ -403,7 +416,7 @@ var
         Advance;
     end;
     if Depth > 0 then
-      RaiseLexicalError(DiagnosticName, 'unterminated comment', StartLine,
+      RaiseLexicalError(ASourceName, 'unterminated comment', StartLine,
         StartColumn);
     if ADirective then
     begin
@@ -436,7 +449,7 @@ var
       AddToken(ptString, False);
       Exit;
     end;
-    RaiseLexicalError(DiagnosticName, 'unterminated string literal', StartLine,
+    RaiseLexicalError(ASourceName, 'unterminated string literal', StartLine,
       StartColumn);
   end;
 
@@ -450,7 +463,7 @@ var
     while (Index <= Length(ASource))
       and (ASource[Index] in ['0'..'9', 'A'..'F', 'a'..'f']) do Advance;
     if Index = DigitStart then
-      RaiseLexicalError(DiagnosticName, 'character code requires digits',
+      RaiseLexicalError(ASourceName, 'character code requires digits',
         StartLine, StartColumn);
     AddToken(ptString);
   end;
@@ -526,8 +539,6 @@ begin
   SetLength(Result, 0);
   TokenCapacity := 0;
   TokenCount := 0;
-  if Assigned(AMode.ReadInclude) then DiagnosticName := ExtractFileName(ASourceName)
-  else DiagnosticName := ASourceName;
   ConditionalDepth := 0;
   InUses := ASelection = tsUsesFragment;
   Index := 1;

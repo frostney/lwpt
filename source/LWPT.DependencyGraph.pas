@@ -69,7 +69,7 @@ type
   end;
 
 function DependencyPath(const APath: string): string;
-function EffectiveIncludeName(const AEdge: TLWPTDependencyEdge): string;
+function EffectiveIncludeName(const ASource, AName: string): string;
 function HasPathAlias(const APath: string): Boolean;
 
 implementation
@@ -423,11 +423,11 @@ begin
   Result := '';
 end;
 
-function EffectiveIncludeName(const AEdge: TLWPTDependencyEdge): string;
+function EffectiveIncludeName(const ASource, AName: string): string;
 begin
-  Result := AEdge.Reference.Name;
+  Result := AName;
   if Copy(ExtractFileName(Result), 1, 1) = '*' then
-    Result := ExtractFilePath(Result) + ChangeFileExt(ExtractFileName(AEdge.Source),
+    Result := ExtractFilePath(Result) + ChangeFileExt(ExtractFileName(ASource),
       ExtractFileExt(Result));
 end;
 
@@ -436,7 +436,7 @@ var
   Directory, Ext, Name, Local: string;
 begin
   Result := '';
-  Name := EffectiveIncludeName(AEdge);
+  Name := EffectiveIncludeName(AEdge.Source, AEdge.Reference.Name);
   if Name = '' then Exit;
   Local := ExtractFileDir(AFrom);
   { Try the literal name along the entire path before inferring an extension. }

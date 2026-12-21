@@ -67,7 +67,7 @@ procedure TLWPTReferenceTests.Includes;
 var
   Refs: TLWPTSourceReferences;
 begin
-  Refs := SourceReferences('{$I-}{$I+}{$I %FILE%}{$I "A B.inc"}'
+  Refs := SourceReferences('{$I-}{$I+}{$I %FILE%}{$I %DATE}{$I "A B.inc"}'
     + '(*$INCLUDE ''Inner.inc''*){$i local}', 'p.pas', nil, False);
   Expect<Integer>(Length(Refs.Items)).ToBe(3);
   Expect<Boolean>(Refs.Items[0].Kind = rkInclude).ToBe(True);

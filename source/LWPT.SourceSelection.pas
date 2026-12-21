@@ -27,6 +27,9 @@ function RunWithSourceSelectors(const ACommand, AManifestPath: string;
 { Shared by selected source files and manifest-local lint inputs. }
 function InSourceRoot(const ARoot, AFile: string): Boolean;
 function IsLocalSource(const ARoot, AFile: string): Boolean;
+{ After IsLocalSource, recheck the opened file before reading any text.
+  The caller owns the stream. }
+function OpenLocalSource(const AFile: string): TLWPTProtectedFileStream;
 
 { Files are absolute. The caller owns discovery, exclusions and whether
   toolkit paths explicitly included by the manifest may be selected. }
@@ -302,6 +305,43 @@ begin
       if IsDirSymlinkOrJunction(Current) then Exit(False);
     end;
   Result := True;
+end;
+
+function OpenLocalSource(const AFile: string): TLWPTProtectedFileStream;
+const
+  {$I LWPT.FileFlags.inc}
+var
+  Handle: THandle;
+  {$IFDEF UNIX}
+  Descriptor: LongInt;
+  Info: BaseUnix.Stat;
+  {$ELSE}
+  Info: TByHandleFileInformation;
+  ErrorCode, NtStatus: LongWord;
+  {$ENDIF}
+begin
+  {$IFDEF UNIX}
+  Descriptor := OpenProtectedDescriptor(AFile, O_RDONLY or NoFollowFlag or NonBlockingFlag, 0);
+  if Descriptor < 0 then raise EFOpenError.Create(SysErrorMessage(FpGetErrNo));
+  if (FpFStat(Descriptor, Info) <> 0) or not FpS_ISREG(Info.st_mode) or (Info.st_nlink <> 1) then
+  begin
+    FpClose(Descriptor);
+    raise EFOpenError.Create('expected a regular file with a single link');
+  end;
+  Handle := THandle(Descriptor);
+  {$ELSE}
+  Handle := OpenSharedReadHandleStatus(WindowsExtendedPath(AFile), AFile,
+    ErrorCode, NtStatus, OpenReparsePoint);
+  if Handle = INVALID_HANDLE_VALUE then raise EFOpenError.Create(SysErrorMessage(ErrorCode));
+  if not Windows.GetFileInformationByHandle(Handle, Info) or (Info.nNumberOfLinks <> 1)
+    or ((Info.dwFileAttributes and (FILE_ATTRIBUTE_DIRECTORY or FILE_ATTRIBUTE_REPARSE_POINT)) <> 0)
+    or (Windows.GetFileType(Handle) <> FILE_TYPE_DISK) then
+  begin
+    Windows.CloseHandle(Handle);
+    raise EFOpenError.Create('expected a regular file with a single link');
+  end;
+  {$ENDIF}
+  Result := TLWPTProtectedFileStream.Create(Handle);
 end;
 
 procedure NarrowSourceFiles(const ACommand, ARoot: string;

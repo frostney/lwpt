@@ -449,8 +449,8 @@ begin
       end
       else if SkipReason <> '' then
       begin
-        { Not lexically valid Pascal: left untouched rather than guessed
-          at, and never counted as correctly formatted. }
+        { A failed scan of this source or an include leaves the file
+          untouched and cannot count as correctly formatted. }
         Inc(Skipped);
         if ACheckOnly then
           WriteCommandResultLine('  could not check: ' + SkipReason)

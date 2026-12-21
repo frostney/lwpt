@@ -114,7 +114,7 @@ type
     FReplaced: array of Boolean;
     FSpacesBefore: array of Integer;
     function ReadInclude(const AFrom, AName: string;
-      out APath, AContents: string): Boolean;
+      const AProbeOnly: Boolean; out APath, AContents: string): Boolean;
   public
     constructor Create(const ALines: TStringList; const APath, AProjectRoot: string);
     function Count: Integer;
@@ -144,45 +144,68 @@ type
     procedure Rebind(const ALines: TStringList);
   end;
 
-function TSourceTokens.ReadInclude(const AFrom, AName: string;
-  out APath, AContents: string): Boolean;
-const
-  MaxIncludeBytes = 16 * 1024 * 1024;
+function FindLocalInclude(const ARoot, AFrom, AName: string): string;
 var
-  Name, Ext: string;
-  Stream: TLWPTProtectedFileStream;
-  Size: Int64;
+  Directory, Name, Ext, Spelling, Candidate: string;
+
+  function Exists(const ASpelling: string): Boolean;
+  begin
+    Candidate := ResolveStoragePath(Directory, ASpelling);
+    Result := InSourceRoot(ARoot, Candidate) and LongPathFileExists(Candidate);
+  end;
+
 begin
-  Result := False;
+  Result := '';
   if not IsWellFormedTreePath(AName) then Exit;
-  Name := ResolveStoragePath(ExtractFileDir(AFrom), NativePath(AName));
-  if Copy(ExtractFileName(Name), 1, 1) = '*' then
-    Name := ExtractFilePath(Name) + ChangeFileExt(ExtractFileName(AFrom), ExtractFileExt(Name));
-  if not InSourceRoot(FProjectRoot, Name) then Exit;
+  Directory := ExtractFileDir(IncludeTrailingPathDelimiter(ARoot) + NativePath(AFrom));
+  Name := EffectiveIncludeName(AFrom, NativePath(StringReplace(AName, '\', '/', [rfReplaceAll])));
+  if Name = '' then Exit;
+  { For an absolute path FPC varies just the file name. For a relative
+    path it tries the entire operand, leaving the source directory alone. }
+  if (Name[1] = PathDelim) or (ExtractFileDrive(Name) <> '') then
+  begin
+    Directory := ExtractFileDir(Name);
+    Name := ExtractFileName(Name);
+  end;
   for Ext in IncludeExtensions do
   begin
     if (Ext <> '') and (ExtractFileExt(Name) <> '') then Break;
-    APath := Name + Ext;
-    if not LongPathFileExists(APath) then Continue;
-    if not IsLocalSource(FProjectRoot, APath) then Exit;
+    Spelling := Name + Ext;
+    if Exists(Spelling) or ((LowerCase(Spelling) <> Spelling) and Exists(LowerCase(Spelling)))
+      or ((UpperCase(Spelling) <> Spelling) and Exists(UpperCase(Spelling))) then
+      Exit(Candidate);
+  end;
+end;
+
+function TSourceTokens.ReadInclude(const AFrom, AName: string;
+  const AProbeOnly: Boolean; out APath, AContents: string): Boolean;
+const
+  MaxIncludeBytes = 16 * 1024 * 1024;
+var
+  Local: string;
+  Stream: TLWPTProtectedFileStream;
+  Size: Int64;
+begin
+  Local := FindLocalInclude(FProjectRoot, AFrom, AName);
+  Result := (Local <> '') and IsLocalSource(FProjectRoot, Local);
+  if not Result or AProbeOnly then Exit;
+  APath := ProjectRelativePath(FProjectRoot, Local);
+  try
+    Stream := OpenLocalSource(Local);
     try
-      Stream := OpenProtectedFileStream(APath, fmOpenRead or fmShareDenyNone);
-      try
-        { Bound repeated expansion as well as the scanner's recursion depth. }
-        Size := Stream.Size;
-        if (Size < 0) or (Size > MaxIncludeBytes - FIncludeBytes) then
-          raise ELWPTPascalAnalysisError.Create('include size limit exceeded: ' + AName);
-        Inc(FIncludeBytes, Size);
-        SetLength(AContents, Size);
-        if Size > 0 then Stream.ReadBuffer(AContents[1], Size);
-      finally
-        Stream.Free;
-      end;
-    except
-      on E: EStreamError do
-        raise ELWPTPascalAnalysisError.Create('cannot read include ' + AName + ': ' + E.Message);
+      { Bound repeated expansion as well as the scanner's recursion depth. }
+      Size := Stream.Size;
+      if (Size < 0) or (Size > MaxIncludeBytes - FIncludeBytes) then
+        raise ELWPTPascalAnalysisError.Create('include size limit exceeded: ' + AName);
+      Inc(FIncludeBytes, Size);
+      SetLength(AContents, Size);
+      if Size > 0 then Stream.ReadBuffer(AContents[1], Size);
+    finally
+      Stream.Free;
     end;
-    Exit(True);
+  except
+    on E: EStreamError do
+      raise ELWPTPascalAnalysisError.Create('cannot read include ' + APath + ': ' + E.Message);
   end;
 end;
 
@@ -210,7 +233,8 @@ begin
   { Strict strings: a rewrite must not read code as string text. }
   FProjectRoot := AProjectRoot;
   if FProjectRoot = '' then FProjectRoot := ExtractFileDir(ExpandFileName(APath));
-  FTokens := TokenizePascal(Source, ExpandFileName(APath), True, False, ReadInclude);
+  FTokens := TokenizePascal(Source, ProjectRelativePath(FProjectRoot, ExpandFileName(APath)),
+    True, False, ReadInclude);
   SetLength(FReplacements, Length(FTokens));
   SetLength(FReplaced, Length(FTokens));
   SetLength(FSpacesBefore, Length(FTokens));
@@ -1990,9 +2014,8 @@ begin
   try
     Lines.LoadFromFile(AFilePath);
     try
-      { A file the tokenizer cannot read — an unterminated comment or
-        string — is left exactly as it is: without a trustworthy view of
-        what is code, no rewrite is safe. }
+      { Leave the file untouched if its source or an include cannot be
+        scanned. Without a trustworthy view of what is code, no rewrite is safe. }
       Source := TSourceTokens.Create(Lines, AFilePath, AProjectRoot);
       { Both grouping and sorting can change unit initialization order
         and the binding of unqualified names. Only reorder on request. }
