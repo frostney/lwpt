@@ -1201,7 +1201,8 @@ begin
   Path := WriteTempPas('IncludeCycle', Content);
   WriteTextFile(FixtureDirectory + '/Loop.inc', '{$I Loop.inc}'#10);
   Expect<Boolean>(FormatFile(Path, rmFormat, SkipReason)).ToBe(False);
-  Expect<Boolean>(Contains(SkipReason, 'include')).ToBe(True);
+  Expect<Boolean>(Contains(SkipReason, 'IncludeCycle.pas(2,1):')).ToBe(True);
+  Expect<Boolean>(Contains(SkipReason, 'Loop.inc(1,1): include nesting limit exceeded')).ToBe(True);
   Expect<string>(ReadFile(Path)).ToBe(Content);
 end;
 

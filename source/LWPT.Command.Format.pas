@@ -467,7 +467,7 @@ begin
       if Skipped > 0 then
         WriteCommandResultLine(IntToStr(Skipped) + ' of '
           + IntToStr(FinalFiles.Count)
-          + ' file(s) could not be checked: not lexically valid Pascal');
+          + ' file(s) could not be checked');
       if Changed > 0 then
         WriteCommandResultLine(IntToStr(Changed) + ' of '
           + IntToStr(FinalFiles.Count) + ' file(s) need formatting');
@@ -487,7 +487,7 @@ begin
         WriteLn(ExcludeSet.Count, ' file(s) skipped via [format] exclude');
       if Skipped > 0 then
         WriteLn(Skipped, ' of ', FinalFiles.Count,
-                ' file(s) left unformatted: not lexically valid Pascal');
+                ' file(s) left unformatted');
       WriteLn(Changed, ' of ', FinalFiles.Count,
               ' file(s) formatted');
       Result := 0;

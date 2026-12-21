@@ -313,13 +313,24 @@ var
     begin
       Argument := UnquotePascalPath(Info.Operand);
       if (Argument = '') or (Argument[1] = '%') then Exit;
-      if not AMode.ReadInclude(ASourceName, Argument, Path, Contents) then Exit;
-      if ADepth >= MaxIncludeDepth then
-        RaiseLexicalError(DiagnosticName, 'include nesting limit exceeded',
-          StartLine, StartColumn);
-      { Only lexical state crosses the include boundary. No token from a
-        different file can become a rewrite location in the caller. }
-      ScanPascal(Contents, Path, False, False, tsCommentMode, AMode, ADepth + 1);
+      try
+        if not AMode.ReadInclude(ASourceName, Argument, Path, Contents) then Exit;
+        if ADepth >= MaxIncludeDepth then
+          RaiseLexicalError(DiagnosticName, 'include nesting limit exceeded',
+            StartLine, StartColumn);
+        { Only lexical state crosses the include boundary. No token from a
+          different file can become a rewrite location in the caller. }
+        ScanPascal(Contents, Path, False, False, tsCommentMode, AMode, ADepth + 1);
+      except
+        on E: ELWPTPascalAnalysisError do
+        begin
+          { Report the skipped source and the failing include once each,
+            even for recursion or a long chain of nested includes. }
+          if ADepth = 0 then
+            RaiseLexicalError(DiagnosticName, E.Message, StartLine, StartColumn);
+          raise;
+        end;
+      end;
       Exit;
     end;
     Argument := LowerCase(Info.Operand);

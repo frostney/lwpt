@@ -27,9 +27,8 @@ type
   TRunMode = (rmFormat, rmCheck);
 
 function FormatFile(const AFilePath: string; const AMode: TRunMode): Boolean; overload;
-{ As above; ASkipReason is non-empty when the file is not lexically valid
-  Pascal (an unterminated comment or string) and was therefore left
-  untouched. }
+{ As above; ASkipReason is non-empty when the file cannot be scanned as
+  Pascal (including a failed include scan) and was left untouched. }
 function FormatFile(const AFilePath: string; const AMode: TRunMode;
   out ASkipReason: string; const ASortUses: Boolean = False;
   const AOrigins: TLWPTUnitOrigins = nil; const AProjectRoot: string = ''): Boolean; overload;
@@ -172,7 +171,7 @@ begin
         { Bound repeated expansion as well as the scanner's recursion depth. }
         Size := Stream.Size;
         if (Size < 0) or (Size > MaxIncludeBytes - FIncludeBytes) then
-          raise ELWPTPascalAnalysisError.Create('include size limit exceeded');
+          raise ELWPTPascalAnalysisError.Create('include size limit exceeded: ' + AName);
         Inc(FIncludeBytes, Size);
         SetLength(AContents, Size);
         if Size > 0 then Stream.ReadBuffer(AContents[1], Size);
