@@ -220,6 +220,101 @@ begin
   end;
 end;
 
+{ Apply the same HTTP and audit policy at upload admission and commit.
+  Only the local log identifies the operation and underlying error. }
+function MutationErrorStatus(const AError: Exception; const ARequestID,
+  AOperation: string; out ACode: string): Integer;
+const
+  { Only definitive store and origin-proof failures belong here. Time
+    skew and interrupted writes can recover on the next attempt. }
+  INTEGRITY_ERRORS: array[0..52] of string = (
+    'checkpoint_equivocation', 'checkpoint_expiry_invalid',
+    'checkpoint_hash_mismatch', 'checkpoint_lifetime_exceeded',
+    'checkpoint_origin_mismatch', 'checkpoint_state_mismatch',
+    'duplicate_package_identity', 'identity_conflict', 'immutable_conflict',
+    'invalid_accepted_state', 'invalid_registry_checkpoint',
+    'invalid_registry_checkpoint_uri', 'invalid_registry_dependency',
+    'invalid_registry_discovery_uri', 'invalid_registry_record',
+    'invalid_registry_record_dependencies', 'invalid_registry_role',
+    'invalid_registry_rotation_page', 'invalid_registry_signature_encoding',
+    'invalid_timestamp', 'invalid_trust_root', 'key_id_mismatch', 'key_invalid',
+    'key_origin_mismatch', 'mirror_advertises_authentication',
+    'mirror_advertises_publication', 'non_canonical_document',
+    'origin_publication_capability_missing',
+    'read_only_origin_advertises_authentication', 'record_hash_mismatch',
+    'registry_capability_missing', 'registry_discovery_scope_mismatch',
+    'registry_key_pin_mismatch', 'registry_key_rotation_incomplete',
+    'registry_origin_mismatch', 'registry_path_link',
+    'registry_record_hash_mismatch', 'registry_record_not_in_snapshot',
+    'registry_rotation_capability_mismatch', 'registry_rotation_origin_mismatch',
+    'registry_schema_capability_missing', 'resource_too_large',
+    'rotation_chain_invalid', 'signature_invalid', 'signature_key_mismatch',
+    'signature_payload_mismatch', 'snapshot_consistency_failed',
+    'snapshot_hash_mismatch', 'state_corrupt', 'state_missing',
+    'unsupported_registry_protocol', 'unsupported_registry_schema',
+    'unsupported_registry_signature');
+  { Keep the underlying cause local without printing an exception message
+    or treating arbitrary text before a colon as a diagnostic code. }
+  RETRY_DIAGNOSTICS: array[0..7] of string = (
+    'checkpoint_from_future', 'configuration_changed',
+    'local_clock_behind_accepted_state', 'publication_locked', 'recovery_failed',
+    'registry_directory_permissions', 'state_unavailable', 'state_write_failed');
+
+  procedure LogFailure(const ACause: string);
+  begin
+    WriteStandardError('registry request ' + ARequestID + ' ' + AOperation
+      + ' failed: ' + ACause);
+  end;
+
+begin
+  if AError is ELWPTRegistryIncomingFull then
+  begin
+    ACode := 'storage_budget_exceeded';
+    Exit(507);
+  end;
+  if AError is ELWPTRegistryBusy then
+  begin
+    ACode := 'temporary_failure';
+    Exit(503);
+  end;
+  if AError is ELWPTRegistryError then ACode := RegistryErrorCode(AError.Message)
+  else ACode := '';
+  if ACode = 'invalid_request' then Result := 400
+  else if ACode = 'not_found' then Result := 404
+  else if ACode = 'method_not_allowed' then Result := 405
+  { The request conflict must precede identity_conflict in stored history. }
+  else if AError is ELWPTRegistryPublicationConflict then Result := 409
+  else if ACode = 'payload_too_large' then Result := 413
+  else if ACode = 'failed_dependency' then Result := 424
+  else if ACode = 'proof_limit_exceeded' then
+  begin
+    { The verifier names the limit in a fixed diagnostic. }
+    LogFailure(AError.Message);
+    ACode := 'history_budget_exceeded';
+    Result := 507;
+  end
+  else if MatchStr(ACode, INTEGRITY_ERRORS)
+    or (AError is ELWPTRegistryRotationMismatch) then
+  begin
+    { These two store diagnostics contain only a generated relative
+      address or a fixed explanation. Other messages may include input. }
+    if (ACode = 'immutable_conflict') or (AError is ELWPTRegistryRotationMismatch) then
+      LogFailure(AError.Message)
+    else LogFailure(ACode);
+    ACode := 'state_corrupt';
+    Result := 500;
+  end
+  else
+  begin
+    { An interrupted write may have activated the new head. An idempotent
+      retry resolves the outcome. }
+    if MatchStr(ACode, RETRY_DIAGNOSTICS) then LogFailure(ACode)
+    else LogFailure(AError.ClassName);
+    ACode := 'temporary_failure';
+    Result := 503;
+  end;
+end;
+
 { TLWPTRegistryPublisher }
 
 constructor TLWPTRegistryPublisher.Create(AStore: TLWPTRegistryStore);
@@ -394,7 +489,19 @@ var
   Failure: TLWPTRegistryAuthFailure;
   RetryAfter: Integer;
   Pending: TLWPTRegistryPendingMutation;
-  Upload: TLWPTRegistryUpload;
+  Status: Integer;
+  Code: string;
+
+  procedure RefusePending(const AStatus: Integer; const ACode: string);
+  begin
+    AResponse := Refuse(Pending.FAudit, PublicationError(AStatus, ACode,
+      Audit.RequestID), ACode);
+    { The refusal is already audited. Release the body slot without
+      recording a second, aborted request. }
+    Pending.FDone := True;
+    FreeAndNil(Pending);
+  end;
+
 begin
   Result := nil;
   Audit := Default(TLWPTRegistryAuditRecord);
@@ -575,10 +682,7 @@ begin
     begin
       if not TryTakeBodySlot then
       begin
-        AResponse := Refuse(Pending.FAudit, PublicationError(503,
-          'temporary_failure', Audit.RequestID), 'temporary_failure');
-        Pending.FDone := True;
-        FreeAndNil(Pending);
+        RefusePending(503, 'temporary_failure');
         Exit;
       end;
       Pending.FHoldsSlot := True;
@@ -587,27 +691,15 @@ begin
     begin
       Pending.FDigest := Copy(Audit.ArchiveHash, Length('sha256:') + 1, MaxInt);
       try
-        Upload := FIncoming.Admit(Declared);
+        Pending.FUpload := FIncoming.Admit(Declared);
       except
-        on E: ELWPTRegistryIncomingFull do
+        on E: ELWPTRegistryError do
         begin
-          AResponse := Refuse(Pending.FAudit, PublicationError(507,
-            'storage_budget_exceeded', Audit.RequestID),
-            'storage_budget_exceeded');
-          Pending.FDone := True;
-          FreeAndNil(Pending);
-          Exit;
-        end;
-        on E: ELWPTRegistryBusy do
-        begin
-          AResponse := Refuse(Pending.FAudit, PublicationError(503,
-            'temporary_failure', Audit.RequestID), 'temporary_failure');
-          Pending.FDone := True;
-          FreeAndNil(Pending);
+          Status := MutationErrorStatus(E, Audit.RequestID, 'upload admission', Code);
+          RefusePending(Status, Code);
           Exit;
         end;
       end;
-      Pending.FUpload := Upload;
     end
     else if Kind = rmkRecord then
       SetLength(Pending.FRecord, Declared);
@@ -690,92 +782,11 @@ begin
 end;
 
 function TLWPTRegistryPendingMutation.Finish: TLWPTRegistryHTTPResponse;
-const
-  { Only definitive store and origin-proof failures belong here. Time
-    skew and interrupted writes can recover on the next attempt. }
-  COMMIT_INTEGRITY_ERRORS: array[0..52] of string = (
-    'checkpoint_equivocation', 'checkpoint_expiry_invalid',
-    'checkpoint_hash_mismatch', 'checkpoint_lifetime_exceeded',
-    'checkpoint_origin_mismatch', 'checkpoint_state_mismatch',
-    'duplicate_package_identity', 'identity_conflict', 'immutable_conflict',
-    'invalid_accepted_state', 'invalid_registry_checkpoint',
-    'invalid_registry_checkpoint_uri', 'invalid_registry_dependency',
-    'invalid_registry_discovery_uri', 'invalid_registry_record',
-    'invalid_registry_record_dependencies', 'invalid_registry_role',
-    'invalid_registry_rotation_page', 'invalid_registry_signature_encoding',
-    'invalid_timestamp', 'invalid_trust_root', 'key_id_mismatch', 'key_invalid',
-    'key_origin_mismatch', 'mirror_advertises_authentication',
-    'mirror_advertises_publication', 'non_canonical_document',
-    'origin_publication_capability_missing',
-    'read_only_origin_advertises_authentication', 'record_hash_mismatch',
-    'registry_capability_missing', 'registry_discovery_scope_mismatch',
-    'registry_key_pin_mismatch', 'registry_key_rotation_incomplete',
-    'registry_origin_mismatch', 'registry_path_link',
-    'registry_record_hash_mismatch', 'registry_record_not_in_snapshot',
-    'registry_rotation_capability_mismatch', 'registry_rotation_origin_mismatch',
-    'registry_schema_capability_missing', 'resource_too_large',
-    'rotation_chain_invalid', 'signature_invalid', 'signature_key_mismatch',
-    'signature_payload_mismatch', 'snapshot_consistency_failed',
-    'snapshot_hash_mismatch', 'state_corrupt', 'state_missing',
-    'unsupported_registry_protocol', 'unsupported_registry_schema',
-    'unsupported_registry_signature');
-  { Keep the underlying cause local without printing an exception message
-    or treating arbitrary text before a colon as a diagnostic code. }
-  RETRY_DIAGNOSTICS: array[0..7] of string = (
-    'checkpoint_from_future', 'configuration_changed',
-    'local_clock_behind_accepted_state', 'publication_locked', 'recovery_failed',
-    'registry_directory_permissions', 'state_unavailable', 'state_write_failed');
 var
   Code, RequestID: string;
   Commit: TLWPTRegistryCommitResult;
   Outcome: TLWPTRegistryUploadOutcome;
   Status: Integer;
-
-  procedure LogCommitFailure(const ACause: string);
-  begin
-    WriteStandardError('registry request ' + RequestID + ' commit failed: ' + ACause);
-  end;
-
-  { Normalize the store's local diagnostics to the public code used by both
-    the response and the audit record. Keep verification details local. }
-  function CommitErrorStatus(const AError: Exception; var ACode: string): Integer;
-  begin
-    if ACode = 'invalid_request' then Result := 400
-    else if ACode = 'not_found' then Result := 404
-    else if ACode = 'method_not_allowed' then Result := 405
-    { The request conflict must precede identity_conflict in stored history. }
-    else if AError is ELWPTRegistryPublicationConflict then Result := 409
-    else if ACode = 'payload_too_large' then Result := 413
-    else if ACode = 'failed_dependency' then Result := 424
-    else if ACode = 'proof_limit_exceeded' then
-    begin
-      { The verifier names the limit in a fixed diagnostic. }
-      LogCommitFailure(AError.Message);
-      ACode := 'history_budget_exceeded';
-      Result := 507;
-    end
-    else if MatchStr(ACode, COMMIT_INTEGRITY_ERRORS)
-      or (AError is ELWPTRegistryRotationMismatch) then
-    begin
-      { These two store diagnostics contain only a generated relative
-        address or a fixed explanation. Other messages may include input. }
-      if (ACode = 'immutable_conflict') or (AError is ELWPTRegistryRotationMismatch) then
-        LogCommitFailure(AError.Message)
-      else LogCommitFailure(ACode);
-      ACode := 'state_corrupt';
-      Result := 500;
-    end
-    else
-    begin
-      { An interrupted write may have activated the new head. An idempotent
-        retry resolves the outcome. }
-      if MatchStr(ACode, RETRY_DIAGNOSTICS) then LogCommitFailure(ACode)
-      else LogCommitFailure(AError.ClassName);
-      ACode := 'temporary_failure';
-      Result := 503;
-    end;
-  end;
-
 begin
   RequestID := FAudit.RequestID;
   if FDone then
@@ -858,16 +869,9 @@ begin
           end;
       end;
     except
-      on E: ELWPTRegistryBusy do
-      begin
-        Code := 'temporary_failure';
-        Result := PublicationError(503, Code, RequestID);
-      end;
       on E: Exception do
       begin
-        if E is ELWPTRegistryError then Code := RegistryErrorCode(E.Message)
-        else Code := '';
-        Status := CommitErrorStatus(E, Code);
+        Status := MutationErrorStatus(E, RequestID, 'commit', Code);
         Result := PublicationError(Status, Code, RequestID);
       end;
     end;

@@ -532,9 +532,11 @@ HTTP 500 `state_corrupt` means that a required file is missing or stored
 data failed verification. The client stops on this response too. A
 temporary file access failure, such as a sharing violation, returns 503.
 Look up the request ID in the origin's log. A sharing violation can
-produce `state_unavailable`. If a running origin logs
-`registry_directory_permissions`, correct the
-[directory access](#directory-access) before retrying.
+produce `state_unavailable`. If the log reports
+`registry_directory_permissions` during upload admission or commit,
+the client receives 503 `temporary_failure`. A symbolic link or reparse
+point (`registry_path_link`) gives 500 `state_corrupt`. In both cases
+correct the [directory access](#directory-access) before retrying.
 
 For either permanent error, look up the request ID in the origin's audit
 records and standard error log. The log names the limit or the failed
