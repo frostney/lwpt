@@ -76,8 +76,37 @@ A missing or wrong pin fails the build. Pin the Debian base image by digest
 as well. The release binary links glibc, so a musl base such as Alpine does
 not work, and it loads OpenSSL 3 (`libssl3`) at run time for TLS. The image
 declares `/var/lib/lwpt-registry` as its data volume, owned by UID and GID
-10001 with mode `0700`. A named volume inherits that ownership. A bind mount
-must be `chown`ed to 10001 first.
+10001 with mode `0700`. A named volume inherits that ownership. For a bind mount,
+[prepare the directory](#directory-access) first.
+
+## Directory access
+
+Run the origin or mirror as the account that owns its data directory.
+Keep the parent under trusted control. On Unix, LWPT creates directories
+with mode `0700` and files with mode `0600`, subject to the process umask.
+On Windows it uses a protected access list.
+
+For a new Unix bind mount, create the directory on the host, set its
+owner to the container's service account and restrict access before
+running `registry init`. For the image above, use `chown 10001:10001 <directory>`
+and `chmod 0700 <directory>`. A plain `mkdir` under umask `002` leaves
+the directory group-writable.
+
+If the CLI or the origin log reports `registry_directory_permissions`,
+stop the service and check the root **and its subdirectories**. Restore the
+service account as owner. On Unix remove group and other write permission
+and check ACLs for additional write grants. On Windows remove write grants
+to other accounts. The registry permits the service identity, owner rights,
+SYSTEM and local administrators. LWPT does not fix permissions automatically.
+
+A `registry_path_link` error means a path contains a symbolic link or
+reparse point. Check each parent of the data directory too. Point
+`--data-dir` at a path without links. If a link replaced a registry
+directory, restore the real directory from a trusted copy. Run
+`lwpt registry verify --data-dir <directory>` as the service account
+before restarting an existing deployment. For a new, empty store, retry
+`registry init`. [ADR-0074](../adr/0074-registry-directory-handles.md)
+describes how the checks protect a write.
 
 ## Run an origin with direct TLS
 
@@ -93,6 +122,10 @@ The identity must pass the registry's strict certificate policy (ADR-0024):
 a currently valid leaf for the base URL host with `serverAuth`, and every
 bundled issuer a CA. It must also chain to the trust store of every client:
 consumers, mirrors, and publishers verify against their system trust store.
+For an IP address in the base URL, issue the certificate with that address
+as an IP subject alternative name. A DNS entry containing the same digits
+will fail verification. The client omits the TLS server name for IP addresses
+([ADR-0073](../adr/0073-tls-peer-identity.md)).
 
 **1. Initialize once.** The identity is fixed at the first initialization.
 Choose the canonical public URL, which may be an IP address such as
@@ -405,8 +438,11 @@ docker run --rm --network none \
    Progress goes to stderr. Use ordinary output for this procedure.
    `--silent` hides the status fields and the marker as well as progress.
    Automation using that option can check the exit status.
-   If an archive is missing (`state_missing`) or differs (`object_hash_mismatch`), recover
-   the reported digest from a consistent backup and repeat the check.
+   If an archive is missing (`state_missing`) or differs
+   (`object_hash_mismatch`), recover the reported digest from a consistent
+   backup and repeat the check. For `state_unavailable`, check the service
+   account's read permissions, open file limits and any exclusive file
+   locks before repeating verification.
    A `proof_limit_exceeded` error means the proof exceeds the client's
    budget. Check the advertised URL and the size of the registry history.
 2. Compare the reported origin and sequence with your independent record.
@@ -439,8 +475,12 @@ re-initialize it and sync from scratch.
 
 ## Upgrades and the persisted schema
 
-- **Procedure.** Back up, stop the old container (graceful), and start the
-  new image tag on the same volume. The first start runs the same recovery
+- **Before upgrading**, check [directory access](#directory-access) on the
+  existing volume, including nested directories. Earlier versions accepted
+  shared write access. Correct ownership and permissions before the first
+  restart or LWPT will refuse to open the store.
+- **Procedure.** Back up the volume, stop the old container gracefully and
+  start the new image tag on the same volume. The first start runs the same recovery
   and verification as any start. `registry init`, `serve`, `verify`, and
   `sync` need no migration step between releases that keep the schemas
   below.
@@ -473,7 +513,7 @@ re-initialize it and sync from scratch.
 | Commits | Wait up to 5 s for the publication lease, then 503 with `Retry-After`; refused while the server clock is behind the active checkpoint | ADR-0049 |
 | Tokens | Expire after 1 to 365 days (90 by default); at most 1,000 active | ADR-0049 |
 | Checkpoints | Valid for exactly seven days; the origin renews with less than 24 hours left, at start or on the next request | ADR-0043, ADR-0045 |
-| History | Verification walks the whole snapshot chain within 64 MiB of metadata, 10,000 documents, 10,000 snapshots, and 1,000 rotations | [`registry-spec.md`](./registry-spec.md#acquisition-and-locked-proof-verification) |
+| History | Verification walks the whole snapshot chain within 64 MiB of metadata, 10,000 documents, 10,000 snapshots, and 1,000 rotations (507 `history_budget_exceeded` beyond these limits) | [`registry-spec.md`](./registry-spec.md#acquisition-and-locked-proof-verification) |
 | Mirrors | 32 GiB store and 8 GiB per sync by default; two archive transfers at a time; 120 s per request; 60 minutes per sync | [ADR-0045](../adr/0045-verified-registry-mirror.md) |
 | Storage growth | Objects, records, snapshots, checkpoints, and audit records are never pruned on an origin | ADR-0043, ADR-0049 |
 | Addresses | Portable listeners are IPv4 only (IPv6 only on macOS 26 and newer); clients connect over IPv4 only | ADR-0043, ADR-0045 |
@@ -483,11 +523,37 @@ every current record, about 75 bytes each, and publication, synchronization,
 and installation verify the whole chain. The 64 MiB budget is therefore
 reached after roughly 1,300 published versions or yank changes on one
 origin. This figure is estimated from the document sizes, not measured.
-Beyond it, the origin refuses the publication that would exceed the budget.
-That refusal currently reaches the client as a retryable HTTP 503
-`temporary_failure`, so `lwpt registry publish` makes all five attempts before
-failing with `temporary_failure` rather than a capacity-specific code; a
-distinct code is follow-up work.
+The origin refuses a publish, yank or restore that would exceed the budget
+with HTTP 507 `history_budget_exceeded`. The publisher stops after that
+response. Clearing unreferenced uploads helps only with
+`storage_budget_exceeded`, which is a separate limit.
+
+HTTP 500 `state_corrupt` means that a required file is missing or stored
+data failed verification. The client stops on this response too. A
+temporary file access failure, such as a sharing violation, returns 503.
+Look up the request ID in the origin's log. A sharing violation can
+produce `state_unavailable`. If the log reports
+`registry_directory_permissions` during upload admission or commit,
+the client receives 503 `temporary_failure`. A symbolic link or reparse
+point (`registry_path_link`) gives 500 `state_corrupt`. In both cases
+correct the [directory access](#directory-access) before retrying.
+
+For either permanent error, look up the request ID in the origin's audit
+records and standard error log. The log names the limit or the failed
+check, such as `record_hash_mismatch`. For `state_corrupt`, pause writes
+and run `lwpt registry verify --full --data-dir <dir>`. Follow
+[Backup and restore](#backup-and-restore) to verify the data against a
+known good backup before resuming.
+
+For `immutable_conflict`, the log identifies the conflicting file relative
+to the registry data directory. Full verification checks the active proof
+and its referenced archives. It can pass when the conflicting file belongs
+to a change that never became active. Keep the service stopped, preserve
+a backup and check the logged file against the expected content address.
+If the file is unreferenced and its bytes are wrong, move it outside the
+store. Repeat verification and retry the change. Restore from a consistent
+backup if you cannot establish which files are safe to move.
+
 Verification time grows with history too. Plan capacity accordingly. A
 retention or checkpointed-history design would need a protocol change.
 
@@ -515,11 +581,14 @@ retention or checkpointed-history design would need a protocol change.
   hard-killed Windows server can leave its CNG key container behind. A
   macOS server recovers its temporary keychain at the next start.
 - **Storage.** The data directory must be on a local file system that
-  provides atomic rename within the directory and operating-system advisory
-  locks, with no symbolic links in any registry path. Network and shared
-  file systems are not supported. Private files rely on POSIX mode `0600` or
-  a Windows owner ACL. Restore a data directory onto the same operating
-  system family. Cross-OS moves are untested.
+  supports atomic rename, including exclusive rename that refuses to replace
+  an existing file, and operating-system advisory locks. Keep the staging
+  and destination directories on the same file system. Use paths without
+  symbolic links or reparse points. LWPT refuses staged files with more
+  than one hard link. Network and shared file systems are not supported.
+  Private files rely on POSIX mode `0600` or a Windows owner ACL. Restore a
+  data directory onto the same operating system family. Cross-OS moves
+  are untested.
 - **Time.** Run a synchronized UTC clock. Origins refuse to commit while
   their clock is behind the active checkpoint, and mirrors refuse to sync
   while theirs is behind the accepted clock floor. Containers share the

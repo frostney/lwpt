@@ -108,6 +108,8 @@ function PublishLine(const AResult: TLwptResult): string;
 { The archive hash a successful publish line names. }
 function PublishedArchiveHash(const ALine: string): string;
 function PublishedRecordHash(const ALine: string): string;
+{ Read a plain, quoted field from a canonical registry document. }
+function QuotedValue(const AText, AKey: string): string;
 procedure WriteBinaryFile(const APath: string; const ABytes: TBytes);
 function TLSFixturePath: string;
 function TestRootCertificatePath: string;
@@ -441,7 +443,7 @@ var
   Path: string;
 begin
   Path := '/auth/tokens/' + TokenID(AToken) + '.toml';
-  ForceDirectories(FData + '/auth/tokens');
+  EnsureScratchDirectories(FData + '/auth/tokens');
   WriteBinaryFile(FData + Path, BytesOf(ReadBinaryFile(ASource.DataDirectory + Path)));
 end;
 

@@ -41,6 +41,13 @@ unit Tests.Scratch;
 
 interface
 
+{ Create missing fixture directories under a scratch root without granting
+  write access to other accounts, even under a group-sharing umask. }
+procedure EnsureScratchDirectories(const APath: string);
+procedure SetScratchDirectoryAccess(const APath: string; const AShared: Boolean);
+{$IFDEF MSWINDOWS}
+procedure SetScratchDirectoryACL(const APath: string; const ADescriptor: UnicodeString);
+{$ENDIF}
 function CreateScratchRoot(const ASuite: string): string;
 procedure MakeHardLink(const AExisting, ANew: string);
 procedure WriteTextFile(const APath, AContent: string);
@@ -130,7 +137,13 @@ uses
 
 const
   ScratchBase = 'build/tests/tmp';
+  {$IFDEF MSWINDOWS}
+  SDDLRevision = 1;
+  ScratchDirectoryACL = 'D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)';
+  {$ENDIF}
   {$IFDEF UNIX}
+  PrivateDirectoryMode = &700;
+  SharedDirectoryMode = &770;
   { FD_CLOEXEC, which the Linux RTL does not declare. }
   CLOSE_ON_EXEC = 1;
   {$ENDIF}
@@ -403,6 +416,91 @@ begin
   end;
 end;
 
+{$IFDEF MSWINDOWS}
+function ScratchExtendedPath(const APath: string): UnicodeString; forward;
+
+function ScratchSecurityDescriptor(AString: PWideChar; ARevision: DWORD;
+  out AData: Pointer; ASize: Pointer): BOOL; stdcall; external 'advapi32'
+  name 'ConvertStringSecurityDescriptorToSecurityDescriptorW';
+
+{ An invocation-private root cannot inherit the checkout's write grants.
+  Create it with its own inheritable ACL so nested registry fixtures meet
+  the same ownership rules as directories created by registry init. }
+procedure CreatePrivateRoot(const APath: string);
+var
+  Attributes: TSecurityAttributes;
+begin
+  FillChar(Attributes, SizeOf(Attributes), 0);
+  Attributes.nLength := SizeOf(Attributes);
+  if not ScratchSecurityDescriptor(ScratchDirectoryACL, SDDLRevision,
+    Attributes.lpSecurityDescriptor, nil) then RaiseLastOSError;
+  try
+    if not Windows.CreateDirectoryW(PWideChar(ScratchExtendedPath(APath)),
+      @Attributes) then RaiseLastOSError;
+  finally
+    Windows.LocalFree(HLOCAL(Attributes.lpSecurityDescriptor));
+  end;
+end;
+
+procedure SetScratchDirectoryACL(const APath: string; const ADescriptor: UnicodeString);
+const
+  ProtectedDACL = $80000004;
+var
+  Data: Pointer;
+begin
+  if not ScratchSecurityDescriptor(PWideChar(ADescriptor), SDDLRevision, Data, nil) then
+    RaiseLastOSError;
+  try
+    if not SetFileSecurityW(PWideChar(ScratchExtendedPath(APath)), ProtectedDACL,
+      Data) then RaiseLastOSError;
+  finally
+    Windows.LocalFree(HLOCAL(Data));
+  end;
+end;
+
+procedure SetScratchDirectoryAccess(const APath: string; const AShared: Boolean);
+var
+  ACL: UnicodeString;
+begin
+  ACL := ScratchDirectoryACL;
+  if AShared then ACL := ACL + '(A;;GW;;;WD)';
+  SetScratchDirectoryACL(APath, ACL);
+end;
+{$ELSE}
+procedure CreatePrivateRoot(const APath: string);
+begin
+  if FpMkdir(APath, PrivateDirectoryMode) <> 0 then RaiseLastOSError;
+end;
+
+procedure SetScratchDirectoryAccess(const APath: string; const AShared: Boolean);
+begin
+  if AShared then
+  begin
+    if FpChmod(APath, SharedDirectoryMode) <> 0 then RaiseLastOSError;
+  end
+  else if FpChmod(APath, PrivateDirectoryMode) <> 0 then RaiseLastOSError;
+end;
+{$ENDIF}
+
+procedure EnsureScratchDirectories(const APath: string);
+{$IFDEF UNIX}
+var
+  Parent: string;
+{$ENDIF}
+begin
+  if (APath = '') or DirectoryExists(APath) then Exit;
+  {$IFDEF UNIX}
+  Parent := ExtractFileDir(ExcludeTrailingPathDelimiter(APath));
+  if Parent <> APath then EnsureScratchDirectories(Parent);
+  if (FpMkdir(APath, PrivateDirectoryMode) <> 0) and not DirectoryExists(APath) then
+    RaiseLastOSError;
+  {$ELSE}
+  { Each child inherits the scratch root's private ACL. }
+  if not ForceDirectories(APath) and not DirectoryExists(APath) then
+    RaiseLastOSError;
+  {$ENDIF}
+end;
+
 function CreateScratchRoot(const ASuite: string): string;
 var
   Base, ProcessIDSlug: string;
@@ -420,17 +518,14 @@ begin
       + OwnerSeparator + ProcessIDSlug + OwnerSeparator
       + EncodeBase36(NextScratchTimestamp);
   until not PathExists(Result);
-  if not ForceDirectories(Result) and not DirectoryExists(Result) then
-    raise Exception.CreateFmt(
-      'CreateScratchRoot: failed to create root "%s": %s',
-      [Result, SysErrorMessage(GetLastOSError)]);
+  CreatePrivateRoot(Result);
 end;
 
 procedure WriteTextFile(const APath, AContent: string);
 var
   SL: TStringList;
 begin
-  ForceDirectories(ExtractFileDir(APath));
+  EnsureScratchDirectories(ExtractFileDir(APath));
   SL := TStringList.Create;
   try
     SL.Text := AContent;
@@ -443,8 +538,6 @@ end;
 {$IFDEF MSWINDOWS}
 const
   ERROR_SHARING_VIOLATION_LWPT = 32;
-
-function ScratchExtendedPath(const APath: string): UnicodeString; forward;
 
 { Opens APath for reading with full sharing, retrying only a sharing
   violation within READ_SHARING_RETRY_MILLISECONDS. The caller closes the
@@ -539,7 +632,7 @@ var
 var
   Stream: TFileStream;
 begin
-  ForceDirectories(ExtractFileDir(APath));
+  EnsureScratchDirectories(ExtractFileDir(APath));
   Stream := TFileStream.Create(APath, fmCreate);
   try
     {$IFDEF MSWINDOWS}

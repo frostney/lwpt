@@ -438,7 +438,7 @@ begin
     Changed := 0;
     Skipped := 0;
     for i := 0 to FinalFiles.Count - 1 do
-      if FormatFile(FinalFiles[i], RunMode, SkipReason, Man.FormatSortUses, Origins) then
+      if FormatFile(FinalFiles[i], RunMode, SkipReason, Man.FormatSortUses, Origins, Root) then
       begin
         Inc(Changed);
         if ACheckOnly then
@@ -449,8 +449,8 @@ begin
       end
       else if SkipReason <> '' then
       begin
-        { Not lexically valid Pascal: left untouched rather than guessed
-          at, and never counted as correctly formatted. }
+        { A failed scan of this source or an include leaves the file
+          untouched and cannot count as correctly formatted. }
         Inc(Skipped);
         if ACheckOnly then
           WriteCommandResultLine('  could not check: ' + SkipReason)
@@ -467,7 +467,7 @@ begin
       if Skipped > 0 then
         WriteCommandResultLine(IntToStr(Skipped) + ' of '
           + IntToStr(FinalFiles.Count)
-          + ' file(s) could not be checked: not lexically valid Pascal');
+          + ' file(s) could not be checked');
       if Changed > 0 then
         WriteCommandResultLine(IntToStr(Changed) + ' of '
           + IntToStr(FinalFiles.Count) + ' file(s) need formatting');
@@ -487,7 +487,7 @@ begin
         WriteLn(ExcludeSet.Count, ' file(s) skipped via [format] exclude');
       if Skipped > 0 then
         WriteLn(Skipped, ' of ', FinalFiles.Count,
-                ' file(s) left unformatted: not lexically valid Pascal');
+                ' file(s) left unformatted');
       WriteLn(Changed, ' of ', FinalFiles.Count,
               ' file(s) formatted');
       Result := 0;

@@ -9,6 +9,7 @@ program LWPT.Registry.Publication.Test;
 uses
   {$IFDEF UNIX}
   cthreads,
+  BaseUnix,
   {$ENDIF}
   Classes,
   DateUtils,
@@ -24,7 +25,9 @@ uses
   LWPT.Registry.Store,
   LWPT.Registry.Tokens,
   LWPT.Registry.Verification,
+  LWPT.Registry.Writes,
   TestingPascalLibrary,
+  TOML,
   Tests.RegistryHTTP,
   Tests.RegistryServer,
   Tests.Scratch;
@@ -81,7 +84,7 @@ type
     procedure Execute; override;
   public
     Acquired: PRTLEvent;
-    constructor Create(const ALocks, AKey: string;
+    constructor Create(const ADataRoot, AKey: string;
       const AHoldMilliseconds: Cardinal);
     destructor Destroy; override;
   end;
@@ -125,8 +128,10 @@ type
       const AIssuedAt: string = ''): string;
     function Sequence: Int64;
     function AuditText: string;
-    { Every audit record answering AStatus, concatenated. }
+    { One item per audit record answering AStatus. }
     function AuditsWithStatus(const AStatus: Integer): TStringList;
+    procedure ExpectPermanentFailure(const AResponse: TRawHTTPResponse;
+      const AStatus: Integer; const ACode: string; const AExpectedAudits: Integer);
     function LatestCheckpointHash: string;
     function Fixture(const APath: string): TBytes;
     function HexFixture(const APath: string): TBytes;
@@ -151,6 +156,9 @@ type
     procedure TestBodyConcurrencyAndLeaseWaits;
     procedure TestTimedOutCommitLeavesStagingUnchanged;
     procedure TestStorageBudget;
+    procedure TestHistoryBudget;
+    procedure TestCorruptCommitState;
+    procedure TestBrokenRotationHistory;
     procedure TestAuditRecordsAreSecretFree;
     procedure TestServerClockBehindHeadRefuses;
     procedure TestFailureBeforePointerKeepsOldHead;
@@ -173,10 +181,10 @@ type
     procedure SlowAdmissionHook(const APoint: string);
   end;
 
-constructor TGuardHolder.Create(const ALocks, AKey: string;
+constructor TGuardHolder.Create(const ADataRoot, AKey: string;
   const AHoldMilliseconds: Cardinal);
 begin
-  FCoordinator := TLWPTProducerLeaseCoordinator.Create(ALocks);
+  FCoordinator := RegistryLeaseCoordinator(ADataRoot);
   FKey := AKey;
   FHoldMilliseconds := AHoldMilliseconds;
   Acquired := RTLEventCreate;
@@ -1098,7 +1106,7 @@ begin
   end;
   Sleep(300);
   Expect<Integer>(Upload(Archive).Status).ToBe(201);
-  Coordinator := TLWPTProducerLeaseCoordinator.Create(FRoot + '/locks');
+  Coordinator := RegistryLeaseCoordinator(FRoot);
   Lease := Coordinator.TryAcquire('registry-publication', 'test holder');
   try
     Expect<Boolean>(Assigned(Lease)).ToBe(True);
@@ -1126,7 +1134,7 @@ begin
   Archive := Bytes('staged archive');
   Hex := SHA256Hex(Archive);
   Expect<Integer>(Upload(Archive).Status).ToBe(201);
-  Coordinator := TLWPTProducerLeaseCoordinator.Create(FRoot + '/locks');
+  Coordinator := RegistryLeaseCoordinator(FRoot);
   Guard := Coordinator.TryAcquireGuard(REGISTRY_INCOMING_LEASE);
   try
     Expect<Boolean>(Assigned(Guard)).ToBe(True);
@@ -1154,6 +1162,203 @@ begin
   Expect<Boolean>(Pos('storage_budget_exceeded', RawHTTPBodyText(Response)) > 0)
     .ToBe(True);
   Expect<Integer>(Upload(Bytes('ten bytes!')).Status).ToBe(201);
+end;
+
+function ParseDocument(const AText: string): TTOMLNode;
+var
+  Parser: TTOMLParser;
+begin
+  Parser := TTOMLParser.Create;
+  try
+    Result := Parser.ParseDocument(AText);
+  finally
+    Parser.Free;
+  end;
+end;
+
+procedure TRegistryPublicationContract.ExpectPermanentFailure(
+  const AResponse: TRawHTTPResponse; const AStatus: Integer; const ACode: string;
+  const AExpectedAudits: Integer);
+var
+  Audits: TStringList;
+  Document: TTOMLNode;
+  Matches: Integer;
+  RequestID, Audit: string;
+begin
+  Expect<Integer>(AResponse.Status).ToBe(AStatus);
+  Expect<string>(RawHTTPHeader(AResponse, 'Retry-After')).ToBe('');
+  Expect<Boolean>(Pos('retryable = false', RawHTTPBodyText(AResponse)) > 0).ToBe(True);
+  Document := ParseDocument(RawHTTPBodyText(AResponse));
+  try
+    Expect<string>(TomlStr(Document, 'code', '')).ToBe(ACode);
+    RequestID := TomlStr(Document, 'request_id', '');
+    Expect<Boolean>(RequestID <> '').ToBe(True);
+  finally
+    Document.Free;
+  end;
+  Audits := AuditsWithStatus(AStatus);
+  try
+    Expect<Integer>(Audits.Count).ToBe(AExpectedAudits);
+    Matches := 0;
+    for Audit in Audits do
+    begin
+      Document := ParseDocument(Audit);
+      try
+        if TomlStr(Document, 'request_id', '') = RequestID then
+        begin
+          Expect<string>(TomlStr(Document, 'code', '')).ToBe(ACode);
+          Inc(Matches);
+        end;
+      finally
+        Document.Free;
+      end;
+    end;
+    Expect<Integer>(Matches).ToBe(1);
+  finally
+    Audits.Free;
+  end;
+end;
+
+procedure TRegistryPublicationContract.TestHistoryBudget;
+var
+  Archive: TBytes;
+  Limits: TLWPTRegistryVerificationLimits;
+  Response: TRawHTTPResponse;
+begin
+  StartOrigin('', '', RegistryTimestampNow);
+  Archive := Bytes('history archive');
+  Expect<Integer>(Upload(Archive).Status).ToBe(201);
+  { Only the initial snapshot fits. Exercise the real checkpoint verifier. }
+  Limits := DefaultRegistryVerificationLimits;
+  Limits.Snapshots := 1;
+  SetRegistryVerificationLimitsForTesting(Limits, True);
+  try
+    Response := Publish('budget-lib', '1.0.0', Archive);
+  finally
+    SetRegistryVerificationLimitsForTesting(Limits, False);
+  end;
+  ExpectPermanentFailure(Response, 507, 'history_budget_exceeded', 1);
+  Expect<Int64>(Sequence).ToBe(1);
+  { A byte budget can run out before the snapshot count does. }
+  Limits := DefaultRegistryVerificationLimits;
+  Limits.DocumentBytes := 1024;
+  Limits.TotalBytes := 1024;
+  SetRegistryVerificationLimitsForTesting(Limits, True);
+  try
+    Response := Publish('budget-lib', '1.0.0', Archive);
+  finally
+    SetRegistryVerificationLimitsForTesting(Limits, False);
+  end;
+  ExpectPermanentFailure(Response, 507, 'history_budget_exceeded', 2);
+  Expect<Int64>(Sequence).ToBe(1);
+end;
+
+procedure TRegistryPublicationContract.TestCorruptCommitState;
+const
+  YANK_PATH = '/v1/packages/state-lib/1.0.0/yank';
+var
+  Archive: TBytes;
+  Location, RecordPath, Candidate, CandidatePath: string;
+  Response: TRawHTTPResponse;
+  {$IFDEF MSWINDOWS}
+  Holder: TFileStream;
+  {$ENDIF}
+begin
+  StartOrigin('', '', RegistryTimestampNow);
+  Archive := Bytes('corrupt record archive');
+  Expect<Integer>(Upload(Archive).Status).ToBe(201);
+  Response := Publish('state-lib', '1.0.0', Archive);
+  Expect<Integer>(Response.Status).ToBe(201);
+  Location := RawHTTPHeader(Response, 'Location');
+  Expect<Boolean>(Pos(FBase + '/v1/records/sha256/', Location) = 1).ToBe(True);
+  RecordPath := FRoot + Copy(Location, Length(FBase + '/v1') + 1, MaxInt);
+  Expect<Boolean>(FileExists(RecordPath)).ToBe(True);
+  { A temporary read failure says nothing about the stored bytes. }
+  {$IFDEF UNIX}
+  if fpGetEUid <> 0 then
+  {$ENDIF}
+  begin
+    {$IFDEF UNIX}
+    Expect<Integer>(fpChmod(PChar(RecordPath), &000)).ToBe(0);
+    {$ELSE}
+    Holder := TFileStream.Create(RecordPath, fmOpenRead or fmShareExclusive);
+    {$ENDIF}
+    try
+      Response := Request('PUT', YANK_PATH, FToken, nil);
+    finally
+      {$IFDEF UNIX}
+      Expect<Integer>(fpChmod(PChar(RecordPath), &600)).ToBe(0);
+      {$ELSE}
+      Holder.Free;
+      {$ENDIF}
+    end;
+    Expect<Integer>(Response.Status).ToBe(503);
+    Expect<string>(RawHTTPHeader(Response, 'Retry-After')).ToBe('1');
+    Expect<Boolean>(Pos('retryable = true', RawHTTPBodyText(Response)) > 0).ToBe(True);
+  end;
+  { The candidate path is content-addressed. Different bytes there are
+    stored damage, distinct from a publisher reusing a package identity. }
+  Candidate := RecordText('state-lib', '2.0.0', Archive, RegistryTimestampNow);
+  CandidatePath := FRoot + '/records/sha256/'
+    + Copy(SHA256BytesPrefixed(Bytes(Candidate)), Length('sha256:') + 1, MaxInt) + '.toml';
+  WriteTextFile(CandidatePath, 'wrong bytes');
+  Response := PublishText('state-lib', '2.0.0', Candidate);
+  ExpectPermanentFailure(Response, 500, 'state_corrupt', 1);
+  Expect<Boolean>(DeleteFile(CandidatePath)).ToBe(True);
+  WriteTextFile(RecordPath, 'wrong bytes');
+  Response := Request('PUT', YANK_PATH, FToken, nil);
+  ExpectPermanentFailure(Response, 500, 'state_corrupt', 2);
+  Expect<Boolean>(Pos(RecordPath, RawHTTPBodyText(Response)) = 0).ToBe(True);
+  Expect<Boolean>(DeleteFile(RecordPath)).ToBe(True);
+  Response := Request('DELETE', YANK_PATH, FToken, nil);
+  ExpectPermanentFailure(Response, 500, 'state_corrupt', 3);
+  Expect<Boolean>(CreateDir(RecordPath)).ToBe(True);
+  Response := Request('PUT', YANK_PATH, FToken, nil);
+  ExpectPermanentFailure(Response, 500, 'state_corrupt', 4);
+  Expect<Boolean>(RemoveDir(RecordPath)).ToBe(True);
+  WriteTextFile(FRoot + '/state/current.toml', 'invalid state');
+  Response := Publish('state-lib', '2.0.0', Archive);
+  ExpectPermanentFailure(Response, 500, 'state_corrupt', 5);
+end;
+
+procedure TRegistryPublicationContract.TestBrokenRotationHistory;
+var
+  Archive: TBytes;
+  RootKey, RotationPath, Rotation, PointerBefore: string;
+  Response: TRawHTTPResponse;
+
+  procedure WriteRotation(const APath: string);
+  begin
+    { The signed document must keep its LF bytes even on Windows. }
+    AtomicWriteBytes(APath, FScratch + '/tmp', Bytes(Rotation));
+    Expect<string>(ReadBinaryFile(APath)).ToBe(Rotation);
+  end;
+
+begin
+  StartOrigin('', '', RegistryTimestampNow);
+  Archive := Bytes('rotation history');
+  Expect<Integer>(Upload(Archive).Status).ToBe(201);
+  RootKey := InspectRegistryCheckpoint(FStore.LoadResource(
+    FStore.LoadCurrentState.CheckpointPath)).KeyId;
+  FStore.RotateKey(RootKey, RegistryTimestampNow);
+  PointerBefore := ReadBinaryFile(FRoot + '/state/current.toml');
+  RotationPath := FRoot + '/rotations/2.toml';
+  Rotation := ReadBinaryFile(RotationPath);
+  { A future rotation whose sequence differs from its name cannot be
+    reconciled as an interrupted commit. }
+  WriteRotation(FRoot + '/rotations/3.toml');
+  Response := Publish('rotation-lib', '1.0.0', Archive);
+  ExpectPermanentFailure(Response, 500, 'state_corrupt', 1);
+  Expect<string>(ReadBinaryFile(FRoot + '/state/current.toml')).ToBe(PointerBefore);
+  Expect<Boolean>(DeleteFile(FRoot + '/rotations/3.toml')).ToBe(True);
+  { The active key needs the original rotation. }
+  Expect<Boolean>(DeleteFile(RotationPath)).ToBe(True);
+  Response := Publish('rotation-lib', '1.0.0', Archive);
+  ExpectPermanentFailure(Response, 500, 'state_corrupt', 2);
+  Expect<string>(ReadBinaryFile(FRoot + '/state/current.toml')).ToBe(PointerBefore);
+  WriteRotation(RotationPath);
+  Expect<Integer>(Publish('rotation-lib', '1.0.0', Archive).Status).ToBe(201);
+  Expect<Int64>(Sequence).ToBe(3);
 end;
 
 procedure TRegistryPublicationContract.TestAuditRecordsAreSecretFree;
@@ -1391,10 +1596,38 @@ procedure TRegistryPublicationContract.TestAmendedConformanceCorpus;
 const
   CORPUS_SNAPSHOT =
     'sha256:8c5f75ccea53bd5af230b1a736ac21ac45b9c0aa805fce5958d2ff8ee27536f5';
+  COMMIT_CASES: array[0..3] of string = ('publish-package-created',
+    'publish-package-existing', 'yank-package-version', 'restore-package-version');
 var
   Response: TRawHTTPResponse;
   Page, Expected, Snapshot, Cursor: string;
+  Document, Cases, Item, Errors, Entry: TTOMLNode;
+  CaseName: string;
+  Outcomes: TStringList;
 begin
+  Document := ParseDocument(ReadBinaryFile(FIXTURES + 'endpoint-cases.toml'));
+  Outcomes := TStringList.Create;
+  try
+    Cases := TomlGet(Document, 'cases');
+    Expect<Boolean>(TomlIsArray(Cases)).ToBe(True);
+    for CaseName in COMMIT_CASES do
+    begin
+      Outcomes.Clear;
+      for Item in Cases.Items do
+        if TomlStr(Item, 'name', '') = CaseName then
+        begin
+          Errors := TomlGet(Item, 'errors');
+          Expect<Boolean>(TomlIsArray(Errors)).ToBe(True);
+          for Entry in Errors.Items do Outcomes.Add(Entry.ScalarText);
+        end;
+      Expect<Boolean>(Outcomes.IndexOf('state_corrupt:500') >= 0).ToBe(True);
+      Expect<Boolean>(Outcomes.IndexOf('history_budget_exceeded:507') >= 0).ToBe(True);
+      Expect<Boolean>(Outcomes.IndexOf('temporary_failure:503') >= 0).ToBe(True);
+    end;
+  finally
+    Outcomes.Free;
+    Document.Free;
+  end;
   SetRegistryClockForTesting('2026-01-01T00:00:00Z');
   StartOrigin('https://registry.example.test/lwpt', '/lwpt', '2025-12-31T00:00:00Z',
     False);
@@ -1529,7 +1762,7 @@ begin
   Expect<Integer>(Upload(Archive).Status).ToBe(201);
   Expect<Integer>(Publish('held-lib', '1.0.0', Archive).Status).ToBe(201);
   Head := LatestCheckpointHash;
-  Coordinator := TLWPTProducerLeaseCoordinator.Create(FRoot + '/locks');
+  Coordinator := RegistryLeaseCoordinator(FRoot);
   Guard := Coordinator.TryAcquireGuard(REGISTRY_INCOMING_LEASE);
   try
     Expect<Boolean>(Assigned(Guard)).ToBe(True);
@@ -1799,7 +2032,7 @@ var
   WriterDone: Boolean;
 begin
   Root := FScratch + '/audit-race';
-  ForceDirectories(Root + '/audit');
+  EnsureScratchDirectories(Root + '/audit');
   Failures := 0;
   FirstFailure := '';
   Seen := TStringList.Create;
@@ -1873,10 +2106,10 @@ begin
     more for the publication lease, 3 s of slow expiry, then a final
     accounting wait that times out. Together they pass the 10-second header
     deadline, and the retryable answer must still arrive. }
-  Incoming := TGuardHolder.Create(FRoot + '/locks', REGISTRY_INCOMING_LEASE, 1500);
-  Publication := TGuardHolder.Create(FRoot + '/locks', 'registry-publication',
+  Incoming := TGuardHolder.Create(FRoot, REGISTRY_INCOMING_LEASE, 1500);
+  Publication := TGuardHolder.Create(FRoot, 'registry-publication',
     5500);
-  FFinalHolder := TGuardHolder.Create(FRoot + '/locks', REGISTRY_INCOMING_LEASE,
+  FFinalHolder := TGuardHolder.Create(FRoot, REGISTRY_INCOMING_LEASE,
     3000);
   try
     Incoming.Start;
@@ -1970,6 +2203,12 @@ begin
     TestTimedOutCommitLeavesStagingUnchanged);
   Test('the unreferenced-upload budget answers 507 before the body',
     TestStorageBudget);
+  Test('history snapshot and byte limits each return a permanent 507',
+    TestHistoryBudget);
+  Test('temporary record access retries and confirmed store damage stops the change',
+    TestCorruptCommitState);
+  Test('inconsistent or missing rotations stop publication until repaired',
+    TestBrokenRotationHistory);
   Test('audit records hold validated metadata and no secrets',
     TestAuditRecordsAreSecretFree);
   Test('a server clock behind the active checkpoint refuses to commit',

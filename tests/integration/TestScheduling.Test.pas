@@ -1011,10 +1011,12 @@ begin
       Execution := StrToQWord(Fields.Values['execute_ms']);
       Total := Compiler + Execution + StrToQWord(Fields.Values['worker_ms'])
         + StrToQWord(Fields.Values['unit_wait_ms']);
-      Expect<Boolean>(Compiler = 0).ToBe(AExpected = etCachedRun);
-      Expect<Boolean>(Execution = 0).ToBe(AExpected = etCompileFailure);
-      Expect<Boolean>(Total <= StrToQWord(Fields.Values['elapsed_ms']))
-        .ToBe(True);
+      if (Compiler = 0) <> (AExpected = etCachedRun) then
+        Fail('unexpected compiler time in ' + Line);
+      if (Execution = 0) <> (AExpected = etCompileFailure) then
+        Fail('unexpected execution time in ' + Line);
+      if Total > StrToQWord(Fields.Values['elapsed_ms']) then
+        Fail('phase times exceed elapsed time in ' + Line);
     end;
     Expect<Integer>(Matches).ToBe(1);
   finally
@@ -1604,6 +1606,9 @@ begin
     + IntToStr(ProcessPollMilliseconds) + ');'#10
     + '  if not FileExists('
     + PascalString(FScratch + '/control/slow-started') + ') then Halt(3);'#10
+    { If the marker already exists, this cached child can exit within one
+      clock tick. Give both active programs a measurable execution time. }
+    + '  Sleep(' + IntToStr(TestHeartbeatIntervalMilliseconds) + ');'#10
     + '  Halt(1);'#10
     + 'end.'#10);
   WriteMarkerProgram('C.Pending.Test.pas', 'pending-ran', 0);
