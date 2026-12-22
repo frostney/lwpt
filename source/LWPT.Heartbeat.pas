@@ -60,6 +60,12 @@ begin
   begin
     Terminate;
     RTLEventSetEvent(FWake);
+    {$IFDEF MSWINDOWS}
+    { FPC 3.2.2 sets Finished before calling DoTerminate. Its Windows
+      destructor skips the join once Finished is set, so the thread can
+      still need Self. Wait for the native thread before freeing it. }
+    if not Suspended then WaitFor;
+    {$ENDIF}
     {$IFDEF UNIX}
     { FPC 3.2.2 waits in 100 ms CheckSynchronize intervals on the main
       thread. Neither heartbeat synchronizes with it. Let the thread
