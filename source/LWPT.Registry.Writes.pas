@@ -22,7 +22,7 @@ type
     FRoot, FPath, FLeaf: string;
     FParent: THandle;
     FOwned: Boolean;
-    procedure FlushPrivate;
+    procedure FlushWrites(const APrivate: Boolean);
   public
     class function Open(const ARoot, APath: string;
       const AExisting: Boolean = False): TLWPTRegistryStage; static;
@@ -58,17 +58,23 @@ implementation
 uses
   {$IFDEF UNIX}
   BaseUnix,
+  InitC,
   {$ENDIF}
   {$IFDEF MSWINDOWS}
   Windows,
   {$ENDIF}
-  StrUtils,
 
   LWPT.Registry.Store;
 
 const
   {$I LWPT.FileFlags.inc}
   NoHandle = THandle(-1);
+  {$IFDEF UNIX}
+  SharedWriteMask = &022;
+  PrivateDirectoryMode = &700;
+  PrivateFileMode = &600;
+  PermissionMask = &777;
+  {$ENDIF}
 
 procedure RefuseRegistryLink;
 begin
@@ -93,12 +99,6 @@ function DirectoryName(const APath: string): string;
 begin
   Result := ExcludeTrailingPathDelimiter(ExpandFileName(APath));
   if (Result = '') or (Pos(#0, Result) <> 0) then FailWrite;
-end;
-
-function Inside(const APath, ARoot: string): Boolean;
-begin
-  Result := (APath = ARoot)
-    or StartsStr(IncludeTrailingPathDelimiter(ARoot), APath);
 end;
 
 function LeafName(const APath: string): string;
@@ -128,6 +128,12 @@ function SyncFile(AHandle: cint): cint; cdecl; external 'c' name 'fsync';
 function FileMode(AHandle: cint; AMode: mode_t): cint; cdecl; external 'c' name 'fchmod';
 function FileTimes(AHandle: cint; ATimes: Pointer): cint; cdecl; external 'c' name 'futimes';
 
+procedure RenameFailure(const AError: Integer);
+begin
+  raise ELWPTRegistryError.CreateStable('state_write_failed',
+    'registry rename failed (errno ' + IntToStr(AError) + ')');
+end;
+
 function OpenChild(const AParent: THandle; const ALeaf: string;
   const AFlags: Integer): THandle;
 begin
@@ -139,7 +145,6 @@ end;
 type
   TAccountUUID = array[0..15] of Byte;
 
-function LibCError: PInteger; cdecl; external name '__error';
 function GetAccessList(AFile: cint; AType: cint): Pointer; cdecl;
   external name 'acl_get_fd_np';
 function AccessEntry(AList: Pointer; AIndex: cint; out AEntry: Pointer): cint;
@@ -170,7 +175,7 @@ begin
   List := GetAccessList(ADirectory, Extended);
   if List = nil then
   begin
-    if LibCError^ = ESysENOENT then Exit;
+    if InitC.cerrno = ESysENOENT then Exit;
     RefusePermissions;
   end;
   try
@@ -192,7 +197,7 @@ begin
       end;
     end;
     { Darwin reports EINVAL when the list has no next entry. }
-    if LibCError^ <> ESysEINVAL then RefusePermissions;
+    if InitC.cerrno <> ESysEINVAL then RefusePermissions;
   finally
     FreeAccessData(List);
   end;
@@ -201,7 +206,7 @@ end;
 
 procedure CheckOwner(const AInfo: BaseUnix.Stat);
 begin
-  if (AInfo.st_uid <> FpGetEUid) or ((AInfo.st_mode and &022) <> 0) then
+  if (AInfo.st_uid <> FpGetEUid) or ((AInfo.st_mode and SharedWriteMask) <> 0) then
     RefusePermissions;
 end;
 
@@ -214,7 +219,7 @@ begin
   begin
     if not ACreate then FailWrite;
     { Another writer can create the directory first. Inspect either result. }
-    MakeDirectoryAt(AParent, PChar(ALeaf), &700);
+    MakeDirectoryAt(AParent, PChar(ALeaf), PrivateDirectoryMode);
     if StatusAt(AParent, PChar(ALeaf), Entry, NoFollowStatusFlag) <> 0 then
       FailWrite;
   end;
@@ -272,12 +277,13 @@ begin
   end;
 end;
 
-procedure TLWPTRegistryStage.FlushPrivate;
+procedure TLWPTRegistryStage.FlushWrites(const APrivate: Boolean);
 var
   Info: BaseUnix.Stat;
 begin
-  if (FileMode(Handle, &600) <> 0) or (FpFStat(Handle, Info) <> 0)
-    or ((Info.st_mode and &777) <> &600) or (SyncFile(Handle) <> 0) then
+  if not APrivate then Exit;
+  if (FileMode(Handle, PrivateFileMode) <> 0) or (FpFStat(Handle, Info) <> 0)
+    or ((Info.st_mode and PermissionMask) <> PrivateFileMode) or (SyncFile(Handle) <> 0) then
     FailWrite;
 end;
 
@@ -300,6 +306,7 @@ end;
   directory we hold cannot be renamed until we release it. }
 const
   DirectoryOnly = $00000001;
+  ListDirectory = $00000001;
   TraverseDirectory = $00000020;
   RenameInformation = 10;
   RenameInformationEx = 65;
@@ -309,7 +316,6 @@ const
   StatusInvalidInfoClass = $C0000003;
   StatusInvalidParameter = $C000000D;
   StatusNotSupported = $C00000BB;
-  FileDispositionInfoClass = 4;
   ReadControlAccess = $00020000;
   SystemSID = 'S-1-5-18';
   AdministratorsSID = 'S-1-5-32-544';
@@ -320,7 +326,7 @@ const
   OpenOnly = 1;
   CreateOnly = 2;
   OpenOrCreate = 3;
-  DeleteAccess = $00010000;
+  SDDLRevision = 1;
   FileObject = 1;
   OwnerAndDACL = 5;
   MutatingAccess = $500D0156; { generic all/write, delete, write DAC/owner,
@@ -368,8 +374,6 @@ function NativeOpen(out AFile: THandle; AAccess: DWORD;
 function NativeSetInformation(AFile: THandle; out AStatus: TNativeStatus;
   AInfo: Pointer; ASize, AClass: DWORD): LongInt; stdcall;
   external 'ntdll' name 'NtSetInformationFile';
-function FileInformation(AFile: THandle; AClass: DWORD; AInfo: Pointer;
-  ASize: DWORD): BOOL; stdcall; external 'kernel32' name 'SetFileInformationByHandle';
 function SecurityString(AString: PWideChar; ARevision: DWORD; out AData: Pointer;
   ASize: Pointer): BOOL; stdcall; external 'advapi32'
   name 'ConvertStringSecurityDescriptorToSecurityDescriptorW';
@@ -483,7 +487,9 @@ begin
     Options := Options or DirectoryOnly;
     Access := Access or TraverseDirectory;
     if APurpose = cpMoveDirectory then Access := Access or DeleteAccess;
-    if AOwned then Access := Access or ReadControlAccess
+    { A metadata-only open does not participate in normal share checks.
+      Request directory read access when holding an owned directory. }
+    if AOwned then Access := Access or ReadControlAccess or ListDirectory
     else Share := Share or FILE_SHARE_DELETE;
     if ACreate then Disposition := OpenOrCreate;
     Security := OwnerDirectory;
@@ -507,7 +513,7 @@ begin
     end;
     Security := OwnerOnly;
   end;
-  if ACreate and not SecurityString(PWideChar(Security), 1,
+  if ACreate and not SecurityString(PWideChar(Security), SDDLRevision,
     Attributes.SecurityDescriptor, nil) then RefusePermissions;
   try
     OpenStatus := NativeOpen(Result, Access, Attributes, Status, nil,
@@ -586,8 +592,10 @@ begin
     WindowsWriteError('renaming a registry file', DWORD(MoveStatus));
 end;
 
-procedure TLWPTRegistryStage.FlushPrivate;
+procedure TLWPTRegistryStage.FlushWrites(const APrivate: Boolean);
 begin
+  { Handle-relative renames have no MoveFileEx write-through flag. Flush
+    newly staged bytes before publishing the name, including uploads. }
   if not FlushFileBuffers(Handle) then
     WindowsWriteError('flushing a registry file', Windows.GetLastError);
 end;
@@ -599,20 +607,12 @@ begin
   GetSystemTimeAsFileTime(NowUTC);
   if not SetFileTime(Handle, nil, nil, @NowUTC) then
     WindowsWriteError('updating a registry file time', Windows.GetLastError);
-end;
-
-function MarkForRemoval(const AHandle: THandle): Boolean;
-var
-  DeleteOnClose: BOOL;
-begin
-  DeleteOnClose := True;
-  Result := FileInformation(AHandle, FileDispositionInfoClass, @DeleteOnClose,
-    SizeOf(DeleteOnClose));
+  FlushWrites(False);
 end;
 
 function TLWPTRegistryStage.Discard: Boolean;
 begin
-  Result := FOwned and MarkForRemoval(Handle);
+  Result := FOwned and MarkFileForRemoval(Handle);
   FOwned := False;
 end;
 {$ENDIF}
@@ -628,7 +628,7 @@ var
 begin
   Root := DirectoryName(ARoot);
   Path := DirectoryName(APath);
-  if not Inside(Path, Root) then FailWrite;
+  if not PathContains(Root, Path) then FailWrite;
   {$IFDEF UNIX}
   Current := OpenProtectedDescriptor('/', O_RDONLY or DirectoryFlag);
   Index := 2;
@@ -812,10 +812,10 @@ begin
     if AReplace then
     begin
       if RenameAt(FParent, PChar(FLeaf), Target, PChar(TargetLeaf)) <> 0 then
-        FailWrite;
+        RenameFailure(InitC.cerrno);
     end
     else if not RenameExclusiveAt(FParent, PChar(FLeaf), Target,
-      PChar(TargetLeaf)) then FailWrite;
+      PChar(TargetLeaf)) then RenameFailure(FpGetErrNo);
     {$ENDIF}
     {$IFDEF MSWINDOWS}
     MoveStage(Handle, Target, TargetLeaf, AReplace);
@@ -839,7 +839,7 @@ begin
   try
     try
       if Length(ABytes) > 0 then Stage.WriteBuffer(ABytes[0], Length(ABytes));
-      if APrivate then Stage.FlushPrivate;
+      Stage.FlushWrites(APrivate);
       Stage.Commit(ADestination, AReplace, AGate);
     except
       Stage.Discard;
@@ -865,8 +865,27 @@ end;
 function TryRemoveRegistryFile(const ARoot, APath: string): Boolean;
 var
   Stage: TLWPTRegistryStage;
+  {$IFDEF UNIX}
+  Info: BaseUnix.Stat;
+  {$ENDIF}
+  {$IFDEF MSWINDOWS}
+  Attributes: DWORD;
+  {$ENDIF}
 begin
-  if not FileExists(APath) then Exit(True);
+  { Only absence counts as successful cleanup. Inspect the entry itself,
+    then let the held parent and file handles govern the removal. }
+  {$IFDEF UNIX}
+  if FpLStat(APath, Info) <> 0 then Exit(FpGetErrNo = ESysENOENT);
+  if FpS_ISLNK(Info.st_mode) then RefuseRegistryLink;
+  if not FpS_ISREG(Info.st_mode) then Exit(False);
+  {$ENDIF}
+  {$IFDEF MSWINDOWS}
+  Attributes := Windows.GetFileAttributesW(PWideChar(WindowsExtendedPath(APath)));
+  if Attributes = INVALID_FILE_ATTRIBUTES then
+    Exit(Windows.GetLastError in [ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND]);
+  if (Attributes and FILE_ATTRIBUTE_REPARSE_POINT) <> 0 then RefuseRegistryLink;
+  if (Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0 then Exit(False);
+  {$ENDIF}
   try
     Stage := TLWPTRegistryStage.Open(ARoot, APath, True);
     try
@@ -928,7 +947,7 @@ begin
       CloseOwned(Opened);
       Opened := NoHandle;
       Opened := OpenChild(Parent, Leaf, cpMoveDirectory, False, True);
-      if not MarkForRemoval(Opened) then FailWrite;
+      if not MarkFileForRemoval(Opened) then FailWrite;
       {$ENDIF}
     finally
       CloseOwned(Opened);
@@ -1018,11 +1037,21 @@ begin
       Exit(False);
     {$ENDIF}
     {$IFDEF MSWINDOWS}
-    Held := OpenChild(Parent, FromName, cpMoveDirectory, False, True);
     try
-      MoveStage(Held, Parent, ToName, False);
-    finally
-      CloseOwned(Held);
+      Held := OpenChild(Parent, FromName, cpMoveDirectory, False, True);
+      try
+        MoveStage(Held, Parent, ToName, False);
+      finally
+        CloseOwned(Held);
+      end;
+    except
+      { Let the coordinator reacquire the guard on contention. A directory
+        permission or link refusal must still reach the operator. }
+      on E: ELWPTRegistryError do
+      begin
+        if RegistryErrorCode(E.Message) <> 'state_write_failed' then raise;
+        Exit(False);
+      end;
     end;
     {$ENDIF}
   finally

@@ -220,6 +220,7 @@ function  RenameAt(AFrom: cint; AName: PChar; ATo: cint; ATarget: PChar): cint;
   cdecl; external 'c' name 'renameat';
 function  StatusAt(ADirectory: cint; AName: PChar; var AInfo: BaseUnix.Stat;
   AFlags: cint): cint; cdecl; external 'c' name 'fstatat';
+{ Unlike the direct C calls, this wrapper reports errors via FpGetErrNo. }
 function  RenameExclusiveAt(AFrom: LongInt; AName: PChar; ATo: LongInt; ATarget: PChar): Boolean;
 {$ENDIF}
 { Same-volume file or directory creation with no overwrite window. }
@@ -330,6 +331,10 @@ const
   StatusDeletePending = LongWord($C0000056);
   StatusFileIsADirectory = LongWord($C00000BA);
 
+function  SetWindowsFileInformation(AFile: THandle; AClass: LongWord;
+  AInfo: Pointer; ASize: LongWord): LongBool; stdcall; external 'kernel32'
+  name 'SetFileInformationByHandle';
+function  MarkFileForRemoval(const AHandle: THandle): Boolean;
 { Returns the calling thread's latest NTSTATUS from ntdll.dll, or 0 when
   unavailable. Call immediately after a failing Windows API call. }
 function  LastWindowsNtStatus: LongWord;
@@ -2124,6 +2129,10 @@ function RenameWithFlags(AFrom: cint; AName: PChar; ATo: cint; ATarget: PChar;
 function RenameExclusiveAt(AFrom: LongInt; AName: PChar; ATo: LongInt; ATarget: PChar): Boolean;
 begin
   Result := RenameWithFlags(AFrom, AName, ATo, ATarget, NoReplaceFlag) = 0;
+  {$IF NOT (defined(LINUX) and (defined(CPUAARCH64) or defined(CPUX86_64)))}
+  { The Linux syscall above already sets the RTL errno. }
+  if not Result then FpSetErrNo(InitC.cerrno);
+  {$ENDIF}
 end;
 {$ENDIF}
 
@@ -2867,6 +2876,18 @@ begin
   if Module <> 0 then
     RtlGetLastNtStatusProc := TRtlGetLastNtStatus(
       Windows.GetProcAddress(Module, 'RtlGetLastNtStatus'));
+end;
+
+function MarkFileForRemoval(const AHandle: THandle): Boolean;
+const
+  FileDispositionInfoClass = 4;
+var
+  DeleteOnClose: Byte;
+begin
+  { FILE_DISPOSITION_INFO contains one BOOLEAN. }
+  DeleteOnClose := 1;
+  Result := SetWindowsFileInformation(AHandle, FileDispositionInfoClass,
+    @DeleteOnClose, SizeOf(DeleteOnClose));
 end;
 
 function LastWindowsNtStatus: LongWord;

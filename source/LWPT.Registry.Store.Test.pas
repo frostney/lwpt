@@ -186,12 +186,11 @@ type
     FScratch: string;
     FResourceProgressCalls: Integer;
     FObservedRenewalGuard: Boolean;
+    FMoveAttempted: Boolean;
     procedure CheckResourceProgress;
     procedure CheckStateProgress;
     procedure CheckRenewalGuard;
-    {$IFDEF UNIX}
     procedure MoveCommitDirectory;
-    {$ENDIF}
     function DefaultConfig: TLWPTRegistryConfig;
     function IndexPath(const AName: string): string;
     function InitializeStore: TLWPTRegistryStore;
@@ -223,6 +222,8 @@ type
     procedure TestCheckpointRenewsWithoutNewSequence;
     procedure TestOriginSignsOnlyTheMaximumLifetime;
     procedure TestRegistryPathsRejectLinks;
+    procedure TestRegistryCreatePreservesExistingFile;
+    procedure TestRegistryLeaseRetirement;
     procedure TestActivationRechecksDirectory;
     procedure TestRegistryDirectoryPermissions;
     procedure TestCanonicalURLValidation;
@@ -942,10 +943,12 @@ var
   Store: TLWPTRegistryStore;
 {$ENDIF}
 begin
+  EnsureScratchDirectories(FScratch + '/real');
+  Expect<Boolean>(TryRemoveRegistryFile(FScratch, FScratch + '/real')).ToBe(False);
+  Expect<Boolean>(DirectoryExists(FScratch + '/real')).ToBe(True);
   {$IFDEF UNIX}
   RealRoot := FScratch + '/real';
   SymlinkRoot := FScratch + '/linked';
-  ForceDirectories(RealRoot);
   if FpSymlink(PChar(RealRoot), PChar(SymlinkRoot)) <> 0 then RaiseLastOSError;
   Diagnostic := '';
   Store := nil;
@@ -957,9 +960,82 @@ begin
   end;
   Store.Free;
   Expect<Boolean>(Pos('registry_path_link:', Diagnostic) = 1).ToBe(True);
-  {$ELSE}
-  Expect<Boolean>(True).ToBe(True);
+  Expect<Boolean>(RemoveDir(RealRoot)).ToBe(True);
+  Diagnostic := '';
+  try
+    TryRemoveRegistryFile(FScratch, SymlinkRoot);
+  except
+    on E: ELWPTRegistryError do Diagnostic := RegistryErrorCode(E.Message);
+  end;
+  Expect<string>(Diagnostic).ToBe('registry_path_link');
+  Expect<Boolean>(IsDirSymlinkOrJunction(SymlinkRoot)).ToBe(True);
   {$ENDIF}
+end;
+
+procedure TRegistryStoreContract.TestRegistryCreatePreservesExistingFile;
+var
+  Target, Diagnostic: string;
+begin
+  Target := FScratch + '/existing';
+  RegistryWriteBytes(FScratch, Target, FScratch + '/tmp', BytesOf('first'), False);
+  Diagnostic := '';
+  try
+    RegistryWriteBytes(FScratch, Target, FScratch + '/tmp', BytesOf('second'), False);
+  except
+    on E: ELWPTRegistryError do Diagnostic := E.Message;
+  end;
+  Expect<string>(RegistryErrorCode(Diagnostic)).ToBe('state_write_failed');
+  {$IFDEF UNIX}
+  Expect<Boolean>(Pos('errno ' + IntToStr(ESysEEXIST) + ')', Diagnostic) > 0).ToBe(True);
+  {$ENDIF}
+  Expect<Boolean>(Pos(FScratch, Diagnostic) = 0).ToBe(True);
+  Expect<string>(ReadBinaryFile(Target)).ToBe('first');
+end;
+
+procedure TRegistryStoreContract.TestRegistryLeaseRetirement;
+const
+  Key = 'retirement';
+var
+  Coordinator: TLWPTProducerLeaseCoordinator;
+  Guard: TObject;
+  {$IFDEF MSWINDOWS}
+  Directory, Digest: string;
+  Reader: THandle;
+  {$ENDIF}
+begin
+  Coordinator := RegistryLeaseCoordinator(FScratch);
+  try
+    Guard := Coordinator.TryAcquireGuard(Key);
+    try
+      Expect<Boolean>(Assigned(Guard)).ToBe(True);
+      Expect<Boolean>(Coordinator.TryRetireKey(Key)).ToBe(False);
+    finally
+      Guard.Free;
+    end;
+    {$IFDEF MSWINDOWS}
+    { The guard is available, but this reader does not share deletion.
+      Retirement must report contention without losing the key. }
+    Digest := SHA256Hex(BytesOf(Key));
+    Directory := ExpandFileName(Coordinator.Root + '/sha256/' + Copy(Digest, 1, 2)
+      + '/' + Copy(Digest, 3, MaxInt));
+    Reader := Windows.CreateFileW(PWideChar(UnicodeString(Directory)), GENERIC_READ,
+      FILE_SHARE_READ or FILE_SHARE_WRITE, nil, OPEN_EXISTING,
+      FILE_FLAG_BACKUP_SEMANTICS, 0);
+    if Reader = INVALID_HANDLE_VALUE then RaiseLastOSError;
+    try
+      Expect<Boolean>(Coordinator.TryRetireKey(Key)).ToBe(False);
+      Expect<Boolean>(DirectoryExists(Directory)).ToBe(True);
+    finally
+      Windows.CloseHandle(Reader);
+    end;
+    {$ENDIF}
+    Expect<Boolean>(Coordinator.TryRetireKey(Key)).ToBe(True);
+    {$IFDEF MSWINDOWS}
+    Expect<Boolean>(DirectoryExists(Directory)).ToBe(False);
+    {$ENDIF}
+  finally
+    Coordinator.Free;
+  end;
 end;
 
 procedure ReplaceActivationParent(const ADestination: string);
@@ -980,14 +1056,18 @@ begin
   {$ENDIF}
 end;
 
-{$IFDEF UNIX}
 procedure TRegistryStoreContract.MoveCommitDirectory;
 begin
+  FMoveAttempted := True;
+  {$IFDEF UNIX}
   if not RenameFile(FScratch + '/held', FScratch + '/moved') then
     raise Exception.Create('could not move the checked directory');
   EnsureScratchDirectories(FScratch + '/held');
+  {$ENDIF}
+  {$IFDEF MSWINDOWS}
+  Expect<Boolean>(RenameFile(FScratch + '/held', FScratch + '/moved')).ToBe(False);
+  {$ENDIF}
 end;
-{$ENDIF}
 
 procedure TRegistryStoreContract.TestActivationRechecksDirectory;
 var
@@ -1028,14 +1108,19 @@ begin
       end;
     end;
     Expect<string>(SHA256File(Parent + '/current.toml')).ToBe(Before);
-    {$IFDEF UNIX}
-    { The gate runs after the last name check. Only the held directory
-      can receive this disposable file, even if its name is reused. }
+    { Run after the last name check. Unix uses the original directory.
+      Windows keeps the directory from moving until the commit finishes. }
+    FMoveAttempted := False;
     RegistryWriteBytes(FScratch, FScratch + '/held/probe', FScratch + '/tmp',
       BytesOf('held'), True, False, MoveCommitDirectory);
-    Expect<string>(ReadBinaryFile(FScratch + '/moved/probe')).ToBe('held');
+    Expect<Boolean>(FMoveAttempted).ToBe(True);
+    {$IFDEF UNIX}
     Expect<Boolean>(RemoveDir(FScratch + '/held')).ToBe(True);
     {$ENDIF}
+    {$IFDEF MSWINDOWS}
+    Expect<Boolean>(RenameFile(FScratch + '/held', FScratch + '/moved')).ToBe(True);
+    {$ENDIF}
+    Expect<string>(ReadBinaryFile(FScratch + '/moved/probe')).ToBe('held');
   finally
     Store.Free;
   end;
@@ -2584,6 +2669,8 @@ begin
   Test('origin signs every checkpoint for exactly the maximum lifetime',
     TestOriginSignsOnlyTheMaximumLifetime);
   Test('registry paths reject links', TestRegistryPathsRejectLinks);
+  Test('exclusive registry creation leaves an existing file intact', TestRegistryCreatePreservesExistingFile);
+  Test('registry lease retirement preserves busy keys', TestRegistryLeaseRetirement);
   Test('a changed parent cannot redirect activation', TestActivationRechecksDirectory);
   Test('registry directories restrict ownership and writes', TestRegistryDirectoryPermissions);
   Test('canonical URL validation', TestCanonicalURLValidation);

@@ -138,9 +138,12 @@ uses
 const
   ScratchBase = 'build/tests/tmp';
   {$IFDEF MSWINDOWS}
+  SDDLRevision = 1;
   ScratchDirectoryACL = 'D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)';
   {$ENDIF}
   {$IFDEF UNIX}
+  PrivateDirectoryMode = &700;
+  SharedDirectoryMode = &770;
   { FD_CLOEXEC, which the Linux RTL does not declare. }
   CLOSE_ON_EXEC = 1;
   {$ENDIF}
@@ -429,7 +432,7 @@ var
 begin
   FillChar(Attributes, SizeOf(Attributes), 0);
   Attributes.nLength := SizeOf(Attributes);
-  if not ScratchSecurityDescriptor(ScratchDirectoryACL, 1,
+  if not ScratchSecurityDescriptor(ScratchDirectoryACL, SDDLRevision,
     Attributes.lpSecurityDescriptor, nil) then RaiseLastOSError;
   try
     if not Windows.CreateDirectoryW(PWideChar(ScratchExtendedPath(APath)),
@@ -445,7 +448,7 @@ const
 var
   Data: Pointer;
 begin
-  if not ScratchSecurityDescriptor(PWideChar(ADescriptor), 1, Data, nil) then
+  if not ScratchSecurityDescriptor(PWideChar(ADescriptor), SDDLRevision, Data, nil) then
     RaiseLastOSError;
   try
     if not SetFileSecurityW(PWideChar(ScratchExtendedPath(APath)), ProtectedDACL,
@@ -466,16 +469,16 @@ end;
 {$ELSE}
 procedure CreatePrivateRoot(const APath: string);
 begin
-  if FpMkdir(APath, &700) <> 0 then RaiseLastOSError;
+  if FpMkdir(APath, PrivateDirectoryMode) <> 0 then RaiseLastOSError;
 end;
 
 procedure SetScratchDirectoryAccess(const APath: string; const AShared: Boolean);
 begin
   if AShared then
   begin
-    if FpChmod(APath, &770) <> 0 then RaiseLastOSError;
+    if FpChmod(APath, SharedDirectoryMode) <> 0 then RaiseLastOSError;
   end
-  else if FpChmod(APath, &700) <> 0 then RaiseLastOSError;
+  else if FpChmod(APath, PrivateDirectoryMode) <> 0 then RaiseLastOSError;
 end;
 {$ENDIF}
 
@@ -489,7 +492,7 @@ begin
   {$IFDEF UNIX}
   Parent := ExtractFileDir(ExcludeTrailingPathDelimiter(APath));
   if Parent <> APath then EnsureScratchDirectories(Parent);
-  if (FpMkdir(APath, &700) <> 0) and not DirectoryExists(APath) then
+  if (FpMkdir(APath, PrivateDirectoryMode) <> 0) and not DirectoryExists(APath) then
     RaiseLastOSError;
   {$ELSE}
   { Each child inherits the scratch root's private ACL. }

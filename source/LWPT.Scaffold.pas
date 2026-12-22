@@ -72,12 +72,7 @@ uses
 const
   {$I LWPT.FileFlags.inc}
   {$IFDEF MSWINDOWS}
-  DeleteAccess = $00010000;
   FileRenameInfoClass = 3;
-  FileDispositionInfoClass = 4;
-
-function SetDisposition(AFile: THandle; AClass: DWORD; AInfo: Pointer;
-  ASize: DWORD): BOOL; stdcall; external 'kernel32' name 'SetFileInformationByHandle';
   {$ENDIF}
 
 constructor TLWPTScaffoldFiles.Create(const AProjectRoot: string);
@@ -438,9 +433,6 @@ procedure TLWPTScaffoldFiles.Rollback(AIndex: Integer);
 var
   Item: TLWPTReservation;
   Removed: Boolean;
-  {$IFDEF MSWINDOWS}
-  DeleteFileOnClose: Byte;
-  {$ENDIF}
 begin
   Item := FItems[AIndex];
   if not Item.Created and not Item.Modified then Exit;
@@ -464,9 +456,7 @@ begin
     Removed := RemoveOwned(AIndex);
     {$ENDIF}
     {$IFDEF MSWINDOWS}
-    DeleteFileOnClose := 1;
-    Removed := SetDisposition(Item.Stream.Handle, FileDispositionInfoClass,
-      @DeleteFileOnClose, SizeOf(DeleteFileOnClose));
+    Removed := MarkFileForRemoval(Item.Stream.Handle);
     {$ENDIF}
   end;
   if not Removed then
@@ -516,7 +506,7 @@ begin
   FillChar(Info, SizeOf(Info), 0);
   Info.NameLength := Length(Native) * SizeOf(WideChar);
   Move(Native[1], Info.Name[0], Info.NameLength);
-  Published := SetDisposition(FItems[High(FItems)].Stream.Handle,
+  Published := SetWindowsFileInformation(FItems[High(FItems)].Stream.Handle,
     FileRenameInfoClass, @Info, SizeOf(Info) - SizeOf(Info.Name) +
     Info.NameLength + SizeOf(WideChar));
   {$ENDIF}
