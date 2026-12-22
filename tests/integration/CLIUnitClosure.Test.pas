@@ -120,8 +120,47 @@ begin
   end;
 end;
 
-{ The compiler warning lines reported at source positions in ALog. }
-function SourceWarnings(const ALog: string): string;
+{ Every file name in packages/cli/source, sorted, so warning checks over test
+  programs stay scoped to cli files rather than dependency units on -Fu. }
+function CLISourceFiles: TStringList;
+var
+  Search: TSearchRec;
+begin
+  Result := TStringList.Create;
+  Result.Sorted := True;
+  Result.CaseSensitive := False;
+  if FindFirst(CLI_SOURCE + '/*', faAnyFile, Search) = 0 then
+  try
+    repeat
+      if (Search.Attr and faDirectory) = 0 then
+        Result.Add(Search.Name);
+    until FindNext(Search) <> 0;
+  finally
+    FindClose(Search);
+  end;
+end;
+
+{ Whether a source warning line names a file in AAllowedFiles. When
+  AAllowedFiles is nil, every source warning line matches. }
+function WarningMatchesFiles(const ALine: string;
+  const AAllowedFiles: TStringList): Boolean;
+var
+  ParenAt: Integer;
+  FileName: string;
+begin
+  if not Assigned(AAllowedFiles) then
+    Exit(True);
+  ParenAt := Pos('(', ALine);
+  if ParenAt <= 1 then
+    Exit(False);
+  FileName := ExtractFileName(Copy(ALine, 1, ParenAt - 1));
+  Result := AAllowedFiles.IndexOf(FileName) >= 0;
+end;
+
+{ The compiler warning lines reported at source positions in ALog, optionally
+  filtered to files listed in AAllowedFiles. }
+function SourceWarnings(const ALog: string;
+  const AAllowedFiles: TStringList = nil): string;
 var
   Lines: TStringList;
   Index: Integer;
@@ -134,7 +173,8 @@ begin
     for Index := 0 to Lines.Count - 1 do
     begin
       Line := Trim(Lines[Index]);
-      if Pos(') Warning: ', Line) > 0 then
+      if (Pos(') Warning: ', Line) > 0) and
+         WarningMatchesFiles(Line, AAllowedFiles) then
       begin
         if Result <> '' then
           Result := Result + #10;
@@ -302,11 +342,12 @@ end;
 
 procedure TCLIUnitClosure.TestCLITestProgramsCompileWithoutWarnings;
 var
-  Programs: TStringList;
+  Programs, AllowedFiles: TStringList;
   CLISource, TestingSource, Log, Warnings, AllWarnings: string;
   Index: Integer;
 begin
   Programs := CLITestPrograms;
+  AllowedFiles := CLISourceFiles;
   try
     Expect<Boolean>(Programs.Count > 0).ToBe(True);
     CLISource := ExpandFileName(CLI_SOURCE);
@@ -316,7 +357,7 @@ begin
     begin
       Log := CompileFileLog('cli-test-' + IntToStr(Index),
         CLISource + '/' + Programs[Index], '-vw', TestingSource);
-      Warnings := SourceWarnings(Log);
+      Warnings := SourceWarnings(Log, AllowedFiles);
       if Warnings <> '' then
       begin
         if AllWarnings <> '' then
@@ -326,6 +367,7 @@ begin
     end;
     Expect<string>(AllWarnings).ToBe('');
   finally
+    AllowedFiles.Free;
     Programs.Free;
   end;
 end;
@@ -346,7 +388,7 @@ end;
 
 begin
   TestRunnerProgram.AddSuite(TCLIUnitClosure.Create(
-    'CLIUnitClosure: the cli package links no Generics.* unit'));
+    'CLIUnitClosure: the cli package links no Generics.* unit and emits no warnings'));
   TestRunnerProgram.Run;
   ExitCode := TestResultToExitCode;
 end.
