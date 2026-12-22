@@ -68,6 +68,11 @@ type
   end;
 
 function IsFPCDiagnostic(const ALine: string): Boolean;
+{ A -vt line that reports an include read, and the file it names.
+  FPC 3.2 writes "includefile" and FPC 3.3.1 "include file". }
+function IsFPCIncludeRead(const ALine: string; out APath: string): Boolean;
+{ A -vt line that reports the return from an include file. }
+function IsFPCIncludeReturn(const ALine: string): Boolean;
 function MatchesFPCTarget(const ARequested: TLWPTTarget;
   const AActualOS, AActualProcessor: string): Boolean;
 function FPCOperatingSystemName(const ATarget: TLWPTTarget): string;
@@ -539,6 +544,34 @@ var
   Offset: Integer;
 begin
   Result := DiagnosticSeverity(ALine, Marker, Offset) <> '';
+end;
+
+{ The text after AMarker, when a source position is all that precedes it.
+  FPC 3.2 separates the two by two spaces and FPC 3.3.1 by one. }
+function TraceMessage(const ALine, AMarker: string; out AText: string):
+  Boolean;
+var
+  Column, Line, Position: Integer;
+  Path: string;
+begin
+  AText := '';
+  Position := Pos(AMarker, ALine);
+  Result := (Position > 0) and ParseDiagnosticOrigin(
+    Trim(Copy(ALine, 1, Position - 1)), Path, Line, Column);
+  if Result then AText := Copy(ALine, Position + Length(AMarker), MaxInt);
+end;
+
+function IsFPCIncludeRead(const ALine: string; out APath: string): Boolean;
+begin
+  Result := TraceMessage(ALine, ' Start reading includefile ', APath)
+    or TraceMessage(ALine, ' Start reading include file ', APath);
+end;
+
+function IsFPCIncludeReturn(const ALine: string): Boolean;
+var
+  Path: string;
+begin
+  Result := TraceMessage(ALine, ' Back in ', Path);
 end;
 
 function OutputHasErrorDiagnostic(

@@ -142,6 +142,8 @@ var
 begin
   Log := Invoke(['build', '--run', '--verbose']);
   CheckCold(Log);
+  { The include trace is input for the cache, not output for the reader. }
+  Expect<Integer>(Pos('Value.inc', Log)).ToBe(0);
   Expect<Boolean>(Pos('total=52', Log) > 0).ToBe(True);
   Log := Invoke(['build', '--run', '--verbose']);
   Expect<Boolean>(Pos('cache hit:', Log) > 0).ToBe(True);

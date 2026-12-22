@@ -44,8 +44,8 @@ program	*	source/LWPT.Command.Health.Test.pas	1	5
 program	*	source/LWPT.CompilerDriver.Blaise.Test.pas	1	15
 program	*	source/LWPT.CompilerDriver.Delphi.Test.pas	1	12
 program	*	source/LWPT.CompilerDriver.External.Test.pas	1	11
-program	*	source/LWPT.CompilerDriver.FPC.Test.pas	1	26
-program	windows/*	source/LWPT.CompilerDriver.FPC.Test.pas	1	25
+program	*	source/LWPT.CompilerDriver.FPC.Test.pas	1	27
+program	windows/*	source/LWPT.CompilerDriver.FPC.Test.pas	1	26
 program	*	source/LWPT.CompilerDriver.Lakon.Test.pas	1	17
 program	*	source/LWPT.CompilerRegistry.Test.pas	1	12
 program	*	source/LWPT.Core.Test.pas	24	183

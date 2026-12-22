@@ -444,7 +444,8 @@ begin
       + 'PPU Loading ' + FRoot + 'absent.ppu', Trial.Units, 0)).ToBe(False);
     Expect<Boolean>(FTrial.Admit(Inputs, 'Configfile search: absent.cfg' + LineEnding
       + 'Compiling check.pas'#10'Compiling src/Bridge.pas'#10'Compiling src/ClockValue.pas'#10
-      + 'Compiling src/Independent.pas'#10'Start reading includefile src/value.inc',
+      + 'Compiling src/Independent.pas'#10
+      + 'src/Independent.pas(1,20)  Start reading includefile src/value.inc',
       Trial.Units, 0)).ToBe(False);
     Expect<Boolean>(FTrial.Admit(Inputs, Trial.Log + LineEnding
       + 'Configfile search: absent.cfg', Trial.Units, 0)).ToBe(True);
