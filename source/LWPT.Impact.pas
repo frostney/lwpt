@@ -279,7 +279,7 @@ begin
     end
     else
     begin
-      Wanted := ExtractFileName(NativePath(EffectiveIncludeName(Edge)));
+      Wanted := ExtractFileName(NativePath(EffectiveIncludeName(Edge.Source, Edge.Reference.Name)));
       if not SameText(Wanted, Name) and not (IsInclude
         and (ExtractFileExt(Wanted) = '') and SameText(Wanted, Stem)) then Continue;
     end;
