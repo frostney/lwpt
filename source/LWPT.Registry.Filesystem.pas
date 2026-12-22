@@ -11,7 +11,12 @@ uses
   SysUtils;
 
 type
-  ELWPTRegistryFileOpenError = class(Exception);
+  ELWPTRegistryFileOpenError = class(Exception)
+  private
+    FUnavailable: Boolean;
+  public
+    function StateCode: string;
+  end;
 
 function OpenRegistryFileWithoutFollowingLinks(const APath: string): TStream;
 
@@ -19,7 +24,8 @@ implementation
 
 uses
   {$IFDEF UNIX}
-  BaseUnix;
+  BaseUnix,
+  InitC;
   {$ENDIF}
   {$IFDEF MSWINDOWS}
   Windows;
@@ -37,6 +43,21 @@ type
   public
     destructor Destroy; override;
   end;
+
+function ELWPTRegistryFileOpenError.StateCode: string;
+begin
+  if FUnavailable then Result := 'state_unavailable'
+  else Result := 'state_missing';
+end;
+
+{ Missing components and rejected file types are definite failures. An OS
+  error alone does not establish that the store is damaged. }
+function AccessFailure(const AMessage: string;
+  const AMissing: Boolean = False): ELWPTRegistryFileOpenError;
+begin
+  Result := ELWPTRegistryFileOpenError.Create(AMessage);
+  Result.FUnavailable := not AMissing;
+end;
 
 {$IFDEF UNIX}
 function RegistryOpenAt(ADirectoryDescriptor: cint; APath: PChar;
@@ -72,7 +93,7 @@ begin
   CurrentDescriptor := FpOpen(PChar('/'), O_RDONLY or DirectoryFlag
     or NonBlockingFlag);
   if CurrentDescriptor < 0 then
-    raise ELWPTRegistryFileOpenError.Create(
+    raise AccessFailure(
       'registry filesystem root could not be opened safely');
   try
     Position := 1;
@@ -94,8 +115,9 @@ begin
       IsFinal := Position > Length(APath);
       if RegistryFileStatusAt(CurrentDescriptor, PChar(Component), LinkInfo,
         NoFollowStatusFlag) <> 0 then
-        raise ELWPTRegistryFileOpenError.Create(
-          'registry file component could not be inspected safely');
+        { fstatat is a direct libc call. Its errno can differ from fpGetErrno. }
+        raise AccessFailure('registry file component could not be inspected safely',
+          InitC.cerrno in [ESysENOENT, ESysENOTDIR]);
       if (LinkInfo.st_mode and S_IFMT) = S_IFLNK then
         raise ELWPTRegistryFileOpenError.Create(
           'registry file path contains a link');
@@ -117,10 +139,13 @@ begin
       NextDescriptor := RegistryOpenAt(CurrentDescriptor, PChar(Component),
         OpenFlags);
       if NextDescriptor < 0 then
-        raise ELWPTRegistryFileOpenError.Create(
-          'registry file component changed while opening');
-      if (FpFStat(NextDescriptor, OpenInfo) <> 0)
-        or (OpenInfo.st_dev <> LinkInfo.st_dev)
+        raise AccessFailure('registry file component could not be opened safely');
+      if FpFStat(NextDescriptor, OpenInfo) <> 0 then
+      begin
+        FpClose(NextDescriptor);
+        raise AccessFailure('registry file handle could not be inspected');
+      end;
+      if (OpenInfo.st_dev <> LinkInfo.st_dev)
         or (OpenInfo.st_ino <> LinkInfo.st_ino)
         or ((OpenInfo.st_mode and S_IFMT)
         <> (LinkInfo.st_mode and S_IFMT)) then
@@ -210,10 +235,14 @@ begin
         Windows.OPEN_EXISTING, BackupSemantics
           or OpenReparsePoint, 0);
       if ParentHandle = THandle(Windows.INVALID_HANDLE_VALUE) then
-        raise ELWPTRegistryFileOpenError.Create(
-          'registry file parent could not be opened safely');
-      if not Windows.GetFileInformationByHandle(ParentHandle, FileInfo)
-        or ((FileInfo.dwFileAttributes
+        raise AccessFailure('registry file parent could not be opened safely',
+          Windows.GetLastError in [ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND]);
+      if not Windows.GetFileInformationByHandle(ParentHandle, FileInfo) then
+      begin
+        Windows.CloseHandle(ParentHandle);
+        raise AccessFailure('registry file parent could not be inspected');
+      end;
+      if ((FileInfo.dwFileAttributes
         and Windows.FILE_ATTRIBUTE_DIRECTORY) = 0)
         or ((FileInfo.dwFileAttributes
         and Windows.FILE_ATTRIBUTE_REPARSE_POINT) <> 0) then
@@ -231,10 +260,11 @@ begin
         or Windows.FILE_SHARE_DELETE, nil, Windows.OPEN_EXISTING,
       OpenReparsePoint, 0);
     if Handle = THandle(Windows.INVALID_HANDLE_VALUE) then
-      raise ELWPTRegistryFileOpenError.Create(
-        'registry file could not be opened safely');
-    if not Windows.GetFileInformationByHandle(Handle, FileInfo)
-      or ((FileInfo.dwFileAttributes
+      raise AccessFailure('registry file could not be opened safely',
+        Windows.GetLastError in [ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND]);
+    if not Windows.GetFileInformationByHandle(Handle, FileInfo) then
+      raise AccessFailure('registry file handle could not be inspected');
+    if ((FileInfo.dwFileAttributes
       and Windows.FILE_ATTRIBUTE_REPARSE_POINT) <> 0)
       or ((FileInfo.dwFileAttributes
       and Windows.FILE_ATTRIBUTE_DIRECTORY) <> 0) then

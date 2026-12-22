@@ -134,7 +134,7 @@ uses
   TransportSecurity;
 
 const
-  { ADR-0049 "Wire protocol" and the protocol's stable codes. }
+  { ADR-0049 "Wire protocol" and ADR-0072 permanent publication failures. }
   KNOWN_SERVER_CODES: array[0..16] of string = (
     'authentication_required', 'failed_dependency', 'history_budget_exceeded',
     'identity_conflict', 'invalid_request', 'invalid_request_target',

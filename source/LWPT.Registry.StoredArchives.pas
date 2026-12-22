@@ -79,8 +79,8 @@ begin
     try
       Stream := OpenRegistryFileWithoutFollowingLinks(Path);
     except
-      on ELWPTRegistryFileOpenError do
-        raise ELWPTRegistryError.CreateStable('state_missing',
+      on E: ELWPTRegistryFileOpenError do
+        raise ELWPTRegistryError.CreateStable(E.StateCode,
           'cannot open archive ' + Package.ArchiveHash);
     end;
     try

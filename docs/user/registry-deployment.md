@@ -487,15 +487,21 @@ every current record, about 75 bytes each, and publication, synchronization,
 and installation verify the whole chain. The 64 MiB budget is therefore
 reached after roughly 1,300 published versions or yank changes on one
 origin. This figure is estimated from the document sizes, not measured.
-Beyond it, the origin refuses the publication that would exceed the budget.
-The response is HTTP 507 `history_budget_exceeded`. The publisher stops
-after that response. Clearing unreferenced uploads helps only with
+The origin refuses a publish, yank or restore that would exceed the budget
+with HTTP 507 `history_budget_exceeded`. The publisher stops after that
+response. Clearing unreferenced uploads helps only with
 `storage_budget_exceeded`, which is a separate limit.
 
-HTTP 500 `state_corrupt` during publication means the origin could not
-verify stored state. Stop publication, use the request ID to find the
-audit record and verify the origin against a known good backup before
-resuming. The client stops on this response too.
+HTTP 500 `state_corrupt` means that a required file is missing or stored
+data failed verification. The client stops on this response too. A
+temporary file access failure, such as a sharing violation, returns 503.
+
+For either permanent error, look up the request ID in the origin's audit
+records and standard error log. The log names the limit or the failed
+check, such as `record_hash_mismatch`. For `state_corrupt`, pause writes
+and run `lwpt registry verify --full --data-dir <dir>`. Follow
+[Backup and restore](#backup-and-restore) to verify the data against a
+known good backup before resuming.
 
 Verification time grows with history too. Plan capacity accordingly. A
 retention or checkpointed-history design would need a protocol change.

@@ -261,11 +261,16 @@ procedure SetRegistryVerificationLimitsForTesting(
   const ALimits: TLWPTRegistryVerificationLimits; const AEnabled: Boolean);
 {$ENDIF}
 
+{ A structural failure of the origin's own proof. Clock skew, expired
+  checkpoints and exhausted budgets are separate conditions. }
+function RegistryProofIntegrityFailure(const ACode: string): Boolean;
+
 implementation
 
 uses
   DateUtils,
   Generics.Collections,
+  StrUtils,
 
   LWPT.Registry.Crypto,
   Semver,
@@ -296,6 +301,32 @@ begin
   VerificationLimitsForTestingEnabled := AEnabled;
 end;
 {$ENDIF}
+
+function RegistryProofIntegrityFailure(const ACode: string): Boolean;
+const
+  INTEGRITY_ERRORS: array[0..37] of string = (
+    'checkpoint_equivocation', 'checkpoint_lifetime_exceeded',
+    'checkpoint_origin_mismatch', 'duplicate_package_identity',
+    'identity_conflict', 'invalid_accepted_state',
+    'invalid_registry_checkpoint', 'invalid_registry_checkpoint_uri',
+    'invalid_registry_dependency', 'invalid_registry_discovery_uri',
+    'invalid_registry_record', 'invalid_registry_record_dependencies',
+    'invalid_registry_role', 'invalid_registry_rotation_page',
+    'invalid_registry_signature_encoding', 'invalid_trust_root',
+    'mirror_advertises_authentication', 'mirror_advertises_publication',
+    'non_canonical_document', 'origin_publication_capability_missing',
+    'read_only_origin_advertises_authentication', 'record_hash_mismatch',
+    'registry_capability_missing', 'registry_discovery_scope_mismatch',
+    'registry_key_pin_mismatch', 'registry_record_hash_mismatch',
+    'registry_record_not_in_snapshot', 'registry_rotation_origin_mismatch',
+    'registry_schema_capability_missing', 'rotation_chain_invalid',
+    'signature_invalid', 'signature_key_mismatch', 'signature_payload_mismatch',
+    'snapshot_consistency_failed', 'snapshot_hash_mismatch',
+    'unsupported_registry_protocol', 'unsupported_registry_schema',
+    'unsupported_registry_signature');
+begin
+  Result := MatchStr(ACode, INTEGRITY_ERRORS);
+end;
 
 function RegistryURIIsCanonical(const AValue: string;
   const AAllowLocalhostHTTP: Boolean): Boolean;

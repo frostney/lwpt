@@ -41,6 +41,11 @@ type
     constructor CreateStable(const ACode, AMessage: string);
   end;
 
+  { A publisher supplied different content for an existing identity. A
+    conflict inside verified history has the same local code but a different
+    remedy. }
+  ELWPTRegistryPublicationConflict = class(ELWPTRegistryError);
+
   TRegistryDarwinTLSTransport = (
     rdttSecureTransport,
     rdttNetworkFramework
@@ -672,7 +677,7 @@ begin
       Stream := OpenRegistryFileWithoutFollowingLinks(APath);
     except
       on E: ELWPTRegistryFileOpenError do
-        raise ELWPTRegistryError.CreateStable('state_missing',
+        raise ELWPTRegistryError.CreateStable(E.StateCode,
           'required file could not be opened safely');
     end;
     if Assigned(AProgress) then AProgress;
@@ -2305,8 +2310,8 @@ begin
   try
     Stream := OpenRegistryFileWithoutFollowingLinks(APath);
   except
-    on ELWPTRegistryFileOpenError do
-      raise ELWPTRegistryError.CreateStable('state_missing',
+    on E: ELWPTRegistryFileOpenError do
+      raise ELWPTRegistryError.CreateStable(E.StateCode,
         'required file could not be opened safely');
   end;
   try
@@ -2942,7 +2947,7 @@ begin
       Stream := OpenRegistryFileWithoutFollowingLinks(FullPath);
     except
       on E: ELWPTRegistryFileOpenError do
-        raise ELWPTRegistryError.CreateStable('state_missing',
+        raise ELWPTRegistryError.CreateStable(E.StateCode,
           'required file could not be opened safely');
     end;
     if Stream.Size > MAX_REGISTRY_RESOURCE_BYTES then
@@ -2973,7 +2978,7 @@ begin
       Stream := OpenRegistryFileWithoutFollowingLinks(APath);
     except
       on E: ELWPTRegistryFileOpenError do
-        raise ELWPTRegistryError.CreateStable('state_missing',
+        raise ELWPTRegistryError.CreateStable(E.StateCode,
           'required resource could not be opened safely');
     end;
     ASize := Stream.Size;
@@ -3576,7 +3581,7 @@ begin
     begin
       Active := ParseRegistryPackage(ActiveText, ActiveHash, FConfig.Identity);
       if not RegistryPackageContentEqual(Active, Candidate) then
-        raise ELWPTRegistryError.CreateStable('identity_conflict',
+        raise ELWPTRegistryPublicationConflict.CreateStable('identity_conflict',
           'package identity already has different immutable content');
       Result.Outcome := rcoExisting;
       Result.ArchiveHash := Active.ArchiveHash;

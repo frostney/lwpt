@@ -181,7 +181,7 @@ begin
   else if ACode = 'storage_budget_exceeded' then
     Result := 'unreferenced uploads would exceed their budget'
   else if ACode = 'history_budget_exceeded' then
-    Result := 'publication would exceed the registry history verification budget'
+    Result := 'the change would exceed the registry history verification budget'
   else if ACode = 'state_corrupt' then
     Result := 'stored registry state failed verification'
   else if ACode = 'rate_limited' then
@@ -689,6 +689,12 @@ begin
 end;
 
 function TLWPTRegistryPendingMutation.Finish: TLWPTRegistryHTTPResponse;
+const
+  STORE_INTEGRITY_ERRORS: array[0..11] of string = (
+    'checkpoint_expiry_invalid', 'checkpoint_hash_mismatch', 'checkpoint_state_mismatch',
+    'immutable_conflict', 'invalid_timestamp', 'key_id_mismatch', 'key_invalid',
+    'key_origin_mismatch', 'registry_path_link', 'resource_too_large',
+    'state_corrupt', 'state_missing');
 var
   Code, RequestID: string;
   Commit: TLWPTRegistryCommitResult;
@@ -697,27 +703,27 @@ var
 
   { Normalize the store's local diagnostics to the public code used by both
     the response and the audit record. Keep verification details local. }
-  function CommitErrorStatus(var ACode: string): Integer;
+  function CommitErrorStatus(const AError: Exception; var ACode: string): Integer;
   begin
     if ACode = 'invalid_request' then Result := 400
     else if ACode = 'not_found' then Result := 404
     else if ACode = 'method_not_allowed' then Result := 405
-    else if ACode = 'identity_conflict' then Result := 409
+    else if AError is ELWPTRegistryPublicationConflict then Result := 409
     else if ACode = 'payload_too_large' then Result := 413
     else if ACode = 'failed_dependency' then Result := 424
     else if ACode = 'proof_limit_exceeded' then
     begin
+      { The verifier names the limit in a fixed diagnostic. }
+      WriteStandardError('registry request ' + RequestID + ' commit failed: '
+        + AError.Message);
       ACode := 'history_budget_exceeded';
       Result := 507;
     end
-    else if MatchStr(ACode, ['state_corrupt', 'state_missing',
-      'snapshot_consistency_failed', 'snapshot_hash_mismatch',
-      'record_hash_mismatch', 'registry_record_hash_mismatch',
-      'checkpoint_hash_mismatch', 'checkpoint_origin_mismatch', 'checkpoint_state_mismatch',
-      'checkpoint_expiry_invalid', 'key_invalid', 'key_id_mismatch', 'key_origin_mismatch',
-      'signature_invalid', 'signature_key_mismatch', 'signature_payload_mismatch',
-      'rotation_chain_invalid', 'non_canonical_document']) then
+    else if MatchStr(ACode, STORE_INTEGRITY_ERRORS)
+      or RegistryProofIntegrityFailure(ACode) then
     begin
+      { The full exception can contain paths and document contents. }
+      WriteStandardError('registry request ' + RequestID + ' commit failed: ' + ACode);
       ACode := 'state_corrupt';
       Result := 500;
     end
@@ -821,7 +827,7 @@ begin
       begin
         if E is ELWPTRegistryError then Code := RegistryErrorCode(E.Message)
         else Code := '';
-        Status := CommitErrorStatus(Code);
+        Status := CommitErrorStatus(E, Code);
         Result := PublicationError(Status, Code, RequestID);
       end;
     end;
