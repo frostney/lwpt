@@ -26,6 +26,12 @@ function TryParseIPv6(const AValue: string;
 function SendSocketBytes(const ASocket: TSocket; const ABuffer: Pointer;
   const ALength: Integer): Integer; inline;
 
+{$IFDEF UNIX}
+{ One wait only. Callers recompute their own deadline after EINTR. }
+function PollSocketOnce(const ASocket: TSocket; const ARead, AWrite: Boolean;
+  const ATimeoutMilliseconds: Integer): Integer;
+{$ENDIF}
+
 const
   IPv4OctetCount = 4;
   IPv6GroupCount = 8;
@@ -33,7 +39,32 @@ const
 implementation
 
 uses
+  {$IFDEF UNIX}
+  BaseUnix,
+  {$ENDIF}
   SysUtils;
+
+{$IFDEF UNIX}
+function PollSocketOnce(const ASocket: TSocket; const ARead, AWrite: Boolean;
+  const ATimeoutMilliseconds: Integer): Integer;
+var
+  Descriptor: TPollFd;
+begin
+  Descriptor.fd := ASocket;
+  Descriptor.events := 0;
+  if ARead then Descriptor.events := POLLIN;
+  if AWrite then Descriptor.events := Descriptor.events or POLLOUT;
+  Descriptor.revents := 0;
+  Result := fpPoll(@Descriptor, 1, ATimeoutMilliseconds);
+  { POLLERR and POLLHUP let the caller read SO_ERROR, buffered bytes or EOF.
+    POLLNVAL means the descriptor itself cannot be used. }
+  if (Result > 0) and ((Descriptor.revents and POLLNVAL) <> 0) then
+  begin
+    fpSetErrno(ESysEBADF);
+    Result := -1;
+  end;
+end;
+{$ENDIF}
 
 { Suppress SIGPIPE on this send only. A caller can lend us the socket
   and still own both its options and the process signal disposition. }

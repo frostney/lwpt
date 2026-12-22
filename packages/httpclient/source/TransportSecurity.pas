@@ -575,7 +575,6 @@ function TryWaitForTransportSocket(
   const ARead, AWrite: Boolean): Boolean;
 {$IFDEF UNIX}
 var
-  Descriptor: TPollFd;
   NowTick, RemainingTick: QWord;
   Remaining: Integer;
   Ready: Integer;
@@ -596,12 +595,6 @@ begin
   {$IFDEF UNIX}
   { poll accepts descriptors above FD_SETSIZE. Recompute the remaining
     time after each signal instead of granting a fresh timeout. }
-  Descriptor.fd := AConnection.Socket;
-  Descriptor.events := 0;
-  if ARead then
-    Descriptor.events := POLLIN;
-  if AWrite then
-    Descriptor.events := Descriptor.events or POLLOUT;
   repeat
     NowTick := TransportTicks(AConnection.RestoreBlocking);
     if (AConnection.Deadline = 0) or (NowTick >= AConnection.Deadline) then
@@ -613,12 +606,11 @@ begin
       Remaining := Integer(RemainingTick);
     if Remaining < 1 then
       Remaining := 1;
-    Descriptor.revents := 0;
     {$IFNDEF PRODUCTION}
     if not Assigned(TransportSecurityTestWait) or
        not TransportSecurityTestWait(Remaining, Ready) then
     {$ENDIF}
-      Ready := fpPoll(@Descriptor, 1, Remaining);
+      Ready := PollSocketOnce(AConnection.Socket, ARead, AWrite, Remaining);
   until (Ready >= 0) or (fpgeterrno <> ESysEINTR);
   {$ENDIF}
   {$IFDEF MSWINDOWS}
@@ -5400,18 +5392,10 @@ function PollOpenSSLSocketReady(
   const AConnection: TTransportSecurityConnection;
   const ARead, AWrite: Boolean): Boolean;
 var
-  Descriptor: TPollFd;
   Ready: Integer;
 begin
-  Descriptor.fd := AConnection.Socket;
-  Descriptor.events := 0;
-  if ARead then
-    Descriptor.events := POLLIN;
-  if AWrite then
-    Descriptor.events := Descriptor.events or POLLOUT;
   repeat
-    Descriptor.revents := 0;
-    Ready := fpPoll(@Descriptor, 1, 0);
+    Ready := PollSocketOnce(AConnection.Socket, ARead, AWrite, 0);
   until (Ready >= 0) or (fpgeterrno <> ESysEINTR);
   if Ready < 0 then
     raise ETransportSecurityError.Create('TLS socket readiness poll failed');

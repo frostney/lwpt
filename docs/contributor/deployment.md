@@ -80,11 +80,15 @@ with `EHTTPError`.
 
 The deadline is monotonic and shared by connect, TLS handshake, request send,
 response headers, response body, and redirects. It is independent of per-read
-idleness, so periodic slow bytes do not reset it. The same contract wraps
-SecureTransport, OpenSSL, and SChannel while retaining each backend's existing
-certificate-chain and hostname checks. System DNS resolution remains
+idleness, so periodic slow bytes do not reset it. HTTP and TLS use `poll`
+on Unix, including for sockets numbered 1024 or higher. System DNS resolution remains
 synchronous; if it returns after the deadline, the request fails immediately
 before connecting.
+
+Secure Transport, OpenSSL and SChannel check the certificate against the URL
+host. A DNS name still supplies the TLS server name when the connection is
+pinned to a specific address. An IP literal omits the server name and requires
+a matching IP entry in the certificate. See [TLS peer identity](../adr/0073-tls-peer-identity.md).
 
 LWPT's archive fetcher deliberately opts into a 256 MiB body budget and a
 300-second deadline because dependency archives are larger and slower than a

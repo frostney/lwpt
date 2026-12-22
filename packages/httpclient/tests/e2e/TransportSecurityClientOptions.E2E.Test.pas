@@ -2747,6 +2747,10 @@ begin
     Response := HTTPGet('https://localhost:' + IntToStr(Server.Port) + '/',
       nil, HTTPSOptions(AnchorsOnly(TEST_ROOT_PATH)));
     Server.Join;
+    { The socket is pinned to 127.0.0.1. The certificate covers both names,
+      so a successful response alone cannot prove which one HTTP used. }
+    Expect<Boolean>(ClientHelloHasServerName(Server.Outcome(0).HandshakeRecords))
+      .ToBe(True);
     Expect<Integer>(Response.StatusCode).ToBe(200);
     Expect<string>(BodyText(Response)).ToBe(RESPONSE_BODY);
   finally
@@ -3245,6 +3249,17 @@ begin
       finally
         CloseTransportSecurity(Connection);
       end;
+      {$IFDEF HTTPCLIENT_TESTING}
+      { TLS leaves its caller's socket open. It has already received the
+        reset, so the next plain HTTP send hits EPIPE without a timing race. }
+      Failed := False;
+      try
+        HTTPClientTestSendPlain(Socket, Request);
+      except
+        on E: EHTTPError do Failed := E.Message = 'Send failed';
+      end;
+      if not Failed then raise Exception.Create('HTTP write did not report reset');
+      {$ENDIF}
     finally
       CloseTestSocket(Socket);
     end;
@@ -3292,7 +3307,7 @@ begin
   Test('a failed loopback server constructor reports its identity open error',
     TestFailedServerConstructionReportsError);
   {$IFDEF UNIX}
-  Test('TLS write and close survive a peer reset with default SIGPIPE',
+  Test('HTTP and TLS sends survive a peer reset with default SIGPIPE',
     TestClientResetDoesNotSignal);
   {$ENDIF}
   Test('anchors-only trust verifies a server issued by the configured CA',
@@ -3388,7 +3403,7 @@ begin
     RunResetClientProbe(False);
     PreviousHandler := FpSignal(SIGPIPE, SignalHandler(SIG_DFL));
     if Assigned(PreviousHandler) then
-      raise Exception.Create('the TLS client changed the SIGPIPE handler');
+      raise Exception.Create('the HTTP or TLS client changed the SIGPIPE handler');
     Exit;
   end;
   { A peer that closes first must surface as EPIPE, not kill the runner. }

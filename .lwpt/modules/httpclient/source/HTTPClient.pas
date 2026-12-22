@@ -133,6 +133,10 @@ const
 {$IF DEFINED(UNIX) AND DEFINED(HTTPCLIENT_TESTING)}
 var
   HTTPClientWaitTestHook: THTTPClientWaitTestHook;
+
+{ Exercise the plain request path on a socket already reset by the peer. }
+procedure HTTPClientTestSendPlain(const ASocket: PtrInt;
+  const ARequest: AnsiString);
 {$ENDIF}
 {$IFDEF HTTPCLIENT_TESTING}
 var
@@ -466,7 +470,6 @@ procedure WaitForSocket(const ASock: TSocket; const ARead, AWrite: Boolean;
   const ADeadline, ATimeoutMilliseconds: QWord);
 {$IFDEF UNIX}
 var
-  Descriptor: TPollFd;
   Ready, Remaining: Integer;
   {$IFDEF HTTPCLIENT_TESTING}
   Attempt: Integer;
@@ -484,16 +487,11 @@ begin
   {$IFDEF UNIX}
   { The socket number can exceed the size of an fd_set. Keep a single
     deadline even when a signal interrupts poll. }
-  Descriptor.fd := ASock;
-  Descriptor.events := 0;
-  if ARead then Descriptor.events := POLLIN;
-  if AWrite then Descriptor.events := Descriptor.events or POLLOUT;
   {$IFDEF HTTPCLIENT_TESTING}
   Attempt := 0;
   {$ENDIF}
   repeat
     Remaining := RemainingRequestMilliseconds(ADeadline, ATimeoutMilliseconds);
-    Descriptor.revents := 0;
     {$IFDEF HTTPCLIENT_TESTING}
     Inc(Attempt);
     if Assigned(HTTPClientWaitTestHook) then
@@ -503,13 +501,10 @@ begin
         waitUseSystem:;
       end;
     {$ENDIF}
-    Ready := fpPoll(@Descriptor, 1, Remaining);
+    Ready := PollSocketOnce(ASock, ARead, AWrite, Remaining);
     if Ready >= 0 then Break;
     if fpgeterrno <> ESysEINTR then Break;
   until False;
-  { POLLERR and POLLHUP wake the caller to read SO_ERROR, any last bytes
-    or EOF. Only an invalid descriptor is a failure of the wait itself. }
-  if (Descriptor.revents and POLLNVAL) <> 0 then Ready := -1;
   {$ENDIF}
   {$IFDEF MSWINDOWS}
   FillChar(ReadSet, SizeOf(ReadSet), 0);
@@ -855,6 +850,18 @@ begin
     SendAllBuffer(ASock, ATransport, @AData[1], Length(AData), ADeadline,
       ATimeoutMilliseconds);
 end;
+
+{$IF DEFINED(UNIX) AND DEFINED(HTTPCLIENT_TESTING)}
+procedure HTTPClientTestSendPlain(const ASocket: PtrInt;
+  const ARequest: AnsiString);
+var
+  Plain: TTransportSecurityConnection;
+begin
+  Plain := Default(TTransportSecurityConnection);
+  SendAll(ASocket, Plain, ARequest, GetTickCount64 +
+    DEFAULT_REQUEST_TIMEOUT_MILLISECONDS, DEFAULT_REQUEST_TIMEOUT_MILLISECONDS);
+end;
+{$ENDIF}
 
 procedure SendAllBytes(const ASock: TSocket;
   var ATransport: TTransportSecurityConnection;

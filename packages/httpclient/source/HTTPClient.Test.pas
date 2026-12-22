@@ -155,6 +155,10 @@ const
   MOCK_LIFECYCLE_CLEANUP_TIMEOUT_MILLISECONDS = 1000;
 
 {$IF DEFINED(UNIX) AND DEFINED(HTTPCLIENT_TESTING)}
+const
+  FirstHighDescriptor = 1024;
+  HighDescriptorLimit = FirstHighDescriptor + 32;
+
 var
   CapturedClientSocket: PtrInt;
   WaitTestCallCount: Integer;
@@ -762,25 +766,17 @@ begin
 end;
 
 procedure THTTPMockServerLifecycle.TestHighSocketDescriptor;
-const
-  FirstHigh = 1024;
-  Required = FirstHigh + 32;
 var
   Original, Raised: TRLimit;
-  Files: array[0..FirstHigh] of Integer;
+  Files: array[0..FirstHighDescriptor] of Integer;
   Count, Descriptor: Integer;
   Expected, Actual: TBytes;
 begin
   Expect<Integer>(FpGetRLimit(RLIMIT_NOFILE, @Original)).ToBe(0);
-  if QWord(Original.rlim_cur) < Required then
+  if QWord(Original.rlim_cur) < HighDescriptorLimit then
   begin
-    if QWord(Original.rlim_max) < Required then
-    begin
-      WriteLn('note: hard file limit prevents the high-descriptor test');
-      Exit;
-    end;
     Raised := Original;
-    Raised.rlim_cur := Required;
+    Raised.rlim_cur := HighDescriptorLimit;
     Expect<Integer>(FpSetRLimit(RLIMIT_NOFILE, @Raised)).ToBe(0);
   end;
   Count := 0;
@@ -792,7 +788,7 @@ begin
         raise Exception.Create('could not reserve low descriptors');
       Files[Count] := Descriptor;
       Inc(Count);
-    until Descriptor >= FirstHigh;
+    until Descriptor >= FirstHighDescriptor;
     Expected := MakeBytes([$00, $7F, $FF]);
     HTTPClientWaitTestHook := @ObserveClientSocket;
     Actual := ServeAndFetch(BuildSimpleResponse(Expected),
@@ -804,15 +800,21 @@ begin
       Dec(Count);
       FpClose(Files[Count]);
     end;
-    if QWord(Original.rlim_cur) < Required then
+    if QWord(Original.rlim_cur) < HighDescriptorLimit then
       Expect<Integer>(FpSetRLimit(RLIMIT_NOFILE, @Original)).ToBe(0);
   end;
-  Expect<Boolean>(CapturedClientSocket >= FirstHigh).ToBe(True);
+  Expect<Boolean>(CapturedClientSocket >= FirstHighDescriptor).ToBe(True);
   Expect<string>(BytesToHex(Actual)).ToBe(BytesToHex(Expected));
 end;
 {$ENDIF}
 
 procedure THTTPMockServerLifecycle.SetupTests;
+{$IF DEFINED(UNIX) AND DEFINED(HTTPCLIENT_TESTING)}
+const
+  HighDescriptorCase = 'HTTP deadlines work above the Unix descriptor set limit';
+var
+  Limit: TRLimit;
+{$ENDIF}
 begin
   Test('started server without a client tears down inside the watchdog',
     TestStartedUnconnectedTeardownIsBounded);
@@ -825,8 +827,12 @@ begin
     TestConnectWaitFailureClosesClientSocket);
   Test('socket wait retries after an interrupted system call',
     TestWaitRetriesAfterInterruption);
-  Test('HTTP deadlines work above the Unix descriptor set limit',
-    TestHighSocketDescriptor);
+  if (FpGetRLimit(RLIMIT_NOFILE, @Limit) = 0) and
+    (QWord(Limit.rlim_max) < HighDescriptorLimit) then
+    Skip(HighDescriptorCase, TestHighSocketDescriptor,
+      'hard file limit below ' + IntToStr(HighDescriptorLimit))
+  else
+    Test(HighDescriptorCase, TestHighSocketDescriptor);
   {$ENDIF}
 end;
 

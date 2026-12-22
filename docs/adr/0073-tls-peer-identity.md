@@ -61,5 +61,5 @@ The client withholds application data until verification succeeds.
 A server reached by address needs that address in its certificate. To use
 a DNS certificate while connecting to a specific address, keep the name
 as the intended identity and pin the connection separately. The
-[client tests](../../packages/httpclient/source/TransportSecurity.Test.pas)
+[client tests](../../packages/httpclient/tests/e2e/TransportSecurityClientOptions.E2E.Test.pas)
 exercise both address families, a different address and a numeric DNS entry.
