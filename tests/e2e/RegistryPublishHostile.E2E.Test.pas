@@ -21,6 +21,7 @@ uses
 
   TestingPascalLibrary,
   Tests.LwptSubprocess,
+  Tests.ProcessSupport,
   Tests.RegistryHTTP,
   Tests.RegistryOrigin,
   Tests.RegistryProcess,
@@ -582,6 +583,10 @@ begin
 end;
 
 procedure TRegistryPublishHostileE2E.TestPermanentAnswersStopAfterOneCommit;
+var
+  Run: TLwptResult;
+  Response: TRawHTTPResponse;
+  Hash, RecordPath, YankToken, RequestID, Diagnostics: string;
 begin
   StartProxiedOrigin(pmHistoryFull);
   ExpectRefused(PublishThroughProxy('full-lib', 'a'),
@@ -594,6 +599,28 @@ begin
     + 'with HTTP 500 (request r5)');
   Expect<Integer>(FProxy.Count('record')).ToBe(1);
   Expect<Integer>(FOrigin.LatestSequence).ToBe(1);
+  { Check the real listener's diagnostic, independently of the proxy's
+    fixed responses. The request ID joins the public and local errors. }
+  FProxy.SetMode(pmForward);
+  Run := PublishThroughProxy('log-lib', 'original');
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  Hash := PublishedRecordHash(PublishLine(Run));
+  RecordPath := FOrigin.DataDirectory + '/records/sha256/' + Copy(Hash, 8, 64) + '.toml';
+  Expect<Boolean>(FileExists(RecordPath)).ToBe(True);
+  YankToken := FOrigin.IssueToken(['--packages', 'log-lib', '--actions', 'yank']);
+  WriteTextFile(RecordPath, 'damaged-record-marker');
+  Response := FOrigin.Request('PUT', '/v1/packages/log-lib/1.0.0/yank',
+    ['Authorization: Bearer ' + YankToken], nil);
+  Expect<Integer>(Response.Status).ToBe(500);
+  RequestID := QuotedValue(RawHTTPBodyText(Response), 'request_id');
+  Expect<Boolean>(RequestID <> '').ToBe(True);
+  Diagnostics := DrainAvailableStream(FOrigin.Serve.Stderr, 65536);
+  Expect<Boolean>(Pos('registry request ' + RequestID
+    + ' commit failed: record_hash_mismatch', Diagnostics) > 0).ToBe(True);
+  Expect<Boolean>(Pos(FOrigin.DataDirectory, Diagnostics) = 0).ToBe(True);
+  Expect<Boolean>(Pos('damaged-record-marker', Diagnostics) = 0).ToBe(True);
+  Expect<Boolean>(Pos(TokenSecret(YankToken), Diagnostics) = 0).ToBe(True);
+  FOutputs := FOutputs + Diagnostics;
   ExpectNoCredentialPrinted;
 end;
 

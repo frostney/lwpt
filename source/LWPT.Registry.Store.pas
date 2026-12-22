@@ -309,9 +309,9 @@ function CanonicalRegistryURL(const AValue: string;
   below ATemporaryRoot. }
 procedure RegistryWritePrivateFile(const ADestination, ATemporaryRoot: string;
   const ABytes: TBytes; const AReplace: Boolean);
-{ The stable code prefix of an ELWPTRegistryError message. }
 function OpenRequiredRegistryFile(const APath: string;
   const AFailure: string = 'required file could not be opened safely'): TStream;
+{ The stable code prefix of an ELWPTRegistryError message. }
 function RegistryErrorCode(const AMessage: string): string;
 function RegistryKeyStoragePath(const AKeyID: string): string;
 function RegistryTOMLQuote(const AValue: string): string;

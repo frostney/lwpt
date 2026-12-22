@@ -216,6 +216,7 @@ end;
 
 function OpenRegistryFileWithoutFollowingLinks(const APath: string): TStream;
 var
+  Attributes, OpenError: DWORD;
   ComponentEnd, ComponentStart: Integer;
   ExpectedPath, ParentPath: UnicodeString;
   FileInfo: TByHandleFileInformation;
@@ -271,8 +272,21 @@ begin
         or Windows.FILE_SHARE_DELETE, nil, Windows.OPEN_EXISTING,
       OpenReparsePoint, 0);
     if Handle = THandle(Windows.INVALID_HANDLE_VALUE) then
+    begin
+      OpenError := Windows.GetLastError;
+      { A directory in the final slot also gives ACCESS_DENIED. Inspect
+        its type only to classify the refused open. Never read through it. }
+      if OpenError = ERROR_ACCESS_DENIED then
+      begin
+        Attributes := Windows.GetFileAttributesW(PWideChar(ExpectedPath));
+        if (Attributes <> Windows.INVALID_FILE_ATTRIBUTES)
+          and ((Attributes and Windows.FILE_ATTRIBUTE_DIRECTORY) <> 0) then
+          raise ELWPTRegistryFileOpenError.InvalidFile(
+            'registry file is a directory');
+      end;
       raise LookupFailure('registry file could not be opened safely',
-        Windows.GetLastError in [ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND]);
+        OpenError in [ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND]);
+    end;
     if not Windows.GetFileInformationByHandle(Handle, FileInfo) then
       raise ELWPTRegistryFileOpenError.Unavailable(
         'registry file handle could not be inspected');

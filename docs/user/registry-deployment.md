@@ -480,7 +480,7 @@ re-initialize it and sync from scratch.
 | Commits | Wait up to 5 s for the publication lease, then 503 with `Retry-After`; refused while the server clock is behind the active checkpoint | ADR-0049 |
 | Tokens | Expire after 1 to 365 days (90 by default); at most 1,000 active | ADR-0049 |
 | Checkpoints | Valid for exactly seven days; the origin renews with less than 24 hours left, at start or on the next request | ADR-0043, ADR-0045 |
-| History | Verification walks the whole snapshot chain within 64 MiB of metadata, 10,000 documents, 10,000 snapshots, and 1,000 rotations | [`registry-spec.md`](./registry-spec.md#acquisition-and-locked-proof-verification) |
+| History | Verification walks the whole snapshot chain within 64 MiB of metadata, 10,000 documents, 10,000 snapshots, and 1,000 rotations (507 `history_budget_exceeded` beyond these limits) | [`registry-spec.md`](./registry-spec.md#acquisition-and-locked-proof-verification) |
 | Mirrors | 32 GiB store and 8 GiB per sync by default; two archive transfers at a time; 120 s per request; 60 minutes per sync | [ADR-0045](../adr/0045-verified-registry-mirror.md) |
 | Storage growth | Objects, records, snapshots, checkpoints, and audit records are never pruned on an origin | ADR-0043, ADR-0049 |
 | Addresses | Portable listeners are IPv4 only (IPv6 only on macOS 26 and newer); clients connect over IPv4 only | ADR-0043, ADR-0045 |

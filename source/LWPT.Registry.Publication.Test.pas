@@ -1311,9 +1311,13 @@ begin
   Expect<Boolean>(DeleteFile(RecordPath)).ToBe(True);
   Response := Request('DELETE', YANK_PATH, FToken, nil);
   ExpectPermanentFailure(Response, 500, 'state_corrupt', 3);
+  Expect<Boolean>(CreateDir(RecordPath)).ToBe(True);
+  Response := Request('PUT', YANK_PATH, FToken, nil);
+  ExpectPermanentFailure(Response, 500, 'state_corrupt', 4);
+  Expect<Boolean>(RemoveDir(RecordPath)).ToBe(True);
   WriteTextFile(FRoot + '/state/current.toml', 'invalid state');
   Response := Publish('state-lib', '2.0.0', Archive);
-  ExpectPermanentFailure(Response, 500, 'state_corrupt', 4);
+  ExpectPermanentFailure(Response, 500, 'state_corrupt', 5);
 end;
 
 procedure TRegistryPublicationContract.TestBrokenRotationHistory;
