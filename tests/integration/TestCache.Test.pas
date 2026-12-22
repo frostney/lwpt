@@ -18,6 +18,7 @@ uses
 
   LWPT.BuildSession,
   LWPT.CacheLifecycle,
+  LWPT.Core,
   LWPT.ObjectStore,
   LWPT.WorkerBudget;
 
@@ -40,7 +41,9 @@ type
     FScratch: string;
     FRepositoryRoot: string;
     function CacheEnvironment(const ACacheRoot, AMarker: string): TStringArray;
-    function CountFiles(const ARoot: string): Integer;
+    function ResultKey(const ARunName, AOutput: string;
+      out AStored: Boolean): string;
+    function CountFiles(const ARoot: string; const AFileName: string = ''): Integer;
     function CountMarkerLines(const APath: string): Integer;
     function FindReference(const ACacheRoot, ARoot, AKind: string): string;
     function ObjectPath(const ACacheRoot, ADigest: string): string;
@@ -58,6 +61,7 @@ type
   public
     procedure SetupTests; override;
     procedure TestEquivalentWorktreesReuseCompileAndRunFresh;
+    procedure TestResultPublishedBeforeFirstLease;
     procedure TestSourceUnitAndFlagsInvalidateFingerprint;
     procedure TestImplicitRootUnitInvalidatesFingerprint;
     procedure TestConfiguredCompilerFileIsEffective;
@@ -140,7 +144,39 @@ begin
   Result[4] := WORKER_LEASE_TOKEN_ENV + '=';
 end;
 
-function TTestCache.CountFiles(const ARoot: string): Integer;
+function TTestCache.ResultKey(const ARunName, AOutput: string;
+  out AStored: Boolean): string;
+var
+  Lines: TStringList;
+  Line: string;
+begin
+  Result := '';
+  AStored := False;
+  Lines := TStringList.Create;
+  try
+    Lines.Text := AOutput;
+    for Line in Lines do
+    begin
+      { A miss can become a takeover hit on the first lease attempt
+        or after waiting for another producer (ADR-0038). }
+      if (Pos('cache stored: sha256:', Line) <> 1)
+        and (Pos('cache hit: sha256:', Line) <> 1)
+        and (Pos('cache wait hit: sha256:', Line) <> 1)
+        and (Pos('cache takeover hit: sha256:', Line) <> 1) then Continue;
+      if Result <> '' then
+        Fail('multiple cache results in the ' + ARunName
+          + LineEnding + AOutput);
+      AStored := Pos('cache stored:', Line) = 1;
+      Result := Copy(Line, Pos('sha256:', Line), MaxInt);
+    end;
+  finally
+    Lines.Free;
+  end;
+  if Result = '' then
+    Fail('missing cache result in the ' + ARunName + LineEnding + AOutput);
+end;
+
+function TTestCache.CountFiles(const ARoot, AFileName: string): Integer;
 var
   Search: TSearchRec;
   Base: string;
@@ -153,8 +189,8 @@ begin
     repeat
       if (Search.Name = '.') or (Search.Name = '..') then Continue;
       if (Search.Attr and faDirectory) <> 0 then
-        Inc(Result, CountFiles(Base + Search.Name))
-      else
+        Inc(Result, CountFiles(Base + Search.Name, AFileName))
+      else if (AFileName = '') or (Search.Name = AFileName) then
         Inc(Result);
     until FindNext(Search) <> 0;
   finally
@@ -332,6 +368,56 @@ begin
   RequireSuccess('test cache bypass run', Bypass);
   Expect<Boolean>(Pos('cache bypass: disabled', Bypass.Stdout) > 0).ToBe(True);
   Expect<Integer>(CountMarkerLines(Marker)).ToBe(3);
+end;
+
+procedure TTestCache.TestResultPublishedBeforeFirstLease;
+var
+  CacheRoot, Marker, ProjectRoot: string;
+  Environment: TStringArray;
+  Producer, Consumer: TLwptResult;
+  ProducerKey, ConsumerKey: string;
+  ProducerStored, ConsumerStored: Boolean;
+begin
+  CacheRoot := FScratch + '/first-lease-cache';
+  Marker := FScratch + '/first-lease-marker';
+  ProjectRoot := FScratch + '/first-lease-project';
+  RecursiveDelete(CacheRoot);
+  WriteProject(ProjectRoot, MarkerProgram(0));
+  Environment := CacheEnvironment(CacheRoot, Marker);
+
+  Producer := RunLwpt(['test', '--verbose', '--jobs=1'], ProjectRoot, Environment);
+  RequireSuccess('publish before first lease', Producer);
+  ProducerKey := ResultKey('producer', Producer.Stdout, ProducerStored);
+  if not ProducerStored then
+    Fail('expected the producer to store the result' + LineEnding + Producer.Stdout);
+  Expect<Integer>(CountMarkerLines(Marker)).ToBe(1);
+
+  { Hide the result only at the first lookup. There is no other lease
+    holder when the consumer takes its first turn as producer. }
+  SetLength(Environment, Length(Environment) + 2);
+  Environment[High(Environment) - 1] := PROJECT_NAME + '_TEST_MISS_INITIAL_TEST_RESULT=1';
+  Environment[High(Environment)] := PROJECT_NAME + '_TIMING_TESTS=1';
+  Consumer := RunLwptTesting(['test', '--verbose', '--jobs=1'], ProjectRoot, Environment);
+  RequireSuccess('reuse after first lease', Consumer);
+  ConsumerKey := ResultKey('consumer', Consumer.Stdout, ConsumerStored);
+  if ConsumerStored or (ConsumerKey <> ProducerKey)
+    or (Pos('cache takeover hit: ' + ProducerKey, Consumer.Stdout) = 0)
+    or (Pos('cache wait:', Consumer.Stdout) > 0)
+    or (Pos(' unit_wait_ms=0 compiler_ms=0 execute_ms=', Consumer.Stdout) = 0) then
+    Fail('expected reuse without waiting or compiling' + LineEnding + Consumer.Stdout);
+  Expect<Integer>(CountMarkerLines(Marker)).ToBe(2);
+
+  { Replay the same miss after an edit. The late result must be discarded
+    before execution, including its copy in the failed session. }
+  WriteTextFile(ProjectRoot + '/tests/CacheFixture.Test.pas', MarkerProgram(0) + #10);
+  Environment[High(Environment) - 1] := PROJECT_NAME
+    + '_TEST_MISS_INITIAL_TEST_RESULT=' + ProducerKey;
+  Consumer := RunLwptTesting(['test', '--verbose', '--jobs=1'], ProjectRoot, Environment);
+  if (Consumer.ExitCode <> 1) or (Pos('its results are void', Consumer.Stderr) = 0) then
+    Fail('expected the edited input to void reuse' + LineEnding
+      + Consumer.Stdout + Consumer.Stderr);
+  Expect<Integer>(CountMarkerLines(Marker)).ToBe(2);
+  Expect<Integer>(CountFiles(ProjectRoot + '/.lwpt/sessions', 'artifact-set')).ToBe(0);
 end;
 
 procedure TTestCache.TestSourceUnitAndFlagsInvalidateFingerprint;
@@ -767,38 +853,6 @@ var
   FirstStored, SecondStored: Boolean;
   Environment: TStringArray;
   First, Second: TLWPTThreadRun;
-
-  function ResultKey(const ARunName, AOutput: string;
-    out AStored: Boolean): string;
-  var
-    Lines: TStringList;
-    Line: string;
-  begin
-    Result := '';
-    AStored := False;
-    Lines := TStringList.Create;
-    try
-      Lines.Text := AOutput;
-      for Line in Lines do
-      begin
-        { A waiter can miss, acquire the lease and find the result on
-          the required recheck after the producer releases it (ADR-0038). }
-        if (Pos('cache stored: sha256:', Line) <> 1)
-          and (Pos('cache hit: sha256:', Line) <> 1)
-          and (Pos('cache wait hit: sha256:', Line) <> 1)
-          and (Pos('cache takeover hit: sha256:', Line) <> 1) then Continue;
-        if Result <> '' then
-          Fail('multiple cache results in the ' + ARunName
-            + LineEnding + AOutput);
-        AStored := Pos('cache stored:', Line) = 1;
-        Result := Copy(Line, Pos('sha256:', Line), MaxInt);
-      end;
-    finally
-      Lines.Free;
-    end;
-    if Result = '' then
-      Fail('missing cache result in the ' + ARunName + LineEnding + AOutput);
-  end;
 begin
   CacheRoot := FScratch + '/concurrent-cache';
   Marker := FScratch + '/concurrent-marker';
@@ -1295,6 +1349,8 @@ procedure TTestCache.SetupTests;
 begin
   Test('equivalent worktrees compile once and execute every run',
     TestEquivalentWorktreesReuseCompileAndRunFresh);
+  Test('a result published before the first producer lease is reused',
+    TestResultPublishedBeforeFirstLease);
   Test('source, transitive unit and test flags invalidate the fingerprint',
     TestSourceUnitAndFlagsInvalidateFingerprint);
   Test('implicit project-root units invalidate the fingerprint',

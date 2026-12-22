@@ -70,6 +70,9 @@ uses
 
   LWPT.Analysis.JSON,
   LWPT.BuildCache,
+  {$IFDEF INSTALL_TESTING}
+  LWPT.BuildResultManifest,
+  {$ENDIF}
   LWPT.BuildSession,
   LWPT.CompilerOptions,
   LWPT.Command.Common,
@@ -1265,7 +1268,10 @@ var
   PublicationRequest: TLWPTBuildPublicationRequest;
   Code, InventorySuites, InventoryCases: Integer;
   LastProgressAt, WaitNow, WaitStartedAt: QWord;
-  ReleasingWorkerForWait: Boolean;
+  ArtifactStaged, ReleasingWorkerForWait, WaitedForProducer: Boolean;
+  {$IFDEF INSTALL_TESTING}
+  InitialMiss: string;
+  {$ENDIF}
 
   procedure PrepareCompiler;
   var
@@ -1349,26 +1355,38 @@ var
     Result := True;
   end;
 
+  procedure StageCachedResult;
+  begin
+    ArtifactStaged := FCacheContext.Cache.Materialize(CacheFingerprint,
+      ArtifactSetPath, ExtractFileDir(Binary) + '/cache-tmp', CachedResult,
+      CacheReason);
+  end;
+
+  procedure DiscardStagedResult;
+  begin
+    if not ArtifactStaged then Exit;
+    SysUtils.DeleteFile(ArtifactSetPath);
+    ArtifactStaged := False;
+  end;
+
   function AcceptCachedResult(const ADiagnostic: string): Boolean;
   var
     i: Integer;
   begin
     Result := False;
-    if CachedResult.ArtifactKind <> TEST_ARTIFACT_SET_KIND then
-    begin
-      SysUtils.DeleteFile(ArtifactSetPath);
-      CacheReason := 'result-kind-mismatch';
-      Exit;
+    try
+      if CachedResult.ArtifactKind <> TEST_ARTIFACT_SET_KIND then
+      begin
+        CacheReason := 'result-kind-mismatch';
+        Exit;
+      end;
+      BuildResult := DefaultBuildResult;
+      BuildResult.Success := True;
+      if not MaterializeTestArtifactSet(ArtifactSetPath,
+        ExtractFileDir(Binary), BuildResult.Artifacts, CacheReason) then Exit;
+    finally
+      DiscardStagedResult;
     end;
-    BuildResult := DefaultBuildResult;
-    BuildResult.Success := True;
-    if not MaterializeTestArtifactSet(ArtifactSetPath,
-      ExtractFileDir(Binary), BuildResult.Artifacts, CacheReason) then
-    begin
-      SysUtils.DeleteFile(ArtifactSetPath);
-      Exit;
-    end;
-    SysUtils.DeleteFile(ArtifactSetPath);
     try
       ValidateBuildResult(BuildResult);
       ValidateReportedArtifacts(FCompilerDriver.CompilerID, BuildRequest,
@@ -1384,6 +1402,7 @@ var
 begin
   ProducerLease := nil;
   UnitRun := nil;
+  ArtifactStaged := False;
   ReleasingWorkerForWait := False;
   CompilerProcess := nil;
   RelativeSource := TestRelativePath(FProjectRoot, FJobs[AIndex].Source);
@@ -1439,9 +1458,22 @@ begin
       if FCompilerDriver is TLWPTFPCCompilerDriver then
         CacheFingerprint := CaptureFingerprint(@UnitInputs)
       else CacheFingerprint := CaptureFingerprint;
-      if FCacheContext.Cache.Materialize(CacheFingerprint, ArtifactSetPath,
-           ExtractFileDir(Binary) + '/cache-tmp', CachedResult, CacheReason)
-         and AcceptCachedResult('cache hit') then
+      {$IFDEF INSTALL_TESTING}
+      { Replay a miss at the current key or, if the source has since
+        changed, at the key captured before the edit. The lease, second
+        lookup and input check all run normally. }
+      InitialMiss := TestSeamValue('MISS_INITIAL_TEST_RESULT');
+      if InitialMiss <> '1' then
+        InitialMiss := CanonicalBuildCacheDigest(InitialMiss);
+      if InitialMiss <> '' then
+      begin
+        if InitialMiss <> '1' then CacheFingerprint := InitialMiss;
+        CacheReason := 'no-result';
+      end
+      else
+      {$ENDIF}
+        StageCachedResult;
+      if ArtifactStaged and AcceptCachedResult('cache hit') then
       begin
         CompilerProcess.Free;
         CompilerProcess := nil;
@@ -1452,7 +1484,8 @@ begin
           + CacheFingerprint + LineEnding;
         ProducerLease := FCacheContext.Cache.TryAcquireProducer(
           CacheFingerprint, 'test program "' + RelativeSource + '"');
-        if not Assigned(ProducerLease) then
+        WaitedForProducer := not Assigned(ProducerLease);
+        if WaitedForProducer then
         begin
           ReleasingWorkerForWait := True;
           ALease.Release;
@@ -1470,9 +1503,8 @@ begin
               Exit;
             end;
             Sleep(PRODUCER_LEASE_POLL_MILLISECONDS);
-            if FCacheContext.Cache.Materialize(CacheFingerprint,
-                 ArtifactSetPath,
-                 ExtractFileDir(Binary) + '/cache-tmp', CachedResult, CacheReason) then
+            StageCachedResult;
+            if ArtifactStaged then
             begin
               if not ReacquireWorkerLease then
               begin
@@ -1495,33 +1527,7 @@ begin
             end;
             ProducerLease := FCacheContext.Cache.TryAcquireProducer(
               CacheFingerprint, 'test program "' + RelativeSource + '"');
-            if Assigned(ProducerLease) then
-            begin
-              if not ReacquireWorkerLease then
-              begin
-                CompilerProcess.Free;
-                FreeAndNil(ProducerLease);
-                CompleteJob(AIndex, tjsCancelled);
-                Exit;
-              end;
-              if CaptureFingerprint <> CacheFingerprint then
-              begin
-                CompilerProcess.Free;
-                FreeAndNil(ProducerLease);
-                VoidForMovedInputs;
-                Exit;
-              end;
-              if FCacheContext.Cache.Materialize(CacheFingerprint,
-                   ArtifactSetPath,
-                   ExtractFileDir(Binary) + '/cache-tmp', CachedResult, CacheReason)
-                 and AcceptCachedResult('cache takeover hit') then
-              begin
-                CompilerProcess.Free;
-                CompilerProcess := nil;
-                FreeAndNil(ProducerLease);
-              end;
-              Break;
-            end;
+            if Assigned(ProducerLease) then Break;
             WaitNow := GetTickCount64;
             if WaitNow - LastProgressAt >=
                PRODUCER_LEASE_PROGRESS_MILLISECONDS then
@@ -1537,6 +1543,34 @@ begin
               LastProgressAt := WaitNow;
             end;
           until False;
+        end;
+        { A producer can finish between the first miss and our very first
+          attempt at the lease. Check again under the guard in both cases. }
+        if Assigned(ProducerLease) then
+        begin
+          if not ReacquireWorkerLease then
+          begin
+            CompilerProcess.Free;
+            FreeAndNil(ProducerLease);
+            CompleteJob(AIndex, tjsCancelled);
+            Exit;
+          end;
+          StageCachedResult;
+          { Revalidate after a wait and before using a late result. A cold
+            miss with no contention needs no extra input scan. }
+          if (WaitedForProducer or ArtifactStaged)
+            and (CaptureFingerprint <> CacheFingerprint) then
+          begin
+            CompilerProcess.Free;
+            FreeAndNil(ProducerLease);
+            VoidForMovedInputs;
+            Exit;
+          end;
+          if ArtifactStaged and AcceptCachedResult('cache takeover hit') then
+          begin
+            FreeAndNil(CompilerProcess);
+            FreeAndNil(ProducerLease);
+          end;
         end;
       end;
     except
@@ -1747,6 +1781,9 @@ begin
   else
     FailJob(AIndex, tjsRunFailed, Code);
   finally
+    { A cancellation or changed input can reject a late hit before
+      AcceptCachedResult consumes its temporary copy. }
+    DiscardStagedResult;
     UnitRun.Free;
     FreeAndNil(ProducerLease);
   end;
