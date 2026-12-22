@@ -635,10 +635,11 @@ references, manifests, and artifact objects count as cache misses.
 When concurrent commands miss the same result, one process holds the local
 producer lease. Both `lwpt build` and `lwpt test` check the cache again when
 they acquire the lease, even on the first attempt. Another process may have
-published the result since the initial miss. Waiters report the fingerprint,
-recheck the result and can stop waiting independently. A crashed producer
-releases its OS-held guard for safe takeover. Heartbeat age alone cannot
-displace a live long-running compile.
+published the result since the initial miss. A waiting command rechecks the
+result and can stop waiting independently. The wait message names the build
+entry or test program. It includes the fingerprint for `lwpt test` and for
+`lwpt build --verbose`. A crashed producer releases its OS-held guard for
+safe takeover. Heartbeat age alone cannot displace a live long-running compile.
 
 The default root is the platform cache location documented in
 [ADR-0036](../adr/0036-per-user-dependency-archive-cas.md), and
