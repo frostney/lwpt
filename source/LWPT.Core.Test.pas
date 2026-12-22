@@ -346,6 +346,10 @@ type
     procedure TestCreateListRenameDelete;
     procedure TestAtomicWritesAndMovesPastLimit;
     procedure TestCopyHashAndWipeTree;
+    {$IFDEF UNIX}
+    procedure TestListsEntriesAsFindFirstDoes;
+    procedure TestBackslashNamesSurvive;
+    {$ENDIF}
     procedure TestRetainAndRestoreThroughDeepRollbackRoot;
     procedure TestModificationStampKeepsSubSecondOrder;
     procedure TestModificationStampOnCoarseFilesystem;
@@ -4244,6 +4248,99 @@ begin
   WipeDir(IncludeTrailingPathDelimiter(FScratch) + 'stamp-wide');
 end;
 
+{$IFDEF UNIX}
+procedure TLongPathHelpers.TestListsEntriesAsFindFirstDoes;
+const
+  Masks: array[0..3] of string = ('*', '*.txt', '?ile.*', 'file.txt');
+  Selections: array[0..3] of LongInt = (faAnyFile, faAnyFile or faSymLink,
+    faDirectory, 0);
+var
+  Actual, Expected: TStringList;
+  Attributes: LongInt;
+  Dir, Mask: string;
+  Entry: TLWPTDirectoryEntry;
+  Search: TSearchRec;
+begin
+  Dir := FScratch + '/listing';
+  LongPathForceDirectories(Dir + '/directory.txt');
+  WriteLong(Dir + '/file.txt', 'abc');
+  WriteLong(Dir + '/.hidden', '');
+  WriteLong(Dir + '/readonly.txt', 'r');
+  Expect<Integer>(FpChmod(Dir + '/readonly.txt', &444)).ToBe(0);
+  Expect<Integer>(FpMkfifo(Dir + '/fifo', &600)).ToBe(0);
+  Expect<Integer>(FpSymlink('file.txt', PChar(Dir + '/file-link'))).ToBe(0);
+  Expect<Integer>(FpSymlink('directory.txt', PChar(Dir + '/dir-link'))).ToBe(0);
+  Expect<Integer>(FpSymlink('missing', PChar(Dir + '/dangling'))).ToBe(0);
+  Actual := TStringList.Create;
+  Expected := TStringList.Create;
+  try
+    for Mask in Masks do
+      for Attributes in Selections do
+      begin
+        Actual.Clear;
+        Expected.Clear;
+        for Entry in ListDirectoryEntries(Dir, Mask, Attributes) do
+          Actual.Add(Format('%s %x %d', [Entry.Name, Entry.Attr, Entry.Size]));
+        if SysUtils.FindFirst(Dir + '/' + Mask, Attributes, Search) = 0 then
+        begin
+          repeat
+            if (Search.Name <> '.') and (Search.Name <> '..') then
+              Expected.Add(Format('%s %x %d',
+                [Search.Name, Search.Attr, Search.Size]));
+          until SysUtils.FindNext(Search) <> 0;
+          SysUtils.FindClose(Search);
+        end;
+        Actual.Sort;
+        Expected.Sort;
+        Expect<string>(Actual.Text).ToBe(Expected.Text);
+      end;
+  finally
+    Expected.Free;
+    Actual.Free;
+  end;
+end;
+
+procedure TLongPathHelpers.TestBackslashNamesSurvive;
+var
+  Copied, Source: string;
+  Entry: TLWPTDirectoryEntry;
+  Globs, NoGlobs: TStringArray;
+  Names: TStringList;
+begin
+  Source := FScratch + '/backslash\';
+  Expect<Boolean>(LongPathForceDirectories(Source + '/new\/b\c')).ToBe(True);
+  Expect<Boolean>(LongPathDirectoryExists(Source + '/new\/b\c')).ToBe(True);
+  Expect<Boolean>(LongPathDirectoryExists(FScratch + '/backslash')).ToBe(False);
+  Expect<Boolean>(LongPathDirectoryExists(Source + '/new\/b')).ToBe(False);
+  PlantBackslashNames(Source);
+  Names := TStringList.Create;
+  try
+    for Entry in ListDirectoryEntries(Source, '*', faAnyFile or faSymLink) do
+      Names.Add(Entry.Name);
+    Names.Sort;
+    Names.LineBreak := '|';
+    Expect<string>(Names.Text).ToBe('\|a\|b\c|b\f.txt|c\|new\|');
+  finally
+    Names.Free;
+  end;
+
+  Copied := FScratch + '/copied\';
+  CopyDirTree(Source, Copied);
+  Expect<string>(HashTree(Copied)).ToBe(HashTree(Source));
+  Expect<string>(ReadLong(Copied + '/a\/\/deep\.txt')).ToBe('a\/\/deep\.txt');
+  SetLength(Globs, 1);
+  Globs[0] := '**/y.txt';
+  NoGlobs := nil;
+  ApplyIncludeExclude(Copied, NoGlobs, Globs);
+  Expect<Boolean>(LongPathFileExists(Copied + '/a\/y.txt')).ToBe(False);
+  Expect<Boolean>(LongPathFileExists(Copied + '/b\c/z.txt')).ToBe(True);
+  WipeDir(Copied);
+  WipeDir(Source);
+  Expect<Boolean>(LongPathDirectoryExists(Copied)).ToBe(False);
+  Expect<Boolean>(LongPathDirectoryExists(Source)).ToBe(False);
+end;
+{$ENDIF}
+
 procedure TLongPathHelpers.SetupTests;
 var
   Support: TTimestampSupport;
@@ -4254,6 +4351,10 @@ begin
     TestAtomicWritesAndMovesPastLimit);
   Test('copies, hashes, filters and wipes a tree past MAX_PATH',
     TestCopyHashAndWipeTree);
+  {$IFDEF UNIX}
+  Test('lists entries as FindFirst does', TestListsEntriesAsFindFirstDoes);
+  Test('keeps names holding a backslash', TestBackslashNamesSurvive);
+  {$ENDIF}
   Test('retains and restores through a rollback root past MAX_PATH',
     TestRetainAndRestoreThroughDeepRollbackRoot);
   Support := ProbeTimestampSupport;

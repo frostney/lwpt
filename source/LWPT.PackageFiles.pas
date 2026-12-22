@@ -269,7 +269,7 @@ var
   Choice: TLWPTPackageFile;
 begin
   Result := 0;
-  Base := IncludeTrailingPathDelimiter(ADirectory);
+  Base := DirectoryPrefix(ADirectory);
   Entries := ListDirectoryEntries(ADirectory, '*', faAnyFile);
   for Index := 0 to High(Entries) do
   begin
