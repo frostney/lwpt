@@ -182,7 +182,7 @@ type
       tsivStrict); overload;
   end;
 
-{ Pass a DNS name, a dotted IPv4 address or an IPv6 address with or
+{ Pass a DNS name, a canonical dotted IPv4 address or an IPv6 address with or
   without brackets. Only DNS names are sent as SNI. A verified numeric
   peer must present that address in an iPAddress subjectAltName. }
 procedure StartTransportSecurity(var AConnection: TTransportSecurityConnection;
@@ -9779,6 +9779,17 @@ begin
   {$ENDIF}
 end;
 
+{ FPC can resolve a string such as 010.0.0.1 to an address. When our
+  strict IPv4 parser rejects it, do not fall back to DNS verification. }
+function IsNumericHostText(const AHost: string): Boolean;
+var
+  Index: Integer;
+begin
+  for Index := 1 to Length(AHost) do
+    if not (AHost[Index] in ['0'..'9', '.']) then Exit(False);
+  Result := AHost <> '';
+end;
+
 { Only DNS names go on the wire as server_name (RFC 6066 section 3).
   Numeric identities retain their exact address family for subjectAltName. }
 function TLSClientHost(const AHost: string; out AAddress: TBytes): string;
@@ -9800,7 +9811,7 @@ begin
     if AHost[1] = '[' then
       Result := Copy(AHost, 2, Length(AHost) - 2);
   end
-  else if (AHost = '') or (Pos(#0, AHost) > 0) or
+  else if (AHost = '') or IsNumericHostText(AHost) or (Pos(#0, AHost) > 0) or
           (Pos('[', AHost) > 0) or (Pos(']', AHost) > 0) or
           (Pos(':', AHost) > 0) then
     raise ETransportSecurityError.Create('Invalid TLS server name or IP address');

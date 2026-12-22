@@ -2564,7 +2564,7 @@ end;
 { Observe the first ClientHello as received by our loopback server, before
   feeding the same bytes to the native TLS backend. Require a complete
   extensions vector so a missing capture cannot pass as "no server name". }
-function ClientHelloHasServerName(const ARecords: TBytes): Boolean;
+function ClientHelloServerName(const ARecords: TBytes): string;
 var
   Hello: TBytes;
   RecordStart, RecordSize, Position, Size, ExtensionEnd, Kind: Integer;
@@ -2590,6 +2590,24 @@ var
   begin
     Count := TakeNumber(Hello, Position, AWidth);
     Inc(Position, Count);
+  end;
+
+  function ReadServerName: string;
+  var
+    DataSize, NameSize: Integer;
+  begin
+    DataSize := TakeNumber(Hello, Position, 2);
+    if (DataSize < 6) or (Position + DataSize > ExtensionEnd) then
+      raise Exception.Create('invalid server name extension length');
+    if TakeNumber(Hello, Position, 2) <> DataSize - 2 then
+      raise Exception.Create('invalid server name list length');
+    if TakeNumber(Hello, Position, 1) <> 0 then
+      raise Exception.Create('expected a DNS host name');
+    NameSize := TakeNumber(Hello, Position, 2);
+    if NameSize <> DataSize - 5 then
+      raise Exception.Create('expected a single non-empty server name');
+    SetString(Result, PAnsiChar(@Hello[Position]), NameSize);
+    Inc(Position, NameSize);
   end;
 
 begin
@@ -2619,12 +2637,16 @@ begin
   Inc(ExtensionEnd, Position);
   if ExtensionEnd <> Size + 4 then
     raise Exception.Create('unexpected ClientHello extensions length');
-  Result := False;
+  Result := '';
   while Position < ExtensionEnd do
   begin
     Kind := TakeNumber(Hello, Position, 2);
-    if Kind = 0 then Result := True; { server_name }
-    SkipVector(2);
+    if Kind <> 0 then
+      SkipVector(2)
+    else if Result <> '' then
+      raise Exception.Create('duplicate server name extension')
+    else
+      Result := ReadServerName;
   end;
   if Position <> ExtensionEnd then
     raise Exception.Create('truncated ClientHello extension');
@@ -2656,11 +2678,32 @@ var
       Expect<Boolean>(Contains(ErrorMessage, 'verification')).ToBe(True);
       Expect<string>(string(Response)).ToBe('');
     end;
-    Expect<Boolean>(ClientHelloHasServerName(Served.HandshakeRecords))
-      .ToBe(AExpectServerName);
+    if AExpectServerName then
+      Expect<string>(ClientHelloServerName(Served.HandshakeRecords)).ToBe(AHost)
+    else
+      Expect<string>(ClientHelloServerName(Served.HandshakeRecords)).ToBe('');
+  end;
+
+  procedure CheckInvalidHost(const AHost: string);
+  var
+    Connection: TTransportSecurityConnection;
+    ErrorMessage: string;
+  begin
+    { Invalid numeric text must be rejected before any socket I/O. }
+    ErrorMessage := '';
+    try
+      StartTransportSecurity(Connection, INVALID_TEST_SOCKET, AHost);
+    except
+      on E: ETransportSecurityError do ErrorMessage := E.Message;
+    end;
+    Expect<string>(ErrorMessage).ToBe('Invalid TLS server name or IP address');
   end;
 
 begin
+  CheckInvalidHost('');
+  CheckInvalidHost('010.0.0.1');
+  CheckInvalidHost('127.1');
+  CheckInvalidHost('2130706433');
   Options := AnchorsOnly(TEST_ROOT_PATH);
   CheckExchange(SERVER_PKCS12_PATH, 'localhost', True, True);
   CheckExchange(IdentityRoot + 'ipv4.p12', '127.0.0.1', False, True);
@@ -2668,6 +2711,10 @@ begin
   CheckExchange(IdentityRoot + 'ipv6.p12', '[::1]', False, True);
   CheckExchange(IdentityRoot + 'ipv6.p12', '0:0:0:0:0:0:0:1', False, True);
   CheckExchange(IdentityRoot + 'ipv4.p12', '127.0.0.2', False, False);
+  CheckExchange(IdentityRoot + 'ipv4.p12', '::ffff:127.0.0.1', False, False);
+  { The IP-only leaf also has CN=localhost. Use a distinct DNS name so
+    the result is independent of each backend's common-name fallback. }
+  CheckExchange(IdentityRoot + 'ipv4.p12', MISMATCHED_HOST, True, False);
   CheckExchange(IdentityRoot + 'numeric-dns.p12', '127.0.0.1', False, False);
   Options := DefaultTransportSecurityClientOptions;
   CheckExchange(IdentityRoot + 'ipv4.p12', '127.0.0.1', False, False);
@@ -2749,8 +2796,8 @@ begin
     Server.Join;
     { The socket is pinned to 127.0.0.1. The certificate covers both names,
       so a successful response alone cannot prove which one HTTP used. }
-    Expect<Boolean>(ClientHelloHasServerName(Server.Outcome(0).HandshakeRecords))
-      .ToBe(True);
+    Expect<string>(ClientHelloServerName(Server.Outcome(0).HandshakeRecords))
+      .ToBe('localhost');
     Expect<Integer>(Response.StatusCode).ToBe(200);
     Expect<string>(BodyText(Response)).ToBe(RESPONSE_BODY);
   finally
@@ -3307,8 +3354,13 @@ begin
   Test('a failed loopback server constructor reports its identity open error',
     TestFailedServerConstructionReportsError);
   {$IFDEF UNIX}
+  {$IF DEFINED(LINUX) OR DEFINED(DARWIN)}
   Test('HTTP and TLS sends survive a peer reset with default SIGPIPE',
     TestClientResetDoesNotSignal);
+  {$ELSE}
+  Skip('HTTP and TLS sends survive a peer reset with default SIGPIPE',
+    TestClientResetDoesNotSignal, 'per-send suppression covers Linux and macOS');
+  {$ENDIF}
   {$ENDIF}
   Test('anchors-only trust verifies a server issued by the configured CA',
     TestAnchorsOnlyVerifiesConfiguredCA);

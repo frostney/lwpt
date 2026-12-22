@@ -80,10 +80,10 @@ with `EHTTPError`.
 
 The deadline is monotonic and shared by connect, TLS handshake, request send,
 response headers, response body, and redirects. It is independent of per-read
-idleness, so periodic slow bytes do not reset it. HTTP and TLS use `poll`
-on Unix, including for sockets numbered 1024 or higher. System DNS resolution remains
-synchronous; if it returns after the deadline, the request fails immediately
-before connecting.
+idleness, so periodic slow bytes do not reset it. The deadline covers
+[socket readiness waits](./packages.md#http-and-tls-clients). System DNS
+resolution remains synchronous. If it returns after the deadline, the
+request fails immediately before connecting.
 
 Secure Transport, OpenSSL and SChannel check the certificate against the URL
 host. A DNS name still supplies the TLS server name when the connection is

@@ -157,6 +157,8 @@ const
 {$IF DEFINED(UNIX) AND DEFINED(HTTPCLIENT_TESTING)}
 const
   FirstHighDescriptor = 1024;
+  { Leave room for the listener, accepted socket, client and test runner
+    after reserving all descriptors through 1024. }
   HighDescriptorLimit = FirstHighDescriptor + 32;
 
 var
