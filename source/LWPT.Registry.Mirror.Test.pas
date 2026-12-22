@@ -213,7 +213,7 @@ var
   Stream: TFileStream;
   Bytes: TBytes;
 begin
-  ForceDirectories(ATarget);
+  EnsureScratchDirectories(ATarget);
   if FindFirst(ASource + '/*', faAnyFile, Search) <> 0 then Exit;
   try
     repeat

@@ -380,7 +380,7 @@ begin
     .ToBe(True);
   Expect<Boolean>(Pos('origin_not_initialized:', ResultValue.Stderr) > 0)
     .ToBe(True);
-  Expect<Boolean>(ForceDirectories(FScratch + '/uninitialized')).ToBe(True);
+  EnsureScratchDirectories(FScratch + '/uninitialized');
   ResultValue := RunLwpt(['registry', 'serve', '--silent', '--data-dir',
     FScratch + '/uninitialized']);
   Expect<Integer>(ResultValue.ExitCode).ToBe(1);
@@ -570,7 +570,7 @@ end;
 
 procedure TRegistryE2EContract.TestInitPolicyAndStableIdentityThroughCLI;
 var
-  ControlRejected, First, Reconfigured, Rejected: TLwptResult;
+  ControlRejected, First, Reconfigured, Rejected, Verified: TLwptResult;
   ControlDirectory, DataDirectory: string;
   FirstPort, SecondPort: Word;
 begin
@@ -578,6 +578,19 @@ begin
   FirstPort := FindAvailableRegistryTestPort;
   SecondPort := FindAvailableRegistryTestPort;
   DataDirectory := FScratch + '/origin';
+  EnsureScratchDirectories(DataDirectory);
+  SetScratchDirectoryAccess(DataDirectory, True);
+  try
+    Rejected := RunLwpt(['registry', 'init', '--data-dir', DataDirectory]);
+    Expect<Integer>(Rejected.ExitCode).ToBe(1);
+    Expect<Boolean>(Pos('registry_directory_permissions:', Rejected.Stderr) > 0)
+      .ToBe(True);
+  finally
+    SetScratchDirectoryAccess(DataDirectory, False);
+  end;
+  { Removing an empty directory also checks that no files were written. }
+  Expect<Boolean>(RemoveDir(DataDirectory)).ToBe(True);
+  EnsureScratchDirectories(DataDirectory);
   First := RunLwpt(['registry', 'init', '--data-dir', DataDirectory,
     '--base-url', 'https://localhost:' + IntToStr(FirstPort), '--identity',
     'https://identity.example', '--port', IntToStr(FirstPort), '--tls-pkcs12',
@@ -586,6 +599,9 @@ begin
     TLSEnvironment);
   DumpRunFailure('registry init', First, 0);
   Expect<Integer>(First.ExitCode).ToBe(0);
+  Verified := RunLwpt(['registry', 'verify', '--data-dir', DataDirectory]);
+  Expect<Integer>(Verified.ExitCode).ToBe(0);
+  Expect<Boolean>(Pos('sequence = 1', Verified.Stdout) > 0).ToBe(True);
   Reconfigured := RunLwpt(['registry', 'init', '--data-dir', DataDirectory,
     '--base-url', 'https://localhost:' + IntToStr(SecondPort), '--port',
     IntToStr(SecondPort), '--tls-pkcs12',

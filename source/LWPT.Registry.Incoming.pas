@@ -20,7 +20,8 @@ uses
 
   LWPT.Core,
   LWPT.ProducerLease,
-  LWPT.Registry.Store;
+  LWPT.Registry.Store,
+  LWPT.Registry.Writes;
 
 const
   { Equal to the mirror and installer archive limits. }
@@ -51,9 +52,9 @@ type
   TLWPTRegistryUpload = class
   private
     FIncoming: TLWPTRegistryIncoming;
-    FID, FPartPath: string;
+    FID: string;
     FLease: TLWPTProducerLease;
-    FStream: TStream;
+    FStream: TLWPTRegistryStage;
     FDeclared, FReceived: Int64;
     FContext: TSHA256Context;
     FFinished: Boolean;
@@ -184,10 +185,8 @@ begin
     + PathDelim + 'sha256';
   if IsDirSymlinkOrJunction(FIncomingRoot)
     or IsDirSymlinkOrJunction(FCompletedRoot) then
-    raise ELWPTRegistryError.CreateStable('registry_path_link',
-      'registry paths cannot contain symbolic links or reparse points');
-  FCoordinator := TLWPTProducerLeaseCoordinator.Create(
-    IncludeTrailingPathDelimiter(FRoot) + 'locks');
+    RefuseRegistryLink;
+  FCoordinator := RegistryLeaseCoordinator(FRoot);
 end;
 
 destructor TLWPTRegistryIncoming.Destroy;
@@ -261,7 +260,7 @@ begin
         {$IFDEF REGISTRY_TESTING}
         RunHook('reclaim');
         {$ENDIF}
-        if FileExists(PartPath) then SysUtils.DeleteFile(PartPath);
+        if FileExists(PartPath) then RegistryRemoveFile(FRoot, PartPath);
       finally
         Guard.Free;
       end;
@@ -381,11 +380,7 @@ begin
   if (ALength < 0) or (ALength > RegistryMaximumArchiveBytes) then
     raise ELWPTRegistryError.CreateStable('payload_too_large',
       'declared upload length exceeds the archive limit');
-  ForceDirectories(FCompletedRoot);
-  if IsDirSymlinkOrJunction(FIncomingRoot)
-    or IsDirSymlinkOrJunction(FCompletedRoot) then
-    raise ELWPTRegistryError.CreateStable('registry_path_link',
-      'registry paths cannot contain symbolic links or reparse points');
+  EnsureRegistryDirectory(FRoot, FCompletedRoot);
   try
     Result := TryAdmit(ALength, False);
   except
@@ -407,7 +402,7 @@ var
   Guard: TObject;
   Lease: TLWPTProducerLease;
   UploadID, PartPath: string;
-  Stream: TFileStream;
+  Stream: TLWPTRegistryStage;
 begin
   {$IFDEF REGISTRY_TESTING}
   if AFinal then RunHook('admission-final');
@@ -438,13 +433,13 @@ begin
         raise ELWPTRegistryIncomingFull.CreateStable('storage_budget_exceeded',
           'unreferenced uploads would exceed their budget');
       end;
-      Stream := TFileStream.Create(PartPath, fmCreate);
+      Stream := TLWPTRegistryStage.Open(FRoot, PartPath);
       try
         Stream.Size := ALength;
         Stream.Position := 0;
       except
+        Stream.Discard;
         FreeAndNil(Stream);
-        SysUtils.DeleteFile(PartPath);
         raise;
       end;
     finally
@@ -462,7 +457,6 @@ begin
   Result := TLWPTRegistryUpload.Create;
   Result.FIncoming := Self;
   Result.FID := UploadID;
-  Result.FPartPath := PartPath;
   Result.FLease := Lease;
   Result.FStream := Stream;
   Result.FDeclared := ALength;
@@ -521,7 +515,7 @@ begin
       {$IFDEF REGISTRY_TESTING}
       RunHook('expire');
       {$ENDIF}
-      SysUtils.DeleteFile(IncludeTrailingPathDelimiter(FCompletedRoot) + Name);
+      RegistryRemoveFile(FRoot, IncludeTrailingPathDelimiter(FCompletedRoot) + Name);
     end;
     Result := True;
   finally
@@ -544,19 +538,13 @@ begin
     {$ENDIF}
     if FileExists(Destination) then
     begin
-      if FileExists(Source) then SysUtils.DeleteFile(Source);
+      if FileExists(Source) then RegistryRemoveFile(FRoot, Source);
       Exit;
     end;
     if not FileExists(Source) then
       raise ELWPTRegistryError.CreateStable('failed_dependency',
         'referenced archive object is not present');
-    ForceDirectories(FObjectsRoot);
-    if IsDirSymlinkOrJunction(FObjectsRoot) then
-      raise ELWPTRegistryError.CreateStable('registry_path_link',
-        'registry paths cannot contain symbolic links or reparse points');
-    if not AtomicReplaceFile(Source, Destination) then
-      raise ELWPTRegistryError.CreateStable('state_write_failed',
-        'could not move an upload into the object store');
+    RegistryMoveFile(FRoot, Source, Destination);
   finally
     Guard.Free;
   end;
@@ -590,9 +578,11 @@ begin
     on E: ELWPTRegistryBusy do Exit(False);
   end;
   try
-    SysUtils.DeleteFile(FPartPath);
-    Result := True;
+    { Keep the reservation tied to the file we opened. On Windows it is
+      gone only once the handle closes, before the next budget scan. }
+    Result := FStream.Discard;
   finally
+    CloseStream;
     Guard.Free;
   end;
 end;
@@ -621,7 +611,6 @@ begin
   if FFinished then
     raise ELWPTRegistryError.CreateStable('invalid_request',
       'upload is already finished');
-  CloseStream;
   if FReceived <> FDeclared then
   begin
     Abandon;
@@ -645,6 +634,7 @@ begin
     begin
       { The reservation stays charged. Releasing the upload lease makes it
         reclaimable by the next admission or publication-lease holder. }
+      CloseStream;
       FFinished := True;
       ReleaseLease(False);
       raise;
@@ -656,17 +646,16 @@ begin
     {$ENDIF}
     if FileExists(Completed) or FileExists(ObjectFile) then
     begin
-      SysUtils.DeleteFile(FPartPath);
+      FStream.Discard;
       Result := ruoExisting;
     end
     else
     begin
-      if not AtomicReplaceFile(FPartPath, Completed) then
-        raise ELWPTRegistryError.CreateStable('state_write_failed',
-          'could not complete the upload');
-      FileSetDate(Completed, DateTimeToFileDate(Now));
+      FStream.StampCompletion;
+      FStream.Commit(Completed, False);
       Result := ruoCreated;
     end;
+    CloseStream;
   finally
     Guard.Free;
   end;
@@ -680,10 +669,15 @@ begin
   {$IFDEF MSWINDOWS}
   SHA256Discard(FContext);
   {$ENDIF}
-  CloseStream;
   FFinished := True;
-  Result := DeletePart;
-  ReleaseLease(Result);
+  Result := False;
+  try
+    Result := DeletePart;
+  finally
+    { A busy guard leaves a charge for the next admission to reclaim. }
+    CloseStream;
+    ReleaseLease(Result);
+  end;
 end;
 
 destructor TLWPTRegistryUpload.Destroy;

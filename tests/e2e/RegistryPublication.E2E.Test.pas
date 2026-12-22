@@ -26,6 +26,7 @@ uses
   Tests.RegistryHTTP,
   Tests.RegistryOrigin,
   Tests.RegistryProcess,
+  Tests.RegistryPublish,
   Tests.RegistryServer,
   Tests.Scratch;
 
@@ -90,6 +91,7 @@ type
     procedure TestKilledPublicationKeepsTheOldHead;
     procedure TestKilledUploadIsReclaimedOnlyAfterItsLeaseIsFree;
     procedure TestTLSListenerReadsRequestBodies;
+    procedure TestUploadDirectoryRefusal;
     procedure TestExpiredUploadsAreReclaimedWhileServingAndAtRestart;
     procedure TestStartRelocatesFromAHeldPort;
   end;
@@ -771,6 +773,94 @@ begin
   end;
 end;
 
+procedure TRegistryPublicationE2E.TestUploadDirectoryRefusal;
+var
+  Token: string;
+  Archive: TBytes;
+
+  procedure CheckRefusal(const AResponse: TRawHTTPResponse;
+    const AStatus: Integer; const ACode, ACause: string);
+  var
+    Body, RequestID, Diagnostic, Path, Audit: string;
+    Files: TStringList;
+    Matches: Integer;
+  begin
+    Expect<Integer>(AResponse.Status).ToBe(AStatus);
+    Body := RawHTTPBodyText(AResponse);
+    Expect<string>(QuotedValue(Body, 'code')).ToBe(ACode);
+    if AStatus = 503 then
+    begin
+      Expect<string>(RawHTTPHeader(AResponse, 'Retry-After')).ToBe('1');
+      Expect<Boolean>(Pos('retryable = true', Body) > 0).ToBe(True);
+    end
+    else
+    begin
+      Expect<string>(RawHTTPHeader(AResponse, 'Retry-After')).ToBe('');
+      Expect<Boolean>(Pos('retryable = false', Body) > 0).ToBe(True);
+    end;
+    Expect<Boolean>(Pos(ACause, Body) = 0).ToBe(True);
+    RequestID := QuotedValue(Body, 'request_id');
+    Expect<Boolean>(RequestID <> '').ToBe(True);
+    Diagnostic := DrainAvailableStream(FServe.Stderr, 65536);
+    Expect<Boolean>(Pos('registry request ' + RequestID
+      + ' upload admission failed: ' + ACause, Diagnostic) > 0).ToBe(True);
+    Expect<Boolean>(Pos(FData, Diagnostic) = 0).ToBe(True);
+    Expect<Boolean>(Pos(TokenSecret(Token), Diagnostic) = 0).ToBe(True);
+    Files := TStringList.Create;
+    try
+      Matches := 0;
+      CollectFiles(FData + '/audit', Files);
+      for Path in Files do
+      begin
+        if Pos('.staging', Path) > 0 then Continue;
+        Audit := ReadBinaryFile(Path);
+        if QuotedValue(Audit, 'request_id') <> RequestID then Continue;
+        Inc(Matches);
+        Expect<string>(QuotedValue(Audit, 'action')).ToBe('upload');
+        Expect<string>(QuotedValue(Audit, 'code')).ToBe(ACode);
+        Expect<Boolean>(Pos('status = ' + IntToStr(AStatus) + #10, Audit) > 0).ToBe(True);
+      end;
+      Expect<Integer>(Matches).ToBe(1);
+    finally
+      Files.Free;
+    end;
+    Expect<Integer>(PartFiles).ToBe(0);
+  end;
+
+  procedure RefusedAt(const ADirectory: string);
+  begin
+    EnsureScratchDirectories(ADirectory);
+    SetScratchDirectoryAccess(ADirectory, True);
+    try
+      CheckRefusal(Upload(Archive, Token), 503, 'temporary_failure',
+        'registry_directory_permissions');
+    finally
+      SetScratchDirectoryAccess(ADirectory, False);
+    end;
+  end;
+
+begin
+  InitOrigin;
+  Token := IssueToken(['--packages', '*']);
+  StartServe(LwptBinaryPath, []);
+  Archive := RawHTTPBytes('retry after fixing directory permissions');
+  RefusedAt(FData + '/incoming/sha256');
+  RefusedAt(FData + '/locks');
+  {$IFDEF UNIX}
+  { A rejected file type is permanent, unlike a permission failure. }
+  Expect<Boolean>(RemoveDir(FData + '/incoming/sha256')).ToBe(True);
+  if FpSymlink(PChar(FScratch), PChar(FData + '/incoming/sha256')) <> 0 then
+    RaiseLastOSError;
+  try
+    CheckRefusal(Upload(Archive, Token), 500, 'state_corrupt', 'registry_path_link');
+  finally
+    SysUtils.DeleteFile(FData + '/incoming/sha256');
+  end;
+  {$ENDIF}
+  { The refused requests must not exhaust the two body slots. }
+  Expect<Integer>(Upload(Archive, Token).Status).ToBe(201);
+end;
+
 procedure TRegistryPublicationE2E.TestExpiredUploadsAreReclaimedWhileServingAndAtRestart;
 const
   BUDGET = Int64(1024) * 1024 * 1024;
@@ -859,6 +949,8 @@ begin
   Test('a killed upload is reclaimed only after its lease is free',
     TestKilledUploadIsReclaimedOnlyAfterItsLeaseIsFree);
   Test('the TLS listener reads request bodies', TestTLSListenerReadsRequestBodies);
+  Test('an upload directory refusal gives the correct retry policy and one audit record',
+    TestUploadDirectoryRefusal);
   Test('expired uploads are reclaimed while serving and at restart',
     TestExpiredUploadsAreReclaimedWhileServingAndAtRestart);
   Test('a start whose port another listener holds relocates to its own',

@@ -32,4 +32,5 @@
   BackupSemantics = $02000000;
   OpenReparsePoint = $00200000;
   ReadAttributes = $00000080;
+  DeleteAccess = $00010000;
   {$ENDIF}

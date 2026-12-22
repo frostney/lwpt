@@ -232,8 +232,9 @@ native program before the job puts the compiler on the path. To update the pins,
 use the bottle digests in the [pinned Homebrew formula](https://github.com/Homebrew/homebrew-core/blob/94c30bd1ad2d70aee21702e42d84ec7519a277c8/Formula/f/fpc.rb)
 as a guide and run both macOS jobs with the new digests.
 
-The Intel macOS test job has a 35-minute limit while [#498](https://github.com/frostney/lwpt/issues/498)
-investigates slow runs. Other target jobs retain 20 minutes. Every target runs the same ordinary and end-to-end groups.
+The [Intel macOS test budget](#intel-macos-test-budget) is 40 minutes.
+Other target jobs retain 20 minutes. Every target runs the same ordinary
+and end-to-end groups.
 
 Each runner installs FPC natively (the pinned macOS bottle, `apt`, or the pinned official Windows distribution through `.github/ci/install-windows-fpc.sh <target>`), then the `aarch64-darwin` leg runs a cold `bootstrap.sh` build with native FPC and the `x86_64-win64` leg runs a one-off `bootstrap.bat` cold-build smoke through both the direct-`fpc` fallback and the InstantFPC path, rebuilds LWPT twice with the InstantFPC-bootstrapped `build\lwpt.exe` (each rebuild replaces the running image), and deletes `build/` again so the rest of the stage still validates the downloaded cross-built artefact. The Windows installer verifies the download's SHA-256 and retries only the download. Tests themselves are never retried. After setup, every runner downloads the cross-built `lwpt` binary and runs the full pipeline:
 
@@ -317,6 +318,46 @@ diagnostic slice it is skipped, and its check is named
 `diagnose / delivery-admission`, which the ruleset does not accept.
 
 Cache economics: the toolchain cache key (`lwpt-fpc-cross-<fpc>-macos-arm64-<sdk>-<recipe>`) has no branch component, and GitHub Actions lets PR runs restore caches created on the base branch — so PR runs hit the toolchain that `ci.yml` pushes to `main` keep warm, and the `toolchain` job is a seconds-long cache lookup. On eviction, the PR run rebuilds the toolchain (~30 min) into its own cache scope (not shared across PRs); a weekly `schedule` cron on `toolchain.yml` re-warms the default-branch copy so that window is bounded even when `main` is quiet.
+
+#### Intel macOS test budget
+
+The Intel job allows for a slow runner. In [#498](https://github.com/frostney/lwpt/issues/498),
+standalone FPC was already slow before the tests started. The
+[timed-out job](https://github.com/frostney/lwpt/actions/runs/49620653628/job/152816333507)
+spent 80 seconds outside the ordinary step, from GitHub's job and step
+timestamps. Its 101 completed programs took a median 3.40 times as long
+as the same programs in a [full run](https://github.com/frostney/lwpt/actions/runs/49620653628/job/152832646824)
+on the same revision and runner image.
+
+For 150 programs (118 ordinary, 32 E2E), two complete
+four-worker Intel jobs took
+[375 + 218 seconds](https://github.com/frostney/lwpt/actions/runs/50687558634/job/156407756785)
+and [448 + 212 seconds](https://github.com/frostney/lwpt/actions/runs/50700351561/job/156448066914)
+in those groups. Use the longer pair to size the limit. A sustained slowdown
+of the same magnitude would take about `80 + 3.40 × (448 + 212) = 2,324`
+seconds. Round up to the next five minutes for a **40-minute** ceiling.
+This is a planning estimate. Keep four workers, the selectors, individual
+deadlines and a single attempt. Revisit the estimate when the suite grows.
+
+To compare two full Intel jobs on one commit, check the runner image,
+the load averages around each group, the FPC smoke time, the pretest
+build and the effective worker count. Match [program timings](../user/build-system.md#time-test-programs)
+by path within each group. A rise in `worker_ms` or `unit_wait_ms` with
+steady compiler time points to queued work. A slower smoke and longer
+`compiler_ms` across many paths suggest looking beyond the scheduler.
+The job flushes one line per completed program, so a timeout leaves a
+partial comparison. Treat unfinished programs as missing.
+
+After the E2E step publishes its report, `TIMING live` lines separate the
+hosted package installs, release lookup and installation, and the TLS
+trust case from local test work. They measure whole operations including
+local processing. They overlap the executable times. A sample can include
+a local repair or an unsuccessful attempt that the test later skips.
+Check the test log for the outcome. The summary reports `unavailable`
+when it finds no sample or the logs live in a custom session directory.
+It reads only the current session under `.lwpt/sessions`. If a passing
+group leaves no report or supplies an invalid log reference, the summary
+fails the step. A failing group keeps its original exit code.
 
 #### Why the full matrix on every PR?
 

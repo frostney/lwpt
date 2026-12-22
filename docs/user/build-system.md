@@ -205,6 +205,31 @@ A test can open a source file, fixture or manual at runtime. Inspect
 the report to investigate a change and keep the full verification run.
 See [ADR-0061](../adr/0061-affected-targets.md) for fields and limits.
 
+## Time test programs
+
+Set `LWPT_TIMING_TESTS=1` to print a `TIMING test` line when each started
+program finishes. For example, run `LWPT_TIMING_TESTS=1 lwpt test --jobs=4`.
+Each line gives milliseconds and the program path.
+
+| Field | Interval |
+| --- | --- |
+| `worker_ms` | Acquiring worker capacity, including any reacquisition |
+| `unit_wait_ms` | Waiting for a turn in the shared unit group |
+| `compiler_ms` | Running the compiler, including a retry. Zero on a complete cache hit |
+| `execute_ms` | Running the test executable, including children it waits for |
+| `elapsed_ms` | From the worker claiming the program to reporting its result |
+
+The remaining time includes setup, cache lookup, waiting for another process
+to build the same program, artifact handling and reporting delay. Queue time
+before a worker claims a program falls outside these intervals. Programs can
+run together, so their durations overlap. Use the group's elapsed time to
+compare wall clocks.
+
+With timing enabled, a worker that fails to stop a child reports its error
+and final timing together when the child process runner returns. A job
+timeout can leave that program without a final line. Inventory and test
+report formats stay the same.
+
 ## Save test results
 
 Run `lwpt test --report build/results.json --bail=0` to record the complete
@@ -605,12 +630,18 @@ do not name. That includes the script of a profile whose `command` is
 Successful, current builds publish an immutable artifact object and result
 manifest only after public-output publication succeeds. Failed, cancelled,
 stale, or postbuild-failed candidates never enter the reusable store. Corrupt
-references, manifests, and artifact objects become deterministic misses rather
-than hits. Concurrent missing fingerprints share one local producer lease;
-waiters name the fingerprint they are waiting for, recheck the verified result,
-and may abandon independently. A crashed producer releases its OS-held guard
-for safe takeover, while heartbeat age alone cannot displace a live long-running
-compile. The default root is the platform cache location documented in
+references, manifests, and artifact objects count as cache misses.
+
+When concurrent commands miss the same result, one process holds the local
+producer lease. Both `lwpt build` and `lwpt test` check the cache again when
+they acquire the lease, even on the first attempt. Another process may have
+published the result since the initial miss. A waiting command rechecks the
+result and can stop waiting independently. The wait message names the build
+entry or test program. It includes the fingerprint for `lwpt test` and for
+`lwpt build --verbose`. A crashed producer releases its OS-held guard for
+safe takeover. Heartbeat age alone cannot displace a live long-running compile.
+
+The default root is the platform cache location documented in
 [ADR-0036](../adr/0036-per-user-dependency-archive-cas.md), and
 `LWPT_CACHE_DIR` relocates the shared root for both dependency and build
 namespaces. LWPT uses a root only when no other user can change it. On Unix
