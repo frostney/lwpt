@@ -1325,6 +1325,14 @@ var
   Archive: TBytes;
   RootKey, RotationPath, Rotation, PointerBefore: string;
   Response: TRawHTTPResponse;
+
+  procedure WriteRotation(const APath: string);
+  begin
+    { The signed document must keep its LF bytes even on Windows. }
+    AtomicWriteBytes(APath, FScratch + '/tmp', Bytes(Rotation));
+    Expect<string>(ReadBinaryFile(APath)).ToBe(Rotation);
+  end;
+
 begin
   StartOrigin('', '', RegistryTimestampNow);
   Archive := Bytes('rotation history');
@@ -1337,7 +1345,7 @@ begin
   Rotation := ReadBinaryFile(RotationPath);
   { A future rotation whose sequence differs from its name cannot be
     reconciled as an interrupted commit. }
-  WriteTextFile(FRoot + '/rotations/3.toml', Rotation);
+  WriteRotation(FRoot + '/rotations/3.toml');
   Response := Publish('rotation-lib', '1.0.0', Archive);
   ExpectPermanentFailure(Response, 500, 'state_corrupt', 1);
   Expect<string>(ReadBinaryFile(FRoot + '/state/current.toml')).ToBe(PointerBefore);
@@ -1347,7 +1355,7 @@ begin
   Response := Publish('rotation-lib', '1.0.0', Archive);
   ExpectPermanentFailure(Response, 500, 'state_corrupt', 2);
   Expect<string>(ReadBinaryFile(FRoot + '/state/current.toml')).ToBe(PointerBefore);
-  WriteTextFile(RotationPath, Rotation);
+  WriteRotation(RotationPath);
   Expect<Integer>(Publish('rotation-lib', '1.0.0', Archive).Status).ToBe(201);
   Expect<Int64>(Sequence).ToBe(3);
 end;
