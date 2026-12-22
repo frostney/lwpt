@@ -437,6 +437,14 @@ begin
     Expect<Boolean>(FTrial.Admit(Inputs, Trial.Log + LineEnding
       + 'Compiling src/Unknown.pas' + LineEnding, Trial.Units, 0)).ToBe(False);
     CheckCold(Compile('extra-read'));
+    { An unknown include counts in the FPC 3.2 and the 3.3.1 wording,
+      whichever compiler wrote the rest of the log. }
+    Expect<Boolean>(FTrial.Admit(Inputs, Trial.Log + LineEnding
+      + 'check.pas(1,20)  Start reading includefile src/unknown.inc' + LineEnding,
+      Trial.Units, 0)).ToBe(False);
+    Expect<Boolean>(FTrial.Admit(Inputs, Trial.Log + LineEnding
+      + 'check.pas(1,20) Start reading include file src/unknown.inc' + LineEnding,
+      Trial.Units, 0)).ToBe(False);
     Expect<Boolean>(FTrial.Admit(Inputs, Trial.Log + LineEnding
       + 'Reading options from file absent.cfg', Trial.Units, 0)).ToBe(False);
     CheckCold(Compile('missing-config'));
