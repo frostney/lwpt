@@ -45,10 +45,55 @@ type
     procedure TestReleasedProducerHandsOffToWaiter;
     procedure TestCrashedProducerIsReclaimable;
     procedure TestStaleHeartbeatDoesNotDisplaceLiveOwner;
+    procedure TestRepairLeavesStateAnotherRepairIsRemoving;
+    procedure TestRepairReclaimsAbandonedRemovals;
+    procedure TestRepairSkipsKeyDetachedBeforeGuardOpen;
+    procedure TestProducerRecreatesKeyDetachedBeforeGuardOpen;
     {$IFDEF UNIX}
+    procedure TestRepairSkipsKeyReplacedAfterGuardOpen;
+    procedure TestProducerLocksReplacedGuard;
     procedure TestRootSwapIsRejected;
     {$ENDIF}
   end;
+
+var
+  { The guard path a hook acts on once, and where it moves that key. }
+  HookGuardPath, HookDetachTo: string;
+  HookFired: Boolean;
+
+function CacheKeyRoot(const ACacheRoot, AObjectKey: string): string;
+var
+  Digest: string;
+begin
+  Digest := SHA256Hex(BytesOf(AObjectKey));
+  Result := ProducerLeaseRoot(ACacheRoot) + '/sha256/' + Copy(Digest, 1, 2)
+    + '/' + Copy(Digest, 3, MaxInt);
+end;
+
+{ Another process detaches the key: it renames the whole key directory
+  away, as a concurrent repair or retirement does. }
+procedure DetachHookedKey;
+begin
+  HookFired := True;
+  if not RenameFile(ExtractFileDir(HookGuardPath), HookDetachTo) then
+    raise Exception.Create('failed to detach the hooked producer key');
+end;
+
+procedure DetachKeyBeforeOpen(const AGuardPath: string);
+begin
+  if HookFired or (AGuardPath <> HookGuardPath) then Exit;
+  DetachHookedKey;
+end;
+
+{ After the guard is open: detach the key and let a new producer recreate
+  it, so the open descriptor names a file that is no longer the key's guard. }
+procedure ReplaceKeyAfterOpen(const APath: string);
+begin
+  if HookFired or (APath <> HookGuardPath) then Exit;
+  DetachHookedKey;
+  WriteTextFile(HookGuardPath, '');
+  WriteTextFile(ExtractFileDir(HookGuardPath) + '/state', 'replacement');
+end;
 
 function WaitForMarker(const APath: string): Boolean;
 var
@@ -326,6 +371,161 @@ begin
   end;
 end;
 
+procedure TProducerLeaseContract.TestRepairLeavesStateAnotherRepairIsRemoving;
+var
+  Cache, Removing: string;
+  Live, Reclaimed: Integer;
+begin
+  { A repair renames an abandoned key aside and then removes it. Once its
+    guard is gone, a second repair must neither recreate a guard inside nor
+    remove the directory under the first. }
+  Cache := FScratch + '/cache';
+  Removing := CacheKeyRoot(Cache, TEST_KEY) + '.repair-' + StringOfChar('d', 64);
+  WriteTextFile(Removing + '/state', 'being removed');
+  Reclaimed := RepairProducerLeases(Cache, Live);
+  Expect<Integer>(Reclaimed).ToBe(0);
+  Expect<Boolean>(FileExists(Removing + '/state')).ToBe(True);
+  Expect<Boolean>(FileExists(Removing + '/owner.guard')).ToBe(False);
+end;
+
+procedure TProducerLeaseContract.TestRepairReclaimsAbandonedRemovals;
+var
+  Cache, Crashed, Emptied: string;
+  Live, Reclaimed: Integer;
+begin
+  { What a repair or retirement leaves when it stops part-way is reclaimed:
+    state still under an unlocked guard, or an emptied directory. }
+  Cache := FScratch + '/cache';
+  Crashed := CacheKeyRoot(Cache, TEST_KEY) + '.retire-' + StringOfChar('e', 64);
+  WriteTextFile(Crashed + '/owner.guard', '');
+  WriteTextFile(Crashed + '/tmp/partial', 'partial');
+  WriteTextFile(Crashed + '/state', 'abandoned');
+  Emptied := CacheKeyRoot(Cache, SECOND_KEY) + '.repair-' + StringOfChar('f', 64);
+  ForceDirectories(Emptied);
+  Reclaimed := RepairProducerLeases(Cache, Live);
+  Expect<Integer>(Reclaimed).ToBe(2);
+  Expect<Boolean>(DirectoryExists(Crashed)).ToBe(False);
+  Expect<Boolean>(DirectoryExists(Emptied)).ToBe(False);
+end;
+
+procedure TProducerLeaseContract.TestRepairSkipsKeyDetachedBeforeGuardOpen;
+var
+  Cache, KeyRoot: string;
+  Live, Reclaimed: Integer;
+begin
+  Cache := FScratch + '/cache';
+  KeyRoot := CacheKeyRoot(Cache, TEST_KEY);
+  WriteTextFile(KeyRoot + '/state', 'abandoned');
+  HookGuardPath := KeyRoot + '/owner.guard';
+  HookDetachTo := FScratch + '/detached';
+  HookFired := False;
+  ProducerGuardBeforeOpenTestHook := DetachKeyBeforeOpen;
+  try
+    Reclaimed := RepairProducerLeases(Cache, Live);
+  finally
+    ProducerGuardBeforeOpenTestHook := nil;
+  end;
+  Expect<Boolean>(HookFired).ToBe(True);
+  Expect<Integer>(Reclaimed).ToBe(0);
+  Expect<Integer>(Live).ToBe(0);
+  Expect<string>(Trim(ReadBinaryFile(HookDetachTo + '/state'))).ToBe('abandoned');
+end;
+
+procedure TProducerLeaseContract.TestProducerRecreatesKeyDetachedBeforeGuardOpen;
+var
+  Coordinator: TLWPTProducerLeaseCoordinator;
+  Lease: TLWPTProducerLease;
+  Snapshot: TLWPTProducerLeaseSnapshot;
+begin
+  ForceDirectories(ExtractFileDir(StatePath(TEST_KEY)));
+  HookGuardPath := ExtractFileDir(StatePath(TEST_KEY)) + '/owner.guard';
+  HookDetachTo := FScratch + '/detached';
+  HookFired := False;
+  Coordinator := TLWPTProducerLeaseCoordinator.Create(FLeaseRoot);
+  Lease := nil;
+  ProducerGuardBeforeOpenTestHook := DetachKeyBeforeOpen;
+  try
+    Lease := Coordinator.TryAcquire(TEST_KEY, 'producer after detach');
+    ProducerGuardBeforeOpenTestHook := nil;
+    Expect<Boolean>(HookFired).ToBe(True);
+    Expect<Boolean>(Assigned(Lease)).ToBe(True);
+    Expect<Boolean>(Coordinator.Snapshot(TEST_KEY, Snapshot)).ToBe(True);
+    Expect<string>(Snapshot.Description).ToBe('producer after detach');
+  finally
+    ProducerGuardBeforeOpenTestHook := nil;
+    Lease.Free;
+    Coordinator.Free;
+  end;
+end;
+
+{$IFDEF UNIX}
+procedure TProducerLeaseContract.TestRepairSkipsKeyReplacedAfterGuardOpen;
+var
+  Cache, KeyRoot: string;
+  Live, Reclaimed: Integer;
+begin
+  { The lock this repair takes is on the detached guard, not on the
+    replacement's: removing the replacement would break its producer's
+    exclusion. }
+  Cache := FScratch + '/cache';
+  KeyRoot := CacheKeyRoot(Cache, TEST_KEY);
+  WriteTextFile(KeyRoot + '/owner.guard', '');
+  WriteTextFile(KeyRoot + '/state', 'abandoned');
+  HookGuardPath := KeyRoot + '/owner.guard';
+  HookDetachTo := FScratch + '/detached';
+  HookFired := False;
+  ProtectedOpenBeforeProtectionTestHook := ReplaceKeyAfterOpen;
+  try
+    Reclaimed := RepairProducerLeases(Cache, Live);
+  finally
+    ProtectedOpenBeforeProtectionTestHook := nil;
+  end;
+  Expect<Boolean>(HookFired).ToBe(True);
+  Expect<Integer>(Reclaimed).ToBe(0);
+  Expect<string>(Trim(ReadBinaryFile(KeyRoot + '/state'))).ToBe('replacement');
+end;
+
+procedure TProducerLeaseContract.TestProducerLocksReplacedGuard;
+var
+  Abandoned, ReleasePath: string;
+  Child: TProcess;
+  Coordinator: TLWPTProducerLeaseCoordinator;
+  Lease: TLWPTProducerLease;
+begin
+  { A producer that opened a guard just before the key was detached must
+    end up holding the guard at the key's path; otherwise a second producer
+    acquires the same key. }
+  ForceDirectories(ExtractFileDir(StatePath(TEST_KEY)));
+  WriteTextFile(ExtractFileDir(StatePath(TEST_KEY)) + '/owner.guard', '');
+  HookGuardPath := ExtractFileDir(StatePath(TEST_KEY)) + '/owner.guard';
+  HookDetachTo := FScratch + '/detached';
+  HookFired := False;
+  Abandoned := FScratch + '/second-abandoned';
+  ReleasePath := FScratch + '/unused-release';
+  Coordinator := TLWPTProducerLeaseCoordinator.Create(FLeaseRoot);
+  Lease := nil;
+  ProtectedOpenBeforeProtectionTestHook := ReplaceKeyAfterOpen;
+  try
+    Lease := Coordinator.TryAcquire(TEST_KEY, 'producer across replacement');
+    ProtectedOpenBeforeProtectionTestHook := nil;
+    Expect<Boolean>(HookFired).ToBe(True);
+    Expect<Boolean>(Assigned(Lease)).ToBe(True);
+    Child := StartChild('abandon', TEST_KEY, Abandoned, ReleasePath);
+    try
+      Expect<Integer>(FinishChild(Child, CHILD_COMPLETION_TIMEOUT_MILLISECONDS,
+        'second producer')).ToBe(0);
+      Expect<Boolean>(WaitForFile(Abandoned)).ToBe(True);
+    finally
+      Child.Free;
+    end;
+  finally
+    ProtectedOpenBeforeProtectionTestHook := nil;
+    Lease.Free;
+    Coordinator.Free;
+  end;
+end;
+{$ENDIF}
+
 {$IFDEF UNIX}
 procedure TProducerLeaseContract.TestRootSwapIsRejected;
 var
@@ -372,7 +572,19 @@ begin
     TestCrashedProducerIsReclaimable);
   Test('stale heartbeat does not displace a live owner',
     TestStaleHeartbeatDoesNotDisplaceLiveOwner);
+  Test('repair leaves state another repair is removing',
+    TestRepairLeavesStateAnotherRepairIsRemoving);
+  Test('repair reclaims removals that stopped part-way',
+    TestRepairReclaimsAbandonedRemovals);
+  Test('repair skips a key detached before its guard opens',
+    TestRepairSkipsKeyDetachedBeforeGuardOpen);
+  Test('a producer recreates a key detached before its guard opens',
+    TestProducerRecreatesKeyDetachedBeforeGuardOpen);
   {$IFDEF UNIX}
+  Test('repair skips a key replaced after its guard opened',
+    TestRepairSkipsKeyReplacedAfterGuardOpen);
+  Test('a producer locks the guard that replaced the one it opened',
+    TestProducerLocksReplacedGuard);
   Test('a producer root swapped to a link is rejected',
     TestRootSwapIsRejected);
   {$ENDIF}

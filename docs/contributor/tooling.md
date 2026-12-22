@@ -245,7 +245,13 @@ using the directory rename itself as the final producer race check on Windows,
 verifies content-addressed bytes, rebuilds a corrupt LRU index from verified
 object manifests, removes malformed or incomplete transitive build references,
 and enforces the current budget, evicting down to the low-water mark when the
-cache is over it. Repair drops the usage ledger after reclaiming producer leases and
+cache is over it. Several repairs and producers may run at once on one
+machine: a lock counts only while the key still names the guard file it was
+taken on (Unix compares the open guard's device and inode with the path), a
+key that another process detached after it was listed is skipped, and a
+detached directory is emptied before its guard is deleted, so another repair
+never creates a guard inside a directory being removed and finishes or
+reclaims one whose removal stopped. Repair drops the usage ledger after reclaiming producer leases and
 lifecycle temporary files but before it repairs objects, references, or the
 index, and, when the cache then fits, writes a fresh one from its final
 measurement, so the next admission trusts a measured total. Its
