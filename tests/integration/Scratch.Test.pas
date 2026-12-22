@@ -29,6 +29,9 @@ type
     procedure TestRootsAreUniqueAcrossCalls;
     procedure TestReapingDeletesDeadAndLeavesLiveOwner;
     procedure TestRecursiveDeleteRemovesTreesPastMaxPath;
+    {$IFDEF UNIX}
+    procedure TestRecursiveDeleteRemovesBackslashNames;
+    {$ENDIF}
     procedure TestReadsShareAHandleHoldingDeleteAccess;
     procedure TestReadsRetryABrieflyExclusiveHandle;
     procedure TestReadsReachFilesPastMaxPath;
@@ -199,6 +202,24 @@ begin
   Expect<Boolean>(LongPathFileExists(FilePath)).ToBe(False);
   Expect<Boolean>(LongPathDirectoryExists(Root)).ToBe(False);
 end;
+
+{$IFDEF UNIX}
+procedure TScratch.TestRecursiveDeleteRemovesBackslashNames;
+var Outside, Root: string;
+begin
+  Outside := CreateScratchRoot('scratch-backslash-target');
+  Root := CreateScratchRoot('scratch-backslash');
+  WriteTextFile(Outside + '/keep.txt', 'keep');
+  PlantBackslashNames(Root);
+  Expect<Integer>(FpSymlink(PChar(Outside), PChar(Root + '/link\'))).ToBe(0);
+
+  RecursiveDelete(Root);
+
+  Expect<Boolean>(DirectoryExists(Root)).ToBe(False);
+  Expect<Boolean>(FileExists(Outside + '/keep.txt')).ToBe(True);
+  RecursiveDelete(Outside);
+end;
+{$ENDIF}
 
 {$IFDEF MSWINDOWS}
 { A root that is itself a junction past MAX_PATH is detached as a node; its
@@ -372,6 +393,10 @@ begin
   Test('roots are unique across calls', TestRootsAreUniqueAcrossCalls);
   Test('recursive delete removes a tree past MAX_PATH',
     TestRecursiveDeleteRemovesTreesPastMaxPath);
+  {$IFDEF UNIX}
+  Test('recursive delete removes names holding a backslash',
+    TestRecursiveDeleteRemovesBackslashNames);
+  {$ENDIF}
   Test('a read reaches a file past MAX_PATH', TestReadsReachFilesPastMaxPath);
   {$IFDEF MSWINDOWS}
   Test('a read shares the file with a handle holding delete access',

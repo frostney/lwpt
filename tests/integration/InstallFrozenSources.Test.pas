@@ -70,6 +70,9 @@ type
     procedure TestIncludedLocalEditFails;
     procedure TestMissingLocalSourceFails;
     procedure TestOfflineRefusesEditedWorkspace;
+    {$IFDEF UNIX}
+    procedure TestBackslashNamesSurvive;
+    {$ENDIF}
   end;
 
 procedure TInstallFrozenSources.WritePackage(const ADirectory, AName,
@@ -616,6 +619,58 @@ begin
   Expect<Boolean>(Pos('UTF-8', Run.Stderr) > 0).ToBe(True);
 end;
 
+{$IFDEF UNIX}
+{ A backslash is an ordinary character in a Unix name (#574). Install,
+  frozen verification, repair, a patch of another file and removal keep
+  it. }
+procedure TInstallFrozenSources.TestBackslashNamesSurvive;
+var
+  Edits, Installed, Root, Source: string;
+  Run: TLwptResult;
+begin
+  Root := FScratch + '/backslash/root';
+  Source := FScratch + '/backslash/odd';
+  WritePackage(Root, 'backslash', '[dependencies]'#10'odd = "local:../odd"'#10);
+  WritePackage(Source, 'odd', '');
+  PlantBackslashNames(Source + '/source');
+  InstallOrFail(Root, 'backslash');
+  Installed := Root + '/.lwpt/modules/odd';
+  Expect<string>(HashTree(Installed)).ToBe(HashTree(Source));
+  Expect<string>(ReadBinaryFile(Installed + '/source/a\/\/deep\.txt'))
+    .ToBe('a\/\/deep\.txt');
+  Expect<string>(ReadBinaryFile(Installed + '/source/b\f.txt'))
+    .ToBe('b\f.txt');
+  Run := RunFrozen(Root);
+  DumpRunFailure('backslash frozen', Run, 0);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+
+  Expect<Integer>(FpMkdir(Root + '/.lwpt/tmp/left', &700)).ToBe(0);
+  PlantBackslashNames(Root + '/.lwpt/tmp/left');
+  Run := RunLwpt(['repair'], Root);
+  DumpRunFailure('backslash repair', Run, 0);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  ExpectNoScratchLeft(Root);
+
+  Run := RunLwpt(['patch', 'odd'], Root);
+  DumpRunFailure('backslash patch', Run, 0);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  Edits := Root + '/.lwpt/edits/odd/files';
+  Expect<Boolean>(DirectoryExists(Edits + '/source/a\')).ToBe(True);
+  WriteTextFile(Edits + '/source/plain.txt', 'edited');
+  Run := RunLwpt(['patch', 'odd', '--commit'], Root);
+  DumpRunFailure('backslash patch commit', Run, 0);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  Expect<Boolean>(FileExists(Installed + '/source/plain.txt')).ToBe(True);
+  Expect<string>(ReadBinaryFile(Installed + '/source/a\/y.txt'))
+    .ToBe('a\/y.txt');
+
+  Run := RunLwpt(['remove', 'odd'], Root);
+  DumpRunFailure('backslash remove', Run, 0);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  Expect<Boolean>(DirectoryExists(Installed)).ToBe(False);
+end;
+{$ENDIF}
+
 procedure TInstallFrozenSources.SetupTests;
 begin
   Test('require the exact rules filename to prune empty directories', TestExactControlFile);
@@ -646,6 +701,10 @@ begin
     TestMissingLocalSourceFails);
   Test('offline refuses to restore from an edited workspace source',
     TestOfflineRefusesEditedWorkspace);
+  {$IFDEF UNIX}
+  Test('install, frozen, repair, patch and remove keep names holding a backslash',
+    TestBackslashNamesSurvive);
+  {$ENDIF}
 end;
 
 begin

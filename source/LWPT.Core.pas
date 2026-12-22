@@ -107,13 +107,13 @@ procedure CanonicalizePathGlobs(var AGlobs: TStringArray);
   `\\?\UNC\server\share\...`), which the W APIs accept up to 32,767
   characters; relative paths are first made absolute against the current
   directory, exactly as Win32 would resolve them. On Unix each delegates to
-  the SysUtils routine of the same name, unchanged. The atomic helpers below
+  the SysUtils routine of the same name, except where that routine would
+  split a name at a backslash. The atomic helpers below
   and the install transaction use only these for project-owned state. }
 type
   TLWPTDirectoryEntry = record
     Name: string;
-    { SysUtils fa* bits and size, exactly as SysUtils.FindFirst reports
-      them. }
+    { SysUtils fa* bits and size, as SysUtils.FindFirst reports them. }
     Attr: LongInt;
     Size: Int64;
   end;
@@ -132,7 +132,8 @@ type
 function  LongPathFileExists(const APath: string): Boolean;
 function  LongPathDirectoryExists(const APath: string): Boolean;
 function  LongPathCreateDir(const APath: string): Boolean;
-{ SysUtils.ForceDirectories, including its EInOutError for an empty path. }
+{ SysUtils.ForceDirectories, including its EInOutError for an empty path.
+  Only '/' separates directories on Unix. }
 function  LongPathForceDirectories(const APath: string): Boolean;
 function  LongPathDeleteFile(const APath: string): Boolean;
 function  LongPathRemoveDir(const APath: string): Boolean;
@@ -155,8 +156,15 @@ function  CompareModificationStamps(const A,
   B: TLWPTModificationStamp): Integer;
 { SysUtils.RenameFile: never replaces an existing destination on Windows. }
 function  LongPathRenameFile(const AOldPath, ANewPath: string): Boolean;
+{ APath ending in a separator, ready to take the name of an entry. A Unix
+  name may contain or end in a backslash, which the RTL's
+  IncludeTrailingPathDelimiter takes for a separator there too. }
+function  DirectoryPrefix(const APath: string): string;
 { The entries of ADirectory whose names match AMask, with the attributes
   SysUtils.FindFirst(<dir>/<mask>, AAttr) reports, minus '.' and '..'.
+  Names are the filesystem's own: FindFirst drops the part of a Unix name
+  before its last backslash. On Unix the mask matches byte by byte and in
+  exact case.
   An empty ADirectory means the current directory. Empty when the directory
   is missing or cannot be enumerated. The snapshot is taken before the
   caller acts, so deleting while iterating is safe. }
@@ -1174,8 +1182,8 @@ procedure CopyDirTree(const ASrc, ADst: string;
     S, D, Name, Relative: string;
     Copied: Boolean;
   begin
-    S := IncludeTrailingPathDelimiter(ASrcDir);
-    D := IncludeTrailingPathDelimiter(ADstDir);
+    S := DirectoryPrefix(ASrcDir);
+    D := DirectoryPrefix(ADstDir);
     LongPathForceDirectories(ADstDir);
     Entries := ListDirectoryEntries(ASrcDir, '*', faAnyFile or faSymLink);
     for i := 0 to High(Entries) do
@@ -1515,8 +1523,24 @@ begin
   Result := Force(ExcludeTrailingPathDelimiter(FullPath));
 end;
 {$ELSE}
+var
+  Directory: string;
+  Position: Integer;
 begin
-  Result := SysUtils.ForceDirectories(APath);
+  { SysUtils raises for an empty path. }
+  if APath = '' then Exit(SysUtils.ForceDirectories(APath));
+  Directory := APath;
+  while (Length(Directory) > 1) and (Directory[Length(Directory)] = '/') do
+    SetLength(Directory, Length(Directory) - 1);
+  if LongPathDirectoryExists(Directory) then Exit(True);
+  Position := Length(Directory);
+  while (Position > 0) and (Directory[Position] <> '/') do Dec(Position);
+  if (Position > 1)
+    and not LongPathForceDirectories(Copy(Directory, 1, Position - 1)) then
+    Exit(False);
+  { A concurrent creator winning the race still satisfies the
+    postcondition. }
+  Result := LongPathCreateDir(Directory) or LongPathDirectoryExists(Directory);
 end;
 {$ENDIF}
 
@@ -1629,30 +1653,111 @@ begin
   {$ENDIF}
 end;
 
+function DirectoryPrefix(const APath: string): string;
+begin
+  {$IFDEF MSWINDOWS}
+  Result := IncludeTrailingPathDelimiter(APath);
+  {$ELSE}
+  Result := APath;
+  if (Result = '') or (Result[Length(Result)] <> '/') then
+    Result := Result + '/';
+  {$ENDIF}
+end;
+
+{$IFDEF UNIX}
+{ The attributes and size FindFirst gives the entry AName at APath. False
+  when the entry is gone or has an attribute outside AAttr. }
+function DescribeEntry(const APath, AName: string; const AAttr: LongInt;
+  out AEntry: TLWPTDirectoryEntry): Boolean;
+var
+  Info, Target: BaseUnix.Stat;
+begin
+  AEntry := Default(TLWPTDirectoryEntry);
+  if (AAttr and faSymLink) <> 0 then
+    Result := FpLstat(APath, Info) = 0
+  else
+    Result := FpStat(APath, Info) = 0;
+  if not Result then Exit;
+  AEntry.Name := AName;
+  AEntry.Size := Info.st_size;
+  AEntry.Attr := faArchive;
+  if (Length(AName) >= 2) and (AName[1] = '.') and (AName[2] <> '.') then
+    AEntry.Attr := AEntry.Attr or faHidden;
+  if (Info.st_mode and S_IWUSR) = 0 then
+    AEntry.Attr := AEntry.Attr or faReadOnly;
+  if FpS_ISDIR(Info.st_mode) then
+    AEntry.Attr := AEntry.Attr or faDirectory
+  else if FpS_ISLNK(Info.st_mode) then
+  begin
+    AEntry.Attr := AEntry.Attr or faSymLink;
+    if (FpStat(APath, Target) = 0) and FpS_ISDIR(Target.st_mode) then
+      AEntry.Attr := AEntry.Attr or faDirectory;
+  end
+  else if not FpS_ISREG(Info.st_mode) then
+    AEntry.Attr := AEntry.Attr or faSysFile;
+  Result := (AEntry.Attr and not (AAttr or faArchive or faReadOnly)) = 0;
+end;
+
 function ListDirectoryEntries(const ADirectory, AMask: string;
   const AAttr: LongInt): TLWPTDirectoryEntries;
 var
   Count: Integer;
-  {$IFDEF MSWINDOWS}
-  Search: TUnicodeSearchRec;
-  Directory: UnicodeString;
-  {$ELSE}
-  Search: TSearchRec;
-  {$ENDIF}
+  Directory: pDir;
+  Entry: TLWPTDirectoryEntry;
+  Found: pDirent;
   Name, Root: string;
 begin
   Result := nil;
   Count := 0;
   Root := ADirectory;
   if Root = '' then Root := '.';
-  {$IFDEF MSWINDOWS}
+  Root := DirectoryPrefix(Root);
+  { As in FindFirst, a mask without a wildcard names one entry. }
+  if LastDelimiter('*?', AMask) = 0 then
+  begin
+    if (AMask <> '.') and (AMask <> '..')
+      and DescribeEntry(Root + AMask, AMask, AAttr, Entry) then
+    begin
+      SetLength(Result, 1);
+      Result[0] := Entry;
+    end;
+    Exit;
+  end;
+  Directory := FpOpenDir(PChar(Root));
+  if Directory = nil then Exit;
+  try
+    repeat
+      Found := FpReadDir(Directory^);
+      if Found = nil then Break;
+      Name := StrPas(PChar(@Found^.d_name[0]));
+      if (Name = '.') or (Name = '..') or not MatchSegment(AMask, Name)
+        or not DescribeEntry(Root + Name, Name, AAttr, Entry) then Continue;
+      if Count = Length(Result) then
+        SetLength(Result, Count * 2 + 16);
+      Result[Count] := Entry;
+      Inc(Count);
+    until False;
+  finally
+    FpCloseDir(Directory^);
+  end;
+  SetLength(Result, Count);
+end;
+{$ELSE}
+function ListDirectoryEntries(const ADirectory, AMask: string;
+  const AAttr: LongInt): TLWPTDirectoryEntries;
+var
+  Count: Integer;
+  Search: TUnicodeSearchRec;
+  Directory: UnicodeString;
+  Name, Root: string;
+begin
+  Result := nil;
+  Count := 0;
+  Root := ADirectory;
+  if Root = '' then Root := '.';
   Directory := WindowsExtendedPath(Root);
   if SysUtils.FindFirst(WindowsExtendedChild(Directory, UnicodeString(AMask)),
        AAttr, Search) <> 0 then Exit;
-  {$ELSE}
-  if SysUtils.FindFirst(IncludeTrailingPathDelimiter(Root) + AMask,
-       AAttr, Search) <> 0 then Exit;
-  {$ENDIF}
   try
     repeat
       Name := string(Search.Name);
@@ -1669,6 +1774,7 @@ begin
   end;
   SetLength(Result, Count);
 end;
+{$ENDIF}
 
 {$IFDEF MSWINDOWS}
 function WindowsPathExists(const APath: string): Boolean;
@@ -2061,7 +2167,7 @@ begin
     Exit;
   end;
   if not LongPathDirectoryExists(APath) then Exit;
-  Base := IncludeTrailingPathDelimiter(APath);
+  Base := DirectoryPrefix(APath);
   Entries := ListDirectoryEntries(APath, '*', faAnyFile or faSymLink);
   for i := 0 to High(Entries) do
   begin
@@ -3999,45 +4105,41 @@ end;
 {$ELSE}
 procedure CollectTreeEntriesRec(const ARootLabel, ARoot, ARel: string;
   AEntries: TStringList);
-var SR: TSearchRec; Path, RelPath: string; Kind: TTreeEntryKind;
+var
+  Entry: TLWPTDirectoryEntry;
+  Kind: TTreeEntryKind;
+  Path, RelPath: string;
 begin
-  Path := IncludeTrailingPathDelimiter(ARoot + ARel);
-  if SysUtils.FindFirst(Path + '*', faAnyFile or faSymLink, SR) = 0 then
-    try
-      repeat
-        if (SR.Name = '.') or (SR.Name = '..') then Continue;
-        RelPath := ARel + SR.Name;
-        { POSIX names are hashed as the bytes the filesystem reports. }
-        if not IsWellFormedTreePath(RelPath) then
-          RaiseMalformedTreePath(ARootLabel, EscapeTreePath(RelPath),
-            'UTF-8');
-        if (SR.Attr and faSymLink) <> 0 then
-        begin
-          if (SR.Attr and faDirectory) <> 0 then
-            Kind := tekDirectoryLink
-          else if FileExists(Path + SR.Name) then
-            Kind := tekFileLink
-          else if DirectoryExists(Path + SR.Name) then
-            Kind := tekDirectoryLink
-          else
-            Kind := tekDanglingLink;
-          AEntries.AddObject(RelPath, TObject(PtrInt(Ord(Kind))));
-        end
-        else if (SR.Attr and faDirectory) <> 0 then
-          CollectTreeEntriesRec(ARootLabel, ARoot, RelPath + PathDelim,
-            AEntries)
-        else
-          AEntries.AddObject(RelPath, TObject(PtrInt(Ord(tekFile))));
-      until SysUtils.FindNext(SR) <> 0;
-    finally
-      SysUtils.FindClose(SR);
-    end;
+  Path := DirectoryPrefix(ARoot + ARel);
+  for Entry in ListDirectoryEntries(Path, '*', faAnyFile or faSymLink) do
+  begin
+    RelPath := ARel + Entry.Name;
+    { POSIX names are hashed as the bytes the filesystem reports. }
+    if not IsWellFormedTreePath(RelPath) then
+      RaiseMalformedTreePath(ARootLabel, EscapeTreePath(RelPath), 'UTF-8');
+    if (Entry.Attr and faSymLink) <> 0 then
+    begin
+      if (Entry.Attr and faDirectory) <> 0 then
+        Kind := tekDirectoryLink
+      else if FileExists(Path + Entry.Name) then
+        Kind := tekFileLink
+      else if DirectoryExists(Path + Entry.Name) then
+        Kind := tekDirectoryLink
+      else
+        Kind := tekDanglingLink;
+      AEntries.AddObject(RelPath, TObject(PtrInt(Ord(Kind))));
+    end
+    else if (Entry.Attr and faDirectory) <> 0 then
+      CollectTreeEntriesRec(ARootLabel, ARoot, RelPath + PathDelim, AEntries)
+    else
+      AEntries.AddObject(RelPath, TObject(PtrInt(Ord(tekFile))));
+  end;
 end;
 
 function OpenTreeFile(const ADirectory, ARelPath: string): TStream;
 begin
-  Result := OpenProtectedFileStream(IncludeTrailingPathDelimiter(ADirectory)
-    + ARelPath, fmOpenRead or fmShareDenyNone);
+  Result := OpenProtectedFileStream(DirectoryPrefix(ADirectory) + ARelPath,
+    fmOpenRead or fmShareDenyNone);
 end;
 {$ENDIF}
 
@@ -4050,8 +4152,8 @@ begin
   CollectTreeEntriesRec(ADirectory, WindowsExtendedPath(ADirectory), '',
     AEntries);
   {$ELSE}
-  CollectTreeEntriesRec(ADirectory, IncludeTrailingPathDelimiter(ADirectory),
-    '', AEntries);
+  CollectTreeEntriesRec(ADirectory, DirectoryPrefix(ADirectory), '',
+    AEntries);
   {$ENDIF}
 end;
 

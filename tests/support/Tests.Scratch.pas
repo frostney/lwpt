@@ -50,6 +50,12 @@ procedure SetScratchDirectoryACL(const APath: string; const ADescriptor: Unicode
 {$ENDIF}
 function CreateScratchRoot(const ASuite: string): string;
 procedure MakeHardLink(const AExisting, ANew: string);
+{$IFDEF UNIX}
+{ Fills the existing directory ARoot with files and directories whose names
+  contain or end in a backslash, an ordinary character in a Unix name. Each
+  file holds its path below ARoot. }
+procedure PlantBackslashNames(const ARoot: string);
+{$ENDIF}
 procedure WriteTextFile(const APath, AContent: string);
 procedure RecursiveDelete(const APath: string);
 { Reads a whole file as raw bytes. It shares read, write, and delete
@@ -336,24 +342,6 @@ begin
   Result := TryParseOwner(OwnerPart, '', APID, ATimestamp);
 end;
 
-procedure RemoveLink(const APath: string; const AAttributes: LongInt);
-begin
-  {$IFDEF MSWINDOWS}
-  if (AAttributes and faDirectory) <> 0 then
-  begin
-    if not RemoveDir(APath) then
-      raise Exception.CreateFmt(
-        'RecursiveDelete: failed to remove dir link "%s": %s',
-        [APath, SysErrorMessage(GetLastOSError)]);
-  end
-  else
-  {$ENDIF}
-  if not SysUtils.DeleteFile(APath) then
-    raise Exception.CreateFmt(
-      'RecursiveDelete: failed to unlink "%s": %s',
-      [APath, SysErrorMessage(GetLastOSError)]);
-end;
-
 procedure ClaimAndDelete(const APath, ABase: string);
 var
   ClaimedPath: string;
@@ -520,6 +508,34 @@ begin
   until not PathExists(Result);
   CreatePrivateRoot(Result);
 end;
+
+{$IFDEF UNIX}
+procedure PlantBackslashNames(const ARoot: string);
+const
+  Directories: array[0..3] of string = ('\', 'a\', 'b\c', 'a\/\');
+  Files: array[0..5] of string = ('\/x.txt', 'a\/y.txt', 'b\c/z.txt',
+    'a\/\/deep\.txt', 'b\f.txt', 'c\');
+var
+  Descriptor: cint;
+  Name: string;
+begin
+  for Name in Directories do
+    if FpMkdir(ARoot + '/' + Name, PrivateDirectoryMode) <> 0 then
+      RaiseLastOSError;
+  for Name in Files do
+  begin
+    Descriptor := FpOpen(ARoot + '/' + Name, O_WRONLY or O_CREAT or O_EXCL,
+      &600);
+    if Descriptor < 0 then RaiseLastOSError;
+    try
+      if FpWrite(Descriptor, PChar(Name), Length(Name)) <> Length(Name) then
+        RaiseLastOSError;
+    finally
+      FpClose(Descriptor);
+    end;
+  end;
+end;
+{$ENDIF}
 
 procedure WriteTextFile(const APath, AContent: string);
 var
@@ -797,49 +813,69 @@ begin
   RecursiveDeleteExtended(Extended, ExcludeTrailingPathDelimiter(APath));
 end;
 {$ELSE}
-procedure RecursiveDelete(const APath: string);
+{ Removes the node at APath: a link is unlinked, never followed. Names come
+  straight from the directory and only '/' joins them, because the RTL's
+  FindFirst and path helpers split a Unix name at a backslash. }
+procedure DeleteNode(const APath: string);
 var
-  SR, RootSearch: TSearchRec;
-  Base: string;
+  Directory: pDir;
+  Entry: pDirent;
+  Info: BaseUnix.Stat;
+  Name: string;
+  Names: TStringList;
 begin
-  if APath = '' then Exit;
-  if SysUtils.FindFirst(ExcludeTrailingPathDelimiter(APath),
-    faAnyFile or faSymLink, RootSearch) <> 0 then Exit;
-  try
-    if (RootSearch.Attr and faSymLink) <> 0 then
-    begin
-      RemoveLink(APath, RootSearch.Attr);
-      Exit;
-    end;
-    if (RootSearch.Attr and faDirectory) = 0 then Exit;
-  finally
-    SysUtils.FindClose(RootSearch);
+  if FpLstat(APath, Info) <> 0 then
+  begin
+    { Its owner removed it after the listing. }
+    if FpGetErrNo = ESysENOENT then Exit;
+    raise Exception.CreateFmt('RecursiveDelete: failed to inspect "%s": %s',
+      [APath, SysErrorMessage(FpGetErrNo)]);
   end;
-  Base := IncludeTrailingPathDelimiter(APath);
-  { faSymLink in the mask makes FindFirst report links as links; a link is
-    removed as a node instead of recursed into. A Unix symlink (even one
-    whose Attr also carries faDirectory from the target) unlinks via
-    DeleteFile; RemoveDir on a symlink is ENOTDIR. }
-  if SysUtils.FindFirst(Base + '*', faAnyFile or faSymLink, SR) = 0 then
+  if not FpS_ISDIR(Info.st_mode) then
+  begin
+    if FpUnlink(APath) <> 0 then
+      raise Exception.CreateFmt('RecursiveDelete: failed to delete "%s": %s',
+        [APath, SysErrorMessage(FpGetErrNo)]);
+    Exit;
+  end;
+  Names := TStringList.Create;
+  try
+    { Snapshot the listing first; the deletions below never race it. }
+    Directory := FpOpenDir(PChar(APath));
+    if Directory = nil then
+      raise Exception.CreateFmt('RecursiveDelete: failed to list "%s": %s',
+        [APath, SysErrorMessage(FpGetErrNo)]);
     try
       repeat
-        if (SR.Name = '.') or (SR.Name = '..') then Continue;
-        if (SR.Attr and faSymLink) <> 0 then
-          RemoveLink(Base + SR.Name, SR.Attr)
-        else if (SR.Attr and faDirectory) <> 0 then
-          RecursiveDelete(Base + SR.Name)
-        else if not SysUtils.DeleteFile(Base + SR.Name) then
-          raise Exception.CreateFmt(
-            'RecursiveDelete: failed to delete "%s": %s',
-            [Base + SR.Name, SysErrorMessage(GetLastOSError)]);
-      until SysUtils.FindNext(SR) <> 0;
+        Entry := FpReadDir(Directory^);
+        if Entry = nil then Break;
+        Name := StrPas(PChar(@Entry^.d_name[0]));
+        if (Name <> '.') and (Name <> '..') then Names.Add(Name);
+      until False;
     finally
-      SysUtils.FindClose(SR);
+      FpCloseDir(Directory^);
     end;
-  if not RemoveDir(APath) then
+    for Name in Names do DeleteNode(APath + '/' + Name);
+  finally
+    Names.Free;
+  end;
+  if FpRmdir(APath) <> 0 then
     raise Exception.CreateFmt(
       'RecursiveDelete: failed to remove directory "%s": %s',
-      [APath, SysErrorMessage(GetLastOSError)]);
+      [APath, SysErrorMessage(FpGetErrNo)]);
+end;
+
+procedure RecursiveDelete(const APath: string);
+var
+  Info: BaseUnix.Stat;
+  Root: string;
+begin
+  Root := APath;
+  while (Length(Root) > 1) and (Root[Length(Root)] = '/') do
+    SetLength(Root, Length(Root) - 1);
+  if (Root = '') or (FpLstat(Root, Info) <> 0) then Exit;
+  { A root that is a plain file stays. }
+  if FpS_ISDIR(Info.st_mode) or FpS_ISLNK(Info.st_mode) then DeleteNode(Root);
 end;
 {$ENDIF}
 

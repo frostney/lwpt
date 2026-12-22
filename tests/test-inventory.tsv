@@ -48,9 +48,9 @@ program	*	source/LWPT.CompilerDriver.FPC.Test.pas	1	27
 program	windows/*	source/LWPT.CompilerDriver.FPC.Test.pas	1	26
 program	*	source/LWPT.CompilerDriver.Lakon.Test.pas	1	17
 program	*	source/LWPT.CompilerRegistry.Test.pas	1	12
-program	*	source/LWPT.Core.Test.pas	24	183
-program	linux/aarch64	source/LWPT.Core.Test.pas	24	186
-program	linux/x86_64	source/LWPT.Core.Test.pas	24	186
+program	*	source/LWPT.Core.Test.pas	24	185
+program	linux/aarch64	source/LWPT.Core.Test.pas	24	188
+program	linux/x86_64	source/LWPT.Core.Test.pas	24	188
 program	windows/*	source/LWPT.Core.Test.pas	24	194
 program	windows/x86_64	source/LWPT.Core.Test.pas	24	195
 program	*	source/LWPT.DependencyUpdate.Test.pas	4	17
@@ -165,6 +165,7 @@ program	*	tests/integration/InstallRegistry.Test.pas	1	54
 program	*	tests/integration/InstallRegistryLocked.Test.pas	1	34
 program	*	tests/integration/InstallGraphConflict.Test.pas	1	20
 program	*	tests/integration/InstallFrozenSources.Test.pas	1	16
+program	unix/*	tests/integration/InstallFrozenSources.Test.pas	1	17
 program	*	tests/integration/InstallLocalDiamond.Test.pas	2	10
 program	*	tests/integration/InstallNestedManifest.Test.pas	2	5
 program	*	tests/integration/InstallProducerLease.Test.pas	1	2
@@ -178,8 +179,7 @@ program	*	tests/integration/ProcessSupport.Test.pas	1	11
 program	*	tests/integration/Repair.Test.pas	1	20
 program	windows/*	tests/integration/Repair.Test.pas	1	19
 program	*	tests/integration/Run.Test.pas	1	9
-program	*	tests/integration/Scratch.Test.pas	1	6
-program	windows/*	tests/integration/Scratch.Test.pas	1	7
+program	*	tests/integration/Scratch.Test.pas	1	7
 program	*	tests/integration/StampVersion.Test.pas	1	7
 program	*	tests/integration/TCPRelay.Test.pas	1	9
 program	*	tests/integration/TestCache.Test.pas	1	26
