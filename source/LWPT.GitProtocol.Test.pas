@@ -669,17 +669,36 @@ end;
 
 procedure TReachabilityTests.TestProofSharesOneDeadline;
 var
+  i: Integer;
   Transport: TCannedTransport;
   Limits: TGitProofLimits;
   Message: string;
 begin
-  { Each request is well inside any per-request timeout, but together they
-    outlast the proof's single deadline; later requests get only what is
-    left of it. }
+  { Each request gets only what the earlier ones left of the deadline. It
+    is far enough away that a stalled machine does not reach it. Half the
+    delay leaves room for a coarse clock. }
   Transport := CannedHost;
-  Transport.DelayMilliseconds := 120;
+  Transport.DelayMilliseconds := 40;
   Limits := DefaultGitProofLimits;
-  Limits.TimeoutMilliseconds := 300;
+  Limits.TimeoutMilliseconds := 60000;
+  try
+    ProveCommitReachable(Transport, REPO_URL, StringOfChar('3', 40), nil,
+      Limits);
+    Expect<Integer>(Length(Transport.Budgets)).ToBe(3);
+    Expect<Boolean>(Transport.Budgets[0].TimeoutMilliseconds <= 60000)
+      .ToBe(True);
+    for i := 1 to 2 do
+      Expect<Boolean>(Transport.Budgets[i].TimeoutMilliseconds + 20
+        <= Transport.Budgets[i - 1].TimeoutMilliseconds).ToBe(True);
+  finally
+    Transport.Free;
+  end;
+
+  { An answer that arrives after the deadline fails the proof. A stall only
+    makes it later. }
+  Transport := CannedHost;
+  Transport.DelayMilliseconds := 100;
+  Limits.TimeoutMilliseconds := 50;
   Message := '';
   try
     try
@@ -688,12 +707,7 @@ begin
     except
       on E: EGitProofDeadlineExceeded do Message := E.Message;
     end;
-    Expect<Boolean>(Pos('300 ms deadline', Message) > 0).ToBe(True);
-    Expect<Boolean>(Length(Transport.Budgets) >= 2).ToBe(True);
-    Expect<Boolean>(Transport.Budgets[1].TimeoutMilliseconds
-      < Transport.Budgets[0].TimeoutMilliseconds).ToBe(True);
-    Expect<Boolean>(Transport.Budgets[0].TimeoutMilliseconds <= 300)
-      .ToBe(True);
+    Expect<Boolean>(Pos('50 ms deadline', Message) > 0).ToBe(True);
   finally
     Transport.Free;
   end;
