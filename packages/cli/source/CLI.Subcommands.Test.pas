@@ -174,6 +174,7 @@ function PrependArgument(const AFirst: string;
 var
   Index: Integer;
 begin
+  Result := nil;
   SetLength(Result, Length(ARest) + 1);
   Result[0] := AFirst;
   for Index := 0 to High(ARest) do

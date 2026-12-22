@@ -1,4 +1,5 @@
-{ CLIUnitClosure.Test — a host of the cli package links no Generics.* unit.
+{ CLIUnitClosure.Test — a host of the cli package links no Generics.* unit
+  and compiles without Free Pascal warnings.
 
   Every unit a program uses is linked into it and initialized at every
   start. Generics.Collections brings a closure of its own (with FPC 3.2.2
@@ -7,12 +8,13 @@
   that costs a host start-up time, peak memory and binary size even when
   the host never uses a generic collection (#419). This program compiles a
   probe host that uses every unit in packages/cli/source with the real
-  compiler and `-vu`, and fails when the compiler registers any Generics.*
-  unit for it.
+  compiler under `-vu` (failing when any Generics.* unit is registered) and
+  under `-vw`, along with every `packages/cli/source/*.Test.pas` program
+  under `-vw` (failing when any source warning is reported, #578).
 
-  A canary probe that uses Generics.Collections directly proves the
-  detection: if the compiler stops reporting units the way this program
-  reads them, the canary fails instead of the guard passing vacuously. }
+  Canary probes prove both detections: one uses Generics.Collections directly,
+  and one leaves a dynamic-array Result uninitialized before SetLength, so
+  either guard fails instead of passing vacuously if compiler output changes. }
 
 program CLIUnitClosure.Test;
 
@@ -31,6 +33,7 @@ uses
 
 const
   CLI_SOURCE = 'packages/cli/source';
+  TESTING_SOURCE = 'packages/testing/source';
   { How the compiler reports, under -vu, each unit a compilation uses. }
   REGISTERED_UNIT_MARKER = 'Registering new unit ';
   FORBIDDEN_UNIT_PREFIX = 'GENERICS.';
@@ -39,6 +42,10 @@ type
   TCLIUnitClosure = class(TTestSuite)
   private
     FScratch: string;
+    function CompileFileLog(const AName, ASourceFile, AVerbosityFlag: string;
+      const AExtraUnitPath: string = ''): string;
+    function CompileProbeLog(const AName, ASource,
+      AVerbosityFlag: string): string;
     function CompileProbe(const AName, AUsesList: string): TStringList;
   protected
     procedure BeforeAll; override;
@@ -47,6 +54,9 @@ type
     procedure SetupTests; override;
     procedure TestCanaryRegistersGenericsCollections;
     procedure TestCLIPackageRegistersNoGenericsUnit;
+    procedure TestCanaryReportsUninitializedManagedResult;
+    procedure TestCLIPackageCompilesWithoutWarnings;
+    procedure TestCLITestProgramsCompileWithoutWarnings;
   end;
 
 { The package's units, from the file names in its source directory, test
@@ -63,6 +73,23 @@ begin
       if not SameText(Copy(Search.Name, Length(Search.Name) - 8, 9),
         '.Test.pas') then
         Result.Add(ChangeFileExt(Search.Name, ''));
+    until FindNext(Search) <> 0;
+  finally
+    FindClose(Search);
+  end;
+end;
+
+{ Every *.Test.pas program in the cli package's source directory, sorted. }
+function CLITestPrograms: TStringList;
+var
+  Search: TSearchRec;
+begin
+  Result := TStringList.Create;
+  Result.Sorted := True;
+  if FindFirst(CLI_SOURCE + '/*.Test.pas', faAnyFile, Search) = 0 then
+  try
+    repeat
+      Result.Add(Search.Name);
     until FindNext(Search) <> 0;
   finally
     FindClose(Search);
@@ -93,6 +120,72 @@ begin
   end;
 end;
 
+{ Every file name in packages/cli/source, sorted, so warning checks over test
+  programs stay scoped to cli files rather than dependency units on -Fu. }
+function CLISourceFiles: TStringList;
+var
+  Search: TSearchRec;
+begin
+  Result := TStringList.Create;
+  Result.Sorted := True;
+  Result.CaseSensitive := False;
+  if FindFirst(CLI_SOURCE + '/*', faAnyFile, Search) = 0 then
+  try
+    repeat
+      if (Search.Attr and faDirectory) = 0 then
+        Result.Add(Search.Name);
+    until FindNext(Search) <> 0;
+  finally
+    FindClose(Search);
+  end;
+end;
+
+{ Whether a source warning line names a file in AAllowedFiles. When
+  AAllowedFiles is nil, every source warning line matches. }
+function WarningMatchesFiles(const ALine: string;
+  const AAllowedFiles: TStringList): Boolean;
+var
+  ParenAt: Integer;
+  FileName: string;
+begin
+  if not Assigned(AAllowedFiles) then
+    Exit(True);
+  ParenAt := Pos('(', ALine);
+  if ParenAt <= 1 then
+    Exit(False);
+  FileName := ExtractFileName(Copy(ALine, 1, ParenAt - 1));
+  Result := AAllowedFiles.IndexOf(FileName) >= 0;
+end;
+
+{ The compiler warning lines reported at source positions in ALog, optionally
+  filtered to files listed in AAllowedFiles. }
+function SourceWarnings(const ALog: string;
+  const AAllowedFiles: TStringList = nil): string;
+var
+  Lines: TStringList;
+  Index: Integer;
+  Line: string;
+begin
+  Result := '';
+  Lines := TStringList.Create;
+  try
+    Lines.Text := ALog;
+    for Index := 0 to Lines.Count - 1 do
+    begin
+      Line := Trim(Lines[Index]);
+      if (Pos(') Warning: ', Line) > 0) and
+         WarningMatchesFiles(Line, AAllowedFiles) then
+      begin
+        if Result <> '' then
+          Result := Result + #10;
+        Result := Result + Line;
+      end;
+    end;
+  finally
+    Lines.Free;
+  end;
+end;
+
 procedure TCLIUnitClosure.BeforeAll;
 begin
   FScratch := CreateScratchRoot('cli-unit-closure');
@@ -103,30 +196,60 @@ begin
   RecursiveDelete(FScratch);
 end;
 
-{ Compiles a program that uses AUsesList, without linking, and returns the
-  units the compiler registered for it. Fails the case when it does not
-  compile. }
-function TCLIUnitClosure.CompileProbe(const AName,
-  AUsesList: string): TStringList;
+{ Compiles ASourceFile uncached without linking, using AVerbosityFlag and
+  optional extra unit/include path, and returns the full compiler log.
+  Fails the case when it does not compile. }
+function TCLIUnitClosure.CompileFileLog(const AName, ASourceFile,
+  AVerbosityFlag, AExtraUnitPath: string): string;
 var
   Directory, CLISource, Log: string;
+  Args: array of string;
   ExitStatus: Integer;
 begin
   Directory := FScratch + '/' + AName;
   CLISource := ExpandFileName(CLI_SOURCE);
   ForceDirectories(Directory + '/units');
-  WriteTextFile(Directory + '/probe.pas',
+  if AExtraUnitPath <> '' then
+    Args := ['-B', '-Cn', AVerbosityFlag, '-Fu' + CLISource, '-Fi' + CLISource,
+      '-Fu' + AExtraUnitPath, '-Fi' + AExtraUnitPath,
+      '-FU' + Directory + '/units', ASourceFile]
+  else
+    Args := ['-B', '-Cn', AVerbosityFlag, '-Fu' + CLISource, '-Fi' + CLISource,
+      '-FU' + Directory + '/units', ASourceFile];
+  ExitStatus := RunChildCommand(Directory, TestCompilerExecutable, Args, Log);
+  if ExitStatus <> 0 then
+    Fail(Format('probe %s did not compile (exit %d):'#10'%s',
+      [AName, ExitStatus, CapturedOutputTail(Log)]));
+  Result := Log;
+end;
+
+{ Writes ASource to a probe program under FScratch/AName, compiles it
+  uncached with AVerbosityFlag, and returns the compiler log. }
+function TCLIUnitClosure.CompileProbeLog(const AName, ASource,
+  AVerbosityFlag: string): string;
+var
+  Directory: string;
+begin
+  Directory := FScratch + '/' + AName;
+  ForceDirectories(Directory);
+  WriteTextFile(Directory + '/probe.pas', ASource);
+  Result := CompileFileLog(AName, 'probe.pas', AVerbosityFlag);
+end;
+
+{ Compiles a program that uses AUsesList, without linking, and returns the
+  units the compiler registered for it. }
+function TCLIUnitClosure.CompileProbe(const AName,
+  AUsesList: string): TStringList;
+var
+  Log: string;
+begin
+  Log := CompileProbeLog(AName,
       'program Probe;'#10
     + '{$mode delphi}{$H+}'#10
     + 'uses ' + AUsesList + ';'#10
     + 'begin'#10
-    + 'end.'#10);
-  ExitStatus := RunChildCommand(Directory, TestCompilerExecutable,
-    ['-B', '-Cn', '-vu', '-Fu' + CLISource, '-FU' + Directory + '/units',
-     'probe.pas'], Log);
-  if ExitStatus <> 0 then
-    Fail(Format('probe %s did not compile (exit %d):'#10'%s',
-      [AName, ExitStatus, CapturedOutputTail(Log)]));
+    + 'end.'#10,
+    '-vu');
   Result := RegisteredUnits(Log);
 end;
 
@@ -174,17 +297,98 @@ begin
   end;
 end;
 
+procedure TCLIUnitClosure.TestCanaryReportsUninitializedManagedResult;
+var
+  Log, Warnings: string;
+begin
+  Log := CompileProbeLog('warning-canary',
+      'program Probe;'#10
+    + '{$mode delphi}{$H+}'#10
+    + 'type TStrings = array of string;'#10
+    + 'function MakeOne: TStrings;'#10
+    + 'begin'#10
+    + '  SetLength(Result, 1);'#10
+    + '  Result[0] := ''ok'';'#10
+    + 'end;'#10
+    + 'begin'#10
+    + '  if Length(MakeOne) = 0 then ;'#10
+    + 'end.'#10,
+    '-vw');
+  Warnings := SourceWarnings(Log);
+  Expect<Boolean>(Pos('does not seem to be initialized', Warnings) > 0).ToBe(True);
+end;
+
+procedure TCLIUnitClosure.TestCLIPackageCompilesWithoutWarnings;
+var
+  PackageUnits: TStringList;
+  Log: string;
+begin
+  PackageUnits := CLIPackageUnits;
+  try
+    PackageUnits.Delimiter := ',';
+    PackageUnits.StrictDelimiter := True;
+    Log := CompileProbeLog('cli-warnings',
+        'program Probe;'#10
+      + '{$mode delphi}{$H+}'#10
+      + 'uses ' + PackageUnits.DelimitedText + ';'#10
+      + 'begin'#10
+      + 'end.'#10,
+      '-vw');
+    Expect<string>(SourceWarnings(Log)).ToBe('');
+  finally
+    PackageUnits.Free;
+  end;
+end;
+
+procedure TCLIUnitClosure.TestCLITestProgramsCompileWithoutWarnings;
+var
+  Programs, AllowedFiles: TStringList;
+  CLISource, TestingSource, Log, Warnings, AllWarnings: string;
+  Index: Integer;
+begin
+  Programs := CLITestPrograms;
+  AllowedFiles := CLISourceFiles;
+  try
+    Expect<Boolean>(Programs.Count > 0).ToBe(True);
+    CLISource := ExpandFileName(CLI_SOURCE);
+    TestingSource := ExpandFileName(TESTING_SOURCE);
+    AllWarnings := '';
+    for Index := 0 to Programs.Count - 1 do
+    begin
+      Log := CompileFileLog('cli-test-' + IntToStr(Index),
+        CLISource + '/' + Programs[Index], '-vw', TestingSource);
+      Warnings := SourceWarnings(Log, AllowedFiles);
+      if Warnings <> '' then
+      begin
+        if AllWarnings <> '' then
+          AllWarnings := AllWarnings + #10;
+        AllWarnings := AllWarnings + Programs[Index] + ': ' + Warnings;
+      end;
+    end;
+    Expect<string>(AllWarnings).ToBe('');
+  finally
+    AllowedFiles.Free;
+    Programs.Free;
+  end;
+end;
+
 procedure TCLIUnitClosure.SetupTests;
 begin
   Test('a probe that uses Generics.Collections registers it',
     TestCanaryRegistersGenericsCollections);
   Test('a host of every cli package unit registers no Generics.* unit',
     TestCLIPackageRegistersNoGenericsUnit);
+  Test('a probe with an uninitialized managed result reports a warning',
+    TestCanaryReportsUninitializedManagedResult);
+  Test('a host of every cli package unit compiles without warnings',
+    TestCLIPackageCompilesWithoutWarnings);
+  Test('every cli test program compiles without warnings',
+    TestCLITestProgramsCompileWithoutWarnings);
 end;
 
 begin
   TestRunnerProgram.AddSuite(TCLIUnitClosure.Create(
-    'CLIUnitClosure: the cli package links no Generics.* unit'));
+    'CLIUnitClosure: the cli package links no Generics.* unit and emits no warnings'));
   TestRunnerProgram.Run;
   ExitCode := TestResultToExitCode;
 end.
