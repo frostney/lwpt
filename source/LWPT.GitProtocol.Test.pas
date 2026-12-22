@@ -98,6 +98,9 @@ type
       const ABudget: TGitRequestBudget): TBytes;
   public
     DelayMilliseconds: Cardinal;
+    { Answers from the second one on arrive just after what their request
+      had left of the proof's deadline. }
+    LateAfterFirst: Boolean;
     DatesResponse: TBytes;
     Budgets: array of TGitRequestBudget;
     constructor Create(const AAdvertisement, ALsRefs, AFetch: TBytes);
@@ -362,7 +365,9 @@ function TCannedTransport.Answer(const ABody: TBytes;
 begin
   SetLength(Budgets, Length(Budgets) + 1);
   Budgets[High(Budgets)] := ABudget;
-  if DelayMilliseconds > 0 then Sleep(DelayMilliseconds);
+  if LateAfterFirst and (Length(Budgets) > 1) then
+    Sleep(ABudget.TimeoutMilliseconds + 20)
+  else if DelayMilliseconds > 0 then Sleep(DelayMilliseconds);
   if Length(ABody) > ABudget.MaxResponseBytes then
     raise EGitResponseTooLarge.Create('canned response exceeds the budget');
   Result := Copy(ABody);
@@ -669,17 +674,37 @@ end;
 
 procedure TReachabilityTests.TestProofSharesOneDeadline;
 var
+  i: Integer;
   Transport: TCannedTransport;
   Limits: TGitProofLimits;
   Message: string;
 begin
-  { Each request is well inside any per-request timeout, but together they
-    outlast the proof's single deadline; later requests get only what is
-    left of it. }
+  { Each request gets only what the earlier ones left of the deadline. It
+    is far enough away that a stalled machine does not reach it. }
   Transport := CannedHost;
-  Transport.DelayMilliseconds := 120;
+  Transport.DelayMilliseconds := 40;
   Limits := DefaultGitProofLimits;
-  Limits.TimeoutMilliseconds := 300;
+  Limits.TimeoutMilliseconds := 60000;
+  try
+    ProveCommitReachable(Transport, REPO_URL, StringOfChar('3', 40), nil,
+      Limits);
+    Expect<Integer>(Length(Transport.Budgets)).ToBe(3);
+    Expect<Boolean>(Transport.Budgets[0].TimeoutMilliseconds <= 60000)
+      .ToBe(True);
+    for i := 1 to 2 do
+      Expect<Boolean>(Transport.Budgets[i].TimeoutMilliseconds
+        < Transport.Budgets[i - 1].TimeoutMilliseconds).ToBe(True);
+  finally
+    Transport.Free;
+  end;
+
+  { The second answer takes less than the whole deadline and still arrives
+    after it, because the first one used part of it. A stall only makes an
+    answer later, so the proof always fails. }
+  Transport := CannedHost;
+  Transport.DelayMilliseconds := 100;
+  Transport.LateAfterFirst := True;
+  Limits.TimeoutMilliseconds := 200;
   Message := '';
   try
     try
@@ -688,12 +713,7 @@ begin
     except
       on E: EGitProofDeadlineExceeded do Message := E.Message;
     end;
-    Expect<Boolean>(Pos('300 ms deadline', Message) > 0).ToBe(True);
-    Expect<Boolean>(Length(Transport.Budgets) >= 2).ToBe(True);
-    Expect<Boolean>(Transport.Budgets[1].TimeoutMilliseconds
-      < Transport.Budgets[0].TimeoutMilliseconds).ToBe(True);
-    Expect<Boolean>(Transport.Budgets[0].TimeoutMilliseconds <= 300)
-      .ToBe(True);
+    Expect<Boolean>(Pos('200 ms deadline', Message) > 0).ToBe(True);
   finally
     Transport.Free;
   end;
