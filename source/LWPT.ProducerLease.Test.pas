@@ -59,6 +59,8 @@ type
 var
   { The guard path a hook acts on once, and where it moves that key. }
   HookGuardPath, HookDetachTo: string;
+  { A gated child producer's acquisition marker. }
+  HookProducerAcquired: string;
   HookFired: Boolean;
 
 function CacheKeyRoot(const ACacheRoot, AObjectKey: string): string;
@@ -77,6 +79,20 @@ begin
   HookFired := True;
   if not RenameFile(ExtractFileDir(HookGuardPath), HookDetachTo) then
     raise Exception.Create('failed to detach the hooked producer key');
+end;
+
+function WaitForMarker(const APath: string): Boolean; forward;
+
+{ After the guard is open: detach the key and let a producer in another
+  process recreate and hold it, whether or not the repair lists the
+  recreated directory again. }
+procedure ReplaceKeyWithProducerAfterOpen(const APath: string);
+begin
+  if HookFired or (APath <> HookGuardPath) then Exit;
+  DetachHookedKey;
+  WriteTextFile(HookProducerAcquired + '.gate', 'go');
+  if not WaitForMarker(HookProducerAcquired) then
+    raise Exception.Create('the replacement producer did not acquire the key');
 end;
 
 procedure DetachKeyBeforeOpen(const AGuardPath: string);
@@ -123,7 +139,10 @@ begin
   Coordinator := TLWPTProducerLeaseCoordinator.Create(LeaseRoot);
   Lease := nil;
   try
-    if Mode = 'wait' then
+    { A gated waiter starts trying only once the test writes its gate. }
+    if (Mode = 'gated') and not WaitForMarker(AcquiredPath + '.gate') then
+      EndProcessAbruptly(75);
+    if (Mode = 'wait') or (Mode = 'gated') then
       repeat
         Lease := Coordinator.TryAcquire(Key, 'child waiter');
         if not Assigned(Lease) then Sleep(PRODUCER_LEASE_POLL_MILLISECONDS);
@@ -461,8 +480,11 @@ end;
 {$IFDEF UNIX}
 procedure TProducerLeaseContract.TestRepairSkipsKeyReplacedAfterGuardOpen;
 var
-  Cache, KeyRoot: string;
+  Cache, KeyRoot, ReleasePath: string;
+  Child: TProcess;
+  Coordinator: TLWPTProducerLeaseCoordinator;
   Live, Reclaimed: Integer;
+  Snapshot: TLWPTProducerLeaseSnapshot;
 begin
   { The lock this repair takes is on the detached guard, not on the
     replacement's: removing the replacement would break its producer's
@@ -473,16 +495,39 @@ begin
   WriteTextFile(KeyRoot + '/state', 'abandoned');
   HookGuardPath := KeyRoot + '/owner.guard';
   HookDetachTo := FScratch + '/detached';
+  HookProducerAcquired := FScratch + '/replacement-acquired';
   HookFired := False;
-  ProtectedOpenBeforeProtectionTestHook := ReplaceKeyAfterOpen;
+  ReleasePath := FScratch + '/replacement-release';
+  Child := TProcess.Create(nil);
+  Coordinator := TLWPTProducerLeaseCoordinator.Create(ProducerLeaseRoot(Cache));
   try
-    Reclaimed := RepairProducerLeases(Cache, Live);
+    Child.Executable := ParamStr(0);
+    Child.Parameters.Add(CHILD_SWITCH);
+    Child.Parameters.Add(ProducerLeaseRoot(Cache));
+    Child.Parameters.Add('gated');
+    Child.Parameters.Add(TEST_KEY);
+    Child.Parameters.Add(HookProducerAcquired);
+    Child.Parameters.Add(ReleasePath);
+    Child.Options := [poNoConsole];
+    Child.Execute;
+    ProtectedOpenBeforeProtectionTestHook := ReplaceKeyWithProducerAfterOpen;
+    try
+      Reclaimed := RepairProducerLeases(Cache, Live);
+    finally
+      ProtectedOpenBeforeProtectionTestHook := nil;
+    end;
+    Expect<Boolean>(HookFired).ToBe(True);
+    Expect<Integer>(Reclaimed).ToBe(0);
+    Expect<Boolean>(Coordinator.Snapshot(TEST_KEY, Snapshot)).ToBe(True);
+    Expect<string>(Snapshot.Description).ToBe('child waiter');
+    WriteTextFile(ReleasePath, 'release');
+    Expect<Integer>(FinishChild(Child, CHILD_COMPLETION_TIMEOUT_MILLISECONDS,
+      'replacement producer')).ToBe(0);
   finally
-    ProtectedOpenBeforeProtectionTestHook := nil;
+    if not FileExists(ReleasePath) then WriteTextFile(ReleasePath, 'release');
+    Coordinator.Free;
+    Child.Free;
   end;
-  Expect<Boolean>(HookFired).ToBe(True);
-  Expect<Integer>(Reclaimed).ToBe(0);
-  Expect<string>(Trim(ReadBinaryFile(KeyRoot + '/state'))).ToBe('replacement');
 end;
 
 procedure TProducerLeaseContract.TestProducerLocksReplacedGuard;
