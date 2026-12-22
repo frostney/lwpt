@@ -113,8 +113,7 @@ procedure CanonicalizePathGlobs(var AGlobs: TStringArray);
 type
   TLWPTDirectoryEntry = record
     Name: string;
-    { SysUtils fa* bits and size, exactly as SysUtils.FindFirst reports
-      them. }
+    { SysUtils fa* bits and size, as SysUtils.FindFirst reports them. }
     Attr: LongInt;
     Size: Int64;
   end;
@@ -164,7 +163,8 @@ function  DirectoryPrefix(const APath: string): string;
 { The entries of ADirectory whose names match AMask, with the attributes
   SysUtils.FindFirst(<dir>/<mask>, AAttr) reports, minus '.' and '..'.
   Names are the filesystem's own: FindFirst drops the part of a Unix name
-  before its last backslash.
+  before its last backslash. On Unix the mask matches byte by byte and in
+  exact case.
   An empty ADirectory means the current directory. Empty when the directory
   is missing or cannot be enumerated. The snapshot is taken before the
   caller acts, so deleting while iterating is safe. }
@@ -1715,7 +1715,8 @@ begin
   { As in FindFirst, a mask without a wildcard names one entry. }
   if LastDelimiter('*?', AMask) = 0 then
   begin
-    if DescribeEntry(Root + AMask, AMask, AAttr, Entry) then
+    if (AMask <> '.') and (AMask <> '..')
+      and DescribeEntry(Root + AMask, AMask, AAttr, Entry) then
     begin
       SetLength(Result, 1);
       Result[0] := Entry;

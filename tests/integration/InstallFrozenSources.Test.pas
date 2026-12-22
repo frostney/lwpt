@@ -621,10 +621,11 @@ end;
 
 {$IFDEF UNIX}
 { A backslash is an ordinary character in a Unix name (#574). Install,
-  frozen verification, repair and removal keep it. }
+  frozen verification, repair, a patch of another file and removal keep
+  it. }
 procedure TInstallFrozenSources.TestBackslashNamesSurvive;
 var
-  Installed, Root, Source: string;
+  Edits, Installed, Root, Source: string;
   Run: TLwptResult;
 begin
   Root := FScratch + '/backslash/root';
@@ -649,6 +650,19 @@ begin
   DumpRunFailure('backslash repair', Run, 0);
   Expect<Integer>(Run.ExitCode).ToBe(0);
   ExpectNoScratchLeft(Root);
+
+  Run := RunLwpt(['patch', 'odd'], Root);
+  DumpRunFailure('backslash patch', Run, 0);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  Edits := Root + '/.lwpt/edits/odd/files';
+  Expect<Boolean>(DirectoryExists(Edits + '/source/a\')).ToBe(True);
+  WriteTextFile(Edits + '/source/plain.txt', 'edited');
+  Run := RunLwpt(['patch', 'odd', '--commit'], Root);
+  DumpRunFailure('backslash patch commit', Run, 0);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  Expect<Boolean>(FileExists(Installed + '/source/plain.txt')).ToBe(True);
+  Expect<string>(ReadBinaryFile(Installed + '/source/a\/y.txt'))
+    .ToBe('a\/y.txt');
 
   Run := RunLwpt(['remove', 'odd'], Root);
   DumpRunFailure('backslash remove', Run, 0);
@@ -688,7 +702,7 @@ begin
   Test('offline refuses to restore from an edited workspace source',
     TestOfflineRefusesEditedWorkspace);
   {$IFDEF UNIX}
-  Test('install, frozen, repair and remove keep names holding a backslash',
+  Test('install, frozen, repair, patch and remove keep names holding a backslash',
     TestBackslashNamesSurvive);
   {$ENDIF}
 end;

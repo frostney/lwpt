@@ -825,8 +825,12 @@ var
   Names: TStringList;
 begin
   if FpLstat(APath, Info) <> 0 then
+  begin
+    { Its owner removed it after the listing. }
+    if FpGetErrNo = ESysENOENT then Exit;
     raise Exception.CreateFmt('RecursiveDelete: failed to inspect "%s": %s',
       [APath, SysErrorMessage(FpGetErrNo)]);
+  end;
   if not FpS_ISDIR(Info.st_mode) then
   begin
     if FpUnlink(APath) <> 0 then

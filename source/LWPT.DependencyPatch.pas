@@ -96,7 +96,7 @@ begin
     if UnicodeString(Part) <> UTF8Decode(Parts[I]) then
       Invalid('name is not representable in the active code page');
     {$ENDIF}
-    Result := IncludeTrailingPathDelimiter(Result) + Part;
+    Result := DirectoryPrefix(Result) + Part;
     if IsDirSymlinkOrJunction(Result) then Invalid('linked path');
     {$IFDEF UNIX}
     if FpLStat(Result, Info) = 0 then
@@ -110,7 +110,10 @@ begin
     if (I = High(Parts)) and LongPathDirectoryExists(Result) then Invalid('expected regular file');
     {$ENDIF}
   end;
-  if not PathContains(ARoot, Result) or HasMultipleFileLinks(Result) then
+  { PathContains reads a backslash in a Unix name as a separator. Only a
+    patch target needs it: tree names have no other way out of the root. }
+  if (ATarget and not PathContains(ARoot, Result))
+     or HasMultipleFileLinks(Result) then
     Invalid('expected an unlinked file inside its root');
 end;
 

@@ -4251,7 +4251,7 @@ end;
 {$IFDEF UNIX}
 procedure TLongPathHelpers.TestListsEntriesAsFindFirstDoes;
 const
-  Masks: array[0..3] of string = ('*', '*.txt', '?ile.*', 'file.txt');
+  Masks: array[0..4] of string = ('*', '*.txt', '?ile.*', 'file.txt', '..');
   Selections: array[0..3] of LongInt = (faAnyFile, faAnyFile or faSymLink,
     faDirectory, 0);
 var
