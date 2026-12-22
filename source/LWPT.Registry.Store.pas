@@ -307,7 +307,7 @@ function CanonicalRegistryURL(const AValue: string;
   const ARequireHTTPS: Boolean): string;
 { Creates or, when AReplace, atomically replaces an owner-only file, staged
   below ATemporaryRoot. }
-procedure RegistryWritePrivateFile(const ADestination, ATemporaryRoot: string;
+procedure RegistryWritePrivateFile(const ARoot, ADestination, ATemporaryRoot: string;
   const ABytes: TBytes; const AReplace: Boolean);
 function OpenRequiredRegistryFile(const APath: string;
   const AFailure: string = 'required file could not be opened safely'): TStream;
@@ -368,6 +368,7 @@ uses
   LWPT.Registry.OriginProof,
   LWPT.Registry.StoredArchives,
   LWPT.Registry.Verification,
+  LWPT.Registry.Writes,
   Semver;
 
 const
@@ -405,21 +406,6 @@ begin
   RegistryPublicationReadyPathForTesting := AReadyPath;
   RegistryPublicationReleasePathForTesting := AReleasePath;
 end;
-{$ENDIF}
-
-{$IFDEF MSWINDOWS}
-const
-  SDDL_REVISION_1_LWPT = 1;
-  PRIVATE_FILE_SDDL = 'D:P(A;;FA;;;OW)(A;;FA;;;SY)';
-
-function ConvertStringSecurityDescriptorToSecurityDescriptorW(
-  AStringSecurityDescriptor: PWideChar; AStringSDRevision: LongWord;
-  out ASecurityDescriptor: Pointer; ASecurityDescriptorSize: PLongWord): LongBool;
-  stdcall; external 'advapi32.dll'
-  name 'ConvertStringSecurityDescriptorToSecurityDescriptorW';
-{$ENDIF}
-{$IFDEF UNIX}
-function CFSync(AHandle: cint): cint; cdecl; external name 'fsync';
 {$ENDIF}
 
 constructor ELWPTRegistryError.CreateStable(const ACode, AMessage: string);
@@ -463,118 +449,48 @@ begin
   while True do
   begin
     if IsDirSymlinkOrJunction(Current) then
-      raise ELWPTRegistryError.CreateStable('registry_path_link',
-        'registry paths cannot contain symbolic links or reparse points');
+      RefuseRegistryLink;
     Parent := ExcludeTrailingPathDelimiter(ExtractFileDir(Current));
     if (Parent = '') or (Parent = Current) then Break;
     Current := Parent;
   end;
 end;
 
-procedure WritePrivateBytes(const ADestination, ATemporaryRoot: string;
+procedure WritePrivateBytes(const ARoot, ADestination, ATemporaryRoot: string;
   const ABytes: TBytes; const AReplace: Boolean; const ACode,
   ASubject: string);
-var
-  Temporary: string;
-  {$IFDEF UNIX}
-  Descriptor, Written, Offset: Integer;
-  FileInfo: Stat;
-  {$ENDIF}
-  {$IFDEF MSWINDOWS}
-  BytesWritten: LongWord;
-  Handle: THandle;
-  SecurityAttributes: TSecurityAttributes;
-  SecurityDescriptor: Pointer;
-  {$ENDIF}
 begin
-  ValidateRegistryPath(ADestination);
-  ValidateRegistryPath(ATemporaryRoot);
-  if IsDirSymlinkOrJunction(ADestination)
-    or (not AReplace and FileExists(ADestination)) then
+  { Preserve the private-key and credential diagnostics. The stage still
+    enforces exclusive creation if another writer arrives after this check. }
+  if not AReplace and FileExists(ADestination) then
     raise ELWPTRegistryError.CreateStable(ACode + '_exists',
       'refusing to replace an existing ' + ASubject);
-  ForceDirectories(ExtractFileDir(ADestination));
-  ForceDirectories(ATemporaryRoot);
-  Temporary := MakeTmpPath(ATemporaryRoot, 'private');
-  {$IFDEF UNIX}
-  Descriptor := FpOpen(PChar(Temporary), O_WRONLY or O_CREAT or O_EXCL,
-    &600);
-  if Descriptor < 0 then
-    raise ELWPTRegistryError.CreateStable(ACode + '_permissions',
-      'could not create private ' + ASubject + ' staging with mode 0600');
   try
-    Offset := 0;
-    while Offset < Length(ABytes) do
+    RegistryWriteBytes(ARoot, ADestination, ATemporaryRoot, ABytes, AReplace, True);
+  except
+    on E: ELWPTRegistryError do
     begin
-      Written := FpWrite(Descriptor, ABytes[Offset], Length(ABytes) - Offset);
-      if Written <= 0 then
-        raise ELWPTRegistryError.CreateStable(ACode + '_write_failed',
-          'could not write the complete ' + ASubject);
-      Inc(Offset, Written);
-    end;
-    if (FpChmod(Temporary, &600) <> 0) or (FpFStat(Descriptor, FileInfo) <> 0)
-      or ((FileInfo.st_mode and &777) <> &600) or (CFSync(Descriptor) <> 0) then
-      raise ELWPTRegistryError.CreateStable(ACode + '_permissions',
-        ASubject + ' mode 0600 could not be guaranteed');
-  finally
-    FpClose(Descriptor);
-  end;
-  {$ENDIF}
-  {$IFDEF MSWINDOWS}
-  SecurityDescriptor := nil;
-  if not ConvertStringSecurityDescriptorToSecurityDescriptorW(
-    PWideChar(UnicodeString(PRIVATE_FILE_SDDL)), SDDL_REVISION_1_LWPT,
-    SecurityDescriptor, nil) then
-    raise ELWPTRegistryError.CreateStable(ACode + '_permissions',
-      'could not create the private ' + ASubject + ' ACL');
-  try
-    FillChar(SecurityAttributes, SizeOf(SecurityAttributes), 0);
-    SecurityAttributes.nLength := SizeOf(SecurityAttributes);
-    SecurityAttributes.lpSecurityDescriptor := SecurityDescriptor;
-    Handle := Windows.CreateFileW(PWideChar(UnicodeString(Temporary)),
-      GENERIC_WRITE, 0, @SecurityAttributes, CREATE_NEW,
-      FILE_ATTRIBUTE_NORMAL or FILE_FLAG_WRITE_THROUGH, 0);
-    if Handle = INVALID_HANDLE_VALUE then
-      raise ELWPTRegistryError.CreateStable(ACode + '_permissions',
-        'could not create private ' + ASubject + ' staging with an owner-only ACL');
-    try
-      BytesWritten := 0;
-      if (Length(ABytes) > 0) and (not Windows.WriteFile(Handle, ABytes[0],
-        Length(ABytes), BytesWritten, nil) or
-        (BytesWritten <> LongWord(Length(ABytes)))) then
-        raise ELWPTRegistryError.CreateStable(ACode + '_write_failed',
-          'could not write the complete ' + ASubject);
-      if not Windows.FlushFileBuffers(Handle) then
-        raise ELWPTRegistryError.CreateStable(ACode + '_write_failed',
-          'could not commit the private ' + ASubject);
-    finally
-      Windows.CloseHandle(Handle);
-    end;
-  finally
-    Windows.LocalFree(HLOCAL(SecurityDescriptor));
-  end;
-  {$ENDIF}
-  try
-    if not AtomicReplaceFile(Temporary, ADestination) then
+      if RegistryErrorCode(E.Message) <> 'state_write_failed' then raise;
       raise ELWPTRegistryError.CreateStable(ACode + '_write_failed',
         'could not atomically commit the private ' + ASubject);
-  except
-    SysUtils.DeleteFile(Temporary);
-    raise;
+    end;
+    on E: EWriteError do
+      raise ELWPTRegistryError.CreateStable(ACode + '_write_failed',
+        'could not write the complete ' + ASubject);
   end;
 end;
 
-procedure AtomicCreatePrivateBytes(const ADestination, ATemporaryRoot: string;
+procedure AtomicCreatePrivateBytes(const ARoot, ADestination, ATemporaryRoot: string;
   const ABytes: TBytes);
 begin
-  WritePrivateBytes(ADestination, ATemporaryRoot, ABytes, False,
+  WritePrivateBytes(ARoot, ADestination, ATemporaryRoot, ABytes, False,
     'private_key', 'registry signing seed');
 end;
 
-procedure RegistryWritePrivateFile(const ADestination, ATemporaryRoot: string;
+procedure RegistryWritePrivateFile(const ARoot, ADestination, ATemporaryRoot: string;
   const ABytes: TBytes; const AReplace: Boolean);
 begin
-  WritePrivateBytes(ADestination, ATemporaryRoot, ABytes, AReplace,
+  WritePrivateBytes(ARoot, ADestination, ATemporaryRoot, ABytes, AReplace,
     'private_file', 'registry credential record');
 end;
 
@@ -1762,21 +1678,29 @@ begin
   Result.SignaturePath := StringValue(ADocument, 'signature');
 end;
 
+function ReadRegistryConfigFile(const ARoot: string): TLWPTRegistryConfig;
+var
+  ConfigPath: string;
+begin
+  ConfigPath := IncludeTrailingPathDelimiter(ARoot) + CONFIG_FILE;
+  ValidateRegistryPath(ConfigPath);
+  if not FileExists(ConfigPath) then
+    raise ELWPTRegistryError.CreateStable('origin_not_initialized',
+      'registry data directory is not initialized: ' + ARoot);
+  Result := ParseConfig(ReadText(ConfigPath, nil, MAX_REGISTRY_CONTROL_DOCUMENT_BYTES));
+end;
+
 function LoadRegistryConfiguration(const ARoot: string): TLWPTRegistryConfig;
 var
-  Root, ConfigPath: string;
+  Root: string;
 begin
   Root := ExpandFileName(ARoot);
   ValidateRegistryPath(Root);
   if FileExists(Root) and not DirectoryExists(Root) then
     raise ELWPTRegistryError.CreateStable('invalid_registry_path',
       'registry data root is not a directory');
-  ConfigPath := IncludeTrailingPathDelimiter(Root) + CONFIG_FILE;
-  ValidateRegistryPath(ConfigPath);
-  if not FileExists(ConfigPath) then
-    raise ELWPTRegistryError.CreateStable('origin_not_initialized',
-      'registry data directory is not initialized: ' + Root);
-  Result := ParseConfig(ReadText(ConfigPath, nil, MAX_REGISTRY_CONTROL_DOCUMENT_BYTES));
+  if DirectoryExists(Root) then CheckRegistryDirectories(Root, False);
+  Result := ReadRegistryConfigFile(Root);
 end;
 
 constructor TLWPTRegistryStore.CreateCandidate(const ARoot: string;
@@ -1818,35 +1742,15 @@ end;
 
 procedure TLWPTRegistryStore.ActivateState(const AState: TLWPTRegistryState);
 begin
-  AtomicWriteBytes(RootPath(CURRENT_STATE_FILE), TmpRoot,
+  RegistryWriteBytes(FRoot, RootPath(CURRENT_STATE_FILE), TmpRoot,
     Bytes(RegistryStateDocument(AState)));
 end;
 
 procedure TLWPTRegistryStore.ActivateStateGated(const AState: TLWPTRegistryState;
   const AGate: TSHA256Progress);
-var
-  Staged: string;
-  Document: TBytes;
-  Stream: TFileStream;
 begin
-  Document := Bytes(RegistryStateDocument(AState));
-  ForceDirectories(TmpRoot);
-  Staged := MakeTmpPath(TmpRoot, 'state');
-  try
-    Stream := TFileStream.Create(Staged, fmCreate);
-    try
-      if Length(Document) > 0 then Stream.WriteBuffer(Document[0], Length(Document));
-    finally
-      Stream.Free;
-    end;
-    if Assigned(AGate) then AGate;
-    if not AtomicReplaceFile(Staged, RootPath(CURRENT_STATE_FILE)) then
-      raise ELWPTRegistryError.CreateStable('state_write_failed',
-        'could not atomically replace the activation pointer');
-  except
-    SysUtils.DeleteFile(Staged);
-    raise;
-  end;
+  RegistryWriteBytes(FRoot, RootPath(CURRENT_STATE_FILE), TmpRoot,
+    Bytes(RegistryStateDocument(AState)), True, False, AGate);
 end;
 
 {$IFDEF REGISTRY_TESTING}
@@ -1897,7 +1801,7 @@ begin
         'content-addressed path already contains different bytes: ' + ARelative);
     Exit;
   end;
-  AtomicWriteBytes(RootPath(ARelative), TmpRoot, ABytes);
+  RegistryWriteBytes(FRoot, RootPath(ARelative), TmpRoot, ABytes, False);
 end;
 
 function InitializationArtifact(const AName: string): Boolean;
@@ -1948,7 +1852,9 @@ begin
     begin
       EntryPath := IncludeTrailingPathDelimiter(ARoot) + Entries[Index];
       ValidateRegistryPath(EntryPath);
-      if not AtomicRemovePath(EntryPath) then
+      if DirectoryExists(EntryPath) then
+        ClearRegistryDirectory(ARoot, EntryPath, nil, True)
+      else if not TryRemoveRegistryFile(ARoot, EntryPath) then
         raise ELWPTRegistryError.CreateStable('initialization_recovery_failed',
           'could not remove owned incomplete artifact ' + Entries[Index]);
     end;
@@ -1960,8 +1866,10 @@ end;
 procedure TLWPTRegistryStore.RequireCurrentBaseURL;
 begin
   { A producer may have opened the store before an operator moved it.
-    Check under the publication guard before signing the next head. }
-  if LoadRegistryConfiguration(FRoot).BaseURL <> FConfig.BaseURL then
+    Re-read the configuration under the publication guard. The store
+    already checked the layout on open, and each write checks its own
+    path, so this does not scan every audit date and lease again. }
+  if ReadRegistryConfigFile(FRoot).BaseURL <> FConfig.BaseURL then
     raise ELWPTRegistryError.CreateStable('configuration_changed',
       'the registry base URL changed, reopen the store before writing');
 end;
@@ -1975,10 +1883,10 @@ var
 begin
   if FConfig.Role = rrMirror then
   begin
-    AtomicWriteBytes(RootPath(CONFIG_FILE), TmpRoot, Bytes(ConfigDocument(AConfig)));
+    RegistryWriteBytes(FRoot, RootPath(CONFIG_FILE), TmpRoot, Bytes(ConfigDocument(AConfig)));
     Exit;
   end;
-  Coordinator := TLWPTProducerLeaseCoordinator.Create(RootPath('locks'));
+  Coordinator := RegistryLeaseCoordinator(FRoot);
   Guard := nil;
   try
     Guard := Coordinator.TryAcquireGuard(REGISTRY_PUBLICATION_LEASE);
@@ -2000,7 +1908,7 @@ begin
         Candidate.Free;
       end;
     end;
-    AtomicWriteBytes(RootPath(CONFIG_FILE), TmpRoot, Bytes(ConfigDocument(AConfig)));
+    RegistryWriteBytes(FRoot, RootPath(CONFIG_FILE), TmpRoot, Bytes(ConfigDocument(AConfig)));
   finally
     Guard.Free;
     Coordinator.Free;
@@ -2036,7 +1944,7 @@ var
     if FileExists(AtRoot(ARelative)) then
       raise ELWPTRegistryError.CreateStable('immutable_conflict',
         'initial registry path already exists: ' + ARelative);
-    AtomicWriteBytes(AtRoot(ARelative), TemporaryRoot, ABytes);
+    RegistryWriteBytes(RootDir, AtRoot(ARelative), TemporaryRoot, ABytes, False);
   end;
 begin
   Result := nil;
@@ -2059,18 +1967,16 @@ begin
     if not Assigned(InitLease) then
       raise ELWPTRegistryError.CreateStable('initialization_locked',
         'another process is initializing or reconfiguring this origin');
-    ForceDirectories(RootDir);
-    ValidateRegistryPath(RootDir);
+    CheckRegistryDirectories(RootDir, True);
     if not FileExists(IncludeTrailingPathDelimiter(RootDir) + CONFIG_FILE) then
       PrepareUnconfiguredRoot(RootDir);
-    ForceDirectories(RootDir);
     if FileExists(IncludeTrailingPathDelimiter(RootDir) + CONFIG_FILE) then
     begin
       Existing := Self.Create(ARoot);
       try
         if FileExists(AtRoot(INITIALIZATION_MARKER)) then
         begin
-          if not SysUtils.DeleteFile(AtRoot(INITIALIZATION_MARKER)) then
+          if not TryRemoveRegistryFile(RootDir, AtRoot(INITIALIZATION_MARKER)) then
             raise ELWPTRegistryError.CreateStable(
               'initialization_recovery_failed',
               'could not reconcile committed origin initialization marker');
@@ -2104,18 +2010,17 @@ begin
       Config.TLSPKCS12Path := ExpandFileName(Config.TLSPKCS12Path);
     ValidateRegistryConfiguration(Config);
     CheckpointExpiry(APublishedAt);
-    ForceDirectories(TemporaryRoot);
-    AtomicWriteBytes(AtRoot(INITIALIZATION_MARKER), TemporaryRoot,
+    RegistryWriteBytes(RootDir, AtRoot(INITIALIZATION_MARKER), TemporaryRoot,
       Bytes('registry initialization in progress' + #10));
     ConfigBytes := Bytes(ConfigDocument(Config));
     if Config.Role = rrMirror then
     begin
-      AtomicWriteBytes(AtRoot(CONFIG_FILE), TemporaryRoot, ConfigBytes);
-      SysUtils.DeleteFile(AtRoot(INITIALIZATION_MARKER));
+      RegistryWriteBytes(RootDir, AtRoot(CONFIG_FILE), TemporaryRoot, ConfigBytes);
+      RegistryRemoveFile(RootDir, AtRoot(INITIALIZATION_MARKER));
       Exit(Self.Create(ARoot));
     end;
     GenerateEd25519Seed(Seed);
-    AtomicCreatePrivateBytes(AtRoot(SIGNING_SEED_FILE), TemporaryRoot,
+    AtomicCreatePrivateBytes(RootDir, AtRoot(SIGNING_SEED_FILE), TemporaryRoot,
       Bytes(BytesToHex(Seed, SizeOf(Seed)) + #10));
     try
       Ed25519PublicKey(Seed, PublicKey);
@@ -2150,13 +2055,13 @@ begin
       finally
         Candidate.Free;
       end;
-      AtomicWriteBytes(AtRoot(CURRENT_STATE_FILE), TemporaryRoot,
+      RegistryWriteBytes(RootDir, AtRoot(CURRENT_STATE_FILE), TemporaryRoot,
         Bytes(RegistryStateDocument(State)));
-      AtomicWriteBytes(AtRoot(CONFIG_FILE), TemporaryRoot, ConfigBytes);
+      RegistryWriteBytes(RootDir, AtRoot(CONFIG_FILE), TemporaryRoot, ConfigBytes);
       {$IFDEF REGISTRY_TESTING}
       InjectRegistryFailure('initialization-activation');
       {$ENDIF}
-      SysUtils.DeleteFile(AtRoot(INITIALIZATION_MARKER));
+      RegistryRemoveFile(RootDir, AtRoot(INITIALIZATION_MARKER));
       Result := Self.Create(ARoot);
     except
       FreeAndNil(Result);
@@ -2348,7 +2253,7 @@ var
   procedure RemoveFutureRotationFile(const AName: string);
   begin
     if FileExists(RootPath('rotations/' + AName))
-      and not SysUtils.DeleteFile(RootPath('rotations/' + AName)) then
+      and not TryRemoveRegistryFile(FRoot, RootPath('rotations/' + AName)) then
       raise ELWPTRegistryError.CreateStable('recovery_failed', 'could not remove an uncommitted rotation');
   end;
 begin
@@ -2388,7 +2293,7 @@ begin
       else Versions := TStringList(ActiveNames.Objects[Index]);
       Versions.Add(Version + '=' + RecordHash);
     end;
-    ForceDirectories(RootPath('indexes/sha256'));
+    EnsureRegistryDirectory(FRoot, RootPath('indexes/sha256'));
     for Index := 0 to ActiveNames.Count - 1 do
     begin
       if Assigned(AProgress) then AProgress;
@@ -2399,7 +2304,7 @@ begin
       ActiveIndexFiles.Add(ExtractFileName(FileName));
       FileName := RootPath(FileName);
       if not IndexMatches(FileName, Entry, AProgress) then
-        AtomicWriteBytes(FileName, TmpRoot, Entry);
+        RegistryWriteBytes(FRoot, FileName, TmpRoot, Entry);
     end;
     { Indexes are internal derived state. Remove the pre-hash layout rather
       than retaining aliases that are not portable to every release host. }
@@ -2407,7 +2312,7 @@ begin
     try
       repeat
         if Assigned(AProgress) then AProgress;
-        if not SysUtils.DeleteFile(RootPath('indexes/' + Search.Name)) then
+        if not TryRemoveRegistryFile(FRoot, RootPath('indexes/' + Search.Name)) then
           raise ELWPTRegistryError.CreateStable('recovery_failed',
             'could not remove an index from the non-portable layout');
       until SysUtils.FindNext(Search) <> 0;
@@ -2419,7 +2324,7 @@ begin
       repeat
         if Assigned(AProgress) then AProgress;
         if ActiveIndexFiles.IndexOf(Search.Name) < 0 then
-          if not SysUtils.DeleteFile(RootPath('indexes/sha256/'
+          if not TryRemoveRegistryFile(FRoot, RootPath('indexes/sha256/'
             + Search.Name)) then
             raise ELWPTRegistryError.CreateStable('recovery_failed',
               'could not remove an index absent from committed state');
@@ -2436,7 +2341,7 @@ begin
           Name := Copy(FileName, 1, Length(FileName) - Length('.sig.toml'))
         else Name := ChangeFileExt(FileName, '');
         if (StrToQWordDef(Name, 0) > AState.Sequence)
-          and not SysUtils.DeleteFile(RootPath('checkpoints/' + FileName)) then
+          and not TryRemoveRegistryFile(FRoot, RootPath('checkpoints/' + FileName)) then
           raise ELWPTRegistryError.CreateStable('recovery_failed',
             'could not remove an uncommitted checkpoint');
       until SysUtils.FindNext(Search) <> 0;
@@ -2495,7 +2400,7 @@ begin
     end;
   end;
   {$ENDIF}
-  Coordinator := TLWPTProducerLeaseCoordinator.Create(RootPath('locks'));
+  Coordinator := RegistryLeaseCoordinator(FRoot);
   Lease := nil;
   try
     Lease := Coordinator.TryAcquire('registry-publication',
@@ -2507,8 +2412,8 @@ begin
         state made authoritative while publication is excluded. }
       State := ReadCurrentState(AProgress);
       VerifyState(State, AProgress);
-      if DirectoryExists(TmpRoot) then WipeDir(TmpRoot);
-      ForceDirectories(TmpRoot);
+      ClearRegistryDirectory(FRoot, TmpRoot);
+      EnsureRegistryDirectory(FRoot, TmpRoot);
       SweepIncoming(True, False);
       RecoverDerivedState(State, AProgress);
     end;
@@ -3036,7 +2941,7 @@ var
 begin
   if FConfig.Role = rrMirror then Exit;
   CheckpointExpiry(ANow);
-  Coordinator := TLWPTProducerLeaseCoordinator.Create(RootPath('locks'));
+  Coordinator := RegistryLeaseCoordinator(FRoot);
   Guard := nil;
   try
     { The guard serializes renewal with publication. Reads can release it
@@ -3082,7 +2987,7 @@ begin
     {$ENDIF}
     State.CheckpointPath := RenewalPath + '.toml';
     State.SignaturePath := RenewalPath + '.sig.toml';
-    AtomicWriteBytes(RootPath(CURRENT_STATE_FILE), TmpRoot,
+    RegistryWriteBytes(FRoot, RootPath(CURRENT_STATE_FILE), TmpRoot,
       Bytes(RegistryStateDocument(State)));
   finally
     Guard.Free;
@@ -3128,7 +3033,7 @@ begin
     raise ELWPTRegistryError.CreateStable('mirror_read_only', 'mirrors cannot rotate signing keys');
   RegistryKeyStoragePath(AExpectedKeyID);
   CheckpointExpiry(APublishedAt);
-  Coordinator := TLWPTProducerLeaseCoordinator.Create(RootPath('locks'));
+  Coordinator := RegistryLeaseCoordinator(FRoot);
   Lease := nil;
   try
     Lease := Coordinator.TryAcquire('registry-publication', 'registry signing key rotation');
@@ -3160,7 +3065,7 @@ begin
     SetLength(PublicBytes, SizeOf(PublicKey));
     Move(PublicKey[0], PublicBytes[0], SizeOf(PublicKey));
     NextKeyID := 'ed25519:' + SHA256Hex(PublicBytes);
-    AtomicCreatePrivateBytes(RootPath(ChangeFileExt(RegistryKeyStoragePath(NextKeyID), '.seed')),
+    AtomicCreatePrivateBytes(FRoot, RootPath(ChangeFileExt(RegistryKeyStoragePath(NextKeyID), '.seed')),
       TmpRoot, Bytes(BytesToHex(NewSeed, SizeOf(NewSeed)) + #10));
     WriteImmutable(RegistryKeyStoragePath(NextKeyID),
       Bytes(PublicKeyDocument(FConfig.Identity, NextKeyID, PublicKey, State.Sequence + 1)));
@@ -3336,12 +3241,12 @@ begin
     end;
   end;
   {$ENDIF}
-  AtomicWriteBytes(RootPath(CURRENT_STATE_FILE), TmpRoot,
+  RegistryWriteBytes(FRoot, RootPath(CURRENT_STATE_FILE), TmpRoot,
     Bytes(RegistryStateDocument(AState)));
   {$IFDEF REGISTRY_TESTING}
   InjectRegistryFailure('activation');
   {$ENDIF}
-  AtomicWriteBytes(IndexPath, TmpRoot, Bytes(IndexDocument));
+  RegistryWriteBytes(FRoot, IndexPath, TmpRoot, Bytes(IndexDocument));
   { No additional commit follows the alias. A crash here is recovered by
     rebuilding aliases from the authenticated active snapshot. }
 end;
@@ -3447,7 +3352,7 @@ begin
   if Valid(APublication.Version, DefaultSemverOptions) <> APublication.Version then
     raise ELWPTRegistryError.CreateStable('invalid_version', 'package version is not canonical SemVer 2.0.0');
   CheckpointExpiry(APublication.PublishedAt);
-  Coordinator := TLWPTProducerLeaseCoordinator.Create(RootPath('locks'));
+  Coordinator := RegistryLeaseCoordinator(FRoot);
   Lease := nil;
   Records := TStringList.Create;
   Records.Sorted := True;
@@ -3462,8 +3367,8 @@ begin
       raise ELWPTRegistryError.CreateStable('publication_locked', 'another publication owns the origin');
     { Uploads stage under incoming/, never tmp/, so this wipe removes only
       staging abandoned by an earlier lease holder. }
-    if DirectoryExists(TmpRoot) then WipeDir(TmpRoot);
-    ForceDirectories(TmpRoot);
+    ClearRegistryDirectory(FRoot, TmpRoot);
+    EnsureRegistryDirectory(FRoot, TmpRoot);
     SweepIncoming(True, False);
     RequireCurrentBaseURL;
     State := ReadCurrentState;
@@ -3545,7 +3450,7 @@ begin
         'package record depends on its own package');
   Result.Name := Candidate.Name;
   Result.Version := Candidate.Version;
-  Coordinator := TLWPTProducerLeaseCoordinator.Create(RootPath('locks'));
+  Coordinator := RegistryLeaseCoordinator(FRoot);
   Incoming := TLWPTRegistryIncoming.Create(FRoot);
   Lease := nil;
   Records := TStringList.Create;
@@ -3632,7 +3537,7 @@ begin
     or not RegistryVersionIsCanonical(AVersion) then
     raise ELWPTRegistryError.CreateStable('not_found',
       'package version was not found');
-  Coordinator := TLWPTProducerLeaseCoordinator.Create(RootPath('locks'));
+  Coordinator := RegistryLeaseCoordinator(FRoot);
   Incoming := TLWPTRegistryIncoming.Create(FRoot);
   Lease := nil;
   Records := TStringList.Create;

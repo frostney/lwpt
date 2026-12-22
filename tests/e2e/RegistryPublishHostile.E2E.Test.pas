@@ -608,6 +608,27 @@ begin
   RecordPath := FOrigin.DataDirectory + '/records/sha256/' + Copy(Hash, 8, 64) + '.toml';
   Expect<Boolean>(FileExists(RecordPath)).ToBe(True);
   YankToken := FOrigin.IssueToken(['--packages', 'log-lib', '--actions', 'yank']);
+  { Change a live store after startup. Operators need the specific
+    diagnostic, while the client may safely retry once access is fixed. }
+  SetScratchDirectoryAccess(ExtractFileDir(RecordPath), True);
+  try
+    Response := FOrigin.Request('PUT', '/v1/packages/log-lib/1.0.0/yank',
+      ['Authorization: Bearer ' + YankToken], nil);
+    Expect<Integer>(Response.Status).ToBe(503);
+    Expect<string>(QuotedValue(RawHTTPBodyText(Response), 'code'))
+      .ToBe('temporary_failure');
+    Expect<Boolean>(Pos('registry_directory_permissions',
+      RawHTTPBodyText(Response)) = 0).ToBe(True);
+    RequestID := QuotedValue(RawHTTPBodyText(Response), 'request_id');
+    Expect<Boolean>(RequestID <> '').ToBe(True);
+    Diagnostics := DrainAvailableStream(FOrigin.Serve.Stderr, 65536);
+    Expect<Boolean>(Pos('registry request ' + RequestID
+      + ' commit failed: registry_directory_permissions', Diagnostics) > 0).ToBe(True);
+    Expect<Boolean>(Pos(FOrigin.DataDirectory, Diagnostics) = 0).ToBe(True);
+    FOutputs := FOutputs + Diagnostics;
+  finally
+    SetScratchDirectoryAccess(ExtractFileDir(RecordPath), False);
+  end;
   WriteTextFile(RecordPath, 'damaged-record-marker');
   Response := FOrigin.Request('PUT', '/v1/packages/log-lib/1.0.0/yank',
     ['Authorization: Bearer ' + YankToken], nil);
@@ -670,7 +691,7 @@ var
   Search: TSearchRec;
   Input, Output: TFileStream;
 begin
-  ForceDirectories(ATarget);
+  EnsureScratchDirectories(ATarget);
   if FindFirst(ASource + '/*', faAnyFile, Search) <> 0 then Exit;
   try
     repeat

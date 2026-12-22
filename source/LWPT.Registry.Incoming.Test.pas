@@ -14,6 +14,7 @@ uses
   LWPT.ProducerLease,
   LWPT.Registry.Incoming,
   LWPT.Registry.Store,
+  LWPT.Registry.Writes,
   TestingPascalLibrary,
   Tests.Scratch;
 
@@ -65,7 +66,7 @@ type
     procedure Execute; override;
   public
     Acquired: TEvent;
-    constructor Create(const ALocks, AKey: string;
+    constructor Create(const ADataRoot, AKey: string;
       const AHoldMilliseconds: Cardinal);
     destructor Destroy; override;
   end;
@@ -105,10 +106,10 @@ type
     procedure HoldGuardAtExpiry(const APoint: string);
   end;
 
-constructor TGuardHolder.Create(const ALocks, AKey: string;
+constructor TGuardHolder.Create(const ADataRoot, AKey: string;
   const AHoldMilliseconds: Cardinal);
 begin
-  FCoordinator := TLWPTProducerLeaseCoordinator.Create(ALocks);
+  FCoordinator := RegistryLeaseCoordinator(ADataRoot);
   FKey := AKey;
   FHoldMilliseconds := AHoldMilliseconds;
   Acquired := TEvent.Create(nil, True, False, '');
@@ -201,7 +202,7 @@ end;
 
 function TRegistryIncomingContract.NewIncoming: TLWPTRegistryIncoming;
 begin
-  ForceDirectories(FScratch + '/origin/incoming/sha256');
+  EnsureScratchDirectories(FScratch + '/origin/incoming/sha256');
   Result := TLWPTRegistryIncoming.Create(FScratch + '/origin');
 end;
 
@@ -469,7 +470,7 @@ var
 begin
   AddCompleted(StringOfChar('f', 64), 1024 * MEBIBYTE - 10);
   Incoming := NewIncoming;
-  Holder := TLWPTProducerLeaseCoordinator.Create(FScratch + '/origin/locks');
+  Holder := RegistryLeaseCoordinator(FScratch + '/origin');
   Completing := nil;
   Mismatched := nil;
   Fitting := nil;
@@ -635,7 +636,7 @@ begin
     { Another operation holds the accounting guard at admission and again
       when admission removes the expired upload; both waits are bounded
       and admission succeeds once each holder is done. }
-    FHolder := TGuardHolder.Create(FScratch + '/origin/locks',
+    FHolder := TGuardHolder.Create(FScratch + '/origin',
       REGISTRY_INCOMING_LEASE, 800);
     SetRegistryIncomingHookForTesting(HoldGuardAtExpiry);
     Upload := Incoming.Admit(100);
@@ -666,7 +667,7 @@ begin
     FileSetDate(Incoming.CompletedPath(Filler), DateTimeToFileDate(Now - 2 / 24));
     { The guard stays held past the two-second wait while admission tries to
       remove expired uploads: a retryable refusal, never a 507. }
-    FHolder := TGuardHolder.Create(FScratch + '/origin/locks',
+    FHolder := TGuardHolder.Create(FScratch + '/origin',
       REGISTRY_INCOMING_LEASE, 3000);
     SetRegistryIncomingHookForTesting(HoldGuardAtExpiry);
     Diagnostic := AdmissionFailure(Incoming, 100);
@@ -700,7 +701,7 @@ var
   Started: QWord;
 begin
   Incoming := NewIncoming;
-  Holder := TLWPTProducerLeaseCoordinator.Create(FScratch + '/origin/locks');
+  Holder := RegistryLeaseCoordinator(FScratch + '/origin');
   Publication := nil;
   try
     Filler := StringOfChar('e', 64);

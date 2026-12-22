@@ -121,6 +121,7 @@ uses
   LWPT.ProducerLease,
   LWPT.Registry.Client,
   LWPT.Registry.Filesystem,
+  LWPT.Registry.Writes,
   LWPT.Registry.StoredArchives,
   TOML;
 
@@ -389,32 +390,6 @@ begin
   WriteImmutable(ARelative, ABytes);
 end;
 
-{ Empties ADirectory entry by entry, reporting progress for each one. Links
-  are removed, never followed. }
-procedure ClearDirectory(const ADirectory: string; const AProgress: TSHA256Progress);
-var
-  Search: TSearchRec;
-  Path: string;
-begin
-  if SysUtils.FindFirst(IncludeTrailingPathDelimiter(ADirectory) + '*',
-    faAnyFile or faSymLink, Search) <> 0 then Exit;
-  try
-    repeat
-      if Assigned(AProgress) then AProgress;
-      if (Search.Name = '.') or (Search.Name = '..') then Continue;
-      Path := IncludeTrailingPathDelimiter(ADirectory) + Search.Name;
-      if ((Search.Attr and faDirectory) <> 0) and ((Search.Attr and faSymLink) = 0) then
-      begin
-        ClearDirectory(Path, AProgress);
-        RemoveDir(Path);
-      end
-      else DeleteFile(Path);
-    until SysUtils.FindNext(Search) <> 0;
-  finally
-    SysUtils.FindClose(Search);
-  end;
-end;
-
 function DirectoryBytes(const ADirectory: string; const AProgress: TSHA256Progress): Int64;
 var
   Search: TSearchRec;
@@ -466,7 +441,7 @@ begin
           if Retained.IndexOf(Relative + '/' + Search.Name) >= 0 then Continue;
           { A concurrent reader of an older generation may hold the file open;
             retention is then retried by the next attempt. }
-          DeleteFile(RootPath(Relative + '/' + Search.Name));
+          TryRemoveRegistryFile(Root, RootPath(Relative + '/' + Search.Name));
         until SysUtils.FindNext(Search) <> 0;
       finally
         SysUtils.FindClose(Search);
@@ -479,8 +454,8 @@ end;
 
 procedure TLWPTRegistryMirror.PrepareStorageBudget(AAccepted: TLWPTRegistryGeneration);
 begin
-  ClearDirectory(TmpRoot, CheckSynchronizationDeadline);
-  ForceDirectories(TmpRoot);
+  ClearRegistryDirectory(Root, TmpRoot, CheckSynchronizationDeadline);
+  EnsureRegistryDirectory(Root, TmpRoot);
   FAttemptWritten := 0;
   FStoreUsed := DirectoryBytes(Root, CheckSynchronizationDeadline);
   { Unaccepted candidates stay available for retry only while a complete
@@ -897,8 +872,7 @@ begin
   if Length(Document) > MirrorAttemptRecordBytes then
     Document := 'attempt_id = ' + RegistryTOMLQuote(FAttemptID) + #10
       + 'outcome = ' + RegistryTOMLQuote(AOutcome) + #10;
-  ForceDirectories(TmpRoot);
-  AtomicWriteBytes(RootPath(MirrorAttemptPath), TmpRoot, BytesOf(Document));
+  RegistryWriteBytes(Root, RootPath(MirrorAttemptPath), TmpRoot, BytesOf(Document));
 end;
 
 procedure TLWPTRegistryMirror.BeginAttempt;
@@ -911,7 +885,6 @@ begin
       'the data directory has no room for an attempt record under max_store_bytes');
   FAttemptID := NewAttemptID;
   FAttemptStartedAt := RegistryTimestampNow;
-  ForceDirectories(TmpRoot);
   SaveAttempt('in_progress', '');
 end;
 
@@ -934,7 +907,7 @@ begin
     serving verified accepted state. }
   try
     try
-      Coordinator := TLWPTProducerLeaseCoordinator.Create(RootPath('locks'));
+      Coordinator := RegistryLeaseCoordinator(Self.Root);
       Lease := Coordinator.TryAcquire('registry-publication', 'registry mirror attempt recovery');
       if not Assigned(Lease) then Exit;
       Parser := TTOMLParser.Create;
@@ -1012,7 +985,7 @@ var
   AcceptedReference: IInterface;
   Binding: TLWPTRegistryRotationBinding;
 begin
-  Coordinator := TLWPTProducerLeaseCoordinator.Create(RootPath('locks'));
+  Coordinator := RegistryLeaseCoordinator(Self.Root);
   Lease := nil;
   Source := nil;
   Budget := TLWPTRegistryMetadataBudget.Create(DefaultRegistryVerificationLimits);

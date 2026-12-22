@@ -27,7 +27,9 @@ implementation
 uses
   {$IFDEF UNIX}
   BaseUnix,
-  InitC;
+  InitC,
+
+  LWPT.Core;
   {$ENDIF}
   {$IFDEF MSWINDOWS}
   Windows;
@@ -67,14 +69,6 @@ begin
   else Result := ELWPTRegistryFileOpenError.Unavailable(AMessage);
 end;
 
-{$IFDEF UNIX}
-function RegistryOpenAt(ADirectoryDescriptor: cint; APath: PChar;
-  AFlags: cint): cint; cdecl; external 'c' name 'openat';
-function RegistryFileStatusAt(ADirectoryDescriptor: cint; APath: PChar;
-  var AFileStatus: BaseUnix.Stat; AFlags: cint): cint; cdecl;
-  external 'c' name 'fstatat';
-{$ENDIF}
-
 destructor TOwnedHandleStream.Destroy;
 begin
   {$IFDEF UNIX}
@@ -98,7 +92,7 @@ begin
   if (APath = '') or (APath[1] <> '/') then
     raise ELWPTRegistryFileOpenError.InvalidFile(
       'registry file path must be absolute');
-  CurrentDescriptor := FpOpen(PChar('/'), O_RDONLY or DirectoryFlag
+  CurrentDescriptor := OpenProtectedDescriptor('/', O_RDONLY or DirectoryFlag
     or NonBlockingFlag);
   if CurrentDescriptor < 0 then
     raise ELWPTRegistryFileOpenError.Unavailable(
@@ -121,7 +115,7 @@ begin
       while (Position <= Length(APath)) and (APath[Position] = '/') do
         Inc(Position);
       IsFinal := Position > Length(APath);
-      if RegistryFileStatusAt(CurrentDescriptor, PChar(Component), LinkInfo,
+      if StatusAt(CurrentDescriptor, PChar(Component), LinkInfo,
         NoFollowStatusFlag) <> 0 then
         { fstatat is a direct libc call. Its errno can differ from fpGetErrno. }
         raise LookupFailure('registry file component could not be inspected safely',
@@ -144,7 +138,7 @@ begin
         OpenFlags := O_RDONLY or NoFollowFlag or NonBlockingFlag
           or DirectoryFlag;
       end;
-      NextDescriptor := RegistryOpenAt(CurrentDescriptor, PChar(Component),
+      NextDescriptor := OpenProtectedDescriptorAt(CurrentDescriptor, Component,
         OpenFlags);
       if NextDescriptor < 0 then
         raise ELWPTRegistryFileOpenError.Unavailable(

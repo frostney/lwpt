@@ -76,8 +76,37 @@ A missing or wrong pin fails the build. Pin the Debian base image by digest
 as well. The release binary links glibc, so a musl base such as Alpine does
 not work, and it loads OpenSSL 3 (`libssl3`) at run time for TLS. The image
 declares `/var/lib/lwpt-registry` as its data volume, owned by UID and GID
-10001 with mode `0700`. A named volume inherits that ownership. A bind mount
-must be `chown`ed to 10001 first.
+10001 with mode `0700`. A named volume inherits that ownership. For a bind mount,
+[prepare the directory](#directory-access) first.
+
+## Directory access
+
+Run the origin or mirror as the account that owns its data directory.
+Keep the parent under trusted control. On Unix, LWPT creates directories
+with mode `0700` and files with mode `0600`, subject to the process umask.
+On Windows it uses a protected access list.
+
+For a new Unix bind mount, create the directory on the host, set its
+owner to the container's service account and restrict access before
+running `registry init`. For the image above, use `chown 10001:10001 <directory>`
+and `chmod 0700 <directory>`. A plain `mkdir` under umask `002` leaves
+the directory group-writable.
+
+If the CLI or the origin log reports `registry_directory_permissions`,
+stop the service and check the root **and its subdirectories**. Restore the
+service account as owner. On Unix remove group and other write permission
+and check ACLs for additional write grants. On Windows remove write grants
+to other accounts. The registry permits the service identity, owner rights,
+SYSTEM and local administrators. LWPT does not fix permissions automatically.
+
+A `registry_path_link` error means a path contains a symbolic link or
+reparse point. Check each parent of the data directory too. Point
+`--data-dir` at a path without links. If a link replaced a registry
+directory, restore the real directory from a trusted copy. Run
+`lwpt registry verify --data-dir <directory>` as the service account
+before restarting an existing deployment. For a new, empty store, retry
+`registry init`. [ADR-0074](../adr/0074-registry-directory-handles.md)
+describes how the checks protect a write.
 
 ## Run an origin with direct TLS
 
@@ -446,8 +475,12 @@ re-initialize it and sync from scratch.
 
 ## Upgrades and the persisted schema
 
-- **Procedure.** Back up, stop the old container (graceful), and start the
-  new image tag on the same volume. The first start runs the same recovery
+- **Before upgrading**, check [directory access](#directory-access) on the
+  existing volume, including nested directories. Earlier versions accepted
+  shared write access. Correct ownership and permissions before the first
+  restart or LWPT will refuse to open the store.
+- **Procedure.** Back up the volume, stop the old container gracefully and
+  start the new image tag on the same volume. The first start runs the same recovery
   and verification as any start. `registry init`, `serve`, `verify`, and
   `sync` need no migration step between releases that keep the schemas
   below.
@@ -498,7 +531,12 @@ response. Clearing unreferenced uploads helps only with
 HTTP 500 `state_corrupt` means that a required file is missing or stored
 data failed verification. The client stops on this response too. A
 temporary file access failure, such as a sharing violation, returns 503.
-Look for `state_unavailable` with the request ID in the origin's log.
+Look up the request ID in the origin's log. A sharing violation can
+produce `state_unavailable`. If the log reports
+`registry_directory_permissions` during upload admission or commit,
+the client receives 503 `temporary_failure`. A symbolic link or reparse
+point (`registry_path_link`) gives 500 `state_corrupt`. In both cases
+correct the [directory access](#directory-access) before retrying.
 
 For either permanent error, look up the request ID in the origin's audit
 records and standard error log. The log names the limit or the failed
@@ -543,11 +581,14 @@ retention or checkpointed-history design would need a protocol change.
   hard-killed Windows server can leave its CNG key container behind. A
   macOS server recovers its temporary keychain at the next start.
 - **Storage.** The data directory must be on a local file system that
-  provides atomic rename within the directory and operating-system advisory
-  locks, with no symbolic links in any registry path. Network and shared
-  file systems are not supported. Private files rely on POSIX mode `0600` or
-  a Windows owner ACL. Restore a data directory onto the same operating
-  system family. Cross-OS moves are untested.
+  supports atomic rename, including exclusive rename that refuses to replace
+  an existing file, and operating-system advisory locks. Keep the staging
+  and destination directories on the same file system. Use paths without
+  symbolic links or reparse points. LWPT refuses staged files with more
+  than one hard link. Network and shared file systems are not supported.
+  Private files rely on POSIX mode `0600` or a Windows owner ACL. Restore a
+  data directory onto the same operating system family. Cross-OS moves
+  are untested.
 - **Time.** Run a synchronized UTC clock. Origins refuse to commit while
   their clock is behind the active checkpoint, and mirrors refuse to sync
   while theirs is behind the accepted clock floor. Containers share the
