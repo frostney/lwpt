@@ -70,6 +70,9 @@ uses
 
   LWPT.Analysis.JSON,
   LWPT.BuildCache,
+  {$IFDEF INSTALL_TESTING}
+  LWPT.BuildResultManifest,
+  {$ENDIF}
   LWPT.BuildSession,
   LWPT.CompilerOptions,
   LWPT.Command.Common,
@@ -1266,6 +1269,9 @@ var
   Code, InventorySuites, InventoryCases: Integer;
   LastProgressAt, WaitNow, WaitStartedAt: QWord;
   ArtifactStaged, ReleasingWorkerForWait, WaitedForProducer: Boolean;
+  {$IFDEF INSTALL_TESTING}
+  InitialMiss: string;
+  {$ENDIF}
 
   procedure PrepareCompiler;
   var
@@ -1453,10 +1459,17 @@ begin
         CacheFingerprint := CaptureFingerprint(@UnitInputs)
       else CacheFingerprint := CaptureFingerprint;
       {$IFDEF INSTALL_TESTING}
-      { Model another producer publishing after our initial miss. Only
-        the first lookup is hidden. Lease acquisition and reuse stay real. }
-      if TestSeamValue('MISS_INITIAL_TEST_RESULT') = '1' then
-        CacheReason := 'no-result'
+      { Replay a miss at the current key or, if the source has since
+        changed, at the key captured before the edit. The lease, second
+        lookup and input check all run normally. }
+      InitialMiss := TestSeamValue('MISS_INITIAL_TEST_RESULT');
+      if InitialMiss <> '1' then
+        InitialMiss := CanonicalBuildCacheDigest(InitialMiss);
+      if InitialMiss <> '' then
+      begin
+        if InitialMiss <> '1' then CacheFingerprint := InitialMiss;
+        CacheReason := 'no-result';
+      end
       else
       {$ENDIF}
         StageCachedResult;

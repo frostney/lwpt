@@ -43,7 +43,7 @@ type
     function CacheEnvironment(const ACacheRoot, AMarker: string): TStringArray;
     function ResultKey(const ARunName, AOutput: string;
       out AStored: Boolean): string;
-    function CountFiles(const ARoot: string): Integer;
+    function CountFiles(const ARoot: string; const AFileName: string = ''): Integer;
     function CountMarkerLines(const APath: string): Integer;
     function FindReference(const ACacheRoot, ARoot, AKind: string): string;
     function ObjectPath(const ACacheRoot, ADigest: string): string;
@@ -157,8 +157,8 @@ begin
     Lines.Text := AOutput;
     for Line in Lines do
     begin
-      { A waiter can miss, acquire the lease and find the result on
-        the required recheck after the producer releases it (ADR-0038). }
+      { A miss can become a takeover hit on the first lease attempt
+        or after waiting for another producer (ADR-0038). }
       if (Pos('cache stored: sha256:', Line) <> 1)
         and (Pos('cache hit: sha256:', Line) <> 1)
         and (Pos('cache wait hit: sha256:', Line) <> 1)
@@ -176,7 +176,7 @@ begin
     Fail('missing cache result in the ' + ARunName + LineEnding + AOutput);
 end;
 
-function TTestCache.CountFiles(const ARoot: string): Integer;
+function TTestCache.CountFiles(const ARoot, AFileName: string): Integer;
 var
   Search: TSearchRec;
   Base: string;
@@ -189,8 +189,8 @@ begin
     repeat
       if (Search.Name = '.') or (Search.Name = '..') then Continue;
       if (Search.Attr and faDirectory) <> 0 then
-        Inc(Result, CountFiles(Base + Search.Name))
-      else
+        Inc(Result, CountFiles(Base + Search.Name, AFileName))
+      else if (AFileName = '') or (Search.Name = AFileName) then
         Inc(Result);
     until FindNext(Search) <> 0;
   finally
@@ -406,6 +406,18 @@ begin
     or (Pos(' unit_wait_ms=0 compiler_ms=0 execute_ms=', Consumer.Stdout) = 0) then
     Fail('expected reuse without waiting or compiling' + LineEnding + Consumer.Stdout);
   Expect<Integer>(CountMarkerLines(Marker)).ToBe(2);
+
+  { Replay the same miss after an edit. The late result must be discarded
+    before execution, including its copy in the failed session. }
+  WriteTextFile(ProjectRoot + '/tests/CacheFixture.Test.pas', MarkerProgram(0) + #10);
+  Environment[High(Environment) - 1] := PROJECT_NAME
+    + '_TEST_MISS_INITIAL_TEST_RESULT=' + ProducerKey;
+  Consumer := RunLwptTesting(['test', '--verbose', '--jobs=1'], ProjectRoot, Environment);
+  if (Consumer.ExitCode <> 1) or (Pos('its results are void', Consumer.Stderr) = 0) then
+    Fail('expected the edited input to void reuse' + LineEnding
+      + Consumer.Stdout + Consumer.Stderr);
+  Expect<Integer>(CountMarkerLines(Marker)).ToBe(2);
+  Expect<Integer>(CountFiles(ProjectRoot + '/.lwpt/sessions', 'artifact-set')).ToBe(0);
 end;
 
 procedure TTestCache.TestSourceUnitAndFlagsInvalidateFingerprint;
