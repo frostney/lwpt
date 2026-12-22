@@ -409,8 +409,11 @@ docker run --rm --network none \
    Progress goes to stderr. Use ordinary output for this procedure.
    `--silent` hides the status fields and the marker as well as progress.
    Automation using that option can check the exit status.
-   If an archive is missing (`state_missing`) or differs (`object_hash_mismatch`), recover
-   the reported digest from a consistent backup and repeat the check.
+   If an archive is missing (`state_missing`) or differs
+   (`object_hash_mismatch`), recover the reported digest from a consistent
+   backup and repeat the check. For `state_unavailable`, check the service
+   account's read permissions, open file limits and any exclusive file
+   locks before repeating verification.
    A `proof_limit_exceeded` error means the proof exceeds the client's
    budget. Check the advertised URL and the size of the registry history.
 2. Compare the reported origin and sequence with your independent record.
@@ -477,7 +480,7 @@ re-initialize it and sync from scratch.
 | Commits | Wait up to 5 s for the publication lease, then 503 with `Retry-After`; refused while the server clock is behind the active checkpoint | ADR-0049 |
 | Tokens | Expire after 1 to 365 days (90 by default); at most 1,000 active | ADR-0049 |
 | Checkpoints | Valid for exactly seven days; the origin renews with less than 24 hours left, at start or on the next request | ADR-0043, ADR-0045 |
-| History | Verification walks the whole snapshot chain within 64 MiB of metadata, 10,000 documents, 10,000 snapshots, and 1,000 rotations | [`registry-spec.md`](./registry-spec.md#acquisition-and-locked-proof-verification) |
+| History | Verification walks the whole snapshot chain within 64 MiB of metadata, 10,000 documents, 10,000 snapshots, and 1,000 rotations (507 `history_budget_exceeded` beyond these limits) | [`registry-spec.md`](./registry-spec.md#acquisition-and-locked-proof-verification) |
 | Mirrors | 32 GiB store and 8 GiB per sync by default; two archive transfers at a time; 120 s per request; 60 minutes per sync | [ADR-0045](../adr/0045-verified-registry-mirror.md) |
 | Storage growth | Objects, records, snapshots, checkpoints, and audit records are never pruned on an origin | ADR-0043, ADR-0049 |
 | Addresses | Portable listeners are IPv4 only (IPv6 only on macOS 26 and newer); clients connect over IPv4 only | ADR-0043, ADR-0045 |
@@ -487,11 +490,32 @@ every current record, about 75 bytes each, and publication, synchronization,
 and installation verify the whole chain. The 64 MiB budget is therefore
 reached after roughly 1,300 published versions or yank changes on one
 origin. This figure is estimated from the document sizes, not measured.
-Beyond it, the origin refuses the publication that would exceed the budget.
-That refusal currently reaches the client as a retryable HTTP 503
-`temporary_failure`, so `lwpt registry publish` makes all five attempts before
-failing with `temporary_failure` rather than a capacity-specific code; a
-distinct code is follow-up work.
+The origin refuses a publish, yank or restore that would exceed the budget
+with HTTP 507 `history_budget_exceeded`. The publisher stops after that
+response. Clearing unreferenced uploads helps only with
+`storage_budget_exceeded`, which is a separate limit.
+
+HTTP 500 `state_corrupt` means that a required file is missing or stored
+data failed verification. The client stops on this response too. A
+temporary file access failure, such as a sharing violation, returns 503.
+Look for `state_unavailable` with the request ID in the origin's log.
+
+For either permanent error, look up the request ID in the origin's audit
+records and standard error log. The log names the limit or the failed
+check, such as `record_hash_mismatch`. For `state_corrupt`, pause writes
+and run `lwpt registry verify --full --data-dir <dir>`. Follow
+[Backup and restore](#backup-and-restore) to verify the data against a
+known good backup before resuming.
+
+For `immutable_conflict`, the log identifies the conflicting file relative
+to the registry data directory. Full verification checks the active proof
+and its referenced archives. It can pass when the conflicting file belongs
+to a change that never became active. Keep the service stopped, preserve
+a backup and check the logged file against the expected content address.
+If the file is unreferenced and its bytes are wrong, move it outside the
+store. Repeat verification and retry the change. Restore from a consistent
+backup if you cannot establish which files are safe to move.
+
 Verification time grows with history too. Plan capacity accordingly. A
 retention or checkpointed-history design would need a protocol change.
 

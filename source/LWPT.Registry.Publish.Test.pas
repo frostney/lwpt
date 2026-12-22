@@ -149,6 +149,9 @@ begin
     .ToBe('authentication_required');
   Expect<string>(RegistryPublicationErrorCode('storage_budget_exceeded'))
     .ToBe('storage_budget_exceeded');
+  Expect<string>(RegistryPublicationErrorCode('history_budget_exceeded'))
+    .ToBe('history_budget_exceeded');
+  Expect<string>(RegistryPublicationErrorCode('state_corrupt')).ToBe('state_corrupt');
   Expect<string>(RegistryPublicationErrorCode('temporary_failure')).ToBe('temporary_failure');
   { Grammar-valid but not a listed code. }
   Expect<string>(RegistryPublicationErrorCode('made_up_code')).ToBe('unrecognized_error');

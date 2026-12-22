@@ -29,7 +29,6 @@ uses
   Generics.Collections,
   SysUtils,
 
-  LWPT.Registry.Filesystem,
   LWPT.Registry.Store;
 
 function DistinctRegistryArchives(const APackages: TLWPTRegistryPackageArray;
@@ -76,13 +75,7 @@ begin
     if Assigned(AProgress) then AProgress;
     Package := APackages[Index];
     Path := IncludeTrailingPathDelimiter(ADirectory) + RegistryDigestHex(Package.ArchiveHash);
-    try
-      Stream := OpenRegistryFileWithoutFollowingLinks(Path);
-    except
-      on ELWPTRegistryFileOpenError do
-        raise ELWPTRegistryError.CreateStable('state_missing',
-          'cannot open archive ' + Package.ArchiveHash);
-    end;
+    Stream := OpenRequiredRegistryFile(Path, 'cannot open archive ' + Package.ArchiveHash);
     try
       try
         VerifyRegistryArtifact(Package, Stream, AProgress);
