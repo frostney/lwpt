@@ -34,6 +34,7 @@ type
       ARelease: string): TProcess;
     procedure ArmHooks(const AKeyRoot: string);
     {$IFDEF UNIX}
+    procedure AgeDirectory(const APath: string);
     procedure ExpectReplacedGuardIsLocked(
       const ACoordinator: TLWPTProducerLeaseCoordinator);
     {$ENDIF}
@@ -62,6 +63,7 @@ type
     {$IFDEF UNIX}
     procedure TestRepairLeavesRemovalInProgress;
     procedure TestRepairReclaimsOldGuardlessContent;
+    procedure TestRepairLeavesOldKeyOlderVersionIsRemoving;
     procedure TestRepairReclaimsKeyWithLinkedGuard;
     procedure TestRepairSkipsKeyReplacedAfterGuardOpen;
     procedure TestProducerLocksReplacedGuard;
@@ -136,6 +138,17 @@ begin
   if (AStage = gtsBeforeOpen) and not HookFired then DetachHookedKey;
   if AStage = gtsAfterFailedOpen then
     WriteTextFile(ExtractFileDir(HookGuardPath) + '/state', 'recreated');
+end;
+
+{ An older version's repair deletes a detached key's guard before the rest. }
+procedure DeleteGuardBeforeOpen(const AGuardPath: string;
+  const AStage: TLWPTProducerGuardTestStage);
+begin
+  if HookFired or (AStage <> gtsBeforeOpen)
+     or (AGuardPath <> HookGuardPath) then Exit;
+  HookFired := True;
+  if not SysUtils.DeleteFile(AGuardPath) then
+    raise Exception.Create('failed to delete the hooked guard');
 end;
 
 procedure RemoveKeyBeforeEveryOpen(const AGuardPath: string;
@@ -744,22 +757,54 @@ begin
   end;
 end;
 
+procedure TProducerLeaseContract.AgeDirectory(const APath: string);
+var
+  Stamp: utimbuf;
+begin
+  Stamp.actime := FpTime - 3 * SecsPerDay;
+  Stamp.modtime := Stamp.actime;
+  Expect<Integer>(FpUtime(PChar(APath), @Stamp)).ToBe(0);
+end;
+
 procedure TProducerLeaseContract.TestRepairReclaimsOldGuardlessContent;
 var
   Cache, Leftover: string;
   Live, Reclaimed: Integer;
-  Stamp: utimbuf;
 begin
   { Older versions could stop after deleting the guard but not the rest. }
   Cache := FScratch + '/cache';
   Leftover := CacheKeyRoot(Cache, TEST_KEY) + '.repair-' + StringOfChar('c', 64);
   WriteTextFile(Leftover + '/state', 'abandoned');
-  Stamp.actime := FpTime - 3 * SecsPerDay;
-  Stamp.modtime := Stamp.actime;
-  Expect<Integer>(FpUtime(PChar(Leftover), @Stamp)).ToBe(0);
+  AgeDirectory(Leftover);
   Reclaimed := RepairProducerLeases(Cache, Live);
   Expect<Integer>(Reclaimed).ToBe(1);
   Expect<Boolean>(DirectoryExists(Leftover)).ToBe(False);
+end;
+
+procedure TProducerLeaseContract.TestRepairLeavesOldKeyOlderVersionIsRemoving;
+var
+  Cache, Removing: string;
+  Live, Reclaimed: Integer;
+begin
+  { Renaming a key keeps the age of its directory, so a key that was idle for
+    days still looks old while it is listed. Deleting its guard makes it
+    recent. }
+  Cache := FScratch + '/cache';
+  Removing := CacheKeyRoot(Cache, TEST_KEY) + '.repair-' + StringOfChar('b', 64);
+  WriteTextFile(Removing + '/owner.guard', '');
+  WriteTextFile(Removing + '/state', 'being removed');
+  AgeDirectory(Removing);
+  ArmHooks(Removing);
+  ProducerGuardOpenTestHook := DeleteGuardBeforeOpen;
+  try
+    Reclaimed := RepairProducerLeases(Cache, Live);
+  finally
+    ProducerGuardOpenTestHook := nil;
+  end;
+  Expect<Boolean>(HookFired).ToBe(True);
+  Expect<Integer>(Reclaimed).ToBe(0);
+  Expect<Boolean>(FileExists(Removing + '/state')).ToBe(True);
+  Expect<Boolean>(FileExists(Removing + '/owner.guard')).ToBe(False);
 end;
 
 procedure TProducerLeaseContract.TestRepairReclaimsKeyWithLinkedGuard;
@@ -849,6 +894,8 @@ begin
     TestRepairLeavesRemovalInProgress);
   Test('repair reclaims old content whose guard is gone',
     TestRepairReclaimsOldGuardlessContent);
+  Test('repair leaves an old key that an older version is removing',
+    TestRepairLeavesOldKeyOlderVersionIsRemoving);
   Test('repair reclaims a key whose guard is a link',
     TestRepairReclaimsKeyWithLinkedGuard);
   Test('repair skips a key replaced after its guard opened',

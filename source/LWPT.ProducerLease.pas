@@ -4,7 +4,8 @@
   publishes heartbeat metadata only for diagnostics. The guard, rather than
   process identifiers or timestamps, is the liveness authority: a crashed
   process releases it automatically, while a healthy long-running producer
-  cannot be displaced because a heartbeat write was delayed. }
+  cannot be displaced because a heartbeat write was delayed. Only a directory
+  that an older version detached and left without a guard is judged by age. }
 unit LWPT.ProducerLease;
 
 {$I Shared.inc}
@@ -135,16 +136,15 @@ const
   STATE_SCHEMA = 1;
   STATE_MAX_BYTES = 64 * 1024;
   DEFAULT_STALE_SECONDS = 30;
-  { A key directory name: the digest after its two-character prefix. }
-  KEY_NAME_LENGTH = 62;
+  { A key is a hexadecimal digest: a prefix directory, then a directory
+    named by the rest. }
+  KEY_PREFIX_LENGTH = 2;
+  KEY_NAME_LENGTH = 2 * SizeOf(TSHA256Digest) - KEY_PREFIX_LENGTH;
   { Each further attempt follows a detach by another process. }
   MAX_GUARD_ATTEMPTS = 8;
   { How long a detached directory without a guard must be unchanged before
     its remaining content counts as abandoned. }
   ABANDONED_REMOVAL_DAYS = 1;
-  {$IFDEF MSWINDOWS}
-  STATUS_DELETE_PENDING_LWPT = LongWord($C0000056);
-  {$ENDIF}
   {$IFDEF UNIX}
   {$IFDEF LINUX}
   F_WRLCK_LWPT = 1;
@@ -547,15 +547,50 @@ begin
   LongPathRemoveDir(APath);
 end;
 
+{ Removes a detached directory under its guard. On Windows the detach
+  released the guard, so AGuard is nil and the removal takes it again first;
+  False means another repair is already removing the directory. }
+function RemoveDetachedLease(const APath: string;
+  var AGuard: TLWPTProducerGuard): Boolean;
+var
+  Existing: ILWPTLeaseStorage;
+begin
+  if AGuard = nil then
+  begin
+    Existing := TPathLeaseStorage.CreateForExistingGuards;
+    if TLWPTProducerGuard.Acquire(IncludeTrailingPathDelimiter(APath)
+         + GUARD_FILE, AGuard, Existing, False) <> goAcquired then Exit(False);
+  end;
+  try
+    RemoveLeaseContents(APath);
+  finally
+    FreeAndNil(AGuard);
+  end;
+  RemoveLeaseShell(APath);
+  Result := True;
+end;
+
+function UnchangedSinceAbandoned(const APath: string): Boolean;
+var
+  Search: TSearchRec;
+begin
+  Result := False;
+  if SysUtils.FindFirst(APath, faAnyFile, Search) <> 0 then Exit;
+  Result := Now - Search.TimeStamp >= ABANDONED_REMOVAL_DAYS;
+  SysUtils.FindClose(Search);
+end;
+
 { Reclaims a directory that is not a key: what a repair or retirement
   detached and has not finished removing. Its remover holds the guard until
   only the guard is left, so a held guard means the removal is in progress
   and a missing one means the directory is empty or about to be. Older
   versions delete in listing order, so theirs can lose the guard before the
-  rest: content that has not changed for ABANDONED_REMOVAL_DAYS has no
-  remover, and is reclaimed under a new guard. }
+  rest. Deleting the guard changed the directory, so its age, read only once
+  the guard is known to be missing, tells a removal in progress from one that
+  stopped: the content of an unchanged directory is reclaimed under a new
+  guard. }
 function ReclaimDetachedLease(const APath: string;
-  const AChangedAt: TDateTime; const AStorage: ILWPTLeaseStorage): Boolean;
+  const AStorage: ILWPTLeaseStorage): Boolean;
 var
   Existing: ILWPTLeaseStorage;
   Guard: TLWPTProducerGuard;
@@ -569,39 +604,11 @@ begin
   if Outcome = goAbsent then
   begin
     if LongPathRemoveDir(APath) then Exit(True);
-    if Now - AChangedAt < ABANDONED_REMOVAL_DAYS then Exit(False);
+    if not UnchangedSinceAbandoned(APath) then Exit(False);
     Outcome := TLWPTProducerGuard.Acquire(GuardPath, Guard, AStorage, False);
   end;
   if Outcome <> goAcquired then Exit(False);
-  try
-    RemoveLeaseContents(APath);
-  finally
-    Guard.Free;
-  end;
-  RemoveLeaseShell(APath);
-  Result := True;
-end;
-
-{ Removes a key directory this process detached. On Windows the detach
-  released the guard, so the removal takes it again first; when it cannot,
-  another repair is already removing the directory. }
-procedure RemoveDetachedLease(const APath: string;
-  var AGuard: TLWPTProducerGuard);
-var
-  Existing: ILWPTLeaseStorage;
-begin
-  if AGuard = nil then
-  begin
-    Existing := TPathLeaseStorage.CreateForExistingGuards;
-    if TLWPTProducerGuard.Acquire(IncludeTrailingPathDelimiter(APath)
-         + GUARD_FILE, AGuard, Existing, False) <> goAcquired then Exit;
-  end;
-  try
-    RemoveLeaseContents(APath);
-  finally
-    FreeAndNil(AGuard);
-  end;
-  RemoveLeaseShell(APath);
+  Result := RemoveDetachedLease(APath, Guard);
 end;
 
 function RepairProducerLeases(const ACacheRoot: string;
@@ -683,8 +690,7 @@ begin
             + KeySearch.Name;
           if not IsLeaseKeyName(KeySearch.Name) then
           begin
-            if ReclaimDetachedLease(KeyRootPath, KeySearch.TimeStamp,
-                 Storage) then Inc(Result);
+            if ReclaimDetachedLease(KeyRootPath, Storage) then Inc(Result);
             Continue;
           end;
           Guard := nil;
@@ -717,7 +723,9 @@ begin
             if IsDirSymlinkOrJunction(QuarantinePath) then
               WipeDir(QuarantinePath)
             else if DirectoryExists(QuarantinePath) then
-              RemoveDetachedLease(QuarantinePath, Guard)
+            begin
+              if not RemoveDetachedLease(QuarantinePath, Guard) then Continue;
+            end
             else if FileExists(QuarantinePath)
                and not SysUtils.DeleteFile(QuarantinePath) then
               raise ELWPTProducerLeaseError.CreateFmt(
@@ -765,7 +773,8 @@ function TLWPTProducerLeaseCoordinator.KeyRoot(
   const AKeyDigest: string): string;
 begin
   Result := IncludeTrailingPathDelimiter(FRoot) + 'sha256/'
-    + Copy(AKeyDigest, 1, 2) + '/' + Copy(AKeyDigest, 3, MaxInt);
+    + Copy(AKeyDigest, 1, KEY_PREFIX_LENGTH) + '/'
+    + Copy(AKeyDigest, KEY_PREFIX_LENGTH + 1, MaxInt);
 end;
 
 procedure EnsureLeaseDirectory(const AKeyDirectory: string);
@@ -835,7 +844,7 @@ begin
   AAbsent := (ErrorCode = ERROR_FILE_NOT_FOUND)
     or (ErrorCode = ERROR_PATH_NOT_FOUND)
     or ((ErrorCode = ERROR_ACCESS_DENIED)
-      and (LastWindowsNtStatus = STATUS_DELETE_PENDING_LWPT));
+      and (LastWindowsNtStatus = StatusDeletePending));
   {$ENDIF}
   {$IFDEF OBJECTSTORE_TESTING}
   if Assigned(ProducerGuardOpenTestHook) then
@@ -847,14 +856,22 @@ function TPathLeaseStorage.GuardNamesPath(const AHandle: THandle;
   const APath: string): Boolean;
 {$IFDEF UNIX}
 var
+  ErrorCode: Integer;
   Opened, Named: Stat;
 {$ENDIF}
 begin
   {$IFDEF UNIX}
   { stat opens nothing, so it cannot release this process's record lock. It
     follows a linked guard as the open did, so repair can still remove one. }
+  if FpStat(APath, Named) <> 0 then
+  begin
+    ErrorCode := FpGetErrNo;
+    if ErrorCode = ESysENOENT then Exit(False);
+    raise ELWPTProducerLeaseError.CreateFmt(
+      'failed to check producer guard at %s (system error %d)',
+      [APath, ErrorCode]);
+  end;
   Result := (FpFStat(LongInt(AHandle), Opened) = 0)
-    and (FpStat(APath, Named) = 0)
     and (Opened.st_dev = Named.st_dev) and (Opened.st_ino = Named.st_ino);
   {$ENDIF}
   {$IFDEF MSWINDOWS}
@@ -882,10 +899,23 @@ begin
 end;
 
 procedure TPathLeaseStorage.RemoveRetired(const APath: string);
+{$IFDEF MSWINDOWS}
+var
+  Guard: TLWPTProducerGuard;
+{$ENDIF}
 begin
   if not DirectoryExists(APath) or IsDirSymlinkOrJunction(APath) then Exit;
+  {$IFDEF MSWINDOWS}
+  { The detach released the guard. }
+  Guard := nil;
+  RemoveDetachedLease(APath, Guard);
+  {$ENDIF}
+  {$IFDEF UNIX}
+  { The caller still holds the guard. Opening it again here would release
+    that lock when the second descriptor closes. }
   RemoveLeaseContents(APath);
   RemoveLeaseShell(APath);
+  {$ENDIF}
 end;
 
 function TLWPTProducerLeaseCoordinator.TryAcquireGuard(
