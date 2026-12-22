@@ -30,15 +30,18 @@ Previously each of these cases could consume all five client attempts.
 
 Return `retryable = false`, omit `Retry-After` and stop after the failed
 mutation. Use fixed response text, the same public code in the response
-and the audit record, and their shared request ID. Log the request ID and
-the failed check or budget on the origin's standard error stream. Keep
-paths and document contents out of these diagnostics.
+and the audit record, and their shared request ID. The origin logs the
+request ID and failed check or budget on standard error. For an immutable
+file conflict the log includes the generated address relative to the data
+directory. Keep host paths and document contents out of these diagnostics.
 
 A missing required file, a rejected file type or conflicting bytes at a
 content address establish a storage problem. A failed open due to access
-permissions or resource pressure does not. Keep the latter retryable.
-A conflict in stored history is a verification failure. A publisher
-trying to replace the contents of an existing version still receives 409.
+permissions, resource pressure or a component changing during the open
+does not. Report `state_unavailable` locally and keep that case retryable.
+A conflict in stored history or an incomplete key rotation chain is a
+verification failure. A publisher trying to replace the contents of an
+existing version still receives 409.
 
 The separate 507 `storage_budget_exceeded` covers unreferenced uploads.
 A busy lease, full body concurrency or a clock behind the current checkpoint

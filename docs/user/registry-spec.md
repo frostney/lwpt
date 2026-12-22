@@ -860,25 +860,25 @@ retryable = false
 
 Stable codes include:
 
-- `invalid_request` (`400`);
-- `authentication_required` (`401`);
-- `permission_denied` (`403`);
-- `not_found` (`404`);
+- `invalid_request` (`400`)
+- `authentication_required` (`401`)
+- `permission_denied` (`403`)
+- `not_found` (`404`)
 - `method_not_allowed` (`405`), including publication sent to a mirror or a
-  read-only origin;
-- `identity_conflict` (`409`);
-- `snapshot_conflict` (`409`);
-- `payload_too_large` (`413`);
-- `failed_dependency` (`424`);
-- `unsupported_protocol` (`426`);
-- `object_hash_mismatch` (`422`);
-- `rate_limited` (`429`);
+  read-only origin
+- `identity_conflict` (`409`)
+- `snapshot_conflict` (`409`)
+- `payload_too_large` (`413`)
+- `failed_dependency` (`424`)
+- `unsupported_protocol` (`426`)
+- `object_hash_mismatch` (`422`)
+- `rate_limited` (`429`)
 - `state_corrupt` (`500`), when a publish, yank or restore finds damaged
   or missing registry state
-- `temporary_failure` (`503`);
+- `temporary_failure` (`503`)
 - `history_budget_exceeded` (`507`), when the proposed change would exceed
-  the origin's history verification limits;
-- `storage_budget_exceeded` (`507`).
+  the origin's history verification limits
+- `storage_budget_exceeded` (`507`)
 
 Error `message` fields are fixed server text. They never echo request content,
 so a credential misplaced in a path, header, or body is not reflected.

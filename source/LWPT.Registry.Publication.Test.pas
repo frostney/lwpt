@@ -157,6 +157,7 @@ type
     procedure TestStorageBudget;
     procedure TestHistoryBudget;
     procedure TestCorruptCommitState;
+    procedure TestBrokenRotationHistory;
     procedure TestAuditRecordsAreSecretFree;
     procedure TestServerClockBehindHeadRefuses;
     procedure TestFailureBeforePointerKeepsOldHead;
@@ -1315,6 +1316,38 @@ begin
   ExpectPermanentFailure(Response, 500, 'state_corrupt', 4);
 end;
 
+procedure TRegistryPublicationContract.TestBrokenRotationHistory;
+var
+  Archive: TBytes;
+  RootKey, RotationPath, Rotation, PointerBefore: string;
+  Response: TRawHTTPResponse;
+begin
+  StartOrigin('', '', RegistryTimestampNow);
+  Archive := Bytes('rotation history');
+  Expect<Integer>(Upload(Archive).Status).ToBe(201);
+  RootKey := InspectRegistryCheckpoint(FStore.LoadResource(
+    FStore.LoadCurrentState.CheckpointPath)).KeyId;
+  FStore.RotateKey(RootKey, RegistryTimestampNow);
+  PointerBefore := ReadBinaryFile(FRoot + '/state/current.toml');
+  RotationPath := FRoot + '/rotations/2.toml';
+  Rotation := ReadBinaryFile(RotationPath);
+  { A future rotation whose sequence differs from its name cannot be
+    reconciled as an interrupted commit. }
+  WriteTextFile(FRoot + '/rotations/3.toml', Rotation);
+  Response := Publish('rotation-lib', '1.0.0', Archive);
+  ExpectPermanentFailure(Response, 500, 'state_corrupt', 1);
+  Expect<string>(ReadBinaryFile(FRoot + '/state/current.toml')).ToBe(PointerBefore);
+  Expect<Boolean>(DeleteFile(FRoot + '/rotations/3.toml')).ToBe(True);
+  { The active key needs the original rotation. }
+  Expect<Boolean>(DeleteFile(RotationPath)).ToBe(True);
+  Response := Publish('rotation-lib', '1.0.0', Archive);
+  ExpectPermanentFailure(Response, 500, 'state_corrupt', 2);
+  Expect<string>(ReadBinaryFile(FRoot + '/state/current.toml')).ToBe(PointerBefore);
+  WriteTextFile(RotationPath, Rotation);
+  Expect<Integer>(Publish('rotation-lib', '1.0.0', Archive).Status).ToBe(201);
+  Expect<Int64>(Sequence).ToBe(3);
+end;
+
 procedure TRegistryPublicationContract.TestAuditRecordsAreSecretFree;
 var
   Archive: TBytes;
@@ -2161,6 +2194,8 @@ begin
     TestHistoryBudget);
   Test('temporary record access retries and confirmed store damage stops the change',
     TestCorruptCommitState);
+  Test('inconsistent or missing rotations stop publication until repaired',
+    TestBrokenRotationHistory);
   Test('audit records hold validated metadata and no secrets',
     TestAuditRecordsAreSecretFree);
   Test('a server clock behind the active checkpoint refuses to commit',

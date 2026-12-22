@@ -690,16 +690,44 @@ end;
 
 function TLWPTRegistryPendingMutation.Finish: TLWPTRegistryHTTPResponse;
 const
-  STORE_INTEGRITY_ERRORS: array[0..11] of string = (
-    'checkpoint_expiry_invalid', 'checkpoint_hash_mismatch', 'checkpoint_state_mismatch',
-    'immutable_conflict', 'invalid_timestamp', 'key_id_mismatch', 'key_invalid',
-    'key_origin_mismatch', 'registry_path_link', 'resource_too_large',
-    'state_corrupt', 'state_missing');
+  { Only definitive store and origin-proof failures belong here. Time
+    skew and interrupted writes can recover on the next attempt. }
+  COMMIT_INTEGRITY_ERRORS: array[0..52] of string = (
+    'checkpoint_equivocation', 'checkpoint_expiry_invalid',
+    'checkpoint_hash_mismatch', 'checkpoint_lifetime_exceeded',
+    'checkpoint_origin_mismatch', 'checkpoint_state_mismatch',
+    'duplicate_package_identity', 'identity_conflict', 'immutable_conflict',
+    'invalid_accepted_state', 'invalid_registry_checkpoint',
+    'invalid_registry_checkpoint_uri', 'invalid_registry_dependency',
+    'invalid_registry_discovery_uri', 'invalid_registry_record',
+    'invalid_registry_record_dependencies', 'invalid_registry_role',
+    'invalid_registry_rotation_page', 'invalid_registry_signature_encoding',
+    'invalid_timestamp', 'invalid_trust_root', 'key_id_mismatch', 'key_invalid',
+    'key_origin_mismatch', 'mirror_advertises_authentication',
+    'mirror_advertises_publication', 'non_canonical_document',
+    'origin_publication_capability_missing',
+    'read_only_origin_advertises_authentication', 'record_hash_mismatch',
+    'registry_capability_missing', 'registry_discovery_scope_mismatch',
+    'registry_key_pin_mismatch', 'registry_key_rotation_incomplete',
+    'registry_origin_mismatch', 'registry_path_link',
+    'registry_record_hash_mismatch', 'registry_record_not_in_snapshot',
+    'registry_rotation_capability_mismatch', 'registry_rotation_origin_mismatch',
+    'registry_schema_capability_missing', 'resource_too_large',
+    'rotation_chain_invalid', 'signature_invalid', 'signature_key_mismatch',
+    'signature_payload_mismatch', 'snapshot_consistency_failed',
+    'snapshot_hash_mismatch', 'state_corrupt', 'state_missing',
+    'unsupported_registry_protocol', 'unsupported_registry_schema',
+    'unsupported_registry_signature');
 var
   Code, RequestID: string;
   Commit: TLWPTRegistryCommitResult;
   Outcome: TLWPTRegistryUploadOutcome;
   Status: Integer;
+
+  procedure LogCommitFailure(const ACause: string);
+  begin
+    WriteStandardError('registry request ' + RequestID + ' commit failed: ' + ACause);
+  end;
 
   { Normalize the store's local diagnostics to the public code used by both
     the response and the audit record. Keep verification details local. }
@@ -708,22 +736,25 @@ var
     if ACode = 'invalid_request' then Result := 400
     else if ACode = 'not_found' then Result := 404
     else if ACode = 'method_not_allowed' then Result := 405
+    { The request conflict must precede identity_conflict in stored history. }
     else if AError is ELWPTRegistryPublicationConflict then Result := 409
     else if ACode = 'payload_too_large' then Result := 413
     else if ACode = 'failed_dependency' then Result := 424
     else if ACode = 'proof_limit_exceeded' then
     begin
       { The verifier names the limit in a fixed diagnostic. }
-      WriteStandardError('registry request ' + RequestID + ' commit failed: '
-        + AError.Message);
+      LogCommitFailure(AError.Message);
       ACode := 'history_budget_exceeded';
       Result := 507;
     end
-    else if MatchStr(ACode, STORE_INTEGRITY_ERRORS)
-      or RegistryProofIntegrityFailure(ACode) then
+    else if MatchStr(ACode, COMMIT_INTEGRITY_ERRORS)
+      or (AError is ELWPTRegistryRotationMismatch) then
     begin
-      { The full exception can contain paths and document contents. }
-      WriteStandardError('registry request ' + RequestID + ' commit failed: ' + ACode);
+      { These two store diagnostics contain only a generated relative
+        address or a fixed explanation. Other messages may include input. }
+      if (ACode = 'immutable_conflict') or (AError is ELWPTRegistryRotationMismatch) then
+        LogCommitFailure(AError.Message)
+      else LogCommitFailure(ACode);
       ACode := 'state_corrupt';
       Result := 500;
     end
@@ -731,6 +762,8 @@ var
     begin
       { An interrupted write may have activated the new head. An idempotent
         retry resolves the outcome. }
+      if ACode = 'state_unavailable' then LogCommitFailure(ACode)
+      else LogCommitFailure(AError.ClassName);
       ACode := 'temporary_failure';
       Result := 503;
     end;

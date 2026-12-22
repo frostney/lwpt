@@ -13,9 +13,11 @@ uses
 type
   ELWPTRegistryFileOpenError = class(Exception)
   private
-    FUnavailable: Boolean;
+    FStateCode: string;
   public
-    function StateCode: string;
+    constructor InvalidFile(const AMessage: string);
+    constructor Unavailable(const AMessage: string);
+    property StateCode: string read FStateCode;
   end;
 
 function OpenRegistryFileWithoutFollowingLinks(const APath: string): TStream;
@@ -44,19 +46,25 @@ type
     destructor Destroy; override;
   end;
 
-function ELWPTRegistryFileOpenError.StateCode: string;
+constructor ELWPTRegistryFileOpenError.InvalidFile(const AMessage: string);
 begin
-  if FUnavailable then Result := 'state_unavailable'
-  else Result := 'state_missing';
+  inherited Create(AMessage);
+  FStateCode := 'state_missing';
 end;
 
-{ Missing components and rejected file types are definite failures. An OS
-  error alone does not establish that the store is damaged. }
-function AccessFailure(const AMessage: string;
-  const AMissing: Boolean = False): ELWPTRegistryFileOpenError;
+constructor ELWPTRegistryFileOpenError.Unavailable(const AMessage: string);
 begin
-  Result := ELWPTRegistryFileOpenError.Create(AMessage);
-  Result.FUnavailable := not AMissing;
+  inherited Create(AMessage);
+  FStateCode := 'state_unavailable';
+end;
+
+{ A failed lookup alone does not establish that a required component is
+  missing. Preserve the OS result before constructing the exception. }
+function LookupFailure(const AMessage: string;
+  const AMissing: Boolean): ELWPTRegistryFileOpenError;
+begin
+  if AMissing then Result := ELWPTRegistryFileOpenError.InvalidFile(AMessage)
+  else Result := ELWPTRegistryFileOpenError.Unavailable(AMessage);
 end;
 
 {$IFDEF UNIX}
@@ -88,12 +96,12 @@ var
   Position, Start: Integer;
 begin
   if (APath = '') or (APath[1] <> '/') then
-    raise ELWPTRegistryFileOpenError.Create(
+    raise ELWPTRegistryFileOpenError.InvalidFile(
       'registry file path must be absolute');
   CurrentDescriptor := FpOpen(PChar('/'), O_RDONLY or DirectoryFlag
     or NonBlockingFlag);
   if CurrentDescriptor < 0 then
-    raise AccessFailure(
+    raise ELWPTRegistryFileOpenError.Unavailable(
       'registry filesystem root could not be opened safely');
   try
     Position := 1;
@@ -108,7 +116,7 @@ begin
         Inc(Position);
       Component := Copy(APath, Start, Position - Start);
       if (Component = '.') or (Component = '..') then
-        raise ELWPTRegistryFileOpenError.Create(
+        raise ELWPTRegistryFileOpenError.InvalidFile(
           'registry file path is not canonical');
       while (Position <= Length(APath)) and (APath[Position] = '/') do
         Inc(Position);
@@ -116,22 +124,22 @@ begin
       if RegistryFileStatusAt(CurrentDescriptor, PChar(Component), LinkInfo,
         NoFollowStatusFlag) <> 0 then
         { fstatat is a direct libc call. Its errno can differ from fpGetErrno. }
-        raise AccessFailure('registry file component could not be inspected safely',
+        raise LookupFailure('registry file component could not be inspected safely',
           InitC.cerrno in [ESysENOENT, ESysENOTDIR]);
       if (LinkInfo.st_mode and S_IFMT) = S_IFLNK then
-        raise ELWPTRegistryFileOpenError.Create(
+        raise ELWPTRegistryFileOpenError.InvalidFile(
           'registry file path contains a link');
       if IsFinal then
       begin
         if (LinkInfo.st_mode and S_IFMT) <> S_IFREG then
-          raise ELWPTRegistryFileOpenError.Create(
+          raise ELWPTRegistryFileOpenError.InvalidFile(
             'registry file is not a regular file');
         OpenFlags := O_RDONLY or NoFollowFlag or NonBlockingFlag;
       end
       else
       begin
         if (LinkInfo.st_mode and S_IFMT) <> S_IFDIR then
-          raise ELWPTRegistryFileOpenError.Create(
+          raise ELWPTRegistryFileOpenError.InvalidFile(
             'registry file parent is not a directory');
         OpenFlags := O_RDONLY or NoFollowFlag or NonBlockingFlag
           or DirectoryFlag;
@@ -139,11 +147,13 @@ begin
       NextDescriptor := RegistryOpenAt(CurrentDescriptor, PChar(Component),
         OpenFlags);
       if NextDescriptor < 0 then
-        raise AccessFailure('registry file component could not be opened safely');
+        raise ELWPTRegistryFileOpenError.Unavailable(
+          'registry file component could not be opened safely');
       if FpFStat(NextDescriptor, OpenInfo) <> 0 then
       begin
         FpClose(NextDescriptor);
-        raise AccessFailure('registry file handle could not be inspected');
+        raise ELWPTRegistryFileOpenError.Unavailable(
+          'registry file handle could not be inspected');
       end;
       if (OpenInfo.st_dev <> LinkInfo.st_dev)
         or (OpenInfo.st_ino <> LinkInfo.st_ino)
@@ -151,7 +161,7 @@ begin
         <> (LinkInfo.st_mode and S_IFMT)) then
       begin
         FpClose(NextDescriptor);
-        raise ELWPTRegistryFileOpenError.Create(
+        raise ELWPTRegistryFileOpenError.Unavailable(
           'registry file component changed while opening');
       end;
       FpClose(CurrentDescriptor);
@@ -159,7 +169,7 @@ begin
       OpenedComponent := True;
     end;
     if not OpenedComponent or ((OpenInfo.st_mode and S_IFMT) <> S_IFREG) then
-      raise ELWPTRegistryFileOpenError.Create(
+      raise ELWPTRegistryFileOpenError.InvalidFile(
         'registry file is not a regular file');
     try
       Result := TOwnedHandleStream.Create(CurrentDescriptor);
@@ -217,7 +227,7 @@ begin
   ExpectedPath := StringReplace(ExpectedPath, '/', '\', [rfReplaceAll]);
   RootLength := RegistryWindowsRootLength(ExpectedPath);
   if RootLength = 0 then
-    raise ELWPTRegistryFileOpenError.Create(
+    raise ELWPTRegistryFileOpenError.InvalidFile(
       'registry file path must be absolute');
   SetLength(ParentHandles, 0);
   Handle := THandle(Windows.INVALID_HANDLE_VALUE);
@@ -235,12 +245,13 @@ begin
         Windows.OPEN_EXISTING, BackupSemantics
           or OpenReparsePoint, 0);
       if ParentHandle = THandle(Windows.INVALID_HANDLE_VALUE) then
-        raise AccessFailure('registry file parent could not be opened safely',
+        raise LookupFailure('registry file parent could not be opened safely',
           Windows.GetLastError in [ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND]);
       if not Windows.GetFileInformationByHandle(ParentHandle, FileInfo) then
       begin
         Windows.CloseHandle(ParentHandle);
-        raise AccessFailure('registry file parent could not be inspected');
+        raise ELWPTRegistryFileOpenError.Unavailable(
+          'registry file parent could not be inspected');
       end;
       if ((FileInfo.dwFileAttributes
         and Windows.FILE_ATTRIBUTE_DIRECTORY) = 0)
@@ -248,7 +259,7 @@ begin
         and Windows.FILE_ATTRIBUTE_REPARSE_POINT) <> 0) then
       begin
         Windows.CloseHandle(ParentHandle);
-        raise ELWPTRegistryFileOpenError.Create(
+        raise ELWPTRegistryFileOpenError.InvalidFile(
           'registry file parent is not a regular directory');
       end;
       SetLength(ParentHandles, Length(ParentHandles) + 1);
@@ -260,15 +271,16 @@ begin
         or Windows.FILE_SHARE_DELETE, nil, Windows.OPEN_EXISTING,
       OpenReparsePoint, 0);
     if Handle = THandle(Windows.INVALID_HANDLE_VALUE) then
-      raise AccessFailure('registry file could not be opened safely',
+      raise LookupFailure('registry file could not be opened safely',
         Windows.GetLastError in [ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND]);
     if not Windows.GetFileInformationByHandle(Handle, FileInfo) then
-      raise AccessFailure('registry file handle could not be inspected');
+      raise ELWPTRegistryFileOpenError.Unavailable(
+        'registry file handle could not be inspected');
     if ((FileInfo.dwFileAttributes
       and Windows.FILE_ATTRIBUTE_REPARSE_POINT) <> 0)
       or ((FileInfo.dwFileAttributes
       and Windows.FILE_ATTRIBUTE_DIRECTORY) <> 0) then
-      raise ELWPTRegistryFileOpenError.Create(
+      raise ELWPTRegistryFileOpenError.InvalidFile(
         'registry file is not a regular non-reparse file');
     Result := TOwnedHandleStream.Create(Handle);
     Handle := THandle(Windows.INVALID_HANDLE_VALUE);

@@ -409,8 +409,11 @@ docker run --rm --network none \
    Progress goes to stderr. Use ordinary output for this procedure.
    `--silent` hides the status fields and the marker as well as progress.
    Automation using that option can check the exit status.
-   If an archive is missing (`state_missing`) or differs (`object_hash_mismatch`), recover
-   the reported digest from a consistent backup and repeat the check.
+   If an archive is missing (`state_missing`) or differs
+   (`object_hash_mismatch`), recover the reported digest from a consistent
+   backup and repeat the check. For `state_unavailable`, check the service
+   account's read permissions, open file limits and any exclusive file
+   locks before repeating verification.
    A `proof_limit_exceeded` error means the proof exceeds the client's
    budget. Check the advertised URL and the size of the registry history.
 2. Compare the reported origin and sequence with your independent record.
@@ -495,6 +498,7 @@ response. Clearing unreferenced uploads helps only with
 HTTP 500 `state_corrupt` means that a required file is missing or stored
 data failed verification. The client stops on this response too. A
 temporary file access failure, such as a sharing violation, returns 503.
+Look for `state_unavailable` with the request ID in the origin's log.
 
 For either permanent error, look up the request ID in the origin's audit
 records and standard error log. The log names the limit or the failed
@@ -502,6 +506,15 @@ check, such as `record_hash_mismatch`. For `state_corrupt`, pause writes
 and run `lwpt registry verify --full --data-dir <dir>`. Follow
 [Backup and restore](#backup-and-restore) to verify the data against a
 known good backup before resuming.
+
+For `immutable_conflict`, the log identifies the conflicting file relative
+to the registry data directory. Full verification checks the active proof
+and its referenced archives. It can pass when the conflicting file belongs
+to a change that never became active. Keep the service stopped, preserve
+a backup and check the logged file against the expected content address.
+If the file is unreferenced and its bytes are wrong, move it outside the
+store. Repeat verification and retry the change. Restore from a consistent
+backup if you cannot establish which files are safe to move.
 
 Verification time grows with history too. Plan capacity accordingly. A
 retention or checkpointed-history design would need a protocol change.

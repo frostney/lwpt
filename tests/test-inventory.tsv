@@ -86,7 +86,7 @@ program	*	source/LWPT.Registry.ConsumerStore.Test.pas	1	17
 program	*	source/LWPT.Registry.Crypto.Test.pas	1	8
 program	*	source/LWPT.Registry.Incoming.Test.pas	1	11
 program	*	source/LWPT.Registry.Mirror.Test.pas	1	40
-program	*	source/LWPT.Registry.Publication.Test.pas	1	32
+program	*	source/LWPT.Registry.Publication.Test.pas	1	33
 program	*	source/LWPT.Registry.Publish.Test.pas	1	10
 program	*	source/LWPT.Registry.Store.Test.pas	1	50
 program	*	source/LWPT.Registry.Tokens.Test.pas	1	9
