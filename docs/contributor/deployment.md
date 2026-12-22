@@ -80,11 +80,14 @@ with `EHTTPError`.
 
 The deadline is monotonic and shared by connect, TLS handshake, request send,
 response headers, response body, and redirects. It is independent of per-read
-idleness, so periodic slow bytes do not reset it. The same contract wraps
-SecureTransport, OpenSSL, and SChannel while retaining each backend's existing
-certificate-chain and hostname checks. System DNS resolution remains
-synchronous; if it returns after the deadline, the request fails immediately
-before connecting.
+idleness, so periodic slow bytes do not reset it. The deadline covers
+[socket readiness waits](./packages.md#http-and-tls-clients). System DNS
+resolution remains synchronous. If it returns after the deadline, the
+request fails immediately before connecting.
+
+See [TLS peer identity](../adr/0073-tls-peer-identity.md) for how Secure
+Transport, OpenSSL and SChannel verify DNS names, IP addresses and pinned
+connections.
 
 LWPT's archive fetcher deliberately opts into a 256 MiB body budget and a
 300-second deadline because dependency archives are larger and slower than a

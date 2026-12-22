@@ -113,10 +113,9 @@ begin
   {$ENDIF}
 end;
 
-{ Darwin has no MSG_NOSIGNAL: a send to a peer that has closed raises
-  SIGPIPE unless the socket itself opts out. Every socket the relay creates
-  or accepts does, so a closed peer is an ordinary EPIPE failure. Accepted
-  sockets are set explicitly rather than relying on inheritance. }
+{ FPC 3.2.2 omits Darwin's MSG_NOSIGNAL constant. The relay sets
+  SO_NOSIGPIPE on each socket it creates or accepts so a closed peer
+  produces EPIPE even when the option was not inherited. }
 function PreventRelaySigPipe(const ASocket: TSocket): Boolean;
 {$IFDEF DARWIN}
 var
