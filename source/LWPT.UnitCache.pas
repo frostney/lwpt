@@ -676,11 +676,9 @@ const
   ReadOptions = 'Reading options from file ';
   SearchConfig = 'Configfile search: ';
   ReadUnit = 'PPU Loading ';
-  ReadInclude = ' Start reading includefile ';
   Compiling = 'Compiling ';
 var
   Path, Entry: string;
-  P: Integer;
 begin
   Result := True;
   if StartsStr(Compiler, ALine) then
@@ -714,14 +712,10 @@ begin
     FCompiled.Add(Path);
     FLoaded.Add(Stem(Path));
   end
-  else
-  begin
-    P := Pos(ReadInclude, ALine);
-    if P > 0 then ObserveFile(Copy(ALine, P + Length(ReadInclude), MaxInt))
-    else Result := StartsStr('Using ', ALine) or StartsStr('Searching file ', ALine)
-      or StartsStr('Unitsearch: ', ALine) or StartsStr('Path "', ALine)
-      or (Pos(')  Back in ', ALine) > 0);
-  end;
+  else if IsFPCIncludeRead(ALine, Path) then ObserveFile(Path)
+  else Result := StartsStr('Using ', ALine) or StartsStr('Searching file ', ALine)
+    or StartsStr('Unitsearch: ', ALine) or StartsStr('Path "', ALine)
+    or IsFPCIncludeReturn(ALine);
 end;
 
 procedure TLWPTUnitRun.Observe(var AOutput: string);

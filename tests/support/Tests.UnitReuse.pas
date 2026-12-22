@@ -238,14 +238,12 @@ end;
 function TLWPTUnitTrial.ObserveCompiler(const AInputs: TLWPTUnitTrialInputs;
   const ALog, AUnits: string): Boolean;
 const
-  IncludeRead = 'Start reading includefile ';
   UnitRead = 'PPU Loading ';
   OptionsRead = 'Reading options from file ';
   ConfigProbe = 'Configfile search: ';
 var
   Lines, Known, ReadFiles: TStringList;
-  Line, Path: string;
-  Offset: Integer;
+  IncludePath, Line, Path: string;
   ReadUnit, Probe: Boolean;
   Observed: string;
 begin
@@ -262,10 +260,9 @@ begin
     Lines.Text := ALog;
     for Line in Lines do
     begin
-      Offset := Pos(IncludeRead, Line);
       if StartsStr(CompilationPrefix, Line) then
         Path := Copy(Line, Length(CompilationPrefix) + 1, MaxInt)
-      else if Offset > 0 then Path := Copy(Line, Offset + Length(IncludeRead), MaxInt)
+      else if IsFPCIncludeRead(Line, IncludePath) then Path := IncludePath
       else
       begin
         Probe := StartsStr(ConfigProbe, Line);

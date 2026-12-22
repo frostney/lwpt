@@ -148,6 +148,7 @@ type
     procedure TestFailingCompileProducesStructuredErrorDiagnostic;
     procedure TestSuccessfulCompileProducesNoErrorDiagnostics;
     procedure TestDiagnosticGrammarRejectsSeverityFalsePositives;
+    procedure TestIncludeTraceMatchesEveryCompilerWording;
     procedure TestWindowsExecutableArtifactPathIsNormalized;
     procedure TestWindowsBareRunnableResolvesFromInheritedPath;
     procedure TestNilDriverBuildRequestIsRejected;
@@ -1414,6 +1415,36 @@ begin
   end;
 end;
 
+{ The lines are copied from fpc -vt. The Windows path is composed. }
+procedure TLWPTFPCCompilerDriverTests.
+  TestIncludeTraceMatchesEveryCompilerWording;
+var
+  Path: string;
+begin
+  { FPC 3.2 }
+  Expect<Boolean>(IsFPCIncludeRead(
+    'u.pas(1,20)  Start reading includefile src/value.inc', Path)).ToBe(True);
+  Expect<string>(Path).ToBe('src/value.inc');
+  Expect<Boolean>(IsFPCIncludeReturn('value.inc(2)  Back in u.pas')).ToBe(True);
+  { FPC 3.3.1 }
+  Expect<Boolean>(IsFPCIncludeRead(
+    'u.pas(1,20) Start reading include file src/value.inc', Path)).ToBe(True);
+  Expect<string>(Path).ToBe('src/value.inc');
+  Expect<Boolean>(IsFPCIncludeReturn('value.inc(2) Back in u.pas')).ToBe(True);
+  { The rest of the line is the path, spaces included. }
+  Expect<Boolean>(IsFPCIncludeRead(
+    'C:\My App\u.pas(12) Start reading include file C:\My App\my value.inc',
+    Path)).ToBe(True);
+  Expect<string>(Path).ToBe('C:\My App\my value.inc');
+  { Without a source position it is not a compiler trace line. }
+  Expect<Boolean>(IsFPCIncludeRead(
+    'hook: Start reading include file src/value.inc', Path)).ToBe(False);
+  Expect<string>(Path).ToBe('');
+  Expect<Boolean>(IsFPCIncludeReturn('hook (2 of 3): Back in u.pas')).ToBe(False);
+  Expect<Boolean>(IsFPCIncludeReturn(
+    'u.pas(1,20) Start reading include file src/value.inc')).ToBe(False);
+end;
+
 procedure TLWPTFPCCompilerDriverTests.
   TestWindowsExecutableArtifactPathIsNormalized;
 var
@@ -1529,6 +1560,8 @@ begin
     TestSuccessfulCompileProducesNoErrorDiagnostics);
   Test('diagnostic grammar rejects path and message false positives',
     TestDiagnosticGrammarRejectsSeverityFalsePositives);
+  Test('include trace lines match the FPC 3.2 and 3.3.1 wording',
+    TestIncludeTraceMatchesEveryCompilerWording);
   Test('Windows executable artifact paths include the emitted extension',
     TestWindowsExecutableArtifactPathIsNormalized);
   Test('Windows bare runnable resolves from the inherited PATH',
