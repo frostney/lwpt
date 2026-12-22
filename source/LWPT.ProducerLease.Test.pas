@@ -100,6 +100,13 @@ begin
     + '/' + Copy(Digest, 3, MaxInt);
 end;
 
+{ LWPT and this program may join a path with different separators on
+  Windows; expanding makes both the same. }
+function IsHookedGuard(const APath: string): Boolean;
+begin
+  Result := ExpandFileName(APath) = ExpandFileName(HookGuardPath);
+end;
+
 { Another process detaches the key: it renames the whole key directory
   away, as a concurrent repair or retirement does. }
 procedure DetachHookedKey;
@@ -125,7 +132,7 @@ procedure DetachKeyBeforeOpen(const AGuardPath: string;
   const AStage: TLWPTProducerGuardTestStage);
 begin
   if HookFired or (AStage <> gtsBeforeOpen)
-     or (AGuardPath <> HookGuardPath) then Exit;
+     or not IsHookedGuard(AGuardPath) then Exit;
   DetachHookedKey;
 end;
 
@@ -134,7 +141,7 @@ end;
 procedure DetachThenRecreateKey(const AGuardPath: string;
   const AStage: TLWPTProducerGuardTestStage);
 begin
-  if AGuardPath <> HookGuardPath then Exit;
+  if not IsHookedGuard(AGuardPath) then Exit;
   if (AStage = gtsBeforeOpen) and not HookFired then DetachHookedKey;
   if AStage = gtsAfterFailedOpen then
     WriteTextFile(ExtractFileDir(HookGuardPath) + '/state', 'recreated');
@@ -145,7 +152,7 @@ procedure DeleteGuardBeforeOpen(const AGuardPath: string;
   const AStage: TLWPTProducerGuardTestStage);
 begin
   if HookFired or (AStage <> gtsBeforeOpen)
-     or (AGuardPath <> HookGuardPath) then Exit;
+     or not IsHookedGuard(AGuardPath) then Exit;
   HookFired := True;
   if not SysUtils.DeleteFile(AGuardPath) then
     raise Exception.Create('failed to delete the hooked guard');
