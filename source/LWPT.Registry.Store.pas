@@ -41,6 +41,13 @@ type
     constructor CreateStable(const ACode, AMessage: string);
   end;
 
+  { A publisher supplied different content for an existing identity. A
+    conflict inside verified history has the same local code but a different
+    remedy. }
+  ELWPTRegistryPublicationConflict = class(ELWPTRegistryError);
+  { Keep the local recovery_failed code distinct from a failed cleanup. }
+  ELWPTRegistryRotationMismatch = class(ELWPTRegistryError);
+
   TRegistryDarwinTLSTransport = (
     rdttSecureTransport,
     rdttNetworkFramework
@@ -302,6 +309,8 @@ function CanonicalRegistryURL(const AValue: string;
   below ATemporaryRoot. }
 procedure RegistryWritePrivateFile(const ARoot, ADestination, ATemporaryRoot: string;
   const ABytes: TBytes; const AReplace: Boolean);
+function OpenRequiredRegistryFile(const APath: string;
+  const AFailure: string = 'required file could not be opened safely'): TStream;
 { The stable code prefix of an ELWPTRegistryError message. }
 function RegistryErrorCode(const AMessage: string): string;
 function RegistryKeyStoragePath(const AKeyID: string): string;
@@ -563,6 +572,17 @@ begin
   end;
 end;
 
+function OpenRequiredRegistryFile(const APath: string;
+  const AFailure: string): TStream;
+begin
+  try
+    Result := OpenRegistryFileWithoutFollowingLinks(APath);
+  except
+    on E: ELWPTRegistryFileOpenError do
+      raise ELWPTRegistryError.CreateStable(E.StateCode, AFailure);
+  end;
+end;
+
 function ReadBytes(const APath: string;
   AProgress: TSHA256Progress = nil;
   const AMaxBytes: Int64 = MAX_REGISTRY_RESOURCE_BYTES;
@@ -573,13 +593,7 @@ var
 begin
   Stream := nil;
   try
-    try
-      Stream := OpenRegistryFileWithoutFollowingLinks(APath);
-    except
-      on E: ELWPTRegistryFileOpenError do
-        raise ELWPTRegistryError.CreateStable('state_missing',
-          'required file could not be opened safely');
-    end;
+    Stream := OpenRequiredRegistryFile(APath);
     if Assigned(AProgress) then AProgress;
     if AForProof and (Stream.Size > AMaxBytes) then
       raise ELWPTRegistryError.CreateStable('proof_limit_exceeded',
@@ -2196,13 +2210,7 @@ var
 begin
   Result := False;
   if not FileExists(APath) then Exit;
-  try
-    Stream := OpenRegistryFileWithoutFollowingLinks(APath);
-  except
-    on ELWPTRegistryFileOpenError do
-      raise ELWPTRegistryError.CreateStable('state_missing',
-        'required file could not be opened safely');
-  end;
+  Stream := OpenRequiredRegistryFile(APath);
   try
     if Stream.Size <> Length(AExpected) then Exit;
     Offset := 0;
@@ -2339,7 +2347,8 @@ begin
         Rotation := InspectRegistryRotation(LoadResource('rotations/' + Search.Name,
           AProgress, MAX_REGISTRY_CONTROL_DOCUMENT_BYTES));
         if (Rotation.Origin <> FConfig.Identity) or (Rotation.EffectiveSequence <> Sequence) then
-          raise ELWPTRegistryError.CreateStable('recovery_failed', 'uncommitted rotation identity mismatch');
+          raise ELWPTRegistryRotationMismatch.CreateStable('recovery_failed',
+            'uncommitted rotation identity mismatch');
         RemoveFutureRotationFile(Name + '.old.sig.toml');
         RemoveFutureRotationFile(Name + '.new.sig.toml');
         RemoveFutureRotationFile(Name + '.toml');
@@ -2832,13 +2841,7 @@ begin
       'registry resource escapes its data root');
   Stream := nil;
   try
-    try
-      Stream := OpenRegistryFileWithoutFollowingLinks(FullPath);
-    except
-      on E: ELWPTRegistryFileOpenError do
-        raise ELWPTRegistryError.CreateStable('state_missing',
-          'required file could not be opened safely');
-    end;
+    Stream := OpenRequiredRegistryFile(FullPath);
     if Stream.Size > MAX_REGISTRY_RESOURCE_BYTES then
       raise ELWPTRegistryError.CreateStable('state_corrupt',
         'registry file exceeds supported size');
@@ -2863,13 +2866,7 @@ begin
       'registry resource escapes its data root');
   Stream := nil;
   try
-    try
-      Stream := OpenRegistryFileWithoutFollowingLinks(APath);
-    except
-      on E: ELWPTRegistryFileOpenError do
-        raise ELWPTRegistryError.CreateStable('state_missing',
-          'required resource could not be opened safely');
-    end;
+    Stream := OpenRequiredRegistryFile(APath, 'required resource could not be opened safely');
     ASize := Stream.Size;
   finally
     Stream.Free;
@@ -3470,7 +3467,7 @@ begin
     begin
       Active := ParseRegistryPackage(ActiveText, ActiveHash, FConfig.Identity);
       if not RegistryPackageContentEqual(Active, Candidate) then
-        raise ELWPTRegistryError.CreateStable('identity_conflict',
+        raise ELWPTRegistryPublicationConflict.CreateStable('identity_conflict',
           'package identity already has different immutable content');
       Result.Outcome := rcoExisting;
       Result.ArchiveHash := Active.ArchiveHash;

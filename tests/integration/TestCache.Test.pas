@@ -123,20 +123,6 @@ begin
   end;
 end;
 
-function CountSubstring(const AText, ANeedle: string): Integer;
-var
-  Offset, Position: Integer;
-begin
-  Result := 0;
-  Offset := 1;
-  repeat
-    Position := Pos(ANeedle, Copy(AText, Offset, MaxInt));
-    if Position = 0 then Exit;
-    Inc(Result);
-    Inc(Offset, Position + Length(ANeedle) - 1);
-  until False;
-end;
-
 procedure TTestCache.BeforeAll;
 begin
   FScratch := CreateScratchRoot('test-cache');
@@ -777,9 +763,42 @@ end;
 
 procedure TTestCache.TestConcurrentMissCompilesOnce;
 var
-  CacheRoot, Combined, Marker, ProjectRoot: string;
+  CacheRoot, FirstKey, Marker, ProjectRoot, SecondKey: string;
+  FirstStored, SecondStored: Boolean;
   Environment: TStringArray;
   First, Second: TLWPTThreadRun;
+
+  function ResultKey(const ARunName, AOutput: string;
+    out AStored: Boolean): string;
+  var
+    Lines: TStringList;
+    Line: string;
+  begin
+    Result := '';
+    AStored := False;
+    Lines := TStringList.Create;
+    try
+      Lines.Text := AOutput;
+      for Line in Lines do
+      begin
+        { A waiter can miss, acquire the lease and find the result on
+          the required recheck after the producer releases it (ADR-0038). }
+        if (Pos('cache stored: sha256:', Line) <> 1)
+          and (Pos('cache hit: sha256:', Line) <> 1)
+          and (Pos('cache wait hit: sha256:', Line) <> 1)
+          and (Pos('cache takeover hit: sha256:', Line) <> 1) then Continue;
+        if Result <> '' then
+          Fail('multiple cache results in the ' + ARunName
+            + LineEnding + AOutput);
+        AStored := Pos('cache stored:', Line) = 1;
+        Result := Copy(Line, Pos('sha256:', Line), MaxInt);
+      end;
+    finally
+      Lines.Free;
+    end;
+    if Result = '' then
+      Fail('missing cache result in the ' + ARunName + LineEnding + AOutput);
+  end;
 begin
   CacheRoot := FScratch + '/concurrent-cache';
   Marker := FScratch + '/concurrent-marker';
@@ -797,10 +816,12 @@ begin
     Second.WaitFor;
     RequireSuccess('first concurrent test run', First.RunResult);
     RequireSuccess('second concurrent test run', Second.RunResult);
-    Combined := First.RunResult.Stdout + Second.RunResult.Stdout;
-    Expect<Integer>(CountSubstring(Combined, 'cache stored:')).ToBe(1);
-    Expect<Boolean>((Pos('cache wait hit:', Combined) > 0)
-      or (Pos('cache hit:', Combined) > 0)).ToBe(True);
+    FirstKey := ResultKey('first run', First.RunResult.Stdout, FirstStored);
+    SecondKey := ResultKey('second run', Second.RunResult.Stdout, SecondStored);
+    if (FirstStored = SecondStored) or (FirstKey <> SecondKey) then
+      Fail('expected one store and one hit for the same test program'
+        + LineEnding + 'First run' + LineEnding + First.RunResult.Stdout
+        + LineEnding + 'Second run' + LineEnding + Second.RunResult.Stdout);
     Expect<Integer>(CountFiles(Marker)).ToBe(2);
   finally
     Second.Free;

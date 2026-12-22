@@ -5,6 +5,9 @@ delivery. The leaf has critical `CA:FALSE`, `serverAuth` extended-key usage,
 and names `localhost` plus `127.0.0.1`. Its bundle carries the test
 intermediate but not the root.
 
+The [IP address fixtures](../../tests/fixtures/README.md) use the same test
+key and authority. Renew those certificates alongside the localhost bundle.
+
 | Bundle | Passphrase | Purpose |
 | --- | --- | --- |
 | `localhost-test-identity.p12` | `test-only` | Normal server and chain tests |

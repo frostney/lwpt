@@ -106,8 +106,8 @@ begin
   FSocket := fpSocket(AF_INET, SOCK_STREAM, 0);
   if FSocket < 0 then raise Exception.Create('raw HTTP socket failed');
   {$IFDEF DARWIN}
-  { No MSG_NOSIGNAL on Darwin: a send to a peer that already closed must
-    fail with EPIPE instead of raising SIGPIPE. }
+  { FPC 3.2.2 omits Darwin's MSG_NOSIGNAL constant. Set SO_NOSIGPIPE on
+    this test socket so a closed peer produces EPIPE. }
   Enabled := 1;
   if fpSetSockOpt(FSocket, SOL_SOCKET, $1022 { SO_NOSIGPIPE }, @Enabled,
     SizeOf(Enabled)) <> 0 then

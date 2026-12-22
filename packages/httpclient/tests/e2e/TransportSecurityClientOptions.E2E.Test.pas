@@ -8,7 +8,8 @@
   case exercises the platform's native client backend end to end. Requiring a
   client certificate uses the test-only server seam, and on macOS reading
   back the trust passes' network-fetch settings uses the test-only client
-  seam; nothing else reaches past the published API. }
+  seam. The Unix bounded-read test uses the thread's first two socket
+  waits to deliver signals through pselect. }
 
 program TransportSecurityClientOptions.E2E.Test;
 
@@ -22,6 +23,7 @@ uses
   SysUtils,
   {$IFDEF UNIX}
   BaseUnix,
+  InitC,
   Sockets,
   {$ENDIF}
   {$IFDEF MSWINDOWS}
@@ -89,23 +91,30 @@ const
   OK_RESPONSE = 'HTTP/1.1 200 OK'#13#10'Content-Length: 2'#13#10 +
     'Connection: close'#13#10#13#10 + RESPONSE_BODY;
   STEP_TIMEOUT_MILLISECONDS = 10000;
+  SPLIT_PREFIX_SENT = 1;
+  SPLIT_RELEASED = 2;
   OPENING_BUDGET_MS = 1200;
   DELAYED_BYTES = 192 * 1024;
   SERVER_JOIN_MILLISECONDS = 15000;
   RECEIVE_CHUNK_SIZE = 4096;
   FAILED_SERVER_CONSTRUCTION_PROBE = '--failed-server-construction-probe';
+  {$IFDEF UNIX}
+  RESET_CLIENT_PROBE = '--reset-client-probe';
+  {$ENDIF}
   IDENTITY_OPEN_FAILURE_EXIT_CODE = 1;
   FAILED_SERVER_CONSTRUCTION_TIMEOUT_MILLISECONDS = 5000;
   CHILD_CLEANUP_TIMEOUT_MILLISECONDS = 2000;
 
 type
   TLoopbackTiming = (ltNormal, ltSilent, ltSplitReply, ltInterruptedWrite,
-    ltBufferedRecords, ltPartialThenComplete, ltCorruptRecord,
+    {$IFDEF UNIX}ltResetAfterRequest,{$ENDIF}
+    ltBufferedRecords, ltHeldSplit, ltCorruptRecord,
     ltCleanCloseOnly, ltEofWithoutCloseNotify, ltTruncatedHeaderEof,
     ltTruncatedBodyEof, ltTrickleProgress, ltPollBudgetBurst);
   TClientTiming = (ctRequest, ctBounded, ctHandshakeOnly, ctBlocking);
 
   TServedConnection = record
+    HandshakeRecords: TBytes;
     HandshakeSucceeded: Boolean;
     ReplySplitAt: QWord;
     Error: string;
@@ -124,10 +133,12 @@ type
     FServed: Integer;
     FStarted: Boolean;
     FTiming: TLoopbackTiming;
+    FSplitState: LongInt;
     procedure Flush(const ASocket: TSocket;
       var AConnection: TTransportSecurityConnection);
     function Receive(const ASocket: TSocket;
-      var AConnection: TTransportSecurityConnection): Boolean;
+      var AConnection: TTransportSecurityConnection;
+      const AHandshakeIndex: Integer = -1): Boolean;
     procedure ServeOne(const ASocket: TSocket; const AIndex: Integer);
   protected
     procedure Execute; override;
@@ -140,6 +151,8 @@ type
     destructor Destroy; override;
     procedure Join;
     procedure WaitServed(const ACount: Integer);
+    procedure WaitForSplitPrefix;
+    procedure ReleaseTail;
     function Outcome(const AIndex: Integer): TServedConnection;
     property Port: Word read FPort;
     property Served: Integer read FServed;
@@ -149,6 +162,9 @@ type
   public
     procedure SetupTests; override;
     procedure TestFailedServerConstructionReportsError;
+    {$IFDEF UNIX}
+    procedure TestClientResetDoesNotSignal;
+    {$ENDIF}
     procedure TestSilentHandshake;
     procedure TestBoundedOpeningExchange;
     procedure TestClearedHandshakeDeadline;
@@ -178,6 +194,7 @@ type
     procedure TestSelfSignedServerFailsWithoutInsecureSkipVerify;
     procedure TestInsecureSkipVerifyAcceptsHostMismatch;
     procedure TestHostMismatchFailsVerification;
+    procedure TestServerNameAndIPIdentity;
     procedure TestHTTPClientTrustsPrivateCA;
     procedure TestHTTPClientClassifiesVerificationFailures;
     procedure TestHTTPClientSameOriginRedirectKeepsOptions;
@@ -545,6 +562,24 @@ begin
     Sleep(1);
 end;
 
+procedure TLoopbackTLSServer.WaitForSplitPrefix;
+var
+  Started: QWord;
+begin
+  Started := GetTickCount64;
+  while InterlockedCompareExchange(FSplitState, 0, 0) <> SPLIT_PREFIX_SENT do
+  begin
+    if Finished or (GetTickCount64 - Started >= STEP_TIMEOUT_MILLISECONDS) then
+      raise Exception.Create('server did not send the split record prefix');
+    Sleep(1);
+  end;
+end;
+
+procedure TLoopbackTLSServer.ReleaseTail;
+begin
+  InterlockedExchange(FSplitState, SPLIT_RELEASED);
+end;
+
 function TLoopbackTLSServer.Outcome(const AIndex: Integer): TServedConnection;
 begin
   Result := FResults[AIndex];
@@ -568,8 +603,10 @@ begin
 end;
 
 function TLoopbackTLSServer.Receive(const ASocket: TSocket;
-  var AConnection: TTransportSecurityConnection): Boolean;
+  var AConnection: TTransportSecurityConnection;
+  const AHandshakeIndex: Integer): Boolean;
 var
+  Offset: Integer;
   Buffer: array[0..RECEIVE_CHUNK_SIZE - 1] of Byte;
   Flow: TTransportSecurityInputFlow;
   Received: Integer;
@@ -585,6 +622,15 @@ begin
   Received := TestReceive(ASocket, @Buffer[0], Wanted);
   if Received > 0 then
   begin
+    if AHandshakeIndex >= 0 then
+    begin
+      Offset := Length(FResults[AHandshakeIndex].HandshakeRecords);
+      if Offset + Received <= 65536 then
+      begin
+        SetLength(FResults[AHandshakeIndex].HandshakeRecords, Offset + Received);
+        Move(Buffer[0], FResults[AHandshakeIndex].HandshakeRecords[Offset], Received);
+      end;
+    end;
     if TransportSecurityFeedCiphertext(AConnection, @Buffer[0], Received) <>
        Received then
       raise Exception.Create('server ciphertext feed was partial');
@@ -605,6 +651,11 @@ var
   Connection: TTransportSecurityConnection;
   Deadline: QWord;
   Pending, SentCount, SentOffset: Integer;
+  {$IFDEF UNIX}
+  Linger: record
+    Enabled, Seconds: cint;
+  end;
+  {$ENDIF}
   ReadResult: TTransportSecurityIOResult;
   Request: AnsiString;
   State: TTransportSecurityState;
@@ -639,7 +690,7 @@ begin
             if TransportSecurityPendingCiphertext(Connection) = 0 then
               Break;
           tssWantRead:
-            if not Receive(ASocket, Connection) then
+            if not Receive(ASocket, Connection, AIndex) then
               raise Exception.Create('client closed during the handshake');
           tssWantWrite:
             Flush(ASocket, Connection);
@@ -652,7 +703,7 @@ begin
     until False;
     FResults[AIndex].HandshakeSucceeded := True;
 
-    if FTiming in [ltBufferedRecords, ltPartialThenComplete,
+    if FTiming in [ltBufferedRecords, ltHeldSplit,
        ltCorruptRecord, ltCleanCloseOnly, ltEofWithoutCloseNotify,
        ltTruncatedHeaderEof, ltTruncatedBodyEof, ltTrickleProgress,
        ltPollBudgetBurst] then
@@ -942,8 +993,8 @@ begin
         Exit;
       end;
 
-      { ltPartialThenComplete: send 2 ciphertext bytes, stall past successive
-        client timeouts, then finish the record and exchange an ack + tail. }
+      { Keep the two-byte prefix incomplete until the client has checked
+        all of its timeouts, even when its thread starts late. }
       Chunk := 'RECOVERED-AFTER-SPLIT';
       WriteResult := TransportSecurityServerWrite(Connection, @Chunk[1],
         Length(Chunk));
@@ -953,7 +1004,14 @@ begin
          (TestSend(ASocket, Ciphertext, 2) <> 2) then
         raise Exception.Create('could not send partial TLS record prefix');
       TransportSecurityConsumeCiphertext(Connection, 2);
-      Sleep(550);
+      Deadline := GetTickCount64 + STEP_TIMEOUT_MILLISECONDS;
+      InterlockedExchange(FSplitState, SPLIT_PREFIX_SENT);
+      while InterlockedCompareExchange(FSplitState, 0, 0) <> SPLIT_RELEASED do
+      begin
+        if Terminated or (GetTickCount64 > Deadline) then
+          raise Exception.Create('client did not release the split record');
+        Sleep(1);
+      end;
       while TransportSecurityPendingCiphertext(Connection) > 0 do
       begin
         if Terminated or (GetTickCount64 > Deadline) then
@@ -1040,6 +1098,16 @@ begin
       Sleep(1);
     until False;
 
+    {$IFDEF UNIX}
+    if FTiming = ltResetAfterRequest then
+    begin
+      Linger.Enabled := 1;
+      Linger.Seconds := 0;
+      if fpSetSockOpt(ASocket, SOL_SOCKET, SO_LINGER, @Linger, SizeOf(Linger)) <> 0 then
+        raise Exception.Create('could not configure the loopback reset');
+      Exit;
+    end;
+    {$ENDIF}
     if (FTiming = ltInterruptedWrite) and
        (Request <> StringOfChar('x', DELAYED_BYTES) + CLIENT_REQUEST) then
       raise Exception.Create('request changed during interrupted writes');
@@ -1300,6 +1368,29 @@ begin
   InterlockedIncrement(SignalCount);
 end;
 
+{ Return cleanup errors so a failure in the read keeps its own diagnostic. }
+function StopInterrupts(AInterrupt: TInterruptClient;
+  var APrevious: SigActionRec): string;
+var
+  Started: QWord;
+begin
+  AInterrupt.Terminate;
+  Started := GetTickCount64;
+  while not AInterrupt.Finished do
+  begin
+    { Never join an active thread or restore the default action while
+      a signal can still be in flight. }
+    if GetTickCount64 - Started >= STEP_TIMEOUT_MILLISECONDS then
+      Exit('signal sender did not finish');
+    Sleep(1);
+  end;
+  AInterrupt.WaitFor;
+  AInterrupt.Free;
+  if fpSigAction(SIGUSR1, @APrevious, nil) <> 0 then
+    Exit('cannot restore previous signal handler');
+  Result := '';
+end;
+
 procedure TInterruptClient.Execute;
 begin
   while not Terminated do
@@ -1322,6 +1413,7 @@ var
   {$IFDEF UNIX}
   Action, Previous: SigActionRec;
   Interrupt: TInterruptClient;
+  CleanupError: string;
   {$ENDIF}
 begin
   Server := TLoopbackTLSServer.Create(SERVER_PKCS12_PATH, tsivStrict,
@@ -1352,11 +1444,10 @@ begin
       Elapsed := GetTickCount64 - Started;
     {$IFDEF UNIX}
     finally
-      Interrupt.Terminate;
-      Interrupt.WaitFor;
-      Interrupt.Free;
-      fpSigAction(SIGUSR1, @Previous, nil);
+      CleanupError := StopInterrupts(Interrupt, Previous);
     end;
+    if CleanupError <> '' then
+      raise Exception.Create(CleanupError);
     Expect<Boolean>(SignalCount >= 2).ToBe(True);
     {$ENDIF}
     Expect<Boolean>(TimedOut).ToBe(AClientTiming = ctBounded);
@@ -1411,6 +1502,57 @@ begin
   CheckTimedExchange(ltInterruptedWrite, ctRequest);
 end;
 
+function SetThreadMask(AHow: cint; ASet, APrevious: PSigSet): cint; cdecl;
+  external 'c' name 'pthread_sigmask';
+
+function WaitWithMask(ACount: cint; ARead, AWrite, AExcept: Pointer;
+  ATimeout: PTimeSpec; AMask: PSigSet): cint; cdecl;
+  external 'c' name 'pselect';
+
+var
+  WaitBudgets: array[1..3] of Integer;
+  WaitCount: Integer;
+
+function InterruptFirstTwoWaits(const ARemaining: Integer;
+  out AReady: Integer): Boolean;
+var
+  Blocked, Previous: TSigSet;
+  Timeout: TTimeSpec;
+  WaitError: Integer;
+begin
+  if WaitCount = High(WaitBudgets) then Exit(False);
+  Inc(WaitCount);
+  WaitBudgets[WaitCount] := ARemaining;
+  if WaitCount = High(WaitBudgets) then Exit(False);
+
+  { Spend a measurable part of the budget. Queue a signal on this thread
+    while blocked, then let pselect atomically unblock it on entry. No
+    other thread has to run inside the 250 ms read. }
+  Sleep(5);
+  fpSigEmptySet(Blocked);
+  fpSigAddSet(Blocked, SIGUSR1);
+  if SetThreadMask(SIG_BLOCK, @Blocked, @Previous) <> 0 then
+    raise Exception.Create('cannot block the test signal');
+  try
+    if fpSigIsMember(Previous, SIGUSR1) <> 0 then
+      raise Exception.Create('test signal was already blocked');
+    if SignalThread(GetCurrentThreadID, SIGUSR1) <> 0 then
+      raise Exception.Create('cannot queue the test signal');
+    Timeout.tv_sec := ARemaining div 1000;
+    Timeout.tv_nsec := (ARemaining mod 1000) * 1000000;
+    AReady := WaitWithMask(0, nil, nil, nil, @Timeout, @Previous);
+    WaitError := fpgetCerrno;
+  finally
+    if SetThreadMask(SIG_SETMASK, @Previous, nil) <> 0 then
+      raise Exception.Create('cannot restore signal mask');
+  end;
+  if (AReady <> -1) or (WaitError <> ESysEINTR) then
+    raise Exception.CreateFmt('wait returned %d, errno %d', [AReady, WaitError]);
+  { The transport checks the RTL errno, which can differ from libc's. }
+  fpSetErrno(WaitError);
+  Result := True;
+end;
+
 procedure TTransportSecurityClientOptionsE2ETests.TestBoundedReadRetriesSignalsWithinBudget;
 var
   Action, Previous: SigActionRec;
@@ -1418,15 +1560,16 @@ var
   Chunk: AnsiString;
   Connection: TTransportSecurityConnection;
   Elapsed, Started: QWord;
-  Interrupt: TInterruptClient;
+  Restored: Boolean;
   ReadCount: Integer;
+  DuringRead, Flags: LongInt;
   Received: AnsiString;
   Server: TLoopbackTLSServer;
   Socket: TSocket;
   TimedOut: Boolean;
 begin
   Server := TLoopbackTLSServer.Create(SERVER_PKCS12_PATH, tsivStrict,
-    [OK_RESPONSE], False, ltPartialThenComplete);
+    [OK_RESPONSE], False, ltHeldSplit);
   try
     FillChar(Connection, SizeOf(Connection), 0);
     Socket := ConnectLoopback(Server.Port);
@@ -1438,39 +1581,52 @@ begin
         Chunk := 'GO';
         Expect<Integer>(TransportSecurityWrite(Connection, @Chunk[1],
           Length(Chunk))).ToBe(Length(Chunk));
+        Server.WaitForSplitPrefix;
 
         FillChar(Action, SizeOf(Action), 0);
         Action.sa_handler := SigActionHandler(@CountSignal);
         if fpSigAction(SIGUSR1, @Action, @Previous) <> 0 then
           raise Exception.Create('cannot install test signal handler');
         SignalCount := 0;
-        Interrupt := TInterruptClient.Create(True);
-        Interrupt.Target := GetCurrentThreadID;
-        Interrupt.Start;
+        WaitCount := 0;
+        TransportSecurityTestWait := InterruptFirstTwoWaits;
         try
           Started := GetTickCount64;
           ReadCount := TransportSecurityReadBounded(Connection, Buffer,
             Length(Buffer), 250, TimedOut);
           Elapsed := GetTickCount64 - Started;
+          DuringRead := InterlockedCompareExchange(SignalCount, 0, 0);
         finally
-          Interrupt.Terminate;
-          Interrupt.WaitFor;
-          Interrupt.Free;
-          fpSigAction(SIGUSR1, @Previous, nil);
+          TransportSecurityTestWait := nil;
+          Restored := fpSigAction(SIGUSR1, @Previous, nil) = 0;
+          Server.ReleaseTail;
         end;
-        Expect<Boolean>(SignalCount >= 2).ToBe(True);
+        if not Restored then Fail('cannot restore previous signal handler');
+        if WaitCount <> High(WaitBudgets) then
+          Fail(Format('expected two interrupted waits and a poll, got %d waits',
+            [WaitCount]));
+        if (WaitBudgets[1] > 250) or (WaitBudgets[2] >= WaitBudgets[1]) or
+           (WaitBudgets[3] >= WaitBudgets[2]) or (WaitBudgets[3] < 1) then
+          Fail(Format('expected decreasing wait budgets, got %d, %d, %d',
+            [WaitBudgets[1], WaitBudgets[2], WaitBudgets[3]]));
+        if DuringRead < 2 then
+          Fail(Format('expected at least two signals during the read, got %d',
+            [DuringRead]));
         Expect<Integer>(ReadCount).ToBe(0);
-        Expect<Boolean>(TimedOut).ToBe(True);
-        Expect<Boolean>((Elapsed >= 220) and (Elapsed < 1500)).ToBe(True);
-        Expect<Boolean>((fpFcntl(Socket, F_GETFL, 0) and O_NONBLOCK) = 0).ToBe(True);
+        if not TimedOut then Fail('bounded read did not report a timeout');
+        if (Elapsed < 220) or (Elapsed >= 1500) then
+          Fail(Format('250 ms bounded read took %d ms', [Elapsed]));
+        Flags := fpFcntl(Socket, F_GETFL, 0);
+        if (Flags < 0) or ((Flags and O_NONBLOCK) <> 0) then
+          Fail('bounded read did not restore blocking mode');
 
         Received := '';
         while Length(Received) < Length('RECOVERED-AFTER-SPLIT') do
         begin
           ReadCount := TransportSecurityReadBounded(Connection, Buffer,
             Length(Buffer), 3000, TimedOut);
-          Expect<Boolean>(TimedOut).ToBe(False);
-          Expect<Boolean>(ReadCount > 0).ToBe(True);
+          if TimedOut then Fail('retry timed out after the record was released');
+          if ReadCount <= 0 then Fail('no plaintext on the retry');
           SetString(Chunk, PAnsiChar(@Buffer[0]), ReadCount);
           Received := Received + Chunk;
         end;
@@ -1597,7 +1753,7 @@ var
   TimedOut: Boolean;
 begin
   Server := TLoopbackTLSServer.Create(SERVER_PKCS12_PATH, tsivStrict,
-    [OK_RESPONSE], False, ltPartialThenComplete);
+    [OK_RESPONSE], False, ltHeldSplit);
   try
     FillChar(Connection, SizeOf(Connection), 0);
     Socket := ConnectLoopback(Server.Port);
@@ -1610,8 +1766,9 @@ begin
         Chunk := 'GO';
         Expect<Integer>(TransportSecurityWrite(Connection, @Chunk[1],
           Length(Chunk))).ToBe(Length(Chunk));
+        Server.WaitForSplitPrefix;
 
-        { First timeout while only 2 ciphertext bytes of the record arrived. }
+        { First timeout after the server sent only two ciphertext bytes. }
         Started := GetTickCount64;
         ReadCount := TransportSecurityReadBounded(Connection, Buffer,
           Length(Buffer), 150, TimedOut);
@@ -1639,6 +1796,7 @@ begin
         Expect<Boolean>(TimedOut).ToBe(True);
 
         { Retry succeeds once the peer sends the rest of the split record. }
+        Server.ReleaseTail;
         Received := '';
         while Length(Received) < Length('RECOVERED-AFTER-SPLIT') do
         begin
@@ -2403,6 +2561,170 @@ begin
   Expect<string>(string(Response)).ToBe(OK_RESPONSE);
 end;
 
+{ Observe the first ClientHello as received by our loopback server, before
+  feeding the same bytes to the native TLS backend. Require a complete
+  extensions vector so a missing capture cannot pass as "no server name". }
+function ClientHelloServerName(const ARecords: TBytes): string;
+var
+  Hello: TBytes;
+  RecordStart, RecordSize, Position, Size, ExtensionEnd, Kind: Integer;
+
+  function TakeNumber(const ABytes: TBytes; var AOffset: Integer;
+    const ACount: Integer): Integer;
+  var
+    I: Integer;
+  begin
+    if AOffset + ACount > Length(ABytes) then
+      raise Exception.Create('truncated loopback ClientHello');
+    Result := 0;
+    for I := 1 to ACount do
+    begin
+      Result := Result * 256 + ABytes[AOffset];
+      Inc(AOffset);
+    end;
+  end;
+
+  procedure SkipVector(const AWidth: Integer);
+  var
+    Count: Integer;
+  begin
+    Count := TakeNumber(Hello, Position, AWidth);
+    Inc(Position, Count);
+  end;
+
+  function ReadServerName: string;
+  var
+    DataSize, NameSize: Integer;
+  begin
+    DataSize := TakeNumber(Hello, Position, 2);
+    if (DataSize < 6) or (Position + DataSize > ExtensionEnd) then
+      raise Exception.Create('invalid server name extension length');
+    if TakeNumber(Hello, Position, 2) <> DataSize - 2 then
+      raise Exception.Create('invalid server name list length');
+    if TakeNumber(Hello, Position, 1) <> 0 then
+      raise Exception.Create('expected a DNS host name');
+    NameSize := TakeNumber(Hello, Position, 2);
+    if NameSize <> DataSize - 5 then
+      raise Exception.Create('expected a single non-empty server name');
+    SetString(Result, PAnsiChar(@Hello[Position]), NameSize);
+    Inc(Position, NameSize);
+  end;
+
+begin
+  RecordStart := 0;
+  Hello := nil;
+  repeat
+    if TakeNumber(ARecords, RecordStart, 1) <> 22 then
+      raise Exception.Create('expected a loopback handshake record');
+    Inc(RecordStart, 2);
+    RecordSize := TakeNumber(ARecords, RecordStart, 2);
+    if RecordStart + RecordSize > Length(ARecords) then
+      raise Exception.Create('incomplete loopback handshake record');
+    Hello := Concat(Hello, Copy(ARecords, RecordStart, RecordSize));
+    Inc(RecordStart, RecordSize);
+    Position := 1;
+  until (Length(Hello) >= 4) and
+    (TakeNumber(Hello, Position, 3) + 4 <= Length(Hello));
+  if Hello[0] <> 1 then
+    raise Exception.Create('expected a ClientHello');
+  Position := 1;
+  Size := TakeNumber(Hello, Position, 3);
+  Inc(Position, 34); { legacy_version and random }
+  SkipVector(1); { session ID }
+  SkipVector(2); { cipher suites }
+  SkipVector(1); { compression methods }
+  ExtensionEnd := TakeNumber(Hello, Position, 2);
+  Inc(ExtensionEnd, Position);
+  if ExtensionEnd <> Size + 4 then
+    raise Exception.Create('unexpected ClientHello extensions length');
+  Result := '';
+  while Position < ExtensionEnd do
+  begin
+    Kind := TakeNumber(Hello, Position, 2);
+    if Kind <> 0 then
+      SkipVector(2)
+    else if Result <> '' then
+      raise Exception.Create('duplicate server name extension')
+    else
+      Result := ReadServerName;
+  end;
+  if Position <> ExtensionEnd then
+    raise Exception.Create('truncated ClientHello extension');
+end;
+
+procedure TTransportSecurityClientOptionsE2ETests.TestServerNameAndIPIdentity;
+const
+  IdentityRoot = 'packages/httpclient/tests/fixtures/';
+var
+  Options: TTransportSecurityClientOptions;
+
+  procedure CheckExchange(const AIdentity, AHost: string;
+    const AExpectServerName, AExpectedSuccess: Boolean);
+  var
+    ErrorMessage: string;
+    Peer: TBytes;
+    Response: AnsiString;
+    Served: TServedConnection;
+  begin
+    ErrorMessage := RunExchange(AIdentity, tsivStrict, AHost, Options,
+      False, Response, Peer, Served);
+    if AExpectedSuccess then
+    begin
+      Expect<string>(ErrorMessage).ToBe('');
+      Expect<Boolean>(Served.HandshakeSucceeded).ToBe(True);
+    end
+    else
+    begin
+      Expect<Boolean>(Contains(ErrorMessage, 'verification')).ToBe(True);
+      Expect<string>(string(Response)).ToBe('');
+    end;
+    if AExpectServerName then
+      Expect<string>(ClientHelloServerName(Served.HandshakeRecords)).ToBe(AHost)
+    else
+      Expect<string>(ClientHelloServerName(Served.HandshakeRecords)).ToBe('');
+  end;
+
+  procedure CheckInvalidHost(const AHost: string);
+  var
+    Connection: TTransportSecurityConnection;
+    ErrorMessage: string;
+  begin
+    { Invalid numeric text must be rejected before any socket I/O. }
+    ErrorMessage := '';
+    try
+      StartTransportSecurity(Connection, INVALID_TEST_SOCKET, AHost);
+    except
+      on E: ETransportSecurityError do ErrorMessage := E.Message;
+    end;
+    Expect<string>(ErrorMessage).ToBe('Invalid TLS server name or IP address');
+  end;
+
+begin
+  CheckInvalidHost('');
+  CheckInvalidHost('010.0.0.1');
+  CheckInvalidHost('127.1');
+  CheckInvalidHost('2130706433');
+  CheckInvalidHost('0x7f.0.0.1');
+  CheckInvalidHost('0X7F.1');
+  Options := AnchorsOnly(TEST_ROOT_PATH);
+  CheckExchange(SERVER_PKCS12_PATH, 'localhost', True, True);
+  CheckExchange(IdentityRoot + 'ipv4.p12', '127.0.0.1', False, True);
+  CheckExchange(IdentityRoot + 'ipv6.p12', '::1', False, True);
+  CheckExchange(IdentityRoot + 'ipv6.p12', '[::1]', False, True);
+  CheckExchange(IdentityRoot + 'ipv6.p12', '0:0:0:0:0:0:0:1', False, True);
+  CheckExchange(IdentityRoot + 'ipv4.p12', '127.0.0.2', False, False);
+  CheckExchange(IdentityRoot + 'ipv4.p12', '::ffff:127.0.0.1', False, False);
+  { The IP-only leaf also has CN=localhost. Use a distinct DNS name so
+    the result is independent of each backend's common-name fallback. }
+  CheckExchange(IdentityRoot + 'ipv4.p12', MISMATCHED_HOST, True, False);
+  CheckExchange(IdentityRoot + 'ipv4.p12', '0x7f.example', True, False);
+  CheckExchange(IdentityRoot + 'numeric-dns.p12', '127.0.0.1', False, False);
+  Options := DefaultTransportSecurityClientOptions;
+  CheckExchange(IdentityRoot + 'ipv4.p12', '127.0.0.1', False, False);
+  Options.InsecureSkipVerify := True;
+  CheckExchange(IdentityRoot + 'ipv4.p12', '::1', False, True);
+end;
+
 procedure TTransportSecurityClientOptionsE2ETests.TestHostMismatchFailsVerification;
 var
   ErrorMessage: string;
@@ -2475,6 +2797,10 @@ begin
     Response := HTTPGet('https://localhost:' + IntToStr(Server.Port) + '/',
       nil, HTTPSOptions(AnchorsOnly(TEST_ROOT_PATH)));
     Server.Join;
+    { The socket is pinned to 127.0.0.1. The certificate covers both names,
+      so a successful response alone cannot prove which one HTTP used. }
+    Expect<string>(ClientHelloServerName(Server.Outcome(0).HandshakeRecords))
+      .ToBe('localhost');
     Expect<Integer>(Response.StatusCode).ToBe(200);
     Expect<string>(BodyText(Response)).ToBe(RESPONSE_BODY);
   finally
@@ -2880,18 +3206,16 @@ begin
   Result := not AChild.Running;
 end;
 
-procedure TTransportSecurityClientOptionsE2ETests.
-  TestFailedServerConstructionReportsError;
+procedure CheckClientProbe(const AArgument: string; const ATimeout, AExpected: Integer);
 var
   Child: TProcess;
 begin
   Child := TProcess.Create(nil);
   try
     Child.Executable := ExpandFileName(ParamStr(0));
-    Child.Parameters.Add(FAILED_SERVER_CONSTRUCTION_PROBE);
+    Child.Parameters.Add(AArgument);
     Child.Execute;
-    if not ChildExitedWithin(Child,
-      FAILED_SERVER_CONSTRUCTION_TIMEOUT_MILLISECONDS) then
+    if not ChildExitedWithin(Child, ATimeout) then
     begin
       {$IFDEF UNIX}
       FpKill(Child.ProcessID, SIGKILL);
@@ -2902,13 +3226,103 @@ begin
       if not ChildExitedWithin(Child, CHILD_CLEANUP_TIMEOUT_MILLISECONDS) then
         raise Exception.Create('Failed to stop the TLS fixture probe child');
       raise Exception.CreateFmt('TLS fixture probe exceeded its %d ms deadline',
-        [FAILED_SERVER_CONSTRUCTION_TIMEOUT_MILLISECONDS]);
+        [ATimeout]);
     end;
-    Expect<Integer>(Child.ExitCode).ToBe(IDENTITY_OPEN_FAILURE_EXIT_CODE);
+    Expect<Integer>(Child.ExitCode).ToBe(AExpected);
+    {$IFDEF UNIX}
+    if AExpected = 0 then Expect<Integer>(Child.ExitStatus).ToBe(0);
+    {$ENDIF}
   finally
     Child.Free;
   end;
 end;
+
+procedure TTransportSecurityClientOptionsE2ETests.
+  TestFailedServerConstructionReportsError;
+begin
+  CheckClientProbe(FAILED_SERVER_CONSTRUCTION_PROBE,
+    FAILED_SERVER_CONSTRUCTION_TIMEOUT_MILLISECONDS, IDENTITY_OPEN_FAILURE_EXIT_CODE);
+end;
+
+{$IFDEF UNIX}
+procedure RunResetClientProbe(const AWrite: Boolean);
+var
+  Server: TLoopbackTLSServer;
+  Socket: TSocket;
+  Connection: TTransportSecurityConnection;
+  Request: AnsiString;
+  Buffer: array[0..4095] of Byte;
+  Deadline: QWord;
+  Received: Integer;
+  Failed: Boolean;
+begin
+  Server := TLoopbackTLSServer.Create(SERVER_PKCS12_PATH, tsivStrict,
+    [OK_RESPONSE], False, ltResetAfterRequest);
+  try
+    FillChar(Connection, SizeOf(Connection), 0);
+    Socket := ConnectLoopback(Server.Port);
+    try
+      StartBoundedTransportSecurity(Connection, Socket, 'localhost',
+        AnchorsOnly(TEST_ROOT_PATH), STEP_TIMEOUT_MILLISECONDS);
+      try
+        Request := CLIENT_REQUEST;
+        if TransportSecurityWrite(Connection, @Request[1], Length(Request)) <> Length(Request) then
+          raise Exception.Create('reset probe request was short');
+        Server.Join;
+        if Server.Outcome(0).Error <> '' then
+          raise Exception.Create(Server.Outcome(0).Error);
+        { Drain tickets and consume ECONNRESET. The next send must face
+          EPIPE even on a kernel that delivers the reset to the first write. }
+        Deadline := GetTickCount64 + STEP_TIMEOUT_MILLISECONDS;
+        repeat
+          Received := fpRecv(Socket, @Buffer[0], SizeOf(Buffer), MSG_DONTWAIT);
+          if Received < 0 then
+          begin
+            if fpgeterrno = ESysECONNRESET then Break;
+            if not TestSocketWouldBlock then
+              raise Exception.Create('unexpected error waiting for reset');
+            Sleep(1);
+          end;
+          if (Received = 0) or (GetTickCount64 >= Deadline) then
+            raise Exception.Create('the server did not reset the socket');
+        until False;
+        if AWrite then
+        begin
+          Failed := False;
+          try
+            TransportSecurityWrite(Connection, @Request[1], Length(Request));
+          except
+            on E: ETransportSecurityError do Failed := True;
+          end;
+          if not Failed then raise Exception.Create('TLS write did not report reset');
+        end;
+      finally
+        CloseTransportSecurity(Connection);
+      end;
+      {$IFDEF HTTPCLIENT_TESTING}
+      { TLS leaves its caller's socket open. It has already received the
+        reset, so the next plain HTTP send hits EPIPE without a timing race. }
+      Failed := False;
+      try
+        HTTPClientTestSendPlain(Socket, Request);
+      except
+        on E: EHTTPError do Failed := E.Message = 'Send failed';
+      end;
+      if not Failed then raise Exception.Create('HTTP write did not report reset');
+      {$ENDIF}
+    finally
+      CloseTestSocket(Socket);
+    end;
+  finally
+    Server.Free;
+  end;
+end;
+
+procedure TTransportSecurityClientOptionsE2ETests.TestClientResetDoesNotSignal;
+begin
+  CheckClientProbe(RESET_CLIENT_PROBE, 3 * STEP_TIMEOUT_MILLISECONDS, 0);
+end;
+{$ENDIF}
 
 procedure TTransportSecurityClientOptionsE2ETests.SetupTests;
 begin
@@ -2942,6 +3356,15 @@ begin
     TestBoundedReadRejectsInvalidArgumentsAndActiveSessionDeadline);
   Test('a failed loopback server constructor reports its identity open error',
     TestFailedServerConstructionReportsError);
+  {$IFDEF UNIX}
+  {$IF DEFINED(LINUX) OR DEFINED(DARWIN)}
+  Test('HTTP and TLS sends survive a peer reset with default SIGPIPE',
+    TestClientResetDoesNotSignal);
+  {$ELSE}
+  Skip('HTTP and TLS sends survive a peer reset with default SIGPIPE',
+    TestClientResetDoesNotSignal, 'per-send suppression covers Linux and macOS');
+  {$ENDIF}
+  {$ENDIF}
   Test('anchors-only trust verifies a server issued by the configured CA',
     TestAnchorsOnlyVerifiesConfiguredCA);
   Test('anchors-only trust rejects an unrelated CA as a verification failure',
@@ -2986,6 +3409,8 @@ begin
     TestInsecureSkipVerifyAcceptsHostMismatch);
   Test('a host-name mismatch fails verification without InsecureSkipVerify',
     TestHostMismatchFailsVerification);
+  Test('only DNS names use SNI and IP addresses require an IP subjectAltName',
+    TestServerNameAndIPIdentity);
   Test('HTTPClient trusts a private CA through request TLS options',
     TestHTTPClientTrustsPrivateCA);
   Test('HTTPClient raises EHTTPTLSVerificationError only for a refused peer',
@@ -3016,12 +3441,26 @@ begin
     TestHTTPClientCrossOriginRedirectDropsClientIdentity);
 end;
 
+{$IFDEF UNIX}
+var
+  PreviousHandler: SignalHandler;
+{$ENDIF}
 {$IFDEF MSWINDOWS}
 var
   WSAData: TWSAData;
 {$ENDIF}
 begin
   {$IFDEF UNIX}
+  if (ParamCount = 1) and (ParamStr(1) = RESET_CLIENT_PROBE) then
+  begin
+    FpSignal(SIGPIPE, SignalHandler(SIG_DFL));
+    RunResetClientProbe(True);
+    RunResetClientProbe(False);
+    PreviousHandler := FpSignal(SIGPIPE, SignalHandler(SIG_DFL));
+    if Assigned(PreviousHandler) then
+      raise Exception.Create('the HTTP or TLS client changed the SIGPIPE handler');
+    Exit;
+  end;
   { A peer that closes first must surface as EPIPE, not kill the runner. }
   FpSignal(SIGPIPE, SignalHandler(SIG_IGN));
   {$ENDIF}

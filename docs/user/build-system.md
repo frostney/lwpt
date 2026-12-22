@@ -205,6 +205,31 @@ A test can open a source file, fixture or manual at runtime. Inspect
 the report to investigate a change and keep the full verification run.
 See [ADR-0061](../adr/0061-affected-targets.md) for fields and limits.
 
+## Time test programs
+
+Set `LWPT_TIMING_TESTS=1` to print a `TIMING test` line when each started
+program finishes. For example, run `LWPT_TIMING_TESTS=1 lwpt test --jobs=4`.
+Each line gives milliseconds and the program path.
+
+| Field | Interval |
+| --- | --- |
+| `worker_ms` | Acquiring worker capacity, including any reacquisition |
+| `unit_wait_ms` | Waiting for a turn in the shared unit group |
+| `compiler_ms` | Running the compiler, including a retry. Zero on a complete cache hit |
+| `execute_ms` | Running the test executable, including children it waits for |
+| `elapsed_ms` | From the worker claiming the program to reporting its result |
+
+The remaining time includes setup, cache lookup, waiting for another process
+to build the same program, artifact handling and reporting delay. Queue time
+before a worker claims a program falls outside these intervals. Programs can
+run together, so their durations overlap. Use the group's elapsed time to
+compare wall clocks.
+
+With timing enabled, a worker that fails to stop a child reports its error
+and final timing together when the child process runner returns. A job
+timeout can leave that program without a final line. Inventory and test
+report formats stay the same.
+
 ## Save test results
 
 Run `lwpt test --report build/results.json --bail=0` to record the complete

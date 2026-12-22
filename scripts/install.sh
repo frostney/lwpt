@@ -26,6 +26,12 @@ set -e
 
 REPO="${LWPT_REPO:-frostney/lwpt}"
 INSTALL_DIR="${INSTALL_DIR:-/usr/local/bin}"
+# A relative INSTALL_DIR is under the folder this script was started in, not
+# under the temporary folder it downloads into and removes.
+case "$INSTALL_DIR" in
+  /*) ;;
+  *) INSTALL_DIR="$(pwd)/$INSTALL_DIR" ;;
+esac
 
 err() { printf 'install.sh: %s\n' "$*" >&2; exit 1; }
 
@@ -93,8 +99,10 @@ PKG_DIR="${ASSET%.tar.gz}"
 [ -f "${PKG_DIR}/lwpt" ] || err "lwpt binary not found in archive"
 
 # --- install ---------------------------------------------------------
+# Make INSTALL_DIR as this user when that works, at any depth. sudo is only
+# for a folder this user cannot make or cannot write to.
 SUDO=""
-if [ ! -d "$INSTALL_DIR" ] || [ ! -w "$INSTALL_DIR" ]; then
+if ! mkdir -p "$INSTALL_DIR" 2>/dev/null || [ ! -w "$INSTALL_DIR" ]; then
   if command -v sudo >/dev/null 2>&1; then
     SUDO="sudo"
   else

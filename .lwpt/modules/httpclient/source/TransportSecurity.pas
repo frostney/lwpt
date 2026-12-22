@@ -182,6 +182,9 @@ type
       tsivStrict); overload;
   end;
 
+{ Pass a DNS name, a canonical dotted IPv4 address or an IPv6 address with or
+  without brackets. Only DNS names are sent as SNI. A verified numeric
+  peer must present that address in an iPAddress subjectAltName. }
 procedure StartTransportSecurity(var AConnection: TTransportSecurityConnection;
   const ASocket: TSocket; const AHost: string); overload;
 procedure StartTransportSecurity(var AConnection: TTransportSecurityConnection;
@@ -289,6 +292,15 @@ function CloseTransportSecurityServerGracefully(
   var AConnection: TTransportSecurityConnection): TTransportSecurityState;
 procedure AbortTransportSecurityServer(
   var AConnection: TTransportSecurityConnection);
+{$IF DEFINED(UNIX) AND NOT DEFINED(PRODUCTION)}
+{ A loopback test can substitute a real interrupted system wait on the
+  calling thread. Return False to use the normal socket poll. }
+type
+  TTransportSecurityTestWait = function(const ARemaining: Integer;
+    out AReady: Integer): Boolean;
+threadvar
+  TransportSecurityTestWait: TTransportSecurityTestWait;
+{$ENDIF}
 {$IFDEF TRANSPORT_SECURITY_SERVER}
 {$IFNDEF PRODUCTION}
 { Test-only seam: make a server connection returned by
@@ -415,7 +427,9 @@ uses
   {$IFDEF MSWINDOWS}
   Windows,
   {$ENDIF}
-  Math;
+  Math,
+
+  HTTPClient.SocketSupport;
 
 const
   TSB_NONE = 0;
@@ -442,11 +456,10 @@ function SocketSend(const ASock: TSocket; const ABuffer: Pointer;
 begin
   {$IFDEF UNIX}
   repeat
-    Result := fpSend(ASock, ABuffer, ALength, 0);
+    Result := SendSocketBytes(ASock, ABuffer, ALength);
   until (Result >= 0) or (fpgeterrno <> ESysEINTR);
-  {$ENDIF}
-  {$IFDEF MSWINDOWS}
-  Result := WinSock2.send(ASock, ABuffer^, ALength, 0);
+  {$ELSE}
+  Result := SendSocketBytes(ASock, ABuffer, ALength);
   {$ENDIF}
 end;
 
@@ -562,7 +575,6 @@ function TryWaitForTransportSocket(
   const ARead, AWrite: Boolean): Boolean;
 {$IFDEF UNIX}
 var
-  Descriptor: TPollFd;
   NowTick, RemainingTick: QWord;
   Remaining: Integer;
   Ready: Integer;
@@ -583,12 +595,6 @@ begin
   {$IFDEF UNIX}
   { poll accepts descriptors above FD_SETSIZE. Recompute the remaining
     time after each signal instead of granting a fresh timeout. }
-  Descriptor.fd := AConnection.Socket;
-  Descriptor.events := 0;
-  if ARead then
-    Descriptor.events := POLLIN;
-  if AWrite then
-    Descriptor.events := Descriptor.events or POLLOUT;
   repeat
     NowTick := TransportTicks(AConnection.RestoreBlocking);
     if (AConnection.Deadline = 0) or (NowTick >= AConnection.Deadline) then
@@ -600,8 +606,11 @@ begin
       Remaining := Integer(RemainingTick);
     if Remaining < 1 then
       Remaining := 1;
-    Descriptor.revents := 0;
-    Ready := fpPoll(@Descriptor, 1, Remaining);
+    {$IFNDEF PRODUCTION}
+    if not Assigned(TransportSecurityTestWait) or
+       not TransportSecurityTestWait(Remaining, Ready) then
+    {$ENDIF}
+      Ready := PollSocketOnce(AConnection.Socket, ARead, AWrite, Remaining);
   until (Ready >= 0) or (fpgeterrno <> ESysEINTR);
   {$ENDIF}
   {$IFDEF MSWINDOWS}
@@ -2271,7 +2280,7 @@ var
 begin
   if AOptions.InsecureSkipVerify then
     Exit;
-  if AAnchors = nil then
+  if (AAnchors = nil) and (AOptions.TrustMode = tstmAnchorsOnly) then
     raise ETransportSecurityError.Create(
       'TLS server evaluation requires at least one trust anchor');
   ErrorReference := nil;
@@ -2300,19 +2309,22 @@ begin
       anchors then re-evaluates with the system anchors and Secure
       Transport's default network behaviour, as the option-less client
       does. }
-    if (SecTrustSetAnchorCertificates(Trust, AAnchors) <> ERR_SEC_SUCCESS) or
-       (SecTrustSetAnchorCertificatesOnly(Trust, True) <> ERR_SEC_SUCCESS) or
-       (SecTrustSetNetworkFetchAllowed(Trust, False) <> ERR_SEC_SUCCESS) then
-      raise ETransportSecurityError.Create(
-        'Failed to configure the TLS trust anchors');
-    {$IFNDEF PRODUCTION}
-    SecureTransportTestAnchorPassFetch :=
-      SecureTransportTestNetworkFetchSetting(Trust);
-    SecureTransportTestFallbackPassFetch := tstnfNotEvaluated;
-    {$ENDIF}
+    if AAnchors <> nil then
+    begin
+      if (SecTrustSetAnchorCertificates(Trust, AAnchors) <> ERR_SEC_SUCCESS) or
+         (SecTrustSetAnchorCertificatesOnly(Trust, True) <> ERR_SEC_SUCCESS) or
+         (SecTrustSetNetworkFetchAllowed(Trust, False) <> ERR_SEC_SUCCESS) then
+        raise ETransportSecurityError.Create(
+          'Failed to configure the TLS trust anchors');
+      {$IFNDEF PRODUCTION}
+      SecureTransportTestAnchorPassFetch :=
+        SecureTransportTestNetworkFetchSetting(Trust);
+      SecureTransportTestFallbackPassFetch := tstnfNotEvaluated;
+      {$ENDIF}
+    end;
     if SecTrustEvaluateWithError(Trust, ErrorReference) then
       Exit;
-    if AOptions.TrustMode = tstmSystemAndAnchors then
+    if (AAnchors <> nil) and (AOptions.TrustMode = tstmSystemAndAnchors) then
     begin
       if ErrorReference <> nil then
         CFRelease(ErrorReference);
@@ -2425,11 +2437,13 @@ begin
 end;
 
 procedure StartSecureTransport(var AConnection: TTransportSecurityConnection;
-  const AHost: string; const AOptions: TTransportSecurityClientOptions;
+  const AHost: string; const AAddress: TBytes;
+  const AOptions: TTransportSecurityClientOptions;
   const AUseOptions: Boolean);
 var
   Data: TSecureTransportData;
   HostName: AnsiString;
+  ManualTrust, PeerEvaluated: Boolean;
   Status: OSStatus;
 begin
   Data := TSecureTransportData.Create;
@@ -2455,11 +2469,16 @@ begin
     if Status <> ERR_SEC_SUCCESS then
       raise ETransportSecurityError.Create('Failed to bind SecureTransport socket');
 
-    HostName := AnsiString(AHost);
-    Status := SSLSetPeerDomainName(Data.Context, PAnsiChar(HostName),
-      Length(HostName));
-    if Status <> ERR_SEC_SUCCESS then
-      raise ETransportSecurityError.Create('Failed to set TLS server name');
+    { SSLSetPeerDomainName supplies both SNI and the automatic trust
+      policy. Numeric peers get an explicit SSL policy instead. }
+    if Length(AAddress) = 0 then
+    begin
+      HostName := AnsiString(AHost);
+      Status := SSLSetPeerDomainName(Data.Context, PAnsiChar(HostName),
+        Length(HostName));
+      if Status <> ERR_SEC_SUCCESS then
+        raise ETransportSecurityError.Create('Failed to set TLS server name');
+    end;
 
     Status := SSLSetProtocolVersionMin(Data.Context, K_TLS_PROTOCOL_12);
     if Status <> ERR_SEC_SUCCESS then
@@ -2486,25 +2505,28 @@ begin
           raise ETransportSecurityError.CreateFmt(
             'Failed to configure the TLS client identity: %d', [Status]);
       end;
-      if AOptions.InsecureSkipVerify or
-         (Length(AOptions.TrustAnchors) > 0) then
-      begin
-        Status := SSLSetSessionOption(Data.Context,
-          K_SSL_SESSION_OPTION_BREAK_ON_SERVER_AUTH, True);
-        if Status <> ERR_SEC_SUCCESS then
-          raise ETransportSecurityError.CreateFmt(
-            'Failed to configure TLS server evaluation: %d', [Status]);
-      end;
+    end;
+    PeerEvaluated := False;
+    ManualTrust := (Length(AAddress) > 0) or AOptions.InsecureSkipVerify or
+      (Length(AOptions.TrustAnchors) > 0);
+    if ManualTrust then
+    begin
+      Status := SSLSetSessionOption(Data.Context,
+        K_SSL_SESSION_OPTION_BREAK_ON_SERVER_AUTH, True);
+      if Status <> ERR_SEC_SUCCESS then
+        raise ETransportSecurityError.CreateFmt(
+          'Failed to configure TLS server evaluation: %d', [Status]);
     end;
 
     repeat
       Data.WantRead := False;
       Data.WantWrite := False;
       Status := SSLHandshake(Data.Context);
-      if AUseOptions and (Status = ERR_SSL_PEER_AUTH_COMPLETED) then
+      if ManualTrust and (Status = ERR_SSL_PEER_AUTH_COMPLETED) then
       begin
         EvaluateSecureTransportServerTrust(Data.Context, AHost, AOptions,
           Data.AnchorArray);
+        PeerEvaluated := True;
         { Resume the paused handshake without waiting for the socket. }
         Status := ERR_SSL_WOULD_BLOCK;
         Continue;
@@ -2515,7 +2537,7 @@ begin
           Data.WantWrite);
     until Status <> ERR_SSL_WOULD_BLOCK;
 
-    { Without options Secure Transport evaluates the chain itself and
+    { With automatic trust Secure Transport evaluates the chain itself and
       ends the handshake with one of its certificate statuses. }
     if SecureTransportStatusIsVerificationFailure(Status) then
       raise ETransportSecurityVerificationError.CreateFmt('%s: %d',
@@ -2523,6 +2545,10 @@ begin
     if Status <> ERR_SEC_SUCCESS then
       raise ETransportSecurityError.CreateFmt('%s: %d',
         [TLS_HANDSHAKE_ERROR, Status]);
+
+    if ManualTrust and not PeerEvaluated then
+      EvaluateSecureTransportServerTrust(Data.Context, AHost, AOptions,
+        Data.AnchorArray);
 
     AConnection.BackendData := Data;
     AConnection.Backend := TSB_SECURE_TRANSPORT;
@@ -3640,7 +3666,7 @@ type
   TBIOSMemory = function: Pointer; cdecl;
   TBIOWrite = function(ABIO, ABuffer: Pointer;
     ALength: LongInt): LongInt; cdecl;
-  TBIOClearFlags = procedure(ABIO: Pointer; const AFlags: LongInt); cdecl;
+  TBIOFlags = procedure(ABIO: Pointer; const AFlags: LongInt); cdecl;
   TOpenSSLStackFree = procedure(AStack: Pointer); cdecl;
   TOpenSSLStackNum = function(AStack: Pointer): LongInt; cdecl;
   TOpenSSLStackValue = function(AStack: Pointer;
@@ -4074,27 +4100,14 @@ begin
   OpenSSLServerProceduresLoaded := True;
 end;
 
-procedure ConfigureOpenSSLVerification(const AContext: PSSL_CTX;
-  const ASSL: PSSL; const AHost: string);
+procedure ConfigureOpenSSLSystemTrust(const AContext: PSSL_CTX);
 var
   SetDefaultVerifyPaths: TSSLSetDefaultVerifyPaths;
-  SetHostName: TSSLSetHostName;
-  HostName: AnsiString;
 begin
   SetDefaultVerifyPaths := TSSLSetDefaultVerifyPaths(GetProcedureAddress(
     SSLLibHandle, 'SSL_CTX_set_default_verify_paths'));
-  if Assigned(SetDefaultVerifyPaths) and (SetDefaultVerifyPaths(AContext) <> 1) then
+  if not Assigned(SetDefaultVerifyPaths) or (SetDefaultVerifyPaths(AContext) <> 1) then
     raise ETransportSecurityError.Create('Failed to load OpenSSL default certificate paths');
-
-  SslCtxSetVerify(AContext, SSL_VERIFY_PEER, TSSLCTXVerifyCallback(nil));
-
-  HostName := AnsiString(AHost);
-  SetHostName := TSSLSetHostName(GetProcedureAddress(SSLLibHandle,
-    'SSL_set1_host'));
-  if not Assigned(SetHostName) then
-    raise ETransportSecurityError.Create('OpenSSL library does not provide SSL_set1_host; hostname verification unavailable');
-  if SetHostName(ASSL, PAnsiChar(HostName)) <> 1 then
-    raise ETransportSecurityError.Create('Failed to configure OpenSSL host verification');
 end;
 
 function CreateOpenSSLContext: PSSL_CTX;
@@ -4406,8 +4419,6 @@ end;
   handshake before a client certificate or application data is sent. }
 procedure ConfigureOpenSSLClientOptions(const AContext: PSSL_CTX;
   const AOptions: TTransportSecurityClientOptions);
-var
-  SetDefaultVerifyPaths: TSSLSetDefaultVerifyPaths;
 begin
   LoadOpenSSLClientProcedures;
   if AOptions.InsecureSkipVerify then
@@ -4415,14 +4426,7 @@ begin
   else
   begin
     if AOptions.TrustMode = tstmSystemAndAnchors then
-    begin
-      SetDefaultVerifyPaths := TSSLSetDefaultVerifyPaths(GetProcedureAddress(
-        SSLLibHandle, 'SSL_CTX_set_default_verify_paths'));
-      if Assigned(SetDefaultVerifyPaths) and
-         (SetDefaultVerifyPaths(AContext) <> 1) then
-        raise ETransportSecurityError.Create(
-          'Failed to load OpenSSL default certificate paths');
-    end;
+      ConfigureOpenSSLSystemTrust(AContext);
     AddOpenSSLTrustAnchors(AContext,
       ParseTransportSecurityTrustAnchors(AOptions.TrustAnchors));
     SslCtxSetVerify(AContext, SSL_VERIFY_PEER, TSSLCTXVerifyCallback(nil));
@@ -4453,11 +4457,32 @@ begin
 end;
 
 procedure ConfigureOpenSSLClientHostVerification(const ASSL: PSSL;
-  const AHost: string);
+  const AHost: string; const AAddress: TBytes);
+type
+  TSSLGetParam = function(ASession: PSSL): Pointer; cdecl;
+  TSetIPAddress = function(AParam, ABytes: Pointer;
+    ASize: PtrUInt): LongInt; cdecl;
 var
+  GetParam: TSSLGetParam;
   HostName: AnsiString;
+  Param: Pointer;
+  SetAddress: TSetIPAddress;
   SetHostName: TSSLSetHostName;
 begin
+  if Length(AAddress) > 0 then
+  begin
+    { Use the binary IP identity explicitly, including on OpenSSL 1.1
+      where SSL_set1_host configures only a DNS name. }
+    GetParam := TSSLGetParam(GetProcedureAddress(SSLLibHandle, 'SSL_get0_param'));
+    SetAddress := TSetIPAddress(GetProcedureAddress(SSLUtilHandle,
+      'X509_VERIFY_PARAM_set1_ip'));
+    if not Assigned(GetParam) or not Assigned(SetAddress) then
+      raise ETransportSecurityError.Create('OpenSSL IP address verification unavailable');
+    Param := GetParam(ASSL);
+    if not Assigned(Param) or (SetAddress(Param, @AAddress[0], Length(AAddress)) <> 1) then
+      raise ETransportSecurityError.Create('Failed to configure OpenSSL IP address verification');
+    Exit;
+  end;
   HostName := AnsiString(AHost);
   SetHostName := TSSLSetHostName(GetProcedureAddress(SSLLibHandle,
     'SSL_set1_host'));
@@ -4509,8 +4534,148 @@ begin
   end;
 end;
 
+{$IFDEF LINUX}
+{ SSL_set_fd writes through write(2), including during the handshake and
+  shutdown. Keep OpenSSL's socket reader but send every record through a
+  non-owning write BIO. This leaves the application's SIGPIPE policy alone. }
+type
+  TClientBIOControl = function(ABIO: Pointer; ACommand: LongInt;
+    AValue: PtrInt; AData: Pointer): PtrInt; cdecl;
+
+  TClientBIOAPI = record
+    NewSocket: function(ASocket, AClose: LongInt): Pointer; cdecl;
+    NewBIO: TBIONew;
+    FreeBIO: TBIOFree;
+    SetBIO: TSSLSetBIO;
+    GetNewIndex: function: LongInt; cdecl;
+    NewMethod: function(AType: LongInt; AName: PAnsiChar): Pointer; cdecl;
+    FreeMethod: procedure(AMethod: Pointer); cdecl;
+    SetWrite: function(AMethod: Pointer; AWrite: TBIOWrite): LongInt; cdecl;
+    SetControl: function(AMethod: Pointer;
+      AControl: TClientBIOControl): LongInt; cdecl;
+    GetData: function(ABIO: Pointer): Pointer; cdecl;
+    SetData: procedure(ABIO, AData: Pointer); cdecl;
+    SetInit: procedure(ABIO: Pointer; AInit: LongInt); cdecl;
+    SetFlags: TBIOFlags;
+    ClearFlags: TBIOFlags;
+  end;
+
+var
+  ClientBIO: TClientBIOAPI;
+  ClientWriteMethod: Pointer;
+  ClientWriteMethodLock: TRTLCriticalSection;
+
+function ClientBIOWrite(ABIO, ABuffer: Pointer; ALength: LongInt): LongInt; cdecl;
+const
+  BIO_FLAGS_WRITE = $02;
+  BIO_FLAGS_SHOULD_RETRY = $08;
+var
+  ErrorCode: Integer;
+begin
+  ClientBIO.ClearFlags(ABIO, BIO_FLAGS_RETRY_MASK);
+  Result := SendSocketBytes(TSocket(PtrUInt(ClientBIO.GetData(ABIO))),
+    ABuffer, ALength);
+  if Result < 0 then
+  begin
+    ErrorCode := fpgeterrno;
+    if (ErrorCode = ESysEINTR) or (ErrorCode = ESysEAGAIN) or
+       (ErrorCode = ESysEWOULDBLOCK) then
+      ClientBIO.SetFlags(ABIO, BIO_FLAGS_WRITE or BIO_FLAGS_SHOULD_RETRY);
+  end;
+end;
+
+function ClientBIOControl(ABIO: Pointer; ACommand: LongInt;
+  AValue: PtrInt; AData: Pointer): PtrInt; cdecl;
+const
+  BIO_CTRL_FLUSH = 11;
+begin
+  { The writer has no buffer to flush. }
+  Result := Ord(ACommand = BIO_CTRL_FLUSH);
+end;
+
+procedure LoadClientWriteMethod;
+const
+  BIO_TYPE_SOURCE_SINK = $0400;
+var
+  Method: Pointer;
+  MethodIndex: LongInt;
+
+  function RequiredSymbol(const AHandle: TLibHandle;
+    const AName: string): Pointer;
+  begin
+    Result := GetProcedureAddress(AHandle, AName);
+    if not Assigned(Result) then
+      raise ETransportSecurityError.Create(
+        'OpenSSL runtime does not provide ' + AName);
+  end;
+
+begin
+  EnterCriticalSection(ClientWriteMethodLock);
+  try
+    if Assigned(ClientWriteMethod) then
+      Exit;
+    with ClientBIO do
+    begin
+      @NewSocket := RequiredSymbol(SSLUtilHandle, 'BIO_new_socket');
+      @NewBIO := RequiredSymbol(SSLUtilHandle, 'BIO_new');
+      @FreeBIO := RequiredSymbol(SSLUtilHandle, 'BIO_free');
+      @SetBIO := RequiredSymbol(SSLLibHandle, 'SSL_set_bio');
+      @GetNewIndex := RequiredSymbol(SSLUtilHandle, 'BIO_get_new_index');
+      @NewMethod := RequiredSymbol(SSLUtilHandle, 'BIO_meth_new');
+      @FreeMethod := RequiredSymbol(SSLUtilHandle, 'BIO_meth_free');
+      @SetWrite := RequiredSymbol(SSLUtilHandle, 'BIO_meth_set_write');
+      @SetControl := RequiredSymbol(SSLUtilHandle, 'BIO_meth_set_ctrl');
+      @GetData := RequiredSymbol(SSLUtilHandle, 'BIO_get_data');
+      @SetData := RequiredSymbol(SSLUtilHandle, 'BIO_set_data');
+      @SetInit := RequiredSymbol(SSLUtilHandle, 'BIO_set_init');
+      @SetFlags := RequiredSymbol(SSLUtilHandle, 'BIO_set_flags');
+      @ClearFlags := RequiredSymbol(SSLUtilHandle, 'BIO_clear_flags');
+
+      MethodIndex := GetNewIndex();
+      if MethodIndex < 0 then
+        raise ETransportSecurityError.Create('Failed to allocate TLS writer type');
+      Method := NewMethod(MethodIndex or BIO_TYPE_SOURCE_SINK, 'TLS socket writer');
+      if not Assigned(Method) then
+        raise ETransportSecurityError.Create('Failed to allocate TLS writer');
+      if (SetWrite(Method, @ClientBIOWrite) <> 1) or
+         (SetControl(Method, @ClientBIOControl) <> 1) then
+      begin
+        FreeMethod(Method);
+        raise ETransportSecurityError.Create('Failed to configure TLS writer');
+      end;
+      ClientWriteMethod := Method;
+    end;
+  finally
+    LeaveCriticalSection(ClientWriteMethodLock);
+  end;
+end;
+
+procedure AttachClientSocket(ASSL: PSSL; const ASocket: TSocket);
+const
+  BIO_NOCLOSE = 0;
+var
+  Reader, Writer: Pointer;
+begin
+  LoadClientWriteMethod;
+  Reader := ClientBIO.NewSocket(ASocket, BIO_NOCLOSE);
+  if not Assigned(Reader) then
+    raise ETransportSecurityError.Create('Failed to attach TLS socket reader');
+  Writer := ClientBIO.NewBIO(ClientWriteMethod);
+  if not Assigned(Writer) then
+  begin
+    ClientBIO.FreeBIO(Reader);
+    raise ETransportSecurityError.Create('Failed to attach TLS socket writer');
+  end;
+  ClientBIO.SetData(Writer, Pointer(PtrInt(ASocket)));
+  ClientBIO.SetInit(Writer, 1);
+  { The session now owns both BIOs. The caller still owns the socket. }
+  ClientBIO.SetBIO(ASSL, Reader, Writer);
+end;
+{$ENDIF}
+
 procedure StartOpenSSL(var AConnection: TTransportSecurityConnection;
-  const AHost: string; const AOptions: TTransportSecurityClientOptions;
+  const AHost: string; const AAddress: TBytes;
+  const AOptions: TTransportSecurityClientOptions;
   const AUseOptions: Boolean);
 var
   Data: TOpenSSLData;
@@ -4526,21 +4691,30 @@ begin
   try
     Data.Context := CreateOpenSSLContext;
     if AUseOptions then
-      ConfigureOpenSSLClientOptions(Data.Context, AOptions);
+      ConfigureOpenSSLClientOptions(Data.Context, AOptions)
+    else
+    begin
+      ConfigureOpenSSLSystemTrust(Data.Context);
+      SslCtxSetVerify(Data.Context, SSL_VERIFY_PEER, TSSLCTXVerifyCallback(nil));
+    end;
 
     Data.SSL := SslNew(Data.Context);
     if not Assigned(Data.SSL) then
       raise ETransportSecurityError.Create('Failed to create OpenSSL session');
 
-    if not AUseOptions then
-      ConfigureOpenSSLVerification(Data.Context, Data.SSL, AHost)
-    else if not AOptions.InsecureSkipVerify then
-      ConfigureOpenSSLClientHostVerification(Data.SSL, AHost);
+    if not AOptions.InsecureSkipVerify then
+      ConfigureOpenSSLClientHostVerification(Data.SSL, AHost, AAddress);
 
-    SslCtrl(Data.SSL, SSL_CTRL_SET_TLSEXT_HOSTNAME,
-      TLSEXT_NAMETYPE_host_name, PAnsiChar(AnsiString(AHost)));
+    if (Length(AAddress) = 0) and
+       (SslCtrl(Data.SSL, SSL_CTRL_SET_TLSEXT_HOSTNAME,
+        TLSEXT_NAMETYPE_host_name, PAnsiChar(AnsiString(AHost))) <> 1) then
+      raise ETransportSecurityError.Create('Failed to set TLS server name');
 
+    {$IFDEF LINUX}
+    AttachClientSocket(Data.SSL, AConnection.Socket);
+    {$ELSE}
     SslSetFd(Data.SSL, AConnection.Socket);
+    {$ENDIF}
     repeat
       ErrClearError;
       ConnectResult := SslConnect(Data.SSL);
@@ -4560,11 +4734,16 @@ begin
             Continue;
       else
         begin
-          if AUseOptions and not AOptions.InsecureSkipVerify then
+          if not AOptions.InsecureSkipVerify then
           begin
             VerifyResult := SSLGetVerifyResult(Data.SSL);
             if VerifyResult <> X509_V_OK then
-              RaiseOpenSSLClientVerificationFailure(VerifyResult);
+            begin
+              if AUseOptions then
+                RaiseOpenSSLClientVerificationFailure(VerifyResult);
+              raise ETransportSecurityVerificationError.Create(
+                'OpenSSL certificate verification failed');
+            end;
           end;
           raise ETransportSecurityError.Create(TLS_HANDSHAKE_ERROR);
         end;
@@ -5213,18 +5392,10 @@ function PollOpenSSLSocketReady(
   const AConnection: TTransportSecurityConnection;
   const ARead, AWrite: Boolean): Boolean;
 var
-  Descriptor: TPollFd;
   Ready: Integer;
 begin
-  Descriptor.fd := AConnection.Socket;
-  Descriptor.events := 0;
-  if ARead then
-    Descriptor.events := POLLIN;
-  if AWrite then
-    Descriptor.events := Descriptor.events or POLLOUT;
   repeat
-    Descriptor.revents := 0;
-    Ready := fpPoll(@Descriptor, 1, 0);
+    Ready := PollSocketOnce(AConnection.Socket, ARead, AWrite, 0);
   until (Ready >= 0) or (fpgeterrno <> ESysEINTR);
   if Ready < 0 then
     raise ETransportSecurityError.Create('TLS socket readiness poll failed');
@@ -6118,11 +6289,13 @@ procedure PrepareSChannelClientCredential(
 procedure ReleaseSChannelClientState(var AIdentity: TObject;
   var AAnchorStore: Pointer); forward;
 procedure VerifySChannelClientPeer(const AContext: TSecHandle;
-  const AHost: string; const AOptions: TTransportSecurityClientOptions;
+  const AHost: string; const AAddress: TBytes;
+  const AOptions: TTransportSecurityClientOptions;
   const AAnchorStore: Pointer); forward;
 
 procedure StartSChannel(var AConnection: TTransportSecurityConnection;
-  const AHost: string; const AOptions: TTransportSecurityClientOptions;
+  const AHost: string; const AAddress: TBytes;
+  const AOptions: TTransportSecurityClientOptions;
   const AUseOptions: Boolean);
 var
   Data: TSChannelData;
@@ -6135,6 +6308,7 @@ var
   InputBuffers: array[0..1] of TSecBuffer;
   InputDesc: TSecBufferDesc;
   TargetName: WideString;
+  Target: PWideChar;
   InputDescPointer: PSecBufferDesc;
   ExistingContext: PCtxtHandle;
   ReceiveCount: Integer;
@@ -6158,6 +6332,9 @@ begin
   FillChar(Credential, SizeOf(Credential), 0);
   Credential.dwVersion := SCHANNEL_CRED_VERSION;
   Credential.dwFlags := SCH_USE_STRONG_CRYPTO;
+  if Length(AAddress) > 0 then
+    Credential.dwFlags := Credential.dwFlags or SCH_CRED_MANUAL_CRED_VALIDATION
+      or SCH_CRED_NO_DEFAULT_CREDS;
   RequestFlags := SChannelRequestFlags;
 
   if AUseOptions then
@@ -6181,7 +6358,12 @@ begin
       [LongWord(Status)]);
   end;
 
-  TargetName := WideString(AHost);
+  Target := nil;
+  if Length(AAddress) = 0 then
+  begin
+    TargetName := WideString(AHost);
+    Target := PWideChar(TargetName);
+  end;
   try
     repeat
       FillChar(OutputBuffer, SizeOf(OutputBuffer), 0);
@@ -6211,7 +6393,7 @@ begin
         ExistingContext := nil;
 
       Status := InitializeSecurityContextW(@Data.Credential, ExistingContext,
-        PWideChar(TargetName), RequestFlags, 0,
+        Target, RequestFlags, 0,
         SECURITY_NATIVE_DREP, InputDescPointer, 0, @Data.Context, @OutputDesc,
         @ContextAttributes, @Expiry);
       Data.HasContext := True;
@@ -6293,8 +6475,8 @@ begin
       raise ETransportSecurityError.CreateFmt('Failed to query SChannel stream sizes: 0x%x',
         [LongWord(Status)]);
 
-    if AUseOptions then
-      VerifySChannelClientPeer(Data.Context, AHost, AOptions,
+    if AUseOptions or (Length(AAddress) > 0) then
+      VerifySChannelClientPeer(Data.Context, AHost, AAddress, AOptions,
         Data.ClientAnchorStore);
 
     AConnection.BackendData := Data;
@@ -7823,8 +8005,9 @@ end;
   anchors do not accept the peer, the current user's default engine is
   tried second with Windows' own retrieval behaviour, and either success
   accepts the peer. InsecureSkipVerify also uses manual validation and then
-  skips the check. Without anchors or insecure mode SChannel's automatic
-  validation stays in charge, exactly as without options. }
+  skips the check. For DNS names without anchors or insecure mode,
+  SChannel's automatic validation stays in charge. Numeric peers require
+  manual evaluation because they have no SSPI target name. }
 { Parses the anchors with crypt32 into an in-memory store. Raises on the
   first certificate crypt32 cannot decode. }
 function CreateSChannelAnchorStore(const AAnchors: TBytes): HCERTSTORE;
@@ -8014,7 +8197,8 @@ begin
     if AServerAuthentication then
     begin
       SSLPara.dwAuthType := AUTHTYPE_SERVER;
-      SSLPara.pwszServerName := PWideChar(ServerName);
+      if ServerName <> '' then
+        SSLPara.pwszServerName := PWideChar(ServerName);
     end
     else
       SSLPara.dwAuthType := AUTHTYPE_CLIENT;
@@ -8134,22 +8318,79 @@ begin
   Result := Report.PolicyError;
 end;
 
+{ Crypt32 exposes the subjectAltName entries as a tagged union. For an
+  IP identity only the IPAddress blob can match, never a name or a CN. }
+function SChannelMatchesIP(const APeer: PCertContext;
+  const AAddress: TBytes): Boolean;
+const
+  OID_SUBJECT_ALT_NAME2 = '2.5.29.17';
+  X509_ALTERNATE_NAME = 12;
+  CERT_ALT_NAME_IP_ADDRESS = 8;
+type
+  PAltNameEntry = ^TAltNameEntry;
+  TAltNameEntry = record
+    Choice: LongWord;
+    IPAddress: TCryptDataBlob;
+  end;
+
+  PAltNameInfo = ^TAltNameInfo;
+  TAltNameInfo = record
+    Count: LongWord;
+    Entries: PAltNameEntry;
+  end;
+
+var
+  Entry: PAltNameEntry;
+  Extension: PCertExtension;
+  I, Size: LongWord;
+  Names: PAltNameInfo;
+  Storage: TBytes;
+begin
+  Result := False;
+  Extension := CertFindExtension(PAnsiChar(OID_SUBJECT_ALT_NAME2),
+    APeer^.pCertInfo^.cExtension, APeer^.pCertInfo^.rgExtension);
+  if not Assigned(Extension) then Exit;
+  Size := 0;
+  if not CryptDecodeObjectEx(X509_ASN_ENCODING,
+     PAnsiChar(PtrUInt(X509_ALTERNATE_NAME)), Extension^.Value.pbData,
+     Extension^.Value.cbData, 0, nil, nil, Size) or
+     (Size < SizeOf(TAltNameInfo)) then Exit;
+  SetLength(Storage, Size);
+  Names := PAltNameInfo(@Storage[0]);
+  if not CryptDecodeObjectEx(X509_ASN_ENCODING,
+     PAnsiChar(PtrUInt(X509_ALTERNATE_NAME)), Extension^.Value.pbData,
+     Extension^.Value.cbData, 0, nil, Names, Size) then Exit;
+  Entry := Names^.Entries;
+  for I := 1 to Names^.Count do
+  begin
+    if (Entry^.Choice = CERT_ALT_NAME_IP_ADDRESS) and
+       (Entry^.IPAddress.cbData = Length(AAddress)) and
+       CompareMem(Entry^.IPAddress.pbData, @AAddress[0], Length(AAddress)) then
+      Exit(True);
+    Inc(Entry);
+  end;
+end;
+
 procedure VerifySChannelPeerCertificate(const APeer: PCertContext;
   const AHost: string; const AOptions: TTransportSecurityClientOptions;
   const AAnchorStore: Pointer);
 var
   ErrorCode: LongWord;
 begin
-  if not Assigned(AAnchorStore) then
-    raise ETransportSecurityVerificationError.CreateFmt('%s: no trust anchors',
-      [TLS_VERIFICATION_ERROR]);
   { The offline anchor evaluation runs first, so a server issued by a
     configured anchor is accepted without any network work in either mode.
     System plus anchors then falls back to the current user's default
     engine, which keeps Windows' own retrieval behaviour (AIA and root
     auto-update), exactly as the option-less client does. }
-  ErrorCode := SChannelAnchorPolicyError(AAnchorStore, APeer, AHost, True);
-  if (ErrorCode <> 0) and (AOptions.TrustMode = tstmSystemAndAnchors) then
+  if Assigned(AAnchorStore) then
+  begin
+    ErrorCode := SChannelAnchorPolicyError(AAnchorStore, APeer, AHost, True);
+    if ErrorCode = 0 then Exit;
+  end
+  else if AOptions.TrustMode = tstmAnchorsOnly then
+    raise ETransportSecurityVerificationError.CreateFmt('%s: no trust anchors',
+      [TLS_VERIFICATION_ERROR]);
+  if AOptions.TrustMode = tstmSystemAndAnchors then
     ErrorCode := SChannelChainPolicyError(nil, APeer, AHost, True, 0);
   if ErrorCode <> 0 then
     raise ETransportSecurityVerificationError.CreateFmt('%s: %s',
@@ -8157,14 +8398,15 @@ begin
 end;
 
 procedure VerifySChannelClientPeer(const AContext: TSecHandle;
-  const AHost: string; const AOptions: TTransportSecurityClientOptions;
+  const AHost: string; const AAddress: TBytes;
+  const AOptions: TTransportSecurityClientOptions;
   const AAnchorStore: Pointer);
 var
   Context: TSecHandle;
   Peer: PCertContext;
 begin
-  if AOptions.InsecureSkipVerify or not Assigned(AAnchorStore) then
-    Exit;
+  if AOptions.InsecureSkipVerify or
+     ((Length(AAddress) = 0) and not Assigned(AAnchorStore)) then Exit;
   Context := AContext;
   Peer := nil;
   if (QueryContextAttributesW(@Context, SECPKG_ATTR_REMOTE_CERT_CONTEXT,
@@ -8172,7 +8414,16 @@ begin
     raise ETransportSecurityVerificationError.CreateFmt(
       '%s: the server presented no certificate', [TLS_VERIFICATION_ERROR]);
   try
-    VerifySChannelPeerCertificate(Peer, AHost, AOptions, AAnchorStore);
+    if Length(AAddress) = 0 then
+      VerifySChannelPeerCertificate(Peer, AHost, AOptions, AAnchorStore)
+    else
+    begin
+      { Validate the chain and server purpose without a DNS identity. }
+      VerifySChannelPeerCertificate(Peer, '', AOptions, AAnchorStore);
+      if not SChannelMatchesIP(Peer, AAddress) then
+        raise ETransportSecurityVerificationError.CreateFmt(
+          '%s: IP address mismatch', [TLS_VERIFICATION_ERROR]);
+    end;
   finally
     CertFreeCertificateContext(Peer);
   end;
@@ -9528,14 +9779,67 @@ begin
   {$ENDIF}
 end;
 
+{ Resolvers may accept short, zero-padded or hexadecimal IPv4 parts.
+  Require every part to be numeric so a name such as 0x7f.example still
+  uses DNS verification. }
+function IsNumericHostText(const AHost: string): Boolean;
+var
+  Part: string;
+  Index: Integer;
+begin
+  if (AHost = '') or not (AHost[1] in ['0'..'9', '.']) then Exit(False);
+  for Part in AHost.Split(['.']) do
+  begin
+    if (Length(Part) > 2) and (Part[1] = '0') and (Part[2] in ['x', 'X']) then
+    begin
+      for Index := 3 to Length(Part) do
+        if not (Part[Index] in ['0'..'9', 'A'..'F', 'a'..'f']) then Exit(False);
+    end
+    else
+      for Index := 1 to Length(Part) do
+        if not (Part[Index] in ['0'..'9']) then Exit(False);
+  end;
+  Result := True;
+end;
+
+{ Only DNS names go on the wire as server_name (RFC 6066 section 3).
+  Numeric identities retain their exact address family for subjectAltName. }
+function TLSClientHost(const AHost: string; out AAddress: TBytes): string;
+var
+  IPv4: THTTPIPv4Octets;
+  IPv6: THTTPIPv6Octets;
+begin
+  Result := AHost;
+  AAddress := nil;
+  if TryParseIPv4(AHost, IPv4) then
+  begin
+    SetLength(AAddress, SizeOf(IPv4));
+    Move(IPv4, AAddress[0], SizeOf(IPv4));
+  end
+  else if TryParseIPv6(AHost, IPv6) then
+  begin
+    SetLength(AAddress, SizeOf(IPv6));
+    Move(IPv6, AAddress[0], SizeOf(IPv6));
+    if AHost[1] = '[' then
+      Result := Copy(AHost, 2, Length(AHost) - 2);
+  end
+  else if (AHost = '') or IsNumericHostText(AHost) or (Pos(#0, AHost) > 0) or
+          (Pos('[', AHost) > 0) or (Pos(']', AHost) > 0) or
+          (Pos(':', AHost) > 0) then
+    raise ETransportSecurityError.Create('Invalid TLS server name or IP address');
+end;
+
 procedure StartTransportSecurityInternal(
   var AConnection: TTransportSecurityConnection;
   const ASocket: TSocket; const AHost: string;
   const AOptions: TTransportSecurityClientOptions; const ADeadline,
   ATimeoutMilliseconds: QWord; const ARestoreBlocking: Boolean = False);
 var
+  Address: TBytes;
+  Host: string;
   UseOptions: Boolean;
 begin
+  Host := TLSClientHost(AHost, Address);
   { A zero-valued options record takes exactly the option-less path. }
   UseOptions := not TransportSecurityClientOptionsAreDefault(AOptions);
   { The backends prepare (and so natively parse) every option before the
@@ -9551,12 +9855,12 @@ begin
   AConnection.TimeoutMilliseconds := ATimeoutMilliseconds;
 
   {$IFDEF DARWIN}
-  StartSecureTransport(AConnection, AHost, AOptions, UseOptions);
+  StartSecureTransport(AConnection, Host, Address, AOptions, UseOptions);
   {$ELSE}
   {$IFDEF MSWINDOWS}
-  StartSChannel(AConnection, AHost, AOptions, UseOptions);
+  StartSChannel(AConnection, Host, Address, AOptions, UseOptions);
   {$ELSE}
-  StartOpenSSL(AConnection, AHost, AOptions, UseOptions);
+  StartOpenSSL(AConnection, Host, Address, AOptions, UseOptions);
   {$ENDIF}
   {$ENDIF}
 end;
@@ -10464,7 +10768,7 @@ function TransportSecurityTestInjectSyscallError(
   out AObservedError: Integer): TTransportSecurityState;
 var
   Buffer: Byte;
-  ClearFlags: TBIOClearFlags;
+  ClearFlags: TBIOFlags;
   Data: TOpenSSLServerData;
   ReadResult: Integer;
 begin
@@ -10476,7 +10780,7 @@ begin
     Result := tssError;
     Exit;
   end;
-  ClearFlags := TBIOClearFlags(GetProcedureAddress(SSLUtilHandle,
+  ClearFlags := TBIOFlags(GetProcedureAddress(SSLUtilHandle,
     'BIO_clear_flags'));
   if not Assigned(ClearFlags) then
     raise ETransportSecurityError.Create(
@@ -10708,6 +11012,9 @@ begin
 end;
 
 initialization
+  {$IFDEF LINUX}
+  InitCriticalSection(ClientWriteMethodLock);
+  {$ENDIF}
   {$IFDEF TRANSPORT_SECURITY_SECURE_TRANSPORT_SERVER}
   InitCriticalSection(SecureTransportServerSymbolLock);
   {$ENDIF}
@@ -10717,6 +11024,11 @@ initialization
   {$ENDIF}
 
 finalization
+  {$IFDEF LINUX}
+  if Assigned(ClientWriteMethod) and IsSSLloaded then
+    ClientBIO.FreeMethod(ClientWriteMethod);
+  DoneCriticalSection(ClientWriteMethodLock);
+  {$ENDIF}
   {$IFDEF TRANSPORT_SECURITY_SECURE_TRANSPORT_SERVER}
   DoneCriticalSection(SecureTransportServerSymbolLock);
   {$ENDIF}
