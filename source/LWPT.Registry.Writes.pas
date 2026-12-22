@@ -962,7 +962,9 @@ type
   private
     FRoot: string;
   public
-    function OpenGuard(const APath: string; const ACreateKey: Boolean): THandle;
+    function OpenGuard(const APath: string; const ACreateKey: Boolean;
+      out AAbsent: Boolean): THandle;
+    function GuardNamesPath(const AHandle: THandle; const APath: string): Boolean;
     procedure WriteState(const APath, ATemporaryRoot: string; ALines: TStringList);
     procedure RemoveState(const APath: string);
     function Detach(const APath, AQuarantine: string): Boolean;
@@ -980,11 +982,13 @@ begin
 end;
 
 function TRegistryLeaseStorage.OpenGuard(const APath: string;
-  const ACreateKey: Boolean): THandle;
+  const ACreateKey: Boolean; out AAbsent: Boolean): THandle;
 var
   Parent: THandle;
   Leaf: string;
 begin
+  { A missing key raises here, like every other refusal of this storage. }
+  AAbsent := False;
   Leaf := LeafName(APath);
   Parent := OpenDirectory(FRoot, ExtractFileDir(APath), ACreateKey);
   try
@@ -1002,6 +1006,40 @@ begin
   finally
     CloseOwned(Parent);
   end;
+end;
+
+function TRegistryLeaseStorage.GuardNamesPath(const AHandle: THandle;
+  const APath: string): Boolean;
+{$IFDEF UNIX}
+var
+  Parent: THandle;
+{$ENDIF}
+begin
+  {$IFDEF UNIX}
+  { A key detached and created again after the open leaves the handle on a
+    guard the key no longer names. }
+  try
+    Parent := OpenDirectory(FRoot, ExtractFileDir(APath), False);
+  except
+    { The key is gone. A directory permission or link refusal must still
+      reach the operator. }
+    on E: ELWPTRegistryError do
+    begin
+      if RegistryErrorCode(E.Message) <> 'state_write_failed' then raise;
+      Exit(False);
+    end;
+  end;
+  try
+    Result := SameFile(Parent, LeafName(APath), AHandle);
+  finally
+    CloseOwned(Parent);
+  end;
+  {$ENDIF}
+  {$IFDEF MSWINDOWS}
+  { Windows refuses to move a directory while a handle inside it is open,
+    so an open guard cannot be detached from its key. }
+  Result := True;
+  {$ENDIF}
 end;
 
 procedure TRegistryLeaseStorage.WriteState(const APath, ATemporaryRoot: string;
