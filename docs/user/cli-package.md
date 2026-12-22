@@ -4,7 +4,7 @@ The `cli` package gives a program subcommands, options, help and usage errors
 from one registry. `lwpt` builds its own command line on it, and so can any
 other program: the registry carries no host's name, description or policy.
 
-This page describes `cli` 0.14.0. The new `ArgumentsAfterMarker` query
+This page describes `cli` 0.14.1. The new `ArgumentsAfterMarker` query
 keeps the positional arguments and existing handler signatures unchanged.
 LWPT 0.10.0 ships `cli` 0.13.0. LWPT 0.9.0 ships
 `cli` 0.6.0, which lacks `StrictSingleDash`, `StrictTopLevelFlags`,

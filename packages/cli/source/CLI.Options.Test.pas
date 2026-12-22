@@ -1,9 +1,9 @@
-{ CLI.Options.Test — TOptionList, the registry that owns options.
+{ CLI.Options.Test — TOptionList and ConcatOptions.
 
-  These cases pin what a host relies on (#419): the Add methods append in
-  call order and return the option, Options hands out that order without
-  giving the list's storage away, and freeing the list frees every option
-  it holds. They run in-process. }
+  These cases pin what a host relies on (#419, #578): the Add methods append
+  in call order and return the option, Options hands out that order without
+  giving the list's storage away, freeing the list frees every option it
+  holds, and ConcatOptions joins option arrays in order. They run in-process. }
 
 program CLI.Options.Test;
 
@@ -32,6 +32,7 @@ type
     procedure TestOptionsIsACopy;
     procedure TestManyOptionsKeepTheirOrder;
     procedure TestFreeingTheListFreesEveryOption;
+    procedure TestConcatOptionsPreservesOrder;
   end;
 
 var
@@ -176,6 +177,34 @@ begin
   Expect<Integer>(CountedFlagsFreed).ToBe(OPTION_COUNT);
 end;
 
+procedure TOptionListSuite.TestConcatOptionsPreservesOrder;
+var
+  First, Second: TOptionList;
+  Alpha, Beta, Gamma: TFlagOption;
+  Empty, Combined: TOptionArray;
+begin
+  Empty := nil;
+  Expect<Integer>(Length(ConcatOptions([]))).ToBe(0);
+  Expect<Integer>(Length(ConcatOptions([Empty]))).ToBe(0);
+
+  First := TOptionList.Create;
+  Second := TOptionList.Create;
+  try
+    Alpha := First.AddFlag('alpha', 'First');
+    Beta := First.AddFlag('beta', 'Second');
+    Gamma := Second.AddFlag('gamma', 'Third');
+
+    Combined := ConcatOptions([First.Options, Empty, Second.Options]);
+    Expect<Integer>(Length(Combined)).ToBe(3);
+    Expect<Boolean>(Combined[0] = Alpha).ToBe(True);
+    Expect<Boolean>(Combined[1] = Beta).ToBe(True);
+    Expect<Boolean>(Combined[2] = Gamma).ToBe(True);
+  finally
+    Second.Free;
+    First.Free;
+  end;
+end;
+
 procedure TOptionListSuite.SetupTests;
 begin
   Test('a new list has no options', TestNewListHasNoOptions);
@@ -188,6 +217,8 @@ begin
   Test('many options keep their order', TestManyOptionsKeepTheirOrder);
   Test('freeing the list frees every option it holds',
     TestFreeingTheListFreesEveryOption);
+  Test('ConcatOptions joins option arrays in order',
+    TestConcatOptionsPreservesOrder);
 end;
 
 begin

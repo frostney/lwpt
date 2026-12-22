@@ -245,6 +245,7 @@ var
   TotalLength: Integer;
   I, J, Offset: Integer;
 begin
+  Result := nil;
   TotalLength := 0;
   for I := 0 to High(AArrays) do
     TotalLength := TotalLength + Length(AArrays[I]);
