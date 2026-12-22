@@ -962,7 +962,8 @@ type
   private
     FRoot: string;
   public
-    function OpenGuard(const APath: string; const ACreateKey: Boolean): THandle;
+    function OpenGuard(const APath: string; const ACreateKey: Boolean;
+      out AAbsent: Boolean): THandle;
     function GuardNamesPath(const AHandle: THandle; const APath: string): Boolean;
     procedure WriteState(const APath, ATemporaryRoot: string; ALines: TStringList);
     procedure RemoveState(const APath: string);
@@ -981,11 +982,13 @@ begin
 end;
 
 function TRegistryLeaseStorage.OpenGuard(const APath: string;
-  const ACreateKey: Boolean): THandle;
+  const ACreateKey: Boolean; out AAbsent: Boolean): THandle;
 var
   Parent: THandle;
   Leaf: string;
 begin
+  { A missing key raises here, like every other refusal of this storage. }
+  AAbsent := False;
   Leaf := LeafName(APath);
   Parent := OpenDirectory(FRoot, ExtractFileDir(APath), ACreateKey);
   try
@@ -1018,7 +1021,13 @@ begin
   try
     Parent := OpenDirectory(FRoot, ExtractFileDir(APath), False);
   except
-    Exit(False);
+    { The key is gone. A directory permission or link refusal must still
+      reach the operator. }
+    on E: ELWPTRegistryError do
+    begin
+      if RegistryErrorCode(E.Message) <> 'state_write_failed' then raise;
+      Exit(False);
+    end;
   end;
   try
     Result := SameFile(Parent, LeafName(APath), AHandle);

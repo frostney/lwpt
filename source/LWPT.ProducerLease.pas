@@ -39,7 +39,11 @@ type
   { A data store can require its own handle-relative file operations while
     sharing the same advisory locking, ownership and heartbeat protocol. }
   ILWPTLeaseStorage = interface
-    function OpenGuard(const APath: string; const ACreateKey: Boolean): THandle;
+    { AAbsent reports, from the failed open itself, that the key or its guard
+      was gone. Looking at the path afterwards could find a key that another
+      process has created again since. }
+    function OpenGuard(const APath: string; const ACreateKey: Boolean;
+      out AAbsent: Boolean): THandle;
     { Whether the open guard AHandle is still the file named APath. A key
       detached between the open and the lock leaves the lock on a guard that
       no longer names the key, so the lock proves nothing about the key. }
@@ -99,13 +103,16 @@ function RepairProducerLeases(const ACacheRoot: string;
 
 {$IFDEF OBJECTSTORE_TESTING}
 type
-  TLWPTProducerGuardTestHook = procedure(const AGuardPath: string);
+  TLWPTProducerGuardTestStage = (gtsBeforeOpen, gtsAfterFailedOpen);
+  TLWPTProducerGuardTestHook = procedure(const AGuardPath: string;
+    const AStage: TLWPTProducerGuardTestStage);
 
 var
-  { Test-only: runs in the path storage after any key directory is created
-    and immediately before its guard file is opened, so a test can detach the
-    key at exactly that point. Production code must leave it nil. }
-  ProducerGuardBeforeOpenTestHook: TLWPTProducerGuardTestHook;
+  { Test-only: runs in the path storage immediately before a guard file is
+    opened, after any key directory is created, and again once an open has
+    failed, so a test can detach or recreate the key at exactly that point.
+    Production code must leave it nil. }
+  ProducerGuardOpenTestHook: TLWPTProducerGuardTestHook;
 {$ENDIF}
 
 implementation
@@ -132,6 +139,12 @@ const
   KEY_NAME_LENGTH = 62;
   { Each further attempt follows a detach by another process. }
   MAX_GUARD_ATTEMPTS = 8;
+  { How long a detached directory without a guard must be unchanged before
+    its remaining content counts as abandoned. }
+  ABANDONED_REMOVAL_DAYS = 1;
+  {$IFDEF MSWINDOWS}
+  STATUS_DELETE_PENDING_LWPT = LongWord($C0000056);
+  {$ENDIF}
   {$IFDEF UNIX}
   {$IFDEF LINUX}
   F_WRLCK_LWPT = 1;
@@ -159,7 +172,8 @@ type
     FExistingGuardsOnly: Boolean;
   public
     constructor CreateForExistingGuards;
-    function OpenGuard(const APath: string; const ACreateKey: Boolean): THandle;
+    function OpenGuard(const APath: string; const ACreateKey: Boolean;
+      out AAbsent: Boolean): THandle;
     function GuardNamesPath(const AHandle: THandle; const APath: string): Boolean;
     procedure WriteState(const APath, ATemporaryRoot: string; ALines: TStringList);
     procedure RemoveState(const APath: string);
@@ -180,19 +194,17 @@ type
     FHandle: THandle;
     {$ENDIF}
     function Open(const AStorage: ILWPTLeaseStorage;
-      const ACreateKey: Boolean): Boolean;
+      const ACreateKey: Boolean; out AAbsent: Boolean): Boolean;
     function Lock: Boolean;
     function Handle: THandle;
     procedure Close;
   public
-    { goHeld: another owner holds the guard. goAbsent: the key, or with
-      AGuardMayBeAbsent its guard, is gone, or was detached between the open
-      and the lock. With ACreateKey a detached key is created again, so the
-      outcome is never goAbsent. }
+    { goHeld: another owner holds the guard. goAbsent: the key or its guard
+      is gone, or was detached between the open and the lock. With ACreateKey
+      a detached key is created again, so the outcome is never goAbsent. }
     class function Acquire(const APath: string;
       out AGuard: TLWPTProducerGuard; const AStorage: ILWPTLeaseStorage;
-      const ACreateKey: Boolean;
-      const AGuardMayBeAbsent: Boolean = False): TLWPTGuardOutcome;
+      const ACreateKey: Boolean): TLWPTGuardOutcome;
     class function TryCreate(const APath: string;
       out AGuard: TLWPTProducerGuard; const AStorage: ILWPTLeaseStorage;
       const ACreateKey: Boolean = True): Boolean;
@@ -313,14 +325,14 @@ end;
 {$ENDIF}
 
 function TLWPTProducerGuard.Open(const AStorage: ILWPTLeaseStorage;
-  const ACreateKey: Boolean): Boolean;
+  const ACreateKey: Boolean; out AAbsent: Boolean): Boolean;
 begin
   {$IFDEF UNIX}
-  FDescriptor := AStorage.OpenGuard(FPath, ACreateKey);
+  FDescriptor := AStorage.OpenGuard(FPath, ACreateKey, AAbsent);
   Result := FDescriptor >= 0;
   {$ENDIF}
   {$IFDEF MSWINDOWS}
-  FHandle := AStorage.OpenGuard(FPath, ACreateKey);
+  FHandle := AStorage.OpenGuard(FPath, ACreateKey, AAbsent);
   Result := FHandle <> THandle(INVALID_HANDLE_VALUE);
   {$ENDIF}
 end;
@@ -386,8 +398,9 @@ end;
 
 class function TLWPTProducerGuard.Acquire(const APath: string;
   out AGuard: TLWPTProducerGuard; const AStorage: ILWPTLeaseStorage;
-  const ACreateKey, AGuardMayBeAbsent: Boolean): TLWPTGuardOutcome;
+  const ACreateKey: Boolean): TLWPTGuardOutcome;
 var
+  Absent: Boolean;
   Attempt: Integer;
 begin
   Result := goHeld;
@@ -408,15 +421,11 @@ begin
       Inc(Attempt);
       if Attempt > MAX_GUARD_ATTEMPTS then
         raise ELWPTProducerLeaseError.CreateFmt(
-          'producer key at %s was detached on each of %d attempts',
+          'producer key at %s was gone again on each of %d attempts',
           [ExtractFileDir(APath), MAX_GUARD_ATTEMPTS]);
-      if not AGuard.Open(AStorage, ACreateKey) then
+      if not AGuard.Open(AStorage, ACreateKey, Absent) then
       begin
-        { A guard that exists but does not open is an error. A missing one
-          means another process detached the key after it was named, or,
-          where the guard may be absent, removed it first. }
-        if FileExists(APath) or (not AGuardMayBeAbsent
-             and DirectoryExists(ExtractFileDir(APath))) then
+        if not Absent then
           raise ELWPTProducerLeaseError.CreateFmt(
             'failed to open producer guard at %s', [APath]);
         Result := goAbsent;
@@ -528,41 +537,42 @@ begin
   end;
 end;
 
-{ Deletes the guard and then the emptied directory. Another repair may
-  reclaim the same emptied directory at the same time, so what is already
-  gone counts as removed. }
+{ Deletes the guard and then the emptied directory. Another repair may be
+  reclaiming the same directory, and an older version may put a guard back
+  into it, so either step can fail. No state is left by then, and the next
+  repair reclaims what stays. }
 procedure RemoveLeaseShell(const APath: string);
-var
-  GuardPath: string;
 begin
-  GuardPath := IncludeTrailingPathDelimiter(APath) + GUARD_FILE;
-  if not LongPathDeleteFile(GuardPath) and LongPathFileExists(GuardPath) then
-    raise ELWPTProducerLeaseError.CreateFmt(
-      'failed to remove isolated producer state at %s', [GuardPath]);
-  if not LongPathRemoveDir(APath) and LongPathDirectoryExists(APath) then
-    raise ELWPTProducerLeaseError.CreateFmt(
-      'failed to remove isolated producer state at %s', [APath]);
+  LongPathDeleteFile(IncludeTrailingPathDelimiter(APath) + GUARD_FILE);
+  LongPathRemoveDir(APath);
 end;
 
 { Reclaims a directory that is not a key: what a repair or retirement
   detached and has not finished removing. Its remover holds the guard until
   only the guard is left, so a held guard means the removal is in progress
-  and a missing one means the remover is deleting the emptied directory or
-  stopped just before. }
-function ReclaimDetachedLease(const APath: string): Boolean;
+  and a missing one means the directory is empty or about to be. Older
+  versions delete in listing order, so theirs can lose the guard before the
+  rest: content that has not changed for ABANDONED_REMOVAL_DAYS has no
+  remover, and is reclaimed under a new guard. }
+function ReclaimDetachedLease(const APath: string;
+  const AChangedAt: TDateTime; const AStorage: ILWPTLeaseStorage): Boolean;
 var
+  Existing: ILWPTLeaseStorage;
   Guard: TLWPTProducerGuard;
-  Storage: ILWPTLeaseStorage;
+  GuardPath: string;
+  Outcome: TLWPTGuardOutcome;
 begin
-  Result := False;
-  Storage := TPathLeaseStorage.CreateForExistingGuards;
+  Existing := TPathLeaseStorage.CreateForExistingGuards;
+  GuardPath := IncludeTrailingPathDelimiter(APath) + GUARD_FILE;
   Guard := nil;
-  case TLWPTProducerGuard.Acquire(
-         IncludeTrailingPathDelimiter(APath) + GUARD_FILE, Guard, Storage,
-         False, True) of
-    goHeld: Exit;
-    goAbsent: Exit(LongPathRemoveDir(APath));
+  Outcome := TLWPTProducerGuard.Acquire(GuardPath, Guard, Existing, False);
+  if Outcome = goAbsent then
+  begin
+    if LongPathRemoveDir(APath) then Exit(True);
+    if Now - AChangedAt < ABANDONED_REMOVAL_DAYS then Exit(False);
+    Outcome := TLWPTProducerGuard.Acquire(GuardPath, Guard, AStorage, False);
   end;
+  if Outcome <> goAcquired then Exit(False);
   try
     RemoveLeaseContents(APath);
   finally
@@ -573,22 +583,18 @@ begin
 end;
 
 { Removes a key directory this process detached. On Windows the detach
-  released the guard, so the removal takes it again first. }
+  released the guard, so the removal takes it again first; when it cannot,
+  another repair is already removing the directory. }
 procedure RemoveDetachedLease(const APath: string;
   var AGuard: TLWPTProducerGuard);
 var
-  Storage: ILWPTLeaseStorage;
+  Existing: ILWPTLeaseStorage;
 begin
   if AGuard = nil then
   begin
-    Storage := TPathLeaseStorage.CreateForExistingGuards;
+    Existing := TPathLeaseStorage.CreateForExistingGuards;
     if TLWPTProducerGuard.Acquire(IncludeTrailingPathDelimiter(APath)
-         + GUARD_FILE, AGuard, Storage, False, True) <> goAcquired then
-    begin
-      { Another repair reclaims it, or has already removed it. }
-      LongPathRemoveDir(APath);
-      Exit;
-    end;
+         + GUARD_FILE, AGuard, Existing, False) <> goAcquired then Exit;
   end;
   try
     RemoveLeaseContents(APath);
@@ -677,7 +683,8 @@ begin
             + KeySearch.Name;
           if not IsLeaseKeyName(KeySearch.Name) then
           begin
-            if ReclaimDetachedLease(KeyRootPath) then Inc(Result);
+            if ReclaimDetachedLease(KeyRootPath, KeySearch.TimeStamp,
+                 Storage) then Inc(Result);
             Continue;
           end;
           Guard := nil;
@@ -792,22 +799,25 @@ begin
 end;
 
 function TPathLeaseStorage.OpenGuard(const APath: string;
-  const ACreateKey: Boolean): THandle;
+  const ACreateKey: Boolean; out AAbsent: Boolean): THandle;
 {$IFDEF MSWINDOWS}
 var
-  Disposition: DWORD;
+  Disposition, ErrorCode: DWORD;
 {$ENDIF}
 begin
+  AAbsent := False;
   if ACreateKey then EnsureLeaseDirectory(ExtractFileDir(APath));
   {$IFDEF OBJECTSTORE_TESTING}
-  if Assigned(ProducerGuardBeforeOpenTestHook) then
-    ProducerGuardBeforeOpenTestHook(APath);
+  if Assigned(ProducerGuardOpenTestHook) then
+    ProducerGuardOpenTestHook(APath, gtsBeforeOpen);
   {$ENDIF}
   {$IFDEF UNIX}
   if FExistingGuardsOnly then
     Result := OpenProtectedDescriptor(APath, O_RDWR)
   else
     Result := OpenProtectedDescriptor(APath, O_RDWR or O_CREAT);
+  if Result >= 0 then Exit;
+  AAbsent := FpGetErrNo = ESysENOENT;
   {$ENDIF}
   {$IFDEF MSWINDOWS}
   if FExistingGuardsOnly then
@@ -818,6 +828,18 @@ begin
     GENERIC_READ or GENERIC_WRITE,
     FILE_SHARE_READ or FILE_SHARE_WRITE or FILE_SHARE_DELETE,
     nil, Disposition, FILE_ATTRIBUTE_NORMAL, 0);
+  if Result <> THandle(INVALID_HANDLE_VALUE) then Exit;
+  ErrorCode := GetLastError;
+  { A guard another repair deleted stays visible, but does not open, until
+    its last handle closes. }
+  AAbsent := (ErrorCode = ERROR_FILE_NOT_FOUND)
+    or (ErrorCode = ERROR_PATH_NOT_FOUND)
+    or ((ErrorCode = ERROR_ACCESS_DENIED)
+      and (LastWindowsNtStatus = STATUS_DELETE_PENDING_LWPT));
+  {$ENDIF}
+  {$IFDEF OBJECTSTORE_TESTING}
+  if Assigned(ProducerGuardOpenTestHook) then
+    ProducerGuardOpenTestHook(APath, gtsAfterFailedOpen);
   {$ENDIF}
 end;
 
@@ -829,9 +851,10 @@ var
 {$ENDIF}
 begin
   {$IFDEF UNIX}
-  { lstat opens nothing, so it cannot release this process's record lock. }
+  { stat opens nothing, so it cannot release this process's record lock. It
+    follows a linked guard as the open did, so repair can still remove one. }
   Result := (FpFStat(LongInt(AHandle), Opened) = 0)
-    and (FpLStat(APath, Named) = 0)
+    and (FpStat(APath, Named) = 0)
     and (Opened.st_dev = Named.st_dev) and (Opened.st_ino = Named.st_ino);
   {$ENDIF}
   {$IFDEF MSWINDOWS}

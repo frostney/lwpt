@@ -246,23 +246,23 @@ verifies content-addressed bytes, rebuilds a corrupt LRU index from verified
 object manifests, removes malformed or incomplete transitive build references,
 and enforces the current budget, evicting down to the low-water mark when the
 cache is over it. Several repairs and producers may run at once on one
-machine: a lock counts only while the key still names the guard file it was
-taken on (Unix compares the open guard's device and inode with the path), a
-key that another process detached after it was listed is skipped, and a
-detached directory is emptied before its guard is deleted, so another repair
-never creates a guard inside a directory being removed and finishes or
-reclaims one whose removal stopped. Repair drops the usage ledger after reclaiming producer leases and
-lifecycle temporary files but before it repairs objects, references, or the
-index, and, when the cache then fits, writes a fresh one from its final
-measurement, so the next admission trusts a measured total. Its
+machine. A lock counts only while the key still names the guard file it was
+taken on (Unix compares the open guard's device and inode with the path), and
+a key that another process detached after it was listed is skipped. The guard
+of a detached directory is deleted last, so a held guard marks a removal in
+progress, and the next repair reclaims a directory whose removal stopped. One
+left by an older version, with content but no guard, is reclaimed once it has
+not changed for a day. Repair drops the usage ledger after reclaiming producer
+leases and lifecycle temporary files but before it repairs objects,
+references, or the index, and, when the cache then fits, writes a fresh one
+from its final measurement, so the next admission trusts a measured total. Its
 report names bytes reclaimed, corrupt objects removed, and live objects and
 leases preserved. Live producer metadata and guarded object bytes may keep a
 repair result above budget; the report makes that preservation explicit and a
 later repair can reclaim the released state. Repeating repair on the repaired
 state is safe and reports zero further reclamation. Shared-cache repair never
-deletes the invoking project's committed `.lwpt/archives/` or
-`.lwpt/modules/` state. See
-[ADR-0040](../adr/0040-bounded-shared-cache-lifecycle.md).
+deletes the invoking project's committed `.lwpt/archives/` or `.lwpt/modules/`
+state. See [ADR-0040](../adr/0040-bounded-shared-cache-lifecycle.md).
 
 ## Machine-wide worker budget
 

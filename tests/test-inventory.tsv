@@ -97,8 +97,8 @@ program	*	source/LWPT.ProcessTree.Test.pas	2	8
 program	unix/*	source/LWPT.ProcessTree.Test.pas	3	25
 program	darwin/*	source/LWPT.ProcessTree.Test.pas	3	29
 program	*	source/LWPT.ProgramProcess.Test.pas	1	2
-program	*	source/LWPT.ProducerLease.Test.pas	1	10
-program	unix/*	source/LWPT.ProducerLease.Test.pas	1	13
+program	*	source/LWPT.ProducerLease.Test.pas	1	14
+program	unix/*	source/LWPT.ProducerLease.Test.pas	1	21
 program	*	source/LWPT.Resolver.Test.pas	1	13
 program	*	source/LWPT.UnifiedDiff.Test.pas	1	5
 program	*	source/LWPT.UnitVariants.Test.pas	1	6
