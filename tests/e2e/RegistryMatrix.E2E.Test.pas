@@ -187,7 +187,7 @@ end;
 
 procedure CopyFileBytes(const ASource, ATarget: string);
 begin
-  ForceDirectories(ExtractFileDir(ATarget));
+  EnsureScratchDirectories(ExtractFileDir(ATarget));
   WriteBinaryFile(ATarget, BytesOf(ReadBinaryFile(ASource)));
 end;
 
@@ -200,7 +200,7 @@ var
   Skipped: Boolean;
   Index: Integer;
 begin
-  ForceDirectories(ATarget);
+  EnsureScratchDirectories(ATarget);
   if FindFirst(ASource + '/*', faAnyFile, Entry) <> 0 then Exit;
   try
     repeat

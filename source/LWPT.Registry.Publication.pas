@@ -721,10 +721,10 @@ const
     'unsupported_registry_signature');
   { Keep the underlying cause local without printing an exception message
     or treating arbitrary text before a colon as a diagnostic code. }
-  RETRY_DIAGNOSTICS: array[0..6] of string = (
+  RETRY_DIAGNOSTICS: array[0..7] of string = (
     'checkpoint_from_future', 'configuration_changed',
     'local_clock_behind_accepted_state', 'publication_locked', 'recovery_failed',
-    'state_unavailable', 'state_write_failed');
+    'registry_directory_permissions', 'state_unavailable', 'state_write_failed');
 var
   Code, RequestID: string;
   Commit: TLWPTRegistryCommitResult;

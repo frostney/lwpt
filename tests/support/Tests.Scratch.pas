@@ -41,6 +41,13 @@ unit Tests.Scratch;
 
 interface
 
+{ Create missing fixture directories under a scratch root without granting
+  write access to other accounts, even under a group-sharing umask. }
+procedure EnsureScratchDirectories(const APath: string);
+procedure SetScratchDirectoryAccess(const APath: string; const AShared: Boolean);
+{$IFDEF MSWINDOWS}
+procedure SetScratchDirectoryACL(const APath: string; const ADescriptor: UnicodeString);
+{$ENDIF}
 function CreateScratchRoot(const ASuite: string): string;
 procedure MakeHardLink(const AExisting, ANew: string);
 procedure WriteTextFile(const APath, AContent: string);
@@ -130,6 +137,9 @@ uses
 
 const
   ScratchBase = 'build/tests/tmp';
+  {$IFDEF MSWINDOWS}
+  ScratchDirectoryACL = 'D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)';
+  {$ENDIF}
   {$IFDEF UNIX}
   { FD_CLOEXEC, which the Linux RTL does not declare. }
   CLOSE_ON_EXEC = 1;
@@ -419,7 +429,7 @@ var
 begin
   FillChar(Attributes, SizeOf(Attributes), 0);
   Attributes.nLength := SizeOf(Attributes);
-  if not ScratchSecurityDescriptor('D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)', 1,
+  if not ScratchSecurityDescriptor(ScratchDirectoryACL, 1,
     Attributes.lpSecurityDescriptor, nil) then RaiseLastOSError;
   try
     if not Windows.CreateDirectoryW(PWideChar(ScratchExtendedPath(APath)),
@@ -428,7 +438,65 @@ begin
     Windows.LocalFree(HLOCAL(Attributes.lpSecurityDescriptor));
   end;
 end;
+
+procedure SetScratchDirectoryACL(const APath: string; const ADescriptor: UnicodeString);
+const
+  ProtectedDACL = $80000004;
+var
+  Data: Pointer;
+begin
+  if not ScratchSecurityDescriptor(PWideChar(ADescriptor), 1, Data, nil) then
+    RaiseLastOSError;
+  try
+    if not SetFileSecurityW(PWideChar(ScratchExtendedPath(APath)), ProtectedDACL,
+      Data) then RaiseLastOSError;
+  finally
+    Windows.LocalFree(HLOCAL(Data));
+  end;
+end;
+
+procedure SetScratchDirectoryAccess(const APath: string; const AShared: Boolean);
+var
+  ACL: UnicodeString;
+begin
+  ACL := ScratchDirectoryACL;
+  if AShared then ACL := ACL + '(A;;GW;;;WD)';
+  SetScratchDirectoryACL(APath, ACL);
+end;
+{$ELSE}
+procedure CreatePrivateRoot(const APath: string);
+begin
+  if FpMkdir(APath, &700) <> 0 then RaiseLastOSError;
+end;
+
+procedure SetScratchDirectoryAccess(const APath: string; const AShared: Boolean);
+begin
+  if AShared then
+  begin
+    if FpChmod(APath, &770) <> 0 then RaiseLastOSError;
+  end
+  else if FpChmod(APath, &700) <> 0 then RaiseLastOSError;
+end;
 {$ENDIF}
+
+procedure EnsureScratchDirectories(const APath: string);
+{$IFDEF UNIX}
+var
+  Parent: string;
+{$ENDIF}
+begin
+  if (APath = '') or DirectoryExists(APath) then Exit;
+  {$IFDEF UNIX}
+  Parent := ExtractFileDir(ExcludeTrailingPathDelimiter(APath));
+  if Parent <> APath then EnsureScratchDirectories(Parent);
+  if (FpMkdir(APath, &700) <> 0) and not DirectoryExists(APath) then
+    RaiseLastOSError;
+  {$ELSE}
+  { Each child inherits the scratch root's private ACL. }
+  if not ForceDirectories(APath) and not DirectoryExists(APath) then
+    RaiseLastOSError;
+  {$ENDIF}
+end;
 
 function CreateScratchRoot(const ASuite: string): string;
 var
@@ -447,21 +515,14 @@ begin
       + OwnerSeparator + ProcessIDSlug + OwnerSeparator
       + EncodeBase36(NextScratchTimestamp);
   until not PathExists(Result);
-  {$IFDEF MSWINDOWS}
   CreatePrivateRoot(Result);
-  {$ELSE}
-  if not ForceDirectories(Result) and not DirectoryExists(Result) then
-    raise Exception.CreateFmt(
-      'CreateScratchRoot: failed to create root "%s": %s',
-      [Result, SysErrorMessage(GetLastOSError)]);
-  {$ENDIF}
 end;
 
 procedure WriteTextFile(const APath, AContent: string);
 var
   SL: TStringList;
 begin
-  ForceDirectories(ExtractFileDir(APath));
+  EnsureScratchDirectories(ExtractFileDir(APath));
   SL := TStringList.Create;
   try
     SL.Text := AContent;
@@ -568,7 +629,7 @@ var
 var
   Stream: TFileStream;
 begin
-  ForceDirectories(ExtractFileDir(APath));
+  EnsureScratchDirectories(ExtractFileDir(APath));
   Stream := TFileStream.Create(APath, fmCreate);
   try
     {$IFDEF MSWINDOWS}

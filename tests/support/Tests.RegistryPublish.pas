@@ -443,7 +443,7 @@ var
   Path: string;
 begin
   Path := '/auth/tokens/' + TokenID(AToken) + '.toml';
-  ForceDirectories(FData + '/auth/tokens');
+  EnsureScratchDirectories(FData + '/auth/tokens');
   WriteBinaryFile(FData + Path, BytesOf(ReadBinaryFile(ASource.DataDirectory + Path)));
 end;
 

@@ -185,8 +185,7 @@ begin
     + PathDelim + 'sha256';
   if IsDirSymlinkOrJunction(FIncomingRoot)
     or IsDirSymlinkOrJunction(FCompletedRoot) then
-    raise ELWPTRegistryError.CreateStable('registry_path_link',
-      'registry paths cannot contain symbolic links or reparse points');
+    RefuseRegistryLink;
   FCoordinator := RegistryLeaseCoordinator(FRoot);
 end;
 
@@ -382,10 +381,6 @@ begin
     raise ELWPTRegistryError.CreateStable('payload_too_large',
       'declared upload length exceeds the archive limit');
   EnsureRegistryDirectory(FRoot, FCompletedRoot);
-  if IsDirSymlinkOrJunction(FIncomingRoot)
-    or IsDirSymlinkOrJunction(FCompletedRoot) then
-    raise ELWPTRegistryError.CreateStable('registry_path_link',
-      'registry paths cannot contain symbolic links or reparse points');
   try
     Result := TryAdmit(ALength, False);
   except
@@ -549,10 +544,6 @@ begin
     if not FileExists(Source) then
       raise ELWPTRegistryError.CreateStable('failed_dependency',
         'referenced archive object is not present');
-    EnsureRegistryDirectory(FRoot, FObjectsRoot);
-    if IsDirSymlinkOrJunction(FObjectsRoot) then
-      raise ELWPTRegistryError.CreateStable('registry_path_link',
-        'registry paths cannot contain symbolic links or reparse points');
     RegistryMoveFile(FRoot, Source, Destination);
   finally
     Guard.Free;

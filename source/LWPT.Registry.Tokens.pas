@@ -461,8 +461,7 @@ end;
 procedure RequireOrigin(const ARoot: string);
 begin
   if IsDirSymlinkOrJunction(ExpandFileName(ARoot)) then
-    raise ELWPTRegistryError.CreateStable('registry_path_link',
-      'registry paths cannot contain symbolic links or reparse points');
+    RefuseRegistryLink;
   if LoadRegistryConfiguration(ARoot).Role <> rrOrigin then
     raise ELWPTRegistryError.CreateStable('invalid_configuration',
       'publication tokens exist only on origins');

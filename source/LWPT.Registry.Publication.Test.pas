@@ -25,6 +25,7 @@ uses
   LWPT.Registry.Store,
   LWPT.Registry.Tokens,
   LWPT.Registry.Verification,
+  LWPT.Registry.Writes,
   TestingPascalLibrary,
   TOML,
   Tests.RegistryHTTP,
@@ -83,7 +84,7 @@ type
     procedure Execute; override;
   public
     Acquired: PRTLEvent;
-    constructor Create(const ALocks, AKey: string;
+    constructor Create(const ADataRoot, AKey: string;
       const AHoldMilliseconds: Cardinal);
     destructor Destroy; override;
   end;
@@ -180,10 +181,10 @@ type
     procedure SlowAdmissionHook(const APoint: string);
   end;
 
-constructor TGuardHolder.Create(const ALocks, AKey: string;
+constructor TGuardHolder.Create(const ADataRoot, AKey: string;
   const AHoldMilliseconds: Cardinal);
 begin
-  FCoordinator := TLWPTProducerLeaseCoordinator.Create(ALocks);
+  FCoordinator := RegistryLeaseCoordinator(ADataRoot);
   FKey := AKey;
   FHoldMilliseconds := AHoldMilliseconds;
   Acquired := RTLEventCreate;
@@ -1105,7 +1106,7 @@ begin
   end;
   Sleep(300);
   Expect<Integer>(Upload(Archive).Status).ToBe(201);
-  Coordinator := TLWPTProducerLeaseCoordinator.Create(FRoot + '/locks');
+  Coordinator := RegistryLeaseCoordinator(FRoot);
   Lease := Coordinator.TryAcquire('registry-publication', 'test holder');
   try
     Expect<Boolean>(Assigned(Lease)).ToBe(True);
@@ -1133,7 +1134,7 @@ begin
   Archive := Bytes('staged archive');
   Hex := SHA256Hex(Archive);
   Expect<Integer>(Upload(Archive).Status).ToBe(201);
-  Coordinator := TLWPTProducerLeaseCoordinator.Create(FRoot + '/locks');
+  Coordinator := RegistryLeaseCoordinator(FRoot);
   Guard := Coordinator.TryAcquireGuard(REGISTRY_INCOMING_LEASE);
   try
     Expect<Boolean>(Assigned(Guard)).ToBe(True);
@@ -1761,7 +1762,7 @@ begin
   Expect<Integer>(Upload(Archive).Status).ToBe(201);
   Expect<Integer>(Publish('held-lib', '1.0.0', Archive).Status).ToBe(201);
   Head := LatestCheckpointHash;
-  Coordinator := TLWPTProducerLeaseCoordinator.Create(FRoot + '/locks');
+  Coordinator := RegistryLeaseCoordinator(FRoot);
   Guard := Coordinator.TryAcquireGuard(REGISTRY_INCOMING_LEASE);
   try
     Expect<Boolean>(Assigned(Guard)).ToBe(True);
@@ -2031,7 +2032,7 @@ var
   WriterDone: Boolean;
 begin
   Root := FScratch + '/audit-race';
-  ForceDirectories(Root + '/audit');
+  EnsureScratchDirectories(Root + '/audit');
   Failures := 0;
   FirstFailure := '';
   Seen := TStringList.Create;
@@ -2105,10 +2106,10 @@ begin
     more for the publication lease, 3 s of slow expiry, then a final
     accounting wait that times out. Together they pass the 10-second header
     deadline, and the retryable answer must still arrive. }
-  Incoming := TGuardHolder.Create(FRoot + '/locks', REGISTRY_INCOMING_LEASE, 1500);
-  Publication := TGuardHolder.Create(FRoot + '/locks', 'registry-publication',
+  Incoming := TGuardHolder.Create(FRoot, REGISTRY_INCOMING_LEASE, 1500);
+  Publication := TGuardHolder.Create(FRoot, 'registry-publication',
     5500);
-  FFinalHolder := TGuardHolder.Create(FRoot + '/locks', REGISTRY_INCOMING_LEASE,
+  FFinalHolder := TGuardHolder.Create(FRoot, REGISTRY_INCOMING_LEASE,
     3000);
   try
     Incoming.Start;

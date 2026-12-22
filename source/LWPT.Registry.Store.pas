@@ -449,8 +449,7 @@ begin
   while True do
   begin
     if IsDirSymlinkOrJunction(Current) then
-      raise ELWPTRegistryError.CreateStable('registry_path_link',
-        'registry paths cannot contain symbolic links or reparse points');
+      RefuseRegistryLink;
     Parent := ExcludeTrailingPathDelimiter(ExtractFileDir(Current));
     if (Parent = '') or (Parent = Current) then Break;
     Current := Parent;
@@ -461,12 +460,24 @@ procedure WritePrivateBytes(const ARoot, ADestination, ATemporaryRoot: string;
   const ABytes: TBytes; const AReplace: Boolean; const ACode,
   ASubject: string);
 begin
-  ValidateRegistryPath(ADestination);
-  ValidateRegistryPath(ATemporaryRoot);
+  { Preserve the private-key and credential diagnostics. The stage still
+    enforces exclusive creation if another writer arrives after this check. }
   if not AReplace and FileExists(ADestination) then
     raise ELWPTRegistryError.CreateStable(ACode + '_exists',
       'refusing to replace an existing ' + ASubject);
-  RegistryWriteBytes(ARoot, ADestination, ATemporaryRoot, ABytes, AReplace, True);
+  try
+    RegistryWriteBytes(ARoot, ADestination, ATemporaryRoot, ABytes, AReplace, True);
+  except
+    on E: ELWPTRegistryError do
+    begin
+      if RegistryErrorCode(E.Message) <> 'state_write_failed' then raise;
+      raise ELWPTRegistryError.CreateStable(ACode + '_write_failed',
+        'could not atomically commit the private ' + ASubject);
+    end;
+    on E: EWriteError do
+      raise ELWPTRegistryError.CreateStable(ACode + '_write_failed',
+        'could not write the complete ' + ASubject);
+  end;
 end;
 
 procedure AtomicCreatePrivateBytes(const ARoot, ADestination, ATemporaryRoot: string;

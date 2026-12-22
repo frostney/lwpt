@@ -76,16 +76,21 @@ A missing or wrong pin fails the build. Pin the Debian base image by digest
 as well. The release binary links glibc, so a musl base such as Alpine does
 not work, and it loads OpenSSL 3 (`libssl3`) at run time for TLS. The image
 declares `/var/lib/lwpt-registry` as its data volume, owned by UID and GID
-10001 with mode `0700`. A named volume inherits that ownership. A bind mount
-must be `chown`ed to 10001 first.
+10001 with mode `0700`. A named volume inherits that ownership. For a bind mount,
+[prepare the directory](#directory-access) first.
 
 ## Directory access
 
 Run the origin or mirror as the account that owns its data directory.
 Keep the parent under trusted control. On Unix, LWPT creates directories
 with mode `0700` and files with mode `0600`, subject to the process umask.
-On Windows it uses a protected access list. For a bind mount, prepare the
-directory for the container's UID before running `registry init`.
+On Windows it uses a protected access list.
+
+For a new Unix bind mount, create the directory on the host, set its
+owner to the container's service account and restrict access before
+running `registry init`. For the image above, use `chown 10001:10001 <directory>`
+and `chmod 0700 <directory>`. A plain `mkdir` under umask `002` leaves
+the directory group-writable.
 
 If opening or initializing a store reports `registry_directory_permissions`,
 stop the service and check the root **and its subdirectories**. Restore the
@@ -468,8 +473,12 @@ re-initialize it and sync from scratch.
 
 ## Upgrades and the persisted schema
 
-- **Procedure.** Back up, stop the old container (graceful), and start the
-  new image tag on the same volume. The first start runs the same recovery
+- **Before upgrading**, check [directory access](#directory-access) on the
+  existing volume, including nested directories. Earlier versions accepted
+  shared write access. Correct ownership and permissions before the first
+  restart or LWPT will refuse to open the store.
+- **Procedure.** Back up the volume, stop the old container gracefully and
+  start the new image tag on the same volume. The first start runs the same recovery
   and verification as any start. `registry init`, `serve`, `verify`, and
   `sync` need no migration step between releases that keep the schemas
   below.

@@ -71,20 +71,6 @@ uses
 
 const
   {$I LWPT.FileFlags.inc}
-  {$IFDEF UNIX}
-  CloseOnExec = 1;
-
-function OpenAt(ADirectory: cint; APath: PChar; AFlags: cint): cint;
-  cdecl; varargs; external 'c' name 'openat';
-function MakeDirectoryAt(ADirectory: cint; APath: PChar; AMode: mode_t): cint;
-  cdecl; external 'c' name 'mkdirat';
-function UnlinkAt(ADirectory: cint; APath: PChar; AFlags: cint): cint;
-  cdecl; external 'c' name 'unlinkat';
-function RenameAt(AFrom: cint; AName: PChar; ATo: cint; ATarget: PChar): cint;
-  cdecl; external 'c' name 'renameat';
-function StatusAt(ADirectory: cint; AName: PChar; var AInfo: BaseUnix.Stat;
-  AFlags: cint): cint; cdecl; external 'c' name 'fstatat';
-  {$ENDIF}
   {$IFDEF MSWINDOWS}
   DeleteAccess = $00010000;
   FileRenameInfoClass = 3;
@@ -207,22 +193,12 @@ begin
       if ACreate then Flags := Flags or O_CREAT or O_EXCL;
       if AAppend then Flags := Flags or O_APPEND;
     end;
-    BeginProcessHandleSetup;
-    try
-      Handle := OpenAt(ParentHandle, PChar(Leaf), Flags, cint(&666));
-      if (Handle < 0) and AAppend and not ACreate then
-      begin
-        AReadOnly := True;
-        Handle := OpenAt(ParentHandle, PChar(Leaf),
-          NoFollowFlag or NonBlockingFlag or O_RDONLY);
-      end;
-      if (Handle >= 0) and (FpFcntl(Handle, F_SETFD, CloseOnExec) <> 0) then
-      begin
-        FpClose(Handle);
-        Handle := -1;
-      end;
-    finally
-      EndProcessHandleSetup;
+    Handle := OpenProtectedDescriptorAt(ParentHandle, Leaf, Flags, &666);
+    if (Handle < 0) and AAppend and not ACreate then
+    begin
+      AReadOnly := True;
+      Handle := OpenProtectedDescriptorAt(ParentHandle, Leaf,
+        NoFollowFlag or NonBlockingFlag or O_RDONLY);
     end;
   end;
   if Handle = -1 then
@@ -434,18 +410,8 @@ begin
   Temporary := ExtractFileName(Folder);
   if MakeDirectoryAt(Parent, PChar(Temporary), &700) <> 0 then Exit;
   try
-    BeginProcessHandleSetup;
-    try
-      Holding := OpenAt(Parent, PChar(Temporary),
-        DirectoryFlag or NoFollowFlag or O_RDONLY);
-      if (Holding >= 0) and (FpFcntl(Holding, F_SETFD, CloseOnExec) <> 0) then
-      begin
-        FpClose(Holding);
-        Holding := -1;
-      end;
-    finally
-      EndProcessHandleSetup;
-    end;
+    Holding := OpenProtectedDescriptorAt(Parent, Temporary,
+      DirectoryFlag or NoFollowFlag or O_RDONLY);
     if Holding = -1 then Exit;
     try
       if not StillOurs(AIndex) then Exit;

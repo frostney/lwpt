@@ -14,6 +14,9 @@ unit LWPT.Core;
 interface
 
 uses
+  {$IFDEF UNIX}
+  BaseUnix,
+  {$ENDIF}
   Classes,
   SysUtils,
 
@@ -207,6 +210,16 @@ function  AtomicMoveFile(const ASrc, ADst: string): Boolean;
 function  AtomicMoveFileIfUnchanged(const ASrc, ADst, APreviousHash: string;
   out AChanged: Boolean; const ARequireAbsent: Boolean = False): Boolean;
 {$IFDEF UNIX}
+{ Unix directory-relative operations shared by the registry and scaffold.
+  Like openat, these C calls report failure through the C library's errno. }
+function  MakeDirectoryAt(ADirectory: cint; APath: PChar; AMode: mode_t): cint;
+  cdecl; external 'c' name 'mkdirat';
+function  UnlinkAt(ADirectory: cint; APath: PChar; AFlags: cint): cint;
+  cdecl; external 'c' name 'unlinkat';
+function  RenameAt(AFrom: cint; AName: PChar; ATo: cint; ATarget: PChar): cint;
+  cdecl; external 'c' name 'renameat';
+function  StatusAt(ADirectory: cint; AName: PChar; var AInfo: BaseUnix.Stat;
+  AFlags: cint): cint; cdecl; external 'c' name 'fstatat';
 function  RenameExclusiveAt(AFrom: LongInt; AName: PChar; ATo: LongInt; ATarget: PChar): Boolean;
 {$ENDIF}
 { Same-volume file or directory creation with no overwrite window. }
@@ -333,6 +346,9 @@ function  OpenSharedReadHandleStatus(const AWidePath: UnicodeString;
 {$IFDEF UNIX}
 { FpOpen equivalent for lock and marker files. Returns -1, leaving errno set,
   when the open or the close-on-exec protection fails. }
+function  OpenProtectedDescriptorAt(const ADirectory: LongInt;
+  const APath: string; const AFlags: LongInt;
+  const APermissions: LongInt = &600): LongInt;
 function  OpenProtectedDescriptor(const APath: string; const AFlags: LongInt;
   const APermissions: LongInt = &600): LongInt;
 {$ENDIF}
@@ -532,7 +548,7 @@ uses
   {$IFDEF LINUX}
   Syscall,
   {$ENDIF}
-  BaseUnix
+  InitC
   {$ENDIF}
   {$IFDEF MSWINDOWS}
   Windows
@@ -2998,13 +3014,30 @@ end;
 {$IFDEF UNIX}
 function OpenProtectedDescriptor(const APath: string; const AFlags: LongInt;
   const APermissions: LongInt): LongInt;
+begin
+  Result := OpenProtectedDescriptorAt(CurrentDirectoryFD, APath, AFlags,
+    APermissions);
+end;
+
+function OpenAt(ADirectory: cint; APath: PChar; AFlags: cint): cint;
+  cdecl; varargs; external 'c' name 'openat';
+
+function OpenProtectedDescriptorAt(const ADirectory: LongInt;
+  const APath: string; const AFlags, APermissions: LongInt): LongInt;
 var
   ErrorCode: LongInt;
 begin
   BeginProcessHandleSetup;
   try
     repeat
-      Result := FpOpen(PChar(APath), AFlags, APermissions);
+      if ADirectory = CurrentDirectoryFD then
+        Result := FpOpen(PChar(APath), AFlags, APermissions)
+      else
+      begin
+        Result := OpenAt(ADirectory, PChar(APath), AFlags, APermissions);
+        { The libc call and the RTL have different errno storage on Linux. }
+        if Result < 0 then FpSetErrNo(InitC.cerrno);
+      end;
     until (Result >= 0) or (FpGetErrNo <> ESysEINTR);
     if Result < 0 then Exit;
     {$IFDEF OBJECTSTORE_TESTING}

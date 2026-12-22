@@ -8,8 +8,10 @@ uses
   {$ENDIF}
   Classes,
   SysUtils,
-  {$IFDEF MSWINDOWS}
+  {$IF DEFINED(MSWINDOWS) OR DEFINED(DARWIN)}
   Process,
+  {$ENDIF}
+  {$IFDEF MSWINDOWS}
   Windows,
   {$ENDIF}
   {$IFDEF UNIX}
@@ -187,6 +189,9 @@ type
     procedure CheckResourceProgress;
     procedure CheckStateProgress;
     procedure CheckRenewalGuard;
+    {$IFDEF UNIX}
+    procedure MoveCommitDirectory;
+    {$ENDIF}
     function DefaultConfig: TLWPTRegistryConfig;
     function IndexPath(const AName: string): string;
     function InitializeStore: TLWPTRegistryStore;
@@ -383,7 +388,7 @@ var
   Snapshot: TLWPTProducerLeaseSnapshot;
 begin
   if FObservedRenewalGuard then Exit;
-  Coordinator := TLWPTProducerLeaseCoordinator.Create(FScratch + '/locks');
+  Coordinator := RegistryLeaseCoordinator(FScratch);
   try
     Guard := Coordinator.TryAcquireGuard('registry-publication');
     try
@@ -700,6 +705,7 @@ procedure TRegistryStoreContract.TestIncompleteInitializationIsRecovered;
 var
   Store: TLWPTRegistryStore;
 begin
+  EnsureScratchDirectories(FScratch + '/tmp');
   AtomicWriteBytes(FScratch + '/.initializing', FScratch + '/tmp',
     TEncoding.UTF8.GetBytes('registry initialization in progress' + #10));
   WriteTextFile(FScratch + '/tmp/uncommitted', 'partial');
@@ -974,6 +980,15 @@ begin
   {$ENDIF}
 end;
 
+{$IFDEF UNIX}
+procedure TRegistryStoreContract.MoveCommitDirectory;
+begin
+  if not RenameFile(FScratch + '/held', FScratch + '/moved') then
+    raise Exception.Create('could not move the checked directory');
+  EnsureScratchDirectories(FScratch + '/held');
+end;
+{$ENDIF}
+
 procedure TRegistryStoreContract.TestActivationRechecksDirectory;
 var
   Store: TLWPTRegistryStore;
@@ -996,7 +1011,8 @@ begin
       end;
       Expect<Boolean>(IsDirSymlinkOrJunction(Parent)).ToBe(True);
       Expect<Boolean>(Pos('registry_path_link:', Diagnostic) = 1).ToBe(True);
-      Expect<Boolean>(FileExists(Target + '/current.toml')).ToBe(False);
+      { RemoveDir succeeds only if no entry reached the target. }
+      Expect<Boolean>(RemoveDir(Target)).ToBe(True);
       Expect<string>(SHA256File(Original + '/current.toml')).ToBe(Before);
     finally
       RegistryBeforeCommitForTesting := nil;
@@ -1012,47 +1028,44 @@ begin
       end;
     end;
     Expect<string>(SHA256File(Parent + '/current.toml')).ToBe(Before);
+    {$IFDEF UNIX}
+    { The gate runs after the last name check. Only the held directory
+      can receive this disposable file, even if its name is reused. }
+    RegistryWriteBytes(FScratch, FScratch + '/held/probe', FScratch + '/tmp',
+      BytesOf('held'), True, False, MoveCommitDirectory);
+    Expect<string>(ReadBinaryFile(FScratch + '/moved/probe')).ToBe('held');
+    Expect<Boolean>(RemoveDir(FScratch + '/held')).ToBe(True);
+    {$ENDIF}
   finally
     Store.Free;
   end;
 end;
 
-{$IFDEF MSWINDOWS}
-function TestDirectorySecurity(AString: PWideChar; ARevision: DWORD;
-  out AData: Pointer; ASize: Pointer): BOOL; stdcall; external 'advapi32'
-  name 'ConvertStringSecurityDescriptorToSecurityDescriptorW';
-
-procedure SetDirectoryAccess(const APath: string; const AShared: Boolean);
-var
-  Data: Pointer;
-  ACL: UnicodeString;
-begin
-  ACL := 'D:P(A;;FA;;;OW)(A;;FA;;;SY)';
-  if AShared then ACL := ACL + '(A;;GW;;;WD)';
-  if not TestDirectorySecurity(PWideChar(ACL), 1, Data, nil) then
-    RaiseLastOSError;
-  try
-    if not SetFileSecurityW(PWideChar(UnicodeString(APath)), $80000004,
-      Data) then RaiseLastOSError;
-  finally
-    Windows.LocalFree(HLOCAL(Data));
-  end;
-end;
-{$ELSE}
-procedure SetDirectoryAccess(const APath: string; const AShared: Boolean);
-begin
-  if AShared then
-  begin
-    if FpChmod(APath, &770) <> 0 then RaiseLastOSError;
-  end
-  else if FpChmod(APath, &700) <> 0 then RaiseLastOSError;
-end;
-{$ENDIF}
-
 procedure TRegistryStoreContract.TestRegistryDirectoryPermissions;
 var
   Store: TLWPTRegistryStore;
   Nested, Suffix: string;
+
+  {$IFDEF DARWIN}
+  procedure ChangeGrant(const AAdd: Boolean);
+  var
+    Change: TProcess;
+  begin
+    Change := TProcess.Create(nil);
+    try
+      Change.Executable := '/bin/chmod';
+      if AAdd then Change.Parameters.Add('+a')
+      else Change.Parameters.Add('-a');
+      Change.Parameters.Add('everyone allow add_file');
+      Change.Parameters.Add(FScratch);
+      Change.Execute;
+      Expect<Integer>(FinishChild(Change, CHILD_COMPLETION_TIMEOUT_MILLISECONDS,
+        'chmod')).ToBe(0);
+    finally
+      Change.Free;
+    end;
+  end;
+  {$ENDIF}
 
   procedure ExpectRefusal(const AInitialize: Boolean);
   var
@@ -1073,27 +1086,51 @@ var
   end;
 
 begin
-  SetDirectoryAccess(FScratch, True);
+  SetScratchDirectoryAccess(FScratch, True);
   try
     ExpectRefusal(True);
     Expect<Boolean>(FileExists(FScratch + '/keys/root.seed')).ToBe(False);
   finally
-    SetDirectoryAccess(FScratch, False);
+    SetScratchDirectoryAccess(FScratch, False);
   end;
+  {$IFDEF DARWIN}
+  { The mode is still 0700. An extended grant alone must stop init. }
+  ChangeGrant(True);
+  try
+    ExpectRefusal(True);
+  finally
+    ChangeGrant(False);
+  end;
+  {$ENDIF}
   Store := InitializeStore;
   Store.Free;
-  { Cover a fixed origin directory, mirror proof storage and the
-    variable-depth layout used for audit records. }
-  for Suffix in ['/snapshots/sha256', '/proofs/sha256', '/audit/2000/01/01'] do
+  {$IFDEF MSWINDOWS}
+  { Neither a deny entry nor an inherit-only entry grants access here.
+    Use an empty leaf so the grant cannot affect child objects. }
+  Nested := FScratch + '/audit/2000/01/01';
+  EnsureScratchDirectories(Nested);
+  SetScratchDirectoryACL(Nested,
+    'D:P(D;;GW;;;AN)(A;;FA;;;OW)(A;;FA;;;SY)(A;OIIO;GW;;;WD)');
+  try
+    Store := TLWPTRegistryStore.Create(FScratch);
+    Store.Free;
+  finally
+    SetScratchDirectoryAccess(Nested, False);
+  end;
+  {$ENDIF}
+  { Fixed origin and mirror directories plus the variable-depth
+    audit and producer lease layouts. }
+  for Suffix in ['/snapshots/sha256', '/proofs/sha256', '/audit/2000/01/01',
+    '/locks/sha256/ab/key/tmp'] do
   begin
     Nested := FScratch + Suffix;
-    Expect<Boolean>(ForceDirectories(Nested)).ToBe(True);
-    SetDirectoryAccess(Nested, True);
+    EnsureScratchDirectories(Nested);
+    SetScratchDirectoryAccess(Nested, True);
     try
       ExpectRefusal(False);
       ExpectRefusal(True);
     finally
-      SetDirectoryAccess(Nested, False);
+      SetScratchDirectoryAccess(Nested, False);
     end;
   end;
   Store := TLWPTRegistryStore.Create(FScratch);
@@ -1866,7 +1903,8 @@ procedure TRegistryStoreContract.TestReadersObserveCompleteStateDuringPublicatio
 var
   Index: Integer;
   Publisher: TPublisherThread;
-  ReadyPath, ReleasePath: string;
+  ReadyPath, ReleasePath, PointerPath, Previous, Held: string;
+  Reader: TStream;
   Readers: array[0..3] of TReaderThread;
   StartedAt: QWord;
   Store: TLWPTRegistryStore;
@@ -1898,10 +1936,23 @@ begin
       Readers[Index].Free;
     end;
     Expect<Int64>(Store.LoadCurrentState.Sequence).ToBe(1);
-    WriteTextFile(ReleasePath, 'release');
-    Publisher.WaitFor;
-    Expect<string>(Publisher.Failure).ToBe('');
-    Expect<Int64>(Store.LoadCurrentState.Sequence).ToBe(2);
+    { Keep a real reader across activation. New readers see the new
+      checkpoint while the old handle still describes the previous one. }
+    PointerPath := FScratch + '/state/current.toml';
+    Previous := ReadBinaryFile(PointerPath);
+    Reader := OpenRegistryFileWithoutFollowingLinks(PointerPath);
+    try
+      WriteTextFile(ReleasePath, 'release');
+      Publisher.WaitFor;
+      Expect<string>(Publisher.Failure).ToBe('');
+      Expect<Int64>(Store.LoadCurrentState.Sequence).ToBe(2);
+      Expect<Boolean>(ReadBinaryFile(PointerPath) <> Previous).ToBe(True);
+      SetLength(Held, Length(Previous));
+      Reader.ReadBuffer(Held[1], Length(Held));
+      Expect<string>(Held).ToBe(Previous);
+    finally
+      Reader.Free;
+    end;
   finally
     if not FileExists(ReleasePath) then WriteTextFile(ReleasePath, 'release');
     if Assigned(Publisher) then
@@ -2179,7 +2230,7 @@ begin
     Config := Store.Config;
     Config.BaseURL := Config.BaseURL + '/moved';
     Before := ReadBinaryFile(FScratch + '/registry.toml');
-    Coordinator := TLWPTProducerLeaseCoordinator.Create(FScratch + '/locks');
+    Coordinator := RegistryLeaseCoordinator(FScratch);
     Guard := nil;
     try
       Guard := Coordinator.TryAcquireGuard('registry-publication');

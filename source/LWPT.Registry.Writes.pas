@@ -33,6 +33,7 @@ type
     destructor Destroy; override;
   end;
 
+procedure RefuseRegistryLink;
 procedure EnsureRegistryDirectory(const ARoot, ADirectory: string);
 procedure CheckRegistryDirectories(const ARoot: string; const AInitialize: Boolean);
 procedure RegistryWriteBytes(const ARoot, ADestination, ATemporaryRoot: string;
@@ -69,7 +70,7 @@ const
   {$I LWPT.FileFlags.inc}
   NoHandle = THandle(-1);
 
-procedure RefusePath;
+procedure RefuseRegistryLink;
 begin
   raise ELWPTRegistryError.CreateStable('registry_path_link',
     'registry paths cannot contain symbolic links or reparse points');
@@ -123,37 +124,15 @@ begin
 end;
 
 {$IFDEF UNIX}
-function OpenAt(AParent: cint; AName: PChar; AFlags: cint): cint;
-  cdecl; varargs; external 'c' name 'openat';
-function MakeAt(AParent: cint; AName: PChar; AMode: mode_t): cint;
-  cdecl; external 'c' name 'mkdirat';
-function StatusAt(AParent: cint; AName: PChar; var AInfo: BaseUnix.Stat;
-  AFlags: cint): cint; cdecl; external 'c' name 'fstatat';
-function RenameAt(AParent: cint; AName: PChar; ATarget: cint; ALeaf: PChar): cint;
-  cdecl; external 'c' name 'renameat';
-function RemoveAt(AParent: cint; AName: PChar; AFlags: cint): cint;
-  cdecl; external 'c' name 'unlinkat';
 function SyncFile(AHandle: cint): cint; cdecl; external 'c' name 'fsync';
 function FileMode(AHandle: cint; AMode: mode_t): cint; cdecl; external 'c' name 'fchmod';
 function FileTimes(AHandle: cint; ATimes: Pointer): cint; cdecl; external 'c' name 'futimes';
 
 function OpenChild(const AParent: THandle; const ALeaf: string;
   const AFlags: Integer): THandle;
-const
-  CloseOnExec = 1;
 begin
-  BeginProcessHandleSetup;
-  try
-    Result := OpenAt(AParent, PChar(ALeaf), AFlags or NoFollowFlag
-      or NonBlockingFlag, Integer(&600));
-    if (Result <> NoHandle) and (FpFcntl(Result, F_SETFD, CloseOnExec) <> 0) then
-    begin
-      CloseOwned(Result);
-      Result := NoHandle;
-    end;
-  finally
-    EndProcessHandleSetup;
-  end;
+  Result := OpenProtectedDescriptorAt(AParent, ALeaf, AFlags or NoFollowFlag
+    or NonBlockingFlag);
 end;
 
 {$IFDEF DARWIN}
@@ -235,11 +214,11 @@ begin
   begin
     if not ACreate then FailWrite;
     { Another writer can create the directory first. Inspect either result. }
-    MakeAt(AParent, PChar(ALeaf), &700);
+    MakeDirectoryAt(AParent, PChar(ALeaf), &700);
     if StatusAt(AParent, PChar(ALeaf), Entry, NoFollowStatusFlag) <> 0 then
       FailWrite;
   end;
-  if FpS_ISLNK(Entry.st_mode) then RefusePath;
+  if FpS_ISLNK(Entry.st_mode) then RefuseRegistryLink;
   if not FpS_ISDIR(Entry.st_mode) then FailWrite;
   if AOwned then CheckOwner(Entry);
   Result := OpenChild(AParent, ALeaf, O_RDONLY or DirectoryFlag);
@@ -310,7 +289,7 @@ end;
 function TLWPTRegistryStage.Discard: Boolean;
 begin
   Result := FOwned and SameFile(FParent, FLeaf, Handle)
-    and (RemoveAt(FParent, PChar(FLeaf), 0) = 0);
+    and (UnlinkAt(FParent, PChar(FLeaf), 0) = 0);
   FOwned := False;
 end;
 {$ENDIF}
@@ -323,6 +302,18 @@ const
   DirectoryOnly = $00000001;
   TraverseDirectory = $00000020;
   RenameInformation = 10;
+  RenameInformationEx = 65;
+  ReplaceIfExists = $00000001;
+  PosixSemantics = $00000002;
+  StatusNotImplemented = $C0000002;
+  StatusInvalidInfoClass = $C0000003;
+  StatusInvalidParameter = $C000000D;
+  StatusNotSupported = $C00000BB;
+  FileDispositionInfoClass = 4;
+  ReadControlAccess = $00020000;
+  SystemSID = 'S-1-5-18';
+  AdministratorsSID = 'S-1-5-32-544';
+  OwnerRightsSID = 'S-1-3-4';
   SynchronousIO = $00000020;
   NonDirectoryOnly = $00000040;
   ObjectCaseInsensitive = $40;
@@ -356,7 +347,7 @@ type
     Status, Information: PtrUInt;
   end;
   TRenameInformation = record
-    Replace: DWORD;
+    Flags: DWORD;
     Parent: THandle;
     NameLength: DWORD;
     Name: array[0..255] of WideChar;
@@ -452,8 +443,8 @@ begin
       { SYSTEM and local Administrators have machine-level privileges.
         OWNER RIGHTS refers to the owner verified above. }
       if (Trustee <> UserSID) and (Trustee <> OwnerSID)
-        and (Trustee <> 'S-1-5-18') and (Trustee <> 'S-1-5-32-544')
-        and (Trustee <> 'S-1-3-4') then RefusePermissions;
+        and (Trustee <> SystemSID) and (Trustee <> AdministratorsSID)
+        and (Trustee <> OwnerRightsSID) then RefusePermissions;
     end;
   finally
     Windows.LocalFree(HLOCAL(Descriptor));
@@ -492,7 +483,7 @@ begin
     Options := Options or DirectoryOnly;
     Access := Access or TraverseDirectory;
     if APurpose = cpMoveDirectory then Access := Access or DeleteAccess;
-    if AOwned then Access := Access or $00020000 { READ_CONTROL }
+    if AOwned then Access := Access or ReadControlAccess
     else Share := Share or FILE_SHARE_DELETE;
     if ACreate then Disposition := OpenOrCreate;
     Security := OwnerDirectory;
@@ -536,7 +527,7 @@ begin
     if not GetFileInformationByHandle(Result, Information) then
       WindowsWriteError('reading registry file attributes', Windows.GetLastError);
     if (Information.dwFileAttributes and FILE_ATTRIBUTE_REPARSE_POINT) <> 0 then
-      RefusePath;
+      RefuseRegistryLink;
     if ((Information.dwFileAttributes and FILE_ATTRIBUTE_DIRECTORY) <> 0)
       <> IsDirectory then FailWrite;
     if IsDirectory and AOwned then CheckOwner(Result);
@@ -570,12 +561,25 @@ begin
   Native := UnicodeString(ALeaf);
   if (Length(Native) = 0) or (Length(Native) > High(Info.Name)) then FailWrite;
   FillChar(Info, SizeOf(Info), 0);
-  Info.Replace := Ord(AReplace);
   Info.Parent := ATarget;
   Info.NameLength := Length(Native) * SizeOf(WideChar);
   Move(Native[1], Info.Name[0], Info.NameLength);
-  { Pass the target handle and one component directly to the same native
-    file API used for creation. No conversion to a DOS pathname is needed. }
+  if AReplace then
+  begin
+    { Keep old readers on their original file while new opens see the
+      replacement. Only older systems and file systems that reject the
+      extended rename need the ordinary handle-relative operation. }
+    Info.Flags := ReplaceIfExists or PosixSemantics;
+    MoveStatus := NativeSetInformation(AHandle, Status, @Info, SizeOf(Info),
+      RenameInformationEx);
+    if MoveStatus >= 0 then Exit;
+    case DWORD(MoveStatus) of
+      StatusNotImplemented, StatusInvalidInfoClass, StatusInvalidParameter,
+      StatusNotSupported: Info.Flags := ReplaceIfExists;
+    else
+      WindowsWriteError('replacing a registry file', DWORD(MoveStatus));
+    end;
+  end;
   MoveStatus := NativeSetInformation(AHandle, Status, @Info, SizeOf(Info),
     RenameInformation);
   if MoveStatus < 0 then
@@ -602,7 +606,8 @@ var
   DeleteOnClose: BOOL;
 begin
   DeleteOnClose := True;
-  Result := FileInformation(AHandle, 4, @DeleteOnClose, SizeOf(DeleteOnClose));
+  Result := FileInformation(AHandle, FileDispositionInfoClass, @DeleteOnClose,
+    SizeOf(DeleteOnClose));
 end;
 
 function TLWPTRegistryStage.Discard: Boolean;
@@ -682,7 +687,7 @@ var
   var
     Search: TSearchRec;
   begin
-    if IsDirSymlinkOrJunction(APath) then RefusePath;
+    if IsDirSymlinkOrJunction(APath) then RefuseRegistryLink;
     if not DirectoryExists(APath) then Exit;
     try
       CloseOwned(OpenDirectory(Root, APath, False));
@@ -769,13 +774,19 @@ begin
   if not FOwned then FailWrite;
   Destination := ExpandFileName(ADestination);
   TargetLeaf := LeafName(Destination);
-  {$IFDEF REGISTRY_TESTING}
+  {$IF DEFINED(REGISTRY_TESTING) AND DEFINED(MSWINDOWS)}
+  { Opening the Windows directory denies delete sharing, so the junction
+    fixture needs to move it before the handle is acquired. }
   if Assigned(RegistryBeforeCommitForTesting) then
     RegistryBeforeCommitForTesting(Destination);
   {$ENDIF}
   Target := OpenDirectory(FRoot, ExtractFileDir(Destination), True);
   try
     {$IFDEF UNIX}
+    {$IFDEF REGISTRY_TESTING}
+    if Assigned(RegistryBeforeCommitForTesting) then
+      RegistryBeforeCommitForTesting(Destination);
+    {$ENDIF}
     { A detached directory is still safe to address by descriptor. Refuse
       to report activation if either name has already moved. }
     Check := OpenDirectory(FRoot, ExtractFileDir(FPath), False);
@@ -792,7 +803,7 @@ begin
     end;
     if not SameFile(FParent, FLeaf, Handle) then FailWrite;
     if (StatusAt(Target, PChar(TargetLeaf), Existing, NoFollowStatusFlag) = 0)
-      and FpS_ISLNK(Existing.st_mode) then RefusePath;
+      and FpS_ISLNK(Existing.st_mode) then RefuseRegistryLink;
     {$ENDIF}
     { The mirror checks its deadline after staging and directory checks,
       immediately before activation. }
@@ -866,7 +877,7 @@ begin
   except
     on E: ELWPTRegistryError do
     begin
-      if not StartsStr('state_write_failed:', E.Message) then raise;
+      if RegistryErrorCode(E.Message) <> 'state_write_failed' then raise;
       Result := False;
     end;
   end;
@@ -885,7 +896,7 @@ var
   Parent, Opened: THandle;
 begin
   Directory := DirectoryName(APath);
-  if IsDirSymlinkOrJunction(Directory) then RefusePath;
+  if IsDirSymlinkOrJunction(Directory) then RefuseRegistryLink;
   if not DirectoryExists(Directory) then Exit;
   Leaf := LeafName(Directory);
   Parent := OpenDirectory(ARoot, ExtractFileDir(Directory), False);
@@ -899,7 +910,7 @@ begin
           if Assigned(AProgress) then AProgress;
           if (Search.Name = '.') or (Search.Name = '..') then Continue;
           Child := IncludeTrailingPathDelimiter(Directory) + Search.Name;
-          if IsDirSymlinkOrJunction(Child) then RefusePath;
+          if IsDirSymlinkOrJunction(Child) then RefuseRegistryLink;
           if (Search.Attr and faDirectory) <> 0 then
             ClearRegistryDirectory(ARoot, Child, AProgress, True)
           else RegistryRemoveFile(ARoot, Child);
@@ -909,7 +920,7 @@ begin
       end;
       if not ARemove then Exit;
       {$IFDEF UNIX}
-      if RemoveAt(Parent, PChar(Leaf), RemoveDirectoryFlag) <> 0 then FailWrite;
+      if UnlinkAt(Parent, PChar(Leaf), RemoveDirectoryFlag) <> 0 then FailWrite;
       {$ENDIF}
       {$IFDEF MSWINDOWS}
       { Open for deletion only after all children are gone, so traversal
@@ -932,10 +943,11 @@ type
   private
     FRoot: string;
   public
-    function OpenGuard(const APath: string): THandle;
-    procedure WriteState(const APath, ATemporaryRoot, AText: string);
+    function OpenGuard(const APath: string; const ACreateKey: Boolean): THandle;
+    procedure WriteState(const APath, ATemporaryRoot: string; ALines: TStringList);
     procedure RemoveState(const APath: string);
-    function Retire(const APath, AQuarantine: string): Boolean;
+    function Detach(const APath, AQuarantine: string): Boolean;
+    procedure RemoveRetired(const APath: string);
   end;
 
 function RegistryLeaseCoordinator(const ARoot: string): TLWPTProducerLeaseCoordinator;
@@ -948,13 +960,14 @@ begin
     IncludeTrailingPathDelimiter(ARoot) + 'locks', Storage);
 end;
 
-function TRegistryLeaseStorage.OpenGuard(const APath: string): THandle;
+function TRegistryLeaseStorage.OpenGuard(const APath: string;
+  const ACreateKey: Boolean): THandle;
 var
   Parent: THandle;
   Leaf: string;
 begin
   Leaf := LeafName(APath);
-  Parent := OpenDirectory(FRoot, ExtractFileDir(APath), True);
+  Parent := OpenDirectory(FRoot, ExtractFileDir(APath), ACreateKey);
   try
     {$IFDEF UNIX}
     Result := OpenChild(Parent, Leaf, O_RDWR or O_CREAT);
@@ -972,10 +985,10 @@ begin
   end;
 end;
 
-procedure TRegistryLeaseStorage.WriteState(const APath, ATemporaryRoot,
-  AText: string);
+procedure TRegistryLeaseStorage.WriteState(const APath, ATemporaryRoot: string;
+  ALines: TStringList);
 begin
-  RegistryWriteBytes(FRoot, APath, ATemporaryRoot, BytesOf(AText));
+  RegistryWriteBytes(FRoot, APath, ATemporaryRoot, BytesOf(ALines.Text));
 end;
 
 procedure TRegistryLeaseStorage.RemoveState(const APath: string);
@@ -987,7 +1000,7 @@ begin
   end;
 end;
 
-function TRegistryLeaseStorage.Retire(const APath, AQuarantine: string): Boolean;
+function TRegistryLeaseStorage.Detach(const APath, AQuarantine: string): Boolean;
 var
   Parent: THandle;
   FromName, ToName: string;
@@ -1015,8 +1028,12 @@ begin
   finally
     CloseOwned(Parent);
   end;
-  ClearRegistryDirectory(FRoot, AQuarantine, nil, True);
   Result := True;
+end;
+
+procedure TRegistryLeaseStorage.RemoveRetired(const APath: string);
+begin
+  ClearRegistryDirectory(FRoot, APath, nil, True);
 end;
 
 end.
