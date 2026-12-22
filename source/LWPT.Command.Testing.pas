@@ -1265,7 +1265,7 @@ var
   PublicationRequest: TLWPTBuildPublicationRequest;
   Code, InventorySuites, InventoryCases: Integer;
   LastProgressAt, WaitNow, WaitStartedAt: QWord;
-  FoundResult, ReleasingWorkerForWait, WaitedForProducer: Boolean;
+  ArtifactStaged, ReleasingWorkerForWait, WaitedForProducer: Boolean;
 
   procedure PrepareCompiler;
   var
@@ -1349,10 +1349,18 @@ var
     Result := True;
   end;
 
-  function MaterializeResult: Boolean;
+  procedure StageCachedResult;
   begin
-    Result := FCacheContext.Cache.Materialize(CacheFingerprint, ArtifactSetPath,
-      ExtractFileDir(Binary) + '/cache-tmp', CachedResult, CacheReason);
+    ArtifactStaged := FCacheContext.Cache.Materialize(CacheFingerprint,
+      ArtifactSetPath, ExtractFileDir(Binary) + '/cache-tmp', CachedResult,
+      CacheReason);
+  end;
+
+  procedure DiscardStagedResult;
+  begin
+    if not ArtifactStaged then Exit;
+    SysUtils.DeleteFile(ArtifactSetPath);
+    ArtifactStaged := False;
   end;
 
   function AcceptCachedResult(const ADiagnostic: string): Boolean;
@@ -1360,21 +1368,19 @@ var
     i: Integer;
   begin
     Result := False;
-    if CachedResult.ArtifactKind <> TEST_ARTIFACT_SET_KIND then
-    begin
-      SysUtils.DeleteFile(ArtifactSetPath);
-      CacheReason := 'result-kind-mismatch';
-      Exit;
+    try
+      if CachedResult.ArtifactKind <> TEST_ARTIFACT_SET_KIND then
+      begin
+        CacheReason := 'result-kind-mismatch';
+        Exit;
+      end;
+      BuildResult := DefaultBuildResult;
+      BuildResult.Success := True;
+      if not MaterializeTestArtifactSet(ArtifactSetPath,
+        ExtractFileDir(Binary), BuildResult.Artifacts, CacheReason) then Exit;
+    finally
+      DiscardStagedResult;
     end;
-    BuildResult := DefaultBuildResult;
-    BuildResult.Success := True;
-    if not MaterializeTestArtifactSet(ArtifactSetPath,
-      ExtractFileDir(Binary), BuildResult.Artifacts, CacheReason) then
-    begin
-      SysUtils.DeleteFile(ArtifactSetPath);
-      Exit;
-    end;
-    SysUtils.DeleteFile(ArtifactSetPath);
     try
       ValidateBuildResult(BuildResult);
       ValidateReportedArtifacts(FCompilerDriver.CompilerID, BuildRequest,
@@ -1390,6 +1396,7 @@ var
 begin
   ProducerLease := nil;
   UnitRun := nil;
+  ArtifactStaged := False;
   ReleasingWorkerForWait := False;
   CompilerProcess := nil;
   RelativeSource := TestRelativePath(FProjectRoot, FJobs[AIndex].Source);
@@ -1449,14 +1456,11 @@ begin
       { Model another producer publishing after our initial miss. Only
         the first lookup is hidden. Lease acquisition and reuse stay real. }
       if TestSeamValue('MISS_INITIAL_TEST_RESULT') = '1' then
-      begin
-        CacheReason := 'no-result';
-        FoundResult := False;
-      end
+        CacheReason := 'no-result'
       else
       {$ENDIF}
-        FoundResult := MaterializeResult;
-      if FoundResult and AcceptCachedResult('cache hit') then
+        StageCachedResult;
+      if ArtifactStaged and AcceptCachedResult('cache hit') then
       begin
         CompilerProcess.Free;
         CompilerProcess := nil;
@@ -1486,7 +1490,8 @@ begin
               Exit;
             end;
             Sleep(PRODUCER_LEASE_POLL_MILLISECONDS);
-            if MaterializeResult then
+            StageCachedResult;
+            if ArtifactStaged then
             begin
               if not ReacquireWorkerLease then
               begin
@@ -1537,10 +1542,10 @@ begin
             CompleteJob(AIndex, tjsCancelled);
             Exit;
           end;
-          FoundResult := MaterializeResult;
+          StageCachedResult;
           { Revalidate after a wait and before using a late result. A cold
             miss with no contention needs no extra input scan. }
-          if (WaitedForProducer or FoundResult)
+          if (WaitedForProducer or ArtifactStaged)
             and (CaptureFingerprint <> CacheFingerprint) then
           begin
             CompilerProcess.Free;
@@ -1548,7 +1553,7 @@ begin
             VoidForMovedInputs;
             Exit;
           end;
-          if FoundResult and AcceptCachedResult('cache takeover hit') then
+          if ArtifactStaged and AcceptCachedResult('cache takeover hit') then
           begin
             FreeAndNil(CompilerProcess);
             FreeAndNil(ProducerLease);
@@ -1763,6 +1768,9 @@ begin
   else
     FailJob(AIndex, tjsRunFailed, Code);
   finally
+    { A cancellation or changed input can reject a late hit before
+      AcceptCachedResult consumes its temporary copy. }
+    DiscardStagedResult;
     UnitRun.Free;
     FreeAndNil(ProducerLease);
   end;

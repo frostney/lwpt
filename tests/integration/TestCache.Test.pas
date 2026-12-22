@@ -394,15 +394,16 @@ begin
 
   { Hide the result only at the first lookup. There is no other lease
     holder when the consumer takes its first turn as producer. }
-  SetLength(Environment, Length(Environment) + 1);
-  Environment[High(Environment)] := PROJECT_NAME + '_TEST_MISS_INITIAL_TEST_RESULT=1';
+  SetLength(Environment, Length(Environment) + 2);
+  Environment[High(Environment) - 1] := PROJECT_NAME + '_TEST_MISS_INITIAL_TEST_RESULT=1';
+  Environment[High(Environment)] := PROJECT_NAME + '_TIMING_TESTS=1';
   Consumer := RunLwptTesting(['test', '--verbose', '--jobs=1'], ProjectRoot, Environment);
   RequireSuccess('reuse after first lease', Consumer);
   ConsumerKey := ResultKey('consumer', Consumer.Stdout, ConsumerStored);
   if ConsumerStored or (ConsumerKey <> ProducerKey)
     or (Pos('cache takeover hit: ' + ProducerKey, Consumer.Stdout) = 0)
     or (Pos('cache wait:', Consumer.Stdout) > 0)
-    or (Pos('Compiling ', Consumer.Stdout) > 0) then
+    or (Pos(' unit_wait_ms=0 compiler_ms=0 execute_ms=', Consumer.Stdout) = 0) then
     Fail('expected reuse without waiting or compiling' + LineEnding + Consumer.Stdout);
   Expect<Integer>(CountMarkerLines(Marker)).ToBe(2);
 end;
