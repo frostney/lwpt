@@ -101,7 +101,7 @@ begin
       'packages/httpclient/source/HTTPClient.Test.pas', 'darwin', 'aarch64',
       Suites, Cases)).ToBe(True);
     Expect<Integer>(Suites).ToBe(5);
-    Expect<Integer>(Cases).ToBe(63);
+    Expect<Integer>(Cases).ToBe(64);
     Expect<Boolean>(Inventory.Resolve(
       'packages/httpclient/source/HTTPClient.Test.pas', 'windows', 'i386',
       Suites, Cases)).ToBe(True);

@@ -67,6 +67,7 @@ type
     FRunConfiguration, FConfiguration: string;
     FNames, FExternal, FCompiled, FPaths, FLoaded: TStringList;
     FGroup: TLWPTUnitGroup;
+    FGroupWaitMilliseconds: QWord;
     FTrace, FObservedCompiler, FObservedSystem, FChanged: Boolean;
     FRestored: Integer;
     function RememberSource(const AFile: string): string;
@@ -91,6 +92,7 @@ type
     function Retry(const AResult: TLWPTBuildResult): Boolean;
     function Candidate: TLWPTUnitCandidate;
     procedure PublishUnits(const ACache: TLWPTBuildCache; var AOutput: string);
+    property GroupWaitMilliseconds: QWord read FGroupWaitMilliseconds;
     property Trace: Boolean read FTrace;
     property Diagnostic: string read FDiagnostic;
   end;
@@ -110,7 +112,8 @@ uses
 
   LWPT.CompilerDriver.FPC,
   LWPT.DependencyGraph,
-  LWPT.TestArtifactSet;
+  LWPT.TestArtifactSet,
+  LWPT.Timing;
 
 const
   UnitSetKind = 'fpc-unit-set-v1';
@@ -562,6 +565,7 @@ var
   I: Integer;
   Required: TStringArray;
   Group: TLWPTUnitGroup;
+  StartedAt: QWord;
   ClearFailed: Boolean;
 begin
   inherited Create;
@@ -623,7 +627,12 @@ begin
     if APool <> nil then
     begin
       Group := APool.Group(FContext);
-      if Group.Acquire(Required) then FGroup := Group;
+      StartedAt := TimingMilliseconds;
+      try
+        if Group.Acquire(Required) then FGroup := Group;
+      finally
+        FGroupWaitMilliseconds := TimingMilliseconds - StartedAt;
+      end;
     end;
     try
       FRestored := Load(ACache);

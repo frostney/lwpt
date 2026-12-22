@@ -79,14 +79,6 @@ type
       const ADefines: LWPT.Core.TStringArray; const AInUses: Boolean): TLWPTSourceReferences;
   end;
 
-function Unquote(const AText: string): string;
-begin
-  if (Length(AText) >= 2) and (AText[1] in ['''', '"'])
-    and (AText[Length(AText)] = AText[1]) then
-    Result := AnsiDequotedStr(AText, AText[1])
-  else Result := AText;
-end;
-
 destructor TLWPTReferenceReader.Destroy;
 begin
   FEmitted.Free;
@@ -213,9 +205,8 @@ begin
   begin
     if Info.IsInclude then
     begin
-      Argument := Unquote(Argument);
-      if (Length(Argument) >= 2) and (Argument[1] = '%')
-        and (Argument[Length(Argument)] = '%') then Exit;
+      Argument := PascalIncludeName(Argument);
+      if Argument = '' then Exit;
       { A substitution reads no source. A real include can change symbols. }
       FDefines := nil;
       if FInUses then Unknown('include fragments in a uses clause');
@@ -281,7 +272,7 @@ begin
   I := 0;
   for Pending in FPending do
     if Pending.AfterIn and (Pending.Token >= 0) then
-      Add(rkUnit, Pending.Name, Unquote(FTokens[FIndex].Text), FTokens[Pending.Token].Line)
+      Add(rkUnit, Pending.Name, UnquotePascalPath(FTokens[FIndex].Text), FTokens[Pending.Token].Line)
     else
     begin
       FPending[I] := Pending;

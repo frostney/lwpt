@@ -93,6 +93,10 @@ The identity must pass the registry's strict certificate policy (ADR-0024):
 a currently valid leaf for the base URL host with `serverAuth`, and every
 bundled issuer a CA. It must also chain to the trust store of every client:
 consumers, mirrors, and publishers verify against their system trust store.
+For an IP address in the base URL, issue the certificate with that address
+as an IP subject alternative name. A DNS entry containing the same digits
+will fail verification. The client omits the TLS server name for IP addresses
+([ADR-0073](../adr/0073-tls-peer-identity.md)).
 
 **1. Initialize once.** The identity is fixed at the first initialization.
 Choose the canonical public URL, which may be an IP address such as

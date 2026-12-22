@@ -107,7 +107,7 @@ begin
   ForceDirectories(FRoot);
   SetupScratchProject;
 
-  R := RunLwpt(['install'], FRoot);
+  R := RunLiveInstall(FRoot);
   FInstallExitCode := R.ExitCode;
   FInstallStderr   := R.Stderr;
 

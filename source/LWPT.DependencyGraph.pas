@@ -59,7 +59,7 @@ type
     FRoot: string;
     FDefines: TStringArray;
     function Display(const AFull: string): string;
-    function FileName(const APath: string): string;
+    function FileName(const APath: string; const ACaseFallback: Boolean = True): string;
     function References(const APath: string;
       const AFragment, AInclude: Boolean): TLWPTSourceReferences;
   public
@@ -69,7 +69,8 @@ type
   end;
 
 function DependencyPath(const APath: string): string;
-function EffectiveIncludeName(const AEdge: TLWPTDependencyEdge): string;
+function EffectiveIncludeName(const ASource, AName: string): string;
+function IncludeSpellings(const AName: string): LWPT.Core.TStringArray;
 function HasPathAlias(const APath: string): Boolean;
 
 implementation
@@ -203,7 +204,7 @@ begin
   inherited Destroy;
 end;
 
-function TLWPTDependencyIndex.FileName(const APath: string): string;
+function TLWPTDependencyIndex.FileName(const APath: string; const ACaseFallback: Boolean): string;
 var
   Directory, Name: string;
   Entries: TLWPTDirectoryEntries;
@@ -230,8 +231,8 @@ begin
         if (Entries[I].Attr and faDirectory) = 0 then Names.Add(Entries[I].Name);
     end;
   end;
-  if Names.Find(Name, I) or Names.Find(LowerCase(Name), I)
-    or Names.Find(UpperCase(Name), I) then
+  if Names.Find(Name, I) or (ACaseFallback and
+    (Names.Find(LowerCase(Name), I) or Names.Find(UpperCase(Name), I))) then
     Exit(IncludeTrailingPathDelimiter(Directory) + Names[I]);
   {$IFDEF DARWIN}
   if LongPathFileExists(APath) then
@@ -356,7 +357,9 @@ begin
     InspectAlias(ExtractFileDir(Path));
   end;
   AppendUnique(AEdge.Searched, FIndex.Display(ExtractFileDir(Path)));
-  Result := FIndex.FileName(Path);
+  { Include spellings already cover the entire operand, so a second
+    fallback here could select a file FPC would not find. }
+  Result := FIndex.FileName(Path, AEdge.Reference.Kind <> rkInclude);
 end;
 
 function TLWPTDependencyTrace.FindUnit(var AEdge: TLWPTDependencyEdge): string;
@@ -423,35 +426,61 @@ begin
   Result := '';
 end;
 
-function EffectiveIncludeName(const AEdge: TLWPTDependencyEdge): string;
+function EffectiveIncludeName(const ASource, AName: string): string;
 begin
-  Result := AEdge.Reference.Name;
+  Result := NativePath(StringReplace(AName, '\', '/', [rfReplaceAll]));
   if Copy(ExtractFileName(Result), 1, 1) = '*' then
-    Result := ExtractFilePath(Result) + ChangeFileExt(ExtractFileName(AEdge.Source),
+    Result := ExtractFilePath(Result) + ChangeFileExt(ExtractFileName(ASource),
       ExtractFileExt(Result));
+end;
+
+function IncludeSpellings(const AName: string): LWPT.Core.TStringArray;
+var
+  Prefix, Name: string;
+begin
+  { For an absolute path FPC varies just the file name. For a relative
+    path it tries the entire operand, leaving the source directory alone. }
+  Result := nil;
+  if AName = '' then Exit;
+  Prefix := '';
+  Name := AName;
+  if (Name[1] = PathDelim) or (ExtractFileDrive(Name) <> '') then
+  begin
+    Prefix := ExtractFilePath(Name);
+    Name := ExtractFileName(Name);
+  end;
+  AppendUnique(Result, AName);
+  AppendUnique(Result, Prefix + LowerCase(Name));
+  AppendUnique(Result, Prefix + UpperCase(Name));
 end;
 
 function TLWPTDependencyTrace.FindInclude(var AEdge: TLWPTDependencyEdge; const AFrom: string): string;
 var
-  Directory, Ext, Name, Local: string;
+  Directory, Ext, Name, Local, Spelling: string;
+  Spellings: LWPT.Core.TStringArray;
 begin
   Result := '';
-  Name := EffectiveIncludeName(AEdge);
+  Name := EffectiveIncludeName(AEdge.Source, AEdge.Reference.Name);
   if Name = '' then Exit;
   Local := ExtractFileDir(AFrom);
   { Try the literal name along the entire path before inferring an extension. }
   for Ext in IncludeExtensions do
   begin
     if (Ext <> '') and (ExtractFileExt(Name) <> '') then Break;
-    Result := Find(AEdge, Local, Name + Ext);
-    if Result <> '' then Exit;
+    Spellings := IncludeSpellings(Name + Ext);
+    for Spelling in Spellings do
+    begin
+      Result := Find(AEdge, Local, Spelling);
+      if Result <> '' then Exit;
+    end;
     if not AEdge.ExplicitPath then
       AppendUnique(AEdge.Candidates, FIndex.Display(IncludeTrailingPathDelimiter(Local) + Name + Ext));
     for Directory in FIncludes do
-    begin
-      Result := Find(AEdge, Directory, Name + Ext);
-      if Result <> '' then Exit;
-    end;
+      for Spelling in Spellings do
+      begin
+        Result := Find(AEdge, Directory, Spelling);
+        if Result <> '' then Exit;
+      end;
   end;
 end;
 
