@@ -27,19 +27,21 @@ type
   TRunMode = (rmFormat, rmCheck);
 
 function FormatFile(const AFilePath: string; const AMode: TRunMode): Boolean; overload;
-{ As above; ASkipReason is non-empty when the file is not lexically valid
-  Pascal (an unterminated comment or string) and was therefore left
-  untouched. }
+{ As above; ASkipReason is non-empty when the file cannot be scanned as
+  Pascal (including a failed include scan) and was left untouched. }
 function FormatFile(const AFilePath: string; const AMode: TRunMode;
   out ASkipReason: string; const ASortUses: Boolean = False;
-  const AOrigins: TLWPTUnitOrigins = nil): Boolean; overload;
+  const AOrigins: TLWPTUnitOrigins = nil; const AProjectRoot: string = ''): Boolean; overload;
 
 implementation
 
 uses
   Generics.Collections,
 
-  LWPT.Analysis.Pascal;
+  LWPT.Analysis.Pascal,
+  LWPT.Core,
+  LWPT.DependencyGraph,
+  LWPT.SourceSelection;
 
 type
   { Lower-case name to text. }
@@ -93,8 +95,15 @@ end;
   Lexical View
   ═══════════════════════════════════════════════════════════════════════════ }
 
+const
+  MaxIncludeDepth = 32;
+
 type
   TLineIndexArray = array of Integer;
+  TIncludeFrame = record
+    Source: string;
+    Conditional: Boolean;
+  end;
 
   (* The formatter's view of one file: its lines plus the shared
      tokenizer's tokens over them. Token lines and columns index the line
@@ -105,12 +114,18 @@ type
   TSourceTokens = class
   private
     FLines: TStringList;
+    FProjectRoot: string;
+    FIncludeBytes: Int64;
+    FIncludes: array[0..MaxIncludeDepth] of TIncludeFrame;
     FTokens: TLWPTPascalTokenArray;
     FReplacements: array of string;
     FReplaced: array of Boolean;
     FSpacesBefore: array of Integer;
+    function ReadInclude(const AFrom, AName: string;
+      const ADepth: Integer; const AConditional: Boolean;
+      out APath, AContents: string): Boolean;
   public
-    constructor Create(const ALines: TStringList; const ASourceName: string);
+    constructor Create(const ALines: TStringList; const APath, AProjectRoot: string);
     function Count: Integer;
     function IsText(const AIndex: Integer; const AText: string): Boolean;
     function IsName(const AIndex: Integer): Boolean;
@@ -138,8 +153,76 @@ type
     procedure Rebind(const ALines: TStringList);
   end;
 
+function FindLocalInclude(const ARoot, AFrom, AName: string): string;
+var
+  Directory, Name, Ext, Spelling, Candidate: string;
+begin
+  Result := '';
+  if not IsWellFormedTreePath(AName) then Exit;
+  Directory := ExtractFileDir(IncludeTrailingPathDelimiter(ARoot) + NativePath(AFrom));
+  Name := EffectiveIncludeName(AFrom, AName);
+  if Name = '' then Exit;
+  for Ext in IncludeExtensions do
+  begin
+    if (Ext <> '') and (ExtractFileExt(Name) <> '') then Break;
+    for Spelling in IncludeSpellings(Name + Ext) do
+    begin
+      Candidate := ResolveStoragePath(Directory, Spelling);
+      if InSourceRoot(ARoot, Candidate) and LongPathFileExists(Candidate) then Exit(Candidate);
+    end;
+  end;
+end;
+
+function TSourceTokens.ReadInclude(const AFrom, AName: string;
+  const ADepth: Integer; const AConditional: Boolean;
+  out APath, AContents: string): Boolean;
+const
+  MaxIncludeBytes = 16 * 1024 * 1024;
+var
+  Local: string;
+  I: Integer;
+  Conditional: Boolean;
+begin
+  Local := FindLocalInclude(FProjectRoot, AFrom, AName);
+  if Local = '' then Exit(False);
+  APath := ProjectRelativePath(FProjectRoot, Local);
+  { A guard can stop a recursive include. Follow each file once along
+    such a cycle without guessing which branch the compiler takes.
+    Only directives within the cycle count. A later, separate include
+    must still be scanned in its own incoming mode. }
+  FIncludes[ADepth].Source := AFrom;
+  FIncludes[ADepth].Conditional := AConditional;
+  Conditional := False;
+  for I := ADepth downto 0 do
+  begin
+    Conditional := Conditional or FIncludes[I].Conditional;
+    if SameFileName(FIncludes[I].Source, APath) then
+    begin
+      if Conditional then Exit(False);
+      raise ELWPTPascalAnalysisError.Create('include cycle: ' + APath);
+    end;
+  end;
+  if ADepth = MaxIncludeDepth then
+  begin
+    if not IsLocalSource(FProjectRoot, Local) then Exit(False);
+    raise ELWPTPascalAnalysisError.Create('include nesting limit exceeded');
+  end;
+  try
+    case ReadLocalSource(FProjectRoot, Local, MaxIncludeBytes - FIncludeBytes, AContents) of
+      lsrNotLocal: Exit(False);
+      lsrTooLarge:
+        raise ELWPTPascalAnalysisError.Create('include size limit exceeded: ' + AName);
+    end;
+    Inc(FIncludeBytes, Length(AContents));
+    Result := True;
+  except
+    on E: EStreamError do
+      raise ELWPTPascalAnalysisError.Create('cannot read include ' + APath + ': ' + E.Message);
+  end;
+end;
+
 constructor TSourceTokens.Create(const ALines: TStringList;
-  const ASourceName: string);
+  const APath, AProjectRoot: string);
 var
   Source: string;
   Position: Integer;
@@ -160,7 +243,10 @@ begin
     end;
   end;
   { Strict strings: a rewrite must not read code as string text. }
-  FTokens := TokenizePascal(Source, ASourceName, True);
+  FProjectRoot := AProjectRoot;
+  if FProjectRoot = '' then FProjectRoot := ExtractFileDir(ExpandFileName(APath));
+  FTokens := TokenizePascal(Source, ProjectRelativePath(FProjectRoot, ExpandFileName(APath)),
+    True, False, ReadInclude);
   SetLength(FReplacements, Length(FTokens));
   SetLength(FReplaced, Length(FTokens));
   SetLength(FSpacesBefore, Length(FTokens));
@@ -1925,7 +2011,7 @@ end;
    the uses pass changed it. *)
 function FormatFile(const AFilePath: string; const AMode: TRunMode;
   out ASkipReason: string; const ASortUses: Boolean;
-  const AOrigins: TLWPTUnitOrigins): Boolean;
+  const AOrigins: TLWPTUnitOrigins; const AProjectRoot: string): Boolean;
 var
   Lines, ResultLines: TStringList;
   Source: TSourceTokens;
@@ -1940,10 +2026,9 @@ begin
   try
     Lines.LoadFromFile(AFilePath);
     try
-      { A file the tokenizer cannot read — an unterminated comment or
-        string — is left exactly as it is: without a trustworthy view of
-        what is code, no rewrite is safe. }
-      Source := TSourceTokens.Create(Lines, ExtractFileName(AFilePath));
+      { Leave the file untouched if its source or an include cannot be
+        scanned. Without a trustworthy view of what is code, no rewrite is safe. }
+      Source := TSourceTokens.Create(Lines, AFilePath, AProjectRoot);
       { Both grouping and sorting can change unit initialization order
         and the binding of unqualified names. Only reorder on request. }
       if ASortUses or (AOrigins <> nil) then
@@ -1954,7 +2039,7 @@ begin
       else
       begin
         FreeAndNil(Source);
-        Source := TSourceTokens.Create(ResultLines, ExtractFileName(AFilePath));
+        Source := TSourceTokens.Create(ResultLines, AFilePath, AProjectRoot);
       end;
       Index := TRoutineIndex.Create(Source);
       FixFuncNames(Source, Index);

@@ -84,6 +84,7 @@ uses
 
   LWPT.ProcessRunner,
   LWPT.ProcessTree,
+  LWPT.Timing,
   LWPT.ToolProcess;
 
 const
@@ -661,28 +662,6 @@ begin
   end;
 end;
 
-{$IFDEF DARWIN}
-const
-  DARWIN_CLOCK_MONOTONIC = 6;
-  FPC_PROBE_TIMING_CLOCK = 'CLOCK_MONOTONIC';
-
-function DarwinClockNanoseconds(AClockID: Integer): QWord; cdecl;
-  external 'c' name 'clock_gettime_nsec_np';
-{$ELSE}
-const
-  FPC_PROBE_TIMING_CLOCK = 'GetTickCount64';
-{$ENDIF}
-
-function ProbeTimingMilliseconds: QWord; inline;
-begin
-  {$IFDEF DARWIN}
-  { The FPC RTL's deadline clock on macOS can move when wall time changes. }
-  Result := DarwinClockNanoseconds(DARWIN_CLOCK_MONOTONIC) div 1000000;
-  {$ELSE}
-  Result := GetTickCount64;
-  {$ENDIF}
-end;
-
 function ProbeTimeField(const ATime: QWord): string;
 begin
   if ATime = 0 then Result := '-'
@@ -714,7 +693,7 @@ var
     Room: Int64;
   begin
     if LogTiming and (FirstOutput = 0) then
-      FirstOutput := ProbeTimingMilliseconds;
+      FirstOutput := TimingMilliseconds;
     Room := Int64(PROCESS_RUNNER_DEFAULT_CAPTURE_BYTES) - Length(AOutput);
     if ACount > Room then OutputOverflowed := True;
     if Room <= 0 then Exit;
@@ -750,13 +729,13 @@ begin
     if LogTiming then
     begin
       SpawnStartedUTC := LocalTimeToUniversal(Now);
-      SpawnStarted := ProbeTimingMilliseconds;
+      SpawnStarted := TimingMilliseconds;
     end;
     ProcessTree.Execute;
     StartedAt := GetTickCount64;
     if LogTiming then
     begin
-      SpawnReturned := ProbeTimingMilliseconds;
+      SpawnReturned := TimingMilliseconds;
       ProbePID := CompilerProcess.ProcessID;
     end;
     TimedOut := False;
@@ -771,14 +750,14 @@ begin
       if not CompilerProcess.Running then Break;
       if GetTickCount64 - StartedAt >= TimeoutMilliseconds then
       begin
-        if LogTiming then DeadlineReached := ProbeTimingMilliseconds;
+        if LogTiming then DeadlineReached := TimingMilliseconds;
         TimedOut := True;
         Break;
       end;
       if BytesRead = 0 then Sleep(FPC_PROBE_POLL_MILLISECONDS);
     until False;
     if LogTiming and not TimedOut then
-      ExitObserved := ProbeTimingMilliseconds;
+      ExitObserved := TimingMilliseconds;
     if TimedOut then
     begin
       TerminationThread := TLWPTFPCProbeTerminationThread.Create(ProcessTree);
@@ -797,7 +776,7 @@ begin
           if BytesRead = 0 then Sleep(FPC_PROBE_POLL_MILLISECONDS);
         end;
         CompilerProcess.WaitOnExit;
-        if LogTiming then ExitObserved := ProbeTimingMilliseconds;
+        if LogTiming then ExitObserved := TimingMilliseconds;
       finally
         TerminationThread.WaitFor;
       end;
@@ -846,7 +825,7 @@ begin
     if LogTiming and (SpawnStarted <> 0) then
       ProbeLogger('compiler=' + CompilerID + LineEnding
         + 'pid=' + IntToStr(ProbePID) + LineEnding
-        + 'clock=' + FPC_PROBE_TIMING_CLOCK + LineEnding
+        + 'clock=' + TimingClockName + LineEnding
         + 'spawn_started_utc=' + DateToISO8601(SpawnStartedUTC) + LineEnding
         + 'spawn_started_ms=' + ProbeTimeField(SpawnStarted) + LineEnding
         + 'spawn_returned_ms=' + ProbeTimeField(SpawnReturned) + LineEnding
