@@ -33,10 +33,10 @@ on the leaf certificate. A DNS entry with the same text cannot match.
 The identity keeps its address family even when an IPv6 address embeds
 IPv4. This rule does not add IPv6 dialing to the HTTP client.
 
-A host made up entirely of decimal digits and dots must use four IPv4
-octets without leading zeroes. FPC can resolve a spelling such as
-`010.0.0.1` to an address. The TLS client rejects ambiguous spellings
-before the handshake so they cannot fall through to DNS verification.
+For IPv4, use four decimal octets without leading zeroes. A resolver may
+interpret shortened, zero-padded or hexadecimal parts as an address.
+The TLS client rejects these spellings before the handshake when every
+part is numeric. A name such as `0x7f.example` still uses DNS verification.
 
 - OpenSSL uses `X509_VERIFY_PARAM_set1_ip` with the parsed bytes, including
   on 1.1. The client checks that setting a DNS server name succeeded.

@@ -88,8 +88,8 @@ end;
 
 { Dotted-quad IPv4 text only. Deliberately strict: shortened forms ("127.1"),
   hexadecimal octets, octets with a leading zero ("010"), and bare integers
-  are not literals. They are left to name resolution, whose binary answer is
-  what gets classified and dialled. }
+  are not canonical literals. HTTP classifies the resolver's binary answer.
+  TLS rejects these spellings before the handshake. }
 function TryParseIPv4(const AValue: string;
   out AOctets: THTTPIPv4Octets): Boolean;
 var

@@ -9779,15 +9779,27 @@ begin
   {$ENDIF}
 end;
 
-{ FPC can resolve a string such as 010.0.0.1 to an address. When our
-  strict IPv4 parser rejects it, do not fall back to DNS verification. }
+{ Resolvers may accept short, zero-padded or hexadecimal IPv4 parts.
+  Require every part to be numeric so a name such as 0x7f.example still
+  uses DNS verification. }
 function IsNumericHostText(const AHost: string): Boolean;
 var
+  Part: string;
   Index: Integer;
 begin
-  for Index := 1 to Length(AHost) do
-    if not (AHost[Index] in ['0'..'9', '.']) then Exit(False);
-  Result := AHost <> '';
+  if (AHost = '') or not (AHost[1] in ['0'..'9', '.']) then Exit(False);
+  for Part in AHost.Split(['.']) do
+  begin
+    if (Length(Part) > 2) and (Part[1] = '0') and (Part[2] in ['x', 'X']) then
+    begin
+      for Index := 3 to Length(Part) do
+        if not (Part[Index] in ['0'..'9', 'A'..'F', 'a'..'f']) then Exit(False);
+    end
+    else
+      for Index := 1 to Length(Part) do
+        if not (Part[Index] in ['0'..'9']) then Exit(False);
+  end;
+  Result := True;
 end;
 
 { Only DNS names go on the wire as server_name (RFC 6066 section 3).

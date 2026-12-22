@@ -2704,6 +2704,8 @@ begin
   CheckInvalidHost('010.0.0.1');
   CheckInvalidHost('127.1');
   CheckInvalidHost('2130706433');
+  CheckInvalidHost('0x7f.0.0.1');
+  CheckInvalidHost('0X7F.1');
   Options := AnchorsOnly(TEST_ROOT_PATH);
   CheckExchange(SERVER_PKCS12_PATH, 'localhost', True, True);
   CheckExchange(IdentityRoot + 'ipv4.p12', '127.0.0.1', False, True);
@@ -2715,6 +2717,7 @@ begin
   { The IP-only leaf also has CN=localhost. Use a distinct DNS name so
     the result is independent of each backend's common-name fallback. }
   CheckExchange(IdentityRoot + 'ipv4.p12', MISMATCHED_HOST, True, False);
+  CheckExchange(IdentityRoot + 'ipv4.p12', '0x7f.example', True, False);
   CheckExchange(IdentityRoot + 'numeric-dns.p12', '127.0.0.1', False, False);
   Options := DefaultTransportSecurityClientOptions;
   CheckExchange(IdentityRoot + 'ipv4.p12', '127.0.0.1', False, False);

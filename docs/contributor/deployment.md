@@ -85,10 +85,9 @@ idleness, so periodic slow bytes do not reset it. The deadline covers
 resolution remains synchronous. If it returns after the deadline, the
 request fails immediately before connecting.
 
-Secure Transport, OpenSSL and SChannel check the certificate against the URL
-host. A DNS name still supplies the TLS server name when the connection is
-pinned to a specific address. An IP literal omits the server name and requires
-a matching IP entry in the certificate. See [TLS peer identity](../adr/0073-tls-peer-identity.md).
+See [TLS peer identity](../adr/0073-tls-peer-identity.md) for how Secure
+Transport, OpenSSL and SChannel verify DNS names, IP addresses and pinned
+connections.
 
 LWPT's archive fetcher deliberately opts into a 256 MiB body budget and a
 300-second deadline because dependency archives are larger and slower than a
