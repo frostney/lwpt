@@ -201,11 +201,11 @@ class Archives(unittest.TestCase):
                     release.identify(stub(name, ()) + SYSTEM)
                 for command in (0xC, 0x80000018, 0x8000001F, 0x20, 0x80000023):
                     for path in (b"@rpath/libssl.3.dylib", b"/usr/local/lib/libcrypto.dylib",
-                                 b"@loader_path/LibSSL-1_1.dylib",
+                                 b"@loader_path/LibSSL-1_1.dylib", b"@rpath/OpenSSL",
                                  b"@rpath/OpenSSL.framework/Versions/A/OpenSSL"):
                         with self.subTest(command=command, path=path):
                             image = stub(name, (dylib(SYSTEM), dylib(path, command)))
-                            with self.assertRaisesRegex(ValueError, "links OpenSSL"):
+                            with self.assertRaisesRegex(ValueError, "prohibited direct dependency"):
                                 release.identify(image)
                 for bad in (struct.pack("<II", 0xC, 8), dylib(b""),
                             struct.pack("<6I", 0xC, 32, 8, 0, 0, 0) + b"corrupt\0",
@@ -216,7 +216,7 @@ class Archives(unittest.TestCase):
     def test_macos_linkage_in_archive(self):
         name = "aarch64-darwin"
         self.binary(name).write_bytes(stub(name, (dylib(b"libcrypto.3.dylib"), dylib(SYSTEM))))
-        with self.assertRaisesRegex(ValueError, "links OpenSSL"):
+        with self.assertRaisesRegex(ValueError, "prohibited direct dependency"):
             self.package()
 
     def test_truncated_headers_and_non_executables(self):

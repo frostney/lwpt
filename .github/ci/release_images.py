@@ -89,8 +89,8 @@ def macho(data):
         for name in imports:
             leaf = name.rsplit(b"/", 1)[-1]
             if (b"openssl.framework" in name.lower().split(b"/")
-                    or re.match(rb"lib(?:ssl|crypto)(?:[.\-_0-9]|$)", leaf, re.I)):
-                raise ValueError(f"macOS executable links OpenSSL directly via {name!r}")
+                    or re.match(rb"(?:libssl|libcrypto|openssl)(?:[^a-z]|$)", leaf, re.I)):
+                raise ValueError(f"macOS executable has a prohibited direct dependency on {name!r}")
         if b"/usr/lib/libSystem.B.dylib" not in imports:
             raise ValueError("macOS executable has no expected libSystem import")
         return {0x01000007: "x86_64-darwin", 0x0100000C: "aarch64-darwin"}.get(cpu)
