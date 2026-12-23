@@ -82,6 +82,7 @@ type
     procedure TestStringLiteralsAreNotDeclarationsOrRenamed;
     procedure TestRealParameterStillGetsItsPrefix;
     procedure TestNestedBraceCommentsInObjFPCAreUnchanged;
+    procedure TestConditionalCommentModes;
     procedure TestNestedCommentsUnderModeswitchAreUnchanged;
     procedure TestDelphiModeBraceCommentsDoNotNest;
     procedure TestModeFromInclude;
@@ -1104,6 +1105,41 @@ begin
     'end.']));
 end;
 
+procedure TFormatCommentsAndStrings.TestConditionalCommentModes;
+var
+  Path, Original, Reason: string;
+
+  procedure CheckAmbiguous(const ADirective, AOpen, AClose: string);
+  begin
+    Original := SourceLines(['program Choice;', '{$mode objfpc}',
+      '{$ifdef NEVER_DEFINED}' + ADirective + '{$endif}',
+      AOpen + ' outer ' + AOpen + ' inner ' + AClose,
+      'procedure Example(Count: Integer); begin WriteLn(Count) ; end;',
+      AClose, 'begin end.']);
+    Path := WriteTempPas('Choice', Original);
+    Expect<Boolean>(CompilesWithFPC(Path)).ToBe(True);
+    Expect<Boolean>(FormatFile(Path, rmCheck, Reason)).ToBe(False);
+    Expect<Boolean>(Contains(Reason, 'Choice.pas(4,1): conditional mode')).ToBe(True);
+    Expect<Boolean>(FormatFile(Path, rmFormat, Reason)).ToBe(False);
+    Expect<Boolean>(Contains(Reason, 'comment nesting ambiguous')).ToBe(True);
+    Expect<string>(ReadFile(Path)).ToBe(Original);
+  end;
+
+begin
+  CheckAmbiguous('{$mode delphi}', '{', '}');
+  CheckAmbiguous('{$modeswitch nestedcomments-}', '(*', '*)');
+  WriteTextFile(FixtureDirectory + '/Inactive.inc', '{$mode delphi}'#10);
+  CheckAmbiguous('{$I Inactive.inc}', '{', '}');
+  { An unconditional setting removes the uncertainty. }
+  Original := SourceLines(['program ResetMode;',
+    '{$ifdef NEVER_DEFINED}{$mode delphi}{$endif}', '{$mode objfpc}',
+    '{ outer { inner } WriteLn(0) ; }', 'begin WriteLn(1) ; end.']);
+  Path := WriteTempPas('ResetMode', Original);
+  Expect<Boolean>(FormatFile(Path, rmFormat, Reason)).ToBe(True);
+  Expect<string>(Reason).ToBe('');
+  Expect<string>(ReadFile(Path)).ToBe(StringReplace(Original, '(1) ;', '(1);', []));
+end;
+
 procedure TFormatCommentsAndStrings.TestNestedCommentsUnderModeswitchAreUnchanged;
 begin
   { Delphi mode with the nestedcomments switch nests both forms. }
@@ -1679,6 +1715,8 @@ begin
     TestRealParameterStillGetsItsPrefix);
   Test('nested brace comments in objfpc mode are unchanged',
     TestNestedBraceCommentsInObjFPCAreUnchanged);
+  Test('conditional modes cannot expose nested comment text as code',
+    TestConditionalCommentModes);
   Test('nested comments under {$modeswitch nestedcomments+} are unchanged',
     TestNestedCommentsUnderModeswitchAreUnchanged);
   Test('delphi-mode brace comments close at the first brace',

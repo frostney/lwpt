@@ -159,8 +159,11 @@ unless the manifest selects it separately.
 
 This is a lexical scan. The formatter reads regular, unlinked project
 files and does not search compiler paths or apply command-line modes.
-Missing includes and links leave the current mode in effect. Directives
-count even in conditional branches the build skips. When a chain of
+Missing includes and links leave the current mode in effect. The formatter
+does not evaluate conditionals. If a conditional mode switch could change
+where a comment ends, it leaves the file untouched and reports the
+ambiguous comment. `format --check` fails in that case. A subsequent
+unconditional switch restores a known mode for later comments. When a chain of
 includes leads back to a file on that chain, the formatter skips the
 repeat if any step in the cycle is conditional. An unconditional cycle
 stops the scan. If a local include cannot be read or scanned, the
@@ -187,7 +190,12 @@ A nested routine that binds the name itself, as a parameter, variable, constant 
 - an implementation omits the parameter list its declaration gives, or declarations and implementations of one name cannot be paired by signature;
 - another header spells the parameter with its prefix already (`aValue` against `AValue`).
 
-The rename is decided per file. A routine declared in one file and implemented in another (through an include file) is only kept in step when both files reach the same decision.
+The formatter keeps the original parameter names when a declaration or
+implementation might be in another file. It reports this decision in both
+`format` and `format --check`. A parameter left alone for this reason does
+not fail the check. This applies even when you select just the include or
+exclude it. A routine with both halves in the same file can still get its
+prefix, as can an ordinary program that only includes mode settings.
 
 Two known limits err on the side of leaving a parameter as it is:
 

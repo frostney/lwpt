@@ -31,7 +31,8 @@ function FormatFile(const AFilePath: string; const AMode: TRunMode): Boolean; ov
   Pascal (including a failed include scan) and was left untouched. }
 function FormatFile(const AFilePath: string; const AMode: TRunMode;
   out ASkipReason: string; const ASortUses: Boolean = False;
-  const AOrigins: TLWPTUnitOrigins = nil; const AProjectRoot: string = ''): Boolean; overload;
+  const AOrigins: TLWPTUnitOrigins = nil; const AProjectRoot: string = '';
+  const AKeptParameters: PBoolean = nil): Boolean; overload;
 
 implementation
 
@@ -115,6 +116,7 @@ type
   private
     FLines: TStringList;
     FProjectRoot: string;
+    FMaySplit, FKeptParameters: Boolean;
     FIncludeBytes: Int64;
     FIncludes: array[0..MaxIncludeDepth] of TIncludeFrame;
     FTokens: TLWPTPascalTokenArray;
@@ -246,7 +248,13 @@ begin
   FProjectRoot := AProjectRoot;
   if FProjectRoot = '' then FProjectRoot := ExtractFileDir(ExpandFileName(APath));
   FTokens := TokenizePascal(Source, ProjectRelativePath(FProjectRoot, ExpandFileName(APath)),
-    True, False, ReadInclude);
+    True, False, ReadInclude, @FMaySplit);
+  { A selected fragment has no link back to the source that includes it.
+    The caller may supply the other half of any unpaired routine. }
+  Position := High(FTokens);
+  while (Position >= 0) and IsDirective(Position) do Dec(Position);
+  FMaySplit := FMaySplit or SameText(ExtractFileExt(APath), '.inc')
+    or not IsText(Position, '.');
   SetLength(FReplacements, Length(FTokens));
   SetLength(FReplaced, Length(FTokens));
   SetLength(FSpacesBefore, Length(FTokens));
@@ -1724,6 +1732,7 @@ var
   Mark, Existing, Key: string;
   Entry: TPair<string, string>;
   Declarations, Bodies, UnpairedDeclarations, UnpairedBodies: TStringList;
+  Pair: TRenamePair;
 
   function Occurrences(const AText: string; const AMark: Char): Integer;
   var
@@ -1789,6 +1798,18 @@ begin
     end;
     CollectUnpaired(Declarations, Bodies, UnpairedDeclarations);
     CollectUnpaired(Bodies, Declarations, UnpairedBodies);
+    { The same rule must hold for each side, even if only one is selected
+      or the other has to skip the rename for a different reason. }
+    if FSource.FMaySplit then
+      for RoutineIndex := 0 to FIndex.Count - 1 do
+      begin
+        Key := FIndex.Routine(RoutineIndex).NameGroup;
+        if (UnpairedDeclarations.IndexOf(Key) < 0) and
+           (UnpairedBodies.IndexOf(Key) < 0) then Continue;
+        Block(Key, AllNames);
+        for Pair in FParameters[RoutineIndex] do
+          if Pair.NewName <> '' then FSource.FKeptParameters := True;
+      end;
     for Entry in Tally do
     begin
       Key := Entry.Key;
@@ -2011,7 +2032,8 @@ end;
    the uses pass changed it. *)
 function FormatFile(const AFilePath: string; const AMode: TRunMode;
   out ASkipReason: string; const ASortUses: Boolean;
-  const AOrigins: TLWPTUnitOrigins; const AProjectRoot: string): Boolean;
+  const AOrigins: TLWPTUnitOrigins; const AProjectRoot: string;
+  const AKeptParameters: PBoolean): Boolean;
 var
   Lines, ResultLines: TStringList;
   Source: TSourceTokens;
@@ -2019,6 +2041,7 @@ var
 begin
   Result := False;
   ASkipReason := '';
+  if Assigned(AKeptParameters) then AKeptParameters^ := False;
   Source := nil;
   Index := nil;
   Lines := TStringList.Create;
@@ -2044,6 +2067,7 @@ begin
       Index := TRoutineIndex.Create(Source);
       FixFuncNames(Source, Index);
       FixParamNames(Source, Index);
+      if Assigned(AKeptParameters) then AKeptParameters^ := Source.FKeptParameters;
       FixStraySpaces(Source);
       Source.ApplyEdits;
     except
