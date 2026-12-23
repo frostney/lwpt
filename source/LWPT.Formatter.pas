@@ -228,7 +228,7 @@ constructor TSourceTokens.Create(const ALines: TStringList;
   const APath, AProjectRoot: string);
 var
   Source: string;
-  Position, FirstToken, LastToken: Integer;
+  Position, FirstToken, LastToken, HeaderDepth: Integer;
 begin
   inherited Create;
   FLines := ALines;
@@ -250,14 +250,19 @@ begin
   if FProjectRoot = '' then FProjectRoot := ExtractFileDir(ExpandFileName(APath));
   FTokens := TokenizePascal(Source, ProjectRelativePath(FProjectRoot, ExpandFileName(APath)),
     True, False, ReadInclude, @FMaySplit);
-  { An included fragment may be a .pas file with the enclosing unit's
-    final end. Require both boundaries before treating it as a module. }
+  { A fragment can supply the enclosing unit's final end. An optional
+    program header may be inactive when the fragment is included. }
   FirstToken := 0;
   LastToken := High(FTokens);
-  while (FirstToken <= LastToken) and IsDirective(FirstToken) do Inc(FirstToken);
+  HeaderDepth := 0;
+  while (FirstToken <= LastToken) and IsDirective(FirstToken) do
+  begin
+    Inc(HeaderDepth, ConditionalDelta(FirstToken));
+    Inc(FirstToken);
+  end;
   while (LastToken >= FirstToken) and IsDirective(LastToken) do Dec(LastToken);
   FMaySplit := FMaySplit or SameText(ExtractFileExt(APath), IncludeExtension)
-    or not IsText(LastToken, '.')
+    or (HeaderDepth <> 0) or not IsText(LastToken, '.')
     or not (IsText(FirstToken, 'unit') or IsText(FirstToken, 'program')
       or IsText(FirstToken, 'library') or IsText(FirstToken, 'package'));
   SetLength(FReplacements, Length(FTokens));
@@ -773,6 +778,9 @@ begin
     Enclosing := FRoutines[RoutineIndex].Parent;
     while (Enclosing <> NoRoutine) and (FRoutines[Enclosing].Body <> rbBody) do
       Enclosing := FRoutines[Enclosing].Parent;
+    { The parser also chains successive interface and class declarations.
+      Only the enclosing body provides a scope for a nested routine. }
+    FRoutines[RoutineIndex].Parent := Enclosing;
     FRoutines[RoutineIndex].NameGroup :=
       FRoutines[RoutineIndex].Key + '@' + IntToStr(Enclosing);
     FRoutines[RoutineIndex].Group := FRoutines[RoutineIndex].NameGroup +
@@ -1826,8 +1834,13 @@ begin
         if (Header.Parent <> NoRoutine) and RoutineIsSafe(Header.Parent) then Continue;
         for Pair in FParameters[RoutineIndex] do
           if (Pair.NewName <> '') and not IsBlocked(Header, Pair.OldName) then
+          begin
+            { The first overload may already have prefixed parameters.
+              Wait for a real rename before blocking the whole group. }
             FSource.FKeptParameters := True;
-        Block(Key, AllNames);
+            Block(Key, AllNames);
+            Break;
+          end;
       end;
   finally
     UnpairedBodies.Free;

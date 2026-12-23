@@ -111,6 +111,7 @@ implementation
 
 const
   AmbiguousCommentMode = 'conditional mode makes comment nesting ambiguous';
+  Utf8ByteOrderMark = #$EF#$BB#$BF;
   PascalKeywords: array[0..111] of string = (
     'absolute', 'abstract', 'and', 'array', 'as', 'asm', 'assembler',
     'automated', 'begin', 'case', 'cdecl', 'class', 'const',
@@ -593,6 +594,13 @@ begin
   Index := 1;
   Line := 1;
   Column := 1;
+  { A byte order mark is neither code in a mode-only include nor a
+    module's first token. Preserve byte offsets for subsequent edits. }
+  if Copy(ASource, 1, Length(Utf8ByteOrderMark)) = Utf8ByteOrderMark then
+  begin
+    Inc(Index, Length(Utf8ByteOrderMark));
+    Inc(Column, Length(Utf8ByteOrderMark));
+  end;
   while Index <= Length(ASource) do
   begin
     if ASource[Index] in [' ', #9, #10, #13, #12] then

@@ -16,7 +16,7 @@ type
   TFormatOrder = class(TTestSuite)
   private
     FRoot, FManifest, FSource: string;
-    procedure Configure(const AValue: string);
+    procedure Configure(const AValue: string; const AExclude: string = '');
     procedure CheckProgram(const AExpected: string);
   protected
     procedure BeforeEach; override;
@@ -38,11 +38,12 @@ type
     procedure CheckFormatted(const AUses, AExpected: string; const AHideCompiler: Boolean = False);
   end;
 
-procedure TFormatOrder.Configure(const AValue: string);
+procedure TFormatOrder.Configure(const AValue: string; const AExclude: string);
 var Settings: string;
 begin
   Settings := '';
   if AValue <> '' then Settings := '[format]'#10'sort-uses = ' + AValue + #10;
+  if AExclude <> '' then Settings := Settings + 'exclude = ["' + AExclude + '"]'#10;
   WriteTextFile(FManifest, '[package]'#10'name = "ordering"'#10
     + 'version = "0.1.0"'#10'units = ["src"]'#10
     + '[build]'#10'app = { source = "src/demo.pas", output = "build/app" }'#10
@@ -107,8 +108,8 @@ end;
 procedure TFormatOrder.TestSplitRoutine;
 const
   UnitText = 'unit Sample;'#10'interface'#10
-    + 'procedure PrintValue(Count: Integer);'#10
-    + 'function Twice(Factor: Integer): Integer;'#10'implementation'#10
+    + 'function Twice(Factor: Integer): Integer;'#10
+    + 'procedure PrintValue(Count: Integer);'#10'implementation'#10
     + 'function Twice(Factor: Integer): Integer;'#10
     + '  function DoubleValue(Value: Integer): Integer;'#10
     + '  begin DoubleValue := 2 * Value; end;'#10
@@ -143,6 +144,7 @@ begin
   BeforeInclude := ReadBinaryFile(IncludePath);
   FormatAndCheck('src/body.inc');
   Expect<string>(ReadBinaryFile(UnitPath)).ToBe(BeforeUnit);
+  Expect<string>(ReadBinaryFile(IncludePath)).ToBe(BeforeInclude);
   FormatAndCheck('src/Sample.pas');
   Expect<string>(ReadBinaryFile(IncludePath)).ToBe(BeforeInclude);
   Expect<Boolean>(Pos('PrintValue(Count:', ReadBinaryFile(UnitPath)) > 0).ToBe(True);
@@ -153,7 +155,7 @@ begin
   CheckProgram('42');
   FormatAndCheck('src');
   BeforeInclude := ReadBinaryFile(IncludePath);
-  Configure('false'#10'exclude = ["src/body.inc"]');
+  Configure('false', 'src/body.inc');
   R := RunLwpt(['format'], FRoot);
   if R.ExitCode <> 0 then Fail(R.Stdout + R.Stderr);
   Expect<string>(ReadBinaryFile(IncludePath)).ToBe(BeforeInclude);
@@ -168,6 +170,33 @@ begin
   CheckProgram('42');
   FormatAndCheck('src/SampleImpl.pas');
   FormatAndCheck('src/Sample.pas');
+
+  { The same file can be a program when compiled with its own define. }
+  WriteTextFile(FRoot + '/src/SampleImpl.pas',
+    '{$IFDEF STANDALONE}program Standalone;{$ENDIF}'#10 + Header
+    + 'begin WriteLn(Count * 2); end;'#10
+    + '{$IFDEF STANDALONE}begin PrintValue(21);{$ENDIF}'#10'end.'#10);
+  CheckProgram('42');
+  FormatAndCheck('src/SampleImpl.pas');
+
+  { A preceding method is not an enclosing routine. Only the second
+    overload has a parameter that the formatter could prefix. }
+  WriteTextFile(FSource, 'program demo; uses Sample; begin TPrinter.Show(''42''); end.');
+  WriteTextFile(UnitPath, 'unit Sample;'#10'{$mode objfpc}'#10'interface'#10
+    + 'type TPrinter = class'#10
+    + '  class procedure Show(AValue: Integer); overload;'#10
+    + '  class procedure Show(Value: string); overload;'#10
+    + 'end;'#10'implementation'#10'{$I body.inc}'#10'end.'#10);
+  WriteTextFile(IncludePath,
+    'class procedure TPrinter.Show(AValue: Integer); begin WriteLn(AValue); end;'#10
+    + 'class procedure TPrinter.Show(Value: string); begin WriteLn(Value); end;'#10);
+  CheckProgram('42');
+  BeforeUnit := ReadBinaryFile(UnitPath);
+  BeforeInclude := ReadBinaryFile(IncludePath);
+  FormatAndCheck('src/Sample.pas');
+  Expect<string>(ReadBinaryFile(UnitPath)).ToBe(BeforeUnit);
+  FormatAndCheck('src/body.inc');
+  Expect<string>(ReadBinaryFile(IncludePath)).ToBe(BeforeInclude);
 
   { An external declaration is already exempt from renaming. }
   WriteTextFile(IncludePath, Header + 'external;'#10);

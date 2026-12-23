@@ -1134,10 +1134,7 @@ begin
   Original := SourceLines(['program ResetMode;',
     '{$ifdef NEVER_DEFINED}{$mode delphi}{$endif}', '{$mode objfpc}',
     '{ outer { inner } WriteLn(0) ; }', 'begin WriteLn(1) ; end.']);
-  Path := WriteTempPas('ResetMode', Original);
-  Expect<Boolean>(FormatFile(Path, rmFormat, Reason)).ToBe(True);
-  Expect<string>(Reason).ToBe('');
-  Expect<string>(ReadFile(Path)).ToBe(StringReplace(Original, '(1) ;', '(1);', []));
+  ExpectFormats('ResetMode', Original, StringReplace(Original, '(1) ;', '(1);', []));
 end;
 
 procedure TFormatCommentsAndStrings.TestNestedCommentsUnderModeswitchAreUnchanged;
@@ -1200,7 +1197,15 @@ end;
 procedure TFormatCommentsAndStrings.TestModeFromInclude;
 var
   Path, Content, SkipReason: string;
+  Kept: Boolean;
 begin
+  WriteTextFile(FixtureDirectory + '/mode.inc', #$EF#$BB#$BF'{$mode objfpc}'#10);
+  Content := SourceLines(['program ModeOnly;', '{$I mode.inc}',
+    'procedure Show(Count: Integer); begin WriteLn(Count); end;', 'begin Show(42); end.']);
+  Path := WriteTempPas('ModeOnly', Content);
+  Expect<Boolean>(FormatFile(Path, rmCheck, SkipReason, False, nil, '', @Kept)).ToBe(True);
+  Expect<Boolean>(Kept).ToBe(False);
+  ExpectFormats('ModeOnly', Content, StringReplace(Content, 'Count', 'ACount', [rfReplaceAll]));
   Content := SourceLines(['program IncludedMode;',
     '{$I CHOICE.INC}', '{ A literal { in documentation. }',
     'begin', '  WriteLn(1);', 'end.']);

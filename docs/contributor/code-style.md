@@ -162,9 +162,13 @@ files and does not search compiler paths or apply command-line modes.
 Missing includes and links leave the current mode in effect. The formatter
 does not evaluate conditionals. If a conditional mode switch could change
 where a comment ends, the formatter leaves the file untouched and reports the
-ambiguous comment. `format --check` fails in that case. A subsequent
-unconditional switch restores a known mode for later comments. When a chain of
-includes leads back to a file on that chain, the formatter skips the
+ambiguous comment. `format --check` fails in that case. Even a guard such as
+`{$ifdef FPC}{$mode delphi}{$endif}` leaves the nesting mode uncertain.
+A literal opening brace in a comment and a closing brace later in the
+file can then produce two possible readings. An unconditional mode
+directive restores a known mode for later comments.
+
+When an include leads back to a file on the current chain, the formatter skips the
 repeat if any step in the cycle is conditional. An unconditional cycle
 stops the scan. If a local include cannot be read or scanned, the
 formatter leaves the source untouched and `--check` exits non-zero.
@@ -196,13 +200,19 @@ implementation might be in another file. It reports this decision in both
 not fail the check. This applies even when you format only the include
 file or leave it out with `[format].exclude`.
 
-A fragment can end with `end.` and have a `.pas` extension. Without a
-module header, the formatter cannot tell it apart from a program that
-omits its header. It keeps unpaired parameter names in either case.
-A code include can also hide a declaration for a local helper. A routine
-with both halves in the same file can still get its prefix, as can a
-nested routine whose parent contains no includes and an ordinary program
-that includes only mode settings.
+A fragment can end with `end.` and have a `.pas` extension. When a module
+header is missing or conditional, the formatter keeps unpaired parameter
+names because the file might be included in another module.
+A code include can also hide a declaration for a local helper. The
+formatter assumes that an include it cannot follow may contain code.
+This includes missing files, links, files outside the project and
+conditional cycles.
+
+The formatter can still prefix parameters in these cases.
+
+- The declaration and implementation match in the same file.
+- A nested routine's parent has no include.
+- A program has a header and includes only mode settings.
 
 Two known limits err on the side of leaving a parameter as it is:
 
