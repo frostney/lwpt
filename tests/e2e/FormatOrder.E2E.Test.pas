@@ -200,10 +200,11 @@ begin
 
   { An external declaration is already exempt from renaming. }
   WriteTextFile(IncludePath, Header + 'external;'#10);
+  BeforeInclude := ReadBinaryFile(IncludePath);
   R := RunLwpt(['format', 'src/body.inc'], FRoot);
   if R.ExitCode <> 0 then Fail(R.Stdout + R.Stderr);
   Expect<Boolean>(Pos('kept parameter names', R.Stdout) > 0).ToBe(False);
-  Expect<string>(ReadBinaryFile(IncludePath)).ToBe(Header + 'external;'#10);
+  Expect<string>(ReadBinaryFile(IncludePath)).ToBe(BeforeInclude);
 end;
 
 procedure TFormatOrder.TestInvalidPolicy;
