@@ -162,7 +162,8 @@ The `Darwin` client branch of `TransportSecurity.pas` calls into Apple's SecureT
 Before upload, both CI and release builds run a detection test and inspect
 the staged Intel and Apple silicon executables. The [Mach-O reader](../../.github/ci/release_images.py)
 requires the system `libSystem.B.dylib` dependency and rejects direct loads
-of `libssl` or `libcrypto`, including versioned names and weak imports.
+of `libssl`, `libcrypto` and `OpenSSL.framework`, including versioned names
+and weak imports.
 The archive check repeats this on the bytes inside the package. The check
 covers dynamic library load commands. It cannot detect static linkage,
 transitive dependencies or libraries opened at runtime.

@@ -201,7 +201,8 @@ class Archives(unittest.TestCase):
                     release.identify(stub(name, ()) + SYSTEM)
                 for command in (0xC, 0x80000018, 0x8000001F, 0x20, 0x80000023):
                     for path in (b"@rpath/libssl.3.dylib", b"/usr/local/lib/libcrypto.dylib",
-                                 b"@loader_path/LibSSL-1_1.dylib"):
+                                 b"@loader_path/LibSSL-1_1.dylib",
+                                 b"@rpath/OpenSSL.framework/Versions/A/OpenSSL"):
                         with self.subTest(command=command, path=path):
                             image = stub(name, (dylib(SYSTEM), dylib(path, command)))
                             with self.assertRaisesRegex(ValueError, "links OpenSSL"):

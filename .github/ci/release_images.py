@@ -88,7 +88,8 @@ def macho(data):
     if position == stop and entry >= stop and any(entry in region for region in code):
         for name in imports:
             leaf = name.rsplit(b"/", 1)[-1]
-            if re.match(rb"lib(?:ssl|crypto)(?:[.\-_0-9]|$)", leaf, re.I):
+            if (b"openssl.framework" in name.lower().split(b"/")
+                    or re.match(rb"lib(?:ssl|crypto)(?:[.\-_0-9]|$)", leaf, re.I)):
                 raise ValueError(f"macOS executable links OpenSSL directly via {name!r}")
         if b"/usr/lib/libSystem.B.dylib" not in imports:
             raise ValueError("macOS executable has no expected libSystem import")
