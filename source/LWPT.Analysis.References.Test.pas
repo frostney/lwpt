@@ -127,6 +127,28 @@ begin
   Expect<Boolean>(Refs.ChangesSearchPath).ToBe(True);
   Refs := SourceReferences('{$LINKLIB c}', 'p.pas', nil, False);
   Expect<Boolean>(Refs.ChangesSearchPath).ToBe(False);
+  Expect<Boolean>(Refs.UnverifiedLink).ToBe(True);
+  Refs := SourceReferences('{$L+}{$L-}{$R+}{$R-}', 'p.pas', nil, False);
+  Expect<string>(Refs.Uncertain).ToBe('');
+  Expect<Integer>(Length(Refs.LinkedObjects) + Length(Refs.LinkedResources)).ToBe(0);
+  Refs := SourceReferences('{$R ../a.res}(*$RESOURCE ''a b.res''*)'
+    + '{$L ../code/value.o}{$LINK bare}', 'p.pas', nil, False);
+  Expect<Boolean>(Refs.UnverifiedLink).ToBe(False);
+  Expect<Integer>(Length(Refs.LinkedResources)).ToBe(2);
+  Expect<string>(Refs.LinkedResources[0]).ToBe('../a.res');
+  Expect<string>(Refs.LinkedResources[1]).ToBe('a b.res');
+  Expect<Integer>(Length(Refs.LinkedObjects)).ToBe(2);
+  Expect<string>(Refs.LinkedObjects[0]).ToBe('../code/value.o');
+  Expect<string>(Refs.LinkedObjects[1]).ToBe('bare.o');
+  Refs := SourceReferences('{$R *.res}', 'p.pas', nil, False);
+  Expect<Boolean>(Refs.UnverifiedLink).ToBe(False);
+  Expect<string>(Refs.LinkedResources[0]).ToBe('*.res');
+  Refs := SourceReferences('{$R assets/*.res}', 'p.pas', nil, False);
+  Expect<Boolean>(Refs.UnverifiedLink).ToBe(True);
+  Refs := SourceReferences('{$R images.rc}', 'p.pas', nil, False);
+  Expect<Boolean>(Refs.UnverifiedLink).ToBe(True);
+  Refs := SourceReferences('{$OBJECTPATH ../code}', 'p.pas', nil, False);
+  Expect<Boolean>(Refs.ChangesSearchPath).ToBe(True);
 end;
 
 procedure TLWPTReferenceTests.GuardedFiles;

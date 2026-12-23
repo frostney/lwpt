@@ -60,6 +60,7 @@ function  CreatePascalCompilerProcess(const ASrcFile: string;
 procedure AddDeclaredOutputs(const AMan: TManifest;
   const ASelection: TLWPTCompilerSelection; const AProfile, ADefaultOS: string;
   var APaths: TStringArray);
+procedure AppendHookOutputs(const AHooks: THookArray; var APaths: TStringArray);
 procedure AppendCompilerEnvironmentSearchPaths(
   var AUnitPaths, AIncludePaths: TStringArray);
 { True when AHook must run: it declares no staleness gate (inputs plus
@@ -132,6 +133,18 @@ begin
   Result := AProcess.ExitCode;
   if (Result = 0) and (AProcess.ExitStatus <> 0) then
     Result := AProcess.ExitStatus;
+end;
+
+procedure AppendHookOutputs(const AHooks: THookArray; var APaths: TStringArray);
+var
+  Hook: THook;
+begin
+  for Hook in AHooks do
+    if Hook.Output <> '' then
+    begin
+      SetLength(APaths, Length(APaths) + 1);
+      APaths[High(APaths)] := Hook.Output;
+    end;
 end;
 
 procedure AddDeclaredOutputs(const AMan: TManifest;

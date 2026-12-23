@@ -520,6 +520,8 @@ or unselected compiler to guess a suffix. When the suffix remains unknown,
 both possible names remain inputs. A named input still counts when it is
 also an output.
 
+### What changes the cache key
+
 Without `--clean` or `--no-cache`, LWPT first captures a versioned neutral
 cache fingerprint. It covers source and resource content, resolved lockfile and
 module state, workspace inputs, the compiler driver identity, executable,
@@ -570,9 +572,27 @@ file timestamp discards that unit. An interface change can recompile
 callers. Changes to includes, dependencies, search paths, flags or the
 compiler can require a fresh set.
 
-A source file or include can add search directories with
-`{$UNITPATH ...}` or `{$INCLUDEPATH ...}`. If the source trace finds
-either directive, LWPT compiles that program without reusing or storing
+The fingerprint includes the declared outputs of prebuild or pretest hooks
+after the hooks run. It also covers literal compiled resources (`{$R ...}`
+or `{$RESOURCE ...}`) and object files (`{$L ...}` or `{$LINK ...}`) named
+in Pascal sources and includes, even outside the search directories.
+For example, editing `../build/page/page.res` beside a source directory
+invalidates an executable that embeds it. For `{$R *.res}` the name comes
+from the module that includes the directive. A missing resource in an
+inactive branch does not prevent a hit. If the file appears, the
+fingerprint changes. LWPT can reuse an unchanged executable. A fresh
+compile starts with empty private units because
+a compiled unit may require a separate resource or object file.
+
+LWPT skips reuse for an object it cannot locate, a resource script, an
+unsupported wildcard, a library resolved by `{$LINKLIB ...}` or a framework
+specified by path. A framework named by its SDK name alone belongs to
+the platform toolchain and allows reuse.
+
+A source file or include can also add search directories with `{$UNITPATH ...}`,
+`{$INCLUDEPATH ...}`, `{$OBJECTPATH ...}`, `{$LIBRARYPATH ...}` or
+`{$LINKLIBPATH ...}`. If the source
+trace finds one of these, LWPT compiles that program without reusing or storing
 units or executables. An extra directory can change which source wins
 or introduce a file outside the recorded inputs. Other programs can
 still use the cache.
@@ -792,7 +812,8 @@ embedded in a separate publication fingerprint. That fingerprint also covers
 the selected compiler command, configured prefix arguments, live version, and
 the build the compiler reports,
 the profile's command file and declared `inputs`, the previous public-output content, the implicit source directory, declared
-unit/include/resource inputs, the search directories and response files that
+unit/include/resource inputs, linked objects and resources, declared
+prebuild outputs, the search directories and response files that
 the compile's arguments name (as the cache fingerprint above reads them),
 manifest, cfg, lockfile, and installed module contents. After compilation it
 reacquires machine-wide worker capacity and retains it through per-entry

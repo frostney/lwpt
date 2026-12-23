@@ -108,6 +108,7 @@ type
     ConfigurationPath: string;
     ModulesPath: string;
     CompilerImplicitInputs: TStringArray;
+    PreTestOutputs: TStringArray;
     WorkspacePaths: TStringArray;
     ExcludedPaths: TStringArray;
   end;
@@ -1436,6 +1437,7 @@ begin
   PublicationRequest.ManifestContentHash :=
     FCacheContext.ManifestContentHash;
   PublicationRequest.PublicOutput := 'test-programs/' + RelativeSource;
+  PublicationRequest.PrerequisiteOutputs := FCacheContext.PreTestOutputs;
   PublicationRequest.CompilerImplicitInputs :=
     Copy(FCacheContext.CompilerImplicitInputs, 0,
       Length(FCacheContext.CompilerImplicitInputs));
@@ -2635,6 +2637,7 @@ begin
       CacheContext.ManifestContentHash := ManifestContentHash;
       CacheContext.ConfigurationPath := ResolveCfgFile(Man);
       CacheContext.ModulesPath := ModulesRoot;
+      AppendHookOutputs(Man.PreTest, CacheContext.PreTestOutputs);
       if Length(Man.BuildEntries) > 0 then
         AddDeclaredOutputs(Man, CompilerSelection, '',
           CompilerDriver.DefaultArtifactOS(TestTarget), CacheContext.ExcludedPaths);

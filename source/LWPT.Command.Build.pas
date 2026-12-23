@@ -910,6 +910,8 @@ begin
   for i := 0 to High(AMan.Workspaces) do
     Request.WorkspacePaths[i] := AMan.Workspaces[i].Path;
   AddPrerequisiteOutputs(AMan, T, APlan.Outputs, Request.PrerequisiteOutputs);
+  AppendHookOutputs(AMan.PreBuild, Request.PrerequisiteOutputs);
+  AppendHookOutputs(T.PreBuild, Request.PrerequisiteOutputs);
   AddHookPublicationInputs(T.PostBuild, Request);
   AddHookPublicationInputs(AMan.PostBuild, Request);
   ACompiled.PostBuild := RetargetPostBuildHooks(T.PostBuild,

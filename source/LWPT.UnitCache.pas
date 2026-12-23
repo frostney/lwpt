@@ -622,7 +622,7 @@ begin
       if (Pos(#1, Name) > 0) or (Pos(#10, Name) > 0) or (Pos(#13, Name) > 0) then Exit;
       FPaths.AddObject(Name, TObject(PtrInt(I)));
     end;
-    if AInputs.ExplicitPaths then raise ELWPTError.Create('explicit unit or include path');
+    if AInputs.ExplicitPaths then raise ELWPTError.Create('explicit unit or include path, or linked file');
     Required := RequiredSources;
     if APool <> nil then
     begin

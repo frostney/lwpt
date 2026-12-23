@@ -14,6 +14,7 @@ uses
   TestingPascalLibrary,
   Tests.CompilerWrapper,
   Tests.LwptSubprocess,
+  Tests.ProcessSupport,
   Tests.Scratch,
 
   LWPT.BuildSession,
@@ -75,6 +76,8 @@ type
     procedure TestConcurrentUnitSets;
     procedure TestPassingRerunRemovesSupersededExecutable;
     procedure TestFlagUnitDirectoryInvalidatesFingerprint;
+    procedure TestLinkedResource;
+    procedure TestLinkedObject;
     procedure TestProfileIncludeDirectoryInvalidatesFingerprint;
     procedure TestConfigurationIncludeDirectoryInvalidatesFingerprint;
     procedure TestEnvironmentMacroDirectoryInvalidatesFingerprint;
@@ -1090,6 +1093,120 @@ begin
     ProjectRoot + '/' + WRAPPER_LAYOUT_FILE, 'TWO'#10, []);
 end;
 
+procedure TTestCache.TestLinkedResource;
+const
+  Hook = 'stamp = { command = "fpcres", args = ["assets/stamp.rc", "-of", "res",'
+    + ' "-o", "build/page/stamp.res"], inputs = ["assets/stamp.rc", "assets/stamp.txt"],'
+    + ' output = "build/page/stamp.res" }'#10;
+var
+  ProjectRoot, Output: string;
+  Environment: TStringArray;
+  Build, TestRun: TLwptResult;
+
+  procedure Generate(const AValue: string);
+  begin
+    WriteTextFile(ProjectRoot + '/assets/data.txt', AValue);
+    if RunChildCommand(ProjectRoot, ExpectedExe('fpcres'),
+      ['assets/page.rc', '-of', 'res', '-o', 'build/page/page.res'], Output) <> 0 then
+      Fail(Output);
+  end;
+
+  procedure Check(const AValue: string; const AHit: Boolean; const AExitCode: Integer);
+  begin
+    Build := RunLwpt(['build', '--verbose'], ProjectRoot, Environment);
+    RequireSuccess('resource build', Build);
+    Expect<Boolean>(Pos('cache hit:', Build.Stdout) > 0).ToBe(AHit);
+    Expect<Integer>(RunChildCommand(ProjectRoot, ExpectedExe(ProjectRoot + '/build/probe'),
+      [], Output)).ToBe(AExitCode);
+    Expect<string>(Trim(Output)).ToBe(AValue);
+    TestRun := RunLwpt(['test', '--verbose'], ProjectRoot, Environment);
+    Expect<Integer>(TestRun.ExitCode).ToBe(Ord(AExitCode <> 0));
+    Expect<Boolean>(Pos('cache hit:', TestRun.Stdout) > 0).ToBe(AHit);
+    Expect<Boolean>(Pos(AValue, TestRun.Stdout) > 0).ToBe(True);
+  end;
+
+begin
+  ProjectRoot := FScratch + '/resource';
+  Environment := CacheEnvironment(FScratch + '/resource-cache', FScratch + '/resource-marker');
+  RecursiveDelete(ProjectRoot);
+  RecursiveDelete(FScratch + '/resource-cache');
+  WriteTextFile(ProjectRoot + '/' + MANIFEST_FILE, '[package]'#10'name = "resource"'#10
+    + 'version = "0.0.0"'#10'units = ["source"]'#10'[build]'#10
+    + 'probe = { source = "source/Probe.Test.pas", output = "build/probe" }'#10
+    + '[prebuild]'#10 + Hook + '[pretest]'#10 + Hook);
+  WriteTextFile(ProjectRoot + '/source/Probe.Test.pas', 'program Probe;'#10
+    + '{$mode delphi}{$H+}{$L+}{$L-}{$I page.inc}'#10'uses Classes, SysUtils;'#10
+    + 'var Stream: TResourceStream; Text: AnsiString;'#10'begin'#10
+    + '  Stream := TResourceStream.Create(HInstance, ''PAGE'', PChar(10));'#10
+    + '  SetLength(Text, Stream.Size); Stream.ReadBuffer(Text[1], Stream.Size); Stream.Free;'#10
+    + '  WriteLn(Trim(Text)); if Trim(Text) = ''BBB'' then Halt(7)'#10'end.'#10);
+  WriteTextFile(ProjectRoot + '/source/page.inc', '{$R ../build/page/page.res}'#10);
+  WriteTextFile(ProjectRoot + '/assets/page.rc', 'PAGE RCDATA "data.txt"'#10);
+  WriteTextFile(ProjectRoot + '/assets/stamp.rc', 'STAMP RCDATA "stamp.txt"'#10);
+  WriteTextFile(ProjectRoot + '/assets/stamp.txt', 'one');
+  ForceDirectories(ProjectRoot + '/build/page');
+  Generate('AAA');
+  Check('AAA', False, 0);
+  Check('AAA', True, 0);
+  { No directive mentions the stamp. Only the declared hook outputs can
+    invalidate these results. The embedded resource remains unchanged. }
+  WriteTextFile(ProjectRoot + '/assets/stamp.txt', 'two');
+  Check('AAA', False, 0);
+  Check('AAA', True, 0);
+  Generate('BBB');
+  Check('BBB', False, 7);
+  Check('BBB', True, 7);
+end;
+
+procedure TTestCache.TestLinkedObject;
+var
+  ProjectRoot, Output: string;
+  Environment: TStringArray;
+  Build, TestRun: TLwptResult;
+
+  procedure CompileValue(const AValue: Integer);
+  begin
+    WriteTextFile(ProjectRoot + '/build/code/value.pas', 'unit value; interface implementation '
+      + 'function ReadValue: LongInt; cdecl; public; '
+      + 'begin ReadValue := ' + IntToStr(AValue) + ' end; end.');
+    if RunChildCommand(ProjectRoot, TestCompilerExecutable,
+      ['-B', '-FUbuild/code', 'build/code/value.pas'], Output) <> 0 then Fail(Output);
+  end;
+
+  procedure Check(const AValue: Integer; const AHit: Boolean);
+  begin
+    Build := RunLwpt(['build', '--verbose'], ProjectRoot, Environment);
+    RequireSuccess('linked object build', Build);
+    Expect<Boolean>(Pos('cache hit:', Build.Stdout) > 0).ToBe(AHit);
+    Expect<Integer>(RunChildCommand(ProjectRoot, ExpectedExe(ProjectRoot + '/build/probe'),
+      [], Output)).ToBe(0);
+    Expect<string>(Trim(Output)).ToBe('VALUE=' + IntToStr(AValue));
+    TestRun := RunLwpt(['test', '--verbose'], ProjectRoot, Environment);
+    RequireSuccess('linked object', TestRun);
+    Expect<Boolean>(Pos('cache hit:', TestRun.Stdout) > 0).ToBe(AHit);
+    Expect<Boolean>(Pos('VALUE=' + IntToStr(AValue), TestRun.Stdout) > 0).ToBe(True);
+  end;
+
+begin
+  ProjectRoot := FScratch + '/object';
+  Environment := CacheEnvironment(FScratch + '/object-cache', FScratch + '/object-marker');
+  RecursiveDelete(ProjectRoot);
+  RecursiveDelete(FScratch + '/object-cache');
+  WriteTextFile(ProjectRoot + '/' + MANIFEST_FILE, '[package]'#10'name = "object"'#10
+    + 'version = "0.0.0"'#10'units = ["source"]'#10'[build]'#10
+    + 'probe = { source = "source/Probe.Test.pas", output = "build/probe" }'#10);
+  WriteTextFile(ProjectRoot + '/source/Probe.Test.pas', 'program Probe;'#10
+    + '{$L ../build/code/value.o}'#10
+    + 'function ReadValue: LongInt; cdecl; external;'#10
+    + 'begin WriteLn(''VALUE='', ReadValue) end.');
+  CompileValue(11);
+  Check(11, False);
+  Check(11, True);
+  CompileValue(22);
+  Check(22, False);
+  Check(22, True);
+end;
+
 procedure TTestCache.TestFlagUnitDirectoryInvalidatesFingerprint;
 var
   ProjectRoot: string;
@@ -1375,6 +1492,10 @@ begin
     TestPassingRerunRemovesSupersededExecutable);
   Test('a unit directory named by a test flag invalidates the fingerprint',
     TestFlagUnitDirectoryInvalidatesFingerprint);
+  Test('an external resource changes both the published binary and the test result',
+    TestLinkedResource);
+  Test('a separately compiled object invalidates a test outside its search roots',
+    TestLinkedObject);
   Test('an include directory named by the compiler profile invalidates the '
     + 'fingerprint', TestProfileIncludeDirectoryInvalidatesFingerprint);
   Test('an include directory named only by the cfg file invalidates the '

@@ -47,8 +47,8 @@ type
     UnitLookupsForTesting: Integer;
     {$ENDIF}
     Inputs: TLWPTDependencyInputs;
-    Files, Uncertainties: TStringArray;
-    TraceFailed, Aliases, ChangesSearchPath: Boolean;
+    Files, Uncertainties, LinkedObjects, LinkedResources: TStringArray;
+    TraceFailed, Aliases, ChangesSearchPath, UnverifiedLink: Boolean;
     Edges: array of TLWPTDependencyEdge;
   end;
   TLWPTDependencyGraphs = array of TLWPTDependencyGraph;
@@ -535,6 +535,7 @@ procedure TLWPTDependencyTrace.Visit(const AVisit: TLWPTDependencyVisit);
 var
   Refs: TLWPTSourceReferences;
   Ref: TLWPTReference;
+  Name: string;
 begin
   try
     Refs := FIndex.References(AVisit.Path, AVisit.Fragment, AVisit.IsInclude);
@@ -547,6 +548,9 @@ begin
     end;
   end;
   if Refs.ChangesSearchPath then FGraph.ChangesSearchPath := True;
+  if Refs.UnverifiedLink then FGraph.UnverifiedLink := True;
+  for Name in Refs.LinkedObjects do AppendUnique(FGraph.LinkedObjects, Name);
+  for Name in Refs.LinkedResources do AppendUnique(FGraph.LinkedResources, Name);
   if Refs.Uncertain <> '' then
     Warn(DependencyPath(AVisit.Path) + ': ' + Refs.Uncertain);
   for Ref in Refs.Items do Follow(AVisit.Path, Ref);
