@@ -197,12 +197,15 @@ class Archives(unittest.TestCase):
                 # An unused string is not a dependency. A parser finding no
                 # imports must still fail even with libSystem in the payload.
                 self.assertEqual(release.identify(stub(name) + b"libssl.dylib"), name)
+                unrelated = stub(name, (dylib(SYSTEM), dylib(b"@rpath/libsslx.dylib")))
+                self.assertEqual(release.identify(unrelated), name)
                 with self.assertRaisesRegex(ValueError, "libSystem"):
                     release.identify(stub(name, ()) + SYSTEM)
                 for command in (0xC, 0x80000018, 0x8000001F, 0x20, 0x80000023):
                     for path in (b"@rpath/libssl.3.dylib", b"/usr/local/lib/libcrypto.dylib",
                                  b"@loader_path/LibSSL-1_1.dylib", b"@rpath/OpenSSL",
-                                 b"@rpath/OpenSSL.framework/Versions/A/OpenSSL"):
+                                 b"@rpath/OpenSSL.framework/Versions/A/OpenSSL",
+                                 b"@rpath/OpenSSL.framework/Versions/A/Crypto"):
                         with self.subTest(command=command, path=path):
                             image = stub(name, (dylib(SYSTEM), dylib(path, command)))
                             with self.assertRaisesRegex(ValueError, "prohibited direct dependency"):
