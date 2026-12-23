@@ -128,7 +128,7 @@ Any one signal is enough to *consider* graduation; none alone *forces* it. Each 
 1. Edit the file at its LWPT-canonical path under `packages/<name>/source/` (or `source/` for `Platform.pas` / `Shared.inc`).
 2. **Do not add patch markers.** No `{ [gpm patch] }` / `{ [LWPT patch] }` syntax. The commit message + the inline Pascal comment (explaining *why* the code looks the way it does, when non-obvious) is the record.
 3. **Bump the package's version** in `packages/<name>/lwpt.toml`'s `[package].version` per semver 2.0.0 if the change is consumer-visible.
-4. **Update tests in the same commit** if a public-surface change. The package's `*.Test.pas` files are the package's own contract; the root pre-merge gate (`lwpt format --check` + `lwpt build` + `lwpt agents --check` + `lwpt test`) catches regressions.
+4. **Update tests in the same commit** if a public-surface change. The package's `*.Test.pas` files are the package's own contract; the root pre-merge gate (`lwpt format --check` + `lwpt build` + `lwpt test`) catches regressions.
 5. **Update the divergence table above** if the change widens or narrows the LWPT-canonical-vs-GocciaScript-copy delta, after checking the current GocciaScript source. (When GocciaScript adopts Path A and deletes its local copy, the table row gets removed.)
 
 ## When a package graduates (in-monorepo → standalone repo)

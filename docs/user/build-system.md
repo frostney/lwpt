@@ -323,7 +323,7 @@ retained entry log, so diagnosing a failed routine build does not require a
 second verbose run. Cache wait progress remains visible in routine output but
 omits fingerprints, process identities, and producer descriptions unless
 verbose. `--silent` retains the shared one-result-line contract described by
-the command reference.
+`lwpt build --help`.
 
 ## Build and run
 
@@ -1298,14 +1298,13 @@ LWPT's own root manifest previously carried a paired `[prebuild]` + `[pretest]` 
 
 ## Pre-commit hook (Lefthook)
 
-The pre-commit gate at the repo root in `lefthook.yml` runs two commands:
+The pre-commit gate at the repo root in `lefthook.yml` runs one command:
 
 | Command | Glob | Fires on |
 | --- | --- | --- |
 | `format` | `*.{pas,inc,dpr,toml}` | Any staged Pascal source or manifest |
-| `agents` | `*.{pas,toml,md}` | Anything that can affect the generated `AGENTS.md` command reference |
 
-Both commands use `stage_fixed: true`, so formatter rewrites and generated command-reference refreshes are staged back into the same commit. A missing bootstrap binary or malformed agents marker remains an actionable failure.
+It uses `stage_fixed: true`, so formatter rewrites are staged back into the same commit. A missing bootstrap binary remains an actionable failure.
 
 Install once per fresh clone:
 
@@ -1313,7 +1312,7 @@ Install once per fresh clone:
 lefthook install
 ```
 
-The heavyweight gates — `lwpt format --check` + `lwpt build` + `lwpt agents --check` + `lwpt test` — run on the PR workflow in CI (`.github/workflows/ci.yml`) rather than every local commit. This keeps local commits fast and the pre-merge gate strict.
+The heavyweight gates — `lwpt format --check` + `lwpt build` + `lwpt test` — run on the PR workflow in CI (`.github/workflows/ci.yml`) rather than every local commit. This keeps local commits fast and the pre-merge gate strict.
 
 Do **not** bypass with `git commit --no-verify` unless a maintainer explicitly authorises it on the PR.
 

@@ -69,7 +69,7 @@ Building, testing, and releasing LWPT itself. Landing page: [`contributor/`](./c
 | [0024](./adr/0024-openssl-server-tls-accept.md) | Server-side TLS accept via nonblocking memory-BIO OpenSSL 3 with PKCS#12 identities on Unix-not-Darwin (originally also Windows, superseded there by [0033](./adr/0033-schannel-server-tls-accept-on-windows.md)); on macOS the HTTPClient server context uses Secure Transport, and only the registry's HTTPS listener uses Network.framework, on Darwin kernel 25 and newer ([0043](./adr/0043-self-hosted-registry-origin.md)) |
 | [0025](./adr/0025-cascading-process-tree-cancellation.md) | Cascading process-tree cancellation via Unix signal-forwarding and Windows nested Job Objects. On macOS, [0071](./adr/0071-darwin-process-group-exit.md) requires checking group exit after `EPERM`. |
 | [0026](./adr/0026-release-version-stamp-from-tag.md) | Release binaries stamp the version from the git tag; dev builds stamp from the manifest |
-| [0027](./adr/0027-agents-subcommand.md) | `lwpt agents` writes/verifies the marker-fenced AGENTS.md command reference; subcommand surface 9 → 10 |
+| [0027](./adr/0027-agents-subcommand.md) | `lwpt agents` writes/verifies a marker-fenced AGENTS.md block; subcommand surface 9 → 10. [0075](./adr/0075-agents-block-points-at-help.md) replaces the block's contents. |
 | [0028](./adr/0028-default-toolkit-state-format-exclusion.md) | Formatter excludes root `.lwpt/**` by default while explicit includes opt matching files back in |
 | [0029](./adr/0029-fpc-compiler-driver.md) | Neutral compiler-driver seam with on-demand FPC target probes, unified argument translation, failure classification, and normalized diagnostics |
 | [0030](./adr/0030-root-compiler-profiles.md) | Root-owned named compiler commands, out-of-process host registration, deterministic selection precedence, and the short-lived external-driver TOML protocol |
@@ -117,6 +117,7 @@ Building, testing, and releasing LWPT itself. Landing page: [`contributor/`](./c
 | [0072](./adr/0072-publication-failures.md) | Distinguish permanent registry commit errors from retryable requests under [0049](./adr/0049-registry-remote-publication.md). |
 | [0073](./adr/0073-tls-peer-identity.md) | Verify a TLS peer by its DNS name or IP address and omit the server name for IP connections. |
 | [0074](./adr/0074-registry-directory-handles.md) | Check registry directory ownership and publish files through verified directory handles. Extends [0043](./adr/0043-self-hosted-registry-origin.md) and [0049](./adr/0049-registry-remote-publication.md), and supersedes the write policy in [0045](./adr/0045-verified-registry-mirror.md). |
+| [0075](./adr/0075-agents-block-points-at-help.md) | The `lwpt agents` block is a constant that points at the installed binary's help, and `lwpt agents --schema` prints the manifest schema. Supersedes the block contents in [0027](./adr/0027-agents-subcommand.md). |
 
 ## Spikes
 

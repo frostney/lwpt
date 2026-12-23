@@ -190,9 +190,8 @@ the test.
 
 ## Interfaces for automation
 
-Use the [generated command reference](../../AGENTS.md#lwpt-command-reference)
-for supported commands and options. `lwpt <command> --help` describes the
-installed binary. Command names, documented flags, selector behavior,
+`lwpt --help` and `lwpt <command> --help` list the supported commands and
+options of the installed binary. Command names, documented flags, selector behavior,
 exit meanings and the reports below are public. Pass globs as single
 arguments so the shell does not expand them.
 

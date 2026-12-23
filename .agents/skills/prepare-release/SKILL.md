@@ -105,7 +105,6 @@ release preparation adds, sequentially from the repository root:
 ```sh
 ./build/lwpt install --frozen
 ./build/lwpt format --check
-./build/lwpt agents --check
 ./build/lwpt build --clean --mode release
 ```
 

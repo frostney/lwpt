@@ -294,7 +294,6 @@ lwpt format --check
 lwpt health
 lwpt duplication
 lwpt agents
-lwpt agents --check
 ```
 
 The smoke task prints `Hello, LWPT!`; both native tests pass. `build/hello greet
@@ -574,7 +573,8 @@ rewrites one of these files on every run, move that edit to a separate step firs
 | Format Pascal source | `lwpt format`, `lwpt format src/ --check` | [Formatting scope and rules](../contributor/code-style.md) |
 | Check project-specific Pascal rules | `lwpt lint`, `lwpt lint src/ --json` | [Write rules and choose severities](lint.md) |
 | Check complexity and duplication | `lwpt health`, `lwpt duplication` | [Health thresholds](health.md), [duplication](../contributor/tooling.md#duplication-analysis) |
-| Keep agent commands current | `lwpt agents`, `lwpt agents --check` | [Generated reference](../adr/0027-agents-subcommand.md) |
+| Point agents at the installed help | `lwpt agents` | [Agents block](../adr/0075-agents-block-points-at-help.md) |
+| Look up a `lwpt.toml` section or field | `lwpt agents --schema` | [Manifest model](../contributor/architecture.md#manifest-model) |
 
 The formatter preserves unit order by default. Review the [uses clause
 rules](../contributor/code-style.md#uses-clauses) before opting into sorting.

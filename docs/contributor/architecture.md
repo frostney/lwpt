@@ -108,8 +108,8 @@ The project archives remain authoritative when a per-user cache is empty.
 `lwpt.toml` is parsed by the bundled TOML 1.1 reader. `LWPT.Manifest.Schema`
 then validates its structural contract from an immutable registry before
 `LWPT.Manifest` applies source syntax, placeholder, cross-field, and other
-domain rules. The same ordered registry renders the manifest reference in the
-`lwpt agents` block, so accepted field shapes, defaults, root-only scope, and
+domain rules. The same ordered registry renders `lwpt agents --schema`,
+so accepted field shapes, defaults, root-only scope, and
 the deliberately mixed malformed-value policies have one source of truth.
 Array-of-tables are valid TOML, but are not a supported LWPT manifest shape;
 `[build]` uses a table of named tables or the documented single-entry form.
@@ -445,7 +445,7 @@ for missing files and incomplete entries.
 
 ## Self-host
 
-LWPT's own `lwpt.toml` lists `lwpt` as a `[build]` entry with `source = "source/{item.name}.pas"` and `output = "build/{item.name}"` (placeholder interpolation per [ADR-0012](../adr/0012-manifest-placeholder-interpolation.md)). A second entry, `lwpt-testing`, compiles the same program with `-dINSTALL_TESTING` into `build/lwpt-testing`, the only binary that honours the `LWPT_TEST_*` seams; a `[pretest]` hook rebuilds it before test execution (listing and inventory skip this hook) ([ADR-0044](../adr/0044-test-seams-only-in-test-builds.md)). The pre-commit hook runs `./build/lwpt format` and `./build/lwpt agents`; `./build/lwpt build` recompiles LWPT against itself when needed. The bootstrap (`scripts/bootstrap.pas` + `bootstrap.sh` / `bootstrap.bat`) is the once-per-fresh-clone seed that produces the first `build/lwpt`. See [`build-system.md`](../user/build-system.md) and [ADR-0005](../adr/0005-self-host-build.md).
+LWPT's own `lwpt.toml` lists `lwpt` as a `[build]` entry with `source = "source/{item.name}.pas"` and `output = "build/{item.name}"` (placeholder interpolation per [ADR-0012](../adr/0012-manifest-placeholder-interpolation.md)). A second entry, `lwpt-testing`, compiles the same program with `-dINSTALL_TESTING` into `build/lwpt-testing`, the only binary that honours the `LWPT_TEST_*` seams; a `[pretest]` hook rebuilds it before test execution (listing and inventory skip this hook) ([ADR-0044](../adr/0044-test-seams-only-in-test-builds.md)). The pre-commit hook runs `./build/lwpt format`; `./build/lwpt build` recompiles LWPT against itself when needed. The bootstrap (`scripts/bootstrap.pas` + `bootstrap.sh` / `bootstrap.bat`) is the once-per-fresh-clone seed that produces the first `build/lwpt`. See [`build-system.md`](../user/build-system.md) and [ADR-0005](../adr/0005-self-host-build.md).
 
 ## Source layout and package code
 
@@ -501,7 +501,7 @@ since shipped:
   subcommand from [issue #32](https://github.com/frostney/lwpt/issues/32).
 - **codebase-health** — delivered as `lwpt health` from [issue #33](https://github.com/frostney/lwpt/issues/33), with its current contract in [`health.md`](../user/health.md).
 
-The pre-merge CI/PR gate is `lwpt format --check` + `lwpt build` + `lwpt agents --check` + `lwpt test`; the local pre-commit hook runs the formatter and the AGENTS.md agents-block refresh only. Architecture drift is checked across LWPT's own source, tests, manifests, workflows, documentation, ADRs, and domain context during release preparation. It is not a consumer-project responsibility or an LWPT subcommand.
+The pre-merge CI/PR gate is `lwpt format --check` + `lwpt build` + `lwpt test`; the local pre-commit hook runs the formatter only. Architecture drift is checked across LWPT's own source, tests, manifests, workflows, documentation, ADRs, and domain context during release preparation. It is not a consumer-project responsibility or an LWPT subcommand.
 
 ## Production-readiness checklist (v1)
 

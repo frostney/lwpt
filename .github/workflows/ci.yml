@@ -533,16 +533,10 @@ jobs:
         run: ./build/lwpt format --check
 
       - name: lwpt build (compile every [build] entry)
+        id: build
         run: |
           ./build/lwpt build
           git diff --exit-code -- source/Version.inc
-
-      # Runs after `lwpt build` so the freshly compiled binary, the change's
-      # own command surface, is what the committed AGENTS.md block is checked
-      # against (ADR-0027).
-      - name: lwpt agents --check (AGENTS.md command reference fresh?)
-        id: agents-check
-        run: ./build/lwpt agents --check
 
       - name: Verify disjoint and complete test selection
         run: bash .github/ci/test-groups.sh check
@@ -552,13 +546,13 @@ jobs:
       # assertion checks (-Ct -Cr -Sa), which the subprocess tests spawn.
       - name: lwpt test --bail=0 (ordinary project paths, checked binary)
         # A selector error must not hide independent program failures.
-        if: ${{ !cancelled() && steps.agents-check.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: bash .github/ci/test-groups.sh ordinary
 
       - name: lwpt test --bail=0 (E2E project paths, live network, checked binary)
         # Run even when the ordinary queue failed, so one run reports both;
-        # a failed setup step (bootstrap through agents --check) still skips it.
-        if: ${{ !cancelled() && steps.agents-check.outcome == 'success' }}
+        # a failed setup step (bootstrap through lwpt build) still skips it.
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 15
         env:
           LWPT_ENABLE_NETWORK: "1"
@@ -571,7 +565,7 @@ jobs:
       # cached, compares each record with tests/test-inventory.tsv, and
       # checks that the published JSON parses.
       - name: lwpt test --inventory (inventory-only mode matches tests/test-inventory.tsv?)
-        if: ${{ !cancelled() && steps.agents-check.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 5
         run: |
           ./build/lwpt test --inventory > "$RUNNER_TEMP/test-inventory.json"

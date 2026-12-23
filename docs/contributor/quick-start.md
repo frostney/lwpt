@@ -11,7 +11,7 @@ To install the released toolkit and scaffold another project, follow the
 - **No `lwpt install` needed after clone.** Per [ADR-0002](../adr/0002-lwpt-namespace-zero-install.md) every LWPT project commits `.lwpt/modules/` and `.lwpt/archives/`; `fpc @lwpt.cfg <program>.pas` works without LWPT being involved. See the [starter program](../user/consumer-guide.md#scaffold-a-cli-with-a-native-test) for a runnable example.
 - **Install FPC 3.2.2 and its Free Component Library.** Use InstantFPC for contributor scripts and Lefthook for local commit checks. Windows and macOS use system TLS. Linux needs system OpenSSL. See [deployment](./deployment.md#tls-backends-per-platform).
 - **A new test is one `.Test.pas` file.** Add `testing` to `[dev-dependencies]` (or rely on workspace auto-discovery in a monorepo), run `lwpt install` once, then write `program <Name>.Test;` files using `TestingPascalLibrary`. `lwpt test` discovers and runs them.
-- **Lefthook selects checks by staged filename.** It runs `lwpt format` for `.pas`, `.inc`, `.dpr` or `.toml` and `lwpt agents` for `.pas`, `.toml` or `.md`. Both re-stage rewrites. Run `lefthook install` once.
+- **Lefthook formats staged files.** It runs `lwpt format` for `.pas`, `.inc`, `.dpr` or `.toml` and re-stages rewrites. Run `lefthook install` once.
 
 ## Prerequisites
 
@@ -351,7 +351,7 @@ again after either repair.
 verified from. Review the change, then run `lwpt install` online to verify
 from the new pin.
 
-**Pre-commit hook auto-formatted files unexpectedly** — the hook runs `lwpt format` and `lwpt agents` with `stage_fixed: true`, so any drift (source formatting, the AGENTS.md agents block) gets rewritten + re-staged into the same commit. Review the staged diff before pushing.
+**Pre-commit hook auto-formatted files unexpectedly** — the hook runs `lwpt format` with `stage_fixed: true`, so any formatting drift gets rewritten + re-staged into the same commit. Review the staged diff before pushing.
 
 **Recovery from a crashed install:**
 

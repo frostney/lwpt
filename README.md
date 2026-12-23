@@ -31,7 +31,7 @@ lwpt registry  run a self-hosted registry origin or verified mirror, or publish 
 lwpt run       list tasks and aliases, or invoke one by name
 lwpt health    report Pascal complexity and optional Git hotspots   [--json] [--hotspots]
 lwpt registry verify --full   check a restored proof and every referenced archive   --data-dir <dir>
-lwpt agents    write/verify the agent-facing command reference in AGENTS.md   [--check]
+lwpt agents    point agents at this help from AGENTS.md, or print the manifest schema   [--check | --schema]
 ```
 
 ## Status

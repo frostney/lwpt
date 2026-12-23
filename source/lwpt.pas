@@ -18,8 +18,8 @@
     repair    recover project and shared-cache residue
     run       invoke a user-declared run task (or alias a subcommand)
     health    report Pascal complexity and optional Git hotspots
-    agents    write/verify the agent-facing command reference in
-              AGENTS.md (ADR-0027)
+    agents    write/verify the AGENTS.md pointers to this help, or
+              print the manifest schema (ADR-0075)
     registry  initialize, serve, or accept publication on a self-hosted
               origin, or publish to one (ADR-0043, ADR-0049)
 
@@ -154,16 +154,16 @@ begin
       ' takes no positional arguments)');
 end;
 
-{ Declared ahead of the handlers because HandleAgents renders the
-  command surface from the live registry itself — the registry is the
-  single source of truth for both `--help` and the agents block. }
+{ Declared ahead of the handlers because HandleRun lists the aliases
+  from the live registry. }
 var
   Registry : TSubcommandRegistry;
 
 function PrepareCommandOutput(const ACommandName: string;
   const AOptions: TOptionArray): string;
 var
-  HasAdoption, HasList, HasPreview, HasSilent, HasVerbose, HasYes: Boolean;
+  HasAdoption, HasList, HasPreview, HasSchema, HasSilent, HasVerbose,
+    HasYes: Boolean;
   OptionIndex: Integer;
 begin
   Result := '';
@@ -173,6 +173,7 @@ begin
   HasAdoption := False;
   HasList := False;
   HasPreview := False;
+  HasSchema := False;
   for OptionIndex := 0 to High(AOptions) do
     if AOptions[OptionIndex].Present then
       if SameText(AOptions[OptionIndex].LongName, 'silent') then
@@ -185,6 +186,8 @@ begin
         HasList := True
       else if SameText(AOptions[OptionIndex].LongName, 'preview') then
         HasPreview := True
+      else if SameText(AOptions[OptionIndex].LongName, 'schema') then
+        HasSchema := True
       else if SameText(AOptions[OptionIndex].LongName, 'adopt')
            or SameText(AOptions[OptionIndex].LongName, 'from') then
         HasAdoption := True;
@@ -192,6 +195,8 @@ begin
     Exit('--silent cannot be combined with --preview');
   if HasSilent and HasList then
     Exit('--silent cannot be combined with --list');
+  if HasSilent and HasSchema then
+    Exit('--silent cannot be combined with --schema');
   if HasSilent and HasVerbose then
     Exit('--silent cannot be combined with --verbose');
   if not HasSilent then Exit;
@@ -1060,27 +1065,33 @@ begin
   end;
 end;
 
-{ --- agents (ADR-0027) --------------------------------------------------- }
+{ --- agents (ADR-0027, ADR-0075) ----------------------------------------- }
 function HandleAgents(const APositionals: TStringList;
   const AOptions: TOptionArray): Integer;
 var
-  Check : Boolean;
+  Check, Schema : Boolean;
+  Encoding : TLWPTQueryEncoding;
   i : Integer;
 begin
-  if APositionals.Count <> 0 then
-  begin
-    WriteLn(ErrOutput, ErrPrefix('agents'),
-      'unexpected argument "', APositionals[0],
-      '" (agents takes no positionals, only --check)');
-    Exit(1);
-  end;
+  if RejectUnexpectedPositionals('agents', APositionals) then Exit(1);
   Check := False;
+  Schema := False;
   for i := 0 to High(AOptions) do
-    if SameText(AOptions[i].LongName, 'check')
-       and AOptions[i].Present then
-      Check := True;
+    if AOptions[i].Present then
+      if SameText(AOptions[i].LongName, 'check') then Check := True
+      else if SameText(AOptions[i].LongName, 'schema') then Schema := True;
   try
-    Result := CmdAgents(MANIFEST_FILE, Registry, Check);
+    if Check and Schema then
+      raise ELWPTError.Create('--schema cannot be combined with --check');
+    if not Schema then Exit(CmdAgents(MANIFEST_FILE, Check));
+    Encoding := TLWPTQueryEncoding.Create;
+    try
+      Encoding.Enter;
+      PrintManifestSchema;
+      Result := 0;
+    finally
+      Encoding.Free;
+    end;
   except
     on E: Exception do
     begin
@@ -1428,12 +1439,14 @@ begin
       'Report Pascal complexity and optional Git hotspots',
       '[--json] [--hotspots]', @HandleHealth, HealthOpts));
 
-    SetLength(AgentsOpts, 1);
+    SetLength(AgentsOpts, 2);
     AgentsOpts[0] := TFlagOption.Create('check',
-      'Verify the AGENTS.md block matches the current command surface; exit 1 when stale');
+      'Verify the AGENTS.md block without writing; exit 1 when stale');
+    AgentsOpts[1] := TFlagOption.Create('schema',
+      'Print the sections and fields of ' + MANIFEST_FILE);
     Registry.Add(TSubcommand.Create('agents',
-      'Write or verify the agent-facing command reference in AGENTS.md',
-      '[--check]',
+      'Point agents at this help from AGENTS.md, or print the manifest schema',
+      '[--check | --schema]',
       @HandleAgents, AgentsOpts));
 
     ExitCode := Registry.Run(PROGRAM_NAME);
