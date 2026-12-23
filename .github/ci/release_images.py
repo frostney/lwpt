@@ -1,5 +1,8 @@
 """Recognise the executable layouts produced by the release toolchain."""
 
+import argparse
+from pathlib import Path
+import re
 import struct
 
 
@@ -32,6 +35,16 @@ def elf(data):
     return None
 
 
+# <mach-o/loader.h> dylib_command variants that load another image.
+DYLIB_LOADS = {
+    0xC,         # LC_LOAD_DYLIB
+    0x80000018,  # LC_LOAD_WEAK_DYLIB
+    0x8000001F,  # LC_REEXPORT_DYLIB
+    0x20,        # LC_LAZY_LOAD_DYLIB
+    0x80000023,  # LC_LOAD_UPWARD_DYLIB
+}
+
+
 def macho(data):
     if len(data) < 32 or not data.startswith(b"\xcf\xfa\xed\xfe"):
         return None
@@ -42,6 +55,7 @@ def macho(data):
     position = 32
     entry = 0
     code = []
+    imports = []
     for _ in range(count):
         if position + 8 > stop:
             return None
@@ -60,8 +74,25 @@ def macho(data):
             if length != 24:
                 return None
             entry, = struct.unpack_from("<Q", data, position + 8)
+        elif command in DYLIB_LOADS:
+            if length < 24:
+                return None
+            offset, = struct.unpack_from("<I", data, position + 8)
+            if not 24 <= offset < length:
+                return None
+            name, terminator, _ = data[position + offset:position + length].partition(b"\0")
+            if not name or not terminator:
+                return None
+            imports.append(name)
         position += length
     if position == stop and entry >= stop and any(entry in region for region in code):
+        for name in imports:
+            leaf = name.rsplit(b"/", 1)[-1]
+            if (b"openssl.framework" in name.lower().split(b"/")
+                    or re.match(rb"(?:libssl|libcrypto|openssl)(?:[^a-z]|$)", leaf, re.I)):
+                raise ValueError(f"macOS executable has a prohibited direct dependency on {name!r}")
+        if b"/usr/lib/libSystem.B.dylib" not in imports:
+            raise ValueError("macOS executable has no expected libSystem import")
         return {0x01000007: "x86_64-darwin", 0x0100000C: "aarch64-darwin"}.get(cpu)
     return None
 
@@ -94,5 +125,19 @@ def pe(data):
 
 
 def identify(data):
-    """Require an entry point in file-backed executable code for the target."""
+    """Check the executable layout and enforce macOS direct linkage policy."""
     return elf(data) or macho(data) or pe(data)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("target")
+    parser.add_argument("binary", type=Path)
+    args = parser.parse_args()
+    try:
+        actual = identify(args.binary.read_bytes())
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
+    if actual != args.target:
+        parser.error(f"{args.binary} is not a valid {args.target} executable")
+    print(f"Verified {args.binary} for {actual}")

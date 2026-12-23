@@ -8,6 +8,7 @@ Platform support tiers, the per-platform TLS backend story, the release process,
 - **TLS is platform-native in both directions on Windows and macOS.** Clients use SChannel on Windows, Secure Transport on macOS, and OpenSSL on Linux per [ADR-0016](../adr/0016-tls-backend-per-platform.md). Server accept uses native SChannel on Windows per [ADR-0033](../adr/0033-schannel-server-tls-accept-on-windows.md), runtime-loaded OpenSSL on Unix-not-Darwin per [ADR-0024](../adr/0024-openssl-server-tls-accept.md), and two native Apple implementations on macOS: Network.framework by default on macOS 26 and newer, and the HTTPClient Secure Transport backend on macOS 15 and older per [ADR-0043](../adr/0043-self-hosted-registry-origin.md).
 - **Windows has no OpenSSL relationship at all.** Neither direction links, loads, or requires OpenSSL, so Windows server consumers have no DLL prerequisite and `i386-win32` supports server accept like every other target.
 - **The Windows linkage guard fails closed on OpenSSL linkage.** One step, in both `ci.yml` and `release.yml`, runs for each Windows target (`x86_64-win64` and `i386-win32`). It inspects normal and delay imports, imported symbol families regardless of DLL name, and static-link inputs; canaries prove the parser sees both a prohibited fixture and real system imports.
+- **The macOS linkage guard rejects direct OpenSSL dependencies.** CI and release builds inspect the Mach-O load commands of both Mac targets before upload and again inside the archive.
 - **No codesigning for v1.** macOS users see the "unidentified developer" warning; the workaround (described below) is `xattr -d com.apple.quarantine ./lwpt`. Promote to Apple Developer ID + notarisation only on demonstrated demand.
 - **Release artefacts come from CI.** Tag → `release.yml` → cross-build on macos-latest → package → GitHub Releases. No hand-built releases; ever.
 
@@ -158,6 +159,15 @@ Server accept has the same story per [ADR-0033](../adr/0033-schannel-server-tls-
 ### macOS: Secure Transport and Network.framework (no Homebrew dependency)
 
 The `Darwin` client branch of `TransportSecurity.pas` calls into Apple's SecureTransport framework, which is built into every macOS install. No `brew install openssl@3`, no `DYLD_LIBRARY_PATH` shenanigans, no library version pinning. macOS archives contain `lwpt` and the [shared documentation set](./ci.md#release-artefact-naming). They bundle no libraries.
+
+Before upload, both CI and release builds run a detection test and inspect
+the staged Intel and Apple silicon executables. The [Mach-O reader](../../.github/ci/release_images.py)
+requires the system `libSystem.B.dylib` dependency and rejects direct loads
+of `libssl`, `libcrypto` and `OpenSSL`, including framework paths,
+versioned names and weak imports.
+The archive check repeats this on the bytes inside the package. The check
+covers dynamic library load commands. It cannot detect static linkage,
+transitive dependencies or libraries opened at runtime.
 
 Darwin implements `TTransportSecurityServerContext` with the public Secure
 Transport server API and the same feed/drain state-machine contract used by

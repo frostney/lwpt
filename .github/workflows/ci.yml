@@ -199,6 +199,15 @@ jobs:
           done
           ls -la ci-artifacts/
 
+      - name: Check macOS TLS linkage (no direct OpenSSL imports)
+        if: matrix.os == 'darwin'
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          (cd .github/ci && python3 -m unittest test_release_archives.Archives.test_macos_linkage)
+          python3 .github/ci/release_images.py "$TARGET" ci-artifacts/lwpt
+
       - name: Upload build artefact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
