@@ -62,6 +62,7 @@ uses
   =========================================================================== }
 const
   FORMATTABLE_EXTS: array[0..3] of string = ('.pas', '.inc', '.dpr', '.lpr');
+  KeptParametersMessage = '  kept parameter names: %s (routine may cross an include boundary)';
 
 function IsFormattableExt(const AName: string): Boolean; inline;
 var
@@ -289,7 +290,7 @@ var
   LastParent: string;
   LastProtected: Boolean;
   RunMode : TRunMode;
-  Focused: Boolean;
+  Focused, KeptParameters: Boolean;
 
   { Match patterns by case-sensitive spelling. Once an entry resolves,
     exclusions and toolkit protection cover other names of the same object
@@ -438,7 +439,9 @@ begin
     Changed := 0;
     Skipped := 0;
     for i := 0 to FinalFiles.Count - 1 do
-      if FormatFile(FinalFiles[i], RunMode, SkipReason, Man.FormatSortUses, Origins, Root) then
+    begin
+      if FormatFile(FinalFiles[i], RunMode, SkipReason, Man.FormatSortUses, Origins, Root,
+        @KeptParameters) then
       begin
         Inc(Changed);
         if ACheckOnly then
@@ -457,6 +460,13 @@ begin
         else
           WriteLn('  left unformatted: ', SkipReason);
       end;
+      if KeptParameters then
+      begin
+        Path := Format(KeptParametersMessage, [ExtractFileName(FinalFiles[i])]);
+        if ACheckOnly then WriteCommandResultLine(Path)
+        else WriteLn(Path);
+      end;
+    end;
 
     if ACheckOnly then
     begin

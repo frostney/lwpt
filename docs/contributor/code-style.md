@@ -159,9 +159,17 @@ unless the manifest selects it separately.
 
 This is a lexical scan. The formatter reads regular, unlinked project
 files and does not search compiler paths or apply command-line modes.
-Missing includes and links leave the current mode in effect. Directives
-count even in conditional branches the build skips. When a chain of
-includes leads back to a file on that chain, the formatter skips the
+Missing includes and links leave the current mode in effect. The formatter
+does not evaluate conditionals. If a conditional mode switch could change
+where a comment ends, the formatter leaves the file untouched and reports the
+ambiguous comment. `format --check` fails in that case. Even a guard such as
+`{$ifdef FPC}{$mode delphi}{$endif}` leaves the nesting mode uncertain.
+A second opening brace inside a comment then makes the first closing
+brace ambiguous, even if the nested reading would reach the end of the
+file without another closing brace. The same applies to `(* … *)`.
+An unconditional mode directive restores a known mode for later comments.
+
+When an include leads back to a file on the current chain, the formatter skips the
 repeat if any step in the cycle is conditional. An unconditional cycle
 stops the scan. If a local include cannot be read or scanned, the
 formatter leaves the source untouched and `--check` exits non-zero.
@@ -187,7 +195,29 @@ A nested routine that binds the name itself, as a parameter, variable, constant 
 - an implementation omits the parameter list its declaration gives, or declarations and implementations of one name cannot be paired by signature;
 - another header spells the parameter with its prefix already (`aValue` against `AValue`).
 
-The rename is decided per file. A routine declared in one file and implemented in another (through an include file) is only kept in step when both files reach the same decision.
+The formatter keeps the original parameter names when a declaration or
+implementation might be in another file. It reports this decision in both
+`format` and `format --check`. A parameter left alone for this reason does
+not fail the check. This applies even when you format only the include
+file or leave it out with `[format].exclude`.
+
+A fragment can end with `end.` and have a `.pas` extension. When a module
+header is missing or conditional, the formatter keeps unpaired parameter
+names because the file might be included in another module.
+A code include can also hide a declaration for a local helper. The
+formatter assumes that an include it cannot follow may contain code.
+This includes missing files, links, files outside the project and
+conditional cycles.
+
+The formatter can still prefix parameters in these cases.
+
+- The declaration and implementation match in the same file.
+- A nested routine's parent has no include.
+- A unit, program, library or package has an unconditional header and a
+  final `end.` in the same file. The file has an extension other than
+  `.inc` and any includes contain only directives or comments. For
+  example, a unit that includes only mode settings from `Shared.inc`
+  can still rename parameters in a private helper.
 
 Two known limits err on the side of leaving a parameter as it is:
 

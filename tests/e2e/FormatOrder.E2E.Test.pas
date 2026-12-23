@@ -1,4 +1,4 @@
-{ Check the compiled meaning of authored uses order, including shadowed names. }
+{ Check compiled behavior after formatting uses clauses and included routines. }
 program FormatOrder.E2E.Test;
 
 {$mode delphi}{$H+}
@@ -16,13 +16,14 @@ type
   TFormatOrder = class(TTestSuite)
   private
     FRoot, FManifest, FSource: string;
-    procedure Configure(const AValue: string);
+    procedure Configure(const AValue: string; const AExclude: string = '');
     procedure CheckProgram(const AExpected: string);
   protected
     procedure BeforeEach; override;
   public
     procedure SetupTests; override;
     procedure TestUsesOrder;
+    procedure TestSplitRoutine;
     procedure TestInvalidPolicy;
     procedure TestFourGroups;
     procedure TestGroupingOnly;
@@ -37,11 +38,12 @@ type
     procedure CheckFormatted(const AUses, AExpected: string; const AHideCompiler: Boolean = False);
   end;
 
-procedure TFormatOrder.Configure(const AValue: string);
+procedure TFormatOrder.Configure(const AValue: string; const AExclude: string);
 var Settings: string;
 begin
   Settings := '';
   if AValue <> '' then Settings := '[format]'#10'sort-uses = ' + AValue + #10;
+  if AExclude <> '' then Settings := Settings + 'exclude = ["' + AExclude + '"]'#10;
   WriteTextFile(FManifest, '[package]'#10'name = "ordering"'#10
     + 'version = "0.1.0"'#10'units = ["src"]'#10
     + '[build]'#10'app = { source = "src/demo.pas", output = "build/app" }'#10
@@ -101,6 +103,108 @@ begin
   R := RunLwpt(['format', '--check'], FRoot);
   Expect<Integer>(R.ExitCode).ToBe(0);
   CheckProgram('AZz');
+end;
+
+procedure TFormatOrder.TestSplitRoutine;
+const
+  UnitText = 'unit Sample;'#10'interface'#10
+    + 'function Twice(Factor: Integer): Integer;'#10
+    + 'procedure PrintValue(Count: Integer);'#10'implementation'#10
+    + 'function Twice(Factor: Integer): Integer;'#10
+    + '  function DoubleValue(Value: Integer): Integer;'#10
+    + '  begin DoubleValue := 2 * Value; end;'#10
+    + 'begin Twice := DoubleValue(Factor); end;'#10
+    + 'var Entry: record Other: Integer; end;'#10
+    + '{$I body.inc}'#10'end.'#10;
+  Header = 'procedure PrintValue(Count: Integer);'#10;
+  Body = 'begin WriteLn(Twice(Count)); end;'#10;
+var
+  UnitPath, IncludePath, BeforeUnit, BeforeInclude: string;
+  R: TLwptResult;
+
+  procedure FormatAndCheck(const ASelector: string);
+  begin
+    R := RunLwpt(['format', ASelector], FRoot);
+    if R.ExitCode <> 0 then Fail(R.Stdout + R.Stderr);
+    Expect<Boolean>(Pos('kept parameter names', R.Stdout) > 0).ToBe(True);
+    R := RunLwpt(['format', '--check', ASelector], FRoot);
+    if R.ExitCode <> 0 then Fail(R.Stdout + R.Stderr);
+    Expect<Boolean>(Pos('kept parameter names', R.Stdout) > 0).ToBe(True);
+    CheckProgram('42');
+  end;
+
+begin
+  UnitPath := FRoot + '/src/Sample.pas';
+  IncludePath := FRoot + '/src/body.inc';
+  WriteTextFile(FSource, 'program demo; uses Sample; begin PrintValue(21); end.');
+  WriteTextFile(UnitPath, UnitText);
+  WriteTextFile(IncludePath, Header + Body);
+  CheckProgram('42');
+  BeforeUnit := ReadBinaryFile(UnitPath);
+  BeforeInclude := ReadBinaryFile(IncludePath);
+  FormatAndCheck('src/body.inc');
+  Expect<string>(ReadBinaryFile(UnitPath)).ToBe(BeforeUnit);
+  Expect<string>(ReadBinaryFile(IncludePath)).ToBe(BeforeInclude);
+  FormatAndCheck('src/Sample.pas');
+  Expect<string>(ReadBinaryFile(IncludePath)).ToBe(BeforeInclude);
+  Expect<Boolean>(Pos('PrintValue(Count:', ReadBinaryFile(UnitPath)) > 0).ToBe(True);
+  Expect<Boolean>(Pos('DoubleValue(AFactor)', ReadBinaryFile(UnitPath)) > 0).ToBe(True);
+  Expect<Boolean>(Pos('2 * AValue', ReadBinaryFile(UnitPath)) > 0).ToBe(True);
+  FormatAndCheck('src');
+  WriteTextFile(IncludePath, Header + 'begin with Entry do WriteLn(Twice(Count)); end;'#10);
+  CheckProgram('42');
+  FormatAndCheck('src');
+  BeforeInclude := ReadBinaryFile(IncludePath);
+  Configure('false', 'src/body.inc');
+  R := RunLwpt(['format'], FRoot);
+  if R.ExitCode <> 0 then Fail(R.Stdout + R.Stderr);
+  Expect<string>(ReadBinaryFile(IncludePath)).ToBe(BeforeInclude);
+  CheckProgram('42');
+
+  { The include can supply the final end of its parent unit, even if
+    its filename looks like a complete module. }
+  Configure('');
+  WriteTextFile(UnitPath, StringReplace(UnitText, '{$I body.inc}'#10'end.',
+    '{$I SampleImpl.pas}', []));
+  WriteTextFile(FRoot + '/src/SampleImpl.pas', Header + Body + 'end.'#10);
+  CheckProgram('42');
+  FormatAndCheck('src/SampleImpl.pas');
+  FormatAndCheck('src/Sample.pas');
+
+  { The same file can be a program when compiled with its own define. }
+  WriteTextFile(FRoot + '/src/SampleImpl.pas',
+    '{$IFDEF STANDALONE}program Standalone;{$ENDIF}'#10 + Header
+    + 'begin WriteLn(Count * 2); end;'#10
+    + '{$IFDEF STANDALONE}begin PrintValue(21);{$ENDIF}'#10'end.'#10);
+  CheckProgram('42');
+  FormatAndCheck('src/SampleImpl.pas');
+
+  { A preceding method is not an enclosing routine. Only the second
+    overload has a parameter that the formatter could prefix. }
+  WriteTextFile(FSource, 'program demo; uses Sample; begin TPrinter.Show(''42''); end.');
+  WriteTextFile(UnitPath, 'unit Sample;'#10'{$mode objfpc}'#10'interface'#10
+    + 'type TPrinter = class'#10
+    + '  class procedure Show(AValue: Integer); overload;'#10
+    + '  class procedure Show(Value: string); overload;'#10
+    + 'end;'#10'implementation'#10'{$I body.inc}'#10'end.'#10);
+  WriteTextFile(IncludePath,
+    'class procedure TPrinter.Show(AValue: Integer); begin WriteLn(AValue); end;'#10
+    + 'class procedure TPrinter.Show(Value: string); begin WriteLn(Value); end;'#10);
+  CheckProgram('42');
+  BeforeUnit := ReadBinaryFile(UnitPath);
+  BeforeInclude := ReadBinaryFile(IncludePath);
+  FormatAndCheck('src/Sample.pas');
+  Expect<string>(ReadBinaryFile(UnitPath)).ToBe(BeforeUnit);
+  FormatAndCheck('src/body.inc');
+  Expect<string>(ReadBinaryFile(IncludePath)).ToBe(BeforeInclude);
+
+  { An external declaration is already exempt from renaming. }
+  WriteTextFile(IncludePath, Header + 'external;'#10);
+  BeforeInclude := ReadBinaryFile(IncludePath);
+  R := RunLwpt(['format', 'src/body.inc'], FRoot);
+  if R.ExitCode <> 0 then Fail(R.Stdout + R.Stderr);
+  Expect<Boolean>(Pos('kept parameter names', R.Stdout) > 0).ToBe(False);
+  Expect<string>(ReadBinaryFile(IncludePath)).ToBe(BeforeInclude);
 end;
 
 procedure TFormatOrder.TestInvalidPolicy;
@@ -378,6 +482,7 @@ end;
 procedure TFormatOrder.SetupTests;
 begin
   Test('reordering changes initialization and binding only on opt-in', TestUsesOrder);
+  Test('split parameters stay paired regardless of file selection', TestSplitRoutine);
   Test('invalid ordering settings fail before formatting', TestInvalidPolicy);
   Test('resolve all four groups independently of format selection', TestFourGroups);
   Test('group without sorting and leave annotated clauses intact', TestGroupingOnly);

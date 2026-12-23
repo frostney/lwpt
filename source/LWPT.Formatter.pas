@@ -31,7 +31,8 @@ function FormatFile(const AFilePath: string; const AMode: TRunMode): Boolean; ov
   Pascal (including a failed include scan) and was left untouched. }
 function FormatFile(const AFilePath: string; const AMode: TRunMode;
   out ASkipReason: string; const ASortUses: Boolean = False;
-  const AOrigins: TLWPTUnitOrigins = nil; const AProjectRoot: string = ''): Boolean; overload;
+  const AOrigins: TLWPTUnitOrigins = nil; const AProjectRoot: string = '';
+  const AKeptParameters: PBoolean = nil): Boolean; overload;
 
 implementation
 
@@ -97,6 +98,7 @@ end;
 
 const
   MaxIncludeDepth = 32;
+  IncludeExtension = '.inc';
 
 type
   TLineIndexArray = array of Integer;
@@ -115,6 +117,7 @@ type
   private
     FLines: TStringList;
     FProjectRoot: string;
+    FMaySplit, FKeptParameters: Boolean;
     FIncludeBytes: Int64;
     FIncludes: array[0..MaxIncludeDepth] of TIncludeFrame;
     FTokens: TLWPTPascalTokenArray;
@@ -225,7 +228,7 @@ constructor TSourceTokens.Create(const ALines: TStringList;
   const APath, AProjectRoot: string);
 var
   Source: string;
-  Position: Integer;
+  Position, FirstToken, LastToken, HeaderDepth: Integer;
 begin
   inherited Create;
   FLines := ALines;
@@ -246,7 +249,22 @@ begin
   FProjectRoot := AProjectRoot;
   if FProjectRoot = '' then FProjectRoot := ExtractFileDir(ExpandFileName(APath));
   FTokens := TokenizePascal(Source, ProjectRelativePath(FProjectRoot, ExpandFileName(APath)),
-    True, False, ReadInclude);
+    True, False, ReadInclude, @FMaySplit);
+  { A fragment can supply the enclosing unit's final end. An optional
+    program header may be inactive when the fragment is included. }
+  FirstToken := 0;
+  LastToken := High(FTokens);
+  HeaderDepth := 0;
+  while (FirstToken <= LastToken) and IsDirective(FirstToken) do
+  begin
+    Inc(HeaderDepth, ConditionalDelta(FirstToken));
+    Inc(FirstToken);
+  end;
+  while (LastToken >= FirstToken) and IsDirective(LastToken) do Dec(LastToken);
+  FMaySplit := FMaySplit or SameText(ExtractFileExt(APath), IncludeExtension)
+    or (HeaderDepth <> 0) or not IsText(LastToken, '.')
+    or not (IsText(FirstToken, 'unit') or IsText(FirstToken, 'program')
+      or IsText(FirstToken, 'library') or IsText(FirstToken, 'package'));
   SetLength(FReplacements, Length(FTokens));
   SetLength(FReplaced, Length(FTokens));
   SetLength(FSpacesBefore, Length(FTokens));
@@ -760,6 +778,9 @@ begin
     Enclosing := FRoutines[RoutineIndex].Parent;
     while (Enclosing <> NoRoutine) and (FRoutines[Enclosing].Body <> rbBody) do
       Enclosing := FRoutines[Enclosing].Parent;
+    { The parser also chains successive interface and class declarations.
+      Only the enclosing body provides a scope for a nested routine. }
+    FRoutines[RoutineIndex].Parent := Enclosing;
     FRoutines[RoutineIndex].NameGroup :=
       FRoutines[RoutineIndex].Key + '@' + IntToStr(Enclosing);
     FRoutines[RoutineIndex].Group := FRoutines[RoutineIndex].NameGroup +
@@ -1724,6 +1745,7 @@ var
   Mark, Existing, Key: string;
   Entry: TPair<string, string>;
   Declarations, Bodies, UnpairedDeclarations, UnpairedBodies: TStringList;
+  Pair: TRenamePair;
 
   function Occurrences(const AText: string; const AMark: Char): Integer;
   var
@@ -1797,6 +1819,29 @@ begin
          ((UnpairedDeclarations.IndexOf(Key) >= 0) and (UnpairedBodies.IndexOf(Key) >= 0)) then
         Block(Key, AllNames);
     end;
+    { The same rule must hold for each side, even if only one is selected
+      or the other has to skip the rename for a different reason. }
+    if FSource.FMaySplit then
+      for RoutineIndex := 0 to FIndex.Count - 1 do
+      begin
+        Header := FIndex.Routine(RoutineIndex);
+        if Header.Body = rbExternal then Continue;
+        Key := Header.NameGroup;
+        if (UnpairedDeclarations.IndexOf(Key) < 0) and
+           (UnpairedBodies.IndexOf(Key) < 0) then Continue;
+        { A nested declaration and its body must both be in the same
+          parent. Includes elsewhere in the unit cannot split them. }
+        if (Header.Parent <> NoRoutine) and RoutineIsSafe(Header.Parent) then Continue;
+        for Pair in FParameters[RoutineIndex] do
+          if (Pair.NewName <> '') and not IsBlocked(Header, Pair.OldName) then
+          begin
+            { The first overload may already have prefixed parameters.
+              Wait for a real rename before blocking the whole group. }
+            FSource.FKeptParameters := True;
+            Block(Key, AllNames);
+            Break;
+          end;
+      end;
   finally
     UnpairedBodies.Free;
     UnpairedDeclarations.Free;
@@ -1908,7 +1953,6 @@ begin
   for RoutineIndex := 0 to FIndex.Count - 1 do
     FParameters[RoutineIndex] := HeaderParameters(RoutineIndex);
 
-  BlockAmbiguousGroups;
   for RoutineIndex := 0 to FIndex.Count - 1 do
   begin
     Header := FIndex.Routine(RoutineIndex);
@@ -1938,6 +1982,8 @@ begin
     end;
   end;
 
+  { Only report an include boundary if it prevents an otherwise safe edit. }
+  BlockAmbiguousGroups;
   for RoutineIndex := 0 to FIndex.Count - 1 do
   begin
     Header := FIndex.Routine(RoutineIndex);
@@ -2011,7 +2057,8 @@ end;
    the uses pass changed it. *)
 function FormatFile(const AFilePath: string; const AMode: TRunMode;
   out ASkipReason: string; const ASortUses: Boolean;
-  const AOrigins: TLWPTUnitOrigins; const AProjectRoot: string): Boolean;
+  const AOrigins: TLWPTUnitOrigins; const AProjectRoot: string;
+  const AKeptParameters: PBoolean): Boolean;
 var
   Lines, ResultLines: TStringList;
   Source: TSourceTokens;
@@ -2019,6 +2066,7 @@ var
 begin
   Result := False;
   ASkipReason := '';
+  if Assigned(AKeptParameters) then AKeptParameters^ := False;
   Source := nil;
   Index := nil;
   Lines := TStringList.Create;
@@ -2044,6 +2092,7 @@ begin
       Index := TRoutineIndex.Create(Source);
       FixFuncNames(Source, Index);
       FixParamNames(Source, Index);
+      if Assigned(AKeptParameters) then AKeptParameters^ := Source.FKeptParameters;
       FixStraySpaces(Source);
       Source.ApplyEdits;
     except
