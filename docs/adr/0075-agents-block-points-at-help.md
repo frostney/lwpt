@@ -21,8 +21,8 @@ freshness checks in LWPT's own hook and CI. The markers, the splice rules and
 
 ADR-0027 copied every command, option, run task and manifest field into
 `AGENTS.md`, so that an agent needed no tool call to read them. On 23 December
-2026 the default branches of the twelve projects that carry the block held
-292,514 bytes between their markers, 16 to 39 KB each: 26,425 here, 25,668 in
+2026 the block, marker lines included, took 292,514 bytes on the default
+branches of the twelve projects that carry it, 16 to 39 KB each: 26,425 here, 25,668 in
 [duetto](https://github.com/frostney/duetto) and 15,965 in
 [knips](https://github.com/frostney/knips). Ten of those files exceeded the
 32,768 bytes of project instructions that Codex reads by default. Without the

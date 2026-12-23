@@ -56,6 +56,7 @@ type
     procedure TestOlderBlockIsStaleThenReplaced;
     procedure TestSchemaPrintsWithoutManifest;
     procedure TestSchemaRejectsCheckAndSilent;
+    procedure TestPositionalIsRefusedWithoutWriting;
     procedure TestCorruptMarkersExitNonZero;
     procedure TestDuplicateMarkersExitNonZero;
     procedure TestInlineMarkerMentionIsProse;
@@ -220,6 +221,17 @@ begin
     > 0).ToBe(True);
 end;
 
+procedure TAgentsE2E.TestPositionalIsRefusedWithoutWriting;
+var
+  R: TLwptResult;
+begin
+  WriteBytesFile(AgentsPath, OLD_BLOCK);
+  R := RunLwpt(['agents', 'extra'], FScratch);
+  Expect<Integer>(R.ExitCode).ToBe(1);
+  Expect<Boolean>(Pos('unexpected argument "extra"', R.Stderr) > 0).ToBe(True);
+  Expect<string>(ReadAgents).ToBe(OLD_BLOCK);
+end;
+
 procedure TAgentsE2E.TestCorruptMarkersExitNonZero;
 var
   R: TLwptResult;
@@ -376,9 +388,12 @@ end;
 procedure TAgentsE2E.TestRepositoryBlockIsCurrent;
 var
   R: TLwptResult;
+  Before: string;
 begin
+  Before := ReadBinaryFile(FOrigDir + '/AGENTS.md');
   R := RunLwpt(['agents', '--check'], FOrigDir);
   Expect<Integer>(R.ExitCode).ToBe(0);
+  Expect<string>(ReadBinaryFile(FOrigDir + '/AGENTS.md')).ToBe(Before);
 end;
 
 procedure TAgentsE2E.SetupTests;
@@ -397,6 +412,8 @@ begin
     TestSchemaPrintsWithoutManifest);
   Test('--schema refuses --check and --silent',
     TestSchemaRejectsCheckAndSilent);
+  Test('a positional argument is refused and nothing is written',
+    TestPositionalIsRefusedWithoutWriting);
   Test('a corrupt marker pair exits non-zero and leaves the file untouched',
     TestCorruptMarkersExitNonZero);
   Test('duplicate markers exit non-zero and leave the file untouched',

@@ -214,8 +214,7 @@ Emit one readiness report before writing fixes:
 
 1. **Verdict:** `READY FOR FIX APPROVAL` or `BLOCKED`.
 2. **Baseline:** branch, base SHA, last release, unreleased commits, FPC version.
-3. **Gate results:** frozen install, format, agent-reference check,
-   release-mode build, Markdown, affected focused suites, and exact-main
+3. **Gate results:** frozen install, format, release-mode build, Markdown, affected focused suites, and exact-main
    integrated CI (including its default and live E2E matrix).
 4. **Architecture drift:** findings grouped by the surfaces above.
 5. **Generated and release state:** version, committed dependency state, target

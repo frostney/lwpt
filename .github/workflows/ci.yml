@@ -41,7 +41,7 @@ run-name: >-
 #           Bitbucket fetches.
 #
 #   native: Ubuntu with the distro FPC: bootstrap.sh, committed-state,
-#           formatting, build-entry and AGENTS.md checks, then the
+#           formatting and build-entry checks, then the
 #           ordinary, E2E and inventory-only test passes against the
 #           checked dev-mode binary.
 #
