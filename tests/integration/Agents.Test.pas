@@ -1,30 +1,10 @@
-{ Agents.Test — pins lwpt agents subcommand semantics (ADR-0027).
+{ Agents.Test — pins lwpt agents subcommand semantics (ADR-0027,
+  ADR-0075).
 
-  `lwpt agents` writes a marker-fenced, machine-generated command
-  reference into the project's AGENTS.md; `--check` verifies the block
-  byte-for-byte and exits 1 when stale. The block is rendered from the
-  same registry that drives `--help`, so the two surfaces cannot
-  drift — the last test asserts exactly that, by diffing the --help
-  command list against the generated block.
-
-  Coverage:
-
-    1. Fresh project → AGENTS.md created with markers, subcommands,
-       and the manifest's run tasks.
-    2. Second run is byte-idempotent and reports "up to date".
-    3. --check on a fresh block exits 0; after an in-region edit it
-       exits 1 and writes nothing.
-    4. Regeneration replaces the region while preserving hand-written
-       prose outside the markers.
-    5. A manifest edit (run task removed) makes the block stale;
-       regeneration renders the no-run-tasks placeholder.
-    6. Corrupt marker pair (begin removed) → exit non-zero, file
-       untouched.
-    7. Missing manifest → exit non-zero (agents is project-scoped).
-    8. Every command listed by `lwpt --help` appears in the block.
-
-  Scratch project: minimal manifest with one user-declared run task
-  section, wiped and re-seeded per run. }
+  `lwpt agents` writes a constant marker-fenced block into the project's
+  AGENTS.md, `--check` verifies it byte for byte, and `--schema` prints
+  the manifest schema. The block's exact text is pinned here because
+  changing it makes the block committed in every project stale. }
 
 program Agents.Test;
 
@@ -42,6 +22,20 @@ uses
 const
   MARKER_BEGIN = '<!-- lwpt:agents:begin -->';
   MARKER_END   = '<!-- lwpt:agents:end -->';
+  BLOCK = MARKER_BEGIN + #10#10
+    + '- `lwpt --help` lists the toolkit''s commands and '
+    + '`lwpt <command> --help` describes one.'#10
+    + '- `lwpt run` lists this project''s tasks.'#10
+    + '- `lwpt agents --schema` prints the `lwpt.toml` schema.'#10#10
+    + MARKER_END;
+  { Shape of a block an earlier release wrote. }
+  OLD_BLOCK = MARKER_BEGIN + #10#10
+    + '## `lwpt` command reference'#10#10
+    + '### Subcommands'#10#10
+    + '- `lwpt install [--frozen]` — Resolve and fetch dependencies'#10#10
+    + '### Run tasks'#10#10
+    + 'No run tasks declared in `lwpt.toml`.'#10#10
+    + MARKER_END;
 
 type
   TAgentsE2E = class(TTestSuite)
@@ -55,41 +49,30 @@ type
     procedure AfterAll;  override;
   public
     procedure SetupTests; override;
-    procedure TestGenerateCreatesMarkerFencedReference;
+    procedure TestGenerateCreatesTheBlock;
     procedure TestSecondRunIsByteIdempotent;
     procedure TestCheckFreshExitsZero;
     procedure TestCheckStaleExitsOneAndWritesNothing;
-    procedure TestCheckSchemaDriftExitsOneAndWritesNothing;
-    procedure TestRegenerateReplacesRegionPreservesProse;
-    procedure TestManifestEditGoesStaleThenPlaceholder;
+    procedure TestOlderBlockIsStaleThenReplaced;
+    procedure TestSchemaPrintsWithoutManifest;
+    procedure TestSchemaRejectsCheckAndSilent;
+    procedure TestPositionalIsRefusedWithoutWriting;
     procedure TestCorruptMarkersExitNonZero;
     procedure TestDuplicateMarkersExitNonZero;
     procedure TestInlineMarkerMentionIsProse;
     procedure TestMarkerlessCRLFAppendPreservesBytes;
-    procedure TestPlatformPlaceholderTaskRendersVerbatim;
     procedure TestMixedCaseReservedTaskNameFailsAtLoad;
     procedure TestMissingManifestExitsNonZero;
-    procedure TestHelpAndGeneratedBlockAgree;
+    procedure TestEveryCommandNameIsReserved;
+    procedure TestRepositoryBlockIsCurrent;
   end;
 
 procedure TAgentsE2E.SetupScratchProject;
 begin
-  ForceDirectories(FScratch + '/scripts');
-
   WriteTextFile(FScratch + '/lwpt.toml',
     '[package]'#10 +
     'name = "agents-e2e"'#10 +
-    'version = "0.0.0"'#10 +
-    'units = ["scripts"]'#10 +
-    ''#10 +
-    '[hello]'#10 +
-    'command = "instantfpc"'#10 +
-    'args = ["scripts/hello.pas", "hello world", ""]'#10);
-
-  WriteTextFile(FScratch + '/scripts/hello.pas',
-    'begin'#10 +
-    '  WriteLn(''hello'');'#10 +
-    'end.'#10);
+    'version = "0.0.0"'#10);
 end;
 
 { Byte-exact fixture writer. Tests.Scratch's WriteTextFile round-trips
@@ -135,59 +118,14 @@ begin
   SetCurrentDir(FOrigDir);
 end;
 
-procedure TAgentsE2E.TestGenerateCreatesMarkerFencedReference;
+procedure TAgentsE2E.TestGenerateCreatesTheBlock;
 var
   R: TLwptResult;
-  Content: string;
 begin
   R := RunLwpt(['agents'], FScratch);
   Expect<Integer>(R.ExitCode).ToBe(0);
-  Expect<Boolean>(FileExists(AgentsPath)).ToBe(True);
-
-  Content := ReadAgents;
-  Expect<Boolean>(Pos(MARKER_BEGIN, Content) > 0).ToBe(True);
-  Expect<Boolean>(Pos(MARKER_END, Content) > 0).ToBe(True);
-  { Representative built-ins with their usage + option detail. }
-  Expect<Boolean>(Pos(
-    '- `' + ChangeFileExt(ExtractFileName(LwptBinaryPath), '')
-      + ' install [--preview <name> [--json] | [--frozen | --offline | --accept-moved-tags] [--silent]]`',
-    Content) > 0)
-    .ToBe(True);
-  Expect<Boolean>(Pos('`--frozen`', Content) > 0).ToBe(True);
-  Expect<Boolean>(Pos('`--preview=<value>`', Content) > 0).ToBe(True);
-  Expect<Boolean>(Pos('`--offline`', Content) > 0).ToBe(True);
-  Expect<Boolean>(Pos('- `lwpt agents [--check] [--silent]`', Content) > 0)
-    .ToBe(True);
-  { Manifest structure comes from the parser's immutable schema registry. }
-  Expect<Boolean>(Pos('### Manifest schema', Content) > 0).ToBe(True);
-  Expect<Boolean>(Pos('- `[test]` — table; all manifests;', Content) > 0)
-    .ToBe(True);
-  Expect<Boolean>(Pos('`flags`: array of strings; optional; default: `empty`; '
-    + 'root manifest only; invalid values are errors.', Content) > 0)
-    .ToBe(True);
-  { The manifest's run task, addressable form. }
-  Expect<Boolean>(Pos('- `lwpt run hello` — command: `instantfpc`; '
-    + 'args: [0]=`scripts/hello.pas` [1]=`hello world` [2]=(empty)',
-    Content) > 0)
-    .ToBe(True);
-end;
-
-procedure TAgentsE2E.TestCheckSchemaDriftExitsOneAndWritesNothing;
-var
-  R: TLwptResult;
-  Sabotaged: string;
-begin
-  RunLwpt(['agents'], FScratch);
-  Sabotaged := StringReplace(ReadAgents, '### Manifest schema',
-    '### Manifest schema SABOTAGED', []);
-  WriteBytesFile(AgentsPath, Sabotaged);
-
-  R := RunLwpt(['agents', '--check'], FScratch);
-  Expect<Integer>(R.ExitCode).ToBe(1);
-  Expect<Boolean>(Pos('stale', R.Stderr) > 0).ToBe(True);
-  Expect<Boolean>(ReadAgents = Sabotaged).ToBe(True);
-
-  RunLwpt(['agents'], FScratch);
+  Expect<string>(ReadAgents).ToBe(
+    '# Agent Instructions'#10#10 + BLOCK + #10);
 end;
 
 procedure TAgentsE2E.TestSecondRunIsByteIdempotent;
@@ -219,8 +157,8 @@ var
   Sabotaged: string;
 begin
   RunLwpt(['agents'], FScratch);
-  Sabotaged := StringReplace(ReadAgents, 'command reference',
-    'command reference SABOTAGED', [rfReplaceAll]);
+  Sabotaged := StringReplace(ReadAgents, 'describes one',
+    'describes one SABOTAGED', []);
   WriteBytesFile(AgentsPath, Sabotaged);
 
   R := RunLwpt(['agents', '--check'], FScratch);
@@ -230,53 +168,68 @@ begin
   Expect<Boolean>(ReadAgents = Sabotaged).ToBe(True);
 end;
 
-procedure TAgentsE2E.TestRegenerateReplacesRegionPreservesProse;
+procedure TAgentsE2E.TestOlderBlockIsStaleThenReplaced;
+const
+  BEFORE = '# Mine'#10#10'Hand-written preamble.'#10#10;
+  AFTER = #10#10'Hand-written epilogue.'#10;
 var
   R: TLwptResult;
-  Content: string;
 begin
-  RunLwpt(['agents'], FScratch);
-  Content := 'Hand-written preamble.'#10#10 + ReadAgents
-    + #10'Hand-written epilogue.'#10;
-  WriteBytesFile(AgentsPath, StringReplace(Content, 'command reference',
-    'command reference SABOTAGED', [rfReplaceAll]));
+  WriteBytesFile(AgentsPath, BEFORE + OLD_BLOCK + AFTER);
+  R := RunLwpt(['agents', '--check'], FScratch);
+  Expect<Integer>(R.ExitCode).ToBe(1);
+  Expect<Boolean>(Pos('run "lwpt agents"', R.Stderr) > 0).ToBe(True);
+  Expect<string>(ReadAgents).ToBe(BEFORE + OLD_BLOCK + AFTER);
 
   R := RunLwpt(['agents'], FScratch);
   Expect<Integer>(R.ExitCode).ToBe(0);
-
-  Content := ReadAgents;
-  Expect<Boolean>(Pos('Hand-written preamble.', Content) > 0).ToBe(True);
-  Expect<Boolean>(Pos('Hand-written epilogue.', Content) > 0).ToBe(True);
-  Expect<Boolean>(Pos('SABOTAGED', Content) > 0).ToBe(False);
-  { And the repaired file verifies fresh. }
+  Expect<string>(ReadAgents).ToBe(BEFORE + BLOCK + AFTER);
   R := RunLwpt(['agents', '--check'], FScratch);
   Expect<Integer>(R.ExitCode).ToBe(0);
 end;
 
-procedure TAgentsE2E.TestManifestEditGoesStaleThenPlaceholder;
+procedure TAgentsE2E.TestSchemaPrintsWithoutManifest;
+var
+  R: TLwptResult;
+  Bare: string;
+begin
+  Bare := FScratch + '/schema-only';
+  ForceDirectories(Bare);
+  R := RunLwpt(['agents', '--schema'], Bare);
+  Expect<Integer>(R.ExitCode).ToBe(0);
+  Expect<Integer>(Pos('- `[package]` — table; all manifests;', R.Stdout))
+    .ToBe(1);
+  Expect<Boolean>(Pos('  - `flags`: array of strings; optional; default: '
+    + '`empty`; root manifest only; invalid values are errors.', R.Stdout) > 0)
+    .ToBe(True);
+  Expect<Boolean>(FileExists(Bare + '/AGENTS.md')).ToBe(False);
+end;
+
+procedure TAgentsE2E.TestSchemaRejectsCheckAndSilent;
 var
   R: TLwptResult;
 begin
-  RunLwpt(['agents'], FScratch);
-
-  { Drop the run task from the manifest: the committed block still
-    lists it, so --check must flag drift. }
-  WriteTextFile(FScratch + '/lwpt.toml',
-    '[package]'#10 +
-    'name = "agents-e2e"'#10 +
-    'version = "0.0.0"'#10 +
-    'units = ["scripts"]'#10);
-  R := RunLwpt(['agents', '--check'], FScratch);
+  R := RunLwpt(['agents', '--schema', '--check'], FScratch);
   Expect<Integer>(R.ExitCode).ToBe(1);
+  Expect<string>(R.Stdout).ToBe('');
+  Expect<Boolean>(Pos('--schema cannot be combined with --check', R.Stderr)
+    > 0).ToBe(True);
+  R := RunLwpt(['agents', '--schema', '--silent'], FScratch);
+  Expect<Integer>(R.ExitCode).ToBe(1);
+  Expect<string>(R.Stdout).ToBe('');
+  Expect<Boolean>(Pos('--silent cannot be combined with --schema', R.Stderr)
+    > 0).ToBe(True);
+end;
 
-  R := RunLwpt(['agents'], FScratch);
-  Expect<Integer>(R.ExitCode).ToBe(0);
-  Expect<Boolean>(Pos('No run tasks declared', ReadAgents) > 0).ToBe(True);
-  Expect<Boolean>(Pos('lwpt run hello', ReadAgents) > 0).ToBe(False);
-
-  { Restore the original manifest + block for later tests. }
-  SetupScratchProject;
-  RunLwpt(['agents'], FScratch);
+procedure TAgentsE2E.TestPositionalIsRefusedWithoutWriting;
+var
+  R: TLwptResult;
+begin
+  WriteBytesFile(AgentsPath, OLD_BLOCK);
+  R := RunLwpt(['agents', 'extra'], FScratch);
+  Expect<Integer>(R.ExitCode).ToBe(1);
+  Expect<Boolean>(Pos('unexpected argument "extra"', R.Stderr) > 0).ToBe(True);
+  Expect<string>(ReadAgents).ToBe(OLD_BLOCK);
 end;
 
 procedure TAgentsE2E.TestCorruptMarkersExitNonZero;
@@ -364,34 +317,6 @@ begin
   RunLwpt(['agents'], FScratch);
 end;
 
-procedure TAgentsE2E.TestPlatformPlaceholderTaskRendersVerbatim;
-var
-  R: TLwptResult;
-begin
-  { A platform-interpolated command argument must render as declared —
-    otherwise the committed block differs per platform and --check
-    flips in cross-platform CI. }
-  WriteTextFile(FScratch + '/lwpt.toml',
-    '[package]'#10 +
-    'name = "agents-e2e"'#10 +
-    'version = "0.0.0"'#10 +
-    'units = ["scripts"]'#10 +
-    ''#10 +
-    '[native]'#10 +
-    'command = "instantfpc"'#10 +
-    'args = ["scripts/{platform.os}.pas"]'#10);
-
-  R := RunLwpt(['agents'], FScratch);
-  Expect<Integer>(R.ExitCode).ToBe(0);
-  Expect<Boolean>(Pos('command: `instantfpc`; '
-    + 'args: [0]=`scripts/{platform.os}.pas`',
-    ReadAgents) > 0)
-    .ToBe(True);
-
-  SetupScratchProject;
-  RunLwpt(['agents'], FScratch);
-end;
-
 procedure TAgentsE2E.TestMixedCaseReservedTaskNameFailsAtLoad;
 var
   R: TLwptResult;
@@ -429,127 +354,66 @@ begin
   Expect<Boolean>(FileExists(Bare + '/AGENTS.md')).ToBe(False);
 end;
 
-{ Full-fidelity drift check for one subcommand: its `--help` usage
-  line, every option name, and every option help text must appear in
-  the generated block. Parsed from the live help output so a renderer
-  regression (dropped usage, missing option bullet, truncated help
-  text) fails here even though both surfaces share one registry. }
-procedure ExpectCommandHelpInBlock(const AName, AContent: string);
+procedure TAgentsE2E.TestEveryCommandNameIsReserved;
 var
   R: TLwptResult;
+  Name: string;
   Lines: TStringList;
-  Line, Usage, OptName, OptHelp: string;
-  i, InOptions, SpacePos: Integer;
+  First, i, SpacePos: Integer;
 begin
-  R := RunLwpt([AName, '--help']);
+  R := RunLwpt(['--help']);
   Expect<Integer>(R.ExitCode).ToBe(0);
-
+  { A command also participates in run dispatch. A missing reservation
+    would let the manifest advertise a task shadowed by the CLI. }
   Lines := TStringList.Create;
   try
     Lines.Text := R.Stdout;
-    InOptions := 0;
-    for i := 0 to Lines.Count - 1 do
+    First := Lines.IndexOf('commands:') + 1;
+    Expect<Boolean>(First > 0).ToBe(True);
+    for i := First to Lines.Count - 1 do
     begin
-      Line := Lines[i];
-      if Pos('usage: ', Line) = 1 then
-      begin
-        { "usage: lwpt <name> <usage-args>" → the block bullet must
-          carry the identical command string. }
-        Usage := Copy(Line, Length('usage: ') + 1, MaxInt);
-        Expect<Boolean>(Pos('- `' + Usage + '`', AContent) > 0).ToBe(True);
-        Continue;
-      end;
-      if Trim(Line) = 'options:' then
-      begin
-        InOptions := 1;
-        Continue;
-      end;
-      if (InOptions = 1) and (Pos('  --', Line) = 1) then
-      begin
-        OptName := Trim(Line);
-        { A repeatable option has a space before <value>. Split on
-          the gap between the displayed syntax and the description. }
-        SpacePos := Pos('  ', OptName);
-        Expect<Boolean>(SpacePos > 0).ToBe(True);
-        OptHelp := Trim(Copy(OptName, SpacePos + 1, MaxInt));
-        OptName := Copy(OptName, 1, SpacePos - 1);
-        Expect<Boolean>(Pos('`' + OptName + '`', AContent) > 0).ToBe(True);
-        Expect<Boolean>(Pos(OptHelp, AContent) > 0).ToBe(True);
-      end;
+      Name := Trim(Lines[i]);
+      if Name = '' then Break;
+      SpacePos := Pos(' ', Name);
+      if SpacePos > 0 then
+        Name := Copy(Name, 1, SpacePos - 1);
+      if not IsReservedManifestTaskName(Name) then
+        Fail('Unreserved command name: ' + Name);
     end;
   finally
     Lines.Free;
   end;
 end;
 
-procedure TAgentsE2E.TestHelpAndGeneratedBlockAgree;
+procedure TAgentsE2E.TestRepositoryBlockIsCurrent;
 var
   R: TLwptResult;
-  Help, Content, Line, Name: string;
-  Lines: TStringList;
-  i, InCommands, SpacePos: Integer;
+  Before: string;
 begin
-  RunLwpt(['agents'], FScratch);
-  Content := ReadAgents;
-
-  R := RunLwpt(['--help']);
+  Before := ReadBinaryFile(FOrigDir + '/AGENTS.md');
+  R := RunLwpt(['agents', '--check'], FOrigDir);
   Expect<Integer>(R.ExitCode).ToBe(0);
-  Help := R.Stdout;
-
-  { Every name in --help's `commands:` section must have a bullet in
-    the generated block — and its full per-command help projection
-    (usage + options + help texts) must be present too. Parsed from
-    the live help output, not a hardcoded list, so a newly registered
-    subcommand can never appear in one surface and not the other. }
-  Lines := TStringList.Create;
-  try
-    Lines.Text := Help;
-    InCommands := 0;
-    for i := 0 to Lines.Count - 1 do
-    begin
-      Line := Lines[i];
-      if Trim(Line) = 'commands:' then
-      begin
-        InCommands := 1;
-        Continue;
-      end;
-      if InCommands = 0 then Continue;
-      if Trim(Line) = '' then Break;
-
-      Name := Trim(Line);
-      SpacePos := Pos(' ', Name);
-      if SpacePos > 0 then
-        Name := Copy(Name, 1, SpacePos - 1);
-      Expect<Boolean>(Pos('- `lwpt ' + Name, Content) > 0).ToBe(True);
-      ExpectCommandHelpInBlock(Name, Content);
-      { A command also participates in run dispatch. A missing reservation
-        would let the manifest advertise a task shadowed by the CLI. }
-      if not IsReservedManifestTaskName(Name) then
-        Fail('Unreserved command name: ' + Name);
-    end;
-    { Sanity: the loop actually saw the commands section. }
-    Expect<Integer>(InCommands).ToBe(1);
-  finally
-    Lines.Free;
-  end;
+  Expect<string>(ReadBinaryFile(FOrigDir + '/AGENTS.md')).ToBe(Before);
 end;
 
 procedure TAgentsE2E.SetupTests;
 begin
-  Test('agents creates AGENTS.md with a marker-fenced command reference',
-    TestGenerateCreatesMarkerFencedReference);
+  Test('agents creates AGENTS.md with the constant block',
+    TestGenerateCreatesTheBlock);
   Test('a second run is byte-idempotent and reports up to date',
     TestSecondRunIsByteIdempotent);
   Test('--check on a fresh block exits 0',
     TestCheckFreshExitsZero);
   Test('--check on an edited block exits 1 without writing',
     TestCheckStaleExitsOneAndWritesNothing);
-  Test('--check on schema drift exits 1 without writing',
-    TestCheckSchemaDriftExitsOneAndWritesNothing);
-  Test('regeneration replaces the region and preserves outside prose',
-    TestRegenerateReplacesRegionPreservesProse);
-  Test('a manifest edit goes stale; regeneration renders the placeholder',
-    TestManifestEditGoesStaleThenPlaceholder);
+  Test('a block from an earlier release is stale, then replaced in place',
+    TestOlderBlockIsStaleThenReplaced);
+  Test('--schema prints the manifest schema and needs no manifest',
+    TestSchemaPrintsWithoutManifest);
+  Test('--schema refuses --check and --silent',
+    TestSchemaRejectsCheckAndSilent);
+  Test('a positional argument is refused and nothing is written',
+    TestPositionalIsRefusedWithoutWriting);
   Test('a corrupt marker pair exits non-zero and leaves the file untouched',
     TestCorruptMarkersExitNonZero);
   Test('duplicate markers exit non-zero and leave the file untouched',
@@ -558,14 +422,14 @@ begin
     TestInlineMarkerMentionIsProse);
   Test('appending to a markerless CRLF file preserves its bytes exactly',
     TestMarkerlessCRLFAppendPreservesBytes);
-  Test('a {platform.os} task argument renders verbatim, not interpolated',
-    TestPlatformPlaceholderTaskRendersVerbatim);
   Test('a case-variant reserved task name ([Agents]) fails at manifest load',
     TestMixedCaseReservedTaskNameFailsAtLoad);
   Test('missing lwpt.toml exits non-zero (agents is project-scoped)',
     TestMissingManifestExitsNonZero);
-  Test('every --help command appears in the generated block and is reserved',
-    TestHelpAndGeneratedBlockAgree);
+  Test('every --help command is a reserved task name',
+    TestEveryCommandNameIsReserved);
+  Test('the block in this repository is current',
+    TestRepositoryBlockIsCurrent);
 end;
 
 begin

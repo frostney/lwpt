@@ -302,10 +302,9 @@ older RTL gets caught, and `bootstrap.sh` gets a cold build:
 5. `git status --porcelain` over `lwpt.lock`, `lwpt.cfg`, `.lwpt/modules/`, and `.lwpt/archives/` (the plain install changed no committed toolkit state; defense in depth for [#370](https://github.com/frostney/lwpt/issues/370))
 6. `./build/lwpt format --check`
 7. `./build/lwpt build` (manifest build-entry compile)
-8. `./build/lwpt agents --check` (generated command-reference drift)
-9. `bash .github/ci/test-groups.sh check` verifies complete, disjoint coverage. After setup succeeds, a failed check still leaves both test passes and the inventory check enabled.
-10. `./build/lwpt test <ordinary paths> --bail=0`, then `./build/lwpt test <E2E paths> --bail=0` with `LWPT_ENABLE_NETWORK=1`, both spawning the checked binary
-11. `./build/lwpt test --inventory` — both test passes verify registrations in report mode, which runs test bodies. Inventory-only mode exits before them, so per [issue #381](https://github.com/frostney/lwpt/issues/381) this pass lists every discovered program from the executables the earlier passes cached, compares each record with `tests/test-inventory.tsv`, and checks that the published JSON parses. It never touches the network.
+8. `bash .github/ci/test-groups.sh check` verifies complete, disjoint coverage. After setup succeeds, a failed check still leaves both test passes and the inventory check enabled.
+9. `./build/lwpt test <ordinary paths> --bail=0`, then `./build/lwpt test <E2E paths> --bail=0` with `LWPT_ENABLE_NETWORK=1`, both spawning the checked binary
+10. `./build/lwpt test --inventory` — both test passes verify registrations in report mode, which runs test bodies. Inventory-only mode exits before them, so per [issue #381](https://github.com/frostney/lwpt/issues/381) this pass lists every discovered program from the executables the earlier passes cached, compares each record with `tests/test-inventory.tsv`, and checks that the published JSON parses. It never touches the network.
 
 **Docs stage** (`docs`, skipped in diagnostic mode) runs `markdownlint-cli2`
 against the Markdown corpus, then the unit tests of the CI tooling under

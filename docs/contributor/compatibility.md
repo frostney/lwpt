@@ -48,8 +48,7 @@ in CI. [ADR-0070](../adr/0070-one-x-baseline.md) records the boundary.
 
 ### Manifest and dependency graph
 
-The root `lwpt.toml` describes the project. The
-[generated manifest schema](../../AGENTS.md#manifest-schema) defines the
+The root `lwpt.toml` describes the project. `lwpt agents --schema` prints the
 supported tables, fields, types, defaults, root-only scope and handling of
 invalid values and unknown keys. [Manifest validation](./architecture.md#manifest-model)
 also checks declarations together. Use the documented TOML subset, including
@@ -190,10 +189,9 @@ the test.
 
 ## Interfaces for automation
 
-Use the [generated command reference](../../AGENTS.md#lwpt-command-reference)
-for supported commands and options. `lwpt <command> --help` describes the
-installed binary. Command names, documented flags, selector behavior,
-exit meanings and the reports below are public. Pass globs as single
+`lwpt --help` and `lwpt <command> --help` list the supported commands and
+options of the installed binary. Command names, documented flags, selector
+behavior, exit meanings and the reports below are public. Pass globs as single
 arguments so the shell does not expand them.
 
 - Successful checks return 0. `format --check` and `agents --check` use 1

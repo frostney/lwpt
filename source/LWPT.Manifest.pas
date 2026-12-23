@@ -189,12 +189,6 @@ type
   THook = record
     Name   : string;
     Runnable: TLWPTRunnableCommand;
-    { The command exactly as declared in the manifest, before
-      placeholder interpolation. Surface-rendering consumers (the
-      agents block) use this so generated docs stay identical across
-      platforms; execution always uses the interpolated command. }
-    RawCommand : string;
-    RawArgs : TStringArray;
     Inputs : array of string;
     Output : string;
     { True when the output was retargeted to a build session's private
@@ -1146,7 +1140,6 @@ begin
   if TomlIsString(ANode) then
   begin
     AHook.Runnable.Command := ANode.ScalarText;
-    AHook.RawCommand := AHook.Runnable.Command;
     if AHook.Runnable.Command = '' then
       raise EManifestError.CreateFmt(
         '%s "%s": command must not be empty', [AContext, AName]);
@@ -1158,7 +1151,6 @@ begin
     raise EManifestError.CreateFmt(
       '%s "%s": command must be a string', [AContext, AName]);
   AHook.Runnable.Command := TomlStr(ANode, 'command', '');
-  AHook.RawCommand := AHook.Runnable.Command;
   if AHook.Runnable.Command = '' then
     raise EManifestError.CreateFmt(
       '%s "%s": "command" field is required. See ADR-0011.',
@@ -1170,8 +1162,6 @@ begin
     SetLength(AHook.Runnable.Args, ArgsNode.Items.Count);
     for i := 0 to ArgsNode.Items.Count - 1 do
       AHook.Runnable.Args[i] := ArgsNode.Items[i].ScalarText;
-    AHook.RawArgs := Copy(AHook.Runnable.Args, 0,
-      Length(AHook.Runnable.Args));
   end;
 
   InputsNode := TomlGet(ANode, 'inputs');

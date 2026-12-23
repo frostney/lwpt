@@ -321,7 +321,7 @@ The `lwpt run <name>` subcommand. Two behaviours under one verb: if `<name>` mat
 *Avoid*: "exec" (executes-into-this connotation; lwpt run is dispatch + spawn).
 
 **Agents block**:
-The marker-fenced region (`<!-- lwpt:agents:begin -->` … `<!-- lwpt:agents:end -->`) inside a project's `AGENTS.md` that `lwpt agents` writes and `lwpt agents --check` verifies (per ADR-0027). Machine-written from the subcommand registry — the same objects that drive `--help` — plus the manifest's [Run task](#run-task) entries. Byte-deterministic: LF line endings, no version stamp or timestamp, so `--check` fails only on real drift. Everything outside the markers is hand-written and never touched by the toolkit.
+The marker-fenced region (`<!-- lwpt:agents:begin -->` … `<!-- lwpt:agents:end -->`) inside a project's `AGENTS.md` that `lwpt agents` writes and `lwpt agents --check` verifies (per ADR-0027 and ADR-0075). A constant that points at `lwpt --help`, `lwpt run` and `lwpt agents --schema`. Everything outside the markers is hand-written and never touched by the toolkit.
 *Avoid*: "generated AGENTS.md" (the file is the host; only the block is generated), "agents section" loosely (the term is specifically the marker-fenced region), "agent docs" (harness-side instruction files like CLAUDE.md are a different layer).
 
 ### Shared cache

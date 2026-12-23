@@ -26,7 +26,7 @@ These would silently corrupt the project if violated.
 - **Compiler outputs are invocation-private.** `lwpt build` and `lwpt test` write executables, units, objects, and resources only below their unique project-owned build session (`.lwpt/sessions/<session-id>/` by default, or an identity-verified relocated root). A build may mutate its public manifest output only through fingerprint revalidation plus `AtomicReplaceExecutable` (`AtomicReplaceFile` that, on Windows, retires a still-running old image as residue for the next build or `lwpt repair`); `--clean` forces recompilation and never sweeps shared paths. See [ADR-0020](./docs/adr/0020-isolated-build-sessions.md).
 - **`lwpt install` takes a cross-process lock** at `.lwpt/install.lock` (exclusion: `O_CREAT|O_EXCL` on Unix, `CREATE_NEW` on Windows; liveness: a kernel record lock, `fcntl` on Unix and `LockFileEx` on Windows). Two concurrent installs in the same project fail fast with `EConcurrencyError` naming the holder's PID. A crashed install leaves the lock file behind. `lwpt repair` holds the same lock while it recovers and sweeps tmp, and takes a left-behind lock over only when a kernel record lock (`fcntl`; `LockFileEx`) proves its owner dead; a held lock, a filesystem without record locks, a record without `lock=record`, or a file without an owner record make it fail without changes ([ADR-0053](./docs/adr/0053-install-lock-ownership-and-reclamation.md)). The lock encompasses the full pipeline: crash-recovery cleanup, resolve, fetch, extract, lockfile + cfg write, pruning of the archive the new lock replaces for a package that stays in it ([ADR-0054](./docs/adr/0054-install-prunes-replaced-archives.md)) — and, for the `add`, `remove` and `update` mutation flows ([ADR-0019](./docs/adr/0019-add-remove-subcommands.md), [ADR-0039](./docs/adr/0039-outdated-update-subcommands.md)), full orphan pruning and any `lwpt.toml` commit.
 - **`lwpt.lock` is machine-written, schema v4.** Never hand-edit. For patched dependencies, `patchHash` covers the normalized diff and `computedHash` covers the patched tree. The schema records the verbatim manifest source string, the resolver's chosen ref (tag/SHA), the actual archive URL, the extracted tree's framed digest (`computedHash = "sha256-tree2:<hex>"`: per file, a length-prefixed, strictly validated UTF-8 path (malformed UTF-16 names on Windows are rejected, never replaced), the normalized content length, and the normalized content's SHA-256, in the cross-platform `TreeHashPathCompare` order, with CRLF→LF normalization for NUL-free files), and the cached-archive sha256. Registry entries add `registryOrigin` and `registryRecord`, and one `[registry."<identity>"]` table per origin records the pinned key id, the selection proof's checkpoint, and the recorded accepted state and clock floor; a byte-identical lock is never rewritten ([ADR-0051](./docs/adr/0051-registry-dependency-sources.md)). `--frozen` re-hashes the archive + tree, compares both to the stored hashes, and refuses any link inside an installed module; for registry entries, `--frozen` and `--offline` also verify the committed selection proof from the manifest pin, and `--frozen` re-derives the module tree from the proof-authenticated archive, because `computedHash` is unsigned. For local and workspace entries, `--frozen` re-derives the module tree from its source path under the dependency's include/exclude policy, because a stale committed copy and a stale `computedHash` agree with each other; a missing source fails. [ADR-0070](./docs/adr/0070-one-x-baseline.md) sets the 1.x baseline. Read only schema v4 with [framed tree digests](./docs/adr/0052-lockfile-schema-v4-framed-tree-digest.md). Each package must record `sourceIdentity` and `constraintFingerprint`, and every Git source needs a full `resolvedCommit`. Lock readers reject unsupported schemas without converting them. Keep existing 1.x projects readable throughout 1.x. Future schema changes must follow the [1.x compatibility rules](./docs/contributor/compatibility.md#reading-and-restoring-generated-state).
-- **Subcommand surface is frozen.** Adding a new subcommand requires an ADR. Current set: `install`, `patch` ([ADR-0064](./docs/adr/0064-dependency-patches.md)), `add` + `remove` ([ADR-0019](./docs/adr/0019-add-remove-subcommands.md) — manifest-editing frontends to the install transaction; install-before-write ordering and lockfile-diff pruning are part of their contract), `outdated` + `update` ([ADR-0039](./docs/adr/0039-outdated-update-subcommands.md) — Dependabot-equivalent for git-host deps; `update` rewrites constraints then runs the install transaction), `deps` ([ADR-0060](./docs/adr/0060-source-dependencies.md)), `affected` ([ADR-0061](./docs/adr/0061-affected-targets.md)), `build`, `format`, `lint` ([ADR-0067](./docs/adr/0067-interpreted-lint-rules.md)), `duplication` and `health` ([ADR-0006](./docs/adr/0006-stack-contracts-deferred-from-v1.md), with health's shipped contract in [`docs/user/health.md`](./docs/user/health.md)), `test`, `repair`, `init` ([ADR-0010](./docs/adr/0010-init-subcommand.md)), the `registry init|sync|verify|rotate-key|publish|issue-token|revoke-token|serve` family ([ADR-0043](./docs/adr/0043-self-hosted-registry-origin.md), [ADR-0045](./docs/adr/0045-verified-registry-mirror.md), [ADR-0049](./docs/adr/0049-registry-remote-publication.md)), `run` ([ADR-0013](./docs/adr/0013-run-subcommand-and-build-rename.md)), and `agents` ([ADR-0027](./docs/adr/0027-agents-subcommand.md) — writes/verifies the marker-fenced command reference in `AGENTS.md`; the generated block below is its dogfooded output). An earlier `export` subcommand was retired per [ADR-0015](./docs/adr/0015-drop-export-testing-becomes-workspace-package.md) when the testing framework graduated to `packages/testing/`.
+- **Subcommand surface is frozen.** Adding a new subcommand requires an ADR. Current set: `install`, `patch` ([ADR-0064](./docs/adr/0064-dependency-patches.md)), `add` + `remove` ([ADR-0019](./docs/adr/0019-add-remove-subcommands.md) — manifest-editing frontends to the install transaction; install-before-write ordering and lockfile-diff pruning are part of their contract), `outdated` + `update` ([ADR-0039](./docs/adr/0039-outdated-update-subcommands.md) — Dependabot-equivalent for git-host deps; `update` rewrites constraints then runs the install transaction), `deps` ([ADR-0060](./docs/adr/0060-source-dependencies.md)), `affected` ([ADR-0061](./docs/adr/0061-affected-targets.md)), `build`, `format`, `lint` ([ADR-0067](./docs/adr/0067-interpreted-lint-rules.md)), `duplication` and `health` ([ADR-0006](./docs/adr/0006-stack-contracts-deferred-from-v1.md), with health's shipped contract in [`docs/user/health.md`](./docs/user/health.md)), `test`, `repair`, `init` ([ADR-0010](./docs/adr/0010-init-subcommand.md)), the `registry init|sync|verify|rotate-key|publish|issue-token|revoke-token|serve` family ([ADR-0043](./docs/adr/0043-self-hosted-registry-origin.md), [ADR-0045](./docs/adr/0045-verified-registry-mirror.md), [ADR-0049](./docs/adr/0049-registry-remote-publication.md)), `run` ([ADR-0013](./docs/adr/0013-run-subcommand-and-build-rename.md)), and `agents` ([ADR-0027](./docs/adr/0027-agents-subcommand.md), [ADR-0075](./docs/adr/0075-agents-block-points-at-help.md)). An earlier `export` subcommand was retired per [ADR-0015](./docs/adr/0015-drop-export-testing-becomes-workspace-package.md) when the testing framework graduated to `packages/testing/`.
 - **No new external dependencies** in the LWPT binary distribution. Contributor / CI tooling (when those workstreams land) is separate; documented in [`docs/contributor/tooling.md`](./docs/contributor/tooling.md).
 - **ADRs are append-only.** When a decision changes, write a new ADR that references the old one and keep the old one (`docs/README.md`, "Decision records"). This overrides the installed `domain-modeling` skill's "delete the old ADR".
 
@@ -34,7 +34,7 @@ These would silently corrupt the project if violated.
 
 Daily-driver commands are in the [Quick Reference](#quick-reference) table below. The walkthrough lives in [`docs/contributor/quick-start.md`](./docs/contributor/quick-start.md); the build contract + flag sets + bootstrap pattern in [`docs/user/build-system.md`](./docs/user/build-system.md).
 
-Pre-commit gate (`lefthook.yml`): `lwpt format` + `lwpt agents` (both with `stage_fixed`). The heavyweight checks (`lwpt build` + `lwpt agents --check` + `lwpt test`) run on the PR workflow rather than every local commit. Do not bypass with `--no-verify` unless explicitly asked.
+Pre-commit gate (`lefthook.yml`): `lwpt format` (with `stage_fixed`). The heavyweight checks (`lwpt build` + `lwpt test`) run on the PR workflow rather than every local commit. Do not bypass with `--no-verify` unless explicitly asked.
 
 ## Agent Workflows
 
@@ -85,7 +85,7 @@ Unit-naming, formatter rules, package formatting policy, and line-ending convent
 
 ## Quick Reference
 
-Workflow knowledge that is not derivable from the command surface. The generated command reference below (the `lwpt agents` block) is canonical for subcommands, usage, and options.
+Workflow knowledge that `./build/lwpt --help` does not carry.
 
 | Want to... | Run |
 | --- | --- |
@@ -103,244 +103,9 @@ Workflow knowledge that is not derivable from the command surface. The generated
 
 <!-- lwpt:agents:begin -->
 
-## `lwpt` command reference
-
-Generated by `lwpt agents` from the toolkit's command registry and this project's manifest. Everything between the `lwpt:agents` markers is machine-written: edit outside the markers only, regenerate with `lwpt agents`, verify with `lwpt agents --check`. Run `lwpt <command> --help` for the same reference in a terminal.
-
-### Subcommands
-
-- `lwpt install [--preview <name> [--json] | [--frozen | --offline | --accept-moved-tags] [--silent]]` — Resolve and fetch dependencies
-  - `--frozen` — Verify the lockfile, installed packages and generated compiler paths offline without updating them
-  - `--offline` — Restore locked dependency state without network access
-  - `--accept-moved-tags` — Re-pin locked tags that now point at a different commit (after review)
-  - `--preview=<value>` — Show files selected from a direct dependency or workspace without installing
-  - `--json` — Emit the file preview as a machine-readable document
-  - `--silent` — Suppress progress and print the result of each command or watch cycle
-- `lwpt add <source[@version]> [--name <name>] [--dev] [--silent]` — Add a dependency to the manifest and install it
-  - `--name=<value>` — Dependency name in the manifest (default: the source's last path segment)
-  - `--dev` — Install a development dependency for this project and keep it out of consumers
-  - `--silent` — Suppress progress and print the result of each command or watch cycle
-- `lwpt patch <name> [--commit] [--silent]` — Edit a private copy of an installed direct dependency
-  - `--commit` — Capture the editable copy as a unified diff and install the patched dependency
-  - `--silent` — Suppress progress and print the result of each command or watch cycle
-- `lwpt remove <name> [<name>...] [--silent]` — Remove dependencies from the manifest and prune their modules
-  - `--silent` — Suppress progress and print the result of each command or watch cycle
-- `lwpt outdated [--json] [--silent]` — Compare locked git-host dependencies to advertised tags
-  - `--json` — Emit a machine-readable report of each compared dependency
-  - `--silent` — Suppress progress and print the result of each command or watch cycle
-- `lwpt update [name ...] [--silent]` — Bump constraints and reinstall newer git-host dependencies
-  - `--silent` — Suppress progress and print the result of each command or watch cycle
-- `lwpt build [entry...] [--list [--json] | [--mode dev|release] [--clean] [--jobs N] [--verbose] [--no-cache] [--watch] [--silent] [--run [-- args...]]]` — Compile manifest build entries
-  - `--mode=<value>` — Build mode: dev (default) or release
-  - `--clean` — Force a full rebuild in fresh private staging
-  - `--jobs=<N>` — Maximum concurrent build entries (default: machine budget)
-  - `--verbose` — Replay successful build-entry logs
-  - `--no-cache` — Compile without reading or writing reusable build results
-  - `--list` — List entries and prerequisites without setup. Accepts entry names and --json only
-  - `--json` — With --list, print one versioned JSON object
-  - `--run` — Run one host executable after publication. Pass program arguments after --
-  - `--watch` — Build immediately and rebuild affected entries after saves
-  - `--silent` — Suppress progress and print the result of each command or watch cycle
-- `lwpt deps <entry|test|file>... [--define NAME] [--json] [--silent]` — Explain Pascal unit and include dependencies without compiling
-  - `--define <value>` — Assume this symbol for simple conditional guards. Repeat for more symbols
-  - `--json` — Print one versioned JSON object
-  - `--silent` — Suppress progress and print the result of each command or watch cycle
-- `lwpt affected [entry|test|file...] (--changed PATH | --added PATH | --deleted PATH | --renamed OLD=NEW | --stdin | --base REF [--head REF]) [--extra-inputs GLOB] [--json] [--silent]` — Explain compiler readers and suggest targets for changed paths
-  - `--changed <value>` — A modified file. Repeat for more files
-  - `--added <value>` — A new file
-  - `--deleted <value>` — A removed file
-  - `--renamed <value>` — A rename written as OLD=NEW
-  - `--extra-inputs <value>` — Select the full scope when a path matches this glob
-  - `--stdin` — Read paths or tab-separated M/A/D/R records
-  - `--base=<value>` — Compare a local Git revision to the checkout
-  - `--head=<value>` — Require a clean checkout at this revision
-  - `--json` — Print one versioned JSON object
-  - `--silent` — Suppress progress and print the result of each command or watch cycle
-- `lwpt format [selector...] [--check] [--silent]` — Format code (opt into unit ordering with format.group-uses or format.sort-uses)
-  - `--check` — Report files needing formatting without rewriting; exit 1 if any
-  - `--silent` — Suppress progress and print the result of each command or watch cycle
-- `lwpt lint [selector...] [--json] [--silent]` — Run configured Pascal lint rules over the analysis scope
-  - `--json` — Emit the deterministic machine-readable analysis envelope
-  - `--silent` — Suppress progress and print the result of each command or watch cycle
-- `lwpt duplication [--json] [--silent]` — Report manifest-scoped Pascal token clones
-  - `--json` — Emit the deterministic machine-readable analysis envelope
-  - `--silent` — Suppress progress and print the result of each command or watch cycle
-- `lwpt test [selector...] [--list [--json] | [--jobs N] [--bail N] [--verbose] [--inventory | [--report <file>] [--watch]] [--no-cache] [--priority PATH] [--silent]]` — Discover and run *.Test.pas files
-  - `--jobs=<N>` — Maximum concurrent test programs (default: shared machine budget)
-  - `--bail=<N>` — Stop after N compile or runtime failures; 0 runs the full queue
-  - `--verbose` — Replay successful test logs
-  - `--inventory` — Emit registered suites and cases as deterministic JSON without running tests
-  - `--no-cache` — Compile without reading or writing reusable test executables
-  - `--list` — List matching files without setup. Accepts selectors and --json only
-  - `--json` — With --list, print one versioned JSON object
-  - `--report=<value>` — Write test results and failed paths as JSON after hooks and cleanup
-  - `--priority <value>` — Claim this selected path early on parallel runs with bail disabled. Repeat for more paths
-  - `--watch` — Run immediately and rerun the selection after saves
-  - `--silent` — Suppress progress and print the result of each command or watch cycle
-- `lwpt repair [--silent]` — Recover interrupted installs and clean up project and shared caches
-  - `--silent` — Suppress progress and print the result of each command or watch cycle
-- `lwpt registry <init|sync|verify|rotate-key|publish|issue-token|revoke-token|serve> [<archive>] [--data-dir <path>] [configuration options] [--silent]` — Initialize, synchronize, verify, rotate keys, publish, manage publication tokens or serve a self-hosted registry
-  - `--data-dir=<value>` — Registry data directory (default: .lwpt/registry)
-  - `--identity=<value>` — Stable canonical HTTPS origin identity (init only)
-  - `--base-url=<value>` — Canonical public base URL (init only; default: http://localhost:8080)
-  - `--listen=<value>` — Listen address (init only; default: localhost)
-  - `--port=<N>` — Listen port (init only; default: 8080)
-  - `--tls-pkcs12=<value>` — PKCS#12 identity path required by HTTPS (init only)
-  - `--tls-password-env=<value>` — Environment variable containing the PKCS#12 password (init only)
-  - `--role=<value>` — Registry role: origin (default) or mirror (init only)
-  - `--upstream=<value>` — Canonical upstream base URL (required for mirror init)
-  - `--key-id=<value>` — Pinned origin root Ed25519 key ID (required for mirror init and publish)
-  - `--public-key=<value>` — Pinned origin root public key in hex: encoding (required for mirror init and publish)
-  - `--from-key=<value>` — Expected current signing key ID (required for rotate-key; guards retries)
-  - `--max-store-bytes=<value>` — Mirror data-directory byte budget (mirror init only; default: 34359738368)
-  - `--max-sync-bytes=<value>` — Bytes one mirror synchronization may add (mirror init only; default: 8589934592)
-  - `--packages=<value>` — Comma-separated package names, `name*` prefixes, or `*` the token may use (issue-token only)
-  - `--actions=<value>` — Token actions: publish, yank, or publish,yank (issue-token only; default: publish)
-  - `--expires-days=<value>` — Token lifetime in days, 1 to 365 (issue-token only; default: 90)
-  - `--label=<value>` — Printable token label shown by verify (issue-token only)
-  - `--token-id=<value>` — ID of the token to revoke (revoke-token only)
-  - `--origin=<value>` — Origin contact base URL to publish to (publish only; the archive path follows publish)
-  - `--token-env=<value>` — Environment variable holding the publication token (publish only; default: LWPT_REGISTRY_TOKEN)
-  - `--full` — Verify the client proof and read every referenced archive (verify only)
-  - `--silent` — Suppress progress and print the result of each command or watch cycle
-- `lwpt init [--yes] [--force | --adopt | --from <program>] [--silent]` — Start a LWPT project or adopt a manifest or Pascal program
-  - `--yes` — Skip prompts and use defaults derived from the directory name
-  - `--force` — Overwrite the manifest and starter program without asking
-  - `--adopt` — Fill in missing scaffold around an existing manifest without modifying it
-  - `--from=<value>` — Create a manifest for an existing project-relative Pascal program
-  - `--silent` — Suppress progress and print the result of each command or watch cycle
-- `lwpt run [<task-name> | <subcommand> [subcommand-args...]] [--silent]` — List tasks and aliases with no arguments, or run one by name
-  - `--silent` — Suppress progress and print the result of each command or watch cycle
-- `lwpt health [--json] [--hotspots] [--silent]` — Report Pascal complexity and optional Git hotspots
-  - `--json` — Write the deterministic machine-readable report
-  - `--hotspots` — Enrich complexity with the latest 100 commits of local Git churn
-  - `--silent` — Suppress progress and print the result of each command or watch cycle
-- `lwpt agents [--check] [--silent]` — Write or verify the agent-facing command reference in AGENTS.md
-  - `--check` — Verify the AGENTS.md block matches the current command surface; exit 1 when stale
-  - `--silent` — Suppress progress and print the result of each command or watch cycle
-
-### Run tasks
-
-No run tasks declared in `lwpt.toml`.
-
-### Manifest schema
-
-Generated from the same immutable structural registry used by manifest validation. Domain-specific syntax and cross-field rules remain in the parser; see the project documentation for those details.
-
-- `[package]` — table; all manifests; invalid values are errors; unknown keys are ignored. Package identity and Pascal unit roots.
-  - `name`: string; optional; default: `unnamed`; invalid values are ignored as absent. Package name.
-  - `version`: string; optional; default: `0.0.0`; invalid values are ignored as absent. Package version.
-  - `units`: array of strings; optional; default: `empty`; invalid values and items are skipped. Pascal unit-root paths.
-- `[dependencies]` — table; all manifests; invalid values are errors; unknown keys are ignored. Named dependency declarations.
-  - `<name>`: string or table; optional; invalid values are errors. Bare `<source>@<version>` shorthand or an inline table.
-- `[dev-dependencies]` — table; all manifests; invalid values are errors; unknown keys are ignored. Like [dependencies], included for the current project and its discovered workspaces only. Tools contribute regular dependencies.
-  - `<name>`: string or table; optional; invalid values are errors. Development source or an inline dependency table.
-- `[dependencies].<name>` — string or inline table; all manifests; invalid values are errors; unknown keys are ignored. A source shorthand or expanded dependency declaration. LWPT rejects the fields repo, ref, tag, asset, path, subdir.
-  - `source`: string; required; invalid values are errors. `owner/repo` (GitHub), `<host>:owner/repo` (built-in or custom host), an HTTPS tarball, a local path, `workspace:<version>`, or `registry:[<alias>/]<package>`.
-  - `version`: string; optional; default: `none`; invalid values are ignored as absent. Version range, exact version, SHA, or tag.
-  - `include`: array of strings; optional; default: `all files`; invalid values and items are skipped. Post-extraction include globs.
-  - `exclude`: array of strings; optional; default: `none`; invalid values and items are skipped. Post-extraction exclude globs.
-  - `patch`: string; optional; default: `none`; root manifest only; invalid values are errors. Project-relative unified diff applied after filtering, before hashing.
-- `[sources]` — table; all manifests; invalid values are errors; unknown keys are ignored. Named custom Git-host URL templates.
-  - `<name>`: table; optional; invalid values are ignored as absent. One custom source declaration.
-- `[sources].<name>` — inline table; all manifests; invalid values are ignored as absent; unknown keys are ignored. One custom Git-host source.
-  - `archive`: string; required; invalid values are errors. HTTPS archive template containing {user}, {repository}, and {ref}.
-  - `git`: string; required; invalid values are errors. HTTPS smart-HTTP template containing {user} and {repository}.
-- `[registries]` — table; root manifest only; invalid values are errors; unknown keys are ignored. Registry origins that `registry:` dependencies resolve through (ADR-0051).
-  - `default`: string; optional; default: `the only declared registry`; invalid values are errors. Alias used by `registry:<package>`; the alias `default` is reserved.
-  - `<alias>`: table; optional; invalid values are errors. One registry declaration.
-- `[registries].<alias>` — table; root manifest only; invalid values are errors; unknown keys are errors. One registry origin: identity, pinned root key, and ordered contacts.
-  - `identity`: string; optional; default: `advertised by the contacts, then locked`; invalid values are errors. Canonical HTTPS origin identity.
-  - `key-id`: string; required; invalid values are errors. Pinned Ed25519 root key ID (`ed25519:<sha256 of the key>`).
-  - `public-key`: string; required; invalid values are errors. Pinned Ed25519 root public key (`hex:<64 hex digits>`).
-  - `origin`: string; conditional; default: `identity`; invalid values are errors. Origin contact URL; required when identity is omitted.
-  - `mirrors`: array of strings; optional; default: `empty`; invalid values are errors. Mirror contact URLs, tried in order before the origin.
-- `[workspaces]` — table; all manifests; invalid values are errors; unknown keys are ignored. Workspace discovery globs.
-  - `include`: array of strings; optional; default: `empty`; invalid values and items are skipped. Workspace discovery globs.
-  - `exclude`: array of strings; optional; default: `empty`; invalid values and items are skipped. Workspace exclusion globs.
-- `[build]` — table; all manifests; invalid values are errors; unknown keys are ignored. Single-entry shorthand or named build entries.
-  - `<name>`: string or table; optional; invalid values are errors. Named entry; build.source enables single-entry shorthand.
-- `[build].<name>` — string or table; all manifests; invalid values are errors; unknown keys are ignored. One compiler-neutral build entry.
-  - `source`: string; conditional; invalid values are ignored as absent. Compiler entry-point path.
-  - `output`: string; optional; default: `source path without extension; shorthand: build/<package name>`; invalid values are ignored as absent. Published executable path.
-  - `depends`: array of strings; optional; default: `empty`; invalid values are errors. Prerequisite build-entry names.
-  - `flags`: array of strings; optional; default: `empty`; root manifest only; invalid values are errors. Ordered compiler-driver arguments.
-  - `compiler`: string; optional; default: `[compiler].default`; root manifest only; invalid values are errors. Named compiler-profile override.
-  - `target`: table; optional; default: `compiler native target`; root manifest only; invalid values are errors. Explicit target tuple.
-  - `prebuild`: table; optional; default: `empty`; root manifest only; invalid values are ignored as absent. Per-entry prebuild command map.
-  - `postbuild`: table; optional; default: `empty`; root manifest only; invalid values are ignored as absent. Per-entry postbuild command map.
-- `[build].<name>.target` — table; root manifest only; invalid values are errors; unknown keys are errors. An explicit complete compiler target tuple.
-  - `os`: string; required; invalid values are errors. Target operating system.
-  - `architecture`: string; required; invalid values are errors. Target architecture.
-  - `abi`: string; optional; default: `empty`; invalid values are errors. Optional target ABI.
-  - `environment`: string; optional; default: `empty`; invalid values are errors. Optional target execution environment.
-- `[compiler]` — table; root manifest only; invalid values are errors; unknown keys are ignored. Root-owned compiler profile selection.
-  - `default`: string; optional; default: `host default`; invalid values are errors. Default profile name.
-  - `profiles`: table; optional; default: `empty`; invalid values are errors. Named compiler-profile map.
-- `[compiler.profiles].<name>` — table; root manifest only; invalid values are errors; unknown keys are ignored. One built-in or external compiler profile. LWPT rejects the fields executable, script.
-  - `driver`: string; required; invalid values are errors. Built-in or external driver identity.
-  - `command`: string; optional; default: `driver default`; invalid values are errors. Direct compiler command.
-  - `args`: array of strings; optional; default: `empty`; invalid values are errors. Ordered command arguments.
-  - `version`: string; optional; default: `*`; invalid values are errors. Compiler version constraint.
-  - `inputs`: array of strings; optional; default: `empty`; invalid values are errors. Files and directories the command reads that the reusable-result fingerprint must cover.
-- `[version]` — table; all manifests; invalid values are errors; unknown keys are ignored. Generated version-include settings.
-  - `output`: string; optional; default: `empty`; invalid values are ignored as absent. Generated include path.
-  - `prefix`: string; optional; default: `BAKED`; invalid values are ignored as absent. Generated constant prefix.
-  - `constant-only`: boolean; optional; default: `false`; invalid values are errors. Write only the version declaration inside an existing const section, without a build date.
-- `[lwpt]` — table; all manifests; invalid values are errors; unknown keys are ignored. Toolkit-state path overrides.
-  - `modules-dir`: string; optional; default: `toolkit default`; invalid values are ignored as absent. Installed-module directory override.
-  - `archives-dir`: string; optional; default: `toolkit default`; invalid values are ignored as absent. Archive-cache directory override.
-  - `tmp-dir`: string; optional; default: `toolkit default`; invalid values are ignored as absent. Private temporary directory override.
-  - `sessions-dir`: string; optional; default: `toolkit default`; invalid values are ignored as absent. Private compiler-session directory override.
-  - `cfg-file`: string; optional; default: `toolkit default`; invalid values are ignored as absent. Compiler response-file override.
-- `[format]` — table; all manifests; invalid values are errors; unknown keys are ignored. Formatter scope and uses-clause policy.
-  - `include`: array of strings; optional; default: `empty`; invalid values and items are skipped. Formatter-scope additions.
-  - `exclude`: array of strings; optional; default: `empty`; invalid values and items are skipped. Formatter-scope subtraction.
-  - `sort-uses`: boolean; optional; default: `same as group-uses, otherwise false`; invalid values are errors. Alphabetise eligible uses clauses within each group. Changing unit order can change program behavior.
-  - `group-uses`: boolean; optional; default: `same as sort-uses, otherwise false`; invalid values are errors. Group platform, compiler library, package and project units. Comments or directives preserve order.
-- `[analysis]` — table; all manifests; invalid values are errors; unknown keys are ignored. Shared Pascal analysis source scope.
-  - `include`: array of strings; optional; default: `empty`; invalid values are errors. Analysis-scope additions.
-  - `exclude`: array of strings; optional; default: `empty`; invalid values are errors. Analysis-scope subtraction.
-- `[lint]` — table; root manifest only; invalid values are errors; unknown keys are errors. Explicit interpreted lint rules and workspace policy.
-  - `rulesets`: array of strings; optional; default: `empty`; invalid values are errors. Local ruleset paths or builtin:recommended. No implicit rules.
-  - `inherit`: boolean; optional; default: `true`; invalid values are errors. Apply root lint policy to this workspace.
-  - `severity`: table; optional; default: `empty`; invalid values are errors. Map quoted ruleset.rule identifiers to info, warning, error or off.
-- `[health]` — table; all manifests; invalid values are errors; unknown keys are errors. Optional complexity and hotspot limits.
-  - `paths`: table; optional; default: `unset`; invalid values are errors. Patterns start at the declaring manifest. The last match per field wins among folders and globs.
-  - `max-routine-cyclomatic`: integer; optional; default: `unset`; invalid values are errors. Non-negative routine cyclomatic limit.
-  - `max-routine-cognitive`: integer; optional; default: `unset`; invalid values are errors. Non-negative routine cognitive limit.
-  - `max-file-cyclomatic`: integer; optional; default: `unset`; invalid values are errors. Non-negative file cyclomatic limit.
-  - `max-file-cognitive`: integer; optional; default: `unset`; invalid values are errors. Non-negative file cognitive limit.
-  - `max-hotspot-score`: integer; optional; default: `unset`; invalid values are errors. Integer hotspot limit from 0 to 100.
-- `[health.paths."<pattern>"]` — table; all manifests; invalid values are errors; unknown keys are errors. Per-file overrides for health. A literal file wins over a matching folder or glob.
-  - `max-routine-cyclomatic`: integer; optional; default: `inherit`; invalid values are errors. Non-negative routine cyclomatic limit.
-  - `max-routine-cognitive`: integer; optional; default: `inherit`; invalid values are errors. Non-negative routine cognitive limit.
-  - `max-file-cyclomatic`: integer; optional; default: `inherit`; invalid values are errors. Non-negative file cyclomatic limit.
-  - `max-file-cognitive`: integer; optional; default: `inherit`; invalid values are errors. Non-negative file cognitive limit.
-  - `max-hotspot-score`: integer; optional; default: `inherit`; invalid values are errors. Integer hotspot limit from 0 to 100.
-  - `exclude`: boolean; optional; default: `inherit`; invalid values are errors. Omit matching files from this command only.
-- `[duplication]` — table; all manifests; invalid values are errors; unknown keys are ignored. Token-clone floor and optional percentage limit.
-  - `paths`: table; optional; default: `unset`; invalid values are errors. Patterns start at the declaring manifest. The last match per field wins among folders and globs.
-  - `maximum-percent`: integer; optional; default: `unset`; invalid values are errors. Integer duplication limit from 0 to 100.
-  - `minimum-tokens`: integer; optional; default: `100`; invalid values are errors. Clone floor; minimum accepted value is 25.
-- `[duplication.paths."<pattern>"]` — table; all manifests; invalid values are errors; unknown keys are errors. Per-file clone floor and exclusion. The percentage remains project-wide.
-  - `minimum-tokens`: integer; optional; default: `inherit`; invalid values are errors. Clone floor; minimum accepted value is 25.
-  - `exclude`: boolean; optional; default: `inherit`; invalid values are errors. Omit matching files from this command only.
-- `[test]` — table; all manifests; invalid values are errors; unknown keys are ignored. Test compiler and scheduler policy.
-  - `bail`: integer; optional; default: `0`; invalid values are errors. Non-negative failure count; zero runs the full queue.
-  - `flags`: array of strings; optional; default: `empty`; root manifest only; invalid values are errors. Ordered test compiler arguments.
-- `[preinstall] / [postinstall] / [prebuild] / [postbuild] / [pretest] / [posttest]` — table; root manifest only; invalid values are errors; unknown keys are ignored. Root lifecycle command maps.
-  - `<name>`: string or table; optional; invalid values are errors. One lifecycle hook.
-- `<hook entry>` — string or inline table; root manifest only; invalid values are errors; unknown keys are errors. A direct command with optional staleness gating.
-  - `command`: string; required; invalid values are errors. Direct child-process command.
-  - `args`: array of strings; optional; default: `empty`; invalid values are errors. Ordered command arguments.
-  - `inputs`: array of strings; conditional; default: `empty`; invalid values are errors. Non-empty staleness input globs.
-  - `output`: string; conditional; default: `empty`; invalid values are errors. Staleness output, paired with inputs.
-- `[<task-name>]` — table; root manifest only; invalid values are errors; unknown keys are errors. An otherwise-unknown top-level section carrying command.
-  - `command`: string; required; invalid values are errors. Direct child-process command.
-  - `args`: array of strings; optional; default: `empty`; invalid values are errors. Ordered command arguments.
-  - `inputs`: array of strings; conditional; default: `empty`; invalid values are errors. Non-empty staleness input globs.
-  - `output`: string; conditional; default: `empty`; invalid values are errors. Staleness output, paired with inputs.
+- `lwpt --help` lists the toolkit's commands and `lwpt <command> --help` describes one.
+- `lwpt run` lists this project's tasks.
+- `lwpt agents --schema` prints the `lwpt.toml` schema.
 
 <!-- lwpt:agents:end -->
 

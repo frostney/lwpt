@@ -5,7 +5,7 @@ Pinned tool versions, environment variables, lint/format/test commands, OpenSSL 
 ## Executive Summary
 
 - **FPC 3.2.2 is pinned for v1.** Verify live with `fpc -iV` before any change that depends on FPC behavior — memory and prior conversation are not acceptable sources.
-- **Lefthook 2.x runs the pre-commit hook.** Local pre-commit runs `lwpt format` and `lwpt agents` with `stage_fixed: true`; the heavyweight gates (`lwpt format --check` + `lwpt build` + `lwpt agents --check` + `lwpt test`) run on the PR workflow in CI. Install with `lefthook install`.
+- **Lefthook 2.x runs the pre-commit hook.** Local pre-commit runs `lwpt format` with `stage_fixed: true`; the heavyweight gates (`lwpt format --check` + `lwpt build` + `lwpt test`) run on the PR workflow in CI. Install with `lefthook install`.
 - **Build configuration uses the worker-budget environment too.** Alongside
   `LWPT_CACHE_DIR`, `FPC_TARGET_CPU`, and `PATH`, builds consume the
   `LWPT_WORKER_*` settings below. `--jobs=<n>` is the invocation ceiling; the
@@ -133,13 +133,9 @@ pre-commit:
       glob: "*.{pas,inc,dpr,toml}"
       run: ./build/lwpt format
       stage_fixed: true
-    agents:
-      glob: "*.{pas,toml,md}"
-      run: ./build/lwpt agents
-      stage_fixed: true
 ```
 
-The local hook refreshes formatting and the generated `AGENTS.md` command reference; both commands re-stage their changes. The heavyweight checks — `lwpt format --check` + `lwpt build` + `lwpt agents --check` + `lwpt test` — run on the PR workflow rather than every local commit, keeping local commits fast and the pre-merge gate strict.
+The local hook refreshes formatting and re-stages its changes. The heavyweight checks — `lwpt format --check` + `lwpt build` + `lwpt test` — run on the PR workflow rather than every local commit, keeping local commits fast and the pre-merge gate strict.
 
 Install once per fresh clone: `lefthook install`.
 
