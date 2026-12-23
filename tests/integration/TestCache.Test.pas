@@ -1130,7 +1130,7 @@ begin
   Environment := CacheEnvironment(FScratch + '/resource-cache', FScratch + '/resource-marker');
   RecursiveDelete(ProjectRoot);
   RecursiveDelete(FScratch + '/resource-cache');
-  WriteTextFile(ProjectRoot + '/lwpt.toml', '[package]'#10'name = "resource"'#10
+  WriteTextFile(ProjectRoot + '/' + MANIFEST_FILE, '[package]'#10'name = "resource"'#10
     + 'version = "0.0.0"'#10'units = ["source"]'#10'[build]'#10
     + 'probe = { source = "source/Probe.Test.pas", output = "build/probe" }'#10
     + '[prebuild]'#10 + Hook + '[pretest]'#10 + Hook);
@@ -1162,7 +1162,7 @@ procedure TTestCache.TestLinkedObject;
 var
   ProjectRoot, Output: string;
   Environment: TStringArray;
-  TestRun: TLwptResult;
+  Build, TestRun: TLwptResult;
 
   procedure CompileValue(const AValue: Integer);
   begin
@@ -1175,6 +1175,12 @@ var
 
   procedure Check(const AValue: Integer; const AHit: Boolean);
   begin
+    Build := RunLwpt(['build', '--verbose'], ProjectRoot, Environment);
+    RequireSuccess('linked object build', Build);
+    Expect<Boolean>(Pos('cache hit:', Build.Stdout) > 0).ToBe(AHit);
+    Expect<Integer>(RunChildCommand(ProjectRoot, ExpectedExe(ProjectRoot + '/build/probe'),
+      [], Output)).ToBe(0);
+    Expect<string>(Trim(Output)).ToBe('VALUE=' + IntToStr(AValue));
     TestRun := RunLwpt(['test', '--verbose'], ProjectRoot, Environment);
     RequireSuccess('linked object', TestRun);
     Expect<Boolean>(Pos('cache hit:', TestRun.Stdout) > 0).ToBe(AHit);
@@ -1186,8 +1192,9 @@ begin
   Environment := CacheEnvironment(FScratch + '/object-cache', FScratch + '/object-marker');
   RecursiveDelete(ProjectRoot);
   RecursiveDelete(FScratch + '/object-cache');
-  WriteTextFile(ProjectRoot + '/lwpt.toml', '[package]'#10'name = "object"'#10
-    + 'version = "0.0.0"'#10'units = ["source"]'#10);
+  WriteTextFile(ProjectRoot + '/' + MANIFEST_FILE, '[package]'#10'name = "object"'#10
+    + 'version = "0.0.0"'#10'units = ["source"]'#10'[build]'#10
+    + 'probe = { source = "source/Probe.Test.pas", output = "build/probe" }'#10);
   WriteTextFile(ProjectRoot + '/source/Probe.Test.pas', 'program Probe;'#10
     + '{$L ../build/code/value.o}'#10
     + 'function ReadValue: LongInt; cdecl; external;'#10

@@ -1061,6 +1061,23 @@ begin
     Expect<Boolean>(After.Publication <> Before.Publication).ToBe(True);
     WriteText(FScratch + '/source/app.pas', 'program app; {$R images.rc} begin end.');
     Expect<string>(Capture.Cache).ToBe('');
+    { Exclude the resource from the directory scan. Only the directive in
+      page.inc can bring app.res back as an input to both fingerprints. }
+    WriteText(FScratch + '/source/app.pas', 'program app; {$I page.inc} begin end.');
+    WriteText(FScratch + '/source/page.inc', '{$R *.res}');
+    WriteText(FScratch + '/source/app.res', 'first');
+    SetLength(Request.ExcludedPaths, 1);
+    Request.ExcludedPaths[0] := 'source/app.res';
+    Before := Capture;
+    Expect<Boolean>(Before.Cache <> '').ToBe(True);
+    After := Capture;
+    Expect<string>(After.Cache).ToBe(Before.Cache);
+    Expect<string>(After.Publication).ToBe(Before.Publication);
+    WriteText(FScratch + '/source/app.res', 'other');
+    After := Capture;
+    Expect<Boolean>(After.Cache <> Before.Cache).ToBe(True);
+    Expect<Boolean>(After.Publication <> Before.Publication).ToBe(True);
+    Request.ExcludedPaths := nil;
     WriteText(FScratch + '/source/app.pas',
       'program app; {$IFDEF WINDOWS}{$R ../build/page.res}{$ENDIF} begin end.');
     Before := Capture;

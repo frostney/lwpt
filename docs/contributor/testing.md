@@ -43,14 +43,9 @@ Live-network behavior is also repository policy. LWPT's network-touching test pr
 
 `lwpt test` caches verified compilation artifacts by default through the same
 per-user `build-results` object store, producer leases, aggregate budget,
-eviction, corruption handling, and `lwpt repair` path as `lwpt build`. Its
-fingerprint has a separate test-program identity and covers project-relative
-source and transitive content, resolved dependency state, manifest, lockfile,
-configuration, test flags, the content of every search directory and response
-file that the configuration, test flags, or compiler profile arguments name,
-compiler driver, live version and reported build, target, normalized arguments, and relevant
-environment. Equivalent worktrees can therefore reuse
-an entry without making absolute session or checkout paths part of its identity.
+eviction, corruption handling, and `lwpt repair` path as `lwpt build`.
+Each test program has its own [cache key](../user/build-system.md#what-changes-the-cache-key)
+that equivalent worktrees can share.
 
 A hit verifies and expands the complete driver-reported artifact set only into
 the current invocation-private test job. LWPT then launches that executable as

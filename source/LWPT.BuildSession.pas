@@ -1751,6 +1751,8 @@ end;
 procedure CaptureLinkedFiles(const AFields: TStrings; const ARoot: string;
   const AGraph: TLWPTDependencyGraph; const ADigests: TFPStringHashTable;
   var ABypass: string);
+const
+  UnverifiedLinkReason = 'unverified linker input';
 var
   Directories: TStringList;
   Path, Name: string;
@@ -1762,7 +1764,7 @@ var
   begin
     if not LongPathFileExists(AFile) then Exit;
     Digest := InputFileContent(AFile, False, ADigests);
-    if Length(Digest) <> UnitSourceDigestLength then ABypass := 'unverified linker input';
+    if Length(Digest) <> UnitSourceDigestLength then ABypass := UnverifiedLinkReason;
     AddField(AFields, 'linked-candidate', ProjectRelativePath(ARoot, AFile));
     AddField(AFields, 'linked-content', Digest);
     Found := True;
@@ -1781,7 +1783,7 @@ var
   end;
 
 begin
-  if AGraph.UnverifiedLink then ABypass := 'unverified linker input';
+  if AGraph.UnverifiedLink then ABypass := UnverifiedLinkReason;
   if (Length(AGraph.LinkedResources) = 0) and (Length(AGraph.LinkedObjects) = 0) then Exit;
   Directories := TStringList.Create;
   try
