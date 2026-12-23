@@ -213,7 +213,11 @@ The formatter can still prefix parameters in these cases.
 
 - The declaration and implementation match in the same file.
 - A nested routine's parent has no include.
-- A program has a header and includes only mode settings.
+- A unit, program, library or package has an unconditional header and a
+  final `end.` in the same file. The file has an extension other than
+  `.inc` and any includes contain only directives or comments. For
+  example, a unit that includes only mode settings from `Shared.inc`
+  can still rename parameters in a private helper.
 
 Two known limits err on the side of leaving a parameter as it is:
 
