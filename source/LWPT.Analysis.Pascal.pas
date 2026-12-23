@@ -110,6 +110,7 @@ function PascalConditionalDirectiveDelta(const AToken: TLWPTPascalToken):
 implementation
 
 const
+  AmbiguousCommentMode = 'conditional mode makes comment nesting ambiguous';
   PascalKeywords: array[0..111] of string = (
     'absolute', 'abstract', 'and', 'array', 'as', 'asm', 'assembler',
     'automated', 'begin', 'case', 'cdecl', 'class', 'const',
@@ -458,8 +459,7 @@ var
         comment text as code. A literal unmatched opener only has a
         valid non-nested reading. }
       if Depth = 0 then
-        RaiseLexicalError(ASourceName, 'conditional mode makes comment nesting ambiguous',
-          StartLine, StartColumn);
+        RaiseLexicalError(ASourceName, AmbiguousCommentMode, StartLine, StartColumn);
       Index := FlatEnd;
       Line := FlatLine;
       Column := FlatColumn;

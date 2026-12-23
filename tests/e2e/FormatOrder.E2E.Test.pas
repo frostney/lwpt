@@ -110,7 +110,9 @@ const
     + 'procedure PrintValue(Count: Integer);'#10
     + 'function Twice(Factor: Integer): Integer;'#10'implementation'#10
     + 'function Twice(Factor: Integer): Integer;'#10
-    + 'begin Twice := 2 * Factor; end;'#10
+    + '  function DoubleValue(Value: Integer): Integer;'#10
+    + '  begin DoubleValue := 2 * Value; end;'#10
+    + 'begin Twice := DoubleValue(Factor); end;'#10
     + 'var Entry: record Other: Integer; end;'#10
     + '{$I body.inc}'#10'end.'#10;
   Header = 'procedure PrintValue(Count: Integer);'#10;
@@ -144,7 +146,8 @@ begin
   FormatAndCheck('src/Sample.pas');
   Expect<string>(ReadBinaryFile(IncludePath)).ToBe(BeforeInclude);
   Expect<Boolean>(Pos('PrintValue(Count:', ReadBinaryFile(UnitPath)) > 0).ToBe(True);
-  Expect<Boolean>(Pos('2 * AFactor', ReadBinaryFile(UnitPath)) > 0).ToBe(True);
+  Expect<Boolean>(Pos('DoubleValue(AFactor)', ReadBinaryFile(UnitPath)) > 0).ToBe(True);
+  Expect<Boolean>(Pos('2 * AValue', ReadBinaryFile(UnitPath)) > 0).ToBe(True);
   FormatAndCheck('src');
   WriteTextFile(IncludePath, Header + 'begin with Entry do WriteLn(Twice(Count)); end;'#10);
   CheckProgram('42');
@@ -155,6 +158,23 @@ begin
   if R.ExitCode <> 0 then Fail(R.Stdout + R.Stderr);
   Expect<string>(ReadBinaryFile(IncludePath)).ToBe(BeforeInclude);
   CheckProgram('42');
+
+  { The include can supply the final end of its parent unit, even if
+    its filename looks like a complete module. }
+  Configure('');
+  WriteTextFile(UnitPath, StringReplace(UnitText, '{$I body.inc}'#10'end.',
+    '{$I SampleImpl.pas}', []));
+  WriteTextFile(FRoot + '/src/SampleImpl.pas', Header + Body + 'end.'#10);
+  CheckProgram('42');
+  FormatAndCheck('src/SampleImpl.pas');
+  FormatAndCheck('src/Sample.pas');
+
+  { An external declaration is already exempt from renaming. }
+  WriteTextFile(IncludePath, Header + 'external;'#10);
+  R := RunLwpt(['format', 'src/body.inc'], FRoot);
+  if R.ExitCode <> 0 then Fail(R.Stdout + R.Stderr);
+  Expect<Boolean>(Pos('kept parameter names', R.Stdout) > 0).ToBe(False);
+  Expect<string>(ReadBinaryFile(IncludePath)).ToBe(Header + 'external;'#10);
 end;
 
 procedure TFormatOrder.TestInvalidPolicy;

@@ -98,6 +98,7 @@ end;
 
 const
   MaxIncludeDepth = 32;
+  IncludeExtension = '.inc';
 
 type
   TLineIndexArray = array of Integer;
@@ -227,7 +228,7 @@ constructor TSourceTokens.Create(const ALines: TStringList;
   const APath, AProjectRoot: string);
 var
   Source: string;
-  Position: Integer;
+  Position, FirstToken, LastToken: Integer;
 begin
   inherited Create;
   FLines := ALines;
@@ -249,12 +250,16 @@ begin
   if FProjectRoot = '' then FProjectRoot := ExtractFileDir(ExpandFileName(APath));
   FTokens := TokenizePascal(Source, ProjectRelativePath(FProjectRoot, ExpandFileName(APath)),
     True, False, ReadInclude, @FMaySplit);
-  { A selected fragment has no link back to the source that includes it.
-    The caller may supply the other half of any unpaired routine. }
-  Position := High(FTokens);
-  while (Position >= 0) and IsDirective(Position) do Dec(Position);
-  FMaySplit := FMaySplit or SameText(ExtractFileExt(APath), '.inc')
-    or not IsText(Position, '.');
+  { An included fragment may be a .pas file with the enclosing unit's
+    final end. Require both boundaries before treating it as a module. }
+  FirstToken := 0;
+  LastToken := High(FTokens);
+  while (FirstToken <= LastToken) and IsDirective(FirstToken) do Inc(FirstToken);
+  while (LastToken >= FirstToken) and IsDirective(LastToken) do Dec(LastToken);
+  FMaySplit := FMaySplit or SameText(ExtractFileExt(APath), IncludeExtension)
+    or not IsText(LastToken, '.')
+    or not (IsText(FirstToken, 'unit') or IsText(FirstToken, 'program')
+      or IsText(FirstToken, 'library') or IsText(FirstToken, 'package'));
   SetLength(FReplacements, Length(FTokens));
   SetLength(FReplaced, Length(FTokens));
   SetLength(FSpacesBefore, Length(FTokens));
@@ -1798,18 +1803,6 @@ begin
     end;
     CollectUnpaired(Declarations, Bodies, UnpairedDeclarations);
     CollectUnpaired(Bodies, Declarations, UnpairedBodies);
-    { The same rule must hold for each side, even if only one is selected
-      or the other has to skip the rename for a different reason. }
-    if FSource.FMaySplit then
-      for RoutineIndex := 0 to FIndex.Count - 1 do
-      begin
-        Key := FIndex.Routine(RoutineIndex).NameGroup;
-        if (UnpairedDeclarations.IndexOf(Key) < 0) and
-           (UnpairedBodies.IndexOf(Key) < 0) then Continue;
-        Block(Key, AllNames);
-        for Pair in FParameters[RoutineIndex] do
-          if Pair.NewName <> '' then FSource.FKeptParameters := True;
-      end;
     for Entry in Tally do
     begin
       Key := Entry.Key;
@@ -1818,6 +1811,24 @@ begin
          ((UnpairedDeclarations.IndexOf(Key) >= 0) and (UnpairedBodies.IndexOf(Key) >= 0)) then
         Block(Key, AllNames);
     end;
+    { The same rule must hold for each side, even if only one is selected
+      or the other has to skip the rename for a different reason. }
+    if FSource.FMaySplit then
+      for RoutineIndex := 0 to FIndex.Count - 1 do
+      begin
+        Header := FIndex.Routine(RoutineIndex);
+        if Header.Body = rbExternal then Continue;
+        Key := Header.NameGroup;
+        if (UnpairedDeclarations.IndexOf(Key) < 0) and
+           (UnpairedBodies.IndexOf(Key) < 0) then Continue;
+        { A nested declaration and its body must both be in the same
+          parent. Includes elsewhere in the unit cannot split them. }
+        if (Header.Parent <> NoRoutine) and RoutineIsSafe(Header.Parent) then Continue;
+        for Pair in FParameters[RoutineIndex] do
+          if (Pair.NewName <> '') and not IsBlocked(Header, Pair.OldName) then
+            FSource.FKeptParameters := True;
+        Block(Key, AllNames);
+      end;
   finally
     UnpairedBodies.Free;
     UnpairedDeclarations.Free;
@@ -1929,7 +1940,6 @@ begin
   for RoutineIndex := 0 to FIndex.Count - 1 do
     FParameters[RoutineIndex] := HeaderParameters(RoutineIndex);
 
-  BlockAmbiguousGroups;
   for RoutineIndex := 0 to FIndex.Count - 1 do
   begin
     Header := FIndex.Routine(RoutineIndex);
@@ -1959,6 +1969,8 @@ begin
     end;
   end;
 
+  { Only report an include boundary if it prevents an otherwise safe edit. }
+  BlockAmbiguousGroups;
   for RoutineIndex := 0 to FIndex.Count - 1 do
   begin
     Header := FIndex.Routine(RoutineIndex);

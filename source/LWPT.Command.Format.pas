@@ -62,6 +62,7 @@ uses
   =========================================================================== }
 const
   FORMATTABLE_EXTS: array[0..3] of string = ('.pas', '.inc', '.dpr', '.lpr');
+  KeptParametersMessage = '  kept parameter names: %s (routine may cross an include boundary)';
 
 function IsFormattableExt(const AName: string): Boolean; inline;
 var
@@ -461,8 +462,7 @@ begin
       end;
       if KeptParameters then
       begin
-        Path := '  kept parameter names: ' + ExtractFileName(FinalFiles[i])
-          + ' (routine may cross an include boundary)';
+        Path := Format(KeptParametersMessage, [ExtractFileName(FinalFiles[i])]);
         if ACheckOnly then WriteCommandResultLine(Path)
         else WriteLn(Path);
       end;
