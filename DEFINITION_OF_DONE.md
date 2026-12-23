@@ -132,7 +132,8 @@ feature or a consumer-project responsibility.
 Release preparation runs the release-specific local evidence that integrated
 CI does not provide: frozen and generated-state verification, version
 agreement, format check, a release-mode build, Markdown lint, architecture
-drift, and changelog preview. A complete local ordinary/E2E rerun does not substitute for absent or stale exact-main integrated evidence;
-that state blocks preparation. After preparation changes, rerun only affected
+drift, and changelog preview. A complete local ordinary/E2E rerun does not
+substitute for absent or stale exact-main integrated evidence; that state
+blocks preparation. After preparation changes, rerun only affected
 focused suites locally and let the preparation PR plus integrated-main CI
 provide the complete matrix.

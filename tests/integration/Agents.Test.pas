@@ -178,6 +178,7 @@ begin
   R := RunLwpt(['agents', '--check'], FScratch);
   Expect<Integer>(R.ExitCode).ToBe(1);
   Expect<Boolean>(Pos('run "lwpt agents"', R.Stderr) > 0).ToBe(True);
+  Expect<string>(ReadAgents).ToBe(BEFORE + OLD_BLOCK + AFTER);
 
   R := RunLwpt(['agents'], FScratch);
   Expect<Integer>(R.ExitCode).ToBe(0);
@@ -213,7 +214,8 @@ begin
   Expect<Boolean>(Pos('--schema cannot be combined with --check', R.Stderr)
     > 0).ToBe(True);
   R := RunLwpt(['agents', '--schema', '--silent'], FScratch);
-  Expect<Boolean>(R.ExitCode <> 0).ToBe(True);
+  Expect<Integer>(R.ExitCode).ToBe(1);
+  Expect<string>(R.Stdout).ToBe('');
   Expect<Boolean>(Pos('--silent cannot be combined with --schema', R.Stderr)
     > 0).ToBe(True);
 end;
