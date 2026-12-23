@@ -1744,6 +1744,52 @@ begin
   end;
 end;
 
+{ FPC resolves resources relative to the owning module, even when the
+  directive lives in a shared include. Objects can also come from the
+  working directory or a unit or object search path. Hash every existing
+  candidate, so a new shadowing file changes the next capture as well. }
+procedure CaptureLinkedFiles(const AFields: TStrings; const ARoot: string;
+  const AGraph: TLWPTDependencyGraph; const ADigests: TFPStringHashTable;
+  var ABypass: string);
+var
+  Directories: TStringList;
+  Path, Name, Directory, Spelling, Full, Digest: string;
+  Found: Boolean;
+begin
+  if AGraph.UnverifiedLink then ABypass := 'unverified linker input';
+  if Length(AGraph.LinkedFiles) = 0 then Exit;
+  Directories := TStringList.Create;
+  try
+    Directories.CaseSensitive := True;
+    Directories.Sorted := True;
+    Directories.Duplicates := dupIgnore;
+    Directories.Add(ARoot);
+    for Path in AGraph.Files do
+      Directories.Add(ExtractFileDir(RootedPath(ARoot, Path)));
+    for Path in AGraph.Inputs.View.Paths do Directories.Add(RootedPath(ARoot, Path));
+    for Path in AGraph.Inputs.View.Search.LinkPaths do Directories.Add(RootedPath(ARoot, Path));
+    for Name in AGraph.LinkedFiles do
+    begin
+      AddField(AFields, 'linked-file', Name);
+      Found := False;
+      for Spelling in IncludeSpellings(NativePath(StringReplace(Name, '\', '/', [rfReplaceAll]))) do
+        for Directory in Directories do
+        begin
+          Full := ResolveStoragePath(Directory, Spelling);
+          if not FileExists(Full) then Continue;
+          Digest := InputFileContent(Full, False, ADigests);
+          if Length(Digest) <> UnitSourceDigestLength then ABypass := 'unverified linker input';
+          AddField(AFields, 'linked-candidate', ProjectRelativePath(ARoot, Full));
+          AddField(AFields, 'linked-content', Digest);
+          Found := True;
+        end;
+      if not Found then ABypass := 'unresolved linker input';
+    end;
+  finally
+    Directories.Free;
+  end;
+end;
+
 { An explicit path can step outside every search directory, so its
   content must guard complete results as well as unit restoration. Keep
   unsuccessful candidates too, in case one later shadows the winner. }
@@ -1765,6 +1811,10 @@ begin
   Index := TLWPTDependencyIndex.Create(AView.Request.Inputs.Defines);
   try
     Graph := Index.Trace(Inputs);
+    CaptureLinkedFiles(AFields, ARoot, Graph, ADigests, ABypass);
+    { A PPU can refer to a copied resource or an object in its private
+      output directory. Never transplant it without those side files. }
+    AExplicit := Length(Graph.LinkedFiles) > 0;
     for Edge in Graph.Edges do
       if Edge.ExplicitPath or (Edge.Reference.ExplicitPath <> '') then
       begin

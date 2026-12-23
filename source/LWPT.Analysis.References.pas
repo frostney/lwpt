@@ -20,8 +20,9 @@ type
   end;
   TLWPTSourceReferences = record
     Items: array of TLWPTReference;
+    LinkedFiles: LWPT.Core.TStringArray;
     Uncertain: string;
-    ChangesSearchPath: Boolean;
+    ChangesSearchPath, UnverifiedLink: Boolean;
   end;
 
 function SourceReferences(const AText, ASource: string;
@@ -70,6 +71,7 @@ type
       const ALine: Integer);
     procedure Enter(const AWord, AArgument: string);
     procedure ContinueBranch(const AWord: string);
+    procedure LinkedFile(const AOperand: string; const AResource: Boolean);
     procedure Directive;
     function Spelling: string;
     procedure ReadUnit;
@@ -187,6 +189,33 @@ begin
   end;
 end;
 
+procedure TLWPTReferenceReader.LinkedFile(const AOperand: string; const AResource: Boolean);
+var
+  Name: string;
+  Count: Integer;
+begin
+  { FPC takes a quoted filename or the rest of the directive. A resource
+    script can in turn read other files. Only compiled resources and
+    literal object names have a closed set of inputs here. }
+  Name := UnquotePascalPath(AOperand);
+  if (Name = '') or (Pos('*', Name) <> 0) or (Pos('%', Name) <> 0)
+    or (Pos('$', Name) <> 0) or (Pos('''', Name) <> 0) or (Pos('"', Name) <> 0)
+    or (Name[1] = '~') or not IsWellFormedTreePath(Name) then
+  begin
+    FResult.UnverifiedLink := True;
+    Exit;
+  end;
+  if ExtractFileExt(Name) = '' then
+  begin
+    if AResource then Name := Name + '.res' else Name := Name + '.o';
+  end;
+  if AResource and not SameText(ExtractFileExt(Name), '.res') then
+    FResult.UnverifiedLink := True;
+  Count := Length(FResult.LinkedFiles);
+  SetLength(FResult.LinkedFiles, Count + 1);
+  FResult.LinkedFiles[Count] := Name;
+end;
+
 procedure TLWPTReferenceReader.Directive;
 var
   Word, Argument: string;
@@ -219,13 +248,24 @@ begin
           if SameText(FDefines[I], Argument) then FDefines[I] := '';
       if Pos(':=', Argument) <> 0 then Unknown('source macros');
     end
-    else if (Word = 'unitpath') or (Word = 'includepath') or (Word = 'link')
-      or (Word = 'linkframework') or (Word = 'linklibpath')
-      or (Word = 'linklib') or (Word = 'resource') or (Word = 'linkres')
-      or (Word = 'l') or ((Word = 'r') and not (Info.Following in ['+', '-'])) then
+    else if (Word = 'unitpath') or (Word = 'includepath') or (Word = 'objectpath')
+      or (Word = 'librarypath') or (Word = 'linklibpath') then
     begin
-      if (Word = 'unitpath') or (Word = 'includepath') then
-        FResult.ChangesSearchPath := True;
+      FResult.ChangesSearchPath := True;
+      Unknown('source search, link or resource directive');
+    end
+    else if (Word = 'link') or (Word = 'l') or (Word = 'resource')
+      or (Word = 'linkres') or ((Word = 'r') and not (Info.Following in ['+', '-'])) then
+    begin
+      LinkedFile(Argument, (Word <> 'l') and (Word <> 'link'));
+      Unknown('source search, link or resource directive');
+    end
+    else if (Word = 'linklib') or (Word = 'linkframework') then
+    begin
+      { Named SDK frameworks belong to the platform toolchain. A library
+        or an explicit framework path needs linker-specific resolution. }
+      if (Word = 'linklib') or (Pos('/', Argument) <> 0) or (Pos('\', Argument) <> 0) then
+        FResult.UnverifiedLink := True;
       Unknown('source search, link or resource directive');
     end;
   end;

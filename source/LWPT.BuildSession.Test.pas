@@ -65,6 +65,7 @@ type
     {$IFDEF OBJECTSTORE_TESTING}
     procedure TestOptionFileChangedAfterReadIsRefused;
     procedure TestViewConfigurationCannotChange;
+    procedure TestLinkedInputFingerprints;
     procedure TestOneCaptureForPublicationAndReuse;
     procedure TestShadowingCandidateAfterReadIsSeen;
     {$ENDIF}
@@ -1022,6 +1023,45 @@ begin
     on E: ELWPTError do Refused := Pos('listing compiler inputs', E.Message) > 0;
   end;
   Expect<Boolean>(Refused).ToBe(True);
+end;
+
+procedure TLWPTBuildSessionTests.TestLinkedInputFingerprints;
+var
+  Request: TLWPTBuildPublicationRequest;
+  Original: string;
+  Before, After: TLWPTBuildFingerprints;
+
+  function Capture: TLWPTBuildFingerprints;
+  begin
+    Result := CaptureBuildFingerprints(FScratch, MANIFEST_FILE, CFG_FILE,
+      LOCKFILE, MODULES_DIR, Request);
+  end;
+
+begin
+  ResetScratch;
+  WriteText(FScratch + '/' + MANIFEST_FILE, '[package]'#10'name = "app"');
+  WriteText(FScratch + '/source/app.pas', 'program app; {$LINK ../build/code/value.o} begin end.');
+  Request := BasicRequest;
+  Request.CheckUnitView := True;
+  Original := GetCurrentDir;
+  if not SetCurrentDir(FScratch) then Fail('cannot enter scratch project');
+  try
+    Before := Capture;
+    Expect<string>(Before.Cache).ToBe('');
+    WriteText(FScratch + '/build/code/value.o', 'first');
+    After := Capture;
+    Expect<Boolean>(After.Cache <> '').ToBe(True);
+    Expect<Boolean>(After.Publication <> Before.Publication).ToBe(True);
+    Before := After;
+    WriteText(FScratch + '/build/code/value.o', 'other');
+    After := Capture;
+    Expect<Boolean>(After.Cache <> Before.Cache).ToBe(True);
+    Expect<Boolean>(After.Publication <> Before.Publication).ToBe(True);
+    WriteText(FScratch + '/source/app.pas', 'program app; {$R *.res} begin end.');
+    Expect<string>(Capture.Cache).ToBe('');
+  finally
+    if not SetCurrentDir(Original) then Fail('cannot leave scratch project');
+  end;
 end;
 
 procedure TLWPTBuildSessionTests.TestViewConfigurationCannotChange;
@@ -2524,6 +2564,7 @@ begin
     TestOneCaptureForPublicationAndReuse);
   Test('refuse a staged option edit with the same unit selection',
     TestViewConfigurationCannotChange);
+  Test('linked files guard cache lookup and publication together', TestLinkedInputFingerprints);
   Test('an option file changed after its read is refused',
     TestOptionFileChangedAfterReadIsRefused);
   Test('a candidate that appears after the lookup is seen',
