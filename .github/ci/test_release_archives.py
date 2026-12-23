@@ -31,7 +31,15 @@ EXPECTED = {
 }
 
 
-def stub(name):
+SYSTEM = b"/usr/lib/libSystem.B.dylib"
+
+
+def dylib(name, command=0xC):
+    size = (24 + len(name) + 1 + 7) & ~7
+    return struct.pack("<6I", command, size, 24, 0, 0, 0) + name.ljust(size - 24, b"\0")
+
+
+def stub(name, imports=(dylib(SYSTEM),)):
     """An in-bounds entry point and one executable, file-backed segment."""
     cpu, system = name.split("-")
     if system == "linux":
@@ -43,9 +51,11 @@ def stub(name):
         return ident + header + load + bytes(4)
     if system == "darwin":
         machine = 0x01000007 if cpu == "x86_64" else 0x0100000C
-        header = struct.pack("<8I", 0xFEEDFACF, machine, 0, 2, 2, 96, 0, 0)
-        load = struct.pack("<II16s4Q4I", 0x19, 72, b"__TEXT", 0, 132, 0, 132, 5, 5, 0, 0)
-        return header + load + struct.pack("<IIQQ", 0x80000028, 24, 128, 0) + bytes(4)
+        commands = b"".join(imports)
+        entry = 128 + len(commands)
+        header = struct.pack("<8I", 0xFEEDFACF, machine, 0, 2, 2 + len(imports), entry - 32, 0, 0)
+        load = struct.pack("<II16s4Q4I", 0x19, 72, b"__TEXT", 0, entry + 4, 0, entry + 4, 5, 5, 0, 0)
+        return header + load + commands + struct.pack("<IIQQ", 0x80000028, 24, entry, 0) + bytes(4)
     machine, magic, size = (0x8664, 0x20B, 240) if cpu == "x86_64" else (0x14C, 0x10B, 224)
     header = (b"MZ" + bytes(58) + struct.pack("<I", 64) + b"PE\0\0"
               + struct.pack("<HHIIIHH", machine, 1, 0, 0, 0, size, 2))
@@ -180,6 +190,33 @@ class Archives(unittest.TestCase):
         (self.dist / "lwpt-unexpected.zip").touch()
         with self.assertRaisesRegex(ValueError, "unexpected"):
             release.verify_distribution(self.dist, VERSION)
+
+    def test_macos_linkage(self):
+        for name in ("x86_64-darwin", "aarch64-darwin"):
+            with self.subTest(target=name):
+                # An unused string is not a dependency. A parser finding no
+                # imports must still fail even with libSystem in the payload.
+                self.assertEqual(release.identify(stub(name) + b"libssl.dylib"), name)
+                with self.assertRaisesRegex(ValueError, "libSystem"):
+                    release.identify(stub(name, ()) + SYSTEM)
+                for command in (0xC, 0x80000018, 0x8000001F, 0x20, 0x80000023):
+                    for path in (b"@rpath/libssl.3.dylib", b"/usr/local/lib/libcrypto.dylib",
+                                 b"@loader_path/LibSSL-1_1.dylib"):
+                        with self.subTest(command=command, path=path):
+                            image = stub(name, (dylib(SYSTEM), dylib(path, command)))
+                            with self.assertRaisesRegex(ValueError, "links OpenSSL"):
+                                release.identify(image)
+                for bad in (struct.pack("<II", 0xC, 8), dylib(b""),
+                            struct.pack("<6I", 0xC, 32, 8, 0, 0, 0) + b"corrupt\0",
+                            struct.pack("<6I", 0xC, 32, 32, 0, 0, 0) + b"outside\0",
+                            struct.pack("<6I", 0xC, 32, 24, 0, 0, 0) + b"no-null!"):
+                    self.assertIsNone(release.identify(stub(name, (dylib(SYSTEM), bad))))
+
+    def test_macos_linkage_in_archive(self):
+        name = "aarch64-darwin"
+        self.binary(name).write_bytes(stub(name, (dylib(b"libcrypto.3.dylib"), dylib(SYSTEM))))
+        with self.assertRaisesRegex(ValueError, "links OpenSSL"):
+            self.package()
 
     def test_truncated_headers_and_non_executables(self):
         for name in EXPECTED:
