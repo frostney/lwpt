@@ -1109,17 +1109,31 @@ procedure TFormatCommentsAndStrings.TestConditionalCommentModes;
 var
   Path, Original, Reason: string;
 
-  procedure CheckAmbiguous(const ADirective, AOpen, AClose: string);
+  procedure CheckAmbiguous(const ADirective, AOpen, AClose: string;
+    const AClosed: Boolean = True);
+  var
+    LastDelimiter, InitialMode, Define: string;
   begin
-    Original := SourceLines(['program Choice;', '{$mode objfpc}',
-      '{$ifdef NEVER_DEFINED}' + ADirective + '{$endif}',
+    LastDelimiter := AClose;
+    InitialMode := '{$mode objfpc}';
+    Define := '';
+    if not AClosed then
+    begin
+      { Only the non-nested reading is a complete program. }
+      InitialMode := '';
+      LastDelimiter := '';
+      Define := 'USE_FLAT';
+    end;
+    Original := SourceLines(['program Choice;', InitialMode,
+      '{$ifdef USE_FLAT}' + ADirective + '{$endif}',
       AOpen + ' outer ' + AOpen + ' inner ' + AClose,
       'procedure Example(Count: Integer); begin WriteLn(Count) ; end;',
-      AClose, 'begin end.']);
+      LastDelimiter, 'begin end.']);
     Path := WriteTempPas('Choice', Original);
-    Expect<Boolean>(CompilesWithFPC(Path)).ToBe(True);
+    Expect<Boolean>(CompilesWithFPC(Path, Define)).ToBe(True);
     Expect<Boolean>(FormatFile(Path, rmCheck, Reason)).ToBe(False);
     Expect<Boolean>(Contains(Reason, 'Choice.pas(4,1): conditional mode')).ToBe(True);
+    Expect<string>(ReadFile(Path)).ToBe(Original);
     Expect<Boolean>(FormatFile(Path, rmFormat, Reason)).ToBe(False);
     Expect<Boolean>(Contains(Reason, 'comment nesting ambiguous')).ToBe(True);
     Expect<string>(ReadFile(Path)).ToBe(Original);
@@ -1128,8 +1142,16 @@ var
 begin
   CheckAmbiguous('{$mode delphi}', '{', '}');
   CheckAmbiguous('{$modeswitch nestedcomments-}', '(*', '*)');
+  CheckAmbiguous('{$mode delphi}', '{', '}', False);
+  CheckAmbiguous('{$modeswitch nestedcomments-}', '(*', '*)', False);
   WriteTextFile(FixtureDirectory + '/Inactive.inc', '{$mode delphi}'#10);
   CheckAmbiguous('{$I Inactive.inc}', '{', '}');
+  { The compiler can select a guarded mode even though the formatter
+    cannot assume the guard is open. }
+  WriteTextFile(FixtureDirectory + '/Inactive.inc', SourceLines([
+    '{$ifndef MODE_SET}', '{$define MODE_SET}', '{$mode delphi}',
+    '{$I Inactive.inc}', '{$endif}']));
+  CheckAmbiguous('{$I Inactive.inc}', '{', '}', False);
   { An unconditional setting removes the uncertainty. }
   Original := SourceLines(['program ResetMode;',
     '{$ifdef NEVER_DEFINED}{$mode delphi}{$endif}', '{$mode objfpc}',
@@ -1449,12 +1471,12 @@ var
 
 begin
   Root := ExpandFileName(ScratchRoot + '/guarded');
-  WriteTextFile(Root + '/Self.inc', SourceLines(['{$ifndef SELF_INC}', '{$define SELF_INC}',
-    '{$mode delphi}', '{$I Self.inc}', '{$endif}']));
+  WriteTextFile(Root + '/Self.inc', SourceLines(['{$modeswitch nestedcomments-}',
+    '{$ifndef SELF_INC}', '{$define SELF_INC}', '{$I Self.inc}', '{$endif}']));
   ExpectProgram('Self.inc');
   WriteTextFile(Root + '/First.inc', '{$I Second.inc}');
-  WriteTextFile(Root + '/Second.inc', SourceLines(['{$ifndef SECOND_INC}', '{$define SECOND_INC}',
-    '{$mode delphi}', '{$I First.inc}', '{$endif}']));
+  WriteTextFile(Root + '/Second.inc', SourceLines(['{$modeswitch nestedcomments-}',
+    '{$ifndef SECOND_INC}', '{$define SECOND_INC}', '{$I First.inc}', '{$endif}']));
   ExpectProgram('First.inc');
   ExpectScanned('Second.inc');
 end;

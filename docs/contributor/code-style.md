@@ -164,9 +164,10 @@ does not evaluate conditionals. If a conditional mode switch could change
 where a comment ends, the formatter leaves the file untouched and reports the
 ambiguous comment. `format --check` fails in that case. Even a guard such as
 `{$ifdef FPC}{$mode delphi}{$endif}` leaves the nesting mode uncertain.
-A literal opening brace in a comment and a closing brace later in the
-file can then produce two possible readings. An unconditional mode
-directive restores a known mode for later comments.
+A second opening brace inside a comment then makes the first closing
+brace ambiguous, even if the nested reading would reach the end of the
+file without another closing brace. The same applies to `(* … *)`.
+An unconditional mode directive restores a known mode for later comments.
 
 When an include leads back to a file on the current chain, the formatter skips the
 repeat if any step in the cycle is conditional. An unconditional cycle

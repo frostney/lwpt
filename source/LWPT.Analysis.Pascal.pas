@@ -407,13 +407,12 @@ var
   procedure ScanComment(const ABraceComment: Boolean;
     const ADirective: Boolean);
   var
-    Depth, FlatEnd, FlatLine, FlatColumn: Integer;
+    Depth: Integer;
     Nested: Boolean;
 
   begin
     Depth := 1;
     Nested := AMode.Nested or AMode.Uncertain;
-    FlatEnd := 0;
     if ABraceComment then Advance
     else
     begin
@@ -444,28 +443,15 @@ var
         Dec(Depth);
         Advance;
         if not ABraceComment then Advance;
-        if AMode.Uncertain and (FlatEnd = 0) and (Depth > 0) then
-        begin
-          FlatEnd := Index;
-          FlatLine := Line;
-          FlatColumn := Column;
-        end;
+        { The flat reading ends here. The nested reading still covers
+          the next token, even if it never finds its closing delimiter. }
+        if AMode.Uncertain and (Depth > 0) then
+          RaiseLexicalError(ASourceName, AmbiguousCommentMode, StartLine, StartColumn);
       end
       else
         Advance;
     end;
-    if FlatEnd <> 0 then
-    begin
-      { If both readings have a closing delimiter, one would expose
-        comment text as code. A literal unmatched opener only has a
-        valid non-nested reading. }
-      if Depth = 0 then
-        RaiseLexicalError(ASourceName, AmbiguousCommentMode, StartLine, StartColumn);
-      Index := FlatEnd;
-      Line := FlatLine;
-      Column := FlatColumn;
-    end
-    else if Depth > 0 then
+    if Depth > 0 then
       RaiseLexicalError(ASourceName, 'unterminated comment', StartLine,
         StartColumn);
     if ADirective then
