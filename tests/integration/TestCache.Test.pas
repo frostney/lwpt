@@ -1094,6 +1094,10 @@ begin
 end;
 
 procedure TTestCache.TestLinkedResource;
+const
+  Hook = 'stamp = { command = "fpcres", args = ["assets/stamp.rc", "-of", "res",'
+    + ' "-o", "build/page/stamp.res"], inputs = ["assets/stamp.rc", "assets/stamp.txt"],'
+    + ' output = "build/page/stamp.res" }'#10;
 var
   ProjectRoot, Output: string;
   Environment: TStringArray;
@@ -1128,17 +1132,25 @@ begin
   RecursiveDelete(FScratch + '/resource-cache');
   WriteTextFile(ProjectRoot + '/lwpt.toml', '[package]'#10'name = "resource"'#10
     + 'version = "0.0.0"'#10'units = ["source"]'#10'[build]'#10
-    + 'probe = { source = "source/Probe.Test.pas", output = "build/probe" }'#10);
+    + 'probe = { source = "source/Probe.Test.pas", output = "build/probe" }'#10
+    + '[prebuild]'#10 + Hook + '[pretest]'#10 + Hook);
   WriteTextFile(ProjectRoot + '/source/Probe.Test.pas', 'program Probe;'#10
-    + '{$mode delphi}{$H+}{$I page.inc}'#10'uses Classes, SysUtils;'#10
+    + '{$mode delphi}{$H+}{$L+}{$L-}{$I page.inc}'#10'uses Classes, SysUtils;'#10
     + 'var Stream: TResourceStream; Text: AnsiString;'#10'begin'#10
     + '  Stream := TResourceStream.Create(HInstance, ''PAGE'', PChar(10));'#10
     + '  SetLength(Text, Stream.Size); Stream.ReadBuffer(Text[1], Stream.Size); Stream.Free;'#10
     + '  WriteLn(Trim(Text)); if Trim(Text) = ''BBB'' then Halt(7)'#10'end.'#10);
   WriteTextFile(ProjectRoot + '/source/page.inc', '{$R ../build/page/page.res}'#10);
   WriteTextFile(ProjectRoot + '/assets/page.rc', 'PAGE RCDATA "data.txt"'#10);
+  WriteTextFile(ProjectRoot + '/assets/stamp.rc', 'STAMP RCDATA "stamp.txt"'#10);
+  WriteTextFile(ProjectRoot + '/assets/stamp.txt', 'one');
   ForceDirectories(ProjectRoot + '/build/page');
   Generate('AAA');
+  Check('AAA', False, 0);
+  Check('AAA', True, 0);
+  { No directive mentions the stamp. Only the declared hook outputs can
+    invalidate these results. The embedded resource remains unchanged. }
+  WriteTextFile(ProjectRoot + '/assets/stamp.txt', 'two');
   Check('AAA', False, 0);
   Check('AAA', True, 0);
   Generate('BBB');

@@ -1701,7 +1701,7 @@ begin
     AddPathArray(Fields, ARoot, 'compiler-command-inputs', ARequest.CompilerCommandInputs,
       ARequest.ExcludedPaths, ADigests);
     AddPathArray(Fields, ARoot, 'prerequisite-outputs', ARequest.PrerequisiteOutputs,
-      nil, ADigests);
+      ARequest.ExcludedPaths, ADigests);
     AddPathArray(Fields, ARoot, 'resources', ARequest.BuildRequest.Inputs.Resources,
       ARequest.ExcludedPaths, ADigests);
     if ARequest.ConfiguredCompiler or (AView.Search.Uncertain <> '') then
@@ -1753,36 +1753,64 @@ procedure CaptureLinkedFiles(const AFields: TStrings; const ARoot: string;
   var ABypass: string);
 var
   Directories: TStringList;
-  Path, Name, Directory, Spelling, Full, Digest: string;
+  Path, Name: string;
   Found: Boolean;
+
+  procedure Capture(const AFile: string);
+  var
+    Digest: string;
+  begin
+    if not LongPathFileExists(AFile) then Exit;
+    Digest := InputFileContent(AFile, False, ADigests);
+    if Length(Digest) <> UnitSourceDigestLength then ABypass := 'unverified linker input';
+    AddField(AFields, 'linked-candidate', ProjectRelativePath(ARoot, AFile));
+    AddField(AFields, 'linked-content', Digest);
+    Found := True;
+  end;
+
+  procedure CaptureCandidates(const AName: string);
+  var
+    Directory, Spelling: string;
+  begin
+    Found := False;
+    for Spelling in IncludeSpellings(NativePath(StringReplace(AName, '\', '/', [rfReplaceAll]))) do
+      if (Spelling[1] = PathDelim) or (ExtractFileDrive(Spelling) <> '') then Capture(Spelling)
+      else
+        for Directory in Directories do
+          Capture(ResolveStoragePath(Directory, Spelling));
+  end;
+
 begin
   if AGraph.UnverifiedLink then ABypass := 'unverified linker input';
-  if Length(AGraph.LinkedFiles) = 0 then Exit;
+  if (Length(AGraph.LinkedResources) = 0) and (Length(AGraph.LinkedObjects) = 0) then Exit;
   Directories := TStringList.Create;
   try
     Directories.CaseSensitive := True;
     Directories.Sorted := True;
     Directories.Duplicates := dupIgnore;
-    Directories.Add(ARoot);
     for Path in AGraph.Files do
       Directories.Add(ExtractFileDir(RootedPath(ARoot, Path)));
+    { FPC requires each active resource beside its owning module or at its
+      absolute path. With no candidate it cannot have compiled that branch.
+      Keep the name in the key and capture the file as soon as it appears. }
+    for Name in AGraph.LinkedResources do
+    begin
+      AddField(AFields, 'linked-resource', Name);
+      if Name[1] = '*' then
+      begin
+        for Path in AGraph.Files do
+          CaptureCandidates(ChangeFileExt(RootedPath(ARoot, Path), ExtractFileExt(Name)));
+      end
+      else CaptureCandidates(Name);
+    end;
+    if Length(AGraph.LinkedObjects) = 0 then Exit;
+    Directories.Add(ARoot);
     for Path in AGraph.Inputs.View.Paths do Directories.Add(RootedPath(ARoot, Path));
     for Path in AGraph.Inputs.View.Search.LinkPaths do Directories.Add(RootedPath(ARoot, Path));
-    for Name in AGraph.LinkedFiles do
+    for Name in AGraph.LinkedObjects do
     begin
       AddField(AFields, 'linked-file', Name);
-      Found := False;
-      for Spelling in IncludeSpellings(NativePath(StringReplace(Name, '\', '/', [rfReplaceAll]))) do
-        for Directory in Directories do
-        begin
-          Full := ResolveStoragePath(Directory, Spelling);
-          if not FileExists(Full) then Continue;
-          Digest := InputFileContent(Full, False, ADigests);
-          if Length(Digest) <> UnitSourceDigestLength then ABypass := 'unverified linker input';
-          AddField(AFields, 'linked-candidate', ProjectRelativePath(ARoot, Full));
-          AddField(AFields, 'linked-content', Digest);
-          Found := True;
-        end;
+      CaptureCandidates(Name);
       if not Found then ABypass := 'unresolved linker input';
     end;
   finally
@@ -1814,7 +1842,7 @@ begin
     CaptureLinkedFiles(AFields, ARoot, Graph, ADigests, ABypass);
     { A PPU can refer to a copied resource or an object in its private
       output directory. Never transplant it without those side files. }
-    AExplicit := Length(Graph.LinkedFiles) > 0;
+    AExplicit := (Length(Graph.LinkedObjects) > 0) or (Length(Graph.LinkedResources) > 0);
     for Edge in Graph.Edges do
       if Edge.ExplicitPath or (Edge.Reference.ExplicitPath <> '') then
       begin
@@ -1946,7 +1974,7 @@ begin
     AddPathArray(Fields, AProjectRoot, 'workspace-paths',
       ARequest.WorkspacePaths, ARequest.ExcludedPaths, Digests);
     AddPathArray(Fields, AProjectRoot, 'prerequisite-outputs',
-      ARequest.PrerequisiteOutputs, EmptyPaths, Digests);
+      ARequest.PrerequisiteOutputs, ARequest.ExcludedPaths, Digests);
     AddPathArray(Fields, AProjectRoot, 'resources',
       ARequest.BuildRequest.Inputs.Resources, ARequest.ExcludedPaths,
       Digests);

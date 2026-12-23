@@ -47,7 +47,7 @@ type
     UnitLookupsForTesting: Integer;
     {$ENDIF}
     Inputs: TLWPTDependencyInputs;
-    Files, Uncertainties, LinkedFiles: TStringArray;
+    Files, Uncertainties, LinkedObjects, LinkedResources: TStringArray;
     TraceFailed, Aliases, ChangesSearchPath, UnverifiedLink: Boolean;
     Edges: array of TLWPTDependencyEdge;
   end;
@@ -549,7 +549,8 @@ begin
   end;
   if Refs.ChangesSearchPath then FGraph.ChangesSearchPath := True;
   if Refs.UnverifiedLink then FGraph.UnverifiedLink := True;
-  for Name in Refs.LinkedFiles do AppendUnique(FGraph.LinkedFiles, Name);
+  for Name in Refs.LinkedObjects do AppendUnique(FGraph.LinkedObjects, Name);
+  for Name in Refs.LinkedResources do AppendUnique(FGraph.LinkedResources, Name);
   if Refs.Uncertain <> '' then
     Warn(DependencyPath(AVisit.Path) + ': ' + Refs.Uncertain);
   for Ref in Refs.Items do Follow(AVisit.Path, Ref);

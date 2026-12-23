@@ -20,7 +20,7 @@ type
   end;
   TLWPTSourceReferences = record
     Items: array of TLWPTReference;
-    LinkedFiles: LWPT.Core.TStringArray;
+    LinkedObjects, LinkedResources: LWPT.Core.TStringArray;
     Uncertain: string;
     ChangesSearchPath, UnverifiedLink: Boolean;
   end;
@@ -192,13 +192,20 @@ end;
 procedure TLWPTReferenceReader.LinkedFile(const AOperand: string; const AResource: Boolean);
 var
   Name: string;
-  Count: Integer;
+
+  procedure Remember(var AFiles: LWPT.Core.TStringArray);
+  begin
+    SetLength(AFiles, Length(AFiles) + 1);
+    AFiles[High(AFiles)] := Name;
+  end;
+
 begin
   { FPC takes a quoted filename or the rest of the directive. A resource
     script can in turn read other files. Only compiled resources and
     literal object names have a closed set of inputs here. }
   Name := UnquotePascalPath(AOperand);
-  if (Name = '') or (Pos('*', Name) <> 0) or (Pos('%', Name) <> 0)
+  if (Name = '') or ((Pos('*', Name) <> 0) and not (AResource and SameText(Name, '*.res')))
+    or (Pos('%', Name) <> 0)
     or (Pos('$', Name) <> 0) or (Pos('''', Name) <> 0) or (Pos('"', Name) <> 0)
     or (Name[1] = '~') or not IsWellFormedTreePath(Name) then
   begin
@@ -209,11 +216,12 @@ begin
   begin
     if AResource then Name := Name + '.res' else Name := Name + '.o';
   end;
-  if AResource and not SameText(ExtractFileExt(Name), '.res') then
-    FResult.UnverifiedLink := True;
-  Count := Length(FResult.LinkedFiles);
-  SetLength(FResult.LinkedFiles, Count + 1);
-  FResult.LinkedFiles[Count] := Name;
+  if AResource then
+  begin
+    if not SameText(ExtractFileExt(Name), '.res') then FResult.UnverifiedLink := True;
+    Remember(FResult.LinkedResources);
+  end
+  else Remember(FResult.LinkedObjects);
 end;
 
 procedure TLWPTReferenceReader.Directive;
@@ -254,8 +262,8 @@ begin
       FResult.ChangesSearchPath := True;
       Unknown('source search, link or resource directive');
     end
-    else if (Word = 'link') or (Word = 'l') or (Word = 'resource')
-      or (Word = 'linkres') or ((Word = 'r') and not (Info.Following in ['+', '-'])) then
+    else if (Word = 'link') or (Word = 'resource') or (Word = 'linkres')
+      or (((Word = 'r') or (Word = 'l')) and not (Info.Following in ['+', '-'])) then
     begin
       LinkedFile(Argument, (Word <> 'l') and (Word <> 'link'));
       Unknown('source search, link or resource directive');

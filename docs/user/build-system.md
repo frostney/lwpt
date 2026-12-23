@@ -575,12 +575,15 @@ after the hooks run. It also covers literal compiled resources (`{$R ...}`
 or `{$RESOURCE ...}`) and object files (`{$L ...}` or `{$LINK ...}`) named
 in Pascal sources and includes, even outside the search directories.
 For example, editing `../build/page/page.res` beside a source directory
-invalidates an executable that embeds it. An unchanged executable can
+invalidates an executable that embeds it. For `{$R *.res}` the name comes
+from the module that includes the directive. A missing resource in an
+inactive branch does not prevent a hit. If the file appears, the
+fingerprint changes. An unchanged executable can
 still be reused. A fresh compile starts with empty private units because
 a compiled unit may require a separate resource or object file.
 
 When LWPT cannot verify the linked file, it skips reuse. Examples include
-a resource script, a wildcard resource name and a library resolved by
+a resource script, unsupported wildcard spellings and a library resolved by
 `{$LINKLIB ...}`. A named SDK framework belongs to the platform toolchain.
 A source file or include can also add search directories with `{$UNITPATH ...}`,
 `{$INCLUDEPATH ...}`, `{$OBJECTPATH ...}` or `{$LIBRARYPATH ...}`. If the source

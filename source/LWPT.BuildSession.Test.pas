@@ -1030,11 +1030,12 @@ var
   Request: TLWPTBuildPublicationRequest;
   Original: string;
   Before, After: TLWPTBuildFingerprints;
+  Units: TLWPTUnitInputs;
 
   function Capture: TLWPTBuildFingerprints;
   begin
     Result := CaptureBuildFingerprints(FScratch, MANIFEST_FILE, CFG_FILE,
-      LOCKFILE, MODULES_DIR, Request);
+      LOCKFILE, MODULES_DIR, Request, @Units);
   end;
 
 begin
@@ -1051,14 +1052,38 @@ begin
     WriteText(FScratch + '/build/code/value.o', 'first');
     After := Capture;
     Expect<Boolean>(After.Cache <> '').ToBe(True);
+    Expect<Boolean>(Units.ExplicitPaths).ToBe(True);
     Expect<Boolean>(After.Publication <> Before.Publication).ToBe(True);
     Before := After;
     WriteText(FScratch + '/build/code/value.o', 'other');
     After := Capture;
     Expect<Boolean>(After.Cache <> Before.Cache).ToBe(True);
     Expect<Boolean>(After.Publication <> Before.Publication).ToBe(True);
-    WriteText(FScratch + '/source/app.pas', 'program app; {$R *.res} begin end.');
+    WriteText(FScratch + '/source/app.pas', 'program app; {$R images.rc} begin end.');
     Expect<string>(Capture.Cache).ToBe('');
+    WriteText(FScratch + '/source/app.pas',
+      'program app; {$IFDEF WINDOWS}{$R ../build/page.res}{$ENDIF} begin end.');
+    Before := Capture;
+    Expect<Boolean>(Before.Cache <> '').ToBe(True);
+    WriteText(FScratch + '/build/page.res', 'page');
+    After := Capture;
+    Expect<Boolean>(After.Cache <> Before.Cache).ToBe(True);
+    Expect<Boolean>(After.Publication <> Before.Publication).ToBe(True);
+    Expect<Boolean>(Units.ExplicitPaths).ToBe(True);
+    { A directory hook output may contain the executable being built.
+      Only the generated inputs belong in the reusable fingerprint. }
+    WriteText(FScratch + '/source/app.pas', 'program app; {$L+}{$L-} begin end.');
+    SetLength(Request.PrerequisiteOutputs, 1);
+    Request.PrerequisiteOutputs[0] := 'build';
+    SetLength(Request.ExcludedPaths, 1);
+    Request.ExcludedPaths[0] := Request.PublicOutput;
+    Before := Capture;
+    Expect<Boolean>(Before.Cache <> '').ToBe(True);
+    Expect<Boolean>(Units.ExplicitPaths).ToBe(False);
+    WriteText(FScratch + '/build/app', 'output');
+    Expect<string>(Capture.Cache).ToBe(Before.Cache);
+    WriteText(FScratch + '/build/page.res', 'new page');
+    Expect<Boolean>(Capture.Cache <> Before.Cache).ToBe(True);
   finally
     if not SetCurrentDir(Original) then Fail('cannot leave scratch project');
   end;
