@@ -1650,6 +1650,17 @@ begin
     ValidateReportedArtifacts(FCompilerDriver.CompilerID, BuildRequest,
       BuildResult);
   except
+    on E: ELWPTProcessStartError do
+    begin
+      FreeAndNil(ProducerLease);
+      StartFailureReason := 'start failed: ' + SysErrorMessage(E.ErrorCode);
+      SetJobOutput(AIndex, True,
+        StartFailureReason + ' (' + E.Executable + ')' + LineEnding);
+      if IsCancelled then CompleteJob(AIndex, tjsCancelled)
+      else if not VoidIfInputsChanged(AIndex) then
+        FailJob(AIndex, tjsCompileFailed, 1, StartFailureReason);
+      Exit;
+    end;
     on E: ELWPTError do
     begin
       FreeAndNil(ProducerLease);

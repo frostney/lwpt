@@ -274,7 +274,7 @@ var
     errno instead of calling fcntl(2). }
   ProcessTreePipeProtectionErrorForTesting: Integer;
 
-{ Resets and queries contention on the Unix spawn-until-exec guard. }
+{ Resets and queries contention on the Unix spawn-exec gate. }
 procedure ResetSpawnExecGuardObservationForTesting;
 function SpawnExecGuardContendedForTesting: Boolean;
 

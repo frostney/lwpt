@@ -3501,7 +3501,8 @@ end;
 procedure TTestScheduling.TestExecFailureReportsStartFailureAndKeepsExit127;
 var
   CommandResult: TLwptResult;
-  ExpectedReason, ExpectedStartDetail, LogLines: string;
+  ExpectedReason, ExpectedStartDetail, LogLines, ReportPath,
+    ReportText: string;
   RunPass: Integer;
 begin
   ResetProject(0);
@@ -3511,31 +3512,43 @@ begin
     'program Exit127Fixture; begin Halt(127); end.'#10);
   ExpectedReason := SysErrorMessage(ESysEACCES);
   ExpectedStartDetail := 'start failed: ' + ExpectedReason;
+  ReportPath := FScratch + '-exec-failure-report.json';
 
   { Run twice: first populates the shared test cache, second exercises the
     cache-hit path where the job log already carries a cache-hit line. }
-  for RunPass := 1 to 2 do
-  begin
-    CommandResult := RunTestsWithCompilerProxy(['--jobs=2'],
-      ExecFailureCompilerProxyMode, '');
-    Expect<Integer>(CommandResult.ExitCode).ToBe(1);
-    Expect<Boolean>(Pos('FAIL tests/A.NoExec.Test.pas ('
-      + ExpectedStartDetail + ';', SlashNorm(CommandResult.Stdout)) > 0)
-      .ToBe(True);
-    Expect<Boolean>(Pos('A.NoExec.Test.pas ... FAIL ('
-      + ExpectedStartDetail + ')', SlashNorm(CommandResult.Stdout)) > 0)
-      .ToBe(True);
-    Expect<Boolean>(Pos('A.NoExec.Test.pas ... FAIL (exit 127)',
-      SlashNorm(CommandResult.Stdout)) > 0).ToBe(False);
-    Expect<Boolean>(Pos('B.Exit127.Test.pas ... FAIL (exit 127)',
-      SlashNorm(CommandResult.Stdout)) > 0).ToBe(True);
-    Expect<Boolean>(Pos('scheduler error:', CommandResult.Stderr) > 0)
-      .ToBe(False);
-    Expect<Integer>(SessionLogOccurrenceCount(CommandResult,
-      ExpectedStartDetail, LogLines)).ToBe(1);
-    if RunPass = 2 then
+  try
+    for RunPass := 1 to 2 do
+    begin
+      CommandResult := RunTestsWithCompilerProxy(
+        ['--jobs=2', '--report', ReportPath], ExecFailureCompilerProxyMode, '');
+      Expect<Integer>(CommandResult.ExitCode).ToBe(1);
+      Expect<Boolean>(Pos('FAIL tests/A.NoExec.Test.pas ('
+        + ExpectedStartDetail + ';', SlashNorm(CommandResult.Stdout)) > 0)
+        .ToBe(True);
+      Expect<Boolean>(Pos('A.NoExec.Test.pas ... FAIL ('
+        + ExpectedStartDetail + ')', SlashNorm(CommandResult.Stdout)) > 0)
+        .ToBe(True);
+      Expect<Boolean>(Pos('A.NoExec.Test.pas ... FAIL (exit 127)',
+        SlashNorm(CommandResult.Stdout)) > 0).ToBe(False);
+      Expect<Boolean>(Pos('B.Exit127.Test.pas ... FAIL (exit 127)',
+        SlashNorm(CommandResult.Stdout)) > 0).ToBe(True);
+      Expect<Boolean>(Pos('scheduler error:', CommandResult.Stderr) > 0)
+        .ToBe(False);
       Expect<Integer>(SessionLogOccurrenceCount(CommandResult,
-        'cache hit: sha256:', LogLines)).ToBe(2);
+        ExpectedStartDetail, LogLines)).ToBe(1);
+      ReportText := ReadBinaryFile(ReportPath);
+      Expect<Boolean>(Pos(
+        '"path":"tests/A.NoExec.Test.pas","status":"run-failed","exitCode":null',
+        ReportText) > 0).ToBe(True);
+      Expect<Boolean>(Pos(
+        '"path":"tests/B.Exit127.Test.pas","status":"run-failed","exitCode":127',
+        ReportText) > 0).ToBe(True);
+      if RunPass = 2 then
+        Expect<Integer>(SessionLogOccurrenceCount(CommandResult,
+          'cache hit: sha256:', LogLines)).ToBe(2);
+    end;
+  finally
+    if FileExists(ReportPath) then SysUtils.DeleteFile(ReportPath);
   end;
 end;
 {$ENDIF}

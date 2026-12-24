@@ -21,7 +21,8 @@ type
     FPreviousFork: TProcessForkEvent;
     FErrorPipe, FTerminalOwner: LongInt;
     FStartsInForeground: Boolean;
-    procedure SendStartup(const ACode: LongInt);
+    procedure SendStartup(const ACode: LongInt;
+      const AIgnoreBrokenPipe: Boolean);
     procedure FailToStart(const ACode: LongInt);
     procedure StartProgram(ASender: TObject);
   public
@@ -128,6 +129,14 @@ function SetForegroundGroup(const ADescriptor, AGroup: LongInt): LongInt; cdecl;
   external name 'tcsetpgrp';
   {$ENDIF}
 
+function CSignal(const ASignal: LongInt;
+  const AHandler: Pointer): Pointer; cdecl;
+  {$IFDEF LINUX}
+  external 'c' name 'signal';
+  {$ELSE}
+  external name 'signal';
+  {$ENDIF}
+
 { tcsetpgrp records its failure in libc, not the RTL syscall threadvar. }
 function TerminalErrno: PInteger; cdecl;
   {$IFDEF LINUX}
@@ -151,19 +160,31 @@ begin
     Result := FpGetErrNo;
 end;
 
-procedure TLWPTProgramProcess.SendStartup(const ACode: LongInt);
+procedure TLWPTProgramProcess.SendStartup(const ACode: LongInt;
+  const AIgnoreBrokenPipe: Boolean);
 var
-  Written: LongInt;
+  PreviousPipe: Pointer;
+  WriteError, Written: LongInt;
 begin
+  { If the parent stopped waiting because this child received SIGSTOP before
+    exec, Ready[0] is already closed. Ignore SIGPIPE around the write and
+    restore the previous disposition before exec so a resumed child is never
+    killed by SIGPIPE. }
+  PreviousPipe := CSignal(SIGPIPE, Pointer(1));
+  WriteError := 0;
   repeat
-    Written := FpWrite(FErrorPipe, ACode, SizeOf(ACode));
-  until (Written >= 0) or (FpGetErrno <> ESysEINTR);
-  if Written <> SizeOf(ACode) then FpExit(127);
+    Written := FpWrite(FErrorPipe, PChar(@ACode), SizeOf(ACode));
+    if Written < 0 then WriteError := FpGetErrno;
+  until (Written >= 0) or (WriteError <> ESysEINTR);
+  if PreviousPipe <> Pointer(-1) then CSignal(SIGPIPE, PreviousPipe);
+  if (Written <> SizeOf(ACode))
+     and not (AIgnoreBrokenPipe and (WriteError = ESysEPIPE)) then
+    FpExit(127);
 end;
 
 procedure TLWPTProgramProcess.FailToStart(const ACode: LongInt);
 begin
-  SendStartup(ACode);
+  SendStartup(ACode, True);
   FpExit(127);
 end;
 
@@ -182,7 +203,7 @@ begin
   end;
   { EOF before this acknowledgement means the group setup callback
     exited. After it, EOF signals successful close-on-exec. }
-  SendStartup(0);
+  SendStartup(0, True);
   if FExecVectors.HasVariables then
     FpExecVE(FExecVectors.ExecPathPtr, FExecVectors.Argv, FExecVectors.Envp)
   else

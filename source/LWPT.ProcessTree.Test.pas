@@ -1481,10 +1481,11 @@ type
     procedure ExerciseExit127(const AManaged: Boolean);
     procedure ExerciseStoppedBeforeExec(const AManaged: Boolean);
     procedure ExerciseKilledBeforeExec(const AManaged: Boolean);
+    procedure ExerciseExitBeforeExec(const AManaged: Boolean);
   public
     procedure SetupTests; override;
-    procedure TestManagedSpawnHoldsGuardUntilExec;
-    procedure TestUnmanagedSpawnHoldsGuardUntilExec;
+    procedure TestManagedSpawnHoldsGateUntilExec;
+    procedure TestUnmanagedSpawnHoldsGateUntilExec;
     procedure TestManagedExecFailureReportsSystemReason;
     procedure TestUnmanagedExecFailureReportsSystemReason;
     procedure TestChildExit127IsNotReportedAsStartFailure;
@@ -1545,6 +1546,7 @@ var
   HoldPreviousFork: TProcessForkEvent;
   HoldEnteredWriteFD: LongInt = -1;
   HoldReleaseReadFD: LongInt = -1;
+  HoldReleaseWriteFD: LongInt = -1;
 
 procedure CloseFDIfOpen(var AFD: LongInt);
 begin
@@ -1707,6 +1709,7 @@ begin
   case FForkAction of
     sfaHoldOnPipe:
       begin
+        if HoldReleaseWriteFD >= 0 then FpClose(HoldReleaseWriteFD);
         ChildPID := FpGetPid;
         repeat
           Count := FpWrite(HoldEnteredWriteFD, ChildPID, SizeOf(ChildPID));
@@ -1815,7 +1818,8 @@ var
   TargetStream: TLWPTProtectedFileStream;
   HolderThread, RunnerThread: TSpawnUntilExecThread;
   OpenThread: TOpenProtectedFileThread;
-  Contended, Entered, HolderFinished, OpenFinished, RunnerFinished: Boolean;
+  Contended, Entered, HolderFinished, OpenFinished, Released,
+    RunnerFinished: Boolean;
   Deadline: QWord;
   HeldPID: LongInt;
   ReleaseByte: Byte;
@@ -1828,12 +1832,15 @@ begin
   HolderThread := nil;
   RunnerThread := nil;
   OpenThread := nil;
+  HeldPID := 0;
+  Released := False;
   TargetExe := NewPipeSignalPath('target-exe');
   try
     Expect<Boolean>(CreateCloseOnExecPipe(EnteredPipe)).ToBe(True);
     Expect<Boolean>(CreateCloseOnExecPipe(ReleasePipe)).ToBe(True);
     HoldEnteredWriteFD := EnteredPipe[1];
     HoldReleaseReadFD := ReleasePipe[0];
+    HoldReleaseWriteFD := ReleasePipe[1];
 
     { Worker A holds TargetExe open for writing (FD_CLOEXEC), as
       MaterializeTestArtifactSet does while copying a cached test binary. }
@@ -1883,6 +1890,7 @@ begin
     { Release Worker B's child so it can complete exec (or exit cleanly). }
     ReleaseByte := Ord('G');
     FpWrite(ReleasePipe[1], ReleaseByte, SizeOf(ReleaseByte));
+    Released := True;
     CloseFDIfOpen(ReleasePipe[1]);
 
     HolderFinished := WaitForThreadWithDeadline(HolderThread, 5000);
@@ -1896,12 +1904,22 @@ begin
     Expect<Integer>(RunnerThread.ChildExitCode).ToBe(0);
     Expect<Boolean>(Contended).ToBe(True);
   finally
+    if (not Released) and (ReleasePipe[1] >= 0) then
+    begin
+      ReleaseByte := Ord('G');
+      FpWrite(ReleasePipe[1], ReleaseByte, SizeOf(ReleaseByte));
+    end;
     CloseFDIfOpen(ReleasePipe[1]);
     if Assigned(OpenThread) and WaitForThreadWithDeadline(OpenThread, 5000) then
       FreeAndNil(OpenThread);
-    if Assigned(HolderThread)
-       and WaitForThreadWithDeadline(HolderThread, 5000) then
-      FreeAndNil(HolderThread);
+    if Assigned(HolderThread) then
+    begin
+      if (not WaitForThreadWithDeadline(HolderThread, 5000))
+         and (HeldPID > 0) then
+        FpKill(HeldPID, SIGKILL);
+      if WaitForThreadWithDeadline(HolderThread, 5000) then
+        FreeAndNil(HolderThread);
+    end;
     if Assigned(RunnerThread)
        and WaitForThreadWithDeadline(RunnerThread, 5000) then
       FreeAndNil(RunnerThread);
@@ -1909,6 +1927,7 @@ begin
     HoldPreviousFork := nil;
     HoldEnteredWriteFD := -1;
     HoldReleaseReadFD := -1;
+    HoldReleaseWriteFD := -1;
     CloseFDIfOpen(EnteredPipe[0]);
     CloseFDIfOpen(EnteredPipe[1]);
     CloseFDIfOpen(ReleasePipe[0]);
@@ -1917,12 +1936,12 @@ begin
   end;
 end;
 
-procedure TProcessTreeSpawnUntilExec.TestManagedSpawnHoldsGuardUntilExec;
+procedure TProcessTreeSpawnUntilExec.TestManagedSpawnHoldsGateUntilExec;
 begin
   ExerciseConcurrentWriteAndSpawn(True);
 end;
 
-procedure TProcessTreeSpawnUntilExec.TestUnmanagedSpawnHoldsGuardUntilExec;
+procedure TProcessTreeSpawnUntilExec.TestUnmanagedSpawnHoldsGateUntilExec;
 begin
   ExerciseConcurrentWriteAndSpawn(False);
 end;
@@ -2022,8 +2041,13 @@ begin
     end;
   finally
     HoldPreviousFork := nil;
-    Worker.CleanupChild;
-    if WaitForThreadWithDeadline(Worker, 5000) then FreeAndNil(Worker);
+    if WaitForThreadWithDeadline(Worker, 5000) then
+    begin
+      Worker.CleanupChild;
+      FreeAndNil(Worker);
+    end
+    else if Worker.ChildPID > 0 then
+      FpKill(Worker.ChildPID, SIGCONT);
   end;
 end;
 
@@ -2040,17 +2064,20 @@ var
   Worker: TSpawnUntilExecThread;
   ChildPID: LongInt;
   FinishedInTime: Boolean;
+  ReleaseByte: Byte;
 begin
   EnteredPipe[0] := -1;
   EnteredPipe[1] := -1;
   ReleasePipe[0] := -1;
   ReleasePipe[1] := -1;
   Worker := nil;
+  ChildPID := 0;
   try
     Expect<Boolean>(CreateCloseOnExecPipe(EnteredPipe)).ToBe(True);
     Expect<Boolean>(CreateCloseOnExecPipe(ReleasePipe)).ToBe(True);
     HoldEnteredWriteFD := EnteredPipe[1];
     HoldReleaseReadFD := ReleasePipe[0];
+    HoldReleaseWriteFD := ReleasePipe[1];
 
     Worker := TSpawnUntilExecThread.Create(AManaged,
       ExpandFileName(ParamStr(0)), sfaHoldOnPipe);
@@ -2066,12 +2093,22 @@ begin
     Expect<Boolean>(wifsignaled(Worker.ChildWaitStatus)).ToBe(True);
     Expect<Integer>(wtermsig(Worker.ChildWaitStatus)).ToBe(SIGKILL);
   finally
+    if ReleasePipe[1] >= 0 then
+    begin
+      ReleaseByte := Ord('G');
+      FpWrite(ReleasePipe[1], ReleaseByte, SizeOf(ReleaseByte));
+    end;
     CloseFDIfOpen(ReleasePipe[1]);
-    if Assigned(Worker) and WaitForThreadWithDeadline(Worker, 5000) then
-      FreeAndNil(Worker);
+    if Assigned(Worker) then
+    begin
+      if (not WaitForThreadWithDeadline(Worker, 5000)) and (ChildPID > 0) then
+        FpKill(ChildPID, SIGKILL);
+      if WaitForThreadWithDeadline(Worker, 5000) then FreeAndNil(Worker);
+    end;
     HoldPreviousFork := nil;
     HoldEnteredWriteFD := -1;
     HoldReleaseReadFD := -1;
+    HoldReleaseWriteFD := -1;
     CloseFDIfOpen(EnteredPipe[0]);
     CloseFDIfOpen(EnteredPipe[1]);
     CloseFDIfOpen(ReleasePipe[0]);
@@ -2085,12 +2122,13 @@ begin
   ExerciseKilledBeforeExec(False);
 end;
 
-procedure TProcessTreeSpawnUntilExec.TestChildExitsBeforeExecDoesNotDeadlock;
+procedure TProcessTreeSpawnUntilExec.ExerciseExitBeforeExec(
+  const AManaged: Boolean);
 var
   Worker: TSpawnUntilExecThread;
   FinishedInTime: Boolean;
 begin
-  Worker := TSpawnUntilExecThread.Create(False,
+  Worker := TSpawnUntilExecThread.Create(AManaged,
     ExpandFileName(ParamStr(0)), sfaExit99);
   try
     Worker.Start;
@@ -2102,6 +2140,12 @@ begin
     HoldPreviousFork := nil;
     if WaitForThreadWithDeadline(Worker, 5000) then FreeAndNil(Worker);
   end;
+end;
+
+procedure TProcessTreeSpawnUntilExec.TestChildExitsBeforeExecDoesNotDeadlock;
+begin
+  ExerciseExitBeforeExec(True);
+  ExerciseExitBeforeExec(False);
 end;
 
 procedure TProcessTreeSpawnUntilExec.TestSpawnLeavesNoOpenDescriptors;
@@ -2122,9 +2166,9 @@ end;
 procedure TProcessTreeSpawnUntilExec.SetupTests;
 begin
   Test('managed spawn holds the spawn-exec gate until exec',
-    TestManagedSpawnHoldsGuardUntilExec);
+    TestManagedSpawnHoldsGateUntilExec);
   Test('unmanaged spawn holds the spawn-exec gate until exec',
-    TestUnmanagedSpawnHoldsGuardUntilExec);
+    TestUnmanagedSpawnHoldsGateUntilExec);
   Test('managed exec failure reports the operating-system reason',
     TestManagedExecFailureReportsSystemReason);
   Test('unmanaged exec failure reports the operating-system reason',
