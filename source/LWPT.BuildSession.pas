@@ -203,7 +203,8 @@ function InputSnapshotState(const AProjectRoot: string;
   const ASnapshot: TLWPTInputSnapshot; const APath: string): string;
 function BuildSessionPathKey(const AValue: string): string;
 function CaptureCompilerOptions(const AProjectRoot: string;
-  const AArguments: array of string; const ARequest: TLWPTBuildRequest): TLWPTOptionFiles;
+  const AArguments: array of string; const ARequest: TLWPTBuildRequest;
+  const ADefaults: TStringArray = nil): TLWPTOptionFiles;
 procedure AppendUnitDirsFromOptions(const AOptions: TStrings;
   var ADirs: TStringArray);
 function AppendUnitDirsFromCfg(const ACfgPath: string;
@@ -1513,10 +1514,11 @@ begin
 end;
 
 function CaptureCompilerOptions(const AProjectRoot: string;
-  const AArguments: array of string; const ARequest: TLWPTBuildRequest): TLWPTOptionFiles;
+  const AArguments: array of string; const ARequest: TLWPTBuildRequest;
+  const ADefaults: TStringArray): TLWPTOptionFiles;
 begin
   Result := Default(TLWPTOptionFiles);
-  InspectCompilerArguments(AProjectRoot, AArguments, Result, @ARequest);
+  InspectCompilerArguments(AProjectRoot, AArguments, Result, @ARequest, ADefaults);
 end;
 
 procedure AppendCompilerArgumentInputs(const AProjectRoot: string;
@@ -1582,8 +1584,7 @@ begin
     Arguments[High(Arguments)] :=
       ARequest.BuildRequest.Inputs.ExtraArguments[i];
   end;
-  AFiles := Default(TLWPTOptionFiles);
-  InspectCompilerArguments(AProjectRoot, Arguments, AFiles, @ARequest.BuildRequest,
+  AFiles := CaptureCompilerOptions(AProjectRoot, Arguments, ARequest.BuildRequest,
     DefaultFPCConfigurations(ARequest.BuildRequest, ARequest.CompilerExecutable, Arguments));
   AUnbounded := AFiles.Unbounded;
   Known := TStringList.Create;

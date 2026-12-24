@@ -45,6 +45,7 @@ type
     procedure TestWildcardInputs;
     procedure TestDefaultConfig;
     procedure TestConfigurationRace;
+    procedure TestConfigurationBetweenPrograms;
     {$IFDEF UNIX}
     procedure TestExplicitPathPermissions;
     {$ENDIF}
@@ -963,6 +964,21 @@ procedure TLWPTPrivateUnits.TestConfigurationRace;
 var
   Child: TLwptResult;
   Command, Selector, Log, Output, Previous: string;
+
+  procedure CheckWithoutReuse(const AArguments: array of string);
+  var
+    Run: TLwptResult;
+    Text: string;
+  begin
+    WriteTextFile(Selector, '-uSWITCHED'#10);
+    WriteTextFile(FRoot + '/../mode', 'config');
+    Run := RunLwpt(AArguments, FRoot, [UpperCase(FTool) + '_CACHE_DIR=' + FCache]);
+    Text := Run.Stdout + Run.Stderr;
+    if Pos('selector.cfg', Text) = 0 then Fail(Text);
+    Expect<Integer>(Run.ExitCode).ToBe(1);
+    Expect<Boolean>(Pos('VOID', Text) > 0).ToBe(True);
+  end;
+
 begin
   UseWrapper;
   Selector := FRoot + '/../selector.cfg';
@@ -989,6 +1005,35 @@ begin
     Expect<Integer>(Pos('cache hit:', Log)).ToBe(0);
     Expect<Boolean>(Pos('total=59', Log) > 0).ToBe(True);
   end;
+  CheckWithoutReuse(['test', '--no-cache']);
+  WriteTextFile(FRoot + '/src/One.Test.pas',
+    'program One; const Stamp = {$I %TIME%}; begin WriteLn(Stamp) end.'#10);
+  CheckWithoutReuse(['test', '--verbose']);
+end;
+
+procedure TLWPTPrivateUnits.TestConfigurationBetweenPrograms;
+var
+  Child: TLwptResult;
+  Directory, Log, Name: string;
+begin
+  Directory := ExtractFileDir(FRoot);
+  WriteTextFile(Directory + '/fpc.cfg', InstalledCompilerConfig + #10'#INCLUDE ../selector.cfg'#10);
+  WriteTextFile(Directory + '/selector.cfg', '-uSWITCHED'#10);
+  { Either program can run first. Its edit must void the next job before
+    it stores or executes a binary compiled under different settings. }
+  for Name in TStringArray.Create('First', 'Second') do
+    WriteTextFile(FRoot + '/src/' + Name + '.Test.pas',
+      'program ' + Name + '; var OutputFile: Text; begin '
+      + '{$ifdef SWITCHED}Halt(7){$else}Assign(OutputFile, ''../selector.cfg''); '
+      + 'Rewrite(OutputFile); WriteLn(OutputFile, ''-dSWITCHED''); Close(OutputFile){$endif} end.'#10);
+  Child := RunLwpt(['test', '--jobs=1', '--verbose'], FRoot,
+    [UpperCase(FTool) + '_CACHE_DIR=' + FCache, 'PPC_CONFIG_PATH=' + Directory, 'HOME=' + Directory]);
+  Log := Child.Stdout + Child.Stderr;
+  if Pos('selector.cfg', Log) = 0 then Fail(Log);
+  Expect<Integer>(Child.ExitCode).ToBe(1);
+  Expect<Boolean>(Pos('VOID', Log) > 0).ToBe(True);
+  Expect<Integer>(Pos('exit 7', Log)).ToBe(0);
+  Expect<Integer>(PosEx('cache stored:', Log, Pos('cache stored:', Log) + 1)).ToBe(0);
 end;
 
 procedure TLWPTPrivateUnits.TestRetryIdentity;
@@ -1202,6 +1247,7 @@ begin
   Test('wildcard paths that prevent reuse can still compile', TestWildcardInputs);
   Test('implicit compiler settings follow nested files and earlier candidates', TestDefaultConfig);
   Test('a compiler configuration change during compilation prevents publication', TestConfigurationRace);
+  Test('a compiler configuration change between programs voids the run', TestConfigurationBetweenPrograms);
   {$IFDEF UNIX}
   Test('unreadable explicit search paths leave compilation to FPC', TestExplicitPathPermissions);
   {$ENDIF}
