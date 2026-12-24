@@ -1782,6 +1782,7 @@ end;
 procedure TLWPTUnixExecGuard.HandleExecFork(ASender: TObject);
 var
   ErrorCode, Written: LongInt;
+  PreviousPipe: Pointer;
 begin
   if FExecPipe[0] >= 0 then FpClose(FExecPipe[0]);
   if Assigned(FPreviousFork) then FPreviousFork(ASender);
@@ -1791,9 +1792,11 @@ begin
   else
     BaseUnix.FpExecV(FVectors.ExecPathPtr, FVectors.Argv);
   ErrorCode := FpGetErrNo;
+  PreviousPipe := CSignal(SIGPIPE, Pointer(1));
   repeat
     Written := FpWrite(FExecPipe[1], PChar(@ErrorCode), SizeOf(ErrorCode));
   until (Written >= 0) or (FpGetErrNo <> ESysEINTR);
+  if PreviousPipe <> Pointer(-1) then CSignal(SIGPIPE, PreviousPipe);
   FpExit(ProcessTreeSetupExitCode);
 end;
 
