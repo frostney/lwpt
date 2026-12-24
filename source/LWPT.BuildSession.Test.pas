@@ -1257,6 +1257,16 @@ begin
       on E: ELWPTError do Refusal := E.Message;
     end;
     Expect<Boolean>(Pos('unit selection changed', Refusal) > 0).ToBe(True);
+    { The selected variant moves the compile out of the working directory.
+      FPC can no longer see the same project-local default configuration. }
+    Request.BuildRequest.Compiler.ID := FPC_COMPILER_ID;
+    WriteText(FScratch + '/fpc.cfg', '-dLOCAL'#10);
+    View := ResolveUnitView(Request.BuildRequest, True, Request.CompilerArguments,
+      CaptureCompilerOptions(FScratch, Request.CompilerArguments, Request.BuildRequest));
+    Expect<Boolean>(View.RelocateRoot).ToBe(True);
+    Request.UnitViewKey := View.Key;
+    Expect<string>(CaptureBuildFingerprints(FScratch, MANIFEST_FILE, CFG_FILE, LOCKFILE,
+      MODULES_DIR, Request).CacheBypass).ToBe('relocated compiler configuration');
   finally
     SetCurrentDir(Original);
   end;

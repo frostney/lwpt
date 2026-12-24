@@ -345,6 +345,7 @@ uses
 
 const
   PUBLICATION_LOCK_WAIT_MILLISECONDS = 30000;
+  UNREADABLE_INPUT_PREFIX = 'file:unreadable';
   SESSION_PARTIAL_GRACE_MILLISECONDS = 5000;
   SESSION_ROOT_LEDGER_SCHEMA_VERSION = 1;
   SESSION_ROOT_IDENTITY_SCHEMA_VERSION = 2;
@@ -1152,7 +1153,7 @@ end;
 
 procedure AddPathArray(AFields: TStrings; const AProjectRoot, AName: string;
   const APaths, AExcludedPaths: TStringArray;
-  const ADigests: TFPStringHashTable);
+  const ADigests: TFPStringHashTable; const ARecordUnreadable: Boolean = False);
 var
   i: Integer;
 begin
@@ -1161,17 +1162,15 @@ begin
   begin
     AddField(AFields, AName + '.' + IntToStr(i) + '.path', APaths[i]);
     AddField(AFields, AName + '.' + IntToStr(i) + '.content',
-      PathFingerprint(AProjectRoot, APaths[i], AExcludedPaths, ADigests));
+      PathState(AProjectRoot, APaths[i], AExcludedPaths, ARecordUnreadable, ADigests));
   end;
 end;
 
 function UnverifiedInputFile(const AState: string): Boolean;
 const
   Special = 'file:special:';
-  Unreadable = 'file:unreadable';
 begin
-  Result := (Copy(AState, 1, Length(Special)) = Special)
-    or (Copy(AState, 1, Length(Unreadable)) = Unreadable);
+  Result := StartsStr(Special, AState) or StartsStr(UNREADABLE_INPUT_PREFIX, AState);
 end;
 
 function InputStateMatchesCapture(const ARecorded,
@@ -1239,10 +1238,10 @@ var
     i, j: Integer;
   begin
     SetLength(Added, 0);
-    { FPC expands a wildcard here into the directories that exist, which
-      this does not follow. }
-    Unbounded := False;
-    AppendSearchEntries(AOperand, False, True, nil, Added, Unbounded);
+    { Follow the current matches for selection, but do not reuse results
+      when the order of a directory enumeration can change the winner. }
+    Unbounded := (Pos('*', AOperand) > 0) or (Pos('?', AOperand) > 0);
+    AppendConfigurationPaths(AProjectRoot, AOperand, Added, Unbounded);
     if Unbounded then MarkUnbounded(ADescription);
     for i := 0 to High(Added) do
     begin
@@ -1553,7 +1552,7 @@ begin
   for i := 0 to High(AReadFiles) do
   begin
     Recorded := PathState(AProjectRoot, AReadFiles[i], nil, AReadStates[i] = '', ADigests);
-    if StartsStr('file:unreadable', Recorded) then ABypass := 'unreadable compiler option file';
+    if StartsStr(UNREADABLE_INPUT_PREFIX, Recorded) then ABypass := 'unreadable compiler option file';
     if not InputStateMatchesCapture(Recorded, AReadStates[i])
        or not InputStateMatchesCapture(PathState(AProjectRoot,
          AReadFiles[i], nil, AReadStates[i] = '', nil), AReadStates[i]) then
@@ -1905,26 +1904,44 @@ begin
   end;
 end;
 
-{ The installed unit tree commonly has hundreds of directories with
-  only PPUs and objects. Do not add every one to every source lookup. }
-function HasUnitSource(const ADirectory: string): Boolean;
+{ The installed unit tree commonly contains hundreds of directories
+  with only PPUs and objects. Omit them from source lookups, but never
+  mistake an unreadable directory for an empty one. With -Fd, FPC can
+  open a known filename even when it cannot list the directory. }
+function DefaultSourceDirectory(const ADirectory: string;
+  const AKind: TLWPTReferenceKind; var ABypass: string): Boolean;
+const
+  Unreadable = 'unreadable default compiler search directory';
 var
+  Error: Integer;
   {$IFDEF UNIX}
   Directory: pDir;
   Entry: pDirent;
   {$ELSE}
-  Entry: TLWPTDirectoryEntry;
+  Handle: THandle;
+  Data: TWin32FindDataW;
   {$ENDIF}
 begin
   Result := False;
   {$IFDEF UNIX}
   { Only names matter. Avoid a stat per object or a pass per suffix. }
   Directory := FpOpenDir(PChar(ADirectory));
-  if Directory = nil then Exit;
+  if Directory = nil then
+  begin
+    Error := FpGetErrno;
+    if not (Error in [ESysENOENT, ESysENOTDIR]) then ABypass := Unreadable;
+    Exit;
+  end;
   try
+    if AKind = rkInclude then Exit(True);
     repeat
+      FpSetErrno(0);
       Entry := FpReadDir(Directory^);
-      if Entry = nil then Break;
+      if Entry = nil then
+      begin
+        if FpGetErrno <> 0 then ABypass := Unreadable;
+        Break;
+      end;
       if MatchText(ExtractFileExt(StrPas(PChar(@Entry^.d_name[0]))), UnitSourceExtensions) then
         Exit(True);
     until False;
@@ -1932,8 +1949,24 @@ begin
     FpCloseDir(Directory^);
   end;
   {$ELSE}
-  for Entry in ListDirectoryEntries(ADirectory, '*', faAnyFile or faSymLink) do
-    if MatchText(ExtractFileExt(Entry.Name), UnitSourceExtensions) then Exit(True);
+  Handle := FindFirstFileW(PWideChar(WindowsExtendedPath(DirectoryPrefix(ADirectory) + '*')), Data);
+  if Handle = INVALID_HANDLE_VALUE then
+  begin
+    Error := GetLastError;
+    if (Error <> ERROR_FILE_NOT_FOUND) and (Error <> ERROR_PATH_NOT_FOUND) then
+      ABypass := Unreadable;
+    Exit;
+  end;
+  try
+    if AKind = rkInclude then Exit(True);
+    repeat
+      if MatchText(ExtractFileExt(string(UnicodeString(PWideChar(@Data.cFileName[0])))),
+        UnitSourceExtensions) then Exit(True);
+    until not FindNextFileW(Handle, Data);
+    if GetLastError <> ERROR_NO_MORE_FILES then ABypass := Unreadable;
+  finally
+    Windows.FindClose(Handle);
+  end;
   {$ENDIF}
 end;
 
@@ -1941,7 +1974,7 @@ end;
   content must guard complete results as well as unit restoration. Keep
   unsuccessful candidates too, in case one later shadows the winner. }
 procedure CaptureExplicitInputs(const AFields: TStrings; const ARoot: string;
-  const AView: TLWPTUnitView; const ADefaults: TStringArray; const ADigests: TFPStringHashTable;
+  const AView: TLWPTUnitView; const AOptions: TLWPTOptionFiles; const ADigests: TFPStringHashTable;
   out ARequired: TStringArray; out AExplicit: Boolean; out ASubstitutions: string;
   var ABypass: string);
 var
@@ -1949,22 +1982,33 @@ var
   Inputs: TLWPTDependencyInputs;
   Graph: TLWPTDependencyGraph;
   Edge: TLWPTDependencyEdge;
-  Units: TStringArray;
-  Directory: string;
+  Units, Includes: TStringArray;
+  SourceMacroCount: Integer;
+
+  procedure AddDirectories(const ASource: TStringArray; const AKind: TLWPTReferenceKind;
+    out APaths: TStringArray);
+  var
+    Directory: string;
+  begin
+    APaths := nil;
+    for Directory in ASource do
+      if DefaultSourceDirectory(Directory, AKind, ABypass) then
+      begin
+        SetLength(APaths, Length(APaths) + 1);
+        APaths[High(APaths)] := Directory;
+      end;
+  end;
+
 begin
   ARequired := nil;
   AExplicit := False;
   Inputs := Default(TLWPTDependencyInputs);
   Inputs.EntryPath := RootedPath(ARoot, AView.Request.Inputs.EntryPoint);
   Inputs.View := AView;
-  if not DefaultSourcePaths(ADefaults, Units, Inputs.DefaultIncludes) then
+  if not DefaultSourcePaths(AOptions.DefaultOptions, Units, Includes) then
     ABypass := 'unresolved default compiler search path';
-  for Directory in Units do
-    if HasUnitSource(Directory) then
-    begin
-      SetLength(Inputs.DefaultUnits, Length(Inputs.DefaultUnits) + 1);
-      Inputs.DefaultUnits[High(Inputs.DefaultUnits)] := Directory;
-    end;
+  AddDirectories(Units, rkUnit, Inputs.DefaultUnits);
+  AddDirectories(Includes, rkInclude, Inputs.DefaultIncludes);
   Inputs.Uncertain := AView.Search.Unsupported;
   Index := TLWPTDependencyIndex.Create(AView.Request.Inputs.Defines);
   try
@@ -1974,16 +2018,25 @@ begin
       ARequired := Graph.Files;
     { A possible macro expansion affects freshness. Only the original
       dependencies count towards a producer's scheduling coverage. }
-    if Graph.HasUnitMacros then
+    SourceMacroCount := Length(Graph.UnitMacros);
+    Inputs.UnitMacros := Graph.UnitMacros;
+    if not CollectCompilerImports(AOptions, Inputs.UnitMacros, Inputs.UnitScopes, Inputs.AutoUnits) then
+      ABypass := 'unverified compiler import';
+    if (Length(Inputs.UnitMacros) > 0) or (Length(Inputs.UnitScopes) > 0)
+      or (Length(Inputs.AutoUnits) > 0) then
     begin
-      Inputs.FollowUnitMacros := True;
       Graph := Index.Trace(Inputs);
+      { A newly discovered source can define another alias. Do not
+        reuse a result if the second trace would itself need expanding. }
+      if Length(Graph.UnitMacros) <> SourceMacroCount then Graph.TraceFailed := True;
     end;
     if Graph.UsesDefaultSource then
     begin
       AddStringArray(AFields, 'default-unit-paths', Inputs.DefaultUnits);
       AddStringArray(AFields, 'default-include-paths', Inputs.DefaultIncludes);
-      AddPathArray(AFields, ARoot, 'traced-sources', Graph.Files, nil, ADigests);
+      { For an incomplete trace only publication is still possible. Keep
+        the metadata of unreadable candidates in its input record. }
+      AddPathArray(AFields, ARoot, 'traced-sources', Graph.Files, nil, ADigests, Graph.TraceFailed);
     end;
     ASubstitutions := SourceSubstitutions(ARoot, Graph.Substitutions, ABypass);
     AddField(AFields, 'substitutions', ASubstitutions);
@@ -2111,7 +2164,7 @@ begin
       { Directory reads below are deduplicated across -Fo, -Fl, -Fu and
         -Fi. Keep expanded option identity even when the files match. }
       AddStringArray(Fields, 'expanded-search', View.Search.ExpandedSearch);
-      CaptureExplicitInputs(Fields, AProjectRoot, View, OptionFiles.DefaultOptions, Digests,
+      CaptureExplicitInputs(Fields, AProjectRoot, View, OptionFiles, Digests,
         RequiredPaths, ExplicitPaths, Substitutions, Result.CacheBypass);
     end;
     if Unbounded <> '' then

@@ -184,14 +184,12 @@ The compiler inherits its environment. These values can affect
 | Input | Where it matters |
 | --- | --- |
 | `HOME`, `USERPROFILE` | LWPT uses `HOME` for local paths beginning with `~/` and for cache discovery. On Windows, cache discovery falls back to `USERPROFILE` if `HOME` is unset. Paths beginning with `~/` use only `HOME`. |
-| `PPC_CONFIG_PATH`, `PPC_EXEC_PATH`, `ALLUSERSPROFILE` | These affect the [FPC configuration search](../user/build-system.md#what-changes-the-cache-key). `PPC_EXEC_PATH` overrides the compiler directory used for relative lookup. `ALLUSERSPROFILE` applies on Windows. |
+| `PPC_CONFIG_PATH`, `PPC_EXEC_PATH`, `HOME`, `USERPROFILE`, `ALLUSERSPROFILE` | The [FPC configuration search](../user/build-system.md#what-changes-the-cache-key) uses `HOME` on Unix and the profile directories on Windows. `PPC_EXEC_PATH` overrides the compiler directory used for relative lookup. |
 | `FPCDIR`, `FPCTARGET`, `APPDATA`, `LANG`, `LC_ALL` | Together with `PATH` and the directory variables above, these values separate private compiled unit sets. A change to one of them alone need not invalidate a complete executable. |
 | `BDSBIN`, `BDS` | [Delphi discovery](../user/build-system.md#delphi-compiler-profiles) looks for `dcc32.exe` under `BDSBIN`, then under `BDS/bin`, before falling back to `dcc32`. |
 
-FPC options can also name environment values with `$NAME$`. On Windows,
-special-folder macros such as `$APPDATA` use the Windows folder lookup.
-On OpenBSD, `$OPENBSD_LOCALBASE` and `$OPENBSD_X11BASE` use `LOCALBASE`
-and `X11BASE`, defaulting to `/usr/local` and `/usr/X11R6`.
+See [compiler input paths](../user/build-system.md#test-compiler-inputs)
+for environment and platform-specific macros.
 
 ### Release and test tooling
 

@@ -170,10 +170,9 @@ wait for installation to finish before reading it. Follow
 [install recovery](./tooling.md#install-lock--crash-recovery) after
 interruption.
 
-Project install hooks run outside the transaction, including on frozen
-installs. They can write files. A postinstall failure can follow a
-successful commit. Inspect the worktree before retrying. Source edits by
-the formatter, scaffolding and scripts have separate write behavior.
+See [install hooks and lock boundaries](./tooling.md#install-lock--crash-recovery)
+before retrying an install after a hook failure. Source edits by the
+formatter, scaffolding and scripts have separate write behavior.
 See [atomic writes](./tooling.md#atomic-writes--exdev-rename-fallback).
 
 Compiler jobs use [private sessions](../user/build-system.md#session-staging-and-public-outputs).

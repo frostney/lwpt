@@ -21,9 +21,10 @@ type
   TLWPTUnitMacro = record
     Name, Replacement: string;
   end;
+  TLWPTUnitMacros = array of TLWPTUnitMacro;
   TLWPTSourceReferences = record
     Items: array of TLWPTReference;
-    UnitMacros: array of TLWPTUnitMacro;
+    UnitMacros: TLWPTUnitMacros;
     LinkedObjects, LinkedResources, Substitutions: LWPT.Core.TStringArray;
     Uncertain: string;
     ChangesSearchPath, UnverifiedLink, Incomplete: Boolean;
@@ -31,6 +32,9 @@ type
 
 function SourceReferences(const AText, ASource: string;
   const ADefines: LWPT.Core.TStringArray; const AInUses: Boolean): TLWPTSourceReferences;
+{ Source defines and -d options share the same replacement grammar.
+  False means expansion could hide additional compiler inputs. }
+function RecordUnitMacro(const ADefinition: string; var AMacros: TLWPTUnitMacros): Boolean;
 
 implementation
 
@@ -84,6 +88,45 @@ type
     function Read(const AText, ASource: string;
       const ADefines: LWPT.Core.TStringArray; const AInUses: Boolean): TLWPTSourceReferences;
   end;
+
+function RecordUnitMacro(const ADefinition: string; var AMacros: TLWPTUnitMacros): Boolean;
+var
+  Name, Value: string;
+  I: Integer;
+begin
+  I := Pos(':=', ADefinition);
+  if I = 0 then Exit(True);
+  Name := Trim(Copy(ADefinition, 1, I - 1));
+  Value := Trim(Copy(ADefinition, I + 2, MaxInt));
+  if not IsValidIdent(Name) or (Value = '') then Exit(False);
+  { One decimal number or one string cannot introduce an import. A
+    computed filename after "in" already makes the trace incomplete. }
+  if Value[1] in ['0'..'9'] then
+  begin
+    for I := 2 to Length(Value) do
+      if not (Value[I] in ['0'..'9']) then Exit(False);
+    Exit(True);
+  end;
+  if Value[1] = '''' then
+  begin
+    I := 2;
+    while I < Length(Value) do
+    begin
+      if Value[I] = '''' then
+      begin
+        Inc(I);
+        if Value[I] <> '''' then Exit(False);
+      end;
+      Inc(I);
+    end;
+    Exit((I = Length(Value)) and (Value[Length(Value)] = ''''));
+  end;
+  if not IsValidIdent(Value) or PascalReservedWord(LowerCase(Value)) then Exit(False);
+  SetLength(AMacros, Length(AMacros) + 1);
+  AMacros[High(AMacros)].Name := Name;
+  AMacros[High(AMacros)].Replacement := Value;
+  Result := True;
+end;
 
 destructor TLWPTReferenceReader.Destroy;
 begin
@@ -271,20 +314,10 @@ begin
       if Word = 'undef' then
         for I := 0 to High(FDefines) do
           if SameText(FDefines[I], Argument) then FDefines[I] := '';
-      I := Pos(':=', Argument);
-      if I <> 0 then
+      if Pos(':=', Argument) <> 0 then
       begin
-        Word := Trim(Copy(Argument, 1, I - 1));
-        Argument := Trim(Copy(Argument, I + 2, MaxInt));
         Unknown('source macros', False);
-        if IsValidIdent(Word) and IsValidIdent(Argument) then
-        begin
-          I := Length(FResult.UnitMacros);
-          SetLength(FResult.UnitMacros, I + 1);
-          FResult.UnitMacros[I].Name := Word;
-          FResult.UnitMacros[I].Replacement := Argument;
-        end
-        else FResult.Incomplete := True;
+        if not RecordUnitMacro(Argument, FResult.UnitMacros) then FResult.Incomplete := True;
       end;
     end
     else if (Word = 'unitpath') or (Word = 'includepath') or (Word = 'objectpath')

@@ -519,8 +519,9 @@ For an upgrade or a missing or stale response file, follow these steps.
 3. Review the changes. Commit `lwpt.cfg` (or the configured response file)
    and any [platform-specific forwarding directory](./build-system.md#platform-specific-units)
    it references under `.lwpt/variants/`.
-4. Run `lwpt install --frozen` in a fresh checkout and in CI. Project
-   install hooks can write files even in frozen mode.
+4. Run `lwpt install --frozen` in a fresh checkout and in CI. Check what
+   your [install hooks](../contributor/tooling.md#install-lock--crash-recovery)
+   write even in frozen mode.
 
 With the default filename, a program with no build-specific flags or
 hooks can use `fpc @lwpt.cfg main.pas` directly. For

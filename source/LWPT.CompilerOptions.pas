@@ -10,6 +10,7 @@ interface
 uses
   Classes,
 
+  LWPT.Analysis.References,
   LWPT.BuildRequest,
   LWPT.Core;
 
@@ -75,11 +76,15 @@ procedure SplitConfigurationDirective(const ALine: string;
   out ADirective, AOperand: string);
 function ConfigurationCandidates(const ADirectories: TStringArray;
   const AName: string): TStringArray;
+procedure AppendConfigurationPaths(const ARoot, AOperand: string;
+  var APaths: TStringArray; var AUnbounded: Boolean);
 function ResolveCompilerExecutable(const AExecutable: string): string;
 function DefaultFPCConfigurations(const ARequest: TLWPTBuildRequest;
   const AExecutable: string; const AArguments: array of string): TStringArray;
 function DefaultSourcePaths(const AOptions: TStringArray;
   out AUnits, AIncludes: TStringArray): Boolean;
+function CollectCompilerImports(const AFiles: TLWPTOptionFiles; var AMacros: TLWPTUnitMacros;
+  out AScopes, AAutoUnits: TStringArray): Boolean;
 function CompilerSearch(const ARequest: TLWPTBuildRequest;
   const AArguments: array of string; const AFiles: TLWPTOptionFiles): TLWPTCompilerSearch;
 function RebaseSearchOption(const AOption: string;
@@ -261,9 +266,16 @@ procedure AppendSearchEntries(const AEntries: string;
     {$IFDEF UNIX}
     if Pos('\', APath) > 0 then APath := StringReplace(APath, '\', '/', [rfReplaceAll]);
     {$ENDIF}
-    if AEffective and ((Pos(UNKNOWN_SEARCH_SEGMENT, APath) > 0) or (Pos('$', APath) > 0)) then
+    if AEffective then
     begin
-      AUnbounded := True;
+      if (Pos(UNKNOWN_SEARCH_SEGMENT, APath) > 0) or (Pos('$', APath) > 0) then
+        AUnbounded := True
+      else if APath <> '' then
+      begin
+        Count := Length(ADirectories);
+        SetLength(ADirectories, Count + 1);
+        ADirectories[Count] := APath;
+      end;
       Exit;
     end;
     for Position := 1 to Length(APath) do
@@ -271,15 +283,11 @@ procedure AppendSearchEntries(const AEntries: string;
       begin
         Rest := '/' + StringReplace(Copy(APath, Position, MaxInt), '\', '/',
           [rfReplaceAll]) + '/';
-        { Expanding a path before a wildcard can erase the wildcard
-          together with a following parent segment. Do not use that
-          different path as evidence of the compiler's inputs. }
-        if (AExactOnly and not AEffective) or (Pos('/../', Rest) > 0) then
+        if AExactOnly or (Pos('/../', Rest) > 0) then
         begin
           AUnbounded := True;
-          if AExactOnly or AEffective then Exit;
+          if AExactOnly then Exit;
         end;
-        if AEffective then Break;
         APath := Copy(APath, 1, Position - 1);
         while (APath <> '') and not (APath[Length(APath)] in ['/', '\']) do
           Delete(APath, Length(APath), 1);
@@ -809,6 +817,27 @@ begin
   ACache[I].Matches := Result;
 end;
 
+{ FPC appends #CFGDIR entries in declaration order. Enumerate a
+  wildcard for selecting nested files even when it rules out reuse. }
+procedure AppendConfigurationPaths(const ARoot, AOperand: string;
+  var APaths: TStringArray; var AUnbounded: Boolean);
+var
+  Paths: TStringArray;
+  Entry, Path, Match: string;
+  Cache: TWildcardExpansions;
+begin
+  Paths := nil;
+  Cache := nil;
+  AppendSearchEntries(AOperand, False, True, nil, Paths, AUnbounded, True);
+  for Entry in Paths do
+  begin
+    Path := Entry;
+    if Pos('*', Path) > 0 then Path := ResolveStoragePath(ARoot, Path);
+    if Pos('*', Path) = 0 then Append(APaths, Path)
+    else for Match in WildcardMatches(Cache, Path) do Append(APaths, Match);
+  end;
+end;
+
 { Entries arrive in lookup order. FPC reads the response backwards
   relative to that order. A literal takes precedence again when repeated,
   but a wildcard never promotes a directory already in the search list. }
@@ -875,6 +904,27 @@ var
   Units, Includes: TStringArray;
   Unbounded: Boolean;
 
+  procedure Resolve(var APaths: TStringArray);
+  var
+    J, Position: Integer;
+    Rest: string;
+  begin
+    for J := 0 to High(APaths) do
+    begin
+      { Expanding the path can erase a wildcard and a following parent
+        segment. The compiler can still use it, but the cache cannot
+        bound its inputs by the prefix before the wildcard. }
+      for Position := 1 to Length(APaths[J]) do
+        if APaths[J][Position] in ['*', '?'] then
+        begin
+          Rest := StringReplace(Copy(APaths[J], Position, MaxInt), '\', '/', [rfReplaceAll]);
+          if Pos('/../', Rest + '/') > 0 then Unbounded := True;
+          Break;
+        end;
+      APaths[J] := ResolveStoragePath(GetCurrentDir, APaths[J]);
+    end;
+  end;
+
   { An installation often ships paths for other targets, e.g.
     units/$fpctarget/$fpcsubarch-$fpcmemorymodel/rtl. An unknown
     segment cannot select a source when no such directory exists.
@@ -916,11 +966,52 @@ begin
       AppendSearchEntries(Operand, False, True, nil, Units, Unbounded, True)
     else AppendSearchEntries(Operand, False, True, nil, Includes, Unbounded, True);
   end;
-  for I := 0 to High(Units) do Units[I] := ResolveStoragePath(GetCurrentDir, Units[I]);
-  for I := 0 to High(Includes) do Includes[I] := ResolveStoragePath(GetCurrentDir, Includes[I]);
+  Resolve(Units);
+  Resolve(Includes);
   AppendResponseDirectories(AUnits, Units);
   AppendResponseDirectories(AIncludes, Includes);
   Result := not Unbounded;
+end;
+
+{ Collect possible imports across configuration branches. Both the
+  original name and every candidate matter for cache freshness, even
+  when an option alone can cause FPC to load a unit. }
+function CollectCompilerImports(const AFiles: TLWPTOptionFiles; var AMacros: TLWPTUnitMacros;
+  out AScopes, AAutoUnits: TStringArray): Boolean;
+
+  procedure AddNames(const AOption: string; const ASeparator: Char; var ANames: TStringArray);
+  var
+    First, I: Integer;
+    Name: string;
+  begin
+    First := 4;
+    for I := First to Length(AOption) + 1 do
+      if (I > Length(AOption)) or (AOption[I] = ASeparator) then
+      begin
+        Name := Trim(Copy(AOption, First, I - First));
+        if IsValidIdent(Name, True, True) then Append(ANames, Name)
+        else Result := False;
+        First := I + 1;
+      end;
+  end;
+
+  procedure ReadOptions(const AOptions: TStringArray);
+  var
+    Option: string;
+  begin
+    for Option in AOptions do
+      if Copy(Option, 1, 3) = '-FN' then AddNames(Option, ';', AScopes)
+      else if Copy(Option, 1, 3) = '-Fa' then AddNames(Option, ',', AAutoUnits)
+      else if (Copy(Option, 1, 2) = '-d') and (Pos(':=', Option) > 0)
+        and not RecordUnitMacro(Copy(Option, 3, MaxInt), AMacros) then Result := False;
+  end;
+
+begin
+  Result := True;
+  AScopes := nil;
+  AAutoUnits := nil;
+  ReadOptions(AFiles.DefaultOptions);
+  ReadOptions(AFiles.PotentialOptions);
 end;
 
 { The fingerprint walker deliberately visits every potential include.
@@ -1027,7 +1118,7 @@ var
   begin
     if (Copy(AOption, 1, 2) <> '-d') and (Copy(AOption, 1, 2) <> '-u') then Exit;
     Name := Copy(AOption, 3, MaxInt);
-    if Pos('=', Name) > 0 then SetLength(Name, Pos('=', Name) - 1);
+    if Pos(':=', Name) > 0 then SetLength(Name, Pos(':=', Name) - 1);
     Define(Name, AOption[2] = 'd');
   end;
 
@@ -1122,7 +1213,7 @@ var
             Unbounded := False;
             Operand := ExpandedOption(ARequest, Operand, Unbounded);
             if Directive = 'INCLUDE' then ReadConfiguration(Operand, ADepth + 1)
-            else AppendSearchEntries(Operand, False, True, nil, Directories, Unbounded);
+            else AppendConfigurationPaths(GetCurrentDir, Operand, Directories, Unbounded);
             if Unbounded then Search.DynamicUnit := Line;
             Continue;
           end;

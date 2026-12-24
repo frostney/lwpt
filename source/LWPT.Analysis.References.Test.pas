@@ -129,6 +129,17 @@ begin
   Refs := SourceReferences('{$define Name := D} uses Name;', 'p.pas', nil, False);
   Expect<string>(Refs.UnitMacros[0].Name).ToBe('Name');
   Expect<string>(Refs.UnitMacros[0].Replacement).ToBe('D');
+  Refs := SourceReferences('{$define N:=3}{$define LabelText:=''Don''''t''}'
+    + '{$define TItem:=Integer}', 'p.pas', nil, False);
+  Expect<Boolean>(Refs.Incomplete).ToBe(False);
+  Expect<Integer>(Length(Refs.UnitMacros)).ToBe(1);
+  Expect<string>(Refs.UnitMacros[0].Replacement).ToBe('Integer');
+  Refs := SourceReferences('{$define Imports:=uses}', 'p.pas', nil, False);
+  Expect<Boolean>(Refs.Incomplete).ToBe(True);
+  Refs := SourceReferences('{$define N:=3, Another}', 'p.pas', nil, False);
+  Expect<Boolean>(Refs.Incomplete).ToBe(True);
+  Refs := SourceReferences('{$define Name:=''text'', Another}', 'p.pas', nil, False);
+  Expect<Boolean>(Refs.Incomplete).ToBe(True);
   Refs := SourceReferences('B, &uses', 'list.inc', nil, True);
   Expect<Integer>(Length(Refs.Items)).ToBe(2);
   Expect<string>(Refs.Items[1].Name).ToBe('uses');

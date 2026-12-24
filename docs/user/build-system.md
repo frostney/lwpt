@@ -580,8 +580,10 @@ the files directly. It does not start FPC again to locate them.
 If a unit or include comes from a directory listed only in the default
 configuration, LWPT follows matching sources across conditional branches.
 An unchanged executable can still be reused. A fresh compile starts with
-empty private units in this case. An unresolved configuration search
-path disables both kinds of reuse.
+empty private units in this case. If LWPT cannot resolve a search path,
+list an existing directory or read a candidate in a conditional branch,
+it lets FPC compile without either kind of reuse. With `-Fd`, FPC can
+open a known filename in a directory that it cannot list.
 
 A source substitution such as `{$I %BUILD_LABEL%}` also affects both
 caches, including when it occurs in an include or a dependency.
@@ -590,8 +592,13 @@ it in cache metadata. The compiler can still embed the value in the
 executable. Clock substitutions such as `%DATE%` and `%TIME%` disable
 reuse for that program. Compiler constants such as `%FPCVERSION%`
 remain cacheable. For a macro that substitutes a single unit name, LWPT
-checks both spellings. More complex macros, unresolved includes and
-incomplete source traces disable cache reuse for the affected program.
+checks both spellings, including definitions in an include, a `-d`
+argument or a configuration file. A decimal number, a quoted string
+or a type alias outside the imports can still allow reuse. LWPT also
+checks units added by `-Fa` and possible `-FN` namespace matches. If a macro
+can introduce a list of units, a chain of aliases or part of a dotted
+name, LWPT compiles the affected program without reuse. Unresolved
+includes and incomplete source traces also disable reuse.
 
 On a complete-result miss, the FPC driver can
 [reuse compiled units](../adr/0065-private-fpc-unit-reuse.md). Try a
@@ -1292,6 +1299,8 @@ names the outermost one, ahead of any ignore rule that also matches:
 lwpt test: test selector "scratch/main/tests/Probe.Test.pas" is in the nested Git repository "scratch/main"; test discovery skips nested repositories, submodules and linked worktrees
 ```
 
+### Test compiler inputs
+
 Once `[pretest]` has finished, the invocation's compiler inputs must hold
 still. Before any program compiles or reuses a cached executable, `lwpt test`
 records the content of a fixed set of compiler inputs: the paths the test
@@ -1307,7 +1316,9 @@ Windows also at `:`; Pascal quotes removed; and a leading `=` read against an em
 set and below none. Before that, FPC's macros are replaced: an environment
 variable written `$NAME$` that is set, even to nothing, becomes its value, which
 may name a directory outside the project, and on Windows `$APPDATA` and the
-other special-folder macros become those folders. An entry with a `*`
+other special-folder macros become those folders. On OpenBSD,
+`$OPENBSD_LOCALBASE` and `$OPENBSD_X11BASE` use `LOCALBASE` and `X11BASE`,
+defaulting to `/usr/local` and `/usr/X11R6`. An entry with a `*`
 wildcard or a `$FPC*` macro such as `$FPCTARGET`, whose value only the
 compiler knows, is watched through its fixed leading directory, also where
 a `..` after it can climb above that directory, which the record does not

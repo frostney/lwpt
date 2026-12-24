@@ -22,6 +22,7 @@ const
     + 'units = ["src"]'#10'[build]'#10
     + 'demo = { source = "src/main.pas", output = "build/demo" }'#10;
   ProgramBody = ' uses Bridge, Side; begin WriteLn(''total='', Mirror + Echo); end.'#10;
+  PrivateValue = 'fixture-embedded-value';
 
 type
   TLWPTPrivateUnits = class(TTestSuite)
@@ -40,6 +41,8 @@ type
     procedure TestEdits;
     procedure TestInvalidation;
     procedure TestSubstitutions;
+    procedure TestMacroInputs;
+    procedure TestWildcardInputs;
     procedure TestDefaultConfig;
     procedure TestRetry;
     procedure TestShared;
@@ -151,11 +154,13 @@ begin
   Child := RunLwpt(['build', '--run', '--verbose'], FRoot, AEnvironment);
   Log := Child.Stdout + Child.Stderr;
   if Child.ExitCode <> 0 then Fail(Log);
+  Expect<Integer>(Pos(PrivateValue, Log)).ToBe(0);
   Expect<Boolean>(Pos('total=' + IntToStr(AExpected + 10), Log) > 0).ToBe(True);
   Expect<Boolean>(Pos('cache hit:', Log) > 0).ToBe(AHit);
   Child := RunLwpt(['test', 'src/Probe.Test.pas', '--verbose'], FRoot, AEnvironment);
   Log := Child.Stdout + Child.Stderr;
   if Child.ExitCode <> Ord(AExpected <> 42) then Fail(Log);
+  Expect<Integer>(Pos(PrivateValue, Log)).ToBe(0);
   if AExpected <> 42 then Expect<Boolean>(Pos('exit 7', Log) > 0).ToBe(True);
   Expect<Boolean>(Pos('cache hit', Log) > 0).ToBe(AHit);
 end;
@@ -205,6 +210,13 @@ begin
   WriteTextFile(FRoot + '/src/Number.inc', '''42'' + Copy({$I %TIME%}, 1, 0)'#10);
   CheckInputs(Env, 42, False);
   CheckInputs(Env, 42, False);
+  WriteTextFile(FRoot + '/src/Number.inc', '''42'' + Copy({$I %DATE%}, 1, 0)'#10);
+  CheckInputs(Env, 42, False);
+  CheckInputs(Env, 42, False);
+  WriteTextFile(FRoot + '/src/Number.inc', '''42'' {$ifdef NEVER_DEFINED}'
+    + ' + {$I %NOT-AN-IDENTIFIER%} {$endif}'#10);
+  CheckInputs(Env, 42, False);
+  CheckInputs(Env, 42, False);
   { FPC also accepts a final dot to open an extensionless include. }
   WriteTextFile(FRoot + '/src/Number.inc', '{$I Literal.}'#10);
   WriteTextFile(FRoot + '/src/Literal', '{$I %FIXTURE_NUMBER%}'#10);
@@ -212,7 +224,22 @@ begin
   CheckInputs(Env, 44, True);
   Env[1] := 'FIXTURE_NUMBER=42';
   CheckInputs(Env, 42, False);
-  { Macro expansion hides the unit containing the substitution. }
+end;
+
+procedure TLWPTPrivateUnits.TestMacroInputs;
+var
+  Env: TStringArray;
+begin
+  { Macro expansion hides the unit containing the substitution. The
+    program uses only the number and never prints the extra value. }
+  Env := TStringArray.Create(UpperCase(FTool) + '_CACHE_DIR=' + FCache,
+    'FIXTURE_NUMBER=42', 'FIXTURE_LABEL=' + PrivateValue);
+  WriteTextFile(FRoot + '/src/Provider.pas', 'unit Provider; {$mode delphi} interface '
+    + 'function Get: Integer; implementation uses SysUtils; '
+    + 'function Get: Integer; begin Result := StrToInt({$I %FIXTURE_NUMBER%})'
+    + ' + Length({$I %FIXTURE_LABEL%}) * 0 end; end.'#10);
+  WriteTextFile(FRoot + '/src/Probe.Test.pas',
+    'program Probe; uses Bridge; begin if Mirror <> 42 then Halt(7) end.'#10);
   WriteTextFile(FRoot + '/src/Bridge.pas', 'unit Bridge; {$mode delphi} interface '
     + 'function Mirror: Integer; implementation {$macro on}{$define Hidden:=Provider} '
     + 'uses Hidden; function Mirror: Integer; begin Result := Get end; end.'#10);
@@ -227,6 +254,51 @@ begin
   CheckInputs(Env, 43, False);
   Env[1] := 'FIXTURE_NUMBER=42';
   CheckInputs(Env, 42, False);
+  { A definition can precede the uses clause in a different file. }
+  WriteTextFile(FRoot + '/src/Macros.inc', '{$define Hidden:=Provider}'#10);
+  WriteTextFile(FRoot + '/src/Bridge.pas', 'unit Bridge; {$mode delphi} interface '
+    + 'function Mirror: Integer; implementation {$macro on}{$I Macros.inc} '
+    + 'uses Hidden; function Mirror: Integer; begin Result := Get end; end.'#10);
+  CheckInputs(Env, 42, False);
+  CheckInputs(Env, 42, True);
+  Env[1] := 'FIXTURE_NUMBER=43';
+  CheckInputs(Env, 43, False);
+  { The option supplies the alias. Ordinary value and type macros
+    must not disable the unchanged repeat. }
+  WriteTextFile(FRoot + '/src/Macros.inc', '{$define N:=3}{$define LabelText:=''1.0''}'
+    + '{$define TItem:=Integer}'#10);
+  WriteTextFile(FRoot + '/' + FTool + '.toml', Manifest
+    + '[compiler]'#10'default = "custom"'#10'[compiler.profiles.custom]'#10
+    + 'driver = "fpc"'#10'args = ["@flags.cfg"]'#10);
+  WriteTextFile(FRoot + '/flags.cfg', '-Sm'#10'-dHidden:=Provider'#10);
+  CheckInputs(Env, 43, False);
+  CheckInputs(Env, 43, True);
+  Env[1] := 'FIXTURE_NUMBER=42';
+  CheckInputs(Env, 42, False);
+end;
+
+procedure TLWPTPrivateUnits.TestWildcardInputs;
+var
+  Env: TStringArray;
+begin
+  Env := TStringArray.Create(UpperCase(FTool) + '_CACHE_DIR=' + FCache);
+  WriteTextFile(FRoot + '/src/Probe.Test.pas',
+    'program Probe; uses Bridge; begin if Mirror <> 42 then Halt(7) end.'#10);
+  WriteTextFile(FRoot + '/src/Provider.pas', 'unit Provider; interface uses ExtraUnit; '
+    + 'const Get = Value; implementation end.'#10);
+  WriteTextFile(FRoot + '/extra/ExtraUnit.pas', 'unit ExtraUnit; interface '
+    + 'const Value = 42; implementation end.'#10);
+  WriteTextFile(FRoot + '/opts/branch/paths.cfg', '-Fuextra'#10);
+  WriteTextFile(FRoot + '/' + FTool + '.cfg', '-Fusrc'#10'-Fuopts/*/../../extra'#10);
+  CheckInputs(Env, 42, False);
+  CheckInputs(Env, 42, False);
+  WriteTextFile(FRoot + '/' + FTool + '.cfg', '-Fusrc'#10
+    + '#CFGDIR opts/*'#10'#INCLUDE paths.cfg'#10);
+  CheckInputs(Env, 42, False);
+  CheckInputs(Env, 42, False);
+  WriteTextFile(FRoot + '/extra/ExtraUnit.pas', 'unit ExtraUnit; interface '
+    + 'const Value = 43; implementation end.'#10);
+  CheckInputs(Env, 43, False);
 end;
 
 procedure TLWPTPrivateUnits.TestDefaultConfig;
@@ -238,6 +310,7 @@ var
   Log, Line, Config, Selector, Directory: string;
   {$IFDEF UNIX}
   Handle: THandle;
+  Listing: pDir;
   {$ENDIF}
 begin
   { Reuse the installed compiler's own RTL and linker settings. Only the
@@ -279,6 +352,28 @@ begin
   CheckInputs(Env, 42, True);
   Env[1] := 'PPC_CONFIG_PATH=' + Directory;
   CheckInputs(Env, 43, True);
+  {$IFDEF UNIX}
+  WriteTextFile(Directory + '/.fpc.cfg', Config + #10'-dFIRST'#10);
+  CheckInputs(Env, 42, False);
+  CheckInputs(Env, 42, True);
+  if not DeleteFile(Directory + '/.fpc.cfg') then RaiseLastOSError;
+  CheckInputs(Env, 43, True);
+  {$ENDIF}
+  {$IFDEF MSWINDOWS}
+  SetLength(Env, 5);
+  Env[3] := 'USERPROFILE=' + Directory + '/user';
+  Env[4] := 'ALLUSERSPROFILE=' + Directory + '/shared';
+  WriteTextFile(Directory + '/shared/fpc.cfg', Config + #10'-dFIRST'#10);
+  CheckInputs(Env, 43, True);
+  Env[1] := 'PPC_CONFIG_PATH=' + Directory + '/empty';
+  CheckInputs(Env, 42, False);
+  CheckInputs(Env, 42, True);
+  WriteTextFile(Directory + '/user/fpc.cfg', Config + #10'-uFIRST'#10);
+  CheckInputs(Env, 43, False);
+  CheckInputs(Env, 43, True);
+  SetLength(Env, 3);
+  Env[1] := 'PPC_CONFIG_PATH=' + Directory;
+  {$ENDIF}
   { A previously absent project configuration wins over the same user
     configuration, without an environment change. }
   WriteTextFile(FRoot + '/fpc.cfg', Config + #10'-dFIRST'#10);
@@ -324,6 +419,36 @@ begin
   CheckInputs(Env, 43, False);
   Env[4] := 'FIXTURE_OFFSET=1';
   CheckInputs(Env, 44, False);
+  {$IFDEF UNIX}
+  Selector := Directory + '/inactive/Number.inc';
+  if FpChmod(Selector, 0) <> 0 then RaiseLastOSError;
+  try
+    Handle := FileOpen(Selector, fmOpenRead);
+    if Handle <> THandle(-1) then FileClose(Handle)
+    else CheckInputs(Env, 44, False);
+  finally
+    if FpChmod(Selector, &600) <> 0 then RaiseLastOSError;
+  end;
+  { With directory caching disabled FPC can open the known names in
+    more/ without listing it. The inactive files must not stand in for
+    those sources in either cache. }
+  WriteTextFile(FRoot + '/fpc.cfg', Config + #10'-Fd'#10'-Fu../more'#10'-Fi../more'#10
+    + '#IFDEF UNUSED_TEST_BRANCH'#10'-Fu../inactive'#10'-Fi../inactive'#10'#ENDIF'#10);
+  if FpChmod(Directory + '/more', &111) <> 0 then RaiseLastOSError;
+  try
+    Listing := FpOpenDir(PChar(Directory + '/more'));
+    if Listing <> nil then FpCloseDir(Listing^)
+    else
+    begin
+      CheckInputs(Env, 44, False);
+      CheckInputs(Env, 44, False);
+      Env[4] := 'FIXTURE_OFFSET=0';
+      CheckInputs(Env, 43, False);
+    end;
+  finally
+    if FpChmod(Directory + '/more', &755) <> 0 then RaiseLastOSError;
+  end;
+  {$ENDIF}
 end;
 
 procedure TLWPTPrivateUnits.TestEdits;
@@ -832,6 +957,7 @@ end;
 procedure TLWPTPrivateUnits.TestNamespace;
 var
   Name, Log: string;
+  Env: TStringArray;
 begin
   WriteTextFile(FRoot + '/' + FTool + '.toml', Manifest
     + '[test]'#10'flags = ["-FNExample"]'#10);
@@ -846,6 +972,33 @@ begin
   Compilations(Log, 'Provider.pas', 1);
   Compilations(Log, 'Example.Extra.pas', 1);
   Expect<Boolean>(Pos('42fresh', Log) > 0).ToBe(True);
+  { A scope or an automatic import can hide the name of a unit which
+    embeds an environment value. The repeat should still be a hit. }
+  Env := TStringArray.Create(UpperCase(FTool) + '_CACHE_DIR=' + FCache,
+    'FIXTURE_NUMBER=42');
+  WriteTextFile(FRoot + '/' + FTool + '.toml', Manifest);
+  WriteTextFile(FRoot + '/' + FTool + '.cfg', '-Fusrc'#10'-FNExample'#10);
+  WriteTextFile(FRoot + '/src/Example.Extra.pas', 'unit Example.Extra; interface '
+    + 'const Value = {$I %FIXTURE_NUMBER%}; implementation end.'#10);
+  WriteTextFile(FRoot + '/src/main.pas', 'program Demo; uses SysUtils, Extra; '
+    + 'begin WriteLn(''total='', StrToInt(Value) + 10) end.'#10);
+  WriteTextFile(FRoot + '/src/Probe.Test.pas', 'program Probe; uses Extra; '
+    + 'begin if Value <> ''42'' then Halt(7) end.'#10);
+  CheckInputs(Env, 42, False);
+  CheckInputs(Env, 42, True);
+  Env[1] := 'FIXTURE_NUMBER=43';
+  CheckInputs(Env, 43, False);
+  WriteTextFile(FRoot + '/' + FTool + '.cfg', '-Fusrc'#10'-FaInjected'#10);
+  WriteTextFile(FRoot + '/src/Injected.pas', 'unit Injected; interface '
+    + 'const Value = {$I %FIXTURE_NUMBER%}; implementation end.'#10);
+  WriteTextFile(FRoot + '/src/main.pas', 'program Demo; uses SysUtils; '
+    + 'begin WriteLn(''total='', StrToInt(Value) + 10) end.'#10);
+  WriteTextFile(FRoot + '/src/Probe.Test.pas', 'program Probe; '
+    + 'begin if Value <> ''42'' then Halt(7) end.'#10);
+  CheckInputs(Env, 43, False);
+  CheckInputs(Env, 43, True);
+  Env[1] := 'FIXTURE_NUMBER=42';
+  CheckInputs(Env, 42, False);
 end;
 
 procedure TLWPTPrivateUnits.TestRunConfiguration;
@@ -940,6 +1093,8 @@ begin
   Test('same-time implementation edits and interface edits recompile different units', TestEdits);
   Test('includes, profiles, clean builds and cache bypasses start from empty units', TestInvalidation);
   Test('source substitutions invalidate both programs and private units', TestSubstitutions);
+  Test('option and source macros can select a unit with a substitution', TestMacroInputs);
+  Test('wildcard paths that prevent reuse can still compile', TestWildcardInputs);
   Test('implicit compiler settings follow nested files and earlier candidates', TestDefaultConfig);
   Test('a warm internal error retries once and a failed attempt cannot publish units', TestRetry);
   Test('each consumer sees a shared edit and its own private units', TestIndependentConsumers);
