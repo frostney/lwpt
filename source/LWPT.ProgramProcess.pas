@@ -17,21 +17,20 @@ type
   TLWPTProgramProcess = class(TLWPTProcess)
   {$IFDEF UNIX}
   private
-    FArguments, FVariables: array of PChar;
-    FStorage: array of string;
+    FExecVectors: TLWPTUnixExecVectors;
     FPreviousFork: TProcessForkEvent;
-    FEmpty: Char;
     FErrorPipe, FTerminalOwner: LongInt;
     FStartsInForeground: Boolean;
     procedure SendStartup(const ACode: LongInt);
     procedure FailToStart(const ACode: LongInt);
     procedure StartProgram(ASender: TObject);
+  public
+    function ManagesExecCompletion: Boolean; override;
   {$ELSE}
   private
     FForwardedTail: UnicodeString;
   {$ENDIF}
   public
-    function ManagesExecCompletion: Boolean; override;
     procedure Execute; override;
     procedure RestoreTerminal;
     procedure WaitForProgram;
@@ -184,10 +183,10 @@ begin
   { EOF before this acknowledgement means the group setup callback
     exited. After it, EOF signals successful close-on-exec. }
   SendStartup(0);
-  if Length(FVariables) = 0 then
-    FpExecV(FArguments[0], @FArguments[0])
+  if FExecVectors.HasVariables then
+    FpExecVE(FExecVectors.ExecPathPtr, FExecVectors.Argv, FExecVectors.Envp)
   else
-    FpExecVE(FArguments[0], @FArguments[0], @FVariables[0]);
+    FpExecV(FExecVectors.ExecPathPtr, FExecVectors.Argv);
   FailToStart(FpGetErrNo);
 end;
 
@@ -198,7 +197,6 @@ end;
 
 procedure TLWPTProgramProcess.Execute;
 var
-  i, Count: Integer;
   Ready: TFilDes;
   ErrorCode, Foreground, PipeError: LongInt;
   WaitResult: TLWPTExecPipeWaitResult;
@@ -206,27 +204,8 @@ begin
   { FPC 3.2.2 builds argv with StrNew, which returns nil for an empty
     string. That truncates argv before every argument that follows it.
     Hold all bytes in the parent, with a non-nil empty argument. }
-  Count := Parameters.Count + 1;
-  SetLength(FStorage, Count + Environment.Count);
-  SetLength(FArguments, Count + 1);
-  FStorage[0] := Executable;
-  FArguments[0] := PChar(FStorage[0]);
-  for i := 1 to Count - 1 do
-  begin
-    FStorage[i] := Parameters[i - 1];
-    if FStorage[i] = '' then FArguments[i] := @FEmpty
-    else FArguments[i] := PChar(FStorage[i]);
-  end;
+  PrepareUnixExecVectors(Self, False, FExecVectors);
   Parameters.Clear;
-  if Environment.Count > 0 then
-  begin
-    SetLength(FVariables, Environment.Count + 1);
-    for i := 0 to Environment.Count - 1 do
-    begin
-      FStorage[Count + i] := Environment[i];
-      FVariables[i] := PChar(FStorage[Count + i]);
-    end;
-  end;
 
   { A fork alone cannot release the publication locks. The child's copy
     of this write end closes at exec or on failure. Both spawn paths
@@ -245,12 +224,12 @@ begin
     end;
   end;
   if FpPipe(Ready) <> 0 then RaiseLastOSError;
-  FErrorPipe := Ready[1];
   try
     try
-      if (FpFcntl(Ready[0], F_SetFD, FD_CLOEXEC) < 0)
-         or (FpFcntl(Ready[1], F_SetFD, FD_CLOEXEC) < 0)
+      if not PrepareExecPipeDescriptor(Ready[0])
+         or not PrepareExecPipeDescriptor(Ready[1])
          or (FpFcntl(Ready[0], F_SetFl, O_NONBLOCK) < 0) then RaiseLastOSError;
+      FErrorPipe := Ready[1];
       FPreviousFork := OnForkEvent;
       OnForkEvent := StartProgram;
       try
@@ -313,11 +292,6 @@ begin
   finally
     Windows.FreeEnvironmentStringsW(Block);
   end;
-end;
-
-function TLWPTProgramProcess.ManagesExecCompletion: Boolean;
-begin
-  Result := False;
 end;
 
 procedure TLWPTProgramProcess.Execute;

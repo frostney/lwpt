@@ -138,6 +138,28 @@ procedure ExecuteUnmanagedProcess(const AProcess: TProcess);
   hold the child's pipe open. }
 function DuplicateParentPipeHandle(const AHandle: THandle): THandle;
 {$IFDEF UNIX}
+type
+  { Parent-built argv/envp buffers passed to BaseUnix.FpExecVE/FpExecV inside
+    a pre-exec fork callback without heap allocation. }
+  TLWPTUnixExecVectors = record
+    ExecPath: string;
+    ExecPathPtr: PChar;
+    Storage: array of string;
+    Arguments: array of PChar;
+    Variables: array of PChar;
+    Argv: PPChar;
+    Envp: PPChar;
+    Empty: Char;
+    HasVariables: Boolean;
+  end;
+
+{ Populates AVectors in place in the parent before fork so its pointers remain
+  stable and safe to pass directly to BaseUnix.FpExecVE/FpExecV in the child. }
+procedure PrepareUnixExecVectors(const AProcess: TProcess;
+  const ASearchPath: Boolean; var AVectors: TLWPTUnixExecVectors);
+{ Moves a pipe descriptor above stdio (0..2) so TProcess.Execute's dup2 calls
+  cannot overwrite it, and marks it close-on-exec. }
+function PrepareExecPipeDescriptor(var ADescriptor: LongInt): Boolean;
 { Waits on a non-blocking close-on-exec spawn pipe until it reaches EOF,
   delivers one LongInt error code, or the child stops before exec. }
 function WaitForProcessExecPipe(const AReadDescriptor: LongInt;
@@ -356,8 +378,9 @@ var
   { Held across fork through exec completion so no later spawn can execute a
     newly written binary while an earlier child still holds an inherited
     FD_CLOEXEC write descriptor (#588). Acquired only while holding
-    LWPT.Core's handle-setup lock and waited on outside that lock, so file
-    opens in other workers never stall or deadlock against pre-exec waits. }
+    LWPT.Core's handle-setup lock and waited on outside that lock, so for
+    guarded spawns file opens in other workers do not stall or deadlock
+    against pre-exec waits. }
   SpawnExecStateCriticalSection: TRTLCriticalSection;
   SpawnExecActive: Boolean = False;
   SpawnExecWaitersHead: PSpawnExecWaiter = nil;
@@ -521,9 +544,11 @@ const
   {$IFDEF DARWIN}
   WaitIDStoppedFlag = $00000008;
   WaitIDNoWaitFlag = $00000020;
-  {$ELSE}
+  {$ELSEIF DEFINED(LINUX)}
   WaitIDStoppedFlag = $00000002;
   WaitIDNoWaitFlag = $01000000;
+  {$ELSE}
+  {$ERROR Define waitid WSTOPPED and WNOWAIT constants for this Unix target}
   {$ENDIF}
   ExecWaitPollMilliseconds = 10;
   ExecFailureReapGraceMilliseconds = 100;
@@ -551,6 +576,12 @@ begin
   Result := (WaitResult = 0) and (Info.Signo = SIGCHLD);
 end;
 
+{ Waits on the non-blocking close-on-exec guard pipe until the child closes it
+  at exec/exit (epwEOF), writes an errno code (epwCode), or stops before exec
+  (epwStopped). Returning on epwStopped avoids deadlocking the spawn-exec gate
+  if a child is stopped before exec; any inherited write descriptor that child
+  still holds remains open until it resumes, and a resulting ETXTBSY is
+  reported via ELWPTProcessStartError instead of exit 127. }
 function WaitForProcessExecPipe(const AReadDescriptor: LongInt;
   const AChildPID: LongInt; out ACode, APipeError: LongInt):
   TLWPTExecPipeWaitResult;
@@ -1472,7 +1503,84 @@ begin
   {$ENDIF}
 end;
 
+procedure ExecuteAndProtectParentPipes(const AProcess: TProcess);
+var
+  PipeErrorCode: Integer;
+begin
+  AProcess.Execute;
+  if not ProtectParentPipeEnds(AProcess, PipeErrorCode) then
+  begin
+    AProcess.Terminate(ProcessTreeSetupExitCode);
+    AProcess.WaitOnExit;
+    raise EOSError.CreateFmt(PipeProtectionFailure,
+      [SysErrorMessage(PipeErrorCode)]);
+  end;
+end;
+
 {$IFDEF UNIX}
+procedure PrepareUnixExecVectors(const AProcess: TProcess;
+  const ASearchPath: Boolean; var AVectors: TLWPTUnixExecVectors);
+var
+  Count, Index: Integer;
+  FoundPath: string;
+begin
+  AVectors.Empty := #0;
+  AVectors.ExecPath := AProcess.Executable;
+  if ASearchPath and not FileExists(AVectors.ExecPath) then
+  begin
+    FoundPath := ExeSearch(AVectors.ExecPath, GetEnvironmentVariable('PATH'));
+    if FoundPath <> '' then AVectors.ExecPath := FoundPath;
+  end;
+  UniqueString(AVectors.ExecPath);
+  if AVectors.ExecPath = '' then AVectors.ExecPathPtr := @AVectors.Empty
+  else AVectors.ExecPathPtr := PChar(AVectors.ExecPath);
+
+  Count := AProcess.Parameters.Count + 1;
+  SetLength(AVectors.Storage, Count + AProcess.Environment.Count);
+  SetLength(AVectors.Arguments, Count + 1);
+  AVectors.Storage[0] := AProcess.Executable;
+  if AVectors.Storage[0] = '' then AVectors.Arguments[0] := @AVectors.Empty
+  else AVectors.Arguments[0] := PChar(AVectors.Storage[0]);
+  for Index := 1 to Count - 1 do
+  begin
+    AVectors.Storage[Index] := AProcess.Parameters[Index - 1];
+    if AVectors.Storage[Index] = '' then
+      AVectors.Arguments[Index] := @AVectors.Empty
+    else
+      AVectors.Arguments[Index] := PChar(AVectors.Storage[Index]);
+  end;
+  AVectors.Arguments[Count] := nil;
+  AVectors.Argv := @AVectors.Arguments[0];
+
+  AVectors.HasVariables := AProcess.Environment.Count > 0;
+  if AVectors.HasVariables then
+  begin
+    SetLength(AVectors.Variables, AProcess.Environment.Count + 1);
+    for Index := 0 to AProcess.Environment.Count - 1 do
+    begin
+      AVectors.Storage[Count + Index] := AProcess.Environment[Index];
+      if AVectors.Storage[Count + Index] = '' then
+        AVectors.Variables[Index] := @AVectors.Empty
+      else
+        AVectors.Variables[Index] := PChar(AVectors.Storage[Count + Index]);
+    end;
+    AVectors.Variables[AProcess.Environment.Count] := nil;
+    AVectors.Envp := @AVectors.Variables[0];
+  end
+  else
+  begin
+    SetLength(AVectors.Variables, 0);
+    AVectors.Envp := nil;
+  end;
+end;
+
+function UsesUnixExecGuard(const AProcess: TProcess): Boolean;
+begin
+  Result := not ((AProcess is TLWPTProcess)
+                 and TLWPTProcess(AProcess).ManagesExecCompletion)
+    and not (poRunSuspended in AProcess.Options);
+end;
+
 function TryAcquireSpawnExecOrEnqueue(out AWaiter: PSpawnExecWaiter): Boolean;
 begin
   AWaiter := nil;
@@ -1612,25 +1720,17 @@ begin
 end;
 
 type
-  { Keeps BeginProcessHandleSetup held across fork until the child reaches
-    exec (or exits/stops), closing the window where an earlier child still
-    holds an inherited FD_CLOEXEC write descriptor to another worker's newly
-    written executable (#588). Runs BaseUnix.FpExecVE/FpExecV directly in the
-    child so an exec failure reports its real errno instead of exit 127. }
+  { Coordinates with the Unix spawn-exec gate so the caller releases
+    BeginProcessHandleSetup right after fork while keeping the gate held until
+    the child reaches exec, exits, or stops (#588). Runs BaseUnix.FpExecVE or
+    BaseUnix.FpExecV directly in the child so an exec failure reports its real
+    errno instead of exit 127. }
   TLWPTUnixExecGuard = class
   private
     FProcess: TProcess;
     FPreviousFork: TProcessForkEvent;
-    FExecPath: string;
-    FExecPathPtr: PChar;
-    FStorage: array of string;
-    FArguments: array of PChar;
-    FVariables: array of PChar;
-    FArgv: PPChar;
-    FEnvp: PPChar;
-    FEmpty: Char;
+    FVectors: TLWPTUnixExecVectors;
     FExecPipe: TFilDes;
-    FHasVariables: Boolean;
     FShouldExecInFork: Boolean;
     procedure HandleExecFork(ASender: TObject);
   public
@@ -1647,10 +1747,11 @@ begin
   FProcess := AProcess;
   FExecPipe[0] := -1;
   FExecPipe[1] := -1;
-  FEmpty := #0;
-  FExecPathPtr := nil;
-  FArgv := nil;
-  FEnvp := nil;
+  FVectors.Empty := #0;
+  FVectors.ExecPathPtr := nil;
+  FVectors.Argv := nil;
+  FVectors.Envp := nil;
+  FVectors.HasVariables := False;
 end;
 
 destructor TLWPTUnixExecGuard.Destroy;
@@ -1662,8 +1763,6 @@ end;
 
 procedure TLWPTUnixExecGuard.PrepareCommandAndEnvironment;
 var
-  Count, Index: Integer;
-  FoundPath: string;
   HasCommandLine: Boolean;
 begin
   {$PUSH}
@@ -1676,46 +1775,7 @@ begin
     and not (poNewConsole in FProcess.Options)
     and not HasCommandLine;
   if not FShouldExecInFork then Exit;
-
-  FExecPath := FProcess.Executable;
-  if not FileExists(FExecPath) then
-  begin
-    FoundPath := ExeSearch(FExecPath, GetEnvironmentVariable('PATH'));
-    if FoundPath <> '' then FExecPath := FoundPath;
-  end;
-  UniqueString(FExecPath);
-  FExecPathPtr := PChar(FExecPath);
-
-  Count := FProcess.Parameters.Count + 1;
-  SetLength(FStorage, Count + FProcess.Environment.Count);
-  SetLength(FArguments, Count + 1);
-  FStorage[0] := FProcess.Executable;
-  if FStorage[0] = '' then FArguments[0] := @FEmpty
-  else FArguments[0] := PChar(FStorage[0]);
-  for Index := 1 to Count - 1 do
-  begin
-    FStorage[Index] := FProcess.Parameters[Index - 1];
-    if FStorage[Index] = '' then FArguments[Index] := @FEmpty
-    else FArguments[Index] := PChar(FStorage[Index]);
-  end;
-  FArguments[Count] := nil;
-  FArgv := @FArguments[0];
-
-  FHasVariables := FProcess.Environment.Count > 0;
-  if FHasVariables then
-  begin
-    SetLength(FVariables, FProcess.Environment.Count + 1);
-    for Index := 0 to FProcess.Environment.Count - 1 do
-    begin
-      FStorage[Count + Index] := FProcess.Environment[Index];
-      if FStorage[Count + Index] = '' then FVariables[Index] := @FEmpty
-      else FVariables[Index] := PChar(FStorage[Count + Index]);
-    end;
-    FVariables[FProcess.Environment.Count] := nil;
-    FEnvp := @FVariables[0];
-  end
-  else
-    FEnvp := nil;
+  PrepareUnixExecVectors(FProcess, True, FVectors);
 end;
 
 { Async-signal-safe calls only: runs in the forked child before exec. }
@@ -1726,10 +1786,10 @@ begin
   if FExecPipe[0] >= 0 then FpClose(FExecPipe[0]);
   if Assigned(FPreviousFork) then FPreviousFork(ASender);
   if not FShouldExecInFork then Exit;
-  if FHasVariables then
-    BaseUnix.FpExecVE(FExecPathPtr, FArgv, FEnvp)
+  if FVectors.HasVariables then
+    BaseUnix.FpExecVE(FVectors.ExecPathPtr, FVectors.Argv, FVectors.Envp)
   else
-    BaseUnix.FpExecV(FExecPathPtr, FArgv);
+    BaseUnix.FpExecV(FVectors.ExecPathPtr, FVectors.Argv);
   ErrorCode := FpGetErrNo;
   repeat
     Written := FpWrite(FExecPipe[1], PChar(@ErrorCode), SizeOf(ErrorCode));
@@ -1738,8 +1798,6 @@ begin
 end;
 
 procedure TLWPTUnixExecGuard.ForkWithExecPipe;
-var
-  PipeErrorCode: Integer;
 begin
   if FpPipe(FExecPipe) <> 0 then RaiseLastOSError;
   try
@@ -1751,19 +1809,12 @@ begin
     FProcess.OnForkEvent := HandleExecFork;
     try
       try
-        FProcess.Execute;
+        ExecuteAndProtectParentPipes(FProcess);
       finally
         FProcess.OnForkEvent := FPreviousFork;
       end;
     finally
       CloseExecDescriptor(FExecPipe[1]);
-    end;
-    if not ProtectParentPipeEnds(FProcess, PipeErrorCode) then
-    begin
-      FProcess.Terminate(ProcessTreeSetupExitCode);
-      FProcess.WaitOnExit;
-      raise EOSError.CreateFmt(PipeProtectionFailure,
-        [SysErrorMessage(PipeErrorCode)]);
     end;
   except
     CloseExecDescriptor(FExecPipe[1]);
@@ -1805,31 +1856,28 @@ end;
 {$ENDIF}
 
 procedure ExecuteUnmanagedProcess(const AProcess: TProcess);
+{$IFDEF UNIX}
 var
-  PipeErrorCode: Integer;
-  {$IFDEF UNIX}
   ExecGuard: TLWPTUnixExecGuard;
-  {$ENDIF}
+{$ENDIF}
 begin
   if not Assigned(AProcess) then
     raise EArgumentNilException.Create('process');
   if AProcess is TLWPTProcess then
     TLWPTProcess(AProcess).PrepareBeforeSpawn;
   { Windows TProcess can only inherit all inheritable handles. Raw production
-    spawns therefore share the managed-spawn window; Unix holds the separate
-    spawn-until-exec guard until the child reaches exec while releasing the
+    spawns therefore share the managed-spawn window; on Unix, guarded spawns
+    hold the spawn-exec gate until the child reaches exec while releasing the
     handle-setup lock right after fork so file opens in other workers proceed
     unblocked (#588). }
   {$IFDEF UNIX}
   ExecGuard := nil;
-  if not ((AProcess is TLWPTProcess)
-          and TLWPTProcess(AProcess).ManagesExecCompletion)
-     and not (poRunSuspended in AProcess.Options) then
-  begin
-    ExecGuard := TLWPTUnixExecGuard.Create(AProcess);
-    ExecGuard.PrepareCommandAndEnvironment;
-  end;
   try
+    if UsesUnixExecGuard(AProcess) then
+    begin
+      ExecGuard := TLWPTUnixExecGuard.Create(AProcess);
+      ExecGuard.PrepareCommandAndEnvironment;
+    end;
     {$IFDEF OBJECTSTORE_TESTING}
     if Assigned(ProcessTreeBeforeUnmanagedSpawnLockTestHook) then
       ProcessTreeBeforeUnmanagedSpawnLockTestHook;
@@ -1840,16 +1888,7 @@ begin
         if Assigned(ExecGuard) then
           ExecGuard.ForkWithExecPipe
         else
-        begin
-          AProcess.Execute;
-          if not ProtectParentPipeEnds(AProcess, PipeErrorCode) then
-          begin
-            AProcess.Terminate(ProcessTreeSetupExitCode);
-            AProcess.WaitOnExit;
-            raise EOSError.CreateFmt(PipeProtectionFailure,
-              [SysErrorMessage(PipeErrorCode)]);
-          end;
-        end;
+          ExecuteAndProtectParentPipes(AProcess);
       finally
         EndProcessHandleSetup;
       end;
@@ -1867,14 +1906,7 @@ begin
   {$ENDIF}
   BeginProcessHandleSetup;
   try
-    AProcess.Execute;
-    if not ProtectParentPipeEnds(AProcess, PipeErrorCode) then
-    begin
-      AProcess.Terminate(ProcessTreeSetupExitCode);
-      AProcess.WaitOnExit;
-      raise EOSError.CreateFmt(PipeProtectionFailure,
-        [SysErrorMessage(PipeErrorCode)]);
-    end;
+    ExecuteAndProtectParentPipes(AProcess);
   finally
     EndProcessHandleSetup;
   end;
@@ -1884,7 +1916,6 @@ end;
 procedure TLWPTProcessTree.Execute;
 var
   HoldingHandleSetup: Boolean;
-  PipeErrorCode: Integer;
 {$IFDEF UNIX}
   ErrorCode: Integer;
   ExecGuard: TLWPTUnixExecGuard;
@@ -1897,19 +1928,18 @@ var
 begin
   { Registration precedes the spawn. The termination lock then makes a signal
     arriving during Execute wait until the new group/job is fully addressable.
-    On Unix, the spawn-exec gate serialises spawns through child exec while
-    ProcessHandleSetupCriticalSection is released right after fork so
-    concurrent file opens in other workers do not stall (#588). }
+    On Unix, guarded spawns serialise through child exec under the spawn-exec
+    gate while releasing ProcessHandleSetupCriticalSection right after fork and
+    waiting for exec outside FTerminationCriticalSection so concurrent file
+    opens and signal forwarding do not stall (#588). }
   if FProcess is TLWPTProcess then
     TLWPTProcess(FProcess).PrepareBeforeSpawn;
   {$IFDEF UNIX}
   ExecGuard := nil;
-  if not ((FProcess is TLWPTProcess)
-          and TLWPTProcess(FProcess).ManagesExecCompletion)
-     and not (poRunSuspended in FProcess.Options) then
-    ExecGuard := TLWPTUnixExecGuard.Create(FProcess);
   HoldingSpawnExec := False;
   try
+    if UsesUnixExecGuard(FProcess) then
+      ExecGuard := TLWPTUnixExecGuard.Create(FProcess);
     HoldingHandleSetup := False;
     AcquireHandleSetupAndSpawnExec;
     HoldingHandleSetup := True;
@@ -1949,27 +1979,12 @@ begin
               if Assigned(ExecGuard) then
                 ExecGuard.ForkWithExecPipe
               else
-              begin
-                FProcess.Execute;
-                if not ProtectParentPipeEnds(FProcess, PipeErrorCode) then
-                begin
-                  FProcess.Terminate(ProcessTreeSetupExitCode);
-                  FProcess.WaitOnExit;
-                  raise EOSError.CreateFmt(PipeProtectionFailure,
-                    [SysErrorMessage(PipeErrorCode)]);
-                end;
-              end;
+                ExecuteAndProtectParentPipes(FProcess);
               CloseChildAcknowledgementHandles;
               if HoldingHandleSetup then
               begin
                 HoldingHandleSetup := False;
                 EndProcessHandleSetup;
-              end;
-              if Assigned(ExecGuard) then ExecGuard.WaitUntilExec;
-              if HoldingSpawnExec then
-              begin
-                HoldingSpawnExec := False;
-                ReleaseSpawnExec;
               end;
               { Close the parent/child race: this call or the child's pre-exec
                 fork handler creates the group before registration completes. }
@@ -1981,14 +1996,7 @@ begin
                   [SysErrorMessage(ErrorCode)]);
               end;
               {$ELSE}
-              FProcess.Execute;
-              if not ProtectParentPipeEnds(FProcess, PipeErrorCode) then
-              begin
-                FProcess.Terminate(ProcessTreeSetupExitCode);
-                FProcess.WaitOnExit;
-                raise EOSError.CreateFmt(PipeProtectionFailure,
-                  [SysErrorMessage(PipeErrorCode)]);
-              end;
+              ExecuteAndProtectParentPipes(FProcess);
               CloseChildAcknowledgementHandles;
               if not FWindowsState.TryAssignProcess(FProcess.ProcessHandle,
                 ErrorCode) then
@@ -2012,6 +2020,14 @@ begin
             finally
               LeaveCriticalSection(FTerminationCriticalSection);
             end;
+            {$IFDEF UNIX}
+            if Assigned(ExecGuard) then ExecGuard.WaitUntilExec;
+            if HoldingSpawnExec then
+            begin
+              HoldingSpawnExec := False;
+              ReleaseSpawnExec;
+            end;
+            {$ENDIF}
           except
             CloseChildAcknowledgementHandles;
             UnregisterActive;
