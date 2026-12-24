@@ -132,6 +132,7 @@ my-project/
 │   │   ├── horse/
 │   │   └── jhonson/
 │   ├── archives/            # *.tar.gz per dep — COMMITTED (verification)
+│   ├── variants/            # commit the generation referenced by lwpt.cfg, if any
 │   ├── tmp/                 # install workspace — GITIGNORED
 │   ├── sessions/            # default private build-session staging
 │   └── session-roots        # relocated-root ledger — GITIGNORED

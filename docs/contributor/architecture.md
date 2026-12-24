@@ -238,10 +238,11 @@ installs are not supported.
   capabilities, and obtains its invocation. Root-manifest per-entry flags
   become ordered neutral extra arguments before the driver translates them;
   dependency-manifest flags are dropped. `TLWPTCompilerProcess` executes
-  them below the seam. `LWPT.BuildCache` derives a session-neutral fingerprint
-  from that request plus content and environment inputs, and can materialize a
-  verified immutable result from the per-user object store before the compiler
-  runs. The driver normalizes diagnostics while the scheduler
+  them below the seam. `LWPT.BuildSession` captures the session-neutral
+  cache fingerprint and the publication fingerprint from the request,
+  input contents and environment. `LWPT.BuildCache` uses the cache fingerprint
+  to retrieve a verified result from the per-user object store before the
+  compiler runs. The driver normalizes diagnostics while the scheduler
   retains raw output for ordered log replay. The publication fingerprint embeds
   the deterministic request serialization alongside the implicit source
   directory, declared inputs, and postbuild hook contributors. Per-entry
@@ -413,7 +414,12 @@ subclasses:
 | `ELWPTCompilerDriverError` | Compiler probe, target dispatch, or request/capability mismatch failures |
 | `ELWPTRegistryError` (`LWPT.Registry.Store`) and its subclass `ELWPTRegistryStaleContactError` (`LWPT.Registry.Verification`) | Registry failures carrying a stable machine-readable code (for example `registry_transport_failed`, `unsupported_dependencies`): server configuration and storage, signature and proof verification, consumer acquisition, and publication. `ELWPTRegistryStaleContactError` marks a correctly authenticated response that is older than the accepted state or expired, so acquisition tries the next contact instead of treating it as a trust failure |
 
-Each error class carries an `Operation` and a `Recovery` field. The subcommand wrappers in `source/lwpt.pas` print `<program> <subcommand>: <message>` and the `Recovery` hint when set. Hash mismatches under `--frozen` print exactly which side mismatched (archive vs tree) and which dep is affected, so the recovery action is obvious from the message itself.
+The subcommand wrappers in `source/lwpt.pas` pass `E.Message` to the common
+reporter, which prints `<program> <subcommand>: <message>`. The wrappers
+leave `ELWPTError.Operation` and `ELWPTError.Recovery` unused. A frozen
+install identifies the affected dependency and the failing archive or tree
+hash in the message itself. The build command gets its stale-artifact hint
+from a separate field, `TLWPTCompilerFailure.Recovery`.
 
 ## Lockfile schema (v4)
 

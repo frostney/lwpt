@@ -143,6 +143,9 @@ Do **not** use `--no-verify` unless a maintainer explicitly authorises it on the
 
 ## Environment variables
 
+LWPT reads the project and process settings below. Compiler inputs and
+variables reserved for release and test tooling follow the table.
+
 | Variable | Effect | Default |
 | --- | --- | --- |
 | `LWPT_CACHE_DIR` | Absolute or working-directory-relative root for per-user immutable cache namespaces. Dependency archives use `dependency-archives/`; paths never enter committed project state. On Unix a root another user owns or can change is not used; on Windows an override must be writable only by the user, SYSTEM and Administrators, which is not checked ([ADR-0036](../adr/0036-per-user-dependency-archive-cas.md) amendment). | `%LOCALAPPDATA%\lwpt\cache` on Windows, `~/Library/Caches/lwpt` on macOS, `$XDG_CACHE_HOME/lwpt` or `~/.cache/lwpt` on other Unix systems |
@@ -172,6 +175,30 @@ Do **not** use `--no-verify` unless a maintainer explicitly authorises it on the
 | `LWPT_BUILD_PUBLIC_OUTPUT` | Per-entry postbuild hook context: requested manifest output path | supplied by LWPT |
 | `LWPT_PROCESS_TREE_PARENT`, `LWPT_PROCESS_TREE_STATUS_HANDLE`, `LWPT_PROCESS_TREE_CONTROL_HANDLE`, `LWPT_PROCESS_TREE_CHANNEL_TOKEN` | Internal: set by LWPT on managed child processes for cascading process-tree cancellation ([ADR-0025](../adr/0025-cascading-process-tree-cancellation.md)); do not configure | set by LWPT |
 | `TESTING_PASCAL_LIBRARY_INVENTORY`, `TESTING_PASCAL_LIBRARY_INVENTORY_EXECUTABLE`, `TESTING_PASCAL_LIBRARY_ACTIVE_CASE_FILE` | Internal: set by `lwpt test` on test programs for inventory-only listing and active-case diagnostics, read by the `testing` package; do not configure | set by `lwpt test` |
+
+### Compiler and user directories
+
+The compiler inherits its environment. These values can affect
+[build and test reuse](../user/build-system.md#what-changes-the-cache-key).
+
+| Input | Where it matters |
+| --- | --- |
+| `HOME`, `USERPROFILE` | LWPT uses `HOME` for local paths beginning with `~/` and for cache discovery. On Windows, `USERPROFILE` supplies the home directory if `HOME` is unset. FPC also looks for a user configuration. |
+| `PPC_CONFIG_PATH`, `PPC_EXEC_PATH`, `ALLUSERSPROFILE` | FPC looks for `fpc.cfg` in the configured directory. `PPC_EXEC_PATH` overrides the compiler directory used for relative lookup. Windows also checks `ALLUSERSPROFILE` after `USERPROFILE`. |
+| `FPCDIR`, `FPCTARGET`, `APPDATA`, `LANG`, `LC_ALL` | Together with `PATH` and the directory variables above, these values separate private compiled unit sets. A change to one of them alone need not invalidate a complete executable. |
+| `BDSBIN`, `BDS` | [Delphi discovery](../user/build-system.md#delphi-compiler-profiles) looks for `dcc32.exe` under `BDSBIN`, then under `BDS/bin`, before falling back to `dcc32`. |
+
+FPC options can also name environment values with `$NAME$`. On Windows,
+special-folder macros such as `$APPDATA` use the Windows folder lookup.
+On OpenBSD, `$OPENBSD_LOCALBASE` and `$OPENBSD_X11BASE` use `LOCALBASE`
+and `X11BASE`, defaulting to `/usr/local` and `/usr/X11R6`.
+
+### Release and test tooling
+
+The release workflow passes `LWPT_VERSION_OVERRIDE` to the
+[version stamping script](./ci.md#release-version-stamping). Only the
+[test-flavoured binary](./testing.md#test-flavoured-binary) enables
+the `LWPT_TEST_*` test controls.
 
 ## Per-user dependency archive cache
 
@@ -386,7 +413,14 @@ On Windows, a shared read through `OpenProtectedFileStream` (`fmOpenRead or fmSh
 
 ## Install lock + crash recovery
 
-`lwpt install` acquires a cross-process lock at `.lwpt/install.lock` before doing any work (`LWPT.InstallLock`, [ADR-0053](../adr/0053-install-lock-ownership-and-reclamation.md)). The file's existence is the mutual exclusion: it is created with `O_CREAT|O_EXCL` on Unix and `CREATE_NEW` on Windows, so only one process wins the create. A second concurrent `lwpt install` fails fast with `EConcurrencyError` naming the lock holder's command and PID. The normally-completing owner deletes the file; a crashed one leaves it behind.
+`lwpt install` checks the lockfile schema before running a configured
+`preinstall` hook. The transaction then checks the schema and patch layout
+before taking the lock. After the transaction succeeds and releases the lock,
+LWPT runs `postinstall`. Both hooks can write files, even with `--frozen`.
+A failed `postinstall` can leave a successful install in place. Inspect the
+worktree before retrying.
+
+The transaction holds a cross-process lock at `.lwpt/install.lock` (`LWPT.InstallLock`, [ADR-0053](../adr/0053-install-lock-ownership-and-reclamation.md)). The file's existence is the mutual exclusion: it is created with `O_CREAT|O_EXCL` on Unix and `CREATE_NEW` on Windows, so only one process wins the create. A second concurrent `lwpt install` fails fast with `EConcurrencyError` naming the lock holder's command and PID. The normally-completing owner deletes the file; a crashed one leaves it behind.
 
 Liveness is an operating-system record lock on the same file: `fcntl` `F_SETLK` on byte 0 on Unix, an exclusive `LockFileEx` on byte 1024 on Windows. After creating the file, the owner takes the record lock, checks that the path still names the file it created (an owner whose file was taken over, removed, or replaced meanwhile fails without touching it), and only then writes its owner record: the PID on the first line (the only line older binaries wrote), `holder=install` or `holder=repair`, and `lock=record`. It deletes the file before it releases the record lock. The kernel releases the record lock when the owner dies; it is not inherited by child processes and does not depend on PIDs. On a filesystem that keeps no record locks, the owner proceeds but writes no `lock=record` line.
 
