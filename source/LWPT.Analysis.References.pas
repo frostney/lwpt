@@ -20,7 +20,7 @@ type
   end;
   TLWPTSourceReferences = record
     Items: array of TLWPTReference;
-    LinkedObjects, LinkedResources: LWPT.Core.TStringArray;
+    LinkedObjects, LinkedResources, Substitutions: LWPT.Core.TStringArray;
     Uncertain: string;
     ChangesSearchPath, UnverifiedLink: Boolean;
   end;
@@ -242,9 +242,20 @@ begin
   begin
     if Info.IsInclude then
     begin
-      Argument := PascalIncludeName(Argument);
+      Argument := PascalIncludeOperand(Argument);
       if Argument = '' then Exit;
-      { A substitution reads no source. A real include can change symbols. }
+      if Argument[1] = '%' then
+      begin
+        { FPC uppercases the name and accepts a missing closing percent. }
+        Delete(Argument, 1, 1);
+        if (Argument <> '') and (Argument[Length(Argument)] = '%') then
+          SetLength(Argument, Length(Argument) - 1);
+        I := Length(FResult.Substitutions);
+        SetLength(FResult.Substitutions, I + 1);
+        FResult.Substitutions[I] := UpperCase(Argument);
+        Exit;
+      end;
+      { A real include can change symbols. }
       FDefines := nil;
       if FInUses then Unknown('include fragments in a uses clause');
       Add(rkInclude, Argument, '', FTokens[FIndex].Line);

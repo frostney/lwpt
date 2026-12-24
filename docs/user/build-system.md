@@ -563,6 +563,34 @@ the invocation's private session and follows the same postbuild, live-probe,
 fingerprint revalidation, and atomic-publication path as a newly compiled
 artifact.
 
+LWPT checks the default FPC configuration before reusing an executable
+or compiled units. Unless the command line disables it with `-n`, FPC
+looks for `fpc.cfg` in the working directory first.
+
+- On Unix, the remaining order is `$HOME/.fpc.cfg`, then `fpc.cfg` under
+  `PPC_CONFIG_PATH` (or `../etc` relative to the compiler when unset),
+  then `/etc/fpc.cfg`.
+- On Windows, FPC checks `PPC_CONFIG_PATH`, `USERPROFILE`,
+  `ALLUSERSPROFILE` and the compiler directory in that order.
+
+The key covers the selected file, its nested configuration files and
+missing earlier candidates. Adding a project configuration therefore
+invalidates a result built with the user configuration. LWPT checks
+the files directly. It does not start FPC again to locate them.
+If a unit or include comes from a directory listed only in the default
+configuration, LWPT follows matching sources across conditional branches.
+An unchanged executable can still be reused. A fresh compile starts with
+empty private units in this case. An unresolved configuration search
+path disables both kinds of reuse.
+
+A source substitution such as `{$I %BUILD_LABEL%}` also affects both
+caches, including when it occurs in an include or a dependency.
+FPC uppercases the name. LWPT fingerprints that value without storing
+it in cache metadata. The compiler can still embed the value in the
+executable. Clock substitutions such as `%DATE%` and `%TIME%` disable
+reuse for that program. Compiler constants such as `%FPCVERSION%`
+remain cacheable.
+
 On a complete-result miss, the FPC driver can
 [reuse compiled units](../adr/0065-private-fpc-unit-reuse.md). Try a
 development build with `lwpt build --verbose`, edit a function body and

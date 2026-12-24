@@ -25,6 +25,9 @@ type
     Kind, Name, Entry, EntryPath, Profile, Uncertain: string;
     Configurations, CompilerInputs, Prerequisites, Generated: TStringArray;
     ForwardingPaths, CompilerDirectories: TStringArray;
+    { Only the cache supplies paths from the implicit FPC configuration.
+      They may include several mutually exclusive branches. }
+    DefaultUnits, DefaultIncludes: TStringArray;
     View: TLWPTUnitView;
     AssumedTarget: Boolean;
   end;
@@ -47,8 +50,8 @@ type
     UnitLookupsForTesting: Integer;
     {$ENDIF}
     Inputs: TLWPTDependencyInputs;
-    Files, Uncertainties, LinkedObjects, LinkedResources: TStringArray;
-    TraceFailed, Aliases, ChangesSearchPath, UnverifiedLink: Boolean;
+    Files, Uncertainties, LinkedObjects, LinkedResources, Substitutions: TStringArray;
+    TraceFailed, Aliases, ChangesSearchPath, UnverifiedLink, UsesDefaultSource: Boolean;
     Edges: array of TLWPTDependencyEdge;
   end;
   TLWPTDependencyGraphs = array of TLWPTDependencyGraph;
@@ -108,6 +111,8 @@ type
       const AFragment, AInclude: Boolean): Boolean;
     procedure Enqueue(const APath: string; const AFragment, AInclude: Boolean);
     function Find(var AEdge: TLWPTDependencyEdge; const ADir, AName: string): string;
+    procedure TraceDefault(var AEdge: TLWPTDependencyEdge; const ADir, AName: string;
+      var AFirst: string);
     function FindUnit(var AEdge: TLWPTDependencyEdge): string;
     function FindInclude(var AEdge: TLWPTDependencyEdge; const AFrom: string): string;
     procedure Follow(const AFrom: string; const ARef: TLWPTReference);
@@ -362,6 +367,21 @@ begin
   Result := FIndex.FileName(Path, AEdge.Reference.Kind <> rkInclude);
 end;
 
+{ FPC evaluates its configuration using compiler-defined symbols. A
+  match in an inactive branch must not hide an input in the active one.
+  Follow every matching source when only the defaults can supply it. }
+procedure TLWPTDependencyTrace.TraceDefault(var AEdge: TLWPTDependencyEdge;
+  const ADir, AName: string; var AFirst: string);
+var
+  Path: string;
+begin
+  Path := Find(AEdge, ADir, AName);
+  if Path = '' then Exit;
+  FGraph.UsesDefaultSource := True;
+  if AFirst = '' then AFirst := Path;
+  Enqueue(Path, AEdge.Reference.InUses, AEdge.Reference.Kind = rkInclude);
+end;
+
 function TLWPTDependencyTrace.FindUnit(var AEdge: TLWPTDependencyEdge): string;
 var
   I: Integer;
@@ -424,6 +444,8 @@ begin
     end;
   end;
   Result := '';
+  for Directory in FGraph.Inputs.DefaultUnits do
+    for Ext in UnitSourceExtensions do TraceDefault(AEdge, Directory, Name + Ext, Result);
 end;
 
 function EffectiveIncludeName(const ASource, AName: string): string;
@@ -456,13 +478,14 @@ end;
 
 function TLWPTDependencyTrace.FindInclude(var AEdge: TLWPTDependencyEdge; const AFrom: string): string;
 var
-  Directory, Ext, Name, Local, Spelling: string;
+  Directory, Ext, Name, Local, Spelling, Fallback: string;
   Spellings: LWPT.Core.TStringArray;
 begin
   Result := '';
   Name := EffectiveIncludeName(AEdge.Source, AEdge.Reference.Name);
   if Name = '' then Exit;
   Local := ExtractFileDir(AFrom);
+  Fallback := '';
   { Try the literal name along the entire path before inferring an extension. }
   for Ext in IncludeExtensions do
   begin
@@ -481,7 +504,10 @@ begin
         Result := Find(AEdge, Directory, Spelling);
         if Result <> '' then Exit;
       end;
+    for Directory in FGraph.Inputs.DefaultIncludes do
+      for Spelling in Spellings do TraceDefault(AEdge, Directory, Spelling, Fallback);
   end;
+  Result := Fallback;
 end;
 
 procedure TLWPTDependencyTrace.Follow(const AFrom: string; const ARef: TLWPTReference);
@@ -551,6 +577,7 @@ begin
   if Refs.UnverifiedLink then FGraph.UnverifiedLink := True;
   for Name in Refs.LinkedObjects do AppendUnique(FGraph.LinkedObjects, Name);
   for Name in Refs.LinkedResources do AppendUnique(FGraph.LinkedResources, Name);
+  for Name in Refs.Substitutions do AppendUnique(FGraph.Substitutions, Name);
   if Refs.Uncertain <> '' then
     Warn(DependencyPath(AVisit.Path) + ': ' + Refs.Uncertain);
   for Ref in Refs.Items do Follow(AVisit.Path, Ref);

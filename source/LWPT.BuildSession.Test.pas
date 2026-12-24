@@ -60,6 +60,7 @@ type
     procedure TestFingerprintsCoverCompilerCommandInputs;
     procedure TestCacheFingerprintSeparatesOperationIdentity;
     procedure TestFingerprintsCoverArgumentSearchInputs;
+    procedure TestDefaultConfigurationFingerprint;
     procedure TestOptionFileLookupCoversEveryCandidate;
     procedure TestOptionFileContextAndCaseFollowFPC;
     {$IFDEF OBJECTSTORE_TESTING}
@@ -836,6 +837,41 @@ begin
     CFG_FILE, LOCKFILE, MODULES_DIR, Request);
   WriteText(FScratch + '/two/Two.pas', 'unit Two; { edited }');
   ExpectChanged(Baseline, True, 'a #CFGDIR file''s unit edit', Request);
+end;
+
+procedure TLWPTBuildSessionTests.TestDefaultConfigurationFingerprint;
+var
+  Request: TLWPTBuildPublicationRequest;
+  First, Changed: TLWPTBuildFingerprints;
+
+  function Capture: TLWPTBuildFingerprints;
+  begin
+    Result := CaptureBuildFingerprints(FScratch, MANIFEST_FILE, CFG_FILE,
+      LOCKFILE, MODULES_DIR, Request);
+    Expect<string>(Result.CacheBypass).ToBe('');
+  end;
+
+begin
+  ResetScratch;
+  WriteText(FScratch + '/' + MANIFEST_FILE, '[package]'#10'name = "app"');
+  WriteText(FScratch + '/source/app.pas', 'begin end.');
+  Request := BasicRequest;
+  Request.BuildRequest.Compiler.ID := FPC_COMPILER_ID;
+  WriteText(FScratch + '/fpc.cfg', '#CFGDIR extra'#10'#INCLUDE selected.cfg'#10);
+  WriteText(FScratch + '/extra/selected.cfg', '-dFIRST');
+  First := Capture;
+  WriteText(FScratch + '/extra/selected.cfg', '-uFIRST');
+  Changed := Capture;
+  Expect<Boolean>(First.Cache <> Changed.Cache).ToBe(True);
+  Expect<Boolean>(First.Publication <> Changed.Publication).ToBe(True);
+  { A command-line -n suppresses the default file and its includes. }
+  Request.CompilerArguments := TStringArray.Create('-n');
+  First := Capture;
+  WriteText(FScratch + '/extra/selected.cfg', '-dFIRST');
+  WriteText(FScratch + '/fpc.cfg', '-dSECOND');
+  Changed := Capture;
+  Expect<string>(Changed.Cache).ToBe(First.Cache);
+  Expect<string>(Changed.Publication).ToBe(First.Publication);
 end;
 
 procedure TLWPTBuildSessionTests.TestOptionFileLookupCoversEveryCandidate;
@@ -2597,6 +2633,8 @@ begin
     TestFingerprintsCoverCompilerCommandInputs);
   Test('fingerprints cover search inputs that compiler arguments name',
     TestFingerprintsCoverArgumentSearchInputs);
+  Test('default configuration affects reuse and publication unless disabled',
+    TestDefaultConfigurationFingerprint);
   Test('option-file lookup reads every candidate and names unbounded ones',
     TestOptionFileLookupCoversEveryCandidate);
   Test('option files follow FPC''s #CFGDIR context and name cases',

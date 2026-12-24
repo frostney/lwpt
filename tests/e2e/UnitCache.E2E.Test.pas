@@ -31,12 +31,16 @@ type
     function Invoke(const AArgs: array of string; const AFault: string = ''): string;
     procedure Compilations(const AText, AFile: string; const ACount: Integer);
     procedure CheckCold(const AText: string);
+    procedure CheckInputs(const AEnvironment: TStringArray; const AExpected: Integer;
+      const AHit: Boolean);
   public
     procedure BeforeEach; override;
     procedure AfterEach; override;
     procedure SetupTests; override;
     procedure TestEdits;
     procedure TestInvalidation;
+    procedure TestSubstitutions;
+    procedure TestDefaultConfig;
     procedure TestRetry;
     procedure TestShared;
     procedure TestIndependentConsumers;
@@ -134,6 +138,129 @@ begin
   Compilations(AText, 'Provider.pas', 1);
   Compilations(AText, 'Bridge.pas', 1);
   Compilations(AText, 'Side.pas', 1);
+end;
+
+{ Exercise the two consumers separately. A stale test executable could
+  still pass even after the new input should make the program fail. }
+procedure TLWPTPrivateUnits.CheckInputs(const AEnvironment: TStringArray;
+  const AExpected: Integer; const AHit: Boolean);
+var
+  Child: TLwptResult;
+  Log: string;
+begin
+  Child := RunLwpt(['build', '--run', '--verbose'], FRoot, AEnvironment);
+  Log := Child.Stdout + Child.Stderr;
+  if Child.ExitCode <> 0 then Fail(Log);
+  Expect<Boolean>(Pos('total=' + IntToStr(AExpected + 10), Log) > 0).ToBe(True);
+  Expect<Boolean>(Pos('cache hit:', Log) > 0).ToBe(AHit);
+  Child := RunLwpt(['test', '--verbose'], FRoot, AEnvironment);
+  Log := Child.Stdout + Child.Stderr;
+  if Child.ExitCode <> Ord(AExpected <> 42) then Fail(Log);
+  if AExpected <> 42 then Expect<Boolean>(Pos('exit 7', Log) > 0).ToBe(True);
+  Expect<Boolean>(Pos('cache hit', Log) > 0).ToBe(AHit);
+end;
+
+procedure TLWPTPrivateUnits.TestSubstitutions;
+var
+  Env: TStringArray;
+begin
+  WriteTextFile(FRoot + '/src/Provider.pas', 'unit Provider; {$mode delphi} interface '
+    + 'function Get: Integer; implementation uses SysUtils; '
+    + 'function Get: Integer; begin Result := StrToInt({$I Number.inc}) end; end.'#10);
+  WriteTextFile(FRoot + '/src/Number.inc', '{$I %fixture_number%}'#10);
+  WriteTextFile(FRoot + '/src/Probe.Test.pas',
+    'program Probe; uses Bridge; begin if Mirror <> 42 then Halt(7) end.'#10);
+  Env := TStringArray.Create(UpperCase(FTool) + '_CACHE_DIR=' + FCache, 'FIXTURE_NUMBER=42',
+    'UNUSED_NUMBER=1');
+  CheckInputs(Env, 42, False);
+  Env[2] := 'UNUSED_NUMBER=2';
+  CheckInputs(Env, 42, True);
+  Env[1] := 'FIXTURE_NUMBER=43';
+  CheckInputs(Env, 43, False);
+  { Force program misses while leaving the transitive unit unchanged. }
+  WriteTextFile(FRoot + '/src/main.pas', 'program Demo; { edit }' + ProgramBody);
+  WriteTextFile(FRoot + '/src/Probe.Test.pas',
+    'program Probe; { edit } uses Bridge; begin if Mirror <> 42 then Halt(7) end.'#10);
+  Env[1] := 'FIXTURE_NUMBER=44';
+  CheckInputs(Env, 44, False);
+  { A compiler constant wins over a variable with the same name. }
+  WriteTextFile(FRoot + '/src/Number.inc', '''42'' + Copy({$I %FPCVERSION%}, 1, 0)'#10);
+  CheckInputs(Env, 42, False);
+  Env[2] := 'FPCVERSION=unused';
+  CheckInputs(Env, 42, True);
+  WriteTextFile(FRoot + '/src/Number.inc', '''42'' + Copy({$I %TIME%}, 1, 0)'#10);
+  CheckInputs(Env, 42, False);
+  CheckInputs(Env, 42, False);
+end;
+
+procedure TLWPTPrivateUnits.TestDefaultConfig;
+const
+  Prefix = 'Reading options from file ';
+var
+  Env: TStringArray;
+  Lines: TStringList;
+  Log, Line, Config, Selector, Directory: string;
+begin
+  { Reuse the installed compiler's own RTL and linker settings. Only the
+    copy in the scratch directory changes. }
+  if RunChildCommand(FRoot, TestCompilerExecutable, ['-vt', '-h'], Log) <> 0 then Fail(Log);
+  Config := '';
+  Lines := TStringList.Create;
+  try
+    Lines.Text := Log;
+    for Line in Lines do
+      if StartsStr(Prefix, Line) then
+      begin
+        Config := ReadBinaryFile(Copy(Line, Length(Prefix) + 1, MaxInt));
+        Break;
+      end;
+  finally
+    Lines.Free;
+  end;
+  if Config = '' then Fail('could not find the compiler configuration in ' + Log);
+  Directory := ExtractFileDir(FRoot);
+  Selector := Directory + '/selector.cfg';
+  WriteTextFile(Directory + '/fpc.cfg', Config + #10'#INCLUDE ../selector.cfg'#10);
+  WriteTextFile(Selector, '-dFIRST'#10);
+  SetFileModificationTime(Selector, 1650000000, 0);
+  WriteTextFile(FRoot + '/src/Provider.pas', 'unit Provider; interface '
+    + 'const Get = {$ifdef FIRST}42{$else}43{$endif}; implementation end.'#10);
+  WriteTextFile(FRoot + '/src/Probe.Test.pas',
+    'program Probe; uses Bridge; begin if Mirror <> 42 then Halt(7) end.'#10);
+  Env := TStringArray.Create(UpperCase(FTool) + '_CACHE_DIR=' + FCache,
+    'PPC_CONFIG_PATH=' + Directory, 'HOME=' + Directory);
+  CheckInputs(Env, 42, False);
+  CheckInputs(Env, 42, True);
+  WriteTextFile(Selector, '-uFIRST'#10);
+  SetFileModificationTime(Selector, 1650000000, 0);
+  CheckInputs(Env, 43, False);
+  { A previously absent project configuration wins over the same user
+    configuration, without an environment change. }
+  WriteTextFile(FRoot + '/fpc.cfg', Config + #10'-dFIRST'#10);
+  CheckInputs(Env, 42, False);
+  { Neither input is under a project source root. Both paths come
+    solely from the default configuration. }
+  WriteTextFile(FRoot + '/fpc.cfg', Config + #10'-Fu../more'#10'-Fi../more'#10
+    + '#IFDEF UNUSED_TEST_BRANCH'#10'-Fu../inactive'#10'-Fi../inactive'#10'#ENDIF'#10);
+  WriteTextFile(Directory + '/inactive/OffsetUnit.pas', 'unit OffsetUnit; interface '
+    + 'const OffsetText = ''0''; implementation end.'#10);
+  WriteTextFile(Directory + '/inactive/Number.inc', '''42'''#10);
+  WriteTextFile(Directory + '/more/OffsetUnit.pas', 'unit OffsetUnit; interface '
+    + 'const OffsetText = {$I %FIXTURE_OFFSET%}; implementation end.'#10);
+  WriteTextFile(Directory + '/more/Number.inc', '{$I %FIXTURE_NUMBER%}'#10);
+  WriteTextFile(FRoot + '/src/Provider.pas', 'unit Provider; {$mode delphi} interface '
+    + 'function Get: Integer; implementation uses SysUtils, OffsetUnit; '
+    + 'function Get: Integer; begin Result := StrToInt({$I Number.inc})'
+    + ' + StrToInt(OffsetText) end; end.'#10);
+  SetLength(Env, 5);
+  Env[3] := 'FIXTURE_NUMBER=42';
+  Env[4] := 'FIXTURE_OFFSET=0';
+  CheckInputs(Env, 42, False);
+  CheckInputs(Env, 42, True);
+  Env[3] := 'FIXTURE_NUMBER=43';
+  CheckInputs(Env, 43, False);
+  Env[4] := 'FIXTURE_OFFSET=1';
+  CheckInputs(Env, 44, False);
 end;
 
 procedure TLWPTPrivateUnits.TestEdits;
@@ -749,6 +876,8 @@ procedure TLWPTPrivateUnits.SetupTests;
 begin
   Test('same-time implementation edits and interface edits recompile different units', TestEdits);
   Test('includes, profiles, clean builds and cache bypasses start from empty units', TestInvalidation);
+  Test('source substitutions invalidate both programs and private units', TestSubstitutions);
+  Test('implicit compiler settings follow nested files and earlier candidates', TestDefaultConfig);
   Test('a warm internal error retries once and a failed attempt cannot publish units', TestRetry);
   Test('each consumer sees a shared edit and its own private units', TestIndependentConsumers);
   Test('a hidden unit stays private until a producer compiles it', TestPrivateAddition);

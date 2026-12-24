@@ -69,12 +69,17 @@ var
 begin
   Refs := SourceReferences('{$I-}{$I+}{$I %FILE%}{$I %DATE}{$I "A B.inc"}'
     + '{$I ''%DATE%''}{$I "%FILE%"}{$I ''%FILENUM''}'
-    + '(*$INCLUDE ''Inner.inc'' extra*){$i local extra}', 'p.pas', nil, False);
+    + '(*$INCLUDE ''Inner.inc'' extra*){$i local extra}'
+    + '(*$include %mixed_Case%*)', 'p.pas', nil, False);
   Expect<Integer>(Length(Refs.Items)).ToBe(3);
   Expect<Boolean>(Refs.Items[0].Kind = rkInclude).ToBe(True);
   Expect<string>(Refs.Items[0].Name).ToBe('A B.inc');
   Expect<string>(Refs.Items[1].Name).ToBe('Inner.inc');
   Expect<string>(Refs.Items[2].Name).ToBe('local');
+  Expect<Integer>(Length(Refs.Substitutions)).ToBe(6);
+  Expect<string>(Refs.Substitutions[1]).ToBe('DATE');
+  Expect<string>(Refs.Substitutions[2]).ToBe('DATE');
+  Expect<string>(Refs.Substitutions[5]).ToBe('MIXED_CASE');
 end;
 
 procedure TLWPTReferenceTests.Branches;
