@@ -338,6 +338,7 @@ uses
   DateUtils,
   StrUtils,
 
+  LWPT.Analysis.References,
   LWPT.DependencyGraph,
   LWPT.UnitView,
   LWPT.WatchState;
@@ -1397,7 +1398,11 @@ begin
       if ReadIndex(Candidate) >= 0 then Continue;
       First := Length(AFiles.States);
       ReadCandidate(Candidate, 'default FPC configuration');
-      if AFiles.States[First] <> 'missing' then Break;
+      if AFiles.States[First] <> 'missing' then
+      begin
+        AFiles.ProjectDefault := ExtractFilePath(Candidate) = '';
+        Break;
+      end;
     end;
     { An explicit response can name the same file as the defaults. }
     ReadingDefaults := False;
@@ -1534,20 +1539,27 @@ end;
 
 { The option files that CompilerArgumentInputs derived search inputs from
   must match both the hash in the fingerprint and a fresh read. A root
-  scan can already have memoized an option file before parsing its paths. }
+  scan can already have memoized an option file before parsing its paths.
+  For an unreadable candidate in a possibly inactive branch, reuse is
+  disabled. Record its metadata for publication and let FPC decide
+  whether it needs the file. }
 procedure RequireOptionFilesUnchanged(const AProjectRoot: string;
   const AReadFiles, AReadStates: TStringArray;
-  const ADigests: TFPStringHashTable);
+  const ADigests: TFPStringHashTable; var ABypass: string);
 var
   i: Integer;
+  Recorded: string;
 begin
   for i := 0 to High(AReadFiles) do
-    if not InputStateMatchesCapture(PathFingerprint(AProjectRoot,
-         AReadFiles[i], nil, ADigests), AReadStates[i])
-       or not InputStateMatchesCapture(PathFingerprint(AProjectRoot,
-         AReadFiles[i], nil, nil), AReadStates[i]) then
+  begin
+    Recorded := PathState(AProjectRoot, AReadFiles[i], nil, AReadStates[i] = '', ADigests);
+    if StartsStr('file:unreadable', Recorded) then ABypass := 'unreadable compiler option file';
+    if not InputStateMatchesCapture(Recorded, AReadStates[i])
+       or not InputStateMatchesCapture(PathState(AProjectRoot,
+         AReadFiles[i], nil, AReadStates[i] = '', nil), AReadStates[i]) then
       raise ELWPTError.Create('compiler option file ' + AReadFiles[i]
         + ' changed while it was fingerprinted');
+  end;
 end;
 
 procedure AddStringArray(AFields: TStrings; const AName: string;
@@ -1881,6 +1893,7 @@ begin
       if MatchStr(Name, ['DATE', 'DATEYEAR', 'DATEMONTH', 'DATEDAY', 'TIME',
         'TIMEHOUR', 'TIMEMINUTE', 'TIMESECOND']) then
         ABypass := 'time-dependent source substitution'
+      { The same checkout at a new root can embed a different source path. }
       else if Name = 'FILE' then AddField(Bindings, Name, ExpandFileName(ARoot))
       else if IsValidIdent(Name) then
         AddField(Bindings, Name, TextHash(SysUtils.GetEnvironmentVariable(Name)))
@@ -1956,6 +1969,16 @@ begin
   Index := TLWPTDependencyIndex.Create(AView.Request.Inputs.Defines);
   try
     Graph := Index.Trace(Inputs);
+    if not Graph.Aliases
+      and (AView.Search.Unsupported = '') and (AView.Search.Uncertain = '') then
+      ARequired := Graph.Files;
+    { A possible macro expansion affects freshness. Only the original
+      dependencies count towards a producer's scheduling coverage. }
+    if Graph.HasUnitMacros then
+    begin
+      Inputs.FollowUnitMacros := True;
+      Graph := Index.Trace(Inputs);
+    end;
     if Graph.UsesDefaultSource then
     begin
       AddStringArray(AFields, 'default-unit-paths', Inputs.DefaultUnits);
@@ -1970,6 +1993,9 @@ begin
     AExplicit := Graph.UsesDefaultSource or (Length(Graph.LinkedObjects) > 0)
       or (Length(Graph.LinkedResources) > 0);
     for Edge in Graph.Edges do
+    begin
+      if (Edge.Reference.Kind = rkInclude) and (Edge.Resolved = '') then
+        ABypass := 'unresolved include';
       if Edge.ExplicitPath or (Edge.Reference.ExplicitPath <> '') then
       begin
         AExplicit := True;
@@ -1978,17 +2004,12 @@ begin
           AddField(AFields, 'resolved', PathFingerprint(ARoot, Edge.Resolved, nil, ADigests))
         else ABypass := 'unresolved explicit compiler input';
       end;
+    end;
     if Graph.TraceFailed then ABypass := 'incomplete compiler input trace'
     { A source directive can shadow a restored PPU or read an include
       outside the fingerprinted directories. Serializing the compiles
       cannot make either the unit set or the final executable reusable. }
-    else if Graph.ChangesSearchPath then ABypass := 'source changes the compiler search path'
-    else if not Graph.Aliases
-      and (AView.Search.Unsupported = '') and (AView.Search.Uncertain = '') then
-      { Conditional imports can add unused paths. Macros or include
-        fragments may hide others and cost an extra private compile.
-        Use this list only for scheduling. }
-      ARequired := Graph.Files;
+    else if Graph.ChangesSearchPath then ABypass := 'source changes the compiler search path';
   finally
     Index.Free;
   end;
@@ -2077,8 +2098,7 @@ begin
         ARequest.CompilerArguments, OptionFiles);
       { A relocated compile runs outside the project. Its working
         directory cannot select the project's implicit configuration. }
-      if View.RelocateRoot and (Length(OptionFiles.Names) > 0)
-        and (OptionFiles.Names[0] = 'fpc.cfg') and (OptionFiles.States[0] <> 'missing') then
+      if View.RelocateRoot and OptionFiles.ProjectDefault then
         Result.CacheBypass := 'relocated compiler configuration';
       { A nested response can change after project roots are filtered
         and before the first compiler fingerprint. Check that decision
@@ -2095,14 +2115,12 @@ begin
         RequiredPaths, ExplicitPaths, Substitutions, Result.CacheBypass);
     end;
     if Unbounded <> '' then
-      Result.CacheBypass := 'the compiler may read '
-        + 'inputs that ' + Unbounded + ' names and that no fixed directory '
-        + 'holds, so its result is not reused';
+      Result.CacheBypass := 'could not verify all compiler inputs: ' + Unbounded;
     AddStringArray(Fields, 'default-options', OptionFiles.DefaultOptions);
+    RequireOptionFilesUnchanged(AProjectRoot, OptionFiles.Names,
+      OptionFiles.States, Digests, Result.CacheBypass);
     AddPathArray(Fields, AProjectRoot, 'compiler-search-inputs',
       SearchInputs, ARequest.ExcludedPaths, Digests);
-    RequireOptionFilesUnchanged(AProjectRoot, OptionFiles.Names,
-      OptionFiles.States, Digests);
     AddPathArray(Fields, AProjectRoot, 'workspace-paths',
       ARequest.WorkspacePaths, ARequest.ExcludedPaths, Digests);
     AddPathArray(Fields, AProjectRoot, 'prerequisite-outputs',

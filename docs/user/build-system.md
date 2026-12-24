@@ -589,7 +589,9 @@ FPC uppercases the name. LWPT fingerprints that value without storing
 it in cache metadata. The compiler can still embed the value in the
 executable. Clock substitutions such as `%DATE%` and `%TIME%` disable
 reuse for that program. Compiler constants such as `%FPCVERSION%`
-remain cacheable.
+remain cacheable. For a macro that substitutes a single unit name, LWPT
+checks both spellings. More complex macros, unresolved includes and
+incomplete source traces disable cache reuse for the affected program.
 
 On a complete-result miss, the FPC driver can
 [reuse compiled units](../adr/0065-private-fpc-unit-reuse.md). Try a
@@ -652,6 +654,10 @@ compiler installed outside the project, is covered by its live version and
 the build it reports instead. For a wrapper script outside the project, only
 the live version and reported build are covered, not the script's content: list
 it in `inputs` by its absolute path.
+
+For a wrapper that runs `fpc` from `PATH`, LWPT follows that driver's
+configuration lookup. If the wrapper selects another compiler or supplies
+extra configuration files, declare those files in `inputs` too.
 
 ```toml
 [compiler.profiles.pinned]

@@ -29,7 +29,7 @@ type
       They may include several mutually exclusive branches. }
     DefaultUnits, DefaultIncludes: TStringArray;
     View: TLWPTUnitView;
-    AssumedTarget: Boolean;
+    AssumedTarget, FollowUnitMacros: Boolean;
   end;
 
   TLWPTDependencyEdge = record
@@ -51,7 +51,7 @@ type
     {$ENDIF}
     Inputs: TLWPTDependencyInputs;
     Files, Uncertainties, LinkedObjects, LinkedResources, Substitutions: TStringArray;
-    TraceFailed, Aliases, ChangesSearchPath, UnverifiedLink, UsesDefaultSource: Boolean;
+    TraceFailed, Aliases, ChangesSearchPath, UnverifiedLink, UsesDefaultSource, HasUnitMacros: Boolean;
     Edges: array of TLWPTDependencyEdge;
   end;
   TLWPTDependencyGraphs = array of TLWPTDependencyGraph;
@@ -478,26 +478,22 @@ end;
 
 function TLWPTDependencyTrace.FindInclude(var AEdge: TLWPTDependencyEdge; const AFrom: string): string;
 var
-  Directory, Ext, Name, Local, Spelling, Fallback: string;
-  Spellings: LWPT.Core.TStringArray;
-begin
-  Result := '';
-  Name := EffectiveIncludeName(AEdge.Source, AEdge.Reference.Name);
-  if Name = '' then Exit;
-  Local := ExtractFileDir(AFrom);
-  Fallback := '';
-  { Try the literal name along the entire path before inferring an extension. }
-  for Ext in IncludeExtensions do
+  Ext, Name, Local, Fallback: string;
+
+  function Lookup(const AName: string): string;
+  var
+    Directory, Spelling: string;
+    Spellings: LWPT.Core.TStringArray;
   begin
-    if (Ext <> '') and (ExtractFileExt(Name) <> '') then Break;
-    Spellings := IncludeSpellings(Name + Ext);
+    Result := '';
+    Spellings := IncludeSpellings(AName);
     for Spelling in Spellings do
     begin
       Result := Find(AEdge, Local, Spelling);
       if Result <> '' then Exit;
     end;
     if not AEdge.ExplicitPath then
-      AppendUnique(AEdge.Candidates, FIndex.Display(IncludeTrailingPathDelimiter(Local) + Name + Ext));
+      AppendUnique(AEdge.Candidates, FIndex.Display(IncludeTrailingPathDelimiter(Local) + AName));
     for Directory in FIncludes do
       for Spelling in Spellings do
       begin
@@ -506,6 +502,26 @@ begin
       end;
     for Directory in FGraph.Inputs.DefaultIncludes do
       for Spelling in Spellings do TraceDefault(AEdge, Directory, Spelling, Fallback);
+  end;
+
+begin
+  Result := '';
+  Name := EffectiveIncludeName(AEdge.Source, AEdge.Reference.Name);
+  if Name = '' then Exit;
+  Local := ExtractFileDir(AFrom);
+  Fallback := '';
+  { FPC tries the literal name along the entire path before inferring
+    an extension. A final dot also requests the extensionless file. }
+  for Ext in IncludeExtensions do
+  begin
+    if (Ext <> '') and (ExtractFileExt(Name) <> '') then Break;
+    Result := Lookup(Name + Ext);
+    if Result <> '' then Exit;
+  end;
+  if (ExtractFileExt(Name) = '.') and (Length(ExtractFileName(Name)) > 1) then
+  begin
+    Result := Lookup(Copy(Name, 1, Length(Name) - 1));
+    if Result <> '' then Exit;
   end;
   Result := Fallback;
 end;
@@ -519,6 +535,7 @@ begin
   if not IsWellFormedTreePath(ARef.Name) or ((ARef.ExplicitPath <> '')
     and not IsWellFormedTreePath(ARef.ExplicitPath)) then
   begin
+    FGraph.TraceFailed := True;
     Warn(FIndex.Display(AFrom) + ': invalid reference spelling');
     Exit;
   end;
@@ -560,7 +577,9 @@ end;
 procedure TLWPTDependencyTrace.Visit(const AVisit: TLWPTDependencyVisit);
 var
   Refs: TLWPTSourceReferences;
-  Ref: TLWPTReference;
+  Ref, Possible: TLWPTReference;
+  Macro: TLWPTUnitMacro;
+  Matched: Boolean;
   Name: string;
 begin
   try
@@ -574,6 +593,7 @@ begin
     end;
   end;
   if Refs.ChangesSearchPath then FGraph.ChangesSearchPath := True;
+  if Refs.Incomplete then FGraph.TraceFailed := True;
   if Refs.UnverifiedLink then FGraph.UnverifiedLink := True;
   for Name in Refs.LinkedObjects do AppendUnique(FGraph.LinkedObjects, Name);
   for Name in Refs.LinkedResources do AppendUnique(FGraph.LinkedResources, Name);
@@ -581,6 +601,32 @@ begin
   if Refs.Uncertain <> '' then
     Warn(DependencyPath(AVisit.Path) + ': ' + Refs.Uncertain);
   for Ref in Refs.Items do Follow(AVisit.Path, Ref);
+  if Length(Refs.UnitMacros) = 0 then Exit;
+  FGraph.HasUnitMacros := True;
+  if not FGraph.Inputs.FollowUnitMacros then Exit;
+  { Only a whole, bare unit name has a bounded replacement. Follow both
+    spellings without trying to evaluate the preprocessor. }
+  for Macro in Refs.UnitMacros do
+  begin
+    Matched := False;
+    for Ref in Refs.Items do
+    begin
+      if Ref.Kind <> rkUnit then Continue;
+      if SameText(Ref.Name, Macro.Name) and (Ref.ExplicitPath = '') then
+      begin
+        if Matched then Continue;
+        Possible := Ref;
+        Possible.Name := Macro.Replacement;
+        Follow(AVisit.Path, Possible);
+        if (FEdges = 0) or (FGraph.Edges[FEdges - 1].Resolved = '') then
+          FGraph.TraceFailed := True;
+        Matched := True;
+      end
+      else if Pos('.' + UpperCase(Macro.Name) + '.', '.' + UpperCase(Ref.Name) + '.') > 0 then
+        FGraph.TraceFailed := True;
+    end;
+    if not Matched then FGraph.TraceFailed := True;
+  end;
 end;
 
 function TLWPTDependencyTrace.Run(const AInputs: TLWPTDependencyInputs): TLWPTDependencyGraph;

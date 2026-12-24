@@ -504,7 +504,7 @@ Use the same CLI locally and in CI. If directories contain duplicate
 units, [check the search order](./build-system.md#trace-units-and-includes).
 Put the intended directory first in `units`.
 
-**Upgrading from 0.12.1.** If the generated response file lists more than
+**Upgrading from 0.12.1 or earlier.** If the generated response file lists more than
 one search directory, expect a one-time refresh. LWPT now writes these
 paths in reverse order so FPC searches the first declared directory first.
 A frozen install rejects the old order.

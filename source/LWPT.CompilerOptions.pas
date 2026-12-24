@@ -26,6 +26,7 @@ type
   TLWPTOptionFiles = record
     Names, States, Contents, Directories: TStringArray;
     DefaultOptions: TStringArray;
+    ProjectDefault: Boolean;
     { Before evaluating response-file conditions, including options
       whose symbols a configured command may define itself. }
     PotentialOptions: TStringArray;
@@ -260,16 +261,9 @@ procedure AppendSearchEntries(const AEntries: string;
     {$IFDEF UNIX}
     if Pos('\', APath) > 0 then APath := StringReplace(APath, '\', '/', [rfReplaceAll]);
     {$ENDIF}
-    if AEffective then
+    if AEffective and ((Pos(UNKNOWN_SEARCH_SEGMENT, APath) > 0) or (Pos('$', APath) > 0)) then
     begin
-      if (Pos(UNKNOWN_SEARCH_SEGMENT, APath) > 0) or (Pos('$', APath) > 0) then
-        AUnbounded := True
-      else if APath <> '' then
-      begin
-        Count := Length(ADirectories);
-        SetLength(ADirectories, Count + 1);
-        ADirectories[Count] := APath;
-      end;
+      AUnbounded := True;
       Exit;
     end;
     for Position := 1 to Length(APath) do
@@ -277,11 +271,15 @@ procedure AppendSearchEntries(const AEntries: string;
       begin
         Rest := '/' + StringReplace(Copy(APath, Position, MaxInt), '\', '/',
           [rfReplaceAll]) + '/';
-        if AExactOnly or (Pos('/../', Rest) > 0) then
+        { Expanding a path before a wildcard can erase the wildcard
+          together with a following parent segment. Do not use that
+          different path as evidence of the compiler's inputs. }
+        if (AExactOnly and not AEffective) or (Pos('/../', Rest) > 0) then
         begin
           AUnbounded := True;
-          if AExactOnly then Exit;
+          if AExactOnly or AEffective then Exit;
         end;
+        if AEffective then Break;
         APath := Copy(APath, 1, Position - 1);
         while (APath <> '') and not (APath[Length(APath)] in ['/', '\']) do
           Delete(APath, Length(APath), 1);
@@ -579,6 +577,7 @@ function FPCExecutableDirectory(const ARequest: TLWPTBuildRequest;
 var
   Driver, Extra, Version, Suffix, Argument, Backend: string;
   {$IFNDEF DARWIN}
+  Cross: string;
   Dispatch: Boolean;
   {$ENDIF}
 
@@ -605,6 +604,13 @@ begin
   if Driver = '' then Exit;
   if Copy(LowerCase(ExtractFileName(Driver)), 1, 3) = 'ppc' then
     Exit(ExtractFileDir(Driver));
+  { A profile wrapper normally invokes fpc from PATH. Its own directory
+    is not the compiler's. The profile declares any additional inputs. }
+  if not SameText(ChangeFileExt(ExtractFileName(AExecutable), ''), 'fpc') then
+  begin
+    Driver := ResolveCompilerExecutable('fpc');
+    if Driver = '' then Exit;
+  end;
   Extra := '';
   Version := '';
   {$IFNDEF DARWIN}
@@ -613,7 +619,10 @@ begin
   Suffix := Processor(ARequest);
   for Argument in AArguments do
     if Copy(Argument, 1, 3) = '-Xp' then
-      Extra := Copy(Argument, 4, MaxInt)
+    begin
+      Extra := Copy(Argument, 4, MaxInt);
+      if Extra <> '' then Extra := IncludeTrailingPathDelimiter(Extra);
+    end
     else if Copy(Argument, 1, 2) = '-V' then Version := '-' + Copy(Argument, 3, MaxInt)
     else if Copy(Argument, 1, 2) = '-P' then
     begin
@@ -629,12 +638,19 @@ begin
   else if Suffix = 'm68k' then Suffix := '68k'
   else if Suffix = 'powerpc' then Suffix := 'ppc'
   else if Suffix = 'powerpc64' then Suffix := 'ppc64';
-  Backend := '';
+  Backend := FindBackend('ppc' + Suffix);
   {$IFNDEF DARWIN}
+  { -P for the driver's own CPU still selects ppc. For another CPU
+    FPC can prefer ppcross. A target probe alone cannot distinguish
+    those installations. Do not guess between two config locations. }
   if Dispatch then
-    Backend := FindBackend('ppcross' + Suffix);
+  begin
+    Cross := FindBackend('ppcross' + Suffix);
+    if Backend = '' then Backend := Cross
+    else if (Cross <> '') and not SameFileName(ExtractFileDir(Cross), ExtractFileDir(Backend)) then
+      Exit('');
+  end;
   {$ENDIF}
-  if Backend = '' then Backend := FindBackend('ppc' + Suffix);
   Result := ExtractFileDir(Backend);
 end;
 
@@ -888,6 +904,8 @@ begin
   Units := nil;
   Includes := nil;
   Unbounded := False;
+  { Later FPC options take precedence. Keep that order within each
+    search list before expanding its wildcards. }
   for I := High(AOptions) downto 0 do
   begin
     Flag := SearchFlag(AOptions[I]);

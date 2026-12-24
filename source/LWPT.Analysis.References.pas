@@ -18,11 +18,15 @@ type
     Line: Integer;
     InUses: Boolean;
   end;
+  TLWPTUnitMacro = record
+    Name, Replacement: string;
+  end;
   TLWPTSourceReferences = record
     Items: array of TLWPTReference;
+    UnitMacros: array of TLWPTUnitMacro;
     LinkedObjects, LinkedResources, Substitutions: LWPT.Core.TStringArray;
     Uncertain: string;
-    ChangesSearchPath, UnverifiedLink: Boolean;
+    ChangesSearchPath, UnverifiedLink, Incomplete: Boolean;
   end;
 
 function SourceReferences(const AText, ASource: string;
@@ -65,7 +69,7 @@ type
     procedure UnionPending(var ATo: TLWPTPendingUnits; const AFrom: TLWPTPendingUnits);
     procedure FinishUnits;
     procedure Filename;
-    procedure Unknown(const AReason: string);
+    procedure Unknown(const AReason: string; const AIncomplete: Boolean = True);
     function Known(const ASymbol: string): Boolean;
     procedure Add(const AKind: TLWPTReferenceKind; const AName, APath: string;
       const ALine: Integer);
@@ -87,8 +91,10 @@ begin
   inherited Destroy;
 end;
 
-procedure TLWPTReferenceReader.Unknown(const AReason: string);
+procedure TLWPTReferenceReader.Unknown(const AReason: string; const AIncomplete: Boolean);
 begin
+  { An advisory warning can precede a later macro that hides an import. }
+  if AIncomplete then FResult.Incomplete := True;
   if FResult.Uncertain = '' then FResult.Uncertain := AReason;
 end;
 
@@ -257,7 +263,7 @@ begin
       end;
       { A real include can change symbols. }
       FDefines := nil;
-      if FInUses then Unknown('include fragments in a uses clause');
+      if FInUses then Unknown('include fragments in a uses clause', False);
       Add(rkInclude, Argument, '', FTokens[FIndex].Line);
     end
     else if (Word = 'define') or (Word = 'undef') then
@@ -265,19 +271,33 @@ begin
       if Word = 'undef' then
         for I := 0 to High(FDefines) do
           if SameText(FDefines[I], Argument) then FDefines[I] := '';
-      if Pos(':=', Argument) <> 0 then Unknown('source macros');
+      I := Pos(':=', Argument);
+      if I <> 0 then
+      begin
+        Word := Trim(Copy(Argument, 1, I - 1));
+        Argument := Trim(Copy(Argument, I + 2, MaxInt));
+        Unknown('source macros', False);
+        if IsValidIdent(Word) and IsValidIdent(Argument) then
+        begin
+          I := Length(FResult.UnitMacros);
+          SetLength(FResult.UnitMacros, I + 1);
+          FResult.UnitMacros[I].Name := Word;
+          FResult.UnitMacros[I].Replacement := Argument;
+        end
+        else FResult.Incomplete := True;
+      end;
     end
     else if (Word = 'unitpath') or (Word = 'includepath') or (Word = 'objectpath')
       or (Word = 'librarypath') or (Word = 'linklibpath') then
     begin
       FResult.ChangesSearchPath := True;
-      Unknown('source search, link or resource directive');
+      Unknown('source search, link or resource directive', False);
     end
     else if (Word = 'link') or (Word = 'resource') or (Word = 'linkres')
       or (((Word = 'r') or (Word = 'l')) and not (Info.Following in ['+', '-'])) then
     begin
       LinkedFile(Argument, (Word <> 'l') and (Word <> 'link'));
-      Unknown('source search, link or resource directive');
+      Unknown('source search, link or resource directive', False);
     end
     else if (Word = 'linklib') or (Word = 'linkframework') then
     begin
@@ -285,7 +305,7 @@ begin
         or an explicit framework path needs linker-specific resolution. }
       if (Word = 'linklib') or (Pos('/', Argument) <> 0) or (Pos('\', Argument) <> 0) then
         FResult.UnverifiedLink := True;
-      Unknown('source search, link or resource directive');
+      Unknown('source search, link or resource directive', False);
     end;
   end;
 end;

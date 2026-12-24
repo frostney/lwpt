@@ -121,7 +121,14 @@ var
 begin
   Refs := SourceReferences('uses A, {$I list.inc}, C;', 'p.pas', nil, False);
   Expect<Boolean>(Refs.Uncertain <> '').ToBe(True);
+  Expect<Boolean>(Refs.Incomplete).ToBe(False);
   Expect<Boolean>(Refs.Items[1].InUses).ToBe(True);
+  Refs := SourceReferences('uses A, {$I list.inc}, C; {$define UNITNAME:=D,E}',
+    'p.pas', nil, False);
+  Expect<Boolean>(Refs.Incomplete).ToBe(True);
+  Refs := SourceReferences('{$define Name := D} uses Name;', 'p.pas', nil, False);
+  Expect<string>(Refs.UnitMacros[0].Name).ToBe('Name');
+  Expect<string>(Refs.UnitMacros[0].Replacement).ToBe('D');
   Refs := SourceReferences('B, &uses', 'list.inc', nil, True);
   Expect<Integer>(Length(Refs.Items)).ToBe(2);
   Expect<string>(Refs.Items[1].Name).ToBe('uses');

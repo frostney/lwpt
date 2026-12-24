@@ -153,7 +153,7 @@ begin
   if Child.ExitCode <> 0 then Fail(Log);
   Expect<Boolean>(Pos('total=' + IntToStr(AExpected + 10), Log) > 0).ToBe(True);
   Expect<Boolean>(Pos('cache hit:', Log) > 0).ToBe(AHit);
-  Child := RunLwpt(['test', '--verbose'], FRoot, AEnvironment);
+  Child := RunLwpt(['test', 'src/Probe.Test.pas', '--verbose'], FRoot, AEnvironment);
   Log := Child.Stdout + Child.Stderr;
   if Child.ExitCode <> Ord(AExpected <> 42) then Fail(Log);
   if AExpected <> 42 then Expect<Boolean>(Pos('exit 7', Log) > 0).ToBe(True);
@@ -163,11 +163,23 @@ end;
 procedure TLWPTPrivateUnits.TestSubstitutions;
 var
   Env: TStringArray;
+
+  procedure CheckSibling(const AHit: Boolean);
+  var
+    Child: TLwptResult;
+  begin
+    Child := RunLwpt(['test', 'src/Sibling.Test.pas', '--verbose'], FRoot, Env);
+    if Child.ExitCode <> 0 then Fail(Child.Stdout + Child.Stderr);
+    Expect<Boolean>(Pos('cache hit:', Child.Stdout) > 0).ToBe(AHit);
+  end;
+
 begin
   WriteTextFile(FRoot + '/src/Provider.pas', 'unit Provider; {$mode delphi} interface '
     + 'function Get: Integer; implementation uses SysUtils; '
     + 'function Get: Integer; begin Result := StrToInt({$I Number.inc}) end; end.'#10);
   WriteTextFile(FRoot + '/src/Number.inc', '{$I %fixture_number%}'#10);
+  WriteTextFile(FRoot + '/src/Sibling.Test.pas',
+    'program Sibling; uses Side; begin if Echo <> 10 then Halt(9) end.'#10);
   WriteTextFile(FRoot + '/src/Probe.Test.pas',
     'program Probe; uses Bridge; begin if Mirror <> 42 then Halt(7) end.'#10);
   Env := TStringArray.Create(UpperCase(FTool) + '_CACHE_DIR=' + FCache, 'FIXTURE_NUMBER=42',
@@ -175,8 +187,10 @@ begin
   CheckInputs(Env, 42, False);
   Env[2] := 'UNUSED_NUMBER=2';
   CheckInputs(Env, 42, True);
+  CheckSibling(False);
   Env[1] := 'FIXTURE_NUMBER=43';
   CheckInputs(Env, 43, False);
+  CheckSibling(True);
   { Force program misses while leaving the transitive unit unchanged. }
   WriteTextFile(FRoot + '/src/main.pas', 'program Demo; { edit }' + ProgramBody);
   WriteTextFile(FRoot + '/src/Probe.Test.pas',
@@ -191,6 +205,28 @@ begin
   WriteTextFile(FRoot + '/src/Number.inc', '''42'' + Copy({$I %TIME%}, 1, 0)'#10);
   CheckInputs(Env, 42, False);
   CheckInputs(Env, 42, False);
+  { FPC also accepts a final dot to open an extensionless include. }
+  WriteTextFile(FRoot + '/src/Number.inc', '{$I Literal.}'#10);
+  WriteTextFile(FRoot + '/src/Literal', '{$I %FIXTURE_NUMBER%}'#10);
+  CheckInputs(Env, 44, False);
+  CheckInputs(Env, 44, True);
+  Env[1] := 'FIXTURE_NUMBER=42';
+  CheckInputs(Env, 42, False);
+  { Macro expansion hides the unit containing the substitution. }
+  WriteTextFile(FRoot + '/src/Bridge.pas', 'unit Bridge; {$mode delphi} interface '
+    + 'function Mirror: Integer; implementation {$macro on}{$define Hidden:=Provider} '
+    + 'uses Hidden; function Mirror: Integer; begin Result := Get end; end.'#10);
+  CheckInputs(Env, 42, False);
+  CheckInputs(Env, 42, True);
+  Env[1] := 'FIXTURE_NUMBER=43';
+  CheckInputs(Env, 43, False);
+  WriteTextFile(FRoot + '/src/Bridge.pas', 'unit Bridge; {$mode delphi} interface '
+    + 'function Mirror: Integer; implementation {$macro on}{$define Hidden:=Provider,SysUtils} '
+    + 'uses Hidden; function Mirror: Integer; begin Result := Get end; end.'#10);
+  CheckInputs(Env, 43, False);
+  CheckInputs(Env, 43, False);
+  Env[1] := 'FIXTURE_NUMBER=42';
+  CheckInputs(Env, 42, False);
 end;
 
 procedure TLWPTPrivateUnits.TestDefaultConfig;
@@ -200,6 +236,9 @@ var
   Env: TStringArray;
   Lines: TStringList;
   Log, Line, Config, Selector, Directory: string;
+  {$IFDEF UNIX}
+  Handle: THandle;
+  {$ENDIF}
 begin
   { Reuse the installed compiler's own RTL and linker settings. Only the
     copy in the scratch directory changes. }
@@ -234,10 +273,34 @@ begin
   WriteTextFile(Selector, '-uFIRST'#10);
   SetFileModificationTime(Selector, 1650000000, 0);
   CheckInputs(Env, 43, False);
+  WriteTextFile(Directory + '/other/fpc.cfg', Config + #10'-dFIRST'#10);
+  Env[1] := 'PPC_CONFIG_PATH=' + Directory + '/other';
+  CheckInputs(Env, 42, False);
+  CheckInputs(Env, 42, True);
+  Env[1] := 'PPC_CONFIG_PATH=' + Directory;
+  CheckInputs(Env, 43, True);
   { A previously absent project configuration wins over the same user
     configuration, without an environment change. }
   WriteTextFile(FRoot + '/fpc.cfg', Config + #10'-dFIRST'#10);
   CheckInputs(Env, 42, False);
+  {$IFDEF UNIX}
+  { An inactive branch must not prevent a valid compile. A privileged
+    test process can still read the file, so check before asserting a miss. }
+  WriteTextFile(FRoot + '/fpc.cfg', Config + #10'-dFIRST'#10
+    + '#IFDEF UNUSED_TEST_BRANCH'#10'#INCLUDE ../selector.cfg'#10'#ENDIF'#10);
+  if FpChmod(Selector, 0) <> 0 then RaiseLastOSError;
+  try
+    Handle := FileOpen(Selector, fmOpenRead);
+    if Handle <> THandle(-1) then FileClose(Handle)
+    else
+    begin
+      CheckInputs(Env, 42, False);
+      CheckInputs(Env, 42, False);
+    end;
+  finally
+    if FpChmod(Selector, &600) <> 0 then RaiseLastOSError;
+  end;
+  {$ENDIF}
   { Neither input is under a project source root. Both paths come
     solely from the default configuration. }
   WriteTextFile(FRoot + '/fpc.cfg', Config + #10'-Fu../more'#10'-Fi../more'#10
@@ -458,8 +521,8 @@ procedure TLWPTPrivateUnits.TestPrivateAddition;
 var
   Log: string;
 begin
-  { Run in order. Only FPC expands the macro. The second compiler can
-    use Provider but must keep its unexpected addition to itself.
+  { Run in order. The scheduler cannot assume the macro selects Side.
+    The second compiler can use Provider but must keep Side private.
     The third compiler therefore still needs to compile Side. }
   WriteTextFile(FRoot + '/src/A.Test.pas',
     'program First; uses Provider; begin WriteLn(Get) end.'#10);
