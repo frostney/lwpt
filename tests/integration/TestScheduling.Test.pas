@@ -102,6 +102,9 @@ const
   FailedAcknowledgementLeafProxyMode = 'failed-acknowledgement-leaf';
   BufferedFailedAcknowledgementLeafProxyMode = 'buffered-failed-acknowledgement';
   BufferedSuccessfulAcknowledgementLeafProxyMode = 'buffered-successful-acknowledgement';
+  {$IFDEF UNIX}
+  ExecFailureCompilerProxyMode = 'exec-failure';
+  {$ENDIF}
   {$IFDEF MSWINDOWS}
   WindowsConsoleControllerOption = '--' + PROGRAM_NAME
     + '-console-controller';
@@ -241,6 +244,7 @@ type
     procedure TestInheritedChannelRejectsWrongPipeDirection;
     procedure TestAcknowledgementControlReadIsBounded;
     procedure TestSubprocessDrainDoesNotWaitForInheritedPipeEOF;
+    procedure TestExecFailureReportsStartFailureAndKeepsExit127;
     {$ENDIF}
     {$IFDEF MSWINDOWS}
     procedure RunWindowsConsoleForwardingTest(const AControlType: DWORD;
@@ -3342,6 +3346,10 @@ function RunProcessTreeCompilerProxy: Integer;
 var
   Mode, PIDFile, SourceFile: string;
   Started: TDateTime;
+  {$IFDEF UNIX}
+  OutputBinary: string;
+  ParamIndex: Integer;
+  {$ENDIF}
 begin
   if HasProcessArgument('-iV') and HasProcessArgument('-iTO')
      and HasProcessArgument('-iTP') then
@@ -3354,6 +3362,30 @@ begin
   if ParamCount > 0 then SourceFile := ExtractFileName(ParamStr(ParamCount))
   else SourceFile := '';
 
+  {$IFDEF UNIX}
+  if Mode = ExecFailureCompilerProxyMode then
+  begin
+    for ParamIndex := 1 to ParamCount do
+      if Copy(ParamStr(ParamIndex), 1, 2) = '-o' then
+      begin
+        OutputBinary := Copy(ParamStr(ParamIndex), 3, MaxInt);
+        ForceDirectories(ExtractFileDir(OutputBinary));
+        if SameText(SourceFile, 'A.NoExec.Test.pas') then
+        begin
+          WriteTextFile(OutputBinary, '#!/bin/sh'#10'exit 0'#10);
+          if FpChmod(OutputBinary, &644) <> 0 then Exit(2);
+        end
+        else
+        begin
+          WriteTextFile(OutputBinary, '#!/bin/sh'#10'exit 127'#10);
+          if FpChmod(OutputBinary, &755) <> 0 then Exit(2);
+        end;
+        Exit(0);
+      end;
+    WriteLn(StdErr, 'exec-failure compiler proxy missing -o argument');
+    Exit(2);
+  end;
+  {$ENDIF}
   if (Mode = SuccessfulAcknowledgementLeafProxyMode)
      or (Mode = ImmediateAcknowledgementLeafProxyMode)
      or (Mode = FailedAcknowledgementLeafProxyMode)
@@ -3465,6 +3497,49 @@ begin
   Result := 1;
 end;
 
+{$IFDEF UNIX}
+procedure TTestScheduling.TestExecFailureReportsStartFailureAndKeepsExit127;
+var
+  CommandResult: TLwptResult;
+  ExpectedReason, ExpectedStartDetail, LogLines: string;
+  RunPass: Integer;
+begin
+  ResetProject(0);
+  WriteTextFile(FScratch + '/tests/A.NoExec.Test.pas',
+    'program NoExecFixture; begin end.'#10);
+  WriteTextFile(FScratch + '/tests/B.Exit127.Test.pas',
+    'program Exit127Fixture; begin Halt(127); end.'#10);
+  ExpectedReason := SysErrorMessage(ESysEACCES);
+  ExpectedStartDetail := 'start failed: ' + ExpectedReason;
+
+  { Run twice: first populates the shared test cache, second exercises the
+    cache-hit path where the job log already carries a cache-hit line. }
+  for RunPass := 1 to 2 do
+  begin
+    CommandResult := RunTestsWithCompilerProxy(['--jobs=2'],
+      ExecFailureCompilerProxyMode, '');
+    Expect<Integer>(CommandResult.ExitCode).ToBe(1);
+    Expect<Boolean>(Pos('FAIL tests/A.NoExec.Test.pas ('
+      + ExpectedStartDetail + ';', SlashNorm(CommandResult.Stdout)) > 0)
+      .ToBe(True);
+    Expect<Boolean>(Pos('A.NoExec.Test.pas ... FAIL ('
+      + ExpectedStartDetail + ')', SlashNorm(CommandResult.Stdout)) > 0)
+      .ToBe(True);
+    Expect<Boolean>(Pos('A.NoExec.Test.pas ... FAIL (exit 127)',
+      SlashNorm(CommandResult.Stdout)) > 0).ToBe(False);
+    Expect<Boolean>(Pos('B.Exit127.Test.pas ... FAIL (exit 127)',
+      SlashNorm(CommandResult.Stdout)) > 0).ToBe(True);
+    Expect<Boolean>(Pos('scheduler error:', CommandResult.Stderr) > 0)
+      .ToBe(False);
+    Expect<Integer>(SessionLogOccurrenceCount(CommandResult,
+      ExpectedStartDetail, LogLines)).ToBe(1);
+    if RunPass = 2 then
+      Expect<Integer>(SessionLogOccurrenceCount(CommandResult,
+        'cache hit: sha256:', LogLines)).ToBe(2);
+  end;
+end;
+{$ENDIF}
+
 procedure TTestScheduling.SetupTests;
 begin
   Test('default jobs overlap', TestDefaultJobsOverlap);
@@ -3532,6 +3607,8 @@ begin
     TestAcknowledgementControlReadIsBounded);
   Test('subprocess drain does not wait for inherited pipe EOF',
     TestSubprocessDrainDoesNotWaitForInheritedPipeEOF);
+  Test('exec failure reports start failure with reason while exit 127 stays exit 127',
+    TestExecFailureReportsStartFailureAndKeepsExit127);
   {$ENDIF}
   {$IFDEF MSWINDOWS}
   Test('Ctrl-C reaps the active compiler Job Object',

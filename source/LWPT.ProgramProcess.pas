@@ -14,7 +14,7 @@ uses
   LWPT.ProcessTree;
 
 type
-  TLWPTProgramProcess = class(TProcess)
+  TLWPTProgramProcess = class(TLWPTProcess)
   {$IFDEF UNIX}
   private
     FArguments, FVariables: array of PChar;
@@ -31,6 +31,7 @@ type
     FForwardedTail: UnicodeString;
   {$ENDIF}
   public
+    function ManagesExecCompletion: Boolean; override;
     procedure Execute; override;
     procedure RestoreTerminal;
     procedure WaitForProgram;
@@ -190,11 +191,17 @@ begin
   FailToStart(FpGetErrNo);
 end;
 
+function TLWPTProgramProcess.ManagesExecCompletion: Boolean;
+begin
+  Result := True;
+end;
+
 procedure TLWPTProgramProcess.Execute;
 var
   i, Count: Integer;
   Ready: TFilDes;
-  Bytes, ErrorCode, Foreground: LongInt;
+  ErrorCode, Foreground, PipeError: LongInt;
+  WaitResult: TLWPTExecPipeWaitResult;
 begin
   { FPC 3.2.2 builds argv with StrNew, which returns nil for an empty
     string. That truncates argv before every argument that follows it.
@@ -242,7 +249,8 @@ begin
   try
     try
       if (FpFcntl(Ready[0], F_SetFD, FD_CLOEXEC) < 0)
-         or (FpFcntl(Ready[1], F_SetFD, FD_CLOEXEC) < 0) then RaiseLastOSError;
+         or (FpFcntl(Ready[1], F_SetFD, FD_CLOEXEC) < 0)
+         or (FpFcntl(Ready[0], F_SetFl, O_NONBLOCK) < 0) then RaiseLastOSError;
       FPreviousFork := OnForkEvent;
       OnForkEvent := StartProgram;
       try
@@ -253,25 +261,24 @@ begin
     finally
       FpClose(Ready[1]);
     end;
-    repeat
-      Bytes := FpRead(Ready[0], ErrorCode, SizeOf(ErrorCode));
-    until (Bytes >= 0) or (FpGetErrno <> ESysEINTR);
-    if (Bytes = SizeOf(ErrorCode)) and (ErrorCode = 0) then
+    WaitResult := WaitForProcessExecPipe(Ready[0], ProcessID, ErrorCode,
+      PipeError);
+    if WaitResult = epwStopped then Exit;
+    if (WaitResult = epwCode) and (ErrorCode = 0) then
     begin
-      repeat
-        Bytes := FpRead(Ready[0], ErrorCode, SizeOf(ErrorCode));
-      until (Bytes >= 0) or (FpGetErrno <> ESysEINTR);
-      if Bytes = 0 then Exit;
+      WaitResult := WaitForProcessExecPipe(Ready[0], ProcessID, ErrorCode,
+        PipeError);
+      if WaitResult in [epwEOF, epwStopped] then Exit;
     end;
-    if Bytes <> SizeOf(ErrorCode) then
+    if WaitResult <> epwCode then
     begin
-      ErrorCode := ESysEIO;
+      if (WaitResult = epwError) and (PipeError <> 0) then ErrorCode := PipeError
+      else ErrorCode := ESysEIO;
       if Running then Terminate(1);
     end;
     if ManagedProcessRunning(Self) then WaitOnExit;
     RestoreTerminal;
-    raise EOSError.CreateFmt('could not execute "%s": %s',
-      [Executable, SysErrorMessage(ErrorCode)]);
+    raise ELWPTProcessStartError.Create(Executable, ErrorCode);
   finally
     FpClose(Ready[0]);
   end;
@@ -306,6 +313,11 @@ begin
   finally
     Windows.FreeEnvironmentStringsW(Block);
   end;
+end;
+
+function TLWPTProgramProcess.ManagesExecCompletion: Boolean;
+begin
+  Result := False;
 end;
 
 procedure TLWPTProgramProcess.Execute;
