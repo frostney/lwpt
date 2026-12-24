@@ -31,7 +31,9 @@ type
     UnitScopes, AutoUnits: TStringArray;
     View: TLWPTUnitView;
     UnitMacros: TLWPTUnitMacros;
-    AssumedTarget: Boolean;
+    { A fingerprint can delegate uncertain inputs to FPC. Other callers
+      still report an unreadable source as an error. }
+    ForFingerprint, AssumedTarget: Boolean;
   end;
 
   TLWPTDependencyEdge = record
@@ -96,7 +98,7 @@ type
 
   TLWPTDependencyVisit = record
     Path: string;
-    Fragment, IsInclude, FromDefault: Boolean;
+    Fragment, IsInclude: Boolean;
     Parent: Integer;
   end;
 
@@ -112,8 +114,7 @@ type
     procedure Warn(const AMessage: string);
     function RepeatsAncestor(const APath: string;
       const AFragment, AInclude: Boolean): Boolean;
-    procedure Enqueue(const APath: string; const AFragment, AInclude: Boolean;
-      const AFromDefault: Boolean = False);
+    procedure Enqueue(const APath: string; const AFragment, AInclude: Boolean);
     function Find(var AEdge: TLWPTDependencyEdge; const ADir, AName: string): string;
     procedure TraceDefault(var AEdge: TLWPTDependencyEdge; const ADir, AName: string;
       var AFirst: string);
@@ -329,8 +330,7 @@ begin
   Warn(FIndex.Display(ExpandFileName(APath)) + ': filesystem alias');
 end;
 
-procedure TLWPTDependencyTrace.Enqueue(const APath: string; const AFragment, AInclude: Boolean;
-  const AFromDefault: Boolean);
+procedure TLWPTDependencyTrace.Enqueue(const APath: string; const AFragment, AInclude: Boolean);
 var
   Key: string;
 begin
@@ -350,7 +350,6 @@ begin
   if FCount = Length(FQueue) then SetLength(FQueue, FCount * 2 + 16);
   FQueue[FCount].Parent := FCurrent;
   FQueue[FCount].Path := APath;
-  FQueue[FCount].FromDefault := AFromDefault or ((FCurrent >= 0) and FQueue[FCurrent].FromDefault);
   FQueue[FCount].Fragment := AFragment;
   FQueue[FCount].IsInclude := AInclude;
   Inc(FCount);
@@ -387,7 +386,7 @@ begin
   if Path = '' then Exit;
   FGraph.UsesDefaultSource := True;
   if AFirst = '' then AFirst := Path;
-  Enqueue(Path, AEdge.Reference.InUses, AEdge.Reference.Kind = rkInclude, True);
+  Enqueue(Path, AEdge.Reference.InUses, AEdge.Reference.Kind = rkInclude);
 end;
 
 function TLWPTDependencyTrace.FindUnit(var AEdge: TLWPTDependencyEdge): string;
@@ -633,9 +632,9 @@ begin
   except
     on E: ELWPTError do
     begin
-      { The default configuration can name sources in inactive branches.
+      { A configuration or the source can name files in inactive branches.
         An unreadable candidate prevents reuse. FPC decides if it is needed. }
-      if not AVisit.FromDefault and not (E is ELWPTPascalAnalysisError) then raise;
+      if not FGraph.Inputs.ForFingerprint and not (E is ELWPTPascalAnalysisError) then raise;
       FGraph.TraceFailed := True;
       Warn(E.Message);
       Exit;

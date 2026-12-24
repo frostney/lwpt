@@ -248,8 +248,10 @@ end;
 { Appends the directories that one search option's value AEntries names,
   its macros already expanded. An entry with a wildcard or an unknown
   segment adds its fixed leading directory, which holds what it resolves
-  to unless a ".." follows; then, or for any such entry when AExactOnly,
-  AUnbounded becomes True instead, and with AExactOnly nothing is added. }
+  to unless a ".." follows. Then, or for any such entry when AExactOnly,
+  AUnbounded becomes True, and with AExactOnly nothing is added.
+  AEffective keeps wildcard paths intact for selection. Its callers
+  check the bounds separately before reusing a result. }
 procedure AppendSearchEntries(const AEntries: string;
   const ALibrary, AExactOnly: Boolean; const ASysroots: TStringArray;
   var ADirectories: TStringArray; var AUnbounded: Boolean;

@@ -580,10 +580,14 @@ the files directly. It does not start FPC again to locate them.
 If a unit or include comes from a directory listed only in the default
 configuration, LWPT follows matching sources across conditional branches.
 An unchanged executable can still be reused. A fresh compile starts with
-empty private units in this case. If LWPT cannot resolve a search path,
-list an existing directory or read a candidate in a conditional branch,
-it lets FPC compile without either kind of reuse. With `-Fd`, FPC can
-open a known filename in a directory that it cannot list.
+empty private units in this case.
+
+For both default and explicit compiler paths, LWPT lets FPC compile
+without either kind of reuse when it cannot resolve a search path,
+list an existing directory or read a candidate in a conditional branch.
+With `-Fd`, FPC can open a known filename in a directory it cannot list.
+An unreadable file elsewhere in a project search directory can prevent
+reuse even when the compiler never needs that file.
 
 A source substitution such as `{$I %BUILD_LABEL%}` also affects both
 caches, including when it occurs in an include or a dependency.

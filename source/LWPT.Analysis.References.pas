@@ -398,7 +398,30 @@ procedure TLWPTReferenceReader.ReadUnit;
 var
   I: Integer;
   Part: string;
+
+  { Independent platform guards can share a final semicolon. Their
+    union admits an impossible pair of adjacent names. Keep the first
+    name as well as the second if an empty arm can accept the latter.
+    A pending filename or dotted suffix still needs its own parser. }
+  function HasEmptyArm: Boolean;
+  var
+    Pending: TLWPTPendingUnit;
+  begin
+    Result := False;
+    if (FDepth = 0) or (Length(FPending) < 2) then Exit;
+    for Pending in FPending do
+    begin
+      if Pending.AfterIn or Pending.AfterDot then Exit(False);
+      if Pending.Token < 0 then Result := True;
+    end;
+  end;
+
 begin
+  if HasEmptyArm then
+  begin
+    Unknown('fragmented uses clause', False);
+    StartUnit;
+  end;
   if Length(FPending) = 0 then StartUnit;
   Part := Spelling;
   for I := 0 to High(FPending) do

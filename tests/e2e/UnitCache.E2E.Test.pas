@@ -44,6 +44,10 @@ type
     procedure TestMacroInputs;
     procedure TestWildcardInputs;
     procedure TestDefaultConfig;
+    procedure TestConfigurationRace;
+    {$IFDEF UNIX}
+    procedure TestExplicitPathPermissions;
+    {$ENDIF}
     procedure TestRetry;
     procedure TestShared;
     procedure TestIndependentConsumers;
@@ -66,6 +70,7 @@ type
     procedure TestOperandWrapper;
     procedure TestTraceDiagnostics;
     procedure UseWrapper;
+    function InstalledCompilerConfig: string;
   end;
 
 procedure TLWPTPrivateUnits.Provider(const AValue: Integer; const AType: string);
@@ -183,6 +188,12 @@ begin
     + 'function Get: Integer; implementation uses SysUtils; '
     + 'function Get: Integer; begin Result := StrToInt({$I Number.inc}) end; end.'#10);
   WriteTextFile(FRoot + '/src/Number.inc', '{$I %fixture_number%}'#10);
+  { An unchanged program can still hit when platform guards share the
+    terminator. Both possible imports must preserve their inputs. }
+  WriteTextFile(FRoot + '/src/Bridge.pas', 'unit Bridge; {$mode delphi} interface '
+    + 'function Mirror: Integer; implementation uses '
+    + '{$ifdef UNIX}Provider{$endif}{$ifdef MSWINDOWS}Provider{$endif}; '
+    + 'function Mirror: Integer; begin Result := Get end; end.'#10);
   WriteTextFile(FRoot + '/src/Sibling.Test.pas',
     'program Sibling; uses Side; begin if Echo <> 10 then Halt(9) end.'#10);
   WriteTextFile(FRoot + '/src/Probe.Test.pas',
@@ -301,35 +312,42 @@ begin
   CheckInputs(Env, 43, False);
 end;
 
-procedure TLWPTPrivateUnits.TestDefaultConfig;
+function TLWPTPrivateUnits.InstalledCompilerConfig: string;
 const
   Prefix = 'Reading options from file ';
 var
-  Env: TStringArray;
   Lines: TStringList;
-  Log, Line, Config, Selector, Directory: string;
-  {$IFDEF UNIX}
-  Handle: THandle;
-  Listing: pDir;
-  {$ENDIF}
+  Log, Line: string;
 begin
   { Reuse the installed compiler's own RTL and linker settings. Only the
     copy in the scratch directory changes. }
   if RunChildCommand(FRoot, TestCompilerExecutable, ['-vt', '-h'], Log) <> 0 then Fail(Log);
-  Config := '';
+  Result := '';
   Lines := TStringList.Create;
   try
     Lines.Text := Log;
     for Line in Lines do
       if StartsStr(Prefix, Line) then
       begin
-        Config := ReadBinaryFile(Copy(Line, Length(Prefix) + 1, MaxInt));
+        Result := ReadBinaryFile(Copy(Line, Length(Prefix) + 1, MaxInt));
         Break;
       end;
   finally
     Lines.Free;
   end;
-  if Config = '' then Fail('could not find the compiler configuration in ' + Log);
+  if Result = '' then Fail('could not find the compiler configuration in ' + Log);
+end;
+
+procedure TLWPTPrivateUnits.TestDefaultConfig;
+var
+  Env: TStringArray;
+  Config, Selector, Directory: string;
+  {$IFDEF UNIX}
+  Handle: THandle;
+  Listing: pDir;
+  {$ENDIF}
+begin
+  Config := InstalledCompilerConfig;
   Directory := ExtractFileDir(FRoot);
   Selector := Directory + '/selector.cfg';
   WriteTextFile(Directory + '/fpc.cfg', Config + #10'#INCLUDE ../selector.cfg'#10);
@@ -450,6 +468,56 @@ begin
   end;
   {$ENDIF}
 end;
+
+{$IFDEF UNIX}
+procedure TLWPTPrivateUnits.TestExplicitPathPermissions;
+var
+  Env: TStringArray;
+  Directory, Unused: string;
+  Handle: THandle;
+  Listing: pDir;
+  Value: Integer;
+begin
+  Directory := FRoot + '/extra';
+  WriteTextFile(FRoot + '/' + FTool + '.cfg', '-Fusrc'#10'-Fd'#10'-Fuextra'#10);
+  WriteTextFile(FRoot + '/src/Provider.pas', 'unit Provider; interface uses ExtraUnit; '
+    + 'const Get = Value; implementation end.'#10);
+  WriteTextFile(FRoot + '/src/Probe.Test.pas',
+    'program Probe; uses Bridge; begin if Mirror <> 42 then Halt(7) end.'#10);
+  Env := TStringArray.Create(UpperCase(FTool) + '_CACHE_DIR=' + FCache);
+  for Value := 42 to 43 do
+  begin
+    WriteTextFile(Directory + '/extraunit.pas', 'unit ExtraUnit; interface '
+      + 'const Value = ' + IntToStr(Value) + '; implementation end.'#10);
+    SetFileModificationTime(Directory + '/extraunit.pas', 1650000000, 0);
+    if FpChmod(Directory, &111) <> 0 then RaiseLastOSError;
+    try
+      Listing := FpOpenDir(PChar(Directory));
+      if Listing <> nil then FpCloseDir(Listing^)
+      else CheckInputs(Env, Value, False);
+    finally
+      if FpChmod(Directory, &755) <> 0 then RaiseLastOSError;
+    end;
+  end;
+  { A file in the search tree can be unreadable but unused by FPC. }
+  Unused := Directory + '/unused.pas';
+  WriteTextFile(Unused, 'unit Unused; interface implementation end.'#10);
+  if FpChmod(Unused, 0) <> 0 then RaiseLastOSError;
+  try
+    Handle := FileOpen(Unused, fmOpenRead);
+    if Handle <> THandle(-1) then FileClose(Handle)
+    else
+    begin
+      CheckInputs(Env, 43, False);
+      CheckInputs(Env, 43, False);
+    end;
+  finally
+    if FpChmod(Unused, &600) <> 0 then RaiseLastOSError;
+  end;
+  CheckInputs(Env, 43, False);
+  CheckInputs(Env, 43, True);
+end;
+{$ENDIF}
 
 procedure TLWPTPrivateUnits.TestEdits;
 var
@@ -813,6 +881,11 @@ begin
   if Mode = 'omit' then Halt(0);
   Code := RunChildCommand('', Exe, Args, Captured);
   Write(Captured);
+  if (Code = 0) and (Mode = 'config') then
+  begin
+    WriteTextFile('../selector.cfg', '-dSWITCHED'#10);
+    WriteTextFile('../mode', 'normal');
+  end;
   if (Code = 0) and (Mode = 'zero') then
     WriteLn('Using Demo.pas(3,1) Error: rejected after linking');
   if (Code = 0) and (Mode = 'discard') then
@@ -884,6 +957,38 @@ begin
   Log := Invoke(['test', '--verbose']);
   Expect<Boolean>(Pos('retrying without tracing', Log) > 0).ToBe(True);
   Expect<Boolean>(Pos('total=52', Log) > 0).ToBe(True);
+end;
+
+procedure TLWPTPrivateUnits.TestConfigurationRace;
+var
+  Child: TLwptResult;
+  Command, Selector, Log, Output, Previous: string;
+begin
+  UseWrapper;
+  Selector := FRoot + '/../selector.cfg';
+  WriteTextFile(Selector, '-uSWITCHED'#10);
+  WriteTextFile(FRoot + '/fpc.cfg', InstalledCompilerConfig + #10'#INCLUDE ../selector.cfg'#10);
+  WriteTextFile(FRoot + '/src/Value.inc', '{$IFDEF SWITCHED}17{$ELSE}10{$ENDIF}'#10);
+  WriteTextFile(FRoot + '/src/One.Test.pas', 'program One;' + ProgramBody);
+  Expect<Boolean>(Pos('total=52', Invoke(['build', '--run'])) > 0).ToBe(True);
+  Output := ExpectedExe(FRoot + '/build/demo');
+  for Command in TStringArray.Create('build', 'test') do
+  begin
+    Previous := ReadBinaryFile(Output);
+    { The wrapper replaces a nested default option file after a real
+      compile, before it hands the binary back to the caller. }
+    WriteTextFile(Selector, '-dPENDING_' + UpperCase(Command) + #10);
+    WriteTextFile(FRoot + '/../mode', 'config');
+    Child := RunLwpt([Command, '--verbose'], FRoot, [UpperCase(FTool) + '_CACHE_DIR=' + FCache]);
+    Log := Child.Stdout + Child.Stderr;
+    if (Child.ExitCode = 0) or (Pos('inputs changed', Log) = 0) then Fail(Log);
+    if Command = 'test' then Expect<Boolean>(Pos('VOID', Log) > 0).ToBe(True);
+    Expect<Boolean>(ReadBinaryFile(Output) = Previous).ToBe(True);
+    if Command = 'build' then Log := Invoke(['build', '--run', '--verbose'])
+    else Log := Invoke(['test', '--verbose']);
+    Expect<Integer>(Pos('cache hit:', Log)).ToBe(0);
+    Expect<Boolean>(Pos('total=59', Log) > 0).ToBe(True);
+  end;
 end;
 
 procedure TLWPTPrivateUnits.TestRetryIdentity;
@@ -1096,6 +1201,10 @@ begin
   Test('option and source macros can select a unit with a substitution', TestMacroInputs);
   Test('wildcard paths that prevent reuse can still compile', TestWildcardInputs);
   Test('implicit compiler settings follow nested files and earlier candidates', TestDefaultConfig);
+  Test('a compiler configuration change during compilation prevents publication', TestConfigurationRace);
+  {$IFDEF UNIX}
+  Test('unreadable explicit search paths leave compilation to FPC', TestExplicitPathPermissions);
+  {$ENDIF}
   Test('a warm internal error retries once and a failed attempt cannot publish units', TestRetry);
   Test('each consumer sees a shared edit and its own private units', TestIndependentConsumers);
   Test('a hidden unit stays private until a producer compiles it', TestPrivateAddition);

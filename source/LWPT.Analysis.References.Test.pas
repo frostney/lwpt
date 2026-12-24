@@ -98,6 +98,19 @@ begin
     'p.pas', nil, False);
   Expect<Integer>(Length(Refs.Items)).ToBe(2);
   Expect<string>(Refs.Uncertain).ToBe('');
+  { The last name can be selected by two independent platform guards
+    with a shared terminator, as in the toolkit's own uses clauses. }
+  Refs := SourceReferences('uses Common, {$ifdef UNIX}BaseUnix, Termio{$endif}'
+    + '{$ifdef MSWINDOWS}Windows{$endif};', 'p.pas', nil, False);
+  Expect<Boolean>(Refs.Incomplete).ToBe(False);
+  Expect<Integer>(Length(Refs.Items)).ToBe(4);
+  Expect<string>(Refs.Items[2].Name).ToBe('Termio');
+  Expect<string>(Refs.Items[3].Name).ToBe('Windows');
+  Refs := SourceReferences('uses Common, First Second;', 'p.pas', nil, False);
+  Expect<Boolean>(Refs.Incomplete).ToBe(True);
+  Refs := SourceReferences('uses {$ifdef A}Provider in{$endif}'
+    + '{$ifdef B}Filename{$endif};', 'p.pas', nil, False);
+  Expect<Boolean>(Refs.Incomplete).ToBe(True);
 end;
 
 procedure TLWPTReferenceTests.Defines;

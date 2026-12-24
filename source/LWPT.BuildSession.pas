@@ -716,7 +716,12 @@ end;
 {$ENDIF}
 
 type
-  TLWPTUnitInputDigests = class(TFPStringHashTable)
+  TLWPTInputDigests = class(TFPStringHashTable)
+  public
+    Unreadable: Boolean;
+  end;
+
+  TLWPTUnitInputDigests = class(TLWPTInputDigests)
     Files: TStringList;
     constructor Create;
     destructor Destroy; override;
@@ -735,21 +740,22 @@ begin
   inherited Destroy;
 end;
 
-{ A file's content hash. The build cache lets an unreadable file fail its
-  fingerprint (the cache then steps aside); a run-level input snapshot must
-  not fail, so ASnapshot records such a file by its metadata. The compiler
-  cannot read that file either, and a change to it still shows. Both open
+{ An unreadable candidate in a broad directory walk may never be
+  selected. Record its metadata for publication and snapshots, but
+  never use a partial inventory for either cache. Direct inputs
+  remain mandatory unless the caller accepts metadata. Both open
   without blocking and hash only a regular file through the descriptor they
   classified, so a FIFO (even one swapped in after a check) never blocks
   them: another kind of file is recorded by its type and mode. ADigests
   reuses a file already hashed in this scan through an overlapping path. }
 function InputFileContent(const APath: string; const ASnapshot: Boolean;
-  const ADigests: TFPStringHashTable): string;
+  const ADigests: TLWPTInputDigests): string;
 
   function Metadata: string;
   var
     Info: TSearchRec;
   begin
+    if ADigests <> nil then ADigests.Unreadable := True;
     Result := 'unreadable';
     if SysUtils.FindFirst(APath, faAnyFile or faSymLink, Info) = 0 then
     try
@@ -828,12 +834,87 @@ begin
   Result := InputFileContent(APath, True, nil);
 end;
 
+type
+  TLWPTDirectoryScan = (dsNames, dsUnitSources, dsAccessible);
+
+{ With -Fd, FPC can read a known filename even in a directory it
+  cannot list. Distinguish an empty directory from a failed scan.
+  Default unit paths only need the first source name. Most installed
+  directories contain hundreds of PPUs and no source files. }
+function ScanInputDirectory(const ADirectory: string; const AMode: TLWPTDirectoryScan;
+  const ANames: TStrings; out AUnreadable: Boolean): Boolean;
+var
+  Error: Integer;
+  {$IFDEF UNIX}
+  Directory: pDir;
+  Entry: pDirent;
+  {$ELSE}
+  Handle: THandle;
+  Data: TWin32FindDataW;
+  {$ENDIF}
+
+  function Visit(const AName: string): Boolean;
+  begin
+    if AMode = dsUnitSources then
+      Exit(MatchText(ExtractFileExt(AName), UnitSourceExtensions));
+    if (AName <> '.') and (AName <> '..') then ANames.Add(AName);
+    Result := False;
+  end;
+
+begin
+  Result := False;
+  AUnreadable := False;
+  {$IFDEF UNIX}
+  { Only names matter. Avoid a stat per object or a pass per suffix. }
+  Directory := FpOpenDir(PChar(ADirectory));
+  if Directory = nil then
+  begin
+    Error := FpGetErrno;
+    if not (Error in [ESysENOENT, ESysENOTDIR]) then AUnreadable := True;
+    Exit;
+  end;
+  try
+    if AMode = dsAccessible then Exit(True);
+    repeat
+      FpSetErrno(0);
+      Entry := FpReadDir(Directory^);
+      if Entry = nil then
+      begin
+        if FpGetErrno <> 0 then AUnreadable := True;
+        Break;
+      end;
+      if Visit(StrPas(PChar(@Entry^.d_name[0]))) then Exit(True);
+    until False;
+  finally
+    FpCloseDir(Directory^);
+  end;
+  {$ELSE}
+  Handle := FindFirstFileW(PWideChar(WindowsExtendedPath(DirectoryPrefix(ADirectory) + '*')), Data);
+  if Handle = INVALID_HANDLE_VALUE then
+  begin
+    Error := GetLastError;
+    if (Error <> ERROR_FILE_NOT_FOUND) and (Error <> ERROR_PATH_NOT_FOUND) then
+      AUnreadable := True;
+    Exit;
+  end;
+  try
+    if AMode = dsAccessible then Exit(True);
+    repeat
+      if Visit(string(UnicodeString(PWideChar(@Data.cFileName[0])))) then Exit(True);
+    until not FindNextFileW(Handle, Data);
+    if GetLastError <> ERROR_NO_MORE_FILES then AUnreadable := True;
+  finally
+    Windows.FindClose(Handle);
+  end;
+  {$ENDIF}
+end;
+
 { The sorted "<length>:<relative path>=<content>" entries of every file below
   ARoot, joined by LF. The cache hashes this text; an input snapshot keeps it
   so a change can be named by file. }
 function InputDirectoryListing(const AProjectRoot, ARoot: string;
-  const ARootedExclusions: TStringArray; const ASnapshot: Boolean;
-  const ADigests: TFPStringHashTable): string;
+  const ARootedExclusions: TStringArray;
+  const ADigests: TLWPTInputDigests): string;
 var
   Files, VisitedDirectories: TStringList;
   SessionsRoot: string;
@@ -845,6 +926,7 @@ var
     Search: TSearchRec;
     Base, Full, Relative, Identity: string;
     Attr, i: Integer;
+    Unreadable: Boolean;
   begin
     if PathContains(SessionsRoot, ADir) then Exit;
     Identity := FilesystemIdentity(ADir);
@@ -855,26 +937,18 @@ var
     Base := IncludeTrailingPathDelimiter(ADir);
     Entries := TStringList.Create;
     Entries.CaseSensitive := True;
-    if SysUtils.FindFirst(Base + '*', faAnyFile or faSymLink, Search) <> 0 then
-    begin
-      Entries.Free;
-      Exit;
-    end;
     try
-      repeat
-        if (Search.Name <> '.') and (Search.Name <> '..') then
-          Entries.Add(Search.Name);
-      until SysUtils.FindNext(Search) <> 0;
-    finally
-      SysUtils.FindClose(Search);
-    end;
-    Entries.Sort;
-    try
+      ScanInputDirectory(ADir, dsNames, Entries, Unreadable);
+      if Unreadable and (ADigests <> nil) then ADigests.Unreadable := True;
+      Entries.Sort;
       for i := 0 to Entries.Count - 1 do
       begin
         Full := Base + Entries[i];
         if SysUtils.FindFirst(Full, faAnyFile or faSymLink, Search) <> 0 then
+        begin
+          if ADigests <> nil then ADigests.Unreadable := True;
           Continue;
+        end;
         try
           Attr := Search.Attr;
         finally
@@ -888,7 +962,7 @@ var
             Collect(Full, Relative + '/')
           else if FileExists(Full) then
             Files.Add(IntToStr(Length(Relative)) + ':' + Relative + '='
-              + InputFileContent(Full, ASnapshot, ADigests));
+              + InputFileContent(Full, True, ADigests));
         end
         else if (Attr and faDirectory) <> 0 then
         begin
@@ -897,7 +971,7 @@ var
         end
         else
           Files.Add(IntToStr(Length(Relative)) + ':' + Relative + '='
-            + InputFileContent(Full, ASnapshot, ADigests));
+            + InputFileContent(Full, True, ADigests));
       end;
     finally
       Entries.Free;
@@ -927,7 +1001,7 @@ end;
   listing instead of its hash and records unreadable files by metadata. }
 function PathState(const AProjectRoot, APath: string;
   const AExcludedPaths: TStringArray; const ASnapshot: Boolean;
-  const ADigests: TFPStringHashTable): string;
+  const ADigests: TLWPTInputDigests): string;
 var
   Full, Listing: string;
   RootedExclusions: TStringArray;
@@ -943,8 +1017,7 @@ begin
   if PathIsExcluded(Full, RootedExclusions) then Exit('<excluded>');
   if DirectoryExists(Full) then
   begin
-    Listing := InputDirectoryListing(AProjectRoot, Full, RootedExclusions,
-      ASnapshot, ADigests);
+    Listing := InputDirectoryListing(AProjectRoot, Full, RootedExclusions, ADigests);
     if ASnapshot then Exit('tree:' + Listing);
     Exit('tree:' + TextHash(Listing));
   end;
@@ -955,7 +1028,7 @@ end;
   hashed in the same fingerprint through another path. }
 function PathFingerprint(const AProjectRoot, APath: string;
   const AExcludedPaths: TStringArray;
-  const ADigests: TFPStringHashTable): string;
+  const ADigests: TLWPTInputDigests): string;
 begin
   Result := PathState(AProjectRoot, APath, AExcludedPaths, False, ADigests);
 end;
@@ -1007,12 +1080,12 @@ end;
 function CaptureInputSnapshot(const AProjectRoot: string;
   const APaths, AExcludedPaths: TStringArray): TLWPTInputSnapshot;
 var
-  Digests: TFPStringHashTable;
+  Digests: TLWPTInputDigests;
   Unique: TStringList;
   Full: string;
   i: Integer;
 begin
-  Digests := TFPStringHashTable.Create;
+  Digests := TLWPTInputDigests.Create;
   Unique := TStringList.Create;
   try
     {$IFDEF MSWINDOWS}
@@ -1046,13 +1119,13 @@ function FirstChangedInput(const AProjectRoot: string;
   const AExcludedPaths: TStringArray): string;
 var
   Current, Entry: string;
-  Digests: TFPStringHashTable;
+  Digests: TLWPTInputDigests;
   i: Integer;
 begin
   Result := '';
   { One digest table per scan: a file reached through two overlapping
     paths is hashed once, and a later scan reads it again. }
-  Digests := TFPStringHashTable.Create;
+  Digests := TLWPTInputDigests.Create;
   try
     for i := 0 to High(ASnapshot.Paths) do
     begin
@@ -1153,7 +1226,7 @@ end;
 
 procedure AddPathArray(AFields: TStrings; const AProjectRoot, AName: string;
   const APaths, AExcludedPaths: TStringArray;
-  const ADigests: TFPStringHashTable; const ARecordUnreadable: Boolean = False);
+  const ADigests: TLWPTInputDigests; const ARecordUnreadable: Boolean = False);
 var
   i: Integer;
 begin
@@ -1544,7 +1617,7 @@ end;
   whether it needs the file. }
 procedure RequireOptionFilesUnchanged(const AProjectRoot: string;
   const AReadFiles, AReadStates: TStringArray;
-  const ADigests: TFPStringHashTable; var ABypass: string);
+  const ADigests: TLWPTInputDigests; var ABypass: string);
 var
   i: Integer;
   Recorded: string;
@@ -1800,7 +1873,7 @@ end;
   working directory or a unit or object search path. Hash every existing
   candidate, so a new shadowing file changes the next capture as well. }
 procedure CaptureLinkedFiles(const AFields: TStrings; const ARoot: string;
-  const AGraph: TLWPTDependencyGraph; const ADigests: TFPStringHashTable;
+  const AGraph: TLWPTDependencyGraph; const ADigests: TLWPTInputDigests;
   var ABypass: string);
 const
   UnverifiedLinkReason = 'unverified linker input';
@@ -1904,77 +1977,11 @@ begin
   end;
 end;
 
-{ The installed unit tree commonly contains hundreds of directories
-  with only PPUs and objects. Omit them from source lookups, but never
-  mistake an unreadable directory for an empty one. With -Fd, FPC can
-  open a known filename even when it cannot list the directory. }
-function DefaultSourceDirectory(const ADirectory: string;
-  const AKind: TLWPTReferenceKind; var ABypass: string): Boolean;
-const
-  Unreadable = 'unreadable default compiler search directory';
-var
-  Error: Integer;
-  {$IFDEF UNIX}
-  Directory: pDir;
-  Entry: pDirent;
-  {$ELSE}
-  Handle: THandle;
-  Data: TWin32FindDataW;
-  {$ENDIF}
-begin
-  Result := False;
-  {$IFDEF UNIX}
-  { Only names matter. Avoid a stat per object or a pass per suffix. }
-  Directory := FpOpenDir(PChar(ADirectory));
-  if Directory = nil then
-  begin
-    Error := FpGetErrno;
-    if not (Error in [ESysENOENT, ESysENOTDIR]) then ABypass := Unreadable;
-    Exit;
-  end;
-  try
-    if AKind = rkInclude then Exit(True);
-    repeat
-      FpSetErrno(0);
-      Entry := FpReadDir(Directory^);
-      if Entry = nil then
-      begin
-        if FpGetErrno <> 0 then ABypass := Unreadable;
-        Break;
-      end;
-      if MatchText(ExtractFileExt(StrPas(PChar(@Entry^.d_name[0]))), UnitSourceExtensions) then
-        Exit(True);
-    until False;
-  finally
-    FpCloseDir(Directory^);
-  end;
-  {$ELSE}
-  Handle := FindFirstFileW(PWideChar(WindowsExtendedPath(DirectoryPrefix(ADirectory) + '*')), Data);
-  if Handle = INVALID_HANDLE_VALUE then
-  begin
-    Error := GetLastError;
-    if (Error <> ERROR_FILE_NOT_FOUND) and (Error <> ERROR_PATH_NOT_FOUND) then
-      ABypass := Unreadable;
-    Exit;
-  end;
-  try
-    if AKind = rkInclude then Exit(True);
-    repeat
-      if MatchText(ExtractFileExt(string(UnicodeString(PWideChar(@Data.cFileName[0])))),
-        UnitSourceExtensions) then Exit(True);
-    until not FindNextFileW(Handle, Data);
-    if GetLastError <> ERROR_NO_MORE_FILES then ABypass := Unreadable;
-  finally
-    Windows.FindClose(Handle);
-  end;
-  {$ENDIF}
-end;
-
 { An explicit path can step outside every search directory, so its
   content must guard complete results as well as unit restoration. Keep
   unsuccessful candidates too, in case one later shadows the winner. }
 procedure CaptureExplicitInputs(const AFields: TStrings; const ARoot: string;
-  const AView: TLWPTUnitView; const AOptions: TLWPTOptionFiles; const ADigests: TFPStringHashTable;
+  const AView: TLWPTUnitView; const AOptions: TLWPTOptionFiles; const ADigests: TLWPTInputDigests;
   out ARequired: TStringArray; out AExplicit: Boolean; out ASubstitutions: string;
   var ABypass: string);
 var
@@ -1985,18 +1992,22 @@ var
   Units, Includes: TStringArray;
   SourceMacroCount: Integer;
 
-  procedure AddDirectories(const ASource: TStringArray; const AKind: TLWPTReferenceKind;
+  procedure AddDirectories(const ASource: TStringArray; const AMode: TLWPTDirectoryScan;
     out APaths: TStringArray);
   var
     Directory: string;
+    Unreadable: Boolean;
   begin
     APaths := nil;
     for Directory in ASource do
-      if DefaultSourceDirectory(Directory, AKind, ABypass) then
+    begin
+      if ScanInputDirectory(Directory, AMode, nil, Unreadable) then
       begin
         SetLength(APaths, Length(APaths) + 1);
         APaths[High(APaths)] := Directory;
       end;
+      if Unreadable then ADigests.Unreadable := True;
+    end;
   end;
 
 begin
@@ -2007,8 +2018,9 @@ begin
   Inputs.View := AView;
   if not DefaultSourcePaths(AOptions.DefaultOptions, Units, Includes) then
     ABypass := 'unresolved default compiler search path';
-  AddDirectories(Units, rkUnit, Inputs.DefaultUnits);
-  AddDirectories(Includes, rkInclude, Inputs.DefaultIncludes);
+  Inputs.ForFingerprint := True;
+  AddDirectories(Units, dsUnitSources, Inputs.DefaultUnits);
+  AddDirectories(Includes, dsAccessible, Inputs.DefaultIncludes);
   Inputs.Uncertain := AView.Search.Unsupported;
   Index := TLWPTDependencyIndex.Create(AView.Request.Inputs.Defines);
   try
@@ -2052,9 +2064,9 @@ begin
       if Edge.ExplicitPath or (Edge.Reference.ExplicitPath <> '') then
       begin
         AExplicit := True;
-        AddPathArray(AFields, ARoot, 'explicit', Edge.Candidates, nil, ADigests);
+        AddPathArray(AFields, ARoot, 'explicit', Edge.Candidates, nil, ADigests, Graph.TraceFailed);
         if Edge.Resolved <> '' then
-          AddField(AFields, 'resolved', PathFingerprint(ARoot, Edge.Resolved, nil, ADigests))
+          AddField(AFields, 'resolved', PathState(ARoot, Edge.Resolved, nil, Graph.TraceFailed, ADigests))
         else ABypass := 'unresolved explicit compiler input';
       end;
     end;
@@ -2081,7 +2093,7 @@ var
   ManifestFingerprint, SourceDirectory, Unbounded, Key, State, Shared, Substitutions: string;
   View: TLWPTUnitView;
   NeutralRequest: TLWPTBuildRequest;
-  Digests: TFPStringHashTable;
+  Digests: TLWPTInputDigests;
   i: Integer;
 begin
   Result := Default(TLWPTBuildFingerprints);
@@ -2090,7 +2102,7 @@ begin
   if AUnits <> nil then AUnits^ := Default(TLWPTUnitInputs);
   if AUnits <> nil then
     Digests := TLWPTUnitInputDigests.Create
-  else Digests := TFPStringHashTable.Create;
+  else Digests := TLWPTInputDigests.Create;
   Fields := TStringList.Create;
   try
     AddField(Fields, 'compiler.build-identity',
@@ -2198,6 +2210,8 @@ begin
       PathFingerprint(AProjectRoot, ALockPath, EmptyPaths, Digests));
     State := PathFingerprint(AProjectRoot, AModulesPath, ARequest.ExcludedPaths, Digests);
     AddField(Fields, 'modules', State);
+    if Digests.Unreadable and (Result.CacheBypass = '') then
+      Result.CacheBypass := 'unreadable compiler input';
     if (Digests is TLWPTUnitInputDigests) and ARequest.CheckUnitView
        and (Result.CacheBypass = '') then
     begin
