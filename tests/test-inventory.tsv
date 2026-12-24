@@ -93,9 +93,10 @@ program	*	source/LWPT.Registry.Verification.Test.pas	1	54
 program	*	source/LWPT.OutputRenderer.Test.pas	1	4
 program	windows/*	source/LWPT.OutputRenderer.Test.pas	1	1
 program	*	source/LWPT.ProcessTree.Test.pas	2	8
-program	unix/*	source/LWPT.ProcessTree.Test.pas	3	25
-program	darwin/*	source/LWPT.ProcessTree.Test.pas	3	29
-program	*	source/LWPT.ProgramProcess.Test.pas	1	2
+program	unix/*	source/LWPT.ProcessTree.Test.pas	4	34
+program	darwin/*	source/LWPT.ProcessTree.Test.pas	4	38
+program	*	source/LWPT.ProgramProcess.Test.pas	1	3
+program	windows/*	source/LWPT.ProgramProcess.Test.pas	1	2
 program	*	source/LWPT.ProducerLease.Test.pas	1	15
 program	unix/*	source/LWPT.ProducerLease.Test.pas	1	22
 program	*	source/LWPT.Resolver.Test.pas	1	13
@@ -186,7 +187,7 @@ program	windows/*	tests/integration/TestCache.Test.pas	1	26
 program	*	tests/integration/TestFlags.Test.pas	1	3
 program	*	tests/integration/TestInputChange.Test.pas	1	17
 program	windows/*	tests/integration/TestInputChange.Test.pas	1	14
-program	*	tests/integration/TestScheduling.Test.pas	1	38
+program	*	tests/integration/TestScheduling.Test.pas	1	40
 program	windows/*	tests/integration/TestScheduling.Test.pas	1	34
 program	*	tests/integration/TestSeamIsolation.Test.pas	1	5
 program	windows/*	tests/integration/TestSeamIsolation.Test.pas	1	4
