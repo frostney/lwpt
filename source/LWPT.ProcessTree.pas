@@ -544,11 +544,13 @@ const
   {$IFDEF DARWIN}
   WaitIDStoppedFlag = $00000008;
   WaitIDNoWaitFlag = $00000020;
-  {$ELSEIF DEFINED(LINUX)}
+  {$ELSE}
+  {$IFDEF LINUX}
   WaitIDStoppedFlag = $00000002;
   WaitIDNoWaitFlag = $01000000;
   {$ELSE}
   {$ERROR Define waitid WSTOPPED and WNOWAIT constants for this Unix target}
+  {$ENDIF}
   {$ENDIF}
   ExecWaitPollMilliseconds = 10;
   ExecFailureReapGraceMilliseconds = 100;
