@@ -650,10 +650,11 @@ begin
   else if Suffix = 'powerpc64' then Suffix := 'ppc64';
   Backend := FindBackend('ppc' + Suffix);
   {$IFNDEF DARWIN}
-  { -P for the driver's own CPU still selects ppc. For another CPU
-    FPC can prefer ppcross. A target probe alone cannot distinguish
-    those installations. Do not guess between two config locations. }
-  if Dispatch then
+  { A wrapper can report the cross target without -P. The Windows
+    x64 add-on, for example, supplies only ppcrossx64. With -P,
+    the driver can select either backend depending on its own CPU.
+    Do not guess between two configuration locations. }
+  if Dispatch or (Backend = '') then
   begin
     Cross := FindBackend('ppcross' + Suffix);
     if Backend = '' then Backend := Cross

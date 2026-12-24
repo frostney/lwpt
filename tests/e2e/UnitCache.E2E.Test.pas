@@ -156,19 +156,28 @@ procedure TLWPTPrivateUnits.CheckInputs(const AEnvironment: TStringArray;
 var
   Child: TLwptResult;
   Log: string;
+
+  procedure CheckCache(const ACommand, AMarker: string);
+  begin
+    if (Pos(AMarker, Log) > 0) <> AHit then
+      Fail(Format('%s with value %d expected cache hit %s'#10'%s',
+        [ACommand, AExpected, BoolToStr(AHit, True), Log]));
+  end;
+
 begin
   Child := RunLwpt(['build', '--run', '--verbose'], FRoot, AEnvironment);
   Log := Child.Stdout + Child.Stderr;
   if Child.ExitCode <> 0 then Fail(Log);
   Expect<Integer>(Pos(PrivateValue, Log)).ToBe(0);
-  Expect<Boolean>(Pos('total=' + IntToStr(AExpected + 10), Log) > 0).ToBe(True);
-  Expect<Boolean>(Pos('cache hit:', Log) > 0).ToBe(AHit);
+  if Pos('total=' + IntToStr(AExpected + 10), Log) = 0 then
+    Fail(Format('expected total=%d'#10'%s', [AExpected + 10, Log]));
+  CheckCache('build', 'cache hit:');
   Child := RunLwpt(['test', 'src/Probe.Test.pas', '--verbose'], FRoot, AEnvironment);
   Log := Child.Stdout + Child.Stderr;
   if Child.ExitCode <> Ord(AExpected <> 42) then Fail(Log);
   Expect<Integer>(Pos(PrivateValue, Log)).ToBe(0);
-  if AExpected <> 42 then Expect<Boolean>(Pos('exit 7', Log) > 0).ToBe(True);
-  Expect<Boolean>(Pos('cache hit', Log) > 0).ToBe(AHit);
+  if (AExpected <> 42) and (Pos('exit 7', Log) = 0) then Fail('expected exit 7'#10 + Log);
+  CheckCache('test', 'cache hit');
 end;
 
 procedure TLWPTPrivateUnits.TestSubstitutions;
@@ -360,6 +369,13 @@ begin
     'program Probe; uses Bridge; begin if Mirror <> 42 then Halt(7) end.'#10);
   Env := TStringArray.Create(UpperCase(FTool) + '_CACHE_DIR=' + FCache,
     'PPC_CONFIG_PATH=' + Directory, 'HOME=' + Directory);
+  {$IFDEF MSWINDOWS}
+  { The installed configuration can use profile-relative search paths.
+    Keep those inputs fixed while testing which configuration wins. }
+  SetLength(Env, 5);
+  Env[3] := 'USERPROFILE=' + Directory + '/user';
+  Env[4] := 'ALLUSERSPROFILE=' + Directory + '/shared';
+  {$ENDIF}
   CheckInputs(Env, 42, False);
   CheckInputs(Env, 42, True);
   WriteTextFile(Selector, '-uFIRST'#10);
@@ -379,9 +395,6 @@ begin
   CheckInputs(Env, 43, True);
   {$ENDIF}
   {$IFDEF MSWINDOWS}
-  SetLength(Env, 5);
-  Env[3] := 'USERPROFILE=' + Directory + '/user';
-  Env[4] := 'ALLUSERSPROFILE=' + Directory + '/shared';
   WriteTextFile(Directory + '/shared/fpc.cfg', Config + #10'-dFIRST'#10);
   CheckInputs(Env, 43, True);
   Env[1] := 'PPC_CONFIG_PATH=' + Directory + '/empty';

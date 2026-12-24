@@ -908,6 +908,12 @@ begin
   {$IFDEF UNIX}
   WriteText(FScratch + '/bin/fpc', '');
   CheckDriver(['defaults', FScratch + '/bin/fpc'], '');
+  {$IFNDEF DARWIN}
+  { A wrapper can report the target CPU without an explicit -P. }
+  WriteText(FScratch + '/bin/ppcrossx64', '');
+  CheckDriver(['defaults', FScratch + '/bin/fpc'], FScratch + '/etc/fpc.cfg');
+  if not SysUtils.DeleteFile(FScratch + '/bin/ppcrossx64') then RaiseLastOSError;
+  {$ENDIF}
   WriteText(FScratch + '/bin/ppcx64', '');
   CheckDriver(['defaults', FScratch + '/bin/fpc'], FScratch + '/etc/fpc.cfg');
   CheckDriver(['defaults', FScratch + '/bin/fpc'], FScratch + '/forced/etc/fpc.cfg',
