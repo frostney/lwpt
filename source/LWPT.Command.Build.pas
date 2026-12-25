@@ -1945,20 +1945,24 @@ var
         else
         begin
           if UseCache and Assigned(Cache)
-             and (Compiled[AIndex].CacheSnapshot <> '') then
+             and (Compiled[AIndex].CacheFingerprint <> '') then
             try
               StoreUnitCandidate(Cache, Compiled[AIndex].UnitCandidate);
-              if Cache.Store(Compiled[AIndex].CacheFingerprint,
-                   Compiled[AIndex].CacheSnapshot,
-                   Compiled[AIndex].CacheKind,
-                   Compiled[AIndex].CacheUnixMode) then
-                CapturedOutputs[AIndex] := CapturedOutputs[AIndex]
-                  + 'cache stored: ' + Compiled[AIndex].CacheFingerprint
-                  + LineEnding
-              else
-                CapturedOutputs[AIndex] := CapturedOutputs[AIndex]
-                  + 'cache store skipped: shared cache budget cannot admit '
-                  + 'the complete result' + LineEnding;
+              { A program without a snapshot still leaves reusable units. }
+              if Compiled[AIndex].CacheSnapshot <> '' then
+              begin
+                if Cache.Store(Compiled[AIndex].CacheFingerprint,
+                     Compiled[AIndex].CacheSnapshot,
+                     Compiled[AIndex].CacheKind,
+                     Compiled[AIndex].CacheUnixMode) then
+                  CapturedOutputs[AIndex] := CapturedOutputs[AIndex]
+                    + 'cache stored: ' + Compiled[AIndex].CacheFingerprint
+                    + LineEnding
+                else
+                  CapturedOutputs[AIndex] := CapturedOutputs[AIndex]
+                    + 'cache store skipped: shared cache budget cannot admit '
+                    + 'the complete result' + LineEnding;
+              end;
             except
               on E: Exception do
                 CapturedOutputs[AIndex] := CapturedOutputs[AIndex]

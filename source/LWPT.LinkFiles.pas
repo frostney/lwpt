@@ -106,6 +106,7 @@ function RelocatePaths(const AText: RawByteString;
   const AWindowsPaths: Boolean): RawByteString;
 var
   Position, CopiedTo, Used, i: Integer;
+  Named: array of Boolean;
 
   function Folded(const AValue: AnsiChar): AnsiChar;
   begin
@@ -146,10 +147,15 @@ begin
   Used := 0;
   Position := 1;
   CopiedTo := 0;
+  { 'D:' starts every path on that drive, not only the project's. }
+  Named := nil;
+  SetLength(Named, Length(AOld));
+  for i := 0 to High(AOld) do
+    Named[i] := LastDelimiter('/\', string(AOld[i])) > 0;
   while Position <= Length(AText) do
   begin
     for i := 0 to High(AOld) do
-      if MatchesAt(AOld[i]) then
+      if Named[i] and MatchesAt(AOld[i]) then
       begin
         Append(@AText[CopiedTo + 1], Position - 1 - CopiedTo);
         if ANew[i] <> '' then Append(@ANew[i][1], Length(ANew[i]));

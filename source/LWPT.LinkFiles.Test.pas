@@ -78,6 +78,9 @@ begin
     'LOAD c:/Old\Job\units\a.o'#13#10'LOAD C:\old\jobs\a.o',
     ['C:\old\job'], ['D:\new'], True)))
     .ToBe('LOAD D:\new\units\a.o'#13#10'LOAD C:\old\jobs\a.o');
+  { A project in a drive's root does not own the whole drive. }
+  Expect<string>(string(RelocatePaths('"D:\fpc\system.o"', ['D:'],
+    ['C:\new'], True))).ToBe('"D:\fpc\system.o"');
 end;
 
 procedure TLinkFilesTests.TestRestoredMapNamesRestoredObjects;

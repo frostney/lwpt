@@ -672,10 +672,10 @@ const
       DefaultValue: 'empty'; Scope: mscAllManifests; InvalidPolicy: mipError;
       NonEmpty: False; Description: 'Staleness output, paired with inputs.'),
     (Name: 'link-files'; ValueKind: mvkBoolean; Requirement: mrOptional;
-      DefaultValue: 'false'; Scope: mscRootOnly; InvalidPolicy: mipError;
+      DefaultValue: 'false'; Scope: mscAllManifests; InvalidPolicy: mipError;
       NonEmpty: False;
-      Description: 'Per-entry postbuild hooks: keep the linker map and '
-      + 'object files for the command (ADR-0077).')
+      Description: 'Only on per-entry postbuild hooks: keep the linker map '
+      + 'and object files for the command (ADR-0077).')
   );
 
   RESERVED_TASK_NAMES: array[0..29] of string = (
