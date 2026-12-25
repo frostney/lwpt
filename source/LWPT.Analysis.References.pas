@@ -617,7 +617,7 @@ begin
         else if FTokens[FIndex].Kind in [ptIdentifier, ptKeyword] then ReadUnit
         else Unknown('fragmented uses clause');
       end
-      else if (FTokens[FIndex].Kind = ptString) and not IsMultilineString(FTokens[FIndex].Text)
+      else if (FTokens[FIndex].Kind = ptString) and not FTokens[FIndex].Multiline
         and ((Pos(#10, FTokens[FIndex].Text) > 0)
           or (Pos(#13, FTokens[FIndex].Text) > 0)) then
         Unknown('line break inside a quoted string');

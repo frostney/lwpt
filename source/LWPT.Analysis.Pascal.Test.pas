@@ -371,22 +371,26 @@ begin
     Expect<Integer>(Length(Tokens)).ToBe(2);
     Mode := Default(TLWPTPascalCommentMode);
     PascalCommentOption('-M' + Name, Mode);
-    Expect<Boolean>(Mode.Backticks).ToBe(True);
+    Expect<Boolean>(Mode.MultilineStrings).ToBe(True);
     PascalCommentOption('-So', Mode);
-    Expect<Boolean>(Mode.Backticks).ToBe(False);
+    Expect<Boolean>(Mode.MultilineStrings).ToBe(False);
     PascalCommentOption('-S2', Mode);
-    Expect<Boolean>(Mode.Backticks).ToBe(True);
+    Expect<Boolean>(Mode.MultilineStrings).ToBe(True);
     PascalCommentOption('-Mtp', Mode);
-    Expect<Boolean>(Mode.Backticks).ToBe(False);
+    Expect<Boolean>(Mode.MultilineStrings).ToBe(False);
   end;
-  { FPC 3.2 acts on a directive in such a string where it skips the text. }
-  Problem := '';
-  try
-    TokenizePascal('{$mode objfpc}{$if X}`{$else}`{$endif}', 'text.pas', True);
-  except
-    on E: ELWPTPascalAnalysisError do Problem := E.Message;
+  { FPC 3.2 reads the text of such a string as code where it skips it. }
+  for Name in TStringArray.Create('{$else}', 'it''s', '{', '(*', '//') do
+  begin
+    Problem := '';
+    try
+      TokenizePascal('{$mode objfpc}{$if X}`' + Name + '`{$endif}', 'text.pas', True);
+    except
+      on E: ELWPTPascalAnalysisError do Problem := E.Message;
+    end;
+    Expect<string>(Problem).ToBe('text.pas(1,22): FPC can read this string differently where it skips it');
   end;
-  Expect<Boolean>(Pos('text.pas(1,22): the directive in this string', Problem) = 1).ToBe(True);
+  Expect<Integer>(Length(TokenizePascal('{$mode objfpc}{$if X}`one`{$endif}', 'text.pas', True))).ToBe(4);
   Tokens := TokenizePascal('{$mode objfpc}{$if X}`{$else}`{$endif}', 'text.pas');
   Expect<Integer>(Length(Tokens)).ToBe(4);
   Tokens := TokenizePascal(Switch + 'X := `one '' {'#10'``two`` (*'#10'{$I no.inc}`; ''`''', 'text.pas', True);
@@ -401,7 +405,7 @@ begin
   Expect<string>(Tokens[4].Text).ToBe('{$ENDIF}');
   Mode := Default(TLWPTPascalCommentMode);
   Expect<Boolean>(PascalCommentOption('-MMultiLineStrings', Mode)).ToBe(False);
-  Expect<Boolean>(Mode.Backticks).ToBe(True);
+  Expect<Boolean>(Mode.MultilineStrings).ToBe(True);
   Tokens := TokenizePascal('`{ ''`', 'text.pas', True, False, nil, nil, @Mode);
   Expect<Integer>(Length(Tokens)).ToBe(1);
   Problem := '';
@@ -439,18 +443,19 @@ begin
     Tokens := TokenizePascal('{$mode delphi}X := ' + Lines + '; Y', 'text.pas', Strict);
     Expect<Integer>(Length(Tokens)).ToBe(6);
     Expect<string>(Tokens[3].Text).ToBe(Lines);
-    Expect<Boolean>(IsMultilineString(Tokens[3].Text)).ToBe(True);
+    Expect<Boolean>(Tokens[3].Multiline).ToBe(True);
     Expect<Integer>(Tokens[4].Line).ToBe(4);
     { A longer run holds a shorter one. An even run is an empty string. }
     Tokens := TokenizePascal('{$mode delphi}''''''''''' + #10 + Lines + #10'''''''''''; ''''''''', 'text.pas', Strict);
     Expect<Integer>(Length(Tokens)).ToBe(4);
     Expect<string>(Tokens[3].Text).ToBe('''''''''');
-    Expect<Boolean>(IsMultilineString(Tokens[3].Text)).ToBe(False);
+    Expect<Boolean>(Tokens[3].Multiline).ToBe(False);
   end;
   ExpectProblem('{$mode delphi}'#10' '''''''#10'one'#10'''''', 'text.pas(2,2): unterminated string literal');
   ExpectProblem('{$mode tp}'#10' ' + Lines, 'text.pas(2,2): unterminated string literal');
-  ExpectProblem('{$mode delphi}{$if X}' + Lines + '{$endif}',
-    'text.pas(1,22): the directive in this string can take effect where FPC skips the text');
+  { The closing quotes hide the rest of their line from FPC there. }
+  ExpectProblem('{$mode delphi}{$if X}'''''''#10'one'#10'''''''; {$endif}',
+    'text.pas(1,22): FPC can read this string differently where it skips it');
 end;
 
 procedure TPascalTokenizerTests.TestLexicalErrorsCarrySourceLocations;

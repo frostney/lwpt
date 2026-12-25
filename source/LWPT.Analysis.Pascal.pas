@@ -39,7 +39,7 @@ type
     { FPC may read strings that span lines, between backticks or between
       three or more quotes. Where it does not, a backtick only occurs in
       code that it skips. }
-    Backticks: Boolean;
+    MultilineStrings: Boolean;
     Header: TLWPTPascalHeader;
   end;
 
@@ -54,6 +54,8 @@ type
     Length: Integer;
     Line: Integer;   { one-based source line }
     Column: Integer; { one-based byte column }
+    { A string of a kind that can span lines, even if this one does not. }
+    Multiline: Boolean;
   end;
   TLWPTPascalTokenArray = array of TLWPTPascalToken;
   TLWPTPascalDirective = record
@@ -126,8 +128,6 @@ function TokenizePascal(const ASource: string;
   const AReadInclude: TLWPTPascalIncludeReader = nil;
   const AIncludeHasCode: PBoolean = nil;
   const AInitialMode: PLWPTPascalCommentMode = nil): TLWPTPascalTokenArray;
-{ A string between backticks, or between equal runs of quotes. }
-function IsMultilineString(const AText: string): Boolean;
 function UnquotePascalPath(const AText: string): string;
 function PascalIncludeOperand(const AOperand: string): string;
 function PascalIncludeName(const AOperand: string): string;
@@ -333,14 +333,14 @@ begin
   AMode.Uncertain := AMode.Uncertain or AOther.Uncertain or (AMode.Flat <> AOther.Flat)
     or (AMode.MixedEnds <> AOther.MixedEnds);
   AMode.MixedEnds := AMode.MixedEnds or AOther.MixedEnds;
-  AMode.Backticks := AMode.Backticks or AOther.Backticks;
+  AMode.MultilineStrings := AMode.MultilineStrings or AOther.MultilineStrings;
 end;
 
 procedure AllowAnyCommentMode(var AMode: TLWPTPascalCommentMode);
 begin
   AMode.Uncertain := True;
   AMode.MixedEnds := True;
-  AMode.Backticks := True;
+  AMode.MultilineStrings := True;
 end;
 
 { Only the FPC and ObjFPC mode sets contain m_nested_comment
@@ -358,7 +358,7 @@ begin
   if not Result then Exit;
   AMode.Flat := Flat;
   AMode.MixedEnds := AName = 'iso';
-  AMode.Backticks := (AName = 'objfpc') or (AName = 'delphi') or (AName = 'delphiunicode')
+  AMode.MultilineStrings := (AName = 'objfpc') or (AName = 'delphi') or (AName = 'delphiunicode')
     or (AName = 'default');
 end;
 
@@ -401,7 +401,7 @@ begin
   if Copy(AOption, 1, 2) = '-M' then
   begin
     if CommentModeSwitch(Value, AMode) then Exit(True);
-    if IsBacktickSwitch(Value) then AMode.Backticks := True;
+    if IsBacktickSwitch(Value) then AMode.MultilineStrings := True;
     Result := CommentModeName(Value, AMode);
     if Result and Assigned(AWholeMode) then AWholeMode^ := True;
     Exit;
@@ -415,7 +415,7 @@ begin
       begin
         AMode.Flat := AOption[I] <> '2';
         AMode.MixedEnds := False;
-        AMode.Backticks := AOption[I] <> 'o';
+        AMode.MultilineStrings := AOption[I] <> 'o';
         Result := True;
       end;
       'I', 'e', 'f': Break;
@@ -432,16 +432,6 @@ begin
   while (AStart + Result <= Length(AText)) and (AText[AStart + Result] = '''') do Inc(Result);
   if (Result < 3) or not Odd(Result) or (AStart + Result > Length(AText))
     or not (AText[AStart + Result] in [#10, #13]) then Result := 0;
-end;
-
-function IsMultilineString(const AText: string): Boolean;
-var
-  Quotes: Integer;
-begin
-  if Copy(AText, 1, 1) = '`' then Exit(True);
-  Quotes := OpeningQuotes(AText, 1);
-  Result := (Quotes > 0) and (Length(AText) > Quotes * 2)
-    and (Copy(AText, Length(AText) - Quotes + 1, Quotes) = StringOfChar('''', Quotes));
 end;
 
 function ScanPascal(const ASource, ASourceName: string;
@@ -481,7 +471,8 @@ var
   end;
 
   procedure AddToken(const AKind: TLWPTPascalTokenKind;
-    const ANormalize: Boolean = True; const AStripEscape: Boolean = False);
+    const ANormalize: Boolean = True; const AStripEscape: Boolean = False;
+    const AMultiline: Boolean = False);
   begin
     if ASelection = tsCommentMode then Exit;
     if (ASelection <> tsAllTokens) and not InUses and (AKind <> ptDirective)
@@ -493,6 +484,7 @@ var
       SetLength(Result, TokenCapacity);
     end;
     Result[TokenCount].Kind := AKind;
+    Result[TokenCount].Multiline := AMultiline;
     Result[TokenCount].Text := Copy(ASource, StartIndex, Index - StartIndex);
     if AStripEscape and (Result[TokenCount].Text <> '')
       and (Result[TokenCount].Text[1] = '&') then
@@ -711,7 +703,7 @@ var
       Exit;
     end;
     Argument := LowerCase(AInfo.Operand);
-    if (AInfo.Name = 'modeswitch') and IsBacktickSwitch(Argument) then AScan.Mode.Backticks := True;
+    if (AInfo.Name = 'modeswitch') and IsBacktickSwitch(Argument) then AScan.Mode.MultilineStrings := True;
     Chosen := AScan.Mode;
     if ((AInfo.Name = 'mode') and CommentModeName(FirstWord(Argument), Chosen))
       or ((AInfo.Name = 'modeswitch') and CommentModeSwitch(Argument, Chosen)) then
@@ -823,7 +815,8 @@ var
   { FPC 3.3.1 has two kinds of strings that span lines. Older versions
     reject them in code. In text that a condition skips they read past a
     backtick, and every version reads each line between quotes on its own
-    there. A directive in such a string can take effect then. }
+    there. A directive in such a string can then take effect, and a quote or
+    a comment can hide the directive after it. }
   procedure AddMultilineString;
   var
     Text: string;
@@ -831,11 +824,12 @@ var
     if AScan.RejectAmbiguous and (AConditional or (ConditionalDepth > 0)) then
     begin
       Text := Copy(ASource, StartIndex, Index - StartIndex);
-      if (Pos('{$', Text) > 0) or (Pos('(*$', Text) > 0) then
-        RaiseLexicalError(ASourceName, 'the directive in this string can take effect where FPC skips the text',
+      if (Pos('''', Text) > 0) or (Pos('{', Text) > 0) or (Pos('(*', Text) > 0)
+        or (Pos('//', Text) > 0) then
+        RaiseLexicalError(ASourceName, 'FPC can read this string differently where it skips it',
           StartLine, StartColumn);
     end;
-    AddToken(ptString, False);
+    AddToken(ptString, False, False, True);
   end;
 
   procedure ScanQuotedLines(const AQuotes: Integer);
@@ -860,7 +854,7 @@ var
     Quote: AnsiChar;
     Quotes: Integer;
   begin
-    if AScan.Mode.Backticks and (ASource[Index] = '''') then
+    if AScan.Mode.MultilineStrings and (ASource[Index] = '''') then
     begin
       Quotes := OpeningQuotes(ASource, Index);
       if Quotes > 0 then
@@ -1025,7 +1019,7 @@ begin
       Continue;
     end;
     if ASelection = tsCommentMode then AScan.IncludeHasCode := True;
-    if (ASource[Index] = '''') or ((ASource[Index] = '`') and AScan.Mode.Backticks) then
+    if (ASource[Index] = '''') or ((ASource[Index] = '`') and AScan.Mode.MultilineStrings) then
     begin
       ScanString;
       if AScan.Mode.Header < phClosed then HeaderToken;
