@@ -32,6 +32,7 @@ uses
   LWPT.Lint.Model;
 
 const
+  StringKind = 'string';
   MaxIncludes = 8192;
   LintMaxIncludeDepth = 16;
   MaxSyntaxDepth = 192;
@@ -322,6 +323,15 @@ end;
 procedure TLWPTLintSource.AdaptSyntax;
 var
   I, J, K, Start: Integer;
+
+  { The parts of one string constant that touch, such as `a`#10. }
+  function Touches(const AToken: Integer): Boolean;
+  begin
+    Result := (AToken > 0) and (AToken <= High(Tokens)) and (Tokens[AToken - 1].Kind = ptString)
+      and (Tokens[AToken].Kind = ptString)
+      and (Tokens[AToken - 1].Offset + Tokens[AToken - 1].Length = Tokens[AToken].Offset);
+  end;
+
 begin
   ParserBytes := Bytes;
   { FCL 3.2.2 expects a string or identifier after external. Its lexer
@@ -338,13 +348,25 @@ begin
       ParserBytes[Start + 2] := ' ';
     end;
     { FCL does not know strings between backticks. An empty string has the
-      same place in the syntax. Line ends stay for the positions. }
+      same place in the syntax as the constant that contains one. Line
+      ends stay for the positions. }
     if (Tokens[I].Kind = ptString) and (Bytes[Start] = '`') then
     begin
-      for K := Start to Start + Tokens[I].Length - 1 do
+      J := I;
+      while Touches(J) do Dec(J);
+      Start := Tokens[J].Offset + 1;
+      J := I;
+      while Touches(J + 1) do Inc(J);
+      for K := Start to Tokens[J].Offset + Tokens[J].Length do
         if not (Bytes[K] in [#10, #13]) then ParserBytes[K] := ' ';
-      ParserBytes[Start] := '''';
-      ParserBytes[Start + 1] := '''';
+      { Two quotes do not fit before a line end, but a digit does. }
+      if Bytes[Start + 1] in [#10, #13] then ParserBytes[Start] := '0'
+      else
+      begin
+        ParserBytes[Start] := '''';
+        ParserBytes[Start + 1] := '''';
+      end;
+      Continue;
     end;
     { nostackframe only affects assembly generation, which is outside
       this syntax tree. Keep the modifier in the raw token stream. }
@@ -594,7 +616,7 @@ begin
   case AExpr.Kind of
     pekIdent: Result := 'identifier';
     pekNumber: Result := 'number';
-    pekString: Result := 'string';
+    pekString: Result := StringKind;
     pekSet: Result := 'set';
     pekNil: Result := 'nil';
     pekBoolConst: Result := 'boolean';
@@ -738,7 +760,10 @@ begin
     Item.Column := Source.Tokens[Index].Column;
     Item.Text := TLWPTLintItem(Source.Selected.Tokens[Index]).Text;
     if (AElement is TPrimitiveExpr) and (Source.Tokens[Index].Kind = ptString) then
+    begin
+      Item.Kind := StringKind;
       Item.Name := Item.Text;
+    end;
     if (Source.Tokens[Index].Text = 'operator') and SameText(Item.Name, '_perator') then
     begin
       Item.Name := Item.Text;

@@ -135,7 +135,7 @@ The formatter applies the following rules.
 Use LF and remove trailing whitespace when editing. The formatter does
 not enforce either preference on an otherwise unchanged file.
 
-**Comments, compiler directives, and string literals are never rewritten.** Every pass reads the file through the same mode-aware tokenizer as `lwpt health` and `lwpt duplication`, and rewrites whole code tokens only. Prose inside `{ … }`, `(* … *)`, or `//` that happens to begin with `function`, `procedure`, or `uses` is left alone, and a rename never touches a comment, directive, or string that mentions the old name. String literals include the multi-line backtick strings of FPC 3.3's `multilinestrings` mode switch.
+**Comments, compiler directives, and string literals are never rewritten.** Every pass reads the file through the same mode-aware tokenizer as `lwpt health` and `lwpt duplication`, and rewrites whole code tokens only. Prose inside `{ … }`, `(* … *)`, or `//` that happens to begin with `function`, `procedure`, or `uses` is left alone, and a rename never touches a comment, directive, or string that mentions the old name. String literals include the multi-line backtick strings of FPC 3.3, once the source or an include sets the `multilinestrings` mode switch.
 
 The formatter, `lwpt lint`, `lwpt health` and `lwpt duplication` follow
 includes for the comment mode they set. Comments nest in FPC's `fpc` and

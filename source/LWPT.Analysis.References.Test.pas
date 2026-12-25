@@ -53,7 +53,7 @@ begin
   Expect<string>(Refs.Uncertain).ToBe('');
   Refs := References('const S = ''line'#10'break'';', 'demo.pas', nil, False);
   Expect<Boolean>(Pos('line break', Refs.Uncertain) > 0).ToBe(True);
-  Refs := References('const S = `line { '''#10'uses No;`; {$I body.inc}', 'demo.pas', nil, False);
+  Refs := References('{$modeswitch multilinestrings+}const S = `line { '''#10'uses No;`; {$I body.inc}', 'demo.pas', nil, False);
   Expect<Integer>(Length(Refs.Items)).ToBe(1);
   Expect<string>(Refs.Uncertain).ToBe('');
 end;

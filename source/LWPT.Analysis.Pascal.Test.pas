@@ -356,19 +356,31 @@ begin
 end;
 
 procedure TPascalTokenizerTests.TestBacktickStrings;
+const
+  Switch = '{$modeswitch multilinestrings}';
 var
+  Mode: TLWPTPascalCommentMode;
   Tokens: TLWPTPascalTokenArray;
   Problem: string;
 begin
-  Tokens := TokenizePascal('X := `one '' {'#10'``two`` (*'#10'{$I no.inc}`; ''`''', 'text.pas', True);
-  Expect<Integer>(Length(Tokens)).ToBe(5);
-  Expect<Integer>(Ord(Tokens[2].Kind)).ToBe(Ord(ptString));
-  Expect<string>(Tokens[3].Text).ToBe(';');
-  Expect<Integer>(Tokens[3].Line).ToBe(3);
-  Expect<string>(Tokens[4].Text).ToBe('''`''');
+  Tokens := TokenizePascal(Switch + 'X := `one '' {'#10'``two`` (*'#10'{$I no.inc}`; ''`''', 'text.pas', True);
+  Expect<Integer>(Length(Tokens)).ToBe(6);
+  Expect<Integer>(Ord(Tokens[3].Kind)).ToBe(Ord(ptString));
+  Expect<string>(Tokens[4].Text).ToBe(';');
+  Expect<Integer>(Tokens[4].Line).ToBe(3);
+  Expect<string>(Tokens[5].Text).ToBe('''`''');
+  { FPC skips such a branch without the switch, also in 3.2. }
+  Tokens := TokenizePascal('{$IFDEF NEVER} Don`t {$ENDIF} begin', 'text.pas', True);
+  Expect<Integer>(Length(Tokens)).ToBe(6);
+  Expect<string>(Tokens[4].Text).ToBe('{$ENDIF}');
+  Mode := Default(TLWPTPascalCommentMode);
+  Expect<Boolean>(PascalCommentOption('-MMultiLineStrings', Mode)).ToBe(False);
+  Expect<Boolean>(Mode.Backticks).ToBe(True);
+  Tokens := TokenizePascal('`{ ''`', 'text.pas', True, False, nil, nil, @Mode);
+  Expect<Integer>(Length(Tokens)).ToBe(1);
   Problem := '';
   try
-    TokenizePascal('X :='#10'  `one'#10'two', 'text.pas');
+    TokenizePascal(Switch + 'X :='#10'  `one'#10'two', 'text.pas');
   except
     on E: ELWPTPascalAnalysisError do Problem := E.Message;
   end;

@@ -36,6 +36,9 @@ type
     { Flat: a second opening brace does not nest. MixedEnds: either kind of
       comment also ends at the other kind's delimiter, as in ISO mode. }
     Flat, MixedEnds, Uncertain, FPCUnknown: Boolean;
+    { A mode switch may have enabled strings between backticks. Without it
+      a backtick only occurs in code that FPC skips. }
+    Backticks: Boolean;
     Header: TLWPTPascalHeader;
   end;
 
@@ -327,6 +330,7 @@ begin
   AMode.Uncertain := AMode.Uncertain or AOther.Uncertain or (AMode.Flat <> AOther.Flat)
     or (AMode.MixedEnds <> AOther.MixedEnds);
   AMode.MixedEnds := AMode.MixedEnds or AOther.MixedEnds;
+  AMode.Backticks := AMode.Backticks or AOther.Backticks;
 end;
 
 procedure AllowAnyCommentMode(var AMode: TLWPTPascalCommentMode);
@@ -373,6 +377,11 @@ begin
   Result := True;
 end;
 
+function IsBacktickSwitch(const AArgument: string): Boolean;
+begin
+  Result := (FirstWord(AArgument) = 'multilinestrings') and (Pos('-', AArgument) = 0);
+end;
+
 function PascalCommentOption(const AOption: string; var AMode: TLWPTPascalCommentMode;
   const AWholeMode: PBoolean): Boolean;
 var
@@ -384,6 +393,7 @@ begin
   if Copy(AOption, 1, 2) = '-M' then
   begin
     if CommentModeSwitch(Value, AMode) then Exit(True);
+    if IsBacktickSwitch(Value) then AMode.Backticks := True;
     Result := CommentModeName(Value, AMode);
     if Result and Assigned(AWholeMode) then AWholeMode^ := True;
     Exit;
@@ -671,6 +681,7 @@ var
       Exit;
     end;
     Argument := LowerCase(AInfo.Operand);
+    if (AInfo.Name = 'modeswitch') and IsBacktickSwitch(Argument) then AScan.Mode.Backticks := True;
     Chosen := AScan.Mode;
     if ((AInfo.Name = 'mode') and CommentModeName(FirstWord(Argument), Chosen))
       or ((AInfo.Name = 'modeswitch') and CommentModeSwitch(Argument, Chosen)) then
@@ -941,7 +952,7 @@ begin
       Continue;
     end;
     if ASelection = tsCommentMode then AScan.IncludeHasCode := True;
-    if ASource[Index] in ['''', '`'] then
+    if (ASource[Index] = '''') or ((ASource[Index] = '`') and AScan.Mode.Backticks) then
     begin
       ScanString;
       if AScan.Mode.Header < phClosed then HeaderToken;
