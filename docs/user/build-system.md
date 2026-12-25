@@ -879,7 +879,7 @@ ignored on the other systems. Windows has no such setting: a program asks for
 the DLL named in its import library.
 
 None of these names can contain spaces, quotes or `$`. A `soname` is a file name
-without a directory, and FPC records at most 72 characters of it.
+without a directory. With FPC it has at most 72 characters.
 
 The declared kind has to match the source. LWPT stops before compiling a
 `library` source in an entry without the key, or another source in an entry
@@ -888,9 +888,9 @@ may come from an include. FPC builds libraries for every target and Delphi for W
 and Lakon refuse them. `--run` needs a program.
 
 Use `--mode release` for a library that another language loads. A development
-build checks the stack, and without
-[a Free Pascal fix](https://github.com/frostney/fpc-toolchain/pull/129) those
-checks end the loading program with runtime error 202.
+build checks the stack, and a
+[Free Pascal defect](https://github.com/frostney/fpc-toolchain/issues/129)
+makes those checks end the loading program with runtime error 202.
 
 ### Generate code before a library and an import library after it
 
