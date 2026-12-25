@@ -292,6 +292,9 @@ begin
 end.
 ```
 
+For temporary files, use the package's
+[file-system helpers](./testing.md#temporary-files-and-code-pages).
+
 Then:
 
 ```sh
