@@ -166,6 +166,7 @@ end;
 
 procedure TLWPTLintInputs.Load(const ASource: TLWPTLintSource);
 var
+  Search: PLWPTProjectSearch;
   Includes: TLWPTProjectIncludes;
   I: Integer;
 begin
@@ -176,11 +177,11 @@ begin
   Inc(FBytes, Length(ASource.Bytes));
   if FBytes > LintMaxSourceBytes then
     raise ELWPTLintError.Create('lint source byte budget exceeded');
-  Includes := TLWPTProjectIncludes.Create(FRoot,
-    FProjects[ASource.Info.ProjectIndex].IncludeDirectories);
+  Search := @FProjects[ASource.Info.ProjectIndex].Search;
+  Includes := TLWPTProjectIncludes.Create(FRoot, Search^.IncludeDirectories);
   try
     ASource.Tokens := TokenizePascal(ASource.Bytes, ASource.Info.RootRelativePath,
-      False, False, Includes.Read);
+      False, False, Includes.Read, nil, @Search^.Comments);
   finally
     Includes.Free;
   end;
@@ -290,9 +291,9 @@ begin
     Candidate := InDirectory(Copy(Origin.Info.AbsolutePath, 1,
       LastDelimiter(PathDelim, Origin.Info.AbsolutePath)));
     if Candidate = nil then
-      for Dir in Project.UnitDirs do
+      for Dir in Project.Search.IncludeDirectories do
       begin
-        Candidate := InDirectory(ResolveStoragePath(Project.Root, Dir));
+        Candidate := InDirectory(Dir);
         if Candidate <> nil then Break;
       end;
   end;

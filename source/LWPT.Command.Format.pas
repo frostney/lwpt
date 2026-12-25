@@ -288,7 +288,7 @@ var
   ProtectedRoots, ExcludedObjects, SeenObjects: TStringList;
   i, Changed, Skipped, Kept : Integer;
   Path, Root, ProtectedCfgFile, SkipReason, Identity: string;
-  IncludeDirectories: TStringArray;
+  Search: TLWPTProjectSearch;
   LastParent: string;
   LastProtected: Boolean;
   RunMode : TRunMode;
@@ -437,14 +437,14 @@ begin
       Exit(0);
     end;
 
-    IncludeDirectories := ProjectIncludeDirectories(Man, Root);
+    Search := DescribeProjectSearch(Man, Root);
     if Man.FormatGroupUses then Origins := TLWPTUnitOrigins.Create(Man, Root);
     Changed := 0;
     Skipped := 0;
     for i := 0 to FinalFiles.Count - 1 do
     begin
       if FormatFile(FinalFiles[i], RunMode, SkipReason, Man.FormatSortUses, Origins, Root,
-        @KeptParameters, IncludeDirectories) then
+        @KeptParameters, @Search) then
       begin
         Inc(Changed);
         if ACheckOnly then

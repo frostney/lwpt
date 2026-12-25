@@ -163,6 +163,14 @@ begin
       .ToBe('mode.pas(1,' + IntToStr(Length('{$mode ' + Name + '}') + 1)
         + '): unterminated comment');
   Expect<string>(LexicalError('{$modeswitch nestedcomments off}' + FlatComment)).ToBe('');
+  { FPC warns about an unknown switch and ignores it. }
+  Expect<string>(LexicalError('{$mode delphi}{$modeswitch nestedcommentsx}' + FlatComment)).ToBe('');
+  Expect<string>(LexicalError('{$mode delphi}{$modeswitch nestedcomments_old}' + FlatComment)).ToBe('');
+  { In ISO mode either delimiter ends a comment. }
+  Expect<Integer>(Length(TokenizePascal('{$mode iso}{ one *) two (* three } four'))).ToBe(3);
+  Expect<Integer>(Length(TokenizePascal('{$mode delphi}{ one *) two (* three } four'))).ToBe(2);
+  Expect<Boolean>(Pos(AmbiguousText, LexicalError('{$ifdef OTHER}{$mode iso}{$endif}{ one *) two }'))
+    > 0).ToBe(True);
 end;
 
 { FPC defines its own name in every compile. Any other symbol can come
@@ -176,6 +184,8 @@ begin
   Expect<Boolean>(Pos(AmbiguousText, LexicalError('{$ifdef OTHER}{$mode delphi}{$endif}'
     + FlatComment)) > 0).ToBe(True);
   Expect<Boolean>(Pos(AmbiguousText, LexicalError('{$undef FPC}{$ifdef FPC}{$mode delphi}{$endif}'
+    + FlatComment)) > 0).ToBe(True);
+  Expect<Boolean>(Pos(AmbiguousText, LexicalError('{$ifc defined OTHER}{$mode delphi}{$endc}'
     + FlatComment)) > 0).ToBe(True);
   Expect<string>(LexicalError('{$ifdef OTHER}{$mode objfpc}{$endif}{$mode delphi}'
     + FlatComment)).ToBe('');
@@ -196,17 +206,28 @@ end;
 
 procedure TPascalTokenizerTests.TestOptions;
 var
-  Flat: Boolean;
+  Mode: TLWPTPascalCommentMode;
+
+  procedure Check(const AOption: string; const AFlat: Boolean);
+  begin
+    Mode.Flat := not AFlat;
+    Expect<Boolean>(PascalCommentOption(AOption, Mode)).ToBe(True);
+    Expect<Boolean>(Mode.Flat).ToBe(AFlat);
+  end;
+
 begin
-  Expect<Boolean>(PascalCommentOption('-Mdelphi', Flat) and Flat).ToBe(True);
-  Expect<Boolean>(PascalCommentOption('-MObjFPC', Flat) and not Flat).ToBe(True);
-  Expect<Boolean>(PascalCommentOption('-Mnestedcomments', Flat) and not Flat).ToBe(True);
-  Expect<Boolean>(PascalCommentOption('-Mnestedcomments-', Flat) and Flat).ToBe(True);
-  Expect<Boolean>(PascalCommentOption('-Shd', Flat) and Flat).ToBe(True);
-  Expect<Boolean>(PascalCommentOption('-S2', Flat) and not Flat).ToBe(True);
-  Expect<Boolean>(PascalCommentOption('-Sew2d', Flat)).ToBe(False);
-  Expect<Boolean>(PascalCommentOption('-SIcorba', Flat)).ToBe(False);
-  Expect<Boolean>(PascalCommentOption('-Madvancedrecords', Flat)).ToBe(False);
+  Mode := Default(TLWPTPascalCommentMode);
+  Check('-Mdelphi', True);
+  Check('-MObjFPC', False);
+  Check('-Mnestedcomments', False);
+  Check('-Mnestedcomments-', True);
+  Check('-Shd', True);
+  Check('-S2', False);
+  Check('-Miso', True);
+  Expect<Boolean>(Mode.MixedEnds).ToBe(True);
+  Expect<Boolean>(PascalCommentOption('-Sew2d', Mode)).ToBe(False);
+  Expect<Boolean>(PascalCommentOption('-SIcorba', Mode)).ToBe(False);
+  Expect<Boolean>(PascalCommentOption('-Madvancedrecords', Mode)).ToBe(False);
 end;
 
 procedure TPascalTokenizerTests.TestLexicalErrorsCarrySourceLocations;

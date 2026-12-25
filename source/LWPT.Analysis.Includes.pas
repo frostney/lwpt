@@ -22,6 +22,14 @@ type
     Conditional: Boolean;
   end;
 
+  { How the project's compiles read a source: the directories they search
+    for an include, as absolute paths, and the comment mode they start in. }
+  TLWPTProjectSearch = record
+    IncludeDirectories: TStringArray;
+    Comments: TLWPTPascalCommentMode;
+  end;
+  PLWPTProjectSearch = ^TLWPTProjectSearch;
+
   { One reader per source: the size limit covers the whole include chain. }
   TLWPTProjectIncludes = class
   private
@@ -37,18 +45,19 @@ type
       const AConditional: Boolean; out APath, AContents: string): TLWPTPascalIncludeResult;
   end;
 
-{ The include directories of the generated configuration, the manifest and
-  its compiler flags, as absolute paths. }
-function ProjectIncludeDirectories(const AManifest: TManifest;
-  const ARoot: string): TStringArray;
+{ What the generated configuration, the manifest and its compiler flags say.
+  Compiles that disagree about the mode leave it uncertain. }
+function DescribeProjectSearch(const AManifest: TManifest;
+  const ARoot: string): TLWPTProjectSearch;
 { Analyse one project file, following its includes for the comment mode. }
 function AnalyzeProjectSource(const AText, ASource, ARoot: string;
-  const ADirectories: TStringArray): TLWPTPascalDocument;
+  const ASearch: TLWPTProjectSearch): TLWPTPascalDocument;
 
 implementation
 
 uses
   Classes,
+  StrUtils,
   SysUtils,
 
   LWPT.BuildSession,
@@ -62,12 +71,13 @@ type
 const
   MaxIncludeBytes = 16 * 1024 * 1024;
 
-function ProjectIncludeDirectories(const AManifest: TManifest;
-  const ARoot: string): TStringArray;
+function DescribeProjectSearch(const AManifest: TManifest;
+  const ARoot: string): TLWPTProjectSearch;
 var
   Entry: TLWPTBuildEntry;
   Lines: TStringList;
   Configuration, Item: string;
+  First: Boolean;
 
   procedure Add(const ADirectory: string);
   var
@@ -75,18 +85,19 @@ var
   begin
     if ADirectory = '' then Exit;
     Full := ResolveStoragePath(ARoot, ADirectory);
-    for Known in Result do
+    for Known in Result.IncludeDirectories do
       if SameFileName(Known, Full) then Exit;
-    SetLength(Result, Length(Result) + 1);
-    Result[High(Result)] := Full;
+    SetLength(Result.IncludeDirectories, Length(Result.IncludeDirectories) + 1);
+    Result.IncludeDirectories[High(Result.IncludeDirectories)] := Full;
   end;
 
-  procedure AddOption(const AOption: string);
+  procedure AddOption(const AOption: string; var AComments: TLWPTPascalCommentMode);
   var
     Operand, Path: string;
     Paths: TStringArray;
     Unbounded: Boolean;
   begin
+    if PascalCommentOption(AOption, AComments) then Exit;
     if Copy(AOption, 1, 3) = '-Fi' then Operand := Copy(AOption, 4, MaxInt)
     else if Copy(AOption, 1, 2) = '-I' then Operand := Copy(AOption, 3, MaxInt)
     else Exit;
@@ -96,30 +107,53 @@ var
     for Path in Paths do Add(Path);
   end;
 
+  { The options of one compile, in the order of its command line. }
+  procedure AddCompile(const AProfile: string; const AFlags: TStringArray);
+  var
+    Comments: TLWPTPascalCommentMode;
+    Profile: TLWPTCompilerProfile;
+    Option: string;
+  begin
+    Comments := Default(TLWPTPascalCommentMode);
+    for Profile in AManifest.CompilerProfiles do
+      if SameText(Profile.Name, IfThen(AProfile = '', AManifest.CompilerDefault, AProfile)) then
+        for Option in Profile.Runnable.Args do AddOption(Option, Comments);
+    for Option in Lines do AddOption(Trim(Option), Comments);
+    for Option in AFlags do AddOption(Option, Comments);
+    if First then Result.Comments := Comments
+    else if (Comments.Flat <> Result.Comments.Flat)
+      or (Comments.MixedEnds <> Result.Comments.MixedEnds) then
+    begin
+      Result.Comments.Flat := False;
+      Result.Comments.MixedEnds := Comments.MixedEnds or Result.Comments.MixedEnds;
+      Result.Comments.Uncertain := True;
+    end;
+    First := False;
+  end;
+
 begin
-  Result := nil;
+  Result := Default(TLWPTProjectSearch);
+  First := True;
   for Item in AManifest.Units do Add(Item);
   Lines := TStringList.Create;
   try
     if CaptureInputFile(ARoot, ResolveCfgFile(AManifest), Configuration) <> 'missing' then
       Lines.Text := Configuration;
-    for Item in Lines do AddOption(Trim(Item));
+    for Entry in AManifest.BuildEntries do AddCompile(Entry.CompilerProfile, Entry.Flags);
+    AddCompile('', AManifest.TestFlags);
   finally
     Lines.Free;
   end;
-  for Entry in AManifest.BuildEntries do
-    for Item in Entry.Flags do AddOption(Item);
-  for Item in AManifest.TestFlags do AddOption(Item);
 end;
 
 function AnalyzeProjectSource(const AText, ASource, ARoot: string;
-  const ADirectories: TStringArray): TLWPTPascalDocument;
+  const ASearch: TLWPTProjectSearch): TLWPTPascalDocument;
 var
   Includes: TLWPTProjectIncludes;
 begin
-  Includes := TLWPTProjectIncludes.Create(ARoot, ADirectories);
+  Includes := TLWPTProjectIncludes.Create(ARoot, ASearch.IncludeDirectories);
   try
-    Result := AnalyzePascal(AText, ASource, Includes.Read);
+    Result := AnalyzePascal(AText, ASource, Includes.Read, @ASearch.Comments);
   finally
     Includes.Free;
   end;
@@ -175,7 +209,7 @@ end;
 function TLWPTProjectIncludes.Read(const AFrom, AName: string; const ADepth: Integer;
   const AConditional: Boolean; out APath, AContents: string): TLWPTPascalIncludeResult;
 var
-  Name, Full, Ext: string;
+  Name, Full: string;
   I: Integer;
   Conditional, Adjacent: Boolean;
 begin
@@ -185,13 +219,11 @@ begin
   if Name = '' then Exit;
   { FPC tries one spelling along its whole search path before the next
     extension, beginning beside the file that has the directive. }
-  for Ext in IncludeExtensions do
+  for Name in IncludeNames(Name) do
   begin
-    if (Ext <> '') and (ExtractFileExt(Name) <> '') then Break;
-    Full := FoundIn(ExtractFileDir(IncludeTrailingPathDelimiter(FRoot) + NativePath(AFrom)),
-      Name + Ext);
+    Full := FoundIn(ExtractFileDir(IncludeTrailingPathDelimiter(FRoot) + NativePath(AFrom)), Name);
     Adjacent := Full <> '';
-    if Adjacent then Result := irRead else Result := Search(Name + Ext, Full);
+    if Adjacent then Result := irRead else Result := Search(Name, Full);
     if Result <> irMissing then Break;
   end;
   if Result <> irRead then Exit;
