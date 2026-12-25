@@ -504,13 +504,24 @@ Use the same CLI locally and in CI. If directories contain duplicate
 units, [check the search order](./build-system.md#trace-units-and-includes).
 Put the intended directory first in `units`.
 
-Run `lwpt install --frozen` in CI. If it reports a missing or stale
-response file, review the manifest and lock. Restore any missing archives
-and proofs from version control, then run `lwpt install --offline` with
-the local sources available. Review the generated file, repeat the check
-and commit it. Include any referenced
-[platform-specific units](./build-system.md#platform-specific-units).
-Project install hooks run even in frozen mode.
+**Upgrading from 0.12.1 or earlier.** If the generated response file lists more than
+one search directory, expect a one-time refresh. LWPT now writes these
+paths in reverse order so FPC searches the first declared directory first.
+A frozen install rejects the old order.
+
+For an upgrade or a missing or stale response file, follow these steps.
+
+1. Check the manifest and the v4 lockfile. If the lock is missing or
+   incompatible, restore a complete matching v4 lock from a trusted
+   checkout. `lwpt repair` does not convert older formats.
+2. Restore any missing archives, proofs and local sources. With all inputs
+   available, run `lwpt install --offline`.
+3. Review the changes. Commit `lwpt.cfg` (or the configured response file)
+   and any [platform-specific forwarding directory](./build-system.md#platform-specific-units)
+   it references under `.lwpt/variants/`.
+4. Run `lwpt install --frozen` in a fresh checkout and in CI. Check what
+   your [install hooks](../contributor/tooling.md#install-lock--crash-recovery)
+   write even in frozen mode.
 
 With the default filename, a program with no build-specific flags or
 hooks can use `fpc @lwpt.cfg main.pas` directly. For

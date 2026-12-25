@@ -60,6 +60,7 @@ type
     procedure TestFingerprintsCoverCompilerCommandInputs;
     procedure TestCacheFingerprintSeparatesOperationIdentity;
     procedure TestFingerprintsCoverArgumentSearchInputs;
+    procedure TestDefaultConfigurationFingerprint;
     procedure TestOptionFileLookupCoversEveryCandidate;
     procedure TestOptionFileContextAndCaseFollowFPC;
     {$IFDEF OBJECTSTORE_TESTING}
@@ -130,7 +131,8 @@ const
   HOLD_WAIT_MILLISECONDS = 60000;
   { Runs one input scan in a child process (see RunScanHelper):
     "snapshot <root> <path>..." takes a snapshot and rechecks it,
-    "capture <root> <path>" reads one file through CaptureInputFile, and
+    "capture <root> <path>" reads one file through CaptureInputFile,
+    "defaults <driver> <argument>..." reports the compiler-relative config, and
     "fingerprint <root> <argument>..." takes the cache and publication
     fingerprints of source/app.pas with those compiler arguments twice. }
   SCAN_HELPER_ARGUMENT = '--input-scan-helper';
@@ -150,6 +152,16 @@ begin
     begin
       Outcome := CaptureInputFile(ParamStr(3), ParamStr(4), Content);
       WriteLn('state=', Outcome);
+    end
+    else if ParamStr(2) = 'defaults' then
+    begin
+      Request := Default(TLWPTBuildPublicationRequest);
+      Request.BuildRequest.Compiler.ID := FPC_COMPILER_ID;
+      Request.BuildRequest.Target.Architecture := 'x86_64';
+      SetLength(Paths, ParamCount - 3);
+      for i := 4 to ParamCount do Paths[i - 4] := ParamStr(i);
+      Paths := DefaultFPCConfigurations(Request.BuildRequest, ParamStr(3), Paths);
+      WriteLn('relative=', Paths[1]);
     end
     else if ParamStr(2) = 'fingerprint' then
     begin
@@ -204,7 +216,7 @@ end;
   reaped at the deadline: ATimedOut then reports the block and the test
   fails instead of hanging. }
 function RunScanHelper(const AArguments: array of string;
-  out ATimedOut: Boolean): string;
+  out ATimedOut: Boolean; const AExecutionPath: string = ''): string;
 const
   HELPER_DEADLINE_MILLISECONDS = 30000;
   { SIGKILL cannot be caught, so a killed helper is reaped at once. }
@@ -220,6 +232,10 @@ begin
     Helper.Executable := ParamStr(0);
     Helper.Parameters.Add(SCAN_HELPER_ARGUMENT);
     for i := 0 to High(AArguments) do Helper.Parameters.Add(AArguments[i]);
+    { No inherited HOME, PPC_CONFIG_PATH, PPC_EXEC_PATH or system compiler. }
+    if AArguments[0] = 'defaults' then
+      Helper.Environment.Add('PATH=' + ExtractFileDir(AArguments[1]));
+    if AExecutionPath <> '' then Helper.Environment.Add('PPC_EXEC_PATH=' + AExecutionPath);
     Helper.Options := [poUsePipes, poStderrToOutPut];
     Helper.Execute;
     ATimedOut := not Helper.WaitOnExit(HELPER_DEADLINE_MILLISECONDS);
@@ -654,6 +670,24 @@ begin
   finally
     FpChmod(FScratch + '/incidental', &600);
   end;
+  WriteText(FScratch + '/generated/data', 'private');
+  Expect<Integer>(FpChmod(FScratch + '/generated/data', 0)).ToBe(0);
+  try
+    Descriptor := FileOpen(FScratch + '/generated/data', fmOpenRead);
+    if Descriptor <> THandle(-1) then FileClose(Descriptor)
+    else
+    begin
+      Request := BasicRequest;
+      SetLength(Request.PrerequisiteOutputs, 1);
+      Request.PrerequisiteOutputs[0] := 'generated';
+      Captured := CaptureBuildFingerprints(FScratch, MANIFEST_FILE,
+        CFG_FILE, LOCKFILE, MODULES_DIR, Request);
+      Expect<string>(Captured.Cache).ToBe('');
+      Expect<Boolean>(Captured.Publication <> '').ToBe(True);
+    end;
+  finally
+    FpChmod(FScratch + '/generated/data', &600);
+  end;
 end;
 
 procedure TLWPTBuildSessionTests.TestInputSnapshotNeverOpensSpecialFiles;
@@ -836,6 +870,88 @@ begin
     CFG_FILE, LOCKFILE, MODULES_DIR, Request);
   WriteText(FScratch + '/two/Two.pas', 'unit Two; { edited }');
   ExpectChanged(Baseline, True, 'a #CFGDIR file''s unit edit', Request);
+end;
+
+procedure TLWPTBuildSessionTests.TestDefaultConfigurationFingerprint;
+var
+  Request: TLWPTBuildPublicationRequest;
+  First, Changed: TLWPTBuildFingerprints;
+  UnitDirs, IncludeDirs: TStringArray;
+
+  function Capture: TLWPTBuildFingerprints;
+  begin
+    Result := CaptureBuildFingerprints(FScratch, MANIFEST_FILE, CFG_FILE,
+      LOCKFILE, MODULES_DIR, Request);
+    Expect<string>(Result.CacheBypass).ToBe('');
+  end;
+
+  {$IFDEF UNIX}
+  procedure CheckDriver(const AArguments: array of string; const AExpected: string;
+    const AExecutionPath: string = '');
+  var
+    TimedOut: Boolean;
+    Output: string;
+  begin
+    Output := RunScanHelper(AArguments, TimedOut, AExecutionPath);
+    if TimedOut then Fail('compiler directory lookup timed out');
+    Expect<string>(Output).ToBe('relative=' + AExpected);
+  end;
+  {$ENDIF}
+
+begin
+  ResetScratch;
+  WriteText(FScratch + '/' + MANIFEST_FILE, '[package]'#10'name = "app"');
+  WriteText(FScratch + '/source/app.pas', 'begin end.');
+  Request := BasicRequest;
+  Request.BuildRequest.Compiler.ID := FPC_COMPILER_ID;
+  Expect<Boolean>(DefaultSourcePaths(TStringArray.Create('-Fu../lib/*/../fallback'),
+    UnitDirs, IncludeDirs)).ToBe(False);
+  Expect<Boolean>(DefaultSourcePaths(TStringArray.Create('-Fi../lib/?/..'),
+    UnitDirs, IncludeDirs)).ToBe(False);
+  WriteText(FScratch + '/fpc.cfg', '#CFGDIR extra'#10'#INCLUDE selected.cfg'#10);
+  WriteText(FScratch + '/extra/selected.cfg', '-dFIRST');
+  First := Capture;
+  WriteText(FScratch + '/extra/selected.cfg', '-uFIRST');
+  Changed := Capture;
+  Expect<Boolean>(First.Cache <> Changed.Cache).ToBe(True);
+  Expect<Boolean>(First.Publication <> Changed.Publication).ToBe(True);
+  { A command-line -n suppresses the default file and its includes. }
+  Request.CompilerArguments := TStringArray.Create('-n');
+  First := Capture;
+  WriteText(FScratch + '/extra/selected.cfg', '-dFIRST');
+  WriteText(FScratch + '/fpc.cfg', '-dSECOND');
+  Changed := Capture;
+  Expect<string>(Changed.Cache).ToBe(First.Cache);
+  Expect<string>(Changed.Publication).ToBe(First.Publication);
+  {$IFDEF UNIX}
+  WriteText(FScratch + '/bin/fpc', '');
+  CheckDriver(['defaults', FScratch + '/bin/fpc'], '');
+  {$IFNDEF DARWIN}
+  { A wrapper can report the target CPU without an explicit -P. }
+  WriteText(FScratch + '/bin/ppcrossx64', '');
+  CheckDriver(['defaults', FScratch + '/bin/fpc'], FScratch + '/etc/fpc.cfg');
+  if not SysUtils.DeleteFile(FScratch + '/bin/ppcrossx64') then RaiseLastOSError;
+  {$ENDIF}
+  WriteText(FScratch + '/bin/ppcx64', '');
+  CheckDriver(['defaults', FScratch + '/bin/fpc'], FScratch + '/etc/fpc.cfg');
+  CheckDriver(['defaults', FScratch + '/bin/fpc'], FScratch + '/forced/etc/fpc.cfg',
+    FScratch + '/forced/bin');
+  WriteText(FScratch + '/other/bin/ppca64-4', '');
+  CheckDriver(['defaults', FScratch + '/bin/fpc', '-Paarch64', '-V4',
+    '-Xp' + FScratch + '/other/bin'], FScratch + '/other/etc/fpc.cfg');
+  {$IFNDEF DARWIN}
+  { Two different configuration locations cannot be disambiguated from
+    the target CPU alone. }
+  WriteText(FScratch + '/bin/ppcrossa64-4', '');
+  CheckDriver(['defaults', FScratch + '/bin/fpc', '-Paarch64', '-V4',
+    '-Xp' + FScratch + '/other/bin/'], '');
+  {$ENDIF}
+  {$IFDEF LINUX}
+  if FpSymlink(PChar(FScratch + '/other/bin/ppca64-4'), PChar(FScratch + '/bin/ppca64')) <> 0 then
+    RaiseLastOSError;
+  CheckDriver(['defaults', FScratch + '/bin/fpc', '-Paarch64'], FScratch + '/other/etc/fpc.cfg');
+  {$ENDIF}
+  {$ENDIF}
 end;
 
 procedure TLWPTBuildSessionTests.TestOptionFileLookupCoversEveryCandidate;
@@ -1165,9 +1281,25 @@ begin
       on E: ELWPTError do Refusal := E.Message;
     end;
     Expect<Boolean>(Pos('unit selection changed', Refusal) > 0).ToBe(True);
+    { The selected variant moves the compile out of the working directory.
+      FPC can no longer see the same project-local default configuration. }
+    Request.BuildRequest.Compiler.ID := FPC_COMPILER_ID;
+    WriteText(FScratch + '/fpc.cfg', '-dLOCAL'#10);
+    View := ResolveUnitView(Request.BuildRequest, True, Request.CompilerArguments,
+      CaptureCompilerOptions(FScratch, Request.CompilerArguments, Request.BuildRequest));
+    Expect<Boolean>(View.RelocateRoot).ToBe(True);
+    Request.UnitViewKey := View.Key;
+    Expect<string>(CaptureBuildFingerprints(FScratch, MANIFEST_FILE, CFG_FILE, LOCKFILE,
+      MODULES_DIR, Request).CacheBypass).ToBe('relocated compiler configuration');
   finally
     SetCurrentDir(Original);
   end;
+end;
+
+procedure ChangeDefaultInclude(const APath: string);
+begin
+  if ExtractFileName(APath) = 'selected.cfg' then
+    RewriteOptionFileOnce(HookProjectRoot + '/selected.cfg');
 end;
 
 procedure TLWPTBuildSessionTests.TestOptionFileChangedAfterReadIsRefused;
@@ -1211,6 +1343,27 @@ begin
     Expect<Boolean>(Pos('changed while it was fingerprinted', Refusal) > 0)
       .ToBe(True);
   end;
+
+  { A default file includes another configuration. Change the latter
+    after it was parsed, before a result can be published. }
+  WriteText(FScratch + '/fpc.cfg', '#INCLUDE selected.cfg'#10);
+  WriteText(FScratch + '/selected.cfg', '-dFIRST'#10);
+  Request.BuildRequest.Compiler.ID := FPC_COMPILER_ID;
+  HookProjectRoot := FScratch;
+  RewrittenOptionFile := '';
+  Refusal := '';
+  OptionFileReadTestHook := ChangeDefaultInclude;
+  try
+    try
+      CaptureBuildPublicationFingerprint(FScratch, MANIFEST_FILE,
+        CFG_FILE, LOCKFILE, MODULES_DIR, Request);
+    except
+      on E: ELWPTError do Refusal := E.Message;
+    end;
+  finally
+    OptionFileReadTestHook := nil;
+  end;
+  Expect<Boolean>(Pos('changed while it was fingerprinted', Refusal) > 0).ToBe(True);
 
   { The run snapshot holds a read to the state it recorded the same way. }
   WriteText(FScratch + '/opts.cfg', '-Fiincs');
@@ -2597,6 +2750,8 @@ begin
     TestFingerprintsCoverCompilerCommandInputs);
   Test('fingerprints cover search inputs that compiler arguments name',
     TestFingerprintsCoverArgumentSearchInputs);
+  Test('default configuration affects reuse and publication unless disabled',
+    TestDefaultConfigurationFingerprint);
   Test('option-file lookup reads every candidate and names unbounded ones',
     TestOptionFileLookupCoversEveryCandidate);
   Test('option files follow FPC''s #CFGDIR context and name cases',

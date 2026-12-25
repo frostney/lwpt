@@ -642,7 +642,7 @@ var
     profile's own arguments. }
   procedure CollectOptions(const AConfiguration: string);
   var
-    IncludeSearchPaths, ProfileArguments, UnitSearchPaths: TStringArray;
+    IncludeSearchPaths, UnitSearchPaths: TStringArray;
     Lines: TStringList;
     i: Integer;
   begin
@@ -670,8 +670,7 @@ var
       AddOption('-Fi' + IncludeSearchPaths[i]);
     for i := 0 to High(FCompilerArguments) do
       AddOption(FCompilerArguments[i]);
-    ProfileArguments := FCompilerDriver.InvocationArguments(nil);
-    for i := 0 to High(ProfileArguments) do AddOption(ProfileArguments[i]);
+    Options := FCompilerDriver.InvocationArguments(Options);
   end;
 
   { The run's copy of the configuration bytes the snapshot recorded. }
@@ -699,10 +698,22 @@ const
   CONFIGURATION_CAPTURE_ATTEMPTS = 3;
 var
   ConfigurationContent, ConfigurationState, Recorded, SourceDirectory: string;
-  CommandInputs, Directories, OptionFiles, OptionFileStates: TStringArray;
+  CommandInputs: TStringArray;
+  Request: TLWPTBuildRequest;
+  Files: TLWPTOptionFiles;
   Attempt, i: Integer;
   Coherent: Boolean;
 begin
+  { All tests share the host target already probed before pretest. Track
+    FPC's configuration even if no job will use the build cache. }
+  Request := DefaultBuildRequest;
+  if FCompilerDriver is TLWPTFPCCompilerDriver then
+  begin
+    Request.Compiler.ID := FCompilerDriver.CompilerID;
+    Request.Target := FCompilerDriver.DefaultTarget;
+    Request.Compiler.VersionIdentity :=
+      FCompilerDriver.ProbeCapabilities(Request.Target).VersionIdentity;
+  end;
   { One read of the configuration file gives the bytes its search options
     come from and the state they hash to; the capture holds only when the
     snapshot recorded that same state, so the watched directories and the
@@ -715,11 +726,8 @@ begin
     ConfigurationState := CaptureInputFile(FProjectRoot,
       FCacheContext.ConfigurationPath, ConfigurationContent);
     CollectOptions(ConfigurationContent);
-    SetLength(Directories, 0);
-    SetLength(OptionFiles, 0);
-    SetLength(OptionFileStates, 0);
-    AppendCompilerArgumentInputs(FProjectRoot, Options, Directories,
-      OptionFiles, OptionFileStates);
+    Files := CaptureCompilerOptions(FProjectRoot, Options, Request,
+      DefaultFPCConfigurations(Request, FCompilerDriver.ExecutableName, Options));
     SetLength(Paths, 0);
     AddPath(FCacheContext.ManifestPath);
     AddPath(FCacheContext.ConfigurationPath);
@@ -731,7 +739,7 @@ begin
     for i := 0 to High(CommandInputs) do AddPath(CommandInputs[i]);
     for i := 0 to High(FCacheContext.WorkspacePaths) do
       AddPath(FCacheContext.WorkspacePaths[i]);
-    for i := 0 to High(Directories) do AddPath(Directories[i]);
+    for i := 0 to High(Files.Directories) do AddPath(Files.Directories[i]);
     for i := 0 to High(FJobs) do
     begin
       AddPath(FJobs[i].Source);
@@ -749,9 +757,9 @@ begin
     { A missing file is recorded as missing, or as excluded or a directory,
       none of which a compile reads as its configuration. }
     Coherent := InputStateMatchesCapture(Recorded, ConfigurationState);
-    for i := 0 to High(OptionFiles) do
+    for i := 0 to High(Files.Names) do
       if not InputStateMatchesCapture(InputSnapshotState(FProjectRoot,
-           FRunInputs, OptionFiles[i]), OptionFileStates[i]) then
+           FRunInputs, Files.Names[i]), Files.States[i]) then
         Coherent := False;
     if Coherent then
     begin
