@@ -877,6 +877,9 @@ end;
 
 {$IFDEF UNIX}
 procedure TLWPTPrivateUnits.TestLinkedLibrary;
+const
+  { FPC removes the version for ELF targets only. }
+  VersionedLibrary = {$IFDEF DARWIN}'{$LINKLIB stored}'{$ELSE}'{$LINKLIB stored.so.1}'{$ENDIF};
 var
   Flags, Log, Unreadable: string;
 
@@ -909,7 +912,7 @@ begin
     'output = "build/demo", flags = ["-Fllibs"]', []);
   WriteTextFile(FRoot + '/' + FTool + '.toml', Flags);
   WriteTextFile(FRoot + '/src/Side.pas', 'unit Side; {$mode delphi} interface'#10
-    + '{$LINKLIB c}{$ifdef NEVER_DEFINED}{$LINKLIB absent}{$endif}{$LINKLIB stored.so.1}'#10
+    + '{$LINKLIB c}{$ifdef NEVER_DEFINED}{$LINKLIB absent}{$endif}' + VersionedLibrary + #10
     + 'function Echo: LongInt; external name ''fixture_stored'';'#10
     + 'implementation end.'#10);
   StoreLibrary(FRoot + '/libs', 10);
@@ -956,11 +959,13 @@ begin
     '"-Fllibs", "-k-Lhidden"', []));
   Log := Invoke(['build', '--verbose']);
   Expect<Boolean>(Pos('unverified linker option -k-Lhidden', Log) > 0).ToBe(True);
+  {$IFNDEF DARWIN}
   { A sysroot moves every directory of the system. }
   WriteTextFile(FRoot + '/' + FTool + '.toml', StringReplace(Flags, '"-Fllibs"',
     '"-Fllibs", "-XR/"', []));
   Log := Invoke(['build', '--verbose']);
   Expect<Boolean>(Pos('unverified linker option -XR/', Log) > 0).ToBe(True);
+  {$ENDIF}
 end;
 {$ENDIF}
 
