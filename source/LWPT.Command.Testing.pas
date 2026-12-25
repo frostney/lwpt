@@ -86,6 +86,7 @@ uses
   LWPT.ProgressReporter,
   LWPT.TestArtifactSet,
   LWPT.TestInventory,
+  LWPT.TestTemporary,
   LWPT.Timing,
   LWPT.UnitCache,
   LWPT.WatchState,
@@ -193,6 +194,9 @@ type
       snapshot recorded it, or '' when the project has none. Jobs read this
       copy, never the live file. }
     FRunConfigurationPath: string;
+    FTimeoutSeconds: Integer;
+    FFailOnLeftovers: Boolean;
+    FTemporaryParent: string;
     procedure CaptureRunInputs;
     function ChangedRunInput: string;
     function VoidRun(const AIndex: Integer; const AChanged: string): Boolean;
@@ -253,6 +257,10 @@ type
     { The project-relative input that voided the run, or ''. }
     property VoidedInput: string read FVoidedInput;
     function EffectiveWorkerCount: Integer;
+    { Set before Run. Zero sets no limit. }
+    property TimeoutSeconds: Integer write FTimeoutSeconds;
+    property FailOnLeftovers: Boolean write FFailOnLeftovers;
+    property TemporaryParent: string write FTemporaryParent;
   end;
 
 { Standard set of directories the discovery walks must NOT descend into. }
@@ -1257,8 +1265,9 @@ procedure TTestScheduler.RunOne(const AIndex: Integer;
 var
   CompilerProcess, TestProcess: TProcess;
   ArtifactSetPath, Binary, CacheDiagnostic, CacheFingerprint, CacheReason,
-    InventoryMode, Output, RelativeSource, StandardOutput,
-    StandardError, StartFailureLog, StartFailureReason: string;
+    CleanupFailure, InventoryMode, Leftovers, Output, RelativeSource,
+    StandardOutput, StandardError, StartFailureLog, StartFailureReason,
+    TemporaryDirectory, TimeoutReason, Variable: string;
   BuildRequest, NeutralRequest: TLWPTBuildRequest;
   CompilerInput: TLWPTCompilerInput;
   UnitInputs: TLWPTUnitInputs;
@@ -1740,11 +1749,26 @@ begin
     CompleteJob(AIndex, tjsCancelled);
     Exit;
   end;
+  try
+    TemporaryDirectory := CreateTestTemporaryDirectory(FTemporaryParent);
+  except
+    on E: ELWPTError do
+    begin
+      FailJob(AIndex, tjsRunFailed, 1, E.Message);
+      Exit;
+    end;
+  end;
+  CleanupFailure := '';
+  Leftovers := '';
+  TimeoutReason := '';
   TestProcess := TProcess.Create(nil);
   try
     TestProcess.Executable := Binary;
     CopyCurrentEnvironment(TestProcess.Environment);
     AppendWorkerLeaseEnvironment(TestProcess.Environment, ALease);
+    for Variable in TEMPORARY_DIRECTORY_VARIABLES do
+      SetChildEnvironmentEntry(TestProcess.Environment, Variable,
+        TemporaryDirectory);
     if FInventory or (FExpectedInventory <> nil) then
     begin
       if FInventory then InventoryMode := TEST_INVENTORY_MODE_ONLY
@@ -1757,8 +1781,9 @@ begin
     StartFailureReason := '';
     StartFailureLog := '';
     try
-      Code := RunProcess(AIndex, tpExecution, TestProcess, '', False, 0,
-        'test executable', Output, StandardError);
+      Code := RunProcess(AIndex, tpExecution, TestProcess, '', False,
+        QWord(FTimeoutSeconds) * 1000, 'test executable', Output,
+        StandardError);
       FJobs[AIndex].ProcessResult := Code;
       FJobs[AIndex].HasProcessResult := True;
     except
@@ -1768,6 +1793,13 @@ begin
         StartFailureLog := StartFailureReason + ' (' + Binary + ')'
           + LineEnding;
       end;
+      { The runner has ended the program's process tree. When it could not,
+        it raises another error, which is a worker error here. }
+      on E: ELWPTProcessRunnerTimeout do
+      begin
+        TimeoutReason := Format('timed out after %d s', [FTimeoutSeconds]);
+        Output := Output + LineEnding + E.Message + LineEnding;
+      end;
       on E: Exception do
       begin
         try
@@ -1775,6 +1807,14 @@ begin
         except
           { Preserve the process failure already unwinding this worker. Session
             teardown remains the bounded fallback for a failed cancellation. }
+        end;
+        CleanupFailure := RemoveTestTemporaryDirectory(TemporaryDirectory);
+        if CleanupFailure <> '' then
+        begin
+          CleanupFailure := E.Message + '; temporary directory "'
+            + TemporaryDirectory + '" is left: ' + CleanupFailure;
+          TemporaryDirectory := '';
+          raise ELWPTProcessRunnerError.Create(CleanupFailure);
         end;
         raise;
       end;
@@ -1784,8 +1824,19 @@ begin
       another worker. On a normal process return, cancellation failure remains
       a worker error so a live session cannot strand its remaining queue. }
     ALease.CancelPendingDelegation;
+    if FFailOnLeftovers and not FInventory then
+      Leftovers := TestLeftovers(TemporaryDirectory);
   finally
     TestProcess.Free;
+    if TemporaryDirectory <> '' then
+      CleanupFailure := RemoveTestTemporaryDirectory(TemporaryDirectory);
+  end;
+  if CleanupFailure <> '' then
+  begin
+    CleanupFailure := 'could not remove temporary directory "'
+      + TemporaryDirectory + '": ' + CleanupFailure + LineEnding;
+    Output := Output + LineEnding + CleanupFailure;
+    StartFailureLog := StartFailureLog + CleanupFailure;
   end;
   if StartFailureReason <> '' then
   begin
@@ -1795,6 +1846,12 @@ begin
     Exit;
   end;
   SetJobOutput(AIndex, False, Output);
+  if TimeoutReason <> '' then
+  begin
+    if IsCancelled then CompleteJob(AIndex, tjsCancelled)
+    else FailJob(AIndex, tjsTimedOut, 1, TimeoutReason);
+    Exit;
+  end;
   if Code = 0 then
   begin
     if ParseInventoryOutput(Output, InventorySuites, InventoryCases) then
@@ -1808,6 +1865,9 @@ begin
   end;
   if IsCancelled then
     CompleteJob(AIndex, tjsCancelled)
+  else if (Code = 0) and (Leftovers <> '') then
+    FailJob(AIndex, tjsRunFailed, 1,
+      'left in its temporary directory: ' + Leftovers)
   else if Code = 0 then
     CompleteJob(AIndex, tjsPassed)
   else
@@ -1830,7 +1890,7 @@ end;
 function IsTerminalTestStatus(const AStatus: TLWPTTestJobStatus): Boolean; inline;
 begin
   Result := AStatus in [tjsPassed, tjsCompileFailed, tjsRunFailed,
-    tjsCancelled, tjsWorkerError, tjsVoided];
+    tjsCancelled, tjsWorkerError, tjsVoided, tjsTimedOut];
 end;
 
 function TTestScheduler.AllJobsTerminal: Boolean;
@@ -1942,10 +2002,10 @@ begin
         JobState := ojsFailed;
         Detail := 'compile exit ' + IntToStr(AEvent.ExitCode);
       end;
-    tjsRunFailed:
+    tjsRunFailed, tjsTimedOut:
       begin
         JobState := ojsFailed;
-        if (not AEvent.HasProcessResult) and (AEvent.ErrorMessage <> '') then
+        if AEvent.ErrorMessage <> '' then
           Detail := AEvent.ErrorMessage
         else
           Detail := 'exit ' + IntToStr(AEvent.ExitCode);
@@ -2094,9 +2154,9 @@ begin
           WriteLn('COMPILE FAILED');
           Inc(ACompileFailed);
         end;
-      tjsRunFailed:
+      tjsRunFailed, tjsTimedOut:
         begin
-          if (not FJobs[i].HasProcessResult) and (FJobs[i].ErrorMessage <> '') then
+          if FJobs[i].ErrorMessage <> '' then
             WriteLn('FAIL (', FJobs[i].ErrorMessage, ')')
           else
             WriteLn('FAIL (exit ', FJobs[i].ExitCode, ')');
@@ -2171,7 +2231,7 @@ begin
           Result := Result + ': ' + AJob.ErrorMessage;
         Output := AJob.CompileOutput;
       end;
-    tjsRunFailed:
+    tjsRunFailed, tjsTimedOut:
       if AJob.ErrorMessage <> '' then Result := AJob.ErrorMessage
       else
         Result := 'test executable exited with code '
@@ -2531,7 +2591,8 @@ var
   DiscoveredTests, Tests: TStringList;
   UnitPaths: TStringArray;
   ModulesRoot, ProjectRoot, CollisionFirst, CollisionSecond,
-    InventoryPath, ManifestContentHash, VoidedInput: string;
+    InventoryPath, ManifestContentHash, TemporaryWarning,
+    VoidedInput: string;
   i, n, Passed, Failed, CompileFailed, Cancelled, Voided,
     EffectiveBail: Integer;
   Session: TLWPTBuildSession;
@@ -2726,6 +2787,12 @@ begin
         CompilerDriver, CacheContext);
       try
         Scheduler.Prioritize(APriorities);
+        Scheduler.TimeoutSeconds := Man.TestTimeoutSeconds;
+        Scheduler.FailOnLeftovers := Man.TestFailOnLeftovers;
+        Scheduler.TemporaryParent := TestTemporaryParent(
+          Session.SessionRoot, TemporaryWarning);
+        if TemporaryWarning <> '' then
+          WriteLn(ErrOutput, 'warning: ', TemporaryWarning);
         MarkWatchReady;
         if not AInventory then
           WriteLn('effective workers: ', Scheduler.EffectiveWorkerCount);
