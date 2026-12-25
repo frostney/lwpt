@@ -669,9 +669,10 @@ fingerprint changes.
 Compiled units stay reusable when some of them link such files. FPC copies
 the resources of a unit and its `resourcestring` table (`.rsj`) beside the
 compiled unit, and LWPT stores and restores them with it. A changed resource
-recompiles only the units that name it. A unit that names an object file
-compiles again on each miss, because FPC looks for the object relative to
-the unit's source. LWPT does not reuse units when two of them link resources
+recompiles only the units that name it. Two kinds of unit compile again on
+each miss, because FPC looks for their files relative to the source: a unit
+that names an object file, and a unit that names a resource but holds only
+constants. LWPT does not reuse units when two of them link resources
 with the same file name from different directories, or when FPC leaves any
 other file beside the units.
 
