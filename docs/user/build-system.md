@@ -75,14 +75,15 @@ confirm a source will compile or predict what a hook might generate.
   `compilerProfile` or `target` is `null`. An explicit target is an object
   with `os`, `architecture`, `abi` and `environment` strings. An empty
   ABI or environment means that qualifier is unspecified.
-- `test` includes `pretest`, `posttest`, the full `discovered` count and
+- `test` includes `pretest`, `postbuild` (the `[test.postbuild]` commands),
+  `posttest`, the full `discovered` count and
   the selected `programs` as unique project-relative paths. An empty
   unfiltered project returns an empty array. Use `test --inventory` to
   compile the programs and inspect registered suites and cases.
 
 Use `--list` with positional selectors and optional `--json` only.
-Unknown targets, dependency cycles, unmatched selectors and incompatible
-options fail with diagnostics on stderr and leave stdout empty.
+Unknown targets, dependency cycles, unmatched selectors, a `programs` glob in
+`[test.postbuild]` that matches no program and incompatible options fail with diagnostics on stderr and leave stdout empty.
 
 ## Start longer tests early
 
@@ -216,7 +217,7 @@ Each line gives milliseconds and the program path.
 | `worker_ms` | Acquiring worker capacity, including any reacquisition |
 | `unit_wait_ms` | Waiting for a turn in the shared unit group |
 | `compiler_ms` | Running the compiler, including a retry. Zero on a complete cache hit |
-| `execute_ms` | Running the test executable, including children it waits for |
+| `execute_ms` | Running the [`[test.postbuild]`](../contributor/testing.md#change-a-test-program-before-its-run) commands and the test executable, including children they wait for |
 | `elapsed_ms` | From the worker claiming the program to reporting its result |
 
 The remaining time includes setup, cache lookup, waiting for another process
@@ -281,9 +282,15 @@ For example, a run stopped by a program returning 17 can produce this file.
   supply an absolute path. A missing process result is null. An executable
   that exits zero but omits a required inventory record still fails its job.
   Job states are `not-run`, `passed`, `compile-failed`, `run-failed`,
-  `cancelled`, `worker-error` and `void`. The report omits test output.
-- `failedPaths` contains only compilation and execution failures. It is
-  empty when the run is void. An empty list alone never proves success.
+  `timed-out`, `cancelled`, `worker-error` and `void`. The report omits test
+  output. A program past the project's
+  [time limit](../contributor/testing.md#limit-a-test-program) is `timed-out`
+  and has no process result. One that failed the check for leftover temporary
+  files is `run-failed` with exit code 0. Later versions can add states: treat
+  an unknown one as a failure.
+- `failedPaths` contains only compilation and execution failures, time-outs
+  included. It is empty when the run is void. An empty list alone never proves
+  success.
 
 Choose a new file or an unchanged report written by this version. Keep
 reports outside toolkit state, including redirected package, archive,
@@ -563,18 +570,70 @@ the invocation's private session and follows the same postbuild, live-probe,
 fingerprint revalidation, and atomic-publication path as a newly compiled
 artifact.
 
+LWPT checks the default FPC configuration before reusing an executable
+or compiled units. Unless the command line disables it with `-n`, FPC
+looks for `fpc.cfg` in the working directory first.
+
+- On Unix, the remaining order is `$HOME/.fpc.cfg`, then `fpc.cfg` under
+  `PPC_CONFIG_PATH` (or `../etc` relative to the compiler when unset),
+  then `/etc/fpc.cfg`.
+- On Windows, FPC checks `PPC_CONFIG_PATH`, `USERPROFILE`,
+  `ALLUSERSPROFILE` and the compiler directory in that order.
+
+The key covers the selected file, its nested configuration files and
+missing earlier candidates. Adding a project configuration therefore
+invalidates a result built with the user configuration. LWPT checks
+the files directly. It does not start FPC again to locate them.
+If a unit or include comes from a directory listed only in the default
+configuration, LWPT follows matching sources across conditional branches.
+An unchanged executable can still be reused. A fresh compile starts with
+empty private units in this case.
+
+For both default and explicit compiler paths, LWPT lets FPC compile
+without either kind of reuse when it cannot resolve a search path,
+list an existing directory or read a candidate in a conditional branch.
+With `-Fd`, FPC can open a known filename in a directory it cannot list.
+An unreadable file elsewhere in a project search directory can prevent
+reuse even when the compiler never needs that file.
+
+A source substitution such as `{$I %BUILD_LABEL%}` also affects both
+caches, including when it occurs in an include or a dependency.
+FPC uppercases the name. LWPT fingerprints that value without storing
+it in cache metadata. The compiler can still embed the value in the
+executable. Clock substitutions such as `%DATE%` and `%TIME%` disable
+reuse for that program. Compiler constants such as `%FPCVERSION%`
+remain cacheable. For a macro that substitutes a single unit name, LWPT
+checks both spellings, including definitions in an include, a `-d`
+argument or a configuration file. A decimal number, a quoted string
+or a type alias outside the imports can still allow reuse. LWPT also
+checks units added by `-Fa` and possible `-FN` namespace matches. If a macro
+can introduce a list of units, a chain of aliases or part of a dotted
+name, LWPT compiles the affected program without reuse. Unresolved
+includes and incomplete source traces also disable reuse.
+
 On a complete-result miss, the FPC driver can
 [reuse compiled units](../adr/0065-private-fpc-unit-reuse.md). Try a
 development build with `lwpt build --verbose`, edit a function body and
 build again. The log reports how many private units LWPT restored. FPC's
 `Compiling` lines show the actual work. Even an edit with an unchanged
 file timestamp discards that unit. An interface change can recompile
-callers. Changes to includes, dependencies, search paths, flags or the
+callers. Changes to includes, dependency packages, search paths, flags or the
 compiler can require a fresh set.
 
-The fingerprint includes the declared outputs of prebuild or pretest hooks
-after the hooks run. It also covers literal compiled resources (`{$R ...}`
-or `{$RESOURCE ...}`) and object files (`{$L ...}` or `{$LINK ...}`) named
+The fingerprint includes the outputs of `depends` entries and the declared
+outputs of prebuild or pretest hooks after they run. A changed output
+relinks the program, but discards compiled units only when the compile can
+read it, for example as an include in a search directory. A generator can
+therefore change without recompiling units while the files it writes stay
+the same. FPC compares timestamps too and recompiles the units that read a
+rewritten include, so let the generator leave an unchanged file alone. A
+prebuild hook with `inputs` and that file as its `output` then runs again on
+each build, because its output is not newer than its inputs. With a configured
+compiler command, any changed output still discards the units, because the
+command itself may read it.
+
+The fingerprint also covers literal compiled resources (`{$R ...}` or
+`{$RESOURCE ...}`) and object files (`{$L ...}` or `{$LINK ...}`) named
 in Pascal sources and includes, even outside the search directories.
 For example, editing `../build/page/page.res` beside a source directory
 invalidates an executable that embeds it. For `{$R *.res}` the name comes
@@ -624,6 +683,10 @@ compiler installed outside the project, is covered by its live version and
 the build it reports instead. For a wrapper script outside the project, only
 the live version and reported build are covered, not the script's content: list
 it in `inputs` by its absolute path.
+
+For a wrapper that runs `fpc` from `PATH`, LWPT follows that driver's
+configuration lookup. If the wrapper selects another compiler or supplies
+extra configuration files, declare those files in `inputs` too.
 
 ```toml
 [compiler.profiles.pinned]
@@ -832,7 +895,9 @@ inputs. Changed input, compiler version, or the requested public-output
 generation means the result is stale: publication is refused and the candidate
 stays private. Per-entry postbuild hooks receive `LWPT_BUILD_OUTPUT` for the
 private candidate, `LWPT_BUILD_PUBLIC_OUTPUT` for the requested manifest path,
-and `LWPT_BUILD_ENTRY` for the entry name. Existing `{item.output}`
+and `LWPT_BUILD_ENTRY` for the entry name. They can also ask for
+[the linker map and object files](#give-a-postbuild-hook-the-linker-map-and-object-files).
+Existing `{item.output}`
 references in their command, arguments, inputs, and staleness output are
 retargeted to the private candidate at execution time when the expanded path
 is a complete path token. Related paths such as `build/app.json` are not
@@ -1172,21 +1237,53 @@ Hooks of `lwpt build` and `lwpt test` receive these environment variables:
 | `LWPT_BUILD_TARGET_ABI` | Target ABI, empty unless set |
 | `LWPT_BUILD_TARGET_ENVIRONMENT` | Target environment, empty unless set |
 
-Per-entry hooks get their entry's target, and `[pretest]` and `[posttest]` get
-the target of the test programs. A target that the manifest declares is passed
-as written. Otherwise the names are the compiler's: `win32` and `i386`, where
-`{platform.os}` and `{platform.arch}` say `windows` and `x86` for the host.
-The target variables are empty in `[prebuild]` and `[postbuild]`, which
+Per-entry hooks get their entry's target. `[pretest]`, `[posttest]` and
+[`[test.postbuild]`](../contributor/testing.md#change-a-test-program-before-its-run)
+hooks get the target of the test programs. A target that the manifest declares
+is passed as written. Otherwise the names are the compiler's: `win32` and
+`i386`, where `{platform.os}` and `{platform.arch}` say `windows` and `x86` for
+the host. The target variables are empty in `[prebuild]` and `[postbuild]`, which
 cover every entry. A per-entry prebuild hook can run before its compiler
 exists. Each target variable that only that compiler could name is then empty.
 Per-entry postbuild hooks receive the entry's
-[name and output paths](#session-staging-and-public-outputs) as well.
+[name and output paths](#session-staging-and-public-outputs) as well, and
+[the linker map and object files](#give-a-postbuild-hook-the-linker-map-and-object-files)
+when they ask.
 
 A hook with `inputs` and `output` runs again when its mode or target differs
 from its last run. LWPT remembers one run for each output. A generator that
 `[prebuild]` and `[pretest]` both declare for the same output therefore runs
 again on each change between `lwpt build` and `lwpt test`. See
 [ADR-0076](../adr/0076-hook-build-context.md).
+
+### Give a postbuild hook the linker map and object files
+
+A step that edits the linked program, such as one that writes a SafeSEH table,
+can need the linker map and the object files behind it. Set `link-files` on
+the entry's postbuild hook, or on a
+[`[test.postbuild]` command](../contributor/testing.md#change-a-test-program-before-its-run):
+
+```toml
+[build.app]
+source = "source/app.pas"
+postbuild = { safeseh = { command = "instantfpc", args = ["scripts/safeseh.pas"], link-files = true } }
+```
+
+| Variable | Value |
+| --- | --- |
+| `LWPT_BUILD_LINK_MAP` | The linker map of `LWPT_BUILD_OUTPUT` |
+| `LWPT_BUILD_OBJECT_DIR` | The directory of the entry's object files. Other files in it, such as `.ppu` units, are there only after a compile |
+
+LWPT asks the compiler for the map (`-Xm`), keeps it and the object files with
+the cached result, and restores them on a cache hit. The paths inside the map
+name the restored files, also when another checkout built the program. Object
+files that lie elsewhere, such as the compiler's runtime units, stay where they
+are and are not copied.
+
+Both variables are empty for an entry whose postbuild hooks do not ask, and
+its cached result stays as small as before. `link-files` is an error on any
+other hook and with a compiler driver other than `fpc`. See
+[ADR-0077](../adr/0077-link-files-for-postbuild-hooks.md).
 
 ### Hook commands and freshness
 
@@ -1295,6 +1392,8 @@ names the outermost one, ahead of any ignore rule that also matches:
 lwpt test: test selector "scratch/main/tests/Probe.Test.pas" is in the nested Git repository "scratch/main"; test discovery skips nested repositories, submodules and linked worktrees
 ```
 
+### Test compiler inputs
+
 Once `[pretest]` has finished, the invocation's compiler inputs must hold
 still. Before any program compiles or reuses a cached executable, `lwpt test`
 records the content of a fixed set of compiler inputs: the paths the test
@@ -1303,14 +1402,20 @@ include, and workspace paths, `LWPT_FPC_UNIT_PATHS`, project-root files, and
 each selected program's source file and directory), including the unit,
 include, object, and library directories and the response files that the cfg
 file, `[test]` flags, or the selected compiler profile's `args` name. It also
-records the profile's command file and declared `inputs`. The options in the
+records the profile's command file and declared `inputs`. Unless disabled by
+`-n`, the record includes the default FPC configuration, earlier candidates
+that were absent and the option files it includes. This check still applies
+with `--no-cache` or when reuse is unavailable. It does not walk entire
+toolchain directories named by the default configuration. The options in the
 cfg file, flags and `args` are read as FPC 3.2 reads them: entries split at `;`, and outside
 Windows also at `:`; Pascal quotes removed; and a leading `=` read against an empty sysroot, except in
 `-Fl`, whose `=` entries are watched below every `-XR` sysroot those options
 set and below none. Before that, FPC's macros are replaced: an environment
 variable written `$NAME$` that is set, even to nothing, becomes its value, which
 may name a directory outside the project, and on Windows `$APPDATA` and the
-other special-folder macros become those folders. An entry with a `*`
+other special-folder macros become those folders. On OpenBSD,
+`$OPENBSD_LOCALBASE` and `$OPENBSD_X11BASE` use `LOCALBASE` and `X11BASE`,
+defaulting to `/usr/local` and `/usr/X11R6`. An entry with a `*`
 wildcard or a `$FPC*` macro such as `$FPCTARGET`, whose value only the
 compiler knows, is watched through its fixed leading directory, also where
 a `..` after it can climb above that directory, which the record does not

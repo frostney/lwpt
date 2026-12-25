@@ -137,7 +137,11 @@ begin
         end;
     end;
   if HasBuild then Both(AManifest.PreBuild, AManifest.PostBuild);
-  if HasTest then Both(AManifest.PreTest, AManifest.PostTest);
+  if HasTest then
+  begin
+    Both(AManifest.PreTest, AManifest.PostTest);
+    Both(AManifest.TestPostBuild, nil);
+  end;
 end;
 
 function HookScope(const AHooks: THookArray; const AFromGit: Boolean): string;
