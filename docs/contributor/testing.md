@@ -599,7 +599,7 @@ inventory never touches the network.
 | **`tests/e2e/DependencyEdit.E2E.Test.pas`** | 2 tests in 1 suite | Replaces a lock during a dependency edit, requires a fresh plan for a truncated or replaced lock and verifies a successful retry. |
 | **`tests/e2e/DependencyPatch.E2E.Test.pas`** | 1 test in 1 suite | Patches a Git-hosted dependency, verifies its original archive and offline replay, then exercises compatible and conflicting version changes. |
 | **`tests/e2e/HealthGit.E2E.Test.pas`** | 7 tests in 1 suite | Spawns `lwpt health` against invocation-private projects. A 12-file fixture checks optional and required Git enrichment under glob and case-insensitive pathspec settings. A local three-commit repository checks batched history, copies, renames, a former directory and byte-stable enriched JSON. A Git-ceiling fixture proves explicit complexity-only degradation and rejects configured hotspot thresholds without history; threshold equality passes and strict excess exits nonzero with the complete JSON violation. Offline on every platform. |
-| **`tests/e2e/Lint.E2E.Test.pas`** | 16 tests in 1 suite | Runs dynamic and built-in rules through the CLI. Covers project and workspace policy, strict selectors, AST relations and locations, aggregate state, deterministic JSON, resource limits, unsupported syntax, and compiler isolation. |
+| **`tests/e2e/Lint.E2E.Test.pas`** | 19 tests in 1 suite | Runs dynamic and built-in rules through the CLI. Covers project and workspace policy, strict selectors, AST relations and locations, modifier words such as `absolute` as names and as syntax, across includes and conditional branches, aggregate state, deterministic JSON, resource limits, unsupported syntax, and compiler isolation. |
 | **`tests/e2e/Init.E2E.Test.pas`** | 2 tests in 1 suite | Protects an existing source file, opts into replacement, builds the resulting project and runs the generated executable offline. Adopts and executes existing Pascal programs across four layouts. |
 | **`tests/e2e/PackageFiles.E2E.Test.pas`** | 6 tests in 1 suite | Checks package preview, temporary storage and committed file selection through the CLI. |
 | **`tests/e2e/InstantFPC.E2E.Test.pas`** | 1 test in 1 suite | Checks private task caches and cleanup on both success and failure. |
@@ -643,7 +643,7 @@ inventory never touches the network.
 <!-- lwpt:test-inventory-counts:begin -->
 | Files | Registered test cases |
 | ---: | --- |
-| **151** | **2645 Darwin / 2646 Linux / 2519 windows/x86 / 2520 windows/x86_64** |
+| **151** | **2648 Darwin / 2649 Linux / 2522 windows/x86 / 2523 windows/x86_64** |
 <!-- lwpt:test-inventory-counts:end -->
 
 ## Fixture cleanup
