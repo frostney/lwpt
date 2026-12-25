@@ -47,6 +47,9 @@ type
   public
     procedure SetupTests; override;
     procedure TestAddsAFakeAssertion;
+    {$IFDEF UNIX}
+    procedure TestConsumedVariableLeavesRuntimeEnvironment;
+    {$ENDIF}
     procedure TestInventoryRequestIsConsumedBeforeBodies;
   end;
 
@@ -98,8 +101,48 @@ begin
     TestInventoryRequestIsConsumedBeforeBodies);
 end;
 
+{$IFDEF UNIX}
+function CSetEnvironmentVariable(AName, AValue: PAnsiChar;
+  AOverwrite: LongInt): LongInt; cdecl;
+  {$IFDEF LINUX}
+  external 'c' name 'setenv';
+  {$ELSE}
+  external name 'setenv';
+  {$ENDIF}
+
+procedure TCanarySuite.TestConsumedVariableLeavesRuntimeEnvironment;
+var
+  Kept, Removed: AnsiString;
+  Entries: array[0..3] of PAnsiChar;
+  Runtime: PPAnsiChar;
+begin
+  { An array of its own, as after the C library has moved to another one. }
+  Kept := 'KEPT=1';
+  Removed := TEST_ACTIVE_CASE_FILE_ENVIRONMENT + '=1';
+  Entries[0] := PAnsiChar(Removed);
+  Entries[1] := PAnsiChar(Kept);
+  Entries[2] := PAnsiChar(Removed);
+  Entries[3] := nil;
+  Runtime := envp;
+  envp := @Entries[0];
+  try
+    { FPC asks the C library for a value on macOS and this array on Linux. }
+    Expect<Integer>(CSetEnvironmentVariable(TEST_ACTIVE_CASE_FILE_ENVIRONMENT,
+      '1', 1)).ToBe(0);
+    ConsumeActiveTestCaseFile;
+    Expect<string>(string(Entries[0])).ToBe('KEPT=1');
+    Expect<Boolean>(Entries[1] = nil).ToBe(True);
+  finally
+    envp := Runtime;
+  end;
+end;
+{$ENDIF}
+
 procedure TCanarySuite.TestInventoryRequestIsConsumedBeforeBodies;
 begin
+  {$IFDEF UNIX}
+  TestConsumedVariableLeavesRuntimeEnvironment;
+  {$ENDIF}
   Expect<string>(GetEnvironmentVariable(TEST_INVENTORY_ENVIRONMENT)).ToBe('');
   Expect<string>(GetEnvironmentVariable(
     TEST_INVENTORY_EXECUTABLE_ENVIRONMENT)).ToBe('');

@@ -158,6 +158,7 @@ type
     procedure TestExistingLockDoesNotMaskUnwritableDefault;
     procedure TestUnwritableFallbackRequiresExplicitOverride;
     procedure TestUnwritableExplicitRootFails;
+    procedure TestClearedTokenLeavesRuntimeEnvironment;
     {$ENDIF}
   end;
 
@@ -2717,6 +2718,32 @@ begin
   Expect<Boolean>(FileExists(FScratch + '/unreadable-own-result')).ToBe(True);
 end;
 
+{$IFDEF UNIX}
+procedure TWorkerBudgetProcesses.TestClearedTokenLeavesRuntimeEnvironment;
+var
+  Kept, Removed: AnsiString;
+  Entries: array[0..3] of PAnsiChar;
+  Runtime: PPAnsiChar;
+begin
+  { An array of its own, as after the C library has moved to another one. }
+  Kept := 'KEPT=1';
+  Removed := WORKER_LEASE_TOKEN_ENV + '=1';
+  Entries[0] := PAnsiChar(Removed);
+  Entries[1] := PAnsiChar(Kept);
+  Entries[2] := PAnsiChar(Removed);
+  Entries[3] := nil;
+  Runtime := envp;
+  envp := @Entries[0];
+  try
+    ClearWorkerLeaseEnvironment;
+    Expect<string>(string(Entries[0])).ToBe('KEPT=1');
+    Expect<Boolean>(Entries[1] = nil).ToBe(True);
+  finally
+    envp := Runtime;
+  end;
+end;
+{$ENDIF}
+
 procedure TWorkerBudgetProcesses.SetupTests;
 begin
   Test('persistent polls retain FIFO position and withdraw abandoned demand',
@@ -2784,6 +2811,8 @@ begin
     TestUnwritableFallbackRequiresExplicitOverride);
   Test('an unwritable explicit state root remains a hard failure',
     TestUnwritableExplicitRootFails);
+  Test('a cleared worker token leaves the environment of children',
+    TestClearedTokenLeavesRuntimeEnvironment);
   {$ENDIF}
 end;
 
