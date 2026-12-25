@@ -38,6 +38,15 @@ function  ResolveProjectPath(const AProjectRoot, APath: string): string;
 function  ResolveRunnableCommand(const AProjectRoot,
   ACommand: string): string;
 
+const
+  { What a build or test hook runs for. The target variables are empty when
+    no single target applies or the compiler cannot name it yet. }
+  BUILD_MODE_ENV = PROJECT_NAME + '_BUILD_MODE';
+  BUILD_TARGET_OS_ENV = PROJECT_NAME + '_BUILD_TARGET_OS';
+  BUILD_TARGET_ARCHITECTURE_ENV = PROJECT_NAME + '_BUILD_TARGET_ARCHITECTURE';
+  BUILD_TARGET_ABI_ENV = PROJECT_NAME + '_BUILD_TARGET_ABI';
+  BUILD_TARGET_ENVIRONMENT_ENV = PROJECT_NAME + '_BUILD_TARGET_ENVIRONMENT';
+
 type
   PLWPTCompilerInput = ^TLWPTCompilerInput;
   TLWPTCompilerInput = record
@@ -69,11 +78,14 @@ procedure AppendCompilerEnvironmentSearchPaths(
   record. Times are compared at full filesystem resolution; see HookIsStale
   in the implementation for why an input as new as the output counts as
   stale, and why times alone are not enough. AInputDigest receives the
-  digest of the resolved inputs for RecordHookRun ('' when ungated). }
+  digest of the resolved inputs for RecordHookRun ('' when ungated).
+  AContext, the mode and target the command is given, is part of the
+  declaration the record is made for. }
 function  HookIsStale(const AHook: THook;
   const AProjectRoot: string): Boolean; overload;
 function  HookIsStale(const AHook: THook; const AProjectRoot: string;
-  out AInputDigest: string): Boolean; overload;
+  out AInputDigest: string; const AContext: TStringArray = nil): Boolean;
+  overload;
 function  HookOutputCoordinationPath(const APath: string): string;
 { Registers a run of AHook's output that is about to start (#442), or
   returns nil for a hook that keeps no record: an ungated hook, or a
@@ -90,7 +102,7 @@ function  BeginHookRun(const AHook: THook;
   run of the same output overlapped it. }
 procedure RecordHookRun(const AHook: THook;
   const AProjectRoot, ATmpRoot, AInputDigest: string;
-  ARun: TLWPTHookRun = nil);
+  ARun: TLWPTHookRun = nil; const AContext: TStringArray = nil);
 function RunPublishedBuild(const AReceipt: TLWPTPublishedBuild;
   const AArgs: array of string; const AForwardedTail: UnicodeString): Integer;
 function  RunUserTask(const ATask: THook;
@@ -99,11 +111,18 @@ function  RunUserTask(const ATask: THook;
   Normal hook execution still requires every expression to match. }
 function CollectHookInputs(const AHook: THook; const AProjectRoot: string;
   const AAllowMissing: Boolean = False): TStringList;
+{ The environment entries that tell a hook its mode and target. }
+function BuildHookContext(const AMode: string;
+  const ATarget: TLWPTTarget): TStringArray;
+{ A gated hook runs again when AContext differs from its last run's.
+  AEnvironment may name session-private paths and never affects that. }
 procedure RunHooks(const APhase: string; const AHooks: THookArray;
-  const AProjectRoot, ATmpRoot: string; const ASessionRoot: string = '');
+  const AProjectRoot, ATmpRoot: string; const ASessionRoot: string = '';
+  const AContext: TStringArray = nil);
 procedure RunHooksWithEnvironment(const APhase: string;
   const AHooks: THookArray; const AProjectRoot, ATmpRoot: string;
-  const AEnvironment: array of string; const ASessionRoot: string = '');
+  const AEnvironment: array of string; const ASessionRoot: string = '';
+  const AContext: TStringArray = nil);
 
 implementation
 
@@ -628,9 +647,11 @@ begin
 end;
 
 { The declaration the record was made for. A changed command, argument,
-  input expression or output makes an older record inapplicable. Every
-  field is length-prefixed, so no field can spell another. }
-function HookDefinitionDigest(const AHook: THook): string;
+  input expression, output, mode or target makes an older record
+  inapplicable. Every field is length-prefixed, so no field can spell
+  another. }
+function HookDefinitionDigest(const AHook: THook;
+  const AContext: TStringArray): string;
 var
   Fields: TStringList;
   i: Integer;
@@ -647,6 +668,9 @@ begin
         + AHook.Inputs[i]);
     Fields.Add('output=' + IntToStr(Length(AHook.Output)) + ':'
       + AHook.Output);
+    for i := 0 to High(AContext) do
+      Fields.Add('context=' + IntToStr(Length(AContext[i])) + ':'
+        + AContext[i]);
     Fields.LineBreak := #10;
     Result := HookTextDigest(Fields.Text);
   finally
@@ -1056,7 +1080,7 @@ end;
   land in one coarse tick or a generator leaves an unchanged output's time
   alone. An input that vanishes before it is read is stale too. }
 function HookIsStale(const AHook: THook; const AProjectRoot: string;
-  out AInputDigest: string): Boolean;
+  out AInputDigest: string; const AContext: TStringArray): Boolean;
 var
   OutputStamp, InputStamp: TLWPTModificationStamp;
   i: Integer;
@@ -1080,7 +1104,7 @@ begin
     if not ReadHookRunRecord(HookRunRecordPath(AHook, AProjectRoot),
       RecordedDefinition, RecordedInputs, RecordedOutput) then
       Exit(True);
-    Result := (RecordedDefinition <> HookDefinitionDigest(AHook))
+    Result := (RecordedDefinition <> HookDefinitionDigest(AHook, AContext))
       or (RecordedInputs <> AInputDigest)
       or (RecordedOutput <> HookFileDigest(OutputPath));
   finally
@@ -1115,7 +1139,8 @@ begin
 end;
 
 procedure RecordHookRun(const AHook: THook;
-  const AProjectRoot, ATmpRoot, AInputDigest: string; ARun: TLWPTHookRun);
+  const AProjectRoot, ATmpRoot, AInputDigest: string; ARun: TLWPTHookRun;
+  const AContext: TStringArray);
 var
   Lines: TStringList;
   OutputDigest, RecordPath: string;
@@ -1148,7 +1173,7 @@ begin
   Lines := TStringList.Create;
   try
     Lines.Add(HOOK_RUN_RECORD_SCHEMA);
-    Lines.Add(HookDefinitionDigest(AHook));
+    Lines.Add(HookDefinitionDigest(AHook, AContext));
     Lines.Add(AInputDigest);
     Lines.Add(OutputDigest);
     Lines.LineBreak := #10;
@@ -1320,15 +1345,30 @@ begin
   end;
 end;
 
-{ AEnvironment plus the registered run's ancestry for the command. }
-function RunEnvironment(const AEnvironment: array of string;
+function BuildHookContext(const AMode: string;
+  const ATarget: TLWPTTarget): TStringArray;
+begin
+  Result := nil;
+  SetLength(Result, 5);
+  Result[0] := BUILD_MODE_ENV + '=' + AMode;
+  Result[1] := BUILD_TARGET_OS_ENV + '=' + ATarget.OS;
+  Result[2] := BUILD_TARGET_ARCHITECTURE_ENV + '=' + ATarget.Architecture;
+  Result[3] := BUILD_TARGET_ABI_ENV + '=' + ATarget.ABI;
+  Result[4] := BUILD_TARGET_ENVIRONMENT_ENV + '=' + ATarget.Environment;
+end;
+
+{ AEnvironment and AContext plus the registered run's ancestry for the
+  command. }
+function RunEnvironment(const AEnvironment, AContext: array of string;
   ARun: TLWPTHookRun): TStringArray;
 var
   i: Integer;
 begin
   Result := nil;
-  SetLength(Result, Length(AEnvironment));
+  SetLength(Result, Length(AEnvironment) + Length(AContext));
   for i := 0 to High(AEnvironment) do Result[i] := AEnvironment[i];
+  for i := 0 to High(AContext) do
+    Result[Length(AEnvironment) + i] := AContext[i];
   if ARun <> nil then
   begin
     SetLength(Result, Length(Result) + 1);
@@ -1338,7 +1378,8 @@ end;
 
 procedure RunHooksWithEnvironment(const APhase: string;
   const AHooks: THookArray; const AProjectRoot, ATmpRoot: string;
-  const AEnvironment: array of string; const ASessionRoot: string);
+  const AEnvironment: array of string; const ASessionRoot: string;
+  const AContext: TStringArray);
 var
   i, Code: Integer;
   H: THook;
@@ -1350,7 +1391,7 @@ begin
   begin
     H := AHooks[i];
 
-    if not HookIsStale(H, AProjectRoot, InputDigest) then
+    if not HookIsStale(H, AProjectRoot, InputDigest, AContext) then
     begin
       WriteLn('  [', APhase, '] ', H.Name, ' (skipped — output fresh)');
       Continue;
@@ -1361,7 +1402,7 @@ begin
     Run := BeginHookRun(H, AProjectRoot);
     try
       Code := RunRunnableWithEnvironment(H, RunnableError, AProjectRoot,
-        RunEnvironment(AEnvironment, Run), ASessionRoot);
+        RunEnvironment(AEnvironment, AContext, Run), ASessionRoot);
       if RunnableError <> '' then
         raise ELWPTError.CreateFmt(
           '[%s] %s: %s while running %s',
@@ -1371,7 +1412,7 @@ begin
         raise ELWPTError.CreateFmt(
           '[%s] %s: command exited %d while running %s',
           [APhase, H.Name, Code, H.Runnable.Command]);
-      RecordHookRun(H, AProjectRoot, ATmpRoot, InputDigest, Run);
+      RecordHookRun(H, AProjectRoot, ATmpRoot, InputDigest, Run, AContext);
     finally
       Run.Free;
     end;
@@ -1379,10 +1420,11 @@ begin
 end;
 
 procedure RunHooks(const APhase: string; const AHooks: THookArray;
-  const AProjectRoot, ATmpRoot: string; const ASessionRoot: string);
+  const AProjectRoot, ATmpRoot: string; const ASessionRoot: string;
+  const AContext: TStringArray);
 begin
   RunHooksWithEnvironment(APhase, AHooks, AProjectRoot, ATmpRoot, [],
-    ASessionRoot);
+    ASessionRoot, AContext);
 end;
 
 function RunUserTask(const ATask: THook;
@@ -1395,7 +1437,7 @@ begin
   Run := BeginHookRun(ATask, AProjectRoot);
   try
     Result := RunRunnableWithEnvironment(ATask, TaskError, AProjectRoot,
-      RunEnvironment([], Run), '');
+      RunEnvironment([], [], Run), '');
     if (Result = 0) and (TaskError = '') then
       RecordHookRun(ATask, AProjectRoot, ATmpRoot, InputDigest, Run);
   finally
