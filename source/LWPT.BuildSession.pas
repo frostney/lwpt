@@ -1825,8 +1825,6 @@ begin
     AddStringArray(Fields, 'wildcards', AView.Search.WildcardRoots);
     AddPathArray(Fields, ARoot, 'compiler-command-inputs', ARequest.CompilerCommandInputs,
       ARequest.ExcludedPaths, ADigests);
-    AddPathArray(Fields, ARoot, 'prerequisite-outputs', ARequest.PrerequisiteOutputs,
-      ARequest.ExcludedPaths, ADigests);
     AddPathArray(Fields, ARoot, 'resources', ARequest.BuildRequest.Inputs.Resources,
       ARequest.ExcludedPaths, ADigests);
     if ARequest.ConfiguredCompiler or (AView.Search.Uncertain <> '') then
@@ -2094,7 +2092,7 @@ var
   ManifestFingerprint, SourceDirectory, Unbounded, Key, State, Shared, Substitutions: string;
   View: TLWPTUnitView;
   NeutralRequest: TLWPTBuildRequest;
-  Digests: TLWPTInputDigests;
+  Digests, IndirectDigests: TLWPTInputDigests;
   i: Integer;
 begin
   Result := Default(TLWPTBuildFingerprints);
@@ -2104,6 +2102,7 @@ begin
   if AUnits <> nil then
     Digests := TLWPTUnitInputDigests.Create
   else Digests := TLWPTInputDigests.Create;
+  IndirectDigests := nil;
   Fields := TStringList.Create;
   try
     AddField(Fields, 'compiler.build-identity',
@@ -2189,14 +2188,22 @@ begin
       SearchInputs, ARequest.ExcludedPaths, Digests);
     AddPathArray(Fields, AProjectRoot, 'workspace-paths',
       ARequest.WorkspacePaths, ARequest.ExcludedPaths, Digests);
+    { The files in the shared table also describe the private units. FPC
+      reads a prerequisite output only through an input recorded on its
+      own, such as a search directory, an option file or a linked file.
+      The compile trace checks every include and unit again. A configured
+      command can read any output, for example to choose its flags. }
+    if ARequest.ConfiguredCompiler then IndirectDigests := Digests
+    else IndirectDigests := TLWPTInputDigests.Create;
     AddPathArray(Fields, AProjectRoot, 'prerequisite-outputs',
-      ARequest.PrerequisiteOutputs, ARequest.ExcludedPaths, Digests);
+      ARequest.PrerequisiteOutputs, ARequest.ExcludedPaths, IndirectDigests);
     AddPathArray(Fields, AProjectRoot, 'resources',
       ARequest.BuildRequest.Inputs.Resources, ARequest.ExcludedPaths,
       Digests);
     AddStringArray(Fields, 'hook-definition', ARequest.HookDefinition);
+    { A postbuild hook runs after the compile. }
     AddPathArray(Fields, AProjectRoot, 'hook-inputs',
-      ARequest.HookInputs, ARequest.ExcludedPaths, Digests);
+      ARequest.HookInputs, ARequest.ExcludedPaths, IndirectDigests);
     ManifestFingerprint := PathFingerprint(
       AProjectRoot, AManifestPath, EmptyPaths, Digests);
     if ManifestFingerprint <> 'file:' + ARequest.ManifestContentHash then
@@ -2211,7 +2218,8 @@ begin
       PathFingerprint(AProjectRoot, ALockPath, EmptyPaths, Digests));
     State := PathFingerprint(AProjectRoot, AModulesPath, ARequest.ExcludedPaths, Digests);
     AddField(Fields, 'modules', State);
-    if Digests.Unreadable and (Result.CacheBypass = '') then
+    if (Digests.Unreadable or IndirectDigests.Unreadable)
+       and (Result.CacheBypass = '') then
       Result.CacheBypass := 'unreadable compiler input';
     if (Digests is TLWPTUnitInputDigests) and ARequest.CheckUnitView
        and (Result.CacheBypass = '') then
@@ -2247,6 +2255,7 @@ begin
     end;
   finally
     Fields.Free;
+    if IndirectDigests <> Digests then IndirectDigests.Free;
     Digests.Free;
   end;
 end;
