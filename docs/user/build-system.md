@@ -933,6 +933,9 @@ publish step refreshes the probe and repeats the complete compatibility check;
 a changed compiler identity/version, compiler build (`-iW -iD`), target,
 output kind, or mode during compilation withholds the candidate.
 
+`lwpt test` compiles for the same target and runs the programs it builds. It
+stops before compiling when the host cannot run that target, and names both.
+
 ## Platform-specific units
 
 Keep the shared implementation in `src/Greeting.pas`. Add a sibling for
