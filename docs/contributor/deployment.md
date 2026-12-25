@@ -81,10 +81,12 @@ with `EHTTPError`.
 
 The deadline is monotonic and shared by connect, TLS handshake, request send,
 response headers, response body, and redirects. It is independent of per-read
-idleness, so periodic slow bytes do not reset it. The deadline covers
+idleness, so periodic slow bytes do not reset it. The deadline and an optional
+cancellation cover
 [socket readiness waits](./packages.md#http-and-tls-clients). System DNS
 resolution remains synchronous. If it returns after the deadline, the
-request fails immediately before connecting.
+request fails immediately before connecting. The
+[HTTP client guide](../user/http-client.md) describes every option.
 
 See [TLS peer identity](../adr/0073-tls-peer-identity.md) for how Secure
 Transport, OpenSSL and SChannel verify DNS names, IP addresses and pinned
@@ -108,13 +110,13 @@ applies to the initial request and to every redirect hop, in this order:
    `papDeny`, every hop must resolve to a globally reachable address.
 
 The address check parses the host as an address literal, or resolves it once,
-into binary form. It rewrites IPv4-mapped, IPv4-compatible, and NAT64
+into binary addresses. It rewrites IPv4-mapped, IPv4-compatible, and NAT64
 well-known-prefix IPv6 spellings to their IPv4 address. It then classifies
 the bytes against named blocks from the IANA IPv4 and IPv6 Special-Purpose
 Address Registries, plus multicast and reserved space. The client dials
-exactly the classified address, and TLS still verifies the certificate
-against the host name. Under an address policy the client dials IPv4 only
-and refuses a genuine IPv6 destination. [ADR-0048](../adr/0048-git-host-fetch-trust.md)
+only the addresses that passed, and TLS still verifies the certificate
+against the host name. IPv4 and IPv6 follow the same rule
+([ADR-0085](../adr/0085-one-http-client.md)). [ADR-0048](../adr/0048-git-host-fetch-trust.md)
 lists the blocks and the globally reachable exceptions.
 
 LWPT derives each dependency's policy in `LWPT.FetchPolicy` and applies it to

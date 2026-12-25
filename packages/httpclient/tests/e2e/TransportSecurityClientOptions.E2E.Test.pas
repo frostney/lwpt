@@ -32,6 +32,8 @@ uses
   Process,
   base64,
   HTTPClient,
+  HTTPClient.Connection,
+  HTTPClient.Limits,
   TestingPascalLibrary,
   Tests.RetrievalRecorder,
   TransportSecurity;
@@ -3287,6 +3289,8 @@ var
   Deadline: QWord;
   Received: Integer;
   Failed: Boolean;
+  Limits: THTTPRequestLimits;
+  Plain: THTTPConnection;
 begin
   Server := TLoopbackTLSServer.Create(SERVER_PKCS12_PATH, tsivStrict,
     [OK_RESPONSE], False, ltResetAfterRequest);
@@ -3331,17 +3335,24 @@ begin
       finally
         CloseTransportSecurity(Connection);
       end;
-      {$IFDEF HTTPCLIENT_TESTING}
       { TLS leaves its caller's socket open. It has already received the
         reset, so the next plain HTTP send hits EPIPE without a timing race. }
       Failed := False;
+      Plain := nil;
+      Limits := THTTPRequestLimits.Create(
+        DEFAULT_REQUEST_TIMEOUT_MILLISECONDS, nil);
       try
-        HTTPClientTestSendPlain(Socket, Request);
-      except
-        on E: EHTTPError do Failed := E.Message = 'Send failed';
+        Plain := THTTPConnection.Create(fpDup(Socket), '');
+        try
+          Plain.Send(BytesOf(Request), Limits);
+        except
+          on E: EHTTPError do Failed := E.Message = 'Send failed';
+        end;
+      finally
+        Plain.Free;
+        Limits.Free;
       end;
       if not Failed then raise Exception.Create('HTTP write did not report reset');
-      {$ENDIF}
     finally
       CloseTestSocket(Socket);
     end;

@@ -1,0 +1,136 @@
+# Make HTTP requests with the `httpclient` package
+
+The `httpclient` package makes HTTP and HTTPS requests from a FreePascal
+program. It needs no library beside the program: TLS comes from the operating
+system, which on Linux and the BSDs means an installed OpenSSL. `lwpt`
+downloads dependencies and publishes packages with it. The
+[consumer guide](consumer-guide.md) shows how to add the package to a
+project.
+
+This page describes `httpclient` 0.12.0.
+
+```pascal
+program Fetch;
+
+{$mode delphi} {$H+}
+
+uses
+  HTTPClient;
+
+var
+  Options: THTTPRequestOptions;
+  Response: THTTPResponse;
+begin
+  Options := DefaultHTTPRequestOptions;
+  Options.RequestTimeoutMilliseconds := 10 * 1000;
+  Response := HTTPGet('https://example.com/', nil, Options);
+  WriteLn(Response.StatusCode, ' ', Length(Response.Body), ' bytes');
+end.
+```
+
+A request runs on the calling thread and returns once the response is whole.
+Any status is a response. An `EHTTPError` means that there was none.
+
+| Function | Sends |
+| --- | --- |
+| `HTTPGet`, `HTTPHead` | No body |
+| `HTTPPost`, `HTTPPut`, `HTTPDelete` | A body with the content type you name |
+| `HTTPRequest` | Any of `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE` and `OPTIONS`, with its content type among the headers |
+
+The client writes `Host`, `Content-Length` and `Transfer-Encoding` itself and
+leaves out yours. `Body` is a `TBytes`, so binary content arrives
+unchanged. `Headers` holds the names in lower case.
+
+## Options
+
+Start from `DefaultHTTPRequestOptions`. A record you fill in yourself has no
+limits set and is refused.
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `MaxResponseBodyBytes` | 64 MiB | A larger body raises `EHTTPResponseTooLarge` before it is read |
+| `MaxResponseHeaderBytes` | 64 KiB | For the response's head, interim responses included |
+| `RequestTimeoutMilliseconds` | 120 s | For the whole request, redirects included. `HTTP_NO_TIMEOUT` sets none |
+| `MaximumRedirects` | 20 | The redirect after that is the answer, or an error with `RedirectLimitIsError` |
+| `RedirectMode` | `hrmFollow` | `hrmManual` returns a redirect; `hrmError` raises |
+| `Destination` | Any host | See [limit where a request may go](#limit-where-a-request-may-go) |
+| `HostCheck`, `MethodHostCheck` | None | A check of your own, see below |
+| `ConnectAddress` | None | An IPv4 address to connect to first instead of looking the host up |
+| `TLS` | System trust | Trust anchors and a client certificate ([ADR-0050](../adr/0050-outbound-tls-client-options.md)) |
+| `URLParser` | The package's | See [use your own URL rules](#use-your-own-url-rules) |
+| `Cancellation` | None | See [end a request early](#end-a-request-early) |
+| `OnExchange` | None | See [see what a request did](#see-what-a-request-did) |
+
+## Errors
+
+| Class | Raised when |
+| --- | --- |
+| `EHTTPRequestTimeout` | The time limit passed |
+| `EHTTPRequestCancelled` | The request was cancelled |
+| `EHTTPResponseTooLarge` | The body is over the limit |
+| `EHTTPTLSVerificationError` | The server's certificate was refused, so a retry cannot succeed |
+| `EHTTPDestinationDenied` | Your own check refused the destination; `Scope` names it |
+| `EHTTPError` | Everything else, and the base class of the above |
+
+Tell errors apart by class. The texts can change.
+
+## Limit where a request may go
+
+`Destination` applies to the first request and to each redirect.
+
+- `RequireHTTPS` refuses plain HTTP.
+- `AllowedHosts` lists the only hosts it may contact. A refused host is not
+  looked up.
+- `PrivateAddressPolicy` set to `papDeny` connects only to globally reachable
+  addresses. A name with both kinds of address is reached at a public one.
+
+For any other rule, set `HostCheck`. It is asked once for the name, with an
+empty address, and once for each address the name has. Return `False` to
+refuse the host or leave the address out, and say why in `AReason`.
+`MethodHostCheck` also gets the method, for a host that may be read but not
+written to.
+
+## End a request early
+
+Create a `TNetworkCancellation` from `HTTPClient.Cancellation`, pass it in
+`Cancellation`, and call `Cancel` from another thread. The request ends
+within 50 ms, except while the system looks up a name. References are
+counted: a thread that may outlive the creator calls `AddReference`, and each
+holder calls `Release` once.
+
+## See what a request did
+
+`OnExchange` is called once for each hop, in order and on the thread that
+makes the request. A `THTTPExchange` holds the headers as they were sent and
+received, the sizes, the address connected to and how long each step took. A
+step the hop did not make is `HTTP_STEP_NOT_MADE`. A hop that failed says why
+in `Error`.
+
+## Use your own URL rules
+
+Descend from `THTTPURLParser` and override what differs, then name the class
+in `URLParser`:
+
+```pascal
+type
+  TMyURLParser = class(THTTPURLParser)
+    class function Normalize(const AURL: string): string; override;
+    class function Resolve(const ABaseURL,
+      ALocation: string): string; override;
+    class function Parse(const AURL: string): THTTPParsedURL; override;
+  end;
+```
+
+`Normalize` gets the URL of the request, `Resolve` the value of a `Location`
+header, and `Parse` returns the parts of what the other two returned. Raise
+`EHTTPError` for a URL you refuse.
+
+## Build variants
+
+| Define | Effect |
+| --- | --- |
+| `HTTPCLIENT_UNICODE_STRINGS` | `string` is `UnicodeString` in the package, for programs in `delphiunicode` mode. Header text holds one byte in each character |
+| `HTTPCLIENT_NO_SOCKETS` | No socket or TLS unit is linked and every request fails, for targets without sockets |
+
+Define them for the whole program. A unit that only describes requests can
+use `HTTPClient.Types`, which links neither.
