@@ -4,6 +4,9 @@ program LWPT.CompilerExecutable.Test;
 {$I Shared.inc}
 
 uses
+  {$IFDEF UNIX}
+  BaseUnix,
+  {$ENDIF}
   Classes,
   SysUtils,
 
@@ -30,12 +33,13 @@ type
 
 { The compiler that the default fpc command starts. That command can be a
   script on the machine that runs the tests. }
-function InstalledCompiler: string;
+function InstalledCompiler(out ADirectory: string): string;
 var
   Output: string;
 begin
   if RunChildCommand('', FPCExecutable, ['-PB'], Output) <> 0 then
     raise Exception.Create('fpc -PB failed');
+  ADirectory := ExtractFilePath(Trim(Output));
   Result := ResolveCompilerExecutable(Trim(Output));
   if Result = '' then raise Exception.Create('no compiler at ' + Output);
 end;
@@ -74,13 +78,15 @@ end;
 
 procedure TCompilerExecutableTests.TestCompiler;
 var
-  Driver: string;
+  Directory, Driver: string;
 begin
-  CopyExecutable(InstalledCompiler, 'pinned-3.exe');
+  CopyExecutable(InstalledCompiler(Directory), 'pinned-3.exe');
   Expect<Integer>(Kind('pinned-3.exe')).ToBe(Ord(cxFPCCompiler));
-  { A toolchain keeps its driver beside the compiler. }
-  Driver := ExtractFilePath(InstalledCompiler) + 'fpc' + ExtractFileExt(ParamStr(0));
-  if not FileExists(Driver) then Exit;
+  { A toolchain keeps its driver beside the compiler. A package can link
+    the compiler into another directory than the driver. }
+  Driver := Directory + 'fpc' + ExtractFileExt(ParamStr(0));
+  if not FileExists(Driver) then Driver := ResolveCompilerExecutable('fpc');
+  if Driver = '' then Fail('no fpc driver beside ' + Directory + ' or on PATH');
   CopyExecutable(Driver, 'driver.exe');
   Expect<Integer>(Kind('driver.exe')).ToBe(Ord(cxFPCDriver));
 end;
@@ -99,11 +105,18 @@ begin
   WriteTextFile(FRoot + '/empty', '');
   Expect<Integer>(Kind('empty')).ToBe(Ord(cxOther));
   Expect<Integer>(Kind('missing')).ToBe(Ord(cxOther));
+  {$IFDEF UNIX}
+  { Opening it would wait for a writer. }
+  Expect<Integer>(FpMkfifo(FRoot + '/pipe', &755)).ToBe(0);
+  Expect<Integer>(Kind('pipe')).ToBe(Ord(cxOther));
+  {$ENDIF}
 end;
 
 procedure TCompilerExecutableTests.TestReplacedFile;
+var
+  Directory: string;
 begin
-  CopyExecutable(InstalledCompiler, 'shim.exe');
+  CopyExecutable(InstalledCompiler(Directory), 'shim.exe');
   Expect<Integer>(Kind('shim.exe')).ToBe(Ord(cxFPCCompiler));
   WriteTextFile(FRoot + '/shim.exe', '#!/bin/sh'#10);
   Expect<Integer>(Kind('shim.exe')).ToBe(Ord(cxOther));

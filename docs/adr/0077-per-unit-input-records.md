@@ -30,8 +30,8 @@ program has more than 200 units, both applied to everyday edits.
 
 1. Take the includes and linked files of each unit from the dependency graph,
    nested includes too. Store them with the unit, with the digest of each file.
-   A resource name is stored with each spelling FPC tries before the one it
-   finds, so a file that appears there counts as a change.
+   A resource name is stored as written, and in lower and upper case up to the
+   first file that exists, so a file that appears there counts as a change.
 2. Restore a unit only when its list equals the one that the current program's
    graph gives for the same source. The comparison covers the names, so an
    include that now resolves to another file counts as a change. For a unit
@@ -44,9 +44,9 @@ program has more than 200 units, both applied to everyday edits.
    a link, each search option and the comment mode are known, no configured
    command adds its own options, and no `-Fw` option names a feedback file.
    Otherwise the shared identity keeps every content.
-5. Check the graph against FPC's own trace. An include that FPC reads and the
-   graph does not list is recorded for the whole set, so a change to it voids
-   the set. A compiled unit outside the graph prevents storing.
+5. Check the graph against FPC's own trace. FPC does not report which unit
+   reads an include. An include that the graph lists for no unit is therefore
+   recorded for the whole set, so a change to it voids the set. A compiled unit outside the graph prevents storing.
 6. Store the resource copies and string tables (`.rsj`) that belong to a
    stored unit. Never store a unit that links an object, because FPC looks for
    the object relative to the source. An unrecognised file beside the units

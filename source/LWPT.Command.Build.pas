@@ -1113,7 +1113,7 @@ begin
       if not UnitRun.Retry(ABuildResult) then Break;
     until False;
     ACompilerExitCode := FpcExit;
-    AOutput := CacheOutput + UnitRun.Diagnostic
+    AOutput := CacheOutput + UnitRun.Diagnostic + UnitRun.Details
       + ADriver.DisplayOutput(StandardOutput, StandardError);
     if ABuildResult.Success then ACompiled.UnitCandidate := UnitRun.Candidate;
   finally
@@ -1805,7 +1805,8 @@ var
           if UseCache and Assigned(Cache)
              and (Compiled[AIndex].CacheSnapshot <> '') then
             try
-              StoreUnitCandidate(Cache, Compiled[AIndex].UnitCandidate, CapturedOutputs[AIndex]);
+              StoreUnitCandidate(Cache, Compiled[AIndex].UnitCandidate, CapturedOutputs[AIndex],
+                CapturedOutputs[AIndex]);
               if Cache.Store(Compiled[AIndex].CacheFingerprint,
                    Compiled[AIndex].CacheSnapshot,
                    PublicationRequest.BuildRequest.OutputKind,
