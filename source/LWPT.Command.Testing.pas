@@ -1596,7 +1596,7 @@ begin
           CompleteJob(AIndex, tjsCancelled);
           Exit;
         end;
-        if E is ELWPTUnboundedCompilerInputs then
+        if FVerbose and (E is ELWPTUnboundedCompilerInputs) then
           CacheDiagnostic := 'cache bypass: unavailable ('
             + BoundedSingleLine(E.Message, MaximumReasonsLength) + ')' + LineEnding
         else CacheDiagnostic := CacheUnavailableDiagnostic(E.ClassName,

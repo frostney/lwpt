@@ -713,6 +713,14 @@ begin
   CheckSources;
   Log := Invoke(['build']);
   Expect<Integer>(Pos('Extra.inc', Log)).ToBe(0);
+  { The log of a failing entry is printed also without --verbose. }
+  WriteTextFile(FRoot + '/src/main.pas', 'program Demo; uses Bridge, Side; begin Missing end.'#10);
+  Log := Invoke(['build'], '', 1);
+  Delete(Log, 1, Pos('(log: ', Log) + Length('(log: ') - 1);
+  Log := ReadBinaryFile(FRoot + '/' + Copy(Log, 1, Pos(')', Log) - 1));
+  Check('cache miss: unbounded-inputs' + LineEnding);
+  Expect<Integer>(Pos('Extra.inc:', Log)).ToBe(0);
+  WriteTextFile(FRoot + '/src/main.pas', 'program Demo;' + ProgramBody);
   { A complete result can still be reused when its units cannot. }
   WriteTextFile(FRoot + '/src/Extra.inc', '{$I ../src/Value.inc}'#10);
   WriteTextFile(FRoot + '/src/Value.inc', '{ empty }'#10);
@@ -859,7 +867,7 @@ end;
 {$IFDEF UNIX}
 procedure TLWPTPrivateUnits.TestLinkedLibrary;
 var
-  Flags, Log: string;
+  Flags, Log, Unreadable: string;
 
   { Make a real archive out of a compiled function. }
   procedure StoreLibrary(const ADirectory: string; const AValue: Integer);
@@ -917,6 +925,19 @@ begin
   Expect<Boolean>(Pos('cache hit:', Log) > 0).ToBe(True);
   StoreLibrary(ExtractFileDir(FRoot) + '/configured', 36);
   Build(79, 0, 0);
+  { An unreadable library might be the one the linker takes. }
+  Unreadable := ExtractFileDir(FRoot) + '/configured/libstored.tbd';
+  WriteTextFile(Unreadable, 'unreadable');
+  if FpChmod(Unreadable, 0) <> 0 then RaiseLastOSError;
+  try
+    if FpAccess(Unreadable, R_OK) <> 0 then
+    begin
+      Log := Invoke(['build', '--verbose']);
+      Expect<Boolean>(Pos('unverified linker input', Log) > 0).ToBe(True);
+    end;
+  finally
+    SysUtils.DeleteFile(Unreadable);
+  end;
   SysUtils.DeleteFile(FRoot + '/fpc.cfg');
   { An option that only the linker understands can add a directory. }
   StoreLibrary(FRoot + '/hidden', 40);
@@ -924,6 +945,11 @@ begin
     '"-Fllibs", "-k-Lhidden"', []));
   Log := Invoke(['build', '--verbose']);
   Expect<Boolean>(Pos('unverified linker option -k-Lhidden', Log) > 0).ToBe(True);
+  { A sysroot moves every directory of the system. }
+  WriteTextFile(FRoot + '/' + FTool + '.toml', StringReplace(Flags, '"-Fllibs"',
+    '"-Fllibs", "-XR/"', []));
+  Log := Invoke(['build', '--verbose']);
+  Expect<Boolean>(Pos('unverified linker option -XR/', Log) > 0).ToBe(True);
 end;
 {$ENDIF}
 
