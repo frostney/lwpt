@@ -29,7 +29,8 @@ type
   private
     FRoot, FTool, FCache: string;
     procedure Provider(const AValue: Integer; const AType: string = 'Integer');
-    function Invoke(const AArgs: array of string; const AFault: string = ''): string;
+    function Invoke(const AArgs: array of string; const AFault: string = '';
+      const AExitCode: Integer = 0): string;
     procedure Compilations(const AText, AFile: string; const ACount: Integer);
     procedure CheckCold(const AText: string);
     procedure CheckInputs(const AEnvironment: TStringArray; const AExpected: Integer;
@@ -92,7 +93,8 @@ begin
   SetFileModificationTime(Path, 1650000000, 0);
 end;
 
-function TLWPTPrivateUnits.Invoke(const AArgs: array of string; const AFault: string): string;
+function TLWPTPrivateUnits.Invoke(const AArgs: array of string; const AFault: string;
+  const AExitCode: Integer): string;
 var
   Run: TLwptResult;
   Env: TStringArray;
@@ -102,7 +104,8 @@ begin
   if AFault = '' then Run := RunLwpt(AArgs, FRoot, Env)
   else Run := RunLwptTesting(AArgs, FRoot, Env);
   Result := Run.Stdout + Run.Stderr;
-  if (Run.ExitCode <> 0) <> (AFault = 'always') then Fail(Result);
+  if AFault = 'always' then Expect<Boolean>(Run.ExitCode <> 0).ToBe(True)
+  else if Run.ExitCode <> AExitCode then Fail(Result);
 end;
 
 procedure TLWPTPrivateUnits.BeforeEach;
@@ -726,6 +729,14 @@ begin
   WriteTextFile(FRoot + '/src/Extra.inc', #10);
   Log := Invoke(['build', '--verbose']);
   Check('unit cache: nothing restored: no-result');
+  { A failing test prints its log. Only a verbose one explains the units. }
+  WriteTextFile(FRoot + '/src/Broken.Test.pas', 'program Broken; uses Bridge; begin WriteLn(''broken''); Halt(3) end.'#10);
+  Log := Invoke(['test', 'src/Broken.Test.pas'], '', 1);
+  Expect<Integer>(Pos('unit cache', Log)).ToBe(0);
+  Expect<Boolean>(Pos('broken', Log) > 0).ToBe(True);
+  RecursiveDelete(FCache);
+  Log := Invoke(['test', '--verbose', 'src/Broken.Test.pas'], '', 1);
+  Check('unit cache: nothing restored: no-result');
   {$IFDEF LINUX}
   { The compile succeeds, but leaves its assembler files. }
   WriteTextFile(FRoot + '/' + FTool + '.toml', StringReplace(Manifest,
@@ -879,7 +890,7 @@ begin
     'output = "build/demo", flags = ["-Fllibs"]', []);
   WriteTextFile(FRoot + '/' + FTool + '.toml', Flags);
   WriteTextFile(FRoot + '/src/Side.pas', 'unit Side; {$mode delphi} interface'#10
-    + '{$LINKLIB c}{$ifdef NEVER_DEFINED}{$LINKLIB absent}{$endif}{$LINKLIB libstored.a}'#10
+    + '{$LINKLIB c}{$ifdef NEVER_DEFINED}{$LINKLIB absent}{$endif}{$LINKLIB stored.so.1}'#10
     + 'function Echo: LongInt; external name ''fixture_stored'';'#10
     + 'implementation end.'#10);
   StoreLibrary(FRoot + '/libs', 10);
@@ -895,6 +906,18 @@ begin
   Build(73, 0, 0);
   SysUtils.DeleteFile(FRoot + '/libstored.a');
   Build(63, 0, 0);
+  { So can a directory that only the default configuration names. The
+    linker reads its leading "=" as the empty sysroot. }
+  WriteTextFile(FRoot + '/' + FTool + '.toml', Manifest);
+  WriteTextFile(FRoot + '/fpc.cfg', InstalledCompilerConfig + #10'-Fl=' + ExtractFileDir(FRoot)
+    + '/configured'#10);
+  StoreLibrary(ExtractFileDir(FRoot) + '/configured', 35);
+  Build(78, 1, 1);
+  Log := Invoke(['build', '--verbose']);
+  Expect<Boolean>(Pos('cache hit:', Log) > 0).ToBe(True);
+  StoreLibrary(ExtractFileDir(FRoot) + '/configured', 36);
+  Build(79, 0, 0);
+  SysUtils.DeleteFile(FRoot + '/fpc.cfg');
   { An option that only the linker understands can add a directory. }
   StoreLibrary(FRoot + '/hidden', 40);
   WriteTextFile(FRoot + '/' + FTool + '.toml', StringReplace(Flags, '"-Fllibs"',

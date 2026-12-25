@@ -64,7 +64,7 @@ type
   TLWPTUnitRun = class
   private
     FInputs: TLWPTUnitInputs;
-    FDirectory, FProgram, FContext, FDiagnostic, FExecutable: string;
+    FDirectory, FProgram, FContext, FDiagnostic, FDetails, FExecutable: string;
     FRunConfiguration, FConfiguration: string;
     FNames, FExternal, FCompiled, FPaths, FLoaded, FResources: TStringList;
     FGroup: TLWPTUnitGroup;
@@ -79,6 +79,7 @@ type
     function TraceLine(const ALine: string): Boolean;
     function Load(const ACache: TLWPTBuildCache): Integer;
     procedure Report(const AMessage: string);
+    procedure Explain(const AMessage: string);
     procedure Clear;
     procedure ClearAttempt;
     function RequiredSources: TStringArray;
@@ -95,19 +96,22 @@ type
     procedure TraceOverflow;
     function Retry(const AResult: TLWPTBuildResult): Boolean;
     function Candidate: TLWPTUnitCandidate;
-    procedure PublishUnits(const ACache: TLWPTBuildCache; var AOutput: string);
+    { ADetails receives the reason why a set was not stored. }
+    procedure PublishUnits(const ACache: TLWPTBuildCache; var AOutput, ADetails: string);
     property GroupWaitMilliseconds: QWord read FGroupWaitMilliseconds;
     property Trace: Boolean read FTrace;
     property Diagnostic: string read FDiagnostic;
+    { Only for verbose output: why units were not restored or stored. }
+    property Details: string read FDetails;
   end;
 
 { Plan the next compiles in one compatible group. A private compiler
   reads the verified set but never replaces it. }
 function PlanUnitCompiles(const AAvailable: TStrings;
   const ARequired: array of TStringArray): TLWPTUnitTurns;
-{ AOutput receives the reason why a set was not stored. }
+{ ADetails receives the reason why there is no set to store. }
 function StoreUnitCandidate(const ACache: TLWPTBuildCache;
-  const ACandidate: TLWPTUnitCandidate; var AOutput: string): Boolean;
+  const ACandidate: TLWPTUnitCandidate; var AOutput, ADetails: string): Boolean;
 
 implementation
 
@@ -421,6 +425,11 @@ begin
   FDiagnostic := FDiagnostic + AMessage + LineEnding;
 end;
 
+procedure TLWPTUnitRun.Explain(const AMessage: string);
+begin
+  FDetails := FDetails + AMessage + LineEnding;
+end;
+
 procedure TLWPTUnitRun.Clear;
 begin
   if LongPathDirectoryExists(FDirectory) then WipeDir(FDirectory);
@@ -557,7 +566,7 @@ begin
         if Separator < 3 then Exit;
         Name := Copy(Item, 2, Separator - 2);
         State := Copy(Item, Separator + 1, MaxInt);
-        Reason := 'changed compiler input ' + Name;
+        Reason := 'changed compiler input ' + ProjectRelativePath(GetCurrentDir, Name);
         if State = '-' then
         begin
           if FileExists(Name) then Exit;
@@ -629,8 +638,9 @@ begin
     end;
     if Result = 0 then Reason := 'no unchanged unit';
   finally
-    if Result = 0 then
-      Report('unit cache: nothing restored: ' + IfThen(Reason = '', 'invalid unit set', Reason));
+    { The caller reports an exception. }
+    if (Result = 0) and (ExceptObject = nil) then
+      Explain('unit cache: nothing restored: ' + IfThen(Reason = '', 'invalid unit set', Reason));
     Index.Free;
     Files.Free;
     Resources.Free;
@@ -709,7 +719,7 @@ begin
   if (ACache = nil) or (AUnitDirectory = '') then Exit;
   if AInputs.Context = '' then
   begin
-    if AInputs.Bypass <> '' then Report('unit cache bypass: ' + AInputs.Bypass);
+    if AInputs.Bypass <> '' then Explain('unit cache bypass: ' + AInputs.Bypass);
     Exit;
   end;
   ClearFailed := False;
@@ -803,7 +813,7 @@ begin
       Report('unit cache: restored ' + IntToStr(FRestored)
         + IfThen(FRestored = 1, ' private unit', ' private units'));
     if not FTrace then
-      Report('unit cache: not stored: another test program stores these units');
+      Explain('unit cache: not stored: another test program stores these units');
   except
     on E: Exception do
     begin
@@ -1082,7 +1092,7 @@ end;
 { A plan can give a worker a private compile, never permission to
   replace the producer's set. Tell the group about new units only
   after the shared store has accepted them. }
-procedure TLWPTUnitRun.PublishUnits(const ACache: TLWPTBuildCache; var AOutput: string);
+procedure TLWPTUnitRun.PublishUnits(const ACache: TLWPTBuildCache; var AOutput, ADetails: string);
 var
   Units: TLWPTUnitCandidate;
 begin
@@ -1093,19 +1103,18 @@ begin
     Ready;
     Exit;
   end;
-  if StoreUnitCandidate(ACache, Units, AOutput) then Ready
+  if StoreUnitCandidate(ACache, Units, AOutput, ADetails) then Ready
   else if Units.Fingerprint <> '' then ReleaseGroup(True);
 end;
 
-{ AOutput receives the reason why a set was not stored. }
 function StoreUnitCandidate(const ACache: TLWPTBuildCache;
-  const ACandidate: TLWPTUnitCandidate; var AOutput: string): Boolean;
+  const ACandidate: TLWPTUnitCandidate; var AOutput, ADetails: string): Boolean;
 var
   Reason: string;
 begin
   Result := False;
   if ACandidate.Skipped <> '' then
-    AOutput := AOutput + 'unit cache: not stored: ' + ACandidate.Skipped + LineEnding;
+    ADetails := ADetails + 'unit cache: not stored: ' + ACandidate.Skipped + LineEnding;
   if (ACache = nil) or (ACandidate.Fingerprint = '') then Exit;
   Reason := 'the shared cache did not admit the unit set';
   try
