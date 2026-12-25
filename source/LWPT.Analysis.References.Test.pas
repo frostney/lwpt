@@ -56,6 +56,8 @@ begin
   Refs := References('{$modeswitch multilinestrings+}const S = `line { '''#10'uses No;`; {$I body.inc}', 'demo.pas', nil, False);
   Expect<Integer>(Length(Refs.Items)).ToBe(1);
   Expect<string>(Refs.Uncertain).ToBe('');
+  Refs := References('program Demo; {$mode objfpc} uses Foo in `alt/foo.pas`;', 'demo.pas', nil, False);
+  Expect<Boolean>(Pos('unit filename', Refs.Uncertain) > 0).ToBe(True);
 end;
 
 procedure TLWPTReferenceTests.Sections;
