@@ -71,8 +71,6 @@ const
   SEMVER_SPEC_VERSION = '2.0.0';
   MAX_SEMVER_LENGTH = 256;
   MAX_SAFE_COMPONENT_LENGTH = 16;
-  { Longest identifier of a prerelease or build, as in node-semver. }
-  MAX_SAFE_IDENTIFIER_LENGTH = MAX_SEMVER_LENGTH - 6;
 
   RELEASE_TYPE_MAJOR = 'major';
   RELEASE_TYPE_PREMAJOR = 'premajor';
@@ -172,6 +170,8 @@ implementation
 const
   { The comparator that no version satisfies. }
   NULL_COMPARATOR = '<0.0.0-0';
+  { Longest identifier of a prerelease, as in node-semver. }
+  MAX_SAFE_IDENTIFIER_LENGTH = MAX_SEMVER_LENGTH - 6;
 
 type
   { The parts of a version or an x-range as text. A part that is not there is
@@ -501,7 +501,7 @@ var
   Limit: Integer;
 begin
   Result := NumberEnd(AText, AStart, True);
-  if not IsAlphaNumericDash(CharAt(AText, Result)) then
+  if not IsAlpha(CharAt(AText, Result)) and (CharAt(AText, Result) <> '-') then
     Exit(NumberEnd(AText, AStart, ALoose));
   Inc(Result);
   Limit := Result + MAX_SAFE_IDENTIFIER_LENGTH;
@@ -512,8 +512,7 @@ end;
 function BuildIdentifierEnd(const AText: string; const AStart: Integer): Integer;
 begin
   Result := AStart;
-  while (Result < AStart + MAX_SAFE_IDENTIFIER_LENGTH)
-    and IsAlphaNumericDash(CharAt(AText, Result)) do
+  while IsAlphaNumericDash(CharAt(AText, Result)) do
     Inc(Result);
 end;
 
@@ -1366,7 +1365,7 @@ function ExpandHyphenRange(const ARange: string;
 const
   Separator = ' - ';
 var
-  Low, High: TVersionParts;
+  LowParts, HighParts: TVersionParts;
   LowText, HighText: string;
   Index: Integer;
 begin
@@ -1374,34 +1373,37 @@ begin
   if Index = 0 then
     Exit(ARange);
   LowText := Copy(ARange, 1, Index - 1);
+  { A removed build can leave a space in front. }
+  if CharAt(LowText, 1) = ' ' then
+    Delete(LowText, 1, 1);
   HighText := Copy(ARange, Index + Length(Separator), MaxInt);
-  if not MatchVersion(LowText, False, AOptions.Loose, Low)
-    or not MatchVersion(HighText, False, AOptions.Loose, High) then
+  if not MatchVersion(LowText, False, AOptions.Loose, LowParts)
+    or not MatchVersion(HighText, False, AOptions.Loose, HighParts) then
     Exit(ARange);
 
-  if IsWildcardIdentifier(Low.Major) then
+  if IsWildcardIdentifier(LowParts.Major) then
     LowText := ''
-  else if IsWildcardIdentifier(Low.Minor) then
-    LowText := '>=' + Low.Major + '.0.0' + ZeroSuffix(AOptions)
-  else if IsWildcardIdentifier(Low.Patch) then
-    LowText := '>=' + Low.Major + '.' + Low.Minor + '.0' + ZeroSuffix(AOptions)
-  else if Low.Prerelease <> '' then
+  else if IsWildcardIdentifier(LowParts.Minor) then
+    LowText := '>=' + LowParts.Major + '.0.0' + ZeroSuffix(AOptions)
+  else if IsWildcardIdentifier(LowParts.Patch) then
+    LowText := '>=' + LowParts.Major + '.' + LowParts.Minor + '.0' + ZeroSuffix(AOptions)
+  else if LowParts.Prerelease <> '' then
     LowText := '>=' + LowText
   else
     LowText := '>=' + LowText + ZeroSuffix(AOptions);
 
-  if IsWildcardIdentifier(High.Major) then
+  if IsWildcardIdentifier(HighParts.Major) then
     HighText := ''
-  else if IsWildcardIdentifier(High.Minor) then
-    HighText := '<' + Successor(High.Major) + '.0.0-0'
-  else if IsWildcardIdentifier(High.Patch) then
-    HighText := '<' + High.Major + '.' + Successor(High.Minor) + '.0-0'
-  else if High.Prerelease <> '' then
-    HighText := '<=' + High.Major + '.' + High.Minor + '.' + High.Patch
-      + '-' + High.Prerelease
+  else if IsWildcardIdentifier(HighParts.Minor) then
+    HighText := '<' + Successor(HighParts.Major) + '.0.0-0'
+  else if IsWildcardIdentifier(HighParts.Patch) then
+    HighText := '<' + HighParts.Major + '.' + Successor(HighParts.Minor) + '.0-0'
+  else if HighParts.Prerelease <> '' then
+    HighText := '<=' + HighParts.Major + '.' + HighParts.Minor + '.' + HighParts.Patch
+      + '-' + HighParts.Prerelease
   else if AOptions.IncludePrerelease then
-    HighText := '<' + High.Major + '.' + High.Minor + '.'
-      + Successor(High.Patch) + '-0'
+    HighText := '<' + HighParts.Major + '.' + HighParts.Minor + '.'
+      + Successor(HighParts.Patch) + '-0'
   else
     HighText := '<=' + HighText;
   Result := Trim(LowText + ' ' + HighText);
@@ -1811,11 +1813,20 @@ begin
 end;
 
 function ComparatorTest(const AComparator: TSemverComparator;
-  const AVersion: TSemver; const AOptions: TSemverOptions): Boolean;
+  const AVersion: TSemver): Boolean;
+var
+  Comparison: Integer;
 begin
   if AComparator.IsAny then
     Exit(True);
-  Result := Cmp(AVersion.Version, AComparator.Operator, AComparator.Semver.Version, AOptions);
+  Comparison := CompareSemverValues(AVersion, AComparator.Semver);
+  case Comparison of
+    -1: Result := StartsWith(AComparator.Operator, '<');
+    1: Result := StartsWith(AComparator.Operator, '>');
+  else
+    Result := (AComparator.Operator = '') or
+      EndsWith(AComparator.Operator, '=');
+  end;
 end;
 
 function ComparatorIntersects(const ALeft, ARight: TSemverComparator;
@@ -1872,7 +1883,7 @@ var
   Allowed: TSemver;
 begin
   for I := 0 to High(ASet) do
-    if not ComparatorTest(ASet[I], AVersion, AOptions) then
+    if not ComparatorTest(ASet[I], AVersion) then
       Exit(False);
 
   if (Length(AVersion.Prerelease) > 0) and not AOptions.IncludePrerelease then
@@ -1999,10 +2010,10 @@ function MinVersion(const ARange: string;
   const AOptions: TSemverOptions): string;
 var
   ParsedRange: TSemverRange;
-  MinValue: TSemver;
-  I, J: Integer;
-  ComparatorVersion: TSemver;
-  SetMin: string;
+  Comparators: TSemverComparatorArray;
+  Comparator: TSemverComparator;
+  Candidate, SetMin, Lowest: TSemver;
+  HasSetMin, HasLowest: Boolean;
 begin
   ParsedRange := MustParseRange(ARange, AOptions);
   if Satisfies('0.0.0', ARange, AOptions) then
@@ -2010,44 +2021,43 @@ begin
   if Satisfies('0.0.0-0', ARange, AOptions) then
     Exit('0.0.0-0');
 
-  Result := '';
-  for I := 0 to High(ParsedRange.SetOfComparators) do
+  HasLowest := False;
+  for Comparators in ParsedRange.SetOfComparators do
   begin
-    SetMin := '';
-    for J := 0 to High(ParsedRange.SetOfComparators[I]) do
+    HasSetMin := False;
+    for Comparator in Comparators do
     begin
-      if ParsedRange.SetOfComparators[I][J].IsAny then
+      if Comparator.IsAny or StartsWith(Comparator.Operator, '<') then
         Continue;
-      ComparatorVersion := ParsedRange.SetOfComparators[I][J].Semver;
-      if ParsedRange.SetOfComparators[I][J].Operator = '>' then
+      Candidate := Comparator.Semver;
+      if Comparator.Operator = '>' then
       begin
-        if Length(ComparatorVersion.Prerelease) = 0 then
-          Inc(ComparatorVersion.Patch)
+        { The next version: a higher patch, or one more identifier. }
+        if Length(Candidate.Prerelease) = 0 then
+          Inc(Candidate.Patch)
         else
         begin
-          SetLength(ComparatorVersion.Prerelease,
-            Length(ComparatorVersion.Prerelease) + 1);
-          ComparatorVersion.Prerelease[High(ComparatorVersion.Prerelease)].Kind := sikNumeric;
-          ComparatorVersion.Prerelease[High(ComparatorVersion.Prerelease)].NumericValue := 0;
-          ComparatorVersion.Prerelease[High(ComparatorVersion.Prerelease)].TextValue := '0';
+          SetLength(Candidate.Prerelease, Length(Candidate.Prerelease) + 1);
+          Candidate.Prerelease[High(Candidate.Prerelease)].Kind := sikNumeric;
+          Candidate.Prerelease[High(Candidate.Prerelease)].NumericValue := 0;
+          Candidate.Prerelease[High(Candidate.Prerelease)].TextValue := '0';
         end;
-        ComparatorVersion.Version := NormalizeVersion(ComparatorVersion);
-        if (SetMin = '') or (Compare(ComparatorVersion.Version, SetMin, AOptions) > 0) then
-          SetMin := ComparatorVersion.Version;
-      end
-      else if (ParsedRange.SetOfComparators[I][J].Operator = '') or
-        (ParsedRange.SetOfComparators[I][J].Operator = '>=') then
-      begin
-        if (SetMin = '') or (Compare(ComparatorVersion.Version, SetMin, AOptions) > 0) then
-          SetMin := ComparatorVersion.Version;
+        Candidate.Version := NormalizeVersion(Candidate);
       end;
+      if not HasSetMin or (CompareSemverValues(Candidate, SetMin) > 0) then
+        SetMin := Candidate;
+      HasSetMin := True;
     end;
-    if (SetMin <> '') and ((Result = '') or (Compare(SetMin, Result, AOptions) < 0)) then
-      Result := SetMin;
+    if HasSetMin and (not HasLowest or
+      (CompareSemverValues(SetMin, Lowest) < 0)) then
+      Lowest := SetMin;
+    HasLowest := HasLowest or HasSetMin;
   end;
 
-  if (Result <> '') and Satisfies(Result, ARange, AOptions) then
-    Exit;
+  if HasLowest then
+    for Comparators in ParsedRange.SetOfComparators do
+      if TestComparatorSet(Comparators, Lowest, AOptions) then
+        Exit(Lowest.Version);
   Result := '';
 end;
 
