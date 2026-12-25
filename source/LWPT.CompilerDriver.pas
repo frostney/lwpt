@@ -110,6 +110,9 @@ type
     function ExecutableName: string; virtual; abstract;
     function BuildStandardInput(const ARequest: TLWPTBuildRequest): string;
       virtual;
+    { The arguments that make the linker write a map beside the executable.
+      Raises when the driver has no such option. }
+    function LinkMapArguments: LWPT.Core.TStringArray; virtual;
     function SeparateStandardError: Boolean; virtual;
     function CompilationTimeoutMilliseconds: QWord; virtual;
     function ProbeTimeoutMilliseconds: QWord; virtual;
@@ -190,6 +193,13 @@ end;
 function TLWPTCompilerDriver.SearchesProjectRoot: Boolean;
 begin
   Result := False;
+end;
+
+function TLWPTCompilerDriver.LinkMapArguments: LWPT.Core.TStringArray;
+begin
+  Result := nil;
+  raise ELWPTCompilerDriverError.CreateFmt(
+    'compiler driver "%s" cannot keep link files', [CompilerID]);
 end;
 
 function TLWPTCompilerDriver.WorkingDirectory: string;
