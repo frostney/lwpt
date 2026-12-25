@@ -303,12 +303,13 @@ function CreateUploadPackTransport(
   const AOptions: THTTPRequestOptions): TGitUploadPackTransport;
 
 { Compare ACommit (40 hex characters) with the tag whose advertised object is
-  ATagObject. Both directions are proven from hash-verified commits; a peel
-  claim in the listing is never used. Raises EGitReachabilityError when the
+  ATagObject. Both directions are proven from hash-verified commits, and the
+  tag's target comes from its own object, not from a peel claim. Raises EGitReachabilityError when the
   host cannot show the order (no protocol v2 `filter`, unknown commit, limit,
   malformed response). }
 function CompareCommits(const ATransport: TGitUploadPackTransport;
-  const ARepoURL, ACommit, ATagObject: string): TGitCommitOrder; overload;
+  const ARepoURL, ACommit, ATagObject: string;
+  const ALimits: TGitProofLimits): TGitCommitOrder; overload;
 function CompareCommits(const ARepoURL, ACommit, ATagObject: string;
   const AOptions: THTTPRequestOptions): TGitCommitOrder; overload;
 
@@ -1345,11 +1346,11 @@ begin
   Elapsed := GetTickCount64 - ARun.StartedAt;
   if Elapsed >= ARun.Limits.TimeoutMilliseconds then
     raise EGitProofDeadlineExceeded.CreateFmt(
-      'reachability proof exceeded its %d ms deadline',
+      'commit-history proof exceeded its %d ms deadline',
       [ARun.Limits.TimeoutMilliseconds]);
   if ARun.BytesReceived >= ARun.Limits.MaxTotalBytes then
     raise EGitResponseTooLarge.CreateFmt(
-      'reachability proof exceeded its %d-byte budget',
+      'commit-history proof exceeded its %d-byte budget',
       [ARun.Limits.MaxTotalBytes]);
   Result.TimeoutMilliseconds := ARun.Limits.TimeoutMilliseconds - Elapsed;
   Result.MaxResponseBytes := ARun.Limits.MaxTotalBytes - ARun.BytesReceived;
@@ -1367,11 +1368,11 @@ begin
   { A transport that overran its allowance is still bounded here. }
   if GetTickCount64 - ARun.StartedAt > ARun.Limits.TimeoutMilliseconds then
     raise EGitProofDeadlineExceeded.CreateFmt(
-      'reachability proof exceeded its %d ms deadline',
+      'commit-history proof exceeded its %d ms deadline',
       [ARun.Limits.TimeoutMilliseconds]);
   if ARun.BytesReceived > ARun.Limits.MaxTotalBytes then
     raise EGitResponseTooLarge.CreateFmt(
-      'reachability proof exceeded its %d-byte budget',
+      'commit-history proof exceeded its %d-byte budget',
       [ARun.Limits.MaxTotalBytes]);
 end;
 
@@ -1391,7 +1392,7 @@ procedure CheckProofDeadline(const ARun: TReachabilityRun);
 begin
   if GetTickCount64 > ProofDeadline(ARun) then
     raise EGitProofDeadlineExceeded.CreateFmt(
-      'reachability proof exceeded its %d ms deadline',
+      'commit-history proof exceeded its %d ms deadline',
       [ARun.Limits.TimeoutMilliseconds]);
 end;
 
@@ -1761,7 +1762,7 @@ begin
   except
     on E: EGitPackDeadlineExceeded do
       raise EGitProofDeadlineExceeded.CreateFmt(
-        'reachability proof exceeded its %d ms deadline',
+        'commit-history proof exceeded its %d ms deadline',
         [ALimits.TimeoutMilliseconds]);
     on E: EGitPackError do
       raise EGitReachabilityError.CreateFmt('%s sent an invalid pack: %s',
@@ -1810,6 +1811,7 @@ function CompareCommitsCore(var ARun: TReachabilityRun; const ARepoURL,
 var
   Graph: TGitCommitGraph;
   TagCommit: string;
+  TagReceived: Boolean;
 begin
   if ACommit = ATagObject then Exit(gcoSame);
   RequireCommitFetches(ARun, ARepoURL);
@@ -1822,6 +1824,7 @@ begin
     if Graph.FindReachingStart([ATagObject], ACommit,
          ProofDeadline(ARun)) = 0 then
       Exit(gcoBehind);
+    TagReceived := Graph.Contains(TagCommit);
   finally
     Graph.Free;
   end;
@@ -1830,7 +1833,11 @@ begin
     if Graph.FindReachingStart([ACommit], TagCommit,
          ProofDeadline(ARun)) = 0 then
       Exit(gcoAhead);
-    { Without the pin's own commit the pack says nothing about its history. }
+    { Commits that are apart are each in the pack of their own side. A pack
+      without its commit says nothing about the history. }
+    if not TagReceived then
+      raise EGitReachabilityError.CreateFmt(
+        'upload-pack did not send the commit of tag object %s', [ATagObject]);
     if not Graph.Contains(ACommit) then
       raise EGitReachabilityError.CreateFmt(
         'upload-pack did not send commit %s', [ACommit]);
@@ -1841,7 +1848,8 @@ begin
 end;
 
 function CompareCommits(const ATransport: TGitUploadPackTransport;
-  const ARepoURL, ACommit, ATagObject: string): TGitCommitOrder;
+  const ARepoURL, ACommit, ATagObject: string;
+  const ALimits: TGitProofLimits): TGitCommitOrder;
 var Run: TReachabilityRun;
 begin
   if not IsFullGitObjectId(ACommit) then
@@ -1850,14 +1858,14 @@ begin
   if not IsFullGitObjectId(ATagObject) then
     raise EGitReachabilityError.CreateFmt(
       '"%s" is not a full 40-character object id', [ATagObject]);
-  Run := OpenRun(ATransport, DefaultGitProofLimits);
+  Run := OpenRun(ATransport, ALimits);
   try
     Result := CompareCommitsCore(Run, ARepoURL, LowerCase(ACommit),
       LowerCase(ATagObject));
   except
     on E: EGitPackDeadlineExceeded do
       raise EGitProofDeadlineExceeded.CreateFmt(
-        'reachability proof exceeded its %d ms deadline',
+        'commit-history proof exceeded its %d ms deadline',
         [Run.Limits.TimeoutMilliseconds]);
     on E: EGitPackError do
       raise EGitReachabilityError.CreateFmt('%s sent an invalid pack: %s',
@@ -1871,7 +1879,8 @@ var Transport: TGitUploadPackTransport;
 begin
   Transport := CreateUploadPackTransport(AOptions);
   try
-    Result := CompareCommits(Transport, ARepoURL, ACommit, ATagObject);
+    Result := CompareCommits(Transport, ARepoURL, ACommit, ATagObject,
+      DefaultGitProofLimits);
   finally
     Transport.Free;
   end;

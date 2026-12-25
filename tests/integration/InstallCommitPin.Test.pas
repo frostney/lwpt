@@ -62,6 +62,7 @@ type
     procedure TestPinAheadOfLatestTagStays;
     procedure TestPinBehindLatestTagMoves;
     procedure TestNightlyTagAheadStays;
+    procedure TestBranchAheadStaysWithAnOlderLock;
     procedure TestUnorderedPinStaysWithReason;
   end;
 
@@ -574,6 +575,25 @@ begin
   end;
 end;
 
+{ The branch passed the latest tag after the project locked it. }
+procedure TInstallCommitPin.TestBranchAheadStaysWithAnOlderLock;
+var Root: string; Run: TLwptResult;
+begin
+  try
+    WriteReachRefs('branch|next|' + Commit('c3') + '|'#10);
+    Root := FScratch + '/branch';
+    InstallPin(Root, 'next');
+    WriteReachRefs('branch|next|' + Commit('c6') + '|'#10);
+    Run := RunLwptIn(Root, ['outdated']);
+    DumpRunFailure('outdated branch', Run, 0);
+    Expect<Integer>(Run.ExitCode).ToBe(0);
+    Expect<Boolean>(Pos('0.2.0   ahead', Run.Stdout) > 0).ToBe(True);
+    ExpectUpdateKeeps(Root, 'next is ahead of v0.2.0');
+  finally
+    WriteReachRefs('');
+  end;
+end;
+
 procedure TInstallCommitPin.TestUnorderedPinStaysWithReason;
 var Root, Reason: string; Run: TLwptResult;
 begin
@@ -626,6 +646,8 @@ begin
     TestPinBehindLatestTagMoves);
   Test('a nightly tag ahead of the latest version stays',
     TestNightlyTagAheadStays);
+  Test('a branch that passed the latest tag stays with an older lock',
+    TestBranchAheadStaysWithAnOlderLock);
   Test('a pin with no order against the latest tag stays with the reason',
     TestUnorderedPinStaysWithReason);
 end;

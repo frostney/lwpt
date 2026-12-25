@@ -65,6 +65,7 @@ type
     procedure TestStaleLockDoesNotMoveARequestBack;
     procedure TestHistoryOrdersCommitsAndNamedRefs;
     procedure TestNamedRefUsesTheLockedCommit;
+    procedure TestBranchPinUsesTheBranchTip;
     procedure TestUnknownOrderKeepsThePinWithAReason;
   end;
 
@@ -398,7 +399,9 @@ function MockPinRefs(const ARepoURL: string;
   const AOptions: THTTPRequestOptions): TGitRefArray;
 begin
   Result := MockLeafRefs(ARepoURL, AOptions);
-  SetLength(Result, 4);
+  SetLength(Result, 5);
+  Result[4] := Tag('main', StringOfChar('6', 40));
+  Result[4].Kind := rkBranch;
   Result[2] := Tag('nightly', StringOfChar('1', 40));
   Result[2].PeeledSHA := StringOfChar('2', 40);
   Result[3] := Tag('nightly', StringOfChar('3', 40));
@@ -483,6 +486,29 @@ begin
   Expect<string>(ComparedCommit).ToBe(StringOfChar('2', 40));
 end;
 
+procedure TPinOrderSuite.TestBranchPinUsesTheBranchTip;
+var Lock: TResolvedArray;
+begin
+  MockError := '';
+  MockOrder := gcoAhead;
+  { The lock holds an earlier commit of the branch. }
+  Status('main', 'main');
+  Expect<string>(ComparedCommit).ToBe(StringOfChar('6', 40));
+  Expect<string>(Status('main', '')).ToBe('ahead');
+  Expect<string>(ComparedCommit).ToBe(StringOfChar('6', 40));
+  { A tag of the same name counts only when the lock did not take the
+    branch. }
+  SetLength(Lock, 1);
+  Lock[0] := LockEntry('widget', 'nightly');
+  Lock[0].CommitSHA := StringOfChar('4', 40);
+  Lock[0].RefKind := RefKindBranch;
+  Entry('nightly', Lock);
+  Expect<string>(ComparedCommit).ToBe(StringOfChar('3', 40));
+  Lock[0].RefKind := RefKindTag;
+  Entry('nightly', Lock);
+  Expect<string>(ComparedCommit).ToBe(StringOfChar('4', 40));
+end;
+
 procedure TPinOrderSuite.TestUnknownOrderKeepsThePinWithAReason;
 var Apart, Failed, Missing: TOutdatedEntry; Entries: TOutdatedEntryArray;
 begin
@@ -520,8 +546,10 @@ begin
     TestStaleLockDoesNotMoveARequestBack);
   Test('commit history orders commits and named refs',
     TestHistoryOrdersCommitsAndNamedRefs);
-  Test('a named ref is compared at its locked commit',
+  Test('a tag is compared at its locked commit',
     TestNamedRefUsesTheLockedCommit);
+  Test('a branch is compared at its advertised tip',
+    TestBranchPinUsesTheBranchTip);
   Test('an unknown order keeps the pin and says why',
     TestUnknownOrderKeepsThePinWithAReason);
 end;

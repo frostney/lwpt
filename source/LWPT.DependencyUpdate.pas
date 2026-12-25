@@ -309,29 +309,42 @@ begin
   Result := ClassifyOutdatedStatus(ALocked, ALatest);
 end;
 
-{ The commit a pin stands for: the commit itself, or for a named ref the
-  locked commit, or what the host advertises when the lock has no such ref. }
+{ The commit a pin stands for. A commit pin names it. A tag is what the lock
+  installed, or what the host advertises when the lock has no such ref. A
+  branch pin follows its branch, so the advertised tip counts even when the
+  lock is older. }
 function PinnedCommit(const ADep: TDependency; const ALock: TResolvedArray;
   const ARefs: TGitRefArray): string;
-var i: Integer;
+var
+  i: Integer;
+  Branch, Locked, LockedKind, Tag: string;
 begin
   if (ADep.VersionKind = vkCommitSha)
      and (Length(ADep.VersionSpec) = 40) then
     Exit(ADep.VersionSpec);
+  if ADep.VersionKind <> vkLiteralTag then Exit('');
+  Branch := '';
+  Locked := '';
+  LockedKind := '';
+  Tag := '';
   for i := 0 to High(ALock) do
     if SameText(ALock[i].Name, ADep.Name)
        and (ALock[i].Version = ADep.VersionSpec) then
-      Exit(ALock[i].CommitSHA);
-  Result := '';
-  if ADep.VersionKind <> vkLiteralTag then Exit;
-  { A tag wins over a branch of the same name, as it does in resolution. }
+    begin
+      Locked := ALock[i].CommitSHA;
+      LockedKind := ALock[i].RefKind;
+    end;
   for i := 0 to High(ARefs) do
     if ARefs[i].Name = ADep.VersionSpec then
-    begin
-      if ARefs[i].PeeledSHA <> '' then Result := ARefs[i].PeeledSHA
-      else Result := ARefs[i].SHA;
-      if ARefs[i].Kind = rkTag then Exit;
-    end;
+      if ARefs[i].Kind = rkBranch then Branch := ARefs[i].SHA
+      else if ARefs[i].PeeledSHA <> '' then Tag := ARefs[i].PeeledSHA
+      else Tag := ARefs[i].SHA;
+  { A tag wins over a branch of the same name, as it does in resolution,
+    unless the lock says that the pin is the branch. }
+  if (Branch <> '') and ((Tag = '') or (LockedKind = RefKindBranch)) then
+    Exit(Branch);
+  if Locked <> '' then Exit(Locked);
+  Result := Tag;
 end;
 
 { Text a host may have sent, safe for a terminal and for JSON. }
@@ -366,9 +379,7 @@ begin
     else
       Order := CompareCommits(ARepoURL, ACommit, ATagObject, AOptions);
   except
-    on E: ELWPTError do
-      raise;
-    on E: Exception do
+    on E: EGitProtocolError do
     begin
       AEntry.Reason := PlainText(E.Message);
       Exit;

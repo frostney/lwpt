@@ -1,6 +1,8 @@
 # Commit-SHA pins must be reachable from an advertised branch or tag
 
 > **Lockfile schema v4 ([ADR-0052](./0052-lockfile-schema-v4-framed-tree-digest.md)):** the lock is now schema v4. `reachableFrom` is unchanged there; the references below to an additive schema-v3 field and to an unchanged v3 schema describe the lock when this record was accepted.
+>
+> **Extended by [ADR-0077](./0077-updates-keep-pins-ahead.md):** `outdated` and `update` use the same commits-only fetches and limits to order a pin against the latest tag.
 
 Issue [#303](https://github.com/frostney/lwpt/issues/303) found that a dependency pinned to a commit SHA installed whatever the host's archive endpoint served for that id. GitHub and GitLab serve commits that exist only in forks, pull requests, or merge requests under the upstream repository's name, so `actions/checkout@c7d749a2d57b4b375d1ebcd17cfbfb60c676f18e` (Chainguard's documented imposter commit) installed fork code that looks like upstream. When every requirement for a dependency was a SHA, resolution skipped ref listing entirely.
 
