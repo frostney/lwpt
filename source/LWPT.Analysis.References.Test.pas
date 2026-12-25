@@ -77,6 +77,11 @@ begin
       end;
       Expect<Boolean>(Problem <> '').ToBe(True);
     end;
+  for Text in LWPT.Core.TStringArray.Create('`alt/foo.pas`', ''''''''#10'alt/foo.pas'#10'''''''') do
+  begin
+    Refs := References('program Demo; {$mode objfpc} uses Foo in ' + Text + ';', 'demo.pas', nil, False);
+    Expect<Boolean>(Pos('unit filename', Refs.Uncertain) > 0).ToBe(True);
+  end;
 end;
 
 procedure TLWPTReferenceTests.Sections;

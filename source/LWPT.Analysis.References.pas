@@ -505,6 +505,8 @@ var
   Pending: TLWPTPendingUnit;
   I: Integer;
 begin
+  { FPC joins the lines of such a string and strips their indentation. }
+  if FTokens[FIndex].Multiline then Unknown('multi-line string as a unit filename');
   I := 0;
   for Pending in FPending do
     if Pending.AfterIn and (Pending.Token >= 0) then

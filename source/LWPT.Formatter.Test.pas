@@ -1059,10 +1059,10 @@ begin
   Expect<string>(ReadFile(Path)).ToBe('program BacktickString;'#10'{$modeswitch multilinestrings}'#10'procedure Describe(ACount: Integer);'#10
     + 'begin'#10'  WriteLn(`{ count  '#10'uses B, A; ``count``  `, ACount);'#10'end;'#10'begin'#10'end.'#10);
   Path := WriteTempPas('QuotedLines', 'program QuotedLines;'#10'{$mode delphi}'#10'procedure Describe(count: Integer);'#10
-    + 'begin'#10'  WriteLn('''''''#10'  it''s { count  '#10'uses B, A;'#10'  ''''''+''count'', count);'#10'end;'#10'begin'#10'end.'#10);
+    + 'begin'#10'  WriteLn('''''''#10'  it''s { count  '#10'  uses B, A;'#10'  ''''''+''count'', count);'#10'end;'#10'begin'#10'end.'#10);
   FormatFile(Path, rmFormat);
   Expect<string>(ReadFile(Path)).ToBe('program QuotedLines;'#10'{$mode delphi}'#10'procedure Describe(ACount: Integer);'#10
-    + 'begin'#10'  WriteLn('''''''#10'  it''s { count  '#10'uses B, A;'#10'  ''''''+''count'', ACount);'#10'end;'#10'begin'#10'end.'#10);
+    + 'begin'#10'  WriteLn('''''''#10'  it''s { count  '#10'  uses B, A;'#10'  ''''''+''count'', ACount);'#10'end;'#10'begin'#10'end.'#10);
 end;
 
 procedure TFormatCommentsAndStrings.TestRealParameterStillGetsItsPrefix;

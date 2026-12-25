@@ -445,7 +445,7 @@ begin
     Expect<string>(Tokens[3].Text).ToBe(Lines);
     Expect<Boolean>(Tokens[3].Multiline).ToBe(True);
     Expect<Integer>(Tokens[4].Line).ToBe(4);
-    { A longer run holds a shorter one. An even run is an empty string. }
+    { A longer run holds a shorter one. An even run is an ordinary string. }
     Tokens := TokenizePascal('{$mode delphi}''''''''''' + #10 + Lines + #10'''''''''''; ''''''''', 'text.pas', Strict);
     Expect<Integer>(Length(Tokens)).ToBe(4);
     Expect<string>(Tokens[3].Text).ToBe('''''''''');
