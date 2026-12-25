@@ -575,12 +575,23 @@ development build with `lwpt build --verbose`, edit a function body and
 build again. The log reports how many private units LWPT restored. FPC's
 `Compiling` lines show the actual work. Even an edit with an unchanged
 file timestamp discards that unit. An interface change can recompile
-callers. Changes to includes, dependencies, search paths, flags or the
+callers. Changes to includes, dependency packages, search paths, flags or the
 compiler can require a fresh set.
 
-The fingerprint includes the declared outputs of prebuild or pretest hooks
-after the hooks run. It also covers literal compiled resources (`{$R ...}`
-or `{$RESOURCE ...}`) and object files (`{$L ...}` or `{$LINK ...}`) named
+The fingerprint includes the outputs of `depends` entries and the declared
+outputs of prebuild or pretest hooks after they run. A changed output
+relinks the program, but discards compiled units only when the compile can
+read it, for example as an include in a search directory. A generator can
+therefore change without recompiling units while the files it writes stay
+the same. FPC compares timestamps too and recompiles the units that read a
+rewritten include, so let the generator leave an unchanged file alone. A
+prebuild hook with `inputs` and that file as its `output` then runs again on
+each build, because its output is not newer than its inputs. With a configured
+compiler command, any changed output still discards the units, because the
+command itself may read it.
+
+The fingerprint also covers literal compiled resources (`{$R ...}` or
+`{$RESOURCE ...}`) and object files (`{$L ...}` or `{$LINK ...}`) named
 in Pascal sources and includes, even outside the search directories.
 For example, editing `../build/page/page.res` beside a source directory
 invalidates an executable that embeds it. For `{$R *.res}` the name comes

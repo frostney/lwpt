@@ -58,6 +58,8 @@ type
     procedure TestConditionalOptions;
     procedure TestOperandWrapper;
     procedure TestTraceDiagnostics;
+    procedure TestPrerequisiteOutputs;
+    procedure TestWrapperPrerequisite;
     procedure UseWrapper;
   end;
 
@@ -745,6 +747,132 @@ begin
   Expect<Integer>(Pos('total=54', Child.Stdout)).ToBe(0);
 end;
 
+{ The first stage always has new bytes after an edit. Only the files it
+  writes for the second compile decide which units that compile reuses. }
+procedure TLWPTPrivateUnits.TestPrerequisiteOutputs;
+const
+  { An empty record and one RCDATA entry with a four-byte payload. }
+  ResourceBytes = '#0#0#0#0#32#0#0#0#255#255#0#0#255#255#0#0, StringOfChar(#0, 16), '
+    + '#4#0#0#0#32#0#0#0#255#255#10#0#255#255#1#0, StringOfChar(#0, 16)';
+var
+  Log, Hooks: string;
+
+  procedure Generator(const AInclude, AResource, ARevision: string);
+  begin
+    WriteTextFile(FRoot + '/src/stage1.pas', 'program Stage1; {$mode delphi}{$H+}'#10
+      + 'procedure Put(const AName, AText: AnsiString); var F: file; Old: AnsiString; begin'#10
+      + '  Assign(F, ''build/gen/'' + AName); {$I-} Reset(F, 1); {$I+}'#10
+      + '  if IOResult = 0 then begin SetLength(Old, FileSize(F));'#10
+      + '    BlockRead(F, Old[1], Length(Old)); Close(F); if Old = AText then Exit end;'#10
+      + '  Rewrite(F, 1); BlockWrite(F, AText[1], Length(AText)); Close(F) end;'#10
+      + 'begin WriteLn(''revision ' + ARevision + ''');'#10
+      + '  Put(''Value.inc'', ''' + AInclude + ''');'#10
+      + '  Put(''page.res'', Concat(' + ResourceBytes + ', ''' + AResource + ''')) end.'#10);
+  end;
+
+  procedure Native(const AValue: string);
+  begin
+    WriteTextFile(FRoot + '/native/Native.pas', 'unit Native; interface implementation '
+      + 'function ReadValue: LongInt; public name ''native_value''; '
+      + 'begin ReadValue := ' + AValue + ' end; end.'#10);
+  end;
+
+  function Stage: string;
+  begin
+    Result := Invoke(['build', 'demo', '--run', '--verbose']);
+  end;
+
+  procedure ExpectOutput(const AText: string);
+  begin
+    if Pos(AText, Log) = 0 then Fail('expected ' + AText + #10 + Log);
+  end;
+
+begin
+  Hooks := 'stage = { command = "' + ExpectedExe('build/stage1') + '" }, '
+    + 'native = { command = "' + StringReplace(TestCompilerExecutable, '\', '/', [rfReplaceAll])
+    + '", args = ["-FUbuild/gen", "native/Native.pas"], inputs = ["native/Native.pas"], '
+    + 'output = "build/gen/Native.o" }';
+  WriteTextFile(FRoot + '/' + FTool + '.toml', StringReplace(Manifest, 'output = "build/demo" }',
+    'output = "build/demo", flags = ["-Fibuild/gen"], depends = ["stage1"], prebuild = { '
+    + Hooks + ' }, postbuild = { again = { command = "' + ExpectedExe('build/stage1')
+    + '", inputs = ["' + ExpectedExe('build/stage1') + '"], output = "build/gen/Value.inc" } } }'#10
+    + 'stage1 = { source = "src/stage1.pas", output = "build/stage1" }', []));
+  Expect<Boolean>(DeleteFile(FRoot + '/src/Value.inc')).ToBe(True);
+  ForceDirectories(FRoot + '/build/gen');
+  Native('100');
+  Generator('10', 'AAAA', 'one');
+  Log := Stage;
+  CheckCold(Log);
+  ExpectOutput('total=52');
+  { New generator bytes and an edited unit, but the same include. }
+  Generator('10', 'AAAA', 'two');
+  Provider(43);
+  Log := Stage;
+  ExpectOutput('total=53');
+  Compilations(Log, 'stage1.pas', 1);
+  Compilations(Log, 'Provider.pas', 1);
+  Compilations(Log, 'Bridge.pas', 0);
+  Compilations(Log, 'Side.pas', 0);
+  { FPC compares the time of an include, even if its bytes are the same. }
+  SetFileModificationTime(FRoot + '/build/gen/Value.inc', 1650000000, 0);
+  Provider(44);
+  Log := Stage;
+  ExpectOutput('total=54');
+  Compilations(Log, 'Bridge.pas', 0);
+  Compilations(Log, 'Side.pas', 1);
+  { A changed include starts from empty units. }
+  Provider(43);
+  Generator('11', 'AAAA', 'two');
+  Log := Stage;
+  ExpectOutput('total=54');
+  CheckCold(Log);
+  { The program also embeds a generated resource and links an object.
+    Such a program starts from empty units, so check what it contains. }
+  WriteTextFile(FRoot + '/src/main.pas', 'program Demo; {$mode delphi}{$H+}'#10
+    + '{$R ../build/gen/page.res}{$L ../build/gen/Native.o}'#10
+    + 'uses Classes, Bridge, Side;'#10
+    + 'function ReadValue: LongInt; external name ''native_value'';'#10
+    + 'var Page: TResourceStream; Text: AnsiString;'#10
+    + 'begin Page := TResourceStream.CreateFromID(HInstance, 1, PChar(10));'#10
+    + '  SetLength(Text, 4); Page.ReadBuffer(Text[1], 4); Page.Free;'#10
+    + '  WriteLn(''page='', Text, '' total='', Mirror + Echo + ReadValue) end.'#10);
+  Log := Stage;
+  ExpectOutput('page=AAAA total=154');
+  Generator('11', 'BBBB', 'two');
+  Log := Stage;
+  ExpectOutput('page=BBBB total=154');
+  Native('200');
+  Log := Stage;
+  ExpectOutput('page=BBBB total=254');
+  Log := Stage;
+  ExpectOutput('page=BBBB total=254');
+  Expect<Integer>(Pos('cache miss:', Log)).ToBe(0);
+end;
+
+{ A command can take its flags from any prerequisite, and FPC's trace does
+  not show what the command itself read. }
+procedure TLWPTPrivateUnits.TestWrapperPrerequisite;
+var
+  Path, Log: string;
+begin
+  UseWrapper;
+  Path := FRoot + '/' + FTool + '.toml';
+  WriteTextFile(Path, StringReplace(ReadBinaryFile(Path), 'output = "build/demo" }',
+    'output = "build/demo", depends = ["stage1"] }'#10
+    + 'stage1 = { source = "src/stage1.pas", output = "build/stage1" }', []));
+  WriteTextFile(FRoot + '/src/stage1.pas', 'program Stage1; begin WriteLn(1) end.'#10);
+  Invoke(['build', 'demo']);
+  Provider(43);
+  Log := Invoke(['build', 'demo', '--verbose']);
+  { The edit also links stage1 again. On macOS the debug information in a dev build names
+    the session's object files, so there the output really changed and nothing is reused. }
+  {$ifndef DARWIN}
+  Compilations(Log, 'Side.pas', 0);
+  {$endif}
+  WriteTextFile(FRoot + '/src/stage1.pas', 'program Stage1; begin WriteLn(2) end.'#10);
+  CheckCold(Invoke(['build', 'demo', '--verbose']));
+end;
+
 procedure TLWPTPrivateUnits.SetupTests;
 begin
   Test('same-time implementation edits and interface edits recompile different units', TestEdits);
@@ -766,6 +894,8 @@ begin
   Test('explicit external includes cannot seed unit reuse', TestExternalInclude);
   Test('a namespace search extends the unit set once', TestNamespace);
   Test('a session configuration retains its logical identity', TestRunConfiguration);
+  Test('a prerequisite discards units only when the compile reads its output', TestPrerequisiteOutputs);
+  Test('a compiler command can depend on any prerequisite', TestWrapperPrerequisite);
   Test('the implicit search directory distinguishes adjacent units', TestAdjacentUnits);
   Test('a source unit path cannot import a sibling program''s units', TestSourceUnitPath);
   Test('an include can change the compiler search path', TestSourceIncludePath);
