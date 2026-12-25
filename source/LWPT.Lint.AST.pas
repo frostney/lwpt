@@ -96,6 +96,7 @@ type
     destructor Destroy; override;
     procedure Add(const AToken: TLWPTActiveToken);
     procedure RenameNames;
+    function ModuleName: string;
     function Item(const AItem: Integer): TLWPTActiveToken;
     property Count: Integer read FCount;
   end;
@@ -524,6 +525,23 @@ begin
     if UsedAsName(I) then FItems[I].Source.Rename(FItems[I].Index, True);
 end;
 
+{ The original name in the module's heading, with its dots, or '' without a
+  heading. }
+function TLWPTActiveTokens.ModuleName: string;
+var
+  I: Integer;
+begin
+  Result := '';
+  if (WordAt(0) <> 'unit') and (WordAt(0) <> 'program') and (WordAt(0) <> 'library')
+    and (WordAt(0) <> 'package') then Exit;
+  I := 1;
+  while NameAt(I) or (WordAt(I) = '.') do
+  begin
+    Result := Result + FItems[I].Source.OriginalName(FItems[I].Index);
+    Inc(I);
+  end;
+end;
+
 function TLWPTActiveTokens.Item(const AItem: Integer): TLWPTActiveToken;
 begin
   Result := FItems[AItem];
@@ -773,7 +791,7 @@ begin
   Info.Column := ASrcPos.Column;
   if Result is TPasUnresolvedTypeRef then
   begin
-    if Copy(AName, 1, 1) = StandInLetter then
+    if (Copy(AName, 1, 1) = StandInLetter) and (Pos('.', AName) = 0) then
     begin
       Active := TypePosition(Result.SourceFilename, Result.SourceLinenumber, ASrcPos.Column, False);
       if (Active <> nil) and (Active.OriginalType <> '') then
@@ -950,6 +968,8 @@ begin
   PosInfo.Item := Item;
   PosInfo.Parent := AElement.Parent;
   Classify(AElement, Item);
+  if (Item.Category = 'module') and (Pos(StandInLetter, Item.Name) <> 0)
+    and (FActive.ModuleName <> '') then Item.Name := FActive.ModuleName;
   Item.Line := AElement.SourceLinenumber;
   if Item.Line < 1 then Item.Line := 1;
   Item.Column := PosInfo.Column;
@@ -1082,7 +1102,7 @@ begin
     Following := FActive.Item(I + 1);
     Position := TypePosition(Following.Source.Info.RootRelativePath, Following.Line,
       Following.Column, True);
-    if (Position.OriginalType <> '') and (Position.OriginalType <> Name) then
+    if (Position.OriginalType <> '') and not SameText(Position.OriginalType, Name) then
       raise ELWPTLintError.Create(Following.Source.Info.RootRelativePath
         + ': ambiguous conditional type spelling');
     Position.OriginalType := Name;

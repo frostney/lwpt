@@ -394,7 +394,9 @@ begin
   Query(['lint']);
 end;
 
-{ FPC compiles each of these words as the name of anything declared here. }
+{ FPC compiles each of these words as such a name in Delphi mode. In ObjFPC
+  mode it reads some of them as a modifier of the variable before, or
+  reserves them; lint accepts the names in both. }
 procedure TLWPTLintE2E.TestModifierNames;
 const
   Words: array[0..19] of string = ('Absolute', 'ConstRef', 'CVar', 'Default',
@@ -565,6 +567,17 @@ begin
     if Pos('[Team.Types] ' + Parts[1] + '. (root)', Text) = 0 then
       Fail('missing ' + Parts[1] + ' in ' + Parts[0] + #10 + Text);
   end;
+  { Dotted names, and one fragment read after two spellings of a name. }
+  WriteTextFile(FRoot + '/src/semicolon.inc', ';');
+  WriteTextFile(FFile, 'program On.Demo; {$mode delphi} var On: Byte; A: Absolute.On;'
+    + ' begin A := on {$I semicolon.inc} A := On {$I semicolon.inc} end.');
+  WriteTextFile(FRuleFile, Header + 'rule Types info; begin for f in files do '
+    + 'for n in f.nodes do if (n.category = ''module'') or (n.typeName <> '''') then '
+    + 'report(n, n.name + ''='' + n.typeName + ''.'') end; end.');
+  Text := Query(['lint']);
+  if (Pos('[Team.Types] On.Demo=. (root)', Text) = 0)
+    or (Pos('[Team.Types] A=Absolute.On. (root)', Text) = 0) then Fail(Text);
+  SysUtils.DeleteFile(FRoot + '/src/semicolon.inc');
   { A repeated name is reported with its own spelling. }
   WriteTextFile(FFile, 'program Demo; uses On, On; begin end.');
   Failure('Duplicate identifier "On"');
