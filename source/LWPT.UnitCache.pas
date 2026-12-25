@@ -83,6 +83,7 @@ type
     procedure ClearAttempt;
     function RequiredSources: TStringArray;
     function Links(const APath: string): TLWPTUnitLinks;
+    function LeavesResource(const APath: string): Boolean;
     procedure Ready;
   public
     constructor Create(const ACache: TLWPTBuildCache; const AInputs: TLWPTUnitInputs;
@@ -678,6 +679,15 @@ begin
   Result := Default(TLWPTUnitLinks);
 end;
 
+{ FPC copies the resources of a unit only when it also writes an object
+  file, which constants alone do not need. The compiled unit then finds its
+  resource only beside its source. }
+function TLWPTUnitRun.LeavesResource(const APath: string): Boolean;
+begin
+  Result := (Length(Links(APath).Resources) > 0)
+    and not LongPathFileExists(FDirectory + '/' + ChangeFileExt(ExtractFileName(APath), '.o'));
+end;
+
 constructor TLWPTUnitRun.Create(const ACache: TLWPTBuildCache; const AInputs: TLWPTUnitInputs;
   const ARequest: TLWPTBuildPublicationRequest; const AUnitDirectory: string;
   const AExecutable: string; const APool: TLWPTUnitPool;
@@ -973,6 +983,9 @@ begin
     Result.Skipped := 'the compiler did not report its executable and system unit';
     Exit;
   end;
+  { These compile again each time, so they are no reason to store. }
+  for I := FCompiled.Count - 1 downto 0 do
+    if LeavesResource(FCompiled[I]) then FCompiled.Delete(I);
   if (FCompiled.Count = 0) and not FChanged then
   begin
     { No additions to publish. FPC checked the existing stored set. }
@@ -1008,7 +1021,7 @@ begin
         if SourceInfo = '' then raise ELWPTError.Create('no source known for unit ' + Name);
         Path := Copy(SourceInfo, UnitSourceDigestLength + 1, MaxInt);
         Linked := Links(Path);
-        if Linked.Objects then Continue;
+        if Linked.Objects or LeavesResource(Path) then Continue;
         if Kept.Count >= MaxUnits then
           raise ELWPTError.Create('more than ' + IntToStr(MaxUnits) + ' units');
         Kept.Add(Name);
