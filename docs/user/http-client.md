@@ -30,7 +30,8 @@ end.
 
 A request runs on the calling thread and returns once the response is whole.
 Any status is a response. An `EHTTPError` means that there is none to use: none
-arrived whole, or the request's own options refused it.
+arrived whole, its body could not be decoded, or the request's own options
+refused it.
 
 | Function | Sends |
 | --- | --- |
@@ -127,7 +128,8 @@ Options.ContentDecoder := THTTPContentCodings;
 what was sent, `content-encoding` and `content-length` included. Brotli is
 asked for over HTTPS only. A request with a `Range` header asks for the body
 as it is. If you set `Accept-Encoding` yourself, the client leaves it alone and
-still decodes what it can.
+still decodes what it can. A part of a compressed body cannot be decoded, so
+leave the decoder out when you ask for one.
 
 Naming the class links the decoders, about 160 KB. For another coding,
 descend from `THTTPContentDecoder`.

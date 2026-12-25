@@ -10,6 +10,7 @@ uses
   {$IFDEF UNIX}
   cthreads,
   {$ENDIF}
+  Classes,
   MD5,
   SysUtils,
 
@@ -17,9 +18,11 @@ uses
 
   HTTPClient,
   HTTPClient.BrotliDecoder,
+  HTTPClient.Cancellation,
   HTTPClient.CompressedData,
   HTTPClient.ContentCodings,
   HTTPClient.Inflate,
+  HTTPClient.Types,
   Tests.HTTPScriptedServer;
 
 const
@@ -58,6 +61,14 @@ const
   { 100,000 zero bytes }
   ZEROS_BROTLI = '5b9f86817f02201e0b04b2fc0200';
   ZERO_COUNT = 100000;
+  { A few bytes that decode to nothing and take far longer than either test
+    of a limit lets them: 680,000 empty DEFLATE blocks, each with Huffman
+    tables of its own, compressed with Brotli }
+  EMPTY_BLOCKS_DEFLATE_BROTLI =
+    '9bdd117af89f05e5961b2b823c61aa93bf8f206ff7d84c335994822cd4248845fe43' +
+    'c2f54a6b2dbfbefafaab56929c183eecb304bd72a34107d14ef07cccc1afa12ed8ab0c';
+  { Long enough for a response from the same machine to arrive }
+  DECODING_MILLISECONDS = 100;
 
 type
   TDecoder = function(const AData: TBytes; const AMaximumOutput: Integer;
@@ -106,21 +117,40 @@ type
     procedure SetupTests; override;
   end;
 
+  { Cancels a request once it has begun to decode. }
+  TCancellingThread = class(TThread)
+  private
+    FCancellation: TNetworkCancellation;
+  protected
+    procedure Execute; override;
+  public
+    constructor Create(const ACancellation: TNetworkCancellation);
+  end;
+
   TCodedResponseTests = class(TTestSuite)
   private
     FServer: TScriptedHTTPServer;
     FOptions: THTTPRequestOptions;
+    { Of the last request that succeeded }
+    FResponse: THTTPResponse;
     { The Accept-Encoding the last request sent, or 'none'. }
     function Accepted: string;
     { AHeaders and AData, given in hex, as a response's; its decoded body or
       the error the request failed with. }
     function Fetch(const AStatus, AHeaders, AData: string): string;
+    { The same for a whole response. }
+    function FetchResponse(const AResponse: AnsiString): string;
     procedure TestRequestedCodings;
     procedure TestDecodedBody;
     procedure TestBodyLimit;
     procedure TestDamagedBody;
     procedure TestBodyWithoutMeaning;
     procedure TestWithoutDecoder;
+    procedure TestHeadersStay;
+    procedure TestHead;
+    procedure TestChunkedBody;
+    procedure TestTimeLimit;
+    procedure TestCancellation;
   protected
     procedure BeforeEach; override;
     procedure AfterEach; override;
@@ -758,10 +788,17 @@ begin
   SetLength(Body, Length(Bytes));
   if Length(Bytes) > 0 then
     Move(Bytes[0], Body[1], Length(Bytes));
-  FServer.AddConnection([ResponseText(AStatus, AHeaders, Body)]);
+  Result := FetchResponse(ResponseText(AStatus, AHeaders, Body));
+end;
+
+function TCodedResponseTests.FetchResponse(
+  const AResponse: AnsiString): string;
+begin
+  FServer.AddConnection([AResponse]);
   FServer.Start;
   try
-    Result := AsText(HTTPGet(FServer.URL('/x'), nil, FOptions).Body);
+    FResponse := HTTPGet(FServer.URL('/x'), nil, FOptions);
+    Result := AsText(FResponse.Body);
   except
     on E: EHTTPError do
       Result := E.ClassName + ': ' + E.Message;
@@ -830,6 +867,88 @@ begin
   Expect<string>(Accepted).ToBe('none');
 end;
 
+procedure TCodedResponseTests.TestHeadersStay;
+var
+  Value: string;
+begin
+  Expect<string>(Fetch('200 OK', 'Content-Encoding: gzip' + LINE_END,
+    TEXT_GZIP)).ToBe(TEXT);
+  Expect<Boolean>(TryGetHTTPHeader(FResponse.Headers, 'content-encoding',
+    Value)).ToBe(True);
+  Expect<string>(Value).ToBe('gzip');
+  Expect<Boolean>(TryGetHTTPHeader(FResponse.Headers, 'content-length',
+    Value)).ToBe(True);
+  Expect<string>(Value).ToBe(IntToStr(Length(TEXT_GZIP) div 2));
+end;
+
+procedure TCodedResponseTests.TestHead;
+begin
+  { What the header describes is the body that a GET would get. }
+  FServer.AddConnection(['HTTP/1.1 200 OK' + LINE_END + 'Content-Encoding: ' +
+    'gzip' + LINE_END + 'Content-Length: 82' + LINE_END + LINE_END]);
+  FServer.Start;
+  FResponse := HTTPHead(FServer.URL('/x'), nil, FOptions);
+  Expect<Integer>(FResponse.StatusCode).ToBe(200);
+  Expect<Integer>(Length(FResponse.Body)).ToBe(0);
+end;
+
+procedure TCodedResponseTests.TestChunkedBody;
+const
+  FIRST_CHUNK_BYTES = 5;
+var
+  Body: AnsiString;
+  Bytes: TBytes;
+begin
+  Bytes := FromHex(TEXT_GZIP);
+  Body := '';
+  SetLength(Body, Length(Bytes));
+  Move(Bytes[0], Body[1], Length(Bytes));
+  Expect<string>(FetchResponse('HTTP/1.1 200 OK' + LINE_END +
+    'Content-Encoding: gzip' + LINE_END + 'Transfer-Encoding: chunked' +
+    LINE_END + LINE_END + IntToHex(FIRST_CHUNK_BYTES, 1) + LINE_END +
+    Copy(Body, 1, FIRST_CHUNK_BYTES) + LINE_END +
+    IntToHex(Length(Body) - FIRST_CHUNK_BYTES, 1) + LINE_END +
+    Copy(Body, FIRST_CHUNK_BYTES + 1, Length(Body)) + LINE_END + '0' +
+    LINE_END + LINE_END)).ToBe(TEXT);
+end;
+
+procedure TCodedResponseTests.TestTimeLimit;
+begin
+  FOptions.RequestTimeoutMilliseconds := DECODING_MILLISECONDS;
+  Expect<Boolean>(Pos('EHTTPRequestTimeout: ', Fetch('200 OK',
+    'Content-Encoding: deflate, br' + LINE_END,
+    EMPTY_BLOCKS_DEFLATE_BROTLI)) = 1).ToBe(True);
+end;
+
+constructor TCancellingThread.Create(
+  const ACancellation: TNetworkCancellation);
+begin
+  FCancellation := ACancellation;
+  inherited Create(False);
+end;
+
+procedure TCancellingThread.Execute;
+begin
+  Sleep(DECODING_MILLISECONDS);
+  FCancellation.Cancel;
+end;
+
+procedure TCodedResponseTests.TestCancellation;
+var
+  Canceller: TCancellingThread;
+begin
+  FOptions.Cancellation := TNetworkCancellation.Create;
+  Canceller := TCancellingThread.Create(FOptions.Cancellation);
+  try
+    Expect<string>(Fetch('200 OK', 'Content-Encoding: deflate, br' + LINE_END,
+      EMPTY_BLOCKS_DEFLATE_BROTLI)).ToBe(
+      'EHTTPRequestCancelled: HTTP request cancelled');
+  finally
+    Canceller.Free;
+    FOptions.Cancellation.Release;
+  end;
+end;
+
 procedure TCodedResponseTests.SetupTests;
 begin
   Test('asks for the codings, and for none of a range', TestRequestedCodings);
@@ -838,6 +957,11 @@ begin
   Test('a body that does not decode fails the request', TestDamagedBody);
   Test('a 205 is left as it is', TestBodyWithoutMeaning);
   Test('without a decoder the body stays as it came', TestWithoutDecoder);
+  Test('the headers stay as the server sent them', TestHeadersStay);
+  Test('a HEAD response has no body to decode', TestHead);
+  Test('a chunked body is decoded', TestChunkedBody);
+  Test('the time limit holds while decoding', TestTimeLimit);
+  Test('a cancellation holds while decoding', TestCancellation);
 end;
 
 begin

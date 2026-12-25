@@ -103,9 +103,10 @@ end;
 function THTTPClientBuilds.WatchedUnits(const AName, AUnit,
   AFlag: string): string;
 const
-  WATCHED_UNITS: array[0..6] of string = ('SOCKETS', 'WINSOCK2', 'CNETDB',
+  WATCHED_UNITS: array[0..8] of string = ('SOCKETS', 'WINSOCK2', 'CNETDB',
     'TRANSPORTSECURITY', 'HTTPCLIENT.CONNECTION',
-    'HTTPCLIENT.BROTLIDECODER', 'HTTPCLIENT.INFLATE');
+    'HTTPCLIENT.BROTLIDECODER', 'HTTPCLIENT.INFLATE',
+    'HTTPCLIENT.CONTENTCODINGS', 'HTTPCLIENT.COMPRESSEDDATA');
 var
   Lines: TStringList;
   Line, Log, WatchedUnit, ProgramFile: string;
@@ -144,11 +145,20 @@ begin
 end;
 
 procedure THTTPClientBuilds.TestDecodersAreNamed;
+const
+  DECODER_UNITS: array[0..3] of string = (' HTTPCLIENT.CONTENTCODINGS',
+    ' HTTPCLIENT.COMPRESSEDDATA', ' HTTPCLIENT.INFLATE',
+    ' HTTPCLIENT.BROTLIDECODER');
+var
+  Coded, DecoderUnit, Plain: string;
 begin
-  Expect<Integer>(Pos('DECODER', WatchedUnits('plain', 'HTTPClient',
-    DEFAULT_FLAG))).ToBe(0);
-  Expect<Boolean>(Pos(' HTTPCLIENT.BROTLIDECODER', WatchedUnits('coded',
-    'HTTPClient.ContentCodings', DEFAULT_FLAG)) > 0).ToBe(True);
+  Plain := WatchedUnits('plain', 'HTTPClient', DEFAULT_FLAG);
+  Coded := WatchedUnits('coded', 'HTTPClient.ContentCodings', DEFAULT_FLAG);
+  for DecoderUnit in DECODER_UNITS do
+  begin
+    Expect<Boolean>(Pos(DecoderUnit, Plain) > 0).ToBe(False);
+    Expect<Boolean>(Pos(DecoderUnit, Coded) > 0).ToBe(True);
+  end;
 end;
 
 procedure THTTPClientBuilds.TestTypesUseNoSockets;
