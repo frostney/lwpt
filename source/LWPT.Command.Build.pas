@@ -57,7 +57,7 @@ type
 { Write the manifest's [version] include under the project's build-
   coordination lock. Exposed for the concurrency regression test. }
 procedure GenerateVersionInclude(const AProjectRoot: string;
-  const AMan: TManifest);
+  const AMan: TManifest; const AReport: Boolean = True);
 
 function CmdBuild(const AManifestPath: string;
   const AEntryNames: array of string; const ARelease, AClean: Boolean;
@@ -377,7 +377,7 @@ begin
 end;
 
 procedure GenerateVersionInclude(const AProjectRoot: string;
-  const AMan: TManifest);
+  const AMan: TManifest; const AReport: Boolean);
 const
   ReplaceAttempts = 32;
 var
@@ -462,7 +462,7 @@ begin
   finally
     Lines.Free;
   end;
-  WriteLn('  generated ', AMan.VersionIncOut);
+  if AReport then WriteLn('  generated ', AMan.VersionIncOut);
 end;
 
 function IsPathReferenceCharacter(AValue: Char): Boolean;
@@ -612,6 +612,39 @@ begin
   ARequest.Inputs.ExtraArguments :=
     Copy(T.Flags, 0, Length(T.Flags));
   Result := ConfigureProjectSearch(ARequest, ResolveCfgFile(AMan), ADriver, False);
+end;
+
+{ The target the entry will compile for, asked before its prebuild hooks
+  run. One of those hooks may still create or replace the compiler, so a
+  selection of its own answers: the build's shared driver caches the
+  answer it takes afterwards. What nothing can name yet stays empty, and
+  the compile reports what is wrong. }
+function PreBuildTarget(const AManifest: TManifest;
+  const AEntry: TLWPTBuildEntry; const AProjectRoot: string;
+  const ASession: TLWPTBuildSession;
+  const AHost: TLWPTCompilerHost): TLWPTTarget;
+var
+  Selection: TLWPTCompilerSelection;
+  Driver: TLWPTCompilerDriver;
+begin
+  if AEntry.HasTarget then Exit(AEntry.Target);
+  Result := Default(TLWPTTarget);
+  Selection := nil;
+  try
+    try
+      Selection := TLWPTCompilerSelection.Create(AManifest, AProjectRoot,
+        AHost);
+      Driver := Selection.DriverFor(AEntry.CompilerProfile);
+      Driver.SessionRoot := ASession.SessionRoot;
+      Driver.ProbeLogger := ASession.WriteCompilerProbeLog;
+      Result := Driver.ConfiguredTarget;
+      Result := Driver.CreateBuildRequest('', '').Target;
+    except
+      on E: Exception do;
+    end;
+  finally
+    Selection.Free;
+  end;
 end;
 
 function BuildEntryRequest(const AEntry: TLWPTBuildEntry;
@@ -1695,7 +1728,8 @@ var
       + Compiled[AIndex].OutBin;
     RunHooksWithEnvironment('postbuild:' + Man.BuildEntries[AIndex].Name,
       Compiled[AIndex].PostBuild, ProjectRoot, ResolveTmpDir(Man),
-      HookEnvironment, Session.SessionRoot);
+      HookEnvironment, Session.SessionRoot, BuildHookContext(ModeStr,
+        Compiled[AIndex].Request.BuildRequest.Target));
   end;
 
   function AcquireWorkerLease: TLWPTWorkerLease;
@@ -1749,7 +1783,8 @@ var
     PostBuildLease := AcquireWorkerLease;
     try
       RunHooks('postbuild', AHooks, ProjectRoot, ResolveTmpDir(Man),
-        Session.SessionRoot);
+        Session.SessionRoot,
+        BuildHookContext(ModeStr, Default(TLWPTTarget)));
     finally
       PostBuildLease.Free;
     end;
@@ -1929,7 +1964,7 @@ begin
   if AVerbose then
     WriteLn('discovered ', SelectedCount, ' build entry(s)');
 
-  if ARelease then ModeStr := 'release' else ModeStr := 'dev';
+  if ARelease then ModeStr := BUILD_MODE_RELEASE else ModeStr := BUILD_MODE_DEV;
   MaxJobs := SelectedCount;
   if (AJobs > 0) and (AJobs < MaxJobs) then MaxJobs := AJobs;
   if MaxJobs < 1 then MaxJobs := 1;
@@ -1951,10 +1986,16 @@ begin
         Session.SessionReference, ')');
     { --clean means a forced compile in fresh private staging. It never
       deletes the last successful public output or another live session. }
-    RunHooks('prebuild', Man.PreBuild, ProjectRoot, ResolveTmpDir(Man),
-      Session.SessionRoot);
-    GenerateVersionInclude(
-      ExtractFileDir(ExpandFileName(AManifestPath)), Man);
+    { Hooks may read the version include, and one that cleans generated
+      files must not leave the compile without it. }
+    GenerateVersionInclude(ProjectRoot, Man);
+    if Length(Man.PreBuild) > 0 then
+    begin
+      RunHooks('prebuild', Man.PreBuild, ProjectRoot, ResolveTmpDir(Man),
+        Session.SessionRoot,
+        BuildHookContext(ModeStr, Default(TLWPTTarget)));
+      GenerateVersionInclude(ProjectRoot, Man, False);
+    end;
     if (Length(Man.PreBuild) > 0) or (Man.VersionIncOut <> '') then
       RefreshWatchInputs(UseCache);
 
@@ -2033,11 +2074,16 @@ begin
             try
               try
                 PrintStart(i);
-                RunHooks('prebuild:' + Man.BuildEntries[i].Name,
-                  Man.BuildEntries[i].PreBuild, ProjectRoot,
-                  ResolveTmpDir(Man), Session.SessionRoot);
                 if Length(Man.BuildEntries[i].PreBuild) > 0 then
+                begin
+                  RunHooks('prebuild:' + Man.BuildEntries[i].Name,
+                    Man.BuildEntries[i].PreBuild, ProjectRoot,
+                    ResolveTmpDir(Man), Session.SessionRoot,
+                    BuildHookContext(ModeStr, PreBuildTarget(Man,
+                      Man.BuildEntries[i], ProjectRoot, Session,
+                      ACompilerHost)));
                   RefreshWatchInputs(UseCache);
+                end;
                 { A default-target probe can run the compiler. Its wrapper
                   may itself come from a prerequisite or this entry's hook. }
                 Plan := PlanBuildEntry(Man, i, CompilerSelection,

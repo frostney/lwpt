@@ -163,13 +163,14 @@ variables reserved for release and test tooling follow the table.
 | `FPC_TARGET_CPU` | Requested compiler target processor. A non-host value is probed and passed as `-P<value>`; unavailable dispatch fails without fallback. | unset (host CPU) |
 | `FPC_TARGET_OS` | Requested compiler target operating system. A non-host value is probed and passed as `-T<value>`; unavailable targets fail without fallback. | unset (host OS) |
 | `LWPT_FPC` | Path to the FPC binary; overrides `PATH` lookup. The bare `FPC` variable is honoured as a fallback. | unset (`fpc` on `PATH`) |
-| `LWPT_INSTANTFPC` | See [Windows InstantFPC lookup](../user/build-system.md#generator-hooks-formerly-generated). | unset |
+| `LWPT_INSTANTFPC` | See [Windows InstantFPC lookup](../user/build-system.md#hook-commands-and-freshness). | unset |
 | `LWPT_FPC_UNIT_PATHS` | Path-separator-delimited unit directories appended as `-Fu`/`-Fi` to every compile (CI uses it for non-standard FPC installs; see the prose below) | unset |
 | `LWPT_COMPILER_TIMEOUT_MS` | Positive per-process compiler timeout in milliseconds, for each compile and each capability probe | 30 minutes |
 | `LWPT_TIMING_TESTS` | Set to `1` for [per-program test timings](../user/build-system.md#time-test-programs). The Intel macOS CI job enables them. | off |
 | `LWPT_HEARTBEAT_INTERVAL_MS` | Diagnostic tuning knob: build/test heartbeat interval; values are clamped to the default ceiling | `30000` |
 | `PATH` | Keep `fpc` available for ordinary FPC builds. The bootstrap wrappers fall back to `fpc` without `instantfpc`. The release workflow and inventory script use `instantfpc`. Contributors use `lefthook` for local commit checks. Git supplies health hotspots and `affected --base`. Explicit paths and `--stdin` work without Git. | system default |
 | `GIT_GLOB_PATHSPECS`, `GIT_ICASE_PATHSPECS` | A nonempty value for either disables the batched Git history query for hotspots. LWPT uses per-file `git log --follow` so Git can report incompatible pathspec settings. | unset |
+| `LWPT_BUILD_MODE`, `LWPT_BUILD_TARGET_OS`, `LWPT_BUILD_TARGET_ARCHITECTURE`, `LWPT_BUILD_TARGET_ABI`, `LWPT_BUILD_TARGET_ENVIRONMENT` | Build and test hook context: [mode and target](../user/build-system.md#what-a-hook-knows-about-the-build) | supplied by LWPT |
 | `LWPT_BUILD_ENTRY` | Per-entry postbuild hook context: selected build-entry name | supplied by LWPT |
 | `LWPT_BUILD_OUTPUT` | Per-entry postbuild hook context: session-private candidate path; transform this file before publication | supplied by LWPT |
 | `LWPT_BUILD_PUBLIC_OUTPUT` | Per-entry postbuild hook context: requested manifest output path | supplied by LWPT |

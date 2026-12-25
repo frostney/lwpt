@@ -670,6 +670,24 @@ begin
   finally
     FpChmod(FScratch + '/incidental', &600);
   end;
+  WriteText(FScratch + '/generated/data', 'private');
+  Expect<Integer>(FpChmod(FScratch + '/generated/data', 0)).ToBe(0);
+  try
+    Descriptor := FileOpen(FScratch + '/generated/data', fmOpenRead);
+    if Descriptor <> THandle(-1) then FileClose(Descriptor)
+    else
+    begin
+      Request := BasicRequest;
+      SetLength(Request.PrerequisiteOutputs, 1);
+      Request.PrerequisiteOutputs[0] := 'generated';
+      Captured := CaptureBuildFingerprints(FScratch, MANIFEST_FILE,
+        CFG_FILE, LOCKFILE, MODULES_DIR, Request);
+      Expect<string>(Captured.Cache).ToBe('');
+      Expect<Boolean>(Captured.Publication <> '').ToBe(True);
+    end;
+  finally
+    FpChmod(FScratch + '/generated/data', &600);
+  end;
 end;
 
 procedure TLWPTBuildSessionTests.TestInputSnapshotNeverOpensSpecialFiles;
