@@ -31,6 +31,7 @@ type
     procedure TestRelocatesWindowsSpellings;
     procedure TestRestoredMapNamesRestoredObjects;
     procedure TestMissingMapIsRefused;
+    procedure TestUnusableRestoreIsRefused;
   end;
 
 procedure TLinkFilesTests.BeforeAll;
@@ -106,7 +107,7 @@ begin
     + 'LOAD ' + ExpandFileName(Target.ProjectRoot + '/lib/c.o'));
   Expect<string>(Trim(ReadBinaryFile(Target.ObjectDirectory + '/app.o')))
     .ToBe('object');
-  { Only what the linker read is kept, and the note is gone. }
+  { Only object files are kept, and the note is gone. }
   Expect<Boolean>(FileExists(Target.ObjectDirectory + '/app.ppu'))
     .ToBe(False);
   Expect<Boolean>(FileExists(Target.StagingRoot + '/link-roots'))
@@ -126,6 +127,39 @@ begin
   Expect<Boolean>(Raised).ToBe(True);
 end;
 
+procedure TLinkFilesTests.TestUnusableRestoreIsRefused;
+var
+  Target: TLWPTLinkStaging;
+
+  { AStored is the note's staging directory, or '' for a damaged note. }
+  function Refusal(const AStored, AMap: string): string;
+  begin
+    Result := '';
+    WriteTextFile(Target.ExecutableDirectory + '/app.map', AMap);
+    if AStored = '' then
+      WriteTextFile(Target.StagingRoot + '/link-roots', 'damaged')
+    else
+      WriteTextFile(Target.StagingRoot + '/link-roots',
+        AStored + #0'/old/project');
+    try
+      RelocateLinkFiles(Target);
+    except
+      on E: ELWPTError do Result := E.Message;
+    end;
+  end;
+
+begin
+  Target := Staging('unusable');
+  Expect<string>(Refusal('', 'LOAD /a.o')).ToBe(
+    'stored link files name no origin');
+  { The linker spelled the old session's path through another directory. }
+  Expect<string>(Refusal('/link/sessions/1/jobs/app',
+    'LOAD /real/sessions/1/jobs/app/units/a.o')).ToBe(
+    'the stored linker map names files of another build session');
+  Expect<string>(Refusal('/link/sessions/1/jobs/app',
+    'LOAD /link/sessions/1/jobs/app/units/a.o')).ToBe('');
+end;
+
 procedure TLinkFilesTests.SetupTests;
 begin
   Test('relocation moves whole roots and leaves other paths alone',
@@ -135,6 +169,8 @@ begin
   Test('a restored map names the restored object files',
     TestRestoredMapNamesRestoredObjects);
   Test('a program without a linker map is refused', TestMissingMapIsRefused);
+  Test('a restored map that cannot be moved is refused',
+    TestUnusableRestoreIsRefused);
 end;
 
 begin

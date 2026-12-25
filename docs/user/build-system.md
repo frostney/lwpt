@@ -832,7 +832,9 @@ inputs. Changed input, compiler version, or the requested public-output
 generation means the result is stale: publication is refused and the candidate
 stays private. Per-entry postbuild hooks receive `LWPT_BUILD_OUTPUT` for the
 private candidate, `LWPT_BUILD_PUBLIC_OUTPUT` for the requested manifest path,
-and `LWPT_BUILD_ENTRY` for the entry name. Existing `{item.output}`
+and `LWPT_BUILD_ENTRY` for the entry name. They can also ask for
+[the linker map and object files](#give-a-postbuild-hook-the-linker-map-and-object-files).
+Existing `{item.output}`
 references in their command, arguments, inputs, and staleness output are
 retargeted to the private candidate at execution time when the expanded path
 is a complete path token. Related paths such as `build/app.json` are not
@@ -1180,7 +1182,9 @@ The target variables are empty in `[prebuild]` and `[postbuild]`, which
 cover every entry. A per-entry prebuild hook can run before its compiler
 exists. Each target variable that only that compiler could name is then empty.
 Per-entry postbuild hooks receive the entry's
-[name and output paths](#session-staging-and-public-outputs) as well.
+[name and output paths](#session-staging-and-public-outputs) as well, and
+[the linker map and object files](#give-a-postbuild-hook-the-linker-map-and-object-files)
+when they ask.
 
 A hook with `inputs` and `output` runs again when its mode or target differs
 from its last run. LWPT remembers one run for each output. A generator that
@@ -1203,7 +1207,7 @@ postbuild = { safeseh = { command = "instantfpc", args = ["scripts/safeseh.pas"]
 | Variable | Value |
 | --- | --- |
 | `LWPT_BUILD_LINK_MAP` | The linker map of `LWPT_BUILD_OUTPUT` |
-| `LWPT_BUILD_OBJECT_DIR` | The directory of the entry's object files |
+| `LWPT_BUILD_OBJECT_DIR` | The directory of the entry's object files. Other files in it, such as `.ppu` units, are there only after a compile |
 
 LWPT asks the compiler for the map (`-Xm`), keeps it and the object files with
 the cached result, and restores them on a cache hit. The paths inside the map

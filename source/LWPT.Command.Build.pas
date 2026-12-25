@@ -852,6 +852,11 @@ var
       JobRoot + '/cache-tmp', CachedResult, CacheReason);
     if not Result then Exit;
     try
+      if CachedResult.ArtifactKind <> LINKED_ARTIFACT_SET_KIND then
+      begin
+        CacheReason := 'result-kind-mismatch';
+        Exit(False);
+      end;
       Result := MaterializeTestArtifactSet(BundlePath, JobRoot, Restored,
         CacheReason);
     finally
@@ -869,7 +874,7 @@ var
           Result := FileExists(CandidateBin);
         end;
       if Result then RelocateLinkFiles(LinkStaging)
-      else CacheReason := 'result-kind-mismatch';
+      else CacheReason := 'executable-missing';
     except
       on E: Exception do
       begin
@@ -895,10 +900,7 @@ var
   begin
     try
       Artifacts := CollectLinkFiles(LinkStaging);
-      SetLength(Artifacts, Length(Artifacts) + 1);
-      Artifacts[High(Artifacts)] := Default(TLWPTArtifact);
-      Artifacts[High(Artifacts)].Kind := Request.BuildRequest.OutputKind;
-      Artifacts[High(Artifacts)].Path := CandidateBin;
+      AddArtifact(Artifacts, Request.BuildRequest.OutputKind, CandidateBin);
       CacheSnapshot := JobRoot + '/cache-artifact/'
         + LINKED_ARTIFACT_SET_KIND;
       WriteTestArtifactSet(JobRoot, CacheSnapshot, Artifacts);
@@ -1278,8 +1280,11 @@ begin
     CacheSnapshot := JobRoot + '/cache-artifact/'
       + ExtractFileName(CandidateBin);
     ForceDirectories(ExtractFileDir(CacheSnapshot));
-    if (CacheFingerprint <> '') and KeepLinkFiles then
-      SnapshotLinkedArtifacts
+    if KeepLinkFiles then
+    begin
+      if (CacheFingerprint <> '') and AUseCache and Assigned(ACache) then
+        SnapshotLinkedArtifacts;
+    end
     else if (CacheFingerprint <> '')
        and CopyFileContent(CandidateBin, CacheSnapshot) then
       ACompiled.CacheSnapshot := CacheSnapshot;
