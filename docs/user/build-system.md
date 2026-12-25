@@ -572,8 +572,14 @@ file timestamp discards that unit. An interface change can recompile
 callers. Changes to includes, dependencies, search paths, flags or the
 compiler can require a fresh set.
 
-The fingerprint includes the declared outputs of prebuild or pretest hooks
-after the hooks run. It also covers literal compiled resources (`{$R ...}`
+The fingerprint includes the outputs of `depends` entries and the declared
+outputs of prebuild or pretest hooks after they run. A changed output
+relinks the program, but discards compiled units only when the compile can
+read it, for example as an include in a search directory. A generator can
+therefore change without recompiling units while the files it writes stay the
+same. Let the generator leave an unchanged file alone: FPC compares
+timestamps too and recompiles the units that read a rewritten include. If a compiler command reads such an output itself, list it in the
+profile's `inputs`. The fingerprint also covers literal compiled resources (`{$R ...}`
 or `{$RESOURCE ...}`) and object files (`{$L ...}` or `{$LINK ...}`) named
 in Pascal sources and includes, even outside the search directories.
 For example, editing `../build/page/page.res` beside a source directory

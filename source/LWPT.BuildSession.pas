@@ -1700,8 +1700,6 @@ begin
     AddStringArray(Fields, 'wildcards', AView.Search.WildcardRoots);
     AddPathArray(Fields, ARoot, 'compiler-command-inputs', ARequest.CompilerCommandInputs,
       ARequest.ExcludedPaths, ADigests);
-    AddPathArray(Fields, ARoot, 'prerequisite-outputs', ARequest.PrerequisiteOutputs,
-      ARequest.ExcludedPaths, ADigests);
     AddPathArray(Fields, ARoot, 'resources', ARequest.BuildRequest.Inputs.Resources,
       ARequest.ExcludedPaths, ADigests);
     if ARequest.ConfiguredCompiler or (AView.Search.Uncertain <> '') then
@@ -1975,8 +1973,13 @@ begin
       OptionFiles.States, Digests);
     AddPathArray(Fields, AProjectRoot, 'workspace-paths',
       ARequest.WorkspacePaths, ARequest.ExcludedPaths, Digests);
+    { A prerequisite can change the executable, for example through a hook
+      or a wrapper, so it belongs in this fingerprint. Private units depend
+      only on files the compile can read. Hash without the shared table,
+      whose files describe those units. A search directory, include or
+      linked file that is also a prerequisite is recorded by its own read. }
     AddPathArray(Fields, AProjectRoot, 'prerequisite-outputs',
-      ARequest.PrerequisiteOutputs, ARequest.ExcludedPaths, Digests);
+      ARequest.PrerequisiteOutputs, ARequest.ExcludedPaths, nil);
     AddPathArray(Fields, AProjectRoot, 'resources',
       ARequest.BuildRequest.Inputs.Resources, ARequest.ExcludedPaths,
       Digests);
