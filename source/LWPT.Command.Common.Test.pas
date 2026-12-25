@@ -323,7 +323,10 @@ begin
   Target := Default(TLWPTTarget);
   Target.OS := 'win32';
   Target.Architecture := 'i386';
-  IsStale('dev');
+  { A record made without a context, as earlier versions left them. }
+  Expect<Boolean>(HookIsStale(Hook, FRoot, InputDigest)).ToBe(True);
+  RecordHookRun(Hook, FRoot, TMP_DIR, InputDigest);
+  Expect<Boolean>(IsStale('dev')).ToBe(True);
   RecordHookRun(Hook, FRoot, TMP_DIR, InputDigest, nil,
     BuildHookContext('dev', Target));
   Expect<Boolean>(IsStale('dev')).ToBe(False);
@@ -332,6 +335,12 @@ begin
   Expect<Boolean>(IsStale('dev')).ToBe(True);
   Target.OS := 'win32';
   Target.Architecture := 'x86_64';
+  Expect<Boolean>(IsStale('dev')).ToBe(True);
+  Target.Architecture := 'i386';
+  Target.ABI := 'gnu';
+  Expect<Boolean>(IsStale('dev')).ToBe(True);
+  Target.ABI := '';
+  Target.Environment := 'device';
   Expect<Boolean>(IsStale('dev')).ToBe(True);
 end;
 
