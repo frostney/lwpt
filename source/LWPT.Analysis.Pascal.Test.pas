@@ -23,6 +23,8 @@ type
     procedure TestModesOfOtherDialects;
     procedure TestConditionalModes;
     procedure TestModeAfterHeader;
+    procedure TestDirectiveComments;
+    procedure TestUnknownModes;
     procedure TestOptions;
     procedure TestLexicalErrorsCarrySourceLocations;
     procedure TestDefaultReadingToleratesLineBrokenStrings;
@@ -140,7 +142,7 @@ end;
 const
   { Ends after "two" only if comments do not nest. }
   FlatComment = '{ one { two }'#10;
-  AmbiguousText = 'makes comment nesting ambiguous';
+  AmbiguousText = 'leaves open where this comment ends';
 
 function LexicalError(const ASource: string): string;
 begin
@@ -150,6 +152,11 @@ begin
   except
     on E: ELWPTPascalAnalysisError do Result := E.Message;
   end;
+end;
+
+function Ambiguous(const ASource: string): Boolean;
+begin
+  Result := Pos(AmbiguousText, LexicalError(ASource)) > 0;
 end;
 
 procedure TPascalTokenizerTests.TestModesOfOtherDialects;
@@ -189,24 +196,98 @@ begin
     + FlatComment)) > 0).ToBe(True);
   Expect<string>(LexicalError('{$ifdef OTHER}{$mode objfpc}{$endif}{$mode delphi}'
     + FlatComment)).ToBe('');
+  { Outside macpas mode FPC ignores these names, whatever they test. }
+  Expect<Boolean>(Ambiguous('{$ifc not defined(FPC)}{$mode delphi}{$endc}' + FlatComment)).ToBe(True);
+  Expect<Boolean>(Ambiguous('{$ifdef FPC}{$ifc defined(FPC)}{$else}{$endc}{$mode delphi}{$endif}'
+    + FlatComment)).ToBe(True);
+  Expect<string>(LexicalError('{$ifc defined(FPC)}{$mode objfpc}{$endc}{$mode delphi}'
+    + FlatComment)).ToBe('');
+end;
+
+{ FPC applies a mode and then reads the rest of its comment. A parenthesis
+  comment that holds a directive never nests, and no directive mixes the
+  ends as other comments do in ISO mode. }
+procedure TPascalTokenizerTests.TestDirectiveComments;
+
+  procedure Check(const ASource, ALast: string; const ACount: Integer);
+  var
+    Tokens: TLWPTPascalTokenArray;
+  begin
+    Tokens := TokenizePascal(ASource, 'mode.pas', True);
+    Expect<Integer>(Length(Tokens)).ToBe(ACount);
+    Expect<string>(Tokens[High(Tokens)].Text).ToBe(ALast);
+  end;
+
+begin
+  Check('{$mode delphi { see Shared.inc }Alpha // }', 'alpha', 2);
+  Check('{$mode delphi}{$mode objfpc { nested } still }Alpha', 'alpha', 3);
+  Check('{$modeswitch nestedcomments- { flat }Alpha // }', 'alpha', 2);
+  Check('(*$WARNINGS OFF (* old *) Alpha // *)', 'alpha', 2);
+  Check('{$mode iso}{$WARNINGS OFF *) still }Alpha', 'alpha', 3);
+  { Without a name right after it, the dollar sign is ordinary text. }
+  Check('{$mode iso}{$ mode delphi *)Alpha // }', 'alpha', 3);
+  { FPC skips inactive text without applying the mode. }
+  Check('{$ifndef FPC}{$mode delphi { nested } still }{$endif}Alpha', 'alpha', 4);
+end;
+
+{ Whatever sets the mode out of sight can also select ISO. }
+procedure TPascalTokenizerTests.TestUnknownModes;
+var
+  Mode: TLWPTPascalCommentMode;
+
+  function OptionsAmbiguous(const ASource: string): Boolean;
+  begin
+    try
+      TokenizePascal(ASource, 'mode.pas', True, False, nil, nil, @Mode);
+      Result := False;
+    except
+      on E: ELWPTPascalAnalysisError do Result := Pos(AmbiguousText, E.Message) > 0;
+    end;
+  end;
+
+begin
+  Mode := Default(TLWPTPascalCommentMode);
+  AllowAnyCommentMode(Mode);
+  Expect<Boolean>(OptionsAmbiguous('{ one { two } three }')).ToBe(True);
+  Expect<Boolean>(OptionsAmbiguous('{ one *) two }')).ToBe(True);
+  Expect<Boolean>(OptionsAmbiguous('{$modeswitch nestedcomments}{ one *) two }')).ToBe(True);
+  Expect<Boolean>(OptionsAmbiguous('{$mode delphi}{ one *) { two }')).ToBe(False);
+  Expect<Boolean>(Ambiguous('{$mode iso}{$ifdef OTHER}{ one *) two }{$endif}')).ToBe(True);
 end;
 
 { FPC reads a mode up to the token after "interface", then ignores it. }
 procedure TPascalTokenizerTests.TestModeAfterHeader;
+var
+  Problem: string;
 begin
   Expect<string>(LexicalError('unit A; {$mode delphi} interface'#10 + FlatComment)).ToBe('');
   Expect<string>(LexicalError('unit A; interface {$mode delphi} '#10 + FlatComment)).ToBe('');
   Expect<string>(LexicalError('program A; {$mode delphi} begin'#10 + FlatComment)).ToBe('');
   Expect<Boolean>(Pos(AmbiguousText, LexicalError('unit A; interface uses B; {$mode delphi}'#10
     + FlatComment)) > 0).ToBe(True);
+  { The header can end elsewhere when a condition hides one of its words. }
+  Expect<Boolean>(Ambiguous('{$ifdef OTHER}unit A;{$else}program A;{$endif} uses B; {$mode delphi}'#10
+    + FlatComment)).ToBe(True);
+  Expect<string>(LexicalError('{$ifndef FPC}program A;{$endif} unit A; {$mode delphi} interface'#10
+    + FlatComment)).ToBe('');
   { Reports finish on the likelier reading. }
   Expect<Integer>(Length(TokenizePascal('{$ifdef OTHER}{$mode objfpc}{$endif}'#10
     + FlatComment + 'Alpha', 'shared.inc'))).ToBe(4);
+  Problem := '';
+  try
+    TokenizePascal('{$ifdef OTHER}{$mode objfpc}{$endif}'#10'{ one { two', 'shared.inc');
+  except
+    on E: ELWPTPascalAnalysisError do Problem := E.Message;
+  end;
+  Expect<string>(Problem).ToBe('shared.inc(2,1): unterminated comment');
+  { A reader of the header alone knows no options. }
+  Expect<Integer>(Length(TokenizePascal('{ one { two } unit Alpha;', 'alpha.pas', False, True))).ToBe(3);
 end;
 
 procedure TPascalTokenizerTests.TestOptions;
 var
   Mode: TLWPTPascalCommentMode;
+  WholeMode: Boolean;
 
   procedure Check(const AOption: string; const AFlat: Boolean);
   begin
@@ -225,6 +306,12 @@ begin
   Check('-S2', False);
   Check('-Miso', True);
   Expect<Boolean>(Mode.MixedEnds).ToBe(True);
+  WholeMode := False;
+  Expect<Boolean>(PascalCommentOption('-Mnestedcomments', Mode, @WholeMode)).ToBe(True);
+  Expect<Boolean>(WholeMode).ToBe(False);
+  Expect<Boolean>(Mode.MixedEnds).ToBe(True);
+  PascalCommentOption('-Mdelphi', Mode, @WholeMode);
+  Expect<Boolean>(WholeMode).ToBe(True);
   Expect<Boolean>(PascalCommentOption('-Sew2d', Mode)).ToBe(False);
   Expect<Boolean>(PascalCommentOption('-SIcorba', Mode)).ToBe(False);
   Expect<Boolean>(PascalCommentOption('-Madvancedrecords', Mode)).ToBe(False);
@@ -287,6 +374,8 @@ begin
   Test('nests comments only in the modes where FPC does', TestModesOfOtherDialects);
   Test('decides a condition only when FPC itself settles it', TestConditionalModes);
   Test('follows the module header that ends mode directives', TestModeAfterHeader);
+  Test('reads the rest of a directive comment as FPC does', TestDirectiveComments);
+  Test('an unknown mode can be any mode', TestUnknownModes);
   Test('reads the comment mode of compiler options', TestOptions);
   Test('reports lexical errors with source locations',
     TestLexicalErrorsCarrySourceLocations);
