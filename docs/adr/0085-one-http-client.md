@@ -5,7 +5,7 @@
 - The `httpclient` package covers what LWPT's requests and GocciaScript's
   `fetch` need, so there is one client to maintain.
 - `THTTPRequestOptions` selects everything a request can do. Its defaults
-  keep the package's requests as LWPT makes them.
+  are the limits and options the package had.
 - A program that parses URLs its own way passes its parser to the package. The
   package names no GocciaScript unit.
 
@@ -23,7 +23,7 @@ LWPT and GocciaScript each kept a client that grew from the same code. LWPT's
 had the size limits, client certificates and the checks against the IANA
 address registries. GocciaScript's had cancellation, IPv6, host checks of the
 program's own and a record of each hop. A program that wanted both had to
-combine them itself, and a repair in one did not reach the other.
+combine them itself, and a change to one did not reach the other.
 
 ## Decision
 
@@ -31,9 +31,9 @@ combine them itself, and a repair in one did not reach the other.
 
 Keep the package's functions and its options record, and add what was missing
 to that record: a cancellation, the redirect mode, host checks, an exchange
-event and a URL parser. A program that names none of them sees the package it
-had. A second client class or a descendant for each program would have split
-the behavior again.
+event and a URL parser. A program that names none of them keeps the options
+and limits it had. A second client class or a descendant for each program
+would have split the behavior again.
 
 ### Leave parts out by naming a class
 
@@ -88,6 +88,17 @@ that translates its names. Its error texts differ, so it must recognize
 errors by class.
 
 A dependency host that has an IPv6 address may now be reached over IPv6.
+
+The response reader follows [RFC 9112](https://www.rfc-editor.org/rfc/rfc9112)
+more closely. These responses were accepted before and now raise an error:
+
+- a chunked body without the empty line that ends it, or with other bytes than
+  CRLF after a chunk;
+- a body without a length whose connection fails instead of closing;
+- status 101, because the client never asks to switch protocols.
+
+A download from a server that breaks these rules fails until the server is
+repaired. A header limit above 512 MiB is refused too.
 
 A lookup that hangs holds the request until the system gives up. A thread for
 each lookup would avoid that, but every program would then need a thread

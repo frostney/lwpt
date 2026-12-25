@@ -35,7 +35,7 @@ function TryParseIPv6(const AValue: string;
   the IPv4 address it names, so one host has one spelling. }
 function TryParseIPAddress(const AValue: string;
   out AAddress: TNetworkAddress): Boolean;
-{ `<address>/<prefix length>`. An IPv4-mapped network with a prefix length of
+{ `<address>/<prefix length>`, for a host check with networks of its own. An IPv4-mapped network with a prefix length of
   at least 96 is returned as the IPv4 network it names. }
 function TryParseCIDR(const AValue: string; out ANetwork: TNetworkAddress;
   out APrefixLength: Integer): Boolean;
@@ -50,7 +50,8 @@ function IsAddressInNetwork(const AAddress, ANetwork: TNetworkAddress;
   const APrefixLength: Integer): Boolean;
 { The IPv4 host an IPv6 address is translated or relayed to: the well-known
   NAT64 prefix 64:ff9b::/96 (RFC 6052) carries it in the last four bytes,
-  6to4 2002::/16 (RFC 3056) in bytes 2..5. False for any other address. }
+  6to4 2002::/16 (RFC 3056) in bytes 2..5. False for any other address.
+  The client does not need it; a host check that judges the IPv4 host does. }
 function TryGetTranslatedIPv4(const AAddress: TNetworkAddress;
   out AIPv4: TNetworkAddress): Boolean;
 

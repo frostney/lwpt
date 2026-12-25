@@ -470,23 +470,6 @@ begin
   {$ENDIF}
 end;
 
-function TransportSocketWouldBlock: Boolean; inline;
-var
-  ErrorCode: Integer;
-begin
-  {$IFDEF UNIX}
-  ErrorCode := fpgeterrno;
-  Result := (ErrorCode = ESysEAGAIN) or
-    (ErrorCode = ESysEWOULDBLOCK) or
-    (ErrorCode = ESysEINPROGRESS);
-  {$ENDIF}
-  {$IFDEF MSWINDOWS}
-  ErrorCode := WSAGetLastError;
-  Result := (ErrorCode = WSAEWOULDBLOCK) or
-    (ErrorCode = WSAEINPROGRESS);
-  {$ENDIF}
-end;
-
 procedure RaiseTransportDeadline(
   const AConnection: TTransportSecurityConnection);
 begin
@@ -643,7 +626,7 @@ begin
   begin
     Written := SocketSend(AConnection.Socket,
       Pointer(PtrUInt(ABuffer) + PtrUInt(Sent)), ALength - Sent);
-    if (Written < 0) and TransportSocketWouldBlock and
+    if (Written < 0) and SocketWouldBlock(LastSocketError) and
        (AConnection.Deadline <> 0) then
     begin
       WaitForTransportSocket(AConnection, False, True);
@@ -2095,7 +2078,7 @@ begin
   else
   begin
     ADataLength := 0;
-    if TransportSocketWouldBlock then
+    if SocketWouldBlock(LastSocketError) then
     begin
       Data.WantRead := True;
       Result := ERR_SSL_WOULD_BLOCK
@@ -2129,7 +2112,7 @@ begin
   else
   begin
     ADataLength := 0;
-    if TransportSocketWouldBlock then
+    if SocketWouldBlock(LastSocketError) then
     begin
       Data.WantWrite := True;
       Result := ERR_SSL_WOULD_BLOCK
@@ -6094,7 +6077,7 @@ begin
   repeat
     Result := SocketReceive(AConnection.Socket, @Temporary[0],
       Length(Temporary));
-    if (Result < 0) and TransportSocketWouldBlock and
+    if (Result < 0) and SocketWouldBlock(LastSocketError) and
        (AWaitMode <> trwmUnbounded) then
     begin
       if not WaitForTransportRead(AConnection, True, False,

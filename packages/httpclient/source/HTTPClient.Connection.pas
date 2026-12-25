@@ -191,27 +191,6 @@ end;
 
 { Socket calls that differ between the platforms }
 
-function LastSocketError: Integer;
-begin
-  {$IFDEF UNIX}
-  Result := fpGetErrno;
-  {$ENDIF}
-  {$IFDEF MSWINDOWS}
-  Result := WSAGetLastError;
-  {$ENDIF}
-end;
-
-function SocketWouldBlock(const AError: Integer): Boolean;
-begin
-  {$IFDEF UNIX}
-  Result := (AError = ESysEAGAIN) or (AError = ESysEWOULDBLOCK) or
-    (AError = ESysEINPROGRESS);
-  {$ENDIF}
-  {$IFDEF MSWINDOWS}
-  Result := (AError = WSAEWOULDBLOCK) or (AError = WSAEINPROGRESS);
-  {$ENDIF}
-end;
-
 function IsOpenSocket(const ASocket: TSocket): Boolean;
 begin
   {$IFDEF UNIX}
@@ -364,6 +343,7 @@ begin
   {$IF DEFINED(UNIX) AND DEFINED(HTTPCLIENT_TESTING)}
   Attempt := 0;
   {$ENDIF}
+  Ready := 0;
   repeat
     ALimits.Check;
     NowTick := GetTickCount64;

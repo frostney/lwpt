@@ -98,16 +98,8 @@ typical general-purpose HTTP response. Header limits retain the package
 default. HTTP-layer failures are wrapped as `EFetchError` with the requested
 URL, preserving install transaction cleanup and diagnostics.
 
-`THTTPRequestOptions.Destination` adds a per-request destination policy. It
-applies to the initial request and to every redirect hop, in this order:
-
-1. With `RequireHTTPS`, any hop whose scheme is not `https` is refused, so a
-   redirect cannot downgrade to plaintext.
-2. `AllowedHosts` is a case-insensitive exact host allowlist. It is checked
-   before any name resolution, so a refused host causes no DNS lookup and no
-   connection.
-3. `PrivateAddressPolicy` selects `papAllow` (the default) or `papDeny`. With
-   `papDeny`, every hop must resolve to a globally reachable address.
+`THTTPRequestOptions.Destination` limits the hosts a request and its redirects
+may contact. The guide describes [its fields](../user/http-client.md#limit-where-a-request-may-go).
 
 The address check parses the host as an address literal, or resolves it once,
 into binary addresses. It rewrites IPv4-mapped, IPv4-compatible, and NAT64

@@ -29,7 +29,8 @@ end.
 ```
 
 A request runs on the calling thread and returns once the response is whole.
-Any status is a response. An `EHTTPError` means that there was none.
+Any status is a response. An `EHTTPError` means that there is none to use: none
+arrived whole, or the request's own options refused it.
 
 | Function | Sends |
 | --- | --- |
@@ -48,7 +49,7 @@ limits set and is refused.
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `MaxResponseBodyBytes` | 64 MiB | A larger body raises `EHTTPResponseTooLarge` before it is read |
+| `MaxResponseBodyBytes` | 64 MiB | A larger body raises `EHTTPResponseTooLarge`, before it is read when the server names its length |
 | `MaxResponseHeaderBytes` | 64 KiB | For the response's head, interim responses included |
 | `RequestTimeoutMilliseconds` | 120 s | For the whole request, redirects included. `HTTP_NO_TIMEOUT` sets none |
 | `MaximumRedirects` | 20 | The redirect after that is the answer, or an error with `RedirectLimitIsError` |

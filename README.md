@@ -98,7 +98,7 @@ before installation.
 | `source/LWPT.GitProtocol.pas` | new | git smart-HTTP tag listing for `<source>@<spec>` resolution |
 | `source/Platform.pas` | LWPT-canonical | host OS / CPU detection for `{platform.*}` placeholders (extraction candidate for `packages/platform/`) |
 | `source/Shared.inc` | LWPT-canonical | include file (`{$mode delphi} {$H+}` baseline; each `packages/<name>/source/` has its own bundled copy) |
-| `packages/httpclient/` | LWPT-canonical workspace package | HTTP/1.1 + HTTPS client ([guide](./docs/user/http-client.md)) |
+| `packages/httpclient/` | LWPT-canonical workspace package | HTTP and HTTPS client ([guide](./docs/user/http-client.md)) |
 | `packages/cli/` | LWPT-canonical workspace package | option parser + subcommand dispatch + interactive prompts |
 | `packages/semver/` | LWPT-canonical workspace package | full node-semver port |
 | `packages/toml/` | LWPT-canonical workspace package | TOML 1.1 parser |
@@ -355,7 +355,7 @@ GocciaScript copies of these units are frozen pending Path A
 adoption. The places where the LWPT-canonical version meaningfully
 differs from GocciaScript's older copy:
 
-- **`packages/httpclient/source/HTTPClient.pas`** — collects
+- **`packages/httpclient/source/HTTPClient.ResponseReader.pas`** — collects
   a response in a byte buffer. `Copy(PAnsiChar(...))` truncates
   response bytes at the first `#0`, corrupting binary downloads.
   One client serves both projects since

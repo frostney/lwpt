@@ -35,6 +35,11 @@ function WaitForSockets(var AWaits: array of TSocketWait;
 { The same for one socket. }
 function PollSocketOnce(const ASocket: TSocket; const ARead, AWrite: Boolean;
   const AMilliseconds: Integer): Integer;
+{ The error of the socket call that just failed. }
+function LastSocketError: Integer;
+{ Whether AError means that the call on a nonblocking socket is under way or
+  has to be repeated once the socket is ready. }
+function SocketWouldBlock(const AError: Integer): Boolean;
 { Whether a signal ended the socket call that just failed. }
 function SocketCallInterrupted: Boolean;
 
@@ -144,6 +149,27 @@ begin
   Result := WSAGetLastError = WSAEINTR;
 end;
 {$ENDIF}
+
+function LastSocketError: Integer;
+begin
+  {$IFDEF UNIX}
+  Result := fpGetErrno;
+  {$ENDIF}
+  {$IFDEF MSWINDOWS}
+  Result := WSAGetLastError;
+  {$ENDIF}
+end;
+
+function SocketWouldBlock(const AError: Integer): Boolean;
+begin
+  {$IFDEF UNIX}
+  Result := (AError = ESysEAGAIN) or (AError = ESysEWOULDBLOCK) or
+    (AError = ESysEINPROGRESS);
+  {$ENDIF}
+  {$IFDEF MSWINDOWS}
+  Result := (AError = WSAEWOULDBLOCK) or (AError = WSAEINPROGRESS);
+  {$ENDIF}
+end;
 
 function PollSocketOnce(const ASocket: TSocket; const ARead, AWrite: Boolean;
   const AMilliseconds: Integer): Integer;
