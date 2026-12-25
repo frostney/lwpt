@@ -79,6 +79,7 @@ uses
   LWPT.Command.Selection,
   LWPT.CompilerDriver,
   LWPT.CompilerDriver.FPC,
+  LWPT.LinkFiles,
   LWPT.Observability,
   LWPT.ProcessRunner,
   LWPT.ProcessTree,
@@ -88,6 +89,7 @@ uses
   LWPT.TestInventory,
   LWPT.TestTemporary,
   LWPT.Timing,
+  LWPT.ToolProcess,
   LWPT.UnitCache,
   LWPT.WatchState,
   LWPT.WorkerBudget,
@@ -197,6 +199,8 @@ type
     FTimeoutSeconds: Integer;
     FFailOnLeftovers: Boolean;
     FTemporaryParent: string;
+    FPostBuild: THookArray;
+    FTarget: TLWPTTarget;
     procedure CaptureRunInputs;
     function ChangedRunInput: string;
     function VoidRun(const AIndex: Integer; const AChanged: string): Boolean;
@@ -231,6 +235,9 @@ type
     procedure AbortWithError(const AIndex: Integer; const AMessage: string);
     procedure CancelPendingAndActiveLocked;
     function IsCancelled: Boolean;
+    function RunPostBuild(const AIndex: Integer; const AHook: THook;
+      const AProgram, ASource: string; const AStaging: TLWPTLinkStaging;
+      const ALinkMap: string; const ALease: TLWPTWorkerLease): Boolean;
     procedure RunOne(const AIndex: Integer;
       var ALease: TLWPTWorkerLease);
     function AllJobsTerminal: Boolean;
@@ -261,6 +268,9 @@ type
     property TimeoutSeconds: Integer write FTimeoutSeconds;
     property FailOnLeftovers: Boolean write FFailOnLeftovers;
     property TemporaryParent: string write FTemporaryParent;
+    { The [test.postbuild] hooks and the target they are told. }
+    property PostBuild: THookArray write FPostBuild;
+    property Target: TLWPTTarget write FTarget;
   end;
 
 { Standard set of directories the discovery walks must NOT descend into. }
@@ -1268,9 +1278,121 @@ begin
     + BoundedSingleLine(AExceptionMessage, MaximumMessageLength) + ')';
 end;
 
+{ Whether AHook, a [test.postbuild] hook, runs on the program built from
+  ASource, a project-relative path. }
+function RunsOnProgram(const AHook: THook; const ASource: string): Boolean;
+var
+  Pattern: string;
+begin
+  Result := Length(AHook.Programs) = 0;
+  for Pattern in AHook.Programs do
+    if MatchPathGlob(ASource, Pattern) then Exit(True);
+end;
+
+{ A pattern that selects no program is a mistake that would otherwise leave
+  a program silently unprocessed. }
+procedure RequirePostBuildPrograms(const AHooks: THookArray;
+  const AProjectRoot: string; const ADiscovered: TStringList);
+var
+  Hook: THook;
+  Pattern, Source: string;
+  Found: Boolean;
+begin
+  for Hook in AHooks do
+    for Pattern in Hook.Programs do
+    begin
+      Found := False;
+      for Source in ADiscovered do
+        if MatchPathGlob(TestRelativePath(AProjectRoot, Source), Pattern) then
+        begin
+          Found := True;
+          Break;
+        end;
+      if not Found then
+        raise ELWPTError.CreateFmt('[test.postbuild] "%s": "%s" matches no '
+          + 'discovered test program', [Hook.Name, Pattern]);
+    end;
+end;
+
+{ Runs one hook on a linked test program that nothing has run yet. False
+  means that the job has its final state. The stored result was taken
+  before, so a reused program reaches the hook as the linker left it. }
+function TTestScheduler.RunPostBuild(const AIndex: Integer;
+  const AHook: THook; const AProgram, ASource: string;
+  const AStaging: TLWPTLinkStaging; const ALinkMap: string;
+  const ALease: TLWPTWorkerLease): Boolean;
+var
+  Command: TLWPTToolProcess;
+  Code: Integer;
+  Environment: LWPT.Core.TStringArray;
+  Failure, HookLabel, Output, Unused: string;
+  Status: TLWPTTestJobStatus;
+begin
+  HookLabel := 'postbuild "' + AHook.Name + '"';
+  Environment := BuildHookContext(BUILD_MODE_DEV, FTarget);
+  AppendStrings(Environment, LinkFileEnvironment(ALinkMap,
+    AStaging.ObjectDirectory));
+  AppendStrings(Environment, [BUILD_ENTRY_ENV + '=' + ASource,
+    BUILD_OUTPUT_ENV + '=' + AProgram, BUILD_PUBLIC_OUTPUT_ENV + '=']);
+  Code := 0;
+  Failure := '';
+  Output := '';
+  Status := tjsRunFailed;
+  Command := nil;
+  try
+    try
+      Command := CreateHookProcess(AHook, FProjectRoot, Environment,
+        FSession.SessionRoot);
+      Command.PrepareBeforeSpawn;
+    except
+      on E: ELWPTError do Failure := E.Message;
+    end;
+    if Failure = '' then
+    begin
+      { A command that runs LWPT works on this job's worker. }
+      AppendWorkerLeaseEnvironment(Command.Environment, ALease);
+      try
+        try
+          Code := RunProcess(AIndex, tpExecution, Command, '', False,
+            QWord(FTimeoutSeconds) * 1000, HookLabel, Output, Unused);
+        except
+          on E: ELWPTProcessStartError do
+            Failure := 'start failed: ' + SysErrorMessage(E.ErrorCode)
+              + ' (' + E.Executable + ')';
+          on E: ELWPTProcessRunnerTimeout do
+          begin
+            Status := tjsTimedOut;
+            Failure := Format('timed out after %d s', [FTimeoutSeconds]);
+            Output := Output + LineEnding + E.Message + LineEnding;
+          end;
+        end;
+      finally
+        ALease.CancelPendingDelegation;
+      end;
+      if (Failure = '') and (Code <> 0) then
+        Failure := 'exit ' + IntToStr(Code);
+    end;
+  finally
+    Command.Free;
+  end;
+  if Output <> '' then
+    SetJobOutput(AIndex, True, FJobs[AIndex].CompileOutput + HookLabel + ':'
+      + LineEnding + Output);
+  Result := (Failure = '') and not IsCancelled;
+  if Result then Exit;
+  if IsCancelled then CompleteJob(AIndex, tjsCancelled)
+  else FailJob(AIndex, Status, NormalizeFailureExitCode(Code),
+    HookLabel + ': ' + Failure);
+end;
+
 procedure TTestScheduler.RunOne(const AIndex: Integer;
   var ALease: TLWPTWorkerLease);
 var
+  CompilerArguments: TStringArray;
+  Hook: THook;
+  KeepLinkFiles: Boolean;
+  LinkMap: string;
+  LinkStaging: TLWPTLinkStaging;
   CompilerProcess, TestProcess: TProcess;
   ArtifactSetPath, Binary, CacheDiagnostic, CacheFingerprint, CacheReason,
     CleanupFailure, InventoryMode, Leftovers, Output, RelativeSource,
@@ -1297,7 +1419,7 @@ var
     OptionIndex: Integer;
   begin
     CompilerProcess := CreatePascalCompilerProcess(FJobs[AIndex].Source,
-      FUnitPaths, FCompilerArguments, Binary, BuildRequest, FBuildRoot,
+      FUnitPaths, CompilerArguments, Binary, BuildRequest, FBuildRoot,
       FCompilerDriver, FRunConfigurationPath, @CompilerInput);
     PublicationRequest.UnitViewKey := CompilerInput.UnitViewKey;
     PublicationRequest.ProjectSearch := CompilerInput.ProjectSearch;
@@ -1387,6 +1509,52 @@ var
     ArtifactStaged := False;
   end;
 
+  { Points the restored map at this staging and leaves the compiler's own
+    artifacts in BuildResult. A set without usable link files is a miss. }
+  function TakeLinkFiles: Boolean;
+  var
+    All: TLWPTArtifactArray;
+    i, Kept: Integer;
+  begin
+    All := BuildResult.Artifacts;
+    BuildResult.Artifacts := nil;
+    try
+      RelocateLinkFiles(LinkStaging);
+      Result := True;
+    except
+      on E: Exception do
+      begin
+        Result := False;
+        CacheReason := 'link-files-invalid';
+        for i := 0 to High(All) do SysUtils.DeleteFile(All[i].Path);
+      end;
+    end;
+    if not Result then Exit;
+    Kept := 0;
+    SetLength(BuildResult.Artifacts, Length(All));
+    for i := 0 to High(All) do
+      if not IsLinkArtifact(All[i]) then
+      begin
+        BuildResult.Artifacts[Kept] := All[i];
+        Inc(Kept);
+      end;
+    SetLength(BuildResult.Artifacts, Kept);
+  end;
+
+  { What the cached form of this program holds. }
+  function StoredArtifacts: TLWPTArtifactArray;
+  var
+    LinkFiles: TLWPTArtifactArray;
+    i, Start: Integer;
+  begin
+    Result := Copy(BuildResult.Artifacts, 0, Length(BuildResult.Artifacts));
+    if not KeepLinkFiles then Exit;
+    LinkFiles := CollectLinkFiles(LinkStaging);
+    Start := Length(Result);
+    SetLength(Result, Start + Length(LinkFiles));
+    for i := 0 to High(LinkFiles) do Result[Start + i] := LinkFiles[i];
+  end;
+
   function AcceptCachedResult(const ADiagnostic: string): Boolean;
   var
     i: Integer;
@@ -1402,6 +1570,7 @@ var
       BuildResult.Success := True;
       if not MaterializeTestArtifactSet(ArtifactSetPath,
         ExtractFileDir(Binary), BuildResult.Artifacts, CacheReason) then Exit;
+      if KeepLinkFiles and not TakeLinkFiles then Exit;
     finally
       DiscardStagedResult;
     end;
@@ -1424,8 +1593,15 @@ begin
   ReleasingWorkerForWait := False;
   CompilerProcess := nil;
   RelativeSource := TestRelativePath(FProjectRoot, FJobs[AIndex].Source);
+  KeepLinkFiles := False;
+  for Hook in FPostBuild do
+    if Hook.LinkFiles and RunsOnProgram(Hook, RelativeSource) then
+      KeepLinkFiles := True;
+  CompilerArguments := Copy(FCompilerArguments, 0, Length(FCompilerArguments));
   try
   try
+    if KeepLinkFiles then
+      AppendStrings(CompilerArguments, FCompilerDriver.LinkMapArguments);
     PublicationRequest := Default(TLWPTBuildPublicationRequest);
     PrepareCompiler;
   except
@@ -1450,6 +1626,11 @@ begin
     end;
   end;
 
+  LinkStaging := Default(TLWPTLinkStaging);
+  LinkStaging.ProjectRoot := FProjectRoot;
+  LinkStaging.StagingRoot := ExtractFileDir(Binary);
+  LinkStaging.ExecutableDirectory := BuildRequest.Outputs.ExecutableDirectory;
+  LinkStaging.ObjectDirectory := BuildRequest.Outputs.ObjectDirectory;
   ArtifactSetPath := ExtractFileDir(Binary) + '/cache-tmp/artifact-set';
   PublicationRequest.ManifestContentHash :=
     FCacheContext.ManifestContentHash;
@@ -1461,6 +1642,10 @@ begin
   SetLength(PublicationRequest.Environment, 1);
   PublicationRequest.Environment[0] := PROJECT_NAME + '_FPC_UNIT_PATHS='
     + GetEnvironmentVariable(PROJECT_NAME + '_FPC_UNIT_PATHS');
+  { A result with link files is stored in another form than one without. }
+  if KeepLinkFiles then
+    AppendStrings(PublicationRequest.Environment,
+      [LINKED_ARTIFACT_SET_KIND + '=1']);
   PublicationRequest.WorkspacePaths :=
     Copy(FCacheContext.WorkspacePaths, 0,
       Length(FCacheContext.WorkspacePaths));
@@ -1726,7 +1911,7 @@ begin
       begin
         UnitRun.PublishUnits(FCacheContext.Cache, Output);
         WriteTestArtifactSet(ExtractFileDir(Binary), ArtifactSetPath,
-          BuildResult.Artifacts);
+          StoredArtifacts);
         if FCacheContext.Cache.Store(CacheFingerprint, ArtifactSetPath,
           TEST_ARTIFACT_SET_KIND, BuildArtifactUnixMode(ArtifactSetPath)) then
           SetJobOutput(AIndex, True, Output + 'cache stored: '
@@ -1755,6 +1940,31 @@ begin
   begin
     CompleteJob(AIndex, tjsCancelled);
     Exit;
+  end;
+  LinkMap := '';
+  if KeepLinkFiles then
+    try
+      LinkMap := RequireLinkMap(LinkStaging);
+    except
+      on E: ELWPTError do
+      begin
+        FailJob(AIndex, tjsRunFailed, 1, E.Message);
+        Exit;
+      end;
+    end;
+  for Hook in FPostBuild do
+  begin
+    if not RunsOnProgram(Hook, RelativeSource) then Continue;
+    if not RunPostBuild(AIndex, Hook, Binary, RelativeSource, LinkStaging,
+      LinkMap, ALease) then Exit;
+    { A lease can be delegated once, and the command had it. }
+    ALease.Release;
+    FreeAndNil(ALease);
+    if not ReacquireWorkerLease then
+    begin
+      CompleteJob(AIndex, tjsCancelled);
+      Exit;
+    end;
   end;
   try
     TemporaryDirectory := CreateTestTemporaryDirectory(FTemporaryParent);
@@ -2552,6 +2762,8 @@ begin
   try
     Tests := TStringList.Create;
     ChooseTests(Man, ProjectRoot, ASelectors, DiscoveredTests, Tests);
+    RequirePostBuildPrograms(Man.TestPostBuild, ProjectRoot,
+      DiscoveredTests);
     for i := 0 to Tests.Count - 1 do
       Tests[i] := TestRelativePath(ProjectRoot, Tests[i]);
     ShowTestSelection(Man, DiscoveredTests.Count, Tests, AJSON);
@@ -2661,6 +2873,8 @@ begin
       Tests := TStringList.Create;
       AReport.Phase := PhaseSelection;
       ChooseRunnableTests(Man, ProjectRoot, ASelectors, DiscoveredTests, Tests);
+      RequirePostBuildPrograms(Man.TestPostBuild, ProjectRoot,
+        DiscoveredTests);
       if AReport.Enabled then
       begin
         AReport.Select(Tests.Count);
@@ -2794,6 +3008,8 @@ begin
         CompilerDriver, CacheContext);
       try
         Scheduler.Prioritize(APriorities);
+        Scheduler.PostBuild := Man.TestPostBuild;
+        Scheduler.Target := TestTarget;
         Scheduler.TimeoutSeconds := Man.TestTimeoutSeconds;
         Scheduler.FailOnLeftovers := Man.TestFailOnLeftovers;
         Scheduler.TemporaryParent := TestTemporaryParent(
