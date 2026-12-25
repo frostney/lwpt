@@ -9706,12 +9706,18 @@ end;
   uses DNS verification. }
 function IsNumericHostText(const AHost: string): Boolean;
 var
-  Part: string;
+  Part, Rest: string;
   Index: Integer;
 begin
   if (AHost = '') or not (AHost[1] in ['0'..'9', '.']) then Exit(False);
-  for Part in AHost.Split(['.']) do
+  { FPC 3.2.2 has no Split for a UnicodeString. }
+  Rest := AHost;
+  while Rest <> '' do
   begin
+    Index := Pos('.', Rest);
+    if Index = 0 then Index := Length(Rest) + 1;
+    Part := Copy(Rest, 1, Index - 1);
+    Delete(Rest, 1, Index);
     if (Length(Part) > 2) and (Part[1] = '0') and (Part[2] in ['x', 'X']) then
     begin
       for Index := 3 to Length(Part) do
