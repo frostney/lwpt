@@ -1581,9 +1581,9 @@ procedure TLWPTPrivateUnits.TestSourceSearch;
 var
   Log: string;
 begin
-  WriteTextFile(FRoot + '/src/value.inc', '1');
+  WriteTextFile(FRoot + '/src/extra.inc', '1');
   WriteTextFile(FRoot + '/src/Example.Extra.pas', 'unit Example.Extra; interface '
-    + 'const Value = {$I value.inc}; implementation end.'#10);
+    + 'const Value = {$I extra.inc}; implementation end.'#10);
   WriteTextFile(FRoot + '/src/Bridge.pas', 'unit Bridge; {$mode delphi}{$if FPC_FULLVERSION >= 30301}{$NAMESPACES Example}{$endif}'#10
     + ' interface function Mirror: Integer; implementation'#10
     + ' uses {$if FPC_FULLVERSION >= 30301}Extra{$else}Example.Extra{$endif};'#10
@@ -1593,7 +1593,7 @@ begin
   Expect<Boolean>(Pos('total=1', Log) > 0).ToBe(True);
   Log := Invoke(['build', '--verbose', '--run']);
   Expect<Boolean>(Pos('cache hit', Log) > 0).ToBe(True);
-  WriteTextFile(FRoot + '/src/value.inc', '2');
+  WriteTextFile(FRoot + '/src/extra.inc', '2');
   Log := Invoke(['build', '--verbose', '--run']);
   Expect<Boolean>(Pos('total=2', Log) > 0).ToBe(True);
   { Neither the trace nor a unit records that FPC looked for a file. }
