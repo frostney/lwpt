@@ -55,5 +55,9 @@ compile.
 
 An entry with prebuild hooks and no explicit target asks its compiler once
 more. A gated hook whose output does not depend on the mode is still run again
-when a project alternates between modes. Gated build and test hooks run once
+when a project alternates between modes. One output has one run record, so
+sections that declare a generator for the same output but have different
+targets, such as `[prebuild]` with none and `[pretest]`, also run it again when
+they alternate. A gated entry prebuild hook that creates its own compiler runs
+once more on the next build, which can name the target. Gated build and test hooks run once
 after upgrading, because their earlier records name no mode.
