@@ -35,6 +35,9 @@ const
   MaxIncludes = 8192;
   LintMaxIncludeDepth = 16;
   MaxSyntaxDepth = 192;
+  { First letter of the name that the parser reads instead of a word it would
+    take as syntax. }
+  StandInLetter = '_';
   TokenNames: array[TLWPTPascalTokenKind] of string =
     ('identifier', 'keyword', 'number', 'string', 'symbol', 'directive');
 
@@ -51,11 +54,52 @@ type
     Selected: TLWPTLintFile;
     Bytes, ParserBytes: string;
     Tokens: TLWPTPascalTokenArray;
-    Loaded, Included, OperatorIdentifier, QualifiedGenerics: Boolean;
+    { Tokens the module being parsed reads under a stand-in name; see
+      TLWPTActiveTokens. }
+    Renamed: array of Boolean;
+    Loaded, Included, HasRenamed, QualifiedGenerics: Boolean;
+    procedure Rename(const AIndex: Integer; const ARenamed: Boolean);
+    function OriginalName(const AIndex: Integer): string;
+    function ParserName(const AIndex: Integer): string;
     function FirstToken(const ALine, AColumn: Integer): Integer;
     function SyntaxType(const AName: string; const ALine, AColumn: Integer): string;
     procedure AdaptSyntax;
     function TokenIndex(const AName: string; const ALine, AColumn: Integer): Integer;
+    function DottedName(const AName: string; const ALine, AColumn: Integer): string;
+  end;
+
+  { The tokens of one module in the order the parser reads them: across
+    include files, and only the active arm of a conditional. FPC reserves
+    none of the words handled here. It reads each as syntax in one place and
+    as a name everywhere else, where the FCL parser rejects some of them.
+    Such a name gets a stand-in of the same length, so every position stays
+    valid. The escape is no way out: FCL also compares the text of some
+    words, escaped or not. }
+  TLWPTActiveToken = record
+    Source: TLWPTLintSource;
+    Index: Integer;
+    { Where the scanner reports the token. }
+    Line, Column: Integer;
+  end;
+
+  TLWPTActiveTokens = class
+  private
+    FItems: array of TLWPTActiveToken;
+    FCount: Integer;
+    function Kind(const AItem: Integer): TLWPTPascalTokenKind;
+    function WordAt(const AItem: Integer): string;
+    function NameAt(const AItem: Integer): Boolean;
+    function LiteralAt(const AItem: Integer): Boolean;
+    function OperatorDeclaration(AItem: Integer): Boolean;
+    function RoutineDirective(AItem: Integer): Boolean;
+    function UsedAsName(const AItem: Integer): Boolean;
+  public
+    destructor Destroy; override;
+    procedure Add(const AToken: TLWPTActiveToken);
+    procedure RenameNames;
+    function ModuleName: string;
+    function Item(const AItem: Integer): TLWPTActiveToken;
+    property Count: Integer read FCount;
   end;
 
   TLWPTLintInputs = class(TStreamResolver)
@@ -99,13 +143,16 @@ type
     FSource: TLWPTLintSource;
     FPositions: TObjectList;
     FTypePositions: TStringList;
+    FActive: TLWPTActiveTokens;
     function TypePosition(const AFilename: string; const ALine, AColumn: Integer;
       const ARegister: Boolean): TLWPTLintPosition;
     function Position(const AElement: TPasElement): TLWPTLintPosition;
     procedure Visit(AElement: TPasElement; AArgument: Pointer);
     procedure Connect;
     function NewScanner: TLWPTLintScanner;
-    procedure CheckNesting;
+    procedure ReadTokens;
+    procedure SaveOriginalTypes;
+    function OriginalMessage(const AMessage, AFilename: string; const ALine: Integer): string;
   public
     constructor Create(const AInputs: TLWPTLintInputs; const ASource: TLWPTLintSource);
     destructor Destroy; override;
@@ -319,11 +366,212 @@ begin
   raise ELWPTLintError.Create(CurFilename + ': macro expansion is unsupported by lint AST v1');
 end;
 
+procedure TLWPTLintSource.Rename(const AIndex: Integer; const ARenamed: Boolean);
+var
+  Start: Integer;
+begin
+  Renamed[AIndex] := ARenamed;
+  if ARenamed then HasRenamed := True;
+  Start := Tokens[AIndex].Offset + 1;
+  if Bytes[Start] = '&' then Inc(Start);
+  if ARenamed then ParserBytes[Start] := StandInLetter
+  else ParserBytes[Start] := Bytes[Start];
+end;
+
+function UnescapedName(const ABytes: string; const AToken: TLWPTPascalToken): string;
+begin
+  Result := Copy(ABytes, AToken.Offset + 1, AToken.Length);
+  if Copy(Result, 1, 1) = '&' then Delete(Result, 1, 1);
+end;
+
+function TLWPTLintSource.OriginalName(const AIndex: Integer): string;
+begin
+  Result := UnescapedName(Bytes, Tokens[AIndex]);
+end;
+
+function TLWPTLintSource.ParserName(const AIndex: Integer): string;
+begin
+  Result := UnescapedName(ParserBytes, Tokens[AIndex]);
+end;
+
+{ A source file can be included by several modules, each with its own active
+  tokens. Leave it as it was for the next one. }
+destructor TLWPTActiveTokens.Destroy;
+var
+  I: Integer;
+begin
+  for I := 0 to FCount - 1 do
+    if FItems[I].Source.Renamed[FItems[I].Index] then
+      FItems[I].Source.Rename(FItems[I].Index, False);
+  for I := 0 to FCount - 1 do FItems[I].Source.HasRenamed := False;
+  inherited Destroy;
+end;
+
+procedure TLWPTActiveTokens.Add(const AToken: TLWPTActiveToken);
+begin
+  if FCount = Length(FItems) then SetLength(FItems, 2 * FCount + 256);
+  FItems[FCount] := AToken;
+  Inc(FCount);
+end;
+
+function TLWPTActiveTokens.Kind(const AItem: Integer): TLWPTPascalTokenKind;
+begin
+  Result := FItems[AItem].Source.Tokens[FItems[AItem].Index].Kind;
+end;
+
+function TLWPTActiveTokens.WordAt(const AItem: Integer): string;
+begin
+  if (AItem < 0) or (AItem >= FCount) or (Kind(AItem) = ptString) then Exit('');
+  Result := LowerCase(FItems[AItem].Source.Tokens[FItems[AItem].Index].Text);
+end;
+
+{ An identifier, or a word that FPC reserves in no mode this parser reads. }
+function TLWPTActiveTokens.NameAt(const AItem: Integer): Boolean;
+const
+  ModeWords: array[0..9] of string = ('as', 'class', 'except', 'finalization',
+    'finally', 'initialization', 'is', 'property', 'raise', 'try');
+var
+  Reserved: string;
+begin
+  if (AItem < 0) or (AItem >= FCount) then Exit(False);
+  if Kind(AItem) = ptIdentifier then Exit(True);
+  if (Kind(AItem) <> ptKeyword) or PascalReservedWord(WordAt(AItem)) then Exit(False);
+  for Reserved in ModeWords do
+    if WordAt(AItem) = Reserved then Exit(False);
+  Result := True;
+end;
+
+function TLWPTActiveTokens.LiteralAt(const AItem: Integer): Boolean;
+begin
+  Result := (AItem >= 0) and (AItem < FCount) and (Kind(AItem) in [ptNumber, ptString]);
+end;
+
+{ Tell "operator := (A: T) R: T" from an expression that starts with a
+  variable of that name. Only a declaration names or types a result after
+  the parentheses. }
+function TLWPTActiveTokens.OperatorDeclaration(AItem: Integer): Boolean;
+var
+  Depth: Integer;
+begin
+  if NameAt(AItem + 1) then Exit(True);
+  { "class operator +" declares one, and "class Operator: T" is a field. }
+  if WordAt(AItem - 1) = 'class' then
+    Exit((WordAt(AItem + 1) <> ':') and (WordAt(AItem + 1) <> ','));
+  Inc(AItem, 2);
+  if WordAt(AItem) <> '(' then Exit(False);
+  Depth := 0;
+  repeat
+    if WordAt(AItem) = '(' then Inc(Depth)
+    else if WordAt(AItem) = ')' then Dec(Depth);
+    Inc(AItem);
+  until (AItem >= FCount) or (Depth = 0);
+  Result := NameAt(AItem) or (WordAt(AItem) = ':');
+end;
+
+{ "inline;" ends a routine heading or one of its directives, and is a call
+  inside a body. }
+function TLWPTActiveTokens.RoutineDirective(AItem: Integer): Boolean;
+begin
+  Dec(AItem);
+  if (WordAt(AItem) <> ';') and (WordAt(AItem) <> ')') and not NameAt(AItem) then
+    Exit(False);
+  repeat
+    Dec(AItem);
+    if (WordAt(AItem) = 'procedure') or (WordAt(AItem) = 'function')
+      or (WordAt(AItem) = 'operator') then Exit(True);
+  until (AItem < 0) or (WordAt(AItem) = 'begin') or (WordAt(AItem) = 'end');
+  Result := False;
+end;
+
+function TLWPTActiveTokens.UsedAsName(const AItem: Integer): Boolean;
+var
+  Previous, Next, Text: string;
+
+  { "read absolute write absolute" and "A: T absolute inline": the word
+    before asks for a name, unless it is itself the type after a colon. }
+  function NameExpected: Boolean;
+  begin
+    Result := ((Previous = 'read') or (Previous = 'write') or (Previous = 'stored')
+      or (Previous = 'default') or (Previous = 'implements') or (Previous = 'absolute'))
+      and (WordAt(AItem - 2) <> ':');
+  end;
+
+  function EndsType: Boolean;
+  begin
+    Result := NameAt(AItem - 1) or LiteralAt(AItem - 1)
+      or (Previous = 'string') or (Previous = 'file') or (Previous = 'object')
+      or (Previous = 'end') or (Previous = '>') or (Previous = '>>')
+      or (Previous = ']') or (Previous = ')');
+  end;
+
+begin
+  Text := WordAt(AItem);
+  if not (Kind(AItem) in [ptIdentifier, ptKeyword]) then Exit(False);
+  Previous := WordAt(AItem - 1);
+  Next := WordAt(AItem + 1);
+  Result := False;
+  { After a dot only "Demo.specialize TBox<T>" is syntax. A property also
+    reads "Demo.Specialize write Demo.Value". }
+  if (Previous = '.') and ((Text = 'constref') or (Text = 'generic')
+    or (Text = 'on') or (Text = 'operator') or (Text = 'specialize')
+    and ((Next = 'write') or (Next = 'stored') or (Next = 'default')
+    or (Next = 'nodefault')) and (WordAt(AItem + 2) <> '<')) then Exit(True);
+  if (Text = 'constref') or (Text = 'specialize') or (Text = 'on') then
+    { constref A: T, specialize T<U>, on E: T do }
+    Result := NameExpected or not NameAt(AItem + 1)
+  else if Text = 'generic' then
+    Result := NameExpected or not NameAt(AItem + 1) and (Next <> 'procedure')
+      and (Next <> 'function') and (Next <> 'class')
+  else if Text = 'absolute' then
+    { var A: T absolute B, or a number or string as the address }
+    Result := NameExpected or not EndsType
+      or not (NameAt(AItem + 1) or LiteralAt(AItem + 1))
+  else if Text = 'inline' then
+    Result := NameExpected or (Next <> ';') or not RoutineDirective(AItem)
+  else if Text = 'operator' then
+    Result := NameExpected or not OperatorDeclaration(AItem)
+  else if (Text = 'cvar') or (Text = 'export') or (Text = 'external') or (Text = 'far')
+    or (Text = 'public') or (Text = 'weakexternal') then
+    { The parser reads these as modifiers of the variable before them. }
+    Result := (Next = ':') or (Next = ',');
+end;
+
+procedure TLWPTActiveTokens.RenameNames;
+var
+  I: Integer;
+begin
+  for I := 0 to FCount - 1 do
+    if UsedAsName(I) then FItems[I].Source.Rename(FItems[I].Index, True);
+end;
+
+{ The original name in the module's heading, with its dots, or '' without a
+  heading. }
+function TLWPTActiveTokens.ModuleName: string;
+var
+  I: Integer;
+begin
+  Result := '';
+  if (WordAt(0) <> 'unit') and (WordAt(0) <> 'program') and (WordAt(0) <> 'library')
+    and (WordAt(0) <> 'package') then Exit;
+  I := 1;
+  while NameAt(I) or (WordAt(I) = '.') do
+  begin
+    Result := Result + FItems[I].Source.OriginalName(FItems[I].Index);
+    Inc(I);
+  end;
+end;
+
+function TLWPTActiveTokens.Item(const AItem: Integer): TLWPTActiveToken;
+begin
+  Result := FItems[AItem];
+end;
+
 procedure TLWPTLintSource.AdaptSyntax;
 var
   I, J, K, Start: Integer;
 begin
   ParserBytes := Bytes;
+  SetLength(Renamed, Length(Tokens));
   { FCL 3.2.2 expects a string or identifier after external. Its lexer
     categorises a single quoted byte as a character. An empty string is
     the same syntactic slot. Positions and rule values use the original. }
@@ -346,22 +594,6 @@ begin
     begin
       for K := Start to Start + Tokens[I].Length - 1 do ParserBytes[K] := ' ';
       ParserBytes[Tokens[I + 1].Offset + 1] := ' ';
-    end;
-    { FCL reinterprets even &Operator at the start of a statement.
-      Keep the escape and avoid changing the scanner's keyword table. }
-    if (Tokens[I].Kind = ptIdentifier) and (Tokens[I].Text = 'operator')
-      and (Bytes[Start] = '&') then ParserBytes[Start + 1] := '_';
-    { In expression positions Operator can be a Delphi identifier. }
-    if (Tokens[I].Kind = ptKeyword) and (Tokens[I].Text = 'operator')
-      and (I < High(Tokens)) then
-    begin
-      if (Tokens[I - 1].Text = '.') or (Tokens[I + 1].Text = ':=') then
-        OperatorIdentifier := True;
-      if (Tokens[I + 1].Text = ':=') or (Tokens[I + 1].Text = ':') then
-      begin
-        OperatorIdentifier := True;
-        ParserBytes[Start] := '_';
-      end;
     end;
     { The parser accepts qualified references and generic references
       separately. Recognise a complete simple generic argument list in
@@ -412,7 +644,7 @@ var
 begin
   Result := '';
   if not (QualifiedGenerics and (Pos('.', AName) <> 0))
-    and (Pos('_perator', LowerCase(AName)) = 0) then Exit;
+    and not (HasRenamed and (Pos(StandInLetter, AName) <> 0)) then Exit;
   I := FirstToken(ALine, AColumn) - 1;
   if I < 0 then Exit;
   Stop := Tokens[I].Offset + Tokens[I].Length;
@@ -435,7 +667,7 @@ begin
       Dec(Size);
     end;
     Name := Copy(ParserBytes, Start, Size);
-    if (Tokens[I].Text = 'operator') and SameText(Name, '_perator') then Adapted := True;
+    if Renamed[I] then Adapted := True;
     Dec(Remaining, Size);
     if (Remaining < 0) or not SameText(Copy(AName, Remaining + 1, Size), Name) then Exit;
     if (Remaining = 0) and Adapted then Result := Copy(Bytes, Start, Stop - Start + 1);
@@ -454,11 +686,56 @@ begin
     for I := L - 1 to L + 1 do
       if (I >= 0) and (I < Length(Tokens)) and (Tokens[I].Line = ALine)
          and (SameText(Tokens[I].Text, AName)
-          or ((Tokens[I].Text = 'operator') and SameText(AName, '_perator'))) then Exit(I);
+          or (Renamed[I] and SameText(AName, ParserName(I)))) then Exit(I);
   if (L < Length(Tokens)) and (Tokens[L].Line = ALine) and
     ((Tokens[L].Column = AColumn) or (L = 0) or (Tokens[L - 1].Line <> ALine)) then Exit(L);
   if (L > 0) and (Tokens[L - 1].Line = ALine) then Exit(L - 1);
   Result := -1;
+end;
+
+{ A method or unit name can hold stand-ins in any part, and the parser
+  locates it at one of the dots or just after it. Find the tokens that
+  spell it there and return the original spelling. }
+function TLWPTLintSource.DottedName(const AName: string; const ALine, AColumn: Integer): string;
+var
+  First, I, Last: Integer;
+  Rest: string;
+
+  { Step over type parameters. AdaptSyntax blanked them, or the parser read
+    them and left them out of the name. }
+  function SkipParameters(AIndex: Integer): Integer;
+  var
+    Depth: Integer;
+  begin
+    Result := AIndex;
+    if (AIndex >= Length(Tokens)) or (Tokens[AIndex].Text <> '<')
+      or (Copy(Rest, 1, 1) = '<') then Exit;
+    Depth := 0;
+    repeat
+      if Tokens[Result].Text = '<' then Inc(Depth)
+      else if Tokens[Result].Text = '>' then Dec(Depth)
+      else if Tokens[Result].Text = '>>' then Dec(Depth, 2);
+      Inc(Result);
+    until (Result >= Length(Tokens)) or (Depth <= 0);
+  end;
+
+begin
+  Last := FirstToken(ALine, AColumn);
+  for First := Last downto 0 do
+  begin
+    I := First;
+    Rest := AName;
+    Result := '';
+    while (I < Length(Tokens)) and SameText(ParserName(I), Copy(Rest, 1, Length(ParserName(I)))) do
+    begin
+      Result := Result + OriginalName(I);
+      Delete(Rest, 1, Length(ParserName(I)));
+      if Rest = '' then Exit;
+      I := SkipParameters(I + 1);
+    end;
+    if (First < Last) and (Tokens[First].Text = ';') then Break;
+  end;
+  Result := AName;
 end;
 
 constructor TLWPTLintTree.Create(const AInputs: TLWPTLintInputs; const ASource: TLWPTLintSource);
@@ -467,6 +744,7 @@ begin
   FInputs := AInputs;
   FSource := ASource;
   FPositions := TObjectList.Create(True);
+  FActive := TLWPTActiveTokens.Create;
   FTypePositions := TStringList.Create;
   FTypePositions.OwnsObjects := True;
   FTypePositions.UseLocale := False;
@@ -476,6 +754,7 @@ end;
 
 destructor TLWPTLintTree.Destroy;
 begin
+  FActive.Free;
   FTypePositions.Free;
   FPositions.Free;
   inherited Destroy;
@@ -542,10 +821,10 @@ begin
   Info.Column := ASrcPos.Column;
   if Result is TPasUnresolvedTypeRef then
   begin
-    if SameText(AName, '_perator') then
+    if (Copy(AName, 1, 1) = StandInLetter) and (Pos('.', AName) = 0) then
     begin
       Active := TypePosition(Result.SourceFilename, Result.SourceLinenumber, ASrcPos.Column, False);
-      if Active <> nil then
+      if (Active <> nil) and (Active.OriginalType <> '') then
       begin
         Info.OriginalType := Active.OriginalType;
         Exit;
@@ -719,6 +998,8 @@ begin
   PosInfo.Item := Item;
   PosInfo.Parent := AElement.Parent;
   Classify(AElement, Item);
+  if (Item.Category = 'module') and (Pos(StandInLetter, Item.Name) <> 0)
+    and (FActive.ModuleName <> '') then Item.Name := FActive.ModuleName;
   Item.Line := AElement.SourceLinenumber;
   if Item.Line < 1 then Item.Line := 1;
   Item.Column := PosInfo.Column;
@@ -730,12 +1011,15 @@ begin
     Item.Text := TLWPTLintItem(Source.Selected.Tokens[Index]).Text;
     if (AElement is TPrimitiveExpr) and (Source.Tokens[Index].Kind = ptString) then
       Item.Name := Item.Text;
-    if (Source.Tokens[Index].Text = 'operator') and SameText(Item.Name, '_perator') then
-    begin
-      Item.Name := Item.Text;
-      if Copy(Item.Name, 1, 1) = '&' then Delete(Item.Name, 1, 1);
-    end;
+    if Source.Renamed[Index] and SameText(Item.Name, Source.ParserName(Index)) then
+      Item.Name := Source.OriginalName(Index)
+    else if Source.HasRenamed and (Pos('.', Item.Name) <> 0) and (Pos(StandInLetter, Item.Name) <> 0)
+      and (Item.Category = 'declaration') then
+      Item.Name := Source.DottedName(Item.Name, Item.Line, PosInfo.Column);
   end;
+  { A type reference is located after its name, perhaps on another line. }
+  if (Item.Category = 'type') and (PosInfo.OriginalType <> '')
+    and (Pos(StandInLetter, Item.Name) <> 0) then Item.Name := PosInfo.OriginalType;
 end;
 
 procedure TLWPTLintTree.Connect;
@@ -774,7 +1058,6 @@ begin
     if Comments^.Flat and not Comments^.Uncertain then
       Result.CurrentModeSwitches := Result.CurrentModeSwitches - [msNestedComment];
     Result.MaxIncludeStackDepth := LintMaxIncludeDepth;
-    if FSource.OperatorIdentifier then Result.SetNonToken(tkOperator);
   except
     Result.Free;
     raise;
@@ -783,17 +1066,15 @@ end;
 
 { Guard recursive parser calls using the active token stream. Lexical
   tokens contain every conditional arm, including inactive openings.
-  Use the same resolver, expansion limits and defines on both passes. }
-procedure TLWPTLintTree.CheckNesting;
+  Use the same resolver, expansion limits and defines on both passes.
+  Then name the words this module uses as names. }
+procedure TLWPTLintTree.ReadTokens;
 var
   Scanner: TLWPTLintScanner;
   Token: TToken;
-  Depth, Prefixes, Includes, Expanded, Index, Start: Integer;
-  Previous: string;
-  Active: TLWPTLintPosition;
-  Source: TLWPTLintSource;
+  Depth, Prefixes, Includes, Expanded: Integer;
+  Active: TLWPTActiveToken;
 begin
-  Previous := '';
   Depth := 0;
   Prefixes := 0;
   Includes := FInputs.FIncludes;
@@ -804,7 +1085,7 @@ begin
     repeat
       Token := Scanner.FetchToken;
       case Token of
-        tkComment, tkWhitespace, tkLineEnding: Continue;
+        tkComment, tkWhitespace, tkLineEnding, tkTab: Continue;
         tkAsm:
           begin
             repeat
@@ -815,24 +1096,19 @@ begin
         tkBraceClose, tkSquaredBraceClose, tkEnd, tkUntil:
           if Depth > 0 then Dec(Depth);
       end;
-      if Previous <> '' then
+      if Token <> tkEOF then
       begin
-        Active := TypePosition(Scanner.CurFilename, Scanner.CurTokenPos.Row,
-          Scanner.CurTokenPos.Column, True);
-        if (Active.OriginalType <> '') and (Active.OriginalType <> Previous) then
-          raise ELWPTLintError.Create(Scanner.CurFilename + ': ambiguous conditional type spelling');
-        Active.OriginalType := Previous;
-        Previous := '';
-      end;
-      if (Token = tkIdentifier) and SameText(Scanner.CurTokenString, '_perator') then
-      begin
-        Source := FInputs.Find(Scanner.CurFilename);
-        if Source = nil then raise ELWPTLintError.Create('missing identifier source');
-        Index := Source.TokenIndex('_perator', Scanner.CurTokenPos.Row, Scanner.CurTokenPos.Column);
-        if Index < 0 then raise ELWPTLintError.Create(Scanner.CurFilename + ': missing identifier spelling');
-        Start := Source.Tokens[Index].Offset + 1;
-        if Source.Bytes[Start] = '&' then Inc(Start);
-        Previous := Copy(Source.Bytes, Start, Length('_perator'));
+        Active.Source := FInputs.Find(Scanner.CurFilename);
+        if Active.Source = nil then raise ELWPTLintError.Create('missing token source');
+        Active.Line := Scanner.CurTokenPos.Row;
+        Active.Column := Scanner.CurTokenPos.Column;
+        Active.Index := Active.Source.TokenIndex('', Active.Line, Active.Column);
+        { A multi-line string is located on its last line. }
+        if Active.Index < 0 then
+          Active.Index := Active.Source.FirstToken(Active.Line, Active.Column) - 1;
+        if Active.Index < 0 then
+          raise ELWPTLintError.Create(Scanner.CurFilename + ': missing token spelling');
+        FActive.Add(Active);
       end;
       if Token in [tkNot, tkMinus, tkPlus, tkAt, tkCaret] then Inc(Prefixes)
       else Prefixes := 0;
@@ -845,6 +1121,55 @@ begin
     FInputs.FIncludes := Includes;
     FInputs.FExpanded := Expanded;
   end;
+  FActive.RenameNames;
+  SaveOriginalTypes;
+end;
+
+{ FCL locates a type at the token after it. }
+procedure TLWPTLintTree.SaveOriginalTypes;
+var
+  I: Integer;
+  Name: string;
+  Active, Following: TLWPTActiveToken;
+  Position: TLWPTLintPosition;
+begin
+  for I := 0 to FActive.Count - 2 do
+  begin
+    Active := FActive.Item(I);
+    if not Active.Source.Renamed[Active.Index] then Continue;
+    Name := Active.Source.OriginalName(Active.Index);
+    Following := FActive.Item(I + 1);
+    Position := TypePosition(Following.Source.Info.RootRelativePath, Following.Line,
+      Following.Column, True);
+    if (Position.OriginalType <> '') and not SameText(Position.OriginalType, Name) then
+      raise ELWPTLintError.Create(Following.Source.Info.RootRelativePath
+        + ': ambiguous conditional type spelling');
+    Position.OriginalType := Name;
+  end;
+end;
+
+{ A parser error names the token it stopped at. }
+function TLWPTLintTree.OriginalMessage(const AMessage, AFilename: string;
+  const ALine: Integer): string;
+var
+  Index: Integer;
+  Source: TLWPTLintSource;
+begin
+  Result := AMessage;
+  Source := FInputs.Find(AFilename);
+  if Source = nil then Exit;
+  Index := Source.FirstToken(ALine, 1);
+  while (Index < Length(Source.Tokens)) and (Source.Tokens[Index].Line = ALine) do
+  begin
+    if Source.Renamed[Index] then
+    begin
+      Result := StringReplace(Result, '"Identifier ' + Source.ParserName(Index) + '"',
+        '"Identifier ' + Source.OriginalName(Index) + '"', []);
+      Result := StringReplace(Result, '"' + Source.ParserName(Index) + '"',
+        '"' + Source.OriginalName(Index) + '"', []);
+    end;
+    Inc(Index);
+  end;
 end;
 
 procedure TLWPTLintTree.Parse;
@@ -856,7 +1181,7 @@ var
   Tail: TToken;
 begin
   Path := FSource.Info.RootRelativePath;
-  CheckNesting;
+  ReadTokens;
   Scanner := NewScanner;
   Parser := nil;
   Module := nil;
@@ -879,7 +1204,8 @@ begin
     except
       on E: ELWPTLintError do raise;
       on E: Exception do raise ELWPTLintError.CreateFmt('%s:%d:%d: cannot construct Pascal AST: %s',
-        [Path, Scanner.CurTokenPos.Row, Scanner.CurTokenPos.Column, E.Message]);
+        [Path, Scanner.CurTokenPos.Row, Scanner.CurTokenPos.Column,
+         OriginalMessage(E.Message, Scanner.CurFilename, Scanner.CurTokenPos.Row)]);
     end;
   finally
     {$IF FPC_FULLVERSION >= 30301}

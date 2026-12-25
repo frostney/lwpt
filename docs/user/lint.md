@@ -203,10 +203,11 @@ options, only those that set where comments end count: with `-Mdelphi` in
 profile defines `FPC`, `UNIX`, `LINUX`, `CPUX86_64`, `CPU64`,
 `ENDIAN_LITTLE` and `FPC_FULLVERSION` at 30202. Only the active branch has
 a syntax tree. Raw tokens cover all branches and omit ordinary comments
-and whitespace. Includes resolve against the including file, then its
-project's unit directories and `-Fi` directories, within the analysis
-inventory. Symbol binding,
-type inference, assembler semantics and all other compiler flags are outside
+and whitespace. Modifier words such as `absolute`, `constref`, `inline` or
+`on` can also be names, as in FPC. Includes resolve against the including
+file, then its project's unit directories and `-Fi` directories, within the
+analysis inventory. Symbol binding, type inference, assembler semantics and
+all other compiler flags are outside
 this model. Macro expansion and unsupported syntax fail explicitly.
 
 ## Run in CI and debug a failure
