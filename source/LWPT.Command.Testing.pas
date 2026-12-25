@@ -1726,7 +1726,7 @@ begin
       SetJobOutput(AIndex, True,
         StartFailureReason + ' (' + E.Executable + ')' + LineEnding);
       if IsCancelled then CompleteJob(AIndex, tjsCancelled)
-      else if not VoidIfInputsChanged(AIndex) then
+      else if not VoidIfInputsChanged(AIndex, PublicationRequest) then
         FailJob(AIndex, tjsCompileFailed, 1, StartFailureReason);
       Exit;
     end;
