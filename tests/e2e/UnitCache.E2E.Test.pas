@@ -930,6 +930,15 @@ begin
   Log := Invoke(['test', '--jobs=1', '--verbose']);
   Check(182, 0, 0, 1);
   Expect<Boolean>(Pos('side=40', Log) > 0).ToBe(True);
+  { FPC also reads a feedback file, which the trace does not list. }
+  WriteTextFile(FRoot + '/other/probe.pas', 'program Probe; begin end.'#10);
+  if RunChildCommand(FRoot + '/other', TestCompilerExecutable,
+    ['-FWfeedback.wpo', '-OWdevirtcalls', 'probe.pas'], Log) <> 0 then Fail(Log);
+  WriteTextFile(FRoot + '/' + FTool + '.toml', StringReplace(ReadBinaryFile(FRoot + '/' + FTool + '.toml'),
+    '"-Fiinc"', '"-Fiinc", "-Fwother/feedback.wpo", "-Owdevirtcalls"', []));
+  Build(182, 1, 1, 1);
+  StoreInclude('src/Outer.inc', '41');
+  Build(183, 1, 1, 1);
   {$IFDEF UNIX}
   { A file with two names makes the trace uncertain. }
   WriteTextFile(FRoot + '/other/Linked.inc', '50');

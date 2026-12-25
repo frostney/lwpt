@@ -72,8 +72,8 @@ type
     { Every include, also one that another include reads. Only a traced
       set lists them. }
     Includes: array of TLWPTLinkedInput;
-    { The names that FPC tries for each resource, up to the first it
-      finds. State is empty while no file is there. FPC copies the one it
+    { Each resource as written and in the spellings of another case, up
+      to the first that exists. State is empty while no file is there. FPC copies the one it
       finds beside the compiled unit. }
     Resources: array of TLWPTLinkedInput;
     { FPC looks for an object relative to the unit, so a stored unit would

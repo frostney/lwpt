@@ -135,6 +135,11 @@ const
   IndexFile = 'unit-index';
   MaxIndexBytes = 2 * 1024 * 1024;
   MaxUnits = 500;
+  { The kinds of line in the unit list that describe what a unit read and
+    the files beside it. }
+  IncludeKind = 'i';
+  ResourceKind = 'r';
+  SideFileKind = 's';
 
 type
   TLWPTUnitWaiter = class
@@ -467,15 +472,15 @@ begin
   Clear;
 end;
 
-{ These lines hold UNIT, KIND with STATE, and PATH. KIND is i for an
-  include and r for a resource. FPC gives every copy of a resource its
+{ These lines hold UNIT, KIND with STATE, and PATH. KIND is that of an
+  include or a resource. FPC gives every copy of a resource its
   bare name. }
 procedure SplitRead(const ALine: string; out AResource: Boolean; out AState, APath: string);
 var
   I: Integer;
 begin
   I := Pos(#1, ALine);
-  AResource := Copy(ALine, I + 1, 1) = 'r';
+  AResource := Copy(ALine, I + 1, 1) = ResourceKind;
   APath := Copy(ALine, I + 2, MaxInt);
   I := Pos(#1, APath);
   AState := Copy(APath, 1, I - 1);
@@ -495,8 +500,8 @@ procedure AddReads(const ALinks: TLWPTUnitLinks; const AUnit: string; const ALin
 var
   Input: TLWPTLinkedInput;
 begin
-  for Input in ALinks.Includes do Add('i', Input);
-  for Input in ALinks.Resources do Add('r', Input);
+  for Input in ALinks.Includes do Add(IncludeKind, Input);
+  for Input in ALinks.Resources do Add(ResourceKind, Input);
 end;
 
 function CopiesResource(const AName: string; const ALines: TStrings): Boolean;
@@ -561,7 +566,7 @@ begin
         SplitRead(Line, Resource, State, Path);
         State := '';
         if FileExists(Path) then State := Current(Path);
-        Now.Add(#1 + IfThen(Resource, 'r', 'i') + State + #1 + Path);
+        Now.Add(#1 + IfThen(Resource, ResourceKind, IncludeKind) + State + #1 + Path);
       end;
     Result := Now.Text = AStored.Text;
   finally
@@ -631,13 +636,13 @@ begin
       end;
       { What a unit read precedes it. The files beside the units come
         last. }
-      if Item[1] in ['i', 'r'] then
+      if Item[1] in [IncludeKind, ResourceKind] then
       begin
         if Pos(#1, Item) = 0 then Exit;
         Reads.Add(#1 + Item);
         Continue;
       end;
-      if Item[1] = 's' then
+      if Item[1] = SideFileKind then
       begin
         Name := Copy(Item, 2, MaxInt);
         if (Name = '') or (ExtractFileName(Name) <> Name) or (Pos('\', Name) <> 0)
@@ -1120,7 +1125,7 @@ begin
         if IsStringTable(Name, Kept) or CopiesResource(Name, Reads) then
         begin
           IncludeFile(Name);
-          Index.Add('s' + Name);
+          Index.Add(SideFileKind + Name);
         end
         else if not BelongsToProgram(Name) and not IsStringTable(Name, Units)
           and not CopiesResource(Name, Copies) then
