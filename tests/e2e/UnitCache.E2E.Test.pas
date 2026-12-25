@@ -709,6 +709,14 @@ begin
   CheckSources;
   Log := Invoke(['build']);
   Expect<Integer>(Pos('Extra.inc', Log)).ToBe(0);
+  { The log of a failing entry is printed also without --verbose. }
+  WriteTextFile(FRoot + '/src/main.pas', 'program Demo; uses Bridge, Side; begin Missing end.'#10);
+  Log := Invoke(['build'], '', 1);
+  Delete(Log, 1, Pos('(log: ', Log) + Length('(log: ') - 1);
+  Log := ReadBinaryFile(FRoot + '/' + Copy(Log, 1, Pos(')', Log) - 1));
+  Check('cache miss: unbounded-inputs' + LineEnding);
+  Expect<Integer>(Pos('Extra.inc:', Log)).ToBe(0);
+  WriteTextFile(FRoot + '/src/main.pas', 'program Demo;' + ProgramBody);
   { A complete result can still be reused when its units cannot. }
   WriteTextFile(FRoot + '/src/Extra.inc', '{$I ../src/Value.inc}'#10);
   WriteTextFile(FRoot + '/src/Value.inc', '{ empty }'#10);

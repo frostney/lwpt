@@ -2088,7 +2088,10 @@ begin
       if Length(Graph.UnitMacros) <> SourceMacroCount then
       begin
         Graph.TraceFailed := True;
-        AddBypass(ABypass, 'a unit named by a macro defines another macro');
+        if Length(Graph.UnitMacros) > SourceMacroCount then
+          AddBypass(ABypass, 'a unit named by a macro defines the macro '
+            + Graph.UnitMacros[High(Graph.UnitMacros)].Name)
+        else AddBypass(ABypass, 'the macros that name units changed');
       end;
     end;
     if Graph.UsesDefaultSource then
