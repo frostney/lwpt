@@ -386,29 +386,35 @@ begin
     Result := SignPart + Mantissa;
 end;
 
+{ Convert the valid digits of a 0x, 0o or 0b integer, up to High(Int64). The
+  RTL checks the range, and refuses text of more than 255 characters, so
+  leading zeros go first. }
+function TryPrefixedValue(const AToken: string; out AValue: QWord): Boolean;
+var
+  Digits, Radix: string;
+  First: Integer;
+begin
+  case AToken[2] of
+    'x': Radix := '$';
+    'o': Radix := '&';
+  else
+    Radix := '%';
+  end;
+  Digits := StripUnderscores(Copy(AToken, 3, MaxInt));
+  First := 1;
+  while (First < Length(Digits)) and (Digits[First] = '0') do
+    Inc(First);
+  Result := TryStrToQWord(Radix + Copy(Digits, First, MaxInt), AValue)
+    and (AValue <= QWord(High(Int64)));
+end;
+
 function CanonicalizeIntegerToken(const AToken: string): string;
 var
-  C: Char;
-  Digits: string;
   Value64: QWord;
 begin
-  if (Copy(AToken, 1, 2) = '0x') or (Copy(AToken, 1, 2) = '0o') or
-     (Copy(AToken, 1, 2) = '0b') then
-  begin
-    Digits := StripUnderscores(Copy(AToken, 3, MaxInt));
-    if Copy(AToken, 1, 2) = '0x' then
-      Value64 := StrToQWord('$' + Digits)
-    else
-    begin
-      Value64 := 0;
-      for C in Digits do
-        if Copy(AToken, 1, 2) = '0o' then
-          Value64 := (Value64 * 8) + Ord(C) - Ord('0')
-        else
-          Value64 := (Value64 * 2) + Ord(C) - Ord('0');
-    end;
+  if ((Copy(AToken, 1, 2) = '0x') or (Copy(AToken, 1, 2) = '0o') or
+     (Copy(AToken, 1, 2) = '0b')) and TryPrefixedValue(AToken, Value64) then
     Exit(UIntToStr(Value64));
-  end;
 
   Result := StripUnderscores(AToken);
   if (Result <> '') and (Result[1] = '+') then
@@ -1563,62 +1569,40 @@ end;
 function TTOMLParser.TryParseHexInteger(const AToken: string;
   out AValue: Double): Boolean;
 var
-  Digits: string;
   Value64: QWord;
 begin
-  Result := False;
-  if Copy(AToken, 1, 2) <> '0x' then
-    Exit(False);
-  Digits := Copy(AToken, 3, MaxInt);
-  if not ValidateDigitsWithSeparators(Digits, '0123456789abcdefABCDEF', False) then
-    Exit(False);
-  Digits := StripUnderscores(Digits);
-  if not TryStrToQWord('$' + Digits, Value64) then
-    Exit(False);
-  if Value64 > QWord(High(Int64)) then
-    Exit(False);
-  AValue := Value64;
-  Result := True;
+  Result := (Copy(AToken, 1, 2) = '0x')
+    and ValidateDigitsWithSeparators(Copy(AToken, 3, MaxInt),
+    '0123456789abcdefABCDEF', False)
+    and TryPrefixedValue(AToken, Value64);
+  if Result then
+    AValue := Value64;
 end;
 
 function TTOMLParser.TryParseOctalInteger(const AToken: string;
   out AValue: Double): Boolean;
 var
-  Digits: string;
   Value64: QWord;
 begin
-  Result := False;
-  if Copy(AToken, 1, 2) <> '0o' then
-    Exit(False);
-  Digits := StripUnderscores(Copy(AToken, 3, MaxInt));
-  if not ValidateDigitsWithSeparators(Copy(AToken, 3, MaxInt), '01234567', False) then
-    Exit(False);
-  if not TryStrToQWord('&' + Digits, Value64) then
-    Exit(False);
-  if Value64 > QWord(High(Int64)) then
-    Exit(False);
-  AValue := Value64;
-  Result := True;
+  Result := (Copy(AToken, 1, 2) = '0o')
+    and ValidateDigitsWithSeparators(Copy(AToken, 3, MaxInt),
+    '01234567', False)
+    and TryPrefixedValue(AToken, Value64);
+  if Result then
+    AValue := Value64;
 end;
 
 function TTOMLParser.TryParseBinaryInteger(const AToken: string;
   out AValue: Double): Boolean;
 var
-  Digits: string;
   Value64: QWord;
 begin
-  Result := False;
-  if Copy(AToken, 1, 2) <> '0b' then
-    Exit(False);
-  if not ValidateDigitsWithSeparators(Copy(AToken, 3, MaxInt), '01', False) then
-    Exit(False);
-  Digits := StripUnderscores(Copy(AToken, 3, MaxInt));
-  if not TryStrToQWord('%' + Digits, Value64) then
-    Exit(False);
-  if Value64 > QWord(High(Int64)) then
-    Exit(False);
-  AValue := Value64;
-  Result := True;
+  Result := (Copy(AToken, 1, 2) = '0b')
+    and ValidateDigitsWithSeparators(Copy(AToken, 3, MaxInt),
+    '01', False)
+    and TryPrefixedValue(AToken, Value64);
+  if Result then
+    AValue := Value64;
 end;
 
 function TTOMLParser.TryParseFloatValue(const AToken: string;

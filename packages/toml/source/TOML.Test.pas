@@ -247,12 +247,14 @@ procedure TTOMLIntegerTests.TestLeadingZerosAndUnderscoresKeepTheValue;
 var
   Zeros: string;
 begin
-  Zeros := StringOfChar('0', 100);
+  { More than the 255 characters the RTL converts. }
+  Zeros := StringOfChar('0', 300);
   Expect<string>(IntegerText('0x' + Zeros + 'ff')).ToBe('255');
   Expect<string>(IntegerText('0o' + Zeros + '7_5_5')).ToBe('493');
   Expect<string>(IntegerText('0b' + Zeros + '1_0_1')).ToBe('5');
   Expect<string>(IntegerText('0o0')).ToBe('0');
   Expect<string>(IntegerText('0b' + Zeros)).ToBe('0');
+  Expect<string>(IntegerText('0b1' + Zeros)).ToBe('refused');
 end;
 
 procedure TTOMLIntegerTests.SetupTests;
