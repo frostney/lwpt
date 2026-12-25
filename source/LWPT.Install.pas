@@ -3928,23 +3928,6 @@ var
     Result := Entry.ArchiveHash;
   end;
 
-  function NewUploadPackTransport(
-    const ANode: TResolveNode): TGitUploadPackTransport;
-  {$IFDEF INSTALL_TESTING}
-  var FixtureRoot: string;
-  {$ENDIF}
-  begin
-    {$IFDEF INSTALL_TESTING}
-    FixtureRoot := SysUtils.GetEnvironmentVariable(
-      PROJECT_NAME + '_TEST_GIT_FIXTURE_DIR');
-    if FixtureRoot <> '' then
-      Exit(TGitFixtureUploadPackTransport.Create(FixtureRoot, 0, True));
-    {$ENDIF}
-    { The same destination policy as ref listing and archive fetches. }
-    Result := THTTPGitUploadPackTransport.Create(DependencyFetchOptions(
-      ANode.Dep, ANode.CustomSources, DefaultHTTPRequestOptions));
-  end;
-
   { A commit-SHA pin is accepted only when the commit is reachable from an
     advertised refs/heads/* or refs/tags/* tip (ADR-0047): the archive
     endpoint also serves commits that exist only in forks or pull requests.
@@ -3972,7 +3955,9 @@ var
     Refs := CachedRefs(ANode);
     WriteLn('  verifying commit ', LowerCase(ACommit), ' for ', ANode.Name,
       '...');
-    Transport := NewUploadPackTransport(ANode);
+    { The same destination policy as ref listing and archive fetches. }
+    Transport := CreateUploadPackTransport(DependencyFetchOptions(
+      ANode.Dep, ANode.CustomSources, DefaultHTTPRequestOptions));
     try
       try
         Outcome := ProveCommitReachable(Transport, RepoURL, ACommit, Refs);

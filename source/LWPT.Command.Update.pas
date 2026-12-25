@@ -1,5 +1,6 @@
 { LWPT.Command.Update — bump authored constraints that no longer cover
-  the latest tag, then run the install transaction (ADR-0039). }
+  the latest tag, then run the install transaction (ADR-0039). A pin that is
+  not behind the latest tag stays (ADR-0077). }
 unit LWPT.Command.Update;
 
 {$I Shared.inc}
@@ -56,7 +57,7 @@ var
   Entries, Selected, Planned: TOutdatedEntryArray;
   Direct: TManifest;
   Lines: TStringList;
-  NewConstraint: string;
+  NewConstraint, Finished: string;
   i, j, N: Integer;
   NeedManifestWrite: Boolean;
 begin
@@ -77,7 +78,7 @@ begin
   SetLength(Planned, 0);
   N := 0;
   for i := 0 to High(Selected) do
-    if Selected[i].Status <> ousCurrent then
+    if HasUpdate(Selected[i]) then
     begin
       SetLength(Planned, N + 1);
       Planned[N] := Selected[i];
@@ -85,9 +86,16 @@ begin
     end;
 
   WriteLn('package: ', Ctx.Manifest.Name, ' ', Ctx.Manifest.Version);
+  Finished := 'already up to date';
+  for i := 0 to High(Selected) do
+    if KeptReason(Selected[i]) <> '' then
+    begin
+      WriteLn('keeping ', Selected[i].Name, ': ', KeptReason(Selected[i]));
+      Finished := 'nothing to update';
+    end;
   if Length(Planned) = 0 then
   begin
-    WriteLn('already up to date');
+    WriteLn(Finished);
     Exit;
   end;
 

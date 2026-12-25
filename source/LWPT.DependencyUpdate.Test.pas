@@ -53,6 +53,22 @@ type
     procedure TestJSONAndTableAreDeterministic;
   end;
 
+  { A pin is never moved to an older revision (ADR-0077). }
+  TPinOrderSuite = class(TTestSuite)
+  private
+    function Entry(const ASpec: string; const ALock: TResolvedArray):
+      TOutdatedEntry;
+    function Status(const ASpec, ALocked: string): string;
+  public
+    procedure SetupTests; override;
+    procedure TestVersionRequestAheadStays;
+    procedure TestStaleLockDoesNotMoveARequestBack;
+    procedure TestHistoryOrdersCommitsAndNamedRefs;
+    procedure TestTagPinUsesTheAdvertisedCommit;
+    procedure TestBranchPinUsesTheBranchTip;
+    procedure TestUnknownOrderKeepsThePinWithAReason;
+  end;
+
 function GitDep(const AName, ASource, ASpec: string): TDependency;
 begin
   Result := Default(TDependency);
@@ -274,15 +290,17 @@ end;
 procedure TMockRefsSuite.TestHighestTagStripsVPrefix;
 var
   Refs: TGitRefArray;
-  RefName, Version: string;
+  RefName, Version, TagObject: string;
 begin
   SetLength(Refs, 3);
   Refs[0] := Tag('v1.0.0', StringOfChar('a', 40));
   Refs[1] := Tag('not-a-version', StringOfChar('b', 40));
   Refs[2] := Tag('v1.4.0', StringOfChar('c', 40));
-  Expect<Boolean>(HighestSemverTag(Refs, RefName, Version)).ToBe(True);
+  Expect<Boolean>(HighestSemverTag(Refs, RefName, Version,
+    TagObject)).ToBe(True);
   Expect<string>(RefName).ToBe('v1.4.0');
   Expect<string>(Version).ToBe('1.4.0');
+  Expect<string>(TagObject).ToBe(StringOfChar('c', 40));
 end;
 
 procedure TMockRefsSuite.TestCollectUsesInjectedRefs;
@@ -304,7 +322,7 @@ begin
   Expect<Integer>(Ord(Entries[0].Status)).ToBe(Ord(ousMajor));
   Expect<string>(Entries[1].Latest).ToBe('1.2.3');
   Expect<Integer>(Ord(Entries[1].Status)).ToBe(Ord(ousCurrent));
-  Expect<Boolean>(HasNonCurrent(Entries)).ToBe(True);
+  Expect<Boolean>(HasUpdates(Entries)).ToBe(True);
 end;
 
 procedure TMockRefsSuite.TestFilterUnknownNameFails;
@@ -362,6 +380,183 @@ begin
     TestJSONAndTableAreDeterministic);
 end;
 
+var
+  ComparedCommit, ComparedTag: string;
+  MockOrder: TGitCommitOrder;
+  MockError: string;
+
+function MockCompare(const ARepoURL, ACommit, ATagObject: string;
+  const AOptions: THTTPRequestOptions): TGitCommitOrder;
+begin
+  ComparedCommit := ACommit;
+  ComparedTag := ATagObject;
+  if MockError <> '' then raise EGitReachabilityError.Create(MockError);
+  Result := MockOrder;
+end;
+
+{ The latest tag of widget is v1.2.3. }
+function MockPinRefs(const ARepoURL: string;
+  const AOptions: THTTPRequestOptions): TGitRefArray;
+begin
+  Result := MockLeafRefs(ARepoURL, AOptions);
+  SetLength(Result, 5);
+  Result[4] := Tag('main', StringOfChar('6', 40));
+  Result[4].Kind := rkBranch;
+  Result[2] := Tag('nightly', StringOfChar('1', 40));
+  Result[2].PeeledSHA := StringOfChar('2', 40);
+  Result[3] := Tag('nightly', StringOfChar('3', 40));
+  Result[3].Kind := rkBranch;
+end;
+
+function TPinOrderSuite.Entry(const ASpec: string;
+  const ALock: TResolvedArray): TOutdatedEntry;
+var Manifest: TManifest; Entries: TOutdatedEntryArray;
+begin
+  Manifest := Default(TManifest);
+  SetLength(Manifest.Deps, 1);
+  Manifest.Deps[0] := GitDep('widget', 'acme/widget', ASpec);
+  ComparedCommit := '';
+  ComparedTag := '';
+  Entries := CollectOutdated(Manifest, ALock, @MockPinRefs, @MockCompare);
+  Expect<Integer>(Length(Entries)).ToBe(1);
+  Result := Entries[0];
+end;
+
+function TPinOrderSuite.Status(const ASpec, ALocked: string): string;
+var Lock: TResolvedArray;
+begin
+  Lock := nil;
+  if ALocked <> '' then
+  begin
+    SetLength(Lock, 1);
+    Lock[0] := LockEntry('widget', ALocked);
+    Lock[0].CommitSHA := StringOfChar('4', 40);
+  end;
+  Result := OutdatedStatusName(Entry(ASpec, Lock).Status);
+end;
+
+procedure TPinOrderSuite.TestVersionRequestAheadStays;
+begin
+  Expect<string>(Status('1.3.0-rc.1', '1.3.0-rc.1')).ToBe('ahead');
+  Expect<string>(Status('v1.3.0-rc.1', 'v1.3.0-rc.1')).ToBe('ahead');
+  Expect<string>(Status('^1.3.0', 'v1.3.0')).ToBe('ahead');
+  Expect<string>(Status('>=1.0.0', '1.3.0-rc.1')).ToBe('ahead');
+  Expect<string>(Status('1.2.3', 'v1.2.3')).ToBe('current');
+  Expect<string>(Status('1.2.3-rc.1', '1.2.3-rc.1')).ToBe('newer');
+  { No version comparison asks the host for history. }
+  Expect<string>(ComparedTag).ToBe('');
+end;
+
+procedure TPinOrderSuite.TestStaleLockDoesNotMoveARequestBack;
+begin
+  Expect<string>(Status('1.3.0-rc.1', 'v1.2.0')).ToBe('ahead');
+  Expect<string>(Status('^1.3.0', '')).ToBe('ahead');
+  Expect<string>(Status('^1.2.0', '')).ToBe('major');
+end;
+
+procedure TPinOrderSuite.TestHistoryOrdersCommitsAndNamedRefs;
+var Pin: string;
+begin
+  Pin := StringOfChar('5', 40);
+  MockError := '';
+  MockOrder := gcoAhead;
+  { The lock still holds an earlier release; the pin decides. }
+  Expect<string>(Status(Pin, 'v1.2.0')).ToBe('ahead');
+  Expect<string>(ComparedCommit).ToBe(Pin);
+  Expect<string>(ComparedTag).ToBe(StringOfChar('e', 40));
+  MockOrder := gcoBehind;
+  Expect<string>(Status(Pin, Pin)).ToBe('newer');
+  MockOrder := gcoSame;
+  Expect<string>(Status(Pin, Pin)).ToBe('current');
+  MockOrder := gcoAhead;
+  Expect<string>(Status('nightly', 'nightly')).ToBe('ahead');
+  MockOrder := gcoBehind;
+  Expect<string>(Status('nightly', 'nightly')).ToBe('newer');
+end;
+
+procedure TPinOrderSuite.TestTagPinUsesTheAdvertisedCommit;
+begin
+  MockError := '';
+  MockOrder := gcoAhead;
+  { The lock holds an earlier commit of the tag. The tag counts, not the
+    branch of the same name. }
+  Status('nightly', 'nightly');
+  Expect<string>(ComparedCommit).ToBe(StringOfChar('2', 40));
+  Status('nightly', 'v1.2.0');
+  Expect<string>(ComparedCommit).ToBe(StringOfChar('2', 40));
+  { A ref that the host no longer lists stands for its locked commit. }
+  Status('gone', 'gone');
+  Expect<string>(ComparedCommit).ToBe(StringOfChar('4', 40));
+end;
+
+procedure TPinOrderSuite.TestBranchPinUsesTheBranchTip;
+var Lock: TResolvedArray;
+begin
+  MockError := '';
+  MockOrder := gcoAhead;
+  { The lock holds an earlier commit of the branch. }
+  Status('main', 'main');
+  Expect<string>(ComparedCommit).ToBe(StringOfChar('6', 40));
+  Expect<string>(Status('main', '')).ToBe('ahead');
+  Expect<string>(ComparedCommit).ToBe(StringOfChar('6', 40));
+  { A tag of the same name counts only when the lock did not take the
+    branch. }
+  SetLength(Lock, 1);
+  Lock[0] := LockEntry('widget', 'nightly');
+  Lock[0].CommitSHA := StringOfChar('4', 40);
+  Lock[0].RefKind := RefKindBranch;
+  Entry('nightly', Lock);
+  Expect<string>(ComparedCommit).ToBe(StringOfChar('3', 40));
+  Lock[0].RefKind := RefKindTag;
+  Entry('nightly', Lock);
+  Expect<string>(ComparedCommit).ToBe(StringOfChar('2', 40));
+end;
+
+procedure TPinOrderSuite.TestUnknownOrderKeepsThePinWithAReason;
+var Apart, Failed, Missing: TOutdatedEntry; Entries: TOutdatedEntryArray;
+begin
+  MockError := '';
+  MockOrder := gcoDiverged;
+  Apart := Entry(StringOfChar('5', 40), nil);
+  Expect<string>(OutdatedStatusName(Apart.Status)).ToBe('unknown');
+  Expect<Boolean>(HasUpdate(Apart)).ToBe(False);
+  Expect<Boolean>(Pos('history', Apart.Reason) > 0).ToBe(True);
+  MockError := 'remote'#27'[31m'#10'"refused"'#$C3;
+  Failed := Entry(StringOfChar('5', 40), nil);
+  MockError := '';
+  Expect<string>(OutdatedStatusName(Failed.Status)).ToBe('unknown');
+  { Host text reaches the terminal and the JSON report without controls. }
+  Expect<string>(Failed.Reason).ToBe('remote?[31m?"refused"?');
+  Missing := Entry('stable', nil);
+  Expect<Boolean>(Pos('no such branch or tag', Missing.Reason) > 0)
+    .ToBe(True);
+  SetLength(Entries, 1);
+  Entries[0] := Failed;
+  Expect<Boolean>(HasUpdates(Entries)).ToBe(False);
+  Expect<Boolean>(Pos('widget stays: ' + StringOfChar('5', 40)
+    + ' cannot be ordered against v1.2.3: remote',
+    FormatOutdatedTable(Entries)) > 0).ToBe(True);
+  Expect<Boolean>(Pos('"status":"current","kept":"unknown",'
+    + '"reason":"remote?[31m?\"refused\"?"}',
+    FormatOutdatedJSON(Entries)) > 0).ToBe(True);
+end;
+
+procedure TPinOrderSuite.SetupTests;
+begin
+  Test('a version request above the latest tag stays',
+    TestVersionRequestAheadStays);
+  Test('a stale or missing lock does not move a request back',
+    TestStaleLockDoesNotMoveARequestBack);
+  Test('commit history orders commits and named refs',
+    TestHistoryOrdersCommitsAndNamedRefs);
+  Test('a tag is compared at its advertised commit',
+    TestTagPinUsesTheAdvertisedCommit);
+  Test('a branch is compared at its advertised tip',
+    TestBranchPinUsesTheBranchTip);
+  Test('an unknown order keeps the pin and says why',
+    TestUnknownOrderKeepsThePinWithAReason);
+end;
+
 begin
   TestRunnerProgram.AddSuite(TConstraintSuite.Create(
     PROJECT_NAME + '.DependencyUpdate: status'));
@@ -371,6 +566,8 @@ begin
     PROJECT_NAME + '.DependencyUpdate: constraint bump'));
   TestRunnerProgram.AddSuite(TMockRefsSuite.Create(
     PROJECT_NAME + '.DependencyUpdate: mocked refs'));
+  TestRunnerProgram.AddSuite(TPinOrderSuite.Create(
+    PROJECT_NAME + '.DependencyUpdate: pin order'));
   TestRunnerProgram.Run;
   ExitCode := TestResultToExitCode;
 end.

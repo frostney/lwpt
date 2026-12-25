@@ -46,6 +46,11 @@ const
   CHECKOUT_IMPOSTER = 'c7d749a2d57b4b375d1ebcd17cfbfb60c676f18e';
   { "Add support for sparse checkouts (#1369)", 2023-06-09, on main. }
   CHECKOUT_LEGITIMATE = 'd106d4669b3bfcb17f11f83f98e1cab478e9f635';
+  { The commits that v3.5.0, v4.0.0 and v4.1.0 name. v4.0.0 contains v3.5.0;
+    v4.1.0 is on another line. }
+  CHECKOUT_V3_5_0 = '8f4b7f84864484a7bf31766abe9204da3cbe65b3';
+  CHECKOUT_V4_0_0 = '1e31de5234b9f8995739874a8ce0492dc87873e2';
+  CHECKOUT_V4_1_0 = '8ade135a41bc03ea155e62e844d188df1ea18608';
 
 type
   { Record mode: answers from `git upload-pack` on a local repository and
@@ -74,12 +79,15 @@ type
   end;
 
   { Wraps another transport and replaces its ls-refs answer, so a host can
-    lie about tips while every fetch still reaches real upload-pack. }
+    lie about tips while every fetch still reaches real upload-pack. With
+    FalseFetch, the fetch of that number gets FalseAnswer instead. }
   TLsRefsOverrideTransport = class(TGitUploadPackTransport)
   private
     FInner: TGitUploadPackTransport;
     FLsRefs: TBytes;
   public
+    FalseFetch: Integer;
+    FalseAnswer: TBytes;
     constructor Create(AInner: TGitUploadPackTransport;
       const ALsRefs: TBytes);
     destructor Destroy; override;
@@ -113,10 +121,16 @@ type
     function NewTransport: TGitUploadPackTransport;
     function Prove(const ACommit: string;
       const AAdvertised: TGitRefArray): TGitReachabilityResult;
+    function Order(const ACommit, ATag: string): string;
+    function OrderFails(const AURL, ACommit, AExpected: string): Boolean;
     function ProveFails(const AURL, ACommit, AExpected: string;
       AMaxResponseBytes: Int64): Boolean;
   public
     procedure SetupTests; override;
+    procedure TestCommitOrder;
+    procedure TestCommitOrderNeedsEvidence;
+    procedure TestCommitOrderNeedsBothCommits;
+    procedure TestCommitOrderSharesTheProofLimits;
     procedure TestAdvertisedTipNeedsNoRequest;
     procedure TestPeeledTagMatchNeedsProof;
     procedure TestLyingPeeledTagIsNotTrusted;
@@ -187,6 +201,7 @@ type
     procedure SetupTests; override;
     procedure TestImposterCommitIsUnreachable;
     procedure TestLegitimateOlderCommitIsReachable;
+    procedure TestCommitsAreOrderedAgainstATag;
   end;
 
 function Bytes(const S: AnsiString): TBytes;
@@ -345,7 +360,11 @@ begin
   if IsLsRefsRequest(ARequest) then
     Result := Copy(FLsRefs)
   else
+  begin
+    Dec(FalseFetch);
+    if FalseFetch = 0 then Exit(FalseAnswer);
     Result := FInner.Command(ARepoURL, ARequest, ABudget);
+  end;
 end;
 
 constructor TCannedTransport.Create(const AAdvertisement, ALsRefs,
@@ -897,8 +916,169 @@ begin
   Expect<Boolean>(Pos('pin a tag or branch', Message) > 0).ToBe(True);
 end;
 
+function TReachabilityTests.Order(const ACommit, ATag: string): string;
+const
+  NAMES: array[TGitCommitOrder] of string = ('same', 'ahead', 'behind',
+    'diverged');
+var Transport: TGitUploadPackTransport;
+begin
+  Transport := NewTransport;
+  try
+    Result := NAMES[CompareCommits(Transport, REPO_URL, Commit(ACommit),
+      Commit(ATag), DefaultGitProofLimits)];
+  finally
+    Transport.Free;
+  end;
+end;
+
+function TReachabilityTests.OrderFails(const AURL, ACommit,
+  AExpected: string): Boolean;
+var Transport: TGitUploadPackTransport; Message: string;
+begin
+  Transport := NewTransport;
+  Message := '';
+  try
+    try
+      CompareCommits(Transport, AURL, ACommit, Commit('c2'),
+        DefaultGitProofLimits);
+    except
+      on E: EGitReachabilityError do Message := E.Message;
+    end;
+  finally
+    Transport.Free;
+  end;
+  Result := (Message <> '') and (Pos(AExpected, Message) > 0);
+  if not Result then
+    WriteLn('    expected error containing "', AExpected, '", got "',
+      Message, '"');
+end;
+
+{ Frees the transport. }
+function OrderError(const ATransport: TGitUploadPackTransport;
+  const ACommit, ATagObject: string; const ALimits: TGitProofLimits): string;
+begin
+  Result := '';
+  try
+    try
+      CompareCommits(ATransport, REPO_URL, ACommit, ATagObject, ALimits);
+    except
+      on E: EGitProtocolError do Result := E.Message;
+    end;
+  finally
+    ATransport.Free;
+  end;
+end;
+
+procedure TReachabilityTests.TestCommitOrder;
+begin
+  { v0.2.0 is an annotated tag on c4; v0.1.0 names c2 itself. }
+  Expect<string>(Order('c6', 'v0.2.0-tag')).ToBe('ahead');
+  Expect<string>(Order('c4', 'v0.2.0-tag')).ToBe('same');
+  Expect<string>(Order('c3', 'v0.2.0-tag')).ToBe('behind');
+  Expect<string>(Order('c1', 'v0.2.0-tag')).ToBe('behind');
+  Expect<string>(Order('r2', 'v0.2.0-tag')).ToBe('diverged');
+  Expect<string>(Order('c6', 'c2')).ToBe('ahead');
+  Expect<string>(Order('c2', 'c2')).ToBe('same');
+  Expect<string>(Order('c1', 'c2')).ToBe('behind');
+  Expect<string>(Order('r2', 'c2')).ToBe('ahead');
+end;
+
+procedure TReachabilityTests.TestCommitOrderNeedsEvidence;
+begin
+  Expect<Boolean>(OrderFails(REPO_URL, UNKNOWN_COMMIT, 'not our ref'))
+    .ToBe(True);
+  Expect<Boolean>(OrderFails(NO_FILTER_REPO_URL, Commit('c6'), 'filter'))
+    .ToBe(True);
+  Expect<Boolean>(OrderFails(REPO_URL, Copy(Commit('c6'), 1, 12),
+    'full 40-character')).ToBe(True);
+end;
+
+{ A fetch answer with a valid pack that holds no object. }
+function EmptyPackAnswer: AnsiString;
+const
+  { The header, no entries, and the SHA-1 of the header. }
+  EMPTY_PACK: array[0..31] of Byte = (
+    $50, $41, $43, $4B, $00, $00, $00, $02, $00, $00, $00, $00,
+    $02, $9D, $08, $82, $3B, $D8, $A8, $EA, $B5, $10,
+    $AD, $6A, $C7, $5C, $82, $3C, $FD, $3E, $D3, $1E);
+var Pack: AnsiString;
+begin
+  SetString(Pack, PAnsiChar(@EMPTY_PACK[0]), Length(EMPTY_PACK));
+  Result := PktLine('packfile')
+    + LowerCase(IntToHex(4 + 1 + Length(Pack), 4)) + #1 + Pack + PktFlush;
+end;
+
+procedure TReachabilityTests.TestCommitOrderNeedsBothCommits;
+
+  function EmptyFetch(AFetch: Integer; const ATag: string): string;
+  var Transport: TLsRefsOverrideTransport;
+  begin
+    Transport := TLsRefsOverrideTransport.Create(NewTransport, nil);
+    Transport.FalseFetch := AFetch;
+    Transport.FalseAnswer := Bytes(EmptyPackAnswer);
+    Result := OrderError(Transport, Commit('r2'), Commit(ATag),
+      DefaultGitProofLimits);
+  end;
+
+begin
+  { An honest host proves these diverged. That verdict has no evidence when
+    either commit is missing from its own pack. }
+  Expect<Boolean>(Pos('did not send the commit of tag',
+    EmptyFetch(1, 'c4')) > 0).ToBe(True);
+  Expect<Boolean>(Pos('did not send commit ' + Commit('r2'),
+    EmptyFetch(2, 'v0.2.0-tag')) > 0).ToBe(True);
+end;
+
+procedure TReachabilityTests.TestCommitOrderSharesTheProofLimits;
+var
+  Capabilities, Message: string;
+  Host: TCannedTransport;
+  Limits: TGitProofLimits;
+begin
+  Capabilities := PktLine('version 2') + PktLine('ls-refs')
+    + PktLine('fetch=shallow filter') + PktFlush;
+  Limits := DefaultGitProofLimits;
+  Limits.TimeoutMilliseconds := 50;
+  Host := CannedHost;
+  Host.DelayMilliseconds := 100;
+  Message := OrderError(Host, StringOfChar('3', 40), StringOfChar('6', 40),
+    Limits);
+  Expect<Boolean>(Pos('50 ms deadline', Message) > 0).ToBe(True);
+  Limits := DefaultGitProofLimits;
+  Limits.MaxTotalBytes := 60;
+  Message := OrderError(CannedHost, StringOfChar('3', 40),
+    StringOfChar('6', 40), Limits);
+  Expect<Boolean>(Pos('budget', Message) > 0).ToBe(True);
+  { The budget covers all three requests together: it lasts for the first
+    two, and the second fetch goes over it. }
+  Host := TCannedTransport.Create(Bytes(Capabilities), nil, Bytes(EmptyPackAnswer));
+  Limits := DefaultGitProofLimits;
+  Limits.MaxTotalBytes := Length(Capabilities) + Length(EmptyPackAnswer) + 1;
+  Message := '';
+  try
+    try
+      CompareCommits(Host, REPO_URL, StringOfChar('3', 40),
+        StringOfChar('6', 40), Limits);
+    except
+      on E: EGitResponseTooLarge do Message := E.Message;
+    end;
+    Expect<Integer>(Length(Host.Budgets)).ToBe(3);
+  finally
+    Host.Free;
+  end;
+  Expect<Boolean>(Pos('budget', Message) > 0).ToBe(True);
+end;
+
 procedure TReachabilityTests.SetupTests;
 begin
+  Test('a commit is ahead of, behind, at or apart from a tag',
+    TestCommitOrder);
+  Test('a commit order is refused without evidence',
+    TestCommitOrderNeedsEvidence);
+  Test('a commit order is refused when a pack lacks its commit',
+    TestCommitOrderNeedsBothCommits);
+  Test('a commit order keeps to the proof''s deadline and byte budget',
+    TestCommitOrderSharesTheProofLimits);
   Test('a pin equal to an advertised tip needs no request',
     TestAdvertisedTipNeedsNoRequest);
   Test('a pin matching only a peeled tag claim is proven from the tag object',
@@ -1649,12 +1829,29 @@ begin
   ProveLive(CHECKOUT_LEGITIMATE, True);
 end;
 
+procedure TLiveReachabilityTests.TestCommitsAreOrderedAgainstATag;
+begin
+  if FSkipped then
+  begin
+    Expect<Boolean>(True).ToBe(True);
+    Exit;
+  end;
+  Expect<Boolean>(CompareCommits(CHECKOUT_URL, CHECKOUT_V4_0_0,
+    CHECKOUT_V3_5_0, FOptions) = gcoAhead).ToBe(True);
+  Expect<Boolean>(CompareCommits(CHECKOUT_URL, CHECKOUT_V4_1_0,
+    CHECKOUT_V4_0_0, FOptions) = gcoDiverged).ToBe(True);
+  Expect<Boolean>(CompareCommits(CHECKOUT_URL, CHECKOUT_V3_5_0,
+    CHECKOUT_V4_0_0, FOptions) = gcoBehind).ToBe(True);
+end;
+
 procedure TLiveReachabilityTests.SetupTests;
 begin
   Test('actions/checkout imposter commit is unreachable',
     TestImposterCommitIsUnreachable);
   Test('an older actions/checkout main commit is reachable',
     TestLegitimateOlderCommitIsReachable);
+  Test('actions/checkout releases are ordered by their history',
+    TestCommitsAreOrderedAgainstATag);
 end;
 
 begin
