@@ -773,7 +773,7 @@ var
   procedure Native(const AValue: string);
   begin
     WriteTextFile(FRoot + '/native/Native.pas', 'unit Native; interface implementation '
-      + 'function ReadValue: LongInt; cdecl; public name ''native_value''; '
+      + 'function ReadValue: LongInt; public name ''native_value''; '
       + 'begin ReadValue := ' + AValue + ' end; end.'#10);
   end;
 
@@ -831,7 +831,7 @@ begin
   WriteTextFile(FRoot + '/src/main.pas', 'program Demo; {$mode delphi}{$H+}'#10
     + '{$R ../build/gen/page.res}{$L ../build/gen/Native.o}'#10
     + 'uses Classes, Bridge, Side;'#10
-    + 'function ReadValue: LongInt; cdecl; external name ''native_value'';'#10
+    + 'function ReadValue: LongInt; external name ''native_value'';'#10
     + 'var Page: TResourceStream; Text: AnsiString;'#10
     + 'begin Page := TResourceStream.CreateFromID(HInstance, 1, PChar(10));'#10
     + '  SetLength(Text, 4); Page.ReadBuffer(Text[1], 4); Page.Free;'#10

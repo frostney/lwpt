@@ -617,7 +617,7 @@ inventory never touches the network.
 <!-- lwpt:test-inventory-counts:begin -->
 | Files | Registered test cases |
 | ---: | --- |
-| **149** | **2623 Darwin / 2624 Linux / 2499 windows/x86 / 2500 windows/x86_64** |
+| **149** | **2625 Darwin / 2626 Linux / 2501 windows/x86 / 2502 windows/x86_64** |
 <!-- lwpt:test-inventory-counts:end -->
 
 ## Fixture cleanup
