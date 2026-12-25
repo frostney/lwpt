@@ -225,7 +225,8 @@ arguments so the shell does not expand them.
 
 Check `schema` and `version` before reading a report. Analysis reports use
 `schemaVersion` at two levels. Allow extra object fields. Within a version,
-required fields retain their types and meanings. Incompatible changes
+required fields retain their types and meanings. A test report's job `status`
+can gain values: treat an unknown one as a failure. Incompatible changes
 require a new version and a transition that keeps 1.x clients working.
 A command error can precede any JSON output.
 
