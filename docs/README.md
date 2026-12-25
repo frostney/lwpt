@@ -107,7 +107,7 @@ Building, testing, and releasing LWPT itself. Landing page: [`contributor/`](./c
 | [0062](./adr/0062-origin-restore.md) | Check client metadata limits before origin activation and verify archive bytes on restore. |
 | [0063](./adr/0063-watch-cycles.md) | Coalesce saves, cancel obsolete work and rerun builds and tests. |
 | [0064](./adr/0064-dependency-patches.md) | Carry a project edit across dependency installs. |
-| [0065](./adr/0065-private-fpc-unit-reuse.md) | Reuse verified FPC units in private build and test directories. The rules for includes and linked files are superseded by [0077](./adr/0077-per-unit-input-records.md). |
+| [0065](./adr/0065-private-fpc-unit-reuse.md) | Reuse verified FPC units in private build and test directories. The rules for includes and linked files are superseded by [0080](./adr/0080-per-unit-input-records.md). |
 | [0066](./adr/0066-uses-origins.md) | Group uses clauses by compiler and manifest origin on request. |
 | [0067](./adr/0067-interpreted-lint-rules.md) | Interpret diagnostic rules over selected Pascal syntax. |
 | [0068](./adr/0068-compiler-search-order.md) | Preserve manifest priority in generated compiler paths. [0070](./adr/0070-one-x-baseline.md) removes the exception for old forwarding lists. |
