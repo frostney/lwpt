@@ -489,6 +489,12 @@ begin
   Expect<Boolean>(Pos('src/Values.inc', Text) = 0).ToBe(True);
   Expect<Boolean>(Pos('1 rule run, 1 file, 2 findings', Text) > 0).ToBe(True);
   Query(['lint', 'src/Values.inc'], 1);
+  { The compiler options can also end comments without nesting. }
+  WriteTextFile(FRoot + '/' + FTool + '.cfg', '-Mdelphi'#10);
+  Expect<Boolean>(DeleteFile(FRoot + '/src/Values.inc')).ToBe(True);
+  WriteTextFile(FFile, 'program Demo;'#10'{ one { two }'#10'begin end.');
+  Expect<Boolean>(Pos('src/Demo.pas:1:9: info [Team.Sources] identifier', Query(['lint'])) > 0)
+    .ToBe(True);
 end;
 
 procedure TLWPTLintE2E.TestAggregate;

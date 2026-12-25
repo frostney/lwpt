@@ -624,10 +624,19 @@ includes and incomplete source traces also disable reuse.
 
 Whether block comments nest depends on the compiler mode. The trace takes the
 mode from the options, the source and the includes it reads, in the order that
-FPC does, so a shared include can set it. The trace is incomplete when a
-condition other than `FPC` decides the mode and a comment with a second
-opening brace could then end in two places. Set the mode without a condition,
-or close that comment differently, to allow reuse.
+FPC does, so a shared include can set it. The trace is incomplete when LWPT
+cannot tell the mode and a comment could then end in two places, for example
+because it holds a second opening brace. LWPT cannot tell the mode when:
+
+- a condition other than `FPC` decides it, in the source, in a configuration
+  file or around the module header;
+- a mode directive follows the module header, where FPC ignores it;
+- an include is missing, repeats itself or sits only in a directory that FPC
+  searches by default;
+- the compiler command is configured, so a wrapper could add an option.
+
+The error names the comment. Set the mode without a condition in that source,
+or write the comment without the second delimiter, to allow reuse.
 
 On a complete-result miss, the FPC driver can
 [reuse compiled units](../adr/0065-private-fpc-unit-reuse.md). Try a

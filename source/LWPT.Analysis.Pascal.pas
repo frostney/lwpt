@@ -11,6 +11,12 @@ uses
 
   LWPT.Core;
 
+const
+  INCLUDE_EXTENSION = '.inc';
+  UNDEFINE_FPC_OPTION = '-uFPC';
+  { How deep a reader follows includes for the comment mode. }
+  MaxModeIncludeDepth = 32;
+
 type
   ELWPTPascalAnalysisError = class(ELWPTError);
 
@@ -50,7 +56,9 @@ type
     Name, Operand: string;
     Following: Char;
     ConditionalDelta: Integer;
-    IsInclude: Boolean;
+    { One of the names for a condition that only macpas mode knows. FPC
+      ignores the directive in every other mode. }
+    IsInclude, MacPasOnly: Boolean;
   end;
 
   { A missing include leaves the mode alone. One that exists but cannot
@@ -104,7 +112,9 @@ function PascalReservedWord(const AName: string): Boolean;
   also read inactive conditional branches, where FPC tolerates such
   text, so a string there runs on to its closing quote. A caller that
   rewrites the source (the formatter) asks for the strict reading.
-  AInitialMode is the comment mode that the compiler options set. }
+  AInitialMode is the comment mode that the compiler options set.
+  AStopAtSemicolon reads only a module header, whose reader knows no
+  options: a comment that ends only without nesting then ends there. }
 function TokenizePascal(const ASource: string;
   const ASourceName: string = '';
   const AStrictStrings: Boolean = False;
@@ -116,8 +126,15 @@ function UnquotePascalPath(const AText: string): string;
 function PascalIncludeOperand(const AOperand: string): string;
 function PascalIncludeName(const AOperand: string): string;
 { True when a compiler option such as -Mdelphi or -S2 decides where
-  comments end. AMode then has the new mode. }
-function PascalCommentOption(const AOption: string; var AMode: TLWPTPascalCommentMode): Boolean;
+  comments end. AMode then has the new mode. -Mnestedcomments sets the
+  nesting and leaves the rest of the mode as it is. }
+function PascalCommentOption(const AOption: string; var AMode: TLWPTPascalCommentMode;
+  const AWholeMode: PBoolean = nil): Boolean;
+{ Either mode can apply from here on. AMode keeps its likelier nesting. }
+procedure AllowCommentMode(var AMode: TLWPTPascalCommentMode;
+  const AOther: TLWPTPascalCommentMode);
+{ Any mode can apply from here on, ISO included. }
+procedure AllowAnyCommentMode(var AMode: TLWPTPascalCommentMode);
 { Read the same source and report the same lexical errors, retaining
   only the tokens the reference reader can observe. A comment that ends
   in two places, depending on the mode, is an error. }
@@ -143,8 +160,10 @@ function PascalConditionalDirectiveDelta(const AToken: TLWPTPascalToken):
 implementation
 
 const
-  AmbiguousCommentMode = 'conditional mode or unread include makes comment nesting ambiguous';
-  FragmentExtension = '.inc';
+  AmbiguousCommentMode = 'a conditional mode, an unread include or a compiler option '
+    + 'leaves open where this comment ends';
+  InterfaceWord = 'interface';
+  LongestHeaderWord = Length(InterfaceWord);
   Utf8ByteOrderMark = #$EF#$BB#$BF;
   PascalKeywords: array[0..111] of string = (
     'absolute', 'abstract', 'and', 'array', 'as', 'asm', 'assembler',
@@ -300,7 +319,21 @@ type
   end;
   { Only FPC itself is certainly defined. Every other symbol can come
     from an option, a configuration file or an earlier source. }
-  TConditionalState = (csUnknown, csActive, csInactive, csDone);
+  TConditionalState = (csUnknown, csMacPas, csActive, csInactive, csDone);
+
+procedure AllowCommentMode(var AMode: TLWPTPascalCommentMode;
+  const AOther: TLWPTPascalCommentMode);
+begin
+  AMode.Uncertain := AMode.Uncertain or AOther.Uncertain or (AMode.Flat <> AOther.Flat)
+    or (AMode.MixedEnds <> AOther.MixedEnds);
+  AMode.MixedEnds := AMode.MixedEnds or AOther.MixedEnds;
+end;
+
+procedure AllowAnyCommentMode(var AMode: TLWPTPascalCommentMode);
+begin
+  AMode.Uncertain := True;
+  AMode.MixedEnds := True;
+end;
 
 { Only the FPC and ObjFPC mode sets contain m_nested_comment
   (compiler/globals.pas), and only m_iso mixes the ends of comments
@@ -340,7 +373,8 @@ begin
   Result := True;
 end;
 
-function PascalCommentOption(const AOption: string; var AMode: TLWPTPascalCommentMode): Boolean;
+function PascalCommentOption(const AOption: string; var AMode: TLWPTPascalCommentMode;
+  const AWholeMode: PBoolean): Boolean;
 var
   Value: string;
   I: Integer;
@@ -348,7 +382,12 @@ begin
   Result := False;
   Value := LowerCase(Trim(Copy(AOption, 3, MaxInt)));
   if Copy(AOption, 1, 2) = '-M' then
-    Exit(CommentModeName(Value, AMode) or CommentModeSwitch(Value, AMode));
+  begin
+    if CommentModeSwitch(Value, AMode) then Exit(True);
+    Result := CommentModeName(Value, AMode);
+    if Result and Assigned(AWholeMode) then AWholeMode^ := True;
+    Exit;
+  end;
   if Copy(AOption, 1, 2) <> '-S' then Exit;
   { Letters combine, but an interface style, an error limit or a feature
     takes the rest of the option. }
@@ -362,6 +401,7 @@ begin
       end;
       'I', 'e', 'f': Break;
     end;
+  if Result and Assigned(AWholeMode) then AWholeMode^ := True;
 end;
 
 function ScanPascal(const ASource, ASourceName: string;
@@ -443,10 +483,17 @@ var
   var
     Header: ^TLWPTPascalHeader;
     Value: string;
+    I: Integer;
   begin
     Header := @AScan.Mode.Header;
+    for I := 0 to ConditionalDepth - 1 do
+      case Conditions[I] of
+        csInactive, csDone: Exit;
+        { FPC may not see this token, so the header can end elsewhere. }
+        csUnknown, csMacPas: Header^ := phClosed;
+      end;
     Value := '';
-    if Index - StartIndex <= 9 then
+    if Index - StartIndex <= LongestHeaderWord then
       Value := LowerCase(Copy(ASource, StartIndex, Index - StartIndex));
     case Header^ of
       phStart:
@@ -454,7 +501,7 @@ var
         else if (Value = 'program') or (Value = 'library') or (Value = 'package') then
           Header^ := phProgram
         else Header^ := phClosed;
-      phUnit: if Value = 'interface' then Header^ := phLastToken;
+      phUnit: if Value = InterfaceWord then Header^ := phLastToken;
       phProgram: if Value = ';' then Header^ := phLastToken;
       phLastToken: Header^ := phClosed;
     end;
@@ -464,20 +511,31 @@ var
   var
     Condition: string;
     Current: ^TConditionalState;
+    I: Integer;
 
     procedure Push(const AActive: Boolean);
     begin
-      if AScan.Mode.FPCUnknown then Conditions[ConditionalDepth] := csUnknown
+      if AInfo.MacPasOnly then Conditions[ConditionalDepth] := csMacPas
+      else if AScan.Mode.FPCUnknown then Conditions[ConditionalDepth] := csUnknown
       else if AActive then Conditions[ConditionalDepth] := csActive
       else Conditions[ConditionalDepth] := csInactive;
     end;
 
   begin
+    if AInfo.MacPasOnly then
+    begin
+      { Outside macpas mode FPC ignores it, and the next else or endif
+        belongs to another condition. No branch is certain after that. }
+      AScan.Mode.FPCUnknown := True;
+      for I := 0 to ConditionalDepth - 1 do
+        if Conditions[I] <> csMacPas then Conditions[I] := csUnknown;
+    end;
     if AInfo.ConditionalDelta > 0 then
     begin
       if ConditionalDepth = Length(Conditions) then
         SetLength(Conditions, ConditionalDepth * 2 + 8);
-      Conditions[ConditionalDepth] := csUnknown;
+      if AInfo.MacPasOnly then Conditions[ConditionalDepth] := csMacPas
+      else Conditions[ConditionalDepth] := csUnknown;
       Condition := LowerCase(StringReplace(AInfo.Operand, ' ', '', [rfReplaceAll]));
       if (AInfo.Name = 'ifdef') and (FirstWord(AInfo.Operand) = 'fpc') then Push(True)
       else if (AInfo.Name = 'ifndef') and (FirstWord(AInfo.Operand) = 'fpc') then Push(False)
@@ -488,6 +546,7 @@ var
     end;
     if ConditionalDepth = 0 then Exit;
     Current := @Conditions[ConditionalDepth - 1];
+    if AInfo.MacPasOnly and (Current^ <> csMacPas) then Exit;
     if AInfo.ConditionalDelta < 0 then Dec(ConditionalDepth)
     else if Current^ = csActive then Current^ := csDone
     else if Current^ = csInactive then
@@ -496,25 +555,21 @@ var
     end;
   end;
 
-  procedure ApplyCommentDirective;
+  function DirectiveInfo(const AEnd: Integer): TLWPTPascalDirective;
   var
     Token: TLWPTPascalToken;
-    Info: TLWPTPascalDirective;
+  begin
+    Token.Kind := ptDirective;
+    Token.Text := Copy(ASource, StartIndex, AEnd - StartIndex);
+    Result := ParsePascalDirective(Token);
+  end;
+
+  procedure ApplyCommentDirective(const AInfo: TLWPTPascalDirective);
+  var
     Argument, Path, Contents: string;
     Conditional: Boolean;
     Before, Chosen: TLWPTPascalCommentMode;
     I: Integer;
-
-    { AOther may apply instead of the current mode. }
-    procedure AllowMode(const AOther: TLWPTPascalCommentMode);
-    var
-      Mode: ^TLWPTPascalCommentMode;
-    begin
-      Mode := @AScan.Mode;
-      Mode^.Uncertain := Mode^.Uncertain or AOther.Uncertain
-        or (Mode^.Flat <> AOther.Flat) or (Mode^.MixedEnds <> AOther.MixedEnds);
-      Mode^.MixedEnds := Mode^.MixedEnds or AOther.MixedEnds;
-    end;
 
     procedure SetComments(const AWholeMode: Boolean);
     begin
@@ -522,7 +577,7 @@ var
         code can move the header, so keep both readings possible. }
       if Conditional or (AScan.Mode.Header = phClosed) then
       begin
-        AllowMode(Chosen);
+        AllowCommentMode(AScan.Mode, Chosen);
         if AScan.Mode.Header <> phClosed then AScan.Mode.Flat := Chosen.Flat;
         Exit;
       end;
@@ -532,12 +587,9 @@ var
     end;
 
   begin
-    Token.Kind := ptDirective;
-    Token.Text := Copy(ASource, StartIndex, Index - StartIndex);
-    Info := ParsePascalDirective(Token);
-    if (Info.ConditionalDelta <> 0) or (Info.Name = 'else') or (Info.Name = 'elseif') then
+    if (AInfo.ConditionalDelta <> 0) or (AInfo.Name = 'else') or (AInfo.Name = 'elseif') then
     begin
-      ApplyCondition(Info);
+      ApplyCondition(AInfo);
       Exit;
     end;
     { A later unconditional choice makes the mode definite again. }
@@ -545,16 +597,16 @@ var
     for I := 0 to ConditionalDepth - 1 do
       case Conditions[I] of
         csInactive, csDone: Exit;
-        csUnknown: Conditional := True;
+        csUnknown, csMacPas: Conditional := True;
       end;
-    if (Info.Name = 'define') or (Info.Name = 'undef') then
+    if (AInfo.Name = 'define') or (AInfo.Name = 'undef') then
     begin
-      if FirstWord(Info.Operand) = 'fpc' then AScan.Mode.FPCUnknown := True;
+      if FirstWord(AInfo.Operand) = 'fpc' then AScan.Mode.FPCUnknown := True;
       Exit;
     end;
-    if Info.IsInclude and Assigned(AScan.ReadInclude) then
+    if AInfo.IsInclude and Assigned(AScan.ReadInclude) then
     begin
-      Argument := PascalIncludeName(Info.Operand);
+      Argument := PascalIncludeName(AInfo.Operand);
       if Argument = '' then Exit;
       try
         case AScan.ReadInclude(ASourceName, Argument, ADepth, AConditional or Conditional,
@@ -567,7 +619,7 @@ var
           irUnknown:
           begin
             AScan.IncludeHasCode := True;
-            AScan.Mode.Uncertain := True;
+            AllowAnyCommentMode(AScan.Mode);
             Exit;
           end;
         end;
@@ -577,7 +629,7 @@ var
           if AScan.RejectAmbiguous then
             RaiseLexicalError(ASourceName, E.Message, StartLine, StartColumn);
           AScan.IncludeHasCode := True;
-          AScan.Mode.Uncertain := True;
+          AllowAnyCommentMode(AScan.Mode);
           Exit;
         end;
       end;
@@ -593,7 +645,7 @@ var
           if not AScan.RejectAmbiguous then
           begin
             AScan.Mode := Before;
-            AScan.Mode.Uncertain := True;
+            AllowAnyCommentMode(AScan.Mode);
             Exit;
           end;
           { Report the skipped source and the failing include once each,
@@ -605,23 +657,24 @@ var
       end;
       if not Conditional then Exit;
       { FPC may never have read it. Either state can follow. }
-      AllowMode(Before);
+      AllowCommentMode(AScan.Mode, Before);
       AScan.Mode.FPCUnknown := AScan.Mode.FPCUnknown or Before.FPCUnknown;
       if AScan.Mode.Header <> Before.Header then AScan.Mode.Header := phClosed;
       Exit;
     end;
-    Argument := LowerCase(Info.Operand);
+    Argument := LowerCase(AInfo.Operand);
     Chosen := AScan.Mode;
-    if ((Info.Name = 'mode') and CommentModeName(FirstWord(Argument), Chosen))
-      or ((Info.Name = 'modeswitch') and CommentModeSwitch(Argument, Chosen)) then
-      SetComments(Info.Name = 'mode');
+    if ((AInfo.Name = 'mode') and CommentModeName(FirstWord(Argument), Chosen))
+      or ((AInfo.Name = 'modeswitch') and CommentModeSwitch(Argument, Chosen)) then
+      SetComments(AInfo.Name = 'mode');
   end;
 
   procedure ScanComment(const ABraceComment: Boolean;
     const ADirective: Boolean);
   var
-    Depth: Integer;
-    Nested: Boolean;
+    Depth, Closing: Integer;
+    Named, Nested, Mixed: Boolean;
+    Early: TLWPTPascalDirective;
 
     function AtEnd(const ABrace: Boolean): Boolean;
     begin
@@ -630,54 +683,75 @@ var
         and (ASource[Index + 1] = ')');
     end;
 
+    procedure ReadToEnd;
+    begin
+      Depth := 1;
+      Nested := not AScan.Mode.Flat or (AScan.RejectAmbiguous and AScan.Mode.Uncertain);
+      { FPC reads on from a directive's name with rules of its own: the
+        ends never mix, and a parenthesis comment never nests. }
+      if Named and not ABraceComment then Nested := False;
+      Mixed := AScan.Mode.MixedEnds and not Named
+        and (AScan.RejectAmbiguous or not AScan.Mode.Uncertain);
+      Advance;
+      if not ABraceComment then Advance;
+      while (Index <= Length(ASource)) and (Depth > 0) do
+      begin
+        if Nested and ABraceComment and (ASource[Index] = '{') then
+        begin
+          Inc(Depth);
+          Advance;
+        end
+        else if Nested and (not ABraceComment)
+          and (ASource[Index] = '(')
+          and (Index < Length(ASource))
+          and (ASource[Index + 1] = '*') then
+        begin
+          Inc(Depth);
+          Advance;
+          Advance;
+        end
+        else if Mixed and AtEnd(not ABraceComment) then
+        begin
+          { FPC does not mix the ends either where a condition makes it
+            skip the text. }
+          if AScan.RejectAmbiguous
+            and (AScan.Mode.Uncertain or AConditional or (ConditionalDepth > 0)) then
+            RaiseLexicalError(ASourceName, AmbiguousCommentMode, StartLine, StartColumn);
+          Dec(Depth);
+          Advance;
+          if ABraceComment then Advance;
+        end
+        else if AtEnd(ABraceComment) then
+        begin
+          Dec(Depth);
+          Advance;
+          if not ABraceComment then Advance;
+          { The flat reading ends here. The nested reading still covers
+            the next token, even if it never finds its closing delimiter. }
+          if AScan.RejectAmbiguous and AScan.Mode.Uncertain and (Depth > 0) then
+            RaiseLexicalError(ASourceName, AmbiguousCommentMode, StartLine, StartColumn);
+        end
+        else
+          Advance;
+      end;
+    end;
+
   begin
     DirectiveMode := AScan.Mode;
-    Depth := 1;
-    Nested := not AScan.Mode.Flat or (AScan.RejectAmbiguous and AScan.Mode.Uncertain);
-    if ABraceComment then Advance
-    else
+    Named := ADirective and (StartIndex + 3 - Ord(ABraceComment) <= Length(ASource))
+      and IsIdentifierPart(ASource[StartIndex + 3 - Ord(ABraceComment)]);
+    Early := Default(TLWPTPascalDirective);
+    if Named and ABraceComment then
     begin
-      Advance;
-      Advance;
+      { FPC applies a mode before it reads the rest of the comment. The
+        mode's name ends before the first closing brace. }
+      Closing := StartIndex;
+      while (Closing <= Length(ASource)) and (ASource[Closing] <> '}') do Inc(Closing);
+      Early := DirectiveInfo(Closing + 1);
+      if (Early.Name = 'mode') or (Early.Name = 'modeswitch') then ApplyCommentDirective(Early)
+      else Early.Name := '';
     end;
-    while (Index <= Length(ASource)) and (Depth > 0) do
-    begin
-      if Nested and ABraceComment and (ASource[Index] = '{') then
-      begin
-        Inc(Depth);
-        Advance
-      end
-      else if Nested and (not ABraceComment)
-        and (ASource[Index] = '(')
-        and (Index < Length(ASource))
-        and (ASource[Index + 1] = '*') then
-      begin
-        Inc(Depth);
-        Advance;
-        Advance;
-      end
-      else if AScan.Mode.MixedEnds and AtEnd(not ABraceComment)
-        and (AScan.RejectAmbiguous or not AScan.Mode.Uncertain) then
-      begin
-        if AScan.Mode.Uncertain then
-          RaiseLexicalError(ASourceName, AmbiguousCommentMode, StartLine, StartColumn);
-        Dec(Depth);
-        Advance;
-        if ABraceComment then Advance;
-      end
-      else if AtEnd(ABraceComment) then
-      begin
-        Dec(Depth);
-        Advance;
-        if not ABraceComment then Advance;
-        { The flat reading ends here. The nested reading still covers
-          the next token, even if it never finds its closing delimiter. }
-        if AScan.RejectAmbiguous and AScan.Mode.Uncertain and (Depth > 0) then
-          RaiseLexicalError(ASourceName, AmbiguousCommentMode, StartLine, StartColumn);
-      end
-      else
-        Advance;
-    end;
+    ReadToEnd;
     if (Depth > 0) and Nested and AScan.Mode.Uncertain and not AScan.RejectAmbiguous then
     begin
       { Only the flat reading of this comment ends. The source could not
@@ -687,17 +761,14 @@ var
       Index := StartIndex;
       Line := StartLine;
       Column := StartColumn;
-      ScanComment(ABraceComment, ADirective);
-      Exit;
+      ReadToEnd;
     end;
     if Depth > 0 then
       RaiseLexicalError(ASourceName, 'unterminated comment', StartLine,
         StartColumn);
-    if ADirective then
-    begin
-      ApplyCommentDirective;
-      AddToken(ptDirective, False);
-    end;
+    if not ADirective then Exit;
+    if Named and (Early.Name = '') then ApplyCommentDirective(DirectiveInfo(Index));
+    AddToken(ptDirective, False);
   end;
 
   procedure ScanString;
@@ -921,10 +992,11 @@ var
 begin
   Scan := Default(TPascalScan);
   if Assigned(AInitialMode) then Scan.Mode := AInitialMode^;
+  Scan.Mode.Uncertain := Scan.Mode.Uncertain or AStopAtSemicolon;
   { A rewrite must not guess. An analysis still reads a fragment, whose
     mode belongs to the sources that include it. }
   Scan.RejectAmbiguous := AStrictStrings;
-  if SameText(ExtractFileExt(ASourceName), FragmentExtension) then
+  if SameText(ExtractFileExt(ASourceName), INCLUDE_EXTENSION) then
   begin
     Scan.Mode.Header := phFragment;
     Scan.Mode.Uncertain := Scan.Mode.Uncertain or not AStrictStrings;
@@ -1126,11 +1198,12 @@ begin
 end;
 
 function ReadDirective(const AToken: TLWPTPascalToken;
-  out AFollowing: Char; out APosition: Integer): string;
+  out AFollowing: Char; out APosition: Integer; out AMacPasOnly: Boolean): string;
 var
   Directive: string;
 begin
   Result := '';
+  AMacPasOnly := False;
   AFollowing := #0;
   if AToken.Kind <> ptDirective then Exit;
   Directive := LowerCase(AToken.Text);
@@ -1146,18 +1219,21 @@ begin
   end;
   if APosition <= Length(Directive) then AFollowing := Directive[APosition];
   { The names that macpas mode adds for the same conditions. }
+  AMacPasOnly := True;
   if Result = 'ifc' then Result := 'if'
   else if Result = 'elifc' then Result := 'elseif'
   else if Result = 'elsec' then Result := 'else'
-  else if Result = 'endc' then Result := 'endif';
+  else if Result = 'endc' then Result := 'endif'
+  else AMacPasOnly := False;
 end;
 
 function PascalDirectiveWord(const AToken: TLWPTPascalToken;
   out AFollowing: Char): string;
 var
   Position: Integer;
+  MacPasOnly: Boolean;
 begin
-  Result := ReadDirective(AToken, AFollowing, Position);
+  Result := ReadDirective(AToken, AFollowing, Position, MacPasOnly);
 end;
 
 function IsInclude(const AName: string; const AFollowing: Char): Boolean;
@@ -1178,7 +1254,7 @@ var
   Position, Last: Integer;
 begin
   Result := Default(TLWPTPascalDirective);
-  Result.Name := ReadDirective(AToken, Result.Following, Position);
+  Result.Name := ReadDirective(AToken, Result.Following, Position, Result.MacPasOnly);
   if Result.Name = '' then Exit;
   Last := Length(AToken.Text) - 1;
   if AToken.Text[1] = '(' then Dec(Last);

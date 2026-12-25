@@ -569,7 +569,6 @@ end;
 
 procedure TLWPTPrivateUnits.TestInvalidation;
 var
-  Log: string;
   Child: TLwptResult;
 begin
   Invoke(['build']);
@@ -1281,6 +1280,7 @@ begin
   Args[0] := '-d' + Trim(ReadBinaryFile('tools/feature.pas'));
   if (Mode = 'operand') and SameText(ExtractFileName(ParamStr(ParamCount)), 'A.Test.pas') then
     Args[0] := '-dSWITCHED';
+  if Mode = 'flat' then Args[0] := '-Mdelphi';
   for I := 1 to ParamCount do Args[I] := ParamStr(I);
   Exe := TestCompilerExecutable;
   if ExtractFileDir(Exe) = '' then Exe := ExeSearch(Exe, GetEnvironmentVariable('PATH'));
@@ -1707,12 +1707,21 @@ begin
   CheckConditional(20, 31);
   { The reports also read a mode that only the options set. }
   WriteTextFile(FRoot + '/' + FTool + '.toml',
-    StringReplace(Manifest, ' }', ', flags = ["-Mdelphi"] }', []));
+    StringReplace(Manifest, ' }', ', flags = ["-Mdelphi"] }', [])
+      + '[test]'#10'flags = ["-Mdelphi"]'#10);
   WriteTextFile(FRoot + '/src/Provider.pas', 'unit Provider; { one { two } interface '
     + 'function Get: Integer; implementation function Get: Integer; begin Result := 1 end; end.'#10);
   Invoke(['build']);
   Invoke(['health']);
   Invoke(['duplication']);
+  { A wrapper can add an option that no command line shows. }
+  UseWrapper;
+  WriteTextFile(FRoot + '/../mode', 'flat');
+  WriteTextFile(FRoot + '/src/Provider.pas', 'unit Provider; interface '
+    + 'function Get: Integer; implementation function Get: Integer; begin Result := 1 '
+    + '{ one { two } + {$I ../elsewhere/Offset.inc} // }'#10'end; end.'#10);
+  CheckConditional(10, 21);
+  CheckConditional(20, 31);
 end;
 
 procedure TLWPTPrivateUnits.SetupTests;
