@@ -66,9 +66,25 @@ type
   { Optional input to the FPC unit cache. A source edit keeps Context
     stable while its individual digest changes. These are the same reads
     that address the complete executable and guard its publication. }
+  TLWPTLinkedInput = record
+    Path, State: string;
+  end;
+  { What a unit or program links beside its own source. }
+  TLWPTUnitLinks = record
+    Source: string;
+    { The names that FPC tries for each resource, up to the first it
+      finds. State is empty while no file is there. FPC copies the one it
+      finds beside the compiled unit. }
+    Resources: array of TLWPTLinkedInput;
+    { FPC looks for an object relative to the unit, so a stored unit would
+      no longer find it. }
+    Objects: Boolean;
+  end;
+  TLWPTUnitLinksArray = array of TLWPTUnitLinks;
   TLWPTUnitInputs = record
     Context: string;
     Sources, RequiredPaths: TStringArray;
+    Links: TLWPTUnitLinksArray;
     { Why the units cannot be reused: the first input that a source names
       itself, or what left Context empty. }
     ExplicitInput, Bypass: string;
@@ -1785,14 +1801,15 @@ const
   { The longest matching ending comes first. }
   LibraryEndings: array[0..6] of string = ('.dll.a', '.a', '.so', '.dylib', '.tbd', '.dll', '.lib');
 
-{ Only the linker reads these. Every compile links again, so they never
-  affect which units it can reuse. }
-function IsLibraryFile(const AName: string): Boolean;
+{ Only the linker reads these. Every compile links again, so they affect
+  no unit but the one that names a resource or an object. }
+function IsLinkerFile(const AName: string): Boolean;
 var
   Ending: string;
 begin
   for Ending in LibraryEndings do
     if EndsText(Ending, AName) then Exit(True);
+  if MatchText(ExtractFileExt(AName), ['.res', '.o', '.obj']) then Exit(True);
   Result := Pos('.so.', ExtractFileName(AName)) > 0;
 end;
 
@@ -1803,7 +1820,8 @@ end;
 procedure DescribeUnitInputs(const ARoot, AOperation, AModules, ASubstitutions: string;
   const ARequest: TLWPTBuildPublicationRequest; const AOptions: TLWPTOptionFiles;
   const AView: TLWPTUnitView; const ASearchInputs: TStringArray;
-  const ADigests: TLWPTUnitInputDigests; out AUnits: TLWPTUnitInputs);
+  const ADigests: TLWPTUnitInputDigests; const ALinks: TLWPTUnitLinksArray;
+  out AUnits: TLWPTUnitInputs);
 var
   Fields, Sources: TStringList;
   Neutral: TLWPTBuildRequest;
@@ -1820,6 +1838,7 @@ var
 
 begin
   AUnits := Default(TLWPTUnitInputs);
+  AUnits.Links := ALinks;
   if ARequest.UnitViewKey <> '' then AUnits.Bypass := 'platform unit variants'
   else if AView.Search.DynamicUnit <> '' then
     AUnits.Bypass := 'dynamic unit search path ' + AView.Search.DynamicUnit
@@ -1847,7 +1866,7 @@ begin
   Fields := TStringList.Create;
   Sources := TStringList.Create;
   try
-    AddField(Fields, 'schema', 'private-fpc-units-v3');
+    AddField(Fields, 'schema', 'private-fpc-units-v4');
     AddField(Fields, 'substitutions', ASubstitutions);
     AddField(Fields, 'operation', AOperation);
     AddField(Fields, 'root', ExpandFileName(ARoot));
@@ -1904,7 +1923,7 @@ begin
       end;
       Name := Copy(Item, 1, Sep - 1);
       { A configured command can read any of its inputs. }
-      if IsLibraryFile(Name) and not ARequest.ConfiguredCompiler then Continue;
+      if IsLinkerFile(Name) and not ARequest.ConfiguredCompiler then Continue;
       Digest := Copy(Item, Sep + 1, UnitSourceDigestLength);
       Ext := LowerCase(ExtractFileExt(Name));
       if (Ext = '.pas') or (Ext = '.pp') or (Ext = '.p') then
@@ -2061,6 +2080,38 @@ begin
   end;
 end;
 
+{ FPC looks for a resource beside the main source of the module, also
+  when an include names it. }
+function DescribeLinks(const ARoot: string; const AGraph: TLWPTDependencyGraph;
+  const ADigests: TLWPTInputDigests): TLWPTUnitLinksArray;
+var
+  Module: TLWPTDependencyModule;
+  Links: ^TLWPTUnitLinks;
+  Name, Spelling, Path: string;
+  I: Integer;
+begin
+  Result := nil;
+  for Module in AGraph.Modules do
+  begin
+    if (Length(Module.LinkedObjects) = 0) and (Length(Module.LinkedResources) = 0) then Continue;
+    SetLength(Result, Length(Result) + 1);
+    Links := @Result[High(Result)];
+    Links^.Source := RootedPath(ARoot, Module.Path);
+    Links^.Objects := Length(Module.LinkedObjects) > 0;
+    for Name in Module.LinkedResources do
+      for Spelling in IncludeSpellings(EffectiveIncludeName(Module.Path, Name)) do
+      begin
+        Path := ResolveStoragePath(ExtractFileDir(Links^.Source), Spelling);
+        I := Length(Links^.Resources);
+        SetLength(Links^.Resources, I + 1);
+        Links^.Resources[I].Path := Path;
+        if not LongPathFileExists(Path) then Continue;
+        Links^.Resources[I].State := InputFileContent(Path, False, ADigests);
+        Break;
+      end;
+  end;
+end;
+
 { FPC handles built-ins before consulting the environment. The trace
   already reported a clock or an invalid name with its location. Only
   the digest of the named inputs leaves this capture. }
@@ -2095,7 +2146,7 @@ end;
   unsuccessful candidates too, in case one later shadows the winner. }
 procedure CaptureExplicitInputs(const AFields: TStrings; const ARoot: string;
   const AView: TLWPTUnitView; const AOptions: TLWPTOptionFiles; const ADigests: TLWPTInputDigests;
-  out ARequired: TStringArray; out AExplicit, ASubstitutions: string;
+  out ARequired: TStringArray; out AExplicit, ASubstitutions: string; out ALinks: TLWPTUnitLinksArray;
   var ABypass: string);
 var
   Index: TLWPTDependencyIndex;
@@ -2131,6 +2182,7 @@ var
 
 begin
   ARequired := nil;
+  ALinks := nil;
   AExplicit := '';
   Inputs := Default(TLWPTDependencyInputs);
   Inputs.EntryPath := RootedPath(ARoot, AView.Request.Inputs.EntryPoint);
@@ -2176,10 +2228,7 @@ begin
     ASubstitutions := SourceSubstitutions(ARoot, Graph.Substitutions);
     AddField(AFields, 'substitutions', ASubstitutions);
     CaptureLinkedFiles(AFields, ARoot, AOptions, Graph, ADigests, ABypass);
-    { A PPU can refer to a copied resource or an object in its private
-      output directory. Never transplant it without those side files. }
-    for Problem in Graph.LinkedObjects do MarkExplicit('linked file ' + Problem);
-    for Problem in Graph.LinkedResources do MarkExplicit('linked resource ' + Problem);
+    ALinks := DescribeLinks(ARoot, Graph, ADigests);
     if Graph.UsesDefaultSource then MarkExplicit('source from the FPC configuration');
     for Edge in Graph.Edges do
     begin
@@ -2217,6 +2266,7 @@ function CaptureIdentities(
 var
   EmptyPaths, SearchInputs, Implicit, RequiredPaths: TStringArray;
   OptionFiles: TLWPTOptionFiles;
+  Links: TLWPTUnitLinksArray;
   Fields: TStringList;
   ManifestFingerprint, SourceDirectory, Unbounded, Key, State, Shared, Substitutions, Explicit: string;
   View: TLWPTUnitView;
@@ -2307,7 +2357,7 @@ begin
       { A wrapper can add its own mode option. }
       if ARequest.ConfiguredCompiler then View.Search.Comments.Uncertain := True;
       CaptureExplicitInputs(Fields, AProjectRoot, View, OptionFiles, Digests,
-        RequiredPaths, Explicit, Substitutions, Result.CacheBypass);
+        RequiredPaths, Explicit, Substitutions, Links, Result.CacheBypass);
     end;
     if Unbounded <> '' then
       AddBypass(Result.CacheBypass, 'could not verify all compiler inputs: ' + Unbounded);
@@ -2347,7 +2397,7 @@ begin
        and (Result.CacheBypass = '') then
     begin
       DescribeUnitInputs(AProjectRoot, AOperation, State, Substitutions, ARequest, OptionFiles,
-        View, SearchInputs, TLWPTUnitInputDigests(Digests), AUnits^);
+        View, SearchInputs, TLWPTUnitInputDigests(Digests), Links, AUnits^);
       AUnits^.RequiredPaths := RequiredPaths;
       AUnits^.ExplicitInput := Explicit;
     end;

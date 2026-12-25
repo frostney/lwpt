@@ -72,6 +72,7 @@ type
     procedure TestTraceDiagnostics;
     procedure TestIncludedMode;
     procedure TestReasons;
+    procedure TestLinkedFiles;
     {$IFDEF UNIX}
     procedure TestLinkedLibrary;
     {$ENDIF}
@@ -725,14 +726,109 @@ begin
   WriteTextFile(FRoot + '/src/Extra.inc', #10);
   Log := Invoke(['build', '--verbose']);
   Check('unit cache: nothing restored: no-result');
-  { The compile succeeds, but writes a file LWPT does not know. }
-  WriteTextFile(FRoot + '/src/Extra.inc', 'resourcestring Text = ''text'';'#10);
+  {$IFDEF LINUX}
+  { The compile succeeds, but leaves its assembler files. }
+  WriteTextFile(FRoot + '/' + FTool + '.toml', StringReplace(Manifest,
+    'output = "build/demo"', 'output = "build/demo", flags = ["-a", "-Aas"]', []));
   Log := Invoke(['build', '--verbose']);
-  Check('unit cache: not stored: unsupported file beside the units: Side.rsj');
+  Check('unit cache: not stored: unsupported file beside the units: ');
+  {$ENDIF}
   WriteTextFile(FRoot + '/' + FTool + '.toml', StringReplace(Manifest,
     'output = "build/demo"', 'output = "build/demo", flags = ["-Fuopts/*/../../src"]', []));
   Log := Invoke(['build', '--verbose']);
   Check('could not verify all compiler inputs: option "-Fuopts/*/../../src"');
+end;
+
+procedure TLWPTPrivateUnits.TestLinkedFiles;
+const
+  EchoResource = 'function Echo: Integer; implementation uses Classes; {$R page.res}'#10
+    + 'function Echo: Integer; var Page: TResourceStream; begin'#10
+    + 'Page := TResourceStream.CreateFromID(HInstance, 1, PChar(10));'#10
+    + 'Result := Page.ReadByte; Page.Free end;'#10;
+var
+  Log: string;
+
+  { A binary resource file with one RCDATA entry. }
+  procedure StoreResource(const APath: string; const AValue: Byte; const AId: Byte = 1);
+  begin
+    WriteTextFile(APath, #0#0#0#0#$20#0#0#0#$FF#$FF#0#0#$FF#$FF#0#0 + StringOfChar(#0, 16)
+      + #1#0#0#0#$20#0#0#0#$FF#$FF#10#0#$FF#$FF + Chr(AId) + #0 + StringOfChar(#0, 16) + Chr(AValue) + #0#0#0);
+  end;
+
+  procedure StoreObject(const AValue: Integer);
+  var
+    Output, Work: string;
+  begin
+    Work := ExtractFileDir(FRoot) + '/object';
+    WriteTextFile(Work + '/stored.pas', 'unit stored; interface function Stored: LongInt;'
+      + ' public name ''fixture_stored''; implementation function Stored: LongInt;'
+      + ' begin Stored := ' + IntToStr(AValue) + ' end; end.'#10);
+    if RunChildCommand(Work, 'fpc', ['stored.pas'], Output) <> 0 then Fail(Output);
+    WriteTextFile(FRoot + '/src/stored.o', ReadBinaryFile(Work + '/stored.o'));
+  end;
+
+  procedure Side(const ABody: string);
+  begin
+    WriteTextFile(FRoot + '/src/Side.pas', 'unit Side; {$mode delphi} interface'#10 + ABody + 'end.'#10);
+  end;
+
+  procedure Build(const AValue, AProvider, ASide: Integer);
+  begin
+    Log := Invoke(['build', '--verbose', '--run']);
+    if Pos('total=' + IntToStr(AValue), Log) = 0 then
+      Fail(Format('expected total=%d'#10'%s', [AValue, Log]));
+    Compilations(Log, 'Provider.pas', AProvider);
+    Compilations(Log, 'Side.pas', ASide);
+    Compilations(Log, 'Bridge.pas', Ord(Pos('unit cache: restored', Log) = 0));
+  end;
+
+begin
+  Side(EchoResource);
+  StoreResource(FRoot + '/src/page.res', 10);
+  Build(52, 1, 1);
+  Provider(43);
+  Build(53, 1, 0);
+  StoreResource(FRoot + '/src/page.res', 20);
+  Build(63, 0, 1);
+  { A program that does not use the unit keeps its resource. }
+  WriteTextFile(FRoot + '/src/main.pas', 'program Demo; uses Bridge;'
+    + ' begin WriteLn(''total='', Mirror) end.'#10);
+  Provider(44);
+  Build(44, 1, 0);
+  WriteTextFile(FRoot + '/src/main.pas', 'program Demo;' + ProgramBody);
+  Build(64, 0, 0);
+  { The program's own resource and strings are never stored. }
+  StoreResource(FRoot + '/src/main.res', 5, 2);
+  WriteTextFile(FRoot + '/src/main.pas', 'program Demo; {$R main.res}' + ProgramBody);
+  Provider(45);
+  Build(65, 1, 0);
+  Expect<Integer>(Pos('not stored', Log)).ToBe(0);
+  { FPC copies each resource under its bare name. }
+  WriteTextFile(FRoot + '/src/Bridge.pas', 'unit Bridge; {$mode delphi} interface'#10
+    + 'function Mirror: Integer; implementation uses Provider; {$ifdef NEVER_DEFINED}{$R other/page.res}{$endif}'#10
+    + 'function Mirror: Integer; begin Result := Get end; end.'#10);
+  StoreResource(FRoot + '/src/other/page.res', 30);
+  Log := Invoke(['build', '--verbose']);
+  Expect<Boolean>(Pos('unit cache bypass: two resources have the name page.res', Log) > 0).ToBe(True);
+  WriteTextFile(FRoot + '/src/main.pas', 'program Demo;' + ProgramBody);
+  WriteTextFile(FRoot + '/src/Bridge.pas', 'unit Bridge; {$mode delphi} interface'#10
+    + 'function Mirror: Integer; implementation uses Provider;'#10
+    + 'function Mirror: Integer; begin Result := Get end; end.'#10);
+  Side('function Echo: Integer; implementation resourcestring Text = ''text'';'#10
+    + 'function Echo: Integer; begin Result := Length(Text) end;'#10);
+  Log := Invoke(['build', '--verbose']);
+  Provider(46);
+  Build(50, 1, 0);
+  { FPC looks for an object relative to the unit's source. }
+  StoreObject(10);
+  Side('function Echo: LongInt; implementation {$L stored.o}'#10
+    + 'function Stored: LongInt; external name ''fixture_stored'';'#10
+    + 'function Echo: LongInt; begin Result := Stored end;'#10);
+  Build(56, 0, 1);
+  StoreObject(20);
+  Build(66, 0, 1);
+  Provider(47);
+  Build(67, 1, 1);
 end;
 
 {$IFDEF UNIX}
@@ -746,8 +842,8 @@ var
     Output, Work: string;
   begin
     Work := ExtractFileDir(FRoot) + '/library';
-    WriteTextFile(Work + '/stored.pas', 'unit stored; interface function Stored: LongInt; cdecl;'
-      + ' public name ''fixture_stored''; implementation function Stored: LongInt; cdecl;'
+    WriteTextFile(Work + '/stored.pas', 'unit stored; interface function Stored: LongInt;'
+      + ' public name ''fixture_stored''; implementation function Stored: LongInt;'
       + ' begin Stored := ' + IntToStr(AValue) + ' end; end.'#10);
     if RunChildCommand(Work, 'fpc', ['stored.pas'], Output) <> 0 then Fail(Output);
     ForceDirectories(ADirectory);
@@ -770,7 +866,7 @@ begin
   WriteTextFile(FRoot + '/' + FTool + '.toml', Flags);
   WriteTextFile(FRoot + '/src/Side.pas', 'unit Side; {$mode delphi} interface'#10
     + '{$LINKLIB c}{$ifdef NEVER_DEFINED}{$LINKLIB absent}{$endif}{$LINKLIB libstored.a}'#10
-    + 'function Echo: LongInt; cdecl; external name ''fixture_stored'';'#10
+    + 'function Echo: LongInt; external name ''fixture_stored'';'#10
     + 'implementation end.'#10);
   StoreLibrary(FRoot + '/libs', 10);
   Build(52, 1, 1);
@@ -1463,6 +1559,7 @@ begin
   Test('trace prefixes cannot hide diagnostics or suppress a retry', TestTraceDiagnostics);
   Test('an include can set the comment mode without preventing reuse', TestIncludedMode);
   Test('verbose output names what prevented reuse', TestReasons);
+  Test('a resource or object recompiles only the unit that links it', TestLinkedFiles);
   {$IFDEF UNIX}
   Test('a linked library changes the executable and never its units', TestLinkedLibrary);
   {$ENDIF}

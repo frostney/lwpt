@@ -50,6 +50,12 @@ type
       platform variant has an explicit forwarding file instead. }
     ModeSpecificUnit: Boolean;
   end;
+  { A unit or program with everything FPC compiles into it, or copies
+    beside it, from its own source and all the includes it reads. }
+  TLWPTDependencyModule = record
+    Path: string;
+    Includes, LinkedObjects, LinkedResources: TStringArray;
+  end;
   TLWPTDependencyGraph = record
     {$IFDEF INSTALL_TESTING}
     UnitLookupsForTesting: Integer;
@@ -62,6 +68,8 @@ type
     UnitMacros: TLWPTUnitMacros;
     TraceFailed, Aliases, ChangesSearchPath, UnverifiedLink, UsesDefaultSource: Boolean;
     Edges: array of TLWPTDependencyEdge;
+    { Only a fingerprint asks for these. }
+    Modules: array of TLWPTDependencyModule;
   end;
   TLWPTDependencyGraphs = array of TLWPTDependencyGraph;
 
@@ -120,7 +128,9 @@ type
   TLWPTDependencyTrace = class
   private
     FIndex: TLWPTDependencyIndex;
-    FFiles, FVisited, FWarnings, FUnitEdges, FIncludeEdges: TStringList;
+    FFiles, FVisited, FWarnings, FUnitEdges, FIncludeEdges, FModules: TStringList;
+    { What each file itself links, as in TLWPTDependencyModule. }
+    FLinks: array of TLWPTDependencyModule;
     FUnits, FIncludes: LWPT.Core.TStringArray;
     FQueue: array of TLWPTDependencyVisit;
     FCount, FEdges, FCurrent, FSearch, FModeIncludes: Integer;
@@ -147,6 +157,8 @@ type
     function FollowUnit(const AFrom: string; const ARef: TLWPTReference): Boolean;
     procedure FollowMacros(const AFrom: string; const ARef: TLWPTReference);
     procedure Visit(const AVisit: TLWPTDependencyVisit);
+    procedure RememberLinks(const APath: string; const ARefs: TLWPTSourceReferences);
+    procedure DescribeModules;
   public
     constructor Create(const AIndex: TLWPTDependencyIndex);
     destructor Destroy; override;
@@ -389,10 +401,12 @@ begin
   FWarnings := SortedNames;
   FUnitEdges := SortedNames;
   FIncludeEdges := SortedNames;
+  FModules := SortedNames;
 end;
 
 destructor TLWPTDependencyTrace.Destroy;
 begin
+  FModules.Free;
   FIncludeEdges.Free;
   FUnitEdges.Free;
   FWarnings.Free;
@@ -463,6 +477,7 @@ begin
   { Keep distinct spellings for relative includes and flag filesystem aliases. }
   InspectAlias(APath);
   FVisited.Add(Key);
+  if not AInclude then FModules.Add(FIndex.Display(APath));
   FFiles.Add(FIndex.Display(APath));
   { Two names for a file can have different relative includes. Stop
     only if both the source and its directory recur on this branch. }
@@ -763,6 +778,79 @@ begin
       Untraceable;
 end;
 
+procedure TLWPTDependencyTrace.RememberLinks(const APath: string;
+  const ARefs: TLWPTSourceReferences);
+var
+  Name: string;
+  I: Integer;
+begin
+  if (Length(ARefs.LinkedObjects) = 0) and (Length(ARefs.LinkedResources) = 0) then Exit;
+  I := 0;
+  while (I < Length(FLinks)) and (FLinks[I].Path <> APath) do Inc(I);
+  if I = Length(FLinks) then
+  begin
+    SetLength(FLinks, I + 1);
+    FLinks[I].Path := APath;
+  end;
+  for Name in ARefs.LinkedObjects do AppendUnique(FLinks[I].LinkedObjects, Name);
+  for Name in ARefs.LinkedResources do AppendUnique(FLinks[I].LinkedResources, Name);
+end;
+
+{ An include belongs to every module that reaches it. Its directives act
+  on that module, not on the include. }
+procedure TLWPTDependencyTrace.DescribeModules;
+var
+  Includes: TStringList;
+  Edge: TLWPTDependencyEdge;
+  Link: TLWPTDependencyModule;
+  Module: ^TLWPTDependencyModule;
+  Name: string;
+  I, Next: Integer;
+
+  procedure Add(const ASource: string);
+  var
+    At: Integer;
+    Prefix: string;
+  begin
+    Prefix := ASource + #0;
+    Includes.Find(Prefix, At);
+    while (At < Includes.Count) and (Copy(Includes[At], 1, Length(Prefix)) = Prefix) do
+    begin
+      AppendUnique(Module^.Includes, Copy(Includes[At], Length(Prefix) + 1, MaxInt));
+      Inc(At);
+    end;
+    for Link in FLinks do
+      if Link.Path = ASource then
+      begin
+        for Name in Link.LinkedObjects do AppendUnique(Module^.LinkedObjects, Name);
+        for Name in Link.LinkedResources do AppendUnique(Module^.LinkedResources, Name);
+      end;
+  end;
+
+begin
+  SetLength(FGraph.Modules, FModules.Count);
+  Includes := SortedNames;
+  try
+    for Edge in FGraph.Edges do
+      if (Edge.Reference.Kind = rkInclude) and (Edge.Resolved <> '') then
+        Includes.Add(Edge.Source + #0 + Edge.Resolved);
+    for I := 0 to FModules.Count - 1 do
+    begin
+      Module := @FGraph.Modules[I];
+      Module^.Path := FModules[I];
+      Add(Module^.Path);
+      Next := 0;
+      while Next < Length(Module^.Includes) do
+      begin
+        Add(Module^.Includes[Next]);
+        Inc(Next);
+      end;
+    end;
+  finally
+    Includes.Free;
+  end;
+end;
+
 procedure TLWPTDependencyTrace.Visit(const AVisit: TLWPTDependencyVisit);
 var
   Refs: TLWPTSourceReferences;
@@ -790,6 +878,7 @@ begin
   if Refs.Incomplete then FGraph.TraceFailed := True;
   if Refs.UnverifiedLink then FGraph.UnverifiedLink := True;
   for Trouble in Refs.Problems do Problem(AVisit.Path, Trouble.Line, Trouble.Reason);
+  RememberLinks(FIndex.Display(AVisit.Path), Refs);
   for Name in Refs.LinkedObjects do AppendUnique(FGraph.LinkedObjects, Name);
   for Name in Refs.LinkedResources do AppendUnique(FGraph.LinkedResources, Name);
   for Name in Refs.LinkedLibraries do AppendUnique(FGraph.LinkedLibraries, Name);
@@ -862,6 +951,7 @@ begin
     Inc(Next);
   end;
   SetLength(FGraph.Edges, FEdges);
+  if AInputs.ForFingerprint then DescribeModules;
   FGraph.Files := Strings(FFiles);
   FGraph.Uncertainties := Strings(FWarnings);
   Result := FGraph;
