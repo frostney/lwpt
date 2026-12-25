@@ -323,6 +323,8 @@ begin
   Expect<string>(Lowest('^1.5.0-rc.1')).ToBe('1.5.0-rc.1');
   Expect<string>(Lowest('^2.0.0 || ^1.5.0')).ToBe('1.5.0');
   Expect<string>(Lowest('^1.0.0 >0.0.1')).ToBe('1.0.0');
+  Expect<string>(Lowest('>1.0.9007199254740991')).
+    ToBe('1.0.9007199254740992');
 end;
 
 procedure TSemverRangeBounds.TestIncrementKeepsThePrerelease;
@@ -426,6 +428,7 @@ begin
   Expect<string>(Text('1.2.3 >')).ToBe('');
   Expect<string>(Text('>v1.2.3')).ToBe('>1.2.3');
   Expect<Boolean>(Sat('9.0.0', '-2.3.4')).ToBe(False);
+  Expect<string>(Text('1.2.3+' + StringOfChar('a', 300))).ToBe('1.2.3');
 end;
 
 procedure TSemverReading.TestMalformedVersions;
@@ -452,6 +455,11 @@ begin
   Expect<string>(ValidRange('foo * foo', LooseOptions)).ToBe('');
   Expect<string>(ValidRange('>1.2.3 - 2.3.4', LooseOptions)).
     ToBe('>1.2.3 2.3.4');
+  Expect<string>(ValidRange('1.2.3 -2.3.4', LooseOptions)).ToBe('1.2.3');
+  Expect<string>(ValidRange('>==1.2.3', LooseOptions)).ToBe('>=1.2.3');
+  Expect<string>(ValidRange('-2.3.4', LooseOptions)).ToBe('');
+  Expect<string>(ValidRange('1.', LooseOptions)).ToBe('');
+  Expect<string>(ValidRange('^V1.2.3', LooseOptions)).ToBe('');
 end;
 
 procedure TSemverReading.TestHyphenRangeSides;
@@ -460,6 +468,7 @@ begin
   Expect<string>(Text('1.2.x-beta - 2')).ToBe('>=1.2.0 <3.0.0-0');
   Expect<string>(Text('1.2.3-beta - 2')).ToBe('>=1.2.3-beta <3.0.0-0');
   Expect<string>(Text('* - 2.3')).ToBe('<2.4.0-0');
+  Expect<string>(Text('+b +c 1.2.3 - 2')).ToBe('>=1.2.3 <3.0.0-0');
   Expect<string>(Text('1. - 2')).ToBe('');
   Expect<string>(Text('1.2.3 - =2.3.4')).ToBe('');
 end;
