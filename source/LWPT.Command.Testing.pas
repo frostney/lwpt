@@ -1266,7 +1266,7 @@ const
   MaximumReasonsLength = 4096;
 var
   CompilerProcess, TestProcess: TProcess;
-  ArtifactSetPath, Binary, CacheDiagnostic, CacheFingerprint, CacheReason,
+  ArtifactSetPath, Binary, CacheDiagnostic, CacheFingerprint, CacheReason, Details,
     InventoryMode, Output, RelativeSource, StandardOutput,
     StandardError: string;
   BuildRequest, NeutralRequest: TLWPTBuildRequest;
@@ -1642,7 +1642,10 @@ begin
         FJobs[AIndex].ProcessResult := Code;
         FJobs[AIndex].HasProcessResult := True;
         UnitRun.Observe(StandardOutput);
-        Output := CacheDiagnostic + UnitRun.Diagnostic
+        { A failing test prints its whole log, also without --verbose. }
+        Details := '';
+        if FVerbose then Details := UnitRun.Details;
+        Output := CacheDiagnostic + UnitRun.Diagnostic + Details
           + FCompilerDriver.DisplayOutput(StandardOutput, StandardError);
         SetJobOutput(AIndex, True, Output);
         { A cancelled compiler has no result to interpret or retry. }
@@ -1709,7 +1712,9 @@ begin
       end
       else
       begin
-        UnitRun.PublishUnits(FCacheContext.Cache, Output);
+        Details := '';
+        UnitRun.PublishUnits(FCacheContext.Cache, Output, Details);
+        if FVerbose then Output := Output + Details;
         WriteTestArtifactSet(ExtractFileDir(Binary), ArtifactSetPath,
           BuildResult.Artifacts);
         if FCacheContext.Cache.Store(CacheFingerprint, ArtifactSetPath,

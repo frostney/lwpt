@@ -348,6 +348,9 @@ procedure RepairBuildSessions(const AProjectRoot: string;
 procedure RepairBuildSessions(const AProjectRoot, ATemporaryRoot: string;
   out ARemoved, ARetained: Integer;
   out ATemporaryRootCleaned: Boolean); overload;
+{ Collect every reason, so that fixing one does not only reveal the next.
+  The text has to fit one line of a log. }
+procedure AddBypass(var ABypass: string; const AReason: string);
 
 implementation
 
@@ -773,8 +776,6 @@ begin
   inherited Destroy;
 end;
 
-{ Collect every reason, so that fixing one does not only reveal the next.
-  The text has to fit one line of a log. }
 procedure AddBypass(var ABypass: string; const AReason: string);
 const
   MaximumLength = 2048;
@@ -1807,6 +1808,7 @@ end;
 const
   { The longest matching ending comes first. }
   LibraryEndings: array[0..6] of string = ('.dll.a', '.a', '.so', '.dylib', '.tbd', '.dll', '.lib');
+  SharedLibraryEndings: array[0..2] of string = ('.so', '.dylib', '.dll');
 
 { Only the linker reads these. Every compile links again, so they affect
   no unit but the one that names a resource or an object. }
@@ -1817,7 +1819,7 @@ begin
   for Ending in LibraryEndings do
     if EndsText(Ending, AName) then Exit(True);
   if MatchText(ExtractFileExt(AName), ['.res', '.o', '.obj']) then Exit(True);
-  Result := Pos('.so.', ExtractFileName(AName)) > 0;
+  Result := Pos(SharedLibraryEndings[0] + '.', ExtractFileName(AName)) > 0;
 end;
 
 { Only compiler-owned outputs and the final program operand differ
@@ -1924,7 +1926,7 @@ begin
       Sep := Pos(#0, Item);
       if (Sep = 0) or (Length(Item) - Sep <> UnitSourceDigestLength) then
       begin
-        AUnits.Bypass := 'unverified compiler input ' + Copy(Item, 1, Sep - 1);
+        AUnits.Bypass := 'unverified compiler input ' + ProjectRelativePath(ARoot, Copy(Item, 1, Pos(#0, Item + #0) - 1));
         Exit;
       end;
       Name := Copy(Item, 1, Sep - 1);
@@ -1972,9 +1974,14 @@ var
     Digest: string;
   begin
     if not LongPathFileExists(AFile) then Exit;
-    Digest := InputFileContent(AFile, False, Digests);
+    try
+      Digest := InputFileContent(AFile, False, Digests);
+    except
+      { The compile may not need this candidate. }
+      on ELWPTError do Digest := '';
+    end;
     if Length(Digest) <> UnitSourceDigestLength then
-      AddBypass(ABypass, 'unverified linker input ' + ProjectRelativePath(ARoot, AFile));
+      AddBypass(ABypass, UnverifiedLinkReason + ' ' + ProjectRelativePath(ARoot, AFile));
     AddField(AFields, 'linked-candidate', ProjectRelativePath(ARoot, AFile));
     AddField(AFields, 'linked-content', Digest);
     Found := True;
@@ -1995,21 +2002,38 @@ var
   { These replace or extend the search that CaptureLibraries models. }
   procedure CheckLinkerOption(const AOption: string);
   begin
-    if StartsStr('-XLA', AOption) or (StartsStr('-k', AOption) and ((Pos('-L', AOption) > 0)
+    if StartsStr('-XLA', AOption) or StartsStr('-XR', AOption) or (StartsStr('-k', AOption) and ((Pos('-L', AOption) > 0)
       or (Pos('-T', AOption) > 0) or (Pos('@', AOption) > 0) or (Pos('--library-path', AOption) > 0)
       or (Pos('--script', AOption) > 0) or (Pos('--sysroot', AOption) > 0))) then
       AddBypass(ABypass, 'unverified linker option ' + AOption);
   end;
 
+  { ABase can carry the prefix that the linker adds by itself. }
+  procedure CaptureNames(const AFolder, ABase: string);
+  var
+    Base, Ending: string;
+  begin
+    Base := ABase;
+    if StartsText('lib', Base) then Delete(Base, 1, 3);
+    if Base = '' then Exit;
+    for Ending in LibraryEndings do
+    begin
+      CaptureCandidates(AFolder + Base + Ending);
+      CaptureCandidates(AFolder + 'lib' + Base + Ending);
+    end;
+  end;
+
   { The contents of every -Fl directory are already in the key. FPC and
-    the linker also look in the working directory, and in directories
-    that only the default configuration names. A file there that could
-    supply the library changes the key. Without one it belongs to the
-    platform toolchain, as the units themselves do. }
+    the linker also look in the working directory, in directories that
+    only the default configuration names and in those of the system. A
+    file there that could supply the library changes the key. Without
+    one it comes from the compiler's or the linker's own directory and
+    belongs to the toolchain, as the units themselves do. }
   procedure CaptureLibraries;
   var
     Defaults: TStringArray;
-    Option, Folder, Base, Ending: string;
+    Option, Folder, Base, Bare, Ending: string;
+    Cut: Integer;
   begin
     for Option in AOptions.PotentialOptions do CheckLinkerOption(Option);
     for Option in AOptions.DefaultOptions do CheckLinkerOption(Option);
@@ -2019,6 +2043,7 @@ var
     Directories.Clear;
     Directories.Add(ARoot);
     for Path in Defaults do Directories.Add(Path);
+    for Path in SystemLibraryPaths do Directories.Add(Path);
     for Name in AGraph.LinkedLibraries do
     begin
       AddField(AFields, 'linked-library', Name);
@@ -2029,18 +2054,20 @@ var
       if Folder <> '' then
         for Path in AGraph.Inputs.View.Search.LinkPaths do Directories.Add(RootedPath(ARoot, Path));
       CaptureCandidates(Name);
+      Bare := Base;
       for Ending in LibraryEndings do
-        if EndsText(Ending, Base) then
+        if EndsText(Ending, Bare) then
         begin
-          SetLength(Base, Length(Base) - Length(Ending));
+          SetLength(Bare, Length(Bare) - Length(Ending));
           Break;
         end;
-      if StartsText('lib', Base) then Delete(Base, 1, 3);
-      if Base = '' then Continue;
-      for Ending in LibraryEndings do
+      CaptureNames(Folder, Bare);
+      { FPC passes a versioned name such as m.so.6 on as -lm. }
+      for Ending in SharedLibraryEndings do
       begin
-        CaptureCandidates(Folder + Base + Ending);
-        CaptureCandidates(Folder + 'lib' + Base + Ending);
+        Cut := Pos(Ending, Base);
+        if (Cut > 0) and (Cut + Length(Ending) <= Length(Base)) then
+          CaptureNames(Folder, Copy(Base, 1, Cut - 1));
       end;
     end;
   end;
@@ -2270,7 +2297,7 @@ begin
     for Problem in Graph.Problems do AddBypass(ABypass, Problem);
     { Never depend on a reason to refuse a result. }
     if Graph.TraceFailed then AddBypass(ABypass, 'incomplete compiler input trace');
-    if Graph.UnverifiedLink then AddBypass(ABypass, 'unverified linker input');
+    if Graph.UnverifiedLink then AddBypass(ABypass, UnverifiedLinkReason);
     { A source directive can shadow a restored PPU or read an include
       outside the fingerprinted directories. Serializing the compiles
       cannot make either the unit set or the final executable reusable. }

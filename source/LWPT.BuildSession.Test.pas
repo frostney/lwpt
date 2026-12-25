@@ -891,6 +891,23 @@ begin
     UnitDirs, IncludeDirs, Unverified)).ToBe(False);
   Expect<Boolean>(DefaultSourcePaths(TStringArray.Create('-Fi../lib/?/..'),
     UnitDirs, IncludeDirs, Unverified)).ToBe(False);
+  { Without -XR the sysroot is empty. }
+  Expect<Boolean>(DefaultLibraryPaths(TStringArray.Create('-Fl=/fixture/lib'),
+    UnitDirs, Unverified)).ToBe(True);
+  Expect<Integer>(Length(UnitDirs)).ToBe(1);
+  Expect<string>(StringReplace(ExtractRelativePath(ExtractFileDrive(UnitDirs[0]) + '/', UnitDirs[0]),
+    '\', '/', [rfReplaceAll])).ToBe('fixture/lib');
+  {$IFDEF UNIX}
+  ForceDirectories(FScratch + '/system/usr/lib/x86_64-linux-gnu');
+  ForceDirectories(FScratch + '/system/usr/lib/python3');
+  ForceDirectories(FScratch + '/system/usr/local/lib');
+  Expect<Integer>(FpSymlink('usr/lib', PChar(FScratch + '/system/lib'))).ToBe(0);
+  UnitDirs := SystemLibraryPaths(FScratch + '/system');
+  Expect<Integer>(Length(UnitDirs)).ToBe(3);
+  Expect<string>(UnitDirs[0]).ToBe(FScratch + '/system/lib');
+  Expect<string>(UnitDirs[1]).ToBe(FScratch + '/system/lib/x86_64-linux-gnu');
+  Expect<string>(UnitDirs[2]).ToBe(FScratch + '/system/usr/local/lib');
+  {$ENDIF}
   WriteText(FScratch + '/fpc.cfg', '#CFGDIR extra'#10'#INCLUDE selected.cfg'#10);
   WriteText(FScratch + '/extra/selected.cfg', '-dFIRST');
   First := Capture;

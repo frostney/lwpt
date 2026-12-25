@@ -57,13 +57,14 @@ type
     FBefore: TLWPTWatchSnapshot;
     FError: string;
     FDelay: Integer;
+    FVerbose: Boolean;
     FInputLock: TRTLCriticalSection;
     function Changed: Boolean;
   protected
     procedure Execute; override;
   public
     constructor Create(const AScope: TLWPTWatchInputs;
-      const ABefore: TLWPTWatchSnapshot);
+      const ABefore: TLWPTWatchSnapshot; const AVerbose: Boolean);
     destructor Destroy; override;
     procedure Refresh(var AUseCache: Boolean);
   end;
@@ -79,9 +80,10 @@ begin
 end;
 
 constructor TLWPTWatchObserver.Create(const AScope: TLWPTWatchInputs;
-  const ABefore: TLWPTWatchSnapshot);
+  const ABefore: TLWPTWatchSnapshot; const AVerbose: Boolean);
 begin
   inherited Create(True);
+  FVerbose := AVerbose;
   InitCriticalSection(FInputLock);
   FScope := AScope;
   FBefore := ABefore;
@@ -94,12 +96,22 @@ begin
   DoneCriticalSection(FInputLock);
 end;
 
+{ A refresh can add the first reason. The build then only knows that the
+  cache is off, so say here why. }
+procedure SkipCache(const AScope: TLWPTWatchInputs; const AVerbose: Boolean;
+  var AUseCache: Boolean);
+begin
+  if not AUseCache or (AScope.CacheBypass = '') then Exit;
+  AUseCache := False;
+  if AVerbose then WriteLn('watch: skipping cache: ' + AScope.CacheBypass);
+end;
+
 procedure TLWPTWatchObserver.Refresh(var AUseCache: Boolean);
 begin
   EnterCriticalSection(FInputLock);
   try
     FScope.Refresh(FBefore);
-    if FScope.BypassCache then AUseCache := False;
+    SkipCache(FScope, FVerbose, AUseCache);
   finally
     LeaveCriticalSection(FInputLock);
   end;
@@ -161,14 +173,13 @@ var
   Entries: LWPT.Core.TStringArray;
 begin
   AError := '';
-  UseCache := AOptions.UseCache and not AScope.BypassCache;
-  Observer := TLWPTWatchObserver.Create(AScope, ABefore);
+  UseCache := AOptions.UseCache;
+  Observer := TLWPTWatchObserver.Create(AScope, ABefore, AOptions.Verbose);
   try
     Observer.Start;
     SetWatchRefresh(Observer.Refresh);
     try
-      if AOptions.Verbose and AOptions.UseCache and AScope.BypassCache then
-        WriteLn('watch: skipping cache for explicit file references or an incomplete trace');
+      SkipCache(AScope, AOptions.Verbose, UseCache);
       if AOptions.Kind = 'test' then
         Result := RunTestsWithReport(MANIFEST_FILE, AOptions.Jobs, AOptions.Bail,
           AOptions.Verbose, False, AOptions.Selectors, nil, UseCache,
