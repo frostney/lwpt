@@ -256,6 +256,7 @@ begin
         raise ELWPTError.Create('test path is not valid UTF-8: '
           + EscapeTreePath(APrograms[i]));
     Write(SelectionHeader, ',"kind":"test","pretest":', HookNames(AManifest.PreTest),
+      ',"postbuild":', HookNames(AManifest.TestPostBuild),
       ',"posttest":', HookNames(AManifest.PostTest),
       ',"discovered":', ADiscovered, ',"programs":[');
     for i := 0 to APrograms.Count - 1 do
@@ -269,6 +270,7 @@ begin
   begin
     WriteLn(APrograms.Count, ' of ', ADiscovered, ' test programs selected');
     ShowHooks('  pretest', AManifest.PreTest);
+    ShowHooks('  postbuild', AManifest.TestPostBuild);
     for i := 0 to APrograms.Count - 1 do WriteLn('  ', ListingText(APrograms[i]));
     ShowHooks('  posttest', AManifest.PostTest);
   end;

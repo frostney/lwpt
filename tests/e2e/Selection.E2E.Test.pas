@@ -161,7 +161,7 @@ begin
   WriteTextFile(FRoot + '/child/other.Test.pas', 'other project');
   Text := Invoke(['test', '--list', '--json']);
   Expect<string>(Text).ToBe('{"schema":"' + FName + '.selection","version":1,'
-    + '"kind":"test","pretest":["prepare"],"posttest":["report"],'
+    + '"kind":"test","pretest":["prepare"],"postbuild":[],"posttest":["report"],'
     + '"discovered":2,"programs":["src/b.Test.pas","src/nested/a.Test.pas"]}');
   Expect<string>(Invoke(['test', 'src', 'src/b.Test.pas', '--list', '--json']))
     .ToBe(Text);
@@ -179,7 +179,7 @@ procedure TLWPTSelectionTests.TestEmpty;
 begin
   Expect<string>(Invoke(['test', '--list', '--json'])).ToBe(
     '{"schema":"' + FName + '.selection","version":1,"kind":"test",'
-    + '"pretest":["prepare"],"posttest":["report"],"discovered":0,"programs":[]}');
+    + '"pretest":["prepare"],"postbuild":[],"posttest":["report"],"discovered":0,"programs":[]}');
   Refuse(['test', '--list', '--json', 'src/*.Test.pas'], 'matched no');
   CheckNoWrites;
 end;

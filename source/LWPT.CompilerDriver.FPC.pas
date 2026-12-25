@@ -43,6 +43,7 @@ type
       const AVersionConstraint: string = '*');
     destructor Destroy; override;
     function SearchesProjectRoot: Boolean; override;
+    function LinkMapArguments: LWPT.Core.TStringArray; override;
     function ConfiguredTarget: TLWPTTarget; override;
     function DefaultArtifactOS(const ADefault: TLWPTTarget): string; override;
     function CompilerID: string; override;
@@ -113,6 +114,7 @@ const
   FPC_SHARED_STRING_FLAG = '-Sh';
   FPC_RELEASE_OPTIMIZATION_FLAG = '-O4';
   FPC_RELEASE_STRIP_FLAG = '-Xs';
+  FPC_LINK_MAP_FLAG = '-Xm';
   FPC_RELEASE_SMART_LINK_FLAG = '-CX';
   FPC_RELEASE_SMART_LINK_UNITS_FLAG = '-XX';
   FPC_DEV_OPTIMIZATION_FLAG = '-O-';
@@ -632,6 +634,12 @@ begin
   FVersionConstraint := AVersionConstraint;
   FProbeCache := TList.Create;
   InitCriticalSection(FProbeCriticalSection);
+end;
+
+function TLWPTFPCCompilerDriver.LinkMapArguments: LWPT.Core.TStringArray;
+begin
+  Result := nil;
+  AppendStrings(Result, [FPC_LINK_MAP_FLAG]);
 end;
 
 function TLWPTFPCCompilerDriver.SearchesProjectRoot: Boolean;

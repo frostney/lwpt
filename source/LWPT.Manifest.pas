@@ -198,6 +198,11 @@ type
       candidate. Its path changes with every session, so no record of a
       run is kept for it and its gate never skips on a record. }
     SessionPrivateOutput : Boolean;
+    { The command reads the linker map and object files (ADR-0077). }
+    LinkFiles : Boolean;
+    { [test.postbuild] only: globs for the test programs the command
+      runs on. Empty means every one (ADR-0079). }
+    Programs : TStringArray;
   end;
   THookArray = array of THook;
 
@@ -272,6 +277,7 @@ type
       manifest. Zero bail means run the complete queue even after failures;
       positive values stop at that failure count. }
     TestFlags   : TStringArray;
+    TestPostBuild: THookArray; { runs on each linked test program }
     TestTimeoutSeconds: Integer; { 0 sets no limit }
     TestFailOnLeftovers: Boolean;
     TestBail    : Integer;
@@ -1151,7 +1157,7 @@ end;
 procedure ParseHookEntry(ANode: TTOMLNode; const AName, AContext: string;
   out AHook: THook);
 var
-  ArgsNode, InputsNode: TTOMLNode;
+  ArgsNode, InputsNode, LinkFilesNode: TTOMLNode;
   i, n: Integer;
 begin
   AHook := Default(THook);
@@ -1194,6 +1200,9 @@ begin
   end;
 
   AHook.Output := TomlStr(ANode, 'output', '');
+  LinkFilesNode := TomlGet(ANode, 'link-files');
+  AHook.LinkFiles := (LinkFilesNode <> nil)
+    and (LinkFilesNode.ScalarText = 'true');
 
   { Staleness-pair invariant: inputs + output are both present or
     both absent. Mismatched declaration is a hard error to keep the
@@ -1205,8 +1214,9 @@ begin
       + '(always-run). See ADR-0011.', [AContext, AName]);
 end;
 
+{ Only a hook that runs on one linked program can have its link files. }
 procedure ParseHookSection(ANode: TTOMLNode; const ASectionName: string;
-  out AHooks: THookArray);
+  out AHooks: THookArray; const ALinkedProgram: Boolean = False);
 var
   Pair: TTOMLNodeMap.TKeyValuePair;
   H: THook;
@@ -1217,9 +1227,39 @@ begin
   for Pair in ANode.Children do
   begin
     ParseHookEntry(Pair.Value, Pair.Key, '[' + ASectionName + ']', H);
+    if H.LinkFiles and not ALinkedProgram then
+      raise EManifestError.CreateFmt(
+        '[%s] "%s": "link-files" needs one linked program; only the '
+        + 'postbuild hooks of a build entry and of [test] have one',
+        [ASectionName, Pair.Key]);
     n := Length(AHooks);
     SetLength(AHooks, n + 1);
     AHooks[n] := H;
+  end;
+end;
+
+{ Hooks that run on each selected test program, every time. The schema
+  rejects the staleness pair on them. }
+procedure ParseTestPostBuild(ANode: TTOMLNode; out ASteps: THookArray);
+const
+  SECTION_NAME = 'test.postbuild';
+var
+  ProgramsNode: TTOMLNode;
+  i, j: Integer;
+begin
+  ParseHookSection(ANode, SECTION_NAME, ASteps, True);
+  for i := 0 to High(ASteps) do
+  begin
+    ProgramsNode := TomlGet(TomlGet(ANode, ASteps[i].Name), 'programs');
+    if ProgramsNode = nil then Continue;
+    if ProgramsNode.Items.Count = 0 then
+      raise EManifestError.CreateFmt(
+        '[%s] "%s": "programs" must name at least one test program',
+        [SECTION_NAME, ASteps[i].Name]);
+    SetLength(ASteps[i].Programs, ProgramsNode.Items.Count);
+    for j := 0 to High(ASteps[i].Programs) do
+      ASteps[i].Programs[j] :=
+        CanonicalPathGlob(ProgramsNode.Items[j].ScalarText);
   end;
 end;
 
@@ -2231,6 +2271,8 @@ begin
       begin
         ReadValidatedNonEmptyStringArray(TestNode, 'flags',
           Result.TestFlags);
+        ParseTestPostBuild(TomlGet(TestNode, 'postbuild'),
+          Result.TestPostBuild);
         TimeoutValue := TomlInt(TestNode, 'timeout-seconds', 0);
         if (TimeoutValue < 0) or (TimeoutValue > High(Integer)) then
           raise EManifestError.Create(
@@ -2322,7 +2364,7 @@ begin
           ParseHookSection(TomlGet(BuildNode, 'prebuild'),
             'build.prebuild', Entry.PreBuild);
           ParseHookSection(TomlGet(BuildNode, 'postbuild'),
-            'build.postbuild', Entry.PostBuild);
+            'build.postbuild', Entry.PostBuild, True);
         end;
         if Entry.Output = '' then Entry.Output := 'build/' + Result.Name;
         SetLength(Result.BuildEntries, 1);
@@ -2353,7 +2395,7 @@ begin
               ParseHookSection(TomlGet(EntryNode, 'prebuild'),
                 'build.' + Entry.Name + '.prebuild', Entry.PreBuild);
               ParseHookSection(TomlGet(EntryNode, 'postbuild'),
-                'build.' + Entry.Name + '.postbuild', Entry.PostBuild);
+                'build.' + Entry.Name + '.postbuild', Entry.PostBuild, True);
             end;
           end;
           j := Length(Result.BuildEntries);
@@ -2539,6 +2581,7 @@ begin
       ExpandHookArray(Result.PostBuild,   Ctx, 'postbuild');
       ExpandHookArray(Result.PreTest,     Ctx, 'pretest');
       ExpandHookArray(Result.PostTest,    Ctx, 'posttest');
+      ExpandHookArray(Result.TestPostBuild, Ctx, 'test.postbuild');
       { Run tasks (ADR-0013). Same namespace as whole-build hooks:
         no item context. The command / args may use {package.*}
         and {platform.*}; {item.*} is a hard error (no item in scope). }

@@ -49,6 +49,7 @@ type
     mssTest,
     mssLifecycleHooks,
     mssHookEntry,
+    mssTestHookEntry,
     mssRunTask
   );
 
@@ -131,11 +132,14 @@ type
     msfTestFlags,
     msfTestTimeoutSeconds,
     msfTestFailOnLeftovers,
+    msfTestPostBuild,
     msfLifecycleHookEntry,
+    msfHookInputs,
+    msfHookOutput,
     msfHookCommand,
     msfHookArgs,
-    msfHookInputs,
-    msfHookOutput
+    msfHookLinkFiles,
+    msfHookPrograms
   );
 
   TLWPTManifestValueKind = (
@@ -346,7 +350,7 @@ const
     (Path: '[test]'; TopLevelNames: 'test'; Shape: 'table';
       Scope: mscAllManifests;
       InvalidPolicy: mipError; UnknownKeyPolicy: mukIgnore;
-      FirstField: msfTestBail; LastField: msfTestFailOnLeftovers;
+      FirstField: msfTestBail; LastField: msfTestPostBuild;
       Description: 'Test compiler and scheduler policy.'),
     (Path: '[preinstall] / [postinstall] / [prebuild] / [postbuild] / '
       + '[pretest] / [posttest]'; TopLevelNames: 'preinstall|postinstall|'
@@ -358,13 +362,19 @@ const
     (Path: '<hook entry>'; TopLevelNames: '';
       Shape: 'string or inline table';
       Scope: mscRootOnly; InvalidPolicy: mipError;
-      UnknownKeyPolicy: mukError; FirstField: msfHookCommand;
-      LastField: msfHookOutput;
+      UnknownKeyPolicy: mukError; FirstField: msfHookInputs;
+      LastField: msfHookLinkFiles;
       Description: 'A direct command with optional staleness gating.'),
+    (Path: '<[test] postbuild hook entry>'; TopLevelNames: '';
+      Shape: 'string or inline table';
+      Scope: mscRootOnly; InvalidPolicy: mipError;
+      UnknownKeyPolicy: mukError; FirstField: msfHookCommand;
+      LastField: msfHookPrograms;
+      Description: 'A direct command that runs on test programs.'),
     (Path: '[<task-name>]'; TopLevelNames: ''; Shape: 'table';
       Scope: mscRootOnly;
       InvalidPolicy: mipError; UnknownKeyPolicy: mukError;
-      FirstField: msfHookCommand; LastField: msfHookOutput;
+      FirstField: msfHookInputs; LastField: msfHookArgs;
       Description: 'An otherwise-unknown top-level section carrying command.')
   );
 
@@ -680,15 +690,26 @@ const
     (Name: 'timeout-seconds'; ValueKind: mvkInteger; Requirement: mrOptional;
       DefaultValue: '0'; Scope: mscRootOnly; InvalidPolicy: mipError;
       NonEmpty: False;
-      Description: 'Longest run of one test program; zero sets no limit.'),
+      Description: 'Longest run of one test program, and of each postbuild command; '
+        + 'zero sets no limit.'),
     (Name: 'fail-on-leftovers'; ValueKind: mvkBoolean;
       Requirement: mrOptional; DefaultValue: 'false'; Scope: mscRootOnly;
       InvalidPolicy: mipError; NonEmpty: False;
       Description: 'Fail a test program that leaves anything in its '
       + 'temporary directory.'),
+    (Name: 'postbuild'; ValueKind: mvkTable; Requirement: mrOptional;
+      DefaultValue: 'none'; Scope: mscRootOnly; InvalidPolicy: mipError;
+      NonEmpty: False; Description: 'Commands to run on each test program '
+      + 'after linking and before its run.'),
     (Name: '<name>'; ValueKind: mvkStringOrTable; Requirement: mrOptional;
       DefaultValue: ''; Scope: mscRootOnly; InvalidPolicy: mipError;
       NonEmpty: False; Description: 'One lifecycle hook.'),
+    (Name: 'inputs'; ValueKind: mvkStringArray; Requirement: mrConditional;
+      DefaultValue: 'empty'; Scope: mscAllManifests; InvalidPolicy: mipError;
+      NonEmpty: True; Description: 'Non-empty staleness input globs.'),
+    (Name: 'output'; ValueKind: mvkString; Requirement: mrConditional;
+      DefaultValue: 'empty'; Scope: mscAllManifests; InvalidPolicy: mipError;
+      NonEmpty: False; Description: 'Staleness output, paired with inputs.'),
     (Name: 'command'; ValueKind: mvkString; Requirement: mrRequiredDomain;
       DefaultValue: ''; Scope: mscAllManifests;
       InvalidPolicy: mipDomainError;
@@ -696,12 +717,15 @@ const
     (Name: 'args'; ValueKind: mvkStringArray; Requirement: mrOptional;
       DefaultValue: 'empty'; Scope: mscAllManifests; InvalidPolicy: mipError;
       NonEmpty: False; Description: 'Ordered command arguments.'),
-    (Name: 'inputs'; ValueKind: mvkStringArray; Requirement: mrConditional;
-      DefaultValue: 'empty'; Scope: mscAllManifests; InvalidPolicy: mipError;
-      NonEmpty: True; Description: 'Non-empty staleness input globs.'),
-    (Name: 'output'; ValueKind: mvkString; Requirement: mrConditional;
-      DefaultValue: 'empty'; Scope: mscAllManifests; InvalidPolicy: mipError;
-      NonEmpty: False; Description: 'Staleness output, paired with inputs.')
+    (Name: 'link-files'; ValueKind: mvkBoolean; Requirement: mrOptional;
+      DefaultValue: 'false'; Scope: mscAllManifests; InvalidPolicy: mipError;
+      NonEmpty: False;
+      Description: 'Only on postbuild hooks of a build entry or [test]: '
+      + 'keep the linker map and object files for the command (ADR-0077).'),
+    (Name: 'programs'; ValueKind: mvkStringArray; Requirement: mrOptional;
+      DefaultValue: 'every test program'; Scope: mscRootOnly;
+      InvalidPolicy: mipError; NonEmpty: True;
+      Description: 'Globs for the test programs to run the command on.')
   );
 
   RESERVED_TASK_NAMES: array[0..29] of string = (
@@ -989,7 +1013,8 @@ begin
 end;
 
 procedure ValidateHookMap(ANode: TTOMLNode; const APath: string;
-  AIsRoot: Boolean);
+  AIsRoot: Boolean;
+  const AEntry: TLWPTManifestSchemaSection = mssHookEntry);
 var
   Pair: TTOMLNodeMap.TKeyValuePair;
 begin
@@ -1003,7 +1028,7 @@ begin
       raise EManifestError.CreateFmt('%s.%s must be string or table',
         [APath, Pair.Key]);
     if TomlIsTable(Pair.Value) then
-      ValidateTableFields(Pair.Value, mssHookEntry,
+      ValidateTableFields(Pair.Value, AEntry,
         APath + '.' + Pair.Key, AIsRoot);
   end;
 end;
@@ -1058,6 +1083,9 @@ begin
   ValidatePathPolicies(Node, mssDuplicationPath, 'duplication', AIsRoot);
   Node := ValidateSectionNode(ARoot, 'test', mssTest, AIsRoot);
   ValidateTableFields(Node, mssTest, 'test', AIsRoot);
+  if TomlIsTable(Node) then
+    ValidateHookMap(TomlGet(Node, 'postbuild'), 'test.postbuild', AIsRoot,
+      mssTestHookEntry);
 
   Node := ValidateSectionNode(ARoot, 'compiler', mssCompiler, AIsRoot);
   ValidateTableFields(Node, mssCompiler, 'compiler', AIsRoot);
