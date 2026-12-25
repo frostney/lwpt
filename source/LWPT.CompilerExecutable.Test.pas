@@ -32,13 +32,14 @@ type
   end;
 
 { The compiler that the default fpc command starts. That command can be a
-  script on the machine that runs the tests. }
+  script on the machine that runs the tests, or the compiler itself, which
+  does not know -PB. }
 function InstalledCompiler(out ADirectory: string): string;
 var
   Output: string;
 begin
   if RunChildCommand('', FPCExecutable, ['-PB'], Output) <> 0 then
-    raise Exception.Create('fpc -PB failed');
+    Output := FPCExecutable;
   ADirectory := ExtractFilePath(Trim(Output));
   Result := ResolveCompilerExecutable(Trim(Output));
   if Result = '' then raise Exception.Create('no compiler at ' + Output);
