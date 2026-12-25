@@ -326,6 +326,9 @@ procedure RepairBuildSessions(const AProjectRoot: string;
 procedure RepairBuildSessions(const AProjectRoot, ATemporaryRoot: string;
   out ARemoved, ARetained: Integer;
   out ATemporaryRootCleaned: Boolean); overload;
+{ Collect every reason, so that fixing one does not only reveal the next.
+  The text has to fit one line of a log. }
+procedure AddBypass(var ABypass: string; const AReason: string);
 
 implementation
 
@@ -751,8 +754,6 @@ begin
   inherited Destroy;
 end;
 
-{ Collect every reason, so that fixing one does not only reveal the next.
-  The text has to fit one line of a log. }
 procedure AddBypass(var ABypass: string; const AReason: string);
 const
   MaximumLength = 2048;
@@ -1885,7 +1886,7 @@ begin
       Sep := Pos(#0, Item);
       if (Sep = 0) or (Length(Item) - Sep <> UnitSourceDigestLength) then
       begin
-        AUnits.Bypass := 'unverified compiler input ' + Copy(Item, 1, Sep - 1);
+        AUnits.Bypass := 'unverified compiler input ' + ProjectRelativePath(ARoot, Copy(Item, 1, Pos(#0, Item + #0) - 1));
         Exit;
       end;
       Name := Copy(Item, 1, Sep - 1);
@@ -1931,7 +1932,7 @@ var
     if not LongPathFileExists(AFile) then Exit;
     Digest := InputFileContent(AFile, False, ADigests);
     if Length(Digest) <> UnitSourceDigestLength then
-      AddBypass(ABypass, 'unverified linker input ' + ProjectRelativePath(ARoot, AFile));
+      AddBypass(ABypass, UnverifiedLinkReason + ' ' + ProjectRelativePath(ARoot, AFile));
     AddField(AFields, 'linked-candidate', ProjectRelativePath(ARoot, AFile));
     AddField(AFields, 'linked-content', Digest);
     Found := True;
@@ -2124,7 +2125,7 @@ begin
     for Problem in Graph.Problems do AddBypass(ABypass, Problem);
     { Never depend on a reason to refuse a result. }
     if Graph.TraceFailed then AddBypass(ABypass, 'incomplete compiler input trace');
-    if Graph.UnverifiedLink then AddBypass(ABypass, 'unverified linker input');
+    if Graph.UnverifiedLink then AddBypass(ABypass, UnverifiedLinkReason);
     { A source directive can shadow a restored PPU or read an include
       outside the fingerprinted directories. Serializing the compiles
       cannot make either the unit set or the final executable reusable. }

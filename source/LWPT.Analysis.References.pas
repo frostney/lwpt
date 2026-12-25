@@ -39,6 +39,9 @@ type
     ChangesSearchPath, UnverifiedLink, Incomplete: Boolean;
   end;
 
+const
+  UnverifiedLinkReason = 'unverified linker input';
+
 { AComments is the mode in effect before the source's first token. }
 function SourceReferences(const AText, ASource: string;
   const ADefines: LWPT.Core.TStringArray; const AInUses: Boolean;
@@ -295,7 +298,7 @@ begin
     or (Name[1] = '~') or not IsWellFormedTreePath(Name) then
   begin
     FResult.UnverifiedLink := True;
-    Problem('unverified linker input ' + AOperand);
+    Problem(UnverifiedLinkReason + ' ' + AOperand);
     Exit;
   end;
   if ExtractFileExt(Name) = '' then
@@ -307,7 +310,7 @@ begin
     if not SameText(ExtractFileExt(Name), '.res') then
     begin
       FResult.UnverifiedLink := True;
-      Problem('unverified linker input ' + AOperand);
+      Problem(UnverifiedLinkReason + ' ' + AOperand);
     end;
     Remember(FResult.LinkedResources);
   end
@@ -390,7 +393,7 @@ begin
       if (Word = 'linklib') or (Pos('/', Argument) <> 0) or (Pos('\', Argument) <> 0) then
       begin
         FResult.UnverifiedLink := True;
-        Problem('unverified linker input ' + Argument);
+        Problem(UnverifiedLinkReason + ' ' + Argument);
       end;
       Unknown('source search, link or resource directive', False);
     end;

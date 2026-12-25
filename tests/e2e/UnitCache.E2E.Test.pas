@@ -29,7 +29,8 @@ type
   private
     FRoot, FTool, FCache: string;
     procedure Provider(const AValue: Integer; const AType: string = 'Integer');
-    function Invoke(const AArgs: array of string; const AFault: string = ''): string;
+    function Invoke(const AArgs: array of string; const AFault: string = '';
+      const AExitCode: Integer = 0): string;
     procedure Compilations(const AText, AFile: string; const ACount: Integer);
     procedure CheckCold(const AText: string);
     procedure CheckInputs(const AEnvironment: TStringArray; const AExpected: Integer;
@@ -88,7 +89,8 @@ begin
   SetFileModificationTime(Path, 1650000000, 0);
 end;
 
-function TLWPTPrivateUnits.Invoke(const AArgs: array of string; const AFault: string): string;
+function TLWPTPrivateUnits.Invoke(const AArgs: array of string; const AFault: string;
+  const AExitCode: Integer): string;
 var
   Run: TLwptResult;
   Env: TStringArray;
@@ -98,7 +100,8 @@ begin
   if AFault = '' then Run := RunLwpt(AArgs, FRoot, Env)
   else Run := RunLwptTesting(AArgs, FRoot, Env);
   Result := Run.Stdout + Run.Stderr;
-  if (Run.ExitCode <> 0) <> (AFault = 'always') then Fail(Result);
+  if AFault = 'always' then Expect<Boolean>(Run.ExitCode <> 0).ToBe(True)
+  else if Run.ExitCode <> AExitCode then Fail(Result);
 end;
 
 procedure TLWPTPrivateUnits.BeforeEach;
@@ -721,6 +724,14 @@ begin
   Check('unit cache bypass: src/Extra.inc:1: explicit path');
   WriteTextFile(FRoot + '/src/Extra.inc', #10);
   Log := Invoke(['build', '--verbose']);
+  Check('unit cache: nothing restored: no-result');
+  { A failing test prints its log. Only a verbose one explains the units. }
+  WriteTextFile(FRoot + '/src/Broken.Test.pas', 'program Broken; uses Bridge; begin WriteLn(''broken''); Halt(3) end.'#10);
+  Log := Invoke(['test', 'src/Broken.Test.pas'], '', 1);
+  Expect<Integer>(Pos('unit cache', Log)).ToBe(0);
+  Expect<Boolean>(Pos('broken', Log) > 0).ToBe(True);
+  RecursiveDelete(FCache);
+  Log := Invoke(['test', '--verbose', 'src/Broken.Test.pas'], '', 1);
   Check('unit cache: nothing restored: no-result');
   { The compile succeeds, but writes a file LWPT does not know. }
   WriteTextFile(FRoot + '/src/Extra.inc', 'resourcestring Text = ''text'';'#10);
