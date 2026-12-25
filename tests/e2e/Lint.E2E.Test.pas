@@ -623,6 +623,7 @@ begin
   WriteTextFile(FFile, 'program Demo;'#10'{$mode delphi}'#10
     + 'type TMap<K, V> = class public type TKey = K; end;'#10
     + '  IWorker = interface procedure Run; end; TNode = object x: Integer; end;'#10
+    + 'const Note = `one { '''''#10'``two(*`;'#10
     + 'var Item, Other: TMap<string, Integer>.TKey; Operator: string;'#10
     + 'function ReadValue: Integer; cdecl; external ''c'' name ''read_value'';'#10
     + 'procedure Empty; assembler; nostackframe; asm end;'#10

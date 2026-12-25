@@ -779,23 +779,28 @@ var
     AddToken(ptDirective, False);
   end;
 
+  { FPC 3.3.1 has strings between backticks that span lines. Older versions
+    have no other use for the character. }
   procedure ScanString;
+  var
+    Quote: AnsiChar;
   begin
+    Quote := ASource[Index];
     Advance;
     while Index <= Length(ASource) do
     begin
       { FPC ends a quoted string at the end of its line ("String exceeds
         line"); in strict mode, reading on would take code for string
         text. }
-      if AStrictStrings and (ASource[Index] in [#10, #13]) then
+      if AStrictStrings and (Quote = '''') and (ASource[Index] in [#10, #13]) then
         Break;
-      if ASource[Index] <> '''' then
+      if ASource[Index] <> Quote then
       begin
         Advance;
         Continue;
       end;
       Advance;
-      if (Index <= Length(ASource)) and (ASource[Index] = '''') then
+      if (Index <= Length(ASource)) and (ASource[Index] = Quote) then
       begin
         Advance;
         Continue;
@@ -936,7 +941,7 @@ begin
       Continue;
     end;
     if ASelection = tsCommentMode then AScan.IncludeHasCode := True;
-    if ASource[Index] = '''' then
+    if ASource[Index] in ['''', '`'] then
     begin
       ScanString;
       if AScan.Mode.Header < phClosed then HeaderToken;

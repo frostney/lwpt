@@ -30,6 +30,7 @@ type
       const AConditional: Boolean; out APath, AContents: string): TLWPTPascalIncludeResult;
     procedure TestOptions;
     procedure TestLexicalErrorsCarrySourceLocations;
+    procedure TestBacktickStrings;
     procedure TestDefaultReadingToleratesLineBrokenStrings;
   end;
 
@@ -354,6 +355,26 @@ begin
   Expect<Boolean>(PascalCommentOption('-Madvancedrecords', Mode)).ToBe(False);
 end;
 
+procedure TPascalTokenizerTests.TestBacktickStrings;
+var
+  Tokens: TLWPTPascalTokenArray;
+  Problem: string;
+begin
+  Tokens := TokenizePascal('X := `one '' {'#10'``two`` (*'#10'{$I no.inc}`; ''`''', 'text.pas', True);
+  Expect<Integer>(Length(Tokens)).ToBe(5);
+  Expect<Integer>(Ord(Tokens[2].Kind)).ToBe(Ord(ptString));
+  Expect<string>(Tokens[3].Text).ToBe(';');
+  Expect<Integer>(Tokens[3].Line).ToBe(3);
+  Expect<string>(Tokens[4].Text).ToBe('''`''');
+  Problem := '';
+  try
+    TokenizePascal('X :='#10'  `one'#10'two', 'text.pas');
+  except
+    on E: ELWPTPascalAnalysisError do Problem := E.Message;
+  end;
+  Expect<string>(Problem).ToBe('text.pas(2,3): unterminated string literal');
+end;
+
 procedure TPascalTokenizerTests.TestLexicalErrorsCarrySourceLocations;
 var
   MessageText: string;
@@ -417,6 +438,7 @@ begin
   Test('reads the comment mode of compiler options', TestOptions);
   Test('reports lexical errors with source locations',
     TestLexicalErrorsCarrySourceLocations);
+  Test('a string between backticks can span lines', TestBacktickStrings);
   Test('default reading tolerates line-broken strings in inactive code',
     TestDefaultReadingToleratesLineBrokenStrings);
 end;

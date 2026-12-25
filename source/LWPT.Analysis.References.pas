@@ -580,7 +580,8 @@ begin
         else if FTokens[FIndex].Kind in [ptIdentifier, ptKeyword] then ReadUnit
         else Unknown('fragmented uses clause');
       end
-      else if (FTokens[FIndex].Kind = ptString)
+      { Only a string between backticks can span lines. }
+      else if (FTokens[FIndex].Kind = ptString) and (FTokens[FIndex].Text[1] = '''')
         and ((Pos(#10, FTokens[FIndex].Text) > 0)
           or (Pos(#13, FTokens[FIndex].Text) > 0)) then
         Unknown('line break inside a quoted string');

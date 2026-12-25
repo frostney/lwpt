@@ -337,6 +337,15 @@ begin
       ParserBytes[Start + 1] := '''';
       ParserBytes[Start + 2] := ' ';
     end;
+    { FCL does not know strings between backticks. An empty string has the
+      same place in the syntax. Line ends stay for the positions. }
+    if (Tokens[I].Kind = ptString) and (Bytes[Start] = '`') then
+    begin
+      for K := Start to Start + Tokens[I].Length - 1 do
+        if not (Bytes[K] in [#10, #13]) then ParserBytes[K] := ' ';
+      ParserBytes[Start] := '''';
+      ParserBytes[Start + 1] := '''';
+    end;
     { nostackframe only affects assembly generation, which is outside
       this syntax tree. Keep the modifier in the raw token stream. }
     if (I > 1) and (I + 2 <= High(Tokens)) and (Tokens[I].Text = 'nostackframe')
