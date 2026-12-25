@@ -178,8 +178,26 @@ begin
   Expect<string>(Refs.LinkedLibraries[1]).ToBe('libs/libz.a');
   Expect<string>(Refs.LinkedLibraries[2]).ToBe('a b');
   Expect<string>(Refs.LinkedLibraries[3]).ToBe('q.so');
+  Refs := References('{$ifdef A}{$LINKLIB used}{$else}{$LINKLIB skipped}{$endif}',
+    'p.pas', TStringArray.Create('A'), False);
+  Expect<Integer>(Length(Refs.LinkedLibraries)).ToBe(1);
+  Expect<string>(Refs.LinkedLibraries[0]).ToBe('used');
   Refs := References('{$ifdef A}{$LINKLIB $dir/z}{$endif}', 'p.pas', nil, False);
   Expect<Boolean>(Refs.UnverifiedLink).ToBe(True);
+  Refs := References('{$NAMESPACES Vendor, Other.Part}', 'p.pas', nil, False);
+  Expect<Integer>(Length(Refs.UnitScopes)).ToBe(2);
+  Expect<string>(Refs.UnitScopes[0]).ToBe('Vendor');
+  Expect<string>(Refs.UnitScopes[1]).ToBe('Other');
+  Expect<Boolean>(Refs.Uncertain <> '').ToBe(True);
+  { FPC does not evaluate the condition of a nested branch it skips. }
+  Refs := References('{$ifndef A}{$if fileexists(''x'')}{$endif}{$endif}', 'p.pas',
+    TStringArray.Create('A'), False);
+  Expect<Integer>(Length(Refs.Problems)).ToBe(0);
+  Refs := References('{$if fileexists(''x'')}{$endif}', 'p.pas', nil, False);
+  Expect<Integer>(Length(Refs.Problems)).ToBe(1);
+  Refs := References(#10'{$ifdef B}{$elseif FILEEXISTS(''x'')}{$endif}', 'p.pas', nil, False);
+  Expect<Integer>(Length(Refs.Problems)).ToBe(1);
+  Expect<Integer>(Refs.Problems[0].Line).ToBe(2);
   Refs := References('{$L+}{$L-}{$R+}{$R-}', 'p.pas', nil, False);
   Expect<string>(Refs.Uncertain).ToBe('');
   Expect<Integer>(Length(Refs.LinkedObjects) + Length(Refs.LinkedResources)).ToBe(0);
