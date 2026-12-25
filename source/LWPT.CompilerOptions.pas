@@ -967,8 +967,9 @@ end;
 function SystemLibraryPaths(const APrefix: string): TStringArray;
 {$IFDEF UNIX}
 const
-  Roots: array[0..6] of string = ('/lib', '/lib64', '/usr/lib', '/usr/lib64',
-    '/usr/local/lib', '/usr/local/lib64', '/usr/X11R6/lib');
+  Roots: array[0..9] of string = ('/lib', '/lib64', '/lib32', '/usr/lib', '/usr/lib64',
+    '/usr/lib32', '/usr/local/lib', '/usr/local/lib64', '/usr/local/lib32', '/usr/X11R6/lib');
+  Targets = '/*-linux-*';
 var
   Root, Path: string;
   Entry: TSearchRec;
@@ -992,7 +993,7 @@ begin
     begin
       Path := APrefix + Root;
       Add(Path);
-      if SysUtils.FindFirst(Path + '/*-linux-*', faDirectory, Entry) = 0 then
+      if SysUtils.FindFirst(Path + Targets, faDirectory, Entry) = 0 then
       try
         repeat
           Add(Path + '/' + Entry.Name);
@@ -1000,6 +1001,17 @@ begin
       finally
         SysUtils.FindClose(Entry);
       end;
+    end;
+    { GNU ld also searches its own directories, such as
+      /usr/x86_64-linux-gnu/lib. }
+    if SysUtils.FindFirst(APrefix + '/usr' + Targets, faDirectory, Entry) = 0 then
+    try
+      repeat
+        Add(APrefix + '/usr/' + Entry.Name + '/lib');
+        Add(APrefix + '/usr/' + Entry.Name + '/lib64');
+      until SysUtils.FindNext(Entry) <> 0;
+    finally
+      SysUtils.FindClose(Entry);
     end;
   finally
     Seen.Free;
