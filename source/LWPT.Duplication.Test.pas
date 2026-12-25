@@ -36,6 +36,7 @@ type
     procedure TestDeclarationAndExecutableRegionsDoNotMix;
     procedure TestNestedRoutineBoundariesAreNotCrossed;
     procedure TestRepetitiveSourceCompletesWithinPracticalBound;
+    procedure TestGeneratedTableCompletes;
     procedure TestGroupsMaximalNonOverlappingOccurrences;
     procedure TestConfiguredMinimumIncludesExactBoundary;
     procedure TestPerPathMinimumAndRatio;
@@ -266,6 +267,35 @@ begin
   Report := RunProject('repetitive');
   Expect<Integer>(Length(Report.Groups)).ToBe(1);
   Expect<Integer>(Report.Groups[0].TokenCount).ToBe(1200);
+  Expect<Integer>(Length(Report.Groups[0].Occurrences)).ToBe(2);
+end;
+
+procedure TDuplicationTests.TestGeneratedTableCompletes;
+const
+  VALUE_COUNT = 100000;
+var
+  Report: TLWPTDuplicationReport;
+  Source: TStringList;
+  ValueIndex: Integer;
+begin
+  { 100000 distinct values in 600 KB. This must not take longer the more
+    of the table repeats, and every value is a token of its own. }
+  Source := TStringList.Create;
+  try
+    Source.Add('unit Table; interface');
+    Source.Add(Format('const Values: array[0..%d] of LongWord = (',
+      [VALUE_COUNT - 1]));
+    for ValueIndex := 1 to VALUE_COUNT - 1 do
+      Source.Add(IntToStr(ValueIndex) + ',');
+    Source.Add(IntToStr(VALUE_COUNT) + ');');
+    Source.Add('implementation end.');
+    CreateProject('table', '', [Source.Text]);
+  finally
+    Source.Free;
+  end;
+  Report := RunProject('table');
+  Expect<Integer>(Length(Report.Groups)).ToBe(1);
+  Expect<Integer>(Report.Groups[0].TokenCount).ToBe(VALUE_COUNT - 1);
   Expect<Integer>(Length(Report.Groups[0].Occurrences)).ToBe(2);
 end;
 
@@ -719,6 +749,7 @@ begin
     TestNestedRoutineBoundariesAreNotCrossed);
   Test('bounds repetitive-source candidate generation',
     TestRepetitiveSourceCompletesWithinPracticalBound);
+  Test('a large generated table finishes', TestGeneratedTableCompletes);
   Test('groups maximal non-overlapping occurrences deterministically',
     TestGroupsMaximalNonOverlappingOccurrences);
   Test('applies each occurrence minimum and counts only included files',
