@@ -26,14 +26,17 @@ and for the input record of a test run. The rule was safe, but an edit to
 
 1. Collect every file name that FPC can look for: each include and unit that a
    source reached by the dependency graph names, with each extension that FPC
-   tries, and the units that FPC imports by itself.
+   tries, and the units that FPC imports by itself. A Pascal file with the name
+   of a precompiled unit in the unit directories counts too, because another
+   precompiled unit can import it.
 2. A root file counts when it has one of these names, when the text of an
    option or option file contains its name, when it is an input of the
    compiler command, or when it is a linker file. Names compare without case.
 3. A name counts also when another directory supplies the file now. A new root
    file that would win the search is therefore a change.
 4. Every root file counts when the graph is uncertain, as ADR-0077 defines it,
-   and when a `-k` option can make the linker open further files.
+   and when an option names a file only in part (`-Fm`, `-t`) or can make the
+   linker open further files (`-k`).
 5. `lwpt test` applies the rule to each program with that program's own graph.
    The manifest, the cfg file and the lockfile always count.
 6. Take only the source that the graph selected into the shared identity of

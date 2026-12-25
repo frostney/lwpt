@@ -64,7 +64,7 @@ type
   TLWPTUnitRun = class
   private
     FInputs: TLWPTUnitInputs;
-    FDirectory, FProgram, FContext, FDiagnostic, FExecutable: string;
+    FDirectory, FProgram, FContext, FDiagnostic, FDetails, FExecutable: string;
     FRunConfiguration, FConfiguration: string;
     { FRead lists what each restored unit read beside its own source.
       FIncluded holds the state of every include that this program can
@@ -82,6 +82,7 @@ type
     function TraceLine(const ALine: string): Boolean;
     function Load(const ACache: TLWPTBuildCache): Integer;
     procedure Report(const AMessage: string);
+    procedure Explain(const AMessage: string);
     procedure Clear;
     procedure ClearAttempt;
     function RequiredSources: TStringArray;
@@ -101,19 +102,22 @@ type
     procedure TraceOverflow;
     function Retry(const AResult: TLWPTBuildResult): Boolean;
     function Candidate: TLWPTUnitCandidate;
-    procedure PublishUnits(const ACache: TLWPTBuildCache; var AOutput: string);
+    { ADetails receives the reason why a set was not stored. }
+    procedure PublishUnits(const ACache: TLWPTBuildCache; var AOutput, ADetails: string);
     property GroupWaitMilliseconds: QWord read FGroupWaitMilliseconds;
     property Trace: Boolean read FTrace;
     property Diagnostic: string read FDiagnostic;
+    { Only for verbose output: why units were not restored or stored. }
+    property Details: string read FDetails;
   end;
 
 { Plan the next compiles in one compatible group. A private compiler
   reads the verified set but never replaces it. }
 function PlanUnitCompiles(const AAvailable: TStrings;
   const ARequired: array of TStringArray): TLWPTUnitTurns;
-{ AOutput receives the reason why a set was not stored. }
+{ ADetails receives the reason why there is no set to store. }
 function StoreUnitCandidate(const ACache: TLWPTBuildCache;
-  const ACandidate: TLWPTUnitCandidate; var AOutput: string): Boolean;
+  const ACandidate: TLWPTUnitCandidate; var AOutput, ADetails: string): Boolean;
 
 implementation
 
@@ -133,6 +137,11 @@ const
   IndexFile = 'unit-index';
   MaxIndexBytes = 2 * 1024 * 1024;
   MaxUnits = 500;
+  { The kinds of line in the unit list that describe what a unit read and
+    the files beside it. }
+  IncludeKind = 'i';
+  ResourceKind = 'r';
+  SideFileKind = 's';
 
 type
   TLWPTUnitWaiter = class
@@ -444,6 +453,11 @@ begin
   FDiagnostic := FDiagnostic + AMessage + LineEnding;
 end;
 
+procedure TLWPTUnitRun.Explain(const AMessage: string);
+begin
+  FDetails := FDetails + AMessage + LineEnding;
+end;
+
 procedure TLWPTUnitRun.Clear;
 begin
   if LongPathDirectoryExists(FDirectory) then WipeDir(FDirectory);
@@ -461,15 +475,15 @@ begin
   Clear;
 end;
 
-{ These lines hold UNIT, KIND with STATE, and PATH. KIND is i for an
-  include and r for a resource. FPC gives every copy of a resource its
+{ These lines hold UNIT, KIND with STATE, and PATH. KIND is that of an
+  include or a resource. FPC gives every copy of a resource its
   bare name. }
 procedure SplitRead(const ALine: string; out AResource: Boolean; out AState, APath: string);
 var
   I: Integer;
 begin
   I := Pos(#1, ALine);
-  AResource := Copy(ALine, I + 1, 1) = 'r';
+  AResource := Copy(ALine, I + 1, 1) = ResourceKind;
   APath := Copy(ALine, I + 2, MaxInt);
   I := Pos(#1, APath);
   AState := Copy(APath, 1, I - 1);
@@ -489,8 +503,8 @@ procedure AddReads(const ALinks: TLWPTUnitLinks; const AUnit: string; const ALin
 var
   Input: TLWPTLinkedInput;
 begin
-  for Input in ALinks.Includes do Add('i', Input);
-  for Input in ALinks.Resources do Add('r', Input);
+  for Input in ALinks.Includes do Add(IncludeKind, Input);
+  for Input in ALinks.Resources do Add(ResourceKind, Input);
 end;
 
 function CopiesResource(const AName: string; const ALines: TStrings): Boolean;
@@ -563,7 +577,7 @@ begin
         SplitRead(Line, Resource, State, Path);
         State := '';
         if FileExists(Path) then State := Current(Path);
-        Now.Add(#1 + IfThen(Resource, 'r', 'i') + State + #1 + Path);
+        Now.Add(#1 + IfThen(Resource, ResourceKind, IncludeKind) + State + #1 + Path);
       end;
     Result := Now.Text = AStored.Text;
   finally
@@ -621,7 +635,7 @@ begin
         if Separator < 3 then Exit;
         Name := Copy(Item, 2, Separator - 2);
         State := Copy(Item, Separator + 1, MaxInt);
-        Reason := 'changed compiler input ' + Name;
+        Reason := 'changed compiler input ' + ProjectRelativePath(GetCurrentDir, Name);
         if State = '-' then
         begin
           if FileExists(Name) then Exit;
@@ -633,13 +647,13 @@ begin
       end;
       { What a unit read precedes it. The files beside the units come
         last. }
-      if Item[1] in ['i', 'r'] then
+      if Item[1] in [IncludeKind, ResourceKind] then
       begin
         if Pos(#1, Item) = 0 then Exit;
         Reads.Add(#1 + Item);
         Continue;
       end;
-      if Item[1] = 's' then
+      if Item[1] = SideFileKind then
       begin
         Name := Copy(Item, 2, MaxInt);
         if (Name = '') or (ExtractFileName(Name) <> Name) or (Pos('\', Name) <> 0)
@@ -690,8 +704,9 @@ begin
     end;
     if Result = 0 then Reason := 'no unchanged unit';
   finally
-    if Result = 0 then
-      Report('unit cache: nothing restored: ' + IfThen(Reason = '', 'invalid unit set', Reason));
+    { The caller reports an exception. }
+    if (Result = 0) and (ExceptObject = nil) then
+      Explain('unit cache: nothing restored: ' + IfThen(Reason = '', 'invalid unit set', Reason));
     Index.Free;
     Files.Free;
     Reads.Free;
@@ -774,7 +789,7 @@ begin
   if (ACache = nil) or (AUnitDirectory = '') then Exit;
   if AInputs.Context = '' then
   begin
-    if AInputs.Bypass <> '' then Report('unit cache bypass: ' + AInputs.Bypass);
+    if AInputs.Bypass <> '' then Explain('unit cache bypass: ' + AInputs.Bypass);
     Exit;
   end;
   ClearFailed := False;
@@ -884,7 +899,7 @@ begin
       Report('unit cache: restored ' + IntToStr(FRestored)
         + IfThen(FRestored = 1, ' private unit', ' private units'));
     if not FTrace then
-      Report('unit cache: not stored: another test program stores these units');
+      Explain('unit cache: not stored: another test program stores these units');
   except
     on E: Exception do
     begin
@@ -1134,7 +1149,7 @@ begin
         if IsStringTable(Name, Kept) or CopiesResource(Name, Reads) then
         begin
           IncludeFile(Name);
-          Index.Add('s' + Name);
+          Index.Add(SideFileKind + Name);
         end
         else if not BelongsToProgram(Name) and not IsStringTable(Name, Units)
           and not CopiesResource(Name, Copies) then
@@ -1165,7 +1180,7 @@ end;
 { A plan can give a worker a private compile, never permission to
   replace the producer's set. Tell the group about new units only
   after the shared store has accepted them. }
-procedure TLWPTUnitRun.PublishUnits(const ACache: TLWPTBuildCache; var AOutput: string);
+procedure TLWPTUnitRun.PublishUnits(const ACache: TLWPTBuildCache; var AOutput, ADetails: string);
 var
   Units: TLWPTUnitCandidate;
 begin
@@ -1176,19 +1191,18 @@ begin
     Ready;
     Exit;
   end;
-  if StoreUnitCandidate(ACache, Units, AOutput) then Ready
+  if StoreUnitCandidate(ACache, Units, AOutput, ADetails) then Ready
   else if Units.Fingerprint <> '' then ReleaseGroup(True);
 end;
 
-{ AOutput receives the reason why a set was not stored. }
 function StoreUnitCandidate(const ACache: TLWPTBuildCache;
-  const ACandidate: TLWPTUnitCandidate; var AOutput: string): Boolean;
+  const ACandidate: TLWPTUnitCandidate; var AOutput, ADetails: string): Boolean;
 var
   Reason: string;
 begin
   Result := False;
   if ACandidate.Skipped <> '' then
-    AOutput := AOutput + 'unit cache: not stored: ' + ACandidate.Skipped + LineEnding;
+    ADetails := ADetails + 'unit cache: not stored: ' + ACandidate.Skipped + LineEnding;
   if (ACache = nil) or (ACandidate.Fingerprint = '') then Exit;
   Reason := 'the shared cache did not admit the unit set';
   try

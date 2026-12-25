@@ -107,7 +107,7 @@ Building, testing, and releasing LWPT itself. Landing page: [`contributor/`](./c
 | [0062](./adr/0062-origin-restore.md) | Check client metadata limits before origin activation and verify archive bytes on restore. |
 | [0063](./adr/0063-watch-cycles.md) | Coalesce saves, cancel obsolete work and rerun builds and tests. |
 | [0064](./adr/0064-dependency-patches.md) | Carry a project edit across dependency installs. |
-| [0065](./adr/0065-private-fpc-unit-reuse.md) | Reuse verified FPC units in private build and test directories. |
+| [0065](./adr/0065-private-fpc-unit-reuse.md) | Reuse verified FPC units in private build and test directories. The rules for includes and linked files are superseded by [0077](./adr/0077-per-unit-input-records.md). [0079](./adr/0079-shared-units-for-a-pinned-compiler.md) amends sharing under a configured compiler command. |
 | [0066](./adr/0066-uses-origins.md) | Group uses clauses by compiler and manifest origin on request. |
 | [0067](./adr/0067-interpreted-lint-rules.md) | Interpret diagnostic rules over selected Pascal syntax. |
 | [0068](./adr/0068-compiler-search-order.md) | Preserve manifest priority in generated compiler paths. [0070](./adr/0070-one-x-baseline.md) removes the exception for old forwarding lists. |
@@ -118,7 +118,7 @@ Building, testing, and releasing LWPT itself. Landing page: [`contributor/`](./c
 | [0073](./adr/0073-tls-peer-identity.md) | Verify a TLS peer by its DNS name or IP address and omit the server name for IP connections. |
 | [0074](./adr/0074-registry-directory-handles.md) | Check registry directory ownership and publish files through verified directory handles. Extends [0043](./adr/0043-self-hosted-registry-origin.md) and [0049](./adr/0049-registry-remote-publication.md), and supersedes the write policy in [0045](./adr/0045-verified-registry-mirror.md). |
 | [0075](./adr/0075-agents-block-points-at-help.md) | The `lwpt agents` block is a constant that points at the installed binary's help, and `lwpt agents --schema` prints the manifest schema. Supersedes the block contents in [0027](./adr/0027-agents-subcommand.md). |
-| [0077](./adr/0077-per-unit-input-records.md) | A stored FPC unit records the includes and resources it reads, so a change to one recompiles only its readers. Extends [0065](./adr/0065-private-fpc-unit-reuse.md). |
+| [0077](./adr/0077-per-unit-input-records.md) | A stored FPC unit records the includes and resources it reads, so a change to one recompiles only its readers. Supersedes two rules in [0065](./adr/0065-private-fpc-unit-reuse.md). |
 | [0078](./adr/0078-root-files-count-by-name.md) | A file in the project root is a compiler input only when the compile can read it by name. |
 | [0079](./adr/0079-shared-units-for-a-pinned-compiler.md) | Test programs share compiled units when the configured command is FPC itself, or when its profile states `program-independent`. Amends [0065](./adr/0065-private-fpc-unit-reuse.md). |
 

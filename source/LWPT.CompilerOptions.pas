@@ -87,6 +87,9 @@ function DefaultSourcePaths(const AOptions: TStringArray;
   out AUnits, AIncludes: TStringArray; out AUnverified: string): Boolean;
 function DefaultLibraryPaths(const AOptions: TStringArray;
   out ALibraries: TStringArray; out AUnverified: string): Boolean;
+{ The directories that the compiler and the system linker search without
+  an option. APrefix is for tests. }
+function SystemLibraryPaths(const APrefix: string = ''): TStringArray;
 function CollectCompilerImports(const AFiles: TLWPTOptionFiles; var AMacros: TLWPTUnitMacros;
   out AScopes, AAutoUnits: TStringArray; out AUnverified: string): Boolean;
 function CompilerSearch(const ARequest: TLWPTBuildRequest;
@@ -950,10 +953,63 @@ begin
         if Pos('/../', Rest + '/') > 0 then AUnverified := Entries[J];
         Break;
       end;
+    { A leading "=" in -Fl means the sysroot. Without -XR it is empty. }
+    if StartsStr('=', Entries[J]) then Delete(Entries[J], 1, 1);
     Entries[J] := ResolveStoragePath(GetCurrentDir, Entries[J]);
   end;
   AppendResponseDirectories(Result, Entries);
 end;
+
+{ This is the union of FPC's lists for each target (t_linux.pas and
+  t_bsd.pas) and the usual defaults of GNU ld, ld64 and lld. Debian
+  keeps the libraries of each target in a directory such as
+  x86_64-linux-gnu. }
+function SystemLibraryPaths(const APrefix: string): TStringArray;
+{$IFDEF UNIX}
+const
+  Roots: array[0..6] of string = ('/lib', '/lib64', '/usr/lib', '/usr/lib64',
+    '/usr/local/lib', '/usr/local/lib64', '/usr/X11R6/lib');
+var
+  Root, Path: string;
+  Entry: TSearchRec;
+  Seen: TStringList;
+
+  { /lib is often a link to /usr/lib. }
+  procedure Add(const APath: string);
+  begin
+    if not SysUtils.DirectoryExists(APath) or (Seen.IndexOf(ResolvedRealPath(APath)) >= 0) then Exit;
+    Seen.Add(ResolvedRealPath(APath));
+    SetLength(Result, Length(Result) + 1);
+    Result[High(Result)] := APath;
+  end;
+
+begin
+  Result := nil;
+  Seen := TStringList.Create;
+  try
+    Seen.CaseSensitive := True;
+    for Root in Roots do
+    begin
+      Path := APrefix + Root;
+      Add(Path);
+      if SysUtils.FindFirst(Path + '/*-linux-*', faDirectory, Entry) = 0 then
+      try
+        repeat
+          Add(Path + '/' + Entry.Name);
+        until SysUtils.FindNext(Entry) <> 0;
+      finally
+        SysUtils.FindClose(Entry);
+      end;
+    end;
+  finally
+    Seen.Free;
+  end;
+end;
+{$ELSE}
+begin
+  Result := nil;
+end;
+{$ENDIF}
 
 function DefaultSourcePaths(const AOptions: TStringArray;
   out AUnits, AIncludes: TStringArray; out AUnverified: string): Boolean;

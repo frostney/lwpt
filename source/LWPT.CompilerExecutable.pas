@@ -115,6 +115,12 @@ begin
   if Path = '' then Exit;
   Path := ResolvedRealPath(Path);
   if (Path = '') or (FindFirst(Path, faAnyFile, Info) <> 0) then Exit;
+  { Opening a FIFO blocks until something writes to it. }
+  if Info.Attr and (faDirectory or faSysFile) <> 0 then
+  begin
+    FindClose(Info);
+    Exit;
+  end;
   State := Path + #0 + IntToStr(Info.Size) + #0 + IntToStr(Info.Time);
   FindClose(Info);
   EnterCriticalSection(KindLock);
