@@ -172,6 +172,7 @@ variables reserved for release and test tooling follow the table.
 | `GIT_GLOB_PATHSPECS`, `GIT_ICASE_PATHSPECS` | A nonempty value for either disables the batched Git history query for hotspots. LWPT uses per-file `git log --follow` so Git can report incompatible pathspec settings. | unset |
 | `LWPT_BUILD_MODE`, `LWPT_BUILD_TARGET_OS`, `LWPT_BUILD_TARGET_ARCHITECTURE`, `LWPT_BUILD_TARGET_ABI`, `LWPT_BUILD_TARGET_ENVIRONMENT` | Build and test hook context: [mode and target](../user/build-system.md#what-a-hook-knows-about-the-build) | supplied by LWPT |
 | `LWPT_BUILD_ENTRY` | Per-entry postbuild hook context: selected build-entry name | supplied by LWPT |
+| `LWPT_BUILD_LINK_MAP`, `LWPT_BUILD_OBJECT_DIR` | Per-entry postbuild hook context: [linker map and object files](../user/build-system.md#give-a-postbuild-hook-the-linker-map-and-object-files) when any postbuild hook of the entry sets `link-files`, otherwise empty | supplied by LWPT |
 | `LWPT_BUILD_OUTPUT` | Per-entry postbuild hook context: session-private candidate path; transform this file before publication | supplied by LWPT |
 | `LWPT_BUILD_PUBLIC_OUTPUT` | Per-entry postbuild hook context: requested manifest output path | supplied by LWPT |
 | `LWPT_PROCESS_TREE_PARENT`, `LWPT_PROCESS_TREE_STATUS_HANDLE`, `LWPT_PROCESS_TREE_CONTROL_HANDLE`, `LWPT_PROCESS_TREE_CHANNEL_TOKEN` | Internal: set by LWPT on managed child processes for cascading process-tree cancellation ([ADR-0025](../adr/0025-cascading-process-tree-cancellation.md)); do not configure | set by LWPT |

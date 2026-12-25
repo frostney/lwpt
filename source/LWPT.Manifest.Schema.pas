@@ -131,7 +131,8 @@ type
     msfHookCommand,
     msfHookArgs,
     msfHookInputs,
-    msfHookOutput
+    msfHookOutput,
+    msfHookLinkFiles
   );
 
   TLWPTManifestValueKind = (
@@ -355,7 +356,7 @@ const
       Shape: 'string or inline table';
       Scope: mscRootOnly; InvalidPolicy: mipError;
       UnknownKeyPolicy: mukError; FirstField: msfHookCommand;
-      LastField: msfHookOutput;
+      LastField: msfHookLinkFiles;
       Description: 'A direct command with optional staleness gating.'),
     (Path: '[<task-name>]'; TopLevelNames: ''; Shape: 'table';
       Scope: mscRootOnly;
@@ -680,7 +681,12 @@ const
       NonEmpty: True; Description: 'Non-empty staleness input globs.'),
     (Name: 'output'; ValueKind: mvkString; Requirement: mrConditional;
       DefaultValue: 'empty'; Scope: mscAllManifests; InvalidPolicy: mipError;
-      NonEmpty: False; Description: 'Staleness output, paired with inputs.')
+      NonEmpty: False; Description: 'Staleness output, paired with inputs.'),
+    (Name: 'link-files'; ValueKind: mvkBoolean; Requirement: mrOptional;
+      DefaultValue: 'false'; Scope: mscAllManifests; InvalidPolicy: mipError;
+      NonEmpty: False;
+      Description: 'Only on per-entry postbuild hooks: keep the linker map '
+      + 'and object files for the command (ADR-0077).')
   );
 
   RESERVED_TASK_NAMES: array[0..29] of string = (

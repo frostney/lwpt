@@ -251,7 +251,10 @@ installs are not supported.
   succeed does LWPT take a short thread-and-process lock derived from the
   destination's filesystem identity, refresh the target probe, revalidate the
   snapshot, and atomically replace the public executable when it is still
-  current. Search-root fingerprints follow workspace directory links with cycle
+  current. A program whose postbuild hook sets `link-files` is cached as one set
+  with its linker map and object files, which `LWPT.LinkFiles` moves to the
+  restoring session ([ADR-0077](../adr/0077-link-files-for-postbuild-hooks.md)).
+  Search-root fingerprints follow workspace directory links with cycle
   protection and exclude unrelated declared outputs, while explicit file inputs
   remain hashed. Only a successfully published current candidate is admitted
   to the build-result namespace; failed, cancelled, stale, and hook-failed

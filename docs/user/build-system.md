@@ -894,7 +894,9 @@ inputs. Changed input, compiler version, or the requested public-output
 generation means the result is stale: publication is refused and the candidate
 stays private. Per-entry postbuild hooks receive `LWPT_BUILD_OUTPUT` for the
 private candidate, `LWPT_BUILD_PUBLIC_OUTPUT` for the requested manifest path,
-and `LWPT_BUILD_ENTRY` for the entry name. Existing `{item.output}`
+and `LWPT_BUILD_ENTRY` for the entry name. They can also ask for
+[the linker map and object files](#give-a-postbuild-hook-the-linker-map-and-object-files).
+Existing `{item.output}`
 references in their command, arguments, inputs, and staleness output are
 retargeted to the private candidate at execution time when the expanded path
 is a complete path token. Related paths such as `build/app.json` are not
@@ -1242,13 +1244,43 @@ The target variables are empty in `[prebuild]` and `[postbuild]`, which
 cover every entry. A per-entry prebuild hook can run before its compiler
 exists. Each target variable that only that compiler could name is then empty.
 Per-entry postbuild hooks receive the entry's
-[name and output paths](#session-staging-and-public-outputs) as well.
+[name and output paths](#session-staging-and-public-outputs) as well, and
+[the linker map and object files](#give-a-postbuild-hook-the-linker-map-and-object-files)
+when they ask.
 
 A hook with `inputs` and `output` runs again when its mode or target differs
 from its last run. LWPT remembers one run for each output. A generator that
 `[prebuild]` and `[pretest]` both declare for the same output therefore runs
 again on each change between `lwpt build` and `lwpt test`. See
 [ADR-0076](../adr/0076-hook-build-context.md).
+
+### Give a postbuild hook the linker map and object files
+
+A step that edits the linked program, such as one that writes a SafeSEH table,
+can need the linker map and the object files behind it. Set `link-files` on
+the entry's postbuild hook:
+
+```toml
+[build.app]
+source = "source/app.pas"
+postbuild = { safeseh = { command = "instantfpc", args = ["scripts/safeseh.pas"], link-files = true } }
+```
+
+| Variable | Value |
+| --- | --- |
+| `LWPT_BUILD_LINK_MAP` | The linker map of `LWPT_BUILD_OUTPUT` |
+| `LWPT_BUILD_OBJECT_DIR` | The directory of the entry's object files. Other files in it, such as `.ppu` units, are there only after a compile |
+
+LWPT asks the compiler for the map (`-Xm`), keeps it and the object files with
+the cached result, and restores them on a cache hit. The paths inside the map
+name the restored files, also when another checkout built the program. Object
+files that lie elsewhere, such as the compiler's runtime units, stay where they
+are and are not copied.
+
+Both variables are empty for an entry whose postbuild hooks do not ask, and
+its cached result stays as small as before. `link-files` is an error on any
+other hook and with a compiler driver other than `fpc`. See
+[ADR-0077](../adr/0077-link-files-for-postbuild-hooks.md).
 
 ### Hook commands and freshness
 

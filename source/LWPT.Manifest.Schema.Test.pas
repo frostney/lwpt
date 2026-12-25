@@ -246,6 +246,17 @@ begin
     '[dependencies] must be a table');
   ExpectLoadError('[compiler.profiles.custom]'#10'driver = "fpc"'#10'script = "runner"'#10,
     'unsupported field "script"');
+  ExpectLoadError('[postbuild]'#10
+    + 'map = { command = "map", link-files = true }'#10,
+    '"link-files" needs one linked program');
+  ExpectLoadError('[build.app]'#10'source = "app.pas"'#10
+    + 'prebuild = { map = { command = "map", link-files = true } }'#10,
+    '"link-files" needs one linked program');
+  ExpectLoadError('[build.app]'#10'source = "app.pas"'#10
+    + 'postbuild = { map = { command = "map", link-files = "yes" } }'#10,
+    'link-files must be a boolean');
+  ExpectLoadError('[link]'#10'command = "map"'#10'link-files = true'#10,
+    'link-files');
   ExpectLoadError('[dependencies]'#10'alpha = false'#10,
     'dependencies.alpha must be a string or table');
   ExpectLoadError('[build]'#10'app = 1'#10,
