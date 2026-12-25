@@ -17,10 +17,13 @@ type
     FRegions: TLWPTMatchRegionArray;
     procedure AddRegion(const AStart, AEnd, AMinimum, AFamily: Integer);
     procedure AddToken(const AName: Integer; const ARenameable: Boolean);
+    procedure LosingFirstStream(const ASize: Integer);
+    procedure MixedMinimumStream(const ASize: Integer);
     procedure RandomStream;
     function ReferenceGroups: TLWPTMatchGroupArray;
     procedure Reset;
     function Selected: string;
+    function SelectionTime: QWord;
   public
     procedure SetupTests; override;
     procedure TestNoRegions;
@@ -29,6 +32,7 @@ type
     procedure TestLongRunIsOnePair;
     procedure TestLongTableOfRuns;
     procedure TestGroupThatKeepsLosingItsFirst;
+    procedure TestTimeFollowsTheTokenCount;
   end;
 
 function Describe(const AGroups: TLWPTMatchGroupArray): string;
@@ -325,20 +329,18 @@ end;
   taken just before the group of "1 2 3 4", whose first occurrence it covers.
   Searching that group from the start each time costs the square of the unit
   count. }
-procedure TMatchTests.TestGroupThatKeepsLosingItsFirst;
+procedure TMatchTests.LosingFirstStream(const ASize: Integer);
 const
-  UNIT_COUNT = 20000;
   { Tokens from 10 on are added to the unit's own names. }
   UNIT_TOKENS: array[0..27] of Integer = (10, 11, 12, 13, 14, 15, 16, 17,
     10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 1, 2, 20, 18, 19, 1, 2, 3, 4, 21);
 var
-  Groups: TLWPTMatchGroupArray;
   Token, UnitIndex, Value: Integer;
 begin
   Reset;
-  SetLength(FTokens, UNIT_COUNT * Length(UNIT_TOKENS));
+  SetLength(FTokens, ASize * Length(UNIT_TOKENS));
   Token := 0;
-  for UnitIndex := 0 to UNIT_COUNT - 1 do
+  for UnitIndex := 0 to ASize - 1 do
     for Value in UNIT_TOKENS do
     begin
       FTokens[Token].Code := Value;
@@ -347,6 +349,77 @@ begin
       Inc(Token);
     end;
   AddRegion(0, Length(FTokens), 4, 0);
+end;
+
+{ Regions of two alternating minimums start with ever longer parts of one
+  sequence, all shorter than either minimum. The last region's lower minimum
+  makes the search look at those parts all the same. Keeping the windows
+  that no length can serve costs every part a look at every region. }
+procedure TMatchTests.MixedMinimumStream(const ASize: Integer);
+var
+  Offset, RegionIndex, Start: Integer;
+begin
+  Reset;
+  SetLength(FTokens, ASize * 2 * ASize + 60);
+  for Offset := 0 to High(FTokens) do
+  begin
+    FTokens[Offset].Code := 1000000 + Offset;
+    FTokens[Offset].Previous := -1;
+  end;
+  for RegionIndex := 0 to ASize - 1 do
+  begin
+    Start := RegionIndex * 2 * ASize;
+    for Offset := 0 to 24 + RegionIndex do
+      FTokens[Start + Offset].Code := 1 + Offset;
+    AddRegion(Start, Start + 2 * ASize, ASize + 30 + RegionIndex mod 2, 0);
+  end;
+  AddRegion(ASize * 2 * ASize, Length(FTokens), 25, 0);
+end;
+
+{ The shorter of two runs, so that one stall does not count. }
+function TMatchTests.SelectionTime: QWord;
+var
+  Elapsed, Started: QWord;
+  Round: Integer;
+begin
+  Result := High(QWord);
+  for Round := 1 to 2 do
+  begin
+    Started := GetTickCount64;
+    SelectMatchGroups(FTokens, FRegions);
+    Elapsed := GetTickCount64 - Started;
+    if Elapsed < Result then Result := Elapsed;
+  end;
+end;
+
+{ Sixteen times the tokens may take forty times as long. A cost of n * sqrt n
+  takes 64 times and one of n * n takes 256 times. }
+procedure TMatchTests.TestTimeFollowsTheTokenCount;
+const
+  GROWTH_LIMIT = 40;
+  CLOCK_STEP_MS = 16; { the clock ticks this coarsely on Windows }
+var
+  Small: QWord;
+begin
+  LosingFirstStream(1250);
+  Small := SelectionTime;
+  LosingFirstStream(20000);
+  Expect<Boolean>(SelectionTime
+    < GROWTH_LIMIT * (Small + CLOCK_STEP_MS)).ToBe(True);
+  MixedMinimumStream(200);
+  Small := SelectionTime;
+  MixedMinimumStream(800);
+  Expect<Boolean>(SelectionTime
+    < GROWTH_LIMIT * (Small + CLOCK_STEP_MS)).ToBe(True);
+end;
+
+procedure TMatchTests.TestGroupThatKeepsLosingItsFirst;
+const
+  UNIT_COUNT = 1000;
+var
+  Groups: TLWPTMatchGroupArray;
+begin
+  LosingFirstStream(UNIT_COUNT);
   Groups := SelectMatchGroups(FTokens, FRegions);
   Expect<Integer>(Length(Groups)).ToBe(UNIT_COUNT * 2);
   Expect<Integer>(Groups[UNIT_COUNT - 1].TokenCount).ToBe(8);
@@ -362,8 +435,9 @@ begin
   Test('a table of one repeated value finishes as one pair',
     TestLongRunIsOnePair);
   Test('a table of many runs finishes', TestLongTableOfRuns);
-  Test('a group that keeps losing its first occurrence finishes',
+  Test('a group can keep losing its first occurrence',
     TestGroupThatKeepsLosingItsFirst);
+  Test('the time follows the token count', TestTimeFollowsTheTokenCount);
 end;
 
 begin

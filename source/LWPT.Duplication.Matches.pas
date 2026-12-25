@@ -30,8 +30,9 @@ type
   end;
   TLWPTMatchTokenArray = array of TLWPTMatchToken;
 
-  { Regions are ordered by StartToken and do not overlap. A match stays
-    inside its region, and only regions of one Family match each other. }
+  { Regions are ordered by StartToken and do not overlap, and MinimumTokens
+    is at least 1. A match stays inside its region, and only regions of one
+    Family match each other. }
   TLWPTMatchRegion = record
     StartToken: Integer;
     EndToken: Integer; { exclusive }
@@ -55,6 +56,7 @@ implementation
 const
   HASH_MODULUS = (QWord(1) shl 61) - 1;
   FIRST_HASH_BASE = QWord(1099511628211);
+  HASH_BASE_STEP = 2;
   EMPTY_SET = Low(Integer);
   NO_POSITION = -1;
 
@@ -91,8 +93,9 @@ type
     function Lowest(const ASet: Integer): Integer; inline;
   public
     constructor Create(const ACapacity: Integer);
-    function AtOrAfter(ASet, APosition: Integer): Integer;
-    function AtOrBefore(ASet, APosition: Integer): Integer;
+    function AtOrAfter(ASet: Integer; const APosition: Integer): Integer;
+    function AtOrBefore(ASet: Integer;
+  const APosition: Integer): Integer;
     { Consumes both arguments. }
     function Merge(ALeft, ARight: Integer): Integer;
     { Consumes the set and returns it without positions from AFirst to ALast. }
@@ -157,8 +160,7 @@ type
     procedure OpenNode(const ANode: Integer);
     function FreeEnd(const APosition: Integer): Integer;
     function OfferedLength(const ANode: Integer): Integer;
-    function NextOccurrence(const ANode: Integer; APosition: Integer;
-      const AStop: Integer): Integer;
+    function NextOccurrence(const ANode, APosition, AStop: Integer): Integer;
     function FindPair(const ANode: Integer): Boolean;
     function Occurrences(const ANode: Integer): TLWPTMatchStartArray;
     function ComesBefore(const ALeft, ARight: Integer): Boolean;
@@ -292,7 +294,7 @@ begin
   FBranches[ASet].Right := Right;
 end;
 
-function TPositionSets.AtOrAfter(ASet, APosition: Integer): Integer;
+function TPositionSets.AtOrAfter(ASet: Integer; const APosition: Integer): Integer;
 var
   Later: Integer;
 begin
@@ -316,7 +318,8 @@ begin
   Result := -(ASet + 1);
 end;
 
-function TPositionSets.AtOrBefore(ASet, APosition: Integer): Integer;
+function TPositionSets.AtOrBefore(ASet: Integer;
+  const APosition: Integer): Integer;
 var
   Earlier: Integer;
 begin
@@ -822,6 +825,14 @@ begin
     end;
     StretchEnd := FreeEnd(Position);
     Minimum := FRegions[FRegionOf[Position]].MinimumTokens;
+    if Minimum > Limit then
+    begin
+      { This node and its ancestors only offer lengths below that minimum. }
+      Positions := FSets.Without(Positions, Position, StretchEnd - 1);
+      FNodes[ANode].Positions := Positions;
+      Position := FSets.AtOrAfter(Positions, StretchEnd);
+      Continue;
+    end;
     FreeTokens := Least(StretchEnd - Position, Limit);
     if FreeTokens >= Minimum then
     begin
@@ -858,8 +869,8 @@ end;
 
 { The node's first window of its offered length that starts from APosition up
   to AStop, exclusive, and is free. }
-function TMatchSelector.NextOccurrence(const ANode: Integer;
-  APosition: Integer; const AStop: Integer): Integer;
+function TMatchSelector.NextOccurrence(const ANode, APosition,
+  AStop: Integer): Integer;
 var
   StretchEnd: Integer;
 begin
@@ -1071,7 +1082,7 @@ begin
     finally
       Selector.Free;
     end;
-    Inc(HashBase, 2);
+    Inc(HashBase, HASH_BASE_STEP);
   until Matches;
 end;
 

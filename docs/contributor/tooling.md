@@ -510,7 +510,7 @@ occupies part of a match, any remaining qualifying prefix competes at its
 new length and coordinates. The report retains maximal non-overlapping occurrences, including
 same-file and cross-file groups, and every reported occurrence is compared with
 its group token by token. Large generated data tables need no exclusion for
-speed: tables of 600 KB and 1.2 MB were measured at a few seconds each.
+speed ([why](architecture.md#shared-analysis-foundation)).
 Aggregate duplication is duplicate
 tokens beyond each group's first occurrence divided by all analyzed region tokens.
 The default minimum is 100 normalized tokens:

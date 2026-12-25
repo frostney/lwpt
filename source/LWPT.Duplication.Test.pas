@@ -36,6 +36,7 @@ type
     procedure TestDeclarationAndExecutableRegionsDoNotMix;
     procedure TestNestedRoutineBoundariesAreNotCrossed;
     procedure TestRepetitiveSourceCompletesWithinPracticalBound;
+    procedure TestFinalizationBeforeInitialization;
     procedure TestGeneratedTableCompletes;
     procedure TestGroupsMaximalNonOverlappingOccurrences;
     procedure TestConfiguredMinimumIncludesExactBoundary;
@@ -278,7 +279,7 @@ var
   Source: TStringList;
   ValueIndex: Integer;
 begin
-  { 100000 distinct values in about 700 KB. All literals of one kind match,
+  { 100000 distinct values in about 790 KB. All literals of one kind match,
     so the table is one long repetition: a single pair that shares nothing
     with its own middle. }
   Source := TStringList.Create;
@@ -297,6 +298,20 @@ begin
   Report := RunProject('table');
   Expect<Integer>(Length(Report.Groups)).ToBe(1);
   Expect<Integer>(Report.Groups[0].TokenCount).ToBe(VALUE_COUNT - 1);
+  Expect<Integer>(Length(Report.Groups[0].Occurrences)).ToBe(2);
+end;
+
+procedure TDuplicationTests.TestFinalizationBeforeInitialization;
+const
+  STATEMENTS = ' A := 1; B := 2; C := 3; D := 4; E := 5; F := 6; G := 7; ';
+var
+  Report: TLWPTDuplicationReport;
+begin
+  CreateProject('sections', '[duplication]'#10'minimum-tokens = 25'#10,
+    ['unit Sections; interface implementation {$IFDEF FINAL} finalization'
+    + STATEMENTS + '{$ELSE} initialization' + STATEMENTS + '{$ENDIF} end.']);
+  Report := RunProject('sections');
+  Expect<Integer>(Length(Report.Groups)).ToBe(1);
   Expect<Integer>(Length(Report.Groups[0].Occurrences)).ToBe(2);
 end;
 
@@ -751,6 +766,8 @@ begin
   Test('bounds repetitive-source candidate generation',
     TestRepetitiveSourceCompletesWithinPracticalBound);
   Test('a large generated table finishes', TestGeneratedTableCompletes);
+  Test('a finalization section can come first',
+    TestFinalizationBeforeInitialization);
   Test('groups maximal non-overlapping occurrences deterministically',
     TestGroupsMaximalNonOverlappingOccurrences);
   Test('applies each occurrence minimum and counts only included files',

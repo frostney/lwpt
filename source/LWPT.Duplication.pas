@@ -74,6 +74,7 @@ implementation
 
 uses
   Classes,
+  Generics.Collections,
   SysUtils,
 
   LWPT.Analysis.JSON,
@@ -97,13 +98,6 @@ type
     RegionIndex: Integer;
   end;
   TRegionReferenceArray = array of TRegionReference;
-
-  { Numbers distinct token identities in order of first use. }
-  TTokenIdentities = record
-    Count: Integer;
-    Keys: TStringArray;
-    Slots: TIntegerArray;
-  end;
 
 function ReadSourceText(const APath: string): string;
 var
@@ -153,60 +147,15 @@ begin
   Result := Chr(Ord(AToken.Kind) + 1) + ':' + AToken.Text;
 end;
 
-{$PUSH}{$Q-}{$R-}
-function IdentityHash(const AKey: string): DWord;
-var
-  CharacterIndex: Integer;
-begin
-  Result := 2166136261;
-  for CharacterIndex := 1 to Length(AKey) do
-    Result := (Result xor Ord(AKey[CharacterIndex])) * 16777619;
-  Result := Result xor (Result shr 15);
-end;
-{$POP}
-
-function IdentitySlot(const AIdentities: TTokenIdentities;
-  const AKey: string): Integer;
-begin
-  Result := Integer(IdentityHash(AKey) and DWord(High(AIdentities.Slots)));
-  while (AIdentities.Slots[Result] > 0)
-    and (AIdentities.Keys[AIdentities.Slots[Result] - 1] <> AKey) do
-    Result := (Result + 1) and High(AIdentities.Slots);
-end;
-
-function TokenIdentity(var AIdentities: TTokenIdentities;
-  const AKey: string): Integer;
-var
-  KeyIndex, Slot: Integer;
-begin
-  if AIdentities.Count * 2 >= Length(AIdentities.Slots) then
-  begin
-    Slot := Length(AIdentities.Slots) * 2;
-    if Slot = 0 then Slot := 1024;
-    AIdentities.Slots := nil;
-    SetLength(AIdentities.Slots, Slot);
-    SetLength(AIdentities.Keys, Slot);
-    for KeyIndex := 0 to AIdentities.Count - 1 do
-      AIdentities.Slots[IdentitySlot(AIdentities,
-        AIdentities.Keys[KeyIndex])] := KeyIndex + 1;
-  end;
-  Slot := IdentitySlot(AIdentities, AKey);
-  if AIdentities.Slots[Slot] = 0 then
-  begin
-    AIdentities.Keys[AIdentities.Count] := AKey;
-    Inc(AIdentities.Count);
-    AIdentities.Slots[Slot] := AIdentities.Count;
-  end;
-  Result := AIdentities.Slots[Slot] - 1;
-end;
-
 { Lay all documents out as one token stream. Renameable tokens match by kind
   and by the distance to their previous use in the same document. }
 function BuildMatchTokens(var ADocuments: TAnalyzedDocumentArray):
   TLWPTMatchTokenArray;
 var
   DocumentIndex, Identity, Position, TokenIndex: Integer;
-  Identities: TTokenIdentities;
+  { Distinct token keys, numbered in order of first use. }
+  Identities: TDictionary<string, Integer>;
+  Key: string;
   LastUse: TIntegerArray;
   Token: TLWPTPascalToken;
 begin
@@ -218,28 +167,36 @@ begin
   end;
   Result := nil;
   SetLength(Result, Position);
-  Identities := Default(TTokenIdentities);
   LastUse := nil;
-  for DocumentIndex := 0 to High(ADocuments) do
-    for TokenIndex := 0 to High(ADocuments[DocumentIndex].Document.Tokens) do
-    begin
-      Token := ADocuments[DocumentIndex].Document.Tokens[TokenIndex];
-      Position := ADocuments[DocumentIndex].FirstToken + TokenIndex;
-      Identity := TokenIdentity(Identities, TokenIdentityKey(Token));
-      Result[Position].Code := QWord(Ord(Token.Kind) + 1) shl 32;
-      Result[Position].Previous := -1;
-      if not ParameterizedToken(Token.Kind) then
+  SetLength(LastUse, Position);
+  Identities := TDictionary<string, Integer>.Create;
+  try
+    for DocumentIndex := 0 to High(ADocuments) do
+      for TokenIndex := 0 to High(ADocuments[DocumentIndex].Document.Tokens) do
       begin
-        Inc(Result[Position].Code, QWord(Identity));
-        Continue;
+        Token := ADocuments[DocumentIndex].Document.Tokens[TokenIndex];
+        Position := ADocuments[DocumentIndex].FirstToken + TokenIndex;
+        Key := TokenIdentityKey(Token);
+        if not Identities.TryGetValue(Key, Identity) then
+        begin
+          Identity := Identities.Count;
+          Identities.Add(Key, Identity);
+        end;
+        Result[Position].Code := QWord(Ord(Token.Kind) + 1) shl 32;
+        Result[Position].Previous := -1;
+        if not ParameterizedToken(Token.Kind) then
+        begin
+          Inc(Result[Position].Code, QWord(Identity));
+          Continue;
+        end;
+        { LastUse counts from one, so an unused name reads as zero. }
+        if LastUse[Identity] > ADocuments[DocumentIndex].FirstToken then
+          Result[Position].Previous := LastUse[Identity] - 1;
+        LastUse[Identity] := Position + 1;
       end;
-      if Identity >= Length(LastUse) then
-        SetLength(LastUse, Identity * 2 + 1024);
-      { LastUse counts from one, so an unused name reads as zero. }
-      if LastUse[Identity] > ADocuments[DocumentIndex].FirstToken then
-        Result[Position].Previous := LastUse[Identity] - 1;
-      LastUse[Identity] := Position + 1;
-    end;
+  finally
+    Identities.Free;
+  end;
 end;
 
 procedure BuildMatchRegions(const ADocuments: TAnalyzedDocumentArray;
@@ -269,6 +226,11 @@ begin
       ARegions[Count].Family := Ord(PascalRegionIsExecutable(Region.Kind));
       AReferences[Count].DocumentIndex := DocumentIndex;
       AReferences[Count].RegionIndex := RegionIndex;
+      { The search relies on this order and would not end without it. }
+      if (Count > 0)
+        and (ARegions[Count].StartToken < ARegions[Count - 1].EndToken) then
+        raise ELWPTError.CreateFmt('overlapping source regions in "%s"',
+          [ADocuments[DocumentIndex].RootRelativePath]);
       Inc(Count);
     end;
   SetLength(ARegions, Count);
