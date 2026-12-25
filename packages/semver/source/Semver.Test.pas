@@ -426,6 +426,7 @@ begin
   Expect<string>(Text('^01.2.3')).ToBe('');
   Expect<string>(Text('1.2.3 foo')).ToBe('');
   Expect<string>(Text('1.2.3 >')).ToBe('');
+  Expect<string>(Text('>1.2.3 - 2.3.4')).ToBe('');
   Expect<string>(Text('>v1.2.3')).ToBe('>1.2.3');
   Expect<Boolean>(Sat('9.0.0', '-2.3.4')).ToBe(False);
   Expect<string>(Text('1.2.3+' + StringOfChar('a', 300))).ToBe('1.2.3');
@@ -439,6 +440,8 @@ begin
   Expect<string>(Valid('=1.2.3', DefaultSemverOptions)).ToBe('');
   Expect<string>(Valid('vv1.2.3', DefaultSemverOptions)).ToBe('');
   Expect<string>(Valid('1.2.3-rc..1', DefaultSemverOptions)).ToBe('');
+  Expect<string>(Valid('01.2.3', DefaultSemverOptions)).ToBe('');
+  Expect<string>(Valid('1.2.3beta.4', DefaultSemverOptions)).ToBe('');
   Expect<string>(Valid(' v1.2.3+b ', DefaultSemverOptions)).ToBe('1.2.3');
   Expect<string>(Clean(' =v1.2.3 ', DefaultSemverOptions)).ToBe('1.2.3');
 end;
@@ -459,6 +462,10 @@ begin
   Expect<string>(ValidRange('>==1.2.3', LooseOptions)).ToBe('>=1.2.3');
   Expect<string>(ValidRange('-2.3.4', LooseOptions)).ToBe('');
   Expect<string>(ValidRange('1.', LooseOptions)).ToBe('');
+  Expect<string>(ValidRange('1.2-beta', LooseOptions)).ToBe('');
+  Expect<string>(Valid('1.2.3-', LooseOptions)).ToBe('1.2.3--');
+  Expect<string>(Valid('1.2.3+', LooseOptions)).ToBe('');
+  Expect<string>(Valid('V1.2.3', LooseOptions)).ToBe('');
   Expect<string>(ValidRange('^V1.2.3', LooseOptions)).ToBe('');
 end;
 
@@ -469,6 +476,9 @@ begin
   Expect<string>(Text('1.2.3-beta - 2')).ToBe('>=1.2.3-beta <3.0.0-0');
   Expect<string>(Text('* - 2.3')).ToBe('<2.4.0-0');
   Expect<string>(Text('+b +c 1.2.3 - 2')).ToBe('>=1.2.3 <3.0.0-0');
+  Expect<string>(Text('1.2.3 - 2.3.4 +b')).ToBe('>=1.2.3 <=2.3.4');
+  Expect<string>(ValidRange('1 - 2 +b', LooseOptions)).
+    ToBe('>=1.0.0 <3.0.0-0');
   Expect<string>(Text('1. - 2')).ToBe('');
   Expect<string>(Text('1.2.3 - =2.3.4')).ToBe('');
 end;
@@ -513,8 +523,12 @@ begin
   Expect<string>(Text('1.2.3' + NO_BREAK_SPACE + '- 2.3.4')).
     ToBe('>=1.2.3 <=2.3.4');
   Expect<string>(Text(BYTE_ORDER_MARK + '>' + #9#12 + '1.2.3')).ToBe('>1.2.3');
+  Expect<string>(ValidRange('1.2.3' + NO_BREAK_SPACE + '- 2.3.4',
+    LooseOptions)).ToBe('>=1.2.3 <=2.3.4');
   Expect<string>(Valid(NO_BREAK_SPACE + '1.2.3' + #11, DefaultSemverOptions)).
     ToBe('1.2.3');
+  Expect<string>(Valid('1.2.3'#1, DefaultSemverOptions)).ToBe('');
+  Expect<string>(Text(#1'1.2.3 || >'#1'2')).ToBe('');
 end;
 
 procedure TSemverReading.SetupTests;

@@ -263,11 +263,13 @@ begin
       Inc(I);
       Continue;
     end;
-    if not EndsWith(Result, ' ') then
+    if (Result <> '') and not EndsWith(Result, ' ') then
       Result := Result + ' ';
     Inc(I, Size);
   end;
-  Result := Trim(Result);
+  { Trim would also take control characters. }
+  if EndsWith(Result, ' ') then
+    SetLength(Result, Length(Result) - 1);
 end;
 
 function SplitByChar(const AValue: string; const ADelimiter: Char): TSemverStringArray;
@@ -1318,7 +1320,7 @@ begin
   end;
 
   Result.Operator := TakeOperator(Working);
-  Result.Semver := MustParseSemver(TrimLeft(Working), AOptions);
+  Result.Semver := MustParseSemver(Working, AOptions);
   if Result.Operator = '=' then
     Result.Operator := '';
   Result.Value := ComparatorToString(Result);
@@ -1376,10 +1378,12 @@ begin
   if Index = 0 then
     Exit(ARange);
   LowText := Copy(ARange, 1, Index - 1);
-  { A removed build can leave a space in front. }
+  HighText := Copy(ARange, Index + Length(Separator), MaxInt);
+  { A removed build can leave a space at either end. }
   if CharAt(LowText, 1) = ' ' then
     Delete(LowText, 1, 1);
-  HighText := Copy(ARange, Index + Length(Separator), MaxInt);
+  if CharAt(HighText, Length(HighText)) = ' ' then
+    SetLength(HighText, Length(HighText) - 1);
   if not MatchVersion(LowText, False, AOptions.Loose, LowParts)
     or not MatchVersion(HighText, False, AOptions.Loose, HighParts) then
     Exit(ARange);
@@ -1623,8 +1627,7 @@ begin
   Delete(Result, Start, Star - Start + 1);
 end;
 
-{ Expanding one token can give two. }
-{ An "any version" between two comparators is dropped, as node-semver drops it.
+{ Expanding one token can give two. An "any version" between two comparators is dropped, as node-semver drops it.
   That matters in loose mode, where the comparators can turn out invalid. }
 function ExpandTokens(const ATokens: TSemverStringArray;
   const AOptions: TSemverOptions): TSemverStringArray;
@@ -1778,7 +1781,7 @@ begin
     Sets := nil;
     for Part in SplitByString(AParsedRange.Raw, '||') do
     begin
-      Comparators := ParseRangeSet(Trim(Part), AOptions);
+      Comparators := ParseRangeSet(CollapseWhitespace(Part), AOptions);
       if Length(Comparators) = 0 then
         Continue;
       SetLength(Sets, Length(Sets) + 1);
