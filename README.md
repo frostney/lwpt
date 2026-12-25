@@ -132,6 +132,7 @@ my-project/
 │   │   ├── horse/
 │   │   └── jhonson/
 │   ├── archives/            # *.tar.gz per dep — COMMITTED (verification)
+│   ├── variants/            # commit the generation referenced by lwpt.cfg, if any
 │   ├── tmp/                 # install workspace — GITIGNORED
 │   ├── sessions/            # default private build-session staging
 │   └── session-roots        # relocated-root ledger — GITIGNORED
@@ -326,6 +327,9 @@ runtime failures, terminates and reaps active children, and leaves later
 programs unstarted; zero runs the complete queue. The project default is
 configured with `[test] bail = N` and defaults to zero. Results are printed
 in source-path order, and the command exits 1 if any test or compile fails.
+Each program gets a private, empty temporary directory in `TMPDIR`, `TMP` and
+`TEMP`, which LWPT removes afterwards. A project can also
+[limit how long a program runs and check what it leaves there](docs/contributor/testing.md#limit-a-test-program).
 Use `lwpt test --report build/results.json` to keep a [machine-readable
 result](docs/user/build-system.md#save-test-results) alongside terminal output.
 
