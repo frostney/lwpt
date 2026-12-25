@@ -170,7 +170,7 @@ implementation
 const
   { The comparator that no version satisfies. }
   NULL_COMPARATOR = '<0.0.0-0';
-  { Longest identifier of a prerelease, as in node-semver. }
+  { Longest identifier of a prerelease or build, as in node-semver. }
   MAX_SAFE_IDENTIFIER_LENGTH = MAX_SEMVER_LENGTH - 6;
 
 type
@@ -432,7 +432,7 @@ begin
         (Parts[I][1] = '0') then
         Exit(False);
       if TryParseInt64Exact(Parts[I], NumericValue) and
-        (NumericValue <= MAX_SAFE_INTEGER) then
+        (NumericValue < MAX_SAFE_INTEGER) then
       begin
         AIdentifiers[I].Kind := sikNumeric;
         AIdentifiers[I].NumericValue := NumericValue;
@@ -509,10 +509,12 @@ begin
     Inc(Result);
 end;
 
-function BuildIdentifierEnd(const AText: string; const AStart: Integer): Integer;
+function BuildIdentifierEnd(const AText: string;
+  const AStart, ALimit: Integer): Integer;
 begin
   Result := AStart;
-  while IsAlphaNumericDash(CharAt(AText, Result)) do
+  while (Result - AStart < ALimit)
+    and IsAlphaNumericDash(CharAt(AText, Result)) do
     Inc(Result);
 end;
 
@@ -547,18 +549,20 @@ begin
   end;
 end;
 
-function BuildEnd(const AText: string; const AStart: Integer): Integer;
+{ Each identifier can have ALimit characters. }
+function BuildEnd(const AText: string; const AStart: Integer;
+  const ALimit: Integer = MAX_SAFE_IDENTIFIER_LENGTH): Integer;
 var
   Next: Integer;
 begin
   if CharAt(AText, AStart) <> '+' then
     Exit(AStart);
-  Result := BuildIdentifierEnd(AText, AStart + 1);
+  Result := BuildIdentifierEnd(AText, AStart + 1, ALimit);
   if Result = AStart + 1 then
     Exit(AStart);
   while CharAt(AText, Result) = '.' do
   begin
-    Next := BuildIdentifierEnd(AText, Result + 1);
+    Next := BuildIdentifierEnd(AText, Result + 1, ALimit);
     if Next = Result + 1 then
       Break;
     Result := Next;
@@ -1074,7 +1078,8 @@ begin
       if AIdentifier <> '' then
         ValidatePrereleaseIdentifier(AIdentifier, AOptions)
       else if AHasIdentifierBase and not AIdentifierBase then
-        raise ESemverError.Create('invalid increment argument: identifier is empty');
+        raise ESemverError.Create(
+          'invalid increment argument: identifier is empty');
 
     if ARelease = RELEASE_TYPE_PREMAJOR then
     begin
@@ -1182,12 +1187,26 @@ end;
 
 { The end of a whole run of digits that is short enough for a component, or its
   start. }
-function CoercibleNumberEnd(const AText: string; const AStart: Integer): Integer;
+function CoercibleNumberEnd(const AText: string;
+  const AStart: Integer): Integer;
 begin
   Result := AStart;
   while IsDigit(CharAt(AText, Result)) do
     Inc(Result);
   if Result - AStart > MAX_SAFE_COMPONENT_LENGTH then
+    Result := AStart;
+end;
+
+{ A digit cannot follow a coerced version. Give back what stands before one: the
+  end of "-rc.0" in "-rc.01", and of a part that is too long. }
+function CoercedPartEnd(const AText: string; const AStart, AEnd: Integer): Integer;
+begin
+  Result := AEnd;
+  while (Result > AStart) and IsDigit(CharAt(AText, Result)) do
+    Dec(Result);
+  if CharAt(AText, Result - 1) = '.' then
+    Dec(Result);
+  if Result = AStart + 1 then
     Result := AStart;
 end;
 
@@ -1198,7 +1217,6 @@ function CoerceAt(const AText: string; const AStart: Integer;
   out AEnd: Integer): Boolean;
 var
   I, Finish, NameStart: Integer;
-  Suffix: string;
 begin
   AEnd := CoercibleNumberEnd(AText, AStart);
   if AEnd = AStart then
@@ -1220,19 +1238,11 @@ begin
 
   if AIncludePrerelease then
   begin
-    Finish := PrereleaseEnd(AText, AEnd, False, NameStart);
-    { "-rc.01" stops inside a number, so only "-rc" is a prerelease. }
-    if IsDigit(CharAt(AText, Finish)) then
-      Finish := Finish - 2;
-    if Finish > AEnd then
-    begin
-      Suffix := Copy(AText, AEnd, Finish - AEnd);
-      AEnd := Finish;
-      Finish := BuildEnd(AText, AEnd);
-      AVersion := AVersion + Suffix;
-    end
-    else
-      Finish := BuildEnd(AText, AEnd);
+    Finish := CoercedPartEnd(AText, AEnd,
+      PrereleaseEnd(AText, AEnd, False, NameStart));
+    AVersion := AVersion + Copy(AText, AEnd, Finish - AEnd);
+    AEnd := Finish;
+    Finish := CoercedPartEnd(AText, AEnd, BuildEnd(AText, AEnd));
     AVersion := AVersion + Copy(AText, AEnd, Finish - AEnd);
     AEnd := Finish;
   end;
@@ -1344,7 +1354,7 @@ begin
   I := 1;
   while I <= Length(Result) do
   begin
-    Finish := BuildEnd(Result, I);
+    Finish := BuildEnd(Result, I, MaxInt);
     if Finish > I then
       Delete(Result, I, Finish - I)
     else
@@ -2297,10 +2307,10 @@ var
     Result[0] := ParseComparator('>=0.0.0' + ZeroSuffix(AOptions), AOptions);
   end;
 
-  function OffersPrerelease(const ABound: TSemverComparator): Boolean;
+  function OffersPrerelease(const AOffer, ABound: TSemverComparator): Boolean;
   begin
-    Result := (Length(Comparator.Semver.Prerelease) > 0) and
-      (CompareSemverMain(Comparator.Semver, ABound.Semver) = 0);
+    Result := (Length(AOffer.Semver.Prerelease) > 0) and
+      (CompareSemverMain(AOffer.Semver, ABound.Semver) = 0);
   end;
 
 begin
@@ -2379,7 +2389,7 @@ begin
     HasDomainUpper := HasDomainUpper or IsUpperBound(Comparator);
     if HasLower then
     begin
-      if LowerNeedsPrerelease and OffersPrerelease(Lower) then
+      if LowerNeedsPrerelease and OffersPrerelease(Comparator, Lower) then
         LowerNeedsPrerelease := False;
       if IsLowerBound(Comparator) then
       begin
@@ -2392,7 +2402,7 @@ begin
     end;
     if HasUpper then
     begin
-      if UpperNeedsPrerelease and OffersPrerelease(Upper) then
+      if UpperNeedsPrerelease and OffersPrerelease(Comparator, Upper) then
         UpperNeedsPrerelease := False;
       if IsUpperBound(Comparator) then
       begin

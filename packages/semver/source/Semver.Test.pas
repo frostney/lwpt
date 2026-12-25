@@ -576,7 +576,10 @@ begin
   Expect<Boolean>(Subset('>2.0.0 <1.0.0', '3.x')).ToBe(True);
   Expect<Boolean>(Subset('>1.0.0 <1.0.0', '3.x')).ToBe(True);
   Expect<Boolean>(Subset('1.0.0 >2.0.0', '3.x')).ToBe(True);
-  Expect<Boolean>(Subset('3.1.0 || 1.0.0 2.0.0', '4.x')).ToBe(False);
+  { node-semver looks at an alternative without versions only when no other
+    came before it. }
+  Expect<Boolean>(Subset('1.0.0 2.0.0 || 3.1.0', '3.x')).ToBe(True);
+  Expect<Boolean>(Subset('3.1.0 || 1.0.0 2.0.0', '3.x')).ToBe(False);
 end;
 
 procedure TSemverFunctions.TestIncrementPrereleaseTypes;
@@ -595,6 +598,8 @@ begin
   Expect<string>(Next('1.2.3', 'prepatch', 'rc')).ToBe('1.2.4-rc.0');
   Expect<string>(Next('1.2.3-x.y.4', 'prerelease', 'x.y')).ToBe('1.2.3-x.y.5');
   Expect<string>(Next('1.2.3-x.y.z', 'prerelease', 'x.y')).ToBe('1.2.3-x.y.0');
+  Expect<string>(Next('1.2.3-9007199254740991', 'prerelease', '')).
+    ToBe('1.2.3-9007199254740991.0');
 end;
 
 procedure TSemverFunctions.TestIncrementRefusesItsArguments;
@@ -642,6 +647,11 @@ begin
     ToBe('1.2.3-rc.1');
   Expect<string>(Coerced('1.2.3-rc.01', PrereleaseOptions)).ToBe('1.2.3-rc');
   Expect<string>(Coerced('1.2.3-01', PrereleaseOptions)).ToBe('1.2.3');
+  { A prerelease has room for 251 characters, a build for 250. }
+  Expect<string>(Coerced('1.2-a' + StringOfChar('1', 300), PrereleaseOptions)).
+    ToBe('1.2.0');
+  Expect<string>(Coerced('1.2.3+' + StringOfChar('b', 300),
+    PrereleaseOptions)).ToBe('1.2.3');
 end;
 
 procedure TSemverFunctions.TestCoerceFromTheRight;
