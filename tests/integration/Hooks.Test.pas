@@ -26,6 +26,9 @@
     10a. Build and test hooks receive the mode, per-entry and test hooks
        also the target; a gated hook runs again when the mode changes;
        prebuild hooks read the current version include.
+    10b. A postbuild hook with link-files reads the linker map and the
+       object files it names, on a compile and on a cache hit from another
+       checkout; an entry that does not ask gets none.
     11. Supply-chain guard: a dep manifest's [preinstall] hook is
        silently dropped during `lwpt install`. The hook would write a
        sentinel file in the consuming project; the test asserts that
@@ -92,6 +95,7 @@ type
     procedure TestPosttestRunsWhenNoTestsDiscovered;
     procedure TestBuildHooksReceiveModeAndTarget;
     procedure TestTestHooksReceiveModeAndTarget;
+    procedure TestEntryPostbuildReadsLinkFiles;
     procedure TestDepManifestHookSilentlyDropped;
   end;
 
@@ -802,6 +806,88 @@ begin
     .ToBe(LowerCase('dev ' + CONTEXT_TARGET));
 end;
 
+{ The hook fails unless the map names the program's object file in the
+  object directory it was given, and records its context otherwise. }
+procedure THooksE2E.TestEntryPostbuildReadsLinkFiles;
+var
+  Original: string;
+  R: TLwptResult;
+
+  procedure SetupCheckout(const AName: string; const ALinkFiles: Boolean);
+  var
+    Option: string;
+  begin
+    FScratch := Original + '/' + AName;
+    SetupScratchProject('');
+    if ALinkFiles then Option := ', link-files = true' else Option := '';
+    WriteTextFile(FScratch + '/lwpt.toml',
+        '[package]'#10
+      + 'name = "hooks-e2e"'#10
+      + 'version = "0.0.0"'#10
+      + 'units = ["source"]'#10
+      + #10
+      + '[build]'#10
+      + 'tinybin = { source = "source/tinybin.pas", '
+      + 'output = "build/tinybin", '
+      + 'postbuild = { map = { command = "instantfpc", '
+      + 'args = ["scripts/read-map.pas"]' + Option + ' } } }'#10);
+    WriteTextFile(FScratch + '/scripts/read-map.pas',
+        'program ReadMap;'#10
+      + '{$mode delphi}{$H+}'#10
+      + 'uses Classes, SysUtils;'#10
+      + 'var Lines: TStringList; Directory, Map, ObjectFile: string;'#10
+      + 'function Plain(const S: string): string;'#10
+      + 'begin'#10
+      + '  Result := LowerCase(StringReplace(S, ''\'', ''/'','#10
+      + '    [rfReplaceAll]));'#10
+      + 'end;'#10
+      + 'begin'#10
+      + '  Map := GetEnvironmentVariable(''LWPT_BUILD_LINK_MAP'');'#10
+      + '  Directory := GetEnvironmentVariable(''LWPT_BUILD_OBJECT_DIR'');'#10
+      + '  Lines := TStringList.Create;'#10
+      + '  if Map <> '''' then'#10
+      + '  begin'#10
+      + '    ObjectFile := ExpandFileName(Directory + ''/tinybin.o'');'#10
+      + '    if not FileExists(ObjectFile) then Halt(1);'#10
+      + '    Lines.LoadFromFile(Map);'#10
+      + '    if Pos(Plain(ObjectFile), Plain(Lines.Text)) = 0 then'#10
+      + '      Halt(2);'#10
+      + '    Lines.Text := ''map'';'#10
+      + '  end'#10
+      + '  else Lines.Text := ''none'' + Directory;'#10
+      + '  Lines.SaveToFile(''scripts/map.txt'');'#10
+      + 'end.'#10);
+  end;
+
+begin
+  Original := FScratch;
+  try
+    SetupCheckout('first', True);
+    R := RunLwpt(['build', '--verbose'], FScratch,
+      ['LWPT_CACHE_DIR=' + Original + '/cache']);
+    DumpRunFailure('link files, compile', R, 0);
+    Expect<Integer>(R.ExitCode).ToBe(0);
+    Expect<Boolean>(Pos('cache stored:', R.Stdout) > 0).ToBe(True);
+    Expect<string>(RecordedContext('scripts/map.txt')).ToBe('map');
+
+    SetupCheckout('second', True);
+    R := RunLwpt(['build', '--verbose'], FScratch,
+      ['LWPT_CACHE_DIR=' + Original + '/cache']);
+    DumpRunFailure('link files, cache hit', R, 0);
+    Expect<Integer>(R.ExitCode).ToBe(0);
+    Expect<Boolean>(Pos('cache hit:', R.Stdout) > 0).ToBe(True);
+    Expect<string>(RecordedContext('scripts/map.txt')).ToBe('map');
+
+    SetupCheckout('unasked', False);
+    R := RunLwpt(['build'], FScratch);
+    DumpRunFailure('no link files', R, 0);
+    Expect<Integer>(R.ExitCode).ToBe(0);
+    Expect<string>(RecordedContext('scripts/map.txt')).ToBe('none');
+  finally
+    FScratch := Original;
+  end;
+end;
+
 procedure THooksE2E.TestDepManifestHookSilentlyDropped;
 var R: TLwptResult;
 begin
@@ -889,6 +975,8 @@ begin
     TestBuildHooksReceiveModeAndTarget);
   Test('test hooks receive the mode and the target',
     TestTestHooksReceiveModeAndTarget);
+  Test('entry postbuild reads link files on a compile and a cache hit',
+    TestEntryPostbuildReadsLinkFiles);
   Test('dep manifest hook is silently dropped (supply-chain guard)',
     TestDepManifestHookSilentlyDropped);
 end;
