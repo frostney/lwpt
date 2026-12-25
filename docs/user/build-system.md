@@ -697,7 +697,8 @@ script or a shared library with its own dependencies.
 LWPT skips reuse for an object it cannot locate, a resource script, an
 unsupported wildcard or a framework specified by path. It also skips it when a
 program links a library and an option such as `-k-L...`, `-k-T...`, `-XLA...` or `-XR...`
-changes where the linker looks.
+changes where the linker looks. On macOS, `-XR/path/to/SDK` keeps reuse: LWPT
+also looks for the library in the directories below the SDK.
 
 A source file or include can also add search directories with `{$UNITPATH ...}`,
 `{$INCLUDEPATH ...}`, `{$OBJECTPATH ...}`, `{$LIBRARYPATH ...}` or
