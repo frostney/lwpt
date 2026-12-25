@@ -746,8 +746,8 @@ var
     Output, Work: string;
   begin
     Work := ExtractFileDir(FRoot) + '/library';
-    WriteTextFile(Work + '/stored.pas', 'unit stored; interface function Stored: LongInt; cdecl;'
-      + ' public name ''fixture_stored''; implementation function Stored: LongInt; cdecl;'
+    WriteTextFile(Work + '/stored.pas', 'unit stored; interface function Stored: LongInt;'
+      + ' public name ''fixture_stored''; implementation function Stored: LongInt;'
       + ' begin Stored := ' + IntToStr(AValue) + ' end; end.'#10);
     if RunChildCommand(Work, 'fpc', ['stored.pas'], Output) <> 0 then Fail(Output);
     ForceDirectories(ADirectory);
@@ -770,7 +770,7 @@ begin
   WriteTextFile(FRoot + '/' + FTool + '.toml', Flags);
   WriteTextFile(FRoot + '/src/Side.pas', 'unit Side; {$mode delphi} interface'#10
     + '{$LINKLIB c}{$ifdef NEVER_DEFINED}{$LINKLIB absent}{$endif}{$LINKLIB libstored.a}'#10
-    + 'function Echo: LongInt; cdecl; external name ''fixture_stored'';'#10
+    + 'function Echo: LongInt; external name ''fixture_stored'';'#10
     + 'implementation end.'#10);
   StoreLibrary(FRoot + '/libs', 10);
   Build(52, 1, 1);
