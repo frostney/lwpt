@@ -1274,12 +1274,11 @@ end;
   ASource, a project-relative path. }
 function RunsOnProgram(const AHook: THook; const ASource: string): Boolean;
 var
-  Path, Pattern: string;
+  Pattern: string;
 begin
   Result := Length(AHook.Programs) = 0;
-  Path := StringReplace(ASource, '\', '/', [rfReplaceAll]);
   for Pattern in AHook.Programs do
-    if MatchPathGlob(Path, Pattern) then Exit(True);
+    if MatchPathGlob(ASource, Pattern) then Exit(True);
 end;
 
 { A pattern that selects no program is a mistake that would otherwise leave
@@ -1952,6 +1951,7 @@ begin
     if not RunPostBuild(AIndex, Hook, Binary, RelativeSource, LinkStaging,
       LinkMap, ALease) then Exit;
     { A lease can be delegated once, and the command had it. }
+    ALease.Release;
     FreeAndNil(ALease);
     if not ReacquireWorkerLease then
     begin
@@ -2745,6 +2745,8 @@ begin
   try
     Tests := TStringList.Create;
     ChooseTests(Man, ProjectRoot, ASelectors, DiscoveredTests, Tests);
+    RequirePostBuildPrograms(Man.TestPostBuild, ProjectRoot,
+      DiscoveredTests);
     for i := 0 to Tests.Count - 1 do
       Tests[i] := TestRelativePath(ProjectRoot, Tests[i]);
     ShowTestSelection(Man, DiscoveredTests.Count, Tests, AJSON);

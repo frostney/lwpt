@@ -669,7 +669,8 @@ const
     (Name: 'timeout-seconds'; ValueKind: mvkInteger; Requirement: mrOptional;
       DefaultValue: '0'; Scope: mscRootOnly; InvalidPolicy: mipError;
       NonEmpty: False;
-      Description: 'Longest run of one test program; zero sets no limit.'),
+      Description: 'Longest run of one test program, and of each postbuild command; '
+        + 'zero sets no limit.'),
     (Name: 'fail-on-leftovers'; ValueKind: mvkBoolean;
       Requirement: mrOptional; DefaultValue: 'false'; Scope: mscRootOnly;
       InvalidPolicy: mipError; NonEmpty: False;

@@ -40,7 +40,8 @@ const
   SURVIVOR_OBSERVATION_MILLISECONDS = 500;
   { Leaves AText beside the program, and a mark at the program's end. A
     program that already has the mark was not stored as the linker left it.
-    macOS refuses to run a signed program whose end changed. }
+    macOS refuses to run a signed program whose end changed, so there the
+    step signs the program again, which changes it just as well. }
   NOTE_PROCEDURE =
       'procedure Mark(const APath: string);'#10
     + 'const Text: AnsiString = ''changed by step'';'#10
@@ -55,12 +56,21 @@ const
     + '    Stream.WriteBuffer(Text[1], Length(Text));'#10
     + '  finally Stream.Free; end;'#10
     + 'end;'#10
+    + 'procedure Resign(const APath: string);'#10
+    + 'var Output: string; Status: Integer;'#10
+    + 'begin'#10
+    + '  RunCommandInDir('''', ''/usr/bin/codesign'','#10
+    + '    [''-d'', ''-v'', APath], Output, Status, [poStderrToOutPut]);'#10
+    + '  if Pos(''Identifier=changed.by.step'', Output) > 0 then Halt(5);'#10
+    + '  if not RunCommand(''/usr/bin/codesign'', [''-f'', ''-s'', ''-'','#10
+    + '    ''-i'', ''changed.by.step'', APath], Output) then Halt(6);'#10
+    + 'end;'#10
     + 'procedure Note(const AText: string);'#10
     + 'var Lines: TStringList; Path: string;'#10
     + 'begin'#10
     + '  Path := GetEnvironmentVariable(''LWPT_BUILD_OUTPUT'');'#10
     + '  if not FileExists(Path) then Halt(4);'#10
-    + '  {$IFNDEF DARWIN} Mark(Path); {$ENDIF}'#10
+    + '  {$IFDEF DARWIN} Resign(Path); {$ELSE} Mark(Path); {$ENDIF}'#10
     + '  Lines := TStringList.Create;'#10
     + '  if FileExists(Path + ''.note'') then'#10
     + '    Lines.LoadFromFile(Path + ''.note'');'#10
@@ -167,6 +177,11 @@ begin
   Expect<Integer>(Run.ExitCode).ToBe(0);
   Expect<Boolean>(Pos('cache hit:', Run.Stdout) > 0).ToBe(True);
 
+  { An inventory starts the program, so it needs the step as well. }
+  Run := RunTests(['--inventory']);
+  Expect<Boolean>(Pos('note: ' + Context, Run.Stdout + Run.Stderr) > 0)
+    .ToBe(True);
+
   { Another step gives the same reused program another result. }
   AddStep('begin Note(''changed''); end.'#10);
   Run := RunTests([]);
@@ -254,7 +269,7 @@ begin
   SetupProject('');
   Manifest := ReadBinaryFile(FScratch + '/lwpt.toml');
   WriteTextFile(FScratch + '/lwpt.toml', StringReplace(Manifest,
-    'timeout-seconds = 60', 'timeout-seconds = 4', []));
+    'timeout-seconds = 60', 'timeout-seconds = 10', []));
   AddProgram('Waiting', '');
   { The command and its child, which keeps writing, outlast the limit. }
   AddStep(
@@ -280,7 +295,7 @@ begin
     + 'end.'#10);
   Run := RunTests([]);
   Expect<Integer>(Run.ExitCode).ToBe(1);
-  Expect<Boolean>(Pos('FAIL (postbuild "step": timed out after 4 s)',
+  Expect<Boolean>(Pos('FAIL (postbuild "step": timed out after 10 s)',
     Run.Stdout) > 0).ToBe(True);
   Expect<Boolean>(FileExists(FScratch + '/build/Waiting.ran')).ToBe(False);
   Written := ReadBinaryFile(FScratch + '/build/child.log');
@@ -301,6 +316,10 @@ begin
   Expect<Boolean>(Pos('"source/Renamed.Test.pas" matches no discovered test '
     + 'program', Run.Stdout + Run.Stderr) > 0).ToBe(True);
   Expect<Boolean>(FileExists(FScratch + '/build/Any.ran')).ToBe(False);
+  Run := RunLwpt(['test', '--list'], FScratch);
+  Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
+  Expect<Boolean>(Pos('matches no discovered test program',
+    Run.Stdout + Run.Stderr) > 0).ToBe(True);
 end;
 
 procedure TTestPostbuildIntegration.SetupTests;

@@ -217,7 +217,7 @@ Each line gives milliseconds and the program path.
 | `worker_ms` | Acquiring worker capacity, including any reacquisition |
 | `unit_wait_ms` | Waiting for a turn in the shared unit group |
 | `compiler_ms` | Running the compiler, including a retry. Zero on a complete cache hit |
-| `execute_ms` | Running the test executable, including children it waits for |
+| `execute_ms` | Running the [`[test.postbuild]`](../contributor/testing.md#change-a-test-program-before-its-run) commands and the test executable, including children they wait for |
 | `elapsed_ms` | From the worker claiming the program to reporting its result |
 
 The remaining time includes setup, cache lookup, waiting for another process
