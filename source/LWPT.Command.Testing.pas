@@ -141,6 +141,7 @@ type
     RunOutput: string;
     ErrorMessage: string;
     ExitCode: Integer;
+    HasProcessResult: Boolean;
     Status: TLWPTTestJobStatus;
     StartedAt: QWord;
     Times: TTestPhaseTimes;
@@ -1265,7 +1266,7 @@ var
   CompilerProcess, TestProcess: TProcess;
   ArtifactSetPath, Binary, CacheDiagnostic, CacheFingerprint, CacheReason,
     InventoryMode, Output, RelativeSource, StandardOutput,
-    StandardError: string;
+    StandardError, StartFailureLog, StartFailureReason: string;
   BuildRequest, NeutralRequest: TLWPTBuildRequest;
   CompilerInput: TLWPTCompilerInput;
   UnitInputs: TLWPTUnitInputs;
@@ -1657,6 +1658,17 @@ begin
     ValidateReportedArtifacts(FCompilerDriver.CompilerID, BuildRequest,
       BuildResult);
   except
+    on E: ELWPTProcessStartError do
+    begin
+      FreeAndNil(ProducerLease);
+      StartFailureReason := 'start failed: ' + SysErrorMessage(E.ErrorCode);
+      SetJobOutput(AIndex, True,
+        StartFailureReason + ' (' + E.Executable + ')' + LineEnding);
+      if IsCancelled then CompleteJob(AIndex, tjsCancelled)
+      else if not VoidIfInputsChanged(AIndex) then
+        FailJob(AIndex, tjsCompileFailed, 1, StartFailureReason);
+      Exit;
+    end;
     on E: ELWPTError do
     begin
       FreeAndNil(ProducerLease);
@@ -1750,19 +1762,30 @@ begin
       SetChildEnvironmentEntry(TestProcess.Environment,
         TEST_INVENTORY_EXECUTABLE_ENVIRONMENT, Binary);
     end;
+    StartFailureReason := '';
+    StartFailureLog := '';
     try
       Code := RunProcess(AIndex, tpExecution, TestProcess, '', False, 0,
         'test executable', Output, StandardError);
       FJobs[AIndex].ProcessResult := Code;
       FJobs[AIndex].HasProcessResult := True;
     except
-      try
-        ALease.CancelPendingDelegation;
-      except
-        { Preserve the process failure already unwinding this worker. Session
-          teardown remains the bounded fallback for a failed cancellation. }
+      on E: ELWPTProcessStartError do
+      begin
+        StartFailureReason := 'start failed: ' + SysErrorMessage(E.ErrorCode);
+        StartFailureLog := StartFailureReason + ' (' + Binary + ')'
+          + LineEnding;
       end;
-      raise;
+      on E: Exception do
+      begin
+        try
+          ALease.CancelPendingDelegation;
+        except
+          { Preserve the process failure already unwinding this worker. Session
+            teardown remains the bounded fallback for a failed cancellation. }
+        end;
+        raise;
+      end;
     end;
     { A child normally consumes the one-shot token during startup. If it never
       does, return the still-pending grant before this live scheduler asks for
@@ -1771,6 +1794,13 @@ begin
     ALease.CancelPendingDelegation;
   finally
     TestProcess.Free;
+  end;
+  if StartFailureReason <> '' then
+  begin
+    SetJobOutput(AIndex, False, StartFailureLog);
+    if IsCancelled then CompleteJob(AIndex, tjsCancelled)
+    else FailJob(AIndex, tjsRunFailed, 1, StartFailureReason);
+    Exit;
   end;
   SetJobOutput(AIndex, False, Output);
   if Code = 0 then
@@ -1858,6 +1888,7 @@ begin
         AEvent.RunOutput := FJobs[i].RunOutput;
         AEvent.ErrorMessage := FJobs[i].ErrorMessage;
         AEvent.ExitCode := FJobs[i].ExitCode;
+        AEvent.HasProcessResult := FJobs[i].HasProcessResult;
         AEvent.Status := FJobs[i].Status;
         AEvent.StartedAt := FJobs[i].StartedAt;
         AEvent.Times := FJobs[i].Times;
@@ -1922,7 +1953,10 @@ begin
     tjsRunFailed:
       begin
         JobState := ojsFailed;
-        Detail := 'exit ' + IntToStr(AEvent.ExitCode);
+        if (not AEvent.HasProcessResult) and (AEvent.ErrorMessage <> '') then
+          Detail := AEvent.ErrorMessage
+        else
+          Detail := 'exit ' + IntToStr(AEvent.ExitCode);
       end;
     tjsCancelled:
       begin
@@ -2070,7 +2104,10 @@ begin
         end;
       tjsRunFailed:
         begin
-          WriteLn('FAIL (exit ', FJobs[i].ExitCode, ')');
+          if (not FJobs[i].HasProcessResult) and (FJobs[i].ErrorMessage <> '') then
+            WriteLn('FAIL (', FJobs[i].ErrorMessage, ')')
+          else
+            WriteLn('FAIL (exit ', FJobs[i].ExitCode, ')');
           Inc(AFailed);
         end;
       tjsCancelled:
