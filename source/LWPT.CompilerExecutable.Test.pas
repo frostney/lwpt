@@ -5,11 +5,11 @@ program LWPT.CompilerExecutable.Test;
 
 uses
   Classes,
-  Process,
   SysUtils,
 
   LWPT.CompilerExecutable,
   LWPT.Core,
+  Tests.ProcessSupport,
   Tests.Scratch,
   TestingPascalLibrary;
 
@@ -34,7 +34,7 @@ function InstalledCompiler: string;
 var
   Output: string;
 begin
-  if not RunCommand(FPCExecutable, ['-PB'], Output) then
+  if RunChildCommand('', FPCExecutable, ['-PB'], Output) <> 0 then
     raise Exception.Create('fpc -PB failed');
   Result := ResolveCompilerExecutable(Trim(Output));
   if Result = '' then raise Exception.Create('no compiler at ' + Output);

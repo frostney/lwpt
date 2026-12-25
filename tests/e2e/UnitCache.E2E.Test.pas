@@ -10,7 +10,6 @@ uses
   {$ENDIF}
   Classes,
   StrUtils,
-  Process,
   SysUtils,
 
   TestingPascalLibrary,
@@ -1630,7 +1629,7 @@ procedure TLWPTPrivateUnits.TestPinnedCompiler;
 var
   Command, Log: string;
 begin
-  if not RunCommand(TestCompilerExecutable, ['-PB'], Command) then Fail('fpc -PB failed');
+  if RunChildCommand('', TestCompilerExecutable, ['-PB'], Command) <> 0 then Fail('fpc -PB failed');
   Command := StringReplace(Trim(Command), '\', '/', [rfReplaceAll]);
   WriteTextFile(FRoot + '/' + FTool + '.toml', Manifest
     + '[compiler]'#10'default = "pinned"'#10'[compiler.profiles.pinned]'#10
