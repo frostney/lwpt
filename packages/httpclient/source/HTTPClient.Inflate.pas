@@ -14,8 +14,8 @@ uses
 
 { Decodes gzip data: every member, one after another. Bytes after the last
   member that do not start another one are ignored, as gzip and browsers
-  ignore them. Raises ECompressedData; at most AMaximumOutput bytes come
-  out. }
+  ignore them; a damaged further member is an error. Raises ECompressedData;
+  at most AMaximumOutput bytes come out. }
 function DecodeGzip(const AData: TBytes; const AMaximumOutput: Integer;
   const ACheck: TCompressedDataCheck = nil): TBytes;
 

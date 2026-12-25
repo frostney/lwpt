@@ -103,10 +103,11 @@ end;
 function THTTPClientBuilds.WatchedUnits(const AName, AUnit,
   AFlag: string): string;
 const
-  WATCHED_UNITS: array[0..8] of string = ('SOCKETS', 'WINSOCK2', 'CNETDB',
+  WATCHED_UNITS: array[0..9] of string = ('SOCKETS', 'WINSOCK2', 'CNETDB',
     'TRANSPORTSECURITY', 'HTTPCLIENT.CONNECTION',
     'HTTPCLIENT.BROTLIDECODER', 'HTTPCLIENT.INFLATE',
-    'HTTPCLIENT.CONTENTCODINGS', 'HTTPCLIENT.COMPRESSEDDATA');
+    'HTTPCLIENT.CONTENTCODINGS', 'HTTPCLIENT.COMPRESSEDDATA',
+    'HTTPCLIENT.BROTLIDATA');
 var
   Lines: TStringList;
   Line, Log, WatchedUnit, ProgramFile: string;
@@ -146,9 +147,9 @@ end;
 
 procedure THTTPClientBuilds.TestDecodersAreNamed;
 const
-  DECODER_UNITS: array[0..3] of string = (' HTTPCLIENT.CONTENTCODINGS',
+  DECODER_UNITS: array[0..4] of string = (' HTTPCLIENT.CONTENTCODINGS',
     ' HTTPCLIENT.COMPRESSEDDATA', ' HTTPCLIENT.INFLATE',
-    ' HTTPCLIENT.BROTLIDECODER');
+    ' HTTPCLIENT.BROTLIDECODER', ' HTTPCLIENT.BROTLIDATA');
 var
   Coded, DecoderUnit, Plain: string;
 begin

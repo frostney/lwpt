@@ -263,6 +263,8 @@ begin
     .ToBe('one ' + TEXT);
   Expect<string>(Outcome(DecodeGzip, FromHex(ONE_GZIP + '000000')))
     .ToBe('one ');
+  Expect<string>(Outcome(DecodeGzip, FromHex(ONE_GZIP + '1f8b')))
+    .ToBe('refused');
 end;
 
 procedure TDecoderTests.TestGzipChecks;
