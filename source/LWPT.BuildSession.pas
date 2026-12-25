@@ -2457,12 +2457,22 @@ var
 
   { A linker script or response file can name further inputs. FPC adds an
     ending to the operand of -Fm, and both parts to that of -t. It runs
-    the tools that -FD, -e and a path in -XP lead to. }
+    the tools that a relative path in -FD, -e or -XP leads to. }
   function OpensOtherFiles(const AOption: string): Boolean;
+
+    { A place outside the project belongs to the toolchain. }
+    function IsRelative(const APath: string): Boolean;
+    begin
+      Result := (APath <> '') and not (APath[1] in ['/', '\', '$', '%'])
+        and (Copy(APath, 2, 1) <> ':');
+    end;
+
   begin
     Result := StartsStr('-Fm', AOption) or StartsStr('-t', AOption)
-      or StartsStr('-FD', AOption) or StartsStr('-e', AOption)
-      or (StartsStr('-XP', AOption) and ((Pos('/', AOption) > 0) or (Pos('\', AOption) > 0)))
+      or (StartsStr('-FD', AOption) and IsRelative(Copy(AOption, 4, MaxInt)))
+      or (StartsStr('-e', AOption) and IsRelative(Copy(AOption, 3, MaxInt)))
+      or (StartsStr('-XP', AOption) and ((Pos('/', AOption) > 0) or (Pos('\', AOption) > 0))
+      and IsRelative(Copy(AOption, 4, MaxInt)))
       or (StartsStr('-k', AOption) and ((Pos('@', AOption) > 0) or (Pos('-T', AOption) > 0)
       or (Pos('--script', AOption) > 0)));
   end;

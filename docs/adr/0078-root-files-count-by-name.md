@@ -36,7 +36,7 @@ and for the input record of a test run. The rule was safe, but an edit to
    file that would win the search is therefore a change.
 4. Every root file counts when the graph is uncertain, as ADR-0077 defines it,
    and when an option names a file only in part (`-Fm`, `-t`), names a place for
-   tools (`-FD`, `-e`, a path in `-XP`) or can make the linker open further files
+   tools by a relative path (`-FD`, `-e`, `-XP`) or can make the linker open further files
    (`-k`).
 5. `lwpt test` applies the rule to each program with that program's own graph.
    The manifest, the cfg file and the lockfile always count.

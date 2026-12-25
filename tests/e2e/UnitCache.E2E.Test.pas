@@ -1692,6 +1692,15 @@ begin
   WriteTextFile(FRoot + '/src/value.inc', '2');
   Log := Invoke(['build', '--verbose', '--run']);
   Expect<Boolean>(Pos('total=2', Log) > 0).ToBe(True);
+  { The project root can supply that unit, and a new one wins. }
+  WriteTextFile(FRoot + '/Example.Extra.pas', 'unit Example.Extra; interface '
+    + 'const Value = 5; implementation end.'#10);
+  Log := Invoke(['build', '--verbose', '--run']);
+  Expect<Boolean>(Pos('total=5', Log) > 0).ToBe(True);
+  WriteTextFile(FRoot + '/Example.Extra.pas', 'unit Example.Extra; interface '
+    + 'const Value = 6; implementation end.'#10);
+  Log := Invoke(['build', '--verbose', '--run']);
+  Expect<Boolean>(Pos('total=6', Log) > 0).ToBe(True);
   { Neither the trace nor a unit records that FPC looked for a file. }
   WriteTextFile(FRoot + '/src/Bridge.pas', 'unit Bridge; {$mode delphi} interface function Mirror: Integer; implementation'#10
     + 'function Mirror: Integer; begin Result := 3;'#10
