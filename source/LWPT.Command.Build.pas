@@ -617,24 +617,29 @@ end;
 { The target the entry will compile for, asked before its prebuild hooks
   run. One of those hooks may still create or replace the compiler, so a
   selection of its own answers: the build's shared driver caches the
-  answer it takes afterwards. What nothing can name yet stays empty. }
+  answer it takes afterwards. What nothing can name yet stays empty, and
+  the compile reports what is wrong. }
 function PreBuildTarget(const AManifest: TManifest;
-  const AEntry: TLWPTBuildEntry; const AProjectRoot, ASessionRoot: string;
+  const AEntry: TLWPTBuildEntry; const AProjectRoot: string;
+  const ASession: TLWPTBuildSession;
   const AHost: TLWPTCompilerHost): TLWPTTarget;
 var
   Selection: TLWPTCompilerSelection;
   Driver: TLWPTCompilerDriver;
 begin
   if AEntry.HasTarget then Exit(AEntry.Target);
-  Selection := TLWPTCompilerSelection.Create(AManifest, AProjectRoot, AHost);
+  Result := Default(TLWPTTarget);
+  Selection := nil;
   try
-    Driver := Selection.DriverFor(AEntry.CompilerProfile);
-    Driver.SessionRoot := ASessionRoot;
-    Result := Driver.ConfiguredTarget;
     try
+      Selection := TLWPTCompilerSelection.Create(AManifest, AProjectRoot,
+        AHost);
+      Driver := Selection.DriverFor(AEntry.CompilerProfile);
+      Driver.SessionRoot := ASession.SessionRoot;
+      Driver.ProbeLogger := ASession.WriteCompilerProbeLog;
+      Result := Driver.ConfiguredTarget;
       Result := Driver.CreateBuildRequest('', '').Target;
     except
-      { The compile asks again and reports what is wrong. }
       on E: Exception do;
     end;
   finally
@@ -2076,7 +2081,7 @@ begin
                     Man.BuildEntries[i].PreBuild, ProjectRoot,
                     ResolveTmpDir(Man), Session.SessionRoot,
                     BuildHookContext(ModeStr, PreBuildTarget(Man,
-                      Man.BuildEntries[i], ProjectRoot, Session.SessionRoot,
+                      Man.BuildEntries[i], ProjectRoot, Session,
                       ACompilerHost)));
                   RefreshWatchInputs(UseCache);
                 end;

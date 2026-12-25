@@ -678,8 +678,9 @@ begin
   Expect<Boolean>(SentinelExists('sentinel-posttest.txt')).ToBe(True);
 end;
 
-{ A hook that writes what it was told to the file its argument names. The
-  file goes below scripts/, which no compile reads. }
+{ A hook that writes what it was told to the file its argument names, and
+  then removes the version include when asked. The file goes below scripts/,
+  which no compile reads. }
 procedure THooksE2E.WriteContextScript;
 begin
   WriteTextFile(FScratch + '/scripts/context.pas',
@@ -691,7 +692,8 @@ begin
     + '  Lines := TStringList.Create;'#10
     + '  Lines.Add(GetEnvironmentVariable(''LWPT_BUILD_MODE'') + '' '''#10
     + '    + GetEnvironmentVariable(''LWPT_BUILD_TARGET_OS'') + ''/'''#10
-    + '    + GetEnvironmentVariable(''LWPT_BUILD_TARGET_ARCHITECTURE''));'#10
+    + '    + GetEnvironmentVariable(''LWPT_BUILD_TARGET_ARCHITECTURE'')'#10
+    + '    + GetEnvironmentVariable(''LWPT_BUILD_TARGET_ABI''));'#10
     + '  if FileExists(''source/Version.inc'') then'#10
     + '  begin'#10
     + '    Version := TStringList.Create;'#10
@@ -699,6 +701,7 @@ begin
     + '    if Pos(''1.2.3'', Version.Text) > 0 then Lines.Add(''1.2.3'');'#10
     + '  end;'#10
     + '  Lines.SaveToFile(ParamStr(1));'#10
+    + '  if ParamStr(2) = ''clear'' then DeleteFile(''source/Version.inc'');'#10
     + 'end.'#10);
 end;
 
@@ -728,7 +731,7 @@ begin
     + 'output = "source/Version.inc"'#10
     + #10
     + '[prebuild]'#10
-    + 'context = ' + HOOK_COMMAND + '"scripts/prebuild.txt"], '
+    + 'context = ' + HOOK_COMMAND + '"scripts/prebuild.txt", "clear"], '
     + 'inputs = ["scripts/context.pas"], output = "scripts/prebuild.txt" }'#10
     + #10
     + '[postbuild]'#10
@@ -743,7 +746,16 @@ begin
     + '"scripts/entry-postbuild.txt"] } } }'#10);
   WriteContextScript;
 
-  R := RunLwpt(['build'], FScratch);
+  { The compile needs the include that the prebuild hook removes. }
+  WriteTextFile(FScratch + '/source/tinybin.pas',
+      'program tinybin;'#10
+    + '{$I Version.inc}'#10
+    + 'begin'#10
+    + '  WriteLn(''tinybin'');'#10
+    + 'end.'#10);
+
+  R := RunLwpt(['build'], FScratch, ['LWPT_BUILD_MODE=inherited',
+    'LWPT_BUILD_TARGET_OS=inherited', 'LWPT_BUILD_TARGET_ABI=inherited']);
   DumpRunFailure('hook context, dev', R, 0);
   Expect<Integer>(R.ExitCode).ToBe(0);
   Expect<string>(RecordedContext('scripts/prebuild.txt')).ToBe('dev /'#10'1.2.3');

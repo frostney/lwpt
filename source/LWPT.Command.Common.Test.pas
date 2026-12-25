@@ -304,8 +304,6 @@ begin
   Expect<Boolean>(HookIsStale(Hook, FRoot)).ToBe(True);
 end;
 
-{ Checking does not consume the record: unchanged inputs and output skip
-  on every later invocation. }
 procedure THookStalenessTests.TestChangedModeOrTargetIsStale;
 var
   Hook: THook;
@@ -337,6 +335,8 @@ begin
   Expect<Boolean>(IsStale('dev')).ToBe(True);
 end;
 
+{ Checking does not consume the record: unchanged inputs and output skip
+  on every later invocation. }
 procedure THookStalenessTests.TestRecordedRunStaysFreshAcrossChecks;
 var
   Hook: THook;
