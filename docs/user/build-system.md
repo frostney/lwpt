@@ -82,8 +82,8 @@ confirm a source will compile or predict what a hook might generate.
   compile the programs and inspect registered suites and cases.
 
 Use `--list` with positional selectors and optional `--json` only.
-Unknown targets, dependency cycles, unmatched selectors and incompatible
-options fail with diagnostics on stderr and leave stdout empty.
+Unknown targets, dependency cycles, unmatched selectors, a `programs` glob in
+`[test.postbuild]` that matches no program and incompatible options fail with diagnostics on stderr and leave stdout empty.
 
 ## Start longer tests early
 

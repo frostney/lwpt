@@ -56,14 +56,18 @@ const
     + '    Stream.WriteBuffer(Text[1], Length(Text));'#10
     + '  finally Stream.Free; end;'#10
     + 'end;'#10
-    + 'procedure Resign(const APath: string);'#10
-    + 'var Output: string; Status: Integer;'#10
+    + 'function Codesign(const AOptions: array of string): string;'#10
+    + 'var Status: Integer;'#10
     + 'begin'#10
-    + '  RunCommandInDir('''', ''/usr/bin/codesign'','#10
-    + '    [''-d'', ''-v'', APath], Output, Status, [poStderrToOutPut]);'#10
-    + '  if Pos(''Identifier=changed.by.step'', Output) > 0 then Halt(5);'#10
-    + '  if not RunCommand(''/usr/bin/codesign'', [''-f'', ''-s'', ''-'','#10
-    + '    ''-i'', ''changed.by.step'', APath], Output) then Halt(6);'#10
+    + '  RunCommandInDir('''', ''/usr/bin/codesign'', AOptions, Result,'#10
+    + '    Status, [poStderrToOutPut]);'#10
+    + 'end;'#10
+    + 'procedure Resign(const APath: string);'#10
+    + 'const Mark = ''Identifier=changed.by.step'';'#10
+    + 'begin'#10
+    + '  if Pos(Mark, Codesign([''-d'', ''-v'', APath])) > 0 then Halt(5);'#10
+    + '  Codesign([''-f'', ''-s'', ''-'', ''-i'', ''changed.by.step'', APath]);'#10
+    + '  if Pos(Mark, Codesign([''-d'', ''-v'', APath])) = 0 then Halt(6);'#10
     + 'end;'#10
     + 'procedure Note(const AText: string);'#10
     + 'var Lines: TStringList; Path: string;'#10
@@ -269,7 +273,7 @@ begin
   SetupProject('');
   Manifest := ReadBinaryFile(FScratch + '/lwpt.toml');
   WriteTextFile(FScratch + '/lwpt.toml', StringReplace(Manifest,
-    'timeout-seconds = 60', 'timeout-seconds = 10', []));
+    'timeout-seconds = 60', 'timeout-seconds = 20', []));
   AddProgram('Waiting', '');
   { The command and its child, which keeps writing, outlast the limit. }
   AddStep(
@@ -295,7 +299,7 @@ begin
     + 'end.'#10);
   Run := RunTests([]);
   Expect<Integer>(Run.ExitCode).ToBe(1);
-  Expect<Boolean>(Pos('FAIL (postbuild "step": timed out after 10 s)',
+  Expect<Boolean>(Pos('FAIL (postbuild "step": timed out after 20 s)',
     Run.Stdout) > 0).ToBe(True);
   Expect<Boolean>(FileExists(FScratch + '/build/Waiting.ran')).ToBe(False);
   Written := ReadBinaryFile(FScratch + '/build/child.log');

@@ -14,8 +14,9 @@ Implemented in the [test runner](../../source/LWPT.Command.Testing.pas) for
 [#602](https://github.com/frostney/lwpt/issues/602), and pinned by the
 [postbuild tests](../../tests/integration/TestPostbuild.Test.pas). This extends
 [ADR-0011](./0011-build-lifecycle-hooks.md) and
-[ADR-0077](./0077-link-files-for-postbuild-hooks.md). The current contract is
-in the [testing guide](../contributor/testing.md#change-a-test-program-before-its-run).
+[ADR-0077](./0077-link-files-for-postbuild-hooks.md), and amends the rule in
+[ADR-0035](./0035-runtime-test-registration-inventory.md) that an inventory
+runs no hooks. The current contract is in the [testing guide](../contributor/testing.md#change-a-test-program-before-its-run).
 
 ## Context
 
