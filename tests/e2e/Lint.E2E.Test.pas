@@ -605,7 +605,7 @@ end;
   program from the position and name of a declaration after the form. }
 procedure TLWPTLintE2E.TestParserGaps;
 const
-  Programs: array[0..22] of string = (
+  Programs: array[0..23] of string = (
     'procedure A; noinline; begin end; var B: Byte; begin end.|1:53 B=Byte',
     'procedure A noinline; begin end; var B: Byte; begin end.|1:52 B=Byte',
     'procedure A; stdcall; noinline; begin end; var B: Byte; begin end.|1:62 B=Byte',
@@ -617,6 +617,9 @@ const
       + ' end.|1:63 B=Byte',
     'procedure A(out Local; constref Near; out Inline; C: Byte); begin end; var B:'
       + ' Byte; begin end.|1:90 B=Byte',
+    'type T = class constructor Create; noinline; destructor Done; winapi; end;'
+      + ' constructor T.Create; noinline; begin end; destructor T.Done; near;'
+      + ' begin end; var B: Byte; begin end.|1:173 B=Byte',
     'procedure A(C: Byte) cdecl noinline; begin end; var B: Byte; begin end.|1:67 B=Byte',
     'function A: Byte; noinline; forward; function A: Byte; begin A := 1 end; var B: Byte;'
       + ' begin end.|1:92 B=Byte',
@@ -662,11 +665,17 @@ begin
   { An initialization section can call a routine with such a name. }
   WriteTextFile(FFile, 'unit Demo; interface procedure Near; implementation'
     + ' procedure Near; external; initialization Near; end.');
-  WriteTextFile(FRuleFile, Header + 'rule Calls info; begin for f in files do begin '
-    + 'for n in f.nodes do if (n.category = ''expression'') and (n.name = ''Near'') then report(n, n.name); '
-    + 'for t in f.tokens do if t.text = ''noinline'' then report(t, t.text) end end; end.');
+  WriteTextFile(FRuleFile, Header + 'rule Calls info; begin for f in files do '
+    + 'begin for n in f.nodes do if (n.category = ''expression'') '
+    + 'and (n.name = ''Near'') then report(n, n.name); for t in f.tokens do '
+    + 'if t.text = ''noinline'' then report(t, t.text) end end; end.');
   Text := Query(['lint']);
   Expect<Boolean>(Pos('src/Demo.pas:1:94: info [Team.Calls] Near', Text) > 0).ToBe(True);
+  { So can a block behind a variable that has the name "Operator". }
+  WriteTextFile(FFile, '{$mode delphi} program Demo; var Operator: Integer;'
+    + ' procedure Near; begin end; begin Operator := 1; Near; end.');
+  Text := Query(['lint']);
+  Expect<Boolean>(Pos('src/Demo.pas:1:101: info [Team.Calls] Near', Text) > 0).ToBe(True);
   { Rules see the directive as it is written. }
   WriteTextFile(FFile, 'program Demo; procedure A; noinline; begin end; begin end.');
   Text := Query(['lint']);

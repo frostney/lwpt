@@ -523,7 +523,8 @@ begin
     else if WordAt(AItem) = '(' then Dec(Depth);
     if Depth < 0 then Exit(False);
     if (WordAt(AItem) = 'procedure') or (WordAt(AItem) = 'function')
-      or (WordAt(AItem) = 'operator') then Exit(True);
+      or (WordAt(AItem) = 'constructor') or (WordAt(AItem) = 'destructor')
+      or (WordAt(AItem) = 'operator') and OperatorDeclaration(AItem) then Exit(True);
   until (AItem < 0) or (WordAt(AItem) = 'begin') or (WordAt(AItem) = 'end')
     or (WordAt(AItem) = 'initialization') or (WordAt(AItem) = 'finalization');
   Result := False;
@@ -631,7 +632,9 @@ begin
         else
           Source.ReplaceDirective(Index, LongDirective);
       end
-      else if (WordAt(I) = 'procedure') and (WordAt(I + 1) = '=') then
+      { In "array of procedure =", FCL 3.2 steps back too far for this. }
+      else if (WordAt(I) = 'procedure') and (WordAt(I + 1) = '=')
+        and (WordAt(I - 1) <> 'of') then
         Source.Initialised[Index] := True;
 end;
 
