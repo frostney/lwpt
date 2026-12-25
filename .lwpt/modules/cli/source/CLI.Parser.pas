@@ -17,6 +17,32 @@ const
 type
   TCommandLineArguments = array of string;
 
+  { How ParseArguments reads a line where programs differ. None applies
+    unless the program asks for it. }
+  TParseRule = (
+    { AStopAtFirstPositional of ParseArguments. }
+    prStopAtFirstPositional,
+    { AStrictSingleDash of ParseArguments. }
+    prStrictSingleDash,
+    { A flag given a value (`--verify=yes`, `--verify=`, `-V=1`) is a
+      TCLIUsageError. Otherwise a long flag ignores the value and `-V=1` is
+      an unknown single-dash argument. }
+    prFlagsTakeNoValue,
+    { An option that takes the next argument as its value takes any argument
+      that does not read as an option itself, so `--offset -5` and
+      `--output -tmp` have a value, while `-o --verify` and `-o -v` lack
+      one. An argument reads as an option when it begins with `--`, when it
+      is a dash and one character other than a digit, and when it is the
+      short name of an option, alone or with an attached value (`-j2`).
+      Otherwise a long option refuses every argument that begins with a dash
+      and a short option takes every argument. }
+    prSeparateValueUnlessOption,
+    { An attached short value may be spelled with `=`, which is not part of
+      it: `-j=2` gives `2`, as `-j2` does. Otherwise it gives `=2`. Both
+      need AllowAttachedShortValue on the option. }
+    prAttachedShortValueAfterEquals);
+  TParseRules = set of TParseRule;
+
 { Parses AArguments against the given option definitions. Returns a
   TStringList of positional (non-option) arguments; the caller owns the
   returned list. Raises TParseError for unknown long flags and unmatched
@@ -41,11 +67,18 @@ type
   that matches no short option or attached short value a TParseError
   (`Unknown option: -verify`), whatever its length. A negative number
   (`-5`, `-1.5`) and a lone `-` stay positionals, and a value a valued
-  option consumes is unaffected (`-o -verify`). }
+  option consumes is unaffected (`-o -verify`).
+
+  The overload that takes ARules reads the arguments under those rules. An
+  unusable argument is a TParseError, and a TCLIUsageError where TParseRule
+  says so. }
 function ParseArguments(const AArguments: array of string;
   const AOptions: TOptionArray;
   const AStopAtFirstPositional: Boolean = False;
-  const AStrictSingleDash: Boolean = False): TStringList;
+  const AStrictSingleDash: Boolean = False): TStringList; overload;
+function ParseArguments(const AArguments: array of string;
+  const AOptions: TOptionArray; const ARules: TParseRules): TStringList;
+  overload;
 
 { Number of trailing positionals taken verbatim after an explicit
   END_OF_OPTIONS_MARKER. Call on the unmodified ParseArguments result.
@@ -62,10 +95,17 @@ function ArgumentsAfterMarker(const APositionals: TStrings): Integer;
   an unknown single-dash argument is a rejected option, not the first
   positional, and a negative number is the first positional. FlagGiven
   and EndOfOptionsIndex need no such choice: they read the same arguments
-  either way. }
+  either way.
+
+  A program that parses with ARules passes the same ones here, to FlagGiven
+  and to EndOfOptionsIndex, since they decide which argument is a value.
+  prStopAtFirstPositional changes none of the three. }
 function LeadingFlagGiven(const AArguments: array of string;
   const AOptions: TOptionArray; const ALongName, AShortName: string;
-  const AStrictSingleDash: Boolean = False): Boolean;
+  const AStrictSingleDash: Boolean = False): Boolean; overload;
+function LeadingFlagGiven(const AArguments: array of string;
+  const AOptions: TOptionArray; const ALongName, AShortName: string;
+  const ARules: TParseRules): Boolean; overload;
 
 { Reports whether `--<ALongName>`, `-<AShortName>` or, when ABareWord is
   not empty, ABareWord in any letter case is given as an argument of its
@@ -77,7 +117,11 @@ function LeadingFlagGiven(const AArguments: array of string;
   nothing: an argument ParseArguments would reject is still compared. }
 function FlagGiven(const AArguments: array of string;
   const AOptions: TOptionArray; const ALongName, AShortName: string;
-  const ABareWord: string = ''): Boolean;
+  const ABareWord: string = ''): Boolean; overload;
+function FlagGiven(const AArguments: array of string;
+  const AOptions: TOptionArray;
+  const ALongName, AShortName, ABareWord: string;
+  const ARules: TParseRules): Boolean; overload;
 
 { The index of END_OF_OPTIONS_MARKER as ParseArguments reads it without
   AStopAtFirstPositional, or Length(AArguments) when the arguments have
@@ -85,7 +129,10 @@ function FlagGiven(const AArguments: array of string;
   marker. Applies no option and raises nothing: an argument ParseArguments
   would reject is skipped. }
 function EndOfOptionsIndex(const AArguments: array of string;
-  const AOptions: TOptionArray): Integer;
+  const AOptions: TOptionArray): Integer; overload;
+function EndOfOptionsIndex(const AArguments: array of string;
+  const AOptions: TOptionArray; const ARules: TParseRules): Integer;
+  overload;
 
 { The process's own arguments from position AStartArg onward. }
 function GetCommandLineArguments(
@@ -95,10 +142,14 @@ function GetCommandLineArguments(
 
   AStartArg defaults to 1 (the first real argv after the program name).
   Callers that need to skip leading words pass a higher position.
-  AStrictSingleDash is ParseArguments' choice of the same name. }
+  AStrictSingleDash and ARules are ParseArguments' choices of the same
+  names. }
 function ParseCommandLine(const AOptions: TOptionArray;
   AStartArg: Integer = 1;
-  const AStrictSingleDash: Boolean = False): TStringList;
+  const AStrictSingleDash: Boolean = False): TStringList; overload;
+function ParseCommandLine(const AOptions: TOptionArray;
+  const ARules: TParseRules;
+  const AStartArg: Integer = 1): TStringList; overload;
 
 implementation
 
@@ -127,7 +178,8 @@ type
     Value: string;        { akOption }
     HasEquals: Boolean;   { akOption: the argument spelled `=` }
     Width: Integer;       { arguments read: 2 with a separated value }
-    Rejection: string;    { akRejected: the TParseError message }
+    Rejection: string;    { akRejected: the error message }
+    UsageError: Boolean;  { akRejected: a TCLIUsageError }
   end;
 
 procedure SplitFlag(const AArg: string; out AName, AValue: string;
@@ -215,7 +267,7 @@ begin
   Digits := 0;
   SeenPoint := False;
   for I := 2 to Length(AArg) do
-    if AArg[I] in ['0'..'9'] then
+    if (AArg[I] >= '0') and (AArg[I] <= '9') then
       Inc(Digits)
     else if (AArg[I] = '.') and (not SeenPoint) and (Digits > 0) and
             (I < Length(AArg)) then
@@ -225,21 +277,97 @@ begin
   Result := Digits > 0;
 end;
 
+{ The flag that AArg gives a value to by its short name (`-V=1`), or nil. }
+function FindShortFlagGivenValue(const AOptions: TOptionArray;
+  const AArg: string; out AShortName, AValue: string): TOptionBase;
+var
+  EqualPos: Integer;
+begin
+  Result := nil;
+  EqualPos := Pos(FLAG_VALUE_SEPARATOR, AArg);
+  if EqualPos <= 2 then
+    Exit;
+  AShortName := Copy(AArg, 2, EqualPos - 2);
+  AValue := Copy(AArg, EqualPos + 1, MaxInt);
+  Result := FindOptionShortExact(AOptions, AShortName);
+  if not (Result is TFlagOption) then
+    Result := nil;
+end;
+
+{ Whether AArg is an option's spelling, so that under
+  prSeparateValueUnlessOption it is no separate value for the option before
+  it. }
+function ReadsAsOption(const AArg: string;
+  const AOptions: TOptionArray): Boolean;
+var
+  Name, Value: string;
+begin
+  if Copy(AArg, 1, Length(LONG_FLAG_PREFIX)) = LONG_FLAG_PREFIX then
+    Exit(True);
+  if (Length(AArg) < 2) or (AArg[1] <> SHORT_FLAG_CHAR) then
+    Exit(False);
+  Name := Copy(AArg, 2, MaxInt);
+  Result := ((Length(AArg) = 2) and not IsNegativeNumber(AArg))
+    or (FindOptionShortExact(AOptions, Name) <> nil)
+    or (FindOptionShortAttached(AOptions, Name, Value) <> nil);
+end;
+
+procedure Reject(var AReading: TArgumentReading; const AMessage: string);
+begin
+  AReading.Kind := akRejected;
+  AReading.Rejection := AMessage;
+end;
+
+procedure RejectFlagValue(var AReading: TArgumentReading;
+  const AFlag, AValue: string);
+begin
+  Reject(AReading, Format('%s does not take a value; got "%s". Omit the ' +
+    'flag to leave it off', [AFlag, AValue]));
+  AReading.UsageError := True;
+end;
+
+{ Gives the option named by AArguments[AIndex] the next argument as its
+  value, or rejects the reading when there is none for it. ARefusesDash is
+  the default rule for the option's spelling: whether an argument that
+  begins with a dash is no value. }
+procedure ReadSeparateValue(var AReading: TArgumentReading;
+  const AArguments: array of string; const AIndex: Integer;
+  const AOptions: TOptionArray; const ARules: TParseRules;
+  const ARefusesDash: Boolean);
+var
+  Missing: Boolean;
+begin
+  if AIndex >= High(AArguments) then
+    Missing := True
+  else if prSeparateValueUnlessOption in ARules then
+    Missing := ReadsAsOption(AArguments[AIndex + 1], AOptions)
+  else
+    Missing := ARefusesDash and
+      (Copy(AArguments[AIndex + 1], 1, 1) = SHORT_FLAG_CHAR);
+  if Missing then
+    Reject(AReading, Format('%s requires a value', [AArguments[AIndex]]))
+  else
+  begin
+    AReading.Value := AArguments[AIndex + 1];
+    AReading.Width := 2;
+  end;
+end;
+
 function ReadArgument(const AArguments: array of string;
   const AIndex: Integer; const AOptions: TOptionArray;
-  const AStrictSingleDash: Boolean): TArgumentReading;
+  const ARules: TParseRules): TArgumentReading;
 var
   Arg, Name: string;
-  HasEquals, HasNext: Boolean;
+  HasEquals: Boolean;
 begin
   Arg := AArguments[AIndex];
-  HasNext := AIndex < High(AArguments);
   Result.Kind := akOption;
   Result.Option := nil;
   Result.Value := '';
   Result.Width := 1;
   Result.HasEquals := False;
   Result.Rejection := '';
+  Result.UsageError := False;
 
   if Arg = END_OF_OPTIONS_MARKER then
     Result.Kind := akEndOfOptions
@@ -249,28 +377,18 @@ begin
     Result.HasEquals := HasEquals;
     Result.Option := FindOption(AOptions, Name);
     if Result.Option = nil then
+      Reject(Result, Format('Unknown option: --%s', [Name]))
+    else if HasEquals then
     begin
-      Result.Kind := akRejected;
-      Result.Rejection := Format('Unknown option: --%s', [Name]);
+      if (prFlagsTakeNoValue in ARules) and
+         (Result.Option is TFlagOption) then
+        RejectFlagValue(Result, LONG_FLAG_PREFIX + Name, Result.Value);
     end
     { Valued options accept the space-separated form (--mode release) as
       well as --mode=release; an option that declines a separated value,
       such as a flag, takes none. }
-    else if (Result.Value = '') and (not HasEquals) and
-            Result.Option.ConsumesSeparateValue then
-    begin
-      if (not HasNext) or
-         (Copy(AArguments[AIndex + 1], 1, 1) = SHORT_FLAG_CHAR) then
-      begin
-        Result.Kind := akRejected;
-        Result.Rejection := Format('--%s requires a value', [Name]);
-      end
-      else
-      begin
-        Result.Value := AArguments[AIndex + 1];
-        Result.Width := 2;
-      end;
-    end;
+    else if Result.Option.ConsumesSeparateValue then
+      ReadSeparateValue(Result, AArguments, AIndex, AOptions, ARules, True);
   end
   else if (Length(Arg) > 1) and
           (Arg[1] = SHORT_FLAG_CHAR) and
@@ -281,44 +399,52 @@ begin
     if Result.Option <> nil then
     begin
       if Result.Option.ConsumesSeparateValue then
-      begin
-        if not HasNext then
-        begin
-          Result.Kind := akRejected;
-          Result.Rejection := Format('-%s requires a value', [Name]);
-        end
-        else
-        begin
-          Result.Value := AArguments[AIndex + 1];
-          Result.Width := 2;
-        end;
-      end;
-    end
-    else
-    begin
-      Result.Option := FindOptionShortAttached(AOptions, Name, Result.Value);
-      if Result.Option = nil then
-      begin
-        { Preserve the pre-valued-short behavior for multi-character
-          single-dash tokens when no option opted into attachment:
-          they remain positional. A one-character short name is the
-          only shape that was previously recognized and rejected as
-          unknown. Strict parsing rejects every unknown single-dash
-          argument except a negative number. }
-        if AStrictSingleDash and IsNegativeNumber(Arg) then
-          Result.Kind := akPositional
-        else if AStrictSingleDash or (Length(Name) = 1) then
-        begin
-          Result.Kind := akRejected;
-          Result.Rejection := Format('Unknown option: %s', [Arg]);
-        end
-        else
-          Result.Kind := akPositional;
-      end;
+        ReadSeparateValue(Result, AArguments, AIndex, AOptions, ARules,
+          False);
+      Exit;
     end;
+
+    Result.Option := FindOptionShortAttached(AOptions, Name, Result.Value);
+    if Result.Option <> nil then
+    begin
+      if (prAttachedShortValueAfterEquals in ARules) and
+         (Copy(Result.Value, 1, 1) = FLAG_VALUE_SEPARATOR) then
+      begin
+        Delete(Result.Value, 1, 1);
+        Result.HasEquals := True;
+      end;
+      Exit;
+    end;
+
+    if (prFlagsTakeNoValue in ARules) and
+       (FindShortFlagGivenValue(AOptions, Arg, Name, Result.Value) <> nil) then
+      RejectFlagValue(Result, SHORT_FLAG_CHAR + Name, Result.Value)
+    { Preserve the pre-valued-short behavior for multi-character
+      single-dash tokens when no option opted into attachment:
+      they remain positional. A one-character short name is the
+      only shape that was previously recognized and rejected as
+      unknown. Strict parsing rejects every unknown single-dash
+      argument except a negative number. }
+    else if (prStrictSingleDash in ARules) and IsNegativeNumber(Arg) then
+      Result.Kind := akPositional
+    else if (prStrictSingleDash in ARules) or (Length(Arg) = 2) then
+      Reject(Result, Format('Unknown option: %s', [Arg]))
+    else
+      Result.Kind := akPositional;
   end
   else
     Result.Kind := akPositional;
+end;
+
+{ The rules that the Boolean parameters of the older overloads name. }
+function RulesOf(const AStopAtFirstPositional,
+  AStrictSingleDash: Boolean): TParseRules;
+begin
+  Result := [];
+  if AStopAtFirstPositional then
+    Include(Result, prStopAtFirstPositional);
+  if AStrictSingleDash then
+    Include(Result, prStrictSingleDash);
 end;
 
 function ArgumentsAfterMarker(const APositionals: TStrings): Integer;
@@ -333,6 +459,13 @@ function ParseArguments(const AArguments: array of string;
   const AOptions: TOptionArray;
   const AStopAtFirstPositional: Boolean = False;
   const AStrictSingleDash: Boolean = False): TStringList;
+begin
+  Result := ParseArguments(AArguments, AOptions,
+    RulesOf(AStopAtFirstPositional, AStrictSingleDash));
+end;
+
+function ParseArguments(const AArguments: array of string;
+  const AOptions: TOptionArray; const ARules: TParseRules): TStringList;
 var
   I, VerbatimFrom: Integer;
   Reading: TArgumentReading;
@@ -343,10 +476,13 @@ begin
     VerbatimFrom := Length(AArguments);
     while I < VerbatimFrom do
     begin
-      Reading := ReadArgument(AArguments, I, AOptions, AStrictSingleDash);
+      Reading := ReadArgument(AArguments, I, AOptions, ARules);
       case Reading.Kind of
         akRejected:
-          raise TParseError.Create(Reading.Rejection);
+          if Reading.UsageError then
+            raise TCLIUsageError.Create(Reading.Rejection)
+          else
+            raise TParseError.Create(Reading.Rejection);
         akOption:
           Reading.Option.ApplyExplicit(Reading.Value, Reading.HasEquals);
         akEndOfOptions:
@@ -357,7 +493,7 @@ begin
           end;
         akPositional:
           begin
-            if AStopAtFirstPositional then
+            if prStopAtFirstPositional in ARules then
               VerbatimFrom := I
             else
               Result.Add(AArguments[I]);
@@ -378,8 +514,8 @@ end;
   never compared. }
 function ScanForFlag(const AArguments: array of string;
   const AOptions: TOptionArray; const ALongName, AShortName,
-  ABareWord: string; const AStopAtFirstPositional,
-  AStrictSingleDash: Boolean): Boolean;
+  ABareWord: string; const ALeadingOnly: Boolean;
+  const ARules: TParseRules): Boolean;
 var
   I: Integer;
   Reading: TArgumentReading;
@@ -387,9 +523,9 @@ begin
   I := 0;
   while I <= High(AArguments) do
   begin
-    Reading := ReadArgument(AArguments, I, AOptions, AStrictSingleDash);
+    Reading := ReadArgument(AArguments, I, AOptions, ARules);
     if (Reading.Kind = akEndOfOptions) or
-       (AStopAtFirstPositional and (Reading.Kind = akPositional)) then
+       (ALeadingOnly and (Reading.Kind = akPositional)) then
       Exit(False);
     if ((ALongName <> '') and
         (AArguments[I] = LONG_FLAG_PREFIX + ALongName)) or
@@ -406,27 +542,50 @@ function LeadingFlagGiven(const AArguments: array of string;
   const AOptions: TOptionArray; const ALongName, AShortName: string;
   const AStrictSingleDash: Boolean = False): Boolean;
 begin
+  Result := LeadingFlagGiven(AArguments, AOptions, ALongName, AShortName,
+    RulesOf(False, AStrictSingleDash));
+end;
+
+function LeadingFlagGiven(const AArguments: array of string;
+  const AOptions: TOptionArray; const ALongName, AShortName: string;
+  const ARules: TParseRules): Boolean;
+begin
   Result := ScanForFlag(AArguments, AOptions, ALongName, AShortName, '',
-    True, AStrictSingleDash);
+    True, ARules);
 end;
 
 function FlagGiven(const AArguments: array of string;
   const AOptions: TOptionArray; const ALongName, AShortName: string;
   const ABareWord: string = ''): Boolean;
 begin
+  Result := FlagGiven(AArguments, AOptions, ALongName, AShortName,
+    ABareWord, []);
+end;
+
+function FlagGiven(const AArguments: array of string;
+  const AOptions: TOptionArray;
+  const ALongName, AShortName, ABareWord: string;
+  const ARules: TParseRules): Boolean;
+begin
   Result := ScanForFlag(AArguments, AOptions, ALongName, AShortName,
-    ABareWord, False, False);
+    ABareWord, False, ARules);
 end;
 
 function EndOfOptionsIndex(const AArguments: array of string;
   const AOptions: TOptionArray): Integer;
+begin
+  Result := EndOfOptionsIndex(AArguments, AOptions, []);
+end;
+
+function EndOfOptionsIndex(const AArguments: array of string;
+  const AOptions: TOptionArray; const ARules: TParseRules): Integer;
 var
   Reading: TArgumentReading;
 begin
   Result := 0;
   while Result <= High(AArguments) do
   begin
-    Reading := ReadArgument(AArguments, Result, AOptions, False);
+    Reading := ReadArgument(AArguments, Result, AOptions, ARules);
     if Reading.Kind = akEndOfOptions then
       Exit;
     Inc(Result, Reading.Width);
@@ -450,8 +609,15 @@ function ParseCommandLine(const AOptions: TOptionArray;
   AStartArg: Integer = 1;
   const AStrictSingleDash: Boolean = False): TStringList;
 begin
+  Result := ParseCommandLine(AOptions, RulesOf(False, AStrictSingleDash),
+    AStartArg);
+end;
+
+function ParseCommandLine(const AOptions: TOptionArray;
+  const ARules: TParseRules; const AStartArg: Integer = 1): TStringList;
+begin
   Result := ParseArguments(GetCommandLineArguments(AStartArg), AOptions,
-    False, AStrictSingleDash);
+    ARules);
 end;
 
 end.

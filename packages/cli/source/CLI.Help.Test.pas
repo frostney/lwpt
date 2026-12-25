@@ -25,7 +25,7 @@ type
     procedure TestOptionWithoutShortNameKeepsItsLongForm;
     procedure TestShortNameLeadsTheLongForm;
     procedure TestMultiCharacterShortNameLeadsTheLongForm;
-    procedure TestGeneratedHelpListsShortNamesInOneColumn;
+    procedure TestGeneratedHelpListsVisibleOptionsInOneColumn;
   end;
 
   TTestColor = (tcRed, tcGreen);
@@ -101,18 +101,23 @@ begin
   end;
 end;
 
-procedure THelpLabelSuite.TestGeneratedHelpListsShortNamesInOneColumn;
+procedure THelpLabelSuite.TestGeneratedHelpListsVisibleOptionsInOneColumn;
 var
   Options: TOptionArray;
   Output: TStringOption;
   Text: string;
   I: Integer;
 begin
-  SetLength(Options, 2);
+  SetLength(Options, 3);
   Options[0] := TFlagOption.Create('release', 'Optimize');
   Output := TStringOption.Create('output', 'Output path');
   Output.ShortName := 'o';
   Options[1] := Output;
+  { A hidden option is not listed, does not widen the column and brings no
+    heading of its own. }
+  Options[2] := TFlagOption.Create('a-much-longer-hidden-flag', 'Unlisted',
+    'Internal');
+  Options[2].Hidden := True;
   try
     Text := GenerateHelpText('tool', '[options] <file>', Options);
     Expect<string>(Text).ToBe(
@@ -137,8 +142,8 @@ begin
     TestShortNameLeadsTheLongForm);
   Test('a multi-character short name leads the long form',
     TestMultiCharacterShortNameLeadsTheLongForm);
-  Test('generated help lists short names with one help column',
-    TestGeneratedHelpListsShortNamesInOneColumn);
+  Test('generated help lists the visible options with one help column',
+    TestGeneratedHelpListsVisibleOptionsInOneColumn);
 end;
 
 begin

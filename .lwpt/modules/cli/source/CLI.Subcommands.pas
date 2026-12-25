@@ -27,7 +27,8 @@ uses
   Classes,
   SysUtils,
 
-  CLI.Options;
+  CLI.Options,
+  CLI.Parser;
 
 const
   { The exit code of a usage error unless the host sets another one: the
@@ -127,11 +128,13 @@ type
     FUsageExitCode : Integer;
     FUsageHelpToStandardError : Boolean;
     FBareInvocation : TBareInvocation;
-    FStrictSingleDash : Boolean;
+    FParseRules : TParseRules;
     FStrictTopLevelFlags : Boolean;
     FExactCommandNames : Boolean;
     FOnCommandCompleted : TSubcommandCompletionHandler;
     FOnCommandPrepared : TSubcommandPreparedHandler;
+    function GetStrictSingleDash: Boolean;
+    procedure SetStrictSingleDash(const AValue: Boolean);
     function FindTopLevelFlag(const AArgument: string): TTopLevelFlag;
     function FindCommand(const AName: string;
       const AExact: Boolean): TSubcommand;
@@ -204,7 +207,13 @@ type
       pass-through command's first positional on are unaffected. False by
       default. }
     property StrictSingleDash: Boolean
-      read FStrictSingleDash write FStrictSingleDash;
+      read GetStrictSingleDash write SetStrictSingleDash;
+    { The rules every command's arguments are read under (TParseRule in
+      CLI.Parser). Empty by default. StrictSingleDash is the
+      prStrictSingleDash rule under an older name, so setting either one
+      shows in the other; a pass-through command adds
+      prStopAtFirstPositional for itself. }
+    property ParseRules: TParseRules read FParseRules write FParseRules;
     { When True, a top-level flag or the built-in top-level help (`help`,
       `--help`, `-h`) must be the only argument: any argument after it is a
       usage error (`unexpected argument after --version: extra`), and the
@@ -231,9 +240,6 @@ type
   end;
 
 implementation
-
-uses
-  CLI.Parser;
 
 const
   HELP_WORD = 'help';
@@ -297,6 +303,20 @@ constructor TSubcommandRegistry.Create;
 begin
   inherited Create;
   FUsageExitCode := DEFAULT_USAGE_EXIT_CODE;
+  FParseRules := [];
+end;
+
+function TSubcommandRegistry.GetStrictSingleDash: Boolean;
+begin
+  Result := prStrictSingleDash in FParseRules;
+end;
+
+procedure TSubcommandRegistry.SetStrictSingleDash(const AValue: Boolean);
+begin
+  if AValue then
+    Include(FParseRules, prStrictSingleDash)
+  else
+    Exclude(FParseRules, prStrictSingleDash);
 end;
 
 destructor TSubcommandRegistry.Destroy;
@@ -551,7 +571,7 @@ end;
 procedure TSubcommandRegistry.PrintSubcommandHelp(const AProgramName: string;
   ASub: TSubcommand);
 var
-  i: Integer;
+  i, Listed: Integer;
   Names, HelpTexts: array of string;
 begin
   WriteLn(AProgramName, ' ', ASub.Name, ' — ', ASub.Summary);
@@ -561,19 +581,22 @@ begin
     Write(' ', ASub.UsageArg);
   WriteLn;
 
-  if Length(ASub.Options) > 0 then
-  begin
-    { HelpLabel (see CLI.Options) shows the short name and value shape:
-      -o, --name=<value>. }
-    SetLength(Names, Length(ASub.Options));
-    SetLength(HelpTexts, Length(ASub.Options));
-    for i := 0 to High(ASub.Options) do
+  { HelpLabel (see CLI.Options) shows the short name and value shape:
+    -o, --name=<value>. }
+  SetLength(Names, Length(ASub.Options));
+  SetLength(HelpTexts, Length(ASub.Options));
+  Listed := 0;
+  for i := 0 to High(ASub.Options) do
+    if not ASub.Options[i].Hidden then
     begin
-      Names[i] := ASub.Options[i].HelpLabel;
-      HelpTexts[i] := ASub.Options[i].HelpText;
+      Names[Listed] := ASub.Options[i].HelpLabel;
+      HelpTexts[Listed] := ASub.Options[i].HelpText;
+      Inc(Listed);
     end;
+  SetLength(Names, Listed);
+  SetLength(HelpTexts, Listed);
+  if Listed > 0 then
     WriteOptionRows(Output, Names, HelpTexts);
-  end;
 
   WriteLn;
   WriteLn('run "', AProgramName, ' --help" to see all commands');
@@ -589,15 +612,14 @@ end;
   takes (`-o help`, a `--` after `-o`) is neither a help request nor the
   end of options. }
 function HelpRequested(const ASub: TSubcommand;
-  const AArguments: array of string;
-  const AStrictSingleDash: Boolean): Boolean;
+  const AArguments: array of string; const ARules: TParseRules): Boolean;
 begin
   if ASub.PassThrough then
     Result := LeadingFlagGiven(AArguments, ASub.Options, HELP_WORD,
-      HELP_SHORT_NAME, AStrictSingleDash)
+      HELP_SHORT_NAME, ARules)
   else
     Result := FlagGiven(AArguments, ASub.Options, HELP_WORD,
-      HELP_SHORT_NAME, HELP_WORD);
+      HELP_SHORT_NAME, HELP_WORD, ARules);
 end;
 
 { A usage error of the whole line (an unknown or missing command, or an
@@ -637,6 +659,7 @@ var
   Completion : TSubcommandCompletion;
   PreparationError : string;
   TopLevelHelp : Boolean;
+  Rules : TParseRules;
 begin
   if Length(AArguments) < 1 then
   begin
@@ -695,15 +718,17 @@ begin
     for i := FirstArgument to High(AArguments) do
       CommandArguments[i - FirstArgument] := AArguments[i];
 
-    if HelpRequested(Sub, CommandArguments, FStrictSingleDash) then
+    Rules := FParseRules;
+    if Sub.PassThrough then
+      Include(Rules, prStopAtFirstPositional);
+    if HelpRequested(Sub, CommandArguments, Rules) then
     begin
       PrintSubcommandHelp(AProgramName, Sub);
       Exit(0);
     end;
 
     try
-      Positionals := ParseArguments(CommandArguments, Sub.Options,
-        Sub.PassThrough, FStrictSingleDash);
+      Positionals := ParseArguments(CommandArguments, Sub.Options, Rules);
     except
       on E: TParseError do
       begin

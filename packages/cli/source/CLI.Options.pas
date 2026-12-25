@@ -9,9 +9,14 @@
   gone; types live in the CLI namespace now). See docs/contributor/packages.md.
 
   Surface kept:
-    - TParseError                  — raised on user input errors
+    - TParseError                  — raised on user input errors, with
+                                     TCLIUsageError for an unusable
+                                     invocation and EOptionValueError for a
+                                     rejected value
     - TOptionBase + subclasses     — Flag / String / OptionalString /
-                                     Integer / Int64 / Repeatable / Enum<T>
+                                     Integer / Int64 / ByteSize / Duration /
+                                     Count / ScopeList / Removed /
+                                     Repeatable / Enum<T>
     - TOptionArray                 — flat array; the consumer-facing
                                      shape that ParseCommandLine eats
     - TOptionList                  — fluent registry that owns the
@@ -38,8 +43,32 @@ uses
   SysUtils,
   TypInfo;
 
+const
+  { The conventional exit status of an unusable invocation. A program that
+    tells one from a failure of its own work exits with it for a
+    TCLIUsageError; the package itself never exits. }
+  EXIT_CODE_USAGE = 2;
+
 type
   TParseError = class(Exception);
+
+  { The invocation itself cannot be used: a removed option, or a value given
+    to a flag under prFlagsTakeNoValue (CLI.Parser). A program raises it for
+    its own rules, such as two options that exclude each other. }
+  TCLIUsageError = class(TParseError);
+
+  { A value that its option rejects. Value and Reason are the parts of the
+    message, for a program that reports the same error in other words, such
+    as for a key in a config file. }
+  EOptionValueError = class(TParseError)
+  private
+    FValue: string;
+    FReason: string;
+  public
+    constructor CreateValue(const AOptionName, AValue, AReason: string);
+    property Value: string read FValue;
+    property Reason: string read FReason;
+  end;
 
   TOptionBase = class
   private
@@ -51,10 +80,20 @@ type
     FPresent: Boolean;
     FFromCommandLine: Boolean;
     FAllowAttachedShortValue: Boolean;
+    FHidden: Boolean;
+    FCommandLineOnly: Boolean;
+    FExtension: TObject;
+    procedure SetExtension(const AExtension: TObject);
   public
     constructor Create(const ALongName, AHelpText: string; const AGroup: string = '');
+    destructor Destroy; override;
 
     procedure Apply(const AValue: string); virtual; abstract;
+    { Raises TParseError when Apply would reject AValue, and applies nothing.
+      For a value that is checked before it is used, such as one from a
+      config file. The default accepts every value, so a subclass whose
+      Apply rejects some overrides it. }
+    procedure CheckValue(const AValue: string); virtual;
     { Applies one occurrence from the command line. AHasEquals tells
       `--name=` (True, empty AValue) from `--name` (False); it is False for
       a separated value (`--name value`, `-n value`) and an attached short
@@ -78,8 +117,9 @@ type
     { Mark this option as present without applying a value.
       Used by the config layer to record that a key existed in the
       config file even when no concrete values were produced (e.g.
-      an empty array). }
-    procedure MarkPresent;
+      an empty array). A string option's earlier value is cleared, so the
+      option reads as present and empty. }
+    procedure MarkPresent; virtual;
 
     { Mark this option as having been set by the command line.
       Called after ParseCommandLine so that per-file config can
@@ -96,10 +136,21 @@ type
     { Alternate name used in config files when different from LongName.
       When empty, config files use LongName as usual. }
     property ConfigName: string read FConfigName write FConfigName;
-    property HelpText: string read FHelpText;
+    property HelpText: string read FHelpText write FHelpText;
     property Group: string read FGroup;
     property Present: Boolean read FPresent;
     property FromCommandLine: Boolean read FFromCommandLine;
+    { When True, every help surface leaves the option out. It still parses. }
+    property Hidden: Boolean read FHidden write FHidden;
+    { When True, the option belongs on the command line only. The package
+      reads no config file: a program that does refuses the option's key
+      there. }
+    property CommandLineOnly: Boolean read FCommandLineOnly
+      write FCommandLineOnly;
+    { What a program keeps about the option that the package does not know,
+      such as rules for its config files. The option owns the object: it
+      frees it with itself, and when another one is set. Nil by default. }
+    property Extension: TObject read FExtension write SetExtension;
   end;
 
   TOptionArray = array of TOptionBase;
@@ -115,6 +166,7 @@ type
   private
     FValue: string;
   public
+    procedure MarkPresent; override;
     procedure Apply(const AValue: string); override;
     function FormatForHelp: string; override;
 
@@ -137,6 +189,7 @@ type
   private
     FHasValue: Boolean;
   public
+    procedure MarkPresent; override;
     procedure Apply(const AValue: string); override;
     procedure ApplyExplicit(const AValue: string;
       const AHasEquals: Boolean); override;
@@ -149,8 +202,10 @@ type
   TIntegerOption = class(TOptionBase)
   private
     FValue: Integer;
+    function ParseValue(const AValue: string): Integer;
   public
     procedure Apply(const AValue: string); override;
+    procedure CheckValue(const AValue: string); override;
     function FormatForHelp: string; override;
 
     function ValueOr(const ADefault: Integer): Integer;
@@ -161,13 +216,114 @@ type
   TInt64Option = class(TOptionBase)
   private
     FValue: Int64;
+    FMaximum: Int64;
+  protected
+    { The number AValue spells, or a TParseError. A kind with a spelling of
+      its own overrides this alone; Maximum is checked on its result. }
+    function ParseText(const AValue: string): Int64; virtual;
+    procedure RaiseInvalidValue(const AValue, AReason: string);
   public
     procedure Apply(const AValue: string); override;
+    procedure CheckValue(const AValue: string); override;
     function FormatForHelp: string; override;
 
     function ValueOr(const ADefault: Int64): Int64;
+    { The value Apply would set for AValue, without setting it. }
+    function Parse(const AValue: string): Int64;
 
     property Value: Int64 read FValue;
+    { The largest value accepted; a larger one is an EOptionValueError.
+      0, the default, sets no limit of its own. }
+    property Maximum: Int64 read FMaximum write FMaximum;
+  end;
+
+  { A number of bytes: `65536`, `64KiB`, `64MiB` (CLI.Units). }
+  TByteSizeOption = class(TInt64Option)
+  protected
+    function ParseText(const AValue: string): Int64; override;
+  public
+    function FormatForHelp: string; override;
+  end;
+
+  { A duration in milliseconds: `500`, `500ms`, `5s`, `2m` (CLI.Units). }
+  TDurationOption = class(TInt64Option)
+  protected
+    function ParseText(const AValue: string): Int64; override;
+  public
+    function FormatForHelp: string; override;
+    { ValueOr as an Integer, which every accepted duration fits. }
+    function Milliseconds(const ADefault: Integer): Integer;
+  end;
+
+  { A whole number that is not negative (CLI.Units). }
+  TCountOption = class(TInt64Option)
+  protected
+    function ParseText(const AValue: string): Int64; override;
+  end;
+
+  { `--name`, `--name=scope` or `--name=scope,scope`: something granted as a
+    whole or for the scopes listed. Repeated occurrences add up. The option
+    never takes the next argument, so `--allow-read main.x` grants reading
+    as a whole and leaves `main.x` a positional. }
+  TScopeListOption = class(TOptionBase)
+  private
+    FScopePlaceholder: string;
+    FRequiresScope: Boolean;
+    FUnscopedMeaning: string;
+    FScopeRequirement: string;
+    FUnscoped: Boolean;
+    FScopes: TStringList;
+    procedure AddScopes(const AValue: string; const AScopes: TStrings);
+    procedure RefuseMissingScope;
+  public
+    { AScopePlaceholder stands for a scope in help (`--name[=<path>,...]`).
+      ARequiresScope refuses `--name` without a scope.
+      AUnscopedMeaning ends the error for `--name=`: `omit "=" to ...`.
+      AScopeRequirement ends the error for a missing scope: `--name needs a
+      scope: ...`. }
+    constructor Create(const ALongName, AHelpText, AScopePlaceholder: string;
+      const AGroup: string = ''; const ARequiresScope: Boolean = False;
+      const AUnscopedMeaning: string = '';
+      const AScopeRequirement: string = '');
+    destructor Destroy; override;
+
+    { An empty AValue is an occurrence without a scope. }
+    procedure Apply(const AValue: string); override;
+    procedure CheckValue(const AValue: string); override;
+    procedure ApplyExplicit(const AValue: string;
+      const AHasEquals: Boolean); override;
+    function ConsumesSeparateValue: Boolean; override;
+    function FormatForHelp: string; override;
+
+    { Whether an occurrence came without a scope. }
+    property Unscoped: Boolean read FUnscoped;
+    { Every scope given, in order, as written. }
+    property Scopes: TStringList read FScopes;
+    property RequiresScope: Boolean read FRequiresScope;
+    property ScopePlaceholder: string read FScopePlaceholder;
+  end;
+
+  { An option that no longer exists. It is left out of help and still
+    parses, so that using it is a TCLIUsageError naming its replacement
+    (`--old was removed in Demo 2.0; use --new instead`) rather than an
+    unknown option. }
+  TRemovedOption = class(TOptionBase)
+  private
+    FReplacement: string;
+    FRemovedIn: string;
+  public
+    { ARemovedIn names the release, the program's name included when the
+      message should have it (`Demo 2.0`). AReplacement is the advice after
+      it (`use --new instead`). }
+    constructor Create(const ALongName, ARemovedIn, AReplacement: string);
+    procedure Apply(const AValue: string); override;
+    procedure CheckValue(const AValue: string); override;
+    function ConsumesSeparateValue: Boolean; override;
+    function FormatForHelp: string; override;
+    function RemovedMessage: string;
+
+    property RemovedIn: string read FRemovedIn;
+    property Replacement: string read FReplacement;
   end;
 
   TRepeatableOption = class(TOptionBase)
@@ -188,11 +344,15 @@ type
     FOrdinal: Integer;
     FPrefixLength: Integer;
     function JoinStrippedNames(const ASeparator: string): string;
+    function StrippedNameMatches(const AEnumName: AnsiString;
+      const AValue: string): Boolean;
+    function OrdinalOf(const AValue: string): Integer;
   public
     constructor Create(const ALongName, AHelpText: string; const AGroup: string = '';
       const APrefixLength: Integer = 2);
 
     procedure Apply(const AValue: string); override;
+    procedure CheckValue(const AValue: string); override;
     function FormatForHelp: string; override;
     function ValidValues: string; override;
 
@@ -231,6 +391,23 @@ function ConcatOptions(const AArrays: array of TOptionArray): TOptionArray;
 function FormatHelpLabel(const AShortName, ALongForm: string): string;
 
 implementation
+
+uses
+  CLI.Units;
+
+const
+  SCOPE_SEPARATOR = ',';
+
+{ EOptionValueError }
+
+constructor EOptionValueError.CreateValue(const AOptionName, AValue,
+  AReason: string);
+begin
+  inherited CreateFmt('Invalid value for --%s: %s (%s)',
+    [AOptionName, AValue, AReason]);
+  FValue := AValue;
+  FReason := AReason;
+end;
 
 function FormatHelpLabel(const AShortName, ALongForm: string): string;
 begin
@@ -274,6 +451,27 @@ begin
   FPresent := False;
   FFromCommandLine := False;
   FAllowAttachedShortValue := False;
+  FHidden := False;
+  FCommandLineOnly := False;
+  FExtension := nil;
+end;
+
+destructor TOptionBase.Destroy;
+begin
+  FExtension.Free;
+  inherited Destroy;
+end;
+
+procedure TOptionBase.SetExtension(const AExtension: TObject);
+begin
+  if AExtension = FExtension then
+    Exit;
+  FExtension.Free;
+  FExtension := AExtension;
+end;
+
+procedure TOptionBase.CheckValue(const AValue: string);
+begin
 end;
 
 procedure TOptionBase.MarkFromCommandLine;
@@ -326,6 +524,12 @@ end;
 
 { TStringOption }
 
+procedure TStringOption.MarkPresent;
+begin
+  FValue := '';
+  inherited MarkPresent;
+end;
+
 procedure TStringOption.Apply(const AValue: string);
 begin
   FValue := AValue;
@@ -346,6 +550,12 @@ begin
 end;
 
 { TOptionalStringOption }
+
+procedure TOptionalStringOption.MarkPresent;
+begin
+  FHasValue := False;
+  inherited MarkPresent;
+end;
 
 procedure TOptionalStringOption.Apply(const AValue: string);
 begin
@@ -375,15 +585,22 @@ end;
 
 { TIntegerOption }
 
-procedure TIntegerOption.Apply(const AValue: string);
-var
-  Parsed: Integer;
+function TIntegerOption.ParseValue(const AValue: string): Integer;
 begin
-  if not TryStrToInt(AValue, Parsed) then
+  if not TryStrToInt(AValue, Result) then
     raise TParseError.CreateFmt('Invalid integer value for --%s: %s',
       [LongName, AValue]);
-  FValue := Parsed;
+end;
+
+procedure TIntegerOption.Apply(const AValue: string);
+begin
+  FValue := ParseValue(AValue);
   FPresent := True;
+end;
+
+procedure TIntegerOption.CheckValue(const AValue: string);
+begin
+  ParseValue(AValue);
 end;
 
 function TIntegerOption.FormatForHelp: string;
@@ -401,15 +618,34 @@ end;
 
 { TInt64Option }
 
-procedure TInt64Option.Apply(const AValue: string);
-var
-  Parsed: Int64;
+procedure TInt64Option.RaiseInvalidValue(const AValue, AReason: string);
 begin
-  if not TryStrToInt64(AValue, Parsed) then
+  raise EOptionValueError.CreateValue(LongName, AValue, AReason);
+end;
+
+function TInt64Option.ParseText(const AValue: string): Int64;
+begin
+  if not TryStrToInt64(AValue, Result) then
     raise TParseError.CreateFmt('Invalid integer value for --%s: %s',
       [LongName, AValue]);
-  FValue := Parsed;
+end;
+
+function TInt64Option.Parse(const AValue: string): Int64;
+begin
+  Result := ParseText(AValue);
+  if (FMaximum > 0) and (Result > FMaximum) then
+    RaiseInvalidValue(AValue, TOO_LARGE_ERROR);
+end;
+
+procedure TInt64Option.Apply(const AValue: string);
+begin
+  FValue := Parse(AValue);
   FPresent := True;
+end;
+
+procedure TInt64Option.CheckValue(const AValue: string);
+begin
+  Parse(AValue);
 end;
 
 function TInt64Option.FormatForHelp: string;
@@ -423,6 +659,204 @@ begin
     Result := FValue
   else
     Result := ADefault;
+end;
+
+{ TByteSizeOption }
+
+function TByteSizeOption.ParseText(const AValue: string): Int64;
+var
+  Reason: string;
+begin
+  if not TryParseByteSize(AValue, Result, Reason) then
+    RaiseInvalidValue(AValue, Reason);
+end;
+
+function TByteSizeOption.FormatForHelp: string;
+begin
+  Result := '--' + LongName + '=<bytes>';
+end;
+
+{ TDurationOption }
+
+function TDurationOption.ParseText(const AValue: string): Int64;
+var
+  Reason: string;
+begin
+  if not TryParseDurationMilliseconds(AValue, Result, Reason) then
+    RaiseInvalidValue(AValue, Reason);
+end;
+
+function TDurationOption.FormatForHelp: string;
+begin
+  Result := '--' + LongName + '=<duration>';
+end;
+
+function TDurationOption.Milliseconds(const ADefault: Integer): Integer;
+begin
+  Result := Integer(ValueOr(ADefault));
+end;
+
+{ TCountOption }
+
+function TCountOption.ParseText(const AValue: string): Int64;
+var
+  Reason: string;
+begin
+  if not TryParseNonNegativeCount(AValue, Result, Reason) then
+    RaiseInvalidValue(AValue, Reason);
+end;
+
+{ TScopeListOption }
+
+constructor TScopeListOption.Create(const ALongName, AHelpText,
+  AScopePlaceholder: string; const AGroup: string;
+  const ARequiresScope: Boolean; const AUnscopedMeaning: string;
+  const AScopeRequirement: string);
+begin
+  inherited Create(ALongName, AHelpText, AGroup);
+  FScopePlaceholder := AScopePlaceholder;
+  FRequiresScope := ARequiresScope;
+  FUnscopedMeaning := AUnscopedMeaning;
+  FScopeRequirement := AScopeRequirement;
+  FUnscoped := False;
+  FScopes := TStringList.Create;
+end;
+
+destructor TScopeListOption.Destroy;
+begin
+  FScopes.Free;
+  inherited Destroy;
+end;
+
+{ Adds the scopes in AValue to AScopes, or raises TParseError and adds none.
+  A scope of only spaces is as empty as one between two commas. }
+procedure TScopeListOption.AddScopes(const AValue: string;
+  const AScopes: TStrings);
+var
+  Start, Index, FirstAdded: Integer;
+  Scope: string;
+begin
+  FirstAdded := AScopes.Count;
+  Start := 1;
+  for Index := 1 to Length(AValue) + 1 do
+    if (Index > Length(AValue)) or (AValue[Index] = SCOPE_SEPARATOR) then
+    begin
+      Scope := Copy(AValue, Start, Index - Start);
+      if Trim(Scope) = '' then
+      begin
+        while AScopes.Count > FirstAdded do
+          AScopes.Delete(AScopes.Count - 1);
+        raise TParseError.CreateFmt('Empty scope in --%s=%s',
+          [LongName, AValue]);
+      end;
+      AScopes.Add(Scope);
+      Start := Index + 1;
+    end;
+end;
+
+procedure TScopeListOption.RefuseMissingScope;
+begin
+  if not FRequiresScope then
+    Exit;
+  if FScopeRequirement <> '' then
+    raise TParseError.CreateFmt('--%s needs a scope: %s',
+      [LongName, FScopeRequirement]);
+  raise TParseError.CreateFmt('--%s needs a scope', [LongName]);
+end;
+
+procedure TScopeListOption.Apply(const AValue: string);
+begin
+  ApplyExplicit(AValue, AValue <> '');
+end;
+
+procedure TScopeListOption.CheckValue(const AValue: string);
+var
+  Checked: TStringList;
+begin
+  if AValue = '' then
+  begin
+    RefuseMissingScope;
+    Exit;
+  end;
+  Checked := TStringList.Create;
+  try
+    AddScopes(AValue, Checked);
+  finally
+    Checked.Free;
+  end;
+end;
+
+procedure TScopeListOption.ApplyExplicit(const AValue: string;
+  const AHasEquals: Boolean);
+begin
+  { An attached short value (`-rpath`) has a scope without `=`. }
+  if AValue <> '' then
+    AddScopes(AValue, FScopes)
+  else
+  begin
+    RefuseMissingScope;
+    if AHasEquals then
+    begin
+      if FUnscopedMeaning = '' then
+        raise TParseError.CreateFmt('--%s= has an empty scope list',
+          [LongName]);
+      raise TParseError.CreateFmt(
+        '--%s= has an empty scope list; omit "=" to %s',
+        [LongName, FUnscopedMeaning]);
+    end;
+    FUnscoped := True;
+  end;
+  FPresent := True;
+end;
+
+function TScopeListOption.ConsumesSeparateValue: Boolean;
+begin
+  Result := False;
+end;
+
+function TScopeListOption.FormatForHelp: string;
+begin
+  if FRequiresScope then
+    Result := '--' + LongName + '=' + FScopePlaceholder + ',...'
+  else
+    Result := '--' + LongName + '[=' + FScopePlaceholder + ',...]';
+end;
+
+{ TRemovedOption }
+
+constructor TRemovedOption.Create(const ALongName, ARemovedIn,
+  AReplacement: string);
+begin
+  inherited Create(ALongName, '');
+  FRemovedIn := ARemovedIn;
+  FReplacement := AReplacement;
+  Hidden := True;
+end;
+
+procedure TRemovedOption.Apply(const AValue: string);
+begin
+  raise TCLIUsageError.Create(RemovedMessage);
+end;
+
+procedure TRemovedOption.CheckValue(const AValue: string);
+begin
+  raise TCLIUsageError.Create(RemovedMessage);
+end;
+
+function TRemovedOption.ConsumesSeparateValue: Boolean;
+begin
+  Result := False;
+end;
+
+function TRemovedOption.FormatForHelp: string;
+begin
+  Result := '--' + LongName;
+end;
+
+function TRemovedOption.RemovedMessage: string;
+begin
+  Result := Format('--%s was removed in %s; %s',
+    [LongName, FRemovedIn, FReplacement]);
 end;
 
 { TRepeatableOption }
@@ -482,30 +916,52 @@ begin
   end;
 end;
 
-procedure TEnumOption<T>.Apply(const AValue: string);
+{ Whether AEnumName without its prefix equals AValue, in any case of the
+  ASCII letters. An enum name is an ASCII identifier, so its characters
+  compare directly, without a string conversion for each name. }
+function TEnumOption<T>.StrippedNameMatches(const AEnumName: AnsiString;
+  const AValue: string): Boolean;
+var
+  I, NameCode, ValueCode: Integer;
+begin
+  Result := Length(AEnumName) - FPrefixLength = Length(AValue);
+  if not Result then
+    Exit;
+  for I := 1 to Length(AValue) do
+  begin
+    NameCode := Ord(AEnumName[FPrefixLength + I]);
+    ValueCode := Ord(AValue[I]);
+    if (NameCode >= Ord('A')) and (NameCode <= Ord('Z')) then
+      Inc(NameCode, Ord('a') - Ord('A'));
+    if (ValueCode >= Ord('A')) and (ValueCode <= Ord('Z')) then
+      Inc(ValueCode, Ord('a') - Ord('A'));
+    if NameCode <> ValueCode then
+      Exit(False);
+  end;
+end;
+
+function TEnumOption<T>.OrdinalOf(const AValue: string): Integer;
 var
   TypeData: PTypeData;
   I: Integer;
-  EnumName: string;
-  LowerValue: string;
 begin
   TypeData := GetTypeData(TypeInfo(T));
-  LowerValue := LowerCase(AValue);
-
   for I := TypeData^.MinValue to TypeData^.MaxValue do
-  begin
-    EnumName := GetEnumName(TypeInfo(T), I);
-    if LowerCase(Copy(EnumName, FPrefixLength + 1,
-       Length(EnumName) - FPrefixLength)) = LowerValue then
-    begin
-      FOrdinal := I;
-      FPresent := True;
-      Exit;
-    end;
-  end;
-
+    if StrippedNameMatches(GetEnumName(TypeInfo(T), I), AValue) then
+      Exit(I);
   raise TParseError.CreateFmt('Invalid value for --%s: %s (valid: %s)',
     [LongName, AValue, JoinStrippedNames(', ')]);
+end;
+
+procedure TEnumOption<T>.Apply(const AValue: string);
+begin
+  FOrdinal := OrdinalOf(AValue);
+  FPresent := True;
+end;
+
+procedure TEnumOption<T>.CheckValue(const AValue: string);
+begin
+  OrdinalOf(AValue);
 end;
 
 function TEnumOption<T>.Value: T;

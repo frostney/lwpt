@@ -78,6 +78,18 @@ type
     procedure TestFlagGivenSkipsAValueAnOptionTakes;
   end;
 
+  { The rules a program opts in to, each against the default reading. }
+  TCLIParserRulesSuite = class(TTestSuite)
+  public
+    procedure SetupTests; override;
+    procedure TestFlagsIgnoreAValueByDefault;
+    procedure TestFlagsTakeNoValue;
+    procedure TestSeparateValueUnlessOption;
+    procedure TestAttachedShortValueAfterEquals;
+    procedure TestRulesNameTheOlderParameters;
+    procedure TestScansReadUnderTheSameRules;
+  end;
+
   { Records each ApplyExplicit call as `<value>|<has equals>`. }
   TRecordingFlag = class(TFlagOption)
   public
@@ -122,11 +134,16 @@ type
     { ParseArguments, with the positionals joined by `|`. }
     function Parse(const AArguments: array of string;
       const AStopAtFirstPositional: Boolean = False;
-      const AStrictSingleDash: Boolean = False): string;
+      const AStrictSingleDash: Boolean = False): string; overload;
+    function Parse(const AArguments: array of string;
+      const ARules: TParseRules): string; overload;
     { The TParseError message ParseArguments raises, or '' for none. }
     function ParseError(const AArguments: array of string;
       const AStopAtFirstPositional: Boolean = False;
-      const AStrictSingleDash: Boolean = False): string;
+      const AStrictSingleDash: Boolean = False): string; overload;
+    { The same under ARules, led by `usage: ` for a TCLIUsageError. }
+    function ParseError(const AArguments: array of string;
+      const ARules: TParseRules): string; overload;
     function HelpGiven(const AArguments: array of string): Boolean;
     { FlagGiven for --help, -h and the word `help`. }
     function HelpAnywhere(const AArguments: array of string): Boolean;
@@ -239,6 +256,24 @@ begin
   try
     Parse(AArguments, AStopAtFirstPositional, AStrictSingleDash);
   except
+    on E: TParseError do Result := E.Message;
+  end;
+end;
+
+function TParserFixture.Parse(const AArguments: array of string;
+  const ARules: TParseRules): string;
+begin
+  Result := JoinedPositionals(ParseArguments(AArguments, Options, ARules));
+end;
+
+function TParserFixture.ParseError(const AArguments: array of string;
+  const ARules: TParseRules): string;
+begin
+  Result := '';
+  try
+    Parse(AArguments, ARules);
+  except
+    on E: TCLIUsageError do Result := 'usage: ' + E.Message;
     on E: TParseError do Result := E.Message;
   end;
 end;
@@ -938,7 +973,7 @@ end;
 
 procedure TCLIParserArgumentsSuite.TestConsumesSeparateValueDefaults;
 var
-  Options: array[0..6] of TOptionBase;
+  Options: array[0..11] of TOptionBase;
   I: Integer;
 begin
   Options[0] := TFlagOption.Create('flag', '');
@@ -948,6 +983,11 @@ begin
   Options[4] := TRepeatableOption.Create('repeatable', '');
   Options[5] := TOptionalStringOption.Create('optional', '');
   Options[6] := TEnumOption<TTestColor>.Create('color', '');
+  Options[7] := TByteSizeOption.Create('bytes', '');
+  Options[8] := TDurationOption.Create('duration', '');
+  Options[9] := TCountOption.Create('count', '');
+  Options[10] := TScopeListOption.Create('scopes', '', '<path>');
+  Options[11] := TRemovedOption.Create('removed', 'Demo 2.0', 'use --new');
   try
     Expect<Boolean>(Options[0].ConsumesSeparateValue).ToBe(False);
     Expect<Boolean>(Options[1].ConsumesSeparateValue).ToBe(True);
@@ -956,6 +996,11 @@ begin
     Expect<Boolean>(Options[4].ConsumesSeparateValue).ToBe(True);
     Expect<Boolean>(Options[5].ConsumesSeparateValue).ToBe(False);
     Expect<Boolean>(Options[6].ConsumesSeparateValue).ToBe(True);
+    Expect<Boolean>(Options[7].ConsumesSeparateValue).ToBe(True);
+    Expect<Boolean>(Options[8].ConsumesSeparateValue).ToBe(True);
+    Expect<Boolean>(Options[9].ConsumesSeparateValue).ToBe(True);
+    Expect<Boolean>(Options[10].ConsumesSeparateValue).ToBe(False);
+    Expect<Boolean>(Options[11].ConsumesSeparateValue).ToBe(False);
   finally
     for I := 0 to High(Options) do
       Options[I].Free;
@@ -1047,6 +1092,189 @@ begin
   end;
 end;
 
+procedure TCLIParserRulesSuite.TestFlagsIgnoreAValueByDefault;
+var
+  Fixture: TParserFixture;
+begin
+  Fixture := TParserFixture.Create;
+  try
+    Expect<string>(Fixture.Parse(['--verbose=no', '-V=1'], [])).ToBe('-V=1');
+    Expect<Boolean>(Fixture.Verbose.Present).ToBe(True);
+  finally
+    Fixture.Free;
+  end;
+end;
+
+procedure TCLIParserRulesSuite.TestFlagsTakeNoValue;
+const
+  RULES = [prFlagsTakeNoValue];
+  ADVICE = 'Omit the flag to leave it off';
+var
+  Fixture: TParserFixture;
+begin
+  Fixture := TParserFixture.Create;
+  try
+    Expect<string>(Fixture.ParseError(['--verbose=no'], RULES)).ToBe(
+      'usage: --verbose does not take a value; got "no". ' + ADVICE);
+    Expect<string>(Fixture.ParseError(['--verbose='], RULES)).ToBe(
+      'usage: --verbose does not take a value; got "". ' + ADVICE);
+    Expect<string>(Fixture.ParseError(['-V=1'], RULES)).ToBe(
+      'usage: -V does not take a value; got "1". ' + ADVICE);
+    { It names the flag rather than an unknown option. }
+    Expect<string>(Fixture.ParseError(['-V='],
+      RULES + [prStrictSingleDash])).ToBe(
+      'usage: -V does not take a value; got "". ' + ADVICE);
+    Expect<Boolean>(Fixture.Verbose.Present).ToBe(False);
+    { Everything else reads as before: the flag alone, a valued option, a
+      dash word that names no flag, and what follows the marker. }
+    Expect<string>(Fixture.Parse(['-V', '--output=a=b', '-x=1', '--',
+      '-V=1'], RULES)).ToBe('-x=1|-V=1');
+  finally
+    Fixture.Free;
+  end;
+end;
+
+procedure TCLIParserRulesSuite.TestSeparateValueUnlessOption;
+const
+  RULES = [prSeparateValueUnlessOption];
+var
+  Fixture: TParserFixture;
+begin
+  Fixture := TParserFixture.Create;
+  try
+    { By default the long form refuses every dash and the short form none. }
+    Expect<string>(Fixture.ParseError(['--output', '-tmp'], [])).ToBe(
+      '--output requires a value');
+    Expect<string>(Fixture.Parse(['-o', '--verbose'], [])).ToBe('');
+
+    Expect<string>(Fixture.Parse(['--output', '-tmp', 'f.src'], RULES)).ToBe(
+      'f.src');
+    Expect<string>(Fixture.Output.Value).ToBe('-tmp');
+    Expect<string>(Fixture.Parse(['-o', '-5'], RULES)).ToBe('');
+    Expect<string>(Fixture.Output.Value).ToBe('-5');
+    Expect<string>(Fixture.Parse(['--output', '-'], RULES)).ToBe('');
+    Expect<string>(Fixture.Output.Value).ToBe('-');
+
+    { What is an option of its own is no value, for either spelling. }
+    Expect<string>(Fixture.ParseError(['-o', '--verbose'], RULES)).ToBe(
+      '-o requires a value');
+    Expect<string>(Fixture.ParseError(['-o', '--bogus'], RULES)).ToBe(
+      '-o requires a value');
+    Expect<string>(Fixture.ParseError(['-o', '-x'], RULES)).ToBe(
+      '-o requires a value');
+    Expect<string>(Fixture.ParseError(['--output', '-dDEBUG'], RULES)).ToBe(
+      '--output requires a value');
+    Expect<string>(Fixture.ParseError(['-o', '--', 'out'], RULES)).ToBe(
+      '-o requires a value');
+    Expect<string>(Fixture.ParseError(['--output'], RULES)).ToBe(
+      '--output requires a value');
+    { Only the separated form has to tell the two apart. }
+    Expect<string>(Fixture.Parse(['--output=--verbose'], RULES)).ToBe('');
+    Expect<string>(Fixture.Output.Value).ToBe('--verbose');
+  finally
+    Fixture.Free;
+  end;
+end;
+
+procedure TCLIParserRulesSuite.TestAttachedShortValueAfterEquals;
+const
+  RULES = [prAttachedShortValueAfterEquals];
+var
+  Fixture: TParserFixture;
+  Hot: TOptionalStringOption;
+  Options: TOptionArray;
+begin
+  Fixture := TParserFixture.Create;
+  try
+    Expect<string>(Fixture.Parse(['-d=A'], [])).ToBe('');
+    { Only the first `=` is the separator. }
+    Expect<string>(Fixture.Parse(['-d=B', '-dC=1', '-d==', '-d='],
+      RULES)).ToBe('');
+    Expect<Integer>(Fixture.Define.Values.Count).ToBe(5);
+    Expect<string>(Fixture.Define.Values[0]).ToBe('=A');
+    Expect<string>(Fixture.Define.Values[1]).ToBe('B');
+    Expect<string>(Fixture.Define.Values[2]).ToBe('C=1');
+    Expect<string>(Fixture.Define.Values[3]).ToBe('=');
+    Expect<string>(Fixture.Define.Values[4]).ToBe('');
+    { `-o` did not opt in to attached values. }
+    Expect<string>(Fixture.Parse(['-o=out'], RULES)).ToBe('-o=out');
+  finally
+    Fixture.Free;
+  end;
+
+  { `-H=` spells a value, an empty one, as `--hot=` does. }
+  Hot := TOptionalStringOption.Create('hot', 'reload');
+  try
+    Hot.ShortName := 'H';
+    Hot.AllowAttachedShortValue := True;
+    SetLength(Options, 1);
+    Options[0] := Hot;
+    Expect<string>(JoinedPositionals(ParseArguments(['-H='], Options,
+      RULES))).ToBe('');
+    Expect<Boolean>(Hot.HasValue).ToBe(True);
+    Expect<string>(Hot.Value).ToBe('');
+  finally
+    Hot.Free;
+  end;
+end;
+
+procedure TCLIParserRulesSuite.TestRulesNameTheOlderParameters;
+var
+  Fixture: TParserFixture;
+begin
+  Fixture := TParserFixture.Create;
+  try
+    Expect<string>(Fixture.Parse(['main.x', '--port'],
+      [prStopAtFirstPositional])).ToBe('main.x|--port');
+    Expect<string>(Fixture.ParseError(['-verify'], [prStrictSingleDash])).ToBe(
+      'Unknown option: -verify');
+    Expect<Boolean>(LeadingFlagGiven(['-5', '-h'], Fixture.Options,
+      HELP_LONG_NAME, HELP_SHORT_NAME, [prStrictSingleDash])).ToBe(False);
+  finally
+    Fixture.Free;
+  end;
+end;
+
+procedure TCLIParserRulesSuite.TestScansReadUnderTheSameRules;
+const
+  RULES = [prSeparateValueUnlessOption];
+var
+  Fixture: TParserFixture;
+begin
+  Fixture := TParserFixture.Create;
+  try
+    { `-h` is `-o`'s value by default, and an option under the rule. }
+    Expect<Boolean>(FlagGiven(['-o', '-h'], Fixture.Options, HELP_LONG_NAME,
+      HELP_SHORT_NAME)).ToBe(False);
+    Expect<Boolean>(FlagGiven(['-o', '-h'], Fixture.Options, HELP_LONG_NAME,
+      HELP_SHORT_NAME, '', RULES)).ToBe(True);
+    Expect<Boolean>(LeadingFlagGiven(['-o', '-h'], Fixture.Options,
+      HELP_LONG_NAME, HELP_SHORT_NAME, RULES)).ToBe(True);
+    Expect<Integer>(EndOfOptionsIndex(['-o', '--', 'first'],
+      Fixture.Options)).ToBe(3);
+    Expect<Integer>(EndOfOptionsIndex(['-o', '--', 'first'], Fixture.Options,
+      RULES)).ToBe(1);
+    Expect<Boolean>(Fixture.Output.Present).ToBe(False);
+  finally
+    Fixture.Free;
+  end;
+end;
+
+procedure TCLIParserRulesSuite.SetupTests;
+begin
+  Test('a flag ignores a value by default', TestFlagsIgnoreAValueByDefault);
+  Test('prFlagsTakeNoValue refuses a value given to a flag',
+    TestFlagsTakeNoValue);
+  Test('prSeparateValueUnlessOption takes any next argument but an option',
+    TestSeparateValueUnlessOption);
+  Test('prAttachedShortValueAfterEquals drops the `=` of `-j=2`',
+    TestAttachedShortValueAfterEquals);
+  Test('two rules stand for the older Boolean parameters',
+    TestRulesNameTheOlderParameters);
+  Test('the scans read a line under the rules it is parsed with',
+    TestScansReadUnderTheSameRules);
+end;
+
 procedure TCLIParserArgumentsSuite.SetupTests;
 begin
   Test('options are read after positionals by default',
@@ -1075,7 +1303,7 @@ begin
     TestApplyExplicitTellsEqualsFromNoValue);
   Test('a flag subclass that overrides only Apply keeps its value',
     TestApplyOnlySubclassesKeepWorking);
-  Test('only flags and optional-value options decline a separated value',
+  Test('only options that can stand alone decline a separated value',
     TestConsumesSeparateValueDefaults);
   Test('an unknown dash word of several characters is positional by default',
     TestUnknownDashWordsArePositionalByDefault);
@@ -1137,6 +1365,8 @@ begin
     'CLI.Parser: process arguments'));
   TestRunnerProgram.AddSuite(TCLIParserArgumentsSuite.Create(
     'CLI.Parser: argument arrays'));
+  TestRunnerProgram.AddSuite(TCLIParserRulesSuite.Create(
+    'CLI.Parser: parse rules'));
   TestRunnerProgram.Run;
   ExitCode := TestResultToExitCode;
 end.

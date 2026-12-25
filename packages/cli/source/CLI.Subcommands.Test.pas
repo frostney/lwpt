@@ -70,6 +70,8 @@ type
     procedure TestOptionValueIsNeverAHelpRequest;
     procedure TestStrictSingleDashIsOptIn;
     procedure TestStrictSingleDashUsageErrors;
+    procedure TestParseRulesReachCommandsAndHelp;
+    procedure TestHiddenOptionStillParses;
     procedure TestStrictTopLevelFlagsIsOptIn;
     procedure TestStrictTopLevelFlagsUsageErrors;
     procedure TestExactCommandNamesIsOptIn;
@@ -274,12 +276,14 @@ begin
   RunCommand.PassThrough := True;
   Result.Add(RunCommand);
 
-  SetLength(BuildOptions, 3);
+  SetLength(BuildOptions, 4);
   BuildOptions[0] := TFlagOption.Create('release', 'Optimize');
   BuildOptions[1] := TIntegerOption.Create('level', 'Optimization level');
   OutputOption := TStringOption.Create('output', 'Output path');
   OutputOption.ShortName := 'o';
   BuildOptions[2] := OutputOption;
+  BuildOptions[3] := TFlagOption.Create('trace', 'Print internals');
+  BuildOptions[3].Hidden := True;
   Result.Add(TSubcommand.Create('build', 'Build a program', '<file>',
     @RecordBuild, BuildOptions));
 
@@ -360,7 +364,8 @@ function TerminateChildHandle(AProcess: THandle;
 { Appends the bytes a child has written to one of its pipes so far, never
   waiting for more: a snapshot of what is available, so a continuous writer
   cannot keep the caller from its deadline. }
-procedure DrainChildPipe(const APipe: TInputPipeStream; var AText: string);
+procedure DrainChildPipe(const APipe: TInputPipeStream;
+  var AText: AnsiString);
 var
   Buffer: array[0..4095] of Byte;
   Available, Count: Integer;
@@ -380,7 +385,7 @@ end;
 
 { Drains both pipes of a poUsePipes child. }
 procedure DrainChildOutput(const AProcess: TProcess;
-  var AOutput, AErrorOutput: string);
+  var AOutput, AErrorOutput: AnsiString);
 begin
   DrainChildPipe(AProcess.Output, AOutput);
   DrainChildPipe(AProcess.Stderr, AErrorOutput);
@@ -393,7 +398,7 @@ end;
   meanwhile. A child past the deadline is killed and reported as an error. }
 function FinishChildWithin(const AProcess: TProcess;
   const ATimeoutMilliseconds: QWord;
-  var AOutput, AErrorOutput: string): Integer;
+  var AOutput, AErrorOutput: AnsiString): Integer;
 var
   StartedAt: QWord;
 begin
@@ -429,8 +434,8 @@ end;
 type
   TChildResult = record
     ExitCode: Integer;
-    StandardOutput: string;
-    StandardError: string;
+    StandardOutput: AnsiString;
+    StandardError: AnsiString;
   end;
 
 { Runs this executable with AArguments, bounded. A child mode word, when
@@ -1165,7 +1170,8 @@ var
 begin
   { `--output` has the short name `o`. It is listed the way top-level
     help lists a flag's short name; the other rows keep their long form,
-    and every help text starts in the column after the widest label. }
+    and every help text starts in the column after the widest label. The
+    hidden `--trace` is not listed. }
   Child := RunSelf([HOST_CHILD_MODE, 'build', '--help']);
   Expect<Integer>(Child.ExitCode).ToBe(0);
   Expect<string>(Child.StandardError).ToBe('');
@@ -1224,7 +1230,7 @@ end;
   the value its `--output` option received and the positionals. A line
   that dispatched nothing returns `<exit N>`, the exit code of Run. }
 function BuildOutputFor(const AArguments: array of string;
-  const AStrictSingleDash: Boolean = False): string;
+  const ARules: TParseRules = []): string;
 var
   Registry: TSubcommandRegistry;
   Build: TSubcommand;
@@ -1234,7 +1240,7 @@ begin
   ResetDispatch;
   Registry := BuildHostRegistry;
   try
-    Registry.StrictSingleDash := AStrictSingleDash;
+    Registry.ParseRules := ARules;
     RunExitCode := Registry.Run(HOST_PROGRAM_NAME,
       PrependArgument('build', AArguments));
     if DispatchCount <> 1 then
@@ -1270,6 +1276,16 @@ begin
   Registry := TSubcommandRegistry.Create;
   try
     Expect<Boolean>(Registry.StrictSingleDash).ToBe(False);
+    Expect<Boolean>(Registry.ParseRules = []).ToBe(True);
+    { One rule under two names: neither setting hides the other. }
+    Registry.ParseRules := [prFlagsTakeNoValue];
+    Registry.StrictSingleDash := True;
+    Expect<Boolean>(Registry.ParseRules =
+      [prFlagsTakeNoValue, prStrictSingleDash]).ToBe(True);
+    Registry.ParseRules := [prStrictSingleDash];
+    Expect<Boolean>(Registry.StrictSingleDash).ToBe(True);
+    Registry.StrictSingleDash := False;
+    Expect<Boolean>(Registry.ParseRules = []).ToBe(True);
   finally
     Registry.Free;
   end;
@@ -1277,7 +1293,29 @@ begin
     ' -verify|main.x');
   { Strict parsing still takes numbers, values and a lone `-`. }
   Expect<string>(BuildOutputFor(['-o', '-verify', '-5', '-', 'main.x'],
-    True)).ToBe('-verify -5|-|main.x');
+    [prStrictSingleDash])).ToBe('-verify -5|-|main.x');
+end;
+
+procedure THostDispatchSuite.TestParseRulesReachCommandsAndHelp;
+const
+  RULES = [prFlagsTakeNoValue, prSeparateValueUnlessOption];
+begin
+  Expect<string>(BuildOutputFor(['--release=no', 'main.x'])).ToBe(' main.x');
+  Expect<string>(BuildOutputFor(['--release=no', 'main.x'], RULES)).ToBe(
+    Format('<exit %d>', [HOST_USAGE_EXIT_CODE]));
+  Expect<string>(BuildOutputFor(['--output', '-tmp', 'main.x'], RULES)).ToBe(
+    '-tmp main.x');
+  { `-h` reads as an option, so `-o` has no value and the line asks for
+    help. Without the rule `-h` is the value. }
+  Expect<string>(BuildOutputFor(['-o', '-h', 'main.x'])).ToBe('-h main.x');
+  Expect<string>(BuildOutputFor(['-o', '-h', 'main.x'], RULES)).ToBe(
+    '<exit 0>');
+end;
+
+procedure THostDispatchSuite.TestHiddenOptionStillParses;
+begin
+  Expect<string>(BuildOutputFor(['--trace', 'main.x'])).ToBe(' main.x');
+  Expect<string>(DispatchedOptions).ToBe('trace');
 end;
 
 procedure THostDispatchSuite.TestStrictSingleDashUsageErrors;
@@ -1557,6 +1595,9 @@ begin
     TestStrictSingleDashIsOptIn);
   Test('strict single-dash parsing reports unknown dash words as usage errors',
     TestStrictSingleDashUsageErrors);
+  Test('parse rules apply to commands and to the search for a help request',
+    TestParseRulesReachCommandsAndHelp);
+  Test('a hidden option still parses', TestHiddenOptionStillParses);
   Test('command help lists an option''s short name and keeps one help column',
     TestCommandHelpListsOptionShortNames);
   Test('arguments after a top-level flag are ignored unless the host is strict',

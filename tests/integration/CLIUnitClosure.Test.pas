@@ -1,5 +1,6 @@
-{ CLIUnitClosure.Test — a host of the cli package links no Generics.* unit
-  and compiles without Free Pascal warnings.
+{ CLIUnitClosure.Test — a host of the cli package links no Generics.* unit,
+  compiles without Free Pascal warnings, and can compile the package with
+  UnicodeString as its string type.
 
   Every unit a program uses is linked into it and initialized at every
   start. Generics.Collections brings a closure of its own (with FPC 3.2.2
@@ -11,6 +12,10 @@
   compiler under `-vu` (failing when any Generics.* unit is registered) and
   under `-vw`, along with every `packages/cli/source/*.Test.pas` program
   under `-vw` (failing when any source warning is reported, #578).
+
+  The package's own test programs also run compiled with
+  -dCLI_UNICODE_STRINGS, the build a host in a Unicode mode asks for (#629).
+  `lwpt test` runs them without it.
 
   Canary probes prove both detections: one uses Generics.Collections directly,
   and one leaves a dynamic-array Result uninitialized before SetLength, so
@@ -37,6 +42,8 @@ const
   { How the compiler reports, under -vu, each unit a compilation uses. }
   REGISTERED_UNIT_MARKER = 'Registering new unit ';
   FORBIDDEN_UNIT_PREFIX = 'GENERICS.';
+  { Selects UnicodeString in packages/cli/source/Shared.inc. }
+  UNICODE_STRINGS_FLAG = '-dCLI_UNICODE_STRINGS';
 
 type
   TCLIUnitClosure = class(TTestSuite)
@@ -57,6 +64,7 @@ type
     procedure TestCanaryReportsUninitializedManagedResult;
     procedure TestCLIPackageCompilesWithoutWarnings;
     procedure TestCLITestProgramsCompileWithoutWarnings;
+    procedure TestCLITestProgramsPassWithUnicodeStrings;
   end;
 
 { The package's units, from the file names in its source directory, test
@@ -372,6 +380,41 @@ begin
   end;
 end;
 
+procedure TCLIUnitClosure.TestCLITestProgramsPassWithUnicodeStrings;
+var
+  Programs: TStringList;
+  CLISource, Directory, Executable, Log, TestingSource: string;
+  ExitStatus, Index: Integer;
+begin
+  Programs := CLITestPrograms;
+  try
+    Expect<Boolean>(Programs.Count > 0).ToBe(True);
+    CLISource := ExpandFileName(CLI_SOURCE);
+    TestingSource := ExpandFileName(TESTING_SOURCE);
+    { One directory for all, without -B: the units are compiled once. }
+    Directory := FScratch + '/unicode';
+    ForceDirectories(Directory);
+    for Index := 0 to Programs.Count - 1 do
+    begin
+      Executable := Directory + '/' + ChangeFileExt(Programs[Index], '')
+        {$IFDEF WINDOWS} + '.exe' {$ENDIF};
+      ExitStatus := RunChildCommand(Directory, TestCompilerExecutable,
+        [UNICODE_STRINGS_FLAG, '-Fu' + CLISource, '-Fi' + CLISource,
+         '-Fu' + TestingSource, '-Fi' + TestingSource, '-FU' + Directory,
+         '-o' + Executable, CLISource + '/' + Programs[Index]], Log);
+      if ExitStatus <> 0 then
+        Fail(Format('%s did not compile (exit %d):'#10'%s',
+          [Programs[Index], ExitStatus, CapturedOutputTail(Log)]));
+      ExitStatus := RunChildCommand('', Executable, [], Log);
+      if ExitStatus <> 0 then
+        Fail(Format('%s failed (exit %d):'#10'%s',
+          [Programs[Index], ExitStatus, CapturedOutputTail(Log)]));
+    end;
+  finally
+    Programs.Free;
+  end;
+end;
+
 procedure TCLIUnitClosure.SetupTests;
 begin
   Test('a probe that uses Generics.Collections registers it',
@@ -384,11 +427,13 @@ begin
     TestCLIPackageCompilesWithoutWarnings);
   Test('every cli test program compiles without warnings',
     TestCLITestProgramsCompileWithoutWarnings);
+  Test('every cli test program passes with UnicodeString as its string type',
+    TestCLITestProgramsPassWithUnicodeStrings);
 end;
 
 begin
   TestRunnerProgram.AddSuite(TCLIUnitClosure.Create(
-    'CLIUnitClosure: the cli package links no Generics.* unit and emits no warnings'));
+    'CLIUnitClosure: the cli package links no Generics.* unit, emits no warnings and has a Unicode build'));
   TestRunnerProgram.Run;
   ExitCode := TestResultToExitCode;
 end.

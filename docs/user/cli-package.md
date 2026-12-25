@@ -4,7 +4,7 @@ The `cli` package gives a program subcommands, options, help and usage errors
 from one registry. `lwpt` builds its own command line on it, and so can any
 other program: the registry carries no host's name, description or policy.
 
-This page describes `cli` 0.14.1. `cli` 0.14.0 added the
+This page describes `cli` 0.15.0. `cli` 0.14.0 added the
 `ArgumentsAfterMarker` query while keeping positional arguments and existing
 handler signatures unchanged. LWPT 0.10.0 ships `cli` 0.13.0. LWPT 0.9.0 ships
 `cli` 0.6.0, which lacks `StrictSingleDash`, `StrictTopLevelFlags`,
@@ -13,6 +13,22 @@ and later. LWPT 0.8.0 and 0.8.1 ship `cli` 0.5.1, and earlier releases ship
 older versions; none of them has the host settings below. The
 [consumer guide](consumer-guide.md) shows how to add the package to a
 project.
+
+A host that moves from 0.14.1 to 0.15.0 without changing its code parses every
+command line as before. One call that parsing never makes differs:
+`MarkPresent` now clears the earlier value of a string option, so an option
+given in a config file without a value reads as present and empty. New in
+0.15.0, all opt-in:
+
+- [option kinds](#option-kinds) for sizes, durations, counts, 64-bit integers,
+  scope lists and removed options;
+- `Hidden`, `CommandLineOnly`, `CheckValue` and `Extension` on every option
+  (see [Options read from elsewhere](#options-read-from-elsewhere));
+- [parse rules](#parse-rules);
+- a [Unicode build](#unicode-strings).
+
+A program or option subclass that already declares a name now taken by the
+package, such as a method `CheckValue`, has to rename or override it.
 
 A host that moves from 0.14.0 to 0.14.1 without changing its code sees no
 difference. `cli` 0.14.1 initializes `ConcatOptions`'s dynamic-array result
@@ -194,6 +210,7 @@ defaults column says.
 | `Registry.UsageHelpToStandardError` | `False` | Sends the help that follows an unknown or missing command, or an argument after a top-level flag under `StrictTopLevelFlags`, to standard error. |
 | `Registry.BareInvocation` | `biShowHelp` | What the program does without arguments: print help and exit 0, or report a usage error (`biUsageError`). |
 | `Registry.StrictSingleDash` | `False` | Makes an unknown single-dash argument such as `-verify` a usage error instead of a positional (see [Strict single-dash parsing](#strict-single-dash-parsing)). |
+| `Registry.ParseRules` | none | The [parse rules](#parse-rules) every command's arguments are read under. `StrictSingleDash` is one of them under an older name. |
 | `Registry.StrictTopLevelFlags` | `False` | Makes any argument after a top-level flag or the built-in top-level help a usage error instead of ignoring it (see [Top-level flags](#top-level-flags)). |
 | `Registry.ExactCommandNames` | `False` | Matches command names only in the letter case they were registered in (see [Command names](#command-names)). |
 | `TSubcommand.PassThrough` | `False` | Stops option parsing at the command's first positional. |
@@ -223,7 +240,8 @@ run "demo --help" to see all commands
 `HelpLabel` returns the label an option is listed with (`-u, --unchecked`,
 `-o, --output=<value>`, or `--release` without a short name).
 `GenerateHelpText` lists options with it too, and a host that renders its own
-command reference from the registry can use it to match the help.
+command reference from the registry can use it to match the help. An option
+whose `Hidden` is `True` still parses, and neither help lists it.
 
 Write a command option's `ShortName` without its dash, as for a top-level
 flag. `h` is not available: after a command name, `-h` asks for help
@@ -355,7 +373,116 @@ These stay as they are:
 
 `ParseArguments` and `ParseCommandLine` take the same choice as an optional
 `AStrictSingleDash` argument, and `LeadingFlagGiven` takes it to read the
-arguments the same way.
+arguments the same way. It is also the parse rule `prStrictSingleDash`.
+
+## Parse rules
+
+Programs differ in how they read a few spellings. `TParseRules` in
+`CLI.Parser` is a set of choices, and none applies unless the host asks for
+it. Set `Registry.ParseRules`, or pass the set to `ParseArguments`,
+`ParseCommandLine`, `LeadingFlagGiven`, `FlagGiven` and `EndOfOptionsIndex`.
+Pass the same set to each, because it decides which argument is a value.
+
+| Rule | Without it | With it |
+| --- | --- | --- |
+| `prFlagsTakeNoValue` | `--verify=yes` sets the flag and ignores the value; `-V=1` is an unknown single-dash argument | Both are usage errors (`TCLIUsageError`): `--verify does not take a value; got "yes"` |
+| `prSeparateValueUnlessOption` | After a long option an argument that begins with `-` is not its value; after a short option every argument is | After either, every argument is its value except one that reads as an option: `--offset -5` and `--output -tmp` have a value, `-o --verify` and `-o -v` lack one |
+| `prAttachedShortValueAfterEquals` | `-j=2` gives `-j` the value `=2` | `-j=2` gives `2`, as `-j2` does |
+| `prStrictSingleDash` | `-verify` is a positional | It is a usage error (see [Strict single-dash parsing](#strict-single-dash-parsing)) |
+| `prStopAtFirstPositional` | Options are read up to `--` | Option parsing ends at the first positional, as in a pass-through command |
+
+`-j2` and `-j=2` both need `AllowAttachedShortValue` on the option. An
+argument reads as an option when it begins with `--`, when it is a dash and
+one character other than a digit, and when it is the short name of an option,
+alone or with an attached value.
+
+```pascal
+Registry.ParseRules := [prFlagsTakeNoValue, prSeparateValueUnlessOption];
+
+Positionals := ParseCommandLine(Options, [prFlagsTakeNoValue]);
+```
+
+`--` ends option parsing under every rule.
+
+## Option kinds
+
+`CLI.Options` has these kinds. Each is created with its long name and help
+text, and `ValueOr` returns the given value or the default.
+
+| Kind | Accepts | Help |
+| --- | --- | --- |
+| `TFlagOption` | no value | `--verify` |
+| `TStringOption` | any text | `--output=<value>` |
+| `TOptionalStringOption` | text or nothing (see [Options with an optional value](#options-with-an-optional-value)) | `--hot[=<value>]` |
+| `TRepeatableOption` | any text, given more than once; read `Values` | `--define <value>` |
+| `TEnumOption<T>` | the names of an enumeration | `--mode=dev\|prod` |
+| `TIntegerOption` | an `Integer` | `--jobs=<N>` |
+| `TInt64Option` | an `Int64` | `--seed=<N>` |
+| `TCountOption` | a whole number that is not negative | `--retries=<N>` |
+| `TByteSizeOption` | bytes: `65536`, `64KiB`, `64MiB`, `1GiB` | `--memory=<bytes>` |
+| `TDurationOption` | milliseconds: `500`, `500ms`, `5s`, `2m`; read `Milliseconds` for an `Integer` | `--timeout=<duration>` |
+| `TScopeListOption` | nothing, or a comma-separated list | `--allow-read[=<path>,...]` |
+| `TRemovedOption` | nothing: using it is a usage error | not listed |
+
+`Maximum` on `TInt64Option` and the three kinds after it refuses a larger
+value; 0 sets no limit. `CLI.Units` has the functions that read sizes,
+durations and counts, for the same values elsewhere. `KB`, `MB` and `GB` are
+refused, because readers disagree on whether they count in 1000 or 1024.
+
+A scope list grants something as a whole or for the scopes named:
+
+```pascal
+AllowRead := TScopeListOption.Create('allow-read', 'Allow reading files',
+  '<path>');
+```
+
+`--allow-read` sets `Unscoped`, and `--allow-read=src,docs` adds two entries to
+`Scopes`. Repeated occurrences add up. It never takes the next argument, so
+`--allow-read main.x` leaves `main.x` a positional. An empty scope, as in
+`--allow-read=` or `--allow-read=a,,b`, is an error, and a list created with
+`ARequiresScope` refuses `--allow-read` alone.
+
+A removed option tells its users what to use now:
+
+```pascal
+Options.Add(TRemovedOption.Create('fast', 'Demo 2.0', 'use --mode=prod instead'));
+```
+
+`--fast` then fails with
+`--fast was removed in Demo 2.0; use --mode=prod instead` rather than as an
+unknown option.
+
+A program declares a kind of its own by overriding `Apply`, `CheckValue` and
+`FormatForHelp` of `TOptionBase`, or `ParseText` of `TInt64Option` for a number
+with another spelling.
+
+## Options read from elsewhere
+
+The package reads the command line only. A program that also reads options
+from a config file uses these members of every option:
+
+- `CheckValue(AValue)` raises what `Apply` would raise for the value, and
+  applies nothing.
+- `EOptionValueError`, a `TParseError`, carries `Value` and `Reason`, so the
+  program can name the file and key instead of the option. A refused size,
+  duration, count or value above `Maximum` raises it.
+- `CommandLineOnly` marks an option whose key the file may not set. The package
+  stores the mark, and the program enforces it.
+- `ConfigName`, `MarkPresent` and `MarkFromCommandLine` keep the option's key,
+  a key without a value, and which values the command line set.
+- `Extension` holds one object of the program's own, for rules the package does
+  not know, such as whether a key needs a trusted file. The option frees it.
+  A class helper for `TOptionBase` can read and write it as properties.
+
+## Unicode strings
+
+The package compiles with `AnsiString` as its string type. A program whose own
+units use `{$mode delphiunicode}` cannot override `Apply(const AValue: string)`
+then, because its `string` is another type. Compile the whole build with
+`-dCLI_UNICODE_STRINGS`, and `string` is `UnicodeString` in the package too.
+Values that pass through the runtime library's own types, such as
+`TStringList` and exception messages, are still converted to the system code
+page; `cwstring` and a UTF-8 code page keep them intact on Unix.
 
 ## Options with an optional value
 
@@ -386,8 +513,9 @@ applies every occurrence through `ApplyExplicit(AValue, AHasEquals)`, where
 `Apply(AValue)`, so a subclass that overrides only `Apply` behaves as before.
 `ConsumesSeparateValue` says whether the option takes the next argument as its
 value when it is named without one; it is `True` for every option kind except
-`TFlagOption` and `TOptionalStringOption`. A flag still accepts a value
-spelled with `=` (`--verify=yes`) and ignores it.
+`TFlagOption`, `TOptionalStringOption`, `TScopeListOption` and
+`TRemovedOption`. A flag accepts a value spelled with `=` (`--verify=yes`) and
+ignores it, unless the host sets `prFlagsTakeNoValue`.
 
 ## Command names
 
@@ -436,9 +564,13 @@ positional, as `demo run check` shows above.
 A usage error is an unknown command, an option or value the parser rejects, a
 dispatch that `OnCommandPrepared` rejects, a bare invocation under
 `biUsageError`, and an argument after a top-level flag or the top-level help
-under `StrictTopLevelFlags`. Each returns `UsageExitCode`. A failing handler's
+under `StrictTopLevelFlags`. Each returns `UsageExitCode`. A program that
+parses without a registry catches `TParseError`; `TCLIUsageError`, a subclass,
+marks a removed option, a value given to a flag under `prFlagsTakeNoValue`, and
+what the program raises for rules of its own, and `EXIT_CODE_USAGE` is 2. A failing handler's
 own exit code is returned unchanged, so a host that sets a code its handlers
-never return can tell the two apart. The conventional choice is 2. A handler
+never return can tell the two apart. The conventional choice is 2,
+`EXIT_CODE_USAGE`. A handler
 that finds a usage error of its own, such as a missing operand, returns the
 same code itself.
 

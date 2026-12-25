@@ -367,7 +367,7 @@ differs from GocciaScript's older copy:
   string/integer options, not only repeatable ones. `--` ends option
   parsing, and a caller can stop it at the first positional to pass the
   rest of the line through. `ParseCommandLine` takes an `AStartArg`
-  position.
+  position. GocciaScript's stricter readings are opt-in `TParseRules`.
 - **`packages/cli/source/CLI.Options.pas`** — `TGoccia*` type-prefix
   stripped from every public type; GocciaScript-engine-specific
   option groups removed as dead code.
