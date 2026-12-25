@@ -86,7 +86,7 @@ var
   Run: TLwptResult;
 begin
   SetupProject('timeout-seconds = 4'#10);
-  { The program waits for its child, which writes until something ends it. }
+  { Both the program and its child, which keeps writing, outlast the limit. }
   AddProgram('Sleeper',
     'var Child: TProcess; Tick: Integer;'#10
     + 'begin'#10
@@ -105,8 +105,8 @@ begin
     + '    Child := TProcess.Create(nil);'#10
     + '    Child.Executable := ParamStr(0);'#10
     + '    Child.Parameters.Add(''child'');'#10
-    + '    Child.Options := [poWaitOnExit];'#10
     + '    Child.Execute;'#10
+    + '    Sleep(60000);'#10
     + '  end;'#10
     + 'end.'#10);
 
