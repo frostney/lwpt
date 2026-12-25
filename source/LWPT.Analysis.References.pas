@@ -18,15 +18,23 @@ type
     Line: Integer;
     InUses: Boolean;
   end;
+  TLWPTUnitMacro = record
+    Name, Replacement: string;
+  end;
+  TLWPTUnitMacros = array of TLWPTUnitMacro;
   TLWPTSourceReferences = record
     Items: array of TLWPTReference;
-    LinkedObjects, LinkedResources: LWPT.Core.TStringArray;
+    UnitMacros: TLWPTUnitMacros;
+    LinkedObjects, LinkedResources, Substitutions: LWPT.Core.TStringArray;
     Uncertain: string;
-    ChangesSearchPath, UnverifiedLink: Boolean;
+    ChangesSearchPath, UnverifiedLink, Incomplete: Boolean;
   end;
 
 function SourceReferences(const AText, ASource: string;
   const ADefines: LWPT.Core.TStringArray; const AInUses: Boolean): TLWPTSourceReferences;
+{ Source defines and -d options share the same replacement grammar.
+  False means expansion could hide additional compiler inputs. }
+function RecordUnitMacro(const ADefinition: string; var AMacros: TLWPTUnitMacros): Boolean;
 
 implementation
 
@@ -65,7 +73,7 @@ type
     procedure UnionPending(var ATo: TLWPTPendingUnits; const AFrom: TLWPTPendingUnits);
     procedure FinishUnits;
     procedure Filename;
-    procedure Unknown(const AReason: string);
+    procedure Unknown(const AReason: string; const AIncomplete: Boolean = True);
     function Known(const ASymbol: string): Boolean;
     procedure Add(const AKind: TLWPTReferenceKind; const AName, APath: string;
       const ALine: Integer);
@@ -81,14 +89,55 @@ type
       const ADefines: LWPT.Core.TStringArray; const AInUses: Boolean): TLWPTSourceReferences;
   end;
 
+function RecordUnitMacro(const ADefinition: string; var AMacros: TLWPTUnitMacros): Boolean;
+var
+  Name, Value: string;
+  I: Integer;
+begin
+  I := Pos(':=', ADefinition);
+  if I = 0 then Exit(True);
+  Name := Trim(Copy(ADefinition, 1, I - 1));
+  Value := Trim(Copy(ADefinition, I + 2, MaxInt));
+  if not IsValidIdent(Name) or (Value = '') then Exit(False);
+  { One decimal number or one string cannot introduce an import. A
+    computed filename after "in" already makes the trace incomplete. }
+  if Value[1] in ['0'..'9'] then
+  begin
+    for I := 2 to Length(Value) do
+      if not (Value[I] in ['0'..'9']) then Exit(False);
+    Exit(True);
+  end;
+  if Value[1] = '''' then
+  begin
+    I := 2;
+    while I < Length(Value) do
+    begin
+      if Value[I] = '''' then
+      begin
+        Inc(I);
+        if Value[I] <> '''' then Exit(False);
+      end;
+      Inc(I);
+    end;
+    Exit((I = Length(Value)) and (Value[Length(Value)] = ''''));
+  end;
+  if not IsValidIdent(Value) or PascalReservedWord(LowerCase(Value)) then Exit(False);
+  SetLength(AMacros, Length(AMacros) + 1);
+  AMacros[High(AMacros)].Name := Name;
+  AMacros[High(AMacros)].Replacement := Value;
+  Result := True;
+end;
+
 destructor TLWPTReferenceReader.Destroy;
 begin
   FEmitted.Free;
   inherited Destroy;
 end;
 
-procedure TLWPTReferenceReader.Unknown(const AReason: string);
+procedure TLWPTReferenceReader.Unknown(const AReason: string; const AIncomplete: Boolean);
 begin
+  { An advisory warning can precede a later macro that hides an import. }
+  if AIncomplete then FResult.Incomplete := True;
   if FResult.Uncertain = '' then FResult.Uncertain := AReason;
 end;
 
@@ -242,11 +291,22 @@ begin
   begin
     if Info.IsInclude then
     begin
-      Argument := PascalIncludeName(Argument);
+      Argument := PascalIncludeOperand(Argument);
       if Argument = '' then Exit;
-      { A substitution reads no source. A real include can change symbols. }
+      if Argument[1] = '%' then
+      begin
+        { FPC uppercases the name and accepts a missing closing percent. }
+        Delete(Argument, 1, 1);
+        if (Argument <> '') and (Argument[Length(Argument)] = '%') then
+          SetLength(Argument, Length(Argument) - 1);
+        I := Length(FResult.Substitutions);
+        SetLength(FResult.Substitutions, I + 1);
+        FResult.Substitutions[I] := UpperCase(Argument);
+        Exit;
+      end;
+      { A real include can change symbols. }
       FDefines := nil;
-      if FInUses then Unknown('include fragments in a uses clause');
+      if FInUses then Unknown('include fragments in a uses clause', False);
       Add(rkInclude, Argument, '', FTokens[FIndex].Line);
     end
     else if (Word = 'define') or (Word = 'undef') then
@@ -254,19 +314,23 @@ begin
       if Word = 'undef' then
         for I := 0 to High(FDefines) do
           if SameText(FDefines[I], Argument) then FDefines[I] := '';
-      if Pos(':=', Argument) <> 0 then Unknown('source macros');
+      if Pos(':=', Argument) <> 0 then
+      begin
+        Unknown('source macros', False);
+        if not RecordUnitMacro(Argument, FResult.UnitMacros) then FResult.Incomplete := True;
+      end;
     end
     else if (Word = 'unitpath') or (Word = 'includepath') or (Word = 'objectpath')
       or (Word = 'librarypath') or (Word = 'linklibpath') then
     begin
       FResult.ChangesSearchPath := True;
-      Unknown('source search, link or resource directive');
+      Unknown('source search, link or resource directive', False);
     end
     else if (Word = 'link') or (Word = 'resource') or (Word = 'linkres')
       or (((Word = 'r') or (Word = 'l')) and not (Info.Following in ['+', '-'])) then
     begin
       LinkedFile(Argument, (Word <> 'l') and (Word <> 'link'));
-      Unknown('source search, link or resource directive');
+      Unknown('source search, link or resource directive', False);
     end
     else if (Word = 'linklib') or (Word = 'linkframework') then
     begin
@@ -274,7 +338,7 @@ begin
         or an explicit framework path needs linker-specific resolution. }
       if (Word = 'linklib') or (Pos('/', Argument) <> 0) or (Pos('\', Argument) <> 0) then
         FResult.UnverifiedLink := True;
-      Unknown('source search, link or resource directive');
+      Unknown('source search, link or resource directive', False);
     end;
   end;
 end;
@@ -334,7 +398,30 @@ procedure TLWPTReferenceReader.ReadUnit;
 var
   I: Integer;
   Part: string;
+
+  { Independent platform guards can share a final semicolon. Their
+    union admits an impossible pair of adjacent names. Keep the first
+    name as well as the second if an empty arm can accept the latter.
+    A pending filename or dotted suffix still needs its own parser. }
+  function HasEmptyArm: Boolean;
+  var
+    Pending: TLWPTPendingUnit;
+  begin
+    Result := False;
+    if (FDepth = 0) or (Length(FPending) < 2) then Exit;
+    for Pending in FPending do
+    begin
+      if Pending.AfterIn or Pending.AfterDot then Exit(False);
+      if Pending.Token < 0 then Result := True;
+    end;
+  end;
+
 begin
+  if HasEmptyArm then
+  begin
+    Unknown('fragmented uses clause', False);
+    StartUnit;
+  end;
   if Length(FPending) = 0 then StartUnit;
   Part := Spelling;
   for I := 0 to High(FPending) do

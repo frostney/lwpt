@@ -26,6 +26,8 @@ type
     SuiteName: string;
     Status: TTestStatus;
     ErrorMessage: string;
+    { What TestErrorDetail gave for the failure, '' for nothing. }
+    ErrorDetail: string;
     Duration: Int64; // milliseconds
   end;
 
@@ -36,6 +38,9 @@ type
     Skip: Boolean;
     SkipReason: string;
   end;
+
+  { The context of a failure that its message leaves out, '' for none. }
+  TTestErrorDetail = function(const AError: TObject): AnsiString;
 
   // Exception for test assertions
   ETestAssertionError = class(Exception);
@@ -91,6 +96,7 @@ type
   private
     FSuites: TObjectList<TTestSuite>;
     FResults: TList<TTestResult>;
+    FSilent: Boolean;
     FStartTime: TDateTime;
 
     procedure RunTest(const ASuite: TTestSuite; const ATest: TTestRegistration);
@@ -106,6 +112,10 @@ type
     procedure Run;
 
     property Results: TList<TTestResult> read FResults;
+    { For a runner that a test starts and then reads through Results. A silent
+      Run writes nothing, leaves ExitCode alone, and does not answer the
+      inventory request or name its cases as the active test case. }
+    property Silent: Boolean read FSilent write FSilent;
   end;
 
 // Standalone generic function for fluent assertions: Expect<string>('hello').ToBe('hello')
@@ -115,6 +125,9 @@ function Expect<T>(const AValue: T): TExpect<T>;
 var
   TestRunnerProgram: TTestRunner;
   _ActiveTestSuite: TTestSuite;
+  { Set by a project whose errors carry more than a message, such as a path
+    that a user must not see. The runner prints it below the message. }
+  TestErrorDetail: TTestErrorDetail = nil;
 
 function TestResultToExitCode: Integer;
 
@@ -206,8 +219,14 @@ var
 begin
   P := @AValue;
   case PTypeInfo(TypeInfo(T))^.Kind of
-    tkSString, tkLString, tkAString, tkUString, tkWString:
-      Result := '"' + PString(P)^ + '"';
+    tkUString:
+      Result := '"' + string(PUnicodeString(P)^) + '"';
+    tkWString:
+      Result := '"' + string(PWideString(P)^) + '"';
+    tkLString, tkAString:
+      Result := '"' + PAnsiString(P)^ + '"';
+    tkSString:
+      Result := '"' + PShortString(P)^ + '"';
     tkFloat:
       begin
         FS := DefaultFormatSettings;
@@ -343,52 +362,76 @@ end;
 
 procedure TTestRunner.RunTest(const ASuite: TTestSuite; const ATest: TTestRegistration);
 var
-  StartTime: TDateTime;
+  PreviousSuite: TTestSuite;
   Result: TTestResult;
+  StartTime: TDateTime;
+
+  { The first failure is the test's own; one from AfterEach only follows it. }
+  procedure RecordFailure(const AError: TObject);
+  var
+    Message: string;
+  begin
+    if AError is Exception then Message := Exception(AError).Message
+    else Message := AError.ClassName;
+    if Result.Status = tsFail then
+    begin
+      Result.ErrorMessage := Result.ErrorMessage
+        + ' (AfterEach also failed: ' + Message + ')';
+      Exit;
+    end;
+    Result.Status := tsFail;
+    Result.ErrorMessage := Message;
+    if Assigned(TestErrorDetail) then
+      Result.ErrorDetail := TestErrorDetail(AError);
+  end;
 
   procedure RunStep(const AStep: TTestMethod);
   begin
     try
       AStep;
     except
-      on E: Exception do
-      begin
-        if Result.Status = tsFail then
-          Result.ErrorMessage := Result.ErrorMessage +
-            ' (AfterEach also failed: ' + E.Message + ')'
-        else
-          Result.ErrorMessage := E.Message;
-        Result.Status := tsFail;
-      end;
+      on E: Exception do RecordFailure(E);
     end;
   end;
 
 begin
+  Result := Default(TTestResult);
+  Result.Name := ATest.Name;
+  Result.SuiteName := ASuite.Name;
   if ATest.Skip then
   begin
-    Result.Name := ATest.Name;
-    Result.SuiteName := ASuite.Name;
     Result.Status := tsSkip;
     Result.ErrorMessage := ATest.SkipReason;
-    Result.Duration := 0;
     FResults.Add(Result);
     Exit;
   end;
 
   ASuite.FCurrentTestName := ATest.Name;
   ASuite.FHasAssertions := False;
+  { A test may run a runner of its own and assert afterwards. }
+  PreviousSuite := _ActiveTestSuite;
   _ActiveTestSuite := ASuite;
 
   StartTime := Now;
   Result.Status := tsPass;
-  RunStep(ASuite.BeforeEach);
-  if Result.Status = tsPass then
-  begin
-    try
-      RunStep(ATest.Method);
-    finally
-      RunStep(ASuite.AfterEach);
+  try
+    RunStep(ASuite.BeforeEach);
+    if Result.Status = tsPass then
+    begin
+      try
+        RunStep(ATest.Method);
+      finally
+        { An object that is no Exception leaves Run when the test raised it.
+          One from AfterEach must not replace it. }
+        try
+          ASuite.AfterEach;
+        except
+          on E: TObject do RecordFailure(E);
+        end;
+      end;
     end;
+  finally
+    _ActiveTestSuite := PreviousSuite;
   end;
   if (Result.Status = tsPass) and not ASuite.FHasAssertions then
   begin
@@ -396,8 +439,6 @@ begin
     Result.ErrorMessage := 'Test has no assertions';
   end;
 
-  Result.Name := ATest.Name;
-  Result.SuiteName := ASuite.Name;
   Result.Duration := MilliSecondsBetween(Now, StartTime);
   FResults.Add(Result);
 end;
@@ -413,20 +454,24 @@ var
   DiagnosticThreadName: string;
   {$ENDIF}
 begin
-  InventoryMode := ConsumeCurrentTestInventoryMode;
-  if InventoryMode <> '' then WriteLn(InventoryLine);
-  if InventoryMode = TEST_INVENTORY_MODE_ONLY then Halt(0);
-  ActiveTestCaseFile := ConsumeActiveTestCaseFile;
+  ActiveTestCaseFile := '';
+  if not FSilent then
+  begin
+    InventoryMode := ConsumeCurrentTestInventoryMode;
+    if InventoryMode <> '' then WriteLn(InventoryLine);
+    if InventoryMode = TEST_INVENTORY_MODE_ONLY then Halt(0);
+    ActiveTestCaseFile := ConsumeActiveTestCaseFile;
 
-  WriteLn;
-  WriteLn('Running tests...');
-  WriteLn;
+    WriteLn;
+    WriteLn('Running tests...');
+    WriteLn;
+  end;
 
   FStartTime := Now;
 
   for Suite in FSuites do
   begin
-    WriteLn('  ', Suite.Name);
+    if not FSilent then WriteLn('  ', Suite.Name);
 
     Suite.BeforeAll;
     try
@@ -434,8 +479,11 @@ begin
       begin
         Suite.FCurrentTestName := Test.Name;
         {$IFDEF DARWIN}
-        DiagnosticThreadName := Copy('test: ' + Test.Name, 1, 63);
-        Pthread_setname_np(PChar(DiagnosticThreadName));
+        if not FSilent then
+        begin
+          DiagnosticThreadName := Copy('test: ' + Test.Name, 1, 63);
+          Pthread_setname_np(PChar(DiagnosticThreadName));
+        end;
         {$ENDIF}
         PublishActiveTestCase(ActiveTestCaseFile, Suite.Name, Test.Name);
         RunTest(Suite, Test);
@@ -445,6 +493,7 @@ begin
     end;
   end;
 
+  if FSilent then Exit;
   PrintResults;
   PrintSummary;
 
@@ -516,7 +565,11 @@ begin
     WriteLn;
 
     if Result.Status = tsFail then
+    begin
       WriteLn('    Error: ', Result.ErrorMessage);
+      if Result.ErrorDetail <> '' then
+        WriteLn('    Detail: ', Result.ErrorDetail);
+    end;
 
     if (Result.Status = tsSkip) and (Result.ErrorMessage <> '') then
       WriteLn('    Skipped: ', Result.ErrorMessage);

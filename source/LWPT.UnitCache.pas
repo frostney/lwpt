@@ -111,6 +111,7 @@ uses
   StrUtils,
 
   LWPT.CompilerDriver.FPC,
+  LWPT.CompilerOptions,
   LWPT.DependencyGraph,
   LWPT.TestArtifactSet,
   LWPT.Timing;
@@ -557,9 +558,9 @@ constructor TLWPTUnitRun.Create(const ACache: TLWPTBuildCache; const AInputs: TL
   const AExecutable: string; const APool: TLWPTUnitPool;
   const ARunConfiguration, AConfiguration: string);
 const
-  EnvironmentNames: array[0..8] of string =
-    ('PATH', 'PPC_CONFIG_PATH', 'FPCDIR', 'HOME', 'USERPROFILE', 'APPDATA', 'LANG',
-     'LC_ALL', 'FPCTARGET');
+  EnvironmentNames: array[0..10] of string =
+    ('PATH', 'PPC_CONFIG_PATH', 'PPC_EXEC_PATH', 'FPCDIR', 'HOME', 'USERPROFILE',
+     'ALLUSERSPROFILE', 'APPDATA', 'LANG', 'LC_ALL', 'FPCTARGET');
 var
   Name, Compiler, Identity, Value: string;
   I: Integer;
@@ -576,15 +577,8 @@ begin
     Name := Stem(Compiler);
     if (Name <> 'fpc') and not StartsStr('ppc', Name) then Exit;
     if Length(ListDirectoryEntries(AUnitDirectory, '*', faAnyFile or faSymLink)) <> 0 then Exit;
-    if not FileExists(Compiler) then
-    begin
-      {$IFDEF MSWINDOWS}
-      if ExtractFileExt(Compiler) = '' then Compiler := Compiler + '.exe';
-      {$ENDIF}
-      Compiler := ExeSearch(Compiler, GetEnvironmentVariable('PATH'));
-    end;
+    Compiler := ResolveCompilerExecutable(Compiler);
     if Compiler = '' then Exit;
-    Compiler := ExpandFileName(Compiler);
     Identity := AInputs.Context + #0 + Compiler + #0 + Current(Compiler);
     for Name in EnvironmentNames do
     begin
@@ -622,7 +616,8 @@ begin
       if (Pos(#1, Name) > 0) or (Pos(#10, Name) > 0) or (Pos(#13, Name) > 0) then Exit;
       FPaths.AddObject(Name, TObject(PtrInt(I)));
     end;
-    if AInputs.ExplicitPaths then raise ELWPTError.Create('explicit unit or include path, or linked file');
+    if AInputs.ExplicitPaths then
+      raise ELWPTError.Create('explicit unit or include path, linked file or source from fpc.cfg');
     Required := RequiredSources;
     if APool <> nil then
     begin

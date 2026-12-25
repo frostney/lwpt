@@ -69,12 +69,17 @@ var
 begin
   Refs := SourceReferences('{$I-}{$I+}{$I %FILE%}{$I %DATE}{$I "A B.inc"}'
     + '{$I ''%DATE%''}{$I "%FILE%"}{$I ''%FILENUM''}'
-    + '(*$INCLUDE ''Inner.inc'' extra*){$i local extra}', 'p.pas', nil, False);
+    + '(*$INCLUDE ''Inner.inc'' extra*){$i local extra}'
+    + '(*$include %mixed_Case%*)', 'p.pas', nil, False);
   Expect<Integer>(Length(Refs.Items)).ToBe(3);
   Expect<Boolean>(Refs.Items[0].Kind = rkInclude).ToBe(True);
   Expect<string>(Refs.Items[0].Name).ToBe('A B.inc');
   Expect<string>(Refs.Items[1].Name).ToBe('Inner.inc');
   Expect<string>(Refs.Items[2].Name).ToBe('local');
+  Expect<Integer>(Length(Refs.Substitutions)).ToBe(6);
+  Expect<string>(Refs.Substitutions[1]).ToBe('DATE');
+  Expect<string>(Refs.Substitutions[2]).ToBe('DATE');
+  Expect<string>(Refs.Substitutions[5]).ToBe('MIXED_CASE');
 end;
 
 procedure TLWPTReferenceTests.Branches;
@@ -93,6 +98,19 @@ begin
     'p.pas', nil, False);
   Expect<Integer>(Length(Refs.Items)).ToBe(2);
   Expect<string>(Refs.Uncertain).ToBe('');
+  { The last name can be selected by two independent platform guards
+    with a shared terminator, as in the toolkit's own uses clauses. }
+  Refs := SourceReferences('uses Common, {$ifdef UNIX}BaseUnix, Termio{$endif}'
+    + '{$ifdef MSWINDOWS}Windows{$endif};', 'p.pas', nil, False);
+  Expect<Boolean>(Refs.Incomplete).ToBe(False);
+  Expect<Integer>(Length(Refs.Items)).ToBe(4);
+  Expect<string>(Refs.Items[2].Name).ToBe('Termio');
+  Expect<string>(Refs.Items[3].Name).ToBe('Windows');
+  Refs := SourceReferences('uses Common, First Second;', 'p.pas', nil, False);
+  Expect<Boolean>(Refs.Incomplete).ToBe(True);
+  Refs := SourceReferences('uses {$ifdef A}Provider in{$endif}'
+    + '{$ifdef B}Filename{$endif};', 'p.pas', nil, False);
+  Expect<Boolean>(Refs.Incomplete).ToBe(True);
 end;
 
 procedure TLWPTReferenceTests.Defines;
@@ -116,7 +134,25 @@ var
 begin
   Refs := SourceReferences('uses A, {$I list.inc}, C;', 'p.pas', nil, False);
   Expect<Boolean>(Refs.Uncertain <> '').ToBe(True);
+  Expect<Boolean>(Refs.Incomplete).ToBe(False);
   Expect<Boolean>(Refs.Items[1].InUses).ToBe(True);
+  Refs := SourceReferences('uses A, {$I list.inc}, C; {$define UNITNAME:=D,E}',
+    'p.pas', nil, False);
+  Expect<Boolean>(Refs.Incomplete).ToBe(True);
+  Refs := SourceReferences('{$define Name := D} uses Name;', 'p.pas', nil, False);
+  Expect<string>(Refs.UnitMacros[0].Name).ToBe('Name');
+  Expect<string>(Refs.UnitMacros[0].Replacement).ToBe('D');
+  Refs := SourceReferences('{$define N:=3}{$define LabelText:=''Don''''t''}'
+    + '{$define TItem:=Integer}', 'p.pas', nil, False);
+  Expect<Boolean>(Refs.Incomplete).ToBe(False);
+  Expect<Integer>(Length(Refs.UnitMacros)).ToBe(1);
+  Expect<string>(Refs.UnitMacros[0].Replacement).ToBe('Integer');
+  Refs := SourceReferences('{$define Imports:=uses}', 'p.pas', nil, False);
+  Expect<Boolean>(Refs.Incomplete).ToBe(True);
+  Refs := SourceReferences('{$define N:=3, Another}', 'p.pas', nil, False);
+  Expect<Boolean>(Refs.Incomplete).ToBe(True);
+  Refs := SourceReferences('{$define Name:=''text'', Another}', 'p.pas', nil, False);
+  Expect<Boolean>(Refs.Incomplete).ToBe(True);
   Refs := SourceReferences('B, &uses', 'list.inc', nil, True);
   Expect<Integer>(Length(Refs.Items)).ToBe(2);
   Expect<string>(Refs.Items[1].Name).ToBe('uses');

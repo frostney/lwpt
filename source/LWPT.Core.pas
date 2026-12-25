@@ -84,6 +84,8 @@ function  ProjectRelativePath(const AProjectRoot, APath: string): string;
 function  SanitisePathSegment(const AValue: string): string;
 procedure AppendRawBytes(var ADestination: string; const ABuffer;
   const ACount: Integer);
+procedure AppendStrings(var ADestination: TStringArray;
+  const AValues: array of string);
 
 function  TomlEscape(const S: string): string;
 function  TomlGet(ANode: TTOMLNode; const AKey: string): TTOMLNode;
@@ -930,6 +932,16 @@ begin
   end;
   while (P <= Length(APattern)) and (APattern[P] = '*') do Inc(P);
   Result := P > Length(APattern);
+end;
+
+procedure AppendStrings(var ADestination: TStringArray;
+  const AValues: array of string);
+var
+  Start, i: Integer;
+begin
+  Start := Length(ADestination);
+  SetLength(ADestination, Start + Length(AValues));
+  for i := 0 to High(AValues) do ADestination[Start + i] := AValues[i];
 end;
 
 function SplitPathSegments(const APath: string): TStringArray;

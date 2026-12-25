@@ -88,6 +88,7 @@ function TokenizePascal(const ASource: string;
   const AReadInclude: TLWPTPascalIncludeReader = nil;
   const AIncludeHasCode: PBoolean = nil): TLWPTPascalTokenArray;
 function UnquotePascalPath(const AText: string): string;
+function PascalIncludeOperand(const AOperand: string): string;
 function PascalIncludeName(const AOperand: string): string;
 { Read the same source and report the same lexical errors, retaining
   only the tokens the reference reader can observe. }
@@ -217,7 +218,7 @@ begin
   else Result := AText;
 end;
 
-function PascalIncludeName(const AOperand: string): string;
+function PascalIncludeOperand(const AOperand: string): string;
 var
   I: Integer;
 begin
@@ -247,6 +248,11 @@ begin
     I := Pos(' ', Result);
     if I <> 0 then SetLength(Result, I - 1);
   end;
+end;
+
+function PascalIncludeName(const AOperand: string): string;
+begin
+  Result := PascalIncludeOperand(AOperand);
   if (Result <> '') and (Result[1] = '%') then Result := '';
 end;
 
