@@ -278,7 +278,9 @@ begin
   WriteTextFile(FScratch + '/lwpt.toml', StringReplace(Manifest,
     'timeout-seconds = 60', 'timeout-seconds = 20', []));
   AddProgram('Waiting', '');
-  { The command and its child, which keeps writing, outlast the limit. }
+  { The command and its child, which keeps writing, outlast the limit. The
+    child starts through instantfpc again: on macOS a step's ParamStr(0) is
+    its source file, not its program. }
   AddStep(
       'var Child: TProcess; Tick: Integer;'#10
     + 'begin'#10
@@ -294,7 +296,10 @@ begin
     + '  begin'#10
     + '    TFileStream.Create(''build/child.log'', fmCreate).Free;'#10
     + '    Child := TProcess.Create(nil);'#10
-    + '    Child.Executable := ParamStr(0);'#10
+    + '    Child.Executable := ExeSearch(''instantfpc'''#10
+    + '      {$IFDEF WINDOWS} + ''.exe'' {$ENDIF},'#10
+    + '      GetEnvironmentVariable(''PATH''));'#10
+    + '    Child.Parameters.Add(''scripts/step.pas'');'#10
     + '    Child.Parameters.Add(''child'');'#10
     + '    Child.Execute;'#10
     + '    Sleep(60000);'#10
