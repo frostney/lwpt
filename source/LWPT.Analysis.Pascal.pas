@@ -586,6 +586,14 @@ var
       AScan.Mode := Chosen;
     end;
 
+    { FPC may read an include that this scan cannot. It can choose any mode
+      and can end the header. }
+    procedure SkippedInclude;
+    begin
+      AllowAnyCommentMode(AScan.Mode);
+      AScan.Mode.Header := phClosed;
+    end;
+
   begin
     if (AInfo.ConditionalDelta <> 0) or (AInfo.Name = 'else') or (AInfo.Name = 'elseif') then
     begin
@@ -619,7 +627,7 @@ var
           irUnknown:
           begin
             AScan.IncludeHasCode := True;
-            AllowAnyCommentMode(AScan.Mode);
+            SkippedInclude;
             Exit;
           end;
         end;
@@ -629,7 +637,7 @@ var
           if AScan.RejectAmbiguous then
             RaiseLexicalError(ASourceName, E.Message, StartLine, StartColumn);
           AScan.IncludeHasCode := True;
-          AllowAnyCommentMode(AScan.Mode);
+          SkippedInclude;
           Exit;
         end;
       end;
@@ -645,7 +653,7 @@ var
           if not AScan.RejectAmbiguous then
           begin
             AScan.Mode := Before;
-            AllowAnyCommentMode(AScan.Mode);
+            SkippedInclude;
             Exit;
           end;
           { Report the skipped source and the failing include once each,

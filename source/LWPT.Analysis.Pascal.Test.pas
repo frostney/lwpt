@@ -25,6 +25,9 @@ type
     procedure TestModeAfterHeader;
     procedure TestDirectiveComments;
     procedure TestUnknownModes;
+    procedure TestUnreadIncludes;
+    function ReadInclude(const AFrom, AName: string; const ADepth: Integer;
+      const AConditional: Boolean; out APath, AContents: string): TLWPTPascalIncludeResult;
     procedure TestOptions;
     procedure TestLexicalErrorsCarrySourceLocations;
     procedure TestDefaultReadingToleratesLineBrokenStrings;
@@ -255,6 +258,40 @@ begin
   Expect<Boolean>(Ambiguous('{$mode iso}{$ifdef OTHER}{ one *) two }{$endif}')).ToBe(True);
 end;
 
+function TPascalTokenizerTests.ReadInclude(const AFrom, AName: string;
+  const ADepth: Integer; const AConditional: Boolean;
+  out APath, AContents: string): TLWPTPascalIncludeResult;
+begin
+  APath := AName;
+  AContents := '';
+  if AName = 'Broken.inc' then raise ELWPTPascalAnalysisError.Create('include is unreadable');
+  { The scan of this one fails. }
+  AContents := '{ never closed';
+  if AName = 'Unclosed.inc' then Result := irRead else Result := irUnknown;
+end;
+
+{ An include out of sight can hold the header, so FPC might ignore a mode
+  behind it. }
+procedure TPascalTokenizerTests.TestUnreadIncludes;
+var
+  Mode: TLWPTPascalCommentMode;
+  Name, Problem: string;
+begin
+  Mode := Default(TLWPTPascalCommentMode);
+  for Name in TStringArray.Create('Unknown.inc', 'Broken.inc', 'Unclosed.inc') do
+  begin
+    Problem := '';
+    try
+      TokenizePascal('{$I ' + Name + '} {$mode objfpc} { one { two } three', 'unit.pas',
+        False, False, ReadInclude, nil, @Mode);
+    except
+      on E: ELWPTPascalAnalysisError do Problem := E.Message;
+    end;
+    { Only the flat reading ends the comment. }
+    Expect<string>(Problem).ToBe('');
+  end;
+end;
+
 { FPC reads a mode up to the token after "interface", then ignores it. }
 procedure TPascalTokenizerTests.TestModeAfterHeader;
 var
@@ -376,6 +413,7 @@ begin
   Test('follows the module header that ends mode directives', TestModeAfterHeader);
   Test('reads the rest of a directive comment as FPC does', TestDirectiveComments);
   Test('an unknown mode can be any mode', TestUnknownModes);
+  Test('an include that cannot be read leaves the mode open', TestUnreadIncludes);
   Test('reads the comment mode of compiler options', TestOptions);
   Test('reports lexical errors with source locations',
     TestLexicalErrorsCarrySourceLocations);

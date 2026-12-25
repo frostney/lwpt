@@ -73,7 +73,6 @@ function DescribeProjectSearch(const AManifest: TManifest;
   const ARoot: string): TLWPTProjectSearch;
 var
   Entry: TLWPTBuildEntry;
-  Lines: TStringList;
   Configuration, Contents, Item: string;
   First, Unknown: Boolean;
 
@@ -106,7 +105,6 @@ var
 
   procedure Append(const AOption: string; var AArguments: TStringArray);
   begin
-    AddDirectories(AOption);
     SetLength(AArguments, Length(AArguments) + 1);
     AArguments[High(AArguments)] := AOption;
   end;
@@ -129,10 +127,12 @@ var
       if SameText(Profile.Name, IfThen(AProfile = '', AManifest.CompilerDefault, AProfile)) then
         for Option in Profile.Runnable.Args do Append(Option, Arguments);
     if Configuration <> '' then Append('@' + Configuration, Arguments);
-    for Option in Lines do AddDirectories(Trim(Option));
     for Option in AFlags do Append(Option, Arguments);
     Request := Default(TLWPTBuildRequest);
     Files := CaptureCompilerOptions(ARoot, Arguments, Request);
+    { Every branch of every response file. A report reads an include that
+      only one compile finds. }
+    for Option in Files.PotentialOptions do AddDirectories(Option);
     Files.DefaultOptions := nil;
     Comments := CompilerSearch(Request, Arguments, Files).Comments;
     if First then Result.Comments := Comments
@@ -151,16 +151,10 @@ begin
   Result := Default(TLWPTProjectSearch);
   First := True;
   for Item in AManifest.Units do Add(Item);
-  Lines := TStringList.Create;
-  try
-    Configuration := ResolveStoragePath(ARoot, ResolveCfgFile(AManifest));
-    if CaptureInputFile(ARoot, Configuration, Contents) = 'missing' then Configuration := ''
-    else Lines.Text := Contents;
-    for Entry in AManifest.BuildEntries do AddCompile(Entry.CompilerProfile, Entry.Flags);
-    AddCompile('', AManifest.TestFlags);
-  finally
-    Lines.Free;
-  end;
+  Configuration := ResolveStoragePath(ARoot, ResolveCfgFile(AManifest));
+  if CaptureInputFile(ARoot, Configuration, Contents) = 'missing' then Configuration := '';
+  for Entry in AManifest.BuildEntries do AddCompile(Entry.CompilerProfile, Entry.Flags);
+  AddCompile('', AManifest.TestFlags);
 end;
 
 function AnalyzeProjectSource(const AText, ASource, ARoot: string;
