@@ -322,6 +322,11 @@ begin
     + 'cannotrun = { command = "absent-command" }'#10);
   Text := Query(['affected', '--changed', 'notes.txt', '--json']);
   Expect<Boolean>(Pos('hook inputs are unbounded', Text) > 0).ToBe(True);
+  Put('src/Unit.Test.pas', 'program UnitTest; begin end.');
+  Put(FTool + '.toml', PackageHeader + BuildHeader + '[test.postbuild]'#10
+    + 'step = { command = "absent-command" }'#10);
+  Text := Query(['affected', '--changed', 'notes.txt', '--json']);
+  Expect<Boolean>(Pos('hook inputs are unbounded', Text) > 0).ToBe(True);
 end;
 
 procedure TLWPTAffectedTests.SearchChanges;

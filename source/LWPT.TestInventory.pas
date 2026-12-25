@@ -13,8 +13,6 @@ uses
 const
   TEST_INVENTORY_PATH = 'tests/test-inventory.tsv';
   TEST_INVENTORY_SCHEMA = 'lwpt-test-inventory-v2';
-  TEST_INVENTORY_DOC_BEGIN = '<!-- lwpt:test-inventory-counts:begin -->';
-  TEST_INVENTORY_DOC_END = '<!-- lwpt:test-inventory-counts:end -->';
 
 type
   ELWPTTestInventoryError = class(Exception);
@@ -36,9 +34,6 @@ type
       AArchitecture: string): Integer;
     function PlatformLabel(const AIndexes: array of Integer): string;
     function CountDisplayForPath(const APath: string): string;
-    function AggregateDisplay: string;
-    function ProgramCount: Integer;
-    function RenderAggregateBlock: string;
   public
     constructor Create(const APath: string);
     destructor Destroy; override;
@@ -346,91 +341,6 @@ begin
   end;
 end;
 
-function TLWPTTestInventory.ProgramCount: Integer;
-var
-  Paths: TStringList;
-  i: Integer;
-begin
-  Paths := TStringList.Create;
-  try
-    Paths.CaseSensitive := True;
-    for i := 0 to High(FEntries) do
-      if Paths.IndexOf(FEntries[i].Path) < 0 then
-        Paths.Add(FEntries[i].Path);
-    Result := Paths.Count;
-  finally
-    Paths.Free;
-  end;
-end;
-
-function TLWPTTestInventory.AggregateDisplay: string;
-type
-  TAggregateGroup = record
-    Cases: Integer;
-    PlatformIndexes: array of Integer;
-  end;
-var
-  Groups: array of TAggregateGroup;
-  Paths: TStringList;
-  Architecture, OSName, Part: string;
-  Cases, GroupIndex, i, j, n, Suites, Total: Integer;
-begin
-  Paths := TStringList.Create;
-  try
-    Paths.CaseSensitive := True;
-    for i := 0 to High(FEntries) do
-      if Paths.IndexOf(FEntries[i].Path) < 0 then
-        Paths.Add(FEntries[i].Path);
-    SetLength(Groups, 0);
-    for i := 0 to FPlatforms.Count - 1 do
-    begin
-      SplitPlatform(FPlatforms[i], OSName, Architecture);
-      Total := 0;
-      for j := 0 to Paths.Count - 1 do
-      begin
-        if not Resolve(Paths[j], OSName, Architecture, Suites, Cases) then
-          raise ELWPTTestInventoryError.CreateFmt(
-            'test inventory has no rule for "%s" on %s',
-            [Paths[j], FPlatforms[i]]);
-        Inc(Total, Cases);
-      end;
-      GroupIndex := -1;
-      for n := 0 to High(Groups) do
-        if Groups[n].Cases = Total then GroupIndex := n;
-      if GroupIndex < 0 then
-      begin
-        GroupIndex := Length(Groups);
-        SetLength(Groups, GroupIndex + 1);
-        Groups[GroupIndex].Cases := Total;
-      end;
-      n := Length(Groups[GroupIndex].PlatformIndexes);
-      SetLength(Groups[GroupIndex].PlatformIndexes, n + 1);
-      Groups[GroupIndex].PlatformIndexes[n] := i;
-    end;
-    Result := '';
-    for i := 0 to High(Groups) do
-    begin
-      Part := IntToStr(Groups[i].Cases);
-      if Length(Groups) > 1 then
-        Part := Part + ' ' + PlatformLabel(Groups[i].PlatformIndexes);
-      if Result <> '' then Result := Result + ' / ';
-      Result := Result + Part;
-    end;
-  finally
-    Paths.Free;
-  end;
-end;
-
-function TLWPTTestInventory.RenderAggregateBlock: string;
-begin
-  Result := TEST_INVENTORY_DOC_BEGIN + LineEnding
-    + '| Files | Registered test cases |' + LineEnding
-    + '| ---: | --- |' + LineEnding
-    + '| **' + IntToStr(ProgramCount) + '** | **'
-      + AggregateDisplay + '** |' + LineEnding
-    + TEST_INVENTORY_DOC_END;
-end;
-
 function ReplaceCountCell(const ALine, ACount: string): string;
 var
   FirstPipe, SecondPipe, ThirdPipe: Integer;
@@ -461,8 +371,8 @@ function TLWPTTestInventoryDocumentation(const AInventory: TLWPTTestInventory;
   const APath: string): string;
 var
   InventoryPaths, Lines, SeenPaths: TStringList;
-  Block, DocPath: string;
-  BeginIndex, EndIndex, i: Integer;
+  DocPath: string;
+  i: Integer;
 begin
   InventoryPaths := TStringList.Create;
   Lines := TStringList.Create;
@@ -493,25 +403,6 @@ begin
           'test inventory documentation is missing "%s" in "%s"; run '
           + 'instantfpc -Fu./source -Fi./source '
           + 'scripts/update-test-inventory.pas', [InventoryPaths[i], APath]);
-    BeginIndex := Lines.IndexOf(TEST_INVENTORY_DOC_BEGIN);
-    EndIndex := Lines.IndexOf(TEST_INVENTORY_DOC_END);
-    if (BeginIndex < 0) or (EndIndex < BeginIndex) then
-      raise ELWPTTestInventoryError.CreateFmt(
-        'test inventory markers are missing or invalid in "%s"', [APath]);
-    Block := AInventory.RenderAggregateBlock;
-    while EndIndex >= BeginIndex do
-    begin
-      Lines.Delete(BeginIndex);
-      Dec(EndIndex);
-    end;
-    { Insert the complete generated block as individual lines. }
-    with TStringList.Create do
-      try
-        Text := Block;
-        for i := Count - 1 downto 0 do Lines.Insert(BeginIndex, Strings[i]);
-      finally
-        Free;
-      end;
     Result := Lines.Text;
   finally
     SeenPaths.Free;

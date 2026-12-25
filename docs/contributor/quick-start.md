@@ -298,6 +298,9 @@ Then:
 ./build/lwpt test           # discovers MyUnit.Test.pas, compiles, runs, reads exit code
 ```
 
+For temporary files, use the package's
+[file-system helpers](./testing.md#temporary-files-and-code-pages).
+
 The full test policy (unit, integration, E2E, and manual groups; fixture rules;
 mock HTTP server; and the binary-fetch regression) is in
 [`testing.md`](./testing.md).

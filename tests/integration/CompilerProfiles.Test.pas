@@ -58,6 +58,7 @@ type
     procedure TestPublicationRevalidationRetainsWorkerCapacity;
     procedure TestBuiltInBlaiseProfileDispatchesWithoutFallback;
     procedure TestExplicitTargetRoundTripsWithoutFallback;
+    procedure TestDriverWithoutLinkMapRejectsLinkFiles;
     procedure TestGenericTestsRejectNonHostTarget;
     procedure TestWindowsX86TargetRunsOnX64Host;
   end;
@@ -946,6 +947,24 @@ begin
   Expect<Boolean>(FileExists(FScratch + '/.target-compile')).ToBe(True);
 end;
 
+procedure TCompilerProfiles.TestDriverWithoutLinkMapRejectsLinkFiles;
+var
+  Manifest: string;
+  R: TLwptResult;
+begin
+  SetMode('success');
+  WriteManifest('external');
+  Manifest := ReadBinaryFile(FScratch + '/lwpt.toml');
+  WriteTextFile(FScratch + '/lwpt.toml', StringReplace(Manifest,
+    'compiler = "external"', 'compiler = "external", postbuild = { step = '
+    + '{ command = "instantfpc", link-files = true } }', []));
+  R := RunLwpt(['build', '--jobs', '1'], FScratch);
+  Expect<Boolean>(R.ExitCode <> 0).ToBe(True);
+  Expect<Boolean>(Pos('compiler driver "' + DRIVER_ID
+    + '" cannot keep link files', R.Stdout + R.Stderr) > 0).ToBe(True);
+  Expect<Boolean>(FileExists(FScratch + '/build/app')).ToBe(False);
+end;
+
 procedure TCompilerProfiles.TestGenericTestsRejectNonHostTarget;
 var
   R: TLwptResult;
@@ -1023,6 +1042,8 @@ begin
     TestLakonBuildConsumesCfgUnitPaths);
   Test('entry profile overrides project default',
     TestEntryProfileOverridesProjectDefault);
+  Test('a driver without a linker map rejects link files',
+    TestDriverWithoutLinkMapRejectsLinkFiles);
   Test('identity mismatch never falls back',
     TestIdentityMismatchNeverFallsBack);
   Test('version mismatch fails explicitly', TestVersionMismatchFails);

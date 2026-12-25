@@ -271,7 +271,8 @@ var
 begin
   if (Length(AArtifacts) = 0)
      or (Length(AArtifacts) > ARTIFACT_SET_MAX_COUNT) then
-    raise ELWPTError.Create('test artifact set has an invalid size');
+    raise ELWPTError.CreateFmt('an artifact set holds 1 to %d files, not %d',
+      [ARTIFACT_SET_MAX_COUNT, Length(AArtifacts)]);
   SetLength(Artifacts, Length(AArtifacts));
   for i := 0 to High(AArtifacts) do
   begin
