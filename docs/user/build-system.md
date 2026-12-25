@@ -281,9 +281,15 @@ For example, a run stopped by a program returning 17 can produce this file.
   supply an absolute path. A missing process result is null. An executable
   that exits zero but omits a required inventory record still fails its job.
   Job states are `not-run`, `passed`, `compile-failed`, `run-failed`,
-  `cancelled`, `worker-error` and `void`. The report omits test output.
-- `failedPaths` contains only compilation and execution failures. It is
-  empty when the run is void. An empty list alone never proves success.
+  `timed-out`, `cancelled`, `worker-error` and `void`. The report omits test
+  output. A program past the project's
+  [time limit](../contributor/testing.md#limit-a-test-program) is `timed-out`
+  and has no process result. One that failed the check for leftover temporary
+  files is `run-failed` with exit code 0. Later versions can add states: treat
+  an unknown one as a failure.
+- `failedPaths` contains only compilation and execution failures, time-outs
+  included. It is empty when the run is void. An empty list alone never proves
+  success.
 
 Choose a new file or an unchanged report written by this version. Keep
 reports outside toolkit state, including redirected package, archive,

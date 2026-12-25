@@ -266,6 +266,8 @@ type
       manifest. Zero bail means run the complete queue even after failures;
       positive values stop at that failure count. }
     TestFlags   : TStringArray;
+    TestTimeoutSeconds: Integer; { 0 sets no limit }
+    TestFailOnLeftovers: Boolean;
     TestBail    : Integer;
     { Compiler configuration is executable policy and root-owned. }
     CompilerDefault: string;
@@ -1854,7 +1856,7 @@ var
   Root, ArrNode : TTOMLNode;
   BuildNode, EntryNode, VerNode, ConstantOnlyNode: TTOMLNode;
   LwptCfgNode, FmtNode, SortUsesNode, GroupUsesNode, AnalysisNode, TestNode, BailNode,
-    ExclArr : TTOMLNode;
+    LeftoversNode, ExclArr : TTOMLNode;
   SourcesNode, SourceEntry     : TTOMLNode;
   CompilerNode, ProfilesNode, ProfileNode: TTOMLNode;
   Parser   : TTOMLParser;
@@ -1868,7 +1870,7 @@ var
   Hook     : THook;
   Ctx      : TPlaceholderCtx;
   IsKnown  : Boolean;
-  BailValue: Int64;
+  BailValue, TimeoutValue: Int64;
   k        : Integer;
   EntryCtx   : TPlaceholderCtx;
   EntryPath  : string;
@@ -2141,8 +2143,18 @@ begin
     if TomlIsTable(TestNode) then
     begin
       if AIsRoot then
+      begin
         ReadValidatedNonEmptyStringArray(TestNode, 'flags',
           Result.TestFlags);
+        TimeoutValue := TomlInt(TestNode, 'timeout-seconds', 0);
+        if (TimeoutValue < 0) or (TimeoutValue > High(Integer)) then
+          raise EManifestError.Create(
+            '[test] timeout-seconds must be a non-negative integer');
+        Result.TestTimeoutSeconds := Integer(TimeoutValue);
+        LeftoversNode := TomlGet(TestNode, 'fail-on-leftovers');
+        Result.TestFailOnLeftovers := (LeftoversNode <> nil)
+          and (LeftoversNode.ScalarText = 'true');
+      end;
       BailNode := TomlGet(TestNode, 'bail');
       if BailNode <> nil then
       begin
