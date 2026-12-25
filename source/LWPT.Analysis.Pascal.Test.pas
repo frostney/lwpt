@@ -378,14 +378,18 @@ begin
     PascalCommentOption('-Mtp', Mode);
     Expect<Boolean>(Mode.Backticks).ToBe(False);
   end;
-  { FPC 3.2 acts on a directive in such a string where it skips the text. }
-  Problem := '';
-  try
-    TokenizePascal('{$mode objfpc}{$if X}`{$else}`{$endif}', 'text.pas', True);
-  except
-    on E: ELWPTPascalAnalysisError do Problem := E.Message;
+  { FPC 3.2 reads the text of such a string as code where it skips it. }
+  for Name in TStringArray.Create('{$else}', 'it''s', '{', '(*', '//') do
+  begin
+    Problem := '';
+    try
+      TokenizePascal('{$mode objfpc}{$if X}`' + Name + '`{$endif}', 'text.pas', True);
+    except
+      on E: ELWPTPascalAnalysisError do Problem := E.Message;
+    end;
+    Expect<string>(Problem).ToBe('text.pas(1,22): FPC versions differ on this string where they skip it');
   end;
-  Expect<Boolean>(Pos('text.pas(1,22): only FPC 3.3.1', Problem) = 1).ToBe(True);
+  Expect<Integer>(Length(TokenizePascal('{$mode objfpc}{$if X}`one`{$endif}', 'text.pas', True))).ToBe(4);
   Tokens := TokenizePascal('{$mode objfpc}{$if X}`{$else}`{$endif}', 'text.pas');
   Expect<Integer>(Length(Tokens)).ToBe(4);
   Tokens := TokenizePascal(Switch + 'X := `one '' {'#10'``two`` (*'#10'{$I no.inc}`; ''`''', 'text.pas', True);

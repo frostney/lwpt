@@ -798,7 +798,8 @@ var
 
   { FPC 3.3.1 has strings between backticks that span lines. Older versions
     reject the character in code. In text that a condition skips they read
-    past it, so a directive in such a string can take effect there. }
+    past it, so a directive in such a string can take effect there, and a
+    quote or a comment can hide the directive after it. }
   procedure ScanString;
   var
     Quote: AnsiChar;
@@ -827,8 +828,9 @@ var
       if (Quote = '`') and AScan.RejectAmbiguous and (AConditional or (ConditionalDepth > 0)) then
       begin
         Text := Copy(ASource, StartIndex, Index - StartIndex);
-        if (Pos('{$', Text) > 0) or (Pos('(*$', Text) > 0) then
-          RaiseLexicalError(ASourceName, 'only FPC 3.3.1 and later skip the directive in this string',
+        if (Pos('''', Text) > 0) or (Pos('{', Text) > 0) or (Pos('(*', Text) > 0)
+          or (Pos('//', Text) > 0) then
+          RaiseLexicalError(ASourceName, 'FPC versions differ on this string where they skip it',
             StartLine, StartColumn);
       end;
       AddToken(ptString, False);
