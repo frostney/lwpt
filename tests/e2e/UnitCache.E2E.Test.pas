@@ -72,6 +72,9 @@ type
     procedure TestTraceDiagnostics;
     procedure TestIncludedMode;
     procedure TestReasons;
+    {$IFDEF UNIX}
+    procedure TestLinkedLibrary;
+    {$ENDIF}
     procedure UseWrapper;
     function InstalledCompilerConfig: string;
   end;
@@ -731,6 +734,65 @@ begin
   Log := Invoke(['build', '--verbose']);
   Check('could not verify all compiler inputs: option "-Fuopts/*/../../src"');
 end;
+
+{$IFDEF UNIX}
+procedure TLWPTPrivateUnits.TestLinkedLibrary;
+var
+  Flags, Log: string;
+
+  { Make a real archive out of a compiled function. }
+  procedure StoreLibrary(const ADirectory: string; const AValue: Integer);
+  var
+    Output, Work: string;
+  begin
+    Work := ExtractFileDir(FRoot) + '/library';
+    WriteTextFile(Work + '/stored.pas', 'unit stored; interface function Stored: LongInt; cdecl;'
+      + ' public name ''fixture_stored''; implementation function Stored: LongInt; cdecl;'
+      + ' begin Stored := ' + IntToStr(AValue) + ' end; end.'#10);
+    if RunChildCommand(Work, 'fpc', ['stored.pas'], Output) <> 0 then Fail(Output);
+    ForceDirectories(ADirectory);
+    SysUtils.DeleteFile(ADirectory + '/libstored.a');
+    if RunChildCommand(Work, 'ar', ['rcs', ADirectory + '/libstored.a', 'stored.o'], Output) <> 0 then Fail(Output);
+  end;
+
+  procedure Build(const AValue, AProvider, AOthers: Integer);
+  begin
+    Log := Invoke(['build', '--verbose', '--run']);
+    if Pos('total=' + IntToStr(AValue), Log) = 0 then
+      Fail(Format('expected total=%d'#10'%s', [AValue, Log]));
+    Compilations(Log, 'Provider.pas', AProvider);
+    Compilations(Log, 'Side.pas', AOthers);
+  end;
+
+begin
+  Flags := StringReplace(Manifest, 'output = "build/demo"',
+    'output = "build/demo", flags = ["-Fllibs"]', []);
+  WriteTextFile(FRoot + '/' + FTool + '.toml', Flags);
+  WriteTextFile(FRoot + '/src/Side.pas', 'unit Side; {$mode delphi} interface'#10
+    + '{$LINKLIB c}{$ifdef NEVER_DEFINED}{$LINKLIB absent}{$endif}{$LINKLIB libstored.a}'#10
+    + 'function Echo: LongInt; cdecl; external name ''fixture_stored'';'#10
+    + 'implementation end.'#10);
+  StoreLibrary(FRoot + '/libs', 10);
+  Build(52, 1, 1);
+  Log := Invoke(['build', '--verbose']);
+  Expect<Boolean>(Pos('cache hit:', Log) > 0).ToBe(True);
+  Provider(43);
+  Build(53, 1, 0);
+  StoreLibrary(FRoot + '/libs', 20);
+  Build(63, 0, 0);
+  { FPC looks in the working directory first. }
+  StoreLibrary(FRoot, 30);
+  Build(73, 0, 0);
+  SysUtils.DeleteFile(FRoot + '/libstored.a');
+  Build(63, 0, 0);
+  { An option that only the linker understands can add a directory. }
+  StoreLibrary(FRoot + '/hidden', 40);
+  WriteTextFile(FRoot + '/' + FTool + '.toml', StringReplace(Flags, '"-Fllibs"',
+    '"-Fllibs", "-k-Lhidden"', []));
+  Log := Invoke(['build', '--verbose']);
+  Expect<Boolean>(Pos('unverified linker option -k-Lhidden', Log) > 0).ToBe(True);
+end;
+{$ENDIF}
 
 procedure TLWPTPrivateUnits.TestShared;
 var
@@ -1401,6 +1463,9 @@ begin
   Test('trace prefixes cannot hide diagnostics or suppress a retry', TestTraceDiagnostics);
   Test('an include can set the comment mode without preventing reuse', TestIncludedMode);
   Test('verbose output names what prevented reuse', TestReasons);
+  {$IFDEF UNIX}
+  Test('a linked library changes the executable and never its units', TestLinkedLibrary);
+  {$ENDIF}
   Test('Pascal compiler-command inputs keep their content identity', TestDeclaredInputs);
   Test('trace overflow falls back to normal compiler capture limits', TestTraceLimit);
   Test('a test retry cannot publish under a changed compiler identity', TestRetryIdentity);

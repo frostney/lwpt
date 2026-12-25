@@ -1781,6 +1781,21 @@ begin
   Result.Outputs.ResourceDirectory := NEUTRAL_SESSION_ROOT + '/resources';
 end;
 
+const
+  { The longest matching ending comes first. }
+  LibraryEndings: array[0..6] of string = ('.dll.a', '.a', '.so', '.dylib', '.tbd', '.dll', '.lib');
+
+{ Only the linker reads these. Every compile links again, so they never
+  affect which units it can reuse. }
+function IsLibraryFile(const AName: string): Boolean;
+var
+  Ending: string;
+begin
+  for Ending in LibraryEndings do
+    if EndsText(Ending, AName) then Exit(True);
+  Result := Pos('.so.', ExtractFileName(AName)) > 0;
+end;
+
 { Only compiler-owned outputs and the final program operand differ
   between test programs with the same options. Retain the working root
   because PPUs contain concrete source names. Every non-source byte,
@@ -1888,6 +1903,8 @@ begin
         Exit;
       end;
       Name := Copy(Item, 1, Sep - 1);
+      { A configured command can read any of its inputs. }
+      if IsLibraryFile(Name) and not ARequest.ConfiguredCompiler then Continue;
       Digest := Copy(Item, Sep + 1, UnitSourceDigestLength);
       Ext := LowerCase(ExtractFileExt(Name));
       if (Ext = '.pas') or (Ext = '.pp') or (Ext = '.p') then
@@ -1916,19 +1933,20 @@ end;
   working directory or a unit or object search path. Hash every existing
   candidate, so a new shadowing file changes the next capture as well. }
 procedure CaptureLinkedFiles(const AFields: TStrings; const ARoot: string;
-  const AGraph: TLWPTDependencyGraph; const ADigests: TLWPTInputDigests;
+  const AOptions: TLWPTOptionFiles; const AGraph: TLWPTDependencyGraph; const ADigests: TLWPTInputDigests;
   var ABypass: string);
 var
   Directories: TStringList;
   Path, Name: string;
   Found: Boolean;
+  Digests: TLWPTInputDigests;
 
   procedure Capture(const AFile: string);
   var
     Digest: string;
   begin
     if not LongPathFileExists(AFile) then Exit;
-    Digest := InputFileContent(AFile, False, ADigests);
+    Digest := InputFileContent(AFile, False, Digests);
     if Length(Digest) <> UnitSourceDigestLength then
       AddBypass(ABypass, 'unverified linker input ' + ProjectRelativePath(ARoot, AFile));
     AddField(AFields, 'linked-candidate', ProjectRelativePath(ARoot, AFile));
@@ -1948,8 +1966,63 @@ var
           Capture(ResolveStoragePath(Directory, Spelling));
   end;
 
+  { These replace or extend the search that CaptureLibraries models. }
+  procedure CheckLinkerOption(const AOption: string);
+  begin
+    if StartsStr('-XLA', AOption) or (StartsStr('-k', AOption) and ((Pos('-L', AOption) > 0)
+      or (Pos('-T', AOption) > 0) or (Pos('@', AOption) > 0) or (Pos('--library-path', AOption) > 0)
+      or (Pos('--script', AOption) > 0) or (Pos('--sysroot', AOption) > 0))) then
+      AddBypass(ABypass, 'unverified linker option ' + AOption);
+  end;
+
+  { The contents of every -Fl directory are already in the key. FPC and
+    the linker also look in the working directory, and in directories
+    that only the default configuration names. A file there that could
+    supply the library changes the key. Without one it belongs to the
+    platform toolchain, as the units themselves do. }
+  procedure CaptureLibraries;
+  var
+    Defaults: TStringArray;
+    Option, Folder, Base, Ending: string;
+  begin
+    for Option in AOptions.PotentialOptions do CheckLinkerOption(Option);
+    for Option in AOptions.DefaultOptions do CheckLinkerOption(Option);
+    if not DefaultLibraryPaths(AOptions.DefaultOptions, Defaults, Option) then
+      AddBypass(ABypass, 'unresolved default library search path ' + Option);
+    Digests := nil;
+    Directories.Clear;
+    Directories.Add(ARoot);
+    for Path in Defaults do Directories.Add(Path);
+    for Name in AGraph.LinkedLibraries do
+    begin
+      AddField(AFields, 'linked-library', Name);
+      Base := NativePath(StringReplace(Name, '\', '/', [rfReplaceAll]));
+      Folder := ExtractFilePath(Base);
+      Base := ExtractFileName(Base);
+      { A path can leave an -Fl directory. }
+      if Folder <> '' then
+        for Path in AGraph.Inputs.View.Search.LinkPaths do Directories.Add(RootedPath(ARoot, Path));
+      CaptureCandidates(Name);
+      for Ending in LibraryEndings do
+        if EndsText(Ending, Base) then
+        begin
+          SetLength(Base, Length(Base) - Length(Ending));
+          Break;
+        end;
+      if StartsText('lib', Base) then Delete(Base, 1, 3);
+      if Base = '' then Continue;
+      for Ending in LibraryEndings do
+      begin
+        CaptureCandidates(Folder + Base + Ending);
+        CaptureCandidates(Folder + 'lib' + Base + Ending);
+      end;
+    end;
+  end;
+
 begin
-  if (Length(AGraph.LinkedResources) = 0) and (Length(AGraph.LinkedObjects) = 0) then Exit;
+  if (Length(AGraph.LinkedResources) = 0) and (Length(AGraph.LinkedObjects) = 0)
+    and (Length(AGraph.LinkedLibraries) = 0) then Exit;
+  Digests := ADigests;
   Directories := TStringList.Create;
   try
     Directories.CaseSensitive := True;
@@ -1970,16 +2043,19 @@ begin
       end
       else CaptureCandidates(Name);
     end;
-    if Length(AGraph.LinkedObjects) = 0 then Exit;
-    Directories.Add(ARoot);
-    for Path in AGraph.Inputs.View.Paths do Directories.Add(RootedPath(ARoot, Path));
-    for Path in AGraph.Inputs.View.Search.LinkPaths do Directories.Add(RootedPath(ARoot, Path));
+    if Length(AGraph.LinkedObjects) > 0 then
+    begin
+      Directories.Add(ARoot);
+      for Path in AGraph.Inputs.View.Paths do Directories.Add(RootedPath(ARoot, Path));
+      for Path in AGraph.Inputs.View.Search.LinkPaths do Directories.Add(RootedPath(ARoot, Path));
+    end;
     for Name in AGraph.LinkedObjects do
     begin
       AddField(AFields, 'linked-file', Name);
       CaptureCandidates(Name);
       if not Found then AddBypass(ABypass, 'unresolved linker input ' + Name);
     end;
+    if Length(AGraph.LinkedLibraries) > 0 then CaptureLibraries;
   finally
     Directories.Free;
   end;
@@ -2099,7 +2175,7 @@ begin
     end;
     ASubstitutions := SourceSubstitutions(ARoot, Graph.Substitutions);
     AddField(AFields, 'substitutions', ASubstitutions);
-    CaptureLinkedFiles(AFields, ARoot, Graph, ADigests, ABypass);
+    CaptureLinkedFiles(AFields, ARoot, AOptions, Graph, ADigests, ABypass);
     { A PPU can refer to a copied resource or an object in its private
       output directory. Never transplant it without those side files. }
     for Problem in Graph.LinkedObjects do MarkExplicit('linked file ' + Problem);

@@ -55,7 +55,8 @@ type
     UnitLookupsForTesting: Integer;
     {$ENDIF}
     Inputs: TLWPTDependencyInputs;
-    Files, Uncertainties, LinkedObjects, LinkedResources, Substitutions: TStringArray;
+    Files, Uncertainties, LinkedObjects, LinkedResources, LinkedLibraries,
+      Substitutions: TStringArray;
     { Why a result of this entry cannot be reused, with its location. }
     Problems: TStringArray;
     UnitMacros: TLWPTUnitMacros;
@@ -791,6 +792,7 @@ begin
   for Trouble in Refs.Problems do Problem(AVisit.Path, Trouble.Line, Trouble.Reason);
   for Name in Refs.LinkedObjects do AppendUnique(FGraph.LinkedObjects, Name);
   for Name in Refs.LinkedResources do AppendUnique(FGraph.LinkedResources, Name);
+  for Name in Refs.LinkedLibraries do AppendUnique(FGraph.LinkedLibraries, Name);
   for Name in Refs.Substitutions do AppendUnique(FGraph.Substitutions, Name);
   if Refs.Uncertain <> '' then
     Warn(DependencyPath(AVisit.Path) + ': ' + Refs.Uncertain);

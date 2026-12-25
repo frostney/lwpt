@@ -86,6 +86,8 @@ function DefaultFPCConfigurations(const ARequest: TLWPTBuildRequest;
   const AExecutable: string; const AArguments: array of string): TStringArray;
 function DefaultSourcePaths(const AOptions: TStringArray;
   out AUnits, AIncludes: TStringArray; out AUnverified: string): Boolean;
+function DefaultLibraryPaths(const AOptions: TStringArray;
+  out ALibraries: TStringArray; out AUnverified: string): Boolean;
 function CollectCompilerImports(const AFiles: TLWPTOptionFiles; var AMacros: TLWPTUnitMacros;
   out AScopes, AAutoUnits: TStringArray; out AUnverified: string): Boolean;
 function CompilerSearch(const ARequest: TLWPTBuildRequest;
@@ -99,6 +101,7 @@ uses
   {$IFDEF MSWINDOWS}
   Windows,
   {$ENDIF}
+  StrUtils,
   SysUtils,
 
   LWPT.CompilerDriver.FPC,
@@ -901,35 +904,14 @@ begin
 end;
 
 { Implicit search entries follow the project's own paths. They are
-  fallbacks for finding source inputs, never new project unit roots. }
-function DefaultSourcePaths(const AOptions: TStringArray;
-  out AUnits, AIncludes: TStringArray; out AUnverified: string): Boolean;
+  fallbacks for finding inputs, never new project unit roots. }
+function DefaultDirectories(const AOptions, AFlags: array of string;
+  var AUnverified: string): TStringArray;
 var
-  I: Integer;
-  Flag, Operand: string;
-  Units, Includes: TStringArray;
+  I, J, Position: Integer;
+  Flag, Operand, Rest: string;
+  Entries: TStringArray;
   Unbounded: Boolean;
-
-  procedure Resolve(var APaths: TStringArray);
-  var
-    J, Position: Integer;
-    Rest: string;
-  begin
-    for J := 0 to High(APaths) do
-    begin
-      { Expanding the path can erase a wildcard and a following parent
-        segment. The compiler can still use it, but the cache cannot
-        bound its inputs by the prefix before the wildcard. }
-      for Position := 1 to Length(APaths[J]) do
-        if APaths[J][Position] in ['*', '?'] then
-        begin
-          Rest := StringReplace(Copy(APaths[J], Position, MaxInt), '\', '/', [rfReplaceAll]);
-          if Pos('/../', Rest + '/') > 0 then AUnverified := APaths[J];
-          Break;
-        end;
-      APaths[J] := ResolveStoragePath(GetCurrentDir, APaths[J]);
-    end;
-  end;
 
   { An installation often ships paths for other targets, e.g.
     units/$fpctarget/$fpcsubarch-$fpcmemorymodel/rtl. An unknown
@@ -955,29 +937,51 @@ var
   end;
 
 begin
-  AUnits := nil;
-  AIncludes := nil;
-  Units := nil;
-  Includes := nil;
-  AUnverified := '';
-  { Later FPC options take precedence. Keep that order within each
-    search list before expanding its wildcards. }
+  Result := nil;
+  Entries := nil;
+  { Later FPC options take precedence. Keep that order before expanding
+    any wildcards. }
   for I := High(AOptions) downto 0 do
   begin
     Flag := SearchFlag(AOptions[I]);
-    if (Flag <> '-Fu') and (Flag <> '-I') and (Flag <> '-Fi') then Continue;
+    if not MatchStr(Flag, AFlags) then Continue;
     Operand := Copy(AOptions[I], Length(Flag) + 1, MaxInt);
     if MissingSegment(Operand) then Continue;
     Unbounded := False;
-    if Flag = '-Fu' then
-      AppendSearchEntries(Operand, False, True, nil, Units, Unbounded, True)
-    else AppendSearchEntries(Operand, False, True, nil, Includes, Unbounded, True);
+    AppendSearchEntries(Operand, Flag = '-Fl', True, nil, Entries, Unbounded, True);
     if Unbounded then AUnverified := AOptions[I];
   end;
-  Resolve(Units);
-  Resolve(Includes);
-  AppendResponseDirectories(AUnits, Units);
-  AppendResponseDirectories(AIncludes, Includes);
+  for J := 0 to High(Entries) do
+  begin
+    { Expanding the path can erase a wildcard and a following parent
+      segment. The compiler can still use it, but the cache cannot
+      bound its inputs by the prefix before the wildcard. }
+    for Position := 1 to Length(Entries[J]) do
+      if Entries[J][Position] in ['*', '?'] then
+      begin
+        Rest := StringReplace(Copy(Entries[J], Position, MaxInt), '\', '/', [rfReplaceAll]);
+        if Pos('/../', Rest + '/') > 0 then AUnverified := Entries[J];
+        Break;
+      end;
+    Entries[J] := ResolveStoragePath(GetCurrentDir, Entries[J]);
+  end;
+  AppendResponseDirectories(Result, Entries);
+end;
+
+function DefaultSourcePaths(const AOptions: TStringArray;
+  out AUnits, AIncludes: TStringArray; out AUnverified: string): Boolean;
+begin
+  AUnverified := '';
+  AUnits := DefaultDirectories(AOptions, ['-Fu'], AUnverified);
+  AIncludes := DefaultDirectories(AOptions, ['-I', '-Fi'], AUnverified);
+  Result := AUnverified = '';
+end;
+
+function DefaultLibraryPaths(const AOptions: TStringArray;
+  out ALibraries: TStringArray; out AUnverified: string): Boolean;
+begin
+  AUnverified := '';
+  ALibraries := DefaultDirectories(AOptions, ['-Fl'], AUnverified);
   Result := AUnverified = '';
 end;
 
