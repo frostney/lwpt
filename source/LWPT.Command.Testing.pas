@@ -2550,7 +2550,8 @@ var
   begin
     AReport.Phase := PhasePosttest;
     if not AInventory and not WatchCancelled then
-      RunHooks('posttest', Man.PostTest, ProjectRoot, ResolveTmpDir(Man), Session.SessionRoot);
+      RunHooks('posttest', Man.PostTest, ProjectRoot, ResolveTmpDir(Man),
+        Session.SessionRoot, BuildHookContext(BUILD_MODE_DEV, TestTarget));
     AReport.Phase := PhaseCleanup;
     Session.Finish(ASuccess, ADetail);
     for WarningIndex := 0 to Session.CleanupWarnings.Count - 1 do
@@ -2610,7 +2611,9 @@ begin
         AReport.Session := Session.SessionID;
         if not AInventory then
           CompilerDriver.ProbeLogger := Session.WriteCompilerProbeLog;
-        TestTarget := CompilerDriver.DefaultTarget;
+        { The compile completes the configured target the same way, so an
+          environment that selects a foreign one stops here. }
+        TestTarget := CompilerDriver.CreateBuildRequest('', '').Target;
         if not TestTargetIsHost(TestTarget) then
           raise ELWPTError.CreateFmt(
             'generic test runner requires a host artifact; selected compiler '
@@ -2622,7 +2625,8 @@ begin
           WriteLn('test session: ', Session.SessionID, ' (',
             Session.SessionReference, ')');
           AReport.Phase := PhasePretest;
-          RunHooks('pretest', Man.PreTest, ProjectRoot, ResolveTmpDir(Man), Session.SessionRoot);
+          RunHooks('pretest', Man.PreTest, ProjectRoot, ResolveTmpDir(Man),
+            Session.SessionRoot, BuildHookContext(BUILD_MODE_DEV, TestTarget));
           AReport.Phase := PhaseSetup;
           if Length(Man.PreTest) > 0 then RefreshWatchInputs(CacheContext.UseCache);
         end;
