@@ -195,7 +195,7 @@ behavior, exit meanings and the reports below are public. Pass globs as single
 arguments so the shell does not expand them.
 
 - Successful checks return 0. `format --check` and `agents --check` use 1
-  for drift. `outdated` uses 1 for a non-current dependency. Health and
+  for drift. `outdated` uses 1 for an available update. Health and
   duplication use 1 for a failed threshold. Lint uses 1 for error findings.
   Configuration or execution errors can also return 1. Check that a
   complete report exists and inspect diagnostics before acting on findings.

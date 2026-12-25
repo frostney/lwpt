@@ -89,6 +89,11 @@ type
     { The commit AId names, following verified tag objects; '' when the
       chain leaves the graph or does not end at a commit. }
     function PeelToCommit(const AId: string): string;
+    { The object AId names after following the verified tag objects held
+      here; AId itself when it is not one of them. Unlike PeelToCommit the
+      result need not be in the graph: a tag whose commit was left out of the
+      pack still names it. }
+    function TagTarget(const AId: string): string;
     function Contains(const AId: string): Boolean;
     function TryGetCommit(const AId: string;
       out ARecord: TGitCommitRecord): Boolean;
@@ -261,16 +266,20 @@ begin
 end;
 
 function TGitCommitGraph.PeelToCommit(const AId: string): string;
-var Id, Target: string; Hops: Integer;
 begin
-  Result := '';
-  Id := AId;
+  Result := TagTarget(AId);
+  if not FCommits.ContainsKey(Result) then Result := '';
+end;
+
+function TGitCommitGraph.TagTarget(const AId: string): string;
+var Target: string; Hops: Integer;
+begin
+  Result := AId;
   { Tag chains are short; the bound also stops a self-referencing chain. }
-  for Hops := 0 to 16 do
+  for Hops := 1 to 16 do
   begin
-    if FCommits.ContainsKey(Id) then Exit(Id);
-    if not FTags.TryGetValue(Id, Target) then Exit;
-    Id := Target;
+    if not FTags.TryGetValue(Result, Target) then Exit;
+    Result := Target;
   end;
 end;
 

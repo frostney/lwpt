@@ -113,10 +113,14 @@ type
     function NewTransport: TGitUploadPackTransport;
     function Prove(const ACommit: string;
       const AAdvertised: TGitRefArray): TGitReachabilityResult;
+    function Order(const ACommit, ATag: string): string;
+    function OrderFails(const AURL, ACommit, AExpected: string): Boolean;
     function ProveFails(const AURL, ACommit, AExpected: string;
       AMaxResponseBytes: Int64): Boolean;
   public
     procedure SetupTests; override;
+    procedure TestCommitOrder;
+    procedure TestCommitOrderNeedsEvidence;
     procedure TestAdvertisedTipNeedsNoRequest;
     procedure TestPeeledTagMatchNeedsProof;
     procedure TestLyingPeeledTagIsNotTrusted;
@@ -897,8 +901,72 @@ begin
   Expect<Boolean>(Pos('pin a tag or branch', Message) > 0).ToBe(True);
 end;
 
+function TReachabilityTests.Order(const ACommit, ATag: string): string;
+const
+  NAMES: array[TGitCommitOrder] of string = ('same', 'ahead', 'behind',
+    'diverged');
+var Transport: TGitUploadPackTransport;
+begin
+  Transport := NewTransport;
+  try
+    Result := NAMES[CompareCommits(Transport, REPO_URL, Commit(ACommit),
+      Commit(ATag))];
+  finally
+    Transport.Free;
+  end;
+end;
+
+function TReachabilityTests.OrderFails(const AURL, ACommit,
+  AExpected: string): Boolean;
+var Transport: TGitUploadPackTransport; Message: string;
+begin
+  Transport := NewTransport;
+  Message := '';
+  try
+    try
+      CompareCommits(Transport, AURL, ACommit, Commit('c2'));
+    except
+      on E: EGitReachabilityError do Message := E.Message;
+    end;
+  finally
+    Transport.Free;
+  end;
+  Result := (Message <> '') and (Pos(AExpected, Message) > 0);
+  if not Result then
+    WriteLn('    expected error containing "', AExpected, '", got "',
+      Message, '"');
+end;
+
+procedure TReachabilityTests.TestCommitOrder;
+begin
+  { v0.2.0 is an annotated tag on c4; v0.1.0 names c2 itself. }
+  Expect<string>(Order('c6', 'v0.2.0-tag')).ToBe('ahead');
+  Expect<string>(Order('c4', 'v0.2.0-tag')).ToBe('same');
+  Expect<string>(Order('c3', 'v0.2.0-tag')).ToBe('behind');
+  Expect<string>(Order('c1', 'v0.2.0-tag')).ToBe('behind');
+  Expect<string>(Order('r2', 'v0.2.0-tag')).ToBe('diverged');
+  Expect<string>(Order('c6', 'c2')).ToBe('ahead');
+  Expect<string>(Order('c2', 'c2')).ToBe('same');
+  Expect<string>(Order('c1', 'c2')).ToBe('behind');
+  Expect<string>(Order('r2', 'c2')).ToBe('ahead');
+end;
+
+procedure TReachabilityTests.TestCommitOrderNeedsEvidence;
+begin
+  Expect<Boolean>(OrderFails(REPO_URL, UNKNOWN_COMMIT, 'not our ref'))
+    .ToBe(True);
+  Expect<Boolean>(OrderFails(NO_FILTER_REPO_URL, Commit('c6'), 'filter'))
+    .ToBe(True);
+  Expect<Boolean>(OrderFails(REPO_URL, Copy(Commit('c6'), 1, 12),
+    'full 40-character')).ToBe(True);
+end;
+
 procedure TReachabilityTests.SetupTests;
 begin
+  Test('a commit is ahead of, behind, at or apart from a tag',
+    TestCommitOrder);
+  Test('a commit order is refused without evidence',
+    TestCommitOrderNeedsEvidence);
   Test('a pin equal to an advertised tip needs no request',
     TestAdvertisedTipNeedsNoRequest);
   Test('a pin matching only a peeled tag claim is proven from the tag object',

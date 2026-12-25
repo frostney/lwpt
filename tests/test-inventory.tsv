@@ -52,14 +52,14 @@ program	linux/aarch64	source/LWPT.Core.Test.pas	24	188
 program	linux/x86_64	source/LWPT.Core.Test.pas	24	188
 program	windows/*	source/LWPT.Core.Test.pas	24	194
 program	windows/x86_64	source/LWPT.Core.Test.pas	24	195
-program	*	source/LWPT.DependencyUpdate.Test.pas	4	17
+program	*	source/LWPT.DependencyUpdate.Test.pas	5	22
 program	*	source/LWPT.Duplication.Test.pas	1	23
 program	*	source/LWPT.FetchPolicy.Test.pas	1	10
 program	*	source/LWPT.Formatter.Test.pas	7	110
 program	*	source/LWPT.GitIgnore.Test.pas	1	18
 program	windows/*	source/LWPT.GitIgnore.Test.pas	1	19
 program	*	source/LWPT.GitPack.Test.pas	1	23
-program	*	source/LWPT.GitProtocol.Test.pas	4	48
+program	*	source/LWPT.GitProtocol.Test.pas	4	50
 program	*	source/LWPT.Gzip.Test.pas	1	20
 program	*	source/LWPT.Impact.Test.pas	1	6
 program	*	source/LWPT.TarWriter.Test.pas	1	11
@@ -158,7 +158,7 @@ program	*	tests/integration/ExtractPathological.Test.pas	2	22
 program	*	tests/integration/HookRunOverlap.Test.pas	1	3
 program	*	tests/integration/Hooks.Test.pas	1	16
 program	*	tests/integration/Init.Test.pas	1	33
-program	*	tests/integration/InstallCommitPin.Test.pas	1	12
+program	*	tests/integration/InstallCommitPin.Test.pas	1	16
 program	*	tests/integration/InstallFetchFailure.Test.pas	4	24
 program	*	tests/integration/InstallGitGraph.Test.pas	1	50
 program	*	tests/integration/InstallRegistry.Test.pas	1	54

@@ -61,7 +61,10 @@ unit LWPT.GitProtocol;
   are never trusted. The whole proof shares one deadline and byte budget,
   and listings are capped in ref count and distinct tips. Archives remain
   the only source of dependency content: no tree or blob is ever requested
-  or accepted. }
+  or accepted.
+
+  Commit order (ADR-0077). CompareCommits uses the same requests, limits and
+  hash checks to tell whether a pinned commit is ahead of a tag or behind it. }
 
 interface
 
@@ -204,6 +207,13 @@ type
     BytesReceived: Int64;
   end;
 
+  { Where a commit stands against a tag in the repository's history. }
+  TGitCommitOrder = (
+    gcoSame,       { the tag names this commit }
+    gcoAhead,      { the commit's history contains the tagged commit }
+    gcoBehind,     { the tag's history contains the commit }
+    gcoDiverged);  { neither contains the other }
+
   { Budget shared by every request of one proof. }
   TGitProofLimits = record
     TimeoutMilliseconds: QWord;
@@ -285,6 +295,22 @@ function ProveCommitReachable(const ATransport: TGitUploadPackTransport;
 function ProveCommitReachable(const ATransport: TGitUploadPackTransport;
   const ARepoURL, ACommit: string; const AAdvertised: TGitRefArray;
   const ALimits: TGitProofLimits): TGitReachabilityResult; overload;
+
+{ The upload-pack transport for one dependency's destination policy. A test
+  build answers from the recorded exchanges below
+  <PROJECT_NAME>_TEST_GIT_FIXTURE_DIR when it is set. }
+function CreateUploadPackTransport(
+  const AOptions: THTTPRequestOptions): TGitUploadPackTransport;
+
+{ Compare ACommit (40 hex characters) with the tag whose advertised object is
+  ATagObject. Both directions are proven from hash-verified commits; a peel
+  claim in the listing is never used. Raises EGitReachabilityError when the
+  host cannot show the order (no protocol v2 `filter`, unknown commit, limit,
+  malformed response). }
+function CompareCommits(const ATransport: TGitUploadPackTransport;
+  const ARepoURL, ACommit, ATagObject: string): TGitCommitOrder; overload;
+function CompareCommits(const ARepoURL, ACommit, ATagObject: string;
+  const AOptions: THTTPRequestOptions): TGitCommitOrder; overload;
 
 implementation
 
@@ -1548,6 +1574,38 @@ begin
   end;
 end;
 
+function OpenRun(const ATransport: TGitUploadPackTransport;
+  const ALimits: TGitProofLimits): TReachabilityRun;
+begin
+  Result := Default(TReachabilityRun);
+  Result.Transport := ATransport;
+  Result.Limits := ALimits;
+  Result.StartedAt := GetTickCount64;
+end;
+
+{ The run's first request: the host must answer commits-only fetches. }
+procedure RequireCommitFetches(var ARun: TReachabilityRun;
+  const ARepoURL: string);
+var Body: TBytes;
+begin
+  ARun.Transport.LastTransferred := 0;
+  Body := ARun.Transport.Advertise(ARepoURL, ARun.RepoURL, NextBudget(ARun));
+  Received(ARun, Body);
+  ARun.Capabilities := ParseV2Capabilities(Body);
+  if not (ARun.Capabilities.Version2 and ARun.Capabilities.LsRefs
+     and ARun.Capabilities.Fetch) then
+    raise EGitReachabilityError.CreateFmt(
+      '%s does not offer git protocol v2 ls-refs and fetch', [ARepoURL]);
+  if not ARun.Capabilities.FetchFilter then
+    raise EGitReachabilityError.CreateFmt(
+      '%s does not advertise the fetch "filter" capability', [ARepoURL]);
+  if (ARun.Capabilities.ObjectFormat <> '')
+     and (ARun.Capabilities.ObjectFormat <> 'sha1') then
+    raise EGitReachabilityError.CreateFmt(
+      '%s uses object format %s; only sha1 repositories can be verified',
+      [ARepoURL, ARun.Capabilities.ObjectFormat]);
+end;
+
 function ProveCommitReachableCore(const ATransport: TGitUploadPackTransport;
   const ARepoURL, ACommit: string; const AAdvertised: TGitRefArray;
   const ALimits: TGitProofLimits): TGitReachabilityResult;
@@ -1583,28 +1641,9 @@ begin
       Exit;
     end;
 
-  Run := Default(TReachabilityRun);
-  Run.Transport := ATransport;
-  Run.Limits := ALimits;
-  Run.StartedAt := GetTickCount64;
+  Run := OpenRun(ATransport, ALimits);
   try
-    ATransport.LastTransferred := 0;
-    Body := ATransport.Advertise(ARepoURL, Run.RepoURL, NextBudget(Run));
-    Received(Run, Body);
-    Run.Capabilities := ParseV2Capabilities(Body);
-    if not (Run.Capabilities.Version2 and Run.Capabilities.LsRefs
-       and Run.Capabilities.Fetch) then
-      raise EGitReachabilityError.CreateFmt(
-        '%s does not offer git protocol v2 ls-refs and fetch', [ARepoURL]);
-    if not Run.Capabilities.FetchFilter then
-      raise EGitReachabilityError.CreateFmt(
-        '%s does not advertise the fetch "filter" capability', [ARepoURL]);
-    if (Run.Capabilities.ObjectFormat <> '')
-       and (Run.Capabilities.ObjectFormat <> 'sha1') then
-      raise EGitReachabilityError.CreateFmt(
-        '%s uses object format %s; only sha1 repositories can be verified',
-        [ARepoURL, Run.Capabilities.ObjectFormat]);
-
+    RequireCommitFetches(Run, ARepoURL);
     Body := RunCommand(Run, 'ls-refs', ['symrefs', 'ref-prefix HEAD',
       'ref-prefix refs/heads/', 'ref-prefix refs/tags/']);
     Tips := ParseLsRefsResponse(Body, HeadTarget);
@@ -1736,6 +1775,106 @@ function ProveCommitReachable(const ATransport: TGitUploadPackTransport;
 begin
   Result := ProveCommitReachable(ATransport, ARepoURL, ACommit, AAdvertised,
     DefaultGitProofLimits);
+end;
+
+function CreateUploadPackTransport(
+  const AOptions: THTTPRequestOptions): TGitUploadPackTransport;
+{$IFDEF INSTALL_TESTING}
+var FixtureRoot: string;
+{$ENDIF}
+begin
+  {$IFDEF INSTALL_TESTING}
+  FixtureRoot := SysUtils.GetEnvironmentVariable(
+    PROJECT_NAME + '_TEST_GIT_FIXTURE_DIR');
+  if FixtureRoot <> '' then
+    Exit(TGitFixtureUploadPackTransport.Create(FixtureRoot, 0, True));
+  {$ENDIF}
+  Result := THTTPGitUploadPackTransport.Create(AOptions);
+end;
+
+{ The commits reachable from AWant but not from AHave, tag objects included.
+  Every object on a path from AWant to AHave is among them, because none of
+  them is an ancestor of AHave. }
+function FetchDifference(var ARun: TReachabilityRun; const AWant,
+  AHave: string): TGitCommitGraph;
+var Response: TGitFetchResponse;
+begin
+  Response := RunFetch(ARun, [AWant], [AHave], True);
+  if not Response.HasPack then
+    raise EGitReachabilityError.Create('upload-pack answered without a pack');
+  Result := ReadCommitPack(Response.Pack, ProofPackLimits(ARun));
+end;
+
+function CompareCommitsCore(var ARun: TReachabilityRun; const ARepoURL,
+  ACommit, ATagObject: string): TGitCommitOrder;
+var
+  Graph: TGitCommitGraph;
+  TagCommit: string;
+begin
+  if ACommit = ATagObject then Exit(gcoSame);
+  RequireCommitFetches(ARun, ARepoURL);
+  Graph := FetchDifference(ARun, ATagObject, ACommit);
+  try
+    { An annotated tag's object is always in the pack, so its target is
+      verified. A lightweight tag advertises the commit itself. }
+    TagCommit := Graph.TagTarget(ATagObject);
+    if TagCommit = ACommit then Exit(gcoSame);
+    if Graph.FindReachingStart([ATagObject], ACommit,
+         ProofDeadline(ARun)) = 0 then
+      Exit(gcoBehind);
+  finally
+    Graph.Free;
+  end;
+  Graph := FetchDifference(ARun, ACommit, TagCommit);
+  try
+    if Graph.FindReachingStart([ACommit], TagCommit,
+         ProofDeadline(ARun)) = 0 then
+      Exit(gcoAhead);
+    { Without the pin's own commit the pack says nothing about its history. }
+    if not Graph.Contains(ACommit) then
+      raise EGitReachabilityError.CreateFmt(
+        'upload-pack did not send commit %s', [ACommit]);
+  finally
+    Graph.Free;
+  end;
+  Result := gcoDiverged;
+end;
+
+function CompareCommits(const ATransport: TGitUploadPackTransport;
+  const ARepoURL, ACommit, ATagObject: string): TGitCommitOrder;
+var Run: TReachabilityRun;
+begin
+  if not IsFullGitObjectId(ACommit) then
+    raise EGitReachabilityError.CreateFmt(
+      '"%s" is not a full 40-character commit id', [ACommit]);
+  if not IsFullGitObjectId(ATagObject) then
+    raise EGitReachabilityError.CreateFmt(
+      '"%s" is not a full 40-character object id', [ATagObject]);
+  Run := OpenRun(ATransport, DefaultGitProofLimits);
+  try
+    Result := CompareCommitsCore(Run, ARepoURL, LowerCase(ACommit),
+      LowerCase(ATagObject));
+  except
+    on E: EGitPackDeadlineExceeded do
+      raise EGitProofDeadlineExceeded.CreateFmt(
+        'reachability proof exceeded its %d ms deadline',
+        [Run.Limits.TimeoutMilliseconds]);
+    on E: EGitPackError do
+      raise EGitReachabilityError.CreateFmt('%s sent an invalid pack: %s',
+        [ARepoURL, E.Message]);
+  end;
+end;
+
+function CompareCommits(const ARepoURL, ACommit, ATagObject: string;
+  const AOptions: THTTPRequestOptions): TGitCommitOrder;
+var Transport: TGitUploadPackTransport;
+begin
+  Transport := CreateUploadPackTransport(AOptions);
+  try
+    Result := CompareCommits(Transport, ARepoURL, ACommit, ATagObject);
+  finally
+    Transport.Free;
+  end;
 end;
 
 end.

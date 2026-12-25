@@ -118,8 +118,10 @@ and refuses a genuine IPv6 destination. [ADR-0048](../adr/0048-git-host-fetch-tr
 lists the blocks and the globally reachable exceptions.
 
 LWPT derives each dependency's policy in `LWPT.FetchPolicy` and applies it to
-ref listing (install, `outdated`, `update`), commit-pin reachability proof
-requests (git smart-HTTP upload-pack, [ADR-0047](../adr/0047-commit-pins-must-be-reachable.md)),
+ref listing (install, `outdated`, `update`), commit-pin reachability and
+order proof requests (git smart-HTTP upload-pack,
+[ADR-0047](../adr/0047-commit-pins-must-be-reachable.md) and
+[ADR-0077](../adr/0077-updates-keep-pins-ahead.md)),
 and archive download. Every dependency request requires HTTPS, and every hop
 must resolve to a globally reachable address:
 

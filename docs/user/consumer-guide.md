@@ -345,8 +345,9 @@ and recovery rules.
 ## Check for newer dependencies in automation
 
 Run `lwpt outdated --json` to compare direct git-host dependencies in
-both sections against their highest advertised SemVer tag. A package
-without such a tag has no row. Local, URL and registry dependencies are
+both sections against their highest advertised SemVer tag. A commit, or a
+tag or branch whose name is not a version, compares by commit history. A
+package without a SemVer tag has no row. Local, URL and registry dependencies are
 outside this comparison. Check for a valid report before interpreting
 exit 1, which can also mean the scan failed.
 
@@ -363,12 +364,23 @@ below is a string.
 | `name`, `source`, `locator`, `constraint` | Package name, declared source, repository locator and version request |
 | `locked` | Locked version or ref, empty when absent |
 | `latest`, `latestRef` | Normalized latest version and the original tag |
-| `status` | `current`, `newer` or `major` |
+| `status` | `current`, `newer` or `major`. A pin that stays counts as `current` |
+| `kept` | `ahead` if the pin is newer than the latest tag, `unknown` if their order is not known, otherwise empty |
+| `reason` | Why the order is not known, otherwise empty |
 
 A complete scan exits 0 if every row is current and 1 when an update
 is available. A higher major or a higher minor within major zero counts
 as `major`. A missing lock entry with an available version also counts
-as `major`. A changed non-version ref counts as `newer`.
+as `major`. A commit or non-version ref behind the latest tag counts as
+`newer`.
+
+`lwpt update` never moves a pin back. It keeps one that is ahead of the
+latest tag, for example a commit or nightly tag with unreleased code, and
+one whose order it can't establish. The table of `lwpt outdated` shows them
+as `ahead` and `unknown`. An order is unknown when neither commit is in the
+other's history, as on a maintenance branch, or when the host can't show it.
+To move such a pin yourself, run `lwpt add <source@version>`.
+See [ADR-0077](../adr/0077-updates-keep-pins-ahead.md).
 
 Require `schema = "lwpt.outdated"` and integer `version = 1` before
 reading the rows. Stop on a missing or unknown header. Additional

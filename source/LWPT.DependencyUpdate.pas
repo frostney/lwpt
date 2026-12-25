@@ -4,7 +4,11 @@
   `lwpt outdated` and `lwpt update` share this unit so the skip rules,
   SemVer comparison, and ^/~ bump stay one implementation. Remote refs
   are listed through the existing git smart-HTTP path (injected as
-  TListRemoteRefsFn so unit tests never touch the network). }
+  TListRemoteRefsFn so unit tests never touch the network).
+
+  An update never proposes an older revision than the pinned one (ADR-0077).
+  Versions compare as SemVer. A commit, or a ref whose name is not a version,
+  compares by commit history (injected as TCompareCommitsFn). }
 unit LWPT.DependencyUpdate;
 
 {$I Shared.inc}
@@ -22,7 +26,9 @@ uses
   LWPT.Manifest;
 
 type
-  TOutdatedStatus = (ousCurrent, ousNewer, ousMajor);
+  TOutdatedStatus = (ousCurrent, ousNewer, ousMajor,
+    ousAhead,      { newer than the latest tag; it stays }
+    ousUnknown);   { its order against the latest tag is not known; it stays }
 
   TOutdatedEntry = record
     Name       : string;
@@ -33,6 +39,7 @@ type
     Latest     : string;
     LatestRef  : string;
     Status     : TOutdatedStatus;
+    Reason     : string;       { why the order is not known; '' otherwise }
     Kind       : TVersionKind;
     Dep        : TDependency;
   end;
@@ -41,12 +48,15 @@ type
   TListRemoteRefsFn = function(const ARepoURL: string;
     const AOptions: THTTPRequestOptions): TGitRefArray;
 
+  TCompareCommitsFn = function(const ARepoURL, ACommit, ATagObject: string;
+    const AOptions: THTTPRequestOptions): TGitCommitOrder;
+
 function StripVersionPrefix(const S: string): string;
 function IsUpdatableSource(const ADep: TDependency): Boolean;
 function GitHostRepoURL(const ADep: TDependency;
   const ACustomSources: TCustomSourceArray): string;
 function HighestSemverTag(const ARefs: TGitRefArray;
-  out ARefName, AVersion: string): Boolean;
+  out ARefName, AVersion, AObject: string): Boolean;
 function ClassifyOutdatedStatus(const ALocked,
   ALatest: string): TOutdatedStatus;
 function ConstraintSatisfiesLatest(const AConstraint: string;
@@ -55,9 +65,14 @@ function BumpConstraint(const AConstraint: string; AKind: TVersionKind;
   const ALatest, ALatestRef: string): string;
 function OutdatedStatusName(AStatus: TOutdatedStatus): string;
 function CollectOutdated(const AManifest: TManifest;
-  const ALock: TResolvedArray;
-  const AListRefs: TListRemoteRefsFn): TOutdatedEntryArray;
-function HasNonCurrent(const AEntries: TOutdatedEntryArray): Boolean;
+  const ALock: TResolvedArray; const AListRefs: TListRemoteRefsFn;
+  const ACompareCommits: TCompareCommitsFn = nil): TOutdatedEntryArray;
+{ True when an update to the latest tag is due. }
+function HasUpdate(const AEntry: TOutdatedEntry): Boolean;
+function HasUpdates(const AEntries: TOutdatedEntryArray): Boolean;
+{ Why an entry stays although it is not the latest tag; '' when there is
+  nothing to explain. }
+function KeptReason(const AEntry: TOutdatedEntry): string;
 function FilterNamedEntries(const AEntries: TOutdatedEntryArray;
   const ANames: array of string): TOutdatedEntryArray;
 function FormatOutdatedTable(const AEntries: TOutdatedEntryArray): string;
@@ -135,7 +150,7 @@ begin
 end;
 
 function HighestSemverTag(const ARefs: TGitRefArray;
-  out ARefName, AVersion: string): Boolean;
+  out ARefName, AVersion, AObject: string): Boolean;
 var
   i: Integer;
   Candidate: string;
@@ -143,6 +158,7 @@ begin
   Result := False;
   ARefName := '';
   AVersion := '';
+  AObject := '';
   for i := 0 to High(ARefs) do
   begin
     if ARefs[i].Kind <> rkTag then Continue;
@@ -153,6 +169,7 @@ begin
     begin
       ARefName := ARefs[i].Name;
       AVersion := Candidate;
+      AObject := ARefs[i].SHA;
       Result := True;
     end;
   end;
@@ -243,6 +260,8 @@ begin
     ousCurrent: Result := 'current';
     ousNewer  : Result := 'newer';
     ousMajor  : Result := 'major';
+    ousAhead  : Result := 'ahead';
+    ousUnknown: Result := 'unknown';
   else
     Result := 'current';
   end;
@@ -259,14 +278,120 @@ begin
       Exit(ALock[i].Version);
 end;
 
+{ The manifest asks for a version, so SemVer orders it against a tag. }
+function AsksForVersion(const ADep: TDependency): Boolean;
+begin
+  case ADep.VersionKind of
+    vkSemverRange, vkSemverExact: Result := True;
+    vkLiteralTag: Result := Valid(StripVersionPrefix(ADep.VersionSpec),
+      DefaultSemverOptions) <> '';
+  else
+    Result := False;
+  end;
+end;
+
+{ A version request compares the locked version, and also the request itself:
+  a missing or stale lock must not turn a newer request into an older one. }
+function VersionStatus(const ADep: TDependency; const ALocked,
+  ALatest: string): TOutdatedStatus;
+var LockedVersion, Request, LowestVersion: string;
+begin
+  LockedVersion := StripVersionPrefix(ALocked);
+  Request := StripVersionPrefix(ADep.VersionSpec);
+  LowestVersion := MinVersion(Request, DefaultSemverOptions);
+  if (LowestVersion <> '')
+     and not Satisfies(ALatest, Request, DefaultSemverOptions)
+     and (Compare(LowestVersion, ALatest, DefaultSemverOptions) > 0) then
+    Exit(ousAhead);
+  if (Valid(LockedVersion, DefaultSemverOptions) <> '')
+     and (Compare(LockedVersion, ALatest, DefaultSemverOptions) > 0) then
+    Exit(ousAhead);
+  Result := ClassifyOutdatedStatus(ALocked, ALatest);
+end;
+
+{ The commit a pin stands for: the commit itself, or for a named ref the
+  locked commit, or what the host advertises when the lock has no such ref. }
+function PinnedCommit(const ADep: TDependency; const ALock: TResolvedArray;
+  const ARefs: TGitRefArray): string;
+var i: Integer;
+begin
+  if (ADep.VersionKind = vkCommitSha)
+     and (Length(ADep.VersionSpec) = 40) then
+    Exit(ADep.VersionSpec);
+  for i := 0 to High(ALock) do
+    if SameText(ALock[i].Name, ADep.Name)
+       and (ALock[i].Version = ADep.VersionSpec) then
+      Exit(ALock[i].CommitSHA);
+  Result := '';
+  if ADep.VersionKind <> vkLiteralTag then Exit;
+  { A tag wins over a branch of the same name, as it does in resolution. }
+  for i := 0 to High(ARefs) do
+    if ARefs[i].Name = ADep.VersionSpec then
+    begin
+      if ARefs[i].PeeledSHA <> '' then Result := ARefs[i].PeeledSHA
+      else Result := ARefs[i].SHA;
+      if ARefs[i].Kind = rkTag then Exit;
+    end;
+end;
+
+{ Text a host may have sent, safe for a terminal and for JSON. }
+function PlainText(const AText: string): string;
+const MAX_LENGTH = 300;
+var i: Integer;
+begin
+  Result := Copy(AText, 1, MAX_LENGTH);
+  for i := 1 to Length(Result) do
+    if not (Result[i] in [#32..#126]) then Result[i] := '?';
+end;
+
+{ A commit or a ref whose name is not a version has no SemVer order, so the
+  repository's history decides. }
+procedure CompareHistory(var AEntry: TOutdatedEntry; const ACommit, ARepoURL,
+  ATagObject: string; const AOptions: THTTPRequestOptions;
+  const ACompareCommits: TCompareCommitsFn);
+var Order: TGitCommitOrder;
+begin
+  AEntry.Status := ousUnknown;
+  if ACommit = '' then
+  begin
+    if AEntry.Kind = vkCommitSha then
+      AEntry.Reason := 'the pin is not a full 40-character commit id'
+    else
+      AEntry.Reason := 'the repository has no such branch or tag';
+    Exit;
+  end;
+  try
+    if Assigned(ACompareCommits) then
+      Order := ACompareCommits(ARepoURL, ACommit, ATagObject, AOptions)
+    else
+      Order := CompareCommits(ARepoURL, ACommit, ATagObject, AOptions);
+  except
+    on E: ELWPTError do
+      raise;
+    on E: Exception do
+    begin
+      AEntry.Reason := PlainText(E.Message);
+      Exit;
+    end;
+  end;
+  case Order of
+    gcoSame: AEntry.Status := ousCurrent;
+    gcoAhead: AEntry.Status := ousAhead;
+    gcoBehind:
+      AEntry.Status := ClassifyOutdatedStatus(AEntry.Locked, AEntry.Latest);
+    gcoDiverged:
+      AEntry.Reason := 'neither commit is in the other''s history';
+  end;
+end;
+
 function CollectOutdated(const AManifest: TManifest;
-  const ALock: TResolvedArray;
-  const AListRefs: TListRemoteRefsFn): TOutdatedEntryArray;
+  const ALock: TResolvedArray; const AListRefs: TListRemoteRefsFn;
+  const ACompareCommits: TCompareCommitsFn): TOutdatedEntryArray;
 var
   i, N: Integer;
   Refs: TGitRefArray;
   Entry: TOutdatedEntry;
-  RepoURL, LatestRef, LatestVersion: string;
+  RepoURL, LatestRef, LatestVersion, LatestObject: string;
   FetchOptions: THTTPRequestOptions;
 begin
   SetLength(Result, 0);
@@ -290,23 +415,47 @@ begin
       Refs := AListRefs(RepoURL, FetchOptions)
     else
       Refs := ListRemoteRefs(RepoURL, FetchOptions);
-    if not HighestSemverTag(Refs, LatestRef, LatestVersion) then Continue;
+    if not HighestSemverTag(Refs, LatestRef, LatestVersion,
+         LatestObject) then Continue;
     Entry.LatestRef := LatestRef;
     Entry.Latest := LatestVersion;
-    Entry.Status := ClassifyOutdatedStatus(Entry.Locked, LatestVersion);
+    if AsksForVersion(Entry.Dep) then
+      Entry.Status := VersionStatus(Entry.Dep, Entry.Locked, LatestVersion)
+    else
+      CompareHistory(Entry, PinnedCommit(Entry.Dep, ALock, Refs), RepoURL,
+        LatestObject, FetchOptions, ACompareCommits);
     SetLength(Result, N + 1);
     Result[N] := Entry;
     Inc(N);
   end;
 end;
 
-function HasNonCurrent(const AEntries: TOutdatedEntryArray): Boolean;
+function HasUpdate(const AEntry: TOutdatedEntry): Boolean;
+begin
+  Result := AEntry.Status in [ousNewer, ousMajor];
+end;
+
+function HasUpdates(const AEntries: TOutdatedEntryArray): Boolean;
 var
   i: Integer;
 begin
   for i := 0 to High(AEntries) do
-    if AEntries[i].Status <> ousCurrent then Exit(True);
+    if HasUpdate(AEntries[i]) then Exit(True);
   Result := False;
+end;
+
+function KeptReason(const AEntry: TOutdatedEntry): string;
+begin
+  case AEntry.Status of
+    ousAhead:
+      Result := Format('%s is ahead of %s',
+        [AEntry.Constraint, AEntry.LatestRef]);
+    ousUnknown:
+      Result := Format('%s cannot be ordered against %s: %s',
+        [AEntry.Constraint, AEntry.LatestRef, AEntry.Reason]);
+  else
+    Result := '';
+  end;
 end;
 
 function FilterNamedEntries(const AEntries: TOutdatedEntryArray;
@@ -395,6 +544,10 @@ begin
       + Cells[i][4];
     Result := Result + Line + #10;
   end;
+  for i := 0 to High(AEntries) do
+    if AEntries[i].Status = ousUnknown then
+      Result := Result + AEntries[i].Name + ' stays: '
+        + KeptReason(AEntries[i]) + #10;
 end;
 
 function JSONEscape(const AValue: string): string;
@@ -424,14 +577,24 @@ begin
   Result := Result + '"';
 end;
 
+{ Version 1 of the report says what to do in `status`: a pin that stays needs
+  no update, so it is `current` there and `kept` says why it stays. }
 function FormatOutdatedJSON(const AEntries: TOutdatedEntryArray): string;
 var
   i: Integer;
+  Status, Kept: string;
 begin
   Result := '{"schema":"' + PROGRAM_NAME + '.outdated","version":1,"packages":[';
   for i := 0 to High(AEntries) do
   begin
     if i > 0 then Result := Result + ',';
+    Status := OutdatedStatusName(AEntries[i].Status);
+    Kept := '';
+    if AEntries[i].Status in [ousAhead, ousUnknown] then
+    begin
+      Kept := Status;
+      Status := OutdatedStatusName(ousCurrent);
+    end;
     Result := Result + '{"name":' + JSONEscape(AEntries[i].Name)
       + ',"source":' + JSONEscape(AEntries[i].Source)
       + ',"locator":' + JSONEscape(AEntries[i].Locator)
@@ -439,7 +602,9 @@ begin
       + ',"locked":' + JSONEscape(AEntries[i].Locked)
       + ',"latest":' + JSONEscape(AEntries[i].Latest)
       + ',"latestRef":' + JSONEscape(AEntries[i].LatestRef)
-      + ',"status":' + JSONEscape(OutdatedStatusName(AEntries[i].Status))
+      + ',"status":' + JSONEscape(Status)
+      + ',"kept":' + JSONEscape(Kept)
+      + ',"reason":' + JSONEscape(AEntries[i].Reason)
       + '}';
   end;
   Result := Result + ']}'#10;

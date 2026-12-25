@@ -41,6 +41,8 @@ type
     function RunLwptIn(const ARoot: string;
       const AArguments: array of string): TLwptResult;
     function RequestCount(const APrefix: string): Integer;
+    procedure InstallPin(const ARoot, APin: string);
+    procedure ExpectUpdateKeeps(const ARoot, AMessage: string);
   protected
     procedure BeforeAll; override;
   public
@@ -57,6 +59,10 @@ type
     procedure TestMixedPinWithLyingPeelIsRefused;
     procedure TestMixedPinRecordsItsProof;
     procedure TestInvalidProvenanceIsProvenAgain;
+    procedure TestPinAheadOfLatestTagStays;
+    procedure TestPinBehindLatestTagMoves;
+    procedure TestNightlyTagAheadStays;
+    procedure TestUnorderedPinStaysWithReason;
   end;
 
 function TInstallCommitPin.Commit(const AName: string): string;
@@ -203,7 +209,10 @@ begin
   WriteReachRefs('');
   WriteArchive(Commit('c1'));
   WriteArchive(Commit('c2'));
+  WriteArchive(Commit('c3'));
+  WriteArchive(Commit('c4'));
   WriteArchive(Commit('c6'));
+  WriteArchive(Commit('r2'));
   WriteArchive(Commit('f1'));
 end;
 
@@ -486,6 +495,105 @@ begin
   Expect<Boolean>(Pos('is not reachable', Run.Stderr) > 0).ToBe(True);
 end;
 
+{ The outdated and update cases below compare a pin with v0.2.0, the
+  annotated tag on c4 (ADR-0077). }
+
+procedure TInstallCommitPin.InstallPin(const ARoot, APin: string);
+var Run: TLwptResult;
+begin
+  WriteRoot(ARoot, 'reach = "fixture/reach@' + APin + '"'#10);
+  Run := RunLwptIn(ARoot, ['install']);
+  DumpRunFailure('install ' + APin, Run, 0);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+end;
+
+procedure TInstallCommitPin.ExpectUpdateKeeps(const ARoot,
+  AMessage: string);
+var Manifest, Lock: string; Run: TLwptResult;
+begin
+  Manifest := ReadBinaryFile(ARoot + '/lwpt.toml');
+  Lock := ReadBinaryFile(ARoot + '/lwpt.lock');
+  Run := RunLwptIn(ARoot, ['update']);
+  DumpRunFailure('update', Run, 0);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  Expect<Boolean>(Pos('keeping reach: ' + AMessage, Run.Stdout) > 0)
+    .ToBe(True);
+  Expect<string>(ReadBinaryFile(ARoot + '/lwpt.toml')).ToBe(Manifest);
+  Expect<string>(ReadBinaryFile(ARoot + '/lwpt.lock')).ToBe(Lock);
+end;
+
+procedure TInstallCommitPin.TestPinAheadOfLatestTagStays;
+var Root: string; Run: TLwptResult;
+begin
+  Root := FScratch + '/ahead';
+  InstallPin(Root, Commit('c6'));
+  ResetRequests;
+  Run := RunLwptIn(Root, ['outdated']);
+  DumpRunFailure('outdated ahead', Run, 0);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  Expect<Boolean>(Pos('0.2.0   ahead', Run.Stdout) > 0).ToBe(True);
+  Expect<Integer>(RequestCount('upload-pack|')).ToBe(3);
+  Run := RunLwptIn(Root, ['outdated', '--json']);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  Expect<Boolean>(Pos('"status":"current","kept":"ahead","reason":""',
+    Run.Stdout) > 0).ToBe(True);
+  ExpectUpdateKeeps(Root, Commit('c6') + ' is ahead of v0.2.0');
+end;
+
+procedure TInstallCommitPin.TestPinBehindLatestTagMoves;
+var Root: string; Run: TLwptResult;
+begin
+  Root := FScratch + '/behind';
+  InstallPin(Root, Commit('c3'));
+  Run := RunLwptIn(Root, ['outdated']);
+  Expect<Integer>(Run.ExitCode).ToBe(1);
+  Expect<Boolean>(Pos('0.2.0   newer', Run.Stdout) > 0).ToBe(True);
+  Run := RunLwptIn(Root, ['update']);
+  DumpRunFailure('update behind', Run, 0);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  Expect<Boolean>(Pos('"fixture/reach@v0.2.0"',
+    ReadBinaryFile(Root + '/lwpt.toml')) > 0).ToBe(True);
+  Expect<Boolean>(Pos('resolvedCommit = "' + Commit('c4') + '"',
+    ReadBinaryFile(Root + '/lwpt.lock')) > 0).ToBe(True);
+end;
+
+procedure TInstallCommitPin.TestNightlyTagAheadStays;
+var Root: string; Run: TLwptResult;
+begin
+  WriteReachRefs('tag|nightly|' + Commit('c6') + '|'#10);
+  try
+    Root := FScratch + '/nightly';
+    InstallPin(Root, 'nightly');
+    Run := RunLwptIn(Root, ['outdated']);
+    DumpRunFailure('outdated nightly', Run, 0);
+    Expect<Integer>(Run.ExitCode).ToBe(0);
+    Expect<Boolean>(Pos('0.2.0   ahead', Run.Stdout) > 0).ToBe(True);
+    ExpectUpdateKeeps(Root, 'nightly is ahead of v0.2.0');
+  finally
+    WriteReachRefs('');
+  end;
+end;
+
+procedure TInstallCommitPin.TestUnorderedPinStaysWithReason;
+var Root, Reason: string; Run: TLwptResult;
+begin
+  Root := FScratch + '/apart';
+  Reason := 'neither commit is in the other''s history';
+  InstallPin(Root, Commit('r2'));
+  Run := RunLwptIn(Root, ['outdated']);
+  DumpRunFailure('outdated apart', Run, 0);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  Expect<Boolean>(Pos('0.2.0   unknown', Run.Stdout) > 0).ToBe(True);
+  Expect<Boolean>(Pos('reach stays: ' + Commit('r2')
+    + ' cannot be ordered against v0.2.0: ' + Reason, Run.Stdout) > 0)
+    .ToBe(True);
+  Run := RunLwptIn(Root, ['outdated', '--json']);
+  Expect<Boolean>(Pos('"status":"current","kept":"unknown","reason":"'
+    + Reason + '"', Run.Stdout) > 0).ToBe(True);
+  ExpectUpdateKeeps(Root, Commit('r2')
+    + ' cannot be ordered against v0.2.0: ' + Reason);
+end;
+
 procedure TInstallCommitPin.SetupTests;
 begin
   Test('a pin to an older reachable commit installs',
@@ -512,6 +620,14 @@ begin
     TestMixedPinRecordsItsProof);
   Test('a proof marker outside branches and tags is proven again',
     TestInvalidProvenanceIsProvenAgain);
+  Test('a commit pin ahead of the latest tag stays',
+    TestPinAheadOfLatestTagStays);
+  Test('a commit pin behind the latest tag moves to it',
+    TestPinBehindLatestTagMoves);
+  Test('a nightly tag ahead of the latest version stays',
+    TestNightlyTagAheadStays);
+  Test('a pin with no order against the latest tag stays with the reason',
+    TestUnorderedPinStaysWithReason);
 end;
 
 begin
