@@ -304,9 +304,9 @@ function CreateUploadPackTransport(
 
 { Compare ACommit (40 hex characters) with the tag whose advertised object is
   ATagObject. Both directions are proven from hash-verified commits, and the
-  tag's target comes from its own object, not from a peel claim. Raises EGitReachabilityError when the
-  host cannot show the order (no protocol v2 `filter`, unknown commit, limit,
-  malformed response). }
+  tag's target comes from its own object, not from a peel claim. Raises
+  EGitReachabilityError when the host cannot show the order (no protocol v2
+  `filter`, unknown commit, limit, malformed response). }
 function CompareCommits(const ATransport: TGitUploadPackTransport;
   const ARepoURL, ACommit, ATagObject: string;
   const ALimits: TGitProofLimits): TGitCommitOrder; overload;
@@ -1817,8 +1817,8 @@ begin
   RequireCommitFetches(ARun, ARepoURL);
   Graph := FetchDifference(ARun, ATagObject, ACommit);
   try
-    { An annotated tag's object is always in the pack, so its target is
-      verified. A lightweight tag advertises the commit itself. }
+    { An honest host sends an annotated tag's object, which verifies its
+      target. Without it no commit matches and the order is refused. A lightweight tag advertises the commit itself. }
     TagCommit := Graph.TagTarget(ATagObject);
     if TagCommit = ACommit then Exit(gcoSame);
     if Graph.FindReachingStart([ATagObject], ACommit,

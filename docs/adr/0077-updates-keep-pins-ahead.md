@@ -44,9 +44,10 @@ A dependency is compared with it as follows.
   accepts. The request counts on its own because a missing or stale lock must
   not move it back.
 - **A commit, or a ref whose name is not a version** compares by history. A
-  commit pin stands for itself. A branch stands for the tip the host advertises,
-  because the pin follows it. Any other named ref stands for its locked commit,
-  or for the advertised one when the lock has no entry for it.
+  commit pin stands for itself. A branch or tag stands for the commit the host
+  lists for it, because the pin follows it and a nightly tag moves. That is the
+  commit an install would select. A ref the host no longer lists stands for its
+  locked commit.
 
 | History | `outdated` | `update` |
 | --- | --- | --- |

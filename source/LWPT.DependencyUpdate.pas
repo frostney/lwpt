@@ -309,10 +309,9 @@ begin
   Result := ClassifyOutdatedStatus(ALocked, ALatest);
 end;
 
-{ The commit a pin stands for. A commit pin names it. A tag is what the lock
-  installed, or what the host advertises when the lock has no such ref. A
-  branch pin follows its branch, so the advertised tip counts even when the
-  lock is older. }
+{ The commit a pin stands for. A commit pin names it. A tag or branch pin
+  follows its ref, so the commit the host lists for it counts even when the
+  lock is older, and the locked one only when the host lists none. }
 function PinnedCommit(const ADep: TDependency; const ALock: TResolvedArray;
   const ARefs: TGitRefArray): string;
 var
@@ -343,8 +342,8 @@ begin
     unless the lock says that the pin is the branch. }
   if (Branch <> '') and ((Tag = '') or (LockedKind = RefKindBranch)) then
     Exit(Branch);
-  if Locked <> '' then Exit(Locked);
-  Result := Tag;
+  if Tag <> '' then Exit(Tag);
+  Result := Locked;
 end;
 
 { Text a host may have sent, safe for a terminal and for JSON. }
@@ -391,7 +390,7 @@ begin
     gcoBehind:
       AEntry.Status := ClassifyOutdatedStatus(AEntry.Locked, AEntry.Latest);
     gcoDiverged:
-      AEntry.Reason := 'neither commit is in the other''s history';
+      AEntry.Reason := 'the host shows neither commit in the other''s history';
   end;
 end;
 

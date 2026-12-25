@@ -368,8 +368,8 @@ below is a string.
 | `kept` | `ahead` if the pin is newer than the latest tag, `unknown` if their order is not known, otherwise empty |
 | `reason` | Why the order is not known, otherwise empty |
 
-A complete scan exits 0 if every row is current and 1 when an update
-is available. A higher major or a higher minor within major zero counts
+A complete scan exits 0 when no update is available and 1 when one
+is. A higher major or a higher minor within major zero counts
 as `major`. A missing lock entry with an available version also counts
 as `major`. A commit or non-version ref behind the latest tag counts as
 `newer`.

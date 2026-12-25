@@ -1030,8 +1030,13 @@ begin
 end;
 
 procedure TReachabilityTests.TestCommitOrderSharesTheProofLimits;
-var Host: TCannedTransport; Limits: TGitProofLimits; Message: string;
+var
+  Capabilities, Message: string;
+  Host: TCannedTransport;
+  Limits: TGitProofLimits;
 begin
+  Capabilities := PktLine('version 2') + PktLine('ls-refs')
+    + PktLine('fetch=shallow filter') + PktFlush;
   Limits := DefaultGitProofLimits;
   Limits.TimeoutMilliseconds := 50;
   Host := CannedHost;
@@ -1043,6 +1048,24 @@ begin
   Limits.MaxTotalBytes := 60;
   Message := OrderError(CannedHost, StringOfChar('3', 40),
     StringOfChar('6', 40), Limits);
+  Expect<Boolean>(Pos('budget', Message) > 0).ToBe(True);
+  { The budget covers all three requests together: it lasts for the first
+    two, and the second fetch goes over it. }
+  Host := TCannedTransport.Create(Bytes(Capabilities), nil, Bytes(EmptyPackAnswer));
+  Limits := DefaultGitProofLimits;
+  Limits.MaxTotalBytes := Length(Capabilities) + Length(EmptyPackAnswer) + 1;
+  Message := '';
+  try
+    try
+      CompareCommits(Host, REPO_URL, StringOfChar('3', 40),
+        StringOfChar('6', 40), Limits);
+    except
+      on E: EGitResponseTooLarge do Message := E.Message;
+    end;
+    Expect<Integer>(Length(Host.Budgets)).ToBe(3);
+  finally
+    Host.Free;
+  end;
   Expect<Boolean>(Pos('budget', Message) > 0).ToBe(True);
 end;
 

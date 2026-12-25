@@ -64,7 +64,7 @@ type
     procedure TestVersionRequestAheadStays;
     procedure TestStaleLockDoesNotMoveARequestBack;
     procedure TestHistoryOrdersCommitsAndNamedRefs;
-    procedure TestNamedRefUsesTheLockedCommit;
+    procedure TestTagPinUsesTheAdvertisedCommit;
     procedure TestBranchPinUsesTheBranchTip;
     procedure TestUnknownOrderKeepsThePinWithAReason;
   end;
@@ -474,16 +474,19 @@ begin
   Expect<string>(Status('nightly', 'nightly')).ToBe('newer');
 end;
 
-procedure TPinOrderSuite.TestNamedRefUsesTheLockedCommit;
+procedure TPinOrderSuite.TestTagPinUsesTheAdvertisedCommit;
 begin
   MockError := '';
   MockOrder := gcoAhead;
+  { The lock holds an earlier commit of the tag. The tag counts, not the
+    branch of the same name. }
   Status('nightly', 'nightly');
-  Expect<string>(ComparedCommit).ToBe(StringOfChar('4', 40));
-  { Without a lock entry for it, the advertised tag counts, not the branch
-    of the same name. }
+  Expect<string>(ComparedCommit).ToBe(StringOfChar('2', 40));
   Status('nightly', 'v1.2.0');
   Expect<string>(ComparedCommit).ToBe(StringOfChar('2', 40));
+  { A ref that the host no longer lists stands for its locked commit. }
+  Status('gone', 'gone');
+  Expect<string>(ComparedCommit).ToBe(StringOfChar('4', 40));
 end;
 
 procedure TPinOrderSuite.TestBranchPinUsesTheBranchTip;
@@ -506,7 +509,7 @@ begin
   Expect<string>(ComparedCommit).ToBe(StringOfChar('3', 40));
   Lock[0].RefKind := RefKindTag;
   Entry('nightly', Lock);
-  Expect<string>(ComparedCommit).ToBe(StringOfChar('4', 40));
+  Expect<string>(ComparedCommit).ToBe(StringOfChar('2', 40));
 end;
 
 procedure TPinOrderSuite.TestUnknownOrderKeepsThePinWithAReason;
@@ -546,8 +549,8 @@ begin
     TestStaleLockDoesNotMoveARequestBack);
   Test('commit history orders commits and named refs',
     TestHistoryOrdersCommitsAndNamedRefs);
-  Test('a tag is compared at its locked commit',
-    TestNamedRefUsesTheLockedCommit);
+  Test('a tag is compared at its advertised commit',
+    TestTagPinUsesTheAdvertisedCommit);
   Test('a branch is compared at its advertised tip',
     TestBranchPinUsesTheBranchTip);
   Test('an unknown order keeps the pin and says why',
