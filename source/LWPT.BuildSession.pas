@@ -17,9 +17,9 @@ uses
 const
   BUILD_SESSION_SCHEMA_VERSION = 1;
   BUILD_PUBLICATION_FINGERPRINT_SCHEMA_VERSION = 5;
-  { Earlier sets and executables can contain a sibling's unit selected
-    under a source-local search path. Retire both identities together. }
-  BUILD_CACHE_FINGERPRINT_SCHEMA_VERSION = 8;
+  { Older programs and private units ignored source substitutions and
+    the default FPC configuration. Retire both identities together. }
+  BUILD_CACHE_FINGERPRINT_SCHEMA_VERSION = 9;
   UnitSourceDigestLength = 64;
   BUILD_CACHE_OPERATION_BUILD_ENTRY = 'build-entry';
   BUILD_CACHE_OPERATION_TEST_PROGRAM = 'test-program';
@@ -203,7 +203,8 @@ function InputSnapshotState(const AProjectRoot: string;
   const ASnapshot: TLWPTInputSnapshot; const APath: string): string;
 function BuildSessionPathKey(const AValue: string): string;
 function CaptureCompilerOptions(const AProjectRoot: string;
-  const AArguments: array of string; const ARequest: TLWPTBuildRequest): TLWPTOptionFiles;
+  const AArguments: array of string; const ARequest: TLWPTBuildRequest;
+  const ADefaults: TStringArray = nil): TLWPTOptionFiles;
 procedure AppendUnitDirsFromOptions(const AOptions: TStrings;
   var ADirs: TStringArray);
 function AppendUnitDirsFromCfg(const ACfgPath: string;
@@ -336,13 +337,16 @@ uses
   {$ENDIF}
   contnrs,
   DateUtils,
+  StrUtils,
 
+  LWPT.Analysis.References,
   LWPT.DependencyGraph,
   LWPT.UnitView,
   LWPT.WatchState;
 
 const
   PUBLICATION_LOCK_WAIT_MILLISECONDS = 30000;
+  UNREADABLE_INPUT_PREFIX = 'file:unreadable';
   SESSION_PARTIAL_GRACE_MILLISECONDS = 5000;
   SESSION_ROOT_LEDGER_SCHEMA_VERSION = 1;
   SESSION_ROOT_IDENTITY_SCHEMA_VERSION = 2;
@@ -713,7 +717,12 @@ end;
 {$ENDIF}
 
 type
-  TLWPTUnitInputDigests = class(TFPStringHashTable)
+  TLWPTInputDigests = class(TFPStringHashTable)
+  public
+    Unreadable: Boolean;
+  end;
+
+  TLWPTUnitInputDigests = class(TLWPTInputDigests)
     Files: TStringList;
     constructor Create;
     destructor Destroy; override;
@@ -732,21 +741,22 @@ begin
   inherited Destroy;
 end;
 
-{ A file's content hash. The build cache lets an unreadable file fail its
-  fingerprint (the cache then steps aside); a run-level input snapshot must
-  not fail, so ASnapshot records such a file by its metadata. The compiler
-  cannot read that file either, and a change to it still shows. Both open
+{ An unreadable candidate in a broad directory walk may never be
+  selected. Record its metadata for publication and snapshots, but
+  never use a partial inventory for either cache. Direct inputs
+  remain mandatory unless the caller accepts metadata. Both open
   without blocking and hash only a regular file through the descriptor they
   classified, so a FIFO (even one swapped in after a check) never blocks
   them: another kind of file is recorded by its type and mode. ADigests
   reuses a file already hashed in this scan through an overlapping path. }
 function InputFileContent(const APath: string; const ASnapshot: Boolean;
-  const ADigests: TFPStringHashTable): string;
+  const ADigests: TLWPTInputDigests): string;
 
   function Metadata: string;
   var
     Info: TSearchRec;
   begin
+    if ADigests <> nil then ADigests.Unreadable := True;
     Result := 'unreadable';
     if SysUtils.FindFirst(APath, faAnyFile or faSymLink, Info) = 0 then
     try
@@ -825,12 +835,87 @@ begin
   Result := InputFileContent(APath, True, nil);
 end;
 
+type
+  TLWPTDirectoryScan = (dsNames, dsUnitSources, dsAccessible);
+
+{ With -Fd, FPC can read a known filename even in a directory it
+  cannot list. Distinguish an empty directory from a failed scan.
+  Default unit paths only need the first source name. Most installed
+  directories contain hundreds of PPUs and no source files. }
+function ScanInputDirectory(const ADirectory: string; const AMode: TLWPTDirectoryScan;
+  const ANames: TStrings; out AUnreadable: Boolean): Boolean;
+var
+  Error: Integer;
+  {$IFDEF UNIX}
+  Directory: pDir;
+  Entry: pDirent;
+  {$ELSE}
+  Handle: THandle;
+  Data: TWin32FindDataW;
+  {$ENDIF}
+
+  function Visit(const AName: string): Boolean;
+  begin
+    if AMode = dsUnitSources then
+      Exit(MatchText(ExtractFileExt(AName), UnitSourceExtensions));
+    if (AName <> '.') and (AName <> '..') then ANames.Add(AName);
+    Result := False;
+  end;
+
+begin
+  Result := False;
+  AUnreadable := False;
+  {$IFDEF UNIX}
+  { Only names matter. Avoid a stat per object or a pass per suffix. }
+  Directory := FpOpenDir(PChar(ADirectory));
+  if Directory = nil then
+  begin
+    Error := FpGetErrno;
+    if not (Error in [ESysENOENT, ESysENOTDIR]) then AUnreadable := True;
+    Exit;
+  end;
+  try
+    if AMode = dsAccessible then Exit(True);
+    repeat
+      FpSetErrno(0);
+      Entry := FpReadDir(Directory^);
+      if Entry = nil then
+      begin
+        if FpGetErrno <> 0 then AUnreadable := True;
+        Break;
+      end;
+      if Visit(StrPas(PChar(@Entry^.d_name[0]))) then Exit(True);
+    until False;
+  finally
+    FpCloseDir(Directory^);
+  end;
+  {$ELSE}
+  Handle := FindFirstFileW(PWideChar(WindowsExtendedPath(DirectoryPrefix(ADirectory) + '*')), Data);
+  if Handle = INVALID_HANDLE_VALUE then
+  begin
+    Error := GetLastError;
+    if (Error <> ERROR_FILE_NOT_FOUND) and (Error <> ERROR_PATH_NOT_FOUND) then
+      AUnreadable := True;
+    Exit;
+  end;
+  try
+    if AMode = dsAccessible then Exit(True);
+    repeat
+      if Visit(string(UnicodeString(PWideChar(@Data.cFileName[0])))) then Exit(True);
+    until not FindNextFileW(Handle, Data);
+    if GetLastError <> ERROR_NO_MORE_FILES then AUnreadable := True;
+  finally
+    Windows.FindClose(Handle);
+  end;
+  {$ENDIF}
+end;
+
 { The sorted "<length>:<relative path>=<content>" entries of every file below
   ARoot, joined by LF. The cache hashes this text; an input snapshot keeps it
   so a change can be named by file. }
 function InputDirectoryListing(const AProjectRoot, ARoot: string;
-  const ARootedExclusions: TStringArray; const ASnapshot: Boolean;
-  const ADigests: TFPStringHashTable): string;
+  const ARootedExclusions: TStringArray;
+  const ADigests: TLWPTInputDigests): string;
 var
   Files, VisitedDirectories: TStringList;
   SessionsRoot: string;
@@ -842,6 +927,7 @@ var
     Search: TSearchRec;
     Base, Full, Relative, Identity: string;
     Attr, i: Integer;
+    Unreadable: Boolean;
   begin
     if PathContains(SessionsRoot, ADir) then Exit;
     Identity := FilesystemIdentity(ADir);
@@ -852,26 +938,18 @@ var
     Base := IncludeTrailingPathDelimiter(ADir);
     Entries := TStringList.Create;
     Entries.CaseSensitive := True;
-    if SysUtils.FindFirst(Base + '*', faAnyFile or faSymLink, Search) <> 0 then
-    begin
-      Entries.Free;
-      Exit;
-    end;
     try
-      repeat
-        if (Search.Name <> '.') and (Search.Name <> '..') then
-          Entries.Add(Search.Name);
-      until SysUtils.FindNext(Search) <> 0;
-    finally
-      SysUtils.FindClose(Search);
-    end;
-    Entries.Sort;
-    try
+      ScanInputDirectory(ADir, dsNames, Entries, Unreadable);
+      if Unreadable and (ADigests <> nil) then ADigests.Unreadable := True;
+      Entries.Sort;
       for i := 0 to Entries.Count - 1 do
       begin
         Full := Base + Entries[i];
         if SysUtils.FindFirst(Full, faAnyFile or faSymLink, Search) <> 0 then
+        begin
+          if ADigests <> nil then ADigests.Unreadable := True;
           Continue;
+        end;
         try
           Attr := Search.Attr;
         finally
@@ -885,7 +963,7 @@ var
             Collect(Full, Relative + '/')
           else if FileExists(Full) then
             Files.Add(IntToStr(Length(Relative)) + ':' + Relative + '='
-              + InputFileContent(Full, ASnapshot, ADigests));
+              + InputFileContent(Full, True, ADigests));
         end
         else if (Attr and faDirectory) <> 0 then
         begin
@@ -894,7 +972,7 @@ var
         end
         else
           Files.Add(IntToStr(Length(Relative)) + ':' + Relative + '='
-            + InputFileContent(Full, ASnapshot, ADigests));
+            + InputFileContent(Full, True, ADigests));
       end;
     finally
       Entries.Free;
@@ -924,7 +1002,7 @@ end;
   listing instead of its hash and records unreadable files by metadata. }
 function PathState(const AProjectRoot, APath: string;
   const AExcludedPaths: TStringArray; const ASnapshot: Boolean;
-  const ADigests: TFPStringHashTable): string;
+  const ADigests: TLWPTInputDigests): string;
 var
   Full, Listing: string;
   RootedExclusions: TStringArray;
@@ -940,8 +1018,7 @@ begin
   if PathIsExcluded(Full, RootedExclusions) then Exit('<excluded>');
   if DirectoryExists(Full) then
   begin
-    Listing := InputDirectoryListing(AProjectRoot, Full, RootedExclusions,
-      ASnapshot, ADigests);
+    Listing := InputDirectoryListing(AProjectRoot, Full, RootedExclusions, ADigests);
     if ASnapshot then Exit('tree:' + Listing);
     Exit('tree:' + TextHash(Listing));
   end;
@@ -952,7 +1029,7 @@ end;
   hashed in the same fingerprint through another path. }
 function PathFingerprint(const AProjectRoot, APath: string;
   const AExcludedPaths: TStringArray;
-  const ADigests: TFPStringHashTable): string;
+  const ADigests: TLWPTInputDigests): string;
 begin
   Result := PathState(AProjectRoot, APath, AExcludedPaths, False, ADigests);
 end;
@@ -1004,12 +1081,12 @@ end;
 function CaptureInputSnapshot(const AProjectRoot: string;
   const APaths, AExcludedPaths: TStringArray): TLWPTInputSnapshot;
 var
-  Digests: TFPStringHashTable;
+  Digests: TLWPTInputDigests;
   Unique: TStringList;
   Full: string;
   i: Integer;
 begin
-  Digests := TFPStringHashTable.Create;
+  Digests := TLWPTInputDigests.Create;
   Unique := TStringList.Create;
   try
     {$IFDEF MSWINDOWS}
@@ -1043,13 +1120,13 @@ function FirstChangedInput(const AProjectRoot: string;
   const AExcludedPaths: TStringArray): string;
 var
   Current, Entry: string;
-  Digests: TFPStringHashTable;
+  Digests: TLWPTInputDigests;
   i: Integer;
 begin
   Result := '';
   { One digest table per scan: a file reached through two overlapping
     paths is hashed once, and a later scan reads it again. }
-  Digests := TFPStringHashTable.Create;
+  Digests := TLWPTInputDigests.Create;
   try
     for i := 0 to High(ASnapshot.Paths) do
     begin
@@ -1150,7 +1227,7 @@ end;
 
 procedure AddPathArray(AFields: TStrings; const AProjectRoot, AName: string;
   const APaths, AExcludedPaths: TStringArray;
-  const ADigests: TFPStringHashTable);
+  const ADigests: TLWPTInputDigests; const ARecordUnreadable: Boolean = False);
 var
   i: Integer;
 begin
@@ -1159,17 +1236,15 @@ begin
   begin
     AddField(AFields, AName + '.' + IntToStr(i) + '.path', APaths[i]);
     AddField(AFields, AName + '.' + IntToStr(i) + '.content',
-      PathFingerprint(AProjectRoot, APaths[i], AExcludedPaths, ADigests));
+      PathState(AProjectRoot, APaths[i], AExcludedPaths, ARecordUnreadable, ADigests));
   end;
 end;
 
 function UnverifiedInputFile(const AState: string): Boolean;
 const
   Special = 'file:special:';
-  Unreadable = 'file:unreadable';
 begin
-  Result := (Copy(AState, 1, Length(Special)) = Special)
-    or (Copy(AState, 1, Length(Unreadable)) = Unreadable);
+  Result := StartsStr(Special, AState) or StartsStr(UNREADABLE_INPUT_PREFIX, AState);
 end;
 
 function InputStateMatchesCapture(const ARecorded,
@@ -1189,13 +1264,13 @@ type
 
 procedure InspectCompilerArguments(const AProjectRoot: string;
   const AArguments: array of string;
-  var APaths, AReadFiles, AReadStates: TStringArray;
-  var AUnbounded: string; const AContents: PLWPTOptionContents;
-  const ARequest: PLWPTOptionRequest = nil; const APotential: PLWPTOptionContents = nil);
+  var AFiles: TLWPTOptionFiles; const ARequest: PLWPTOptionRequest = nil;
+  const ADefaults: TStringArray = nil);
 var
   ConfigurationDirectories, Options, ReadPaths, ReadContents: TStringArray;
   Parsed: TStringList;
   Depth: Integer;
+  ReadingDefaults: Boolean;
 
   procedure Append(var AList: TStringArray; const AValue: string);
   begin
@@ -1205,7 +1280,7 @@ var
 
   procedure MarkUnbounded(const AReason: string);
   begin
-    if AUnbounded = '' then AUnbounded := AReason;
+    if AFiles.Unbounded = '' then AFiles.Unbounded := AReason;
   end;
 
   function ReadIndex(const APath: string): Integer;
@@ -1237,10 +1312,10 @@ var
     i, j: Integer;
   begin
     SetLength(Added, 0);
-    { FPC expands a wildcard here into the directories that exist, which
-      this does not follow. }
-    Unbounded := False;
-    AppendSearchEntries(AOperand, False, True, nil, Added, Unbounded);
+    { Follow the current matches for selection, but do not reuse results
+      when the order of a directory enumeration can change the winner. }
+    Unbounded := (Pos('*', AOperand) > 0) or (Pos('?', AOperand) > 0);
+    AppendConfigurationPaths(AProjectRoot, AOperand, Added, Unbounded);
     if Unbounded then MarkUnbounded(ADescription);
     for i := 0 to High(Added) do
     begin
@@ -1285,7 +1360,7 @@ var
     Exhausted: Boolean;
     i, Index: Integer;
   begin
-    Append(APaths, APath);
+    Append(AFiles.Directories, APath);
     Index := ReadIndex(APath);
     if Index >= 0 then Content := ReadContents[Index]
     else
@@ -1298,12 +1373,13 @@ var
       except
         on E: ELWPTError do
         begin
+          if ReadingDefaults then MarkUnbounded('unreadable FPC configuration');
           State := '';
           Content := '';
         end;
       end;
-      Append(AReadFiles, APath);
-      Append(AReadStates, State);
+      Append(AFiles.Names, APath);
+      Append(AFiles.States, State);
       Append(ReadPaths, APath);
       Append(ReadContents, Content);
       {$IFDEF OBJECTSTORE_TESTING}
@@ -1330,7 +1406,17 @@ var
         if Line = '' then Continue;
         if Line[1] = '-' then
         begin
-          Append(Options, Line);
+          { An installed configuration describes the toolchain too. Bind
+            its bytes and expansions, without walking every SDK directory
+            or injecting machine defaults into project unit selection. }
+          if not ReadingDefaults then Append(Options, Line)
+          else
+          begin
+            Exhausted := False;
+            Operand := ExpandedOption(ARequest^, Line, Exhausted);
+            if Exhausted then MarkUnbounded('default FPC configuration');
+            Append(AFiles.DefaultOptions, Operand);
+          end;
         end
         else if Line[1] = '#' then
         begin
@@ -1357,7 +1443,8 @@ var
   end;
 
 var
-  i: Integer;
+  i, First: Integer;
+  Candidate: string;
 begin
   SetLength(ConfigurationDirectories, 0);
   SetLength(Options, 0);
@@ -1372,6 +1459,27 @@ begin
     Parsed.CaseSensitive := True;
     {$ENDIF}
     Parsed.Sorted := True;
+    ReadingDefaults := True;
+    for Candidate in ADefaults do
+    begin
+      if Candidate = '' then
+      begin
+        MarkUnbounded('unresolved FPC configuration directory');
+        Break;
+      end;
+      { HOME, PPC_CONFIG_PATH and the current directory can coincide. }
+      if ReadIndex(Candidate) >= 0 then Continue;
+      First := Length(AFiles.States);
+      ReadCandidate(Candidate, 'default FPC configuration');
+      if AFiles.States[First] <> 'missing' then
+      begin
+        AFiles.ProjectDefault := ExtractFilePath(Candidate) = '';
+        Break;
+      end;
+    end;
+    { An explicit response can name the same file as the defaults. }
+    ReadingDefaults := False;
+    Parsed.Clear;
     for i := 0 to High(AArguments) do
       if (Length(AArguments[i]) > 1) and (AArguments[i][1] = '@') then
         ReadFile(Copy(AArguments[i], 2, MaxInt),
@@ -1381,26 +1489,36 @@ begin
   finally
     Parsed.Free;
   end;
-  if Assigned(AContents) then AContents^ := ReadContents;
-  if Assigned(APotential) then APotential^ := Options;
-  AppendCompilerSearchDirectories(Options, APaths, AUnbounded);
+  AFiles.Contents := ReadContents;
+  AFiles.PotentialOptions := Options;
+  AppendCompilerSearchDirectories(Options, AFiles.Directories, AFiles.Unbounded);
 end;
 
 procedure AppendCompilerArgumentInputs(const AProjectRoot: string;
   const AArguments: array of string;
   var APaths, AReadFiles, AReadStates: TStringArray;
   var AUnbounded: string);
+var
+  Files: TLWPTOptionFiles;
 begin
-  InspectCompilerArguments(AProjectRoot, AArguments, APaths, AReadFiles,
-    AReadStates, AUnbounded, nil);
+  Files := Default(TLWPTOptionFiles);
+  Files.Directories := APaths;
+  Files.Names := AReadFiles;
+  Files.States := AReadStates;
+  Files.Unbounded := AUnbounded;
+  InspectCompilerArguments(AProjectRoot, AArguments, Files);
+  APaths := Files.Directories;
+  AReadFiles := Files.Names;
+  AReadStates := Files.States;
+  AUnbounded := Files.Unbounded;
 end;
 
 function CaptureCompilerOptions(const AProjectRoot: string;
-  const AArguments: array of string; const ARequest: TLWPTBuildRequest): TLWPTOptionFiles;
+  const AArguments: array of string; const ARequest: TLWPTBuildRequest;
+  const ADefaults: TStringArray): TLWPTOptionFiles;
 begin
   Result := Default(TLWPTOptionFiles);
-  InspectCompilerArguments(AProjectRoot, AArguments, Result.Directories, Result.Names,
-    Result.States, Result.Unbounded, @Result.Contents, @ARequest, @Result.PotentialOptions);
+  InspectCompilerArguments(AProjectRoot, AArguments, Result, @ARequest, ADefaults);
 end;
 
 procedure AppendCompilerArgumentInputs(const AProjectRoot: string;
@@ -1439,7 +1557,7 @@ function CompilerArgumentInputs(const AProjectRoot: string;
   out AFiles: TLWPTOptionFiles;
   out AUnbounded: string): TStringArray;
 var
-  Arguments, Found: TStringArray;
+  Arguments: TStringArray;
   Known: TStringList;
   i: Integer;
 
@@ -1466,11 +1584,9 @@ begin
     Arguments[High(Arguments)] :=
       ARequest.BuildRequest.Inputs.ExtraArguments[i];
   end;
-  SetLength(Found, 0);
-  AFiles := Default(TLWPTOptionFiles);
-  AUnbounded := '';
-  InspectCompilerArguments(AProjectRoot, Arguments, Found, AFiles.Names,
-    AFiles.States, AUnbounded, @AFiles.Contents, @ARequest.BuildRequest, @AFiles.PotentialOptions);
+  AFiles := CaptureCompilerOptions(AProjectRoot, Arguments, ARequest.BuildRequest,
+    DefaultFPCConfigurations(ARequest.BuildRequest, ARequest.CompilerExecutable, Arguments));
+  AUnbounded := AFiles.Unbounded;
   Known := TStringList.Create;
   try
     {$IFDEF MSWINDOWS}
@@ -1483,11 +1599,11 @@ begin
       Remember(ARequest.BuildRequest.Inputs.UnitPaths[i]);
     for i := 0 to High(ARequest.BuildRequest.Inputs.IncludePaths) do
       Remember(ARequest.BuildRequest.Inputs.IncludePaths[i]);
-    for i := 0 to High(Found) do
-      if Remember(Found[i]) then
+    for i := 0 to High(AFiles.Directories) do
+      if Remember(AFiles.Directories[i]) then
       begin
         SetLength(Result, Length(Result) + 1);
-        Result[High(Result)] := Found[i];
+        Result[High(Result)] := AFiles.Directories[i];
       end;
   finally
     Known.Free;
@@ -1496,20 +1612,27 @@ end;
 
 { The option files that CompilerArgumentInputs derived search inputs from
   must match both the hash in the fingerprint and a fresh read. A root
-  scan can already have memoized an option file before parsing its paths. }
+  scan can already have memoized an option file before parsing its paths.
+  For an unreadable candidate in a possibly inactive branch, reuse is
+  disabled. Record its metadata for publication and let FPC decide
+  whether it needs the file. }
 procedure RequireOptionFilesUnchanged(const AProjectRoot: string;
   const AReadFiles, AReadStates: TStringArray;
-  const ADigests: TFPStringHashTable);
+  const ADigests: TLWPTInputDigests; var ABypass: string);
 var
   i: Integer;
+  Recorded: string;
 begin
   for i := 0 to High(AReadFiles) do
-    if not InputStateMatchesCapture(PathFingerprint(AProjectRoot,
-         AReadFiles[i], nil, ADigests), AReadStates[i])
-       or not InputStateMatchesCapture(PathFingerprint(AProjectRoot,
-         AReadFiles[i], nil, nil), AReadStates[i]) then
+  begin
+    Recorded := PathState(AProjectRoot, AReadFiles[i], nil, AReadStates[i] = '', ADigests);
+    if StartsStr(UNREADABLE_INPUT_PREFIX, Recorded) then ABypass := 'unreadable compiler option file';
+    if not InputStateMatchesCapture(Recorded, AReadStates[i])
+       or not InputStateMatchesCapture(PathState(AProjectRoot,
+         AReadFiles[i], nil, AReadStates[i] = '', nil), AReadStates[i]) then
       raise ELWPTError.Create('compiler option file ' + AReadFiles[i]
         + ' changed while it was fingerprinted');
+  end;
 end;
 
 procedure AddStringArray(AFields: TStrings; const AName: string;
@@ -1638,7 +1761,7 @@ end;
   between test programs with the same options. Retain the working root
   because PPUs contain concrete source names. Every non-source byte,
   dependency, path and effective option belongs to the stable group. }
-procedure DescribeUnitInputs(const ARoot, AOperation, AModules: string;
+procedure DescribeUnitInputs(const ARoot, AOperation, AModules, ASubstitutions: string;
   const ARequest: TLWPTBuildPublicationRequest; const AOptions: TLWPTOptionFiles;
   const AView: TLWPTUnitView; const ASearchInputs: TStringArray;
   const ADigests: TLWPTUnitInputDigests; out AUnits: TLWPTUnitInputs);
@@ -1675,7 +1798,8 @@ begin
   Fields := TStringList.Create;
   Sources := TStringList.Create;
   try
-    AddField(Fields, 'schema', 'private-fpc-units-v2');
+    AddField(Fields, 'schema', 'private-fpc-units-v3');
+    AddField(Fields, 'substitutions', ASubstitutions);
     AddField(Fields, 'operation', AOperation);
     AddField(Fields, 'root', ExpandFileName(ARoot));
     { FPC searches beside the main program first, even without -Fu. }
@@ -1688,6 +1812,7 @@ begin
     AddStringArray(Fields, 'environment', ARequest.Environment);
     AddStringArray(Fields, 'hook', ARequest.HookDefinition);
     AddStringArray(Fields, 'options', AOptions.States);
+    AddStringArray(Fields, 'default-options', AOptions.DefaultOptions);
     { Keep the effective order, including paths that resolve to directories
       already present in the source inventory. A wrapper can read arbitrary
       declared bytes, including Pascal files that select compiler flags. }
@@ -1747,7 +1872,7 @@ end;
   working directory or a unit or object search path. Hash every existing
   candidate, so a new shadowing file changes the next capture as well. }
 procedure CaptureLinkedFiles(const AFields: TStrings; const ARoot: string;
-  const AGraph: TLWPTDependencyGraph; const ADigests: TFPStringHashTable;
+  const AGraph: TLWPTDependencyGraph; const ADigests: TLWPTInputDigests;
   var ABypass: string);
 const
   UnverifiedLinkReason = 'unverified linker input';
@@ -1818,51 +1943,137 @@ begin
   end;
 end;
 
+{ FPC handles built-ins before consulting the environment. A clock has
+  no stable value to compare before and after compilation. Only the
+  digest of the named inputs leaves this capture. }
+function SourceSubstitutions(const ARoot: string; const ANames: TStringArray;
+  var ABypass: string): string;
+var
+  Bindings: TStringList;
+  Name: string;
+begin
+  Result := '';
+  if Length(ANames) = 0 then Exit;
+  Bindings := TStringList.Create;
+  try
+    for Name in ANames do
+    begin
+      { Already bound by the compiler, target and source identities. }
+      if MatchStr(Name, ['FPCVERSION', 'FPCDATE', 'FPCTARGET', 'FPCTARGETCPU',
+        'FPCTARGETOS', 'LINE', 'LINENUM', 'CURRENTROUTINE']) then Continue;
+      if MatchStr(Name, ['DATE', 'DATEYEAR', 'DATEMONTH', 'DATEDAY', 'TIME',
+        'TIMEHOUR', 'TIMEMINUTE', 'TIMESECOND']) then
+        ABypass := 'time-dependent source substitution'
+      { The same checkout at a new root can embed a different source path. }
+      else if Name = 'FILE' then AddField(Bindings, Name, ExpandFileName(ARoot))
+      else if IsValidIdent(Name) then
+        AddField(Bindings, Name, TextHash(SysUtils.GetEnvironmentVariable(Name)))
+      else ABypass := 'unverified source substitution';
+    end;
+    Result := TextHash(Bindings.Text);
+  finally
+    Bindings.Free;
+  end;
+end;
+
 { An explicit path can step outside every search directory, so its
   content must guard complete results as well as unit restoration. Keep
   unsuccessful candidates too, in case one later shadows the winner. }
 procedure CaptureExplicitInputs(const AFields: TStrings; const ARoot: string;
-  const AView: TLWPTUnitView; const ADigests: TFPStringHashTable;
-  out ARequired: TStringArray; out AExplicit: Boolean; var ABypass: string);
+  const AView: TLWPTUnitView; const AOptions: TLWPTOptionFiles; const ADigests: TLWPTInputDigests;
+  out ARequired: TStringArray; out AExplicit: Boolean; out ASubstitutions: string;
+  var ABypass: string);
 var
   Index: TLWPTDependencyIndex;
   Inputs: TLWPTDependencyInputs;
   Graph: TLWPTDependencyGraph;
   Edge: TLWPTDependencyEdge;
+  Units, Includes: TStringArray;
+  SourceMacroCount: Integer;
+
+  procedure AddDirectories(const ASource: TStringArray; const AMode: TLWPTDirectoryScan;
+    out APaths: TStringArray);
+  var
+    Directory: string;
+    Unreadable: Boolean;
+  begin
+    APaths := nil;
+    for Directory in ASource do
+    begin
+      if ScanInputDirectory(Directory, AMode, nil, Unreadable) then
+      begin
+        SetLength(APaths, Length(APaths) + 1);
+        APaths[High(APaths)] := Directory;
+      end;
+      if Unreadable then ADigests.Unreadable := True;
+    end;
+  end;
+
 begin
   ARequired := nil;
   AExplicit := False;
   Inputs := Default(TLWPTDependencyInputs);
   Inputs.EntryPath := RootedPath(ARoot, AView.Request.Inputs.EntryPoint);
   Inputs.View := AView;
+  if not DefaultSourcePaths(AOptions.DefaultOptions, Units, Includes) then
+    ABypass := 'unresolved default compiler search path';
+  Inputs.ForFingerprint := True;
+  AddDirectories(Units, dsUnitSources, Inputs.DefaultUnits);
+  AddDirectories(Includes, dsAccessible, Inputs.DefaultIncludes);
   Inputs.Uncertain := AView.Search.Unsupported;
   Index := TLWPTDependencyIndex.Create(AView.Request.Inputs.Defines);
   try
     Graph := Index.Trace(Inputs);
+    if not Graph.Aliases
+      and (AView.Search.Unsupported = '') and (AView.Search.Uncertain = '') then
+      ARequired := Graph.Files;
+    { A possible macro expansion affects freshness. Only the original
+      dependencies count towards a producer's scheduling coverage. }
+    SourceMacroCount := Length(Graph.UnitMacros);
+    Inputs.UnitMacros := Graph.UnitMacros;
+    if not CollectCompilerImports(AOptions, Inputs.UnitMacros, Inputs.UnitScopes, Inputs.AutoUnits) then
+      ABypass := 'unverified compiler import';
+    if (Length(Inputs.UnitMacros) > 0) or (Length(Inputs.UnitScopes) > 0)
+      or (Length(Inputs.AutoUnits) > 0) then
+    begin
+      Graph := Index.Trace(Inputs);
+      { A newly discovered source can define another alias. Do not
+        reuse a result if the second trace would itself need expanding. }
+      if Length(Graph.UnitMacros) <> SourceMacroCount then Graph.TraceFailed := True;
+    end;
+    if Graph.UsesDefaultSource then
+    begin
+      AddStringArray(AFields, 'default-unit-paths', Inputs.DefaultUnits);
+      AddStringArray(AFields, 'default-include-paths', Inputs.DefaultIncludes);
+      { For an incomplete trace only publication is still possible. Keep
+        the metadata of unreadable candidates in its input record. }
+      AddPathArray(AFields, ARoot, 'traced-sources', Graph.Files, nil, ADigests, Graph.TraceFailed);
+    end;
+    ASubstitutions := SourceSubstitutions(ARoot, Graph.Substitutions, ABypass);
+    AddField(AFields, 'substitutions', ASubstitutions);
     CaptureLinkedFiles(AFields, ARoot, Graph, ADigests, ABypass);
     { A PPU can refer to a copied resource or an object in its private
       output directory. Never transplant it without those side files. }
-    AExplicit := (Length(Graph.LinkedObjects) > 0) or (Length(Graph.LinkedResources) > 0);
+    AExplicit := Graph.UsesDefaultSource or (Length(Graph.LinkedObjects) > 0)
+      or (Length(Graph.LinkedResources) > 0);
     for Edge in Graph.Edges do
+    begin
+      if (Edge.Reference.Kind = rkInclude) and (Edge.Resolved = '') then
+        ABypass := 'unresolved include';
       if Edge.ExplicitPath or (Edge.Reference.ExplicitPath <> '') then
       begin
         AExplicit := True;
-        AddPathArray(AFields, ARoot, 'explicit', Edge.Candidates, nil, ADigests);
+        AddPathArray(AFields, ARoot, 'explicit', Edge.Candidates, nil, ADigests, Graph.TraceFailed);
         if Edge.Resolved <> '' then
-          AddField(AFields, 'resolved', PathFingerprint(ARoot, Edge.Resolved, nil, ADigests))
+          AddField(AFields, 'resolved', PathState(ARoot, Edge.Resolved, nil, Graph.TraceFailed, ADigests))
         else ABypass := 'unresolved explicit compiler input';
       end;
+    end;
     if Graph.TraceFailed then ABypass := 'incomplete compiler input trace'
     { A source directive can shadow a restored PPU or read an include
       outside the fingerprinted directories. Serializing the compiles
       cannot make either the unit set or the final executable reusable. }
-    else if Graph.ChangesSearchPath then ABypass := 'source changes the compiler search path'
-    else if not Graph.Aliases
-      and (AView.Search.Unsupported = '') and (AView.Search.Uncertain = '') then
-      { Conditional imports can add unused paths. Macros or include
-        fragments may hide others and cost an extra private compile.
-        Use this list only for scheduling. }
-      ARequired := Graph.Files;
+    else if Graph.ChangesSearchPath then ABypass := 'source changes the compiler search path';
   finally
     Index.Free;
   end;
@@ -1878,10 +2089,10 @@ var
   ExplicitPaths: Boolean;
   OptionFiles: TLWPTOptionFiles;
   Fields: TStringList;
-  ManifestFingerprint, SourceDirectory, Unbounded, Key, State, Shared: string;
+  ManifestFingerprint, SourceDirectory, Unbounded, Key, State, Shared, Substitutions: string;
   View: TLWPTUnitView;
   NeutralRequest: TLWPTBuildRequest;
-  Digests, IndirectDigests: TFPStringHashTable;
+  Digests, IndirectDigests: TLWPTInputDigests;
   i: Integer;
 begin
   Result := Default(TLWPTBuildFingerprints);
@@ -1890,7 +2101,8 @@ begin
   if AUnits <> nil then AUnits^ := Default(TLWPTUnitInputs);
   if AUnits <> nil then
     Digests := TLWPTUnitInputDigests.Create
-  else Digests := TFPStringHashTable.Create;
+  else Digests := TLWPTInputDigests.Create;
+  IndirectDigests := nil;
   Fields := TStringList.Create;
   try
     AddField(Fields, 'compiler.build-identity',
@@ -1949,6 +2161,10 @@ begin
     begin
       View := ResolveUnitView(ARequest.BuildRequest, ARequest.UnitViewSearchesRoot,
         ARequest.CompilerArguments, OptionFiles);
+      { A relocated compile runs outside the project. Its working
+        directory cannot select the project's implicit configuration. }
+      if View.RelocateRoot and OptionFiles.ProjectDefault then
+        Result.CacheBypass := 'relocated compiler configuration';
       { A nested response can change after project roots are filtered
         and before the first compiler fingerprint. Check that decision
         against the same option bytes as the live unit view. }
@@ -1960,17 +2176,16 @@ begin
       { Directory reads below are deduplicated across -Fo, -Fl, -Fu and
         -Fi. Keep expanded option identity even when the files match. }
       AddStringArray(Fields, 'expanded-search', View.Search.ExpandedSearch);
-      CaptureExplicitInputs(Fields, AProjectRoot, View, Digests, RequiredPaths,
-        ExplicitPaths, Result.CacheBypass);
+      CaptureExplicitInputs(Fields, AProjectRoot, View, OptionFiles, Digests,
+        RequiredPaths, ExplicitPaths, Substitutions, Result.CacheBypass);
     end;
     if Unbounded <> '' then
-      Result.CacheBypass := 'the compiler may read '
-        + 'inputs that ' + Unbounded + ' names and that no fixed directory '
-        + 'holds, so its result is not reused';
+      Result.CacheBypass := 'could not verify all compiler inputs: ' + Unbounded;
+    AddStringArray(Fields, 'default-options', OptionFiles.DefaultOptions);
+    RequireOptionFilesUnchanged(AProjectRoot, OptionFiles.Names,
+      OptionFiles.States, Digests, Result.CacheBypass);
     AddPathArray(Fields, AProjectRoot, 'compiler-search-inputs',
       SearchInputs, ARequest.ExcludedPaths, Digests);
-    RequireOptionFilesUnchanged(AProjectRoot, OptionFiles.Names,
-      OptionFiles.States, Digests);
     AddPathArray(Fields, AProjectRoot, 'workspace-paths',
       ARequest.WorkspacePaths, ARequest.ExcludedPaths, Digests);
     { The files in the shared table also describe the private units. FPC
@@ -1979,7 +2194,7 @@ begin
       The compile trace checks every include and unit again. A configured
       command can read any output, for example to choose its flags. }
     if ARequest.ConfiguredCompiler then IndirectDigests := Digests
-    else IndirectDigests := nil;
+    else IndirectDigests := TLWPTInputDigests.Create;
     AddPathArray(Fields, AProjectRoot, 'prerequisite-outputs',
       ARequest.PrerequisiteOutputs, ARequest.ExcludedPaths, IndirectDigests);
     AddPathArray(Fields, AProjectRoot, 'resources',
@@ -2003,10 +2218,13 @@ begin
       PathFingerprint(AProjectRoot, ALockPath, EmptyPaths, Digests));
     State := PathFingerprint(AProjectRoot, AModulesPath, ARequest.ExcludedPaths, Digests);
     AddField(Fields, 'modules', State);
+    if (Digests.Unreadable or IndirectDigests.Unreadable)
+       and (Result.CacheBypass = '') then
+      Result.CacheBypass := 'unreadable compiler input';
     if (Digests is TLWPTUnitInputDigests) and ARequest.CheckUnitView
        and (Result.CacheBypass = '') then
     begin
-      DescribeUnitInputs(AProjectRoot, AOperation, State, ARequest, OptionFiles,
+      DescribeUnitInputs(AProjectRoot, AOperation, State, Substitutions, ARequest, OptionFiles,
         View, SearchInputs, TLWPTUnitInputDigests(Digests), AUnits^);
       AUnits^.RequiredPaths := RequiredPaths;
       AUnits^.ExplicitPaths := ExplicitPaths;
@@ -2037,6 +2255,7 @@ begin
     end;
   finally
     Fields.Free;
+    if IndirectDigests <> Digests then IndirectDigests.Free;
     Digests.Free;
   end;
 end;

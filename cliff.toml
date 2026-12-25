@@ -120,6 +120,7 @@ commit_parsers = [
   # Conventional-commit subjects (the current house style, scoped or
   # bare). The imperative-English parsers above remain for the
   # pre-conventional history.
+  { message = "^[a-z]+(\\([^()]+\\))?!: ", group = "Breaking Changes" },
   { message = "^feat(\\([^()]+\\))?!?: ",      group = "New Features" },
   # CI and delivery-tooling fixes change no shipped behaviour.
   { message = "^fix\\((ci|delivery)\\)!?: ",     group = "Internal" },

@@ -25,8 +25,15 @@ type
     Kind, Name, Entry, EntryPath, Profile, Uncertain: string;
     Configurations, CompilerInputs, Prerequisites, Generated: TStringArray;
     ForwardingPaths, CompilerDirectories: TStringArray;
+    { Only the cache supplies paths from the implicit FPC configuration.
+      They may include several mutually exclusive branches. }
+    DefaultUnits, DefaultIncludes: TStringArray;
+    UnitScopes, AutoUnits: TStringArray;
     View: TLWPTUnitView;
-    AssumedTarget: Boolean;
+    UnitMacros: TLWPTUnitMacros;
+    { A fingerprint can delegate uncertain inputs to FPC. Other callers
+      still report an unreadable source as an error. }
+    ForFingerprint, AssumedTarget: Boolean;
   end;
 
   TLWPTDependencyEdge = record
@@ -47,8 +54,9 @@ type
     UnitLookupsForTesting: Integer;
     {$ENDIF}
     Inputs: TLWPTDependencyInputs;
-    Files, Uncertainties, LinkedObjects, LinkedResources: TStringArray;
-    TraceFailed, Aliases, ChangesSearchPath, UnverifiedLink: Boolean;
+    Files, Uncertainties, LinkedObjects, LinkedResources, Substitutions: TStringArray;
+    UnitMacros: TLWPTUnitMacros;
+    TraceFailed, Aliases, ChangesSearchPath, UnverifiedLink, UsesDefaultSource: Boolean;
     Edges: array of TLWPTDependencyEdge;
   end;
   TLWPTDependencyGraphs = array of TLWPTDependencyGraph;
@@ -108,9 +116,13 @@ type
       const AFragment, AInclude: Boolean): Boolean;
     procedure Enqueue(const APath: string; const AFragment, AInclude: Boolean);
     function Find(var AEdge: TLWPTDependencyEdge; const ADir, AName: string): string;
+    procedure TraceDefault(var AEdge: TLWPTDependencyEdge; const ADir, AName: string;
+      var AFirst: string);
     function FindUnit(var AEdge: TLWPTDependencyEdge): string;
     function FindInclude(var AEdge: TLWPTDependencyEdge; const AFrom: string): string;
-    procedure Follow(const AFrom: string; const ARef: TLWPTReference);
+    function Follow(const AFrom: string; const ARef: TLWPTReference): Boolean;
+    function FollowUnit(const AFrom: string; const ARef: TLWPTReference): Boolean;
+    procedure FollowMacros(const AFrom: string; const ARef: TLWPTReference);
     procedure Visit(const AVisit: TLWPTDependencyVisit);
   public
     constructor Create(const AIndex: TLWPTDependencyIndex);
@@ -362,6 +374,21 @@ begin
   Result := FIndex.FileName(Path, AEdge.Reference.Kind <> rkInclude);
 end;
 
+{ FPC evaluates its configuration using compiler-defined symbols. A
+  match in an inactive branch must not hide an input in the active one.
+  Follow every matching source when only the defaults can supply it. }
+procedure TLWPTDependencyTrace.TraceDefault(var AEdge: TLWPTDependencyEdge;
+  const ADir, AName: string; var AFirst: string);
+var
+  Path: string;
+begin
+  Path := Find(AEdge, ADir, AName);
+  if Path = '' then Exit;
+  FGraph.UsesDefaultSource := True;
+  if AFirst = '' then AFirst := Path;
+  Enqueue(Path, AEdge.Reference.InUses, AEdge.Reference.Kind = rkInclude);
+end;
+
 function TLWPTDependencyTrace.FindUnit(var AEdge: TLWPTDependencyEdge): string;
 var
   I: Integer;
@@ -424,6 +451,8 @@ begin
     end;
   end;
   Result := '';
+  for Directory in FGraph.Inputs.DefaultUnits do
+    for Ext in UnitSourceExtensions do TraceDefault(AEdge, Directory, Name + Ext, Result);
 end;
 
 function EffectiveIncludeName(const ASource, AName: string): string;
@@ -456,35 +485,55 @@ end;
 
 function TLWPTDependencyTrace.FindInclude(var AEdge: TLWPTDependencyEdge; const AFrom: string): string;
 var
-  Directory, Ext, Name, Local, Spelling: string;
-  Spellings: LWPT.Core.TStringArray;
-begin
-  Result := '';
-  Name := EffectiveIncludeName(AEdge.Source, AEdge.Reference.Name);
-  if Name = '' then Exit;
-  Local := ExtractFileDir(AFrom);
-  { Try the literal name along the entire path before inferring an extension. }
-  for Ext in IncludeExtensions do
+  Ext, Name, Local, Fallback: string;
+
+  function Lookup(const AName: string): string;
+  var
+    Directory, Spelling: string;
+    Spellings: LWPT.Core.TStringArray;
   begin
-    if (Ext <> '') and (ExtractFileExt(Name) <> '') then Break;
-    Spellings := IncludeSpellings(Name + Ext);
+    Result := '';
+    Spellings := IncludeSpellings(AName);
     for Spelling in Spellings do
     begin
       Result := Find(AEdge, Local, Spelling);
       if Result <> '' then Exit;
     end;
     if not AEdge.ExplicitPath then
-      AppendUnique(AEdge.Candidates, FIndex.Display(IncludeTrailingPathDelimiter(Local) + Name + Ext));
+      AppendUnique(AEdge.Candidates, FIndex.Display(IncludeTrailingPathDelimiter(Local) + AName));
     for Directory in FIncludes do
       for Spelling in Spellings do
       begin
         Result := Find(AEdge, Directory, Spelling);
         if Result <> '' then Exit;
       end;
+    for Directory in FGraph.Inputs.DefaultIncludes do
+      for Spelling in Spellings do TraceDefault(AEdge, Directory, Spelling, Fallback);
   end;
+
+begin
+  Result := '';
+  Name := EffectiveIncludeName(AEdge.Source, AEdge.Reference.Name);
+  if Name = '' then Exit;
+  Local := ExtractFileDir(AFrom);
+  Fallback := '';
+  { FPC tries the literal name along the entire path before inferring
+    an extension. A final dot also requests the extensionless file. }
+  for Ext in IncludeExtensions do
+  begin
+    if (Ext <> '') and (ExtractFileExt(Name) <> '') then Break;
+    Result := Lookup(Name + Ext);
+    if Result <> '' then Exit;
+  end;
+  if (ExtractFileExt(Name) = '.') and (Length(ExtractFileName(Name)) > 1) then
+  begin
+    Result := Lookup(Copy(Name, 1, Length(Name) - 1));
+    if Result <> '' then Exit;
+  end;
+  Result := Fallback;
 end;
 
-procedure TLWPTDependencyTrace.Follow(const AFrom: string; const ARef: TLWPTReference);
+function TLWPTDependencyTrace.Follow(const AFrom: string; const ARef: TLWPTReference): Boolean;
 var
   Edge: TLWPTDependencyEdge;
   Full: string;
@@ -493,8 +542,9 @@ begin
   if not IsWellFormedTreePath(ARef.Name) or ((ARef.ExplicitPath <> '')
     and not IsWellFormedTreePath(ARef.ExplicitPath)) then
   begin
+    FGraph.TraceFailed := True;
     Warn(FIndex.Display(AFrom) + ': invalid reference spelling');
-    Exit;
+    Exit(False);
   end;
   { A bare unit name has the same search order throughout this entry.
     Keep every importing edge, including its own spelling and line. An
@@ -529,37 +579,94 @@ begin
   if FEdges = Length(FGraph.Edges) then SetLength(FGraph.Edges, 16 + FEdges * 2);
   FGraph.Edges[FEdges] := Edge;
   Inc(FEdges);
+  Result := Edge.Resolved <> '';
+end;
+
+{ -FN can supply a missing prefix. Check all spellings, as a scope
+  can come from a branch whose condition only FPC can evaluate. }
+function TLWPTDependencyTrace.FollowUnit(const AFrom: string; const ARef: TLWPTReference): Boolean;
+var
+  Scope: string;
+  Scoped: TLWPTReference;
+begin
+  Result := Follow(AFrom, ARef);
+  if ARef.ExplicitPath <> '' then Exit;
+  for Scope in FGraph.Inputs.UnitScopes do
+  begin
+    Scoped := ARef;
+    Scoped.Name := Scope + '.' + ARef.Name;
+    if Follow(AFrom, Scoped) then Result := True;
+  end;
+end;
+
+{ The definition can come from an option or another file. Follow both
+  spellings of a whole unit name. A macro chain or a replacement inside
+  a dotted name needs a real preprocessor. }
+procedure TLWPTDependencyTrace.FollowMacros(const AFrom: string; const ARef: TLWPTReference);
+var
+  Possible: TLWPTReference;
+  Macro, Other: TLWPTUnitMacro;
+begin
+  for Macro in FGraph.Inputs.UnitMacros do
+    if SameText(ARef.Name, Macro.Name) and (ARef.ExplicitPath = '') then
+    begin
+      for Other in FGraph.Inputs.UnitMacros do
+        if SameText(Macro.Replacement, Other.Name) then FGraph.TraceFailed := True;
+      Possible := ARef;
+      Possible.Name := Macro.Replacement;
+      if not FollowUnit(AFrom, Possible) then FGraph.TraceFailed := True;
+    end
+    else if Pos('.' + UpperCase(Macro.Name) + '.', '.' + UpperCase(ARef.Name) + '.') > 0 then
+      FGraph.TraceFailed := True;
 end;
 
 procedure TLWPTDependencyTrace.Visit(const AVisit: TLWPTDependencyVisit);
 var
   Refs: TLWPTSourceReferences;
   Ref: TLWPTReference;
+  Macro: TLWPTUnitMacro;
   Name: string;
 begin
   try
     Refs := FIndex.References(AVisit.Path, AVisit.Fragment, AVisit.IsInclude);
   except
-    on E: ELWPTPascalAnalysisError do
+    on E: ELWPTError do
     begin
+      { A configuration or the source can name files in inactive branches.
+        An unreadable candidate prevents reuse. FPC decides if it is needed. }
+      if not FGraph.Inputs.ForFingerprint and not (E is ELWPTPascalAnalysisError) then raise;
       FGraph.TraceFailed := True;
       Warn(E.Message);
       Exit;
     end;
   end;
   if Refs.ChangesSearchPath then FGraph.ChangesSearchPath := True;
+  if Refs.Incomplete then FGraph.TraceFailed := True;
   if Refs.UnverifiedLink then FGraph.UnverifiedLink := True;
   for Name in Refs.LinkedObjects do AppendUnique(FGraph.LinkedObjects, Name);
   for Name in Refs.LinkedResources do AppendUnique(FGraph.LinkedResources, Name);
+  for Name in Refs.Substitutions do AppendUnique(FGraph.Substitutions, Name);
   if Refs.Uncertain <> '' then
     Warn(DependencyPath(AVisit.Path) + ': ' + Refs.Uncertain);
-  for Ref in Refs.Items do Follow(AVisit.Path, Ref);
+  for Macro in Refs.UnitMacros do
+  begin
+    SetLength(FGraph.UnitMacros, Length(FGraph.UnitMacros) + 1);
+    FGraph.UnitMacros[High(FGraph.UnitMacros)] := Macro;
+  end;
+  for Ref in Refs.Items do
+    if Ref.Kind = rkUnit then
+    begin
+      FollowUnit(AVisit.Path, Ref);
+      if Length(FGraph.Inputs.UnitMacros) > 0 then FollowMacros(AVisit.Path, Ref);
+    end
+    else Follow(AVisit.Path, Ref);
 end;
 
 function TLWPTDependencyTrace.Run(const AInputs: TLWPTDependencyInputs): TLWPTDependencyGraph;
 var
   Path: string;
   Current: TLWPTDependencyVisit;
+  AutoUnit: TLWPTReference;
   Next: Integer;
 begin
   FGraph.Inputs := AInputs;
@@ -588,6 +695,13 @@ begin
   for Path in AInputs.View.Search.WildcardRoots do InspectAlias(Path);
   FCurrent := -1;
   Enqueue(AInputs.EntryPath, False, False);
+  for Path in AInputs.AutoUnits do
+  begin
+    AutoUnit := Default(TLWPTReference);
+    AutoUnit.Kind := rkUnit;
+    AutoUnit.Name := Path;
+    FollowUnit(AInputs.EntryPath, AutoUnit);
+  end;
   Next := 0;
   while Next < FCount do
   begin
