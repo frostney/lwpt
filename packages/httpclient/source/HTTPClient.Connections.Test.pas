@@ -73,6 +73,7 @@ type
     procedure TestOwnTimeout;
     procedure TestIdleLimits;
     procedure TestIdleHTTP2Limit;
+    procedure TestAnyRequestClosesExpired;
     procedure TestClose;
     procedure TestWaitingForAnOpener;
   end;
@@ -485,6 +486,27 @@ begin
   Expect<Boolean>(FIsClosed[High(Connections)]).ToBe(False);
 end;
 
+{ A POST over http takes neither kind of idle connection. }
+procedure THTTPConnectionTests.TestAnyRequestClosesExpired;
+var
+  Shared: THTTP2Connection;
+begin
+  FPool.Give(ORIGIN, TWatchedConnection.Create(FIsClosed[0]));
+  Shared := THTTP2Connection.Create(TWatchedConnection.Create(FIsClosed[1]),
+    DEFAULT_MAX_RESPONSE_HEADER_BYTES);
+  FPool.Offer(ORIGIN, Shared);
+  FPool.EndUse(Shared);
+  FPool.AgeIdleConnections(IDLE_CONNECTION_LIMIT_SECONDS - 5);
+  FServer.AddConnection([Answer('one')]);
+  FServer.AddConnection([Answer('two')]);
+  FServer.Start;
+  Expect<string>(Fetch('POST')).ToBe('200 one');
+  Expect<Boolean>(FIsClosed[0] or FIsClosed[1]).ToBe(False);
+  FPool.AgeIdleConnections(6);
+  Expect<string>(Fetch('POST')).ToBe('200 two');
+  Expect<Boolean>(FIsClosed[0] and FIsClosed[1]).ToBe(True);
+end;
+
 procedure THTTPConnectionTests.TestClose;
 var
   Idle, Used: THTTPConnection;
@@ -569,6 +591,8 @@ begin
   Test('a reused connection has the time of its request', TestOwnTimeout);
   Test('idle connections are limited in number and time', TestIdleLimits);
   Test('idle HTTP/2 connections are limited in number', TestIdleHTTP2Limit);
+  Test('any request closes what was idle too long',
+    TestAnyRequestClosesExpired);
   Test('a closed pool keeps nothing', TestClose);
   Test('a request waits while another opens a connection',
     TestWaitingForAnOpener);

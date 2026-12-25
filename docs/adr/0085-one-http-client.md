@@ -83,8 +83,8 @@ it, and the same requests work over HTTP/1.1 there.
 
 No thread belongs to a connection. Of the requests that wait on an HTTP/2
 connection, one reads for all of them, so a program with one thread needs no
-thread manager. A connection that was idle for 60 seconds therefore closes with
-the pool's next use, not at that moment.
+thread manager. A connection that was idle for 60 seconds therefore closes when
+the pool's next request starts, not at that moment.
 
 A request whose method can change something never takes an idle HTTP/1.1
 connection, because the client cannot tell whether a server that closed it had

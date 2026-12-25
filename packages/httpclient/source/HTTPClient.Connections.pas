@@ -83,6 +83,7 @@ type
     FWaiters: array of THTTPOriginWaiter;
     FIsClosed: Boolean;
     function TakeFirstExpired: THTTPConnection;
+    function TakeExpiredShared: THTTP2Connection;
     procedure CloseExpired;
     function OriginIndex(const AOrigin: string): Integer;
     function OfferedCount(const AOrigin: string): Integer;
@@ -121,8 +122,7 @@ type
     procedure Close; override;
 
     {$IFDEF HTTPCLIENT_TESTING}
-    { Test-only: every idle HTTP/1.1 connection was idle for ASeconds
-      longer. }
+    { Test-only: every idle connection was idle for ASeconds longer. }
     procedure AgeIdleConnections(const ASeconds: Integer);
     {$ENDIF}
   end;
@@ -416,6 +416,8 @@ function THTTPConnectionPool.Perform(
 var
   PooledHop: THTTPPooledHop;
 begin
+  { Whatever it asks for: no thread does this. }
+  CloseExpired;
   PooledHop := THTTPPooledHop.Create(Self, AHop);
   try
     Result := PooledHop.Perform;
@@ -440,14 +442,41 @@ begin
   end;
 end;
 
+{ The same for FShared. The caller releases the result. }
+function THTTPConnectionPool.TakeExpiredShared: THTTP2Connection;
+var
+  Index: Integer;
+begin
+  Result := nil;
+  EnterCriticalSection(FLock);
+  try
+    for Index := 0 to High(FShared) do
+      if IsIdleTooLong(FShared[Index].Connection.IdleSinceNanoseconds) then
+      begin
+        Result := FShared[Index].Connection;
+        Delete(FShared, Index, 1);
+        Exit;
+      end;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
+{ Closes them after leaving the lock. }
 procedure THTTPConnectionPool.CloseExpired;
 var
   Expired: THTTPConnection;
+  ExpiredShared: THTTP2Connection;
 begin
   repeat
     Expired := TakeFirstExpired;
     Expired.Free;
   until not Assigned(Expired);
+  repeat
+    ExpiredShared := TakeExpiredShared;
+    if Assigned(ExpiredShared) then
+      ExpiredShared.Release;
+  until not Assigned(ExpiredShared);
 end;
 
 function THTTPConnectionPool.Take(const AOrigin: string): THTTPConnection;
@@ -582,14 +611,13 @@ begin
   end;
 end;
 
-{ Looks at every connection, so an idle one is closed in time also when its
-  own origin is asked for no more. }
 function THTTPConnectionPool.UseShared(
   const AOrigin: string): THTTP2Connection;
 var
   Candidate: THTTPSharedConnection;
   Candidates: array of THTTPSharedConnection;
 begin
+  CloseExpired;
   Result := nil;
   EnterCriticalSection(FLock);
   try
@@ -601,9 +629,7 @@ begin
   end;
   for Candidate in Candidates do
   begin
-    if IsIdleTooLong(Candidate.Connection.IdleSinceNanoseconds) then
-      RemoveShared(Candidate.Connection)
-    else if not Assigned(Result) and (Candidate.Origin = AOrigin) then
+    if not Assigned(Result) and (Candidate.Origin = AOrigin) then
       case Candidate.Connection.TryUse of
         huGranted:
           begin
@@ -780,6 +806,8 @@ begin
   try
     for Index := 0 to High(FIdle) do
       Dec(FIdle[Index].IdleSince, Int64(ASeconds) * 1000000000);
+    for Index := 0 to High(FShared) do
+      FShared[Index].Connection.Age(ASeconds);
   finally
     LeaveCriticalSection(FLock);
   end;

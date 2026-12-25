@@ -48,6 +48,10 @@ type
     { The socket, TLS and decoder units that a program with AUnit in its uses
       clause brings in, a space before each. }
     function WatchedUnits(const AName, AUnit, AFlag: string): string;
+    { A program that uses AUnit links each of AParts, and one that uses
+      HTTPClient alone links none. }
+    procedure ExpectLinkedOnlyWhenNamed(const AUnit: string;
+      const AParts: array of string);
   protected
     procedure BeforeAll; override;
     procedure AfterAll; override;
@@ -148,32 +152,33 @@ begin
   Expect<Boolean>(Pos(' TRANSPORTSECURITY', Units) > 0).ToBe(True);
 end;
 
-procedure THTTPClientBuilds.TestDecodersAreNamed;
-const
-  DECODER_UNITS: array[0..4] of string = (' HTTPCLIENT.CONTENTCODINGS',
-    ' HTTPCLIENT.COMPRESSEDDATA', ' HTTPCLIENT.INFLATE',
-    ' HTTPCLIENT.BROTLIDECODER', ' HTTPCLIENT.BROTLIDATA');
+procedure THTTPClientBuilds.ExpectLinkedOnlyWhenNamed(const AUnit: string;
+  const AParts: array of string);
 var
-  Coded, DecoderUnit, Plain: string;
+  Named, Part, Plain: string;
 begin
   Plain := WatchedUnits('plain', 'HTTPClient', DEFAULT_FLAG);
-  Coded := WatchedUnits('coded', 'HTTPClient.ContentCodings', DEFAULT_FLAG);
-  for DecoderUnit in DECODER_UNITS do
+  Named := WatchedUnits('named', AUnit, DEFAULT_FLAG);
+  for Part in AParts do
   begin
-    Expect<Boolean>(Pos(DecoderUnit, Plain) > 0).ToBe(False);
-    Expect<Boolean>(Pos(DecoderUnit, Coded) > 0).ToBe(True);
+    Expect<Boolean>(Pos(' ' + Part + ' ', Plain + ' ') > 0).ToBe(False);
+    Expect<Boolean>(Pos(' ' + Part + ' ', Named + ' ') > 0).ToBe(True);
   end;
+end;
+
+procedure THTTPClientBuilds.TestDecodersAreNamed;
+begin
+  ExpectLinkedOnlyWhenNamed('HTTPClient.ContentCodings',
+    ['HTTPCLIENT.CONTENTCODINGS', 'HTTPCLIENT.COMPRESSEDDATA',
+     'HTTPCLIENT.INFLATE', 'HTTPCLIENT.BROTLIDECODER',
+     'HTTPCLIENT.BROTLIDATA']);
 end;
 
 procedure THTTPClientBuilds.TestSharedConnectionsAreNamed;
 begin
-  { Not CONNECTION, the unit every request needs. }
-  Expect<Integer>(Pos('CONNECTIONS', WatchedUnits('alone', 'HTTPClient',
-    DEFAULT_FLAG))).ToBe(0);
-  Expect<Integer>(Pos('HTTP2', WatchedUnits('alone', 'HTTPClient',
-    DEFAULT_FLAG))).ToBe(0);
-  Expect<Boolean>(Pos(' HTTPCLIENT.HTTP2CONNECTION', WatchedUnits('shared',
-    'HTTPClient.Connections', DEFAULT_FLAG)) > 0).ToBe(True);
+  ExpectLinkedOnlyWhenNamed('HTTPClient.Connections',
+    ['HTTPCLIENT.CONNECTIONS', 'HTTPCLIENT.HTTP2CONNECTION',
+     'HTTPCLIENT.HTTP2SESSION', 'HTTPCLIENT.HPACK']);
 end;
 
 procedure THTTPClientBuilds.TestTypesUseNoSockets;

@@ -125,6 +125,10 @@ type
     { When its last use ended, or 0 while it has one. }
     function IdleSinceNanoseconds: Int64;
     function Address: THTTPAddress;
+    {$IFDEF HTTPCLIENT_TESTING}
+    { Test-only: it was idle for ASeconds longer. }
+    procedure Age(const ASeconds: Integer);
+    {$ENDIF}
   end;
 
 implementation
@@ -480,6 +484,15 @@ begin
     Result := 0;
   LeaveCriticalSection(FLock);
 end;
+
+{$IFDEF HTTPCLIENT_TESTING}
+procedure THTTP2Connection.Age(const ASeconds: Integer);
+begin
+  EnterCriticalSection(FLock);
+  Dec(FIdleSinceNanoseconds, Int64(ASeconds) * 1000000000);
+  LeaveCriticalSection(FLock);
+end;
+{$ENDIF}
 
 function THTTP2Connection.Address: THTTPAddress;
 begin

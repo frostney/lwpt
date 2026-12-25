@@ -15,7 +15,7 @@ program	*	packages/cli/source/CLI.Subcommands.Test.pas	2	35
 program	*	packages/httpclient/source/HTTPClient.Test.pas	5	64
 program	windows/*	packages/httpclient/source/HTTPClient.Test.pas	5	61
 program	*	packages/httpclient/source/HTTPClient.ContentCodings.Test.pas	3	33
-program	*	packages/httpclient/source/HTTPClient.Connections.Test.pas	1	19
+program	*	packages/httpclient/source/HTTPClient.Connections.Test.pas	1	20
 program	*	packages/httpclient/source/HTTPClient.HPACK.Test.pas	2	19
 program	*	packages/httpclient/source/HTTPClient.HTTP2Session.Test.pas	1	23
 program	*	packages/httpclient/source/HTTPClient.NetworkAddress.Test.pas	1	8

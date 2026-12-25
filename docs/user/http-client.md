@@ -166,7 +166,10 @@ URLs, they use HTTP/1.1, where one request uses a connection at a time.
 
 - A pool keeps up to 16 idle HTTP/1.1 connections and 16 idle HTTP/2
   connections. One that was idle for more than 60 seconds is not used again. It
-  closes with a later request that uses the pool, or with `Close`.
+  closes when the pool's next request starts, or with `Close`.
+- HTTP/2 requests share a connection only when they have the same
+  `MaxResponseHeaderBytes`. While the first one opens it, the others to that
+  origin wait for it, within their own time limits.
 - Your address checks and `Destination` apply to a kept connection too.
 - Only `GET`, `HEAD` and `OPTIONS` use a kept HTTP/1.1 connection. If the server
   had closed it, the request is sent once more on a new one.
