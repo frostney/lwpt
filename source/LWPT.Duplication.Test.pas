@@ -278,8 +278,9 @@ var
   Source: TStringList;
   ValueIndex: Integer;
 begin
-  { 100000 distinct values in 600 KB. This must not take longer the more
-    of the table repeats, and every value is a token of its own. }
+  { 100000 distinct values in about 700 KB. All literals of one kind match,
+    so the table is one long repetition: a single pair that shares nothing
+    with its own middle. }
   Source := TStringList.Create;
   try
     Source.Add('unit Table; interface');

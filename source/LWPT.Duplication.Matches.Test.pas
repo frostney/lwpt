@@ -28,6 +28,7 @@ type
     procedure TestRandomStreamsMatchReference;
     procedure TestLongRunIsOnePair;
     procedure TestLongTableOfRuns;
+    procedure TestGroupThatKeepsLosingItsFirst;
   end;
 
 function Describe(const AGroups: TLWPTMatchGroupArray): string;
@@ -276,7 +277,7 @@ begin
   Expect<Boolean>(GroupTotal > 1000).ToBe(True);
 end;
 
-{ Both long streams took hours with a cost that grows with the repetition,
+{ The long streams took hours with a cost that grows with the repetition,
   so finishing at all is the check. }
 procedure TMatchTests.TestLongRunIsOnePair;
 var
@@ -319,6 +320,39 @@ begin
   Expect<Boolean>(Covered > 75000).ToBe(True);
 end;
 
+{ In every unit the repeated 8 tokens are taken first, which leaves each
+  "1 2 3 4" in a stretch of its own. The pair "a b 1 2" of each unit is then
+  taken just before the group of "1 2 3 4", whose first occurrence it covers.
+  Searching that group from the start each time costs the square of the unit
+  count. }
+procedure TMatchTests.TestGroupThatKeepsLosingItsFirst;
+const
+  UNIT_COUNT = 20000;
+  { Tokens from 10 on are added to the unit's own names. }
+  UNIT_TOKENS: array[0..27] of Integer = (10, 11, 12, 13, 14, 15, 16, 17,
+    10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 1, 2, 20, 18, 19, 1, 2, 3, 4, 21);
+var
+  Groups: TLWPTMatchGroupArray;
+  Token, UnitIndex, Value: Integer;
+begin
+  Reset;
+  SetLength(FTokens, UNIT_COUNT * Length(UNIT_TOKENS));
+  Token := 0;
+  for UnitIndex := 0 to UNIT_COUNT - 1 do
+    for Value in UNIT_TOKENS do
+    begin
+      FTokens[Token].Code := Value;
+      if Value >= 10 then Inc(FTokens[Token].Code, UnitIndex * 20);
+      FTokens[Token].Previous := -1;
+      Inc(Token);
+    end;
+  AddRegion(0, Length(FTokens), 4, 0);
+  Groups := SelectMatchGroups(FTokens, FRegions);
+  Expect<Integer>(Length(Groups)).ToBe(UNIT_COUNT * 2);
+  Expect<Integer>(Groups[UNIT_COUNT - 1].TokenCount).ToBe(8);
+  Expect<Integer>(Groups[UNIT_COUNT].TokenCount).ToBe(4);
+end;
+
 procedure TMatchTests.SetupTests;
 begin
   Test('selects nothing without regions', TestNoRegions);
@@ -328,6 +362,8 @@ begin
   Test('a table of one repeated value finishes as one pair',
     TestLongRunIsOnePair);
   Test('a table of many runs finishes', TestLongTableOfRuns);
+  Test('a group that keeps losing its first occurrence finishes',
+    TestGroupThatKeepsLosingItsFirst);
 end;
 
 begin

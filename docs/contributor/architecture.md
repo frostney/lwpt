@@ -187,9 +187,9 @@ back into them. It lays all documents out as one token stream and hands that
 stream and its typed regions to `LWPT.Duplication.Matches`, which knows nothing
 about Pascal or files. That unit puts every token window into a tree by window
 hash, selects non-overlapping groups by descending length and stable
-coordinates, and then compares the selected windows token by token. Its time
-grows about linearly with the token count, also for a generated data table that
-is one long repetition. The command owns its `[duplication]` inheritance,
+coordinates, and then compares the selected windows token by token. No step
+compares two windows while searching, so a generated data table that is one
+long repetition costs little more than other source of its size. The command owns its `[duplication]` inheritance,
 thresholds, human report, and versioned JSON payload. All included files share
 one corpus even when their
 [minimum token counts](tooling.md#duplication-analysis) differ.

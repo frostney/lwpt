@@ -5,15 +5,17 @@
   selection is greedy: the longest group comes first, ties go to the earliest
   first two occurrences, and a token belongs to at most one occurrence.
 
-  Generated data tables are one long repetition, so no step here compares two
-  windows token by token or visits every occurrence of every length:
+  Generated data tables are one long repetition, so the search neither compares
+  two windows token by token nor visits every occurrence of every length:
 
   1. Window hashes put all windows into a tree. Every node holds the windows
      that share exactly its first Depth tokens. A doubling and then halving
      search over the window length finds the depths.
   2. Nodes are visited by falling length. Their windows are sets ordered by
      position that merge into the parent's set, and a node only looks at the
-     first window of each free stretch and at the stretch's middle. }
+     first window of each free stretch and at the stretch's middle.
+  3. The selected groups are compared token by token. Two different windows
+     with one hash in a group restart the search with another hash base. }
 unit LWPT.Duplication.Matches;
 
 {$I Shared.inc}
@@ -155,8 +157,10 @@ type
     procedure OpenNode(const ANode: Integer);
     function FreeEnd(const APosition: Integer): Integer;
     function OfferedLength(const ANode: Integer): Integer;
-    procedure Occurrences(const ANode, ALength, ALimit: Integer;
-      out AStarts: TLWPTMatchStartArray);
+    function NextOccurrence(const ANode: Integer; APosition: Integer;
+      const AStop: Integer): Integer;
+    function FindPair(const ANode: Integer): Boolean;
+    function Occurrences(const ANode: Integer): TLWPTMatchStartArray;
     function ComesBefore(const ALeft, ARight: Integer): Boolean;
     procedure Sift(AIndex: Integer);
     procedure Occupy(const AStarts: TLWPTMatchStartArray;
@@ -167,8 +171,8 @@ type
       const ARegions: TLWPTMatchRegionArray; const AHashBase: QWord);
     destructor Destroy; override;
     procedure Run;
-    { Compare the selected windows token by token. False means two different
-      windows had one hash, and another base has to be tried. }
+    { Compare the selected windows token by token. False means a group holds
+      two different windows with one hash, and another base has to be tried. }
     function GroupsMatch: Boolean;
     property Groups: TLWPTMatchGroupArray read FGroups;
   end;
@@ -485,7 +489,8 @@ begin
   Covered := nil;
   LinkHashes := nil;
   SetLength(First, Length(FTokens));
-  if Length(First) > 0 then FillChar(First[0], Length(First) * SizeOf(First[0]), $FF);
+  if Length(First) > 0 then
+    FillChar(First[0], Length(First) * SizeOf(First[0]), $FF);
   SetLength(Following, AItemCount);
   SetLength(WindowEnd, AItemCount);
   SetLength(Used, Length(FRegions));
@@ -851,34 +856,70 @@ begin
   end;
 end;
 
-{ Up to ALimit occurrences of ALength tokens, from the first free one on. }
-procedure TMatchSelector.Occurrences(const ANode, ALength, ALimit: Integer;
-  out AStarts: TLWPTMatchStartArray);
+{ The node's first window of its offered length that starts from APosition up
+  to AStop, exclusive, and is free. }
+function TMatchSelector.NextOccurrence(const ANode: Integer;
+  APosition: Integer; const AStop: Integer): Integer;
 var
-  Count, Position, StretchEnd: Integer;
+  StretchEnd: Integer;
 begin
-  AStarts := nil;
-  Count := 0;
-  Position := FSets.AtOrAfter(FNodes[ANode].Positions, 0);
-  while (Position >= 0) and (Count < ALimit) do
+  Result := FSets.AtOrAfter(FNodes[ANode].Positions, APosition);
+  while (Result >= 0) and (Result < AStop) do
   begin
-    if FBlockEnd[Position] > 0 then
-      StretchEnd := FBlockEnd[Position]
-    else
+    StretchEnd := FBlockEnd[Result];
+    if StretchEnd = 0 then
     begin
-      StretchEnd := FreeEnd(Position);
-      if (StretchEnd - Position >= ALength)
-        and (FRegions[FRegionOf[Position]].MinimumTokens <= ALength) then
-      begin
-        if Count = Length(AStarts) then SetLength(AStarts, Count * 2 + 2);
-        AStarts[Count] := Position;
-        Inc(Count);
-        StretchEnd := Position + ALength;
-      end;
+      StretchEnd := FreeEnd(Result);
+      if (StretchEnd - Result >= FNodes[ANode].Length)
+        and (FRegions[FRegionOf[Result]].MinimumTokens
+        <= FNodes[ANode].Length) then Exit;
     end;
-    Position := FSets.AtOrAfter(FNodes[ANode].Positions, StretchEnd);
+    Result := FSets.AtOrAfter(FNodes[ANode].Positions, StretchEnd);
   end;
-  SetLength(AStarts, Count);
+  Result := NO_POSITION;
+end;
+
+{ Move the node to the first two occurrences of its offered length. Windows
+  before First, and between the end of First and Second, were not free at
+  this length before and never will be. The search goes on behind them, or a
+  node whose first occurrence is taken again and again would be scanned from
+  the start each time. }
+function TMatchSelector.FindPair(const ANode: Integer): Boolean;
+var
+  First, Second: Integer;
+begin
+  First := NextOccurrence(ANode, FNodes[ANode].First,
+    FNodes[ANode].First + FNodes[ANode].Length);
+  if First < 0 then
+    First := NextOccurrence(ANode, FNodes[ANode].Second, High(Integer));
+  if First < 0 then Exit(False);
+  Second := First + FNodes[ANode].Length;
+  if Second < FNodes[ANode].Second then Second := FNodes[ANode].Second;
+  Second := NextOccurrence(ANode, Second, High(Integer));
+  if Second < 0 then Exit(False);
+  FNodes[ANode].First := First;
+  FNodes[ANode].Second := Second;
+  Result := True;
+end;
+
+{ All occurrences of the offered length, from the first two on. }
+function TMatchSelector.Occurrences(const ANode: Integer): TLWPTMatchStartArray;
+var
+  Count, Position: Integer;
+begin
+  Result := nil;
+  SetLength(Result, 2);
+  Result[0] := FNodes[ANode].First;
+  Position := FNodes[ANode].Second;
+  Count := 1;
+  repeat
+    if Count = Length(Result) then SetLength(Result, Count * 2);
+    Result[Count] := Position;
+    Inc(Count);
+    Position := NextOccurrence(ANode, Position + FNodes[ANode].Length,
+      High(Integer));
+  until Position < 0;
+  SetLength(Result, Count);
 end;
 
 function TMatchSelector.ComesBefore(const ALeft, ARight: Integer): Boolean;
@@ -924,7 +965,6 @@ end;
 procedure TMatchSelector.SelectGroups;
 var
   First, NodeIndex, Offer, Second: Integer;
-  Starts: TLWPTMatchStartArray;
 begin
   { Every set holds distinct windows, and selected blocks are disjoint, so
     each position accounts for at most one branch in either kind of set. }
@@ -946,34 +986,35 @@ begin
   begin
     NodeIndex := FHeap[0];
     OpenNode(NodeIndex);
-    Offer := OfferedLength(NodeIndex);
-    if Offer <= FNodes[NodeIndex].ParentDepth then
+    First := FNodes[NodeIndex].First;
+    Second := FNodes[NodeIndex].Second;
+    if (First = NO_POSITION) or not FindPair(NodeIndex) then
     begin
-      { The parent has the same windows and more at every shorter length. }
-      Dec(FHeapCount);
-      FHeap[0] := FHeap[FHeapCount];
-      Sift(0);
-      Continue;
-    end;
-    Occurrences(NodeIndex, Offer, 2, Starts);
-    First := Starts[0];
-    Second := Starts[1];
-    if (Offer = FNodes[NodeIndex].Length)
-      and (First = FNodes[NodeIndex].First)
+      Offer := OfferedLength(NodeIndex);
+      if Offer <= FNodes[NodeIndex].ParentDepth then
+      begin
+        { The parent has the same windows and more at every shorter length. }
+        Dec(FHeapCount);
+        FHeap[0] := FHeap[FHeapCount];
+        Sift(0);
+        Continue;
+      end;
+      FNodes[NodeIndex].Length := Offer;
+      FNodes[NodeIndex].First := 0;
+      FNodes[NodeIndex].Second := 0;
+      FindPair(NodeIndex);
+    end
+    else if (First = FNodes[NodeIndex].First)
       and (Second = FNodes[NodeIndex].Second) then
     begin
-      Occurrences(NodeIndex, Offer, High(Integer), Starts);
-      Occupy(Starts, Offer);
       if FGroupCount = Length(FGroups) then
         SetLength(FGroups, FGroupCount * 2 + 16);
-      FGroups[FGroupCount].TokenCount := Offer;
-      FGroups[FGroupCount].Starts := Starts;
+      FGroups[FGroupCount].TokenCount := FNodes[NodeIndex].Length;
+      FGroups[FGroupCount].Starts := Occurrences(NodeIndex);
+      Occupy(FGroups[FGroupCount].Starts, FNodes[NodeIndex].Length);
       Inc(FGroupCount);
-      First := NO_POSITION;
+      FNodes[NodeIndex].First := NO_POSITION;
     end;
-    FNodes[NodeIndex].Length := Offer;
-    FNodes[NodeIndex].First := First;
-    FNodes[NodeIndex].Second := Second;
     Sift(0);
   end;
   SetLength(FGroups, FGroupCount);
