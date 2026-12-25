@@ -72,7 +72,7 @@ const
     + 'procedure Save(const APath, AText: string);'#10
     + 'var F: TextFile;'#10
     + 'begin Assign(F, APath); Rewrite(F); Write(F, AText); Close(F); end;'#10
-    + 'var Published, Base, Output: string;'#10
+    + 'var Published, Base: string; Child: TProcess; Deadline: QWord;'#10
     + 'begin'#10
     + '  if ParamStr(1) = ''number'' then'#10
     + '    Save(ParamStr(2), ''const NUMBER = ' + Answer + ';'')'#10
@@ -85,9 +85,19 @@ const
     + '    Base := ChangeFileExt(Published, '''');'#10
     + '    Save(Base + ''.def'', ''LIBRARY '' + ExtractFileName(Published)'#10
     + '      + #10''EXPORTS''#10''  probe_number''#10);'#10
-    + '    if not RunCommand(ParamStr(4), [''/def:'' + Base + ''.def'','#10
-    + '      ''/machine:'' + ParamStr(5), ''/out:'' + Base + ''.lib''], Output, [poStderrToOutPut]) then'#10
-    + '    begin Write(Output); Halt(5); end;'#10
+    + '    Child := TProcess.Create(nil);'#10
+    + '    Child.Executable := ParamStr(4);'#10
+    + '    Child.Parameters.Add(''/def:'' + Base + ''.def'');'#10
+    + '    Child.Parameters.Add(''/machine:'' + ParamStr(5));'#10
+    + '    Child.Parameters.Add(''/out:'' + Base + ''.lib'');'#10
+    + '    Child.Execute;'#10
+    + '    Deadline := GetTickCount64 + 60000;'#10
+    + '    while Child.Running do begin'#10
+    + '      if GetTickCount64 > Deadline then Halt(6);'#10
+    + '      Sleep(10);'#10
+    + '    end;'#10
+    + '    if Child.ExitStatus <> 0 then Halt(5);'#10
+    + '    Child.Free;'#10
     + '  end;'#10
     + 'end.'#10;
   LinkedText = '#include <stdio.h>'#10
