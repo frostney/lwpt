@@ -125,6 +125,8 @@ type
     msfDuplicationPathExclude,
     msfTestBail,
     msfTestFlags,
+    msfTestTimeoutSeconds,
+    msfTestFailOnLeftovers,
     msfLifecycleHookEntry,
     msfHookCommand,
     msfHookArgs,
@@ -340,7 +342,7 @@ const
     (Path: '[test]'; TopLevelNames: 'test'; Shape: 'table';
       Scope: mscAllManifests;
       InvalidPolicy: mipError; UnknownKeyPolicy: mukIgnore;
-      FirstField: msfTestBail; LastField: msfTestFlags;
+      FirstField: msfTestBail; LastField: msfTestFailOnLeftovers;
       Description: 'Test compiler and scheduler policy.'),
     (Path: '[preinstall] / [postinstall] / [prebuild] / [postbuild] / '
       + '[pretest] / [posttest]'; TopLevelNames: 'preinstall|postinstall|'
@@ -654,6 +656,15 @@ const
     (Name: 'flags'; ValueKind: mvkStringArray; Requirement: mrOptional;
       DefaultValue: 'empty'; Scope: mscRootOnly; InvalidPolicy: mipError;
       NonEmpty: True; Description: 'Ordered test compiler arguments.'),
+    (Name: 'timeout-seconds'; ValueKind: mvkInteger; Requirement: mrOptional;
+      DefaultValue: '0'; Scope: mscRootOnly; InvalidPolicy: mipError;
+      NonEmpty: False;
+      Description: 'Longest run of one test program; zero sets no limit.'),
+    (Name: 'fail-on-leftovers'; ValueKind: mvkBoolean;
+      Requirement: mrOptional; DefaultValue: 'false'; Scope: mscRootOnly;
+      InvalidPolicy: mipError; NonEmpty: False;
+      Description: 'Fail a test program that leaves anything in its '
+      + 'temporary directory.'),
     (Name: '<name>'; ValueKind: mvkStringOrTable; Requirement: mrOptional;
       DefaultValue: ''; Scope: mscRootOnly; InvalidPolicy: mipError;
       NonEmpty: False; Description: 'One lifecycle hook.'),

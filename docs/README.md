@@ -118,7 +118,9 @@ Building, testing, and releasing LWPT itself. Landing page: [`contributor/`](./c
 | [0073](./adr/0073-tls-peer-identity.md) | Verify a TLS peer by its DNS name or IP address and omit the server name for IP connections. |
 | [0074](./adr/0074-registry-directory-handles.md) | Check registry directory ownership and publish files through verified directory handles. Extends [0043](./adr/0043-self-hosted-registry-origin.md) and [0049](./adr/0049-registry-remote-publication.md), and supersedes the write policy in [0045](./adr/0045-verified-registry-mirror.md). |
 | [0075](./adr/0075-agents-block-points-at-help.md) | The `lwpt agents` block is a constant that points at the installed binary's help, and `lwpt agents --schema` prints the manifest schema. Supersedes the block contents in [0027](./adr/0027-agents-subcommand.md). |
-| [0077](./adr/0077-per-unit-input-records.md) | A stored FPC unit records the includes and resources it reads, so a change to one recompiles only its readers. Supersedes two rules in [0065](./adr/0065-private-fpc-unit-reuse.md). |
+| [0076](./adr/0076-hook-build-context.md) | Build and test hooks receive the mode and target, gated hooks run again when either changes, and the version include precedes prebuild hooks. Extends [0011](./adr/0011-build-lifecycle-hooks.md). |
+| [0078](./adr/0078-test-program-limits.md) | Each test program runs in its own temporary directory; a project can limit its run time and fail it for leftovers. |
+| [0080](./adr/0080-per-unit-input-records.md) | A stored FPC unit records the includes and resources it reads, so a change to one recompiles only its readers. Supersedes two rules in [0065](./adr/0065-private-fpc-unit-reuse.md). |
 
 ## Spikes
 

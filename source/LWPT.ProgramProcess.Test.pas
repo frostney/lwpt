@@ -7,6 +7,8 @@ uses
   {$IFDEF UNIX}
   cthreads,
   BaseUnix,
+  Classes,
+  Process,
   {$ENDIF}
   SysUtils,
 
@@ -34,6 +36,9 @@ type
     procedure SetupTests; override;
     procedure TestCancellation;
     procedure TestStartup;
+    {$IFDEF UNIX}
+    procedure TestStoppedBeforeExecResumesCleanly;
+    {$ENDIF}
   end;
 
 procedure IgnoreOutput(const AData: RawByteString; const AStandardError: Boolean);
@@ -144,6 +149,75 @@ begin
 end;
 
 {$IFDEF UNIX}
+type
+  TStoppedProgramSpawnThread = class(TThread)
+  private
+    FChild: TLWPTProgramProcess;
+    FTree: TLWPTProcessTree;
+    FPreviousFork: TProcessForkEvent;
+    FErrorMessage: string;
+    FChildPID: LongInt;
+    procedure StopChildInFork(ASender: TObject);
+  protected
+    procedure Execute; override;
+  public
+    constructor Create;
+    procedure CleanupChild;
+    property Child: TLWPTProgramProcess read FChild;
+    property ChildPID: LongInt read FChildPID;
+    property ErrorMessage: string read FErrorMessage;
+  end;
+
+constructor TStoppedProgramSpawnThread.Create;
+begin
+  inherited Create(True);
+  FreeOnTerminate := False;
+  FChild := nil;
+  FTree := nil;
+  FPreviousFork := nil;
+  FErrorMessage := '';
+  FChildPID := -1;
+end;
+
+procedure TStoppedProgramSpawnThread.StopChildInFork(ASender: TObject);
+begin
+  if Assigned(FPreviousFork) then FPreviousFork(ASender);
+  FpKill(FpGetPid, SIGSTOP);
+end;
+
+procedure TStoppedProgramSpawnThread.Execute;
+begin
+  FChild := TLWPTProgramProcess.Create(nil);
+  try
+    FChild.Executable := ExpandFileName(ParamStr(0));
+    FChild.Parameters.Add('return-0');
+    FTree := TLWPTProcessTree.Create(FChild);
+    FPreviousFork := FChild.OnForkEvent;
+    FChild.OnForkEvent := StopChildInFork;
+    FTree.Execute;
+    FChildPID := FChild.ProcessID;
+  except
+    on E: Exception do FErrorMessage := E.Message;
+  end;
+end;
+
+procedure TStoppedProgramSpawnThread.CleanupChild;
+begin
+  if Assigned(FChild) then
+  begin
+    if FChild.ProcessID > 0 then
+    begin
+      FpKill(FChild.ProcessID, SIGCONT);
+      if ManagedProcessRunning(FChild) then
+        TerminateChildProcess(FChild);
+    end;
+    FreeAndNil(FTree);
+    FreeAndNil(FChild);
+  end
+  else
+    FreeAndNil(FTree);
+end;
+
 procedure TLWPTProgramOwner.AbortSetup(ASender: TObject);
 begin
   FpExit(127);
@@ -167,7 +241,8 @@ begin
     try
       ExecuteUnmanagedProcess(Child);
     except
-      on E: EOSError do Failed := Pos('could not execute', E.Message) > 0;
+      on E: ELWPTProcessStartError do
+        Failed := Pos('could not execute', E.Message) > 0;
     end;
     Expect<Boolean>(Failed).ToBe(True);
   finally
@@ -186,10 +261,54 @@ begin
   end;
 end;
 
+{$IFDEF UNIX}
+procedure TLWPTProgramOwner.TestStoppedBeforeExecResumesCleanly;
+var
+  Worker: TStoppedProgramSpawnThread;
+  Deadline: QWord;
+  FinishedInTime: Boolean;
+begin
+  Worker := TStoppedProgramSpawnThread.Create;
+  try
+    Worker.Start;
+    Deadline := GetTickCount64 + 5000;
+    while (not Worker.Finished) and (GetTickCount64 < Deadline) do
+      Sleep(5);
+    FinishedInTime := Worker.Finished;
+    if FinishedInTime then Worker.WaitFor;
+    Expect<Boolean>(FinishedInTime).ToBe(True);
+    Expect<string>(Worker.ErrorMessage).ToBe('');
+    Expect<Boolean>(Worker.ChildPID > 0).ToBe(True);
+    if Worker.ChildPID > 0 then
+    begin
+      Expect<LongInt>(FpKill(Worker.ChildPID, SIGCONT)).ToBe(0);
+      FinishChild(Worker.Child, 5000, 'resumed program process');
+      Expect<Integer>(NormalisedExitCode(Worker.Child)).ToBe(0);
+    end;
+  finally
+    Deadline := GetTickCount64 + 5000;
+    while (not Worker.Finished) and (GetTickCount64 < Deadline) do
+      Sleep(5);
+    if Worker.Finished then
+    begin
+      Worker.WaitFor;
+      Worker.CleanupChild;
+      Worker.Free;
+    end
+    else if Worker.ChildPID > 0 then
+      FpKill(Worker.ChildPID, SIGCONT);
+  end;
+end;
+{$ENDIF}
+
 procedure TLWPTProgramOwner.SetupTests;
 begin
   Test('cancel and destroy join the direct child with or without pipes', TestCancellation);
   Test('distinguish startup failure from a child exit of 127', TestStartup);
+  {$IFDEF UNIX}
+  Test('stopped child before exec resumes cleanly without SIGPIPE',
+    TestStoppedBeforeExecResumesCleanly);
+  {$ENDIF}
 end;
 
 var
@@ -200,6 +319,7 @@ begin
     ExerciseCancellation(StrToBool(ParamStr(2)), StrToBool(ParamStr(3)));
     Halt(0);
   end;
+  if ParamStr(1) = 'return-0' then Halt(0);
   if ParamStr(1) = 'return-127' then Halt(127);
   if ParamStr(1) = 'stay' then
   begin
