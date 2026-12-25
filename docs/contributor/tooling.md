@@ -541,8 +541,10 @@ Candidates are selected by descending normalized length and stable source
 coordinates of the first two eligible occurrences. When a longer group
 occupies part of a match, any remaining qualifying prefix competes at its
 new length and coordinates. The report retains maximal non-overlapping occurrences, including
-same-file and cross-file groups, and verifies each new occurrence against every
-member already accepted into its clone group. Aggregate duplication is duplicate
+same-file and cross-file groups, and every reported occurrence is compared with
+its group token by token. Large generated data tables need no exclusion for
+speed ([why](architecture.md#shared-analysis-foundation)).
+Aggregate duplication is duplicate
 tokens beyond each group's first occurrence divided by all analyzed region tokens.
 The default minimum is 100 normalized tokens:
 
