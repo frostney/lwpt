@@ -2869,7 +2869,9 @@ begin
         AReport.Session := Session.SessionID;
         if not AInventory then
           CompilerDriver.ProbeLogger := Session.WriteCompilerProbeLog;
-        TestTarget := CompilerDriver.DefaultTarget;
+        { The compile completes the configured target the same way, so an
+          environment that selects a foreign one stops here. }
+        TestTarget := CompilerDriver.CreateBuildRequest('', '').Target;
         if not TestTargetIsHost(TestTarget) then
           raise ELWPTError.CreateFmt(
             'generic test runner requires a host artifact; selected compiler '

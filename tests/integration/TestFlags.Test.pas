@@ -1,4 +1,4 @@
-{ TestFlags.Test — pins root [test].flags compiler-request wiring.
+{ TestFlags.Test — pins root [test].flags and target compiler-request wiring.
 
   The tests cross the real CLI boundary against scratch projects. They prove
   flags reach every selected test program, remain subject to compiler-driver
@@ -12,6 +12,7 @@ uses
   Classes,
   SysUtils,
 
+  Platform,
   TestingPascalLibrary,
   Tests.LwptSubprocess,
   Tests.Scratch;
@@ -29,6 +30,8 @@ type
     procedure TestFlagsReachAllSelectedCompiles;
     procedure TestManagedOutputArgumentIsRejected;
     procedure TestDirectPretestCommandDoesNotInheritFlags;
+    procedure TestForeignTargetEnvironmentStopsBeforeCompiling;
+    procedure TestHostTargetEnvironmentRunsTests;
   end;
 
 procedure TTestFlagsIntegration.SetupScratchProject(const AFlags,
@@ -129,6 +132,38 @@ begin
   Expect<Boolean>(FileExists(FScratch + '/hook-arguments-ok.txt')).ToBe(True);
 end;
 
+{ Only the target variables select the foreign target: the compiler still
+  reports the host as its own default. }
+procedure TTestFlagsIntegration.TestForeignTargetEnvironmentStopsBeforeCompiling;
+var
+  Run: TLwptResult;
+  Text: string;
+begin
+  SetupScratchProject('"-dISSUE172_FLAG"', '', False);
+
+  Run := RunLwpt(['test', '--jobs=1'], FScratch,
+    ['FPC_TARGET_OS=msdos', 'FPC_TARGET_CPU=i8086']);
+  Text := Run.Stdout + Run.Stderr;
+  Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
+  Expect<Boolean>(Pos('generic test runner requires a host artifact; '
+    + 'selected compiler target is "msdos/i8086" but host is "'
+    + GetBuildOS + '/' + GetBuildArch + '"', Text) > 0).ToBe(True);
+  Expect<Boolean>(Pos('DefaultFlag', Text) = 0).ToBe(True);
+end;
+
+procedure TTestFlagsIntegration.TestHostTargetEnvironmentRunsTests;
+var
+  Run: TLwptResult;
+begin
+  SetupScratchProject('"-dISSUE172_FLAG"', '', False);
+
+  Run := RunLwpt(['test', '--jobs=1'], FScratch,
+    ['FPC_TARGET_OS=' + LowerCase({$I %FPCTARGETOS%}),
+     'FPC_TARGET_CPU=' + LowerCase({$I %FPCTARGETCPU%})]);
+  DumpRunFailure('host target from the environment', Run, 0);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+end;
+
 procedure TTestFlagsIntegration.SetupTests;
 begin
   Test('[test] flags reach every selected test compile',
@@ -137,6 +172,10 @@ begin
     TestManagedOutputArgumentIsRejected);
   Test('[test] flags do not alter direct pretest command arguments',
     TestDirectPretestCommandDoesNotInheritFlags);
+  Test('a foreign FPC_TARGET_* selection stops before compiling',
+    TestForeignTargetEnvironmentStopsBeforeCompiling);
+  Test('a host FPC_TARGET_* selection runs the tests',
+    TestHostTargetEnvironmentRunsTests);
 end;
 
 begin
