@@ -1584,7 +1584,6 @@ end;
 function TTOMLParser.TryParseOctalInteger(const AToken: string;
   out AValue: Double): Boolean;
 var
-  C: Char;
   Digits: string;
   Value64: QWord;
 begin
@@ -1594,9 +1593,8 @@ begin
   Digits := StripUnderscores(Copy(AToken, 3, MaxInt));
   if not ValidateDigitsWithSeparators(Copy(AToken, 3, MaxInt), '01234567', False) then
     Exit(False);
-  Value64 := 0;
-  for C in Digits do
-    Value64 := (Value64 * 8) + Ord(C) - Ord('0');
+  if not TryStrToQWord('&' + Digits, Value64) then
+    Exit(False);
   if Value64 > QWord(High(Int64)) then
     Exit(False);
   AValue := Value64;
@@ -1606,7 +1604,6 @@ end;
 function TTOMLParser.TryParseBinaryInteger(const AToken: string;
   out AValue: Double): Boolean;
 var
-  C: Char;
   Digits: string;
   Value64: QWord;
 begin
@@ -1616,9 +1613,8 @@ begin
   if not ValidateDigitsWithSeparators(Copy(AToken, 3, MaxInt), '01', False) then
     Exit(False);
   Digits := StripUnderscores(Copy(AToken, 3, MaxInt));
-  Value64 := 0;
-  for C in Digits do
-    Value64 := (Value64 * 2) + Ord(C) - Ord('0');
+  if not TryStrToQWord('%' + Digits, Value64) then
+    Exit(False);
   if Value64 > QWord(High(Int64)) then
     Exit(False);
   AValue := Value64;
