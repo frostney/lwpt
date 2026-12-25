@@ -74,6 +74,7 @@ options and frees. Without one, each hop opens a connection and closes it, as
 LWPT's requests did. LWPT keeps that: its downloads go to a few hosts, one
 request each, and a pool for the whole process would need an owner that ends
 it. Naming the pool adds about 60 KB to a stripped x86_64 Linux program.
+The TLS part of it, about 5 KB, is in every program.
 
 HTTP/2 comes with the pool only. Its gain is that requests share a connection,
 which takes one that outlives a request. It is offered where OpenSSL makes the
@@ -82,7 +83,8 @@ it, and the same requests work over HTTP/1.1 there.
 
 No thread belongs to a connection. Of the requests that wait on an HTTP/2
 connection, one reads for all of them, so a program with one thread needs no
-thread manager.
+thread manager. A connection that was idle for 60 seconds therefore closes with
+the pool's next use, not at that moment.
 
 A request whose method can change something never takes an idle HTTP/1.1
 connection, because the client cannot tell whether a server that closed it had

@@ -112,7 +112,8 @@ type
     {$IFDEF UNIX}ltResetAfterRequest,{$ENDIF}
     ltBufferedRecords, ltHeldSplit, ltCorruptRecord,
     ltCleanCloseOnly, ltEofWithoutCloseNotify, ltTruncatedHeaderEof,
-    ltTruncatedBodyEof, ltTrickleProgress, ltPollBudgetBurst);
+    ltTruncatedBodyEof, ltTrickleProgress, ltPollBudgetBurst,
+    ltTwoAnswers);
   TClientTiming = (ctRequest, ctBounded, ctHandshakeOnly, ctBlocking);
 
   TServedConnection = record
@@ -198,6 +199,7 @@ type
     procedure TestHostMismatchFailsVerification;
     procedure TestServerNameAndIPIdentity;
     procedure TestHTTPClientTrustsPrivateCA;
+    procedure TestConnectionServesTwoRequests;
     procedure TestHTTPClientClassifiesVerificationFailures;
     procedure TestHTTPClientSameOriginRedirectKeepsOptions;
     procedure TestHTTPClientCrossOriginRedirectDropsOptions;
@@ -685,6 +687,7 @@ var
   Connection: TTransportSecurityConnection;
   Deadline: QWord;
   Pending, SentCount, SentOffset: Integer;
+  AnswersLeft: Integer;
   {$IFDEF UNIX}
   Linger: record
     Enabled, Seconds: cint;
@@ -1100,72 +1103,78 @@ begin
 
     if FTiming = ltInterruptedWrite then
       Sleep(150);
-    Request := '';
+    AnswersLeft := 1;
+    if FTiming = ltTwoAnswers then
+      AnswersLeft := 2;
     repeat
-      if Terminated or (GetTickCount64 > Deadline) then
-        raise Exception.Create('server read timed out');
-      if TransportSecurityPendingCiphertext(Connection) > 0 then
-        Flush(ASocket, Connection)
-      else
-      begin
-        ReadResult := TransportSecurityServerRead(Connection, Buffer,
-          Length(Buffer));
-        if ReadResult.BytesProcessed > 0 then
-        begin
-          SetString(Chunk, PAnsiChar(@Buffer[0]), ReadResult.BytesProcessed);
-          Request := Request + Chunk;
-          if Pos(#13#10#13#10, Request) > 0 then
-            Break;
-        end;
-        case ReadResult.State of
-          tssDone:
-            ;
-          tssWantRead:
-            if not Receive(ASocket, Connection) then
-              raise Exception.Create('client closed before its request');
-          tssWantWrite:
-            Flush(ASocket, Connection);
+      Request := '';
+      repeat
+        if Terminated or (GetTickCount64 > Deadline) then
+          raise Exception.Create('server read timed out');
+        if TransportSecurityPendingCiphertext(Connection) > 0 then
+          Flush(ASocket, Connection)
         else
-          raise Exception.Create('server read failed');
+        begin
+          ReadResult := TransportSecurityServerRead(Connection, Buffer,
+            Length(Buffer));
+          if ReadResult.BytesProcessed > 0 then
+          begin
+            SetString(Chunk, PAnsiChar(@Buffer[0]), ReadResult.BytesProcessed);
+            Request := Request + Chunk;
+            if Pos(#13#10#13#10, Request) > 0 then
+              Break;
+          end;
+          case ReadResult.State of
+            tssDone:
+              ;
+            tssWantRead:
+              if not Receive(ASocket, Connection) then
+                raise Exception.Create('client closed before its request');
+            tssWantWrite:
+              Flush(ASocket, Connection);
+          else
+            raise Exception.Create('server read failed');
+          end;
         end;
-      end;
-      Sleep(1);
-    until False;
+        Sleep(1);
+      until False;
 
-    {$IFDEF UNIX}
-    if FTiming = ltResetAfterRequest then
-    begin
-      Linger.Enabled := 1;
-      Linger.Seconds := 0;
-      if fpSetSockOpt(ASocket, SOL_SOCKET, SO_LINGER, @Linger, SizeOf(Linger)) <> 0 then
-        raise Exception.Create('could not configure the loopback reset');
-      Exit;
-    end;
-    {$ENDIF}
-    if (FTiming = ltInterruptedWrite) and
-       (Request <> StringOfChar('x', DELAYED_BYTES) + CLIENT_REQUEST) then
-      raise Exception.Create('request changed during interrupted writes');
-    WriteResult := TransportSecurityServerWrite(Connection,
-      @FResponses[AIndex][1], Length(FResponses[AIndex]));
-    if WriteResult.BytesProcessed <> Length(FResponses[AIndex]) then
-      raise Exception.Create('server write did not take the response');
-    if FTiming in [ltSplitReply, ltInterruptedWrite] then
-    begin
-      { A readable socket does not guarantee a complete TLS record. }
-      if (TransportSecurityGetCiphertext(Connection, Ciphertext) < 3) or
-         (TestSend(ASocket, Ciphertext, 2) <> 2) then
-        raise Exception.Create('could not split the response record');
-      TransportSecurityConsumeCiphertext(Connection, 2);
-      FResults[AIndex].ReplySplitAt := GetTickCount64;
-      Sleep(OPENING_BUDGET_MS + 100);
-    end;
-    while TransportSecurityPendingCiphertext(Connection) > 0 do
-    begin
-      if Terminated or (GetTickCount64 > Deadline) then
-        raise Exception.Create('server write timed out');
-      Flush(ASocket, Connection);
-      Sleep(1);
-    end;
+      {$IFDEF UNIX}
+      if FTiming = ltResetAfterRequest then
+      begin
+        Linger.Enabled := 1;
+        Linger.Seconds := 0;
+        if fpSetSockOpt(ASocket, SOL_SOCKET, SO_LINGER, @Linger, SizeOf(Linger)) <> 0 then
+          raise Exception.Create('could not configure the loopback reset');
+        Exit;
+      end;
+      {$ENDIF}
+      if (FTiming = ltInterruptedWrite) and
+         (Request <> StringOfChar('x', DELAYED_BYTES) + CLIENT_REQUEST) then
+        raise Exception.Create('request changed during interrupted writes');
+      WriteResult := TransportSecurityServerWrite(Connection,
+        @FResponses[AIndex][1], Length(FResponses[AIndex]));
+      if WriteResult.BytesProcessed <> Length(FResponses[AIndex]) then
+        raise Exception.Create('server write did not take the response');
+      if FTiming in [ltSplitReply, ltInterruptedWrite] then
+      begin
+        { A readable socket does not guarantee a complete TLS record. }
+        if (TransportSecurityGetCiphertext(Connection, Ciphertext) < 3) or
+           (TestSend(ASocket, Ciphertext, 2) <> 2) then
+          raise Exception.Create('could not split the response record');
+        TransportSecurityConsumeCiphertext(Connection, 2);
+        FResults[AIndex].ReplySplitAt := GetTickCount64;
+        Sleep(OPENING_BUDGET_MS + 100);
+      end;
+      while TransportSecurityPendingCiphertext(Connection) > 0 do
+      begin
+        if Terminated or (GetTickCount64 > Deadline) then
+          raise Exception.Create('server write timed out');
+        Flush(ASocket, Connection);
+        Sleep(1);
+      end;
+      Dec(AnswersLeft);
+    until AnswersLeft = 0;
     { Best-effort close_notify: the client may already have closed. }
     try
       if CloseTransportSecurityServerGracefully(Connection) <> tssError then
@@ -2842,6 +2851,61 @@ begin
   end;
 end;
 
+{ What a connection pool relies on: whether an idle TLS connection can take the
+  next request. A pool itself keeps no connection with options of its own, which
+  the test's private CA needs. }
+procedure TTransportSecurityClientOptionsE2ETests.TestConnectionServesTwoRequests;
+const
+  REQUEST = 'GET / HTTP/1.1'#13#10'Host: localhost'#13#10#13#10;
+  RESPONSE = 'HTTP/1.1 200 OK'#13#10'Content-Length: 2'#13#10#13#10 +
+    RESPONSE_BODY;
+  REQUEST_COUNT = 2;
+var
+  Buffer: array[0..Length(RESPONSE) - 1] of Byte;
+  Chunk, Received: AnsiString;
+  Connection: THTTPConnection;
+  Count, I: Integer;
+  Limits: THTTPRequestLimits;
+  Server: TLoopbackTLSServer;
+begin
+  Connection := nil;
+  Limits := nil;
+  Server := TLoopbackTLSServer.Create(SERVER_PKCS12_PATH, tsivStrict,
+    [RESPONSE], False, ltTwoAnswers);
+  try
+    Limits := THTTPRequestLimits.Create(STEP_TIMEOUT_MILLISECONDS, nil);
+    Connection := OpenHTTPConnection(ResolveHTTPHost('127.0.0.1'),
+      'localhost', Server.Port, Limits);
+    Connection.Secure('localhost', AnchorsOnly(TEST_ROOT_PATH), nil, Limits);
+    for I := 1 to REQUEST_COUNT do
+    begin
+      Connection.Send(BytesOf(REQUEST), Limits);
+      { The rest of the record stays in the TLS layer, where the socket does
+        not show it. }
+      Expect<Integer>(Connection.Receive(Buffer[0..0], Limits)).ToBe(1);
+      Expect<Boolean>(Connection.IsQuiet).ToBe(False);
+      SetString(Received, PAnsiChar(@Buffer[0]), 1);
+      while Length(Received) < Length(RESPONSE) do
+      begin
+        Count := Connection.Receive(Buffer, Limits);
+        if Count = 0 then
+          Break;
+        SetString(Chunk, PAnsiChar(@Buffer[0]), Count);
+        Received := Received + Chunk;
+      end;
+      Expect<string>(string(Received)).ToBe(RESPONSE);
+      if I < REQUEST_COUNT then
+        Expect<Boolean>(Connection.IsQuiet).ToBe(True);
+    end;
+    Server.Join;
+    Expect<Boolean>(Connection.IsQuiet).ToBe(False);
+  finally
+    Connection.Free;
+    Limits.Free;
+    Server.Free;
+  end;
+end;
+
 { The class HTTPGet raises for AURL against one loopback TLS server, or ''
   on success. }
 function HTTPClientFailureClass(const AURL: string;
@@ -3457,6 +3521,8 @@ begin
     TestServerNameAndIPIdentity);
   Test('HTTPClient trusts a private CA through request TLS options',
     TestHTTPClientTrustsPrivateCA);
+  Test('a TLS connection serves a second request and shows when it ended',
+    TestConnectionServesTwoRequests);
   Test('HTTPClient raises EHTTPTLSVerificationError only for a refused peer',
     TestHTTPClientClassifiesVerificationFailures);
   Test('HTTPClient keeps TLS options across a same-origin redirect',
