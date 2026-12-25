@@ -68,6 +68,7 @@ type
     procedure TestExternalInclude;
     procedure TestNamespace;
     procedure TestSourceSearch;
+    procedure TestMultilineStrings;
     procedure TestRunConfiguration;
     procedure TestConditionalOptions;
     procedure TestOperandWrapper;
@@ -1675,6 +1676,38 @@ begin
 end;
 
 { FPC 3.3.1 reads scopes from the source and can test for a file. }
+procedure TLWPTPrivateUnits.TestMultilineStrings;
+var
+  Log: string;
+begin
+  { Neither the quote nor the directives in the string are code. The
+    include after it is. FPC 3.2 compiles the other branch. }
+  WriteTextFile(FRoot + '/src/value.inc', '1');
+  WriteTextFile(FRoot + '/src/Bridge.pas', 'unit Bridge; {$mode delphi}'#10
+    + '{$if FPC_FULLVERSION >= 30301}{$modeswitch multilinestrings}{$endif}'#10
+    + 'interface function Mirror: Integer; implementation const Text ='#10
+    + '{$if FPC_FULLVERSION >= 30301}'#10
+    + '`// it''s {$I gone.inc}'#10
+    + '// {$L gone.o} (*`'#10
+    + '{$else}'#10
+    + '''none'''#10
+    + '{$endif};'#10
+    + 'function Mirror: Integer; begin Result := Ord(Text <> '''') * {$I value.inc} end; end.'#10);
+  WriteTextFile(FRoot + '/src/main.pas', 'program Demo; uses Bridge; begin WriteLn(''total='', Mirror) end.'#10);
+  Log := Invoke(['build', '--verbose', '--run']);
+  Expect<Boolean>(Pos('total=1', Log) > 0).ToBe(True);
+  Log := Invoke(['build', '--verbose', '--run']);
+  Expect<Boolean>(Pos('cache hit', Log) > 0).ToBe(True);
+  { An unread include would keep the old value or require a fresh set. }
+  WriteTextFile(FRoot + '/src/value.inc', '2');
+  Log := Invoke(['build', '--verbose', '--run']);
+  Expect<Boolean>(Pos('total=2', Log) > 0).ToBe(True);
+  WriteTextFile(FRoot + '/src/main.pas', 'program Demo; uses Bridge; begin WriteLn(''sum='', Mirror) end.'#10);
+  Log := Invoke(['build', '--verbose', '--run']);
+  Expect<Boolean>(Pos('sum=2', Log) > 0).ToBe(True);
+  Compilations(Log, 'Bridge.pas', 0);
+end;
+
 procedure TLWPTPrivateUnits.TestSourceSearch;
 var
   Log: string;
@@ -1976,6 +2009,7 @@ begin
   Test('explicit external includes cannot seed unit reuse', TestExternalInclude);
   Test('a namespace search extends the unit set once', TestNamespace);
   Test('a namespace or a file test in the source affects reuse', TestSourceSearch);
+  Test('a multi-line string hides its text from the caches', TestMultilineStrings);
   Test('a session configuration retains its logical identity', TestRunConfiguration);
   Test('the implicit search directory distinguishes adjacent units', TestAdjacentUnits);
   Test('a source unit path cannot import a sibling program''s units', TestSourceUnitPath);
