@@ -2229,6 +2229,15 @@ var
     ANames.Add(AName + CompiledUnitExtension);
   end;
 
+  procedure AddFiles(const APaths: TStringArray);
+  var
+    Path, Spelling: string;
+  begin
+    for Path in APaths do
+      for Spelling in IncludeSpellings(NativePath(StringReplace(Path, '\', '/', [rfReplaceAll]))) do
+        ANames.Add(ExtractFileName(Spelling));
+  end;
+
 begin
   for Name in CompilerUnits do AddUnit(Name);
   for Edge in AGraph.Edges do
@@ -2243,6 +2252,10 @@ begin
       if Edge.Reference.ExplicitPath <> '' then
         AddUnit(ChangeFileExt(ExtractFileName(NativePath(Edge.Reference.ExplicitPath)), ''));
     end;
+  { A linked file can have any ending. }
+  AddFiles(AGraph.LinkedObjects);
+  AddFiles(AGraph.LinkedResources);
+  AddFiles(AGraph.LinkedLibraries);
 end;
 
 { An explicit path can step outside every search directory, so its
@@ -2403,10 +2416,13 @@ var
   end;
 
   { A linker script or response file can name further inputs. FPC adds an
-    ending to the operand of -Fm, and both parts to that of -t. }
+    ending to the operand of -Fm, and both parts to that of -t. It runs
+    the tools that -FD, -e and a path in -XP lead to. }
   function OpensOtherFiles(const AOption: string): Boolean;
   begin
     Result := StartsStr('-Fm', AOption) or StartsStr('-t', AOption)
+      or StartsStr('-FD', AOption) or StartsStr('-e', AOption)
+      or (StartsStr('-XP', AOption) and ((Pos('/', AOption) > 0) or (Pos('\', AOption) > 0)))
       or (StartsStr('-k', AOption) and ((Pos('@', AOption) > 0) or (Pos('-T', AOption) > 0)
       or (Pos('--script', AOption) > 0)));
   end;

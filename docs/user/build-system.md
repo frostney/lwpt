@@ -526,8 +526,8 @@ with `--no-cache`. A root file counts only when the compile can read it:
 A readme, a changelog or a program that nothing imports therefore changes
 neither cache. Every root file counts when LWPT cannot tell what the compile
 reads: with a configured compiler command, a `-k` option that passes the linker
-a script or response file, `-Fm` or `-t`, or a source trace that is incomplete. In such a
-project, put logs and postbuild markers in a separate directory. See
+a script or response file, `-Fm`, `-t`, `-FD`, `-e` or a path in `-XP`, or a
+source trace that is incomplete. In such a project, put logs and postbuild markers in a separate directory. See
 [ADR-0078](../adr/0078-root-files-count-by-name.md).
 
 This implicit search excludes declared outputs whose

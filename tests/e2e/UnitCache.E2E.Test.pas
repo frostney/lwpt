@@ -1053,6 +1053,12 @@ begin
   WriteTextFile(FRoot + '/850.txt', '0x41'#9'0x0042'#10);
   Log := Invoke(['build', '--verbose']);
   Expect<Integer>(Pos('cache hit:', Log)).ToBe(0);
+  { It runs the tools in a directory that -FD names. }
+  SetArguments('"-Fiinc", "-FD."');
+  Log := Invoke(['build', '--verbose']);
+  WriteTextFile(FRoot + '/tool.txt', 'added');
+  Log := Invoke(['build', '--verbose']);
+  Expect<Integer>(Pos('cache hit:', Log)).ToBe(0);
 end;
 
 {$IFDEF UNIX}
