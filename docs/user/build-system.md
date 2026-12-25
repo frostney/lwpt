@@ -950,7 +950,9 @@ Leave out `constant-only` or set it to `false` to start a new `const`
 section that also declares `APP_BUILD_DATE` as the local date in
 `yyyy-mm-dd` format. The default prefix is `BAKED`.
 
-The generator runs before LWPT fingerprints the compiler inputs. It
+The generator runs before the first prebuild hook, so hooks can read the
+include, and before LWPT fingerprints the compiler inputs. It runs again after
+the `[prebuild]` hooks, in case one of them removed the include. It
 leaves matching content untouched and stages updates beside the include
 for atomic replacement, so concurrent builds see a complete file.
 
@@ -977,6 +979,9 @@ FPC and the requested tuple; LWPT never falls back to the host compiler. The
 publish step refreshes the probe and repeats the complete compatibility check;
 a changed compiler identity/version, compiler build (`-iW -iD`), target,
 output kind, or mode during compilation withholds the candidate.
+
+`lwpt test` compiles for the same target and runs the programs it builds. It
+stops before compiling when the host cannot run that target, and names both.
 
 ## Platform-specific units
 
@@ -1200,6 +1205,36 @@ build-foo = { command = "instantfpc",
               output = "source/Foo.inc" }
 ```
 
+### What a hook knows about the build
+
+Hooks of `lwpt build` and `lwpt test` receive these environment variables:
+
+| Variable | Value |
+| --- | --- |
+| `LWPT_BUILD_MODE` | `dev` or `release`; always `dev` for test hooks |
+| `LWPT_BUILD_TARGET_OS` | Target operating system |
+| `LWPT_BUILD_TARGET_ARCHITECTURE` | Target architecture |
+| `LWPT_BUILD_TARGET_ABI` | Target ABI, empty unless set |
+| `LWPT_BUILD_TARGET_ENVIRONMENT` | Target environment, empty unless set |
+
+Per-entry hooks get their entry's target, and `[pretest]` and `[posttest]` get
+the target of the test programs. A target that the manifest declares is passed
+as written. Otherwise the names are the compiler's: `win32` and `i386`, where
+`{platform.os}` and `{platform.arch}` say `windows` and `x86` for the host.
+The target variables are empty in `[prebuild]` and `[postbuild]`, which
+cover every entry. A per-entry prebuild hook can run before its compiler
+exists. Each target variable that only that compiler could name is then empty.
+Per-entry postbuild hooks receive the entry's
+[name and output paths](#session-staging-and-public-outputs) as well.
+
+A hook with `inputs` and `output` runs again when its mode or target differs
+from its last run. LWPT remembers one run for each output. A generator that
+`[prebuild]` and `[pretest]` both declare for the same output therefore runs
+again on each change between `lwpt build` and `lwpt test`. See
+[ADR-0076](../adr/0076-hook-build-context.md).
+
+### Hook commands and freshness
+
 InstantFPC normally shares a cache by script filename. LWPT gives each
 InstantFPC hook, run task and FPC profile invocation its own temporary
 `INSTANTFPCCACHE`, then removes it when the process finishes. Two projects
@@ -1227,6 +1262,8 @@ Times alone cannot tell whether an output was generated from the inputs that are
 A missing record runs the command; a successful run then records it, so the next invocation can skip. That happens after a fresh clone or the upgrade to this behavior. Some runs leave no record and therefore run every time: the run of a postbuild output that is retargeted to the session's private candidate (per-entry postbuild, and whole-build postbuild in builds without dependency edges), whose path changes with every build; a run during which an input changed; and a run whose output or inputs could not be read, such as a matched FIFO, which is never opened in a way that blocks. "An input changed" means its digest after the command differs from the one taken before it, so a change reverted while the command ran is not seen. Two invocations in one checkout can run the same gated output at the same time. Neither waits for the other, but a run that overlapped another run of the same output keeps no record: the output it found after its command may be the other run's, generated from other inputs. The output then stays stale, and the next invocation runs the command again. Each gated run registers a marker in `.lwpt/sessions/hook-runs/` while it runs, held under an operating-system lock so that a crashed run's marker counts as gone; registering and finishing take a short per-output lock that is never held while a command runs, and LWPT removes a crashed run's marker the next time that output runs. A command that runs a nested LWPT command for the same output, such as a hook that calls `lwpt run`, does not overlap it: LWPT passes the IDs of the enclosing runs to the command in `LWPT_HOOK_RUN_ANCESTORS`. The nested run keeps no record of its own while the enclosing run is still going, because the enclosing command may write the output after it; the enclosing run's record covers both. Each run registers under the output's normalised path, the file's identity and the path with every link resolved, and runs that share any of them see each other: hooks that spell one output differently (`out.inc`, `./out.inc`) meet even while a command deletes and recreates the output's directory, a path through a linked directory meets the real path even after a command replaces the directory it reaches, and on Unix an output that is a symbolic link shares runs with the file it names. A gated output that is a link is refused on Windows. An output file with more than one name (a hard link) keeps no record, both when it has one at the end of the run and when it had one as the run started. A gated hook or run task fails when LWPT cannot register its run.
 
 With `--silent`, LWPT runs a hook or run-task command as its own process tree (its own process group on Unix, a Job Object on Windows). When LWPT receives SIGINT or SIGTERM, or Ctrl-C or Ctrl-Break on Windows, it ends that tree before it exits, whichever command started it ([#478](https://github.com/frostney/lwpt/issues/478), [ADR-0025](../adr/0025-cascading-process-tree-cancellation.md)). [Watch mode](#watch-a-project) also manages the command tree in normal output mode so it can retire a cycle before starting its replacement. In a one-shot invocation without `--silent`, the command runs in LWPT's own process group and console: a terminal Ctrl-C reaches it directly, and it ends unless it handles the interrupt, but a signal sent to LWPT's process alone does not reach it. LWPT forwards nothing else. When it ends any other way, for example by SIGKILL, by SIGHUP when its terminal closes, by SIGQUIT, by `TerminateProcess`, or by a console close, logoff or shutdown on Windows, a `--silent` command can keep running.
+
+### When test discovery runs
 
 Test discovery is the exception to the general `pre*` naming intuition:
 `lwpt test` freezes its discovered inventory and positional file, directory,
