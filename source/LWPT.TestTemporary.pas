@@ -19,7 +19,8 @@ const
   them. Call before starting workers, as for TrustedTemporaryParent. }
 function TestTemporaryParent(const AFallback: string;
   out AWarning: string): string;
-{ A new, empty directory only this user can enter. }
+{ A new, empty directory. On Unix only this user can enter it; on Windows it
+  has the access of its parent, which is private in a user profile. }
 function CreateTestTemporaryDirectory(const AParent: string): string;
 { What lies directly in ADirectory, sorted, on one terminal-safe line and a
   directory with a trailing slash; '' when it is empty. }
@@ -76,8 +77,9 @@ end;
 
 function CreateTestTemporaryDirectory(const AParent: string): string;
 var
-  Attempt: Integer;
+  Attempt, ErrorCode: Integer;
 begin
+  ErrorCode := 0;
   for Attempt := 1 to CREATE_ATTEMPTS do
   begin
     Result := IncludeTrailingPathDelimiter(AParent) + RandomName;
@@ -86,10 +88,12 @@ begin
     {$ELSE}
     if CreateDir(Result) then Exit;
     {$ENDIF}
+    ErrorCode := GetLastOSError;
+    if not DirectoryExists(Result) and not FileExists(Result) then Break;
   end;
   raise ELWPTError.CreateFmt(
-    'cannot create a temporary directory for a test program in "%s"',
-    [AParent]);
+    'cannot create a temporary directory for a test program in "%s": %s',
+    [AParent, SysErrorMessage(ErrorCode)]);
 end;
 
 function IsOwnEntry(const ASearch: TSearchRec): Boolean;
@@ -139,6 +143,8 @@ var
   Path: string;
   Search: TSearchRec;
 begin
+  { What still runs can put a link in the place of a directory. }
+  if IsDirSymlinkOrJunction(ADirectory) then Exit;
   {$IFDEF UNIX}
   FpChmod(ADirectory, &700);
   {$ENDIF}
@@ -150,11 +156,12 @@ begin
          or ((Search.Attr and faSymLink) <> 0) then Continue;
       Path := ADirectory + '/' + Search.Name;
       {$IFDEF MSWINDOWS}
-      if (Search.Attr and faReadOnly) <> 0 then
+      { The attribute belongs to every name of a hard-linked file. }
+      if ((Search.Attr and faReadOnly) <> 0)
+         and not HasMultipleFileLinks(Path) then
         FileSetAttr(Path, Search.Attr and not faReadOnly);
       {$ENDIF}
-      if ((Search.Attr and faDirectory) <> 0)
-         and not IsDirSymlinkOrJunction(Path) then MakeRemovable(Path);
+      if (Search.Attr and faDirectory) <> 0 then MakeRemovable(Path);
     until FindNext(Search) <> 0;
   finally
     FindClose(Search);

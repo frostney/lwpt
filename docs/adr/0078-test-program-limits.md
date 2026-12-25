@@ -26,9 +26,11 @@ files, and a program that never cleaned up went unnoticed.
 Set the limit in the manifest, in seconds, with none by default. A project
 knows how long its programs may take, and LWPT cannot choose a value that is
 right for all of them. The limit covers the program's run, not its compile,
-which has [a limit of its own](../contributor/tooling.md). The runner ends the
-whole process tree, as it does for a cancelled run. A tree that it could not
-end is an internal error, not a time-out, because something is still running.
+which has [a limit of its own](../contributor/tooling.md#environment-variables). The runner ends the
+process group on Unix and the job on Windows, as it does for a cancelled run. A
+Unix process that starts a group of its own is outside that. A group or job that
+it could not end is an internal error, not a time-out, because something is
+still running.
 
 Report a time-out as a state of its own, `timed-out`, in version 1 of the test
 report. The state only appears in projects that set a limit. A reader treats a
