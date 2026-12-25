@@ -1179,7 +1179,13 @@ begin
     if (InterfaceIndex < 0) and TokenIs(TokenIndex, 'interface') then
       InterfaceIndex := TokenIndex
     else if TokenIs(TokenIndex, 'implementation') then
-      ImplementationIndex := TokenIndex
+    begin
+      { Every token below belongs to the last implementation section, or
+        regions would overlap when conditional arms repeat the sections. }
+      ImplementationIndex := TokenIndex;
+      InitializationIndex := -1;
+      FinalizationIndex := -1;
+    end
     else if TokenIs(TokenIndex, 'initialization') then
       InitializationIndex := TokenIndex
     else if TokenIs(TokenIndex, 'finalization') then
@@ -1201,9 +1207,16 @@ begin
   if (FinalizationIndex >= 0) and (FinalizationIndex < TokenIndex) then
     TokenIndex := FinalizationIndex;
   ParseTopDeclarations(ImplementationIndex + 1, TokenIndex, False);
+  { Conditional arms can put finalization first. Each section ends where the
+    other starts, and the regions stay in source order. }
+  if (FinalizationIndex >= 0) and (FinalizationIndex < InitializationIndex) then
+  begin
+    AddRegion(pgFinalization, -1, FinalizationIndex + 1, InitializationIndex);
+    FinalizationIndex := -1;
+  end;
   if InitializationIndex >= 0 then
   begin
-    if FinalizationIndex > InitializationIndex then
+    if FinalizationIndex >= 0 then
       AddRegion(pgInitialization, -1, InitializationIndex + 1,
         FinalizationIndex)
     else

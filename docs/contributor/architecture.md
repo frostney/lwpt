@@ -183,10 +183,13 @@ contract, 100-commit rename-aware Git window, hotspot formula, and JSON payload
 are documented once in [`health.md`](../user/health.md).
 
 `LWPT.Duplication` consumes those neutral modules without feeding clone policy
-back into them. It generates parameterized minimum-token fingerprints inside
-each typed region, verifies candidates with a bidirectional identifier/literal
-mapping, extends them to their maximal forward length, then selects
-non-overlapping groups by descending length and stable coordinates. The command
+back into them. It lays all documents out as one token stream and hands that
+stream and its typed regions to `LWPT.Duplication.Matches`, which knows nothing
+about Pascal or files. That unit puts every token window into a tree by window
+hash, selects non-overlapping groups by descending length and stable
+coordinates, and then compares the selected windows token by token. No step
+compares two windows while searching, so a generated data table that is one
+long repetition costs little more than other source of its size. The command
 owns its `[duplication]` inheritance, thresholds, human report, and versioned
 JSON payload. All included files share one corpus even when their
 [minimum token counts](tooling.md#duplication-analysis) differ.
