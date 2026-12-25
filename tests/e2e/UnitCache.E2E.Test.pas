@@ -769,10 +769,24 @@ const
 var
   Log: string;
 
+  { WriteTextFile changes line ends on Windows. }
+  procedure WriteBytes(const APath, AContent: string);
+  var
+    Stream: TFileStream;
+  begin
+    ForceDirectories(ExtractFileDir(APath));
+    Stream := TFileStream.Create(APath, fmCreate);
+    try
+      Stream.WriteBuffer(AContent[1], Length(AContent));
+    finally
+      Stream.Free;
+    end;
+  end;
+
   { A binary resource file with one RCDATA entry. }
   procedure StoreResource(const APath: string; const AValue: Byte; const AId: Byte = 1);
   begin
-    WriteTextFile(APath, #0#0#0#0#$20#0#0#0#$FF#$FF#0#0#$FF#$FF#0#0 + StringOfChar(#0, 16)
+    WriteBytes(APath, #0#0#0#0#$20#0#0#0#$FF#$FF#0#0#$FF#$FF#0#0 + StringOfChar(#0, 16)
       + #1#0#0#0#$20#0#0#0#$FF#$FF#10#0#$FF#$FF + Chr(AId) + #0 + StringOfChar(#0, 16) + Chr(AValue) + #0#0#0);
   end;
 
@@ -784,8 +798,8 @@ var
     WriteTextFile(Work + '/stored.pas', 'unit stored; interface function Stored: LongInt;'
       + ' public name ''fixture_stored''; implementation function Stored: LongInt;'
       + ' begin Stored := ' + IntToStr(AValue) + ' end; end.'#10);
-    if RunChildCommand(Work, 'fpc', ['stored.pas'], Output) <> 0 then Fail(Output);
-    WriteTextFile(FRoot + '/src/stored.o', ReadBinaryFile(Work + '/stored.o'));
+    if RunChildCommand(Work, TestCompilerExecutable, ['stored.pas'], Output) <> 0 then Fail(Output);
+    WriteBytes(FRoot + '/src/stored.o', ReadBinaryFile(Work + '/stored.o'));
   end;
 
   procedure Side(const ABody: string);

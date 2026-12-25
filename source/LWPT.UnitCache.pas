@@ -1000,7 +1000,7 @@ var
   { FPC writes these again for the program each time it links. }
   function BelongsToProgram(const AName: string): Boolean;
   begin
-    Result := SameText(AName, Stem(FProgram) + '.or') or SameText(AName, Stem(FProgram) + '.rsj');
+    Result := MatchText(AName, [Stem(FProgram) + '.or', Stem(FProgram) + '.obj', Stem(FProgram) + '.rsj']);
   end;
 
 begin
