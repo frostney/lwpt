@@ -761,6 +761,8 @@ procedure TLWPTPrivateUnits.TestLinkedLibrary;
 const
   { FPC removes the version for ELF targets only. }
   VersionedLibrary = {$IFDEF DARWIN}'{$LINKLIB stored}'{$ELSE}'{$LINKLIB stored.so.1}'{$ENDIF};
+  { On macOS the installed configuration can name an SDK as the sysroot. }
+  Sysroot = {$IFDEF DARWIN}''{$ELSE}'='{$ENDIF};
 var
   Flags, Log, Unreadable: string;
 
@@ -812,8 +814,8 @@ begin
   { So can a directory that only the default configuration names. The
     linker reads its leading "=" as the empty sysroot. }
   WriteTextFile(FRoot + '/' + FTool + '.toml', Manifest);
-  WriteTextFile(FRoot + '/fpc.cfg', InstalledCompilerConfig + #10'-Fl=' + ExtractFileDir(FRoot)
-    + '/configured'#10);
+  WriteTextFile(FRoot + '/fpc.cfg', InstalledCompilerConfig + #10'-Fl' + Sysroot
+    + ExtractFileDir(FRoot) + '/configured'#10);
   StoreLibrary(ExtractFileDir(FRoot) + '/configured', 35);
   Build(78, 1, 1);
   Log := Invoke(['build', '--verbose']);
@@ -827,7 +829,8 @@ begin
   try
     if FpAccess(Unreadable, R_OK) <> 0 then
     begin
-      Log := Invoke(['build', '--verbose']);
+      { Apple's linker takes this file and fails. }
+      Log := Invoke(['build', '--verbose'], '', {$IFDEF DARWIN}1{$ELSE}0{$ENDIF});
       Expect<Boolean>(Pos('unverified linker input', Log) > 0).ToBe(True);
     end;
   finally
