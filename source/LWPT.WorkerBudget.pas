@@ -355,6 +355,7 @@ begin
       'failed to clear consumed %s from the process environment',
       [WORKER_LEASE_TOKEN_ENV]);
   {$ENDIF}
+  ForgetProcessEnvironment(WORKER_LEASE_TOKEN_ENV);
 end;
 
 function NowMilliseconds: Int64;

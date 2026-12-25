@@ -1446,9 +1446,14 @@ begin
   if (ParamCount = 2) and (ParamStr(1) = NESTED_CHILD_SWITCH) then
   begin
     Lines := TStringList.Create;
+    { A probe or a hook can start a process before the session exists. }
+    FirstEnvironment := TStringList.Create;
+    AppendProcessEnvironment(FirstEnvironment);
     Session := TLWPTWorkerBudgetSession.Create('nested-child', 1);
     Lease := nil;
     try
+      FirstEnvironment.Clear;
+      AppendProcessEnvironment(FirstEnvironment);
       Lease := Session.Acquire(2000);
       Snapshot := GetWorkerBudgetSnapshot;
       Lines.Add('acquired=' + BoolToStr(Lease <> nil, True));
@@ -1456,7 +1461,8 @@ begin
       Lines.Add('entries=' + IntToStr(Length(Snapshot.Entries)));
       Lines.Add('root=' + WorkerStateRoot);
       Lines.Add('token-cleared=' + BoolToStr(
-        GetEnvironmentVariable(WORKER_LEASE_TOKEN_ENV) = '', True));
+        (GetEnvironmentVariable(WORKER_LEASE_TOKEN_ENV) = '')
+        and (EnvValue(FirstEnvironment, WORKER_LEASE_TOKEN_ENV) = ''), True));
       Lease.Release;
       FreeAndNil(Lease);
       Lease := Session.Acquire(2000);
@@ -1466,6 +1472,7 @@ begin
         + IntToStr(Snapshot.ActiveWorkers));
       Lines.SaveToFile(ParamStr(2));
     finally
+      FirstEnvironment.Free;
       Lease.Free;
       Session.Free;
       Lines.Free;

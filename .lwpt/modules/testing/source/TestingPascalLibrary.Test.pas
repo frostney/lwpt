@@ -41,6 +41,7 @@ const
   ACTIVE_CASE_CHILD_ARGUMENT = '--active-case-marker-canary-child';
   { The marker child runs one small suite and exits. }
   CHILD_TIMEOUT_MILLISECONDS = 60000;
+  CanaryTests = {$IFDEF UNIX}3{$ELSE}2{$ENDIF};
 
 type
   TCanarySuite = class(TTestSuite)
@@ -99,6 +100,10 @@ begin
   Test('canary always assigns FHasAssertions', TestAddsAFakeAssertion);
   Test('inventory authorization is consumed before test bodies',
     TestInventoryRequestIsConsumedBeforeBodies);
+  {$IFDEF UNIX}
+  Test('a consumed variable leaves the environment of children',
+    TestConsumedVariableLeavesRuntimeEnvironment);
+  {$ENDIF}
 end;
 
 {$IFDEF UNIX}
@@ -140,9 +145,6 @@ end;
 
 procedure TCanarySuite.TestInventoryRequestIsConsumedBeforeBodies;
 begin
-  {$IFDEF UNIX}
-  TestConsumedVariableLeavesRuntimeEnvironment;
-  {$ENDIF}
   Expect<string>(GetEnvironmentVariable(TEST_INVENTORY_ENVIRONMENT)).ToBe('');
   Expect<string>(GetEnvironmentVariable(
     TEST_INVENTORY_EXECUTABLE_ENVIRONMENT)).ToBe('');
@@ -289,7 +291,7 @@ begin
   Runner := TTestRunner.Create;
   try
     Runner.AddSuite(TCanarySuite.Create('inventory canary'));
-    if Runner.InventoryLine <> TEST_INVENTORY_PREFIX + '1'#9'2' then
+    if Runner.InventoryLine <> TEST_INVENTORY_PREFIX + '1'#9 + IntToStr(CanaryTests) then
     begin
       WriteLn(ErrOutput, 'FATAL: inventory protocol mismatch: ',
         Runner.InventoryLine);
@@ -479,11 +481,11 @@ begin
         tsFail: Inc(Failed);
       end;
 
-    if (Passed <> 2) or (Failed <> 0) then
+    if (Passed <> CanaryTests) or (Failed <> 0) then
     begin
       WriteLn(ErrOutput, Format(
-        'FATAL: expected 2 passes / 0 fail; got %d pass / %d fail',
-        [Passed, Failed]));
+        'FATAL: expected %d passes / 0 fail; got %d pass / %d fail',
+        [CanaryTests, Passed, Failed]));
       Halt(14);
     end;
 
