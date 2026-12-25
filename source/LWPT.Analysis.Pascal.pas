@@ -36,8 +36,9 @@ type
     { Flat: a second opening brace does not nest. MixedEnds: either kind of
       comment also ends at the other kind's delimiter, as in ISO mode. }
     Flat, MixedEnds, Uncertain, FPCUnknown: Boolean;
-    { FPC may read strings between backticks. Where it does not, a
-      backtick only occurs in code that it skips. }
+    { FPC may read strings that span lines, between backticks or between
+      three or more quotes. Where it does not, a backtick only occurs in
+      code that it skips. }
     Backticks: Boolean;
     Header: TLWPTPascalHeader;
   end;
@@ -125,6 +126,8 @@ function TokenizePascal(const ASource: string;
   const AReadInclude: TLWPTPascalIncludeReader = nil;
   const AIncludeHasCode: PBoolean = nil;
   const AInitialMode: PLWPTPascalCommentMode = nil): TLWPTPascalTokenArray;
+{ A string between backticks, or between equal runs of quotes. }
+function IsMultilineString(const AText: string): Boolean;
 function UnquotePascalPath(const AText: string): string;
 function PascalIncludeOperand(const AOperand: string): string;
 function PascalIncludeName(const AOperand: string): string;
@@ -418,6 +421,27 @@ begin
       'I', 'e', 'f': Break;
     end;
   if Result and Assigned(AWholeMode) then AWholeMode^ := True;
+end;
+
+{ An odd run of three or more quotes before a line end opens a string
+  that ends at a run of the same length (FPC's readstringconstant).
+  Returns that length, or zero. }
+function OpeningQuotes(const AText: string; const AStart: Integer): Integer;
+begin
+  Result := 0;
+  while (AStart + Result <= Length(AText)) and (AText[AStart + Result] = '''') do Inc(Result);
+  if (Result < 3) or not Odd(Result) or (AStart + Result > Length(AText))
+    or not (AText[AStart + Result] in [#10, #13]) then Result := 0;
+end;
+
+function IsMultilineString(const AText: string): Boolean;
+var
+  Quotes: Integer;
+begin
+  if Copy(AText, 1, 1) = '`' then Exit(True);
+  Quotes := OpeningQuotes(AText, 1);
+  Result := (Quotes > 0) and (Length(AText) > Quotes * 2)
+    and (Copy(AText, Length(AText) - Quotes + 1, Quotes) = StringOfChar('''', Quotes));
 end;
 
 function ScanPascal(const ASource, ASourceName: string;
@@ -796,14 +820,55 @@ var
     AddToken(ptDirective, False);
   end;
 
-  { FPC 3.3.1 has strings between backticks that span lines. Older versions
-    reject the character in code. In text that a condition skips they read
-    past it, so a directive in such a string can take effect there. }
+  { FPC 3.3.1 has two kinds of strings that span lines. Older versions
+    reject them in code. In text that a condition skips they read past a
+    backtick, and every version reads each line between quotes on its own
+    there. A directive in such a string can take effect then. }
+  procedure AddMultilineString;
+  var
+    Text: string;
+  begin
+    if AScan.RejectAmbiguous and (AConditional or (ConditionalDepth > 0)) then
+    begin
+      Text := Copy(ASource, StartIndex, Index - StartIndex);
+      if (Pos('{$', Text) > 0) or (Pos('(*$', Text) > 0) then
+        RaiseLexicalError(ASourceName, 'the directive in this string can take effect where FPC skips the text',
+          StartLine, StartColumn);
+    end;
+    AddToken(ptString, False);
+  end;
+
+  procedure ScanQuotedLines(const AQuotes: Integer);
+  var
+    Count: Integer;
+  begin
+    for Count := 1 to AQuotes do Advance;
+    Count := 0;
+    while Index <= Length(ASource) do
+    begin
+      if ASource[Index] = '''' then Inc(Count) else Count := 0;
+      Advance;
+      if Count < AQuotes then Continue;
+      AddMultilineString;
+      Exit;
+    end;
+    RaiseLexicalError(ASourceName, 'unterminated string literal', StartLine, StartColumn);
+  end;
+
   procedure ScanString;
   var
     Quote: AnsiChar;
-    Text: string;
+    Quotes: Integer;
   begin
+    if AScan.Mode.Backticks and (ASource[Index] = '''') then
+    begin
+      Quotes := OpeningQuotes(ASource, Index);
+      if Quotes > 0 then
+      begin
+        ScanQuotedLines(Quotes);
+        Exit;
+      end;
+    end;
     Quote := ASource[Index];
     Advance;
     while Index <= Length(ASource) do
@@ -824,14 +889,7 @@ var
         Advance;
         Continue;
       end;
-      if (Quote = '`') and AScan.RejectAmbiguous and (AConditional or (ConditionalDepth > 0)) then
-      begin
-        Text := Copy(ASource, StartIndex, Index - StartIndex);
-        if (Pos('{$', Text) > 0) or (Pos('(*$', Text) > 0) then
-          RaiseLexicalError(ASourceName, 'only FPC 3.3.1 and later skip the directive in this string',
-            StartLine, StartColumn);
-      end;
-      AddToken(ptString, False);
+      if Quote = '`' then AddMultilineString else AddToken(ptString, False);
       Exit;
     end;
     RaiseLexicalError(ASourceName, 'unterminated string literal', StartLine,

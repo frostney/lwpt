@@ -56,6 +56,9 @@ begin
   Refs := References('{$modeswitch multilinestrings+}const S = `line { '''#10'uses No;`; {$I body.inc}', 'demo.pas', nil, False);
   Expect<Integer>(Length(Refs.Items)).ToBe(1);
   Expect<string>(Refs.Uncertain).ToBe('');
+  Refs := References('{$mode delphi}const S = '''''''#10'it''s {'#10'uses No;'#10'''''''; {$I body.inc}', 'demo.pas', nil, False);
+  Expect<Integer>(Length(Refs.Items)).ToBe(1);
+  Expect<string>(Refs.Uncertain).ToBe('');
 end;
 
 procedure TLWPTReferenceTests.Sections;

@@ -31,6 +31,7 @@ type
     procedure TestOptions;
     procedure TestLexicalErrorsCarrySourceLocations;
     procedure TestBacktickStrings;
+    procedure TestQuotedLines;
     procedure TestDefaultReadingToleratesLineBrokenStrings;
   end;
 
@@ -385,7 +386,7 @@ begin
   except
     on E: ELWPTPascalAnalysisError do Problem := E.Message;
   end;
-  Expect<Boolean>(Pos('text.pas(1,22): only FPC 3.3.1', Problem) = 1).ToBe(True);
+  Expect<Boolean>(Pos('text.pas(1,22): the directive in this string', Problem) = 1).ToBe(True);
   Tokens := TokenizePascal('{$mode objfpc}{$if X}`{$else}`{$endif}', 'text.pas');
   Expect<Integer>(Length(Tokens)).ToBe(4);
   Tokens := TokenizePascal(Switch + 'X := `one '' {'#10'``two`` (*'#10'{$I no.inc}`; ''`''', 'text.pas', True);
@@ -410,6 +411,46 @@ begin
     on E: ELWPTPascalAnalysisError do Problem := E.Message;
   end;
   Expect<string>(Problem).ToBe('text.pas(2,3): unterminated string literal');
+end;
+
+procedure TPascalTokenizerTests.TestQuotedLines;
+const
+  Lines = ''''''''#10'  it''s {'#10'  ''''two'''' {$I no.inc}'#10'  ''''''';
+var
+  Tokens: TLWPTPascalTokenArray;
+  Strict: Boolean;
+
+  procedure ExpectProblem(const ASource, AProblem: string);
+  var
+    Problem: string;
+  begin
+    Problem := '';
+    try
+      TokenizePascal(ASource, 'text.pas', True);
+    except
+      on E: ELWPTPascalAnalysisError do Problem := E.Message;
+    end;
+    Expect<string>(Problem).ToBe(AProblem);
+  end;
+
+begin
+  for Strict in Boolean do
+  begin
+    Tokens := TokenizePascal('{$mode delphi}X := ' + Lines + '; Y', 'text.pas', Strict);
+    Expect<Integer>(Length(Tokens)).ToBe(6);
+    Expect<string>(Tokens[3].Text).ToBe(Lines);
+    Expect<Boolean>(IsMultilineString(Tokens[3].Text)).ToBe(True);
+    Expect<Integer>(Tokens[4].Line).ToBe(4);
+    { A longer run holds a shorter one. An even run is an empty string. }
+    Tokens := TokenizePascal('{$mode delphi}''''''''''' + #10 + Lines + #10'''''''''''; ''''''''', 'text.pas', Strict);
+    Expect<Integer>(Length(Tokens)).ToBe(4);
+    Expect<string>(Tokens[3].Text).ToBe('''''''''');
+    Expect<Boolean>(IsMultilineString(Tokens[3].Text)).ToBe(False);
+  end;
+  ExpectProblem('{$mode delphi}'#10' '''''''#10'one'#10'''''', 'text.pas(2,2): unterminated string literal');
+  ExpectProblem('{$mode tp}'#10' ' + Lines, 'text.pas(2,2): unterminated string literal');
+  ExpectProblem('{$mode delphi}{$if X}' + Lines + '{$endif}',
+    'text.pas(1,22): the directive in this string can take effect where FPC skips the text');
 end;
 
 procedure TPascalTokenizerTests.TestLexicalErrorsCarrySourceLocations;
@@ -476,6 +517,7 @@ begin
   Test('reports lexical errors with source locations',
     TestLexicalErrorsCarrySourceLocations);
   Test('a string between backticks can span lines', TestBacktickStrings);
+  Test('a string between three quotes can span lines', TestQuotedLines);
   Test('default reading tolerates line-broken strings in inactive code',
     TestDefaultReadingToleratesLineBrokenStrings);
 end;
