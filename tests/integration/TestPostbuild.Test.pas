@@ -208,19 +208,22 @@ begin
     + '  Result := LowerCase(StringReplace(S, ''\'', ''/'','#10
     + '    [rfReplaceAll]));'#10
     + 'end;'#10
-    + 'var Map: TStringList; Name, Path: string;'#10
+    + 'var Map: TStringList;'#10
+    + 'procedure Require(const AName: string);'#10
+    + 'var Path: string;'#10
+    + 'begin'#10
+    + '  Path := ExpandFileName(GetEnvironmentVariable('#10
+    + '    ''LWPT_BUILD_OBJECT_DIR'') + ''/'' + AName);'#10
+    + '  if not FileExists(Path) then'#10
+    + '  begin WriteLn(''no '', Path); Halt(1); end;'#10
+    + '  if Pos(Plain(Path), Plain(Map.Text)) = 0 then'#10
+    + '  begin WriteLn(''unmapped '', Path); Halt(2); end;'#10
+    + 'end;'#10
     + 'begin'#10
     + '  Map := TStringList.Create;'#10
     + '  Map.LoadFromFile(GetEnvironmentVariable(''LWPT_BUILD_LINK_MAP''));'#10
-    + '  for Name in [''Helper.o'', ''Linked.Test.o''] do'#10
-    + '  begin'#10
-    + '    Path := ExpandFileName(GetEnvironmentVariable('#10
-    + '      ''LWPT_BUILD_OBJECT_DIR'') + ''/'' + Name);'#10
-    + '    if not FileExists(Path) then'#10
-    + '    begin WriteLn(''no '', Path); Halt(1); end;'#10
-    + '    if Pos(Plain(Path), Plain(Map.Text)) = 0 then'#10
-    + '    begin WriteLn(''unmapped '', Path); Halt(2); end;'#10
-    + '  end;'#10
+    + '  Require(''Helper.o'');'#10
+    + '  Require(''Linked.Test.o'');'#10
     + '  Note(''map'');'#10
     + 'end.'#10);
   Run := RunTests([]);
