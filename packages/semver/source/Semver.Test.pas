@@ -614,6 +614,8 @@ begin
   Expect<string>(Next('1.2.3-x.y.z', 'prerelease', 'x.y')).ToBe('1.2.3-x.y.0');
   Expect<string>(Next('1.2.3-9007199254740991', 'prerelease', '')).
     ToBe('1.2.3-9007199254740991.0');
+  Expect<string>(Next('1.2.3', 'prerelease', StringOfChar('1', 257))).
+    ToBe('1.2.4-' + StringOfChar('1', 257) + '.0');
 end;
 
 procedure TSemverFunctions.TestIncrementRefusesItsArguments;

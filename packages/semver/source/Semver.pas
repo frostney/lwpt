@@ -492,7 +492,8 @@ begin
   Result := AStart;
   if not ALoose and (CharAt(AText, AStart) = '0') then
     Exit(AStart + 1);
-  Limit := AStart + MAX_SEMVER_LENGTH;
+  { node-semver counts the first digit of a strict number apart. }
+  Limit := AStart + MAX_SEMVER_LENGTH + Ord(not ALoose);
   while (Result < Limit) and IsDigit(CharAt(AText, Result)) do
     Inc(Result);
 end;
