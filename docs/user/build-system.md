@@ -677,8 +677,8 @@ therefore change without recompiling units while the files it writes stay
 the same. FPC compares timestamps too and recompiles the units that read a
 rewritten include, so let the generator leave an unchanged file alone. A
 prebuild hook with `inputs` and that file as its `output` then runs again on
-each build, because its output is not newer than its inputs. With a configured
-compiler command, any changed output still discards the units, because the
+each build, because its output is not newer than its inputs. With a wrapper as
+the compiler command, any changed output still discards the units, because the
 command itself may read it.
 
 The fingerprint also covers literal compiled resources (`{$R ...}` or
