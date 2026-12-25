@@ -769,10 +769,24 @@ const
 var
   Log: string;
 
+  { WriteTextFile changes line ends on Windows. }
+  procedure WriteBytes(const APath, AContent: string);
+  var
+    Stream: TFileStream;
+  begin
+    ForceDirectories(ExtractFileDir(APath));
+    Stream := TFileStream.Create(APath, fmCreate);
+    try
+      Stream.WriteBuffer(AContent[1], Length(AContent));
+    finally
+      Stream.Free;
+    end;
+  end;
+
   { A binary resource file with one RCDATA entry. }
   procedure StoreResource(const APath: string; const AValue: Byte; const AId: Byte = 1);
   begin
-    WriteTextFile(APath, #0#0#0#0#$20#0#0#0#$FF#$FF#0#0#$FF#$FF#0#0 + StringOfChar(#0, 16)
+    WriteBytes(APath, #0#0#0#0#$20#0#0#0#$FF#$FF#0#0#$FF#$FF#0#0 + StringOfChar(#0, 16)
       + #1#0#0#0#$20#0#0#0#$FF#$FF#10#0#$FF#$FF + Chr(AId) + #0 + StringOfChar(#0, 16) + Chr(AValue) + #0#0#0);
   end;
 
@@ -784,8 +798,8 @@ var
     WriteTextFile(Work + '/stored.pas', 'unit stored; interface function Stored: LongInt;'
       + ' public name ''fixture_stored''; implementation function Stored: LongInt;'
       + ' begin Stored := ' + IntToStr(AValue) + ' end; end.'#10);
-    if RunChildCommand(Work, 'fpc', ['stored.pas'], Output) <> 0 then Fail(Output);
-    WriteTextFile(FRoot + '/src/stored.o', ReadBinaryFile(Work + '/stored.o'));
+    if RunChildCommand(Work, TestCompilerExecutable, ['stored.pas'], Output) <> 0 then Fail(Output);
+    WriteBytes(FRoot + '/src/stored.o', ReadBinaryFile(Work + '/stored.o'));
   end;
 
   procedure Side(const ABody: string);
@@ -1085,6 +1099,9 @@ end;
 
 {$IFDEF UNIX}
 procedure TLWPTPrivateUnits.TestLinkedLibrary;
+const
+  { FPC removes the version for ELF targets only. }
+  VersionedLibrary = {$IFDEF DARWIN}'{$LINKLIB stored}'{$ELSE}'{$LINKLIB stored.so.1}'{$ENDIF};
 var
   Flags, Log, Unreadable: string;
 
@@ -1117,7 +1134,7 @@ begin
     'output = "build/demo", flags = ["-Fllibs"]', []);
   WriteTextFile(FRoot + '/' + FTool + '.toml', Flags);
   WriteTextFile(FRoot + '/src/Side.pas', 'unit Side; {$mode delphi} interface'#10
-    + '{$LINKLIB c}{$ifdef NEVER_DEFINED}{$LINKLIB absent}{$endif}{$LINKLIB stored.so.1}'#10
+    + '{$LINKLIB c}{$ifdef NEVER_DEFINED}{$LINKLIB absent}{$endif}' + VersionedLibrary + #10
     + 'function Echo: LongInt; external name ''fixture_stored'';'#10
     + 'implementation end.'#10);
   StoreLibrary(FRoot + '/libs', 10);
@@ -1164,11 +1181,13 @@ begin
     '"-Fllibs", "-k-Lhidden"', []));
   Log := Invoke(['build', '--verbose']);
   Expect<Boolean>(Pos('unverified linker option -k-Lhidden', Log) > 0).ToBe(True);
+  {$IFNDEF DARWIN}
   { A sysroot moves every directory of the system. }
   WriteTextFile(FRoot + '/' + FTool + '.toml', StringReplace(Flags, '"-Fllibs"',
     '"-Fllibs", "-XR/"', []));
   Log := Invoke(['build', '--verbose']);
   Expect<Boolean>(Pos('unverified linker option -XR/', Log) > 0).ToBe(True);
+  {$ENDIF}
 end;
 {$ENDIF}
 
@@ -1681,9 +1700,9 @@ procedure TLWPTPrivateUnits.TestSourceSearch;
 var
   Log: string;
 begin
-  WriteTextFile(FRoot + '/src/value.inc', '1');
+  WriteTextFile(FRoot + '/src/extra.inc', '1');
   WriteTextFile(FRoot + '/src/Example.Extra.pas', 'unit Example.Extra; interface '
-    + 'const Value = {$I value.inc}; implementation end.'#10);
+    + 'const Value = {$I extra.inc}; implementation end.'#10);
   WriteTextFile(FRoot + '/src/Bridge.pas', 'unit Bridge; {$mode delphi}{$if FPC_FULLVERSION >= 30301}{$NAMESPACES Example}{$endif}'#10
     + ' interface function Mirror: Integer; implementation'#10
     + ' uses {$if FPC_FULLVERSION >= 30301}Extra{$else}Example.Extra{$endif};'#10
@@ -1693,7 +1712,7 @@ begin
   Expect<Boolean>(Pos('total=1', Log) > 0).ToBe(True);
   Log := Invoke(['build', '--verbose', '--run']);
   Expect<Boolean>(Pos('cache hit', Log) > 0).ToBe(True);
-  WriteTextFile(FRoot + '/src/value.inc', '2');
+  WriteTextFile(FRoot + '/src/extra.inc', '2');
   Log := Invoke(['build', '--verbose', '--run']);
   Expect<Boolean>(Pos('total=2', Log) > 0).ToBe(True);
   { The project root can supply that unit, and a new one wins. }
