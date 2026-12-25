@@ -1443,6 +1443,8 @@ begin
   end
   else
   begin
+    if Partial.PrereleaseText <> '' then
+      LowerBoundSuffix := '-' + Partial.PrereleaseText;
     SetLength(Result, 2);
     Result[0] := '>=' + IntToStr(MajorValue) + '.' + IntToStr(MinorValue) +
       '.' + IntToStr(PatchValue) + LowerBoundSuffix;
@@ -1510,6 +1512,8 @@ begin
     Exit;
   end;
 
+  if Partial.PrereleaseText <> '' then
+    LowerBoundSuffix := '-' + Partial.PrereleaseText;
   SetLength(Result, 2);
   Result[0] := '>=' + IntToStr(MajorValue) + '.' + IntToStr(MinorValue) +
     '.' + IntToStr(PatchValue) + LowerBoundSuffix;
@@ -1980,7 +1984,8 @@ begin
           ComparatorVersion.Prerelease[High(ComparatorVersion.Prerelease)].TextValue := '0';
         end;
         ComparatorVersion.Version := NormalizeVersion(ComparatorVersion);
-        SetMin := ComparatorVersion.Version;
+        if (SetMin = '') or (Compare(ComparatorVersion.Version, SetMin, AOptions) > 0) then
+          SetMin := ComparatorVersion.Version;
       end
       else if (ParsedRange.SetOfComparators[I][J].Operator = '') or
         (ParsedRange.SetOfComparators[I][J].Operator = '>=') then
@@ -2006,6 +2011,15 @@ var
   I, J: Integer;
   HighComparator, LowComparator, ComparatorValue: TSemverComparator;
   GreaterComparator, GreaterEqualComparator: string;
+
+  { Compare in the asked direction: for '<' the order is reversed, so the
+    "high" comparator is the lowest one and "less" means higher. }
+  function CompareTowards(const ALeft, ARight: TSemver): Integer;
+  begin
+    Result := CompareSemverValues(ALeft, ARight);
+    if AHilo = '<' then Result := -Result;
+  end;
+
 begin
   ParsedVersion := MustParseSemver(AVersion, AOptions);
   ParsedRange := MustParseRange(ARange, AOptions);
@@ -2027,16 +2041,25 @@ begin
 
   for I := 0 to High(ParsedRange.SetOfComparators) do
   begin
-    HighComparator := ParsedRange.SetOfComparators[I][0];
-    LowComparator := ParsedRange.SetOfComparators[I][0];
     for J := 0 to High(ParsedRange.SetOfComparators[I]) do
     begin
       ComparatorValue := ParsedRange.SetOfComparators[I][J];
       if ComparatorValue.IsAny then
-        Continue;
-      if CompareSemverValues(ComparatorValue.Semver, HighComparator.Semver) > 0 then
+      begin
+        ComparatorValue.IsAny := False;
+        ComparatorValue.Operator := '>=';
+        ComparatorValue.Semver := MustParseSemver('0.0.0', AOptions);
+      end;
+      if J = 0 then
+      begin
         HighComparator := ComparatorValue;
-      if CompareSemverValues(ComparatorValue.Semver, LowComparator.Semver) < 0 then
+        LowComparator := ComparatorValue;
+      end
+      else if CompareTowards(ComparatorValue.Semver,
+        HighComparator.Semver) > 0 then
+        HighComparator := ComparatorValue
+      else if CompareTowards(ComparatorValue.Semver,
+        LowComparator.Semver) < 0 then
         LowComparator := ComparatorValue;
     end;
 
@@ -2044,10 +2067,10 @@ begin
       (HighComparator.Operator = GreaterEqualComparator) then
       Exit(False);
     if ((LowComparator.Operator = '') or (LowComparator.Operator = GreaterComparator)) and
-      (Cmp(ParsedVersion.Version, '<=', LowComparator.Semver.Version, AOptions)) then
+      (CompareTowards(ParsedVersion, LowComparator.Semver) <= 0) then
       Exit(False)
     else if (LowComparator.Operator = GreaterEqualComparator) and
-      Cmp(ParsedVersion.Version, '<', LowComparator.Semver.Version, AOptions) then
+      (CompareTowards(ParsedVersion, LowComparator.Semver) < 0) then
       Exit(False);
   end;
   Result := True;
