@@ -133,9 +133,11 @@ type
     RequestBodyBytes: Integer;
     { The address connected to; empty for a hop that connected to none. }
     RemoteAddress: string;
-    { The version the status line names, such as 'HTTP/1.1'. This and the
-      fields down to ResponseBodyBytes are empty for a hop no response's
-      headers arrived for. }
+    { An earlier hop or request opened the connection. }
+    ReusedConnection: Boolean;
+    { The version the status line names, such as 'HTTP/1.1', or 'HTTP/2'. This
+      and the fields down to ResponseBodyBytes are empty for a hop no
+      response's headers arrived for. }
     ResponseProtocol: string;
     StatusCode: Integer;
     StatusText: string;
@@ -215,6 +217,17 @@ type
 
   THTTPContentDecoderClass = class of THTTPContentDecoder;
 
+  { Connections that stay open between requests, on any thread. Naming one in
+    THTTPRequestOptions.Connections links the code for them;
+    HTTPClient.Connections has the class. The caller frees it once no request
+    uses it any more. }
+  THTTPConnections = class
+  public
+    { Closes every idle connection, and from now on each other one when the
+      request on it ends. }
+    procedure Close; virtual; abstract;
+  end;
+
   THTTPRequestOptions = record
     MaxResponseBodyBytes: Int64;
     { For a response's head, the interim responses before it included, and for
@@ -253,6 +266,12 @@ type
       Accept-Encoding, and Body is the decoded body, within
       MaxResponseBodyBytes too. Headers stay as they came. }
     ContentDecoder: THTTPContentDecoderClass;
+    { nil opens a connection for every hop and closes it after. Otherwise a
+      hop may use one an earlier request to the same origin left open, once the
+      address it has passed this request's checks, and over TLS may share one
+      by HTTP/2 with others. A hop that dials ConnectAddress or has TLS
+      options always opens its own. }
+    Connections: THTTPConnections;
     { Optional: once cancelled, the request raises EHTTPRequestCancelled within
       NETWORK_CANCELLATION_POLL_MILLISECONDS wherever it waits on the network,
       except while the system looks a name up. The caller keeps its reference
@@ -280,6 +299,7 @@ const
   HTTP_STATUS_NOT_MODIFIED = 304;
   HTTP_STATUS_TEMPORARY_REDIRECT = 307;
   HTTP_STATUS_PERMANENT_REDIRECT = 308;
+  HTTP_STATUS_REQUEST_TIMEOUT = 408;
 
 function DefaultHTTPRequestOptions: THTTPRequestOptions;
 { The parts of an absolute http or https URL. Raises EHTTPError for a URL that

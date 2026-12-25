@@ -19,6 +19,10 @@ const
   HTTP_RECEIVE_BYTES = 16 * 1024;
 
 type
+  { A connection an earlier request used ended without an answer: the server
+    closed it while it was idle. }
+  EHTTPNoResponse = class(EHTTPError);
+
   THTTPResponseReader = class
   private
     FConnection: THTTPConnection;
@@ -34,8 +38,14 @@ type
     FResponse: THTTPResponse;
     { The body so far, FResponse.Body[0..FBodyCount - 1]. }
     FBodyCount: Integer;
+    FIsReused: Boolean;
+    { The server keeps the connection open, and it is certain where the
+      response ends. }
+    FIsPersistent: Boolean;
+    FIsReusable: Boolean;
 
     function Fill: Boolean;
+    procedure AwaitAnswer;
     function PendingLength(const AEnd: array of Byte; const ALimit: Integer;
       const AEndedError, ALimitError: string): Integer;
     function TakeText(const ALength, AEndLength: Integer): string;
@@ -49,21 +59,27 @@ type
     procedure ReadBodyOfLength(const ALength: Integer);
     procedure ReadBodyToEnd;
   public
-    { AOptions limits the head and the body. }
+    { AOptions limits the head and the body. With AIsReused, a connection that
+      turns out to be closed raises EHTTPNoResponse. }
     constructor Create(const AConnection: THTTPConnection;
-      const AOptions: THTTPRequestOptions; const ALimits: THTTPRequestLimits;
+      const AIsReused: Boolean; const AOptions: THTTPRequestOptions;
+      const ALimits: THTTPRequestLimits;
       const ARecorder: THTTPExchangeRecorder);
     { The final response to a request with AMethod, after any interim ones.
       A redirect's body is left unread with ASkipRedirectBody. Leaves
       FinalURL and Redirected to the caller. }
     function Read(const AMethod: string;
       const ASkipRedirectBody: Boolean): THTTPResponse;
+    { After Read: whether another request may follow on the connection. }
+    property IsReusable: Boolean read FIsReusable;
   end;
 
 implementation
 
 uses
-  Math;
+  Math,
+
+  HTTPClient.Framing;
 
 const
   CARRIAGE_RETURN = 13;
@@ -73,55 +89,9 @@ const
     CARRIAGE_RETURN, LINE_FEED);
   CRLF = #13#10;
   STATUS_LINE_PREFIX = 'HTTP/';
+  NO_HEAD_ERROR = 'Invalid HTTP response: no header terminator';
   TRUNCATED_CHUNKED_ERROR = 'Invalid HTTP response: truncated chunked body';
   MALFORMED_CHUNKED_ERROR = 'Invalid HTTP response: malformed chunked body';
-
-{ Digits of ABase, 10 or 16, and nothing else. False for a number above
-  High(Int64), too. }
-function TryParseLength(const AText: string; const ABase: Integer;
-  out ALength: Int64): Boolean;
-var
-  Digit, I: Integer;
-begin
-  ALength := 0;
-  Result := False;
-  for I := 1 to Length(AText) do
-  begin
-    case AText[I] of
-      '0'..'9': Digit := Ord(AText[I]) - Ord('0');
-      'a'..'f': Digit := Ord(AText[I]) - Ord('a') + 10;
-      'A'..'F': Digit := Ord(AText[I]) - Ord('A') + 10;
-    else
-      Exit;
-    end;
-    if (Digit >= ABase) or (ALength > (High(Int64) - Digit) div ABase) then
-      Exit;
-    ALength := ALength * ABase + Digit;
-  end;
-  Result := AText <> '';
-end;
-
-function TryGetContentLength(const AHeaders: THTTPHeaders;
-  out ALength: Int64): Boolean;
-var
-  Header: THTTPHeader;
-  FieldLength: Int64;
-begin
-  Result := False;
-  ALength := 0;
-  for Header in AHeaders do
-    if Header.Name = 'content-length' then
-    begin
-      if not TryParseLength(Header.Value, 10, FieldLength) then
-        raise EHTTPError.CreateFmt('Invalid HTTP Content-Length: %s',
-          [Header.Value]);
-      if Result and (FieldLength <> ALength) then
-        raise EHTTPError.Create(
-          'Invalid HTTP response: conflicting Content-Length headers');
-      ALength := FieldLength;
-      Result := True;
-    end;
-end;
 
 function ParseHeaderLine(const ALine: string): THTTPHeader;
 var
@@ -169,12 +139,58 @@ begin
   Result := True;
 end;
 
+{ An HTTP/1.x version, a space, a status of three digits and, after another
+  space, any text. }
+function IsStatusLine(const ALine: string): Boolean;
+const
+  FORM = 'HTTP/1.0 000';
+var
+  I: Integer;
+begin
+  Result := (Length(ALine) = Length(FORM)) or
+    (Length(ALine) > Length(FORM)) and (ALine[Length(FORM) + 1] = ' ');
+  for I := 1 to Length(FORM) do
+    if FORM[I] = '0' then
+      Result := Result and (ALine[I] >= '0') and (ALine[I] <= '9')
+    else
+      Result := Result and (ALine[I] = FORM[I]);
+end;
+
+{ Whether AHeaders leave no doubt about where the message ends (RFC 9112
+  section 6.3): bytes that follow it could otherwise be read as an answer to
+  the next request. }
+function HasCertainEnd(const AHeaders: THTTPHeaders): Boolean;
+var
+  Codings, Ignored: string;
+  Header: THTTPHeader;
+begin
+  Codings := '';
+  for Header in AHeaders do
+    if Header.Name = 'transfer-encoding' then
+      Codings := Codings + ',' + LowerCase(Header.Value);
+  Result := (Codings = '') or (Codings = ',chunked') and
+    not TryGetHTTPHeader(AHeaders, 'content-length', Ignored);
+end;
+
+{ RFC 9112 section 9.3. }
+function AsksToClose(const AHeaders: THTTPHeaders): Boolean;
+var
+  Header: THTTPHeader;
+begin
+  for Header in AHeaders do
+    if (Header.Name = 'connection') and
+       (Pos('close', LowerCase(Header.Value)) > 0) then
+      Exit(True);
+  Result := False;
+end;
+
 constructor THTTPResponseReader.Create(const AConnection: THTTPConnection;
-  const AOptions: THTTPRequestOptions; const ALimits: THTTPRequestLimits;
-  const ARecorder: THTTPExchangeRecorder);
+  const AIsReused: Boolean; const AOptions: THTTPRequestOptions;
+  const ALimits: THTTPRequestLimits; const ARecorder: THTTPExchangeRecorder);
 begin
   inherited Create;
   FConnection := AConnection;
+  FIsReused := AIsReused;
   FMaxHeaderBytes := AOptions.MaxResponseHeaderBytes;
   FMaxBodyBytes := Integer(AOptions.MaxResponseBodyBytes);
   FLimits := ALimits;
@@ -198,6 +214,23 @@ begin
     SetLength(FPending, Max(FPendingCount + Count, 2 * Length(FPending)));
   Move(Buffer[0], FPending[FPendingCount], Count);
   Inc(FPendingCount, Count);
+end;
+
+{ Waits for the first bytes on a reused connection. }
+procedure THTTPResponseReader.AwaitAnswer;
+begin
+  try
+    if Fill then
+      Exit;
+  except
+    on E: EHTTPError do
+    begin
+      if IsLimitError(E) then
+        raise;
+      raise EHTTPNoResponse.Create(E.Message);
+    end;
+  end;
+  raise EHTTPNoResponse.Create(NO_HEAD_ERROR);
 end;
 
 { How many bytes come before AEnd, reading on until it arrives. With AEnd they
@@ -269,16 +302,22 @@ var
   Head, Protocol, StatusLine: string;
   HeadBytes, HeadLength, Space: Integer;
 begin
+  if FIsReused then
+    AwaitAnswer;
   HeadBytes := 0;
   repeat
     HeadLength := PendingLength(HEAD_END, FMaxHeaderBytes - HeadBytes,
-      'Invalid HTTP response: no header terminator',
-      Format('HTTP response headers exceed configured limit of %d bytes',
+      NO_HEAD_ERROR, Format('HTTP response headers exceed configured limit of %d bytes',
       [FMaxHeaderBytes]));
     Inc(HeadBytes, HeadLength + Length(HEAD_END));
     Head := TakeText(HeadLength, Length(HEAD_END));
 
     StatusLine := TakeLine(Head);
+    { What an earlier response left behind is no status line. }
+    if FIsReused and not IsStatusLine(StatusLine) then
+      raise EHTTPNoResponse.Create(
+        'Invalid HTTP response: malformed status line');
+    FIsPersistent := IsStatusLine(StatusLine);
     Space := Pos(' ', StatusLine);
     if Space = 0 then
       Space := Length(StatusLine) + 1;
@@ -292,6 +331,11 @@ begin
     if FResponse.StatusCode = HTTP_STATUS_SWITCHING_PROTOCOLS then
       raise EHTTPError.Create(
         'Invalid HTTP response: an upgrade no request asked for');
+    { A server says 408 as it closes an idle connection (RFC 9110 section
+      15.5.9). One that sent an interim response has the request. }
+    if FIsReused and (FResponse.StatusCode = HTTP_STATUS_REQUEST_TIMEOUT) then
+      raise EHTTPNoResponse.Create('HTTP connection closed while it was idle');
+    FIsReused := False;
   until not IsHTTPInterimStatus(FResponse.StatusCode);
 
   while Head <> '' do
@@ -304,6 +348,8 @@ begin
     Protocol := '';
   FRecorder.SetResponse(Protocol, FResponse,
     HeadLength + Length(HEAD_END));
+  FIsPersistent := FIsPersistent and (Protocol = 'HTTP/1.1') and
+    HasCertainEnd(FResponse.Headers) and not AsksToClose(FResponse.Headers);
 end;
 
 procedure THTTPResponseReader.ReadBody;
@@ -315,13 +361,16 @@ begin
      TransferEncoding) and
      (Pos('chunked', LowerCase(TransferEncoding)) > 0) then
     ReadChunkedBody
-  else if TryGetContentLength(FResponse.Headers, DeclaredLength) then
+  else if TryGetHTTPContentLength(FResponse.Headers, DeclaredLength) then
   begin
     RequireBodyRoom(DeclaredLength);
     ReadBodyOfLength(Integer(DeclaredLength));
   end
   else
+  begin
+    FIsPersistent := False;
     ReadBodyToEnd;
+  end;
 end;
 
 procedure THTTPResponseReader.ReadChunkedBody;
@@ -339,7 +388,7 @@ begin
     if Semicolon > 0 then
       SetLength(Line, Semicolon - 1);
     Line := Trim(Line);
-    if not TryParseLength(Line, 16, ChunkLength) then
+    if not TryParseHTTPLength(Line, 16, ChunkLength) then
       raise EHTTPError.CreateFmt('Invalid HTTP chunk size: %s', [Line]);
     RequireBodyRoom(ChunkLength);
     if ChunkLength > 0 then
@@ -416,11 +465,16 @@ function THTTPResponseReader.Read(const AMethod: string;
 begin
   FResponse := Default(THTTPResponse);
   FBodyCount := 0;
+  FIsReusable := False;
   ReadHead;
-  if (AMethod <> 'HEAD') and not HTTPStatusHasNoBody(FResponse.StatusCode) and
-     not (ASkipRedirectBody and
-       IsHTTPRedirectStatus(FResponse.StatusCode)) then
-    ReadBody;
+  if (AMethod <> 'HEAD') and
+     not HTTPStatusHasNoBody(FResponse.StatusCode) then
+    if ASkipRedirectBody and IsHTTPRedirectStatus(FResponse.StatusCode) then
+      FIsPersistent := False
+    else
+      ReadBody;
+  { Bytes past the response belong to no request. }
+  FIsReusable := FIsPersistent and (FPendingCount = 0);
   SetLength(FResponse.Body, FBodyCount);
   Result := FResponse;
 end;

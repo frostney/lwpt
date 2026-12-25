@@ -3342,7 +3342,8 @@ begin
       Limits := THTTPRequestLimits.Create(
         DEFAULT_REQUEST_TIMEOUT_MILLISECONDS, nil);
       try
-        Plain := THTTPConnection.Create(fpDup(Socket), '');
+        Plain := THTTPConnection.Create(fpDup(Socket),
+          ResolveHTTPHost('127.0.0.1')[0]);
         try
           Plain.Send(BytesOf(Request), Limits);
         except

@@ -55,6 +55,7 @@ type
     procedure SetupTests; override;
     procedure TestClientUsesSockets;
     procedure TestDecodersAreNamed;
+    procedure TestSharedConnectionsAreNamed;
     procedure TestTypesUseNoSockets;
     procedure TestClientWithoutSockets;
     procedure TestProgramsWithUnicodeStrings;
@@ -103,11 +104,13 @@ end;
 function THTTPClientBuilds.WatchedUnits(const AName, AUnit,
   AFlag: string): string;
 const
-  WATCHED_UNITS: array[0..9] of string = ('SOCKETS', 'WINSOCK2', 'CNETDB',
+  WATCHED_UNITS: array[0..13] of string = ('SOCKETS', 'WINSOCK2', 'CNETDB',
     'TRANSPORTSECURITY', 'HTTPCLIENT.CONNECTION',
     'HTTPCLIENT.BROTLIDECODER', 'HTTPCLIENT.INFLATE',
     'HTTPCLIENT.CONTENTCODINGS', 'HTTPCLIENT.COMPRESSEDDATA',
-    'HTTPCLIENT.BROTLIDATA');
+    'HTTPCLIENT.BROTLIDATA', 'HTTPCLIENT.CONNECTIONS',
+    'HTTPCLIENT.HTTP2CONNECTION', 'HTTPCLIENT.HTTP2SESSION',
+    'HTTPCLIENT.HPACK');
 var
   Lines: TStringList;
   Line, Log, WatchedUnit, ProgramFile: string;
@@ -162,6 +165,17 @@ begin
   end;
 end;
 
+procedure THTTPClientBuilds.TestSharedConnectionsAreNamed;
+begin
+  { Not CONNECTION, the unit every request needs. }
+  Expect<Integer>(Pos('CONNECTIONS', WatchedUnits('alone', 'HTTPClient',
+    DEFAULT_FLAG))).ToBe(0);
+  Expect<Integer>(Pos('HTTP2', WatchedUnits('alone', 'HTTPClient',
+    DEFAULT_FLAG))).ToBe(0);
+  Expect<Boolean>(Pos(' HTTPCLIENT.HTTP2CONNECTION', WatchedUnits('shared',
+    'HTTPClient.Connections', DEFAULT_FLAG)) > 0).ToBe(True);
+end;
+
 procedure THTTPClientBuilds.TestTypesUseNoSockets;
 begin
   Expect<string>(WatchedUnits('types', 'HTTPClient.Types', DEFAULT_FLAG))
@@ -174,17 +188,23 @@ var
 begin
   Expect<string>(WatchedUnits('nosockets', 'HTTPClient', NO_SOCKETS_FLAG))
     .ToBe('');
+  Expect<string>(WatchedUnits('nopool', 'HTTPClient.Connections',
+    NO_SOCKETS_FLAG)).ToBe(' HTTPCLIENT.CONNECTIONS');
   ProgramFile := FScratch + '/offline.pas';
   WriteTextFile(ProgramFile,
       'program Offline;'#10
     + '{$mode delphi}{$H+}'#10
-    + 'uses HTTPClient;'#10
+    + 'uses HTTPClient, HTTPClient.Connections;'#10
+    + 'var Options: THTTPRequestOptions;'#10
     + 'begin'#10
+    + '  Options := DefaultHTTPRequestOptions;'#10
+    + '  Options.Connections := THTTPConnectionPool.Create;'#10
     + '  try'#10
-    + '    HTTPGet(''http://example.test/'', nil);'#10
+    + '    HTTPGet(''http://example.test/'', nil, Options);'#10
     + '  except'#10
     + '    on E: EHTTPError do Write(E.Message);'#10
     + '  end;'#10
+    + '  Options.Connections.Free;'#10
     + 'end.'#10);
   Expect<Integer>(RunChildCommand('', Compile('offline', ProgramFile,
     [NO_SOCKETS_FLAG], Log), [], Output)).ToBe(0);
@@ -222,6 +242,8 @@ begin
     TestClientUsesSockets);
   Test('only a program that names the content codings gets their decoders',
     TestDecodersAreNamed);
+  Test('only a program that names the connections gets HTTP/2',
+    TestSharedConnectionsAreNamed);
   Test('a program that uses only the types registers none',
     TestTypesUseNoSockets);
   Test('a client without sockets registers none and refuses every request',
