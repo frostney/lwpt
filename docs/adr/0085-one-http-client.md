@@ -94,11 +94,12 @@ more closely. These responses were accepted before and now raise an error:
 
 - a chunked body without the empty line that ends it, or with other bytes than
   CRLF after a chunk;
+- one with a malformed trailer field, or a trailer above the header limit;
 - a body without a length whose connection fails instead of closing;
 - status 101, because the client never asks to switch protocols.
 
 A download from a server that breaks these rules fails until the server is
-repaired. A header limit above 512 MiB is refused too.
+repaired. A header limit of 512 MiB or more is refused too.
 
 A lookup that hangs holds the request until the system gives up. A thread for
 each lookup would avoid that, but every program would then need a thread

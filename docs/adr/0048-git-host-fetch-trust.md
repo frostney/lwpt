@@ -4,6 +4,8 @@
 >
 > **Lockfile schema v4 ([ADR-0052](./0052-lockfile-schema-v4-framed-tree-digest.md)):** the lock is now schema v4. `resolvedRefKind` is unchanged there; the references below to additive schema-v3 evidence and early schema-v3 locks describe the lock when this record was accepted.
 
+> **Refined by [ADR-0085](./0085-one-http-client.md):** a request with a destination policy may also connect over IPv6. The statements below that it dials only IPv4 describe the client when this record was accepted. The address rule is the same for both families.
+
 ## Executive Summary
 
 - Every dependency request uses HTTPS on every hop, may reach only the hosts

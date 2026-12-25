@@ -94,8 +94,10 @@ function IsHTTPHostAllowed(const APolicy: THTTPDestinationPolicy;
 {$ENDIF}
 
 function DefaultHTTPRequestOptions: THTTPRequestOptions;
-{ HTTPClient.Types.HTTPURLHost. }
+{ HTTPURLHost of HTTPClient.Types, NonGlobalAddressReason of
+  HTTPClient.NetworkAddress. }
 function HTTPURLHost(const AURL: string): string;
+function NonGlobalAddressReason(const AAddressText: string): string;
 
 function HTTPGet(const AURL: string;
   const AHeaders: THTTPHeaders): THTTPResponse; overload;
@@ -684,6 +686,11 @@ end;
 function HTTPURLHost(const AURL: string): string;
 begin
   Result := HTTPClient.Types.HTTPURLHost(AURL);
+end;
+
+function NonGlobalAddressReason(const AAddressText: string): string;
+begin
+  Result := HTTPClient.NetworkAddress.NonGlobalAddressReason(AAddressText);
 end;
 
 function PerformRequest(const AURL: string;

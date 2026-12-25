@@ -38,8 +38,8 @@ arrived whole, or the request's own options refused it.
 | `HTTPPost`, `HTTPPut`, `HTTPDelete` | A body with the content type you name |
 | `HTTPRequest` | Any of `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE` and `OPTIONS`, with its content type among the headers |
 
-The client writes `Host`, `Content-Length` and `Transfer-Encoding` itself and
-leaves out yours. `Body` is a `TBytes`, so binary content arrives
+The client writes `Host` and `Content-Length` itself and leaves out yours, and any
+`Transfer-Encoding`. `Body` is a `TBytes`, so binary content arrives
 unchanged. `Headers` holds the names in lower case.
 
 ## Options

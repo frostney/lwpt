@@ -46,6 +46,7 @@ function FormatIPAddress(const AAddress: TNetworkAddress): string;
   is. }
 function NormalizeIPAddress(const AAddress: TNetworkAddress): TNetworkAddress;
 function AddressesEqual(const A, B: TNetworkAddress): Boolean;
+{ For a host check with networks of its own. }
 function IsAddressInNetwork(const AAddress, ANetwork: TNetworkAddress;
   const APrefixLength: Integer): Boolean;
 { The IPv4 host an IPv6 address is translated or relayed to: the well-known
@@ -62,6 +63,7 @@ function TryGetTranslatedIPv4(const AAddress: TNetworkAddress;
 function NonGlobalReason(const AAddress: TNetworkAddress): string;
 { The same for text, and 'not an address literal' for any other text. }
 function NonGlobalAddressReason(const AAddressText: string): string;
+{ Whether NonGlobalReason has one, for a host check that needs only that. }
 function IsPrivateIPAddress(const AAddress: TNetworkAddress): Boolean;
 { True for text that is no address literal, too. }
 function IsPrivateNetworkAddress(const AAddressText: string): Boolean;
