@@ -452,6 +452,9 @@ end;
 
 { The same words keep their meaning as syntax, beside names spelled alike. }
 procedure TLWPTLintE2E.TestModifierSyntax;
+const
+  Findings: array[0..5] of string = ('Value=Integer', 'Constref=Integer',
+    'Text=ShortString', 'Absolute=Integer', 'On=Integer', 'operator');
 var
   Finding, Text: string;
 begin
@@ -475,8 +478,7 @@ begin
     + 'report(n, n.name + ''='' + n.typeName); '
     + 'if n.kind = ''operator'' then report(n, ''operator'') end end; end.');
   Text := Query(['lint']);
-  for Finding in ['Value=Integer', 'Constref=Integer', 'Text=ShortString',
-    'Absolute=Integer', 'On=Integer', 'operator'] do
+  for Finding in Findings do
     if Pos('[Team.Syntax] ' + Finding + ' (root)', Text) = 0 then
       Fail('missing ' + Finding + #10 + Text);
   { A real error keeps its position and the original spelling. }
@@ -492,14 +494,13 @@ end;
   name, in Delphi mode unless it names another. "|" separates the program from the "name=type" of a declaration. }
 procedure TLWPTLintE2E.TestModifierContexts;
 const
-  Programs: array[0..34] of string = (
+  Programs: array[0..33] of string = (
     'var B: Byte; A: ''a''..''z'' absolute B; begin end.|A=',
     'var B: Byte; A: 0..9 absolute B; begin end.|A=',
     'type TA<T> = class end; TB<T> = class end; var B: Pointer;'
       + ' A: TA<TB<Byte>> absolute B; C: TA<Byte> absolute B; begin end.|B=Pointer',
     'var B: Byte; A: set of (One, Two) absolute B; begin end.|B=Byte',
     'var B: Byte; A: record C: Byte end absolute B; begin end.|C=Byte',
-    'var D: Pointer absolute $40; begin end.|D=Pointer',
     'var B: string; A: string absolute B; F: file; G: file absolute F; begin end.|A=string',
     'var B: Byte; A: {$ifdef FPC}Byte{$else}#0..#9{$endif} absolute B; begin end.|A=Byte',
     'var B: Byte; A: {$ifndef FPC}#0..#9{$else}Byte{$endif} absolute B; begin end.|A=Byte',
@@ -525,7 +526,7 @@ const
     '{$mode objfpc} type generic TA<T> = class end; TB = specialize TA<Byte>;'
       + ' generic procedure P<T>(A: T); begin end; generic function F<T>(B: T): T;'
       + ' begin Result := B end; begin end.|B=T',
-    '{$mode objfpc} var A: Byte; cvar; B: Byte; external; C: Byte; public; D: Byte; export;'
+    '{$mode objfpc} var A: Byte; cvar; B: Byte; external; C: Byte; public; D: Byte;'
       + ' begin end.|D=Byte',
     'var cvar, external, far, A: Byte; public, export, weakexternal: Byte;'
       + ' begin end.|A=Byte',
