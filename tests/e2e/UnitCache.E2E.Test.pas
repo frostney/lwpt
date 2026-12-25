@@ -864,7 +864,11 @@ begin
   Invoke(['build', 'demo']);
   Provider(43);
   Log := Invoke(['build', 'demo', '--verbose']);
+  { The edit also links stage1 again. On macOS the debug information in a dev build names
+    the session's object files, so there the output really changed and nothing is reused. }
+  {$ifndef DARWIN}
   Compilations(Log, 'Side.pas', 0);
+  {$endif}
   WriteTextFile(FRoot + '/src/stage1.pas', 'program Stage1; begin WriteLn(2) end.'#10);
   CheckCold(Invoke(['build', 'demo', '--verbose']));
 end;
