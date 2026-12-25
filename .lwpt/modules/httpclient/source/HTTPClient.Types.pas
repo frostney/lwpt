@@ -36,8 +36,12 @@ type
   EHTTPError = class(Exception);
   { The response body is larger than MaxResponseBodyBytes. Raised as soon as
     the limit is known to be exceeded (a declared Content-Length, a chunk
-    size, or the received bytes), before the excess is read. }
-  EHTTPResponseTooLarge = class(EHTTPError);
+    size, or the received bytes), before the excess is read, or once a coded
+    body decodes to more. }
+  EHTTPResponseTooLarge = class(EHTTPError)
+  public
+    constructor CreateForLimit(const AMaximumBytes: Int64);
+  end;
   { TLS refused the peer: its certificate chain, validity, purpose, or host
     name failed verification (ETransportSecurityVerificationError). Unlike
     other transport failures, retrying the same request cannot succeed. }
@@ -189,6 +193,28 @@ type
 
   THTTPURLParserClass = class of THTTPURLParser;
 
+  { Raises once the request is over. }
+  THTTPCheck = procedure of object;
+
+  { Undoes the content codings of response bodies, such as gzip. Naming a
+    descendant in THTTPRequestOptions.ContentDecoder links its decoders;
+    HTTPClient.ContentCodings has one. }
+  THTTPContentDecoder = class
+  public
+    { The Accept-Encoding value a request sends. }
+    class function Accepted(const AIsHTTPS: Boolean): string;
+      virtual; abstract;
+    { ABody as it was before the codings that AContentEncoding, every such
+      field of the response as one list, names. Raises EHTTPResponseTooLarge
+      past AMaximumBytes and EHTTPError for a body that does not decode.
+      ACheck is called now and then during long work. }
+    class function Decode(const AContentEncoding: string;
+      const ABody: TBytes; const AMaximumBytes: Integer;
+      const ACheck: THTTPCheck): TBytes; virtual; abstract;
+  end;
+
+  THTTPContentDecoderClass = class of THTTPContentDecoder;
+
   THTTPRequestOptions = record
     MaxResponseBodyBytes: Int64;
     { For a response's head, the interim responses before it included, and for
@@ -222,6 +248,11 @@ type
     TLS: TTransportSecurityClientOptions;
     { nil for this package's own. }
     URLParser: THTTPURLParserClass;
+    { nil asks for no coding and returns every body as it came. Otherwise
+      the request asks for the decoder's codings, unless AHeaders have an
+      Accept-Encoding, and Body is the decoded body, within
+      MaxResponseBodyBytes too. Headers stay as they came. }
+    ContentDecoder: THTTPContentDecoderClass;
     { Optional: once cancelled, the request raises EHTTPRequestCancelled within
       NETWORK_CANCELLATION_POLL_MILLISECONDS wherever it waits on the network,
       except while the system looks a name up. The caller keeps its reference
@@ -242,6 +273,7 @@ const
 
   HTTP_STATUS_SWITCHING_PROTOCOLS = 101;
   HTTP_STATUS_NO_CONTENT = 204;
+  HTTP_STATUS_RESET_CONTENT = 205;
   HTTP_STATUS_MOVED_PERMANENTLY = 301;
   HTTP_STATUS_FOUND = 302;
   HTTP_STATUS_SEE_OTHER = 303;
@@ -293,6 +325,14 @@ begin
   inherited CreateFmt('fetch destination not allowed: %s (%s)',
     [AScope, AReason]);
   FScope := AScope;
+end;
+
+constructor EHTTPResponseTooLarge.CreateForLimit(
+  const AMaximumBytes: Int64);
+begin
+  inherited CreateFmt(
+    'HTTP response body exceeds configured limit of %d bytes',
+    [AMaximumBytes]);
 end;
 
 function DefaultHTTPRequestOptions: THTTPRequestOptions;
