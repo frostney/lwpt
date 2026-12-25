@@ -44,6 +44,7 @@ type
     procedure TestConditionalRoutineDeclarationStartsNewRegion;
     procedure TestProgramBodyIsExecutable;
     procedure TestImplicitUnitInitializationIsExecutable;
+    procedure TestRepeatedSectionsStayInSourceOrder;
     procedure TestAssemblerRoutineBodyIsExecutable;
     procedure TestRoutineDeclarationKindsAndNoBody;
     procedure TestEmptyAndInterfaceOnlySources;
@@ -601,6 +602,29 @@ begin
   Expect<Boolean>(PascalRegionIsExecutable(pgProgramBody)).ToBe(True);
 end;
 
+procedure TPascalRegionTests.TestRepeatedSectionsStayInSourceOrder;
+const
+  SOURCES: array[0..1] of string = (
+    'unit A; interface implementation {$IFDEF X} initialization One; '
+      + 'finalization Two; {$ELSE} initialization Three; {$ENDIF} end.',
+    'unit B; interface {$IFDEF X} implementation initialization One; '
+      + 'finalization Two; {$ELSE} implementation {$ENDIF} '
+      + 'procedure P; begin end; finalization Three; end.');
+var
+  Document: TLWPTPascalDocument;
+  RegionIndex: Integer;
+  Source: string;
+begin
+  for Source in SOURCES do
+  begin
+    Document := AnalyzePascal(Source, 'repeated.pas');
+    Expect<Integer>(RegionCount(Document, pgFinalization)).ToBe(1);
+    for RegionIndex := 1 to High(Document.Regions) do
+      Expect<Boolean>(Document.Regions[RegionIndex].Tokens.StartToken
+        >= Document.Regions[RegionIndex - 1].Tokens.EndToken).ToBe(True);
+  end;
+end;
+
 procedure TPascalRegionTests.TestImplicitUnitInitializationIsExecutable;
 var
   Document: TLWPTPascalDocument;
@@ -677,6 +701,8 @@ begin
   Test('types a program main block as executable', TestProgramBodyIsExecutable);
   Test('types an implicit unit initialization block as executable',
     TestImplicitUnitInitializationIsExecutable);
+  Test('keeps repeated unit sections apart and in source order',
+    TestRepeatedSectionsStayInSourceOrder);
   Test('types assembler routine bodies as executable',
     TestAssemblerRoutineBodyIsExecutable);
   Test('classifies routine kinds and bodyless declarations',
