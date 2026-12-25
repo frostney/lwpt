@@ -1881,7 +1881,7 @@ var
   ManifestFingerprint, SourceDirectory, Unbounded, Key, State, Shared: string;
   View: TLWPTUnitView;
   NeutralRequest: TLWPTBuildRequest;
-  Digests, PrerequisiteDigests: TFPStringHashTable;
+  Digests, IndirectDigests: TFPStringHashTable;
   i: Integer;
 begin
   Result := Default(TLWPTBuildFingerprints);
@@ -1974,19 +1974,21 @@ begin
     AddPathArray(Fields, AProjectRoot, 'workspace-paths',
       ARequest.WorkspacePaths, ARequest.ExcludedPaths, Digests);
     { The files in the shared table also describe the private units. FPC
-      reads a prerequisite output only through a search directory, an
-      include or a linked file, each recorded on its own. A configured
-      command can read any of them, for example to choose its flags. }
-    if ARequest.ConfiguredCompiler then PrerequisiteDigests := Digests
-    else PrerequisiteDigests := nil;
+      reads a prerequisite output only through an input recorded on its
+      own, such as a search directory, an option file or a linked file.
+      The compile trace checks every include and unit again. A configured
+      command can read any output, for example to choose its flags. }
+    if ARequest.ConfiguredCompiler then IndirectDigests := Digests
+    else IndirectDigests := nil;
     AddPathArray(Fields, AProjectRoot, 'prerequisite-outputs',
-      ARequest.PrerequisiteOutputs, ARequest.ExcludedPaths, PrerequisiteDigests);
+      ARequest.PrerequisiteOutputs, ARequest.ExcludedPaths, IndirectDigests);
     AddPathArray(Fields, AProjectRoot, 'resources',
       ARequest.BuildRequest.Inputs.Resources, ARequest.ExcludedPaths,
       Digests);
     AddStringArray(Fields, 'hook-definition', ARequest.HookDefinition);
+    { A postbuild hook runs after the compile. }
     AddPathArray(Fields, AProjectRoot, 'hook-inputs',
-      ARequest.HookInputs, ARequest.ExcludedPaths, Digests);
+      ARequest.HookInputs, ARequest.ExcludedPaths, IndirectDigests);
     ManifestFingerprint := PathFingerprint(
       AProjectRoot, AManifestPath, EmptyPaths, Digests);
     if ManifestFingerprint <> 'file:' + ARequest.ManifestContentHash then

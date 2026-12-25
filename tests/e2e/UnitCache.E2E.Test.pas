@@ -794,7 +794,9 @@ begin
     + 'output = "build/gen/Native.o" }';
   WriteTextFile(FRoot + '/' + FTool + '.toml', StringReplace(Manifest, 'output = "build/demo" }',
     'output = "build/demo", flags = ["-Fibuild/gen"], depends = ["stage1"], prebuild = { '
-    + Hooks + ' } }'#10'stage1 = { source = "src/stage1.pas", output = "build/stage1" }', []));
+    + Hooks + ' }, postbuild = { again = { command = "' + ExpectedExe('build/stage1')
+    + '", inputs = ["' + ExpectedExe('build/stage1') + '"], output = "build/gen/Value.inc" } } }'#10
+    + 'stage1 = { source = "src/stage1.pas", output = "build/stage1" }', []));
   Expect<Boolean>(DeleteFile(FRoot + '/src/Value.inc')).ToBe(True);
   ForceDirectories(FRoot + '/build/gen');
   Native('100');
@@ -888,7 +890,7 @@ begin
   Test('explicit external includes cannot seed unit reuse', TestExternalInclude);
   Test('a namespace search extends the unit set once', TestNamespace);
   Test('a session configuration retains its logical identity', TestRunConfiguration);
-  Test('a prerequisite changes only the units that read its output', TestPrerequisiteOutputs);
+  Test('a prerequisite discards units only when the compile reads its output', TestPrerequisiteOutputs);
   Test('a compiler command can depend on any prerequisite', TestWrapperPrerequisite);
   Test('the implicit search directory distinguishes adjacent units', TestAdjacentUnits);
   Test('a source unit path cannot import a sibling program''s units', TestSourceUnitPath);
