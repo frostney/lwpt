@@ -36,8 +36,8 @@ type
     { Flat: a second opening brace does not nest. MixedEnds: either kind of
       comment also ends at the other kind's delimiter, as in ISO mode. }
     Flat, MixedEnds, Uncertain, FPCUnknown: Boolean;
-    { A mode switch may have enabled strings between backticks. Without it
-      a backtick only occurs in code that FPC skips. }
+    { FPC may read strings between backticks. Where it does not, a
+      backtick only occurs in code that it skips. }
     Backticks: Boolean;
     Header: TLWPTPascalHeader;
   end;
@@ -337,11 +337,14 @@ procedure AllowAnyCommentMode(var AMode: TLWPTPascalCommentMode);
 begin
   AMode.Uncertain := True;
   AMode.MixedEnds := True;
+  AMode.Backticks := True;
 end;
 
 { Only the FPC and ObjFPC mode sets contain m_nested_comment
   (compiler/globals.pas), and only m_iso mixes the ends of comments
-  (skipcomment in compiler/scanner.pas). FPC ignores any other name. }
+  (skipcomment in compiler/scanner.pas). The Delphi and ObjFPC sets of
+  FPC 3.3.1 contain m_multiline_strings, and `default` returns to the
+  mode of the options. FPC ignores any other name. }
 function CommentModeName(const AName: string; var AMode: TLWPTPascalCommentMode): Boolean;
 var
   Flat: Boolean;
@@ -352,6 +355,8 @@ begin
   if not Result then Exit;
   AMode.Flat := Flat;
   AMode.MixedEnds := AName = 'iso';
+  AMode.Backticks := (AName = 'objfpc') or (AName = 'delphi') or (AName = 'delphiunicode')
+    or (AName = 'default');
 end;
 
 function FirstWord(const AText: string): string;
@@ -407,6 +412,7 @@ begin
       begin
         AMode.Flat := AOption[I] <> '2';
         AMode.MixedEnds := False;
+        AMode.Backticks := AOption[I] <> 'o';
         Result := True;
       end;
       'I', 'e', 'f': Break;
@@ -791,10 +797,12 @@ var
   end;
 
   { FPC 3.3.1 has strings between backticks that span lines. Older versions
-    have no other use for the character. }
+    reject the character in code. In text that a condition skips they read
+    past it, so a directive in such a string can take effect there. }
   procedure ScanString;
   var
     Quote: AnsiChar;
+    Text: string;
   begin
     Quote := ASource[Index];
     Advance;
@@ -815,6 +823,13 @@ var
       begin
         Advance;
         Continue;
+      end;
+      if (Quote = '`') and AScan.RejectAmbiguous and (AConditional or (ConditionalDepth > 0)) then
+      begin
+        Text := Copy(ASource, StartIndex, Index - StartIndex);
+        if (Pos('{$', Text) > 0) or (Pos('(*$', Text) > 0) then
+          RaiseLexicalError(ASourceName, 'only FPC 3.3.1 and later skip the directive in this string',
+            StartLine, StartColumn);
       end;
       AddToken(ptString, False);
       Exit;

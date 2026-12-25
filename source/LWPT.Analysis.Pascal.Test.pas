@@ -361,8 +361,33 @@ const
 var
   Mode: TLWPTPascalCommentMode;
   Tokens: TLWPTPascalTokenArray;
-  Problem: string;
+  Problem, Name: string;
 begin
+  { FPC 3.3.1 sets the switch in these modes. }
+  for Name in TStringArray.Create('objfpc', 'Delphi', 'delphiunicode') do
+  begin
+    Tokens := TokenizePascal('{$mode ' + Name + '}`{ ''`', 'text.pas', True);
+    Expect<Integer>(Length(Tokens)).ToBe(2);
+    Mode := Default(TLWPTPascalCommentMode);
+    PascalCommentOption('-M' + Name, Mode);
+    Expect<Boolean>(Mode.Backticks).ToBe(True);
+    PascalCommentOption('-So', Mode);
+    Expect<Boolean>(Mode.Backticks).ToBe(False);
+    PascalCommentOption('-S2', Mode);
+    Expect<Boolean>(Mode.Backticks).ToBe(True);
+    PascalCommentOption('-Mtp', Mode);
+    Expect<Boolean>(Mode.Backticks).ToBe(False);
+  end;
+  { FPC 3.2 acts on a directive in such a string where it skips the text. }
+  Problem := '';
+  try
+    TokenizePascal('{$mode objfpc}{$if X}`{$else}`{$endif}', 'text.pas', True);
+  except
+    on E: ELWPTPascalAnalysisError do Problem := E.Message;
+  end;
+  Expect<Boolean>(Pos('text.pas(1,22): only FPC 3.3.1', Problem) = 1).ToBe(True);
+  Tokens := TokenizePascal('{$mode objfpc}{$if X}`{$else}`{$endif}', 'text.pas');
+  Expect<Integer>(Length(Tokens)).ToBe(4);
   Tokens := TokenizePascal(Switch + 'X := `one '' {'#10'``two`` (*'#10'{$I no.inc}`; ''`''', 'text.pas', True);
   Expect<Integer>(Length(Tokens)).ToBe(6);
   Expect<Integer>(Ord(Tokens[3].Kind)).ToBe(Ord(ptString));
