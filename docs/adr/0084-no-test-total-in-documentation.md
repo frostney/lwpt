@@ -34,6 +34,7 @@ one when it decides whether a pull request can merge.
 ## Consequences
 
 Pull requests that add tests to different programs no longer conflict here,
-unless they add rows next to each other. The total is the sum of the
-inventory's rows for a platform, or of the records that
-`lwpt test --inventory` prints.
+unless they add rows next to each other. The total for the current platform is
+the sum of the records that `lwpt test --inventory` prints. Adding up the rows
+of `tests/test-inventory.tsv` does not give it: a program can have several rows
+that match one platform, and only the most specific one counts.

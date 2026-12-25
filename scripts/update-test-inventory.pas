@@ -2,7 +2,8 @@
 
 { Writes the count cell of each test program in docs/contributor/testing.md
   from tests/test-inventory.tsv, or checks it with --check. InstantFPC
-  compiles this again only when this file changes, not LWPT.TestInventory. }
+  reuses its compiled copy until this file changes: after a change to
+  LWPT.TestInventory, run it with instantfpc -B. }
 program UpdateTestInventory;
 
 {$mode delphi}{$H+}
