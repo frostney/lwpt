@@ -1808,6 +1808,14 @@ begin
           { Preserve the process failure already unwinding this worker. Session
             teardown remains the bounded fallback for a failed cancellation. }
         end;
+        CleanupFailure := RemoveTestTemporaryDirectory(TemporaryDirectory);
+        if CleanupFailure <> '' then
+        begin
+          CleanupFailure := E.Message + '; temporary directory "'
+            + TemporaryDirectory + '" is left: ' + CleanupFailure;
+          TemporaryDirectory := '';
+          raise ELWPTProcessRunnerError.Create(CleanupFailure);
+        end;
         raise;
       end;
     end;
@@ -1816,10 +1824,12 @@ begin
       another worker. On a normal process return, cancellation failure remains
       a worker error so a live session cannot strand its remaining queue. }
     ALease.CancelPendingDelegation;
-    if FFailOnLeftovers then Leftovers := TestLeftovers(TemporaryDirectory);
+    if FFailOnLeftovers and not FInventory then
+      Leftovers := TestLeftovers(TemporaryDirectory);
   finally
     TestProcess.Free;
-    CleanupFailure := RemoveTestTemporaryDirectory(TemporaryDirectory);
+    if TemporaryDirectory <> '' then
+      CleanupFailure := RemoveTestTemporaryDirectory(TemporaryDirectory);
   end;
   if CleanupFailure <> '' then
   begin

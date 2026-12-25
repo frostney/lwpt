@@ -46,10 +46,17 @@ end;
 procedure TTestTemporaryTests.TestDirectoriesAreEmptyAndDistinct;
 var
   First, Second: string;
+  {$IFDEF UNIX}
+  Info: TStat;
+  {$ENDIF}
 begin
   First := CreateTestTemporaryDirectory(FScratch);
   Second := CreateTestTemporaryDirectory(FScratch);
   Expect<Boolean>(First <> Second).ToBe(True);
+  {$IFDEF UNIX}
+  Expect<Integer>(FpStat(First, Info)).ToBe(0);
+  Expect<Integer>(Info.st_mode and &777).ToBe(&700);
+  {$ENDIF}
   Expect<string>(TestLeftovers(First)).ToBe('');
   Expect<string>(RemoveTestTemporaryDirectory(First)).ToBe('');
   Expect<Boolean>(DirectoryExists(First)).ToBe(False);

@@ -188,16 +188,17 @@ procedure TTestLimitsIntegration.TestLeftoversFailWhenChecked;
 const
   LEAVE_FILE =
     'begin'#10
-    + '  Save(''build/Leaves.dir'', GetTempDir(False));'#10
+    + '  Save(''build/'' + LEAVE_NAME + ''.dir'', GetTempDir(False));'#10
     + '  Save(IncludeTrailingPathDelimiter(GetTempDir(False))'#10
     + '    + ''left.txt'', ''x'');'#10
     + '  Halt(LEAVE_EXIT);'#10
     + 'end.'#10;
 var
+  Report: string;
   Run: TLwptResult;
 begin
   SetupProject('fail-on-leftovers = true'#10);
-  AddProgram('Leaves', 'const LEAVE_EXIT = 0;'#10 + LEAVE_FILE);
+  AddProgram('Leaves', 'const LEAVE_EXIT = 0; LEAVE_NAME = ''Leaves'';'#10 + LEAVE_FILE);
   AddProgram('Cleans',
     'var Path: string;'#10
     + 'begin'#10
@@ -207,9 +208,14 @@ begin
     + '  if not DeleteFile(Path) then Halt(1);'#10
     + 'end.'#10);
   { The program's own failure is the one to show. }
-  AddProgram('Breaks', 'const LEAVE_EXIT = 3;'#10 + LEAVE_FILE);
-  Run := RunLwpt(['test'], FScratch);
+  AddProgram('Breaks', 'const LEAVE_EXIT = 3; LEAVE_NAME = ''Breaks'';'#10 + LEAVE_FILE);
+  Run := RunLwpt(['test', '--report', 'build/report.json'], FScratch);
   Expect<Integer>(Run.ExitCode).ToBe(1);
+  Report := Recorded('report.json');
+  Expect<Boolean>(Pos('"path":"source/Leaves.Test.pas","status":"run-failed",'
+    + '"exitCode":0', Report) > 0).ToBe(True);
+  Expect<Boolean>(Pos('"failedPaths":["source/Breaks.Test.pas",'
+    + '"source/Leaves.Test.pas"]', Report) > 0).ToBe(True);
   Expect<Boolean>(Pos('Breaks.Test.pas ... FAIL (exit 3)', Run.Stdout) > 0)
     .ToBe(True);
   Expect<Boolean>(DirectoryExists(Recorded('Leaves.dir'))).ToBe(False);
@@ -219,7 +225,7 @@ begin
     .ToBe(True);
 
   SetupProject('bail = 0'#10);
-  AddProgram('Leaves', 'const LEAVE_EXIT = 0;'#10 + LEAVE_FILE);
+  AddProgram('Leaves', 'const LEAVE_EXIT = 0; LEAVE_NAME = ''Leaves'';'#10 + LEAVE_FILE);
   Run := RunLwpt(['test'], FScratch);
   DumpRunFailure('unchecked leftovers', Run, 0);
   Expect<Integer>(Run.ExitCode).ToBe(0);
