@@ -668,6 +668,7 @@ begin
         + AHook.Inputs[i]);
     Fields.Add('output=' + IntToStr(Length(AHook.Output)) + ':'
       + AHook.Output);
+    if AHook.LinkFiles then Fields.Add('link-files');
     for i := 0 to High(AContext) do
       Fields.Add('context=' + IntToStr(Length(AContext[i])) + ':'
         + AContext[i]);

@@ -43,6 +43,7 @@ type
       const AVersionConstraint: string = '*');
     destructor Destroy; override;
     function SearchesProjectRoot: Boolean; override;
+    function LinkMapArguments: LWPT.Core.TStringArray; override;
     function ConfiguredTarget: TLWPTTarget; override;
     function DefaultArtifactOS(const ADefault: TLWPTTarget): string; override;
     function CompilerID: string; override;
@@ -611,6 +612,12 @@ begin
   FVersionConstraint := AVersionConstraint;
   FProbeCache := TList.Create;
   InitCriticalSection(FProbeCriticalSection);
+end;
+
+function TLWPTFPCCompilerDriver.LinkMapArguments: LWPT.Core.TStringArray;
+begin
+  Result := nil;
+  AppendStrings(Result, ['-Xm']);
 end;
 
 function TLWPTFPCCompilerDriver.SearchesProjectRoot: Boolean;

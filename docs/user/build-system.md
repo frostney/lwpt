@@ -1180,6 +1180,34 @@ target. Per-entry postbuild hooks receive the entry's
 A hook with `inputs` and `output` runs again when its mode or target differs
 from its last run. See [ADR-0076](../adr/0076-hook-build-context.md).
 
+### Give a postbuild hook the linker map and object files
+
+A step that edits the linked program, such as one that writes a SafeSEH table,
+can need the linker map and the object files behind it. Set `link-files` on
+the entry's postbuild hook:
+
+```toml
+[build.app]
+source = "source/app.pas"
+postbuild = { safeseh = { command = "instantfpc", args = ["scripts/safeseh.pas"], link-files = true } }
+```
+
+| Variable | Value |
+| --- | --- |
+| `LWPT_BUILD_LINK_MAP` | The linker map of `LWPT_BUILD_OUTPUT` |
+| `LWPT_BUILD_OBJECT_DIR` | The directory of the entry's object files |
+
+LWPT asks the compiler for the map (`-Xm`), keeps it and the object files with
+the cached result, and restores them on a cache hit. The paths inside the map
+name the restored files, also when another checkout built the program. Object
+files that lie elsewhere, such as the compiler's runtime units, stay where they
+are and are not copied.
+
+Both variables are empty for an entry whose postbuild hooks do not ask, and
+its cached result stays as small as before. `link-files` is an error on any
+other hook and with a compiler driver other than `fpc`. See
+[ADR-0077](../adr/0077-link-files-for-postbuild-hooks.md).
+
 ### Hook commands and freshness
 
 InstantFPC normally shares a cache by script filename. LWPT gives each

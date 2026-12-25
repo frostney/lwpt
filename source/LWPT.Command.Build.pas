@@ -98,9 +98,11 @@ uses
   LWPT.Command.Common,
   LWPT.Command.Selection,
   LWPT.CompilerDriver.FPC,
+  LWPT.LinkFiles,
   LWPT.Observability,
   LWPT.ProducerLease,
   LWPT.ProgressReporter,
+  LWPT.TestArtifactSet,
   LWPT.ToolProcess,
   LWPT.UnitCache,
   LWPT.UnitView,
@@ -129,6 +131,10 @@ type
     UnitCandidate: TLWPTUnitCandidate;
     CacheDiagnostic: string;
     CacheUnixMode: Integer;
+    { The kind CacheSnapshot is stored as. }
+    CacheKind: string;
+    { Set for an entry whose hooks ask for link files (ADR-0077). }
+    LinkMap: string;
     ProducerLease: TLWPTProducerLease;
     ProjectRoot: string;
     CfgPath: string;
@@ -578,6 +584,7 @@ begin
     AddDefinition(AHooks[i].Name);
     AddDefinition(AHooks[i].Runnable.Command);
     AddDefinition(AHooks[i].Output);
+    if AHooks[i].LinkFiles then AddDefinition('link-files');
     AddInput(AHooks[i].Runnable.Command);
     for j := 0 to High(AHooks[i].Runnable.Args) do
       AddDefinition(AHooks[i].Runnable.Args[j]);
@@ -780,6 +787,15 @@ begin
       [ARequest.OutputKind]);
 end;
 
+function NeedsLinkFiles(const AHooks: THookArray): Boolean;
+var
+  i: Integer;
+begin
+  Result := False;
+  for i := 0 to High(AHooks) do
+    if AHooks[i].LinkFiles then Exit(True);
+end;
+
 function BuildOneEntry(const AManifestPath: string; const AMan: TManifest;
   const AManifestContentHash: string;
   const T: TLWPTBuildEntry; const APlan: TLWPTEntryPlan;
@@ -811,7 +827,85 @@ var
   UnitRun: TLWPTUnitRun;
   ScanDirs: LWPT.Core.TStringArray;
   LastProgressAt, WaitNow, WaitStartedAt: QWord;
-  ReleasingWorkerForWait: Boolean;
+  ReleasingWorkerForWait, KeepLinkFiles: Boolean;
+  LinkStaging: TLWPTLinkStaging;
+
+  { Copies the reusable result into this entry's staging, with its link
+    files when a hook asks for them. A result that cannot be used leaves
+    nothing behind and counts as a miss. }
+  function MaterializeCached: Boolean;
+  var
+    ArtifactIndex: Integer;
+    BundlePath: string;
+    Restored: TLWPTArtifactArray;
+  begin
+    if not KeepLinkFiles then
+      Exit(ACache.Materialize(CacheFingerprint, CandidateBin,
+        JobRoot + '/cache-tmp', CachedResult, CacheReason));
+    BundlePath := JobRoot + '/cache-tmp/' + LINKED_ARTIFACT_SET_KIND;
+    Result := ACache.Materialize(CacheFingerprint, BundlePath,
+      JobRoot + '/cache-tmp', CachedResult, CacheReason);
+    if not Result then Exit;
+    try
+      Result := MaterializeTestArtifactSet(BundlePath, JobRoot, Restored,
+        CacheReason);
+    finally
+      SysUtils.DeleteFile(BundlePath);
+    end;
+    if not Result then Exit;
+    Result := False;
+    try
+      for ArtifactIndex := 0 to High(Restored) do
+        if Restored[ArtifactIndex].Kind
+           = Request.BuildRequest.OutputKind then
+        begin
+          CachedResult.ArtifactKind := Restored[ArtifactIndex].Kind;
+          CachedResult.ArtifactDigest := Restored[ArtifactIndex].Digest;
+          Result := FileExists(CandidateBin);
+        end;
+      if Result then RelocateLinkFiles(LinkStaging)
+      else CacheReason := 'result-kind-mismatch';
+    except
+      on E: Exception do
+      begin
+        Result := False;
+        CacheReason := 'link-files-invalid';
+      end;
+    end;
+    if not Result then
+      for ArtifactIndex := 0 to High(Restored) do
+        SysUtils.DeleteFile(Restored[ArtifactIndex].Path);
+  end;
+
+  procedure RecordLinkFiles;
+  begin
+    if KeepLinkFiles then ACompiled.LinkMap := RequireLinkMap(LinkStaging);
+  end;
+
+  { Bundles what the compile left before any hook can change it. Without a
+    bundle the entry still builds; only its result is not reused. }
+  procedure SnapshotLinkedArtifacts;
+  var
+    Artifacts: TLWPTArtifactArray;
+  begin
+    try
+      Artifacts := CollectLinkFiles(LinkStaging);
+      SetLength(Artifacts, Length(Artifacts) + 1);
+      Artifacts[High(Artifacts)] := Default(TLWPTArtifact);
+      Artifacts[High(Artifacts)].Kind := Request.BuildRequest.OutputKind;
+      Artifacts[High(Artifacts)].Path := CandidateBin;
+      CacheSnapshot := JobRoot + '/cache-artifact/'
+        + LINKED_ARTIFACT_SET_KIND;
+      WriteTestArtifactSet(JobRoot, CacheSnapshot, Artifacts);
+      ACompiled.CacheKind := LINKED_ARTIFACT_SET_KIND;
+      ACompiled.CacheUnixMode := BuildArtifactUnixMode(CacheSnapshot);
+      ACompiled.CacheSnapshot := CacheSnapshot;
+    except
+      on E: Exception do
+        AOutput := AOutput + 'cache store skipped: link files: '
+          + E.Message + LineEnding;
+    end;
+  end;
 
   function RevalidateWaitedFingerprint: Boolean;
   var
@@ -857,6 +951,7 @@ var
     ACompiled.Request := Request;
     ACompiled.PostBuild := RetargetPostBuildHooks(T.PostBuild,
       OutBin, CandidateBin);
+    RecordLinkFiles;
     Result := True;
   end;
 
@@ -934,6 +1029,20 @@ begin
   Request.Environment[0] := PROJECT_NAME + '_FPC_UNIT_PATHS='
     + GetEnvironmentVariable(PROJECT_NAME + '_FPC_UNIT_PATHS');
   Request.ProjectSearch := ConfigureBuildInputs(Request.BuildRequest, AMan, T, ADriver);
+  KeepLinkFiles := NeedsLinkFiles(T.PostBuild);
+  LinkStaging := Default(TLWPTLinkStaging);
+  LinkStaging.ProjectRoot := ProjectRoot;
+  LinkStaging.StagingRoot := JobRoot;
+  LinkStaging.ExecutableDirectory := BinDir;
+  LinkStaging.ObjectDirectory := UnitOutDir;
+  if KeepLinkFiles then
+  begin
+    AppendStrings(Request.BuildRequest.Inputs.ExtraArguments,
+      ADriver.LinkMapArguments);
+    { A result with link files is stored in another form than one without,
+      also when the entry's own flags ask for a map. }
+    AppendStrings(Request.Environment, [LINKED_ARTIFACT_SET_KIND + '=1']);
+  end;
   SetLength(Request.WorkspacePaths, Length(AMan.Workspaces));
   for i := 0 to High(AMan.Workspaces) do
     Request.WorkspacePaths[i] := AMan.Workspaces[i].Path;
@@ -990,8 +1099,7 @@ begin
   else if CacheFingerprint = '' then CacheReason := 'unbounded-inputs'
   else if AUseCache and Assigned(ACache) then
     try
-      if ACache.Materialize(CacheFingerprint, CandidateBin,
-           JobRoot + '/cache-tmp', CachedResult, CacheReason)
+      if MaterializeCached
          and AcceptCachedResult('cache hit') then
         Exit(True);
 
@@ -1025,8 +1133,7 @@ begin
             Exit(False);
           end;
           Sleep(PRODUCER_LEASE_POLL_MILLISECONDS);
-          if ACache.Materialize(CacheFingerprint, CandidateBin,
-               JobRoot + '/cache-tmp', CachedResult, CacheReason) then
+          if MaterializeCached then
           begin
             if not RevalidateWaitedFingerprint then
             begin
@@ -1078,8 +1185,7 @@ begin
       { The prior producer may have published immediately before releasing
         its guard. Re-check the verified fingerprint after becoming owner so
         takeover never recompiles a result that is already complete. }
-      if ACache.Materialize(CacheFingerprint, CandidateBin,
-           JobRoot + '/cache-tmp', CachedResult, CacheReason)
+      if MaterializeCached
          and AcceptCachedResult('cache takeover hit') then
       begin
         FreeAndNil(ACompiled.ProducerLease);
@@ -1162,10 +1268,14 @@ begin
     ACompiled.CacheFingerprint := CacheFingerprint;
     ACompiled.CacheDiagnostic := 'cache miss: ' + CacheReason;
     ACompiled.CacheUnixMode := BuildArtifactUnixMode(CandidateBin);
+    ACompiled.CacheKind := Request.BuildRequest.OutputKind;
+    RecordLinkFiles;
     CacheSnapshot := JobRoot + '/cache-artifact/'
       + ExtractFileName(CandidateBin);
     ForceDirectories(ExtractFileDir(CacheSnapshot));
-    if (CacheFingerprint <> '')
+    if (CacheFingerprint <> '') and KeepLinkFiles then
+      SnapshotLinkedArtifacts
+    else if (CacheFingerprint <> '')
        and CopyFileContent(CandidateBin, CacheSnapshot) then
       ACompiled.CacheSnapshot := CacheSnapshot;
     ACompiled.ProjectRoot := ProjectRoot;
@@ -1639,7 +1749,7 @@ var
   SelectedOutputs: TStringArray;
   CurrentCompilerCapabilities: TLWPTCompilerCapabilities;
   WholePostBuild: THookArray;
-  HookEnvironment: array of string;
+  HookEnvironment: LWPT.Core.TStringArray;
   HasEdges, MadeProgress, AwaitingCapacity: Boolean;
   StartedAt, NowTick: QWord;
   StartTicks: array of QWord;
@@ -1716,12 +1826,12 @@ var
 
   procedure RunEntryPostBuild(const AIndex: Integer);
   begin
-    SetLength(HookEnvironment, 3);
-    HookEnvironment[0] := BUILD_ENTRY_ENV + '=' + Compiled[AIndex].Name;
-    HookEnvironment[1] := BUILD_OUTPUT_ENV + '='
-      + Compiled[AIndex].CandidateBin;
-    HookEnvironment[2] := BUILD_PUBLIC_OUTPUT_ENV + '='
-      + Compiled[AIndex].OutBin;
+    HookEnvironment := LinkFileEnvironment(Compiled[AIndex].LinkMap,
+      Compiled[AIndex].Request.BuildRequest.Outputs.ObjectDirectory);
+    AppendStrings(HookEnvironment, [
+      BUILD_ENTRY_ENV + '=' + Compiled[AIndex].Name,
+      BUILD_OUTPUT_ENV + '=' + Compiled[AIndex].CandidateBin,
+      BUILD_PUBLIC_OUTPUT_ENV + '=' + Compiled[AIndex].OutBin]);
     RunHooksWithEnvironment('postbuild:' + Man.BuildEntries[AIndex].Name,
       Compiled[AIndex].PostBuild, ProjectRoot, ResolveTmpDir(Man),
       HookEnvironment, Session.SessionRoot, BuildHookContext(ModeStr,
@@ -1830,7 +1940,7 @@ var
               StoreUnitCandidate(Cache, Compiled[AIndex].UnitCandidate);
               if Cache.Store(Compiled[AIndex].CacheFingerprint,
                    Compiled[AIndex].CacheSnapshot,
-                   PublicationRequest.BuildRequest.OutputKind,
+                   Compiled[AIndex].CacheKind,
                    Compiled[AIndex].CacheUnixMode) then
                 CapturedOutputs[AIndex] := CapturedOutputs[AIndex]
                   + 'cache stored: ' + Compiled[AIndex].CacheFingerprint

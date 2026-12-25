@@ -195,6 +195,8 @@ type
       candidate. Its path changes with every session, so no record of a
       run is kept for it and its gate never skips on a record. }
     SessionPrivateOutput : Boolean;
+    { The command reads the linker map and object files (ADR-0077). }
+    LinkFiles : Boolean;
   end;
   THookArray = array of THook;
 
@@ -1131,7 +1133,7 @@ end;
 procedure ParseHookEntry(ANode: TTOMLNode; const AName, AContext: string;
   out AHook: THook);
 var
-  ArgsNode, InputsNode: TTOMLNode;
+  ArgsNode, InputsNode, LinkFilesNode: TTOMLNode;
   i, n: Integer;
 begin
   AHook := Default(THook);
@@ -1174,6 +1176,9 @@ begin
   end;
 
   AHook.Output := TomlStr(ANode, 'output', '');
+  LinkFilesNode := TomlGet(ANode, 'link-files');
+  AHook.LinkFiles := (LinkFilesNode <> nil)
+    and (LinkFilesNode.ScalarText = 'true');
 
   { Staleness-pair invariant: inputs + output are both present or
     both absent. Mismatched declaration is a hard error to keep the
@@ -1185,8 +1190,9 @@ begin
       + '(always-run). See ADR-0011.', [AContext, AName]);
 end;
 
+{ Only a hook that runs on one linked program can have its link files. }
 procedure ParseHookSection(ANode: TTOMLNode; const ASectionName: string;
-  out AHooks: THookArray);
+  out AHooks: THookArray; const ALinkedProgram: Boolean = False);
 var
   Pair: TTOMLNodeMap.TKeyValuePair;
   H: THook;
@@ -1197,6 +1203,10 @@ begin
   for Pair in ANode.Children do
   begin
     ParseHookEntry(Pair.Value, Pair.Key, '[' + ASectionName + ']', H);
+    if H.LinkFiles and not ALinkedProgram then
+      raise EManifestError.CreateFmt(
+        '[%s] "%s": "link-files" needs one linked program; only a build '
+        + 'entry''s postbuild hook has one', [ASectionName, Pair.Key]);
     n := Length(AHooks);
     SetLength(AHooks, n + 1);
     AHooks[n] := H;
@@ -2212,7 +2222,7 @@ begin
           ParseHookSection(TomlGet(BuildNode, 'prebuild'),
             'build.prebuild', Entry.PreBuild);
           ParseHookSection(TomlGet(BuildNode, 'postbuild'),
-            'build.postbuild', Entry.PostBuild);
+            'build.postbuild', Entry.PostBuild, True);
         end;
         if Entry.Output = '' then Entry.Output := 'build/' + Result.Name;
         SetLength(Result.BuildEntries, 1);
@@ -2240,7 +2250,7 @@ begin
               ParseHookSection(TomlGet(EntryNode, 'prebuild'),
                 'build.' + Entry.Name + '.prebuild', Entry.PreBuild);
               ParseHookSection(TomlGet(EntryNode, 'postbuild'),
-                'build.' + Entry.Name + '.postbuild', Entry.PostBuild);
+                'build.' + Entry.Name + '.postbuild', Entry.PostBuild, True);
             end;
           end;
           j := Length(Result.BuildEntries);
