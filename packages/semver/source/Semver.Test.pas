@@ -61,6 +61,7 @@ type
     procedure TestPrereleaseRangeAcceptsItsRelease;
     procedure TestMinVersion;
     procedure TestLessThanRange;
+    procedure TestIncrementKeepsThePrerelease;
     procedure TestGreaterThanRange;
   end;
 
@@ -295,6 +296,28 @@ begin
   Expect<string>(Lowest('^1.0.0 >0.0.1')).ToBe('1.0.0');
 end;
 
+procedure TSemverRangeBounds.TestIncrementKeepsThePrerelease;
+
+  function Next(const AVersion, AIdentifier: string): string;
+  begin
+    Result := Increment(AVersion, 'pre', DefaultSemverOptions,
+      AIdentifier, False, False);
+  end;
+
+begin
+  { The values are node-semver's. }
+  Expect<string>(Next('1.2.3-alpha.99999999999999999999', 'alpha'))
+    .ToBe('1.2.3-alpha.99999999999999999999.0');
+  Expect<string>(Next('1.2.3-99999999999999999999', ''))
+    .ToBe('1.2.3-99999999999999999999.0');
+  Expect<string>(Next('1.2.3-alpha.beta', '')).ToBe('1.2.3-alpha.beta.0');
+  Expect<string>(Next('1.2.3-alpha.1.beta', ''))
+    .ToBe('1.2.3-alpha.2.beta');
+  Expect<string>(Next('1.2.3-alpha.1', 'alpha')).ToBe('1.2.3-alpha.2');
+  Expect<string>(Next('1.2.3-alpha', 'alpha')).ToBe('1.2.3-alpha.0');
+  Expect<string>(Next('1.2.3-alpha.1', 'beta')).ToBe('1.2.3-beta.0');
+end;
+
 procedure TSemverRangeBounds.TestLessThanRange;
 begin
   Expect<Boolean>(Below('1.4.0', '^1.5.0')).ToBe(True);
@@ -324,6 +347,8 @@ begin
   Test('the lowest version is the highest lower bound', TestMinVersion);
   Test('a version below everything a range accepts', TestLessThanRange);
   Test('a version above everything a range accepts', TestGreaterThanRange);
+  Test('a prerelease increment keeps every identifier',
+    TestIncrementKeepsThePrerelease);
 end;
 
 begin

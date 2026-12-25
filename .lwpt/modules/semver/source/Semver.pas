@@ -906,6 +906,7 @@ procedure SetPrereleaseIdentifier(var ASemver: TSemver;
   const AIdentifier: string; const AHasIdentifierBase, AIdentifierBase: Boolean);
 var
   BaseValue: Int64;
+  I: Integer;
 begin
   if AHasIdentifierBase and AIdentifierBase then
     BaseValue := 1
@@ -921,27 +922,22 @@ begin
   end
   else
   begin
-    while Length(ASemver.Prerelease) > 0 do
+    { Every identifier stays: dropping one would lower the version. The last
+      number counts up, or a new one follows when there is none. }
+    I := High(ASemver.Prerelease);
+    while (I >= 0) and (ASemver.Prerelease[I].Kind <> sikNumeric) do
+      Dec(I);
+    if I >= 0 then
+      Inc(ASemver.Prerelease[I].NumericValue)
+    else
     begin
-      if ASemver.Prerelease[High(ASemver.Prerelease)].Kind = sikNumeric then
-      begin
-        Inc(ASemver.Prerelease[High(ASemver.Prerelease)].NumericValue);
-        ASemver.Prerelease[High(ASemver.Prerelease)].TextValue :=
-          IntToStr(ASemver.Prerelease[High(ASemver.Prerelease)].NumericValue);
-        Break;
-      end;
-      if High(ASemver.Prerelease) = 0 then
-        Break;
-      SetLength(ASemver.Prerelease, Length(ASemver.Prerelease) - 1);
+      I := Length(ASemver.Prerelease);
+      SetLength(ASemver.Prerelease, I + 1);
+      ASemver.Prerelease[I].Kind := sikNumeric;
+      ASemver.Prerelease[I].NumericValue := BaseValue;
     end;
-    if (Length(ASemver.Prerelease) = 1) and
-      (ASemver.Prerelease[0].Kind <> sikNumeric) then
-    begin
-      SetLength(ASemver.Prerelease, 2);
-      ASemver.Prerelease[1].Kind := sikNumeric;
-      ASemver.Prerelease[1].NumericValue := BaseValue;
-      ASemver.Prerelease[1].TextValue := IntToStr(BaseValue);
-    end;
+    ASemver.Prerelease[I].TextValue :=
+      IntToStr(ASemver.Prerelease[I].NumericValue);
   end;
 
   if AIdentifier <> '' then
@@ -950,7 +946,7 @@ begin
       IdentifierEqualsText(ASemver.Prerelease[0], AIdentifier) then
     begin
       if (Length(ASemver.Prerelease) > 1) and
-        (ASemver.Prerelease[1].Kind <> sikNumeric) then
+        not IsNumericIdentifierText(ASemver.Prerelease[1].TextValue) then
       begin
         if AHasIdentifierBase and not AIdentifierBase then
           SetLength(ASemver.Prerelease, 1)
