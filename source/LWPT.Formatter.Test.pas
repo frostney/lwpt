@@ -1053,16 +1053,52 @@ begin
     'end;',
     'end.']));
   { FPC 3.2 cannot compile a string that spans lines. }
-  Path := WriteTempPas('BacktickString', 'program BacktickString;'#10'{$modeswitch multilinestrings}'#10'procedure Describe(count: Integer);'#10
-    + 'begin'#10'  WriteLn(`{ count  '#10'uses B, A; ``count``  `, count);'#10'end;'#10'begin'#10'end.'#10);
+  Path := WriteTempPas('BacktickString', SourceLines([
+    'program BacktickString;',
+    '{$modeswitch multilinestrings}',
+    'procedure Describe(count: Integer);',
+    'begin',
+    '  WriteLn(`{ count  ',
+    'uses B, A; ``count``  `, count);',
+    'end;',
+    'begin',
+    'end.']));
   FormatFile(Path, rmFormat);
-  Expect<string>(ReadFile(Path)).ToBe('program BacktickString;'#10'{$modeswitch multilinestrings}'#10'procedure Describe(ACount: Integer);'#10
-    + 'begin'#10'  WriteLn(`{ count  '#10'uses B, A; ``count``  `, ACount);'#10'end;'#10'begin'#10'end.'#10);
-  Path := WriteTempPas('QuotedLines', 'program QuotedLines;'#10'{$mode delphi}'#10'procedure Describe(count: Integer);'#10
-    + 'begin'#10'  WriteLn('''''''#10'  it''s { count  '#10'  uses B, A;'#10'  ''''''+''count'', count);'#10'end;'#10'begin'#10'end.'#10);
+  Expect<string>(ReadFile(Path)).ToBe(SourceLines([
+    'program BacktickString;',
+    '{$modeswitch multilinestrings}',
+    'procedure Describe(ACount: Integer);',
+    'begin',
+    '  WriteLn(`{ count  ',
+    'uses B, A; ``count``  `, ACount);',
+    'end;',
+    'begin',
+    'end.']));
+  Path := WriteTempPas('QuotedLines', SourceLines([
+    'program QuotedLines;',
+    '{$mode delphi}',
+    'procedure Describe(count: Integer);',
+    'begin',
+    '  WriteLn(''''''',
+    '  it''s { count  ',
+    '  uses B, A;',
+    '  ''''''+''count'', count);',
+    'end;',
+    'begin',
+    'end.']));
   FormatFile(Path, rmFormat);
-  Expect<string>(ReadFile(Path)).ToBe('program QuotedLines;'#10'{$mode delphi}'#10'procedure Describe(ACount: Integer);'#10
-    + 'begin'#10'  WriteLn('''''''#10'  it''s { count  '#10'  uses B, A;'#10'  ''''''+''count'', ACount);'#10'end;'#10'begin'#10'end.'#10);
+  Expect<string>(ReadFile(Path)).ToBe(SourceLines([
+    'program QuotedLines;',
+    '{$mode delphi}',
+    'procedure Describe(ACount: Integer);',
+    'begin',
+    '  WriteLn(''''''',
+    '  it''s { count  ',
+    '  uses B, A;',
+    '  ''''''+''count'', ACount);',
+    'end;',
+    'begin',
+    'end.']));
 end;
 
 procedure TFormatCommentsAndStrings.TestRealParameterStillGetsItsPrefix;

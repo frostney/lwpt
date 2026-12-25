@@ -1863,7 +1863,9 @@ procedure TLWPTPrivateUnits.TestPinnedCompiler;
 var
   Command, Log: string;
 begin
-  if RunChildCommand('', TestCompilerExecutable, ['-PB'], Command) <> 0 then Fail('fpc -PB failed');
+  { The compiler itself does not know -PB. }
+  if RunChildCommand('', TestCompilerExecutable, ['-PB'], Command) <> 0 then
+    Command := TestCompilerExecutable;
   Command := StringReplace(Trim(Command), '\', '/', [rfReplaceAll]);
   WriteTextFile(FRoot + '/' + FTool + '.toml', Manifest
     + '[compiler]'#10'default = "pinned"'#10'[compiler.profiles.pinned]'#10
