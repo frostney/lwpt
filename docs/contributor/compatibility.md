@@ -170,10 +170,9 @@ wait for installation to finish before reading it. Follow
 [install recovery](./tooling.md#install-lock--crash-recovery) after
 interruption.
 
-Project install hooks run outside the transaction, including on frozen
-installs. They can write files. A postinstall failure can follow a
-successful commit. Inspect the worktree before retrying. Source edits by
-the formatter, scaffolding and scripts have separate write behavior.
+See [install hooks and lock boundaries](./tooling.md#install-lock--crash-recovery)
+before retrying an install after a hook failure. Source edits by the
+formatter, scaffolding and scripts have separate write behavior.
 See [atomic writes](./tooling.md#atomic-writes--exdev-rename-fallback).
 
 Compiler jobs use [private sessions](../user/build-system.md#session-staging-and-public-outputs).
@@ -226,7 +225,8 @@ arguments so the shell does not expand them.
 
 Check `schema` and `version` before reading a report. Analysis reports use
 `schemaVersion` at two levels. Allow extra object fields. Within a version,
-required fields retain their types and meanings. Incompatible changes
+required fields retain their types and meanings. A test report's job `status`
+can gain values: treat an unknown one as a failure. Incompatible changes
 require a new version and a transition that keeps 1.x clients working.
 A command error can precede any JSON output.
 
