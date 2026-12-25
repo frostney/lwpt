@@ -47,13 +47,15 @@ cannot stand in for each other.
 Rewrite the paths in a restored map. A map names each object file by the path
 the linker read, inside the staging of the session that linked. The set
 therefore records the staging and project directories it came from, and a
-restore replaces both with its own. The alternative was to tell hooks to match
+restore replaces both with its own. A map that still names the old session
+afterwards, because the linker spelled its path another way, is not used and
+the program is compiled again. The alternative was to tell hooks to match
 files by name only. Every hook would then need code for a problem that exists
 only on a cache hit.
 
 ## Consequences
 
 An entry that asks compiles with a map, stores more and restores more. A
-program with more than 1,024 link files still builds, but is not cached.
+program with more than 1,021 object files still builds, but is not cached.
 Changing `link-files` recompiles the entry once. The map keeps the paths of
 object files outside the project, which LWPT does not copy.

@@ -114,6 +114,7 @@ const
   FPC_SHARED_STRING_FLAG = '-Sh';
   FPC_RELEASE_OPTIMIZATION_FLAG = '-O4';
   FPC_RELEASE_STRIP_FLAG = '-Xs';
+  FPC_LINK_MAP_FLAG = '-Xm';
   FPC_RELEASE_SMART_LINK_FLAG = '-CX';
   FPC_RELEASE_SMART_LINK_UNITS_FLAG = '-XX';
   FPC_DEV_OPTIMIZATION_FLAG = '-O-';
@@ -617,7 +618,7 @@ end;
 function TLWPTFPCCompilerDriver.LinkMapArguments: LWPT.Core.TStringArray;
 begin
   Result := nil;
-  AppendStrings(Result, ['-Xm']);
+  AppendStrings(Result, [FPC_LINK_MAP_FLAG]);
 end;
 
 function TLWPTFPCCompilerDriver.SearchesProjectRoot: Boolean;

@@ -34,6 +34,8 @@ type
     ObjectDirectory: string;
   end;
 
+procedure AddArtifact(var AArtifacts: TLWPTArtifactArray;
+  const AKind, APath: string);
 { The map of the program linked into the executable directory. Raises
   ELWPTError when the linker left none. }
 function RequireLinkMap(const AStaging: TLWPTLinkStaging): string;
@@ -42,7 +44,8 @@ function CollectLinkFiles(const AStaging: TLWPTLinkStaging):
   TLWPTArtifactArray;
 { Whether CollectLinkFiles added AArtifact, not the compiler driver. }
 function IsLinkArtifact(const AArtifact: TLWPTArtifact): Boolean;
-{ Points a restored map at this staging and removes the note. }
+{ Points a restored map at this staging and removes the note. Raises when
+  the map still names the staging it came from, spelled another way. }
 procedure RelocateLinkFiles(const AStaging: TLWPTLinkStaging);
 { The environment entries for a hook. AMap may be ''. }
 function LinkFileEnvironment(const AMap, AObjectDirectory: string):
@@ -64,6 +67,8 @@ const
   LINK_OBJECT_KIND = 'link-object';
   LINK_ROOTS_KIND = 'link-roots';
   LINK_ROOTS_NAME = 'link-roots';
+  { <session>/jobs/<job>, with a program's own directory in a test run. }
+  STAGING_TAIL_NAMES = 4;
   {$IFDEF MSWINDOWS}
   WINDOWS_PATHS = True;
   {$ELSE}
@@ -103,6 +108,7 @@ function RelocatePaths(const AText: RawByteString;
   const AWindowsPaths: Boolean): RawByteString;
 var
   Position, CopiedTo, Used, i: Integer;
+  Named: array of Boolean;
 
   function Folded(const AValue: AnsiChar): AnsiChar;
   begin
@@ -143,10 +149,15 @@ begin
   Used := 0;
   Position := 1;
   CopiedTo := 0;
+  { 'D:' starts every path on that drive, not only the project's. }
+  Named := nil;
+  SetLength(Named, Length(AOld));
+  for i := 0 to High(AOld) do
+    Named[i] := LastDelimiter('/\', string(AOld[i])) > 0;
   while Position <= Length(AText) do
   begin
     for i := 0 to High(AOld) do
-      if MatchesAt(AOld[i]) then
+      if Named[i] and MatchesAt(AOld[i]) then
       begin
         Append(@AText[CopiedTo + 1], Position - 1 - CopiedTo);
         if ANew[i] <> '' then Append(@ANew[i][1], Length(ANew[i]));
@@ -161,20 +172,23 @@ begin
   SetLength(Result, Used);
 end;
 
+{ One spelling for all that name the same path on this platform. }
+function Comparable(const APath: RawByteString): RawByteString;
+begin
+  Result := APath;
+  {$IFDEF MSWINDOWS}
+  Result := LowerCase(StringReplace(Result, '\', '/', [rfReplaceAll]));
+  {$ENDIF}
+end;
+
 function FindLinkMap(const ADirectory: string): string;
 var
-  Search: TSearchRec;
+  Entry: TLWPTDirectoryEntry;
 begin
   Result := '';
-  if FindFirst(ADirectory + '/*.map', faAnyFile, Search) = 0 then
-  try
-    repeat
-      if (Search.Attr and faDirectory) = 0 then
-        Exit(ADirectory + '/' + Search.Name);
-    until FindNext(Search) <> 0;
-  finally
-    FindClose(Search);
-  end;
+  for Entry in ListDirectoryEntries(ADirectory, '*.map', faAnyFile) do
+    if (Entry.Attr and faDirectory) = 0 then
+      Exit(ADirectory + '/' + Entry.Name);
 end;
 
 function RequireLinkMap(const AStaging: TLWPTLinkStaging): string;
@@ -227,26 +241,38 @@ end;
 function CollectLinkFiles(const AStaging: TLWPTLinkStaging):
   TLWPTArtifactArray;
 var
+  Entry: TLWPTDirectoryEntry;
   Note: string;
   Roots: LWPT.Core.TStringArray;
-  Search: TSearchRec;
 begin
   Result := nil;
   AddArtifact(Result, LINK_MAP_KIND, RequireLinkMap(AStaging));
-  if FindFirst(AStaging.ObjectDirectory + '/*', faAnyFile, Search) = 0 then
-  try
-    repeat
-      if ((Search.Attr and faDirectory) = 0) and IsLinkObject(Search.Name) then
-        AddArtifact(Result, LINK_OBJECT_KIND,
-          AStaging.ObjectDirectory + '/' + Search.Name);
-    until FindNext(Search) <> 0;
-  finally
-    FindClose(Search);
-  end;
+  for Entry in ListDirectoryEntries(AStaging.ObjectDirectory, '*',
+    faAnyFile) do
+    if ((Entry.Attr and faDirectory) = 0) and IsLinkObject(Entry.Name) then
+      AddArtifact(Result, LINK_OBJECT_KIND,
+        AStaging.ObjectDirectory + '/' + Entry.Name);
   Roots := LinkRoots(AStaging);
   Note := AStaging.StagingRoot + '/' + LINK_ROOTS_NAME;
   WriteRawFile(Note, RawByteString(Roots[0]) + #0 + RawByteString(Roots[1]));
   AddArtifact(Result, LINK_ROOTS_KIND, Note);
+end;
+
+{ The end of a staging path that names its session and program, however the
+  linker spelled the directories above it. }
+function StagingTail(const ARoot: RawByteString): RawByteString;
+var
+  Names, Position: Integer;
+begin
+  Names := 0;
+  Position := Length(ARoot);
+  while Position > 0 do
+  begin
+    if ARoot[Position] in ['/', '\'] then Inc(Names);
+    if Names = STAGING_TAIL_NAMES then Break;
+    Dec(Position);
+  end;
+  Result := Comparable(Copy(ARoot, Position + 1, Length(ARoot)));
 end;
 
 procedure RelocateLinkFiles(const AStaging: TLWPTLinkStaging);
@@ -254,7 +280,7 @@ var
   Map, Note: string;
   Roots: LWPT.Core.TStringArray;
   Separator: Integer;
-  Stored: RawByteString;
+  Content, Stored, Tail: RawByteString;
 begin
   Map := RequireLinkMap(AStaging);
   Note := AStaging.StagingRoot + '/' + LINK_ROOTS_NAME;
@@ -263,10 +289,16 @@ begin
   if Separator = 0 then
     raise ELWPTError.Create('stored link files name no origin');
   Roots := LinkRoots(AStaging);
-  WriteRawFile(Map, RelocatePaths(ReadRawFile(Map),
+  Content := RelocatePaths(ReadRawFile(Map),
     [Copy(Stored, 1, Separator - 1),
      Copy(Stored, Separator + 1, Length(Stored))],
-    [RawByteString(Roots[0]), RawByteString(Roots[1])], WINDOWS_PATHS));
+    [RawByteString(Roots[0]), RawByteString(Roots[1])], WINDOWS_PATHS);
+  Tail := StagingTail(Copy(Stored, 1, Separator - 1));
+  if (Tail <> StagingTail(RawByteString(Roots[0])))
+     and (Pos(Tail + '/', Comparable(Content)) > 0) then
+    raise ELWPTError.Create('the stored linker map names files of another '
+      + 'build session');
+  WriteRawFile(Map, Content);
   SysUtils.DeleteFile(Note);
 end;
 

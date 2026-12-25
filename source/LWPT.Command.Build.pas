@@ -847,6 +847,11 @@ var
       JobRoot + '/cache-tmp', CachedResult, CacheReason);
     if not Result then Exit;
     try
+      if CachedResult.ArtifactKind <> LINKED_ARTIFACT_SET_KIND then
+      begin
+        CacheReason := 'result-kind-mismatch';
+        Exit(False);
+      end;
       Result := MaterializeTestArtifactSet(BundlePath, JobRoot, Restored,
         CacheReason);
     finally
@@ -864,7 +869,7 @@ var
           Result := FileExists(CandidateBin);
         end;
       if Result then RelocateLinkFiles(LinkStaging)
-      else CacheReason := 'result-kind-mismatch';
+      else CacheReason := 'executable-missing';
     except
       on E: Exception do
       begin
@@ -890,10 +895,7 @@ var
   begin
     try
       Artifacts := CollectLinkFiles(LinkStaging);
-      SetLength(Artifacts, Length(Artifacts) + 1);
-      Artifacts[High(Artifacts)] := Default(TLWPTArtifact);
-      Artifacts[High(Artifacts)].Kind := Request.BuildRequest.OutputKind;
-      Artifacts[High(Artifacts)].Path := CandidateBin;
+      AddArtifact(Artifacts, Request.BuildRequest.OutputKind, CandidateBin);
       CacheSnapshot := JobRoot + '/cache-artifact/'
         + LINKED_ARTIFACT_SET_KIND;
       WriteTestArtifactSet(JobRoot, CacheSnapshot, Artifacts);
@@ -1273,8 +1275,11 @@ begin
     CacheSnapshot := JobRoot + '/cache-artifact/'
       + ExtractFileName(CandidateBin);
     ForceDirectories(ExtractFileDir(CacheSnapshot));
-    if (CacheFingerprint <> '') and KeepLinkFiles then
-      SnapshotLinkedArtifacts
+    if KeepLinkFiles then
+    begin
+      if (CacheFingerprint <> '') and AUseCache and Assigned(ACache) then
+        SnapshotLinkedArtifacts;
+    end
     else if (CacheFingerprint <> '')
        and CopyFileContent(CandidateBin, CacheSnapshot) then
       ACompiled.CacheSnapshot := CacheSnapshot;
@@ -1935,20 +1940,24 @@ var
         else
         begin
           if UseCache and Assigned(Cache)
-             and (Compiled[AIndex].CacheSnapshot <> '') then
+             and (Compiled[AIndex].CacheFingerprint <> '') then
             try
               StoreUnitCandidate(Cache, Compiled[AIndex].UnitCandidate);
-              if Cache.Store(Compiled[AIndex].CacheFingerprint,
-                   Compiled[AIndex].CacheSnapshot,
-                   Compiled[AIndex].CacheKind,
-                   Compiled[AIndex].CacheUnixMode) then
-                CapturedOutputs[AIndex] := CapturedOutputs[AIndex]
-                  + 'cache stored: ' + Compiled[AIndex].CacheFingerprint
-                  + LineEnding
-              else
-                CapturedOutputs[AIndex] := CapturedOutputs[AIndex]
-                  + 'cache store skipped: shared cache budget cannot admit '
-                  + 'the complete result' + LineEnding;
+              { A program without a snapshot still leaves reusable units. }
+              if Compiled[AIndex].CacheSnapshot <> '' then
+              begin
+                if Cache.Store(Compiled[AIndex].CacheFingerprint,
+                     Compiled[AIndex].CacheSnapshot,
+                     Compiled[AIndex].CacheKind,
+                     Compiled[AIndex].CacheUnixMode) then
+                  CapturedOutputs[AIndex] := CapturedOutputs[AIndex]
+                    + 'cache stored: ' + Compiled[AIndex].CacheFingerprint
+                    + LineEnding
+                else
+                  CapturedOutputs[AIndex] := CapturedOutputs[AIndex]
+                    + 'cache store skipped: shared cache budget cannot admit '
+                    + 'the complete result' + LineEnding;
+              end;
             except
               on E: Exception do
                 CapturedOutputs[AIndex] := CapturedOutputs[AIndex]

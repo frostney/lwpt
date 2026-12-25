@@ -2,7 +2,8 @@
 
   The tests cross the real CLI boundary against scratch projects. They prove
   flags reach every selected test program, remain subject to compiler-driver
-  confinement, and cannot leak into direct lifecycle commands. }
+  confinement, and cannot leak into direct lifecycle commands, and that a
+  target set through FPC_TARGET_* is refused or accepted before any compile. }
 
 program TestFlags.Test;
 

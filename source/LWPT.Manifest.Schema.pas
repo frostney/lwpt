@@ -697,10 +697,10 @@ const
       DefaultValue: 'empty'; Scope: mscAllManifests; InvalidPolicy: mipError;
       NonEmpty: False; Description: 'Ordered command arguments.'),
     (Name: 'link-files'; ValueKind: mvkBoolean; Requirement: mrOptional;
-      DefaultValue: 'false'; Scope: mscRootOnly; InvalidPolicy: mipError;
+      DefaultValue: 'false'; Scope: mscAllManifests; InvalidPolicy: mipError;
       NonEmpty: False;
-      Description: 'Postbuild hooks of a build entry or [test]: keep the '
-      + 'linker map and object files for the command (ADR-0077).'),
+      Description: 'Only on postbuild hooks of a build entry or [test]: '
+      + 'keep the linker map and object files for the command (ADR-0077).'),
     (Name: 'programs'; ValueKind: mvkStringArray; Requirement: mrOptional;
       DefaultValue: 'every test program'; Scope: mscRootOnly;
       InvalidPolicy: mipError; NonEmpty: True;

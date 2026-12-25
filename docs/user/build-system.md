@@ -839,7 +839,9 @@ inputs. Changed input, compiler version, or the requested public-output
 generation means the result is stale: publication is refused and the candidate
 stays private. Per-entry postbuild hooks receive `LWPT_BUILD_OUTPUT` for the
 private candidate, `LWPT_BUILD_PUBLIC_OUTPUT` for the requested manifest path,
-and `LWPT_BUILD_ENTRY` for the entry name. Existing `{item.output}`
+and `LWPT_BUILD_ENTRY` for the entry name. They can also ask for
+[the linker map and object files](#give-a-postbuild-hook-the-linker-map-and-object-files).
+Existing `{item.output}`
 references in their command, arguments, inputs, and staleness output are
 retargeted to the private candidate at execution time when the expanded path
 is a complete path token. Related paths such as `build/app.json` are not
@@ -913,7 +915,8 @@ section that also declares `APP_BUILD_DATE` as the local date in
 `yyyy-mm-dd` format. The default prefix is `BAKED`.
 
 The generator runs before the first prebuild hook, so hooks can read the
-include, and before LWPT fingerprints the compiler inputs. It
+include, and before LWPT fingerprints the compiler inputs. It runs again after
+the `[prebuild]` hooks, in case one of them removed the include. It
 leaves matching content untouched and stages updates beside the include
 for atomic replacement, so concurrent builds see a complete file.
 
@@ -1175,23 +1178,27 @@ Hooks of `lwpt build` and `lwpt test` receive these environment variables:
 | `LWPT_BUILD_MODE` | `dev` or `release`; always `dev` for test hooks |
 | `LWPT_BUILD_TARGET_OS` | Target operating system |
 | `LWPT_BUILD_TARGET_ARCHITECTURE` | Target architecture |
-| `LWPT_BUILD_TARGET_ABI` | The entry's `target.abi` |
-| `LWPT_BUILD_TARGET_ENVIRONMENT` | The entry's `target.environment` |
+| `LWPT_BUILD_TARGET_ABI` | Target ABI, empty unless set |
+| `LWPT_BUILD_TARGET_ENVIRONMENT` | Target environment, empty unless set |
 
 Per-entry hooks get their entry's target. `[pretest]`, `[posttest]` and
 [`[test.postbuild]`](../contributor/testing.md#change-a-test-program-before-its-run)
-hooks get the target of the test programs. Names are the compiler's: `win32` and `i386`,
-where `{platform.os}` and `{platform.arch}` say `windows` and `x86` for the
-host. The target variables are empty in `[prebuild]` and `[postbuild]`, which
+hooks get the target of the test programs. A target that the manifest declares
+is passed as written. Otherwise the names are the compiler's: `win32` and
+`i386`, where `{platform.os}` and `{platform.arch}` say `windows` and `x86` for
+the host. The target variables are empty in `[prebuild]` and `[postbuild]`, which
 cover every entry. A per-entry prebuild hook can run before its compiler
 exists. Each target variable that only that compiler could name is then empty.
 Per-entry postbuild hooks receive the entry's
-[name and output paths](#session-staging-and-public-outputs) as well.
+[name and output paths](#session-staging-and-public-outputs) as well, and
+[the linker map and object files](#give-a-postbuild-hook-the-linker-map-and-object-files)
+when they ask.
 
 A hook with `inputs` and `output` runs again when its mode or target differs
 from its last run. LWPT remembers one run for each output. A generator that
 `[prebuild]` and `[pretest]` both declare for the same output therefore runs
-again on each change between `lwpt build` and `lwpt test`. See [ADR-0076](../adr/0076-hook-build-context.md).
+again on each change between `lwpt build` and `lwpt test`. See
+[ADR-0076](../adr/0076-hook-build-context.md).
 
 ### Give a postbuild hook the linker map and object files
 
@@ -1209,7 +1216,7 @@ postbuild = { safeseh = { command = "instantfpc", args = ["scripts/safeseh.pas"]
 | Variable | Value |
 | --- | --- |
 | `LWPT_BUILD_LINK_MAP` | The linker map of `LWPT_BUILD_OUTPUT` |
-| `LWPT_BUILD_OBJECT_DIR` | The directory of the entry's object files |
+| `LWPT_BUILD_OBJECT_DIR` | The directory of the entry's object files. Other files in it, such as `.ppu` units, are there only after a compile |
 
 LWPT asks the compiler for the map (`-Xm`), keeps it and the object files with
 the cached result, and restores them on a cache hit. The paths inside the map

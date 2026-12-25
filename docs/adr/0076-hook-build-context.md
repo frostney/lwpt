@@ -33,7 +33,7 @@ compiler's default target or `FPC_TARGET_*` is known.
 
 Always set all five. A variable is empty when nothing applies: a whole-build
 hook covers entries with different targets. An inherited value from an
-enclosing LWPT command therefore never reaches a hook.
+enclosing LWPT command therefore never reaches a build or test hook.
 
 Name the target as the build request does, in the compiler's vocabulary
 (`win32`, `i386`), not that of `{platform.os}` and `{platform.arch}`, which
@@ -59,5 +59,5 @@ when a project alternates between modes. One output has one run record, so
 sections that declare a generator for the same output but have different
 targets, such as `[prebuild]` with none and `[pretest]`, also run it again when
 they alternate. A gated entry prebuild hook that creates its own compiler runs
-once more on the next build, which can name the target. Gated build and test hooks run once
-after upgrading, because their earlier records name no mode.
+once more on the next build, which can name the target. Gated build and test
+hooks run once after upgrading, because their earlier records name no mode.
