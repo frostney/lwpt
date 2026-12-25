@@ -730,6 +730,9 @@ command = "/opt/fpc-3.3.1/bin/fpc"
 
 LWPT reads the file behind the command. When it is the `fpc` driver or a
 `ppc*` compiler, under any file name, it is used like the default compiler.
+LWPT recognises them by texts in the program. A program of your own that
+contains the source of the compiler or the driver, as the `fp` editor does,
+counts as FPC too. Do not name one as the command when it changes options.
 Every other command is a wrapper. A wrapper can add options that LWPT does not
 see and choose them by the program it compiles, so each test program keeps its
 own unit set. A wrapper with a name other than `fpc` or `ppc*` reuses no

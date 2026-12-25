@@ -934,6 +934,15 @@ begin
   {$ENDIF}
   WriteText(FScratch + '/bin/ppcx64', '');
   CheckDriver(['defaults', FScratch + '/bin/fpc'], FScratch + '/etc/fpc.cfg');
+  { The driver can have any name. A wrapper of that name starts the fpc
+    on PATH, and there is none. }
+  WriteText(FScratch + '/pinned/etc/fpc.cfg', '');
+  WriteText(FScratch + '/pinned/bin/ppcx64', '');
+  WriteText(FScratch + '/pinned/bin/compile', '#!/bin/sh'#10);
+  CheckDriver(['defaults', FScratch + '/pinned/bin/compile'], '');
+  WriteText(FScratch + '/pinned/bin/compile', #$7F'ELF Illegal processor type "'#0
+    + 'can''t be executed, error message: '#0);
+  CheckDriver(['defaults', FScratch + '/pinned/bin/compile'], FScratch + '/pinned/etc/fpc.cfg');
   CheckDriver(['defaults', FScratch + '/bin/fpc'], FScratch + '/forced/etc/fpc.cfg',
     FScratch + '/forced/bin');
   WriteText(FScratch + '/other/bin/ppca64-4', '');
