@@ -145,11 +145,11 @@ implementation
 uses
   {$IFNDEF HTTPCLIENT_NO_SOCKETS}
   HTTPClient.Connection,
-  HTTPClient.NetworkAddress,
   HTTPClient.ResponseReader,
   TransportSecurity,
   {$ENDIF}
   HTTPClient.Limits,
+  HTTPClient.NetworkAddress,
   HTTPClient.Recorder;
 
 const
