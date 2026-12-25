@@ -97,7 +97,8 @@ type
     { Applies one occurrence from the command line. AHasEquals tells
       `--name=` (True, empty AValue) from `--name` (False); it is False for
       a separated value (`--name value`, `-n value`) and an attached short
-      value (`-nvalue`). The parser calls this, never Apply; the default
+      value (`-nvalue`), and True for `-n=value` under
+      prAttachedShortValueAfterEquals (CLI.Parser). The parser calls this, never Apply; the default
       forwards AValue to Apply, so a subclass that overrides only Apply
       keeps working. }
     procedure ApplyExplicit(const AValue: string;

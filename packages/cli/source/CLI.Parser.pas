@@ -357,7 +357,7 @@ function ReadArgument(const AArguments: array of string;
   const AIndex: Integer; const AOptions: TOptionArray;
   const ARules: TParseRules): TArgumentReading;
 var
-  Arg, Name: string;
+  Arg, FlagValue, Name: string;
   HasEquals: Boolean;
 begin
   Arg := AArguments[AIndex];
@@ -417,8 +417,8 @@ begin
     end;
 
     if (prFlagsTakeNoValue in ARules) and
-       (FindShortFlagGivenValue(AOptions, Arg, Name, Result.Value) <> nil) then
-      RejectFlagValue(Result, SHORT_FLAG_CHAR + Name, Result.Value)
+       (FindShortFlagGivenValue(AOptions, Arg, Name, FlagValue) <> nil) then
+      RejectFlagValue(Result, SHORT_FLAG_CHAR + Name, FlagValue)
     { Preserve the pre-valued-short behavior for multi-character
       single-dash tokens when no option opted into attachment:
       they remain positional. A one-character short name is the

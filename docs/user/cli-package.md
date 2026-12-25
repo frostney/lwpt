@@ -389,7 +389,7 @@ Pass the same set to each, because it decides which argument is a value.
 | `prSeparateValueUnlessOption` | After a long option an argument that begins with `-` is not its value; after a short option every argument is | After either, every argument is its value except one that reads as an option: `--offset -5` and `--output -tmp` have a value, `-o --verify` and `-o -v` lack one |
 | `prAttachedShortValueAfterEquals` | `-j=2` gives `-j` the value `=2` | `-j=2` gives `2`, as `-j2` does |
 | `prStrictSingleDash` | `-verify` is a positional | It is a usage error (see [Strict single-dash parsing](#strict-single-dash-parsing)) |
-| `prStopAtFirstPositional` | Options are read up to `--` | Option parsing ends at the first positional, as in a pass-through command |
+| `prStopAtFirstPositional` | Options are read up to `--` | Option parsing ends at the first positional, as in a pass-through command. `--help` and `-h` then count only before it, and the word `help` never |
 
 `-j2` and `-j=2` both need `AllowAttachedShortValue` on the option. An
 argument reads as an option when it begins with `--`, when it is a dash and
@@ -407,7 +407,8 @@ Positionals := ParseCommandLine(Options, [prFlagsTakeNoValue]);
 ## Option kinds
 
 `CLI.Options` has these kinds. Each is created with its long name and help
-text, and `ValueOr` returns the given value or the default.
+text unless the table says otherwise. Kinds that hold one value have
+`ValueOr`, which returns the given value or the default.
 
 | Kind | Accepts | Help |
 | --- | --- | --- |
@@ -421,8 +422,8 @@ text, and `ValueOr` returns the given value or the default.
 | `TCountOption` | a whole number that is not negative | `--retries=<N>` |
 | `TByteSizeOption` | bytes: `65536`, `64KiB`, `64MiB`, `1GiB` | `--memory=<bytes>` |
 | `TDurationOption` | milliseconds: `500`, `500ms`, `5s`, `2m`; read `Milliseconds` for an `Integer` | `--timeout=<duration>` |
-| `TScopeListOption` | nothing, or a comma-separated list | `--allow-read[=<path>,...]` |
-| `TRemovedOption` | nothing: using it is a usage error | not listed |
+| `TScopeListOption` | nothing, or a comma-separated list; also takes a placeholder for a scope | `--allow-read[=<path>,...]` |
+| `TRemovedOption` | nothing: using it is a usage error; takes the release and the advice instead of a help text | not listed |
 
 `Maximum` on `TInt64Option` and the three kinds after it refuses a larger
 value; 0 sets no limit. `CLI.Units` has the functions that read sizes,
@@ -509,7 +510,8 @@ A host that writes its own option kind gets the same information. The parser
 applies every occurrence through `ApplyExplicit(AValue, AHasEquals)`, where
 `AHasEquals` is `True` when the argument spelled `=` (`--name=` and
 `--name=value`) and `False` otherwise, including a separated value
-(`--name value`) and an attached short value. Its default calls
+(`--name value`) and an attached short value (`-nvalue`). `-n=value` counts as
+spelled with `=` under `prAttachedShortValueAfterEquals`. Its default calls
 `Apply(AValue)`, so a subclass that overrides only `Apply` behaves as before.
 `ConsumesSeparateValue` says whether the option takes the next argument as its
 value when it is named without one; it is `True` for every option kind except
@@ -567,7 +569,7 @@ dispatch that `OnCommandPrepared` rejects, a bare invocation under
 under `StrictTopLevelFlags`. Each returns `UsageExitCode`. A program that
 parses without a registry catches `TParseError`; `TCLIUsageError`, a subclass,
 marks a removed option, a value given to a flag under `prFlagsTakeNoValue`, and
-what the program raises for rules of its own, and `EXIT_CODE_USAGE` is 2. A failing handler's
+what the program raises for rules of its own. A failing handler's
 own exit code is returned unchanged, so a host that sets a code its handlers
 never return can tell the two apart. The conventional choice is 2,
 `EXIT_CODE_USAGE`. A handler

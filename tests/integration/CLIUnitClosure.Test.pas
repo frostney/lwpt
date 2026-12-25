@@ -15,7 +15,10 @@
 
   The package's own test programs also run compiled with
   -dCLI_UNICODE_STRINGS, the build a host in a Unicode mode asks for (#629).
-  `lwpt test` runs them without it.
+  `lwpt test` runs them without it. A probe in delphiunicode mode that
+  uses every unit and overrides an option method compiles with the define
+  and must not compile without it, so the define cannot lose its effect
+  unnoticed.
 
   Canary probes prove both detections: one uses Generics.Collections directly,
   and one leaves a dynamic-array Result uninitialized before SetLength, so
@@ -64,6 +67,7 @@ type
     procedure TestCanaryReportsUninitializedManagedResult;
     procedure TestCLIPackageCompilesWithoutWarnings;
     procedure TestCLITestProgramsCompileWithoutWarnings;
+    procedure TestUnicodeHostOverridesOptionMethods;
     procedure TestCLITestProgramsPassWithUnicodeStrings;
   end;
 
@@ -380,6 +384,50 @@ begin
   end;
 end;
 
+procedure TCLIUnitClosure.TestUnicodeHostOverridesOptionMethods;
+var
+  CLISource, Directory, Log: string;
+  PackageUnits: TStringList;
+
+  function CompileWith(const AFlag: string): Integer;
+  begin
+    Result := RunChildCommand(Directory, TestCompilerExecutable,
+      ['-B', '-Cn', AFlag, '-Fu' + CLISource, '-Fi' + CLISource,
+       '-FU' + Directory, 'probe.pas'], Log);
+  end;
+
+begin
+  CLISource := ExpandFileName(CLI_SOURCE);
+  Directory := FScratch + '/unicode-host';
+  ForceDirectories(Directory);
+  PackageUnits := CLIPackageUnits;
+  try
+    PackageUnits.Delimiter := ',';
+    PackageUnits.StrictDelimiter := True;
+    WriteTextFile(Directory + '/probe.pas',
+        'program Probe;'#10
+      + '{$mode delphiunicode}{$H+}'#10
+      + 'uses ' + PackageUnits.DelimitedText + ';'#10
+      + 'type'#10
+      + '  TOwnOption = class(TStringOption)'#10
+      + '    procedure Apply(const AValue: string); override;'#10
+      + '  end;'#10
+      + 'procedure TOwnOption.Apply(const AValue: string);'#10
+      + 'begin'#10
+      + '  inherited Apply(AValue);'#10
+      + 'end;'#10
+      + 'begin'#10
+      + 'end.'#10);
+  finally
+    PackageUnits.Free;
+  end;
+  if CompileWith(UNICODE_STRINGS_FLAG) <> 0 then
+    Fail('the Unicode host did not compile:'#10 + CapturedOutputTail(Log));
+  { A define the package does not know: the default string type. }
+  Expect<Boolean>(CompileWith('-dCLI_DEFAULT_STRINGS') <> 0).ToBe(True);
+  Expect<Boolean>(Pos('Apply', Log) > 0).ToBe(True);
+end;
+
 procedure TCLIUnitClosure.TestCLITestProgramsPassWithUnicodeStrings;
 var
   Programs: TStringList;
@@ -427,6 +475,8 @@ begin
     TestCLIPackageCompilesWithoutWarnings);
   Test('every cli test program compiles without warnings',
     TestCLITestProgramsCompileWithoutWarnings);
+  Test('a Unicode-mode host overrides option methods only with the define',
+    TestUnicodeHostOverridesOptionMethods);
   Test('every cli test program passes with UnicodeString as its string type',
     TestCLITestProgramsPassWithUnicodeStrings);
 end;

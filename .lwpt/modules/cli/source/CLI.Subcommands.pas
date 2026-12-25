@@ -605,16 +605,17 @@ end;
 { Whether AArguments, the arguments after the command name, ask for the
   help of ASub. Checked before parsing, which would reject --help as an
   unknown option. Any argument that spells --help, -h or the word `help`
-  asks for it, up to the end-of-options marker. A pass-through command
-  reads only --help and -h, and only before its first positional: from
-  there on every argument belongs to the program it launches. Both read
+  asks for it, up to the end-of-options marker. Under
+  prStopAtFirstPositional, which a pass-through command adds, only --help
+  and -h count, and only before the first positional: from there on every
+  argument belongs to the handler. Both read
   the arguments the way the parser does, so a value that a valued option
   takes (`-o help`, a `--` after `-o`) is neither a help request nor the
   end of options. }
 function HelpRequested(const ASub: TSubcommand;
   const AArguments: array of string; const ARules: TParseRules): Boolean;
 begin
-  if ASub.PassThrough then
+  if prStopAtFirstPositional in ARules then
     Result := LeadingFlagGiven(AArguments, ASub.Options, HELP_WORD,
       HELP_SHORT_NAME, ARules)
   else

@@ -71,6 +71,7 @@ type
     procedure TestStrictSingleDashIsOptIn;
     procedure TestStrictSingleDashUsageErrors;
     procedure TestParseRulesReachCommandsAndHelp;
+    procedure TestStopAtFirstPositionalRuleReachesHelp;
     procedure TestHiddenOptionStillParses;
     procedure TestStrictTopLevelFlagsIsOptIn;
     procedure TestStrictTopLevelFlagsUsageErrors;
@@ -1269,6 +1270,18 @@ begin
     '--help main.x');
 end;
 
+procedure THostDispatchSuite.TestStopAtFirstPositionalRuleReachesHelp;
+begin
+  { The help scan stops where the parser does. }
+  Expect<string>(BuildOutputFor(['main.x', '--help'],
+    [prStopAtFirstPositional])).ToBe(' main.x|--help');
+  Expect<string>(BuildOutputFor(['help', '-h'],
+    [prStopAtFirstPositional])).ToBe(' help|-h');
+  Expect<string>(BuildOutputFor(['--help', 'main.x'],
+    [prStopAtFirstPositional])).ToBe('<exit 0>');
+  Expect<string>(BuildOutputFor(['main.x', '--help'])).ToBe('<exit 0>');
+end;
+
 procedure THostDispatchSuite.TestStrictSingleDashIsOptIn;
 var
   Registry: TSubcommandRegistry;
@@ -1597,6 +1610,8 @@ begin
     TestStrictSingleDashUsageErrors);
   Test('parse rules apply to commands and to the search for a help request',
     TestParseRulesReachCommandsAndHelp);
+  Test('help is read before the first positional only when parsing stops there',
+    TestStopAtFirstPositionalRuleReachesHelp);
   Test('a hidden option still parses', TestHiddenOptionStillParses);
   Test('command help lists an option''s short name and keeps one help column',
     TestCommandHelpListsOptionShortNames);

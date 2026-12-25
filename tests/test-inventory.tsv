@@ -11,7 +11,7 @@ program	*	packages/cli/source/CLI.Events.Test.pas	1	5
 program	*	packages/cli/source/CLI.Help.Test.pas	1	5
 program	*	packages/cli/source/CLI.Options.Test.pas	3	18
 program	*	packages/cli/source/CLI.Parser.Test.pas	3	40
-program	*	packages/cli/source/CLI.Subcommands.Test.pas	2	37
+program	*	packages/cli/source/CLI.Subcommands.Test.pas	2	38
 program	*	packages/cli/source/CLI.Units.Test.pas	1	7
 program	*	packages/httpclient/source/HTTPClient.Test.pas	5	64
 program	windows/*	packages/httpclient/source/HTTPClient.Test.pas	5	61
@@ -153,7 +153,7 @@ program	*	tests/integration/CacheTrust.Test.pas	1	1
 program	unix/*	tests/integration/CacheTrust.Test.pas	1	6
 program	*	tests/integration/ChildWaitGuard.Test.pas	1	12
 program	*	tests/integration/CLIOptions.Test.pas	1	48
-program	*	tests/integration/CLIUnitClosure.Test.pas	1	6
+program	*	tests/integration/CLIUnitClosure.Test.pas	1	7
 program	*	tests/integration/CompilerProfiles.Test.pas	1	19
 program	*	tests/integration/DependencyPatch.Test.pas	1	23
 program	windows/*	tests/integration/DependencyPatch.Test.pas	1	21
