@@ -21,6 +21,7 @@ uses
   Classes,
   SysUtils,
 
+  LWPT.BuildRequest,
   LWPT.Command.Common,
   LWPT.Core,
   LWPT.HookRuns,
@@ -68,6 +69,7 @@ type
     procedure TestReplacedOutputNewerThanInputsIsStale;
     procedure TestChangedInputContentWithOlderTimeIsStale;
     procedure TestChangedDeclarationIsStale;
+    procedure TestChangedModeOrTargetIsStale;
     procedure TestRecordedRunStaysFreshAcrossChecks;
     procedure TestInputEditedDuringRunIsNotRecorded;
     procedure TestSessionPrivateOutputKeepsNoRecord;
@@ -300,6 +302,46 @@ begin
   Hook.Runnable.Command := './gen'#10'arg=1:x';
   SetLength(Hook.Runnable.Args, 0);
   Expect<Boolean>(HookIsStale(Hook, FRoot)).ToBe(True);
+end;
+
+procedure THookStalenessTests.TestChangedModeOrTargetIsStale;
+var
+  Hook: THook;
+  Target: TLWPTTarget;
+  InputDigest: string;
+
+  function IsStale(const AMode: string): Boolean;
+  begin
+    Result := HookIsStale(Hook, FRoot, InputDigest,
+      BuildHookContext(AMode, Target));
+  end;
+
+begin
+  Hook := GatedHook(['lwpt.toml']);
+  WriteStamped(OutputName, OutputNanoseconds);
+  WriteStamped('lwpt.toml', OlderSeconds, OlderNanoseconds);
+  Target := Default(TLWPTTarget);
+  Target.OS := 'win32';
+  Target.Architecture := 'i386';
+  { A record made without a context, as earlier versions left them. }
+  Expect<Boolean>(HookIsStale(Hook, FRoot, InputDigest)).ToBe(True);
+  RecordHookRun(Hook, FRoot, TMP_DIR, InputDigest);
+  Expect<Boolean>(IsStale('dev')).ToBe(True);
+  RecordHookRun(Hook, FRoot, TMP_DIR, InputDigest, nil,
+    BuildHookContext('dev', Target));
+  Expect<Boolean>(IsStale('dev')).ToBe(False);
+  Expect<Boolean>(IsStale('release')).ToBe(True);
+  Target.OS := 'win64';
+  Expect<Boolean>(IsStale('dev')).ToBe(True);
+  Target.OS := 'win32';
+  Target.Architecture := 'x86_64';
+  Expect<Boolean>(IsStale('dev')).ToBe(True);
+  Target.Architecture := 'i386';
+  Target.ABI := 'gnu';
+  Expect<Boolean>(IsStale('dev')).ToBe(True);
+  Target.ABI := '';
+  Target.Environment := 'device';
+  Expect<Boolean>(IsStale('dev')).ToBe(True);
 end;
 
 { Checking does not consume the record: unchanged inputs and output skip
@@ -781,6 +823,7 @@ begin
   Test('an input whose content changed is stale though older than the output',
     TestChangedInputContentWithOlderTimeIsStale);
   Test('a changed command or argument is stale', TestChangedDeclarationIsStale);
+  Test('a changed mode or target is stale', TestChangedModeOrTargetIsStale);
   Test('a recorded run stays fresh across checks',
     TestRecordedRunStaysFreshAcrossChecks);
   Test('an input edited during the run is not recorded',
