@@ -906,7 +906,8 @@ section that also declares `APP_BUILD_DATE` as the local date in
 `yyyy-mm-dd` format. The default prefix is `BAKED`.
 
 The generator runs before the first prebuild hook, so hooks can read the
-include, and before LWPT fingerprints the compiler inputs. It
+include, and before LWPT fingerprints the compiler inputs. It runs again after
+the `[prebuild]` hooks, in case one of them removed the include. It
 leaves matching content untouched and stages updates beside the include
 for atomic replacement, so concurrent builds see a complete file.
 
@@ -1168,13 +1169,14 @@ Hooks of `lwpt build` and `lwpt test` receive these environment variables:
 | `LWPT_BUILD_MODE` | `dev` or `release`; always `dev` for test hooks |
 | `LWPT_BUILD_TARGET_OS` | Target operating system |
 | `LWPT_BUILD_TARGET_ARCHITECTURE` | Target architecture |
-| `LWPT_BUILD_TARGET_ABI` | The entry's `target.abi` |
-| `LWPT_BUILD_TARGET_ENVIRONMENT` | The entry's `target.environment` |
+| `LWPT_BUILD_TARGET_ABI` | Target ABI, empty unless set |
+| `LWPT_BUILD_TARGET_ENVIRONMENT` | Target environment, empty unless set |
 
 Per-entry hooks get their entry's target, and `[pretest]` and `[posttest]` get
-the target of the test programs. Names are the compiler's: `win32` and `i386`,
-where `{platform.os}` and `{platform.arch}` say `windows` and `x86` for the
-host. The target variables are empty in `[prebuild]` and `[postbuild]`, which
+the target of the test programs. A target that the manifest declares is passed
+as written. Otherwise the names are the compiler's: `win32` and `i386`, where
+`{platform.os}` and `{platform.arch}` say `windows` and `x86` for the host.
+The target variables are empty in `[prebuild]` and `[postbuild]`, which
 cover every entry. A per-entry prebuild hook can run before its compiler
 exists. Each target variable that only that compiler could name is then empty.
 Per-entry postbuild hooks receive the entry's
@@ -1183,7 +1185,8 @@ Per-entry postbuild hooks receive the entry's
 A hook with `inputs` and `output` runs again when its mode or target differs
 from its last run. LWPT remembers one run for each output. A generator that
 `[prebuild]` and `[pretest]` both declare for the same output therefore runs
-again on each change between `lwpt build` and `lwpt test`. See [ADR-0076](../adr/0076-hook-build-context.md).
+again on each change between `lwpt build` and `lwpt test`. See
+[ADR-0076](../adr/0076-hook-build-context.md).
 
 ### Give a postbuild hook the linker map and object files
 

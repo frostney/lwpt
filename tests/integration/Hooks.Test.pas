@@ -697,7 +697,8 @@ begin
     + '  Lines.Add(GetEnvironmentVariable(''LWPT_BUILD_MODE'') + '' '''#10
     + '    + GetEnvironmentVariable(''LWPT_BUILD_TARGET_OS'') + ''/'''#10
     + '    + GetEnvironmentVariable(''LWPT_BUILD_TARGET_ARCHITECTURE'')'#10
-    + '    + GetEnvironmentVariable(''LWPT_BUILD_TARGET_ABI''));'#10
+    + '    + GetEnvironmentVariable(''LWPT_BUILD_TARGET_ABI'')'#10
+    + '    + GetEnvironmentVariable(''LWPT_BUILD_TARGET_ENVIRONMENT''));'#10
     + '  if FileExists(''source/Version.inc'') then'#10
     + '  begin'#10
     + '    Version := TStringList.Create;'#10
@@ -759,7 +760,10 @@ begin
     + 'end.'#10);
 
   R := RunLwpt(['build'], FScratch, ['LWPT_BUILD_MODE=inherited',
-    'LWPT_BUILD_TARGET_OS=inherited', 'LWPT_BUILD_TARGET_ABI=inherited']);
+    'LWPT_BUILD_TARGET_OS=inherited',
+    'LWPT_BUILD_TARGET_ARCHITECTURE=inherited',
+    'LWPT_BUILD_TARGET_ABI=inherited',
+    'LWPT_BUILD_TARGET_ENVIRONMENT=inherited']);
   DumpRunFailure('hook context, dev', R, 0);
   Expect<Integer>(R.ExitCode).ToBe(0);
   Expect<string>(RecordedContext('scripts/prebuild.txt')).ToBe('dev /'#10'1.2.3');

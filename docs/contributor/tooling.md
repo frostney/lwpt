@@ -160,7 +160,7 @@ Do **not** use `--no-verify` unless a maintainer explicitly authorises it on the
 | `FPC_TARGET_CPU` | Requested compiler target processor. A non-host value is probed and passed as `-P<value>`; unavailable dispatch fails without fallback. | unset (host CPU) |
 | `FPC_TARGET_OS` | Requested compiler target operating system. A non-host value is probed and passed as `-T<value>`; unavailable targets fail without fallback. | unset (host OS) |
 | `LWPT_FPC` | Path to the FPC binary; overrides `PATH` lookup. The bare `FPC` variable is honoured as a fallback. | unset (`fpc` on `PATH`) |
-| `LWPT_INSTANTFPC` | See [Windows InstantFPC lookup](../user/build-system.md#generator-hooks-formerly-generated). | unset |
+| `LWPT_INSTANTFPC` | See [Windows InstantFPC lookup](../user/build-system.md#hook-commands-and-freshness). | unset |
 | `LWPT_FPC_UNIT_PATHS` | Path-separator-delimited unit directories appended as `-Fu`/`-Fi` to every compile (CI uses it for non-standard FPC installs; see the prose below) | unset |
 | `LWPT_COMPILER_TIMEOUT_MS` | Positive per-process compiler timeout in milliseconds, for each compile and each capability probe | 30 minutes |
 | `LWPT_TIMING_TESTS` | Set to `1` for [per-program test timings](../user/build-system.md#time-test-programs). The Intel macOS CI job enables them. | off |
