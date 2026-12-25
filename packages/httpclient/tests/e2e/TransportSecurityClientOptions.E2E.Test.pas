@@ -375,6 +375,31 @@ begin
   {$ENDIF}
 end;
 
+{$IFDEF UNIX}
+{ The timed cases signal the client thread while it connects. An interrupted
+  connect continues in the kernel, so wait for its result: 0 when connected. }
+function InterruptedConnectError(const ASocket: TSocket): Integer;
+var
+  Entry: TPollFD;
+  Deadline: QWord;
+  Ready: Integer;
+  ResultLength: TSockLen;
+begin
+  Deadline := GetTickCount64 + STEP_TIMEOUT_MILLISECONDS;
+  repeat
+    if GetTickCount64 >= Deadline then Exit(ESysETIMEDOUT);
+    Entry.fd := ASocket;
+    Entry.events := POLLOUT;
+    Entry.revents := 0;
+    Ready := FpPoll(@Entry, 1, 50);
+    if (Ready < 0) and (fpgeterrno <> ESysEINTR) then Exit(fpgeterrno);
+  until Ready > 0;
+  ResultLength := SizeOf(Result);
+  if FpGetSockOpt(ASocket, SOL_SOCKET, SO_ERROR, @Result, @ResultLength) <> 0 then
+    Result := SocketError;
+end;
+{$ENDIF}
+
 function ConnectLoopback(const APort: Word): TSocket;
 {$IFDEF MSWINDOWS}
 var
@@ -396,6 +421,7 @@ end;
 {$ELSE}
 var
   Address: TInetSockAddr;
+  ConnectError: Integer;
 begin
   Result := FpSocket(AF_INET, SOCK_STREAM, 0);
   if not TestSocketValid(Result) then
@@ -404,10 +430,16 @@ begin
   Address.sin_family := AF_INET;
   Address.sin_port := HToNs(APort);
   Address.sin_addr := StrToNetAddr('127.0.0.1');
+  ConnectError := 0;
   if FpConnect(Result, @Address, SizeOf(Address)) <> 0 then
+    ConnectError := SocketError;
+  if ConnectError = ESysEINTR then
+    ConnectError := InterruptedConnectError(Result);
+  if ConnectError <> 0 then
   begin
     CloseTestSocket(Result);
-    raise Exception.Create('client connect() failed');
+    raise Exception.CreateFmt('client connect() failed: error %d',
+      [ConnectError]);
   end;
 end;
 {$ENDIF}
