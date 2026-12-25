@@ -22,8 +22,9 @@ given in a config file without a value reads as present and empty. New in
 
 - [option kinds](#option-kinds) for sizes, durations, counts, 64-bit integers,
   scope lists and removed options;
-- `Hidden`, `CommandLineOnly`, `CheckValue` and `Extension` on every option
-  (see [Options read from elsewhere](#options-read-from-elsewhere));
+- `Hidden`, which keeps an option out of [help](#what-a-host-sets), and
+  `CommandLineOnly`, `CheckValue` and `Extension` for
+  [options read from elsewhere](#options-read-from-elsewhere);
 - [parse rules](#parse-rules);
 - a [Unicode build](#unicode-strings).
 

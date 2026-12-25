@@ -105,8 +105,9 @@ type
       const AHasEquals: Boolean); virtual;
     { Whether the option takes the next argument as its value when it is
       named without one (`--name value`, `-n value`). True by default;
-      False for a flag and for an optional-value option, which then take a
-      value only as `--name=value` (or an opted-in attached short value). }
+      False for a flag, an optional-value option, a scope list and a
+      removed option, which then take a value only as `--name=value` (or an
+      opted-in attached short value). }
     function ConsumesSeparateValue: Boolean; virtual;
     function FormatForHelp: string; virtual; abstract;
     { The option as help lists it: FormatHelpLabel of its short name and

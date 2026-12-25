@@ -21,7 +21,7 @@ uses
 type
   TGroupEntry = record
     Header: string;
-    Lines: TStringList;
+    Options: TFPList;
   end;
 
 function FindOrAddGroup(var AGroups: array of TGroupEntry;
@@ -34,7 +34,7 @@ begin
       Exit(I);
   Result := ACount;
   AGroups[Result].Header := AHeader;
-  AGroups[Result].Lines := TStringList.Create;
+  AGroups[Result].Options := TFPList.Create;
   Inc(ACount);
 end;
 
@@ -69,7 +69,7 @@ begin
       Header := Option.Group + ' Options:';
 
     GroupIndex := FindOrAddGroup(Groups, GroupCount, Header);
-    Groups[GroupIndex].Lines.AddObject(FormattedName, Option);
+    Groups[GroupIndex].Options.Add(Option);
   end;
 
   Buffer := TStringBuffer.Create(512);
@@ -83,10 +83,10 @@ begin
       Buffer.Append(Groups[I].Header);
       Buffer.Append(sLineBreak);
 
-      for J := 0 to Groups[I].Lines.Count - 1 do
+      for J := 0 to Groups[I].Options.Count - 1 do
       begin
-        FormattedName := Groups[I].Lines[J];
-        Option := TOptionBase(Groups[I].Lines.Objects[J]);
+        Option := TOptionBase(Groups[I].Options[J]);
+        FormattedName := Option.HelpLabel;
 
         Padding := StringOfChar(' ', MaxWidth - Length(FormattedName) + COLUMN_GAP);
 
@@ -98,7 +98,7 @@ begin
     Result := Buffer.ToString;
   finally
     for I := 0 to GroupCount - 1 do
-      Groups[I].Lines.Free;
+      Groups[I].Options.Free;
   end;
 end;
 

@@ -378,7 +378,9 @@ begin
       Expect<Boolean>(Message <> '').ToBe(True);
       Expect<string>(Message).ToBe(ApplyError(Options[I], REFUSED[I]));
     end;
-    Expect<string>(CheckError(Options[0], '5')).ToBe('');
+    { An integer and every 64-bit kind. }
+    for I := 0 to 4 do
+      Expect<string>(CheckError(Options[I], '5')).ToBe('');
     Expect<string>(CheckError(Options[5], 'a,b')).ToBe('');
     Expect<string>(CheckError(Options[6], 'GREEN')).ToBe('');
     Expect<string>(CheckError(Text, 'anything')).ToBe('');
