@@ -47,6 +47,9 @@ program has more than 200 units, both applied to everyday edits.
 5. Check the graph against FPC's own trace. FPC does not report which unit
    reads an include. An include that the graph lists for no unit is therefore
    recorded for the whole set, so a change to it voids the set. A compiled unit outside the graph prevents storing.
+   An include that the graph lists for another unit only would go unnoticed. The
+   graph follows every branch it cannot evaluate, so it lists too many readers
+   rather than too few. No case where it misses one is known.
 6. Store the resource copies and string tables (`.rsj`) that belong to a
    stored unit. Never store a unit that links an object, because FPC looks for
    the object relative to the source. An unrecognised file beside the units

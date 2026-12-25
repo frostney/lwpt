@@ -2031,18 +2031,21 @@ var
       AddBypass(ABypass, 'unverified linker option ' + AOption);
   end;
 
-  { ABase can carry the prefix that the linker adds by itself. }
+  { FPC removes a leading "lib", in this spelling only, and the linker
+    adds it again. }
   procedure CaptureNames(const AFolder, ABase: string);
+  const
+    Prefix = 'lib';
   var
-    Base, Ending: string;
+    Ending: string;
   begin
-    Base := ABase;
-    if StartsText('lib', Base) then Delete(Base, 1, 3);
-    if Base = '' then Exit;
+    if ABase = '' then Exit;
     for Ending in LibraryEndings do
     begin
-      CaptureCandidates(AFolder + Base + Ending);
-      CaptureCandidates(AFolder + 'lib' + Base + Ending);
+      CaptureCandidates(AFolder + ABase + Ending);
+      CaptureCandidates(AFolder + Prefix + ABase + Ending);
+      if StartsStr(Prefix, ABase) and (Length(ABase) > Length(Prefix)) then
+        CaptureCandidates(AFolder + Copy(ABase, Length(Prefix) + 1, MaxInt) + Ending);
     end;
   end;
 
@@ -2084,7 +2087,11 @@ var
           SetLength(Bare, Length(Bare) - Length(Ending));
           Break;
         end;
-      CaptureNames(Folder, Bare);
+      if Bare <> Base then CaptureNames(Folder, Bare);
+      { An ending of another target stays in the name: -lfoo.dylib. }
+      CaptureNames(Folder, Base);
+      { -lsub/foo is libsub/foo.so in one of the directories. }
+      if Folder <> '' then CaptureNames('', Folder + Bare);
       { FPC passes a versioned name such as m.so.6 on as -lm. }
       for Ending in SharedLibraryEndings do
       begin
@@ -2117,7 +2124,11 @@ begin
         for Path in AGraph.Files do
           CaptureCandidates(ChangeFileExt(RootedPath(ARoot, Path), ExtractFileExt(Name)));
       end
-      else CaptureCandidates(Name);
+      else
+      begin
+        CaptureCandidates(Name);
+        CaptureCandidates(ExtractFileName(NativePath(Name)));
+      end;
     end;
     if Length(AGraph.LinkedObjects) > 0 then
     begin
@@ -2138,14 +2149,33 @@ begin
 end;
 
 { FPC looks for a resource beside the main source of the module, also
-  when an include names it. }
+  when an include names it. It keeps only the bare name for the linker,
+  which looks there again and only then for the copy beside the unit. }
 function DescribeLinks(const ARoot: string; const AGraph: TLWPTDependencyGraph;
   const ATraced: Boolean; const ADigests: TLWPTInputDigests): TLWPTUnitLinksArray;
 var
   Module: TLWPTDependencyModule;
   Links: ^TLWPTUnitLinks;
-  Name, Spelling, Path: string;
+  Name: string;
   I: Integer;
+
+  procedure AddResource(const AName: string);
+  var
+    Spelling, Path: string;
+    I: Integer;
+  begin
+    for Spelling in IncludeSpellings(AName) do
+    begin
+      Path := ResolveStoragePath(ExtractFileDir(Links^.Source), Spelling);
+      I := Length(Links^.Resources);
+      SetLength(Links^.Resources, I + 1);
+      Links^.Resources[I].Path := Path;
+      if not LongPathFileExists(Path) then Continue;
+      Links^.Resources[I].State := InputFileContent(Path, False, ADigests);
+      Break;
+    end;
+  end;
+
 begin
   Result := nil;
   for Module in AGraph.Modules do
@@ -2166,16 +2196,10 @@ begin
     end;
     Links^.Objects := Length(Module.LinkedObjects) > 0;
     for Name in Module.LinkedResources do
-      for Spelling in IncludeSpellings(EffectiveIncludeName(Module.Path, Name)) do
-      begin
-        Path := ResolveStoragePath(ExtractFileDir(Links^.Source), Spelling);
-        I := Length(Links^.Resources);
-        SetLength(Links^.Resources, I + 1);
-        Links^.Resources[I].Path := Path;
-        if not LongPathFileExists(Path) then Continue;
-        Links^.Resources[I].State := InputFileContent(Path, False, ADigests);
-        Break;
-      end;
+    begin
+      AddResource(EffectiveIncludeName(Module.Path, Name));
+      if ExtractFileName(NativePath(Name)) <> Name then AddResource(ExtractFileName(NativePath(Name)));
+    end;
   end;
 end;
 
@@ -2270,8 +2294,8 @@ var
   Inputs: TLWPTDependencyInputs;
   Graph: TLWPTDependencyGraph;
   Edge: TLWPTDependencyEdge;
-  Units, Includes: TStringArray;
-  SourceMacroCount: Integer;
+  Units, Includes, SourceScopes: TStringArray;
+  I, SourceMacroCount: Integer;
   Location, Option, Problem: string;
 
   procedure MarkExplicit(const AReason: string);
@@ -2326,6 +2350,14 @@ begin
     Inputs.UnitMacros := Graph.UnitMacros;
     if not CollectCompilerImports(AOptions, Inputs.UnitMacros, Inputs.UnitScopes, Inputs.AutoUnits,
       Option) then AddBypass(ABypass, 'unverified compiler import ' + Option);
+    SourceScopes := Graph.UnitScopes;
+    I := Length(Inputs.UnitScopes);
+    SetLength(Inputs.UnitScopes, I + Length(SourceScopes));
+    for Option in SourceScopes do
+    begin
+      Inputs.UnitScopes[I] := Option;
+      Inc(I);
+    end;
     if (Length(Inputs.UnitMacros) > 0) or (Length(Inputs.UnitScopes) > 0)
       or (Length(Inputs.AutoUnits) > 0) then
     begin
@@ -2335,7 +2367,15 @@ begin
       if Length(Graph.UnitMacros) <> SourceMacroCount then
       begin
         Graph.TraceFailed := True;
-        AddBypass(ABypass, 'a unit named by a macro defines another macro');
+        if Length(Graph.UnitMacros) > SourceMacroCount then
+          AddBypass(ABypass, 'a unit named by a macro defines the macro '
+            + Graph.UnitMacros[High(Graph.UnitMacros)].Name)
+        else AddBypass(ABypass, 'the macros that name units changed');
+      end;
+      if Length(Graph.UnitScopes) <> Length(SourceScopes) then
+      begin
+        Graph.TraceFailed := True;
+        AddBypass(ABypass, 'a unit found through a namespace adds another namespace');
       end;
     end;
     if Graph.UsesDefaultSource then

@@ -141,6 +141,8 @@ const
   IncludeKind = 'i';
   ResourceKind = 'r';
   SideFileKind = 's';
+  Bypassed = 'unit cache bypass: ';
+  NothingRestored = 'unit cache: nothing restored: ';
 
 type
   TLWPTUnitWaiter = class
@@ -405,7 +407,8 @@ function TLWPTUnitRun.Current(const AFile: string): string;
 begin
   Result := SnapshotFileState(AFile);
   if Length(Result) <> UnitSourceDigestLength then
-    raise ELWPTError.Create('unverified compiler input');
+    raise ELWPTError.Create('unverified compiler input '
+      + ProjectRelativePath(GetCurrentDir, AFile));
 end;
 
 procedure TLWPTUnitRun.ObserveFile(const AFile: string; const AMayBeMissing: Boolean);
@@ -429,7 +432,7 @@ begin
   else State := Current(Path);
   I := FExternal.IndexOfName(Path);
   if (I >= 0) and (FExternal.ValueFromIndex[I] <> State) then
-    raise ELWPTError.Create('compiler input changed');
+    raise ELWPTError.Create('compiler input changed: ' + ProjectRelativePath(GetCurrentDir, Path));
   if I < 0 then FExternal.Add(Path + #1 + State);
 end;
 
@@ -444,7 +447,7 @@ begin
   I := FIncluded.IndexOfName(Path);
   if I < 0 then ObserveFile(Path)
   else if Current(Path) <> FIncluded.ValueFromIndex[I] then
-    raise ELWPTError.Create('compiler input changed');
+    raise ELWPTError.Create('compiler input changed: ' + ProjectRelativePath(GetCurrentDir, Path));
 end;
 
 procedure TLWPTUnitRun.Report(const AMessage: string);
@@ -703,9 +706,9 @@ begin
     end;
     if Result = 0 then Reason := 'no unchanged unit';
   finally
-    { The caller reports an exception. }
+    { The caller explains an exception. }
     if (Result = 0) and (ExceptObject = nil) then
-      Explain('unit cache: nothing restored: ' + IfThen(Reason = '', 'invalid unit set', Reason));
+      Explain(NothingRestored + IfThen(Reason = '', 'invalid unit set', Reason));
     Index.Free;
     Files.Free;
     Reads.Free;
@@ -788,7 +791,7 @@ begin
   if (ACache = nil) or (AUnitDirectory = '') then Exit;
   if AInputs.Context = '' then
   begin
-    if AInputs.Bypass <> '' then Explain('unit cache bypass: ' + AInputs.Bypass);
+    if AInputs.Bypass <> '' then Explain(Bypassed + AInputs.Bypass);
     Exit;
   end;
   ClearFailed := False;
@@ -796,12 +799,21 @@ begin
     Compiler := ARequest.CompilerExecutable;
     Name := Stem(Compiler);
     if (Name <> 'fpc') and not StartsStr('ppc', Name) then
-      raise ELWPTError.Create('compiler command ' + Compiler + ' is not an FPC executable');
+    begin
+      Explain(Bypassed + 'compiler command ' + Compiler + ' is not an FPC executable');
+      Exit;
+    end;
     if Length(ListDirectoryEntries(AUnitDirectory, '*', faAnyFile or faSymLink)) <> 0 then
-      raise ELWPTError.Create('the private unit directory is not empty');
+    begin
+      Explain(Bypassed + 'the private unit directory is not empty');
+      Exit;
+    end;
     Compiler := ResolveCompilerExecutable(Compiler);
     if Compiler = '' then
-      raise ELWPTError.Create('cannot find compiler ' + ARequest.CompilerExecutable);
+    begin
+      Explain(Bypassed + 'cannot find compiler ' + ARequest.CompilerExecutable);
+      Exit;
+    end;
     Identity := AInputs.Context + #0 + Compiler + #0 + Current(Compiler);
     for Name in EnvironmentNames do
     begin
@@ -844,7 +856,10 @@ begin
     begin
       Name := Copy(FInputs.Sources[I], UnitSourceDigestLength + 1, MaxInt);
       if (Pos(#1, Name) > 0) or (Pos(#10, Name) > 0) or (Pos(#13, Name) > 0) then
-        raise ELWPTError.Create('unsupported source file name');
+      begin
+        Explain(Bypassed + 'unsupported source file name');
+        Exit;
+      end;
       FPaths.AddObject(Name, TObject(PtrInt(I)));
     end;
     if AInputs.ExplicitInput <> '' then raise ELWPTError.Create(AInputs.ExplicitInput);
@@ -879,9 +894,13 @@ begin
       FRestored := Load(ACache);
     except
       { A bad, evicted or only partially copied set is a cold start. }
-      ClearFailed := True;
-      Clear;
-      ClearFailed := False;
+      on E: Exception do
+      begin
+        Explain(NothingRestored + E.Message);
+        ClearFailed := True;
+        Clear;
+        ClearFailed := False;
+      end;
     end;
     if FRestored = 0 then
     begin
@@ -903,7 +922,7 @@ begin
       ReleaseGroup;
       if ClearFailed then raise;
       FTrace := False;
-      Report('unit cache bypass: ' + E.Message);
+      Report(Bypassed + E.Message);
     end;
   end;
 end;

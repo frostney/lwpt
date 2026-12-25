@@ -34,7 +34,7 @@ type
     Items: array of TLWPTReference;
     Problems: array of TLWPTReferenceProblem;
     UnitMacros: TLWPTUnitMacros;
-    LinkedObjects, LinkedResources, LinkedLibraries, Substitutions: LWPT.Core.TStringArray;
+    LinkedObjects, LinkedResources, LinkedLibraries, Substitutions, UnitScopes: LWPT.Core.TStringArray;
     Uncertain: string;
     ChangesSearchPath, UnverifiedLink, Incomplete: Boolean;
   end;
@@ -98,6 +98,7 @@ type
     procedure ContinueBranch(const AWord: string);
     procedure LinkedFile(const AOperand: string; const AResource: Boolean);
     procedure LinkedLibrary(const AOperand: string);
+    procedure Scopes(const AOperand: string);
     procedure Directive;
     function Spelling: string;
     procedure ReadUnit;
@@ -349,6 +350,26 @@ begin
   FResult.LinkedLibraries[I] := Name;
 end;
 
+{ FPC reads one identifier of each entry, and tries each of them as a
+  prefix of every unit that it does not find. }
+procedure TLWPTReferenceReader.Scopes(const AOperand: string);
+var
+  Entry, Scope: string;
+  I: Integer;
+begin
+  for Entry in SplitString(AOperand, ',') do
+  begin
+    Scope := Trim(Entry);
+    I := 1;
+    while (I <= Length(Scope)) and (Scope[I] in ['A'..'Z', 'a'..'z', '0'..'9', '_']) do Inc(I);
+    SetLength(Scope, I - 1);
+    if Scope = '' then Continue;
+    I := Length(FResult.UnitScopes);
+    SetLength(FResult.UnitScopes, I + 1);
+    FResult.UnitScopes[I] := Scope;
+  end;
+end;
+
 procedure TLWPTReferenceReader.Directive;
 var
   Word, Argument: string;
@@ -358,6 +379,14 @@ begin
   Info := ParsePascalDirective(FTokens[FIndex]);
   Word := Info.Name;
   Argument := Info.Operand;
+  { FPC searches for the file and records nothing about it. }
+  if ContainsText(Argument, 'FILEEXISTS')
+    and ((FActive and ((Info.ConditionalDelta > 0) or (Word = 'setc')))
+    or ((FDepth > 0) and FStack[FDepth - 1].ParentActive and MatchStr(Word, ['elseif', 'elifc']))) then
+  begin
+    Problem('condition on the existence of a file');
+    Unknown('condition on the existence of a file', False);
+  end;
   if Info.ConditionalDelta > 0 then
     Enter(Word, Argument)
   else if (Word = 'else') or (Word = 'elseif')
@@ -411,6 +440,11 @@ begin
       FResult.ChangesSearchPath := True;
       Problem('source changes the compiler search path');
       Unknown('source search, link or resource directive', False);
+    end
+    else if Word = 'namespaces' then
+    begin
+      Scopes(Argument);
+      Unknown('source namespaces', False);
     end
     else if (Word = 'link') or (Word = 'resource') or (Word = 'linkres')
       or (((Word = 'r') or (Word = 'l')) and not (Info.Following in ['+', '-'])) then

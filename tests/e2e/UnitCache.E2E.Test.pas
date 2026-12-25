@@ -67,6 +67,7 @@ type
     procedure TestRetryArtifact;
     procedure TestExternalInclude;
     procedure TestNamespace;
+    procedure TestSourceSearch;
     procedure TestRunConfiguration;
     procedure TestConditionalOptions;
     procedure TestOperandWrapper;
@@ -710,6 +711,14 @@ begin
   CheckSources;
   Log := Invoke(['build']);
   Expect<Integer>(Pos('Extra.inc', Log)).ToBe(0);
+  { The log of a failing entry is printed also without --verbose. }
+  WriteTextFile(FRoot + '/src/main.pas', 'program Demo; uses Bridge, Side; begin Missing end.'#10);
+  Log := Invoke(['build'], '', 1);
+  Delete(Log, 1, Pos('(log: ', Log) + Length('(log: ') - 1);
+  Log := ReadBinaryFile(FRoot + '/' + Copy(Log, 1, Pos(')', Log) - 1));
+  Check('cache miss: unbounded-inputs' + LineEnding);
+  Expect<Integer>(Pos('Extra.inc:', Log)).ToBe(0);
+  WriteTextFile(FRoot + '/src/main.pas', 'program Demo;' + ProgramBody);
   { A complete result can still be reused when its units cannot. }
   WriteTextFile(FRoot + '/src/Extra.inc', '{$I ../src/Value.inc}'#10);
   WriteTextFile(FRoot + '/src/Value.inc', '{ empty }'#10);
@@ -837,6 +846,15 @@ begin
   Build(66, 0, 1);
   Provider(47);
   Build(67, 1, 1);
+  { FPC links a file with the bare name beside the source instead of the
+    resource that the directive names. }
+  SysUtils.DeleteFile(FRoot + '/src/page.res');
+  Side(StringReplace(EchoResource, 'page.res', 'other/page.res', []));
+  Build(77, 0, 1);
+  Provider(48);
+  Build(78, 1, 0);
+  StoreResource(FRoot + '/src/page.res', 20);
+  Build(68, 1, 1);
   { FPC writes no object file for constants alone, and then it does not copy
     the resource beside the unit either. }
   WriteTextFile(FRoot + '/src/Data.pas', 'unit Data; interface const Id = 1; implementation {$R page.res} end.'#10);
@@ -844,10 +862,10 @@ begin
     + ' var Page: TResourceStream; begin Page := TResourceStream.CreateFromID(HInstance, Id, PChar(10));'
     + ' WriteLn(''page='', Page.ReadByte + Mirror); Page.Free end.'#10);
   Log := Invoke(['test', '--verbose']);
-  Expect<Boolean>(Pos('page=67', Log) > 0).ToBe(True);
-  Provider(48);
-  Log := Invoke(['test', '--verbose']);
   Expect<Boolean>(Pos('page=68', Log) > 0).ToBe(True);
+  Provider(49);
+  Log := Invoke(['test', '--verbose']);
+  Expect<Boolean>(Pos('page=69', Log) > 0).ToBe(True);
   Compilations(Log, 'Provider.pas', 1);
   Compilations(Log, 'Bridge.pas', 0);
   Compilations(Log, 'Data.pas', 1);
@@ -1064,7 +1082,7 @@ end;
 {$IFDEF UNIX}
 procedure TLWPTPrivateUnits.TestLinkedLibrary;
 var
-  Flags, Log: string;
+  Flags, Log, Unreadable: string;
 
   { Make a real archive out of a compiled function. }
   procedure StoreLibrary(const ADirectory: string; const AValue: Integer);
@@ -1122,6 +1140,19 @@ begin
   Expect<Boolean>(Pos('cache hit:', Log) > 0).ToBe(True);
   StoreLibrary(ExtractFileDir(FRoot) + '/configured', 36);
   Build(79, 0, 0);
+  { An unreadable library might be the one the linker takes. }
+  Unreadable := ExtractFileDir(FRoot) + '/configured/libstored.tbd';
+  WriteTextFile(Unreadable, 'unreadable');
+  if FpChmod(Unreadable, 0) <> 0 then RaiseLastOSError;
+  try
+    if FpAccess(Unreadable, R_OK) <> 0 then
+    begin
+      Log := Invoke(['build', '--verbose']);
+      Expect<Boolean>(Pos('unverified linker input', Log) > 0).ToBe(True);
+    end;
+  finally
+    SysUtils.DeleteFile(Unreadable);
+  end;
   SysUtils.DeleteFile(FRoot + '/fpc.cfg');
   { An option that only the linker understands can add a directory. }
   StoreLibrary(FRoot + '/hidden', 40);
@@ -1129,6 +1160,11 @@ begin
     '"-Fllibs", "-k-Lhidden"', []));
   Log := Invoke(['build', '--verbose']);
   Expect<Boolean>(Pos('unverified linker option -k-Lhidden', Log) > 0).ToBe(True);
+  { A sysroot moves every directory of the system. }
+  WriteTextFile(FRoot + '/' + FTool + '.toml', StringReplace(Flags, '"-Fllibs"',
+    '"-Fllibs", "-XR/"', []));
+  Log := Invoke(['build', '--verbose']);
+  Expect<Boolean>(Pos('unverified linker option -XR/', Log) > 0).ToBe(True);
 end;
 {$ENDIF}
 
@@ -1636,6 +1672,38 @@ begin
   CheckInputs(Env, 42, False);
 end;
 
+{ FPC 3.3.1 reads scopes from the source and can test for a file. }
+procedure TLWPTPrivateUnits.TestSourceSearch;
+var
+  Log: string;
+begin
+  WriteTextFile(FRoot + '/src/value.inc', '1');
+  WriteTextFile(FRoot + '/src/Example.Extra.pas', 'unit Example.Extra; interface '
+    + 'const Value = {$I value.inc}; implementation end.'#10);
+  WriteTextFile(FRoot + '/src/Bridge.pas', 'unit Bridge; {$mode delphi}{$if FPC_FULLVERSION >= 30301}{$NAMESPACES Example}{$endif}'#10
+    + ' interface function Mirror: Integer; implementation'#10
+    + ' uses {$if FPC_FULLVERSION >= 30301}Extra{$else}Example.Extra{$endif};'#10
+    + ' function Mirror: Integer; begin Result := Value end; end.'#10);
+  WriteTextFile(FRoot + '/src/main.pas', 'program Demo; uses Bridge; begin WriteLn(''total='', Mirror) end.'#10);
+  Log := Invoke(['build', '--verbose', '--run']);
+  Expect<Boolean>(Pos('total=1', Log) > 0).ToBe(True);
+  Log := Invoke(['build', '--verbose', '--run']);
+  Expect<Boolean>(Pos('cache hit', Log) > 0).ToBe(True);
+  WriteTextFile(FRoot + '/src/value.inc', '2');
+  Log := Invoke(['build', '--verbose', '--run']);
+  Expect<Boolean>(Pos('total=2', Log) > 0).ToBe(True);
+  { Neither the trace nor a unit records that FPC looked for a file. }
+  WriteTextFile(FRoot + '/src/Bridge.pas', 'unit Bridge; {$mode delphi} interface function Mirror: Integer; implementation'#10
+    + 'function Mirror: Integer; begin Result := 3;'#10
+    + '{$if FPC_FULLVERSION >= 30301}{$if FILEEXISTS(''local.flag'')}Result := 4;{$endif}{$endif} end; end.'#10);
+  Log := Invoke(['build', '--verbose', '--run']);
+  Expect<Boolean>(Pos('total=3', Log) > 0).ToBe(True);
+  WriteTextFile(FRoot + '/src/local.flag', '');
+  Log := Invoke(['build', '--verbose', '--run']);
+  Expect<Boolean>(Pos('total=' + {$IF FPC_FULLVERSION >= 30301}'4'{$ELSE}'3'{$ENDIF}, Log) > 0).ToBe(True);
+  Expect<Boolean>(Pos('src/Bridge.pas:3: condition on the existence of a file', Log) > 0).ToBe(True);
+end;
+
 procedure TLWPTPrivateUnits.TestRunConfiguration;
 var
   Log: string;
@@ -1841,6 +1909,7 @@ begin
   Test('a retry cannot reuse a previously linked executable', TestRetryArtifact);
   Test('explicit external includes cannot seed unit reuse', TestExternalInclude);
   Test('a namespace search extends the unit set once', TestNamespace);
+  Test('a namespace or a file test in the source affects reuse', TestSourceSearch);
   Test('a session configuration retains its logical identity', TestRunConfiguration);
   Test('the implicit search directory distinguishes adjacent units', TestAdjacentUnits);
   Test('a source unit path cannot import a sibling program''s units', TestSourceUnitPath);
