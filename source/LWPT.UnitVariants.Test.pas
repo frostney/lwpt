@@ -35,6 +35,7 @@ type
     procedure TestMismatches;
     procedure TestSearchOrder;
     procedure TestSearchOptions;
+    procedure TestCommentOptions;
     procedure TestAdapterDirectories;
   end;
 
@@ -231,6 +232,41 @@ begin
     Expect<string>(Search.UnitPaths[I]).ToBe(InlineSearch.UnitPaths[1 - I]);
 end;
 
+{ The mode options reach every module before its own directives. A line
+  that only FPC can activate leaves both ways to end a comment open. }
+procedure TUnitVariantTests.TestCommentOptions;
+var
+  Request: TLWPTBuildRequest;
+  Files: TLWPTOptionFiles;
+  Arguments: LWPT.Core.TStringArray;
+  Cfg: string;
+
+  procedure Check(const AConfiguration: string; const AFlat, AUncertain: Boolean);
+  var
+    Search: TLWPTCompilerSearch;
+  begin
+    WriteTextFile(Cfg, AConfiguration);
+    Files := CaptureCompilerOptions(GetCurrentDir, Arguments, Request);
+    Files.DefaultOptions := nil;
+    Search := CompilerSearch(Request, Arguments, Files);
+    Expect<Boolean>(Search.Comments.Uncertain).ToBe(AUncertain);
+    if not AUncertain then Expect<Boolean>(Search.Comments.Flat).ToBe(AFlat);
+  end;
+
+begin
+  Request := Default(TLWPTBuildRequest);
+  Cfg := IncludeTrailingPathDelimiter(FRoot) + 'mode.cfg';
+  Arguments := LWPT.Core.TStringArray.Create('-O2', '@' + Cfg);
+  Check('-O1'#10, False, False);
+  Check('-Mdelphi'#10, True, False);
+  Check('#IFDEF FPC'#10'-Mdelphi'#10'#ENDIF'#10, True, False);
+  Check('#IFDEF OUTSIDE'#10'-Mdelphi'#10'#ENDIF'#10, False, True);
+  Arguments := LWPT.Core.TStringArray.Create('@' + Cfg, '-Mobjfpc');
+  Check('-Mdelphi'#10, False, False);
+  Arguments := LWPT.Core.TStringArray.Create('-Mobjfpc', '@' + Cfg);
+  Check('-Mdelphi'#10, True, False);
+end;
+
 procedure TUnitVariantTests.TestAdapterDirectories;
 
   procedure Check(const ADriver: TLWPTCompilerDriver; const AExpected, AFlag: string);
@@ -296,6 +332,7 @@ begin
   Test('an earlier ordinary unit retains priority', TestSearchOrder);
   Test('discover installed units before translating adapter flags', TestAdapterDirectories);
   Test('resolve response files from one snapshot and preserve sysroot paths', TestSearchOptions);
+  Test('compiler options set the comment mode of every module', TestCommentOptions);
 end;
 
 begin

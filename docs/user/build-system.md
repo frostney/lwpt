@@ -604,6 +604,13 @@ can introduce a list of units, a chain of aliases or part of a dotted
 name, LWPT compiles the affected program without reuse. Unresolved
 includes and incomplete source traces also disable reuse.
 
+Whether block comments nest depends on the compiler mode. The trace takes the
+mode from the options, the source and the includes it reads, in the order that
+FPC does, so a shared include can set it. The trace is incomplete when a
+condition other than `FPC` decides the mode and a comment with a second
+opening brace could then end in two places. Set the mode without a condition,
+or close that comment differently, to allow reuse.
+
 On a complete-result miss, the FPC driver can
 [reuse compiled units](../adr/0065-private-fpc-unit-reuse.md). Try a
 development build with `lwpt build --verbose`, edit a function body and

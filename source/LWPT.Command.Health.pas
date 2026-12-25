@@ -24,6 +24,7 @@ uses
   SysUtils,
 
   LWPT.Analysis.JSON,
+  LWPT.Analysis.Includes,
   LWPT.Analysis.Pascal,
   LWPT.Analysis.Scope,
   LWPT.History,
@@ -345,8 +346,9 @@ begin
   begin
     if Scope.Files[FileIndex].Values[alsHotspotScore] >= 0 then
       RequireHotspots := True;
-    Document := AnalyzePascal(ReadTextFile(Scope.Files[FileIndex].AbsolutePath),
-      Scope.Files[FileIndex].RootRelativePath);
+    Document := AnalyzeProjectSource(ReadTextFile(Scope.Files[FileIndex].AbsolutePath),
+      Scope.Files[FileIndex].RootRelativePath, Scope.Root,
+      Scope.Projects[Scope.Files[FileIndex].ProjectIndex].IncludeDirectories);
     AFiles[FileIndex] := AnalyzeHealthDocument(Document,
       Scope.Files[FileIndex].ProjectName,
       Scope.Files[FileIndex].RootRelativePath);

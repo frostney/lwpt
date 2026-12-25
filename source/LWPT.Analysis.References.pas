@@ -8,6 +8,7 @@ unit LWPT.Analysis.References;
 interface
 
 uses
+  LWPT.Analysis.Pascal,
   LWPT.Core;
 
 type
@@ -17,6 +18,8 @@ type
     Name, ExplicitPath: string;
     Line: Integer;
     InUses: Boolean;
+    { An include continues in the mode of the source that reads it. }
+    Comments: TLWPTPascalCommentMode;
   end;
   TLWPTUnitMacro = record
     Name, Replacement: string;
@@ -30,8 +33,11 @@ type
     ChangesSearchPath, UnverifiedLink, Incomplete: Boolean;
   end;
 
+{ AComments is the mode in effect before the source's first token. }
 function SourceReferences(const AText, ASource: string;
-  const ADefines: LWPT.Core.TStringArray; const AInUses: Boolean): TLWPTSourceReferences;
+  const ADefines: LWPT.Core.TStringArray; const AInUses: Boolean;
+  const AComments: TLWPTPascalCommentMode;
+  const AReadInclude: TLWPTPascalIncludeReader): TLWPTSourceReferences;
 { Source defines and -d options share the same replacement grammar.
   False means expansion could hide additional compiler inputs. }
 function RecordUnitMacro(const ADefinition: string; var AMacros: TLWPTUnitMacros): Boolean;
@@ -40,9 +46,7 @@ implementation
 
 uses
   Classes,
-  SysUtils,
-
-  LWPT.Analysis.Pascal;
+  SysUtils;
 
 type
   { Each arm of a conditional starts with exactly the grammar that
@@ -86,7 +90,9 @@ type
   public
     destructor Destroy; override;
     function Read(const AText, ASource: string;
-      const ADefines: LWPT.Core.TStringArray; const AInUses: Boolean): TLWPTSourceReferences;
+      const ADefines: LWPT.Core.TStringArray; const AInUses: Boolean;
+      const AComments: TLWPTPascalCommentMode;
+      const AReadInclude: TLWPTPascalIncludeReader): TLWPTSourceReferences;
   end;
 
 function RecordUnitMacro(const ADefinition: string; var AMacros: TLWPTUnitMacros): Boolean;
@@ -308,6 +314,7 @@ begin
       FDefines := nil;
       if FInUses then Unknown('include fragments in a uses clause', False);
       Add(rkInclude, Argument, '', FTokens[FIndex].Line);
+      FResult.Items[FCount - 1].Comments := FTokens[FIndex].Comments;
     end
     else if (Word = 'define') or (Word = 'undef') then
     begin
@@ -439,13 +446,15 @@ begin
 end;
 
 function TLWPTReferenceReader.Read(const AText, ASource: string;
-  const ADefines: LWPT.Core.TStringArray; const AInUses: Boolean): TLWPTSourceReferences;
+  const ADefines: LWPT.Core.TStringArray; const AInUses: Boolean;
+  const AComments: TLWPTPascalCommentMode;
+  const AReadInclude: TLWPTPascalIncludeReader): TLWPTSourceReferences;
 var
   I: Integer;
 begin
   FText := AText;
   if Copy(FText, 1, 3) = #$EF#$BB#$BF then Delete(FText, 1, 3);
-  FTokens := TokenizeReferences(FText, ASource, AInUses);
+  FTokens := TokenizeReferences(FText, ASource, AInUses, AComments, AReadInclude);
   FEmitted := TStringList.Create;
   FEmitted.CaseSensitive := True;
   FEmitted.Sorted := True;
@@ -506,13 +515,15 @@ begin
 end;
 
 function SourceReferences(const AText, ASource: string;
-  const ADefines: LWPT.Core.TStringArray; const AInUses: Boolean): TLWPTSourceReferences;
+  const ADefines: LWPT.Core.TStringArray; const AInUses: Boolean;
+  const AComments: TLWPTPascalCommentMode;
+  const AReadInclude: TLWPTPascalIncludeReader): TLWPTSourceReferences;
 var
   Reader: TLWPTReferenceReader;
 begin
   Reader := TLWPTReferenceReader.Create;
   try
-    Result := Reader.Read(AText, ASource, ADefines, AInUses);
+    Result := Reader.Read(AText, ASource, ADefines, AInUses, AComments, AReadInclude);
   finally
     Reader.Free;
   end;

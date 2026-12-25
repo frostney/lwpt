@@ -77,6 +77,7 @@ uses
   SysUtils,
 
   LWPT.Analysis.JSON,
+  LWPT.Analysis.Includes,
   LWPT.Analysis.Pascal;
 
 type
@@ -1236,8 +1237,9 @@ begin
     if Documents[FileIndex].MinimumTokens < GlobalMinimum then
       GlobalMinimum := Documents[FileIndex].MinimumTokens;
     Documents[FileIndex].RootRelativePath := Result.Files[FileIndex].RootRelativePath;
-    Documents[FileIndex].Document := AnalyzePascal(ReadSourceText(
-      Result.Files[FileIndex].AbsolutePath), Result.Files[FileIndex].RootRelativePath);
+    Documents[FileIndex].Document := AnalyzeProjectSource(ReadSourceText(
+      Result.Files[FileIndex].AbsolutePath), Result.Files[FileIndex].RootRelativePath,
+      AScope.Root, AScope.Projects[Result.Files[FileIndex].ProjectIndex].IncludeDirectories);
     for RegionIndex := 0 to High(Documents[FileIndex].Document.Regions) do
       Inc(Result.TotalTokens, Documents[FileIndex].Document.Regions[
         RegionIndex].Tokens.EndToken - Documents[FileIndex].Document.Regions[

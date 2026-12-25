@@ -11,6 +11,7 @@ interface
 uses
   Classes,
 
+  LWPT.Analysis.Pascal,
   LWPT.Analysis.References,
   LWPT.Core,
   LWPT.UnitView;
@@ -63,13 +64,13 @@ type
 
   TLWPTDependencyIndex = class
   private
-    FDirectories, FSources: TStringList;
+    FDirectories, FSources, FContents, FSearches: TStringList;
     FRoot: string;
     FDefines: TStringArray;
     function Display(const AFull: string): string;
     function FileName(const APath: string; const ACaseFallback: Boolean = True): string;
-    function References(const APath: string;
-      const AFragment, AInclude: Boolean): TLWPTSourceReferences;
+    function Content(const APath: string): string;
+    function SearchIdentity(const AIncludes: TStringArray): Integer;
   public
     constructor Create(const ADefines: TStringArray);
     destructor Destroy; override;
@@ -86,35 +87,51 @@ implementation
 uses
   SysUtils,
 
-  LWPT.Analysis.Pascal,
   LWPT.BuildSession,
   LWPT.UnitVariants;
+
+const
+  { Includes read just to follow the mode of one source. }
+  MaxModeIncludes = 1000;
+  MaxModeIncludeDepth = 32;
 
 type
   TLWPTCachedReferences = class
   public
     Value: TLWPTSourceReferences;
   end;
+  TLWPTCachedContent = class
+  public
+    Value: string;
+  end;
 
   TLWPTDependencyVisit = record
     Path: string;
     Fragment, IsInclude: Boolean;
+    Comments: TLWPTPascalCommentMode;
     Parent: Integer;
   end;
 
   TLWPTDependencyTrace = class
   private
     FIndex: TLWPTDependencyIndex;
-    FFiles, FVisited, FWarnings, FUnitEdges: TStringList;
+    FFiles, FVisited, FWarnings, FUnitEdges, FIncludeEdges: TStringList;
     FUnits, FIncludes: LWPT.Core.TStringArray;
     FQueue: array of TLWPTDependencyVisit;
-    FCount, FEdges, FCurrent: Integer;
+    FCount, FEdges, FCurrent, FSearch, FModeIncludes: Integer;
+    FModePaths: array[0..MaxModeIncludeDepth] of string;
+    { Looking up an include for its mode does not make it an input. }
+    FReadingMode, FDefaultFound: Boolean;
     FGraph: TLWPTDependencyGraph;
+    function ReadInclude(const AFrom, AName: string; const ADepth: Integer;
+      const AConditional: Boolean; out APath, AContents: string): TLWPTPascalIncludeResult;
+    function References(const AVisit: TLWPTDependencyVisit): TLWPTSourceReferences;
+    function Comments(const ARef: TLWPTReference): TLWPTPascalCommentMode;
     procedure InspectAlias(const APath: string);
     procedure Warn(const AMessage: string);
-    function RepeatsAncestor(const APath: string;
-      const AFragment, AInclude: Boolean): Boolean;
-    procedure Enqueue(const APath: string; const AFragment, AInclude: Boolean);
+    function RepeatsAncestor(const AVisit: TLWPTDependencyVisit): Boolean;
+    procedure Enqueue(const APath: string; const AFragment, AInclude: Boolean;
+      const AComments: TLWPTPascalCommentMode);
     function Find(var AEdge: TLWPTDependencyEdge; const ADir, AName: string): string;
     procedure TraceDefault(var AEdge: TLWPTDependencyEdge; const ADir, AName: string;
       var AFirst: string);
@@ -207,12 +224,17 @@ begin
   FDirectories.OwnsObjects := True;
   FSources := SortedNames;
   FSources.OwnsObjects := True;
+  FContents := SortedNames;
+  FContents.OwnsObjects := True;
+  FSearches := SortedNames;
 end;
 
 destructor TLWPTDependencyIndex.Destroy;
 begin
   FDirectories.Free;
   FSources.Free;
+  FContents.Free;
+  FSearches.Free;
   inherited Destroy;
 end;
 
@@ -254,29 +276,96 @@ begin
   {$ENDIF}
 end;
 
-function ParseKey(const APath: string; const AFragment, AInclude: Boolean): string;
+{ The same file can be read in more than one comment mode. }
+function ParseKey(const AVisit: TLWPTDependencyVisit): string;
 begin
-  Result := Char(Ord(AFragment) + Ord(AInclude) * 2 + 1) + APath;
+  Result := Char(1 + Ord(AVisit.Fragment) + Ord(AVisit.IsInclude) * 2
+    + Ord(AVisit.Comments.Flat) * 4 + Ord(AVisit.Comments.Uncertain) * 8
+    + Ord(AVisit.Comments.FPCUnknown) * 16)
+    + Char(1 + Ord(AVisit.Comments.Header)) + AVisit.Path;
 end;
 
-function TLWPTDependencyIndex.References(const APath: string;
-  const AFragment, AInclude: Boolean): TLWPTSourceReferences;
+function TLWPTDependencyIndex.SearchIdentity(const AIncludes: LWPT.Core.TStringArray): Integer;
 var
-  Content, Key: string;
+  Directory, Key: string;
+begin
+  Key := '';
+  for Directory in AIncludes do Key := Key + Directory + #0;
+  if not FSearches.Find(Key, Result) then
+    Result := FSearches.AddObject(Key, TObject(PtrInt(FSearches.Count)));
+  Result := PtrInt(FSearches.Objects[Result]);
+end;
+
+function TLWPTDependencyIndex.Content(const APath: string): string;
+var
+  Index: Integer;
+  Cache: TLWPTCachedContent;
+begin
+  if FContents.Find(APath, Index) then
+    Exit(TLWPTCachedContent(FContents.Objects[Index]).Value);
+  if CaptureInputFile(FRoot, APath, Result) = 'missing' then
+    raise ELWPTError.CreateFmt('source file "%s" is missing', [DependencyPath(APath)]);
+  Cache := TLWPTCachedContent.Create;
+  Cache.Value := Result;
+  FContents.AddObject(APath, Cache);
+end;
+
+{ An include can set the mode for the text after it. Follow the file FPC
+  would read. If the search does not settle on one, the mode is unknown. }
+function TLWPTDependencyTrace.ReadInclude(const AFrom, AName: string; const ADepth: Integer;
+  const AConditional: Boolean; out APath, AContents: string): TLWPTPascalIncludeResult;
+var
+  Edge: TLWPTDependencyEdge;
+  Full: string;
+  I: Integer;
+begin
+  Result := irUnknown;
+  Inc(FModeIncludes);
+  if (ADepth = MaxModeIncludeDepth) or (FModeIncludes > MaxModeIncludes)
+    or not IsWellFormedTreePath(AName) then Exit;
+  Edge := Default(TLWPTDependencyEdge);
+  Edge.Source := AFrom;
+  Edge.Reference.Kind := rkInclude;
+  Edge.Reference.Name := AName;
+  FDefaultFound := False;
+  FReadingMode := True;
+  try
+    Full := FindInclude(Edge, FModePaths[ADepth]);
+  finally
+    FReadingMode := False;
+  end;
+  if (Full = '') or FDefaultFound then Exit;
+  for I := 0 to ADepth do
+    if SameFileName(FModePaths[I], Full) then Exit;
+  try
+    AContents := FIndex.Content(Full);
+  except
+    on ELWPTError do Exit;
+  end;
+  if ADepth < MaxModeIncludeDepth then FModePaths[ADepth + 1] := Full;
+  APath := FIndex.Display(Full);
+  Result := irRead;
+end;
+
+function TLWPTDependencyTrace.References(const AVisit: TLWPTDependencyVisit): TLWPTSourceReferences;
+var
+  Key: string;
   Index: Integer;
   Cache: TLWPTCachedReferences;
   Defines: LWPT.Core.TStringArray;
 begin
-  Key := ParseKey(APath, AFragment, AInclude);
-  if FSources.Find(Key, Index) then
-    Exit(TLWPTCachedReferences(FSources.Objects[Index]).Value);
-  if CaptureInputFile(FRoot, APath, Content) = 'missing' then
-    raise ELWPTError.CreateFmt('source file "%s" is missing', [DependencyPath(APath)]);
-  if AInclude then Defines := nil else Defines := FDefines;
-  Result := SourceReferences(Content, Display(APath), Defines, AFragment);
+  { Another entry can find a different include for the same directive. }
+  Key := IntToStr(FSearch) + ParseKey(AVisit);
+  if FIndex.FSources.Find(Key, Index) then
+    Exit(TLWPTCachedReferences(FIndex.FSources.Objects[Index]).Value);
+  if AVisit.IsInclude then Defines := nil else Defines := FIndex.FDefines;
+  FModePaths[0] := AVisit.Path;
+  FModeIncludes := 0;
+  Result := SourceReferences(FIndex.Content(AVisit.Path), FIndex.Display(AVisit.Path), Defines,
+    AVisit.Fragment, AVisit.Comments, ReadInclude);
   Cache := TLWPTCachedReferences.Create;
   Cache.Value := Result;
-  FSources.AddObject(Key, Cache);
+  FIndex.FSources.AddObject(Key, Cache);
 end;
 
 constructor TLWPTDependencyTrace.Create(const AIndex: TLWPTDependencyIndex);
@@ -287,10 +376,12 @@ begin
   FVisited := SortedNames;
   FWarnings := SortedNames;
   FUnitEdges := SortedNames;
+  FIncludeEdges := SortedNames;
 end;
 
 destructor TLWPTDependencyTrace.Destroy;
 begin
+  FIncludeEdges.Free;
   FUnitEdges.Free;
   FWarnings.Free;
   FVisited.Free;
@@ -304,8 +395,7 @@ begin
   else FWarnings.Add(EscapeTreePath(AMessage));
 end;
 
-function TLWPTDependencyTrace.RepeatsAncestor(const APath: string;
-  const AFragment, AInclude: Boolean): Boolean;
+function TLWPTDependencyTrace.RepeatsAncestor(const AVisit: TLWPTDependencyVisit): Boolean;
 var
   Ancestor: Integer;
   Visit: TLWPTDependencyVisit;
@@ -314,27 +404,43 @@ begin
   while Ancestor >= 0 do
   begin
     Visit := FQueue[Ancestor];
-    if (AFragment = Visit.Fragment) and (AInclude = Visit.IsInclude)
-      and PathsReferToSameObject(APath, Visit.Path)
-      and PathsReferToSameObject(ExtractFileDir(APath), ExtractFileDir(Visit.Path)) then
+    if (AVisit.Fragment = Visit.Fragment) and (AVisit.IsInclude = Visit.IsInclude)
+      { The same path with another mode is an ordinary guarded cycle. }
+      and (AVisit.Path <> Visit.Path)
+      and PathsReferToSameObject(AVisit.Path, Visit.Path)
+      and PathsReferToSameObject(ExtractFileDir(AVisit.Path), ExtractFileDir(Visit.Path)) then
       Exit(True);
     Ancestor := Visit.Parent;
   end;
   Result := False;
 end;
 
+{ Every unit starts over in the mode that the options set. }
+function TLWPTDependencyTrace.Comments(const ARef: TLWPTReference): TLWPTPascalCommentMode;
+begin
+  if ARef.Kind = rkInclude then Result := ARef.Comments
+  else Result := FGraph.Inputs.View.Search.Comments;
+end;
+
 procedure TLWPTDependencyTrace.InspectAlias(const APath: string);
 begin
-  if FGraph.Aliases or (APath = '') or not HasPathAlias(APath) then Exit;
+  if FReadingMode or FGraph.Aliases or (APath = '') or not HasPathAlias(APath) then Exit;
   FGraph.Aliases := True;
   Warn(FIndex.Display(ExpandFileName(APath)) + ': filesystem alias');
 end;
 
-procedure TLWPTDependencyTrace.Enqueue(const APath: string; const AFragment, AInclude: Boolean);
+procedure TLWPTDependencyTrace.Enqueue(const APath: string; const AFragment, AInclude: Boolean;
+  const AComments: TLWPTPascalCommentMode);
 var
   Key: string;
+  Visit: TLWPTDependencyVisit;
 begin
-  Key := ParseKey(APath, AFragment, AInclude);
+  Visit.Path := APath;
+  Visit.Fragment := AFragment;
+  Visit.IsInclude := AInclude;
+  Visit.Comments := AComments;
+  Visit.Parent := FCurrent;
+  Key := ParseKey(Visit);
   if FVisited.IndexOf(Key) >= 0 then Exit;
   { Keep distinct spellings for relative includes and flag filesystem aliases. }
   InspectAlias(APath);
@@ -342,16 +448,13 @@ begin
   FFiles.Add(FIndex.Display(APath));
   { Two names for a file can have different relative includes. Stop
     only if both the source and its directory recur on this branch. }
-  if RepeatsAncestor(APath, AFragment, AInclude) then
+  if RepeatsAncestor(Visit) then
   begin
     Warn(FIndex.Display(APath) + ': filesystem alias cycle');
     Exit;
   end;
   if FCount = Length(FQueue) then SetLength(FQueue, FCount * 2 + 16);
-  FQueue[FCount].Parent := FCurrent;
-  FQueue[FCount].Path := APath;
-  FQueue[FCount].Fragment := AFragment;
-  FQueue[FCount].IsInclude := AInclude;
+  FQueue[FCount] := Visit;
   Inc(FCount);
 end;
 
@@ -384,9 +487,14 @@ var
 begin
   Path := Find(AEdge, ADir, AName);
   if Path = '' then Exit;
-  FGraph.UsesDefaultSource := True;
   if AFirst = '' then AFirst := Path;
-  Enqueue(Path, AEdge.Reference.InUses, AEdge.Reference.Kind = rkInclude);
+  if FReadingMode then
+  begin
+    FDefaultFound := True;
+    Exit;
+  end;
+  FGraph.UsesDefaultSource := True;
+  Enqueue(Path, AEdge.Reference.InUses, AEdge.Reference.Kind = rkInclude, Comments(AEdge.Reference));
 end;
 
 function TLWPTDependencyTrace.FindUnit(var AEdge: TLWPTDependencyEdge): string;
@@ -536,7 +644,7 @@ end;
 function TLWPTDependencyTrace.Follow(const AFrom: string; const ARef: TLWPTReference): Boolean;
 var
   Edge: TLWPTDependencyEdge;
-  Full: string;
+  Full, Key: string;
   I: Integer;
 begin
   if not IsWellFormedTreePath(ARef.Name) or ((ARef.ExplicitPath <> '')
@@ -569,17 +677,25 @@ begin
     if Full <> '' then
     begin
       Edge.Resolved := FIndex.Display(Full);
-      Enqueue(Full, ARef.InUses, ARef.Kind = rkInclude);
+      Enqueue(Full, ARef.InUses, ARef.Kind = rkInclude, Comments(ARef));
     end
     else if ARef.Kind = rkInclude then
       Warn(Edge.Source + ': unresolved include "' + ARef.Name + '"');
   end;
   if Edge.ModeSpecificUnit then
     Warn(Edge.Source + ': mode-specific .p unit');
+  Result := Edge.Resolved <> '';
+  { An include read again in another mode mostly names the same files. }
+  if (FCurrent >= 0) and FQueue[FCurrent].IsInclude then
+  begin
+    Key := Format('%d:%d:%d:%d:%s'#0'%s'#0'%s', [Ord(ARef.Kind), Ord(ARef.InUses), ARef.Line,
+      Length(ARef.Name), ARef.Name, ARef.ExplicitPath, AFrom]);
+    if FIncludeEdges.IndexOf(Key) >= 0 then Exit;
+    FIncludeEdges.Add(Key);
+  end;
   if FEdges = Length(FGraph.Edges) then SetLength(FGraph.Edges, 16 + FEdges * 2);
   FGraph.Edges[FEdges] := Edge;
   Inc(FEdges);
-  Result := Edge.Resolved <> '';
 end;
 
 { -FN can supply a missing prefix. Check all spellings, as a scope
@@ -628,7 +744,7 @@ var
   Name: string;
 begin
   try
-    Refs := FIndex.References(AVisit.Path, AVisit.Fragment, AVisit.IsInclude);
+    Refs := References(AVisit);
   except
     on E: ELWPTError do
     begin
@@ -693,8 +809,9 @@ begin
   for Path in FIncludes do InspectAlias(Path);
   for Path in AInputs.ForwardingPaths do InspectAlias(Path);
   for Path in AInputs.View.Search.WildcardRoots do InspectAlias(Path);
+  FSearch := FIndex.SearchIdentity(FIncludes);
   FCurrent := -1;
-  Enqueue(AInputs.EntryPath, False, False);
+  Enqueue(AInputs.EntryPath, False, False, AInputs.View.Search.Comments);
   for Path in AInputs.AutoUnits do
   begin
     AutoUnit := Default(TLWPTReference);

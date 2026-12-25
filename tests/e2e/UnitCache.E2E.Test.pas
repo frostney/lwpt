@@ -70,6 +70,7 @@ type
     procedure TestConditionalOptions;
     procedure TestOperandWrapper;
     procedure TestTraceDiagnostics;
+    procedure TestIncludedMode;
     procedure UseWrapper;
     function InstalledCompilerConfig: string;
   end;
@@ -1251,6 +1252,66 @@ begin
   Expect<Integer>(Pos('total=54', Child.Stdout)).ToBe(0);
 end;
 
+{ In Delphi mode a comment ends at its first closing brace. The mode is
+  set in an include beside the units, then in one on the search path. }
+procedure TLWPTPrivateUnits.TestIncludedMode;
+const
+  FlatHeader = ' {$I Mode.inc} { one { two } interface function Get: Integer; ';
+var
+  Log: string;
+  Value: Integer;
+
+  procedure FlatProvider;
+  begin
+    Inc(Value);
+    WriteTextFile(FRoot + '/src/Provider.pas', 'unit Provider;' + FlatHeader
+      + 'implementation function Get: Integer; begin Result := ' + IntToStr(Value) + ' end; end.'#10);
+  end;
+
+  procedure CheckReuse;
+  begin
+    Log := Invoke(['build', '--run', '--verbose']);
+    CheckCold(Log);
+    Log := Invoke(['build', '--run', '--verbose']);
+    if Pos('cache hit:', Log) = 0 then Fail('expected a cache hit'#10 + Log);
+    FlatProvider;
+    Log := Invoke(['build', '--run', '--verbose']);
+    if Pos('total=' + IntToStr(Value + 10), Log) = 0 then Fail(Log);
+    Compilations(Log, 'Provider.pas', 1);
+    Compilations(Log, 'Bridge.pas', 0);
+    Compilations(Log, 'Side.pas', 0);
+    Invoke(['health']);
+    Invoke(['duplication']);
+  end;
+
+  { Flat, the expression reads an include that no search directory holds.
+    Nested, it is all one comment. }
+  procedure CheckConditional(const AOffset, AExpected: Integer);
+  begin
+    WriteTextFile(FRoot + '/elsewhere/Offset.inc', IntToStr(AOffset));
+    Log := Invoke(['build', '--run', '--verbose']);
+    if Pos('total=' + IntToStr(AExpected), Log) = 0 then Fail(Log);
+  end;
+
+begin
+  Value := 42;
+  FlatProvider;
+  WriteTextFile(FRoot + '/src/Mode.inc', '{$mode delphi}{$H+}'#10);
+  CheckReuse;
+  Expect<Boolean>(DeleteFile(FRoot + '/src/Mode.inc')).ToBe(True);
+  WriteTextFile(FRoot + '/config/Mode.inc', '{$ifdef FPC}{$mode delphi}{$H+}{$endif}'#10);
+  WriteTextFile(FRoot + '/' + FTool + '.toml',
+    StringReplace(Manifest, ' }', ', flags = ["-Ficonfig", "-dFLAT"] }', []));
+  CheckReuse;
+  WriteTextFile(FRoot + '/config/Mode.inc',
+    '{$ifdef FLAT}{$mode delphi}{$else}{$mode objfpc}{$endif}'#10);
+  WriteTextFile(FRoot + '/src/Provider.pas', 'unit Provider; {$I Mode.inc} interface '
+    + 'function Get: Integer; implementation function Get: Integer; begin Result := 1 '
+    + '{ one { two } + {$I ../elsewhere/Offset.inc} // }'#10'end; end.'#10);
+  CheckConditional(10, 21);
+  CheckConditional(20, 31);
+end;
+
 procedure TLWPTPrivateUnits.SetupTests;
 begin
   Test('same-time implementation edits and interface edits recompile different units', TestEdits);
@@ -1274,6 +1335,7 @@ begin
   Test('wrapper-defined conditions preserve all possible search options', TestConditionalOptions);
   Test('a configured wrapper can vary compilation by program name', TestOperandWrapper);
   Test('trace prefixes cannot hide diagnostics or suppress a retry', TestTraceDiagnostics);
+  Test('an include can set the comment mode without preventing reuse', TestIncludedMode);
   Test('Pascal compiler-command inputs keep their content identity', TestDeclaredInputs);
   Test('trace overflow falls back to normal compiler capture limits', TestTraceLimit);
   Test('a test retry cannot publish under a changed compiler identity', TestRetryIdentity);

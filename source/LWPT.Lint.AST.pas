@@ -26,6 +26,7 @@ uses
   PScanner,
   SysUtils,
 
+  LWPT.Analysis.Includes,
   LWPT.Analysis.Pascal,
   LWPT.Core,
   LWPT.Lint.Model;
@@ -165,6 +166,7 @@ end;
 
 procedure TLWPTLintInputs.Load(const ASource: TLWPTLintSource);
 var
+  Includes: TLWPTProjectIncludes;
   I: Integer;
 begin
   if ASource.Loaded then Exit;
@@ -174,7 +176,14 @@ begin
   Inc(FBytes, Length(ASource.Bytes));
   if FBytes > LintMaxSourceBytes then
     raise ELWPTLintError.Create('lint source byte budget exceeded');
-  ASource.Tokens := TokenizePascal(ASource.Bytes, ASource.Info.RootRelativePath);
+  Includes := TLWPTProjectIncludes.Create(FRoot,
+    FProjects[ASource.Info.ProjectIndex].IncludeDirectories);
+  try
+    ASource.Tokens := TokenizePascal(ASource.Bytes, ASource.Info.RootRelativePath,
+      False, False, Includes.Read);
+  finally
+    Includes.Free;
+  end;
   for I := 0 to High(ASource.Tokens) do ChargeItem;
   ASource.AdaptSyntax;
   if ASource.Selected <> nil then AddTokens(ASource);

@@ -2177,6 +2177,8 @@ begin
       { Directory reads below are deduplicated across -Fo, -Fl, -Fu and
         -Fi. Keep expanded option identity even when the files match. }
       AddStringArray(Fields, 'expanded-search', View.Search.ExpandedSearch);
+      { A wrapper can add its own mode option. }
+      if ARequest.ConfiguredCompiler then View.Search.Comments.Uncertain := True;
       CaptureExplicitInputs(Fields, AProjectRoot, View, OptionFiles, Digests,
         RequiredPaths, ExplicitPaths, Substitutions, Result.CacheBypass);
     end;

@@ -20,6 +20,10 @@ type
     procedure TestParenCommentsIgnoreOtherDelimiters;
     procedure TestReservedWordsAndEscapedIdentifiers;
     procedure TestCommentNestingFollowsSourceMode;
+    procedure TestModesOfOtherDialects;
+    procedure TestConditionalModes;
+    procedure TestModeAfterHeader;
+    procedure TestOptions;
     procedure TestLexicalErrorsCarrySourceLocations;
     procedure TestDefaultReadingToleratesLineBrokenStrings;
   end;
@@ -133,6 +137,78 @@ begin
   Expect<string>(Tokens[2].Text).ToBe('beta');
 end;
 
+const
+  { Ends after "two" only if comments do not nest. }
+  FlatComment = '{ one { two }'#10;
+  AmbiguousText = 'makes comment nesting ambiguous';
+
+function LexicalError(const ASource: string): string;
+begin
+  Result := '';
+  try
+    TokenizePascal(ASource, 'mode.pas', True);
+  except
+    on E: ELWPTPascalAnalysisError do Result := E.Message;
+  end;
+end;
+
+procedure TPascalTokenizerTests.TestModesOfOtherDialects;
+var
+  Name: string;
+begin
+  for Name in TStringArray.Create('delphi', 'DelphiUnicode', 'tp', 'macpas', 'iso', 'extendedpascal') do
+    Expect<string>(LexicalError('{$mode ' + Name + '}' + FlatComment)).ToBe('');
+  for Name in TStringArray.Create('fpc', 'objfpc', 'default') do
+    Expect<string>(LexicalError('{$mode ' + Name + '}' + FlatComment))
+      .ToBe('mode.pas(1,' + IntToStr(Length('{$mode ' + Name + '}') + 1)
+        + '): unterminated comment');
+  Expect<string>(LexicalError('{$modeswitch nestedcomments off}' + FlatComment)).ToBe('');
+end;
+
+{ FPC defines its own name in every compile. Any other symbol can come
+  from an option, so both arms remain possible. }
+procedure TPascalTokenizerTests.TestConditionalModes;
+begin
+  Expect<string>(LexicalError('{$ifdef FPC}{$mode delphi}{$endif}' + FlatComment)).ToBe('');
+  Expect<string>(LexicalError('{$if defined(FPC)}{$mode delphi}{$endif}' + FlatComment)).ToBe('');
+  Expect<string>(LexicalError('{$ifndef FPC}{$mode objfpc}{$else}{$mode delphi}{$endif}'
+    + FlatComment)).ToBe('');
+  Expect<Boolean>(Pos(AmbiguousText, LexicalError('{$ifdef OTHER}{$mode delphi}{$endif}'
+    + FlatComment)) > 0).ToBe(True);
+  Expect<Boolean>(Pos(AmbiguousText, LexicalError('{$undef FPC}{$ifdef FPC}{$mode delphi}{$endif}'
+    + FlatComment)) > 0).ToBe(True);
+  Expect<string>(LexicalError('{$ifdef OTHER}{$mode objfpc}{$endif}{$mode delphi}'
+    + FlatComment)).ToBe('');
+end;
+
+{ FPC reads a mode up to the token after "interface", then ignores it. }
+procedure TPascalTokenizerTests.TestModeAfterHeader;
+begin
+  Expect<string>(LexicalError('unit A; {$mode delphi} interface'#10 + FlatComment)).ToBe('');
+  Expect<string>(LexicalError('unit A; interface {$mode delphi} '#10 + FlatComment)).ToBe('');
+  Expect<string>(LexicalError('program A; {$mode delphi} begin'#10 + FlatComment)).ToBe('');
+  Expect<Boolean>(Pos(AmbiguousText, LexicalError('unit A; interface uses B; {$mode delphi}'#10
+    + FlatComment)) > 0).ToBe(True);
+  { Reports finish on the likelier reading. }
+  Expect<Integer>(Length(TokenizePascal('{$ifdef OTHER}{$mode objfpc}{$endif}'#10
+    + FlatComment + 'Alpha', 'shared.inc'))).ToBe(4);
+end;
+
+procedure TPascalTokenizerTests.TestOptions;
+var
+  Flat: Boolean;
+begin
+  Expect<Boolean>(PascalCommentOption('-Mdelphi', Flat) and Flat).ToBe(True);
+  Expect<Boolean>(PascalCommentOption('-MObjFPC', Flat) and not Flat).ToBe(True);
+  Expect<Boolean>(PascalCommentOption('-Mnestedcomments', Flat) and not Flat).ToBe(True);
+  Expect<Boolean>(PascalCommentOption('-Mnestedcomments-', Flat) and Flat).ToBe(True);
+  Expect<Boolean>(PascalCommentOption('-Shd', Flat) and Flat).ToBe(True);
+  Expect<Boolean>(PascalCommentOption('-S2', Flat) and not Flat).ToBe(True);
+  Expect<Boolean>(PascalCommentOption('-Sew2d', Flat)).ToBe(False);
+  Expect<Boolean>(PascalCommentOption('-SIcorba', Flat)).ToBe(False);
+  Expect<Boolean>(PascalCommentOption('-Madvancedrecords', Flat)).ToBe(False);
+end;
+
 procedure TPascalTokenizerTests.TestLexicalErrorsCarrySourceLocations;
 var
   MessageText: string;
@@ -187,6 +263,10 @@ begin
     TestReservedWordsAndEscapedIdentifiers);
   Test('follows source mode when nesting active-style comments',
     TestCommentNestingFollowsSourceMode);
+  Test('nests comments only in the modes where FPC does', TestModesOfOtherDialects);
+  Test('decides a condition only when FPC itself settles it', TestConditionalModes);
+  Test('follows the module header that ends mode directives', TestModeAfterHeader);
+  Test('reads the comment mode of compiler options', TestOptions);
   Test('reports lexical errors with source locations',
     TestLexicalErrorsCarrySourceLocations);
   Test('default reading tolerates line-broken strings in inactive code',

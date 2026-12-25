@@ -36,6 +36,8 @@ type
     RelativeRoot: string;
     ManifestPath: string;
     UnitDirs: TStringArray;
+    { Absolute. A source can take its comment mode from an include there. }
+    IncludeDirectories: TStringArray;
     Lint: TLWPTLintPolicy;
     Configuration: TLWPTAnalysisConfiguration;
     Files: TLWPTAnalysisFileArray;
@@ -63,6 +65,7 @@ uses
   Classes,
   SysUtils,
 
+  LWPT.Analysis.Includes,
   LWPT.BuildSession,
   LWPT.SourceSelection;
 
@@ -465,6 +468,7 @@ var
       Result.Root, Project.ManifestPath));
     if Project.RelativeRoot = '' then Project.RelativeRoot := '.';
     Project.UnitDirs := CopyStrings(AProjectManifest.Units);
+    Project.IncludeDirectories := ProjectIncludeDirectories(AProjectManifest, Project.Root);
     Project.Lint := AProjectManifest.Lint;
     Project.Configuration := EffectiveConfiguration(RootManifest,
       AProjectManifest, AIsRoot);

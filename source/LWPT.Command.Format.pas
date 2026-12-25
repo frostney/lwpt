@@ -20,6 +20,7 @@ implementation
 uses
   SysUtils,
 
+  LWPT.Analysis.Includes,
   LWPT.BuildSession,
   LWPT.Core,
   LWPT.Formatter,
@@ -287,6 +288,7 @@ var
   ProtectedRoots, ExcludedObjects, SeenObjects: TStringList;
   i, Changed, Skipped, Kept : Integer;
   Path, Root, ProtectedCfgFile, SkipReason, Identity: string;
+  IncludeDirectories: TStringArray;
   LastParent: string;
   LastProtected: Boolean;
   RunMode : TRunMode;
@@ -435,13 +437,14 @@ begin
       Exit(0);
     end;
 
+    IncludeDirectories := ProjectIncludeDirectories(Man, Root);
     if Man.FormatGroupUses then Origins := TLWPTUnitOrigins.Create(Man, Root);
     Changed := 0;
     Skipped := 0;
     for i := 0 to FinalFiles.Count - 1 do
     begin
       if FormatFile(FinalFiles[i], RunMode, SkipReason, Man.FormatSortUses, Origins, Root,
-        @KeptParameters) then
+        @KeptParameters, IncludeDirectories) then
       begin
         Inc(Changed);
         if ACheckOnly then

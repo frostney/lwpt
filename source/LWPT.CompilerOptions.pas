@@ -10,6 +10,7 @@ interface
 uses
   Classes,
 
+  LWPT.Analysis.Pascal,
   LWPT.Analysis.References,
   LWPT.BuildRequest,
   LWPT.Core;
@@ -51,6 +52,8 @@ type
     { Macro expansion and filesystem enumeration can change the winner
       without changing a raw option. Retain order and search kind. }
     ExpandedSearch: TStringArray;
+    { The mode the options give every module before its own directives. }
+    Comments: TLWPTPascalCommentMode;
   end;
 
 function GeneratedResponseHeader(const ADefault: Boolean): string;
@@ -1020,6 +1023,54 @@ end;
 { The fingerprint walker deliberately visits every potential include.
   Selection only follows the first matching file in the active search
   context, consuming the bytes that walker already captured. }
+{ FPC reads its own configuration first and then the arguments in order,
+  a response file in place of its argument. An option that may be in an
+  inactive branch leaves both readings possible. }
+function InitialComments(const AArguments: array of string; const AFiles: TLWPTOptionFiles;
+  const ASearch: TLWPTCompilerSearch): TLWPTPascalCommentMode;
+var
+  Chosen: Boolean;
+  Argument, Option: string;
+  ConfigIndex: Integer;
+
+  procedure Choose(const AOption: string);
+  var
+    Flat: Boolean;
+  begin
+    if SameText(AOption, '-uFPC') then Result.FPCUnknown := True;
+    if not PascalCommentOption(AOption, Flat) then Exit;
+    Result.Flat := Flat;
+    Chosen := True;
+  end;
+
+  procedure Consider(const AOptions: TStringArray);
+  var
+    Possible: string;
+    Flat: Boolean;
+  begin
+    for Possible in AOptions do
+    begin
+      if SameText(Possible, '-uFPC') then Result.FPCUnknown := True;
+      if PascalCommentOption(Possible, Flat) and (Flat <> Result.Flat) then
+        Result.Uncertain := True;
+    end;
+  end;
+
+begin
+  Result := Default(TLWPTPascalCommentMode);
+  Chosen := False;
+  ConfigIndex := 0;
+  for Argument in AArguments do
+    if Copy(Argument, 1, 1) <> '@' then Choose(Argument)
+    else if ConfigIndex < Length(ASearch.Configurations) then
+    begin
+      for Option in ASearch.Configurations[ConfigIndex].Lines do Choose(Option);
+      Inc(ConfigIndex);
+    end;
+  if not Chosen then Consider(AFiles.DefaultOptions);
+  if ASearch.Uncertain <> '' then Consider(AFiles.PotentialOptions);
+end;
+
 function CompilerSearch(const ARequest: TLWPTBuildRequest;
   const AArguments: array of string; const AFiles: TLWPTOptionFiles): TLWPTCompilerSearch;
 var
@@ -1249,7 +1300,11 @@ begin
   Response := nil;
   Directories := nil;
   for Argument in AArguments do AddOption(Argument, False);
-  if Length(AFiles.Names) = 0 then Exit(Search);
+  if Length(AFiles.Names) = 0 then
+  begin
+    Search.Comments := InitialComments(AArguments, AFiles, Search);
+    Exit(Search);
+  end;
   Symbols := TStringList.Create;
   try
     OS := LowerCase(FPCOperatingSystemName(ARequest.Target));
@@ -1281,6 +1336,7 @@ begin
   finally
     Symbols.Free;
   end;
+  Search.Comments := InitialComments(AArguments, AFiles, Search);
   Result := Search;
 end;
 

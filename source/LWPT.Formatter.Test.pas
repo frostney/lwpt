@@ -88,6 +88,7 @@ type
     procedure TestModeFromInclude;
     procedure TestIncludeNames;
     procedure TestProjectInclude;
+    procedure TestSearchedInclude;
     procedure TestIgnoredIncludes;
     procedure TestIncludeDepth;
     procedure TestIncludeBudget;
@@ -1298,6 +1299,45 @@ begin
   Expect<Integer>(CheckResult).ToBe(0);
 end;
 
+{ A mode include usually sits in a shared directory that only the include
+  search path names. Two files with that name can both be the one read. }
+procedure TFormatCommentsAndStrings.TestSearchedInclude;
+var
+  Project, OriginalDirectory: string;
+
+  procedure Check(const AFlags: string; const AExpected: Integer);
+  var
+    CheckResult: Integer;
+  begin
+    WriteTextFile(Project + '/' + MANIFEST_FILE, SourceLines(['[package]', 'name = "searched"',
+      'version = "0.0.0"', 'units = ["src"]', '[build]',
+      'app = { source = "src/SearchedMode.pas", output = "app", flags = [' + AFlags + '] }']));
+    OriginalDirectory := GetCurrentDir;
+    SetCurrentDir(Project);
+    try
+      CheckResult := CmdFormat(MANIFEST_FILE, True);
+    finally
+      SetCurrentDir(OriginalDirectory);
+    end;
+    Expect<Integer>(CheckResult).ToBe(AExpected);
+  end;
+
+begin
+  Project := ExpandFileName(ScratchRoot + '/searched-project');
+  WriteTextFile(Project + '/src/SearchedMode.pas', SourceLines(['program SearchedMode;',
+    '{$I Mode.inc}', '{ A literal { here. }', 'begin', 'end.']));
+  WriteTextFile(Project + '/shared/Mode.inc', '{$mode delphi}');
+  Check('', 1);
+  Check('"-Fishared"', 0);
+  WriteTextFile(Project + '/other/Mode.inc', '{$mode objfpc}');
+  Check('"-Fishared", "-Fiother"', 1);
+  WriteTextFile(Project + '/other/Mode.inc', '{$mode delphi}');
+  Check('"-Fishared", "-Fiother"', 0);
+  DeleteFile(Project + '/' + MANIFEST_FILE);
+  WriteTextFile(Project + '/' + CFG_FILE, '-Fishared'#10);
+  Check('', 0);
+end;
+
 procedure TFormatCommentsAndStrings.TestIgnoredIncludes;
 var
   Root: string;
@@ -1754,6 +1794,7 @@ begin
     TestIncludeNames);
   Test('format uses the project root for a wildcard include outside the source directory',
     TestProjectInclude);
+  Test('an include on the search path sets the mode', TestSearchedInclude);
   Test('missing, external and linked includes leave the current mode alone',
     TestIgnoredIncludes);
   Test('a missing file at depth 32 is ignored but a 33rd include stops formatting',
