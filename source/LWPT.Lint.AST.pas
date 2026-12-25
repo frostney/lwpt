@@ -443,7 +443,10 @@ function TLWPTActiveTokens.OperatorDeclaration(AItem: Integer): Boolean;
 var
   Depth: Integer;
 begin
-  if (WordAt(AItem - 1) = 'class') or NameAt(AItem + 1) then Exit(True);
+  if NameAt(AItem + 1) then Exit(True);
+  { "class operator +" declares one, and "class Operator: T" is a field. }
+  if WordAt(AItem - 1) = 'class' then
+    Exit((WordAt(AItem + 1) <> ':') and (WordAt(AItem + 1) <> ','));
   Inc(AItem, 2);
   if WordAt(AItem) <> '(' then Exit(False);
   Depth := 0;
@@ -497,6 +500,12 @@ begin
   Previous := WordAt(AItem - 1);
   Next := WordAt(AItem + 1);
   Result := False;
+  { After a dot only "Demo.specialize TBox<T>" is syntax. A property also
+    reads "Demo.Specialize write Demo.Value". }
+  if (Previous = '.') and ((Text = 'constref') or (Text = 'generic')
+    or (Text = 'on') or (Text = 'operator') or (Text = 'specialize')
+    and ((Next = 'write') or (Next = 'stored') or (Next = 'default')
+    or (Next = 'nodefault')) and (WordAt(AItem + 2) <> '<')) then Exit(True);
   if (Text = 'constref') or (Text = 'specialize') or (Text = 'on') then
     { constref A: T, specialize T<U>, on E: T do }
     Result := NameExpected or not NameAt(AItem + 1)
@@ -510,7 +519,7 @@ begin
   else if Text = 'inline' then
     Result := NameExpected or (Next <> ';') or not RoutineDirective(AItem)
   else if Text = 'operator' then
-    Result := not OperatorDeclaration(AItem)
+    Result := NameExpected or not OperatorDeclaration(AItem)
   else if (Text = 'cvar') or (Text = 'export') or (Text = 'external') or (Text = 'far')
     or (Text = 'public') or (Text = 'weakexternal') then
     { The parser reads these as modifiers of the variable before them. }
@@ -682,11 +691,22 @@ var
   First, I, Last: Integer;
   Rest: string;
 
-  function SkipBlanked(AIndex: Integer): Integer;
+  { Step over type parameters. AdaptSyntax blanked them, or the parser read
+    them and left them out of the name. }
+  function SkipParameters(AIndex: Integer): Integer;
+  var
+    Depth: Integer;
   begin
-    while (AIndex < Length(Tokens)) and (ParserBytes[Tokens[AIndex].Offset + 1] = ' ') do
-      Inc(AIndex);
     Result := AIndex;
+    if (AIndex >= Length(Tokens)) or (Tokens[AIndex].Text <> '<')
+      or (Copy(Rest, 1, 1) = '<') then Exit;
+    Depth := 0;
+    repeat
+      if Tokens[Result].Text = '<' then Inc(Depth)
+      else if Tokens[Result].Text = '>' then Dec(Depth)
+      else if Tokens[Result].Text = '>>' then Dec(Depth, 2);
+      Inc(Result);
+    until (Result >= Length(Tokens)) or (Depth <= 0);
   end;
 
 begin
@@ -701,7 +721,7 @@ begin
       Result := Result + OriginalName(I);
       Delete(Rest, 1, Length(ParserName(I)));
       if Rest = '' then Exit;
-      I := SkipBlanked(I + 1);
+      I := SkipParameters(I + 1);
     end;
     if (First < Last) and (Tokens[First].Text = ';') then Break;
   end;
@@ -987,6 +1007,9 @@ begin
       and (Item.Category = 'declaration') then
       Item.Name := Source.DottedName(Item.Name, Item.Line, PosInfo.Column);
   end;
+  { A type reference is located after its name, perhaps on another line. }
+  if (Item.Category = 'type') and (PosInfo.OriginalType <> '')
+    and (Pos(StandInLetter, Item.Name) <> 0) then Item.Name := PosInfo.OriginalType;
 end;
 
 procedure TLWPTLintTree.Connect;

@@ -492,7 +492,7 @@ end;
   name, in Delphi mode unless it names another. "|" separates the program from the "name=type" of a declaration. }
 procedure TLWPTLintE2E.TestModifierContexts;
 const
-  Programs: array[0..29] of string = (
+  Programs: array[0..34] of string = (
     'var B: Byte; A: ''a''..''z'' absolute B; begin end.|A=',
     'var B: Byte; A: 0..9 absolute B; begin end.|A=',
     'type TA<T> = class end; TB<T> = class end; var B: Pointer;'
@@ -538,7 +538,18 @@ const
     'procedure A({$I constref.inc} B: Byte); begin end; begin end.|B=Byte',
     'var {$I constref.inc}: Byte; begin {$I constref.inc} := 1 end.|ConstRef=Byte',
     '{$I names.inc} constref: Byte; begin constref := on end.|constref=Byte',
-    'var on: Byte; begin try on := 1 except on E: TObject do ; else on := 2 end end.|on=Byte');
+    'var on: Byte; begin try on := 1 except on E: TObject do ; else on := 2 end end.|on=Byte',
+    '{$mode objfpc} type generic TA<T> = class class function F: Byte; end; var A: Byte;'
+      + ' begin A := Demo.specialize TA<Byte>.F end.|A=Byte',
+    '{$mode objfpc} type T = class Operator: Integer; end; begin end.|Operator=Integer',
+    'type T = class private Operator: Integer; public property A: Integer read Operator'
+      + ' write Operator; end; begin end.|A=Integer',
+    'type T = class private F: record Generic, On, Operator, Specialize, ConstRef: Byte; end;'
+      + ' public property A: Byte read F.Operator write F.Operator; property B: Byte read F.Generic'
+      + ' write F.On; property C: Byte read F.Specialize write F.ConstRef; end;'
+      + ' begin end.|C=Byte',
+    'type TBox<T> = class function On: Byte; end; function TBox<T>.On: Byte;'
+      + ' begin Result := 1 end; begin end.|TBox.On=Byte');
 var
   Entry, Text: string;
   Parts: TStringArray;
@@ -571,6 +582,11 @@ begin
   WriteTextFile(FRoot + '/src/semicolon.inc', ';');
   WriteTextFile(FFile, 'program On.Demo; {$mode delphi} var On: Byte; A: Absolute.On;'
     + ' begin A := on {$I semicolon.inc} A := On {$I semicolon.inc} end.');
+  { No node shows the name that the parser read in its place. }
+  WriteTextFile(FRuleFile, Header + 'rule Types info; begin for f in files do '
+    + 'for n in f.nodes do report(n, n.name + ''='' + n.typeName + ''.'') end; end.');
+  Text := Query(['lint']);
+  if (Pos('Team.Types', Text) = 0) or (Pos('_', Text) <> 0) then Fail(Text);
   WriteTextFile(FRuleFile, Header + 'rule Types info; begin for f in files do '
     + 'for n in f.nodes do if (n.category = ''module'') or (n.typeName <> '''') then '
     + 'report(n, n.name + ''='' + n.typeName + ''.'') end; end.');
