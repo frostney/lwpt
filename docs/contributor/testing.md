@@ -442,7 +442,9 @@ A run that sets a seam variable spawns the test binary through `RunLwptTesting` 
 The original backlog is landed and the inventory below tracks the current
 test programs. Counts come from executable registration, not source-text
 matching. [ADR-0035](../adr/0035-runtime-test-registration-inventory.md) owns the
-protocol and verification contract. `lwpt test --inventory [selector...]`
+protocol and verification contract. There is no total here, because every
+change that adds a test would have to edit it
+([ADR-0084](../adr/0084-no-test-total-in-documentation.md)). `lwpt test --inventory [selector...]`
 compiles the selected programs,
 sets the framework's inventory environment, and emits one deterministic JSON
 value without running test bodies or lifecycle hooks, except for
@@ -465,7 +467,7 @@ reported registrations with the retained counts. Then run the tests.
 
 ### Maintain this repository's inventory
 
-The count cells and aggregate table below are generated from that committed
+The count cells below are generated from that committed
 inventory by `instantfpc -Fu./source -Fi./source
 scripts/update-test-inventory.pas`; `--check` is the non-mutating CI form. A
 stale registration reports the program, platform, expected and observed
@@ -671,14 +673,6 @@ inventory never touches the network.
   latest run's, and only if that run failed. `lwpt repair` reclaims inactive
   sessions after their owner guard is absent.
 - **`tests/support/` auto-discovery** — `LWPT.Command.Testing.CmdTest` adds `tests/support` to the FPC `-Fu`/`-Fi` paths automatically when it exists. `LWPT.Command.Format.CmdFormat` does not walk `tests/` implicitly; the root manifest's `[format].include` globs cover `tests/integration/`, `tests/support/`, and `tests/e2e/` explicitly so project-owned test helpers are held to the same formatter rules as `source/` (see [ADR-0007](../adr/0007-formatter-scope-manifest-declared.md)).
-
-### Counts
-
-<!-- lwpt:test-inventory-counts:begin -->
-| Files | Registered test cases |
-| ---: | --- |
-| **155** | **2690 Darwin / 2691 Linux / 2564 windows/x86 / 2565 windows/x86_64** |
-<!-- lwpt:test-inventory-counts:end -->
 
 ## Fixture cleanup
 

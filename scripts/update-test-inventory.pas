@@ -1,4 +1,8 @@
 #!/usr/bin/env instantfpc
+
+{ Writes the count cell of each test program in docs/contributor/testing.md
+  from tests/test-inventory.tsv, or checks it with --check. InstantFPC
+  compiles this again only when this file changes, not LWPT.TestInventory. }
 program UpdateTestInventory;
 
 {$mode delphi}{$H+}
