@@ -53,6 +53,18 @@ type
     procedure TestIgnoresOutOfRangeVersions;
   end;
 
+  { Expected values are node-semver's. }
+  TSemverRangeBounds = class(TTestSuite)
+  public
+    procedure SetupTests; override;
+    procedure TestCaretAndTildeKeepThePrerelease;
+    procedure TestPrereleaseRangeAcceptsItsRelease;
+    procedure TestMinVersion;
+    procedure TestLessThanRange;
+    procedure TestIncrementKeepsThePrerelease;
+    procedure TestGreaterThanRange;
+  end;
+
 { ───────── helpers ───────── }
 
 function Sat(const AVersion, ARange: string): Boolean;
@@ -223,10 +235,127 @@ begin
   Test('ignores out-of-range versions',    TestIgnoresOutOfRangeVersions);
 end;
 
+{ ───────── TSemverRangeBounds ───────── }
+
+function Text(const ARange: string): string;
+begin
+  Result := ValidRange(ARange, DefaultSemverOptions);
+end;
+
+function Lowest(const ARange: string): string;
+begin
+  Result := MinVersion(ARange, DefaultSemverOptions);
+end;
+
+function Below(const AVersion, ARange: string): Boolean;
+begin
+  Result := LessThanRange(AVersion, ARange, DefaultSemverOptions);
+end;
+
+function Above(const AVersion, ARange: string): Boolean;
+begin
+  Result := GreaterThanRange(AVersion, ARange, DefaultSemverOptions);
+end;
+
+procedure TSemverRangeBounds.TestCaretAndTildeKeepThePrerelease;
+var
+  Loose: TSemverOptions;
+begin
+  Loose := DefaultSemverOptions;
+  Loose.Loose := True;
+  Expect<string>(ValidRange('^1.5.0-01', Loose)).ToBe('>=1.5.0-1 <2.0.0-0');
+  Expect<string>(Text('^1.5.0-01')).ToBe('');
+  Expect<string>(Text('^1.5.0-rc.1')).ToBe('>=1.5.0-rc.1 <2.0.0-0');
+  Expect<string>(Text('~1.5.0-rc.1')).ToBe('>=1.5.0-rc.1 <1.6.0-0');
+  Expect<string>(Text('^0.5.0-rc.1')).ToBe('>=0.5.0-rc.1 <0.6.0-0');
+  Expect<string>(Text('^0.0.5-rc.1')).ToBe('>=0.0.5-rc.1 <0.0.6-0');
+  Expect<string>(Text('^1.5.0')).ToBe('>=1.5.0 <2.0.0-0');
+  Expect<string>(Text('~1.5.0')).ToBe('>=1.5.0 <1.6.0-0');
+  { A number too large for a safe integer is valid and compares as one. }
+  Expect<string>(Text('^1.5.0-99999999999999999999'))
+    .ToBe('>=1.5.0-99999999999999999999 <2.0.0-0');
+  Expect<Boolean>(Sat('1.5.0-100000000000000000000',
+    '^1.5.0-99999999999999999999')).ToBe(True);
+  Expect<Boolean>(Sat('1.5.0-2', '^1.5.0-99999999999999999999')).ToBe(False);
+  Expect<Boolean>(Sat('1.5.0-rc', '^1.5.0-99999999999999999999')).ToBe(True);
+end;
+
+procedure TSemverRangeBounds.TestPrereleaseRangeAcceptsItsRelease;
+begin
+  Expect<Boolean>(Sat('1.5.0-rc.1', '^1.5.0-rc.1')).ToBe(True);
+  Expect<Boolean>(Sat('1.5.0-rc.2', '^1.5.0-rc.1')).ToBe(True);
+  Expect<Boolean>(Sat('1.5.0', '^1.5.0-rc.1')).ToBe(True);
+  Expect<Boolean>(Sat('1.5.0-beta', '^1.5.0-rc.1')).ToBe(False);
+  Expect<Boolean>(Sat('1.6.0-rc.1', '^1.5.0-rc.1')).ToBe(False);
+end;
+
+procedure TSemverRangeBounds.TestMinVersion;
+begin
+  Expect<string>(Lowest('^1.5.0-rc.1')).ToBe('1.5.0-rc.1');
+  Expect<string>(Lowest('^2.0.0 || ^1.5.0')).ToBe('1.5.0');
+  Expect<string>(Lowest('^1.0.0 >0.0.1')).ToBe('1.0.0');
+end;
+
+procedure TSemverRangeBounds.TestIncrementKeepsThePrerelease;
+
+  function Next(const AVersion, AIdentifier: string): string;
+  begin
+    Result := Increment(AVersion, 'pre', DefaultSemverOptions,
+      AIdentifier, False, False);
+  end;
+
+begin
+  { The values are node-semver's. }
+  Expect<string>(Next('1.2.3-alpha.99999999999999999999', 'alpha'))
+    .ToBe('1.2.3-alpha.99999999999999999999.0');
+  Expect<string>(Next('1.2.3-99999999999999999999', ''))
+    .ToBe('1.2.3-99999999999999999999.0');
+  Expect<string>(Next('1.2.3-alpha.beta', '')).ToBe('1.2.3-alpha.beta.0');
+  Expect<string>(Next('1.2.3-alpha.1.beta', ''))
+    .ToBe('1.2.3-alpha.2.beta');
+  Expect<string>(Next('1.2.3-alpha.1', 'alpha')).ToBe('1.2.3-alpha.2');
+  Expect<string>(Next('1.2.3-alpha', 'alpha')).ToBe('1.2.3-alpha.0');
+  Expect<string>(Next('1.2.3-alpha.1', 'beta')).ToBe('1.2.3-beta.0');
+end;
+
+procedure TSemverRangeBounds.TestLessThanRange;
+begin
+  Expect<Boolean>(Below('1.4.0', '^1.5.0')).ToBe(True);
+  Expect<Boolean>(Below('1.4.0', '1.5.0')).ToBe(True);
+  Expect<Boolean>(Below('1.4.0', '>1.4.0')).ToBe(True);
+  Expect<Boolean>(Below('1.4.0', '^2.0.0 || ^1.5.0')).ToBe(True);
+  Expect<Boolean>(Below('1.4.0', '^1.0.0')).ToBe(False);
+  Expect<Boolean>(Below('1.4.0', '<1.0.0')).ToBe(False);
+  Expect<Boolean>(Below('1.4.0', '0.9.0-nightly.1')).ToBe(False);
+  Expect<Boolean>(Below('1.4.0', '^1.0.0 || ^2.0.0')).ToBe(False);
+end;
+
+procedure TSemverRangeBounds.TestGreaterThanRange;
+begin
+  Expect<Boolean>(Above('9.0.0', '^1.5.0')).ToBe(True);
+  Expect<Boolean>(Above('9.0.0', '1.5.0')).ToBe(True);
+  Expect<Boolean>(Above('9.0.0', '>1.5.0')).ToBe(False);
+  Expect<Boolean>(Above('1.4.0', '^1.5.0')).ToBe(False);
+end;
+
+procedure TSemverRangeBounds.SetupTests;
+begin
+  Test('caret and tilde keep the prerelease of their version',
+    TestCaretAndTildeKeepThePrerelease);
+  Test('a prerelease range accepts its prereleases and release',
+    TestPrereleaseRangeAcceptsItsRelease);
+  Test('the lowest version is the highest lower bound', TestMinVersion);
+  Test('a version below everything a range accepts', TestLessThanRange);
+  Test('a version above everything a range accepts', TestGreaterThanRange);
+  Test('a prerelease increment keeps every identifier',
+    TestIncrementKeepsThePrerelease);
+end;
+
 begin
   TestRunnerProgram.AddSuite(TSemverHappyPath.Create('Semver: happy path'));
   TestRunnerProgram.AddSuite(TSemverConflictMatrix.Create('Semver: conflict matrix'));
   TestRunnerProgram.AddSuite(TSemverMaxSatisfying.Create('Semver: MaxSatisfying'));
+  TestRunnerProgram.AddSuite(TSemverRangeBounds.Create('Semver: range bounds'));
   TestRunnerProgram.Run;
   ExitCode := TestResultToExitCode;
 end.

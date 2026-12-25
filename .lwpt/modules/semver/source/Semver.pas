@@ -410,13 +410,20 @@ begin
       if (not AAllowLeadingZeros) and (Length(Parts[I]) > 1) and
         (Parts[I][1] = '0') then
         Exit(False);
-      if not TryParseInt64Exact(Parts[I], NumericValue) then
-        Exit(False);
-      if NumericValue > MAX_SAFE_INTEGER then
-        Exit(False);
-      AIdentifiers[I].Kind := sikNumeric;
-      AIdentifiers[I].NumericValue := NumericValue;
-      AIdentifiers[I].TextValue := Parts[I];
+      if TryParseInt64Exact(Parts[I], NumericValue) and
+        (NumericValue <= MAX_SAFE_INTEGER) then
+      begin
+        AIdentifiers[I].Kind := sikNumeric;
+        AIdentifiers[I].NumericValue := NumericValue;
+        AIdentifiers[I].TextValue := IntToStr(NumericValue);
+      end
+      else
+      begin
+        { Valid, but kept as text: it still compares as a number. }
+        AIdentifiers[I].Kind := sikString;
+        AIdentifiers[I].NumericValue := 0;
+        AIdentifiers[I].TextValue := Parts[I];
+      end;
     end
     else
     begin
@@ -548,11 +555,29 @@ begin
     Result := Result + '+' + JoinStringArray(ASemver.Build, '.');
 end;
 
+{ The digits of a numeric identifier without leading zeros. }
+function NumericText(const AIdentifier: TSemverIdentifier): string;
+begin
+  if AIdentifier.Kind = sikNumeric then
+    Exit(IntToStr(AIdentifier.NumericValue));
+  Result := AIdentifier.TextValue;
+  while (Length(Result) > 1) and (Result[1] = '0') do
+    Delete(Result, 1, 1);
+end;
+
+function CompareNumericText(const ALeft, ARight: string): Integer;
+begin
+  Result := Length(ALeft) - Length(ARight);
+  if Result = 0 then
+    Result := CompareStr(ALeft, ARight);
+  if Result <> 0 then
+    Result := Result div Abs(Result);
+end;
+
 function CompareIdentifiers(const ALeft,
   ARight: TSemverIdentifier): Integer;
 var
   LeftIsNumeric, RightIsNumeric: Boolean;
-  LeftNumeric, RightNumeric: Int64;
 begin
   if (ALeft.Kind = sikNumeric) and (ARight.Kind = sikNumeric) then
   begin
@@ -563,30 +588,12 @@ begin
     Exit(0);
   end;
 
-  LeftIsNumeric := ALeft.Kind = sikNumeric;
-  RightIsNumeric := ARight.Kind = sikNumeric;
-  if (not LeftIsNumeric) and IsNumericIdentifierText(ALeft.TextValue) then
-  begin
-    LeftIsNumeric := TryParseInt64Exact(ALeft.TextValue, LeftNumeric);
-  end
-  else
-    LeftNumeric := ALeft.NumericValue;
-
-  if (not RightIsNumeric) and IsNumericIdentifierText(ARight.TextValue) then
-  begin
-    RightIsNumeric := TryParseInt64Exact(ARight.TextValue, RightNumeric);
-  end
-  else
-    RightNumeric := ARight.NumericValue;
-
+  LeftIsNumeric := (ALeft.Kind = sikNumeric)
+    or IsNumericIdentifierText(ALeft.TextValue);
+  RightIsNumeric := (ARight.Kind = sikNumeric)
+    or IsNumericIdentifierText(ARight.TextValue);
   if LeftIsNumeric and RightIsNumeric then
-  begin
-    if LeftNumeric < RightNumeric then
-      Exit(-1);
-    if LeftNumeric > RightNumeric then
-      Exit(1);
-    Exit(0);
-  end;
+    Exit(CompareNumericText(NumericText(ALeft), NumericText(ARight)));
 
   if LeftIsNumeric and not RightIsNumeric then
     Exit(-1);
@@ -692,7 +699,8 @@ begin
     ASemver.Major := ValidateNumericComponent(Partial.MajorText);
     ASemver.Minor := ValidateNumericComponent(Partial.MinorText);
     ASemver.Patch := ValidateNumericComponent(Partial.PatchText);
-    if not ParseIdentifiers(Partial.PrereleaseText, False, ASemver.Prerelease) then
+    if not ParseIdentifiers(Partial.PrereleaseText, AOptions.Loose,
+      ASemver.Prerelease) then
       Exit(False);
     if not ParseBuildIdentifiers(Partial.BuildText, ASemver.Build) then
       Exit(False);
@@ -898,6 +906,7 @@ procedure SetPrereleaseIdentifier(var ASemver: TSemver;
   const AIdentifier: string; const AHasIdentifierBase, AIdentifierBase: Boolean);
 var
   BaseValue: Int64;
+  I: Integer;
 begin
   if AHasIdentifierBase and AIdentifierBase then
     BaseValue := 1
@@ -913,27 +922,22 @@ begin
   end
   else
   begin
-    while Length(ASemver.Prerelease) > 0 do
+    { Every identifier stays: dropping one would lower the version. The last
+      number counts up, or a new one follows when there is none. }
+    I := High(ASemver.Prerelease);
+    while (I >= 0) and (ASemver.Prerelease[I].Kind <> sikNumeric) do
+      Dec(I);
+    if I >= 0 then
+      Inc(ASemver.Prerelease[I].NumericValue)
+    else
     begin
-      if ASemver.Prerelease[High(ASemver.Prerelease)].Kind = sikNumeric then
-      begin
-        Inc(ASemver.Prerelease[High(ASemver.Prerelease)].NumericValue);
-        ASemver.Prerelease[High(ASemver.Prerelease)].TextValue :=
-          IntToStr(ASemver.Prerelease[High(ASemver.Prerelease)].NumericValue);
-        Break;
-      end;
-      if High(ASemver.Prerelease) = 0 then
-        Break;
-      SetLength(ASemver.Prerelease, Length(ASemver.Prerelease) - 1);
+      I := Length(ASemver.Prerelease);
+      SetLength(ASemver.Prerelease, I + 1);
+      ASemver.Prerelease[I].Kind := sikNumeric;
+      ASemver.Prerelease[I].NumericValue := BaseValue;
     end;
-    if (Length(ASemver.Prerelease) = 1) and
-      (ASemver.Prerelease[0].Kind <> sikNumeric) then
-    begin
-      SetLength(ASemver.Prerelease, 2);
-      ASemver.Prerelease[1].Kind := sikNumeric;
-      ASemver.Prerelease[1].NumericValue := BaseValue;
-      ASemver.Prerelease[1].TextValue := IntToStr(BaseValue);
-    end;
+    ASemver.Prerelease[I].TextValue :=
+      IntToStr(ASemver.Prerelease[I].NumericValue);
   end;
 
   if AIdentifier <> '' then
@@ -942,7 +946,7 @@ begin
       IdentifierEqualsText(ASemver.Prerelease[0], AIdentifier) then
     begin
       if (Length(ASemver.Prerelease) > 1) and
-        (ASemver.Prerelease[1].Kind <> sikNumeric) then
+        not IsNumericIdentifierText(ASemver.Prerelease[1].TextValue) then
       begin
         if AHasIdentifierBase and not AIdentifierBase then
           SetLength(ASemver.Prerelease, 1)
@@ -1443,6 +1447,8 @@ begin
   end
   else
   begin
+    if Partial.PrereleaseText <> '' then
+      LowerBoundSuffix := '-' + Partial.PrereleaseText;
     SetLength(Result, 2);
     Result[0] := '>=' + IntToStr(MajorValue) + '.' + IntToStr(MinorValue) +
       '.' + IntToStr(PatchValue) + LowerBoundSuffix;
@@ -1510,6 +1516,8 @@ begin
     Exit;
   end;
 
+  if Partial.PrereleaseText <> '' then
+    LowerBoundSuffix := '-' + Partial.PrereleaseText;
   SetLength(Result, 2);
   Result[0] := '>=' + IntToStr(MajorValue) + '.' + IntToStr(MinorValue) +
     '.' + IntToStr(PatchValue) + LowerBoundSuffix;
@@ -1980,7 +1988,8 @@ begin
           ComparatorVersion.Prerelease[High(ComparatorVersion.Prerelease)].TextValue := '0';
         end;
         ComparatorVersion.Version := NormalizeVersion(ComparatorVersion);
-        SetMin := ComparatorVersion.Version;
+        if (SetMin = '') or (Compare(ComparatorVersion.Version, SetMin, AOptions) > 0) then
+          SetMin := ComparatorVersion.Version;
       end
       else if (ParsedRange.SetOfComparators[I][J].Operator = '') or
         (ParsedRange.SetOfComparators[I][J].Operator = '>=') then
@@ -2006,6 +2015,16 @@ var
   I, J: Integer;
   HighComparator, LowComparator, ComparatorValue: TSemverComparator;
   GreaterComparator, GreaterEqualComparator: string;
+
+  { Compare in the asked direction: for '<' the order is reversed, so the
+    "high" comparator is the lowest one and "less" means higher. }
+  function CompareTowards(const ALeft, ARight: TSemver): Integer;
+  begin
+    Result := CompareSemverValues(ALeft, ARight);
+    if AHilo = '<' then
+      Result := -Result;
+  end;
+
 begin
   ParsedVersion := MustParseSemver(AVersion, AOptions);
   ParsedRange := MustParseRange(ARange, AOptions);
@@ -2027,16 +2046,25 @@ begin
 
   for I := 0 to High(ParsedRange.SetOfComparators) do
   begin
-    HighComparator := ParsedRange.SetOfComparators[I][0];
-    LowComparator := ParsedRange.SetOfComparators[I][0];
     for J := 0 to High(ParsedRange.SetOfComparators[I]) do
     begin
       ComparatorValue := ParsedRange.SetOfComparators[I][J];
       if ComparatorValue.IsAny then
-        Continue;
-      if CompareSemverValues(ComparatorValue.Semver, HighComparator.Semver) > 0 then
+      begin
+        ComparatorValue.IsAny := False;
+        ComparatorValue.Operator := '>=';
+        ComparatorValue.Semver := MustParseSemver('0.0.0', AOptions);
+      end;
+      if J = 0 then
+      begin
         HighComparator := ComparatorValue;
-      if CompareSemverValues(ComparatorValue.Semver, LowComparator.Semver) < 0 then
+        LowComparator := ComparatorValue;
+      end
+      else if CompareTowards(ComparatorValue.Semver,
+        HighComparator.Semver) > 0 then
+        HighComparator := ComparatorValue
+      else if CompareTowards(ComparatorValue.Semver,
+        LowComparator.Semver) < 0 then
         LowComparator := ComparatorValue;
     end;
 
@@ -2044,10 +2072,10 @@ begin
       (HighComparator.Operator = GreaterEqualComparator) then
       Exit(False);
     if ((LowComparator.Operator = '') or (LowComparator.Operator = GreaterComparator)) and
-      (Cmp(ParsedVersion.Version, '<=', LowComparator.Semver.Version, AOptions)) then
+      (CompareTowards(ParsedVersion, LowComparator.Semver) <= 0) then
       Exit(False)
     else if (LowComparator.Operator = GreaterEqualComparator) and
-      Cmp(ParsedVersion.Version, '<', LowComparator.Semver.Version, AOptions) then
+      (CompareTowards(ParsedVersion, LowComparator.Semver) < 0) then
       Exit(False);
   end;
   Result := True;
