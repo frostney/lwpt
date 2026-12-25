@@ -31,12 +31,13 @@ and for the input record of a test run. The rule was safe, but an edit to
    precompiled unit can import it.
 2. A root file counts when it has one of these names, when the text of an
    option or option file contains its name, when it is an input of the
-   compiler command, or when it is a linker file. Names compare without case.
+   compiler command, when a source links it, or when it is a linker file. Names compare without case.
 3. A name counts also when another directory supplies the file now. A new root
    file that would win the search is therefore a change.
 4. Every root file counts when the graph is uncertain, as ADR-0077 defines it,
-   and when an option names a file only in part (`-Fm`, `-t`) or can make the
-   linker open further files (`-k`).
+   and when an option names a file only in part (`-Fm`, `-t`), names a place for
+   tools by a relative path (`-FD`, `-e`, `-XP`) or can make the linker open further files
+   (`-k`).
 5. `lwpt test` applies the rule to each program with that program's own graph.
    The manifest, the cfg file and the lockfile always count.
 6. Take only the source that the graph selected into the shared identity of

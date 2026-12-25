@@ -62,7 +62,7 @@ type
     {$ENDIF}
     Inputs: TLWPTDependencyInputs;
     Files, Uncertainties, LinkedObjects, LinkedResources, LinkedLibraries,
-      Substitutions: TStringArray;
+      Substitutions, UnitScopes: TStringArray;
     { Why a result of this entry cannot be reused, with its location. }
     Problems: TStringArray;
     UnitMacros: TLWPTUnitMacros;
@@ -740,7 +740,7 @@ begin
   Inc(FEdges);
 end;
 
-{ -FN can supply a missing prefix. Check all spellings, as a scope
+{ -FN or a NAMESPACES directive can supply a missing prefix. Check all spellings, as a scope
   can come from a branch whose condition only FPC can evaluate. }
 function TLWPTDependencyTrace.FollowUnit(const AFrom: string; const ARef: TLWPTReference): Boolean;
 var
@@ -891,6 +891,7 @@ begin
   for Name in Refs.LinkedResources do AppendUnique(FGraph.LinkedResources, Name);
   for Name in Refs.LinkedLibraries do AppendUnique(FGraph.LinkedLibraries, Name);
   for Name in Refs.Substitutions do AppendUnique(FGraph.Substitutions, Name);
+  for Name in Refs.UnitScopes do AppendUnique(FGraph.UnitScopes, Name);
   if Refs.Uncertain <> '' then
     Warn(DependencyPath(AVisit.Path) + ': ' + Refs.Uncertain);
   for Macro in Refs.UnitMacros do

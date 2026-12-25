@@ -84,8 +84,8 @@ begin
   Expect<Integer>(Kind('pinned-3.exe')).ToBe(Ord(cxFPCCompiler));
   { A toolchain keeps its driver beside the compiler. A package can link
     the compiler into another directory than the driver. }
-  Driver := Directory + 'fpc' + ExtractFileExt(ParamStr(0));
-  if not FileExists(Driver) then Driver := ResolveCompilerExecutable('fpc');
+  Driver := Directory + 'fpc' {$IFDEF MSWINDOWS}+ '.exe'{$ENDIF};
+  if not FileExists(Driver) then Driver := ResolveCompilerExecutable(TestCompilerExecutable);
   if Driver = '' then Fail('no fpc driver beside ' + Directory + ' or on PATH');
   CopyExecutable(Driver, 'driver.exe');
   Expect<Integer>(Kind('driver.exe')).ToBe(Ord(cxFPCDriver));

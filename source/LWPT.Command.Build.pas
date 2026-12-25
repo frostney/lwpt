@@ -967,7 +967,12 @@ begin
 
   if not AUseCache then CacheReason := 'disabled'
   else if AClean then CacheReason := 'clean'
-  else if CacheFingerprint = '' then CacheReason := 'unbounded-inputs: ' + CacheText(Initial.CacheBypass)
+  else if CacheFingerprint = '' then
+  begin
+    CacheReason := 'unbounded-inputs';
+    { A failing entry prints its log, also without --verbose. }
+    if AVerbose then CacheReason := CacheReason + ': ' + CacheText(Initial.CacheBypass);
+  end
   else if AUseCache and Assigned(ACache) then
     try
       if ACache.Materialize(CacheFingerprint, CandidateBin,
@@ -1073,7 +1078,8 @@ begin
         if not Assigned(AWorkerLease) then
           if not ReacquireWorkerLease then Exit(False);
         CacheFingerprint := '';
-        CacheReason := 'unavailable (' + CacheText(E.Message) + ')';
+        CacheReason := 'unavailable';
+        if AVerbose then CacheReason := CacheReason + ' (' + CacheText(E.Message) + ')';
       end;
     end
   else if AUseCache then CacheReason := 'unavailable';
@@ -1113,8 +1119,9 @@ begin
       if not UnitRun.Retry(ABuildResult) then Break;
     until False;
     ACompilerExitCode := FpcExit;
-    AOutput := CacheOutput + UnitRun.Diagnostic + UnitRun.Details
-      + ADriver.DisplayOutput(StandardOutput, StandardError);
+    AOutput := CacheOutput + UnitRun.Diagnostic;
+    if AVerbose then AOutput := AOutput + UnitRun.Details;
+    AOutput := AOutput + ADriver.DisplayOutput(StandardOutput, StandardError);
     if ABuildResult.Success then ACompiled.UnitCandidate := UnitRun.Candidate;
   finally
     UnitRun.Free;
@@ -1607,6 +1614,7 @@ var
   CompilerExitCodes: array of Integer;
   Compiled: TLWPTCompiledEntryArray;
   CapturedOutputs, Errors: TLWPTStringArray;
+  UnitDetails: string;
   FailureOutputs: TLWPTStringArray;
   PublicationRequest: TLWPTBuildPublicationRequest;
   PublicationResult: TLWPTBuildPublicationResult;
@@ -1805,8 +1813,10 @@ var
           if UseCache and Assigned(Cache)
              and (Compiled[AIndex].CacheSnapshot <> '') then
             try
+              UnitDetails := '';
               StoreUnitCandidate(Cache, Compiled[AIndex].UnitCandidate, CapturedOutputs[AIndex],
-                CapturedOutputs[AIndex]);
+                UnitDetails);
+              if AVerbose then CapturedOutputs[AIndex] := CapturedOutputs[AIndex] + UnitDetails;
               if Cache.Store(Compiled[AIndex].CacheFingerprint,
                    Compiled[AIndex].CacheSnapshot,
                    PublicationRequest.BuildRequest.OutputKind,

@@ -901,9 +901,11 @@ begin
   ForceDirectories(FScratch + '/system/usr/lib/x86_64-linux-gnu');
   ForceDirectories(FScratch + '/system/usr/lib/python3');
   ForceDirectories(FScratch + '/system/usr/local/lib');
+  ForceDirectories(FScratch + '/system/usr/x86_64-linux-gnu/lib');
   Expect<Integer>(FpSymlink('usr/lib', PChar(FScratch + '/system/lib'))).ToBe(0);
   UnitDirs := SystemLibraryPaths(FScratch + '/system');
-  Expect<Integer>(Length(UnitDirs)).ToBe(3);
+  Expect<Integer>(Length(UnitDirs)).ToBe(4);
+  Expect<string>(UnitDirs[3]).ToBe(FScratch + '/system/usr/x86_64-linux-gnu/lib');
   Expect<string>(UnitDirs[0]).ToBe(FScratch + '/system/lib');
   Expect<string>(UnitDirs[1]).ToBe(FScratch + '/system/lib/x86_64-linux-gnu');
   Expect<string>(UnitDirs[2]).ToBe(FScratch + '/system/usr/local/lib');
@@ -934,6 +936,15 @@ begin
   {$ENDIF}
   WriteText(FScratch + '/bin/ppcx64', '');
   CheckDriver(['defaults', FScratch + '/bin/fpc'], FScratch + '/etc/fpc.cfg');
+  { The driver can have any name. A wrapper of that name starts the fpc
+    on PATH, and there is none. }
+  WriteText(FScratch + '/pinned/etc/fpc.cfg', '');
+  WriteText(FScratch + '/pinned/bin/ppcx64', '');
+  WriteText(FScratch + '/pinned/bin/compile', '#!/bin/sh'#10);
+  CheckDriver(['defaults', FScratch + '/pinned/bin/compile'], '');
+  WriteText(FScratch + '/pinned/bin/compile', #$7F'ELF Illegal processor type "'#0
+    + 'can''t be executed, error message: '#0);
+  CheckDriver(['defaults', FScratch + '/pinned/bin/compile'], FScratch + '/pinned/etc/fpc.cfg');
   CheckDriver(['defaults', FScratch + '/bin/fpc'], FScratch + '/forced/etc/fpc.cfg',
     FScratch + '/forced/bin');
   WriteText(FScratch + '/other/bin/ppca64-4', '');
