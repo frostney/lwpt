@@ -550,6 +550,8 @@ inventory never touches the network.
 | **`source/LWPT.WorkerBudget.Test.pas`** | 28 tests in 1 suite (Unix); 20 tests in 1 suite (Windows) | Self-spawning cross-process coverage for the per-user worker coordinator: two worktree CWDs share a bounded budget, first transactions retry interrupted state-root creation, requests are capped, dead owners are reclaimed, live unreadable/malformed/unknown-schema requests fail closed, repeated release/reacquire cannot jump a waiter, and nested LWPT works at budget 1 through one-shot delegation. Delegation coverage refuses fan-out and token reuse, keeps a child counted after parent death, returns capacity after child failure, and prevents parent release from creating a ghost grant. Failed release writes remain retryable, and two scheduler threads safely share one session. Persistent polling retains FIFO position across retries and finite same-session waits; cancellation and destruction withdraw abandoned demand without releasing granted capacity. A waiting session leaves its request and the queue sequence untouched across repeated polls and finite waits, and is still granted once capacity frees. Snapshot assertions cover owner identity, granted capacity, lease age, waiting count, and diagnostics. An unreadable own request fails acquisition instead of being overwritten with the full-budget placeholder. On Unix, foreign exclusive flocks on the request, budget and queue-sequence files leave leases, the stored budget and queue monotonicity intact, and request, budget and queue publications keep real concurrent children out of their open window with no inherited descriptor or flock. |
 | **`packages/semver/source/Semver.Test.pas`** | 15 tests in 3 suites | `Satisfies` happy path (caret/tilde/exact, complete and partial hyphen ranges, explicit prerelease inclusion, and default prerelease exclusion); `RangeIntersects` matrix the resolver leans on (caret+caret across major boundaries, exact+caret, union ranges); `MaxSatisfying` correctness (highest in range, empty when none match, ignore out-of-range). |
 | **`packages/testing/source/TestingPascalLibrary.Test.pas`** | 2 tests in 1 suite | The framework [self-test](#testingpascallibrary-self-test) checks assertions and runs a separate suite to verify fixture call counts and failure messages. A self-spawned canary also pins opt-in active-case publication, environment consumption before test bodies, atomic case transitions, and retention of the last complete marker. That child never inherits an inventory request, and inventory-only mode skips it. |
+| **`packages/testing/source/TestingPascalLibrary.FileSystem.Test.pas`** | 20 tests in 1 suite | Checks [temporary names and tree removal](#temporary-files-and-code-pages): a name already taken by a directory, a file or a dangling link, links and junctions whose targets must survive, entries without permissions or with the read-only attribute, names the code page cannot spell, and the paths that removal refuses. Cases for another system are skipped with a reason. |
+| **`packages/testing/source/TestingPascalLibrary.Runner.Test.pas`** | 10 tests in 1 suite | Compiled with `string` as `UnicodeString`. Runs scripted suites on [silent runners](#runners-inside-a-test) to check skipped tests, tests without assertions, cleanup after a failed test, the message and detail of each failing hook or test, `AfterAll`, exceptions that are no `Exception`, how each string type is shown, and that a silent run takes no part in the inventory or the active test case. |
 | **`packages/toml/source/TOML.Test.pas`** | 6 tests in 1 suite | Pins the parser's structural resource limits for untrusted documents: 100,000-component dotted keys in inline tables, top-level assignments, and table headers, plus 100,000-deep arrays and inline tables, fail with the typed `ETOMLLimitError` before parser or destructor recursion. Depth counts headers, array-of-tables items including headers that descend through an existing array's current item, dotted-key components, arrays, and inline tables. The node limit counts parsed values and created tables, zero disables the depth limit, the parser is reusable after a limit failure, and ordinary manifests parse within the defaults. |
 | **`tests/e2e/Development.E2E.Test.pas`** | 1 test in 1 suite | Compiles a workspace and an independent consumer before and after restoring a missing module. Only the workspace includes development tools. |
 | **`tests/integration/AddRemove.Test.pas`** | 17 tests in 1 suite | Exercises manifest mutation, install-before-write rollback, source-name derivation errors, update-in-place, and snapshot pruning without touching the local source. A deterministic post-orphan-retention failure proves manifest, lockfile, cfg, and committed module state roll back together. |
@@ -675,7 +677,7 @@ inventory never touches the network.
 <!-- lwpt:test-inventory-counts:begin -->
 | Files | Registered test cases |
 | ---: | --- |
-| **153** | **2660 Darwin / 2661 Linux / 2534 windows/x86 / 2535 windows/x86_64** |
+| **155** | **2690 Darwin / 2691 Linux / 2564 windows/x86 / 2565 windows/x86_64** |
 <!-- lwpt:test-inventory-counts:end -->
 
 ## Fixture cleanup
@@ -689,6 +691,55 @@ A skipped case runs neither hook. If setup raises, the body and cleanup
 do not run, so setup must release any resources it has already acquired.
 After a successful `BeforeAll`, the runner calls `AfterAll` once and
 propagates a failure from that hook.
+
+## Temporary files and code pages
+
+`TestingPascalLibrary.FileSystem`, a second unit of the `testing` package,
+has helpers for tests that need real files:
+
+| Routine | Purpose |
+| --- | --- |
+| `CreateUniqueTempDir(Prefix)` | Creates an empty directory under the temporary directory. No other running process can pick its name. |
+| `UniqueTempFileName(Prefix)` | Names a file there in the same way, without creating it. |
+| `RemoveTempTree(Path)` | Removes a tree and says whether it is gone. It never follows a link. On Unix it first gives the owner full access to each directory; on Windows it clears the read-only attribute. It refuses a relative path, a root and a path with a `.` or `..` name. |
+| `UseProcessCodePage(CodePage)`, `RestoreProcessCodePages(Saved)` | Set the file-system code pages for one test, as another locale would, and put them back. |
+| `CreateFileNamedByBytes(Directory, Bytes, Content)` | Creates a file named by exactly those bytes. Unix only. |
+
+```pascal
+procedure TMyTests.BeforeEach;
+begin
+  FDirectory := CreateUniqueTempDir('my-tests-');
+end;
+
+procedure TMyTests.AfterEach;
+begin
+  Expect<Boolean>(RemoveTempTree(FDirectory)).ToBe(True);
+end;
+```
+
+## Runners inside a test
+
+A test that checks a suite of its own creates a `TTestRunner`, sets `Silent`
+and reads `Results`. A silent run writes nothing, leaves the program's exit
+code alone, and takes no part in the inventory or the active test case.
+
+## Failure details
+
+A project whose errors carry context outside the message sets
+`TestErrorDetail` to a function that returns it. The runner stores the text in
+`TTestResult.ErrorDetail` and prints it below the message. The function
+returns `AnsiString` whatever string mode the project uses:
+
+```pascal
+function DetailOf(const AError: TObject): AnsiString;
+begin
+  if AError is EMyError then Result := AnsiString(EMyError(AError).Detail)
+  else Result := '';
+end;
+
+initialization
+  TestErrorDetail := @DetailOf;
+```
 
 ## TestingPascalLibrary self-test
 

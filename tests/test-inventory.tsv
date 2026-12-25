@@ -20,6 +20,8 @@ program	linux/*	packages/httpclient/tests/e2e/TransportSecuritySocket.E2E.Test.p
 program	*	packages/httpclient/tests/e2e/TransportSecurityClientOptions.E2E.Test.pas	1	44
 program	windows/*	packages/httpclient/tests/e2e/TransportSecurityClientOptions.E2E.Test.pas	1	40
 program	*	packages/semver/source/Semver.Test.pas	3	15
+program	*	packages/testing/source/TestingPascalLibrary.FileSystem.Test.pas	1	20
+program	*	packages/testing/source/TestingPascalLibrary.Runner.Test.pas	1	10
 program	*	packages/testing/source/TestingPascalLibrary.Test.pas	1	2
 program	*	packages/toml/source/TOML.Test.pas	1	6
 program	*	source/LWPT.Analysis.JSON.Test.pas	1	4
