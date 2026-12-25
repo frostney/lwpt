@@ -139,6 +139,7 @@ function DefaultCompilerProbeRequest: TLWPTCompilerProbeRequest;
 function TargetRunsOnHost(const ATarget: TLWPTTarget;
   const AHostOS, AHostArchitecture: string): Boolean;
 function IsWindowsOperatingSystem(const AOS: string): Boolean;
+{ The systems whose programs Apple's linker makes. }
 function IsDarwinOperatingSystem(const AOS: string): Boolean;
 procedure ValidateCompilerProbeRequest(
   const ARequest: TLWPTCompilerProbeRequest);

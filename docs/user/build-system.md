@@ -878,11 +878,13 @@ published file name, on macOS with `@rpath/` in front. Set `install-name`
 ignored on the other systems. Windows has no such setting: a program asks for
 the DLL named in its import library.
 
-None of these names can contain spaces.
+None of these names can contain spaces, quotes or `$`. A `soname` is a file name
+without a directory, and FPC records at most 72 characters of it.
 
 The declared kind has to match the source. LWPT stops before compiling a
 `library` source in an entry without the key, or another source in an entry
-with it. A header inside a conditional block is left to the compiler. FPC builds libraries for every target and Delphi for Windows. Blaise
+with it. The compiler decides when the header is inside a conditional block or
+may come from an include. FPC builds libraries for every target and Delphi for Windows. Blaise
 and Lakon refuse them. `--run` needs a program.
 
 Use `--mode release` for a library that another language loads. A development
@@ -998,7 +1000,7 @@ symlinks and junctions are followed, with physical-directory cycle detection.
 inputs. Changed input, compiler version, or the requested public-output
 generation means the result is stale: publication is refused and the candidate
 stays private. Per-entry postbuild hooks receive `LWPT_BUILD_OUTPUT` for the
-private candidate, `LWPT_BUILD_PUBLIC_OUTPUT` for the requested manifest path,
+private candidate, `LWPT_BUILD_PUBLIC_OUTPUT` for the path it is published to,
 and `LWPT_BUILD_ENTRY` for the entry name. Existing `{item.output}`
 references in their command, arguments, inputs, and staleness output are
 retargeted to the private candidate at execution time when the expanded path

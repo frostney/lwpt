@@ -67,7 +67,7 @@ const
   { A host program that this project builds first: it generates source before
     the library compiles, and makes the import library afterwards. }
   StepsText = 'program Steps;'#10'{$mode delphi}{$H+}'#10
-    + 'uses Process, SysUtils;'#10
+    + 'uses {$IFDEF MSWINDOWS}Windows, {$ENDIF}Process, SysUtils;'#10
     + 'procedure Save(const APath, AText: string);'#10
     + 'var F: TextFile;'#10
     + 'begin Assign(F, APath); Rewrite(F); Write(F, AText); Close(F); end;'#10
@@ -92,7 +92,10 @@ const
     + '    Child.Execute;'#10
     + '    Deadline := GetTickCount64 + 60000;'#10
     + '    while Child.Running do begin'#10
-    + '      if GetTickCount64 > Deadline then Halt(6);'#10
+    + '      if GetTickCount64 > Deadline then begin'#10
+    + '        {$IFDEF MSWINDOWS}TerminateProcess(Child.ProcessHandle, 1);{$ENDIF}'#10
+    + '        Halt(6);'#10
+    + '      end;'#10
     + '      Sleep(10);'#10
     + '    end;'#10
     + '    if Child.ExitStatus <> 0 then Halt(5);'#10
@@ -225,8 +228,8 @@ begin
   end;
 end;
 
-{ Only the published library reaches ADirectory, under the name it records, so
-  a program that starts there did not find it through a private path. }
+{ The library reaches ADirectory under the name it records, and its published
+  file goes before a program starts, so a recorded path cannot find it. }
 procedure TSharedLibraryTests.UseFromC(const ADirectory, APublished,
   ARecorded: string);
 var
@@ -248,6 +251,8 @@ begin
   Run(FCompiler, ['--target=' + ClangTarget, FRoot + '/loaded.c', '-o',
     Loaded]);
   {$ENDIF}
+  Expect<Boolean>(DeleteFile(FRoot + '/project/build/' + APublished))
+    .ToBe(True);
   Expect<string>(Trim(Run(Linked, [], ADirectory))).ToBe(Answer);
   Expect<string>(Trim(Run(Loaded, [Library_], FRoot))).ToBe(Answer);
 end;

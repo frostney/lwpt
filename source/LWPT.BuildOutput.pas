@@ -42,12 +42,6 @@ const
   DARWIN_LIBRARY_EXTENSION = '.dylib';
   WINDOWS_LIBRARY_EXTENSION = '.dll';
 
-function OutputIsFileName(const AEntry: TLWPTBuildEntry): Boolean;
-begin
-  Result := AEntry.OutputDeclared
-    and (ExtractFileExt(AEntry.Output) <> '');
-end;
-
 function OutputNeedsTarget(const AEntry: TLWPTBuildEntry): Boolean;
 begin
   if AEntry.Kind = BUILD_OUTPUT_LIBRARY then
@@ -96,12 +90,17 @@ begin
 end;
 
 function PossibleOutputPaths(const AEntry: TLWPTBuildEntry): TStringArray;
+const
+  { One system for each way to name an output. }
+  NamingSystems: array[0..2] of string = ('linux', 'darwin', 'windows');
+var
+  Index: Integer;
 begin
   if not OutputNeedsTarget(AEntry) then
     Exit(TStringArray.Create(DeclaredOutputBase(AEntry)));
-  Result := TStringArray.Create(PublishedOutputPath(AEntry, 'linux'),
-    PublishedOutputPath(AEntry, 'darwin'),
-    PublishedOutputPath(AEntry, 'windows'));
+  SetLength(Result, Length(NamingSystems));
+  for Index := 0 to High(NamingSystems) do
+    Result[Index] := PublishedOutputPath(AEntry, NamingSystems[Index]);
 end;
 
 procedure DescribeEntryOutput(const AEntry: TLWPTBuildEntry;

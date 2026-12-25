@@ -718,12 +718,15 @@ begin
     Expect<Boolean>(FileExists(FScratch + '/build/app.wasm')).ToBe(True);
 
     WriteTextFile(FScratch + '/source/app.pas', 'library app; begin end.'#10);
-    WriteTextFile(FScratch + '/lwpt.toml', StringReplace(
-      ReadBinaryFile(FScratch + '/lwpt.toml'), 'output = "build/app.wasm"',
+    WriteTextFile(FScratch + '/' + MANIFEST_FILE, StringReplace(
+      ReadBinaryFile(FScratch + '/' + MANIFEST_FILE),
+      'output = "build/app.wasm"',
       'output = "build/app.wasm", kind = "library"', []));
     R := RunLwpt(['build', '--no-cache', '--jobs', '1'], FScratch);
     Expect<Boolean>(R.ExitCode <> 0).ToBe(True);
-    if Pos('output kind is not supported', R.Stderr) = 0 then
+    if (Pos('compiler "' + LAKON_DRIVER_ID + '" does not satisfy',
+          R.Stderr) = 0)
+       or (Pos('output kind is not supported', R.Stderr) = 0) then
       Fail(R.Stdout + R.Stderr);
   finally
     AtomicWriteText(FScratch + '/lwpt.cfg', FScratch + '/.lwpt/tmp',
@@ -935,8 +938,8 @@ begin
   WriteBlaiseManifest;
   WriteTextFile(FScratch + '/source/probe.pas',
     'library probe; begin end.'#10);
-  WriteTextFile(FScratch + '/lwpt.toml', StringReplace(
-    ReadBinaryFile(FScratch + '/lwpt.toml'),
+  WriteTextFile(FScratch + '/' + MANIFEST_FILE, StringReplace(
+    ReadBinaryFile(FScratch + '/' + MANIFEST_FILE),
     'source = "source/app.pas", output = "build/app"',
     'source = "source/probe.pas", output = "build/probe", kind = "library"',
     []));

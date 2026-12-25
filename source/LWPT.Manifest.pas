@@ -377,6 +377,8 @@ function  DefaultRegistryAlias(const AMan: TManifest;
 function  RegistryAliasFor(const AMan: TManifest;
   const ADep: TDependency): string;
 function DeclaredOutputBase(const AEntry: TLWPTBuildEntry): string;
+{ Whether the entry's output names a library's file as it is on every target. }
+function OutputIsFileName(const AEntry: TLWPTBuildEntry): Boolean;
 { The kind as the manifest names it: "program", the word Pascal sources use,
   or "library". }
 function BuildKindName(const AEntry: TLWPTBuildEntry): string;
@@ -481,6 +483,11 @@ function DeclaredOutputBase(const AEntry: TLWPTBuildEntry): string;
 begin
   Result := AEntry.Output;
   if Result = '' then Result := ChangeFileExt(AEntry.Source, '');
+end;
+
+function OutputIsFileName(const AEntry: TLWPTBuildEntry): Boolean;
+begin
+  Result := AEntry.OutputDeclared and (ExtractFileExt(AEntry.Output) <> '');
 end;
 
 function SourceKindToStr(K: TSourceKind): string;
@@ -1838,15 +1845,17 @@ var
         '%s.%s applies to a library; add kind = "library"', [APath, AField]);
   end;
 
-  { Compilers pass these names to a linker, some of them unquoted. }
-  procedure RejectSpaces(const AField, AValue: string);
+  { Compilers pass these names to a linker, some of them unquoted, and FPC
+    expands $NAME in them. }
+  procedure RequireLinkerName(const AField, AValue: string);
   var
     Symbol: Char;
   begin
     for Symbol in AValue do
-      if Symbol in [#0..' ', '"', ''''] then
+      if Symbol in [#0..' ', '"', '''', '$'] then
         raise EManifestError.CreateFmt(
-          'a library''s names cannot contain spaces or quotes; %s.%s has "%s"',
+          'a library''s names cannot contain spaces, quotes or "$"; %s.%s '
+          + 'has "%s"',
           [APath, AField, AValue]);
   end;
 
@@ -1859,16 +1868,18 @@ begin
       raise EManifestError.CreateFmt(
         '%s.interface-version "%s" may contain only letters, digits, ".", '
         + '"-" and "_"', [APath, AEntry.InterfaceVersion]);
-  if (AEntry.InterfaceVersion <> '') and AEntry.OutputDeclared
-     and (ExtractFileExt(AEntry.Output) <> '') then
+  if (AEntry.InterfaceVersion <> '') and OutputIsFileName(AEntry) then
     raise EManifestError.CreateFmt(
       '%s.interface-version has no effect: output "%s" already names the '
       + 'file. Put the version in that name or drop its extension',
       [APath, AEntry.Output]);
   if AEntry.Kind = BUILD_OUTPUT_LIBRARY then
-    RejectSpaces('output', ExtractFileName(DeclaredOutputBase(AEntry)));
-  RejectSpaces('install-name', AEntry.InstallName);
-  RejectSpaces('soname', AEntry.SoName);
+    if AEntry.Output <> '' then
+      RequireLinkerName('output', ExtractFileName(AEntry.Output))
+    else
+      RequireLinkerName('source', ExtractFileName(AEntry.Source));
+  RequireLinkerName('install-name', AEntry.InstallName);
+  RequireLinkerName('soname', AEntry.SoName);
   { The library is linked under this name. }
   if (Pos('/', AEntry.SoName) > 0) or (Pos('\', AEntry.SoName) > 0)
      or (AEntry.SoName = '.') or (AEntry.SoName = '..') then

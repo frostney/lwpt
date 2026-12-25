@@ -206,11 +206,13 @@ begin
   Refuse(', kind = "library", soname = "lib/x.so"', 'without a directory');
   Refuse(', kind = "library", soname = ".."', 'without a directory');
   Refuse(', kind = "library", soname = "lib x.so"',
-    'cannot contain spaces or quotes; build.probe.soname has');
+    'quotes or "$"; build.probe.soname has');
+  Refuse(', kind = "library", soname = "lib$x.so"',
+    'quotes or "$"; build.probe.soname has');
   Refuse(', kind = "library", install-name = "@rpath/a b"',
-    'cannot contain spaces or quotes; build.probe.install-name has');
+    'quotes or "$"; build.probe.install-name has');
   Refuse(', kind = "library", output = "my build/my probe"',
-    'cannot contain spaces or quotes; build.probe.output has');
+    'quotes or "$"; build.probe.output has');
 end;
 
 procedure TBuildOutputTests.SetupTests;

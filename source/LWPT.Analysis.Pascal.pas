@@ -960,17 +960,13 @@ end;
 function ReadPascalHeader(const ASource, ASourceName: string;
   out AWord: string): TLWPTPascalHeader;
 var
-  Content: string;
   Depth: Integer;
   Token: TLWPTPascalToken;
 begin
   AWord := '';
-  Content := ASource;
-  if Copy(Content, 1, Length(Utf8ByteOrderMark)) = Utf8ByteOrderMark then
-    Delete(Content, 1, Length(Utf8ByteOrderMark));
   Result := phPlain;
   Depth := 0;
-  for Token in TokenizePascal(Content, ASourceName, False, True) do
+  for Token in TokenizePascal(ASource, ASourceName, False, True) do
     if Token.Kind = ptDirective then
     begin
       if PascalIncludeDirective(Token) then Result := phAfterInclude;
