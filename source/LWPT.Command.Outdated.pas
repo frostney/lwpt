@@ -1,6 +1,6 @@
 { LWPT.Command.Outdated — report git-host deps whose latest tag is newer
   than the lock or outside the authored constraint (ADR-0039), and pins that
-  are ahead of it (ADR-0077). }
+  are ahead of it (ADR-0086). }
 unit LWPT.Command.Outdated;
 
 {$I Shared.inc}

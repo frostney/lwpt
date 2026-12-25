@@ -53,7 +53,7 @@ type
     procedure TestJSONAndTableAreDeterministic;
   end;
 
-  { A pin is never moved to an older revision (ADR-0077). }
+  { A pin is never moved to an older revision (ADR-0086). }
   TPinOrderSuite = class(TTestSuite)
   private
     function Entry(const ASpec: string; const ALock: TResolvedArray):

@@ -497,7 +497,7 @@ begin
 end;
 
 { The outdated and update cases below compare a pin with v0.2.0, the
-  annotated tag on c4 (ADR-0077). }
+  annotated tag on c4 (ADR-0086). }
 
 procedure TInstallCommitPin.InstallPin(const ARoot, APin: string);
 var Run: TLwptResult;

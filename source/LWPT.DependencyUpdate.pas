@@ -6,7 +6,7 @@
   are listed through the existing git smart-HTTP path (injected as
   TListRemoteRefsFn so unit tests never touch the network).
 
-  An update never proposes an older revision than the pinned one (ADR-0077).
+  An update never proposes an older revision than the pinned one (ADR-0086).
   Versions compare as SemVer. A commit, or a ref whose name is not a version,
   compares by commit history (injected as TCompareCommitsFn). }
 unit LWPT.DependencyUpdate;

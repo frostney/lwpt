@@ -1,6 +1,6 @@
 { LWPT.Command.Update — bump authored constraints that no longer cover
   the latest tag, then run the install transaction (ADR-0039). A pin that is
-  not behind the latest tag stays (ADR-0077). }
+  not behind the latest tag stays (ADR-0086). }
 unit LWPT.Command.Update;
 
 {$I Shared.inc}

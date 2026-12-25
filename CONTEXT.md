@@ -260,12 +260,13 @@ runs, and a fresh output skips only when the run record in
 and the output's content match the last successful run). Bare-string shorthand `"tools/generate"` means
 the direct no-argument command `{ command = "tools/generate" }`. Hooks run
 sequentially in insertion order, inherit the caller environment, and stop the
-phase on the first non-zero exit.
+phase on the first non-zero exit. A `[test.postbuild]` hook instead runs once
+for each test program, and a non-zero exit fails that program only.
 *Avoid*: "hook script" (commands are not implicitly scripts), "trigger"
 (suggests event-listener semantics).
 
 **Lifecycle phase**:
-The point at which a hook section attaches to a subcommand run. Six top-level sections — `[preinstall]`, `[postinstall]`, `[prebuild]`, `[postbuild]`, `[pretest]`, `[posttest]` — plus the `prebuild` and `postbuild` fields available on each `[build].<entry>` inline table (per-item, build only). Install hooks also run around transactions for `add`, `remove`, `patch <name> --commit` and an `update` that changes a dependency. Opening a patch for editing runs no install hooks. `test --inventory` runs no test hooks. Other commands can invoke a hooked operation, for example `run install`.
+The point at which a hook section attaches to a subcommand run. Six top-level sections — `[preinstall]`, `[postinstall]`, `[prebuild]`, `[postbuild]`, `[pretest]`, `[posttest]` — plus the `prebuild` and `postbuild` fields available on each `[build].<entry>` inline table (per-item, build only), and `[test.postbuild]`, which attaches to each linked test program before its run. Install hooks also run around transactions for `add`, `remove`, `patch <name> --commit` and an `update` that changes a dependency. Opening a patch for editing runs no install hooks. `test --inventory` runs no test hooks except `[test.postbuild]`. Other commands can invoke a hooked operation, for example `run install`.
 *Avoid*: "lifecycle event" (suggests dynamic dispatch), "build phase" (subcommand-specific; we mean any phase of install, build, or test).
 
 ### Testing

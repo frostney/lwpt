@@ -63,7 +63,7 @@ unit LWPT.GitProtocol;
   the only source of dependency content: no tree or blob is ever requested
   or accepted.
 
-  Commit order (ADR-0077). CompareCommits uses the same requests, limits and
+  Commit order (ADR-0086). CompareCommits uses the same requests, limits and
   hash checks to tell whether a pinned commit is ahead of a tag or behind it. }
 
 interface

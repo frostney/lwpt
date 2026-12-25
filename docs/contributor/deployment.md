@@ -121,7 +121,7 @@ LWPT derives each dependency's policy in `LWPT.FetchPolicy` and applies it to
 ref listing (install, `outdated`, `update`), commit-pin reachability and
 order proof requests (git smart-HTTP upload-pack,
 [ADR-0047](../adr/0047-commit-pins-must-be-reachable.md) and
-[ADR-0077](../adr/0077-updates-keep-pins-ahead.md)),
+[ADR-0086](../adr/0086-updates-keep-pins-ahead.md)),
 and archive download. Every dependency request requires HTTPS, and every hop
 must resolve to a globally reachable address:
 

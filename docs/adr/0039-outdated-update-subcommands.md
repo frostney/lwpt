@@ -15,7 +15,7 @@
 > lockfile diff, so only it also drops the module and archive of a package
 > the new lock no longer contains.
 >
-> **Refined by [ADR-0077](./0077-updates-keep-pins-ahead.md) (2026-12-25):**
+> **Refined by [ADR-0086](./0086-updates-keep-pins-ahead.md) (2026-12-25):**
 > a pin that is ahead of the latest tag, or whose order against it is unknown,
 > stays. SHA and literal-tag pins become the latest tag only when they are
 > behind it.
