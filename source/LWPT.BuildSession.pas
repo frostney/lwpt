@@ -1986,6 +1986,7 @@ procedure CaptureLinkedFiles(const AFields: TStrings; const ARoot: string;
   var ABypass: string);
 var
   Directories: TStringList;
+  Sysroots: TStringArray;
   Path, Name: string;
   Found: Boolean;
   Digests: TLWPTInputDigests;
@@ -2023,6 +2024,17 @@ var
   { These replace or extend the search that CaptureLibraries models. }
   procedure CheckLinkerOption(const AOption: string);
   begin
+    {$IFDEF DARWIN}
+    { This is usual on macOS, where the SDK has the system's libraries. FPC
+      passes it on as -syslibroot, and the linker then looks below it for
+      each absolute directory first. }
+    if StartsStr('-XR/', AOption) and (Pos('$', AOption) = 0) then
+    begin
+      SetLength(Sysroots, Length(Sysroots) + 1);
+      Sysroots[High(Sysroots)] := ExcludeTrailingPathDelimiter(Copy(AOption, 4, MaxInt));
+      Exit;
+    end;
+    {$ENDIF}
     if StartsStr('-XLA', AOption) or StartsStr('-XR', AOption) or (StartsStr('-k', AOption) and ((Pos('-L', AOption) > 0)
       or (Pos('-T', AOption) > 0) or (Pos('@', AOption) > 0) or (Pos('--library-path', AOption) > 0)
       or (Pos('--script', AOption) > 0) or (Pos('--sysroot', AOption) > 0))) then
@@ -2056,9 +2068,10 @@ var
   procedure CaptureLibraries;
   var
     Defaults: TStringArray;
-    Option, Folder, Base, Bare, Ending: string;
+    Option, Folder, Base, Bare, Ending, Sysroot: string;
     Cut: Integer;
   begin
+    Sysroots := nil;
     for Option in AOptions.PotentialOptions do CheckLinkerOption(Option);
     for Option in AOptions.DefaultOptions do CheckLinkerOption(Option);
     if not DefaultLibraryPaths(AOptions.DefaultOptions, Defaults, Option) then
@@ -2068,6 +2081,12 @@ var
     Directories.Add(ARoot);
     for Path in Defaults do Directories.Add(Path);
     for Path in SystemLibraryPaths do Directories.Add(Path);
+    for Sysroot in Sysroots do
+    begin
+      for Path in SystemLibraryPaths(Sysroot) do Directories.Add(Path);
+      for Path in Defaults do Directories.Add(Sysroot + Path);
+      for Path in AGraph.Inputs.View.Search.LinkPaths do Directories.Add(Sysroot + RootedPath(ARoot, Path));
+    end;
     for Name in AGraph.LinkedLibraries do
     begin
       AddField(AFields, 'linked-library', Name);
