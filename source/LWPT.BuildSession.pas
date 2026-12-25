@@ -47,7 +47,7 @@ type
     CompilerArguments: TStringArray;
     UnitViewKey: string;
     ProjectSearch: TLWPTProjectSearchState;
-    CheckUnitView, UnitViewSearchesRoot, ConfiguredCompiler: Boolean;
+    CheckUnitView, UnitViewSearchesRoot, ConfiguredCompiler, ProgramIndependent: Boolean;
     ManifestContentHash: string;
     PublicOutput: string;
     Environment: TStringArray;
@@ -1877,9 +1877,10 @@ begin
   if Length(Neutral.Inputs.Sources) <> 1 then Exit;
   if ARequest.CompilerArguments[High(ARequest.CompilerArguments)] <> Neutral.Inputs.EntryPoint then Exit;
   AUnits.Bypass := '';
-  { A configured compiler can inspect the program operand and silently
-    select different defines for siblings. Share only the built-in driver. }
-  if (AOperation = BUILD_CACHE_OPERATION_TEST_PROGRAM) and not ARequest.ConfiguredCompiler then
+  { A wrapper can inspect the program operand and silently select different
+    defines for siblings. Its profile can state that it does not. }
+  if (AOperation = BUILD_CACHE_OPERATION_TEST_PROGRAM)
+    and (ARequest.ProgramIndependent or not ARequest.ConfiguredCompiler) then
   begin
     Neutral.Inputs.EntryPoint := '<test-program>';
     Neutral.Inputs.Sources := nil;

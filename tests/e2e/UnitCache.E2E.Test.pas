@@ -10,6 +10,7 @@ uses
   {$ENDIF}
   Classes,
   StrUtils,
+  Process,
   SysUtils,
 
   TestingPascalLibrary,
@@ -69,6 +70,8 @@ type
     procedure TestRunConfiguration;
     procedure TestConditionalOptions;
     procedure TestOperandWrapper;
+    procedure TestPinnedCompiler;
+    procedure TestIndependentWrapper;
     procedure TestTraceDiagnostics;
     procedure TestIncludedMode;
     procedure TestReasons;
@@ -1622,6 +1625,59 @@ begin
   Expect<Boolean>(Pos('B=52', Log) > 0).ToBe(True);
 end;
 
+{ The command names the compiler itself, so no wrapper can come between. }
+procedure TLWPTPrivateUnits.TestPinnedCompiler;
+var
+  Command, Log: string;
+begin
+  if not RunCommand(TestCompilerExecutable, ['-PB'], Command) then Fail('fpc -PB failed');
+  Command := StringReplace(Trim(Command), '\', '/', [rfReplaceAll]);
+  WriteTextFile(FRoot + '/' + FTool + '.toml', Manifest
+    + '[compiler]'#10'default = "pinned"'#10'[compiler.profiles.pinned]'#10
+    + 'driver = "fpc"'#10'command = "' + Command + '"'#10);
+  WriteTextFile(FRoot + '/src/A.Test.pas', 'program A;' + ProgramBody);
+  WriteTextFile(FRoot + '/src/B.Test.pas', 'program B;' + ProgramBody);
+  Log := Invoke(['test', '--verbose', '--jobs=2']);
+  Compilations(Log, 'Provider.pas', 1);
+  Provider(43);
+  Log := Invoke(['test', '--verbose', '--jobs=2']);
+  Compilations(Log, 'Provider.pas', 1);
+  Compilations(Log, 'Side.pas', 0);
+  Expect<Boolean>(Pos('total=53', Log) > 0).ToBe(True);
+  Expect<Integer>(Pos('total=52', Log)).ToBe(0);
+end;
+
+{ Two programs share units only when the profile says that they may. The
+  statement also admits a command of any name. }
+procedure TLWPTPrivateUnits.TestIndependentWrapper;
+var
+  Log, Named, ToolManifest: string;
+begin
+  UseWrapper;
+  WriteTextFile(FRoot + '/src/A.Test.pas', 'program A;' + ProgramBody);
+  WriteTextFile(FRoot + '/src/B.Test.pas', 'program B;' + ProgramBody);
+  Log := Invoke(['test', '--verbose', '--jobs=1']);
+  Compilations(Log, 'Provider.pas', 2);
+  Named := ExpectedExe('tools/pinned');
+  if not RenameFile(FRoot + '/' + ExpectedExe('tools/fpc'), FRoot + '/' + Named) then
+    Fail('cannot rename the wrapper');
+  ToolManifest := Manifest + '[compiler]'#10'default = "fixture"'#10
+    + '[compiler.profiles.fixture]'#10'driver = "fpc"'#10'command = "' + Named + '"'#10;
+  WriteTextFile(FRoot + '/' + FTool + '.toml', ToolManifest);
+  Log := Invoke(['test', '--verbose', '--jobs=1']);
+  Compilations(Log, 'Provider.pas', 2);
+  Expect<Boolean>(Pos('is not an FPC executable', Log) > 0).ToBe(True);
+  WriteTextFile(FRoot + '/' + FTool + '.toml', ToolManifest + 'program-independent = true'#10);
+  Log := Invoke(['test', '--verbose', '--jobs=1']);
+  Compilations(Log, 'Provider.pas', 1);
+  Provider(43);
+  Log := Invoke(['test', '--verbose', '--jobs=1']);
+  Compilations(Log, 'Provider.pas', 1);
+  Compilations(Log, 'Side.pas', 0);
+  Expect<Boolean>(Pos('total=53', Log) > 0).ToBe(True);
+  Expect<Integer>(Pos('total=52', Log)).ToBe(0);
+end;
+
 procedure TLWPTPrivateUnits.TestTraceDiagnostics;
 var
   Child: TLwptResult;
@@ -1746,6 +1802,8 @@ begin
   Test('only active or uncertain response options force a rebuild', TestResponseFile);
   Test('wrapper-defined conditions preserve all possible search options', TestConditionalOptions);
   Test('a configured wrapper can vary compilation by program name', TestOperandWrapper);
+  Test('the compiler itself as the command shares units like the default', TestPinnedCompiler);
+  Test('a wrapper that ignores the program shares units', TestIndependentWrapper);
   Test('trace prefixes cannot hide diagnostics or suppress a retry', TestTraceDiagnostics);
   Test('an include can set the comment mode without preventing reuse', TestIncludedMode);
   Test('verbose output names what prevented reuse', TestReasons);
@@ -1769,7 +1827,7 @@ begin
 end;
 
 begin
-  if SameText(ExtractFileName(ParamStr(0)), ExpectedExe('fpc')) then RunCompiler;
+  if MatchText(ChangeFileExt(ExtractFileName(ParamStr(0)), ''), ['fpc', 'pinned']) then RunCompiler;
   TestRunnerProgram.AddSuite(TLWPTPrivateUnits.Create('private FPC units'));
   TestRunnerProgram.Run;
 end.

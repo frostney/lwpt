@@ -523,7 +523,7 @@ with `--no-cache`. A root file counts only when the compile can read it:
 
 A readme, a changelog or a program that nothing imports therefore changes
 neither cache. Every root file counts when LWPT cannot tell what the compile
-reads: with a configured compiler command, a `-k` option that passes the linker
+reads: with a wrapper as the compiler command, a `-k` option that passes the linker
 a script or response file, or a source trace that is incomplete. In such a
 project, put logs and postbuild markers in a separate directory. See
 [ADR-0078](../adr/0078-root-files-count-by-name.md).
@@ -653,8 +653,8 @@ LWPT takes the includes of each unit from its source trace. When the trace is
 uncertain, a changed include requires a fresh set too. That is the case
 when a source or a directory has a second name through a link, when a search
 option depends on a condition that LWPT cannot evaluate, when an `-Fw` option
-names a file for whole-program optimisation, and for a configured compiler
-command.
+names a file for whole-program optimisation, and for a wrapper as the
+compiler command.
 
 The fingerprint includes the declared outputs of prebuild or pretest hooks
 after the hooks run. It also covers literal compiled resources (`{$R ...}`
@@ -697,8 +697,9 @@ units or executables. An extra directory can change which source wins
 or introduce a file outside the recorded inputs. Other programs can
 still use the cache.
 
-Test programs that use the default FPC executable, the same compiler
-options and the same implicit source directory can share this work.
+Test programs that use the same compiler options and the same implicit source
+directory can share this work. That holds for the default FPC executable and
+for a [profile command](#a-pinned-compiler-command) that is FPC itself.
 One compiler extends the set. Programs waiting for the same missing
 unit can use that compiler's work, while
 [independent programs can compile together](../adr/0069-scheduling-private-unit-reuse.md).
@@ -706,12 +707,44 @@ A unit compiled only in a private copy may compile again on the next edit.
 If the cache cannot store the set, the remaining programs in that group
 compile privately without waiting for another attempt. The next test
 invocation can try again.
-A configured compiler command might change flags based on the program
-name, so each of its test programs keeps a separate unit set. Each compiler still owns a private copy and each
-selected test still runs. An internal compiler error after restoration gets
+Each compiler still owns a private copy and each selected test still runs. An internal compiler error after restoration gets
 one retry from empty units. `build --clean` and `--no-cache` skip restoration.
 Unit sets count against the existing shared cache limit and `lwpt repair`
 checks them with other build results.
+
+#### A pinned compiler command
+
+A profile's `command` can name one exact compiler:
+
+```toml
+[compiler.profiles.pinned]
+driver = "fpc"
+command = "/opt/fpc-3.3.1/bin/fpc"
+```
+
+LWPT reads the file behind the command. When it is the `fpc` driver or a
+`ppc*` compiler, under any file name, it is used like the default compiler.
+Every other command is a wrapper. A wrapper can add options that LWPT does not
+see and choose them by the program it compiles, so each test program keeps its
+own unit set. A wrapper with a name other than `fpc` or `ppc*` reuses no
+compiled units.
+
+When a wrapper compiles every program with the same options, say so in its
+profile. Its test programs then share compiled units, whatever its name is:
+
+```toml
+[compiler.profiles.wrapped]
+driver = "fpc"
+command = "tools/pinned-compiler"
+program-independent = true
+```
+
+Do not set the key for a wrapper that looks at the program name. Its test
+programs could then run with units that were compiled for another program. The
+key changes nothing else: LWPT still treats the options of a wrapper as
+unknown, and the wrapper's files belong in `inputs`.
+
+#### Files that a compiler command reads
 
 A compiler profile's command can read files that no argument names, such as
 a wrapper script that adds a linker option naming an order file. LWPT cannot

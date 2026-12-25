@@ -14,6 +14,7 @@ const
   MANIFEST_DEFAULT_PACKAGE_VERSION = '0.0.0';
   MANIFEST_DEFAULT_COMPILER_VERSION = '*';
   MANIFEST_DEFAULT_VERSION_PREFIX = 'BAKED';
+  PROGRAM_INDEPENDENT_KEY = 'program-independent';
 
   { Explicit errors even in otherwise extensible tables. The parser and
     generated reference both use these keys. }
@@ -95,6 +96,7 @@ type
     msfCompilerArgs,
     msfCompilerVersion,
     msfCompilerInputs,
+    msfCompilerProgramIndependent,
     msfVersionOutput,
     msfVersionPrefix,
     msfVersionConstantOnly,
@@ -289,7 +291,7 @@ const
     (Path: '[compiler.profiles].<name>'; TopLevelNames: ''; Shape: 'table';
       Scope: mscRootOnly; InvalidPolicy: mipError;
       UnknownKeyPolicy: mukIgnore; FirstField: msfCompilerDriver;
-      LastField: msfCompilerInputs;
+      LastField: msfCompilerProgramIndependent;
       Description: 'One built-in or external compiler profile.'),
     (Path: '[version]'; TopLevelNames: 'version'; Shape: 'table';
       Scope: mscAllManifests;
@@ -535,6 +537,11 @@ const
       NonEmpty: True;
       Description: 'Files and directories the command reads that the '
         + 'reusable-result fingerprint must cover.'),
+    (Name: PROGRAM_INDEPENDENT_KEY; ValueKind: mvkBoolean; Requirement: mrOptional;
+      DefaultValue: 'false'; Scope: mscRootOnly; InvalidPolicy: mipError;
+      NonEmpty: False;
+      Description: 'The command compiles every program with the same options, '
+        + 'so test programs can share compiled units.'),
     (Name: 'output'; ValueKind: mvkString; Requirement: mrOptional;
       DefaultValue: 'empty'; Scope: mscAllManifests;
       InvalidPolicy: mipIgnoreAsAbsent; NonEmpty: False;

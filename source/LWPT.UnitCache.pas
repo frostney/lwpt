@@ -121,8 +121,9 @@ uses
   StrUtils,
 
   LWPT.CompilerDriver.FPC,
-  LWPT.CompilerOptions,
+  LWPT.CompilerExecutable,
   LWPT.DependencyGraph,
+  LWPT.Manifest.Schema,
   LWPT.TestArtifactSet,
   LWPT.Timing;
 
@@ -768,8 +769,10 @@ begin
   try
     Compiler := ARequest.CompilerExecutable;
     Name := Stem(Compiler);
-    if (Name <> 'fpc') and not StartsStr('ppc', Name) then
-      raise ELWPTError.Create('compiler command ' + Compiler + ' is not an FPC executable');
+    if (Name <> 'fpc') and not StartsStr('ppc', Name) and not ARequest.ProgramIndependent
+      and (CompilerExecutableKind(Compiler) = cxOther) then
+      raise ELWPTError.Create('compiler command ' + Compiler + ' is not an FPC executable. Set '
+        + PROGRAM_INDEPENDENT_KEY + ' in its profile if its options do not depend on the program');
     if Length(ListDirectoryEntries(AUnitDirectory, '*', faAnyFile or faSymLink)) <> 0 then
       raise ELWPTError.Create('the private unit directory is not empty');
     Compiler := ResolveCompilerExecutable(Compiler);

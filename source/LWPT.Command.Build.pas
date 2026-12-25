@@ -887,6 +887,7 @@ begin
   ModulesPath := ResolveModulesDir(AMan);
   Request.CompilerExecutable := ADriver.ExecutableName;
   Request.ConfiguredCompiler := ADriver.CanChangeOptions;
+  Request.ProgramIndependent := ADriver.ProgramIndependent;
   Request.SearchesProjectRoot := ADriver.SearchesProjectRoot;
   Request.CompilerCommandInputs := ADriver.CacheInputs;
   Request.CompilerArguments := ADriver.InvocationArguments([]);

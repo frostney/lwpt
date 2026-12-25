@@ -120,6 +120,7 @@ Building, testing, and releasing LWPT itself. Landing page: [`contributor/`](./c
 | [0075](./adr/0075-agents-block-points-at-help.md) | The `lwpt agents` block is a constant that points at the installed binary's help, and `lwpt agents --schema` prints the manifest schema. Supersedes the block contents in [0027](./adr/0027-agents-subcommand.md). |
 | [0077](./adr/0077-per-unit-input-records.md) | A stored FPC unit records the includes and resources it reads, so a change to one recompiles only its readers. Extends [0065](./adr/0065-private-fpc-unit-reuse.md). |
 | [0078](./adr/0078-root-files-count-by-name.md) | A file in the project root is a compiler input only when the compile can read it by name. |
+| [0079](./adr/0079-shared-units-for-a-pinned-compiler.md) | Test programs share compiled units when the configured command is FPC itself, or when its profile states `program-independent`. Amends [0065](./adr/0065-private-fpc-unit-reuse.md). |
 
 ## Spikes
 

@@ -81,7 +81,6 @@ function ConfigurationCandidates(const ADirectories: TStringArray;
   const AName: string): TStringArray;
 procedure AppendConfigurationPaths(const ARoot, AOperand: string;
   var APaths: TStringArray; var AUnbounded: Boolean);
-function ResolveCompilerExecutable(const AExecutable: string): string;
 function DefaultFPCConfigurations(const ARequest: TLWPTBuildRequest;
   const AExecutable: string; const AArguments: array of string): TStringArray;
 function DefaultSourcePaths(const AOptions: TStringArray;
@@ -105,6 +104,7 @@ uses
   SysUtils,
 
   LWPT.CompilerDriver.FPC,
+  LWPT.CompilerExecutable,
   LWPT.UnitDispatch,
   LWPT.UnitVariants;
 
@@ -568,23 +568,6 @@ begin
   if Result = 'arm64' then Result := 'aarch64';
 end;
 
-function ResolveCompilerExecutable(const AExecutable: string): string;
-begin
-  Result := AExecutable;
-  if Result = '' then Exit;
-  {$IFDEF MSWINDOWS}
-  if ExtractFileExt(Result) = '' then Result := Result + '.exe';
-  {$ENDIF}
-  if not FileExists(Result) then
-    Result := ExeSearch(Result, GetEnvironmentVariable('PATH'));
-  if Result = '' then Exit;
-  Result := ExpandFileName(Result);
-  {$IFDEF LINUX}
-  { ParamStr(0) comes from /proc/self/exe on Linux. }
-  Result := ResolvedRealPath(Result);
-  {$ENDIF}
-end;
-
 { fpc is a driver. The compiler it starts supplies the directory used
   for configuration lookup. Follow fpc.pp's -Xp, sibling and PATH order
   without starting a compiler on a cache hit. }
@@ -592,6 +575,7 @@ function FPCExecutableDirectory(const ARequest: TLWPTBuildRequest;
   const AExecutable: string; const AArguments: array of string): string;
 var
   Driver, Extra, Version, Suffix, Argument, Backend: string;
+  Kind: TLWPTCompilerExecutable;
   {$IFNDEF DARWIN}
   Cross: string;
   Dispatch: Boolean;
@@ -618,11 +602,14 @@ begin
   if Result <> '' then Exit;
   Driver := ResolveCompilerExecutable(AExecutable);
   if Driver = '' then Exit;
-  if Copy(LowerCase(ExtractFileName(Driver)), 1, 3) = 'ppc' then
+  Kind := CompilerExecutableKind(Driver);
+  if (Kind = cxFPCCompiler) or ((Kind = cxOther)
+    and (Copy(LowerCase(ExtractFileName(Driver)), 1, 3) = 'ppc')) then
     Exit(ExtractFileDir(Driver));
   { A profile wrapper normally invokes fpc from PATH. Its own directory
     is not the compiler's. The profile declares any additional inputs. }
-  if not SameText(ChangeFileExt(ExtractFileName(AExecutable), ''), 'fpc') then
+  if (Kind = cxOther)
+    and not SameText(ChangeFileExt(ExtractFileName(AExecutable), ''), 'fpc') then
   begin
     Driver := ResolveCompilerExecutable('fpc');
     if Driver = '' then Exit;
