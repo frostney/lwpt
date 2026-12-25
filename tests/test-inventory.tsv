@@ -72,6 +72,8 @@ program	*	source/LWPT.SHA1.Test.pas	1	2
 program	*	source/LWPT.TestArtifactSet.Test.pas	1	9
 program	windows/*	source/LWPT.TestArtifactSet.Test.pas	1	7
 program	*	source/LWPT.TestInventory.Test.pas	1	7
+program	*	source/LWPT.TestTemporary.Test.pas	1	5
+program	windows/*	source/LWPT.TestTemporary.Test.pas	1	4
 program	*	source/LWPT.TestReport.Test.pas	1	3
 program	*	source/LWPT.Lint.Test.pas	1	4
 program	*	source/LWPT.Manifest.Schema.Test.pas	1	8
@@ -188,6 +190,7 @@ program	windows/*	tests/integration/TestCache.Test.pas	1	26
 program	*	tests/integration/TestFlags.Test.pas	1	5
 program	*	tests/integration/TestInputChange.Test.pas	1	17
 program	windows/*	tests/integration/TestInputChange.Test.pas	1	14
+program	*	tests/integration/TestLimits.Test.pas	1	4
 program	*	tests/integration/TestScheduling.Test.pas	1	40
 program	windows/*	tests/integration/TestScheduling.Test.pas	1	34
 program	*	tests/integration/TestSeamIsolation.Test.pas	1	5
