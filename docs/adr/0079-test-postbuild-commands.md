@@ -28,7 +28,7 @@ they ran, so they ran without what the released program has.
 
 Use the hook entry as it is and put it where the test programs are configured.
 `[test.postbuild]` is to a test program what an entry's `postbuild` is to that
-entry, with the same variables. A new kind of step would need its own command,
+entry, with the same environment variables. A new kind of step would need its own command,
 argument and environment rules.
 
 Select programs with globs, all of them by default. A test program has no
@@ -51,4 +51,7 @@ that never ends would stop the run just as a program would.
 The command's time is added to every program it runs on, also when nothing was
 compiled. Commands for different programs run at the same time, so they must
 not share files that they write. Programs whose command asks for link files
-have their own cache entries and compile with a map.
+have their own cache entries and compile with a map. `lwpt affected` selects
+every target in a project with such a command, as for every hook that declares
+no inputs ([ADR-0061](./0061-affected-targets.md)): the command may read any
+file.

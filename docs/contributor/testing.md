@@ -183,6 +183,8 @@ below `build/`. With `fail-on-leftovers`, a program that passes but leaves
 anything in the directory fails, and the message names what it left. See
 [ADR-0078](../adr/0078-test-program-limits.md).
 
+Each `*.Test.pas` file sets its own compiler mode via its include directives. `lwpt test` does **not** force `-M<mode>` — every test file in this codebase ends up in delphi mode (either via an explicit `{$mode delphi}{$H+}` header or via `{$I Shared.inc}`), and forcing a mode would conflict with future workspace-package test files that ship their own directives.
+
 ### Change a test program before its run
 
 `[test.postbuild]` names [hook commands](../user/build-system.md#what-a-hook-knows-about-the-build)
@@ -193,7 +195,8 @@ that run on each linked test program before the program runs:
 safeseh = { command = "instantfpc", args = ["scripts/safeseh.pas"], programs = ["tests/**"], link-files = true }
 ```
 
-The command gets the variables of an entry's postbuild hook.
+The command gets the environment variables of an entry's postbuild hook; the
+`{item.*}` placeholders are not available.
 `LWPT_BUILD_OUTPUT` is the program to change, `LWPT_BUILD_ENTRY` its source
 path in the project, and `LWPT_BUILD_PUBLIC_OUTPUT` is empty.
 `programs` is an optional list of globs for the test programs to run the
@@ -204,10 +207,10 @@ LWPT caches the program as the linker left it and runs the command every time,
 also on a reused program. A changed command or input therefore takes effect on
 the next run, and `inputs` and `output` are not accepted. When the command
 fails or passes `timeout-seconds`, its program fails and does not run.
-Commands for different programs can run at the same time. See
+Commands for different programs can run at the same time. As with any hook that
+declares no `inputs`, `lwpt affected` cannot tell what the command reads and
+selects every target. See
 [ADR-0079](../adr/0079-test-postbuild-commands.md).
-
-Each `*.Test.pas` file sets its own compiler mode via its include directives. `lwpt test` does **not** force `-M<mode>` — every test file in this codebase ends up in delphi mode (either via an explicit `{$mode delphi}{$H+}` header or via `{$I Shared.inc}`), and forcing a mode would conflict with future workspace-package test files that ship their own directives.
 
 ## E2E tests cross a real boundary
 

@@ -1176,8 +1176,9 @@ Hooks of `lwpt build` and `lwpt test` receive these environment variables:
 | `LWPT_BUILD_TARGET_ABI` | The entry's `target.abi` |
 | `LWPT_BUILD_TARGET_ENVIRONMENT` | The entry's `target.environment` |
 
-Per-entry hooks get their entry's target, and `[pretest]` and `[posttest]` get
-the target of the test programs. Names are the compiler's: `win32` and `i386`,
+Per-entry hooks get their entry's target. `[pretest]`, `[posttest]` and
+[`[test.postbuild]`](../contributor/testing.md#change-a-test-program-before-its-run)
+hooks get the target of the test programs. Names are the compiler's: `win32` and `i386`,
 where `{platform.os}` and `{platform.arch}` say `windows` and `x86` for the
 host. The target variables are empty in `[prebuild]` and `[postbuild]`, which
 cover every entry. A per-entry prebuild hook can run before its compiler

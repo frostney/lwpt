@@ -36,14 +36,31 @@ type
   end;
 
 const
-  { Leaves AText beside the program, which its next run cannot have left:
-    every run links or restores into a directory of its own. }
+  { Long enough to see a surviving child write. }
+  SURVIVOR_OBSERVATION_MILLISECONDS = 500;
+  { Leaves AText beside the program, and a mark at the program's end. A
+    program that already has the mark was not stored as the linker left it.
+    macOS refuses to run a signed program whose end changed. }
   NOTE_PROCEDURE =
-      'procedure Note(const AText: string);'#10
+      'procedure Mark(const APath: string);'#10
+    + 'const Text: AnsiString = ''changed by step'';'#10
+    + 'var Found: AnsiString; Stream: TFileStream;'#10
+    + 'begin'#10
+    + '  Stream := TFileStream.Create(APath, fmOpenReadWrite);'#10
+    + '  try'#10
+    + '    SetLength(Found, Length(Text));'#10
+    + '    Stream.Seek(-Length(Text), soFromEnd);'#10
+    + '    Stream.ReadBuffer(Found[1], Length(Text));'#10
+    + '    if Found = Text then Halt(5);'#10
+    + '    Stream.WriteBuffer(Text[1], Length(Text));'#10
+    + '  finally Stream.Free; end;'#10
+    + 'end;'#10
+    + 'procedure Note(const AText: string);'#10
     + 'var Lines: TStringList; Path: string;'#10
     + 'begin'#10
     + '  Path := GetEnvironmentVariable(''LWPT_BUILD_OUTPUT'');'#10
     + '  if not FileExists(Path) then Halt(4);'#10
+    + '  {$IFNDEF DARWIN} Mark(Path); {$ENDIF}'#10
     + '  Lines := TStringList.Create;'#10
     + '  if FileExists(Path + ''.note'') then'#10
     + '    Lines.LoadFromFile(Path + ''.note'');'#10
@@ -104,7 +121,7 @@ begin
   WriteTextFile(FScratch + '/scripts/step.pas',
     'program Step;'#10
     + '{$mode delphi}{$H+}'#10
-    + 'uses Classes, SysUtils;'#10
+    + 'uses Classes, Process, SysUtils;'#10
     + NOTE_PROCEDURE + ABody);
 end;
 
@@ -190,10 +207,12 @@ begin
   Run := RunTests([]);
   DumpRunFailure('link files after a compile', Run, 0);
   Expect<Integer>(Run.ExitCode).ToBe(0);
+  Expect<Boolean>(Pos('cache stored:', Run.Stdout) > 0).ToBe(True);
 
   Run := RunTests([]);
   DumpRunFailure('link files after a cache hit', Run, 0);
   Expect<Integer>(Run.ExitCode).ToBe(0);
+  Expect<Boolean>(Pos('cache hit:', Run.Stdout) > 0).ToBe(True);
   Expect<Boolean>(Pos('cache miss:', Run.Stdout) > 0).ToBe(False);
 end;
 
@@ -213,11 +232,23 @@ begin
     .ToBe(True);
   Expect<Boolean>(FileExists(FScratch + '/build/Broken.ran')).ToBe(False);
   Expect<Boolean>(FileExists(FScratch + '/build/Sound.ran')).ToBe(True);
+
+  Run := RunTests(['source/Broken.Test.pas']);
+  Expect<Integer>(Run.ExitCode).ToBe(1);
+  Expect<Boolean>(Pos('cache hit:', Run.Stdout) > 0).ToBe(True);
+  Expect<Boolean>(Pos('FAIL (postbuild "step": exit 3)', Run.Stdout) > 0)
+    .ToBe(True);
+  Expect<Boolean>(FileExists(FScratch + '/build/Broken.ran')).ToBe(False);
+
+  { The command's program need not be part of the run. }
+  Run := RunTests(['source/Sound.Test.pas']);
+  DumpRunFailure('a run without the selected program', Run, 0);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
 end;
 
 procedure TTestPostbuildIntegration.TestStepTimesOut;
 var
-  Manifest: string;
+  Manifest, Written: string;
   Run: TLwptResult;
 begin
   SetupProject('');
@@ -225,12 +256,37 @@ begin
   WriteTextFile(FScratch + '/lwpt.toml', StringReplace(Manifest,
     'timeout-seconds = 60', 'timeout-seconds = 4', []));
   AddProgram('Waiting', '');
-  AddStep('begin Sleep(60000); end.'#10);
+  { The command and its child, which keeps writing, outlast the limit. }
+  AddStep(
+      'var Child: TProcess; Tick: Integer;'#10
+    + 'begin'#10
+    + '  if ParamStr(1) = ''child'' then'#10
+    + '    for Tick := 1 to 3000 do'#10
+    + '    begin'#10
+    + '      with TFileStream.Create(''build/child.log'','#10
+    + '        fmOpenReadWrite or fmShareDenyNone) do'#10
+    + '      try Seek(0, soFromEnd); WriteByte(46); finally Free; end;'#10
+    + '      Sleep(20);'#10
+    + '    end'#10
+    + '  else'#10
+    + '  begin'#10
+    + '    TFileStream.Create(''build/child.log'', fmCreate).Free;'#10
+    + '    Child := TProcess.Create(nil);'#10
+    + '    Child.Executable := ParamStr(0);'#10
+    + '    Child.Parameters.Add(''child'');'#10
+    + '    Child.Execute;'#10
+    + '    Sleep(60000);'#10
+    + '  end;'#10
+    + 'end.'#10);
   Run := RunTests([]);
   Expect<Integer>(Run.ExitCode).ToBe(1);
   Expect<Boolean>(Pos('FAIL (postbuild "step": timed out after 4 s)',
     Run.Stdout) > 0).ToBe(True);
   Expect<Boolean>(FileExists(FScratch + '/build/Waiting.ran')).ToBe(False);
+  Written := ReadBinaryFile(FScratch + '/build/child.log');
+  Expect<Boolean>(Written <> '').ToBe(True);
+  Sleep(SURVIVOR_OBSERVATION_MILLISECONDS);
+  Expect<string>(ReadBinaryFile(FScratch + '/build/child.log')).ToBe(Written);
 end;
 
 procedure TTestPostbuildIntegration.TestPatternWithoutProgramIsRejected;

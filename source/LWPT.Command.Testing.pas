@@ -1346,7 +1346,7 @@ begin
       AppendWorkerLeaseEnvironment(Command.Environment, ALease);
       try
         try
-          Code := RunProcess(AIndex, tpCompiler, Command, '', False,
+          Code := RunProcess(AIndex, tpExecution, Command, '', False,
             QWord(FTimeoutSeconds) * 1000, HookLabel, Output, Unused);
         except
           on E: ELWPTProcessStartError do
