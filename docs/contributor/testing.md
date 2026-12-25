@@ -193,6 +193,35 @@ inventory query does not check. The test
 report shows it as `run-failed` with exit code 0. See
 [ADR-0078](../adr/0078-test-program-limits.md).
 
+### Change a test program before its run
+
+`[test.postbuild]` names [hook commands](../user/build-system.md#what-a-hook-knows-about-the-build)
+that run on each linked test program before the program runs:
+
+```toml
+[test.postbuild]
+safeseh = { command = "instantfpc", args = ["scripts/safeseh.pas"], programs = ["tests/**"], link-files = true }
+```
+
+The command gets the environment variables of an entry's postbuild hook; the
+`{item.*}` placeholders are not available.
+`LWPT_BUILD_OUTPUT` is the program to change, `LWPT_BUILD_ENTRY` its source
+path in the project, and `LWPT_BUILD_PUBLIC_OUTPUT` is empty.
+`programs` is an optional list of globs for the test programs to run the
+command on. Each must match a discovered program. With `link-files`, the command
+also gets [the linker map and object files](../user/build-system.md#give-a-postbuild-hook-the-linker-map-and-object-files).
+
+LWPT caches the program as the linker left it and runs the command every time,
+also on a reused program. A changed command or input therefore takes effect on
+the next run, and `inputs` and `output` are not accepted. When the command
+fails, its program fails and does not run. `timeout-seconds` limits each command
+as well as the program, each with the full time. `lwpt test --inventory` runs the
+commands too, because a program may not start without them.
+Commands for different programs can run at the same time. As with any hook that
+declares no `inputs`, `lwpt affected` cannot tell what the command reads and
+selects every target when its query includes test programs. See
+[ADR-0079](../adr/0079-test-postbuild-commands.md).
+
 ## E2E tests cross a real boundary
 
 Root CLI E2E tests do **not** `uses LWPT.Core`. They spawn `./build/lwpt` as a subprocess and validate via:
@@ -416,7 +445,8 @@ matching. [ADR-0035](../adr/0035-runtime-test-registration-inventory.md) owns th
 protocol and verification contract. `lwpt test --inventory [selector...]`
 compiles the selected programs,
 sets the framework's inventory environment, and emits one deterministic JSON
-value without running test bodies or lifecycle hooks. Projects may opt into
+value without running test bodies or lifecycle hooks, except for
+[`[test.postbuild]`](#change-a-test-program-before-its-run). Projects may opt into
 continuous verification by committing `tests/test-inventory.tsv`: ordinary
 `lwpt test` runs then compare each successful executable's protocol record with
 the platform-specific rule selected from that file, and `lwpt test --inventory`
@@ -563,6 +593,7 @@ inventory never touches the network.
 | **`tests/integration/TestScheduling.Test.pas`** | 40 tests in 1 suite (Unix); 34 tests in 1 suite (Windows) | Checks producer handoff, private compilation after store refusal, scheduling of independent units and shutdown of a sleeping heartbeat. Cross-platform subprocess coverage for default overlap, deterministic `--jobs=1` ordering, `--bail=0` override, compile failures counting toward bail, and the amended bail contract: stop new work, fan cancellation to active siblings under one absolute deadline, terminate and reap active children, and print sorted diagnostics. Prepared-fixture cache proofs preserve setup and behavior decisions, fingerprints, store skips, and exact artifact-set rejection reasons while bounding unavailable-cache exception details to one line. That terminal-safe line reads its input as UTF-8, replaces C0 controls with spaces and C1 controls or malformed bytes with `?`, and truncates whole characters with the ellipsis inside the limit; the inventory failure tail keeps the last ten non-blank output lines. Unix runs native SIGINT/SIGTERM forwarding regressions, rejects forged acknowledgement channels backed by regular files or wrong-direction pipes, bounds control reads across data, EOF, and silent peers, and proves a nested test descendant retaining an inherited output writer cannot trap subprocess capture waiting for EOF; Windows runs matching Ctrl-C/Ctrl-Break Job Object reaping regressions. A red Windows console-controller result reports its last monotonic state and involved process IDs, while terminal acknowledgement-write failures preserve the emitter PID, byte count, and immediate Win32 error. A deterministic spawn barrier proves managed and unmanaged process creation share the inheritance-critical window. A nested owner-and-descendant fixture proves successful hop-by-hop acknowledgement and propagated `FAILED`, with named readiness failures and captured command output on propagation failure. Barrier-controlled `FAILED` and `REAPED` cases publish their terminal frame after the owner's initial snapshot and reap the child before the owner resumes at an expired deadline, proving buffered status is read before timeout classification; separate fixtures pin the post-acknowledgement reap window, an already-empty registered tree as a successful no-op, missing terminal acknowledgement, and bounded incremental/trailing protocol framing. An output-capture fixture proves the original process failure survives a secondary delegation-cleanup failure. On Unix, exec-failure fixtures prove both cold and cached `lwpt test` runs report a non-executable test binary as `FAIL (start failed: <reason>)` in progress, summary, and job log with JSON `exitCode: null` while keeping `FAIL (exit 127)` for a program that starts and exits with code 127, and prove a compiler exec failure marks the job `compile-failed` with JSON `exitCode: null` without aborting the scheduler (#588). |
 | **`tests/integration/TestSeamIsolation.Test.pas`** | 5 tests in 1 suite (Unix); 4 tests in 1 suite (Windows) | Runs representative toolkit `LWPT_TEST_*` seams against both binaries ([ADR-0044](../adr/0044-test-seams-only-in-test-builds.md)): the git fixture directory, the archive-origin override, and install fault injection take effect in `build/lwpt-testing` and are ignored by `build/lwpt`, whose ordinary fetch fails against a refused local endpoint without contacting the fixture or mock origin. Also pins the `release.yml` guard's positive canary: every marker in `tests/test-seam-markers.txt` (the `LWPT_TEST_` prefix and each fault name) is present in the test build and absent from `build/lwpt`. On Unix it also extracts the guard's own `run:` block from `release.yml` and runs it against a clean binary (pass), a test build (fail), and an unreadable binary (fail, rather than passing as "no markers"). |
 | **`tests/integration/UnitReuse.Test.pas`** | 6 tests in 1 suite | Checks that two imports of the same unit share one lookup and retain both edges. Runs the [FPC unit reuse experiment](../spikes/unit-reuse.md) with preserved timestamps, compiler traces, incomplete objects and a clean retry. |
+| **`tests/integration/TestPostbuild.Test.pas`** | 5 tests in 1 suite | Spawns `lwpt test` with a `[test.postbuild]` command ([ADR-0079](../adr/0079-test-postbuild-commands.md)). The command runs before a compiled and before a reused program with the program's context, and a changed command takes effect on a cache hit, where it finds the program as the linker left it. An inventory runs it too. A selected program's command finds the program's and a unit's object files in the linker map, after a compile and a cache hit. A failing or endless command fails its program without running it, also on a cache hit, and an endless one leaves no process behind. A glob without a program is refused, by `--list` too. |
 | **`tests/integration/TestLimits.Test.pas`** | 4 tests in 1 suite | Spawns `lwpt test` against scratch projects with a time limit or the leftover check ([ADR-0078](../adr/0078-test-program-limits.md)). A program past its limit fails, its child stops writing, and the report says `timed-out` and can be replaced; two programs that meet while running keep separate files of the same temporary name, and `TMPDIR`, `TMP` and `TEMP` name one directory; the directories are gone after a pass, a time-out and a leftover failure; a leftover file fails its program by name, in the report too, only when the check is on, and never hides the program's own failure; a negative limit is rejected. |
 | **`tests/integration/TestFlags.Test.pas`** | 5 tests in 1 suite | Spawns `lwpt test` against scratch manifests to prove ordered root `[test].flags` reach every selected compile regardless of path, LWPT-managed output arguments are rejected, and direct pretest commands inherit neither the flags nor any undeclared arguments. A foreign target that `FPC_TARGET_*` names is refused before any compile, and the host's own target runs. |
 | **`tests/integration/TestInputChange.Test.pas`** | 17 tests in 1 suite (Unix); 14 tests in 1 suite (Windows) | Spawns `lwpt test --jobs=1` against a scratch project whose first program edits a shared unit, so later programs always compile after the edit without timing races. Proves the edited run exits 1, reports the next program as `VOID` with the changed file, cancels the rest without running them, and states the void in its summary; a half-edited unit is void rather than a compile failure; a cache hit taken after the edit is void; a file that appears at the project root voids the run; a program at the project root does not make the whole project an input; a unit directory named only by a `[test]` flag listing several directories with a wildcard, an include directory behind a `$FPCTARGET` flag macro, and include directories named only by a custom cfg or by the compiler profile's `args` are watched, an include directory spelled `=incs` (and, outside Windows, after a `:` separator) is watched where FPC resolves it; an include directory named only inside a response file that the compiler profile passes is watched; each search-path fixture first compiling through that path in a stable run; on Unix, a cfg replaced by a writerless FIFO mid-run voids the run without any compile blocking on it, a cfg that is a FIFO at start stops the command before any program runs, and a compile that the void terminated counts as cancelled rather than as a compile failure, even when its compiler reverted the edit on termination and left no build result; declared build outputs at the project root can be created or replaced without voiding the run; and rewriting identical bytes keeps the run and its summary unchanged. A file the compiler profile declares in `inputs`, edited mid-run, voids the later program and is named. |
@@ -644,7 +675,7 @@ inventory never touches the network.
 <!-- lwpt:test-inventory-counts:begin -->
 | Files | Registered test cases |
 | ---: | --- |
-| **152** | **2655 Darwin / 2656 Linux / 2529 windows/x86 / 2530 windows/x86_64** |
+| **153** | **2660 Darwin / 2661 Linux / 2534 windows/x86 / 2535 windows/x86_64** |
 <!-- lwpt:test-inventory-counts:end -->
 
 ## Fixture cleanup

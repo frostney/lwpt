@@ -18,7 +18,8 @@ uses
   LWPT.CompilerRegistry,
   LWPT.Core,
   LWPT.HookRuns,
-  LWPT.Manifest;
+  LWPT.Manifest,
+  LWPT.ToolProcess;
 
 { Exit code of a finished TProcess, tolerant of which call reaped it.
   On Unix (FPC 3.2.2) WaitOnExit stores the already-decoded exit code,
@@ -46,6 +47,10 @@ const
   BUILD_TARGET_ARCHITECTURE_ENV = PROJECT_NAME + '_BUILD_TARGET_ARCHITECTURE';
   BUILD_TARGET_ABI_ENV = PROJECT_NAME + '_BUILD_TARGET_ABI';
   BUILD_TARGET_ENVIRONMENT_ENV = PROJECT_NAME + '_BUILD_TARGET_ENVIRONMENT';
+  { The program a hook of one entry or test program runs on. }
+  BUILD_ENTRY_ENV = PROJECT_NAME + '_BUILD_ENTRY';
+  BUILD_OUTPUT_ENV = PROJECT_NAME + '_BUILD_OUTPUT';
+  BUILD_PUBLIC_OUTPUT_ENV = PROJECT_NAME + '_BUILD_PUBLIC_OUTPUT';
 
 type
   PLWPTCompilerInput = ^TLWPTCompilerInput;
@@ -111,6 +116,11 @@ function  RunUserTask(const ATask: THook;
   Normal hook execution still requires every expression to match. }
 function CollectHookInputs(const AHook: THook; const AProjectRoot: string;
   const AAllowMissing: Boolean = False): TStringList;
+{ The unstarted command of AHook. AEnvironment replaces inherited entries
+  of the same names. The caller frees the result. }
+function CreateHookProcess(const AHook: THook; const AProjectRoot: string;
+  const AEnvironment: array of string; const ASessionRoot: string):
+  TLWPTToolProcess;
 { The environment entries that tell a hook its mode and target. }
 function BuildHookContext(const AMode: string;
   const ATarget: TLWPTTarget): TStringArray;
@@ -137,7 +147,6 @@ uses
   LWPT.ProcessRunner,
   LWPT.ProcessTree,
   LWPT.ProgramProcess,
-  LWPT.ToolProcess,
   LWPT.WatchState;
 
 procedure CaptureSilentProcessChunk(const AData: RawByteString;
@@ -1269,25 +1278,23 @@ begin
   end;
 end;
 
-function RunRunnableWithEnvironment(const AHook: THook;
-  out AError: string; const AProjectRoot: string;
-  const AEnvironment: array of string; const ASessionRoot: string): Integer;
+function CreateHookProcess(const AHook: THook; const AProjectRoot: string;
+  const AEnvironment: array of string; const ASessionRoot: string):
+  TLWPTToolProcess;
 var
-  P: TLWPTToolProcess;
   InheritedEnvironment: TStringList;
   i, j, SeparatorAt: Integer;
   Existing, ExistingName, ExtraName: string;
 begin
-  AError := '';
-  P := TLWPTToolProcess.Create(nil);
+  Result := TLWPTToolProcess.Create(nil);
   try
-    P.SessionRoot := ASessionRoot;
+    Result.SessionRoot := ASessionRoot;
     {$IFDEF WINDOWS}
-    P.InstantFPC := IsInstantFPCCommand(AHook.Runnable.Command);
+    Result.InstantFPC := IsInstantFPCCommand(AHook.Runnable.Command);
     {$ENDIF}
-    P.Executable := ResolveRunnableCommand(AProjectRoot,
+    Result.Executable := ResolveRunnableCommand(AProjectRoot,
       AHook.Runnable.Command);
-    P.CurrentDirectory := AProjectRoot;
+    Result.CurrentDirectory := AProjectRoot;
     if Length(AEnvironment) > 0 then
     begin
       { Hooks run on the scheduler thread while build jobs materialise
@@ -1317,16 +1324,31 @@ begin
               Break;
             end;
           end;
-          if Existing <> '' then P.Environment.Add(Existing);
+          if Existing <> '' then Result.Environment.Add(Existing);
         end;
       finally
         InheritedEnvironment.Free;
       end;
       for i := 0 to High(AEnvironment) do
-        P.Environment.Add(AEnvironment[i]);
+        Result.Environment.Add(AEnvironment[i]);
     end;
     for j := 0 to High(AHook.Runnable.Args) do
-      P.Parameters.Add(AHook.Runnable.Args[j]);
+      Result.Parameters.Add(AHook.Runnable.Args[j]);
+  except
+    Result.Free;
+    raise;
+  end;
+end;
+
+function RunRunnableWithEnvironment(const AHook: THook;
+  out AError: string; const AProjectRoot: string;
+  const AEnvironment: array of string; const ASessionRoot: string): Integer;
+var
+  P: TLWPTToolProcess;
+begin
+  AError := '';
+  P := CreateHookProcess(AHook, AProjectRoot, AEnvironment, ASessionRoot);
+  try
     try
       Result := RunForeground(P, 'runnable "' + AHook.Name + '"');
     except

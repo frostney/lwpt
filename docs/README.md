@@ -121,6 +121,7 @@ Building, testing, and releasing LWPT itself. Landing page: [`contributor/`](./c
 | [0076](./adr/0076-hook-build-context.md) | Build and test hooks receive the mode and target, gated hooks run again when either changes, and the version include precedes prebuild hooks. Extends [0011](./adr/0011-build-lifecycle-hooks.md). |
 | [0077](./adr/0077-link-files-for-postbuild-hooks.md) | An entry's postbuild hook can ask for the linker map and object files, which a cached result then carries. Extends [0011](./adr/0011-build-lifecycle-hooks.md) and [0076](./adr/0076-hook-build-context.md). |
 | [0078](./adr/0078-test-program-limits.md) | Each test program runs in its own temporary directory; a project can limit its run time and fail it for leftovers. |
+| [0079](./adr/0079-test-postbuild-commands.md) | `[test.postbuild]` commands run on each linked test program before it runs, compiled or reused. Extends [0011](./adr/0011-build-lifecycle-hooks.md) and [0077](./adr/0077-link-files-for-postbuild-hooks.md), and amends the inventory rule of [0035](./adr/0035-runtime-test-registration-inventory.md). |
 
 ## Spikes
 

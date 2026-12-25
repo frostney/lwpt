@@ -42,6 +42,8 @@ function RequireLinkMap(const AStaging: TLWPTLinkStaging): string;
 { Every link file to store beside the executable, the note included. }
 function CollectLinkFiles(const AStaging: TLWPTLinkStaging):
   TLWPTArtifactArray;
+{ Whether CollectLinkFiles added AArtifact, not the compiler driver. }
+function IsLinkArtifact(const AArtifact: TLWPTArtifact): Boolean;
 { Points a restored map at this staging and removes the note. Raises when
   the map still names the staging it came from, spelled another way. }
 procedure RelocateLinkFiles(const AStaging: TLWPTLinkStaging);
@@ -216,6 +218,13 @@ begin
   Extension := LowerCase(ExtractFileExt(AName));
   Result := (Extension = '.o') or (Extension = '.obj')
     or (Extension = '.or') or (Extension = '.a');
+end;
+
+function IsLinkArtifact(const AArtifact: TLWPTArtifact): Boolean;
+begin
+  Result := (AArtifact.Kind = LINK_MAP_KIND)
+    or (AArtifact.Kind = LINK_OBJECT_KIND)
+    or (AArtifact.Kind = LINK_ROOTS_KIND);
 end;
 
 { The staging root comes first: it can lie below the project root. }

@@ -75,14 +75,15 @@ confirm a source will compile or predict what a hook might generate.
   `compilerProfile` or `target` is `null`. An explicit target is an object
   with `os`, `architecture`, `abi` and `environment` strings. An empty
   ABI or environment means that qualifier is unspecified.
-- `test` includes `pretest`, `posttest`, the full `discovered` count and
+- `test` includes `pretest`, `postbuild` (the `[test.postbuild]` commands),
+  `posttest`, the full `discovered` count and
   the selected `programs` as unique project-relative paths. An empty
   unfiltered project returns an empty array. Use `test --inventory` to
   compile the programs and inspect registered suites and cases.
 
 Use `--list` with positional selectors and optional `--json` only.
-Unknown targets, dependency cycles, unmatched selectors and incompatible
-options fail with diagnostics on stderr and leave stdout empty.
+Unknown targets, dependency cycles, unmatched selectors, a `programs` glob in
+`[test.postbuild]` that matches no program and incompatible options fail with diagnostics on stderr and leave stdout empty.
 
 ## Start longer tests early
 
@@ -216,7 +217,7 @@ Each line gives milliseconds and the program path.
 | `worker_ms` | Acquiring worker capacity, including any reacquisition |
 | `unit_wait_ms` | Waiting for a turn in the shared unit group |
 | `compiler_ms` | Running the compiler, including a retry. Zero on a complete cache hit |
-| `execute_ms` | Running the test executable, including children it waits for |
+| `execute_ms` | Running the [`[test.postbuild]`](../contributor/testing.md#change-a-test-program-before-its-run) commands and the test executable, including children they wait for |
 | `elapsed_ms` | From the worker claiming the program to reporting its result |
 
 The remaining time includes setup, cache lookup, waiting for another process
@@ -1236,11 +1237,12 @@ Hooks of `lwpt build` and `lwpt test` receive these environment variables:
 | `LWPT_BUILD_TARGET_ABI` | Target ABI, empty unless set |
 | `LWPT_BUILD_TARGET_ENVIRONMENT` | Target environment, empty unless set |
 
-Per-entry hooks get their entry's target, and `[pretest]` and `[posttest]` get
-the target of the test programs. A target that the manifest declares is passed
-as written. Otherwise the names are the compiler's: `win32` and `i386`, where
-`{platform.os}` and `{platform.arch}` say `windows` and `x86` for the host.
-The target variables are empty in `[prebuild]` and `[postbuild]`, which
+Per-entry hooks get their entry's target. `[pretest]`, `[posttest]` and
+[`[test.postbuild]`](../contributor/testing.md#change-a-test-program-before-its-run)
+hooks get the target of the test programs. A target that the manifest declares
+is passed as written. Otherwise the names are the compiler's: `win32` and
+`i386`, where `{platform.os}` and `{platform.arch}` say `windows` and `x86` for
+the host. The target variables are empty in `[prebuild]` and `[postbuild]`, which
 cover every entry. A per-entry prebuild hook can run before its compiler
 exists. Each target variable that only that compiler could name is then empty.
 Per-entry postbuild hooks receive the entry's
@@ -1258,7 +1260,8 @@ again on each change between `lwpt build` and `lwpt test`. See
 
 A step that edits the linked program, such as one that writes a SafeSEH table,
 can need the linker map and the object files behind it. Set `link-files` on
-the entry's postbuild hook:
+the entry's postbuild hook, or on a
+[`[test.postbuild]` command](../contributor/testing.md#change-a-test-program-before-its-run):
 
 ```toml
 [build.app]

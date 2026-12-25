@@ -110,11 +110,6 @@ uses
   LWPT.WorkerBudget,
   Platform;
 
-const
-  BUILD_ENTRY_ENV = PROJECT_NAME + '_BUILD_ENTRY';
-  BUILD_OUTPUT_ENV = PROJECT_NAME + '_BUILD_OUTPUT';
-  BUILD_PUBLIC_OUTPUT_ENV = PROJECT_NAME + '_BUILD_PUBLIC_OUTPUT';
-
 type
   TLWPTEntryPlan = record
     Request: TLWPTBuildRequest;
