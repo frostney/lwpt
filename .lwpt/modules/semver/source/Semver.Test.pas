@@ -65,6 +65,21 @@ type
     procedure TestGreaterThanRange;
   end;
 
+  { How text is read as a range or a version. Expected values are
+    node-semver's; an empty one is node-semver's null. }
+  TSemverReading = class(TTestSuite)
+  public
+    procedure SetupTests; override;
+    procedure TestSpaceAfterOperator;
+    procedure TestMalformedRanges;
+    procedure TestMalformedVersions;
+    procedure TestLooseMode;
+    procedure TestHyphenRangeSides;
+    procedure TestAnyAndNoVersion;
+    procedure TestIncludePrereleaseBounds;
+    procedure TestWhitespace;
+  end;
+
 { ───────── helpers ───────── }
 
 function Sat(const AVersion, ARange: string): Boolean;
@@ -351,11 +366,154 @@ begin
     TestIncrementKeepsThePrerelease);
 end;
 
+{ ───────── TSemverReading ───────── }
+
+function LooseOptions: TSemverOptions;
+begin
+  Result := DefaultSemverOptions;
+  Result.Loose := True;
+end;
+
+function PrereleaseOptions: TSemverOptions;
+begin
+  Result := DefaultSemverOptions;
+  Result.IncludePrerelease := True;
+end;
+
+procedure TSemverReading.TestSpaceAfterOperator;
+begin
+  Expect<Boolean>(Sat('1.2.3', '> 1.2.3')).ToBe(False);
+  Expect<Boolean>(Sat('1.2.4', '> 1.2.3')).ToBe(True);
+  Expect<string>(Text('> 1.2.3')).ToBe('>1.2.3');
+  Expect<string>(Text('>= 1.2.3')).ToBe('>=1.2.3');
+  Expect<string>(Text('< 1.2.3')).ToBe('<1.2.3');
+  Expect<string>(Text('<= 1.2.3')).ToBe('<=1.2.3');
+  Expect<string>(Text('= 1.2.3')).ToBe('1.2.3');
+  Expect<string>(Text('~ 1.2.3')).ToBe('>=1.2.3 <1.3.0-0');
+  Expect<string>(Text('~> 1.2.3')).ToBe('>=1.2.3 <1.3.0-0');
+  Expect<string>(Text('^ 1.2.3')).ToBe('>=1.2.3 <2.0.0-0');
+  Expect<string>(Text('>=   1.2.3   <   2.0.0')).ToBe('>=1.2.3 <2.0.0');
+  Expect<string>(Text('>= 1.2 < 2 || ^ 3.1')).
+    ToBe('>=1.2.0 <2.0.0-0||>=3.1.0 <4.0.0-0');
+  { Removing the build leaves two spaces, of which `~` takes one. }
+  Expect<string>(Text('~ +1 >=1.2.3')).ToBe('');
+end;
+
+procedure TSemverReading.TestMalformedRanges;
+begin
+  Expect<string>(Text('-2.3.4')).ToBe('');
+  Expect<string>(Text('1.2.3 -2.3.4')).ToBe('');
+  Expect<string>(Text('1.')).ToBe('');
+  Expect<string>(Text('1.2-beta')).ToBe('');
+  Expect<string>(Text('>==1.2.3')).ToBe('');
+  Expect<string>(Text('^V1.2.3')).ToBe('');
+  Expect<string>(Text('^01.2.3')).ToBe('');
+  Expect<string>(Text('1.2.3 foo')).ToBe('');
+  Expect<string>(Text('1.2.3 >')).ToBe('');
+  Expect<string>(Text('>v1.2.3')).ToBe('>1.2.3');
+  Expect<Boolean>(Sat('9.0.0', '-2.3.4')).ToBe(False);
+end;
+
+procedure TSemverReading.TestMalformedVersions;
+begin
+  Expect<string>(Valid('1.2.3-', DefaultSemverOptions)).ToBe('');
+  Expect<string>(Valid('1.2.3+', DefaultSemverOptions)).ToBe('');
+  Expect<string>(Valid('V1.2.3', DefaultSemverOptions)).ToBe('');
+  Expect<string>(Valid('=1.2.3', DefaultSemverOptions)).ToBe('');
+  Expect<string>(Valid('vv1.2.3', DefaultSemverOptions)).ToBe('');
+  Expect<string>(Valid('1.2.3-rc..1', DefaultSemverOptions)).ToBe('');
+  Expect<string>(Valid(' v1.2.3+b ', DefaultSemverOptions)).ToBe('1.2.3');
+  Expect<string>(Clean(' =v1.2.3 ', DefaultSemverOptions)).ToBe('1.2.3');
+end;
+
+procedure TSemverReading.TestLooseMode;
+begin
+  Expect<string>(Valid('01.2.3', LooseOptions)).ToBe('1.2.3');
+  Expect<string>(Valid('=V1.2.3', LooseOptions)).ToBe('');
+  Expect<string>(Valid('= v1.2.3', LooseOptions)).ToBe('1.2.3');
+  Expect<string>(Valid('1.2.3beta.4', LooseOptions)).ToBe('1.2.3-beta.4');
+  Expect<string>(ValidRange('1.2.3 foo', LooseOptions)).ToBe('1.2.3');
+  Expect<string>(ValidRange('foo', LooseOptions)).ToBe('');
+  Expect<string>(ValidRange('foo *', LooseOptions)).ToBe('*');
+  Expect<string>(ValidRange('foo * foo', LooseOptions)).ToBe('');
+  Expect<string>(ValidRange('>1.2.3 - 2.3.4', LooseOptions)).
+    ToBe('>1.2.3 2.3.4');
+end;
+
+procedure TSemverReading.TestHyphenRangeSides;
+begin
+  Expect<string>(Text('1.x.3 - 2')).ToBe('>=1.0.0 <3.0.0-0');
+  Expect<string>(Text('1.2.x-beta - 2')).ToBe('>=1.2.0 <3.0.0-0');
+  Expect<string>(Text('1.2.3-beta - 2')).ToBe('>=1.2.3-beta <3.0.0-0');
+  Expect<string>(Text('* - 2.3')).ToBe('<2.4.0-0');
+  Expect<string>(Text('1. - 2')).ToBe('');
+  Expect<string>(Text('1.2.3 - =2.3.4')).ToBe('');
+end;
+
+procedure TSemverReading.TestAnyAndNoVersion;
+begin
+  Expect<string>(Text('>*')).ToBe('<0.0.0-0');
+  Expect<string>(Text('<*')).ToBe('<0.0.0-0');
+  Expect<string>(Text('>=*')).ToBe('*');
+  Expect<Boolean>(Sat('1.0.0', '>*')).ToBe(False);
+  Expect<string>(Text('1.2.3 ||')).ToBe('*');
+  Expect<string>(Text('||')).ToBe('*');
+  Expect<string>(Text('1.2.3 1.2.3')).ToBe('1.2.3');
+  Expect<string>(Text('<0.0.0-0 1')).ToBe('<0.0.0-0');
+  Expect<string>(Text('>* || 1.2.3')).ToBe('1.2.3');
+  Expect<string>(Text('* 1.2.3')).ToBe('1.2.3');
+  Expect<string>(ValidRange('>=0.0.0', PrereleaseOptions)).ToBe('>=0.0.0');
+  Expect<string>(ValidRange('>=0.0.0-0', PrereleaseOptions)).ToBe('*');
+end;
+
+procedure TSemverReading.TestIncludePrereleaseBounds;
+begin
+  Expect<string>(ValidRange('^1.2.3', PrereleaseOptions)).
+    ToBe('>=1.2.3 <2.0.0-0');
+  Expect<string>(ValidRange('^0.2.3', PrereleaseOptions)).
+    ToBe('>=0.2.3 <0.3.0-0');
+  Expect<string>(ValidRange('~1.2.3', PrereleaseOptions)).
+    ToBe('>=1.2.3 <1.3.0-0');
+  Expect<string>(ValidRange('~1.2', PrereleaseOptions)).
+    ToBe('>=1.2.0-0 <1.3.0-0');
+  Expect<Boolean>(Satisfies('1.2.3-alpha', '^1.2.3', PrereleaseOptions)).
+    ToBe(False);
+end;
+
+procedure TSemverReading.TestWhitespace;
+const
+  { UTF-8 of the no-break space and the byte order mark, which JavaScript's
+    `\s` takes as whitespace. }
+  NO_BREAK_SPACE = #$C2#$A0;
+  BYTE_ORDER_MARK = #$EF#$BB#$BF;
+begin
+  Expect<string>(Text('1.2.3' + NO_BREAK_SPACE + '- 2.3.4')).
+    ToBe('>=1.2.3 <=2.3.4');
+  Expect<string>(Text(BYTE_ORDER_MARK + '>' + #9#12 + '1.2.3')).ToBe('>1.2.3');
+  Expect<string>(Valid(NO_BREAK_SPACE + '1.2.3' + #11, DefaultSemverOptions)).
+    ToBe('1.2.3');
+end;
+
+procedure TSemverReading.SetupTests;
+begin
+  Test('an operator applies to the version after a space',
+    TestSpaceAfterOperator);
+  Test('a malformed range is no range', TestMalformedRanges);
+  Test('a malformed version is no version', TestMalformedVersions);
+  Test('loose mode reads what node-semver reads', TestLooseMode);
+  Test('the sides of a hyphen range', TestHyphenRangeSides);
+  Test('ranges that accept every version or none', TestAnyAndNoVersion);
+  Test('lower bounds with prereleases included',
+    TestIncludePrereleaseBounds);
+  Test('whitespace is what JavaScript calls whitespace', TestWhitespace);
+end;
+
 begin
   TestRunnerProgram.AddSuite(TSemverHappyPath.Create('Semver: happy path'));
   TestRunnerProgram.AddSuite(TSemverConflictMatrix.Create('Semver: conflict matrix'));
   TestRunnerProgram.AddSuite(TSemverMaxSatisfying.Create('Semver: MaxSatisfying'));
   TestRunnerProgram.AddSuite(TSemverRangeBounds.Create('Semver: range bounds'));
+  TestRunnerProgram.AddSuite(TSemverReading.Create('Semver: reading ranges and versions'));
   TestRunnerProgram.Run;
   ExitCode := TestResultToExitCode;
 end.
