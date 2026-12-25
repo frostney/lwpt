@@ -59,6 +59,7 @@ type
     procedure TestOperandWrapper;
     procedure TestTraceDiagnostics;
     procedure TestPrerequisiteOutputs;
+    procedure TestWrapperPrerequisite;
     procedure UseWrapper;
   end;
 
@@ -810,12 +811,21 @@ begin
   Compilations(Log, 'Provider.pas', 1);
   Compilations(Log, 'Bridge.pas', 0);
   Compilations(Log, 'Side.pas', 0);
-  { A changed include rebuilds the unit that reads it. }
+  { FPC compares the time of an include, even if its bytes are the same. }
+  SetFileModificationTime(FRoot + '/build/gen/Value.inc', 1650000000, 0);
+  Provider(44);
+  Log := Stage;
+  ExpectOutput('total=54');
+  Compilations(Log, 'Bridge.pas', 0);
+  Compilations(Log, 'Side.pas', 1);
+  { A changed include starts from empty units. }
+  Provider(43);
   Generator('11', 'AAAA', 'two');
   Log := Stage;
   ExpectOutput('total=54');
-  Compilations(Log, 'Side.pas', 1);
-  { The program also embeds a generated resource and links an object. }
+  CheckCold(Log);
+  { The program also embeds a generated resource and links an object.
+    Such a program starts from empty units, so check what it contains. }
   WriteTextFile(FRoot + '/src/main.pas', 'program Demo; {$mode delphi}{$H+}'#10
     + '{$R ../build/gen/page.res}{$L ../build/gen/Native.o}'#10
     + 'uses Classes, Bridge, Side;'#10
@@ -835,6 +845,26 @@ begin
   Log := Stage;
   ExpectOutput('page=BBBB total=254');
   Expect<Integer>(Pos('cache miss:', Log)).ToBe(0);
+end;
+
+{ A command can take its flags from any prerequisite, and FPC's trace does
+  not show what the command itself read. }
+procedure TLWPTPrivateUnits.TestWrapperPrerequisite;
+var
+  Path, Log: string;
+begin
+  UseWrapper;
+  Path := FRoot + '/' + FTool + '.toml';
+  WriteTextFile(Path, StringReplace(ReadBinaryFile(Path), 'output = "build/demo" }',
+    'output = "build/demo", depends = ["stage1"] }'#10
+    + 'stage1 = { source = "src/stage1.pas", output = "build/stage1" }', []));
+  WriteTextFile(FRoot + '/src/stage1.pas', 'program Stage1; begin WriteLn(1) end.'#10);
+  Invoke(['build', 'demo']);
+  Provider(43);
+  Log := Invoke(['build', 'demo', '--verbose']);
+  Compilations(Log, 'Side.pas', 0);
+  WriteTextFile(FRoot + '/src/stage1.pas', 'program Stage1; begin WriteLn(2) end.'#10);
+  CheckCold(Invoke(['build', 'demo', '--verbose']));
 end;
 
 procedure TLWPTPrivateUnits.SetupTests;
@@ -859,6 +889,7 @@ begin
   Test('a namespace search extends the unit set once', TestNamespace);
   Test('a session configuration retains its logical identity', TestRunConfiguration);
   Test('a prerequisite changes only the units that read its output', TestPrerequisiteOutputs);
+  Test('a compiler command can depend on any prerequisite', TestWrapperPrerequisite);
   Test('the implicit search directory distinguishes adjacent units', TestAdjacentUnits);
   Test('a source unit path cannot import a sibling program''s units', TestSourceUnitPath);
   Test('an include can change the compiler search path', TestSourceIncludePath);

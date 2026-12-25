@@ -1881,7 +1881,7 @@ var
   ManifestFingerprint, SourceDirectory, Unbounded, Key, State, Shared: string;
   View: TLWPTUnitView;
   NeutralRequest: TLWPTBuildRequest;
-  Digests: TFPStringHashTable;
+  Digests, PrerequisiteDigests: TFPStringHashTable;
   i: Integer;
 begin
   Result := Default(TLWPTBuildFingerprints);
@@ -1973,13 +1973,14 @@ begin
       OptionFiles.States, Digests);
     AddPathArray(Fields, AProjectRoot, 'workspace-paths',
       ARequest.WorkspacePaths, ARequest.ExcludedPaths, Digests);
-    { A prerequisite can change the executable, for example through a hook
-      or a wrapper, so it belongs in this fingerprint. Private units depend
-      only on files the compile can read. Hash without the shared table,
-      whose files describe those units. A search directory, include or
-      linked file that is also a prerequisite is recorded by its own read. }
+    { The files in the shared table also describe the private units. FPC
+      reads a prerequisite output only through a search directory, an
+      include or a linked file, each recorded on its own. A configured
+      command can read any of them, for example to choose its flags. }
+    if ARequest.ConfiguredCompiler then PrerequisiteDigests := Digests
+    else PrerequisiteDigests := nil;
     AddPathArray(Fields, AProjectRoot, 'prerequisite-outputs',
-      ARequest.PrerequisiteOutputs, ARequest.ExcludedPaths, nil);
+      ARequest.PrerequisiteOutputs, ARequest.ExcludedPaths, PrerequisiteDigests);
     AddPathArray(Fields, AProjectRoot, 'resources',
       ARequest.BuildRequest.Inputs.Resources, ARequest.ExcludedPaths,
       Digests);
