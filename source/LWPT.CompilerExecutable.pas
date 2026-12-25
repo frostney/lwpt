@@ -113,7 +113,9 @@ begin
   Result := cxOther;
   Path := ResolveCompilerExecutable(AExecutable);
   if Path = '' then Exit;
+  {$IFDEF UNIX}
   Path := ResolvedRealPath(Path);
+  {$ENDIF}
   if (Path = '') or (FindFirst(Path, faAnyFile, Info) <> 0) then Exit;
   { Opening a FIFO blocks until something writes to it. }
   if Info.Attr and (faDirectory or faSysFile) <> 0 then
