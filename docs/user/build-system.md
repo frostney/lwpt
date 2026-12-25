@@ -548,7 +548,10 @@ through an `$FPC*` macro, a `#CFGDIR` entry with a wildcard or such a macro,
 a chain of more than 64 environment-variable expansions, or option files
 nested past FPC's limit of 16), the compile does not use the cache: a test
 program reports `cache bypass: unavailable`, and a build entry reports
-`cache miss: unbounded-inputs` and stores nothing. A fingerprint whose option
+`cache miss: unbounded-inputs` and stores nothing. `--verbose` adds every
+reason LWPT found, with the file and line where a source is the cause, for
+example `src/Page.pas:12: unverified linker input images.rc`. Lines that start
+with `unit cache` say the same about private units. A fingerprint whose option
 file changes between the read that names its directories and the hash steps
 aside the same way, because those directories and the hash would describe
 different versions. Every input is read without blocking, and only a regular file is hashed: a file of another

@@ -1261,6 +1261,9 @@ end;
 
 procedure TTestScheduler.RunOne(const AIndex: Integer;
   var ALease: TLWPTWorkerLease);
+const
+  { Room for the whole list of inputs that prevented reuse. }
+  MaximumReasonsLength = 4096;
 var
   CompilerProcess, TestProcess: TProcess;
   ArtifactSetPath, Binary, CacheDiagnostic, CacheFingerprint, CacheReason,
@@ -1594,7 +1597,10 @@ begin
           CompleteJob(AIndex, tjsCancelled);
           Exit;
         end;
-        CacheDiagnostic := CacheUnavailableDiagnostic(E.ClassName,
+        if E is ELWPTUnboundedCompilerInputs then
+          CacheDiagnostic := 'cache bypass: unavailable ('
+            + BoundedSingleLine(E.Message, MaximumReasonsLength) + ')' + LineEnding
+        else CacheDiagnostic := CacheUnavailableDiagnostic(E.ClassName,
           E.Message) + LineEnding;
       end;
     end;

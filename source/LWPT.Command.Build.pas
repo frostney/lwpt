@@ -752,6 +752,14 @@ begin
       [ARequest.OutputKind]);
 end;
 
+{ An error or a file name can contain anything. A diagnostic is one line. }
+function CacheText(const AReason: string): string;
+const
+  MaximumLength = 4096;
+begin
+  Result := BoundedSingleLine(AReason, MaximumLength);
+end;
+
 function BuildOneEntry(const AManifestPath: string; const AMan: TManifest;
   const AManifestContentHash: string;
   const T: TLWPTBuildEntry; const APlan: TLWPTEntryPlan;
@@ -959,7 +967,7 @@ begin
 
   if not AUseCache then CacheReason := 'disabled'
   else if AClean then CacheReason := 'clean'
-  else if CacheFingerprint = '' then CacheReason := 'unbounded-inputs'
+  else if CacheFingerprint = '' then CacheReason := 'unbounded-inputs: ' + CacheText(Initial.CacheBypass)
   else if AUseCache and Assigned(ACache) then
     try
       if ACache.Materialize(CacheFingerprint, CandidateBin,
@@ -1065,7 +1073,7 @@ begin
         if not Assigned(AWorkerLease) then
           if not ReacquireWorkerLease then Exit(False);
         CacheFingerprint := '';
-        CacheReason := 'unavailable';
+        CacheReason := 'unavailable (' + CacheText(E.Message) + ')';
       end;
     end
   else if AUseCache then CacheReason := 'unavailable';
@@ -1797,7 +1805,7 @@ var
           if UseCache and Assigned(Cache)
              and (Compiled[AIndex].CacheSnapshot <> '') then
             try
-              StoreUnitCandidate(Cache, Compiled[AIndex].UnitCandidate);
+              StoreUnitCandidate(Cache, Compiled[AIndex].UnitCandidate, CapturedOutputs[AIndex]);
               if Cache.Store(Compiled[AIndex].CacheFingerprint,
                    Compiled[AIndex].CacheSnapshot,
                    PublicationRequest.BuildRequest.OutputKind,

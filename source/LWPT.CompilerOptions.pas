@@ -85,9 +85,9 @@ function ResolveCompilerExecutable(const AExecutable: string): string;
 function DefaultFPCConfigurations(const ARequest: TLWPTBuildRequest;
   const AExecutable: string; const AArguments: array of string): TStringArray;
 function DefaultSourcePaths(const AOptions: TStringArray;
-  out AUnits, AIncludes: TStringArray): Boolean;
+  out AUnits, AIncludes: TStringArray; out AUnverified: string): Boolean;
 function CollectCompilerImports(const AFiles: TLWPTOptionFiles; var AMacros: TLWPTUnitMacros;
-  out AScopes, AAutoUnits: TStringArray): Boolean;
+  out AScopes, AAutoUnits: TStringArray; out AUnverified: string): Boolean;
 function CompilerSearch(const ARequest: TLWPTBuildRequest;
   const AArguments: array of string; const AFiles: TLWPTOptionFiles): TLWPTCompilerSearch;
 function RebaseSearchOption(const AOption: string;
@@ -903,7 +903,7 @@ end;
 { Implicit search entries follow the project's own paths. They are
   fallbacks for finding source inputs, never new project unit roots. }
 function DefaultSourcePaths(const AOptions: TStringArray;
-  out AUnits, AIncludes: TStringArray): Boolean;
+  out AUnits, AIncludes: TStringArray; out AUnverified: string): Boolean;
 var
   I: Integer;
   Flag, Operand: string;
@@ -924,7 +924,7 @@ var
         if APaths[J][Position] in ['*', '?'] then
         begin
           Rest := StringReplace(Copy(APaths[J], Position, MaxInt), '\', '/', [rfReplaceAll]);
-          if Pos('/../', Rest + '/') > 0 then Unbounded := True;
+          if Pos('/../', Rest + '/') > 0 then AUnverified := APaths[J];
           Break;
         end;
       APaths[J] := ResolveStoragePath(GetCurrentDir, APaths[J]);
@@ -959,7 +959,7 @@ begin
   AIncludes := nil;
   Units := nil;
   Includes := nil;
-  Unbounded := False;
+  AUnverified := '';
   { Later FPC options take precedence. Keep that order within each
     search list before expanding its wildcards. }
   for I := High(AOptions) downto 0 do
@@ -968,22 +968,24 @@ begin
     if (Flag <> '-Fu') and (Flag <> '-I') and (Flag <> '-Fi') then Continue;
     Operand := Copy(AOptions[I], Length(Flag) + 1, MaxInt);
     if MissingSegment(Operand) then Continue;
+    Unbounded := False;
     if Flag = '-Fu' then
       AppendSearchEntries(Operand, False, True, nil, Units, Unbounded, True)
     else AppendSearchEntries(Operand, False, True, nil, Includes, Unbounded, True);
+    if Unbounded then AUnverified := AOptions[I];
   end;
   Resolve(Units);
   Resolve(Includes);
   AppendResponseDirectories(AUnits, Units);
   AppendResponseDirectories(AIncludes, Includes);
-  Result := not Unbounded;
+  Result := AUnverified = '';
 end;
 
 { Collect possible imports across configuration branches. Both the
   original name and every candidate matter for cache freshness, even
   when an option alone can cause FPC to load a unit. }
 function CollectCompilerImports(const AFiles: TLWPTOptionFiles; var AMacros: TLWPTUnitMacros;
-  out AScopes, AAutoUnits: TStringArray): Boolean;
+  out AScopes, AAutoUnits: TStringArray; out AUnverified: string): Boolean;
 
   procedure AddNames(const AOption: string; const ASeparator: Char; var ANames: TStringArray);
   var
@@ -996,7 +998,7 @@ function CollectCompilerImports(const AFiles: TLWPTOptionFiles; var AMacros: TLW
       begin
         Name := Trim(Copy(AOption, First, I - First));
         if IsValidIdent(Name, True, True) then Append(ANames, Name)
-        else Result := False;
+        else AUnverified := AOption;
         First := I + 1;
       end;
   end;
@@ -1009,15 +1011,17 @@ function CollectCompilerImports(const AFiles: TLWPTOptionFiles; var AMacros: TLW
       if Copy(Option, 1, 3) = '-FN' then AddNames(Option, ';', AScopes)
       else if Copy(Option, 1, 3) = '-Fa' then AddNames(Option, ',', AAutoUnits)
       else if (Copy(Option, 1, 2) = '-d') and (Pos(':=', Option) > 0)
-        and not RecordUnitMacro(Copy(Option, 3, MaxInt), AMacros) then Result := False;
+        and not RecordUnitMacro(Copy(Option, 3, MaxInt), AMacros) then
+        AUnverified := Option;
   end;
 
 begin
-  Result := True;
+  AUnverified := '';
   AScopes := nil;
   AAutoUnits := nil;
   ReadOptions(AFiles.DefaultOptions);
   ReadOptions(AFiles.PotentialOptions);
+  Result := AUnverified = '';
 end;
 
 { The fingerprint walker deliberately visits every potential include.
