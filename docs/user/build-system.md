@@ -569,6 +569,47 @@ the invocation's private session and follows the same postbuild, live-probe,
 fingerprint revalidation, and atomic-publication path as a newly compiled
 artifact.
 
+LWPT checks the default FPC configuration before reusing an executable
+or compiled units. Unless the command line disables it with `-n`, FPC
+looks for `fpc.cfg` in the working directory first.
+
+- On Unix, the remaining order is `$HOME/.fpc.cfg`, then `fpc.cfg` under
+  `PPC_CONFIG_PATH` (or `../etc` relative to the compiler when unset),
+  then `/etc/fpc.cfg`.
+- On Windows, FPC checks `PPC_CONFIG_PATH`, `USERPROFILE`,
+  `ALLUSERSPROFILE` and the compiler directory in that order.
+
+The key covers the selected file, its nested configuration files and
+missing earlier candidates. Adding a project configuration therefore
+invalidates a result built with the user configuration. LWPT checks
+the files directly. It does not start FPC again to locate them.
+If a unit or include comes from a directory listed only in the default
+configuration, LWPT follows matching sources across conditional branches.
+An unchanged executable can still be reused. A fresh compile starts with
+empty private units in this case.
+
+For both default and explicit compiler paths, LWPT lets FPC compile
+without either kind of reuse when it cannot resolve a search path,
+list an existing directory or read a candidate in a conditional branch.
+With `-Fd`, FPC can open a known filename in a directory it cannot list.
+An unreadable file elsewhere in a project search directory can prevent
+reuse even when the compiler never needs that file.
+
+A source substitution such as `{$I %BUILD_LABEL%}` also affects both
+caches, including when it occurs in an include or a dependency.
+FPC uppercases the name. LWPT fingerprints that value without storing
+it in cache metadata. The compiler can still embed the value in the
+executable. Clock substitutions such as `%DATE%` and `%TIME%` disable
+reuse for that program. Compiler constants such as `%FPCVERSION%`
+remain cacheable. For a macro that substitutes a single unit name, LWPT
+checks both spellings, including definitions in an include, a `-d`
+argument or a configuration file. A decimal number, a quoted string
+or a type alias outside the imports can still allow reuse. LWPT also
+checks units added by `-Fa` and possible `-FN` namespace matches. If a macro
+can introduce a list of units, a chain of aliases or part of a dotted
+name, LWPT compiles the affected program without reuse. Unresolved
+includes and incomplete source traces also disable reuse.
+
 On a complete-result miss, the FPC driver can
 [reuse compiled units](../adr/0065-private-fpc-unit-reuse.md). Try a
 development build with `lwpt build --verbose`, edit a function body and
@@ -641,6 +682,10 @@ compiler installed outside the project, is covered by its live version and
 the build it reports instead. For a wrapper script outside the project, only
 the live version and reported build are covered, not the script's content: list
 it in `inputs` by its absolute path.
+
+For a wrapper that runs `fpc` from `PATH`, LWPT follows that driver's
+configuration lookup. If the wrapper selects another compiler or supplies
+extra configuration files, declare those files in `inputs` too.
 
 ```toml
 [compiler.profiles.pinned]
@@ -1312,6 +1357,8 @@ names the outermost one, ahead of any ignore rule that also matches:
 lwpt test: test selector "scratch/main/tests/Probe.Test.pas" is in the nested Git repository "scratch/main"; test discovery skips nested repositories, submodules and linked worktrees
 ```
 
+### Test compiler inputs
+
 Once `[pretest]` has finished, the invocation's compiler inputs must hold
 still. Before any program compiles or reuses a cached executable, `lwpt test`
 records the content of a fixed set of compiler inputs: the paths the test
@@ -1320,14 +1367,20 @@ include, and workspace paths, `LWPT_FPC_UNIT_PATHS`, project-root files, and
 each selected program's source file and directory), including the unit,
 include, object, and library directories and the response files that the cfg
 file, `[test]` flags, or the selected compiler profile's `args` name. It also
-records the profile's command file and declared `inputs`. The options in the
+records the profile's command file and declared `inputs`. Unless disabled by
+`-n`, the record includes the default FPC configuration, earlier candidates
+that were absent and the option files it includes. This check still applies
+with `--no-cache` or when reuse is unavailable. It does not walk entire
+toolchain directories named by the default configuration. The options in the
 cfg file, flags and `args` are read as FPC 3.2 reads them: entries split at `;`, and outside
 Windows also at `:`; Pascal quotes removed; and a leading `=` read against an empty sysroot, except in
 `-Fl`, whose `=` entries are watched below every `-XR` sysroot those options
 set and below none. Before that, FPC's macros are replaced: an environment
 variable written `$NAME$` that is set, even to nothing, becomes its value, which
 may name a directory outside the project, and on Windows `$APPDATA` and the
-other special-folder macros become those folders. An entry with a `*`
+other special-folder macros become those folders. On OpenBSD,
+`$OPENBSD_LOCALBASE` and `$OPENBSD_X11BASE` use `LOCALBASE` and `X11BASE`,
+defaulting to `/usr/local` and `/usr/X11R6`. An entry with a `*`
 wildcard or a `$FPC*` macro such as `$FPCTARGET`, whose value only the
 compiler knows, is watched through its fixed leading directory, also where
 a `..` after it can climb above that directory, which the record does not

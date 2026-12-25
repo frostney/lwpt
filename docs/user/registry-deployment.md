@@ -267,7 +267,14 @@ Mirrors keep serving during the restart.
     --expires-days 90 --label ci-acme --silent
   ```
 
-  Store the output as the CI secret `LWPT_REGISTRY_TOKEN`. The publisher then
+  This example grants only `publish`, the default when you omit
+  `--actions`. Keep the CI token publish-only. For an operator who needs
+  to yank or restore a release, issue a separate token with `--actions yank`.
+  Use `--actions publish,yank` only when the same token needs both actions.
+  Package patterns and expiry apply to every granted action.
+
+  Store the output of the publish-only command as the CI secret
+  `LWPT_REGISTRY_TOKEN`. The publisher then
   runs `lwpt registry publish <archive> --origin <base-url> --key-id <pin>
   --public-key <pin>` without stopping the server. To rotate, issue a new
   token, switch the CI secret (validity periods may overlap), and revoke the
