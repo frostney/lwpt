@@ -9,16 +9,20 @@ unit LWPT.ToolProcess;
 interface
 
 uses
-  Process;
+  Process,
+
+  LWPT.ProcessTree;
 
 type
-  TLWPTToolProcess = class(TProcess)
+  TLWPTToolProcess = class(TLWPTProcess)
   private
     FCachePath: string;
     FInstantFPC: Boolean;
+    FPrepared: Boolean;
     FSessionRoot: string;
     function ScriptName: string;
   public
+    procedure PrepareBeforeSpawn; override;
     procedure Execute; override;
     destructor Destroy; override;
     property SessionRoot: string read FSessionRoot write FSessionRoot;
@@ -38,8 +42,7 @@ uses
 
   LWPT.BuildSession,
   LWPT.CacheTrust,
-  LWPT.Core,
-  LWPT.ProcessTree;
+  LWPT.Core;
 
 function IsInstantFPCName(const AName: string): Boolean;
 begin
@@ -144,7 +147,7 @@ begin
   end;
 end;
 
-procedure TLWPTToolProcess.Execute;
+procedure TLWPTToolProcess.PrepareBeforeSpawn;
 const
   { InstantFPC nests compiler output below __tmp<PID>. Include space
     for a 32-bit PID, both separators and the executable extension. }
@@ -154,6 +157,7 @@ var
   Candidate, Parent, Script: string;
   FileLength: Integer;
 begin
+  if FPrepared then Exit;
   if FInstantFPC or IsInstantFPCCommand(Executable) then
   begin
     { Reserve the directory, and only take ownership after creation. Do
@@ -180,6 +184,12 @@ begin
     if Environment.Count = 0 then AppendProcessEnvironment(Environment);
     SetProcessEnvironmentEntry(Environment, 'INSTANTFPCCACHE', FCachePath);
   end;
+  FPrepared := True;
+end;
+
+procedure TLWPTToolProcess.Execute;
+begin
+  PrepareBeforeSpawn;
   inherited Execute;
 end;
 
