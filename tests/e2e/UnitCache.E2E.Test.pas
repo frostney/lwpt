@@ -73,6 +73,7 @@ type
     procedure TestIncludedMode;
     procedure TestReasons;
     procedure TestLinkedFiles;
+    procedure TestIncludeEdits;
     {$IFDEF UNIX}
     procedure TestLinkedLibrary;
     {$ENDIF}
@@ -571,10 +572,6 @@ var
   Child: TLwptResult;
 begin
   Invoke(['build']);
-  WriteTextFile(FRoot + '/src/Value.inc', '11'#10);
-  Log := Invoke(['build', '--run', '--verbose']);
-  CheckCold(Log);
-  Expect<Boolean>(Pos('total=53', Log) > 0).ToBe(True);
   WriteTextFile(FRoot + '/' + FTool + '.toml',
     StringReplace(Manifest, ' }', ', flags = ["-dOTHER_PROFILE"] }', []));
   CheckCold(Invoke(['build', '--verbose']));
@@ -587,7 +584,7 @@ begin
      UpperCase(FTool) + '_TEST_UNIT_INTERNAL_ERROR=always']);
   if Child.ExitCode <> 0 then Fail(Child.Stdout + Child.Stderr);
   CheckCold(Child.Stdout);
-  Expect<Boolean>(Pos('total=88', Child.Stdout) > 0).ToBe(True);
+  Expect<Boolean>(Pos('total=87', Child.Stdout) > 0).ToBe(True);
 end;
 
 procedure TLWPTPrivateUnits.TestRetry;
@@ -829,6 +826,95 @@ begin
   Build(66, 0, 1);
   Provider(47);
   Build(67, 1, 1);
+end;
+
+procedure TLWPTPrivateUnits.TestIncludeEdits;
+var
+  Log: string;
+
+  procedure Check(const AValue, AProvider, ABridge, ASide: Integer);
+  begin
+    if Pos('total=' + IntToStr(AValue), Log) = 0 then
+      Fail(Format('expected total=%d'#10'%s', [AValue, Log]));
+    Compilations(Log, 'Provider.pas', AProvider);
+    Compilations(Log, 'Bridge.pas', ABridge);
+    Compilations(Log, 'Side.pas', ASide);
+  end;
+
+  procedure Build(const AValue, AProvider, ABridge, ASide: Integer);
+  begin
+    Log := Invoke(['build', '--verbose', '--run']);
+    Check(AValue, AProvider, ABridge, ASide);
+  end;
+
+  procedure StoreInclude(const AName, AText: string);
+  begin
+    WriteTextFile(FRoot + '/' + AName, AText + #10);
+    { FPC compares only the times of the files that a unit lists. }
+    SetFileModificationTime(FRoot + '/' + AName, 1650000000, 0);
+  end;
+
+begin
+  WriteTextFile(FRoot + '/' + FTool + '.toml', StringReplace(Manifest,
+    'src/main.pas', 'src/main.dpr', []) + '[compiler]'#10'default = "custom"'#10
+    + '[compiler.profiles.custom]'#10'driver = "fpc"'#10'args = ["-Fiinc"]'#10);
+  WriteTextFile(FRoot + '/src/main.dpr', 'program Demo;' + ProgramBody);
+  StoreInclude('inc/Shared.inc', '{$mode delphi}');
+  StoreInclude('inc/Outer.inc', '{$I Inner.inc}');
+  StoreInclude('inc/Inner.inc', '10');
+  WriteTextFile(FRoot + '/src/Provider.pas', 'unit Provider; {$I Shared.inc} interface '
+    + 'function Get: Integer; implementation function Get: Integer; begin Result := '
+    + '{$ifdef SHIFTED}142{$else}42{$endif} end; end.'#10);
+  WriteTextFile(FRoot + '/src/Bridge.pas', 'unit Bridge; {$I Shared.inc} interface '
+    + 'function Mirror: Integer; implementation uses Provider; '
+    + 'function Mirror: Integer; begin Result := Get end; end.'#10);
+  WriteTextFile(FRoot + '/src/Side.pas', 'unit Side; {$I Shared.inc} interface '
+    + 'function Echo: Integer; implementation function Echo: Integer; '
+    + 'begin Result := {$I Outer.inc} end; end.'#10);
+  Build(52, 1, 1, 1);
+  StoreInclude('inc/Inner.inc', '11');
+  Build(53, 0, 0, 1);
+  { Only this unit reads the file through another include. }
+  StoreInclude('inc/Outer.inc', '1 + {$I Inner.inc}');
+  Build(54, 0, 0, 1);
+  { A new file can win the search without any change to the old one. }
+  StoreInclude('src/Inner.inc', '99');
+  Build(54, 0, 0, 0);
+  StoreInclude('src/Outer.inc', '20');
+  Build(62, 0, 0, 1);
+  { The program is not a stored unit, whatever its extension. }
+  WriteTextFile(FRoot + '/src/main.dpr', 'program Demo; { edited }' + ProgramBody);
+  Build(62, 0, 0, 0);
+  Expect<Boolean>(Pos('unit cache: restored 3', Log) > 0).ToBe(True);
+  { A program without the unit must not hide the change from the next. }
+  WriteTextFile(FRoot + '/src/main.dpr', 'program Demo; uses Bridge;'
+    + ' begin WriteLn(''total='', Mirror) end.'#10);
+  Build(42, 0, 0, 0);
+  StoreInclude('src/Outer.inc', '30');
+  WriteTextFile(FRoot + '/src/main.dpr', 'program Demo;' + ProgramBody);
+  Build(72, 0, 0, 1);
+  { Interfaces from an include reach the units that use them. }
+  StoreInclude('inc/Shared.inc', '{$mode delphi}{$define SHIFTED}');
+  Build(172, 1, 1, 1);
+  { Test programs share the units and follow the same rule. }
+  WriteTextFile(FRoot + '/src/One.Test.pas', 'program One;' + ProgramBody);
+  WriteTextFile(FRoot + '/src/Two.Test.pas',
+    'program Two; uses Side; begin WriteLn(''side='', Echo) end.'#10);
+  Log := Invoke(['test', '--jobs=1', '--verbose']);
+  Check(172, 1, 1, 1);
+  StoreInclude('src/Outer.inc', '40');
+  Log := Invoke(['test', '--jobs=1', '--verbose']);
+  Check(182, 0, 0, 1);
+  Expect<Boolean>(Pos('side=40', Log) > 0).ToBe(True);
+  {$IFDEF UNIX}
+  { A file with two names makes the trace uncertain. }
+  WriteTextFile(FRoot + '/other/Linked.inc', '50');
+  if FpSymlink('../other/Linked.inc', PChar(FRoot + '/src/Alias.inc')) <> 0 then Fail('cannot link the include');
+  StoreInclude('src/Outer.inc', '{$I Alias.inc}');
+  Build(192, 1, 1, 1);
+  WriteTextFile(FRoot + '/other/Linked.inc', '60');
+  Build(202, 1, 1, 1);
+  {$ENDIF}
 end;
 
 {$IFDEF UNIX}
@@ -1549,7 +1635,7 @@ end;
 procedure TLWPTPrivateUnits.SetupTests;
 begin
   Test('same-time implementation edits and interface edits recompile different units', TestEdits);
-  Test('includes, profiles, clean builds and cache bypasses start from empty units', TestInvalidation);
+  Test('profiles, clean builds and cache bypasses start from empty units', TestInvalidation);
   Test('source substitutions invalidate both programs and private units', TestSubstitutions);
   Test('option and source macros can select a unit with a substitution', TestMacroInputs);
   Test('wildcard paths that prevent reuse can still compile', TestWildcardInputs);
@@ -1572,6 +1658,7 @@ begin
   Test('an include can set the comment mode without preventing reuse', TestIncludedMode);
   Test('verbose output names what prevented reuse', TestReasons);
   Test('a resource or object recompiles only the unit that links it', TestLinkedFiles);
+  Test('an include recompiles only the units that read it', TestIncludeEdits);
   {$IFDEF UNIX}
   Test('a linked library changes the executable and never its units', TestLinkedLibrary);
   {$ENDIF}

@@ -620,8 +620,17 @@ development build with `lwpt build --verbose`, edit a function body and
 build again. The log reports how many private units LWPT restored. FPC's
 `Compiling` lines show the actual work. Even an edit with an unchanged
 file timestamp discards that unit. An interface change can recompile
-callers. Changes to includes, dependencies, search paths, flags or the
-compiler can require a fresh set.
+callers. A changed include recompiles the units that read it, directly or
+through another include, and an edit to the program's own file recompiles
+no unit. Changes to dependencies, search paths, flags or the compiler can
+require a fresh set.
+
+LWPT takes the includes of each unit from its source trace. When the trace is
+uncertain, a changed include requires a fresh set too. That is the case
+when a source or a directory has a second name through a link, when a search
+option depends on a condition that LWPT cannot evaluate, when an `-Fw` option
+names a file for whole-program optimisation, and for a configured compiler
+command.
 
 The fingerprint includes the declared outputs of prebuild or pretest hooks
 after the hooks run. It also covers literal compiled resources (`{$R ...}`
