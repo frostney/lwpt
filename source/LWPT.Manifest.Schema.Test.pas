@@ -255,6 +255,15 @@ begin
   ExpectLoadError('[build.app]'#10'source = "app.pas"'#10
     + 'postbuild = { map = { command = "map", link-files = "yes" } }'#10,
     'link-files must be a boolean');
+  ExpectLoadError('[test.postbuild]'#10
+    + 'map = { command = "map", programs = [] }'#10,
+    '"programs" must name at least one test program');
+  ExpectLoadError('[test.postbuild]'#10
+    + 'map = { command = "map", inputs = ["a"], output = "b" }'#10,
+    'unknown field "inputs"');
+  ExpectLoadError('[pretest]'#10
+    + 'map = { command = "map", programs = ["a"] }'#10,
+    'unknown field "programs"');
   ExpectLoadError('[link]'#10'command = "map"'#10'link-files = true'#10,
     'link-files');
   ExpectLoadError('[dependencies]'#10'alpha = false'#10,

@@ -168,10 +168,10 @@ Do **not** use `--no-verify` unless a maintainer explicitly authorises it on the
 | `PATH` | Keep `fpc` available for ordinary FPC builds. The bootstrap wrappers fall back to `fpc` without `instantfpc`. The release workflow and inventory script use `instantfpc`. Contributors use `lefthook` for local commit checks. Git supplies health hotspots and `affected --base`. Explicit paths and `--stdin` work without Git. | system default |
 | `GIT_GLOB_PATHSPECS`, `GIT_ICASE_PATHSPECS` | A nonempty value for either disables the batched Git history query for hotspots. LWPT uses per-file `git log --follow` so Git can report incompatible pathspec settings. | unset |
 | `LWPT_BUILD_MODE`, `LWPT_BUILD_TARGET_OS`, `LWPT_BUILD_TARGET_ARCHITECTURE`, `LWPT_BUILD_TARGET_ABI`, `LWPT_BUILD_TARGET_ENVIRONMENT` | Build and test hook context: [mode and target](../user/build-system.md#what-a-hook-knows-about-the-build) | supplied by LWPT |
-| `LWPT_BUILD_ENTRY` | Per-entry postbuild hook context: selected build-entry name | supplied by LWPT |
-| `LWPT_BUILD_LINK_MAP`, `LWPT_BUILD_OBJECT_DIR` | Per-entry postbuild hook context: [linker map and object files](../user/build-system.md#give-a-postbuild-hook-the-linker-map-and-object-files) when a hook sets `link-files`, otherwise empty | supplied by LWPT |
-| `LWPT_BUILD_OUTPUT` | Per-entry postbuild hook context: session-private candidate path; transform this file before publication | supplied by LWPT |
-| `LWPT_BUILD_PUBLIC_OUTPUT` | Per-entry postbuild hook context: requested manifest output path | supplied by LWPT |
+| `LWPT_BUILD_ENTRY` | Context of per-entry and `[test.postbuild]` hooks: build-entry name, or test program source | supplied by LWPT |
+| `LWPT_BUILD_LINK_MAP`, `LWPT_BUILD_OBJECT_DIR` | Context of per-entry and `[test.postbuild]` hooks: [linker map and object files](../user/build-system.md#give-a-postbuild-hook-the-linker-map-and-object-files) when a hook sets `link-files`, otherwise empty | supplied by LWPT |
+| `LWPT_BUILD_OUTPUT` | Context of per-entry and `[test.postbuild]` hooks: session-private candidate path; transform this file before publication or the test run | supplied by LWPT |
+| `LWPT_BUILD_PUBLIC_OUTPUT` | Context of per-entry and `[test.postbuild]` hooks: requested manifest output path, empty for a test program | supplied by LWPT |
 | `LWPT_PROCESS_TREE_PARENT`, `LWPT_PROCESS_TREE_STATUS_HANDLE`, `LWPT_PROCESS_TREE_CONTROL_HANDLE`, `LWPT_PROCESS_TREE_CHANNEL_TOKEN` | Internal: set by LWPT on managed child processes for cascading process-tree cancellation ([ADR-0025](../adr/0025-cascading-process-tree-cancellation.md)); do not configure | set by LWPT |
 | `TESTING_PASCAL_LIBRARY_INVENTORY`, `TESTING_PASCAL_LIBRARY_INVENTORY_EXECUTABLE`, `TESTING_PASCAL_LIBRARY_ACTIVE_CASE_FILE` | Internal: set by `lwpt test` on test programs for inventory-only listing and active-case diagnostics, read by the `testing` package; do not configure | set by `lwpt test` |
 

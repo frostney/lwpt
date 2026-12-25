@@ -75,7 +75,8 @@ confirm a source will compile or predict what a hook might generate.
   `compilerProfile` or `target` is `null`. An explicit target is an object
   with `os`, `architecture`, `abi` and `environment` strings. An empty
   ABI or environment means that qualifier is unspecified.
-- `test` includes `pretest`, `posttest`, the full `discovered` count and
+- `test` includes `pretest`, `postbuild` (the `[test.postbuild]` commands),
+  `posttest`, the full `discovered` count and
   the selected `programs` as unique project-relative paths. An empty
   unfiltered project returns an empty array. Use `test --inventory` to
   compile the programs and inspect registered suites and cases.
@@ -1188,7 +1189,8 @@ from its last run. See [ADR-0076](../adr/0076-hook-build-context.md).
 
 A step that edits the linked program, such as one that writes a SafeSEH table,
 can need the linker map and the object files behind it. Set `link-files` on
-the entry's postbuild hook:
+the entry's postbuild hook, or on a
+[`[test.postbuild]` command](../contributor/testing.md#change-a-test-program-before-its-run):
 
 ```toml
 [build.app]
