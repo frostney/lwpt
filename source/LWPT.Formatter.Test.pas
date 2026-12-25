@@ -1344,6 +1344,15 @@ begin
   Check('', 0);
   WriteTextFile(Project + '/' + CFG_FILE, '-Fishared'#10'-Mdelphi'#10);
   Check('', 0);
+  { Response files can name the directory at any depth. }
+  WriteTextFile(Project + '/' + CFG_FILE, '-dANY'#10);
+  WriteTextFile(Project + '/nested.cfg', '-Fishared'#10);
+  WriteTextFile(Project + '/outer.cfg', '#INCLUDE nested.cfg'#10);
+  WriteTextFile(Project + '/src/SearchedMode.pas', SourceLines(['program SearchedMode;',
+    '{$I Mode.inc}', '{ A literal { here. }', 'begin', 'end.']));
+  Check('', 1);
+  Check('"@outer.cfg"', 0);
+  WriteTextFile(Project + '/' + CFG_FILE, '-Fishared'#10);
   WriteTextFile(Project + '/src/SearchedMode.pas', SourceLines(['program SearchedMode;',
     '{$mode objfpc}{$I Mode.inc}', '{ A literal { here. }', 'begin', 'end.']));
   Check('', 0);
