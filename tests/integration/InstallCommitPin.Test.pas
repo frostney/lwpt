@@ -577,10 +577,12 @@ end;
 
 { The branch or tag passed the latest release after the project locked it. }
 procedure TInstallCommitPin.TestMovedRefAheadStaysWithAnOlderLock;
+const
+  Kinds: array[0..1] of string = ('branch', 'tag');
 var Kind, Root: string; Run: TLwptResult;
 begin
   try
-    for Kind in ['branch', 'tag'] do
+    for Kind in Kinds do
     begin
       WriteReachRefs(Kind + '|next|' + Commit('c3') + '|'#10);
       Root := FScratch + '/moved-' + Kind;

@@ -1818,7 +1818,8 @@ begin
   Graph := FetchDifference(ARun, ATagObject, ACommit);
   try
     { An honest host sends an annotated tag's object, which verifies its
-      target. Without it no commit matches and the order is refused. A lightweight tag advertises the commit itself. }
+      target. Without it no commit matches and the order is refused. A
+      lightweight tag advertises the commit itself. }
     TagCommit := Graph.TagTarget(ATagObject);
     if TagCommit = ACommit then Exit(gcoSame);
     if Graph.FindReachingStart([ATagObject], ACommit,
