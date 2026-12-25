@@ -201,7 +201,8 @@ Source begins in ObjFPC mode and honors mode directives. The fixed syntax
 profile defines `FPC`, `UNIX`, `LINUX`, `CPUX86_64`, `CPU64`,
 `ENDIAN_LITTLE` and `FPC_FULLVERSION` at 30202. Only the active branch has
 a syntax tree. Raw tokens cover all branches and omit ordinary comments
-and whitespace. Includes resolve against the including file and its
+and whitespace. Modifier words such as `absolute`, `constref`, `inline` or
+`on` are names wherever FPC accepts them as names. Includes resolve against the including file and its
 project's unit directories, within the analysis inventory. Symbol binding,
 type inference, assembler semantics and project compiler flags are outside
 this model. Macro expansion and unsupported syntax fail explicitly.

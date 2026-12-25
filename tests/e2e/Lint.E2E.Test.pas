@@ -44,6 +44,8 @@ type
     procedure TestSourceAccess;
     procedure TestSelectorEncoding;
     procedure TestEscapedNames;
+    procedure TestModifierNames;
+    procedure TestModifierSyntax;
     procedure TestPolicy;
     procedure TestAST;
     procedure TestDirectives;
@@ -391,6 +393,95 @@ begin
   Query(['lint']);
 end;
 
+{ FPC compiles each of these words as the name of anything declared here. }
+procedure TLWPTLintE2E.TestModifierNames;
+const
+  Words: array[0..19] of string = ('Absolute', 'ConstRef', 'CVar', 'Default',
+    'Export', 'External', 'Far', 'Forward', 'Generic', 'Index', 'Inline', 'Message',
+    'Name', 'Near', 'On', 'Operator', 'Read', 'Specialize', 'Virtual', 'WeakExternal');
+  Declared = 'program Demo; {$mode delphi}'#10
+    + 'type TBox = class First: Integer; @: Integer; end;'#10
+    + 'TCall = class procedure @(const First, @: Integer); end;'#10
+    + 'procedure TCall.@(const First, @: Integer);'#10
+    + 'begin if @ > First then WriteLn(@, First) end;'#10
+    + 'var Box: TBox; @: Integer; Last: Integer;'#10
+    + 'begin Last := 1; @ := Last; Box.@ := @; @ := -@ end.';
+  Typed = 'program Demo; {$mode delphi}'#10
+    + 'type @ = Integer; var Item: @; Other: {$ifdef FPC}@{$else}Byte{$endif};'#10
+    + 'function Next(Value: @): @; begin Result := @(Value) end;'#10
+    + 'begin end.';
+var
+  Text, Word: string;
+
+  function Source(const ATemplate: string): string;
+  begin
+    Result := StringReplace(ATemplate, '@', Word, [rfReplaceAll]);
+  end;
+
+  procedure ExpectFindings(const AExpected: string);
+  var
+    Finding: string;
+  begin
+    Text := Query(['lint']);
+    for Finding in AExpected.Split([';']) do
+      if Pos('[Team.Names] ' + Source(Finding) + ' (root)', Text) = 0 then
+        Fail(Word + ': missing ' + Source(Finding) + #10 + Text);
+  end;
+
+begin
+  for Word in Words do
+  begin
+    WriteTextFile(FFile, Source(Declared));
+    WriteTextFile(FRuleFile, Header + 'rule Names info; begin for f in files do '
+      + 'for n in f.nodes do if n.category = ''declaration'' then '
+      + 'report(n, n.kind + '' '' + n.name) end; end.');
+    ExpectFindings('variable @;procedure @;procedure TCall.@;parameter @');
+    WriteTextFile(FFile, Source(Typed));
+    WriteTextFile(FRuleFile, Header + 'rule Names info; begin for f in files do '
+      + 'for n in f.nodes do if n.typeName <> '''' then '
+      + 'report(n, n.name + ''='' + n.typeName) end; end.');
+    ExpectFindings('Item=@;Other=@;Value=@;Next=@');
+  end;
+end;
+
+{ The same words keep their meaning as syntax, beside names spelled alike. }
+procedure TLWPTLintE2E.TestModifierSyntax;
+var
+  Finding, Text: string;
+begin
+  WriteTextFile(FFile, 'program Demo; {$mode objfpc}'#10
+    + 'type generic TBox<T> = class Value: T; end; TBytes = specialize TBox<Byte>;'#10
+    + '  TPair = record Left, Right: Integer; end;'#10
+    + '  TOwner = class private Absolute: Integer;'#10
+    + '    public property Item: Integer read Absolute write Absolute; end;'#10
+    + 'operator := (A: Integer) Pair: TPair; begin Pair.Left := A end;'#10
+    + 'operator = (A, B: TPair) Same: Boolean; begin Same := A.Left = B.Left end;'#10
+    + 'procedure Plain({$ifdef FPC}constref{$else}const{$endif} Value: Integer;'#10
+    + '  constref Constref, Other: Integer); stdcall; inline;'#10
+    + 'var Short: string[8]; Text: ShortString absolute Short;'#10
+    + '  Bytes: array[0..3] of Byte; Absolute: Integer absolute Bytes; On: Integer;'#10
+    + 'begin'#10
+    + '  try On := Absolute except on On: TObject do WriteLn(Text); on TObject do ; end;'#10
+    + 'end;'#10
+    + 'begin end.');
+  WriteTextFile(FRuleFile, Header + 'rule Syntax info; begin for f in files do '
+    + 'for n in f.nodes do begin if n.typeName <> '''' then '
+    + 'report(n, n.name + ''='' + n.typeName); '
+    + 'if n.kind = ''operator'' then report(n, ''operator'') end end; end.');
+  Text := Query(['lint']);
+  for Finding in ['Value=Integer', 'Constref=Integer', 'Text=ShortString',
+    'Absolute=Integer', 'On=Integer', 'operator'] do
+    if Pos('[Team.Syntax] ' + Finding + ' (root)', Text) = 0 then
+      Fail('missing ' + Finding + #10 + Text);
+  { A real error keeps its position and the original spelling. }
+  WriteTextFile(FFile, 'program Demo;'#10'procedure Show(Absolute Integer);'#10
+    + 'begin end;'#10'begin end.');
+  Failure('src/Demo.pas:2:25: cannot construct Pascal AST');
+  WriteTextFile(FFile, 'program Demo;'#10'begin'#10'  WriteLn(1) Inline;'#10'end.');
+  Failure('src/Demo.pas:3:14: cannot construct Pascal AST');
+  Failure('Identifier Inline');
+end;
+
 procedure TLWPTLintE2E.TestPolicy;
 var
   Doc: TJSONData;
@@ -639,6 +730,8 @@ begin
   Test('home and case aliases stay protected and incomplete scans fail', TestSourceAccess);
   Test('selectors and findings retain native path identities and valid JSON', TestSelectorEncoding);
   Test('escaped identifiers keep their spelling and do not increase nesting', TestEscapedNames);
+  Test('modifier words are names where FPC accepts them', TestModifierNames);
+  Test('modifier words keep their syntax beside equal names', TestModifierSyntax);
   Test('root policy, local additions, severity overrides and opt-out', TestPolicy);
   Test('typed syntax, child relationships, positions and deterministic output', TestAST);
   Test('directives, tokens and includes retain source locations', TestDirectives);
