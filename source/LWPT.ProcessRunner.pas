@@ -828,8 +828,14 @@ begin
         WriterAbandoned := not Writer.CancelAndJoin;
     end;
     if TimedOut then
-      raise ELWPTProcessRunnerTimeout.CreateFmt('%s timed out after %d ms',
+    begin
+      FailureMessage := Format('%s timed out after %d ms',
         [AOptions.OperationName, AOptions.TimeoutMilliseconds]);
+      if TerminationFailure <> '' then
+        FailureMessage := FailureMessage + '; process-tree termination: '
+          + TerminationFailure;
+      raise ELWPTProcessRunnerTimeout.Create(FailureMessage);
+    end;
     if FailureMessage <> '' then
     begin
       if CaptureFailed and (TerminationFailure = '') and not StandardErrorExceeded then

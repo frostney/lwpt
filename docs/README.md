@@ -120,6 +120,7 @@ Building, testing, and releasing LWPT itself. Landing page: [`contributor/`](./c
 | [0075](./adr/0075-agents-block-points-at-help.md) | The `lwpt agents` block is a constant that points at the installed binary's help, and `lwpt agents --schema` prints the manifest schema. Supersedes the block contents in [0027](./adr/0027-agents-subcommand.md). |
 | [0076](./adr/0076-hook-build-context.md) | Build and test hooks receive the mode and target, gated hooks run again when either changes, and the version include precedes prebuild hooks. Extends [0011](./adr/0011-build-lifecycle-hooks.md). |
 | [0077](./adr/0077-link-files-for-postbuild-hooks.md) | An entry's postbuild hook can ask for the linker map and object files, which a cached result then carries. Extends [0011](./adr/0011-build-lifecycle-hooks.md) and [0076](./adr/0076-hook-build-context.md). |
+| [0078](./adr/0078-test-program-limits.md) | Each test program runs in its own temporary directory; a project can limit its run time and fail it for leftovers. |
 
 ## Spikes
 

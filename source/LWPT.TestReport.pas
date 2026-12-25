@@ -24,7 +24,8 @@ const
 
 type
   TLWPTTestJobStatus = (tjsPending, tjsCompiling, tjsRunning, tjsPassed,
-    tjsCompileFailed, tjsRunFailed, tjsCancelled, tjsWorkerError, tjsVoided);
+    tjsCompileFailed, tjsRunFailed, tjsCancelled, tjsWorkerError, tjsVoided,
+    tjsTimedOut);
 
   TLWPTTestReport = class
   private type
@@ -84,7 +85,8 @@ const
   ReportPrefix = '{"schema":"' + PROGRAM_NAME + '.test-report","version":1,';
   Labels: array[TLWPTTestJobStatus] of string = (
     'not-run', 'not-run', 'not-run', 'passed', 'compile-failed',
-    'run-failed', 'cancelled', 'worker-error', 'void');
+    'run-failed', 'cancelled', 'worker-error', 'void',
+    'timed-out');
 
 { Replacement accepts only the complete, compact v1 shape emitted below.
   Read the machine-written document without introducing another runtime
@@ -384,7 +386,8 @@ begin
       Items.Append('{"path":' + ReportString(Job.Path)
         + ',"status":' + ReportString(Labels[Job.Status]) + ',"exitCode":' + Code
         + ',"log":' + OptionalString(Log) + '}');
-      if (FVoidedInput = '') and (Job.Status in [tjsCompileFailed, tjsRunFailed]) then
+      if (FVoidedInput = '') and (Job.Status in [tjsCompileFailed, tjsRunFailed,
+        tjsTimedOut]) then
       begin
         if Failures.Length > 0 then Failures.Append(',');
         Failures.Append(ReportString(Job.Path));
