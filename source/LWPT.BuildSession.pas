@@ -1983,18 +1983,21 @@ var
       AddBypass(ABypass, 'unverified linker option ' + AOption);
   end;
 
-  { ABase can carry the prefix that the linker adds by itself. }
+  { FPC removes a leading "lib", in this spelling only, and the linker
+    adds it again. }
   procedure CaptureNames(const AFolder, ABase: string);
+  const
+    Prefix = 'lib';
   var
-    Base, Ending: string;
+    Ending: string;
   begin
-    Base := ABase;
-    if StartsText('lib', Base) then Delete(Base, 1, 3);
-    if Base = '' then Exit;
+    if ABase = '' then Exit;
     for Ending in LibraryEndings do
     begin
-      CaptureCandidates(AFolder + Base + Ending);
-      CaptureCandidates(AFolder + 'lib' + Base + Ending);
+      CaptureCandidates(AFolder + ABase + Ending);
+      CaptureCandidates(AFolder + Prefix + ABase + Ending);
+      if StartsStr(Prefix, ABase) and (Length(ABase) > Length(Prefix)) then
+        CaptureCandidates(AFolder + Copy(ABase, Length(Prefix) + 1, MaxInt) + Ending);
     end;
   end;
 
@@ -2036,7 +2039,11 @@ var
           SetLength(Bare, Length(Bare) - Length(Ending));
           Break;
         end;
-      CaptureNames(Folder, Bare);
+      if Bare <> Base then CaptureNames(Folder, Bare);
+      { An ending of another target stays in the name: -lfoo.dylib. }
+      CaptureNames(Folder, Base);
+      { -lsub/foo is libsub/foo.so in one of the directories. }
+      if Folder <> '' then CaptureNames('', Folder + Bare);
       { FPC passes a versioned name such as m.so.6 on as -lm. }
       for Ending in SharedLibraryEndings do
       begin

@@ -901,9 +901,11 @@ begin
   ForceDirectories(FScratch + '/system/usr/lib/x86_64-linux-gnu');
   ForceDirectories(FScratch + '/system/usr/lib/python3');
   ForceDirectories(FScratch + '/system/usr/local/lib');
+  ForceDirectories(FScratch + '/system/usr/x86_64-linux-gnu/lib');
   Expect<Integer>(FpSymlink('usr/lib', PChar(FScratch + '/system/lib'))).ToBe(0);
   UnitDirs := SystemLibraryPaths(FScratch + '/system');
-  Expect<Integer>(Length(UnitDirs)).ToBe(3);
+  Expect<Integer>(Length(UnitDirs)).ToBe(4);
+  Expect<string>(UnitDirs[3]).ToBe(FScratch + '/system/usr/x86_64-linux-gnu/lib');
   Expect<string>(UnitDirs[0]).ToBe(FScratch + '/system/lib');
   Expect<string>(UnitDirs[1]).ToBe(FScratch + '/system/lib/x86_64-linux-gnu');
   Expect<string>(UnitDirs[2]).ToBe(FScratch + '/system/usr/local/lib');
