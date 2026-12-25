@@ -13,9 +13,6 @@ uses
   LWPT.Core,
   LWPT.Manifest;
 
-const
-  MaxIncludeDepth = 32;
-
 type
   TLWPTIncludeFrame = record
     Source: string;
@@ -36,7 +33,7 @@ type
     FRoot: string;
     FDirectories: TStringArray;
     FBytes: Int64;
-    FFrames: array[0..MaxIncludeDepth] of TLWPTIncludeFrame;
+    FFrames: array[0..MaxModeIncludeDepth] of TLWPTIncludeFrame;
     function Search(const AName: string; out APath: string): TLWPTPascalIncludeResult;
     function FoundIn(const ADirectory, AName: string): string;
   public
@@ -60,6 +57,7 @@ uses
   StrUtils,
   SysUtils,
 
+  LWPT.BuildRequest,
   LWPT.BuildSession,
   LWPT.CompilerOptions,
   LWPT.DependencyGraph,
@@ -76,8 +74,8 @@ function DescribeProjectSearch(const AManifest: TManifest;
 var
   Entry: TLWPTBuildEntry;
   Lines: TStringList;
-  Configuration, Item: string;
-  First: Boolean;
+  Configuration, Contents, Item: string;
+  First, Unknown: Boolean;
 
   procedure Add(const ADirectory: string);
   var
@@ -91,13 +89,12 @@ var
     Result.IncludeDirectories[High(Result.IncludeDirectories)] := Full;
   end;
 
-  procedure AddOption(const AOption: string; var AComments: TLWPTPascalCommentMode);
+  procedure AddDirectories(const AOption: string);
   var
     Operand, Path: string;
     Paths: TStringArray;
     Unbounded: Boolean;
   begin
-    if PascalCommentOption(AOption, AComments) then Exit;
     if Copy(AOption, 1, 3) = '-Fi' then Operand := Copy(AOption, 4, MaxInt)
     else if Copy(AOption, 1, 2) = '-I' then Operand := Copy(AOption, 3, MaxInt)
     else Exit;
@@ -107,26 +104,45 @@ var
     for Path in Paths do Add(Path);
   end;
 
-  { The options of one compile, in the order of its command line. }
+  procedure Append(const AOption: string; var AArguments: TStringArray);
+  begin
+    AddDirectories(AOption);
+    SetLength(AArguments, Length(AArguments) + 1);
+    AArguments[High(AArguments)] := AOption;
+  end;
+
+  { The options of one compile, in the order of its command line. The
+    compiler option reader decides which lines of the configuration apply.
+    The machine's own FPC configuration stays out: the same project has to
+    format the same way everywhere. }
   procedure AddCompile(const AProfile: string; const AFlags: TStringArray);
   var
     Comments: TLWPTPascalCommentMode;
     Profile: TLWPTCompilerProfile;
+    Request: TLWPTBuildRequest;
+    Files: TLWPTOptionFiles;
+    Arguments: TStringArray;
     Option: string;
   begin
-    Comments := Default(TLWPTPascalCommentMode);
+    Arguments := nil;
     for Profile in AManifest.CompilerProfiles do
       if SameText(Profile.Name, IfThen(AProfile = '', AManifest.CompilerDefault, AProfile)) then
-        for Option in Profile.Runnable.Args do AddOption(Option, Comments);
-    for Option in Lines do AddOption(Trim(Option), Comments);
-    for Option in AFlags do AddOption(Option, Comments);
+        for Option in Profile.Runnable.Args do Append(Option, Arguments);
+    if Configuration <> '' then Append('@' + Configuration, Arguments);
+    for Option in Lines do AddDirectories(Trim(Option));
+    for Option in AFlags do Append(Option, Arguments);
+    Request := Default(TLWPTBuildRequest);
+    Files := CaptureCompilerOptions(ARoot, Arguments, Request);
+    Files.DefaultOptions := nil;
+    Comments := CompilerSearch(Request, Arguments, Files).Comments;
     if First then Result.Comments := Comments
-    else if (Comments.Flat <> Result.Comments.Flat)
-      or (Comments.MixedEnds <> Result.Comments.MixedEnds) then
+    else
     begin
-      Result.Comments.Flat := False;
-      Result.Comments.MixedEnds := Comments.MixedEnds or Result.Comments.MixedEnds;
-      Result.Comments.Uncertain := True;
+      Unknown := Result.Comments.FPCUnknown or Comments.FPCUnknown;
+      AllowCommentMode(Result.Comments, Comments);
+      Result.Comments.FPCUnknown := Unknown;
+      { A report starts with the nested reading and falls back to flat. }
+      if Result.Comments.Uncertain then Result.Comments.Flat := False;
     end;
     First := False;
   end;
@@ -137,8 +153,9 @@ begin
   for Item in AManifest.Units do Add(Item);
   Lines := TStringList.Create;
   try
-    if CaptureInputFile(ARoot, ResolveCfgFile(AManifest), Configuration) <> 'missing' then
-      Lines.Text := Configuration;
+    Configuration := ResolveStoragePath(ARoot, ResolveCfgFile(AManifest));
+    if CaptureInputFile(ARoot, Configuration, Contents) = 'missing' then Configuration := ''
+    else Lines.Text := Contents;
     for Entry in AManifest.BuildEntries do AddCompile(Entry.CompilerProfile, Entry.Flags);
     AddCompile('', AManifest.TestFlags);
   finally
@@ -244,7 +261,7 @@ begin
       raise ELWPTPascalAnalysisError.Create('include cycle: ' + APath);
     end;
   end;
-  if ADepth = MaxIncludeDepth then
+  if ADepth = MaxModeIncludeDepth then
   begin
     if not IsLocalSource(FRoot, Full) then Exit(irMissing);
     raise ELWPTPascalAnalysisError.Create('include nesting limit exceeded');
