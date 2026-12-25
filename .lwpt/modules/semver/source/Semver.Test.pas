@@ -80,6 +80,20 @@ type
     procedure TestWhitespace;
   end;
 
+  { Expected values are node-semver's. }
+  TSemverFunctions = class(TTestSuite)
+  public
+    procedure SetupTests; override;
+    procedure TestSubset;
+    procedure TestSubsetPrereleases;
+    procedure TestSubsetWithoutVersions;
+    procedure TestIncrementPrereleaseTypes;
+    procedure TestIncrementRefusesItsArguments;
+    procedure TestCoerce;
+    procedure TestCoerceFromTheRight;
+    procedure TestSimplifyRangeSortsVersions;
+  end;
+
 { ───────── helpers ───────── }
 
 function Sat(const AVersion, ARange: string): Boolean;
@@ -508,12 +522,166 @@ begin
   Test('whitespace is what JavaScript calls whitespace', TestWhitespace);
 end;
 
+{ ───────── TSemverFunctions ───────── }
+
+function Subset(const ASubRange, ADomainRange: string): Boolean;
+begin
+  Result := IsSubset(ASubRange, ADomainRange, DefaultSemverOptions);
+end;
+
+procedure TSemverFunctions.TestSubset;
+begin
+  Expect<Boolean>(Subset('1.2.x', '1.x')).ToBe(True);
+  Expect<Boolean>(Subset('1.x', '1.2.x')).ToBe(False);
+  Expect<Boolean>(Subset('1.x', '2.x')).ToBe(False);
+  Expect<Boolean>(Subset('*', '1.x')).ToBe(False);
+  Expect<Boolean>(Subset('1.x', '*')).ToBe(True);
+  Expect<Boolean>(Subset('>=1.0.0', '<2.0.0')).ToBe(False);
+  Expect<Boolean>(Subset('<2.0.0', '>=1.0.0')).ToBe(False);
+  Expect<Boolean>(Subset('>=1.0.0', '1.0.0')).ToBe(False);
+  Expect<Boolean>(Subset('>=1.0.0 <=1.0.0', '1.0.0')).ToBe(True);
+  Expect<Boolean>(Subset('>=1.0.0', '>1.0.0')).ToBe(False);
+  Expect<Boolean>(Subset('>1.0.0', '>=1.0.0')).ToBe(True);
+  Expect<Boolean>(Subset('<=2.0.0', '<2.0.0')).ToBe(False);
+  Expect<Boolean>(Subset('1.x || 3.x', '2.x || 3.x')).ToBe(False);
+  Expect<Boolean>(Subset('1.x || 3.x', '3.x || 1.x')).ToBe(True);
+  Expect<Boolean>(Subset('1.5.0', '1.x')).ToBe(True);
+  Expect<Boolean>(Subset('1.5.0', '2.x')).ToBe(False);
+end;
+
+procedure TSemverFunctions.TestSubsetPrereleases;
+begin
+  Expect<Boolean>(Subset('>1.0.0-rc.1', '>=0.5.0')).ToBe(False);
+  Expect<Boolean>(Subset('>1.0.0-rc.1', '>=1.0.0-0')).ToBe(True);
+  Expect<Boolean>(Subset('<2.0.0-rc.1', '<3.0.0')).ToBe(False);
+  Expect<Boolean>(Subset('<2.0.0-0', '<3.0.0')).ToBe(True);
+  Expect<Boolean>(IsSubset('>1.0.0-rc.1', '>=0.5.0', PrereleaseOptions)).
+    ToBe(True);
+  Expect<Boolean>(IsSubset('*', '>=0.0.0', PrereleaseOptions)).ToBe(False);
+  Expect<Boolean>(Subset('*', '>=0.0.0')).ToBe(True);
+end;
+
+procedure TSemverFunctions.TestSubsetWithoutVersions;
+begin
+  Expect<Boolean>(Subset('1.0.0 2.0.0', '3.x')).ToBe(True);
+  Expect<Boolean>(Subset('>2.0.0 <1.0.0', '3.x')).ToBe(True);
+  Expect<Boolean>(Subset('>1.0.0 <1.0.0', '3.x')).ToBe(True);
+  Expect<Boolean>(Subset('1.0.0 >2.0.0', '3.x')).ToBe(True);
+  Expect<Boolean>(Subset('3.1.0 || 1.0.0 2.0.0', '4.x')).ToBe(False);
+end;
+
+procedure TSemverFunctions.TestIncrementPrereleaseTypes;
+
+  function Next(const AVersion, ARelease, AIdentifier: string): string;
+  begin
+    Result := Increment(AVersion, ARelease, DefaultSemverOptions,
+      AIdentifier, False, False);
+  end;
+
+begin
+  Expect<string>(Next('1.2.3', 'prerelease', '')).ToBe('1.2.4-0');
+  Expect<string>(Next('1.2.3-beta.1', 'prerelease', '')).ToBe('1.2.3-beta.2');
+  Expect<string>(Next('1.2.3', 'premajor', '')).ToBe('2.0.0-0');
+  Expect<string>(Next('1.2.3', 'preminor', 'x.y')).ToBe('1.3.0-x.y.0');
+  Expect<string>(Next('1.2.3', 'prepatch', 'rc')).ToBe('1.2.4-rc.0');
+  Expect<string>(Next('1.2.3-x.y.4', 'prerelease', 'x.y')).ToBe('1.2.3-x.y.5');
+  Expect<string>(Next('1.2.3-x.y.z', 'prerelease', 'x.y')).ToBe('1.2.3-x.y.0');
+end;
+
+procedure TSemverFunctions.TestIncrementRefusesItsArguments;
+
+  function Next(const AVersion, AIdentifier: string): string;
+  begin
+    if not TryIncrement(AVersion, 'prerelease', DefaultSemverOptions,
+      AIdentifier, True, False, Result) then
+      Result := '';
+  end;
+
+begin
+  Expect<string>(Next('1.2.3', 'rc')).ToBe('1.2.4-rc');
+  Expect<string>(Next('1.2.3', '')).ToBe('');
+  Expect<string>(Next('1.2.3-rc', 'rc')).ToBe('');
+  Expect<string>(Next('1.2.3', 'rc.')).ToBe('');
+  Expect<string>(Next('1.2.3', 'a_b')).ToBe('');
+  Expect<string>(Next('1.2.3', '01')).ToBe('');
+end;
+
+function Coerced(const AText: string; const AOptions: TSemverOptions): string;
+var
+  Version: TSemver;
+begin
+  if Coerce(AText, AOptions, Version) then
+    Result := Version.Version
+  else
+    Result := '';
+end;
+
+procedure TSemverFunctions.TestCoerce;
+begin
+  Expect<string>(Coerced('1.2.3.4', DefaultSemverOptions)).ToBe('1.2.3');
+  Expect<string>(Coerced('v1.2.a3', DefaultSemverOptions)).ToBe('1.2.0');
+  Expect<string>(Coerced('1..2', DefaultSemverOptions)).ToBe('1.0.0');
+  Expect<string>(Coerced('12345678901234567 1.2.3', DefaultSemverOptions)).
+    ToBe('1.2.3');
+  Expect<string>(Coerced('1.2.12345678901234567', DefaultSemverOptions)).
+    ToBe('1.2.0');
+  Expect<string>(Coerced('01.2.3', DefaultSemverOptions)).ToBe('');
+  Expect<string>(Coerced('01.2.3', LooseOptions)).ToBe('1.2.3');
+  Expect<string>(Coerced('none', DefaultSemverOptions)).ToBe('');
+  Expect<string>(Coerced('1.2.3-rc.1+b.2', DefaultSemverOptions)).ToBe('1.2.3');
+  Expect<string>(Coerced('1.2.3-rc.1+b.2', PrereleaseOptions)).
+    ToBe('1.2.3-rc.1');
+  Expect<string>(Coerced('1.2.3-rc.01', PrereleaseOptions)).ToBe('1.2.3-rc');
+  Expect<string>(Coerced('1.2.3-01', PrereleaseOptions)).ToBe('1.2.3');
+end;
+
+procedure TSemverFunctions.TestCoerceFromTheRight;
+var
+  Options: TSemverOptions;
+begin
+  Options := DefaultSemverOptions;
+  Options.RTL := True;
+  Expect<string>(Coerced('1.2.3.4', Options)).ToBe('2.3.4');
+  Expect<string>(Coerced('v1000.4.5', Options)).ToBe('1000.4.5');
+  Expect<string>(Coerced('1.2.3 4.5', Options)).ToBe('4.5.0');
+  Options.IncludePrerelease := True;
+  Expect<string>(Coerced('1.2.3.4-rc.x', Options)).ToBe('2.3.4-rc.x');
+  { "é" is one character, so the version before it ends the text. }
+  Expect<string>(Coerced('2-12rc'#$C3#$A9, Options)).ToBe('2.0.0-12rc');
+end;
+
+procedure TSemverFunctions.TestSimplifyRangeSortsVersions;
+begin
+  Expect<string>(SimplifyRange(['2.0.0', '1.0.0', '1.5.0'],
+    '>=1.0.0 <2.0.0', DefaultSemverOptions)).ToBe('<=1.5.0');
+  Expect<string>(SimplifyRange(['3.0.0', '2.0.0', '1.0.0', '1.5.0'],
+    '1.0.0 || 1.5.0 || 2.0.0', DefaultSemverOptions)).ToBe('<=2.0.0');
+  Expect<string>(SimplifyRange(['2.0.0', '1.0.0'], '1.x',
+    DefaultSemverOptions)).ToBe('1.x');
+end;
+
+procedure TSemverFunctions.SetupTests;
+begin
+  Test('a range within another', TestSubset);
+  Test('a subset with prereleases', TestSubsetPrereleases);
+  Test('a range without versions is within every range',
+    TestSubsetWithoutVersions);
+  Test('increment to a prerelease', TestIncrementPrereleaseTypes);
+  Test('increment refuses an identifier it cannot use',
+    TestIncrementRefusesItsArguments);
+  Test('coerce text to a version', TestCoerce);
+  Test('coerce from the right', TestCoerceFromTheRight);
+  Test('simplify a range over unsorted versions',
+    TestSimplifyRangeSortsVersions);
+end;
+
 begin
   TestRunnerProgram.AddSuite(TSemverHappyPath.Create('Semver: happy path'));
   TestRunnerProgram.AddSuite(TSemverConflictMatrix.Create('Semver: conflict matrix'));
   TestRunnerProgram.AddSuite(TSemverMaxSatisfying.Create('Semver: MaxSatisfying'));
   TestRunnerProgram.AddSuite(TSemverRangeBounds.Create('Semver: range bounds'));
   TestRunnerProgram.AddSuite(TSemverReading.Create('Semver: reading ranges and versions'));
+  TestRunnerProgram.AddSuite(TSemverFunctions.Create('Semver: functions over ranges and versions'));
   TestRunnerProgram.Run;
   ExitCode := TestResultToExitCode;
 end.
