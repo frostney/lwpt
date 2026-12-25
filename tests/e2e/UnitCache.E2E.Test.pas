@@ -1436,6 +1436,18 @@ begin
     + '{ one { two } + {$I ../elsewhere/Offset.inc} // }'#10'end; end.'#10);
   CheckConditional(10, 21);
   CheckConditional(20, 31);
+  { FPC ignores the misspelled switch. }
+  WriteTextFile(FRoot + '/config/Mode.inc', '{$mode delphi}{$modeswitch nestedcommentsx}'#10);
+  CheckConditional(10, 21);
+  CheckConditional(20, 31);
+  { The reports also read a mode that only the options set. }
+  WriteTextFile(FRoot + '/' + FTool + '.toml',
+    StringReplace(Manifest, ' }', ', flags = ["-Mdelphi"] }', []));
+  WriteTextFile(FRoot + '/src/Provider.pas', 'unit Provider; { one { two } interface '
+    + 'function Get: Integer; implementation function Get: Integer; begin Result := 1 end; end.'#10);
+  Invoke(['build']);
+  Invoke(['health']);
+  Invoke(['duplication']);
 end;
 
 procedure TLWPTPrivateUnits.SetupTests;

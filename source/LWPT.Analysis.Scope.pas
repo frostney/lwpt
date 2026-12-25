@@ -7,6 +7,7 @@ unit LWPT.Analysis.Scope;
 interface
 
 uses
+  LWPT.Analysis.Includes,
   LWPT.Core,
   LWPT.Manifest;
 
@@ -35,9 +36,7 @@ type
     Root: string;
     RelativeRoot: string;
     ManifestPath: string;
-    UnitDirs: TStringArray;
-    { Absolute. A source can take its comment mode from an include there. }
-    IncludeDirectories: TStringArray;
+    Search: TLWPTProjectSearch;
     Lint: TLWPTLintPolicy;
     Configuration: TLWPTAnalysisConfiguration;
     Files: TLWPTAnalysisFileArray;
@@ -65,7 +64,6 @@ uses
   Classes,
   SysUtils,
 
-  LWPT.Analysis.Includes,
   LWPT.BuildSession,
   LWPT.SourceSelection;
 
@@ -467,8 +465,7 @@ var
     Project.RelativeRoot := ExtractFileDir(LWPT.Core.ProjectRelativePath(
       Result.Root, Project.ManifestPath));
     if Project.RelativeRoot = '' then Project.RelativeRoot := '.';
-    Project.UnitDirs := CopyStrings(AProjectManifest.Units);
-    Project.IncludeDirectories := ProjectIncludeDirectories(AProjectManifest, Project.Root);
+    Project.Search := DescribeProjectSearch(AProjectManifest, Project.Root);
     Project.Lint := AProjectManifest.Lint;
     Project.Configuration := EffectiveConfiguration(RootManifest,
       AProjectManifest, AIsRoot);

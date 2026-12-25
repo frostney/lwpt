@@ -133,6 +133,10 @@ begin
     raise ELWPTError.Create('cannot read compiler configuration '
       + AInputs.View.Search.Unreadable);
   if AInputs.Uncertain = '' then AInputs.Uncertain := AInputs.View.Search.Unsupported;
+  { A wrapper can add its own mode option. }
+  if (ADriver is TLWPTFPCCompilerDriver)
+    and TLWPTFPCCompilerDriver(ADriver).ConfiguredExecutable then
+    AInputs.View.Search.Comments.Uncertain := True;
 end;
 
 function DescribeTarget(const AManifest: TManifest;
