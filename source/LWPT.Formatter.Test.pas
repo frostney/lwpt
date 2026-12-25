@@ -1133,10 +1133,10 @@ var
     Path := WriteTempPas('Choice', Original);
     Expect<Boolean>(CompilesWithFPC(Path, Define)).ToBe(True);
     Expect<Boolean>(FormatFile(Path, rmCheck, Reason)).ToBe(False);
-    Expect<Boolean>(Contains(Reason, 'Choice.pas(4,1): conditional mode')).ToBe(True);
+    Expect<Boolean>(Contains(Reason, 'Choice.pas(4,1): a conditional mode')).ToBe(True);
     Expect<string>(ReadFile(Path)).ToBe(Original);
     Expect<Boolean>(FormatFile(Path, rmFormat, Reason)).ToBe(False);
-    Expect<Boolean>(Contains(Reason, 'comment nesting ambiguous')).ToBe(True);
+    Expect<Boolean>(Contains(Reason, 'leaves open where this comment ends')).ToBe(True);
     Expect<string>(ReadFile(Path)).ToBe(Original);
   end;
 
@@ -1337,6 +1337,11 @@ begin
     '{ A literal { here. }', 'begin', 'end.']));
   { The tests compile without the option. }
   Check('"-Mdelphi"', 1);
+  { A condition decides whether FPC sees the option. }
+  WriteTextFile(Project + '/' + CFG_FILE, '-Fishared'#10'#IFDEF OTHER'#10'-Mdelphi'#10'#ENDIF'#10);
+  Check('', 1);
+  WriteTextFile(Project + '/' + CFG_FILE, '-Fishared'#10'#IFDEF FPC'#10'-Mdelphi'#10'#ENDIF'#10);
+  Check('', 0);
   WriteTextFile(Project + '/' + CFG_FILE, '-Fishared'#10'-Mdelphi'#10);
   Check('', 0);
   WriteTextFile(Project + '/src/SearchedMode.pas', SourceLines(['program SearchedMode;',

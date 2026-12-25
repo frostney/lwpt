@@ -96,9 +96,6 @@ end;
   Lexical View
   ═══════════════════════════════════════════════════════════════════════════ }
 
-const
-  IncludeExtension = '.inc';
-
 type
   TLineIndexArray = array of Integer;
 
@@ -192,7 +189,7 @@ begin
     Inc(FirstToken);
   end;
   while (LastToken >= FirstToken) and IsDirective(LastToken) do Dec(LastToken);
-  FMaySplit := FMaySplit or SameText(ExtractFileExt(APath), IncludeExtension)
+  FMaySplit := FMaySplit or SameText(ExtractFileExt(APath), INCLUDE_EXTENSION)
     or (HeaderDepth <> 0) or not IsText(LastToken, '.')
     or not (IsText(FirstToken, 'unit') or IsText(FirstToken, 'program')
       or IsText(FirstToken, 'library') or IsText(FirstToken, 'package'));
