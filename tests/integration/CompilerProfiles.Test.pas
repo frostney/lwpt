@@ -921,6 +921,21 @@ begin
   Expect<Boolean>(FileExists(FScratch + '/.blaise-help')).ToBe(True);
   Expect<Boolean>(FileExists(FScratch + '/.blaise-compile')).ToBe(True);
   Expect<Boolean>(FileExists(FScratch + '/build/app')).ToBe(True);
+
+  { Blaise builds programs only, and says so before compiling. }
+  WriteBlaiseManifest;
+  WriteTextFile(FScratch + '/source/probe.pas',
+    'library probe; begin end.'#10);
+  WriteTextFile(FScratch + '/lwpt.toml', StringReplace(
+    ReadBinaryFile(FScratch + '/lwpt.toml'),
+    'source = "source/app.pas", output = "build/app"',
+    'source = "source/probe.pas", output = "build/probe", kind = "library"',
+    []));
+  R := RunLwpt(['build', '--no-cache', '--jobs', '1'], FScratch);
+  Expect<Boolean>(R.ExitCode <> 0).ToBe(True);
+  if (Pos('compiler "blaise" does not satisfy', R.Stderr) = 0)
+     or (Pos('output kind is not supported', R.Stderr) = 0) then
+    Fail(R.Stdout + R.Stderr);
 end;
 
 procedure TCompilerProfiles.TestExplicitTargetRoundTripsWithoutFallback;

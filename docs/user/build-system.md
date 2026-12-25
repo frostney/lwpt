@@ -68,10 +68,10 @@ confirm a source will compile or predict what a hook might generate.
 `kind` identifies these two forms.
 
 - `build` includes `prebuild`, `postbuild` and `entries` in manifest order.
-  Each entry shows its name, source, declared output base, compiler profile,
-  target, hook names and direct dependencies. Entries selected only as
-  prerequisites have `requested: false`. Output suffixes and defaults
-  can depend on the compiler and remain unresolved. An unresolved
+  Each entry shows its name, source, kind (`program` or `library`), declared
+  output base, compiler profile, target, hook names and direct dependencies. Entries selected only as
+  prerequisites have `requested: false`. Output suffixes, library
+  names and defaults can depend on the compiler and remain unresolved. An unresolved
   `compilerProfile` or `target` is `null`. An explicit target is an object
   with `os`, `architecture`, `abi` and `environment` strings. An empty
   ABI or environment means that qualifier is unspecified.
@@ -822,7 +822,9 @@ shortform = "src/quicktool.pas"                   # bare-string shorthand
 ```
 
 - `source` (required): the program/`.dpr`/`.pas` file FPC compiles.
-- `output` (optional): the binary path; defaults to `ChangeFileExt(source, '')`. On Windows, `.exe` is appended automatically when missing.
+- `output` (optional): the binary path; defaults to `ChangeFileExt(source, '')`. On Windows, `.exe` is appended automatically when missing. A library takes its [platform's name](#build-a-shared-library).
+- `kind` (optional): `program` (the default) or `library`. `interface-version`,
+  `install-name` and `soname` apply to a [library](#build-a-shared-library).
 - `depends` (optional): entries that must publish successfully before this
   entry starts. Named builds include transitive prerequisites; unknown names
   and cycles fail before build work.
@@ -840,6 +842,105 @@ shortform = "src/quicktool.pas"                   # bare-string shorthand
   preventing sanitisation collisions without creating unbounded paths.
 
 LWPT's own `lwpt.toml` is the reference: two build entries, `lwpt` and `lwpt-testing`.
+
+## Build a shared library
+
+Set `kind = "library"` on an entry whose source starts with `library`:
+
+```toml
+[build.engine]
+source = "src/Engine.lpr"
+output = "build/engine"
+kind = "library"
+interface-version = "1"
+```
+
+LWPT gives the file the name its platform expects:
+
+| Target | Without `interface-version` | With `interface-version = "1"` |
+| --- | --- | --- |
+| Linux, BSD | `build/libengine.so` | `build/libengine.so.1` |
+| macOS | `build/libengine.dylib` | `build/libengine.1.dylib` |
+| Windows | `build/engine.dll` | `build/engine-1.dll` |
+
+An `output` whose name has an extension, such as `build/engine.node`, is used
+as written on every target. The version then belongs in that name.
+
+A C compiler's `-lengine` looks for the name without a version. Give it the
+path of a versioned library instead, or link the short name to the file in a
+postbuild hook.
+
+A library also records a name for itself. A program linked with the library
+stores that name and asks the system for it at start-up. LWPT records the
+published file name, on macOS with `@rpath/` in front. Set `install-name`
+(macOS) or `soname` (Linux and BSD) to record another one, for example
+`soname = "libengine.so.1"` for a file named `libengine.so.1.4`. Each key is
+ignored on the other systems. Windows has no such setting: a program asks for
+the DLL named in its import library.
+
+The declared kind has to match the source. LWPT stops before compiling a
+`library` source in an entry without the key, or another source in an entry
+with it. FPC builds libraries for every target and Delphi for Windows. Blaise
+and Lakon refuse them. `--run` needs a program.
+
+Use `--mode release` for a library that another language loads. A development
+build checks the stack, and without
+[a Free Pascal fix](https://github.com/frostney/fpc-toolchain/pull/129) those
+checks end the loading program with runtime error 202.
+
+### Generate code before a library and an import library after it
+
+Hooks work as they do for a program, also when the library comes from the
+cache. A library cannot run itself, so let another entry build the program
+that prepares it. This project generates an include with its own `steps`
+program and makes the import library that Microsoft's linker needs:
+
+```toml
+[build.steps]
+source = "src/Steps.pas"
+output = "build/steps"
+
+[build.engine]
+source = "src/Engine.lpr"
+output = "build/engine"
+kind = "library"
+interface-version = "1"
+depends = ["steps"]
+prebuild = { tables = { command = "build/steps", args = ["tables", "src/Tables.inc"], inputs = ["src/Steps.pas"], output = "src/Tables.inc" } }
+postbuild = { import-library = { command = "build/steps", args = ["import-library", "src/Engine.def"] } }
+```
+
+`src/Engine.def` lists the exported functions:
+
+```text
+EXPORTS
+  engine_create
+  engine_free
+```
+
+The `import-library` step runs on every target and returns early where there is
+nothing to do:
+
+```pascal
+procedure MakeImportLibrary(const ADefinition: string);
+var
+  Machine, Output, Published: string;
+begin
+  Published := GetEnvironmentVariable('LWPT_BUILD_PUBLIC_OUTPUT');
+  if ExtractFileExt(Published) <> '.dll' then Exit;
+  Machine := 'x64';
+  if GetEnvironmentVariable('LWPT_BUILD_TARGET_ARCHITECTURE') = 'i386' then
+    Machine := 'x86';
+  if not RunCommand('lib', ['/def:' + ADefinition,
+    '/name:' + ExtractFileName(Published), '/machine:' + Machine,
+    '/out:' + ChangeFileExt(Published, '.lib')], Output) then Halt(1);
+end;
+```
+
+`/name` puts the published name, `engine-1.dll`, in the import library. Do not
+take it from the DLL: Free Pascal writes the name of the `library` declaration
+there. LLVM's `llvm-lib` has no `/name`; put `LIBRARY engine-1.dll` on the
+first line of the definition file instead.
 
 ## Session staging and public outputs
 
@@ -869,7 +970,9 @@ the source set and entry point, output kind, mode, defines, search paths,
 resources, ordered extra arguments, private output locations, the complete
 target OS/architecture/ABI/environment tuple, and requested compiler
 identity/version. Build-request schema
-v2 adds the `extra_arguments` array. The canonical TOML serialization is
+v2 adds the `extra_arguments` array. A library's request also carries
+`linked_name` in `[outputs]`; the driver records that name in the library or
+reports a failure. The canonical TOML serialization is
 embedded in a separate publication fingerprint. That fingerprint also covers
 the selected compiler command, configured prefix arguments, live version, and
 the build the compiler reports,
@@ -897,7 +1000,8 @@ private candidate, `LWPT_BUILD_PUBLIC_OUTPUT` for the requested manifest path,
 and `LWPT_BUILD_ENTRY` for the entry name. Existing `{item.output}`
 references in their command, arguments, inputs, and staleness output are
 retargeted to the private candidate at execution time when the expanded path
-is a complete path token. Related paths such as `build/app.json` are not
+is a complete path token. The published path counts as such a reference too,
+with the ending or library name that the target adds. Related paths such as `build/app.json` are not
 rewritten. Hook definitions, commands, arguments, and declared inputs
 participate in publication revalidation. A hook
 failure prevents publication. Dependency-free builds retain whole-build

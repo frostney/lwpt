@@ -104,10 +104,10 @@ begin
   Expect<string>(Text).ToBe('{"schema":"' + FName + '.selection","version":1,'
     + '"kind":"build","prebuild":["prep"],"postbuild":["publish"],"entries":['
     + '{"name":"tools","requested":false,"source":"src/tools.pas",'
-    + '"outputBase":"build/tools","compilerProfile":null,'
+    + '"kind":"program","outputBase":"build/tools","compilerProfile":null,'
     + '"target":null,"prebuild":[],"postbuild":[],"depends":[]},'
     + '{"name":"app","requested":true,"source":"src/main.pas",'
-    + '"outputBase":"build/demo","compilerProfile":null,'
+    + '"kind":"program","outputBase":"build/demo","compilerProfile":null,'
     + '"target":null,"prebuild":[],"postbuild":[],"depends":["tools"]}]}');
   Expect<string>(Invoke(['run', 'build', '--list', '--json', 'app', 'app']))
     .ToBe(Text);

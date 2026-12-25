@@ -56,6 +56,7 @@ type
     procedure TestProbeRejectsExecutableHeaderMismatch;
     procedure TestProbeRejectsUnsupportedRequestedTarget;
     procedure TestArgumentsTranslateNeutralContract;
+    procedure TestLibraryTargets;
     procedure TestManagedExtraArgumentsAreRejected;
     procedure TestDiagnosticsRetainSourceLocationAndCode;
     procedure TestSuccessfulResultMovesArtifactToRequestedName;
@@ -322,6 +323,40 @@ begin
   end;
 end;
 
+procedure TLWPTDelphiCompilerDriverTests.TestLibraryTargets;
+var
+  Driver: TLWPTDelphiCompilerDriver;
+  Raised: string;
+  Request: TLWPTBuildRequest;
+begin
+  Driver := TLWPTDelphiCompilerDriver.Create('dcc64.exe');
+  try
+    Request := FixtureRequest(Driver);
+    Request.OutputKind := BUILD_OUTPUT_LIBRARY;
+    Request.Outputs.Artifact := FScratchRoot + '/bin/probe-1.dll';
+    Expect<Boolean>(ArgumentsContain(Driver.BuildArguments(Request,
+      BuildCompilerInvocationOptions('', False)), '-TX.dll')).ToBe(True);
+  finally
+    Driver.Free;
+  end;
+  Driver := TLWPTDelphiCompilerDriver.Create('dccosxarm64.exe');
+  try
+    Request := FixtureRequest(Driver);
+    Request.OutputKind := BUILD_OUTPUT_LIBRARY;
+    Request.Outputs.LinkedName := '@rpath/libprobe.dylib';
+    Raised := '';
+    try
+      Driver.BuildArguments(Request, BuildCompilerInvocationOptions('', False));
+    except
+      on E: ELWPTCompilerDriverError do Raised := E.Message;
+    end;
+    Expect<Boolean>(Pos('it builds libraries for Windows', Raised) > 0)
+      .ToBe(True);
+  finally
+    Driver.Free;
+  end;
+end;
+
 procedure TLWPTDelphiCompilerDriverTests.
   TestArgumentsTranslateNeutralContract;
 var
@@ -523,6 +558,7 @@ begin
     TestProbeRejectsUnsupportedRequestedTarget);
   Test('neutral build fields translate deterministically',
     TestArgumentsTranslateNeutralContract);
+  Test('libraries are built for Windows only', TestLibraryTargets);
   Test('extra arguments cannot override driver-owned fields',
     TestManagedExtraArgumentsAreRejected);
   Test('normalized diagnostics retain Delphi source locations and codes',

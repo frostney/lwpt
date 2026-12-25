@@ -27,6 +27,7 @@ type
     procedure TestCompilerCanAdvertiseMultipleTargets;
     procedure TestCompatibilityRejectsUnsupportedDimensions;
     procedure TestCompatibilityRejectsChangedBuildIdentity;
+    procedure TestLibraryNameRoundTrips;
     procedure TestNormalisedBuildResultValidates;
     procedure TestProbeRequestRoundTrips;
     procedure TestBuildResultRoundTrips;
@@ -289,6 +290,29 @@ begin
   Expect<string>(Serialized).ToBe(SerializeBuildRequest(Request));
 end;
 
+procedure TLWPTBuildRequestTests.TestLibraryNameRoundTrips;
+var
+  Request: TLWPTBuildRequest;
+  Raised: Boolean;
+begin
+  Request := FixtureRequest;
+  Request.OutputKind := BUILD_OUTPUT_LIBRARY;
+  Request.Outputs.LinkedName := '@rpath/libexample.1.dylib';
+  Request := ParseBuildRequest(SerializeBuildRequest(Request));
+  Expect<string>(Request.OutputKind).ToBe(BUILD_OUTPUT_LIBRARY);
+  Expect<string>(Request.Outputs.LinkedName)
+    .ToBe('@rpath/libexample.1.dylib');
+  Request.OutputKind := BUILD_OUTPUT_EXECUTABLE;
+  Raised := False;
+  try
+    ValidateBuildRequest(Request);
+  except
+    on E: ELWPTBuildRequestError do
+      Raised := Pos('outputs.linked_name', E.Message) > 0;
+  end;
+  Expect<Boolean>(Raised).ToBe(True);
+end;
+
 procedure TLWPTBuildRequestTests.TestNormalisedBuildResultValidates;
 var
   BuildResult: TLWPTBuildResult;
@@ -391,6 +415,8 @@ begin
     TestCompatibilityRejectsChangedBuildIdentity);
   Test('unsupported compatibility dimensions are explicit',
     TestCompatibilityRejectsUnsupportedDimensions);
+  Test('a library request carries the name the library records',
+    TestLibraryNameRoundTrips);
   Test('normalised diagnostics, artifacts, and dependencies validate',
     TestNormalisedBuildResultValidates);
   Test('compiler probe request round-trips through canonical TOML',

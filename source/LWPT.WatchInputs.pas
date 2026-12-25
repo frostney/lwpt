@@ -72,6 +72,7 @@ uses
   StrUtils,
   SysUtils,
 
+  LWPT.BuildOutput,
   LWPT.BuildSession,
   LWPT.Command.Common,
   LWPT.Command.Dependencies,
@@ -292,15 +293,12 @@ begin
   ExcludeOutputs(FManifest.PostTest);
   for Entry in FManifest.BuildEntries do
   begin
-    Path := DeclaredOutputBase(Entry);
-    if Entry.HasTarget then ExcludeFile(TargetArtifactPath(Path, Entry.Target.OS))
+    if Entry.HasTarget then
+      ExcludeFile(PublishedOutputPath(Entry, Entry.Target.OS))
     else
-    begin
-      { Do not probe a compiler before its prerequisite hooks. Either
+      { Do not probe a compiler before its prerequisite hooks. Every
         spelling may be a binary, but a directory is always an input. }
-      ExcludeFile(Path);
-      ExcludeFile(TargetArtifactPath(Path, 'windows'));
-    end;
+      for Path in PossibleOutputPaths(Entry) do ExcludeFile(Path);
     ExcludeOutputs(Entry.PreBuild);
     ExcludeOutputs(Entry.PostBuild);
   end;

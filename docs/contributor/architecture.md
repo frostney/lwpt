@@ -460,7 +460,8 @@ LWPT's own `lwpt.toml` lists `lwpt` as a `[build]` entry with `source = "source/
 `LWPT.InstallLock.pas` (the lock that install and repair share),
 `LWPT.InstallJournal.pas` (interrupted transaction recovery),
 `LWPT.WorkerBudget.pas`,
-`LWPT.Command.*.pas`, `LWPT.CompilerDriver.pas`,
+`LWPT.Command.*.pas`, `LWPT.BuildOutput.pas` (published file names of build
+entries and the recorded names of libraries), `LWPT.CompilerDriver.pas`,
 `LWPT.CompilerDriver.FPC.pas`, `LWPT.CompilerDriver.Delphi.pas`,
 `LWPT.CompilerDriver.External.pas`,
 `LWPT.CompilerRegistry.pas`, `LWPT.ProcessRunner.pas`, `LWPT.Formatter.pas`,

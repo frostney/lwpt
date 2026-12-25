@@ -124,6 +124,8 @@ const
   FPC_DEV_ASSERTIONS_FLAG = '-Sa';
   FPC_FORCE_REBUILD_FLAG = '-B';
   FPC_OUTPUT_FLAG = '-o';
+  { FPC builds '-soname <name>' in a string[80]. }
+  FPC_SONAME_LIMIT = 72;
   FPC_STALE_COMPILATION_SIGNATURE = 'compilation raised exception internally';
   FPC_STALE_RESOURCE_SIGNATURE = 'error while compiling resources';
   FPC_RESOURCE_LIST_EXTENSION = '.reslst';
@@ -459,6 +461,25 @@ begin
          PROJECT_NAME]);
     AArguments.Add(ARequest.Inputs.ExtraArguments[ArgumentIndex]);
   end;
+end;
+
+{ FPC gives the Darwin linker no install name, which then becomes the private
+  path it links to. On ELF systems FPC passes the soname itself, after every
+  -k option, taken from the name of the -o file; it cuts a long one short. }
+procedure AddLinkedNameArguments(const ARequest: TLWPTBuildRequest;
+  const AArguments: TStrings);
+begin
+  if ARequest.Outputs.LinkedName = '' then Exit;
+  if IsDarwinOperatingSystem(ARequest.Target.OS) then
+  begin
+    AArguments.Add('-k-install_name');
+    AArguments.Add('-k' + ARequest.Outputs.LinkedName);
+  end
+  else if Length(ARequest.Outputs.LinkedName) > FPC_SONAME_LIMIT then
+    raise ELWPTCompilerDriverError.CreateFmt(
+      'compiler "%s" records at most %d characters of a soname, and "%s" '
+      + 'has %d', [FPC_COMPILER_ID, FPC_SONAME_LIMIT,
+       ARequest.Outputs.LinkedName, Length(ARequest.Outputs.LinkedName)]);
 end;
 
 function FindLastCharacter(const AValue: string; const ACharacter: Char):
@@ -1098,6 +1119,8 @@ begin
     end;
     if (AOptions.RebuildPolicy = crpForce) and (not ForceRebuildAdded) then
       Arguments.Add(FPC_FORCE_REBUILD_FLAG);
+    { Before the entry's flags, whose own -k-install_name then wins. }
+    AddLinkedNameArguments(ARequest, Arguments);
     AddExtraArguments(ARequest, Arguments);
     Arguments.Add(FPC_OUTPUT_FLAG + ARequest.Outputs.Artifact);
     Arguments.Add(ARequest.Inputs.EntryPoint);

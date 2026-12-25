@@ -511,6 +511,11 @@ begin
   if ARequest.OutputKind = BUILD_OUTPUT_UNIT then
     raise ELWPTCompilerDriverError.Create(
       'compiler "delphi" does not publish neutral unit outputs');
+  if ARequest.Outputs.LinkedName <> '' then
+    raise ELWPTCompilerDriverError.CreateFmt(
+      'compiler "%s" cannot set the name a library records for itself on '
+      + '%s; it builds libraries for Windows',
+      [DELPHI_COMPILER_ID, ARequest.Target.OS]);
   Arguments := TStringList.Create;
   try
     if ARequest.Outputs.ExecutableDirectory <> '' then
