@@ -1739,8 +1739,8 @@ begin
     Closing := '`} *)`';
   end;
   for Mode in TStringArray.Create('{$mode objfpc}', '{$mode delphi}',
-    '{$mode objfpc}{$modeswitch multilinestrings}') do Check(Mode, '../inc/value.inc');
-  Check('{$mode objfpc}', 'value.inc');
+    '{$mode objfpc}{$modeswitch multilinestrings}') do Check(Mode, '../inc/extra.inc');
+  Check('{$mode objfpc}', 'extra.inc');
 end;
 
 procedure TLWPTPrivateUnits.TestSourceSearch;
