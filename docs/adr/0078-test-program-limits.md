@@ -27,11 +27,13 @@ Set the limit in the manifest, in seconds, with none by default. A project
 knows how long its programs may take, and LWPT cannot choose a value that is
 right for all of them. The limit covers the program's run, not its compile,
 which has [a limit of its own](../contributor/tooling.md). The runner ends the
-whole process tree, as it does for a cancelled run.
+whole process tree, as it does for a cancelled run. A tree that it could not
+end is an internal error, not a time-out, because something is still running.
 
 Report a time-out as a state of its own, `timed-out`, in version 1 of the test
-report. The state only appears in projects that set a limit, so earlier
-reports and their readers keep working.
+report. The state only appears in projects that set a limit. A reader treats a
+state that it does not know as a failure. An older LWPT does not replace a
+report with this state.
 
 Always provide the temporary directory. It needs no setting, because a program
 that uses the usual variables notices only that the directory is empty. Set
@@ -41,7 +43,7 @@ Create it in the system's temporary directory, not in the build session. A
 test often puts a Unix socket, a compiler's output or a scratch project there.
 A session path is long enough to break the path limits of the first two, and a
 scratch project below the project root would find the outer project's files. The
-session is used only when the system's directory is not
+session is used, with a warning, only when the system's directory is not
 [safe to use](./0036-per-user-dependency-archive-cas.md).
 
 Leave the check for leftovers off by default, since many existing suites rely

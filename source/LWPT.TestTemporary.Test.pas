@@ -88,6 +88,7 @@ begin
   Path := CreateTestTemporaryDirectory(FScratch);
   WriteTextFile(Path + '/locked/file.txt', 'x');
   {$IFDEF UNIX}
+  { This does not stop the superuser, for whom the case proves less. }
   Expect<Integer>(FpChmod(Path + '/locked', &500)).ToBe(0);
   {$ELSE}
   Expect<Integer>(FileSetAttr(Path + '/locked/file.txt', faReadOnly))

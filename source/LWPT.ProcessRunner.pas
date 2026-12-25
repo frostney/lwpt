@@ -831,9 +831,10 @@ begin
     begin
       FailureMessage := Format('%s timed out after %d ms',
         [AOptions.OperationName, AOptions.TimeoutMilliseconds]);
+      { Only a tree that has ended is a plain time-out. }
       if TerminationFailure <> '' then
-        FailureMessage := FailureMessage + '; process-tree termination: '
-          + TerminationFailure;
+        raise ELWPTProcessRunnerError.Create(FailureMessage
+          + '; process-tree termination: ' + TerminationFailure);
       raise ELWPTProcessRunnerTimeout.Create(FailureMessage);
     end;
     if FailureMessage <> '' then

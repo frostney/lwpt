@@ -13,7 +13,9 @@ uses
 
   TestingPascalLibrary,
   Tests.LwptSubprocess,
-  Tests.Scratch;
+  Tests.Scratch,
+
+  LWPT.WorkerBudget;
 
 const
   { The growth a surviving child would show, and long enough to see it. }
@@ -101,6 +103,8 @@ begin
     + '  else'#10
     + '  begin'#10
     + '    WriteLn(''before the limit''); Flush(Output);'#10
+    + '    Save(''build/Sleeper.dir'', GetTempDir(False));'#10
+    + '    Save(IncludeTrailingPathDelimiter(GetTempDir(False)) + ''x'', '''');'#10
     + '    Save(''build/child.log'', ''started'');'#10
     + '    Child := TProcess.Create(nil);'#10
     + '    Child.Executable := ParamStr(0);'#10
@@ -120,6 +124,8 @@ begin
   Expect<Boolean>(Length(Before) > Length('started')).ToBe(True);
   Sleep(SURVIVOR_OBSERVATION_MILLISECONDS);
   Expect<string>(Recorded('child.log')).ToBe(Before);
+
+  Expect<Boolean>(DirectoryExists(Recorded('Sleeper.dir'))).ToBe(False);
 
   Report := Recorded('report.json');
   Expect<Boolean>(Pos('"status":"timed-out","exitCode":null', Report) > 0)
@@ -151,6 +157,11 @@ var
       + '  while (Wait < 1000)'#10
       + '    and not FileExists(''build/' + AOther + '.ready'') do'#10
       + '  begin Sleep(20); Inc(Wait); end;'#10
+      + '  if Wait = 1000 then Halt(3);'#10
+      + '  if (GetEnvironmentVariable(''TMPDIR'') <> GetEnvironmentVariable(''TMP''))'#10
+      + '    or (GetEnvironmentVariable(''TMPDIR'') <> GetEnvironmentVariable(''TEMP''))'#10
+      + '    or (IncludeTrailingPathDelimiter(GetEnvironmentVariable(''TMPDIR''))'#10
+      + '      <> Path) then Halt(4);'#10
       + '  Lines := TStringList.Create;'#10
       + '  Lines.LoadFromFile(Path + ''same.txt'');'#10
       + '  if Trim(Lines.Text) <> ''' + AName + ''' then Halt(2);'#10
@@ -161,7 +172,10 @@ begin
   SetupProject('bail = 0'#10);
   AddWriter('First', 'Second');
   AddWriter('Second', 'First');
-  Run := RunLwpt(['test', '--jobs=2'], FScratch, ['LWPT_WORKER_BUDGET=2']);
+  { The programs only meet when both workers of this run are free. }
+  Run := RunLwpt(['test', '--jobs=2'], FScratch, [WORKER_BUDGET_ENV + '=2',
+    WORKER_LEASE_TOKEN_ENV + '=',
+    WORKER_STATE_DIR_ENV + '=' + FScratch + '/worker-state']);
   DumpRunFailure('private temporary directories', Run, 0);
   Expect<Integer>(Run.ExitCode).ToBe(0);
   Expect<Boolean>(Recorded('First.dir') <> Recorded('Second.dir'))
@@ -174,14 +188,16 @@ procedure TTestLimitsIntegration.TestLeftoversFailWhenChecked;
 const
   LEAVE_FILE =
     'begin'#10
+    + '  Save(''build/Leaves.dir'', GetTempDir(False));'#10
     + '  Save(IncludeTrailingPathDelimiter(GetTempDir(False))'#10
     + '    + ''left.txt'', ''x'');'#10
+    + '  Halt(LEAVE_EXIT);'#10
     + 'end.'#10;
 var
   Run: TLwptResult;
 begin
   SetupProject('fail-on-leftovers = true'#10);
-  AddProgram('Leaves', LEAVE_FILE);
+  AddProgram('Leaves', 'const LEAVE_EXIT = 0;'#10 + LEAVE_FILE);
   AddProgram('Cleans',
     'var Path: string;'#10
     + 'begin'#10
@@ -190,15 +206,20 @@ begin
     + '  Save(Path, ''x'');'#10
     + '  if not DeleteFile(Path) then Halt(1);'#10
     + 'end.'#10);
+  { The program's own failure is the one to show. }
+  AddProgram('Breaks', 'const LEAVE_EXIT = 3;'#10 + LEAVE_FILE);
   Run := RunLwpt(['test'], FScratch);
   Expect<Integer>(Run.ExitCode).ToBe(1);
+  Expect<Boolean>(Pos('Breaks.Test.pas ... FAIL (exit 3)', Run.Stdout) > 0)
+    .ToBe(True);
+  Expect<Boolean>(DirectoryExists(Recorded('Leaves.dir'))).ToBe(False);
   Expect<Boolean>(Pos('Leaves.Test.pas ... FAIL (left in its temporary '
     + 'directory: left.txt)', Run.Stdout) > 0).ToBe(True);
   Expect<Boolean>(Pos('Cleans.Test.pas ... pass', Run.Stdout) > 0)
     .ToBe(True);
 
   SetupProject('bail = 0'#10);
-  AddProgram('Leaves', LEAVE_FILE);
+  AddProgram('Leaves', 'const LEAVE_EXIT = 0;'#10 + LEAVE_FILE);
   Run := RunLwpt(['test'], FScratch);
   DumpRunFailure('unchecked leftovers', Run, 0);
   Expect<Integer>(Run.ExitCode).ToBe(0);
