@@ -1793,8 +1793,8 @@ begin
         StartFailureLog := StartFailureReason + ' (' + Binary + ')'
           + LineEnding;
       end;
-      { The runner has ended the program's process tree. The log names a
-        part that it could not end. }
+      { The runner has ended the program's process tree. When it could not,
+        it raises another error, which is a worker error here. }
       on E: ELWPTProcessRunnerTimeout do
       begin
         TimeoutReason := Format('timed out after %d s', [FTimeoutSeconds]);
@@ -1822,8 +1822,12 @@ begin
     CleanupFailure := RemoveTestTemporaryDirectory(TemporaryDirectory);
   end;
   if CleanupFailure <> '' then
-    Output := Output + LineEnding + 'could not remove temporary directory "'
+  begin
+    CleanupFailure := 'could not remove temporary directory "'
       + TemporaryDirectory + '": ' + CleanupFailure + LineEnding;
+    Output := Output + LineEnding + CleanupFailure;
+    StartFailureLog := StartFailureLog + CleanupFailure;
+  end;
   if StartFailureReason <> '' then
   begin
     SetJobOutput(AIndex, False, StartFailureLog);
@@ -2577,7 +2581,8 @@ var
   DiscoveredTests, Tests: TStringList;
   UnitPaths: TStringArray;
   ModulesRoot, ProjectRoot, CollisionFirst, CollisionSecond,
-    InventoryPath, ManifestContentHash, VoidedInput: string;
+    InventoryPath, ManifestContentHash, TemporaryWarning,
+    VoidedInput: string;
   i, n, Passed, Failed, CompileFailed, Cancelled, Voided,
     EffectiveBail: Integer;
   Session: TLWPTBuildSession;
@@ -2771,7 +2776,9 @@ begin
         Scheduler.TimeoutSeconds := Man.TestTimeoutSeconds;
         Scheduler.FailOnLeftovers := Man.TestFailOnLeftovers;
         Scheduler.TemporaryParent := TestTemporaryParent(
-          Session.SessionRoot);
+          Session.SessionRoot, TemporaryWarning);
+        if TemporaryWarning <> '' then
+          WriteLn(ErrOutput, 'warning: ', TemporaryWarning);
         MarkWatchReady;
         if not AInventory then
           WriteLn('effective workers: ', Scheduler.EffectiveWorkerCount);

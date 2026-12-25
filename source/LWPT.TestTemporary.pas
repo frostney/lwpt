@@ -13,10 +13,12 @@ const
     'TMPDIR', 'TMP', 'TEMP');
 
 { The directory to create them in: the system's temporary directory, or
-  AFallback when that one is not safe to use. The names stay short, because
+  AFallback when that one is not safe to use; AWarning then says why and is
+  '' otherwise. The names stay short, because
   a socket's or a compiler's path limit applies to what a test puts below
   them. Call before starting workers, as for TrustedTemporaryParent. }
-function TestTemporaryParent(const AFallback: string): string;
+function TestTemporaryParent(const AFallback: string;
+  out AWarning: string): string;
 { A new, empty directory only this user can enter. }
 function CreateTestTemporaryDirectory(const AParent: string): string;
 { What lies directly in ADirectory, sorted, on one terminal-safe line and a
@@ -46,12 +48,19 @@ const
   LISTED_LEFTOVERS = 10;
   LEFTOVER_NAME_LENGTH = 120;
 
-function TestTemporaryParent(const AFallback: string): string;
+function TestTemporaryParent(const AFallback: string;
+  out AWarning: string): string;
 begin
+  AWarning := '';
   try
     Result := TrustedTemporaryParent(GetTempDir(False));
   except
-    on E: ELWPTError do Result := AFallback;
+    on E: ELWPTError do
+    begin
+      AWarning := 'test programs get temporary directories in "' + AFallback
+        + '" because the system''s is not usable: ' + E.Message;
+      Result := AFallback;
+    end;
   end;
 end;
 

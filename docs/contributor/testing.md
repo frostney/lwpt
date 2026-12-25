@@ -169,10 +169,17 @@ the selected compiler, requested target, or session-private outputs are
 rejected. Dependency manifests never contribute test flags, and lifecycle
 hook commands do not inherit them.
 
+Each `*.Test.pas` file sets its own compiler mode via its include directives. `lwpt test` does **not** force `-M<mode>` — every test file in this codebase ends up in delphi mode (either via an explicit `{$mode delphi}{$H+}` header or via `{$I Shared.inc}`), and forcing a mode would conflict with future workspace-package test files that ship their own directives.
+
+### Limit a test program
+
+The root manifest's settings apply; a dependency's or package's do not.
+
 `timeout-seconds` limits how long each test program may run; compiling does
 not count. LWPT ends a program past the limit together with the processes it
 started, reports `FAIL (timed out after 120 s)` and keeps what the program had
-printed in its log. The [test report](../user/build-system.md#save-test-results)
+printed in its log. If a process survives, the result is an internal error
+instead. The [test report](../user/build-system.md#save-test-results)
 shows it as `timed-out`.
 
 Each test program gets an empty temporary directory of its own. `TMPDIR`,
@@ -180,10 +187,9 @@ Each test program gets an empty temporary directory of its own. `TMPDIR`,
 the program ends. Two programs can therefore use the same temporary file name,
 and one that needs to hand a file to another has to put it elsewhere, such as
 below `build/`. With `fail-on-leftovers`, a program that passes but leaves
-anything in the directory fails, and the message names what it left. See
+anything in the directory fails, and the message names what it left. The test
+report shows it as `run-failed` with exit code 0. See
 [ADR-0078](../adr/0078-test-program-limits.md).
-
-Each `*.Test.pas` file sets its own compiler mode via its include directives. `lwpt test` does **not** force `-M<mode>` — every test file in this codebase ends up in delphi mode (either via an explicit `{$mode delphi}{$H+}` header or via `{$I Shared.inc}`), and forcing a mode would conflict with future workspace-package test files that ship their own directives.
 
 ## E2E tests cross a real boundary
 
