@@ -1,6 +1,6 @@
 { Build a shared library through the public CLI and use it from C: linked at
   start-up and loaded at run time, from a fresh build and from the cache.
-  Needs a C compiler: cc, or clang and llvm-lib on Windows. }
+  Needs a C compiler: cc, or LLVM's clang, lld-link and llvm-lib on Windows. }
 program SharedLibrary.E2E.Test;
 
 {$mode delphi}{$H+}
@@ -246,10 +246,12 @@ begin
   Run(FCompiler, [FRoot + '/loaded.c', '-o', Loaded
     {$IFDEF LINUX}, '-ldl'{$ENDIF}]);
   {$ELSE}
-  Run(FCompiler, ['--target=' + ClangTarget, FRoot + '/linked.c', '-o',
-    Linked, FRoot + '/project/build/' + ChangeFileExt(APublished, '.lib')]);
-  Run(FCompiler, ['--target=' + ClangTarget, FRoot + '/loaded.c', '-o',
-    Loaded]);
+  { Microsoft's linker starts vctip.exe, which outlives it. }
+  Run(FCompiler, ['--target=' + ClangTarget, '-fuse-ld=lld',
+    FRoot + '/linked.c', '-o', Linked,
+    FRoot + '/project/build/' + ChangeFileExt(APublished, '.lib')]);
+  Run(FCompiler, ['--target=' + ClangTarget, '-fuse-ld=lld',
+    FRoot + '/loaded.c', '-o', Loaded]);
   {$ENDIF}
   Expect<Boolean>(DeleteFile(FRoot + '/project/build/' + APublished))
     .ToBe(True);
