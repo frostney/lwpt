@@ -23,6 +23,8 @@ uses
 const
   UNIX_LINKS = 'the tests make symbolic links only on Unix';
   UNIX_PERMISSIONS = 'permission bits exist only on Unix';
+  PERMISSIONS_BIND = 'permission bits exist only on Unix and do not bind '
+    + 'the superuser';
   WINDOWS_ONLY = 'exists only on Windows';
   PREFIX = 'tpl-file-system-';
   KEPT_NAME = 'kept.txt';
@@ -118,7 +120,14 @@ const
   {$ELSE}
   ANY_BYTES_NAME_A_FILE = False;
   {$ENDIF}
+var
+  PermissionsBind: Boolean;
 begin
+  {$IFDEF UNIX}
+  PermissionsBind := FpGetEUid <> 0;
+  {$ELSE}
+  PermissionsBind := False;
+  {$ENDIF}
   Test('a temp directory skips exactly the name already taken',
     TestTempDirSkipsATakenName);
   Test('a temp directory and a temp file name skip a file or link',
@@ -141,10 +150,10 @@ begin
     TestRemovesALinkGivenAsThePath, UNIX_LINKS);
   TestWhen(ON_UNIX, 'removal takes a directory without permissions',
     TestRemovesALockedDirectory, UNIX_PERMISSIONS);
-  TestWhen(ON_UNIX, 'removal reports an entry it cannot remove',
-    TestReportsAnEntryItCannotRemove, UNIX_PERMISSIONS);
-  TestWhen(ON_UNIX, 'removal reports an entry it cannot read',
-    TestReportsAnEntryItCannotRead, UNIX_PERMISSIONS);
+  TestWhen(PermissionsBind, 'removal reports an entry it cannot remove',
+    TestReportsAnEntryItCannotRemove, PERMISSIONS_BIND);
+  TestWhen(PermissionsBind, 'removal reports an entry it cannot read',
+    TestReportsAnEntryItCannotRead, PERMISSIONS_BIND);
   TestWhen(ON_UNIX, 'removal takes names the code page cannot spell',
     TestRemovesNamesTheCodePageCannotSpell,
     'only Unix takes the code page of file names from the locale');
@@ -351,6 +360,9 @@ begin
     Expect<Integer>(DefaultFileSystemCodePage).ToBe(CP_ASCII);
     Expect<Integer>(DefaultRTLFileSystemCodePage).ToBe(CP_ASCII);
     Expect<Integer>(DefaultSystemCodePage).ToBe(System);
+    { The test may change this one itself. }
+    if System = CP_UTF8 then DefaultSystemCodePage := CP_ASCII
+    else DefaultSystemCodePage := CP_UTF8;
   finally
     RestoreProcessCodePages(Saved);
   end;
@@ -423,15 +435,14 @@ begin
   end;
 end;
 
-{ The superuser removes both all the same. }
 procedure TFileSystemTests.TestReportsAnEntryItCannotRemove;
 begin
-  Expect<Boolean>(RemovesChildUnder(FRoot, &500)).ToBe(FpGetEUid = 0);
+  Expect<Boolean>(RemovesChildUnder(FRoot, &500)).ToBe(False);
 end;
 
 procedure TFileSystemTests.TestReportsAnEntryItCannotRead;
 begin
-  Expect<Boolean>(RemovesChildUnder(FRoot, 0)).ToBe(FpGetEUid = 0);
+  Expect<Boolean>(RemovesChildUnder(FRoot, 0)).ToBe(False);
 end;
 
 procedure TFileSystemTests.TestRemovesNamesTheCodePageCannotSpell;
@@ -528,7 +539,8 @@ begin
   try
     Command.Executable := GetEnvironmentVariable('ComSpec');
     Command.Parameters.Add('/C');
-    Command.Parameters.Add('mklink /J "' + ALinkPath + '" "' + ATarget + '"');
+    Command.Parameters.Add('mklink /J "' + ALinkPath + '" "' + ATarget
+      + '" >NUL');
     Command.Execute;
     StartedAt := GetTickCount64;
     while Command.Running

@@ -669,7 +669,7 @@ has helpers for tests that need real files:
 | --- | --- |
 | `CreateUniqueTempDir(Prefix)` | Creates an empty directory under the temporary directory. No other running process can pick its name. |
 | `UniqueTempFileName(Prefix)` | Names a file there in the same way, without creating it. |
-| `RemoveTempTree(Path)` | Removes a tree and says whether it is gone. It never follows a link. On Unix it restores permissions the test took away; on Windows it clears the read-only attribute. It refuses a relative path, a root and a path with a `.` or `..` name. |
+| `RemoveTempTree(Path)` | Removes a tree and says whether it is gone. It never follows a link. On Unix it first gives the owner full access to each directory; on Windows it clears the read-only attribute. It refuses a relative path, a root and a path with a `.` or `..` name. |
 | `UseProcessCodePage(CodePage)`, `RestoreProcessCodePages(Saved)` | Set the file-system code pages for one test, as another locale would, and put them back. |
 | `CreateFileNamedByBytes(Directory, Bytes, Content)` | Creates a file named by exactly those bytes. Unix only. |
 

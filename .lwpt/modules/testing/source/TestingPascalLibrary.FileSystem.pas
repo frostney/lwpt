@@ -97,9 +97,9 @@ var
 
 function NextUniqueTempName(const APrefix: string): string;
 begin
-  Inc(UniqueTempNameCount);
   Result := IncludeTrailingPathDelimiter(GetTempDir(False)) + APrefix
-    + IntToStr(GetProcessID) + '-' + IntToStr(UniqueTempNameCount);
+    + IntToStr(GetProcessID) + '-'
+    + IntToStr(InterLockedIncrement(UniqueTempNameCount));
 end;
 
 function UseProcessCodePage(

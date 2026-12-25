@@ -326,26 +326,36 @@ end;
 
 procedure TRunnerTests.TestNonAsciiMismatchShowsText;
 var
-  Actual, Expected, Shown: string;
-  Saved: TSystemCodePage;
-begin
+  Actual, Expected, Message: string;
+
   { An exception's message is an AnsiString in the system code page. }
-  Actual := 'caf' + WideChar($00E9) + WideChar($D83D) + WideChar($DE00);
-  Expected := WideChar($00FC) + 'ber';
-  Shown := '';
-  Saved := DefaultSystemCodePage;
-  DefaultSystemCodePage := CP_UTF8;
-  try
+  function Shown: string;
+  begin
+    Result := '';
     try
       Expect<string>(Actual).ToBe(Expected);
     except
-      on E: ETestAssertionError do Shown := string(E.Message);
+      on E: ETestAssertionError do Result := string(E.Message);
     end;
+  end;
+
+var
+  Saved: TSystemCodePage;
+  ShownInUTF8: string;
+begin
+  Actual := 'caf' + WideChar($00E9) + WideChar($D83D) + WideChar($DE00);
+  Expected := WideChar($00FC) + 'ber';
+  Message := 'Expected "' + Actual + '" to be "' + Expected + '"';
+  { The machine's own code page may not spell every character. }
+  Expect<string>(Shown).ToBe(string(AnsiString(Message)));
+  Saved := DefaultSystemCodePage;
+  DefaultSystemCodePage := CP_UTF8;
+  try
+    ShownInUTF8 := Shown;
   finally
     DefaultSystemCodePage := Saved;
   end;
-  Expect<Boolean>(Shown = 'Expected "' + Actual + '" to be "' + Expected + '"')
-    .ToBe(True);
+  Expect<string>(ShownInUTF8).ToBe(Message);
 end;
 
 procedure TRunnerTests.TestFailuresKeepTheirDetail;
@@ -463,17 +473,21 @@ procedure TRunnerTests.TestAfterEachRemovesTheTempDirOfAFailedTest;
 var
   Runner: TTestRunner;
   Suite: TTempDirSuite;
+  TempDir: string;
 begin
+  TempDir := '';
   Runner := TTestRunner.Create;
   try
     Runner.Silent := True;
     Suite := TTempDirSuite.Create('temp directory suite');
     Runner.AddSuite(Suite);
     Runner.Run;
+    TempDir := Suite.FTempDir;
     Expect<string>(Runner.Results[0].ErrorMessage).ToBe('Expected 1 to be 2');
-    Expect<Boolean>(Suite.FTempDir <> '').ToBe(True);
-    Expect<Boolean>(DirectoryExists(Suite.FTempDir)).ToBe(False);
+    Expect<Boolean>(TempDir <> '').ToBe(True);
+    Expect<Boolean>(DirectoryExists(TempDir)).ToBe(False);
   finally
+    RemoveTempTree(TempDir);
     Runner.Free;
   end;
 end;
