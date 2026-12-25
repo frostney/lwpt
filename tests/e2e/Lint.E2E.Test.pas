@@ -605,9 +605,18 @@ end;
   program from the position and name of a declaration after the form. }
 procedure TLWPTLintE2E.TestParserGaps;
 const
-  Programs: array[0..17] of string = (
+  Programs: array[0..22] of string = (
     'procedure A; noinline; begin end; var B: Byte; begin end.|1:53 B=Byte',
     'procedure A noinline; begin end; var B: Byte; begin end.|1:52 B=Byte',
+    'procedure A; stdcall; noinline; begin end; var B: Byte; begin end.|1:62 B=Byte',
+    'procedure A; cppdecl; interrupt; iocheck; begin end; var B: Byte; begin end.|1:72'
+      + ' B=Byte',
+    'procedure A; rtlproc; begin end; procedure C; softfloat; begin end; var B: Byte;'
+      + ' begin end.|1:87 B=Byte',
+    'procedure A; procedure C; local; begin end; var B: Byte; begin end; begin'
+      + ' end.|1:63 B=Byte',
+    'procedure A(out Local; constref Near; out Inline; C: Byte); begin end; var B:'
+      + ' Byte; begin end.|1:90 B=Byte',
     'procedure A(C: Byte) cdecl noinline; begin end; var B: Byte; begin end.|1:67 B=Byte',
     'function A: Byte; noinline; forward; function A: Byte; begin A := 1 end; var B: Byte;'
       + ' begin end.|1:92 B=Byte',

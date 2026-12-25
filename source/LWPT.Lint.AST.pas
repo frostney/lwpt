@@ -157,7 +157,7 @@ type
     function Position(const AElement: TPasElement): TLWPTLintPosition;
     procedure Visit(AElement: TPasElement; AArgument: Pointer);
     procedure Connect;
-    function NewScanner: TLWPTLintScanner;
+    function NewScanner(const AIncludeDepth: Integer): TLWPTLintScanner;
     procedure ReadTokens;
     procedure SaveOriginalTypes;
     function OriginalMessage(const AMessage, AFilename: string; const ALine: Integer): string;
@@ -505,15 +505,23 @@ begin
   Result := NameAt(AItem) or (WordAt(AItem) = ':');
 end;
 
-{ "inline;" ends a routine heading or one of its directives, and is a call
-  inside a body or in the initialization section. }
+{ "inline;" ends a routine heading or one of its directives. It is a call
+  inside a body or in the initialization section, and a parameter in
+  "(out Inline; B: Byte)". }
 function TLWPTActiveTokens.RoutineDirective(AItem: Integer): Boolean;
+var
+  Depth: Integer;
 begin
   Dec(AItem);
   if (WordAt(AItem) <> ';') and (WordAt(AItem) <> ')') and not NameAt(AItem) then
     Exit(False);
+  Depth := 0;
+  if WordAt(AItem) = ')' then Inc(Depth);
   repeat
     Dec(AItem);
+    if WordAt(AItem) = ')' then Inc(Depth)
+    else if WordAt(AItem) = '(' then Dec(Depth);
+    if Depth < 0 then Exit(False);
     if (WordAt(AItem) = 'procedure') or (WordAt(AItem) = 'function')
       or (WordAt(AItem) = 'operator') then Exit(True);
   until (AItem < 0) or (WordAt(AItem) = 'begin') or (WordAt(AItem) = 'end')
@@ -604,7 +612,8 @@ end;
 { Change what the parser reads where it would refuse valid Pascal. }
 procedure TLWPTActiveTokens.Adapt;
 const
-  { Every parser version reads these two in the same places. }
+  { Every parser version reads these two after a routine heading. FCL 3.2
+    reads no "far" after a procedural type and no second one. }
   LongDirective = 'cdecl';
   ShortDirective = 'far';
 var
@@ -1113,7 +1122,7 @@ begin
   end;
 end;
 
-function TLWPTLintTree.NewScanner: TLWPTLintScanner;
+function TLWPTLintTree.NewScanner(const AIncludeDepth: Integer): TLWPTLintScanner;
 begin
   Result := TLWPTLintScanner.Create(FInputs);
   try
@@ -1127,7 +1136,7 @@ begin
     Result.AddDefine('CPU64', True);
     Result.AddDefine('ENDIAN_LITTLE', True);
     Result.AddMacro('FPC_FULLVERSION', '30202', True);
-    Result.MaxIncludeStackDepth := MaxIncludeDepth;
+    Result.MaxIncludeStackDepth := AIncludeDepth;
   except
     Result.Free;
     raise;
@@ -1149,7 +1158,7 @@ begin
   Prefixes := 0;
   Includes := FInputs.FIncludes;
   Expanded := FInputs.FExpanded;
-  Scanner := NewScanner;
+  Scanner := NewScanner(MaxIncludeDepth);
   try
     Scanner.OpenFile(FSource.Info.RootRelativePath);
     repeat
@@ -1252,10 +1261,9 @@ var
 begin
   Path := FSource.Info.RootRelativePath;
   ReadTokens;
-  Scanner := NewScanner;
-  FScanner := Scanner;
   { ReadTokens applied the include limit. AddParameters needs one level more. }
-  Scanner.MaxIncludeStackDepth := MaxIncludeDepth + 1;
+  Scanner := NewScanner(MaxIncludeDepth + 1);
+  FScanner := Scanner;
   Parser := nil;
   Module := nil;
   try
