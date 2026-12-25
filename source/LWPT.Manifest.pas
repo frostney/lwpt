@@ -16,6 +16,9 @@ uses
   TOML;
 
 const
+  { The values of a build entry's kind, as the manifest spells them. }
+  BUILD_KIND_PROGRAM = 'program';
+  BUILD_KIND_LIBRARY = 'library';
   MANIFEST_DUPLICATION_DEFAULT_MINIMUM_TOKENS = 100;
   { ADR-0051: the registry source prefix, and the [registries] key naming
     the default alias (reserved as an alias). }
@@ -1803,8 +1806,8 @@ end;
 
 function BuildKindName(const AEntry: TLWPTBuildEntry): string;
 begin
-  if AEntry.Kind = BUILD_OUTPUT_LIBRARY then Result := AEntry.Kind
-  else Result := 'program';
+  if AEntry.Kind = BUILD_OUTPUT_LIBRARY then Result := BUILD_KIND_LIBRARY
+  else Result := BUILD_KIND_PROGRAM;
 end;
 
 procedure ParseBuildKind(const ANode: TTOMLNode; const APath: string;
@@ -1812,11 +1815,11 @@ procedure ParseBuildKind(const ANode: TTOMLNode; const APath: string;
 var
   Kind: string;
 begin
-  Kind := TomlStr(ANode, 'kind', 'program');
-  if Kind = 'library' then AEntry.Kind := BUILD_OUTPUT_LIBRARY
-  else if Kind <> 'program' then
-    raise EManifestError.CreateFmt(
-      '%s.kind must be "program" or "library", got "%s"', [APath, Kind]);
+  Kind := TomlStr(ANode, 'kind', BUILD_KIND_PROGRAM);
+  if Kind = BUILD_KIND_LIBRARY then AEntry.Kind := BUILD_OUTPUT_LIBRARY
+  else if Kind <> BUILD_KIND_PROGRAM then
+    raise EManifestError.CreateFmt('%s.kind must be "%s" or "%s", got "%s"',
+      [APath, BUILD_KIND_PROGRAM, BUILD_KIND_LIBRARY, Kind]);
   AEntry.InterfaceVersion := TomlStr(ANode, 'interface-version', '');
   AEntry.InstallName := TomlStr(ANode, 'install-name', '');
   AEntry.SoName := TomlStr(ANode, 'soname', '');
@@ -1835,6 +1838,18 @@ var
         '%s.%s applies to a library; add kind = "library"', [APath, AField]);
   end;
 
+  { Compilers pass these names to a linker, some of them unquoted. }
+  procedure RejectSpaces(const AField, AValue: string);
+  var
+    Symbol: Char;
+  begin
+    for Symbol in AValue do
+      if Symbol in [#0..' ', '"', ''''] then
+        raise EManifestError.CreateFmt(
+          'a library''s names cannot contain spaces or quotes; %s.%s has "%s"',
+          [APath, AField, AValue]);
+  end;
+
 begin
   RequireLibrary('interface-version', AEntry.InterfaceVersion);
   RequireLibrary('install-name', AEntry.InstallName);
@@ -1850,8 +1865,13 @@ begin
       '%s.interface-version has no effect: output "%s" already names the '
       + 'file. Put the version in that name or drop its extension',
       [APath, AEntry.Output]);
+  if AEntry.Kind = BUILD_OUTPUT_LIBRARY then
+    RejectSpaces('output', ExtractFileName(DeclaredOutputBase(AEntry)));
+  RejectSpaces('install-name', AEntry.InstallName);
+  RejectSpaces('soname', AEntry.SoName);
   { The library is linked under this name. }
-  if (Pos('/', AEntry.SoName) > 0) or (Pos('\', AEntry.SoName) > 0) then
+  if (Pos('/', AEntry.SoName) > 0) or (Pos('\', AEntry.SoName) > 0)
+     or (AEntry.SoName = '.') or (AEntry.SoName = '..') then
     raise EManifestError.CreateFmt(
       '%s.soname "%s" must be a file name without a directory',
       [APath, AEntry.SoName]);

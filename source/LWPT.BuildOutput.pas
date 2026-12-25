@@ -37,6 +37,10 @@ implementation
 
 const
   RUNTIME_PATH_PREFIX = '@rpath/';
+  LIBRARY_PREFIX = 'lib';
+  ELF_LIBRARY_EXTENSION = '.so';
+  DARWIN_LIBRARY_EXTENSION = '.dylib';
+  WINDOWS_LIBRARY_EXTENSION = '.dll';
 
 function OutputIsFileName(const AEntry: TLWPTBuildEntry): Boolean;
 begin
@@ -63,19 +67,19 @@ begin
   if IsWindowsOperatingSystem(ATargetOS) then
   begin
     if Version <> '' then Name := Name + '-' + Version;
-    Name := Name + '.dll';
+    Name := Name + WINDOWS_LIBRARY_EXTENSION;
   end
   else
   begin
-    Name := 'lib' + Name;
+    Name := LIBRARY_PREFIX + Name;
     if IsDarwinOperatingSystem(ATargetOS) then
     begin
       if Version <> '' then Name := Name + '.' + Version;
-      Name := Name + '.dylib';
+      Name := Name + DARWIN_LIBRARY_EXTENSION;
     end
     else
     begin
-      Name := Name + '.so';
+      Name := Name + ELF_LIBRARY_EXTENSION;
       if Version <> '' then Name := Name + '.' + Version;
     end;
   end;

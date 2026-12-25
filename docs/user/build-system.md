@@ -878,9 +878,11 @@ published file name, on macOS with `@rpath/` in front. Set `install-name`
 ignored on the other systems. Windows has no such setting: a program asks for
 the DLL named in its import library.
 
+None of these names can contain spaces.
+
 The declared kind has to match the source. LWPT stops before compiling a
 `library` source in an entry without the key, or another source in an entry
-with it. FPC builds libraries for every target and Delphi for Windows. Blaise
+with it. A header inside a conditional block is left to the compiler. FPC builds libraries for every target and Delphi for Windows. Blaise
 and Lakon refuse them. `--run` needs a program.
 
 Use `--mode release` for a library that another language loads. A development

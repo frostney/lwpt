@@ -38,6 +38,7 @@ type
     procedure TestAssemblerRoutineBodyIsExecutable;
     procedure TestRoutineDeclarationKindsAndNoBody;
     procedure TestEmptyAndInterfaceOnlySources;
+    procedure TestSourceHeaders;
   end;
 
 function RegionCount(const ADocument: TLWPTPascalDocument;
@@ -432,6 +433,31 @@ begin
   Expect<Integer>(Length(Document.Regions)).ToBe(0);
 end;
 
+procedure TPascalRegionTests.TestSourceHeaders;
+
+  procedure Check(const ASource, AWord: string;
+    const AHeader: TLWPTPascalHeader);
+  var
+    Word: string;
+  begin
+    Expect<Integer>(Ord(ReadPascalHeader(ASource, 'header.pas', Word)))
+      .ToBe(Ord(AHeader));
+    Expect<string>(Word).ToBe(AWord);
+  end;
+
+begin
+  Check('LIBRARY Engine;', 'library', phPlain);
+  Check(#$EF#$BB#$BF'library Engine;', 'library', phPlain);
+  Check('{ note } {$mode delphi} program App;', 'program', phPlain);
+  Check('{$IFDEF FPC}{$MODE DELPHI}{$ENDIF} library Engine;', 'library',
+    phPlain);
+  Check('begin end.', 'begin', phPlain);
+  Check('{$IFDEF X}library{$ELSE}program{$ENDIF} Engine;', 'library',
+    phConditional);
+  Check('{$I shared.inc} library Engine;', 'library', phAfterInclude);
+  Check('{$mode delphi}', '', phMissing);
+end;
+
 procedure TPascalRegionTests.SetupTests;
 begin
   Test('separates nested routine bodies, declarations, and unit sections',
@@ -455,6 +481,7 @@ begin
     TestRoutineDeclarationKindsAndNoBody);
   Test('handles empty and interface-only source documents',
     TestEmptyAndInterfaceOnlySources);
+  Test('reads what the start of a source declares', TestSourceHeaders);
 end;
 
 begin

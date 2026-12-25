@@ -733,80 +733,55 @@ begin
   end;
 end;
 
-{ The first word of a Pascal source, or '' when only the compiler can tell
-  what the source is: the file is missing, or a conditional directive or an
-  include comes first. A headerless program answers with its own first word. }
-function SourceHeaderWord(const AProjectRoot, ASource: string): string;
-var
-  Content: string;
-  Token: TLWPTPascalToken;
+procedure RefuseRunKind(const AKind, ASource: string);
 begin
-  Result := '';
-  if CaptureInputFile(AProjectRoot, ASource, Content) = 'missing' then Exit;
-  if Copy(Content, 1, 3) = #$EF#$BB#$BF then Delete(Content, 1, 3);
-  for Token in TokenizePascal(Content, ASource, False, True) do
-  begin
-    if Token.Kind <> ptDirective then Exit(LowerCase(Token.Text));
-    if PascalIncludeDirective(Token)
-       or (PascalConditionalDirectiveDelta(Token) <> 0) then Exit;
-  end;
+  raise ELWPTError.CreateFmt('--run needs a program, found %s in "%s"',
+    [AKind, ASource]);
 end;
 
 { A library built as a program would get no library name, and a program built
-  as a library would get one. }
+  as a library would get one. The compiler reports a missing source. }
 procedure CheckEntryKind(const AProjectRoot: string;
   const AEntry: TLWPTBuildEntry);
 var
-  Word: string;
+  Content, Word: string;
+  Header: TLWPTPascalHeader;
 begin
-  Word := SourceHeaderWord(AProjectRoot, AEntry.Source);
-  if Word = '' then Exit;
-  if AEntry.Kind = BUILD_OUTPUT_LIBRARY then
+  if CaptureInputFile(AProjectRoot, AEntry.Source, Content) = 'missing' then
+    Exit;
+  Header := ReadPascalHeader(Content, AEntry.Source, Word);
+  if Header in [phMissing, phConditional] then Exit;
+  if AEntry.Kind <> BUILD_OUTPUT_LIBRARY then
   begin
-    if Word <> 'library' then
-      raise ELWPTError.CreateFmt('build entry "%s" has kind = "library", '
-        + 'but "%s" is not a library', [AEntry.Name, AEntry.Source]);
+    if Word = 'library' then
+      raise ELWPTError.CreateFmt('"%s" is a library; add kind = "library" to '
+        + 'build entry "%s"', [AEntry.Source, AEntry.Name]);
   end
-  else if Word = 'library' then
-    raise ELWPTError.CreateFmt('"%s" is a library; add kind = "library" to '
-      + 'build entry "%s"', [AEntry.Source, AEntry.Name]);
+  else if (Word <> 'library') and ((Header = phPlain) or (Word = 'program')
+       or (Word = 'unit') or (Word = 'package')) then
+    raise ELWPTError.CreateFmt('build entry "%s" has kind = "library", '
+      + 'but "%s" is not a library', [AEntry.Name, AEntry.Source]);
 end;
 
 procedure CheckProgramSource(const AProjectRoot, ASource: string);
 var
-  Content: string;
-  Tokens: TLWPTPascalTokenArray;
-  Token: TLWPTPascalToken;
-  Depth: Integer;
+  Content, Word: string;
 begin
   if (ASource = '') or (CaptureInputFile(AProjectRoot, ASource, Content) = 'missing') then
     raise ELWPTError.CreateFmt('--run needs a program source at "%s"', [ASource]);
-  if Copy(Content, 1, 3) = #$EF#$BB#$BF then Delete(Content, 1, 3);
-  Tokens := TokenizePascal(Content, ASource, False, True);
-  Depth := 0;
-  for Token in Tokens do
-  begin
-    if Token.Kind = ptDirective then
-    begin
-      if PascalIncludeDirective(Token) then
-        raise ELWPTError.CreateFmt(
-          '--run needs a program declaration before an include in "%s"', [ASource]);
-      Inc(Depth, PascalConditionalDirectiveDelta(Token));
-      Continue;
-    end;
-    { Tokenization retains inactive branches. Never infer the executable
-      kind from just the first branch of a conditional declaration. }
-    if Depth <> 0 then
+  case ReadPascalHeader(Content, ASource, Word) of
+    phMissing:
+      raise ELWPTError.CreateFmt('--run needs a program source at "%s"', [ASource]);
+    phAfterInclude:
+      raise ELWPTError.CreateFmt(
+        '--run needs a program declaration before an include in "%s"', [ASource]);
+    phConditional:
       raise ELWPTError.CreateFmt(
         '--run needs an unconditional program declaration in "%s"', [ASource]);
-    if SameText(Token.Text, 'unit') or SameText(Token.Text, 'library')
-      or SameText(Token.Text, 'package') then
-      raise ELWPTError.CreateFmt('--run needs a program, found %s in "%s"',
-        [Token.Text, ASource]);
-    { FPC accepts headerless programs. Leave the body to the driver. }
-    Exit;
   end;
-  raise ELWPTError.CreateFmt('--run needs a program source at "%s"', [ASource]);
+  { FPC accepts headerless programs. Leave the body to the driver. }
+  if (Word = 'unit') or (Word = 'library') or (Word = 'package') then
+    RefuseRunKind(Word, ASource);
 end;
 
 procedure RequireRunnableBuild(const ARequest: TLWPTBuildRequest);
@@ -1558,8 +1533,11 @@ begin
         Result := Index;
       end;
   end;
-  if (Result >= 0) and (AEntries[Result].Source = '') then
+  if Result < 0 then Exit;
+  if AEntries[Result].Source = '' then
     raise ELWPTError.Create('--run needs a program source');
+  if AEntries[Result].Kind = BUILD_OUTPUT_LIBRARY then
+    RefuseRunKind(BuildKindName(AEntries[Result]), AEntries[Result].Source);
 end;
 
 function ChooseBuild(const AManifestPath: string; const AManifest: TManifest;
@@ -2129,10 +2107,10 @@ begin
                   RequireFullWatchBuild;
                 if i = RunIndex then
                 begin
-                  CheckProgramSource(ProjectRoot, Plan.Request.Inputs.EntryPoint);
                   RequireRunnableBuild(Plan.Request);
-                end;
-                CheckEntryKind(ProjectRoot, Man.BuildEntries[i]);
+                  CheckProgramSource(ProjectRoot, Plan.Request.Inputs.EntryPoint);
+                end
+                else CheckEntryKind(ProjectRoot, Man.BuildEntries[i]);
                 Jobs[i] := TLWPTBuildJob.Create(AManifestPath, Man,
                   ManifestContentHash, Man.BuildEntries[i], Plan, ARelease, AClean,
                   Session, WorkerSession, Lease, EntryDrivers[i], Cache,

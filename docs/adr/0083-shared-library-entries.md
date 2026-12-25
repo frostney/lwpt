@@ -16,6 +16,10 @@ Implemented in [`LWPT.BuildOutput`](../../source/LWPT.BuildOutput.pas), the
 [library tests](../../tests/e2e/SharedLibrary.E2E.Test.pas). The current
 contract is in the [build guide](../user/build-system.md#build-a-shared-library).
 
+Extends the build entries of [0013](./0013-run-subcommand-and-build-rename.md),
+the private staging of [0020](./0020-isolated-build-sessions.md) and the build
+request of [0022](./0022-compiler-neutral-build-request.md).
+
 ## Context
 
 LWPT compiled a `library` source as if it were a program. The compiler wrote it
@@ -28,8 +32,10 @@ so a program linked with the library looked for a file that no longer existed.
 
 State the kind in the manifest. Commands that never open the source, such as
 `build --list`, and an entry whose source does not exist before its prebuild
-hook still need it. The build compares the kind with the source's first word
-and refuses a mismatch, so a missing key cannot publish a badly named library.
+hook still need it. The build compares the kind with the source's header and
+refuses a mismatch, so a missing key cannot publish a badly named library. Only
+a header inside a conditional block, or one that an include may hold, is left
+to the compiler.
 
 Derive the name instead of asking for one per target. Linux and the BSDs put
 the version after `.so`, macOS puts it before `.dylib`, and Windows has only a
@@ -39,13 +45,14 @@ extension names the file, which covers plug-ins such as `engine.node`.
 Carry the recorded name in the versioned build request as
 `outputs.linked_name`. It is written only for libraries, so the request schema
 and the cache keys of programs stay as they are. A driver that cannot record
-the name refuses the request:
+the name has to fail:
 
 - On macOS, FPC's linker takes the name as `-install_name`. The entry's own
   flags come later and can still replace it.
 - On Linux and the BSDs, FPC passes the staged file's name as the soname after
   every other linker option, so LWPT names the staged file after the soname.
-  FPC cuts that name at 80 characters; LWPT stops at 72.
+  FPC keeps `-soname` and the name within 80 characters; LWPT refuses a name
+  above 72.
 - Windows programs find a DLL by the name in their import library. LWPT records
   nothing there, and a postbuild hook makes the import library.
 - Delphi builds libraries for Windows only, and Blaise and Lakon none.

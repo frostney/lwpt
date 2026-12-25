@@ -10,7 +10,6 @@ uses
   Process,
   SysUtils,
 
-  LWPT.Core,
   TestingPascalLibrary,
   Tests.LwptSubprocess,
   Tests.ProcessSupport,
@@ -140,17 +139,32 @@ begin
     raise Exception.CreateFmt('this test needs "%s" on the path', [AName]);
 end;
 
+procedure CopyBytes(const ASource, ATarget: string);
+var
+  Source, Target: TFileStream;
+begin
+  Target := nil;
+  Source := TFileStream.Create(ASource, fmOpenRead or fmShareDenyWrite);
+  try
+    Target := TFileStream.Create(ATarget, fmCreate);
+    Target.CopyFrom(Source, 0);
+  finally
+    Target.Free;
+    Source.Free;
+  end;
+end;
+
 procedure TSharedLibraryTests.BeforeEach;
 begin
   FTool := ChangeFileExt(ExtractFileName(LwptBinaryPath), '');
-  FRoot := CreateScratchRoot('shared-library');
-  FCache := FRoot + '/cache';
   {$IFDEF UNIX}
   FCompiler := FindTool('cc');
   {$ELSE}
   FCompiler := FindTool('clang');
   FLibraryTool := FindTool('llvm-lib');
   {$ENDIF}
+  FRoot := CreateScratchRoot('shared-library');
+  FCache := FRoot + '/cache';
   WriteTextFile(FRoot + '/project/src/Probe.pas', LibraryText);
   WriteTextFile(FRoot + '/project/src/Steps.pas', StepsText);
   WriteTextFile(FRoot + '/linked.c', LinkedText);
@@ -220,9 +234,7 @@ var
 begin
   Library_ := ADirectory + '/' + ARecorded;
   ForceDirectories(ADirectory);
-  if not CopyFileContent(FRoot + '/project/build/' + APublished,
-       Library_) then
-    Fail('could not copy ' + APublished);
+  CopyBytes(FRoot + '/project/build/' + APublished, Library_);
   Linked := ExpectedExe(ADirectory + '/linked');
   Loaded := ExpectedExe(ADirectory + '/loaded');
   {$IFDEF UNIX}
@@ -246,6 +258,7 @@ const
     'probe-2.lib');
 var
   Name, Output, PostBuild: string;
+  Published: Integer;
 begin
   PostBuild := '"library", "{item.output}", "' + UpperCase(FTool) + '"';
   {$IFDEF MSWINDOWS}
@@ -271,8 +284,10 @@ begin
   for Name in Outputs do
     DeleteFile(FRoot + '/project/build/' + Name);
   Output := Build;
-  if Pos('cache hit', Copy(Output, Pos('-> build/' + VersionedName,
-    Output), MaxInt)) = 0 then Fail(Output);
+  Published := Pos('-> build/' + VersionedName, Output);
+  if (Published = 0)
+     or (Pos('cache hit', Copy(Output, Published, MaxInt)) = 0) then
+    Fail(Output);
   Expect<string>(ReadBinaryFile(FRoot + '/project/build/published.txt'))
     .ToBe('build/' + VersionedName);
   UseFromC(FRoot + '/cached', VersionedName, VersionedName);
@@ -304,20 +319,29 @@ procedure TSharedLibraryTests.TestKindMatchesSource;
 
   procedure Refuse(const ABuild, AMessage: string);
   var
+    Found: TSearchRec;
     Refused: TLwptResult;
+    Search: Integer;
   begin
     Install(ABuild);
     Refused := RunLwpt(['build', 'probe'], FRoot + '/project');
     Expect<Boolean>(Refused.ExitCode <> 0).ToBe(True);
     if Pos(AMessage, Refused.Stderr) = 0 then
       Fail(Refused.Stdout + Refused.Stderr);
-    Expect<Integer>(Pos('Compiling', Refused.Stdout)).ToBe(0);
+    Search := FindFirst(FRoot + '/project/build/*probe*', faAnyFile, Found);
+    FindClose(Found);
+    Expect<Boolean>(Search = 0).ToBe(False);
   end;
 
 begin
   Refuse('probe = { source = "src/Probe.pas", output = "build/probe" }'#10,
     '"src/Probe.pas" is a library; add kind = "library" to build entry '
     + '"probe"');
+  { A directive block before the header does not hide it. }
+  WriteTextFile(FRoot + '/project/src/Probe.pas',
+    '{$IFDEF FPC}{$MODE DELPHI}{$ENDIF}'#10 + LibraryText);
+  Refuse('probe = { source = "src/Probe.pas", output = "build/probe" }'#10,
+    '"src/Probe.pas" is a library');
   Refuse('probe = { source = "src/Steps.pas", output = "build/probe", '
     + 'kind = "library" }'#10,
     'build entry "probe" has kind = "library", but "src/Steps.pas" is not a '

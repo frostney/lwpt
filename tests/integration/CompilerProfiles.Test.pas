@@ -716,6 +716,15 @@ begin
     DumpRunFailure('Lakon cfg-only unit path', R, 0);
     Expect<Integer>(R.ExitCode).ToBe(0);
     Expect<Boolean>(FileExists(FScratch + '/build/app.wasm')).ToBe(True);
+
+    WriteTextFile(FScratch + '/source/app.pas', 'library app; begin end.'#10);
+    WriteTextFile(FScratch + '/lwpt.toml', StringReplace(
+      ReadBinaryFile(FScratch + '/lwpt.toml'), 'output = "build/app.wasm"',
+      'output = "build/app.wasm", kind = "library"', []));
+    R := RunLwpt(['build', '--no-cache', '--jobs', '1'], FScratch);
+    Expect<Boolean>(R.ExitCode <> 0).ToBe(True);
+    if Pos('output kind is not supported', R.Stderr) = 0 then
+      Fail(R.Stdout + R.Stderr);
   finally
     AtomicWriteText(FScratch + '/lwpt.cfg', FScratch + '/.lwpt/tmp',
       OriginalCfg);
