@@ -46,6 +46,7 @@ type
     procedure TestEscapedNames;
     procedure TestModifierNames;
     procedure TestModifierSyntax;
+    procedure TestModifierContexts;
     procedure TestPolicy;
     procedure TestAST;
     procedure TestDirectives;
@@ -399,23 +400,25 @@ const
   Words: array[0..19] of string = ('Absolute', 'ConstRef', 'CVar', 'Default',
     'Export', 'External', 'Far', 'Forward', 'Generic', 'Index', 'Inline', 'Message',
     'Name', 'Near', 'On', 'Operator', 'Read', 'Specialize', 'Virtual', 'WeakExternal');
-  Declared = 'program Demo; {$mode delphi}'#10
+  Modes: array[0..1] of string = ('delphi', 'objfpc');
+  Declared = 'program Demo; {$mode MODE}'#10
     + 'type TBox = class First: Integer; @: Integer; end;'#10
     + 'TCall = class procedure @(const First, @: Integer); end;'#10
     + 'procedure TCall.@(const First, @: Integer);'#10
     + 'begin if @ > First then WriteLn(@, First) end;'#10
     + 'var Box: TBox; @: Integer; Last: Integer;'#10
     + 'begin Last := 1; @ := Last; Box.@ := @; @ := -@ end.';
-  Typed = 'program Demo; {$mode delphi}'#10
+  Typed = 'program Demo; {$mode MODE}'#10
     + 'type @ = Integer; var Item: @; Other: {$ifdef FPC}@{$else}Byte{$endif};'#10
     + 'function Next(Value: @): @; begin Result := @(Value) end;'#10
     + 'begin end.';
 var
-  Text, Word: string;
+  Mode, Text, Word: string;
 
   function Source(const ATemplate: string): string;
   begin
-    Result := StringReplace(ATemplate, '@', Word, [rfReplaceAll]);
+    Result := StringReplace(StringReplace(ATemplate, 'MODE', Mode, []),
+      '@', Word, [rfReplaceAll]);
   end;
 
   procedure ExpectFindings(const AExpected: string);
@@ -429,13 +432,14 @@ var
   end;
 
 begin
-  for Word in Words do
+  for Mode in Modes do for Word in Words do
   begin
     WriteTextFile(FFile, Source(Declared));
     WriteTextFile(FRuleFile, Header + 'rule Names info; begin for f in files do '
       + 'for n in f.nodes do if n.category = ''declaration'' then '
-      + 'report(n, n.kind + '' '' + n.name) end; end.');
-    ExpectFindings('variable @;procedure @;procedure TCall.@;parameter @');
+      + 'report(n, n.kind + '' '' + n.name + '' at '' + intToStr(n.line)) end; end.');
+    ExpectFindings('variable @ at 2;procedure @ at 3;parameter @ at 3;'
+      + 'procedure TCall.@ at 4;parameter @ at 4;variable @ at 6');
     WriteTextFile(FFile, Source(Typed));
     WriteTextFile(FRuleFile, Header + 'rule Names info; begin for f in files do '
       + 'for n in f.nodes do if n.typeName <> '''' then '
@@ -480,6 +484,90 @@ begin
   WriteTextFile(FFile, 'program Demo;'#10'begin'#10'  WriteLn(1) Inline;'#10'end.');
   Failure('src/Demo.pas:3:14: cannot construct Pascal AST');
   Failure('Identifier Inline');
+end;
+
+{ Each program compiles with FPC and uses one form that tells syntax from a
+  name, in Delphi mode unless it names another. "|" separates the program from the "name=type" of a declaration. }
+procedure TLWPTLintE2E.TestModifierContexts;
+const
+  Programs: array[0..29] of string = (
+    'var B: Byte; A: ''a''..''z'' absolute B; begin end.|A=',
+    'var B: Byte; A: 0..9 absolute B; begin end.|A=',
+    'type TA<T> = class end; TB<T> = class end; var B: Pointer;'
+      + ' A: TA<TB<Byte>> absolute B; C: TA<Byte> absolute B; begin end.|B=Pointer',
+    'var B: Byte; A: set of (One, Two) absolute B; begin end.|B=Byte',
+    'var B: Byte; A: record C: Byte end absolute B; begin end.|C=Byte',
+    'var D: Pointer absolute $40; begin end.|D=Pointer',
+    'var B: string; A: string absolute B; F: file; G: file absolute F; begin end.|A=string',
+    'var B: Byte; A: {$ifdef FPC}Byte{$else}#0..#9{$endif} absolute B; begin end.|A=Byte',
+    'var B: Byte; A: {$ifndef FPC}#0..#9{$else}Byte{$endif} absolute B; begin end.|A=Byte',
+    'var absolute: Byte; A: Byte absolute absolute; begin end.|A=Byte',
+    'type absolute = Byte; var B: Byte; A: absolute absolute B; begin end.|A=absolute',
+    'type T = class private index, stored, default: Integer; absolute: Integer;'
+      + ' function on: Boolean; public property A: Integer read absolute write absolute'
+      + ' stored on; end; function T.on: Boolean; begin Result := absolute > 0 end;'
+      + ' begin end.|absolute=Integer',
+    'type I = interface end; T = class(TInterfacedObject, I) private inline: I;'
+      + ' property A: I read inline implements I; end; begin end.|A=I',
+    'function A: Integer; inline; begin A := 1 end; begin end.|A=Integer',
+    'procedure A; overload; inline; begin end; procedure A(B: Byte); overload; inline;'
+      + ' begin end; begin end.|B=Byte',
+    '{$mode objfpc} operator + (A, B: TObject) C: Boolean; inline;'
+      + ' begin C := A <> B end; begin end.|A=TObject',
+    'procedure inline; begin end; var A: Byte; begin inline; A := 1; inline end.|A=Byte',
+    'type T = record A: Byte; class operator Implicit(B: Byte): T; end;'
+      + ' class operator T.Implicit(B: Byte): T; begin Result.A := B end; begin end.|B=Byte',
+    '{$mode objfpc} type T = record A: Byte; end; operator + (B, C: T) D: T; begin D.A := B.A + C.A end;'
+      + ' operator := (E: Byte) F: T; begin F.A := E end; begin end.|E=Byte',
+    'var operator: Byte; A: Byte; begin operator := (A); A := operator end.|operator=Byte',
+    '{$mode objfpc} type generic TA<T> = class end; TB = specialize TA<Byte>;'
+      + ' generic procedure P<T>(A: T); begin end; generic function F<T>(B: T): T;'
+      + ' begin Result := B end; begin end.|B=T',
+    '{$mode objfpc} var A: Byte; cvar; B: Byte; external; C: Byte; public; D: Byte; export;'
+      + ' begin end.|D=Byte',
+    'var cvar, external, far, A: Byte; public, export, weakexternal: Byte;'
+      + ' begin end.|A=Byte',
+    'procedure A; far; begin end; procedure B(constref constref: Byte); begin end;'
+      + ' begin end.|constref=Byte',
+    'type T = class &absolute: Byte; end; var &inline: T; A: Byte;'
+      + ' begin A := &inline.&absolute end.|absolute=Byte',
+    'procedure A; {$I inline.inc} begin end; var B: Byte; C: Byte {$I absolute.inc};'
+      + ' begin end.|C=Byte',
+    'procedure A({$I constref.inc} B: Byte); begin end; begin end.|B=Byte',
+    'var {$I constref.inc}: Byte; begin {$I constref.inc} := 1 end.|ConstRef=Byte',
+    '{$I names.inc} constref: Byte; begin constref := on end.|constref=Byte',
+    'var on: Byte; begin try on := 1 except on E: TObject do ; else on := 2 end end.|on=Byte');
+var
+  Entry, Text: string;
+  Parts: TStringArray;
+
+  { Lint refuses a selected include file that no program reads. }
+  procedure Fragment(const AName, ABytes: string);
+  begin
+    if Pos(AName, Parts[0]) <> 0 then WriteTextFile(FRoot + '/src/' + AName, ABytes)
+    else SysUtils.DeleteFile(FRoot + '/src/' + AName);
+  end;
+
+begin
+  WriteTextFile(FRuleFile, Header + 'rule Types info; begin for f in files do '
+    + 'for n in f.nodes do if n.category = ''declaration'' then '
+    + 'report(n, n.name + ''='' + n.typeName + ''.'') end; end.');
+  for Entry in Programs do
+  begin
+    Parts := Entry.Split(['|']);
+    if Pos('{$mode', Parts[0]) <> 1 then Parts[0] := '{$mode delphi} ' + Parts[0];
+    WriteTextFile(FFile, 'program Demo; ' + Parts[0]);
+    Fragment('inline.inc', 'inline;');
+    Fragment('absolute.inc', 'absolute B');
+    Fragment('constref.inc', 'ConstRef');
+    Fragment('names.inc', 'var on: Byte;');
+    Text := Query(['lint']);
+    if Pos('[Team.Types] ' + Parts[1] + '. (root)', Text) = 0 then
+      Fail('missing ' + Parts[1] + ' in ' + Parts[0] + #10 + Text);
+  end;
+  { A repeated name is reported with its own spelling. }
+  WriteTextFile(FFile, 'program Demo; uses On, On; begin end.');
+  Failure('Duplicate identifier "On"');
 end;
 
 procedure TLWPTLintE2E.TestPolicy;
@@ -732,6 +820,8 @@ begin
   Test('escaped identifiers keep their spelling and do not increase nesting', TestEscapedNames);
   Test('modifier words are names where FPC accepts them', TestModifierNames);
   Test('modifier words keep their syntax beside equal names', TestModifierSyntax);
+  Test('modifier words are read by their context, across conditionals and includes',
+    TestModifierContexts);
   Test('root policy, local additions, severity overrides and opt-out', TestPolicy);
   Test('typed syntax, child relationships, positions and deterministic output', TestAST);
   Test('directives, tokens and includes retain source locations', TestDirectives);
