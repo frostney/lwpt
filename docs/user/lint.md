@@ -197,14 +197,16 @@ general kind. Use `category` to distinguish a unit’s `interface` section
 from an interface type. Follow relationships for structure. Traversal order need
 not put a parent before its condition.
 
-Source begins in ObjFPC mode and honors mode directives. The fixed syntax
+Source begins in ObjFPC mode and honors mode directives. Of the compiler
+options, only those that set where comments end count: with `-Mdelphi` in
+`lwpt.cfg` or the flags of every compile, comments do not nest. The fixed syntax
 profile defines `FPC`, `UNIX`, `LINUX`, `CPUX86_64`, `CPU64`,
 `ENDIAN_LITTLE` and `FPC_FULLVERSION` at 30202. Only the active branch has
 a syntax tree. Raw tokens cover all branches and omit ordinary comments
 and whitespace. Includes resolve against the including file, then its
 project's unit directories and `-Fi` directories, within the analysis
 inventory. Symbol binding,
-type inference, assembler semantics and project compiler flags are outside
+type inference, assembler semantics and all other compiler flags are outside
 this model. Macro expansion and unsupported syntax fail explicitly.
 
 ## Run in CI and debug a failure

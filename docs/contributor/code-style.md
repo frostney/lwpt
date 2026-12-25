@@ -167,12 +167,16 @@ unless the manifest selects it separately.
 
 This is a lexical scan. It reads regular, unlinked project files and does
 not read the FPC configuration of the machine. A missing include, or a link
-beside the source, leaves the current mode in effect. The only condition it evaluates is whether `FPC` is defined, so
-`{$ifdef FPC}{$mode delphi}{$endif}` sets the mode. If any other conditional
+beside the source, leaves the current mode in effect. The only condition it
+evaluates is whether `FPC` is defined, so `{$ifdef FPC}{$mode delphi}{$endif}`
+sets the mode. In `lwpt.cfg`, an option in a conditional block that only the
+compiler can decide leaves the mode uncertain. If any other conditional
 mode switch, or one after the module header where FPC ignores it, could change
 where a comment ends, the formatter leaves the file untouched and reports the
 ambiguous comment. `format --check` fails in that case. The other three
-commands only report, so they take the mode named last and go on.
+commands only report, so they go on: they take the mode that the source named
+last, or nesting when the compiles start in different modes. If a comment then
+has no end, they read it again without nesting.
 A second opening brace inside a comment then makes the first closing
 brace ambiguous, even if the nested reading would reach the end of the
 file without another closing brace. The same applies to `(* … *)`.

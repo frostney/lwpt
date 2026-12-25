@@ -1301,8 +1301,7 @@ var
       'test-programs/' + RelativeSource);
     PublicationRequest.BuildRequest := NeutralRequest;
     PublicationRequest.CompilerExecutable := FCompilerDriver.ExecutableName;
-    PublicationRequest.ConfiguredCompiler := not (FCompilerDriver is TLWPTFPCCompilerDriver)
-      or TLWPTFPCCompilerDriver(FCompilerDriver).ConfiguredExecutable;
+    PublicationRequest.ConfiguredCompiler := FCompilerDriver.CanChangeOptions;
     PublicationRequest.CompilerCommandInputs := FCompilerDriver.CacheInputs;
     PublicationRequest.CompilerArguments :=
       FCompilerDriver.InvocationArguments(FCompilerDriver.BuildArguments(
