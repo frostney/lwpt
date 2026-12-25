@@ -23,6 +23,9 @@
     8. A failing whole-build [postbuild] hook leaves no public output.
     9. [pretest] hook runs before `lwpt test`.
     10. [posttest] hook runs even when no tests are discovered.
+    10a. Build and test hooks receive the mode, per-entry and test hooks
+       also the target; a gated hook runs again when the mode changes;
+       prebuild hooks read the current version include.
     11. Supply-chain guard: a dep manifest's [preinstall] hook is
        silently dropped during `lwpt install`. The hook would write a
        sentinel file in the consuming project; the test asserts that
@@ -65,6 +68,8 @@ type
     procedure WriteSentinelScript(const APath, ASentinelName: string);
     procedure SetupScratchProject(const AManifestBody: string);
     function  SentinelExists(const AName: string): Boolean;
+    procedure WriteContextScript;
+    function  RecordedContext(const AName: string): string;
   protected
     procedure BeforeAll; override;
     procedure AfterAll;  override;
@@ -85,6 +90,8 @@ type
     procedure TestFailingWholePostbuildDoesNotPublish;
     procedure TestPretestRunsBeforeTest;
     procedure TestPosttestRunsWhenNoTestsDiscovered;
+    procedure TestBuildHooksReceiveModeAndTarget;
+    procedure TestTestHooksReceiveModeAndTarget;
     procedure TestDepManifestHookSilentlyDropped;
   end;
 
@@ -671,6 +678,114 @@ begin
   Expect<Boolean>(SentinelExists('sentinel-posttest.txt')).ToBe(True);
 end;
 
+{ A hook that writes what it was told to the file its argument names. The
+  file goes below scripts/, which no compile reads. }
+procedure THooksE2E.WriteContextScript;
+begin
+  WriteTextFile(FScratch + '/scripts/context.pas',
+      'program RecordContext;'#10
+    + '{$mode delphi}{$H+}'#10
+    + 'uses Classes, SysUtils;'#10
+    + 'var Lines, Version: TStringList;'#10
+    + 'begin'#10
+    + '  Lines := TStringList.Create;'#10
+    + '  Lines.Add(GetEnvironmentVariable(''LWPT_BUILD_MODE'') + '' '''#10
+    + '    + GetEnvironmentVariable(''LWPT_BUILD_TARGET_OS'') + ''/'''#10
+    + '    + GetEnvironmentVariable(''LWPT_BUILD_TARGET_ARCHITECTURE''));'#10
+    + '  if FileExists(''source/Version.inc'') then'#10
+    + '  begin'#10
+    + '    Version := TStringList.Create;'#10
+    + '    Version.LoadFromFile(''source/Version.inc'');'#10
+    + '    if Pos(''1.2.3'', Version.Text) > 0 then Lines.Add(''1.2.3'');'#10
+    + '  end;'#10
+    + '  Lines.SaveToFile(ParamStr(1));'#10
+    + 'end.'#10);
+end;
+
+function THooksE2E.RecordedContext(const AName: string): string;
+begin
+  Result := StringReplace(Trim(ReadBinaryFile(FScratch + '/' + AName)),
+    #13, '', [rfReplaceAll]);
+end;
+
+const
+  { The runner compiled this program for the compiler's default target. }
+  CONTEXT_TARGET = {$I %FPCTARGETOS%} + '/' + {$I %FPCTARGETCPU%};
+
+procedure THooksE2E.TestBuildHooksReceiveModeAndTarget;
+const
+  HOOK_COMMAND = '{ command = "instantfpc", args = ["scripts/context.pas", ';
+var R: TLwptResult;
+begin
+  SetupScratchProject('');
+  WriteTextFile(FScratch + '/lwpt.toml',
+      '[package]'#10
+    + 'name = "hooks-e2e"'#10
+    + 'version = "1.2.3"'#10
+    + 'units = ["source"]'#10
+    + #10
+    + '[version]'#10
+    + 'output = "source/Version.inc"'#10
+    + #10
+    + '[prebuild]'#10
+    + 'context = ' + HOOK_COMMAND + '"scripts/prebuild.txt"], '
+    + 'inputs = ["scripts/context.pas"], output = "scripts/prebuild.txt" }'#10
+    + #10
+    + '[postbuild]'#10
+    + 'context = ' + HOOK_COMMAND + '"scripts/postbuild.txt"] }'#10
+    + #10
+    + '[build]'#10
+    + 'tinybin = { source = "source/tinybin.pas", '
+    + 'output = "build/tinybin", '
+    + 'prebuild = { context = ' + HOOK_COMMAND
+    + '"scripts/entry-prebuild.txt"] } }, '
+    + 'postbuild = { context = ' + HOOK_COMMAND
+    + '"scripts/entry-postbuild.txt"] } } }'#10);
+  WriteContextScript;
+
+  R := RunLwpt(['build'], FScratch);
+  DumpRunFailure('hook context, dev', R, 0);
+  Expect<Integer>(R.ExitCode).ToBe(0);
+  Expect<string>(RecordedContext('scripts/prebuild.txt')).ToBe('dev /'#10'1.2.3');
+  Expect<string>(LowerCase(RecordedContext('scripts/entry-prebuild.txt')))
+    .ToBe(LowerCase('dev ' + CONTEXT_TARGET + #10'1.2.3'));
+  Expect<string>(LowerCase(RecordedContext('scripts/entry-postbuild.txt')))
+    .ToBe(LowerCase('dev ' + CONTEXT_TARGET + #10'1.2.3'));
+  Expect<string>(RecordedContext('scripts/postbuild.txt')).ToBe('dev /'#10'1.2.3');
+
+  { Only the mode differs, so only it can make the gated hook run. }
+  R := RunLwpt(['build', '--mode', 'release'], FScratch);
+  DumpRunFailure('hook context, release', R, 0);
+  Expect<Integer>(R.ExitCode).ToBe(0);
+  Expect<string>(RecordedContext('scripts/prebuild.txt'))
+    .ToBe('release /'#10'1.2.3');
+  R := RunLwpt(['build', '--mode', 'release'], FScratch);
+  Expect<Integer>(R.ExitCode).ToBe(0);
+  Expect<Boolean>(Pos('context (skipped', R.Stdout) > 0).ToBe(True);
+end;
+
+procedure THooksE2E.TestTestHooksReceiveModeAndTarget;
+var R: TLwptResult;
+begin
+  SetupScratchProject(
+    '[pretest]'#10
+    + 'context = { command = "instantfpc", '
+    + 'args = ["scripts/context.pas", "pretest.txt"] }'#10
+    + #10
+    + '[posttest]'#10
+    + 'context = { command = "instantfpc", '
+    + 'args = ["scripts/context.pas", "posttest.txt"] }'#10);
+  WriteContextScript;
+
+  R := RunLwpt(['test'], FScratch);
+  DumpRunFailure('test hook context', R, 0);
+  Expect<Integer>(R.ExitCode).ToBe(0);
+  Expect<string>(LowerCase(RecordedContext('pretest.txt')))
+    .ToBe(LowerCase('dev ' + CONTEXT_TARGET));
+  Expect<string>(LowerCase(RecordedContext('posttest.txt')))
+    .ToBe(LowerCase('dev ' + CONTEXT_TARGET));
+end;
+
 procedure THooksE2E.TestDepManifestHookSilentlyDropped;
 var R: TLwptResult;
 begin
@@ -754,6 +869,10 @@ begin
     TestPretestRunsBeforeTest);
   Test('[posttest] runs after lwpt test even when no tests are discovered',
     TestPosttestRunsWhenNoTestsDiscovered);
+  Test('build hooks receive the mode, the target and the version include',
+    TestBuildHooksReceiveModeAndTarget);
+  Test('test hooks receive the mode and the target',
+    TestTestHooksReceiveModeAndTarget);
   Test('dep manifest hook is silently dropped (supply-chain guard)',
     TestDepManifestHookSilentlyDropped);
 end;

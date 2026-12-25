@@ -2550,7 +2550,8 @@ var
   begin
     AReport.Phase := PhasePosttest;
     if not AInventory and not WatchCancelled then
-      RunHooks('posttest', Man.PostTest, ProjectRoot, ResolveTmpDir(Man), Session.SessionRoot);
+      RunHooks('posttest', Man.PostTest, ProjectRoot, ResolveTmpDir(Man),
+        Session.SessionRoot, BuildHookContext(BUILD_MODE_DEV, TestTarget));
     AReport.Phase := PhaseCleanup;
     Session.Finish(ASuccess, ADetail);
     for WarningIndex := 0 to Session.CleanupWarnings.Count - 1 do
@@ -2622,7 +2623,8 @@ begin
           WriteLn('test session: ', Session.SessionID, ' (',
             Session.SessionReference, ')');
           AReport.Phase := PhasePretest;
-          RunHooks('pretest', Man.PreTest, ProjectRoot, ResolveTmpDir(Man), Session.SessionRoot);
+          RunHooks('pretest', Man.PreTest, ProjectRoot, ResolveTmpDir(Man),
+            Session.SessionRoot, BuildHookContext(BUILD_MODE_DEV, TestTarget));
           AReport.Phase := PhaseSetup;
           if Length(Man.PreTest) > 0 then RefreshWatchInputs(CacheContext.UseCache);
         end;

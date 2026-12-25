@@ -21,6 +21,7 @@ uses
   Classes,
   SysUtils,
 
+  LWPT.BuildRequest,
   LWPT.Command.Common,
   LWPT.Core,
   LWPT.HookRuns,
@@ -68,6 +69,7 @@ type
     procedure TestReplacedOutputNewerThanInputsIsStale;
     procedure TestChangedInputContentWithOlderTimeIsStale;
     procedure TestChangedDeclarationIsStale;
+    procedure TestChangedModeOrTargetIsStale;
     procedure TestRecordedRunStaysFreshAcrossChecks;
     procedure TestInputEditedDuringRunIsNotRecorded;
     procedure TestSessionPrivateOutputKeepsNoRecord;
@@ -304,6 +306,37 @@ end;
 
 { Checking does not consume the record: unchanged inputs and output skip
   on every later invocation. }
+procedure THookStalenessTests.TestChangedModeOrTargetIsStale;
+var
+  Hook: THook;
+  Target: TLWPTTarget;
+  InputDigest: string;
+
+  function IsStale(const AMode: string): Boolean;
+  begin
+    Result := HookIsStale(Hook, FRoot, InputDigest,
+      BuildHookContext(AMode, Target));
+  end;
+
+begin
+  Hook := GatedHook(['lwpt.toml']);
+  WriteStamped(OutputName, OutputNanoseconds);
+  WriteStamped('lwpt.toml', OlderSeconds, OlderNanoseconds);
+  Target := Default(TLWPTTarget);
+  Target.OS := 'win32';
+  Target.Architecture := 'i386';
+  IsStale('dev');
+  RecordHookRun(Hook, FRoot, TMP_DIR, InputDigest, nil,
+    BuildHookContext('dev', Target));
+  Expect<Boolean>(IsStale('dev')).ToBe(False);
+  Expect<Boolean>(IsStale('release')).ToBe(True);
+  Target.OS := 'win64';
+  Expect<Boolean>(IsStale('dev')).ToBe(True);
+  Target.OS := 'win32';
+  Target.Architecture := 'x86_64';
+  Expect<Boolean>(IsStale('dev')).ToBe(True);
+end;
+
 procedure THookStalenessTests.TestRecordedRunStaysFreshAcrossChecks;
 var
   Hook: THook;
@@ -781,6 +814,7 @@ begin
   Test('an input whose content changed is stale though older than the output',
     TestChangedInputContentWithOlderTimeIsStale);
   Test('a changed command or argument is stale', TestChangedDeclarationIsStale);
+  Test('a changed mode or target is stale', TestChangedModeOrTargetIsStale);
   Test('a recorded run stays fresh across checks',
     TestRecordedRunStaysFreshAcrossChecks);
   Test('an input edited during the run is not recorded',

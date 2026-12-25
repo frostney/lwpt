@@ -905,7 +905,8 @@ Leave out `constant-only` or set it to `false` to start a new `const`
 section that also declares `APP_BUILD_DATE` as the local date in
 `yyyy-mm-dd` format. The default prefix is `BAKED`.
 
-The generator runs before LWPT fingerprints the compiler inputs. It
+The generator runs before the first prebuild hook, so hooks can read the
+include, and before LWPT fingerprints the compiler inputs. It
 leaves matching content untouched and stages updates beside the include
 for atomic replacement, so concurrent builds see a complete file.
 
@@ -1154,6 +1155,32 @@ build-foo = { command = "instantfpc",
               inputs = ["a.pas", "b.pas"],
               output = "source/Foo.inc" }
 ```
+
+### What a hook knows about the build
+
+Hooks of `lwpt build` and `lwpt test` receive these environment variables:
+
+| Variable | Value |
+| --- | --- |
+| `LWPT_BUILD_MODE` | `dev` or `release`; always `dev` for test hooks |
+| `LWPT_BUILD_TARGET_OS` | Target operating system |
+| `LWPT_BUILD_TARGET_ARCHITECTURE` | Target architecture |
+| `LWPT_BUILD_TARGET_ABI` | The entry's `target.abi` |
+| `LWPT_BUILD_TARGET_ENVIRONMENT` | The entry's `target.environment` |
+
+Per-entry hooks get their entry's target, and `[pretest]` and `[posttest]` get
+the target of the test programs. Names are the compiler's: `win32` and `i386`,
+where `{platform.os}` and `{platform.arch}` say `windows` and `x86` for the
+host. The target variables are empty in `[prebuild]` and `[postbuild]`, which
+cover every entry. They are also empty in a per-entry prebuild hook that runs
+before its compiler exists, unless the manifest or `FPC_TARGET_*` names the
+target. Per-entry postbuild hooks receive the entry's
+[name and output paths](#session-staging-and-public-outputs) as well.
+
+A hook with `inputs` and `output` runs again when its mode or target differs
+from its last run. See [ADR-0076](../adr/0076-hook-build-context.md).
+
+### Hook commands and freshness
 
 InstantFPC normally shares a cache by script filename. LWPT gives each
 InstantFPC hook, run task and FPC profile invocation its own temporary
