@@ -584,6 +584,12 @@ begin
   while FIndex < Length(FTokens) do
   begin
     if FTokens[FIndex].Kind = ptDirective then Directive
+    { FPC ends such a string at the line break where it skips the text, so
+      this token can hide directives in an inactive branch as well. }
+    else if (FTokens[FIndex].Kind = ptString) and not FTokens[FIndex].Multiline
+      and ((Pos(#10, FTokens[FIndex].Text) > 0)
+        or (Pos(#13, FTokens[FIndex].Text) > 0)) then
+      Unknown('line break inside a quoted string')
     else if FActive then
     begin
       if (FTokens[FIndex].Text = 'uses')
@@ -619,10 +625,6 @@ begin
         else if FTokens[FIndex].Kind in [ptIdentifier, ptKeyword] then ReadUnit
         else Unknown('fragmented uses clause');
       end
-      else if (FTokens[FIndex].Kind = ptString) and not FTokens[FIndex].Multiline
-        and ((Pos(#10, FTokens[FIndex].Text) > 0)
-          or (Pos(#13, FTokens[FIndex].Text) > 0)) then
-        Unknown('line break inside a quoted string');
     end;
     Inc(FIndex);
   end;
