@@ -146,13 +146,18 @@ end;
 { A header block of AFields, written as 'name: value|name: value'. }
 function Block(const AFields: string): string;
 var
-  ColonAt: Integer;
-  Field: string;
+  ColonAt, FieldEnd: Integer;
+  Field, Rest: string;
   Headers: THTTPHeaders;
 begin
   Headers := nil;
-  for Field in AFields.Split(['|']) do
+  { FPC 3.2.2 has no Split for a UnicodeString. }
+  Rest := AFields + '|';
+  while Rest <> '' do
   begin
+    FieldEnd := Pos('|', Rest);
+    Field := Copy(Rest, 1, FieldEnd - 1);
+    Delete(Rest, 1, FieldEnd);
     ColonAt := Pos(':', Field, 2);
     SetLength(Headers, Length(Headers) + 1);
     Headers[High(Headers)].Name := Copy(Field, 1, ColonAt - 1);
