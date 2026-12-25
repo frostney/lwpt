@@ -114,7 +114,7 @@ program	*	tests/e2e/DependencyPatch.E2E.Test.pas	1	1
 program	*	tests/e2e/Development.E2E.Test.pas	1	1
 program	*	tests/e2e/FormatOrder.E2E.Test.pas	1	11
 program	*	tests/e2e/HealthGit.E2E.Test.pas	1	7
-program	*	tests/e2e/Lint.E2E.Test.pas	1	19
+program	*	tests/e2e/Lint.E2E.Test.pas	1	20
 program	*	tests/e2e/Init.E2E.Test.pas	1	2
 program	*	tests/e2e/PackageFiles.E2E.Test.pas	1	6
 program	*	tests/e2e/InstantFPC.E2E.Test.pas	1	1
