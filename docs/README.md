@@ -119,6 +119,7 @@ Building, testing, and releasing LWPT itself. Landing page: [`contributor/`](./c
 | [0074](./adr/0074-registry-directory-handles.md) | Check registry directory ownership and publish files through verified directory handles. Extends [0043](./adr/0043-self-hosted-registry-origin.md) and [0049](./adr/0049-registry-remote-publication.md), and supersedes the write policy in [0045](./adr/0045-verified-registry-mirror.md). |
 | [0075](./adr/0075-agents-block-points-at-help.md) | The `lwpt agents` block is a constant that points at the installed binary's help, and `lwpt agents --schema` prints the manifest schema. Supersedes the block contents in [0027](./adr/0027-agents-subcommand.md). |
 | [0077](./adr/0077-per-unit-input-records.md) | A stored FPC unit records the includes and resources it reads, so a change to one recompiles only its readers. Extends [0065](./adr/0065-private-fpc-unit-reuse.md). |
+| [0078](./adr/0078-root-files-count-by-name.md) | A file in the project root is a compiler input only when the compile can read it by name. |
 
 ## Spikes
 

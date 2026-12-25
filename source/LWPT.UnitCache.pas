@@ -68,8 +68,8 @@ type
     FRunConfiguration, FConfiguration: string;
     { FRead lists what each restored unit read beside its own source.
       FIncluded holds the state of every include that this program can
-      read. }
-    FNames, FExternal, FCompiled, FPaths, FLoaded, FRead, FIncluded: TStringList;
+      read. FModules finds each of its units in FInputs.Links. }
+    FNames, FExternal, FCompiled, FPaths, FLoaded, FRead, FIncluded, FModules: TStringList;
     FGroup: TLWPTUnitGroup;
     FGroupWaitMilliseconds: QWord;
     FTrace, FObservedCompiler, FObservedSystem, FChanged: Boolean;
@@ -86,6 +86,7 @@ type
     procedure ClearAttempt;
     function RequiredSources: TStringArray;
     function FindLinks(const APath: string; out ALinks: TLWPTUnitLinks): Boolean;
+    function Shadowed(const APath: string): Boolean;
     function SameReads(const APath: string; const AStored: TStrings): Boolean;
     procedure ObserveInclude(const AFile: string);
     procedure Ready;
@@ -346,6 +347,7 @@ end;
 destructor TLWPTUnitRun.Destroy;
 begin
   ReleaseGroup;
+  FModules.Free;
   FIncluded.Free;
   FRead.Free;
   FCompiled.Free;
@@ -532,6 +534,14 @@ begin
     and (AUnits.IndexOf(ChangeFileExt(AName, CompiledUnitExtension)) >= 0);
 end;
 
+function TLWPTUnitRun.Shadowed(const APath: string): Boolean;
+var
+  I: Integer;
+begin
+  Result := FModules.Find(Stem(APath), I)
+    and not SameFileName(FInputs.Links[PtrInt(FModules.Objects[I])].Source, APath);
+end;
+
 { This program can find another file for the same include, so compare the
   names as well. A unit that this program does not use only has to match
   the files on disk. }
@@ -565,13 +575,13 @@ end;
   A source digest mismatch removes its PPU even when timestamps agree. }
 function TLWPTUnitRun.Load(const ACache: TLWPTBuildCache): Integer;
 var
-  Scratch, Bundle, Unpacked, Reason, Name, State, Item, Entry, FileName: string;
+  Scratch, Bundle, Unpacked, Reason, Name, State, Item, Entry, FileName, Path: string;
   Stored: TLWPTCachedBuildResult;
   Artifacts: TLWPTArtifactArray;
   Index, Files, Reads: TStringList;
   Stream: TLWPTProtectedFileStream;
   I, Expected, Separator: Integer;
-  Changed: Boolean;
+  Withheld: Boolean;
 begin
   Result := 0;
   Reason := '';
@@ -640,8 +650,9 @@ begin
       Separator := Pos(#1, Item);
       if Separator <= UnitSourceDigestLength + 2 then Exit;
       Name := Copy(Item, UnitSourceDigestLength + 2, Separator - UnitSourceDigestLength - 2);
-      Entry := RememberSource(Copy(Item, Separator + 1, MaxInt));
-      if (Entry = '') or (Stem(Name) <> Stem(Copy(Entry, UnitSourceDigestLength + 1, MaxInt))) then Exit;
+      Path := Copy(Item, Separator + 1, MaxInt);
+      Entry := RememberSource(Path);
+      if Stem(Name) <> Stem(Path) then Exit;
       if (ExtractFileName(Name) <> Name) or (Pos('\', Name) <> 0)
          or (Pos(':', Name) <> 0) or not EndsText(CompiledUnitExtension, Name) then Exit;
       FileName := Unpacked + '/' + Name;
@@ -652,15 +663,17 @@ begin
         if not LongPathFileExists(ChangeFileExt(FileName, '.o')) then Exit;
         Inc(Expected);
       end;
-      Changed := (Copy(Entry, 1, UnitSourceDigestLength) <> Copy(Item, 2, UnitSourceDigestLength))
-        or not SameReads(Copy(Entry, UnitSourceDigestLength + 1, MaxInt), Reads);
-      if not Changed then
+      { A traced set can hold a unit whose source is gone or no longer
+        wins the search. }
+      Withheld := (Entry = '') or (Copy(Entry, 1, UnitSourceDigestLength) <> Copy(Item, 2, UnitSourceDigestLength))
+        or Shadowed(Path) or not SameReads(Path, Reads);
+      if not Withheld then
         for State in Reads do FRead.Add(Name + State);
       Reads.Clear;
-      if Changed then
+      if Withheld then
       begin
         FChanged := True;
-        FNames.Delete(FNames.IndexOf(Stem(Name)));
+        if Entry <> '' then FNames.Delete(FNames.IndexOf(Stem(Name)));
         Continue;
       end;
       Files.Add(Name);
@@ -789,6 +802,9 @@ begin
     FIncluded := TStringList.Create;
     FIncluded.NameValueSeparator := #1;
     FIncluded.CaseSensitive := True;
+    FModules := TStringList.Create;
+    FModules.Sorted := True;
+    FModules.Duplicates := dupIgnore;
     FCompiled.CaseSensitive := True;
     FNames := TStringList.Create;
     FNames.Sorted := True;
@@ -805,10 +821,15 @@ begin
       FPaths.AddObject(Name, TObject(PtrInt(I)));
     end;
     if AInputs.ExplicitInput <> '' then raise ELWPTError.Create(AInputs.ExplicitInput);
-    for Links in FInputs.Links do
+    for I := 0 to High(FInputs.Links) do
     begin
-      if not SameFileName(Links.Source, FProgram) and (FPaths.IndexOf(Links.Source) < 0) then
-        raise ELWPTError.Create('source outside the unit inventory: ' + Links.Source);
+      Links := FInputs.Links[I];
+      if not SameFileName(Links.Source, FProgram) then
+      begin
+        if FPaths.IndexOf(Links.Source) < 0 then
+          raise ELWPTError.Create('source outside the unit inventory: ' + Links.Source);
+        if FInputs.Traced then FModules.AddObject(Stem(Links.Source), TObject(PtrInt(I)));
+      end;
       AddReads(Links, '', FRead);
       for Included in Links.Includes do
         if FIncluded.IndexOfName(Included.Path) < 0 then

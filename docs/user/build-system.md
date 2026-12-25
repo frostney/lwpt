@@ -236,9 +236,9 @@ Run `lwpt test --report build/results.json --bail=0` to record the complete
 queue. Selectors, `--jobs`, `--bail`, `--no-cache` and output options work as
 usual. The report is separate from terminal output. Use `--list` and
 `--inventory` in separate invocations. Keep the report under `build/`
-or another directory outside compiler inputs. A file in the project root
-or a unit directory can force recompilation on the next run. Publishing it
-during a concurrent run can also invalidate that run's input snapshot.
+or another directory outside compiler inputs. A file in a unit directory can
+force recompilation on the next run. Publishing it there during a concurrent
+run can also invalidate that run's input snapshot.
 
 Read the command status first. A posttest hook can fail after every test
 passed. Inspect `commandError` and the terminal diagnostic in that case.
@@ -510,10 +510,25 @@ already includes it) to force recompilation. The last successful executable,
 another live session, legacy `build/targets/` directories, source-adjacent
 artefacts, and the currently running LWPT executable remain untouched.
 
-FPC also looks for includes in the project root. LWPT checks the files
-there before compilation and again before publishing, even with `--no-cache`.
-An include can have any extension, so put logs and postbuild markers in a
-separate directory. This implicit search excludes declared outputs whose
+### Files in the project root
+
+FPC also looks for includes, units and option files in the project root. LWPT
+checks the files there before compilation and again before publishing, even
+with `--no-cache`. A root file counts only when the compile can read it:
+
+- an include or a unit that a source names has its file name, also when
+  another directory supplies the file now;
+- a compiler option or option file names it;
+- its extension is one that the linker reads, such as `.o`, `.a` or `.res`.
+
+A readme, a changelog or a program that nothing imports therefore changes
+neither cache. Every root file counts when LWPT cannot tell what the compile
+reads: with a configured compiler command, a `-k` option that passes the linker
+a script or response file, or a source trace that is incomplete. In such a
+project, put logs and postbuild markers in a separate directory. See
+[ADR-0078](../adr/0078-root-files-count-by-name.md).
+
+This implicit search excludes declared outputs whose
 final paths are known. LWPT uses explicit targets, already resolved jobs and
 the active profile's default target when available. It never runs a blocked
 or unselected compiler to guess a suffix. When the suffix remains unknown,
@@ -1373,7 +1388,10 @@ is taken again. A file a program reads
 from outside this set, such as `{$I ../elsewhere/Value.inc}`, is not watched.
 Session staging and known build outputs, including outputs at the project
 root, are excluded, and each path is hashed once. A file that appears at the
-project root also counts as a change. The cfg file is read once for the
+project root also counts as a change. For a program that is about to run, a
+root file counts under the same rule as for
+[the build](#files-in-the-project-root), so an edited readme does not
+void the run. The manifest, the cfg file and the lockfile always count. The cfg file is read once for the
 record, without blocking, and must be a regular file; otherwise the command
 stops before any program starts. When compilation is needed, FPC uses the run's private copy of
 the cfg. Editing, replacing or removing the original during the run can
@@ -1398,8 +1416,8 @@ regular file, such as a FIFO, is recorded by its type without being opened.
 
 Nothing that runs during the invocation may write into those inputs: not a
 test program (into its own source directory, for example), and not the
-compiler or an external profile's driver (into a project-root file, for
-example). Write scratch and state files to a temporary directory or a
+compiler or an external profile's driver (into an include in the project
+root, for example). Write scratch and state files to a temporary directory or a
 subdirectory that is not an input. `lwpt build` has no such check, because
 its prebuild hooks may generate inputs between entries.
 

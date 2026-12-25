@@ -187,6 +187,10 @@ function BuildSessionsProjectRoot(const AProjectRoot,
   extension. Return only root files, in a stable checkout-relative order. }
 function ProjectRootCompilerInputs(const AProjectRoot: string;
   const AExcludedPaths: TStringArray): TStringArray;
+{ The names among AFiles, all in the project root, that no compile of this
+  request can read. Empty when LWPT cannot tell. }
+function UnreadRootFiles(const AProjectRoot: string; const ARequest: TLWPTBuildPublicationRequest;
+  const AFiles: TStringArray): TStringArray;
 function CaptureBuildFingerprints(
   const AProjectRoot, AManifestPath, ACfgPath, ALockPath,
   AModulesPath: string;
@@ -214,7 +218,7 @@ function CaptureInputSnapshot(const AProjectRoot: string;
   differs, or '' when every path still matches. }
 function FirstChangedInput(const AProjectRoot: string;
   const ASnapshot: TLWPTInputSnapshot;
-  const AExcludedPaths: TStringArray): string;
+  const AExcludedPaths: TStringArray; const AIgnored: TStrings = nil): string;
 { Read the file at APath (relative paths resolve against AProjectRoot) once,
   without blocking, and return the state an input snapshot records for it,
   with the bytes that state describes in AContent: 'missing' and no content
@@ -1079,8 +1083,10 @@ begin
 end;
 
 { The first file whose entry differs between two directory listings, as a
-  path relative to the listed directory; '' when none can be named. }
-function FirstChangedListingEntry(const ABefore, AAfter: string): string;
+  full path. '' when none can be named, or when only files in AIgnored
+  differ. }
+function FirstChangedListingEntry(const ADirectory, ABefore, AAfter: string;
+  const AIgnored: TStrings; out AOnlyIgnored: Boolean): string;
 var
   Before, After: TStringList;
 
@@ -1098,11 +1104,17 @@ var
     i, Index: Integer;
   begin
     for i := 0 to AFrom.Count - 1 do
-      if not AIn.Find(AFrom[i], Index) then Exit(EntryPath(AFrom[i]));
+      if not AIn.Find(AFrom[i], Index) then
+      begin
+        Result := IncludeTrailingPathDelimiter(ADirectory) + EntryPath(AFrom[i]);
+        if (AIgnored = nil) or (AIgnored.IndexOf(Result) < 0) then Exit;
+        AOnlyIgnored := True;
+      end;
     Result := '';
   end;
 
 begin
+  AOnlyIgnored := False;
   Before := TStringList.Create;
   After := TStringList.Create;
   try
@@ -1161,10 +1173,11 @@ end;
 
 function FirstChangedInput(const AProjectRoot: string;
   const ASnapshot: TLWPTInputSnapshot;
-  const AExcludedPaths: TStringArray): string;
+  const AExcludedPaths: TStringArray; const AIgnored: TStrings = nil): string;
 var
   Current, Entry: string;
   Digests: TLWPTInputDigests;
+  OnlyIgnored: Boolean;
   i: Integer;
 begin
   Result := '';
@@ -1177,14 +1190,19 @@ begin
       Current := PathState(AProjectRoot, ASnapshot.Paths[i], AExcludedPaths,
         True, Digests);
       if Current = ASnapshot.Contents[i] then Continue;
+      if (AIgnored <> nil) and (AIgnored.IndexOf(ASnapshot.Paths[i]) >= 0) then Continue;
       Result := ASnapshot.Paths[i];
       if (Copy(Current, 1, 5) = 'tree:')
          and (Copy(ASnapshot.Contents[i], 1, 5) = 'tree:') then
       begin
-        Entry := FirstChangedListingEntry(
-          Copy(ASnapshot.Contents[i], 6, MaxInt), Copy(Current, 6, MaxInt));
-        if Entry <> '' then
-          Result := IncludeTrailingPathDelimiter(Result) + Entry;
+        Entry := FirstChangedListingEntry(Result, Copy(ASnapshot.Contents[i], 6, MaxInt),
+          Copy(Current, 6, MaxInt), AIgnored, OnlyIgnored);
+        if (Entry = '') and OnlyIgnored then
+        begin
+          Result := '';
+          Continue;
+        end;
+        if Entry <> '' then Result := Entry;
       end;
       Exit;
     end;
@@ -1830,7 +1848,8 @@ procedure DescribeUnitInputs(const ARoot, AOperation, AModules, ASubstitutions: 
 var
   Fields, Sources: TStringList;
   Neutral: TLWPTBuildRequest;
-  Name, Digest, Item, Ext: string;
+  Name, Item: string;
+  IsSource: Boolean;
   I, Sep: Integer;
   Configuration: TLWPTConfiguration;
 
@@ -1921,23 +1940,25 @@ begin
     for Item in ADigests.Files do
     begin
       Sep := Pos(#0, Item);
+      Name := Copy(Item, 1, Sep - 1);
+      IsSource := MatchText(ExtractFileExt(Name), UnitSourceExtensions);
+      { Each unit keeps its own includes. FPC reads no other file. }
+      if AUnits.Traced and not IsSource then Continue;
       if (Sep = 0) or (Length(Item) - Sep <> UnitSourceDigestLength) then
       begin
-        AUnits.Bypass := 'unverified compiler input ' + Copy(Item, 1, Sep - 1);
+        AUnits.Bypass := 'unverified compiler input ' + Name;
         Exit;
       end;
-      Name := Copy(Item, 1, Sep - 1);
       { A configured command can read any of its inputs. }
       if IsLinkerFile(Name) and not ARequest.ConfiguredCompiler then Continue;
-      Digest := Copy(Item, Sep + 1, UnitSourceDigestLength);
-      Ext := LowerCase(ExtractFileExt(Name));
-      if (Ext = '.pas') or (Ext = '.pp') or (Ext = '.p') then
+      if not IsSource then
       begin
-        AddField(Fields, 'source', Name);
-        Sources.Add(Digest + Name);
-      end
-      { Each unit keeps its own includes. FPC reads no other file. }
-      else if not AUnits.Traced then AddField(Fields, 'input', Item);
+        AddField(Fields, 'input', Item);
+        Continue;
+      end;
+      { The trace says which file supplies each unit. }
+      if not AUnits.Traced then AddField(Fields, 'source', Name);
+      Sources.Add(Copy(Item, Sep + 1, UnitSourceDigestLength) + Name);
     end;
     if Sources.Count = 0 then
     begin
@@ -2157,12 +2178,50 @@ begin
   end;
 end;
 
+{ Every name that FPC can look for because of a source, without its
+  directory. FPC imports the listed units by itself. The units that they
+  and other precompiled units import belong to the compiler. }
+procedure AddReferencedNames(const AGraph: TLWPTDependencyGraph; const ANames: TStrings);
+const
+  CompilerUnits: array[0..25] of string = ('system', 'sysinit', 'sysinitpas', 'variants',
+    'heaptrc', 'cmem', 'lineinfo', 'lnfogdb', 'lnfodwrf', 'softfpu', 'fpextres', 'fpintres',
+    'objpas', 'macpas', 'iso7185', 'extpas', 'blockrtl', 'uuchar', 'uachar', 'objc', 'objcbase',
+    'profile', 'fpcylix', 'dynlibs', 'cvt_jmp', 'cvt_rjmp');
+var
+  Edge: TLWPTDependencyEdge;
+  Name: string;
+
+  procedure AddUnit(const AName: string);
+  var
+    Ext: string;
+  begin
+    for Ext in UnitSourceExtensions do ANames.Add(AName + Ext);
+    ANames.Add(AName + CompiledUnitExtension);
+  end;
+
+begin
+  for Name in CompilerUnits do AddUnit(Name);
+  for Edge in AGraph.Edges do
+    if Edge.Reference.Kind = rkInclude then
+    begin
+      for Name in IncludeNames(EffectiveIncludeName(Edge.Source, Edge.Reference.Name)) do
+        ANames.Add(ExtractFileName(Name));
+    end
+    else
+    begin
+      AddUnit(Edge.Reference.Name);
+      if Edge.Reference.ExplicitPath <> '' then
+        AddUnit(ChangeFileExt(ExtractFileName(NativePath(Edge.Reference.ExplicitPath)), ''));
+    end;
+end;
+
 { An explicit path can step outside every search directory, so its
   content must guard complete results as well as unit restoration. Keep
   unsuccessful candidates too, in case one later shadows the winner. }
 procedure CaptureExplicitInputs(const AFields: TStrings; const ARoot: string;
   const AView: TLWPTUnitView; const AOptions: TLWPTOptionFiles; const ADigests: TLWPTInputDigests;
-  out AUnits: TLWPTUnitInputs; out ASubstitutions: string; var ABypass: string);
+  const ANames: TStrings; out AUnits: TLWPTUnitInputs; out ASubstitutions: string;
+  var ABypass: string);
 var
   Index: TLWPTDependencyIndex;
   Inputs: TLWPTDependencyInputs;
@@ -2243,12 +2302,14 @@ begin
     CaptureLinkedFiles(AFields, ARoot, AOptions, Graph, ADigests, ABypass);
     { A configured command adds its own uncertainty to the comment mode.
       -Fw names a file that is neither a source nor an include. }
-    AUnits.Traced := not Graph.Aliases and (AView.Search.Unsupported = '')
+    AUnits.Traced := not Graph.Aliases and not Graph.TraceFailed and not Graph.UnverifiedLink
+      and not Graph.ChangesSearchPath and (AView.Search.Unsupported = '')
       and (AView.Search.Uncertain = '') and not AView.Search.Comments.Uncertain;
     for Option in AOptions.PotentialOptions do
       if StartsStr('-Fw', Option) then AUnits.Traced := False;
     for Option in AOptions.DefaultOptions do
       if StartsStr('-Fw', Option) then AUnits.Traced := False;
+    if ANames <> nil then AddReferencedNames(Graph, ANames);
     AUnits.Links := DescribeLinks(ARoot, Graph, AUnits.Traced, ADigests);
     if Graph.UsesDefaultSource then MarkExplicit('source from the FPC configuration');
     for Edge in Graph.Edges do
@@ -2279,17 +2340,113 @@ begin
   end;
 end;
 
+function RootNames: TStringList;
+begin
+  Result := TStringList.Create;
+  Result.CaseSensitive := False;
+  Result.Sorted := True;
+  Result.Duplicates := dupIgnore;
+end;
+
+{ FPC looks in its working directory for includes, units and the files
+  that an option names. A file there counts when one of them has its name,
+  so a new file that would win the search counts too. The linker files
+  stay, because a compiled unit can name one. }
+function SelectUnreadFiles(const AFiles: TStringArray; const ANames: TStrings;
+  const ARequest: TLWPTBuildPublicationRequest; const AOptions: TLWPTOptionFiles): TStringArray;
+var
+  Name, Item: string;
+  Count: Integer;
+
+  procedure AddNames(const APaths: TStringArray);
+  var
+    Path: string;
+  begin
+    for Path in APaths do ANames.Add(ExtractFileName(NativePath(Path)));
+  end;
+
+  { A linker script or response file can name further inputs. }
+  function OpensOtherFiles(const AOption: string): Boolean;
+  begin
+    Result := StartsStr('-k', AOption) and ((Pos('@', AOption) > 0) or (Pos('-T', AOption) > 0)
+      or (Pos('--script', AOption) > 0));
+  end;
+
+  function NamedByOption(const AName: string; const AValues: TStringArray): Boolean;
+  var
+    Option: string;
+  begin
+    for Option in AValues do
+      if ContainsText(Option, AName) then Exit(True);
+    Result := False;
+  end;
+
+begin
+  Result := nil;
+  for Item in AOptions.PotentialOptions do
+    if OpensOtherFiles(Item) then Exit;
+  for Item in AOptions.DefaultOptions do
+    if OpensOtherFiles(Item) then Exit;
+  AddNames(AOptions.Names);
+  AddNames(ARequest.CompilerCommandInputs);
+  AddNames(ARequest.BuildRequest.Inputs.Sources);
+  AddNames(ARequest.BuildRequest.Inputs.Resources);
+  Count := 0;
+  SetLength(Result, Length(AFiles));
+  for Name in AFiles do
+    if (ANames.IndexOf(Name) < 0) and not IsLinkerFile(Name)
+      and not NamedByOption(Name, AOptions.PotentialOptions)
+      and not NamedByOption(Name, AOptions.DefaultOptions)
+      and not NamedByOption(Name, ARequest.CompilerArguments) then
+    begin
+      Result[Count] := Name;
+      Inc(Count);
+    end;
+  SetLength(Result, Count);
+end;
+
+function UnreadRootFiles(const AProjectRoot: string; const ARequest: TLWPTBuildPublicationRequest;
+  const AFiles: TStringArray): TStringArray;
+var
+  Digests: TLWPTInputDigests;
+  Fields, Names: TStringList;
+  Files: TLWPTOptionFiles;
+  View: TLWPTUnitView;
+  Units: TLWPTUnitInputs;
+  Unbounded, Substitutions, Bypass: string;
+begin
+  Result := nil;
+  if not ARequest.CheckUnitView or ARequest.ConfiguredCompiler or (Length(AFiles) = 0) then Exit;
+  CompilerArgumentInputs(AProjectRoot, ARequest, Files, Unbounded);
+  if Unbounded <> '' then Exit;
+  View := ResolveUnitView(ARequest.BuildRequest, ARequest.UnitViewSearchesRoot,
+    ARequest.CompilerArguments, Files);
+  Bypass := '';
+  Digests := TLWPTInputDigests.Create;
+  Fields := TStringList.Create;
+  Names := RootNames;
+  try
+    CaptureExplicitInputs(Fields, AProjectRoot, View, Files, Digests, Names, Units,
+      Substitutions, Bypass);
+    if Units.Traced then Result := SelectUnreadFiles(AFiles, Names, ARequest, Files);
+  finally
+    Names.Free;
+    Fields.Free;
+    Digests.Free;
+  end;
+end;
+
 function CaptureIdentities(
   const AProjectRoot, AManifestPath, ACfgPath, ALockPath,
   AModulesPath: string; const ARequest: TLWPTBuildPublicationRequest;
   const AOperation: string; const AForPublication: Boolean;
   const AUnits: PLWPTUnitInputs = nil): TLWPTBuildFingerprints;
 var
-  EmptyPaths, SearchInputs, Implicit: TStringArray;
+  EmptyPaths, SearchInputs, Implicit, States, Unread, Excluded: TStringArray;
   OptionFiles: TLWPTOptionFiles;
   Units: TLWPTUnitInputs;
-  Fields: TStringList;
-  ManifestFingerprint, SourceDirectory, Unbounded, Key, State, Shared, Substitutions: string;
+  Fields, Names: TStringList;
+  ManifestFingerprint, SourceDirectory, Unbounded, State, Shared, Substitutions: string;
   View: TLWPTUnitView;
   NeutralRequest: TLWPTBuildRequest;
   Digests: TLWPTInputDigests;
@@ -2302,6 +2459,9 @@ begin
   if AUnits <> nil then
     Digests := TLWPTUnitInputDigests.Create
   else Digests := TLWPTInputDigests.Create;
+  Units := Default(TLWPTUnitInputs);
+  Unread := nil;
+  Names := nil;
   Fields := TStringList.Create;
   try
     AddField(Fields, 'compiler.build-identity',
@@ -2319,39 +2479,14 @@ begin
     else
       { Tests use their selection-wide snapshot captured after pretest. }
       Implicit := ARequest.CompilerImplicitInputs;
-    AddField(Fields, 'compiler-implicit-inputs.count', IntToStr(Length(Implicit)));
+    { Read them before the options, as an option file can be one of them. }
+    SetLength(States, Length(Implicit));
     for i := 0 to High(Implicit) do
-    begin
-      Key := 'compiler-implicit-inputs.' + IntToStr(i);
-      AddField(Fields, Key + '.path', Implicit[i]);
-      State := PathState(AProjectRoot, Implicit[i], ARequest.ExcludedPaths,
-        True, Digests);
-      AddField(Fields, Key + '.content', State);
-      if UnverifiedInputFile(State) or (State = 'missing') then
-        AddBypass(Result.CacheBypass, 'unverified compiler input ' + Implicit[i]);
-    end;
+      States[i] := PathState(AProjectRoot, Implicit[i], ARequest.ExcludedPaths, True, Digests);
     AddPathArray(Fields, AProjectRoot, 'compiler-command-inputs',
       ARequest.CompilerCommandInputs, ARequest.ExcludedPaths, Digests);
-    { Cache identity must survive an equivalent checkout at another absolute
-      path. Content is still read relative to the concrete project root. }
-    SourceDirectory := ExtractFileDir(ARequest.BuildRequest.Inputs.EntryPoint);
-    { Both app.pas and ./app.pas may include nested files. The implicit
-      root list is shallow, so builds also need the source-directory walk.
-      Test requests retain their separate selection-wide capture. }
-    if (SourceDirectory = '') and (ARequest.SearchesProjectRoot
-       or (Length(Implicit) = 0)) then SourceDirectory := '.';
-    AddField(Fields, 'source-directory', SourceDirectory);
-    AddField(Fields, 'source-directory.content',
-      PathFingerprint(AProjectRoot, SourceDirectory,
-        ARequest.ExcludedPaths, Digests));
     AddField(Fields, 'output', ARequest.PublicOutput);
     AddStringArray(Fields, 'environment', ARequest.Environment);
-    AddPathArray(Fields, AProjectRoot, 'unit-paths',
-      ARequest.BuildRequest.Inputs.UnitPaths, ARequest.ExcludedPaths,
-      Digests);
-    AddPathArray(Fields, AProjectRoot, 'include-paths',
-      ARequest.BuildRequest.Inputs.IncludePaths, ARequest.ExcludedPaths,
-      Digests);
     SearchInputs := CompilerArgumentInputs(AProjectRoot, ARequest,
       OptionFiles, Unbounded);
     { Detect a different winner even if an edit happened before the
@@ -2377,16 +2512,49 @@ begin
       AddStringArray(Fields, 'expanded-search', View.Search.ExpandedSearch);
       { A wrapper can add its own mode option. }
       if ARequest.ConfiguredCompiler then View.Search.Comments.Uncertain := True;
+      Names := RootNames;
       CaptureExplicitInputs(Fields, AProjectRoot, View, OptionFiles, Digests,
-        Units, Substitutions, Result.CacheBypass);
+        Names, Units, Substitutions, Result.CacheBypass);
     end;
+    if Units.Traced and (Unbounded = '') then
+      Unread := SelectUnreadFiles(Implicit, Names, ARequest, OptionFiles);
+    { A unit path or the program's directory can be the root as well. }
+    Excluded := Copy(ARequest.ExcludedPaths, 0, Length(ARequest.ExcludedPaths));
+    for i := 0 to High(Implicit) do
+    begin
+      if MatchStr(Implicit[i], Unread) then
+      begin
+        SetLength(Excluded, Length(Excluded) + 1);
+        Excluded[High(Excluded)] := Implicit[i];
+        Continue;
+      end;
+      AddField(Fields, 'compiler-implicit-input', Implicit[i]);
+      AddField(Fields, 'compiler-implicit-input.content', States[i]);
+      if UnverifiedInputFile(States[i]) or (States[i] = 'missing') then
+        AddBypass(Result.CacheBypass, 'unverified compiler input ' + Implicit[i]);
+    end;
+    { Cache identity must survive an equivalent checkout at another absolute
+      path. Content is still read relative to the concrete project root. }
+    SourceDirectory := ExtractFileDir(ARequest.BuildRequest.Inputs.EntryPoint);
+    { Both app.pas and ./app.pas may include nested files. The implicit
+      root list is shallow, so builds also need the source-directory walk.
+      Test requests retain their separate selection-wide capture. }
+    if (SourceDirectory = '') and (ARequest.SearchesProjectRoot
+       or (Length(Implicit) = 0)) then SourceDirectory := '.';
+    AddField(Fields, 'source-directory', SourceDirectory);
+    AddField(Fields, 'source-directory.content',
+      PathFingerprint(AProjectRoot, SourceDirectory, Excluded, Digests));
+    AddPathArray(Fields, AProjectRoot, 'unit-paths',
+      ARequest.BuildRequest.Inputs.UnitPaths, Excluded, Digests);
+    AddPathArray(Fields, AProjectRoot, 'include-paths',
+      ARequest.BuildRequest.Inputs.IncludePaths, Excluded, Digests);
     if Unbounded <> '' then
       AddBypass(Result.CacheBypass, 'could not verify all compiler inputs: ' + Unbounded);
     AddStringArray(Fields, 'default-options', OptionFiles.DefaultOptions);
     RequireOptionFilesUnchanged(AProjectRoot, OptionFiles.Names,
       OptionFiles.States, Digests, Result.CacheBypass);
     AddPathArray(Fields, AProjectRoot, 'compiler-search-inputs',
-      SearchInputs, ARequest.ExcludedPaths, Digests);
+      SearchInputs, Excluded, Digests);
     AddPathArray(Fields, AProjectRoot, 'workspace-paths',
       ARequest.WorkspacePaths, ARequest.ExcludedPaths, Digests);
     AddPathArray(Fields, AProjectRoot, 'prerequisite-outputs',
@@ -2446,6 +2614,7 @@ begin
       Result.Cache := TextHash(Fields.Text);
     end;
   finally
+    Names.Free;
     Fields.Free;
     Digests.Free;
   end;
