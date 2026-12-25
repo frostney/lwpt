@@ -135,6 +135,10 @@ begin
     'The compiler-profile wrapper the cache tests write: LWPT runs it as '
     + 'the compiler command under the compile''s per-process deadline, and '
     + 'it only hands the compiler''s exit status back, as exec would.');
+  Allow('tests/integration/TestPostbuild.Test.pas', RuleRunCommand,
+    '<declarations> fixture codesign', 'runcommandindir',
+    'The [test.postbuild] command the cases write signs its program again on '
+    + 'macOS; LWPT ends the command after the fixture''s timeout-seconds.');
 end;
 
 function AllowanceMatches(const AAllowance: TChildWaitAllowance;

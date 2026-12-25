@@ -75,14 +75,15 @@ confirm a source will compile or predict what a hook might generate.
   `compilerProfile` or `target` is `null`. An explicit target is an object
   with `os`, `architecture`, `abi` and `environment` strings. An empty
   ABI or environment means that qualifier is unspecified.
-- `test` includes `pretest`, `posttest`, the full `discovered` count and
+- `test` includes `pretest`, `postbuild` (the `[test.postbuild]` commands),
+  `posttest`, the full `discovered` count and
   the selected `programs` as unique project-relative paths. An empty
   unfiltered project returns an empty array. Use `test --inventory` to
   compile the programs and inspect registered suites and cases.
 
 Use `--list` with positional selectors and optional `--json` only.
-Unknown targets, dependency cycles, unmatched selectors and incompatible
-options fail with diagnostics on stderr and leave stdout empty.
+Unknown targets, dependency cycles, unmatched selectors, a `programs` glob in
+`[test.postbuild]` that matches no program and incompatible options fail with diagnostics on stderr and leave stdout empty.
 
 ## Start longer tests early
 
@@ -216,7 +217,7 @@ Each line gives milliseconds and the program path.
 | `worker_ms` | Acquiring worker capacity, including any reacquisition |
 | `unit_wait_ms` | Waiting for a turn in the shared unit group |
 | `compiler_ms` | Running the compiler, including a retry. Zero on a complete cache hit |
-| `execute_ms` | Running the test executable, including children it waits for |
+| `execute_ms` | Running the [`[test.postbuild]`](../contributor/testing.md#change-a-test-program-before-its-run) commands and the test executable, including children they wait for |
 | `elapsed_ms` | From the worker claiming the program to reporting its result |
 
 The remaining time includes setup, cache lookup, waiting for another process
@@ -1000,7 +1001,9 @@ inputs. Changed input, compiler version, or the requested public-output
 generation means the result is stale: publication is refused and the candidate
 stays private. Per-entry postbuild hooks receive `LWPT_BUILD_OUTPUT` for the
 private candidate, `LWPT_BUILD_PUBLIC_OUTPUT` for the requested manifest path,
-and `LWPT_BUILD_ENTRY` for the entry name. Existing `{item.output}`
+and `LWPT_BUILD_ENTRY` for the entry name. They can also ask for
+[the linker map and object files](#give-a-postbuild-hook-the-linker-map-and-object-files).
+Existing `{item.output}`
 references in their command, arguments, inputs, and staleness output are
 retargeted to the private candidate at execution time when the expanded path
 is a complete path token. Related paths such as `build/app.json` are not
@@ -1340,21 +1343,53 @@ Hooks of `lwpt build` and `lwpt test` receive these environment variables:
 | `LWPT_BUILD_TARGET_ABI` | Target ABI, empty unless set |
 | `LWPT_BUILD_TARGET_ENVIRONMENT` | Target environment, empty unless set |
 
-Per-entry hooks get their entry's target, and `[pretest]` and `[posttest]` get
-the target of the test programs. A target that the manifest declares is passed
-as written. Otherwise the names are the compiler's: `win32` and `i386`, where
-`{platform.os}` and `{platform.arch}` say `windows` and `x86` for the host.
-The target variables are empty in `[prebuild]` and `[postbuild]`, which
+Per-entry hooks get their entry's target. `[pretest]`, `[posttest]` and
+[`[test.postbuild]`](../contributor/testing.md#change-a-test-program-before-its-run)
+hooks get the target of the test programs. A target that the manifest declares
+is passed as written. Otherwise the names are the compiler's: `win32` and
+`i386`, where `{platform.os}` and `{platform.arch}` say `windows` and `x86` for
+the host. The target variables are empty in `[prebuild]` and `[postbuild]`, which
 cover every entry. A per-entry prebuild hook can run before its compiler
 exists. Each target variable that only that compiler could name is then empty.
 Per-entry postbuild hooks receive the entry's
-[name and output paths](#session-staging-and-public-outputs) as well.
+[name and output paths](#session-staging-and-public-outputs) as well, and
+[the linker map and object files](#give-a-postbuild-hook-the-linker-map-and-object-files)
+when they ask.
 
 A hook with `inputs` and `output` runs again when its mode or target differs
 from its last run. LWPT remembers one run for each output. A generator that
 `[prebuild]` and `[pretest]` both declare for the same output therefore runs
 again on each change between `lwpt build` and `lwpt test`. See
 [ADR-0076](../adr/0076-hook-build-context.md).
+
+### Give a postbuild hook the linker map and object files
+
+A step that edits the linked program, such as one that writes a SafeSEH table,
+can need the linker map and the object files behind it. Set `link-files` on
+the entry's postbuild hook, or on a
+[`[test.postbuild]` command](../contributor/testing.md#change-a-test-program-before-its-run):
+
+```toml
+[build.app]
+source = "source/app.pas"
+postbuild = { safeseh = { command = "instantfpc", args = ["scripts/safeseh.pas"], link-files = true } }
+```
+
+| Variable | Value |
+| --- | --- |
+| `LWPT_BUILD_LINK_MAP` | The linker map of `LWPT_BUILD_OUTPUT` |
+| `LWPT_BUILD_OBJECT_DIR` | The directory of the entry's object files. Other files in it, such as `.ppu` units, are there only after a compile |
+
+LWPT asks the compiler for the map (`-Xm`), keeps it and the object files with
+the cached result, and restores them on a cache hit. The paths inside the map
+name the restored files, also when another checkout built the program. Object
+files that lie elsewhere, such as the compiler's runtime units, stay where they
+are and are not copied.
+
+Both variables are empty for an entry whose postbuild hooks do not ask, and
+its cached result stays as small as before. `link-files` is an error on any
+other hook and with a compiler driver other than `fpc`. See
+[ADR-0077](../adr/0077-link-files-for-postbuild-hooks.md).
 
 ### Hook commands and freshness
 
