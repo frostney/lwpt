@@ -12,6 +12,9 @@ uses
   {$IFDEF UNIX}
   BaseUnix,
   {$ENDIF}
+  {$IFDEF MSWINDOWS}
+  Process,
+  {$ENDIF}
   SysUtils,
 
   TestingPascalLibrary,
@@ -37,6 +40,7 @@ type
   public
     procedure SetupTests; override;
     procedure TestTempDirSkipsATakenName;
+    procedure TestTempNamesSkipFilesAndLinks;
     procedure TestTempDirFailsAtOnceWithoutATempDirectory;
     procedure TestTempFileNameNamesNothing;
     procedure TestRemovesFilesAndDirectories;
@@ -117,6 +121,8 @@ const
 begin
   Test('a temp directory skips exactly the name already taken',
     TestTempDirSkipsATakenName);
+  Test('a temp directory and a temp file name skip a file or link',
+    TestTempNamesSkipFilesAndLinks);
   Test('a missing temp directory fails at once and names the cause',
     TestTempDirFailsAtOnceWithoutATempDirectory);
   Test('a temp file name names nothing yet', TestTempFileNameNamesNothing);
@@ -207,6 +213,37 @@ begin
   finally
     RemoveDir(Taken);
     RemoveDir(Second);
+  end;
+end;
+
+procedure TFileSystemTests.TestTempNamesSkipFilesAndLinks;
+var
+  Count: Integer;
+  Next, Stem: string;
+  Taken: array[1..2] of string;
+begin
+  Stem := IncludeTrailingPathDelimiter(GetTempDir(False)) + PREFIX
+    + IntToStr(GetProcessID) + '-';
+  Count := StrToInt(Copy(FRoot, Length(Stem) + 1, MaxInt));
+  Taken[1] := Stem + IntToStr(Count + 1);
+  Taken[2] := Stem + IntToStr(Count + 3);
+  Next := '';
+  {$IFDEF UNIX}
+  MakeLink(Stem + 'nowhere', Taken[1]);
+  MakeLink(Stem + 'nowhere', Taken[2]);
+  {$ELSE}
+  WriteTestFile(Taken[1]);
+  WriteTestFile(Taken[2]);
+  {$ENDIF}
+  try
+    Next := CreateUniqueTempDir(PREFIX);
+    Expect<string>(Next).ToBe(Stem + IntToStr(Count + 2));
+    Expect<string>(UniqueTempFileName(PREFIX)).ToBe(
+      Stem + IntToStr(Count + 4));
+  finally
+    DeleteFile(Taken[1]);
+    DeleteFile(Taken[2]);
+    if Next <> '' then RemoveDir(Next);
   end;
 end;
 
@@ -403,11 +440,17 @@ const
   E_ACUTE_TXT: array[0..5] of Byte = ($C3, $A9, $2E, $74, $78, $74);
 var
   Again, Created, Removed: Boolean;
+  Handle: cint;
   Nested: RawByteString;
   Saved: TProcessCodePages;
 begin
   Nested := RawByteString(FRoot) + PathDelim + 'd'#$C3#$A9;
   Expect<Integer>(FpMkdir(PAnsiChar(Nested), S_IRWXU)).ToBe(0);
+  { The euro sign is no character of ISO-8859-1. }
+  Nested := Nested + PathDelim + #$E2#$82#$AC'.txt';
+  Handle := FpOpen(PAnsiChar(Nested), O_WRONLY or O_CREAT or O_EXCL, S_IRWXU);
+  Expect<Boolean>(Handle >= 0).ToBe(True);
+  FpClose(Handle);
   Created := CreateFileNamedByBytes(FRoot, E_ACUTE_TXT, 'top');
   Again := CreateFileNamedByBytes(FRoot, E_ACUTE_TXT, 'again');
   { ASCII lists each name with ? for every byte above 7F, and no file has
@@ -468,12 +511,46 @@ end;
 {$ENDIF}
 
 {$IFDEF MSWINDOWS}
+{ Declared here rather than through the Windows unit, which would shadow
+  SysUtils routines. }
+function TerminateChildHandle(AProcess: THandle;
+  AExitCode: LongWord): LongBool; stdcall;
+  external 'kernel32.dll' name 'TerminateProcess';
+
+procedure MakeJunction(const ATarget, ALinkPath: string);
+const
+  TIMEOUT_MILLISECONDS = 60000;
+var
+  Command: TProcess;
+  StartedAt: QWord;
+begin
+  Command := TProcess.Create(nil);
+  try
+    Command.Executable := GetEnvironmentVariable('ComSpec');
+    Command.Parameters.Add('/C');
+    Command.Parameters.Add('mklink /J "' + ALinkPath + '" "' + ATarget + '"');
+    Command.Execute;
+    StartedAt := GetTickCount64;
+    while Command.Running
+      and (GetTickCount64 - StartedAt < TIMEOUT_MILLISECONDS) do Sleep(10);
+    if Command.Running then
+    begin
+      TerminateChildHandle(Command.ProcessHandle, 1);
+      raise Exception.Create('mklink did not finish');
+    end;
+    if (Command.ExitCode <> 0) or not DirectoryExists(ALinkPath) then
+      raise Exception.CreateFmt('Could not link %s to %s',
+        [ALinkPath, ATarget]);
+  finally
+    Command.Free;
+  end;
+end;
+
 procedure TFileSystemTests.TestKeepsAJunctionTarget;
 begin
   FOutside := CreateUniqueTempDir(PREFIX);
   WriteTestFile(FOutside + PathDelim + KEPT_NAME);
-  Expect<Integer>(ExecuteProcess(GetEnvironmentVariable('ComSpec'),
-    '/c mklink /J "' + FRoot + '\junction" "' + FOutside + '" >NUL')).ToBe(0);
+  MakeJunction(FOutside, FRoot + '\junction');
   ExpectRootRemoved;
   ExpectOutsideKept;
 end;

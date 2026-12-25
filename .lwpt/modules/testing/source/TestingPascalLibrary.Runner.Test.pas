@@ -16,7 +16,8 @@ uses
   SysUtils,
 
   TestingPascalLibrary,
-  TestingPascalLibrary.FileSystem;
+  TestingPascalLibrary.FileSystem,
+  TestingPascalLibrary.Protocol;
 
 type
   TRunnerTests = class(TTestSuite)
@@ -28,6 +29,8 @@ type
     procedure TestNonExceptionLeavesTheRunAfterCleanup;
     procedure TestAfterAllRunsOnce;
     procedure TestFailedBeforeAllSkipsTheRest;
+    procedure TestSkippedAndAssertionlessTests;
+    procedure TestAfterEachRemovesTheTempDirOfAFailedTest;
     procedure TestSilentRunLeavesTheProgramAlone;
     procedure TestRunPrintsTheDetail;
   end;
@@ -61,17 +64,47 @@ type
     procedure SetupTests; override;
   end;
 
+  { One test that is skipped, one without assertions and one that passes. }
+  TMixedSuite = class(TTestSuite)
+  private
+    FLog: string;
+    procedure AssertsNothing;
+    procedure Passes;
+  protected
+    procedure BeforeEach; override;
+    procedure AfterEach; override;
+  public
+    procedure SetupTests; override;
+  end;
+
+  { Its test fails after BeforeEach made a temporary directory. }
+  TTempDirSuite = class(TTestSuite)
+  private
+    FTempDir: string;
+    procedure Fails;
+  protected
+    procedure BeforeEach; override;
+    procedure AfterEach; override;
+  public
+    procedure SetupTests; override;
+  end;
+
   { The outcome of a silent run of one scripted suite and a passing one. }
   TOutcome = record
     Log, Raised: string;
     Count: Integer;
     First: TTestResult;
+    { The following suite's test passed. }
+    FollowingPassed: Boolean;
   end;
 
 const
   ACTUAL_TEXT = 'evil';
   EXPECTED_TEXT = 'a much longer text than the actual one';
   MISMATCH = 'Expected "' + ACTUAL_TEXT + '" to be "' + EXPECTED_TEXT + '"';
+
+var
+  EarlySilentRunKeptTheRequests: Boolean;
 
 constructor ECanaryDetailed.CreateDetailed(const AMessage, ADetail: string);
 begin
@@ -96,6 +129,7 @@ procedure TScriptedSuite.Play(const AName: string; const AStep: TStep);
 begin
   FLog := FLog + AName + ';';
   case AStep of
+    stPass:;
     stAssert: Expect<Integer>(1).ToBe(2);
     stRaise: raise Exception.Create(AnsiString(AName + ' failed'));
     stDetailed: raise ECanaryDetailed.CreateDetailed(AName + ' failed',
@@ -130,6 +164,82 @@ begin
   Play('body', FBody);
 end;
 
+procedure TMixedSuite.SetupTests;
+begin
+  Skip('skipped', Passes, 'not applicable');
+  Test('assertionless', AssertsNothing);
+  Test('passing', Passes);
+end;
+
+procedure TMixedSuite.BeforeEach;
+begin
+  FLog := FLog + 'before;';
+end;
+
+procedure TMixedSuite.AfterEach;
+begin
+  FLog := FLog + 'after;';
+end;
+
+procedure TMixedSuite.AssertsNothing;
+begin
+  FLog := FLog + 'assertionless;';
+end;
+
+procedure TMixedSuite.Passes;
+begin
+  FLog := FLog + 'passing;';
+  Expect<Integer>(1).ToBe(1);
+end;
+
+procedure TTempDirSuite.SetupTests;
+begin
+  Test('fails with a directory', Fails);
+end;
+
+procedure TTempDirSuite.BeforeEach;
+begin
+  FTempDir := string(CreateUniqueTempDir('tpl-runner-'));
+end;
+
+procedure TTempDirSuite.AfterEach;
+begin
+  RemoveTempTree(FTempDir);
+end;
+
+procedure TTempDirSuite.Fails;
+begin
+  Expect<Boolean>(DirectoryExists(FTempDir)).ToBe(True);
+  Expect<Integer>(1).ToBe(2);
+end;
+
+{ The program's first runner answers the inventory request and names the active
+  test case, and takes both variables out of the environment. True when a
+  silent run before it leaves them for it. }
+function SilentRunKeepsTheRequests: Boolean;
+
+  function Requests: string;
+  begin
+    Result := string(GetEnvironmentVariable(TEST_INVENTORY_ENVIRONMENT))
+      + '|' + string(GetEnvironmentVariable(TEST_ACTIVE_CASE_FILE_ENVIRONMENT));
+  end;
+
+var
+  Before: string;
+  Runner: TTestRunner;
+begin
+  Before := Requests;
+  Runner := TTestRunner.Create;
+  try
+    Runner.Silent := True;
+    Runner.AddSuite(TScriptedSuite.Create('early suite'));
+    Runner.Run;
+  finally
+    Runner.Free;
+  end;
+  Result := Requests = Before;
+end;
+
 function RunScript(const ABeforeAll, ABeforeEach, ABody, AAfterEach,
   AAfterAll: TStep): TOutcome;
 var
@@ -158,6 +268,8 @@ begin
     Result.Log := Suite.FLog;
     Result.Count := Runner.Results.Count;
     if Result.Count > 0 then Result.First := Runner.Results[0];
+    Result.FollowingPassed := (Result.Count = 2)
+      and (Runner.Results[1].Status = tsPass);
   finally
     Runner.Free;
   end;
@@ -177,6 +289,10 @@ begin
     TestAfterAllRunsOnce);
   Test('a failed BeforeAll skips the tests and AfterAll',
     TestFailedBeforeAllSkipsTheRest);
+  Test('a skipped test keeps its reason and one without assertions fails',
+    TestSkippedAndAssertionlessTests);
+  Test('AfterEach removes the temp directory of a failed test',
+    TestAfterEachRemovesTheTempDirOfAFailedTest);
   Test('a silent run writes nothing and leaves the program alone',
     TestSilentRunLeavesTheProgramAlone);
   Test('a run prints the detail below the message', TestRunPrintsTheDetail);
@@ -214,7 +330,7 @@ var
   Saved: TSystemCodePage;
 begin
   { An exception's message is an AnsiString in the system code page. }
-  Actual := 'caf' + WideChar($00E9);
+  Actual := 'caf' + WideChar($00E9) + WideChar($D83D) + WideChar($DE00);
   Expected := WideChar($00FC) + 'ber';
   Shown := '';
   Saved := DefaultSystemCodePage;
@@ -245,6 +361,7 @@ procedure TRunnerTests.TestFailuresKeepTheirDetail;
     Expect<string>(Outcome.First.ErrorDetail).ToBe(ADetail);
     Expect<string>(Outcome.Log).ToBe('beforeAll;' + ALog + 'afterAll;');
     Expect<Integer>(Outcome.Count).ToBe(2);
+    Expect<Boolean>(Outcome.FollowingPassed).ToBe(True);
   end;
 
 const
@@ -257,6 +374,7 @@ begin
   { AfterEach's own failure fails a passing test, whatever it raised. }
   ExpectFailure(stPass, stPass, stDetailed, 'afterEach failed',
     'afterEach context', ALL_CALLS);
+  ExpectFailure(stPass, stPass, stAssert, 'Expected 1 to be 2', '', ALL_CALLS);
   ExpectFailure(stPass, stPass, stObject, 'TNoException', '', ALL_CALLS);
   { After a failed test it is only added to the message. }
   ExpectFailure(stPass, stDetailed, stDetailed,
@@ -316,23 +434,70 @@ begin
   Expect<Integer>(Outcome.Count).ToBe(0);
 end;
 
+procedure TRunnerTests.TestSkippedAndAssertionlessTests;
+var
+  Runner: TTestRunner;
+  Suite: TMixedSuite;
+begin
+  Runner := TTestRunner.Create;
+  try
+    Runner.Silent := True;
+    Suite := TMixedSuite.Create('mixed suite');
+    Runner.AddSuite(Suite);
+    Runner.Run;
+    Expect<string>(Suite.FLog).ToBe(
+      'before;assertionless;after;before;passing;after;');
+    Expect<Integer>(Runner.Results.Count).ToBe(3);
+    Expect<Boolean>(Runner.Results[0].Status = tsSkip).ToBe(True);
+    Expect<string>(Runner.Results[0].ErrorMessage).ToBe('not applicable');
+    Expect<Boolean>(Runner.Results[1].Status = tsFail).ToBe(True);
+    Expect<string>(Runner.Results[1].ErrorMessage)
+      .ToBe('Test has no assertions');
+    Expect<Boolean>(Runner.Results[2].Status = tsPass).ToBe(True);
+  finally
+    Runner.Free;
+  end;
+end;
+
+procedure TRunnerTests.TestAfterEachRemovesTheTempDirOfAFailedTest;
+var
+  Runner: TTestRunner;
+  Suite: TTempDirSuite;
+begin
+  Runner := TTestRunner.Create;
+  try
+    Runner.Silent := True;
+    Suite := TTempDirSuite.Create('temp directory suite');
+    Runner.AddSuite(Suite);
+    Runner.Run;
+    Expect<string>(Runner.Results[0].ErrorMessage).ToBe('Expected 1 to be 2');
+    Expect<Boolean>(Suite.FTempDir <> '').ToBe(True);
+    Expect<Boolean>(DirectoryExists(Suite.FTempDir)).ToBe(False);
+  finally
+    Runner.Free;
+  end;
+end;
+
 { What ARunner writes to standard output. }
 function CapturedRun(const ARunner: TTestRunner): string;
 var
   Handle: TextFile;
   Line, Path: string;
+  Opened: Boolean;
   SavedOutput: Text;
 begin
   Path := UniqueTempFileName('tpl-runner-');
   try
     Flush(Output);
     SavedOutput := Output;
-    AssignFile(Output, Path);
-    Rewrite(Output);
+    Opened := False;
     try
+      AssignFile(Output, Path);
+      Rewrite(Output);
+      Opened := True;
       ARunner.Run;
     finally
-      CloseFile(Output);
+      if Opened then CloseFile(Output);
       Output := SavedOutput;
     end;
     Result := '';
@@ -372,6 +537,15 @@ begin
   { The failure belongs to this test, which has not failed. }
   Expect<Integer>(ExitCode).ToBe(0);
   Expect<Boolean>(_ActiveTestSuite = Self).ToBe(True);
+  Expect<Boolean>(EarlySilentRunKeptTheRequests).ToBe(True);
+  { The same capture of a run that is not silent holds its report. }
+  Runner := TTestRunner.Create;
+  try
+    Runner.AddSuite(TScriptedSuite.Create('reported suite'));
+    Expect<Boolean>(Pos('reported suite', CapturedRun(Runner)) > 0).ToBe(True);
+  finally
+    Runner.Free;
+  end;
 end;
 
 procedure TRunnerTests.TestRunPrintsTheDetail;
@@ -397,6 +571,7 @@ end;
 
 begin
   TestErrorDetail := @DetailOf;
+  EarlySilentRunKeptTheRequests := SilentRunKeepsTheRequests;
   TestRunnerProgram.AddSuite(TRunnerTests.Create('test runner'));
   TestRunnerProgram.Run;
 end.

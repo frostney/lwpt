@@ -102,38 +102,6 @@ begin
     + IntToStr(GetProcessID) + '-' + IntToStr(UniqueTempNameCount);
 end;
 
-function UniqueTempFileName(const APrefix: string): string;
-var
-  Attempt: Integer;
-begin
-  for Attempt := 1 to UNIQUE_TEMP_ATTEMPTS do
-  begin
-    Result := NextUniqueTempName(APrefix);
-    if not FileExists(Result) and not DirectoryExists(Result) then Exit;
-  end;
-  raise Exception.CreateFmt('Could not name a temp file %s... in %s: '
-    + 'every name tried was taken', [APrefix, GetTempDir(False)]);
-end;
-
-function CreateUniqueTempDir(const APrefix: string): string;
-var
-  Attempt, Error: Integer;
-begin
-  for Attempt := 1 to UNIQUE_TEMP_ATTEMPTS do
-  begin
-    Result := NextUniqueTempName(APrefix);
-    if CreateDir(Result) then Exit;
-    { Only a taken name is worth another try. Anything else, such as a missing
-      or read-only temporary directory, fails the same way every time. }
-    Error := GetLastOSError;
-    if not DirectoryExists(Result) then
-      raise Exception.CreateFmt('Could not create the temp directory %s: %s',
-        [Result, SysErrorMessage(Error)]);
-  end;
-  raise Exception.CreateFmt('Could not create a temp directory named %s... '
-    + 'in %s: every name tried was taken', [APrefix, GetTempDir(False)]);
-end;
-
 function UseProcessCodePage(
   const ACodePage: TSystemCodePage): TProcessCodePages;
 begin
@@ -156,6 +124,9 @@ const
   { The first room RemoveDirectory makes for names; it doubles from there. }
   DIRECTORY_NAMES_INITIAL_CAPACITY = 16;
 
+const
+  ALREADY_EXISTS_ERROR = ESysEEXIST;
+
 function HostPath(const APath: string): THostPath;
 begin
   Result := ToSingleByteFileSystemEncodedFileName(APath);
@@ -175,7 +146,9 @@ begin
       Exit(NOTHING_AT_PATH);
     Exit(UNREADABLE_ENTRY);
   end;
+  {$WARN SYMBOL_PLATFORM OFF}
   if FpS_ISLNK(Info.st_mode) then Result := faSymLink
+  {$WARN SYMBOL_PLATFORM ON}
   else if FpS_ISDIR(Info.st_mode) then Result := faDirectory
   else Result := 0;
 end;
@@ -259,6 +232,9 @@ begin
   FpClose(Handle);
 end;
 {$ELSE}
+const
+  ALREADY_EXISTS_ERROR = 183;
+
 function HostPath(const APath: string): THostPath;
 begin
   Result := UnicodeString(APath);
@@ -282,6 +258,7 @@ begin
     Result := UNREADABLE_ENTRY;
 end;
 
+{$WARN SYMBOL_PLATFORM OFF}
 procedure RemoveEntry(const APath: THostPath; const AAttributes: LongInt);
 var
   Search: TUnicodeSearchRec;
@@ -322,7 +299,41 @@ begin
   end;
   RemoveDir(APath);
 end;
+{$WARN SYMBOL_PLATFORM ON}
 {$ENDIF}
+
+function UniqueTempFileName(const APrefix: string): string;
+var
+  Attempt: Integer;
+begin
+  for Attempt := 1 to UNIQUE_TEMP_ATTEMPTS do
+  begin
+    Result := NextUniqueTempName(APrefix);
+    if EntryAttributes(HostPath(Result)) = NOTHING_AT_PATH then Exit;
+  end;
+  raise Exception.CreateFmt('Could not name a temp file %s... in %s: '
+    + 'every name tried was taken', [APrefix, GetTempDir(False)]);
+end;
+
+function CreateUniqueTempDir(const APrefix: string): string;
+var
+  Attempt, Error: Integer;
+begin
+  for Attempt := 1 to UNIQUE_TEMP_ATTEMPTS do
+  begin
+    Result := NextUniqueTempName(APrefix);
+    if CreateDir(Result) then Exit;
+    { Only a taken name is worth another try, whatever has it. Anything else,
+      such as a missing or read-only temporary directory, fails the same way
+      every time. }
+    Error := GetLastOSError;
+    if Error <> ALREADY_EXISTS_ERROR then
+      raise Exception.CreateFmt('Could not create the temp directory %s: %s',
+        [Result, SysErrorMessage(Error)]);
+  end;
+  raise Exception.CreateFmt('Could not create a temp directory named %s... '
+    + 'in %s: every name tried was taken', [APrefix, GetTempDir(False)]);
+end;
 
 { On Unix a backslash is a character of a name. }
 function IsPathSeparator(const AChar: Char): Boolean;
