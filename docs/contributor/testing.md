@@ -444,18 +444,19 @@ programs. Counts come from executable registration, not source-text matching.
 [ADR-0035](../adr/0035-runtime-test-registration-inventory.md) owns the
 protocol and verification contract. There is no total here, because every
 change that adds a test would have to edit it
-([ADR-0084](../adr/0084-no-test-total-in-documentation.md)). `lwpt test
---inventory [selector...]` compiles the selected programs, sets the
+([ADR-0084](../adr/0084-no-test-total-in-documentation.md)). Add up the
+`cases` values of `lwpt test --inventory` to get one.
+`lwpt test --inventory [selector...]` compiles the selected programs, sets the
 framework's inventory environment, and emits one deterministic JSON value
 without running test bodies or lifecycle hooks, except for
 [`[test.postbuild]`](#change-a-test-program-before-its-run). Projects may opt
 into continuous verification by committing `tests/test-inventory.tsv`:
 ordinary `lwpt test` runs then compare each successful executable's protocol
-record with the platform-specific rule selected from that file, and `lwpt test
---inventory` applies the same comparison to its inventory-only records.
-`ci.yml` runs both on Linux. The root inventory names the six native CI
-platforms explicitly and uses `*`, `unix/*`, and OS-specific rules for shared
-registrations.
+record with the platform-specific rule selected from that file, and
+`lwpt test --inventory` applies the same comparison to its inventory-only
+records. `ci.yml` runs both on Linux. The root inventory names the six native
+CI platforms explicitly and uses `*`, `unix/*`, and OS-specific rules for
+shared registrations.
 
 Inventory readers require `lwpt.test-inventory` version 2. The committed
 text format starts with `lwpt-test-inventory-v2`. A `program` row has
