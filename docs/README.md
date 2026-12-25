@@ -124,7 +124,7 @@ Building, testing, and releasing LWPT itself. Landing page: [`contributor/`](./c
 | [0078](./adr/0078-test-program-limits.md) | Each test program runs in its own temporary directory; a project can limit its run time and fail it for leftovers. |
 | [0079](./adr/0079-test-postbuild-commands.md) | `[test.postbuild]` commands run on each linked test program before it runs, compiled or reused. Extends [0011](./adr/0011-build-lifecycle-hooks.md) and [0077](./adr/0077-link-files-for-postbuild-hooks.md), and amends the inventory rule of [0035](./adr/0035-runtime-test-registration-inventory.md). |
 | [0084](./adr/0084-no-test-total-in-documentation.md) | The testing guide keeps a generated count per test program and no total. Amends [0035](./adr/0035-runtime-test-registration-inventory.md). |
-| [0085](./adr/0085-one-http-client.md) | The `httpclient` package is the one client of LWPT and GocciaScript: per-request options, parts named by class, a replaceable URL parser, nonblocking sockets and IPv6. Refines the address rule of [0048](./adr/0048-git-host-fetch-trust.md). |
+| [0085](./adr/0085-one-http-client.md) | The `httpclient` package is the one client of LWPT and GocciaScript: per-request options, parts named by class, a replaceable URL parser, nonblocking sockets, IPv6, body decoding, and a connection pool with HTTP/2. Refines the address rule of [0048](./adr/0048-git-host-fetch-trust.md). |
 
 ## Spikes
 
