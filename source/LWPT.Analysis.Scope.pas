@@ -64,6 +64,7 @@ uses
   Classes,
   SysUtils,
 
+  LWPT.Analysis.Pascal,
   LWPT.BuildSession,
   LWPT.SourceSelection;
 
@@ -73,7 +74,7 @@ var
 begin
   Extension := LowerCase(ExtractFileExt(APath));
   Result := (Extension = '.pas') or (Extension = '.pp')
-    or (Extension = '.inc') or (Extension = '.dpr')
+    or (Extension = INCLUDE_EXTENSION) or (Extension = '.dpr')
     or (Extension = '.lpr');
 end;
 

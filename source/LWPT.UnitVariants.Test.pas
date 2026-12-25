@@ -114,6 +114,10 @@ end;
 
 procedure TUnitVariantTests.TestMismatches;
 begin
+  { Only an option can make this header compile. }
+  WriteTextFile(FRoot + '/Flat.pas', '{ one { two } unit Flat;');
+  WriteTextFile(FRoot + '/Flat.Unix.pas', '{ one { two } unit Flat;');
+  Expect<Integer>(Length(DiscoverUnitFamilies([FRoot]))).ToBe(1);
   Put('Foo.pas', 'Foo');
   Put('Foo.Windows.pas', 'Foo.Windows');
   Rejected('must declare "unit Foo;"');
@@ -241,13 +245,15 @@ var
   Arguments: LWPT.Core.TStringArray;
   Cfg: string;
 
-  procedure Check(const AConfiguration: string; const AFlat, AUncertain: Boolean);
+  procedure Check(const AConfiguration: string; const AFlat, AUncertain: Boolean;
+    const ADefault: string = '');
   var
     Search: TLWPTCompilerSearch;
   begin
     WriteTextFile(Cfg, AConfiguration);
     Files := CaptureCompilerOptions(GetCurrentDir, Arguments, Request);
     Files.DefaultOptions := nil;
+    if ADefault <> '' then Files.DefaultOptions := LWPT.Core.TStringArray.Create(ADefault);
     Search := CompilerSearch(Request, Arguments, Files);
     Expect<Boolean>(Search.Comments.Uncertain).ToBe(AUncertain);
     if not AUncertain then Expect<Boolean>(Search.Comments.Flat).ToBe(AFlat);
@@ -261,6 +267,11 @@ begin
   Check('-Mdelphi'#10, True, False);
   Check('#IFDEF FPC'#10'-Mdelphi'#10'#ENDIF'#10, True, False);
   Check('#IFDEF OUTSIDE'#10'-Mdelphi'#10'#ENDIF'#10, False, True);
+  { The machine's configuration counts unless the project names a mode.
+    A switch for nesting alone does not name one. }
+  Check('-O1'#10, False, True, '-Mdelphi');
+  Check('-Mobjfpc'#10, False, False, '-Mdelphi');
+  Check('-Mnestedcomments-'#10, True, True, '-Miso');
   Arguments := LWPT.Core.TStringArray.Create('@' + Cfg, '-Mobjfpc');
   Check('-Mdelphi'#10, False, False);
   Arguments := LWPT.Core.TStringArray.Create('-Mobjfpc', '@' + Cfg);

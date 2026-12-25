@@ -341,6 +341,7 @@ uses
   DateUtils,
   StrUtils,
 
+  LWPT.Analysis.Pascal,
   LWPT.Analysis.References,
   LWPT.DependencyGraph,
   LWPT.UnitView,
@@ -2229,7 +2230,7 @@ begin
         -Fi. Keep expanded option identity even when the files match. }
       AddStringArray(Fields, 'expanded-search', View.Search.ExpandedSearch);
       { A wrapper can add its own mode option. }
-      if ARequest.ConfiguredCompiler then View.Search.Comments.Uncertain := True;
+      if ARequest.ConfiguredCompiler then AllowAnyCommentMode(View.Search.Comments);
       CaptureExplicitInputs(Fields, AProjectRoot, View, OptionFiles, Digests,
         RequiredPaths, Explicit, Substitutions, Result.CacheBypass);
     end;

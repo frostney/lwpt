@@ -33,7 +33,7 @@ uses
 
 const
   MaxIncludes = 8192;
-  MaxIncludeDepth = 16;
+  LintMaxIncludeDepth = 16;
   MaxSyntaxDepth = 192;
   TokenNames: array[TLWPTPascalTokenKind] of string =
     ('identifier', 'keyword', 'number', 'string', 'symbol', 'directive');
@@ -284,7 +284,7 @@ begin
   if (Length(Path) > 1) and (Path[1] = '''') and (Path[Length(Path)] = '''') then
     Path := AnsiDequotedStr(Path, '''');
   Candidate := nil;
-  if (Origin <> nil) and SameText(ExtractFileExt(Path), '.inc')
+  if (Origin <> nil) and SameText(ExtractFileExt(Path), INCLUDE_EXTENSION)
     and not (Path[1] in ['/', '\', '~']) and (Pos(':', Path) = 0) then
   begin
     Project := FProjects[Origin.Info.ProjectIndex];
@@ -754,6 +754,8 @@ begin
 end;
 
 function TLWPTLintTree.NewScanner: TLWPTLintScanner;
+var
+  Comments: PLWPTPascalCommentMode;
 begin
   Result := TLWPTLintScanner.Create(FInputs);
   try
@@ -767,7 +769,11 @@ begin
     Result.AddDefine('CPU64', True);
     Result.AddDefine('ENDIAN_LITTLE', True);
     Result.AddMacro('FPC_FULLVERSION', '30202', True);
-    Result.MaxIncludeStackDepth := MaxIncludeDepth;
+    { Of the compiler flags only the comment mode counts here. }
+    Comments := @FInputs.FProjects[FSource.Info.ProjectIndex].Search.Comments;
+    if Comments^.Flat and not Comments^.Uncertain then
+      Result.CurrentModeSwitches := Result.CurrentModeSwitches - [msNestedComment];
+    Result.MaxIncludeStackDepth := LintMaxIncludeDepth;
     if FSource.OperatorIdentifier then Result.SetNonToken(tkOperator);
   except
     Result.Free;
@@ -922,7 +928,7 @@ begin
         Inputs.Load(Source);
       end;
       for Entry in ASelected do
-        if not SameText(ExtractFileExt(Entry.RootRelativePath), '.inc') then
+        if not SameText(ExtractFileExt(Entry.RootRelativePath), INCLUDE_EXTENSION) then
         begin
           Tree := TLWPTLintTree.Create(Inputs, Inputs.Find(Entry.RootRelativePath));
           try
@@ -932,7 +938,7 @@ begin
           end;
         end;
       for Entry in ASelected do
-        if SameText(ExtractFileExt(Entry.RootRelativePath), '.inc') then
+        if SameText(ExtractFileExt(Entry.RootRelativePath), INCLUDE_EXTENSION) then
           CheckFragment(Inputs.Find(Entry.RootRelativePath));
     except
       FreeLintFiles(Result);

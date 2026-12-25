@@ -1036,8 +1036,8 @@ var
 
   procedure Choose(const AOption: string);
   begin
-    if SameText(AOption, '-uFPC') then Result.FPCUnknown := True;
-    if PascalCommentOption(AOption, Result) then Chosen := True;
+    if SameText(AOption, UNDEFINE_FPC_OPTION) then Result.FPCUnknown := True;
+    PascalCommentOption(AOption, Result, @Chosen);
   end;
 
   procedure Consider(const AOptions: TStringArray);
@@ -1047,12 +1047,9 @@ var
   begin
     for Possible in AOptions do
     begin
-      if SameText(Possible, '-uFPC') then Result.FPCUnknown := True;
+      if SameText(Possible, UNDEFINE_FPC_OPTION) then Result.FPCUnknown := True;
       Other := Result;
-      if not PascalCommentOption(Possible, Other) then Continue;
-      Result.Uncertain := Result.Uncertain or (Other.Flat <> Result.Flat)
-        or (Other.MixedEnds <> Result.MixedEnds);
-      Result.MixedEnds := Result.MixedEnds or Other.MixedEnds;
+      if PascalCommentOption(Possible, Other) then AllowCommentMode(Result, Other);
     end;
   end;
 

@@ -18,7 +18,7 @@ uses
 
 const
   UnitSourceExtensions: array[0..2] of string = ('.pp', '.pas', '.p');
-  IncludeExtensions: array[0..2] of string = ('.inc', '.pp', '.pas');
+  IncludeExtensions: array[0..2] of string = (INCLUDE_EXTENSION, '.pp', '.pas');
   CompiledUnitExtension = '.ppu';
 
 type
@@ -99,7 +99,6 @@ uses
 const
   { Includes read just to follow the mode of one source. }
   MaxModeIncludes = 1000;
-  MaxModeIncludeDepth = 32;
 
 type
   TLWPTCachedReferences = class
