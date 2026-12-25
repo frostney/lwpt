@@ -11,7 +11,7 @@
 ## Status
 
 Implemented for [#595](https://github.com/frostney/lwpt/issues/595). This
-extends [ADR-0077](0077-per-unit-input-records.md).
+extends [ADR-0080](0080-per-unit-input-records.md).
 
 ## Context
 
@@ -34,7 +34,7 @@ and for the input record of a test run. The rule was safe, but an edit to
    compiler command, when a source links it, or when it is a linker file. Names compare without case.
 3. A name counts also when another directory supplies the file now. A new root
    file that would win the search is therefore a change.
-4. Every root file counts when the graph is uncertain, as ADR-0077 defines it,
+4. Every root file counts when the graph is uncertain, as ADR-0080 defines it,
    and when an option names a file only in part (`-Fm`, `-t`), names a place for
    tools by a relative path (`-FD`, `-e`, `-XP`) or can make the linker open further files
    (`-k`).
