@@ -780,7 +780,7 @@ begin
     'output = "build/demo", flags = ["-Fllibs"]', []);
   WriteTextFile(FRoot + '/' + FTool + '.toml', Flags);
   WriteTextFile(FRoot + '/src/Side.pas', 'unit Side; {$mode delphi} interface'#10
-    + '{$LINKLIB c}{$ifdef NEVER_DEFINED}{$LINKLIB absent}{$endif}{$LINKLIB libstored.a}'#10
+    + '{$LINKLIB c}{$ifdef NEVER_DEFINED}{$LINKLIB absent}{$endif}{$LINKLIB stored.so.1}'#10
     + 'function Echo: LongInt; external name ''fixture_stored'';'#10
     + 'implementation end.'#10);
   StoreLibrary(FRoot + '/libs', 10);
@@ -796,6 +796,18 @@ begin
   Build(73, 0, 0);
   SysUtils.DeleteFile(FRoot + '/libstored.a');
   Build(63, 0, 0);
+  { So can a directory that only the default configuration names. The
+    linker reads its leading "=" as the empty sysroot. }
+  WriteTextFile(FRoot + '/' + FTool + '.toml', Manifest);
+  WriteTextFile(FRoot + '/fpc.cfg', InstalledCompilerConfig + #10'-Fl=' + ExtractFileDir(FRoot)
+    + '/configured'#10);
+  StoreLibrary(ExtractFileDir(FRoot) + '/configured', 35);
+  Build(78, 1, 1);
+  Log := Invoke(['build', '--verbose']);
+  Expect<Boolean>(Pos('cache hit:', Log) > 0).ToBe(True);
+  StoreLibrary(ExtractFileDir(FRoot) + '/configured', 36);
+  Build(79, 0, 0);
+  SysUtils.DeleteFile(FRoot + '/fpc.cfg');
   { An option that only the linker understands can add a directory. }
   StoreLibrary(FRoot + '/hidden', 40);
   WriteTextFile(FRoot + '/' + FTool + '.toml', StringReplace(Flags, '"-Fllibs"',

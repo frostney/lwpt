@@ -647,16 +647,18 @@ a compiled unit may require a separate resource or object file.
 
 A library named by `{$LINKLIB ...}` never affects which compiled units can be
 reused, because every compile links again. For the executable, LWPT looks for
-the library in the `-Fl` directories, in the project root and in the library
-directories of the default FPC configuration. The content of each file that
+the library in the `-Fl` directories, in the project root, in the library
+directories of the default FPC configuration and, on Unix, in the usual system
+directories such as `/usr/lib` and `/usr/local/lib`. The content of each file that
 could supply it is part of the fingerprint, so changing one or adding one that
 now wins links again. A library found in none of them belongs to the platform
 toolchain, like a framework named by its SDK name alone, and allows reuse.
-Unix shared libraries that pull in further files are not followed.
+LWPT does not follow a library that pulls in further files, such as a linker
+script or a shared library with its own dependencies.
 
 LWPT skips reuse for an object it cannot locate, a resource script, an
 unsupported wildcard or a framework specified by path. It also skips it when a
-program links a library and an option such as `-k-L...`, `-k-T...` or `-XLA...`
+program links a library and an option such as `-k-L...`, `-k-T...`, `-XLA...` or `-XR...`
 changes where the linker looks.
 
 A source file or include can also add search directories with `{$UNITPATH ...}`,
