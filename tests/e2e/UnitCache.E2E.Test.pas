@@ -848,6 +848,15 @@ begin
   Build(66, 0, 1);
   Provider(47);
   Build(67, 1, 1);
+  { FPC links a file with the bare name beside the source instead of the
+    resource that the directive names. }
+  SysUtils.DeleteFile(FRoot + '/src/page.res');
+  Side(StringReplace(EchoResource, 'page.res', 'other/page.res', []));
+  Build(77, 0, 1);
+  Provider(48);
+  Build(78, 1, 0);
+  StoreResource(FRoot + '/src/page.res', 20);
+  Build(68, 1, 1);
   { FPC writes no object file for constants alone, and then it does not copy
     the resource beside the unit either. }
   WriteTextFile(FRoot + '/src/Data.pas', 'unit Data; interface const Id = 1; implementation {$R page.res} end.'#10);
@@ -855,10 +864,10 @@ begin
     + ' var Page: TResourceStream; begin Page := TResourceStream.CreateFromID(HInstance, Id, PChar(10));'
     + ' WriteLn(''page='', Page.ReadByte + Mirror); Page.Free end.'#10);
   Log := Invoke(['test', '--verbose']);
-  Expect<Boolean>(Pos('page=67', Log) > 0).ToBe(True);
-  Provider(48);
-  Log := Invoke(['test', '--verbose']);
   Expect<Boolean>(Pos('page=68', Log) > 0).ToBe(True);
+  Provider(49);
+  Log := Invoke(['test', '--verbose']);
+  Expect<Boolean>(Pos('page=69', Log) > 0).ToBe(True);
   Compilations(Log, 'Provider.pas', 1);
   Compilations(Log, 'Bridge.pas', 0);
   Compilations(Log, 'Data.pas', 1);

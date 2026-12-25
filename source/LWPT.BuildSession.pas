@@ -2095,7 +2095,11 @@ begin
         for Path in AGraph.Files do
           CaptureCandidates(ChangeFileExt(RootedPath(ARoot, Path), ExtractFileExt(Name)));
       end
-      else CaptureCandidates(Name);
+      else
+      begin
+        CaptureCandidates(Name);
+        CaptureCandidates(ExtractFileName(NativePath(Name)));
+      end;
     end;
     if Length(AGraph.LinkedObjects) > 0 then
     begin
@@ -2116,14 +2120,32 @@ begin
 end;
 
 { FPC looks for a resource beside the main source of the module, also
-  when an include names it. }
+  when an include names it. It keeps only the bare name for the linker,
+  which looks there again and only then for the copy beside the unit. }
 function DescribeLinks(const ARoot: string; const AGraph: TLWPTDependencyGraph;
   const ADigests: TLWPTInputDigests): TLWPTUnitLinksArray;
 var
   Module: TLWPTDependencyModule;
   Links: ^TLWPTUnitLinks;
-  Name, Spelling, Path: string;
-  I: Integer;
+  Name: string;
+
+  procedure AddResource(const AName: string);
+  var
+    Spelling, Path: string;
+    I: Integer;
+  begin
+    for Spelling in IncludeSpellings(AName) do
+    begin
+      Path := ResolveStoragePath(ExtractFileDir(Links^.Source), Spelling);
+      I := Length(Links^.Resources);
+      SetLength(Links^.Resources, I + 1);
+      Links^.Resources[I].Path := Path;
+      if not LongPathFileExists(Path) then Continue;
+      Links^.Resources[I].State := InputFileContent(Path, False, ADigests);
+      Break;
+    end;
+  end;
+
 begin
   Result := nil;
   for Module in AGraph.Modules do
@@ -2134,16 +2156,10 @@ begin
     Links^.Source := RootedPath(ARoot, Module.Path);
     Links^.Objects := Length(Module.LinkedObjects) > 0;
     for Name in Module.LinkedResources do
-      for Spelling in IncludeSpellings(EffectiveIncludeName(Module.Path, Name)) do
-      begin
-        Path := ResolveStoragePath(ExtractFileDir(Links^.Source), Spelling);
-        I := Length(Links^.Resources);
-        SetLength(Links^.Resources, I + 1);
-        Links^.Resources[I].Path := Path;
-        if not LongPathFileExists(Path) then Continue;
-        Links^.Resources[I].State := InputFileContent(Path, False, ADigests);
-        Break;
-      end;
+    begin
+      AddResource(EffectiveIncludeName(Module.Path, Name));
+      if ExtractFileName(NativePath(Name)) <> Name then AddResource(ExtractFileName(NativePath(Name)));
+    end;
   end;
 end;
 
