@@ -1333,8 +1333,14 @@ begin
   Check('"-Fishared", "-Fiother"', 1);
   WriteTextFile(Project + '/other/Mode.inc', '{$mode delphi}');
   Check('"-Fishared", "-Fiother"', 0);
-  DeleteFile(Project + '/' + MANIFEST_FILE);
-  WriteTextFile(Project + '/' + CFG_FILE, '-Fishared'#10);
+  WriteTextFile(Project + '/src/SearchedMode.pas', SourceLines(['program SearchedMode;',
+    '{ A literal { here. }', 'begin', 'end.']));
+  { The tests compile without the option. }
+  Check('"-Mdelphi"', 1);
+  WriteTextFile(Project + '/' + CFG_FILE, '-Fishared'#10'-Mdelphi'#10);
+  Check('', 0);
+  WriteTextFile(Project + '/src/SearchedMode.pas', SourceLines(['program SearchedMode;',
+    '{$mode objfpc}{$I Mode.inc}', '{ A literal { here. }', 'begin', 'end.']));
   Check('', 0);
 end;
 

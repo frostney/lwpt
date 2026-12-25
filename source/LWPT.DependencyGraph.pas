@@ -18,7 +18,7 @@ uses
 
 const
   UnitSourceExtensions: array[0..2] of string = ('.pp', '.pas', '.p');
-  IncludeExtensions: array[0..3] of string = ('', '.inc', '.pp', '.pas');
+  IncludeExtensions: array[0..2] of string = ('.inc', '.pp', '.pas');
   CompiledUnitExtension = '.ppu';
 
 type
@@ -92,6 +92,8 @@ function DependencyPath(const APath: string): string;
 { PATH:LINE, or only the path when no line is known. }
 function SourceLocation(const APath: string; const ALine: Integer): string;
 function EffectiveIncludeName(const ASource, AName: string): string;
+{ The names that FPC tries for one operand along the entire path, in turn. }
+function IncludeNames(const AName: string): LWPT.Core.TStringArray;
 function IncludeSpellings(const AName: string): LWPT.Core.TStringArray;
 function HasPathAlias(const APath: string): Boolean;
 
@@ -305,7 +307,7 @@ function ParseKey(const AVisit: TLWPTDependencyVisit): string;
 begin
   Result := Char(1 + Ord(AVisit.Fragment) + Ord(AVisit.IsInclude) * 2
     + Ord(AVisit.Comments.Flat) * 4 + Ord(AVisit.Comments.Uncertain) * 8
-    + Ord(AVisit.Comments.FPCUnknown) * 16)
+    + Ord(AVisit.Comments.FPCUnknown) * 16 + Ord(AVisit.Comments.MixedEnds) * 32)
     + Char(1 + Ord(AVisit.Comments.Header)) + AVisit.Path;
 end;
 
@@ -604,6 +606,20 @@ begin
       ExtractFileExt(Result));
 end;
 
+function IncludeNames(const AName: string): LWPT.Core.TStringArray;
+var
+  Ext: string;
+begin
+  { FPC tries the literal name before inferring an extension. A final dot
+    also requests the extensionless file. }
+  Result := nil;
+  AppendUnique(Result, AName);
+  if ExtractFileExt(AName) = '' then
+    for Ext in IncludeExtensions do AppendUnique(Result, AName + Ext)
+  else if (ExtractFileExt(AName) = '.') and (Length(ExtractFileName(AName)) > 1) then
+    AppendUnique(Result, Copy(AName, 1, Length(AName) - 1));
+end;
+
 function IncludeSpellings(const AName: string): LWPT.Core.TStringArray;
 var
   Prefix, Name: string;
@@ -626,7 +642,7 @@ end;
 
 function TLWPTDependencyTrace.FindInclude(var AEdge: TLWPTDependencyEdge; const AFrom: string): string;
 var
-  Ext, Name, Local, Fallback: string;
+  Name, Local, Fallback: string;
 
   function Lookup(const AName: string): string;
   var
@@ -658,17 +674,9 @@ begin
   if Name = '' then Exit;
   Local := ExtractFileDir(AFrom);
   Fallback := '';
-  { FPC tries the literal name along the entire path before inferring
-    an extension. A final dot also requests the extensionless file. }
-  for Ext in IncludeExtensions do
+  for Name in IncludeNames(Name) do
   begin
-    if (Ext <> '') and (ExtractFileExt(Name) <> '') then Break;
-    Result := Lookup(Name + Ext);
-    if Result <> '' then Exit;
-  end;
-  if (ExtractFileExt(Name) = '.') and (Length(ExtractFileName(Name)) > 1) then
-  begin
-    Result := Lookup(Copy(Name, 1, Length(Name) - 1));
+    Result := Lookup(Name);
     if Result <> '' then Exit;
   end;
   Result := Fallback;

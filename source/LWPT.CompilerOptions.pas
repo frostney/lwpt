@@ -1028,9 +1028,6 @@ begin
   Result := AUnverified = '';
 end;
 
-{ The fingerprint walker deliberately visits every potential include.
-  Selection only follows the first matching file in the active search
-  context, consuming the bytes that walker already captured. }
 { FPC reads its own configuration first and then the arguments in order,
   a response file in place of its argument. An option that may be in an
   inactive branch leaves both readings possible. }
@@ -1042,25 +1039,24 @@ var
   ConfigIndex: Integer;
 
   procedure Choose(const AOption: string);
-  var
-    Flat: Boolean;
   begin
     if SameText(AOption, '-uFPC') then Result.FPCUnknown := True;
-    if not PascalCommentOption(AOption, Flat) then Exit;
-    Result.Flat := Flat;
-    Chosen := True;
+    if PascalCommentOption(AOption, Result) then Chosen := True;
   end;
 
   procedure Consider(const AOptions: TStringArray);
   var
     Possible: string;
-    Flat: Boolean;
+    Other: TLWPTPascalCommentMode;
   begin
     for Possible in AOptions do
     begin
       if SameText(Possible, '-uFPC') then Result.FPCUnknown := True;
-      if PascalCommentOption(Possible, Flat) and (Flat <> Result.Flat) then
-        Result.Uncertain := True;
+      Other := Result;
+      if not PascalCommentOption(Possible, Other) then Continue;
+      Result.Uncertain := Result.Uncertain or (Other.Flat <> Result.Flat)
+        or (Other.MixedEnds <> Result.MixedEnds);
+      Result.MixedEnds := Result.MixedEnds or Other.MixedEnds;
     end;
   end;
 
@@ -1079,6 +1075,9 @@ begin
   if ASearch.Uncertain <> '' then Consider(AFiles.PotentialOptions);
 end;
 
+{ The fingerprint walker deliberately visits every potential include.
+  Selection only follows the first matching file in the active search
+  context, consuming the bytes that walker already captured. }
 function CompilerSearch(const ARequest: TLWPTBuildRequest;
   const AArguments: array of string; const AFiles: TLWPTOptionFiles): TLWPTCompilerSearch;
 var

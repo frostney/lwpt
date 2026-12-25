@@ -21,6 +21,7 @@ uses
   Classes,
   SysUtils,
 
+  LWPT.Analysis.Includes,
   LWPT.Core,
   LWPT.UnitOrigins;
 
@@ -34,14 +35,13 @@ function FormatFile(const AFilePath: string; const AMode: TRunMode;
   out ASkipReason: string; const ASortUses: Boolean = False;
   const AOrigins: TLWPTUnitOrigins = nil; const AProjectRoot: string = '';
   const AKeptParameters: PBoolean = nil;
-  const AIncludeDirectories: LWPT.Core.TStringArray = nil): Boolean; overload;
+  const ASearch: PLWPTProjectSearch = nil): Boolean; overload;
 
 implementation
 
 uses
   Generics.Collections,
 
-  LWPT.Analysis.Includes,
   LWPT.Analysis.Pascal;
 
 type
@@ -118,7 +118,7 @@ type
     FSpacesBefore: array of Integer;
   public
     constructor Create(const ALines: TStringList; const APath, AProjectRoot: string;
-      const AIncludeDirectories: LWPT.Core.TStringArray);
+      const ASearch: PLWPTProjectSearch);
     function Count: Integer;
     function IsText(const AIndex: Integer; const AText: string): Boolean;
     function IsName(const AIndex: Integer): Boolean;
@@ -147,9 +147,10 @@ type
   end;
 
 constructor TSourceTokens.Create(const ALines: TStringList;
-  const APath, AProjectRoot: string; const AIncludeDirectories: LWPT.Core.TStringArray);
+  const APath, AProjectRoot: string; const ASearch: PLWPTProjectSearch);
 var
   Source, Root: string;
+  Search: TLWPTProjectSearch;
   Includes: TLWPTProjectIncludes;
   Position, FirstToken, LastToken, HeaderDepth: Integer;
 begin
@@ -171,10 +172,12 @@ begin
   { Strict strings: a rewrite must not read code as string text. }
   Root := AProjectRoot;
   if Root = '' then Root := ExtractFileDir(ExpandFileName(APath));
-  Includes := TLWPTProjectIncludes.Create(Root, AIncludeDirectories);
+  Search := Default(TLWPTProjectSearch);
+  if Assigned(ASearch) then Search := ASearch^;
+  Includes := TLWPTProjectIncludes.Create(Root, Search.IncludeDirectories);
   try
     FTokens := TokenizePascal(Source, ProjectRelativePath(Root, ExpandFileName(APath)),
-      True, False, Includes.Read, @FMaySplit);
+      True, False, Includes.Read, @FMaySplit, @Search.Comments);
   finally
     Includes.Free;
   end;
@@ -1987,7 +1990,7 @@ function FormatFile(const AFilePath: string; const AMode: TRunMode;
   out ASkipReason: string; const ASortUses: Boolean;
   const AOrigins: TLWPTUnitOrigins; const AProjectRoot: string;
   const AKeptParameters: PBoolean;
-  const AIncludeDirectories: LWPT.Core.TStringArray): Boolean;
+  const ASearch: PLWPTProjectSearch): Boolean;
 var
   Lines, ResultLines: TStringList;
   Source: TSourceTokens;
@@ -2005,7 +2008,7 @@ begin
     try
       { Leave the file untouched if its source or an include cannot be
         scanned. Without a trustworthy view of what is code, no rewrite is safe. }
-      Source := TSourceTokens.Create(Lines, AFilePath, AProjectRoot, AIncludeDirectories);
+      Source := TSourceTokens.Create(Lines, AFilePath, AProjectRoot, ASearch);
       { Both grouping and sorting can change unit initialization order
         and the binding of unqualified names. Only reorder on request. }
       if ASortUses or (AOrigins <> nil) then
@@ -2016,7 +2019,7 @@ begin
       else
       begin
         FreeAndNil(Source);
-        Source := TSourceTokens.Create(ResultLines, AFilePath, AProjectRoot, AIncludeDirectories);
+        Source := TSourceTokens.Create(ResultLines, AFilePath, AProjectRoot, ASearch);
       end;
       Index := TRoutineIndex.Create(Source);
       FixFuncNames(Source, Index);
