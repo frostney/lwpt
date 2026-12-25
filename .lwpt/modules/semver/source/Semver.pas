@@ -410,13 +410,20 @@ begin
       if (not AAllowLeadingZeros) and (Length(Parts[I]) > 1) and
         (Parts[I][1] = '0') then
         Exit(False);
-      if not TryParseInt64Exact(Parts[I], NumericValue) then
-        Exit(False);
-      if NumericValue > MAX_SAFE_INTEGER then
-        Exit(False);
-      AIdentifiers[I].Kind := sikNumeric;
-      AIdentifiers[I].NumericValue := NumericValue;
-      AIdentifiers[I].TextValue := Parts[I];
+      if TryParseInt64Exact(Parts[I], NumericValue) and
+        (NumericValue <= MAX_SAFE_INTEGER) then
+      begin
+        AIdentifiers[I].Kind := sikNumeric;
+        AIdentifiers[I].NumericValue := NumericValue;
+        AIdentifiers[I].TextValue := IntToStr(NumericValue);
+      end
+      else
+      begin
+        { Valid, but kept as text: it still compares as a number. }
+        AIdentifiers[I].Kind := sikString;
+        AIdentifiers[I].NumericValue := 0;
+        AIdentifiers[I].TextValue := Parts[I];
+      end;
     end
     else
     begin
@@ -548,11 +555,29 @@ begin
     Result := Result + '+' + JoinStringArray(ASemver.Build, '.');
 end;
 
+{ The digits of a numeric identifier without leading zeros. }
+function NumericText(const AIdentifier: TSemverIdentifier): string;
+begin
+  if AIdentifier.Kind = sikNumeric then
+    Exit(IntToStr(AIdentifier.NumericValue));
+  Result := AIdentifier.TextValue;
+  while (Length(Result) > 1) and (Result[1] = '0') do
+    Delete(Result, 1, 1);
+end;
+
+function CompareNumericText(const ALeft, ARight: string): Integer;
+begin
+  Result := Length(ALeft) - Length(ARight);
+  if Result = 0 then
+    Result := CompareStr(ALeft, ARight);
+  if Result <> 0 then
+    Result := Result div Abs(Result);
+end;
+
 function CompareIdentifiers(const ALeft,
   ARight: TSemverIdentifier): Integer;
 var
   LeftIsNumeric, RightIsNumeric: Boolean;
-  LeftNumeric, RightNumeric: Int64;
 begin
   if (ALeft.Kind = sikNumeric) and (ARight.Kind = sikNumeric) then
   begin
@@ -563,30 +588,12 @@ begin
     Exit(0);
   end;
 
-  LeftIsNumeric := ALeft.Kind = sikNumeric;
-  RightIsNumeric := ARight.Kind = sikNumeric;
-  if (not LeftIsNumeric) and IsNumericIdentifierText(ALeft.TextValue) then
-  begin
-    LeftIsNumeric := TryParseInt64Exact(ALeft.TextValue, LeftNumeric);
-  end
-  else
-    LeftNumeric := ALeft.NumericValue;
-
-  if (not RightIsNumeric) and IsNumericIdentifierText(ARight.TextValue) then
-  begin
-    RightIsNumeric := TryParseInt64Exact(ARight.TextValue, RightNumeric);
-  end
-  else
-    RightNumeric := ARight.NumericValue;
-
+  LeftIsNumeric := (ALeft.Kind = sikNumeric)
+    or IsNumericIdentifierText(ALeft.TextValue);
+  RightIsNumeric := (ARight.Kind = sikNumeric)
+    or IsNumericIdentifierText(ARight.TextValue);
   if LeftIsNumeric and RightIsNumeric then
-  begin
-    if LeftNumeric < RightNumeric then
-      Exit(-1);
-    if LeftNumeric > RightNumeric then
-      Exit(1);
-    Exit(0);
-  end;
+    Exit(CompareNumericText(NumericText(ALeft), NumericText(ARight)));
 
   if LeftIsNumeric and not RightIsNumeric then
     Exit(-1);
@@ -692,7 +699,8 @@ begin
     ASemver.Major := ValidateNumericComponent(Partial.MajorText);
     ASemver.Minor := ValidateNumericComponent(Partial.MinorText);
     ASemver.Patch := ValidateNumericComponent(Partial.PatchText);
-    if not ParseIdentifiers(Partial.PrereleaseText, False, ASemver.Prerelease) then
+    if not ParseIdentifiers(Partial.PrereleaseText, AOptions.Loose,
+      ASemver.Prerelease) then
       Exit(False);
     if not ParseBuildIdentifiers(Partial.BuildText, ASemver.Build) then
       Exit(False);
@@ -2017,7 +2025,8 @@ var
   function CompareTowards(const ALeft, ARight: TSemver): Integer;
   begin
     Result := CompareSemverValues(ALeft, ARight);
-    if AHilo = '<' then Result := -Result;
+    if AHilo = '<' then
+      Result := -Result;
   end;
 
 begin

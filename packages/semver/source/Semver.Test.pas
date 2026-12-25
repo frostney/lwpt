@@ -257,13 +257,26 @@ begin
 end;
 
 procedure TSemverRangeBounds.TestCaretAndTildeKeepThePrerelease;
+var
+  Loose: TSemverOptions;
 begin
+  Loose := DefaultSemverOptions;
+  Loose.Loose := True;
+  Expect<string>(ValidRange('^1.5.0-01', Loose)).ToBe('>=1.5.0-1 <2.0.0-0');
+  Expect<string>(Text('^1.5.0-01')).ToBe('');
   Expect<string>(Text('^1.5.0-rc.1')).ToBe('>=1.5.0-rc.1 <2.0.0-0');
   Expect<string>(Text('~1.5.0-rc.1')).ToBe('>=1.5.0-rc.1 <1.6.0-0');
   Expect<string>(Text('^0.5.0-rc.1')).ToBe('>=0.5.0-rc.1 <0.6.0-0');
   Expect<string>(Text('^0.0.5-rc.1')).ToBe('>=0.0.5-rc.1 <0.0.6-0');
   Expect<string>(Text('^1.5.0')).ToBe('>=1.5.0 <2.0.0-0');
   Expect<string>(Text('~1.5.0')).ToBe('>=1.5.0 <1.6.0-0');
+  { A number too large for a safe integer is valid and compares as one. }
+  Expect<string>(Text('^1.5.0-99999999999999999999'))
+    .ToBe('>=1.5.0-99999999999999999999 <2.0.0-0');
+  Expect<Boolean>(Sat('1.5.0-100000000000000000000',
+    '^1.5.0-99999999999999999999')).ToBe(True);
+  Expect<Boolean>(Sat('1.5.0-2', '^1.5.0-99999999999999999999')).ToBe(False);
+  Expect<Boolean>(Sat('1.5.0-rc', '^1.5.0-99999999999999999999')).ToBe(True);
 end;
 
 procedure TSemverRangeBounds.TestPrereleaseRangeAcceptsItsRelease;
