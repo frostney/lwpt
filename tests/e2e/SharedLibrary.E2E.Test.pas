@@ -60,12 +60,14 @@ const
   Project = '[package]'#10'name = "demo"'#10'version = "1.0.0"'#10
     + 'units = ["src"]'#10'[build]'#10;
   LibraryText = 'library Probe;'#10'{$mode delphi}{$H+}'#10
+    + '{$IFDEF DARWIN}{$LINKLIB z}{$ENDIF}'#10
     + '{$I Number.inc}'#10
     + 'function probe_number: Integer; cdecl;'#10
     + 'begin'#10'  Result := NUMBER;'#10'end;'#10
     + 'exports probe_number;'#10'begin'#10'end.'#10;
   { A host program that this project builds first: it generates source before
-    the library compiles, and makes the import library afterwards. }
+    the library compiles, and makes the import library afterwards. It also
+    leaves a log in the project root, which the compile never reads. }
   StepsText = 'program Steps;'#10'{$mode delphi}{$H+}'#10
     + 'uses {$IFDEF MSWINDOWS}Windows, {$ENDIF}Process, SysUtils;'#10
     + 'procedure Save(const APath, AText: string);'#10
@@ -80,6 +82,7 @@ const
     + '    if ParamStr(2) <> GetEnvironmentVariable(ParamStr(3) + ''_BUILD_OUTPUT'') then Halt(4);'#10
     + '    Published := GetEnvironmentVariable(ParamStr(3) + ''_BUILD_PUBLIC_OUTPUT'');'#10
     + '    Save(''build/published.txt'', Published);'#10
+    + '    Save(''build.log'', Published);'#10
     + '    if ExtractFileExt(Published) <> ''.dll'' then Halt(0);'#10
     + '    Base := ChangeFileExt(Published, '''');'#10
     + '    Save(Base + ''.def'', ''LIBRARY '' + ExtractFileName(Published)'#10
@@ -287,7 +290,9 @@ begin
     .ToBe('build/' + VersionedName);
   UseFromC(FRoot + '/built', VersionedName, VersionedName);
 
-  { The cached result runs the postbuild hook again. }
+  { The cached result runs the postbuild hook again. The log in the project
+    root does not matter to it. }
+  WriteTextFile(FRoot + '/project/build.log', 'changed');
   for Name in Outputs do
     DeleteFile(FRoot + '/project/build/' + Name);
   Output := Build;

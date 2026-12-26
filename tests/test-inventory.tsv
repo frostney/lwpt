@@ -45,8 +45,8 @@ program	*	source/LWPT.BuildRequest.Test.pas	1	14
 program	*	source/LWPT.BuildCache.Test.pas	1	15
 program	*	source/LWPT.CacheLifecycle.Test.pas	1	26
 program	unix/*	source/LWPT.CacheLifecycle.Test.pas	1	37
-program	*	source/LWPT.BuildSession.Test.pas	2	65
-program	windows/*	source/LWPT.BuildSession.Test.pas	2	53
+program	*	source/LWPT.BuildSession.Test.pas	2	66
+program	windows/*	source/LWPT.BuildSession.Test.pas	2	54
 program	*	source/LWPT.CacheTrust.Test.pas	1	10
 program	unix/*	source/LWPT.CacheTrust.Test.pas	1	22
 program	*	source/LWPT.Command.Build.Test.pas	2	7

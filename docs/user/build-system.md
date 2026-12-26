@@ -994,10 +994,11 @@ with it. The compiler decides when the header is inside a conditional block or
 may come from an include. FPC builds libraries for every target and Delphi for Windows. Blaise
 and Lakon refuse them. `--run` needs a program.
 
-Use `--mode release` for a library that another language loads. A development
-build checks the stack, and a
-[Free Pascal defect](https://github.com/frostney/fpc-toolchain/issues/129)
-makes those checks end the loading program with runtime error 202.
+A development build checks the stack. In a library those checks end a loading
+program that is not written in Pascal with runtime error 202, because of a
+[Free Pascal defect](https://github.com/frostney/fpc-toolchain/issues/129).
+Build such a library with `--mode release`, or use FPC 3.3.1+21 or later,
+which has the fix for Linux and macOS.
 
 ### Generate code before a library and an import library after it
 

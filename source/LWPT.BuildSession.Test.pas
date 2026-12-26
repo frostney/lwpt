@@ -63,6 +63,7 @@ type
     procedure TestDefaultConfigurationFingerprint;
     procedure TestOptionFileLookupCoversEveryCandidate;
     procedure TestOptionFileContextAndCaseFollowFPC;
+    procedure TestRecordedLibraryNameIsNoInput;
     {$IFDEF OBJECTSTORE_TESTING}
     procedure TestOptionFileChangedAfterReadIsRefused;
     procedure TestViewConfigurationCannotChange;
@@ -1330,6 +1331,28 @@ begin
   finally
     SetCurrentDir(Original);
   end;
+end;
+
+procedure TLWPTBuildSessionTests.TestRecordedLibraryNameIsNoInput;
+
+  function Kept(const AArguments: array of string): string;
+  begin
+    Result := string.Join(' ', CaptureCompilerOptions(FScratch, AArguments,
+      BasicRequest.BuildRequest).PotentialOptions);
+  end;
+
+begin
+  ResetScratch;
+  WriteText(FScratch + '/link.rsp', '-exported_symbols_list symbols.txt'#10);
+  Expect<string>(Kept(['-k-install_name', '-k@rpath/libfoo.dylib', '-O2']))
+    .ToBe('-k-install_name -O2');
+  { The linker opens these. }
+  Expect<string>(Kept(['-k-install_name', '-k@link.rsp']))
+    .ToBe('-k-install_name -k@link.rsp');
+  Expect<string>(Kept(['-k@args.rsp', '-O2'])).ToBe('-k@args.rsp -O2');
+  { FPC collects -k options, so another option can come between them. }
+  Expect<string>(Kept(['-k-install_name', '-Fllibs', '-k@rpath/libfoo.dylib']))
+    .ToBe('-k-install_name -Fllibs -k@rpath/libfoo.dylib');
 end;
 
 procedure ChangeDefaultInclude(const APath: string);
@@ -2792,6 +2815,8 @@ begin
     TestOptionFileLookupCoversEveryCandidate);
   Test('option files follow FPC''s #CFGDIR context and name cases',
     TestOptionFileContextAndCaseFollowFPC);
+  Test('the recorded name of a library is no compiler input',
+    TestRecordedLibraryNameIsNoInput);
   {$IFDEF OBJECTSTORE_TESTING}
   Test('publication and cache addresses share one input capture',
     TestOneCaptureForPublicationAndReuse);
