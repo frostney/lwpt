@@ -1188,7 +1188,11 @@ begin
     WriteText(FScratch + '/build/code/value.o', 'first');
     After := Capture;
     Expect<Boolean>(After.Cache <> '').ToBe(True);
-    Expect<Boolean>(Units.ExplicitInput <> '').ToBe(True);
+    { A unit that links an object keeps its own mark; the others stay
+      reusable. }
+    Expect<string>(Units.ExplicitInput).ToBe('');
+    Expect<Integer>(Length(Units.Links)).ToBe(1);
+    Expect<Boolean>(Units.Links[0].Objects).ToBe(True);
     Expect<Boolean>(After.Publication <> Before.Publication).ToBe(True);
     Before := After;
     WriteText(FScratch + '/build/code/value.o', 'other');
@@ -1222,7 +1226,10 @@ begin
     After := Capture;
     Expect<Boolean>(After.Cache <> Before.Cache).ToBe(True);
     Expect<Boolean>(After.Publication <> Before.Publication).ToBe(True);
-    Expect<Boolean>(Units.ExplicitInput <> '').ToBe(True);
+    Expect<string>(Units.ExplicitInput).ToBe('');
+    Expect<Integer>(Length(Units.Links)).ToBe(1);
+    Expect<Boolean>(Units.Links[0].Objects).ToBe(False);
+    Expect<Boolean>(Units.Links[0].Resources[0].State <> '').ToBe(True);
     { A directory hook output may contain the executable being built.
       Only the generated inputs belong in the reusable fingerprint. }
     WriteText(FScratch + '/source/app.pas', 'program app; {$L+}{$L-} begin end.');
