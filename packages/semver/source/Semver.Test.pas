@@ -63,6 +63,7 @@ type
     procedure TestLessThanRange;
     procedure TestIncrementKeepsThePrerelease;
     procedure TestGreaterThanRange;
+    procedure TestOutsideRefusesAnotherDirection;
   end;
 
   { How text is read as a range or a version. Expected values are
@@ -78,6 +79,7 @@ type
     procedure TestAnyAndNoVersion;
     procedure TestIncludePrereleaseBounds;
     procedure TestWhitespace;
+    procedure TestComparatorLength;
   end;
 
   { Expected values are node-semver's. }
@@ -369,6 +371,27 @@ begin
   Expect<Boolean>(Above('1.4.0', '^1.5.0')).ToBe(False);
 end;
 
+{ A version within the range, or a range without bounds, must not hide it. }
+procedure TSemverRangeBounds.TestOutsideRefusesAnotherDirection;
+const
+  RANGES: array[0..2] of string = ('^1.2.3', '*', '>2.0.0');
+var
+  Range: string;
+  Refused: Boolean;
+begin
+  for Range in RANGES do
+  begin
+    Refused := False;
+    try
+      Outside('1.2.3', Range, 'x', DefaultSemverOptions);
+    except
+      on ESemverTypeError do
+        Refused := True;
+    end;
+    Expect<Boolean>(Refused).ToBe(True);
+  end;
+end;
+
 procedure TSemverRangeBounds.SetupTests;
 begin
   Test('caret and tilde keep the prerelease of their version',
@@ -378,6 +401,8 @@ begin
   Test('the lowest version is the highest lower bound', TestMinVersion);
   Test('a version below everything a range accepts', TestLessThanRange);
   Test('a version above everything a range accepts', TestGreaterThanRange);
+  Test('only < and > are directions outside a range',
+    TestOutsideRefusesAnotherDirection);
   Test('a prerelease increment keeps every identifier',
     TestIncrementKeepsThePrerelease);
 end;
@@ -531,6 +556,17 @@ begin
   Expect<string>(Text(#1'1.2.3 || >'#1'2')).ToBe('');
 end;
 
+{ The space after an operator is no part of the version, which alone has the
+  length limit. }
+procedure TSemverReading.TestComparatorLength;
+var
+  Longest: string;
+begin
+  Longest := '1.2.3-' + StringOfChar('a', MAX_SEMVER_LENGTH - 6);
+  Expect<string>(ParseComparator('< ' + Longest, DefaultSemverOptions).Value).
+    ToBe('<' + Longest);
+end;
+
 procedure TSemverReading.SetupTests;
 begin
   Test('an operator applies to the version after a space',
@@ -543,6 +579,7 @@ begin
   Test('lower bounds with prereleases included',
     TestIncludePrereleaseBounds);
   Test('whitespace is what JavaScript calls whitespace', TestWhitespace);
+  Test('a comparator holds the longest version', TestComparatorLength);
 end;
 
 { ───────── TSemverFunctions ───────── }

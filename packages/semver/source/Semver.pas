@@ -1321,6 +1321,8 @@ begin
   end;
 
   Result.Operator := TakeOperator(Working);
+  if CharAt(Working, 1) = ' ' then
+    Delete(Working, 1, 1);
   Result.Semver := MustParseSemver(Working, AOptions);
   if Result.Operator = '=' then
     Result.Operator := '';
@@ -2089,9 +2091,6 @@ var
 begin
   ParsedVersion := MustParseSemver(AVersion, AOptions);
   ParsedRange := MustParseRange(ARange, AOptions);
-  if Satisfies(AVersion, ARange, AOptions) then
-    Exit(False);
-
   if AHilo = '>' then
   begin
     GreaterComparator := '>';
@@ -2104,6 +2103,9 @@ begin
   end
   else
     raise ESemverTypeError.Create('Must provide a hilo val of "<" or ">"');
+
+  if Satisfies(AVersion, ARange, AOptions) then
+    Exit(False);
 
   for I := 0 to High(ParsedRange.SetOfComparators) do
   begin
