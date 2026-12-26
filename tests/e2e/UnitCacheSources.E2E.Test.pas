@@ -1,0 +1,311 @@
+{ Check how includes, linked files and prerequisites decide which private
+  units a build restores. }
+program UnitCacheSources.E2E.Test;
+
+{$mode delphi}{$H+}
+
+uses
+  SysUtils,
+
+  TestingPascalLibrary,
+  Tests.LwptSubprocess,
+  Tests.ProcessSupport,
+  Tests.Scratch,
+  Tests.UnitCache;
+
+type
+  TLWPTUnitSources = class(TLWPTUnitCacheFixture)
+  public
+    procedure SetupTests; override;
+    procedure TestAdjacentUnits;
+    procedure TestSourceUnitPath;
+    procedure TestSourceIncludePath;
+    procedure TestExternalInclude;
+    procedure TestIncludedMode;
+    procedure TestPrerequisiteOutputs;
+  end;
+
+procedure TLWPTUnitSources.TestAdjacentUnits;
+var
+  Name, Log: string;
+begin
+  for Name in TStringArray.Create('First', 'Second') do
+  begin
+    WriteTextFile(FRoot + '/src/' + Name + '/Choice.pas',
+      'unit Choice; interface const Value = ''' + Name + '''; implementation end.'#10);
+    WriteTextFile(FRoot + '/src/' + Name + '/' + Name + '.Test.pas',
+      'program Example; uses Choice; begin WriteLn(''' + Name + '='', Value) end.'#10);
+  end;
+  Log := Invoke(['test', '--jobs=1', '--verbose']);
+  Expect<Boolean>(Pos('First=First', Log) > 0).ToBe(True);
+  Expect<Boolean>(Pos('Second=Second', Log) > 0).ToBe(True);
+  Compilations(Log, 'Choice.pas', 2);
+end;
+
+procedure TLWPTUnitSources.TestSourceUnitPath;
+var
+  Log: string;
+
+  procedure CheckChoices;
+  begin
+    Expect<Boolean>(Pos('ordinary=42', Log) > 0).ToBe(True);
+    Expect<Boolean>(Pos('selected=777', Log) > 0).ToBe(True);
+    Expect<Boolean>(Pos('source changes the compiler search path', Log) > 0).ToBe(True);
+  end;
+
+begin
+  { The programs share their directory and flags. The second one adds
+    a different Provider before the ordinary search can reach src. }
+  WriteTextFile(FRoot + '/tests/extra/Provider.pas',
+    'unit Provider; interface const Get = 777; implementation end.'#10);
+  WriteTextFile(FRoot + '/tests/A.Test.pas',
+    'program Ordinary; uses Provider; begin WriteLn(''ordinary='', Get) end.'#10);
+  WriteTextFile(FRoot + '/tests/B.Test.pas',
+    'program Selected; {$UNITPATH extra} uses Provider; begin WriteLn(''selected='', Get) end.'#10);
+  Log := Invoke(['test', '--jobs=1', '--verbose', 'tests/A.Test.pas', 'tests/B.Test.pas']);
+  CheckChoices;
+  Compilations(Log, 'Provider.pas', 2);
+  Log := Invoke(['test', '--jobs=2', '--verbose', 'tests/A.Test.pas', 'tests/B.Test.pas']);
+  CheckChoices;
+  Expect<Boolean>(Pos('cache hit:', Log) > 0).ToBe(True);
+  Compilations(Log, 'Provider.pas', 1);
+end;
+
+procedure TLWPTUnitSources.TestSourceIncludePath;
+var
+  Log: string;
+begin
+  { The new include directory is outside the manifest's search roots.
+    A nested directive changes the meaning of an otherwise ordinary include. }
+  WriteTextFile(FRoot + '/src/main.pas', 'program Demo; {$I paths.inc} {$I selected.inc}'
+    + ' begin WriteLn(''chosen='', Choice) end.'#10);
+  WriteTextFile(FRoot + '/src/paths.inc', '{$INCLUDEPATH extra}'#10);
+  WriteTextFile(FRoot + '/extra/selected.inc', 'const Choice = 11;'#10);
+  Log := Invoke(['build', '--verbose', '--run']);
+  Expect<Boolean>(Pos('chosen=11', Log) > 0).ToBe(True);
+  WriteTextFile(FRoot + '/extra/selected.inc', 'const Choice = 33;'#10);
+  Log := Invoke(['build', '--verbose', '--run']);
+  Expect<Boolean>(Pos('chosen=33', Log) > 0).ToBe(True);
+  Expect<Boolean>(Pos('cache miss: unbounded-inputs', Log) > 0).ToBe(True);
+end;
+
+procedure TLWPTUnitSources.TestExternalInclude;
+var
+  Log: string;
+begin
+  WriteTextFile(FRoot + '/src/Side.pas',
+    StringReplace(ReadBinaryFile(FRoot + '/src/Side.pas'), 'Value.inc', '../../outside.inc', []));
+  WriteTextFile(FRoot + '/src/One.Test.pas', 'program One;' + ProgramBody);
+  WriteTextFile(FRoot + '/../outside.inc', '12'#10);
+  Log := Invoke(['build', '--run', '--verbose']);
+  Expect<Boolean>(Pos('explicit unit or include path', Log) > 0).ToBe(True);
+  Expect<Boolean>(Pos('total=54', Log) > 0).ToBe(True);
+  Log := Invoke(['test', '--verbose']);
+  Expect<Boolean>(Pos('total=54', Log) > 0).ToBe(True);
+  WriteTextFile(FRoot + '/../outside.inc', '13'#10);
+  Log := Invoke(['build', '--run', '--verbose']);
+  CheckCold(Log);
+  Expect<Boolean>(Pos('total=55', Log) > 0).ToBe(True);
+  Log := Invoke(['test', '--verbose']);
+  CheckCold(Log);
+  Expect<Boolean>(Pos('total=55', Log) > 0).ToBe(True);
+end;
+
+{ In Delphi mode a comment ends at its first closing brace. The mode is
+  set in an include beside the units, then in one on the search path. }
+procedure TLWPTUnitSources.TestIncludedMode;
+const
+  FlatHeader = ' {$I Mode.inc} { one { two } interface function Get: Integer; ';
+var
+  Log: string;
+  Value: Integer;
+
+  procedure FlatProvider;
+  begin
+    Inc(Value);
+    WriteTextFile(FRoot + '/src/Provider.pas', 'unit Provider;' + FlatHeader
+      + 'implementation function Get: Integer; begin Result := ' + IntToStr(Value) + ' end; end.'#10);
+  end;
+
+  procedure CheckReuse;
+  begin
+    Log := Invoke(['build', '--run', '--verbose']);
+    CheckCold(Log);
+    Log := Invoke(['build', '--run', '--verbose']);
+    if Pos('cache hit:', Log) = 0 then Fail('expected a cache hit'#10 + Log);
+    FlatProvider;
+    Log := Invoke(['build', '--run', '--verbose']);
+    if Pos('total=' + IntToStr(Value + 10), Log) = 0 then Fail(Log);
+    Compilations(Log, 'Provider.pas', 1);
+    Compilations(Log, 'Bridge.pas', 0);
+    Compilations(Log, 'Side.pas', 0);
+    Invoke(['health']);
+    Invoke(['duplication']);
+  end;
+
+  { Flat, the expression reads an include that no search directory holds.
+    Nested, it is all one comment. }
+  procedure CheckConditional(const AOffset, AExpected: Integer);
+  begin
+    WriteTextFile(FRoot + '/elsewhere/Offset.inc', IntToStr(AOffset));
+    Log := Invoke(['build', '--run', '--verbose']);
+    if Pos('total=' + IntToStr(AExpected), Log) = 0 then Fail(Log);
+  end;
+
+begin
+  Value := 42;
+  FlatProvider;
+  WriteTextFile(FRoot + '/src/Mode.inc', '{$mode delphi}{$H+}'#10);
+  CheckReuse;
+  Expect<Boolean>(DeleteFile(FRoot + '/src/Mode.inc')).ToBe(True);
+  WriteTextFile(FRoot + '/config/Mode.inc', '{$ifdef FPC}{$mode delphi}{$H+}{$endif}'#10);
+  WriteTextFile(FRoot + '/' + FTool + '.toml',
+    StringReplace(Manifest, ' }', ', flags = ["-Ficonfig", "-dFLAT"] }', []));
+  CheckReuse;
+  WriteTextFile(FRoot + '/config/Mode.inc',
+    '{$ifdef FLAT}{$mode delphi}{$else}{$mode objfpc}{$endif}'#10);
+  WriteTextFile(FRoot + '/src/Provider.pas', 'unit Provider; {$I Mode.inc} interface '
+    + 'function Get: Integer; implementation function Get: Integer; begin Result := 1 '
+    + '{ one { two } + {$I ../elsewhere/Offset.inc} // }'#10'end; end.'#10);
+  CheckConditional(10, 21);
+  CheckConditional(20, 31);
+  { FPC ignores the misspelled switch. }
+  WriteTextFile(FRoot + '/config/Mode.inc', '{$mode delphi}{$modeswitch nestedcommentsx}'#10);
+  CheckConditional(10, 21);
+  CheckConditional(20, 31);
+  { The reports also read a mode that only the options set. }
+  WriteTextFile(FRoot + '/' + FTool + '.toml',
+    StringReplace(Manifest, ' }', ', flags = ["-Mdelphi"] }', [])
+      + '[test]'#10'flags = ["-Mdelphi"]'#10);
+  WriteTextFile(FRoot + '/src/Provider.pas', 'unit Provider; { one { two } interface '
+    + 'function Get: Integer; implementation function Get: Integer; begin Result := 1 end; end.'#10);
+  Invoke(['build']);
+  Invoke(['health']);
+  Invoke(['duplication']);
+  { A wrapper can add an option that no command line shows. }
+  UseWrapper;
+  WriteTextFile(FRoot + '/../mode', 'flat');
+  WriteTextFile(FRoot + '/src/Provider.pas', 'unit Provider; interface '
+    + 'function Get: Integer; implementation function Get: Integer; begin Result := 1 '
+    + '{ one { two } + {$I ../elsewhere/Offset.inc} // }'#10'end; end.'#10);
+  CheckConditional(10, 21);
+  CheckConditional(20, 31);
+end;
+
+{ The first stage always has new bytes after an edit. Only the files it
+  writes for the second compile decide which units that compile reuses. }
+procedure TLWPTUnitSources.TestPrerequisiteOutputs;
+const
+  { An empty record and one RCDATA entry with a four-byte payload. }
+  ResourceBytes = '#0#0#0#0#32#0#0#0#255#255#0#0#255#255#0#0, StringOfChar(#0, 16), '
+    + '#4#0#0#0#32#0#0#0#255#255#10#0#255#255#1#0, StringOfChar(#0, 16)';
+var
+  Log, Hooks: string;
+
+  procedure Generator(const AInclude, AResource, ARevision: string);
+  begin
+    WriteTextFile(FRoot + '/src/stage1.pas', 'program Stage1; {$mode delphi}{$H+}'#10
+      + 'procedure Put(const AName, AText: AnsiString); var F: file; Old: AnsiString; begin'#10
+      + '  Assign(F, ''build/gen/'' + AName); {$I-} Reset(F, 1); {$I+}'#10
+      + '  if IOResult = 0 then begin SetLength(Old, FileSize(F));'#10
+      + '    BlockRead(F, Old[1], Length(Old)); Close(F); if Old = AText then Exit end;'#10
+      + '  Rewrite(F, 1); BlockWrite(F, AText[1], Length(AText)); Close(F) end;'#10
+      + 'begin WriteLn(''revision ' + ARevision + ''');'#10
+      + '  Put(''Value.inc'', ''' + AInclude + ''');'#10
+      + '  Put(''page.res'', Concat(' + ResourceBytes + ', ''' + AResource + ''')) end.'#10);
+  end;
+
+  procedure Native(const AValue: string);
+  begin
+    WriteTextFile(FRoot + '/native/Native.pas', 'unit Native; interface implementation '
+      + 'function ReadValue: LongInt; public name ''native_value''; '
+      + 'begin ReadValue := ' + AValue + ' end; end.'#10);
+  end;
+
+  function Stage: string;
+  begin
+    Result := Invoke(['build', 'demo', '--run', '--verbose']);
+  end;
+
+  procedure ExpectOutput(const AText: string);
+  begin
+    if Pos(AText, Log) = 0 then Fail('expected ' + AText + #10 + Log);
+  end;
+
+begin
+  Hooks := 'stage = { command = "' + ExpectedExe('build/stage1') + '" }, '
+    + 'native = { command = "' + StringReplace(TestCompilerExecutable, '\', '/', [rfReplaceAll])
+    + '", args = ["-FUbuild/gen", "native/Native.pas"], inputs = ["native/Native.pas"], '
+    + 'output = "build/gen/Native.o" }';
+  WriteTextFile(FRoot + '/' + FTool + '.toml', StringReplace(Manifest, 'output = "build/demo" }',
+    'output = "build/demo", flags = ["-Fibuild/gen"], depends = ["stage1"], prebuild = { '
+    + Hooks + ' }, postbuild = { again = { command = "' + ExpectedExe('build/stage1')
+    + '", inputs = ["' + ExpectedExe('build/stage1') + '"], output = "build/gen/Value.inc" } } }'#10
+    + 'stage1 = { source = "src/stage1.pas", output = "build/stage1" }', []));
+  Expect<Boolean>(DeleteFile(FRoot + '/src/Value.inc')).ToBe(True);
+  ForceDirectories(FRoot + '/build/gen');
+  Native('100');
+  Generator('10', 'AAAA', 'one');
+  Log := Stage;
+  CheckCold(Log);
+  ExpectOutput('total=52');
+  { New generator bytes and an edited unit, but the same include. }
+  Generator('10', 'AAAA', 'two');
+  Provider(43);
+  Log := Stage;
+  ExpectOutput('total=53');
+  Compilations(Log, 'stage1.pas', 1);
+  Compilations(Log, 'Provider.pas', 1);
+  Compilations(Log, 'Bridge.pas', 0);
+  Compilations(Log, 'Side.pas', 0);
+  { FPC compares the time of an include, even if its bytes are the same. }
+  SetFileModificationTime(FRoot + '/build/gen/Value.inc', 1650000000, 0);
+  Provider(44);
+  Log := Stage;
+  ExpectOutput('total=54');
+  Compilations(Log, 'Bridge.pas', 0);
+  Compilations(Log, 'Side.pas', 1);
+  { A changed include starts from empty units. }
+  Provider(43);
+  Generator('11', 'AAAA', 'two');
+  Log := Stage;
+  ExpectOutput('total=54');
+  CheckCold(Log);
+  { The program also embeds a generated resource and links an object.
+    Such a program starts from empty units, so check what it contains. }
+  WriteTextFile(FRoot + '/src/main.pas', 'program Demo; {$mode delphi}{$H+}'#10
+    + '{$R ../build/gen/page.res}{$L ../build/gen/Native.o}'#10
+    + 'uses Classes, Bridge, Side;'#10
+    + 'function ReadValue: LongInt; external name ''native_value'';'#10
+    + 'var Page: TResourceStream; Text: AnsiString;'#10
+    + 'begin Page := TResourceStream.CreateFromID(HInstance, 1, PChar(10));'#10
+    + '  SetLength(Text, 4); Page.ReadBuffer(Text[1], 4); Page.Free;'#10
+    + '  WriteLn(''page='', Text, '' total='', Mirror + Echo + ReadValue) end.'#10);
+  Log := Stage;
+  ExpectOutput('page=AAAA total=154');
+  Generator('11', 'BBBB', 'two');
+  Log := Stage;
+  ExpectOutput('page=BBBB total=154');
+  Native('200');
+  Log := Stage;
+  ExpectOutput('page=BBBB total=254');
+  Log := Stage;
+  ExpectOutput('page=BBBB total=254');
+  Expect<Integer>(Pos('cache miss:', Log)).ToBe(0);
+end;
+
+procedure TLWPTUnitSources.SetupTests;
+begin
+  Test('an include can set the comment mode without preventing reuse', TestIncludedMode);
+  Test('explicit external includes cannot seed unit reuse', TestExternalInclude);
+  Test('a prerequisite discards units only when the compile reads its output', TestPrerequisiteOutputs);
+  Test('the implicit search directory distinguishes adjacent units', TestAdjacentUnits);
+  Test('a source unit path cannot import a sibling program''s units', TestSourceUnitPath);
+  Test('an include can change the compiler search path', TestSourceIncludePath);
+end;
+
+begin
+  RunCompilerCopy;
+  TestRunnerProgram.AddSuite(TLWPTUnitSources.Create('sources of private FPC units'));
+  TestRunnerProgram.Run;
+end.
