@@ -86,6 +86,11 @@ function DefaultFPCConfigurations(const ARequest: TLWPTBuildRequest;
   const AExecutable: string; const AArguments: array of string): TStringArray;
 function DefaultSourcePaths(const AOptions: TStringArray;
   out AUnits, AIncludes: TStringArray; out AUnverified: string): Boolean;
+function DefaultLibraryPaths(const AOptions: TStringArray;
+  out ALibraries: TStringArray; out AUnverified: string): Boolean;
+{ The directories that the compiler and the system linker search without
+  an option. APrefix is for tests. }
+function SystemLibraryPaths(const APrefix: string = ''): TStringArray;
 function CollectCompilerImports(const AFiles: TLWPTOptionFiles; var AMacros: TLWPTUnitMacros;
   out AScopes, AAutoUnits: TStringArray; out AUnverified: string): Boolean;
 function CompilerSearch(const ARequest: TLWPTBuildRequest;
@@ -99,6 +104,7 @@ uses
   {$IFDEF MSWINDOWS}
   Windows,
   {$ENDIF}
+  StrUtils,
   SysUtils,
 
   LWPT.CompilerDriver.FPC,
@@ -901,35 +907,14 @@ begin
 end;
 
 { Implicit search entries follow the project's own paths. They are
-  fallbacks for finding source inputs, never new project unit roots. }
-function DefaultSourcePaths(const AOptions: TStringArray;
-  out AUnits, AIncludes: TStringArray; out AUnverified: string): Boolean;
+  fallbacks for finding inputs, never new project unit roots. }
+function DefaultDirectories(const AOptions, AFlags: array of string;
+  var AUnverified: string): TStringArray;
 var
-  I: Integer;
-  Flag, Operand: string;
-  Units, Includes: TStringArray;
+  I, J, Position: Integer;
+  Flag, Operand, Rest: string;
+  Entries: TStringArray;
   Unbounded: Boolean;
-
-  procedure Resolve(var APaths: TStringArray);
-  var
-    J, Position: Integer;
-    Rest: string;
-  begin
-    for J := 0 to High(APaths) do
-    begin
-      { Expanding the path can erase a wildcard and a following parent
-        segment. The compiler can still use it, but the cache cannot
-        bound its inputs by the prefix before the wildcard. }
-      for Position := 1 to Length(APaths[J]) do
-        if APaths[J][Position] in ['*', '?'] then
-        begin
-          Rest := StringReplace(Copy(APaths[J], Position, MaxInt), '\', '/', [rfReplaceAll]);
-          if Pos('/../', Rest + '/') > 0 then AUnverified := APaths[J];
-          Break;
-        end;
-      APaths[J] := ResolveStoragePath(GetCurrentDir, APaths[J]);
-    end;
-  end;
 
   { An installation often ships paths for other targets, e.g.
     units/$fpctarget/$fpcsubarch-$fpcmemorymodel/rtl. An unknown
@@ -955,29 +940,116 @@ var
   end;
 
 begin
-  AUnits := nil;
-  AIncludes := nil;
-  Units := nil;
-  Includes := nil;
-  AUnverified := '';
-  { Later FPC options take precedence. Keep that order within each
-    search list before expanding its wildcards. }
+  Result := nil;
+  Entries := nil;
+  { Later FPC options take precedence. Keep that order before expanding
+    any wildcards. }
   for I := High(AOptions) downto 0 do
   begin
     Flag := SearchFlag(AOptions[I]);
-    if (Flag <> '-Fu') and (Flag <> '-I') and (Flag <> '-Fi') then Continue;
+    if not MatchStr(Flag, AFlags) then Continue;
     Operand := Copy(AOptions[I], Length(Flag) + 1, MaxInt);
     if MissingSegment(Operand) then Continue;
     Unbounded := False;
-    if Flag = '-Fu' then
-      AppendSearchEntries(Operand, False, True, nil, Units, Unbounded, True)
-    else AppendSearchEntries(Operand, False, True, nil, Includes, Unbounded, True);
+    AppendSearchEntries(Operand, Flag = '-Fl', True, nil, Entries, Unbounded, True);
     if Unbounded then AUnverified := AOptions[I];
   end;
-  Resolve(Units);
-  Resolve(Includes);
-  AppendResponseDirectories(AUnits, Units);
-  AppendResponseDirectories(AIncludes, Includes);
+  for J := 0 to High(Entries) do
+  begin
+    { Expanding the path can erase a wildcard and a following parent
+      segment. The compiler can still use it, but the cache cannot
+      bound its inputs by the prefix before the wildcard. }
+    for Position := 1 to Length(Entries[J]) do
+      if Entries[J][Position] in ['*', '?'] then
+      begin
+        Rest := StringReplace(Copy(Entries[J], Position, MaxInt), '\', '/', [rfReplaceAll]);
+        if Pos('/../', Rest + '/') > 0 then AUnverified := Entries[J];
+        Break;
+      end;
+    { A leading "=" in -Fl means the sysroot. Without -XR it is empty. }
+    if StartsStr('=', Entries[J]) then Delete(Entries[J], 1, 1);
+    Entries[J] := ResolveStoragePath(GetCurrentDir, Entries[J]);
+  end;
+  AppendResponseDirectories(Result, Entries);
+end;
+
+{ This is the union of FPC's lists for each target (t_linux.pas and
+  t_bsd.pas) and the usual defaults of GNU ld, ld64 and lld. Debian
+  keeps the libraries of each target in a directory such as
+  x86_64-linux-gnu. }
+function SystemLibraryPaths(const APrefix: string): TStringArray;
+{$IFDEF UNIX}
+const
+  Roots: array[0..9] of string = ('/lib', '/lib64', '/lib32', '/usr/lib', '/usr/lib64',
+    '/usr/lib32', '/usr/local/lib', '/usr/local/lib64', '/usr/local/lib32', '/usr/X11R6/lib');
+  Targets = '/*-linux-*';
+var
+  Root, Path: string;
+  Entry: TSearchRec;
+  Seen: TStringList;
+
+  { /lib is often a link to /usr/lib. }
+  procedure Add(const APath: string);
+  begin
+    if not SysUtils.DirectoryExists(APath) or (Seen.IndexOf(ResolvedRealPath(APath)) >= 0) then Exit;
+    Seen.Add(ResolvedRealPath(APath));
+    SetLength(Result, Length(Result) + 1);
+    Result[High(Result)] := APath;
+  end;
+
+begin
+  Result := nil;
+  Seen := TStringList.Create;
+  try
+    Seen.CaseSensitive := True;
+    for Root in Roots do
+    begin
+      Path := APrefix + Root;
+      Add(Path);
+      if SysUtils.FindFirst(Path + Targets, faDirectory, Entry) = 0 then
+      try
+        repeat
+          Add(Path + '/' + Entry.Name);
+        until SysUtils.FindNext(Entry) <> 0;
+      finally
+        SysUtils.FindClose(Entry);
+      end;
+    end;
+    { GNU ld also searches its own directories, such as
+      /usr/x86_64-linux-gnu/lib. }
+    if SysUtils.FindFirst(APrefix + '/usr' + Targets, faDirectory, Entry) = 0 then
+    try
+      repeat
+        Add(APrefix + '/usr/' + Entry.Name + '/lib');
+        Add(APrefix + '/usr/' + Entry.Name + '/lib64');
+      until SysUtils.FindNext(Entry) <> 0;
+    finally
+      SysUtils.FindClose(Entry);
+    end;
+  finally
+    Seen.Free;
+  end;
+end;
+{$ELSE}
+begin
+  Result := nil;
+end;
+{$ENDIF}
+
+function DefaultSourcePaths(const AOptions: TStringArray;
+  out AUnits, AIncludes: TStringArray; out AUnverified: string): Boolean;
+begin
+  AUnverified := '';
+  AUnits := DefaultDirectories(AOptions, ['-Fu'], AUnverified);
+  AIncludes := DefaultDirectories(AOptions, ['-I', '-Fi'], AUnverified);
+  Result := AUnverified = '';
+end;
+
+function DefaultLibraryPaths(const AOptions: TStringArray;
+  out ALibraries: TStringArray; out AUnverified: string): Boolean;
+begin
+  AUnverified := '';
+  ALibraries := DefaultDirectories(AOptions, ['-Fl'], AUnverified);
   Result := AUnverified = '';
 end;
 
