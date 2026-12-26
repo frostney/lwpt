@@ -26,6 +26,7 @@ type
     procedure TestSourceIncludePath;
     procedure TestExternalInclude;
     procedure TestSourceSearch;
+    procedure TestMultilineStrings;
     procedure TestIncludedMode;
     procedure TestReasons;
     procedure TestLinkedFiles;
@@ -640,6 +641,52 @@ begin
 end;
 
 { FPC 3.3.1 reads scopes from the source and can test for a file. }
+procedure TLWPTUnitSources.TestMultilineStrings;
+const
+  { FPC 3.2 does not know these strings. }
+  Known = {$if FPC_FULLVERSION >= 30301}True{$else}False{$endif};
+var
+  Opening, Closing, Mode: string;
+
+  procedure Check(const AMode, AInclude: string);
+  var
+    Log: string;
+  begin
+    WriteTextFile(FRoot + '/src/' + AInclude, '1');
+    WriteTextFile(FRoot + '/src/Bridge.pas', 'unit Bridge; ' + AMode + ' interface'#10
+      + 'function Mirror: Integer; implementation'#10'const Opening = ' + Opening + ';'#10
+      + 'function Mirror: Integer; begin Result := {$I ' + AInclude + '} end;'#10
+      + 'const Closing = ' + Closing + ';'#10'end.'#10);
+    WriteTextFile(FRoot + '/src/main.pas', 'program Demo; uses Bridge; begin WriteLn(''total='', Mirror) end.'#10);
+    Log := Invoke(['build', '--verbose', '--run']);
+    Expect<Boolean>(Pos('total=1', Log) > 0).ToBe(True);
+    Log := Invoke(['build', '--verbose', '--run']);
+    Expect<Boolean>(Pos('cache hit', Log) > 0).ToBe(True);
+    WriteTextFile(FRoot + '/src/' + AInclude, '2');
+    Log := Invoke(['build', '--verbose', '--run']);
+    Expect<Boolean>(Pos('total=2', Log) > 0).ToBe(True);
+    WriteTextFile(FRoot + '/src/main.pas', 'program Demo; uses Bridge; begin WriteLn(''sum='', Mirror) end.'#10);
+    Log := Invoke(['build', '--verbose', '--run']);
+    Expect<Boolean>(Pos('sum=2', Log) > 0).ToBe(True);
+    { A path in the source prevents the reuse of units. }
+    if ExtractFilePath(AInclude) = '' then Compilations(Log, 'Bridge.pas', 0);
+  end;
+
+begin
+  { The braces, the quote and the directives in the strings are no code.
+    The include between them is, and FPC does not start on a cache hit. }
+  Opening := '''''';
+  Closing := '''''';
+  if Known then
+  begin
+    Opening := '`// it''s {$I gone.inc}'#10'{$L gone.o} (* {`';
+    Closing := '`} *)`';
+  end;
+  for Mode in TStringArray.Create('{$mode objfpc}', '{$mode delphi}',
+    '{$mode objfpc}{$modeswitch multilinestrings}') do Check(Mode, '../inc/extra.inc');
+  Check('{$mode objfpc}', 'extra.inc');
+end;
+
 procedure TLWPTUnitSources.TestSourceSearch;
 var
   Log: string;
@@ -875,6 +922,7 @@ begin
   {$ENDIF}
   Test('explicit external includes cannot seed unit reuse', TestExternalInclude);
   Test('a namespace or a file test in the source affects reuse', TestSourceSearch);
+  Test('a multi-line string hides its text from the caches', TestMultilineStrings);
   Test('a prerequisite discards units only when the compile reads its output', TestPrerequisiteOutputs);
   Test('the implicit search directory distinguishes adjacent units', TestAdjacentUnits);
   Test('a source unit path cannot import a sibling program''s units', TestSourceUnitPath);

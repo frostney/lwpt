@@ -1109,6 +1109,7 @@ var
       if SameText(Possible, UNDEFINE_FPC_OPTION) then Result.FPCUnknown := True;
       Other := Result;
       if PascalCommentOption(Possible, Other) then AllowCommentMode(Result, Other);
+      Result.Backticks := Result.Backticks or Other.Backticks;
     end;
   end;
 

@@ -306,7 +306,8 @@ function ParseKey(const AVisit: TLWPTDependencyVisit): string;
 begin
   Result := Char(1 + Ord(AVisit.Fragment) + Ord(AVisit.IsInclude) * 2
     + Ord(AVisit.Comments.Flat) * 4 + Ord(AVisit.Comments.Uncertain) * 8
-    + Ord(AVisit.Comments.FPCUnknown) * 16 + Ord(AVisit.Comments.MixedEnds) * 32)
+    + Ord(AVisit.Comments.FPCUnknown) * 16 + Ord(AVisit.Comments.MixedEnds) * 32
+    + Ord(AVisit.Comments.Backticks) * 64)
     + Char(1 + Ord(AVisit.Comments.Header)) + AVisit.Path;
 end;
 
