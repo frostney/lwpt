@@ -26,13 +26,14 @@ uses
   PScanner,
   SysUtils,
 
+  LWPT.Analysis.Includes,
   LWPT.Analysis.Pascal,
   LWPT.Core,
   LWPT.Lint.Model;
 
 const
   MaxIncludes = 8192;
-  MaxIncludeDepth = 16;
+  LintMaxIncludeDepth = 16;
   MaxSyntaxDepth = 192;
   { First letter of the name that the parser reads instead of a word it would
     take as syntax. }
@@ -212,6 +213,8 @@ end;
 
 procedure TLWPTLintInputs.Load(const ASource: TLWPTLintSource);
 var
+  Search: PLWPTProjectSearch;
+  Includes: TLWPTProjectIncludes;
   I: Integer;
 begin
   if ASource.Loaded then Exit;
@@ -221,7 +224,14 @@ begin
   Inc(FBytes, Length(ASource.Bytes));
   if FBytes > LintMaxSourceBytes then
     raise ELWPTLintError.Create('lint source byte budget exceeded');
-  ASource.Tokens := TokenizePascal(ASource.Bytes, ASource.Info.RootRelativePath);
+  Search := @FProjects[ASource.Info.ProjectIndex].Search;
+  Includes := TLWPTProjectIncludes.Create(FRoot, Search^.IncludeDirectories);
+  try
+    ASource.Tokens := TokenizePascal(ASource.Bytes, ASource.Info.RootRelativePath,
+      False, False, Includes.Read, nil, @Search^.Comments);
+  finally
+    Includes.Free;
+  end;
   for I := 0 to High(ASource.Tokens) do ChargeItem;
   ASource.AdaptSyntax;
   if ASource.Selected <> nil then AddTokens(ASource);
@@ -321,16 +331,16 @@ begin
   if (Length(Path) > 1) and (Path[1] = '''') and (Path[Length(Path)] = '''') then
     Path := AnsiDequotedStr(Path, '''');
   Candidate := nil;
-  if (Origin <> nil) and SameText(ExtractFileExt(Path), '.inc')
+  if (Origin <> nil) and SameText(ExtractFileExt(Path), INCLUDE_EXTENSION)
     and not (Path[1] in ['/', '\', '~']) and (Pos(':', Path) = 0) then
   begin
     Project := FProjects[Origin.Info.ProjectIndex];
     Candidate := InDirectory(Copy(Origin.Info.AbsolutePath, 1,
       LastDelimiter(PathDelim, Origin.Info.AbsolutePath)));
     if Candidate = nil then
-      for Dir in Project.UnitDirs do
+      for Dir in Project.Search.IncludeDirectories do
       begin
-        Candidate := InDirectory(ResolveStoragePath(Project.Root, Dir));
+        Candidate := InDirectory(Dir);
         if Candidate <> nil then Break;
       end;
   end;
@@ -1028,6 +1038,8 @@ begin
 end;
 
 function TLWPTLintTree.NewScanner: TLWPTLintScanner;
+var
+  Comments: PLWPTPascalCommentMode;
 begin
   Result := TLWPTLintScanner.Create(FInputs);
   try
@@ -1041,7 +1053,11 @@ begin
     Result.AddDefine('CPU64', True);
     Result.AddDefine('ENDIAN_LITTLE', True);
     Result.AddMacro('FPC_FULLVERSION', '30202', True);
-    Result.MaxIncludeStackDepth := MaxIncludeDepth;
+    { Of the compiler flags only the comment mode counts here. }
+    Comments := @FInputs.FProjects[FSource.Info.ProjectIndex].Search.Comments;
+    if Comments^.Flat and not Comments^.Uncertain then
+      Result.CurrentModeSwitches := Result.CurrentModeSwitches - [msNestedComment];
+    Result.MaxIncludeStackDepth := LintMaxIncludeDepth;
   except
     Result.Free;
     raise;
@@ -1238,7 +1254,7 @@ begin
         Inputs.Load(Source);
       end;
       for Entry in ASelected do
-        if not SameText(ExtractFileExt(Entry.RootRelativePath), '.inc') then
+        if not SameText(ExtractFileExt(Entry.RootRelativePath), INCLUDE_EXTENSION) then
         begin
           Tree := TLWPTLintTree.Create(Inputs, Inputs.Find(Entry.RootRelativePath));
           try
@@ -1248,7 +1264,7 @@ begin
           end;
         end;
       for Entry in ASelected do
-        if SameText(ExtractFileExt(Entry.RootRelativePath), '.inc') then
+        if SameText(ExtractFileExt(Entry.RootRelativePath), INCLUDE_EXTENSION) then
           CheckFragment(Inputs.Find(Entry.RootRelativePath));
     except
       FreeLintFiles(Result);

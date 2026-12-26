@@ -7,6 +7,7 @@ unit LWPT.Analysis.Scope;
 interface
 
 uses
+  LWPT.Analysis.Includes,
   LWPT.Core,
   LWPT.Manifest;
 
@@ -35,7 +36,7 @@ type
     Root: string;
     RelativeRoot: string;
     ManifestPath: string;
-    UnitDirs: TStringArray;
+    Search: TLWPTProjectSearch;
     Lint: TLWPTLintPolicy;
     Configuration: TLWPTAnalysisConfiguration;
     Files: TLWPTAnalysisFileArray;
@@ -63,6 +64,7 @@ uses
   Classes,
   SysUtils,
 
+  LWPT.Analysis.Pascal,
   LWPT.BuildSession,
   LWPT.SourceSelection;
 
@@ -72,7 +74,7 @@ var
 begin
   Extension := LowerCase(ExtractFileExt(APath));
   Result := (Extension = '.pas') or (Extension = '.pp')
-    or (Extension = '.inc') or (Extension = '.dpr')
+    or (Extension = INCLUDE_EXTENSION) or (Extension = '.dpr')
     or (Extension = '.lpr');
 end;
 
@@ -464,7 +466,7 @@ var
     Project.RelativeRoot := ExtractFileDir(LWPT.Core.ProjectRelativePath(
       Result.Root, Project.ManifestPath));
     if Project.RelativeRoot = '' then Project.RelativeRoot := '.';
-    Project.UnitDirs := CopyStrings(AProjectManifest.Units);
+    Project.Search := DescribeProjectSearch(AProjectManifest, Project.Root);
     Project.Lint := AProjectManifest.Lint;
     Project.Configuration := EffectiveConfiguration(RootManifest,
       AProjectManifest, AIsRoot);

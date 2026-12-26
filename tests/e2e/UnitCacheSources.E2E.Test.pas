@@ -20,6 +20,7 @@ type
     procedure TestSourceUnitPath;
     procedure TestSourceIncludePath;
     procedure TestExternalInclude;
+    procedure TestIncludedMode;
     procedure TestPrerequisiteOutputs;
   end;
 
@@ -107,6 +108,87 @@ begin
   Log := Invoke(['test', '--verbose']);
   CheckCold(Log);
   Expect<Boolean>(Pos('total=55', Log) > 0).ToBe(True);
+end;
+
+{ In Delphi mode a comment ends at its first closing brace. The mode is
+  set in an include beside the units, then in one on the search path. }
+procedure TLWPTUnitSources.TestIncludedMode;
+const
+  FlatHeader = ' {$I Mode.inc} { one { two } interface function Get: Integer; ';
+var
+  Log: string;
+  Value: Integer;
+
+  procedure FlatProvider;
+  begin
+    Inc(Value);
+    WriteTextFile(FRoot + '/src/Provider.pas', 'unit Provider;' + FlatHeader
+      + 'implementation function Get: Integer; begin Result := ' + IntToStr(Value) + ' end; end.'#10);
+  end;
+
+  procedure CheckReuse;
+  begin
+    Log := Invoke(['build', '--run', '--verbose']);
+    CheckCold(Log);
+    Log := Invoke(['build', '--run', '--verbose']);
+    if Pos('cache hit:', Log) = 0 then Fail('expected a cache hit'#10 + Log);
+    FlatProvider;
+    Log := Invoke(['build', '--run', '--verbose']);
+    if Pos('total=' + IntToStr(Value + 10), Log) = 0 then Fail(Log);
+    Compilations(Log, 'Provider.pas', 1);
+    Compilations(Log, 'Bridge.pas', 0);
+    Compilations(Log, 'Side.pas', 0);
+    Invoke(['health']);
+    Invoke(['duplication']);
+  end;
+
+  { Flat, the expression reads an include that no search directory holds.
+    Nested, it is all one comment. }
+  procedure CheckConditional(const AOffset, AExpected: Integer);
+  begin
+    WriteTextFile(FRoot + '/elsewhere/Offset.inc', IntToStr(AOffset));
+    Log := Invoke(['build', '--run', '--verbose']);
+    if Pos('total=' + IntToStr(AExpected), Log) = 0 then Fail(Log);
+  end;
+
+begin
+  Value := 42;
+  FlatProvider;
+  WriteTextFile(FRoot + '/src/Mode.inc', '{$mode delphi}{$H+}'#10);
+  CheckReuse;
+  Expect<Boolean>(DeleteFile(FRoot + '/src/Mode.inc')).ToBe(True);
+  WriteTextFile(FRoot + '/config/Mode.inc', '{$ifdef FPC}{$mode delphi}{$H+}{$endif}'#10);
+  WriteTextFile(FRoot + '/' + FTool + '.toml',
+    StringReplace(Manifest, ' }', ', flags = ["-Ficonfig", "-dFLAT"] }', []));
+  CheckReuse;
+  WriteTextFile(FRoot + '/config/Mode.inc',
+    '{$ifdef FLAT}{$mode delphi}{$else}{$mode objfpc}{$endif}'#10);
+  WriteTextFile(FRoot + '/src/Provider.pas', 'unit Provider; {$I Mode.inc} interface '
+    + 'function Get: Integer; implementation function Get: Integer; begin Result := 1 '
+    + '{ one { two } + {$I ../elsewhere/Offset.inc} // }'#10'end; end.'#10);
+  CheckConditional(10, 21);
+  CheckConditional(20, 31);
+  { FPC ignores the misspelled switch. }
+  WriteTextFile(FRoot + '/config/Mode.inc', '{$mode delphi}{$modeswitch nestedcommentsx}'#10);
+  CheckConditional(10, 21);
+  CheckConditional(20, 31);
+  { The reports also read a mode that only the options set. }
+  WriteTextFile(FRoot + '/' + FTool + '.toml',
+    StringReplace(Manifest, ' }', ', flags = ["-Mdelphi"] }', [])
+      + '[test]'#10'flags = ["-Mdelphi"]'#10);
+  WriteTextFile(FRoot + '/src/Provider.pas', 'unit Provider; { one { two } interface '
+    + 'function Get: Integer; implementation function Get: Integer; begin Result := 1 end; end.'#10);
+  Invoke(['build']);
+  Invoke(['health']);
+  Invoke(['duplication']);
+  { A wrapper can add an option that no command line shows. }
+  UseWrapper;
+  WriteTextFile(FRoot + '/../mode', 'flat');
+  WriteTextFile(FRoot + '/src/Provider.pas', 'unit Provider; interface '
+    + 'function Get: Integer; implementation function Get: Integer; begin Result := 1 '
+    + '{ one { two } + {$I ../elsewhere/Offset.inc} // }'#10'end; end.'#10);
+  CheckConditional(10, 21);
+  CheckConditional(20, 31);
 end;
 
 { The first stage always has new bytes after an edit. Only the files it
@@ -213,6 +295,7 @@ end;
 
 procedure TLWPTUnitSources.SetupTests;
 begin
+  Test('an include can set the comment mode without preventing reuse', TestIncludedMode);
   Test('explicit external includes cannot seed unit reuse', TestExternalInclude);
   Test('a prerequisite discards units only when the compile reads its output', TestPrerequisiteOutputs);
   Test('the implicit search directory distinguishes adjacent units', TestAdjacentUnits);
@@ -221,6 +304,7 @@ begin
 end;
 
 begin
+  RunCompilerCopy;
   TestRunnerProgram.AddSuite(TLWPTUnitSources.Create('sources of private FPC units'));
   TestRunnerProgram.Run;
 end.

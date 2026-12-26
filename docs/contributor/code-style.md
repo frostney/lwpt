@@ -137,15 +137,23 @@ not enforce either preference on an otherwise unchanged file.
 
 **Comments, compiler directives, and string literals are never rewritten.** Every pass reads the file through the same mode-aware tokenizer as `lwpt health` and `lwpt duplication`, and rewrites whole code tokens only. Prose inside `{ … }`, `(* … *)`, or `//` that happens to begin with `function`, `procedure`, or `uses` is left alone, and a rename never touches a comment, directive, or string that mentions the old name.
 
-Only the formatter follows local includes when it uses this tokenizer.
-Comment nesting starts in FPC's default mode. The formatter follows
-`{$mode}` and `{$modeswitch nestedcomments}` in source order, including in
-local `{$I …}` and `{$INCLUDE …}` files. For example, if `Shared.inc` sets
+The formatter, `lwpt lint`, `lwpt health` and `lwpt duplication` follow
+includes for the comment mode they set. Comments nest in FPC's `fpc` and
+`objfpc` modes and in no other. In `iso` mode, `*)` also ends a brace comment
+and `}` also ends a `(*` comment. The commands start in the mode that a `-M`
+or `-S` option sets in `lwpt.cfg`, the `[build]` and `[test]` flags or the
+arguments of the compiler profile, and otherwise in FPC's default mode, where
+comments nest. If these compiles start in different modes, the mode is
+uncertain. The commands follow `{$mode}` and `{$modeswitch nestedcomments}` in source order,
+including in `{$I …}` and `{$INCLUDE …}` files. For example, if `Shared.inc` sets
 `{$mode delphi}`, a literal `{` in a later brace comment does not start a
 nested comment.
 
-The formatter looks beside the file that names the include. It tries the
-relative path as written, then in lowercase, then in uppercase. For an
+They look beside the file that names the include, then in `[package].units`
+and in the `-Fi` directories of `lwpt.cfg`, `[build]` and `[test]` flags. When
+several of those directories hold different files with the name, only a
+compile knows which one it reads, and the mode is uncertain. Each lookup tries
+the relative path as written, then in lowercase, then in uppercase. For an
 absolute path it varies only the file name. A leading `*` in a file name
 uses the name of the source or include that contains the directive, so
 `{$I *.inc}` in `App.pas` looks for `App.inc`. If the name has no
@@ -157,13 +165,18 @@ only the first operand.
 Reading an include for its mode leaves it outside the set of files to edit
 unless the manifest selects it separately.
 
-This is a lexical scan. The formatter reads regular, unlinked project
-files and does not search compiler paths or apply command-line modes.
-Missing includes and links leave the current mode in effect. The formatter
-does not evaluate conditionals. If a conditional mode switch could change
+This is a lexical scan. It reads regular, unlinked project files and does
+not read the FPC configuration of the machine. A missing include, or a link
+beside the source, leaves the current mode in effect. The only condition it
+evaluates is whether `FPC` is defined, so `{$ifdef FPC}{$mode delphi}{$endif}`
+sets the mode. In `lwpt.cfg`, an option in a conditional block that only the
+compiler can decide leaves the mode uncertain. If any other conditional
+mode switch, or one after the module header where FPC ignores it, could change
 where a comment ends, the formatter leaves the file untouched and reports the
-ambiguous comment. `format --check` fails in that case. Even a guard such as
-`{$ifdef FPC}{$mode delphi}{$endif}` leaves the nesting mode uncertain.
+ambiguous comment. `format --check` fails in that case. The other three
+commands only report, so they go on: they take the mode that the source named
+last, or nesting when the compiles start in different modes. If a comment then
+has no end, they read it again without nesting.
 A second opening brace inside a comment then makes the first closing
 brace ambiguous, even if the nested reading would reach the end of the
 file without another closing brace. The same applies to `(* … *)`.

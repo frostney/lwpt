@@ -5,6 +5,7 @@ program LWPT.Analysis.References.Test;
 uses
   SysUtils,
 
+  LWPT.Analysis.Pascal,
   LWPT.Analysis.References,
   LWPT.Core,
   TestingPascalLibrary;
@@ -25,13 +26,20 @@ type
     procedure IndependentGuards;
   end;
 
+function References(const AText, ASource: string; const ADefines: LWPT.Core.TStringArray;
+  const AInUses: Boolean): TLWPTSourceReferences;
+begin
+  Result := SourceReferences(AText, ASource, ADefines, AInUses,
+    Default(TLWPTPascalCommentMode), nil);
+end;
+
 procedure TLWPTReferenceTests.ConditionalTerminators;
 var
   Refs: TLWPTSourceReferences;
 begin
   { A semicolon in the other branch does not close the selected list.
     Keep a later include even after skipping unrelated routine tokens. }
-  Refs := SourceReferences('unit Demo; interface'#10
+  Refs := References('unit Demo; interface'#10
     + '{$ifdef TARGET}UsEs Active{$else}const Value = 1;{$endif}'#10
     + ', Next in ''../src/Next.pas'';'#10
     + 'implementation procedure Run; begin &uses := 0; {$i ../body.inc} end; end.',
@@ -43,7 +51,7 @@ begin
   Expect<string>(Refs.Items[2].Name).ToBe('../body.inc');
   Expect<Integer>(Refs.Items[2].Line).ToBe(4);
   Expect<string>(Refs.Uncertain).ToBe('');
-  Refs := SourceReferences('const S = ''line'#10'break'';', 'demo.pas', nil, False);
+  Refs := References('const S = ''line'#10'break'';', 'demo.pas', nil, False);
   Expect<Boolean>(Pos('line break', Refs.Uncertain) > 0).ToBe(True);
 end;
 
@@ -51,7 +59,7 @@ procedure TLWPTReferenceTests.Sections;
 var
   Refs: TLWPTSourceReferences;
 begin
-  Refs := SourceReferences('unit Example; interface uses &Unit.Name, '#10
+  Refs := References('unit Example; interface uses &Unit.Name, '#10
     + 'Second in ''dir/It''''s me.pp''; // uses Never;'#10
     + 'const S = ''uses No; {$I Hidden.inc}''; {uses Nope;} '#10
     + 'implementation uses Third; end.', 'Example.pas', nil, False);
@@ -67,7 +75,7 @@ procedure TLWPTReferenceTests.Includes;
 var
   Refs: TLWPTSourceReferences;
 begin
-  Refs := SourceReferences('{$I-}{$I+}{$I %FILE%}{$I %DATE}{$I "A B.inc"}'
+  Refs := References('{$I-}{$I+}{$I %FILE%}{$I %DATE}{$I "A B.inc"}'
     + '{$I ''%DATE%''}{$I "%FILE%"}{$I ''%FILENUM''}'
     + '(*$INCLUDE ''Inner.inc'' extra*){$i local extra}'
     + '(*$include %mixed_Case%*)', 'p.pas', nil, False);
@@ -86,29 +94,29 @@ procedure TLWPTReferenceTests.Branches;
 var
   Refs: TLWPTSourceReferences;
 begin
-  Refs := SourceReferences('uses A {$if x}, B; {$elseif y}, C; '
+  Refs := References('uses A {$if x}, B; {$elseif y}, C; '
     + '{$else}, D {$ifdef E}, E{$endif};{$ifend} begin Done; end.',
     'p.pas', nil, False);
   Expect<Integer>(Length(Refs.Items)).ToBe(5);
   Expect<string>(Refs.Items[2].Name).ToBe('C');
   Expect<string>(Refs.Items[4].Name).ToBe('E');
   Expect<string>(Refs.Uncertain).ToBe('');
-  Refs := SourceReferences('uses {$ifdef UNIX}BaseUnix;{$endif}'
+  Refs := References('uses {$ifdef UNIX}BaseUnix;{$endif}'
     + '{$ifdef MSWINDOWS}Windows;{$endif}const Magic = 1;',
     'p.pas', nil, False);
   Expect<Integer>(Length(Refs.Items)).ToBe(2);
   Expect<string>(Refs.Uncertain).ToBe('');
   { The last name can be selected by two independent platform guards
     with a shared terminator, as in the toolkit's own uses clauses. }
-  Refs := SourceReferences('uses Common, {$ifdef UNIX}BaseUnix, Termio{$endif}'
+  Refs := References('uses Common, {$ifdef UNIX}BaseUnix, Termio{$endif}'
     + '{$ifdef MSWINDOWS}Windows{$endif};', 'p.pas', nil, False);
   Expect<Boolean>(Refs.Incomplete).ToBe(False);
   Expect<Integer>(Length(Refs.Items)).ToBe(4);
   Expect<string>(Refs.Items[2].Name).ToBe('Termio');
   Expect<string>(Refs.Items[3].Name).ToBe('Windows');
-  Refs := SourceReferences('uses Common, First Second;', 'p.pas', nil, False);
+  Refs := References('uses Common, First Second;', 'p.pas', nil, False);
   Expect<Boolean>(Refs.Incomplete).ToBe(True);
-  Refs := SourceReferences('uses {$ifdef A}Provider in{$endif}'
+  Refs := References('uses {$ifdef A}Provider in{$endif}'
     + '{$ifdef B}Filename{$endif};', 'p.pas', nil, False);
   Expect<Boolean>(Refs.Incomplete).ToBe(True);
 end;
@@ -117,7 +125,7 @@ procedure TLWPTReferenceTests.Defines;
 var
   Refs: TLWPTSourceReferences;
 begin
-  Refs := SourceReferences('uses {$ifndef X}One{$else}Two{$endif},'
+  Refs := References('uses {$ifndef X}One{$else}Two{$endif},'
     + '{$ifdef Y}Three{$else}Four{$endif},'
     + '{$ifdef X}Five{$else}Six{$endif};{$undef X}'
     + '{$ifdef X}uses Seven;{$else}uses Eight;{$endif}',
@@ -132,42 +140,42 @@ procedure TLWPTReferenceTests.Fragments;
 var
   Refs: TLWPTSourceReferences;
 begin
-  Refs := SourceReferences('uses A, {$I list.inc}, C;', 'p.pas', nil, False);
+  Refs := References('uses A, {$I list.inc}, C;', 'p.pas', nil, False);
   Expect<Boolean>(Refs.Uncertain <> '').ToBe(True);
   Expect<Boolean>(Refs.Incomplete).ToBe(False);
   Expect<Boolean>(Refs.Items[1].InUses).ToBe(True);
-  Refs := SourceReferences('uses A, {$I list.inc}, C; {$define UNITNAME:=D,E}',
+  Refs := References('uses A, {$I list.inc}, C; {$define UNITNAME:=D,E}',
     'p.pas', nil, False);
   Expect<Boolean>(Refs.Incomplete).ToBe(True);
-  Refs := SourceReferences('{$define Name := D} uses Name;', 'p.pas', nil, False);
+  Refs := References('{$define Name := D} uses Name;', 'p.pas', nil, False);
   Expect<string>(Refs.UnitMacros[0].Name).ToBe('Name');
   Expect<string>(Refs.UnitMacros[0].Replacement).ToBe('D');
-  Refs := SourceReferences('{$define N:=3}{$define LabelText:=''Don''''t''}'
+  Refs := References('{$define N:=3}{$define LabelText:=''Don''''t''}'
     + '{$define TItem:=Integer}', 'p.pas', nil, False);
   Expect<Boolean>(Refs.Incomplete).ToBe(False);
   Expect<Integer>(Length(Refs.UnitMacros)).ToBe(1);
   Expect<string>(Refs.UnitMacros[0].Replacement).ToBe('Integer');
-  Refs := SourceReferences('{$define Imports:=uses}', 'p.pas', nil, False);
+  Refs := References('{$define Imports:=uses}', 'p.pas', nil, False);
   Expect<Boolean>(Refs.Incomplete).ToBe(True);
-  Refs := SourceReferences('{$define N:=3, Another}', 'p.pas', nil, False);
+  Refs := References('{$define N:=3, Another}', 'p.pas', nil, False);
   Expect<Boolean>(Refs.Incomplete).ToBe(True);
-  Refs := SourceReferences('{$define Name:=''text'', Another}', 'p.pas', nil, False);
+  Refs := References('{$define Name:=''text'', Another}', 'p.pas', nil, False);
   Expect<Boolean>(Refs.Incomplete).ToBe(True);
-  Refs := SourceReferences('B, &uses', 'list.inc', nil, True);
+  Refs := References('B, &uses', 'list.inc', nil, True);
   Expect<Integer>(Length(Refs.Items)).ToBe(2);
   Expect<string>(Refs.Items[1].Name).ToBe('uses');
-  Refs := SourceReferences('{$UNITPATH ..}', 'p.pas', nil, False);
+  Refs := References('{$UNITPATH ..}', 'p.pas', nil, False);
   Expect<Boolean>(Refs.Uncertain <> '').ToBe(True);
   Expect<Boolean>(Refs.ChangesSearchPath).ToBe(True);
-  Refs := SourceReferences('uses A, {$I list.inc}, B; {$INCLUDEPATH ..}', 'p.pas', nil, False);
+  Refs := References('uses A, {$I list.inc}, B; {$INCLUDEPATH ..}', 'p.pas', nil, False);
   Expect<Boolean>(Refs.ChangesSearchPath).ToBe(True);
-  Refs := SourceReferences('{$LINKLIB c}', 'p.pas', nil, False);
+  Refs := References('{$LINKLIB c}', 'p.pas', nil, False);
   Expect<Boolean>(Refs.ChangesSearchPath).ToBe(False);
   Expect<Boolean>(Refs.UnverifiedLink).ToBe(True);
-  Refs := SourceReferences('{$L+}{$L-}{$R+}{$R-}', 'p.pas', nil, False);
+  Refs := References('{$L+}{$L-}{$R+}{$R-}', 'p.pas', nil, False);
   Expect<string>(Refs.Uncertain).ToBe('');
   Expect<Integer>(Length(Refs.LinkedObjects) + Length(Refs.LinkedResources)).ToBe(0);
-  Refs := SourceReferences('{$R ../a.res}(*$RESOURCE ''a b.res''*)'
+  Refs := References('{$R ../a.res}(*$RESOURCE ''a b.res''*)'
     + '{$L ../code/value.o}{$LINK bare}', 'p.pas', nil, False);
   Expect<Boolean>(Refs.UnverifiedLink).ToBe(False);
   Expect<Integer>(Length(Refs.LinkedResources)).ToBe(2);
@@ -176,14 +184,14 @@ begin
   Expect<Integer>(Length(Refs.LinkedObjects)).ToBe(2);
   Expect<string>(Refs.LinkedObjects[0]).ToBe('../code/value.o');
   Expect<string>(Refs.LinkedObjects[1]).ToBe('bare.o');
-  Refs := SourceReferences('{$R *.res}', 'p.pas', nil, False);
+  Refs := References('{$R *.res}', 'p.pas', nil, False);
   Expect<Boolean>(Refs.UnverifiedLink).ToBe(False);
   Expect<string>(Refs.LinkedResources[0]).ToBe('*.res');
-  Refs := SourceReferences('{$R assets/*.res}', 'p.pas', nil, False);
+  Refs := References('{$R assets/*.res}', 'p.pas', nil, False);
   Expect<Boolean>(Refs.UnverifiedLink).ToBe(True);
-  Refs := SourceReferences('{$R images.rc}', 'p.pas', nil, False);
+  Refs := References('{$R images.rc}', 'p.pas', nil, False);
   Expect<Boolean>(Refs.UnverifiedLink).ToBe(True);
-  Refs := SourceReferences('{$OBJECTPATH ../code}', 'p.pas', nil, False);
+  Refs := References('{$OBJECTPATH ../code}', 'p.pas', nil, False);
   Expect<Boolean>(Refs.ChangesSearchPath).ToBe(True);
 end;
 
@@ -193,17 +201,17 @@ const
 var
   Refs: TLWPTSourceReferences;
 begin
-  Refs := SourceReferences(Text, 'app.pas', nil, False);
+  Refs := References(Text, 'app.pas', nil, False);
   Expect<Integer>(Length(Refs.Items)).ToBe(3);
   Expect<string>(Refs.Items[0].ExplicitPath).ToBe('alt/A.pas');
   Expect<string>(Refs.Items[1].Name).ToBe('A');
   Expect<string>(Refs.Items[1].ExplicitPath).ToBe('');
   Expect<string>(Refs.Items[2].Name).ToBe('B');
-  Refs := SourceReferences(Text, 'app.pas', LWPT.Core.TStringArray.Create('ALT'), False);
+  Refs := References(Text, 'app.pas', LWPT.Core.TStringArray.Create('ALT'), False);
   Expect<Integer>(Length(Refs.Items)).ToBe(2);
   Expect<string>(Refs.Items[0].ExplicitPath).ToBe('alt/A.pas');
   Expect<string>(Refs.Items[1].Name).ToBe('B');
-  Refs := SourceReferences('uses A in {$if x}''first.pas''{$else}''second.pas''{$endif},'
+  Refs := References('uses A in {$if x}''first.pas''{$else}''second.pas''{$endif},'
     + ' {$ifdef Z}Z{$else}Y{$endif} in ''last.pas'';', 'app.pas', nil, False);
   Expect<Integer>(Length(Refs.Items)).ToBe(4);
   Expect<string>(Refs.Items[0].ExplicitPath).ToBe('first.pas');
@@ -219,7 +227,7 @@ var
   Assumptions: LWPT.Core.TStringArray;
 begin
   Assumptions := ['X', 'Y'];
-  Refs := SourceReferences('{$undef Other}{$define X}{$I ''%FILE%''}{$undef Y}'
+  Refs := References('{$undef Other}{$define X}{$I ''%FILE%''}{$undef Y}'
     + 'uses {$ifdef X}First{$else}Incorrect{$endif},'
     + '{$ifdef Y}Second{$else}Third{$endif};', 'app.pas', Assumptions, False);
   Expect<Integer>(Length(Refs.Items)).ToBe(3);
@@ -234,7 +242,7 @@ const
 var
   Refs: TLWPTSourceReferences;
 begin
-  Refs := SourceReferences(Text, 'main.pas', nil, False);
+  Refs := References(Text, 'main.pas', nil, False);
   Expect<string>(Refs.Uncertain).ToBe('');
   Expect<Integer>(Length(Refs.Items)).ToBe(6);
   Expect<string>(Refs.Items[0].Name).ToBe('Vendor.Clock');
@@ -243,11 +251,11 @@ begin
   Expect<string>(Refs.Items[3].Name).ToBe('Other');
   Expect<string>(Refs.Items[4].Name).ToBe('Platform.A');
   Expect<string>(Refs.Items[5].Name).ToBe('Platform.B');
-  Refs := SourceReferences(Text, 'main.pas', ['NS'], False);
+  Refs := References(Text, 'main.pas', ['NS'], False);
   Expect<Integer>(Length(Refs.Items)).ToBe(4);
   Expect<string>(Refs.Items[0].Name).ToBe('Vendor.Clock');
   Expect<string>(Refs.Items[1].Name).ToBe('Other.Date');
-  Refs := SourceReferences('uses A' + StringReplace(StringOfChar('!', 15), '!',
+  Refs := References('uses A' + StringReplace(StringOfChar('!', 15), '!',
     '{$ifdef X}.P{$else}.Q{$endif}', [rfReplaceAll]) + ';', 'main.pas', nil, False);
   Expect<Boolean>(Pos('too many conditional', Refs.Uncertain) > 0).ToBe(True);
 end;
@@ -258,13 +266,13 @@ const
 var
   Refs: TLWPTSourceReferences;
 begin
-  Refs := SourceReferences(BOM + 'uses Clock; begin end.', 'main.pas', nil, False);
+  Refs := References(BOM + 'uses Clock; begin end.', 'main.pas', nil, False);
   Expect<string>(Refs.Items[0].Name).ToBe('Clock');
   Expect<Integer>(Refs.Items[0].Line).ToBe(1);
-  Refs := SourceReferences(BOM + 'Clock, Widget', 'list.inc', nil, True);
+  Refs := References(BOM + 'Clock, Widget', 'list.inc', nil, True);
   Expect<string>(Refs.Items[0].Name).ToBe('Clock');
   Expect<string>(Refs.Items[1].Name).ToBe('Widget');
-  Refs := SourceReferences('uses', 'start.inc', nil, False);
+  Refs := References('uses', 'start.inc', nil, False);
   Expect<Boolean>(Pos('file boundary', Refs.Uncertain) > 0).ToBe(True);
 end;
 

@@ -38,7 +38,7 @@ type
     function ExecuteProbe(const AArguments: LWPT.Core.TStringArray;
       out AOutput: string): Integer; virtual;
   public
-    property ConfiguredExecutable: Boolean read FConfiguredExecutable;
+    function CanChangeOptions: Boolean; override;
     constructor Create(const AExecutableName: string = '';
       const AVersionConstraint: string = '*');
     destructor Destroy; override;
@@ -624,6 +624,11 @@ end;
 function TLWPTFPCCompilerDriver.SearchesProjectRoot: Boolean;
 begin
   Result := True;
+end;
+
+function TLWPTFPCCompilerDriver.CanChangeOptions: Boolean;
+begin
+  Result := FConfiguredExecutable;
 end;
 
 function TLWPTFPCCompilerDriver.CompilerID: string;

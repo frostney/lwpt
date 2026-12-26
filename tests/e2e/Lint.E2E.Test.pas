@@ -687,10 +687,23 @@ begin
   Expect<Boolean>(Pos('src/Demo.pas:1:9: info [Team.Sources] identifier', Text) > 0).ToBe(True);
   Expect<Boolean>(Pos('src/Demo.pas:3:1: info [Team.Sources] {$R assets.res}', Text) > 0).ToBe(True);
   Expect<Boolean>(Pos('src/Values.inc:1:3: info [Team.Sources] Answer', Text) > 0).ToBe(True);
+  { An include can also sit in a directory that only -Fi names. }
+  ForceDirectories(FRoot + '/src/shared');
+  Expect<Boolean>(RenameFile(FRoot + '/src/Values.inc', FRoot + '/src/shared/Values.inc')).ToBe(True);
+  WriteTextFile(FRoot + '/' + FTool + '.cfg', '-Fisrc/shared'#10);
+  Expect<Boolean>(Pos('src/shared/Values.inc:1:3: info [Team.Sources] Answer', Query(['lint'])) > 0)
+    .ToBe(True);
+  Expect<Boolean>(RenameFile(FRoot + '/src/shared/Values.inc', FRoot + '/src/Values.inc')).ToBe(True);
   Text := Query(['lint', 'src/Demo.pas']);
   Expect<Boolean>(Pos('src/Values.inc', Text) = 0).ToBe(True);
   Expect<Boolean>(Pos('1 rule run, 1 file, 2 findings', Text) > 0).ToBe(True);
   Query(['lint', 'src/Values.inc'], 1);
+  { The compiler options can also end comments without nesting. }
+  WriteTextFile(FRoot + '/' + FTool + '.cfg', '-Mdelphi'#10);
+  Expect<Boolean>(DeleteFile(FRoot + '/src/Values.inc')).ToBe(True);
+  WriteTextFile(FFile, 'program Demo;'#10'{ one { two }'#10'begin end.');
+  Expect<Boolean>(Pos('src/Demo.pas:1:9: info [Team.Sources] identifier', Query(['lint'])) > 0)
+    .ToBe(True);
 end;
 
 procedure TLWPTLintE2E.TestAggregate;

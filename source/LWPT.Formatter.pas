@@ -21,6 +21,8 @@ uses
   Classes,
   SysUtils,
 
+  LWPT.Analysis.Includes,
+  LWPT.Core,
   LWPT.UnitOrigins;
 
 type
@@ -32,17 +34,15 @@ function FormatFile(const AFilePath: string; const AMode: TRunMode): Boolean; ov
 function FormatFile(const AFilePath: string; const AMode: TRunMode;
   out ASkipReason: string; const ASortUses: Boolean = False;
   const AOrigins: TLWPTUnitOrigins = nil; const AProjectRoot: string = '';
-  const AKeptParameters: PBoolean = nil): Boolean; overload;
+  const AKeptParameters: PBoolean = nil;
+  const ASearch: PLWPTProjectSearch = nil): Boolean; overload;
 
 implementation
 
 uses
   Generics.Collections,
 
-  LWPT.Analysis.Pascal,
-  LWPT.Core,
-  LWPT.DependencyGraph,
-  LWPT.SourceSelection;
+  LWPT.Analysis.Pascal;
 
 type
   { Lower-case name to text. }
@@ -96,16 +96,8 @@ end;
   Lexical View
   ═══════════════════════════════════════════════════════════════════════════ }
 
-const
-  MaxIncludeDepth = 32;
-  IncludeExtension = '.inc';
-
 type
   TLineIndexArray = array of Integer;
-  TIncludeFrame = record
-    Source: string;
-    Conditional: Boolean;
-  end;
 
   (* The formatter's view of one file: its lines plus the shared
      tokenizer's tokens over them. Token lines and columns index the line
@@ -116,19 +108,14 @@ type
   TSourceTokens = class
   private
     FLines: TStringList;
-    FProjectRoot: string;
     FMaySplit, FKeptParameters: Boolean;
-    FIncludeBytes: Int64;
-    FIncludes: array[0..MaxIncludeDepth] of TIncludeFrame;
     FTokens: TLWPTPascalTokenArray;
     FReplacements: array of string;
     FReplaced: array of Boolean;
     FSpacesBefore: array of Integer;
-    function ReadInclude(const AFrom, AName: string;
-      const ADepth: Integer; const AConditional: Boolean;
-      out APath, AContents: string): Boolean;
   public
-    constructor Create(const ALines: TStringList; const APath, AProjectRoot: string);
+    constructor Create(const ALines: TStringList; const APath, AProjectRoot: string;
+      const ASearch: PLWPTProjectSearch);
     function Count: Integer;
     function IsText(const AIndex: Integer; const AText: string): Boolean;
     function IsName(const AIndex: Integer): Boolean;
@@ -156,78 +143,12 @@ type
     procedure Rebind(const ALines: TStringList);
   end;
 
-function FindLocalInclude(const ARoot, AFrom, AName: string): string;
-var
-  Directory, Name, Ext, Spelling, Candidate: string;
-begin
-  Result := '';
-  if not IsWellFormedTreePath(AName) then Exit;
-  Directory := ExtractFileDir(IncludeTrailingPathDelimiter(ARoot) + NativePath(AFrom));
-  Name := EffectiveIncludeName(AFrom, AName);
-  if Name = '' then Exit;
-  for Ext in IncludeExtensions do
-  begin
-    if (Ext <> '') and (ExtractFileExt(Name) <> '') then Break;
-    for Spelling in IncludeSpellings(Name + Ext) do
-    begin
-      Candidate := ResolveStoragePath(Directory, Spelling);
-      if InSourceRoot(ARoot, Candidate) and LongPathFileExists(Candidate) then Exit(Candidate);
-    end;
-  end;
-end;
-
-function TSourceTokens.ReadInclude(const AFrom, AName: string;
-  const ADepth: Integer; const AConditional: Boolean;
-  out APath, AContents: string): Boolean;
-const
-  MaxIncludeBytes = 16 * 1024 * 1024;
-var
-  Local: string;
-  I: Integer;
-  Conditional: Boolean;
-begin
-  Local := FindLocalInclude(FProjectRoot, AFrom, AName);
-  if Local = '' then Exit(False);
-  APath := ProjectRelativePath(FProjectRoot, Local);
-  { A guard can stop a recursive include. Follow each file once along
-    such a cycle without guessing which branch the compiler takes.
-    Only directives within the cycle count. A later, separate include
-    must still be scanned in its own incoming mode. }
-  FIncludes[ADepth].Source := AFrom;
-  FIncludes[ADepth].Conditional := AConditional;
-  Conditional := False;
-  for I := ADepth downto 0 do
-  begin
-    Conditional := Conditional or FIncludes[I].Conditional;
-    if SameFileName(FIncludes[I].Source, APath) then
-    begin
-      if Conditional then Exit(False);
-      raise ELWPTPascalAnalysisError.Create('include cycle: ' + APath);
-    end;
-  end;
-  if ADepth = MaxIncludeDepth then
-  begin
-    if not IsLocalSource(FProjectRoot, Local) then Exit(False);
-    raise ELWPTPascalAnalysisError.Create('include nesting limit exceeded');
-  end;
-  try
-    case ReadLocalSource(FProjectRoot, Local, MaxIncludeBytes - FIncludeBytes, AContents) of
-      lsrNotLocal: Exit(False);
-      lsrTooLarge:
-        raise ELWPTPascalAnalysisError.Create('include size limit exceeded: ' + AName);
-    end;
-    Inc(FIncludeBytes, Length(AContents));
-    Result := True;
-  except
-    on E: EStreamError do
-      raise ELWPTPascalAnalysisError.Create('cannot read include ' + APath + ': ' + E.Message);
-  end;
-end;
-
 constructor TSourceTokens.Create(const ALines: TStringList;
-  const APath, AProjectRoot: string);
+  const APath, AProjectRoot: string; const ASearch: PLWPTProjectSearch);
 var
-  Source: string;
+  Source, Root: string;
+  Search: TLWPTProjectSearch;
+  Includes: TLWPTProjectIncludes;
   Position, FirstToken, LastToken, HeaderDepth: Integer;
 begin
   inherited Create;
@@ -246,10 +167,17 @@ begin
     end;
   end;
   { Strict strings: a rewrite must not read code as string text. }
-  FProjectRoot := AProjectRoot;
-  if FProjectRoot = '' then FProjectRoot := ExtractFileDir(ExpandFileName(APath));
-  FTokens := TokenizePascal(Source, ProjectRelativePath(FProjectRoot, ExpandFileName(APath)),
-    True, False, ReadInclude, @FMaySplit);
+  Root := AProjectRoot;
+  if Root = '' then Root := ExtractFileDir(ExpandFileName(APath));
+  Search := Default(TLWPTProjectSearch);
+  if Assigned(ASearch) then Search := ASearch^;
+  Includes := TLWPTProjectIncludes.Create(Root, Search.IncludeDirectories);
+  try
+    FTokens := TokenizePascal(Source, ProjectRelativePath(Root, ExpandFileName(APath)),
+      True, False, Includes.Read, @FMaySplit, @Search.Comments);
+  finally
+    Includes.Free;
+  end;
   { A fragment can supply the enclosing unit's final end. An optional
     program header may be inactive when the fragment is included. }
   FirstToken := 0;
@@ -261,7 +189,7 @@ begin
     Inc(FirstToken);
   end;
   while (LastToken >= FirstToken) and IsDirective(LastToken) do Dec(LastToken);
-  FMaySplit := FMaySplit or SameText(ExtractFileExt(APath), IncludeExtension)
+  FMaySplit := FMaySplit or SameText(ExtractFileExt(APath), INCLUDE_EXTENSION)
     or (HeaderDepth <> 0) or not IsText(LastToken, '.')
     or not (IsText(FirstToken, 'unit') or IsText(FirstToken, 'program')
       or IsText(FirstToken, 'library') or IsText(FirstToken, 'package'));
@@ -2058,7 +1986,8 @@ end;
 function FormatFile(const AFilePath: string; const AMode: TRunMode;
   out ASkipReason: string; const ASortUses: Boolean;
   const AOrigins: TLWPTUnitOrigins; const AProjectRoot: string;
-  const AKeptParameters: PBoolean): Boolean;
+  const AKeptParameters: PBoolean;
+  const ASearch: PLWPTProjectSearch): Boolean;
 var
   Lines, ResultLines: TStringList;
   Source: TSourceTokens;
@@ -2076,7 +2005,7 @@ begin
     try
       { Leave the file untouched if its source or an include cannot be
         scanned. Without a trustworthy view of what is code, no rewrite is safe. }
-      Source := TSourceTokens.Create(Lines, AFilePath, AProjectRoot);
+      Source := TSourceTokens.Create(Lines, AFilePath, AProjectRoot, ASearch);
       { Both grouping and sorting can change unit initialization order
         and the binding of unqualified names. Only reorder on request. }
       if ASortUses or (AOrigins <> nil) then
@@ -2087,7 +2016,7 @@ begin
       else
       begin
         FreeAndNil(Source);
-        Source := TSourceTokens.Create(ResultLines, AFilePath, AProjectRoot);
+        Source := TSourceTokens.Create(ResultLines, AFilePath, AProjectRoot, ASearch);
       end;
       Index := TRoutineIndex.Create(Source);
       FixFuncNames(Source, Index);
