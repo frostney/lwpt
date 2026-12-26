@@ -217,7 +217,7 @@ begin
   Check(['test', '--verbose'], 'dev', 'cache hit');
 end;
 
-{ The upgrade note names these three flags as the way back. }
+{ ADR-0089 names these three flags as the way back. }
 procedure TTestFlagsIntegration.TestFlagsTurnModeChecksOff;
 var
   Run: TLwptResult;

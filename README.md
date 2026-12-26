@@ -22,7 +22,7 @@ lwpt build app --watch       rebuild the selected graph after a save
 lwpt format    format identifiers and whitespace   [--check]
 lwpt lint      run configured Pascal rules   [selector...] [--json]
 lwpt duplication report manifest-scoped Pascal token clones   [--json]
-lwpt test      discover, compile and run *.Test.pas files   [--jobs N] [--bail N]
+lwpt test      discover, compile and run *.Test.pas files   [--mode dev|release] [--jobs N] [--bail N]
 lwpt test --watch            run the selection again after a save
 lwpt test --list    inspect selected test programs before setup   [--json]
 lwpt test --report <file>    save command status, jobs and failed paths as JSON
