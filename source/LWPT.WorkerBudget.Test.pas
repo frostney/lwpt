@@ -158,6 +158,7 @@ type
     procedure TestExistingLockDoesNotMaskUnwritableDefault;
     procedure TestUnwritableFallbackRequiresExplicitOverride;
     procedure TestUnwritableExplicitRootFails;
+    procedure TestClearedTokenLeavesRuntimeEnvironment;
     {$ENDIF}
   end;
 
@@ -1445,9 +1446,14 @@ begin
   if (ParamCount = 2) and (ParamStr(1) = NESTED_CHILD_SWITCH) then
   begin
     Lines := TStringList.Create;
+    { A probe or a hook can start a process before the session exists. }
+    FirstEnvironment := TStringList.Create;
+    AppendProcessEnvironment(FirstEnvironment);
     Session := TLWPTWorkerBudgetSession.Create('nested-child', 1);
     Lease := nil;
     try
+      FirstEnvironment.Clear;
+      AppendProcessEnvironment(FirstEnvironment);
       Lease := Session.Acquire(2000);
       Snapshot := GetWorkerBudgetSnapshot;
       Lines.Add('acquired=' + BoolToStr(Lease <> nil, True));
@@ -1455,7 +1461,8 @@ begin
       Lines.Add('entries=' + IntToStr(Length(Snapshot.Entries)));
       Lines.Add('root=' + WorkerStateRoot);
       Lines.Add('token-cleared=' + BoolToStr(
-        GetEnvironmentVariable(WORKER_LEASE_TOKEN_ENV) = '', True));
+        (GetEnvironmentVariable(WORKER_LEASE_TOKEN_ENV) = '')
+        and (EnvValue(FirstEnvironment, WORKER_LEASE_TOKEN_ENV) = ''), True));
       Lease.Release;
       FreeAndNil(Lease);
       Lease := Session.Acquire(2000);
@@ -1465,6 +1472,7 @@ begin
         + IntToStr(Snapshot.ActiveWorkers));
       Lines.SaveToFile(ParamStr(2));
     finally
+      FirstEnvironment.Free;
       Lease.Free;
       Session.Free;
       Lines.Free;
@@ -2717,6 +2725,32 @@ begin
   Expect<Boolean>(FileExists(FScratch + '/unreadable-own-result')).ToBe(True);
 end;
 
+{$IFDEF UNIX}
+procedure TWorkerBudgetProcesses.TestClearedTokenLeavesRuntimeEnvironment;
+var
+  Kept, Removed: AnsiString;
+  Entries: array[0..3] of PAnsiChar;
+  Runtime: PPAnsiChar;
+begin
+  { An array of its own, as after the C library has moved to another one. }
+  Kept := 'KEPT=1';
+  Removed := WORKER_LEASE_TOKEN_ENV + '=1';
+  Entries[0] := PAnsiChar(Removed);
+  Entries[1] := PAnsiChar(Kept);
+  Entries[2] := PAnsiChar(Removed);
+  Entries[3] := nil;
+  Runtime := envp;
+  envp := @Entries[0];
+  try
+    ClearWorkerLeaseEnvironment;
+    Expect<string>(string(Entries[0])).ToBe('KEPT=1');
+    Expect<Boolean>(Entries[1] = nil).ToBe(True);
+  finally
+    envp := Runtime;
+  end;
+end;
+{$ENDIF}
+
 procedure TWorkerBudgetProcesses.SetupTests;
 begin
   Test('persistent polls retain FIFO position and withdraw abandoned demand',
@@ -2784,6 +2818,8 @@ begin
     TestUnwritableFallbackRequiresExplicitOverride);
   Test('an unwritable explicit state root remains a hard failure',
     TestUnwritableExplicitRootFails);
+  Test('a cleared worker token leaves the environment of children',
+    TestClearedTokenLeavesRuntimeEnvironment);
   {$ENDIF}
 end;
 

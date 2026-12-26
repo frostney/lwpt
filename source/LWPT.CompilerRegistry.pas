@@ -337,6 +337,7 @@ begin
         'compiler command "%s" returned no driver', [Profile.Driver]);
     DriverEntry.Driver.ConfigureCacheInputs(ProfileCacheInputs(FProjectRoot,
       Command, Profile.Inputs));
+    DriverEntry.Driver.ProgramIndependent := Profile.ProgramIndependent;
     FDrivers.Add(DriverEntry);
     Result := DriverEntry.Driver;
   except
