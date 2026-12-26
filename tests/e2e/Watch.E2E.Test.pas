@@ -232,6 +232,7 @@ begin
   Await('#1 passed');
   Save('tests/A.Test.pas', RELEASE_ONLY + ' { saved }');
   Await('#2 passed');
+  Expect<Integer>(Pos('test mode: dev', FOutput)).ToBe(0);
 end;
 
 function SlowTest: string;
