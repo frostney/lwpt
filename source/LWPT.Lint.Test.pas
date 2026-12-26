@@ -187,7 +187,7 @@ end;
 
 procedure TLWPTLintTests.AfterAll;
 begin
-  RemoveTempTree(FRoot);
+  Expect<Boolean>(RemoveTempTree(FRoot)).ToBe(True);
   inherited AfterAll;
 end;
 
@@ -307,12 +307,17 @@ begin
   Expect<Boolean>(Pos('lint syntax work budget exceeded', Text) = 1).ToBe(True);
   Expect<Boolean>(Pos('loop over files less often', Text) > 0).ToBe(True);
   Expect<string>(LintTree('src', LintMaxItems)).ToBe('');
-  { A comment has no entries, but reading it again is work. }
-  WriteTextFile(FRoot + '/src/Z.pas', '{' + StringOfChar('x', 1024 * 1024) + '}'#10
-    + 'unit Z; interface implementation end.');
-  Text := LintTree('src/Z.pas', 500);
-  Expect<Boolean>(DeleteFile(FRoot + '/src/Z.pas')).ToBe(True);
-  Expect<Boolean>(Pos('lint syntax work budget exceeded', Text) = 1).ToBe(True);
+  { A comment has no entries, but reading it again is work. That holds for an
+    include that is only read to find out where comments end. }
+  WriteTextFile(FRoot + '/wide/Comment.inc', '{' + StringOfChar('x', 1024 * 1024) + '}');
+  for Text in TStringArray.Create('{$I Comment.inc}', '{$IFDEF NEVER}{$I Comment.inc}{$ENDIF}') do
+  begin
+    WriteTextFile(FRoot + '/wide/Z.pas', 'unit Z; ' + Text + ' interface implementation end.');
+    Expect<Boolean>(Pos('lint syntax work budget exceeded', LintTree('wide/Z.pas', 500)) = 1)
+      .ToBe(True);
+  end;
+  Expect<Boolean>(DeleteFile(FRoot + '/wide/Z.pas')).ToBe(True);
+  Expect<Boolean>(DeleteFile(FRoot + '/wide/Comment.inc')).ToBe(True);
 end;
 
 { Searching 64 KiB for a text of 32 KiB counts as 16.8 million work units, and

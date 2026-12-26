@@ -188,7 +188,8 @@ type
     FModulePath: string;
     procedure ReadBytes(const ASource: TLWPTLintSource);
     { Counts work for the limit of the whole run. }
-    procedure Spend(const AItems: Integer);
+    procedure Spend(const AItems: Int64);
+    procedure SpendReading(const AFiles: Integer; const ABytes: Int64);
     procedure MakeRoom(const APath: string);
     procedure CloseSources;
     function Reader(const AName: string; const AInclude: Boolean): TLineReader;
@@ -317,7 +318,12 @@ begin
     + 'entries: select other files or exclude this module from [analysis]', [Path, FMaxItems]);
 end;
 
-procedure TLWPTLintInputs.Spend(const AItems: Integer);
+procedure TLWPTLintInputs.SpendReading(const AFiles: Integer; const ABytes: Int64);
+begin
+  Spend(AFiles + ABytes div LintBytesPerItem);
+end;
+
+procedure TLWPTLintInputs.Spend(const AItems: Int64);
 begin
   Inc(FBuiltItems, AItems);
   if FBuiltItems > Int64(FMaxItems) * LintMaxRebuilds then
@@ -407,12 +413,14 @@ var
   Fragment: TLWPTLintSource;
 begin
   FInputs.ReadBytes(Self);
-  FInputs.Spend(Length(Bytes) div LintBytesPerItem);
+  FInputs.SpendReading(1, Length(Bytes));
   Search := @FInputs.FProjects[Info.ProjectIndex].Search;
   Includes := TLWPTProjectIncludes.Create(FInputs.FRoot, Search^.IncludeDirectories);
   try
     Tokens := TokenizePascal(Bytes, Info.RootRelativePath,
       False, False, Includes.Read, nil, @Search^.Comments);
+    { It read these to find out where comments end. }
+    FInputs.SpendReading(Includes.Reads, Includes.Bytes);
   finally
     Includes.Free;
   end;
@@ -486,7 +494,7 @@ begin
   Input.Open;
   FOpened.Add(Input);
   { The scanner reads the whole source, also when its tokens are in memory. }
-  Spend(Length(Input.Bytes) div LintBytesPerItem);
+  SpendReading(1, Length(Input.Bytes));
   if AInclude then
   begin
     Inc(FIncludes);
