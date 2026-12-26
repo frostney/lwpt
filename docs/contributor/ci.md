@@ -368,10 +368,16 @@ The two Windows jobs allow for a slow runner too. On one revision, the
 [job that reached the former 20-minute limit](https://github.com/frostney/lwpt/actions/runs/51905417764/job/160503786970)
 had passed 166 programs and was running its last one. Its programs took
 about as long as the same programs in the 1,117-second job. With its last
-program it would have needed about 1,230 seconds. A quarter more for
-growth of the suite gives 1,540 seconds. Round up to the next five minutes
-for a **30-minute** ceiling. Revisit it when a passing job takes more than
-25 minutes.
+program it would have needed about 1,230 seconds.
+
+A slow runner slows every test, not a single one. Compared with a
+[fast job](https://github.com/frostney/lwpt/actions/runs/51863244340/job/160412236422),
+the programs in the 1,117-second job took a median 1.7 times as long, and
+nine in ten took at least 1.2 times as long (programs over 3 seconds).
+
+Add a quarter to the 1,230 seconds for growth of the suite, which gives
+about 1,540. Round up to the next five minutes for a **30-minute** ceiling.
+Revisit it when a passing job takes more than 25 minutes.
 
 #### Why the full matrix on every PR?
 
