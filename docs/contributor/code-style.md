@@ -132,13 +132,15 @@ The formatter applies the following rules.
 - Remove stray spaces before `;`, `)` and `,` except after tabs, `(` and `,`.
 - Put `{$IFDEF FPC}inline;{$ENDIF}` on the line that ends its routine's
   declaration, in this spelling and one space behind the code there. A comment
-  between the two keeps both where they are. A plain `inline;` is not moved.
+  between the two keeps both where they are. A plain `inline;` is not moved,
+  and neither is the directive behind an `operator`, or behind a generic
+  routine with a semicolon in its type parameters.
 - Apply the chosen [unit ordering policy](#uses-clauses) to eligible clauses.
 
 Use LF and remove trailing whitespace when editing. The formatter does
 not enforce either preference on an otherwise unchanged file.
 
-**Comments and string literals are never rewritten, and neither are compiler directives, apart from the conditional `inline` above.** Every pass reads the file through the same mode-aware tokenizer as `lwpt health` and `lwpt duplication`, and rewrites whole code tokens only. Prose inside `{ … }`, `(* … *)`, or `//` that happens to begin with `function`, `procedure`, or `uses` is left alone, and a rename never touches a comment, directive, or string that mentions the old name. String literals include the multi-line strings of FPC 3.3, between backticks or between three or more apostrophes, in the modes `objfpc`, `delphi` and `delphiunicode` and wherever the source, an include or an option sets the `multilinestrings` mode switch.
+**Comments and string literals are never rewritten, and neither are compiler directives, apart from the conditional `inline` above.** Every pass reads the file through the same mode-aware tokenizer as `lwpt health` and `lwpt duplication`, and rewrites whole tokens only. Prose inside `{ … }`, `(* … *)`, or `//` that happens to begin with `function`, `procedure`, or `uses` is left alone, and a rename never touches a comment, directive, or string that mentions the old name. String literals include the multi-line strings of FPC 3.3, between backticks or between three or more apostrophes, in the modes `objfpc`, `delphi` and `delphiunicode` and wherever the source, an include or an option sets the `multilinestrings` mode switch.
 
 The formatter, `lwpt lint`, `lwpt health` and `lwpt duplication` follow
 includes for the comment mode they set. Comments nest in FPC's `fpc` and
@@ -190,8 +192,8 @@ repeat if any step in the cycle is conditional. An unconditional cycle
 stops the scan. If a local include cannot be read or scanned, the
 formatter leaves the source untouched and `--check` exits non-zero.
 Each scan allows up to 32 levels of nesting and
-16 MiB of included text in total. A second scan after sorting a `uses`
-clause has its own allowance.
+16 MiB of included text in total. A further scan, after sorting a `uses`
+clause or moving a conditional `inline`, has its own allowance.
 
 A file that is not lexically valid (an unterminated comment, or a string whose closing quote is not on its line) is left untouched. The formatter applies that string rule even inside a conditional branch the build does not take, where FPC tolerates such text. `lwpt health` and `lwpt duplication` keep reading those strings on to their closing quote. `lwpt format` names it and the reason. `lwpt format --check` counts it as a file it could not check and exits non-zero, because it cannot vouch for the file's formatting. An InstantFPC script's leading `#!` line is skipped.
 

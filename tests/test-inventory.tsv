@@ -69,7 +69,7 @@ program	*	source/LWPT.DependencyUpdate.Test.pas	5	23
 program	*	source/LWPT.Duplication.Matches.Test.pas	1	7
 program	*	source/LWPT.Duplication.Test.pas	1	25
 program	*	source/LWPT.FetchPolicy.Test.pas	1	10
-program	*	source/LWPT.Formatter.Test.pas	8	114
+program	*	source/LWPT.Formatter.Test.pas	8	115
 program	*	source/LWPT.GitIgnore.Test.pas	1	18
 program	windows/*	source/LWPT.GitIgnore.Test.pas	1	19
 program	*	source/LWPT.GitPack.Test.pas	1	23

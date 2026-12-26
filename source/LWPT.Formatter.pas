@@ -8,9 +8,10 @@
 
   Every pass reads the file through LWPT.Analysis.Pascal's tokenizer, the
   mode-aware lexer `lwpt health` and `lwpt duplication` share, and rewrites
-  whole code tokens only. Text inside comments, compiler directives and
-  string literals is therefore never rewritten, and a file the tokenizer
-  cannot read is left exactly as it is. }
+  whole tokens only. Text inside comments and string literals is therefore
+  never rewritten, and a file the tokenizer cannot read is left exactly as
+  it is. The one compiler directive a pass moves and respells is a
+  conditional `inline` behind a routine declaration. }
 unit LWPT.Formatter;
 
 {$mode delphi}{$H+}
@@ -1983,29 +1984,51 @@ const
   ConditionalInline = '{$IFDEF FPC}inline;{$ENDIF}';
   ConditionalInlineTokens = 4;
 
-{ True when the four tokens from AFirst spell ConditionalInline, in any
-  letter case and spacing, with nothing but blanks between them. }
+{ True for a word that, followed by a semicolon, still belongs to the
+  routine declaration before it. }
+function IsRoutineDirective(const ASource: TSourceTokens; const AIndex: Integer): Boolean;
+const
+  Directives: array[0..16] of string = (
+    'abstract', 'assembler', 'cdecl', 'deprecated', 'dynamic', 'experimental',
+    'final', 'overload', 'override', 'pascal', 'platform', 'register',
+    'reintroduce', 'safecall', 'static', 'stdcall', 'virtual');
+var
+  Word: Integer;
+begin
+  Result := False;
+  if not ASource.IsText(AIndex + 1, ';') then Exit;
+  for Word := Low(Directives) to High(Directives) do
+    if ASource.IsText(AIndex, Directives[Word]) then Exit(True);
+end;
+
+function IsPlainDirective(const ASource: TSourceTokens; const AIndex: Integer;
+  const AName, AOperand: string): Boolean;
+var
+  Directive: TLWPTPascalDirective;
+begin
+  if (AIndex >= ASource.Count) or not ASource.IsDirective(AIndex) or
+     (ASource.Spelling(AIndex)[1] <> '{') or (Pos(#10, ASource.Spelling(AIndex)) > 0) then
+    Exit(False);
+  Directive := ParsePascalDirective(ASource.FTokens[AIndex]);
+  Result := (Directive.Name = AName) and SameText(Directive.Operand, AOperand);
+end;
+
+{ True when the tokens from AFirst are a conditional inline directive, in
+  any letter case and spacing, with nothing but blanks between them. }
 function IsConditionalInline(const ASource: TSourceTokens; const AFirst: Integer): Boolean;
 var
   TokenIndex: Integer;
-  Spelling: string;
 begin
-  if AFirst + ConditionalInlineTokens > ASource.Count then Exit(False);
-  Spelling := '';
-  for TokenIndex := AFirst to AFirst + ConditionalInlineTokens - 1 do
-  begin
-    if (TokenIndex > AFirst) and not ASource.OnlyBlanksBetween(TokenIndex - 1, TokenIndex) then
-      Exit(False);
-    Spelling := Spelling + ASource.SourceSpan(TokenIndex, TokenIndex);
-  end;
-  Spelling := StringReplace(Spelling, ' ', '', [rfReplaceAll]);
-  Spelling := StringReplace(Spelling, #9, '', [rfReplaceAll]);
-  Result := SameText(Spelling, StringReplace(ConditionalInline, ' ', '', [rfReplaceAll]));
+  Result := IsPlainDirective(ASource, AFirst, 'ifdef', 'fpc') and
+    ASource.IsText(AFirst + 1, 'inline') and ASource.IsText(AFirst + 2, ';') and
+    IsPlainDirective(ASource, AFirst + 3, 'endif', '');
+  for TokenIndex := AFirst + 1 to AFirst + ConditionalInlineTokens - 1 do
+    Result := Result and ASource.OnlyBlanksBetween(TokenIndex - 1, TokenIndex);
 end;
 
 { Puts a conditional inline directive on the line that ends its routine's
-  declaration, one space behind the code there. Directives such as
-  `overload;` may stand between the two on that line. A comment between them
+  declaration, one space behind the code there. The declaration includes
+  directives such as `overload;`. A comment before the inline directive
   keeps its place, and so does the directive. ASource and AIndex describe
   ALines as it was; when the result is True, tokenize it again. }
 function PlaceConditionalInline(const ALines: TStringList; const ASource: TSourceTokens;
@@ -2019,10 +2042,9 @@ begin
   begin
     First := AIndex.Routine(RoutineIndex).HeaderEnd;
     if (First >= ASource.Count) or not ASource.IsText(First - 1, ';') then Continue;
+    while IsRoutineDirective(ASource, First) do
+      Inc(First, 2);
     Line := ASource.LineIndex(First - 1);
-    while (First < ASource.Count) and not ASource.IsDirective(First) and
-          (ASource.LineIndex(First) = Line) do
-      Inc(First);
     if not IsConditionalInline(ASource, First) or
        not ASource.OnlyBlanksBetween(First - 1, First) then
       Continue;

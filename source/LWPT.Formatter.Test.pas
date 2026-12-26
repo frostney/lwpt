@@ -37,6 +37,7 @@ type
     procedure SetupTests; override;
     procedure TestMovesOntoTheDeclaration;
     procedure TestLeavesOtherTextAlone;
+    procedure TestTwoRoutinesOnOneLine;
     procedure TestCheckReportsIt;
   end;
 
@@ -428,6 +429,8 @@ const
     '    inline;'#10 +
     '  {$ENDIF} // kept'#10 +
     'function Third: Integer;'#10 +
+    '  overload;'#10 +
+    '  {$IFDEF FPC}inline;{$ENDIF}'#10 +
     'implementation'#10 +
     'end.'#10;
   EXPECTED =
@@ -445,6 +448,7 @@ const
     'function First(AValue: Integer): Integer; {$IFDEF FPC}inline;{$ENDIF}'#10 +
     'function Second: Integer; overload; {$IFDEF FPC}inline;{$ENDIF} // kept'#10 +
     'function Third: Integer;'#10 +
+    '  overload; {$IFDEF FPC}inline;{$ENDIF}'#10 +
     'implementation'#10 +
     'end.'#10;
 var
@@ -473,6 +477,13 @@ const
     '  {$IFDEF UNIX}inline;{$ENDIF}'#10 +
     'function InComment: Integer;'#10 +
     '  // {$IFDEF FPC}inline;{$ENDIF}'#10 +
+    'procedure WithVariable; var X: Integer;'#10 +
+    '  {$IFDEF FPC}inline;{$ENDIF}'#10 +
+    'const Quoted = ''{$IFDEF FPC} inline; {$ENDIF}'';'#10 +
+    'type TNext = function: Integer;'#10 +
+    '  {$IFDEF FPC}inline;{$ENDIF}'#10 +
+    'function Misspelt: Integer;'#10 +
+    '  {$IFDEF F PC}inline;{$ENDIF}'#10 +
     'implementation'#10 +
     'end.'#10;
 var
@@ -481,6 +492,23 @@ begin
   Path := WriteTempPas('conditional-inline-kept', INPUT);
   Expect<Boolean>(FormatFile(Path, rmFormat)).ToBe(False);
   Expect<string>(ReadFile(Path)).ToBe(INPUT);
+end;
+
+{ The directive belongs to the second routine only, also when no further
+  line follows it. }
+procedure TFormatConditionalInline.TestTwoRoutinesOnOneLine;
+const
+  INPUT =
+    'function One: Integer; function Two: Integer;'#10 +
+    '  {$IFDEF FPC}inline;{$ENDIF}'#10;
+  EXPECTED =
+    'function One: Integer; function Two: Integer; {$IFDEF FPC}inline;{$ENDIF}'#10;
+var
+  Path: string;
+begin
+  Path := WriteTempPas('conditional-inline-pair', INPUT);
+  Expect<Boolean>(FormatFile(Path, rmFormat)).ToBe(True);
+  Expect<string>(ReadFile(Path)).ToBe(EXPECTED);
 end;
 
 procedure TFormatConditionalInline.TestCheckReportsIt;
@@ -504,6 +532,7 @@ procedure TFormatConditionalInline.SetupTests;
 begin
   Test('a conditional inline directive moves onto its declaration', TestMovesOntoTheDeclaration);
   Test('comments, plain inline and other text stay as they are', TestLeavesOtherTextAlone);
+  Test('a directive behind two routines on one line belongs to the second', TestTwoRoutinesOnOneLine);
   Test('--check reports a directive on its own line', TestCheckReportsIt);
 end;
 
