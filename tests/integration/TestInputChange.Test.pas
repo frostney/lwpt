@@ -48,6 +48,7 @@ type
     procedure TestCacheHitAfterEditIsVoid;
     procedure TestUnchangedContentRunsAsBefore;
     procedure TestNewProjectRootFileVoidsRun;
+    procedure TestUnreadRootFileKeepsRun;
     procedure TestRootLevelProgramDoesNotWatchWholeProject;
     procedure TestFlagSearchDirectoryEditVoidsRun;
     procedure TestConfigurationIncludeDirectoryEditVoidsRun;
@@ -368,10 +369,15 @@ var
   Run: TLwptResult;
 begin
   ProjectRoot := FScratch + '/new-root-file';
-  { Project-root files are implicit compiler inputs, so one that appears
-    during the run is a change even though no recorded file changed. }
+  { FPC tries the project root before the search directories, so a file
+    that appears there under an included name is a change even though no
+    recorded file changed. }
   WriteProject(ProjectRoot, SHARED_ONE, 'const RootAdded = 1;',
     'RootAdded.inc');
+  WriteTextFile(ProjectRoot + '/source/Shared.pas',
+    StringReplace(SHARED_ONE, 'interface', 'interface {$I RootAdded.inc}', []));
+  WriteTextFile(ProjectRoot + '/includes/RootAdded.inc', 'const RootAdded = 0;');
+  WriteTextFile(ProjectRoot + '/lwpt.cfg', '-Fusource'#10'-Fiincludes'#10);
   Run := RunLwpt(['test', '--jobs=1', '--no-cache'], ProjectRoot,
     Environment(FScratch + '/new-root-file-cache'));
   RequireExit('new root file run', Run, 1);
@@ -379,6 +385,20 @@ begin
     + 'changed after this test run started (RootAdded.inc)', Run.Stdout))
     .ToBe(True);
   Expect<Boolean>(FileExists(MarkerPath(ProjectRoot, 'b-ran'))).ToBe(False);
+end;
+
+procedure TTestInputChange.TestUnreadRootFileKeepsRun;
+var
+  ProjectRoot: string;
+  Run: TLwptResult;
+begin
+  ProjectRoot := FScratch + '/unread-root-file';
+  WriteProject(ProjectRoot, SHARED_ONE, 'added', 'README.md');
+  Run := RunLwpt(['test', '--jobs=1', '--no-cache'], ProjectRoot,
+    Environment(FScratch + '/unread-root-file-cache'));
+  RequireExit('unread root file run', Run, 0);
+  Expect<Boolean>(FileExists(ProjectRoot + '/README.md')).ToBe(True);
+  Expect<Boolean>(FileExists(MarkerPath(ProjectRoot, 'c-ran'))).ToBe(True);
 end;
 
 procedure TTestInputChange.TestRootLevelProgramDoesNotWatchWholeProject;
@@ -818,8 +838,10 @@ begin
     TestCacheHitAfterEditIsVoid);
   Test('rewriting identical content keeps the run unchanged',
     TestUnchangedContentRunsAsBefore);
-  Test('a file added at the project root voids the run',
+  Test('an included name added at the project root voids the run',
     TestNewProjectRootFileVoidsRun);
+  Test('a project-root file that no compile reads keeps the run valid',
+    TestUnreadRootFileKeepsRun);
   Test('a program at the project root does not watch the whole project',
     TestRootLevelProgramDoesNotWatchWholeProject);
   Test('a search directory named by a test flag is watched',
