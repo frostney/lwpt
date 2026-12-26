@@ -161,8 +161,9 @@ type
     mipSkipInvalidItems
   );
 
+  { mukAnyName: the project chooses the keys, as in [dependencies]. }
   TLWPTManifestUnknownKeyPolicy = (
-    mukIgnore,
+    mukAnyName,
     mukError
   );
 
@@ -232,39 +233,39 @@ const
     of TLWPTManifestSectionSpec = (
     (Path: '[package]'; TopLevelNames: 'package'; Shape: 'table';
       Scope: mscAllManifests;
-      InvalidPolicy: mipError; UnknownKeyPolicy: mukIgnore;
+      InvalidPolicy: mipError; UnknownKeyPolicy: mukError;
       FirstField: msfPackageName; LastField: msfPackageUnits;
       Description: 'Package identity and Pascal unit roots.'),
     (Path: '[dependencies]'; TopLevelNames: 'dependencies'; Shape: 'table';
       Scope: mscAllManifests;
-      InvalidPolicy: mipError; UnknownKeyPolicy: mukIgnore;
+      InvalidPolicy: mipError; UnknownKeyPolicy: mukAnyName;
       FirstField: msfDependencyEntry; LastField: msfDependencyEntry;
       Description: 'Named dependency declarations.'),
     (Path: '[dev-dependencies]'; TopLevelNames: 'dev-dependencies'; Shape: 'table';
       Scope: mscAllManifests;
-      InvalidPolicy: mipError; UnknownKeyPolicy: mukIgnore;
+      InvalidPolicy: mipError; UnknownKeyPolicy: mukAnyName;
       FirstField: msfDevelopmentEntry; LastField: msfDevelopmentEntry;
       Description: 'Like [dependencies], included for the current project and '
         + 'its discovered workspaces only. Tools contribute regular dependencies.'),
     (Path: '[dependencies].<name>'; TopLevelNames: '';
       Shape: 'string or inline table';
       Scope: mscAllManifests; InvalidPolicy: mipError;
-      UnknownKeyPolicy: mukIgnore; FirstField: msfDependencySource;
+      UnknownKeyPolicy: mukError; FirstField: msfDependencySource;
       LastField: msfDependencyPatch;
       Description: 'A source shorthand or expanded dependency declaration.'),
     (Path: '[sources]'; TopLevelNames: 'sources'; Shape: 'table';
       Scope: mscAllManifests;
-      InvalidPolicy: mipError; UnknownKeyPolicy: mukIgnore;
+      InvalidPolicy: mipError; UnknownKeyPolicy: mukAnyName;
       FirstField: msfSourceEntry; LastField: msfSourceEntry;
       Description: 'Named custom Git-host URL templates.'),
     (Path: '[sources].<name>'; TopLevelNames: ''; Shape: 'inline table';
       Scope: mscAllManifests; InvalidPolicy: mipIgnoreAsAbsent;
-      UnknownKeyPolicy: mukIgnore; FirstField: msfSourceArchive;
+      UnknownKeyPolicy: mukError; FirstField: msfSourceArchive;
       LastField: msfSourceGit;
       Description: 'One custom Git-host source.'),
     (Path: '[registries]'; TopLevelNames: 'registries'; Shape: 'table';
       Scope: mscRootOnly;
-      InvalidPolicy: mipError; UnknownKeyPolicy: mukIgnore;
+      InvalidPolicy: mipError; UnknownKeyPolicy: mukAnyName;
       FirstField: msfRegistriesDefault; LastField: msfRegistriesEntry;
       Description: 'Registry origins that `registry:` dependencies resolve '
       + 'through (ADR-0051).'),
@@ -276,17 +277,17 @@ const
       + 'ordered contacts.'),
     (Path: '[workspaces]'; TopLevelNames: 'workspaces'; Shape: 'table';
       Scope: mscAllManifests;
-      InvalidPolicy: mipError; UnknownKeyPolicy: mukIgnore;
+      InvalidPolicy: mipError; UnknownKeyPolicy: mukError;
       FirstField: msfWorkspaceInclude; LastField: msfWorkspaceExclude;
       Description: 'Workspace discovery globs.'),
     (Path: '[build]'; TopLevelNames: 'build'; Shape: 'table';
       Scope: mscAllManifests;
-      InvalidPolicy: mipError; UnknownKeyPolicy: mukIgnore;
+      InvalidPolicy: mipError; UnknownKeyPolicy: mukAnyName;
       FirstField: msfBuildEntry; LastField: msfBuildEntry;
       Description: 'Single-entry shorthand or named build entries.'),
     (Path: '[build].<name>'; TopLevelNames: ''; Shape: 'string or table';
       Scope: mscAllManifests; InvalidPolicy: mipError;
-      UnknownKeyPolicy: mukIgnore; FirstField: msfBuildSource;
+      UnknownKeyPolicy: mukError; FirstField: msfBuildSource;
       LastField: msfBuildPostbuild;
       Description: 'One compiler-neutral build entry.'),
     (Path: '[build].<name>.target'; TopLevelNames: ''; Shape: 'table';
@@ -296,33 +297,33 @@ const
       Description: 'An explicit complete compiler target tuple.'),
     (Path: '[compiler]'; TopLevelNames: 'compiler'; Shape: 'table';
       Scope: mscRootOnly;
-      InvalidPolicy: mipError; UnknownKeyPolicy: mukIgnore;
+      InvalidPolicy: mipError; UnknownKeyPolicy: mukError;
       FirstField: msfCompilerDefault; LastField: msfCompilerProfiles;
       Description: 'Root-owned compiler profile selection.'),
     (Path: '[compiler.profiles].<name>'; TopLevelNames: ''; Shape: 'table';
       Scope: mscRootOnly; InvalidPolicy: mipError;
-      UnknownKeyPolicy: mukIgnore; FirstField: msfCompilerDriver;
+      UnknownKeyPolicy: mukError; FirstField: msfCompilerDriver;
       LastField: msfCompilerProgramIndependent;
       Description: 'One built-in or external compiler profile.'),
     (Path: '[version]'; TopLevelNames: 'version'; Shape: 'table';
       Scope: mscAllManifests;
-      InvalidPolicy: mipError; UnknownKeyPolicy: mukIgnore;
+      InvalidPolicy: mipError; UnknownKeyPolicy: mukError;
       FirstField: msfVersionOutput; LastField: msfVersionConstantOnly;
       Description: 'Generated version-include settings.'),
     (Path: '[' + PROGRAM_NAME + ']'; TopLevelNames: PROGRAM_NAME;
       Shape: 'table';
       Scope: mscAllManifests; InvalidPolicy: mipError;
-      UnknownKeyPolicy: mukIgnore; FirstField: msfToolkitModulesDir;
+      UnknownKeyPolicy: mukError; FirstField: msfToolkitModulesDir;
       LastField: msfToolkitCfgFile;
       Description: 'Toolkit-state path overrides.'),
     (Path: '[format]'; TopLevelNames: 'format'; Shape: 'table';
       Scope: mscAllManifests;
-      InvalidPolicy: mipError; UnknownKeyPolicy: mukIgnore;
+      InvalidPolicy: mipError; UnknownKeyPolicy: mukError;
       FirstField: msfFormatInclude; LastField: msfFormatGroupUses;
       Description: 'Formatter scope and uses-clause policy.'),
     (Path: '[analysis]'; TopLevelNames: 'analysis'; Shape: 'table';
       Scope: mscAllManifests;
-      InvalidPolicy: mipError; UnknownKeyPolicy: mukIgnore;
+      InvalidPolicy: mipError; UnknownKeyPolicy: mukError;
       FirstField: msfAnalysisInclude; LastField: msfAnalysisExclude;
       Description: 'Shared Pascal analysis source scope.'),
     (Path: '[lint]'; TopLevelNames: 'lint'; Shape: 'table';
@@ -342,7 +343,7 @@ const
       Description: 'Per-file overrides for health. A literal file wins over a matching folder or glob.'),
     (Path: '[duplication]'; TopLevelNames: 'duplication'; Shape: 'table';
       Scope: mscAllManifests;
-      InvalidPolicy: mipError; UnknownKeyPolicy: mukIgnore;
+      InvalidPolicy: mipError; UnknownKeyPolicy: mukError;
       FirstField: msfDuplicationPaths; LastField: msfDuplicationMinimumTokens;
       Description: 'Token-clone floor and optional percentage limit.'),
     (Path: '[duplication.paths."<pattern>"]'; TopLevelNames: ''; Shape: 'table';
@@ -352,14 +353,14 @@ const
       Description: 'Per-file clone floor and exclusion. The percentage remains project-wide.'),
     (Path: '[test]'; TopLevelNames: 'test'; Shape: 'table';
       Scope: mscAllManifests;
-      InvalidPolicy: mipError; UnknownKeyPolicy: mukIgnore;
+      InvalidPolicy: mipError; UnknownKeyPolicy: mukError;
       FirstField: msfTestBail; LastField: msfTestPostBuild;
       Description: 'Test compiler and scheduler policy.'),
     (Path: '[preinstall] / [postinstall] / [prebuild] / [postbuild] / '
       + '[pretest] / [posttest]'; TopLevelNames: 'preinstall|postinstall|'
       + 'prebuild|postbuild|pretest|posttest'; Shape: 'table';
       Scope: mscRootOnly;
-      InvalidPolicy: mipError; UnknownKeyPolicy: mukIgnore;
+      InvalidPolicy: mipError; UnknownKeyPolicy: mukAnyName;
       FirstField: msfLifecycleHookEntry; LastField: msfLifecycleHookEntry;
       Description: 'Root lifecycle command maps.'),
     (Path: '<hook entry>'; TopLevelNames: '';
@@ -802,8 +803,8 @@ function ManifestUnknownKeyPolicyText(
   APolicy: TLWPTManifestUnknownKeyPolicy): string;
 begin
   case APolicy of
-    mukIgnore: Result := 'unknown keys are ignored';
-    mukError: Result := 'unknown keys are errors';
+    mukAnyName: Result := 'keys are names of your choice';
+    mukError: Result := 'unknown keys are errors in the root manifest';
   end;
 end;
 
@@ -932,6 +933,41 @@ begin
     and (AName <> '<name>');
 end;
 
+{ Manifest parsing explains these keys better than a list of the known. }
+function HasItsOwnError(const ASection: TLWPTManifestSchemaSection;
+  const AName: string): Boolean;
+
+  function IsOneOf(const ANames: array of string): Boolean;
+  var
+    Name: string;
+  begin
+    for Name in ANames do
+      if Name = AName then Exit(True);
+    Result := False;
+  end;
+
+begin
+  case ASection of
+    mssDependencyEntry: Result := IsOneOf(UNSUPPORTED_DEPENDENCY_FIELDS);
+    mssCompilerProfile: Result := IsOneOf(UNSUPPORTED_PROFILE_FIELDS);
+  else
+    Result := False;
+  end;
+end;
+
+function FieldNames(const ASection: TLWPTManifestSchemaSection): string;
+var
+  Field: TLWPTManifestSchemaField;
+begin
+  Result := '';
+  for Field := MANIFEST_SECTIONS[ASection].FirstField
+    to MANIFEST_SECTIONS[ASection].LastField do
+  begin
+    if Result <> '' then Result := Result + ', ';
+    Result := Result + MANIFEST_FIELDS[Field].Name;
+  end;
+end;
+
 procedure ValidateTableFields(ANode: TTOMLNode;
   ASection: TLWPTManifestSchemaSection; const APath: string;
   AIsRoot: Boolean);
@@ -947,7 +983,8 @@ begin
     if MANIFEST_FIELDS[Field].Name <> '<name>' then
       ValidateFieldValue(TomlGet(ANode, MANIFEST_FIELDS[Field].Name), Field,
         APath + '.' + MANIFEST_FIELDS[Field].Name, AIsRoot);
-  if SectionSpec.UnknownKeyPolicy <> mukError then Exit;
+  { A dependency can be written for a newer version that knows more keys. }
+  if not AIsRoot or (SectionSpec.UnknownKeyPolicy <> mukError) then Exit;
   for Pair in ANode.Children do
   begin
     Known := False;
@@ -957,9 +994,10 @@ begin
         Known := True;
         Break;
       end;
-    if not Known then
-      raise EManifestError.CreateFmt('%s has unknown field "%s"',
-        [APath, Pair.Key]);
+    if not Known and not HasItsOwnError(ASection, Pair.Key) then
+      raise EManifestError.CreateFmt(
+        '%s has unknown field "%s". Known fields: %s',
+        [APath, Pair.Key, FieldNames(ASection)]);
   end;
 end;
 

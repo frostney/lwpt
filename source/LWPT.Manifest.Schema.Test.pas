@@ -33,6 +33,7 @@ type
     procedure TestRootOnlyStrictFieldIsIgnoredForDependencies;
     procedure TestPermissivePoliciesRemainPermissive;
     procedure TestStrictUnknownKeyPoliciesReject;
+    procedure TestUnknownKeysInEveryTable;
     procedure TestBuildEntryDefault;
     procedure TestTargetPlaceholders;
   end;
@@ -374,6 +375,45 @@ begin
     'build.app.target has unknown field "mystery"');
 end;
 
+procedure TManifestSchemaTests.TestUnknownKeysInEveryTable;
+const
+  Header = '[package]'#10'name = "app"'#10;
+
+  { The root manifest is refused, and a dependency with the same key loads. }
+  procedure Check(const ATable, APath: string);
+  begin
+    ExpectLoadError(Header + ATable, APath + ' has unknown field "mystery"');
+    Expect<string>(LoadManifest(WriteManifest('child', Header + ATable), False).Name)
+      .ToBe('app');
+  end;
+
+begin
+  Check('mystery = 1'#10, 'package');
+  Check('[dependencies]'#10'alpha = { source = "./alpha", mystery = 1 }'#10,
+    'dependencies.alpha');
+  Check('[dev-dependencies]'#10'alpha = { source = "./alpha", mystery = 1 }'#10,
+    'dev-dependencies.alpha');
+  Check('[sources]'#10'forge = { archive = "https://example.test/{user}/{repository}/{ref}", '
+    + 'git = "https://example.test/{user}/{repository}", mystery = 1 }'#10, 'sources.forge');
+  Check('[workspaces]'#10'mystery = 1'#10, 'workspaces');
+  Check('[build]'#10'source = "app.pas"'#10'mystery = 1'#10, 'build');
+  Check('[build]'#10'app = { source = "app.pas", mystery = 1 }'#10, 'build.app');
+  Check('[compiler]'#10'mystery = 1'#10, 'compiler');
+  Check('[compiler.profiles.own]'#10'driver = "fpc"'#10'mystery = 1'#10,
+    'compiler.profiles.own');
+  Check('[version]'#10'mystery = 1'#10, 'version');
+  Check('[lwpt]'#10'mystery = 1'#10, 'lwpt');
+  Check('[format]'#10'mystery = 1'#10, 'format');
+  Check('[analysis]'#10'mystery = 1'#10, 'analysis');
+  Check('[lint]'#10'mystery = 1'#10, 'lint');
+  Check('[health]'#10'mystery = 1'#10, 'health');
+  Check('[duplication]'#10'mystery = 1'#10, 'duplication');
+  Check('[test]'#10'mystery = 1'#10, 'test');
+  ExpectLoadError(Header + '[test]'#10'include = ["tests/**"]'#10,
+    'test has unknown field "include". Known fields: bail, flags, '
+    + 'timeout-seconds, fail-on-leftovers, postbuild');
+end;
+
 procedure TManifestSchemaTests.TestBuildEntryDefault;
 const
   Named = '[package]'#10'name = "app"'#10'[build]'#10
@@ -442,6 +482,8 @@ begin
     TestPermissivePoliciesRemainPermissive);
   Test('strict unknown-key policies reject through LoadManifest',
     TestStrictUnknownKeyPoliciesReject);
+  Test('an unknown key is an error in the root manifest only',
+    TestUnknownKeysInEveryTable);
 end;
 
 begin
