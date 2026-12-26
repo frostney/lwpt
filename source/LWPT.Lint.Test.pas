@@ -278,9 +278,12 @@ begin
   Text := 'unit Big;'#10'interface'#10;
   for I := 1 to Opens do Text := Text + '{$I Empty.inc}'#10;
   WriteTextFile(FRoot + '/wide/Big.pas', Text + 'implementation'#10'end.'#10);
-  WriteTextFile(FRoot + '/wide/Small.pas', 'unit Small; interface implementation end.');
-  Expect<string>(LintTree('wide', SmallestLimit('wide/Big.pas')))
-    .ToBe('wide/Big.pas:1:6 Units Big'#10'wide/Small.pas:1:6 Units Small'#10);
+  { This one needs the whole limit, so the first module has to go. }
+  Text := 'unit Full;'#10'interface'#10'const'#10;
+  for I := 1 to Opens do Text := Text + Format('  C%d = 1;'#10, [I]);
+  WriteTextFile(FRoot + '/wide/Full.pas', Text + 'implementation'#10'end.'#10);
+  Expect<string>(LintTree('wide', SmallestLimit('wide/Full.pas')))
+    .ToBe('wide/Big.pas:1:6 Units Big'#10'wide/Full.pas:1:6 Units Full'#10);
 end;
 
 procedure TLWPTLintTests.TestSyntaxLimits;

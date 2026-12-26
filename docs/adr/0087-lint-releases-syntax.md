@@ -76,12 +76,10 @@ A project above the limit is parsed again in part for each round of loops over
 the files. An include with code that many modules share costs more: its nodes
 are in all of their trees, so each rule that reads them opens all of these
 modules. A full 32 MiB project with several such includes can reach the second
-limit. GocciaScript has hardly any, so this
-change does not avoid that cost.
+limit. GocciaScript has hardly any, so this change does not avoid that cost.
 
-GocciaScript without its generated sources has 3.7 million entries
-in 471 files. The run takes 0.84 GB instead of 1.0 GB and 8.5 instead of 7.5
-seconds.
+GocciaScript without its generated sources has 3.7 million entries in 471 files.
+The run takes 0.84 GB instead of 1.0 GB and 8.5 instead of 7.5 seconds.
 
 A lower limit would save memory and parse more often. With one million entries
 the same run took 0.35 GB and 14 seconds. Three million keeps every run that
