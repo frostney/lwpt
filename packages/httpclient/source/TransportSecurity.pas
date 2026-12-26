@@ -28,12 +28,14 @@ interface
 uses
   SysUtils,
   {$IFDEF UNIX}
-  Sockets
+  Sockets,
   {$ENDIF}
   {$IFDEF MSWINDOWS}
-  WinSock2
+  WinSock2,
   {$ENDIF}
-  ;
+
+  HTTPClient.Cancellation,
+  TransportSecurity.Options;
 
 const
   TLS_SERVER_DEFAULT_INPUT_CAPACITY = 64 * 1024;
@@ -43,9 +45,14 @@ const
   TLS_SERVER_MIN_OUTPUT_CAPACITY = 17 * 1024;
   TLS_SERVER_MAX_OUTPUT_CAPACITY = 256 * 1024;
 
+  tstmSystemAndAnchors = TransportSecurity.Options.tstmSystemAndAnchors;
+  tstmAnchorsOnly = TransportSecurity.Options.tstmAnchorsOnly;
+
 type
   ETransportSecurityError = class(Exception);
   ETransportSecurityTimeout = class(ETransportSecurityError);
+  { A wait ended because the connection's cancellation was cancelled. }
+  ETransportSecurityCancelled = class(ETransportSecurityError);
   { The client refused the peer: its certificate chain, validity, purpose,
     or host name failed verification. Raised by every client backend, with
     or without options, so a caller can tell a trust refusal, which a retry
@@ -95,38 +102,14 @@ type
     Socket: TSocket;
     BackendData: Pointer;
     TimeoutMilliseconds: QWord;
+    { Looked at in every wait of a connection with a deadline; may be nil. }
+    Cancellation: TNetworkCancellation;
   end;
 
-  { How an outbound client combines configured trust anchors with the
-    platform trust store. The zero value keeps today's system-store-only
-    behaviour when no anchors are configured. See ADR-0050 for the
-    per-backend semantics. }
-  TTransportSecurityTrustMode = (
-    { The platform trust store plus every configured anchor. }
-    tstmSystemAndAnchors,
-    { Only the configured anchors; the platform trust store is ignored. }
-    tstmAnchorsOnly
-  );
-
-  { Outbound client TLS options. Every field's zero value means today's
-    behaviour: system trust, full chain and host-name verification, and no
-    client certificate. A zero-valued record takes exactly the same code path
-    as the option-less StartTransportSecurity overloads. }
-  TTransportSecurityClientOptions = record
-    { Trust anchors as PEM text (one or more CERTIFICATE blocks) or a single
-      DER-encoded certificate. Anchors are root CA certificates. }
-    TrustAnchors: TBytes;
-    TrustMode: TTransportSecurityTrustMode;
-    { Client identity (mTLS) as PKCS#12 bytes, the format the server context
-      accepts. Presented when the server requests a certificate. }
-    ClientPkcs12: TBytes;
-    ClientPkcs12Passphrase: UnicodeString;
-    { Skip chain and host-name verification entirely. For development and
-      test servers only; never the default, and it cannot be combined with
-      trust anchors. The connection is still encrypted, but the peer is not
-      authenticated. }
-    InsecureSkipVerify: Boolean;
-  end;
+  TTransportSecurityTrustMode =
+    TransportSecurity.Options.TTransportSecurityTrustMode;
+  TTransportSecurityClientOptions =
+    TransportSecurity.Options.TTransportSecurityClientOptions;
 
   TUnicodeStringArray = array of UnicodeString;
 
@@ -197,6 +180,15 @@ procedure StartTransportSecurity(var AConnection: TTransportSecurityConnection;
   const ASocket: TSocket; const AHost: string;
   const AOptions: TTransportSecurityClientOptions; const ADeadline,
   ATimeoutMilliseconds: QWord); overload;
+{ As above on a nonblocking socket, for a request that ACancellation (nil: none)
+  can end: once it is cancelled, a wait raises ETransportSecurityCancelled
+  within NETWORK_CANCELLATION_POLL_MILLISECONDS. The caller keeps its
+  reference until the connection is closed. }
+procedure StartTransportSecurity(var AConnection: TTransportSecurityConnection;
+  const ASocket: TSocket; const AHost: string;
+  const AOptions: TTransportSecurityClientOptions; const ADeadline,
+  ATimeoutMilliseconds: QWord;
+  const ACancellation: TNetworkCancellation); overload;
 { Start on a connected blocking socket. A positive timeout covers TLS
   socket waits and subsequent I/O until TransportSecurityClearDeadline.
   Clear immediately after the handshake for a handshake-only budget, or
@@ -429,6 +421,7 @@ uses
   {$ENDIF}
   Math,
 
+  HTTPClient.NetworkAddress,
   HTTPClient.SocketSupport;
 
 const
@@ -447,6 +440,7 @@ const
   TLS_READ_ERROR = 'TLS read failed';
   TLS_WRITE_ERROR = 'TLS write failed';
   TLS_VERIFICATION_ERROR = 'TLS certificate verification failed';
+  TLS_CANCELLED_ERROR = 'TLS operation cancelled';
   MAX_TRUST_ANCHOR_BYTES = 4 * 1024 * 1024;
   MAX_TRUST_ANCHORS = 1024;
   MAX_CLIENT_PKCS12_SIZE = 16 * 1024 * 1024;
@@ -473,23 +467,6 @@ begin
   {$ENDIF}
   {$IFDEF MSWINDOWS}
   Result := WinSock2.recv(ASock, ABuffer^, ALength, 0);
-  {$ENDIF}
-end;
-
-function TransportSocketWouldBlock: Boolean; inline;
-var
-  ErrorCode: Integer;
-begin
-  {$IFDEF UNIX}
-  ErrorCode := fpgeterrno;
-  Result := (ErrorCode = ESysEAGAIN) or
-    (ErrorCode = ESysEWOULDBLOCK) or
-    (ErrorCode = ESysEINPROGRESS);
-  {$ENDIF}
-  {$IFDEF MSWINDOWS}
-  ErrorCode := WSAGetLastError;
-  Result := (ErrorCode = WSAEWOULDBLOCK) or
-    (ErrorCode = WSAEINPROGRESS);
   {$ENDIF}
 end;
 
@@ -570,85 +547,34 @@ type
     trwmNonBlockingPoll
   );
 
+{ True once the socket is ready, False once the deadline passed. }
 function TryWaitForTransportSocket(
   const AConnection: TTransportSecurityConnection;
   const ARead, AWrite: Boolean): Boolean;
-{$IFDEF UNIX}
 var
-  NowTick, RemainingTick: QWord;
-  Remaining: Integer;
-  Ready: Integer;
-{$ENDIF}
-{$IFDEF MSWINDOWS}
-var
-  ReadSet, WriteSet: TFDSet;
-  ReadSetPointer, WriteSetPointer: PFDSet;
-  Timeout: TTimeVal;
-  NowTick, RemainingTick: QWord;
-  Ready: Integer;
-  Remaining: Integer;
-{$ENDIF}
+  Ready, Remaining: Integer;
 begin
   if not ARead and not AWrite then
     raise ETransportSecurityError.Create(
       'TLS socket readiness wait has no requested operation');
-  {$IFDEF UNIX}
-  { poll accepts descriptors above FD_SETSIZE. Recompute the remaining
-    time after each signal instead of granting a fresh timeout. }
+  { Recompute the remaining time after each signal and each slice of a wait
+    that can be cancelled, instead of granting a fresh timeout. }
   repeat
-    NowTick := TransportTicks(AConnection.RestoreBlocking);
-    if (AConnection.Deadline = 0) or (NowTick >= AConnection.Deadline) then
+    if NetworkCancelled(AConnection.Cancellation) then
+      raise ETransportSecurityCancelled.Create(TLS_CANCELLED_ERROR);
+    Remaining := NextWaitMilliseconds(
+      TransportTicks(AConnection.RestoreBlocking), AConnection.Deadline,
+      AConnection.Cancellation);
+    if Remaining = 0 then
       Exit(False);
-    RemainingTick := AConnection.Deadline - NowTick;
-    if RemainingTick > QWord(High(Integer)) then
-      Remaining := High(Integer)
-    else
-      Remaining := Integer(RemainingTick);
-    if Remaining < 1 then
-      Remaining := 1;
-    {$IFNDEF PRODUCTION}
+    {$IF DEFINED(UNIX) AND NOT DEFINED(PRODUCTION)}
     if not Assigned(TransportSecurityTestWait) or
        not TransportSecurityTestWait(Remaining, Ready) then
     {$ENDIF}
       Ready := PollSocketOnce(AConnection.Socket, ARead, AWrite, Remaining);
-  until (Ready >= 0) or (fpgeterrno <> ESysEINTR);
-  {$ENDIF}
-  {$IFDEF MSWINDOWS}
-  NowTick := TransportTicks(AConnection.RestoreBlocking);
-  if (AConnection.Deadline = 0) or (NowTick >= AConnection.Deadline) then
-    Exit(False);
-  RemainingTick := AConnection.Deadline - NowTick;
-  if RemainingTick > QWord(High(Integer)) then
-    Remaining := High(Integer)
-  else
-    Remaining := Integer(RemainingTick);
-  if Remaining < 1 then
-    Remaining := 1;
-  FillChar(ReadSet, SizeOf(ReadSet), 0);
-  FillChar(WriteSet, SizeOf(WriteSet), 0);
-  ReadSetPointer := nil;
-  WriteSetPointer := nil;
-  if ARead then
-  begin
-    ReadSet.fd_count := 1;
-    ReadSet.fd_array[0] := AConnection.Socket;
-    ReadSetPointer := @ReadSet;
-  end;
-  if AWrite then
-  begin
-    WriteSet.fd_count := 1;
-    WriteSet.fd_array[0] := AConnection.Socket;
-    WriteSetPointer := @WriteSet;
-  end;
-  Timeout.tv_sec := Remaining div 1000;
-  Timeout.tv_usec := (Remaining mod 1000) * 1000;
-  Ready := WinSock2.select(0, ReadSetPointer, WriteSetPointer, nil,
-    @Timeout);
-  {$ENDIF}
-  if Ready = 0 then
-    Exit(False);
-  if Ready < 0 then
-    raise ETransportSecurityError.Create('TLS socket readiness wait failed');
+    if (Ready < 0) and not SocketCallInterrupted then
+      raise ETransportSecurityError.Create('TLS socket readiness wait failed');
+  until Ready > 0;
   Result := TransportTicks(AConnection.RestoreBlocking) < AConnection.Deadline;
 end;
 
@@ -700,7 +626,7 @@ begin
   begin
     Written := SocketSend(AConnection.Socket,
       Pointer(PtrUInt(ABuffer) + PtrUInt(Sent)), ALength - Sent);
-    if (Written < 0) and TransportSocketWouldBlock and
+    if (Written < 0) and SocketWouldBlock(LastSocketError) and
        (AConnection.Deadline <> 0) then
     begin
       WaitForTransportSocket(AConnection, False, True);
@@ -767,11 +693,7 @@ type
 
 function DefaultTransportSecurityClientOptions: TTransportSecurityClientOptions;
 begin
-  Result.TrustAnchors := nil;
-  Result.TrustMode := tstmSystemAndAnchors;
-  Result.ClientPkcs12 := nil;
-  Result.ClientPkcs12Passphrase := '';
-  Result.InsecureSkipVerify := False;
+  Result := TransportSecurity.Options.DefaultTransportSecurityClientOptions;
 end;
 
 function TransportSecurityClientOptionsAreDefault(
@@ -1423,7 +1345,7 @@ begin
   if not RenameSecureTransportFileExclusive(APath, PreservedPath) then
     raise ETransportSecurityError.Create(
       'Could not prepare temporary TLS keychain replacement-race fixture');
-  Descriptor := FpOpen(PChar(APath), O_WRONLY or O_CREAT or O_EXCL or
+  Descriptor := FpOpen(PAnsiChar(AnsiString(APath)), O_WRONLY or O_CREAT or O_EXCL or
     SECURE_TRANSPORT_O_NOFOLLOW, S_IRUSR or S_IWUSR);
   if Descriptor < 0 then
   begin
@@ -1476,7 +1398,7 @@ begin
     <> ERR_SEC_SUCCESS then Exit;
   EncodedResolvedPath := AnsiString(PAnsiChar(@PathBuffer[0]));
   if (EncodedResolvedPath = '')
-    or (FpLStat(PChar(EncodedResolvedPath), FirstStatus) <> 0)
+    or (FpLStat(PAnsiChar(EncodedResolvedPath), FirstStatus) <> 0)
     or not SecureTransportFileIdentityMatches(FirstStatus,
       AExpectedDevice, AExpectedInode) then Exit;
   FillChar(VerificationReference, SizeOf(VerificationReference), 0);
@@ -1485,7 +1407,7 @@ begin
     <> ERR_SEC_SUCCESS then Exit;
   if FSCompareFSRefs(@AFileReference, @VerificationReference)
     <> ERR_SEC_SUCCESS then Exit;
-  Result := (FpLStat(PChar(EncodedResolvedPath), SecondStatus) = 0)
+  Result := (FpLStat(PAnsiChar(EncodedResolvedPath), SecondStatus) = 0)
     and SecureTransportFileIdentityMatches(SecondStatus,
       AExpectedDevice, AExpectedInode);
 end;
@@ -1547,14 +1469,14 @@ begin
   if SecureTransportTestImportReplacementRaceBeforeValidation then
     InjectSecureTransportReplacementRace(APath);
   {$ENDIF}
-  if (FpLStat(PChar(APath), FirstStatus) <> 0)
+  if (FpLStat(PAnsiChar(AnsiString(APath)), FirstStatus) <> 0)
     or ((FirstStatus.st_mode and S_IFMT) <> S_IFREG)
     or (FirstStatus.st_uid <> FpGetUID) then Exit;
   QuarantinePath := SecureTransportQuarantinePath(APath);
   if not RenameSecureTransportFileExclusive(APath, QuarantinePath) then Exit;
   QuarantineOwned := True;
   try
-    if (FpLStat(PChar(QuarantinePath), FirstStatus) <> 0)
+    if (FpLStat(PAnsiChar(AnsiString(QuarantinePath)), FirstStatus) <> 0)
       or ((FirstStatus.st_mode and S_IFMT) <> S_IFREG)
       or (FirstStatus.st_uid <> FpGetUID) then Exit;
     if not BindSecureTransportFileReference(QuarantinePath,
@@ -1578,7 +1500,7 @@ begin
       if SecureTransportTestImportReplacementRaceAfterMarkerLookup then
         InjectSecureTransportReplacementRace(QuarantinePath);
       {$ENDIF}
-      if (FpLStat(PChar(QuarantinePath), SecondStatus) <> 0)
+      if (FpLStat(PAnsiChar(AnsiString(QuarantinePath)), SecondStatus) <> 0)
         or not SecureTransportFileIdentityMatches(SecondStatus,
           QWord(FirstStatus.st_dev), QWord(FirstStatus.st_ino)) then Exit;
       ADevice := QWord(FirstStatus.st_dev);
@@ -1617,7 +1539,7 @@ var
 begin
   Result := False;
   AFailure := '';
-  if FpLStat(PChar(APath), Status) <> 0 then
+  if FpLStat(PAnsiChar(AnsiString(APath)), Status) <> 0 then
   begin
     if FpGetErrNo = ESysENOENT then Exit(True);
     AFailure := 'Failed to inspect temporary TLS keychain storage';
@@ -1639,7 +1561,7 @@ begin
     AFailure := 'Failed to quarantine temporary TLS keychain storage';
     Exit;
   end;
-  if (FpLStat(PChar(QuarantinePath), Status) <> 0)
+  if (FpLStat(PAnsiChar(AnsiString(QuarantinePath)), Status) <> 0)
     or not SecureTransportFileIdentityMatches(Status, AExpectedDevice,
       AExpectedInode) then
   begin
@@ -1668,7 +1590,7 @@ begin
     AFailure := 'Failed to remove quarantined temporary TLS keychain storage';
     Exit;
   end;
-  if (FpLStat(PChar(QuarantinePath), Status) = 0)
+  if (FpLStat(PAnsiChar(AnsiString(QuarantinePath)), Status) = 0)
     or (FpGetErrNo <> ESysENOENT) then
   begin
     RestoreOrPreserveSecureTransportQuarantine(QuarantinePath, APath);
@@ -1679,7 +1601,7 @@ begin
     AFailure := 'Temporary TLS keychain storage survived quarantine cleanup';
     Exit;
   end;
-  if FpLStat(PChar(APath), Status) = 0 then
+  if FpLStat(PAnsiChar(AnsiString(APath)), Status) = 0 then
   begin
     AFailure := 'Temporary TLS keychain pathname was replaced during cleanup';
     Exit;
@@ -1723,7 +1645,7 @@ begin
   end;
   if (APath <> '') and (CleanupFailure = '') then
   begin
-    if FpLStat(PChar(APath), Status) = 0 then
+    if FpLStat(PAnsiChar(AnsiString(APath)), Status) = 0 then
       CleanupFailure :=
         'Temporary TLS keychain pathname was replaced during cleanup'
     else if FpGetErrNo = ESysENOENT then
@@ -1841,7 +1763,7 @@ begin
       if not TrySecureTransportKeychainOwnerPID(Search.Name, OwnerPID) then
         Continue;
       Path := IncludeTrailingPathDelimiter(GetTempDir) + Search.Name;
-      if (FpLStat(PChar(Path), Status) <> 0)
+      if (FpLStat(PAnsiChar(AnsiString(Path)), Status) <> 0)
         or ((Status.st_mode and S_IFMT) <> S_IFREG)
         or (Status.st_uid <> FpGetUID) then
         Continue;
@@ -1981,7 +1903,7 @@ begin
     if Status <> ERR_SEC_SUCCESS then
       raise ETransportSecurityError.CreateFmt(
         'Failed to create temporary TLS keychain: %d', [Status]);
-    if (FpLStat(PChar(KeychainPath), KeychainStatus) <> 0)
+    if (FpLStat(PAnsiChar(AnsiString(KeychainPath)), KeychainStatus) <> 0)
       or ((KeychainStatus.st_mode and S_IFMT) <> S_IFREG)
       or (KeychainStatus.st_uid <> FpGetUID) then
       raise ETransportSecurityError.Create(
@@ -1993,7 +1915,7 @@ begin
       raise ETransportSecurityError.Create(
         'Failed to bind temporary TLS keychain storage identity');
     KeychainFileReferenceKnown := True;
-    if FpChmod(PChar(KeychainPath), S_IRUSR or S_IWUSR) <> 0 then
+    if FpChmod(PAnsiChar(AnsiString(KeychainPath)), S_IRUSR or S_IWUSR) <> 0 then
       raise ETransportSecurityError.Create(
         'Failed to restrict temporary TLS keychain storage');
     CFData := CFDataCreate(nil, @IdentityBytes[0], Length(IdentityBytes));
@@ -2156,7 +2078,7 @@ begin
   else
   begin
     ADataLength := 0;
-    if TransportSocketWouldBlock then
+    if SocketWouldBlock(LastSocketError) then
     begin
       Data.WantRead := True;
       Result := ERR_SSL_WOULD_BLOCK
@@ -2190,7 +2112,7 @@ begin
   else
   begin
     ADataLength := 0;
-    if TransportSocketWouldBlock then
+    if SocketWouldBlock(LastSocketError) then
     begin
       Data.WantWrite := True;
       Result := ERR_SSL_WOULD_BLOCK
@@ -3208,9 +3130,9 @@ begin
 end;
 
 {$IFDEF UNIX}
-function OpenAt(ADirectoryDescriptor: cint; APath: PChar;
+function OpenAt(ADirectoryDescriptor: cint; APath: PAnsiChar;
   AFlags: cint): cint; cdecl; external 'c' name 'openat';
-function FileStatusAt(ADirectoryDescriptor: cint; APath: PChar;
+function FileStatusAt(ADirectoryDescriptor: cint; APath: PAnsiChar;
   var AFileStatus: BaseUnix.Stat; AFlags: cint): cint; cdecl;
   external 'c' name 'fstatat';
 
@@ -3276,9 +3198,9 @@ begin
     raise ETransportSecurityError.Create(
       'Configured TLS PKCS#12 identity file does not exist');
   if APath[1] = '/' then
-    CurrentDescriptor := fpOpen(PChar('/'), O_RDONLY)
+    CurrentDescriptor := fpOpen(PAnsiChar('/'), O_RDONLY)
   else
-    CurrentDescriptor := fpOpen(PChar('.'), O_RDONLY);
+    CurrentDescriptor := fpOpen(PAnsiChar('.'), O_RDONLY);
   if CurrentDescriptor < 0 then
     raise ETransportSecurityError.Create(
       'Failed to open configured TLS PKCS#12 identity without following links');
@@ -3297,7 +3219,7 @@ begin
       while (Position <= Length(APath)) and (APath[Position] = '/') do
         Inc(Position);
       IsFinal := Position > Length(APath);
-      if FileStatusAt(CurrentDescriptor, PChar(Component), LinkInfo,
+      if FileStatusAt(CurrentDescriptor, PAnsiChar(AnsiString(Component)), LinkInfo,
         AT_SYMLINK_NOFOLLOW_LWPT) <> 0 then
       begin
         ErrorCode := LastLibcError;
@@ -3325,7 +3247,7 @@ begin
         OpenFlags := O_RDONLY or O_NOFOLLOW_LWPT or O_NONBLOCK_LWPT or
           O_DIRECTORY_LWPT;
       end;
-      NextDescriptor := OpenAt(CurrentDescriptor, PChar(Component),
+      NextDescriptor := OpenAt(CurrentDescriptor, PAnsiChar(AnsiString(Component)),
         OpenFlags);
       if NextDescriptor < 0 then
       begin
@@ -6155,7 +6077,7 @@ begin
   repeat
     Result := SocketReceive(AConnection.Socket, @Temporary[0],
       Length(Temporary));
-    if (Result < 0) and TransportSocketWouldBlock and
+    if (Result < 0) and SocketWouldBlock(LastSocketError) and
        (AWaitMode <> trwmUnbounded) then
     begin
       if not WaitForTransportRead(AConnection, True, False,
@@ -9784,12 +9706,18 @@ end;
   uses DNS verification. }
 function IsNumericHostText(const AHost: string): Boolean;
 var
-  Part: string;
+  Part, Rest: string;
   Index: Integer;
 begin
   if (AHost = '') or not (AHost[1] in ['0'..'9', '.']) then Exit(False);
-  for Part in AHost.Split(['.']) do
+  { FPC 3.2.2 has no Split for a UnicodeString. }
+  Rest := AHost;
+  while Rest <> '' do
   begin
+    Index := Pos('.', Rest);
+    if Index = 0 then Index := Length(Rest) + 1;
+    Part := Copy(Rest, 1, Index - 1);
+    Delete(Rest, 1, Index);
     if (Length(Part) > 2) and (Part[1] = '0') and (Part[2] in ['x', 'X']) then
     begin
       for Index := 3 to Length(Part) do
@@ -9806,8 +9734,8 @@ end;
   Numeric identities retain their exact address family for subjectAltName. }
 function TLSClientHost(const AHost: string; out AAddress: TBytes): string;
 var
-  IPv4: THTTPIPv4Octets;
-  IPv6: THTTPIPv6Octets;
+  IPv4: TIPv4Octets;
+  IPv6: TIPv6Octets;
 begin
   Result := AHost;
   AAddress := nil;
@@ -9833,7 +9761,8 @@ procedure StartTransportSecurityInternal(
   var AConnection: TTransportSecurityConnection;
   const ASocket: TSocket; const AHost: string;
   const AOptions: TTransportSecurityClientOptions; const ADeadline,
-  ATimeoutMilliseconds: QWord; const ARestoreBlocking: Boolean = False);
+  ATimeoutMilliseconds: QWord; const ARestoreBlocking: Boolean = False;
+  const ACancellation: TNetworkCancellation = nil);
 var
   Address: TBytes;
   Host: string;
@@ -9853,6 +9782,7 @@ begin
   AConnection.Deadline := ADeadline;
   AConnection.RestoreBlocking := ARestoreBlocking;
   AConnection.TimeoutMilliseconds := ATimeoutMilliseconds;
+  AConnection.Cancellation := ACancellation;
 
   {$IFDEF DARWIN}
   StartSecureTransport(AConnection, Host, Address, AOptions, UseOptions);
@@ -9894,6 +9824,15 @@ procedure StartTransportSecurity(var AConnection: TTransportSecurityConnection;
 begin
   StartTransportSecurityInternal(AConnection, ASocket, AHost, AOptions,
     ADeadline, ATimeoutMilliseconds);
+end;
+
+procedure StartTransportSecurity(var AConnection: TTransportSecurityConnection;
+  const ASocket: TSocket; const AHost: string;
+  const AOptions: TTransportSecurityClientOptions; const ADeadline,
+  ATimeoutMilliseconds: QWord; const ACancellation: TNetworkCancellation);
+begin
+  StartTransportSecurityInternal(AConnection, ASocket, AHost, AOptions,
+    ADeadline, ATimeoutMilliseconds, False, ACancellation);
 end;
 
 procedure SetClientBlocking(const ASocket: TSocket; const ABlocking: Boolean);
