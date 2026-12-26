@@ -1,4 +1,4 @@
-{ TOML.Test — structural resource limits of the TOML parser.
+{ TOML.Test — structural resource limits and integer range of the TOML parser.
 
   Registry clients parse untrusted network documents with this parser, and
   LWPT reads dependency manifests fetched from remote archives. A short line
@@ -26,6 +26,14 @@ type
     procedure TestDepthCountsHeadersDottedKeysAndValues;
     procedure TestNodeLimitCountsValuesAndTables;
     procedure TestZeroDisablesLimits;
+  end;
+
+  TTOMLIntegerTests = class(TTestSuite)
+  public
+    procedure SetupTests; override;
+    procedure TestLargestIntegerParsesInEveryBase;
+    procedure TestIntegerBeyondInt64IsRefused;
+    procedure TestLeadingZerosAndUnderscoresKeepTheValue;
   end;
 
 function DottedKey(const AComponents: Integer): string;
@@ -190,8 +198,78 @@ begin
   Test('zero disables the depth limit', TestZeroDisablesLimits);
 end;
 
+{ The value the parser reads for a number, or 'refused'. }
+function IntegerText(const AToken: string): string;
+var
+  Parser: TTOMLParser;
+  Root: TTOMLNode;
+begin
+  Parser := TTOMLParser.Create;
+  try
+    try
+      Root := Parser.ParseDocument('x = ' + AToken + #10);
+    except
+      on E: ETOMLParseError do Exit('refused');
+    end;
+    try
+      Result := Root.Children['x'].CanonicalValue;
+    finally
+      Root.Free;
+    end;
+  finally
+    Parser.Free;
+  end;
+end;
+
+procedure TTOMLIntegerTests.TestLargestIntegerParsesInEveryBase;
+const
+  LARGEST = '9223372036854775807';
+begin
+  Expect<string>(IntegerText(LARGEST)).ToBe(LARGEST);
+  Expect<string>(IntegerText('0x7fffffffffffffff')).ToBe(LARGEST);
+  Expect<string>(IntegerText('0o777777777777777777777')).ToBe(LARGEST);
+  Expect<string>(IntegerText('0b' + StringOfChar('1', 63))).ToBe(LARGEST);
+end;
+
+procedure TTOMLIntegerTests.TestIntegerBeyondInt64IsRefused;
+begin
+  Expect<string>(IntegerText('9223372036854775808')).ToBe('refused');
+  Expect<string>(IntegerText('0x8000000000000000')).ToBe('refused');
+  Expect<string>(IntegerText('0o1000000000000000000000')).ToBe('refused');
+  Expect<string>(IntegerText('0b1' + StringOfChar('0', 63))).ToBe('refused');
+  { Too long for 64 bits: the leading digit must not be lost. }
+  Expect<string>(IntegerText('0x10000000000000001')).ToBe('refused');
+  Expect<string>(IntegerText('0o2000000000000000000001')).ToBe('refused');
+  Expect<string>(IntegerText('0b1' + StringOfChar('0', 63) + '1')).ToBe('refused');
+end;
+
+procedure TTOMLIntegerTests.TestLeadingZerosAndUnderscoresKeepTheValue;
+var
+  Zeros: string;
+begin
+  { More than the 255 characters the RTL converts. }
+  Zeros := StringOfChar('0', 300);
+  Expect<string>(IntegerText('0x' + Zeros + 'ff')).ToBe('255');
+  Expect<string>(IntegerText('0o' + Zeros + '7_5_5')).ToBe('493');
+  Expect<string>(IntegerText('0b' + Zeros + '1_0_1')).ToBe('5');
+  Expect<string>(IntegerText('0o0')).ToBe('0');
+  Expect<string>(IntegerText('0b' + Zeros)).ToBe('0');
+  Expect<string>(IntegerText('0b1' + Zeros)).ToBe('refused');
+end;
+
+procedure TTOMLIntegerTests.SetupTests;
+begin
+  Test('the largest 64-bit integer parses in every base',
+    TestLargestIntegerParsesInEveryBase);
+  Test('an integer beyond 64 bits is refused in every base',
+    TestIntegerBeyondInt64IsRefused);
+  Test('leading zeros and underscores keep the value',
+    TestLeadingZerosAndUnderscoresKeepTheValue);
+end;
+
 begin
   TestRunnerProgram.AddSuite(TTOMLLimitTests.Create('TOML: structural limits'));
+  TestRunnerProgram.AddSuite(TTOMLIntegerTests.Create('TOML: integers'));
   TestRunnerProgram.Run;
   ExitCode := TestResultToExitCode;
 end.

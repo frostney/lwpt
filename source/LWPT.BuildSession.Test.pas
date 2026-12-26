@@ -877,6 +877,7 @@ var
   Request: TLWPTBuildPublicationRequest;
   First, Changed: TLWPTBuildFingerprints;
   UnitDirs, IncludeDirs: TStringArray;
+  Unverified: string;
 
   function Capture: TLWPTBuildFingerprints;
   begin
@@ -905,9 +906,28 @@ begin
   Request := BasicRequest;
   Request.BuildRequest.Compiler.ID := FPC_COMPILER_ID;
   Expect<Boolean>(DefaultSourcePaths(TStringArray.Create('-Fu../lib/*/../fallback'),
-    UnitDirs, IncludeDirs)).ToBe(False);
+    UnitDirs, IncludeDirs, Unverified)).ToBe(False);
   Expect<Boolean>(DefaultSourcePaths(TStringArray.Create('-Fi../lib/?/..'),
-    UnitDirs, IncludeDirs)).ToBe(False);
+    UnitDirs, IncludeDirs, Unverified)).ToBe(False);
+  { Without -XR the sysroot is empty. }
+  Expect<Boolean>(DefaultLibraryPaths(TStringArray.Create('-Fl=/fixture/lib'),
+    UnitDirs, Unverified)).ToBe(True);
+  Expect<Integer>(Length(UnitDirs)).ToBe(1);
+  Expect<string>(StringReplace(ExtractRelativePath(ExtractFileDrive(UnitDirs[0]) + '/', UnitDirs[0]),
+    '\', '/', [rfReplaceAll])).ToBe('fixture/lib');
+  {$IFDEF UNIX}
+  ForceDirectories(FScratch + '/system/usr/lib/x86_64-linux-gnu');
+  ForceDirectories(FScratch + '/system/usr/lib/python3');
+  ForceDirectories(FScratch + '/system/usr/local/lib');
+  ForceDirectories(FScratch + '/system/usr/x86_64-linux-gnu/lib');
+  Expect<Integer>(FpSymlink('usr/lib', PChar(FScratch + '/system/lib'))).ToBe(0);
+  UnitDirs := SystemLibraryPaths(FScratch + '/system');
+  Expect<Integer>(Length(UnitDirs)).ToBe(4);
+  Expect<string>(UnitDirs[3]).ToBe(FScratch + '/system/usr/x86_64-linux-gnu/lib');
+  Expect<string>(UnitDirs[0]).ToBe(FScratch + '/system/lib');
+  Expect<string>(UnitDirs[1]).ToBe(FScratch + '/system/lib/x86_64-linux-gnu');
+  Expect<string>(UnitDirs[2]).ToBe(FScratch + '/system/usr/local/lib');
+  {$ENDIF}
   WriteText(FScratch + '/fpc.cfg', '#CFGDIR extra'#10'#INCLUDE selected.cfg'#10);
   WriteText(FScratch + '/extra/selected.cfg', '-dFIRST');
   First := Capture;
@@ -934,6 +954,15 @@ begin
   {$ENDIF}
   WriteText(FScratch + '/bin/ppcx64', '');
   CheckDriver(['defaults', FScratch + '/bin/fpc'], FScratch + '/etc/fpc.cfg');
+  { The driver can have any name. A wrapper of that name starts the fpc
+    on PATH, and there is none. }
+  WriteText(FScratch + '/pinned/etc/fpc.cfg', '');
+  WriteText(FScratch + '/pinned/bin/ppcx64', '');
+  WriteText(FScratch + '/pinned/bin/compile', '#!/bin/sh'#10);
+  CheckDriver(['defaults', FScratch + '/pinned/bin/compile'], '');
+  WriteText(FScratch + '/pinned/bin/compile', #$7F'ELF Illegal processor type "'#0
+    + 'can''t be executed, error message: '#0);
+  CheckDriver(['defaults', FScratch + '/pinned/bin/compile'], FScratch + '/pinned/etc/fpc.cfg');
   CheckDriver(['defaults', FScratch + '/bin/fpc'], FScratch + '/forced/etc/fpc.cfg',
     FScratch + '/forced/bin');
   WriteText(FScratch + '/other/bin/ppca64-4', '');
@@ -1168,7 +1197,11 @@ begin
     WriteText(FScratch + '/build/code/value.o', 'first');
     After := Capture;
     Expect<Boolean>(After.Cache <> '').ToBe(True);
-    Expect<Boolean>(Units.ExplicitPaths).ToBe(True);
+    { A unit that links an object keeps its own mark; the others stay
+      reusable. }
+    Expect<string>(Units.ExplicitInput).ToBe('');
+    Expect<Integer>(Length(Units.Links)).ToBe(1);
+    Expect<Boolean>(Units.Links[0].Objects).ToBe(True);
     Expect<Boolean>(After.Publication <> Before.Publication).ToBe(True);
     Before := After;
     WriteText(FScratch + '/build/code/value.o', 'other');
@@ -1202,7 +1235,10 @@ begin
     After := Capture;
     Expect<Boolean>(After.Cache <> Before.Cache).ToBe(True);
     Expect<Boolean>(After.Publication <> Before.Publication).ToBe(True);
-    Expect<Boolean>(Units.ExplicitPaths).ToBe(True);
+    Expect<string>(Units.ExplicitInput).ToBe('');
+    Expect<Integer>(Length(Units.Links)).ToBe(1);
+    Expect<Boolean>(Units.Links[0].Objects).ToBe(False);
+    Expect<Boolean>(Units.Links[0].Resources[0].State <> '').ToBe(True);
     { A directory hook output may contain the executable being built.
       Only the generated inputs belong in the reusable fingerprint. }
     WriteText(FScratch + '/source/app.pas', 'program app; {$L+}{$L-} begin end.');
@@ -1212,7 +1248,7 @@ begin
     Request.ExcludedPaths[0] := Request.PublicOutput;
     Before := Capture;
     Expect<Boolean>(Before.Cache <> '').ToBe(True);
-    Expect<Boolean>(Units.ExplicitPaths).ToBe(False);
+    Expect<string>(Units.ExplicitInput).ToBe('');
     WriteText(FScratch + '/build/app', 'output');
     Expect<string>(Capture.Cache).ToBe(Before.Cache);
     WriteText(FScratch + '/build/page.res', 'new page');

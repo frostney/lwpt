@@ -309,7 +309,8 @@ begin
   Save('../shared/order.txt', 'one');
   ForceDirectories(FProject + '/tools');
   CreateDirectoryAlias(FRoot + '/shared', FProject + '/tools/shared');
-  Start(['build', 'app', '--watch']);
+  Start(['build', 'app', '--watch', '--verbose']);
+  Await('watch: skipping cache: src/main.pas:1: explicit path');
   Await('#1 passed');
   Save('../shared/order.txt', 'two');
   Await('#2 passed');
@@ -478,7 +479,8 @@ begin
   Save('src/main.pas', 'program Main; {$I generated.inc} begin WriteLn(X) end.');
   Save('build/input.txt', '{$I ../../shared/value.inc}');
   Save('../shared/value.inc', 'const X=1;');
-  Start(['build', 'app', '--watch']);
+  Start(['build', 'app', '--watch', '--verbose']);
+  Await('watch: skipping cache: src/generated.inc:1: explicit path');
   Await('#1 passed');
   Save('../shared/value.inc', 'const X=2;');
   Await('#2 passed');

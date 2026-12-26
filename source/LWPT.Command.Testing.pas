@@ -67,6 +67,7 @@ uses
   BaseUnix,
   {$ENDIF}
   Process,
+  StrUtils,
 
   LWPT.Analysis.JSON,
   LWPT.BuildCache,
@@ -202,9 +203,10 @@ type
     FPostBuild: THookArray;
     FTarget: TLWPTTarget;
     procedure CaptureRunInputs;
-    function ChangedRunInput: string;
+    function ChangedRunInput(const ARequest: TLWPTBuildPublicationRequest): string;
     function VoidRun(const AIndex: Integer; const AChanged: string): Boolean;
-    function VoidIfInputsChanged(const AIndex: Integer): Boolean;
+    function VoidIfInputsChanged(const AIndex: Integer;
+      const ARequest: TLWPTBuildPublicationRequest): Boolean;
     procedure Prioritize(const APaths: TStrings);
     function ClaimJob(out AIndex: Integer): Boolean;
     procedure RecordTime(const AIndex: Integer; const APhase: TTestPhase;
@@ -774,34 +776,75 @@ end;
 
 { The first run input that differs from the snapshot, as a display path,
   or ''. The snapshot sees a recorded file change or disappear; a file that
-  appears at the project root is a new implicit compiler input. }
-function TTestScheduler.ChangedRunInput: string;
+  appears at the project root is a new implicit compiler input. A root
+  file only counts for ARequest when its compile could read the file.
+  Without a request every root file counts. }
+function TTestScheduler.ChangedRunInput(const ARequest: TLWPTBuildPublicationRequest): string;
 var
   RootFiles: TStringArray;
-  i, j: Integer;
-  Recorded: Boolean;
-begin
-  Result := FirstChangedInput(FProjectRoot, FRunInputs,
-    FCacheContext.ExcludedPaths);
-  if Result = '' then
+  Ignored: TStringList;
+
+  function Find: string;
+  var
+    Name: string;
   begin
-    RootFiles := ProjectRootCompilerInputs(FProjectRoot,
-      FCacheContext.ExcludedPaths);
-    for i := 0 to High(RootFiles) do
+    Result := FirstChangedInput(FProjectRoot, FRunInputs, FCacheContext.ExcludedPaths, Ignored);
+    if Result <> '' then Exit;
+    for Name in RootFiles do
     begin
-      Recorded := False;
-      for j := 0 to High(FCacheContext.CompilerImplicitInputs) do
-        if RootFiles[i] = FCacheContext.CompilerImplicitInputs[j] then
-        begin
-          Recorded := True;
-          Break;
-        end;
-      if not Recorded then
-      begin
-        Result := IncludeTrailingPathDelimiter(FProjectRoot) + RootFiles[i];
-        Break;
-      end;
+      if MatchStr(Name, FCacheContext.CompilerImplicitInputs) then Continue;
+      Result := IncludeTrailingPathDelimiter(FProjectRoot) + Name;
+      if Ignored.IndexOf(Result) < 0 then Exit;
     end;
+    Result := '';
+  end;
+
+  { These count for every program. }
+  function Fixed(const AName: string): Boolean;
+  var
+    Path: string;
+  begin
+    for Path in TStringArray.Create(FCacheContext.ManifestPath, FCacheContext.ConfigurationPath, LOCKFILE) do
+      if SameFileName(ExpandFileName(Path), IncludeTrailingPathDelimiter(FProjectRoot) + AName) then Exit(True);
+    Result := False;
+  end;
+
+  procedure Ignore;
+  var
+    Name: string;
+    Candidates: TStringArray;
+  begin
+    Candidates := nil;
+    for Name in FCacheContext.CompilerImplicitInputs do
+      if not Fixed(Name) then Insert(Name, Candidates, Length(Candidates));
+    for Name in RootFiles do
+      if not Fixed(Name) and not MatchStr(Name, Candidates) then
+        Insert(Name, Candidates, Length(Candidates));
+    for Name in UnreadRootFiles(FProjectRoot, ARequest, Candidates) do
+      Ignored.Add(IncludeTrailingPathDelimiter(FProjectRoot) + Name);
+  end;
+
+begin
+  Ignored := TStringList.Create;
+  try
+    {$IFNDEF MSWINDOWS}
+    Ignored.CaseSensitive := True;
+    {$ENDIF}
+    RootFiles := ProjectRootCompilerInputs(FProjectRoot, FCacheContext.ExcludedPaths);
+    Result := Find;
+    { Trace the sources again only when a root file did change. }
+    if SameFileName(ExtractFileDir(Result), ExcludeTrailingPathDelimiter(FProjectRoot)) then
+    begin
+      try
+        Ignore;
+      except
+        { An input that cannot be read now is a change of its own. }
+        on E: Exception do Ignored.Clear;
+      end;
+      if Ignored.Count > 0 then Result := Find;
+    end;
+  finally
+    Ignored.Free;
   end;
   if Result <> '' then Result := InputDisplayPath(FProjectRoot, Result);
 end;
@@ -839,11 +882,12 @@ end;
 
 { Called by every job once its executable exists (compiled or reused) and
   before it runs, and when its compile or compile preparation fails. }
-function TTestScheduler.VoidIfInputsChanged(const AIndex: Integer): Boolean;
+function TTestScheduler.VoidIfInputsChanged(const AIndex: Integer;
+  const ARequest: TLWPTBuildPublicationRequest): Boolean;
 var
   Changed: string;
 begin
-  Changed := ChangedRunInput;
+  Changed := ChangedRunInput(ARequest);
   Result := Changed <> '';
   if Result then VoidRun(AIndex, Changed);
 end;
@@ -1387,6 +1431,9 @@ end;
 
 procedure TTestScheduler.RunOne(const AIndex: Integer;
   var ALease: TLWPTWorkerLease);
+const
+  { Room for the whole list of inputs that prevented reuse. }
+  MaximumReasonsLength = 4096;
 var
   CompilerArguments: TStringArray;
   Hook: THook;
@@ -1395,7 +1442,7 @@ var
   LinkStaging: TLWPTLinkStaging;
   CompilerProcess, TestProcess: TProcess;
   ArtifactSetPath, Binary, CacheDiagnostic, CacheFingerprint, CacheReason,
-    CleanupFailure, InventoryMode, Leftovers, Output, RelativeSource,
+    CleanupFailure, Details, InventoryMode, Leftovers, Output, RelativeSource,
     StandardOutput, StandardError, StartFailureLog, StartFailureReason,
     TemporaryDirectory, TimeoutReason, Variable: string;
   BuildRequest, NeutralRequest: TLWPTBuildRequest;
@@ -1433,8 +1480,8 @@ var
       'test-programs/' + RelativeSource);
     PublicationRequest.BuildRequest := NeutralRequest;
     PublicationRequest.CompilerExecutable := FCompilerDriver.ExecutableName;
-    PublicationRequest.ConfiguredCompiler := not (FCompilerDriver is TLWPTFPCCompilerDriver)
-      or TLWPTFPCCompilerDriver(FCompilerDriver).ConfiguredExecutable;
+    PublicationRequest.ConfiguredCompiler := FCompilerDriver.CanChangeOptions;
+    PublicationRequest.ProgramIndependent := FCompilerDriver.ProgramIndependent;
     PublicationRequest.CompilerCommandInputs := FCompilerDriver.CacheInputs;
     PublicationRequest.CompilerArguments :=
       FCompilerDriver.InvocationArguments(FCompilerDriver.BuildArguments(
@@ -1463,7 +1510,7 @@ var
   var
     Changed: string;
   begin
-    Changed := ChangedRunInput;
+    Changed := ChangedRunInput(PublicationRequest);
     if Changed = '' then
       Changed := 'an input of ' + RelativeSource + ' changed while it '
         + 'compiled';
@@ -1615,7 +1662,7 @@ begin
         explains its failure, whatever it raised. Otherwise a staging-path
         budget error fails this one test, and anything else stays a
         scheduler error. }
-      if VoidIfInputsChanged(AIndex) then
+      if VoidIfInputsChanged(AIndex, PublicationRequest) then
       begin
         SetJobOutput(AIndex, True, E.Message);
         Exit;
@@ -1789,7 +1836,10 @@ begin
           CompleteJob(AIndex, tjsCancelled);
           Exit;
         end;
-        CacheDiagnostic := CacheUnavailableDiagnostic(E.ClassName,
+        if FVerbose and (E is ELWPTUnboundedCompilerInputs) then
+          CacheDiagnostic := 'cache bypass: unavailable ('
+            + BoundedSingleLine(E.Message, MaximumReasonsLength) + ')' + LineEnding
+        else CacheDiagnostic := CacheUnavailableDiagnostic(E.ClassName,
           E.Message) + LineEnding;
       end;
     end;
@@ -1832,7 +1882,10 @@ begin
         FJobs[AIndex].ProcessResult := Code;
         FJobs[AIndex].HasProcessResult := True;
         UnitRun.Observe(StandardOutput);
-        Output := CacheDiagnostic + UnitRun.Diagnostic
+        { A failing test prints its whole log, also without --verbose. }
+        Details := '';
+        if FVerbose then Details := UnitRun.Details;
+        Output := CacheDiagnostic + UnitRun.Diagnostic + Details
           + FCompilerDriver.DisplayOutput(StandardOutput, StandardError);
         SetJobOutput(AIndex, True, Output);
         { A cancelled compiler has no result to interpret or retry. }
@@ -1859,7 +1912,7 @@ begin
       SetJobOutput(AIndex, True,
         StartFailureReason + ' (' + E.Executable + ')' + LineEnding);
       if IsCancelled then CompleteJob(AIndex, tjsCancelled)
-      else if not VoidIfInputsChanged(AIndex) then
+      else if not VoidIfInputsChanged(AIndex, PublicationRequest) then
         FailJob(AIndex, tjsCompileFailed, 1, StartFailureReason);
       Exit;
     end;
@@ -1868,7 +1921,7 @@ begin
       FreeAndNil(ProducerLease);
       SetJobOutput(AIndex, True, E.Message);
       if IsCancelled then CompleteJob(AIndex, tjsCancelled)
-      else if not VoidIfInputsChanged(AIndex) then
+      else if not VoidIfInputsChanged(AIndex, PublicationRequest) then
         FailJob(AIndex, tjsCompileFailed, 1, E.Message);
       Exit;
     end;
@@ -1881,7 +1934,7 @@ begin
   end;
   { The executable now exists, compiled or reused, and nothing has run it.
     A compile that failed on a half-edited file is void, not a failure. }
-  if VoidIfInputsChanged(AIndex) then
+  if VoidIfInputsChanged(AIndex, PublicationRequest) then
   begin
     FreeAndNil(ProducerLease);
     Exit;
@@ -1910,7 +1963,9 @@ begin
       end
       else
       begin
-        UnitRun.PublishUnits(FCacheContext.Cache, Output);
+        Details := '';
+        UnitRun.PublishUnits(FCacheContext.Cache, Output, Details);
+        if FVerbose then Output := Output + Details;
         WriteTestArtifactSet(ExtractFileDir(Binary), ArtifactSetPath,
           StoredArtifacts);
         if FCacheContext.Cache.Store(CacheFingerprint, ArtifactSetPath,

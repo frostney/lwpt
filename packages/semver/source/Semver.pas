@@ -167,16 +167,21 @@ function RangeToString(const ARange: TSemverRange): string;
 
 implementation
 
+const
+  { The comparator that no version satisfies. }
+  NULL_COMPARATOR = '<0.0.0-0';
+  { Longest identifier of a prerelease or build, as in node-semver. }
+  MAX_SAFE_IDENTIFIER_LENGTH = MAX_SEMVER_LENGTH - 6;
+
 type
-  TPartialSemver = record
-    HasMajor: Boolean;
-    HasMinor: Boolean;
-    HasPatch: Boolean;
-    MajorText: string;
-    MinorText: string;
-    PatchText: string;
-    PrereleaseText: string;
-    BuildText: string;
+  { The parts of a version or an x-range as text. A part that is not there is
+    empty. }
+  TVersionParts = record
+    Major: string;
+    Minor: string;
+    Patch: string;
+    Prerelease: string;
+    Build: string;
   end;
 
 function DefaultSemverOptions: TSemverOptions;
@@ -184,6 +189,17 @@ begin
   Result.Loose := False;
   Result.IncludePrerelease := False;
   Result.RTL := False;
+end;
+
+function EndsWith(const AValue, ASuffix: string): Boolean; forward;
+
+{ #0 outside the text. }
+function CharAt(const AValue: string; const AIndex: Integer): Char; inline;
+begin
+  if (AIndex >= 1) and (AIndex <= Length(AValue)) then
+    Result := AValue[AIndex]
+  else
+    Result := #0;
 end;
 
 function IsDigit(const AChar: Char): Boolean; inline;
@@ -202,47 +218,58 @@ begin
   Result := IsDigit(AChar) or IsAlpha(AChar) or (AChar = '-');
 end;
 
-function IsWhitespace(const AChar: Char): Boolean; inline;
+{ The bytes of the whitespace character at an index, or 0. JavaScript's "\s"
+  also takes the Unicode spaces, here in UTF-8. }
+function WhitespaceLength(const AValue: string; const AIndex: Integer): Integer;
+var
+  First, Second, Third: Char;
 begin
-  Result := (AChar = ' ') or (AChar = #9) or (AChar = #10) or
-    (AChar = #13);
-end;
-
-function TrimAndStripVersionPrefix(const AValue: string): string;
-begin
-  Result := Trim(AValue);
-  while (Result <> '') and ((Result[1] = '=') or (Result[1] = 'v') or
-    (Result[1] = 'V')) do
-  begin
-    Delete(Result, 1, 1);
-    Result := TrimLeft(Result);
+  First := CharAt(AValue, AIndex);
+  if First in [#9..#13, ' '] then
+    Exit(1);
+  Result := 0;
+  if First < #$C2 then
+    Exit;
+  Second := CharAt(AValue, AIndex + 1);
+  Third := CharAt(AValue, AIndex + 2);
+  case First of
+    #$C2:
+      if Second = #$A0 then Result := 2;
+    #$E1:
+      if (Second = #$9A) and (Third = #$80) then Result := 3;
+    #$E2:
+      if (Second = #$80) and (Third in [#$80..#$8A, #$A8, #$A9, #$AF])
+        or (Second = #$81) and (Third = #$9F) then Result := 3;
+    #$E3:
+      if (Second = #$80) and (Third = #$80) then Result := 3;
+    #$EF:
+      if (Second = #$BB) and (Third = #$BF) then Result := 3;
   end;
 end;
 
+{ One space for each run of whitespace, and none at the ends. }
 function CollapseWhitespace(const AValue: string): string;
 var
-  I: Integer;
-  InSpace: Boolean;
+  I, Size: Integer;
 begin
   Result := '';
-  InSpace := False;
-  for I := 1 to Length(AValue) do
+  I := 1;
+  while I <= Length(AValue) do
   begin
-    if IsWhitespace(AValue[I]) then
-    begin
-      if not InSpace then
-      begin
-        Result := Result + ' ';
-        InSpace := True;
-      end;
-    end
-    else
+    Size := WhitespaceLength(AValue, I);
+    if Size = 0 then
     begin
       Result := Result + AValue[I];
-      InSpace := False;
+      Inc(I);
+      Continue;
     end;
+    if (Result <> '') and not EndsWith(Result, ' ') then
+      Result := Result + ' ';
+    Inc(I, Size);
   end;
-  Result := Trim(Result);
+  { Trim would also take control characters. }
+  if EndsWith(Result, ' ') then
+    SetLength(Result, Length(Result) - 1);
 end;
 
 function SplitByChar(const AValue: string; const ADelimiter: Char): TSemverStringArray;
@@ -347,7 +374,7 @@ end;
 
 function IsWildcardIdentifier(const AValue: string): Boolean;
 begin
-  Result := (AValue = '') or SameText(AValue, 'x') or (AValue = '*');
+  Result := (AValue = '') or (AValue = 'x') or (AValue = 'X') or (AValue = '*');
 end;
 
 function IsNumericIdentifierText(const AValue: string): Boolean;
@@ -364,10 +391,6 @@ end;
 
 function ValidateNumericComponent(const AValue: string): Int64;
 begin
-  if AValue = '' then
-    raise ESemverTypeError.Create('Invalid numeric component');
-  if (Length(AValue) > 1) and (AValue[1] = '0') then
-    raise ESemverTypeError.Create('Invalid numeric component');
   if not TryParseInt64Exact(AValue, Result) then
     raise ESemverTypeError.Create('Invalid numeric component');
   if (Result < 0) or (Result > MAX_SAFE_INTEGER) then
@@ -410,13 +433,20 @@ begin
       if (not AAllowLeadingZeros) and (Length(Parts[I]) > 1) and
         (Parts[I][1] = '0') then
         Exit(False);
-      if not TryParseInt64Exact(Parts[I], NumericValue) then
-        Exit(False);
-      if NumericValue > MAX_SAFE_INTEGER then
-        Exit(False);
-      AIdentifiers[I].Kind := sikNumeric;
-      AIdentifiers[I].NumericValue := NumericValue;
-      AIdentifiers[I].TextValue := Parts[I];
+      if TryParseInt64Exact(Parts[I], NumericValue) and
+        (NumericValue < MAX_SAFE_INTEGER) then
+      begin
+        AIdentifiers[I].Kind := sikNumeric;
+        AIdentifiers[I].NumericValue := NumericValue;
+        AIdentifiers[I].TextValue := IntToStr(NumericValue);
+      end
+      else
+      begin
+        { Valid, but kept as text: it still compares as a number. }
+        AIdentifiers[I].Kind := sikString;
+        AIdentifiers[I].NumericValue := 0;
+        AIdentifiers[I].TextValue := Parts[I];
+      end;
     end
     else
     begin
@@ -451,86 +481,164 @@ begin
   Result := True;
 end;
 
-function TryParseLoosePatchSuffix(const AValue: string; out ANumericPart,
-  APrereleasePart: string): Boolean;
+{ The grammar of node-semver's internal/re.js. Each "End" function gives the
+  index after the longest match, or the start index without one. }
+
+function NumberEnd(const AText: string; const AStart: Integer;
+  const ALoose: Boolean): Integer;
 var
-  I: Integer;
+  Limit: Integer;
 begin
-  ANumericPart := '';
-  APrereleasePart := '';
-  I := 1;
-  while (I <= Length(AValue)) and IsDigit(AValue[I]) do
-  begin
-    ANumericPart := ANumericPart + AValue[I];
-    Inc(I);
-  end;
-  APrereleasePart := Copy(AValue, I, MaxInt);
-  Result := (ANumericPart <> '') and (APrereleasePart <> '');
+  Result := AStart;
+  if not ALoose and (CharAt(AText, AStart) = '0') then
+    Exit(AStart + 1);
+  { node-semver counts the first digit of a strict number apart. }
+  Limit := AStart + MAX_SEMVER_LENGTH + Ord(not ALoose);
+  while (Result < Limit) and IsDigit(CharAt(AText, Result)) do
+    Inc(Result);
 end;
 
-function TryParsePartialSemver(const AValue: string;
-  const AOptions: TSemverOptions; out APartial: TPartialSemver): Boolean;
+function PrereleaseIdentifierEnd(const AText: string; const AStart: Integer;
+  const ALoose: Boolean): Integer;
 var
-  Working, BasePart, BuildPart, PrePart: string;
-  HyphenPos, PlusPos: Integer;
-  Parts: TSemverStringArray;
-  NumericPart, LoosePrerelease: string;
+  Limit: Integer;
 begin
-  FillChar(APartial, SizeOf(APartial), 0);
-  Working := TrimAndStripVersionPrefix(AValue);
-  if (Working = '') or (Length(Working) > MAX_SEMVER_LENGTH) then
-    Exit(False);
+  Result := NumberEnd(AText, AStart, True);
+  if not IsAlpha(CharAt(AText, Result)) and (CharAt(AText, Result) <> '-') then
+    Exit(NumberEnd(AText, AStart, ALoose));
+  Inc(Result);
+  Limit := Result + MAX_SAFE_IDENTIFIER_LENGTH;
+  while (Result < Limit) and IsAlphaNumericDash(CharAt(AText, Result)) do
+    Inc(Result);
+end;
 
-  PlusPos := Pos('+', Working);
-  if PlusPos > 0 then
+function BuildIdentifierEnd(const AText: string;
+  const AStart, ALimit: Integer): Integer;
+begin
+  Result := AStart;
+  while (Result - AStart < ALimit)
+    and IsAlphaNumericDash(CharAt(AText, Result)) do
+    Inc(Result);
+end;
+
+{ Loose text may leave out the hyphen, and a hyphen alone is then the
+  identifier. The name starts at ANameStart. }
+function PrereleaseEnd(const AText: string; const AStart: Integer;
+  const ALoose: Boolean; out ANameStart: Integer): Integer;
+var
+  Next: Integer;
+begin
+  ANameStart := AStart;
+  if CharAt(AText, AStart) = '-' then
+    Inc(ANameStart)
+  else if not ALoose then
+    Exit(AStart);
+  Result := PrereleaseIdentifierEnd(AText, ANameStart, ALoose);
+  if Result = ANameStart then
   begin
-    BuildPart := Copy(Working, PlusPos + 1, MaxInt);
-    BasePart := Copy(Working, 1, PlusPos - 1);
+    ANameStart := AStart;
+    if not ALoose then
+      Exit(AStart);
+    Result := PrereleaseIdentifierEnd(AText, AStart, ALoose);
+    if Result = AStart then
+      Exit;
+  end;
+  while CharAt(AText, Result) = '.' do
+  begin
+    Next := PrereleaseIdentifierEnd(AText, Result + 1, ALoose);
+    if Next = Result + 1 then
+      Break;
+    Result := Next;
+  end;
+end;
+
+{ Each identifier can have ALimit characters. }
+function BuildEnd(const AText: string; const AStart: Integer;
+  const ALimit: Integer = MAX_SAFE_IDENTIFIER_LENGTH): Integer;
+var
+  Next: Integer;
+begin
+  if CharAt(AText, AStart) <> '+' then
+    Exit(AStart);
+  Result := BuildIdentifierEnd(AText, AStart + 1, ALimit);
+  if Result = AStart + 1 then
+    Exit(AStart);
+  while CharAt(AText, Result) = '.' do
+  begin
+    Next := BuildIdentifierEnd(AText, Result + 1, ALimit);
+    if Next = Result + 1 then
+      Break;
+    Result := Next;
+  end;
+end;
+
+function IsWildcardChar(const AChar: Char): Boolean; inline;
+begin
+  Result := (AChar = 'x') or (AChar = 'X') or (AChar = '*');
+end;
+
+{ Whether the whole text is one version, or with AFull = False an x-range such
+  as "1.x". Whitespace is already collapsed. }
+function MatchVersion(const AText: string; const AFull, ALoose: Boolean;
+  out AParts: TVersionParts): Boolean;
+var
+  Components: array[0..2] of string;
+  I, Position, Finish, NameStart: Integer;
+begin
+  Result := False;
+  AParts := Default(TVersionParts);
+  Position := 1;
+  if AFull and not ALoose then
+  begin
+    if CharAt(AText, 1) = 'v' then
+      Inc(Position);
   end
   else
+    while CharAt(AText, Position) in ['v', '=', ' '] do
+      Inc(Position);
+
+  for I := 0 to High(Components) do
   begin
-    BuildPart := '';
-    BasePart := Working;
+    if not AFull and IsWildcardChar(CharAt(AText, Position)) then
+      Finish := Position + 1
+    else
+      Finish := NumberEnd(AText, Position, ALoose);
+    if Finish = Position then
+      Exit;
+    Components[I] := Copy(AText, Position, Finish - Position);
+    Position := Finish;
+    if I = High(Components) then
+      Break;
+    if CharAt(AText, Position) <> '.' then
+    begin
+      if AFull then
+        Exit;
+      Break;
+    end;
+    Inc(Position);
   end;
 
-  HyphenPos := Pos('-', BasePart);
-  if HyphenPos > 0 then
+  if Components[High(Components)] <> '' then
   begin
-    PrePart := Copy(BasePart, HyphenPos + 1, MaxInt);
-    BasePart := Copy(BasePart, 1, HyphenPos - 1);
-  end
-  else
-    PrePart := '';
-
-  Parts := SplitByChar(BasePart, '.');
-  if (Length(Parts) < 1) or (Length(Parts) > 3) then
-    Exit(False);
-
-  APartial.HasMajor := Length(Parts) >= 1;
-  APartial.MajorText := Parts[0];
-  if Length(Parts) >= 2 then
-  begin
-    APartial.HasMinor := True;
-    APartial.MinorText := Parts[1];
+    { Loose "1.2.34.5" is "1.2.3-4.5": a prerelease takes the last digit when
+      the text matches in no other way. }
+    if ALoose and (CharAt(AText, Position) = '.')
+      and (Length(Components[High(Components)]) > 1) then
+    begin
+      Dec(Position);
+      SetLength(Components[High(Components)], Length(Components[High(Components)]) - 1);
+    end;
+    Finish := PrereleaseEnd(AText, Position, ALoose, NameStart);
+    AParts.Prerelease := Copy(AText, NameStart, Finish - NameStart);
+    Position := Finish;
+    Finish := BuildEnd(AText, Position);
+    AParts.Build := Copy(AText, Position + 1, Finish - Position - 1);
+    Position := Finish;
   end;
-  if Length(Parts) >= 3 then
-  begin
-    APartial.HasPatch := True;
-    APartial.PatchText := Parts[2];
-  end;
-
-  if AOptions.Loose and (PrePart = '') and APartial.HasPatch and
-    TryParseLoosePatchSuffix(APartial.PatchText, NumericPart, LoosePrerelease) then
-  begin
-    APartial.PatchText := NumericPart;
-    PrePart := LoosePrerelease;
-    if StartsWith(PrePart, '.') then
-      Delete(PrePart, 1, 1);
-  end;
-
-  APartial.PrereleaseText := PrePart;
-  APartial.BuildText := BuildPart;
-  Result := True;
+  AParts.Major := Components[0];
+  AParts.Minor := Components[1];
+  AParts.Patch := Components[2];
+  Result := Position > Length(AText);
 end;
 
 function NormalizeVersion(const ASemver: TSemver): string;
@@ -548,11 +656,29 @@ begin
     Result := Result + '+' + JoinStringArray(ASemver.Build, '.');
 end;
 
+{ The digits of a numeric identifier without leading zeros. }
+function NumericText(const AIdentifier: TSemverIdentifier): string;
+begin
+  if AIdentifier.Kind = sikNumeric then
+    Exit(IntToStr(AIdentifier.NumericValue));
+  Result := AIdentifier.TextValue;
+  while (Length(Result) > 1) and (Result[1] = '0') do
+    Delete(Result, 1, 1);
+end;
+
+function CompareNumericText(const ALeft, ARight: string): Integer;
+begin
+  Result := Length(ALeft) - Length(ARight);
+  if Result = 0 then
+    Result := CompareStr(ALeft, ARight);
+  if Result <> 0 then
+    Result := Result div Abs(Result);
+end;
+
 function CompareIdentifiers(const ALeft,
   ARight: TSemverIdentifier): Integer;
 var
   LeftIsNumeric, RightIsNumeric: Boolean;
-  LeftNumeric, RightNumeric: Int64;
 begin
   if (ALeft.Kind = sikNumeric) and (ARight.Kind = sikNumeric) then
   begin
@@ -563,30 +689,12 @@ begin
     Exit(0);
   end;
 
-  LeftIsNumeric := ALeft.Kind = sikNumeric;
-  RightIsNumeric := ARight.Kind = sikNumeric;
-  if (not LeftIsNumeric) and IsNumericIdentifierText(ALeft.TextValue) then
-  begin
-    LeftIsNumeric := TryParseInt64Exact(ALeft.TextValue, LeftNumeric);
-  end
-  else
-    LeftNumeric := ALeft.NumericValue;
-
-  if (not RightIsNumeric) and IsNumericIdentifierText(ARight.TextValue) then
-  begin
-    RightIsNumeric := TryParseInt64Exact(ARight.TextValue, RightNumeric);
-  end
-  else
-    RightNumeric := ARight.NumericValue;
-
+  LeftIsNumeric := (ALeft.Kind = sikNumeric)
+    or IsNumericIdentifierText(ALeft.TextValue);
+  RightIsNumeric := (ARight.Kind = sikNumeric)
+    or IsNumericIdentifierText(ARight.TextValue);
   if LeftIsNumeric and RightIsNumeric then
-  begin
-    if LeftNumeric < RightNumeric then
-      Exit(-1);
-    if LeftNumeric > RightNumeric then
-      Exit(1);
-    Exit(0);
-  end;
+    Exit(CompareNumericText(NumericText(ALeft), NumericText(ARight)));
 
   if LeftIsNumeric and not RightIsNumeric then
     Exit(-1);
@@ -675,26 +783,22 @@ end;
 function ParseSemver(const AVersion: string; const AOptions: TSemverOptions;
   out ASemver: TSemver): Boolean;
 var
-  Partial: TPartialSemver;
+  Parts: TVersionParts;
 begin
-  Result := TryParsePartialSemver(AVersion, AOptions, Partial);
-  if not Result then
-    Exit;
-  if not (Partial.HasMajor and Partial.HasMinor and Partial.HasPatch) then
-    Exit(False);
-  if IsWildcardIdentifier(Partial.MajorText) or IsWildcardIdentifier(Partial.MinorText) or
-    IsWildcardIdentifier(Partial.PatchText) then
+  if (Length(AVersion) > MAX_SEMVER_LENGTH)
+    or not MatchVersion(CollapseWhitespace(AVersion), True, AOptions.Loose, Parts) then
     Exit(False);
 
   try
     ASemver.Options := AOptions;
     ASemver.Raw := Trim(AVersion);
-    ASemver.Major := ValidateNumericComponent(Partial.MajorText);
-    ASemver.Minor := ValidateNumericComponent(Partial.MinorText);
-    ASemver.Patch := ValidateNumericComponent(Partial.PatchText);
-    if not ParseIdentifiers(Partial.PrereleaseText, False, ASemver.Prerelease) then
+    ASemver.Major := ValidateNumericComponent(Parts.Major);
+    ASemver.Minor := ValidateNumericComponent(Parts.Minor);
+    ASemver.Patch := ValidateNumericComponent(Parts.Patch);
+    if not ParseIdentifiers(Parts.Prerelease, AOptions.Loose,
+      ASemver.Prerelease) then
       Exit(False);
-    if not ParseBuildIdentifiers(Partial.BuildText, ASemver.Build) then
+    if not ParseBuildIdentifiers(Parts.Build, ASemver.Build) then
       Exit(False);
     ASemver.Version := NormalizeVersion(ASemver);
     Result := True;
@@ -723,12 +827,12 @@ end;
 
 function Clean(const AVersion: string; const AOptions: TSemverOptions): string;
 var
-  SemverValue: TSemver;
+  Version: string;
 begin
-  if ParseSemver(TrimAndStripVersionPrefix(AVersion), AOptions, SemverValue) then
-    Result := SemverValue.Version
-  else
-    Result := '';
+  Version := CollapseWhitespace(AVersion);
+  while CharAt(Version, 1) in ['=', 'v'] do
+    Delete(Version, 1, 1);
+  Result := Valid(Version, AOptions);
 end;
 
 function CompareSemverValues(const ALeft, ARight: TSemver): Integer;
@@ -853,13 +957,21 @@ begin
   Result := RELEASE_TYPE_PRERELEASE;
 end;
 
-function IdentifierEqualsText(const AIdentifier: TSemverIdentifier;
-  const AText: string): Boolean;
+{ Whether a prerelease begins with the identifiers of the text. }
+function PrereleaseStartsWith(const APrerelease: TSemverIdentifierArray;
+  const AText: string; out ACount: Integer): Boolean;
+var
+  Identifiers: TSemverIdentifierArray;
+  I: Integer;
 begin
-  if AIdentifier.Kind = sikNumeric then
-    Result := AText = IntToStr(AIdentifier.NumericValue)
-  else
-    Result := AIdentifier.TextValue = AText;
+  ParseIdentifiers(AText, True, Identifiers);
+  ACount := Length(Identifiers);
+  if ACount > Length(APrerelease) then
+    Exit(False);
+  for I := 0 to High(Identifiers) do
+    if CompareIdentifiers(APrerelease[I], Identifiers[I]) <> 0 then
+      Exit(False);
+  Result := True;
 end;
 
 function ReleaseTypeIsSupported(const ARelease: string): Boolean;
@@ -876,16 +988,14 @@ begin
   Result := False;
 end;
 
+{ The text can have dots, as in "beta.next". }
 procedure ValidatePrereleaseIdentifier(const AIdentifier: string;
   const AOptions: TSemverOptions);
 var
-  DummyIdentifiers: TSemverIdentifierArray;
+  NameStart: Integer;
 begin
-  if AIdentifier = '' then
-    raise ESemverError.Create('invalid increment argument: identifier is empty');
-  if not ParseIdentifiers(AIdentifier, False, DummyIdentifiers) then
-    raise ESemverError.Create('invalid identifier: ' + AIdentifier);
-  if Length(DummyIdentifiers) <> 1 then
+  if (PrereleaseEnd('-' + AIdentifier, 1, AOptions.Loose, NameStart)
+    <> Length(AIdentifier) + 2) or (NameStart <> 2) then
     raise ESemverError.Create('invalid identifier: ' + AIdentifier);
 end;
 
@@ -898,7 +1008,10 @@ procedure SetPrereleaseIdentifier(var ASemver: TSemver;
   const AIdentifier: string; const AHasIdentifierBase, AIdentifierBase: Boolean);
 var
   BaseValue: Int64;
+  I, Count: Integer;
+  HasNoBase: Boolean;
 begin
+  HasNoBase := AHasIdentifierBase and not AIdentifierBase;
   if AHasIdentifierBase and AIdentifierBase then
     BaseValue := 1
   else
@@ -913,65 +1026,43 @@ begin
   end
   else
   begin
-    while Length(ASemver.Prerelease) > 0 do
-    begin
-      if ASemver.Prerelease[High(ASemver.Prerelease)].Kind = sikNumeric then
-      begin
-        Inc(ASemver.Prerelease[High(ASemver.Prerelease)].NumericValue);
-        ASemver.Prerelease[High(ASemver.Prerelease)].TextValue :=
-          IntToStr(ASemver.Prerelease[High(ASemver.Prerelease)].NumericValue);
-        Break;
-      end;
-      if High(ASemver.Prerelease) = 0 then
-        Break;
-      SetLength(ASemver.Prerelease, Length(ASemver.Prerelease) - 1);
-    end;
-    if (Length(ASemver.Prerelease) = 1) and
-      (ASemver.Prerelease[0].Kind <> sikNumeric) then
-    begin
-      SetLength(ASemver.Prerelease, 2);
-      ASemver.Prerelease[1].Kind := sikNumeric;
-      ASemver.Prerelease[1].NumericValue := BaseValue;
-      ASemver.Prerelease[1].TextValue := IntToStr(BaseValue);
-    end;
-  end;
-
-  if AIdentifier <> '' then
-  begin
-    if (Length(ASemver.Prerelease) > 0) and
-      IdentifierEqualsText(ASemver.Prerelease[0], AIdentifier) then
-    begin
-      if (Length(ASemver.Prerelease) > 1) and
-        (ASemver.Prerelease[1].Kind <> sikNumeric) then
-      begin
-        if AHasIdentifierBase and not AIdentifierBase then
-          SetLength(ASemver.Prerelease, 1)
-        else
-        begin
-          SetLength(ASemver.Prerelease, 2);
-          ASemver.Prerelease[1].Kind := sikNumeric;
-          ASemver.Prerelease[1].NumericValue := BaseValue;
-          ASemver.Prerelease[1].TextValue := IntToStr(BaseValue);
-        end;
-      end;
-    end
+    { Every identifier stays: dropping one would lower the version. The last
+      number counts up, or a new one follows when there is none. }
+    I := High(ASemver.Prerelease);
+    while (I >= 0) and (ASemver.Prerelease[I].Kind <> sikNumeric) do
+      Dec(I);
+    if I >= 0 then
+      Inc(ASemver.Prerelease[I].NumericValue)
     else
     begin
-      if AHasIdentifierBase and not AIdentifierBase then
-        SetLength(ASemver.Prerelease, 1)
-      else
-        SetLength(ASemver.Prerelease, 2);
-      ASemver.Prerelease[0].Kind := sikString;
-      ASemver.Prerelease[0].NumericValue := 0;
-      ASemver.Prerelease[0].TextValue := AIdentifier;
-      if not (AHasIdentifierBase and not AIdentifierBase) then
-      begin
-        ASemver.Prerelease[1].Kind := sikNumeric;
-        ASemver.Prerelease[1].NumericValue := BaseValue;
-        ASemver.Prerelease[1].TextValue := IntToStr(BaseValue);
-      end;
+      if HasNoBase and
+        (AIdentifier = JoinIdentifierArray(ASemver.Prerelease, '.')) then
+        raise ESemverError.Create(
+          'invalid increment argument: identifier already exists');
+      I := Length(ASemver.Prerelease);
+      SetLength(ASemver.Prerelease, I + 1);
+      ASemver.Prerelease[I].Kind := sikNumeric;
+      ASemver.Prerelease[I].NumericValue := BaseValue;
     end;
+    ASemver.Prerelease[I].TextValue :=
+      IntToStr(ASemver.Prerelease[I].NumericValue);
   end;
+
+  if (AIdentifier = '') or
+    (PrereleaseStartsWith(ASemver.Prerelease, AIdentifier, Count) and
+    (Count < Length(ASemver.Prerelease)) and
+    IsNumericIdentifierText(ASemver.Prerelease[Count].TextValue)) then
+    Exit;
+  SetLength(ASemver.Prerelease, 1);
+  ASemver.Prerelease[0].Kind := sikString;
+  ASemver.Prerelease[0].NumericValue := 0;
+  ASemver.Prerelease[0].TextValue := AIdentifier;
+  if HasNoBase then
+    Exit;
+  SetLength(ASemver.Prerelease, 2);
+  ASemver.Prerelease[1].Kind := sikNumeric;
+  ASemver.Prerelease[1].NumericValue := BaseValue;
+  ASemver.Prerelease[1].TextValue := IntToStr(BaseValue);
 end;
 
 function TryIncrement(const AVersion, ARelease: string;
@@ -986,8 +1077,12 @@ begin
     if not ReleaseTypeIsSupported(ARelease) then
       raise ESemverError.Create('invalid increment argument: ' + ARelease);
     SemverValue := MustParseSemver(AVersion, AOptions);
-    if StartsWith(ARelease, 'pre') and (ARelease <> RELEASE_TYPE_PRE) then
-      ValidatePrereleaseIdentifier(AIdentifier, AOptions);
+    if StartsWith(ARelease, RELEASE_TYPE_PRE) then
+      if AIdentifier <> '' then
+        ValidatePrereleaseIdentifier(AIdentifier, AOptions)
+      else if AHasIdentifierBase and not AIdentifierBase then
+        raise ESemverError.Create(
+          'invalid increment argument: identifier is empty');
 
     if ARelease = RELEASE_TYPE_PREMAJOR then
     begin
@@ -1093,100 +1188,104 @@ begin
     raise ESemverTypeError.Create('Invalid operator: ' + AOperator);
 end;
 
-function CoerceMatchFrom(const AVersion: string; const AStart: Integer;
-  const AIncludePrerelease: Boolean; out AMatchText: string): Boolean;
-var
-  I, DotCount, EndIndex, ComponentStart, ComponentLength: Integer;
-  Ch: Char;
+{ The end of a whole run of digits that is short enough for a component, or its
+  start. }
+function CoercibleNumberEnd(const AText: string;
+  const AStart: Integer): Integer;
 begin
-  Result := False;
-  AMatchText := '';
-  I := AStart;
-  DotCount := 0;
-  EndIndex := I - 1;
-  ComponentStart := I;
-  while I <= Length(AVersion) do
+  Result := AStart;
+  while IsDigit(CharAt(AText, Result)) do
+    Inc(Result);
+  if Result - AStart > MAX_SAFE_COMPONENT_LENGTH then
+    Result := AStart;
+end;
+
+{ A digit cannot follow a coerced version. Give back what stands before one: the
+  end of "-rc.0" in "-rc.01", and of a part that is too long. }
+function CoercedPartEnd(const AText: string; const AStart, AEnd: Integer): Integer;
+begin
+  Result := AEnd;
+  while (Result > AStart) and IsDigit(CharAt(AText, Result)) do
+    Dec(Result);
+  if CharAt(AText, Result - 1) = '.' then
+    Dec(Result);
+  if Result = AStart + 1 then
+    Result := AStart;
+end;
+
+{ Read a version whose major is the run of digits at AStart. AEnd is behind the
+  character that ends the version. }
+function CoerceAt(const AText: string; const AStart: Integer;
+  const AIncludePrerelease: Boolean; out AVersion: string;
+  out AEnd: Integer): Boolean;
+var
+  I, Finish, NameStart: Integer;
+begin
+  AEnd := CoercibleNumberEnd(AText, AStart);
+  if AEnd = AStart then
+    Exit(False);
+  AVersion := Copy(AText, AStart, AEnd - AStart);
+  for I := 1 to 2 do
   begin
-    Ch := AVersion[I];
-    if IsDigit(Ch) then
-      EndIndex := I
-    else if Ch = '.' then
+    Finish := AEnd;
+    if CharAt(AText, AEnd) = '.' then
+      Finish := CoercibleNumberEnd(AText, AEnd + 1);
+    if Finish <= AEnd + 1 then
     begin
-      Inc(DotCount);
-      if DotCount > 2 then
-        Break;
-      EndIndex := I;
-      ComponentLength := I - ComponentStart;
-      if ComponentLength > MAX_SAFE_COMPONENT_LENGTH then
-        Exit(False);
-      ComponentStart := I + 1;
-    end
-    else
-      Break;
-    Inc(I);
+      AVersion := AVersion + '.0';
+      Continue;
+    end;
+    AVersion := AVersion + Copy(AText, AEnd, Finish - AEnd);
+    AEnd := Finish;
   end;
 
-  if EndIndex < AStart then
-    Exit(False);
-  AMatchText := Copy(AVersion, AStart, EndIndex - AStart + 1);
+  if AIncludePrerelease then
+  begin
+    Finish := CoercedPartEnd(AText, AEnd,
+      PrereleaseEnd(AText, AEnd, False, NameStart));
+    AVersion := AVersion + Copy(AText, AEnd, Finish - AEnd);
+    AEnd := Finish;
+    Finish := CoercedPartEnd(AText, AEnd, BuildEnd(AText, AEnd));
+    AVersion := AVersion + Copy(AText, AEnd, Finish - AEnd);
+    AEnd := Finish;
+  end;
+  { The ending character is UTF-8 and can have more than one byte. }
+  repeat
+    Inc(AEnd);
+  until not (CharAt(AText, AEnd) in [#$80..#$BF]);
   Result := True;
 end;
 
 function Coerce(const AVersion: string; const AOptions: TSemverOptions;
   out ASemver: TSemver): Boolean;
 var
-  I: Integer;
-  Candidate, MajorText, MinorText, PatchText, Working: string;
-  Parts: TSemverStringArray;
+  I, Finish, BestFinish: Integer;
+  Candidate, Best: string;
 begin
-  Result := False;
-  if AVersion = '' then
-    Exit;
-
-  if not AOptions.RTL then
+  Best := '';
+  BestFinish := 0;
+  I := 1;
+  while I <= Length(AVersion) do
   begin
-    for I := 1 to Length(AVersion) do
-      if IsDigit(AVersion[I]) and CoerceMatchFrom(AVersion, I,
-        AOptions.IncludePrerelease, Candidate) then
-      begin
-        Parts := SplitByChar(Candidate, '.');
-        if Length(Parts) > 3 then
-          SetLength(Parts, 3);
-        MajorText := Parts[0];
-        if Length(Parts) >= 2 then
-          MinorText := Parts[1]
-        else
-          MinorText := '0';
-        if Length(Parts) >= 3 then
-          PatchText := Parts[2]
-        else
-          PatchText := '0';
-        Working := MajorText + '.' + MinorText + '.' + PatchText;
-        Exit(ParseSemver(Working, AOptions, ASemver));
-      end;
-  end
-  else
-  begin
-    for I := Length(AVersion) downto 1 do
-      if IsDigit(AVersion[I]) and CoerceMatchFrom(AVersion, I,
-        AOptions.IncludePrerelease, Candidate) then
-      begin
-        Parts := SplitByChar(Candidate, '.');
-        if Length(Parts) > 3 then
-          Parts := Copy(Parts, Length(Parts) - 3, 3);
-        MajorText := Parts[0];
-        if Length(Parts) >= 2 then
-          MinorText := Parts[1]
-        else
-          MinorText := '0';
-        if Length(Parts) >= 3 then
-          PatchText := Parts[2]
-        else
-          PatchText := '0';
-        Working := MajorText + '.' + MinorText + '.' + PatchText;
-        Exit(ParseSemver(Working, AOptions, ASemver));
-      end;
+    if not IsDigit(AVersion[I]) then
+    begin
+      Inc(I);
+      Continue;
+    end;
+    { From the right, "1.2.3.4" is 2.3.4: the first of the versions that end
+      where the last one does. }
+    if CoerceAt(AVersion, I, AOptions.IncludePrerelease, Candidate, Finish)
+      and (Finish <> BestFinish) then
+    begin
+      Best := Candidate;
+      BestFinish := Finish;
+      if not AOptions.RTL or (Finish > Length(AVersion)) then
+        Break;
+    end;
+    while IsDigit(CharAt(AVersion, I)) do
+      Inc(I);
   end;
+  Result := (Best <> '') and ParseSemver(Best, AOptions, ASemver);
 end;
 
 function ComparatorToString(const AComparator: TSemverComparator): string;
@@ -1197,42 +1296,34 @@ begin
     Result := AComparator.Operator + AComparator.Semver.Version;
 end;
 
+{ Take an operator such as ">=" off the start of the text. }
+function TakeOperator(var AText: string): string;
+begin
+  Result := '';
+  if CharAt(AText, 1) in ['<', '>'] then
+    Result := AText[1];
+  if CharAt(AText, Length(Result) + 1) = '=' then
+    Result := Result + '=';
+  Delete(AText, 1, Length(Result));
+end;
+
 function ParseComparator(const AComparator: string;
   const AOptions: TSemverOptions): TSemverComparator;
 var
-  Working, VersionText: string;
+  Working: string;
 begin
-  Working := CollapseWhitespace(Trim(AComparator));
-  Result.Operator := '';
-  Result.IsAny := False;
-  Result.Value := '';
-
+  Working := CollapseWhitespace(AComparator);
+  Result := Default(TSemverComparator);
   if Working = '' then
   begin
     Result.IsAny := True;
     Exit;
   end;
 
-  if StartsWith(Working, '>=') or StartsWith(Working, '<=') then
-  begin
-    Result.Operator := Copy(Working, 1, 2);
-    Delete(Working, 1, 2);
-  end
-  else if (Working[1] = '>') or (Working[1] = '<') or (Working[1] = '=') then
-  begin
-    Result.Operator := Working[1];
+  Result.Operator := TakeOperator(Working);
+  if CharAt(Working, 1) = ' ' then
     Delete(Working, 1, 1);
-  end;
-
-  VersionText := Trim(Working);
-  if VersionText = '' then
-  begin
-    Result.IsAny := True;
-    Result.Operator := '';
-    Exit;
-  end;
-
-  Result.Semver := MustParseSemver(VersionText, AOptions);
+  Result.Semver := MustParseSemver(Working, AOptions);
   if Result.Operator = '=' then
     Result.Operator := '';
   Result.Value := ComparatorToString(Result);
@@ -1243,450 +1334,419 @@ begin
   Result := AComparator.IsAny or (AComparator.Value = '');
 end;
 
-function ParseIntComponent(const AValue: string): Int64;
+{ Reading a range follows classes/range.js of node-semver step by
+  step, on text, because a later step reads what an earlier one wrote. }
+
+function Successor(const AComponent: string): string;
 begin
-  Result := ValidateNumericComponent(AValue);
+  Result := IntToStr(ValidateNumericComponent(AComponent) + 1);
 end;
 
-function ExpandXRangeToken(const AToken: string;
-  const AOptions: TSemverOptions): TSemverStringArray;
-var
-  Working, Operator, VersionText, LowerBoundSuffix, PrereleaseText: string;
-  Partial: TPartialSemver;
-  MajorValue, MinorValue, PatchValue: Int64;
-  HasAnyX, MajorX, MinorX, PatchX: Boolean;
+function ZeroSuffix(const AOptions: TSemverOptions): string;
 begin
-  Working := Trim(AToken);
-  SetLength(Result, 0);
-
-  Operator := '';
-  if StartsWith(Working, '>=') or StartsWith(Working, '<=') then
-  begin
-    Operator := Copy(Working, 1, 2);
-    Delete(Working, 1, 2);
-  end
-  else if (Working <> '') and ((Working[1] = '>') or (Working[1] = '<') or
-    (Working[1] = '=')) then
-  begin
-    Operator := Working[1];
-    Delete(Working, 1, 1);
-  end;
-
-  VersionText := Trim(Working);
-  if (VersionText = '') or (VersionText = '*') then
-  begin
-    SetLength(Result, 1);
-    Result[0] := '';
-    Exit;
-  end;
-
-  if not TryParsePartialSemver(VersionText, AOptions, Partial) then
-  begin
-    SetLength(Result, 1);
-    Result[0] := Operator + VersionText;
-    Exit;
-  end;
-
-  MajorX := not Partial.HasMajor or IsWildcardIdentifier(Partial.MajorText);
-  MinorX := not Partial.HasMinor or MajorX or IsWildcardIdentifier(Partial.MinorText);
-  PatchX := not Partial.HasPatch or MinorX or IsWildcardIdentifier(Partial.PatchText);
-  HasAnyX := MajorX or MinorX or PatchX;
-  if (Operator = '=') and HasAnyX then
-    Operator := '';
-
   if AOptions.IncludePrerelease then
-    PrereleaseText := '-0'
+    Result := '-0'
   else
-    PrereleaseText := '';
+    Result := '';
+end;
 
-  if MajorX then
+{ "1.2.3+build" and "1.2.3" mean the same in a range. }
+function StripBuilds(const ARange: string): string;
+var
+  I, Finish: Integer;
+begin
+  Result := ARange;
+  I := 1;
+  while I <= Length(Result) do
   begin
+    Finish := BuildEnd(Result, I, MaxInt);
+    if Finish > I then
+      Delete(Result, I, Finish - I)
+    else
+      Inc(I);
+  end;
+end;
+
+{ "1.2 - 3.4.5" becomes ">=1.2.0 <=3.4.5". Anything else stays. }
+function ExpandHyphenRange(const ARange: string;
+  const AOptions: TSemverOptions): string;
+const
+  Separator = ' - ';
+var
+  LowParts, HighParts: TVersionParts;
+  LowText, HighText: string;
+  Index: Integer;
+begin
+  Index := Pos(Separator, ARange);
+  if Index = 0 then
+    Exit(ARange);
+  LowText := Copy(ARange, 1, Index - 1);
+  HighText := Copy(ARange, Index + Length(Separator), MaxInt);
+  { A removed build can leave a space at either end. }
+  if CharAt(LowText, 1) = ' ' then
+    Delete(LowText, 1, 1);
+  if CharAt(HighText, Length(HighText)) = ' ' then
+    SetLength(HighText, Length(HighText) - 1);
+  if not MatchVersion(LowText, False, AOptions.Loose, LowParts)
+    or not MatchVersion(HighText, False, AOptions.Loose, HighParts) then
+    Exit(ARange);
+
+  if IsWildcardIdentifier(LowParts.Major) then
+    LowText := ''
+  else if IsWildcardIdentifier(LowParts.Minor) then
+    LowText := '>=' + LowParts.Major + '.0.0' + ZeroSuffix(AOptions)
+  else if IsWildcardIdentifier(LowParts.Patch) then
+    LowText := '>=' + LowParts.Major + '.' + LowParts.Minor + '.0' + ZeroSuffix(AOptions)
+  else if LowParts.Prerelease <> '' then
+    LowText := '>=' + LowText
+  else
+    LowText := '>=' + LowText + ZeroSuffix(AOptions);
+
+  if IsWildcardIdentifier(HighParts.Major) then
+    HighText := ''
+  else if IsWildcardIdentifier(HighParts.Minor) then
+    HighText := '<' + Successor(HighParts.Major) + '.0.0-0'
+  else if IsWildcardIdentifier(HighParts.Patch) then
+    HighText := '<' + HighParts.Major + '.' + Successor(HighParts.Minor) + '.0-0'
+  else if HighParts.Prerelease <> '' then
+    HighText := '<=' + HighParts.Major + '.' + HighParts.Minor + '.' + HighParts.Patch
+      + '-' + HighParts.Prerelease
+  else if AOptions.IncludePrerelease then
+    HighText := '<' + HighParts.Major + '.' + HighParts.Minor + '.'
+      + Successor(HighParts.Patch) + '-0'
+  else
+    HighText := '<=' + HighText;
+  Result := Trim(LowText + ' ' + HighText);
+end;
+
+{ The index after the version or x-range at AStart, which starts with a digit
+  or a wildcard. Unlike MatchVersion, text can follow. }
+function VersionEnd(const AText: string; const AStart: Integer): Integer;
+var
+  I, Finish, NameStart: Integer;
+  IsLoose: Boolean;
+
+  { A loose full version comes first, then a strict x-range. }
+  function ComponentEnd(const AIndex: Integer): Integer;
+  begin
+    if not IsLoose and IsWildcardChar(CharAt(AText, AIndex)) then
+      Result := AIndex + 1
+    else
+      Result := NumberEnd(AText, AIndex, IsLoose);
+  end;
+
+begin
+  for IsLoose := True downto False do
+  begin
+    Result := ComponentEnd(AStart);
+    I := 1;
+    while (Result > AStart) and (I < 3) and (CharAt(AText, Result) = '.') do
+    begin
+      Finish := ComponentEnd(Result + 1);
+      if Finish = Result + 1 then
+        Break;
+      Result := Finish;
+      Inc(I);
+    end;
+    if I = 3 then
+      Exit(BuildEnd(AText, PrereleaseEnd(AText, Result, IsLoose, NameStart)));
+  end;
+end;
+
+{ "> 1.2.3 < 2" becomes ">1.2.3 <2". }
+function JoinOperators(const ARange: string): string;
+var
+  I, Position: Integer;
+begin
+  Result := ARange;
+  I := 1;
+  while I <= Length(Result) do
+  begin
+    Position := I;
+    if CharAt(Result, I) in ['<', '>'] then
+      Inc(I)
+    else if not (Result[I] in ['v', '=', ' '])
+      and not IsDigit(Result[I]) and not IsWildcardChar(Result[I]) then
+    begin
+      Inc(I);
+      Continue;
+    end;
+    while CharAt(Result, I) in ['v', '=', ' '] do
+      Inc(I);
+    if not IsDigit(CharAt(Result, I)) and not IsWildcardChar(CharAt(Result, I)) then
+      Continue;
+
+    { The space before the operator stays, the one after it goes. }
+    if Result[Position] = ' ' then
+      Inc(Position);
+    if CharAt(Result, Position) in ['<', '>'] then
+      Inc(Position);
+    if CharAt(Result, Position) = '=' then
+      Inc(Position);
+    if CharAt(Result, Position) = ' ' then
+    begin
+      Delete(Result, Position, 1);
+      Dec(I);
+    end;
+    I := VersionEnd(Result, I);
+  end;
+end;
+
+{ "~1.2.3" becomes ">=1.2.3 <1.3.0-0". }
+function ExpandTilde(const AToken: string;
+  const AOptions: TSemverOptions): string;
+var
+  Parts: TVersionParts;
+  Text: string;
+begin
+  Result := AToken;
+  if CharAt(AToken, 1) <> '~' then
+    Exit;
+  Text := Copy(AToken, 2, MaxInt);
+  if CharAt(Text, 1) = '>' then
+    Delete(Text, 1, 1);
+  if not MatchVersion(Text, False, AOptions.Loose, Parts) then
+    Exit;
+
+  if IsWildcardIdentifier(Parts.Major) then
+    Exit('');
+  if IsWildcardIdentifier(Parts.Minor) then
+    Exit('>=' + Parts.Major + '.0.0' + ZeroSuffix(AOptions)
+      + ' <' + Successor(Parts.Major) + '.0.0-0');
+  if IsWildcardIdentifier(Parts.Patch) then
+    Result := '>=' + Parts.Major + '.' + Parts.Minor + '.0' + ZeroSuffix(AOptions)
+  else
+  begin
+    Result := '>=' + Parts.Major + '.' + Parts.Minor + '.' + Parts.Patch;
+    if Parts.Prerelease <> '' then
+      Result := Result + '-' + Parts.Prerelease;
+  end;
+  Result := Result + ' <' + Parts.Major + '.' + Successor(Parts.Minor) + '.0-0';
+end;
+
+{ "^1.2.3" becomes ">=1.2.3 <2.0.0-0". }
+function ExpandCaret(const AToken: string;
+  const AOptions: TSemverOptions): string;
+var
+  Parts: TVersionParts;
+begin
+  Result := AToken;
+  if (CharAt(AToken, 1) <> '^')
+    or not MatchVersion(Copy(AToken, 2, MaxInt), False, AOptions.Loose, Parts) then
+    Exit;
+
+  if IsWildcardIdentifier(Parts.Major) then
+    Exit('');
+  if IsWildcardIdentifier(Parts.Minor) then
+    Result := '>=' + Parts.Major + '.0.0' + ZeroSuffix(AOptions)
+  else if IsWildcardIdentifier(Parts.Patch) then
+    Result := '>=' + Parts.Major + '.' + Parts.Minor + '.0' + ZeroSuffix(AOptions)
+  else
+  begin
+    Result := '>=' + Parts.Major + '.' + Parts.Minor + '.' + Parts.Patch;
+    if Parts.Prerelease <> '' then
+      Result := Result + '-' + Parts.Prerelease;
+  end;
+
+  if (Parts.Major <> '0') or IsWildcardIdentifier(Parts.Minor) then
+    Result := Result + ' <' + Successor(Parts.Major) + '.0.0-0'
+  else if (Parts.Minor <> '0') or IsWildcardIdentifier(Parts.Patch) then
+    Result := Result + ' <0.' + Successor(Parts.Minor) + '.0-0'
+  else
+    Result := Result + ' <0.0.' + Successor(Parts.Patch) + '-0';
+end;
+
+{ "1.x" becomes ">=1.0.0 <2.0.0-0", and ">1.2" becomes ">=1.3.0". }
+function ExpandXRange(const AToken: string;
+  const AOptions: TSemverOptions): string;
+var
+  Parts: TVersionParts;
+  Operator, Text: string;
+begin
+  Result := AToken;
+  Text := AToken;
+  Operator := TakeOperator(Text);
+  if not MatchVersion(Text, False, AOptions.Loose, Parts) then
+    Exit;
+  { A number after a wildcard, as in "1.x.3", is no x-range. }
+  if IsWildcardIdentifier(Parts.Major) and not IsWildcardIdentifier(Parts.Minor)
+    or IsWildcardIdentifier(Parts.Minor) and not IsWildcardIdentifier(Parts.Patch) then
+    Exit;
+
+  if IsWildcardIdentifier(Parts.Major) then
+  begin
+    { No version is above or below every version. }
     if (Operator = '>') or (Operator = '<') then
-    begin
-      SetLength(Result, 1);
-      Result[0] := '<0.0.0-0';
-    end
-    else
-    begin
-      SetLength(Result, 1);
-      Result[0] := '';
-    end;
+      Exit(NULL_COMPARATOR);
+    Exit('');
+  end;
+  if not IsWildcardIdentifier(Parts.Patch) then
     Exit;
+
+  if (Operator = '') or (Operator = '=') then
+  begin
+    if IsWildcardIdentifier(Parts.Minor) then
+      Exit('>=' + Parts.Major + '.0.0' + ZeroSuffix(AOptions)
+        + ' <' + Successor(Parts.Major) + '.0.0-0');
+    Exit('>=' + Parts.Major + '.' + Parts.Minor + '.0' + ZeroSuffix(AOptions)
+      + ' <' + Parts.Major + '.' + Successor(Parts.Minor) + '.0-0');
   end;
 
-  MajorValue := ParseIntComponent(Partial.MajorText);
-  if Partial.HasMinor and not IsWildcardIdentifier(Partial.MinorText) then
-    MinorValue := ParseIntComponent(Partial.MinorText)
-  else
-    MinorValue := 0;
-  if Partial.HasPatch and not IsWildcardIdentifier(Partial.PatchText) then
-    PatchValue := ParseIntComponent(Partial.PatchText)
-  else
-    PatchValue := 0;
-
-  if (Operator <> '') and HasAnyX then
+  { Above "1.2" starts at 1.3.0, and up to "1.2" ends there. }
+  if (Operator = '>') or (Operator = '<=') then
   begin
-    if MinorX then
-      MinorValue := 0;
-    PatchValue := 0;
-
+    if IsWildcardIdentifier(Parts.Minor) then
+      Parts.Major := Successor(Parts.Major)
+    else
+      Parts.Minor := Successor(Parts.Minor);
     if Operator = '>' then
-    begin
-      Operator := '>=';
-      if MinorX then
-      begin
-        Inc(MajorValue);
-        MinorValue := 0;
-        PatchValue := 0;
-      end
-      else
-      begin
-        Inc(MinorValue);
-        PatchValue := 0;
-      end;
-    end
-    else if Operator = '<=' then
-    begin
+      Operator := '>='
+    else
       Operator := '<';
-      if MinorX then
-        Inc(MajorValue)
-      else
-        Inc(MinorValue);
+  end;
+  if IsWildcardIdentifier(Parts.Minor) then
+    Parts.Minor := '0';
+  Result := Operator + Parts.Major + '.' + Parts.Minor + '.0';
+  if Operator = '<' then
+    Result := Result + '-0'
+  else
+    Result := Result + ZeroSuffix(AOptions);
+end;
+
+{ node-semver drops the first star left over, so "1.2.3*" is "1.2.3". }
+function StripStar(const AToken: string): string;
+var
+  Start, Star: Integer;
+begin
+  Result := AToken;
+  Star := Pos('*', AToken);
+  if Star = 0 then
+    Exit;
+  Start := Star;
+  if CharAt(AToken, Start - 1) = '=' then
+    Dec(Start);
+  if CharAt(AToken, Start - 1) in ['<', '>'] then
+    Dec(Start);
+  Delete(Result, Start, Star - Start + 1);
+end;
+
+{ Expanding one token can give two. An "any version" between two comparators is dropped, as node-semver drops it.
+  That matters in loose mode, where the comparators can turn out invalid. }
+function ExpandTokens(const ATokens: TSemverStringArray;
+  const AOptions: TSemverOptions): TSemverStringArray;
+var
+  Token, Comparator: string;
+begin
+  Result := nil;
+  for Token in ATokens do
+    for Comparator in SplitByChar(StripStar(ExpandXRange(
+      ExpandTilde(ExpandCaret(Token, AOptions), AOptions), AOptions)), ' ') do
+    begin
+      if (High(Result) < 1) or (Result[High(Result)] <> '') then
+        SetLength(Result, Length(Result) + 1);
+      Result[High(Result)] := Comparator;
     end;
-
-    if Operator = '<' then
-      LowerBoundSuffix := '-0'
-    else
-      LowerBoundSuffix := PrereleaseText;
-
-    SetLength(Result, 1);
-    Result[0] := Operator + IntToStr(MajorValue) + '.' + IntToStr(MinorValue) +
-      '.' + IntToStr(PatchValue) + LowerBoundSuffix;
-    Exit;
-  end;
-
-  if MinorX then
-  begin
-    SetLength(Result, 2);
-    Result[0] := '>=' + IntToStr(MajorValue) + '.0.0' + PrereleaseText;
-    Result[1] := '<' + IntToStr(MajorValue + 1) + '.0.0-0';
-    Exit;
-  end;
-
-  if PatchX then
-  begin
-    SetLength(Result, 2);
-    Result[0] := '>=' + IntToStr(MajorValue) + '.' + IntToStr(MinorValue) +
-      '.0' + PrereleaseText;
-    Result[1] := '<' + IntToStr(MajorValue) + '.' + IntToStr(MinorValue + 1) +
-      '.0-0';
-    Exit;
-  end;
-
-  SetLength(Result, 1);
-  Result[0] := Operator + VersionText;
 end;
 
-function ExpandTildeToken(const AToken: string;
-  const AOptions: TSemverOptions): TSemverStringArray;
+function HasComparator(const ASet: TSemverComparatorArray;
+  const AValue: string): Boolean;
 var
-  Partial: TPartialSemver;
-  MajorValue, MinorValue, PatchValue: Int64;
-  VersionText, LowerBoundSuffix: string;
+  I: Integer;
 begin
-  VersionText := Trim(AToken);
-  Delete(VersionText, 1, 1);
-  if StartsWith(VersionText, '>') then
-    Delete(VersionText, 1, 1);
-  if not TryParsePartialSemver(VersionText, AOptions, Partial) then
-  begin
-    SetLength(Result, 1);
-    Result[0] := AToken;
-    Exit;
-  end;
-
-  if not Partial.HasMajor or IsWildcardIdentifier(Partial.MajorText) then
-  begin
-    SetLength(Result, 1);
-    Result[0] := '';
-    Exit;
-  end;
-
-  MajorValue := ParseIntComponent(Partial.MajorText);
-  if Partial.HasMinor and not IsWildcardIdentifier(Partial.MinorText) then
-    MinorValue := ParseIntComponent(Partial.MinorText)
-  else
-    MinorValue := 0;
-  if Partial.HasPatch and not IsWildcardIdentifier(Partial.PatchText) then
-    PatchValue := ParseIntComponent(Partial.PatchText)
-  else
-    PatchValue := 0;
-
-  if AOptions.IncludePrerelease then
-    LowerBoundSuffix := '-0'
-  else
-    LowerBoundSuffix := '';
-
-  if not Partial.HasMinor or IsWildcardIdentifier(Partial.MinorText) then
-  begin
-    SetLength(Result, 2);
-    Result[0] := '>=' + IntToStr(MajorValue) + '.0.0';
-    Result[1] := '<' + IntToStr(MajorValue + 1) + '.0.0-0';
-  end
-  else if not Partial.HasPatch or IsWildcardIdentifier(Partial.PatchText) then
-  begin
-    SetLength(Result, 2);
-    Result[0] := '>=' + IntToStr(MajorValue) + '.' + IntToStr(MinorValue) +
-      '.0';
-    Result[1] := '<' + IntToStr(MajorValue) + '.' + IntToStr(MinorValue + 1) +
-      '.0-0';
-  end
-  else
-  begin
-    SetLength(Result, 2);
-    Result[0] := '>=' + IntToStr(MajorValue) + '.' + IntToStr(MinorValue) +
-      '.' + IntToStr(PatchValue) + LowerBoundSuffix;
-    Result[1] := '<' + IntToStr(MajorValue) + '.' + IntToStr(MinorValue + 1) +
-      '.0-0';
-  end;
+  for I := 0 to High(ASet) do
+    if ASet[I].Value = AValue then
+      Exit(True);
+  Result := False;
 end;
 
-function ExpandCaretToken(const AToken: string;
-  const AOptions: TSemverOptions): TSemverStringArray;
+{ Loose mode drops text that is no comparator, and keeps one whose number is
+  too large, which is an error. }
+function LooksLikeComparator(const AToken: string): Boolean;
 var
-  Partial: TPartialSemver;
-  MajorValue, MinorValue, PatchValue: Int64;
-  LowerBoundSuffix: string;
-  VersionText: string;
+  Text: string;
+  Parts: TVersionParts;
 begin
-  VersionText := Trim(AToken);
-  Delete(VersionText, 1, 1);
-  if not TryParsePartialSemver(VersionText, AOptions, Partial) then
-  begin
-    SetLength(Result, 1);
-    Result[0] := AToken;
-    Exit;
-  end;
-
-  if not Partial.HasMajor or IsWildcardIdentifier(Partial.MajorText) then
-  begin
-    SetLength(Result, 1);
-    Result[0] := '';
-    Exit;
-  end;
-
-  MajorValue := ParseIntComponent(Partial.MajorText);
-  if Partial.HasMinor and not IsWildcardIdentifier(Partial.MinorText) then
-    MinorValue := ParseIntComponent(Partial.MinorText)
-  else
-    MinorValue := 0;
-  if Partial.HasPatch and not IsWildcardIdentifier(Partial.PatchText) then
-    PatchValue := ParseIntComponent(Partial.PatchText)
-  else
-    PatchValue := 0;
-
-  if AOptions.IncludePrerelease then
-    LowerBoundSuffix := '-0'
-  else
-    LowerBoundSuffix := '';
-
-  if not Partial.HasMinor or IsWildcardIdentifier(Partial.MinorText) then
-  begin
-    SetLength(Result, 2);
-    Result[0] := '>=' + IntToStr(MajorValue) + '.0.0' + LowerBoundSuffix;
-    Result[1] := '<' + IntToStr(MajorValue + 1) + '.0.0-0';
-    Exit;
-  end;
-
-  if not Partial.HasPatch or IsWildcardIdentifier(Partial.PatchText) then
-  begin
-    SetLength(Result, 2);
-    Result[0] := '>=' + IntToStr(MajorValue) + '.' + IntToStr(MinorValue) +
-      '.0' + LowerBoundSuffix;
-    if MajorValue = 0 then
-      Result[1] := '<0.' + IntToStr(MinorValue + 1) + '.0-0'
-    else
-      Result[1] := '<' + IntToStr(MajorValue + 1) + '.0.0-0';
-    Exit;
-  end;
-
-  SetLength(Result, 2);
-  Result[0] := '>=' + IntToStr(MajorValue) + '.' + IntToStr(MinorValue) +
-    '.' + IntToStr(PatchValue) + LowerBoundSuffix;
-  if MajorValue = 0 then
-  begin
-    if MinorValue = 0 then
-      Result[1] := '<0.0.' + IntToStr(PatchValue + 1) + '-0'
-    else
-      Result[1] := '<0.' + IntToStr(MinorValue + 1) + '.0-0';
-  end
-  else
-    Result[1] := '<' + IntToStr(MajorValue + 1) + '.0.0-0';
+  Text := AToken;
+  TakeOperator(Text);
+  Result := (AToken = '') or MatchVersion(Text, True, True, Parts);
 end;
 
-function AppendStringArray(const ALeft,
-  ARight: TSemverStringArray): TSemverStringArray;
+{ Removes one space after each `~` or `~>`, and the `>` with it. }
+function JoinTildes(const ARange: string): string;
 var
-  LeftLength, I: Integer;
+  I, Space: Integer;
 begin
-  Result := ALeft;
-  LeftLength := Length(Result);
-  SetLength(Result, LeftLength + Length(ARight));
-  for I := 0 to High(ARight) do
-    Result[LeftLength + I] := ARight[I];
+  Result := ARange;
+  for I := 1 to Length(ARange) do
+  begin
+    if CharAt(Result, I) <> '~' then
+      Continue;
+    Space := I + 1;
+    if CharAt(Result, Space) = '>' then
+      Inc(Space);
+    if CharAt(Result, Space) = ' ' then
+      Delete(Result, I + 1, Space - I);
+  end;
 end;
 
-function ExpandComparatorToken(const AToken: string;
-  const AOptions: TSemverOptions): TSemverStringArray;
-begin
-  if (AToken = '') or (AToken = '*') then
-  begin
-    SetLength(Result, 1);
-    Result[0] := '';
-    Exit;
-  end;
-
-  if StartsWith(AToken, '~') then
-    Exit(ExpandTildeToken(AToken, AOptions));
-  if StartsWith(AToken, '^') then
-    Exit(ExpandCaretToken(AToken, AOptions));
-  Result := ExpandXRangeToken(AToken, AOptions);
-end;
-
-function ExpandHyphenLowerBound(const AToken: string;
-  const AOptions: TSemverOptions): TSemverStringArray;
-var
-  Partial: TPartialSemver;
-  MajorValue, MinorValue, PatchValue: Int64;
-  Suffix: string;
-begin
-  if not TryParsePartialSemver(AToken, AOptions, Partial) then
-    Exit(ExpandComparatorToken('>=' + AToken, AOptions));
-  if not Partial.HasMajor or IsWildcardIdentifier(Partial.MajorText) then
-  begin
-    SetLength(Result, 1);
-    Result[0] := '';
-    Exit;
-  end;
-
-  MajorValue := ParseIntComponent(Partial.MajorText);
-  if Partial.HasMinor and not IsWildcardIdentifier(Partial.MinorText) then
-    MinorValue := ParseIntComponent(Partial.MinorText)
-  else
-    MinorValue := 0;
-  if Partial.HasPatch and not IsWildcardIdentifier(Partial.PatchText) then
-    PatchValue := ParseIntComponent(Partial.PatchText)
-  else
-    PatchValue := 0;
-
-  Suffix := '';
-  if Partial.PrereleaseText <> '' then
-    Suffix := '-' + Partial.PrereleaseText;
-  if (Suffix = '') and AOptions.IncludePrerelease then
-    Suffix := '-0';
-  if Partial.BuildText <> '' then
-    Suffix := Suffix + '+' + Partial.BuildText;
-  SetLength(Result, 1);
-  Result[0] := '>=' + IntToStr(MajorValue) + '.' + IntToStr(MinorValue) +
-    '.' + IntToStr(PatchValue) + Suffix;
-end;
-
-function ExpandHyphenUpperBound(const AToken: string;
-  const AOptions: TSemverOptions): TSemverStringArray;
-var
-  Partial: TPartialSemver;
-  MajorValue, MinorValue, PatchValue: Int64;
-  Suffix: string;
-begin
-  if not TryParsePartialSemver(AToken, AOptions, Partial) then
-    Exit(ExpandComparatorToken('<=' + AToken, AOptions));
-  if not Partial.HasMajor or IsWildcardIdentifier(Partial.MajorText) then
-  begin
-    SetLength(Result, 1);
-    Result[0] := '';
-    Exit;
-  end;
-
-  MajorValue := ParseIntComponent(Partial.MajorText);
-  if not Partial.HasMinor or IsWildcardIdentifier(Partial.MinorText) then
-  begin
-    SetLength(Result, 1);
-    Result[0] := '<' + IntToStr(MajorValue + 1) + '.0.0-0';
-    Exit;
-  end;
-
-  MinorValue := ParseIntComponent(Partial.MinorText);
-  if not Partial.HasPatch or IsWildcardIdentifier(Partial.PatchText) then
-  begin
-    SetLength(Result, 1);
-    Result[0] := '<' + IntToStr(MajorValue) + '.' +
-      IntToStr(MinorValue + 1) + '.0-0';
-    Exit;
-  end;
-
-  PatchValue := ParseIntComponent(Partial.PatchText);
-  Suffix := '';
-  if Partial.PrereleaseText <> '' then
-    Suffix := '-' + Partial.PrereleaseText;
-  if Partial.BuildText <> '' then
-    Suffix := Suffix + '+' + Partial.BuildText;
-  SetLength(Result, 1);
-  if AOptions.IncludePrerelease and (Partial.PrereleaseText = '') then
-    Result[0] := '<' + IntToStr(MajorValue) + '.' + IntToStr(MinorValue) +
-      '.' + IntToStr(PatchValue + 1) + '-0'
-  else
-    Result[0] := '<=' + IntToStr(MajorValue) + '.' + IntToStr(MinorValue) +
-      '.' + IntToStr(PatchValue) + Suffix;
-end;
-
+{ An empty result means that loose mode dropped every comparator. }
 function ParseRangeSet(const ARangePart: string;
   const AOptions: TSemverOptions): TSemverComparatorArray;
 var
-  Working, LeftPart, RightPart: string;
-  Tokens, ExpandedTokens: TSemverStringArray;
-  I, Count: Integer;
+  Range, Token: string;
+  Comparator: TSemverComparator;
+  HasAny: Boolean;
 begin
-  Working := CollapseWhitespace(ARangePart);
-  if Pos(' - ', Working) > 0 then
+  Range := JoinOperators(ExpandHyphenRange(StripBuilds(ARangePart), AOptions));
+  Range := StringReplace(JoinTildes(Range), '^ ', '^', [rfReplaceAll]);
+
+  Result := nil;
+  HasAny := False;
+  for Token in ExpandTokens(SplitByChar(Range, ' '), AOptions) do
   begin
-    LeftPart := Copy(Working, 1, Pos(' - ', Working) - 1);
-    RightPart := Copy(Working, Pos(' - ', Working) + 3, MaxInt);
-    Tokens := ExpandHyphenLowerBound(LeftPart, AOptions);
-    ExpandedTokens := ExpandHyphenUpperBound(RightPart, AOptions);
-    Tokens := AppendStringArray(Tokens, ExpandedTokens);
+    if AOptions.Loose and not LooksLikeComparator(Token) then
+      Continue;
+    if (Token = '') or (Token = '>=0.0.0' + ZeroSuffix(AOptions)) then
+    begin
+      HasAny := True;
+      Continue;
+    end;
+    Comparator := ParseComparator(Token, AOptions);
+    if HasComparator(Result, Comparator.Value) then
+      Continue;
+    SetLength(Result, Length(Result) + 1);
+    Result[High(Result)] := Comparator;
+  end;
+
+  if HasComparator(Result, NULL_COMPARATOR) then
+  begin
+    Result[0] := ParseComparator(NULL_COMPARATOR, AOptions);
+    SetLength(Result, 1);
   end
-  else
-  begin
-    Tokens := SplitByChar(Working, ' ');
-    ExpandedTokens := nil;
-    for I := 0 to High(Tokens) do
-      ExpandedTokens := AppendStringArray(ExpandedTokens,
-        ExpandComparatorToken(Tokens[I], AOptions));
-    Tokens := ExpandedTokens;
-  end;
-
-  SetLength(Result, 0);
-  Count := 0;
-  for I := 0 to High(Tokens) do
-  begin
-    if Tokens[I] = '' then
-      Continue;
-    if Tokens[I] = '>=0.0.0' then
-      Continue;
-    if AOptions.IncludePrerelease and (Tokens[I] = '>=0.0.0-0') then
-      Continue;
-    SetLength(Result, Count + 1);
-    Result[Count] := ParseComparator(Tokens[I], AOptions);
-    Inc(Count);
-  end;
-
-  if Count = 0 then
+  else if HasAny and (Length(Result) = 0) then
   begin
     SetLength(Result, 1);
-    Result[0].IsAny := True;
-    Result[0].Operator := '';
-    Result[0].Value := '';
+    Result[0] := ParseComparator('', AOptions);
   end;
+end;
+
+{ One alternative that accepts everything stands for the whole range, and one
+  that accepts nothing counts only when there is no other. }
+function ReduceSets(const ASets: TSemverComparatorSets): TSemverComparatorSets;
+var
+  I: Integer;
+begin
+  Result := nil;
+  for I := 0 to High(ASets) do
+    if ASets[I][0].Value <> NULL_COMPARATOR then
+    begin
+      if ASets[I][0].IsAny then
+        Exit(Copy(ASets, I, 1));
+      SetLength(Result, Length(Result) + 1);
+      Result[High(Result)] := ASets[I];
+    end;
+  if Length(Result) = 0 then
+    Result := Copy(ASets, 0, 1);
 end;
 
 function RangeToString(const ARange: TSemverRange): string;
@@ -1713,21 +1773,24 @@ end;
 function ParseRange(const ARange: string; const AOptions: TSemverOptions;
   out AParsedRange: TSemverRange): Boolean;
 var
-  Parts: TSemverStringArray;
-  I, Count: Integer;
+  Part: string;
+  Comparators: TSemverComparatorArray;
+  Sets: TSemverComparatorSets;
 begin
+  AParsedRange := Default(TSemverRange);
   try
     AParsedRange.Options := AOptions;
-    AParsedRange.Raw := CollapseWhitespace(Trim(ARange));
-    Parts := SplitByString(AParsedRange.Raw, '||');
-    SetLength(AParsedRange.SetOfComparators, 0);
-    Count := 0;
-    for I := 0 to High(Parts) do
+    AParsedRange.Raw := CollapseWhitespace(ARange);
+    Sets := nil;
+    for Part in SplitByString(AParsedRange.Raw, '||') do
     begin
-      SetLength(AParsedRange.SetOfComparators, Count + 1);
-      AParsedRange.SetOfComparators[Count] := ParseRangeSet(Trim(Parts[I]), AOptions);
-      Inc(Count);
+      Comparators := ParseRangeSet(CollapseWhitespace(Part), AOptions);
+      if Length(Comparators) = 0 then
+        Continue;
+      SetLength(Sets, Length(Sets) + 1);
+      Sets[High(Sets)] := Comparators;
     end;
+    AParsedRange.SetOfComparators := ReduceSets(Sets);
     AParsedRange.Formatted := RangeToString(AParsedRange);
     Result := Length(AParsedRange.SetOfComparators) > 0;
   except
@@ -1759,11 +1822,20 @@ begin
 end;
 
 function ComparatorTest(const AComparator: TSemverComparator;
-  const AVersion: TSemver; const AOptions: TSemverOptions): Boolean;
+  const AVersion: TSemver): Boolean;
+var
+  Comparison: Integer;
 begin
   if AComparator.IsAny then
     Exit(True);
-  Result := Cmp(AVersion.Version, AComparator.Operator, AComparator.Semver.Version, AOptions);
+  Comparison := CompareSemverValues(AVersion, AComparator.Semver);
+  case Comparison of
+    -1: Result := StartsWith(AComparator.Operator, '<');
+    1: Result := StartsWith(AComparator.Operator, '>');
+  else
+    Result := (AComparator.Operator = '') or
+      EndsWith(AComparator.Operator, '=');
+  end;
 end;
 
 function ComparatorIntersects(const ALeft, ARight: TSemverComparator;
@@ -1791,7 +1863,7 @@ begin
   end;
 
   if AOptions.IncludePrerelease and
-    ((LeftComparator.Value = '<0.0.0-0') or (RightComparator.Value = '<0.0.0-0')) then
+    ((LeftComparator.Value = NULL_COMPARATOR) or (RightComparator.Value = NULL_COMPARATOR)) then
     Exit(False);
   if (not AOptions.IncludePrerelease) and
     (StartsWith(LeftComparator.Value, '<0.0.0') or StartsWith(RightComparator.Value, '<0.0.0')) then
@@ -1820,7 +1892,7 @@ var
   Allowed: TSemver;
 begin
   for I := 0 to High(ASet) do
-    if not ComparatorTest(ASet[I], AVersion, AOptions) then
+    if not ComparatorTest(ASet[I], AVersion) then
       Exit(False);
 
   if (Length(AVersion.Prerelease) > 0) and not AOptions.IncludePrerelease then
@@ -1947,10 +2019,10 @@ function MinVersion(const ARange: string;
   const AOptions: TSemverOptions): string;
 var
   ParsedRange: TSemverRange;
-  MinValue: TSemver;
-  I, J: Integer;
-  ComparatorVersion: TSemver;
-  SetMin: string;
+  Comparators: TSemverComparatorArray;
+  Comparator: TSemverComparator;
+  Candidate, SetMin, Lowest: TSemver;
+  HasSetMin, HasLowest: Boolean;
 begin
   ParsedRange := MustParseRange(ARange, AOptions);
   if Satisfies('0.0.0', ARange, AOptions) then
@@ -1958,43 +2030,43 @@ begin
   if Satisfies('0.0.0-0', ARange, AOptions) then
     Exit('0.0.0-0');
 
-  Result := '';
-  for I := 0 to High(ParsedRange.SetOfComparators) do
+  HasLowest := False;
+  for Comparators in ParsedRange.SetOfComparators do
   begin
-    SetMin := '';
-    for J := 0 to High(ParsedRange.SetOfComparators[I]) do
+    HasSetMin := False;
+    for Comparator in Comparators do
     begin
-      if ParsedRange.SetOfComparators[I][J].IsAny then
+      if Comparator.IsAny or StartsWith(Comparator.Operator, '<') then
         Continue;
-      ComparatorVersion := ParsedRange.SetOfComparators[I][J].Semver;
-      if ParsedRange.SetOfComparators[I][J].Operator = '>' then
+      Candidate := Comparator.Semver;
+      if Comparator.Operator = '>' then
       begin
-        if Length(ComparatorVersion.Prerelease) = 0 then
-          Inc(ComparatorVersion.Patch)
+        { The next version: a higher patch, or one more identifier. }
+        if Length(Candidate.Prerelease) = 0 then
+          Inc(Candidate.Patch)
         else
         begin
-          SetLength(ComparatorVersion.Prerelease,
-            Length(ComparatorVersion.Prerelease) + 1);
-          ComparatorVersion.Prerelease[High(ComparatorVersion.Prerelease)].Kind := sikNumeric;
-          ComparatorVersion.Prerelease[High(ComparatorVersion.Prerelease)].NumericValue := 0;
-          ComparatorVersion.Prerelease[High(ComparatorVersion.Prerelease)].TextValue := '0';
+          SetLength(Candidate.Prerelease, Length(Candidate.Prerelease) + 1);
+          Candidate.Prerelease[High(Candidate.Prerelease)].Kind := sikNumeric;
+          Candidate.Prerelease[High(Candidate.Prerelease)].NumericValue := 0;
+          Candidate.Prerelease[High(Candidate.Prerelease)].TextValue := '0';
         end;
-        ComparatorVersion.Version := NormalizeVersion(ComparatorVersion);
-        SetMin := ComparatorVersion.Version;
-      end
-      else if (ParsedRange.SetOfComparators[I][J].Operator = '') or
-        (ParsedRange.SetOfComparators[I][J].Operator = '>=') then
-      begin
-        if (SetMin = '') or (Compare(ComparatorVersion.Version, SetMin, AOptions) > 0) then
-          SetMin := ComparatorVersion.Version;
+        Candidate.Version := NormalizeVersion(Candidate);
       end;
+      if not HasSetMin or (CompareSemverValues(Candidate, SetMin) > 0) then
+        SetMin := Candidate;
+      HasSetMin := True;
     end;
-    if (SetMin <> '') and ((Result = '') or (Compare(SetMin, Result, AOptions) < 0)) then
-      Result := SetMin;
+    if HasSetMin and (not HasLowest or
+      (CompareSemverValues(SetMin, Lowest) < 0)) then
+      Lowest := SetMin;
+    HasLowest := HasLowest or HasSetMin;
   end;
 
-  if (Result <> '') and Satisfies(Result, ARange, AOptions) then
-    Exit;
+  if HasLowest then
+    for Comparators in ParsedRange.SetOfComparators do
+      if TestComparatorSet(Comparators, Lowest, AOptions) then
+        Exit(Lowest.Version);
   Result := '';
 end;
 
@@ -2006,12 +2078,19 @@ var
   I, J: Integer;
   HighComparator, LowComparator, ComparatorValue: TSemverComparator;
   GreaterComparator, GreaterEqualComparator: string;
+
+  { Compare in the asked direction: for '<' the order is reversed, so the
+    "high" comparator is the lowest one and "less" means higher. }
+  function CompareTowards(const ALeft, ARight: TSemver): Integer;
+  begin
+    Result := CompareSemverValues(ALeft, ARight);
+    if AHilo = '<' then
+      Result := -Result;
+  end;
+
 begin
   ParsedVersion := MustParseSemver(AVersion, AOptions);
   ParsedRange := MustParseRange(ARange, AOptions);
-  if Satisfies(AVersion, ARange, AOptions) then
-    Exit(False);
-
   if AHilo = '>' then
   begin
     GreaterComparator := '>';
@@ -2025,18 +2104,30 @@ begin
   else
     raise ESemverTypeError.Create('Must provide a hilo val of "<" or ">"');
 
+  if Satisfies(AVersion, ARange, AOptions) then
+    Exit(False);
+
   for I := 0 to High(ParsedRange.SetOfComparators) do
   begin
-    HighComparator := ParsedRange.SetOfComparators[I][0];
-    LowComparator := ParsedRange.SetOfComparators[I][0];
     for J := 0 to High(ParsedRange.SetOfComparators[I]) do
     begin
       ComparatorValue := ParsedRange.SetOfComparators[I][J];
       if ComparatorValue.IsAny then
-        Continue;
-      if CompareSemverValues(ComparatorValue.Semver, HighComparator.Semver) > 0 then
+      begin
+        ComparatorValue.IsAny := False;
+        ComparatorValue.Operator := '>=';
+        ComparatorValue.Semver := MustParseSemver('0.0.0', AOptions);
+      end;
+      if J = 0 then
+      begin
         HighComparator := ComparatorValue;
-      if CompareSemverValues(ComparatorValue.Semver, LowComparator.Semver) < 0 then
+        LowComparator := ComparatorValue;
+      end
+      else if CompareTowards(ComparatorValue.Semver,
+        HighComparator.Semver) > 0 then
+        HighComparator := ComparatorValue
+      else if CompareTowards(ComparatorValue.Semver,
+        LowComparator.Semver) < 0 then
         LowComparator := ComparatorValue;
     end;
 
@@ -2044,10 +2135,10 @@ begin
       (HighComparator.Operator = GreaterEqualComparator) then
       Exit(False);
     if ((LowComparator.Operator = '') or (LowComparator.Operator = GreaterComparator)) and
-      (Cmp(ParsedVersion.Version, '<=', LowComparator.Semver.Version, AOptions)) then
+      (CompareTowards(ParsedVersion, LowComparator.Semver) <= 0) then
       Exit(False)
     else if (LowComparator.Operator = GreaterEqualComparator) and
-      Cmp(ParsedVersion.Version, '<', LowComparator.Semver.Version, AOptions) then
+      (CompareTowards(ParsedVersion, LowComparator.Semver) < 0) then
       Exit(False);
   end;
   Result := True;
@@ -2073,16 +2164,26 @@ var
     MaxValue: string;
   end;
   SortedVersions: TSemverStringArray;
-  I, RangeCount: Integer;
+  I, First, Last, Middle, RangeCount: Integer;
   FirstValue, PreviousValue, CurrentValue, Simplified, OriginalValue: string;
 begin
   SetLength(SortedVersions, Length(AVersions));
-  for I := Low(AVersions) to High(AVersions) do
-    SortedVersions[I - Low(AVersions)] := AVersions[I];
-  while True do
+  for I := 0 to High(AVersions) do
   begin
-    Result := '';
-    Break;
+    { Versions that compare equal keep their order. }
+    First := 0;
+    Last := I;
+    while First < Last do
+    begin
+      Middle := (First + Last) div 2;
+      if Compare(SortedVersions[Middle], AVersions[I], AOptions) <= 0 then
+        First := Middle + 1
+      else
+        Last := Middle;
+    end;
+    for Last := I downto First + 1 do
+      SortedVersions[Last] := SortedVersions[Last - 1];
+    SortedVersions[First] := AVersions[I];
   end;
 
   FirstValue := '';
@@ -2162,91 +2263,171 @@ begin
   end;
 end;
 
-function HigherGreaterThanComparator(const ALeft,
-  ARight: TSemverComparator; const AOptions: TSemverOptions): TSemverComparator;
+{ Of two lower bounds, whether the second is the stricter one. }
+function IsHigherLowerBound(const ACurrent, AOther: TSemverComparator): Boolean;
 var
   Comparison: Integer;
 begin
-  if ALeft.Value = '' then
-    Exit(ARight);
-  Comparison := CompareSemverValues(ALeft.Semver, ARight.Semver);
-  if Comparison > 0 then
-    Exit(ALeft);
-  if Comparison < 0 then
-    Exit(ARight);
-  if (ARight.Operator = '>') and (ALeft.Operator = '>=') then
-    Exit(ARight);
-  Result := ALeft;
+  Comparison := CompareSemverValues(AOther.Semver, ACurrent.Semver);
+  Result := (Comparison > 0) or ((Comparison = 0) and
+    (AOther.Operator = '>') and (ACurrent.Operator = '>='));
 end;
 
-function LowerLessThanComparator(const ALeft,
-  ARight: TSemverComparator; const AOptions: TSemverOptions): TSemverComparator;
+{ Of two upper bounds, whether the second is the stricter one. }
+function IsLowerUpperBound(const ACurrent, AOther: TSemverComparator): Boolean;
 var
   Comparison: Integer;
 begin
-  if ALeft.Value = '' then
-    Exit(ARight);
-  Comparison := CompareSemverValues(ALeft.Semver, ARight.Semver);
-  if Comparison < 0 then
-    Exit(ALeft);
-  if Comparison > 0 then
-    Exit(ARight);
-  if (ARight.Operator = '<') and (ALeft.Operator = '<=') then
-    Exit(ARight);
-  Result := ALeft;
+  Comparison := CompareSemverValues(AOther.Semver, ACurrent.Semver);
+  Result := (Comparison < 0) or ((Comparison = 0) and
+    (AOther.Operator = '<') and (ACurrent.Operator = '<='));
 end;
 
+function IsLowerBound(const AComparator: TSemverComparator): Boolean;
+begin
+  Result := (AComparator.Operator = '>') or (AComparator.Operator = '>=');
+end;
+
+function IsUpperBound(const AComparator: TSemverComparator): Boolean;
+begin
+  Result := (AComparator.Operator = '<') or (AComparator.Operator = '<=');
+end;
+
+type
+  TSubsetResult = (srSubset, srNotSubset, srNoVersions);
+
+{ Whether one alternative lies within another, by the rules at the top of
+  node-semver's ranges/subset.js. }
 function SimpleSubset(const ASubSet, ADomainSet: TSemverComparatorArray;
-  const AOptions: TSemverOptions; out AHasNonNull: Boolean): Boolean;
+  const AOptions: TSemverOptions): TSubsetResult;
 var
-  EqComparator, GreaterThanComparator, LessThanComparator, DomainComparator: TSemverComparator;
-  I: Integer;
+  SubSet, DomainSet: TSemverComparatorArray;
+  Exact, Lower, Upper, Comparator: TSemverComparator;
+  HasExact, HasLower, HasUpper, HasDomainLower, HasDomainUpper: Boolean;
+  LowerNeedsPrerelease, UpperNeedsPrerelease, SameVersion: Boolean;
+  Comparison: Integer;
+
+  function EveryVersion: TSemverComparatorArray;
+  begin
+    SetLength(Result, 1);
+    Result[0] := ParseComparator('>=0.0.0' + ZeroSuffix(AOptions), AOptions);
+  end;
+
+  function OffersPrerelease(const AOffer, ABound: TSemverComparator): Boolean;
+  begin
+    Result := (Length(AOffer.Semver.Prerelease) > 0) and
+      (CompareSemverMain(AOffer.Semver, ABound.Semver) = 0);
+  end;
+
 begin
-  AHasNonNull := False;
-  EqComparator.Value := '';
-  GreaterThanComparator.Value := '';
-  LessThanComparator.Value := '';
-
-  for I := 0 to High(ASubSet) do
+  SubSet := ASubSet;
+  DomainSet := ADomainSet;
+  if IsAnyComparator(SubSet[0]) then
   begin
-    if (ASubSet[I].Operator = '>') or (ASubSet[I].Operator = '>=') then
-      GreaterThanComparator := HigherGreaterThanComparator(GreaterThanComparator, ASubSet[I], AOptions)
-    else if (ASubSet[I].Operator = '<') or (ASubSet[I].Operator = '<=') then
-      LessThanComparator := LowerLessThanComparator(LessThanComparator, ASubSet[I], AOptions)
+    if IsAnyComparator(DomainSet[0]) then
+      Exit(srSubset);
+    SubSet := EveryVersion;
+  end;
+  if IsAnyComparator(DomainSet[0]) then
+  begin
+    if AOptions.IncludePrerelease then
+      Exit(srSubset);
+    DomainSet := EveryVersion;
+  end;
+
+  HasExact := False;
+  HasLower := False;
+  HasUpper := False;
+  for Comparator in SubSet do
+    if IsLowerBound(Comparator) then
+    begin
+      if not HasLower or IsHigherLowerBound(Lower, Comparator) then
+        Lower := Comparator;
+      HasLower := True;
+    end
+    else if IsUpperBound(Comparator) then
+    begin
+      if not HasUpper or IsLowerUpperBound(Upper, Comparator) then
+        Upper := Comparator;
+      HasUpper := True;
+    end
     else
-      EqComparator := ASubSet[I];
-  end;
+    begin
+      if HasExact then
+        Exit(srNoVersions);
+      Exact := Comparator;
+      HasExact := True;
+    end;
 
-  if (EqComparator.Value <> '') and (GreaterThanComparator.Value <> '') and
-    (not Satisfies(EqComparator.Semver.Version, ComparatorToString(GreaterThanComparator), AOptions)) then
-    Exit(True);
-  if (EqComparator.Value <> '') and (LessThanComparator.Value <> '') and
-    (not Satisfies(EqComparator.Semver.Version, ComparatorToString(LessThanComparator), AOptions)) then
-    Exit(True);
-
-  if EqComparator.Value <> '' then
+  SameVersion := False;
+  if HasLower and HasUpper then
   begin
-    AHasNonNull := True;
-    for DomainComparator in ADomainSet do
-      if not Satisfies(EqComparator.Semver.Version, ComparatorToString(DomainComparator), AOptions) then
-        Exit(False);
-    Exit(True);
+    Comparison := CompareSemverValues(Lower.Semver, Upper.Semver);
+    SameVersion := Comparison = 0;
+    if (Comparison > 0) or (SameVersion and
+      ((Lower.Operator <> '>=') or (Upper.Operator <> '<='))) then
+      Exit(srNoVersions);
   end;
 
-  AHasNonNull := True;
-  for DomainComparator in ADomainSet do
+  if HasExact then
   begin
-    if (GreaterThanComparator.Value <> '') and
-      ((DomainComparator.Operator = '>') or
-      (DomainComparator.Operator = '>=')) then
-      if HigherGreaterThanComparator(GreaterThanComparator, DomainComparator, AOptions).Value = DomainComparator.Value then
-        Exit(False);
-    if (LessThanComparator.Value <> '') and
-      ((DomainComparator.Operator = '<') or (DomainComparator.Operator = '<=')) then
-      if LowerLessThanComparator(LessThanComparator, DomainComparator, AOptions).Value = DomainComparator.Value then
-        Exit(False);
+    if (HasLower and not Satisfies(Exact.Value, Lower.Value, AOptions)) or
+      (HasUpper and not Satisfies(Exact.Value, Upper.Value, AOptions)) then
+      Exit(srNoVersions);
+    for Comparator in DomainSet do
+      if not Satisfies(Exact.Value, Comparator.Value, AOptions) then
+        Exit(srNotSubset);
+    Exit(srSubset);
   end;
-  Result := True;
+
+  { A bound that is a prerelease lets in prereleases of its version. The other
+    side has to do so too. "<1.2.3-0" lets in none. }
+  LowerNeedsPrerelease := HasLower and not AOptions.IncludePrerelease and
+    (Length(Lower.Semver.Prerelease) > 0);
+  UpperNeedsPrerelease := HasUpper and not AOptions.IncludePrerelease and
+    (Length(Upper.Semver.Prerelease) > 0) and not ((Upper.Operator = '<') and
+    (JoinIdentifierArray(Upper.Semver.Prerelease, '.') = '0'));
+  HasDomainLower := False;
+  HasDomainUpper := False;
+  for Comparator in DomainSet do
+  begin
+    HasDomainLower := HasDomainLower or IsLowerBound(Comparator);
+    HasDomainUpper := HasDomainUpper or IsUpperBound(Comparator);
+    if HasLower then
+    begin
+      if LowerNeedsPrerelease and OffersPrerelease(Comparator, Lower) then
+        LowerNeedsPrerelease := False;
+      if IsLowerBound(Comparator) then
+      begin
+        if IsHigherLowerBound(Lower, Comparator) then
+          Exit(srNotSubset);
+      end
+      else if (Lower.Operator = '>=') and
+        not ComparatorTest(Comparator, Lower.Semver) then
+        Exit(srNotSubset);
+    end;
+    if HasUpper then
+    begin
+      if UpperNeedsPrerelease and OffersPrerelease(Comparator, Upper) then
+        UpperNeedsPrerelease := False;
+      if IsUpperBound(Comparator) then
+      begin
+        if IsLowerUpperBound(Upper, Comparator) then
+          Exit(srNotSubset);
+      end
+      else if (Upper.Operator = '<=') and
+        not ComparatorTest(Comparator, Upper.Semver) then
+        Exit(srNotSubset);
+    end;
+    if (Comparator.Operator = '') and not SameVersion then
+      Exit(srNotSubset);
+  end;
+
+  { A side without a bound that the other side has. }
+  if (HasDomainUpper and not HasUpper) or (HasDomainLower and not HasLower) or
+    LowerNeedsPrerelease or UpperNeedsPrerelease then
+    Exit(srNotSubset);
+  Result := srSubset;
 end;
 
 function IsSubset(const ASubRange, ADomainRange: string;
@@ -2254,28 +2435,33 @@ function IsSubset(const ASubRange, ADomainRange: string;
 var
   SubRange, DomainRange: TSemverRange;
   I, J: Integer;
-  HasNonNull, SetHasNonNull, SetIsSubset: Boolean;
+  HasVersions, Found: Boolean;
 begin
   if ASubRange = ADomainRange then
     Exit(True);
 
   SubRange := MustParseRange(ASubRange, AOptions);
   DomainRange := MustParseRange(ADomainRange, AOptions);
-  HasNonNull := False;
-
+  { An alternative without versions counts only when no other came before. }
+  HasVersions := False;
   for I := 0 to High(SubRange.SetOfComparators) do
   begin
-    SetIsSubset := False;
-    SetHasNonNull := False;
+    Found := False;
     for J := 0 to High(DomainRange.SetOfComparators) do
-      if SimpleSubset(SubRange.SetOfComparators[I], DomainRange.SetOfComparators[J],
-        AOptions, SetHasNonNull) then
-      begin
-        SetIsSubset := True;
-        HasNonNull := HasNonNull or SetHasNonNull;
-        Break;
+      case SimpleSubset(SubRange.SetOfComparators[I],
+        DomainRange.SetOfComparators[J], AOptions) of
+        srSubset:
+        begin
+          HasVersions := True;
+          Found := True;
+          Break;
+        end;
+        srNotSubset:
+          HasVersions := True;
+        srNoVersions:
+          ;
       end;
-    if not SetIsSubset and HasNonNull then
+    if not Found and HasVersions then
       Exit(False);
   end;
   Result := True;

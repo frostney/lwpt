@@ -8,9 +8,9 @@
 #
 # Manifest round-tripping is exercised through LWPT.Core.Test.pas.
 # source/TOML.Test.pas owns the parser's structural depth and node
-# limits for untrusted documents.
+# limits for untrusted documents, and its integer range.
 
 [package]
 name    = "toml"
-version = "0.2.1"
+version = "0.2.2"
 units   = ["source"]
