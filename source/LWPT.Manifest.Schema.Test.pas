@@ -6,9 +6,11 @@ uses
   Classes,
   SysUtils,
 
+  LWPT.BuildRequest,
   LWPT.Core,
   LWPT.Manifest,
   LWPT.Manifest.Schema,
+  Platform,
   TestingPascalLibrary,
   TOML;
 
@@ -32,6 +34,7 @@ type
     procedure TestPermissivePoliciesRemainPermissive;
     procedure TestStrictUnknownKeyPoliciesReject;
     procedure TestBuildEntryDefault;
+    procedure TestTargetPlaceholders;
   end;
 
 function TManifestSchemaTests.WriteManifest(const AName,
@@ -398,8 +401,29 @@ begin
     'build.app.default must be a boolean');
 end;
 
+procedure TManifestSchemaTests.TestTargetPlaceholders;
+const
+  Entry = '[package]'#10'name = "app"'#10'version = "1.2.3"'#10'[build.tool]'#10
+    + 'source = "tool.pas"'#10;
+var
+  Target: TLWPTTarget;
+begin
+  Target := LoadManifest(WriteManifest('target-placeholders', Entry
+    + 'target = { os = "{platform.os}", architecture = "{platform.arch}", '
+    + 'abi = "{item.name}", environment = "{package.version}" }'#10))
+    .BuildEntries[0].Target;
+  Expect<string>(Target.OS).ToBe(GetBuildOS);
+  Expect<string>(Target.Architecture).ToBe(GetBuildArch);
+  Expect<string>(Target.ABI).ToBe('tool');
+  Expect<string>(Target.Environment).ToBe('1.2.3');
+  ExpectLoadError(Entry + 'target = { os = "{platform.system}", '
+    + 'architecture = "x86_64" }'#10, 'build.tool.target.os');
+end;
+
 procedure TManifestSchemaTests.SetupTests;
 begin
+  Test('a build target takes the placeholders of source and output',
+    TestTargetPlaceholders);
   Test('a build entry leaves plain builds with default = false',
     TestBuildEntryDefault);
   Test('registry entries have complete renderable metadata',

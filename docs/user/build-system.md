@@ -1222,6 +1222,26 @@ publish step refreshes the probe and repeats the complete compatibility check;
 a changed compiler identity/version, compiler build (`-iW -iD`), target,
 output kind, or mode during compilation withholds the candidate.
 
+An entry with a `target` ignores both variables. A program that has to run on
+the build machine, such as a generator for another entry, names the host:
+
+```toml
+[build.recorder]
+source = "source/recorder.pas"
+target = { os = "{platform.os}", architecture = "{platform.arch}" }
+```
+
+Every string in `target` takes the placeholders of `source` and `output`.
+`{platform.os}` gives `darwin`, `linux`, `windows`, `freebsd`, `netbsd`,
+`openbsd`, `android`, `aix` or `solaris`, and `{platform.arch}` gives `x86_64`,
+`aarch64`, `x86`, `arm`, `powerpc64` or `powerpc`. The FPC driver reads
+`windows` with `x86` as `win32` and `i386`, `windows` with `x86_64` or
+`aarch64` as `win64`, and `x86` as `i386` on every system. The Delphi, Blaise
+and Lakon drivers compare the names with their own target list without
+translating them. Delphi therefore accepts these placeholders on Linux and
+macOS and needs `win32` and `i386`, or `win64` and `x86_64`, for Windows. An
+external driver receives the names as they are.
+
 `lwpt test` compiles for the same target and runs the programs it builds. It
 stops before compiling when the host cannot run that target, and names both.
 

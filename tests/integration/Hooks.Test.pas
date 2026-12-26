@@ -25,7 +25,8 @@
     10. [posttest] hook runs even when no tests are discovered.
     10a. Build and test hooks receive the mode, per-entry and test hooks
        also the target; a gated hook runs again when the mode changes;
-       prebuild hooks read the current version include.
+       prebuild hooks read the current version include. A target written
+       with placeholders reaches them expanded.
     10b. A postbuild hook with link-files reads the linker map and the
        object files it names, on a compile and on a cache hit from another
        checkout; an entry that does not ask gets none.
@@ -58,6 +59,7 @@ uses
   {$ENDIF}
   LWPT.Core,
   LWPT.WorkerBudget,
+  Platform,
   TestingPascalLibrary,
   Tests.LwptSubprocess,
   Tests.PayloadHandoff,
@@ -94,6 +96,7 @@ type
     procedure TestPretestRunsBeforeTest;
     procedure TestPosttestRunsWhenNoTestsDiscovered;
     procedure TestBuildHooksReceiveModeAndTarget;
+    procedure TestHostTargetInACrossBuild;
     procedure TestTestHooksReceiveModeAndTarget;
     procedure TestEntryPostbuildReadsLinkFiles;
     procedure TestDepManifestHookSilentlyDropped;
@@ -784,6 +787,39 @@ begin
   Expect<Boolean>(Pos('context (skipped', R.Stdout) > 0).ToBe(True);
 end;
 
+{ The environment asks for a target that no compiler here has. Only the
+  entry that names the host can build, and its program runs. }
+procedure THooksE2E.TestHostTargetInACrossBuild;
+const
+  CROSS: array[0..1] of string = ('FPC_TARGET_OS=msdos', 'FPC_TARGET_CPU=i8086');
+var
+  Output: string;
+  R: TLwptResult;
+begin
+  SetupScratchProject('');
+  WriteTextFile(FScratch + '/lwpt.toml',
+      '[package]'#10
+    + 'name = "cross"'#10
+    + 'version = "0.0.0"'#10
+    + 'units = ["source"]'#10
+    + '[build]'#10
+    + 'tinybin = { source = "source/tinybin.pas", output = "build/tinybin", '
+    + 'target = { os = "{platform.os}", architecture = "{platform.arch}" }, '
+    + 'postbuild = { context = { command = "instantfpc", '
+    + 'args = ["scripts/context.pas", "scripts/context.txt"] } } }'#10
+    + 'cross = { source = "source/tinybin.pas", output = "build/cross" }'#10);
+  WriteContextScript;
+  R := RunLwpt(['build', 'cross'], FScratch, CROSS);
+  Expect<Boolean>(R.ExitCode <> 0).ToBe(True);
+  R := RunLwpt(['build', 'tinybin'], FScratch, CROSS);
+  DumpRunFailure('host target', R, 0);
+  Expect<Integer>(R.ExitCode).ToBe(0);
+  Expect<string>(RecordedContext('scripts/context.txt'))
+    .ToBe('dev ' + GetBuildOS + '/' + GetBuildArch);
+  Expect<Integer>(RunChildCommand(FScratch,
+    ExpectedExe(FScratch + '/build/tinybin'), [], Output)).ToBe(0);
+end;
+
 procedure THooksE2E.TestTestHooksReceiveModeAndTarget;
 var R: TLwptResult;
 begin
@@ -973,6 +1009,8 @@ begin
     TestPosttestRunsWhenNoTestsDiscovered);
   Test('build hooks receive the mode, the target and the version include',
     TestBuildHooksReceiveModeAndTarget);
+  Test('a target that names the host builds and runs in a cross build',
+    TestHostTargetInACrossBuild);
   Test('test hooks receive the mode and the target',
     TestTestHooksReceiveModeAndTarget);
   Test('entry postbuild reads link files on a compile and a cache hit',
