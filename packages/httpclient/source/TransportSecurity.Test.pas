@@ -2452,7 +2452,9 @@ var
   Context: TTransportSecurityServerContext;
   FailedClosed: Boolean;
   ImportRaceStage: Integer;
-  OriginalPath, PreservedPath, StalePath: string;
+  OriginalPath, PreservedPath: {$IFDEF HTTPCLIENT_UNICODE_STRINGS}
+    UnicodeString{$ELSE}string{$ENDIF};
+  StalePath: string;
   StaleKeychainOwner: TProcess;
   StageName: string;
 {$ENDIF}

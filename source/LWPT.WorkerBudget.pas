@@ -304,6 +304,30 @@ function CUnsetEnvironmentVariable(AName: PAnsiChar): LongInt; cdecl;
   {$ELSE}
   external name 'unsetenv';
   {$ENDIF}
+
+{ The runtime passes children the array that the process started with. The C
+  library can move to an array of its own, as it does on macOS 26 when a
+  framework loads. unsetenv then leaves the first array as it was. }
+procedure RemoveRuntimeEntries(const AName: AnsiString);
+var
+  Source, Target: PPAnsiChar;
+  Prefix: AnsiString;
+begin
+  Prefix := AName + '=';
+  Source := envp;
+  Target := envp;
+  if Source = nil then Exit;
+  while Source^ <> nil do
+  begin
+    if StrLComp(Source^, PAnsiChar(Prefix), Length(Prefix)) <> 0 then
+    begin
+      Target^ := Source^;
+      Inc(Target);
+    end;
+    Inc(Source);
+  end;
+  Target^ := nil;
+end;
 {$ENDIF}
 
 procedure ClearWorkerLeaseEnvironment;
@@ -322,6 +346,7 @@ begin
     raise ELWPTWorkerBudgetError.CreateFmt(
       'failed to clear consumed %s from the process environment',
       [WORKER_LEASE_TOKEN_ENV]);
+  RemoveRuntimeEntries(Name);
   {$ENDIF}
   {$IFDEF MSWINDOWS}
   Name := UnicodeString(WORKER_LEASE_TOKEN_ENV);
@@ -330,6 +355,7 @@ begin
       'failed to clear consumed %s from the process environment',
       [WORKER_LEASE_TOKEN_ENV]);
   {$ENDIF}
+  ForgetProcessEnvironment(WORKER_LEASE_TOKEN_ENV);
 end;
 
 function NowMilliseconds: Int64;
