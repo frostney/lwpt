@@ -1,24 +1,17 @@
 { HTTPClient.Test — the binary-fetch regression.
 
-  HTTPClient.pas's byte-safe AppendRawBytes accumulator (used at four
-  sites — three on the header-recv path, one on the chunked-body seed)
-  exists to fix a real byte-truncation bug. The naive alternative
-  `Copy(PAnsiChar(...))` treats the recv buffer as a C string and
-  truncates at the first #0 byte; that corrupts every binary download
-  whose body bytes contain #0 — i.e. essentially every tarball, zip,
-  or compressed artefact lwpt install touches.
+  The client keeps what it receives in a byte buffer
+  (HTTPClient.ResponseReader). The naive alternative, `Copy(PAnsiChar(...))`,
+  treats the receive buffer as a C string and truncates at the first #0 byte.
+  That corrupts every binary download whose body contains #0, which is
+  essentially every tarball, zip or compressed artefact lwpt install touches.
 
-  Three sites needed fixing:
-    1. Header-accumulation path (the worst — recv may return both
-       headers AND body-prefix bytes in one read, and truncating the
-       buffer at #0 in the body prefix poisons the body assembly).
-    2. Chunked-read path, content length unknown.
-    3. Chunked-read path, content length known.
-
-  This test exercises all three deterministically via a mock HTTP
-  server (tests/support/Tests.HTTPMockServer.pas) that serves caller-
-  crafted raw bytes — the only way to embed #0 in known positions and
-  prove the fix sticks.
+  The bytes can be lost at three places, and this test exercises them all with
+  a mock HTTP server (Tests.HTTPMockServer.pas) that serves crafted raw bytes,
+  the only way to embed #0 in known positions:
+    1. A receive that returns the head and the start of the body together.
+    2. A chunked body.
+    3. A body of known length.
 
   See ADR-0017 for why the LWPT-canonical HTTPClient is the source
   of truth (and ADR-0003, superseded, for the prior framing). Phase 2
@@ -28,7 +21,7 @@
 
 program HTTPClient.Test;
 
-{$mode delphi}{$H+}
+{$I Shared.inc}
 
 uses
   {$IFDEF UNIX}
@@ -45,6 +38,8 @@ uses
   SysUtils,
   TestingPascalLibrary,
   HTTPClient,
+  HTTPClient.Connection,
+  HTTPClient.NetworkAddress,
   Tests.HTTPMockServer;
 
 type
@@ -1963,7 +1958,7 @@ begin
     + 'loopback address 127.0.0.1');
   ExpectRefusedBeforeConnect('http', '[fe90::1]', PolicyOptions([], papDeny),
     'fetch destination not allowed: fe90::1 resolves to link-local address '
-    + 'fe90:0:0:0:0:0:0:1');
+    + 'fe90::1');
 end;
 
 {$IFDEF HTTPCLIENT_TESTING}
@@ -2278,18 +2273,8 @@ begin
     TestRedirectToDisallowedHostIsRefused);
   Test('a redirect within the allowlist is followed',
     TestRedirectWithinAllowedHostsSucceeds);
-  {$IFDEF DARWIN}
-  { FPC 3.2.2's resolver on Darwin does not resolve hosts-file names such as
-    localhost (native macOS CI answers "Failed to resolve host"), so this
-    real-resolution case cannot observe the classification there. The
-    literal and registry-block cases below cover the classification itself. }
-  Skip('deny refuses a name that resolves to loopback before connecting',
-    TestDenyRefusesResolvedLoopbackBeforeConnect,
-    'the Darwin resolver does not resolve hosts-file names');
-  {$ELSE}
   Test('deny refuses a name that resolves to loopback before connecting',
     TestDenyRefusesResolvedLoopbackBeforeConnect);
-  {$ENDIF}
   Test('deny refuses non-global IPv4, mapped IPv6 and link-local literals',
     TestDenyRefusesNonGlobalLiteralsBeforeConnect);
   {$IFDEF HTTPCLIENT_TESTING}
