@@ -63,17 +63,17 @@ type
     ExcludedPaths: TStringArray;
   end;
 
-  { Optional input to the FPC unit cache. A source edit keeps Context
-    stable while its individual digest changes. These are the same reads
-    that address the complete executable and guard its publication. }
   TLWPTLinkedInput = record
     Path, State: string;
   end;
-  { What a unit or program links beside its own source. }
+  { What FPC reads for a unit or program beside its own source. }
   TLWPTUnitLinks = record
     Source: string;
-    { The names that FPC tries for each resource, up to the first it
-      finds. State is empty while no file is there. FPC copies the one it
+    { Every include, also one that another include reads. Only a traced
+      set lists them. }
+    Includes: array of TLWPTLinkedInput;
+    { Each resource as written and in the spellings of another case, up
+      to the first that exists. State is empty while no file is there. FPC copies the one it
       finds beside the compiled unit. }
     Resources: array of TLWPTLinkedInput;
     { FPC looks for an object relative to the unit, so a stored unit would
@@ -81,8 +81,14 @@ type
     Objects: Boolean;
   end;
   TLWPTUnitLinksArray = array of TLWPTUnitLinks;
+  { Optional input to the FPC unit cache. A source edit keeps Context
+    stable while its individual digest changes. These are the same reads
+    that address the complete executable and guard its publication. }
   TLWPTUnitInputs = record
     Context: string;
+    { Links names every unit of the program with all its includes. Without
+      it Context covers the content of every include. }
+    Traced: Boolean;
     Sources, RequiredPaths: TStringArray;
     Links: TLWPTUnitLinksArray;
     { Why the units cannot be reused: the first input that a source names
@@ -1823,8 +1829,7 @@ end;
 procedure DescribeUnitInputs(const ARoot, AOperation, AModules, ASubstitutions: string;
   const ARequest: TLWPTBuildPublicationRequest; const AOptions: TLWPTOptionFiles;
   const AView: TLWPTUnitView; const ASearchInputs: TStringArray;
-  const ADigests: TLWPTUnitInputDigests; const ALinks: TLWPTUnitLinksArray;
-  out AUnits: TLWPTUnitInputs);
+  const ADigests: TLWPTUnitInputDigests; var AUnits: TLWPTUnitInputs);
 var
   Fields, Sources: TStringList;
   Neutral: TLWPTBuildRequest;
@@ -1840,8 +1845,6 @@ var
   end;
 
 begin
-  AUnits := Default(TLWPTUnitInputs);
-  AUnits.Links := ALinks;
   if ARequest.UnitViewKey <> '' then AUnits.Bypass := 'platform unit variants'
   else if AView.Search.DynamicUnit <> '' then
     AUnits.Bypass := 'dynamic unit search path ' + AView.Search.DynamicUnit
@@ -1869,7 +1872,8 @@ begin
   Fields := TStringList.Create;
   Sources := TStringList.Create;
   try
-    AddField(Fields, 'schema', 'private-fpc-units-v4');
+    AddField(Fields, 'schema', 'private-fpc-units-v5');
+    AddField(Fields, 'traced', BoolToStr(AUnits.Traced, True));
     AddField(Fields, 'substitutions', ASubstitutions);
     AddField(Fields, 'operation', AOperation);
     AddField(Fields, 'root', ExpandFileName(ARoot));
@@ -1932,7 +1936,8 @@ begin
         AddField(Fields, 'source', Name);
         Sources.Add(Digest + Name);
       end
-      else AddField(Fields, 'input', Item);
+      { Each unit keeps its own includes. FPC reads no other file. }
+      else if not AUnits.Traced then AddField(Fields, 'input', Item);
     end;
     if Sources.Count = 0 then
     begin
@@ -2140,11 +2145,12 @@ end;
   when an include names it. It keeps only the bare name for the linker,
   which looks there again and only then for the copy beside the unit. }
 function DescribeLinks(const ARoot: string; const AGraph: TLWPTDependencyGraph;
-  const ADigests: TLWPTInputDigests): TLWPTUnitLinksArray;
+  const ATraced: Boolean; const ADigests: TLWPTInputDigests): TLWPTUnitLinksArray;
 var
   Module: TLWPTDependencyModule;
   Links: ^TLWPTUnitLinks;
   Name: string;
+  I: Integer;
 
   procedure AddResource(const AName: string);
   var
@@ -2167,10 +2173,20 @@ begin
   Result := nil;
   for Module in AGraph.Modules do
   begin
-    if (Length(Module.LinkedObjects) = 0) and (Length(Module.LinkedResources) = 0) then Continue;
+    if not ATraced and (Length(Module.LinkedObjects) = 0)
+      and (Length(Module.LinkedResources) = 0) then Continue;
     SetLength(Result, Length(Result) + 1);
     Links := @Result[High(Result)];
     Links^.Source := RootedPath(ARoot, Module.Path);
+    if ATraced then
+    begin
+      SetLength(Links^.Includes, Length(Module.Includes));
+      for I := 0 to High(Links^.Includes) do
+      begin
+        Links^.Includes[I].Path := RootedPath(ARoot, Module.Includes[I]);
+        Links^.Includes[I].State := InputFileContent(Links^.Includes[I].Path, False, ADigests);
+      end;
+    end;
     Links^.Objects := Length(Module.LinkedObjects) > 0;
     for Name in Module.LinkedResources do
     begin
@@ -2214,20 +2230,19 @@ end;
   unsuccessful candidates too, in case one later shadows the winner. }
 procedure CaptureExplicitInputs(const AFields: TStrings; const ARoot: string;
   const AView: TLWPTUnitView; const AOptions: TLWPTOptionFiles; const ADigests: TLWPTInputDigests;
-  out ARequired: TStringArray; out AExplicit, ASubstitutions: string; out ALinks: TLWPTUnitLinksArray;
-  var ABypass: string);
+  out AUnits: TLWPTUnitInputs; out ASubstitutions: string; var ABypass: string);
 var
   Index: TLWPTDependencyIndex;
   Inputs: TLWPTDependencyInputs;
   Graph: TLWPTDependencyGraph;
   Edge: TLWPTDependencyEdge;
-  Units, Includes: TStringArray;
-  SourceMacroCount: Integer;
+  Units, Includes, SourceScopes: TStringArray;
+  I, SourceMacroCount: Integer;
   Location, Option, Problem: string;
 
   procedure MarkExplicit(const AReason: string);
   begin
-    if AExplicit = '' then AExplicit := AReason;
+    if AUnits.ExplicitInput = '' then AUnits.ExplicitInput := AReason;
   end;
 
   procedure AddDirectories(const ASource: TStringArray; const AMode: TLWPTDirectoryScan;
@@ -2249,9 +2264,7 @@ var
   end;
 
 begin
-  ARequired := nil;
-  ALinks := nil;
-  AExplicit := '';
+  AUnits := Default(TLWPTUnitInputs);
   Inputs := Default(TLWPTDependencyInputs);
   Inputs.EntryPath := RootedPath(ARoot, AView.Request.Inputs.EntryPoint);
   Inputs.View := AView;
@@ -2266,13 +2279,21 @@ begin
     Graph := Index.Trace(Inputs);
     if not Graph.Aliases
       and (AView.Search.Unsupported = '') and (AView.Search.Uncertain = '') then
-      ARequired := Graph.Files;
+      AUnits.RequiredPaths := Graph.Files;
     { A possible macro expansion affects freshness. Only the original
       dependencies count towards a producer's scheduling coverage. }
     SourceMacroCount := Length(Graph.UnitMacros);
     Inputs.UnitMacros := Graph.UnitMacros;
     if not CollectCompilerImports(AOptions, Inputs.UnitMacros, Inputs.UnitScopes, Inputs.AutoUnits,
       Option) then AddBypass(ABypass, 'unverified compiler import ' + Option);
+    SourceScopes := Graph.UnitScopes;
+    I := Length(Inputs.UnitScopes);
+    SetLength(Inputs.UnitScopes, I + Length(SourceScopes));
+    for Option in SourceScopes do
+    begin
+      Inputs.UnitScopes[I] := Option;
+      Inc(I);
+    end;
     if (Length(Inputs.UnitMacros) > 0) or (Length(Inputs.UnitScopes) > 0)
       or (Length(Inputs.AutoUnits) > 0) then
     begin
@@ -2287,6 +2308,11 @@ begin
             + Graph.UnitMacros[High(Graph.UnitMacros)].Name)
         else AddBypass(ABypass, 'the macros that name units changed');
       end;
+      if Length(Graph.UnitScopes) <> Length(SourceScopes) then
+      begin
+        Graph.TraceFailed := True;
+        AddBypass(ABypass, 'a unit found through a namespace adds another namespace');
+      end;
     end;
     if Graph.UsesDefaultSource then
     begin
@@ -2299,7 +2325,15 @@ begin
     ASubstitutions := SourceSubstitutions(ARoot, Graph.Substitutions);
     AddField(AFields, 'substitutions', ASubstitutions);
     CaptureLinkedFiles(AFields, ARoot, AOptions, Graph, ADigests, ABypass);
-    ALinks := DescribeLinks(ARoot, Graph, ADigests);
+    { A configured command adds its own uncertainty to the comment mode.
+      -Fw names a file that is neither a source nor an include. }
+    AUnits.Traced := not Graph.Aliases and (AView.Search.Unsupported = '')
+      and (AView.Search.Uncertain = '') and not AView.Search.Comments.Uncertain;
+    for Option in AOptions.PotentialOptions do
+      if StartsStr('-Fw', Option) then AUnits.Traced := False;
+    for Option in AOptions.DefaultOptions do
+      if StartsStr('-Fw', Option) then AUnits.Traced := False;
+    AUnits.Links := DescribeLinks(ARoot, Graph, AUnits.Traced, ADigests);
     if Graph.UsesDefaultSource then MarkExplicit('source from the FPC configuration');
     for Edge in Graph.Edges do
     begin
@@ -2335,11 +2369,11 @@ function CaptureIdentities(
   const AOperation: string; const AForPublication: Boolean;
   const AUnits: PLWPTUnitInputs = nil): TLWPTBuildFingerprints;
 var
-  EmptyPaths, SearchInputs, Implicit, RequiredPaths: TStringArray;
+  EmptyPaths, SearchInputs, Implicit: TStringArray;
   OptionFiles: TLWPTOptionFiles;
-  Links: TLWPTUnitLinksArray;
+  Units: TLWPTUnitInputs;
   Fields: TStringList;
-  ManifestFingerprint, SourceDirectory, Unbounded, Key, State, Shared, Substitutions, Explicit: string;
+  ManifestFingerprint, SourceDirectory, Unbounded, Key, State, Shared, Substitutions: string;
   View: TLWPTUnitView;
   NeutralRequest: TLWPTBuildRequest;
   Digests, IndirectDigests: TLWPTInputDigests;
@@ -2429,7 +2463,7 @@ begin
       { A wrapper can add its own mode option. }
       if ARequest.ConfiguredCompiler then AllowAnyCommentMode(View.Search.Comments);
       CaptureExplicitInputs(Fields, AProjectRoot, View, OptionFiles, Digests,
-        RequiredPaths, Explicit, Substitutions, Links, Result.CacheBypass);
+        Units, Substitutions, Result.CacheBypass);
     end;
     if Unbounded <> '' then
       AddBypass(Result.CacheBypass, 'could not verify all compiler inputs: ' + Unbounded);
@@ -2480,9 +2514,8 @@ begin
        and (Result.CacheBypass = '') then
     begin
       DescribeUnitInputs(AProjectRoot, AOperation, State, Substitutions, ARequest, OptionFiles,
-        View, SearchInputs, TLWPTUnitInputDigests(Digests), Links, AUnits^);
-      AUnits^.RequiredPaths := RequiredPaths;
-      AUnits^.ExplicitInput := Explicit;
+        View, SearchInputs, TLWPTUnitInputDigests(Digests), Units);
+      AUnits^ := Units;
     end;
     Fields.LineBreak := #10;
     Shared := TextHash(Fields.Text);

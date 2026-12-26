@@ -65,14 +65,9 @@ end;
 
 procedure TLWPTPrivateUnits.TestInvalidation;
 var
-  Log: string;
   Child: TLwptResult;
 begin
   Invoke(['build']);
-  WriteTextFile(FRoot + '/src/Value.inc', '11'#10);
-  Log := Invoke(['build', '--run', '--verbose']);
-  CheckCold(Log);
-  Expect<Boolean>(Pos('total=53', Log) > 0).ToBe(True);
   WriteTextFile(FRoot + '/' + FTool + '.toml',
     StringReplace(Manifest, ' }', ', flags = ["-dOTHER_PROFILE"] }', []));
   CheckCold(Invoke(['build', '--verbose']));
@@ -85,7 +80,7 @@ begin
      UpperCase(FTool) + '_TEST_UNIT_INTERNAL_ERROR=always']);
   if Child.ExitCode <> 0 then Fail(Child.Stdout + Child.Stderr);
   CheckCold(Child.Stdout);
-  Expect<Boolean>(Pos('total=88', Child.Stdout) > 0).ToBe(True);
+  Expect<Boolean>(Pos('total=87', Child.Stdout) > 0).ToBe(True);
 end;
 
 procedure TLWPTPrivateUnits.TestRetry;
@@ -476,7 +471,7 @@ end;
 procedure TLWPTPrivateUnits.SetupTests;
 begin
   Test('same-time implementation edits and interface edits recompile different units', TestEdits);
-  Test('includes, profiles, clean builds and cache bypasses start from empty units', TestInvalidation);
+  Test('profiles, clean builds and cache bypasses start from empty units', TestInvalidation);
   Test('a warm internal error retries once and a failed attempt cannot publish units', TestRetry);
   Test('each consumer sees a shared edit and its own private units', TestIndependentConsumers);
   Test('a hidden unit stays private until a producer compiles it', TestPrivateAddition);

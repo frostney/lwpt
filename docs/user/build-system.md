@@ -610,10 +610,13 @@ remain cacheable. For a macro that substitutes a single unit name, LWPT
 checks both spellings, including definitions in an include, a `-d`
 argument or a configuration file. A decimal number, a quoted string
 or a type alias outside the imports can still allow reuse. LWPT also
-checks units added by `-Fa` and possible `-FN` namespace matches. If a macro
+checks units added by `-Fa` and possible namespace matches from `-FN` or
+`{$NAMESPACES ...}`. If a macro
 can introduce a list of units, a chain of aliases or part of a dotted
 name, LWPT compiles the affected program without reuse. Unresolved
-includes and incomplete source traces also disable reuse.
+includes and incomplete source traces also disable reuse. So does a
+`{$IF FILEEXISTS(...)}` condition, because FPC does not report which file it
+looked for.
 
 Whether block comments nest depends on the compiler mode. The trace takes the
 mode from the options, the source and the includes it reads, in the order that
@@ -637,13 +640,23 @@ development build with `lwpt build --verbose`, edit a function body and
 build again. The log reports how many private units LWPT restored. FPC's
 `Compiling` lines show the actual work. Even an edit with an unchanged
 file timestamp discards that unit. An interface change can recompile
-callers. Changes to includes, dependency packages, search paths, flags or the
-compiler can require a fresh set.
+callers. A changed include recompiles the units that read it, directly or
+through another include, and an edit to the program's own file recompiles
+no unit. Changes to dependencies, search paths, flags or the compiler can
+require a fresh set.
+
+LWPT takes the includes of each unit from its source trace. When the trace is
+uncertain, a changed include or an edit to a program file without a Pascal
+source ending, such as `.dpr`, requires a fresh set too. That is the case
+when a source or a directory has a second name through a link, when a search
+option depends on a condition that LWPT cannot evaluate, when an `-Fw` option
+names a file for whole-program optimisation, and for a configured compiler
+command.
 
 The fingerprint includes the outputs of `depends` entries and the declared
 outputs of prebuild or pretest hooks after they run. A changed output
-relinks the program, but discards compiled units only when the compile can
-read it, for example as an include in a search directory. A generator can
+relinks the program, but recompiles only the units that read it, for example
+as an include in a search directory. A generator can
 therefore change without recompiling units while the files it writes stay
 the same. FPC compares timestamps too and recompiles the units that read a
 rewritten include, so let the generator leave an unchanged file alone. A
