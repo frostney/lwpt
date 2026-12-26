@@ -254,7 +254,9 @@ trace cannot justify skipping runtime checks.
 [External compiler profiles](../adr/0030-root-compiler-profiles.md)
 exchange versioned TOML. Probe requests and capabilities use schema 1,
 build requests use schema 2 and build results use schema 1. Respect each
-driver's advertised capabilities. [Registry protocol 1](../user/registry-spec.md)
+driver's advertised capabilities. A driver that advertises the `library`
+output kind must record the request's `outputs.linked_name` in the library
+or report a failure. [Registry protocol 1](../user/registry-spec.md)
 defines its own identity, wire format, verification and evolution rules.
 Follow its field and encoding rules even when a CLI report would allow
 extra fields.

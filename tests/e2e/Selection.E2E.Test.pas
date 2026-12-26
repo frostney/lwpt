@@ -104,10 +104,10 @@ begin
   Expect<string>(Text).ToBe('{"schema":"' + FName + '.selection","version":1,'
     + '"kind":"build","prebuild":["prep"],"postbuild":["publish"],"entries":['
     + '{"name":"tools","requested":false,"source":"src/tools.pas",'
-    + '"outputBase":"build/tools","compilerProfile":null,'
+    + '"kind":"program","outputBase":"build/tools","compilerProfile":null,'
     + '"target":null,"prebuild":[],"postbuild":[],"depends":[]},'
     + '{"name":"app","requested":true,"source":"src/main.pas",'
-    + '"outputBase":"build/demo","compilerProfile":null,'
+    + '"kind":"program","outputBase":"build/demo","compilerProfile":null,'
     + '"target":null,"prebuild":[],"postbuild":[],"depends":["tools"]}]}');
   Expect<string>(Invoke(['run', 'build', '--list', '--json', 'app', 'app']))
     .ToBe(Text);
@@ -116,6 +116,13 @@ begin
   Expect<Boolean>(Pos('needs tools', Text) > 0).ToBe(True);
   Expect<Boolean>(Pos('prep', Text) > 0).ToBe(True);
   Expect<Integer>(Pos('extra', Text)).ToBe(0);
+  Expect<Integer>(Pos('(library)', Text)).ToBe(0);
+  WriteProject(StringReplace(Graph, 'depends = ["tools"]',
+    'kind = "library"', []));
+  Text := Invoke(['build', '--list', '--json', 'app']);
+  Expect<Boolean>(Pos('"kind":"library"', Text) > 0).ToBe(True);
+  Expect<Boolean>(Pos('(library)', Invoke(['build', '--list', 'app'])) > 0)
+    .ToBe(True);
   WriteProject(StringReplace(Graph, 'depends = ["tools"]',
     'target = { os = "linux", architecture = "x86_64", abi = "gnu", '
     + 'environment = "custom" }', []));
