@@ -110,7 +110,7 @@ Building, testing, and releasing LWPT itself. Landing page: [`contributor/`](./c
 | [0064](./adr/0064-dependency-patches.md) | Carry a project edit across dependency installs. |
 | [0065](./adr/0065-private-fpc-unit-reuse.md) | Reuse verified FPC units in private build and test directories. The rules for includes and linked files are superseded by [0080](./adr/0080-per-unit-input-records.md). [0082](./adr/0082-shared-units-for-a-pinned-compiler.md) amends sharing under a configured compiler command. |
 | [0066](./adr/0066-uses-origins.md) | Group uses clauses by compiler and manifest origin on request. |
-| [0067](./adr/0067-interpreted-lint-rules.md) | Interpret diagnostic rules over selected Pascal syntax. [0087](./adr/0087-lint-releases-syntax.md) refines the snapshot and budgets. |
+| [0067](./adr/0067-interpreted-lint-rules.md) | Interpret diagnostic rules over selected Pascal syntax. [0087](./adr/0087-lint-releases-syntax.md) and [0088](./adr/0088-lint-budgets-each-rule.md) refine the snapshot and budgets. |
 | [0068](./adr/0068-compiler-search-order.md) | Preserve manifest priority in generated compiler paths. [0070](./adr/0070-one-x-baseline.md) removes the exception for old forwarding lists. |
 | [0069](./adr/0069-scheduling-private-unit-reuse.md) | Schedule independent test compiles while one worker extends the shared set. |
 | [0070](./adr/0070-one-x-baseline.md) | Start the 1.x compatibility promise with current project formats. |
@@ -131,6 +131,7 @@ Building, testing, and releasing LWPT itself. Landing page: [`contributor/`](./c
 | [0085](./adr/0085-one-http-client.md) | The `httpclient` package is the one client of LWPT and GocciaScript: per-request options, parts named by class, a replaceable URL parser, nonblocking sockets, IPv6, body decoding, and a connection pool with HTTP/2. Refines the address rule of [0048](./adr/0048-git-host-fetch-trust.md). |
 | [0086](./adr/0086-updates-keep-pins-ahead.md) | `outdated` and `update` keep a pin that is ahead of the latest tag, or whose order against it is unknown, and order commits and non-version refs by commit history. Refines [0039](./adr/0039-outdated-update-subcommands.md) and extends the Git protocol scope in [0047](./adr/0047-commit-pins-must-be-reachable.md). |
 | [0087](./adr/0087-lint-releases-syntax.md) | `lwpt lint` keeps at most 3,000,000 syntax entries in memory, releases the trees no rule reads and builds them again on demand within a second limit; the rules go through the files together. Refines the snapshot and budgets of [0067](./adr/0067-interpreted-lint-rules.md). |
+| [0088](./adr/0088-lint-budgets-each-rule.md) | Each lint rule has its own work and string budget, and all rules together have 16 times that. Refines the budgets of [0067](./adr/0067-interpreted-lint-rules.md). |
 
 ## Spikes
 

@@ -23,7 +23,7 @@ type
   private
     FRoot: string;
     function Evaluate(const ABody: string): TLWPTLintReport;
-    procedure Reject(const ABody, AReason: string);
+    procedure Reject(const ABody, AReason: string; const ANamesRule: Boolean = True);
     function LintTree(const ASelector: string; const AMaxItems: Integer): string;
     function SmallestLimit(const ASelector: string): Integer;
   protected
@@ -35,6 +35,7 @@ type
     procedure TestTypeErrors;
     procedure TestNoCapabilities;
     procedure TestRunLimits;
+    procedure TestRuleShares;
     procedure TestReleasedSyntax;
     procedure TestReleasedIncludes;
     procedure TestSyntaxLimits;
@@ -84,7 +85,7 @@ begin
   end;
 end;
 
-procedure TLWPTLintTests.Reject(const ABody, AReason: string);
+procedure TLWPTLintTests.Reject(const ABody, AReason: string; const ANamesRule: Boolean);
 var
   MessageText: string;
 begin
@@ -94,7 +95,7 @@ begin
   except
     on E: ELWPTLintError do MessageText := E.Message;
   end;
-  Expect<Boolean>(Pos('style.rules:', MessageText) > 0).ToBe(True);
+  Expect<Boolean>(Pos('style.rules:', MessageText) > 0).ToBe(ANamesRule);
   Expect<Boolean>(Pos(AReason, MessageText) > 0).ToBe(True);
 end;
 
@@ -319,12 +320,74 @@ begin
   Expect<Boolean>(DeleteFile(FRoot + '/wide/Comment.inc')).ToBe(True);
 end;
 
+{ Searching 64 KiB for a text of 32 KiB counts as 16.8 million work units, and
+  is quick because the first byte never matches. }
+procedure TLWPTLintTests.TestRuleShares;
+const
+  Search = 'if contains(s + s, t) then begin end; ';
+  { Two searches in each rule. }
+  FewRules = 3;
+  ManyRules = 25;
+
+  function Text(const AName: Char): string;
+  var
+    I: Integer;
+  begin
+    Result := AName + ' := ''' + AName + '''; ';
+    for I := 1 to 15 do Result := Result + AName + ' := ' + AName + ' + ' + AName + '; ';
+  end;
+
+  function Rule(const AName, AWork: string): string;
+  var
+    Variables: string;
+    I: Integer;
+  begin
+    Variables := '';
+    for I := 1 to 24 do Variables := Variables + 'v' + IntToStr(I) + ': string; ';
+    Result := ' rule ' + AName + ' info; var s: string; t: string; ' + Variables + 'begin '
+      + Text('s') + Text('t') + AWork + 'end;';
+  end;
+
+  function Rules(const ACount: Integer; const AWork: string): string;
+  var
+    I: Integer;
+  begin
+    Result := 'begin end;';
+    for I := 1 to ACount do Result := Result + Rule('R' + IntToStr(I), AWork);
+  end;
+
+var
+  Loops: string;
+  I: Integer;
+begin
+  Expect<Integer>(Evaluate(Rules(FewRules, Search + Search)).RulesRun).ToBe(FewRules + 1);
+  Reject(Rules(FewRules, Search + Search) + Rule('Runaway', Search + Search + Search),
+    'Local.Runaway: instruction budget exceeded');
+  { The rule that crosses a limit of the run need not be an expensive one. }
+  Reject(Rules(ManyRules, Search + Search), 'instruction budget of all rules exceeded', False);
+  { 1,024 texts of 32 KiB in each rule. }
+  Loops := '';
+  for I := 1 to 10 do Loops := Loops + 'for f' + IntToStr(I) + ' in files do ';
+  Expect<Integer>(Evaluate(Rules(FewRules, Loops + 't := lowercase(s); ')).RulesRun)
+    .ToBe(FewRules + 1);
+  { A budget lasts for the rule, not for the file: 32 MiB, and 32 more. }
+  Reject(Rules(1, Loops + 'begin t := lowercase(s); t := lowercase(t) end; '),
+    'Local.R1: allocation budget exceeded');
+  Reject(Rules(ManyRules + ManyRules, Loops + 't := lowercase(s); '),
+    'allocation budget of all rules exceeded', False);
+  { 128 rules may not each fill their variables. }
+  Loops := '';
+  for I := 1 to 24 do Loops := Loops + 'v' + IntToStr(I) + ' := lowercase(s + s); ';
+  Reject(Rules(ManyRules + ManyRules, Loops), 'variable budget of all rules exceeded');
+end;
+
 procedure TLWPTLintTests.SetupTests;
 begin
   Test('aggregate the selection and isolate slots per rule and invocation', TestSemantics);
   Test('type-check unreachable code and lexical scope', TestTypeErrors);
   Test('no calls outside the expression vocabulary', TestNoCapabilities);
   Test('bound arithmetic, nesting, memory and diagnostic output', TestRunLimits);
+  Test('budget each rule on its own, and all of them together', TestRuleShares);
   Test('released syntax is the same when a rule reads it again', TestReleasedSyntax);
   Test('includes of a released module count once', TestReleasedIncludes);
   Test('bound the syntax in memory and the syntax built again', TestSyntaxLimits);
