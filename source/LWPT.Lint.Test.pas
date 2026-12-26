@@ -35,6 +35,7 @@ type
     procedure TestTypeErrors;
     procedure TestNoCapabilities;
     procedure TestRunLimits;
+    procedure TestRuleShares;
     procedure TestReleasedSyntax;
     procedure TestReleasedIncludes;
     procedure TestSyntaxLimits;
@@ -314,12 +315,59 @@ begin
   Expect<Boolean>(Pos('lint syntax work budget exceeded', Text) = 1).ToBe(True);
 end;
 
+{ Searching 64 KiB for a text of 32 KiB counts as 16.8 million work units, and
+  is quick because the first byte never matches. }
+procedure TLWPTLintTests.TestRuleShares;
+const
+  Search = 'if contains(s + s, t) then begin end; ';
+  { Two searches in each rule. }
+  FewRules = 3;
+  ManyRules = 25;
+
+  function Text(const AName: Char): string;
+  var
+    I: Integer;
+  begin
+    Result := AName + ' := ''' + AName + '''; ';
+    for I := 1 to 15 do Result := Result + AName + ' := ' + AName + ' + ' + AName + '; ';
+  end;
+
+  function Rule(const AName, AWork: string): string;
+  begin
+    Result := ' rule ' + AName + ' info; var s: string; t: string; begin '
+      + Text('s') + Text('t') + AWork + 'end;';
+  end;
+
+  function Rules(const ACount: Integer; const AWork: string): string;
+  var
+    I: Integer;
+  begin
+    Result := 'begin end;';
+    for I := 1 to ACount do Result := Result + Rule('R' + IntToStr(I), AWork);
+  end;
+
+var
+  Loops: string;
+  I: Integer;
+begin
+  Expect<Integer>(Evaluate(Rules(FewRules, Search + Search)).RulesRun).ToBe(FewRules + 1);
+  Reject(Rules(FewRules, Search + Search) + Rule('Runaway', Search + Search + Search),
+    'Local.Runaway: instruction budget exceeded');
+  Reject(Rules(ManyRules, Search + Search), 'instruction budget of all rules exceeded');
+  { 1,024 texts of 32 KiB in each rule. }
+  Loops := '';
+  for I := 1 to 10 do Loops := Loops + 'for f' + IntToStr(I) + ' in files do ';
+  Expect<Integer>(Evaluate(Rules(FewRules, Loops + 't := lowercase(s); ')).RulesRun)
+    .ToBe(FewRules + 1);
+end;
+
 procedure TLWPTLintTests.SetupTests;
 begin
   Test('aggregate the selection and isolate slots per rule and invocation', TestSemantics);
   Test('type-check unreachable code and lexical scope', TestTypeErrors);
   Test('no calls outside the expression vocabulary', TestNoCapabilities);
   Test('bound arithmetic, nesting, memory and diagnostic output', TestRunLimits);
+  Test('budget each rule on its own, and all of them together', TestRuleShares);
   Test('released syntax is the same when a rule reads it again', TestReleasedSyntax);
   Test('includes of a released module count once', TestReleasedIncludes);
   Test('bound the syntax in memory and the syntax built again', TestSyntaxLimits);

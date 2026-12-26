@@ -244,8 +244,8 @@ aggregation, count once in the first loop and report in a second loop.
 | Include expansion | 16 levels, 8,192 opens, 32 MiB expanded |
 | Syntax | 3,000,000 token and tree entries in use at one time, 60,000,000 built in one run (64 bytes of source count as one more), 192 nesting levels |
 | Rulesets | 128 KiB and 16,384 parsed entries per file, 128 rules total |
-| Evaluation | 128 slots per rule, depth 64, 50 million work units per invocation |
-| Text and findings | 64 KiB per generated string, 64 MiB of generated string bytes, 1,000 findings |
+| Evaluation | 128 slots per rule, depth 64, 50 million work units per rule and 800 million for all rules together |
+| Text and findings | 64 KiB per generated string, 64 MiB of generated string bytes per rule and 1 GiB for all rules together, 1,000 findings |
 
 The first syntax limit applies to one module with its includes, or to several
 when a rule loops over files inside another loop. The size of the project does

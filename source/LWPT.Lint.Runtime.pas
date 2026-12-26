@@ -28,13 +28,17 @@ type
       Slots: TLWPTLintSlots;
       { The statement of the rule's body that runs next. }
       Statement: TLWPTLintTerm;
+      { The work units it has left, and the string bytes it has made. }
+      Steps, Allocated: Integer;
     end;
   private
     FFiles: TFPList;
-    { The rule that runs now, and its variables. }
+    { The rule that runs now, its variables and budgets. }
     FRule: TLWPTLintRule;
     FSlots: TLWPTLintSlots;
     FSteps, FAllocated, FDepth: Integer;
+    { What all rules have used. }
+    FRunSteps, FRunAllocated: Int64;
     FReport: TLWPTLintReport;
     procedure Fail(const ATerm: TLWPTLintTerm; const AMessage: string);
     procedure Visit(const ATerm: TLWPTLintTerm);
@@ -47,7 +51,7 @@ type
     procedure Repeated(const ATerm: TLWPTLintTerm; const AItems: TFPList);
     procedure Loop(const ATerm: TLWPTLintTerm);
     procedure Execute(const ATerm: TLWPTLintTerm);
-    procedure Resume(const AProgress: TLWPTLintProgress);
+    procedure Resume(var AProgress: TLWPTLintProgress; const ATerm: TLWPTLintTerm);
   public
     constructor Create(const AFiles: TFPList);
     { Runs each rule once, from the first statement to the last. }
@@ -65,7 +69,6 @@ constructor TLWPTLintInterpreter.Create(const AFiles: TFPList);
 begin
   inherited Create;
   FFiles := AFiles;
-  FSteps := LintMaxSteps;
 end;
 
 procedure TLWPTLintInterpreter.Fail(const ATerm: TLWPTLintTerm; const AMessage: string);
@@ -342,10 +345,24 @@ begin
   Dec(FDepth);
 end;
 
-procedure TLWPTLintInterpreter.Resume(const AProgress: TLWPTLintProgress);
+{ Executes one more statement of the rule. The whole run is checked in between,
+  so it can go over its limits by the share of one rule. }
+procedure TLWPTLintInterpreter.Resume(var AProgress: TLWPTLintProgress;
+  const ATerm: TLWPTLintTerm);
 begin
   FRule := AProgress.Rule;
   FSlots := AProgress.Slots;
+  FSteps := AProgress.Steps;
+  FAllocated := AProgress.Allocated;
+  Execute(ATerm);
+  Inc(FRunSteps, AProgress.Steps - FSteps);
+  Inc(FRunAllocated, FAllocated - AProgress.Allocated);
+  AProgress.Steps := FSteps;
+  AProgress.Allocated := FAllocated;
+  if FRunSteps > Int64(LintMaxSteps) * LintMaxRuleShares then
+    Fail(ATerm, 'instruction budget of all rules exceeded, enable fewer rules or select fewer files');
+  if FRunAllocated > Int64(LintMaxAllocation) * LintMaxRuleShares then
+    Fail(ATerm, 'allocation budget of all rules exceeded, enable fewer rules or select fewer files');
 end;
 
 { Most rules loop over all files. A file that is not in memory has to be built
@@ -371,16 +388,16 @@ begin
     Rules[I].Rule := ARules[I];
     SetLength(Rules[I].Slots, ARules[I].SlotCount);
     Rules[I].Statement := ARules[I].Body.A;
+    Rules[I].Steps := LintMaxSteps;
   end;
   Inc(FReport.RulesRun, Length(Rules));
   repeat
     Waiting := False;
     for I := 0 to High(Rules) do
     begin
-      Resume(Rules[I]);
       while (Rules[I].Statement <> nil) and not AtFiles(Rules[I].Statement) do
       begin
-        Execute(Rules[I].Statement);
+        Resume(Rules[I], Rules[I].Statement);
         Rules[I].Statement := Rules[I].Statement.Next;
       end;
       if Rules[I].Statement <> nil then Waiting := True;
@@ -390,9 +407,8 @@ begin
       for I := 0 to High(Rules) do
         if Rules[I].Statement <> nil then
         begin
-          Resume(Rules[I]);
-          FSlots[Rules[I].Statement.Number].Item := TLWPTLintItem(FFiles[J]);
-          Execute(Rules[I].Statement.B);
+          Rules[I].Slots[Rules[I].Statement.Number].Item := TLWPTLintItem(FFiles[J]);
+          Resume(Rules[I], Rules[I].Statement.B);
         end;
     for I := 0 to High(Rules) do
       if Rules[I].Statement <> nil then Rules[I].Statement := Rules[I].Statement.Next;
