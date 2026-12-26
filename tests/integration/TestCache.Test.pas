@@ -13,15 +13,13 @@ uses
 
   TestingPascalLibrary,
   Tests.LwptSubprocess,
-  Tests.ProcessSupport,
   Tests.Scratch,
   Tests.TestCache,
 
   LWPT.BuildSession,
   LWPT.CacheLifecycle,
   LWPT.Core,
-  LWPT.ObjectStore,
-  LWPT.WorkerBudget;
+  LWPT.ObjectStore;
 
 type
   TLWPTThreadRun = class(TThread)

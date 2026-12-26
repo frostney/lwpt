@@ -4,9 +4,6 @@ program Watch.E2E.Test;
 {$mode delphi}{$H+}
 
 uses
-  {$IFDEF UNIX}
-  BaseUnix,
-  {$ENDIF}
   SysUtils,
 
   LWPT.BuildSession,

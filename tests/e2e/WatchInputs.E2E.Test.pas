@@ -17,8 +17,6 @@ uses
   LWPT.WatchInputs,
   LWPT.WatchState,
   TestingPascalLibrary,
-  Tests.LwptSubprocess,
-  Tests.PayloadHandoff,
   Tests.ProcessSupport,
   Tests.Scratch,
   Tests.Watch;
