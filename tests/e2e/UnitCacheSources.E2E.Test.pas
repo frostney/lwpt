@@ -9,7 +9,6 @@ uses
 
   TestingPascalLibrary,
   Tests.LwptSubprocess,
-  Tests.ProcessSupport,
   Tests.Scratch,
   Tests.UnitCache;
 
