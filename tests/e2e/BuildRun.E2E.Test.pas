@@ -250,6 +250,13 @@ begin
   Run := RunLwpt(['build', 'app', '--run'], FRoot);
   NoLaunch(Run);
   if Pos('found library', Run.Stderr) = 0 then Fail(Run.Stdout + Run.Stderr);
+  Install('app = { source = "src/main.pas", output = "build/public", '
+    + 'kind = "library" }'#10);
+  Run := RunLwpt(['build', 'app', '--run'], FRoot);
+  NoLaunch(Run);
+  if Pos('--run needs a program, found library', Run.Stderr) = 0 then
+    Fail(Run.Stdout + Run.Stderr);
+  Install(SingleEntry);
   WriteTextFile(FRoot + '/src/main.pas', 'unit main; interface implementation end.');
   Run := RunLwpt(['build', 'app', '--run'], FRoot);
   NoLaunch(Run);
