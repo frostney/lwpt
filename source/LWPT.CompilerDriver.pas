@@ -54,6 +54,7 @@ type
     FCacheInputs: LWPT.Core.TStringArray;
     FProbeLogger: TLWPTCompilerProbeLogger;
     FSessionRoot: string;
+    FProgramIndependent: Boolean;
   protected
     function ConfiguredCommand(const ADefault: string): string;
     function CommandArgumentCount: Integer;
@@ -80,8 +81,11 @@ type
     procedure ConfigureCacheInputs(const AInputs: LWPT.Core.TStringArray);
     function CacheInputs: LWPT.Core.TStringArray;
     { Whether the command can change what LWPT passes to the compiler, as a
-      wrapper does. Only FPC started by its own name certainly does not. }
+      wrapper does. Only FPC itself certainly does not. }
     function CanChangeOptions: Boolean; virtual;
+    { The profile states that the command compiles every program with the
+      same options. Set once, before the driver is shared with workers. }
+    property ProgramIndependent: Boolean read FProgramIndependent write FProgramIndependent;
     function ConfigurationUnits: TLWPTConfigurationUnits; virtual;
     { Whether the compiler implicitly searches its working directory for
       inputs even when no argument names it. }

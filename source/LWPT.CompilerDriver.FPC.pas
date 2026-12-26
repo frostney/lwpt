@@ -88,6 +88,7 @@ uses
   StrUtils,
   SysUtils,
 
+  LWPT.CompilerExecutable,
   LWPT.ProcessRunner,
   LWPT.ProcessTree,
   LWPT.Timing,
@@ -628,7 +629,7 @@ end;
 
 function TLWPTFPCCompilerDriver.CanChangeOptions: Boolean;
 begin
-  Result := FConfiguredExecutable;
+  Result := FConfiguredExecutable and (CompilerExecutableKind(FExecutableName) = cxOther);
 end;
 
 function TLWPTFPCCompilerDriver.CompilerID: string;
