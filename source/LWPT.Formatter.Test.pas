@@ -37,6 +37,7 @@ type
     procedure SetupTests; override;
     procedure TestMovesOntoTheDeclaration;
     procedure TestLeavesOtherTextAlone;
+    procedure TestKeepsBlanksOfAMultiLineString;
     procedure TestTwoRoutinesOnOneLine;
     procedure TestCheckReportsIt;
   end;
@@ -413,7 +414,7 @@ procedure TFormatConditionalInline.TestMovesOntoTheDeclaration;
 begin
   ExpectFormats('ConditionalInline', SourceLines([
     'program ConditionalInline;',
-    '{$mode delphi}{$H+}{$modeswitch multilinestrings}',
+    '{$mode delphi}{$H+}',
     'type',
     '  TBox = class',
     '    function Size(value: Integer;',
@@ -426,8 +427,7 @@ begin
     'function Fifth: Integer; forward;',
     '  {$IFDEF FPC}inline;{$ENDIF}',
     'function Fifth: Integer;',
-    '  {$IFDEF FPC}inline;{$ENDIF} const Text = `blanks at the end  ',
-    '  `; begin Result := Length(Text); end;',
+    'begin Result := 5; end;',
     'function First(value: Integer): Integer;',
     '  {$IFDEF FPC}inline;{$ENDIF}',
     'begin Result := value; end;',
@@ -453,7 +453,7 @@ begin
     'end.']),
   SourceLines([
     'program ConditionalInline;',
-    '{$mode delphi}{$H+}{$modeswitch multilinestrings}',
+    '{$mode delphi}{$H+}',
     'type',
     '  TBox = class',
     '    function Size(AValue: Integer;',
@@ -461,8 +461,8 @@ begin
     '    function Next: Integer; {$IFDEF FPC}inline;{$ENDIF}',
     '  end;',
     'function Fifth: Integer; forward; {$IFDEF FPC}inline;{$ENDIF}',
-    'function Fifth: Integer; {$IFDEF FPC}inline;{$ENDIF} const Text = `blanks at the end  ',
-    '  `; begin Result := Length(Text); end;',
+    'function Fifth: Integer;',
+    'begin Result := 5; end;',
     'function First(AValue: Integer): Integer; {$IFDEF FPC}inline;{$ENDIF}',
     'begin Result := AValue; end;',
     'function Second: Integer; stdcall; {$IFDEF FPC}inline;{$ENDIF} // kept',
@@ -522,6 +522,21 @@ begin
   Expect<string>(ReadFile(Path)).ToBe(INPUT);
 end;
 
+{ Compared as text only: FPC 3.2 has no multi-line strings. }
+procedure TFormatConditionalInline.TestKeepsBlanksOfAMultiLineString;
+const
+  HEADER = '{$mode delphi}{$modeswitch multilinestrings}'#10;
+  TEXT_BEHIND = ' const Text = `blanks at the end  '#10'  `;'#10;
+var
+  Path: string;
+begin
+  Path := WriteTempPas('conditional-inline-string', HEADER +
+    'function One: Integer;'#10'  {$IFDEF FPC}inline;{$ENDIF}' + TEXT_BEHIND);
+  Expect<Boolean>(FormatFile(Path, rmFormat)).ToBe(True);
+  Expect<string>(ReadFile(Path)).ToBe(HEADER +
+    'function One: Integer; {$IFDEF FPC}inline;{$ENDIF}' + TEXT_BEHIND);
+end;
+
 { The directive belongs to the second routine only, also when no further
   line follows it. }
 procedure TFormatConditionalInline.TestTwoRoutinesOnOneLine;
@@ -560,6 +575,7 @@ procedure TFormatConditionalInline.SetupTests;
 begin
   Test('a conditional inline directive moves onto its declaration', TestMovesOntoTheDeclaration);
   Test('comments, plain inline and other text stay as they are', TestLeavesOtherTextAlone);
+  Test('blanks at the end of a line in a multi-line string stay', TestKeepsBlanksOfAMultiLineString);
   Test('a directive behind two routines on one line belongs to the second', TestTwoRoutinesOnOneLine);
   Test('--check reports a directive on its own line', TestCheckReportsIt);
 end;
