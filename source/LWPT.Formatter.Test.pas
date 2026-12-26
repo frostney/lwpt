@@ -1052,7 +1052,7 @@ begin
     '  WriteLn(total);',
     'end;',
     'end.']));
-  { FPC 3.2 cannot compile a string between backticks. }
+  { FPC 3.2 cannot compile a string that spans lines. }
   Path := WriteTempPas('BacktickString', SourceLines([
     'program BacktickString;',
     '{$modeswitch multilinestrings}',
@@ -1071,6 +1071,31 @@ begin
     'begin',
     '  WriteLn(`{ count  ',
     'uses B, A; ``count``  `, ACount);',
+    'end;',
+    'begin',
+    'end.']));
+  Path := WriteTempPas('QuotedLines', SourceLines([
+    'program QuotedLines;',
+    '{$mode delphi}',
+    'procedure Describe(count: Integer);',
+    'begin',
+    '  WriteLn(''''''',
+    '  it''s { count  ',
+    '  uses B, A;',
+    '  ''''''+''count'', count);',
+    'end;',
+    'begin',
+    'end.']));
+  FormatFile(Path, rmFormat);
+  Expect<string>(ReadFile(Path)).ToBe(SourceLines([
+    'program QuotedLines;',
+    '{$mode delphi}',
+    'procedure Describe(ACount: Integer);',
+    'begin',
+    '  WriteLn(''''''',
+    '  it''s { count  ',
+    '  uses B, A;',
+    '  ''''''+''count'', ACount);',
     'end;',
     'begin',
     'end.']));

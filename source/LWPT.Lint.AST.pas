@@ -595,10 +595,10 @@ begin
       ParserBytes[Start + 1] := '''';
       ParserBytes[Start + 2] := ' ';
     end;
-    { FCL does not know strings between backticks. An empty string has the
+    { FCL does not know strings that span lines. An empty string has the
       same place in the syntax as the constant that contains one. Line
       ends stay for the positions. }
-    if (Tokens[I].Kind = ptString) and (Bytes[Start] = '`') then
+    if (Tokens[I].Kind = ptString) and Tokens[I].Multiline then
     begin
       J := I;
       while Touches(J) do Dec(J);

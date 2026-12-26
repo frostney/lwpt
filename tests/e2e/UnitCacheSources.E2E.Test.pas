@@ -684,6 +684,12 @@ begin
   end;
   for Mode in TStringArray.Create('{$mode objfpc}', '{$mode delphi}',
     '{$mode objfpc}{$modeswitch multilinestrings}') do Check(Mode, '../inc/extra.inc');
+  if Known then
+  begin
+    Opening := ''''''''#10'  it''s {$I gone.inc} (* {'#10'  ''''''';
+    Closing := ''''''''#10'  } *)'#10'  ''''''';
+    Check('{$mode delphi}', '../inc/extra.inc');
+  end;
   Check('{$mode objfpc}', 'extra.inc');
 end;
 

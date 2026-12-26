@@ -31,6 +31,7 @@ type
     procedure TestOptions;
     procedure TestLexicalErrorsCarrySourceLocations;
     procedure TestBacktickStrings;
+    procedure TestQuotedLines;
     procedure TestDefaultReadingToleratesLineBrokenStrings;
   end;
 
@@ -371,13 +372,13 @@ begin
     Expect<Integer>(Length(Tokens)).ToBe(2);
     Mode := Default(TLWPTPascalCommentMode);
     PascalCommentOption('-M' + Name, Mode);
-    Expect<Boolean>(Mode.Backticks).ToBe(True);
+    Expect<Boolean>(Mode.MultilineStrings).ToBe(True);
     PascalCommentOption('-So', Mode);
-    Expect<Boolean>(Mode.Backticks).ToBe(False);
+    Expect<Boolean>(Mode.MultilineStrings).ToBe(False);
     PascalCommentOption('-S2', Mode);
-    Expect<Boolean>(Mode.Backticks).ToBe(True);
+    Expect<Boolean>(Mode.MultilineStrings).ToBe(True);
     PascalCommentOption('-Mtp', Mode);
-    Expect<Boolean>(Mode.Backticks).ToBe(False);
+    Expect<Boolean>(Mode.MultilineStrings).ToBe(False);
   end;
   { FPC 3.2 reads the text of such a string as code where it skips it. }
   for Name in TStringArray.Create('{$else}', 'it''s', '{', '(*', '//') do
@@ -388,7 +389,7 @@ begin
     except
       on E: ELWPTPascalAnalysisError do Problem := E.Message;
     end;
-    Expect<string>(Problem).ToBe('text.pas(1,22): FPC versions differ on this string where they skip it');
+    Expect<string>(Problem).ToBe('text.pas(1,22): FPC can read this string differently where it skips it');
   end;
   Expect<Integer>(Length(TokenizePascal('{$mode objfpc}{$if X}`one`{$endif}', 'text.pas', True))).ToBe(4);
   Tokens := TokenizePascal('{$mode objfpc}{$if X}`{$else}`{$endif}', 'text.pas');
@@ -405,7 +406,7 @@ begin
   Expect<string>(Tokens[4].Text).ToBe('{$ENDIF}');
   Mode := Default(TLWPTPascalCommentMode);
   Expect<Boolean>(PascalCommentOption('-MMultiLineStrings', Mode)).ToBe(False);
-  Expect<Boolean>(Mode.Backticks).ToBe(True);
+  Expect<Boolean>(Mode.MultilineStrings).ToBe(True);
   Tokens := TokenizePascal('`{ ''`', 'text.pas', True, False, nil, nil, @Mode);
   Expect<Integer>(Length(Tokens)).ToBe(1);
   Problem := '';
@@ -415,6 +416,47 @@ begin
     on E: ELWPTPascalAnalysisError do Problem := E.Message;
   end;
   Expect<string>(Problem).ToBe('text.pas(2,3): unterminated string literal');
+end;
+
+procedure TPascalTokenizerTests.TestQuotedLines;
+const
+  Lines = ''''''''#10'  it''s {'#10'  ''''two'''' {$I no.inc}'#10'  ''''''';
+var
+  Tokens: TLWPTPascalTokenArray;
+  Strict: Boolean;
+
+  procedure ExpectProblem(const ASource, AProblem: string);
+  var
+    Problem: string;
+  begin
+    Problem := '';
+    try
+      TokenizePascal(ASource, 'text.pas', True);
+    except
+      on E: ELWPTPascalAnalysisError do Problem := E.Message;
+    end;
+    Expect<string>(Problem).ToBe(AProblem);
+  end;
+
+begin
+  for Strict in Boolean do
+  begin
+    Tokens := TokenizePascal('{$mode delphi}X := ' + Lines + '; Y', 'text.pas', Strict);
+    Expect<Integer>(Length(Tokens)).ToBe(6);
+    Expect<string>(Tokens[3].Text).ToBe(Lines);
+    Expect<Boolean>(Tokens[3].Multiline).ToBe(True);
+    Expect<Integer>(Tokens[4].Line).ToBe(4);
+    { A longer run holds a shorter one. An even run is an ordinary string. }
+    Tokens := TokenizePascal('{$mode delphi}''''''''''' + #10 + Lines + #10'''''''''''; ''''''''', 'text.pas', Strict);
+    Expect<Integer>(Length(Tokens)).ToBe(4);
+    Expect<string>(Tokens[3].Text).ToBe('''''''''');
+    Expect<Boolean>(Tokens[3].Multiline).ToBe(False);
+  end;
+  ExpectProblem('{$mode delphi}'#10' '''''''#10'one'#10'''''', 'text.pas(2,2): unterminated string literal');
+  ExpectProblem('{$mode tp}'#10' ' + Lines, 'text.pas(2,2): unterminated string literal');
+  { The closing quotes hide the rest of their line from FPC there. }
+  ExpectProblem('{$mode delphi}{$if X}'''''''#10'one'#10'''''''; {$endif}',
+    'text.pas(1,22): FPC can read this string differently where it skips it');
 end;
 
 procedure TPascalTokenizerTests.TestLexicalErrorsCarrySourceLocations;
@@ -481,6 +523,7 @@ begin
   Test('reports lexical errors with source locations',
     TestLexicalErrorsCarrySourceLocations);
   Test('a string between backticks can span lines', TestBacktickStrings);
+  Test('a string between three quotes can span lines', TestQuotedLines);
   Test('default reading tolerates line-broken strings in inactive code',
     TestDefaultReadingToleratesLineBrokenStrings);
 end;
