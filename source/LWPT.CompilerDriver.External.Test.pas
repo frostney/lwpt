@@ -89,6 +89,10 @@ begin
 end;
 
 {$IFDEF UNIX}
+const
+  { How long a slow machine may take to start the escaped descendant. }
+  ESCAPE_READY_MILLISECONDS = 20000;
+
 procedure RunEscapedStdinHolder(const APIDFile: string);
 var
   ChildPID: TPid;
@@ -103,7 +107,7 @@ begin
     Sleep(30000);
     Halt(0);
   end;
-  Deadline := GetTickCount64 + 1000;
+  Deadline := GetTickCount64 + ESCAPE_READY_MILLISECONDS;
   while (not PayloadIsReadable(APIDFile)) and (GetTickCount64 < Deadline) do
     Sleep(1);
   if not PayloadIsReadable(APIDFile) then Halt(4);
@@ -612,9 +616,16 @@ begin
     Options.SeparateStandardError := True;
     Options.TimeoutMilliseconds := 500;
     Raised := False;
+    { The operation deadline starts in Communicate. Wait for the descendant
+      first, so a slow start cannot spend that deadline. }
+    Runner.Start(Options);
+    StartedAt := GetTickCount64;
+    while (not PayloadIsReadable(ESCAPED_PID_FILE))
+      and (GetTickCount64 - StartedAt < ESCAPE_READY_MILLISECONDS) do
+      Sleep(1);
     StartedAt := GetTickCount64;
     try
-      Runner.Run(StringOfChar('x', 1024 * 1024), Options,
+      Runner.Communicate(StringOfChar('x', 1024 * 1024), Options,
         StandardOutput, StandardError);
     except
       on E: ELWPTProcessRunnerTimeout do
