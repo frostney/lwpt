@@ -32,6 +32,7 @@ type
   private
     FRoot: string;
     FDirectories: TStringArray;
+    FReads: Integer;
     FBytes: Int64;
     FFrames: array[0..MaxModeIncludeDepth] of TLWPTIncludeFrame;
     function Search(const AName: string; out APath: string): TLWPTPascalIncludeResult;
@@ -40,6 +41,9 @@ type
     constructor Create(const ARoot: string; const ADirectories: TStringArray);
     function Read(const AFrom, AName: string; const ADepth: Integer;
       const AConditional: Boolean; out APath, AContents: string): TLWPTPascalIncludeResult;
+    { The includes that were looked up, and the size of those found. }
+    property Reads: Integer read FReads;
+    property Bytes: Int64 read FBytes;
   end;
 
 { What the generated configuration, the manifest and its compiler flags say.
@@ -225,6 +229,7 @@ var
   Conditional, Adjacent: Boolean;
 begin
   Result := irMissing;
+  Inc(FReads);
   if not IsWellFormedTreePath(AName) then Exit;
   Name := EffectiveIncludeName(AFrom, AName);
   if Name = '' then Exit;

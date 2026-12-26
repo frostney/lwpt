@@ -12,10 +12,21 @@ uses
 
   LWPT.Analysis.Scope;
 
-{ The caller frees the returned list and the files it contains. }
-function BuildLintFiles(const AScope: TLWPTAnalysisScope;
-  const ASelected: TLWPTAnalysisFileArray): TFPList;
-procedure FreeLintFiles(const AFiles: TFPList);
+type
+  { The selected files. Creating it reads and parses all of them, so a rule
+    never meets a syntax error. It keeps what fits in AMaxItems and builds
+    the rest again when a rule reads it. }
+  TLWPTLintSnapshot = class
+  private
+    FInputs: TObject;
+    FFiles: TFPList;
+  public
+    { Only tests pass another limit. }
+    constructor Create(const AScope: TLWPTAnalysisScope;
+      const ASelected: TLWPTAnalysisFileArray; const AMaxItems: Integer);
+    destructor Destroy; override;
+    property Files: TFPList read FFiles;
+  end;
 
 implementation
 
@@ -49,7 +60,33 @@ type
   TLWPTLintSourceString = string;
   {$ENDIF}
 
-  TLWPTLintSource = class
+  TLWPTLintInputs = class;
+
+  TLWPTLintEntries = class(TLWPTLintPart)
+  private
+    FInputs: TLWPTLintInputs;
+    FPath: string;
+    FCount, FBuiltCount, FUsers: Integer;
+    FBuilt: Boolean;
+    procedure Charge;
+  protected
+    procedure Build(const AFirst: Boolean); virtual; abstract;
+    procedure Release; virtual; abstract;
+  public
+    constructor Create(const AInputs: TLWPTLintInputs; const APath: string);
+    procedure Open; override;
+    procedure Close; override;
+    function Nodes(const AFile: TLWPTLintFile): TFPList; override;
+  end;
+
+  { One source file. The bytes stay for the whole run, the tokens while the
+    part is open. }
+  TLWPTLintSource = class(TLWPTLintEntries)
+  private
+    procedure AddTokens;
+  protected
+    procedure Build(const AFirst: Boolean); override;
+    procedure Release; override;
   public
     Info: TLWPTAnalysisFile;
     Selected: TLWPTLintFile;
@@ -61,7 +98,8 @@ type
     { Directives it reads as another one, and "procedure" keywords with an
       initial value next. }
     Replaced, Initialised: array of Boolean;
-    Loaded, Included, HasRenamed, QualifiedGenerics: Boolean;
+    HasBytes, HasCode, Included, HasRenamed, QualifiedGenerics: Boolean;
+    destructor Destroy; override;
     procedure Rename(const AIndex: Integer; const ARenamed: Boolean);
     procedure ReplaceDirective(const AIndex: Integer; const AText: string);
     function OriginalName(const AIndex: Integer): string;
@@ -71,6 +109,28 @@ type
     procedure AdaptSyntax;
     function TokenIndex(const AName: string; const ALine, AColumn: Integer): Integer;
     function DottedName(const AName: string; const ALine, AColumn: Integer): string;
+  end;
+
+  { The nodes of one module. Some of them can belong to its include files. }
+  TLWPTLintModule = class(TLWPTLintEntries)
+  private type
+    TLWPTLintFileNodes = record
+      Owner: TLWPTLintFile;
+      Nodes: TFPList;
+    end;
+  private
+    FSource: TLWPTLintSource;
+    FFileNodes: array of TLWPTLintFileNodes;
+    { The entry of the last node. Most nodes follow one in the same file. }
+    FLast: Integer;
+  protected
+    procedure Build(const AFirst: Boolean); override;
+    procedure Release; override;
+  public
+    constructor Create(const AInputs: TLWPTLintInputs; const ASource: TLWPTLintSource);
+    destructor Destroy; override;
+    procedure Add(const AItem: TLWPTLintItem);
+    function Nodes(const AFile: TLWPTLintFile): TFPList; override;
   end;
 
   { The tokens of one module in the order the parser reads them: across
@@ -114,14 +174,26 @@ type
     FRoot: string;
     FProjects: TLWPTAnalysisProjectArray;
     FSources: TStringList;
-    FBytes, FExpanded, FIncludes, FItems: Integer;
-    procedure Load(const ASource: TLWPTLintSource);
-    procedure AddTokens(const ASource: TLWPTLintSource);
+    { Parts in memory, in the order they were built. }
+    FLive: TFPList;
+    { Sources that the module being built has open. }
+    FOpened: TFPList;
+    FModules: TObjectList;
+    FBytes, FExpanded, FIncludes, FItems, FMaxItems: Integer;
+    FBuiltItems: Int64;
+    { The module being built, or ''. }
+    FModulePath: string;
+    procedure ReadBytes(const ASource: TLWPTLintSource);
+    { Counts work for the limit of the whole run. }
+    procedure Spend(const AItems: Int64);
+    procedure SpendReading(const AFiles: Integer; const ABytes: Int64);
+    procedure MakeRoom(const APath: string);
+    procedure CloseSources;
     function Reader(const AName: string; const AInclude: Boolean): TLineReader;
   public
-    constructor Create(const AScope: TLWPTAnalysisScope); reintroduce;
+    constructor Create(const AScope: TLWPTAnalysisScope;
+      const AMaxItems: Integer); reintroduce;
     destructor Destroy; override;
-    procedure ChargeItem;
     function Find(const APath: string): TLWPTLintSource;
     function IncludePath(const ACurrent, APath: string): string;
     function FindSourceFile(const AName: string): TLineReader; override;
@@ -149,6 +221,7 @@ type
   TLWPTLintTree = class(TPasTreeContainer)
   private
     FInputs: TLWPTLintInputs;
+    FModule: TLWPTLintModule;
     FSource: TLWPTLintSource;
     FPositions: TObjectList;
     FTypePositions: TStringList;
@@ -164,7 +237,7 @@ type
     procedure SaveOriginalTypes;
     function OriginalMessage(const AMessage, AFilename: string; const ALine: Integer): string;
   public
-    constructor Create(const AInputs: TLWPTLintInputs; const ASource: TLWPTLintSource);
+    constructor Create(const AModule: TLWPTLintModule);
     destructor Destroy; override;
     function CreateElement(AClass: TPTreeElement; const AName: string;
       AParent: TPasElement; AVisibility: TPasMemberVisibility;
@@ -176,14 +249,19 @@ type
     procedure Parse;
   end;
 
-constructor TLWPTLintInputs.Create(const AScope: TLWPTAnalysisScope);
+constructor TLWPTLintInputs.Create(const AScope: TLWPTAnalysisScope;
+  const AMaxItems: Integer);
 var
   Entry: TLWPTAnalysisFile;
   Input: TLWPTLintSource;
 begin
   inherited Create;
+  FMaxItems := AMaxItems;
   FRoot := AScope.Root;
   FProjects := AScope.Projects;
+  FLive := TFPList.Create;
+  FOpened := TFPList.Create;
+  FModules := TObjectList.Create(True);
   FSources := TStringList.Create;
   FSources.OwnsObjects := True;
   FSources.UseLocale := False;
@@ -193,7 +271,7 @@ begin
   FSources.Sorted := True;
   for Entry in AScope.Files do
   begin
-    Input := TLWPTLintSource.Create;
+    Input := TLWPTLintSource.Create(Self, Entry.RootRelativePath);
     Input.Info := Entry;
     FSources.AddObject(Entry.RootRelativePath, Input);
   end;
@@ -201,15 +279,97 @@ end;
 
 destructor TLWPTLintInputs.Destroy;
 begin
+  FModules.Free;
   FSources.Free;
+  FOpened.Free;
+  FLive.Free;
   inherited Destroy;
 end;
 
-procedure TLWPTLintInputs.ChargeItem;
+{ Rules mostly read the files in order, each one once. So keep the parts that
+  were built first: they serve the next round, and the last one is done. }
+procedure TLWPTLintInputs.MakeRoom(const APath: string);
+var
+  Path: string;
+  I: Integer;
+  Part: TLWPTLintEntries;
 begin
-  Inc(FItems);
-  if FItems > LintMaxItems then
-    raise ELWPTLintError.Create('lint syntax item budget exceeded');
+  for I := FLive.Count - 1 downto 0 do
+  begin
+    Part := TLWPTLintEntries(FLive[I]);
+    if Part.FUsers > 0 then Continue;
+    Part.Release;
+    Dec(FItems, Part.FCount);
+    Part.FCount := 0;
+    Part.FBuilt := False;
+    FLive.Delete(I);
+    if FItems <= FMaxItems then Exit;
+  end;
+  { Excluding an include file would only make its module fail. }
+  if FModulePath <> '' then Path := FModulePath
+  else Path := APath;
+  raise ELWPTLintError.CreateFmt('%s: lint syntax item budget exceeded, a module with its '
+    + 'includes and the files that a rule loops over at the same time can have %d tokens and tree '
+    + 'entries: select other files or exclude this module from [analysis]', [Path, FMaxItems]);
+end;
+
+procedure TLWPTLintInputs.SpendReading(const AFiles: Integer; const ABytes: Int64);
+begin
+  Spend(AFiles + ABytes div LintBytesPerItem);
+end;
+
+procedure TLWPTLintInputs.Spend(const AItems: Int64);
+begin
+  Inc(FBuiltItems, AItems);
+  if FBuiltItems > Int64(FMaxItems) * LintMaxRebuilds then
+    raise ELWPTLintError.Create('lint syntax work budget exceeded, too many files had to be read '
+      + 'again: select fewer files or loop over files less often (an include with code costs one '
+      + 'loop over all of the modules that share it)');
+end;
+
+procedure TLWPTLintInputs.CloseSources;
+var
+  I: Integer;
+begin
+  for I := 0 to FOpened.Count - 1 do TLWPTLintSource(FOpened[I]).Close;
+  FOpened.Clear;
+end;
+
+constructor TLWPTLintEntries.Create(const AInputs: TLWPTLintInputs; const APath: string);
+begin
+  inherited Create;
+  FPath := APath;
+  FInputs := AInputs;
+end;
+
+procedure TLWPTLintEntries.Charge;
+begin
+  Inc(FCount);
+  Inc(FInputs.FItems);
+  FInputs.Spend(1);
+  if FInputs.FItems > FInputs.FMaxItems then FInputs.MakeRoom(FPath);
+end;
+
+procedure TLWPTLintEntries.Open;
+begin
+  Inc(FUsers);
+  if FBuilt then Exit;
+  FBuilt := True;
+  FInputs.FLive.Add(Self);
+  Build(FBuiltCount = 0);
+  if (FBuiltCount <> 0) and (FBuiltCount <> FCount) then
+    raise ELWPTLintError.Create(FPath + ': this file or an include changed while lint was running');
+  FBuiltCount := FCount;
+end;
+
+procedure TLWPTLintEntries.Close;
+begin
+  Dec(FUsers);
+end;
+
+function TLWPTLintEntries.Nodes(const AFile: TLWPTLintFile): TFPList;
+begin
+  Result := nil;
 end;
 
 function TLWPTLintInputs.Find(const APath: string): TLWPTLintSource;
@@ -221,55 +381,89 @@ begin
   Result := TLWPTLintSource(FSources.Objects[I]);
 end;
 
-procedure TLWPTLintInputs.Load(const ASource: TLWPTLintSource);
-var
-  Search: PLWPTProjectSearch;
-  Includes: TLWPTProjectIncludes;
-  I: Integer;
+procedure TLWPTLintInputs.ReadBytes(const ASource: TLWPTLintSource);
 begin
-  if ASource.Loaded then Exit;
-  ASource.Loaded := True;
+  if ASource.HasBytes then Exit;
+  ASource.HasBytes := True;
   ASource.Bytes := ReadLintInput(FRoot, ASource.Info.AbsolutePath,
     ASource.Info.RootRelativePath, LintMaxFileBytes);
   Inc(FBytes, Length(ASource.Bytes));
   if FBytes > LintMaxSourceBytes then
     raise ELWPTLintError.Create('lint source byte budget exceeded');
-  Search := @FProjects[ASource.Info.ProjectIndex].Search;
-  Includes := TLWPTProjectIncludes.Create(FRoot, Search^.IncludeDirectories);
+end;
+
+destructor TLWPTLintSource.Destroy;
+begin
+  Release;
+  Selected.Free;
+  inherited Destroy;
+end;
+
+procedure TLWPTLintSource.Build(const AFirst: Boolean);
+var
+  Search: PLWPTProjectSearch;
+  Includes: TLWPTProjectIncludes;
+  Token: TLWPTPascalToken;
+begin
+  FInputs.ReadBytes(Self);
+  FInputs.SpendReading(1, Length(Bytes));
+  Search := @FInputs.FProjects[Info.ProjectIndex].Search;
+  Includes := TLWPTProjectIncludes.Create(FInputs.FRoot, Search^.IncludeDirectories);
   try
-    ASource.Tokens := TokenizePascal(ASource.Bytes, ASource.Info.RootRelativePath,
+    Tokens := TokenizePascal(Bytes, Info.RootRelativePath,
       False, False, Includes.Read, nil, @Search^.Comments);
+    { It read these to find out where comments end. }
+    FInputs.SpendReading(Includes.Reads, Includes.Bytes);
   finally
     Includes.Free;
   end;
-  for I := 0 to High(ASource.Tokens) do ChargeItem;
-  ASource.AdaptSyntax;
-  if ASource.Selected <> nil then AddTokens(ASource);
+  for Token in Tokens do
+  begin
+    Charge;
+    if Token.Kind <> ptDirective then HasCode := True;
+  end;
+  AdaptSyntax;
+  if Selected = nil then Exit;
+  AddTokens;
+  Selected.TokenCount := Selected.Tokens.Count;
+  Selected.DirectiveCount := Selected.Directives.Count;
 end;
 
-procedure TLWPTLintInputs.AddTokens(const ASource: TLWPTLintSource);
+procedure TLWPTLintSource.Release;
+begin
+  Tokens := nil;
+  ParserBytes := '';
+  Renamed := nil;
+  Replaced := nil;
+  Initialised := nil;
+  if Selected = nil then Exit;
+  FreeAndNil(Selected.Directives);
+  FreeLintItems(Selected.Tokens);
+end;
+
+procedure TLWPTLintSource.AddTokens;
 var
   Token: TLWPTPascalToken;
   Item, Previous: TLWPTLintItem;
-  Target: TLWPTLintFile;
 begin
-  Target := ASource.Selected;
+  Selected.Tokens := TFPList.Create;
+  Selected.Directives := TFPList.Create;
   Previous := nil;
-  for Token in ASource.Tokens do
+  for Token in Tokens do
   begin
     Item := TLWPTLintItem.Create;
-    Target.Tokens.Add(Item);
-    Item.Owner := Target;
+    Selected.Tokens.Add(Item);
+    Item.Owner := Selected;
     Item.Kind := TokenNames[Token.Kind];
     Item.Category := 'token';
     Item.Name := Token.Text;
-    Item.Text := Copy(ASource.Bytes, Token.Offset + 1, Token.Length);
+    Item.Text := Copy(Bytes, Token.Offset + 1, Token.Length);
     Item.Line := Token.Line;
     Item.Column := Token.Column;
     if Token.Kind = ptDirective then
     begin
       Item.Name := LowerCase(ParsePascalDirective(Token).Name);
-      Target.Directives.Add(Item);
+      Selected.Directives.Add(Item);
     end;
     Item.Previous := Previous;
     if Previous <> nil then Previous.Following := Item;
@@ -283,7 +477,10 @@ var
 begin
   Input := Find(AName);
   if Input = nil then Exit(nil);
-  Load(Input);
+  Input.Open;
+  FOpened.Add(Input);
+  { The scanner reads the whole source, also when its tokens are in memory. }
+  SpendReading(1, Length(Input.Bytes));
   if AInclude then
   begin
     Inc(FIncludes);
@@ -865,11 +1062,12 @@ begin
   Result := AName;
 end;
 
-constructor TLWPTLintTree.Create(const AInputs: TLWPTLintInputs; const ASource: TLWPTLintSource);
+constructor TLWPTLintTree.Create(const AModule: TLWPTLintModule);
 begin
   inherited Create;
-  FInputs := AInputs;
-  FSource := ASource;
+  FModule := AModule;
+  FInputs := AModule.FInputs;
+  FSource := AModule.FSource;
   FPositions := TObjectList.Create(True);
   FActive := TLWPTActiveTokens.Create;
   FTypePositions := TStringList.Create;
@@ -907,7 +1105,7 @@ function TLWPTLintTree.Position(const AElement: TPasElement): TLWPTLintPosition;
 begin
   if AElement.CustomData = nil then
   begin
-    FInputs.ChargeItem;
+    FModule.Charge;
     AElement.CustomData := TLWPTLintPosition.Create;
     FPositions.Add(AElement.CustomData);
   end;
@@ -1122,8 +1320,8 @@ begin
   if Source = nil then Source := FSource;
   if Source.Selected = nil then Exit;
   Item := TLWPTLintItem.Create;
-  Source.Selected.Nodes.Add(Item);
   Item.Owner := Source.Selected;
+  FModule.Add(Item);
   PosInfo.Item := Item;
   PosInfo.Parent := AElement.Parent;
   Classify(AElement, Item);
@@ -1352,70 +1550,146 @@ begin
   end;
 end;
 
-procedure CheckFragment(const ASource: TLWPTLintSource);
-var
-  Token: TLWPTPascalToken;
+constructor TLWPTLintModule.Create(const AInputs: TLWPTLintInputs;
+  const ASource: TLWPTLintSource);
 begin
-  if ASource.Included then Exit;
-  for Token in ASource.Tokens do
-    if Token.Kind <> ptDirective then
-      raise ELWPTLintError.Create(ASource.Info.RootRelativePath
-        + ': cannot parse an include fragment alone, select its including Pascal module too');
+  inherited Create(AInputs, ASource.FPath);
+  FSource := ASource;
 end;
 
-function BuildLintFiles(const AScope: TLWPTAnalysisScope;
-  const ASelected: TLWPTAnalysisFileArray): TFPList;
-var
-  Inputs: TLWPTLintInputs;
-  Source: TLWPTLintSource;
-  Entry: TLWPTAnalysisFile;
-  Tree: TLWPTLintTree;
+destructor TLWPTLintModule.Destroy;
 begin
-  if Length(ASelected) > LintMaxFiles then
-    raise ELWPTLintError.Create('lint file count budget exceeded');
-  Inputs := TLWPTLintInputs.Create(AScope);
-  try
-    Result := TFPList.Create;
-    try
-      { Choose every owner before opening the first module. }
-      for Entry in ASelected do
-      begin
-        Source := Inputs.Find(Entry.RootRelativePath);
-        if (Source = nil) or (Source.Selected <> nil) then
-          raise ELWPTLintError.Create(Entry.RootRelativePath + ': inconsistent analysis scope');
-        Source.Selected := TLWPTLintFile.Create(Entry);
-        Result.Add(Source.Selected);
-        Inputs.Load(Source);
-      end;
-      for Entry in ASelected do
-        if not SameText(ExtractFileExt(Entry.RootRelativePath), INCLUDE_EXTENSION) then
-        begin
-          Tree := TLWPTLintTree.Create(Inputs, Inputs.Find(Entry.RootRelativePath));
-          try
-            Tree.Parse;
-          finally
-            Tree.Free;
-          end;
-        end;
-      for Entry in ASelected do
-        if SameText(ExtractFileExt(Entry.RootRelativePath), INCLUDE_EXTENSION) then
-          CheckFragment(Inputs.Find(Entry.RootRelativePath));
-    except
-      FreeLintFiles(Result);
-      raise;
+  Release;
+  inherited Destroy;
+end;
+
+procedure TLWPTLintModule.Add(const AItem: TLWPTLintItem);
+begin
+  if (FLast > High(FFileNodes)) or (FFileNodes[FLast].Owner <> AItem.Owner) then
+  begin
+    FLast := 0;
+    while (FLast <= High(FFileNodes)) and (FFileNodes[FLast].Owner <> AItem.Owner) do Inc(FLast);
+    if FLast > High(FFileNodes) then
+    begin
+      SetLength(FFileNodes, FLast + 1);
+      FFileNodes[FLast].Owner := AItem.Owner;
+      FFileNodes[FLast].Nodes := TFPList.Create;
     end;
-  finally
-    Inputs.Free;
   end;
+  FFileNodes[FLast].Nodes.Add(AItem);
 end;
 
-procedure FreeLintFiles(const AFiles: TFPList);
+function TLWPTLintModule.Nodes(const AFile: TLWPTLintFile): TFPList;
 var
   I: Integer;
 begin
-  if AFiles = nil then Exit;
-  for I := 0 to AFiles.Count - 1 do TObject(AFiles[I]).Free;
-  AFiles.Free;
+  for I := 0 to High(FFileNodes) do
+    if FFileNodes[I].Owner = AFile then Exit(FFileNodes[I].Nodes);
+  Result := nil;
+end;
+
+procedure TLWPTLintModule.Build(const AFirst: Boolean);
+var
+  Tree: TLWPTLintTree;
+  Includes, Expanded, I: Integer;
+begin
+  Includes := FInputs.FIncludes;
+  Expanded := FInputs.FExpanded;
+  if not AFirst then
+  begin
+    { The first time counted against the expansion budget of the run. }
+    FInputs.FIncludes := 0;
+    FInputs.FExpanded := 0;
+  end;
+  FInputs.FModulePath := FPath;
+  try
+    Tree := TLWPTLintTree.Create(Self);
+    try
+      Tree.Parse;
+    finally
+      Tree.Free;
+    end;
+  finally
+    FInputs.CloseSources;
+    FInputs.FModulePath := '';
+  end;
+  if AFirst then
+    for I := 0 to High(FFileNodes) do
+    begin
+      Inc(FFileNodes[I].Owner.NodeCount, FFileNodes[I].Nodes.Count);
+      FFileNodes[I].Owner.NodeParts.Add(Self);
+    end
+  else
+  begin
+    FInputs.FIncludes := Includes;
+    FInputs.FExpanded := Expanded;
+  end;
+end;
+
+procedure TLWPTLintModule.Release;
+var
+  I: Integer;
+begin
+  for I := 0 to High(FFileNodes) do FreeLintItems(FFileNodes[I].Nodes);
+  FFileNodes := nil;
+end;
+
+constructor TLWPTLintSnapshot.Create(const AScope: TLWPTAnalysisScope;
+  const ASelected: TLWPTAnalysisFileArray; const AMaxItems: Integer);
+var
+  Inputs: TLWPTLintInputs;
+  Source: TLWPTLintSource;
+  Part: TLWPTLintPart;
+  Entry: TLWPTAnalysisFile;
+
+  function IsInclude: Boolean;
+  begin
+    Result := SameText(ExtractFileExt(Entry.RootRelativePath), INCLUDE_EXTENSION);
+  end;
+
+begin
+  inherited Create;
+  if Length(ASelected) > LintMaxFiles then
+    raise ELWPTLintError.Create('lint file count budget exceeded');
+  FFiles := TFPList.Create;
+  Inputs := TLWPTLintInputs.Create(AScope, AMaxItems);
+  FInputs := Inputs;
+  { Choose every owner before opening the first module. }
+  for Entry in ASelected do
+  begin
+    Source := Inputs.Find(Entry.RootRelativePath);
+    if (Source = nil) or (Source.Selected <> nil) then
+      raise ELWPTLintError.Create(Entry.RootRelativePath + ': inconsistent analysis scope');
+    Source.Selected := TLWPTLintFile.Create(Entry);
+    Source.Selected.TokenPart := Source;
+    FFiles.Add(Source.Selected);
+    Inputs.ReadBytes(Source);
+  end;
+  for Entry in ASelected do
+  begin
+    Part := Inputs.Find(Entry.RootRelativePath);
+    if not IsInclude then
+    begin
+      Part := TLWPTLintModule.Create(Inputs, TLWPTLintSource(Part));
+      Inputs.FModules.Add(Part);
+    end;
+    Part.Open;
+    Part.Close;
+  end;
+  for Entry in ASelected do
+  begin
+    Source := Inputs.Find(Entry.RootRelativePath);
+    if IsInclude and Source.HasCode and not Source.Included then
+      raise ELWPTLintError.Create(Entry.RootRelativePath
+        + ': cannot parse an include fragment alone, select its including Pascal module too');
+  end;
+end;
+
+destructor TLWPTLintSnapshot.Destroy;
+begin
+  FInputs.Free;
+  FFiles.Free;
+  inherited Destroy;
 end;
 
 end.

@@ -1,5 +1,9 @@
 # Run local diagnostic rules against selected Pascal syntax
 
+> **Refined by [ADR-0087](./0087-lint-releases-syntax.md) (2026-12-26):** a run
+> releases syntax that no rule reads and builds it again, and the entry budget
+> covers what is in memory instead of the whole project.
+
 ## Executive Summary
 
 - This decision approves `lwpt lint [selector...] [--json]`. No rules run by default.

@@ -14,8 +14,10 @@ uses
   LWPT.Analysis.Scope,
   LWPT.Lint.Model;
 
+{ Only tests pass another AMaxItems. }
 function AnalyzeLint(const AScope: TLWPTAnalysisScope; const ASelectors: TStrings;
-  out AMetadata: TLWPTAnalysisMetadata): TLWPTLintReport;
+  out AMetadata: TLWPTAnalysisMetadata;
+  const AMaxItems: Integer = LintMaxItems): TLWPTLintReport;
 
 implementation
 
@@ -57,7 +59,7 @@ type
     constructor Create(const AScope: TLWPTAnalysisScope;
       const ASelected: TLWPTAnalysisFileArray);
     destructor Destroy; override;
-    function Run(const ASelected: TLWPTAnalysisFileArray;
+    function Run(const ASelected: TLWPTAnalysisFileArray; const AMaxItems: Integer;
       var AMetadata: TLWPTAnalysisMetadata): TLWPTLintReport;
   end;
 
@@ -189,16 +191,18 @@ begin
   Result := False;
 end;
 
-function TLWPTLintRulePolicy.Run(const ASelected: TLWPTAnalysisFileArray;
+function TLWPTLintRulePolicy.Run(const ASelected: TLWPTAnalysisFileArray; const AMaxItems: Integer;
   var AMetadata: TLWPTAnalysisMetadata): TLWPTLintReport;
 var
   Rule: TLWPTLintRule;
+  Active: array of TLWPTLintRule;
   I: Integer;
-  Files: TFPList;
+  Snapshot: TLWPTLintSnapshot;
   Engine: TLWPTLintInterpreter;
 begin
   Result := Default(TLWPTLintReport);
-  Files := nil;
+  Active := nil;
+  Snapshot := nil;
   Engine := nil;
   try
     for Rule in FRules do
@@ -212,17 +216,17 @@ begin
           if Rule.Severity[I] = 'off' then Rule.Severity[I] := '';
         end;
       if not Enabled(Rule) then Continue;
-      if Files = nil then
-      begin
-        Files := BuildLintFiles(FScope, ASelected);
-        Engine := TLWPTLintInterpreter.Create(Files);
-      end;
-      Engine.Run(Rule);
+      SetLength(Active, Length(Active) + 1);
+      Active[High(Active)] := Rule;
     end;
-    if Engine <> nil then Result := Engine.Report;
+    if Active = nil then Exit;
+    Snapshot := TLWPTLintSnapshot.Create(FScope, ASelected, AMaxItems);
+    Engine := TLWPTLintInterpreter.Create(Snapshot.Files);
+    Engine.Run(Active);
+    Result := Engine.Report;
   finally
     Engine.Free;
-    FreeLintFiles(Files);
+    Snapshot.Free;
   end;
 end;
 
@@ -262,7 +266,7 @@ begin
 end;
 
 function AnalyzeLint(const AScope: TLWPTAnalysisScope; const ASelectors: TStrings;
-  out AMetadata: TLWPTAnalysisMetadata): TLWPTLintReport;
+  out AMetadata: TLWPTAnalysisMetadata; const AMaxItems: Integer): TLWPTLintReport;
 var
   Policy: TLWPTLintRulePolicy;
   Selected: TLWPTAnalysisScope;
@@ -285,7 +289,7 @@ begin
   AMetadata := AnalysisMetadataFromScope('lint', LintReportVersion, Selected);
   Policy := TLWPTLintRulePolicy.Create(AScope, Selected.Files);
   try
-    Result := Policy.Run(Selected.Files, AMetadata);
+    Result := Policy.Run(Selected.Files, AMaxItems, AMetadata);
   finally
     Policy.Free;
   end;
