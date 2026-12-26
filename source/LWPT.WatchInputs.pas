@@ -40,7 +40,8 @@ type
     FExcluded, FRoots, FFilesOnly, FOutputNames, FCandidates: TStringList;
     FInputHooks: THookArray;
     FPhysicalRoot: string;
-    FGenerated, FBypassCache: Boolean;
+    FGenerated: Boolean;
+    FCacheBypass: string;
     function CaptureFrom(const ARoots, ACandidates: TStrings): TLWPTWatchSnapshot;
     procedure Trace;
     function GeneratedFile(const APath: string): Boolean;
@@ -55,7 +56,8 @@ type
     procedure ExcludeFile(const APath: string);
     procedure VerifyTrace(const ABefore: TLWPTWatchSnapshot);
     procedure Refresh(const ABefore: TLWPTWatchSnapshot);
-    property BypassCache: Boolean read FBypassCache;
+    { Why no cached result can be used. Empty when one can. }
+    property CacheBypass: string read FCacheBypass;
     function Capture: TLWPTWatchSnapshot;
     function Affected(const AChanges: TLWPTChanges;
       out AEntries: TStringArray): Boolean;
@@ -310,7 +312,7 @@ procedure TLWPTWatchInputs.Trace;
 var
   Graph: TLWPTDependencyGraph;
   Edge: TLWPTDependencyEdge;
-  Path: string;
+  Path, Problem: string;
 begin
   FGraphs := DependencyGraphs(FManifest, FSelectors, nil, True, FKind);
   for Graph in FGraphs do
@@ -323,10 +325,15 @@ begin
     { The ordinary cache fingerprints search roots, not arbitrary
       paths in source directives. Even an unresolved candidate could
       otherwise revive a success from before an external deletion. }
-    if Graph.TraceFailed then FBypassCache := True;
+    if Graph.TraceFailed then
+    begin
+      for Problem in Graph.Problems do AddBypass(FCacheBypass, Problem);
+      if FCacheBypass = '' then FCacheBypass := 'incomplete compiler input trace';
+    end;
     for Edge in Graph.Edges do
     begin
-      if Edge.ExplicitPath then FBypassCache := True;
+      if Edge.ExplicitPath then
+        AddBypass(FCacheBypass, SourceLocation(Edge.Source, Edge.Reference.Line) + ': explicit path');
       for Path in Edge.Candidates do FCandidates.Add(ExpandFileName(Path));
     end;
     for Path in Graph.Inputs.CompilerDirectories do IncludePath(Path);

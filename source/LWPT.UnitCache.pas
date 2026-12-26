@@ -25,7 +25,8 @@ type
   TLWPTUnitTurns = array of TLWPTUnitTurn;
 
   TLWPTUnitCandidate = record
-    Fingerprint, Bundle: string;
+    { Skipped says why there is nothing to store. }
+    Fingerprint, Bundle, Skipped: string;
     CheckedExisting: Boolean;
   end;
 
@@ -63,7 +64,7 @@ type
   TLWPTUnitRun = class
   private
     FInputs: TLWPTUnitInputs;
-    FDirectory, FProgram, FContext, FDiagnostic, FExecutable: string;
+    FDirectory, FProgram, FContext, FDiagnostic, FDetails, FExecutable: string;
     FRunConfiguration, FConfiguration: string;
     FNames, FExternal, FCompiled, FPaths, FLoaded: TStringList;
     FGroup: TLWPTUnitGroup;
@@ -77,6 +78,8 @@ type
     procedure ObserveFile(const AFile: string; const AMayBeMissing: Boolean = False);
     function TraceLine(const ALine: string): Boolean;
     function Load(const ACache: TLWPTBuildCache): Integer;
+    procedure Report(const AMessage: string);
+    procedure Explain(const AMessage: string);
     procedure Clear;
     procedure ClearAttempt;
     function RequiredSources: TStringArray;
@@ -91,18 +94,22 @@ type
     procedure TraceOverflow;
     function Retry(const AResult: TLWPTBuildResult): Boolean;
     function Candidate: TLWPTUnitCandidate;
-    procedure PublishUnits(const ACache: TLWPTBuildCache; var AOutput: string);
+    { ADetails receives the reason why a set was not stored. }
+    procedure PublishUnits(const ACache: TLWPTBuildCache; var AOutput, ADetails: string);
     property GroupWaitMilliseconds: QWord read FGroupWaitMilliseconds;
     property Trace: Boolean read FTrace;
     property Diagnostic: string read FDiagnostic;
+    { Only for verbose output: why units were not restored or stored. }
+    property Details: string read FDetails;
   end;
 
 { Plan the next compiles in one compatible group. A private compiler
   reads the verified set but never replaces it. }
 function PlanUnitCompiles(const AAvailable: TStrings;
   const ARequired: array of TStringArray): TLWPTUnitTurns;
+{ ADetails receives the reason why there is no set to store. }
 function StoreUnitCandidate(const ACache: TLWPTBuildCache;
-  const ACandidate: TLWPTUnitCandidate): Boolean;
+  const ACandidate: TLWPTUnitCandidate; var AOutput, ADetails: string): Boolean;
 
 implementation
 
@@ -121,6 +128,8 @@ const
   IndexFile = 'unit-index';
   MaxIndexBytes = 2 * 1024 * 1024;
   MaxUnits = 500;
+  Bypassed = 'unit cache bypass: ';
+  NothingRestored = 'unit cache: nothing restored: ';
 
 type
   TLWPTUnitWaiter = class
@@ -382,7 +391,8 @@ function TLWPTUnitRun.Current(const AFile: string): string;
 begin
   Result := SnapshotFileState(AFile);
   if Length(Result) <> UnitSourceDigestLength then
-    raise ELWPTError.Create('unverified compiler input');
+    raise ELWPTError.Create('unverified compiler input '
+      + ProjectRelativePath(GetCurrentDir, AFile));
 end;
 
 procedure TLWPTUnitRun.ObserveFile(const AFile: string; const AMayBeMissing: Boolean);
@@ -406,8 +416,18 @@ begin
   else State := Current(Path);
   I := FExternal.IndexOfName(Path);
   if (I >= 0) and (FExternal.ValueFromIndex[I] <> State) then
-    raise ELWPTError.Create('compiler input changed');
+    raise ELWPTError.Create('compiler input changed: ' + ProjectRelativePath(GetCurrentDir, Path));
   if I < 0 then FExternal.Add(Path + #1 + State);
+end;
+
+procedure TLWPTUnitRun.Report(const AMessage: string);
+begin
+  FDiagnostic := FDiagnostic + AMessage + LineEnding;
+end;
+
+procedure TLWPTUnitRun.Explain(const AMessage: string);
+begin
+  FDetails := FDetails + AMessage + LineEnding;
 end;
 
 procedure TLWPTUnitRun.Clear;
@@ -441,6 +461,7 @@ var
   I, Expected, Separator: Integer;
 begin
   Result := 0;
+  Reason := '';
   Scratch := MakeSiblingTmpPath(FDirectory, 'units');
   Unpacked := Scratch + '/set';
   Bundle := Scratch + '/bundle';
@@ -448,9 +469,11 @@ begin
   Index := TStringList.Create;
   Files := TStringList.Create;
   try
-    if not ACache.Materialize(FContext, Bundle, Scratch, Stored, Reason)
-       or (Stored.ArtifactKind <> UnitSetKind) then Exit;
+    if not ACache.Materialize(FContext, Bundle, Scratch, Stored, Reason) then Exit;
+    Reason := '';
+    if Stored.ArtifactKind <> UnitSetKind then Exit;
     if not MaterializeTestArtifactSet(Bundle, Unpacked, Artifacts, Reason) then Exit;
+    Reason := '';
     Stream := OpenProtectedFileStream(Unpacked + '/' + IndexFile, fmOpenRead or fmShareDenyNone);
     try
       if (Stream.Size <= 0) or (Stream.Size > MaxIndexBytes) then Exit;
@@ -472,11 +495,13 @@ begin
         if Separator < 3 then Exit;
         Name := Copy(Item, 2, Separator - 2);
         State := Copy(Item, Separator + 1, MaxInt);
+        Reason := 'changed compiler input ' + ProjectRelativePath(GetCurrentDir, Name);
         if State = '-' then
         begin
           if FileExists(Name) then Exit;
         end
         else if Current(Name) <> State then Exit;
+        Reason := '';
         FExternal.Add(Copy(Item, 2, MaxInt));
         Continue;
       end;
@@ -512,7 +537,11 @@ begin
         raise ELWPTError.Create('incomplete unit restore');
       if EndsText(CompiledUnitExtension, Name) then Inc(Result);
     end;
+    if Result = 0 then Reason := 'no unchanged unit';
   finally
+    { The caller explains an exception. }
+    if (Result = 0) and (ExceptObject = nil) then
+      Explain(NothingRestored + IfThen(Reason = '', 'invalid unit set', Reason));
     Index.Free;
     Files.Free;
     if LongPathDirectoryExists(Scratch) then WipeDir(Scratch);
@@ -570,15 +599,32 @@ var
   ClearFailed: Boolean;
 begin
   inherited Create;
-  if (ACache = nil) or (AInputs.Context = '') or (AUnitDirectory = '') then Exit;
+  if (ACache = nil) or (AUnitDirectory = '') then Exit;
+  if AInputs.Context = '' then
+  begin
+    if AInputs.Bypass <> '' then Explain(Bypassed + AInputs.Bypass);
+    Exit;
+  end;
   ClearFailed := False;
   try
     Compiler := ARequest.CompilerExecutable;
     Name := Stem(Compiler);
-    if (Name <> 'fpc') and not StartsStr('ppc', Name) then Exit;
-    if Length(ListDirectoryEntries(AUnitDirectory, '*', faAnyFile or faSymLink)) <> 0 then Exit;
+    if (Name <> 'fpc') and not StartsStr('ppc', Name) then
+    begin
+      Explain(Bypassed + 'compiler command ' + Compiler + ' is not an FPC executable');
+      Exit;
+    end;
+    if Length(ListDirectoryEntries(AUnitDirectory, '*', faAnyFile or faSymLink)) <> 0 then
+    begin
+      Explain(Bypassed + 'the private unit directory is not empty');
+      Exit;
+    end;
     Compiler := ResolveCompilerExecutable(Compiler);
-    if Compiler = '' then Exit;
+    if Compiler = '' then
+    begin
+      Explain(Bypassed + 'cannot find compiler ' + ARequest.CompilerExecutable);
+      Exit;
+    end;
     Identity := AInputs.Context + #0 + Compiler + #0 + Current(Compiler);
     for Name in EnvironmentNames do
     begin
@@ -613,11 +659,14 @@ begin
     for I := 0 to High(FInputs.Sources) do
     begin
       Name := Copy(FInputs.Sources[I], UnitSourceDigestLength + 1, MaxInt);
-      if (Pos(#1, Name) > 0) or (Pos(#10, Name) > 0) or (Pos(#13, Name) > 0) then Exit;
+      if (Pos(#1, Name) > 0) or (Pos(#10, Name) > 0) or (Pos(#13, Name) > 0) then
+      begin
+        Explain(Bypassed + 'unsupported source file name');
+        Exit;
+      end;
       FPaths.AddObject(Name, TObject(PtrInt(I)));
     end;
-    if AInputs.ExplicitPaths then
-      raise ELWPTError.Create('explicit unit or include path, linked file or source from fpc.cfg');
+    if AInputs.ExplicitInput <> '' then raise ELWPTError.Create(AInputs.ExplicitInput);
     Required := RequiredSources;
     if APool <> nil then
     begin
@@ -633,9 +682,13 @@ begin
       FRestored := Load(ACache);
     except
       { A bad, evicted or only partially copied set is a cold start. }
-      ClearFailed := True;
-      Clear;
-      ClearFailed := False;
+      on E: Exception do
+      begin
+        Explain(NothingRestored + E.Message);
+        ClearFailed := True;
+        Clear;
+        ClearFailed := False;
+      end;
     end;
     if FRestored = 0 then
     begin
@@ -646,17 +699,17 @@ begin
       never replace the producer's set. }
     FTrace := (APool = nil) or (FGroup <> nil);
     if FRestored > 0 then
-    begin
-      FDiagnostic := 'unit cache: restored ' + IntToStr(FRestored)
-        + IfThen(FRestored = 1, ' private unit', ' private units') + LineEnding;
-    end;
+      Report('unit cache: restored ' + IntToStr(FRestored)
+        + IfThen(FRestored = 1, ' private unit', ' private units'));
+    if not FTrace then
+      Explain('unit cache: not stored: another test program stores these units');
   except
     on E: Exception do
     begin
       ReleaseGroup;
       if ClearFailed then raise;
       FTrace := False;
-      FDiagnostic := 'unit cache bypass: ' + E.Message + LineEnding;
+      Report(Bypassed + E.Message);
     end;
   end;
 end;
@@ -741,8 +794,7 @@ begin
       except
         on E: Exception do
         begin
-          if FTrace then FDiagnostic := FDiagnostic + 'unit cache store skipped: '
-            + E.Message + LineEnding;
+          if FTrace then Report('unit cache store skipped: ' + E.Message);
           FTrace := False;
           Kept.Add(Line);
         end;
@@ -760,8 +812,7 @@ begin
     without tracing, keeping the ordinary per-stream limits unchanged. }
   ClearAttempt;
   FTrace := False;
-  FDiagnostic := FDiagnostic + 'unit cache: trace exceeded the output limit, '
-    + 'retrying without tracing' + LineEnding;
+  Report('unit cache: trace exceeded the output limit, retrying without tracing');
 end;
 
 function TLWPTUnitRun.Retry(const AResult: TLWPTBuildResult): Boolean;
@@ -783,8 +834,7 @@ begin
       FExternal.Clear;
       FObservedCompiler := False;
       FObservedSystem := False;
-      FDiagnostic := FDiagnostic + 'unit cache: compiler internal error, retrying from empty units'
-        + LineEnding;
+      Report('unit cache: compiler internal error, retrying from empty units');
       Exit(True);
     end;
 end;
@@ -809,7 +859,13 @@ var
 
 begin
   Result := Default(TLWPTUnitCandidate);
-  if not FTrace or not FObservedCompiler or not FObservedSystem then Exit;
+  { An earlier message already explains a compile without a trace. }
+  if not FTrace then Exit;
+  if not FObservedCompiler or not FObservedSystem then
+  begin
+    Result.Skipped := 'the compiler did not report its executable and system unit';
+    Exit;
+  end;
   if (FCompiled.Count = 0) and not FChanged then
   begin
     { No additions to publish. FPC checked the existing stored set. }
@@ -829,12 +885,16 @@ begin
         if EndsText('.o', Name) then Continue;
         { Smart linking, resources or a compiler extension can require
           other files besides an ordinary PPU and its optional object. }
-        if not EndsText(CompiledUnitExtension, Name) then Exit;
+        if not EndsText(CompiledUnitExtension, Name) then
+          raise ELWPTError.Create('unsupported file beside the units: ' + Name);
         SourceInfo := Source(Name);
-        if (SourceInfo = '') or (Count >= MaxUnits) then Exit;
+        if SourceInfo = '' then raise ELWPTError.Create('no source known for unit ' + Name);
+        if Count >= MaxUnits then
+          raise ELWPTError.Create('more than ' + IntToStr(MaxUnits) + ' units');
         Inc(Count);
         Path := Copy(SourceInfo, UnitSourceDigestLength + 1, MaxInt);
-        if (FRestored = 0) and (FCompiled.IndexOf(Path) < 0) then Exit;
+        if (FRestored = 0) and (FCompiled.IndexOf(Path) < 0) then
+          raise ELWPTError.Create('the compiler did not report compiling ' + Path);
         IncludeFile(Name);
         { Constant-only units can legitimately have no object file. }
         if LongPathFileExists(FDirectory + '/' + ChangeFileExt(Name, '.o')) then
@@ -845,14 +905,20 @@ begin
         else Tag := 'n';
         Index.Add(Tag + Copy(SourceInfo, 1, UnitSourceDigestLength) + Name + #1 + Path);
       end;
-      if (Count = 0) or (Length(Index.Text) > MaxIndexBytes) then Exit;
+      if Count = 0 then raise ELWPTError.Create('no units');
+      if Length(Index.Text) > MaxIndexBytes then
+        raise ELWPTError.Create('the unit list is too large');
       AtomicWriteText(FDirectory + '/' + IndexFile, FDirectory, Index);
       IncludeFile(IndexFile);
       Result.Bundle := MakeSiblingTmpPath(FDirectory, 'compiled');
       WriteTestArtifactSet(FDirectory, Result.Bundle, Files);
       Result.Fingerprint := FContext;
     except
-      Result := Default(TLWPTUnitCandidate);
+      on E: Exception do
+      begin
+        Result := Default(TLWPTUnitCandidate);
+        Result.Skipped := E.Message;
+      end;
     end;
   finally
     Index.Free;
@@ -862,7 +928,7 @@ end;
 { A plan can give a worker a private compile, never permission to
   replace the producer's set. Tell the group about new units only
   after the shared store has accepted them. }
-procedure TLWPTUnitRun.PublishUnits(const ACache: TLWPTBuildCache; var AOutput: string);
+procedure TLWPTUnitRun.PublishUnits(const ACache: TLWPTBuildCache; var AOutput, ADetails: string);
 var
   Units: TLWPTUnitCandidate;
 begin
@@ -873,25 +939,28 @@ begin
     Ready;
     Exit;
   end;
-  if Units.Fingerprint = '' then Exit;
-  if StoreUnitCandidate(ACache, Units) then Ready
-  else
-  begin
-    ReleaseGroup(True);
-    AOutput := AOutput + 'unit cache: store skipped' + LineEnding;
-  end;
+  if StoreUnitCandidate(ACache, Units, AOutput, ADetails) then Ready
+  else if Units.Fingerprint <> '' then ReleaseGroup(True);
 end;
 
 function StoreUnitCandidate(const ACache: TLWPTBuildCache;
-  const ACandidate: TLWPTUnitCandidate): Boolean;
+  const ACandidate: TLWPTUnitCandidate; var AOutput, ADetails: string): Boolean;
+var
+  Reason: string;
 begin
   Result := False;
+  if ACandidate.Skipped <> '' then
+    ADetails := ADetails + 'unit cache: not stored: ' + ACandidate.Skipped + LineEnding;
   if (ACache = nil) or (ACandidate.Fingerprint = '') then Exit;
+  Reason := 'the shared cache did not admit the unit set';
   try
     Result := ACache.Store(ACandidate.Fingerprint, ACandidate.Bundle, UnitSetKind);
   except
     { Successful compilation and publication never depend on this cache. }
+    on E: Exception do Reason := E.Message;
   end;
+  if not Result then
+    AOutput := AOutput + 'unit cache: store skipped: ' + Reason + LineEnding;
 end;
 
 end.

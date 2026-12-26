@@ -25,13 +25,22 @@ type
     Name, Replacement: string;
   end;
   TLWPTUnitMacros = array of TLWPTUnitMacro;
+  { Why a caller cannot trust this source's list of inputs. }
+  TLWPTReferenceProblem = record
+    Line: Integer;
+    Reason: string;
+  end;
   TLWPTSourceReferences = record
     Items: array of TLWPTReference;
+    Problems: array of TLWPTReferenceProblem;
     UnitMacros: TLWPTUnitMacros;
     LinkedObjects, LinkedResources, Substitutions: LWPT.Core.TStringArray;
     Uncertain: string;
     ChangesSearchPath, UnverifiedLink, Incomplete: Boolean;
   end;
+
+const
+  UnverifiedLinkReason = 'unverified linker input';
 
 { AComments is the mode in effect before the source's first token. }
 function SourceReferences(const AText, ASource: string;
@@ -41,11 +50,14 @@ function SourceReferences(const AText, ASource: string;
 { Source defines and -d options share the same replacement grammar.
   False means expansion could hide additional compiler inputs. }
 function RecordUnitMacro(const ADefinition: string; var AMacros: TLWPTUnitMacros): Boolean;
+{ A clock has no stable value to compare before and after compilation. }
+function ClockSubstitution(const AName: string): Boolean;
 
 implementation
 
 uses
   Classes,
+  StrUtils,
   SysUtils;
 
 type
@@ -77,6 +89,7 @@ type
     procedure UnionPending(var ATo: TLWPTPendingUnits; const AFrom: TLWPTPendingUnits);
     procedure FinishUnits;
     procedure Filename;
+    procedure Problem(const AReason: string);
     procedure Unknown(const AReason: string; const AIncomplete: Boolean = True);
     function Known(const ASymbol: string): Boolean;
     procedure Add(const AKind: TLWPTReferenceKind; const AName, APath: string;
@@ -134,16 +147,36 @@ begin
   Result := True;
 end;
 
+function ClockSubstitution(const AName: string): Boolean;
+begin
+  Result := MatchStr(AName, ['DATE', 'DATEYEAR', 'DATEMONTH', 'DATEDAY', 'TIME',
+    'TIMEHOUR', 'TIMEMINUTE', 'TIMESECOND']);
+end;
+
 destructor TLWPTReferenceReader.Destroy;
 begin
   FEmitted.Free;
   inherited Destroy;
 end;
 
+procedure TLWPTReferenceReader.Problem(const AReason: string);
+var
+  I: Integer;
+begin
+  I := Length(FResult.Problems);
+  SetLength(FResult.Problems, I + 1);
+  if FIndex < Length(FTokens) then FResult.Problems[I].Line := FTokens[FIndex].Line;
+  FResult.Problems[I].Reason := AReason;
+end;
+
 procedure TLWPTReferenceReader.Unknown(const AReason: string; const AIncomplete: Boolean);
 begin
   { An advisory warning can precede a later macro that hides an import. }
-  if AIncomplete then FResult.Incomplete := True;
+  if AIncomplete then
+  begin
+    FResult.Incomplete := True;
+    Problem(AReason);
+  end;
   if FResult.Uncertain = '' then FResult.Uncertain := AReason;
 end;
 
@@ -265,6 +298,7 @@ begin
     or (Name[1] = '~') or not IsWellFormedTreePath(Name) then
   begin
     FResult.UnverifiedLink := True;
+    Problem(UnverifiedLinkReason + ' ' + AOperand);
     Exit;
   end;
   if ExtractFileExt(Name) = '' then
@@ -273,7 +307,11 @@ begin
   end;
   if AResource then
   begin
-    if not SameText(ExtractFileExt(Name), '.res') then FResult.UnverifiedLink := True;
+    if not SameText(ExtractFileExt(Name), '.res') then
+    begin
+      FResult.UnverifiedLink := True;
+      Problem(UnverifiedLinkReason + ' ' + AOperand);
+    end;
     Remember(FResult.LinkedResources);
   end
   else Remember(FResult.LinkedObjects);
@@ -308,6 +346,10 @@ begin
         I := Length(FResult.Substitutions);
         SetLength(FResult.Substitutions, I + 1);
         FResult.Substitutions[I] := UpperCase(Argument);
+        if ClockSubstitution(FResult.Substitutions[I]) then
+          Problem('time-dependent source substitution %' + Argument + '%')
+        else if not IsValidIdent(Argument) then
+          Problem('unverified source substitution %' + Argument + '%');
         Exit;
       end;
       { A real include can change symbols. }
@@ -324,13 +366,18 @@ begin
       if Pos(':=', Argument) <> 0 then
       begin
         Unknown('source macros', False);
-        if not RecordUnitMacro(Argument, FResult.UnitMacros) then FResult.Incomplete := True;
+        if not RecordUnitMacro(Argument, FResult.UnitMacros) then
+        begin
+          FResult.Incomplete := True;
+          Problem('macro definition ' + Argument);
+        end;
       end;
     end
     else if (Word = 'unitpath') or (Word = 'includepath') or (Word = 'objectpath')
       or (Word = 'librarypath') or (Word = 'linklibpath') then
     begin
       FResult.ChangesSearchPath := True;
+      Problem('source changes the compiler search path');
       Unknown('source search, link or resource directive', False);
     end
     else if (Word = 'link') or (Word = 'resource') or (Word = 'linkres')
@@ -344,7 +391,10 @@ begin
       { Named SDK frameworks belong to the platform toolchain. A library
         or an explicit framework path needs linker-specific resolution. }
       if (Word = 'linklib') or (Pos('/', Argument) <> 0) or (Pos('\', Argument) <> 0) then
+      begin
         FResult.UnverifiedLink := True;
+        Problem(UnverifiedLinkReason + ' ' + Argument);
+      end;
       Unknown('source search, link or resource directive', False);
     end;
   end;

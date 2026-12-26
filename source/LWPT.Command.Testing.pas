@@ -1387,6 +1387,9 @@ end;
 
 procedure TTestScheduler.RunOne(const AIndex: Integer;
   var ALease: TLWPTWorkerLease);
+const
+  { Room for the whole list of inputs that prevented reuse. }
+  MaximumReasonsLength = 4096;
 var
   CompilerArguments: TStringArray;
   Hook: THook;
@@ -1395,7 +1398,7 @@ var
   LinkStaging: TLWPTLinkStaging;
   CompilerProcess, TestProcess: TProcess;
   ArtifactSetPath, Binary, CacheDiagnostic, CacheFingerprint, CacheReason,
-    CleanupFailure, InventoryMode, Leftovers, Output, RelativeSource,
+    CleanupFailure, Details, InventoryMode, Leftovers, Output, RelativeSource,
     StandardOutput, StandardError, StartFailureLog, StartFailureReason,
     TemporaryDirectory, TimeoutReason, Variable: string;
   BuildRequest, NeutralRequest: TLWPTBuildRequest;
@@ -1788,7 +1791,10 @@ begin
           CompleteJob(AIndex, tjsCancelled);
           Exit;
         end;
-        CacheDiagnostic := CacheUnavailableDiagnostic(E.ClassName,
+        if FVerbose and (E is ELWPTUnboundedCompilerInputs) then
+          CacheDiagnostic := 'cache bypass: unavailable ('
+            + BoundedSingleLine(E.Message, MaximumReasonsLength) + ')' + LineEnding
+        else CacheDiagnostic := CacheUnavailableDiagnostic(E.ClassName,
           E.Message) + LineEnding;
       end;
     end;
@@ -1831,7 +1837,10 @@ begin
         FJobs[AIndex].ProcessResult := Code;
         FJobs[AIndex].HasProcessResult := True;
         UnitRun.Observe(StandardOutput);
-        Output := CacheDiagnostic + UnitRun.Diagnostic
+        { A failing test prints its whole log, also without --verbose. }
+        Details := '';
+        if FVerbose then Details := UnitRun.Details;
+        Output := CacheDiagnostic + UnitRun.Diagnostic + Details
           + FCompilerDriver.DisplayOutput(StandardOutput, StandardError);
         SetJobOutput(AIndex, True, Output);
         { A cancelled compiler has no result to interpret or retry. }
@@ -1909,7 +1918,9 @@ begin
       end
       else
       begin
-        UnitRun.PublishUnits(FCacheContext.Cache, Output);
+        Details := '';
+        UnitRun.PublishUnits(FCacheContext.Cache, Output, Details);
+        if FVerbose then Output := Output + Details;
         WriteTestArtifactSet(ExtractFileDir(Binary), ArtifactSetPath,
           StoredArtifacts);
         if FCacheContext.Cache.Store(CacheFingerprint, ArtifactSetPath,
