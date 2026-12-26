@@ -32,6 +32,14 @@ type
     procedure TestRunningFormatTwiceIsANoOp;
   end;
 
+  TFormatConditionalInline = class(TTestSuite)
+  public
+    procedure SetupTests; override;
+    procedure TestMovesOntoTheDeclaration;
+    procedure TestLeavesOtherTextAlone;
+    procedure TestCheckReportsIt;
+  end;
+
   TFormatParamRename = class(TTestSuite)
   public
     procedure SetupTests; override;
@@ -394,6 +402,109 @@ end;
 procedure TFormatIdempotence.SetupTests;
 begin
   Test('running format twice is a no-op', TestRunningFormatTwiceIsANoOp);
+end;
+
+{ ───────── TFormatConditionalInline ───────── }
+
+procedure TFormatConditionalInline.TestMovesOntoTheDeclaration;
+const
+  INPUT =
+    'unit Sample;'#10 +
+    '{$mode delphi}{$H+}'#10 +
+    'interface'#10 +
+    'type'#10 +
+    '  TBox = class'#10 +
+    '    function Size(value: Integer;'#10 +
+    '      const AMore: string): Integer; overload;'#10 +
+    #10 +
+    '      { $ifdef fpc}'#10 +
+    '    function Next: Integer; {$ifdef FPC} INLINE; {$endif}'#10 +
+    '  end;'#10 +
+    'function First(value: Integer): Integer;'#10 +
+    '  {$IFDEF FPC}inline;{$ENDIF}'#10 +
+    'function Second: Integer; overload;'#10 +
+    #10 +
+    '  {$IFDEF FPC}'#10 +
+    '    inline;'#10 +
+    '  {$ENDIF} // kept'#10 +
+    'function Third: Integer;'#10 +
+    'implementation'#10 +
+    'end.'#10;
+  EXPECTED =
+    'unit Sample;'#10 +
+    '{$mode delphi}{$H+}'#10 +
+    'interface'#10 +
+    'type'#10 +
+    '  TBox = class'#10 +
+    '    function Size(AValue: Integer;'#10 +
+    '      const AMore: string): Integer; overload;'#10 +
+    #10 +
+    '      { $ifdef fpc}'#10 +
+    '    function Next: Integer; {$IFDEF FPC}inline;{$ENDIF}'#10 +
+    '  end;'#10 +
+    'function First(AValue: Integer): Integer; {$IFDEF FPC}inline;{$ENDIF}'#10 +
+    'function Second: Integer; overload; {$IFDEF FPC}inline;{$ENDIF} // kept'#10 +
+    'function Third: Integer;'#10 +
+    'implementation'#10 +
+    'end.'#10;
+var
+  Path: string;
+begin
+  Path := WriteTempPas('conditional-inline', INPUT);
+  Expect<Boolean>(FormatFile(Path, rmFormat)).ToBe(True);
+  Expect<string>(ReadFile(Path)).ToBe(EXPECTED);
+  Expect<Boolean>(FormatFile(Path, rmFormat)).ToBe(False);
+end;
+
+procedure TFormatConditionalInline.TestLeavesOtherTextAlone;
+const
+  INPUT =
+    'unit Sample;'#10 +
+    '{$mode delphi}{$H+}'#10 +
+    'interface'#10 +
+    'const'#10 +
+    '  Text = ''function X;'';'#10 +
+    '  {$IFDEF FPC}inline;{$ENDIF}'#10 +
+    'function Commented: Integer; // why'#10 +
+    '  {$IFDEF FPC}inline;{$ENDIF}'#10 +
+    'function Plain: Integer;'#10 +
+    '  inline;'#10 +
+    'function Other: Integer;'#10 +
+    '  {$IFDEF UNIX}inline;{$ENDIF}'#10 +
+    'function InComment: Integer;'#10 +
+    '  // {$IFDEF FPC}inline;{$ENDIF}'#10 +
+    'implementation'#10 +
+    'end.'#10;
+var
+  Path: string;
+begin
+  Path := WriteTempPas('conditional-inline-kept', INPUT);
+  Expect<Boolean>(FormatFile(Path, rmFormat)).ToBe(False);
+  Expect<string>(ReadFile(Path)).ToBe(INPUT);
+end;
+
+procedure TFormatConditionalInline.TestCheckReportsIt;
+const
+  INPUT =
+    'unit Sample;'#10 +
+    'interface'#10 +
+    'function First: Integer;'#10 +
+    '  {$IFDEF FPC}inline;{$ENDIF}'#10 +
+    'implementation'#10 +
+    'end.'#10;
+var
+  Path: string;
+begin
+  Path := WriteTempPas('conditional-inline-check', INPUT);
+  Expect<Boolean>(FormatFile(Path, rmCheck)).ToBe(True);
+  Expect<string>(ReadFile(Path)).ToBe(INPUT);
+end;
+
+procedure TFormatConditionalInline.SetupTests;
+begin
+  Test('a conditional inline directive moves onto its declaration', TestMovesOntoTheDeclaration);
+  Test('comments, plain inline and other text stay as they are', TestLeavesOtherTextAlone);
+  Test('--check reports a directive on its own line', TestCheckReportsIt);
 end;
 
 { ───────── TFormatParamRename ─────────
@@ -4047,6 +4158,7 @@ end;
 
 begin
   TestRunnerProgram.AddSuite(TFormatIdempotence.Create(PROJECT_NAME + '.Formatter: idempotence'));
+  TestRunnerProgram.AddSuite(TFormatConditionalInline.Create(PROJECT_NAME + '.Formatter: conditional inline'));
   TestRunnerProgram.AddSuite(TFormatParamRename.Create(PROJECT_NAME + '.Formatter: param-rename regression'));
   TestRunnerProgram.AddSuite(TFormatUsesComments.Create(PROJECT_NAME + '.Formatter: uses-clause comments'));
   TestRunnerProgram.AddSuite(TFormatCommentsAndStrings.Create(PROJECT_NAME + '.Formatter: comments and strings'));

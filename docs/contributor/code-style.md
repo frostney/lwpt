@@ -130,12 +130,15 @@ The formatter applies the following rules.
   unqualified identifiers. Leave external declarations out of the name map.
 - Prefix eligible parameters with `A` under the scoping rules below.
 - Remove stray spaces before `;`, `)` and `,` except after tabs, `(` and `,`.
+- Put `{$IFDEF FPC}inline;{$ENDIF}` on the line that ends its routine's
+  declaration, in this spelling and one space behind the code there. A comment
+  between the two keeps both where they are. A plain `inline;` is not moved.
 - Apply the chosen [unit ordering policy](#uses-clauses) to eligible clauses.
 
 Use LF and remove trailing whitespace when editing. The formatter does
 not enforce either preference on an otherwise unchanged file.
 
-**Comments, compiler directives, and string literals are never rewritten.** Every pass reads the file through the same mode-aware tokenizer as `lwpt health` and `lwpt duplication`, and rewrites whole code tokens only. Prose inside `{ … }`, `(* … *)`, or `//` that happens to begin with `function`, `procedure`, or `uses` is left alone, and a rename never touches a comment, directive, or string that mentions the old name. String literals include the multi-line strings of FPC 3.3, between backticks or between three or more apostrophes, in the modes `objfpc`, `delphi` and `delphiunicode` and wherever the source, an include or an option sets the `multilinestrings` mode switch.
+**Comments and string literals are never rewritten, and neither are compiler directives, apart from the conditional `inline` above.** Every pass reads the file through the same mode-aware tokenizer as `lwpt health` and `lwpt duplication`, and rewrites whole code tokens only. Prose inside `{ … }`, `(* … *)`, or `//` that happens to begin with `function`, `procedure`, or `uses` is left alone, and a rename never touches a comment, directive, or string that mentions the old name. String literals include the multi-line strings of FPC 3.3, between backticks or between three or more apostrophes, in the modes `objfpc`, `delphi` and `delphiunicode` and wherever the source, an include or an option sets the `multilinestrings` mode switch.
 
 The formatter, `lwpt lint`, `lwpt health` and `lwpt duplication` follow
 includes for the comment mode they set. Comments nest in FPC's `fpc` and
