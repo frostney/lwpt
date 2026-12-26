@@ -95,6 +95,7 @@ implementation
 uses
   LWPT.Analysis.Pascal,
   LWPT.BuildCache,
+  LWPT.BuildOutput,
   LWPT.Command.Common,
   LWPT.Command.Selection,
   LWPT.CompilerDriver.FPC,
@@ -506,7 +507,7 @@ begin
 end;
 
 function ReplaceOutputReference(const AValue, APublicOutput,
-  ACandidateOutput: string): string;
+  ADeclaredOutput, ACandidateOutput: string): string;
 {$IFDEF MSWINDOWS}
 var
   PublicWithoutExtension: string;
@@ -514,6 +515,11 @@ var
 begin
   Result := ReplaceOneOutputReference(
     AValue, APublicOutput, ACandidateOutput);
+  { The manifest's own spelling, without the ending or the library name that
+    the target adds. }
+  if ADeclaredOutput <> APublicOutput then
+    Result := ReplaceOneOutputReference(Result, ADeclaredOutput,
+      ACandidateOutput);
   {$IFDEF MSWINDOWS}
   if SameText(ExtractFileExt(APublicOutput), '.exe') then
   begin
@@ -525,7 +531,7 @@ begin
 end;
 
 function RetargetPostBuildHooks(const AHooks: THookArray;
-  const APublicOutput, ACandidateOutput: string): THookArray;
+  const APublicOutput, ADeclaredOutput, ACandidateOutput: string): THookArray;
 var
   i, j: Integer;
 begin
@@ -535,9 +541,9 @@ begin
     Result[i] := AHooks[i];
     Result[i].Runnable.Command := ReplaceOutputReference(
       AHooks[i].Runnable.Command,
-      APublicOutput, ACandidateOutput);
+      APublicOutput, ADeclaredOutput, ACandidateOutput);
     Result[i].Output := ReplaceOutputReference(AHooks[i].Output,
-      APublicOutput, ACandidateOutput);
+      APublicOutput, ADeclaredOutput, ACandidateOutput);
     Result[i].SessionPrivateOutput := AHooks[i].SessionPrivateOutput
       or (Result[i].Output <> AHooks[i].Output);
     Result[i].Runnable.Args := Copy(AHooks[i].Runnable.Args, 0,
@@ -545,11 +551,11 @@ begin
     for j := 0 to High(Result[i].Runnable.Args) do
       Result[i].Runnable.Args[j] := ReplaceOutputReference(
         Result[i].Runnable.Args[j],
-        APublicOutput, ACandidateOutput);
+        APublicOutput, ADeclaredOutput, ACandidateOutput);
     Result[i].Inputs := Copy(AHooks[i].Inputs, 0, Length(AHooks[i].Inputs));
     for j := 0 to High(Result[i].Inputs) do
       Result[i].Inputs[j] := ReplaceOutputReference(Result[i].Inputs[j],
-        APublicOutput, ACandidateOutput);
+        APublicOutput, ADeclaredOutput, ACandidateOutput);
   end;
 end;
 
@@ -649,19 +655,6 @@ begin
   end;
 end;
 
-function BuildEntryRequest(const AEntry: TLWPTBuildEntry;
-  const ADriver: TLWPTCompilerDriver): TLWPTBuildRequest;
-var
-  Artifact: string;
-begin
-  Artifact := DeclaredOutputBase(AEntry);
-  if AEntry.HasTarget then
-    Result := ADriver.CreateBuildRequestForTarget(AEntry.Source, Artifact,
-      AEntry.Target)
-  else
-    Result := ADriver.CreateBuildRequest(AEntry.Source, Artifact);
-end;
-
 function PlanBuildEntry(const AManifest: TManifest; const AIndex: Integer;
   const ASelection: TLWPTCompilerSelection; const ADriver: TLWPTCompilerDriver;
   var AKnownOutputs: TStringArray): TLWPTEntryPlan;
@@ -670,7 +663,7 @@ var
   DefaultOS: string;
 begin
   Entry := AManifest.BuildEntries[AIndex];
-  Result.Request := BuildEntryRequest(Entry, ADriver);
+  Result.Request := CreateEntryRequest(ADriver, Entry);
   if Entry.HasTarget then DefaultOS := ''
   else DefaultOS := Result.Request.Target.OS;
   AKnownOutputs[AIndex] := Result.Request.Outputs.Artifact;
@@ -742,41 +735,55 @@ begin
   end;
 end;
 
+procedure RefuseRunKind(const AKind, ASource: string);
+begin
+  raise ELWPTError.CreateFmt('--run needs a program, found %s in "%s"',
+    [AKind, ASource]);
+end;
+
+{ A library built as a program would get no library name, and a program built
+  as a library would get one. The compiler reports a missing source. }
+procedure CheckEntryKind(const AProjectRoot: string;
+  const AEntry: TLWPTBuildEntry);
+var
+  Content, Word: string;
+  Header: TLWPTPascalHeader;
+begin
+  if CaptureInputFile(AProjectRoot, AEntry.Source, Content) = 'missing' then
+    Exit;
+  Header := ReadPascalHeader(Content, AEntry.Source, Word);
+  if Header in [phMissing, phConditional] then Exit;
+  if AEntry.Kind <> BUILD_OUTPUT_LIBRARY then
+  begin
+    if Word = 'library' then
+      raise ELWPTError.CreateFmt('"%s" is a library; add kind = "library" to '
+        + 'build entry "%s"', [AEntry.Source, AEntry.Name]);
+  end
+  else if (Word <> 'library') and ((Header = phPlain) or (Word = 'program')
+       or (Word = 'unit') or (Word = 'package')) then
+    raise ELWPTError.CreateFmt('build entry "%s" has kind = "library", '
+      + 'but "%s" is not a library', [AEntry.Name, AEntry.Source]);
+end;
+
 procedure CheckProgramSource(const AProjectRoot, ASource: string);
 var
-  Content: string;
-  Tokens: TLWPTPascalTokenArray;
-  Token: TLWPTPascalToken;
-  Depth: Integer;
+  Content, Word: string;
 begin
   if (ASource = '') or (CaptureInputFile(AProjectRoot, ASource, Content) = 'missing') then
     raise ELWPTError.CreateFmt('--run needs a program source at "%s"', [ASource]);
-  if Copy(Content, 1, 3) = #$EF#$BB#$BF then Delete(Content, 1, 3);
-  Tokens := TokenizePascal(Content, ASource, False, True);
-  Depth := 0;
-  for Token in Tokens do
-  begin
-    if Token.Kind = ptDirective then
-    begin
-      if PascalIncludeDirective(Token) then
-        raise ELWPTError.CreateFmt(
-          '--run needs a program declaration before an include in "%s"', [ASource]);
-      Inc(Depth, PascalConditionalDirectiveDelta(Token));
-      Continue;
-    end;
-    { Tokenization retains inactive branches. Never infer the executable
-      kind from just the first branch of a conditional declaration. }
-    if Depth <> 0 then
+  case ReadPascalHeader(Content, ASource, Word) of
+    phMissing:
+      raise ELWPTError.CreateFmt('--run needs a program source at "%s"', [ASource]);
+    phAfterInclude:
+      raise ELWPTError.CreateFmt(
+        '--run needs a program declaration before an include in "%s"', [ASource]);
+    phConditional:
       raise ELWPTError.CreateFmt(
         '--run needs an unconditional program declaration in "%s"', [ASource]);
-    if SameText(Token.Text, 'unit') or SameText(Token.Text, 'library')
-      or SameText(Token.Text, 'package') then
-      raise ELWPTError.CreateFmt('--run needs a program, found %s in "%s"',
-        [Token.Text, ASource]);
-    { FPC accepts headerless programs. Leave the body to the driver. }
-    Exit;
   end;
-  raise ELWPTError.CreateFmt('--run needs a program source at "%s"', [ASource]);
+  { FPC accepts headerless programs. Leave the body to the driver. }
+  if (Word = 'unit') or (Word = 'library') or (Word = 'package') then
+    RefuseRunKind(Word, ASource);
 end;
 
 procedure RequireRunnableBuild(const ARequest: TLWPTBuildRequest);
@@ -952,7 +959,7 @@ var
     ACompiled.ModulesPath := ModulesPath;
     ACompiled.Request := Request;
     ACompiled.PostBuild := RetargetPostBuildHooks(T.PostBuild,
-      OutBin, CandidateBin);
+      OutBin, DeclaredOutputBase(T), CandidateBin);
     RecordLinkFiles;
     Result := True;
   end;
@@ -995,7 +1002,7 @@ begin
     JobRoot := ASession.JobRoot(T.Name + '-dev');
   BinDir := JobRoot + '/bin';
   UnitOutDir := JobRoot + '/units';
-  CandidateBin := BinDir + '/' + ExtractFileName(OutBin);
+  CandidateBin := BinDir + '/' + CandidateFileName(Request.BuildRequest);
   ForceDirectories(BinDir);
   ForceDirectories(UnitOutDir);
 
@@ -1054,7 +1061,7 @@ begin
   AddHookPublicationInputs(T.PostBuild, Request);
   AddHookPublicationInputs(AMan.PostBuild, Request);
   ACompiled.PostBuild := RetargetPostBuildHooks(T.PostBuild,
-    OutBin, CandidateBin);
+    OutBin, DeclaredOutputBase(T), CandidateBin);
   Request.ExcludedPaths := APlan.Outputs;
   i := Length(Request.ExcludedPaths);
   SetLength(Request.ExcludedPaths, i + 1);
@@ -1636,8 +1643,11 @@ begin
         Result := Index;
       end;
   end;
-  if (Result >= 0) and (AEntries[Result].Source = '') then
+  if Result < 0 then Exit;
+  if AEntries[Result].Source = '' then
     raise ELWPTError.Create('--run needs a program source');
+  if AEntries[Result].Kind = BUILD_OUTPUT_LIBRARY then
+    RefuseRunKind(BuildKindName(AEntries[Result]), AEntries[Result].Source);
 end;
 
 function ChooseBuild(const AManifestPath: string; const AManifest: TManifest;
@@ -2213,7 +2223,8 @@ begin
                 begin
                   RequireRunnableBuild(Plan.Request);
                   CheckProgramSource(ProjectRoot, Plan.Request.Inputs.EntryPoint);
-                end;
+                end
+                else CheckEntryKind(ProjectRoot, Man.BuildEntries[i]);
                 Jobs[i] := TLWPTBuildJob.Create(AManifestPath, Man,
                   ManifestContentHash, Man.BuildEntries[i], Plan, ARelease, AClean,
                   Session, WorkerSession, Lease, EntryDrivers[i], Cache,
@@ -2325,7 +2336,8 @@ begin
         for i := 0 to High(Man.BuildEntries) do
           if States[i] = besCompiled then
             WholePostBuild := RetargetPostBuildHooks(WholePostBuild,
-              Compiled[i].OutBin, Compiled[i].CandidateBin);
+              Compiled[i].OutBin, DeclaredOutputBase(Man.BuildEntries[i]),
+              Compiled[i].CandidateBin);
         RunWholePostBuildWithLease(WholePostBuild);
         for i := 0 to High(Man.BuildEntries) do
           if States[i] = besCompiled then

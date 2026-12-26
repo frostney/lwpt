@@ -33,6 +33,12 @@ type
     IsInclude: Boolean;
   end;
 
+  { What the start of a source says about its header. Only the compiler can
+    tell when the header is conditional. After an include, a word that
+    declares a module is still its header; any other word may follow a header
+    that the include holds. }
+  TLWPTPascalHeader = (phMissing, phConditional, phAfterInclude, phPlain);
+
   { The formatter uses the nesting depth and the conditional context of
     the directive to bound local reads. Other callers scan only their text. }
   TLWPTPascalIncludeReader = function(const AFrom, AName: string;
@@ -107,6 +113,10 @@ function PascalIncludeDirective(const AToken: TLWPTPascalToken): Boolean;
   every other token. }
 function PascalConditionalDirectiveDelta(const AToken: TLWPTPascalToken):
   Integer;
+{ AWord is the first word outside directives, lowercase. It is the program's
+  first statement or declaration when a program has no header. }
+function ReadPascalHeader(const ASource, ASourceName: string;
+  out AWord: string): TLWPTPascalHeader;
 
 implementation
 
@@ -945,6 +955,32 @@ var
   Following: Char;
 begin
   Result := ConditionalDelta(PascalDirectiveWord(AToken, Following));
+end;
+
+function ReadPascalHeader(const ASource, ASourceName: string;
+  out AWord: string): TLWPTPascalHeader;
+var
+  Depth: Integer;
+  Token: TLWPTPascalToken;
+begin
+  AWord := '';
+  Result := phPlain;
+  Depth := 0;
+  for Token in TokenizePascal(ASource, ASourceName, False, True) do
+    if Token.Kind = ptDirective then
+    begin
+      if PascalIncludeDirective(Token) then Result := phAfterInclude;
+      Inc(Depth, PascalConditionalDirectiveDelta(Token));
+    end
+    else
+    begin
+      AWord := LowerCase(Token.Text);
+      { Tokenization retains inactive branches, so the first branch does not
+        stand for the others. }
+      if Depth <> 0 then Result := phConditional;
+      Exit;
+    end;
+  if Result = phPlain then Result := phMissing;
 end;
 
 function TLWPTPascalStructureParser.ExtendConditionalBody(

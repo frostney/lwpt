@@ -24,6 +24,7 @@ uses
   StrUtils,
   SysUtils,
 
+  LWPT.BuildOutput,
   LWPT.BuildRequest,
   LWPT.BuildSession,
   LWPT.Command.Build,
@@ -158,8 +159,7 @@ begin
   CheckTargetText(Target.Architecture);
   CheckTargetText(Target.ABI);
   CheckTargetText(Target.Environment);
-  Request := Driver.CreateBuildRequestForTarget(AEntry.Source, DeclaredOutputBase(AEntry),
-    Target);
+  Request := CreateEntryRequestForTarget(Driver, AEntry, Target);
   Config := ResolveCfgFile(AManifest);
   Append(Result.Configurations, DependencyPath(Config));
   if AKind = 'test' then

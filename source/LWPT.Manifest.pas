@@ -16,6 +16,9 @@ uses
   TOML;
 
 const
+  { The values of a build entry's kind, as the manifest spells them. }
+  BUILD_KIND_PROGRAM = 'program';
+  BUILD_KIND_LIBRARY = 'library';
   MANIFEST_DUPLICATION_DEFAULT_MINIMUM_TOKENS = 100;
   { ADR-0051: the registry source prefix, and the [registries] key naming
     the default alias (reserved as an alias). }
@@ -207,6 +210,11 @@ type
     Name      : string;            { logical name, e.g. "cli" }
     Source    : string;            { entry-point .pas/.dpr path }
     Output    : string;            { optional output binary path }
+    OutputDeclared: Boolean;       { False when Output is LWPT's default }
+    Kind      : string;            { BUILD_OUTPUT_EXECUTABLE or _LIBRARY }
+    InterfaceVersion: string;      { library: version in the file name }
+    InstallName: string;           { library: recorded name on Darwin }
+    SoName    : string;            { library: recorded name on ELF systems }
     Depends   : TStringArray;      { prerequisite entry names (ADR-0023) }
     Flags     : TStringArray;      { ordered compiler-driver arguments }
     CompilerProfile: string;       { named root [compiler] profile }
@@ -375,6 +383,11 @@ function  DefaultRegistryAlias(const AMan: TManifest;
 function  RegistryAliasFor(const AMan: TManifest;
   const ADep: TDependency): string;
 function DeclaredOutputBase(const AEntry: TLWPTBuildEntry): string;
+{ Whether the entry's output names a library's file as it is on every target. }
+function OutputIsFileName(const AEntry: TLWPTBuildEntry): Boolean;
+{ The kind as the manifest names it: "program", the word Pascal sources use,
+  or "library". }
+function BuildKindName(const AEntry: TLWPTBuildEntry): string;
 function  ParseManifestContent(const APath, AContent: string;
   AIsRoot: Boolean; APaths: TLWPTManifestPathsObserver = nil): TManifest;
 function  LoadManifest(const APath: string): TManifest; overload;
@@ -476,6 +489,11 @@ function DeclaredOutputBase(const AEntry: TLWPTBuildEntry): string;
 begin
   Result := AEntry.Output;
   if Result = '' then Result := ChangeFileExt(AEntry.Source, '');
+end;
+
+function OutputIsFileName(const AEntry: TLWPTBuildEntry): Boolean;
+begin
+  Result := AEntry.OutputDeclared and (ExtractFileExt(AEntry.Output) <> '');
 end;
 
 function SourceKindToStr(K: TSourceKind): string;
@@ -1833,6 +1851,83 @@ begin
   Result := False;
 end;
 
+function BuildKindName(const AEntry: TLWPTBuildEntry): string;
+begin
+  if AEntry.Kind = BUILD_OUTPUT_LIBRARY then Result := BUILD_KIND_LIBRARY
+  else Result := BUILD_KIND_PROGRAM;
+end;
+
+procedure ParseBuildKind(const ANode: TTOMLNode; const APath: string;
+  var AEntry: TLWPTBuildEntry);
+var
+  Kind: string;
+begin
+  Kind := TomlStr(ANode, 'kind', BUILD_KIND_PROGRAM);
+  if Kind = BUILD_KIND_LIBRARY then AEntry.Kind := BUILD_OUTPUT_LIBRARY
+  else if Kind <> BUILD_KIND_PROGRAM then
+    raise EManifestError.CreateFmt('%s.kind must be "%s" or "%s", got "%s"',
+      [APath, BUILD_KIND_PROGRAM, BUILD_KIND_LIBRARY, Kind]);
+  AEntry.InterfaceVersion := TomlStr(ANode, 'interface-version', '');
+  AEntry.InstallName := TomlStr(ANode, 'install-name', '');
+  AEntry.SoName := TomlStr(ANode, 'soname', '');
+end;
+
+{ Runs after placeholders are expanded, so it sees the names to use. }
+procedure ValidateLibraryNames(const AEntry: TLWPTBuildEntry;
+  const APath: string);
+var
+  Character: Char;
+
+  procedure RequireLibrary(const AField, AValue: string);
+  begin
+    if (AValue <> '') and (AEntry.Kind <> BUILD_OUTPUT_LIBRARY) then
+      raise EManifestError.CreateFmt(
+        '%s.%s applies to a library; add kind = "library"', [APath, AField]);
+  end;
+
+  { Compilers pass these names to a linker, some of them unquoted, and FPC
+    expands $NAME in them. }
+  procedure RequireLinkerName(const AField, AValue: string);
+  var
+    Symbol: Char;
+  begin
+    for Symbol in AValue do
+      if Symbol in [#0..' ', '"', '''', '$'] then
+        raise EManifestError.CreateFmt(
+          'a library''s names cannot contain spaces, quotes or "$"; %s.%s '
+          + 'has "%s"',
+          [APath, AField, AValue]);
+  end;
+
+begin
+  RequireLibrary('interface-version', AEntry.InterfaceVersion);
+  RequireLibrary('install-name', AEntry.InstallName);
+  RequireLibrary('soname', AEntry.SoName);
+  for Character in AEntry.InterfaceVersion do
+    if not (Character in ['0'..'9', 'A'..'Z', 'a'..'z', '.', '-', '_']) then
+      raise EManifestError.CreateFmt(
+        '%s.interface-version "%s" may contain only letters, digits, ".", '
+        + '"-" and "_"', [APath, AEntry.InterfaceVersion]);
+  if (AEntry.InterfaceVersion <> '') and OutputIsFileName(AEntry) then
+    raise EManifestError.CreateFmt(
+      '%s.interface-version has no effect: output "%s" already names the '
+      + 'file. Put the version in that name or drop its extension',
+      [APath, AEntry.Output]);
+  if AEntry.Kind = BUILD_OUTPUT_LIBRARY then
+    if AEntry.Output <> '' then
+      RequireLinkerName('output', ExtractFileName(AEntry.Output))
+    else
+      RequireLinkerName('source', ExtractFileName(AEntry.Source));
+  RequireLinkerName('install-name', AEntry.InstallName);
+  RequireLinkerName('soname', AEntry.SoName);
+  { The library is linked under this name. }
+  if (Pos('/', AEntry.SoName) > 0) or (Pos('\', AEntry.SoName) > 0)
+     or (AEntry.SoName = '.') or (AEntry.SoName = '..') then
+    raise EManifestError.CreateFmt(
+      '%s.soname "%s" must be a file name without a directory',
+      [APath, AEntry.SoName]);
+end;
+
 procedure ParseBuildTarget(ANode: TTOMLNode; var AEntry: TLWPTBuildEntry);
 begin
   if ANode = nil then Exit;
@@ -2252,9 +2347,11 @@ begin
           name; output defaults to "build/<package name>" when absent. }
         Entry := Default(TLWPTBuildEntry);
         Entry.Name   := Result.Name;
+        Entry.Kind := BUILD_OUTPUT_EXECUTABLE;
         if AIsRoot then ValidateBuildEntryName(Entry.Name);
         Entry.Source := TomlStr(BuildNode, 'source', '');
         Entry.Output := TomlStr(BuildNode, 'output', '');
+        Entry.OutputDeclared := Entry.Output <> '';
         ReadValidatedStringArray(BuildNode, 'depends',
           Entry.Depends);
         if AIsRoot then
@@ -2262,6 +2359,7 @@ begin
           ReadValidatedNonEmptyStringArray(BuildNode, 'flags',
             Entry.Flags);
           Entry.CompilerProfile := TomlStr(BuildNode, 'compiler', '');
+          ParseBuildKind(BuildNode, 'build', Entry);
           ParseBuildTarget(TomlGet(BuildNode, 'target'), Entry);
           ParseHookSection(TomlGet(BuildNode, 'prebuild'),
             'build.prebuild', Entry.PreBuild);
@@ -2278,6 +2376,7 @@ begin
           EntryNode := Pair.Value;
           Entry := Default(TLWPTBuildEntry);
           Entry.Name := Pair.Key;
+          Entry.Kind := BUILD_OUTPUT_EXECUTABLE;
           if AIsRoot then ValidateBuildEntryName(Entry.Name);
           if TomlIsString(EntryNode) then
             Entry.Source := EntryNode.ScalarText  { item-name = "path.pas" }
@@ -2285,11 +2384,13 @@ begin
           begin
             Entry.Source := TomlStr(EntryNode, 'source', '');
             Entry.Output := TomlStr(EntryNode, 'output', '');
+            Entry.OutputDeclared := Entry.Output <> '';
             ReadValidatedStringArray(EntryNode, 'depends', Entry.Depends);
             if AIsRoot then
             begin
               ReadValidatedNonEmptyStringArray(EntryNode, 'flags', Entry.Flags);
               Entry.CompilerProfile := TomlStr(EntryNode, 'compiler', '');
+              ParseBuildKind(EntryNode, 'build.' + Entry.Name, Entry);
               ParseBuildTarget(TomlGet(EntryNode, 'target'), Entry);
               ParseHookSection(TomlGet(EntryNode, 'prebuild'),
                 'build.' + Entry.Name + '.prebuild', Entry.PreBuild);
@@ -2462,6 +2563,16 @@ begin
           ExpandPlaceholders(Result.BuildEntries[i].Source, EntryCtx, EntryPath + '.source');
         Result.BuildEntries[i].Output :=
           ExpandPlaceholders(Result.BuildEntries[i].Output, EntryCtx, EntryPath + '.output');
+        Result.BuildEntries[i].InterfaceVersion :=
+          ExpandPlaceholders(Result.BuildEntries[i].InterfaceVersion,
+            EntryCtx, EntryPath + '.interface-version');
+        Result.BuildEntries[i].InstallName :=
+          ExpandPlaceholders(Result.BuildEntries[i].InstallName,
+            EntryCtx, EntryPath + '.install-name');
+        Result.BuildEntries[i].SoName :=
+          ExpandPlaceholders(Result.BuildEntries[i].SoName,
+            EntryCtx, EntryPath + '.soname');
+        ValidateLibraryNames(Result.BuildEntries[i], EntryPath);
       end;
 
       ExpandHookArray(Result.PreInstall,  Ctx, 'preinstall');

@@ -142,6 +142,7 @@ type
     procedure TestCapabilitiesAreDefensiveAndDoNotAdvertiseUnits;
     procedure TestBuildArgumentsPreserveBuildFlagSet;
     procedure TestExtraArgumentValidation;
+    procedure TestLibraryArguments;
     procedure TestBuildArgumentsPreserveTestCompileFlagSet;
     procedure TestIncompatibleVersionNamesCompilerAndRequirement;
     procedure TestFailureClassification;
@@ -1059,6 +1060,61 @@ begin
   end;
 end;
 
+procedure TLWPTFPCCompilerDriverTests.TestLibraryArguments;
+var
+  Arguments: LWPT.Core.TStringArray;
+  Driver: TMockFPCCompilerDriver;
+  i, Own, Recorded: Integer;
+  Raised: string;
+  Request: TLWPTBuildRequest;
+begin
+  Request := FixtureRequest('source/probe.pas', 'session/bin/libprobe.dylib');
+  Request.Target.OS := 'darwin';
+  Request.Target.Architecture := 'aarch64';
+  Request.OutputKind := BUILD_OUTPUT_LIBRARY;
+  Request.Outputs.LinkedName := '@rpath/libprobe.dylib';
+  Request.Inputs.ExtraArguments := ['-k-own_option'];
+  Driver := TMockFPCCompilerDriver.Create('fpc-under-test');
+  try
+    Driver.ProbeOutput := FixtureProbeOutput('3.2.2', Request.Target);
+    Arguments := Driver.BuildArguments(Request,
+      BuildCompilerInvocationOptions('', False));
+    Recorded := -1;
+    Own := -1;
+    for i := 1 to High(Arguments) do
+      if (Arguments[i] = '-k@rpath/libprobe.dylib')
+         and (Arguments[i - 1] = '-k-install_name') then Recorded := i
+      else if Arguments[i] = '-k-own_option' then Own := i;
+    Expect<Boolean>(Recorded > 0).ToBe(True);
+    { The entry's flags follow, so its own linker options win. }
+    Expect<Boolean>(Own > Recorded).ToBe(True);
+
+    { FPC itself passes the soname, taken from the -o file. }
+    Request.Target.OS := 'linux';
+    Request.Outputs.Artifact := 'session/bin/libprobe.so.1';
+    Request.Outputs.LinkedName := 'libprobe.so.1';
+    Driver.ProbeOutput := FixtureProbeOutput('3.2.2', Request.Target);
+    Arguments := Driver.BuildArguments(Request,
+      BuildCompilerInvocationOptions('', False));
+    Expect<Boolean>(ArgumentsContain(Arguments,
+      '-osession/bin/libprobe.so.1')).ToBe(True);
+    Expect<Boolean>(ArgumentsContain(Arguments, '-k-install_name'))
+      .ToBe(False);
+    Request.Outputs.LinkedName := 'lib' + StringOfChar('x', 70);
+    Raised := '';
+    try
+      Driver.BuildArguments(Request,
+        BuildCompilerInvocationOptions('', False));
+    except
+      on E: ELWPTCompilerDriverError do Raised := E.Message;
+    end;
+    Expect<Boolean>(Pos('at most 72 characters of a soname', Raised) > 0)
+      .ToBe(True);
+  finally
+    Driver.Free;
+  end;
+end;
+
 procedure TLWPTFPCCompilerDriverTests.TestExtraArgumentValidation;
 const
   ManagedOverrideArguments: array[0..7] of string = (
@@ -1544,6 +1600,8 @@ begin
     TestBuildArgumentsPreserveBuildFlagSet);
   Test('extra arguments cannot replace driver-owned request fields',
     TestExtraArgumentValidation);
+  Test('a library records the requested name, not its private path',
+    TestLibraryArguments);
   Test('build argument translation preserves the test-compile flag set',
     TestBuildArgumentsPreserveTestCompileFlagSet);
   {$IFDEF UNIX}

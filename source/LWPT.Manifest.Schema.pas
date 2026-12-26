@@ -79,6 +79,10 @@ type
     msfBuildEntry,
     msfBuildSource,
     msfBuildOutput,
+    msfBuildKind,
+    msfBuildInterfaceVersion,
+    msfBuildInstallName,
+    msfBuildSoName,
     msfBuildDepends,
     msfBuildFlags,
     msfBuildCompiler,
@@ -485,7 +489,24 @@ const
       DefaultValue: 'source path without extension; shorthand: '
       + 'build/<package name>'; Scope: mscAllManifests;
       InvalidPolicy: mipIgnoreAsAbsent; NonEmpty: False;
-      Description: 'Published executable path.'),
+      Description: 'Published path. Without an extension in its name, a '
+      + 'library gets the target''s prefix and ending.'),
+    (Name: 'kind'; ValueKind: mvkString; Requirement: mrOptional;
+      DefaultValue: 'program'; Scope: mscRootOnly; InvalidPolicy: mipError;
+      NonEmpty: True; Description: '`program` or `library`, which builds a '
+      + 'shared library.'),
+    (Name: 'interface-version'; ValueKind: mvkString; Requirement: mrOptional;
+      DefaultValue: 'none'; Scope: mscRootOnly; InvalidPolicy: mipError;
+      NonEmpty: True;
+      Description: 'Version in a library''s derived file name.'),
+    (Name: 'install-name'; ValueKind: mvkString; Requirement: mrOptional;
+      DefaultValue: '`@rpath/` and the file name'; Scope: mscRootOnly;
+      InvalidPolicy: mipError; NonEmpty: True;
+      Description: 'Name a library records for itself on macOS.'),
+    (Name: 'soname'; ValueKind: mvkString; Requirement: mrOptional;
+      DefaultValue: 'the file name'; Scope: mscRootOnly;
+      InvalidPolicy: mipError; NonEmpty: True;
+      Description: 'Name a library records for itself on Linux and BSD.'),
     (Name: 'depends'; ValueKind: mvkStringArray; Requirement: mrOptional;
       DefaultValue: 'empty'; Scope: mscAllManifests;
       InvalidPolicy: mipError; NonEmpty: False;

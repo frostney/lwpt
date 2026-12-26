@@ -717,6 +717,18 @@ begin
     DumpRunFailure('Lakon cfg-only unit path', R, 0);
     Expect<Integer>(R.ExitCode).ToBe(0);
     Expect<Boolean>(FileExists(FScratch + '/build/app.wasm')).ToBe(True);
+
+    WriteTextFile(FScratch + '/source/app.pas', 'library app; begin end.'#10);
+    WriteTextFile(FScratch + '/' + MANIFEST_FILE, StringReplace(
+      ReadBinaryFile(FScratch + '/' + MANIFEST_FILE),
+      'output = "build/app.wasm"',
+      'output = "build/app.wasm", kind = "library"', []));
+    R := RunLwpt(['build', '--no-cache', '--jobs', '1'], FScratch);
+    Expect<Boolean>(R.ExitCode <> 0).ToBe(True);
+    if (Pos('compiler "' + LAKON_DRIVER_ID + '" does not satisfy',
+          R.Stderr) = 0)
+       or (Pos('output kind is not supported', R.Stderr) = 0) then
+      Fail(R.Stdout + R.Stderr);
   finally
     AtomicWriteText(FScratch + '/lwpt.cfg', FScratch + '/.lwpt/tmp',
       OriginalCfg);
@@ -922,6 +934,21 @@ begin
   Expect<Boolean>(FileExists(FScratch + '/.blaise-help')).ToBe(True);
   Expect<Boolean>(FileExists(FScratch + '/.blaise-compile')).ToBe(True);
   Expect<Boolean>(FileExists(FScratch + '/build/app')).ToBe(True);
+
+  { Blaise builds programs only, and says so before compiling. }
+  WriteBlaiseManifest;
+  WriteTextFile(FScratch + '/source/probe.pas',
+    'library probe; begin end.'#10);
+  WriteTextFile(FScratch + '/' + MANIFEST_FILE, StringReplace(
+    ReadBinaryFile(FScratch + '/' + MANIFEST_FILE),
+    'source = "source/app.pas", output = "build/app"',
+    'source = "source/probe.pas", output = "build/probe", kind = "library"',
+    []));
+  R := RunLwpt(['build', '--no-cache', '--jobs', '1'], FScratch);
+  Expect<Boolean>(R.ExitCode <> 0).ToBe(True);
+  if (Pos('compiler "blaise" does not satisfy', R.Stderr) = 0)
+     or (Pos('output kind is not supported', R.Stderr) = 0) then
+    Fail(R.Stdout + R.Stderr);
 end;
 
 procedure TCompilerProfiles.TestExplicitTargetRoundTripsWithoutFallback;

@@ -44,6 +44,7 @@ uses
   SysUtils,
 
   LWPT.Analysis.JSON,
+  LWPT.BuildRequest,
   LWPT.Core,
   LWPT.ToolProcess;
 
@@ -208,7 +209,8 @@ begin
     begin
       Write(Separator, '{"name":', JSONString(Entry.Name),
         ',"requested":', LowerCase(BoolToStr(Requested, True)),
-        ',"source":', JSONString(Entry.Source), ',"outputBase":', JSONString(Base),
+        ',"source":', JSONString(Entry.Source), ',"kind":', JSONString(BuildKindName(Entry)),
+        ',"outputBase":', JSONString(Base),
         ',"compilerProfile":', ProfileJSON(Profile), ',"target":', TargetJSON(Entry),
         ',"prebuild":', HookNames(Entry.PreBuild),
         ',"postbuild":', HookNames(Entry.PostBuild),
@@ -230,6 +232,7 @@ begin
       Write('  ', ListingText(Entry.Name), '   ', ListingText(Entry.Source),
         ' -> ', ListingText(Base), '  [', ListingText(Profile),
         ' | ', ListingText(Target), ']');
+      if Entry.Kind = BUILD_OUTPUT_LIBRARY then Write('  (library)');
       if not Requested then Write('  (prerequisite)');
       for j := 0 to High(Entry.Depends) do
         Write('  needs ', ListingText(Entry.Depends[j]));

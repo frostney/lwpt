@@ -66,6 +66,10 @@ type
 
   TLWPTBuildOutputs = record
     Artifact: string;
+    { The name a library records for itself: the install name on Darwin, the
+      soname on ELF systems. Empty for other outputs and on Windows, whose
+      loader uses the file name. }
+    LinkedName: string;
     ExecutableDirectory: string;
     UnitDirectory: string;
     ObjectDirectory: string;
@@ -135,6 +139,8 @@ function DefaultCompilerProbeRequest: TLWPTCompilerProbeRequest;
 function TargetRunsOnHost(const ATarget: TLWPTTarget;
   const AHostOS, AHostArchitecture: string): Boolean;
 function IsWindowsOperatingSystem(const AOS: string): Boolean;
+{ The systems whose programs Apple's linker makes. }
+function IsDarwinOperatingSystem(const AOS: string): Boolean;
 procedure ValidateCompilerProbeRequest(
   const ARequest: TLWPTCompilerProbeRequest);
 procedure ValidateBuildRequest(const ARequest: TLWPTBuildRequest);
@@ -192,6 +198,12 @@ function IsWindowsOperatingSystem(const AOS: string): Boolean;
 begin
   Result := SameText(AOS, 'windows') or SameText(AOS, 'win32')
     or SameText(AOS, 'win64');
+end;
+
+function IsDarwinOperatingSystem(const AOS: string): Boolean;
+begin
+  Result := SameText(AOS, 'darwin') or SameText(AOS, 'macos')
+    or SameText(AOS, 'ios') or SameText(AOS, 'iphonesim');
 end;
 
 function DefaultBuildRequest: TLWPTBuildRequest;
@@ -310,6 +322,11 @@ begin
     raise ELWPTBuildRequestError.Create(
       'build request entry point must be present in the source set');
   RequireValue('outputs.artifact', ARequest.Outputs.Artifact);
+  if (ARequest.Outputs.LinkedName <> '')
+     and (ARequest.OutputKind <> BUILD_OUTPUT_LIBRARY) then
+    raise ELWPTBuildRequestError.CreateFmt(
+      'build request field outputs.linked_name does not apply to output '
+      + 'kind "%s"', [ARequest.OutputKind]);
 end;
 
 procedure ValidateBuildResult(const AResult: TLWPTBuildResult);
@@ -437,6 +454,9 @@ begin
     Lines.Add('');
     Lines.Add('[outputs]');
     Lines.Add('artifact = "' + TomlEscape(ARequest.Outputs.Artifact) + '"');
+    if ARequest.Outputs.LinkedName <> '' then
+      Lines.Add('linked_name = "'
+        + TomlEscape(ARequest.Outputs.LinkedName) + '"');
     Lines.Add('executable_directory = "'
       + TomlEscape(ARequest.Outputs.ExecutableDirectory) + '"');
     Lines.Add('unit_directory = "'
@@ -519,6 +539,7 @@ begin
 
     Section := TomlGet(Root, 'outputs');
     Result.Outputs.Artifact := TomlStr(Section, 'artifact', '');
+    Result.Outputs.LinkedName := TomlStr(Section, 'linked_name', '');
     Result.Outputs.ExecutableDirectory :=
       TomlStr(Section, 'executable_directory', '');
     Result.Outputs.UnitDirectory :=

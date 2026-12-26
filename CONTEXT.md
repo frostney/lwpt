@@ -187,8 +187,8 @@ The bearer credential that authorizes `lwpt registry publish` (or a yank) on one
 **Build request**:
 A schema-versioned, compiler-neutral description of one compilation: compiler
 identity or version constraint, target tuple, source set and entry point,
-defines, ordered extra arguments and search paths, resources, output kind,
-build mode, and private output locations. `LWPT.BuildRequest` owns validation
+defines, ordered extra arguments and search paths, resources, output kind, the
+name a library records for itself, build mode, and private output locations. `LWPT.BuildRequest` owns validation
 and canonical TOML serialization. The request says what to build; a compiler
 driver decides how to express it on a compiler command line.
 *Avoid*: "FPC request" (the structure is compiler-neutral), "compiler args"
@@ -296,7 +296,7 @@ exactly the matching programs.
 identify program paths, not cases registered inside a program).
 
 **Build entry** (build item):
-A single binary declaration in the `[build]` table — the thing `lwpt build` compiles, one per iteration. Multi-entry form: `[build.cli] source = "..."` (or the TOML-equivalent inline `[build] cli = { source = "..." }`). Single-entry shorthand: `[build] source = "..."` directly under `[build]` defaults the entry name to `[package].name` and the output to `build/<entry-name>`. Each entry takes `source` (required), `output` (optional), ordered `flags` (optional), an optional compiler profile, an independent optional complete target tuple, and optional per-entry `prebuild` / `postbuild` hook tables. Flags, compiler, and target are root-manifest behavior; dependency manifests cannot select executable policy. Renamed from the pre-ADR-0013 `[targets]`.
+A single program or shared library declared in the `[build]` table — the thing `lwpt build` compiles, one per iteration. Multi-entry form: `[build.cli] source = "..."` (or the TOML-equivalent inline `[build] cli = { source = "..." }`). Single-entry shorthand: `[build] source = "..."` directly under `[build]` defaults the entry name to `[package].name` and the output to `build/<entry-name>`. Each entry takes `source` (required), `output` (optional), `kind` (`program` by default, or `library` with an optional interface version and recorded name), ordered `flags` (optional), an optional compiler profile, an independent optional complete target tuple, and optional per-entry `prebuild` / `postbuild` hook tables. Flags, compiler, and target are root-manifest behavior; dependency manifests cannot select executable policy. Renamed from the pre-ADR-0013 `[targets]`.
 *Avoid*: "target" (pre-ADR-0013 term; overloaded with Bazel/Make vocabulary and doesn't match LWPT's verb-noun pairing).
 
 **Build session**:

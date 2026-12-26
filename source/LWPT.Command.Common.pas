@@ -140,6 +140,7 @@ uses
   {$IFDEF UNIX}
   BaseUnix,
   {$ENDIF}
+  LWPT.BuildOutput,
   LWPT.CompilerDriver.FPC,
   LWPT.CompilerOptions,
   LWPT.UnitView,
@@ -181,7 +182,7 @@ procedure AddDeclaredOutputs(const AMan: TManifest;
 var
   i: Integer;
   Entry: TLWPTBuildEntry;
-  OutputPath, TargetOS, Profile, Active: string;
+  TargetOS, Profile, Active: string;
 begin
   Active := ASelection.ResolveProfileName(AProfile);
   SetLength(APaths, Length(AMan.BuildEntries));
@@ -190,7 +191,6 @@ begin
     { Jobs already dispatched carry their actual driver outputs. }
     if APaths[i] <> '' then Continue;
     Entry := AMan.BuildEntries[i];
-    OutputPath := DeclaredOutputBase(Entry);
     if Entry.HasTarget then TargetOS := Entry.Target.OS
     else
     begin
@@ -198,10 +198,10 @@ begin
       TargetOS := '';
       if SameText(Active, Profile) then TargetOS := ADefaultOS;
       { Never probe another profile or a blocked entry to guess its suffix.
-        When that suffix is unknown, retain both possible inputs. }
-      if (TargetOS = '') and (ExtractFileExt(OutputPath) = '') then Continue;
+        When that suffix is unknown, retain every possible input. }
+      if (TargetOS = '') and OutputNeedsTarget(Entry) then Continue;
     end;
-    APaths[i] := TargetArtifactPath(OutputPath, TargetOS);
+    APaths[i] := PublishedOutputPath(Entry, TargetOS);
   end;
 end;
 
