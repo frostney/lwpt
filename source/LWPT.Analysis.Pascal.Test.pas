@@ -30,6 +30,7 @@ type
       const AConditional: Boolean; out APath, AContents: string): TLWPTPascalIncludeResult;
     procedure TestOptions;
     procedure TestLexicalErrorsCarrySourceLocations;
+    procedure TestBacktickStrings;
     procedure TestDefaultReadingToleratesLineBrokenStrings;
   end;
 
@@ -355,6 +356,67 @@ begin
   Expect<Boolean>(PascalCommentOption('-Madvancedrecords', Mode)).ToBe(False);
 end;
 
+procedure TPascalTokenizerTests.TestBacktickStrings;
+const
+  Switch = '{$modeswitch multilinestrings}';
+var
+  Mode: TLWPTPascalCommentMode;
+  Tokens: TLWPTPascalTokenArray;
+  Problem, Name: string;
+begin
+  { FPC 3.3.1 sets the switch in these modes. }
+  for Name in TStringArray.Create('objfpc', 'Delphi', 'delphiunicode') do
+  begin
+    Tokens := TokenizePascal('{$mode ' + Name + '}`{ ''`', 'text.pas', True);
+    Expect<Integer>(Length(Tokens)).ToBe(2);
+    Mode := Default(TLWPTPascalCommentMode);
+    PascalCommentOption('-M' + Name, Mode);
+    Expect<Boolean>(Mode.Backticks).ToBe(True);
+    PascalCommentOption('-So', Mode);
+    Expect<Boolean>(Mode.Backticks).ToBe(False);
+    PascalCommentOption('-S2', Mode);
+    Expect<Boolean>(Mode.Backticks).ToBe(True);
+    PascalCommentOption('-Mtp', Mode);
+    Expect<Boolean>(Mode.Backticks).ToBe(False);
+  end;
+  { FPC 3.2 reads the text of such a string as code where it skips it. }
+  for Name in TStringArray.Create('{$else}', 'it''s', '{', '(*', '//') do
+  begin
+    Problem := '';
+    try
+      TokenizePascal('{$mode objfpc}{$if X}`' + Name + '`{$endif}', 'text.pas', True);
+    except
+      on E: ELWPTPascalAnalysisError do Problem := E.Message;
+    end;
+    Expect<string>(Problem).ToBe('text.pas(1,22): FPC versions differ on this string where they skip it');
+  end;
+  Expect<Integer>(Length(TokenizePascal('{$mode objfpc}{$if X}`one`{$endif}', 'text.pas', True))).ToBe(4);
+  Tokens := TokenizePascal('{$mode objfpc}{$if X}`{$else}`{$endif}', 'text.pas');
+  Expect<Integer>(Length(Tokens)).ToBe(4);
+  Tokens := TokenizePascal(Switch + 'X := `one '' {'#10'``two`` (*'#10'{$I no.inc}`; ''`''', 'text.pas', True);
+  Expect<Integer>(Length(Tokens)).ToBe(6);
+  Expect<Integer>(Ord(Tokens[3].Kind)).ToBe(Ord(ptString));
+  Expect<string>(Tokens[4].Text).ToBe(';');
+  Expect<Integer>(Tokens[4].Line).ToBe(3);
+  Expect<string>(Tokens[5].Text).ToBe('''`''');
+  { FPC skips such a branch without the switch, also in 3.2. }
+  Tokens := TokenizePascal('{$IFDEF NEVER} Don`t {$ENDIF} begin', 'text.pas', True);
+  Expect<Integer>(Length(Tokens)).ToBe(6);
+  Expect<string>(Tokens[4].Text).ToBe('{$ENDIF}');
+  Mode := Default(TLWPTPascalCommentMode);
+  Expect<Boolean>(PascalCommentOption('-MMultiLineStrings', Mode)).ToBe(False);
+  Expect<Boolean>(Mode.Backticks).ToBe(True);
+  Tokens := TokenizePascal('`{ ''`', 'text.pas', True, False, nil, nil, @Mode);
+  Expect<Integer>(Length(Tokens)).ToBe(1);
+  Problem := '';
+  try
+    TokenizePascal(Switch + 'X :='#10'  `one'#10'two', 'text.pas');
+  except
+    on E: ELWPTPascalAnalysisError do Problem := E.Message;
+  end;
+  Expect<string>(Problem).ToBe('text.pas(2,3): unterminated string literal');
+end;
+
 procedure TPascalTokenizerTests.TestLexicalErrorsCarrySourceLocations;
 var
   MessageText: string;
@@ -418,6 +480,7 @@ begin
   Test('reads the comment mode of compiler options', TestOptions);
   Test('reports lexical errors with source locations',
     TestLexicalErrorsCarrySourceLocations);
+  Test('a string between backticks can span lines', TestBacktickStrings);
   Test('default reading tolerates line-broken strings in inactive code',
     TestDefaultReadingToleratesLineBrokenStrings);
 end;

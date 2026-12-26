@@ -1012,6 +1012,8 @@ begin
 end;
 
 procedure TFormatCommentsAndStrings.TestStringLiteralsAreNotDeclarationsOrRenamed;
+var
+  Path: string;
 begin
   ExpectFormats('StringLiterals', SourceLines([
     'unit StringLiterals;',
@@ -1049,6 +1051,28 @@ begin
     '  total := 0;',
     '  WriteLn(total);',
     'end;',
+    'end.']));
+  { FPC 3.2 cannot compile a string between backticks. }
+  Path := WriteTempPas('BacktickString', SourceLines([
+    'program BacktickString;',
+    '{$modeswitch multilinestrings}',
+    'procedure Describe(count: Integer);',
+    'begin',
+    '  WriteLn(`{ count  ',
+    'uses B, A; ``count``  `, count);',
+    'end;',
+    'begin',
+    'end.']));
+  FormatFile(Path, rmFormat);
+  Expect<string>(ReadFile(Path)).ToBe(SourceLines([
+    'program BacktickString;',
+    '{$modeswitch multilinestrings}',
+    'procedure Describe(ACount: Integer);',
+    'begin',
+    '  WriteLn(`{ count  ',
+    'uses B, A; ``count``  `, ACount);',
+    'end;',
+    'begin',
     'end.']));
 end;
 

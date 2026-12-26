@@ -829,9 +829,10 @@ procedure TLWPTLintE2E.TestFCLForms;
 var
   Text: string;
 begin
-  WriteTextFile(FFile, 'program Demo;'#10'{$mode delphi}'#10
+  WriteTextFile(FFile, 'program Demo;'#10'{$mode delphi}{$modeswitch multilinestrings}'#10
     + 'type TMap<K, V> = class public type TKey = K; end;'#10
     + '  IWorker = interface procedure Run; end; TNode = object x: Integer; end;'#10
+    + 'const Note = `one { '''''#10'``two(*`; Joined = `it''s`#10''`''; Broken = `'#10'`#10;'#10
     + 'var Item, Other: TMap<string, Integer>.TKey; Operator: string;'#10
     + 'function ReadValue: Integer; cdecl; external ''c'' name ''read_value'';'#10
     + 'procedure Empty; assembler; nostackframe; asm end;'#10
@@ -840,6 +841,7 @@ begin
     + 'for t in f.tokens do if (t.text = ''nostackframe'') or (t.text = ''Operator'') '
     + 'then report(t, t.text); for n in f.nodes do begin '
     + 'if n.kind = ''function'' then report(n, n.name); '
+    + 'if n.kind = ''string'' then report(n, ''string''); '
     + 'if (n.name = ''Item'') or (n.name = ''Other'') then report(n, n.name + n.typeName); '
     + 'if (n.name = ''IWorker'') or (n.name = ''TNode'') then report(n, n.kind); '
     + 'end end end; end.');
@@ -850,7 +852,12 @@ begin
   Expect<Boolean>(Pos('[Team.Source] OtherTMap<string, Integer>.TKey', Text) > 0).ToBe(True);
   Expect<Boolean>(Pos('[Team.Source] object', Text) > 0).ToBe(True);
   Expect<Boolean>(Pos('[Team.Source] interface', Text) > 0).ToBe(True);
-  Expect<Boolean>(Pos('9 findings', Text) > 0).ToBe(True);
+  Expect<Boolean>(Pos('15 findings', Text) > 0).ToBe(True);
+  { A string can span lines without moving what follows it. }
+  Expect<Boolean>(Pos('src/Demo.pas:6:43: info [Team.Source] string', Text) > 0).ToBe(True);
+  Expect<Boolean>(Pos('src/Demo.pas:9:10: info [Team.Source] ReadValue', Text) > 0).ToBe(True);
+  Query(['health']);
+  Query(['duplication']);
 end;
 
 procedure TLWPTLintE2E.SetupTests;
