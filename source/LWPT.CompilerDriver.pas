@@ -79,6 +79,9 @@ type
       the driver is shared with workers. }
     procedure ConfigureCacheInputs(const AInputs: LWPT.Core.TStringArray);
     function CacheInputs: LWPT.Core.TStringArray;
+    { Whether the command can change what LWPT passes to the compiler, as a
+      wrapper does. Only FPC started by its own name certainly does not. }
+    function CanChangeOptions: Boolean; virtual;
     function ConfigurationUnits: TLWPTConfigurationUnits; virtual;
     { Whether the compiler implicitly searches its working directory for
       inputs even when no argument names it. }
@@ -160,6 +163,11 @@ end;
 function TLWPTCompilerDriver.CacheInputs: LWPT.Core.TStringArray;
 begin
   Result := Copy(FCacheInputs, 0, Length(FCacheInputs));
+end;
+
+function TLWPTCompilerDriver.CanChangeOptions: Boolean;
+begin
+  Result := True;
 end;
 
 function TLWPTCompilerDriver.ConfiguredTarget: TLWPTTarget;

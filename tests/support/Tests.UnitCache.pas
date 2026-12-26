@@ -168,6 +168,7 @@ begin
   Args[0] := '-d' + Trim(ReadBinaryFile('tools/feature.pas'));
   if (Mode = 'operand') and SameText(ExtractFileName(ParamStr(ParamCount)), 'A.Test.pas') then
     Args[0] := '-dSWITCHED';
+  if Mode = 'flat' then Args[0] := '-Mdelphi';
   for I := 1 to ParamCount do Args[I] := ParamStr(I);
   Exe := TestCompilerExecutable;
   if ExtractFileDir(Exe) = '' then Exe := ExeSearch(Exe, GetEnvironmentVariable('PATH'));

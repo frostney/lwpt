@@ -1003,8 +1003,7 @@ begin
   CfgPath := ResolveCfgFile(AMan);
   ModulesPath := ResolveModulesDir(AMan);
   Request.CompilerExecutable := ADriver.ExecutableName;
-  Request.ConfiguredCompiler := not (ADriver is TLWPTFPCCompilerDriver)
-    or TLWPTFPCCompilerDriver(ADriver).ConfiguredExecutable;
+  Request.ConfiguredCompiler := ADriver.CanChangeOptions;
   Request.SearchesProjectRoot := ADriver.SearchesProjectRoot;
   Request.CompilerCommandInputs := ADriver.CacheInputs;
   Request.CompilerArguments := ADriver.InvocationArguments([]);
