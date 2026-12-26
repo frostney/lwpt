@@ -66,7 +66,10 @@ type
     FInputs: TLWPTUnitInputs;
     FDirectory, FProgram, FContext, FDiagnostic, FDetails, FExecutable: string;
     FRunConfiguration, FConfiguration: string;
-    FNames, FExternal, FCompiled, FPaths, FLoaded, FResources: TStringList;
+    { FRead lists what each restored unit read beside its own source.
+      FIncluded holds the state of every include that this program can
+      read. }
+    FNames, FExternal, FCompiled, FPaths, FLoaded, FRead, FIncluded: TStringList;
     FGroup: TLWPTUnitGroup;
     FGroupWaitMilliseconds: QWord;
     FTrace, FObservedCompiler, FObservedSystem, FChanged: Boolean;
@@ -83,7 +86,9 @@ type
     procedure Clear;
     procedure ClearAttempt;
     function RequiredSources: TStringArray;
-    function Links(const APath: string): TLWPTUnitLinks;
+    function FindLinks(const APath: string; out ALinks: TLWPTUnitLinks): Boolean;
+    function SameReads(const APath: string; const AStored: TStrings): Boolean;
+    procedure ObserveInclude(const AFile: string);
     function LeavesResource(const APath: string): Boolean;
     procedure Ready;
   public
@@ -130,6 +135,11 @@ const
   IndexFile = 'unit-index';
   MaxIndexBytes = 2 * 1024 * 1024;
   MaxUnits = 500;
+  { The kinds of line in the unit list that describe what a unit read and
+    the files beside it. }
+  IncludeKind = 'i';
+  ResourceKind = 'r';
+  SideFileKind = 's';
   Bypassed = 'unit cache bypass: ';
   NothingRestored = 'unit cache: nothing restored: ';
 
@@ -348,7 +358,8 @@ end;
 destructor TLWPTUnitRun.Destroy;
 begin
   ReleaseGroup;
-  FResources.Free;
+  FIncluded.Free;
+  FRead.Free;
   FCompiled.Free;
   FLoaded.Free;
   FExternal.Free;
@@ -423,6 +434,20 @@ begin
   if I < 0 then FExternal.Add(Path + #1 + State);
 end;
 
+{ A change to any other file that the compiler reads makes the whole set
+  unusable. The units record their own includes. }
+procedure TLWPTUnitRun.ObserveInclude(const AFile: string);
+var
+  Path: string;
+  I: Integer;
+begin
+  Path := ExpandFileName(AFile);
+  I := FIncluded.IndexOfName(Path);
+  if I < 0 then ObserveFile(Path)
+  else if Current(Path) <> FIncluded.ValueFromIndex[I] then
+    raise ELWPTError.Create('compiler input changed: ' + ProjectRelativePath(GetCurrentDir, Path));
+end;
+
 procedure TLWPTUnitRun.Report(const AMessage: string);
 begin
   FDiagnostic := FDiagnostic + AMessage + LineEnding;
@@ -450,41 +475,47 @@ begin
   Clear;
 end;
 
-{ Resource lines hold UNIT, STATE and PATH. FPC gives every copy the
-  bare name of its resource. }
-procedure SplitResource(const ALine: string; out AUnit, AState, APath: string);
+{ These lines hold UNIT, KIND with STATE, and PATH. KIND is that of an
+  include or a resource. FPC gives every copy of a resource its
+  bare name. }
+procedure SplitRead(const ALine: string; out AResource: Boolean; out AState, APath: string);
 var
   I: Integer;
 begin
   I := Pos(#1, ALine);
-  AUnit := Copy(ALine, 1, I - 1);
-  APath := Copy(ALine, I + 1, MaxInt);
+  AResource := Copy(ALine, I + 1, 1) = ResourceKind;
+  APath := Copy(ALine, I + 2, MaxInt);
   I := Pos(#1, APath);
   AState := Copy(APath, 1, I - 1);
   Delete(APath, 1, I);
 end;
 
-procedure AddResources(const ALinks: TLWPTUnitLinks; const AUnit: string; const ALines: TStrings);
-var
-  Resource: TLWPTLinkedInput;
-begin
-  for Resource in ALinks.Resources do
+procedure AddReads(const ALinks: TLWPTUnitLinks; const AUnit: string; const ALines: TStrings);
+
+  procedure Add(const AKind: string; const AInput: TLWPTLinkedInput);
   begin
-    if (Pos(#1, Resource.Path) > 0) or (Pos(#10, Resource.Path) > 0)
-       or (Pos(#13, Resource.Path) > 0) then
-      raise ELWPTError.Create('unsupported resource name');
-    ALines.Add(AUnit + #1 + Resource.State + #1 + Resource.Path);
+    if (Pos(#1, AInput.Path) > 0) or (Pos(#10, AInput.Path) > 0)
+       or (Pos(#13, AInput.Path) > 0) then
+      raise ELWPTError.Create('unsupported include or resource name');
+    ALines.Add(AUnit + #1 + AKind + AInput.State + #1 + AInput.Path);
   end;
+
+var
+  Input: TLWPTLinkedInput;
+begin
+  for Input in ALinks.Includes do Add(IncludeKind, Input);
+  for Input in ALinks.Resources do Add(ResourceKind, Input);
 end;
 
 function CopiesResource(const AName: string; const ALines: TStrings): Boolean;
 var
-  Line, UnitName, State, Path: string;
+  Line, State, Path: string;
+  Resource: Boolean;
 begin
   for Line in ALines do
   begin
-    SplitResource(Line, UnitName, State, Path);
-    if (State <> '') and SameText(ExtractFileName(Path), AName) then Exit(True);
+    SplitRead(Line, Resource, State, Path);
+    if Resource and (State <> '') and SameText(ExtractFileName(Path), AName) then Exit(True);
   end;
   Result := False;
 end;
@@ -493,15 +524,16 @@ end;
 procedure RequireDistinctCopies(const ALines: TStrings);
 var
   Copies: TStringList;
-  Line, UnitName, State, Path, Name: string;
+  Line, State, Path, Name: string;
+  Resource: Boolean;
 begin
   Copies := TStringList.Create;
   try
     Copies.NameValueSeparator := #1;
     for Line in ALines do
     begin
-      SplitResource(Line, UnitName, State, Path);
-      if State = '' then Continue;
+      SplitRead(Line, Resource, State, Path);
+      if not Resource or (State = '') then Continue;
       Name := ExtractFileName(Path);
       if Copies.IndexOfName(Name) < 0 then Copies.Add(Name + #1 + Path)
       else if Copies.Values[Name] <> Path then
@@ -518,6 +550,33 @@ begin
     and (AUnits.IndexOf(ChangeFileExt(AName, CompiledUnitExtension)) >= 0);
 end;
 
+{ This program can find another file for the same include, so compare the
+  names as well. A unit that this program does not use only has to match
+  the files on disk. }
+function TLWPTUnitRun.SameReads(const APath: string; const AStored: TStrings): Boolean;
+var
+  Linked: TLWPTUnitLinks;
+  Now: TStringList;
+  Line, State, Path: string;
+  Resource: Boolean;
+begin
+  Now := TStringList.Create;
+  try
+    if FindLinks(APath, Linked) then AddReads(Linked, '', Now)
+    else
+      for Line in AStored do
+      begin
+        SplitRead(Line, Resource, State, Path);
+        State := '';
+        if FileExists(Path) then State := Current(Path);
+        Now.Add(#1 + IfThen(Resource, ResourceKind, IncludeKind) + State + #1 + Path);
+      end;
+    Result := Now.Text = AStored.Text;
+  finally
+    Now.Free;
+  end;
+end;
+
 { The bundle is materialized outside the compiler directory. Check the
   index, every external input and the complete pair inventory before
   moving even one file. FPC checks the interface CRCs of retained units.
@@ -527,7 +586,7 @@ var
   Scratch, Bundle, Unpacked, Reason, Name, State, Item, Entry, FileName: string;
   Stored: TLWPTCachedBuildResult;
   Artifacts: TLWPTArtifactArray;
-  Index, Files, Resources: TStringList;
+  Index, Files, Reads: TStringList;
   Stream: TLWPTProtectedFileStream;
   I, Expected, Separator: Integer;
   Changed: Boolean;
@@ -540,7 +599,7 @@ begin
   ForceDirectories(Unpacked);
   Index := TStringList.Create;
   Files := TStringList.Create;
-  Resources := TStringList.Create;
+  Reads := TStringList.Create;
   try
     if not ACache.Materialize(FContext, Bundle, Scratch, Stored, Reason) then Exit;
     Reason := '';
@@ -558,7 +617,6 @@ begin
     Files.Sorted := True;
     Files.Duplicates := dupError;
     Expected := 1;
-    Changed := False;
     for I := 1 to Index.Count - 1 do
     begin
       Item := Index[I];
@@ -579,26 +637,21 @@ begin
         FExternal.Add(Copy(Item, 2, MaxInt));
         Continue;
       end;
-      { The resources of a unit precede it. The files beside the units
-        come last. }
-      if Item[1] = 'r' then
+      { What a unit read precedes it. The files beside the units come
+        last. }
+      if Item[1] in [IncludeKind, ResourceKind] then
       begin
-        Separator := Pos(#1, Item);
-        if Separator = 0 then Exit;
-        Name := Copy(Item, Separator + 1, MaxInt);
-        State := '';
-        if FileExists(Name) then State := Current(Name);
-        if State <> Copy(Item, 2, Separator - 2) then Changed := True;
-        Resources.Add(Copy(Item, 2, MaxInt));
+        if Pos(#1, Item) = 0 then Exit;
+        Reads.Add(#1 + Item);
         Continue;
       end;
-      if Item[1] = 's' then
+      if Item[1] = SideFileKind then
       begin
         Name := Copy(Item, 2, MaxInt);
         if (Name = '') or (ExtractFileName(Name) <> Name) or (Pos('\', Name) <> 0)
            or (Pos(':', Name) <> 0) or not LongPathFileExists(Unpacked + '/' + Name) then Exit;
         Inc(Expected);
-        if IsStringTable(Name, Files) or CopiesResource(Name, FResources) then Files.Add(Name);
+        if IsStringTable(Name, Files) or CopiesResource(Name, FRead) then Files.Add(Name);
         Continue;
       end;
       if not (Item[1] in ['p', 'n']) or (Length(Item) <= UnitSourceDigestLength + 1) then Exit;
@@ -617,14 +670,13 @@ begin
         if not LongPathFileExists(ChangeFileExt(FileName, '.o')) then Exit;
         Inc(Expected);
       end;
-      if Copy(Entry, 1, UnitSourceDigestLength) <> Copy(Item, 2, UnitSourceDigestLength) then
-        Changed := True;
+      Changed := (Copy(Entry, 1, UnitSourceDigestLength) <> Copy(Item, 2, UnitSourceDigestLength))
+        or not SameReads(Copy(Entry, UnitSourceDigestLength + 1, MaxInt), Reads);
       if not Changed then
-        for State in Resources do FResources.Add(Name + #1 + State);
-      Resources.Clear;
+        for State in Reads do FRead.Add(Name + State);
+      Reads.Clear;
       if Changed then
       begin
-        Changed := False;
         FChanged := True;
         FNames.Delete(FNames.IndexOf(Stem(Name)));
         Continue;
@@ -646,7 +698,7 @@ begin
       Explain(NothingRestored + IfThen(Reason = '', 'invalid unit set', Reason));
     Index.Free;
     Files.Free;
-    Resources.Free;
+    Reads.Free;
     if LongPathDirectoryExists(Scratch) then WipeDir(Scratch);
   end;
 end;
@@ -685,19 +737,22 @@ begin
   SetLength(Result, N);
 end;
 
-function TLWPTUnitRun.Links(const APath: string): TLWPTUnitLinks;
+function TLWPTUnitRun.FindLinks(const APath: string; out ALinks: TLWPTUnitLinks): Boolean;
 begin
-  for Result in FInputs.Links do
-    if SameFileName(Result.Source, APath) then Exit;
-  Result := Default(TLWPTUnitLinks);
+  for ALinks in FInputs.Links do
+    if SameFileName(ALinks.Source, APath) then Exit(True);
+  ALinks := Default(TLWPTUnitLinks);
+  Result := False;
 end;
 
 { FPC copies the resources of a unit only when it also writes an object
   file, which constants alone do not need. The compiled unit then finds its
   resource only beside its source. }
 function TLWPTUnitRun.LeavesResource(const APath: string): Boolean;
+var
+  Linked: TLWPTUnitLinks;
 begin
-  Result := (Length(Links(APath).Resources) > 0)
+  Result := FindLinks(APath, Linked) and (Length(Linked.Resources) > 0)
     and not LongPathFileExists(FDirectory + '/' + ChangeFileExt(ExtractFileName(APath), '.o'));
 end;
 
@@ -717,6 +772,7 @@ var
   StartedAt: QWord;
   ClearFailed: Boolean;
   Links: TLWPTUnitLinks;
+  Included: TLWPTLinkedInput;
 begin
   inherited Create;
   if (ACache = nil) or (AUnitDirectory = '') then Exit;
@@ -768,7 +824,10 @@ begin
     FLoaded := TStringList.Create;
     FLoaded.Sorted := True;
     FLoaded.Duplicates := dupIgnore;
-    FResources := TStringList.Create;
+    FRead := TStringList.Create;
+    FIncluded := TStringList.Create;
+    FIncluded.NameValueSeparator := #1;
+    FIncluded.CaseSensitive := True;
     FCompiled.CaseSensitive := True;
     FNames := TStringList.Create;
     FNames.Sorted := True;
@@ -792,10 +851,13 @@ begin
     begin
       if not SameFileName(Links.Source, FProgram) and (FPaths.IndexOf(Links.Source) < 0) then
         raise ELWPTError.Create('source outside the unit inventory: ' + Links.Source);
-      AddResources(Links, '', FResources);
+      AddReads(Links, '', FRead);
+      for Included in Links.Includes do
+        if FIncluded.IndexOfName(Included.Path) < 0 then
+          FIncluded.Add(Included.Path + #1 + Included.State);
     end;
-    RequireDistinctCopies(FResources);
-    FResources.Clear;
+    RequireDistinctCopies(FRead);
+    FRead.Clear;
     Required := RequiredSources;
     if APool <> nil then
     begin
@@ -823,7 +885,7 @@ begin
     begin
       FExternal.Clear;
       FNames.Clear;
-      FResources.Clear;
+      FRead.Clear;
     end;
     { A private follower can compile any additional units but must
       never replace the producer's set. }
@@ -859,6 +921,7 @@ const
   CompilingResource = Compiling + 'resource ';
 var
   Path, Entry: string;
+  Linked: TLWPTUnitLinks;
 begin
   Result := True;
   if StartsStr(Compiler, ALine) then
@@ -891,10 +954,12 @@ begin
     Entry := RememberSource(Path);
     if Entry = '' then
       raise ELWPTError.Create('source outside the unit inventory: ' + Path);
-    if not Links(Path).Objects then FCompiled.Add(Path);
+    if not FindLinks(Path, Linked) and FInputs.Traced then
+      raise ELWPTError.Create('source outside the dependency graph: ' + Path);
+    if not Linked.Objects then FCompiled.Add(Path);
     FLoaded.Add(Stem(Path));
   end
-  else if IsFPCIncludeRead(ALine, Path) then ObserveFile(Path)
+  else if IsFPCIncludeRead(ALine, Path) then ObserveInclude(Path)
   else Result := StartsStr('Using ', ALine) or StartsStr('Searching file ', ALine)
     or StartsStr('Unitsearch: ', ALine) or StartsStr('Path "', ALine)
     or IsFPCIncludeReturn(ALine);
@@ -966,7 +1031,7 @@ begin
       FLoaded.Clear;
       FNames.Clear;
       FExternal.Clear;
-      FResources.Clear;
+      FRead.Clear;
       FObservedCompiler := False;
       FObservedSystem := False;
       Report('unit cache: compiler internal error, retrying from empty units');
@@ -979,8 +1044,8 @@ var
   Files: TLWPTArtifactArray;
   { The units in the directory, and of those the ones to store. }
   Index, Units, Kept: TStringList;
-  { Every resource this compile can copy, and those of the stored units. }
-  Copies, Resources: TStringList;
+  { Everything this compile can read, and what the stored units read. }
+  Copies, Reads: TStringList;
   Side: array of string;
   Entry: TLWPTDirectoryEntry;
   Name, Path, SourceInfo, Tag, Line: string;
@@ -1025,15 +1090,15 @@ begin
   Units := TStringList.Create;
   Kept := TStringList.Create;
   Copies := TStringList.Create;
-  Resources := TStringList.Create;
+  Reads := TStringList.Create;
   try
     try
       Index.LineBreak := #10;
       Index.Add(FContext);
       for Name in FExternal do Index.Add('x' + Name);
       Side := nil;
-      Copies.AddStrings(FResources);
-      for Linked in FInputs.Links do AddResources(Linked, '', Copies);
+      Copies.AddStrings(FRead);
+      for Linked in FInputs.Links do AddReads(Linked, '', Copies);
       RequireDistinctCopies(Copies);
       for Entry in ListDirectoryEntries(FDirectory, '*', faAnyFile or faSymLink) do
       begin
@@ -1049,20 +1114,19 @@ begin
         SourceInfo := Source(Name);
         if SourceInfo = '' then raise ELWPTError.Create('no source known for unit ' + Name);
         Path := Copy(SourceInfo, UnitSourceDigestLength + 1, MaxInt);
-        Linked := Links(Path);
+        FindLinks(Path, Linked);
         if Linked.Objects or LeavesResource(Path) then Continue;
         if Kept.Count >= MaxUnits then
           raise ELWPTError.Create('more than ' + IntToStr(MaxUnits) + ' units');
         Kept.Add(Name);
         if (FRestored = 0) and (FCompiled.IndexOf(Path) < 0) then
           raise ELWPTError.Create('the compiler did not report compiling ' + Path);
-        First := Resources.Count;
-        if FCompiled.IndexOf(Path) >= 0 then AddResources(Linked, Name, Resources)
+        First := Reads.Count;
+        if FCompiled.IndexOf(Path) >= 0 then AddReads(Linked, Name, Reads)
         else
-          for Line in FResources do
-            if StartsStr(Name + #1, Line) then Resources.Add(Line);
-        for I := First to Resources.Count - 1 do
-          Index.Add('r' + Copy(Resources[I], Length(Name) + 2, MaxInt));
+          for Line in FRead do
+            if StartsStr(Name + #1, Line) then Reads.Add(Line);
+        for I := First to Reads.Count - 1 do Index.Add(Copy(Reads[I], Length(Name) + 2, MaxInt));
         IncludeFile(Name);
         { Constant-only units can legitimately have no object file. }
         if LongPathFileExists(FDirectory + '/' + ChangeFileExt(Name, '.o')) then
@@ -1077,10 +1141,10 @@ begin
       { Smart linking or a compiler extension can write more files. Only a
         file that a known unit accounts for is safe to leave out. }
       for Name in Side do
-        if IsStringTable(Name, Kept) or CopiesResource(Name, Resources) then
+        if IsStringTable(Name, Kept) or CopiesResource(Name, Reads) then
         begin
           IncludeFile(Name);
-          Index.Add('s' + Name);
+          Index.Add(SideFileKind + Name);
         end
         else if not BelongsToProgram(Name) and not IsStringTable(Name, Units)
           and not CopiesResource(Name, Copies) then
@@ -1100,7 +1164,7 @@ begin
       end;
     end;
   finally
-    Resources.Free;
+    Reads.Free;
     Copies.Free;
     Kept.Free;
     Units.Free;

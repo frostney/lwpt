@@ -25,9 +25,11 @@ type
     procedure TestSourceUnitPath;
     procedure TestSourceIncludePath;
     procedure TestExternalInclude;
+    procedure TestSourceSearch;
     procedure TestIncludedMode;
     procedure TestReasons;
     procedure TestLinkedFiles;
+    procedure TestIncludeEdits;
     {$IFDEF UNIX}
     procedure TestLinkedLibrary;
     {$ENDIF}
@@ -309,6 +311,104 @@ begin
   Compilations(Log, 'Data.pas', 1);
 end;
 
+procedure TLWPTUnitSources.TestIncludeEdits;
+var
+  Log: string;
+
+  procedure Check(const AValue, AProvider, ABridge, ASide: Integer);
+  begin
+    if Pos('total=' + IntToStr(AValue), Log) = 0 then
+      Fail(Format('expected total=%d'#10'%s', [AValue, Log]));
+    Compilations(Log, 'Provider.pas', AProvider);
+    Compilations(Log, 'Bridge.pas', ABridge);
+    Compilations(Log, 'Side.pas', ASide);
+  end;
+
+  procedure Build(const AValue, AProvider, ABridge, ASide: Integer);
+  begin
+    Log := Invoke(['build', '--verbose', '--run']);
+    Check(AValue, AProvider, ABridge, ASide);
+  end;
+
+  procedure StoreInclude(const AName, AText: string);
+  begin
+    WriteTextFile(FRoot + '/' + AName, AText + #10);
+    { FPC compares only the times of the files that a unit lists. }
+    SetFileModificationTime(FRoot + '/' + AName, 1650000000, 0);
+  end;
+
+begin
+  WriteTextFile(FRoot + '/' + FTool + '.toml', StringReplace(Manifest,
+    'src/main.pas', 'src/main.dpr', []) + '[compiler]'#10'default = "custom"'#10
+    + '[compiler.profiles.custom]'#10'driver = "fpc"'#10'args = ["-Fiinc"]'#10);
+  WriteTextFile(FRoot + '/src/main.dpr', 'program Demo;' + ProgramBody);
+  StoreInclude('inc/Shared.inc', '{$mode delphi}');
+  StoreInclude('inc/Outer.inc', '{$I Inner.inc}');
+  StoreInclude('inc/Inner.inc', '10');
+  WriteTextFile(FRoot + '/src/Provider.pas', 'unit Provider; {$I Shared.inc} interface '
+    + 'function Get: Integer; implementation function Get: Integer; begin Result := '
+    + '{$ifdef SHIFTED}142{$else}42{$endif} end; end.'#10);
+  WriteTextFile(FRoot + '/src/Bridge.pas', 'unit Bridge; {$I Shared.inc} interface '
+    + 'function Mirror: Integer; implementation uses Provider; '
+    + 'function Mirror: Integer; begin Result := Get end; end.'#10);
+  WriteTextFile(FRoot + '/src/Side.pas', 'unit Side; {$I Shared.inc} interface '
+    + 'function Echo: Integer; implementation function Echo: Integer; '
+    + 'begin Result := {$I Outer.inc} end; end.'#10);
+  Build(52, 1, 1, 1);
+  StoreInclude('inc/Inner.inc', '11');
+  Build(53, 0, 0, 1);
+  { Only this unit reads the file through another include. }
+  StoreInclude('inc/Outer.inc', '1 + {$I Inner.inc}');
+  Build(54, 0, 0, 1);
+  { A new file can win the search without any change to the old one. }
+  StoreInclude('src/Inner.inc', '99');
+  Build(54, 0, 0, 0);
+  StoreInclude('src/Outer.inc', '20');
+  Build(62, 0, 0, 1);
+  { The program is not a stored unit, whatever its extension. }
+  WriteTextFile(FRoot + '/src/main.dpr', 'program Demo; { edited }' + ProgramBody);
+  Build(62, 0, 0, 0);
+  Expect<Boolean>(Pos('unit cache: restored 3', Log) > 0).ToBe(True);
+  { A program without the unit must not hide the change from the next. }
+  WriteTextFile(FRoot + '/src/main.dpr', 'program Demo; uses Bridge;'
+    + ' begin WriteLn(''total='', Mirror) end.'#10);
+  Build(42, 0, 0, 0);
+  StoreInclude('src/Outer.inc', '30');
+  WriteTextFile(FRoot + '/src/main.dpr', 'program Demo;' + ProgramBody);
+  Build(72, 0, 0, 1);
+  { Interfaces from an include reach the units that use them. }
+  StoreInclude('inc/Shared.inc', '{$mode delphi}{$define SHIFTED}');
+  Build(172, 1, 1, 1);
+  { Test programs share the units and follow the same rule. }
+  WriteTextFile(FRoot + '/src/One.Test.pas', 'program One;' + ProgramBody);
+  WriteTextFile(FRoot + '/src/Two.Test.pas',
+    'program Two; uses Side; begin WriteLn(''side='', Echo) end.'#10);
+  Log := Invoke(['test', '--jobs=1', '--verbose']);
+  Check(172, 1, 1, 1);
+  StoreInclude('src/Outer.inc', '40');
+  Log := Invoke(['test', '--jobs=1', '--verbose']);
+  Check(182, 0, 0, 1);
+  Expect<Boolean>(Pos('side=40', Log) > 0).ToBe(True);
+  { FPC also reads a feedback file, which the trace does not list. }
+  WriteTextFile(FRoot + '/other/probe.pas', 'program Probe; begin end.'#10);
+  if RunChildCommand(FRoot + '/other', TestCompilerExecutable,
+    ['-FWfeedback.wpo', '-OWdevirtcalls', 'probe.pas'], Log) <> 0 then Fail(Log);
+  WriteTextFile(FRoot + '/' + FTool + '.toml', StringReplace(ReadBinaryFile(FRoot + '/' + FTool + '.toml'),
+    '"-Fiinc"', '"-Fiinc", "-Fwother/feedback.wpo", "-Owdevirtcalls"', []));
+  Build(182, 1, 1, 1);
+  StoreInclude('src/Outer.inc', '41');
+  Build(183, 1, 1, 1);
+  {$IFDEF UNIX}
+  { A file with two names makes the trace uncertain. }
+  WriteTextFile(FRoot + '/other/Linked.inc', '50');
+  if FpSymlink('../other/Linked.inc', PChar(FRoot + '/src/Alias.inc')) <> 0 then Fail('cannot link the include');
+  StoreInclude('src/Outer.inc', '{$I Alias.inc}');
+  Build(192, 1, 1, 1);
+  WriteTextFile(FRoot + '/other/Linked.inc', '60');
+  Build(202, 1, 1, 1);
+  {$ENDIF}
+end;
+
 {$IFDEF UNIX}
 procedure TLWPTUnitSources.TestLinkedLibrary;
 const
@@ -426,6 +526,38 @@ begin
   Log := Invoke(['test', '--verbose']);
   CheckCold(Log);
   Expect<Boolean>(Pos('total=55', Log) > 0).ToBe(True);
+end;
+
+{ FPC 3.3.1 reads scopes from the source and can test for a file. }
+procedure TLWPTUnitSources.TestSourceSearch;
+var
+  Log: string;
+begin
+  WriteTextFile(FRoot + '/src/extra.inc', '1');
+  WriteTextFile(FRoot + '/src/Example.Extra.pas', 'unit Example.Extra; interface '
+    + 'const Value = {$I extra.inc}; implementation end.'#10);
+  WriteTextFile(FRoot + '/src/Bridge.pas', 'unit Bridge; {$mode delphi}{$if FPC_FULLVERSION >= 30301}{$NAMESPACES Example}{$endif}'#10
+    + ' interface function Mirror: Integer; implementation'#10
+    + ' uses {$if FPC_FULLVERSION >= 30301}Extra{$else}Example.Extra{$endif};'#10
+    + ' function Mirror: Integer; begin Result := Value end; end.'#10);
+  WriteTextFile(FRoot + '/src/main.pas', 'program Demo; uses Bridge; begin WriteLn(''total='', Mirror) end.'#10);
+  Log := Invoke(['build', '--verbose', '--run']);
+  Expect<Boolean>(Pos('total=1', Log) > 0).ToBe(True);
+  Log := Invoke(['build', '--verbose', '--run']);
+  Expect<Boolean>(Pos('cache hit', Log) > 0).ToBe(True);
+  WriteTextFile(FRoot + '/src/extra.inc', '2');
+  Log := Invoke(['build', '--verbose', '--run']);
+  Expect<Boolean>(Pos('total=2', Log) > 0).ToBe(True);
+  { Neither the trace nor a unit records that FPC looked for a file. }
+  WriteTextFile(FRoot + '/src/Bridge.pas', 'unit Bridge; {$mode delphi} interface function Mirror: Integer; implementation'#10
+    + 'function Mirror: Integer; begin Result := 3;'#10
+    + '{$if FPC_FULLVERSION >= 30301}{$if FILEEXISTS(''local.flag'')}Result := 4;{$endif}{$endif} end; end.'#10);
+  Log := Invoke(['build', '--verbose', '--run']);
+  Expect<Boolean>(Pos('total=3', Log) > 0).ToBe(True);
+  WriteTextFile(FRoot + '/src/local.flag', '');
+  Log := Invoke(['build', '--verbose', '--run']);
+  Expect<Boolean>(Pos('total=' + {$IF FPC_FULLVERSION >= 30301}'4'{$ELSE}'3'{$ENDIF}, Log) > 0).ToBe(True);
+  Expect<Boolean>(Pos('src/Bridge.pas:3: condition on the existence of a file', Log) > 0).ToBe(True);
 end;
 
 { In Delphi mode a comment ends at its first closing brace. The mode is
@@ -582,14 +714,14 @@ begin
   ExpectOutput('total=54');
   Compilations(Log, 'Bridge.pas', 0);
   Compilations(Log, 'Side.pas', 1);
-  { A changed include starts from empty units. }
+  { A changed include recompiles its reader. }
   Provider(43);
   Generator('11', 'AAAA', 'two');
   Log := Stage;
   ExpectOutput('total=54');
-  CheckCold(Log);
-  { The program also embeds a generated resource and links an object.
-    Such a program starts from empty units, so check what it contains. }
+  Compilations(Log, 'Bridge.pas', 0);
+  Compilations(Log, 'Side.pas', 1);
+  { The program also embeds a generated resource and links an object. }
   WriteTextFile(FRoot + '/src/main.pas', 'program Demo; {$mode delphi}{$H+}'#10
     + '{$R ../build/gen/page.res}{$L ../build/gen/Native.o}'#10
     + 'uses Classes, Bridge, Side;'#10
@@ -616,10 +748,12 @@ begin
   Test('an include can set the comment mode without preventing reuse', TestIncludedMode);
   Test('verbose output names what prevented reuse', TestReasons);
   Test('a resource or object recompiles only the unit that links it', TestLinkedFiles);
+  Test('an include recompiles only the units that read it', TestIncludeEdits);
   {$IFDEF UNIX}
   Test('a linked library changes the executable and never its units', TestLinkedLibrary);
   {$ENDIF}
   Test('explicit external includes cannot seed unit reuse', TestExternalInclude);
+  Test('a namespace or a file test in the source affects reuse', TestSourceSearch);
   Test('a prerequisite discards units only when the compile reads its output', TestPrerequisiteOutputs);
   Test('the implicit search directory distinguishes adjacent units', TestAdjacentUnits);
   Test('a source unit path cannot import a sibling program''s units', TestSourceUnitPath);
