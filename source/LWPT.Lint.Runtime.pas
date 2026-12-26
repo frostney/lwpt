@@ -1,5 +1,6 @@
-{ Closed interpreter for a type-checked lint ruleset. All rules in one
-  invocation share work and allocation limits. Slots belong to one rule. }
+{ Closed interpreter for a type-checked lint ruleset. Slots and the limits on
+  work and generated strings belong to one rule. A larger limit covers all
+  rules of an invocation. }
 unit LWPT.Lint.Runtime;
 
 {$I Shared.inc}
@@ -39,6 +40,8 @@ type
     FSteps, FAllocated, FDepth: Integer;
     { What all rules have used. }
     FRunSteps, FRunAllocated: Int64;
+    { String bytes in the variables of all rules. }
+    FHeld: Int64;
     FReport: TLWPTLintReport;
     procedure Fail(const ATerm: TLWPTLintTerm; const AMessage: string);
     procedure Visit(const ATerm: TLWPTLintTerm);
@@ -50,6 +53,7 @@ type
       const AMessage: string);
     procedure Repeated(const ATerm: TLWPTLintTerm; const AItems: TFPList);
     procedure Loop(const ATerm: TLWPTLintTerm);
+    procedure Assign(const ATerm: TLWPTLintTerm);
     procedure Execute(const ATerm: TLWPTLintTerm);
     procedure Resume(var AProgress: TLWPTLintProgress; const ATerm: TLWPTLintTerm);
   public
@@ -313,6 +317,18 @@ begin
   end;
 end;
 
+{ The variables of every rule stay in memory until the run ends. }
+procedure TLWPTLintInterpreter.Assign(const ATerm: TLWPTLintTerm);
+var
+  Value: TLWPTLintValue;
+begin
+  Value := Evaluate(ATerm.A);
+  Inc(FHeld, Length(Value.Text) - Length(FSlots[ATerm.Number].Text));
+  if FHeld > LintMaxAllocation then
+    Fail(ATerm, 'variable budget of all rules exceeded, keep less text in variables');
+  FSlots[ATerm.Number] := Value;
+end;
+
 procedure TLWPTLintInterpreter.Execute(const ATerm: TLWPTLintTerm);
 var
   Item: TLWPTLintTerm;
@@ -333,7 +349,7 @@ begin
       if Evaluate(ATerm.A).Number <> 0 then Execute(ATerm.B)
       else if ATerm.C <> nil then Execute(ATerm.C);
     loFor: Loop(ATerm);
-    loAssign: FSlots[ATerm.Number] := Evaluate(ATerm.A);
+    loAssign: Assign(ATerm);
     loReport:
     begin
       Value := Evaluate(ATerm.A);

@@ -245,7 +245,7 @@ aggregation, count once in the first loop and report in a second loop.
 | Syntax | 3,000,000 token and tree entries in use at one time, 60,000,000 built in one run (each file read and each 64 bytes of it count as one more), 192 nesting levels |
 | Rulesets | 128 KiB and 16,384 parsed entries per file, 128 rules total |
 | Evaluation | 128 slots per rule, depth 64, 50 million work units per rule and 800 million for all rules together |
-| Text and findings | 64 KiB per generated string, 64 MiB of generated string bytes per rule and 1 GiB for all rules together, 1,000 findings |
+| Text and findings | 64 KiB per generated string, 64 MiB of generated string bytes per rule and 1 GiB for all rules together, 64 MiB held in the variables of all rules, 1,000 findings |
 
 The first syntax limit applies to one module with its includes, or to several
 when a rule loops over files inside another loop. The size of the project does
@@ -262,5 +262,6 @@ this includes the maximum number of bytes compared at all possible match
 positions. Prefer direct equality for long strings when you can.
 
 See [ADR-0067](../adr/0067-interpreted-lint-rules.md) for the reasons
-behind these boundaries, and [ADR-0087](../adr/0087-lint-releases-syntax.md) for the
-syntax limit.
+behind these boundaries, [ADR-0087](../adr/0087-lint-releases-syntax.md) for the
+syntax limit and [ADR-0088](../adr/0088-lint-budgets-each-rule.md) for the
+budgets of rules.

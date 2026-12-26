@@ -31,7 +31,11 @@ repository supplies them. It is 16 times the budget of one rule: 800 million
 units, which took about 80 seconds. It is checked between two statements of a
 rule or two files, so one rule can take the run over it by its own budget.
 
-A project cannot change either limit. The limit of 1,000 findings still counts
+The variables of all rules together hold at most 64 MiB of text. The shared
+string budget had that effect before, and without it 128 rules could fill 1 GiB
+of memory.
+
+A project cannot change these limits. The limit of 1,000 findings still counts
 all rules, because it bounds the report and not the work.
 
 ## Consequences

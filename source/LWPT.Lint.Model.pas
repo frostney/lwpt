@@ -34,6 +34,7 @@ const
   { Work units and generated string bytes of one rule. }
   LintMaxSteps = 50000000;
   LintMaxStringBytes = 65536;
+  { Also the string bytes that the variables of all rules can hold. }
   LintMaxAllocation = 64 * 1024 * 1024;
   { All rules of a run together can use this many times as much. }
   LintMaxRuleShares = 16;

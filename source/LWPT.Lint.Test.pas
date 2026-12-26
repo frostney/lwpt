@@ -338,8 +338,13 @@ const
   end;
 
   function Rule(const AName, AWork: string): string;
+  var
+    Variables: string;
+    I: Integer;
   begin
-    Result := ' rule ' + AName + ' info; var s: string; t: string; begin '
+    Variables := '';
+    for I := 1 to 24 do Variables := Variables + 'v' + IntToStr(I) + ': string; ';
+    Result := ' rule ' + AName + ' info; var s: string; t: string; ' + Variables + 'begin '
       + Text('s') + Text('t') + AWork + 'end;';
   end;
 
@@ -364,6 +369,15 @@ begin
   for I := 1 to 10 do Loops := Loops + 'for f' + IntToStr(I) + ' in files do ';
   Expect<Integer>(Evaluate(Rules(FewRules, Loops + 't := lowercase(s); ')).RulesRun)
     .ToBe(FewRules + 1);
+  { A budget lasts for the rule, not for the file: 32 MiB, and 32 more. }
+  Reject(Rules(1, Loops + 'begin t := lowercase(s); t := lowercase(t) end; '),
+    'Local.R1: allocation budget exceeded');
+  Reject(Rules(ManyRules + ManyRules, Loops + 't := lowercase(s); '),
+    'allocation budget of all rules exceeded');
+  { 128 rules may not each fill their variables. }
+  Loops := '';
+  for I := 1 to 24 do Loops := Loops + 'v' + IntToStr(I) + ' := lowercase(s + s); ';
+  Reject(Rules(ManyRules + ManyRules, Loops), 'variable budget of all rules exceeded');
 end;
 
 procedure TLWPTLintTests.SetupTests;
