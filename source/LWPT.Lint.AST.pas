@@ -589,7 +589,7 @@ var
 
   function InDirectory(const ADirectory: string): TLWPTLintSource;
   var
-    Full: string;
+    Full, Spelling: string;
     {$IFDEF UNIX}
     Separators: set of Char;
     {$ENDIF}
@@ -597,18 +597,23 @@ var
     { The origin came from the filesystem. Expand just the include
       relative to it using native separators. Manifest paths outside this
       call must use the same normalisation as install and health. }
-    {$IFDEF UNIX}
-    Separators := AllowDirectorySeparators;
-    AllowDirectorySeparators := ['/'];
-    try
-      Full := ResolveStoragePath(ADirectory, Path);
-    finally
-      AllowDirectorySeparators := Separators;
+    Result := nil;
+    for Spelling in IncludeSpellings(Path) do
+    begin
+      {$IFDEF UNIX}
+      Separators := AllowDirectorySeparators;
+      AllowDirectorySeparators := ['/'];
+      try
+        Full := ResolveStoragePath(ADirectory, Spelling);
+      finally
+        AllowDirectorySeparators := Separators;
+      end;
+      {$ELSE}
+      Full := ResolveStoragePath(ADirectory, Spelling);
+      {$ENDIF}
+      Result := Find(ProjectRelativePath(FRoot, Full));
+      if Result <> nil then Exit;
     end;
-    {$ELSE}
-    Full := ResolveStoragePath(ADirectory, Path);
-    {$ENDIF}
-    Result := Find(ProjectRelativePath(FRoot, Full));
   end;
 
 begin
@@ -644,7 +649,8 @@ begin
 end;
 
 { The scanner of FCL ends the name of a directive only at a space. FPC also
-  reads a tab or a line end there, and "$I'name.inc'". }
+  reads a tab or a line end there, skips further blanks, and reads
+  "$I'name.inc'". }
 function TLWPTLintScanner.HandleDirective(const AText: TLWPTLintSourceString): TToken;
 var
   Token: TLWPTPascalToken;
@@ -662,6 +668,7 @@ begin
       if Text[I] <= ' ' then
       begin
         Text[I] := ' ';
+        while (I < Length(Text)) and (Text[I + 1] <= ' ') do Delete(Text, I + 1, 1);
         Break;
       end;
   Result := inherited HandleDirective(Text);

@@ -831,25 +831,35 @@ end;
   gives its fragment a module. }
 procedure TLWPTLintE2E.TestIncludeForms;
 const
-  Forms: array[0..7] of string = ('{$I Values.inc}', '{$I''Values.inc''}', '{$I'#9'Values.inc}',
-    '{$INCLUDE'#10'Values.inc}', '{$I "Values.inc"}', '{$I Values.inc note}', '{$I Values}',
-    '(*$i ''Values.inc'' note*)');
+  Blanks: array[0..3] of string = (' ', '  ', #9' ', #10'    ');
+  Forms: array[0..8] of string = ('{$I values.inc}', '{$I''values.inc''}', '{$I'#9'values.inc}',
+    '{$INCLUDE'#10'values.inc}', '{$I "values.inc"}', '{$I values.inc note}', '{$I values}', '{$I Values.INC}',
+    '(*$i ''values.inc'' note*)');
 var
-  Form: string;
+  Form, Blank, Text: string;
 begin
-  WriteTextFile(FRoot + '/src/Values.inc', '  Answer = 42;');
+  WriteTextFile(FRoot + '/src/values.inc', '  Answer = 42;');
   WriteTextFile(FRuleFile, Header + 'rule Sources info; begin for f in files do '
     + 'for n in f.nodes do if n.kind = ''constant'' then report(n, n.name) end; end.');
   for Form in Forms do
   begin
     WriteTextFile(FFile, 'program Demo; const Other = 1; ' + Form + ' begin end.');
-    Expect<Boolean>(Pos('src/Values.inc:1:3: info [Team.Sources] Answer', Query(['lint'])) > 0)
+    Expect<Boolean>(Pos('src/values.inc:1:3: info [Team.Sources] Answer', Query(['lint'])) > 0)
       .ToBe(True);
     WriteTextFile(FFile, 'program Demo; {$IFDEF'#9'NEVER}' + Form + '{$ENDIF} begin end.');
     Expect<Boolean>(Pos('2 files, 0 findings', Query(['lint'])) > 0).ToBe(True);
   end;
+  { FPC skips all blanks in front of the symbol. }
+  for Blank in Blanks do
+  begin
+    WriteTextFile(FFile, 'program Demo; const Other = 1; {$IFDEF' + Blank
+      + 'FPC}{$I values.inc}{$ENDIF} {$IFNDEF' + Blank + 'FPC} Never = 2; {$ENDIF} begin end.');
+    Text := Query(['lint']);
+    Expect<Boolean>(Pos('src/values.inc:1:3: info [Team.Sources] Answer', Text) > 0).ToBe(True);
+    Expect<Boolean>(Pos('Never', Text) > 0).ToBe(False);
+  end;
   { FPC takes this for a comment. }
-  WriteTextFile(FFile, 'program Demo; const Other = 1; {$ I Values.inc} begin end.');
+  WriteTextFile(FFile, 'program Demo; const Other = 1; {$ I values.inc} begin end.');
   Failure('cannot parse an include fragment alone');
 end;
 
