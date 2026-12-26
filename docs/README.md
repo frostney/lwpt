@@ -15,6 +15,7 @@ Using LWPT in your own project or running a registry. Landing page: [`user/`](./
 | --- | --- |
 | [`consumer-guide.md`](./user/consumer-guide.md) | Released-tool installation, CLI and testing dependencies, runnable consumer example, tasks, and capability references |
 | [`cli-package.md`](./user/cli-package.md) | Building a program's command line on the `cli` package: host description, top-level flags, argument pass-through, the end-of-options marker, subcommand aliasing, usage errors, and in-process tests |
+| [`http-client.md`](./user/http-client.md) | Making HTTP requests with the `httpclient` package: limits and errors, where a request may go, cancellation, exchange events, compressed bodies, connections kept open, your own URL rules, and the package's build variants |
 | [`build-system.md`](./user/build-system.md) | Bootstrap pattern, `lwpt build` contract, `[build]` section + lifecycle hooks (`[prebuild]` / `[postbuild]` / `[pretest]` / etc.), `build/` output rules, cross-compile |
 | [`lint.md`](./user/lint.md) | Write diagnostic rules for selected Pascal files and configure workspace severities |
 | [`health.md`](./user/health.md) | `lwpt health` scope, Pascal complexity scoring, thresholds, Git hotspot formula, and JSON schema |
@@ -126,6 +127,7 @@ Building, testing, and releasing LWPT itself. Landing page: [`contributor/`](./c
 | [0081](./adr/0081-root-files-count-by-name.md) | A file in the project root is a compiler input only when the compile can read it by name. |
 | [0082](./adr/0082-shared-units-for-a-pinned-compiler.md) | Test programs share compiled units when the configured command is FPC itself, or when its profile states `program-independent`. Amends [0065](./adr/0065-private-fpc-unit-reuse.md). |
 | [0084](./adr/0084-no-test-total-in-documentation.md) | The testing guide keeps a generated count per test program and no total. Amends [0035](./adr/0035-runtime-test-registration-inventory.md). |
+| [0085](./adr/0085-one-http-client.md) | The `httpclient` package is the one client of LWPT and GocciaScript: per-request options, parts named by class, a replaceable URL parser, nonblocking sockets, IPv6, body decoding, and a connection pool with HTTP/2. Refines the address rule of [0048](./adr/0048-git-host-fetch-trust.md). |
 
 ## Spikes
 
