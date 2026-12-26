@@ -1551,7 +1551,9 @@ begin
       if (Length(AArguments[i]) > 1) and (AArguments[i][1] = '@') then
         ReadFile(Copy(AArguments[i], 2, MaxInt),
           'argument "' + AArguments[i] + '"')
-      else
+      { This follows the linker's -install_name. It is the name that a macOS
+        library records, such as @rpath/libfoo.dylib, and never a file. }
+      else if (i = 0) or (AArguments[i - 1] <> '-k-install_name') then
         Append(Options, AArguments[i]);
   finally
     Parsed.Free;
