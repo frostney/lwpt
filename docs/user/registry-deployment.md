@@ -523,7 +523,7 @@ re-initialize it and sync from scratch.
 | History | Verification walks the whole snapshot chain within 64 MiB of metadata, 10,000 documents, 10,000 snapshots, and 1,000 rotations (507 `history_budget_exceeded` beyond these limits) | [`registry-spec.md`](./registry-spec.md#acquisition-and-locked-proof-verification) |
 | Mirrors | 32 GiB store and 8 GiB per sync by default; two archive transfers at a time; 120 s per request; 60 minutes per sync | [ADR-0045](../adr/0045-verified-registry-mirror.md) |
 | Storage growth | Objects, records, snapshots, checkpoints, and audit records are never pruned on an origin | ADR-0043, ADR-0049 |
-| Addresses | Portable listeners are IPv4 only (IPv6 only on macOS 26 and newer); clients connect over IPv4 only | ADR-0043, ADR-0045 |
+| Addresses | Portable listeners are IPv4 only (IPv6 only on macOS 26 and newer); clients connect over IPv4 and IPv6 | ADR-0043, ADR-0045, ADR-0085 |
 
 The history budget is the binding long-term limit. Every snapshot lists
 every current record, about 75 bytes each, and publication, synchronization,
@@ -572,7 +572,7 @@ retention or checkpointed-history design would need a protocol change.
   contains an operating-system path.
 - **Clients.** Publication, mirror synchronization and verification, and
   registry installs are supported on all six release targets. Registry
-  clients connect over IPv4 and verify TLS against the platform trust store:
+  clients connect over IPv4 or IPv6 and verify TLS against the platform trust store:
   SChannel on Windows, Secure Transport on macOS, and OpenSSL on Linux.
   `lwpt install` additionally requires HTTPS contacts on globally reachable
   addresses. A registry on a private network is not yet usable as a

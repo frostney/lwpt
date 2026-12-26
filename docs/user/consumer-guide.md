@@ -577,6 +577,7 @@ rewrites one of these files on every run, move that edit to a separate step firs
 | Run a registry origin or mirror, or publish to one | `lwpt registry` | [Registry deployment](registry-deployment.md) |
 | Recover from an interrupted install | `lwpt repair` | `lwpt repair --help` |
 | Parse application arguments and provide help | `cli` package | [Build a command line on the `cli` package](cli-package.md), [CLI public types](../../packages/cli/source/CLI.Options.pas), [subcommands](../../packages/cli/source/CLI.Subcommands.pas) |
+| Make HTTP and HTTPS requests | `httpclient` package | [Make HTTP requests](http-client.md), [public types](../../packages/httpclient/source/HTTPClient.Types.pas) |
 | Build selected binaries | `lwpt build` | [Build system](build-system.md) |
 | Run native tests | `testing` package and `lwpt test` | [Testing](../contributor/testing.md) |
 | Run a project-specific tool or oracle adapter | A manifest task and `lwpt run <task>` | [Run tasks](../adr/0013-run-subcommand-and-build-rename.md) |
