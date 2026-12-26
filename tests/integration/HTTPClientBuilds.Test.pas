@@ -45,15 +45,16 @@ type
     { Compiles AProgram, a source file, and returns its executable. }
     function Compile(const AName, AProgram: string;
       const AFlags: array of string; out ALog: string): string;
-    { The socket and TLS units a program that uses AUnit and runs AStatement
-      brings in, a space before each. }
-    function NetworkUnits(const AName, AUnit, AFlag: string): string;
+    { The socket, TLS and decoder units that a program with AUnit in its uses
+      clause brings in, a space before each. }
+    function WatchedUnits(const AName, AUnit, AFlag: string): string;
   protected
     procedure BeforeAll; override;
     procedure AfterAll; override;
   public
     procedure SetupTests; override;
     procedure TestClientUsesSockets;
+    procedure TestDecodersAreNamed;
     procedure TestTypesUseNoSockets;
     procedure TestClientWithoutSockets;
     procedure TestProgramsWithUnicodeStrings;
@@ -99,14 +100,17 @@ begin
       [AProgram, ExitStatus, CapturedOutputTail(ALog)]));
 end;
 
-function THTTPClientBuilds.NetworkUnits(const AName, AUnit,
+function THTTPClientBuilds.WatchedUnits(const AName, AUnit,
   AFlag: string): string;
 const
-  NETWORK_UNITS: array[0..4] of string = ('SOCKETS', 'WINSOCK2', 'CNETDB',
-    'TRANSPORTSECURITY', 'HTTPCLIENT.CONNECTION');
+  WATCHED_UNITS: array[0..9] of string = ('SOCKETS', 'WINSOCK2', 'CNETDB',
+    'TRANSPORTSECURITY', 'HTTPCLIENT.CONNECTION',
+    'HTTPCLIENT.BROTLIDECODER', 'HTTPCLIENT.INFLATE',
+    'HTTPCLIENT.CONTENTCODINGS', 'HTTPCLIENT.COMPRESSEDDATA',
+    'HTTPCLIENT.BROTLIDATA');
 var
   Lines: TStringList;
-  Line, Log, NetworkUnit, ProgramFile: string;
+  Line, Log, WatchedUnit, ProgramFile: string;
 begin
   ProgramFile := FScratch + '/' + AName + '.pas';
   WriteTextFile(ProgramFile,
@@ -121,11 +125,11 @@ begin
   try
     Lines.Text := UpperCase(Log);
     for Line in Lines do
-      for NetworkUnit in NETWORK_UNITS do
+      for WatchedUnit in WATCHED_UNITS do
         if Copy(Line, Pos(UpperCase(REGISTERED_UNIT_MARKER), Line),
            MaxInt).TrimRight = UpperCase(REGISTERED_UNIT_MARKER) +
-           NetworkUnit then
-          Result := Result + ' ' + NetworkUnit;
+           WatchedUnit then
+          Result := Result + ' ' + WatchedUnit;
   finally
     Lines.Free;
   end;
@@ -135,15 +139,32 @@ procedure THTTPClientBuilds.TestClientUsesSockets;
 var
   Units: string;
 begin
-  Units := NetworkUnits('canary', 'HTTPClient', DEFAULT_FLAG);
+  Units := WatchedUnits('canary', 'HTTPClient', DEFAULT_FLAG);
   Expect<Boolean>(Pos({$IFDEF WINDOWS}' WINSOCK2'{$ELSE}' SOCKETS'{$ENDIF},
     Units) > 0).ToBe(True);
   Expect<Boolean>(Pos(' TRANSPORTSECURITY', Units) > 0).ToBe(True);
 end;
 
+procedure THTTPClientBuilds.TestDecodersAreNamed;
+const
+  DECODER_UNITS: array[0..4] of string = (' HTTPCLIENT.CONTENTCODINGS',
+    ' HTTPCLIENT.COMPRESSEDDATA', ' HTTPCLIENT.INFLATE',
+    ' HTTPCLIENT.BROTLIDECODER', ' HTTPCLIENT.BROTLIDATA');
+var
+  Coded, DecoderUnit, Plain: string;
+begin
+  Plain := WatchedUnits('plain', 'HTTPClient', DEFAULT_FLAG);
+  Coded := WatchedUnits('coded', 'HTTPClient.ContentCodings', DEFAULT_FLAG);
+  for DecoderUnit in DECODER_UNITS do
+  begin
+    Expect<Boolean>(Pos(DecoderUnit, Plain) > 0).ToBe(False);
+    Expect<Boolean>(Pos(DecoderUnit, Coded) > 0).ToBe(True);
+  end;
+end;
+
 procedure THTTPClientBuilds.TestTypesUseNoSockets;
 begin
-  Expect<string>(NetworkUnits('types', 'HTTPClient.Types', DEFAULT_FLAG))
+  Expect<string>(WatchedUnits('types', 'HTTPClient.Types', DEFAULT_FLAG))
     .ToBe('');
 end;
 
@@ -151,7 +172,7 @@ procedure THTTPClientBuilds.TestClientWithoutSockets;
 var
   Log, Output, ProgramFile: string;
 begin
-  Expect<string>(NetworkUnits('nosockets', 'HTTPClient', NO_SOCKETS_FLAG))
+  Expect<string>(WatchedUnits('nosockets', 'HTTPClient', NO_SOCKETS_FLAG))
     .ToBe('');
   ProgramFile := FScratch + '/offline.pas';
   WriteTextFile(ProgramFile,
@@ -199,6 +220,8 @@ procedure THTTPClientBuilds.SetupTests;
 begin
   Test('a program that uses the client registers its socket units',
     TestClientUsesSockets);
+  Test('only a program that names the content codings gets their decoders',
+    TestDecodersAreNamed);
   Test('a program that uses only the types registers none',
     TestTypesUseNoSockets);
   Test('a client without sockets registers none and refuses every request',
@@ -209,7 +232,7 @@ end;
 
 begin
   TestRunnerProgram.AddSuite(THTTPClientBuilds.Create(
-    'HTTPClientBuilds: the httpclient package without sockets and with UnicodeString'));
+    'HTTPClientBuilds: what a program with the httpclient package links'));
   TestRunnerProgram.Run;
   ExitCode := TestResultToExitCode;
 end.

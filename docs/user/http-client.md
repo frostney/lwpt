@@ -7,7 +7,7 @@ downloads dependencies and publishes packages with it. The
 [consumer guide](consumer-guide.md) shows how to add the package to a
 project.
 
-This page describes `httpclient` 0.12.0.
+This page describes `httpclient` 0.13.0. Version 0.13.0 added `ContentDecoder`.
 
 ```pascal
 program Fetch;
@@ -30,7 +30,8 @@ end.
 
 A request runs on the calling thread and returns once the response is whole.
 Any status is a response. An `EHTTPError` means that there is none to use: none
-arrived whole, or the request's own options refused it.
+arrived whole, its body could not be decoded, or the request's own options
+refused it.
 
 | Function | Sends |
 | --- | --- |
@@ -59,6 +60,7 @@ limits set and is refused.
 | `ConnectAddress` | None | An IPv4 address to connect to first instead of looking the host up |
 | `TLS` | System trust | Trust anchors and a client certificate ([ADR-0050](../adr/0050-outbound-tls-client-options.md)) |
 | `URLParser` | The package's | See [use your own URL rules](#use-your-own-url-rules) |
+| `ContentDecoder` | None | See [receive compressed bodies](#receive-compressed-bodies) |
 | `Cancellation` | None | See [end a request early](#end-a-request-early) |
 | `OnExchange` | None | See [see what a request did](#see-what-a-request-did) |
 
@@ -106,6 +108,31 @@ makes the request. A `THTTPExchange` holds the headers as they were sent and
 received, the sizes, the address connected to and how long each step took. A
 step the hop did not make is `HTTP_STEP_NOT_MADE`. A hop that failed says why
 in `Error`.
+
+## Receive compressed bodies
+
+By default a request asks for no compression, and `Body` holds the bytes the
+server sent. To have gzip, deflate and Brotli bodies asked for and decoded,
+name the decoder:
+
+```pascal
+uses
+  HTTPClient,
+  HTTPClient.ContentCodings;
+
+// ...
+Options.ContentDecoder := THTTPContentCodings;
+```
+
+`MaxResponseBodyBytes` then limits the decoded body too. `Headers` still say
+what was sent, `content-encoding` and `content-length` included. Brotli is
+asked for over HTTPS only. A request with a `Range` header asks for the body
+as it is. If you set `Accept-Encoding` yourself, the client leaves it alone and
+still decodes what it can. A part of a compressed body cannot be decoded, so
+leave the decoder out when you ask for one.
+
+Naming the class links the decoders, about 160 KB. For another coding,
+descend from `THTTPContentDecoder`.
 
 ## Use your own URL rules
 

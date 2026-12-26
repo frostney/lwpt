@@ -242,9 +242,7 @@ end;
 procedure THTTPResponseReader.RequireBodyRoom(const ALength: Int64);
 begin
   if ALength > FMaxBodyBytes - FBodyCount then
-    raise EHTTPResponseTooLarge.CreateFmt(
-      'HTTP response body exceeds configured limit of %d bytes',
-      [FMaxBodyBytes]);
+    raise EHTTPResponseTooLarge.CreateForLimit(FMaxBodyBytes);
 end;
 
 { Moves the first ALength pending bytes to the body. }

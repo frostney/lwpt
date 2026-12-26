@@ -41,6 +41,8 @@ type
   THTTPExchangeEvent = HTTPClient.Types.THTTPExchangeEvent;
   THTTPURLParser = HTTPClient.Types.THTTPURLParser;
   THTTPURLParserClass = HTTPClient.Types.THTTPURLParserClass;
+  THTTPContentDecoder = HTTPClient.Types.THTTPContentDecoder;
+  THTTPContentDecoderClass = HTTPClient.Types.THTTPContentDecoderClass;
   THTTPRequestOptions = HTTPClient.Types.THTTPRequestOptions;
 
   {$IFDEF HTTPCLIENT_TESTING}
@@ -193,12 +195,14 @@ type
     function PerformHop: THTTPResponse;
     function IsFollowed(const AResponse: THTTPResponse): Boolean;
     procedure DropContent;
+    procedure DecodeBody(var AResponse: THTTPResponse);
     {$IFNDEF HTTPCLIENT_NO_SOCKETS}
     function FindAddresses: THTTPAddresses;
     function AddressRefusal(const AAddress: THTTPAddress): Exception;
     function PermittedAddresses: THTTPAddresses;
     function Connect: THTTPConnection;
     function SendsHeader(const AName: string): Boolean;
+    function NamesHeader(const AName: string): Boolean;
     function HopHeaders: THTTPHeaders;
     function HopBytes: TBytes;
     {$ENDIF}
@@ -473,12 +477,22 @@ begin
   Result := not FContent.HasContentType or (AName <> 'content-type');
 end;
 
+{ Whether the caller's headers name AName, in lower case. }
+function THTTPRequester.NamesHeader(const AName: string): Boolean;
+var
+  Header: THTTPHeader;
+begin
+  for Header in FHeaders do
+    if SameText(Header.Name, AName) then
+      Exit(True);
+  Result := False;
+end;
+
 { Every header field of the hop, in the order they are sent. }
 function THTTPRequester.HopHeaders: THTTPHeaders;
 var
   Headers: THTTPHeaders;
   Header: THTTPHeader;
-  NamesUserAgent: Boolean;
 
   procedure Add(const AName, AValue: string);
   begin
@@ -491,11 +505,17 @@ begin
   Headers := nil;
   Add('Host', HTTPDestinationScope(FDestination));
   Add('Connection', 'close');
-  NamesUserAgent := False;
-  for Header in FHeaders do
-    NamesUserAgent := NamesUserAgent or SameText(Header.Name, 'user-agent');
-  if not NamesUserAgent then
+  if not NamesHeader('user-agent') then
     Add('User-Agent', DEFAULT_USER_AGENT);
+  { A range counts the bytes of the coded body, and a part of that cannot be
+    decoded. }
+  if Assigned(FOptions.ContentDecoder) and
+     not NamesHeader('accept-encoding') then
+    if NamesHeader('range') then
+      Add('Accept-Encoding', 'identity')
+    else
+      Add('Accept-Encoding',
+        FOptions.ContentDecoder.Accepted(FDestination.Scheme = 'https'));
   if FContent.StatesLength then
     Add('Content-Length', IntToStr(Length(FContent.Body)));
   if FContent.HasContentType and FContent.StatesLength then
@@ -641,6 +661,25 @@ begin
   Result := True;
 end;
 
+{ A 205 has no body to read, so what a server sends with one is left as it
+  is. }
+procedure THTTPRequester.DecodeBody(var AResponse: THTTPResponse);
+var
+  Codings: string;
+  Header: THTTPHeader;
+begin
+  if not Assigned(FOptions.ContentDecoder) or
+     (AResponse.StatusCode = HTTP_STATUS_RESET_CONTENT) then
+    Exit;
+  Codings := '';
+  for Header in AResponse.Headers do
+    if Header.Name = 'content-encoding' then
+      Codings := Codings + ',' + Header.Value;
+  if Codings <> '' then
+    AResponse.Body := FOptions.ContentDecoder.Decode(Codings,
+      AResponse.Body, Integer(FOptions.MaxResponseBodyBytes), FLimits.Check);
+end;
+
 function THTTPRequester.Perform: THTTPResponse;
 var
   IsAnswer: Boolean;
@@ -661,7 +700,9 @@ begin
       CheckHost;
       Result := PerformHop;
       IsAnswer := not IsFollowed(Result);
-      if not IsAnswer then
+      if IsAnswer then
+        DecodeBody(Result)
+      else
         FDestination := FURLParser.Parse(FURL);
     except
       on E: Exception do

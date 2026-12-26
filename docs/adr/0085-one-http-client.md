@@ -52,6 +52,21 @@ Two defines remain, because they change what can be compiled at all:
 `HTTPCLIENT_UNICODE_STRINGS` for programs whose own strings are
 `UnicodeString`.
 
+### Content codings
+
+`HTTPClient.ContentCodings` decodes gzip, deflate and Brotli bodies. LWPT does
+not name it: its archives must arrive byte for byte as they are hashed.
+Naming it adds about 160 KB to a stripped x86_64 Linux program, most of it
+Brotli's dictionary. The decoders are the package's own Pascal. FPC has none for
+Brotli, and its `zstream` reads not every form servers send. FPC's `zinflate`,
+which LWPT's archive code uses, would serve gzip and deflate. But both formats
+need the same prefix codes, window and bounds, so one base holds them: every
+decoder ends at the same output limit, deadline and cancellation.
+
+A decoded body counts against the same limit as one that came uncoded, so a
+small response cannot fill the memory. The deadline and cancellation hold while
+decoding.
+
 ### Sockets that never block
 
 A blocking connect or read cannot be ended from another thread on every
