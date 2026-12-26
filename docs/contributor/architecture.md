@@ -116,7 +116,9 @@ Array-of-tables are valid TOML, but are not a supported LWPT manifest shape;
 
 An unknown key in a known table is an error in the root manifest, and the
 message lists the keys of that table. The same key in a dependency's manifest
-is ignored, because the dependency can be written for a newer version
+is ignored, except in a dependency entry the source fields `repo`, `ref`,
+`tag`, `asset`, `path` and `subdir`, because the dependency can be written for
+a newer version
 ([ADR-0090](../adr/0090-unknown-manifest-keys-are-errors.md)).
 
 Sections currently supported:

@@ -16,7 +16,8 @@ const
   MANIFEST_DEFAULT_VERSION_PREFIX = 'BAKED';
   PROGRAM_INDEPENDENT_KEY = 'program-independent';
 
-  { Explicit errors even in otherwise extensible tables. The parser and
+  { Keys with an error of their own. In a dependency entry they are errors in
+    every manifest, also where other unknown keys are ignored. The parser and
     generated reference both use these keys. }
   UNSUPPORTED_DEPENDENCY_FIELDS: array[0..5] of string =
     ('repo', 'ref', 'tag', 'asset', 'path', 'subdir');

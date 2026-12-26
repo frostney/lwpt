@@ -485,7 +485,13 @@ var
       { A workspace is an analyzed project, not an untrusted dependency
         manifest. Project semantics expand supported build-source placeholders
         while AddProject still applies root analysis inheritance separately. }
-      ChildManifest := LoadManifest(WorkspaceManifestPath);
+      try
+        ChildManifest := LoadManifest(WorkspaceManifestPath);
+      except
+        on E: EManifestError do
+          raise EManifestError.CreateFmt('%s: %s',
+            [WorkspaceManifestPath, E.Message]);
+      end;
       AddProject(ChildManifest, WorkspaceRoot, WorkspaceManifestPath, False);
     end;
   end;

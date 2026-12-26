@@ -4,7 +4,8 @@
 
 - An unknown key in a known table of the root manifest is an error. The message
   names the table and the key and lists the known keys.
-- In the manifest of a dependency an unknown key stays ignored.
+- In the manifest of a dependency an unknown key stays ignored, except for the
+  source fields that LWPT refuses everywhere.
 - An unknown top-level section keeps its warning.
 
 ## Status
@@ -29,7 +30,9 @@ change it.
 
 Apply one rule to every known table: refuse an unknown key in the root manifest
 and ignore it elsewhere. This also makes `[health]` and `[duplication]` in a
-dependency tolerant. A workspace is checked when a command reads it as a
+dependency tolerant. The earlier error for `repo`, `ref`, `tag`, `asset`,
+`path` and `subdir` in a dependency entry stays as it is in every manifest,
+because LWPT would otherwise fetch something else. A workspace is checked when a command reads it as a
 project of its own.
 
 Tables such as `[dependencies]` and `[build]`, whose keys are names that the

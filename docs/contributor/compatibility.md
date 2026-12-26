@@ -57,7 +57,9 @@ built-in section. For example, LWPT refuses `[[workspaces]]` and `[[lwpt]]`
 instead of silently skipping workspace discovery or storage overrides.
 An unknown key in one of these tables is an error in the root manifest, so
 remove or correct it before you update. In the manifest of a dependency it is
-ignored.
+ignored, except for the source fields `repo`, `ref`, `tag`, `asset`, `path` and
+`subdir` in a dependency entry. `lint`, `health` and `duplication` read each
+workspace as a project of its own, so an unknown key there is an error too.
 A strict validation error stays an error. A field ignored under a permissive
 policy is a poor place to store private data. Undocumented names and
 malformed values have no reserved meaning.

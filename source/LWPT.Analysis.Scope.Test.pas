@@ -25,6 +25,7 @@ type
     procedure TestWorkspaceCanReplaceRootAnalysisConfiguration;
     procedure TestDeepestDiscoveredProjectOwnsOverlappingFiles;
     procedure TestAnalysisArraysAreStrict;
+    procedure TestNamesTheWorkspaceOfAnError;
     procedure TestRecognizesSupportedPascalExtensions;
   end;
 
@@ -212,6 +213,28 @@ begin
   Expect<Boolean>(Raised).ToBe(True);
 end;
 
+procedure TAnalysisScopeTests.TestNamesTheWorkspaceOfAnError;
+const
+  MEMBER = 'packages/member/lwpt.toml';
+var
+  Root, Message: string;
+begin
+  Root := FRoot + '/member-error';
+  WriteText(Root + '/lwpt.toml', '[package]'#10'name = "outer"'#10
+    + '[workspaces]'#10'include = ["packages/*"]'#10);
+  WriteText(Root + '/' + MEMBER,
+    '[package]'#10'name = "member"'#10'version = "1.0.0"'#10
+    + '[test]'#10'mystery = 1'#10);
+  Message := '';
+  try
+    ResolveAnalysisScope(Root + '/lwpt.toml');
+  except
+    on E: EManifestError do Message := E.Message;
+  end;
+  Expect<Boolean>(Pos(MEMBER, Message) > 0).ToBe(True);
+  Expect<Boolean>(Pos('unknown field "mystery"', Message) > 0).ToBe(True);
+end;
+
 procedure TAnalysisScopeTests.TestRecognizesSupportedPascalExtensions;
 begin
   Expect<Boolean>(IsPascalAnalysisSource('x.PAS')).ToBe(True);
@@ -231,6 +254,8 @@ begin
   Test('assigns overlapping files to the deepest discovered project',
     TestDeepestDiscoveredProjectOwnsOverlappingFiles);
   Test('requires string arrays in analysis config', TestAnalysisArraysAreStrict);
+  Test('names the workspace whose manifest is wrong',
+    TestNamesTheWorkspaceOfAnError);
   Test('recognizes the supported Pascal source extensions',
     TestRecognizesSupportedPascalExtensions);
 end;

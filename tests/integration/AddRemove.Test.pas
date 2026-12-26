@@ -197,7 +197,7 @@ var
 begin
   Target := FScratch + '/' + MANIFEST_FILE;
   Original := ReadBinaryFile(Target);
-  Saved := Original + 'description = """sample:'#10
+  Saved := Original + '[notes]'#10'description = """sample:'#10
     + '[dev-dependencies]'#10'leaf = "./example"'#10'"""'#10
     + '[dev-dependencies]'#10'leaf = "./vendor/leaf"'#10;
   WriteTextFile(Target, Saved);
@@ -299,7 +299,7 @@ begin
   Refuse('[dependencies]'#10'leaf = "./vendor/leaf"'#10
     + '[dev-dependencies]'#10'LEAF = "./vendor/leaf"'#10, 'duplicate');
   Refuse('[dev-dependencies]'#10'leaf = 42'#10, 'string or table');
-  Refuse('description = """usage:'#10'[dependencies]'#10'"""'#10, 'manually');
+  Refuse('[notes]'#10'description = """usage:'#10'[dependencies]'#10'"""'#10, 'manually');
 end;
 
 procedure TAddRemoveE2E.TestAddWritesManifestLockAndModules;
