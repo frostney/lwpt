@@ -22,7 +22,11 @@ const
   LintMaxSourceBytes = 32 * 1024 * 1024;
   LintMaxFileBytes = 2 * 1024 * 1024;
   LintMaxRuleBytes = 128 * 1024;
+  { Entries in memory at once. Unused ones make room for the next module. }
   LintMaxItems = 3000000;
+  { One run can build this many times LintMaxItems, counting what it builds
+    again. }
+  LintMaxRebuilds = 20;
   LintMaxRules = 128;
   LintMaxDepth = 64;
   LintMaxSteps = 50000000;
@@ -45,10 +49,28 @@ type
     procedure Attach(const AParent: TLWPTLintItem);
   end;
 
+  { Entries that belong together, such as the tree of one module. They exist
+    at least from Open to Close. After that they can be released, and the next
+    Open builds the same ones again. An item is valid only while its part is
+    open. Its links never leave the part. }
+  TLWPTLintPart = class
+  public
+    procedure Open; virtual; abstract;
+    procedure Close; virtual; abstract;
+    { The nodes that this part holds for the file. }
+    function Nodes(const AFile: TLWPTLintFile): TFPList; virtual; abstract;
+  end;
+
   TLWPTLintFile = class(TLWPTLintItem)
   public
     Source: TLWPTAnalysisFile;
-    Nodes, Tokens, Directives: TFPList;
+    { The parts that hold this file's tokens, and its nodes: one for each
+      module that reads it. The counts are known without them. }
+    TokenPart: TLWPTLintPart;
+    NodeParts: TFPList;
+    TokenCount, DirectiveCount, NodeCount: Integer;
+    { Only while TokenPart is open. }
+    Tokens, Directives: TFPList;
     constructor Create(const ASource: TLWPTAnalysisFile);
     destructor Destroy; override;
   end;
@@ -65,6 +87,7 @@ type
     Failed: Boolean;
   end;
 
+procedure FreeLintItems(var AItems: TFPList);
 function ReadLintInput(const ARoot, APath, ALabel: string;
   const AMaxBytes: Integer): string;
 
@@ -120,27 +143,22 @@ begin
   Kind := 'file';
   Line := 1;
   Column := 1;
-  Nodes := TFPList.Create;
-  Tokens := TFPList.Create;
-  Directives := TFPList.Create;
+  NodeParts := TFPList.Create;
 end;
 
 destructor TLWPTLintFile.Destroy;
-
-  procedure FreeItems(const AItems: TFPList);
-  var
-    I: Integer;
-  begin
-    if AItems = nil then Exit;
-    for I := 0 to AItems.Count - 1 do TObject(AItems[I]).Free;
-    AItems.Free;
-  end;
-
 begin
-  Directives.Free;
-  FreeItems(Tokens);
-  FreeItems(Nodes);
+  NodeParts.Free;
   inherited Destroy;
+end;
+
+procedure FreeLintItems(var AItems: TFPList);
+var
+  I: Integer;
+begin
+  if AItems = nil then Exit;
+  for I := 0 to AItems.Count - 1 do TObject(AItems[I]).Free;
+  FreeAndNil(AItems);
 end;
 
 end.

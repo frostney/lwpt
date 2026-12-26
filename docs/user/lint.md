@@ -240,10 +240,17 @@ aggregation, count once in the first loop and report in a second loop.
 | --- | --- |
 | Inputs | 4,096 selected files, 2 MiB per source, 32 MiB total source |
 | Include expansion | 16 levels, 8,192 opens, 32 MiB expanded |
-| Syntax | 3,000,000 token and tree entries, 192 nesting levels |
+| Syntax | 3,000,000 token and tree entries in use at one time, 60,000,000 built in one run, 192 nesting levels |
 | Rulesets | 128 KiB and 16,384 parsed entries per file, 128 rules total |
 | Evaluation | 128 slots per rule, depth 64, 50 million work units per invocation |
 | Text and findings | 64 KiB per generated string, 64 MiB of generated string bytes, 1,000 findings |
+
+The syntax limit applies to what the rules read at one time: one module with
+its includes, or several modules when a rule loops over files inside another
+loop. A larger project does not reach it, because `lwpt lint` releases the
+other files and builds them again when a rule needs them. In a project with
+more than 3,000,000 entries, each further loop over `files` therefore costs
+time. Rules that loop over `files` once share that loop.
 
 The interpreter charges steps for each expression and statement, including
 each loop body. Long comparisons consume additional steps. For `contains`
@@ -251,4 +258,5 @@ this includes the maximum number of bytes compared at all possible match
 positions. Prefer direct equality for long strings when you can.
 
 See [ADR-0067](../adr/0067-interpreted-lint-rules.md) for the reasons
-behind these boundaries.
+behind these boundaries, and [ADR-0087](../adr/0087-lint-releases-syntax.md) for the
+syntax limit.

@@ -175,7 +175,8 @@ policy.
 `LWPT.Lint.AST` projects FPC syntax onto source positions and links between
 nodes. `LWPT.Lint.Language` checks local rules and `LWPT.Lint.Runtime`
 evaluates the finite operation set against the selected files. See
-[ADR-0067](../adr/0067-interpreted-lint-rules.md).
+[ADR-0067](../adr/0067-interpreted-lint-rules.md), and
+[ADR-0087](../adr/0087-lint-releases-syntax.md) for which syntax stays in memory.
 
 `LWPT.Health` and `LWPT.Command.Health` consume that neutral foundation for the
 shipped `lwpt health` command. The exact structural scoring table, threshold

@@ -18,14 +18,22 @@ type
   private type
     TLWPTLintValue = record
       Text: string;
+      { The value, or the length of a collection. }
       Number: Integer;
       Item: TLWPTLintItem;
-      List: TFPList;
+    end;
+    TLWPTLintSlots = array of TLWPTLintValue;
+    TLWPTLintProgress = record
+      Rule: TLWPTLintRule;
+      Slots: TLWPTLintSlots;
+      { The statement of the rule's body that runs next. }
+      Statement: TLWPTLintTerm;
     end;
   private
     FFiles: TFPList;
+    { The rule that runs now, and its variables. }
     FRule: TLWPTLintRule;
-    FSlots: array of TLWPTLintValue;
+    FSlots: TLWPTLintSlots;
     FSteps, FAllocated, FDepth: Integer;
     FReport: TLWPTLintReport;
     procedure Fail(const ATerm: TLWPTLintTerm; const AMessage: string);
@@ -36,10 +44,14 @@ type
     function PropertyValue(const AOp: TLWPTLintOp; const AItem: TLWPTLintItem): TLWPTLintValue;
     procedure Emit(const ATerm: TLWPTLintTerm; const AItem: TLWPTLintItem;
       const AMessage: string);
+    procedure Repeated(const ATerm: TLWPTLintTerm; const AItems: TFPList);
+    procedure Loop(const ATerm: TLWPTLintTerm);
     procedure Execute(const ATerm: TLWPTLintTerm);
+    procedure Resume(const AProgress: TLWPTLintProgress);
   public
     constructor Create(const AFiles: TFPList);
-    procedure Run(const ARule: TLWPTLintRule);
+    { Runs each rule once, from the first statement to the last. }
+    procedure Run(const ARules: array of TLWPTLintRule);
     property Report: TLWPTLintReport read FReport;
   end;
 
@@ -94,9 +106,21 @@ begin
     loLocalPath: Result.Text := AItem.Owner.Source.ProjectRelativePath;
     loProject: Result.Text := AItem.Owner.Source.ProjectName;
     loWorkspace: Result.Number := Ord(AItem.Owner.Source.ProjectIndex <> 0);
-    loNodes: Result.List := AItem.Owner.Nodes;
-    loTokens: Result.List := AItem.Owner.Tokens;
-    loDirectives: Result.List := AItem.Owner.Directives;
+    loNodes:
+    begin
+      Result.Item := AItem.Owner;
+      Result.Number := AItem.Owner.NodeCount;
+    end;
+    loTokens:
+    begin
+      Result.Item := AItem.Owner;
+      Result.Number := AItem.Owner.TokenCount;
+    end;
+    loDirectives:
+    begin
+      Result.Item := AItem.Owner;
+      Result.Number := AItem.Owner.DirectiveCount;
+    end;
     loOwner: Result.Item := AItem.Owner;
     loLine: Result.Number := AItem.Line;
     loColumn: Result.Number := AItem.Column;
@@ -106,7 +130,12 @@ begin
     loText: Result.Text := AItem.Text;
     loTypeName: Result.Text := AItem.TypeName;
     loParent: Result.Item := AItem.Parent;
-    loChildren: Result.List := AItem.Children;
+    loChildren:
+      if AItem.Children <> nil then
+      begin
+        Result.Item := AItem;
+        Result.Number := AItem.Children.Count;
+      end;
     loPrevious: Result.Item := AItem.Previous;
     loNext: Result.Item := AItem.Following;
   end;
@@ -127,7 +156,7 @@ begin
       Result.Text := ATerm.Text;
     end;
     loRead: Result := FSlots[ATerm.Number];
-    loFiles: Result.List := FFiles;
+    loFiles: Result.Number := FFiles.Count;
   else
     Left := Evaluate(ATerm.A);
     if (ATerm.B <> nil) and not (((ATerm.Op = loAnd) and (Left.Number = 0))
@@ -177,7 +206,7 @@ begin
         end;
       loLength:
         if ATerm.A.ValueType = ltString then Result.Number := Length(Left.Text)
-        else if Left.List <> nil then Result.Number := Left.List.Count;
+        else Result.Number := Left.Number;
       loLower:
       begin
         Allocate(ATerm, Length(Left.Text));
@@ -226,11 +255,65 @@ begin
   if Level = 'error' then FReport.Failed := True;
 end;
 
+procedure TLWPTLintInterpreter.Repeated(const ATerm: TLWPTLintTerm; const AItems: TFPList);
+var
+  I: Integer;
+begin
+  for I := 0 to AItems.Count - 1 do
+  begin
+    FSlots[ATerm.Number].Item := TLWPTLintItem(AItems[I]);
+    Execute(ATerm.B);
+  end;
+end;
+
+{ A rule can keep no item: only a loop variable holds one, up to the end of
+  its loop. So nothing outside this loop needs the part that it reads. }
+procedure TLWPTLintInterpreter.Loop(const ATerm: TLWPTLintTerm);
+var
+  Items: TLWPTLintValue;
+  Source: TLWPTLintFile;
+  Part: TLWPTLintPart;
+  I: Integer;
+begin
+  Items := Evaluate(ATerm.A);
+  if Items.Number = 0 then Exit;
+  case ATerm.A.Op of
+    loFiles: Repeated(ATerm, FFiles);
+    loChildren: Repeated(ATerm, Items.Item.Children);
+    loNodes:
+    begin
+      Source := TLWPTLintFile(Items.Item);
+      for I := 0 to Source.NodeParts.Count - 1 do
+      begin
+        Part := TLWPTLintPart(Source.NodeParts[I]);
+        Part.Open;
+        try
+          Repeated(ATerm, Part.Nodes(Source));
+        finally
+          Part.Close;
+        end;
+      end;
+    end;
+    loTokens, loDirectives:
+    begin
+      Source := TLWPTLintFile(Items.Item);
+      Source.TokenPart.Open;
+      try
+        if ATerm.A.Op = loTokens then Repeated(ATerm, Source.Tokens)
+        else Repeated(ATerm, Source.Directives);
+      finally
+        Source.TokenPart.Close;
+      end;
+    end;
+  else
+    Fail(ATerm, 'invalid collection');
+  end;
+end;
+
 procedure TLWPTLintInterpreter.Execute(const ATerm: TLWPTLintTerm);
 var
   Item: TLWPTLintTerm;
   Value: TLWPTLintValue;
-  I: Integer;
 begin
   Visit(ATerm);
   case ATerm.Op of
@@ -246,16 +329,7 @@ begin
     loIf:
       if Evaluate(ATerm.A).Number <> 0 then Execute(ATerm.B)
       else if ATerm.C <> nil then Execute(ATerm.C);
-    loFor:
-    begin
-      Value := Evaluate(ATerm.A);
-      if Value.List <> nil then
-        for I := 0 to Value.List.Count - 1 do
-        begin
-          FSlots[ATerm.Number].Item := TLWPTLintItem(Value.List[I]);
-          Execute(ATerm.B);
-        end;
-    end;
+    loFor: Loop(ATerm);
     loAssign: FSlots[ATerm.Number] := Evaluate(ATerm.A);
     loReport:
     begin
@@ -268,13 +342,61 @@ begin
   Dec(FDepth);
 end;
 
-procedure TLWPTLintInterpreter.Run(const ARule: TLWPTLintRule);
+procedure TLWPTLintInterpreter.Resume(const AProgress: TLWPTLintProgress);
 begin
-  FRule := ARule;
-  FSlots := nil;
-  SetLength(FSlots, FRule.SlotCount);
-  Inc(FReport.RulesRun);
-  Execute(FRule.Body);
+  FRule := AProgress.Rule;
+  FSlots := AProgress.Slots;
+end;
+
+{ Most rules loop over all files. A file that is not in memory has to be built
+  for each of these loops, so the rules go through the files together: every
+  rule runs up to its next such loop, then each file is given to all of them.
+  No rule sees another one's variables, and the report sorts the findings. }
+procedure TLWPTLintInterpreter.Run(const ARules: array of TLWPTLintRule);
+var
+  Rules: array of TLWPTLintProgress;
+  I, J: Integer;
+  Waiting: Boolean;
+
+  function AtFiles(const ATerm: TLWPTLintTerm): Boolean;
+  begin
+    Result := (ATerm <> nil) and (ATerm.Op = loFor) and (ATerm.A.Op = loFiles);
+  end;
+
+begin
+  Rules := nil;
+  SetLength(Rules, Length(ARules));
+  for I := 0 to High(Rules) do
+  begin
+    Rules[I].Rule := ARules[I];
+    SetLength(Rules[I].Slots, ARules[I].SlotCount);
+    Rules[I].Statement := ARules[I].Body.A;
+  end;
+  Inc(FReport.RulesRun, Length(Rules));
+  repeat
+    Waiting := False;
+    for I := 0 to High(Rules) do
+    begin
+      Resume(Rules[I]);
+      while (Rules[I].Statement <> nil) and not AtFiles(Rules[I].Statement) do
+      begin
+        Execute(Rules[I].Statement);
+        Rules[I].Statement := Rules[I].Statement.Next;
+      end;
+      if Rules[I].Statement <> nil then Waiting := True;
+    end;
+    if not Waiting then Break;
+    for J := 0 to FFiles.Count - 1 do
+      for I := 0 to High(Rules) do
+        if Rules[I].Statement <> nil then
+        begin
+          Resume(Rules[I]);
+          FSlots[Rules[I].Statement.Number].Item := TLWPTLintItem(FFiles[J]);
+          Execute(Rules[I].Statement.B);
+        end;
+    for I := 0 to High(Rules) do
+      if Rules[I].Statement <> nil then Rules[I].Statement := Rules[I].Statement.Next;
+  until False;
 end;
 
 end.
