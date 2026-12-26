@@ -125,6 +125,11 @@ begin
   Expect<Integer>(Length(Log) - Length(StringReplace(Log, 'total=53', '', [rfReplaceAll])))
     .ToBe(4 * Length('total=53'));
   Expect<Integer>(Pos('total=52', Log)).ToBe(0);
+  { Release programs share units as well, but none with the other mode. }
+  Log := Invoke(['test', '--jobs=4', '--verbose', '--mode', 'release']);
+  Compilations(Log, 'Provider.pas', 1);
+  Compilations(Log, 'Bridge.pas', 1);
+  Compilations(Log, 'Side.pas', 1);
   Log := Invoke(['test', '--jobs=4', '--verbose', '--no-cache']);
   Compilations(Log, 'Provider.pas', 4);
   Provider(44);

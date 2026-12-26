@@ -33,6 +33,9 @@ type
     procedure TestDirectPretestCommandDoesNotInheritFlags;
     procedure TestForeignTargetEnvironmentStopsBeforeCompiling;
     procedure TestHostTargetEnvironmentRunsTests;
+    procedure TestModeSelectsTheFlagsOfABuild;
+    procedure TestFlagsTurnModeChecksOff;
+    procedure TestUnknownModeIsRefused;
   end;
 
 procedure TTestFlagsIntegration.SetupScratchProject(const AFlags,
@@ -165,8 +168,86 @@ begin
   Expect<Integer>(Run.ExitCode).ToBe(0);
 end;
 
+{ The program compiles only with the checks AState names and prints the
+  mode that it was compiled for. }
+function ModeProgram(const AState: string): string;
+begin
+  Result := 'program Mode;'#10'{$mode delphi}{$H+}'#10
+    + '{$ifopt R' + AState + '}{$fatal range checks}{$endif}'#10
+    + '{$ifopt S' + AState + '}{$fatal stack checks}{$endif}'#10
+    + '{$ifopt C' + AState + '}{$fatal assertions}{$endif}'#10
+    + 'begin'#10
+    + '  WriteLn(''compiled for '', {$ifdef PRODUCTION}''release''{$else}''dev''{$endif});'#10
+    + 'end.'#10;
+end;
+
+procedure TTestFlagsIntegration.TestModeSelectsTheFlagsOfABuild;
+var
+  Source: string;
+
+  procedure Check(const AArguments: array of string; const AMode, ACache: string);
+  var
+    Run: TLwptResult;
+  begin
+    Run := RunLwpt(AArguments, FScratch, ['LWPT_CACHE_DIR=' + FScratch + '-cache']);
+    DumpRunFailure('test mode ' + AMode, Run, 0);
+    Expect<Integer>(Run.ExitCode).ToBe(0);
+    Expect<Boolean>(Pos('test mode: ' + AMode, Run.Stdout) > 0).ToBe(True);
+    Expect<Boolean>(Pos('compiled for ' + AMode, Run.Stdout) > 0).ToBe(True);
+    Expect<Boolean>(Pos(ACache, Run.Stdout) > 0).ToBe(True);
+  end;
+
+begin
+  SetupScratchProject('"-dISSUE172_FLAG"', '', False);
+  RecursiveDelete(FScratch + '-cache');
+  Source := FScratch + '/source/DefaultFlag.Test.pas';
+  WriteTextFile(Source, ModeProgram('-'));
+  Check(['test', '--verbose'], 'dev', 'cache miss');
+  Check(['test', '--verbose', '--mode', 'dev'], 'dev', 'cache hit');
+  WriteTextFile(Source, ModeProgram('+'));
+  Check(['test', '--verbose', '--mode', 'release'], 'release', 'cache miss');
+  Check(['test', '--verbose', '--mode', 'release'], 'release', 'cache hit');
+
+  { One source for both modes: each has its own stored program. }
+  WriteTextFile(Source, 'program Mode; begin'#10
+    + '  WriteLn(''compiled for '', {$ifdef PRODUCTION}''release''{$else}''dev''{$endif});'#10
+    + 'end.'#10);
+  Check(['test', '--verbose'], 'dev', 'cache miss');
+  Check(['test', '--verbose', '--mode', 'release'], 'release', 'cache miss');
+  Check(['test', '--verbose'], 'dev', 'cache hit');
+end;
+
+{ The upgrade note names these three flags as the way back. }
+procedure TTestFlagsIntegration.TestFlagsTurnModeChecksOff;
+var
+  Run: TLwptResult;
+begin
+  SetupScratchProject('"-Cr-", "-Ct-", "-Sa-"', '', False);
+  WriteTextFile(FScratch + '/source/DefaultFlag.Test.pas', ModeProgram('+'));
+  Run := RunLwpt(['test'], FScratch);
+  DumpRunFailure('checks turned off', Run, 0);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+end;
+
+procedure TTestFlagsIntegration.TestUnknownModeIsRefused;
+var
+  Run: TLwptResult;
+begin
+  SetupScratchProject('"-dISSUE172_FLAG"', '', False);
+  Run := RunLwpt(['test', '--mode', 'production'], FScratch);
+  Expect<Integer>(Run.ExitCode).ToBe(1);
+  Expect<Boolean>(Pos('--mode must be "dev" or "release", got "production"',
+    Run.Stderr) > 0).ToBe(True);
+end;
+
 procedure TTestFlagsIntegration.SetupTests;
 begin
+  Test('--mode gives test programs the flags of a build and its own cache entry',
+    TestModeSelectsTheFlagsOfABuild);
+  Test('[test] flags can turn the checks of the mode off',
+    TestFlagsTurnModeChecksOff);
+  Test('a mode other than dev and release is refused',
+    TestUnknownModeIsRefused);
   Test('[test] flags reach every selected test compile',
     TestFlagsReachAllSelectedCompiles);
   Test('[test] flags reject LWPT-managed output arguments',

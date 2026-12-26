@@ -1027,14 +1027,7 @@ begin
   Request.CompilerArguments := ADriver.InvocationArguments([]);
   Request.ManifestContentHash := AManifestContentHash;
   Request.PublicOutput := OutBin;
-  if ARelease then
-  begin
-    Request.BuildRequest.Mode := BUILD_MODE_RELEASE;
-    SetLength(Request.BuildRequest.Inputs.Defines, 1);
-    Request.BuildRequest.Inputs.Defines[0] := 'PRODUCTION';
-  end
-  else
-    Request.BuildRequest.Mode := BUILD_MODE_DEV;
+  SetBuildMode(Request.BuildRequest, ARelease);
   Request.BuildRequest.Outputs.Artifact := CandidateBin;
   Request.BuildRequest.Outputs.ExecutableDirectory := BinDir;
   Request.BuildRequest.Outputs.UnitDirectory := UnitOutDir;
@@ -2135,7 +2128,7 @@ begin
   if AVerbose then
     WriteLn('discovered ', SelectedCount, ' build entry(s)');
 
-  if ARelease then ModeStr := BUILD_MODE_RELEASE else ModeStr := BUILD_MODE_DEV;
+  ModeStr := BuildModeName(ARelease);
   MaxJobs := SelectedCount;
   if (AJobs > 0) and (AJobs < MaxJobs) then MaxJobs := AJobs;
   if MaxJobs < 1 then MaxJobs := 1;

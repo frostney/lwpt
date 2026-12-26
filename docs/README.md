@@ -132,6 +132,7 @@ Building, testing, and releasing LWPT itself. Landing page: [`contributor/`](./c
 | [0086](./adr/0086-updates-keep-pins-ahead.md) | `outdated` and `update` keep a pin that is ahead of the latest tag, or whose order against it is unknown, and order commits and non-version refs by commit history. Refines [0039](./adr/0039-outdated-update-subcommands.md) and extends the Git protocol scope in [0047](./adr/0047-commit-pins-must-be-reachable.md). |
 | [0087](./adr/0087-lint-releases-syntax.md) | `lwpt lint` keeps at most 3,000,000 syntax entries in memory, releases the trees no rule reads and builds them again on demand within a second limit; the rules go through the files together. Refines the snapshot and budgets of [0067](./adr/0067-interpreted-lint-rules.md). |
 | [0088](./adr/0088-lint-budgets-each-rule.md) | Each lint rule has its own work and string budget, and all rules together have 16 times that. Refines the budgets of [0067](./adr/0067-interpreted-lint-rules.md). |
+| [0089](./adr/0089-test-programs-use-the-build-modes.md) | `lwpt test --mode dev\|release` compiles test programs with the flags of a build, `dev` by default, and leaves out `-B` in release mode so that they share units. |
 
 ## Spikes
 

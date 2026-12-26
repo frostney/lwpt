@@ -138,6 +138,7 @@ function DefaultCompilerCapabilities: TLWPTCompilerCapabilities;
 function DefaultCompilerProbeRequest: TLWPTCompilerProbeRequest;
 function TargetRunsOnHost(const ATarget: TLWPTTarget;
   const AHostOS, AHostArchitecture: string): Boolean;
+function BuildModeName(const ARelease: Boolean): string;
 function IsWindowsOperatingSystem(const AOS: string): Boolean;
 { The systems whose programs Apple's linker makes. }
 function IsDarwinOperatingSystem(const AOS: string): Boolean;
@@ -192,6 +193,12 @@ begin
              or SameText(ATarget.Architecture, 'x86'))
         and SameText(AHostArchitecture, 'x86_64'));
   Result := OSMatches and ArchitectureMatches;
+end;
+
+function BuildModeName(const ARelease: Boolean): string;
+begin
+  if ARelease then Result := BUILD_MODE_RELEASE
+  else Result := BUILD_MODE_DEV;
 end;
 
 function IsWindowsOperatingSystem(const AOS: string): Boolean;

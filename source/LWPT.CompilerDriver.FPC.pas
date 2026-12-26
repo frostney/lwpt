@@ -410,7 +410,6 @@ begin
     AArguments.Add(FPC_RELEASE_STRIP_FLAG);
     AArguments.Add(FPC_RELEASE_SMART_LINK_FLAG);
     AArguments.Add(FPC_RELEASE_SMART_LINK_UNITS_FLAG);
-    AArguments.Add(FPC_FORCE_REBUILD_FLAG);
   end
   else
   begin
@@ -1096,16 +1095,12 @@ function TranslateArguments(const ARequest: TLWPTBuildRequest;
 var
   Arguments: TStringList;
   ArgumentIndex, PathIndex: Integer;
-  ForceRebuildAdded: Boolean;
 begin
   Result := nil;
   Arguments := TStringList.Create;
   try
     if ADispatch then
       AddDispatchArguments(ARequest.Target, Arguments);
-    ForceRebuildAdded := False;
-    if AOptions.ArgumentProfile = capPascalSource then
-      Arguments.Add(FPC_SHARED_STRING_FLAG);
     if ARequest.Outputs.ExecutableDirectory <> '' then
       Arguments.Add('-FE' + ARequest.Outputs.ExecutableDirectory);
     if ARequest.Outputs.UnitDirectory <> '' then
@@ -1126,12 +1121,11 @@ begin
     for PathIndex := 0 to High(ARequest.Inputs.IncludePaths) do
       if ARequest.Inputs.IncludePaths[PathIndex] <> '' then
         Arguments.Add('-Fi' + ARequest.Inputs.IncludePaths[PathIndex]);
-    if AOptions.ArgumentProfile = capBuild then
-    begin
-      AddBuildModeArguments(ARequest, Arguments);
-      ForceRebuildAdded := ARequest.Mode = BUILD_MODE_RELEASE;
-    end;
-    if (AOptions.RebuildPolicy = crpForce) and (not ForceRebuildAdded) then
+    AddBuildModeArguments(ARequest, Arguments);
+    { A release build compiles every unit itself. Test programs share theirs,
+      which a forced rebuild would discard. }
+    if (AOptions.RebuildPolicy = crpForce) or ((AOptions.ArgumentProfile = capBuild)
+       and (ARequest.Mode = BUILD_MODE_RELEASE)) then
       Arguments.Add(FPC_FORCE_REBUILD_FLAG);
     { Before the entry's flags, whose own -k-install_name then wins. }
     AddLinkedNameArguments(ARequest, Arguments);

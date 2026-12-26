@@ -1208,9 +1208,16 @@ begin
   try
     Driver.ProbeOutput := FixtureProbeOutput('3.2.2', Request.Target);
     Arguments := Driver.BuildArguments(Request, InvocationOptions);
-    ExpectArguments(Arguments, ['-Sh', '-FEsession',
+    ExpectArguments(Arguments, ['-FEsession',
       '-FUsession/units', '@' + ConfigurationPath, '-Fusource',
-      '-Fisource', '-osession/example', 'source/example.pas']);
+      '-Fisource', '-Sh', '-O-', '-gw', '-godwarfsets', '-gl', '-Ct', '-Cr',
+      '-Sa', '-osession/example', 'source/example.pas']);
+    Request.Mode := BUILD_MODE_RELEASE;
+    Arguments := Driver.BuildArguments(Request, InvocationOptions);
+    ExpectArguments(Arguments, ['-FEsession',
+      '-FUsession/units', '@' + ConfigurationPath, '-Fusource',
+      '-Fisource', '-Sh', '-O4', '-Xs', '-CX', '-XX',
+      '-osession/example', 'source/example.pas']);
   finally
     Driver.Free;
     RecursiveDelete(Scratch);

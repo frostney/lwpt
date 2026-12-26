@@ -209,7 +209,7 @@ program	*	tests/integration/TCPRelay.Test.pas	1	9
 program	*	tests/integration/TestCache.Test.pas	1	14
 program	*	tests/integration/TestCacheInputs.Test.pas	1	14
 program	windows/*	tests/integration/TestCacheInputs.Test.pas	1	12
-program	*	tests/integration/TestFlags.Test.pas	1	5
+program	*	tests/integration/TestFlags.Test.pas	1	8
 program	*	tests/integration/TestInputChange.Test.pas	1	18
 program	windows/*	tests/integration/TestInputChange.Test.pas	1	15
 program	*	tests/integration/TestLimits.Test.pas	1	4

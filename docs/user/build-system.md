@@ -511,6 +511,12 @@ The full mode-flag sets are in
 | `dev` (default) | `-O- -gw -godwarfsets -gl -Ct -Cr -Sa` |
 | `release` (`--mode release`) | `-O4 -dPRODUCTION -Xs -CX -XX -B` |
 
+`lwpt test` takes the same `--mode` and gives a test program the same flags,
+then [`[test] flags`](../contributor/testing.md). Only `-B` is left out in
+release mode, so that test programs share compiled units in both modes. A flag
+in `[test] flags` can undo one of the mode: `-Cr-` turns range checks off,
+`-Ct-` stack checks and `-Sa-` assertions.
+
 `--clean` does not delete shared paths. Every invocation already begins with
 empty private staging; clean additionally passes `-B` for dev mode (release
 already includes it) to force recompilation. The last successful executable,
@@ -1473,7 +1479,7 @@ Hooks of `lwpt build` and `lwpt test` receive these environment variables:
 
 | Variable | Value |
 | --- | --- |
-| `LWPT_BUILD_MODE` | `dev` or `release`; always `dev` for test hooks |
+| `LWPT_BUILD_MODE` | `dev` or `release`, the `--mode` of the command |
 | `LWPT_BUILD_TARGET_OS` | Target operating system |
 | `LWPT_BUILD_TARGET_ARCHITECTURE` | Target architecture |
 | `LWPT_BUILD_TARGET_ABI` | Target ABI, empty unless set |
@@ -1482,9 +1488,9 @@ Hooks of `lwpt build` and `lwpt test` receive these environment variables:
 Per-entry hooks get their entry's target. `[pretest]`, `[posttest]` and
 [`[test.postbuild]`](../contributor/testing.md#change-a-test-program-before-its-run)
 hooks get the target of the test programs. A target that the manifest declares
-is passed as written. Otherwise the names are the compiler's: `win32` and
-`i386`, where `{platform.os}` and `{platform.arch}` say `windows` and `x86` for
-the host. The target variables are empty in `[prebuild]` and `[postbuild]`, which
+is passed as written, after its placeholders are replaced: on 32-bit Windows,
+`{platform.os}` and `{platform.arch}` arrive as `windows` and `x86`. Without a
+declared target the names are the compiler's, there `win32` and `i386`. The target variables are empty in `[prebuild]` and `[postbuild]`, which
 cover every entry. A per-entry prebuild hook can run before its compiler
 exists. Each target variable that only that compiler could name is then empty.
 Per-entry postbuild hooks receive the entry's

@@ -840,6 +840,13 @@ begin
     .ToBe(LowerCase('dev ' + CONTEXT_TARGET));
   Expect<string>(LowerCase(RecordedContext('posttest.txt')))
     .ToBe(LowerCase('dev ' + CONTEXT_TARGET));
+
+  R := RunLwpt(['test', '--mode', 'release'], FScratch);
+  Expect<Integer>(R.ExitCode).ToBe(0);
+  Expect<string>(LowerCase(RecordedContext('pretest.txt')))
+    .ToBe(LowerCase('release ' + CONTEXT_TARGET));
+  Expect<string>(LowerCase(RecordedContext('posttest.txt')))
+    .ToBe(LowerCase('release ' + CONTEXT_TARGET));
 end;
 
 { The hook fails unless the map names the program's object file in the
