@@ -1509,6 +1509,15 @@ var
     end;
   end;
 
+  { The name that a macOS library records, such as @rpath/libfoo.dylib. The
+    linker reads @path as a response file only when that file exists. }
+  function IsRecordedName(const AIndex: Integer): Boolean;
+  begin
+    Result := (AIndex > 0) and (AArguments[AIndex - 1] = '-k-install_name')
+      and StartsStr('-k@', AArguments[AIndex])
+      and not LongPathFileExists(RootedPath(AProjectRoot, Copy(AArguments[AIndex], 4, MaxInt)));
+  end;
+
 var
   i, First: Integer;
   Candidate: string;
@@ -1551,9 +1560,7 @@ begin
       if (Length(AArguments[i]) > 1) and (AArguments[i][1] = '@') then
         ReadFile(Copy(AArguments[i], 2, MaxInt),
           'argument "' + AArguments[i] + '"')
-      { This follows the linker's -install_name. It is the name that a macOS
-        library records, such as @rpath/libfoo.dylib, and never a file. }
-      else if (i = 0) or (AArguments[i - 1] <> '-k-install_name') then
+      else if not IsRecordedName(i) then
         Append(Options, AArguments[i]);
   finally
     Parsed.Free;
