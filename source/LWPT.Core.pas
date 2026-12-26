@@ -538,9 +538,11 @@ function  ReadLockfileDocument(const APath: string;
   is how parallel build jobs handed their first compiler children an
   environment missing the trailing entries. The sweep therefore runs once,
   under a lock, into a process-lifetime snapshot that every caller copies.
-  The RTL environment view is itself fixed at startup, so the snapshot
-  drops nothing a per-call sweep would see. }
+  Whoever removes a variable from the process environment also calls
+  ForgetProcessEnvironment. }
 procedure AppendProcessEnvironment(const ATarget: TStrings);
+{ Removes AName from the snapshot that AppendProcessEnvironment copies. }
+procedure ForgetProcessEnvironment(const AName: string);
 
 { One terminal-safe line of at most AMaximumLength characters. The value is
   read as UTF-8: C0 controls and DEL become spaces, while C1 control code
@@ -595,6 +597,7 @@ var
 
 procedure AppendProcessEnvironment(const ATarget: TStrings);
 var
+  Entry: string;
   EnvironmentIndex: Integer;
 begin
   EnterCriticalSection(ProcessEnvironmentCriticalSection);
@@ -603,10 +606,33 @@ begin
     begin
       ProcessEnvironmentSnapshot := TStringList.Create;
       for EnvironmentIndex := 1 to GetEnvironmentVariableCount do
-        ProcessEnvironmentSnapshot.Add(
-          GetEnvironmentString(EnvironmentIndex));
+      begin
+        { The RTL keeps its first count when a variable is removed later. }
+        Entry := GetEnvironmentString(EnvironmentIndex);
+        if Entry <> '' then ProcessEnvironmentSnapshot.Add(Entry);
+      end;
     end;
     ATarget.AddStrings(ProcessEnvironmentSnapshot);
+  finally
+    LeaveCriticalSection(ProcessEnvironmentCriticalSection);
+  end;
+end;
+
+procedure ForgetProcessEnvironment(const AName: string);
+var
+  EnvironmentIndex: Integer;
+  Prefix: string;
+begin
+  EnterCriticalSection(ProcessEnvironmentCriticalSection);
+  try
+    if not Assigned(ProcessEnvironmentSnapshot) then Exit;
+    for EnvironmentIndex := ProcessEnvironmentSnapshot.Count - 1 downto 0 do
+    begin
+      Prefix := Copy(ProcessEnvironmentSnapshot[EnvironmentIndex], 1,
+        Length(AName) + 1);
+      if {$IFDEF MSWINDOWS}SameText(Prefix, AName + '='){$ELSE}Prefix = AName + '='{$ENDIF} then
+        ProcessEnvironmentSnapshot.Delete(EnvironmentIndex);
+    end;
   finally
     LeaveCriticalSection(ProcessEnvironmentCriticalSection);
   end;
