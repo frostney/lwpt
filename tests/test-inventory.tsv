@@ -157,7 +157,7 @@ program	*	tests/e2e/UnitCacheInputs.E2E.Test.pas	1	8
 program	windows/*	tests/e2e/UnitCacheInputs.E2E.Test.pas	1	7
 program	*	tests/e2e/UnitCacheSources.E2E.Test.pas	1	13
 program	windows/*	tests/e2e/UnitCacheSources.E2E.Test.pas	1	12
-program	*	tests/e2e/Watch.E2E.Test.pas	1	12
+program	*	tests/e2e/Watch.E2E.Test.pas	1	13
 program	*	tests/e2e/WatchInputs.E2E.Test.pas	1	9
 program	*	tests/integration/AddRemove.Test.pas	1	17
 program	*	tests/integration/Agents.Test.pas	1	16

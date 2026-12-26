@@ -30,6 +30,7 @@ type
     procedure Joined;
     procedure Launcher;
     procedure Discovery;
+    procedure TestMode;
     procedure Supersede;
     procedure Restart;
     procedure Invocation;
@@ -222,6 +223,17 @@ begin
   Expect<Integer>(Pos('B.Test.pas', ReadBinaryFile(FProject + '/reports/results.json'))).ToBe(0);
 end;
 
+procedure TLWPTWatchTests.TestMode;
+const
+  RELEASE_ONLY = 'program A; begin {$IFNDEF PRODUCTION}Halt(3);{$ENDIF} end.';
+begin
+  Save('tests/A.Test.pas', RELEASE_ONLY);
+  Start(['test', 'tests', '--mode=release', '--watch']);
+  Await('#1 passed');
+  Save('tests/A.Test.pas', RELEASE_ONLY + ' { saved }');
+  Await('#2 passed');
+end;
+
 function SlowTest: string;
 begin
   Result := 'program Slow; uses SysUtils; var F: Text; begin '
@@ -343,6 +355,7 @@ begin
   Test('count completed and cancelled jobs after joining', Joined);
   Test('stop helpers when the launcher exits normally', Launcher);
   Test('refresh discovery, preserve selectors and replace a report', Discovery);
+  Test('compile the tests with the flags of the chosen mode in every cycle', TestMode);
   Test('retire a running test before the next silent cycle', Supersede);
   Test('restart a published program only after a successful rebuild', Restart);
   Test('reject invalid commands before waiting for saves', Invocation);
