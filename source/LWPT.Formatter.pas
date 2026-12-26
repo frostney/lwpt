@@ -1989,11 +1989,12 @@ const
   there is none. }
 function RoutineDirectiveEnd(const ASource: TSourceTokens; const AIndex: Integer): Integer;
 const
-  Directives: array[0..21] of string = (
+  Directives: array[0..26] of string = (
     'abstract', 'assembler', 'cdecl', 'cppdecl', 'deprecated', 'dynamic',
-    'experimental', 'export', 'mwpascal', 'noreturn', 'nostackframe',
-    'overload', 'override', 'pascal', 'platform', 'register', 'reintroduce',
-    'safecall', 'static', 'stdcall', 'virtual', 'winapi');
+    'experimental', 'export', 'far', 'forward', 'local', 'mwpascal', 'near',
+    'noreturn', 'nostackframe', 'overload', 'override', 'pascal', 'platform',
+    'register', 'reintroduce', 'safecall', 'static', 'stdcall',
+    'unimplemented', 'virtual', 'winapi');
 var
   Last, Word: Integer;
 begin
@@ -2062,11 +2063,12 @@ begin
 
     Last := First + ConditionalInlineTokens - 1;
     LastLine := ASource.LineIndex(Last);
-    Text := TrimRight(Copy(ALines[Line], 1, ASource.Column(First - 1) - 1) +
+    { Blanks at the end stay: they can belong to a multi-line string. }
+    Text := Copy(ALines[Line], 1, ASource.Column(First - 1) - 1) +
       ASource.Spelling(First - 1) + ' ' + ConditionalInline +
       Copy(ALines[LastLine], ASource.Column(Last) +
-        Length(ASource.Spelling(Last)), MaxInt));
-    if (LastLine = Line) and (Text = TrimRight(ALines[Line])) then Continue;
+        Length(ASource.Spelling(Last)), MaxInt);
+    if (LastLine = Line) and (Text = ALines[Line]) then Continue;
     ALines[Line] := Text;
     while LastLine > Line do
     begin
