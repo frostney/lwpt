@@ -51,6 +51,8 @@ type
     procedure TestPolicy;
     procedure TestAST;
     procedure TestDirectives;
+    procedure TestInactiveInclude;
+    procedure TestIncludeForms;
     procedure TestAggregate;
     procedure TestRecommended;
     procedure TestSyntax;
@@ -779,13 +781,86 @@ begin
   Text := Query(['lint', 'src/Demo.pas']);
   Expect<Boolean>(Pos('src/Values.inc', Text) = 0).ToBe(True);
   Expect<Boolean>(Pos('1 rule run, 1 file, 2 findings', Text) > 0).ToBe(True);
-  Query(['lint', 'src/Values.inc'], 1);
+  Expect<Boolean>(Pos('cannot parse an include fragment alone',
+    Query(['lint', 'src/Values.inc', '--json'], 1)) > 0).ToBe(True);
   { The compiler options can also end comments without nesting. }
   WriteTextFile(FRoot + '/' + FTool + '.cfg', '-Mdelphi'#10);
   Expect<Boolean>(DeleteFile(FRoot + '/src/Values.inc')).ToBe(True);
   WriteTextFile(FFile, 'program Demo;'#10'{ one { two }'#10'begin end.');
   Expect<Boolean>(Pos('src/Demo.pas:1:9: info [Team.Sources] identifier', Query(['lint'])) > 0)
     .ToBe(True);
+end;
+
+{ Only some builds read these fragments. Their tokens belong to the run like
+  the rest of an inactive branch. }
+procedure TLWPTLintE2E.TestInactiveInclude;
+const
+  Fragment = 'cannot parse an include fragment alone';
+var
+  Text: string;
+begin
+  WriteTextFile(FFile, 'program Demo;'#10'{$IFDEF NEVER}'#10'{$I ''Table.inc''}'#10'{$ENDIF}'#10
+    + 'begin end.');
+  WriteTextFile(FRoot + '/src/Table.inc', 'const Table = 1;'#10'{$INCLUDE Rest.inc}'#10);
+  WriteTextFile(FRoot + '/src/Rest.inc', 'Rest = 2;'#10);
+  WriteTextFile(FRuleFile, Header + 'rule Sources info; begin for f in files do begin '
+    + 'for t in f.tokens do if t.kind = ''number'' then report(t, t.text); '
+    + 'for n in f.nodes do if n.kind = ''constant'' then report(n, n.name) end end; end.');
+  Text := Query(['lint']);
+  Expect<Boolean>(Pos('src/Table.inc:1:15: info [Team.Sources] 1 ', Text) > 0).ToBe(True);
+  Expect<Boolean>(Pos('src/Rest.inc:1:8: info [Team.Sources] 2 ', Text) > 0).ToBe(True);
+  Expect<Boolean>(Pos('3 files, 2 findings', Text) > 0).ToBe(True);
+  { The fragment between them does not have to be selected. }
+  Expect<Boolean>(Pos('src/Rest.inc:1:8: info [Team.Sources] 2 ',
+    Query(['lint', 'src/Demo.pas', 'src/Rest.inc'])) > 0).ToBe(True);
+  { Without the module there is no such branch. }
+  Expect<Boolean>(Pos('src/Table.inc: ' + Fragment, Query(['lint', 'src/Table.inc', '--json'], 1)) > 0)
+    .ToBe(True);
+  { Fragments that only name each other have no module. }
+  WriteTextFile(FFile, 'program Demo;'#10'begin end.');
+  Failure('src/Rest.inc: ' + Fragment);
+  WriteTextFile(FRoot + '/src/Rest.inc', '{$IFDEF NEVER}{$I Table.inc}{$ENDIF}Rest = 2;'#10);
+  Failure('src/Rest.inc: ' + Fragment);
+  { One without code needs no module, and is none for the other. }
+  WriteTextFile(FRoot + '/src/Rest.inc', '{$I Table.inc}'#10);
+  WriteTextFile(FRoot + '/src/Table.inc', 'const Table = 1;'#10);
+  Failure('src/Table.inc: ' + Fragment);
+end;
+
+{ Every form that FPC compiles. An active one gives nodes, an inactive one
+  gives its fragment a module. }
+procedure TLWPTLintE2E.TestIncludeForms;
+const
+  Blanks: array[0..3] of string = (' ', '  ', #9' ', #10'    ');
+  Forms: array[0..8] of string = ('{$I values.inc}', '{$I''values.inc''}', '{$I'#9'values.inc}',
+    '{$INCLUDE'#10'values.inc}', '{$I "values.inc"}', '{$I values.inc note}', '{$I values}', '{$I Values.INC}',
+    '(*$i ''values.inc'' note*)');
+var
+  Form, Blank, Text: string;
+begin
+  WriteTextFile(FRoot + '/src/values.inc', '  Answer = 42;');
+  WriteTextFile(FRuleFile, Header + 'rule Sources info; begin for f in files do '
+    + 'for n in f.nodes do if n.kind = ''constant'' then report(n, n.name) end; end.');
+  for Form in Forms do
+  begin
+    WriteTextFile(FFile, 'program Demo; const Other = 1; ' + Form + ' begin end.');
+    Expect<Boolean>(Pos('src/values.inc:1:3: info [Team.Sources] Answer', Query(['lint'])) > 0)
+      .ToBe(True);
+    WriteTextFile(FFile, 'program Demo; {$IFDEF'#9'NEVER}' + Form + '{$ENDIF} begin end.');
+    Expect<Boolean>(Pos('2 files, 0 findings', Query(['lint'])) > 0).ToBe(True);
+  end;
+  { FPC skips all blanks in front of the symbol. }
+  for Blank in Blanks do
+  begin
+    WriteTextFile(FFile, 'program Demo; const Other = 1; {$IFDEF' + Blank
+      + 'FPC}{$I values.inc}{$ENDIF} {$IFNDEF' + Blank + 'FPC} Never = 2; {$ENDIF} begin end.');
+    Text := Query(['lint']);
+    Expect<Boolean>(Pos('src/values.inc:1:3: info [Team.Sources] Answer', Text) > 0).ToBe(True);
+    Expect<Boolean>(Pos('Never', Text) > 0).ToBe(False);
+  end;
+  { FPC takes this for a comment. }
+  WriteTextFile(FFile, 'program Demo; const Other = 1; {$ I values.inc} begin end.');
+  Failure('cannot parse an include fragment alone');
 end;
 
 procedure TLWPTLintE2E.TestAggregate;
@@ -958,6 +1033,8 @@ begin
   Test('root policy, local additions, severity overrides and opt-out', TestPolicy);
   Test('typed syntax, child relationships, positions and deterministic output', TestAST);
   Test('directives, tokens and includes retain source locations', TestDirectives);
+  Test('an include in an inactive branch has tokens and no syntax tree', TestInactiveInclude);
+  Test('include directives are read in every form that FPC compiles', TestIncludeForms);
   Test('cross-file aggregation and ruleset reload', TestAggregate);
   Test('explicit recommended policy distinguishes qualified calls', TestRecommended);
   Test('analysis fails on bad syntax or unavailable include context', TestSyntax);

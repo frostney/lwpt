@@ -40,6 +40,7 @@ uses
   LWPT.Analysis.Includes,
   LWPT.Analysis.Pascal,
   LWPT.Core,
+  LWPT.DependencyGraph,
   LWPT.Lint.Model;
 
 const
@@ -98,7 +99,13 @@ type
     { Directives it reads as another one, and "procedure" keywords with an
       initial value next. }
     Replaced, Initialised: array of Boolean;
-    HasBytes, HasCode, Included, HasRenamed, QualifiedGenerics: Boolean;
+    HasBytes, HasCode, HasRenamed, QualifiedGenerics: Boolean;
+    { A selected module includes it, directly or through other includes. }
+    Included: Boolean;
+    { The sources that its include directives name, in inactive branches too.
+      Known once it was built. }
+    Fragments: array of TLWPTLintSource;
+    HasFragments, Followed: Boolean;
     destructor Destroy; override;
     procedure Rename(const AIndex: Integer; const ARenamed: Boolean);
     procedure ReplaceDirective(const AIndex: Integer; const AText: string);
@@ -195,6 +202,9 @@ type
       const AMaxItems: Integer); reintroduce;
     destructor Destroy; override;
     function Find(const APath: string): TLWPTLintSource;
+    procedure FollowIncludes(const AFragments: TFPList);
+    { The source that an include directive in ACurrent names, or nil. }
+    function FindInclude(const ACurrent, APath: string): TLWPTLintSource;
     function IncludePath(const ACurrent, APath: string): string;
     function FindSourceFile(const AName: string): TLineReader; override;
     function FindIncludeFile(const AName: string): TLineReader; override;
@@ -202,6 +212,7 @@ type
 
   TLWPTLintScanner = class(TPascalScanner)
   protected
+    function HandleDirective(const AText: TLWPTLintSourceString): TToken; override;
     procedure HandleIncludeFile(AParam: TLWPTLintSourceString); override;
     procedure HandleResource(AParam: TLWPTLintSourceString); override;
     function HandleMacro(AIndex: Integer): TToken; override;
@@ -248,6 +259,17 @@ type
     function FindElement(const AName: string): TPasElement; override;
     procedure Parse;
   end;
+
+{ What an include directive names, or '' for any other token. FPC takes
+  "$ I" with a space as a comment. }
+function IncludedName(const AToken: TLWPTPascalToken): string;
+var
+  Directive: TLWPTPascalDirective;
+begin
+  Directive := ParsePascalDirective(AToken);
+  if not Directive.IsInclude or (AToken.Text[Pos('$', AToken.Text) + 1] <= ' ') then Exit('');
+  Result := PascalIncludeName(Directive.Operand);
+end;
 
 constructor TLWPTLintInputs.Create(const AScope: TLWPTAnalysisScope;
   const AMaxItems: Integer);
@@ -372,6 +394,51 @@ begin
   Result := nil;
 end;
 
+{ The parser opens only the includes of active branches. Mark the ones that
+  the modules name in other branches as well. Open a file that nobody
+  selected only while a selected fragment still has no module. }
+procedure TLWPTLintInputs.FollowIncludes(const AFragments: TFPList);
+var
+  Reached: TFPList;
+  Source, Fragment: TLWPTLintSource;
+  I: Integer;
+
+  function Missing: Boolean;
+  var
+    J: Integer;
+  begin
+    for J := 0 to AFragments.Count - 1 do
+      if not TLWPTLintSource(AFragments[J]).Included then Exit(True);
+    Result := False;
+  end;
+
+begin
+  Reached := TFPList.Create;
+  try
+    for I := 0 to FModules.Count - 1 do Reached.Add(TLWPTLintModule(FModules[I]).FSource);
+    I := 0;
+    while (I < Reached.Count) and Missing do
+    begin
+      Source := TLWPTLintSource(Reached[I]);
+      Inc(I);
+      if not Source.HasFragments then
+      begin
+        Source.Open;
+        Source.Close;
+      end;
+      for Fragment in Source.Fragments do
+      begin
+        if Fragment.Followed then Continue;
+        Fragment.Followed := True;
+        Fragment.Included := True;
+        Reached.Add(Fragment);
+      end;
+    end;
+  finally
+    Reached.Free;
+  end;
+end;
+
 function TLWPTLintInputs.Find(const APath: string): TLWPTLintSource;
 var
   I: Integer;
@@ -404,6 +471,8 @@ var
   Search: PLWPTProjectSearch;
   Includes: TLWPTProjectIncludes;
   Token: TLWPTPascalToken;
+  Name: string;
+  Fragment: TLWPTLintSource;
 begin
   FInputs.ReadBytes(Self);
   FInputs.SpendReading(1, Length(Bytes));
@@ -420,8 +489,18 @@ begin
   for Token in Tokens do
   begin
     Charge;
-    if Token.Kind <> ptDirective then HasCode := True;
+    if Token.Kind <> ptDirective then HasCode := True
+    else if AFirst then
+    begin
+      Name := IncludedName(Token);
+      if Name = '' then Continue;
+      Fragment := FInputs.FindInclude(FPath, Name);
+      if Fragment = nil then Continue;
+      SetLength(Fragments, Length(Fragments) + 1);
+      Fragments[High(Fragments)] := Fragment;
+    end;
   end;
+  HasFragments := True;
   AdaptSyntax;
   if Selected = nil then Exit;
   AddTokens;
@@ -502,15 +581,15 @@ begin
   Result := Reader(AName, True);
 end;
 
-function TLWPTLintInputs.IncludePath(const ACurrent, APath: string): string;
+function TLWPTLintInputs.FindInclude(const ACurrent, APath: string): TLWPTLintSource;
 var
-  Origin, Candidate: TLWPTLintSource;
+  Origin: TLWPTLintSource;
   Project: TLWPTAnalysisProject;
   Path, Dir: string;
 
   function InDirectory(const ADirectory: string): TLWPTLintSource;
   var
-    Full: string;
+    Full, Spelling: string;
     {$IFDEF UNIX}
     Separators: set of Char;
     {$ENDIF}
@@ -518,43 +597,81 @@ var
     { The origin came from the filesystem. Expand just the include
       relative to it using native separators. Manifest paths outside this
       call must use the same normalisation as install and health. }
-    {$IFDEF UNIX}
-    Separators := AllowDirectorySeparators;
-    AllowDirectorySeparators := ['/'];
-    try
-      Full := ResolveStoragePath(ADirectory, Path);
-    finally
-      AllowDirectorySeparators := Separators;
+    Result := nil;
+    for Spelling in IncludeSpellings(Path) do
+    begin
+      {$IFDEF UNIX}
+      Separators := AllowDirectorySeparators;
+      AllowDirectorySeparators := ['/'];
+      try
+        Full := ResolveStoragePath(ADirectory, Spelling);
+      finally
+        AllowDirectorySeparators := Separators;
+      end;
+      {$ELSE}
+      Full := ResolveStoragePath(ADirectory, Spelling);
+      {$ENDIF}
+      Result := Find(ProjectRelativePath(FRoot, Full));
+      if Result <> nil then Exit;
     end;
-    {$ELSE}
-    Full := ResolveStoragePath(ADirectory, Path);
-    {$ENDIF}
-    Result := Find(ProjectRelativePath(FRoot, Full));
   end;
 
 begin
   Origin := Find(ACurrent);
-  Path := NativePath(Trim(APath));
-  if (Length(Path) > 1) and (Path[1] = '''') and (Path[Length(Path)] = '''') then
-    Path := AnsiDequotedStr(Path, '''');
-  Candidate := nil;
-  if (Origin <> nil) and SameText(ExtractFileExt(Path), INCLUDE_EXTENSION)
-    and not (Path[1] in ['/', '\', '~']) and (Pos(':', Path) = 0) then
+  Result := nil;
+  if Origin = nil then Exit;
+  Project := FProjects[Origin.Info.ProjectIndex];
+  { FPC tries one spelling along its whole search path before the next one. }
+  for Path in IncludeNames(EffectiveIncludeName(ACurrent, APath)) do
   begin
-    Project := FProjects[Origin.Info.ProjectIndex];
-    Candidate := InDirectory(Copy(Origin.Info.AbsolutePath, 1,
+    if not SameText(ExtractFileExt(Path), INCLUDE_EXTENSION)
+      or (Path[1] in ['/', '\', '~']) or (Pos(':', Path) <> 0) then Continue;
+    Result := InDirectory(Copy(Origin.Info.AbsolutePath, 1,
       LastDelimiter(PathDelim, Origin.Info.AbsolutePath)));
-    if Candidate = nil then
-      for Dir in Project.Search.IncludeDirectories do
-      begin
-        Candidate := InDirectory(Dir);
-        if Candidate <> nil then Break;
-      end;
+    if Result <> nil then Exit;
+    for Dir in Project.Search.IncludeDirectories do
+    begin
+      Result := InDirectory(Dir);
+      if Result <> nil then Exit;
+    end;
   end;
+end;
+
+function TLWPTLintInputs.IncludePath(const ACurrent, APath: string): string;
+var
+  Candidate: TLWPTLintSource;
+begin
+  Candidate := FindInclude(ACurrent, PascalIncludeName(Trim(APath)));
   if Candidate = nil then
     raise ELWPTLintError.CreateFmt('%s: include "%s" is not an in-scope .inc file',
       [ACurrent, APath]);
   Result := Candidate.Info.RootRelativePath;
+end;
+
+{ The scanner of FCL ends the name of a directive only at a space. FPC also
+  reads a tab or a line end there, skips further blanks, and reads
+  "$I'name.inc'". }
+function TLWPTLintScanner.HandleDirective(const AText: TLWPTLintSourceString): TToken;
+var
+  Token: TLWPTPascalToken;
+  Text: TLWPTLintSourceString;
+  I: Integer;
+begin
+  Token := Default(TLWPTPascalToken);
+  Token.Kind := ptDirective;
+  Token.Text := '{' + AText + '}';
+  Text := AText;
+  if IncludedName(Token) <> '' then
+    Text := '$I ' + ParsePascalDirective(Token).Operand
+  else
+    for I := 2 to Length(Text) do
+      if Text[I] <= ' ' then
+      begin
+        Text[I] := ' ';
+        while (I < Length(Text)) and (Text[I + 1] <= ' ') do Delete(Text, I + 1, 1);
+        Break;
+      end;
+  Result := inherited HandleDirective(Text);
 end;
 
 procedure TLWPTLintScanner.HandleIncludeFile(AParam: TLWPTLintSourceString);
@@ -1641,6 +1758,8 @@ var
   Source: TLWPTLintSource;
   Part: TLWPTLintPart;
   Entry: TLWPTAnalysisFile;
+  Fragments: TFPList;
+  I: Integer;
 
   function IsInclude: Boolean;
   begin
@@ -1676,12 +1795,23 @@ begin
     Part.Open;
     Part.Close;
   end;
-  for Entry in ASelected do
-  begin
-    Source := Inputs.Find(Entry.RootRelativePath);
-    if IsInclude and Source.HasCode and not Source.Included then
-      raise ELWPTLintError.Create(Entry.RootRelativePath
-        + ': cannot parse an include fragment alone, select its including Pascal module too');
+  Fragments := TFPList.Create;
+  try
+    for Entry in ASelected do
+    begin
+      Source := Inputs.Find(Entry.RootRelativePath);
+      if IsInclude and Source.HasCode then Fragments.Add(Source);
+    end;
+    Inputs.FollowIncludes(Fragments);
+    for I := 0 to Fragments.Count - 1 do
+    begin
+      Source := TLWPTLintSource(Fragments[I]);
+      if not Source.Included then
+        raise ELWPTLintError.Create(Source.Info.RootRelativePath
+          + ': cannot parse an include fragment alone, select its including Pascal module too');
+    end;
+  finally
+    Fragments.Free;
   end;
 end;
 
