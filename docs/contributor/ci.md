@@ -232,8 +232,9 @@ native program before the job puts the compiler on the path. To update the pins,
 use the bottle digests in the [pinned Homebrew formula](https://github.com/Homebrew/homebrew-core/blob/94c30bd1ad2d70aee21702e42d84ec7519a277c8/Formula/f/fpc.rb)
 as a guide and run both macOS jobs with the new digests.
 
-The [Intel macOS test budget](#intel-macos-test-budget) is 40 minutes.
-Other target jobs retain 20 minutes. Every target runs the same ordinary
+The [Intel macOS test budget](#intel-macos-test-budget) is 40 minutes and the
+[Windows test budget](#windows-test-budget) is 30. Other target jobs retain
+20 minutes. Every target runs the same ordinary
 and end-to-end groups.
 
 Each runner installs FPC natively (the pinned macOS bottle, `apt`, or the pinned official Windows distribution through `.github/ci/install-windows-fpc.sh <target>`), then the `aarch64-darwin` leg runs a cold `bootstrap.sh` build with native FPC and the `x86_64-win64` leg runs a one-off `bootstrap.bat` cold-build smoke through both the direct-`fpc` fallback and the InstantFPC path, rebuilds LWPT twice with the InstantFPC-bootstrapped `build\lwpt.exe` (each rebuild replaces the running image), and deletes `build/` again so the rest of the stage still validates the downloaded cross-built artefact. The Windows installer verifies the download's SHA-256 and retries only the download. Tests themselves are never retried. After setup, every runner downloads the cross-built `lwpt` binary and runs the full pipeline:
@@ -357,6 +358,26 @@ when it finds no sample or the logs live in a custom session directory.
 It reads only the current session under `.lwpt/sessions`. If a passing
 group leaves no report or supplies an invalid log reference, the summary
 fails the step. A failing group keeps its original exit code.
+
+#### Windows test budget
+
+The two Windows jobs allow for a slow runner too. On one revision, the
+32-bit job took [642](https://github.com/frostney/lwpt/actions/runs/51811773453/job/160211739951) and
+[919 seconds](https://github.com/frostney/lwpt/actions/runs/51811733943/job/160243641522) in two runs, and
+[1,117 seconds](https://github.com/frostney/lwpt/actions/runs/51857097341/job/160386053410) on another. A
+[job that reached the former 20-minute limit](https://github.com/frostney/lwpt/actions/runs/51905417764/job/160503786970)
+had passed 166 programs and was running its last one. Its programs took
+about as long as the same programs in the 1,117-second job. With its last
+program it would have needed about 1,230 seconds.
+
+A slow runner slows every test, not a single one. Compared with a
+[fast job](https://github.com/frostney/lwpt/actions/runs/51863244340/job/160412236422),
+the programs in the 1,117-second job took a median 1.7 times as long, and
+nine in ten took at least 1.2 times as long (programs over 3 seconds).
+
+Add a quarter to the 1,230 seconds for growth of the suite, which gives
+about 1,540. Round up to the next five minutes for a **30-minute** ceiling.
+Revisit it when a passing job takes more than 25 minutes.
 
 #### Why the full matrix on every PR?
 

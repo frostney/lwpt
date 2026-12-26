@@ -219,9 +219,9 @@ jobs:
     needs:
       - validate-inputs
       - build
-    # Allow for #498's measured slowdown across both groups.
-    # docs/contributor/ci.md applies it to the 150-program suite.
-    timeout-minutes: ${{ matrix.target == 'x86_64-darwin' && 40 || 20 }}
+    # Allow for the measured slow runners across both groups.
+    # docs/contributor/ci.md derives the Intel macOS and Windows budgets.
+    timeout-minutes: ${{ matrix.target == 'x86_64-darwin' && 40 || matrix.runner == 'windows-latest' && 30 || 20 }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.validate-inputs.outputs.test-matrix) }}
