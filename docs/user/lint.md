@@ -205,7 +205,9 @@ and whitespace. Modifier words such as `absolute`, `constref`, `inline` or
 `on` can also be names, as in FPC. Includes resolve against the including
 file and its project's unit directories, within the analysis inventory.
 Symbol binding, type inference, assembler semantics and project compiler flags are outside
-this model. Macro expansion and unsupported syntax fail explicitly.
+this model. Macro expansion and unsupported syntax fail explicitly. The syntax parser
+comes with the FPC that built `lwpt`, so a build with a newer FPC accepts
+more recent syntax, such as managed record operators.
 
 ## Run in CI and debug a failure
 

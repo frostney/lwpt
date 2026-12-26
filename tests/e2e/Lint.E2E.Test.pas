@@ -47,6 +47,7 @@ type
     procedure TestModifierNames;
     procedure TestModifierSyntax;
     procedure TestModifierContexts;
+    procedure TestParserGaps;
     procedure TestPolicy;
     procedure TestAST;
     procedure TestDirectives;
@@ -600,6 +601,87 @@ begin
   Failure('Duplicate identifier "On"');
 end;
 
+{ Forms that the syntax parser of an older FPC refuses. "|" separates the
+  program from the position and name of a declaration after the form. }
+procedure TLWPTLintE2E.TestParserGaps;
+const
+  Programs: array[0..23] of string = (
+    'procedure A; noinline; begin end; var B: Byte; begin end.|1:53 B=Byte',
+    'procedure A noinline; begin end; var B: Byte; begin end.|1:52 B=Byte',
+    'procedure A; stdcall; noinline; begin end; var B: Byte; begin end.|1:62 B=Byte',
+    'procedure A; cppdecl; interrupt; iocheck; begin end; var B: Byte; begin end.|1:72'
+      + ' B=Byte',
+    'procedure A; rtlproc; begin end; procedure C; softfloat; begin end; var B: Byte;'
+      + ' begin end.|1:87 B=Byte',
+    'procedure A; procedure C; local; begin end; var B: Byte; begin end; begin'
+      + ' end.|1:63 B=Byte',
+    'procedure A(out Local; constref Near; out Inline; C: Byte); begin end; var B:'
+      + ' Byte; begin end.|1:90 B=Byte',
+    'type T = class constructor Create; noinline; destructor Done; winapi; end;'
+      + ' constructor T.Create; noinline; begin end; destructor T.Done; near;'
+      + ' begin end; var B: Byte; begin end.|1:173 B=Byte',
+    'procedure A(C: Byte) cdecl noinline; begin end; var B: Byte; begin end.|1:67 B=Byte',
+    'function A: Byte; noinline; forward; function A: Byte; begin A := 1 end; var B: Byte;'
+      + ' begin end.|1:92 B=Byte',
+    'procedure A; assembler; {$ifdef FPC} nostackframe; {$endif} asm end; var B: Byte;'
+      + ' begin end.|1:88 B=Byte',
+    'procedure A; nostackframe; assembler; noinline; asm end; var B: Byte;'
+      + ' begin end.|1:76 B=Byte',
+    'procedure A; procedure C; noinline; begin end; var B: Byte; begin end;'
+      + ' begin end.|1:66 B=Byte',
+    'type T = class procedure A; virtual; noinline; public B: Byte; end;'
+      + ' procedure T.A; begin end; begin end.|1:69 B=Byte',
+    'procedure A; near; begin end; procedure C; winapi; begin end; var B: Byte;'
+      + ' begin end.|1:81 B=Byte',
+    'type noinline = Byte; var nostackframe: noinline; begin nostackframe := 1 end.'
+      + '|1:41 nostackframe=noinline',
+    'procedure noinline; begin end; procedure near; external; var B: Byte;'
+      + ' begin noinline; near; noinline end.|1:76 B=Byte',
+    'type T = class private near: Byte; procedure A; public property B: Byte read near;'
+      + ' end; procedure T.A; begin near := 1 end; begin end.|1:79 B=Byte',
+    'const near = 1; type T = class procedure A(var B: Byte); message near; end;'
+      + ' procedure T.A(var B: Byte); begin end; begin end.|1:62 B=Byte',
+    'var A: procedure = nil; B: Byte; begin end.|1:39 B=Byte',
+    'var A:procedure=nil; B: Byte; begin end.|1:36 B=Byte',
+    'const A: procedure { empty } = nil; var B: Byte; begin end.|1:55 B=Byte',
+    'procedure C; const A: {$ifdef FPC} procedure {$endif} = nil; var B: Byte; begin end;'
+      + ' begin end.|1:80 B=Byte',
+    'var A: procedure; cdecl = nil; B: Byte; begin end.|1:46 B=Byte');
+var
+  Entry, Text: string;
+  Parts: TStringArray;
+begin
+  WriteTextFile(FRuleFile, Header + 'rule Types info; begin for f in files do '
+    + 'for n in f.nodes do if n.category = ''declaration'' then '
+    + 'report(n, n.name + ''='' + n.typeName + ''.'') end; end.');
+  for Entry in Programs do
+  begin
+    Parts := Entry.Split(['|']);
+    WriteTextFile(FFile, 'program Demo; ' + Parts[0]);
+    Text := Query(['lint']);
+    if Pos('src/Demo.pas:' + Parts[1].Replace(' ', ': info [Team.Types] ') + '. (root)', Text) = 0 then
+      Fail('missing ' + Parts[1] + ' in ' + Parts[0] + #10 + Text);
+  end;
+  { An initialization section can call a routine with such a name. }
+  WriteTextFile(FFile, 'unit Demo; interface procedure Near; implementation'
+    + ' procedure Near; external; initialization Near; end.');
+  WriteTextFile(FRuleFile, Header + 'rule Calls info; begin for f in files do '
+    + 'begin for n in f.nodes do if (n.category = ''expression'') '
+    + 'and (n.name = ''Near'') then report(n, n.name); for t in f.tokens do '
+    + 'if t.text = ''noinline'' then report(t, t.text) end end; end.');
+  Text := Query(['lint']);
+  Expect<Boolean>(Pos('src/Demo.pas:1:94: info [Team.Calls] Near', Text) > 0).ToBe(True);
+  { So can a block behind a variable that has the name "Operator". }
+  WriteTextFile(FFile, '{$mode delphi} program Demo; var Operator: Integer;'
+    + ' procedure Near; begin end; begin Operator := 1; Near; end.');
+  Text := Query(['lint']);
+  Expect<Boolean>(Pos('src/Demo.pas:1:101: info [Team.Calls] Near', Text) > 0).ToBe(True);
+  { Rules see the directive as it is written. }
+  WriteTextFile(FFile, 'program Demo; procedure A; noinline; begin end; begin end.');
+  Text := Query(['lint']);
+  Expect<Boolean>(Pos('src/Demo.pas:1:28: info [Team.Calls] noinline', Text) > 0).ToBe(True);
+end;
+
 procedure TLWPTLintE2E.TestPolicy;
 var
   Doc: TJSONData;
@@ -852,6 +934,7 @@ begin
   Test('modifier words keep their syntax beside equal names', TestModifierSyntax);
   Test('modifier words are read by their context, across conditionals and includes',
     TestModifierContexts);
+  Test('forms that an older syntax parser refuses are read by every build', TestParserGaps);
   Test('root policy, local additions, severity overrides and opt-out', TestPolicy);
   Test('typed syntax, child relationships, positions and deterministic output', TestAST);
   Test('directives, tokens and includes retain source locations', TestDirectives);

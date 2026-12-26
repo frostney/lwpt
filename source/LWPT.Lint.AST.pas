@@ -56,8 +56,12 @@ type
     { Tokens the module being parsed reads under a stand-in name; see
       TLWPTActiveTokens. }
     Renamed: array of Boolean;
+    { Directives it reads as another one, and "procedure" keywords with an
+      initial value next. }
+    Replaced, Initialised: array of Boolean;
     Loaded, Included, HasRenamed, QualifiedGenerics: Boolean;
     procedure Rename(const AIndex: Integer; const ARenamed: Boolean);
+    procedure ReplaceDirective(const AIndex: Integer; const AText: string);
     function OriginalName(const AIndex: Integer): string;
     function ParserName(const AIndex: Integer): string;
     function FirstToken(const ALine, AColumn: Integer): Integer;
@@ -91,11 +95,13 @@ type
     function LiteralAt(const AItem: Integer): Boolean;
     function OperatorDeclaration(AItem: Integer): Boolean;
     function RoutineDirective(AItem: Integer): Boolean;
+    function NameExpected(const AItem: Integer): Boolean;
     function UsedAsName(const AItem: Integer): Boolean;
+    function UnreadDirective(const AItem: Integer): Boolean;
   public
     destructor Destroy; override;
     procedure Add(const AToken: TLWPTActiveToken);
-    procedure RenameNames;
+    procedure Adapt;
     function ModuleName: string;
     function Item(const AItem: Integer): TLWPTActiveToken;
     property Count: Integer read FCount;
@@ -125,6 +131,8 @@ type
     procedure HandleIncludeFile(AParam: TLWPTLintSourceString); override;
     procedure HandleResource(AParam: TLWPTLintSourceString); override;
     function HandleMacro(AIndex: Integer): TToken; override;
+  public
+    procedure AddParameters;
   end;
 
   TLWPTLintPosition = class
@@ -143,12 +151,13 @@ type
     FPositions: TObjectList;
     FTypePositions: TStringList;
     FActive: TLWPTActiveTokens;
+    FScanner: TLWPTLintScanner;
     function TypePosition(const AFilename: string; const ALine, AColumn: Integer;
       const ARegister: Boolean): TLWPTLintPosition;
     function Position(const AElement: TPasElement): TLWPTLintPosition;
     procedure Visit(AElement: TPasElement; AArgument: Pointer);
     procedure Connect;
-    function NewScanner: TLWPTLintScanner;
+    function NewScanner(const AIncludeDepth: Integer): TLWPTLintScanner;
     procedure ReadTokens;
     procedure SaveOriginalTypes;
     function OriginalMessage(const AMessage, AFilename: string; const ALine: Integer): string;
@@ -356,6 +365,27 @@ begin
   raise ELWPTLintError.Create(CurFilename + ': macro expansion is unsupported by lint AST v1');
 end;
 
+{ The parser of FPC 3.2 refuses "A: procedure = nil", and takes the same type
+  with an empty parameter list. Put that list between the keyword and "=" the
+  way the scanner expands a macro, so no position moves. }
+procedure TLWPTLintScanner.AddParameters;
+const
+  { Not a name, so no source can use the macro. Expanding it already reads
+    its first token. }
+  MacroName = '()';
+  MacroText = ',()';
+var
+  Source: TLWPTLintSource;
+  Index: Integer;
+begin
+  Source := TLWPTLintInputs(FileResolver).Find(CurFilename);
+  if Source = nil then Exit;
+  Index := Source.TokenIndex('', CurTokenPos.Row, CurTokenPos.Column);
+  if (Index < 0) or not Source.Initialised[Index] then Exit;
+  AddMacro(MacroName, MacroText, True);
+  inherited HandleMacro(Macros.IndexOf(MacroName));
+end;
+
 procedure TLWPTLintSource.Rename(const AIndex: Integer; const ARenamed: Boolean);
 var
   Start: Integer;
@@ -384,6 +414,19 @@ begin
   Result := UnescapedName(ParserBytes, Tokens[AIndex]);
 end;
 
+{ '' gives the token its own text back. }
+procedure TLWPTLintSource.ReplaceDirective(const AIndex: Integer; const AText: string);
+var
+  I, Start: Integer;
+begin
+  Replaced[AIndex] := AText <> '';
+  Start := Tokens[AIndex].Offset;
+  for I := 1 to Tokens[AIndex].Length do
+    if not Replaced[AIndex] then ParserBytes[Start + I] := Bytes[Start + I]
+    else if I <= Length(AText) then ParserBytes[Start + I] := AText[I]
+    else ParserBytes[Start + I] := ' ';
+end;
+
 { A source file can be included by several modules, each with its own active
   tokens. Leave it as it was for the next one. }
 destructor TLWPTActiveTokens.Destroy;
@@ -391,9 +434,13 @@ var
   I: Integer;
 begin
   for I := 0 to FCount - 1 do
-    if FItems[I].Source.Renamed[FItems[I].Index] then
-      FItems[I].Source.Rename(FItems[I].Index, False);
-  for I := 0 to FCount - 1 do FItems[I].Source.HasRenamed := False;
+    with FItems[I] do
+    begin
+      if Source.Renamed[Index] then Source.Rename(Index, False);
+      if Source.Replaced[Index] then Source.ReplaceDirective(Index, '');
+      Source.Initialised[Index] := False;
+      Source.HasRenamed := False;
+    end;
   inherited Destroy;
 end;
 
@@ -458,33 +505,46 @@ begin
   Result := NameAt(AItem) or (WordAt(AItem) = ':');
 end;
 
-{ "inline;" ends a routine heading or one of its directives, and is a call
-  inside a body. }
+{ "inline;" ends a routine heading or one of its directives. It is a call
+  inside a body or in the initialization section, and a parameter in
+  "(out Inline; B: Byte)". }
 function TLWPTActiveTokens.RoutineDirective(AItem: Integer): Boolean;
+var
+  Depth: Integer;
 begin
   Dec(AItem);
   if (WordAt(AItem) <> ';') and (WordAt(AItem) <> ')') and not NameAt(AItem) then
     Exit(False);
+  Depth := 0;
+  if WordAt(AItem) = ')' then Inc(Depth);
   repeat
     Dec(AItem);
+    if WordAt(AItem) = ')' then Inc(Depth)
+    else if WordAt(AItem) = '(' then Dec(Depth);
+    if Depth < 0 then Exit(False);
     if (WordAt(AItem) = 'procedure') or (WordAt(AItem) = 'function')
-      or (WordAt(AItem) = 'operator') then Exit(True);
-  until (AItem < 0) or (WordAt(AItem) = 'begin') or (WordAt(AItem) = 'end');
+      or (WordAt(AItem) = 'constructor') or (WordAt(AItem) = 'destructor')
+      or (WordAt(AItem) = 'operator') and OperatorDeclaration(AItem) then Exit(True);
+  until (AItem < 0) or (WordAt(AItem) = 'begin') or (WordAt(AItem) = 'end')
+    or (WordAt(AItem) = 'initialization') or (WordAt(AItem) = 'finalization');
   Result := False;
+end;
+
+{ "read absolute write absolute" and "A: T absolute inline": the word
+  before asks for a name, unless it is itself the type after a colon. }
+function TLWPTActiveTokens.NameExpected(const AItem: Integer): Boolean;
+var
+  Previous: string;
+begin
+  Previous := WordAt(AItem - 1);
+  Result := ((Previous = 'read') or (Previous = 'write') or (Previous = 'stored')
+    or (Previous = 'default') or (Previous = 'implements') or (Previous = 'absolute'))
+    and (WordAt(AItem - 2) <> ':');
 end;
 
 function TLWPTActiveTokens.UsedAsName(const AItem: Integer): Boolean;
 var
   Previous, Next, Text: string;
-
-  { "read absolute write absolute" and "A: T absolute inline": the word
-    before asks for a name, unless it is itself the type after a colon. }
-  function NameExpected: Boolean;
-  begin
-    Result := ((Previous = 'read') or (Previous = 'write') or (Previous = 'stored')
-      or (Previous = 'default') or (Previous = 'implements') or (Previous = 'absolute'))
-      and (WordAt(AItem - 2) <> ':');
-  end;
 
   function EndsType: Boolean;
   begin
@@ -508,30 +568,74 @@ begin
     or (Next = 'nodefault')) and (WordAt(AItem + 2) <> '<')) then Exit(True);
   if (Text = 'constref') or (Text = 'specialize') or (Text = 'on') then
     { constref A: T, specialize T<U>, on E: T do }
-    Result := NameExpected or not NameAt(AItem + 1)
+    Result := NameExpected(AItem) or not NameAt(AItem + 1)
   else if Text = 'generic' then
-    Result := NameExpected or not NameAt(AItem + 1) and (Next <> 'procedure')
+    Result := NameExpected(AItem) or not NameAt(AItem + 1) and (Next <> 'procedure')
       and (Next <> 'function') and (Next <> 'class')
   else if Text = 'absolute' then
     { var A: T absolute B, or a number or string as the address }
-    Result := NameExpected or not EndsType
+    Result := NameExpected(AItem) or not EndsType
       or not (NameAt(AItem + 1) or LiteralAt(AItem + 1))
   else if Text = 'inline' then
-    Result := NameExpected or (Next <> ';') or not RoutineDirective(AItem)
+    Result := NameExpected(AItem) or (Next <> ';') or not RoutineDirective(AItem)
   else if Text = 'operator' then
-    Result := NameExpected or not OperatorDeclaration(AItem)
+    Result := NameExpected(AItem) or not OperatorDeclaration(AItem)
   else if (Text = 'cvar') or (Text = 'export') or (Text = 'external') or (Text = 'far')
     or (Text = 'public') or (Text = 'weakexternal') then
     { The parser reads these as modifiers of the variable before them. }
     Result := (Next = ':') or (Next = ',');
 end;
 
-procedure TLWPTActiveTokens.RenameNames;
+{ A directive that the FCL parser of some FPC version refuses. None of them
+  shows in the syntax tree. }
+function TLWPTActiveTokens.UnreadDirective(const AItem: Integer): Boolean;
+const
+  Directives: array[0..9] of string = ('cppdecl', 'interrupt', 'iocheck', 'local', 'near',
+    'noinline', 'nostackframe', 'rtlproc', 'softfloat', 'winapi');
+  { "message Near" and "external Lib name Local" name a constant. }
+  Operands: array[0..4] of string = ('dispid', 'external', 'index', 'message', 'name');
+var
+  Previous, Text: string;
+begin
+  Result := False;
+  if WordAt(AItem + 1) <> ';' then Exit;
+  Previous := WordAt(AItem - 1);
+  for Text in Operands do
+    if Previous = Text then Exit;
+  if NameExpected(AItem) then Exit;
+  { The parsers read "inline" only after a semicolon. }
+  if (WordAt(AItem) = 'inline') and (Previous <> ';') then
+    Exit(RoutineDirective(AItem));
+  for Text in Directives do
+    if WordAt(AItem) = Text then Exit(RoutineDirective(AItem));
+end;
+
+{ Change what the parser reads where it would refuse valid Pascal. }
+procedure TLWPTActiveTokens.Adapt;
+const
+  { Every parser version reads these two after a routine heading. FCL 3.2
+    reads no "far" after a procedural type and no second one. }
+  LongDirective = 'cdecl';
+  ShortDirective = 'far';
 var
   I: Integer;
 begin
   for I := 0 to FCount - 1 do
-    if UsedAsName(I) then FItems[I].Source.Rename(FItems[I].Index, True);
+    with FItems[I] do
+      if UsedAsName(I) then Source.Rename(Index, True)
+      else if UnreadDirective(I) then
+      begin
+        { "cdecl noinline;" has no semicolon between them. }
+        if WordAt(I - 1) <> ';' then Source.ReplaceDirective(Index, ' ')
+        else if Source.Tokens[Index].Length < Length(LongDirective) then
+          Source.ReplaceDirective(Index, ShortDirective)
+        else
+          Source.ReplaceDirective(Index, LongDirective);
+      end
+      { In "array of procedure =", FCL 3.2 steps back too far for this. }
+      else if (WordAt(I) = 'procedure') and (WordAt(I + 1) = '=')
+        and (WordAt(I - 1) <> 'of') then
+        Source.Initialised[Index] := True;
 end;
 
 { The original name in the module's heading, with its dots, or '' without a
@@ -562,6 +666,8 @@ var
 begin
   ParserBytes := Bytes;
   SetLength(Renamed, Length(Tokens));
+  SetLength(Replaced, Length(Tokens));
+  SetLength(Initialised, Length(Tokens));
   { FCL 3.2.2 expects a string or identifier after external. Its lexer
     categorises a single quoted byte as a character. An empty string is
     the same syntactic slot. Positions and rule values use the original. }
@@ -574,16 +680,6 @@ begin
     begin
       ParserBytes[Start + 1] := '''';
       ParserBytes[Start + 2] := ' ';
-    end;
-    { nostackframe only affects assembly generation, which is outside
-      this syntax tree. Keep the modifier in the raw token stream. }
-    if (I > 1) and (I + 2 <= High(Tokens)) and (Tokens[I].Text = 'nostackframe')
-      and (Tokens[I].Length = Length('nostackframe')) and (Tokens[I - 2].Kind = ptKeyword)
-      and (Tokens[I - 2].Text = 'assembler') and (Tokens[I - 1].Text = ';')
-      and (Tokens[I + 1].Text = ';') and (Tokens[I + 2].Text = 'asm') then
-    begin
-      for K := Start to Start + Tokens[I].Length - 1 do ParserBytes[K] := ' ';
-      ParserBytes[Tokens[I + 1].Offset + 1] := ' ';
     end;
     { The parser accepts qualified references and generic references
       separately. Recognise a complete simple generic argument list in
@@ -809,6 +905,8 @@ begin
   Result := inherited CreateElement(AClass, AName, AParent, AVisibility, ASrcPos, ATypeParams);
   Info := Position(Result);
   Info.Column := ASrcPos.Column;
+  { The parser creates this type when it has read just the keyword. }
+  if Result.ClassType = TPasProcedureType then FScanner.AddParameters;
   if Result is TPasUnresolvedTypeRef then
   begin
     if (Copy(AName, 1, 1) = StandInLetter) and (Pos('.', AName) = 0) then
@@ -1027,7 +1125,7 @@ begin
   end;
 end;
 
-function TLWPTLintTree.NewScanner: TLWPTLintScanner;
+function TLWPTLintTree.NewScanner(const AIncludeDepth: Integer): TLWPTLintScanner;
 begin
   Result := TLWPTLintScanner.Create(FInputs);
   try
@@ -1041,7 +1139,7 @@ begin
     Result.AddDefine('CPU64', True);
     Result.AddDefine('ENDIAN_LITTLE', True);
     Result.AddMacro('FPC_FULLVERSION', '30202', True);
-    Result.MaxIncludeStackDepth := MaxIncludeDepth;
+    Result.MaxIncludeStackDepth := AIncludeDepth;
   except
     Result.Free;
     raise;
@@ -1063,7 +1161,7 @@ begin
   Prefixes := 0;
   Includes := FInputs.FIncludes;
   Expanded := FInputs.FExpanded;
-  Scanner := NewScanner;
+  Scanner := NewScanner(MaxIncludeDepth);
   try
     Scanner.OpenFile(FSource.Info.RootRelativePath);
     repeat
@@ -1105,7 +1203,7 @@ begin
     FInputs.FIncludes := Includes;
     FInputs.FExpanded := Expanded;
   end;
-  FActive.RenameNames;
+  FActive.Adapt;
   SaveOriginalTypes;
 end;
 
@@ -1166,7 +1264,9 @@ var
 begin
   Path := FSource.Info.RootRelativePath;
   ReadTokens;
-  Scanner := NewScanner;
+  { ReadTokens applied the include limit. AddParameters needs one level more. }
+  Scanner := NewScanner(MaxIncludeDepth + 1);
+  FScanner := Scanner;
   Parser := nil;
   Module := nil;
   try
