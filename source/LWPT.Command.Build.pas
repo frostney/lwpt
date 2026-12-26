@@ -84,6 +84,8 @@ function ListBuild(const AManifestPath: string;
 
 function FindBuildEntryIndex(const AEntries: array of TLWPTBuildEntry;
   const AName: string): Integer;
+{ False when a build that names no entries has nothing to build. }
+function HasDefaultBuildEntry(const AManifest: TManifest): Boolean;
 function ChooseBuild(const AManifestPath: string; const AManifest: TManifest;
   const AEntryNames: array of string; var ASelected: TLWPTBooleanArray): Integer;
 function ConfigureBuildInputs(var ARequest: TLWPTBuildRequest;
@@ -1590,7 +1592,10 @@ var i: Integer;
 begin
   SetLength(ASelected, Length(AEntries));
   if Length(ARequestedNames) = 0 then
-    for i := 0 to High(AEntries) do Select(i)
+  begin
+    for i := 0 to High(AEntries) do
+      if not AEntries[i].OnRequest then Select(i);
+  end
   else
     for i := 0 to High(ARequestedNames) do
       Select(FindBuildEntryIndex(AEntries, ARequestedNames[i]));
@@ -1638,14 +1643,21 @@ end;
 function RunEntryIndex(const AEntries: array of TLWPTBuildEntry;
   const ANames: array of string): Integer;
 var
-  Index: Integer;
+  Candidates, Index: Integer;
 begin
-  if (Length(ANames) > 1) or ((Length(ANames) = 0)
-     and (Length(AEntries) <> 1)) then
+  Result := -1;
+  Candidates := Length(ANames);
+  if Candidates = 0 then
+    for Index := 0 to High(AEntries) do
+      if not AEntries[Index].OnRequest then
+      begin
+        Inc(Candidates);
+        Result := Index;
+      end;
+  if Candidates <> 1 then
     raise ELWPTError.Create('--run needs exactly one build entry. '
       + 'Name it before -- and pass program arguments after --.');
-  if Length(ANames) = 0 then Result := 0
-  else
+  if Length(ANames) = 1 then
   begin
     Result := -1;
     for Index := 0 to High(AEntries) do
@@ -1663,6 +1675,15 @@ begin
     raise ELWPTError.Create('--run needs a program source');
   if AEntries[Result].Kind = BUILD_OUTPUT_LIBRARY then
     RefuseRunKind(BuildKindName(AEntries[Result]), AEntries[Result].Source);
+end;
+
+function HasDefaultBuildEntry(const AManifest: TManifest): Boolean;
+var
+  Index: Integer;
+begin
+  for Index := 0 to High(AManifest.BuildEntries) do
+    if not AManifest.BuildEntries[Index].OnRequest then Exit(True);
+  Result := False;
 end;
 
 function ChooseBuild(const AManifestPath: string; const AManifest: TManifest;
@@ -1689,6 +1710,12 @@ begin
   if Result > 0 then Exit;
 
   ValidateBuildGraph(AManifest.BuildEntries);
+  if (Length(AEntryNames) = 0) and not HasDefaultBuildEntry(AManifest) then
+  begin
+    WriteLn(ErrOutput, 'every [build] entry in ', AManifestPath,
+      ' has default = false; name the entries to build');
+    Exit(1);
+  end;
   SelectBuildEntryClosure(AManifest.BuildEntries, AEntryNames, ASelected);
   if FindArtefactDirCollision(AManifest.BuildEntries, First, Second) then
   begin

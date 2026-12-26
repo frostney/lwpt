@@ -27,6 +27,7 @@ type
   public
     procedure SetupTests; override;
     procedure TestBuild;
+    procedure TestDefault;
     procedure TestDiscovery;
     procedure TestEmpty;
     procedure TestBadRequest;
@@ -95,6 +96,28 @@ begin
   Expect<Boolean>(DirectoryExists(FRoot + '/.' + FName)).ToBe(False);
   Expect<Boolean>(DirectoryExists(FCache)).ToBe(False);
   Expect<Boolean>(FileExists(FRoot + '/' + FName + '.lock')).ToBe(False);
+end;
+
+procedure TLWPTSelectionTests.TestDefault;
+const
+  Entries = '[build]'#10
+    + 'tools = { source = "src/tools.pas", default = false }'#10
+    + 'app = { source = "src/main.pas", depends = ["tools"] }'#10
+    + 'extra = { source = "src/extra.pas", default = false }'#10;
+var Text: string;
+begin
+  WriteProject(Entries);
+  Text := Invoke(['build', '--list', '--json']);
+  Expect<Boolean>(Pos('{"name":"tools","requested":false,', Text) > 0).ToBe(True);
+  Expect<Boolean>(Pos('{"name":"app","requested":true,', Text) > 0).ToBe(True);
+  Expect<Integer>(Pos('extra', Text)).ToBe(0);
+  Expect<Boolean>(Pos('(prerequisite)', Invoke(['build', '--list'])) > 0).ToBe(True);
+  Text := Invoke(['build', '--list', '--json', 'extra']);
+  Expect<Boolean>(Pos('{"name":"extra","requested":true,', Text) > 0).ToBe(True);
+  Expect<Integer>(Pos('"app"', Text)).ToBe(0);
+  WriteProject('[build]'#10'extra = { source = "src/extra.pas", default = false }'#10);
+  Refuse(['build', '--list'], 'has default = false; name the entries to build');
+  CheckNoWrites;
 end;
 
 procedure TLWPTSelectionTests.TestBuild;
@@ -332,6 +355,7 @@ end;
 procedure TLWPTSelectionTests.SetupTests;
 begin
   Test('list declared outputs and distinguish prerequisites', TestBuild);
+  Test('list only the entries of a plain build', TestDefault);
   Test('discovery honors scope, overlaps and new files', TestDiscovery);
   Test('no matching files is valid only without a selector', TestEmpty);
   Test('reject invalid selections without partial output', TestBadRequest);

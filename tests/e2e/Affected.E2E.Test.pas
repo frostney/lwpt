@@ -29,6 +29,7 @@ type
   public
     procedure SetupTests; override;
     procedure Closure;
+    procedure DefaultEntries;
     procedure Shadowing;
     procedure Inputs;
     procedure Missing;
@@ -111,6 +112,35 @@ end;
 procedure TLWPTAffectedTests.RunGit(const AArguments: array of string);
 begin
   GitFixtureCommand(FRoot, AArguments);
+end;
+
+procedure TLWPTAffectedTests.DefaultEntries;
+
+  procedure ExpectTargets(const AText, AFirst: string; const ACount: Integer);
+  var
+    Doc: TJSONData;
+  begin
+    Doc := GetJSON(AText);
+    try
+      Expect<Integer>(Doc.GetPath('targets').Count).ToBe(ACount);
+      if ACount > 0 then
+        Expect<string>(Doc.GetPath('targets[0].name').AsString).ToBe(AFirst);
+    finally
+      Doc.Free;
+    end;
+  end;
+
+begin
+  Put(FTool + '.toml', PackageHeader + '[build]'#10
+    + 'app = { source = "main.pas", depends = ["tool"] }'#10
+    + 'other = { source = "other.pas", default = false }'#10
+    + 'tool = { source = "gen.pas", default = false }'#10);
+  ExpectTargets(Query(['affected', '--changed', 'other.pas', '--json']), '', 0);
+  ExpectTargets(Query(['affected', 'other', '--changed', 'other.pas', '--json']), 'other', 1);
+  ExpectTargets(Query(['affected', '--changed', 'gen.pas', '--json']), 'app', 2);
+  Put(FTool + '.toml', PackageHeader + '[build]'#10
+    + 'other = { source = "other.pas", default = false }'#10);
+  ExpectTargets(Query(['affected', '--changed', 'other.pas', '--json']), '', 0);
 end;
 
 procedure TLWPTAffectedTests.Closure;
@@ -521,6 +551,7 @@ begin
   Test('use configured state and declared workspace and hook inputs', ProjectInputs);
   Test('distinguish aliases from case-distinct readers', PathAliases);
   Test('preserve project-relative paths under a nested Git checkout', NestedProject);
+  Test('leave out entries that a plain build leaves out', DefaultEntries);
   Test('explain transitive readers and carry prerequisite changes forward', Closure);
   Test('widen on shadowing including RTL, qualified units and old names', Shadowing);
   Test('honor configuration, response files and additional paths', Inputs);

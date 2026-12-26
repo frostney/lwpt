@@ -281,7 +281,7 @@ begin
     else if AKind = 'test' then Selectors.Assign(ASelectors)
     else Classify(AManifest, ASelectors, Builds, Selectors, Files);
     if (AKind <> 'test') and ((Length(Builds) > 0)
-      or (AllTargets and (Length(AManifest.BuildEntries) > 0))) then
+      or (AllTargets and HasDefaultBuildEntry(AManifest))) then
       if ChooseBuild(MANIFEST_FILE, AManifest, Builds, Selected) <> 0 then
         raise ELWPTError.Create('invalid build selection');
     if (AKind <> 'build') and (AllTargets or (Selectors.Count > 0)) then
