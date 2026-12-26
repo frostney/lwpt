@@ -67,6 +67,12 @@ type
     IsInclude, MacPasOnly: Boolean;
   end;
 
+  { What the start of a source says about its header. Only the compiler can
+    tell when the header is conditional. After an include, a word that
+    declares a module is still its header; any other word may follow a header
+    that the include holds. }
+  TLWPTPascalStart = (psMissing, psConditional, psAfterInclude, psPlain);
+
   { A missing include leaves the mode alone. One that exists but cannot
     be followed may have changed it. }
   TLWPTPascalIncludeResult = (irMissing, irUnknown, irRead);
@@ -162,6 +168,10 @@ function PascalIncludeDirective(const AToken: TLWPTPascalToken): Boolean;
   every other token. }
 function PascalConditionalDirectiveDelta(const AToken: TLWPTPascalToken):
   Integer;
+{ AWord is the first word outside directives, lowercase. It is the program's
+  first statement or declaration when a program has no header. }
+function ReadPascalHeader(const ASource, ASourceName: string;
+  out AWord: string): TLWPTPascalStart;
 
 implementation
 
@@ -1369,6 +1379,32 @@ var
   Following: Char;
 begin
   Result := ConditionalDelta(PascalDirectiveWord(AToken, Following));
+end;
+
+function ReadPascalHeader(const ASource, ASourceName: string;
+  out AWord: string): TLWPTPascalStart;
+var
+  Depth: Integer;
+  Token: TLWPTPascalToken;
+begin
+  AWord := '';
+  Result := psPlain;
+  Depth := 0;
+  for Token in TokenizePascal(ASource, ASourceName, False, True) do
+    if Token.Kind = ptDirective then
+    begin
+      if PascalIncludeDirective(Token) then Result := psAfterInclude;
+      Inc(Depth, PascalConditionalDirectiveDelta(Token));
+    end
+    else
+    begin
+      AWord := LowerCase(Token.Text);
+      { Tokenization retains inactive branches, so the first branch does not
+        stand for the others. }
+      if Depth <> 0 then Result := psConditional;
+      Exit;
+    end;
+  if Result = psPlain then Result := psMissing;
 end;
 
 function TLWPTPascalStructureParser.ExtendConditionalBody(
