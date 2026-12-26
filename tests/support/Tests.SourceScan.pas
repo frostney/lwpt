@@ -416,15 +416,17 @@ begin
   end;
 end;
 
+{ A # literal of a character beyond one byte decodes to a blank. }
 function DecodeLiteral(const AOriginal: string): string;
 var
-  Index: Integer;
+  Code, Index: Integer;
 begin
   if (AOriginal <> '') and (AOriginal[1] = '#') then
   begin
-    if (Length(AOriginal) > 1) and (AOriginal[2] = '$') then
-      Exit(Chr(StrToIntDef('$' + Copy(AOriginal, 3, MaxInt), 32)));
-    Exit(Chr(StrToIntDef(Copy(AOriginal, 2, MaxInt), 32)));
+    { StrToIntDef reads the $ of a hexadecimal code itself. }
+    Code := StrToIntDef(Copy(AOriginal, 2, MaxInt), 32);
+    if (Code < 0) or (Code > High(Byte)) then Code := 32;
+    Exit(Chr(Code));
   end;
   Result := '';
   Index := 2;
