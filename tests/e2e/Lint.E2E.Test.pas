@@ -832,7 +832,7 @@ begin
   WriteTextFile(FFile, 'program Demo;'#10'{$mode delphi}{$modeswitch multilinestrings}'#10
     + 'type TMap<K, V> = class public type TKey = K; end;'#10
     + '  IWorker = interface procedure Run; end; TNode = object x: Integer; end;'#10
-    + 'const Note = `one { '''''#10'``two(*`; Joined = `it''s`#10''`''; Broken = `'#10'`#10;'#10
+    + 'const Note = `one { '''''#10'``two(*`; Joined = `it''s`#10''`''; Broken = `'#10'`#10; Quoted = '''''''#10'  it''s {'#10'  '''''';'#10
     + 'var Item, Other: TMap<string, Integer>.TKey; Operator: string;'#10
     + 'function ReadValue: Integer; cdecl; external ''c'' name ''read_value'';'#10
     + 'procedure Empty; assembler; nostackframe; asm end;'#10
@@ -852,10 +852,10 @@ begin
   Expect<Boolean>(Pos('[Team.Source] OtherTMap<string, Integer>.TKey', Text) > 0).ToBe(True);
   Expect<Boolean>(Pos('[Team.Source] object', Text) > 0).ToBe(True);
   Expect<Boolean>(Pos('[Team.Source] interface', Text) > 0).ToBe(True);
-  Expect<Boolean>(Pos('15 findings', Text) > 0).ToBe(True);
+  Expect<Boolean>(Pos('16 findings', Text) > 0).ToBe(True);
   { A string can span lines without moving what follows it. }
   Expect<Boolean>(Pos('src/Demo.pas:6:43: info [Team.Source] string', Text) > 0).ToBe(True);
-  Expect<Boolean>(Pos('src/Demo.pas:9:10: info [Team.Source] ReadValue', Text) > 0).ToBe(True);
+  Expect<Boolean>(Pos('src/Demo.pas:11:10: info [Team.Source] ReadValue', Text) > 0).ToBe(True);
   Query(['health']);
   Query(['duplication']);
 end;

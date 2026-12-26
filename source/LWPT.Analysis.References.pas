@@ -506,7 +506,7 @@ var
   I: Integer;
 begin
   { FPC joins the lines of such a string and strips their indentation. }
-  if FTokens[FIndex].Text[1] = '`' then Unknown('multi-line string as a unit filename');
+  if FTokens[FIndex].Multiline then Unknown('multi-line string as a unit filename');
   I := 0;
   for Pending in FPending do
     if Pending.AfterIn and (Pending.Token >= 0) then
@@ -584,6 +584,12 @@ begin
   while FIndex < Length(FTokens) do
   begin
     if FTokens[FIndex].Kind = ptDirective then Directive
+    { FPC ends such a string at the line break where it skips the text, so
+      this token can hide directives in an inactive branch as well. }
+    else if (FTokens[FIndex].Kind = ptString) and not FTokens[FIndex].Multiline
+      and ((Pos(#10, FTokens[FIndex].Text) > 0)
+        or (Pos(#13, FTokens[FIndex].Text) > 0)) then
+      Unknown('line break inside a quoted string')
     else if FActive then
     begin
       if (FTokens[FIndex].Text = 'uses')
@@ -619,11 +625,6 @@ begin
         else if FTokens[FIndex].Kind in [ptIdentifier, ptKeyword] then ReadUnit
         else Unknown('fragmented uses clause');
       end
-      { Only a string between backticks can span lines. }
-      else if (FTokens[FIndex].Kind = ptString) and (FTokens[FIndex].Text[1] = '''')
-        and ((Pos(#10, FTokens[FIndex].Text) > 0)
-          or (Pos(#13, FTokens[FIndex].Text) > 0)) then
-        Unknown('line break inside a quoted string');
     end;
     Inc(FIndex);
   end;

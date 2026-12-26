@@ -36,6 +36,7 @@ end;
 procedure TLWPTReferenceTests.ConditionalTerminators;
 var
   Refs: TLWPTSourceReferences;
+  Mode, Problem, Text: string;
 begin
   { A semicolon in the other branch does not close the selected list.
     Keep a later include even after skipping unrelated routine tokens. }
@@ -53,11 +54,37 @@ begin
   Expect<string>(Refs.Uncertain).ToBe('');
   Refs := References('const S = ''line'#10'break'';', 'demo.pas', nil, False);
   Expect<Boolean>(Pos('line break', Refs.Uncertain) > 0).ToBe(True);
+  Refs := References('{$ifndef X}don''t{$else}'#10'{$I body.inc}'#10'{$endif}'#10'{$ifndef X}can''t{$endif}',
+    'demo.pas', ['X'], False);
+  Expect<Boolean>(Pos('line break', Refs.Uncertain) > 0).ToBe(True);
   Refs := References('{$modeswitch multilinestrings+}const S = `line { '''#10'uses No;`; {$I body.inc}', 'demo.pas', nil, False);
   Expect<Integer>(Length(Refs.Items)).ToBe(1);
   Expect<string>(Refs.Uncertain).ToBe('');
-  Refs := References('program Demo; {$mode objfpc} uses Foo in `alt/foo.pas`;', 'demo.pas', nil, False);
-  Expect<Boolean>(Pos('unit filename', Refs.Uncertain) > 0).ToBe(True);
+  Refs := References('{$mode delphi}const S = '''''''#10'it''s {'#10'uses No;'#10'''''''; {$I body.inc}', 'demo.pas', nil, False);
+  Expect<Integer>(Length(Refs.Items)).ToBe(1);
+  Expect<string>(Refs.Uncertain).ToBe('');
+  { FPC reads such a string line by line where it skips it. Its closing
+    quotes hide the rest of their line, and a brace inside it opens a
+    comment, so these conditions pair up differently there. Other modes
+    have no such strings. }
+  for Mode in LWPT.Core.TStringArray.Create('delphi', 'fpc') do
+    for Text in LWPT.Core.TStringArray.Create('a'#10'''''''; {$ifdef X}', '{'#10'''''''; {$ifdef X} }') do
+    begin
+      Problem := '';
+      try
+        Refs := References('{$mode ' + Mode + '}{$ifdef Z}const S = '''''''#10 + Text + #10'{$else}'#10'{$I body.inc}'#10'{$endif}'#10
+          + '{$endif}', 'demo.pas', ['X'], False);
+        Problem := Refs.Uncertain;
+      except
+        on E: ELWPTPascalAnalysisError do Problem := E.Message;
+      end;
+      Expect<Boolean>(Problem <> '').ToBe(True);
+    end;
+  for Text in LWPT.Core.TStringArray.Create('`alt/foo.pas`', ''''''''#10'alt/foo.pas'#10'''''''') do
+  begin
+    Refs := References('program Demo; {$mode objfpc} uses Foo in ' + Text + ';', 'demo.pas', nil, False);
+    Expect<Boolean>(Pos('unit filename', Refs.Uncertain) > 0).ToBe(True);
+  end;
 end;
 
 procedure TLWPTReferenceTests.Sections;
