@@ -79,7 +79,8 @@ type
   { Issue #301: prose inside a comment whose line began with `function`
     or `procedure` read as a routine header. Its parenthesised words were
     A-prefixed, and the rename then ran on into the next routine's code.
-    Comments, directives and string literals are now never rewritten,
+    Comments, string literals and, apart from a conditional `inline`,
+    directives are now never rewritten,
     with comment nesting following the file's own mode. }
   TFormatCommentsAndStrings = class(TTestSuite)
   public
@@ -407,57 +408,69 @@ end;
 
 { ───────── TFormatConditionalInline ───────── }
 
+{ ExpectFormats also compiles both texts and formats a second time. }
 procedure TFormatConditionalInline.TestMovesOntoTheDeclaration;
-const
-  INPUT =
-    'unit Sample;'#10 +
-    '{$mode delphi}{$H+}'#10 +
-    'interface'#10 +
-    'type'#10 +
-    '  TBox = class'#10 +
-    '    function Size(value: Integer;'#10 +
-    '      const AMore: string): Integer; overload;'#10 +
-    #10 +
-    '      { $ifdef fpc}'#10 +
-    '    function Next: Integer; {$ifdef FPC} INLINE; {$endif}'#10 +
-    '  end;'#10 +
-    'function First(value: Integer): Integer;'#10 +
-    '  {$IFDEF FPC}inline;{$ENDIF}'#10 +
-    'function Second: Integer; overload;'#10 +
-    #10 +
-    '  {$IFDEF FPC}'#10 +
-    '    inline;'#10 +
-    '  {$ENDIF} // kept'#10 +
-    'function Third: Integer;'#10 +
-    '  overload;'#10 +
-    '  {$IFDEF FPC}inline;{$ENDIF}'#10 +
-    'implementation'#10 +
-    'end.'#10;
-  EXPECTED =
-    'unit Sample;'#10 +
-    '{$mode delphi}{$H+}'#10 +
-    'interface'#10 +
-    'type'#10 +
-    '  TBox = class'#10 +
-    '    function Size(AValue: Integer;'#10 +
-    '      const AMore: string): Integer; overload;'#10 +
-    #10 +
-    '      { $ifdef fpc}'#10 +
-    '    function Next: Integer; {$IFDEF FPC}inline;{$ENDIF}'#10 +
-    '  end;'#10 +
-    'function First(AValue: Integer): Integer; {$IFDEF FPC}inline;{$ENDIF}'#10 +
-    'function Second: Integer; overload; {$IFDEF FPC}inline;{$ENDIF} // kept'#10 +
-    'function Third: Integer;'#10 +
-    '  overload; {$IFDEF FPC}inline;{$ENDIF}'#10 +
-    'implementation'#10 +
-    'end.'#10;
-var
-  Path: string;
 begin
-  Path := WriteTempPas('conditional-inline', INPUT);
-  Expect<Boolean>(FormatFile(Path, rmFormat)).ToBe(True);
-  Expect<string>(ReadFile(Path)).ToBe(EXPECTED);
-  Expect<Boolean>(FormatFile(Path, rmFormat)).ToBe(False);
+  ExpectFormats('ConditionalInline', SourceLines([
+    'program ConditionalInline;',
+    '{$mode delphi}{$H+}',
+    'type',
+    '  TBox = class',
+    '    function Size(value: Integer;',
+    '      const AMore: string): Integer; overload;',
+    '',
+    '      {$ifdef fpc}',
+    '      INLINE; {$endif}',
+    '    function Next: Integer; {$ifdef FPC} INLINE; {$endif}',
+    '  end;',
+    'function First(value: Integer): Integer;',
+    '  {$IFDEF FPC}inline;{$ENDIF}',
+    'begin Result := value; end;',
+    'function Second: Integer; stdcall;',
+    '',
+    '  {$IFDEF FPC}',
+    '    inline;',
+    '  {$ENDIF} // kept',
+    'begin Result := 2; end;',
+    'function Third: Integer;',
+    '  overload;',
+    '  {$IFDEF FPC}inline;{$ENDIF}',
+    'begin Result := 3; end;',
+    'function Fourth: Integer; deprecated ''use Third'';',
+    '  {$IFDEF FPC}inline;{$ENDIF}',
+    'begin Result := 4; end;',
+    'function TBox.Size(value: Integer; const AMore: string): Integer;',
+    'begin Result := value + Length(AMore); end;',
+    'function TBox.Next: Integer;',
+    'begin Result := 5; end;',
+    'begin',
+    '  WriteLn(First(1) + Second + Third);',
+    'end.']),
+  SourceLines([
+    'program ConditionalInline;',
+    '{$mode delphi}{$H+}',
+    'type',
+    '  TBox = class',
+    '    function Size(AValue: Integer;',
+    '      const AMore: string): Integer; overload; {$IFDEF FPC}inline;{$ENDIF}',
+    '    function Next: Integer; {$IFDEF FPC}inline;{$ENDIF}',
+    '  end;',
+    'function First(AValue: Integer): Integer; {$IFDEF FPC}inline;{$ENDIF}',
+    'begin Result := AValue; end;',
+    'function Second: Integer; stdcall; {$IFDEF FPC}inline;{$ENDIF} // kept',
+    'begin Result := 2; end;',
+    'function Third: Integer;',
+    '  overload; {$IFDEF FPC}inline;{$ENDIF}',
+    'begin Result := 3; end;',
+    'function Fourth: Integer; deprecated ''use Third''; {$IFDEF FPC}inline;{$ENDIF}',
+    'begin Result := 4; end;',
+    'function TBox.Size(AValue: Integer; const AMore: string): Integer;',
+    'begin Result := AValue + Length(AMore); end;',
+    'function TBox.Next: Integer;',
+    'begin Result := 5; end;',
+    'begin',
+    '  WriteLn(First(1) + Second + Third);',
+    'end.']));
 end;
 
 procedure TFormatConditionalInline.TestLeavesOtherTextAlone;
@@ -484,6 +497,13 @@ const
     '  {$IFDEF FPC}inline;{$ENDIF}'#10 +
     'function Misspelt: Integer;'#10 +
     '  {$IFDEF F PC}inline;{$ENDIF}'#10 +
+    'function Explained: Integer;'#10 +
+    '  {$IFDEF FPC} { why } inline;{$ENDIF}'#10 +
+    'function Split: Integer;'#10 +
+    '  {$IFDEF FPC}inline;{$ENDIF'#10 +
+    '  }'#10 +
+    'function Message: Integer; message 5;'#10 +
+    '  {$IFDEF FPC}inline;{$ENDIF}'#10 +
     'implementation'#10 +
     'end.'#10;
 var

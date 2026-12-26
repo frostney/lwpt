@@ -1984,31 +1984,40 @@ const
   ConditionalInline = '{$IFDEF FPC}inline;{$ENDIF}';
   ConditionalInlineTokens = 4;
 
-{ True for a word that, followed by a semicolon, still belongs to the
-  routine declaration before it. }
-function IsRoutineDirective(const ASource: TSourceTokens; const AIndex: Integer): Boolean;
+{ The token behind a directive such as `overload;` or `deprecated 'text';`
+  that still belongs to the routine declaration before it. AIndex when
+  there is none. }
+function RoutineDirectiveEnd(const ASource: TSourceTokens; const AIndex: Integer): Integer;
 const
-  Directives: array[0..16] of string = (
-    'abstract', 'assembler', 'cdecl', 'deprecated', 'dynamic', 'experimental',
-    'final', 'overload', 'override', 'pascal', 'platform', 'register',
-    'reintroduce', 'safecall', 'static', 'stdcall', 'virtual');
+  Directives: array[0..21] of string = (
+    'abstract', 'assembler', 'cdecl', 'cppdecl', 'deprecated', 'dynamic',
+    'experimental', 'export', 'mwpascal', 'noreturn', 'nostackframe',
+    'overload', 'override', 'pascal', 'platform', 'register', 'reintroduce',
+    'safecall', 'static', 'stdcall', 'virtual', 'winapi');
 var
-  Word: Integer;
+  Last, Word: Integer;
 begin
-  Result := False;
-  if not ASource.IsText(AIndex + 1, ';') then Exit;
+  Result := AIndex;
+  Last := AIndex + 1;
+  if ASource.NameIs(AIndex, 'deprecated') and (Last < ASource.Count)
+     and ASource.IsString(Last) then
+    Inc(Last);
+  if not ASource.IsText(Last, ';') then Exit;
   for Word := Low(Directives) to High(Directives) do
-    if ASource.IsText(AIndex, Directives[Word]) then Exit(True);
+    if ASource.NameIs(AIndex, Directives[Word]) then Exit(Last + 1);
 end;
 
+{ True for this directive in braces that begin and end on one line. }
 function IsPlainDirective(const ASource: TSourceTokens; const AIndex: Integer;
   const AName, AOperand: string): Boolean;
 var
   Directive: TLWPTPascalDirective;
+  Spelling: string;
 begin
-  if (AIndex >= ASource.Count) or not ASource.IsDirective(AIndex) or
-     (ASource.Spelling(AIndex)[1] <> '{') or (Pos(#10, ASource.Spelling(AIndex)) > 0) then
-    Exit(False);
+  if (AIndex >= ASource.Count) or not ASource.IsDirective(AIndex) then Exit(False);
+  { A spelling ends with its first line. }
+  Spelling := ASource.Spelling(AIndex);
+  if (Spelling[1] <> '{') or (Spelling[Length(Spelling)] <> '}') then Exit(False);
   Directive := ParsePascalDirective(ASource.FTokens[AIndex]);
   Result := (Directive.Name = AName) and SameText(Directive.Operand, AOperand);
 end;
@@ -2034,16 +2043,18 @@ end;
 function PlaceConditionalInline(const ALines: TStringList; const ASource: TSourceTokens;
   const AIndex: TRoutineIndex): Boolean;
 var
-  RoutineIndex, First, Last, Line, LastLine: Integer;
+  RoutineIndex, First, Next, Last, Line, LastLine: Integer;
   Text: string;
 begin
   Result := False;
   for RoutineIndex := AIndex.Count - 1 downto 0 do
   begin
-    First := AIndex.Routine(RoutineIndex).HeaderEnd;
-    if (First >= ASource.Count) or not ASource.IsText(First - 1, ';') then Continue;
-    while IsRoutineDirective(ASource, First) do
-      Inc(First, 2);
+    { A routine's header ends behind its semicolon, or with the file. }
+    Next := AIndex.Routine(RoutineIndex).HeaderEnd;
+    repeat
+      First := Next;
+      Next := RoutineDirectiveEnd(ASource, First);
+    until Next = First;
     Line := ASource.LineIndex(First - 1);
     if not IsConditionalInline(ASource, First) or
        not ASource.OnlyBlanksBetween(First - 1, First) then
@@ -2052,9 +2063,9 @@ begin
     Last := First + ConditionalInlineTokens - 1;
     LastLine := ASource.LineIndex(Last);
     Text := TrimRight(Copy(ALines[Line], 1, ASource.Column(First - 1) - 1) +
-      ASource.SourceSpan(First - 1, First - 1) + ' ' + ConditionalInline +
+      ASource.Spelling(First - 1) + ' ' + ConditionalInline +
       Copy(ALines[LastLine], ASource.Column(Last) +
-        Length(ASource.SourceSpan(Last, Last)), MaxInt));
+        Length(ASource.Spelling(Last)), MaxInt));
     if (LastLine = Line) and (Text = TrimRight(ALines[Line])) then Continue;
     ALines[Line] := Text;
     while LastLine > Line do

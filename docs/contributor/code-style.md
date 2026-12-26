@@ -132,9 +132,11 @@ The formatter applies the following rules.
 - Remove stray spaces before `;`, `)` and `,` except after tabs, `(` and `,`.
 - Put `{$IFDEF FPC}inline;{$ENDIF}` on the line that ends its routine's
   declaration, in this spelling and one space behind the code there. A comment
-  between the two keeps both where they are. A plain `inline;` is not moved,
-  and neither is the directive behind an `operator`, or behind a generic
-  routine with a semicolon in its type parameters.
+  between the two or inside the directive keeps both where they are, and so
+  does a closing `{$ENDIF` that spans lines. A plain `inline;` is not moved.
+  Neither is the directive behind an `operator`, a generic routine with a
+  semicolon in its type parameters, a `message` handler, or another
+  conditional directive.
 - Apply the chosen [unit ordering policy](#uses-clauses) to eligible clauses.
 
 Use LF and remove trailing whitespace when editing. The formatter does
