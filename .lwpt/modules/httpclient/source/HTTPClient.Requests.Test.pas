@@ -595,7 +595,7 @@ begin
   try
     Connection := OpenHTTPConnection(Addresses, 'example.test', FServer.Port,
       Limits);
-    Expect<string>(Connection.Address).ToBe('127.0.0.1');
+    Expect<string>(Connection.Address.Text).ToBe('127.0.0.1');
     Connection.Free;
   finally
     Limits.Free;

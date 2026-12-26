@@ -7,7 +7,8 @@ downloads dependencies and publishes packages with it. The
 [consumer guide](consumer-guide.md) shows how to add the package to a
 project.
 
-This page describes `httpclient` 0.13.0. Version 0.13.0 added `ContentDecoder`.
+This page describes `httpclient` 0.14.0. Version 0.13.0 added `ContentDecoder`
+and version 0.14.0 added `Connections`.
 
 ```pascal
 program Fetch;
@@ -61,6 +62,7 @@ limits set and is refused.
 | `TLS` | System trust | Trust anchors and a client certificate ([ADR-0050](../adr/0050-outbound-tls-client-options.md)) |
 | `URLParser` | The package's | See [use your own URL rules](#use-your-own-url-rules) |
 | `ContentDecoder` | None | See [receive compressed bodies](#receive-compressed-bodies) |
+| `Connections` | None | See [keep connections open](#keep-connections-open) |
 | `Cancellation` | None | See [end a request early](#end-a-request-early) |
 | `OnExchange` | None | See [see what a request did](#see-what-a-request-did) |
 
@@ -105,8 +107,9 @@ holder calls `Release` once.
 
 `OnExchange` is called once for each hop, in order and on the thread that
 makes the request. A `THTTPExchange` holds the headers as they were sent and
-received, the sizes, the address connected to and how long each step took. A
-step the hop did not make is `HTTP_STEP_NOT_MADE`. A hop that failed says why
+received, the sizes, the address connected to, whether an earlier request
+opened the connection, and how long each step took. A step the hop did not
+make is `HTTP_STEP_NOT_MADE`. A hop that failed says why
 in `Error`.
 
 ## Receive compressed bodies
@@ -133,6 +136,47 @@ leave the decoder out when you ask for one.
 
 Naming the class links the decoders, about 160 KB. For another coding,
 descend from `THTTPContentDecoder`.
+
+## Keep connections open
+
+By default each hop opens a connection and closes it. To let requests use the
+connections of earlier ones, give them a pool:
+
+```pascal
+uses
+  HTTPClient,
+  HTTPClient.Connections;
+
+// ...
+Pool := THTTPConnectionPool.Create;
+try
+  Options.Connections := Pool;
+  // Requests with these options, on any thread.
+finally
+  Pool.Free;
+end;
+```
+
+Free the pool after its last request has returned. `Close` ends the idle
+connections earlier and keeps no others.
+
+With a pool and OpenSSL, requests also offer HTTP/2. Requests to one origin then
+share a connection at the same time. On Windows and macOS, and for `http`
+URLs, they use HTTP/1.1, where one request uses a connection at a time.
+
+- A pool keeps up to 16 idle HTTP/1.1 connections and 16 idle HTTP/2
+  connections. One that was idle for more than 60 seconds is not used again. It
+  closes when the pool's next request starts, or with `Close`.
+- HTTP/2 requests share a connection only when they have the same
+  `MaxResponseHeaderBytes`. While the first one opens it, the others to that
+  origin wait for it, within their own time limits.
+- Your address checks and `Destination` apply to a kept connection too.
+- Only `GET`, `HEAD` and `OPTIONS` use a kept HTTP/1.1 connection. If the server
+  had closed it, the request is sent once more on a new one.
+- A hop that connects to `ConnectAddress` or uses your `TLS` options opens its
+  own connection.
+
+Naming the class links the pool and HTTP/2, about 60 KB.
 
 ## Use your own URL rules
 

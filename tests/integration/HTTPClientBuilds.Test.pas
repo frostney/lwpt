@@ -48,6 +48,10 @@ type
     { The socket, TLS and decoder units that a program with AUnit in its uses
       clause brings in, a space before each. }
     function WatchedUnits(const AName, AUnit, AFlag: string): string;
+    { A program that uses AUnit links each of AParts, and one that uses
+      HTTPClient alone links none. }
+    procedure ExpectLinkedOnlyWhenNamed(const AUnit: string;
+      const AParts: array of string);
   protected
     procedure BeforeAll; override;
     procedure AfterAll; override;
@@ -55,6 +59,7 @@ type
     procedure SetupTests; override;
     procedure TestClientUsesSockets;
     procedure TestDecodersAreNamed;
+    procedure TestSharedConnectionsAreNamed;
     procedure TestTypesUseNoSockets;
     procedure TestClientWithoutSockets;
     procedure TestProgramsWithUnicodeStrings;
@@ -103,11 +108,13 @@ end;
 function THTTPClientBuilds.WatchedUnits(const AName, AUnit,
   AFlag: string): string;
 const
-  WATCHED_UNITS: array[0..9] of string = ('SOCKETS', 'WINSOCK2', 'CNETDB',
+  WATCHED_UNITS: array[0..13] of string = ('SOCKETS', 'WINSOCK2', 'CNETDB',
     'TRANSPORTSECURITY', 'HTTPCLIENT.CONNECTION',
     'HTTPCLIENT.BROTLIDECODER', 'HTTPCLIENT.INFLATE',
     'HTTPCLIENT.CONTENTCODINGS', 'HTTPCLIENT.COMPRESSEDDATA',
-    'HTTPCLIENT.BROTLIDATA');
+    'HTTPCLIENT.BROTLIDATA', 'HTTPCLIENT.CONNECTIONS',
+    'HTTPCLIENT.HTTP2CONNECTION', 'HTTPCLIENT.HTTP2SESSION',
+    'HTTPCLIENT.HPACK');
 var
   Lines: TStringList;
   Line, Log, WatchedUnit, ProgramFile: string;
@@ -145,21 +152,33 @@ begin
   Expect<Boolean>(Pos(' TRANSPORTSECURITY', Units) > 0).ToBe(True);
 end;
 
-procedure THTTPClientBuilds.TestDecodersAreNamed;
-const
-  DECODER_UNITS: array[0..4] of string = (' HTTPCLIENT.CONTENTCODINGS',
-    ' HTTPCLIENT.COMPRESSEDDATA', ' HTTPCLIENT.INFLATE',
-    ' HTTPCLIENT.BROTLIDECODER', ' HTTPCLIENT.BROTLIDATA');
+procedure THTTPClientBuilds.ExpectLinkedOnlyWhenNamed(const AUnit: string;
+  const AParts: array of string);
 var
-  Coded, DecoderUnit, Plain: string;
+  Named, Part, Plain: string;
 begin
   Plain := WatchedUnits('plain', 'HTTPClient', DEFAULT_FLAG);
-  Coded := WatchedUnits('coded', 'HTTPClient.ContentCodings', DEFAULT_FLAG);
-  for DecoderUnit in DECODER_UNITS do
+  Named := WatchedUnits('named', AUnit, DEFAULT_FLAG);
+  for Part in AParts do
   begin
-    Expect<Boolean>(Pos(DecoderUnit, Plain) > 0).ToBe(False);
-    Expect<Boolean>(Pos(DecoderUnit, Coded) > 0).ToBe(True);
+    Expect<Boolean>(Pos(' ' + Part + ' ', Plain + ' ') > 0).ToBe(False);
+    Expect<Boolean>(Pos(' ' + Part + ' ', Named + ' ') > 0).ToBe(True);
   end;
+end;
+
+procedure THTTPClientBuilds.TestDecodersAreNamed;
+begin
+  ExpectLinkedOnlyWhenNamed('HTTPClient.ContentCodings',
+    ['HTTPCLIENT.CONTENTCODINGS', 'HTTPCLIENT.COMPRESSEDDATA',
+     'HTTPCLIENT.INFLATE', 'HTTPCLIENT.BROTLIDECODER',
+     'HTTPCLIENT.BROTLIDATA']);
+end;
+
+procedure THTTPClientBuilds.TestSharedConnectionsAreNamed;
+begin
+  ExpectLinkedOnlyWhenNamed('HTTPClient.Connections',
+    ['HTTPCLIENT.CONNECTIONS', 'HTTPCLIENT.HTTP2CONNECTION',
+     'HTTPCLIENT.HTTP2SESSION', 'HTTPCLIENT.HPACK']);
 end;
 
 procedure THTTPClientBuilds.TestTypesUseNoSockets;
@@ -174,17 +193,23 @@ var
 begin
   Expect<string>(WatchedUnits('nosockets', 'HTTPClient', NO_SOCKETS_FLAG))
     .ToBe('');
+  Expect<string>(WatchedUnits('nopool', 'HTTPClient.Connections',
+    NO_SOCKETS_FLAG)).ToBe(' HTTPCLIENT.CONNECTIONS');
   ProgramFile := FScratch + '/offline.pas';
   WriteTextFile(ProgramFile,
       'program Offline;'#10
     + '{$mode delphi}{$H+}'#10
-    + 'uses HTTPClient;'#10
+    + 'uses HTTPClient, HTTPClient.Connections;'#10
+    + 'var Options: THTTPRequestOptions;'#10
     + 'begin'#10
+    + '  Options := DefaultHTTPRequestOptions;'#10
+    + '  Options.Connections := THTTPConnectionPool.Create;'#10
     + '  try'#10
-    + '    HTTPGet(''http://example.test/'', nil);'#10
+    + '    HTTPGet(''http://example.test/'', nil, Options);'#10
     + '  except'#10
     + '    on E: EHTTPError do Write(E.Message);'#10
     + '  end;'#10
+    + '  Options.Connections.Free;'#10
     + 'end.'#10);
   Expect<Integer>(RunChildCommand('', Compile('offline', ProgramFile,
     [NO_SOCKETS_FLAG], Log), [], Output)).ToBe(0);
@@ -222,6 +247,8 @@ begin
     TestClientUsesSockets);
   Test('only a program that names the content codings gets their decoders',
     TestDecodersAreNamed);
+  Test('only a program that names the connections gets HTTP/2',
+    TestSharedConnectionsAreNamed);
   Test('a program that uses only the types registers none',
     TestTypesUseNoSockets);
   Test('a client without sockets registers none and refuses every request',

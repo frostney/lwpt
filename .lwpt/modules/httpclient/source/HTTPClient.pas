@@ -1,6 +1,7 @@
 unit HTTPClient;
 
-{ HTTP and HTTPS requests on raw sockets, over HTTP/1.1.
+{ HTTP and HTTPS requests on raw sockets, over HTTP/1.1, or over HTTP/2 with
+  THTTPRequestOptions.Connections.
 
   A request runs on the calling thread and returns when its response is
   whole. The sockets underneath never block, so its time limit and its
@@ -43,6 +44,7 @@ type
   THTTPURLParserClass = HTTPClient.Types.THTTPURLParserClass;
   THTTPContentDecoder = HTTPClient.Types.THTTPContentDecoder;
   THTTPContentDecoderClass = HTTPClient.Types.THTTPContentDecoderClass;
+  THTTPConnections = HTTPClient.Types.THTTPConnections;
   THTTPRequestOptions = HTTPClient.Types.THTTPRequestOptions;
 
   {$IFDEF HTTPCLIENT_TESTING}
@@ -150,6 +152,7 @@ uses
   HTTPClient.ResponseReader,
   TransportSecurity,
   {$ENDIF}
+  HTTPClient.Hop,
   HTTPClient.Limits,
   HTTPClient.NetworkAddress,
   HTTPClient.Recorder;
@@ -158,29 +161,13 @@ const
   DEFAULT_USER_AGENT = 'GocciaScript/1.0';
 
 type
-  { A method and what is sent with it. }
-  THTTPRequestContent = record
-    Method: string;
-    Body: TBytes;
-    { The client sends ContentType, and no Content-Type of the caller's. }
-    HasContentType: Boolean;
-    ContentType: string;
-    { A Content-Length is sent, for an empty body too. }
-    StatesLength: Boolean;
-  end;
-
   { One request and the redirects it follows. }
-  THTTPRequester = class
+  THTTPRequester = class(THTTPRequestHop)
   private
-    FOptions: THTTPRequestOptions;
     FURLParser: THTTPURLParserClass;
     FHeaders: THTTPHeaders;
-    FContent: THTTPRequestContent;
-    FLimits: THTTPRequestLimits;
-    FRecorder: THTTPExchangeRecorder;
     { The hop under way. }
     FURL: string;
-    FDestination: THTTPParsedURL;
     { The first hop's destination. }
     FOrigin: THTTPParsedURL;
     FRedirects: Integer;
@@ -200,13 +187,24 @@ type
     function FindAddresses: THTTPAddresses;
     function AddressRefusal(const AAddress: THTTPAddress): Exception;
     function PermittedAddresses: THTTPAddresses;
-    function Connect: THTTPConnection;
+    { The TLS options are for the request's own origin only. }
+    function TLSOptions: TTransportSecurityClientOptions;
+    function DialsConnectAddress: Boolean;
+    function UsesConnections: Boolean;
     function SendsHeader(const AName: string): Boolean;
     function NamesHeader(const AName: string): Boolean;
-    function HopHeaders: THTTPHeaders;
     function HopBytes: TBytes;
     {$ENDIF}
   public
+    {$IFNDEF HTTPCLIENT_NO_SOCKETS}
+    function Headers: THTTPHeaders; override;
+    function PermitsAddress(const AAddress: THTTPAddress): Boolean; override;
+    function OpenConnection(
+      const AProtocols: TStringArray): THTTPConnection; override;
+    function PerformOn(const AConnection: THTTPConnection;
+      const AIsReused: Boolean; out AIsReusable: Boolean): THTTPResponse;
+      override;
+    {$ENDIF}
     constructor Create(const AURL: string; const AContent: THTTPRequestContent;
       const AHeaders: THTTPHeaders; const AOptions: THTTPRequestOptions);
     destructor Destroy; override;
@@ -355,6 +353,27 @@ begin
 end;
 
 {$IFNDEF HTTPCLIENT_NO_SOCKETS}
+function THTTPRequester.TLSOptions: TTransportSecurityClientOptions;
+begin
+  if IsSameHTTPOrigin(FOrigin, FDestination) then
+    Result := FOptions.TLS
+  else
+    Result := DefaultTransportSecurityClientOptions;
+end;
+
+function THTTPRequester.DialsConnectAddress: Boolean;
+begin
+  Result := (FOptions.ConnectAddress <> '') and (FRedirects = 0);
+end;
+
+{ Whether FOptions.Connections performs the hop. Its connections go where the
+  name leads and were made without TLS options, so no other hop may. }
+function THTTPRequester.UsesConnections: Boolean;
+begin
+  Result := Assigned(FOptions.Connections) and not DialsConnectAddress and
+    TransportSecurityClientOptionsAreDefault(TLSOptions);
+end;
+
 function THTTPRequester.FindAddresses: THTTPAddresses;
 {$IFDEF HTTPCLIENT_TESTING}
 var
@@ -362,7 +381,7 @@ var
   TestAddress: string;
 {$ENDIF}
 begin
-  if (FOptions.ConnectAddress <> '') and (FRedirects = 0) then
+  if DialsConnectAddress then
     Exit(ResolveHTTPHost(FOptions.ConnectAddress));
   {$IFDEF HTTPCLIENT_TESTING}
   if (FOptions.Destination.PrivateAddressPolicy = papDeny) and
@@ -404,6 +423,15 @@ begin
       [FDestination.Host, Reason, AAddress.Text]);
 end;
 
+function THTTPRequester.PermitsAddress(const AAddress: THTTPAddress): Boolean;
+var
+  Refusal: Exception;
+begin
+  Refusal := AddressRefusal(AAddress);
+  Result := not Assigned(Refusal);
+  Refusal.Free;
+end;
+
 { Looks the host up once. What the policy judged is what gets dialled: the
   connection takes these addresses and never sees the name. }
 function THTTPRequester.PermittedAddresses: THTTPAddresses;
@@ -436,10 +464,10 @@ begin
   FirstRefusal.Free;
 end;
 
-function THTTPRequester.Connect: THTTPConnection;
+function THTTPRequester.OpenConnection(
+  const AProtocols: TStringArray): THTTPConnection;
 var
   Addresses: THTTPAddresses;
-  TLS: TTransportSecurityClientOptions;
 begin
   FRecorder.BeginStep(hesLookup);
   Addresses := PermittedAddresses;
@@ -450,21 +478,18 @@ begin
   Result := OpenHTTPConnection(Addresses, FDestination.Host,
     FDestination.Port, FLimits);
   try
-    FRecorder.SetRemoteAddress(Result.Address);
+    FRecorder.SetConnection(Result.Address.Text, False);
     if FDestination.Scheme = 'https' then
     begin
       FRecorder.BeginStep(hesSecure);
-      if IsSameHTTPOrigin(FOrigin, FDestination) then
-        TLS := FOptions.TLS
-      else
-        TLS := DefaultTransportSecurityClientOptions;
-      Result.Secure(FDestination.Host, TLS, FLimits);
+      Result.Secure(FDestination.Host, TLSOptions, AProtocols, FLimits);
     end;
   except
     FRecorder.EndStep;
     Result.Free;
     raise;
   end;
+  FRecorder.EndStep;
 end;
 
 { Which of the caller's headers this hop sends, AName in lower case. The
@@ -488,23 +513,42 @@ begin
   Result := False;
 end;
 
-{ Every header field of the hop, in the order they are sent. }
-function THTTPRequester.HopHeaders: THTTPHeaders;
+{ Header text stands for bytes, one for each character. }
+procedure CheckHeaderText(const AText: string);
+{$IFDEF HTTPCLIENT_UNICODE_STRINGS}
 var
-  Headers: THTTPHeaders;
+  Character: Char;
+begin
+  for Character in AText do
+    if Ord(Character) > High(Byte) then
+      raise EHTTPError.CreateFmt(
+        'HTTP header text has a character above U+00FF: U+%.4x',
+        [Ord(Character)]);
+end;
+{$ELSE}
+begin
+end;
+{$ENDIF}
+
+function THTTPRequester.Headers: THTTPHeaders;
+var
+  Fields: THTTPHeaders;
   Header: THTTPHeader;
 
   procedure Add(const AName, AValue: string);
   begin
-    SetLength(Headers, Length(Headers) + 1);
-    Headers[High(Headers)].Name := AName;
-    Headers[High(Headers)].Value := AValue;
+    CheckHeaderText(AName);
+    CheckHeaderText(AValue);
+    SetLength(Fields, Length(Fields) + 1);
+    Fields[High(Fields)].Name := AName;
+    Fields[High(Fields)].Value := AValue;
   end;
 
 begin
-  Headers := nil;
+  Fields := nil;
   Add('Host', HTTPDestinationScope(FDestination));
-  Add('Connection', 'close');
+  if not UsesConnections then
+    Add('Connection', 'close');
   if not NamesHeader('user-agent') then
     Add('User-Agent', DEFAULT_USER_AGENT);
   { A range counts the bytes of the coded body, and a part of that cannot be
@@ -523,10 +567,10 @@ begin
   for Header in FHeaders do
     if SendsHeader(LowerCase(Header.Name)) then
       Add(Header.Name, Header.Value);
-  Result := Headers;
+  Result := Fields;
 end;
 
-{ Header text stands for bytes, one for each character. }
+{ AText is what CheckHeaderText lets through. }
 procedure AppendHeaderText(var ABytes: TBytes; const AText: string);
 var
   I, Start: Integer;
@@ -534,15 +578,7 @@ begin
   Start := Length(ABytes);
   SetLength(ABytes, Start + Length(AText));
   for I := 1 to Length(AText) do
-  begin
-    {$IFDEF HTTPCLIENT_UNICODE_STRINGS}
-    if Ord(AText[I]) > High(Byte) then
-      raise EHTTPError.CreateFmt(
-        'HTTP header text has a character above U+00FF: U+%.4x',
-        [Ord(AText[I])]);
-    {$ENDIF}
     ABytes[Start + I - 1] := Ord(AText[I]);
-  end;
 end;
 
 { The whole message of the hop. }
@@ -550,53 +586,73 @@ function THTTPRequester.HopBytes: TBytes;
 const
   LINE_END = #13#10;
 var
-  Headers: THTTPHeaders;
+  Fields: THTTPHeaders;
   Header: THTTPHeader;
   HeadLength: Integer;
-  RequestLine: {$IFDEF HTTPCLIENT_UNICODE_STRINGS}UTF8String{$ELSE}string{$ENDIF};
 begin
-  Headers := HopHeaders;
-  RequestLine := {$IFDEF HTTPCLIENT_UNICODE_STRINGS}UTF8Encode{$ENDIF}(
-    FContent.Method + ' ' + FDestination.Path + ' HTTP/1.1' + LINE_END);
+  Fields := Headers;
   Result := nil;
-  SetLength(Result, Length(RequestLine));
-  Move(RequestLine[1], Result[0], Length(Result));
-  for Header in Headers do
+  AppendHeaderText(Result,
+    FContent.Method + ' ' + Target + ' HTTP/1.1' + LINE_END);
+  for Header in Fields do
     AppendHeaderText(Result, Header.Name + ': ' + Header.Value + LINE_END);
   AppendHeaderText(Result, LINE_END);
 
   HeadLength := Length(Result);
-  FRecorder.SetRequest(Headers, HeadLength, Length(FContent.Body));
+  FRecorder.SetRequest(Fields, HeadLength, Length(FContent.Body));
   if FContent.Body = nil then
     Exit;
   SetLength(Result, HeadLength + Length(FContent.Body));
   Move(FContent.Body[0], Result[HeadLength], Length(FContent.Body));
 end;
 
-function THTTPRequester.PerformHop: THTTPResponse;
+function THTTPRequester.PerformOn(const AConnection: THTTPConnection;
+  const AIsReused: Boolean; out AIsReusable: Boolean): THTTPResponse;
 var
-  Connection: THTTPConnection;
+  Message: TBytes;
   Reader: THTTPResponseReader;
 begin
-  Reader := nil;
-  Connection := Connect;
+  Message := HopBytes;
+  Reader := THTTPResponseReader.Create(AConnection, AIsReused, FOptions,
+    FLimits, FRecorder);
   try
-    FRecorder.EndStep;
-    Reader := THTTPResponseReader.Create(Connection, FOptions, FLimits,
-      FRecorder);
     try
       FRecorder.BeginStep(hesSend);
-      Connection.Send(HopBytes, FLimits);
+      try
+        AConnection.Send(Message, FLimits);
+      except
+        on E: EHTTPError do
+        begin
+          if not AIsReused or IsLimitError(E) then
+            raise;
+          raise EHTTPNoResponse.Create(E.Message);
+        end;
+      end;
       FRecorder.BeginStep(hesWait);
       Result := Reader.Read(FContent.Method,
         FOptions.RedirectMode = hrmError);
+      AIsReusable := Reader.IsReusable;
     finally
-      { Closing the connection is no part of the step. }
+      { What becomes of the connection is no part of the step. }
       FRecorder.EndStep;
     end;
     FRecorder.EndHop(Length(Result.Body));
   finally
     Reader.Free;
+  end;
+end;
+
+function THTTPRequester.PerformHop: THTTPResponse;
+var
+  Connection: THTTPConnection;
+  IsReusable: Boolean;
+begin
+  if UsesConnections then
+    Exit((FOptions.Connections as THTTPHopConnections).Perform(Self));
+  Connection := OpenConnection(nil);
+  try
+    Result := PerformOn(Connection, False, IsReusable);
+  finally
     Connection.Free;
   end;
 end;

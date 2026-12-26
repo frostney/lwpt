@@ -31,29 +31,58 @@ type
 
   THTTPAddresses = array of THTTPAddress;
 
-  { One open connection, which one request uses at a time. Freeing it closes
-    it. Every call ends with the limits it is given. }
+const
+  { What a call that never waits returns when it can go on only once the
+    socket is readable or writable. }
+  HTTP_WANTS_READ = TRANSPORT_WANTS_READ;
+  HTTP_WANTS_WRITE = TRANSPORT_WANTS_WRITE;
+
+type
+  { One open connection, which one request uses at a time unless its protocol
+    lets more share it. Freeing it closes it and never waits for the peer.
+    Every call that waits ends with the limits it is given. }
   THTTPConnection = class
   private
-    FAddress: string;
+    FAddress: THTTPAddress;
     FSocket: TSocket;
     FTransport: TTransportSecurityConnection;
+    procedure Bind(const ALimits: THTTPRequestLimits);
   public
     { Takes ASocket, a connected nonblocking socket, over. }
-    constructor Create(const ASocket: TSocket; const AAddress: string);
+    constructor Create(const ASocket: TSocket; const AAddress: THTTPAddress);
     destructor Destroy; override;
     { The TLS handshake, which verifies the peer against AHost whatever
-      address the connection has. }
+      address the connection has. AProtocols are offered to it, the preferred
+      one first. }
     procedure Secure(const AHost: string;
       const AOptions: TTransportSecurityClientOptions;
-      const ALimits: THTTPRequestLimits);
+      const AProtocols: TStringArray; const ALimits: THTTPRequestLimits);
+    { The one of them that the peer chose, or ''. }
+    function Protocol: string;
     procedure Send(const AData: TBytes; const ALimits: THTTPRequestLimits);
     { Waits for at least one byte and returns how many arrived; 0 when the
       peer ended the connection. }
     function Receive(var ABuffer: array of Byte;
       const ALimits: THTTPRequestLimits): Integer;
+    { Nothing arrived since the last response: the peer neither ended the
+      connection nor sent bytes no request asked for. }
+    function IsQuiet: Boolean;
+
+    { For a connection with a Protocol: a send and a receive that never wait.
+      They return the byte count, 0 when the peer ended the connection, or
+      one of the two constants above. A send that wants more is repeated with
+      the same bytes first. }
+    function SendNow(const ABuffer: Pointer; const ALength: Integer): Integer;
+    function ReceiveNow(var ABuffer: TBytes): Integer;
+    { Waits until one of these can go on, for AMilliseconds at most. }
+    procedure WaitUntilReady(const ARead, AWrite: Boolean;
+      const AMilliseconds: Integer);
+    { Ends the connection but keeps its socket: a wait for it on any thread
+      returns. }
+    procedure ShutDown;
+
     { The address it is connected to. }
-    property Address: string read FAddress;
+    property Address: THTTPAddress read FAddress;
   end;
 
 { The addresses of AHost, in the order the system prefers them: at least one,
@@ -640,7 +669,7 @@ begin
   end;
   FLastError := StartConnecting(Socket, Address, FPort);
   if FLastError = 0 then
-    Exit(THTTPConnection.Create(Socket, Address.Text));
+    Exit(THTTPConnection.Create(Socket, Address));
   if not SocketWouldBlock(FLastError) then
   begin
     CloseHTTPSocket(Socket);
@@ -656,14 +685,14 @@ end;
 
 function THTTPConnectionRace.TryReadyAttempts: THTTPConnection;
 var
-  Address: string;
+  Address: THTTPAddress;
   I: Integer;
 begin
   Result := nil;
   for I := High(FAttempts) downto 0 do
     if FAttempts[I].IsReady then
     begin
-      Address := FAttemptAddresses[I].Text;
+      Address := FAttemptAddresses[I];
       FLastError := ConnectedSocketError(FAttempts[I].Socket);
       if FLastError = 0 then
         Exit(THTTPConnection.Create(Take(I), Address));
@@ -732,7 +761,7 @@ begin
 end;
 
 constructor THTTPConnection.Create(const ASocket: TSocket;
-  const AAddress: string);
+  const AAddress: THTTPAddress);
 begin
   inherited Create;
   FSocket := ASocket;
@@ -741,6 +770,8 @@ end;
 
 destructor THTTPConnection.Destroy;
 begin
+  { Without a deadline a send that would wait is given up instead. }
+  BindTransportSecurity(FTransport, 0, 0, nil);
   try
     CloseTransportSecurity(FTransport);
   except
@@ -753,15 +784,28 @@ end;
 
 procedure THTTPConnection.Secure(const AHost: string;
   const AOptions: TTransportSecurityClientOptions;
-  const ALimits: THTTPRequestLimits);
+  const AProtocols: TStringArray; const ALimits: THTTPRequestLimits);
 begin
   try
     StartTransportSecurity(FTransport, FSocket, AHost, AOptions,
-      ALimits.Deadline, ALimits.TimeoutMilliseconds, ALimits.Cancellation);
+      ALimits.Deadline, ALimits.TimeoutMilliseconds, ALimits.Cancellation,
+      AProtocols);
   except
     on E: ETransportSecurityError do
       RaiseTransportFailure(E, ALimits);
   end;
+end;
+
+function THTTPConnection.Protocol: string;
+begin
+  Result := TransportSecurityProtocol(FTransport);
+end;
+
+{ TLS keeps the limits its waits end with. }
+procedure THTTPConnection.Bind(const ALimits: THTTPRequestLimits);
+begin
+  BindTransportSecurity(FTransport, ALimits.Deadline,
+    ALimits.TimeoutMilliseconds, ALimits.Cancellation);
 end;
 
 procedure THTTPConnection.Send(const AData: TBytes;
@@ -773,6 +817,7 @@ begin
   Waits[0] := Default(TSocketWait);
   Waits[0].Socket := FSocket;
   Waits[0].Write := True;
+  Bind(ALimits);
   Sent := 0;
   try
     while Sent < Length(AData) do
@@ -804,6 +849,7 @@ begin
   Waits[0] := Default(TSocketWait);
   Waits[0].Socket := FSocket;
   Waits[0].Read := True;
+  Bind(ALimits);
   Result := -1;
   try
     while Result < 0 do
@@ -831,6 +877,54 @@ begin
       RaiseTransportFailure(E, ALimits);
   end;
   ALimits.Check;
+end;
+
+function THTTPConnection.IsQuiet: Boolean;
+begin
+  Result := not (FTransport.Active and
+    TransportSecurityHasInput(FTransport)) and
+    (PollSocketOnce(FSocket, True, False, 0) = 0);
+end;
+
+function THTTPConnection.SendNow(const ABuffer: Pointer;
+  const ALength: Integer): Integer;
+begin
+  try
+    Result := TransportSecurityWriteNow(FTransport, ABuffer, ALength);
+  except
+    on E: ETransportSecurityError do
+      raise EHTTPError.Create(E.Message);
+  end;
+end;
+
+function THTTPConnection.ReceiveNow(var ABuffer: TBytes): Integer;
+begin
+  try
+    Result := TransportSecurityReadNow(FTransport, ABuffer);
+  except
+    on E: ETransportSecurityError do
+      raise EHTTPError.Create(E.Message);
+  end;
+end;
+
+procedure THTTPConnection.WaitUntilReady(const ARead, AWrite: Boolean;
+  const AMilliseconds: Integer);
+begin
+  { A failure shows in the call that follows. }
+  PollSocketOnce(FSocket, ARead, AWrite, AMilliseconds);
+end;
+
+procedure THTTPConnection.ShutDown;
+const
+  { SHUT_RDWR in POSIX, SD_BOTH in Winsock. }
+  BOTH_DIRECTIONS = 2;
+begin
+  {$IFDEF UNIX}
+  fpShutdown(FSocket, BOTH_DIRECTIONS);
+  {$ENDIF}
+  {$IFDEF MSWINDOWS}
+  WinSock2.shutdown(FSocket, BOTH_DIRECTIONS);
+  {$ENDIF}
 end;
 
 end.

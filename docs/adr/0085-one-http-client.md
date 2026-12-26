@@ -67,6 +67,30 @@ A decoded body counts against the same limit as one that came uncoded, so a
 small response cannot fill the memory. The deadline and cancellation hold while
 decoding.
 
+### Connections kept open, and HTTP/2
+
+`HTTPClient.Connections` has a pool that the program creates, names in the
+options and frees. Without one, each hop opens a connection and closes it, as
+LWPT's requests did. LWPT keeps that: its downloads go to a few hosts, one
+request each, and a pool for the whole process would need an owner that ends
+it. Naming the pool adds about 60 KB to a stripped x86_64 Linux program.
+The TLS part of it, about 5 KB, is in every program.
+
+HTTP/2 comes with the pool only. Its gain is that requests share a connection,
+which takes one that outlives a request. It is offered where OpenSSL makes the
+TLS connection. Secure Transport and SChannel would need more code to negotiate
+it, and the same requests work over HTTP/1.1 there.
+
+No thread belongs to a connection. Of the requests that wait on an HTTP/2
+connection, one reads for all of them, so a program with one thread needs no
+thread manager. A connection that was idle for 60 seconds therefore closes when
+the pool's next request starts, not at that moment.
+
+A request whose method can change something never takes an idle HTTP/1.1
+connection, because the client cannot tell whether a server that closed it had
+read the request. HTTP/2 servers say which requests they did not act on, so
+any request may share such a connection.
+
 ### Sockets that never block
 
 A blocking connect or read cannot be ended from another thread on every
