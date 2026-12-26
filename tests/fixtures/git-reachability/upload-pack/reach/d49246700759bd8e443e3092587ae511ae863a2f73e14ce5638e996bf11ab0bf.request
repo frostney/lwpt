@@ -1,0 +1,10 @@
+0012command=fetch
+000fagent=lwpt
+0017object-format=sha1
+00010010no-progress
+000eofs-delta
+0012filter tree:0
+0032want 6b02b35d0fb5149c351c93639acf23092c7b2013
+0032have ecb698cb97a8224cc6023b2b68a131fc7429951e
+0009done
+0000

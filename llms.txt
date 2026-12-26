@@ -33,6 +33,7 @@ released packages; main-branch references may describe newer behavior.
 - [Lifecycle hooks](https://raw.githubusercontent.com/frostney/lwpt/main/docs/adr/0011-build-lifecycle-hooks.md): Hook commands and staleness checks.
 - [Agent pointers](https://raw.githubusercontent.com/frostney/lwpt/main/docs/adr/0075-agents-block-points-at-help.md): `lwpt agents` points a project's AGENTS.md at the installed help; `lwpt agents --schema` prints the manifest schema.
 - [CLI package](https://raw.githubusercontent.com/frostney/lwpt/main/docs/user/cli-package.md): Build a program's command line: description, top-level flags, argument pass-through, and usage errors.
+- [HTTP client](https://raw.githubusercontent.com/frostney/lwpt/main/docs/user/http-client.md): Make HTTP requests: limits, errors, destinations, cancellation, compressed bodies, connections kept open, and exchange events.
 - [CLI options](https://raw.githubusercontent.com/frostney/lwpt/main/packages/cli/source/CLI.Options.pas): Application argument types.
 - [CLI subcommands](https://raw.githubusercontent.com/frostney/lwpt/main/packages/cli/source/CLI.Subcommands.pas): Command registration, dispatch, and help.
 

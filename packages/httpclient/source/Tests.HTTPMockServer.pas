@@ -6,9 +6,8 @@
   response, closes the socket, and dies. The whole thing exists so the
   HTTPClient byte-truncation regression test can craft pathological
   responses (embedded #0 bytes in body, chunked encoding with #0 in
-  chunk data) deterministically — what makes HTTPClient.pas's
-  byte-safe AppendRawBytes accumulator a verified fix rather than a
-  guess.
+  chunk data) deterministically — what makes the client's byte safety
+  a verified fix rather than a guess.
 
   Caller pattern:
 

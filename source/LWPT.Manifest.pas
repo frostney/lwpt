@@ -38,6 +38,8 @@ type
       arguments, such as a file a wrapper script hands to the linker. The
       reusable-result fingerprints hash them. }
     Inputs: TStringArray;
+    { The command does not choose options by the program it compiles. }
+    ProgramIndependent: Boolean;
   end;
   TLWPTCompilerProfileArray = array of TLWPTCompilerProfile;
 
@@ -1884,7 +1886,7 @@ function ParseManifestContent(const APath, AContent: string;
   AIsRoot: Boolean; APaths: TLWPTManifestPathsObserver): TManifest;
 var
   Root, ArrNode : TTOMLNode;
-  BuildNode, EntryNode, VerNode, ConstantOnlyNode: TTOMLNode;
+  BuildNode, EntryNode, VerNode, ConstantOnlyNode, IndependentNode: TTOMLNode;
   LwptCfgNode, FmtNode, SortUsesNode, GroupUsesNode, AnalysisNode, TestNode, BailNode,
     LeftoversNode, ExclArr : TTOMLNode;
   SourcesNode, SourceEntry     : TTOMLNode;
@@ -2233,6 +2235,9 @@ begin
             ReadValidatedStringArray(ProfileNode, 'inputs',
               CompilerProfile.Inputs);
             ValidateCompilerProfileInputs(Pair.Key, CompilerProfile.Inputs);
+            IndependentNode := TomlGet(ProfileNode, PROGRAM_INDEPENDENT_KEY);
+            CompilerProfile.ProgramIndependent := (IndependentNode <> nil)
+              and (IndependentNode.ScalarText = 'true');
             if CompilerProfile.Name = '' then
               raise EManifestError.Create(
                 '[compiler.profiles] profile name must not be empty');
