@@ -4,6 +4,12 @@ program LWPT.Duplication.Matches.Test;
 {$I Shared.inc}
 
 uses
+  {$IFDEF UNIX}
+  BaseUnix,
+  {$ENDIF}
+  {$IFDEF WINDOWS}
+  Windows,
+  {$ENDIF}
   SysUtils,
 
   LWPT.Core,
@@ -376,19 +382,45 @@ begin
   AddRegion(ASize * 2 * ASize, Length(FTokens), 25, 0);
 end;
 
+{ Milliseconds this process has run on a processor. Elapsed time also counts
+  the wait for other programs, which a long run meets more than a short one. }
+function ProcessorTime: QWord;
+{$IFDEF UNIX}
+const
+  TICK_MS = 10; { Linux and macOS count hundredths of a second }
+var
+  Used: tms;
+begin
+  FpTimes(Used);
+  Result := QWord(Used.tms_utime + Used.tms_stime) * TICK_MS;
+end;
+{$ENDIF}
+{$IFDEF WINDOWS}
+const
+  FILETIME_UNITS_PER_MS = 10000;
+var
+  Created, Exited, KernelTime, UserTime: TFileTime;
+begin
+  if not GetProcessTimes(GetCurrentProcess, Created, Exited, KernelTime,
+    UserTime) then
+    RaiseLastOSError;
+  Result := (QWord(KernelTime) + QWord(UserTime)) div FILETIME_UNITS_PER_MS;
+end;
+{$ENDIF}
+
 { The shorter of two runs, so that one stall does not count. }
 function TMatchTests.SelectionTime: QWord;
 var
-  Elapsed, Started: QWord;
+  Started, Used: QWord;
   Round: Integer;
 begin
   Result := High(QWord);
   for Round := 1 to 2 do
   begin
-    Started := GetTickCount64;
+    Started := ProcessorTime;
     SelectMatchGroups(FTokens, FRegions);
-    Elapsed := GetTickCount64 - Started;
-    if Elapsed < Result then Result := Elapsed;
+    Used := ProcessorTime - Started;
+    if Used < Result then Result := Used;
   end;
 end;
 

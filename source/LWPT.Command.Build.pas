@@ -747,19 +747,19 @@ procedure CheckEntryKind(const AProjectRoot: string;
   const AEntry: TLWPTBuildEntry);
 var
   Content, Word: string;
-  Header: TLWPTPascalHeader;
+  Header: TLWPTPascalStart;
 begin
   if CaptureInputFile(AProjectRoot, AEntry.Source, Content) = 'missing' then
     Exit;
   Header := ReadPascalHeader(Content, AEntry.Source, Word);
-  if Header in [phMissing, phConditional] then Exit;
+  if Header in [psMissing, psConditional] then Exit;
   if AEntry.Kind <> BUILD_OUTPUT_LIBRARY then
   begin
     if Word = 'library' then
       raise ELWPTError.CreateFmt('"%s" is a library; add kind = "library" to '
         + 'build entry "%s"', [AEntry.Source, AEntry.Name]);
   end
-  else if (Word <> 'library') and ((Header = phPlain) or (Word = 'program')
+  else if (Word <> 'library') and ((Header = psPlain) or (Word = 'program')
        or (Word = 'unit') or (Word = 'package')) then
     raise ELWPTError.CreateFmt('build entry "%s" has kind = "library", '
       + 'but "%s" is not a library', [AEntry.Name, AEntry.Source]);
@@ -772,12 +772,12 @@ begin
   if (ASource = '') or (CaptureInputFile(AProjectRoot, ASource, Content) = 'missing') then
     raise ELWPTError.CreateFmt('--run needs a program source at "%s"', [ASource]);
   case ReadPascalHeader(Content, ASource, Word) of
-    phMissing:
+    psMissing:
       raise ELWPTError.CreateFmt('--run needs a program source at "%s"', [ASource]);
-    phAfterInclude:
+    psAfterInclude:
       raise ELWPTError.CreateFmt(
         '--run needs a program declaration before an include in "%s"', [ASource]);
-    phConditional:
+    psConditional:
       raise ELWPTError.CreateFmt(
         '--run needs an unconditional program declaration in "%s"', [ASource]);
   end;
@@ -792,6 +792,14 @@ begin
   if ARequest.OutputKind <> BUILD_OUTPUT_EXECUTABLE then
     raise ELWPTError.CreateFmt('--run requires a host executable, got %s',
       [ARequest.OutputKind]);
+end;
+
+{ An error or a file name can contain anything. A diagnostic is one line. }
+function CacheText(const AReason: string): string;
+const
+  MaximumLength = 4096;
+begin
+  Result := BoundedSingleLine(AReason, MaximumLength);
 end;
 
 function NeedsLinkFiles(const AHooks: THookArray): Boolean;
@@ -1010,8 +1018,8 @@ begin
   CfgPath := ResolveCfgFile(AMan);
   ModulesPath := ResolveModulesDir(AMan);
   Request.CompilerExecutable := ADriver.ExecutableName;
-  Request.ConfiguredCompiler := not (ADriver is TLWPTFPCCompilerDriver)
-    or TLWPTFPCCompilerDriver(ADriver).ConfiguredExecutable;
+  Request.ConfiguredCompiler := ADriver.CanChangeOptions;
+  Request.ProgramIndependent := ADriver.ProgramIndependent;
   Request.SearchesProjectRoot := ADriver.SearchesProjectRoot;
   Request.CompilerCommandInputs := ADriver.CacheInputs;
   Request.CompilerArguments := ADriver.InvocationArguments([]);
@@ -1105,7 +1113,12 @@ begin
 
   if not AUseCache then CacheReason := 'disabled'
   else if AClean then CacheReason := 'clean'
-  else if CacheFingerprint = '' then CacheReason := 'unbounded-inputs'
+  else if CacheFingerprint = '' then
+  begin
+    CacheReason := 'unbounded-inputs';
+    { A failing entry prints its log, also without --verbose. }
+    if AVerbose then CacheReason := CacheReason + ': ' + CacheText(Initial.CacheBypass);
+  end
   else if AUseCache and Assigned(ACache) then
     try
       if MaterializeCached
@@ -1209,6 +1222,7 @@ begin
           if not ReacquireWorkerLease then Exit(False);
         CacheFingerprint := '';
         CacheReason := 'unavailable';
+        if AVerbose then CacheReason := CacheReason + ' (' + CacheText(E.Message) + ')';
       end;
     end
   else if AUseCache then CacheReason := 'unavailable';
@@ -1248,8 +1262,9 @@ begin
       if not UnitRun.Retry(ABuildResult) then Break;
     until False;
     ACompilerExitCode := FpcExit;
-    AOutput := CacheOutput + UnitRun.Diagnostic
-      + ADriver.DisplayOutput(StandardOutput, StandardError);
+    AOutput := CacheOutput + UnitRun.Diagnostic;
+    if AVerbose then AOutput := AOutput + UnitRun.Details;
+    AOutput := AOutput + ADriver.DisplayOutput(StandardOutput, StandardError);
     if ABuildResult.Success then ACompiled.UnitCandidate := UnitRun.Candidate;
   finally
     UnitRun.Free;
@@ -1752,6 +1767,7 @@ var
   CompilerExitCodes: array of Integer;
   Compiled: TLWPTCompiledEntryArray;
   CapturedOutputs, Errors: TLWPTStringArray;
+  UnitDetails: string;
   FailureOutputs: TLWPTStringArray;
   PublicationRequest: TLWPTBuildPublicationRequest;
   PublicationResult: TLWPTBuildPublicationResult;
@@ -1952,7 +1968,10 @@ var
           if UseCache and Assigned(Cache)
              and (Compiled[AIndex].CacheFingerprint <> '') then
             try
-              StoreUnitCandidate(Cache, Compiled[AIndex].UnitCandidate);
+              UnitDetails := '';
+              StoreUnitCandidate(Cache, Compiled[AIndex].UnitCandidate, CapturedOutputs[AIndex],
+                UnitDetails);
+              if AVerbose then CapturedOutputs[AIndex] := CapturedOutputs[AIndex] + UnitDetails;
               { A program without a snapshot still leaves reusable units. }
               if Compiled[AIndex].CacheSnapshot <> '' then
               begin

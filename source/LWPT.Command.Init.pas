@@ -327,7 +327,7 @@ begin
        or SameText(Part, DEFAULT_BUILD_DIR) then
       raise EManifestError.Create(
         '--from requires a project-relative program outside generated directories');
-  if not IsPascalAnalysisSource(Result) or SameText(ExtractFileExt(Result), '.inc') then
+  if not IsPascalAnalysisSource(Result) or SameText(ExtractFileExt(Result), INCLUDE_EXTENSION) then
     raise EManifestError.Create('--from expects a .pas, .pp, .lpr or .dpr program');
   { Keep option and response-file prefixes unambiguous to FPC. }
   if Result[1] in ['-', '@'] then Result := './' + Result;

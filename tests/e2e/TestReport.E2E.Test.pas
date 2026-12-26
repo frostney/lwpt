@@ -180,20 +180,20 @@ begin
   {$IFDEF UNIX}
   WriteTextFile(FRoot + '/' + Third, Good);
   WriteTextFile(FRoot + '/' + Second,
-    'program Edit; var f: Text; begin Assign(f, ''x\y.inc''); '
+    'program Edit; var f: Text; begin Assign(f, ''src/x\y.inc''); '
     + 'Rewrite(f); WriteLn(f, ''edited''); Close(f); end.');
   Run := RunLwpt(['test', '--jobs=1', '--report', Report, Second, Third], FRoot);
-  Expect<Integer>(FpUnlink(PChar(FRoot + '/x\y.inc'))).ToBe(0);
+  Expect<Integer>(FpUnlink(PChar(FRoot + '/src/x\y.inc'))).ToBe(0);
   CheckReport(Run, 1);
-  Expect<string>(FDocument.GetPath('voidedInput').AsString).ToBe('x\y.inc');
+  Expect<string>(FDocument.GetPath('voidedInput').AsString).ToBe('src/x\y.inc');
   {$IFDEF LINUX}
   WriteTextFile(FRoot + '/' + Second,
-    'program Edit; var f: Text; begin Assign(f, ''x''#255''.inc''); '
+    'program Edit; var f: Text; begin Assign(f, ''src/x''#255''.inc''); '
     + 'Rewrite(f); WriteLn(f, ''edited''); Close(f); end.');
   Run := RunLwpt(['test', '--jobs=1', '--report', Report, Second, Third], FRoot);
-  Expect<Integer>(FpUnlink(PChar(FRoot + '/x'#255'.inc'))).ToBe(0);
+  Expect<Integer>(FpUnlink(PChar(FRoot + '/src/x'#255'.inc'))).ToBe(0);
   CheckReport(Run, 1);
-  Expect<string>(FDocument.GetPath('voidedInput').AsString).ToBe('x\xff.inc');
+  Expect<string>(FDocument.GetPath('voidedInput').AsString).ToBe('src/x\xff.inc');
   {$ENDIF}
   {$ENDIF}
 end;

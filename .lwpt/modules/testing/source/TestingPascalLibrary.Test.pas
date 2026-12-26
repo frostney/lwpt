@@ -41,12 +41,16 @@ const
   ACTIVE_CASE_CHILD_ARGUMENT = '--active-case-marker-canary-child';
   { The marker child runs one small suite and exits. }
   CHILD_TIMEOUT_MILLISECONDS = 60000;
+  CanaryTests = {$IFDEF UNIX}3{$ELSE}2{$ENDIF};
 
 type
   TCanarySuite = class(TTestSuite)
   public
     procedure SetupTests; override;
     procedure TestAddsAFakeAssertion;
+    {$IFDEF UNIX}
+    procedure TestConsumedVariableLeavesRuntimeEnvironment;
+    {$ENDIF}
     procedure TestInventoryRequestIsConsumedBeforeBodies;
   end;
 
@@ -96,7 +100,48 @@ begin
   Test('canary always assigns FHasAssertions', TestAddsAFakeAssertion);
   Test('inventory authorization is consumed before test bodies',
     TestInventoryRequestIsConsumedBeforeBodies);
+  {$IFDEF UNIX}
+  Test('a consumed variable leaves the environment of children',
+    TestConsumedVariableLeavesRuntimeEnvironment);
+  {$ENDIF}
 end;
+
+{$IFDEF UNIX}
+function CSetEnvironmentVariable(AName, AValue: PAnsiChar;
+  AOverwrite: LongInt): LongInt; cdecl;
+  {$IFDEF LINUX}
+  external 'c' name 'setenv';
+  {$ELSE}
+  external name 'setenv';
+  {$ENDIF}
+
+procedure TCanarySuite.TestConsumedVariableLeavesRuntimeEnvironment;
+var
+  Kept, Removed: AnsiString;
+  Entries: array[0..3] of PAnsiChar;
+  Runtime: PPAnsiChar;
+begin
+  { An array of its own, as after the C library has moved to another one. }
+  Kept := 'KEPT=1';
+  Removed := TEST_ACTIVE_CASE_FILE_ENVIRONMENT + '=1';
+  Entries[0] := PAnsiChar(Removed);
+  Entries[1] := PAnsiChar(Kept);
+  Entries[2] := PAnsiChar(Removed);
+  Entries[3] := nil;
+  Runtime := envp;
+  envp := @Entries[0];
+  try
+    { FPC asks the C library for a value on macOS and this array on Linux. }
+    Expect<Integer>(CSetEnvironmentVariable(TEST_ACTIVE_CASE_FILE_ENVIRONMENT,
+      '1', 1)).ToBe(0);
+    ConsumeActiveTestCaseFile;
+    Expect<string>(string(Entries[0])).ToBe('KEPT=1');
+    Expect<Boolean>(Entries[1] = nil).ToBe(True);
+  finally
+    envp := Runtime;
+  end;
+end;
+{$ENDIF}
 
 procedure TCanarySuite.TestInventoryRequestIsConsumedBeforeBodies;
 begin
@@ -246,7 +291,7 @@ begin
   Runner := TTestRunner.Create;
   try
     Runner.AddSuite(TCanarySuite.Create('inventory canary'));
-    if Runner.InventoryLine <> TEST_INVENTORY_PREFIX + '1'#9'2' then
+    if Runner.InventoryLine <> TEST_INVENTORY_PREFIX + '1'#9 + IntToStr(CanaryTests) then
     begin
       WriteLn(ErrOutput, 'FATAL: inventory protocol mismatch: ',
         Runner.InventoryLine);
@@ -436,11 +481,11 @@ begin
         tsFail: Inc(Failed);
       end;
 
-    if (Passed <> 2) or (Failed <> 0) then
+    if (Passed <> CanaryTests) or (Failed <> 0) then
     begin
       WriteLn(ErrOutput, Format(
-        'FATAL: expected 2 passes / 0 fail; got %d pass / %d fail',
-        [Passed, Failed]));
+        'FATAL: expected %d passes / 0 fail; got %d pass / %d fail',
+        [CanaryTests, Passed, Failed]));
       Halt(14);
     end;
 

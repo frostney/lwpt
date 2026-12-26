@@ -1321,8 +1321,8 @@ begin
     Run := RunLwpt(['test', '--verbose', '--jobs=1'], ProjectRoot,
       Environment);
     RequireSuccess('unbounded search entry run ' + IntToStr(Attempt), Run);
-    Expect<Boolean>(Pos('cache bypass: unavailable '
-      + '(ELWPTUnboundedCompilerInputs', Run.Stdout) > 0).ToBe(True);
+    Expect<Boolean>(Pos('cache bypass: unavailable (', Run.Stdout) > 0).ToBe(True);
+    Expect<Boolean>(Pos('option "-Fiincs/$FPCTARGET/../../incs"', Run.Stdout) > 0).ToBe(True);
     Expect<Boolean>(Pos('cache hit:', Run.Stdout) = 0).ToBe(True);
     if Attempt = 3 then
       Expect<Boolean>(Pos('SEARCH V=2', Run.Stdout) > 0).ToBe(True)
@@ -1365,8 +1365,8 @@ begin
       Environment);
     RequireSuccess('macro chain run ' + IntToStr(Attempt), Run);
     Expect<Boolean>(Pos('SEARCH V=1', Run.Stdout) > 0).ToBe(True);
-    Expect<Boolean>(Pos('cache bypass: unavailable '
-      + '(ELWPTUnboundedCompilerInputs', Run.Stdout) > 0).ToBe(True);
+    Expect<Boolean>(Pos('cache bypass: unavailable (', Run.Stdout) > 0).ToBe(True);
+    Expect<Boolean>(Pos('option "-Fi$LWPT_FIXTURE_CHAIN_0$"', Run.Stdout) > 0).ToBe(True);
   end;
 end;
 

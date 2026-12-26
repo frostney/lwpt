@@ -26,13 +26,15 @@ uses
   PScanner,
   SysUtils,
 
+  LWPT.Analysis.Includes,
   LWPT.Analysis.Pascal,
   LWPT.Core,
   LWPT.Lint.Model;
 
 const
+  StringKind = 'string';
   MaxIncludes = 8192;
-  MaxIncludeDepth = 16;
+  LintMaxIncludeDepth = 16;
   MaxSyntaxDepth = 192;
   { First letter of the name that the parser reads instead of a word it would
     take as syntax. }
@@ -212,6 +214,8 @@ end;
 
 procedure TLWPTLintInputs.Load(const ASource: TLWPTLintSource);
 var
+  Search: PLWPTProjectSearch;
+  Includes: TLWPTProjectIncludes;
   I: Integer;
 begin
   if ASource.Loaded then Exit;
@@ -221,7 +225,14 @@ begin
   Inc(FBytes, Length(ASource.Bytes));
   if FBytes > LintMaxSourceBytes then
     raise ELWPTLintError.Create('lint source byte budget exceeded');
-  ASource.Tokens := TokenizePascal(ASource.Bytes, ASource.Info.RootRelativePath);
+  Search := @FProjects[ASource.Info.ProjectIndex].Search;
+  Includes := TLWPTProjectIncludes.Create(FRoot, Search^.IncludeDirectories);
+  try
+    ASource.Tokens := TokenizePascal(ASource.Bytes, ASource.Info.RootRelativePath,
+      False, False, Includes.Read, nil, @Search^.Comments);
+  finally
+    Includes.Free;
+  end;
   for I := 0 to High(ASource.Tokens) do ChargeItem;
   ASource.AdaptSyntax;
   if ASource.Selected <> nil then AddTokens(ASource);
@@ -321,16 +332,16 @@ begin
   if (Length(Path) > 1) and (Path[1] = '''') and (Path[Length(Path)] = '''') then
     Path := AnsiDequotedStr(Path, '''');
   Candidate := nil;
-  if (Origin <> nil) and SameText(ExtractFileExt(Path), '.inc')
+  if (Origin <> nil) and SameText(ExtractFileExt(Path), INCLUDE_EXTENSION)
     and not (Path[1] in ['/', '\', '~']) and (Pos(':', Path) = 0) then
   begin
     Project := FProjects[Origin.Info.ProjectIndex];
     Candidate := InDirectory(Copy(Origin.Info.AbsolutePath, 1,
       LastDelimiter(PathDelim, Origin.Info.AbsolutePath)));
     if Candidate = nil then
-      for Dir in Project.UnitDirs do
+      for Dir in Project.Search.IncludeDirectories do
       begin
-        Candidate := InDirectory(ResolveStoragePath(Project.Root, Dir));
+        Candidate := InDirectory(Dir);
         if Candidate <> nil then Break;
       end;
   end;
@@ -559,6 +570,15 @@ end;
 procedure TLWPTLintSource.AdaptSyntax;
 var
   I, J, K, Start: Integer;
+
+  { The parts of one string constant that touch, such as `a`#10. }
+  function Touches(const AToken: Integer): Boolean;
+  begin
+    Result := (AToken > 0) and (AToken <= High(Tokens)) and (Tokens[AToken - 1].Kind = ptString)
+      and (Tokens[AToken].Kind = ptString)
+      and (Tokens[AToken - 1].Offset + Tokens[AToken - 1].Length = Tokens[AToken].Offset);
+  end;
+
 begin
   ParserBytes := Bytes;
   SetLength(Renamed, Length(Tokens));
@@ -574,6 +594,27 @@ begin
     begin
       ParserBytes[Start + 1] := '''';
       ParserBytes[Start + 2] := ' ';
+    end;
+    { FCL does not know strings that span lines. An empty string has the
+      same place in the syntax as the constant that contains one. Line
+      ends stay for the positions. }
+    if (Tokens[I].Kind = ptString) and Tokens[I].Multiline then
+    begin
+      J := I;
+      while Touches(J) do Dec(J);
+      Start := Tokens[J].Offset + 1;
+      J := I;
+      while Touches(J + 1) do Inc(J);
+      for K := Start to Tokens[J].Offset + Tokens[J].Length do
+        if not (Bytes[K] in [#10, #13]) then ParserBytes[K] := ' ';
+      { Two quotes do not fit before a line end, but a digit does. }
+      if Bytes[Start + 1] in [#10, #13] then ParserBytes[Start] := '0'
+      else
+      begin
+        ParserBytes[Start] := '''';
+        ParserBytes[Start + 1] := '''';
+      end;
+      Continue;
     end;
     { nostackframe only affects assembly generation, which is outside
       this syntax tree. Keep the modifier in the raw token stream. }
@@ -854,7 +895,7 @@ begin
   case AExpr.Kind of
     pekIdent: Result := 'identifier';
     pekNumber: Result := 'number';
-    pekString: Result := 'string';
+    pekString: Result := StringKind;
     pekSet: Result := 'set';
     pekNil: Result := 'nil';
     pekBoolConst: Result := 'boolean';
@@ -1000,7 +1041,10 @@ begin
     Item.Column := Source.Tokens[Index].Column;
     Item.Text := TLWPTLintItem(Source.Selected.Tokens[Index]).Text;
     if (AElement is TPrimitiveExpr) and (Source.Tokens[Index].Kind = ptString) then
+    begin
+      Item.Kind := StringKind;
       Item.Name := Item.Text;
+    end;
     if Source.Renamed[Index] and SameText(Item.Name, Source.ParserName(Index)) then
       Item.Name := Source.OriginalName(Index)
     else if Source.HasRenamed and (Pos('.', Item.Name) <> 0) and (Pos(StandInLetter, Item.Name) <> 0)
@@ -1028,6 +1072,8 @@ begin
 end;
 
 function TLWPTLintTree.NewScanner: TLWPTLintScanner;
+var
+  Comments: PLWPTPascalCommentMode;
 begin
   Result := TLWPTLintScanner.Create(FInputs);
   try
@@ -1041,7 +1087,11 @@ begin
     Result.AddDefine('CPU64', True);
     Result.AddDefine('ENDIAN_LITTLE', True);
     Result.AddMacro('FPC_FULLVERSION', '30202', True);
-    Result.MaxIncludeStackDepth := MaxIncludeDepth;
+    { Of the compiler flags only the comment mode counts here. }
+    Comments := @FInputs.FProjects[FSource.Info.ProjectIndex].Search.Comments;
+    if Comments^.Flat and not Comments^.Uncertain then
+      Result.CurrentModeSwitches := Result.CurrentModeSwitches - [msNestedComment];
+    Result.MaxIncludeStackDepth := LintMaxIncludeDepth;
   except
     Result.Free;
     raise;
@@ -1238,7 +1288,7 @@ begin
         Inputs.Load(Source);
       end;
       for Entry in ASelected do
-        if not SameText(ExtractFileExt(Entry.RootRelativePath), '.inc') then
+        if not SameText(ExtractFileExt(Entry.RootRelativePath), INCLUDE_EXTENSION) then
         begin
           Tree := TLWPTLintTree.Create(Inputs, Inputs.Find(Entry.RootRelativePath));
           try
@@ -1248,7 +1298,7 @@ begin
           end;
         end;
       for Entry in ASelected do
-        if SameText(ExtractFileExt(Entry.RootRelativePath), '.inc') then
+        if SameText(ExtractFileExt(Entry.RootRelativePath), INCLUDE_EXTENSION) then
           CheckFragment(Inputs.Find(Entry.RootRelativePath));
     except
       FreeLintFiles(Result);

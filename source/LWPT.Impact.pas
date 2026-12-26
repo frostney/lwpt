@@ -256,7 +256,7 @@ begin
   Ext := LowerCase(ExtractFileExt(Name));
   Stem := ChangeFileExt(Name, '');
   IsUnit := Listed(Ext, UnitSourceExtensions) or (Ext = CompiledUnitExtension);
-  IsInclude := (Ext <> '') and Listed(Ext, IncludeExtensions);
+  IsInclude := Listed(Ext, IncludeExtensions);
   Qualified := SplitQualifier(Stem, Base) <> uqGeneric;
   for Edge in AGraph.Edges do
   begin
