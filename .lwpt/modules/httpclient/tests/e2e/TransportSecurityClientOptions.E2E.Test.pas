@@ -3091,8 +3091,8 @@ end;
 
 { Live network: a publicly trusted host is the only way to show that
   anchors-only ignores the platform store while system-plus-anchors keeps
-  it. Self-skips unless LWPT_ENABLE_NETWORK=1, and on a clean resolve or
-  connect failure, like the other live-network programs. }
+  it. Self-skips unless LWPT_ENABLE_NETWORK=1, and when a plain request
+  cannot resolve, connect or finish before its deadline. }
 procedure TTransportSecurityClientOptionsE2ETests.TestLiveTrustModesDifferOnSystemStore;
 var
   Error: string;
@@ -3117,18 +3117,25 @@ var
   end;
 
   { The network can also fail after an earlier request succeeded. A plain
-    request then tells a dead network from a trust mode that hangs: with
-    a live network, the second result of ATLS counts. }
+    request then tells a dead network from a trust mode that hangs. The
+    mode has a second try, as the network can recover in between. }
   function Reached(const ATLS: TTransportSecurityClientOptions; out AError: string): Boolean;
   var
+    Attempt: Integer;
     Plain: string;
   begin
-    AError := Request(ATLS);
-    if not IsUnreachable(AError) then Exit(True);
-    Plain := Request(DefaultHTTPRequestOptions.TLS);
-    Result := not IsUnreachable(Plain);
-    if Result then AError := Request(ATLS)
-    else WriteLn('  [skip] ', LIVE_HTTPS_URL, ' unreachable: ', Plain);
+    Result := True;
+    for Attempt := 1 to 2 do
+    begin
+      AError := Request(ATLS);
+      if not IsUnreachable(AError) then Exit;
+      Plain := Request(DefaultHTTPRequestOptions.TLS);
+      if IsUnreachable(Plain) then
+      begin
+        WriteLn('  [skip] ', LIVE_HTTPS_URL, ' unreachable: ', Plain);
+        Exit(False);
+      end;
+    end;
   end;
 
 begin
