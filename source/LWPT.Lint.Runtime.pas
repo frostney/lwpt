@@ -362,7 +362,8 @@ begin
 end;
 
 { Executes one more statement of the rule. The whole run is checked in between,
-  so it can go over its limits by the share of one rule. }
+  so it can go over its limits by the share of one rule. Those errors name no
+  rule, because the one that crosses the limit need not be an expensive one. }
 procedure TLWPTLintInterpreter.Resume(var AProgress: TLWPTLintProgress;
   const ATerm: TLWPTLintTerm);
 begin
@@ -376,9 +377,11 @@ begin
   AProgress.Steps := FSteps;
   AProgress.Allocated := FAllocated;
   if FRunSteps > Int64(LintMaxSteps) * LintMaxRuleShares then
-    Fail(ATerm, 'instruction budget of all rules exceeded, enable fewer rules or select fewer files');
+    raise ELWPTLintError.Create(
+      'instruction budget of all rules exceeded, enable fewer rules or select fewer files');
   if FRunAllocated > Int64(LintMaxAllocation) * LintMaxRuleShares then
-    Fail(ATerm, 'allocation budget of all rules exceeded, enable fewer rules or select fewer files');
+    raise ELWPTLintError.Create(
+      'allocation budget of all rules exceeded, enable fewer rules or select fewer files');
 end;
 
 { Most rules loop over all files. A file that is not in memory has to be built

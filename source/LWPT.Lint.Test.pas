@@ -23,7 +23,7 @@ type
   private
     FRoot: string;
     function Evaluate(const ABody: string): TLWPTLintReport;
-    procedure Reject(const ABody, AReason: string);
+    procedure Reject(const ABody, AReason: string; const ANamesRule: Boolean = True);
     function LintTree(const ASelector: string; const AMaxItems: Integer): string;
     function SmallestLimit(const ASelector: string): Integer;
   protected
@@ -85,7 +85,7 @@ begin
   end;
 end;
 
-procedure TLWPTLintTests.Reject(const ABody, AReason: string);
+procedure TLWPTLintTests.Reject(const ABody, AReason: string; const ANamesRule: Boolean);
 var
   MessageText: string;
 begin
@@ -95,7 +95,7 @@ begin
   except
     on E: ELWPTLintError do MessageText := E.Message;
   end;
-  Expect<Boolean>(Pos('style.rules:', MessageText) > 0).ToBe(True);
+  Expect<Boolean>(Pos('style.rules:', MessageText) > 0).ToBe(ANamesRule);
   Expect<Boolean>(Pos(AReason, MessageText) > 0).ToBe(True);
 end;
 
@@ -363,7 +363,8 @@ begin
   Expect<Integer>(Evaluate(Rules(FewRules, Search + Search)).RulesRun).ToBe(FewRules + 1);
   Reject(Rules(FewRules, Search + Search) + Rule('Runaway', Search + Search + Search),
     'Local.Runaway: instruction budget exceeded');
-  Reject(Rules(ManyRules, Search + Search), 'instruction budget of all rules exceeded');
+  { The rule that crosses a limit of the run need not be an expensive one. }
+  Reject(Rules(ManyRules, Search + Search), 'instruction budget of all rules exceeded', False);
   { 1,024 texts of 32 KiB in each rule. }
   Loops := '';
   for I := 1 to 10 do Loops := Loops + 'for f' + IntToStr(I) + ' in files do ';
@@ -373,7 +374,7 @@ begin
   Reject(Rules(1, Loops + 'begin t := lowercase(s); t := lowercase(t) end; '),
     'Local.R1: allocation budget exceeded');
   Reject(Rules(ManyRules + ManyRules, Loops + 't := lowercase(s); '),
-    'allocation budget of all rules exceeded');
+    'allocation budget of all rules exceeded', False);
   { 128 rules may not each fill their variables. }
   Loops := '';
   for I := 1 to 24 do Loops := Loops + 'v' + IntToStr(I) + ' := lowercase(s + s); ';
