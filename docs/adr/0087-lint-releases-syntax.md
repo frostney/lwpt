@@ -66,8 +66,9 @@ inside an `if` or a nested block runs for its rule alone.
 
 Two limits remain for hostile input, and a project cannot change them. The
 entries in use at one time may not exceed 3,000,000. One run may build 20 times
-that. Every 64 bytes that are scanned count as one more entry there, because a
-file of comments has no entries and still takes time. The include budgets of
+that. Each file that is read, includes too, and every 64 bytes of it count as
+one more entry there, because a file of comments has no entries and still takes
+time. The include budgets of
 ADR-0067 count a module the first time only.
 
 ## Consequences
