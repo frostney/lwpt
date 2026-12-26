@@ -56,6 +56,8 @@ type
     {$ENDIF}
     Inputs: TLWPTDependencyInputs;
     Files, Uncertainties, LinkedObjects, LinkedResources, Substitutions: TStringArray;
+    { Why a result of this entry cannot be reused, with its location. }
+    Problems: TStringArray;
     UnitMacros: TLWPTUnitMacros;
     TraceFailed, Aliases, ChangesSearchPath, UnverifiedLink, UsesDefaultSource: Boolean;
     Edges: array of TLWPTDependencyEdge;
@@ -78,6 +80,8 @@ type
   end;
 
 function DependencyPath(const APath: string): string;
+{ PATH:LINE, or only the path when no line is known. }
+function SourceLocation(const APath: string; const ALine: Integer): string;
 function EffectiveIncludeName(const ASource, AName: string): string;
 { The names that FPC tries for one operand along the entire path, in turn. }
 function IncludeNames(const AName: string): LWPT.Core.TStringArray;
@@ -130,6 +134,7 @@ type
     function Comments(const ARef: TLWPTReference): TLWPTPascalCommentMode;
     procedure InspectAlias(const APath: string);
     procedure Warn(const AMessage: string);
+    procedure Problem(const AFrom: string; const ALine: Integer; const AReason: string);
     function RepeatsAncestor(const AVisit: TLWPTDependencyVisit): Boolean;
     procedure Enqueue(const APath: string; const AFragment, AInclude: Boolean;
       const AComments: TLWPTPascalCommentMode);
@@ -163,6 +168,12 @@ function DependencyPath(const APath: string): string;
 begin
   if APath = '' then Exit('');
   Result := RelativeTo(IncludeTrailingPathDelimiter(GetCurrentDir), ExpandFileName(APath));
+end;
+
+function SourceLocation(const APath: string; const ALine: Integer): string;
+begin
+  Result := APath;
+  if ALine > 0 then Result := Result + ':' + IntToStr(ALine);
 end;
 
 function TLWPTDependencyIndex.Display(const AFull: string): string;
@@ -394,6 +405,12 @@ procedure TLWPTDependencyTrace.Warn(const AMessage: string);
 begin
   if IsWellFormedTreePath(AMessage) then FWarnings.Add(AMessage)
   else FWarnings.Add(EscapeTreePath(AMessage));
+end;
+
+procedure TLWPTDependencyTrace.Problem(const AFrom: string; const ALine: Integer;
+  const AReason: string);
+begin
+  AppendUnique(FGraph.Problems, SourceLocation(FIndex.Display(AFrom), ALine) + ': ' + AReason);
 end;
 
 function TLWPTDependencyTrace.RepeatsAncestor(const AVisit: TLWPTDependencyVisit): Boolean;
@@ -659,6 +676,7 @@ begin
   begin
     FGraph.TraceFailed := True;
     Warn(FIndex.Display(AFrom) + ': invalid reference spelling');
+    Problem(AFrom, ARef.Line, 'invalid reference spelling');
     Exit(False);
   end;
   { A bare unit name has the same search order throughout this entry.
@@ -729,18 +747,26 @@ procedure TLWPTDependencyTrace.FollowMacros(const AFrom: string; const ARef: TLW
 var
   Possible: TLWPTReference;
   Macro, Other: TLWPTUnitMacro;
+
+  procedure Untraceable;
+  begin
+    FGraph.TraceFailed := True;
+    Problem(AFrom, ARef.Line, 'cannot follow macro "' + Macro.Name + '" in unit name "'
+      + ARef.Name + '"');
+  end;
+
 begin
   for Macro in FGraph.Inputs.UnitMacros do
     if SameText(ARef.Name, Macro.Name) and (ARef.ExplicitPath = '') then
     begin
       for Other in FGraph.Inputs.UnitMacros do
-        if SameText(Macro.Replacement, Other.Name) then FGraph.TraceFailed := True;
+        if SameText(Macro.Replacement, Other.Name) then Untraceable;
       Possible := ARef;
       Possible.Name := Macro.Replacement;
-      if not FollowUnit(AFrom, Possible) then FGraph.TraceFailed := True;
+      if not FollowUnit(AFrom, Possible) then Untraceable;
     end
     else if Pos('.' + UpperCase(Macro.Name) + '.', '.' + UpperCase(ARef.Name) + '.') > 0 then
-      FGraph.TraceFailed := True;
+      Untraceable;
 end;
 
 procedure TLWPTDependencyTrace.Visit(const AVisit: TLWPTDependencyVisit);
@@ -748,6 +774,7 @@ var
   Refs: TLWPTSourceReferences;
   Ref: TLWPTReference;
   Macro: TLWPTUnitMacro;
+  Trouble: TLWPTReferenceProblem;
   Name: string;
 begin
   try
@@ -760,12 +787,15 @@ begin
       if not FGraph.Inputs.ForFingerprint and not (E is ELWPTPascalAnalysisError) then raise;
       FGraph.TraceFailed := True;
       Warn(E.Message);
+      { The message already names the file and position. }
+      AppendUnique(FGraph.Problems, E.Message);
       Exit;
     end;
   end;
   if Refs.ChangesSearchPath then FGraph.ChangesSearchPath := True;
   if Refs.Incomplete then FGraph.TraceFailed := True;
   if Refs.UnverifiedLink then FGraph.UnverifiedLink := True;
+  for Trouble in Refs.Problems do Problem(AVisit.Path, Trouble.Line, Trouble.Reason);
   for Name in Refs.LinkedObjects do AppendUnique(FGraph.LinkedObjects, Name);
   for Name in Refs.LinkedResources do AppendUnique(FGraph.LinkedResources, Name);
   for Name in Refs.Substitutions do AppendUnique(FGraph.Substitutions, Name);

@@ -21,6 +21,7 @@ type
     procedure TestSourceIncludePath;
     procedure TestExternalInclude;
     procedure TestIncludedMode;
+    procedure TestReasons;
     procedure TestPrerequisiteOutputs;
   end;
 
@@ -88,6 +89,85 @@ begin
   Expect<Boolean>(Pos('cache miss: unbounded-inputs', Log) > 0).ToBe(True);
 end;
 
+{ A build that reuses nothing has to say which construct prevented it. }
+procedure TLWPTUnitSources.TestReasons;
+var
+  Log: string;
+
+  procedure Check(const AText: string);
+  begin
+    if Pos(AText, Log) = 0 then Fail('missing "' + AText + '" in'#10 + Log);
+  end;
+
+  procedure CheckSources;
+  begin
+    Check('src/Side.pas:3: unverified linker input images.rc');
+    Check('src/Extra.inc:2: time-dependent source substitution %TIME%');
+    Check('src/Bridge.pas:2: unresolved include "Absent.inc"');
+  end;
+
+begin
+  WriteTextFile(FRoot + '/src/Side.pas', 'unit Side; {$mode delphi} interface'#10
+    + 'function Echo: Integer; implementation'#10
+    + '{$ifdef NEVER_DEFINED}{$R images.rc}{$endif}{$I Extra.inc}'#10
+    + 'function Echo: Integer; begin Result := {$i Value.inc} end; end.'#10);
+  WriteTextFile(FRoot + '/src/Extra.inc', #10'const Built = {$I %TIME%};'#10);
+  WriteTextFile(FRoot + '/src/Bridge.pas', 'unit Bridge; {$mode delphi} interface'#10
+    + '{$ifdef NEVER_DEFINED}{$I Absent.inc}{$endif}'#10
+    + 'function Mirror: Integer; implementation uses Provider;'#10
+    + 'function Mirror: Integer; begin Result := Get end; end.'#10);
+  WriteTextFile(FRoot + '/src/Probe.Test.pas',
+    'program Probe; uses Bridge, Side; begin if Mirror + Echo <> 52 then Halt(7) end.'#10);
+  Log := Invoke(['build', '--verbose']);
+  Check('cache miss: unbounded-inputs: ');
+  CheckSources;
+  Log := Invoke(['test', '--verbose', 'src/Probe.Test.pas']);
+  Check('cache bypass: unavailable (');
+  CheckSources;
+  Log := Invoke(['build']);
+  Expect<Integer>(Pos('Extra.inc', Log)).ToBe(0);
+  { The log of a failing entry is printed also without --verbose. }
+  WriteTextFile(FRoot + '/src/main.pas', 'program Demo; uses Bridge, Side; begin Missing end.'#10);
+  Log := Invoke(['build'], '', 1);
+  Delete(Log, 1, Pos('(log: ', Log) + Length('(log: ') - 1);
+  Log := ReadBinaryFile(FRoot + '/' + Copy(Log, 1, Pos(')', Log) - 1));
+  Check('cache miss: unbounded-inputs' + LineEnding);
+  Expect<Integer>(Pos('Extra.inc:', Log)).ToBe(0);
+  WriteTextFile(FRoot + '/src/main.pas', 'program Demo;' + ProgramBody);
+  { A complete result can still be reused when its units cannot. }
+  WriteTextFile(FRoot + '/src/Extra.inc', '{$I ../src/Value.inc}'#10);
+  WriteTextFile(FRoot + '/src/Value.inc', '{ empty }'#10);
+  WriteTextFile(FRoot + '/src/Side.pas', 'unit Side; {$mode delphi} interface'#10
+    + 'function Echo: Integer; implementation'#10
+    + '{$I Extra.inc}'#10
+    + 'function Echo: Integer; begin Result := 10 end; end.'#10);
+  WriteTextFile(FRoot + '/src/Bridge.pas', 'unit Bridge; {$mode delphi} interface '
+    + 'function Mirror: Integer; implementation uses Provider; '
+    + 'function Mirror: Integer; begin Result := Get end; end.'#10);
+  Log := Invoke(['build', '--verbose']);
+  Check('cache miss: no-result');
+  Check('unit cache bypass: src/Extra.inc:1: explicit path');
+  WriteTextFile(FRoot + '/src/Extra.inc', #10);
+  Log := Invoke(['build', '--verbose']);
+  Check('unit cache: nothing restored: no-result');
+  { A failing test prints its log. Only a verbose one explains the units. }
+  WriteTextFile(FRoot + '/src/Broken.Test.pas', 'program Broken; uses Bridge; begin WriteLn(''broken''); Halt(3) end.'#10);
+  Log := Invoke(['test', 'src/Broken.Test.pas'], '', 1);
+  Expect<Integer>(Pos('unit cache', Log)).ToBe(0);
+  Expect<Boolean>(Pos('broken', Log) > 0).ToBe(True);
+  RecursiveDelete(FCache);
+  Log := Invoke(['test', '--verbose', 'src/Broken.Test.pas'], '', 1);
+  Check('unit cache: nothing restored: no-result');
+  { The compile succeeds, but writes a file LWPT does not know. }
+  WriteTextFile(FRoot + '/src/Extra.inc', 'resourcestring Text = ''text'';'#10);
+  Log := Invoke(['build', '--verbose']);
+  Check('unit cache: not stored: unsupported file beside the units: Side.rsj');
+  WriteTextFile(FRoot + '/' + FTool + '.toml', StringReplace(Manifest,
+    'output = "build/demo"', 'output = "build/demo", flags = ["-Fuopts/*/../../src"]', []));
+  Log := Invoke(['build', '--verbose']);
+  Check('could not verify all compiler inputs: option "-Fuopts/*/../../src"');
+end;
+
 procedure TLWPTUnitSources.TestExternalInclude;
 var
   Log: string;
@@ -97,7 +177,7 @@ begin
   WriteTextFile(FRoot + '/src/One.Test.pas', 'program One;' + ProgramBody);
   WriteTextFile(FRoot + '/../outside.inc', '12'#10);
   Log := Invoke(['build', '--run', '--verbose']);
-  Expect<Boolean>(Pos('explicit unit or include path', Log) > 0).ToBe(True);
+  Expect<Boolean>(Pos(': explicit path', Log) > 0).ToBe(True);
   Expect<Boolean>(Pos('total=54', Log) > 0).ToBe(True);
   Log := Invoke(['test', '--verbose']);
   Expect<Boolean>(Pos('total=54', Log) > 0).ToBe(True);
@@ -296,6 +376,7 @@ end;
 procedure TLWPTUnitSources.SetupTests;
 begin
   Test('an include can set the comment mode without preventing reuse', TestIncludedMode);
+  Test('verbose output names what prevented reuse', TestReasons);
   Test('explicit external includes cannot seed unit reuse', TestExternalInclude);
   Test('a prerequisite discards units only when the compile reads its output', TestPrerequisiteOutputs);
   Test('the implicit search directory distinguishes adjacent units', TestAdjacentUnits);

@@ -69,7 +69,9 @@ type
   TLWPTUnitInputs = record
     Context: string;
     Sources, RequiredPaths: TStringArray;
-    ExplicitPaths: Boolean;
+    { Why the units cannot be reused: the first input that a source names
+      itself, or what left Context empty. }
+    ExplicitInput, Bypass: string;
   end;
   PLWPTUnitInputs = ^TLWPTUnitInputs;
 
@@ -324,6 +326,9 @@ procedure RepairBuildSessions(const AProjectRoot: string;
 procedure RepairBuildSessions(const AProjectRoot, ATemporaryRoot: string;
   out ARemoved, ARetained: Integer;
   out ATemporaryRootCleaned: Boolean); overload;
+{ Collect every reason, so that fixing one does not only reveal the next.
+  The text has to fit one line of a log. }
+procedure AddBypass(var ABypass: string; const AReason: string);
 
 implementation
 
@@ -720,7 +725,9 @@ end;
 type
   TLWPTInputDigests = class(TFPStringHashTable)
   public
-    Unreadable: Boolean;
+    { The first path that could not be read. }
+    Unreadable: string;
+    procedure MarkUnreadable(const APath: string);
   end;
 
   TLWPTUnitInputDigests = class(TLWPTInputDigests)
@@ -728,6 +735,11 @@ type
     constructor Create;
     destructor Destroy; override;
   end;
+
+procedure TLWPTInputDigests.MarkUnreadable(const APath: string);
+begin
+  if Unreadable = '' then Unreadable := APath;
+end;
 
 constructor TLWPTUnitInputDigests.Create;
 begin
@@ -740,6 +752,17 @@ destructor TLWPTUnitInputDigests.Destroy;
 begin
   Files.Free;
   inherited Destroy;
+end;
+
+procedure AddBypass(var ABypass: string; const AReason: string);
+const
+  MaximumLength = 2048;
+  More = '; and more';
+begin
+  if ABypass = '' then ABypass := AReason
+  else if EndsStr(More, ABypass) or (Pos(AReason, ABypass) > 0) then Exit
+  else if Length(ABypass) + Length(AReason) > MaximumLength then ABypass := ABypass + More
+  else ABypass := ABypass + '; ' + AReason;
 end;
 
 { An unreadable candidate in a broad directory walk may never be
@@ -757,7 +780,7 @@ function InputFileContent(const APath: string; const ASnapshot: Boolean;
   var
     Info: TSearchRec;
   begin
-    if ADigests <> nil then ADigests.Unreadable := True;
+    if ADigests <> nil then ADigests.MarkUnreadable(APath);
     Result := 'unreadable';
     if SysUtils.FindFirst(APath, faAnyFile or faSymLink, Info) = 0 then
     try
@@ -941,14 +964,14 @@ var
     Entries.CaseSensitive := True;
     try
       ScanInputDirectory(ADir, dsNames, Entries, Unreadable);
-      if Unreadable and (ADigests <> nil) then ADigests.Unreadable := True;
+      if Unreadable and (ADigests <> nil) then ADigests.MarkUnreadable(ADir);
       Entries.Sort;
       for i := 0 to Entries.Count - 1 do
       begin
         Full := Base + Entries[i];
         if SysUtils.FindFirst(Full, faAnyFile or faSymLink, Search) <> 0 then
         begin
-          if ADigests <> nil then ADigests.Unreadable := True;
+          if ADigests <> nil then ADigests.MarkUnreadable(Full);
           Continue;
         end;
         try
@@ -1281,7 +1304,7 @@ var
 
   procedure MarkUnbounded(const AReason: string);
   begin
-    if AFiles.Unbounded = '' then AFiles.Unbounded := AReason;
+    AddBypass(AFiles.Unbounded, AReason);
   end;
 
   function ReadIndex(const APath: string): Integer;
@@ -1374,7 +1397,7 @@ var
       except
         on E: ELWPTError do
         begin
-          if ReadingDefaults then MarkUnbounded('unreadable FPC configuration');
+          if ReadingDefaults then MarkUnbounded('unreadable FPC configuration ' + APath);
           State := '';
           Content := '';
         end;
@@ -1415,7 +1438,8 @@ var
           begin
             Exhausted := False;
             Operand := ExpandedOption(ARequest^, Line, Exhausted);
-            if Exhausted then MarkUnbounded('default FPC configuration');
+            if Exhausted then
+              MarkUnbounded('option "' + Line + '" in default FPC configuration ' + APath);
             Append(AFiles.DefaultOptions, Operand);
           end;
         end
@@ -1627,7 +1651,8 @@ begin
   for i := 0 to High(AReadFiles) do
   begin
     Recorded := PathState(AProjectRoot, AReadFiles[i], nil, AReadStates[i] = '', ADigests);
-    if StartsStr(UNREADABLE_INPUT_PREFIX, Recorded) then ABypass := 'unreadable compiler option file';
+    if StartsStr(UNREADABLE_INPUT_PREFIX, Recorded) then
+      AddBypass(ABypass, 'unreadable compiler option file ' + AReadFiles[i]);
     if not InputStateMatchesCapture(Recorded, AReadStates[i])
        or not InputStateMatchesCapture(PathState(AProjectRoot,
          AReadFiles[i], nil, AReadStates[i] = '', nil), AReadStates[i]) then
@@ -1777,16 +1802,26 @@ var
   begin
     Result := (AOption = '-B') or (AOption = '-B+')
       or (Copy(AOption, 1, 3) = '-Ur') or (Copy(AOption, 1, 2) = '-v');
+    if Result then AUnits.Bypass := 'option ' + AOption;
   end;
 
 begin
   AUnits := Default(TLWPTUnitInputs);
-  if (ARequest.UnitViewKey <> '') or (Length(ARequest.CompilerArguments) < 2)
-     or (AView.Search.DynamicUnit <> '') or (AView.Search.DynamicInclude <> '')
-     or AView.Search.DynamicLink or (AView.Search.Unreadable <> '') then Exit;
+  if ARequest.UnitViewKey <> '' then AUnits.Bypass := 'platform unit variants'
+  else if AView.Search.DynamicUnit <> '' then
+    AUnits.Bypass := 'dynamic unit search path ' + AView.Search.DynamicUnit
+  else if AView.Search.DynamicInclude <> '' then
+    AUnits.Bypass := 'dynamic include search path ' + AView.Search.DynamicInclude
+  else if AView.Search.DynamicLink then AUnits.Bypass := 'dynamic link search path'
+  else if AView.Search.Unreadable <> '' then
+    AUnits.Bypass := 'unreadable search path ' + AView.Search.Unreadable;
+  if AUnits.Bypass <> '' then Exit;
+  AUnits.Bypass := 'compiler arguments without a separate program';
+  if Length(ARequest.CompilerArguments) < 2 then Exit;
   Neutral := NeutralBuildCacheRequest(ARequest.BuildRequest, '<unit-cache>');
   if Length(Neutral.Inputs.Sources) <> 1 then Exit;
   if ARequest.CompilerArguments[High(ARequest.CompilerArguments)] <> Neutral.Inputs.EntryPoint then Exit;
+  AUnits.Bypass := '';
   { A configured compiler can inspect the program operand and silently
     select different defines for siblings. Share only the built-in driver. }
   if (AOperation = BUILD_CACHE_OPERATION_TEST_PROGRAM) and not ARequest.ConfiguredCompiler then
@@ -1847,7 +1882,11 @@ begin
     for Item in ADigests.Files do
     begin
       Sep := Pos(#0, Item);
-      if (Sep = 0) or (Length(Item) - Sep <> UnitSourceDigestLength) then Exit;
+      if (Sep = 0) or (Length(Item) - Sep <> UnitSourceDigestLength) then
+      begin
+        AUnits.Bypass := 'unverified compiler input ' + ProjectRelativePath(ARoot, Copy(Item, 1, Pos(#0, Item + #0) - 1));
+        Exit;
+      end;
       Name := Copy(Item, 1, Sep - 1);
       Digest := Copy(Item, Sep + 1, UnitSourceDigestLength);
       Ext := LowerCase(ExtractFileExt(Name));
@@ -1858,7 +1897,11 @@ begin
       end
       else AddField(Fields, 'input', Item);
     end;
-    if Sources.Count = 0 then Exit;
+    if Sources.Count = 0 then
+    begin
+      AUnits.Bypass := 'no source files in the search path';
+      Exit;
+    end;
     SetLength(AUnits.Sources, Sources.Count);
     for I := 0 to Sources.Count - 1 do AUnits.Sources[I] := Sources[I];
     AUnits.Context := TextHash(Fields.Text);
@@ -1875,8 +1918,6 @@ end;
 procedure CaptureLinkedFiles(const AFields: TStrings; const ARoot: string;
   const AGraph: TLWPTDependencyGraph; const ADigests: TLWPTInputDigests;
   var ABypass: string);
-const
-  UnverifiedLinkReason = 'unverified linker input';
 var
   Directories: TStringList;
   Path, Name: string;
@@ -1888,7 +1929,8 @@ var
   begin
     if not LongPathFileExists(AFile) then Exit;
     Digest := InputFileContent(AFile, False, ADigests);
-    if Length(Digest) <> UnitSourceDigestLength then ABypass := UnverifiedLinkReason;
+    if Length(Digest) <> UnitSourceDigestLength then
+      AddBypass(ABypass, UnverifiedLinkReason + ' ' + ProjectRelativePath(ARoot, AFile));
     AddField(AFields, 'linked-candidate', ProjectRelativePath(ARoot, AFile));
     AddField(AFields, 'linked-content', Digest);
     Found := True;
@@ -1907,7 +1949,6 @@ var
   end;
 
 begin
-  if AGraph.UnverifiedLink then ABypass := UnverifiedLinkReason;
   if (Length(AGraph.LinkedResources) = 0) and (Length(AGraph.LinkedObjects) = 0) then Exit;
   Directories := TStringList.Create;
   try
@@ -1937,18 +1978,17 @@ begin
     begin
       AddField(AFields, 'linked-file', Name);
       CaptureCandidates(Name);
-      if not Found then ABypass := 'unresolved linker input';
+      if not Found then AddBypass(ABypass, 'unresolved linker input ' + Name);
     end;
   finally
     Directories.Free;
   end;
 end;
 
-{ FPC handles built-ins before consulting the environment. A clock has
-  no stable value to compare before and after compilation. Only the
-  digest of the named inputs leaves this capture. }
-function SourceSubstitutions(const ARoot: string; const ANames: TStringArray;
-  var ABypass: string): string;
+{ FPC handles built-ins before consulting the environment. The trace
+  already reported a clock or an invalid name with its location. Only
+  the digest of the named inputs leaves this capture. }
+function SourceSubstitutions(const ARoot: string; const ANames: TStringArray): string;
 var
   Bindings: TStringList;
   Name: string;
@@ -1961,15 +2001,12 @@ begin
     begin
       { Already bound by the compiler, target and source identities. }
       if MatchStr(Name, ['FPCVERSION', 'FPCDATE', 'FPCTARGET', 'FPCTARGETCPU',
-        'FPCTARGETOS', 'LINE', 'LINENUM', 'CURRENTROUTINE']) then Continue;
-      if MatchStr(Name, ['DATE', 'DATEYEAR', 'DATEMONTH', 'DATEDAY', 'TIME',
-        'TIMEHOUR', 'TIMEMINUTE', 'TIMESECOND']) then
-        ABypass := 'time-dependent source substitution'
+        'FPCTARGETOS', 'LINE', 'LINENUM', 'CURRENTROUTINE'])
+        or ClockSubstitution(Name) then Continue;
       { The same checkout at a new root can embed a different source path. }
-      else if Name = 'FILE' then AddField(Bindings, Name, ExpandFileName(ARoot))
+      if Name = 'FILE' then AddField(Bindings, Name, ExpandFileName(ARoot))
       else if IsValidIdent(Name) then
-        AddField(Bindings, Name, TextHash(SysUtils.GetEnvironmentVariable(Name)))
-      else ABypass := 'unverified source substitution';
+        AddField(Bindings, Name, TextHash(SysUtils.GetEnvironmentVariable(Name)));
     end;
     Result := TextHash(Bindings.Text);
   finally
@@ -1982,7 +2019,7 @@ end;
   unsuccessful candidates too, in case one later shadows the winner. }
 procedure CaptureExplicitInputs(const AFields: TStrings; const ARoot: string;
   const AView: TLWPTUnitView; const AOptions: TLWPTOptionFiles; const ADigests: TLWPTInputDigests;
-  out ARequired: TStringArray; out AExplicit: Boolean; out ASubstitutions: string;
+  out ARequired: TStringArray; out AExplicit, ASubstitutions: string;
   var ABypass: string);
 var
   Index: TLWPTDependencyIndex;
@@ -1991,6 +2028,12 @@ var
   Edge: TLWPTDependencyEdge;
   Units, Includes: TStringArray;
   SourceMacroCount: Integer;
+  Location, Option, Problem: string;
+
+  procedure MarkExplicit(const AReason: string);
+  begin
+    if AExplicit = '' then AExplicit := AReason;
+  end;
 
   procedure AddDirectories(const ASource: TStringArray; const AMode: TLWPTDirectoryScan;
     out APaths: TStringArray);
@@ -2006,18 +2049,18 @@ var
         SetLength(APaths, Length(APaths) + 1);
         APaths[High(APaths)] := Directory;
       end;
-      if Unreadable then ADigests.Unreadable := True;
+      if Unreadable then ADigests.MarkUnreadable(Directory);
     end;
   end;
 
 begin
   ARequired := nil;
-  AExplicit := False;
+  AExplicit := '';
   Inputs := Default(TLWPTDependencyInputs);
   Inputs.EntryPath := RootedPath(ARoot, AView.Request.Inputs.EntryPoint);
   Inputs.View := AView;
-  if not DefaultSourcePaths(AOptions.DefaultOptions, Units, Includes) then
-    ABypass := 'unresolved default compiler search path';
+  if not DefaultSourcePaths(AOptions.DefaultOptions, Units, Includes, Option) then
+    AddBypass(ABypass, 'unresolved default compiler search path ' + Option);
   Inputs.ForFingerprint := True;
   AddDirectories(Units, dsUnitSources, Inputs.DefaultUnits);
   AddDirectories(Includes, dsAccessible, Inputs.DefaultIncludes);
@@ -2032,15 +2075,22 @@ begin
       dependencies count towards a producer's scheduling coverage. }
     SourceMacroCount := Length(Graph.UnitMacros);
     Inputs.UnitMacros := Graph.UnitMacros;
-    if not CollectCompilerImports(AOptions, Inputs.UnitMacros, Inputs.UnitScopes, Inputs.AutoUnits) then
-      ABypass := 'unverified compiler import';
+    if not CollectCompilerImports(AOptions, Inputs.UnitMacros, Inputs.UnitScopes, Inputs.AutoUnits,
+      Option) then AddBypass(ABypass, 'unverified compiler import ' + Option);
     if (Length(Inputs.UnitMacros) > 0) or (Length(Inputs.UnitScopes) > 0)
       or (Length(Inputs.AutoUnits) > 0) then
     begin
       Graph := Index.Trace(Inputs);
       { A newly discovered source can define another alias. Do not
         reuse a result if the second trace would itself need expanding. }
-      if Length(Graph.UnitMacros) <> SourceMacroCount then Graph.TraceFailed := True;
+      if Length(Graph.UnitMacros) <> SourceMacroCount then
+      begin
+        Graph.TraceFailed := True;
+        if Length(Graph.UnitMacros) > SourceMacroCount then
+          AddBypass(ABypass, 'a unit named by a macro defines the macro '
+            + Graph.UnitMacros[High(Graph.UnitMacros)].Name)
+        else AddBypass(ABypass, 'the macros that name units changed');
+      end;
     end;
     if Graph.UsesDefaultSource then
     begin
@@ -2050,31 +2100,37 @@ begin
         the metadata of unreadable candidates in its input record. }
       AddPathArray(AFields, ARoot, 'traced-sources', Graph.Files, nil, ADigests, Graph.TraceFailed);
     end;
-    ASubstitutions := SourceSubstitutions(ARoot, Graph.Substitutions, ABypass);
+    ASubstitutions := SourceSubstitutions(ARoot, Graph.Substitutions);
     AddField(AFields, 'substitutions', ASubstitutions);
     CaptureLinkedFiles(AFields, ARoot, Graph, ADigests, ABypass);
     { A PPU can refer to a copied resource or an object in its private
       output directory. Never transplant it without those side files. }
-    AExplicit := Graph.UsesDefaultSource or (Length(Graph.LinkedObjects) > 0)
-      or (Length(Graph.LinkedResources) > 0);
+    for Problem in Graph.LinkedObjects do MarkExplicit('linked file ' + Problem);
+    for Problem in Graph.LinkedResources do MarkExplicit('linked resource ' + Problem);
+    if Graph.UsesDefaultSource then MarkExplicit('source from the FPC configuration');
     for Edge in Graph.Edges do
     begin
+      Location := SourceLocation(Edge.Source, Edge.Reference.Line) + ': ';
       if (Edge.Reference.Kind = rkInclude) and (Edge.Resolved = '') then
-        ABypass := 'unresolved include';
+        AddBypass(ABypass, Location + 'unresolved include "' + Edge.Reference.Name + '"');
       if Edge.ExplicitPath or (Edge.Reference.ExplicitPath <> '') then
       begin
-        AExplicit := True;
+        MarkExplicit(Location + 'explicit path');
         AddPathArray(AFields, ARoot, 'explicit', Edge.Candidates, nil, ADigests, Graph.TraceFailed);
         if Edge.Resolved <> '' then
           AddField(AFields, 'resolved', PathState(ARoot, Edge.Resolved, nil, Graph.TraceFailed, ADigests))
-        else ABypass := 'unresolved explicit compiler input';
+        else if Edge.Reference.Kind = rkUnit then
+          AddBypass(ABypass, Location + 'unresolved unit "' + Edge.Reference.Name + '"');
       end;
     end;
-    if Graph.TraceFailed then ABypass := 'incomplete compiler input trace'
+    for Problem in Graph.Problems do AddBypass(ABypass, Problem);
+    { Never depend on a reason to refuse a result. }
+    if Graph.TraceFailed then AddBypass(ABypass, 'incomplete compiler input trace');
+    if Graph.UnverifiedLink then AddBypass(ABypass, UnverifiedLinkReason);
     { A source directive can shadow a restored PPU or read an include
       outside the fingerprinted directories. Serializing the compiles
       cannot make either the unit set or the final executable reusable. }
-    else if Graph.ChangesSearchPath then ABypass := 'source changes the compiler search path';
+    if Graph.ChangesSearchPath then AddBypass(ABypass, 'source changes the compiler search path');
   finally
     Index.Free;
   end;
@@ -2087,10 +2143,9 @@ function CaptureIdentities(
   const AUnits: PLWPTUnitInputs = nil): TLWPTBuildFingerprints;
 var
   EmptyPaths, SearchInputs, Implicit, RequiredPaths: TStringArray;
-  ExplicitPaths: Boolean;
   OptionFiles: TLWPTOptionFiles;
   Fields: TStringList;
-  ManifestFingerprint, SourceDirectory, Unbounded, Key, State, Shared, Substitutions: string;
+  ManifestFingerprint, SourceDirectory, Unbounded, Key, State, Shared, Substitutions, Explicit: string;
   View: TLWPTUnitView;
   NeutralRequest: TLWPTBuildRequest;
   Digests, IndirectDigests: TLWPTInputDigests;
@@ -2130,7 +2185,7 @@ begin
         True, Digests);
       AddField(Fields, Key + '.content', State);
       if UnverifiedInputFile(State) or (State = 'missing') then
-        Result.CacheBypass := 'unverified compiler input ' + Implicit[i];
+        AddBypass(Result.CacheBypass, 'unverified compiler input ' + Implicit[i]);
     end;
     AddPathArray(Fields, AProjectRoot, 'compiler-command-inputs',
       ARequest.CompilerCommandInputs, ARequest.ExcludedPaths, Digests);
@@ -2165,7 +2220,7 @@ begin
       { A relocated compile runs outside the project. Its working
         directory cannot select the project's implicit configuration. }
       if View.RelocateRoot and OptionFiles.ProjectDefault then
-        Result.CacheBypass := 'relocated compiler configuration';
+        AddBypass(Result.CacheBypass, 'relocated compiler configuration');
       { A nested response can change after project roots are filtered
         and before the first compiler fingerprint. Check that decision
         against the same option bytes as the live unit view. }
@@ -2180,10 +2235,10 @@ begin
       { A wrapper can add its own mode option. }
       if ARequest.ConfiguredCompiler then AllowAnyCommentMode(View.Search.Comments);
       CaptureExplicitInputs(Fields, AProjectRoot, View, OptionFiles, Digests,
-        RequiredPaths, ExplicitPaths, Substitutions, Result.CacheBypass);
+        RequiredPaths, Explicit, Substitutions, Result.CacheBypass);
     end;
     if Unbounded <> '' then
-      Result.CacheBypass := 'could not verify all compiler inputs: ' + Unbounded;
+      AddBypass(Result.CacheBypass, 'could not verify all compiler inputs: ' + Unbounded);
     AddStringArray(Fields, 'default-options', OptionFiles.DefaultOptions);
     RequireOptionFilesUnchanged(AProjectRoot, OptionFiles.Names,
       OptionFiles.States, Digests, Result.CacheBypass);
@@ -2221,16 +2276,19 @@ begin
       PathFingerprint(AProjectRoot, ALockPath, EmptyPaths, Digests));
     State := PathFingerprint(AProjectRoot, AModulesPath, ARequest.ExcludedPaths, Digests);
     AddField(Fields, 'modules', State);
-    if (Digests.Unreadable or IndirectDigests.Unreadable)
-       and (Result.CacheBypass = '') then
-      Result.CacheBypass := 'unreadable compiler input';
+    if Digests.Unreadable <> '' then
+      AddBypass(Result.CacheBypass, 'unreadable compiler input '
+        + ProjectRelativePath(AProjectRoot, Digests.Unreadable));
+    if (IndirectDigests <> Digests) and (IndirectDigests.Unreadable <> '') then
+      AddBypass(Result.CacheBypass, 'unreadable compiler input '
+        + ProjectRelativePath(AProjectRoot, IndirectDigests.Unreadable));
     if (Digests is TLWPTUnitInputDigests) and ARequest.CheckUnitView
        and (Result.CacheBypass = '') then
     begin
       DescribeUnitInputs(AProjectRoot, AOperation, State, Substitutions, ARequest, OptionFiles,
         View, SearchInputs, TLWPTUnitInputDigests(Digests), AUnits^);
       AUnits^.RequiredPaths := RequiredPaths;
-      AUnits^.ExplicitPaths := ExplicitPaths;
+      AUnits^.ExplicitInput := Explicit;
     end;
     Fields.LineBreak := #10;
     Shared := TextHash(Fields.Text);

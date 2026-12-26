@@ -877,6 +877,7 @@ var
   Request: TLWPTBuildPublicationRequest;
   First, Changed: TLWPTBuildFingerprints;
   UnitDirs, IncludeDirs: TStringArray;
+  Unverified: string;
 
   function Capture: TLWPTBuildFingerprints;
   begin
@@ -905,9 +906,9 @@ begin
   Request := BasicRequest;
   Request.BuildRequest.Compiler.ID := FPC_COMPILER_ID;
   Expect<Boolean>(DefaultSourcePaths(TStringArray.Create('-Fu../lib/*/../fallback'),
-    UnitDirs, IncludeDirs)).ToBe(False);
+    UnitDirs, IncludeDirs, Unverified)).ToBe(False);
   Expect<Boolean>(DefaultSourcePaths(TStringArray.Create('-Fi../lib/?/..'),
-    UnitDirs, IncludeDirs)).ToBe(False);
+    UnitDirs, IncludeDirs, Unverified)).ToBe(False);
   WriteText(FScratch + '/fpc.cfg', '#CFGDIR extra'#10'#INCLUDE selected.cfg'#10);
   WriteText(FScratch + '/extra/selected.cfg', '-dFIRST');
   First := Capture;
@@ -1168,7 +1169,7 @@ begin
     WriteText(FScratch + '/build/code/value.o', 'first');
     After := Capture;
     Expect<Boolean>(After.Cache <> '').ToBe(True);
-    Expect<Boolean>(Units.ExplicitPaths).ToBe(True);
+    Expect<Boolean>(Units.ExplicitInput <> '').ToBe(True);
     Expect<Boolean>(After.Publication <> Before.Publication).ToBe(True);
     Before := After;
     WriteText(FScratch + '/build/code/value.o', 'other');
@@ -1202,7 +1203,7 @@ begin
     After := Capture;
     Expect<Boolean>(After.Cache <> Before.Cache).ToBe(True);
     Expect<Boolean>(After.Publication <> Before.Publication).ToBe(True);
-    Expect<Boolean>(Units.ExplicitPaths).ToBe(True);
+    Expect<Boolean>(Units.ExplicitInput <> '').ToBe(True);
     { A directory hook output may contain the executable being built.
       Only the generated inputs belong in the reusable fingerprint. }
     WriteText(FScratch + '/source/app.pas', 'program app; {$L+}{$L-} begin end.');
@@ -1212,7 +1213,7 @@ begin
     Request.ExcludedPaths[0] := Request.PublicOutput;
     Before := Capture;
     Expect<Boolean>(Before.Cache <> '').ToBe(True);
-    Expect<Boolean>(Units.ExplicitPaths).ToBe(False);
+    Expect<string>(Units.ExplicitInput).ToBe('');
     WriteText(FScratch + '/build/app', 'output');
     Expect<string>(Capture.Cache).ToBe(Before.Cache);
     WriteText(FScratch + '/build/page.res', 'new page');

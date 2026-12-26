@@ -787,6 +787,14 @@ begin
       [ARequest.OutputKind]);
 end;
 
+{ An error or a file name can contain anything. A diagnostic is one line. }
+function CacheText(const AReason: string): string;
+const
+  MaximumLength = 4096;
+begin
+  Result := BoundedSingleLine(AReason, MaximumLength);
+end;
+
 function NeedsLinkFiles(const AHooks: THookArray): Boolean;
 var
   i: Integer;
@@ -1097,7 +1105,12 @@ begin
 
   if not AUseCache then CacheReason := 'disabled'
   else if AClean then CacheReason := 'clean'
-  else if CacheFingerprint = '' then CacheReason := 'unbounded-inputs'
+  else if CacheFingerprint = '' then
+  begin
+    CacheReason := 'unbounded-inputs';
+    { A failing entry prints its log, also without --verbose. }
+    if AVerbose then CacheReason := CacheReason + ': ' + CacheText(Initial.CacheBypass);
+  end
   else if AUseCache and Assigned(ACache) then
     try
       if MaterializeCached
@@ -1201,6 +1214,7 @@ begin
           if not ReacquireWorkerLease then Exit(False);
         CacheFingerprint := '';
         CacheReason := 'unavailable';
+        if AVerbose then CacheReason := CacheReason + ' (' + CacheText(E.Message) + ')';
       end;
     end
   else if AUseCache then CacheReason := 'unavailable';
@@ -1240,8 +1254,9 @@ begin
       if not UnitRun.Retry(ABuildResult) then Break;
     until False;
     ACompilerExitCode := FpcExit;
-    AOutput := CacheOutput + UnitRun.Diagnostic
-      + ADriver.DisplayOutput(StandardOutput, StandardError);
+    AOutput := CacheOutput + UnitRun.Diagnostic;
+    if AVerbose then AOutput := AOutput + UnitRun.Details;
+    AOutput := AOutput + ADriver.DisplayOutput(StandardOutput, StandardError);
     if ABuildResult.Success then ACompiled.UnitCandidate := UnitRun.Candidate;
   finally
     UnitRun.Free;
@@ -1741,6 +1756,7 @@ var
   CompilerExitCodes: array of Integer;
   Compiled: TLWPTCompiledEntryArray;
   CapturedOutputs, Errors: TLWPTStringArray;
+  UnitDetails: string;
   FailureOutputs: TLWPTStringArray;
   PublicationRequest: TLWPTBuildPublicationRequest;
   PublicationResult: TLWPTBuildPublicationResult;
@@ -1941,7 +1957,10 @@ var
           if UseCache and Assigned(Cache)
              and (Compiled[AIndex].CacheFingerprint <> '') then
             try
-              StoreUnitCandidate(Cache, Compiled[AIndex].UnitCandidate);
+              UnitDetails := '';
+              StoreUnitCandidate(Cache, Compiled[AIndex].UnitCandidate, CapturedOutputs[AIndex],
+                UnitDetails);
+              if AVerbose then CapturedOutputs[AIndex] := CapturedOutputs[AIndex] + UnitDetails;
               { A program without a snapshot still leaves reusable units. }
               if Compiled[AIndex].CacheSnapshot <> '' then
               begin
