@@ -45,6 +45,7 @@ type
     function NewWorktree(const AName: string): string;
     function RunGit(const ADirectory: string;
       const AArguments: array of string; out AOutput: string): Integer;
+    function GitIsAtLeast(const AMajor, AMinor: Integer): Boolean;
     procedure CheckCases(const ATop, AProjectRoot: string;
       const ACases: array of TIgnoreCase; const ACrossCheck: Boolean);
   protected
@@ -193,6 +194,19 @@ begin
   finally
     Process.Free;
   end;
+end;
+
+{ False without git, and for a version text that names no number. }
+function TGitIgnoreTests.GitIsAtLeast(const AMajor, AMinor: Integer): Boolean;
+var
+  Output, Version: string;
+  Major, Minor, Fix: Integer;
+begin
+  Result := False;
+  if (FGit = '') or (RunGit(FRoot, ['version'], Output) <> 0) then Exit;
+  Version := Trim(StringReplace(Output, 'git version ', '', []));
+  if SScanf(Version, '%d.%d.%d', [@Major, @Minor, @Fix]) < 2 then Exit;
+  Result := (Major > AMajor) or ((Major = AMajor) and (Minor >= AMinor));
 end;
 
 { A directory with a `.git` of its own: a real repository when git is
@@ -449,11 +463,12 @@ begin
     C('a/xb', False),
     C('foo/bar', True),
     C('fooz/bar', True),
-    { `**` that does not open a component is an ordinary `*`. }
-    C('foo/x/bar', False),
     C('sub/m.o', True),
     C('xyz/q', True),
     C('xy/z/q', False)], True);
+  { `**` that does not open a component is an ordinary `*`. Git before 2.52
+    let it cross a directory after a literal start (git 1940a02dc). }
+  CheckCases(Top, Top, [C('foo/x/bar', False)], GitIsAtLeast(2, 52));
 end;
 
 procedure TGitIgnoreTests.TestBracketExpressions;
