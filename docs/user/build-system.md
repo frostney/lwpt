@@ -4,7 +4,7 @@ The contract LWPT's build system satisfies, the self-host pattern that makes `lw
 
 ## Executive Summary
 
-- **The contract:** single entry point from repo root (`./build/lwpt build`), a development build of every binary by default, named build entries as positional args, `--mode dev` (default) / `--mode release`, verified reusable results by default, `--clean` and `--no-cache` controls, and one public `build/` output directory.
+- **The contract:** single entry point from repo root (`./build/lwpt build`), a development build of every entry without `default = false` by default, named build entries as positional args, `--mode dev` (default) / `--mode release`, verified reusable results by default, `--clean` and `--no-cache` controls, and one public `build/` output directory.
 - **Self-host.** LWPT's own `lwpt.toml` declares `lwpt` as a `[build]` entry; `lwpt build` rebuilds the binary that just ran. See [ADR-0005](../adr/0005-self-host-build.md).
 - **Bootstrap once per fresh clone.** `scripts/bootstrap.pas` (via `bootstrap.sh` / `bootstrap.bat`) produces the first `build/lwpt`. The script's `fpc` flags must stay in sync with the dev translation in `TLWPTFPCCompilerDriver.BuildArguments`.
 - **Compiler output is invocation-private.** FPC executables and intermediates

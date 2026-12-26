@@ -372,7 +372,7 @@ begin
   end;
   if Watched = '' then
     if AOptions.Kind = 'test' then Watched := 'all tests'
-    else Watched := 'all build entries';
+    else Watched := 'default build entries';
   BeginWatch;
   try
     repeat
