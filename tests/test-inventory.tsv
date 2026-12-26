@@ -152,8 +152,8 @@ program	*	tests/e2e/UnitVariants.E2E.Test.pas	1	13
 program	*	tests/e2e/UnitCache.E2E.Test.pas	1	19
 program	*	tests/e2e/UnitCacheInputs.E2E.Test.pas	1	8
 program	windows/*	tests/e2e/UnitCacheInputs.E2E.Test.pas	1	7
-program	*	tests/e2e/UnitCacheSources.E2E.Test.pas	1	11
-program	windows/*	tests/e2e/UnitCacheSources.E2E.Test.pas	1	10
+program	*	tests/e2e/UnitCacheSources.E2E.Test.pas	1	12
+program	windows/*	tests/e2e/UnitCacheSources.E2E.Test.pas	1	11
 program	*	tests/e2e/Watch.E2E.Test.pas	1	20
 program	*	tests/integration/AddRemove.Test.pas	1	17
 program	*	tests/integration/Agents.Test.pas	1	16
@@ -205,8 +205,8 @@ program	*	tests/integration/TCPRelay.Test.pas	1	9
 program	*	tests/integration/TestCache.Test.pas	1	28
 program	windows/*	tests/integration/TestCache.Test.pas	1	26
 program	*	tests/integration/TestFlags.Test.pas	1	5
-program	*	tests/integration/TestInputChange.Test.pas	1	17
-program	windows/*	tests/integration/TestInputChange.Test.pas	1	14
+program	*	tests/integration/TestInputChange.Test.pas	1	18
+program	windows/*	tests/integration/TestInputChange.Test.pas	1	15
 program	*	tests/integration/TestLimits.Test.pas	1	4
 program	*	tests/integration/TestPostbuild.Test.pas	1	5
 program	*	tests/integration/TestScheduling.Test.pas	1	40

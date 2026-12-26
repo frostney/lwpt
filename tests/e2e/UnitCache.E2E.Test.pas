@@ -290,6 +290,12 @@ begin
   Provider(43);
   Log := Invoke(['build', '--verbose', '--run']);
   Compilations(Log, 'Side.pas', 0);
+  { A wrapper can read any file in its working directory. }
+  WriteTextFile(FRoot + '/README.md', 'first');
+  Log := Invoke(['build', '--verbose']);
+  Expect<Integer>(Pos('cache hit:', Log)).ToBe(0);
+  Log := Invoke(['build', '--verbose']);
+  Expect<Boolean>(Pos('cache hit:', Log) > 0).ToBe(True);
   WriteTextFile(FRoot + '/tools/feature.pas', 'SWITCHED');
   Log := Invoke(['build', '--verbose', '--run']);
   CheckCold(Log);

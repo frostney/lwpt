@@ -454,29 +454,41 @@ begin
   Check('dot-root', './app.pas');
 end;
 
+{ The compiler tries the root before "incs", so an include name that
+  appears there changes the result. No compile reads the other file. }
 procedure TBuildClean.TestLateRootInputBlocksPublication;
 var
   Root: string;
+
+  function BuildAndWrite(const AName: string): TLwptResult;
+  begin
+    WriteTextFile(Root + '/incs/Value.inc', 'const V = 2;'#10);
+    WriteFlagManifest(Root, '"-Fiincs"',
+      ', postbuild = { edit = { command = "instantfpc", '
+      + 'args = ["tools/edit.pas"] } }');
+    WriteTextFile(Root + '/tools/edit.pas',
+      'program edit;'#10'var F: Text;'#10
+      + 'begin Assign(F, ''' + AName + '''); Rewrite(F); '
+      + 'WriteLn(F, ''const V = 3;''); Close(F); end.'#10);
+    Result := RunLwpt(['build', '--no-cache'], Root);
+    Expect<Boolean>(FileExists(Root + '/' + AName)).ToBe(True);
+  end;
+
+var
   Run: TLwptResult;
 begin
-  Root := WriteFlagProject(FScratch + '/late-root', '');
-  WriteTextFile(Root + '/Value.inc', 'const V = 1;'#10);
+  Root := WriteFlagProject(FScratch + '/late-root', '"-Fiincs"');
   Run := RunLwpt(['build'], Root);
   Expect<Integer>(Run.ExitCode).ToBe(0);
-  WriteTextFile(Root + '/Value.inc', 'const V = 2;'#10);
-  WriteFlagManifest(Root, '',
-    ', postbuild = { edit = { command = "instantfpc", '
-    + 'args = ["tools/edit.pas"] } }');
-  WriteTextFile(Root + '/tools/edit.pas',
-    'program edit;'#10'var F: Text;'#10
-    + 'begin Assign(F, ''new.input''); Rewrite(F); '
-    + 'WriteLn(F, ''new''); Close(F); end.'#10);
-  Run := RunLwpt(['build', '--no-cache'], Root);
+  Run := BuildAndWrite('Value.inc');
   Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
   Expect<Boolean>(Pos('inputs changed during compilation', Run.Stdout
     + Run.Stderr) > 0).ToBe(True);
-  Expect<Boolean>(FileExists(Root + '/new.input')).ToBe(True);
   RequireAppPrints('failed publication', Root, '1');
+  Expect<Boolean>(SysUtils.DeleteFile(Root + '/Value.inc')).ToBe(True);
+  Run := BuildAndWrite('unrelated.txt');
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  RequireAppPrints('unrelated root file', Root, '2');
 end;
 
 procedure TBuildClean.TestUnboundedSearchEntryBuildsWithoutReuse;

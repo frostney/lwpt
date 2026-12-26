@@ -30,6 +30,7 @@ type
     procedure TestReasons;
     procedure TestLinkedFiles;
     procedure TestIncludeEdits;
+    procedure TestRootFiles;
     {$IFDEF UNIX}
     procedure TestLinkedLibrary;
     {$ENDIF}
@@ -409,6 +410,116 @@ begin
   {$ENDIF}
 end;
 
+procedure TLWPTUnitSources.TestRootFiles;
+var
+  Command, Log, Side: string;
+
+  procedure SetArguments(const AArguments: string);
+  begin
+    WriteTextFile(FRoot + '/' + FTool + '.toml', Manifest + '[compiler]'#10'default = "custom"'#10
+      + '[compiler.profiles.custom]'#10'driver = "fpc"'#10'args = [' + AArguments + ']'#10);
+  end;
+
+  procedure Check(const AValue: Integer; const AHit: Boolean);
+  begin
+    if Command = 'build' then Log := Invoke(['build', '--verbose', '--run'])
+    else Log := Invoke(['test', '--verbose']);
+    if Pos('total=' + IntToStr(AValue), Log) = 0 then
+      Fail(Format('%s: expected total=%d'#10'%s', [Command, AValue, Log]));
+    if (Pos('cache hit:', Log) > 0) <> AHit then
+      Fail(Format('%s: expected cache hit %s'#10'%s', [Command, BoolToStr(AHit, True), Log]));
+  end;
+
+begin
+  WriteTextFile(FRoot + '/src/One.Test.pas', 'program One;' + ProgramBody);
+  for Command in TStringArray.Create('build', 'test') do
+  begin
+    SetArguments('"-Fiinc"');
+    Provider(42);
+    SysUtils.DeleteFile(FRoot + '/src/Value.inc');
+    WriteTextFile(FRoot + '/inc/Value.inc', '10'#10);
+    Check(52, False);
+    WriteTextFile(FRoot + '/README.md', 'first');
+    WriteTextFile(FRoot + '/unrelated.pas', 'unit unrelated; interface implementation end.');
+    Check(52, True);
+    WriteTextFile(FRoot + '/README.md', 'second');
+    WriteTextFile(FRoot + '/unrelated.pas', 'unit unrelated; interface implementation begin end.');
+    Check(52, True);
+    { None of them discards the units either. }
+    SysUtils.DeleteFile(FRoot + '/README.md');
+    SysUtils.DeleteFile(FRoot + '/unrelated.pas');
+    WriteTextFile(FRoot + '/notes.txt', Command);
+    WriteTextFile(FRoot + '/another.pas', 'unit another; interface implementation end.');
+    Provider(43);
+    Check(53, False);
+    Compilations(Log, 'Provider.pas', 1);
+    Compilations(Log, 'Side.pas', 0);
+    { FPC tries the root before the include directories. }
+    WriteTextFile(FRoot + '/Value.inc', '20'#10);
+    Check(63, False);
+    Compilations(Log, 'Side.pas', 1);
+    Compilations(Log, 'Provider.pas', 0);
+    WriteTextFile(FRoot + '/Value.inc', '30'#10);
+    Check(73, False);
+    Expect<Boolean>(SysUtils.DeleteFile(FRoot + '/Value.inc')).ToBe(True);
+    Check(53, True);
+    { The root also precedes the unit directories. }
+    WriteTextFile(FRoot + '/Provider.pas', 'unit Provider; {$mode delphi} interface function Get: '
+      + 'Integer; implementation function Get: Integer; begin Result := 143 end; end.'#10);
+    Check(153, False);
+    WriteTextFile(FRoot + '/Provider.pas', 'unit Provider; {$mode delphi} interface function Get: '
+      + 'Integer; implementation function Get: Integer; begin Result := 243 end; end.'#10);
+    Check(253, False);
+    Expect<Boolean>(SysUtils.DeleteFile(FRoot + '/Provider.pas')).ToBe(True);
+    Check(53, True);
+    { FPC looks here first for the units that its own units import. Compiled
+      from another source, this one no longer fits them. }
+    Side := ReadBinaryFile(FRoot + '/src/Side.pas');
+    WriteTextFile(FRoot + '/src/Side.pas', 'unit Side; {$mode delphi} interface uses Classes; '
+      + 'function Echo: Integer; implementation function Echo: Integer; '
+      + 'begin Result := {$i Value.inc} + Ord(TList = nil) end; end.'#10);
+    Check(53, False);
+    Check(53, True);
+    WriteTextFile(FRoot + '/Types.pas', 'unit Types; interface implementation end.');
+    Log := Invoke([Command, '--verbose'], '', 1);
+    Expect<Integer>(Pos('cache hit:', Log)).ToBe(0);
+    Expect<Boolean>(SysUtils.DeleteFile(FRoot + '/Types.pas')).ToBe(True);
+    Check(53, True);
+    WriteTextFile(FRoot + '/src/Side.pas', Side);
+    { The text of an option can name a root file. }
+    WriteTextFile(FRoot + '/named.msg', 'first');
+    SetArguments('"-Fiinc", "-dNOTE:=''named.msg''"');
+    Check(53, False);
+    Check(53, True);
+    WriteTextFile(FRoot + '/named.msg', 'second');
+    Check(53, False);
+    { With the root as a unit directory the same rule holds. }
+    WriteTextFile(FRoot + '/' + FTool + '.toml', StringReplace(StringReplace(
+      ReadBinaryFile(FRoot + '/' + FTool + '.toml'), '["src"]', '["src", "."]', []),
+      ', "-dNOTE:=''named.msg''"', '', []));
+    Invoke(['install']);
+    Check(53, False);
+    WriteTextFile(FRoot + '/notes.txt', 'edited');
+    Check(53, True);
+    WriteTextFile(FRoot + '/' + FTool + '.toml', Manifest);
+    Invoke(['install']);
+  end;
+  { FPC adds the ending of a character map by itself. }
+  Command := 'build';
+  SetArguments('"-Fiinc", "-Fm850"');
+  WriteTextFile(FRoot + '/850.txt', '0x41'#9'0x0041'#10);
+  Log := Invoke(['build', '--verbose']);
+  WriteTextFile(FRoot + '/850.txt', '0x41'#9'0x0042'#10);
+  Log := Invoke(['build', '--verbose']);
+  Expect<Integer>(Pos('cache hit:', Log)).ToBe(0);
+  { It runs the tools in a directory that -FD names. }
+  SetArguments('"-Fiinc", "-FD."');
+  Log := Invoke(['build', '--verbose']);
+  WriteTextFile(FRoot + '/tool.txt', 'added');
+  Log := Invoke(['build', '--verbose']);
+  Expect<Integer>(Pos('cache hit:', Log)).ToBe(0);
+end;
+
 {$IFDEF UNIX}
 procedure TLWPTUnitSources.TestLinkedLibrary;
 const
@@ -548,6 +659,15 @@ begin
   WriteTextFile(FRoot + '/src/extra.inc', '2');
   Log := Invoke(['build', '--verbose', '--run']);
   Expect<Boolean>(Pos('total=2', Log) > 0).ToBe(True);
+  { The project root can supply that unit, and a new one wins. }
+  WriteTextFile(FRoot + '/Example.Extra.pas', 'unit Example.Extra; interface '
+    + 'const Value = 5; implementation end.'#10);
+  Log := Invoke(['build', '--verbose', '--run']);
+  Expect<Boolean>(Pos('total=5', Log) > 0).ToBe(True);
+  WriteTextFile(FRoot + '/Example.Extra.pas', 'unit Example.Extra; interface '
+    + 'const Value = 6; implementation end.'#10);
+  Log := Invoke(['build', '--verbose', '--run']);
+  Expect<Boolean>(Pos('total=6', Log) > 0).ToBe(True);
   { Neither the trace nor a unit records that FPC looked for a file. }
   WriteTextFile(FRoot + '/src/Bridge.pas', 'unit Bridge; {$mode delphi} interface function Mirror: Integer; implementation'#10
     + 'function Mirror: Integer; begin Result := 3;'#10
@@ -749,6 +869,7 @@ begin
   Test('verbose output names what prevented reuse', TestReasons);
   Test('a resource or object recompiles only the unit that links it', TestLinkedFiles);
   Test('an include recompiles only the units that read it', TestIncludeEdits);
+  Test('a project-root file counts only when the compiler can read it', TestRootFiles);
   {$IFDEF UNIX}
   Test('a linked library changes the executable and never its units', TestLinkedLibrary);
   {$ENDIF}
