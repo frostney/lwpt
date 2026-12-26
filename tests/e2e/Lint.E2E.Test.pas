@@ -809,10 +809,20 @@ begin
   Expect<Boolean>(Pos('src/Table.inc:1:15: info [Team.Sources] 1 ', Text) > 0).ToBe(True);
   Expect<Boolean>(Pos('src/Rest.inc:1:8: info [Team.Sources] 2 ', Text) > 0).ToBe(True);
   Expect<Boolean>(Pos('3 files, 2 findings', Text) > 0).ToBe(True);
+  { The fragment between them does not have to be selected. }
+  Expect<Boolean>(Pos('src/Rest.inc:1:8: info [Team.Sources] 2 ',
+    Query(['lint', 'src/Demo.pas', 'src/Rest.inc'])) > 0).ToBe(True);
   { Without the module there is no such branch. }
   Expect<Boolean>(Pos('src/Table.inc: ' + Fragment, Query(['lint', 'src/Table.inc', '--json'], 1)) > 0)
     .ToBe(True);
+  { Fragments that only name each other have no module. }
   WriteTextFile(FFile, 'program Demo;'#10'begin end.');
+  Failure('src/Rest.inc: ' + Fragment);
+  WriteTextFile(FRoot + '/src/Rest.inc', '{$IFDEF NEVER}{$I Table.inc}{$ENDIF}Rest = 2;'#10);
+  Failure('src/Rest.inc: ' + Fragment);
+  { One without code needs no module, and is none for the other. }
+  WriteTextFile(FRoot + '/src/Rest.inc', '{$I Table.inc}'#10);
+  WriteTextFile(FRoot + '/src/Table.inc', 'const Table = 1;'#10);
   Failure('src/Table.inc: ' + Fragment);
 end;
 

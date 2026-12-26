@@ -99,9 +99,12 @@ type
       initial value next. }
     Replaced, Initialised: array of Boolean;
     HasBytes, HasCode, HasRenamed, QualifiedGenerics: Boolean;
-    { A source of a selected module includes it, perhaps in an inactive
-      branch that no tree shows. }
+    { A selected module includes it, directly or through other includes. }
     Included: Boolean;
+    { The sources that its include directives name, in inactive branches too.
+      Known once it was built. }
+    Fragments: array of TLWPTLintSource;
+    HasFragments, Followed: Boolean;
     destructor Destroy; override;
     procedure Rename(const AIndex: Integer; const ARenamed: Boolean);
     procedure ReplaceDirective(const AIndex: Integer; const AText: string);
@@ -198,6 +201,7 @@ type
       const AMaxItems: Integer); reintroduce;
     destructor Destroy; override;
     function Find(const APath: string): TLWPTLintSource;
+    procedure FollowIncludes;
     { The source that an include directive in ACurrent names, or nil. }
     function FindInclude(const ACurrent, APath: string): TLWPTLintSource;
     function IncludePath(const ACurrent, APath: string): string;
@@ -377,6 +381,40 @@ begin
   Result := nil;
 end;
 
+{ The parser opens only the includes of active branches. Mark the ones that
+  the modules name in other branches as well. }
+procedure TLWPTLintInputs.FollowIncludes;
+var
+  Reached: TFPList;
+  Source, Fragment: TLWPTLintSource;
+  I: Integer;
+begin
+  Reached := TFPList.Create;
+  try
+    for I := 0 to FModules.Count - 1 do Reached.Add(TLWPTLintModule(FModules[I]).FSource);
+    I := 0;
+    while I < Reached.Count do
+    begin
+      Source := TLWPTLintSource(Reached[I]);
+      Inc(I);
+      if not Source.HasFragments then
+      begin
+        Source.Open;
+        Source.Close;
+      end;
+      for Fragment in Source.Fragments do
+      begin
+        if Fragment.Followed then Continue;
+        Fragment.Followed := True;
+        Fragment.Included := True;
+        Reached.Add(Fragment);
+      end;
+    end;
+  finally
+    Reached.Free;
+  end;
+end;
+
 function TLWPTLintInputs.Find(const APath: string): TLWPTLintSource;
 var
   I: Integer;
@@ -433,9 +471,12 @@ begin
       Directive := ParsePascalDirective(Token);
       if not Directive.IsInclude then Continue;
       Fragment := FInputs.FindInclude(FPath, Directive.Operand);
-      if (Fragment <> nil) and (Fragment <> Self) then Fragment.Included := True;
+      if Fragment = nil then Continue;
+      SetLength(Fragments, Length(Fragments) + 1);
+      Fragments[High(Fragments)] := Fragment;
     end;
   end;
+  HasFragments := True;
   AdaptSyntax;
   if Selected = nil then Exit;
   AddTokens;
@@ -1662,6 +1703,7 @@ var
   Source: TLWPTLintSource;
   Part: TLWPTLintPart;
   Entry: TLWPTAnalysisFile;
+  Followed: Boolean;
 
   function IsInclude: Boolean;
   begin
@@ -1697,10 +1739,14 @@ begin
     Part.Open;
     Part.Close;
   end;
+  Followed := False;
   for Entry in ASelected do
   begin
     Source := Inputs.Find(Entry.RootRelativePath);
-    if IsInclude and Source.HasCode and not Source.Included then
+    if not IsInclude or not Source.HasCode or Source.Included then Continue;
+    if not Followed then Inputs.FollowIncludes;
+    Followed := True;
+    if not Source.Included then
       raise ELWPTLintError.Create(Entry.RootRelativePath
         + ': cannot parse an include fragment alone, select its including Pascal module too');
   end;
