@@ -3,6 +3,10 @@
 > **Refined by [ADR-0087](./0087-lint-releases-syntax.md) (2026-12-26):** a run
 > releases syntax that no rule reads and builds it again, and the entry budget
 > covers what is in memory instead of the whole project.
+>
+> **Refined by [ADR-0088](./0088-lint-budgets-each-rule.md) (2026-12-26):** work
+> and generated string bytes count for each rule, with a limit for all rules
+> together.
 
 ## Executive Summary
 
