@@ -7,7 +7,7 @@
     lwpt build <a> <x>   where <x> names no entry: exits 1, names the
                          unknown entry on stderr, and builds NOTHING
                          (names are validated before any compile runs)
-    lwpt build           (no names) still builds every entry
+    lwpt build           (no names) builds every entry without `default = false`
 
     unit artefacts (.ppu/.o) live only in invocation-private sessions;
     completed binaries are atomically published to their manifest paths
