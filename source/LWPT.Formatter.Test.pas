@@ -519,7 +519,7 @@ var
 begin
   Path := WriteTempPas('conditional-inline-kept', INPUT);
   Expect<Boolean>(FormatFile(Path, rmFormat)).ToBe(False);
-  Expect<string>(ReadFile(Path)).ToBe(INPUT);
+  Expect<string>(ReadFile(Path)).ToBe(AdjustLineBreaks(INPUT));
 end;
 
 { Compared as text only: FPC 3.2 has no multi-line strings. }
@@ -533,8 +533,8 @@ begin
   Path := WriteTempPas('conditional-inline-string', HEADER +
     'function One: Integer;'#10'  {$IFDEF FPC}inline;{$ENDIF}' + TEXT_BEHIND);
   Expect<Boolean>(FormatFile(Path, rmFormat)).ToBe(True);
-  Expect<string>(ReadFile(Path)).ToBe(HEADER +
-    'function One: Integer; {$IFDEF FPC}inline;{$ENDIF}' + TEXT_BEHIND);
+  Expect<string>(ReadFile(Path)).ToBe(AdjustLineBreaks(HEADER +
+    'function One: Integer; {$IFDEF FPC}inline;{$ENDIF}' + TEXT_BEHIND));
 end;
 
 { The directive belongs to the second routine only, also when no further
@@ -551,7 +551,7 @@ var
 begin
   Path := WriteTempPas('conditional-inline-pair', INPUT);
   Expect<Boolean>(FormatFile(Path, rmFormat)).ToBe(True);
-  Expect<string>(ReadFile(Path)).ToBe(EXPECTED);
+  Expect<string>(ReadFile(Path)).ToBe(AdjustLineBreaks(EXPECTED));
 end;
 
 procedure TFormatConditionalInline.TestCheckReportsIt;
@@ -568,7 +568,7 @@ var
 begin
   Path := WriteTempPas('conditional-inline-check', INPUT);
   Expect<Boolean>(FormatFile(Path, rmCheck)).ToBe(True);
-  Expect<string>(ReadFile(Path)).ToBe(INPUT);
+  Expect<string>(ReadFile(Path)).ToBe(AdjustLineBreaks(INPUT));
 end;
 
 procedure TFormatConditionalInline.SetupTests;
