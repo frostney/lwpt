@@ -169,8 +169,20 @@ begin
   Expect<Boolean>(Refs.ChangesSearchPath).ToBe(True);
   Refs := References('uses A, {$I list.inc}, B; {$INCLUDEPATH ..}', 'p.pas', nil, False);
   Expect<Boolean>(Refs.ChangesSearchPath).ToBe(True);
-  Refs := References('{$LINKLIB c}', 'p.pas', nil, False);
+  Refs := References('{$LINKLIB c}{$linklib libs/libz.a, static}{$LINKLIB ''a b'',shared}'
+    + '{$LINKLIB "q.so"}{$LINKLIB}', 'p.pas', nil, False);
   Expect<Boolean>(Refs.ChangesSearchPath).ToBe(False);
+  Expect<Boolean>(Refs.UnverifiedLink).ToBe(False);
+  Expect<Integer>(Length(Refs.LinkedLibraries)).ToBe(4);
+  Expect<string>(Refs.LinkedLibraries[0]).ToBe('c');
+  Expect<string>(Refs.LinkedLibraries[1]).ToBe('libs/libz.a');
+  Expect<string>(Refs.LinkedLibraries[2]).ToBe('a b');
+  Expect<string>(Refs.LinkedLibraries[3]).ToBe('q.so');
+  Refs := References('{$ifdef A}{$LINKLIB used}{$else}{$LINKLIB skipped}{$endif}',
+    'p.pas', TStringArray.Create('A'), False);
+  Expect<Integer>(Length(Refs.LinkedLibraries)).ToBe(1);
+  Expect<string>(Refs.LinkedLibraries[0]).ToBe('used');
+  Refs := References('{$ifdef A}{$LINKLIB $dir/z}{$endif}', 'p.pas', nil, False);
   Expect<Boolean>(Refs.UnverifiedLink).ToBe(True);
   Refs := References('{$L+}{$L-}{$R+}{$R-}', 'p.pas', nil, False);
   Expect<string>(Refs.Uncertain).ToBe('');

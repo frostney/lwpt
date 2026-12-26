@@ -34,7 +34,7 @@ type
     Items: array of TLWPTReference;
     Problems: array of TLWPTReferenceProblem;
     UnitMacros: TLWPTUnitMacros;
-    LinkedObjects, LinkedResources, Substitutions: LWPT.Core.TStringArray;
+    LinkedObjects, LinkedResources, LinkedLibraries, Substitutions: LWPT.Core.TStringArray;
     Uncertain: string;
     ChangesSearchPath, UnverifiedLink, Incomplete: Boolean;
   end;
@@ -97,6 +97,7 @@ type
     procedure Enter(const AWord, AArgument: string);
     procedure ContinueBranch(const AWord: string);
     procedure LinkedFile(const AOperand: string; const AResource: Boolean);
+    procedure LinkedLibrary(const AOperand: string);
     procedure Directive;
     function Spelling: string;
     procedure ReadUnit;
@@ -317,6 +318,37 @@ begin
   else Remember(FResult.LinkedObjects);
 end;
 
+{ FPC takes a name, a filename or a path, then an optional ',static' or
+  ',shared'. The name alone does not say whether a file supplies it. }
+procedure TLWPTReferenceReader.LinkedLibrary(const AOperand: string);
+var
+  Name: string;
+  Quote: Char;
+  I: Integer;
+begin
+  Name := Trim(AOperand);
+  if (Name <> '') and (Name[1] in ['''', '"']) then
+  begin
+    Quote := Name[1];
+    Delete(Name, 1, 1);
+    I := Pos(Quote, Name);
+  end
+  else I := Pos(',', Name);
+  if I > 0 then SetLength(Name, I - 1);
+  Name := Trim(Name);
+  if Name = '' then Exit;
+  if (Name[1] in [':', '-', '~']) or (Pos('*', Name) <> 0) or (Pos('?', Name) <> 0)
+    or (Pos('$', Name) <> 0) or not IsWellFormedTreePath(Name) then
+  begin
+    FResult.UnverifiedLink := True;
+    Problem('unverified linker input ' + AOperand);
+    Exit;
+  end;
+  I := Length(FResult.LinkedLibraries);
+  SetLength(FResult.LinkedLibraries, I + 1);
+  FResult.LinkedLibraries[I] := Name;
+end;
+
 procedure TLWPTReferenceReader.Directive;
 var
   Word, Argument: string;
@@ -388,9 +420,10 @@ begin
     end
     else if (Word = 'linklib') or (Word = 'linkframework') then
     begin
-      { Named SDK frameworks belong to the platform toolchain. A library
-        or an explicit framework path needs linker-specific resolution. }
-      if (Word = 'linklib') or (Pos('/', Argument) <> 0) or (Pos('\', Argument) <> 0) then
+      { Named SDK frameworks belong to the platform toolchain. A path
+        needs linker-specific resolution. }
+      if Word = 'linklib' then LinkedLibrary(Argument)
+      else if (Pos('/', Argument) <> 0) or (Pos('\', Argument) <> 0) then
       begin
         FResult.UnverifiedLink := True;
         Problem(UnverifiedLinkReason + ' ' + Argument);
