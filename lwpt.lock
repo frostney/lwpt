@@ -18,7 +18,7 @@ resolvedCommit = ""
 sourceIdentity = "local|packages/httpclient/"
 constraintFingerprint = "sha256:5a56a5d7afa211636d2b842b66c70e40640d0427ecd50f2a338a920ee46a9028"
 resolvedURL = ""
-computedHash = "sha256-tree2:bff11f6b756fa268bba9f17d476e8b4d0bb013e21e8b2ce5d8971ae62fe4d8cf"
+computedHash = "sha256-tree2:9bcf715ecef179ac7d29da984a9546783829d007ee690a3a074052f6244010af"
 archiveHash = ""
 
 [package.semver]

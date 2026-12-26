@@ -464,6 +464,8 @@ begin
     Header('x-a', 'd'))))).ToBe('1f0801621f1101630003782d610164');
 end;
 
+{ x-byte is not a literal: a UnicodeString build would convert that through
+  the system's code page. }
 procedure TEncoderTests.TestRoundTrip;
 var
   Headers: THTTPHeaders;
@@ -471,7 +473,7 @@ var
 begin
   Headers := THTTPHeaders.Create(Header(':method', 'PATCH'),
     Header(':path', '/a?b=c'), Header('content-type', 'text/plain'),
-    Header('x-empty', ''), Header('x-byte', #$FF#$80));
+    Header('x-empty', ''), Header('x-byte', Char($FF) + Char($80)));
   Expect<string>(OutcomeAlone(ToHex(EncodeHPACK(Headers))))
     .ToBe(AsText(Headers));
   { lengths on both sides of where a number takes another byte }
