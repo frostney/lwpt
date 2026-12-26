@@ -32,8 +32,8 @@ Apply one rule to every known table: refuse an unknown key in the root manifest
 and ignore it elsewhere. This also makes `[health]` and `[duplication]` in a
 dependency tolerant. The earlier error for `repo`, `ref`, `tag`, `asset`,
 `path` and `subdir` in a dependency entry stays as it is in every manifest,
-because LWPT would otherwise fetch something else. A workspace is checked when a command reads it as a
-project of its own.
+because LWPT would otherwise fetch something else. A workspace is checked when
+a command reads it as a project of its own.
 
 Tables such as `[dependencies]` and `[build]`, whose keys are names that the
 project chooses, accept any name. An unknown section still gets the warning of
