@@ -229,7 +229,9 @@ begin
   try
     ResolveAnalysisScope(Root + '/lwpt.toml');
   except
-    on E: EManifestError do Message := E.Message;
+    { The path in the message has the separators of the system. }
+    on E: EManifestError do
+      Message := StringReplace(E.Message, '\', '/', [rfReplaceAll]);
   end;
   Expect<Boolean>(Pos(MEMBER, Message) > 0).ToBe(True);
   Expect<Boolean>(Pos('unknown field "mystery"', Message) > 0).ToBe(True);
