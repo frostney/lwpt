@@ -130,7 +130,7 @@ Building, testing, and releasing LWPT itself. Landing page: [`contributor/`](./c
 | [0084](./adr/0084-no-test-total-in-documentation.md) | The testing guide keeps a generated count per test program and no total. Amends [0035](./adr/0035-runtime-test-registration-inventory.md). |
 | [0085](./adr/0085-one-http-client.md) | The `httpclient` package is the one client of LWPT and GocciaScript: per-request options, parts named by class, a replaceable URL parser, nonblocking sockets, IPv6, body decoding, and a connection pool with HTTP/2. Refines the address rule of [0048](./adr/0048-git-host-fetch-trust.md). |
 | [0086](./adr/0086-updates-keep-pins-ahead.md) | `outdated` and `update` keep a pin that is ahead of the latest tag, or whose order against it is unknown, and order commits and non-version refs by commit history. Refines [0039](./adr/0039-outdated-update-subcommands.md) and extends the Git protocol scope in [0047](./adr/0047-commit-pins-must-be-reachable.md). |
-| [0087](./adr/0087-lint-releases-syntax.md) | `lwpt lint` keeps at most 3,000,000 syntax entries in memory, releases the trees no rule reads and builds them again on demand; the rules go through the files together. Refines the snapshot and budgets of [0067](./adr/0067-interpreted-lint-rules.md). |
+| [0087](./adr/0087-lint-releases-syntax.md) | `lwpt lint` keeps at most 3,000,000 syntax entries in memory, releases the trees no rule reads and builds them again on demand within a second limit; the rules go through the files together. Refines the snapshot and budgets of [0067](./adr/0067-interpreted-lint-rules.md). |
 
 ## Spikes
 
