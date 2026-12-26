@@ -119,7 +119,9 @@ message lists the keys of that table. The same key in a dependency's manifest
 is ignored, except in a dependency entry the source fields `repo`, `ref`,
 `tag`, `asset`, `path` and `subdir`, because the dependency can be written for
 a newer version
-([ADR-0090](../adr/0090-unknown-manifest-keys-are-errors.md)).
+([ADR-0090](../adr/0090-unknown-manifest-keys-are-errors.md)). `lint`,
+`health` and `duplication` read each workspace as a project of its own, so an
+unknown key there is an error too.
 
 Sections currently supported:
 
