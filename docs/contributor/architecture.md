@@ -471,7 +471,7 @@ entries and the recorded names of libraries), `LWPT.CompilerDriver.pas`,
 `LWPT.CompilerDriver.FPC.pas`, `LWPT.CompilerDriver.Delphi.pas`,
 `LWPT.CompilerDriver.External.pas`,
 `LWPT.CompilerRegistry.pas`, `LWPT.ProcessRunner.pas`, `LWPT.Formatter.pas`,
-`LWPT.GitProtocol.pas` (ref listing and commit-reachability proofs),
+`LWPT.GitProtocol.pas` (ref listing, commit-reachability and commit-order proofs),
 `LWPT.GitPack.pas` (bounded commits-only packfile reader),
 `LWPT.GitIgnore.pas` (Git's ignore rules read from the ignore files, without
 running `git`; used by test discovery), `LWPT.SHA1.pas` (self-contained SHA-1 for git object ids; the cross toolchain ships no `sha1` unit),

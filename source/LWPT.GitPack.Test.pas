@@ -547,6 +547,9 @@ begin
     Expect<Integer>(Graph.FindReachingStart([NestedId], CommitId)).ToBe(0);
     Expect<string>(Graph.PeelToCommit(NestedId)).ToBe(CommitId);
     Expect<string>(Graph.PeelToCommit(StringOfChar('7', 40))).ToBe('');
+    Expect<string>(Graph.TagTarget(NestedId)).ToBe(CommitId);
+    Expect<string>(Graph.TagTarget(StringOfChar('7', 40)))
+      .ToBe(StringOfChar('7', 40));
   finally
     Graph.Free;
   end;
