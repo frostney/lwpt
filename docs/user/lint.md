@@ -240,17 +240,19 @@ aggregation, count once in the first loop and report in a second loop.
 | --- | --- |
 | Inputs | 4,096 selected files, 2 MiB per source, 32 MiB total source |
 | Include expansion | 16 levels, 8,192 opens, 32 MiB expanded |
-| Syntax | 3,000,000 token and tree entries in use at one time, 60,000,000 built in one run, 192 nesting levels |
+| Syntax | 3,000,000 token and tree entries in use at one time, 60,000,000 built in one run (64 bytes of source count as one more), 192 nesting levels |
 | Rulesets | 128 KiB and 16,384 parsed entries per file, 128 rules total |
 | Evaluation | 128 slots per rule, depth 64, 50 million work units per invocation |
 | Text and findings | 64 KiB per generated string, 64 MiB of generated string bytes, 1,000 findings |
 
-The syntax limit applies to what the rules read at one time: one module with
-its includes, or several modules when a rule loops over files inside another
-loop. A larger project does not reach it, because `lwpt lint` releases the
-other files and builds them again when a rule needs them. In a project with
-more than 3,000,000 entries, each further loop over `files` therefore costs
-time. Rules that loop over `files` once share that loop.
+The first syntax limit applies to one module with its includes, or to several
+when a rule loops over files inside another loop. The size of the project does
+not count, because `lwpt lint` releases the other files and builds them again
+when a rule needs them. That takes time in a project with more than 3,000,000
+entries, and the second limit ends a run that does it too often. To avoid both,
+loop over `files` once, directly in the body of the rule: all rules share that
+loop. Reading the nodes of an include that many modules share opens all of
+these modules.
 
 The interpreter charges steps for each expression and statement, including
 each loop body. Long comparisons consume additional steps. For `contains`

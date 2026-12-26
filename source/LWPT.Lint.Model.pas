@@ -27,6 +27,8 @@ const
   { One run can build this many times LintMaxItems, counting what it builds
     again. }
   LintMaxRebuilds = 20;
+  { Reading this many bytes of source counts like building one entry. }
+  LintBytesPerItem = 64;
   LintMaxRules = 128;
   LintMaxDepth = 64;
   LintMaxSteps = 50000000;

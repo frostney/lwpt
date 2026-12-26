@@ -36,6 +36,7 @@ type
     procedure TestNoCapabilities;
     procedure TestRunLimits;
     procedure TestReleasedSyntax;
+    procedure TestReleasedIncludes;
     procedure TestSyntaxLimits;
   end;
 
@@ -170,8 +171,9 @@ begin
   inherited BeforeAll;
   FRoot := CreateUniqueTempDir('lint-syntax');
   ForceDirectories(FRoot + '/src');
+  ForceDirectories(FRoot + '/wide');
   WriteTextFile(FRoot + '/' + MANIFEST_FILE, '[package]'#10'name = "root"'#10'version = "1.0.0"'#10
-    + 'units = ["src"]'#10'[analysis]'#10'include = ["src/*.inc"]'#10
+    + 'units = ["src", "wide"]'#10'[analysis]'#10'include = ["*/*.inc"]'#10
     + '[lint]'#10'rulesets = ["team.rules"]'#10);
   for I := 1 to ModuleCount do
     WriteTextFile(FRoot + Format('/src/M%d.pas', [I]), Format('unit M%d;'#10'interface'#10
@@ -213,14 +215,22 @@ begin
 end;
 
 function TLWPTLintTests.SmallestLimit(const ASelector: string): Integer;
+var
+  TooSmall, Middle: Integer;
 begin
-  Result := 1;
-  while Pos('item budget', LintTree(ASelector, Result)) > 0 do Inc(Result);
+  TooSmall := 0;
+  Result := LintMaxItems;
+  while Result - TooSmall > 1 do
+  begin
+    Middle := TooSmall + (Result - TooSmall) div 2;
+    if Pos('item budget', LintTree(ASelector, Middle)) > 0 then TooSmall := Middle
+    else Result := Middle;
+  end;
 end;
 
 procedure TLWPTLintTests.TestReleasedSyntax;
 var
-  Everything: string;
+  Everything, Text: string;
   Limit: Integer;
 begin
   WriteTextFile(FRoot + '/team.rules', 'ruleset Team version 1 ast 1;'#10
@@ -234,16 +244,43 @@ begin
     + 'rule Links info; begin for f in files do for n in f.nodes do begin '
     + 'if n.kind = ''constant'' then report(n, n.name + '' in '' + n.parent.file.name); '
     + 'if n.kind = ''if'' then for c in n.children do report(c, c.kind) end end;'#10
-    + 'rule Pairs info; begin for a in files do for n in a.nodes do if n.kind = ''unit'' then '
+    + 'rule Pairs info; begin for a in files do for n in a.nodes do if n.name = ''M1'' then '
     + 'for b in files do for d in b.directives do report(n, n.name + '' '' + d.name) end;'#10
     + 'end.');
   Everything := LintTree('src', LintMaxItems);
   Expect<Boolean>(Pos('src/M1.pas:1:1 Total the counts agree', Everything) > 0).ToBe(True);
   Expect<Boolean>(Pos('src/Shared.inc:1:3 Links Common in M8.pas', Everything) > 0).ToBe(True);
   Expect<Boolean>(Pos('src/M8.pas:10:8 Links binary', Everything) > 0).ToBe(True);
-  { All of the modules in twice the space of one: most have to be built again. }
-  Limit := 2 * SmallestLimit('src/M1.pas');
+  { All eight modules in half of the space: most have to be built again. }
+  Limit := 4 * SmallestLimit('src/M1.pas');
   Expect<string>(LintTree('src', Limit)).ToBe(Everything);
+  { The last file still counts when the first ones are gone. }
+  WriteTextFile(FRoot + '/src/Z.pas', 'unit Z; interface implementation begin if end.');
+  Text := LintTree('src', Limit);
+  Expect<Boolean>(DeleteFile(FRoot + '/src/Z.pas')).ToBe(True);
+  Expect<Boolean>(Pos('src/Z.pas:', Text) = 1).ToBe(True);
+  Expect<Boolean>(Pos('cannot construct Pascal AST', Text) > 0).ToBe(True);
+end;
+
+{ Building a module again repeats its includes. They count once against the
+  8,192 that a run can open. }
+procedure TLWPTLintTests.TestReleasedIncludes;
+const
+  Opens = 5000;
+var
+  Text: string;
+  I: Integer;
+begin
+  WriteTextFile(FRoot + '/team.rules', 'ruleset Team version 1 ast 1;'#10
+    + 'rule Units info; begin for f in files do for n in f.nodes do '
+    + 'if n.kind = ''unit'' then report(n, n.name) end; end.');
+  WriteTextFile(FRoot + '/wide/Empty.inc', #10);
+  Text := 'unit Big;'#10'interface'#10;
+  for I := 1 to Opens do Text := Text + '{$I Empty.inc}'#10;
+  WriteTextFile(FRoot + '/wide/Big.pas', Text + 'implementation'#10'end.'#10);
+  WriteTextFile(FRoot + '/wide/Small.pas', 'unit Small; interface implementation end.');
+  Expect<string>(LintTree('wide', SmallestLimit('wide/Big.pas')))
+    .ToBe('wide/Big.pas:1:6 Units Big'#10'wide/Small.pas:1:6 Units Small'#10);
 end;
 
 procedure TLWPTLintTests.TestSyntaxLimits;
@@ -261,10 +298,17 @@ begin
   Text := LintTree('src/M1.pas', Limit - 1);
   Expect<Boolean>(Pos('src/M1.pas: lint syntax item budget exceeded', Text) = 1).ToBe(True);
   Expect<Boolean>(Pos(IntToStr(Limit - 1) + ' tokens and tree entries', Text) > 0).ToBe(True);
-  Expect<Boolean>(Pos('exclude this one from [analysis]', Text) > 0).ToBe(True);
-  Expect<Boolean>(Pos('lint syntax work budget exceeded', LintTree('src', 3 * Limit)) = 1)
-    .ToBe(True);
+  Expect<Boolean>(Pos('exclude this module from [analysis]', Text) > 0).ToBe(True);
+  Text := LintTree('src', 3 * Limit);
+  Expect<Boolean>(Pos('lint syntax work budget exceeded', Text) = 1).ToBe(True);
+  Expect<Boolean>(Pos('loop over files less often', Text) > 0).ToBe(True);
   Expect<string>(LintTree('src', LintMaxItems)).ToBe('');
+  { A comment has no entries, but reading it again is work. }
+  WriteTextFile(FRoot + '/src/Z.pas', '{' + StringOfChar('x', 1024 * 1024) + '}'#10
+    + 'unit Z; interface implementation end.');
+  Text := LintTree('src/Z.pas', 500);
+  Expect<Boolean>(DeleteFile(FRoot + '/src/Z.pas')).ToBe(True);
+  Expect<Boolean>(Pos('lint syntax work budget exceeded', Text) = 1).ToBe(True);
 end;
 
 procedure TLWPTLintTests.SetupTests;
@@ -274,6 +318,7 @@ begin
   Test('no calls outside the expression vocabulary', TestNoCapabilities);
   Test('bound arithmetic, nesting, memory and diagnostic output', TestRunLimits);
   Test('released syntax is the same when a rule reads it again', TestReleasedSyntax);
+  Test('includes of a released module count once', TestReleasedIncludes);
   Test('bound the syntax in memory and the syntax built again', TestSyntaxLimits);
 end;
 

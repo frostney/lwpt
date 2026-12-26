@@ -181,7 +181,11 @@ type
     FModules: TObjectList;
     FBytes, FExpanded, FIncludes, FItems, FMaxItems: Integer;
     FBuiltItems: Int64;
+    { The module being built, or ''. }
+    FModulePath: string;
     procedure ReadBytes(const ASource: TLWPTLintSource);
+    { Counts work for the limit of the whole run. }
+    procedure Spend(const AItems: Integer);
     procedure MakeRoom(const APath: string);
     procedure CloseSources;
     function Reader(const AName: string; const AInclude: Boolean): TLineReader;
@@ -285,6 +289,7 @@ end;
   were built first: they serve the next round, and the last one is done. }
 procedure TLWPTLintInputs.MakeRoom(const APath: string);
 var
+  Path: string;
   I: Integer;
   Part: TLWPTLintEntries;
 begin
@@ -299,9 +304,21 @@ begin
     FLive.Delete(I);
     if FItems <= FMaxItems then Exit;
   end;
-  raise ELWPTLintError.CreateFmt('%s: lint syntax item budget exceeded, the files that a rule '
-    + 'reads at the same time can have %d tokens and tree entries: select other files or '
-    + 'exclude this one from [analysis]', [APath, FMaxItems]);
+  { Excluding an include file would only make its module fail. }
+  if FModulePath <> '' then Path := FModulePath
+  else Path := APath;
+  raise ELWPTLintError.CreateFmt('%s: lint syntax item budget exceeded, a module with its '
+    + 'includes and the files that a rule loops over at the same time can have %d tokens and tree '
+    + 'entries: select other files or exclude this module from [analysis]', [Path, FMaxItems]);
+end;
+
+procedure TLWPTLintInputs.Spend(const AItems: Integer);
+begin
+  Inc(FBuiltItems, AItems);
+  if FBuiltItems > Int64(FMaxItems) * LintMaxRebuilds then
+    raise ELWPTLintError.Create('lint syntax work budget exceeded, too many files had to be read '
+      + 'again: select fewer files or loop over files less often (an include with code costs one '
+      + 'loop over all of the modules that share it)');
 end;
 
 procedure TLWPTLintInputs.CloseSources;
@@ -323,10 +340,7 @@ procedure TLWPTLintEntries.Charge;
 begin
   Inc(FCount);
   Inc(FInputs.FItems);
-  Inc(FInputs.FBuiltItems);
-  if FInputs.FBuiltItems > Int64(FInputs.FMaxItems) * LintMaxRebuilds then
-    raise ELWPTLintError.Create('lint syntax work budget exceeded: select fewer files, or change '
-      + 'the rule that loops over the files inside another loop');
+  FInputs.Spend(1);
   if FInputs.FItems > FInputs.FMaxItems then FInputs.MakeRoom(FPath);
 end;
 
@@ -338,7 +352,7 @@ begin
   FInputs.FLive.Add(Self);
   Build(FBuiltCount = 0);
   if (FBuiltCount <> 0) and (FBuiltCount <> FCount) then
-    raise ELWPTLintError.Create(FPath + ': the source changed while lint was running');
+    raise ELWPTLintError.Create(FPath + ': this file or an include changed while lint was running');
   FBuiltCount := FCount;
 end;
 
@@ -386,6 +400,7 @@ var
   Token: TLWPTPascalToken;
 begin
   FInputs.ReadBytes(Self);
+  FInputs.Spend(Length(Bytes) div LintBytesPerItem);
   Search := @FInputs.FProjects[Info.ProjectIndex].Search;
   Includes := TLWPTProjectIncludes.Create(FInputs.FRoot, Search^.IncludeDirectories);
   try
@@ -456,6 +471,8 @@ begin
   if Input = nil then Exit(nil);
   Input.Open;
   FOpened.Add(Input);
+  { The scanner reads the whole source, also when its tokens are in memory. }
+  Spend(Length(Input.Bytes) div LintBytesPerItem);
   if AInclude then
   begin
     Inc(FIncludes);
@@ -1570,6 +1587,13 @@ var
 begin
   Includes := FInputs.FIncludes;
   Expanded := FInputs.FExpanded;
+  if not AFirst then
+  begin
+    { The first time counted against the expansion budget of the run. }
+    FInputs.FIncludes := 0;
+    FInputs.FExpanded := 0;
+  end;
+  FInputs.FModulePath := FPath;
   try
     Tree := TLWPTLintTree.Create(Self);
     try
@@ -1579,6 +1603,7 @@ begin
     end;
   finally
     FInputs.CloseSources;
+    FInputs.FModulePath := '';
   end;
   if AFirst then
     for I := 0 to High(FFileNodes) do
@@ -1588,7 +1613,6 @@ begin
     end
   else
   begin
-    { The first time counted against the expansion budget. }
     FInputs.FIncludes := Includes;
     FInputs.FExpanded := Expanded;
   end;
