@@ -87,7 +87,9 @@ A fragment can start inside a declaration or expression. Without that
 context LWPT cannot build its tree. An in-scope include can supply context
 to a selected module without adding the include to `files`. Only selected
 files own reportable locations. An include used more than once can
-contribute syntax for each expansion.
+contribute syntax for each expansion. When the module names the fragment only
+in an inactive branch, rules see the tokens and directives of the fragment and
+no nodes.
 
 ## Set workspace policy
 

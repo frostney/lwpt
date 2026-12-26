@@ -98,7 +98,10 @@ type
     { Directives it reads as another one, and "procedure" keywords with an
       initial value next. }
     Replaced, Initialised: array of Boolean;
-    HasBytes, HasCode, Included, HasRenamed, QualifiedGenerics: Boolean;
+    HasBytes, HasCode, HasRenamed, QualifiedGenerics: Boolean;
+    { A source of a selected module includes it, perhaps in an inactive
+      branch that no tree shows. }
+    Included: Boolean;
     destructor Destroy; override;
     procedure Rename(const AIndex: Integer; const ARenamed: Boolean);
     procedure ReplaceDirective(const AIndex: Integer; const AText: string);
@@ -190,6 +193,8 @@ type
       const AMaxItems: Integer); reintroduce;
     destructor Destroy; override;
     function Find(const APath: string): TLWPTLintSource;
+    { The source that an include directive in ACurrent names, or nil. }
+    function FindInclude(const ACurrent, APath: string): TLWPTLintSource;
     function IncludePath(const ACurrent, APath: string): string;
     function FindSourceFile(const AName: string): TLineReader; override;
     function FindIncludeFile(const AName: string): TLineReader; override;
@@ -384,6 +389,8 @@ var
   Search: PLWPTProjectSearch;
   Includes: TLWPTProjectIncludes;
   Token: TLWPTPascalToken;
+  Directive: TLWPTPascalDirective;
+  Fragment: TLWPTLintSource;
 begin
   FInputs.ReadBytes(Self);
   Search := @FInputs.FProjects[Info.ProjectIndex].Search;
@@ -397,7 +404,14 @@ begin
   for Token in Tokens do
   begin
     Charge;
-    if Token.Kind <> ptDirective then HasCode := True;
+    if Token.Kind <> ptDirective then HasCode := True
+    else if AFirst then
+    begin
+      Directive := ParsePascalDirective(Token);
+      if not Directive.IsInclude then Continue;
+      Fragment := FInputs.FindInclude(FPath, Directive.Operand);
+      if (Fragment <> nil) and (Fragment <> Self) then Fragment.Included := True;
+    end;
   end;
   AdaptSyntax;
   if Selected = nil then Exit;
@@ -477,9 +491,9 @@ begin
   Result := Reader(AName, True);
 end;
 
-function TLWPTLintInputs.IncludePath(const ACurrent, APath: string): string;
+function TLWPTLintInputs.FindInclude(const ACurrent, APath: string): TLWPTLintSource;
 var
-  Origin, Candidate: TLWPTLintSource;
+  Origin: TLWPTLintSource;
   Project: TLWPTAnalysisProject;
   Path, Dir: string;
 
@@ -512,20 +526,27 @@ begin
   Path := NativePath(Trim(APath));
   if (Length(Path) > 1) and (Path[1] = '''') and (Path[Length(Path)] = '''') then
     Path := AnsiDequotedStr(Path, '''');
-  Candidate := nil;
+  Result := nil;
   if (Origin <> nil) and SameText(ExtractFileExt(Path), INCLUDE_EXTENSION)
     and not (Path[1] in ['/', '\', '~']) and (Pos(':', Path) = 0) then
   begin
     Project := FProjects[Origin.Info.ProjectIndex];
-    Candidate := InDirectory(Copy(Origin.Info.AbsolutePath, 1,
+    Result := InDirectory(Copy(Origin.Info.AbsolutePath, 1,
       LastDelimiter(PathDelim, Origin.Info.AbsolutePath)));
-    if Candidate = nil then
+    if Result = nil then
       for Dir in Project.Search.IncludeDirectories do
       begin
-        Candidate := InDirectory(Dir);
-        if Candidate <> nil then Break;
+        Result := InDirectory(Dir);
+        if Result <> nil then Break;
       end;
   end;
+end;
+
+function TLWPTLintInputs.IncludePath(const ACurrent, APath: string): string;
+var
+  Candidate: TLWPTLintSource;
+begin
+  Candidate := FindInclude(ACurrent, APath);
   if Candidate = nil then
     raise ELWPTLintError.CreateFmt('%s: include "%s" is not an in-scope .inc file',
       [ACurrent, APath]);

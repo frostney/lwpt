@@ -51,6 +51,7 @@ type
     procedure TestPolicy;
     procedure TestAST;
     procedure TestDirectives;
+    procedure TestInactiveInclude;
     procedure TestAggregate;
     procedure TestRecommended;
     procedure TestSyntax;
@@ -779,13 +780,40 @@ begin
   Text := Query(['lint', 'src/Demo.pas']);
   Expect<Boolean>(Pos('src/Values.inc', Text) = 0).ToBe(True);
   Expect<Boolean>(Pos('1 rule run, 1 file, 2 findings', Text) > 0).ToBe(True);
-  Query(['lint', 'src/Values.inc'], 1);
+  Expect<Boolean>(Pos('cannot parse an include fragment alone',
+    Query(['lint', 'src/Values.inc', '--json'], 1)) > 0).ToBe(True);
   { The compiler options can also end comments without nesting. }
   WriteTextFile(FRoot + '/' + FTool + '.cfg', '-Mdelphi'#10);
   Expect<Boolean>(DeleteFile(FRoot + '/src/Values.inc')).ToBe(True);
   WriteTextFile(FFile, 'program Demo;'#10'{ one { two }'#10'begin end.');
   Expect<Boolean>(Pos('src/Demo.pas:1:9: info [Team.Sources] identifier', Query(['lint'])) > 0)
     .ToBe(True);
+end;
+
+{ Only some builds read these fragments. Their tokens belong to the run like
+  the rest of an inactive branch. }
+procedure TLWPTLintE2E.TestInactiveInclude;
+const
+  Fragment = 'cannot parse an include fragment alone';
+var
+  Text: string;
+begin
+  WriteTextFile(FFile, 'program Demo;'#10'{$IFDEF NEVER}'#10'{$I ''Table.inc''}'#10'{$ENDIF}'#10
+    + 'begin end.');
+  WriteTextFile(FRoot + '/src/Table.inc', 'const Table = 1;'#10'{$INCLUDE Rest.inc}'#10);
+  WriteTextFile(FRoot + '/src/Rest.inc', 'Rest = 2;'#10);
+  WriteTextFile(FRuleFile, Header + 'rule Sources info; begin for f in files do begin '
+    + 'for t in f.tokens do if t.kind = ''number'' then report(t, t.text); '
+    + 'for n in f.nodes do if n.kind = ''constant'' then report(n, n.name) end end; end.');
+  Text := Query(['lint']);
+  Expect<Boolean>(Pos('src/Table.inc:1:15: info [Team.Sources] 1 ', Text) > 0).ToBe(True);
+  Expect<Boolean>(Pos('src/Rest.inc:1:8: info [Team.Sources] 2 ', Text) > 0).ToBe(True);
+  Expect<Boolean>(Pos('3 files, 2 findings', Text) > 0).ToBe(True);
+  { Without the module there is no such branch. }
+  Expect<Boolean>(Pos('src/Table.inc: ' + Fragment, Query(['lint', 'src/Table.inc', '--json'], 1)) > 0)
+    .ToBe(True);
+  WriteTextFile(FFile, 'program Demo;'#10'begin end.');
+  Failure('src/Table.inc: ' + Fragment);
 end;
 
 procedure TLWPTLintE2E.TestAggregate;
@@ -958,6 +986,7 @@ begin
   Test('root policy, local additions, severity overrides and opt-out', TestPolicy);
   Test('typed syntax, child relationships, positions and deterministic output', TestAST);
   Test('directives, tokens and includes retain source locations', TestDirectives);
+  Test('an include in an inactive branch has tokens and no syntax tree', TestInactiveInclude);
   Test('cross-file aggregation and ruleset reload', TestAggregate);
   Test('explicit recommended policy distinguishes qualified calls', TestRecommended);
   Test('analysis fails on bad syntax or unavailable include context', TestSyntax);
