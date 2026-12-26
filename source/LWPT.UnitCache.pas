@@ -126,8 +126,9 @@ uses
   StrUtils,
 
   LWPT.CompilerDriver.FPC,
-  LWPT.CompilerOptions,
+  LWPT.CompilerExecutable,
   LWPT.DependencyGraph,
+  LWPT.Manifest.Schema,
   LWPT.TestArtifactSet,
   LWPT.Timing;
 
@@ -798,9 +799,11 @@ begin
   try
     Compiler := ARequest.CompilerExecutable;
     Name := Stem(Compiler);
-    if (Name <> 'fpc') and not StartsStr('ppc', Name) then
+    if (Name <> 'fpc') and not StartsStr('ppc', Name) and not ARequest.ProgramIndependent
+      and (CompilerExecutableKind(Compiler) = cxOther) then
     begin
-      Explain(Bypassed + 'compiler command ' + Compiler + ' is not an FPC executable');
+      Explain(Bypassed + 'compiler command ' + Compiler + ' is not an FPC executable. Set '
+        + PROGRAM_INDEPENDENT_KEY + ' in its profile if its options do not depend on the program');
       Exit;
     end;
     if Length(ListDirectoryEntries(AUnitDirectory, '*', faAnyFile or faSymLink)) <> 0 then

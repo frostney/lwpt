@@ -252,7 +252,7 @@ end;
 
 procedure RunCompilerCopy;
 begin
-  if SameText(ExtractFileName(ParamStr(0)), ExpectedExe('fpc')) then RunCompiler;
+  if MatchText(ChangeFileExt(ExtractFileName(ParamStr(0)), ''), ['fpc', 'pinned']) then RunCompiler;
 end;
 
 end.

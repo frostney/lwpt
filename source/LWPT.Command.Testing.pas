@@ -1481,6 +1481,7 @@ var
     PublicationRequest.BuildRequest := NeutralRequest;
     PublicationRequest.CompilerExecutable := FCompilerDriver.ExecutableName;
     PublicationRequest.ConfiguredCompiler := FCompilerDriver.CanChangeOptions;
+    PublicationRequest.ProgramIndependent := FCompilerDriver.ProgramIndependent;
     PublicationRequest.CompilerCommandInputs := FCompilerDriver.CacheInputs;
     PublicationRequest.CompilerArguments :=
       FCompilerDriver.InvocationArguments(FCompilerDriver.BuildArguments(

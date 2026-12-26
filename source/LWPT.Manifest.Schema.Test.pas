@@ -246,6 +246,9 @@ begin
     '[dependencies] must be a table');
   ExpectLoadError('[compiler.profiles.custom]'#10'driver = "fpc"'#10'script = "runner"'#10,
     'unsupported field "script"');
+  ExpectLoadError('[compiler.profiles.custom]'#10'driver = "fpc"'#10
+    + PROGRAM_INDEPENDENT_KEY + ' = "true"'#10,
+    'compiler.profiles.custom.' + PROGRAM_INDEPENDENT_KEY + ' must be a boolean');
   ExpectLoadError('[postbuild]'#10
     + 'map = { command = "map", link-files = true }'#10,
     '"link-files" needs one linked program');
