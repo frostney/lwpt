@@ -18,8 +18,7 @@ uses
 
   LWPT.BuildSession,
   LWPT.CacheLifecycle,
-  LWPT.Core,
-  LWPT.ObjectStore;
+  LWPT.Core;
 
 type
   TLWPTThreadRun = class(TThread)
