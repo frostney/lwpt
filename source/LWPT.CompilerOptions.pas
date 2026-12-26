@@ -10,6 +10,7 @@ interface
 uses
   Classes,
 
+  LWPT.Analysis.Pascal,
   LWPT.Analysis.References,
   LWPT.BuildRequest,
   LWPT.Core;
@@ -51,6 +52,8 @@ type
     { Macro expansion and filesystem enumeration can change the winner
       without changing a raw option. Retain order and search kind. }
     ExpandedSearch: TStringArray;
+    { The mode the options give every module before its own directives. }
+    Comments: TLWPTPascalCommentMode;
   end;
 
 function GeneratedResponseHeader(const ADefault: Boolean): string;
@@ -78,13 +81,17 @@ function ConfigurationCandidates(const ADirectories: TStringArray;
   const AName: string): TStringArray;
 procedure AppendConfigurationPaths(const ARoot, AOperand: string;
   var APaths: TStringArray; var AUnbounded: Boolean);
-function ResolveCompilerExecutable(const AExecutable: string): string;
 function DefaultFPCConfigurations(const ARequest: TLWPTBuildRequest;
   const AExecutable: string; const AArguments: array of string): TStringArray;
 function DefaultSourcePaths(const AOptions: TStringArray;
-  out AUnits, AIncludes: TStringArray): Boolean;
+  out AUnits, AIncludes: TStringArray; out AUnverified: string): Boolean;
+function DefaultLibraryPaths(const AOptions: TStringArray;
+  out ALibraries: TStringArray; out AUnverified: string): Boolean;
+{ The directories that the compiler and the system linker search without
+  an option. APrefix is for tests. }
+function SystemLibraryPaths(const APrefix: string = ''): TStringArray;
 function CollectCompilerImports(const AFiles: TLWPTOptionFiles; var AMacros: TLWPTUnitMacros;
-  out AScopes, AAutoUnits: TStringArray): Boolean;
+  out AScopes, AAutoUnits: TStringArray; out AUnverified: string): Boolean;
 function CompilerSearch(const ARequest: TLWPTBuildRequest;
   const AArguments: array of string; const AFiles: TLWPTOptionFiles): TLWPTCompilerSearch;
 function RebaseSearchOption(const AOption: string;
@@ -96,9 +103,11 @@ uses
   {$IFDEF MSWINDOWS}
   Windows,
   {$ENDIF}
+  StrUtils,
   SysUtils,
 
   LWPT.CompilerDriver.FPC,
+  LWPT.CompilerExecutable,
   LWPT.UnitDispatch,
   LWPT.UnitVariants;
 
@@ -562,23 +571,6 @@ begin
   if Result = 'arm64' then Result := 'aarch64';
 end;
 
-function ResolveCompilerExecutable(const AExecutable: string): string;
-begin
-  Result := AExecutable;
-  if Result = '' then Exit;
-  {$IFDEF MSWINDOWS}
-  if ExtractFileExt(Result) = '' then Result := Result + '.exe';
-  {$ENDIF}
-  if not FileExists(Result) then
-    Result := ExeSearch(Result, GetEnvironmentVariable('PATH'));
-  if Result = '' then Exit;
-  Result := ExpandFileName(Result);
-  {$IFDEF LINUX}
-  { ParamStr(0) comes from /proc/self/exe on Linux. }
-  Result := ResolvedRealPath(Result);
-  {$ENDIF}
-end;
-
 { fpc is a driver. The compiler it starts supplies the directory used
   for configuration lookup. Follow fpc.pp's -Xp, sibling and PATH order
   without starting a compiler on a cache hit. }
@@ -586,6 +578,7 @@ function FPCExecutableDirectory(const ARequest: TLWPTBuildRequest;
   const AExecutable: string; const AArguments: array of string): string;
 var
   Driver, Extra, Version, Suffix, Argument, Backend: string;
+  Kind: TLWPTCompilerExecutable;
   {$IFNDEF DARWIN}
   Cross: string;
   Dispatch: Boolean;
@@ -612,11 +605,14 @@ begin
   if Result <> '' then Exit;
   Driver := ResolveCompilerExecutable(AExecutable);
   if Driver = '' then Exit;
-  if Copy(LowerCase(ExtractFileName(Driver)), 1, 3) = 'ppc' then
+  Kind := CompilerExecutableKind(Driver);
+  if (Kind = cxFPCCompiler) or ((Kind = cxOther)
+    and (Copy(LowerCase(ExtractFileName(Driver)), 1, 3) = 'ppc')) then
     Exit(ExtractFileDir(Driver));
   { A profile wrapper normally invokes fpc from PATH. Its own directory
     is not the compiler's. The profile declares any additional inputs. }
-  if not SameText(ChangeFileExt(ExtractFileName(AExecutable), ''), 'fpc') then
+  if (Kind = cxOther)
+    and not SameText(ChangeFileExt(ExtractFileName(AExecutable), ''), 'fpc') then
   begin
     Driver := ResolveCompilerExecutable('fpc');
     if Driver = '' then Exit;
@@ -898,35 +894,14 @@ begin
 end;
 
 { Implicit search entries follow the project's own paths. They are
-  fallbacks for finding source inputs, never new project unit roots. }
-function DefaultSourcePaths(const AOptions: TStringArray;
-  out AUnits, AIncludes: TStringArray): Boolean;
+  fallbacks for finding inputs, never new project unit roots. }
+function DefaultDirectories(const AOptions, AFlags: array of string;
+  var AUnverified: string): TStringArray;
 var
-  I: Integer;
-  Flag, Operand: string;
-  Units, Includes: TStringArray;
+  I, J, Position: Integer;
+  Flag, Operand, Rest: string;
+  Entries: TStringArray;
   Unbounded: Boolean;
-
-  procedure Resolve(var APaths: TStringArray);
-  var
-    J, Position: Integer;
-    Rest: string;
-  begin
-    for J := 0 to High(APaths) do
-    begin
-      { Expanding the path can erase a wildcard and a following parent
-        segment. The compiler can still use it, but the cache cannot
-        bound its inputs by the prefix before the wildcard. }
-      for Position := 1 to Length(APaths[J]) do
-        if APaths[J][Position] in ['*', '?'] then
-        begin
-          Rest := StringReplace(Copy(APaths[J], Position, MaxInt), '\', '/', [rfReplaceAll]);
-          if Pos('/../', Rest + '/') > 0 then Unbounded := True;
-          Break;
-        end;
-      APaths[J] := ResolveStoragePath(GetCurrentDir, APaths[J]);
-    end;
-  end;
 
   { An installation often ships paths for other targets, e.g.
     units/$fpctarget/$fpcsubarch-$fpcmemorymodel/rtl. An unknown
@@ -952,35 +927,124 @@ var
   end;
 
 begin
-  AUnits := nil;
-  AIncludes := nil;
-  Units := nil;
-  Includes := nil;
-  Unbounded := False;
-  { Later FPC options take precedence. Keep that order within each
-    search list before expanding its wildcards. }
+  Result := nil;
+  Entries := nil;
+  { Later FPC options take precedence. Keep that order before expanding
+    any wildcards. }
   for I := High(AOptions) downto 0 do
   begin
     Flag := SearchFlag(AOptions[I]);
-    if (Flag <> '-Fu') and (Flag <> '-I') and (Flag <> '-Fi') then Continue;
+    if not MatchStr(Flag, AFlags) then Continue;
     Operand := Copy(AOptions[I], Length(Flag) + 1, MaxInt);
     if MissingSegment(Operand) then Continue;
-    if Flag = '-Fu' then
-      AppendSearchEntries(Operand, False, True, nil, Units, Unbounded, True)
-    else AppendSearchEntries(Operand, False, True, nil, Includes, Unbounded, True);
+    Unbounded := False;
+    AppendSearchEntries(Operand, Flag = '-Fl', True, nil, Entries, Unbounded, True);
+    if Unbounded then AUnverified := AOptions[I];
   end;
-  Resolve(Units);
-  Resolve(Includes);
-  AppendResponseDirectories(AUnits, Units);
-  AppendResponseDirectories(AIncludes, Includes);
-  Result := not Unbounded;
+  for J := 0 to High(Entries) do
+  begin
+    { Expanding the path can erase a wildcard and a following parent
+      segment. The compiler can still use it, but the cache cannot
+      bound its inputs by the prefix before the wildcard. }
+    for Position := 1 to Length(Entries[J]) do
+      if Entries[J][Position] in ['*', '?'] then
+      begin
+        Rest := StringReplace(Copy(Entries[J], Position, MaxInt), '\', '/', [rfReplaceAll]);
+        if Pos('/../', Rest + '/') > 0 then AUnverified := Entries[J];
+        Break;
+      end;
+    { A leading "=" in -Fl means the sysroot. Without -XR it is empty. }
+    if StartsStr('=', Entries[J]) then Delete(Entries[J], 1, 1);
+    Entries[J] := ResolveStoragePath(GetCurrentDir, Entries[J]);
+  end;
+  AppendResponseDirectories(Result, Entries);
+end;
+
+{ This is the union of FPC's lists for each target (t_linux.pas and
+  t_bsd.pas) and the usual defaults of GNU ld, ld64 and lld. Debian
+  keeps the libraries of each target in a directory such as
+  x86_64-linux-gnu. }
+function SystemLibraryPaths(const APrefix: string): TStringArray;
+{$IFDEF UNIX}
+const
+  Roots: array[0..9] of string = ('/lib', '/lib64', '/lib32', '/usr/lib', '/usr/lib64',
+    '/usr/lib32', '/usr/local/lib', '/usr/local/lib64', '/usr/local/lib32', '/usr/X11R6/lib');
+  Targets = '/*-linux-*';
+var
+  Root, Path: string;
+  Entry: TSearchRec;
+  Seen: TStringList;
+
+  { /lib is often a link to /usr/lib. }
+  procedure Add(const APath: string);
+  begin
+    if not SysUtils.DirectoryExists(APath) or (Seen.IndexOf(ResolvedRealPath(APath)) >= 0) then Exit;
+    Seen.Add(ResolvedRealPath(APath));
+    SetLength(Result, Length(Result) + 1);
+    Result[High(Result)] := APath;
+  end;
+
+begin
+  Result := nil;
+  Seen := TStringList.Create;
+  try
+    Seen.CaseSensitive := True;
+    for Root in Roots do
+    begin
+      Path := APrefix + Root;
+      Add(Path);
+      if SysUtils.FindFirst(Path + Targets, faDirectory, Entry) = 0 then
+      try
+        repeat
+          Add(Path + '/' + Entry.Name);
+        until SysUtils.FindNext(Entry) <> 0;
+      finally
+        SysUtils.FindClose(Entry);
+      end;
+    end;
+    { GNU ld also searches its own directories, such as
+      /usr/x86_64-linux-gnu/lib. }
+    if SysUtils.FindFirst(APrefix + '/usr' + Targets, faDirectory, Entry) = 0 then
+    try
+      repeat
+        Add(APrefix + '/usr/' + Entry.Name + '/lib');
+        Add(APrefix + '/usr/' + Entry.Name + '/lib64');
+      until SysUtils.FindNext(Entry) <> 0;
+    finally
+      SysUtils.FindClose(Entry);
+    end;
+  finally
+    Seen.Free;
+  end;
+end;
+{$ELSE}
+begin
+  Result := nil;
+end;
+{$ENDIF}
+
+function DefaultSourcePaths(const AOptions: TStringArray;
+  out AUnits, AIncludes: TStringArray; out AUnverified: string): Boolean;
+begin
+  AUnverified := '';
+  AUnits := DefaultDirectories(AOptions, ['-Fu'], AUnverified);
+  AIncludes := DefaultDirectories(AOptions, ['-I', '-Fi'], AUnverified);
+  Result := AUnverified = '';
+end;
+
+function DefaultLibraryPaths(const AOptions: TStringArray;
+  out ALibraries: TStringArray; out AUnverified: string): Boolean;
+begin
+  AUnverified := '';
+  ALibraries := DefaultDirectories(AOptions, ['-Fl'], AUnverified);
+  Result := AUnverified = '';
 end;
 
 { Collect possible imports across configuration branches. Both the
   original name and every candidate matter for cache freshness, even
   when an option alone can cause FPC to load a unit. }
 function CollectCompilerImports(const AFiles: TLWPTOptionFiles; var AMacros: TLWPTUnitMacros;
-  out AScopes, AAutoUnits: TStringArray): Boolean;
+  out AScopes, AAutoUnits: TStringArray; out AUnverified: string): Boolean;
 
   procedure AddNames(const AOption: string; const ASeparator: Char; var ANames: TStringArray);
   var
@@ -993,7 +1057,7 @@ function CollectCompilerImports(const AFiles: TLWPTOptionFiles; var AMacros: TLW
       begin
         Name := Trim(Copy(AOption, First, I - First));
         if IsValidIdent(Name, True, True) then Append(ANames, Name)
-        else Result := False;
+        else AUnverified := AOption;
         First := I + 1;
       end;
   end;
@@ -1006,15 +1070,62 @@ function CollectCompilerImports(const AFiles: TLWPTOptionFiles; var AMacros: TLW
       if Copy(Option, 1, 3) = '-FN' then AddNames(Option, ';', AScopes)
       else if Copy(Option, 1, 3) = '-Fa' then AddNames(Option, ',', AAutoUnits)
       else if (Copy(Option, 1, 2) = '-d') and (Pos(':=', Option) > 0)
-        and not RecordUnitMacro(Copy(Option, 3, MaxInt), AMacros) then Result := False;
+        and not RecordUnitMacro(Copy(Option, 3, MaxInt), AMacros) then
+        AUnverified := Option;
   end;
 
 begin
-  Result := True;
+  AUnverified := '';
   AScopes := nil;
   AAutoUnits := nil;
   ReadOptions(AFiles.DefaultOptions);
   ReadOptions(AFiles.PotentialOptions);
+  Result := AUnverified = '';
+end;
+
+{ FPC reads its own configuration first and then the arguments in order,
+  a response file in place of its argument. An option that may be in an
+  inactive branch leaves both readings possible. }
+function InitialComments(const AArguments: array of string; const AFiles: TLWPTOptionFiles;
+  const ASearch: TLWPTCompilerSearch): TLWPTPascalCommentMode;
+var
+  Chosen: Boolean;
+  Argument, Option: string;
+  ConfigIndex: Integer;
+
+  procedure Choose(const AOption: string);
+  begin
+    if SameText(AOption, UNDEFINE_FPC_OPTION) then Result.FPCUnknown := True;
+    PascalCommentOption(AOption, Result, @Chosen);
+  end;
+
+  procedure Consider(const AOptions: TStringArray);
+  var
+    Possible: string;
+    Other: TLWPTPascalCommentMode;
+  begin
+    for Possible in AOptions do
+    begin
+      if SameText(Possible, UNDEFINE_FPC_OPTION) then Result.FPCUnknown := True;
+      Other := Result;
+      if PascalCommentOption(Possible, Other) then AllowCommentMode(Result, Other);
+      Result.MultilineStrings := Result.MultilineStrings or Other.MultilineStrings;
+    end;
+  end;
+
+begin
+  Result := Default(TLWPTPascalCommentMode);
+  Chosen := False;
+  ConfigIndex := 0;
+  for Argument in AArguments do
+    if Copy(Argument, 1, 1) <> '@' then Choose(Argument)
+    else if ConfigIndex < Length(ASearch.Configurations) then
+    begin
+      for Option in ASearch.Configurations[ConfigIndex].Lines do Choose(Option);
+      Inc(ConfigIndex);
+    end;
+  if not Chosen then Consider(AFiles.DefaultOptions);
+  if ASearch.Uncertain <> '' then Consider(AFiles.PotentialOptions);
 end;
 
 { The fingerprint walker deliberately visits every potential include.
@@ -1249,7 +1360,11 @@ begin
   Response := nil;
   Directories := nil;
   for Argument in AArguments do AddOption(Argument, False);
-  if Length(AFiles.Names) = 0 then Exit(Search);
+  if Length(AFiles.Names) = 0 then
+  begin
+    Search.Comments := InitialComments(AArguments, AFiles, Search);
+    Exit(Search);
+  end;
   Symbols := TStringList.Create;
   try
     OS := LowerCase(FPCOperatingSystemName(ARequest.Target));
@@ -1281,6 +1396,7 @@ begin
   finally
     Symbols.Free;
   end;
+  Search.Comments := InitialComments(AArguments, AFiles, Search);
   Result := Search;
 end;
 

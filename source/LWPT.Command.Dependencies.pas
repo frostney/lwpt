@@ -24,6 +24,7 @@ uses
   StrUtils,
   SysUtils,
 
+  LWPT.Analysis.Pascal,
   LWPT.BuildRequest,
   LWPT.BuildSession,
   LWPT.Command.Build,
@@ -133,6 +134,8 @@ begin
     raise ELWPTError.Create('cannot read compiler configuration '
       + AInputs.View.Search.Unreadable);
   if AInputs.Uncertain = '' then AInputs.Uncertain := AInputs.View.Search.Unsupported;
+  { A wrapper can add its own mode option. }
+  if ADriver.CanChangeOptions then AllowAnyCommentMode(AInputs.View.Search.Comments);
 end;
 
 function DescribeTarget(const AManifest: TManifest;

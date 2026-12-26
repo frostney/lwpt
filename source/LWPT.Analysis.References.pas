@@ -8,6 +8,7 @@ unit LWPT.Analysis.References;
 interface
 
 uses
+  LWPT.Analysis.Pascal,
   LWPT.Core;
 
 type
@@ -17,32 +18,47 @@ type
     Name, ExplicitPath: string;
     Line: Integer;
     InUses: Boolean;
+    { An include continues in the mode of the source that reads it. }
+    Comments: TLWPTPascalCommentMode;
   end;
   TLWPTUnitMacro = record
     Name, Replacement: string;
   end;
   TLWPTUnitMacros = array of TLWPTUnitMacro;
+  { Why a caller cannot trust this source's list of inputs. }
+  TLWPTReferenceProblem = record
+    Line: Integer;
+    Reason: string;
+  end;
   TLWPTSourceReferences = record
     Items: array of TLWPTReference;
+    Problems: array of TLWPTReferenceProblem;
     UnitMacros: TLWPTUnitMacros;
-    LinkedObjects, LinkedResources, Substitutions: LWPT.Core.TStringArray;
+    LinkedObjects, LinkedResources, LinkedLibraries, Substitutions, UnitScopes: LWPT.Core.TStringArray;
     Uncertain: string;
     ChangesSearchPath, UnverifiedLink, Incomplete: Boolean;
   end;
 
+const
+  UnverifiedLinkReason = 'unverified linker input';
+
+{ AComments is the mode in effect before the source's first token. }
 function SourceReferences(const AText, ASource: string;
-  const ADefines: LWPT.Core.TStringArray; const AInUses: Boolean): TLWPTSourceReferences;
+  const ADefines: LWPT.Core.TStringArray; const AInUses: Boolean;
+  const AComments: TLWPTPascalCommentMode;
+  const AReadInclude: TLWPTPascalIncludeReader): TLWPTSourceReferences;
 { Source defines and -d options share the same replacement grammar.
   False means expansion could hide additional compiler inputs. }
 function RecordUnitMacro(const ADefinition: string; var AMacros: TLWPTUnitMacros): Boolean;
+{ A clock has no stable value to compare before and after compilation. }
+function ClockSubstitution(const AName: string): Boolean;
 
 implementation
 
 uses
   Classes,
-  SysUtils,
-
-  LWPT.Analysis.Pascal;
+  StrUtils,
+  SysUtils;
 
 type
   { Each arm of a conditional starts with exactly the grammar that
@@ -73,6 +89,7 @@ type
     procedure UnionPending(var ATo: TLWPTPendingUnits; const AFrom: TLWPTPendingUnits);
     procedure FinishUnits;
     procedure Filename;
+    procedure Problem(const AReason: string);
     procedure Unknown(const AReason: string; const AIncomplete: Boolean = True);
     function Known(const ASymbol: string): Boolean;
     procedure Add(const AKind: TLWPTReferenceKind; const AName, APath: string;
@@ -80,13 +97,17 @@ type
     procedure Enter(const AWord, AArgument: string);
     procedure ContinueBranch(const AWord: string);
     procedure LinkedFile(const AOperand: string; const AResource: Boolean);
+    procedure LinkedLibrary(const AOperand: string);
+    procedure Scopes(const AOperand: string);
     procedure Directive;
     function Spelling: string;
     procedure ReadUnit;
   public
     destructor Destroy; override;
     function Read(const AText, ASource: string;
-      const ADefines: LWPT.Core.TStringArray; const AInUses: Boolean): TLWPTSourceReferences;
+      const ADefines: LWPT.Core.TStringArray; const AInUses: Boolean;
+      const AComments: TLWPTPascalCommentMode;
+      const AReadInclude: TLWPTPascalIncludeReader): TLWPTSourceReferences;
   end;
 
 function RecordUnitMacro(const ADefinition: string; var AMacros: TLWPTUnitMacros): Boolean;
@@ -128,16 +149,36 @@ begin
   Result := True;
 end;
 
+function ClockSubstitution(const AName: string): Boolean;
+begin
+  Result := MatchStr(AName, ['DATE', 'DATEYEAR', 'DATEMONTH', 'DATEDAY', 'TIME',
+    'TIMEHOUR', 'TIMEMINUTE', 'TIMESECOND']);
+end;
+
 destructor TLWPTReferenceReader.Destroy;
 begin
   FEmitted.Free;
   inherited Destroy;
 end;
 
+procedure TLWPTReferenceReader.Problem(const AReason: string);
+var
+  I: Integer;
+begin
+  I := Length(FResult.Problems);
+  SetLength(FResult.Problems, I + 1);
+  if FIndex < Length(FTokens) then FResult.Problems[I].Line := FTokens[FIndex].Line;
+  FResult.Problems[I].Reason := AReason;
+end;
+
 procedure TLWPTReferenceReader.Unknown(const AReason: string; const AIncomplete: Boolean);
 begin
   { An advisory warning can precede a later macro that hides an import. }
-  if AIncomplete then FResult.Incomplete := True;
+  if AIncomplete then
+  begin
+    FResult.Incomplete := True;
+    Problem(AReason);
+  end;
   if FResult.Uncertain = '' then FResult.Uncertain := AReason;
 end;
 
@@ -259,6 +300,7 @@ begin
     or (Name[1] = '~') or not IsWellFormedTreePath(Name) then
   begin
     FResult.UnverifiedLink := True;
+    Problem(UnverifiedLinkReason + ' ' + AOperand);
     Exit;
   end;
   if ExtractFileExt(Name) = '' then
@@ -267,10 +309,65 @@ begin
   end;
   if AResource then
   begin
-    if not SameText(ExtractFileExt(Name), '.res') then FResult.UnverifiedLink := True;
+    if not SameText(ExtractFileExt(Name), '.res') then
+    begin
+      FResult.UnverifiedLink := True;
+      Problem(UnverifiedLinkReason + ' ' + AOperand);
+    end;
     Remember(FResult.LinkedResources);
   end
   else Remember(FResult.LinkedObjects);
+end;
+
+{ FPC takes a name, a filename or a path, then an optional ',static' or
+  ',shared'. The name alone does not say whether a file supplies it. }
+procedure TLWPTReferenceReader.LinkedLibrary(const AOperand: string);
+var
+  Name: string;
+  Quote: Char;
+  I: Integer;
+begin
+  Name := Trim(AOperand);
+  if (Name <> '') and (Name[1] in ['''', '"']) then
+  begin
+    Quote := Name[1];
+    Delete(Name, 1, 1);
+    I := Pos(Quote, Name);
+  end
+  else I := Pos(',', Name);
+  if I > 0 then SetLength(Name, I - 1);
+  Name := Trim(Name);
+  if Name = '' then Exit;
+  if (Name[1] in [':', '-', '~']) or (Pos('*', Name) <> 0) or (Pos('?', Name) <> 0)
+    or (Pos('$', Name) <> 0) or not IsWellFormedTreePath(Name) then
+  begin
+    FResult.UnverifiedLink := True;
+    Problem('unverified linker input ' + AOperand);
+    Exit;
+  end;
+  I := Length(FResult.LinkedLibraries);
+  SetLength(FResult.LinkedLibraries, I + 1);
+  FResult.LinkedLibraries[I] := Name;
+end;
+
+{ FPC reads one identifier of each entry, and tries each of them as a
+  prefix of every unit that it does not find. }
+procedure TLWPTReferenceReader.Scopes(const AOperand: string);
+var
+  Entry, Scope: string;
+  I: Integer;
+begin
+  for Entry in SplitString(AOperand, ',') do
+  begin
+    Scope := Trim(Entry);
+    I := 1;
+    while (I <= Length(Scope)) and (Scope[I] in ['A'..'Z', 'a'..'z', '0'..'9', '_']) do Inc(I);
+    SetLength(Scope, I - 1);
+    if Scope = '' then Continue;
+    I := Length(FResult.UnitScopes);
+    SetLength(FResult.UnitScopes, I + 1);
+    FResult.UnitScopes[I] := Scope;
+  end;
 end;
 
 procedure TLWPTReferenceReader.Directive;
@@ -282,6 +379,14 @@ begin
   Info := ParsePascalDirective(FTokens[FIndex]);
   Word := Info.Name;
   Argument := Info.Operand;
+  { FPC searches for the file and records nothing about it. }
+  if ContainsText(Argument, 'FILEEXISTS')
+    and ((FActive and ((Info.ConditionalDelta > 0) or (Word = 'setc')))
+    or ((FDepth > 0) and FStack[FDepth - 1].ParentActive and MatchStr(Word, ['elseif', 'elifc']))) then
+  begin
+    Problem('condition on the existence of a file');
+    Unknown('condition on the existence of a file', False);
+  end;
   if Info.ConditionalDelta > 0 then
     Enter(Word, Argument)
   else if (Word = 'else') or (Word = 'elseif')
@@ -302,12 +407,17 @@ begin
         I := Length(FResult.Substitutions);
         SetLength(FResult.Substitutions, I + 1);
         FResult.Substitutions[I] := UpperCase(Argument);
+        if ClockSubstitution(FResult.Substitutions[I]) then
+          Problem('time-dependent source substitution %' + Argument + '%')
+        else if not IsValidIdent(Argument) then
+          Problem('unverified source substitution %' + Argument + '%');
         Exit;
       end;
       { A real include can change symbols. }
       FDefines := nil;
       if FInUses then Unknown('include fragments in a uses clause', False);
       Add(rkInclude, Argument, '', FTokens[FIndex].Line);
+      FResult.Items[FCount - 1].Comments := FTokens[FIndex].Comments;
     end
     else if (Word = 'define') or (Word = 'undef') then
     begin
@@ -317,14 +427,24 @@ begin
       if Pos(':=', Argument) <> 0 then
       begin
         Unknown('source macros', False);
-        if not RecordUnitMacro(Argument, FResult.UnitMacros) then FResult.Incomplete := True;
+        if not RecordUnitMacro(Argument, FResult.UnitMacros) then
+        begin
+          FResult.Incomplete := True;
+          Problem('macro definition ' + Argument);
+        end;
       end;
     end
     else if (Word = 'unitpath') or (Word = 'includepath') or (Word = 'objectpath')
       or (Word = 'librarypath') or (Word = 'linklibpath') then
     begin
       FResult.ChangesSearchPath := True;
+      Problem('source changes the compiler search path');
       Unknown('source search, link or resource directive', False);
+    end
+    else if Word = 'namespaces' then
+    begin
+      Scopes(Argument);
+      Unknown('source namespaces', False);
     end
     else if (Word = 'link') or (Word = 'resource') or (Word = 'linkres')
       or (((Word = 'r') or (Word = 'l')) and not (Info.Following in ['+', '-'])) then
@@ -334,10 +454,14 @@ begin
     end
     else if (Word = 'linklib') or (Word = 'linkframework') then
     begin
-      { Named SDK frameworks belong to the platform toolchain. A library
-        or an explicit framework path needs linker-specific resolution. }
-      if (Word = 'linklib') or (Pos('/', Argument) <> 0) or (Pos('\', Argument) <> 0) then
+      { Named SDK frameworks belong to the platform toolchain. A path
+        needs linker-specific resolution. }
+      if Word = 'linklib' then LinkedLibrary(Argument)
+      else if (Pos('/', Argument) <> 0) or (Pos('\', Argument) <> 0) then
+      begin
         FResult.UnverifiedLink := True;
+        Problem(UnverifiedLinkReason + ' ' + Argument);
+      end;
       Unknown('source search, link or resource directive', False);
     end;
   end;
@@ -381,6 +505,8 @@ var
   Pending: TLWPTPendingUnit;
   I: Integer;
 begin
+  { FPC joins the lines of such a string and strips their indentation. }
+  if FTokens[FIndex].Multiline then Unknown('multi-line string as a unit filename');
   I := 0;
   for Pending in FPending do
     if Pending.AfterIn and (Pending.Token >= 0) then
@@ -439,13 +565,15 @@ begin
 end;
 
 function TLWPTReferenceReader.Read(const AText, ASource: string;
-  const ADefines: LWPT.Core.TStringArray; const AInUses: Boolean): TLWPTSourceReferences;
+  const ADefines: LWPT.Core.TStringArray; const AInUses: Boolean;
+  const AComments: TLWPTPascalCommentMode;
+  const AReadInclude: TLWPTPascalIncludeReader): TLWPTSourceReferences;
 var
   I: Integer;
 begin
   FText := AText;
   if Copy(FText, 1, 3) = #$EF#$BB#$BF then Delete(FText, 1, 3);
-  FTokens := TokenizeReferences(FText, ASource, AInUses);
+  FTokens := TokenizeReferences(FText, ASource, AInUses, AComments, AReadInclude);
   FEmitted := TStringList.Create;
   FEmitted.CaseSensitive := True;
   FEmitted.Sorted := True;
@@ -456,6 +584,12 @@ begin
   while FIndex < Length(FTokens) do
   begin
     if FTokens[FIndex].Kind = ptDirective then Directive
+    { FPC ends such a string at the line break where it skips the text, so
+      this token can hide directives in an inactive branch as well. }
+    else if (FTokens[FIndex].Kind = ptString) and not FTokens[FIndex].Multiline
+      and ((Pos(#10, FTokens[FIndex].Text) > 0)
+        or (Pos(#13, FTokens[FIndex].Text) > 0)) then
+      Unknown('line break inside a quoted string')
     else if FActive then
     begin
       if (FTokens[FIndex].Text = 'uses')
@@ -491,10 +625,6 @@ begin
         else if FTokens[FIndex].Kind in [ptIdentifier, ptKeyword] then ReadUnit
         else Unknown('fragmented uses clause');
       end
-      else if (FTokens[FIndex].Kind = ptString)
-        and ((Pos(#10, FTokens[FIndex].Text) > 0)
-          or (Pos(#13, FTokens[FIndex].Text) > 0)) then
-        Unknown('line break inside a quoted string');
     end;
     Inc(FIndex);
   end;
@@ -506,13 +636,15 @@ begin
 end;
 
 function SourceReferences(const AText, ASource: string;
-  const ADefines: LWPT.Core.TStringArray; const AInUses: Boolean): TLWPTSourceReferences;
+  const ADefines: LWPT.Core.TStringArray; const AInUses: Boolean;
+  const AComments: TLWPTPascalCommentMode;
+  const AReadInclude: TLWPTPascalIncludeReader): TLWPTSourceReferences;
 var
   Reader: TLWPTReferenceReader;
 begin
   Reader := TLWPTReferenceReader.Create;
   try
-    Result := Reader.Read(AText, ASource, ADefines, AInUses);
+    Result := Reader.Read(AText, ASource, ADefines, AInUses, AComments, AReadInclude);
   finally
     Reader.Free;
   end;

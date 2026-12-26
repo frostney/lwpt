@@ -237,9 +237,9 @@ Run `lwpt test --report build/results.json --bail=0` to record the complete
 queue. Selectors, `--jobs`, `--bail`, `--no-cache` and output options work as
 usual. The report is separate from terminal output. Use `--list` and
 `--inventory` in separate invocations. Keep the report under `build/`
-or another directory outside compiler inputs. A file in the project root
-or a unit directory can force recompilation on the next run. Publishing it
-during a concurrent run can also invalidate that run's input snapshot.
+or another directory outside compiler inputs. A file in a unit directory can
+force recompilation on the next run. Publishing it there during a concurrent
+run can also invalidate that run's input snapshot.
 
 Read the command status first. A posttest hook can fail after every test
 passed. Inspect `commandError` and the terminal diagnostic in that case.
@@ -517,10 +517,27 @@ already includes it) to force recompilation. The last successful executable,
 another live session, legacy `build/targets/` directories, source-adjacent
 artefacts, and the currently running LWPT executable remain untouched.
 
-FPC also looks for includes in the project root. LWPT checks the files
-there before compilation and again before publishing, even with `--no-cache`.
-An include can have any extension, so put logs and postbuild markers in a
-separate directory. This implicit search excludes declared outputs whose
+### Files in the project root
+
+FPC also looks for includes, units and option files in the project root. LWPT
+checks the files there before compilation and again before publishing, even
+with `--no-cache`. A root file counts only when the compile can read it:
+
+- an include or a unit that a source names has its file name, also when
+  another directory supplies the file now;
+- it has the name of a precompiled unit in the unit directories, which another
+  precompiled unit can import, such as `types.pas`;
+- a compiler option or option file names it;
+- its extension is one that the linker reads, such as `.o`, `.a` or `.res`.
+
+A readme, a changelog or a program that nothing imports therefore changes
+neither cache. Every root file counts when LWPT cannot tell what the compile
+reads: with a wrapper as the compiler command, a `-k` option that passes the linker
+a script or response file, `-Fm`, `-t`, a relative path in `-FD`, `-e` or `-XP`, or a
+source trace that is incomplete. In such a project, put logs and postbuild markers in a separate directory. See
+[ADR-0081](../adr/0081-root-files-count-by-name.md).
+
+This implicit search excludes declared outputs whose
 final paths are known. LWPT uses explicit targets, already resolved jobs and
 the active profile's default target when available. It never runs a blocked
 or unselected compiler to guess a suffix. When the suffix remains unknown,
@@ -555,7 +572,11 @@ through an `$FPC*` macro, a `#CFGDIR` entry with a wildcard or such a macro,
 a chain of more than 64 environment-variable expansions, or option files
 nested past FPC's limit of 16), the compile does not use the cache: a test
 program reports `cache bypass: unavailable`, and a build entry reports
-`cache miss: unbounded-inputs` and stores nothing. A fingerprint whose option
+`cache miss: unbounded-inputs` and stores nothing. `--verbose` adds every
+reason LWPT found, with the file and line where a source is the cause, for
+example `src/Page.pas:12: unverified linker input images.rc`. Lines that start
+with `unit cache` say the same about private units, and `watch: skipping cache`
+about a whole `--watch` run. A fingerprint whose option
 file changes between the read that names its directories and the hash steps
 aside the same way, because those directories and the hash would describe
 different versions. Every input is read without blocking, and only a regular file is hashed: a file of another
@@ -606,10 +627,29 @@ remain cacheable. For a macro that substitutes a single unit name, LWPT
 checks both spellings, including definitions in an include, a `-d`
 argument or a configuration file. A decimal number, a quoted string
 or a type alias outside the imports can still allow reuse. LWPT also
-checks units added by `-Fa` and possible `-FN` namespace matches. If a macro
+checks units added by `-Fa` and possible namespace matches from `-FN` or
+`{$NAMESPACES ...}`. If a macro
 can introduce a list of units, a chain of aliases or part of a dotted
 name, LWPT compiles the affected program without reuse. Unresolved
-includes and incomplete source traces also disable reuse.
+includes and incomplete source traces also disable reuse. So does a
+`{$IF FILEEXISTS(...)}` condition, because FPC does not report which file it
+looked for.
+
+Whether block comments nest depends on the compiler mode. The trace takes the
+mode from the options, the source and the includes it reads, in the order that
+FPC does, so a shared include can set it. The trace is incomplete when LWPT
+cannot tell the mode and a comment could then end in two places, for example
+because it holds a second opening brace. LWPT cannot tell the mode when:
+
+- a condition other than `FPC` decides it, in the source, in a configuration
+  file or around the module header;
+- a mode directive follows the module header, where FPC ignores it;
+- an include is missing, repeats itself or sits only in a directory that FPC
+  searches by default;
+- the compiler command is configured, so a wrapper could add an option.
+
+The error names the comment. Set the mode without a condition in that source,
+or write the comment without the second delimiter, to allow reuse.
 
 On a complete-result miss, the FPC driver can
 [reuse compiled units](../adr/0065-private-fpc-unit-reuse.md). Try a
@@ -617,19 +657,29 @@ development build with `lwpt build --verbose`, edit a function body and
 build again. The log reports how many private units LWPT restored. FPC's
 `Compiling` lines show the actual work. Even an edit with an unchanged
 file timestamp discards that unit. An interface change can recompile
-callers. Changes to includes, dependency packages, search paths, flags or the
-compiler can require a fresh set.
+callers. A changed include recompiles the units that read it, directly or
+through another include, and an edit to the program's own file recompiles
+no unit. Changes to dependencies, search paths, flags or the compiler can
+require a fresh set.
+
+LWPT takes the includes of each unit from its source trace. When the trace is
+uncertain, a changed include or an edit to a program file without a Pascal
+source ending, such as `.dpr`, requires a fresh set too. That is the case
+when a source or a directory has a second name through a link, when a search
+option depends on a condition that LWPT cannot evaluate, when an `-Fw` option
+names a file for whole-program optimisation, and for a wrapper as the
+compiler command.
 
 The fingerprint includes the outputs of `depends` entries and the declared
 outputs of prebuild or pretest hooks after they run. A changed output
-relinks the program, but discards compiled units only when the compile can
-read it, for example as an include in a search directory. A generator can
+relinks the program, but recompiles only the units that read it, for example
+as an include in a search directory. A generator can
 therefore change without recompiling units while the files it writes stay
 the same. FPC compares timestamps too and recompiles the units that read a
 rewritten include, so let the generator leave an unchanged file alone. A
 prebuild hook with `inputs` and that file as its `output` then runs again on
-each build, because its output is not newer than its inputs. With a configured
-compiler command, any changed output still discards the units, because the
+each build, because its output is not newer than its inputs. With a wrapper as
+the compiler command, any changed output still discards the units, because the
 command itself may read it.
 
 The fingerprint also covers literal compiled resources (`{$R ...}` or
@@ -639,14 +689,34 @@ For example, editing `../build/page/page.res` beside a source directory
 invalidates an executable that embeds it. For `{$R *.res}` the name comes
 from the module that includes the directive. A missing resource in an
 inactive branch does not prevent a hit. If the file appears, the
-fingerprint changes. LWPT can reuse an unchanged executable. A fresh
-compile starts with empty private units because
-a compiled unit may require a separate resource or object file.
+fingerprint changes.
+
+Compiled units stay reusable when some of them link such files. FPC copies
+the resources of a unit and its `resourcestring` table (`.rsj`) beside the
+compiled unit, and LWPT stores and restores them with it. A changed resource
+recompiles only the units that name it. Two kinds of unit compile again on
+each miss, because FPC looks for their files relative to the source: a unit
+that names an object file, and a unit that names a resource but holds only
+constants. LWPT does not reuse units when two of them link resources
+with the same file name from different directories, or when FPC leaves any
+other file beside the units.
+
+A library named by `{$LINKLIB ...}` never affects which compiled units can be
+reused, because every compile links again. For the executable, LWPT looks for
+the library in the `-Fl` directories, in the project root, in the library
+directories of the default FPC configuration and, on Unix, in the usual system
+directories such as `/usr/lib` and `/usr/local/lib`. The content of each file that
+could supply it is part of the fingerprint, so changing one or adding one that
+now wins links again. A library found in none of them belongs to the platform
+toolchain, like a framework named by its SDK name alone, and allows reuse.
+LWPT does not follow a library that pulls in further files, such as a linker
+script or a shared library with its own dependencies.
 
 LWPT skips reuse for an object it cannot locate, a resource script, an
-unsupported wildcard, a library resolved by `{$LINKLIB ...}` or a framework
-specified by path. A framework named by its SDK name alone belongs to
-the platform toolchain and allows reuse.
+unsupported wildcard or a framework specified by path. It also skips it when a
+program links a library and an option such as `-k-L...`, `-k-T...`, `-XLA...` or `-XR...`
+changes where the linker looks. On macOS, `-XR/path/to/SDK` keeps reuse: LWPT
+also looks for the library in the directories below the SDK.
 
 A source file or include can also add search directories with `{$UNITPATH ...}`,
 `{$INCLUDEPATH ...}`, `{$OBJECTPATH ...}`, `{$LIBRARYPATH ...}` or
@@ -656,8 +726,9 @@ units or executables. An extra directory can change which source wins
 or introduce a file outside the recorded inputs. Other programs can
 still use the cache.
 
-Test programs that use the default FPC executable, the same compiler
-options and the same implicit source directory can share this work.
+Test programs that use the same compiler options and the same implicit source
+directory can share this work. That holds for the default FPC executable and
+for a [profile command](#a-pinned-compiler-command) that is FPC itself.
 One compiler extends the set. Programs waiting for the same missing
 unit can use that compiler's work, while
 [independent programs can compile together](../adr/0069-scheduling-private-unit-reuse.md).
@@ -665,12 +736,47 @@ A unit compiled only in a private copy may compile again on the next edit.
 If the cache cannot store the set, the remaining programs in that group
 compile privately without waiting for another attempt. The next test
 invocation can try again.
-A configured compiler command might change flags based on the program
-name, so each of its test programs keeps a separate unit set. Each compiler still owns a private copy and each
-selected test still runs. An internal compiler error after restoration gets
+Each compiler still owns a private copy and each selected test still runs. An internal compiler error after restoration gets
 one retry from empty units. `build --clean` and `--no-cache` skip restoration.
 Unit sets count against the existing shared cache limit and `lwpt repair`
 checks them with other build results.
+
+#### A pinned compiler command
+
+A profile's `command` can name one exact compiler:
+
+```toml
+[compiler.profiles.pinned]
+driver = "fpc"
+command = "/opt/fpc-3.3.1/bin/fpc"
+```
+
+LWPT reads the file behind the command. When it is the `fpc` driver or a
+`ppc*` compiler, under any file name, it is used like the default compiler.
+LWPT recognises them by texts in the program. A program of your own that
+contains the source of the compiler or the driver, as the `fp` editor does,
+counts as FPC too. Do not name one as the command when it changes options.
+Every other command is a wrapper. A wrapper can add options that LWPT does not
+see and choose them by the program it compiles, so each test program keeps its
+own unit set. A wrapper with a name other than `fpc` or `ppc*` reuses no
+compiled units.
+
+When a wrapper compiles every program with the same options, say so in its
+profile. Its test programs then share compiled units, whatever its name is:
+
+```toml
+[compiler.profiles.wrapped]
+driver = "fpc"
+command = "tools/pinned-compiler"
+program-independent = true
+```
+
+Do not set the key for a wrapper that looks at the program name. Its test
+programs could then run with units that were compiled for another program. The
+key changes nothing else: LWPT still treats the options of a wrapper as
+unknown, and the wrapper's files belong in `inputs`.
+
+#### Files that a compiler command reads
 
 A compiler profile's command can read files that no argument names, such as
 a wrapper script that adds a linker option naming an order file. LWPT cannot
@@ -1427,7 +1533,10 @@ is taken again. A file a program reads
 from outside this set, such as `{$I ../elsewhere/Value.inc}`, is not watched.
 Session staging and known build outputs, including outputs at the project
 root, are excluded, and each path is hashed once. A file that appears at the
-project root also counts as a change. The cfg file is read once for the
+project root also counts as a change. For a program that is about to run, a
+root file counts under the same rule as for
+[the build](#files-in-the-project-root), so an edited readme does not
+void the run. The manifest, the cfg file and the lockfile always count. The cfg file is read once for the
 record, without blocking, and must be a regular file; otherwise the command
 stops before any program starts. When compilation is needed, FPC uses the run's private copy of
 the cfg. Editing, replacing or removing the original during the run can
@@ -1452,8 +1561,8 @@ regular file, such as a FIFO, is recorded by its type without being opened.
 
 Nothing that runs during the invocation may write into those inputs: not a
 test program (into its own source directory, for example), and not the
-compiler or an external profile's driver (into a project-root file, for
-example). Write scratch and state files to a temporary directory or a
+compiler or an external profile's driver (into an include in the project
+root, for example). Write scratch and state files to a temporary directory or a
 subdirectory that is not an input. `lwpt build` has no such check, because
 its prebuild hooks may generate inputs between entries.
 
