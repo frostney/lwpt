@@ -659,9 +659,17 @@ For example, editing `../build/page/page.res` beside a source directory
 invalidates an executable that embeds it. For `{$R *.res}` the name comes
 from the module that includes the directive. A missing resource in an
 inactive branch does not prevent a hit. If the file appears, the
-fingerprint changes. LWPT can reuse an unchanged executable. A fresh
-compile starts with empty private units because
-a compiled unit may require a separate resource or object file.
+fingerprint changes.
+
+Compiled units stay reusable when some of them link such files. FPC copies
+the resources of a unit and its `resourcestring` table (`.rsj`) beside the
+compiled unit, and LWPT stores and restores them with it. A changed resource
+recompiles only the units that name it. Two kinds of unit compile again on
+each miss, because FPC looks for their files relative to the source: a unit
+that names an object file, and a unit that names a resource but holds only
+constants. LWPT does not reuse units when two of them link resources
+with the same file name from different directories, or when FPC leaves any
+other file beside the units.
 
 A library named by `{$LINKLIB ...}` never affects which compiled units can be
 reused, because every compile links again. For the executable, LWPT looks for
