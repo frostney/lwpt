@@ -280,10 +280,8 @@ const
   MINIMUM_HEADER_BYTES = 4;
   { Leaves the reader's buffer room to grow. }
   MAXIMUM_HEADER_BYTES = High(Integer) div 4;
-{$IFNDEF HTTPCLIENT_NO_SOCKETS}
 var
   ConnectAddress: TIPv4Octets;
-{$ENDIF}
 begin
   if (FOptions.MaxResponseBodyBytes < 0) or
      (FOptions.MaxResponseBodyBytes > High(Integer)) then
@@ -307,6 +305,7 @@ begin
     on E: ETransportSecurityError do
       raise EHTTPError.Create(E.Message);
   end;
+  {$ENDIF}
   if FOptions.ConnectAddress <> '' then
   begin
     if not TryParseIPv4(FOptions.ConnectAddress, ConnectAddress) then
@@ -316,7 +315,6 @@ begin
       raise EHTTPError.Create(
         'HTTP connect address cannot be combined with an address policy');
   end;
-  {$ENDIF}
 end;
 
 { Header text stands for bytes, one for each character. }
@@ -759,6 +757,7 @@ function THTTPRequester.PerformHop: THTTPResponse;
 begin
   Result := Default(THTTPResponse);
   PermittedAddresses;
+  FLimits.Check;
   RaiseNoSockets(FDestination.Host);
 end;
 {$ENDIF}

@@ -231,6 +231,11 @@ begin
     + '  Options.Destination.PrivateAddressPolicy := papDeny;'#10
     + '  Request(''http://localhost/'');'#10
     + '  Request(''http://[::1]/'');'#10
+    + '  Options.ConnectAddress := ''127.0.0.1'';'#10
+    + '  Request(''http://example.test/'');'#10
+    + '  Options.ConnectAddress := ''a.invalid'';'#10
+    + '  Request(''http://example.test/'');'#10
+    + '  Options.ConnectAddress := '''';'#10
     + '  {$IFDEF HTTPCLIENT_NO_SOCKETS}'#10
     + '  Options.Connections := THTTPConnectionPool.Create;'#10
     + '  Request(''http://example.test/'');'#10
@@ -245,7 +250,7 @@ begin
     Refused) > 0).ToBe(True);
   Expect<Integer>(RunChildCommand('', Compile('offline', ProgramFile,
     [NO_SOCKETS_FLAG], Log), [], Output)).ToBe(0);
-  { The hosts that need no lookup are refused as in the build above. }
+  { What needs no lookup is refused as in the build above. }
   Expect<string>(Trim(Output)).ToBe(Refused +
     'Failed to connect to host: example.test (this build has no network ' +
     'sockets)' + LineEnding +
