@@ -3166,9 +3166,17 @@ end;
 {$IFDEF UNIX}
 function OpenAt(ADirectoryDescriptor: cint; APath: PAnsiChar;
   AFlags: cint): cint; cdecl; external 'c' name 'openat';
+
+{ Not on the BSDs. There the C library's stat record can be larger than FPC's,
+  as on FreeBSD since 12, and the call would write past the end of it. }
+{$IF DEFINED(LINUX) OR DEFINED(DARWIN)}
+{$DEFINE TRANSPORT_SECURITY_FSTATAT}
+{$ENDIF}
+{$IFDEF TRANSPORT_SECURITY_FSTATAT}
 function FileStatusAt(ADirectoryDescriptor: cint; APath: PAnsiChar;
   var AFileStatus: BaseUnix.Stat; AFlags: cint): cint; cdecl;
   external 'c' name 'fstatat';
+{$ENDIF}
 
 {$IFDEF LINUX}
 type
@@ -3199,10 +3207,18 @@ const
   O_NOFOLLOW_LWPT = $00000100;
   O_NONBLOCK_LWPT = $00000004;
   {$ELSE}
-  AT_SYMLINK_NOFOLLOW_LWPT = AT_SYMLINK_NOFOLLOW;
-  O_DIRECTORY_LWPT = O_DIRECTORY;
-  O_NOFOLLOW_LWPT = O_NOFOLLOW;
-  O_NONBLOCK_LWPT = O_NONBLOCK;
+  { The BSDs. FPC's units do not declare all of these for them. }
+  O_NOFOLLOW_LWPT = $00000100;
+  O_NONBLOCK_LWPT = $00000004;
+  {$IFDEF NETBSD}
+  O_DIRECTORY_LWPT = $00200000;
+  {$ELSE}
+  {$IFDEF DRAGONFLY}
+  O_DIRECTORY_LWPT = $08000000;
+  {$ELSE}
+  O_DIRECTORY_LWPT = $00020000;
+  {$ENDIF}
+  {$ENDIF}
   {$ENDIF}
   {$ENDIF}
 
@@ -3221,7 +3237,9 @@ var
   CurrentDescriptor: cint;
   ErrorCode: cint;
   IsFinal: Boolean;
+  {$IFDEF TRANSPORT_SECURITY_FSTATAT}
   LinkInfo: BaseUnix.Stat;
+  {$ENDIF}
   NextDescriptor: cint;
   OpenFlags: cint;
   OpenInfo: BaseUnix.Stat;
@@ -3253,6 +3271,7 @@ begin
       while (Position <= Length(APath)) and (APath[Position] = '/') do
         Inc(Position);
       IsFinal := Position > Length(APath);
+      {$IFDEF TRANSPORT_SECURITY_FSTATAT}
       if FileStatusAt(CurrentDescriptor, PAnsiChar(AnsiString(Component)), LinkInfo,
         AT_SYMLINK_NOFOLLOW_LWPT) <> 0 then
       begin
@@ -3271,16 +3290,16 @@ begin
         if (LinkInfo.st_mode and S_IFMT) <> S_IFREG then
           raise ETransportSecurityError.Create(
             'Configured TLS PKCS#12 identity must be a regular file');
-        OpenFlags := O_RDONLY or O_NOFOLLOW_LWPT or O_NONBLOCK_LWPT;
       end
-      else
-      begin
-        if (LinkInfo.st_mode and S_IFMT) <> S_IFDIR then
-          raise ETransportSecurityError.Create(
-            'Failed to open configured TLS PKCS#12 identity without following links');
-        OpenFlags := O_RDONLY or O_NOFOLLOW_LWPT or O_NONBLOCK_LWPT or
-          O_DIRECTORY_LWPT;
-      end;
+      else if (LinkInfo.st_mode and S_IFMT) <> S_IFDIR then
+        raise ETransportSecurityError.Create(
+          'Failed to open configured TLS PKCS#12 identity without following links');
+      {$ENDIF}
+      { Refuses a link itself, and anything but a directory where one has to
+        be. }
+      OpenFlags := O_RDONLY or O_NOFOLLOW_LWPT or O_NONBLOCK_LWPT;
+      if not IsFinal then
+        OpenFlags := OpenFlags or O_DIRECTORY_LWPT;
       NextDescriptor := OpenAt(CurrentDescriptor, PAnsiChar(AnsiString(Component)),
         OpenFlags);
       if NextDescriptor < 0 then
@@ -3292,10 +3311,13 @@ begin
         raise ETransportSecurityError.Create(
           'Failed to open configured TLS PKCS#12 identity without following links');
       end;
-      if (fpFStat(NextDescriptor, OpenInfo) <> 0) or
-         (OpenInfo.st_dev <> LinkInfo.st_dev) or
-         (OpenInfo.st_ino <> LinkInfo.st_ino) or
-         ((OpenInfo.st_mode and S_IFMT) <> (LinkInfo.st_mode and S_IFMT)) then
+      if (fpFStat(NextDescriptor, OpenInfo) <> 0)
+         {$IFDEF TRANSPORT_SECURITY_FSTATAT}
+         or (OpenInfo.st_dev <> LinkInfo.st_dev)
+         or (OpenInfo.st_ino <> LinkInfo.st_ino)
+         or ((OpenInfo.st_mode and S_IFMT) <> (LinkInfo.st_mode and S_IFMT))
+         {$ENDIF}
+      then
       begin
         fpClose(NextDescriptor);
         raise ETransportSecurityError.Create(
