@@ -1545,7 +1545,10 @@ Commands outside a session use a private directory under the system's
 temporary directory. Leave `--set-cache` out of the InstantFPC options.
 Pass options and the script path as separate arguments without literal
 quotes or control characters on Windows. Arguments after the script name
-go to the script unchanged.
+go to the script unchanged. The first argument cannot contain a space, because
+`instantfpc` splits it there. On Windows, neither can the path of a script after
+options, nor an option of `instantfpc` itself such as `--compiler=`. LWPT passes
+the compiler's options in `INSTANTFPCOPTIONS` there, which the script inherits.
 
 On Windows, a hook or task naming `instantfpc` or `instantfpc.exe` uses
 `LWPT_INSTANTFPC` when set. Set it to the executable path without quoting
