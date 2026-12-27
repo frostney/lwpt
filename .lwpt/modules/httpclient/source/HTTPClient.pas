@@ -10,7 +10,7 @@ unit HTTPClient;
   The types it takes and returns live in HTTPClient.Types, which uses no
   sockets, and are passed on here. HTTPCLIENT_NO_SOCKETS builds a client for a
   target that has none: every request fails, with the error of other builds
-  where they need no lookup to refuse it. }
+  where they need no lookup to refuse the host. }
 
 {$I Shared.inc}
 

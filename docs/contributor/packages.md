@@ -63,8 +63,9 @@ policy and [TLS peer verification](../adr/0073-tls-peer-identity.md#ip-address-v
 It uses no sockets, and neither do `HTTPClient.Types` and
 `TransportSecurity.Options`, so a unit that only describes a request links no
 socket code. `HTTPClientBuilds.Test` holds them to that. `HTTPClient.Addresses`
-uses none either: it knows the hosts whose addresses need no lookup, so a build
-with `HTTPCLIENT_NO_SOCKETS` refuses them as every other build does.
+uses none either: it knows the hosts whose addresses need no lookup. With it, a
+build with `HTTPCLIENT_NO_SOCKETS` refuses a host as every other build does when
+refusing it needs no lookup.
 
 `HTTPClient.SocketSupport` has the waits both clients share. They use `poll` on
 Unix, so a socket numbered 1024 or higher keeps its original deadline, and end
