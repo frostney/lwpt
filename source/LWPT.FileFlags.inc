@@ -3,8 +3,11 @@
   {$IFDEF LINUX}
   NoFollowStatusFlag = $00000100;
   RemoveDirectoryFlag = $00000200;
-  { Linux AArch64 overrides the asm-generic directory and no-follow bits. }
-  {$IFDEF CPUAARCH64}
+  { Linux gives these processors its own directory and no-follow bits. FPC
+    3.2.2 declares the generic values for AArch64, so the values here follow
+    the kernel's headers and not the run-time library. }
+  {$IF DEFINED(CPUAARCH64) OR DEFINED(CPUARM) OR DEFINED(CPUPOWERPC) OR
+    DEFINED(CPUM68K)}
   DirectoryFlag = $00004000;
   NoFollowFlag = $00008000;
   {$ELSE}
