@@ -421,7 +421,8 @@ begin
   end;
 end;
 
-{ The same for the manifest of a [workspaces] member. }
+{ The same for the manifest of a [workspaces] member. A consumer gives a
+  member without a name the default one. }
 procedure RequireMemberNames(const AContent: TBytes;
   const ALimits: TLWPTArchiveLimits; const AManifest: string);
 var
@@ -433,7 +434,7 @@ begin
     Name := '';
     PackageNode := TomlGet(Root, 'package');
     if TomlIsTable(PackageNode) then Name := TomlStr(PackageNode, 'name', '');
-    if not ValidPackageName(Name) then
+    if (Name <> '') and not ValidPackageName(Name) then
       raise ELWPTArchiveError.CreateStable(ARCHIVE_INVALID_PACKAGE_NAME,
         '[package].name of workspace ' + AManifest + ': '
         + PackageNameProblem(Name));
@@ -441,24 +442,6 @@ begin
   finally
     Root.Free;
   end;
-end;
-
-function WorkspaceGlobs(ARoot: TTOMLNode; const AKey: string): TStringArray;
-var
-  Section, Values: TTOMLNode;
-  i: Integer;
-begin
-  Result := nil;
-  Section := TomlGet(ARoot, 'workspaces');
-  if not TomlIsTable(Section) then Exit;
-  Values := TomlGet(Section, AKey);
-  if not TomlIsArray(Values) then Exit;
-  for i := 0 to Values.Items.Count - 1 do
-    if TomlIsString(Values.Items[i]) then
-    begin
-      SetLength(Result, Length(Result) + 1);
-      Result[High(Result)] := Values.Items[i].ScalarText;
-    end;
 end;
 
 function InspectPublicationManifest(
@@ -500,8 +483,10 @@ begin
     Result.Version := VersionNode.ScalarText;
     Result.Dependencies := MapPublicationDependencies(Root, Result.Name);
     RequireDependencyNames(Root, PUBLICATION_MANIFEST_NAME);
-    Result.WorkspaceIncludes := WorkspaceGlobs(Root, 'include');
-    Result.WorkspaceExcludes := WorkspaceGlobs(Root, 'exclude');
+    ReadGlobArray(TomlGet(Root, 'workspaces'), 'include',
+      Result.WorkspaceIncludes);
+    ReadGlobArray(TomlGet(Root, 'workspaces'), 'exclude',
+      Result.WorkspaceExcludes);
   finally
     Root.Free;
   end;
@@ -1521,6 +1506,7 @@ function PreparePublicationArchive(const AInput: TBytes;
 var
   Normalizer: TLWPTZipNormalizer;
   Output: TBytesStream;
+  OwnOutput: TLWPTArchiveLimits;
 begin
   Result := Default(TLWPTPublicationArchive);
   Result.Kind := DetectArchiveKind(AInput);
@@ -1540,7 +1526,14 @@ begin
       Result.Archive := System.Copy(Output.Bytes, 0, Output.Size);
       { The members' manifests are only decoded now. }
       if Result.Manifest.WorkspaceIncludes <> nil then
-        ScanTarGzip(Result.Archive, ALimits, Result.Manifest);
+      begin
+        { The zip was within the limits. What tar adds to its files, and
+          what compressing them again changes, does not count. }
+        OwnOutput := ALimits;
+        OwnOutput.MaximumInputBytes := High(Int64);
+        OwnOutput.MaximumExpandedBytes := High(Int64);
+        ScanTarGzip(Result.Archive, OwnOutput, Result.Manifest);
+      end;
     finally
       Output.Free;
     end;

@@ -134,7 +134,7 @@ Building, testing, and releasing LWPT itself. Landing page: [`contributor/`](./c
 | [0088](./adr/0088-lint-budgets-each-rule.md) | Each lint rule has its own work and string budget, and all rules together have 16 times that. Refines the budgets of [0067](./adr/0067-interpreted-lint-rules.md). |
 | [0089](./adr/0089-test-programs-use-the-build-modes.md) | `lwpt test --mode dev\|release` compiles test programs with the flags of a build, `dev` by default, and leaves out `-B` in release mode so that they share units. |
 | [0090](./adr/0090-unknown-manifest-keys-are-errors.md) | An unknown key in a known table of the root manifest is an error; in a dependency's manifest it stays ignored. Extends [0051](./adr/0051-registry-dependency-sources.md). |
-| [0091](./adr/0091-downloaded-packages-stay-inside-their-files.md) | A downloaded package may only use files it contains, and the lockfile identifies such a source by the package that contains it and the path there. Refines [0051](./adr/0051-registry-dependency-sources.md) and [0090](./adr/0090-unknown-manifest-keys-are-errors.md). |
+| [0091](./adr/0091-downloaded-packages-stay-inside-their-files.md) | A downloaded package's local sources are inside its own files, and the lockfile identifies such a source by the package that contains it and the path there. Refines [0090](./adr/0090-unknown-manifest-keys-are-errors.md). |
 
 ## Spikes
 

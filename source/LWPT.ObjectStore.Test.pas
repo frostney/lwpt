@@ -529,23 +529,6 @@ begin
     raise Exception.Create('failed to publish object-store test replacement');
 end;
 
-{ Runs while tests register, before any suite's BeforeAll. }
-function DirectoryLinkSkipReason: string;
-var
-  Probe: string;
-begin
-  Probe := CreateScratchRoot('object-store-link-probe');
-  ForceDirectories(Probe + '/target');
-  try
-    if TryCreateDirectoryLink(Probe + '/link', Probe + '/target') then
-      Result := ''
-    else
-      Result := 'directory links cannot be created on this host';
-  finally
-    WipeDir(Probe);
-  end;
-end;
-
 { Replaces a real directory of the store with a link to ATarget. }
 procedure ReplaceWithDirectoryLink(const ADirectory, ATarget: string);
 begin
@@ -1687,7 +1670,7 @@ end;
 
 procedure TObjectStoreContract.SetupTests;
 begin
-  FDirectoryLinkSkipReason := DirectoryLinkSkipReason;
+  FDirectoryLinkSkipReason := DirectoryLinkSkipReason('object-store-link-probe');
   Test('digest addresses are canonical and sharded',
     TestDigestAddressIsCanonicalAndSharded);
   Test('invalid digests are refused', TestInvalidDigestIsRefused);

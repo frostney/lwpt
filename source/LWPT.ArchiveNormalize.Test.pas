@@ -91,6 +91,7 @@ type
     procedure TestEntryAndDeclaredBounds;
     procedure TestInflationPastDeclaredSize;
     procedure TestOutputBound;
+    procedure TestWorkspacesAtExpandedBound;
     procedure TestTarGzipExpansionBound;
     procedure TestOverlongPathRefusedBeforeTree;
     procedure TestTreePathBudget;
@@ -1033,8 +1034,9 @@ begin
     Expect<string>(Rejection(WithMember(Zip, 'packages/a/lwpt.toml', Bad),
       'packages/a/lwpt.toml: package name "../out" is not allowed'))
       .ToBe(ARCHIVE_INVALID_PACKAGE_NAME);
+    { A consumer gives a member without a name the default one. }
     Expect<string>(Rejection(WithMember(Zip, 'packages/a/lwpt.toml', ''),
-      'packages/a/lwpt.toml')).ToBe(ARCHIVE_INVALID_PACKAGE_NAME);
+      '')).ToBe('accepted');
     Expect<string>(Rejection(WithMember(Zip, 'packages/a/lwpt.toml',
       '[package]'#10'name = "a"'#10'[dev-dependencies]'#10
       + '"b.c" = "../b"'#10), '[dev-dependencies] in packages/a/lwpt.toml'))
@@ -1311,6 +1313,31 @@ begin
     Limits)).ToBe(ARCHIVE_LIMIT_EXCEEDED);
 end;
 
+{ The second scan, for the members' names, reads tar headers and padding that
+  the zip did not have. }
+procedure TNormalizeLimitSuite.TestWorkspacesAtExpandedBound;
+const
+  Member = '[package]'#10'name = "a"'#10;
+  Root = '[package]'#10'name = "dep"'#10'version = "1.0.0"'#10
+    + '[workspaces]'#10'include = ["packages/*"]'#10;
+var
+  Limits: TLWPTArchiveLimits;
+  Prepared: TLWPTPublicationArchive;
+  Synth: TZipSynth;
+begin
+  Synth := TZipSynth.Create;
+  try
+    Synth.AddText('dep/packages/a/lwpt.toml', Member);
+    Synth.AddText('dep/lwpt.toml', Root);
+    Limits := DefaultArchiveLimits;
+    Limits.MaximumExpandedBytes := Length(Member) + Length(Root);
+    Prepared := PreparePublicationArchive(Synth.Build, Limits);
+    Expect<string>(Prepared.Manifest.Name).ToBe('dep');
+  finally
+    Synth.Free;
+  end;
+end;
+
 procedure TNormalizeLimitSuite.TestTarGzipExpansionBound;
 var
   Limits: TLWPTArchiveLimits;
@@ -1452,6 +1479,8 @@ begin
   Test('refuses an entry that inflates past its declared size',
     TestInflationPastDeclaredSize);
   Test('stops output that passes the output bound', TestOutputBound);
+  Test('a zip with workspaces can use the whole expansion limit',
+    TestWorkspacesAtExpandedBound);
   Test('bounds a tar.gz''s expanded size', TestTarGzipExpansionBound);
   Test('refuses an over-long path before building its parents',
     TestOverlongPathRefusedBeforeTree);

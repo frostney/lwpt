@@ -2659,6 +2659,44 @@ begin
   Result := (ADep.SrcKind in [skLocal, skWorkspace]) and not ADep.FromDownload;
 end;
 
+{ Follows APath from the directory ABase. Both are relative to one root, which
+  is never read: the same declaration gives the same answer wherever that root
+  is, in a resolution's scratch and in the project. AResult has '/' between
+  its parts and is '' for the root itself. False when the path leaves the
+  root, also when it would come back by naming it. }
+function FollowBelowRoot(const ABase, APath: string;
+  out AResult: string): Boolean;
+var
+  Part: string;
+  LastSlash: Integer;
+begin
+  AResult := ABase;
+  for Part in StringReplace(APath, '\', '/', [rfReplaceAll]).Split(['/']) do
+    if Part = '..' then
+    begin
+      if AResult = '' then Exit(False);
+      LastSlash := LastDelimiter('/', AResult);
+      if LastSlash = 0 then AResult := ''
+      else SetLength(AResult, LastSlash - 1);
+    end
+    else if (Part <> '') and (Part <> '.') then
+    begin
+      if AResult <> '' then AResult := AResult + '/';
+      AResult := AResult + Part;
+    end;
+  Result := True;
+end;
+
+{ The directory of a contained source below AModulesRoot. }
+function ContainedDirectory(const AModulesRoot: string;
+  const ADep: TDependency): string;
+begin
+  Result := PathBelowStore(AModulesRoot, ADep.ContainerName);
+  if ADep.ContainerPath <> '' then
+    Result := Result + PathDelim + NativePath(ADep.ContainerPath);
+  Result := ExpandFileName(Result);
+end;
+
 { AChild as APackage's manifest declares it (ADR-0091). AUnitDir holds
   APackage's files and ARelDir is the manifest's directory there.
 
@@ -2675,16 +2713,24 @@ end;
 function ChildDependency(const APackage: TDependency;
   const AUnitDir, ARelDir: string; const AChild: TDependency): TDependency;
 var
-  Container, Prefix, Source, ResolvedContainer, ResolvedSource: string;
+  Declared, Container, ResolvedContainer, ResolvedSource: string;
+  Character: Char;
   Discovered: Boolean;
 
   function Refusal(const AReason: string): EManifestError;
+  var
+    Rule, Shown: string;
   begin
+    Rule := '';
+    if not HasTrustedSource(APackage) then
+      Rule := '. A downloaded package can only use a local source that it '
+        + 'contains';
+    Shown := AChild.SrcOriginal;
+    if Discovered then Shown := ExtractFileName(
+      ExcludeTrailingPathDelimiter(AChild.SrcLocator));
     Result := EManifestError.CreateFmt('dependency "%s" declares "%s" with '
-      + 'the local source "%s", %s. A downloaded package can only use a '
-      + 'local source that it contains',
-      [APackage.Name, AChild.Name,
-       BoundedSingleLine(AChild.SrcOriginal, MAX_SHOWN_MANIFEST_VALUE), AReason]);
+      + 'the local source "%s", %s%s', [APackage.Name, AChild.Name,
+       BoundedSingleLine(Shown, MAX_SHOWN_MANIFEST_VALUE), AReason, Rule]);
   end;
 
 begin
@@ -2694,7 +2740,7 @@ begin
     read in place, so its own [workspaces] are not below AUnitDir. }
   Discovered := AChild.SrcOriginal = WORKSPACE_AUTO_SOURCE;
   if HasTrustedSource(APackage)
-     and not (Discovered and IsPathInside(AUnitDir, AChild.SrcLocator)) then
+     and not (Discovered and PathContains(AUnitDir, AChild.SrcLocator)) then
     Exit;
 
   { Every package of the graph has its directory beside AUnitDir. }
@@ -2702,51 +2748,61 @@ begin
   Result.ContainerName := APackage.ContainerName;
   if Result.ContainerName = '' then
     Result.ContainerName := ExtractFileName(AUnitDir);
-  Container := PathBelowStore(ExtractFileDir(AUnitDir), Result.ContainerName);
-  Prefix := IncludeTrailingPathDelimiter(Container) + APackage.ContainerPath;
   if Discovered then
-    Source := ResolveProjectPath(Prefix, ProjectRelativePath(
-      ExpandFileName(AUnitDir), ExpandFileName(AChild.SrcLocator)))
+    Declared := ProjectRelativePath(ExpandFileName(AUnitDir),
+      ExpandFileName(AChild.SrcLocator))
   else
   begin
     if LooksLikeAbsoluteArchivePath(AChild.SrcLocator)
        or (Copy(AChild.SrcLocator, 1, 2) = '~/') then
       raise Refusal('which is an absolute path');
-    Source := ResolveProjectPath(IncludeTrailingPathDelimiter(Prefix)
-      + ARelDir, AChild.SrcLocator);
+    if AChild.SrcLocator = '' then raise Refusal('which is empty');
+    Declared := ARelDir + '/' + AChild.SrcLocator;
   end;
-  Source := ExcludeTrailingPathDelimiter(Source);
-  if not PathContains(Container, Source) then
+  if not FollowBelowRoot(APackage.ContainerPath, Declared,
+    Result.ContainerPath) then
     raise Refusal('which is outside its files');
-  ResolvedContainer := ResolvedDirectory(Container);
-  ResolvedSource := ResolvedDirectory(Source);
-  if (ResolvedSource = '') or not LongPathDirectoryExists(Source) then
+  { The path becomes part of a lockfile value that separates its parts with
+    "|" and of a line in the constraint fingerprint. }
+  for Character in Result.ContainerPath do
+    if Character in [#0..#31, #127, '|'] then
+      raise Refusal('but its path cannot contain "|" or a control character');
+  Result.SrcLocator := ContainedDirectory(ExtractFileDir(AUnitDir), Result);
+  if not LongPathDirectoryExists(Result.SrcLocator) then
     raise Refusal('which is not a directory in its files');
-  if (ResolvedContainer = '')
+  Container := PathBelowStore(ExtractFileDir(AUnitDir), Result.ContainerName);
+  ResolvedContainer := ExcludeTrailingPathDelimiter(ResolvedDirectory(Container));
+  ResolvedSource := ExcludeTrailingPathDelimiter(
+    ResolvedDirectory(Result.SrcLocator));
+  if (ResolvedContainer = '') or (ResolvedSource = '')
      or not PathContains(ResolvedContainer, ResolvedSource) then
     raise Refusal('which is a link to a path outside its files');
-  Result.SrcLocator := Source;
-  Result.ContainerPath := '';
-  if not SameFileName(Source, ExpandFileName(Container)) then
-    Result.ContainerPath := ProjectRelativePath(ExpandFileName(Container),
-      Source);
+  { The resolved path has the names as the file system stores them. Another
+    spelling, which macOS and Windows would open, would be a second identity
+    of the directory and would fail on Linux. }
+  if (Result.ContainerPath <> '')
+     and (Copy(ResolvedSource, Length(ResolvedContainer) + 1, MaxInt)
+       <> PathDelim + NativePath(Result.ContainerPath)) then
+    raise Refusal('but the directory is named "'
+      + StringReplace(Copy(ResolvedSource, Length(ResolvedContainer) + 2,
+        MaxInt), '\', '/', [rfReplaceAll]) + '" in its files');
 end;
 
-{ The directories that ADep's manifest gives the compiler, relative to
-  AUnitDir. Each becomes an option line in lwpt.cfg. ARelDir and the declared
-  paths both come from the package, so what FPC makes of the finished line is
-  what counts: ";", ":" and a line break start another path or option, $NAME$
-  becomes an environment variable, and spaces and commas around the path are
-  dropped. Only SEARCH_SEGMENT_MACROS stay usable. One can be empty, so a
-  path has to stay in place without them too. }
+{ The directories that ADep's manifest gives the compiler, relative to its
+  module directory. Each becomes an option line in lwpt.cfg. ARelDir and the
+  declared paths both come from the package, so what FPC makes of the finished
+  line is what counts: ";", ":" and a line break start another path or option,
+  $NAME$ becomes an environment variable, and spaces and commas around the
+  path are dropped. Only SEARCH_SEGMENT_MACROS stay usable. One can be empty,
+  so a path has to stay in place without them too. }
 function PackageUnitDirectories(const ADep: TDependency;
-  const AUnitDir, ARelDir: string;
+  const ARelDir: string;
   const AUnits: array of string): LWPT.Core.TStringArray;
 const
   UnsafeInOption = [#0..#31, #127, '"', ':', ';'];
 var
   i: Integer;
-  ModulesRoot, Expanded, Macro, Part: string;
+  Expanded, Part, Below: string;
   Character: Char;
 
   procedure Refuse(const AReason: string);
@@ -2760,7 +2816,6 @@ var
 begin
   Result := nil;
   SetLength(Result, Length(AUnits));
-  ModulesRoot := ExtractFileDir(AUnitDir);
   for i := 0 to High(AUnits) do
   begin
     Result[i] := AUnits[i];
@@ -2769,10 +2824,8 @@ begin
       if Character in UnsafeInOption then
         Refuse('but it cannot contain control characters, quotation marks, '
           + '":" or ";"');
-    Expanded := StringReplace(Result[i], '\', '/', [rfReplaceAll]);
-    for Macro in SEARCH_SEGMENT_MACROS do
-      Expanded := StringReplace(Expanded, Macro,
-        UNKNOWN_SEARCH_SEGMENT, [rfReplaceAll, rfIgnoreCase]);
+    Expanded := StringReplace(ReplaceSegmentMacros(Result[i]), '\', '/',
+      [rfReplaceAll]);
     if Pos('$', Expanded) > 0 then
       Refuse('but it can only use "$" for a macro of the compiler such as '
         + '$fpctarget');
@@ -2782,10 +2835,10 @@ begin
       if (Part <> '') and ((Part[1] in [' ', ','])
          or (Part[Length(Part)] in [' ', ','])) then
         Refuse('but no part of it can start or end with a space or comma');
-    if HasTrustedSource(ADep) then Continue;
-    Expanded := ExpandFileName(IncludeTrailingPathDelimiter(AUnitDir) + Expanded);
-    if not PathContains(ModulesRoot, Expanded)
-       or PathContains(Expanded, ModulesRoot) then
+    { A path that leaves the modules directory is refused even when it comes
+      back: its name is the project's choice. }
+    if not HasTrustedSource(ADep)
+       and (not FollowBelowRoot(ADep.Name, Expanded, Below) or (Below = '')) then
       Refuse('which is outside the project''s installed packages');
   end;
 end;
@@ -3474,7 +3527,7 @@ begin
         units in <UnitDir>/source/ (or wherever the dep declared).
         A nested manifest's units dirs are relative to ITS directory,
         so the emitted subdirs carry the manifest's prefix. }
-      R.Nodes[idx].UnitSubdirs := PackageUnitDirectories(Item.Dep, UnitDir,
+      R.Nodes[idx].UnitSubdirs := PackageUnitDirectories(Item.Dep,
         ManifestRelDir, ChildMan.Units);
       { A registry package's archive manifest contributes units only. }
       if Item.Dep.SrcKind <> skRegistry then
@@ -4655,9 +4708,8 @@ var
     { The plan directory goes away; the containing module stays. }
     for k := 0 to High(R.Nodes) do
       if R.Nodes[k].Dep.ContainerName <> '' then
-        R.Nodes[k].Dep.SrcLocator := ResolveProjectPath(
-          PathBelowStore(AModulesRoot, R.Nodes[k].Dep.ContainerName),
-          R.Nodes[k].Dep.ContainerPath);
+        R.Nodes[k].Dep.SrcLocator := ContainedDirectory(AModulesRoot,
+          R.Nodes[k].Dep);
   end;
 
 begin
@@ -4880,7 +4932,7 @@ begin
           UnitDir, ChildMan, ManifestRelDir, IsMember) then
         begin
           R.Nodes[idx].UnitSubdirs := PackageUnitDirectories(
-            R.Nodes[idx].Dep, UnitDir, ManifestRelDir, ChildMan.Units);
+            R.Nodes[idx].Dep, ManifestRelDir, ChildMan.Units);
           { A registry package's archive manifest contributes units only. }
           if R.Nodes[idx].Dep.SrcKind <> skRegistry then
           begin

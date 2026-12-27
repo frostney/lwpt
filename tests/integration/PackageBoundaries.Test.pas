@@ -26,7 +26,7 @@ uses
 type
   TPackageBoundaries = class(TTestSuite)
   private
-    FScratch, FCase, FRoot, FFixture: string;
+    FScratch, FCase, FRoot, FFixture, FModules: string;
     procedure StartCase(const AName: string);
     procedure WriteRoot(const ATail: string);
     procedure WritePackage(const ADirectory, AName, ATail: string;
@@ -60,7 +60,11 @@ type
     procedure TestDownloadedURLLocalSource;
     procedure TestContainedLocalSources;
     procedure TestPatchedContainer;
-    procedure TestLinkedSources;
+    procedure TestArchiveLinks;
+    procedure TestLinkedModule;
+    procedure TestModulesDirectory;
+    procedure TestContainedNames;
+    procedure TestContainedSpelling;
     procedure TestContainedPackageCannotLeave;
     procedure TestLocalPackageKeepsItsSources;
     procedure TestUnitDirectories;
@@ -95,6 +99,7 @@ begin
     '[package]'#10'name = "neighbour"'#10'version = "1.0.0"'#10);
   WriteTextFile(FCase + '/neighbour/private.txt', 'kept'#10);
   FRoot := FCase + '/project';
+  FModules := MODULES_DIR;
   FFixture := FCase + '/fixture';
   WriteTextFile(FRoot + '/source/main.pas', 'program main;'#10'begin end.'#10);
 end;
@@ -193,7 +198,7 @@ procedure TPackageBoundaries.ExpectNothingInstalled;
 begin
   Expect<Boolean>(FileExists(FRoot + '/' + LOCKFILE)).ToBe(False);
   Expect<Boolean>(FileExists(FRoot + '/lwpt.cfg')).ToBe(False);
-  Expect<Boolean>(DirectoryExists(FRoot + '/' + MODULES_DIR)).ToBe(False);
+  Expect<Boolean>(DirectoryExists(FRoot + '/' + FModules)).ToBe(False);
   Expect<Boolean>(DirectoryExists(FRoot + '/' + ARCHIVES_DIR)).ToBe(False);
 end;
 
@@ -205,7 +210,7 @@ end;
 
 function TPackageBoundaries.Module(const APath: string): string;
 begin
-  Result := FRoot + '/' + MODULES_DIR + '/' + APath;
+  Result := FRoot + '/' + FModules + '/' + APath;
 end;
 
 procedure TPackageBoundaries.TestRootNames;
@@ -317,7 +322,7 @@ begin
   for Source in TStringArray.Create(FCase + '/neighbour',
     'local:' + FCase + '/neighbour', '~/lwpt-test-missing', '../neighbour',
     './source/../../neighbour', '../../../../../../neighbour', './inner',
-    './lwpt.toml') do
+    './lwpt.toml', 'local:') do
   begin
     ServeKit([KitManifest('[dependencies]'#10'inner = "' + Source + '"'#10)]);
     ExpectRefusal(['install'], ['dependency "kit" declares "inner"', Source,
@@ -358,7 +363,7 @@ procedure TPackageBoundaries.ServeContainedKit;
 begin
   ServeKit([
     KitManifest('[dependencies]'#10'inner = "./parts/inner"'#10
-      + 'member = "./packages/member"'#10
+      + 'member = "./packages/member"'#10'self = "./"'#10
       + '[workspaces]'#10'include = ["packages/*"]'#10),
     'parts/inner/lwpt.toml=[package]'#10'name = "inner"'#10
       + 'units = ["source"]'#10'[dependencies]'#10'other = "../other"'#10,
@@ -379,7 +384,7 @@ begin
   LockText := ReadBinaryFile(FRoot + '/' + LOCKFILE);
   ExpectInstall(['install', '--frozen']);
   ExpectInstall(['install']);
-  RecursiveDelete(FRoot + '/' + MODULES_DIR);
+  RecursiveDelete(FRoot + '/' + FModules);
   RecursiveDelete(FCase + '/cache');
   ExpectInstall(['install', '--offline']);
   ExpectInstall(['install', '--frozen']);
@@ -403,7 +408,7 @@ begin
   { A package is named by the kit and its path there, not by this machine. }
   LockText := ReadBinaryFile(FRoot + '/' + LOCKFILE);
   for Path in TStringArray.Create('parts/inner', 'parts/other',
-    'packages/member', 'plain') do
+    'packages/member', 'plain', '') do
     if Pos('sourceIdentity = "dependency|kit|' + Path + '"', LockText) = 0 then
       Fail('no identity for ' + Path + ' in: ' + LockText);
   Expect<Boolean>(Pos('.lwpt/tmp', LockText) > 0).ToBe(False);
@@ -430,6 +435,8 @@ begin
 end;
 
 procedure TPackageBoundaries.TestPatchedContainer;
+var
+  Path: string;
 begin
   StartCase('patched-container');
   WriteRoot(KitDependency + 'leaf = "./leaf"'#10);
@@ -443,44 +450,114 @@ begin
   ExpectStableLock;
   { The kit's patch also reaches the package installed from those files. }
   PatchFile('kit', 'packages/member/MemberUnit.pas');
-  Expect<Boolean>(Pos('{ patched }', ReadBinaryFile(
-    Module('member/MemberUnit.pas'))) > 0).ToBe(True);
+  for Path in TStringArray.Create('member', 'self/packages/member') do
+    Expect<Boolean>(Pos('{ patched }', ReadBinaryFile(
+      Module(Path + '/MemberUnit.pas'))) > 0).ToBe(True);
   ExpectStableLock;
 end;
 
-{ Links that an archive carries, and one put into the installed files. }
-procedure TPackageBoundaries.TestLinkedSources;
+{ The archive's own links. Installing copies what they name. }
+procedure TPackageBoundaries.TestArchiveLinks;
 var
   Target: string;
 begin
-  StartCase('linked-sources');
+  StartCase('archive-sources');
   WriteRoot(KitDependency);
   for Target in TStringArray.Create('../../../../../neighbour',
-    FCase + '/neighbour') do
+    '/neighbour') do
   begin
-    { A ustar header holds no longer target. }
-    if Length(Target) > 100 then Continue;
-    ServeKit([KitManifest('[dependencies]'#10'inner = "./parts/link"'#10)],
-      MakeSymlinkEntry('kit-1/parts/link', Target));
-    ExpectRefusal(['install'], ['link']);
+    ServeKit([KitManifest('[dependencies]'#10'inner = "./parts/alias"'#10)],
+      MakeSymlinkEntry('kit-1/parts/alias', Target));
+    ExpectRefusal(['install'], ['link target escapes', Target]);
     ExpectNothingInstalled;
   end;
-
-  ServeKit([KitManifest('[dependencies]'#10'inner = "./parts/link"'#10),
+  ServeKit([KitManifest('[dependencies]'#10'inner = "./parts/alias"'#10),
     'parts/inner/InnerUnit.pas=unit InnerUnit;'#10 + UnitText],
-    MakeSymlinkEntry('kit-1/parts/link', 'inner'));
+    MakeSymlinkEntry('kit-1/parts/alias', 'inner'));
   ExpectInstall(['install']);
   Expect<Boolean>(FileExists(Module('inner/InnerUnit.pas'))).ToBe(True);
   ExpectStableLock;
+end;
 
-  RecursiveDelete(Module('kit/parts/link'));
-  if not TryCreateDirectoryLink(Module('kit/parts/link'), FCase + '/neighbour') then
-    Exit; { No permission to create links here. }
-  ExpectRefusal(['install', '--frozen'], ['kit']);
+{ A link put in place of a directory of the installed package. }
+procedure TPackageBoundaries.TestLinkedModule;
+begin
+  StartCase('replaced-source');
+  WriteRoot(KitDependency);
+  ServeContainedKit;
   ExpectInstall(['install']);
-  Expect<Boolean>(FileExists(Module('kit/parts/link/InnerUnit.pas'))).ToBe(True);
+  RecursiveDelete(Module('kit/parts/inner'));
+  Expect<Boolean>(TryCreateDirectoryLink(Module('kit/parts/inner'),
+    FCase + '/neighbour')).ToBe(True);
+  ExpectRefusal(['install', '--frozen'],
+    ['module tree of "kit" contains a link at', 'kit/parts/inner']);
+  ExpectInstall(['install']);
+  Expect<Boolean>(FileExists(Module('kit/parts/inner/source/InnerUnit.pas')))
+    .ToBe(True);
   Expect<Boolean>(FileExists(Module('inner/private.txt'))).ToBe(False);
   ExpectInstall(['install', '--frozen']);
+end;
+
+{ The project chooses where its modules are. The same package is accepted or
+  refused for the same reason there, and no path can name that directory. }
+procedure TPackageBoundaries.TestModulesDirectory;
+var
+  Directory, Settings, Value: string;
+begin
+  for Directory in TStringArray.Create('vendor', '../vendor', 'modules') do
+  begin
+    StartCase('modules-directory');
+    FModules := Directory;
+    Settings := '[lwpt]'#10'modules-dir = "' + Directory + '"'#10;
+    WriteRoot(Settings + KitDependency);
+    for Value in TStringArray.Create('../../modules/app', '../../vendor/kit',
+      '../../modules/kit/source') do
+    begin
+      ServeKit([KitManifest('', '["' + Value + '"]')]);
+      ExpectRefusal(['install'], ['dependency "kit"', Value,
+        'outside the project''s installed packages']);
+      ServeKit([KitManifest('[dependencies]'#10'inner = "' + Value + '"'#10)]);
+      ExpectRefusal(['install'], ['dependency "kit" declares "inner"', Value,
+        'which is outside its files']);
+      ExpectNothingInstalled;
+    end;
+    ServeContainedKit;
+    ExpectInstall(['install']);
+    Expect<Boolean>(Pos('sourceIdentity = "dependency|kit|parts/inner"',
+      ReadBinaryFile(FRoot + '/' + LOCKFILE)) > 0).ToBe(True);
+    ExpectStableLock;
+  end;
+end;
+
+{ The path is part of a lockfile value whose parts "|" separates. Windows
+  has no such file names. }
+procedure TPackageBoundaries.TestContainedNames;
+var
+  Name: string;
+begin
+  StartCase('contained-names');
+  WriteRoot(KitDependency);
+  for Name in TStringArray.Create('a|b', 'a'#10'b') do
+  begin
+    ServeKit([KitManifest('[workspaces]'#10'include = ["packages/*"]'#10),
+      'packages/' + Name + '/lwpt.toml=[package]'#10'name = "inner"'#10]);
+    ExpectRefusal(['install'], ['dependency "kit" declares "inner"',
+      'cannot contain "|" or a control character']);
+    ExpectNothingInstalled;
+  end;
+end;
+
+{ macOS and Windows open a directory under another spelling too. It is
+  refused everywhere, as the lockfile has to name one directory once. }
+procedure TPackageBoundaries.TestContainedSpelling;
+begin
+  StartCase('contained-spelling');
+  WriteRoot(KitDependency);
+  ServeKit([KitManifest('[dependencies]'#10'inner = "./Parts/inner"'#10),
+    'parts/inner/InnerUnit.pas=unit InnerUnit;'#10 + UnitText]);
+  ExpectRefusal(['install'], ['dependency "kit" declares "inner"',
+    './Parts/inner', 'local source that it contains']);
+  ExpectNothingInstalled;
 end;
 
 procedure TPackageBoundaries.TestContainedPackageCannotLeave;
@@ -533,7 +610,8 @@ const
     '$PATH$', '$PATH$/source', '$EMPTY$..', '$EMPTY$../$EMPTY$../out', '$',
     '$fpctarget$', '$$fpccpu', '.. ', '..,', ' ../../out', '../../out ,',
     'a/ b', 'a\\.. \\b', 'source,');
-  Outside: array[0..7] of string = ('..', '../../../source', '../../out',
+  Outside: array[0..9] of string = ('../../modules/kit/source',
+    'a/../../../modules/kit', '..', '../../../source', '../../out',
     '../kit/../../out', 'a\\..\\..\\..\\out', '$fpcsubarch../../../out',
     '$fpcsubarch../$fpcabi../out', '../*/../../out');
 var
@@ -586,7 +664,6 @@ procedure TPackageBoundaries.TestManifestDirectoryName;
 var
   Entries: TByteArrays;
 begin
-  {$IFDEF UNIX}
   StartCase('manifest-directory');
   WriteRoot(KitDependency);
   ServeKit([]);
@@ -597,7 +674,6 @@ begin
     Gzip(BuildTar(Entries)));
   ExpectRefusal(['install'], ['dependency "kit"', '[package].units']);
   ExpectNothingInstalled;
-  {$ENDIF}
 end;
 
 procedure TPackageBoundaries.TestLocalUnitDirectories;
@@ -641,6 +717,8 @@ begin
 end;
 
 procedure TPackageBoundaries.SetupTests;
+var
+  Reason: string;
 begin
   Test('a name that is not a plain directory name is refused in the root '
     + 'manifest and its workspaces', TestRootNames);
@@ -656,7 +734,24 @@ begin
     TestContainedLocalSources);
   Test('a patch of a downloaded package reaches the packages it contains',
     TestPatchedContainer);
-  Test('a link in a downloaded package cannot leave it', TestLinkedSources);
+  Test('a link in an archive cannot leave the package', TestArchiveLinks);
+  Reason := DirectoryLinkSkipReason('package-boundaries-link-probe');
+  if Reason = '' then
+    Test('a link in an installed package is not followed', TestLinkedModule)
+  else
+    Skip('a link in an installed package is not followed', TestLinkedModule,
+      Reason);
+  Test('the rules do not depend on where the project keeps its modules',
+    TestModulesDirectory);
+  {$IFDEF UNIX}
+  Test('a contained source cannot put a separator in the lockfile',
+    TestContainedNames);
+  {$ELSE}
+  Skip('a contained source cannot put a separator in the lockfile',
+    TestContainedNames, 'Windows has no file names with these characters');
+  {$ENDIF}
+  Test('a contained source is named as its directory is',
+    TestContainedSpelling);
   Test('a package inside a downloaded package cannot leave it',
     TestContainedPackageCannotLeave);
   Test('a local package outside the project keeps its own local sources',
@@ -665,8 +760,13 @@ begin
     + 'installed packages', TestUnitDirectories);
   Test('packages of one download can name each other''s unit directories',
     TestSiblingUnitDirectories);
+  {$IFDEF UNIX}
   Test('a manifest''s directory name cannot add an option',
     TestManifestDirectoryName);
+  {$ELSE}
+  Skip('a manifest''s directory name cannot add an option',
+    TestManifestDirectoryName, 'Windows has no file names with a line break');
+  {$ENDIF}
   Test('packages local to the project keep their unit directories',
     TestLocalUnitDirectories);
   Test('a store path is directly below its store', TestStoreGuard);

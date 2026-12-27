@@ -343,8 +343,8 @@ type
       chain stance). After discovery, Workspaces holds the resolved
       set; each matched workspace is also auto-added to Deps as a
       virtual skLocal entry. See ADR-0014 amendment "Workspaces". }
-    WorkspaceIncludes   : array of string;
-    WorkspaceExcludes   : array of string;
+    WorkspaceIncludes   : TStringArray;
+    WorkspaceExcludes   : TStringArray;
     Workspaces          : TWorkspaceArray;
     { [registries] (ADR-0051). Root manifests validate every value; other
       manifests keep a lenient copy only so a workspace member's aliases can
@@ -381,6 +381,13 @@ procedure ParseBareDepString(const ABare: string; const ACustomSources: TCustomS
 { The inline-table form of one [dependencies] entry; ADep.Name is the key.
   Registry publication reuses both readers (ADR-0051 decision 10). }
 procedure ParseTableDep(ANode: TTOMLNode; const ACustomSources: TCustomSourceArray; var ADep: TDependency);
+{ Read an array-of-strings TOML field from a table into
+  the output dynamic array (cleared first). Skips non-string entries
+  silently; defensive against future reader changes that might admit
+  mixed-type arrays. Used for the globs of dependencies and
+  [workspaces]. }
+procedure ReadGlobArray(ANode: TTOMLNode; const AKey: string;
+  var AValues: TStringArray);
 function  ValidPackageName(const S: string): Boolean;
 { Why AName cannot name a package's directory, or '' when it can. }
 function  PackageNameProblem(const AName: string): string;
@@ -1028,10 +1035,6 @@ begin
   ValidateRegistryDependency(ADep);
 end;
 
-{ Read an array-of-strings TOML field from an inline-table node into
-  the output dynamic array (cleared first). Skips non-string entries
-  silently; defensive against future reader changes that might admit
-  mixed-type arrays. Used by ParseTableDep for include / exclude. }
 procedure ReadGlobArray(ANode: TTOMLNode; const AKey: string;
   var AValues: TStringArray);
 var
@@ -2235,24 +2238,8 @@ begin
     FmtNode := TomlGet(Root, 'workspaces');
     if TomlIsTable(FmtNode) then
     begin
-      ExclArr := TomlGet(FmtNode, 'include');
-      if TomlIsArray(ExclArr) then
-        for i := 0 to ExclArr.Items.Count - 1 do
-          if TomlIsString(ExclArr.Items[i]) then
-          begin
-            n := Length(Result.WorkspaceIncludes);
-            SetLength(Result.WorkspaceIncludes, n + 1);
-            Result.WorkspaceIncludes[n] := ExclArr.Items[i].ScalarText;
-          end;
-      ExclArr := TomlGet(FmtNode, 'exclude');
-      if TomlIsArray(ExclArr) then
-        for i := 0 to ExclArr.Items.Count - 1 do
-          if TomlIsString(ExclArr.Items[i]) then
-          begin
-            n := Length(Result.WorkspaceExcludes);
-            SetLength(Result.WorkspaceExcludes, n + 1);
-            Result.WorkspaceExcludes[n] := ExclArr.Items[i].ScalarText;
-          end;
+      ReadGlobArray(FmtNode, 'include', Result.WorkspaceIncludes);
+      ReadGlobArray(FmtNode, 'exclude', Result.WorkspaceExcludes);
       if Length(Result.WorkspaceIncludes) > 0 then
       begin
         DiscoverWorkspaces(Result.WorkspaceIncludes,

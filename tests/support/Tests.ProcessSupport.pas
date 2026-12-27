@@ -257,6 +257,11 @@ function ProcessGroupHasLiveMembers(const AGroup,
   anything, so the result is the link's presence, not the exit status. }
 function TryCreateDirectoryLink(const ALink, ATarget: string): Boolean;
 
+{ Why this host cannot create such a link, or ''. AProbe names the scratch
+  directory it tries in. A suite asks while its tests register, before its
+  BeforeAll, to skip the tests that need one. }
+function DirectoryLinkSkipReason(const AProbe: string): string;
+
 implementation
 
 uses
@@ -267,7 +272,8 @@ uses
   Windows,
   {$ENDIF}
 
-  LWPT.Core;
+  LWPT.Core,
+  Tests.Scratch;
 
 {$IFDEF UNIX}
 function CSetEnvironmentVariable(AName, AValue: PAnsiChar;
@@ -1186,6 +1192,22 @@ begin
   end;
   Result := IsDirSymlinkOrJunction(ALink);
   {$ENDIF}
+end;
+
+function DirectoryLinkSkipReason(const AProbe: string): string;
+var
+  Probe: string;
+begin
+  Probe := CreateScratchRoot(AProbe);
+  ForceDirectories(Probe + '/target');
+  try
+    if TryCreateDirectoryLink(Probe + '/link', Probe + '/target') then
+      Result := ''
+    else
+      Result := 'directory links cannot be created on this host';
+  finally
+    WipeDir(Probe);
+  end;
 end;
 
 procedure EndProcessAbruptly(const AExitCode: Integer);

@@ -102,6 +102,9 @@ function CompilerSearch(const ARequest: TLWPTBuildRequest;
 function RebaseSearchOption(const AOption: string;
   const ARequest: TLWPTBuildRequest): string;
 
+{ AValue with each of SEARCH_SEGMENT_MACROS as UNKNOWN_SEARCH_SEGMENT. }
+function ReplaceSegmentMacros(const AValue: string): string;
+
 implementation
 
 uses
@@ -145,6 +148,15 @@ begin
     Insert(AValue, AText, Position);
     Offset := Position + Length(AValue);
   until False;
+end;
+
+function ReplaceSegmentMacros(const AValue: string): string;
+var
+  Macro: string;
+begin
+  Result := AValue;
+  for Macro in SEARCH_SEGMENT_MACROS do
+    ReplaceSearchMacro(Result, Macro, UNKNOWN_SEARCH_SEGMENT);
 end;
 
 { FPC 3.2's DefaultReplacements (compiler/globals.pas), which the compiler
@@ -223,12 +235,13 @@ const
   end;
 
 var
-  Expansions, i, Position: Integer;
+  Expansions, Position: Integer;
+  {$IFDEF MSWINDOWS}
+  i: Integer;
+  {$ENDIF}
   Name, Value: string;
 begin
-  Result := AValue;
-  for i := 0 to High(SEARCH_SEGMENT_MACROS) do
-    ReplaceSearchMacro(Result, SEARCH_SEGMENT_MACROS[i], UNKNOWN_SEARCH_SEGMENT);
+  Result := ReplaceSegmentMacros(AValue);
   {$IFDEF MSWINDOWS}
   for i := 0 to High(SPECIAL_FOLDER_NAMES) do
     if Pos(SPECIAL_FOLDER_NAMES[i], Result) > 0 then
