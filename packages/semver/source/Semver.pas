@@ -1215,22 +1215,16 @@ end;
 
 type
   { Reads the versions in one text, from left to right. A prerelease can reach
-    from any of them to the end of the text, so what an earlier version found
-    behind its own is kept for the later ones. }
+    from any of them to the end of the text, so the ends that the earlier
+    versions found are kept for the later ones. }
   TVersionCoercer = record
   private
-    { From the first dot of a list of identifiers to the end of the list. }
-    type
-      TIdentifierRun = record
-        FirstDot, Finish: Integer;
-      end;
-  private
     FText: string;
-    FPrerelease, FBuild: TIdentifierRun;
-    { Bytes that only continue a character, and where they end. }
-    FContinuationStart, FContinuationEnd: Integer;
-    function RunEnd(var ARun: TIdentifierRun; const AIsBuild: Boolean;
-      const AStart: Integer): Integer;
+    FPrereleaseEnd, FBuildEnd: Integer;
+    { Behind the last bytes that only continue a character. }
+    FContinuationEnd: Integer;
+    function KnownPrereleaseEnd(const AStart: Integer): Integer;
+    function KnownBuildEnd(const AStart: Integer): Integer;
     function BehindCharacter(const AIndex: Integer): Integer;
   public
     { Reads a version whose major is the run of digits at AStart. ACoreEnd is
@@ -1242,44 +1236,33 @@ type
     function Version(const AStart, ACoreEnd, ASuffixEnd: Integer): string;
   end;
 
-{ The end of the prerelease or the build at AStart. Every dot inside a list
-  parts two identifiers, so lists that share a dot end together. }
-function TVersionCoercer.RunEnd(var ARun: TIdentifierRun;
-  const AIsBuild: Boolean; const AStart: Integer): Integer;
-const
-  PREFIXES: array[Boolean] of Char = ('-', '+');
+{ PrereleaseEnd, which reads a list only once: every dot inside one parts two
+  identifiers, so a list whose first dot is inside an earlier one ends with
+  it. }
+function TVersionCoercer.KnownPrereleaseEnd(const AStart: Integer): Integer;
 var
-  FirstDot, Next: Integer;
-
-  function IdentifierEnd(const AIndex: Integer): Integer;
-  begin
-    if AIsBuild then
-      Result := BuildIdentifierEnd(FText, AIndex, MAX_SAFE_IDENTIFIER_LENGTH)
-    else
-      Result := PrereleaseIdentifierEnd(FText, AIndex, False);
-  end;
-
+  NameStart: Integer;
 begin
-  if CharAt(FText, AStart) <> PREFIXES[AIsBuild] then
+  if CharAt(FText, AStart) <> '-' then
     Exit(AStart);
-  Result := IdentifierEnd(AStart + 1);
-  if Result = AStart + 1 then
-    Exit(AStart);
-  FirstDot := Result;
-  while CharAt(FText, Result) = '.' do
-  begin
-    if (Result >= ARun.FirstDot) and (Result <= ARun.Finish) then
-      Exit(ARun.Finish);
-    Next := IdentifierEnd(Result + 1);
-    if Next = Result + 1 then
-      Break;
-    Result := Next;
-  end;
-  if (Result > ARun.Finish) and (CharAt(FText, FirstDot) = '.') then
-  begin
-    ARun.FirstDot := FirstDot;
-    ARun.Finish := Result;
-  end;
+  Result := PrereleaseIdentifierEnd(FText, AStart + 1, False);
+  if (Result > AStart + 1) and (Result < FPrereleaseEnd)
+    and (CharAt(FText, Result) = '.') then
+    Exit(FPrereleaseEnd);
+  Result := PrereleaseEnd(FText, AStart, False, NameStart);
+  if Result > FPrereleaseEnd then
+    FPrereleaseEnd := Result;
+end;
+
+{ BuildEnd, likewise. No list contains a "+", so only the same list is read
+  again. }
+function TVersionCoercer.KnownBuildEnd(const AStart: Integer): Integer;
+begin
+  if (CharAt(FText, AStart) = '+') and (AStart < FBuildEnd) then
+    Exit(FBuildEnd);
+  Result := BuildEnd(FText, AStart);
+  if Result > AStart then
+    FBuildEnd := Result;
 end;
 
 { The character is UTF-8 and can have more than one byte. }
@@ -1288,9 +1271,8 @@ begin
   Result := AIndex + 1;
   if not (CharAt(FText, Result) in [#$80..#$BF]) then
     Exit;
-  if (Result >= FContinuationStart) and (Result < FContinuationEnd) then
+  if Result < FContinuationEnd then
     Exit(FContinuationEnd);
-  FContinuationStart := Result;
   repeat
     Inc(Result);
   until not (CharAt(FText, Result) in [#$80..#$BF]);
@@ -1319,9 +1301,9 @@ begin
   if AIncludePrerelease then
   begin
     ASuffixEnd := CoercedPartEnd(FText, ASuffixEnd,
-      RunEnd(FPrerelease, False, ASuffixEnd));
+      KnownPrereleaseEnd(ASuffixEnd));
     ASuffixEnd := CoercedPartEnd(FText, ASuffixEnd,
-      RunEnd(FBuild, True, ASuffixEnd));
+      KnownBuildEnd(ASuffixEnd));
   end;
   AFinish := BehindCharacter(ASuffixEnd);
   Result := True;

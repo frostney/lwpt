@@ -17,6 +17,7 @@ program Semver.Test;
 {$mode delphi}{$H+}
 
 uses
+  StrUtils,
   SysUtils,
 
   Semver,
@@ -685,16 +686,6 @@ begin
     Result := '';
 end;
 
-function Repeated(const AText: string; const ACount: Integer): string;
-var
-  I: Integer;
-begin
-  Result := '';
-  SetLength(Result, Length(AText) * ACount);
-  for I := 0 to Length(Result) - 1 do
-    Result[I + 1] := AText[I mod Length(AText) + 1];
-end;
-
 procedure TSemverFunctions.TestCoerce;
 begin
   Expect<string>(Coerced('1.2.3.4', DefaultSemverOptions)).ToBe('1.2.3');
@@ -753,16 +744,27 @@ const
   PARTS: array[0..15] of string = ('0', '1', '12', '.', '.', '-', '+', 'a',
     'rc', 'x', #$C3#$A9, ' ', '1.2.3', '-a.', '+b.', '.1');
   TEXTS = 40000;
-  FINGERPRINT = 3581339777;
+  { A linear congruential generator, so that every compiler makes the same
+    texts. }
+  GENERATOR_SEED = 709;
+  GENERATOR_MULTIPLIER = 1103515245;
+  GENERATOR_INCREMENT = 12345;
+  GENERATOR_MASK = $7FFFFFFF;
+  { FNV-1a with 32 bits. }
+  FNV_OFFSET_BASIS = 2166136261;
+  FNV_PRIME = 16777619;
+  FINGERPRINT = 325759717;
 var
   Hash, Seed: LongWord;
   I, J, Mode: Integer;
   Options: TSemverOptions;
   Text: string;
+  Version: TSemver;
 
   function Next(const ALimit: Integer): Integer;
   begin
-    Seed := LongWord((QWord(Seed) * 1103515245 + 12345) and $7FFFFFFF);
+    Seed := LongWord((QWord(Seed) * GENERATOR_MULTIPLIER +
+      GENERATOR_INCREMENT) and GENERATOR_MASK);
     Result := Integer(Seed shr 8) mod ALimit;
   end;
 
@@ -771,13 +773,13 @@ var
     K: Integer;
   begin
     for K := 1 to Length(AText) do
-      Hash := LongWord((QWord(Hash xor Ord(AText[K])) * 16777619) and
-        $FFFFFFFF);
+      Hash := LongWord((QWord(Hash xor Ord(AText[K])) * FNV_PRIME) and
+        High(LongWord));
   end;
 
 begin
-  Seed := 709;
-  Hash := 2166136261;
+  Seed := GENERATOR_SEED;
+  Hash := FNV_OFFSET_BASIS;
   for I := 1 to TEXTS do
   begin
     Text := '';
@@ -792,14 +794,16 @@ begin
       Options := DefaultSemverOptions;
       Options.RTL := Odd(Mode);
       Options.IncludePrerelease := Mode >= 2;
-      AddToHash(Coerced(Text, Options) + #10);
+      if Coerce(Text, Options, Version) then
+        AddToHash(SemverToString(Version));
+      AddToHash(#10);
     end;
   end;
   Expect<Int64>(Hash).ToBe(FINGERPRINT);
 end;
 
-{ Each number starts a version that reaches to the end of its list, so reading
-  every list anew would take minutes. }
+{ Each number starts a version whose prerelease, build or last character reaches
+  to the end of the repeated text, so reading that anew would take minutes. }
 procedure TSemverFunctions.TestCoerceLongText;
 const
   VERSIONS = 250000;
@@ -808,11 +812,11 @@ var
 begin
   Options := PrereleaseOptions;
   Options.RTL := True;
-  Expect<string>(Coerced(Repeated('1-a.', VERSIONS) + '! 4.5.6', Options)).
+  Expect<string>(Coerced(DupeString('1-a.', VERSIONS) + '! 4.5.6', Options)).
     ToBe('4.5.6');
-  Expect<string>(Coerced('1+' + Repeated('1.', VERSIONS) + '! 4.5.6',
-    Options)).ToBe('4.5.6');
-  Expect<string>(Coerced(Repeated('1-a.', VERSIONS) +
+  Expect<string>(Coerced(DupeString('1-a.', VERSIONS) + 'a+' +
+    DupeString('b.', VERSIONS) + '! 4.5.6', Options)).ToBe('4.5.6');
+  Expect<string>(Coerced(DupeString('1-a.', VERSIONS) +
     StringOfChar(#$80, VERSIONS) + ' 4.5.6', Options)).ToBe('4.5.6');
 end;
 
