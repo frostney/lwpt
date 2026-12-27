@@ -327,10 +327,11 @@ worker allocation, successful log references, elapsed timings, cache and
 compiler details, and captured output from successful compiler processes.
 Failures always replay their actionable compiler diagnostics and name the
 retained entry log, so diagnosing a failed routine build does not require a
-second verbose run. Cache wait progress remains visible in routine output but
-omits fingerprints, process identities, and producer descriptions unless
-verbose. `--silent` retains the shared one-result-line contract described by
-`lwpt build --help`.
+second verbose run. When Free Pascal cannot link a program, the error shows up
+to 20 lines of the linker's own message. Cache wait progress remains visible in
+routine output but omits fingerprints, process identities, and producer
+descriptions unless verbose. `--silent` retains the shared one-result-line
+contract described by `lwpt build --help`.
 
 ## Build and run
 

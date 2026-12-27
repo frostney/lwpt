@@ -84,6 +84,7 @@ implementation
 
 uses
   DateUtils,
+  Math,
   Process,
   StrUtils,
   SysUtils,
@@ -595,6 +596,41 @@ var
   Path: string;
 begin
   Result := TraceMessage(ALine, ' Back in ', Path);
+end;
+
+function IsFPCProgress(const ALine: string): Boolean;
+const
+  PREFIXES: array[0..4] of string = ('Compiling ', 'Assembling ', 'Linking ',
+    'Closing script ', 'Target OS: ');
+var
+  Prefix: string;
+begin
+  Result := False;
+  for Prefix in PREFIXES do
+    if Copy(ALine, 1, Length(Prefix)) = Prefix then Exit(True);
+end;
+
+{ What the linker wrote, a line break before each line, when the diagnostic at
+  AErrorAt only says that linking failed: the lines between the compiler's own
+  last line and that diagnostic. }
+function LinkerOutput(const ALines: TStrings; const AErrorAt: Integer): string;
+const
+  LINK_FAILURE = 'Error: Error while linking';
+  MAXIMUM_LINES = 20;
+var
+  First, Last, LineIndex: Integer;
+begin
+  Result := '';
+  if Pos(LINK_FAILURE, ALines[AErrorAt]) = 0 then Exit;
+  First := AErrorAt;
+  while (First > 0) and not IsFPCProgress(ALines[First - 1])
+    and not IsFPCDiagnostic(ALines[First - 1]) do Dec(First);
+  Last := Min(AErrorAt, First + MAXIMUM_LINES) - 1;
+  for LineIndex := First to Last do
+    Result := Result + LineEnding + ALines[LineIndex];
+  if Last < AErrorAt - 1 then
+    Result := Result + LineEnding + Format('(%d more lines from the linker)',
+      [AErrorAt - 1 - Last]);
 end;
 
 function OutputHasErrorDiagnostic(
@@ -1202,6 +1238,8 @@ begin
         MarkerAt + Length(Marker), MaxInt));
       if Diagnostic.MessageText = '' then
         Diagnostic.MessageText := Trim(Lines[LineIndex]);
+      Diagnostic.MessageText := Diagnostic.MessageText +
+        LinkerOutput(Lines, LineIndex);
       Prefix := Trim(Copy(Lines[LineIndex], 1, MarkerAt - 1));
       ParseDiagnosticOrigin(Prefix, Diagnostic.Path,
         Diagnostic.Line, Diagnostic.Column);

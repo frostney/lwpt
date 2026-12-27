@@ -136,6 +136,8 @@ type
     procedure TestProbeDeadlineIsTheCompileDeadline;
     procedure TestProbeOutputPastBudgetFails;
     procedure TestTimeoutReasonLeadsProbeOutput;
+    procedure TestFailedLinkShowsTheLinkersMessage;
+    procedure TestLinkerOutputIsBounded;
     procedure AssertProbeDeadlineIsTheCompileDeadline(
       const AExpected: QWord);
     procedure TestProbeRejectsUnexpectedTargetTuple;
@@ -1415,6 +1417,80 @@ begin
   end;
 end;
 
+procedure TLWPTFPCCompilerDriverTests.TestFailedLinkShowsTheLinkersMessage;
+const
+  MISSING_SYMBOL = 'lwpt_symbol_not_there';
+var
+  BuildResult: TLWPTBuildResult;
+  Driver: TLWPTFPCCompilerDriver;
+  ErrorText, Output, Scratch, SourcePath: string;
+  ExitCode: Integer;
+  Request: TLWPTBuildRequest;
+begin
+  Scratch := ExpandFileName('build/tests/tmp/compiler-driver-link-failure');
+  RecursiveDelete(Scratch);
+  ForceDirectories(Scratch + '/bin/units');
+  SourcePath := Scratch + '/Unlinked.pas';
+  WriteTextFile(SourcePath, 'program Unlinked;' + LineEnding
+    + 'procedure Missing; cdecl; external name ''' + MISSING_SYMBOL + ''';'
+    + LineEnding + 'begin' + LineEnding + '  Missing;' + LineEnding + 'end.'
+    + LineEnding);
+  Request := FixtureRequest(SourcePath, Scratch + '/bin/unlinked');
+  Driver := TLWPTFPCCompilerDriver.Create;
+  try
+    ExitCode := RunCompiler(Driver, Request, Output);
+    BuildResult := Driver.NormalizeResult(Request, ExitCode, Output);
+    ErrorText := BuildResultErrorMessage(BuildResult);
+    if Pos(MISSING_SYMBOL, ErrorText) = 0 then
+      Fail('the error does not name the symbol: ' + ErrorText + LineEnding
+        + 'raw compiler output follows:' + LineEnding + Output);
+    Expect<Boolean>(BuildResult.Success).ToBe(False);
+  finally
+    Driver.Free;
+    RecursiveDelete(Scratch);
+  end;
+end;
+
+procedure TLWPTFPCCompilerDriverTests.TestLinkerOutputIsBounded;
+const
+  LINKER_LINES = 23;
+var
+  Driver: TLWPTFPCCompilerDriver;
+  LineIndex: Integer;
+  Output: string;
+
+  function ErrorText(const AOutput: string): string;
+  begin
+    Result := BuildResultErrorMessage(Driver.NormalizeResult(
+      FixtureRequest('source/works.pas', 'build/works'), 1, AOutput));
+  end;
+
+begin
+  Driver := TLWPTFPCCompilerDriver.Create('fpc-under-test');
+  try
+    Expect<string>(ErrorText('Compiling works.pas' + LineEnding
+      + 'works.pas(2,1) Note: a note' + LineEnding
+      + 'Linking build/works' + LineEnding
+      + 'wasm-ld: error: --compress-relocations is incompatible' + LineEnding
+      + 'works.pas(3,16) Error: Error while linking' + LineEnding
+      + 'Fatal: Compilation aborted')).ToBe(
+      'works.pas(3,16): Error while linking' + LineEnding
+      + 'wasm-ld: error: --compress-relocations is incompatible');
+    { The linker wrote nothing. }
+    Expect<string>(ErrorText('Linking build/works' + LineEnding
+      + 'Error: Error while linking')).ToBe('Error while linking');
+    Output := 'Linking build/works' + LineEnding;
+    for LineIndex := 1 to LINKER_LINES do
+      Output := Output + 'ld: line ' + IntToStr(LineIndex) + LineEnding;
+    Output := ErrorText(Output + 'Error: Error while linking');
+    Expect<Boolean>(Pos('ld: line 20' + LineEnding
+      + '(3 more lines from the linker)', Output) > 0).ToBe(True);
+    Expect<Boolean>(Pos('ld: line 21', Output) > 0).ToBe(False);
+  finally
+    Driver.Free;
+  end;
+end;
+
 procedure TLWPTFPCCompilerDriverTests.
   TestSuccessfulCompileProducesNoErrorDiagnostics;
 var
@@ -1621,6 +1697,10 @@ begin
     TestFailureClassification);
   Test('failing compile produces a structured error diagnostic',
     TestFailingCompileProducesStructuredErrorDiagnostic);
+  Test('a failed link names the missing symbol in its error',
+    TestFailedLinkShowsTheLinkersMessage);
+  Test('an error shows the linker''s lines alone and at most 20 of them',
+    TestLinkerOutputIsBounded);
   Test('successful compile produces no error diagnostics',
     TestSuccessfulCompileProducesNoErrorDiagnostics);
   Test('diagnostic grammar rejects path and message false positives',
