@@ -32,6 +32,16 @@ type
     procedure TestRunningFormatTwiceIsANoOp;
   end;
 
+  TFormatConditionalInline = class(TTestSuite)
+  public
+    procedure SetupTests; override;
+    procedure TestMovesOntoTheDeclaration;
+    procedure TestLeavesOtherTextAlone;
+    procedure TestKeepsBlanksOfAMultiLineString;
+    procedure TestTwoRoutinesOnOneLine;
+    procedure TestCheckReportsIt;
+  end;
+
   TFormatParamRename = class(TTestSuite)
   public
     procedure SetupTests; override;
@@ -70,7 +80,8 @@ type
   { Issue #301: prose inside a comment whose line began with `function`
     or `procedure` read as a routine header. Its parenthesised words were
     A-prefixed, and the rename then ran on into the next routine's code.
-    Comments, directives and string literals are now never rewritten,
+    Comments, string literals and, apart from a conditional `inline`,
+    directives are now never rewritten,
     with comment nesting following the file's own mode. }
   TFormatCommentsAndStrings = class(TTestSuite)
   public
@@ -394,6 +405,179 @@ end;
 procedure TFormatIdempotence.SetupTests;
 begin
   Test('running format twice is a no-op', TestRunningFormatTwiceIsANoOp);
+end;
+
+{ ───────── TFormatConditionalInline ───────── }
+
+{ ExpectFormats also compiles both texts and formats a second time. }
+procedure TFormatConditionalInline.TestMovesOntoTheDeclaration;
+begin
+  ExpectFormats('ConditionalInline', SourceLines([
+    'program ConditionalInline;',
+    '{$mode delphi}{$H+}',
+    'type',
+    '  TBox = class',
+    '    function Size(value: Integer;',
+    '      const AMore: string): Integer; overload;',
+    '',
+    '      {$ifdef fpc}',
+    '      INLINE; {$endif}',
+    '    function Next: Integer; {$ifdef FPC} INLINE; {$endif}',
+    '  end;',
+    'function Fifth: Integer; forward;',
+    '  {$IFDEF FPC}inline;{$ENDIF}',
+    'function Fifth: Integer;',
+    'begin Result := 5; end;',
+    'function First(value: Integer): Integer;',
+    '  {$IFDEF FPC}inline;{$ENDIF}',
+    'begin Result := value; end;',
+    'function Second: Integer; stdcall;',
+    '',
+    '  {$IFDEF FPC}',
+    '    inline;',
+    '  {$ENDIF} // kept',
+    'begin Result := 2; end;',
+    'function Third: Integer;',
+    '  overload;',
+    '  {$IFDEF FPC}inline;{$ENDIF}',
+    'begin Result := 3; end;',
+    'function Fourth: Integer; deprecated ''use Third'';',
+    '  {$IFDEF FPC}inline;{$ENDIF}',
+    'begin Result := 4; end;',
+    'function TBox.Size(value: Integer; const AMore: string): Integer;',
+    'begin Result := value + Length(AMore); end;',
+    'function TBox.Next: Integer;',
+    'begin Result := 5; end;',
+    'begin',
+    '  WriteLn(First(1) + Second + Third);',
+    'end.']),
+  SourceLines([
+    'program ConditionalInline;',
+    '{$mode delphi}{$H+}',
+    'type',
+    '  TBox = class',
+    '    function Size(AValue: Integer;',
+    '      const AMore: string): Integer; overload; {$IFDEF FPC}inline;{$ENDIF}',
+    '    function Next: Integer; {$IFDEF FPC}inline;{$ENDIF}',
+    '  end;',
+    'function Fifth: Integer; forward; {$IFDEF FPC}inline;{$ENDIF}',
+    'function Fifth: Integer;',
+    'begin Result := 5; end;',
+    'function First(AValue: Integer): Integer; {$IFDEF FPC}inline;{$ENDIF}',
+    'begin Result := AValue; end;',
+    'function Second: Integer; stdcall; {$IFDEF FPC}inline;{$ENDIF} // kept',
+    'begin Result := 2; end;',
+    'function Third: Integer;',
+    '  overload; {$IFDEF FPC}inline;{$ENDIF}',
+    'begin Result := 3; end;',
+    'function Fourth: Integer; deprecated ''use Third''; {$IFDEF FPC}inline;{$ENDIF}',
+    'begin Result := 4; end;',
+    'function TBox.Size(AValue: Integer; const AMore: string): Integer;',
+    'begin Result := AValue + Length(AMore); end;',
+    'function TBox.Next: Integer;',
+    'begin Result := 5; end;',
+    'begin',
+    '  WriteLn(First(1) + Second + Third);',
+    'end.']));
+end;
+
+procedure TFormatConditionalInline.TestLeavesOtherTextAlone;
+const
+  INPUT =
+    'unit Sample;'#10 +
+    '{$mode delphi}{$H+}'#10 +
+    'interface'#10 +
+    'const'#10 +
+    '  Text = ''function X;'';'#10 +
+    '  {$IFDEF FPC}inline;{$ENDIF}'#10 +
+    'function Commented: Integer; // why'#10 +
+    '  {$IFDEF FPC}inline;{$ENDIF}'#10 +
+    'function Plain: Integer;'#10 +
+    '  inline;'#10 +
+    'function Other: Integer;'#10 +
+    '  {$IFDEF UNIX}inline;{$ENDIF}'#10 +
+    'function InComment: Integer;'#10 +
+    '  // {$IFDEF FPC}inline;{$ENDIF}'#10 +
+    'procedure WithVariable; var X: Integer;'#10 +
+    '  {$IFDEF FPC}inline;{$ENDIF}'#10 +
+    'const Quoted = ''{$IFDEF FPC} inline; {$ENDIF}'';'#10 +
+    'type TNext = function: Integer;'#10 +
+    '  {$IFDEF FPC}inline;{$ENDIF}'#10 +
+    'function Misspelt: Integer;'#10 +
+    '  {$IFDEF F PC}inline;{$ENDIF}'#10 +
+    'function Explained: Integer;'#10 +
+    '  {$IFDEF FPC} { why } inline;{$ENDIF}'#10 +
+    'function Split: Integer;'#10 +
+    '  {$IFDEF FPC}inline;{$ENDIF'#10 +
+    '  }'#10 +
+    'function Message: Integer; message 5;'#10 +
+    '  {$IFDEF FPC}inline;{$ENDIF}'#10 +
+    'implementation'#10 +
+    'end.'#10;
+var
+  Path: string;
+begin
+  Path := WriteTempPas('conditional-inline-kept', INPUT);
+  Expect<Boolean>(FormatFile(Path, rmFormat)).ToBe(False);
+  Expect<string>(ReadFile(Path)).ToBe(AdjustLineBreaks(INPUT));
+end;
+
+{ Compared as text only: FPC 3.2 has no multi-line strings. }
+procedure TFormatConditionalInline.TestKeepsBlanksOfAMultiLineString;
+const
+  HEADER = '{$mode delphi}{$modeswitch multilinestrings}'#10;
+  TEXT_BEHIND = ' const Text = `blanks at the end  '#10'  `;'#10;
+var
+  Path: string;
+begin
+  Path := WriteTempPas('conditional-inline-string', HEADER +
+    'function One: Integer;'#10'  {$IFDEF FPC}inline;{$ENDIF}' + TEXT_BEHIND);
+  Expect<Boolean>(FormatFile(Path, rmFormat)).ToBe(True);
+  Expect<string>(ReadFile(Path)).ToBe(AdjustLineBreaks(HEADER +
+    'function One: Integer; {$IFDEF FPC}inline;{$ENDIF}' + TEXT_BEHIND));
+end;
+
+{ The directive belongs to the second routine only, also when no further
+  line follows it. }
+procedure TFormatConditionalInline.TestTwoRoutinesOnOneLine;
+const
+  INPUT =
+    'function One: Integer; function Two: Integer;'#10 +
+    '  {$IFDEF FPC}inline;{$ENDIF}'#10;
+  EXPECTED =
+    'function One: Integer; function Two: Integer; {$IFDEF FPC}inline;{$ENDIF}'#10;
+var
+  Path: string;
+begin
+  Path := WriteTempPas('conditional-inline-pair', INPUT);
+  Expect<Boolean>(FormatFile(Path, rmFormat)).ToBe(True);
+  Expect<string>(ReadFile(Path)).ToBe(AdjustLineBreaks(EXPECTED));
+end;
+
+procedure TFormatConditionalInline.TestCheckReportsIt;
+const
+  INPUT =
+    'unit Sample;'#10 +
+    'interface'#10 +
+    'function First: Integer;'#10 +
+    '  {$IFDEF FPC}inline;{$ENDIF}'#10 +
+    'implementation'#10 +
+    'end.'#10;
+var
+  Path: string;
+begin
+  Path := WriteTempPas('conditional-inline-check', INPUT);
+  Expect<Boolean>(FormatFile(Path, rmCheck)).ToBe(True);
+  Expect<string>(ReadFile(Path)).ToBe(AdjustLineBreaks(INPUT));
+end;
+
+procedure TFormatConditionalInline.SetupTests;
+begin
+  Test('a conditional inline directive moves onto its declaration', TestMovesOntoTheDeclaration);
+  Test('comments, plain inline and other text stay as they are', TestLeavesOtherTextAlone);
+  Test('blanks at the end of a line in a multi-line string stay', TestKeepsBlanksOfAMultiLineString);
+  Test('a directive behind two routines on one line belongs to the second', TestTwoRoutinesOnOneLine);
+  Test('--check reports a directive on its own line', TestCheckReportsIt);
 end;
 
 { ───────── TFormatParamRename ─────────
@@ -4047,6 +4231,7 @@ end;
 
 begin
   TestRunnerProgram.AddSuite(TFormatIdempotence.Create(PROJECT_NAME + '.Formatter: idempotence'));
+  TestRunnerProgram.AddSuite(TFormatConditionalInline.Create(PROJECT_NAME + '.Formatter: conditional inline'));
   TestRunnerProgram.AddSuite(TFormatParamRename.Create(PROJECT_NAME + '.Formatter: param-rename regression'));
   TestRunnerProgram.AddSuite(TFormatUsesComments.Create(PROJECT_NAME + '.Formatter: uses-clause comments'));
   TestRunnerProgram.AddSuite(TFormatCommentsAndStrings.Create(PROJECT_NAME + '.Formatter: comments and strings'));
