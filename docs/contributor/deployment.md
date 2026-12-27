@@ -293,9 +293,9 @@ for CI and release jobs that require a final pass or fail status.
    [platform matrix](#platform-tier-matrix) it compares the archive's SHA-256
    with the release checksum file and extracts it to a fresh directory. It
    then checks the executable's target and version, creates a fresh starter
-   and installs its dependencies. Both `fpc @lwpt.cfg source/hello.pas` and
-   the extracted CLI's `build --no-cache` must match the target and print
-   `hello from hello`. The release is complete only when all six jobs pass.
+   and installs its dependencies. The programs built by
+   `fpc @lwpt.cfg source/hello.pas` and by the extracted CLI's
+   `build --no-cache` must match the target and print `hello from hello`. The release is complete only when all six jobs pass.
 
    To repeat the check for a release that is already out, start the workflow
    with its tag, or run its script on one machine from a checkout:

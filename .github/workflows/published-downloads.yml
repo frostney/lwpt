@@ -1,4 +1,5 @@
 name: Published downloads
+run-name: Published downloads of ${{ inputs.tag }}
 
 # Tries every archive of a published release on its own system: download,
 # compare the SHA-256 with the release's checksums file, then build and run
@@ -72,7 +73,7 @@ jobs:
           TAG: ${{ inputs.tag }}
         run: |
           if [ "$RUNNER_OS" = Windows ]; then
-            python .github/ci/published_download.py "$TARGET" "$TAG"
+            python .github/ci/published_download.py -- "$TARGET" "$TAG"
           else
-            python3 .github/ci/published_download.py "$TARGET" "$TAG"
+            python3 .github/ci/published_download.py -- "$TARGET" "$TAG"
           fi

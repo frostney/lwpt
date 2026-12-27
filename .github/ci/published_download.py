@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 
 from packaged_starter import expected_version, starter
-from release_archives import ROOT, archive_name, base_name, binary_name
+from release_archives import ROOT, archive_name, base_name, binary_name, checksums_name
 from release_links import require
 from targets import TARGETS
 
@@ -25,7 +25,7 @@ def download(base, name, directory):
 def verified_archive(base, target, version, directory):
     """The archive for target, once it matches the release's checksums file."""
     name = archive_name(target, version)
-    manifest = download(base, f"lwpt-{version}-checksums.txt", directory)
+    manifest = download(base, checksums_name(version), directory)
     digests = [digest for digest, _, entry in
                (line.partition("  ") for line in manifest.read_text(encoding="ascii").splitlines())
                if entry == name]

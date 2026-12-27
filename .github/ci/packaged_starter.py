@@ -1,4 +1,4 @@
-"""Exercise a CI candidate or a verified download on its native target."""
+"""Package a CI candidate and exercise it on its native target."""
 
 import argparse
 import os
@@ -24,7 +24,7 @@ PROGRAM = constant(CORE, "PROGRAM_NAME")
 PROJECT = constant(CORE, "PROJECT_NAME")
 
 
-def expected_version(root, tag):
+def expected_version(root, tag=None):
     if tag is None:
         stamp = (root / "source/Version.inc").read_text(encoding="utf-8")
         version = constant(stamp, "PROGRAM_VERSION")
@@ -75,17 +75,11 @@ def candidate(target, work, version):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("target", choices=[t.name for t in TARGETS])
-    parser.add_argument("--executable", type=Path,
-                        help="extracted binary from a checksum-verified release archive")
-    parser.add_argument("--tag", help="release tag for the supplied executable")
     args = parser.parse_args()
-    if (args.executable is None) != (args.tag is None):
-        parser.error("supply --executable and --tag together")
     selected, = (t for t in TARGETS if t.name == args.target)
-    version = expected_version(ROOT, args.tag)
+    version = expected_version(ROOT)
     with tempfile.TemporaryDirectory() as directory:
         work = Path(directory).resolve()
-        exe = (args.executable.resolve(strict=True) if args.executable
-               else candidate(selected, work, version))
+        exe = candidate(selected, work, version)
         starter(selected, exe, version, work / "hello")
         print(f"Verified {exe.name} {version} on {selected.name} with FPC and {PROJECT}")

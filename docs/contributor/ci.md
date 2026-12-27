@@ -583,10 +583,11 @@ before it can depend on the manifest parser. `StampVersion.Test.pas`
 covers concurrent writers and failure paths. `Version.Test.pas` compares
 the local binary with the manifest.
 
-Three independent layers keep the tag, archive name, and binary self-report in agreement — each catches what the others can't:
+Four independent layers keep the tag, archive name, and binary self-report in agreement — each catches what the others can't:
 
 1. **Build-job native check (pre-publish gate).** `release.yml` runs the freshly cross-built native (`aarch64-darwin`) binary and asserts `lwpt --version == lwpt <tag>`. `Version.inc` is shared across all six targets, so a correct native stamp proves it for the whole matrix. Runs before publish — a stamping failure ships nothing.
 2. **Post-publish install-smoke job.** Runs the real `install.sh` against the just-published tag (explicit `LWPT_VERSION`, so it covers prerelease-flagged `rc.x`) and asserts the *installed* binary reports the tag. Validates the uploaded assets are downloadable, correctly named (the macOS `.zip`-vs-`.tar.gz` class, PR #8), and checksum-valid.
-3. **Everyday install-script e2e test.** `tests/e2e/InstallScript.E2E.Test.pas` resolves non-prerelease "latest" and derives the expected version from it (no pinned constant), catching `install.sh` regressions between releases.
+3. **Post-publish published-downloads job.** Downloads each of the six archives on its own system, compares it with the checksums file and asserts that its binary reports the tag. The install script in layer 2 runs on one system only.
+4. **Everyday install-script e2e test.** `tests/e2e/InstallScript.E2E.Test.pas` resolves non-prerelease "latest" and derives the expected version from it (no pinned constant), catching `install.sh` regressions between releases.
 
 > Historical note: `0.1.0-rc.1` and `0.1.0-rc.2` were built before this stamping landed, so their binaries report `lwpt 0.1.0` (the manifest version at the time) rather than the tag. They are prerelease-flagged, so the everyday install-script test (which resolves non-prerelease "latest") never installs them; the per-release install-smoke job is what validated them at tag-cut time.

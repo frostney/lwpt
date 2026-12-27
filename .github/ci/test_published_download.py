@@ -8,7 +8,8 @@ import unittest
 from unittest import mock
 
 import published_download as published
-from release_archives import archive_name, base_name, binary_name, checksums, write_archive
+from release_archives import (archive_name, base_name, binary_name, checksums, checksums_name,
+                              write_archive)
 from targets import TARGETS
 
 
@@ -25,21 +26,26 @@ class PublishedDownload(unittest.TestCase):
             name = f"{base_name(target, TAG)}/{binary_name(target)}"
             write_archive(self.release / archive_name(target, TAG),
                           {name: target.name.encode()}, name)
-        self.manifest = self.release / f"lwpt-{TAG}-checksums.txt"
+        self.manifest = self.release / checksums_name(TAG)
         self.manifest.write_text(checksums(self.release, TAG), encoding="ascii")
 
-    def check(self, target):
+    def check(self, target, tag=TAG):
         """Run the check and return the bytes of the program it would try."""
         tried = []
         with mock.patch.object(published, "starter", side_effect=lambda *args:
                                tried.append((args[0], args[1].read_bytes(), args[2]))):
-            published.check(self.root.as_uri(), target, TAG)
+            published.check(self.root.as_uri(), target, tag)
         return tried
 
     def test_tries_the_program_of_each_archive(self):
         for target in TARGETS:
             with self.subTest(target.name):
                 self.assertEqual(self.check(target), [(target, target.name.encode(), TAG)])
+
+    def test_a_tag_with_a_leading_v_keeps_it_only_in_the_address(self):
+        self.release.rename(self.root / f"v{TAG}")
+        target = TARGETS[0]
+        self.assertEqual(self.check(target, f"v{TAG}"), [(target, target.name.encode(), TAG)])
 
     def test_refuses_an_archive_that_does_not_match_its_checksum(self):
         target = TARGETS[0]
