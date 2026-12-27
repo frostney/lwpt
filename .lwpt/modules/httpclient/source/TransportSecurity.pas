@@ -3167,9 +3167,19 @@ end;
 function OpenAt(ADirectoryDescriptor: cint; APath: PAnsiChar;
   AFlags: cint): cint; cdecl; external 'c' name 'openat';
 
+{$IF NOT DEFINED(LINUX) AND NOT DEFINED(ANDROID) AND NOT DEFINED(DARWIN) AND
+  NOT DEFINED(FREEBSD) AND NOT DEFINED(OPENBSD) AND NOT DEFINED(NETBSD) AND
+  NOT DEFINED(DRAGONFLY)}
+{ With values of another system, opening a file could follow a link. }
+{$FATAL Name the C library's errno and the flags of openat for this Unix target}
+{$ENDIF}
+
 { Not on the BSDs. There the C library's stat record can be larger than FPC's,
-  as on FreeBSD since 12, and the call would write past the end of it. }
-{$IF DEFINED(LINUX) OR DEFINED(DARWIN)}
+  as on FreeBSD since 12, and the call would write past the end of it.
+  TRANSPORT_SECURITY_NO_FSTATAT opens files elsewhere as on the BSDs, for the
+  tests. }
+{$IF (DEFINED(LINUX) OR DEFINED(ANDROID) OR DEFINED(DARWIN)) AND
+  NOT DEFINED(TRANSPORT_SECURITY_NO_FSTATAT)}
 {$DEFINE TRANSPORT_SECURITY_FSTATAT}
 {$ENDIF}
 {$IFDEF TRANSPORT_SECURITY_FSTATAT}
@@ -3187,17 +3197,19 @@ type
 function LibcErrnoLocation: PCIntLWPT; cdecl; external 'c' name
   {$IF DEFINED(LINUX) OR DEFINED(DRAGONFLY)}'__errno_location'{$ENDIF}
   {$IFDEF FREEBSD}'__error'{$ENDIF}
-  {$IF DEFINED(NETBSD) OR DEFINED(OPENBSD)}'__errno'{$ENDIF};
+  {$IF DEFINED(ANDROID) OR DEFINED(NETBSD) OR DEFINED(OPENBSD)}
+  '__errno'
+  {$ENDIF};
 {$ENDIF}
 
 const
-  {$IFDEF LINUX}
+  {$IF DEFINED(LINUX) OR DEFINED(ANDROID)}
   AT_SYMLINK_NOFOLLOW_LWPT = $00000100;
   O_NONBLOCK_LWPT = $00000800;
   { Linux AArch64 overrides the asm-generic directory and no-follow bits.
     FPC 3.2.2 exposes the asm-generic values on that target, so these values
     must follow the target UAPI rather than the RTL constants. }
-  {$IFDEF CPUAARCH64}
+  {$IF DEFINED(CPUAARCH64) OR (DEFINED(ANDROID) AND DEFINED(CPUARM))}
   O_DIRECTORY_LWPT = $00004000;
   O_NOFOLLOW_LWPT = $00008000;
   {$ELSE}
@@ -3211,8 +3223,6 @@ const
   O_NOFOLLOW_LWPT = $00000100;
   O_NONBLOCK_LWPT = $00000004;
   {$ELSE}
-  {$IF DEFINED(FREEBSD) OR DEFINED(OPENBSD) OR DEFINED(NETBSD) OR
-    DEFINED(DRAGONFLY)}
   { FPC's units do not declare all of these for the BSDs. }
   O_NOFOLLOW_LWPT = $00000100;
   O_NONBLOCK_LWPT = $00000004;
@@ -3224,10 +3234,6 @@ const
   {$ENDIF}
   {$IF DEFINED(FREEBSD) OR DEFINED(OPENBSD)}
   O_DIRECTORY_LWPT = $00020000;
-  {$ENDIF}
-  {$ELSE}
-  { With values of another system, opening a file could follow a link. }
-  {$FATAL Define the flags of openat for this Unix target}
   {$ENDIF}
   {$ENDIF}
   {$ENDIF}
@@ -4537,7 +4543,7 @@ begin
   end;
 end;
 
-{$IFDEF LINUX}
+{$IF DEFINED(UNIX) AND NOT DEFINED(DARWIN)}
 { SSL_set_fd writes through write(2), including during the handshake and
   shutdown. Keep OpenSSL's socket reader but send every record through a
   non-owning write BIO. This leaves the application's SIGPIPE policy alone. }
@@ -4760,7 +4766,7 @@ begin
         TLSEXT_NAMETYPE_host_name, PAnsiChar(AnsiString(AHost))) <> 1) then
       raise ETransportSecurityError.Create('Failed to set TLS server name');
 
-    {$IFDEF LINUX}
+    {$IF DEFINED(UNIX) AND NOT DEFINED(DARWIN)}
     AttachClientSocket(Data.SSL, AConnection.Socket);
     {$ELSE}
     SslSetFd(Data.SSL, AConnection.Socket);
@@ -11195,7 +11201,7 @@ initialization
   {$IFDEF TRANSPORT_SECURITY_OPENSSL}
   InitCriticalSection(OpenSSLLoadLock);
   {$ENDIF}
-  {$IFDEF LINUX}
+  {$IF DEFINED(UNIX) AND NOT DEFINED(DARWIN)}
   InitCriticalSection(ClientWriteMethodLock);
   {$ENDIF}
   {$IFDEF TRANSPORT_SECURITY_SECURE_TRANSPORT_SERVER}
@@ -11207,7 +11213,7 @@ initialization
   {$ENDIF}
 
 finalization
-  {$IFDEF LINUX}
+  {$IF DEFINED(UNIX) AND NOT DEFINED(DARWIN)}
   if Assigned(ClientWriteMethod) and IsSSLloaded then
     ClientBIO.FreeMethod(ClientWriteMethod);
   DoneCriticalSection(ClientWriteMethodLock);

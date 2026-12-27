@@ -11,6 +11,9 @@
     UnicodeString. The test programs in source/ and the HTTP/2 requests pass
     in it; `lwpt test` runs them without it.
 
+  - TRANSPORT_SECURITY_NO_FSTATAT, which opens an identity file as on the BSDs.
+    TransportSecurity.Test passes in it.
+
   A canary compiles the client with neither define, so that the checks for
   absent units cannot pass because the compiler's output changed. }
 
@@ -40,6 +43,7 @@ const
   NO_SOCKETS_FLAG = '-dHTTPCLIENT_NO_SOCKETS';
   {$IFDEF UNIX}
   NOT_UNIX_FLAG = '-uUNIX';
+  NO_FSTATAT_FLAG = '-dTRANSPORT_SECURITY_NO_FSTATAT';
   {$ENDIF}
   UNICODE_STRINGS_FLAG = '-dHTTPCLIENT_UNICODE_STRINGS';
   HTTP2_REQUESTS_PROGRAM =
@@ -58,6 +62,8 @@ type
     { The socket, TLS and decoder units that a program with AUnit in its uses
       clause brings in, a space before each. }
     function WatchedUnits(const AName, AUnit, AFlag: string): string;
+    { AProgram passes in a build with AFlag. }
+    procedure ExpectPass(const AName, AProgram, AFlag: string);
     { A program that uses AUnit links each of AParts, and one that uses
       HTTPClient alone links none. }
     procedure ExpectLinkedOnlyWhenNamed(const AUnit: string;
@@ -74,6 +80,7 @@ type
     procedure TestClientWithoutSockets;
     {$IFDEF UNIX}
     procedure TestClientOnOtherTargets;
+    procedure TestIdentityFilesAsOnBSD;
     {$ENDIF}
     procedure TestProgramsWithUnicodeStrings;
   end;
@@ -153,6 +160,20 @@ begin
   finally
     Lines.Free;
   end;
+end;
+
+procedure THTTPClientBuilds.ExpectPass(const AName, AProgram,
+  AFlag: string);
+var
+  ExitStatus: Integer;
+  Log: string;
+begin
+  ExitStatus := RunChildCommand('', Compile(AName, AProgram,
+    [AFlag, TESTING_FLAG], Log), [], Log);
+  if ExitStatus <> 0 then
+    Fail(Format('%s failed (exit %d):'#10'%s',
+      [AProgram, ExitStatus, CapturedOutputTail(Log)]));
+  Expect<Integer>(ExitStatus).ToBe(0);
 end;
 
 procedure THTTPClientBuilds.TestClientUsesSockets;
@@ -270,39 +291,33 @@ begin
   Started := StrToInt64Def(Trim(Output), 0);
   Expect<Boolean>((Started >= Before) and (Started <= After)).ToBe(True);
 end;
+
+procedure THTTPClientBuilds.TestIdentityFilesAsOnBSD;
+begin
+  ExpectPass('nofstatat', HTTPCLIENT_SOURCE + '/TransportSecurity.Test.pas',
+    NO_FSTATAT_FLAG);
+end;
 {$ENDIF}
 
 procedure THTTPClientBuilds.TestProgramsWithUnicodeStrings;
 var
   Count: Integer;
   Search: TSearchRec;
-
-  procedure ExpectPass(const AProgram: string);
-  var
-    ExitStatus: Integer;
-    Log: string;
-  begin
-    ExitStatus := RunChildCommand('', Compile('unicode', AProgram,
-      [UNICODE_STRINGS_FLAG, TESTING_FLAG], Log), [], Log);
-    if ExitStatus <> 0 then
-      Fail(Format('%s failed (exit %d):'#10'%s',
-        [AProgram, ExitStatus, CapturedOutputTail(Log)]));
-  end;
-
 begin
   Count := 0;
   if FindFirst(HTTPCLIENT_SOURCE + '/*.Test.pas', faAnyFile, Search) = 0 then
   try
     repeat
       Inc(Count);
-      ExpectPass(HTTPCLIENT_SOURCE + '/' + Search.Name);
+      ExpectPass('unicode', HTTPCLIENT_SOURCE + '/' + Search.Name,
+        UNICODE_STRINGS_FLAG);
     until FindNext(Search) <> 0;
   finally
     FindClose(Search);
   end;
   Expect<Boolean>(Count > 0).ToBe(True);
   { An end-to-end test, so not in source/ with the others. }
-  ExpectPass(HTTP2_REQUESTS_PROGRAM);
+  ExpectPass('unicode', HTTP2_REQUESTS_PROGRAM, UNICODE_STRINGS_FLAG);
 end;
 
 procedure THTTPClientBuilds.SetupTests;
@@ -320,6 +335,8 @@ begin
   {$IFDEF UNIX}
   Test('a client without sockets compiles for a target that is neither Unix '
     + 'nor Windows, and its clock tells the time', TestClientOnOtherTargets);
+  Test('identity files open safely without fstatat, as on the BSDs',
+    TestIdentityFilesAsOnBSD);
   {$ENDIF}
   Test('the httpclient source tests and the HTTP/2 requests pass with '
     + 'UnicodeString as the string type', TestProgramsWithUnicodeStrings);
