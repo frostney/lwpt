@@ -30,6 +30,8 @@ const
     'packages/httpclient/source/fixtures/test-root-cert.pem';
   UNRELATED_CERTIFICATE_PATH =
     'packages/httpclient/source/fixtures/unrelated-root-cert.pem';
+  TRUST_VARIABLES: array[0..1] of PAnsiChar = (
+    'SSL_CERT_FILE', 'SSL_CERT_DIR');
   TRUST_DIRECTORY = 'build/tests/tmp/transport-security/trust';
   RECEIVE_FRAGMENT_SIZE = 3;
   SEND_FRAGMENT_SIZE = 7;
@@ -130,10 +132,16 @@ type
   end;
 
   TTransportSecuritySocketE2ETests = class(TTestSuite)
+  private
+    FHasTrustVariable: array[0..1] of Boolean;
+    FTrustVariable: array[0..1] of AnsiString;
   public
     procedure SetupTests; override;
+    procedure BeforeEach; override;
+    procedure AfterEach; override;
     procedure TestHandshakeInputBudgetAbortsBeforeFeed;
     procedure TestLoopbackAcceptReadWriteClose;
+    procedure TestFailedTrustReadIsNotKept;
     procedure TestTrustIsReadOnce;
     procedure TestTrustIsReadOnceAcrossThreads;
     procedure TestStalledHandshakeAbortsWithinDeadline;
@@ -143,6 +151,8 @@ function SetEnvironmentVariable(const AName, AValue: PAnsiChar;
   const AOverwrite: Integer): Integer; cdecl; external 'c' name 'setenv';
 function UnsetEnvironmentVariable(const AName: PAnsiChar): Integer; cdecl;
   external 'c' name 'unsetenv';
+function LibCGetEnv(const AName: PAnsiChar): PAnsiChar; cdecl;
+  external 'c' name 'getenv';
 
 procedure SetNonblocking(const ASocket: TSocket);
 var
@@ -773,9 +783,9 @@ end;
 
 destructor TLoopbackTLSClient.Destroy;
 begin
-  WaitFor;
-  FServer.Free;
+  { Ends the thread, also one that was never started. }
   inherited Destroy;
+  FServer.Free;
 end;
 
 procedure TLoopbackTLSClient.Execute;
@@ -869,6 +879,31 @@ begin
     raise Exception.Create('could not replace ' + AFile);
 end;
 
+procedure TTransportSecuritySocketE2ETests.BeforeEach;
+var
+  I: Integer;
+  Value: PAnsiChar;
+begin
+  for I := Low(TRUST_VARIABLES) to High(TRUST_VARIABLES) do
+  begin
+    Value := LibCGetEnv(TRUST_VARIABLES[I]);
+    FHasTrustVariable[I] := Assigned(Value);
+    FTrustVariable[I] := AnsiString(Value);
+  end;
+end;
+
+procedure TTransportSecuritySocketE2ETests.AfterEach;
+var
+  I: Integer;
+begin
+  for I := Low(TRUST_VARIABLES) to High(TRUST_VARIABLES) do
+    if FHasTrustVariable[I] then
+      SetEnvironmentVariable(TRUST_VARIABLES[I],
+        PAnsiChar(FTrustVariable[I]), 1)
+    else
+      UnsetEnvironmentVariable(TRUST_VARIABLES[I]);
+end;
+
 procedure TTransportSecuritySocketE2ETests.TestTrustIsReadOnce;
 var
   Anchors, Defaults, Insecure: TTransportSecurityClientOptions;
@@ -932,6 +967,45 @@ begin
   Expect<LongInt>(Reads).ToBe(1);
 end;
 
+{ OpenSSL calls it a success when it cannot open the file. }
+procedure TTransportSecuritySocketE2ETests.TestFailedTrustReadIsNotKept;
+var
+  Before: LongInt;
+  Bundle, Directory: string;
+  Defaults: TTransportSecurityClientOptions;
+begin
+  Directory := ExpandFileName(TRUST_DIRECTORY);
+  ForceDirectories(Directory + '/empty');
+  Bundle := Directory + '/unreadable.pem';
+  InstallTrustFile(ROOT_CERTIFICATE_PATH, Bundle);
+  SetTrustVariable('SSL_CERT_FILE', Bundle);
+  SetTrustVariable('SSL_CERT_DIR', Directory + '/empty');
+  Defaults := DefaultTransportSecurityClientOptions;
+
+  { root reads the file whatever its mode is. }
+  if FpGetEUid <> 0 then
+  begin
+    if FpChmod(Bundle, 0) <> 0 then
+      raise Exception.Create('chmod() failed');
+    Expect<string>(RoundTripError(Defaults)).ToBe(
+      'OpenSSL certificate verification failed');
+    if FpChmod(Bundle, &644) <> 0 then
+      raise Exception.Create('chmod() failed');
+  end;
+  Before := TransportSecurityTestTrustReads;
+  Expect<string>(RoundTripError(Defaults)).ToBe('');
+  Expect<string>(RoundTripError(Defaults)).ToBe('');
+  Expect<LongInt>(TransportSecurityTestTrustReads - Before).ToBe(1);
+
+  { Without a file, an empty store is right and shared: OpenSSL looks into the
+    directory when it verifies. }
+  SetTrustVariable('SSL_CERT_FILE', Directory + '/missing.pem');
+  Before := TransportSecurityTestTrustReads;
+  RoundTripError(Defaults);
+  RoundTripError(Defaults);
+  Expect<LongInt>(TransportSecurityTestTrustReads - Before).ToBe(1);
+end;
+
 procedure TTransportSecuritySocketE2ETests.TestTrustIsReadOnceAcrossThreads;
 const
   CLIENT_COUNT = 8;
@@ -975,6 +1049,8 @@ begin
     TestStalledHandshakeAbortsWithinDeadline);
   Test('connections share one reading of the trusted certificates',
     TestTrustIsReadOnce);
+  Test('a failed reading of the certificates is not kept',
+    TestFailedTrustReadIsNotKept);
   Test('connections on several threads share one reading of the certificates',
     TestTrustIsReadOnceAcrossThreads);
 end;

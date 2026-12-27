@@ -4113,6 +4113,29 @@ begin
   end;
 end;
 
+{ How many certificates and revocation lists AContext holds. Without the
+  functions to count them it is 0. }
+function OpenSSLStoredTrustCount(const AContext: PSSL_CTX): Integer;
+type
+  TGetStore = function(AContext: PSSL_CTX): Pointer; cdecl;
+  TGetObjects = function(AStore: Pointer): Pointer; cdecl;
+  TGetCount = function(AStack: Pointer): LongInt; cdecl;
+var
+  GetCount: TGetCount;
+  GetObjects: TGetObjects;
+  GetStore: TGetStore;
+begin
+  GetStore := TGetStore(GetProcedureAddress(SSLLibHandle,
+    'SSL_CTX_get_cert_store'));
+  GetObjects := TGetObjects(GetProcedureAddress(SSLUtilHandle,
+    'X509_STORE_get0_objects'));
+  GetCount := TGetCount(GetProcedureAddress(SSLUtilHandle, 'OPENSSL_sk_num'));
+  if Assigned(GetStore) and Assigned(GetObjects) and Assigned(GetCount) then
+    Result := GetCount(GetObjects(GetStore(AContext)))
+  else
+    Result := 0;
+end;
+
 { The context that connections without options share, so that OpenSSL reads the
   system's certificates once and not for each connection. OpenSSL keeps no
   client session on it, so connections share nothing else. }
@@ -4143,12 +4166,14 @@ end;
 
 { Names the file or directory and its present state, so that replacing it
   changes the text. }
-function OpenSSLTrustPathState(const APath: string): string;
+function OpenSSLTrustPathState(const APath: string;
+  out AExists: Boolean): string;
 var
   Info: TStat;
 begin
   Result := APath + #0;
-  if FpStat(APath, Info) = 0 then
+  AExists := FpStat(APath, Info) = 0;
+  if AExists then
     Result := Result + Format('%d:%d:%d:%d.%d', [Int64(Info.st_dev),
       Int64(Info.st_ino), Int64(Info.st_size), Int64(Info.st_mtime),
       Int64(Info.{$IFDEF LINUX}st_mtime_nsec{$ELSE}st_mtimensec{$ENDIF})]);
@@ -4157,9 +4182,11 @@ end;
 
 { What SSL_CTX_set_default_verify_paths would read now. SSL_CERT_DIR can list
   several directories. }
-function OpenSSLSystemTrustState: string;
+function OpenSSLSystemTrustState(out AFileExists: Boolean): string;
 var
   Directory, Path: string;
+  DirectoryExists: Boolean;
+  Index: Integer;
   Value: PAnsiChar;
 begin
   Value := LibCGetEnv('SSL_CERT_FILE');
@@ -4167,27 +4194,39 @@ begin
     Path := string(AnsiString(Value))
   else
     Path := OpenSSLDefaultPath('X509_get_default_cert_file');
-  Result := OpenSSLTrustPathState(Path);
+  Result := OpenSSLTrustPathState(Path, AFileExists);
 
   Value := LibCGetEnv('SSL_CERT_DIR');
   if Assigned(Value) then
     Path := string(AnsiString(Value))
   else
     Path := OpenSSLDefaultPath('X509_get_default_cert_dir');
-  for Directory in Path.Split([PathSeparator]) do
-    Result := Result + OpenSSLTrustPathState(Directory);
+  { FPC 3.2.2 has no Split for a UnicodeString. }
+  while Path <> '' do
+  begin
+    Index := Pos(PathSeparator, Path);
+    if Index = 0 then
+      Index := Length(Path) + 1;
+    Directory := Copy(Path, 1, Index - 1);
+    Delete(Path, 1, Index);
+    Result := Result + OpenSSLTrustPathState(Directory, DirectoryExists);
+  end;
 end;
 
 { A session on the shared context. The session keeps its context alive, so
-  another thread can replace the shared one meanwhile. }
+  another thread can replace the shared one meanwhile.
+  OpenSSL reports success also when it could not read the certificate file, for
+  example without a free file descriptor. Such a context serves this session
+  only, so that the next connection reads the file again. }
 function CreateSharedOpenSSLSession: PSSL;
 var
   Context: PSSL_CTX;
+  FileExists: Boolean;
   Trust: string;
 begin
   EnterCriticalSection(SharedOpenSSLContextLock);
   try
-    Trust := OpenSSLSystemTrustState;
+    Trust := OpenSSLSystemTrustState(FileExists);
     if not Assigned(SharedOpenSSLContext) or (Trust <> SharedOpenSSLTrust) then
     begin
       Context := CreateOpenSSLContext;
@@ -4198,6 +4237,12 @@ begin
         raise;
       end;
       SslCtxSetVerify(Context, SSL_VERIFY_PEER, TSSLCTXVerifyCallback(nil));
+      if FileExists and (OpenSSLStoredTrustCount(Context) = 0) then
+      begin
+        Result := SslNew(Context);
+        SslCtxFree(Context);
+        Exit;
+      end;
       if Assigned(SharedOpenSSLContext) then
         SslCtxFree(SharedOpenSSLContext);
       SharedOpenSSLContext := Context;

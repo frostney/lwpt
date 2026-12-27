@@ -26,7 +26,7 @@ program	*	packages/httpclient/source/TransportSecurity.Test.pas	2	57
 program	*	packages/httpclient/tests/e2e/HTTP2Requests.E2E.Test.pas	0	0
 program	linux/*	packages/httpclient/tests/e2e/HTTP2Requests.E2E.Test.pas	1	14
 program	*	packages/httpclient/tests/e2e/TransportSecuritySocket.E2E.Test.pas	0	0
-program	linux/*	packages/httpclient/tests/e2e/TransportSecuritySocket.E2E.Test.pas	1	5
+program	linux/*	packages/httpclient/tests/e2e/TransportSecuritySocket.E2E.Test.pas	1	6
 program	*	packages/httpclient/tests/e2e/TransportSecurityClientOptions.E2E.Test.pas	1	46
 program	windows/*	packages/httpclient/tests/e2e/TransportSecurityClientOptions.E2E.Test.pas	1	42
 program	*	packages/semver/source/Semver.Test.pas	6	39
