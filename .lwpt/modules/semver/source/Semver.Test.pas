@@ -93,6 +93,7 @@ type
     procedure TestIncrementRefusesItsArguments;
     procedure TestCoerce;
     procedure TestCoerceFromTheRight;
+    procedure TestCoerceLongText;
     procedure TestSimplifyRangeSortsVersions;
   end;
 
@@ -683,6 +684,16 @@ begin
     Result := '';
 end;
 
+function Repeated(const AText: string; const ACount: Integer): string;
+var
+  I: Integer;
+begin
+  Result := '';
+  SetLength(Result, Length(AText) * ACount);
+  for I := 0 to Length(Result) - 1 do
+    Result[I + 1] := AText[I mod Length(AText) + 1];
+end;
+
 procedure TSemverFunctions.TestCoerce;
 begin
   Expect<string>(Coerced('1.2.3.4', DefaultSemverOptions)).ToBe('1.2.3');
@@ -720,6 +731,36 @@ begin
   Expect<string>(Coerced('1.2.3.4-rc.x', Options)).ToBe('2.3.4-rc.x');
   { "é" is one character, so the version before it ends the text. }
   Expect<string>(Coerced('2-12rc'#$C3#$A9, Options)).ToBe('2.0.0-12rc');
+
+  { Versions within the prerelease or the build of an earlier one. }
+  Expect<string>(Coerced('1-a.2-b.3-c', Options)).ToBe('1.0.0-a.2-b.3-c');
+  Expect<string>(Coerced('1-a.2-b.3-c!', Options)).ToBe('1.0.0-a.2-b.3-c');
+  Expect<string>(Coerced('1-a.2-b.3-c.x!4', Options)).ToBe('4.0.0');
+  Expect<string>(Coerced('1-a.2-b..3-c!', Options)).ToBe('3.0.0-c');
+  Expect<string>(Coerced('1-a.2.x!', Options)).ToBe('1.0.0-a.2.x');
+  Expect<string>(Coerced('1-a.2.x!!', Options)).ToBe('2.0.0');
+  Expect<string>(Coerced('1-a.2+b.3+c.d!', Options)).ToBe('3.0.0');
+  Expect<string>(Coerced('1-a.2-b.01', Options)).ToBe('');
+  Expect<string>(Coerced('5-' + StringOfChar('a', 100) + '.6-b', Options)).
+    ToBe('5.0.0-' + StringOfChar('a', 100) + '.6-b');
+end;
+
+{ Each number starts a version that reaches to the end of its list, so reading
+  every list anew would take minutes. }
+procedure TSemverFunctions.TestCoerceLongText;
+const
+  VERSIONS = 250000;
+var
+  Options: TSemverOptions;
+begin
+  Options := PrereleaseOptions;
+  Options.RTL := True;
+  Expect<string>(Coerced(Repeated('1-a.', VERSIONS) + '! 4.5.6', Options)).
+    ToBe('4.5.6');
+  Expect<string>(Coerced('1+' + Repeated('1.', VERSIONS) + '! 4.5.6',
+    Options)).ToBe('4.5.6');
+  Expect<string>(Coerced(Repeated('1-a.', VERSIONS) +
+    StringOfChar(#$80, VERSIONS) + ' 4.5.6', Options)).ToBe('4.5.6');
 end;
 
 procedure TSemverFunctions.TestSimplifyRangeSortsVersions;
@@ -743,6 +784,7 @@ begin
     TestIncrementRefusesItsArguments);
   Test('coerce text to a version', TestCoerce);
   Test('coerce from the right', TestCoerceFromTheRight);
+  Test('coerce a long text from the right', TestCoerceLongText);
   Test('simplify a range over unsorted versions',
     TestSimplifyRangeSortsVersions);
 end;
