@@ -4,7 +4,9 @@
   - HTTPClient.Types alone, for a layer that only describes requests. It
     brings no socket or TLS unit in.
   - HTTPCLIENT_NO_SOCKETS, for a target without sockets. The whole client then
-    brings none in either, and every request fails with a reason.
+    brings none in either, and every request fails with a reason. Such a
+    target can be neither Unix nor Windows, which a build with UNIX undefined
+    stands in for.
   - HTTPCLIENT_UNICODE_STRINGS, for a program whose string type is
     UnicodeString. The test programs in source/ and the HTTP/2 requests pass
     in it; `lwpt test` runs them without it.
@@ -21,6 +23,9 @@ uses
   cthreads,
   {$ENDIF}
   Classes,
+  {$IFDEF UNIX}
+  DateUtils,
+  {$ENDIF}
   SysUtils,
 
   TestingPascalLibrary,
@@ -33,6 +38,12 @@ const
   { How the compiler reports, under -vu, each unit a compilation uses. }
   REGISTERED_UNIT_MARKER = 'Registering new unit ';
   NO_SOCKETS_FLAG = '-dHTTPCLIENT_NO_SOCKETS';
+  {$IFDEF UNIX}
+  NOT_UNIX_FLAG = '-uUNIX';
+  { The clock of a target that is neither Unix nor Windows counts whole
+    seconds, so it can read as one less. }
+  CLOCK_TOLERANCE_SECONDS = 1;
+  {$ENDIF}
   UNICODE_STRINGS_FLAG = '-dHTTPCLIENT_UNICODE_STRINGS';
   HTTP2_REQUESTS_PROGRAM =
     'packages/httpclient/tests/e2e/HTTP2Requests.E2E.Test.pas';
@@ -64,6 +75,9 @@ type
     procedure TestSharedConnectionsAreNamed;
     procedure TestTypesUseNoSockets;
     procedure TestClientWithoutSockets;
+    {$IFDEF UNIX}
+    procedure TestClientOnOtherTargets;
+    {$ENDIF}
     procedure TestProgramsWithUnicodeStrings;
   end;
 
@@ -219,6 +233,50 @@ begin
     'example.test (this build has no network sockets)');
 end;
 
+{$IFDEF UNIX}
+procedure THTTPClientBuilds.TestClientOnOtherTargets;
+var
+  After, Before, Started: Int64;
+  Client, Log, Output, ProgramFile: string;
+begin
+  { In a directory of its own: DateUtils uses the run-time library's Types,
+    which another test's types.pas beside it would hide. }
+  ForceDirectories(FScratch + '/othertarget');
+  ProgramFile := FScratch + '/othertarget/othertarget.pas';
+  WriteTextFile(ProgramFile,
+      'program OtherTarget;'#10
+    + '{$mode delphi}{$H+}'#10
+    + 'uses HTTPClient;'#10
+    + 'type'#10
+    + '  TObserver = class'#10
+    + '    procedure Print(const AExchange: THTTPExchange);'#10
+    + '  end;'#10
+    + 'procedure TObserver.Print(const AExchange: THTTPExchange);'#10
+    + 'begin'#10
+    + '  if AExchange.FinishedNanoseconds >= AExchange.StartedNanoseconds'#10
+    + '  then Write(AExchange.StartedEpochNanoseconds div 1000000000);'#10
+    + 'end;'#10
+    + 'var Options: THTTPRequestOptions;'#10
+    + 'begin'#10
+    + '  Options := DefaultHTTPRequestOptions;'#10
+    + '  Options.OnExchange := TObserver.Create.Print;'#10
+    + '  try'#10
+    + '    HTTPGet(''http://example.test/'', nil, Options);'#10
+    + '  except'#10
+    + '    on E: EHTTPError do;'#10
+    + '  end;'#10
+    + 'end.'#10);
+  Client := Compile('othertarget', ProgramFile,
+    [NO_SOCKETS_FLAG, NOT_UNIX_FLAG], Log);
+  Before := DateTimeToUnix(Now, False);
+  Expect<Integer>(RunChildCommand('', Client, [], Output)).ToBe(0);
+  After := DateTimeToUnix(Now, False);
+  Started := StrToInt64Def(Trim(Output), 0);
+  Expect<Boolean>((Started >= Before - CLOCK_TOLERANCE_SECONDS) and
+    (Started <= After + CLOCK_TOLERANCE_SECONDS)).ToBe(True);
+end;
+{$ENDIF}
+
 procedure THTTPClientBuilds.TestProgramsWithUnicodeStrings;
 var
   Count: Integer;
@@ -264,6 +322,10 @@ begin
     TestTypesUseNoSockets);
   Test('a client without sockets registers none and refuses every request',
     TestClientWithoutSockets);
+  {$IFDEF UNIX}
+  Test('a client without sockets compiles for a target that is neither Unix '
+    + 'nor Windows, and its clock tells the time', TestClientOnOtherTargets);
+  {$ENDIF}
   Test('the httpclient source tests and the HTTP/2 requests pass with '
     + 'UnicodeString as the string type', TestProgramsWithUnicodeStrings);
 end;

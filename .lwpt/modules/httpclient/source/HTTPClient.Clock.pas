@@ -69,11 +69,15 @@ end;
 {$ENDIF}
 
 {$IF NOT DEFINED(UNIX) AND NOT DEFINED(MSWINDOWS)}
-{ A host without sockets, such as WASI, times no exchange, so the run-time
-  library's milliseconds and seconds are enough. }
+{ Such a target has no sockets, so a request fails before its first step and
+  only the start and the end of its exchange are read here. The run-time
+  library's milliseconds and seconds are enough for those. }
+const
+  NANOSECONDS_PER_MILLISECOND = 1000000;
+
 function MonotonicNanoseconds: Int64;
 begin
-  Result := Int64(GetTickCount64) * 1000000;
+  Result := Int64(GetTickCount64) * NANOSECONDS_PER_MILLISECOND;
 end;
 
 function EpochNanoseconds: Int64;

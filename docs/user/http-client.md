@@ -7,9 +7,10 @@ downloads dependencies and publishes packages with it. The
 [consumer guide](consumer-guide.md) shows how to add the package to a
 project.
 
-This page describes `httpclient` 0.15.0. Version 0.13.0 added `ContentDecoder`,
+This page describes `httpclient` 0.15.1. Version 0.13.0 added `ContentDecoder`,
 and version 0.14.0 added `Connections`. Version 0.15.0 removed the unit
-`StringBuffer`, which the client did not use.
+`StringBuffer`, which the client did not use, and version 0.15.1 compiles for
+targets that are neither Unix nor Windows.
 
 ```pascal
 program Fetch;
