@@ -40,9 +40,6 @@ const
   NO_SOCKETS_FLAG = '-dHTTPCLIENT_NO_SOCKETS';
   {$IFDEF UNIX}
   NOT_UNIX_FLAG = '-uUNIX';
-  { The clock of a target that is neither Unix nor Windows counts whole
-    seconds, so it can read as one less. }
-  CLOCK_TOLERANCE_SECONDS = 1;
   {$ENDIF}
   UNICODE_STRINGS_FLAG = '-dHTTPCLIENT_UNICODE_STRINGS';
   HTTP2_REQUESTS_PROGRAM =
@@ -241,7 +238,6 @@ var
 begin
   { In a directory of its own: DateUtils uses the run-time library's Types,
     which another test's types.pas beside it would hide. }
-  ForceDirectories(FScratch + '/othertarget');
   ProgramFile := FScratch + '/othertarget/othertarget.pas';
   WriteTextFile(ProgramFile,
       'program OtherTarget;'#10
@@ -272,8 +268,7 @@ begin
   Expect<Integer>(RunChildCommand('', Client, [], Output)).ToBe(0);
   After := DateTimeToUnix(Now, False);
   Started := StrToInt64Def(Trim(Output), 0);
-  Expect<Boolean>((Started >= Before - CLOCK_TOLERANCE_SECONDS) and
-    (Started <= After + CLOCK_TOLERANCE_SECONDS)).ToBe(True);
+  Expect<Boolean>((Started >= Before) and (Started <= After)).ToBe(True);
 end;
 {$ENDIF}
 

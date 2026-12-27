@@ -22,8 +22,12 @@ uses
   {$IFDEF MSWINDOWS},
   Windows
   {$ENDIF}
-  {$IF NOT DEFINED(UNIX) AND NOT DEFINED(MSWINDOWS)},
+  {$IF NOT DEFINED(UNIX) AND NOT DEFINED(MSWINDOWS)}
+  {$IFDEF WASI},
+  wasiapi
+  {$ELSE},
   DateUtils
+  {$ENDIF}
   {$ENDIF};
 
 const
@@ -80,10 +84,24 @@ begin
   Result := Int64(GetTickCount64) * NANOSECONDS_PER_MILLISECOND;
 end;
 
+{$IFDEF WASI}
+{ Not Now, which is UTC on WASI, while the conversion from local time still
+  applies a TZ variable. }
+function EpochNanoseconds: Int64;
+var
+  Time: __wasi_timestamp_t;
+begin
+  Time := 0;
+  __wasi_clock_time_get(__WASI_CLOCKID_REALTIME, NANOSECONDS_PER_MILLISECOND,
+    @Time);
+  Result := Int64(Time);
+end;
+{$ELSE}
 function EpochNanoseconds: Int64;
 begin
   Result := DateTimeToUnix(Now, False) * NANOSECONDS_PER_SECOND;
 end;
+{$ENDIF}
 {$ENDIF}
 
 {$IFDEF MSWINDOWS}

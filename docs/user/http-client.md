@@ -10,7 +10,7 @@ project.
 This page describes `httpclient` 0.15.1. Version 0.13.0 added `ContentDecoder`,
 and version 0.14.0 added `Connections`. Version 0.15.0 removed the unit
 `StringBuffer`, which the client did not use, and version 0.15.1 compiles for
-targets that are neither Unix nor Windows.
+targets that are neither Unix nor Windows with `HTTPCLIENT_NO_SOCKETS`.
 
 ```pascal
 program Fetch;
