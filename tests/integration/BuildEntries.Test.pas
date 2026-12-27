@@ -329,9 +329,17 @@ begin
     + 'units = ["src"]'#10
     + #10
     + '[build]'#10
-    + 'bad = { source = "src/bad.pas", output = "build/bad" }'#10);
+    + 'bad = { source = "src/bad.pas", output = "build/bad" }'#10
+    + 'unlinked = { source = "src/unlinked.pas", output = "build/unlinked" }'
+    + #10);
   WriteTextFile(Bad + '/src/bad.pas',
     'program bad;'#10'begin'#10'  this is not pascal;'#10'end.'#10);
+  WriteTextFile(Bad + '/src/unlinked.pas',
+      'program unlinked;'#10
+    + 'procedure Missing; cdecl; external name ''lwpt_not_there'';'#10
+    + 'begin'#10
+    + '  Missing;'#10
+    + 'end.'#10);
   try
     R := RunLwpt(['build'], Bad);
     Expect<Integer>(R.ExitCode).ToBe(1);
@@ -343,7 +351,15 @@ begin
     Expect<Boolean>(Pos('Free Pascal Compiler version', R.Stdout) > 0)
       .ToBe(False);
     Expect<Boolean>(Pos('build entry "bad" failed:', R.Stderr) > 0).ToBe(True);
-    Expect<Boolean>(Pos('0 built, 1 failed', R.Stdout) > 0).ToBe(True);
+    Expect<Boolean>(Pos('0 built, 2 failed', R.Stdout) > 0).ToBe(True);
+    { The linker's message is on stdout. Windows links inside the compiler,
+      whose only error names the symbol. }
+    Expect<Boolean>(Pos('lwpt_not_there', R.Stdout) > 0).ToBe(True);
+    Expect<Boolean>(Pos('build entry "unlinked" failed:', R.Stderr) > 0)
+      .ToBe(True);
+    {$IFDEF UNIX}
+    Expect<Boolean>(Pos('lwpt_not_there', R.Stderr) > 0).ToBe(False);
+    {$ENDIF}
     Expect<Boolean>(Pos('could not atomically publish',
       R.Stderr) > 0).ToBe(False);
     Expect<Boolean>(FileExists(ExpectedExe(Bad + '/build/bad')))

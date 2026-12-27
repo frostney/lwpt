@@ -1454,6 +1454,9 @@ end;
 procedure TLWPTFPCCompilerDriverTests.TestLinkerOutputIsBounded;
 const
   LINKER_LINES = 23;
+  { With -vt and -vq the compiler writes such lines. }
+  TRACE_LINE = 'Searching file /usr/lib/crti.o... found';
+  NUMBERED_ERROR = 'works.pas(3,16) Error: (9013) Error while linking';
 var
   Driver: TLWPTFPCCompilerDriver;
   LineIndex: Integer;
@@ -1476,6 +1479,14 @@ begin
       + 'Fatal: Compilation aborted')).ToBe(
       'works.pas(3,16): Error while linking' + LineEnding
       + 'wasm-ld: error: --compress-relocations is incompatible');
+    Expect<string>(ErrorText('(9015) Linking build/works' + LineEnding
+      + 'ld: cannot find -lmissing' + LineEnding + NUMBERED_ERROR)).ToBe(
+      'works.pas(3,16): (9013) Error while linking' + LineEnding
+      + 'ld: cannot find -lmissing');
+    Expect<string>(ErrorText('Linking build/works' + LineEnding + TRACE_LINE
+      + LineEnding + 'ld: cannot find -lmissing' + LineEnding
+      + NUMBERED_ERROR)).ToBe('works.pas(3,16): (9013) Error while linking'
+      + LineEnding + 'ld: cannot find -lmissing');
     { The linker wrote nothing. }
     Expect<string>(ErrorText('Linking build/works' + LineEnding
       + 'Error: Error while linking')).ToBe('Error while linking');
@@ -1483,9 +1494,10 @@ begin
     for LineIndex := 1 to LINKER_LINES do
       Output := Output + 'ld: line ' + IntToStr(LineIndex) + LineEnding;
     Output := ErrorText(Output + 'Error: Error while linking');
-    Expect<Boolean>(Pos('ld: line 20' + LineEnding
-      + '(3 more lines from the linker)', Output) > 0).ToBe(True);
-    Expect<Boolean>(Pos('ld: line 21', Output) > 0).ToBe(False);
+    Expect<Boolean>(Pos('ld: line 10' + LineEnding
+      + '(3 more lines in the log)' + LineEnding + 'ld: line 14' + LineEnding,
+      Output) > 0).ToBe(True);
+    Expect<Boolean>(Pos('ld: line 23', Output) > 0).ToBe(True);
   finally
     Driver.Free;
   end;
@@ -1699,7 +1711,7 @@ begin
     TestFailingCompileProducesStructuredErrorDiagnostic);
   Test('a failed link names the missing symbol in its error',
     TestFailedLinkShowsTheLinkersMessage);
-  Test('an error shows the linker''s lines alone and at most 20 of them',
+  Test('an error shows the linker''s lines alone and both ends of a long output',
     TestLinkerOutputIsBounded);
   Test('successful compile produces no error diagnostics',
     TestSuccessfulCompileProducesNoErrorDiagnostics);

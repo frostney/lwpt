@@ -246,11 +246,29 @@ begin
   if not (AOutput[Length(AOutput)] in [#10, #13]) then WriteLn;
 end;
 
+{ AMessage's first line alone when AReplay shows the lines after it, such as
+  what a linker wrote. }
+function UnreplayedMessage(const AMessage, AReplay: string): string;
+var
+  Lines: TStringList;
+begin
+  Result := AMessage;
+  Lines := TStringList.Create;
+  try
+    Lines.Text := AMessage;
+    if (Lines.Count > 1) and (Lines[1] <> '')
+      and (Pos(Lines[1], AReplay) > 0) then Result := Lines[0];
+  finally
+    Lines.Free;
+  end;
+end;
+
 procedure TLWPTProgressReporter.ReportJob(const AEvent: TLWPTJobEvent;
   const AOutput, AErrorMessage: string; const AVerbose: Boolean;
   const AStartedAt: QWord; const AFailureOutput: string);
 var
-  DisplayName, LogOutput, Metadata, ReplayOutput, TerminalLine: string;
+  DisplayName, ErrorMessage, LogOutput, Metadata, ReplayOutput,
+    TerminalLine: string;
   Job: TLWPTProgressJob;
 begin
   DisplayName := JobDisplayName(AEvent.Source);
@@ -348,20 +366,26 @@ begin
     if (ReplayOutput = '') and (AErrorMessage <> '') then
       ReplayOutput := AErrorMessage + LineEnding;
   end;
+  ErrorMessage := UnreplayedMessage(AErrorMessage, ReplayOutput);
   if AEvent.State = ojsFailed then WriteCapturedOutput(ReplayOutput)
   else if AVerbose and (AEvent.State = ojsPassed) then
     WriteCapturedOutput(LogOutput);
   if (AErrorMessage <> '') and (Pos(AErrorMessage, ReplayOutput) = 0) then
-    WriteLn('  error: ', AErrorMessage);
+    WriteLn('  error: ', ErrorMessage);
   if (FStyle = lpsBuild) and (AErrorMessage <> '') then
+  begin
+    { Both streams can end in one file, so neither may cut into the other. }
+    Flush(Output);
     case AEvent.State of
       ojsFailed:
         WriteLn(ErrOutput, '  build entry "', DisplayName, '" failed: ',
-          AErrorMessage);
+          ErrorMessage);
       ojsSkipped:
         WriteLn(ErrOutput, '  build entry "', DisplayName, '" skipped: ',
-          AErrorMessage);
+          ErrorMessage);
     end;
+    Flush(ErrOutput);
+  end;
 end;
 
 end.
