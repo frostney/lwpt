@@ -24,6 +24,8 @@ const
     the default alias (reserved as an alias). }
   REGISTRY_SOURCE_PREFIX = 'registry';
   REGISTRY_DEFAULT_KEY = 'default';
+  { The source of a dependency that a manifest's [workspaces] adds. }
+  WORKSPACE_AUTO_SOURCE = 'workspace:auto';
   MANIFEST_DUPLICATION_MINIMUM_TOKEN_FLOOR = 25;
 
 type
@@ -148,6 +150,15 @@ type
       and the origin identity of a dependency read from a signed record. }
     RegistryAlias : string;
     RegistryOrigin : string;
+    { Set by install for a local source inside another package's installed
+      files: the name of the package that brings them into the project and
+      the path in it, with '/' separators. SrcLocator then points into that
+      package's module directory, which is a temporary one while the graph
+      is resolved. FromDownload is True when that package was downloaded, so
+      this one may not name local sources outside it. }
+    ContainerName : string;
+    ContainerPath : string;
+    FromDownload : Boolean;
   end;
 
   { One root [registries.<alias>] declaration (ADR-0051). Identity is ''
@@ -332,8 +343,8 @@ type
       chain stance). After discovery, Workspaces holds the resolved
       set; each matched workspace is also auto-added to Deps as a
       virtual skLocal entry. See ADR-0014 amendment "Workspaces". }
-    WorkspaceIncludes   : array of string;
-    WorkspaceExcludes   : array of string;
+    WorkspaceIncludes   : TStringArray;
+    WorkspaceExcludes   : TStringArray;
     Workspaces          : TWorkspaceArray;
     { [registries] (ADR-0051). Root manifests validate every value; other
       manifests keep a lenient copy only so a workspace member's aliases can
@@ -370,7 +381,16 @@ procedure ParseBareDepString(const ABare: string; const ACustomSources: TCustomS
 { The inline-table form of one [dependencies] entry; ADep.Name is the key.
   Registry publication reuses both readers (ADR-0051 decision 10). }
 procedure ParseTableDep(ANode: TTOMLNode; const ACustomSources: TCustomSourceArray; var ADep: TDependency);
+{ Read an array-of-strings TOML field from a table into
+  the output dynamic array (cleared first). Skips non-string entries
+  silently; defensive against future reader changes that might admit
+  mixed-type arrays. Used for the globs of dependencies and
+  [workspaces]. }
+procedure ReadGlobArray(ANode: TTOMLNode; const AKey: string;
+  var AValues: TStringArray);
 function  ValidPackageName(const S: string): Boolean;
+{ Why AName cannot name a package's directory, or '' when it can. }
+function  PackageNameProblem(const AName: string): string;
 { The consumer registry package grammar [a-z0-9][a-z0-9_-]{0,127}
   (ADR-0051 decision 6) and the alias grammar [a-z0-9][a-z0-9_-]{0,63}. }
 function  ValidRegistryPackageName(const S: string): Boolean;
@@ -895,8 +915,9 @@ begin
 end;
 
 { The package-name grammar — one definition for every consumer:
-  `lwpt init`'s prompts, `lwpt add`'s derived/--name validation, and
-  the installer's refuse-to-prune guard against unsafe lockfile keys.
+  `lwpt init`'s prompts, `lwpt add`'s derived/--name validation,
+  `lwpt registry publish`, and the manifest and lockfile readers, which
+  check every dependency key, workspace package name and lock entry.
   Deliberately path-hostile: no separators, no dots, so a name can
   never traverse out of .lwpt/modules/ or .lwpt/archives/. }
 function ValidPackageName(const S: string): Boolean;
@@ -909,6 +930,16 @@ begin
             or (S[i] in ['0'..'9']) or (S[i] = '-') or (S[i] = '_')) then
       Exit;
   Result := True;
+end;
+
+function PackageNameProblem(const AName: string): string;
+const
+  ShownNameLength = 120;
+begin
+  if ValidPackageName(AName) then Exit('');
+  Result := 'package name "' + BoundedSingleLine(AName, ShownNameLength)
+    + '" is not allowed. Use only letters, digits, "-" and "_", because the '
+    + 'name becomes a directory in the project';
 end;
 
 { ===========================================================================
@@ -1004,10 +1035,6 @@ begin
   ValidateRegistryDependency(ADep);
 end;
 
-{ Read an array-of-strings TOML field from an inline-table node into
-  the output dynamic array (cleared first). Skips non-string entries
-  silently; defensive against future reader changes that might admit
-  mixed-type arrays. Used by ParseTableDep for include / exclude. }
 procedure ReadGlobArray(ANode: TTOMLNode; const AKey: string;
   var AValues: TStringArray);
 var
@@ -1812,6 +1839,9 @@ begin
         raise EManifestError.CreateFmt(
           '[workspaces] candidate %s: lwpt.toml has no [package].name',
           [CandidateDir]);
+      if not ValidPackageName(WS.Name) then
+        raise EManifestError.CreateFmt('[package].name of workspace %s: %s',
+          [Manifest, PackageNameProblem(WS.Name)]);
 
       { Duplicate-name detection — two workspaces with the same
         [package].name would race for .lwpt/modules/<name>/. }
@@ -1950,8 +1980,11 @@ begin
 end;
 
 procedure ReadDependencySection(const ANode: TTOMLNode;
-  const ASection: TLWPTDependencySection; var AManifest: TManifest;
-  const AIsRoot: Boolean);
+  const ASection: TLWPTDependencySection; const APath: string;
+  var AManifest: TManifest; const AIsRoot: Boolean);
+const
+  SectionNames: array[TLWPTDependencySection] of string =
+    ('', 'dependencies', 'dev-dependencies');
 var
   Pair: TTOMLNodeMap.TKeyValuePair;
   Dep: TDependency;
@@ -1960,6 +1993,9 @@ begin
   if not TomlIsTable(ANode) then Exit;
   for Pair in ANode.Children do
   begin
+    if not ValidPackageName(Pair.Key) then
+      raise EManifestError.CreateFmt('[%s] in %s: %s',
+        [SectionNames[ASection], APath, PackageNameProblem(Pair.Key)]);
     Dep := Default(TDependency);
     Dep.Name := Pair.Key;
     Dep.DeclaredIn := ASection;
@@ -2153,8 +2189,10 @@ begin
       ADR-0009 shorthand form `name = "<source>@<spec>"`, or an
       inline table `name = { source = "...", version = "...",
       include = [...], exclude = [...] }`. }
-    ReadDependencySection(TomlGet(Root, 'dependencies'), dsDependencies, Result, AIsRoot);
-    ReadDependencySection(TomlGet(Root, 'dev-dependencies'), dsDevDependencies, Result, AIsRoot);
+    ReadDependencySection(TomlGet(Root, 'dependencies'), dsDependencies,
+      APath, Result, AIsRoot);
+    ReadDependencySection(TomlGet(Root, 'dev-dependencies'),
+      dsDevDependencies, APath, Result, AIsRoot);
     { Root registry dependencies must name a declared registry now; members
       and packages are resolved through the root during installation. }
     if AIsRoot then
@@ -2200,24 +2238,8 @@ begin
     FmtNode := TomlGet(Root, 'workspaces');
     if TomlIsTable(FmtNode) then
     begin
-      ExclArr := TomlGet(FmtNode, 'include');
-      if TomlIsArray(ExclArr) then
-        for i := 0 to ExclArr.Items.Count - 1 do
-          if TomlIsString(ExclArr.Items[i]) then
-          begin
-            n := Length(Result.WorkspaceIncludes);
-            SetLength(Result.WorkspaceIncludes, n + 1);
-            Result.WorkspaceIncludes[n] := ExclArr.Items[i].ScalarText;
-          end;
-      ExclArr := TomlGet(FmtNode, 'exclude');
-      if TomlIsArray(ExclArr) then
-        for i := 0 to ExclArr.Items.Count - 1 do
-          if TomlIsString(ExclArr.Items[i]) then
-          begin
-            n := Length(Result.WorkspaceExcludes);
-            SetLength(Result.WorkspaceExcludes, n + 1);
-            Result.WorkspaceExcludes[n] := ExclArr.Items[i].ScalarText;
-          end;
+      ReadGlobArray(FmtNode, 'include', Result.WorkspaceIncludes);
+      ReadGlobArray(FmtNode, 'exclude', Result.WorkspaceExcludes);
       if Length(Result.WorkspaceIncludes) > 0 then
       begin
         DiscoverWorkspaces(Result.WorkspaceIncludes,
@@ -2241,7 +2263,7 @@ begin
 
           D := Default(TDependency);
           D.Name          := Result.Workspaces[k].Name;
-          D.SrcOriginal   := 'workspace:auto';
+          D.SrcOriginal   := WORKSPACE_AUTO_SOURCE;
           D.SrcKind       := skLocal;
           D.SrcLocator    := Result.Workspaces[k].Path;
           D.VersionKind   := vkNone;

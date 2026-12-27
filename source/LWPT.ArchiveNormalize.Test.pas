@@ -78,6 +78,7 @@ type
     procedure SetupTests; override;
     procedure TestRejectsInvalidIdentity;
     procedure TestRequiresConsumerPackageName;
+    procedure TestRequiresInstallableNames;
     procedure TestMapsRegistryDependencies;
     procedure TestRefusesUnsupportedDependencies;
     procedure TestSuggestsCanonicalConstraints;
@@ -90,6 +91,7 @@ type
     procedure TestEntryAndDeclaredBounds;
     procedure TestInflationPastDeclaredSize;
     procedure TestOutputBound;
+    procedure TestWorkspacesAtExpandedBound;
     procedure TestTarGzipExpansionBound;
     procedure TestOverlongPathRefusedBeforeTree;
     procedure TestTreePathBudget;
@@ -989,6 +991,66 @@ begin
     .ToBe('accepted');
 end;
 
+{ What a consumer's manifest reader refuses is not published. }
+procedure TNormalizeIdentitySuite.TestRequiresInstallableNames;
+const
+  Members = '[workspaces]'#10'include = ["packages/*"]'#10
+    + 'exclude = ["packages/skipped"]'#10;
+
+  function WithMember(const AZip: Boolean; const APath,
+    AManifest: string): TBytes;
+  var
+    Synth: TZipSynth;
+    Root: string;
+  begin
+    Root := '[package]'#10'name = "dep"'#10'version = "1.0.0"'#10 + Members;
+    if not AZip then
+      Exit(Gzip(BuildTar([
+        MakeRegularFileEntry('dep-1.0.0/' + APath, TextBytes(AManifest)),
+        MakeRegularFileEntry('dep-1.0.0/lwpt.toml', TextBytes(Root))])));
+    Synth := TZipSynth.Create;
+    try
+      Synth.AddText('dep/' + APath, AManifest);
+      Synth.AddText('dep/lwpt.toml', Root);
+      Result := Synth.Build;
+    finally
+      Synth.Free;
+    end;
+  end;
+
+const
+  Bad = '[package]'#10'name = "../out"'#10;
+var
+  Zip: Boolean;
+begin
+  Expect<string>(Rejection(DependencyTarGz('[dev-dependencies]'#10
+    + '"my.lib" = "./lib"'#10), '[dev-dependencies] in lwpt.toml'))
+    .ToBe(ARCHIVE_INVALID_PACKAGE_NAME);
+  Expect<string>(Rejection(DependencyZip('[dev-dependencies]'#10
+    + '"my.lib" = "./lib"'#10), '"my.lib" is not allowed'))
+    .ToBe(ARCHIVE_INVALID_PACKAGE_NAME);
+  for Zip := False to True do
+  begin
+    Expect<string>(Rejection(WithMember(Zip, 'packages/a/lwpt.toml', Bad),
+      'packages/a/lwpt.toml: package name "../out" is not allowed'))
+      .ToBe(ARCHIVE_INVALID_PACKAGE_NAME);
+    { A consumer gives a member without a name the default one. }
+    Expect<string>(Rejection(WithMember(Zip, 'packages/a/lwpt.toml', ''),
+      '')).ToBe('accepted');
+    Expect<string>(Rejection(WithMember(Zip, 'packages/a/lwpt.toml',
+      '[package]'#10'name = "a"'#10'[dev-dependencies]'#10
+      + '"b.c" = "../b"'#10), '[dev-dependencies] in packages/a/lwpt.toml'))
+      .ToBe(ARCHIVE_INVALID_PACKAGE_NAME);
+    { A consumer does not read these. }
+    Expect<string>(Rejection(WithMember(Zip, 'packages/skipped/lwpt.toml',
+      Bad), '')).ToBe('accepted');
+    Expect<string>(Rejection(WithMember(Zip, 'packages/a/b/lwpt.toml', Bad),
+      '')).ToBe('accepted');
+    Expect<string>(Rejection(WithMember(Zip, 'packages/a/lwpt.toml',
+      '[package]'#10'name = "My-Tool_2"'#10), '')).ToBe('accepted');
+  end;
+end;
+
 procedure TNormalizeIdentitySuite.TestMapsRegistryDependencies;
 const
   DEPENDENCIES = REGISTRIES + '[dependencies]'#10
@@ -1150,6 +1212,8 @@ begin
     TestRejectsInvalidIdentity);
   Test('requires the consumer package-name grammar',
     TestRequiresConsumerPackageName);
+  Test('requires names in it that consumers can install',
+    TestRequiresInstallableNames);
   Test('maps registry dependencies to explicit origin identities',
     TestMapsRegistryDependencies);
   Test('refuses dependencies a protocol 1 record cannot carry',
@@ -1247,6 +1311,31 @@ begin
   Limits.MaximumOutputBytes := 65536;
   Expect<string>(Rejection(Input, 'output passes the 65536-byte limit',
     Limits)).ToBe(ARCHIVE_LIMIT_EXCEEDED);
+end;
+
+{ The second scan, for the members' names, reads tar headers and padding that
+  the zip did not have. }
+procedure TNormalizeLimitSuite.TestWorkspacesAtExpandedBound;
+const
+  Member = '[package]'#10'name = "a"'#10;
+  Root = '[package]'#10'name = "dep"'#10'version = "1.0.0"'#10
+    + '[workspaces]'#10'include = ["packages/*"]'#10;
+var
+  Limits: TLWPTArchiveLimits;
+  Prepared: TLWPTPublicationArchive;
+  Synth: TZipSynth;
+begin
+  Synth := TZipSynth.Create;
+  try
+    Synth.AddText('dep/packages/a/lwpt.toml', Member);
+    Synth.AddText('dep/lwpt.toml', Root);
+    Limits := DefaultArchiveLimits;
+    Limits.MaximumExpandedBytes := Length(Member) + Length(Root);
+    Prepared := PreparePublicationArchive(Synth.Build, Limits);
+    Expect<string>(Prepared.Manifest.Name).ToBe('dep');
+  finally
+    Synth.Free;
+  end;
 end;
 
 procedure TNormalizeLimitSuite.TestTarGzipExpansionBound;
@@ -1390,6 +1479,8 @@ begin
   Test('refuses an entry that inflates past its declared size',
     TestInflationPastDeclaredSize);
   Test('stops output that passes the output bound', TestOutputBound);
+  Test('a zip with workspaces can use the whole expansion limit',
+    TestWorkspacesAtExpandedBound);
   Test('bounds a tar.gz''s expanded size', TestTarGzipExpansionBound);
   Test('refuses an over-long path before building its parents',
     TestOverlongPathRefusedBeforeTree);

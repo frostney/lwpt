@@ -150,6 +150,39 @@ Dependency source shapes (per [ADR-0009](../adr/0009-source-syntax-and-tag-resol
 
 Commit-SHA pins (per [ADR-0047](../adr/0047-commit-pins-must-be-reachable.md)): every commit requirement must use the full 40-character SHA and be reachable from an advertised `refs/heads/*` or `refs/tags/*` tip, whether it stands alone or beside a named requirement. Hosts serve fork-only and pull-request commits under the upstream name, so the archive endpoint alone proves nothing. A pin equal to the object an advertised branch or tag names is accepted from the tag listing; peel claims never count. Otherwise `LWPT.GitProtocol.ProveCommitReachable` asks the host's upload-pack service (protocol v2, `filter tree:0`, commits and annotated tags only) for the objects between the tips and the pin, and `LWPT.GitPack` recomputes their ids and walks tag targets and parents. A pin that is unknown, unreachable, abbreviated, or unprovable (host without `filter`, invalid listing, response or proof budget exceeded) fails before its archive is fetched. The lock records the proving ref as `reachableFrom`. The proof runs when a lock entry is created, its commit changes, or it lacks a valid `reachableFrom` (a ref under `refs/heads/` or `refs/tags/`); `--frozen` and `--offline` never contact the host and warn about unproven entries. The resolver's legacy ref listing is parsed with the same name rules, strict framing, and its own count limits; the proof-only 20,000-tip cap does not restrict named requirements. The proof trusts the host for archive contents; see the ADR's threat model.
 
+### Package names and local sources
+
+A dependency's key, a workspace's
+`[package].name` and a lock entry's name each become a directory below the
+modules directory and part of an archive's file name. They may contain only
+letters, digits, `-` and `_` (`ValidPackageName` in `LWPT.Manifest`). Every
+manifest and lock reader refuses anything else before any committed state
+changes. `registry publish` checks the names in the package's own manifest and
+in those of its direct `[workspaces]` members before the upload. The root
+project's own `[package].name` names no directory and is not checked.
+
+A local source of the root project, or of a package that is itself local to it,
+may be any directory of the machine. A downloaded package (Git host, URL,
+registry or custom source) may only name a directory it contains, relative to
+the manifest that declares it and after links are followed. It has to spell the
+path as the directory is named, and the path may not leave the package and come
+back. The lockfile identifies such a directory by the package that contains it
+and the path there.
+[ADR-0091](../adr/0091-downloaded-packages-stay-inside-their-files.md) has the
+reasons for both rules.
+
+Each entry of a dependency's `[package].units` becomes an option line in
+`lwpt.cfg`, so the rule covers what the compiler makes of that line:
+
+- It may not contain a control character, `"`, `:` or `;`.
+- `$` may only start one of the compiler's own macros, such as `$fpctarget`.
+  FPC replaces any other `$NAME$` with an environment variable.
+- No part of the path may start or end with a space or a comma, which FPC
+  drops around a path.
+- In a downloaded package the directory has to be below the modules directory,
+  and the path may not leave that directory and come back.
+  `../two/source` can therefore name another package of the same download.
+
 ## Shared analysis foundation
 
 Lint, duplication and health share three modules. `ResolveAnalysisScope` recursively resolves each declared workspace,
@@ -449,7 +482,7 @@ from a separate field, `TLWPTCompilerFailure.Recovery`.
 | `resolvedCommit` | string | The full commit fetched for a Git dependency. Required for Git sources, omitted for registry entries and empty for other sources. |
 | `resolvedRefKind` | string | `tag` or `branch` for a dependency selected from a named Git ref; omitted for SHA pins and non-Git sources. See [ADR-0048](../adr/0048-git-host-fetch-trust.md). A locked tag is immutable. A locked branch may move. |
 | `reachableFrom` | string | For a commit-SHA pin, the branch or tag ref that proved the commit reachable (for example `refs/tags/v1.2.0`); omitted otherwise. See [ADR-0047](../adr/0047-commit-pins-must-be-reachable.md). An online install proves an entry without it again, and `--frozen` / `--offline` warn. |
-| `sourceIdentity` | string | Canonical source plus normalized include/exclude extraction policy. |
+| `sourceIdentity` | string | Canonical source plus normalized include/exclude extraction policy. A local source that the project, one of its members or another local package names, and a package from the `[workspaces]` of the project or a member, is `local\|<path>`: relative to the project root, or absolute when it is outside. A workspace's path ends with `/`. A source inside a downloaded dependency, named through `[workspaces]` or as `./<path>`, is `dependency\|<name>\|<path>`, and so is a package from the `[workspaces]` of a local dependency. `<name>` is the dependency that brings the files into the project, in lower case, and `<path>` is relative to it, also when a package inside it declares the source. `\|include=…` and `\|exclude=…` follow when the dependency has filters. See [ADR-0091](../adr/0091-downloaded-packages-stay-inside-their-files.md). |
 | `constraintFingerprint` | string | Digest of every accumulated requirement and requirer used to select this package. Requirement lines are sorted by ordinal byte value and each — including the last — is terminated with a pinned LF (never the platform line ending, and never a between-lines join), so the digest is byte-identical on every platform and a lockfile written on one verifies on another. |
 | `resolvedURL` | string | The actual archive URL fetched. Empty for `skLocal`. Self-documents the host: a `gitlab:` dep shows up as `https://gitlab.com/...`. |
 | `patchHash` | string | Optional `sha256:<hex>` of the root project's LF-normalized patch. The tree digest covers the patched files. |
@@ -462,7 +495,8 @@ Each registry origin adds one `[registry."<identity>"]` table. `trustKeyId` is t
 
 Registry requests are time-bounded. One contact attempt, including history verification, has 10 minutes (`RegistryContactAttemptMilliseconds` in `LWPT.Registry.Consumer`); each metadata request within it gets the smaller of that remainder and 120 seconds (`RegistryRequestTimeoutMilliseconds` in `LWPT.Registry.Client`). An archive fetch, which never switches contacts, gets 5 minutes (`RegistryArchiveRequestMilliseconds`) and at most the signed `archive_size` bytes, never above 256 MiB.
 
-All lock readers validate the same required fields. See the
+All lock readers validate the same required fields and refuse an entry whose
+name is not a [package name](#package-names-and-local-sources). See the
 [recovery rules](./compatibility.md#reading-and-restoring-generated-state)
 for missing files and incomplete entries.
 

@@ -529,59 +529,6 @@ begin
     raise Exception.Create('failed to publish object-store test replacement');
 end;
 
-{ A directory symlink on Unix; a directory junction on Windows, which needs
-  no privilege. mklink /J reports success under Wine without creating
-  anything, so the result is the link's presence, not the exit status. }
-function TryCreateDirectoryLink(const ALink, ATarget: string): Boolean;
-{$IFDEF MSWINDOWS}
-var
-  Command: TProcess;
-{$ENDIF}
-begin
-  {$IFDEF UNIX}
-  Result := (FpSymlink(PChar(ExpandFileName(ATarget)), PChar(ALink)) = 0)
-    and IsDirSymlinkOrJunction(ALink);
-  {$ENDIF}
-  {$IFDEF MSWINDOWS}
-  Command := TProcess.Create(nil);
-  try
-    Command.Executable := SysUtils.GetEnvironmentVariable('COMSPEC');
-    if Command.Executable = '' then Command.Executable := 'cmd.exe';
-    Command.Parameters.Add('/C');
-    Command.Parameters.Add('mklink /J "' + StringReplace(ExpandFileName(ALink),
-      '/', '\', [rfReplaceAll]) + '" "' + StringReplace(
-      ExpandFileName(ATarget), '/', '\', [rfReplaceAll]) + '"');
-    Command.Options := [poNoConsole];
-    try
-      Command.Execute;
-      FinishChild(Command, CHILD_COMPLETION_TIMEOUT_MILLISECONDS, 'mklink');
-    except
-      Exit(False);
-    end;
-  finally
-    Command.Free;
-  end;
-  Result := IsDirSymlinkOrJunction(ALink);
-  {$ENDIF}
-end;
-
-{ Runs while tests register, before any suite's BeforeAll. }
-function DirectoryLinkSkipReason: string;
-var
-  Probe: string;
-begin
-  Probe := CreateScratchRoot('object-store-link-probe');
-  ForceDirectories(Probe + '/target');
-  try
-    if TryCreateDirectoryLink(Probe + '/link', Probe + '/target') then
-      Result := ''
-    else
-      Result := 'directory links cannot be created on this host';
-  finally
-    WipeDir(Probe);
-  end;
-end;
-
 { Replaces a real directory of the store with a link to ATarget. }
 procedure ReplaceWithDirectoryLink(const ADirectory, ATarget: string);
 begin
@@ -1723,7 +1670,7 @@ end;
 
 procedure TObjectStoreContract.SetupTests;
 begin
-  FDirectoryLinkSkipReason := DirectoryLinkSkipReason;
+  FDirectoryLinkSkipReason := DirectoryLinkSkipReason('object-store-link-probe');
   Test('digest addresses are canonical and sharded',
     TestDigestAddressIsCanonicalAndSharded);
   Test('invalid digests are refused', TestInvalidDigestIsRefused);

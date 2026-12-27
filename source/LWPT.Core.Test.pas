@@ -179,6 +179,7 @@ type
     procedure TestMalformedTablesAreNotEmpty;
     procedure TestEmptyPackageTableReturnsEmptyArray;
     procedure TestPackageEntriesRoundTripFields;
+    procedure TestEscapedStringsRoundTripEveryCharacter;
   end;
 
   { VerifyAgainstLockfile cross-checks. Exercises every mismatch
@@ -2809,8 +2810,33 @@ begin
   {$ENDIF}
 end;
 
+{ A dependency's manifest chooses strings that end up in lwpt.lock. }
+procedure TLockfileLoading.TestEscapedStringsRoundTripEveryCharacter;
+var
+  Code: Integer;
+  Parser: TTOMLParser;
+  Root: TTOMLNode;
+  Value: string;
+begin
+  Value := '';
+  for Code := 0 to 127 do Value := Value + Chr(Code);
+  Parser := TTOMLParser.Create;
+  try
+    Root := Parser.ParseDocument('a = "' + TomlEscape(Value) + '"'#10);
+    try
+      Expect<string>(TomlGet(Root, 'a').ScalarText).ToBe(Value);
+    finally
+      Root.Free;
+    end;
+  finally
+    Parser.Free;
+  end;
+end;
+
 procedure TLockfileLoading.SetupTests;
 begin
+  Test('an escaped string keeps every ASCII character',
+    TestEscapedStringsRoundTripEveryCharacter);
   Test('missing lockfile raises ELockfileError naming the recovery',
     TestMissingLockfileRaisesELockfileError);
   Test('corrupt TOML raises ELockfileError naming the corruption',
@@ -5270,9 +5296,8 @@ var
   OldLock, NewLock: TResolvedArray;
   Raised: Boolean;
 begin
-  { A crafted lockfile key must never become a deletion path — the
-    prune refuses the whole lockfile rather than WipeDir-ing outside
-    the modules root. }
+  { LoadLockfile refuses such a key. Should one still get here, it must
+    not become a deletion path outside the modules root. }
   SetupPruneDirs('unsafe', Modules, Archives);
   Marker := TMP_DIR + '/prune-unsafe-sibling';
   ForceDirectories(Marker);
@@ -5285,7 +5310,7 @@ begin
   try
     PruneOrphanedPackages(OldLock, NewLock, Modules, Archives);
   except
-    on ELockfileError do Raised := True;
+    on EExtractError do Raised := True;
   end;
   Expect<Boolean>(Raised).ToBe(True);
   Expect<Boolean>(DirectoryExists(Marker)).ToBe(True);
@@ -5301,7 +5326,7 @@ begin
     TestVersionBumpPrunesStaleArchive);
   Test('an unchanged entry prunes nothing',
     TestUnchangedEntryPrunesNothing);
-  Test('an unsafe lockfile key refuses to prune (ELockfileError)',
+  Test('an unsafe package name is never pruned',
     TestUnsafeLockfileKeyRefusesToPrune);
 end;
 
