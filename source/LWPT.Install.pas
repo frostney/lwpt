@@ -2285,19 +2285,13 @@ end;
   identified by the dependency that contains it (#700). }
 function ChildDependency(const ADep: TDependency;
   const AContainer, AUnitDir: string): TDependency;
-var Path: string;
 begin
   Result := ADep;
   if (ADep.SrcKind <> skLocal) or (ADep.SrcOriginal <> WORKSPACE_AUTO_SOURCE)
      or not IsPathInside(AUnitDir, ADep.SrcLocator) then Exit;
-  Path := ExtractRelativePath(IncludeTrailingPathDelimiter(
-    ExpandFileName(AUnitDir)), ExcludeTrailingPathDelimiter(
-    ExpandFileName(ADep.SrcLocator)));
   Result.ContainerName := AContainer;
-  {$IFDEF MSWINDOWS}
-  Path := StringReplace(Path, '\', '/', [rfReplaceAll]);
-  {$ENDIF}
-  Result.ContainerPath := Path;
+  Result.ContainerPath := ProjectRelativePath(ExpandFileName(AUnitDir),
+    ExcludeTrailingPathDelimiter(ExpandFileName(ADep.SrcLocator)));
 end;
 
 function WorkspaceNames(const AWorkspaces: TWorkspaceArray): string;
@@ -4514,6 +4508,12 @@ var
         TerminateAbruptlyForTesting(86);
       {$ENDIF}
     end;
+
+    { The plan directory goes away; the containing module stays. }
+    for k := 0 to High(R.Nodes) do
+      if R.Nodes[k].Dep.ContainerName <> '' then
+        R.Nodes[k].Dep.SrcLocator := IncludeTrailingPathDelimiter(AModulesRoot)
+          + R.Nodes[k].Dep.ContainerName + '/' + R.Nodes[k].Dep.ContainerPath;
   end;
 
 begin

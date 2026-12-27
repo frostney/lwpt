@@ -74,6 +74,7 @@ type
     procedure TestOfflineRefusesEditedWorkspace;
     procedure TestDependencyWorkspacesReinstall;
     procedure TestTemporaryIdentityIsReplaced;
+    procedure TestPatchBesideDependencyWorkspaces;
     procedure TestRootWorkspaceIdentity;
     {$IFDEF UNIX}
     procedure TestBackslashNamesSurvive;
@@ -122,7 +123,8 @@ begin
 end;
 
 { A root whose dependency kit has [workspaces] of its own: packages/tools is
-  installed as a package of its own too, from inside kit (#700). }
+  installed as a package of its own too, from inside kit (#700). leaf is a
+  second dependency, which nothing in kit uses. }
 function TInstallFrozenSources.NewContainedProject(
   const AName: string): string;
 var Kit: string;
@@ -130,7 +132,9 @@ begin
   Result := FScratch + '/' + AName;
   Kit := Result + '/vendor/kit';
   WritePackage(Result, 'contained-root',
-    '[dependencies]'#10 + 'kit = "./vendor/kit"'#10);
+    '[dependencies]'#10 + 'kit = "./vendor/kit"'#10
+    + 'leaf = "./vendor/leaf"'#10);
+  WritePackage(Result + '/vendor/leaf', 'leaf', '');
   WritePackage(Kit, 'kit',
     '[workspaces]'#10 + 'include = ["packages/*"]'#10);
   WritePackage(Kit + '/packages/tools', 'tools', '');
@@ -413,7 +417,7 @@ end;
 {$ENDIF}
 
 procedure TInstallFrozenSources.TestDependencyWorkspacesReinstall;
-var Root, Fresh, Lockfile: string;
+var Root, Fresh, Copied, Lockfile: string;
 begin
   Root := NewContainedProject('contained');
   Lockfile := ReadBinaryFile(Root + '/lwpt.lock');
@@ -422,11 +426,30 @@ begin
   Expect<Boolean>(Pos('.lwpt/tmp', Lockfile) > 0).ToBe(False);
   ExpectReinstalls(Root);
 
-  { The same project in another directory writes the same lockfile, so its
-    clone there passes too. }
+  Copied := FScratch + '/contained-copy';
+  CopyDirTree(Root, Copied);
+  ExpectReinstalls(Copied);
+
   Fresh := NewContainedProject('contained-elsewhere');
   Expect<string>(ReadBinaryFile(Fresh + '/lwpt.lock')).ToBe(Lockfile);
-  ExpectReinstalls(Fresh);
+end;
+
+procedure TInstallFrozenSources.TestPatchBesideDependencyWorkspaces;
+const LEAF_UNIT = 'source/leaf.pas';
+var Root, Edited: string; Run: TLwptResult;
+begin
+  Root := NewContainedProject('contained-patch');
+  Run := RunLwpt(['patch', 'leaf'], Root);
+  DumpRunFailure('patch', Run, 0);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  Edited := Root + '/.lwpt/edits/leaf/files/' + LEAF_UNIT;
+  WriteTextFile(Edited, '{ patched }'#10 + ReadBinaryFile(Edited));
+  Run := RunLwpt(['patch', 'leaf', '--commit'], Root);
+  DumpRunFailure('patch --commit', Run, 0);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  Expect<Boolean>(Pos('{ patched }', ReadBinaryFile(
+    Root + '/.lwpt/modules/leaf/' + LEAF_UNIT)) > 0).ToBe(True);
+  ExpectReinstalls(Root);
 end;
 
 procedure TInstallFrozenSources.TestTemporaryIdentityIsReplaced;
@@ -785,6 +808,8 @@ begin
     TestDependencyWorkspacesReinstall);
   Test('a plain install replaces a temporary path an earlier version locked',
     TestTemporaryIdentityIsReplaced);
+  Test('a dependency can be patched beside one with workspace packages',
+    TestPatchBesideDependencyWorkspaces);
   Test('the lockfile identity of the project''s own workspaces is unchanged',
     TestRootWorkspaceIdentity);
   {$IFDEF UNIX}
