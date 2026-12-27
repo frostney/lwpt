@@ -2588,6 +2588,18 @@ begin
         Result.BuildEntries[i].SoName :=
           ExpandPlaceholders(Result.BuildEntries[i].SoName,
             EntryCtx, EntryPath + '.soname');
+        Result.BuildEntries[i].Target.OS :=
+          ExpandPlaceholders(Result.BuildEntries[i].Target.OS,
+            EntryCtx, EntryPath + '.target.os');
+        Result.BuildEntries[i].Target.Architecture :=
+          ExpandPlaceholders(Result.BuildEntries[i].Target.Architecture,
+            EntryCtx, EntryPath + '.target.architecture');
+        Result.BuildEntries[i].Target.ABI :=
+          ExpandPlaceholders(Result.BuildEntries[i].Target.ABI,
+            EntryCtx, EntryPath + '.target.abi');
+        Result.BuildEntries[i].Target.Environment :=
+          ExpandPlaceholders(Result.BuildEntries[i].Target.Environment,
+            EntryCtx, EntryPath + '.target.environment');
         ValidateLibraryNames(Result.BuildEntries[i], EntryPath);
       end;
 
