@@ -4,7 +4,7 @@
 
 program HTTP2Requests.E2E.Test;
 
-{$mode delphi}{$H+}
+{$I ../../source/Shared.inc}
 
 {$IF DEFINED(UNIX) AND NOT DEFINED(DARWIN)}
 uses
