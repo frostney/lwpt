@@ -45,7 +45,8 @@ refused it.
 
 The client writes `Host` and `Content-Length` itself and leaves out yours, and any
 `Transfer-Encoding`. Name your program in a `User-Agent` header: without one it
-sends `lwpt-httpclient`. Without `Connections` it also sends
+sends `lwpt-httpclient`. A request that opens a connection of its own, rather
+than one from [`Connections`](#keep-connections-open), also sends
 `Connection: close`. `Body` is a `TBytes`, so binary content arrives
 unchanged. `Headers` holds the names in lower case.
 
