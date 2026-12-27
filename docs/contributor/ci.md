@@ -77,6 +77,11 @@ The job tries `build/lwpt` first, then `lwpt` on `PATH`. It selects the
 first executable for which `outdated --help` succeeds. Only if neither
 passes that check does it bootstrap `lwpt-ref` from source.
 
+Without an LWPT binary on the runner, the updater installs FPC and builds one.
+That gives an install hook the RTL, FCL and OpenSSL units and InstantFPC. A hook
+that needs another FPC package, such as `fp-units-db`, has to install it
+itself.
+
 The updater checks the [`outdated --json` report header](../user/consumer-guide.md#check-for-newer-dependencies-in-automation).
 A missing, partial or unknown header stops
 the job before it edits the manifest. It does not try a second executable.
