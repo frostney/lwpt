@@ -155,15 +155,29 @@ Commit-SHA pins (per [ADR-0047](../adr/0047-commit-pins-must-be-reachable.md)): 
 A dependency's key, a workspace's
 `[package].name` and a lock entry's name each become a directory below the
 modules directory and part of an archive's file name. They may contain only
-letters, digits, `-` and `_` (`ValidPackageName` in `LWPT.Manifest`); every
-manifest and lock reader refuses anything else before a write. The root
-project's own `[package].name` names no directory and is not checked. A local
-source of the root project, or of a package that is itself local to it, may be
-any directory of the machine. A downloaded package (Git host, URL, registry or
-custom source) may only name a directory it contains, relative to the manifest
-that declares it and after links are followed. Its `[package].units` have the
-same limit, and no dependency's unit directory may contain a control character,
-`"`, `:` or `;`, because each becomes an option line in `lwpt.cfg`.
+letters, digits, `-` and `_` (`ValidPackageName` in `LWPT.Manifest`). Every
+manifest and lock reader refuses anything else before any committed state
+changes, and `registry publish` refuses it before the upload. The root
+project's own `[package].name` names no directory and is not checked.
+
+A local source of the root project, or of a package that is itself local to it,
+may be any directory of the machine. A downloaded package (Git host, URL,
+registry or custom source) may only name a directory it contains, relative to
+the manifest that declares it and after links are followed. The lockfile
+identifies such a directory by the package that contains it and the path there.
+[ADR-0091](../adr/0091-downloaded-packages-stay-inside-their-files.md) has the
+reasons for both rules.
+
+Each entry of a dependency's `[package].units` becomes an option line in
+`lwpt.cfg`, so the rule covers what the compiler makes of that line:
+
+- It may not contain a control character, `"`, `:` or `;`.
+- `$` may only start one of the compiler's own macros, such as `$fpctarget`.
+  FPC replaces any other `$NAME$` with an environment variable.
+- No part of the path may start or end with a space or a comma, which FPC
+  drops around a path.
+- In a downloaded package the directory has to be below the modules directory.
+  `../two/source` can therefore name another package of the same download.
 
 ## Shared analysis foundation
 
@@ -464,7 +478,7 @@ from a separate field, `TLWPTCompilerFailure.Recovery`.
 | `resolvedCommit` | string | The full commit fetched for a Git dependency. Required for Git sources, omitted for registry entries and empty for other sources. |
 | `resolvedRefKind` | string | `tag` or `branch` for a dependency selected from a named Git ref; omitted for SHA pins and non-Git sources. See [ADR-0048](../adr/0048-git-host-fetch-trust.md). A locked tag is immutable. A locked branch may move. |
 | `reachableFrom` | string | For a commit-SHA pin, the branch or tag ref that proved the commit reachable (for example `refs/tags/v1.2.0`); omitted otherwise. See [ADR-0047](../adr/0047-commit-pins-must-be-reachable.md). An online install proves an entry without it again, and `--frozen` / `--offline` warn. |
-| `sourceIdentity` | string | Canonical source plus normalized include/exclude extraction policy. |
+| `sourceIdentity` | string | Canonical source plus normalized include/exclude extraction policy. A package from the project's own `[workspaces]`, or from those of one of its members, is `local\|<path>/`, relative to the project root. A package that another dependency's files contain is `dependency\|<name>\|<path>`, whether that dependency names it through `[workspaces]` or as `./<path>`. `<name>` is the dependency that brings the files into the project, in lower case, and `<path>` is relative to it, also when a package inside it declares the source. See [ADR-0091](../adr/0091-downloaded-packages-stay-inside-their-files.md). |
 | `constraintFingerprint` | string | Digest of every accumulated requirement and requirer used to select this package. Requirement lines are sorted by ordinal byte value and each — including the last — is terminated with a pinned LF (never the platform line ending, and never a between-lines join), so the digest is byte-identical on every platform and a lockfile written on one verifies on another. |
 | `resolvedURL` | string | The actual archive URL fetched. Empty for `skLocal`. Self-documents the host: a `gitlab:` dep shows up as `https://gitlab.com/...`. |
 | `patchHash` | string | Optional `sha256:<hex>` of the root project's LF-normalized patch. The tree digest covers the patched files. |

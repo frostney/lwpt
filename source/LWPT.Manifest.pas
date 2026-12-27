@@ -150,10 +150,15 @@ type
       and the origin identity of a dependency read from a signed record. }
     RegistryAlias : string;
     RegistryOrigin : string;
-    { skLocal only: the installed tree of the fetched package that this
-      source may not leave. '' for a source that the root project or a
-      package local to it declares. Set by the resolver. }
-    SourceBoundary : string;
+    { Set by install for a local source inside another package's installed
+      files: the name of the package that brings them into the project and
+      the path in it, with '/' separators. SrcLocator then points into that
+      package's module directory, which is a temporary one while the graph
+      is resolved. FromDownload is True when that package was downloaded, so
+      this one may not name local sources outside it. }
+    ContainerName : string;
+    ContainerPath : string;
+    FromDownload : Boolean;
   end;
 
   { One root [registries.<alias>] declaration (ADR-0051). Identity is ''
@@ -903,12 +908,11 @@ begin
 end;
 
 { The package-name grammar — one definition for every consumer:
-  `lwpt init`'s prompts, `lwpt add`'s derived/--name validation, and
-  the installer's refuse-to-prune guard against unsafe lockfile keys.
+  `lwpt init`'s prompts, `lwpt add`'s derived/--name validation,
+  `lwpt registry publish`, and the manifest and lockfile readers, which
+  check every dependency key, workspace package name and lock entry.
   Deliberately path-hostile: no separators, no dots, so a name can
-  never traverse out of .lwpt/modules/ or .lwpt/archives/. Every
-  dependency key, workspace package name and lock entry is checked when it
-  is read, because each names a directory there. }
+  never traverse out of .lwpt/modules/ or .lwpt/archives/. }
 function ValidPackageName(const S: string): Boolean;
 var i: Integer;
 begin

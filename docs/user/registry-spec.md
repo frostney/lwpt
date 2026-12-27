@@ -139,7 +139,8 @@ A version is a canonical SemVer 2.0.0 version without a leading `v`.
 
 LWPT's dependency consumer installs only names without `.`, because a name is
 also a module directory and a dependency key, and `lwpt registry publish`
-refuses the rest ([ADR-0051](../adr/0051-registry-dependency-sources.md)
+refuses the rest, also as a key of `[dependencies]` or `[dev-dependencies]` or
+as the name of a `[workspaces]` member ([ADR-0051](../adr/0051-registry-dependency-sources.md)
 decision 6). The protocol grammar itself is unchanged, so other clients and
 LWPT origins still accept such names.
 

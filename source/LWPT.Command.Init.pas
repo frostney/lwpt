@@ -616,8 +616,8 @@ begin
 end;
 
 { ValidPackageName lives in LWPT.Manifest — the package-name grammar
-  shared with `lwpt add`'s name validation and the installer's
-  prune guard. }
+  shared with `lwpt add`'s name validation and enforced where a
+  manifest or lockfile is read. }
 
 procedure CmdInit(AYes, AForce, AAdopt: Boolean);
 var

@@ -318,7 +318,8 @@ member, because it becomes a directory below `.lwpt/modules/`.
 
 A local source in your project can be any directory, such as `../checks`. A
 package you download can only use local sources it contains, written relative
-to its own `lwpt.toml`.
+to its own `lwpt.toml`
+([all rules](../contributor/architecture.md#package-names-and-local-sources)).
 
 A local install includes both sections of the root and each selected
 workspace member. An explicit dependency on a different directory under

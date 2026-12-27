@@ -529,42 +529,6 @@ begin
     raise Exception.Create('failed to publish object-store test replacement');
 end;
 
-{ A directory symlink on Unix; a directory junction on Windows, which needs
-  no privilege. mklink /J reports success under Wine without creating
-  anything, so the result is the link's presence, not the exit status. }
-function TryCreateDirectoryLink(const ALink, ATarget: string): Boolean;
-{$IFDEF MSWINDOWS}
-var
-  Command: TProcess;
-{$ENDIF}
-begin
-  {$IFDEF UNIX}
-  Result := (FpSymlink(PChar(ExpandFileName(ATarget)), PChar(ALink)) = 0)
-    and IsDirSymlinkOrJunction(ALink);
-  {$ENDIF}
-  {$IFDEF MSWINDOWS}
-  Command := TProcess.Create(nil);
-  try
-    Command.Executable := SysUtils.GetEnvironmentVariable('COMSPEC');
-    if Command.Executable = '' then Command.Executable := 'cmd.exe';
-    Command.Parameters.Add('/C');
-    Command.Parameters.Add('mklink /J "' + StringReplace(ExpandFileName(ALink),
-      '/', '\', [rfReplaceAll]) + '" "' + StringReplace(
-      ExpandFileName(ATarget), '/', '\', [rfReplaceAll]) + '"');
-    Command.Options := [poNoConsole];
-    try
-      Command.Execute;
-      FinishChild(Command, CHILD_COMPLETION_TIMEOUT_MILLISECONDS, 'mklink');
-    except
-      Exit(False);
-    end;
-  finally
-    Command.Free;
-  end;
-  Result := IsDirSymlinkOrJunction(ALink);
-  {$ENDIF}
-end;
-
 { Runs while tests register, before any suite's BeforeAll. }
 function DirectoryLinkSkipReason: string;
 var
