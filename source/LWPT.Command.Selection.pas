@@ -169,13 +169,13 @@ begin
   WriteLn;
 end;
 
-function IsRequested(const AName: string;
+function IsRequested(const AEntry: TLWPTBuildEntry;
   const ARequested: array of string): Boolean;
 var i: Integer;
 begin
-  if Length(ARequested) = 0 then Exit(True);
+  if Length(ARequested) = 0 then Exit(not AEntry.OnRequest);
   for i := 0 to High(ARequested) do
-    if SameText(ARequested[i], AName) then Exit(True);
+    if SameText(ARequested[i], AEntry.Name) then Exit(True);
   Result := False;
 end;
 
@@ -201,7 +201,7 @@ begin
   begin
     if not ASelected[i] then Continue;
     Entry := AManifest.BuildEntries[i];
-    Requested := IsRequested(Entry.Name, ARequested);
+    Requested := IsRequested(Entry, ARequested);
     Base := DeclaredOutputBase(Entry);
     Profile := Entry.CompilerProfile;
     if Profile = '' then Profile := AManifest.CompilerDefault;

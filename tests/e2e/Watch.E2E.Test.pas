@@ -22,6 +22,7 @@ type
   public
     procedure SetupTests; override;
     procedure Selection;
+    procedure DefaultEntries;
     procedure Recovery;
     procedure Batch;
     procedure Publication;
@@ -33,6 +34,22 @@ type
     procedure Restart;
     procedure Invocation;
   end;
+
+procedure TLWPTWatchTests.DefaultEntries;
+begin
+  Save(FManifest, Header
+    + 'tool = { source = "src/tool.pas", output = "out/tool", default = false }'#10
+    + 'app = { source = "src/main.pas", output = "out/app", depends = ["tool"] }'#10
+    + 'other = { source = "src/other.pas", output = "out/other", default = false }'#10);
+  Start(['build', '--watch', '--jobs=2']);
+  Await('#1 passed');
+  Expect<Boolean>(FileExists(FProject + '/out/tool' + ExecutableSuffix)).ToBe(True);
+  Save('src/other.pas', 'broken');
+  Idle('#2');
+  Save('src/tool.pas', 'program Tool; begin WriteLn(2) end.');
+  Await('#2 passed');
+  Expect<Boolean>(FileExists(FProject + '/out/other' + ExecutableSuffix)).ToBe(False);
+end;
 
 procedure TLWPTWatchTests.Selection;
 begin
@@ -318,6 +335,7 @@ end;
 procedure TLWPTWatchTests.SetupTests;
 begin
   Test('poll bytes, coalesce atomic saves and rebuild only selected dependents', Selection);
+  Test('watch only the entries of a plain build', DefaultEntries);
   Test('recover after transient manifest and compile errors', Recovery);
   Test('publish both independent outputs after fixing one build', Batch);
   Test('cancel a waiting publication before replacing the previous output', Publication);

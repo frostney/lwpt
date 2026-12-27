@@ -4,7 +4,7 @@ The contract LWPT's build system satisfies, the self-host pattern that makes `lw
 
 ## Executive Summary
 
-- **The contract:** single entry point from repo root (`./build/lwpt build`), a development build of every binary by default, named build entries as positional args, `--mode dev` (default) / `--mode release`, verified reusable results by default, `--clean` and `--no-cache` controls, and one public `build/` output directory.
+- **The contract:** single entry point from repo root (`./build/lwpt build`), a development build of every entry without `default = false` by default, named build entries as positional args, `--mode dev` (default) / `--mode release`, verified reusable results by default, `--clean` and `--no-cache` controls, and one public `build/` output directory.
 - **Self-host.** LWPT's own `lwpt.toml` declares `lwpt` as a `[build]` entry; `lwpt build` rebuilds the binary that just ran. See [ADR-0005](../adr/0005-self-host-build.md).
 - **Bootstrap once per fresh clone.** `scripts/bootstrap.pas` (via `bootstrap.sh` / `bootstrap.bat`) produces the first `build/lwpt`. The script's `fpc` flags must stay in sync with the dev translation in `TLWPTFPCCompilerDriver.BuildArguments`.
 - **Compiler output is invocation-private.** FPC executables and intermediates
@@ -173,8 +173,8 @@ every spelling of that name, including `[Affected]`, when any command
 loads the manifest.
 
 `lwpt affected` reports which programs may read a changed source file
-and which targets to run. Without selectors it inspects manifest builds
-and runnable tests. Give it the same build names, test selectors or
+and which targets to run. Without selectors it inspects the entries of a
+plain `lwpt build` and runnable tests. Give it the same build names, test selectors or
 explicit files as `lwpt deps` to limit the question.
 
 ```sh
@@ -306,7 +306,7 @@ Every project on this stack satisfies the build-system contract from `native-nos
 | Contract item | How LWPT satisfies it |
 | --- | --- |
 | Single entry point from repo root | `./build/lwpt build` |
-| Default development build | `lwpt build` selects all entries in dev mode and can reuse verified results or compiled FPC units. |
+| Default development build | `lwpt build` selects all entries without `default = false` in dev mode and can reuse verified results or compiled FPC units. |
 | Named build entries as positional args | `lwpt build cli` builds only `cli`; multiple entries are selected by passing more positionals |
 | Bounded parallelism | Ready entries overlap by default; `--jobs=<n>` sets the invocation ceiling and the machine worker budget may lower it |
 | Dev / prod distinction | `--mode dev` (default) / `--mode release` |
@@ -342,8 +342,8 @@ lwpt build server --run -- --port 8080
 lwpt run build server --run -- --help
 ```
 
-Name one build entry. You can omit its name when the manifest declares
-exactly one. Names must identify a single entry even when case is ignored.
+Name one build entry. You can omit its name when exactly one entry is without
+`default = false`; its prerequisites do not count. Names must identify a single entry even when case is ignored.
 LWPT checks explicit targets before setup. When a compiler needs a generated
 wrapper, LWPT lets its prerequisites and setup run before probing the actual
 target. Only host executables with no extra ABI or environment requirement
@@ -926,6 +926,7 @@ cli   = { source = "src/cli/main.pas" }           # output defaults to source pa
 app   = { source = "src/app/main.pas", depends = ["mybin", "cli"] }
 objc  = { source = "src/objc.pas", flags = ["-k-ld_classic"] }
 shortform = "src/quicktool.pas"                   # bare-string shorthand
+extra = { source = "src/extra.pas", default = false } # built only when asked for
 ```
 
 - `source` (required): the program/`.dpr`/`.pas` file FPC compiles.
@@ -935,6 +936,12 @@ shortform = "src/quicktool.pas"                   # bare-string shorthand
 - `depends` (optional): entries that must publish successfully before this
   entry starts. Named builds include transitive prerequisites; unknown names
   and cycles fail before build work.
+- `default` (optional): `false` leaves the entry out of a build that names no
+  entries. Naming it builds it, and so does a selected entry that lists it in
+  `depends`. The same selection holds for `--list`, `--watch` and `--run`, and
+  for `lwpt affected` without selectors. When every entry has
+  `default = false`, a build has to name one. The value is a boolean, and only
+  the root manifest's counts.
 - `flags` (optional): ordered compiler-driver arguments for this root-manifest
   entry. Each TOML string is passed as exactly one argument, so values are not
   shell-split and duplicates remain significant. The field must be an array of

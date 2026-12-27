@@ -31,6 +31,7 @@ type
     procedure TestRootOnlyStrictFieldIsIgnoredForDependencies;
     procedure TestPermissivePoliciesRemainPermissive;
     procedure TestStrictUnknownKeyPoliciesReject;
+    procedure TestBuildEntryDefault;
   end;
 
 function TManifestSchemaTests.WriteManifest(const AName,
@@ -370,8 +371,37 @@ begin
     'build.app.target has unknown field "mystery"');
 end;
 
+procedure TManifestSchemaTests.TestBuildEntryDefault;
+const
+  Named = '[package]'#10'name = "app"'#10'[build]'#10
+    + 'plain = "plain.pas"'#10
+    + 'chosen = { source = "chosen.pas", default = true }'#10
+    + 'extra = { source = "extra.pas", default = false }'#10
+    { An entry may carry the key's name. }
+    + 'default = { source = "default.pas" }'#10;
+  Single = '[package]'#10'name = "app"'#10'[build]'#10
+    + 'source = "app.pas"'#10'default = false'#10;
+var
+  Manifest: TManifest;
+begin
+  Manifest := LoadManifest(WriteManifest('entry-default', Named));
+  Expect<Boolean>(Manifest.BuildEntries[0].OnRequest).ToBe(False);
+  Expect<Boolean>(Manifest.BuildEntries[1].OnRequest).ToBe(False);
+  Expect<Boolean>(Manifest.BuildEntries[2].OnRequest).ToBe(True);
+  Expect<string>(Manifest.BuildEntries[3].Name).ToBe('default');
+  Expect<Boolean>(Manifest.BuildEntries[3].OnRequest).ToBe(False);
+  Expect<Boolean>(LoadManifest(WriteManifest('single-default', Single))
+    .BuildEntries[0].OnRequest).ToBe(True);
+  Manifest := LoadManifest(WriteManifest('child-default', Named), False);
+  Expect<Boolean>(Manifest.BuildEntries[2].OnRequest).ToBe(False);
+  ExpectLoadError('[build.app]'#10'source = "app.pas"'#10'default = "false"'#10,
+    'build.app.default must be a boolean');
+end;
+
 procedure TManifestSchemaTests.SetupTests;
 begin
+  Test('a build entry leaves plain builds with default = false',
+    TestBuildEntryDefault);
   Test('registry entries have complete renderable metadata',
     TestRegistryEntriesAreComplete);
   Test('parser defaults are declared by the registry',

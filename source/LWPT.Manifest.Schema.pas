@@ -85,6 +85,7 @@ type
     msfBuildInstallName,
     msfBuildSoName,
     msfBuildDepends,
+    msfBuildDefault,
     msfBuildFlags,
     msfBuildCompiler,
     msfBuildTarget,
@@ -513,6 +514,10 @@ const
       DefaultValue: 'empty'; Scope: mscAllManifests;
       InvalidPolicy: mipError; NonEmpty: False;
       Description: 'Prerequisite build-entry names.'),
+    (Name: 'default'; ValueKind: mvkBoolean; Requirement: mrOptional;
+      DefaultValue: 'true'; Scope: mscRootOnly; InvalidPolicy: mipError;
+      NonEmpty: False; Description: 'false leaves the entry out of a build '
+      + 'that names no entries.'),
     (Name: 'flags'; ValueKind: mvkStringArray; Requirement: mrOptional;
       DefaultValue: 'empty'; Scope: mscRootOnly; InvalidPolicy: mipError;
       NonEmpty: True; Description: 'Ordered compiler-driver arguments.'),
