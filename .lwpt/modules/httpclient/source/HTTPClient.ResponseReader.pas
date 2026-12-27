@@ -123,15 +123,8 @@ var
   Colon, I: Integer;
 begin
   Colon := Pos(':', ALine);
-  if Colon <= 1 then
+  if not IsHTTPToken(Copy(ALine, 1, Colon - 1)) then
     Exit(False);
-  for I := 1 to Colon - 1 do
-    case ALine[I] of
-      '!', '#'..'''', '*', '+', '-', '.', '0'..'9', 'A'..'Z', '^'..'z', '|',
-      '~':;
-    else
-      Exit(False);
-    end;
   for I := Colon + 1 to Length(ALine) do
     case ALine[I] of
       #0, #10, #13: Exit(False);

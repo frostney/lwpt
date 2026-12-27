@@ -67,6 +67,7 @@ type
     procedure TestTimeoutIsNotRepeated;
     procedure TestStrayBytes;
     procedure TestOtherOrigin;
+    procedure TestOtherOriginGetsNoCredentials;
     procedure TestOtherHeaderLimit;
     procedure TestHopsWithTheirOwnConnection;
     procedure TestChecks;
@@ -385,6 +386,42 @@ begin
   end;
 end;
 
+procedure THTTPConnectionTests.TestOtherOriginGetsNoCredentials;
+const
+  SECRET = 'Bearer secret';
+var
+  Headers: THTTPHeaders;
+  Other: TScriptedHTTPServer;
+  Response: THTTPResponse;
+begin
+  Other := TScriptedHTTPServer.Create;
+  try
+    FServer.AddConnection([ResponseText('302 Found', 'Location: ' +
+      Other.URL('/other') + LINE_END, ''), Answer('back')]);
+    FServer.Start;
+    Other.AddConnection([ResponseText('302 Found', 'Location: ' +
+      FServer.URL('/back') + LINE_END, '')]);
+    Other.Start;
+    SetLength(Headers, 2);
+    Headers[0].Name := 'Authorization';
+    Headers[0].Value := SECRET;
+    Headers[1].Name := 'X-Trace';
+    Headers[1].Value := 'kept';
+    Response := HTTPGet(FServer.URL('/x'), Headers, FOptions);
+    Expect<string>(TEncoding.UTF8.GetString(Response.Body)).ToBe('back');
+    { The last hop took the connection that had carried the credential. }
+    Expect<string>(FHops).ToBe(
+      'GET 302 LCSWR;GET 302 LCSWR;GET 200 reused SWR;');
+    Expect<Boolean>(Pos(SECRET, FServer.Requests[0]) > 0).ToBe(True);
+    Expect<Integer>(Pos(SECRET, Other.Requests[0])).ToBe(0);
+    Expect<Boolean>(Pos('X-Trace: kept', Other.Requests[0]) > 0).ToBe(True);
+    Expect<Integer>(Pos(SECRET, FServer.Requests[1])).ToBe(0);
+  finally
+    FPool.Close;
+    Other.Free;
+  end;
+end;
+
 procedure THTTPConnectionTests.TestOtherHeaderLimit;
 begin
   FServer.AddConnection([Answer('one')]);
@@ -584,6 +621,8 @@ begin
     TestTimeoutIsNotRepeated);
   Test('bytes no request asked for end the connection', TestStrayBytes);
   Test('a connection serves its own origin only', TestOtherOrigin);
+  Test('a redirect to another origin takes no credentials along',
+    TestOtherOriginGetsNoCredentials);
   Test('a connection serves its own header limit only', TestOtherHeaderLimit);
   Test('a hop with a connect address opens its own connection',
     TestHopsWithTheirOwnConnection);

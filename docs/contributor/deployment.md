@@ -101,6 +101,11 @@ URL, preserving install transaction cleanup and diagnostics.
 `THTTPRequestOptions.Destination` limits the hosts a request and its redirects
 may contact. The guide describes [its fields](../user/http-client.md#limit-where-a-request-may-go).
 
+Whatever the policy, a redirect to another origin leaves out the caller's
+credentials, and header text and URLs are checked before the client connects.
+The guide has the rules for [redirects](../user/http-client.md#redirects) and
+[URLs](../user/http-client.md#use-your-own-url-rules).
+
 The address check parses the host as an address literal, or resolves it once,
 into binary addresses. It rewrites IPv4-mapped, IPv4-compatible, and NAT64
 well-known-prefix IPv6 spellings to their IPv4 address. It then classifies

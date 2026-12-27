@@ -35,6 +35,7 @@ uses
   HTTPClient.Connection,
   HTTPClient.Limits,
   TestingPascalLibrary,
+  Tests.HTTPMockServer,
   Tests.RetrievalRecorder,
   TransportSecurity;
 
@@ -213,6 +214,7 @@ type
     procedure TestHTTPClientCrossOriginRedirectDropsInsecureMode;
     procedure TestHTTPClientSameOriginRedirectKeepsClientIdentity;
     procedure TestHTTPClientCrossOriginRedirectDropsClientIdentity;
+    procedure TestHTTPClientDowngradeRedirectDropsCredentials;
   end;
 
 { ── platform sockets ─────────────────────────────────────────────── }
@@ -3290,6 +3292,43 @@ begin
   end;
 end;
 
+{ The plaintext target has its own port, so this proves the credentials stay
+  off a downgraded hop, not that the scheme alone decides it. }
+procedure TTransportSecurityClientOptionsE2ETests.TestHTTPClientDowngradeRedirectDropsCredentials;
+var
+  Captured: string;
+  Headers: THTTPHeaders;
+  Origin: TLoopbackTLSServer;
+  Target: TMockHTTPServer;
+begin
+  SetLength(Headers, 2);
+  Headers[0].Name := 'Authorization';
+  Headers[0].Value := 'Bearer secret';
+  Headers[1].Name := 'Cookie';
+  Headers[1].Value := 'session=secret';
+  Target := TMockHTTPServer.Create(BuildSimpleResponse(nil));
+  try
+    Target.Start;
+    Origin := TLoopbackTLSServer.Create(SERVER_PKCS12_PATH, tsivStrict,
+      [RedirectResponse('http://localhost:' + IntToStr(Target.Port) + '/')]);
+    try
+      HTTPGet('https://localhost:' + IntToStr(Origin.Port) + '/', Headers,
+        HTTPSOptions(AnchorsOnly(TEST_ROOT_PATH)));
+      Origin.Join;
+      Target.WaitDone;
+      Expect<string>(Origin.Outcome(0).Error).ToBe('');
+      SetString(Captured, PAnsiChar(@Target.ReceivedRequest[0]),
+        Length(Target.ReceivedRequest));
+      Expect<Boolean>(Pos('GET / HTTP/1.1', Captured) = 1).ToBe(True);
+      Expect<Boolean>(Pos('secret', Captured) > 0).ToBe(False);
+    finally
+      Origin.Free;
+    end;
+  finally
+    Target.Free;
+  end;
+end;
+
 procedure RunFailedServerConstructionProbe;
 begin
   try
@@ -3568,6 +3607,8 @@ begin
     TestHTTPClientSameOriginRedirectKeepsClientIdentity);
   Test('HTTPClient drops the client identity on a cross-origin redirect',
     TestHTTPClientCrossOriginRedirectDropsClientIdentity);
+  Test('HTTPClient drops credentials on a redirect to plaintext',
+    TestHTTPClientDowngradeRedirectDropsCredentials);
 end;
 
 {$IFDEF UNIX}

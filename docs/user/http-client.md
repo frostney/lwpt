@@ -7,11 +7,12 @@ downloads dependencies and publishes packages with it. The
 [consumer guide](consumer-guide.md) shows how to add the package to a
 project.
 
-This page describes `httpclient` 0.15.2. Version 0.13.0 added `ContentDecoder`,
+This page describes `httpclient` 0.15.3. Version 0.13.0 added `ContentDecoder`,
 and version 0.14.0 added `Connections`. Version 0.15.0 removed the unit
-`StringBuffer`, which the client did not use, version 0.15.1 compiles for
-targets that are neither Unix nor Windows with `HTTPCLIENT_NO_SOCKETS`, and
-version 0.15.2 sends its own name as the default `User-Agent`.
+`StringBuffer`, which the client did not use. Version 0.15.1 compiles for
+targets that are neither Unix nor Windows with `HTTPCLIENT_NO_SOCKETS`.
+Version 0.15.2 sends its own name as the default `User-Agent`, and version
+0.15.3 is stricter about redirects, header text and URLs.
 
 ```pascal
 program Fetch;
@@ -49,6 +50,31 @@ sends `lwpt-httpclient`. A request that opens a connection of its own, rather
 than one from [`Connections`](#keep-connections-open), also sends
 `Connection: close`. `Body` is a `TBytes`, so binary content arrives
 unchanged. `Headers` holds the names in lower case.
+
+A header name must be a token, and a value may hold no control character
+except a tab. Otherwise the request fails before it connects.
+
+## Redirects
+
+By default a request follows up to 20 redirects.
+
+- Once a redirect leaves the scheme, host and port of the first URL, the client
+  no longer sends your `Authorization`, `Cookie` and `Proxy-Authorization`
+  headers, even if a later redirect comes back. That includes a redirect from
+  `http` to `https` and from `example.com` to `www.example.com`. Before 0.15.3
+  they went along. Your TLS options are used only for the first URL's origin.
+- Every other header still goes along. If one of them holds a secret, such as
+  an API key, set `MaximumRedirects` to 0. If your program then follows a
+  redirect itself, leave out its credentials for another origin.
+- A 303 on any method but `GET` and `HEAD`, and a 301 or 302 on a `POST`,
+  continues with a `GET` without the body and without the headers that describe
+  it, such as `Content-Type`. Every other redirect sends the body again, also to
+  another origin.
+- A relative `Location` is resolved as RFC 3986 says: from `/a/b`, `c` leads to
+  `/a/c` and `//other.example/x` to another host. Before 0.15.3 both were paths
+  on the first host, `/c` and `//other.example/x`.
+- A `Location` with a scheme other than `http` and `https`, such as
+  `mailto:x`, raises `EHTTPError`.
 
 ## Options
 
@@ -201,7 +227,24 @@ type
 
 `Normalize` gets the URL of the request, `Resolve` the value of a `Location`
 header, and `Parse` returns the parts of what the other two returned. Raise
-`EHTTPError` for a URL you refuse.
+`EHTTPError` for a URL you refuse. Whatever the parser returns, the client
+refuses a host or path with a space or control character, a host that is not in
+ASCII, a scheme other than `http` and `https` in lower case, and a port outside
+1 to 65535.
+
+The package's own parser refuses a URL that another program could read
+differently:
+
+- a control character anywhere
+- a host with characters other than letters, digits, `-`, `.`, `_` and `~`,
+  which includes a percent-encoded one; write an internationalized host in its
+  `xn--` form
+- an invalid IPv6 address, or text between its closing bracket and the port
+- a port that is not a number from 1 to 65535; without one, also after a colon,
+  the scheme's own is used
+- a backslash before the path
+
+It sends a space in the path as `%20` and never sends the fragment.
 
 ## Build variants
 

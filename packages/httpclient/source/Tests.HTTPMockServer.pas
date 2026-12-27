@@ -3,7 +3,8 @@
 
   The mock binds to 127.0.0.1 on an OS-assigned port, accepts ONE
   connection in a background thread, sends a caller-supplied raw
-  response, closes the socket, and dies. The whole thing exists so the
+  response, closes the socket, and dies. FollowUpResponse adds a second
+  connection, for redirects that stay on the port. The whole thing exists so the
   HTTPClient byte-truncation regression test can craft pathological
   responses (embedded #0 bytes in body, chunked encoding with #0 in
   chunk data) deterministically — what makes the client's byte safety
@@ -66,6 +67,7 @@ type
     FResponse: TBytes;
     FReceivedRequest: TBytes;
     FPort: Word;
+    FFollowUpResponse: TBytes;
     {$IFDEF MSWINDOWS}
     FWinSockStarted: Boolean;
     {$ENDIF}
@@ -81,6 +83,13 @@ type
     procedure WaitDone; overload;   { bounded wait; raises on timeout }
     function WaitDone(const ATimeoutMilliseconds: Cardinal): Boolean; overload;
     property Port: Word read FPort;
+    { The first connection's response; it may be replaced until Start. }
+    property Response: TBytes read FResponse write FResponse;
+    { Set before Start to accept a second connection on the same port and
+      answer it with this response. ReceivedRequest then holds the second
+      request. }
+    property FollowUpResponse: TBytes read FFollowUpResponse
+      write FFollowUpResponse;
     property ReceivedRequest: TBytes read FReceivedRequest;
   end;
 
@@ -360,7 +369,7 @@ begin
   Result := ConcatBytes(Result, StringBytes('0' + CRLF + CRLF));
 end;
 
-{ ── thread that serves one request ────────────────────────────────── }
+{ ── thread that serves the configured connections ─────────────────── }
 
 {$IF DEFINED(UNIX) OR DEFINED(MSWINDOWS)}
 type
@@ -373,15 +382,18 @@ type
     FBytesPerWrite: Integer;
     FInitialDelayMilliseconds: Integer;
     FPort: Word;
+    FFollowUpResponse: TBytes;
     FResponse: TBytes;
     FReceivedRequest: TBytes;
     FWriteDelayMilliseconds: Integer;
+    procedure CloseClientSocket;
     procedure CloseOwnedSockets;
+    procedure ServeConnection(const AResponse: TBytes);
   protected
     procedure Execute; override;
   public
     constructor Create(AListenSock: TSocket; const APort: Word;
-      const AResponse: TBytes;
+      const AResponse, AFollowUpResponse: TBytes;
       const ABytesPerWrite, AWriteDelayMilliseconds,
       AInitialDelayMilliseconds: Integer);
     destructor Destroy; override;
@@ -391,7 +403,7 @@ type
   end;
 
 constructor TMockServerThread.Create(AListenSock: TSocket;
-  const APort: Word; const AResponse: TBytes;
+  const APort: Word; const AResponse, AFollowUpResponse: TBytes;
   const ABytesPerWrite, AWriteDelayMilliseconds,
   AInitialDelayMilliseconds: Integer);
 begin
@@ -407,6 +419,7 @@ begin
   FAccepted := 0;
   FPort := APort;
   FResponse := AResponse;
+  FFollowUpResponse := AFollowUpResponse;
   FBytesPerWrite := ABytesPerWrite;
   FWriteDelayMilliseconds := AWriteDelayMilliseconds;
   FInitialDelayMilliseconds := AInitialDelayMilliseconds;
@@ -425,6 +438,20 @@ begin
   DoneCriticalSection(FCriticalSection);
   InterlockedDecrement(GMockLiveThreads);
   inherited Destroy;
+end;
+
+procedure TMockServerThread.CloseClientSocket;
+var
+  ClientSock: TSocket;
+begin
+  EnterCriticalSection(FCriticalSection);
+  try
+    ClientSock := FClientSock;
+    FClientSock := InvalidMockSocket;
+  finally
+    LeaveCriticalSection(FCriticalSection);
+  end;
+  CloseTrackedMockSocket(ClientSock);
 end;
 
 procedure TMockServerThread.CloseOwnedSockets;
@@ -486,7 +513,7 @@ begin
   Result := True;
 end;
 
-procedure TMockServerThread.Execute;
+procedure TMockServerThread.ServeConnection(const AResponse: TBytes);
 var
   ClientSock: TSocket;
   {$IFDEF UNIX}
@@ -502,6 +529,7 @@ var
   P: PByte;
 begin
   try
+    SetLength(FReceivedRequest, 0);
     ClientAddrLen := SizeOf(ClientAddr);
     {$IFDEF UNIX}
     ClientSock := fpAccept(FListenSock, @ClientAddr, @ClientAddrLen);
@@ -549,10 +577,10 @@ begin
 
     { Send the configured response bytes. Loop until all are out, since
       send() on a TCP socket may return short writes for large buffers. }
-    Total := Length(FResponse);
+    Total := Length(AResponse);
     Sent := 0;
     if Total > 0 then
-      P := PByte(@FResponse[0])
+      P := PByte(@AResponse[0])
     else
       P := nil;
     while Sent < Total do
@@ -571,6 +599,17 @@ begin
       if (Sent < Total) and (FWriteDelayMilliseconds > 0) then
         Sleep(FWriteDelayMilliseconds);
     end;
+  finally
+    CloseClientSocket;
+  end;
+end;
+
+procedure TMockServerThread.Execute;
+begin
+  try
+    ServeConnection(FResponse);
+    if (Length(FFollowUpResponse) > 0) and not Terminated then
+      ServeConnection(FFollowUpResponse);
   finally
     CloseOwnedSockets;
   end;
@@ -749,7 +788,7 @@ begin
   if Assigned(FThread) then
     raise EMockServerError.Create('mock server is already started');
   FThread := TMockServerThread.Create(FListenSock, FPort, FResponse,
-    FBytesPerWrite, FWriteDelayMilliseconds, FInitialDelayMilliseconds);
+    FFollowUpResponse, FBytesPerWrite, FWriteDelayMilliseconds, FInitialDelayMilliseconds);
   FListenSock := InvalidMockSocket;
   FThread.Start;
   {$ENDIF}
