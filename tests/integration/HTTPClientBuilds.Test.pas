@@ -4,7 +4,8 @@
   - HTTPClient.Types alone, for a layer that only describes requests. It
     brings no socket or TLS unit in.
   - HTTPCLIENT_NO_SOCKETS, for a target without sockets. The whole client then
-    brings none in either, and every request fails with a reason. Such a
+    brings none in either, and every request fails with a reason: that of the
+    default build where it needs no lookup to refuse the host. Such a
     target can be neither Unix nor Windows, which a build with UNIX undefined
     stands in for.
   - HTTPCLIENT_UNICODE_STRINGS, for a program whose string type is
@@ -202,32 +203,54 @@ end;
 
 procedure THTTPClientBuilds.TestClientWithoutSockets;
 var
-  Log, Output, ProgramFile: string;
+  Log, Output, ProgramFile, Refused: string;
 begin
   Expect<string>(WatchedUnits('nosockets', 'HTTPClient', NO_SOCKETS_FLAG))
     .ToBe('');
   Expect<string>(WatchedUnits('nopool', 'HTTPClient.Connections',
     NO_SOCKETS_FLAG)).ToBe(' HTTPCLIENT.CONNECTIONS');
-  ProgramFile := FScratch + '/offline.pas';
+  { In a directory of its own, as othertarget below. }
+  ProgramFile := FScratch + '/refusals/refusals.pas';
   WriteTextFile(ProgramFile,
-      'program Offline;'#10
+      'program Refusals;'#10
     + '{$mode delphi}{$H+}'#10
-    + 'uses HTTPClient, HTTPClient.Connections;'#10
+    + 'uses {$IFDEF UNIX}cthreads,{$ENDIF} HTTPClient, '
+    + 'HTTPClient.Connections;'#10
     + 'var Options: THTTPRequestOptions;'#10
+    + 'procedure Request(const AURL: string);'#10
+    + 'begin'#10
+    + '  try'#10
+    + '    HTTPGet(AURL, nil, Options);'#10
+    + '  except'#10
+    + '    on E: EHTTPError do WriteLn(E.Message);'#10
+    + '  end;'#10
+    + 'end;'#10
     + 'begin'#10
     + '  Options := DefaultHTTPRequestOptions;'#10
+    + '  Request(''http://a.invalid/'');'#10
+    + '  Options.Destination.PrivateAddressPolicy := papDeny;'#10
+    + '  Request(''http://localhost/'');'#10
+    + '  Request(''http://[::1]/'');'#10
+    + '  {$IFDEF HTTPCLIENT_NO_SOCKETS}'#10
     + '  Options.Connections := THTTPConnectionPool.Create;'#10
-    + '  try'#10
-    + '    HTTPGet(''http://example.test/'', nil, Options);'#10
-    + '  except'#10
-    + '    on E: EHTTPError do Write(E.Message);'#10
-    + '  end;'#10
+    + '  Request(''http://example.test/'');'#10
+    + '  Options.Destination.PrivateAddressPolicy := papAllow;'#10
+    + '  Request(''http://127.0.0.1/'');'#10
     + '  Options.Connections.Free;'#10
+    + '  {$ENDIF}'#10
     + 'end.'#10);
+  Expect<Integer>(RunChildCommand('', Compile('online', ProgramFile,
+    [DEFAULT_FLAG], Log), [], Refused)).ToBe(0);
+  Expect<Boolean>(Pos('a.invalid (an .invalid name never resolves)',
+    Refused) > 0).ToBe(True);
   Expect<Integer>(RunChildCommand('', Compile('offline', ProgramFile,
     [NO_SOCKETS_FLAG], Log), [], Output)).ToBe(0);
-  Expect<string>(Trim(Output)).ToBe('Failed to connect to host: ' +
-    'example.test (this build has no network sockets)');
+  { The hosts that need no lookup are refused as in the build above. }
+  Expect<string>(Trim(Output)).ToBe(Refused +
+    'Failed to connect to host: example.test (this build has no network ' +
+    'sockets)' + LineEnding +
+    'Failed to connect to host: 127.0.0.1 (this build has no network ' +
+    'sockets)');
 end;
 
 {$IFDEF UNIX}

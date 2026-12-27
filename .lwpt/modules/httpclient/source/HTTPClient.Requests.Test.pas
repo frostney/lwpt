@@ -19,6 +19,7 @@ uses
   HTTPClient,
   HTTPClient.Cancellation,
   HTTPClient.Clock,
+  HTTPClient.Addresses,
   HTTPClient.Connection,
   HTTPClient.Limits,
   HTTPClient.NetworkAddress,

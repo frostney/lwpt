@@ -9,7 +9,8 @@ unit HTTPClient;
 
   The types it takes and returns live in HTTPClient.Types, which uses no
   sockets, and are passed on here. HTTPCLIENT_NO_SOCKETS builds a client for a
-  target that has none: every request fails, and nothing else changes. }
+  target that has none: every request fails, with the error of other builds
+  where they need no lookup to refuse it. }
 
 {$I Shared.inc}
 
@@ -152,6 +153,7 @@ uses
   HTTPClient.ResponseReader,
   TransportSecurity,
   {$ENDIF}
+  HTTPClient.Addresses,
   HTTPClient.Framing,
   HTTPClient.Hop,
   HTTPClient.Limits,
@@ -193,13 +195,13 @@ type
     function IsFollowed(const AResponse: THTTPResponse): Boolean;
     procedure DropContent;
     procedure DecodeBody(var AResponse: THTTPResponse);
-    {$IFNDEF HTTPCLIENT_NO_SOCKETS}
+    function DialsConnectAddress: Boolean;
     function FindAddresses: THTTPAddresses;
     function AddressRefusal(const AAddress: THTTPAddress): Exception;
     function PermittedAddresses: THTTPAddresses;
+    {$IFNDEF HTTPCLIENT_NO_SOCKETS}
     { The TLS options are for the request's own origin only. }
     function TLSOptions: TTransportSecurityClientOptions;
-    function DialsConnectAddress: Boolean;
     function UsesConnections: Boolean;
     function SendsHeader(const AName: string): Boolean;
     function NamesHeader(const AName: string): Boolean;
@@ -231,6 +233,22 @@ begin
     if SameText(AllowedHost, AHost) then
       Exit(True);
 end;
+
+{$IFDEF HTTPCLIENT_NO_SOCKETS}
+procedure RaiseNoSockets(const AHost: string);
+begin
+  raise EHTTPError.CreateFmt(
+    'Failed to connect to host: %s (this build has no network sockets)',
+    [AHost]);
+end;
+
+{ Stands in for HTTPClient.Connection's, which looks a name up. }
+function ResolveHTTPHost(const AHost: string): THTTPAddresses;
+begin
+  if not TryResolveWithoutLookup(AHost, Result) then
+    RaiseNoSockets(AHost);
+end;
+{$ENDIF}
 
 { THTTPRequester }
 
@@ -424,26 +442,9 @@ begin
         'ASCII');
 end;
 
-{$IFNDEF HTTPCLIENT_NO_SOCKETS}
-function THTTPRequester.TLSOptions: TTransportSecurityClientOptions;
-begin
-  if IsSameHTTPOrigin(FOrigin, FDestination) then
-    Result := FOptions.TLS
-  else
-    Result := DefaultTransportSecurityClientOptions;
-end;
-
 function THTTPRequester.DialsConnectAddress: Boolean;
 begin
   Result := (FOptions.ConnectAddress <> '') and (FRedirects = 0);
-end;
-
-{ Whether FOptions.Connections performs the hop. Its connections go where the
-  name leads and were made without TLS options, so no other hop may. }
-function THTTPRequester.UsesConnections: Boolean;
-begin
-  Result := Assigned(FOptions.Connections) and not DialsConnectAddress and
-    TransportSecurityClientOptionsAreDefault(TLSOptions);
 end;
 
 function THTTPRequester.FindAddresses: THTTPAddresses;
@@ -495,15 +496,6 @@ begin
       [FDestination.Host, Reason, AAddress.Text]);
 end;
 
-function THTTPRequester.PermitsAddress(const AAddress: THTTPAddress): Boolean;
-var
-  Refusal: Exception;
-begin
-  Refusal := AddressRefusal(AAddress);
-  Result := not Assigned(Refusal);
-  Refusal.Free;
-end;
-
 { Looks the host up once. What the policy judged is what gets dialled: the
   connection takes these addresses and never sees the name. }
 function THTTPRequester.PermittedAddresses: THTTPAddresses;
@@ -534,6 +526,32 @@ begin
   if Length(Result) = 0 then
     raise FirstRefusal;
   FirstRefusal.Free;
+end;
+
+{$IFNDEF HTTPCLIENT_NO_SOCKETS}
+function THTTPRequester.TLSOptions: TTransportSecurityClientOptions;
+begin
+  if IsSameHTTPOrigin(FOrigin, FDestination) then
+    Result := FOptions.TLS
+  else
+    Result := DefaultTransportSecurityClientOptions;
+end;
+
+{ Whether FOptions.Connections performs the hop. Its connections go where the
+  name leads and were made without TLS options, so no other hop may. }
+function THTTPRequester.UsesConnections: Boolean;
+begin
+  Result := Assigned(FOptions.Connections) and not DialsConnectAddress and
+    TransportSecurityClientOptionsAreDefault(TLSOptions);
+end;
+
+function THTTPRequester.PermitsAddress(const AAddress: THTTPAddress): Boolean;
+var
+  Refusal: Exception;
+begin
+  Refusal := AddressRefusal(AAddress);
+  Result := not Assigned(Refusal);
+  Refusal.Free;
 end;
 
 function THTTPRequester.OpenConnection(
@@ -740,9 +758,8 @@ end;
 function THTTPRequester.PerformHop: THTTPResponse;
 begin
   Result := Default(THTTPResponse);
-  raise EHTTPError.CreateFmt(
-    'Failed to connect to host: %s (this build has no network sockets)',
-    [FDestination.Host]);
+  PermittedAddresses;
+  RaiseNoSockets(FDestination.Host);
 end;
 {$ENDIF}
 
