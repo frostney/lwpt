@@ -97,7 +97,9 @@ begin
   { "../../../neighbour" from .lwpt/modules is this directory. }
   WriteTextFile(FCase + '/neighbour/lwpt.toml',
     '[package]'#10'name = "neighbour"'#10'version = "1.0.0"'#10);
-  WriteTextFile(FCase + '/neighbour/private.txt', 'kept'#10);
+  { Compared byte for byte, and WriteTextFile writes the platform's line
+    ending. }
+  WriteBytesToFile(FCase + '/neighbour/private.txt', BytesOf('kept'#10));
   FRoot := FCase + '/project';
   FModules := MODULES_DIR;
   FFixture := FCase + '/fixture';
@@ -300,6 +302,7 @@ begin
   Crafted := Locked + #10'[package."' + Escape + '"]'
     + Copy(Locked, Start + Length('[package.kit]'), MaxInt);
   WriteTextFile(FRoot + '/' + LOCKFILE, Crafted);
+  Crafted := ReadBinaryFile(FRoot + '/' + LOCKFILE);
   ExpectRefusal(['install'], [LOCKFILE, Escape, Allowed]);
   ExpectRefusal(['install', '--frozen'], [LOCKFILE, Escape, Allowed]);
   ExpectRefusal(['install', '--offline'], [LOCKFILE, Escape, Allowed]);
@@ -353,6 +356,7 @@ begin
   Expect<Boolean>(Outcome.ExitCode <> 0).ToBe(True);
   if Pos('which is an absolute path', Outcome.Stderr) = 0 then
     Fail(Outcome.Stdout + Outcome.Stderr);
+  ExpectNeighbour;
   ExpectNothingInstalled;
 end;
 

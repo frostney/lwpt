@@ -1902,6 +1902,7 @@ begin
   Expect<Boolean>(Body <> '').ToBe(True);
   LockText := LockText + #10'[package."../escape"]' + Body;
   WriteTextFile(Root + '/lwpt.lock', LockText);
+  LockText := ReadBinaryFile(Root + '/lwpt.lock');
   ArchiveHash := SHA256File(Root + '/.lwpt/archives/shared-v1.0.0.tar.gz');
 
   Run := RunInstall(Root, ['install']);
