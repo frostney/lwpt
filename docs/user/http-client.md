@@ -7,9 +7,10 @@ downloads dependencies and publishes packages with it. The
 [consumer guide](consumer-guide.md) shows how to add the package to a
 project.
 
-This page describes `httpclient` 0.15.0. Version 0.13.0 added `ContentDecoder`,
+This page describes `httpclient` 0.15.1. Version 0.13.0 added `ContentDecoder`,
 and version 0.14.0 added `Connections`. Version 0.15.0 removed the unit
-`StringBuffer`, which the client did not use.
+`StringBuffer`, which the client did not use, and version 0.15.1 compiles for
+targets that are neither Unix nor Windows with `HTTPCLIENT_NO_SOCKETS`.
 
 ```pascal
 program Fetch;
@@ -203,7 +204,7 @@ header, and `Parse` returns the parts of what the other two returned. Raise
 | Define | Effect |
 | --- | --- |
 | `HTTPCLIENT_UNICODE_STRINGS` | `string` is `UnicodeString` in the package, for programs in `delphiunicode` mode. Header text holds one byte in each character |
-| `HTTPCLIENT_NO_SOCKETS` | No socket or TLS unit is linked and every request fails, for targets without sockets |
+| `HTTPCLIENT_NO_SOCKETS` | No socket or TLS unit is linked and every request fails, for targets without sockets, such as WASI |
 
 Define them for the whole program. A unit that only describes requests can
 use `HTTPClient.Types`, which links neither.

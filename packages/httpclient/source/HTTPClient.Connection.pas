@@ -730,6 +730,7 @@ function OpenHTTPConnection(const AAddresses: THTTPAddresses;
   const AHost: string; const APort: Integer;
   const ALimits: THTTPRequestLimits): THTTPConnection;
 var
+  Host: string;
   Race: THTTPConnectionRace;
 begin
   {$IFDEF MSWINDOWS}
@@ -739,8 +740,13 @@ begin
   try
     Result := Race.Run;
     if not Assigned(Result) then
+    begin
+      Host := AHost;
+      if Pos(':', Host) > 0 then
+        Host := '[' + Host + ']';
       raise EHTTPError.CreateFmt('Failed to connect to %s:%d (%s)',
-        [AHost, APort, string(SysErrorMessage(Race.LastError))]);
+        [Host, APort, string(SysErrorMessage(Race.LastError))]);
+    end;
   finally
     Race.Free;
   end;
