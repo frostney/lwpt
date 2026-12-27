@@ -1,6 +1,6 @@
 # CI
 
-Eight GitHub Actions workflows build and test the toolkit, publish releases
+Nine GitHub Actions workflows build and test the toolkit, publish releases
 and documentation, update dependencies and refresh skills. Workflows that
 execute pull-request code have read-only permissions. Delivery itself (waiting
 for CI, converging review, merging, and verifying integration) belongs to the
@@ -14,6 +14,7 @@ known-good-route skills under [`ORCHESTRATION.md`](../../ORCHESTRATION.md), per
 | `ci.yml` | `pull_request`, `push` to `main`, `workflow_dispatch`, `workflow_call` | Full native matrix on every PR and every `main` commit, or on any dispatched ref; `diagnostic.yml` calls it for one slice |
 | `diagnostic.yml` | `workflow_dispatch` | One allow-listed `ci.yml` target/selector slice for remediation; never evidence |
 | `release.yml` | tag push (`v?N.N.N`, `v?N.N.N-*`) | Cross-build → protected approval → package → publish GitHub Release |
+| `published-downloads.yml` | `workflow_call`, `workflow_dispatch` | Try each archive of a published release on its own system; `release.yml` calls it after publishing |
 | `delphi-native.yml` | `workflow_dispatch` | Optional Delphi 12+ Win64 smoke on a licensed self-hosted runner; never a required gate |
 | `lwpt-update.yml` | `workflow_call`, manual | Update git-host dependencies and open or refresh one bot-owned pull request |
 | `update-project-skills.yml` | weekly `schedule`, `workflow_dispatch` | Refresh every locked project skill and open or update one draft pull request; never merges |
@@ -416,7 +417,11 @@ The pipeline runs:
    checksums and release notes from `CHANGELOG.md`.
 4. **`install-smoke`** — runs `scripts/install.sh` against the published
    release and checks the reported version.
-5. **`registry-container-smoke`** — builds the example registry image from
+5. **`published-downloads`** — calls the workflow of that name for the new tag.
+   For each target, a [script](../../.github/ci/published_download.py) downloads
+   the archive on a runner of that system, compares its SHA-256 with the
+   release's checksums file, and builds and runs the starter with it.
+6. **`registry-container-smoke`** — builds the example registry image from
    the published `linux-x64` archive, pinned to the digest in the release's
    checksums file, and runs the same container smoke as `ci.yml` with the
    released client.
@@ -481,6 +486,7 @@ The scripts mirror the shape of [GocciaScript's installers](https://gocciascript
 
 - `ci.yml`: `pull_request`, `push` to `main`, `workflow_dispatch`, and `workflow_call` (from `diagnostic.yml` only)
 - `release.yml`: `push` of a `v?N.N.N` or `v?N.N.N-*` tag
+- `published-downloads.yml`: `workflow_call` (from `release.yml`) and `workflow_dispatch`, both with the release's tag
 - `toolchain.yml`: invoked by `ci.yml` and `release.yml` via `workflow_call`; also `workflow_dispatch` for manual cache warming and a weekly `schedule` cron (Mondays 05:00 UTC) that keeps the default-branch cache warm
 
 Each PR push and each merge triggers one heavyweight cross-build pipeline
@@ -583,10 +589,11 @@ before it can depend on the manifest parser. `StampVersion.Test.pas`
 covers concurrent writers and failure paths. `Version.Test.pas` compares
 the local binary with the manifest.
 
-Three independent layers keep the tag, archive name, and binary self-report in agreement — each catches what the others can't:
+Four independent layers keep the tag, archive name, and binary self-report in agreement — each catches what the others can't:
 
 1. **Build-job native check (pre-publish gate).** `release.yml` runs the freshly cross-built native (`aarch64-darwin`) binary and asserts `lwpt --version == lwpt <tag>`. `Version.inc` is shared across all six targets, so a correct native stamp proves it for the whole matrix. Runs before publish — a stamping failure ships nothing.
 2. **Post-publish install-smoke job.** Runs the real `install.sh` against the just-published tag (explicit `LWPT_VERSION`, so it covers prerelease-flagged `rc.x`) and asserts the *installed* binary reports the tag. Validates the uploaded assets are downloadable, correctly named (the macOS `.zip`-vs-`.tar.gz` class, PR #8), and checksum-valid.
-3. **Everyday install-script e2e test.** `tests/e2e/InstallScript.E2E.Test.pas` resolves non-prerelease "latest" and derives the expected version from it (no pinned constant), catching `install.sh` regressions between releases.
+3. **Post-publish published-downloads job.** Downloads each of the six archives on its own system, compares it with the checksums file and asserts that its binary reports the tag. The install script in layer 2 runs on one system only.
+4. **Everyday install-script e2e test.** `tests/e2e/InstallScript.E2E.Test.pas` resolves non-prerelease "latest" and derives the expected version from it (no pinned constant), catching `install.sh` regressions between releases.
 
 > Historical note: `0.1.0-rc.1` and `0.1.0-rc.2` were built before this stamping landed, so their binaries report `lwpt 0.1.0` (the manifest version at the time) rather than the tag. They are prerelease-flagged, so the everyday install-script test (which resolves non-prerelease "latest") never installs them; the per-release install-smoke job is what validated them at tag-cut time.

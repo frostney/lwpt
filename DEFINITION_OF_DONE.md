@@ -116,8 +116,9 @@ and, for a `merged` delivery, again on the delivered result after the merge.
 - **Governance- or CI-only changes outside `pages.yml`'s `push` paths**:
   Confirm the merged files and passing `ci.yml` on `main`.
 - Release archive and registry container smoke checks
-  (`.github/workflows/release.yml`'s `install-smoke` and
-  `registry-container-smoke`) run on tagged releases under
+  (`.github/workflows/release.yml`'s `install-smoke`,
+  `published-downloads` and `registry-container-smoke`) run on tagged
+  releases under
   [Release readiness](#release-readiness), separate from ordinary `merged`
   deliveries.
 

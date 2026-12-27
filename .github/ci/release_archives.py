@@ -29,6 +29,10 @@ def archive_name(target, version):
     return base_name(target, version) + (".zip" if target.windows else ".tar.gz")
 
 
+def checksums_name(version):
+    return f"lwpt-{version}-checksums.txt"
+
+
 def write_archive(path, members, executable):
     if path.suffix == ".zip":
         with zipfile.ZipFile(path, "x", zipfile.ZIP_DEFLATED) as archive:
@@ -87,7 +91,7 @@ def checksums(dist, version):
 
 
 def verify_distribution(dist, version):
-    manifest = dist / f"lwpt-{version}-checksums.txt"
+    manifest = dist / checksums_name(version)
     names = {archive_name(t, version) for t in TARGETS}
     require({p.name for p in dist.iterdir()} == names | {manifest.name},
             "unexpected or missing release file")
@@ -135,7 +139,7 @@ def package(artifacts, dist, version, revision, root=ROOT):
         require(list(directory.iterdir()) == [binary] and binary.is_file(),
                 f"{directory}: expected only {binary.name}")
         package_target(binary, dist, target, version, docs)
-    (dist / f"lwpt-{version}-checksums.txt").write_text(checksums(dist, version), encoding="ascii")
+    (dist / checksums_name(version)).write_text(checksums(dist, version), encoding="ascii")
     verify_distribution(dist, version)
 
 

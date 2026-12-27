@@ -336,6 +336,7 @@ runs ordinary and live end-to-end tests.
 
 For a release, confirm the archives and checksums against the tagged
 revision. Repeat the starter check with each actual package on its target.
-The tag workflow verifies all six archives and runs the packaged starter
-on Linux x64. Follow the [release procedure](./deployment.md#release-process)
-for each tagged download. A candidate build alone does not verify it.
+The tag workflow verifies all six archives before it publishes them, then
+downloads each one on its target and repeats the starter check. The
+[release procedure](./deployment.md#release-process) describes it. A
+candidate build alone does not verify a release.

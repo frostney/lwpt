@@ -289,7 +289,7 @@ jobs:
     # runnable binary. Targets the just-cut tag explicitly (no constant),
     # so it covers prerelease-flagged rc.x too — the everyday e2e
     # InstallScript test only resolves non-prerelease "latest". See
-    # ADR-0026 for the three-layer install/version validation model.
+    # "Release version stamping" in docs/contributor/ci.md for every layer.
     needs: publish
     if: ${{ needs.publish.result == 'success' }}
     runs-on: ubuntu-latest
@@ -324,6 +324,16 @@ jobs:
             exit 1
           fi
           echo "OK: install.sh installed ${TAG} and the binary reports it"
+
+  published-downloads:
+    # Post-publish gate: each archive just published, on its own system.
+    needs: publish
+    if: ${{ needs.publish.result == 'success' }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/published-downloads.yml
+    with:
+      tag: ${{ github.ref_name }}
 
   registry-container-smoke:
     # Post-publish gate for the example registry image

@@ -1,0 +1,79 @@
+name: Published downloads
+run-name: Published downloads of ${{ inputs.tag }}
+
+# Tries every archive of a published release on its own system: download,
+# compare the SHA-256 with the release's checksums file, then build and run
+# the starter. release.yml calls it after publishing. Start it by hand for a
+# release that is already out:
+#
+#   gh workflow run published-downloads.yml -f tag=<version>
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: Tag of the published release
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag of the published release
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  targets:
+    runs-on: ubuntu-latest
+    outputs:
+      test-matrix: ${{ steps.route.outputs.test-matrix }}
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+      - id: route
+        run: python3 .github/ci/targets.py >> "$GITHUB_OUTPUT"
+
+  download:
+    needs: targets
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.targets.outputs.test-matrix) }}
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install FPC (macOS)
+        if: matrix.fpc-install == 'macos'
+        run: .github/ci/install-macos-fpc.sh "$TARGET"
+
+      - name: Install FPC (apt)
+        if: matrix.fpc-install == 'apt'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fp-compiler
+
+      - name: Install FPC (Windows)
+        if: matrix.fpc-install == 'official'
+        run: .github/ci/install-windows-fpc.sh "$TARGET"
+
+      - name: Verify the download and run the starter
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            python .github/ci/published_download.py -- "$TARGET" "$TAG"
+          else
+            python3 .github/ci/published_download.py -- "$TARGET" "$TAG"
+          fi
