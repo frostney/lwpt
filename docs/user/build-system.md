@@ -969,12 +969,12 @@ LWPT's own `lwpt.toml` is the reference: two build entries, `lwpt` and `lwpt-tes
 | `{package.name}`, `{package.version}` | `[package]` | Every field below |
 | `{platform.os}`, `{platform.arch}` | [The build machine](#cross-compile) | Every field below |
 | `{item.name}` | The build entry's name | The entry's own fields and hooks |
-| `{item.source}`, `{item.output}` | The entry's `source` and `output` | The entry's hooks |
+| `{item.source}`, `{item.output}` | The entry's `source` and its `output` or the default for it | The entry's hooks |
 
 A build entry takes them in `source`, `output`, `interface-version`,
 `install-name`, `soname` and `target`. Hooks and run tasks take them in
-`command`, `args`, `inputs` and `output`. Every other field, such as `flags`,
-is used as written. An unknown name is an error. Write `{{` and `}}` for
+`command`, `args`, `inputs` and `output`. Every other field of an entry, hook
+or task, such as `flags`, is used as written. An unknown name is an error. Write `{{` and `}}` for
 literal braces.
 
 ## Build a shared library

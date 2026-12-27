@@ -8,7 +8,7 @@ How LWPT tests itself: repository-owned test groups, the mock HTTP server, the b
 - **E2E crosses a real process or operating-system boundary.** Root CLI tests spawn `./build/lwpt` without `uses LWPT.Core`; package E2E tests use only their package's published API against real operating-system resources.
 - **The single most important test** is the HTTPClient binary-fetch regression in `packages/httpclient/source/HTTPClient.Test.pas`. It uses the mock HTTP server (`packages/httpclient/source/Tests.HTTPMockServer.pas`) to inject `#0` bytes into response headers and chunked bodies, deterministically pinning that HTTPClient returns response bytes unchanged.
 - **TestingPascalLibrary is the framework.** Lives in the `testing` workspace package per [ADR-0015](../adr/0015-drop-export-testing-becomes-workspace-package.md) (an earlier embedded-blob model extruded via `lwpt export testing` is retired). Each `*.Test.pas` is a self-contained program; `lwpt test` discovers it, validates a compiler-neutral request, materializes a verified compiled artifact set or compiles through the selected project compiler profile, then runs the binary and reads its current exit code. Compilation may be cached; execution never is.
-- **Fixtures are committed for small inputs (<100 KB).** Large artefacts are generated at test-run time from a deterministic seed so the repo stays small.
+- **Fixtures are committed only where a test needs a file that another tool made or that must not change.** Tests build other inputs when they run. See [Fixture strategy](#fixture-strategy).
 - **Registry lifecycle coverage is offline and cross-platform.** RFC 8032
   vectors pin signing, store tests pin immutable publication and atomic
   recovery, and a black-box E2E test exercises CLI identity, restart,
@@ -417,7 +417,7 @@ Both. The mock server is the regression net; the real artefact is the smoke test
 | Pinned Blaise v0.13.0 help and argument contracts | `tests/fixtures/compiler-drivers/blaise/v0.13.0/` |
 | TLS identities for the HTTP client | `packages/httpclient/source/fixtures/`, `packages/httpclient/tests/fixtures/` |
 
-Tests write their manifests and lockfiles themselves. `Tests.TarSynth` and `Tests.ZipSynth` build other archives, and `Tests.HTTPMockServer` serves the HTTP responses.
+Other tests write their manifests and lockfiles themselves. `Tests.TarSynth` and `Tests.ZipSynth` build other archives, and `Tests.HTTPMockServer` serves the HTTP responses.
 
 ## Mock HTTP server
 

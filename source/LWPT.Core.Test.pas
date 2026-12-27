@@ -2539,11 +2539,13 @@ const
     '[build]'#10 +
     'cli = { source = "src/cli.pas", output = "build/cli",'#10 +
     '        prebuild  = { stamp = "scripts/stamp.pas" },'#10 +
-    '        postbuild = { sign = { command = "tools/sign", args = ["{item.output}"] } } }'#10;
+    '        postbuild = { sign = { command = "tools/sign", args = ["{item.output}"] } } }'#10 +
+    'plain = { source = "src/plain.pas",'#10 +
+    '          postbuild = { sign = { command = "tools/sign", args = ["{item.output}"] } } }'#10;
 var Man: TManifest;
 begin
   Man := LoadManifest(WriteManifest('per-item-hooks', INPUT));
-  Expect<Integer>(Length(Man.BuildEntries)).ToBe(1);
+  Expect<Integer>(Length(Man.BuildEntries)).ToBe(2);
   Expect<Integer>(Length(Man.BuildEntries[0].PreBuild)).ToBe(1);
   Expect<string>(Man.BuildEntries[0].PreBuild[0].Name).ToBe('stamp');
   Expect<string>(Man.BuildEntries[0].PreBuild[0].Runnable.Command).ToBe('scripts/stamp.pas');
@@ -2553,6 +2555,8 @@ begin
   Expect<Integer>(Length(Man.BuildEntries[0].PostBuild[0].Runnable.Args)).ToBe(1);
   { {item.output} interpolates to the resolved output value. }
   Expect<string>(Man.BuildEntries[0].PostBuild[0].Runnable.Args[0]).ToBe('build/cli');
+  { Without a declared output it names the default. }
+  Expect<string>(Man.BuildEntries[1].PostBuild[0].Runnable.Args[0]).ToBe('src/plain');
 end;
 
 procedure TLoadManifestExtensions.TestUnknownSectionEmitsWarning;

@@ -57,9 +57,9 @@ built-in section. For example, LWPT refuses `[[workspaces]]` and `[[lwpt]]`
 instead of silently skipping workspace discovery or storage overrides.
 An unknown key in one of these tables is an [error in the root
 manifest](./architecture.md#manifest-model), so remove or correct it before
-you update. An unknown table with a `command` is a [run
-task](../adr/0013-run-subcommand-and-build-rename.md). LWPT ignores any other
-unknown table and prints a warning.
+you update. In the root manifest an unknown table with a `command` is a [run
+task](../adr/0013-run-subcommand-and-build-rename.md) and one with a `script` is
+an error. LWPT ignores any other unknown table there and prints a warning.
 A strict validation error stays an error. A field ignored under a permissive
 policy is a poor place to store private data. Undocumented names and
 malformed values have no reserved meaning.
@@ -262,18 +262,25 @@ exchange versioned TOML. Probe requests and capabilities use schema 1,
 build requests use schema 2 and build results use schema 1. Respect each
 driver's advertised capabilities. A driver that advertises the `library`
 output kind must record the request's `outputs.linked_name` in the library
-or report a failure.
+or report a failure. A request for Windows has no such name.
 
 LWPT runs the profile's `command` with its `args` and then `probe` or
 `compile`. The driver reads one document from standard input and writes its
 answer to standard output. It exits with 0, or with another code when the
 probe fails or the build result has `success = false`.
 
+- **Probe:** `compiler_id` repeats the request's `id`, and `version_identity` is
+  a SemVer version. A request with an empty target asks for the default, which
+  is the first `[[targets]]` entry.
+- **Build result:** a successful one lists `outputs.artifact` with the request's
+  `output_kind` as its `kind`. Every other artifact lies in one of the request's
+  output directories.
+
 | Document | Fields |
 | --- | --- |
 | Probe request | `schema`; `[compiler]` with `id`, `version_constraint`, `version_identity`; `[target]` with `os`, `architecture`, `abi`, `environment` |
 | Capabilities | `schema`, `compiler_id`, `version_identity`, `output_kinds` (`executable`, `library`, `unit`), `modes` (`dev`, `release`); one `[[targets]]` per target with the four target fields |
-| Build request | The fields of a probe request, `output_kind`, `mode`; `[inputs]` with `entry_point`, `sources`, `defines`, `extra_arguments`, `unit_paths`, `include_paths`, `resources`; `[outputs]` with `artifact`, `linked_name` for a library, `executable_directory`, `unit_directory`, `object_directory`, `resource_directory` |
+| Build request | The fields of a probe request, `output_kind`, `mode`; `[inputs]` with `entry_point`, `sources`, `defines`, `extra_arguments`, `unit_paths`, `include_paths`, `resources`; `[outputs]` with `artifact`, `linked_name` for a library outside Windows, `executable_directory`, `unit_directory`, `object_directory`, `resource_directory` |
 | Build result | `schema`, `success`; `[[diagnostics]]` with `severity` (`info`, `warning`, `error`), `code`, `message`, `path`, `line`, `column`; `[[artifacts]]` with `kind`, `path`, `digest`; `[[dependencies]]` with `name`, `version`, `source` |
 
 [Registry protocol 1](../user/registry-spec.md)

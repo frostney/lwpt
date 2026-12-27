@@ -105,8 +105,8 @@ line, and silent `registry issue-token` only the token, each instead of the
 completion line ([ADR-0049](../adr/0049-registry-remote-publication.md)). Silent
 failure suppresses ordinary progress, replays retained diagnostics and failed
 child output in event order, and ends with exactly one failed completion line
-on stderr. `--silent --verbose` is rejected because the two policies
-contradict each other. `init --silent` also requires `--yes`, `--adopt` or
+on stderr. `--silent` cannot be combined with `--verbose`, `--list`,
+`--preview` or `--schema`, whose output it would hide. `init --silent` also requires `--yes`, `--adopt` or
 `--from <program>` so an invisible prompt cannot block the invocation. Aliases follow the resolved identity, so
 `lwpt run build --silent` finishes as `lwpt build: ...`; there is deliberately
 no `lwpt --silent build`, short alias, or silent top-level help/version mode.
