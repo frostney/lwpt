@@ -60,8 +60,9 @@ identity. See [Mirrors](#mirrors).
 
 The Dockerfile's defaults pin LWPT 1.0.0 and its published digests, so
 `docker build -t lwpt-registry:1.0.0 docs/examples/registry` needs no
-arguments. For another release, override all three, taking the digests from
-that release's `lwpt-<version>-checksums.txt`:
+arguments. For another release (0.8.0 or later, the first with the `registry`
+commands), override all three, taking the digests from that release's
+`lwpt-<version>-checksums.txt`:
 
 ```sh
 docker build \
@@ -426,8 +427,8 @@ a client must read. An origin checks that the current proof fits before
 saving a new URL. Reopen any local writer after reconfiguration.
 
 **Image requirement.** Use an image built with a CLI that lists `--full`
-in `lwpt registry --help`, as the example image does. Releases through 0.11.0
-lack this option. Use the same compatible build for the
+in `lwpt registry --help`, as the example image does with its default version.
+Releases through 0.11.0 lack this option. Use the same compatible build for the
 offline check and the restored service. Replace `<version>` below with
 its tag. Mount the restored volume writable so recovery can rebuild indexes.
 
