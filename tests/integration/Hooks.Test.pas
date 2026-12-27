@@ -239,6 +239,18 @@ begin
     Expect<Boolean>(Pos('remove --set-cache', R.Stderr) > 0).ToBe(True);
   end;
   {$ENDIF}
+  {$IFDEF MSWINDOWS}
+  SetupScratchProject('[option]'#10'command = "instantfpc"'#10
+    + 'args = ["-dA", "--compiler=my fpc", "scripts/argument.pas"]'#10
+    + '[script]'#10'command = "instantfpc"'#10
+    + 'args = ["-dA", "scripts/my argument.pas"]'#10);
+  R := RunLwpt(['run', 'option'], FScratch);
+  Expect<Boolean>(Pos('remove the space from "--compiler=my fpc"',
+    R.Stderr) > 0).ToBe(True);
+  R := RunLwpt(['run', 'script'], FScratch);
+  Expect<Boolean>(Pos('remove the space from "scripts/my argument.pas"',
+    R.Stderr) > 0).ToBe(True);
+  {$ENDIF}
   SetupScratchProject('[deep]'#10'command = "instantfpc"'#10
     + 'args = ["' + StringOfChar('x', COMPILER_PATH_LIMIT - 8) + '.pas"]'#10);
   R := RunLwpt(['run', 'deep'], FScratch);
@@ -376,11 +388,13 @@ end;
 
 procedure THooksE2E.TestScriptReceivesOnlyItsArguments;
 const
-  { Fails to compile when an option does not reach the compiler. }
+  { Fails to compile when an option does not reach the compiler, or an
+    argument of the script does. }
   SCRIPT = 'program Arguments;'#10
     + '{$IF NOT DEFINED(FIRST) OR NOT DEFINED(SECOND)}'#10
     + '{$ERROR an option is missing}'#10
     + '{$ENDIF}'#10
+    + '{$IFDEF THIRD}{$ERROR an argument reached the compiler}{$ENDIF}'#10
     + 'var F: Text; i: Integer;'#10
     + 'begin'#10
     + '  Assign(F, ''arguments.txt''); Append(F);'#10
@@ -388,20 +402,22 @@ const
     + '  for i := 1 to ParamCount do Write(F, ''|'', ParamStr(i));'#10
     + '  WriteLn(F); Close(F);'#10
     + 'end.'#10;
-  OPTIONS = '{ command = "instantfpc", args = ["-dFIRST", "-dSECOND", '
-    + '"scripts/arguments.pas"';
+  OPTIONS = '{ command = "instantfpc", args = ["-dFIRST", "-Futwo words", '
+    + '"-dSECOND", ';
+  NAME = '"scripts/arguments.pas"';
 var
   R: TLwptResult;
 begin
   SetupScratchProject('[prebuild]'#10
-    + 'none = ' + OPTIONS + '] }'#10
-    + 'some = ' + OPTIONS + ', "--check", "two words"] }'#10);
+    + 'none = ' + OPTIONS + NAME + '] }'#10
+    + 'some = ' + OPTIONS + NAME + ', "-dTHIRD", "--check", "two words"] }'#10
+    + 'unrun = ' + OPTIONS + '"--skip-run", ' + NAME + ', "-dTHIRD"] }'#10);
   WriteTextFile(FScratch + '/scripts/arguments.pas', SCRIPT);
   WriteTextFile(FScratch + '/arguments.txt', '');
   R := RunLwpt(['build'], FScratch);
   Expect<Integer>(R.ExitCode).ToBe(0);
   Expect<string>(StringReplace(ReadBinaryFile(FScratch + '/arguments.txt'),
-    #13, '', [rfReplaceAll])).ToBe('0'#10'2|--check|two words'#10);
+    #13, '', [rfReplaceAll])).ToBe('0'#10'3|-dTHIRD|--check|two words'#10);
 end;
 
 procedure THooksE2E.TestBareStringDoesNotSelectInstantFPC;

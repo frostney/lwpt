@@ -120,6 +120,9 @@ type
 { Replace all inherited occurrences using platform name comparison. }
 procedure SetProcessEnvironmentEntry(const AEnvironment: TStrings;
   const AName, AValue: string);
+{ AName's value in AEnvironment, or '' without one. }
+function ProcessEnvironmentEntry(const AEnvironment: TStrings;
+  const AName: string): string;
 procedure InstallProcessTreeSignalForwarding;
 { The observer calls this only for an executing watch cycle. }
 procedure CancelWatchedProcesses;
@@ -1318,6 +1321,17 @@ begin
       EnvironmentEntryName(AEnvironment[EnvironmentIndex]), AName) then
       AEnvironment.Delete(EnvironmentIndex);
   AEnvironment.Add(AName + '=' + AValue);
+end;
+
+function ProcessEnvironmentEntry(const AEnvironment: TStrings;
+  const AName: string): string;
+var
+  Entry: string;
+begin
+  for Entry in AEnvironment do
+    if EnvironmentNamesEqual(EnvironmentEntryName(Entry), AName) then
+      Exit(Copy(Entry, Length(AName) + 2, MaxInt));
+  Result := '';
 end;
 
 procedure TLWPTProcessTree.MarkManagedChild;

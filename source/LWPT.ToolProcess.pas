@@ -20,9 +20,9 @@ type
     FInstantFPC: Boolean;
     FPrepared: Boolean;
     FSessionRoot: string;
-    function ScriptName: string;
+    function ScriptName(out AScriptIndex: Integer): string;
     {$IFDEF MSWINDOWS}
-    procedure JoinOptionsWithScript;
+    procedure PutScriptFirst(const AScriptIndex: Integer);
     {$ENDIF}
   public
     procedure PrepareBeforeSpawn; override;
@@ -109,7 +109,9 @@ begin
      SameText(ExtractFileExt(Part), '.pp') then Result := ExtractFileName(Part);
 end;
 
-function TLWPTToolProcess.ScriptName: string;
+{ AScriptIndex is the parameter that holds the script, or -1 without a named
+  one. }
+function TLWPTToolProcess.ScriptName(out AScriptIndex: Integer): string;
 var
   Index: Integer;
   {$IFDEF MSWINDOWS}
@@ -118,6 +120,7 @@ var
   Argument, Part: string;
 begin
   Result := '';
+  AScriptIndex := -1;
   { InstantFPC 3.2.2 splits the first parameter at spaces (shebang syntax)
     and stops interpreting options at the script or --. The script owns
     all further arguments. }
@@ -141,7 +144,11 @@ begin
       Part := NextArgumentPart(Argument, Index = 0);
       if Part = '' then Continue;
       if Part = '--' then Exit;
-      if Part[1] <> '-' then Exit(ExtractFileName(Part));
+      if Part[1] <> '-' then
+      begin
+        AScriptIndex := Index;
+        Exit(ExtractFileName(Part));
+      end;
       if Copy(Part, 1, Length('--set-cache=')) = '--set-cache=' then
         raise ELWPTError.Create(
           'remove --set-cache from the InstantFPC command. '
@@ -151,40 +158,65 @@ begin
 end;
 
 {$IFDEF MSWINDOWS}
-{ InstantFPC drops only its own first parameter on Windows before it starts
-  the script, where on Unix it steps over every option to the script. So an
-  option in front becomes an argument of the script, or the script's own path
-  does. It splits the first parameter at spaces, the script included, so all
-  of them go into that one. }
-procedure TLWPTToolProcess.JoinOptionsWithScript;
-var
-  Index, ScriptIndex: Integer;
-  Joined: string;
-begin
-  ScriptIndex := 0;
-  while (ScriptIndex < Parameters.Count)
-    and ((Parameters[ScriptIndex] = '') or (Parameters[ScriptIndex][1] = '-')) do
-  begin
-    { Read from standard input, or the first parameter already holds it. }
-    if (Parameters[ScriptIndex] = '--') or ((ScriptIndex = 0)
-      and (Pos(' ', Parameters[0]) > 0)) then Exit;
-    Inc(ScriptIndex);
-  end;
-  if (ScriptIndex = 0) or (ScriptIndex = Parameters.Count) then Exit;
+{ On Windows, InstantFPC drops only its first parameter before it starts the
+  script, where on Unix it steps over every option. The script would get the
+  options after the first one and its own path. So the script goes first, and
+  the compiler's options into INSTANTFPCOPTIONS, which InstantFPC puts before
+  those of its command line.
 
-  Joined := '';
-  for Index := 0 to ScriptIndex do
+  InstantFPC's own options stay in front of the script, in the first parameter,
+  which it splits at spaces. That one starts with a space: after one that
+  starts with '-', InstantFPC would pass the script's arguments that do on to
+  the compiler. }
+procedure TLWPTToolProcess.PutScriptFirst(const AScriptIndex: Integer);
+const
+  OPTIONS_VARIABLE = 'INSTANTFPCOPTIONS';
+var
+  Argument, CompilerOptions, OwnOptions, Part: string;
+  Index: Integer;
+
+  procedure RequireNoSpace(const AArgument: string);
   begin
-    if Pos(' ', Parameters[Index]) > 0 then
+    if Pos(' ', AArgument) > 0 then
       raise ELWPTError.CreateFmt('remove the space from "%s". On Windows, '
-        + 'InstantFPC options and the path of the script after them cannot '
-        + 'contain one.', [Parameters[Index]]);
-    if (Joined <> '') and (Parameters[Index] <> '') then
-      Joined := Joined + ' ';
-    Joined := Joined + Parameters[Index];
+        + 'an option of InstantFPC itself and the path of a script after '
+        + 'options cannot contain one.', [AArgument]);
   end;
-  Parameters[0] := Joined;
-  for Index := ScriptIndex downto 1 do Parameters.Delete(Index);
+
+begin
+  { The first parameter holds the script, options before it included, as a
+    shebang line does. }
+  if AScriptIndex < 1 then Exit;
+
+  CompilerOptions := '';
+  OwnOptions := '';
+  for Index := 0 to AScriptIndex - 1 do
+  begin
+    Argument := Parameters[Index];
+    while Argument <> '' do
+    begin
+      Part := NextArgumentPart(Argument, Index = 0);
+      if Part = '' then Continue;
+      if (Copy(Part, 1, 2) = '--') or (Part = '-v') or (Part = '-h') then
+      begin
+        RequireNoSpace(Part);
+        OwnOptions := OwnOptions + ' ' + Part;
+      end
+      else if Pos(' ', Part) > 0 then
+        CompilerOptions := CompilerOptions + ' "' + Part + '"'
+      else
+        CompilerOptions := CompilerOptions + ' ' + Part;
+    end;
+  end;
+  RequireNoSpace(Parameters[AScriptIndex]);
+
+  if OwnOptions <> '' then
+    Parameters[AScriptIndex] := OwnOptions + ' ' + Parameters[AScriptIndex];
+  for Index := AScriptIndex - 1 downto 0 do Parameters.Delete(Index);
+  if CompilerOptions <> '' then
+    SetProcessEnvironmentEntry(Environment, OPTIONS_VARIABLE,
+      Trim(ProcessEnvironmentEntry(Environment, OPTIONS_VARIABLE)
+      + CompilerOptions));
 end;
 {$ENDIF}
 
@@ -196,7 +228,7 @@ const
   MinimumFileName = Length('link4294967295.res');
 var
   Candidate, Parent, Script: string;
-  FileLength: Integer;
+  FileLength, ScriptIndex: Integer;
 begin
   if FPrepared then Exit;
   if FInstantFPC or IsInstantFPCCommand(Executable) then
@@ -204,10 +236,7 @@ begin
     { Reserve the directory, and only take ownership after creation. Do
       this at launch, after the scheduler has prepared the environment
       and only on cache misses that actually start a process. }
-    Script := ScriptName;
-    {$IFDEF MSWINDOWS}
-    JoinOptionsWithScript;
-    {$ENDIF}
+    Script := ScriptName(ScriptIndex);
     Parent := FSessionRoot;
     if Parent = '' then Parent := TrustedTemporaryParent(GetTempDir(False));
     Candidate := MakeTmpPath(Parent, 'ifpc');
@@ -227,6 +256,9 @@ begin
     FCachePath := Candidate;
     if Environment.Count = 0 then AppendProcessEnvironment(Environment);
     SetProcessEnvironmentEntry(Environment, 'INSTANTFPCCACHE', FCachePath);
+    {$IFDEF MSWINDOWS}
+    PutScriptFirst(ScriptIndex);
+    {$ENDIF}
   end;
   FPrepared := True;
 end;
