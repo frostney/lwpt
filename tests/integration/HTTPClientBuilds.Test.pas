@@ -6,8 +6,8 @@
   - HTTPCLIENT_NO_SOCKETS, for a target without sockets. The whole client then
     brings none in either, and every request fails with a reason.
   - HTTPCLIENT_UNICODE_STRINGS, for a program whose string type is
-    UnicodeString. The package's own test programs pass in it; `lwpt test`
-    runs them without it.
+    UnicodeString. The test programs in source/ and the HTTP/2 requests pass
+    in it; `lwpt test` runs them without it.
 
   A canary compiles the client with neither define, so that the checks for
   absent units cannot pass because the compiler's output changed. }
@@ -248,7 +248,7 @@ begin
     FindClose(Search);
   end;
   Expect<Boolean>(Count > 0).ToBe(True);
-  { The requests over HTTP/2 need a server of their own. }
+  { Not in source/ with the others, because it needs OpenSSL. }
   ExpectPass(HTTP2_REQUESTS_PROGRAM);
 end;
 
@@ -264,8 +264,8 @@ begin
     TestTypesUseNoSockets);
   Test('a client without sockets registers none and refuses every request',
     TestClientWithoutSockets);
-  Test('every httpclient test program passes with UnicodeString as its string '
-    + 'type', TestProgramsWithUnicodeStrings);
+  Test('the httpclient source tests and the HTTP/2 requests pass with '
+    + 'UnicodeString as the string type', TestProgramsWithUnicodeStrings);
 end;
 
 begin
