@@ -10,7 +10,7 @@ import tempfile
 
 from packaged_starter import expected_version, starter
 from release_archives import ROOT, archive_name, base_name, binary_name, checksums_name
-from release_links import require
+from release_links import REPO, require
 from targets import TARGETS
 
 
@@ -53,7 +53,8 @@ if __name__ == "__main__":
     parser.add_argument("target", choices=[t.name for t in TARGETS])
     parser.add_argument("tag", help="tag of a published release")
     args = parser.parse_args()
-    server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
-    repository = os.environ.get("GITHUB_REPOSITORY", "frostney/lwpt")
+    # A fork's run checks the fork's own release.
+    name = os.environ.get("GITHUB_REPOSITORY")
+    repository = f"{os.environ['GITHUB_SERVER_URL']}/{name}" if name else REPO
     selected, = (t for t in TARGETS if t.name == args.target)
-    check(f"{server}/{repository}/releases/download", selected, args.tag)
+    check(f"{repository}/releases/download", selected, args.tag)
