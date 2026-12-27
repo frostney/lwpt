@@ -57,7 +57,9 @@ built-in section. For example, LWPT refuses `[[workspaces]]` and `[[lwpt]]`
 instead of silently skipping workspace discovery or storage overrides.
 An unknown key in one of these tables is an [error in the root
 manifest](./architecture.md#manifest-model), so remove or correct it before
-you update.
+you update. An unknown table with a `command` is a [run
+task](../adr/0013-run-subcommand-and-build-rename.md). LWPT ignores any other
+unknown table and prints a warning.
 A strict validation error stays an error. A field ignored under a permissive
 policy is a poor place to store private data. Undocumented names and
 malformed values have no reserved meaning.
@@ -234,7 +236,8 @@ require a new version and a transition that keeps 1.x clients working.
 A command error can precede any JSON output.
 
 Omit [`--silent`](./tooling.md#command-completion-timing) when reading
-JSON on stdout. It conflicts with `--list` and `--preview`. For other
+JSON on stdout. It conflicts with `--list`, `--preview`, `--schema` and
+`--verbose`. For other
 stdout reports, a successful silent invocation can emit only a completion
 line, even with `--json` or `--inventory`. A file requested with
 `test --report <file>` still receives its JSON report.
@@ -259,7 +262,20 @@ exchange versioned TOML. Probe requests and capabilities use schema 1,
 build requests use schema 2 and build results use schema 1. Respect each
 driver's advertised capabilities. A driver that advertises the `library`
 output kind must record the request's `outputs.linked_name` in the library
-or report a failure. [Registry protocol 1](../user/registry-spec.md)
+or report a failure.
+
+LWPT runs the profile's `command` with its `args` and then `probe` or
+`compile`. The driver reads one document from standard input, writes its answer
+to standard output and exits with 0.
+
+| Document | Fields |
+| --- | --- |
+| Probe request | `schema`; `[compiler]` with `id`, `version_constraint`, `version_identity`; `[target]` with `os`, `architecture`, `abi`, `environment` |
+| Capabilities | `schema`, `compiler_id`, `version_identity`, `output_kinds` (`executable`, `library`, `unit`), `modes` (`dev`, `release`); one `[[targets]]` per target with the four target fields |
+| Build request | The fields of a probe request, `output_kind`, `mode`; `[inputs]` with `entry_point`, `sources`, `defines`, `extra_arguments`, `unit_paths`, `include_paths`, `resources`; `[outputs]` with `artifact`, `linked_name` for a library, `executable_directory`, `unit_directory`, `object_directory`, `resource_directory` |
+| Build result | `schema`, `success`; `[[diagnostics]]` with `severity` (`info`, `warning`, `error`), `code`, `message`, `path`, `line`, `column`; `[[artifacts]]` with `kind`, `path`, `digest`; `[[dependencies]]` with `name`, `version`, `source` |
+
+[Registry protocol 1](../user/registry-spec.md)
 defines its own identity, wire format, verification and evolution rules.
 Follow its field and encoding rules even when a CLI report would allow
 extra fields.

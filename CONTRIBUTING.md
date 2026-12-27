@@ -62,13 +62,13 @@ Use [conventional commits](https://www.conventionalcommits.org/) (`feat:`, `fix:
 2. **Surprising without context** — a future reader will wonder "why did they do it this way?"
 3. **The result of a real trade-off** — there were genuine alternatives and you picked one for specific reasons.
 
-If any are missing, skip it. Most PRs do not produce an ADR. Format is in `.agents/skills/grill-with-docs/ADR-FORMAT.md` (or the inline pattern in the existing ADRs — one paragraph plus optional sections).
+If any are missing, skip it. Most PRs do not produce an ADR. Format is in `.agents/skills/domain-modeling/ADR-FORMAT.md` (or the inline pattern in the existing ADRs — one paragraph plus optional sections).
 
 ## Workspace packages
 
 LWPT ships five workspace packages under `packages/<name>/` — `httpclient`, `cli`, `semver`, `toml`, `testing`. Each is a standalone Object Pascal project (own `lwpt.toml`, own `source/`, own tests, own version). Per [ADR-0017](./docs/adr/0017-packages-lwpt-canonical.md), **LWPT is the canonical source** for every package (no upstream to defer to; GocciaScript is a sister project committed to Path A adoption, not an authority).
 
-The Hard Constraint is **"Packages own their contents"** — the root LWPT manifest discovers each package via `[workspaces]` and consumes its published API; each package owns its versioning, lifecycle hooks, test policy, and public surface. **Format scope follows the root-owns-by-default rule**: the root's `[format]` walks workspace packages too (the LWPT root's `[format].include` covers `packages/**/*.pas` + `packages/**/*.inc`), and a package can opt out by declaring its own `[format]` section in `packages/<name>/lwpt.toml`.
+The Hard Constraint is **"Packages own their contents"** — the root LWPT manifest discovers each package via `[workspaces]` and consumes its published API; each package owns its versioning, lifecycle hooks, test policy, and public surface. **Format scope follows the root-owns-by-default rule**: the root's `[format]` walks workspace packages too (the LWPT root's `[format].include` covers `packages/**/*.pas` + `packages/**/*.inc`), and the root leaves a package out through its own `[format].exclude`. A package's own `[format]` section applies only when `lwpt format` runs inside that package.
 
 If you need to change a package:
 

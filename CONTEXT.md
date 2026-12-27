@@ -223,9 +223,11 @@ not install one), "compiler wrapper".
 
 **Compiler profile**:
 A named root-manifest `[compiler.profiles.<name>]` entry that selects a
-compiler driver plus an optional runnable command, version constraint, and
-`inputs`: the files and directories the command reads that no argument names,
-which the build and test fingerprints hash.
+compiler driver plus an optional runnable command with ordered `args`, a
+version constraint, `inputs`: the files and directories the command reads that
+no argument names, which the build and test fingerprints hash, and
+`program-independent`, which lets test programs share compiled units
+([ADR-0082](./docs/adr/0082-shared-units-for-a-pinned-compiler.md)).
 `[compiler].default` names the project profile and a build entry's `compiler`
 overrides it; dependency manifests can neither declare nor select one.
 *Avoid*: "toolchain", "compiler config", "executable" / "script" (retired
@@ -402,7 +404,7 @@ metadata, decides liveness, so a crashed producer releases it.
 ### Manifest interpolation
 
 **Placeholder**:
-A `{name}` token in a manifest string field that the loader substitutes at parse time. LWPT uses two dialects on disjoint surfaces: `{user}` / `{repository}` / `{ref}` apply *only* inside `[sources]` URL templates; the build-lifecycle dialect applies everywhere else that takes substitution — `[build].<entry>.<field>`, top-level hook section fields, per-entry hook fields, and run-task command fields. The build-lifecycle vars are `{package.name}` and `{package.version}` (from `[package]`), `{item.name}` / `{item.source}` / `{item.output}` (per-item context, valid only inside per-entry hook fields or `[build].<entry>` fields), and `{platform.os}` / `{platform.arch}` (host platform). Unknown placeholders are a hard error at manifest load, with the unknown var named in the message.
+A `{name}` token in a manifest string field that the loader substitutes at parse time. LWPT uses two dialects on disjoint surfaces: `{user}` / `{repository}` / `{ref}` apply *only* inside `[sources]` URL templates; the build-lifecycle dialect applies everywhere else that takes substitution — a build entry's `source`, `output`, library names and `target`, top-level hook section fields, per-entry hook fields, and run-task command fields. The build-lifecycle vars are `{package.name}` and `{package.version}` (from `[package]`), `{item.name}` (valid in those build entry fields and in per-entry hook fields), `{item.source}` / `{item.output}` (valid only in per-entry hook fields), and `{platform.os}` / `{platform.arch}` (host platform). Unknown placeholders are a hard error at manifest load, with the unknown var named in the message.
 *Avoid*: "interpolation" alone (the process, not the thing), "variable" (suggests assignable; placeholders are read-only at substitution time), "template variable" (overloaded with `[sources]` template terms).
 
 **Value mirror (GocciaScript)**:

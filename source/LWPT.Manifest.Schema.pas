@@ -331,7 +331,7 @@ const
       Scope: mscRootOnly;
       InvalidPolicy: mipError; UnknownKeyPolicy: mukError;
       FirstField: msfLintRuleSets; LastField: msfLintSeverity;
-      Description: 'Explicit interpreted lint rules and workspace policy.'),
+      Description: 'Explicit interpreted lint rules and policy. A workspace member can declare its own; a dependency''s is ignored.'),
     (Path: '[health]'; TopLevelNames: 'health'; Shape: 'table';
       Scope: mscAllManifests;
       InvalidPolicy: mipError; UnknownKeyPolicy: mukError;

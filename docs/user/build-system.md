@@ -456,7 +456,6 @@ LWPT's own `lwpt.toml` registers itself with two build entries (excerpt):
 ```toml
 [package]
 name = "lwpt"
-version = "0.7.0"
 units = ["source"]
 
 [build]
@@ -936,7 +935,7 @@ extra = { source = "src/extra.pas", default = false } # built only when asked fo
 ```
 
 - `source` (required): the program/`.dpr`/`.pas` file FPC compiles.
-- `output` (optional): the binary path; defaults to `ChangeFileExt(source, '')`. On Windows, `.exe` is appended automatically when missing. A library takes its [platform's name](#build-a-shared-library).
+- `output` (optional): the binary path; defaults to the source path without its extension, or to `build/<package name>` for the single-entry form `[build] source = "src/app.pas"`. On Windows, `.exe` is appended automatically when missing. A library takes its [platform's name](#build-a-shared-library).
 - `kind` (optional): `program` (the default) or `library`. `interface-version`,
   `install-name` and `soname` apply to a [library](#build-a-shared-library).
 - `depends` (optional): entries that must publish successfully before this
@@ -962,6 +961,21 @@ extra = { source = "src/extra.pas", default = false } # built only when asked fo
   preventing sanitisation collisions without creating unbounded paths.
 
 LWPT's own `lwpt.toml` is the reference: two build entries, `lwpt` and `lwpt-testing`.
+
+### Placeholders
+
+| Placeholder | Stands for | Valid in |
+| --- | --- | --- |
+| `{package.name}`, `{package.version}` | `[package]` | Every field below |
+| `{platform.os}`, `{platform.arch}` | [The build machine](#cross-compile) | Every field below |
+| `{item.name}` | The build entry's name | The entry's own fields and hooks |
+| `{item.source}`, `{item.output}` | The entry's `source` and `output` | The entry's hooks |
+
+A build entry takes them in `source`, `output`, `interface-version`,
+`install-name`, `soname` and `target`. Hooks and run tasks take them in
+`command`, `args`, `inputs` and `output`. Every other field, such as `flags`,
+is used as written. An unknown name is an error. Write `{{` and `}}` for
+literal braces.
 
 ## Build a shared library
 
@@ -1237,7 +1251,7 @@ source = "source/recorder.pas"
 target = { os = "{platform.os}", architecture = "{platform.arch}" }
 ```
 
-Every string in `target` takes the placeholders of `source` and `output`.
+Every string in `target` takes the [placeholders](#placeholders) of `source` and `output`.
 `{platform.os}` gives `darwin`, `linux`, `windows`, `freebsd`, `netbsd`,
 `openbsd`, `android`, `aix` or `solaris`, and `{platform.arch}` gives `x86_64`,
 `aarch64`, `x86`, `arm`, `powerpc64` or `powerpc`. The FPC driver reads

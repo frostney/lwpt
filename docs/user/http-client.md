@@ -53,14 +53,14 @@ limits set and is refused.
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `MaxResponseBodyBytes` | 64 MiB | A larger body raises `EHTTPResponseTooLarge`, before it is read when the server names its length |
+| `MaxResponseBodyBytes` | 64 MiB | A larger body raises `EHTTPResponseTooLarge`, before it is read when the server names its length. At most 2,147,483,647 |
 | `MaxResponseHeaderBytes` | 64 KiB | For the response's head, interim responses included |
 | `RequestTimeoutMilliseconds` | 120 s | For the whole request, redirects included. `HTTP_NO_TIMEOUT` sets none |
 | `MaximumRedirects` | 20 | The redirect after that is the answer, or an error with `RedirectLimitIsError` |
 | `RedirectMode` | `hrmFollow` | `hrmManual` returns a redirect; `hrmError` raises |
 | `Destination` | Any host | See [limit where a request may go](#limit-where-a-request-may-go) |
 | `HostCheck`, `MethodHostCheck` | None | A check of your own, see below |
-| `ConnectAddress` | None | An IPv4 address to connect to first instead of looking the host up |
+| `ConnectAddress` | None | An IPv4 address to connect to first instead of looking the host up. Redirects look theirs up. Not allowed together with `papDeny` |
 | `TLS` | System trust | Trust anchors and a client certificate ([ADR-0050](../adr/0050-outbound-tls-client-options.md)) |
 | `URLParser` | The package's | See [use your own URL rules](#use-your-own-url-rules) |
 | `ContentDecoder` | None | See [receive compressed bodies](#receive-compressed-bodies) |

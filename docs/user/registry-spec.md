@@ -959,14 +959,8 @@ complete examples are the files under
 
 ## Implementation boundary
 
-This specification does not itself define a manifest source kind; the
-`registry:` dependency source that consumes it is recorded in
-[ADR-0051](../adr/0051-registry-dependency-sources.md). Nor does it add a
-subcommand, storage engine, background daemon, or hosted service to LWPT.
-Those choices belong to the implementation issues under
-[#29](https://github.com/frostney/lwpt/issues/29).
-
-The implementation PR that chooses the executable interface, command shape,
-storage layout, or server lifecycle MUST add an ADR recording the decision.
-The ADR is written when that implementation exists, not as part of this
-protocol-planning issue.
+This specification defines the protocol only. These records describe LWPT's
+implementation: the [origin](../adr/0043-self-hosted-registry-origin.md), the
+[mirror](../adr/0045-verified-registry-mirror.md),
+[publication](../adr/0049-registry-remote-publication.md) and the
+[`registry:` dependency source](../adr/0051-registry-dependency-sources.md).

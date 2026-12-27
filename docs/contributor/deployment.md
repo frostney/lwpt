@@ -309,7 +309,7 @@ There are no hand-built release artefacts. If `ci.yml` is broken at tag time, fi
 For an urgent CVE in an LWPT-canonical package or in a system TLS backend on Linux:
 
 1. Patch on `main` with the fix + a `*.Test.pas` proving the fix.
-2. Tag the patch version (`0.1.1`) — go straight from `0.1.0` to `0.1.1`, no pre-release.
+2. Cut the patch version with the [release process](#release-process): `release.yml` needs the changelog section and version bump that its PR adds. Go straight from `1.0.0` to `1.0.1`, with no pre-release.
 3. The release notes name the CVE explicitly so downstream users can audit.
 
 TLS on Windows (SChannel, both directions) and macOS (SecureTransport) is updated by the OS vendor. Linux OpenSSL CVE responses belong to the runtime provider; LWPT loads that library but does not ship it.
