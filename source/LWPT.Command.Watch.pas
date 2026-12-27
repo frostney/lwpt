@@ -183,7 +183,7 @@ begin
       if AOptions.Kind = 'test' then
         Result := RunTestsWithReport(MANIFEST_FILE, AOptions.Jobs, AOptions.Bail,
           AOptions.Verbose, False, AOptions.Selectors, nil, UseCache,
-          AReport, AOptions.Priorities)
+          AReport, AOptions.Priorities, AOptions.Release)
       else
       begin
         Entries := AOptions.Entries;

@@ -59,6 +59,8 @@ type
     ProjectSearch: TLWPTProjectSearchState;
   end;
 
+{ The mode and what it defines, the same for a build and for a test. }
+procedure SetBuildMode(var ARequest: TLWPTBuildRequest; const ARelease: Boolean);
 function ConfigureProjectSearch(var ARequest: TLWPTBuildRequest;
   const AConfigurationFile: string; const ADriver: TLWPTCompilerDriver;
   const APascalSource: Boolean): TLWPTProjectSearchState;
@@ -68,7 +70,7 @@ function ConfigurePascalSourceInputs(var ARequest: TLWPTBuildRequest;
 function  CreatePascalCompilerProcess(const ASrcFile: string;
   const AUnitPaths, AExtraArguments: array of string; out AOutBin: string;
   out ARequest: TLWPTBuildRequest; const ABuildRoot: string;
-  const ADriver: TLWPTCompilerDriver;
+  const ADriver: TLWPTCompilerDriver; const ARelease: Boolean = False;
   const AConfigurationFile: string = CFG_FILE;
   const AInput: PLWPTCompilerInput = nil): TProcess;
 procedure AddDeclaredOutputs(const AMan: TManifest;
@@ -231,6 +233,12 @@ begin
     end;
 end;
 
+procedure SetBuildMode(var ARequest: TLWPTBuildRequest; const ARelease: Boolean);
+begin
+  ARequest.Mode := BuildModeName(ARelease);
+  if ARelease then AppendStrings(ARequest.Inputs.Defines, ['PRODUCTION']);
+end;
+
 function ConfigureProjectSearch(var ARequest: TLWPTBuildRequest;
   const AConfigurationFile: string; const ADriver: TLWPTCompilerDriver;
   const APascalSource: Boolean): TLWPTProjectSearchState;
@@ -319,7 +327,7 @@ end;
 function CreatePascalCompilerProcess(const ASrcFile: string;
   const AUnitPaths, AExtraArguments: array of string; out AOutBin: string;
   out ARequest: TLWPTBuildRequest; const ABuildRoot: string;
-  const ADriver: TLWPTCompilerDriver;
+  const ADriver: TLWPTCompilerDriver; const ARelease: Boolean;
   const AConfigurationFile: string; const AInput: PLWPTCompilerInput): TProcess;
 var
   Invocation: TLWPTBuildRequest;
@@ -360,6 +368,7 @@ begin
     { Describe the compilation before the selected driver adapts it. }
     ARequest := ADriver.CreateBuildRequest(ASrcFile, AOutBin);
     AOutBin := ARequest.Outputs.Artifact;
+    SetBuildMode(ARequest, ARelease);
     ProjectSearch := ConfigurePascalSourceInputs(ARequest, AUnitPaths, AExtraArguments,
       AConfigurationFile, ADriver);
     ARequest.Outputs.ExecutableDirectory := BuildDir;

@@ -193,6 +193,14 @@ begin
   Expect<Boolean>(Pos('cache hit:', Run.Stdout) > 0).ToBe(True);
   Expect<Boolean>(Pos('note: changed', Run.Stdout + Run.Stderr) > 0)
     .ToBe(True);
+
+  { The step hears the mode of the run, not always the default one. }
+  AddProgram('First', 'source/First.Test.pas release '
+    + LowerCase({$I %FPCTARGETOS%}));
+  AddStep(TELL_CONTEXT);
+  Run := RunTests(['--mode=release']);
+  DumpRunFailure('step of a release run', Run, 0);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
 end;
 
 procedure TTestPostbuildIntegration.TestStepReadsLinkFiles;

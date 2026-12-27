@@ -41,14 +41,15 @@ function CmdTest(const AManifestPath: string;
   const ASelectors: TStrings;
   const ACompilerHost: TLWPTCompilerHost;
   const AUseCache: Boolean = True; const AReportPath: string = '';
-  const APriorities: TStrings = nil): Integer; overload;
+  const APriorities: TStrings = nil;
+  const ARelease: Boolean = False): Integer; overload;
 { Watch prepares the destination before selection. The same report
   retains that snapshot until the cycle publishes its result. }
 function RunTestsWithReport(const AManifestPath: string;
   const AJobs, ABail: Integer; const AVerbose, AInventory: Boolean;
   const ASelectors: TStrings; const ACompilerHost: TLWPTCompilerHost;
   const AUseCache: Boolean; const AReport: TLWPTTestReport;
-  const APriorities: TStrings): Integer;
+  const APriorities: TStrings; const ARelease: Boolean): Integer;
 
 function ListTests(const AManifestPath: string;
   const ASelectors: TStrings; const AJSON: Boolean): Integer;
@@ -107,6 +108,7 @@ type
   TLWPTTestCacheContext = record
     Cache: TLWPTBuildCache;
     UseCache: Boolean;
+    Release: Boolean;
     ManifestPath: string;
     ManifestContentHash: string;
     ConfigurationPath: string;
@@ -1373,7 +1375,7 @@ var
   Status: TLWPTTestJobStatus;
 begin
   HookLabel := 'postbuild "' + AHook.Name + '"';
-  Environment := BuildHookContext(BUILD_MODE_DEV, FTarget);
+  Environment := BuildHookContext(BuildModeName(FCacheContext.Release), FTarget);
   AppendStrings(Environment, LinkFileEnvironment(ALinkMap,
     AStaging.ObjectDirectory));
   AppendStrings(Environment, [BUILD_ENTRY_ENV + '=' + ASource,
@@ -1467,7 +1469,8 @@ var
   begin
     CompilerProcess := CreatePascalCompilerProcess(FJobs[AIndex].Source,
       FUnitPaths, CompilerArguments, Binary, BuildRequest, FBuildRoot,
-      FCompilerDriver, FRunConfigurationPath, @CompilerInput);
+      FCompilerDriver, FCacheContext.Release, FRunConfigurationPath,
+      @CompilerInput);
     PublicationRequest.UnitViewKey := CompilerInput.UnitViewKey;
     PublicationRequest.ProjectSearch := CompilerInput.ProjectSearch;
     PublicationRequest.CheckUnitView := True;
@@ -2860,7 +2863,8 @@ function RunTests(const AManifestPath: string;
   const AJobs, ABail: Integer; const AVerbose, AInventory: Boolean;
   const ASelectors: TStrings;
   const ACompilerHost: TLWPTCompilerHost; const AUseCache: Boolean;
-  const AReport: TLWPTTestReport; const APriorities: TStrings): Integer;
+  const AReport: TLWPTTestReport; const APriorities: TStrings;
+  const ARelease: Boolean): Integer;
 var
   Man: TManifest;
   DiscoveredTests, Tests: TStringList;
@@ -2887,7 +2891,7 @@ var
     AReport.Phase := PhasePosttest;
     if not AInventory and not WatchCancelled then
       RunHooks('posttest', Man.PostTest, ProjectRoot, ResolveTmpDir(Man),
-        Session.SessionRoot, BuildHookContext(BUILD_MODE_DEV, TestTarget));
+        Session.SessionRoot, BuildHookContext(BuildModeName(ARelease), TestTarget));
     AReport.Phase := PhaseCleanup;
     Session.Finish(ASuccess, ADetail);
     for WarningIndex := 0 to Session.CleanupWarnings.Count - 1 do
@@ -2909,6 +2913,7 @@ begin
   Cache := nil;
   CacheContext := Default(TLWPTTestCacheContext);
   CacheContext.UseCache := AUseCache;
+  CacheContext.Release := ARelease;
   try
     try
       Result := 1;
@@ -2964,7 +2969,7 @@ begin
             Session.SessionReference, ')');
           AReport.Phase := PhasePretest;
           RunHooks('pretest', Man.PreTest, ProjectRoot, ResolveTmpDir(Man),
-            Session.SessionRoot, BuildHookContext(BUILD_MODE_DEV, TestTarget));
+            Session.SessionRoot, BuildHookContext(BuildModeName(ARelease), TestTarget));
           AReport.Phase := PhaseSetup;
           if Length(Man.PreTest) > 0 then RefreshWatchInputs(CacheContext.UseCache);
         end;
@@ -3074,7 +3079,10 @@ begin
           WriteLn(ErrOutput, 'warning: ', TemporaryWarning);
         MarkWatchReady;
         if not AInventory then
+        begin
+          WriteLn('test mode: ', BuildModeName(ARelease));
           WriteLn('effective workers: ', Scheduler.EffectiveWorkerCount);
+        end;
         try
           Scheduler.Run;
         except
@@ -3150,11 +3158,11 @@ function RunTestsWithReport(const AManifestPath: string;
   const AJobs, ABail: Integer; const AVerbose, AInventory: Boolean;
   const ASelectors: TStrings; const ACompilerHost: TLWPTCompilerHost;
   const AUseCache: Boolean; const AReport: TLWPTTestReport;
-  const APriorities: TStrings): Integer;
+  const APriorities: TStrings; const ARelease: Boolean): Integer;
 begin
   try
     Result := RunTests(AManifestPath, AJobs, ABail, AVerbose, AInventory,
-      ASelectors, ACompilerHost, AUseCache, AReport, APriorities);
+      ASelectors, ACompilerHost, AUseCache, AReport, APriorities, ARelease);
   except
     on E: Exception do
     begin
@@ -3170,14 +3178,15 @@ function CmdTest(const AManifestPath: string;
   const AJobs, ABail: Integer; const AVerbose, AInventory: Boolean;
   const ASelectors: TStrings;
   const ACompilerHost: TLWPTCompilerHost; const AUseCache: Boolean;
-  const AReportPath: string; const APriorities: TStrings): Integer;
+  const AReportPath: string; const APriorities: TStrings;
+  const ARelease: Boolean): Integer;
 var
   Report: TLWPTTestReport;
 begin
   Report := TLWPTTestReport.Create(AReportPath);
   try
     Result := RunTestsWithReport(AManifestPath, AJobs, ABail, AVerbose, AInventory,
-      ASelectors, ACompilerHost, AUseCache, Report, APriorities);
+      ASelectors, ACompilerHost, AUseCache, Report, APriorities, ARelease);
   finally
     Report.Free;
   end;
