@@ -275,6 +275,13 @@ probe fails or the build result has `success = false`.
 - **Build result:** a successful one lists `outputs.artifact` with the request's
   `output_kind` as its `kind`. Every other artifact lies in one of the request's
   output directories.
+- **Values LWPT does not have:** it sends an empty string or array. In 1.0
+  `resources` and `resource_directory` are always empty.
+- **Values a driver must fill:** every field of the capabilities, except a
+  target's `abi` and `environment`. In a build result, `schema` and `success`,
+  a diagnostic's `severity` and `message`, an artifact's `kind` and `path`, and
+  a dependency's `name`. The rest is optional, and LWPT does not check
+  `digest`.
 
 | Document | Fields |
 | --- | --- |

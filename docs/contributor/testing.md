@@ -249,10 +249,10 @@ var
   P: TProcess;
   ExitStatus: Integer;
 begin
-  SetCurrentDir('tests/e2e/fixtures/diamond/root');
+  SetCurrentDir('tests/fixtures/diamond/root');
   P := TProcess.Create(nil);
   try
-    P.Executable := ExpandFileName('../../../../../build/lwpt');
+    P.Executable := ExpandFileName('../../../../build/lwpt');
     P.Parameters.Add('install');
     P.Execute;
     ExitStatus := FinishChild(P);
@@ -261,8 +261,8 @@ begin
   end;
   Expect<Integer>(ExitStatus).ToBe(0);
   ExpectTrue(FileExists('lwpt.lock'), 'install must write lwpt.lock');
-  ExpectTrue(DirectoryExists('.lwpt/modules/leaf-a'),
-             'install must extract leaf-a');
+  ExpectTrue(DirectoryExists('.lwpt/modules/leaf-c'),
+             'install must extract leaf-c');
 end;
 ```
 

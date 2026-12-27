@@ -11,7 +11,8 @@ handler signatures unchanged. LWPT 1.0.0 ships `cli` 0.15.0, LWPT 0.12.0 and
 `cli` 0.6.0, which lacks `StrictSingleDash`, `StrictTopLevelFlags`,
 `ExactCommandNames` and the other additions the notes below list for 0.7.0
 and later. LWPT 0.8.0 and 0.8.1 ship `cli` 0.5.1, and earlier releases ship
-older versions; none of them has the host settings below. The
+older versions. Of the host settings below, versions 0.5.0 and 0.5.1 have
+`OnCommandPrepared` and `OnCommandCompleted`, and older ones have none. The
 [consumer guide](consumer-guide.md) shows how to add the package to a
 project.
 

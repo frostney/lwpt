@@ -935,7 +935,7 @@ extra = { source = "src/extra.pas", default = false } # built only when asked fo
 ```
 
 - `source` (required): the program/`.dpr`/`.pas` file FPC compiles.
-- `output` (optional): the binary path; defaults to the source path without its extension, or to `build/<package name>` for the single-entry form `[build] source = "src/app.pas"`. On Windows, `.exe` is appended automatically when missing. A library takes its [platform's name](#build-a-shared-library).
+- `output` (optional): the binary path; defaults to the source path without its extension, or to `build/<package name>` for the single-entry form `[build] source = "src/app.pas"`. For a Windows target, `.exe` is added to a name without an extension. `app-1.0.0` counts as having one, so write `app-1.0.0.exe` there. A library takes its [platform's name](#build-a-shared-library).
 - `kind` (optional): `program` (the default) or `library`. `interface-version`,
   `install-name` and `soname` apply to a [library](#build-a-shared-library).
 - `depends` (optional): entries that must publish successfully before this
@@ -969,7 +969,7 @@ LWPT's own `lwpt.toml` is the reference: two build entries, `lwpt` and `lwpt-tes
 | `{package.name}`, `{package.version}` | `[package]` | Every field below |
 | `{platform.os}`, `{platform.arch}` | [The build machine](#cross-compile) | Every field below |
 | `{item.name}` | The build entry's name | The entry's own fields and hooks |
-| `{item.source}`, `{item.output}` | The entry's `source` and its `output` or the default for it | The entry's hooks |
+| `{item.source}`, `{item.output}` | The entry's `source` and its `output` or the default for it. In a `postbuild` hook, `{item.output}` is the [private file that is published afterwards](#session-staging-and-public-outputs) | The entry's hooks |
 
 A build entry takes them in `source`, `output`, `interface-version`,
 `install-name`, `soname` and `target`. Hooks and run tasks take them in
