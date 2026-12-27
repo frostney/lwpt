@@ -587,6 +587,8 @@ var
       Second.WaitFor;
       if Second.IsOpener then
         Result := Result + ', opens for others';
+      if Assigned(Second.FatalException) then
+        Result := Result + ', fails';
     finally
       Second.Free;
     end;

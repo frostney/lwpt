@@ -96,7 +96,7 @@ type
   protected
     procedure Execute; override;
   public
-    HasReturned, IsOpener: Boolean;
+    IsOpener: Boolean;
     constructor Create(const APool: THTTPConnectionPool;
       const ATimeoutMilliseconds: QWord);
   end;
@@ -146,7 +146,6 @@ begin
   Limits := THTTPRequestLimits.Create(FTimeoutMilliseconds, nil);
   try
     FPool.Share(ORIGIN, Limits, IsOpener);
-    HasReturned := True;
   finally
     Limits.Free;
   end;
@@ -570,13 +569,17 @@ var
   var
     IsOpener: Boolean;
     Second: TSharingThread;
+    WaitCount: Integer;
   begin
     FPool.Share(ORIGIN, Limits, IsOpener);
     Result := BoolToStr(IsOpener, 'opens', 'opens its own');
+    WaitCount := FPool.WaitCount;
     Second := TSharingThread.Create(FPool, ATimeoutMilliseconds);
     try
-      Sleep(SHORT_TIMEOUT_MILLISECONDS);
-      if not Second.HasReturned then
+      { A busy machine can start the thread late. }
+      while not Second.Finished and (FPool.WaitCount = WaitCount) do
+        Sleep(1);
+      if FPool.WaitCount > WaitCount then
         Result := Result + ', waits';
       if ATimeoutMilliseconds < HTTP_NO_TIMEOUT then
         Second.WaitFor;
@@ -584,6 +587,8 @@ var
       Second.WaitFor;
       if Second.IsOpener then
         Result := Result + ', opens for others';
+      if Assigned(Second.FatalException) then
+        Result := Result + ', fails';
     finally
       Second.Free;
     end;
@@ -595,7 +600,7 @@ begin
     { The first one fails. }
     Expect<string>(Outcome(HTTP_NO_TIMEOUT, False)).ToBe('opens, waits');
     { The second one's time runs out. }
-    Expect<string>(Outcome(SHORT_TIMEOUT_MILLISECONDS * 2, False))
+    Expect<string>(Outcome(SHORT_TIMEOUT_MILLISECONDS, False))
       .ToBe('opens, waits');
     { The first one's connection is its own, and so is each later one's. }
     Expect<string>(Outcome(HTTP_NO_TIMEOUT, True)).ToBe('opens, waits');
