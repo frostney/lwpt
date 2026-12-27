@@ -3206,10 +3206,11 @@ const
   {$IF DEFINED(LINUX) OR DEFINED(ANDROID)}
   AT_SYMLINK_NOFOLLOW_LWPT = $00000100;
   O_NONBLOCK_LWPT = $00000800;
-  { Linux AArch64 overrides the asm-generic directory and no-follow bits.
-    FPC 3.2.2 exposes the asm-generic values on that target, so these values
-    must follow the target UAPI rather than the RTL constants. }
-  {$IF DEFINED(CPUAARCH64) OR (DEFINED(ANDROID) AND DEFINED(CPUARM))}
+  { Linux gives these processors its own directory and no-follow bits. FPC
+    3.2.2 declares the generic values for AArch64, so the values here follow
+    the kernel's headers and not the run-time library. }
+  {$IF DEFINED(CPUAARCH64) OR DEFINED(CPUARM) OR DEFINED(CPUPOWERPC) OR
+    DEFINED(CPUM68K)}
   O_DIRECTORY_LWPT = $00004000;
   O_NOFOLLOW_LWPT = $00008000;
   {$ELSE}
