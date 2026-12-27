@@ -325,6 +325,16 @@ jobs:
           fi
           echo "OK: install.sh installed ${TAG} and the binary reports it"
 
+  published-downloads:
+    # Post-publish gate: each archive just published, on its own system.
+    needs: publish
+    if: ${{ needs.publish.result == 'success' }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/published-downloads.yml
+    with:
+      tag: ${{ github.ref_name }}
+
   registry-container-smoke:
     # Post-publish gate for the example registry image
     # (docs/examples/registry): build it from the linux-x64 archive just
