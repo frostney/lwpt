@@ -312,7 +312,13 @@ Put a dependency in `[dependencies]` if another project needs it to compile
 your library. Use `[dev-dependencies]` for a test library, generator or other
 tool used only when developing the project. Both sections accept the same
 sources, version constraints and file filters. Each name can occur only
-once across them, even with different capitalization.
+once across them, even with different capitalization. A name consists of
+letters, digits, `-` and `_`, as does the `[package].name` of a workspace
+member, because it becomes a directory below `.lwpt/modules/`.
+
+A local source in your project can be any directory, such as `../checks`. A
+package you download can only use local sources it contains, written relative
+to its own `lwpt.toml`.
 
 A local install includes both sections of the root and each selected
 workspace member. An explicit dependency on a different directory under

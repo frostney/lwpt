@@ -53,7 +53,7 @@ type
     procedure TestInstallAfterManifestEditPrunesReplacedArchive;
     procedure TestUnchangedReinstallPrunesNothing;
     procedure TestInstallAfterManifestRemovalKeepsPackage;
-    procedure TestInstallIgnoresUnsafeKeyThatLeftTheLock;
+    procedure TestInstallRefusesUnsafeLockKey;
     procedure TestInstallPruneFailureRollsBack;
     procedure TestInterruptedInstallPruneIsRepaired;
     procedure TestInterruptedPruneOfAliasedArchiveIsRepaired;
@@ -1887,28 +1887,26 @@ begin
     + '/.lwpt/archives/shared-v1.0.0.tar.gz')).ToBe(ArchiveHash);
 end;
 
-procedure TInstallGitGraph.TestInstallIgnoresUnsafeKeyThatLeftTheLock;
+procedure TInstallGitGraph.TestInstallRefusesUnsafeLockKey;
 var
   Root, LockText, Body, ArchiveHash: string;
   Run: TLwptResult;
 begin
   Root := FScratch + '/install-unsafe-key';
   PrepareVersionBump(Root, '1.0.0');
-  { A crafted key in the committed lock never becomes a deletion path.
-    Plain install derives no path for a package that left the lock, so
-    such a key is dropped from the rewritten lock as before (ADR-0054). }
+  { A crafted key in the committed lock never becomes a path, also when its
+    package has left the manifest and plain install would drop it. }
   LockText := ReadBinaryFile(Root + '/lwpt.lock');
   Body := LockTableBody(LockText, '[package.shared]');
   Expect<Boolean>(Body <> '').ToBe(True);
-  WriteTextFile(Root + '/lwpt.lock',
-    LockText + #10'[package."../escape"]' + Body);
+  LockText := LockText + #10'[package."../escape"]' + Body;
+  WriteTextFile(Root + '/lwpt.lock', LockText);
   ArchiveHash := SHA256File(Root + '/.lwpt/archives/shared-v1.0.0.tar.gz');
 
   Run := RunInstall(Root, ['install']);
-  DumpRunFailure('install with an unsafe key that left the lock', Run, 0);
-  Expect<Integer>(Run.ExitCode).ToBe(0);
-  Expect<Integer>(Pos('escape', ReadBinaryFile(Root + '/lwpt.lock')))
-    .ToBe(0);
+  Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
+  Expect<Boolean>(Pos('"../escape" is not allowed', Run.Stderr) > 0).ToBe(True);
+  Expect<string>(ReadBinaryFile(Root + '/lwpt.lock')).ToBe(LockText);
   Expect<Integer>(Pos('pruned ', Run.Stdout)).ToBe(0);
   Expect<string>(SHA256File(Root
     + '/.lwpt/archives/shared-v1.0.0.tar.gz')).ToBe(ArchiveHash);
@@ -2330,8 +2328,8 @@ begin
     TestUnchangedReinstallPrunesNothing);
   Test('plain install keeps a dependency removed from the manifest by hand',
     TestInstallAfterManifestRemovalKeepsPackage);
-  Test('plain install derives no path from an unsafe key that left the lock',
-    TestInstallIgnoresUnsafeKeyThatLeftTheLock);
+  Test('install refuses an unsafe lock key whose package left the manifest',
+    TestInstallRefusesUnsafeLockKey);
   Test('a failure after plain install pruned rolls every path back',
     TestInstallPruneFailureRollsBack);
   Test('repair restores what an interrupted plain install pruned',

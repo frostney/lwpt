@@ -61,11 +61,11 @@ program	*	source/LWPT.CompilerDriver.FPC.Test.pas	1	28
 program	windows/*	source/LWPT.CompilerDriver.FPC.Test.pas	1	27
 program	*	source/LWPT.CompilerDriver.Lakon.Test.pas	1	17
 program	*	source/LWPT.CompilerRegistry.Test.pas	1	12
-program	*	source/LWPT.Core.Test.pas	24	185
-program	linux/aarch64	source/LWPT.Core.Test.pas	24	188
-program	linux/x86_64	source/LWPT.Core.Test.pas	24	188
-program	windows/*	source/LWPT.Core.Test.pas	24	194
-program	windows/x86_64	source/LWPT.Core.Test.pas	24	195
+program	*	source/LWPT.Core.Test.pas	24	186
+program	linux/aarch64	source/LWPT.Core.Test.pas	24	189
+program	linux/x86_64	source/LWPT.Core.Test.pas	24	189
+program	windows/*	source/LWPT.Core.Test.pas	24	195
+program	windows/x86_64	source/LWPT.Core.Test.pas	24	196
 program	*	source/LWPT.DependencyUpdate.Test.pas	5	23
 program	*	source/LWPT.Duplication.Matches.Test.pas	1	7
 program	*	source/LWPT.Duplication.Test.pas	1	25
@@ -200,6 +200,7 @@ program	*	tests/integration/ListenerPortGuard.Test.pas	1	5
 program	*	tests/integration/LockSchema.Test.pas	1	14
 program	unix/*	tests/integration/ManagedTreeInterrupt.Test.pas	1	5
 program	windows/*	tests/integration/ManagedTreeInterrupt.Test.pas	1	2
+program	*	tests/integration/PackageBoundaries.Test.pas	1	13
 program	*	tests/integration/PayloadHandoffGuard.Test.pas	1	10
 program	*	tests/integration/ProcessSupport.Test.pas	1	11
 program	*	tests/integration/Repair.Test.pas	1	20

@@ -150,6 +150,21 @@ Dependency source shapes (per [ADR-0009](../adr/0009-source-syntax-and-tag-resol
 
 Commit-SHA pins (per [ADR-0047](../adr/0047-commit-pins-must-be-reachable.md)): every commit requirement must use the full 40-character SHA and be reachable from an advertised `refs/heads/*` or `refs/tags/*` tip, whether it stands alone or beside a named requirement. Hosts serve fork-only and pull-request commits under the upstream name, so the archive endpoint alone proves nothing. A pin equal to the object an advertised branch or tag names is accepted from the tag listing; peel claims never count. Otherwise `LWPT.GitProtocol.ProveCommitReachable` asks the host's upload-pack service (protocol v2, `filter tree:0`, commits and annotated tags only) for the objects between the tips and the pin, and `LWPT.GitPack` recomputes their ids and walks tag targets and parents. A pin that is unknown, unreachable, abbreviated, or unprovable (host without `filter`, invalid listing, response or proof budget exceeded) fails before its archive is fetched. The lock records the proving ref as `reachableFrom`. The proof runs when a lock entry is created, its commit changes, or it lacks a valid `reachableFrom` (a ref under `refs/heads/` or `refs/tags/`); `--frozen` and `--offline` never contact the host and warn about unproven entries. The resolver's legacy ref listing is parsed with the same name rules, strict framing, and its own count limits; the proof-only 20,000-tip cap does not restrict named requirements. The proof trusts the host for archive contents; see the ADR's threat model.
 
+### Package names and local sources
+
+A dependency's key, a workspace's
+`[package].name` and a lock entry's name each become a directory below the
+modules directory and part of an archive's file name. They may contain only
+letters, digits, `-` and `_` (`ValidPackageName` in `LWPT.Manifest`); every
+manifest and lock reader refuses anything else before a write. The root
+project's own `[package].name` names no directory and is not checked. A local
+source of the root project, or of a package that is itself local to it, may be
+any directory of the machine. A downloaded package (Git host, URL, registry or
+custom source) may only name a directory it contains, relative to the manifest
+that declares it and after links are followed. Its `[package].units` have the
+same limit, and no dependency's unit directory may contain a control character,
+`"`, `:` or `;`, because each becomes an option line in `lwpt.cfg`.
+
 ## Shared analysis foundation
 
 Lint, duplication and health share three modules. `ResolveAnalysisScope` recursively resolves each declared workspace,
@@ -462,7 +477,8 @@ Each registry origin adds one `[registry."<identity>"]` table. `trustKeyId` is t
 
 Registry requests are time-bounded. One contact attempt, including history verification, has 10 minutes (`RegistryContactAttemptMilliseconds` in `LWPT.Registry.Consumer`); each metadata request within it gets the smaller of that remainder and 120 seconds (`RegistryRequestTimeoutMilliseconds` in `LWPT.Registry.Client`). An archive fetch, which never switches contacts, gets 5 minutes (`RegistryArchiveRequestMilliseconds`) and at most the signed `archive_size` bytes, never above 256 MiB.
 
-All lock readers validate the same required fields. See the
+All lock readers validate the same required fields and refuse an entry whose
+name is not a [package name](#package-names-and-local-sources). See the
 [recovery rules](./compatibility.md#reading-and-restoring-generated-state)
 for missing files and incomplete entries.
 

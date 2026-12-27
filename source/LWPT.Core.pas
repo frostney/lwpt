@@ -805,6 +805,10 @@ begin
       #9  : Result := Result + '\t';
       #10 : Result := Result + '\n';
       #13 : Result := Result + '\r';
+      { TOML forbids the other control characters as they are, so a string
+        read from a manifest could otherwise make our own file unreadable. }
+      #0..#8, #11, #12, #14..#31, #127:
+        Result := Result + '\u' + IntToHex(Ord(S[i]), 4);
     else
       Result := Result + S[i];
     end;

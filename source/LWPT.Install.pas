@@ -98,7 +98,7 @@ type
     ConstraintFingerprint: string;
     ResolvedURL : string;            { actual archive URL fetched }
     UnitDir     : string;            { the dep's modules root (.lwpt/modules/<name>) }
-    UnitSubdirs : array of string;   { from ChildMan.Units — relative paths
+    UnitSubdirs : LWPT.Core.TStringArray; { from ChildMan.Units — relative paths
                                        under UnitDir where the dep's .pas
                                        files actually live (typically
                                        ["source"]). Drives -Fu emission. }
@@ -156,6 +156,7 @@ function  LoadLockfile(const APath: string): TResolvedArray;
 function  ConstraintFingerprintForLines(const ALines: TStrings): string;
 function  ConstraintFingerprintForNode(const ANode: TResolveNode; const AProjectRoot: string): string;
 {$IFDEF INSTALL_TESTING}
+function  PathBelowStore(const ARoot, AName: string): string;
 function  RenderPackageLockForTesting(const AResolved: array of TResolved): string;
 function  ApplyArchiveFetchOrigin(const ACanonicalURL, AOverride: string): string;
 function  ResolveArchiveFetchTimeout(const ARawMilliseconds: string): Integer;
@@ -209,6 +210,8 @@ uses
 const
   MAX_ARCHIVE_RESPONSE_BYTES = Int64(256) * 1024 * 1024;
   ARCHIVE_REQUEST_TIMEOUT_MILLISECONDS = 5 * 60 * 1000;
+  { Characters of a dependency's own text that a message repeats. }
+  MAX_SHOWN_MANIFEST_VALUE = 200;
 
 {$IFDEF INSTALL_TESTING}
 { Test-only crash injection. A real crash runs no unit finalization, and
@@ -614,6 +617,19 @@ begin
   {$ENDIF}
 end;
 
+{ The path of AName in ARoot, one of the stores that install fills and
+  prunes. The readers have refused every name that could lead elsewhere;
+  this keeps a mistake there from replacing or removing another path. }
+function PathBelowStore(const ARoot, AName: string): string;
+begin
+  Result := IncludeTrailingPathDelimiter(ARoot) + AName;
+  if (AName = '') or not SameFileName(ExtractFileDir(ExpandFileName(Result)),
+    ExcludeTrailingPathDelimiter(ExpandFileName(ARoot))) then
+    raise EExtractError.CreateFmt(
+      'refusing to use "%s", which is not directly below "%s"',
+      [Result, ARoot]);
+end;
+
 function SafeArchiveTag(const ARef: string): string;
 var
   i: Integer;
@@ -637,8 +653,8 @@ begin
     ArchiveTag := 'url'
   else
     ArchiveTag := SafeArchiveTag(AResolvedRef);
-  Result := IncludeTrailingPathDelimiter(AArchivesRoot)
-          + AName + '-' + ArchiveTag + DEPENDENCY_ARCHIVE_SUFFIX;
+  Result := PathBelowStore(AArchivesRoot,
+    AName + '-' + ArchiveTag + DEPENDENCY_ARCHIVE_SUFFIX);
 end;
 
 {$IFDEF INSTALL_TESTING}
@@ -831,7 +847,7 @@ var
 begin
   Result := False;
   ProducerLease := nil;
-  AUnitDir := IncludeTrailingPathDelimiter(AModulesRoot) + ADep.Name;
+  AUnitDir := PathBelowStore(AModulesRoot, ADep.Name);
   AArchive := '';
   AArchiveHash := '';
   AResolvedURL := '';
@@ -1676,6 +1692,9 @@ var Empty: TCustomSourceArray;
   end;
 
 begin
+  if not ValidPackageName(AEntry.Name) then
+    raise ELockfileError.CreateFmt('lockfile %s has an invalid entry: %s. '
+      + LOCKFILE_RECOVERY_ADVICE, [APath, PackageNameProblem(AEntry.Name)]);
   if not IsTreeDigest(AEntry.Hash) then
     raise ELockfileError.CreateFmt(
       'lockfile %s is incompatible: entry "%s" has computedHash "%s", but '
@@ -2630,6 +2649,100 @@ begin
       [ARequirer, AName]);
 end;
 
+{ True when the root project vouches for ADep's local sources: the root,
+  a workspace member or a package local to them declares it. }
+function HasTrustedSource(const ADep: TDependency): Boolean;
+begin
+  Result := (ADep.SrcKind in [skLocal, skWorkspace])
+    and (ADep.SourceBoundary = '');
+end;
+
+{ AChild as APackage's manifest declares it. AUnitDir holds APackage's
+  files and ARelDir is the manifest's directory there. The root project
+  chooses its own local sources, and those of packages local to it. A
+  fetched package can only name a directory it contains itself: anything
+  else would copy a file tree of this machine into the project. Its
+  relative paths start at the declaring manifest. }
+function ChildDependency(const APackage: TDependency;
+  const AUnitDir, ARelDir: string; const AChild: TDependency): TDependency;
+var
+  Base, Source, ResolvedBoundary, ResolvedSource: string;
+
+  function Refusal(const AReason: string): EManifestError;
+  begin
+    Result := EManifestError.CreateFmt('dependency "%s" declares "%s" with '
+      + 'the local source "%s", %s. A downloaded package can only use a '
+      + 'local source that it contains',
+      [APackage.Name, AChild.Name,
+       BoundedSingleLine(AChild.SrcOriginal, MAX_SHOWN_MANIFEST_VALUE), AReason]);
+  end;
+
+begin
+  Result := AChild;
+  if (AChild.SrcKind <> skLocal) or HasTrustedSource(APackage) then Exit;
+  Result.SourceBoundary := AUnitDir;
+  if AChild.SrcOriginal = WORKSPACE_AUTO_SOURCE then
+    Source := AChild.SrcLocator   { found below AUnitDir, and absolute }
+  else
+  begin
+    if LooksLikeAbsoluteArchivePath(AChild.SrcLocator)
+       or (Copy(AChild.SrcLocator, 1, 2) = '~/') then
+      raise Refusal('which is an absolute path');
+    Base := AUnitDir;
+    if APackage.SrcKind = skLocal then
+    begin
+      { AUnitDir is a copy; the package's neighbours are where it came from. }
+      Base := APackage.SrcLocator;
+      Result.SourceBoundary := APackage.SourceBoundary;
+    end;
+    if ARelDir <> '' then Base := IncludeTrailingPathDelimiter(Base) + ARelDir;
+    Source := ResolveProjectPath(Base, AChild.SrcLocator);
+  end;
+  if not PathContains(Result.SourceBoundary, Source) then
+    raise Refusal('which is outside its files');
+  ResolvedBoundary := ResolvedDirectory(Result.SourceBoundary);
+  ResolvedSource := ResolvedDirectory(Source);
+  if (ResolvedSource = '') or not LongPathDirectoryExists(Source) then
+    raise Refusal('which is not a directory in its files');
+  if (ResolvedBoundary = '')
+     or not PathContains(ResolvedBoundary, ResolvedSource) then
+    raise Refusal('which is a link to a path outside its files');
+  Result.SrcLocator := Source;
+end;
+
+{ The directories that ADep's manifest gives the compiler, relative to
+  AUnitDir. Each becomes an option line in lwpt.cfg, where FPC reads ";",
+  ":" and a line break as the start of another path or option. ARelDir and
+  the declared paths both come from the package. }
+function PackageUnitDirectories(const ADep: TDependency;
+  const AUnitDir, ARelDir: string;
+  const AUnits: array of string): LWPT.Core.TStringArray;
+const
+  UnsafeInOption = [#0..#31, #127, '"', ':', ';'];
+var
+  i: Integer;
+  Character: Char;
+begin
+  Result := nil;
+  SetLength(Result, Length(AUnits));
+  for i := 0 to High(AUnits) do
+  begin
+    Result[i] := AUnits[i];
+    if ARelDir <> '' then Result[i] := ARelDir + '/' + Result[i];
+    for Character in Result[i] do
+      if Character in UnsafeInOption then
+        raise EManifestError.CreateFmt('dependency "%s" has the unit '
+          + 'directory "%s" in [package].units. A unit directory cannot '
+          + 'contain control characters, quotation marks, ":" or ";"',
+          [ADep.Name, BoundedSingleLine(Result[i], MAX_SHOWN_MANIFEST_VALUE)]);
+    if not HasTrustedSource(ADep) and not PathContains(AUnitDir,
+      IncludeTrailingPathDelimiter(AUnitDir) + Result[i]) then
+      raise EManifestError.CreateFmt('dependency "%s" has the unit directory '
+        + '"%s" in [package].units, which is outside its files',
+        [ADep.Name, BoundedSingleLine(Result[i], MAX_SHOWN_MANIFEST_VALUE)]);
+  end;
+end;
+
 { The extracted manifest must name the signed record's package and version
   before any of its bytes are used. }
 procedure RequireRegistryManifestIdentity(const AName, AVersion,
@@ -2696,7 +2809,14 @@ begin
   if not FindModuleManifest(AUnitDir, ARelDir) then Exit(False);
   Base := IncludeTrailingPathDelimiter(AUnitDir);
   if ARelDir <> '' then Base := Base + ARelDir + '/';
-  AChild := LoadManifest(Base + MANIFEST_FILE, False);
+  try
+    AChild := LoadManifest(Base + MANIFEST_FILE, False);
+  except
+    { Base is a staging path that is gone by the time this is read. }
+    on E: EManifestError do
+      raise EManifestError.CreateFmt('dependency "%s": %s',
+        [ADep.Name, E.Message]);
+  end;
   Result := True;
 end;
 
@@ -3251,7 +3371,7 @@ begin
     end;
     CopyCustomSources(Item.CustomSources, R.Nodes[idx].CustomSources);
 
-    UnitDir := IncludeTrailingPathDelimiter(AModulesRoot) + Item.Dep.Name;
+    UnitDir := PathBelowStore(AModulesRoot, Item.Dep.Name);
     Archive := '';
     ArchiveHash := '';
     ResolvedURL := '';
@@ -3307,13 +3427,8 @@ begin
         units in <UnitDir>/source/ (or wherever the dep declared).
         A nested manifest's units dirs are relative to ITS directory,
         so the emitted subdirs carry the manifest's prefix. }
-      SetLength(R.Nodes[idx].UnitSubdirs, Length(ChildMan.Units));
-      for i := 0 to High(ChildMan.Units) do
-        if ManifestRelDir = '' then
-          R.Nodes[idx].UnitSubdirs[i] := ChildMan.Units[i]
-        else
-          R.Nodes[idx].UnitSubdirs[i] :=
-            ManifestRelDir + '/' + ChildMan.Units[i];
+      R.Nodes[idx].UnitSubdirs := PackageUnitDirectories(Item.Dep, UnitDir,
+        ManifestRelDir, ChildMan.Units);
       { A registry package's archive manifest contributes units only. }
       if Item.Dep.SrcKind <> skRegistry then
       begin
@@ -3324,7 +3439,8 @@ begin
           if not FollowChildDependency(ChildMan.Deps[i], IsMember) then Continue;
           if not IsMember then
             RefuseNestedRegistryDependency(Item.Dep, ChildMan.Deps[i]);
-          Enqueue(ChildMan.Deps[i], Item.Dep.Name, ChildMan.CustomSources);
+          Enqueue(ChildDependency(Item.Dep, UnitDir, ManifestRelDir,
+            ChildMan.Deps[i]), Item.Dep.Name, ChildMan.CustomSources);
         end;
       end;
     end;
@@ -3623,7 +3739,7 @@ var
       raise EVerifyError.CreateFmt(
         '[offline] dependency "%s" has no compatible lock entry',
         [ANode.Name]);
-    AUnitDir := IncludeTrailingPathDelimiter(PlanModules) + ANode.Name;
+    AUnitDir := PathBelowStore(PlanModules, ANode.Name);
     AArchive := ArchivePathForRef(PlanArchives, ANode.Name,
       ANode.Dep.SrcKind, AFetchRef);
     AArchiveHash := '';
@@ -4141,7 +4257,7 @@ var
         'registry dependency "%s": selected record %s is unavailable',
         [ANode.Name, ANode.RegistryRecord]);
     Session := RegistrySession(ANode);
-    AUnitDir := IncludeTrailingPathDelimiter(PlanModules) + ANode.Name;
+    AUnitDir := PathBelowStore(PlanModules, ANode.Name);
     AArchive := ArchivePathForRef(PlanArchives, ANode.Name, skRegistry,
       ANode.Version);
     LongPathForceDirectories(ExtractFileDir(AArchive));
@@ -4439,8 +4555,7 @@ var
 
     for k := 0 to High(R.Nodes) do
     begin
-      FinalUnitDir := IncludeTrailingPathDelimiter(AModulesRoot)
-        + R.Nodes[k].Name;
+      FinalUnitDir := PathBelowStore(AModulesRoot, R.Nodes[k].Name);
       R.Nodes[k].PublishedUnit := FinalUnitDir;
       if not AtomicRetainPath(FinalUnitDir, ARollbackRoot,
            'module-' + R.Nodes[k].Name, R.Nodes[k].UnitBackup) then
@@ -4605,8 +4720,7 @@ begin
               LockedEntry.ArchiveHash, 'sha256:' + SHA256File(CacheArchive),
               'Restore the committed archives, or run `' + PROGRAM_NAME
               + ' install` online to resolve the dependency again.');
-            UnitDir := IncludeTrailingPathDelimiter(PlanModules)
-              + R.Nodes[idx].Name;
+            UnitDir := PathBelowStore(PlanModules, R.Nodes[idx].Name);
             Archive := ArchivePathForRef(PlanArchives, R.Nodes[idx].Name,
               R.Nodes[idx].Dep.SrcKind, FetchRef);
             LongPathForceDirectories(ExtractFileDir(Archive));
@@ -4640,8 +4754,7 @@ begin
             VerifyContext);
           EnsureLockedArchiveIdentity(R.Nodes[idx].Name, VerifyContext,
             VerifyArchiveHash, ArchiveHash);
-          UnitDir := IncludeTrailingPathDelimiter(PlanModules)
-            + R.Nodes[idx].Name;
+          UnitDir := PathBelowStore(PlanModules, R.Nodes[idx].Name);
           Archive := ArchivePathForRef(PlanArchives, R.Nodes[idx].Name,
             R.Nodes[idx].Dep.SrcKind, FetchRef);
           LongPathForceDirectories(ExtractFileDir(Archive));
@@ -4712,13 +4825,8 @@ begin
         if GraphManifest(AWorkspaces, AProjectRoot, R.Nodes[idx].Dep,
           UnitDir, ChildMan, ManifestRelDir, IsMember) then
         begin
-          SetLength(R.Nodes[idx].UnitSubdirs, Length(ChildMan.Units));
-          for i := 0 to High(ChildMan.Units) do
-            if ManifestRelDir = '' then
-              R.Nodes[idx].UnitSubdirs[i] := ChildMan.Units[i]
-            else
-              R.Nodes[idx].UnitSubdirs[i] := ManifestRelDir + '/'
-                + ChildMan.Units[i];
+          R.Nodes[idx].UnitSubdirs := PackageUnitDirectories(
+            R.Nodes[idx].Dep, UnitDir, ManifestRelDir, ChildMan.Units);
           { A registry package's archive manifest contributes units only. }
           if R.Nodes[idx].Dep.SrcKind <> skRegistry then
           begin
@@ -4731,7 +4839,8 @@ begin
               if not IsMember then
                 RefuseNestedRegistryDependency(R.Nodes[idx].Dep,
                   ChildMan.Deps[i]);
-              j := AddRequirement(R, ChildMan.Deps[i], R.Nodes[idx].Name,
+              j := AddRequirement(R, ChildDependency(R.Nodes[idx].Dep, UnitDir,
+                ManifestRelDir, ChildMan.Deps[i]), R.Nodes[idx].Name,
                 ChildMan.CustomSources);
               EnqueueNode(j);
             end;
@@ -5194,22 +5303,11 @@ begin
   begin
     Kept := NewLockKeepsPackage(AOldLock[i].Name);
     { A package that left the lock through a hand edit keeps its module
-      and archive under plain install; `remove` drops it. No path is
-      derived from its name, so it is not validated either. }
+      and archive under plain install; `remove` drops it. }
     if (not Kept) and (AScope = opsReplacedArchives) then Continue;
-    { The names steer WipeDir/DeleteFile under .lwpt/. lwpt.lock is
-      machine-written, but it sits on disk and is committed — a
-      crafted key like "../.." must never become a deletion path.
-      A name outside the package grammar was not written by LWPT:
-      refuse loudly rather than skip silently. }
-    if not ValidPackageName(AOldLock[i].Name) then
-      raise ELockfileError.CreateFmt(
-        'lockfile contains unsafe package key "%s"; refusing to prune',
-        [AOldLock[i].Name]);
-
     if not Kept then
     begin
-      AddPath(IncludeTrailingPathDelimiter(AModulesRoot) + AOldLock[i].Name);
+      AddPath(PathBelowStore(AModulesRoot, AOldLock[i].Name));
       Inc(Result);
     end;
     AddUnusedArchive(AOldLock[i]);

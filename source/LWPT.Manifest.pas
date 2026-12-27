@@ -24,6 +24,8 @@ const
     the default alias (reserved as an alias). }
   REGISTRY_SOURCE_PREFIX = 'registry';
   REGISTRY_DEFAULT_KEY = 'default';
+  { The source of a dependency that a manifest's [workspaces] adds. }
+  WORKSPACE_AUTO_SOURCE = 'workspace:auto';
   MANIFEST_DUPLICATION_MINIMUM_TOKEN_FLOOR = 25;
 
 type
@@ -148,6 +150,10 @@ type
       and the origin identity of a dependency read from a signed record. }
     RegistryAlias : string;
     RegistryOrigin : string;
+    { skLocal only: the installed tree of the fetched package that this
+      source may not leave. '' for a source that the root project or a
+      package local to it declares. Set by the resolver. }
+    SourceBoundary : string;
   end;
 
   { One root [registries.<alias>] declaration (ADR-0051). Identity is ''
@@ -371,6 +377,8 @@ procedure ParseBareDepString(const ABare: string; const ACustomSources: TCustomS
   Registry publication reuses both readers (ADR-0051 decision 10). }
 procedure ParseTableDep(ANode: TTOMLNode; const ACustomSources: TCustomSourceArray; var ADep: TDependency);
 function  ValidPackageName(const S: string): Boolean;
+{ Why AName cannot name a package's directory, or '' when it can. }
+function  PackageNameProblem(const AName: string): string;
 { The consumer registry package grammar [a-z0-9][a-z0-9_-]{0,127}
   (ADR-0051 decision 6) and the alias grammar [a-z0-9][a-z0-9_-]{0,63}. }
 function  ValidRegistryPackageName(const S: string): Boolean;
@@ -898,7 +906,9 @@ end;
   `lwpt init`'s prompts, `lwpt add`'s derived/--name validation, and
   the installer's refuse-to-prune guard against unsafe lockfile keys.
   Deliberately path-hostile: no separators, no dots, so a name can
-  never traverse out of .lwpt/modules/ or .lwpt/archives/. }
+  never traverse out of .lwpt/modules/ or .lwpt/archives/. Every
+  dependency key, workspace package name and lock entry is checked when it
+  is read, because each names a directory there. }
 function ValidPackageName(const S: string): Boolean;
 var i: Integer;
 begin
@@ -909,6 +919,16 @@ begin
             or (S[i] in ['0'..'9']) or (S[i] = '-') or (S[i] = '_')) then
       Exit;
   Result := True;
+end;
+
+function PackageNameProblem(const AName: string): string;
+const
+  ShownNameLength = 120;
+begin
+  if ValidPackageName(AName) then Exit('');
+  Result := 'package name "' + BoundedSingleLine(AName, ShownNameLength)
+    + '" is not allowed. Use only letters, digits, "-" and "_", because the '
+    + 'name becomes a directory in the project';
 end;
 
 { ===========================================================================
@@ -1812,6 +1832,9 @@ begin
         raise EManifestError.CreateFmt(
           '[workspaces] candidate %s: lwpt.toml has no [package].name',
           [CandidateDir]);
+      if not ValidPackageName(WS.Name) then
+        raise EManifestError.CreateFmt('[package].name of workspace %s: %s',
+          [Manifest, PackageNameProblem(WS.Name)]);
 
       { Duplicate-name detection — two workspaces with the same
         [package].name would race for .lwpt/modules/<name>/. }
@@ -1950,8 +1973,11 @@ begin
 end;
 
 procedure ReadDependencySection(const ANode: TTOMLNode;
-  const ASection: TLWPTDependencySection; var AManifest: TManifest;
-  const AIsRoot: Boolean);
+  const ASection: TLWPTDependencySection; const APath: string;
+  var AManifest: TManifest; const AIsRoot: Boolean);
+const
+  SectionNames: array[TLWPTDependencySection] of string =
+    ('', 'dependencies', 'dev-dependencies');
 var
   Pair: TTOMLNodeMap.TKeyValuePair;
   Dep: TDependency;
@@ -1960,6 +1986,9 @@ begin
   if not TomlIsTable(ANode) then Exit;
   for Pair in ANode.Children do
   begin
+    if not ValidPackageName(Pair.Key) then
+      raise EManifestError.CreateFmt('[%s] in %s: %s',
+        [SectionNames[ASection], APath, PackageNameProblem(Pair.Key)]);
     Dep := Default(TDependency);
     Dep.Name := Pair.Key;
     Dep.DeclaredIn := ASection;
@@ -2153,8 +2182,10 @@ begin
       ADR-0009 shorthand form `name = "<source>@<spec>"`, or an
       inline table `name = { source = "...", version = "...",
       include = [...], exclude = [...] }`. }
-    ReadDependencySection(TomlGet(Root, 'dependencies'), dsDependencies, Result, AIsRoot);
-    ReadDependencySection(TomlGet(Root, 'dev-dependencies'), dsDevDependencies, Result, AIsRoot);
+    ReadDependencySection(TomlGet(Root, 'dependencies'), dsDependencies,
+      APath, Result, AIsRoot);
+    ReadDependencySection(TomlGet(Root, 'dev-dependencies'),
+      dsDevDependencies, APath, Result, AIsRoot);
     { Root registry dependencies must name a declared registry now; members
       and packages are resolved through the root during installation. }
     if AIsRoot then
@@ -2241,7 +2272,7 @@ begin
 
           D := Default(TDependency);
           D.Name          := Result.Workspaces[k].Name;
-          D.SrcOriginal   := 'workspace:auto';
+          D.SrcOriginal   := WORKSPACE_AUTO_SOURCE;
           D.SrcKind       := skLocal;
           D.SrcLocator    := Result.Workspaces[k].Path;
           D.VersionKind   := vkNone;
