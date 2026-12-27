@@ -251,8 +251,8 @@ It sends a space in the path as `%20` and never sends the fragment.
 
 On Linux and the BSDs a program reads the system's trusted certificates with its
 first HTTPS connection, and later connections share them. It reads them again
-when `SSL_CERT_FILE` or `SSL_CERT_DIR` changes, or when the file or directory
-they name is replaced. A connection with TLS options of its own shares nothing
+when `SSL_CERT_FILE` or `SSL_CERT_DIR` changes, or when the certificate file or
+directory in use is replaced. A connection with TLS options of its own shares nothing
 with others and reads the system's certificates itself when it needs them.
 
 ## Build variants

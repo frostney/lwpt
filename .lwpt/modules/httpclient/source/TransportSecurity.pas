@@ -4119,9 +4119,8 @@ function OpenSSLStoredTrustCount(const AContext: PSSL_CTX): Integer;
 type
   TGetStore = function(AContext: PSSL_CTX): Pointer; cdecl;
   TGetObjects = function(AStore: Pointer): Pointer; cdecl;
-  TGetCount = function(AStack: Pointer): LongInt; cdecl;
 var
-  GetCount: TGetCount;
+  GetCount: TOpenSSLStackNum;
   GetObjects: TGetObjects;
   GetStore: TGetStore;
 begin
@@ -4129,7 +4128,11 @@ begin
     'SSL_CTX_get_cert_store'));
   GetObjects := TGetObjects(GetProcedureAddress(SSLUtilHandle,
     'X509_STORE_get0_objects'));
-  GetCount := TGetCount(GetProcedureAddress(SSLUtilHandle, 'OPENSSL_sk_num'));
+  GetCount := TOpenSSLStackNum(GetProcedureAddress(SSLUtilHandle,
+    'OPENSSL_sk_num'));
+  { LibreSSL has kept the older name. }
+  if not Assigned(GetCount) then
+    GetCount := TOpenSSLStackNum(GetProcedureAddress(SSLUtilHandle, 'sk_num'));
   if Assigned(GetStore) and Assigned(GetObjects) and Assigned(GetCount) then
     Result := GetCount(GetObjects(GetStore(AContext)))
   else
@@ -4173,10 +4176,14 @@ var
 begin
   Result := APath + #0;
   AExists := FpStat(APath, Info) = 0;
+  { The time of the last status change also tells of an overwrite that kept the
+    size and restored the time of the last write. }
   if AExists then
-    Result := Result + Format('%d:%d:%d:%d.%d', [Int64(Info.st_dev),
+    Result := Result + Format('%d:%d:%d:%d.%d:%d.%d', [Int64(Info.st_dev),
       Int64(Info.st_ino), Int64(Info.st_size), Int64(Info.st_mtime),
-      Int64(Info.{$IFDEF LINUX}st_mtime_nsec{$ELSE}st_mtimensec{$ENDIF})]);
+      Int64(Info.{$IFDEF LINUX}st_mtime_nsec{$ELSE}st_mtimensec{$ENDIF}),
+      Int64(Info.st_ctime),
+      Int64(Info.{$IFDEF LINUX}st_ctime_nsec{$ELSE}st_ctimensec{$ENDIF})]);
   Result := Result + #0;
 end;
 

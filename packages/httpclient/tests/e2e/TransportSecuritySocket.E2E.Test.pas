@@ -920,6 +920,7 @@ var
 begin
   Directory := ExpandFileName(TRUST_DIRECTORY);
   ForceDirectories(Directory + '/empty');
+  ForceDirectories(Directory + '/second');
   Bundle := Directory + '/bundle.pem';
   InstallTrustFile(ROOT_CERTIFICATE_PATH, Bundle);
   Defaults := DefaultTransportSecurityClientOptions;
@@ -927,7 +928,7 @@ begin
   Insecure.InsecureSkipVerify := True;
   Anchors := Defaults;
   Anchors.TrustMode := tstmSystemAndAnchors;
-  Anchors.TrustAnchors := FileBytes(UNRELATED_CERTIFICATE_PATH);
+  Anchors.TrustAnchors := FileBytes(ROOT_CERTIFICATE_PATH);
   Before := TransportSecurityTestTrustReads;
 
   SetTrustVariable('SSL_CERT_FILE', Bundle);
@@ -945,7 +946,13 @@ begin
   Expect<string>(RoundTripError(Defaults)).ToBe('');
   Expect<LongInt>(Reads).ToBe(0);
 
-  SetTrustVariable('SSL_CERT_DIR', Directory + '/empty');
+  SetTrustVariable('SSL_CERT_DIR', Directory + '/empty:' + Directory +
+    '/second');
+  Expect<string>(RoundTripError(Defaults)).ToBe('');
+  Expect<LongInt>(Reads).ToBe(1);
+  { A directory that is not the first changes. }
+  InstallTrustFile(UNRELATED_CERTIFICATE_PATH, Directory + '/second/' +
+    IntToStr(GetTickCount64) + '.pem');
   Expect<string>(RoundTripError(Defaults)).ToBe('');
   Expect<LongInt>(Reads).ToBe(1);
 
@@ -954,7 +961,10 @@ begin
   Expect<string>(RoundTripError(Defaults)).ToBe(
     'OpenSSL certificate verification failed');
   Expect<LongInt>(Reads).ToBe(1);
-  { The anchor of an earlier connection is not trusted here. }
+  { Only its anchor lets this connection trust the server. The next one does not
+    have it. }
+  Expect<string>(RoundTripError(Anchors)).ToBe('');
+  Expect<LongInt>(Reads).ToBe(1);
   Expect<string>(RoundTripError(Defaults)).ToBe(
     'OpenSSL certificate verification failed');
   Expect<LongInt>(Reads).ToBe(0);
@@ -996,6 +1006,13 @@ begin
   Expect<string>(RoundTripError(Defaults)).ToBe('');
   Expect<string>(RoundTripError(Defaults)).ToBe('');
   Expect<LongInt>(TransportSecurityTestTrustReads - Before).ToBe(1);
+
+  { A file without certificates is read each time, whoever runs the test. }
+  SetTrustVariable('SSL_CERT_FILE', '/dev/null');
+  Before := TransportSecurityTestTrustReads;
+  RoundTripError(Defaults);
+  RoundTripError(Defaults);
+  Expect<LongInt>(TransportSecurityTestTrustReads - Before).ToBe(2);
 
   { Without a file, an empty store is right and shared: OpenSSL looks into the
     directory when it verifies. }
