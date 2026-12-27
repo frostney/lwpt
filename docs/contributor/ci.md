@@ -77,6 +77,11 @@ The job tries `build/lwpt` first, then `lwpt` on `PATH`. It selects the
 first executable for which `outdated --help` succeeds. Only if neither
 passes that check does it bootstrap `lwpt-ref` from source.
 
+Without an LWPT binary on the runner, the updater installs FPC and builds one.
+That gives an install hook the RTL, FCL and OpenSSL units and InstantFPC. A hook
+that needs another FPC package, such as `fp-units-db`, has to install it
+itself.
+
 The updater checks the [`outdated --json` report header](../user/consumer-guide.md#check-for-newer-dependencies-in-automation).
 A missing, partial or unknown header stops
 the job before it edits the manifest. It does not try a second executable.
@@ -292,11 +297,12 @@ guide.
 diagnostic mode) runs the repository-level checks that need only one platform,
 then tests the bootstrapped dev-mode binary, which is built with range, stack
 and assertion checks (`-Ct -Cr -Sa`) that the test legs' release binary lacks.
-It deliberately uses the distro FPC (the same as the install instructions in
-`README.md`), so a regression that only shows up with the system FPC's slightly
-older RTL gets caught, and `bootstrap.sh` gets a cold build:
+It deliberately uses the distro FPC, so a regression that only shows up with the
+system FPC's slightly older RTL gets caught, and `bootstrap.sh` gets a cold
+build:
 
-1. Install FPC via `apt`
+1. Install FPC via `apt`, only the packages the job uses: the compiler, the FCL
+   and OpenSSL units, and InstantFPC
 2. `./bootstrap.sh` — cold build of `build/lwpt` from a fresh clone
 3. `instantfpc -Fu./source -Fi./source scripts/update-test-inventory.pas --check` (the generated test-inventory documentation is current)
 4. `./build/lwpt install --frozen`, then `./build/lwpt install`
