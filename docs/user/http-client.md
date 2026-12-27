@@ -7,10 +7,11 @@ downloads dependencies and publishes packages with it. The
 [consumer guide](consumer-guide.md) shows how to add the package to a
 project.
 
-This page describes `httpclient` 0.15.1. Version 0.13.0 added `ContentDecoder`,
+This page describes `httpclient` 0.15.2. Version 0.13.0 added `ContentDecoder`,
 and version 0.14.0 added `Connections`. Version 0.15.0 removed the unit
-`StringBuffer`, which the client did not use, and version 0.15.1 compiles for
-targets that are neither Unix nor Windows with `HTTPCLIENT_NO_SOCKETS`.
+`StringBuffer`, which the client did not use, version 0.15.1 compiles for
+targets that are neither Unix nor Windows with `HTTPCLIENT_NO_SOCKETS`, and
+version 0.15.2 sends its own name as the default `User-Agent`.
 
 ```pascal
 program Fetch;
@@ -43,7 +44,9 @@ refused it.
 | `HTTPRequest` | Any of `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE` and `OPTIONS`, with its content type among the headers |
 
 The client writes `Host` and `Content-Length` itself and leaves out yours, and any
-`Transfer-Encoding`. `Body` is a `TBytes`, so binary content arrives
+`Transfer-Encoding`. Name your program in a `User-Agent` header: without one it
+sends `lwpt-httpclient`. Without `Connections` it also sends
+`Connection: close`. `Body` is a `TBytes`, so binary content arrives
 unchanged. `Headers` holds the names in lower case.
 
 ## Options

@@ -872,7 +872,7 @@ begin
     ExpectedHeader := 'POST /x HTTP/1.1' + CRLF +
       'Host: 127.0.0.1:' + IntToStr(Mock.Port) + CRLF +
       'Connection: close' + CRLF +
-      'User-Agent: GocciaScript/1.0' + CRLF +
+      'User-Agent: lwpt-httpclient' + CRLF +
       'Content-Length: ' + IntToStr(Length(Body)) + CRLF +
       'Content-Type: application/octet-stream' + CRLF +
       'X-Trace: retained' + CRLF + CRLF;
@@ -1020,7 +1020,7 @@ begin
       ExpectedHeader := Method + ' /x HTTP/1.1' + CRLF +
         'Host: 127.0.0.1:' + IntToStr(Mock.Port) + CRLF +
         'Connection: close' + CRLF +
-        'User-Agent: GocciaScript/1.0' + CRLF +
+        'User-Agent: lwpt-httpclient' + CRLF +
         'Content-Length: ' + IntToStr(Length(Body)) + CRLF +
         'Content-Type: application/gzip' + CRLF +
         'Authorization: Bearer retained' + CRLF + CRLF;
@@ -1200,7 +1200,7 @@ begin
       ExpectedHeader := Method + ' /x HTTP/1.1' + CRLF +
         'Host: 127.0.0.1:' + IntToStr(Mock.Port) + CRLF +
         'Connection: close' + CRLF +
-        'User-Agent: GocciaScript/1.0' + CRLF +
+        'User-Agent: lwpt-httpclient' + CRLF +
         'X-Preserve: yes' + CRLF + CRLF;
       Expect<string>(CapturedHeader).ToBe(ExpectedHeader);
       Expect<Integer>(Length(RequestBody(Mock.ReceivedRequest))).ToBe(0);

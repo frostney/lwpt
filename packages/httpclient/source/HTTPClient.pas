@@ -158,7 +158,7 @@ uses
   HTTPClient.Recorder;
 
 const
-  DEFAULT_USER_AGENT = 'GocciaScript/1.0';
+  DEFAULT_USER_AGENT = 'lwpt-httpclient';
 
 type
   { One request and the redirects it follows. }
