@@ -82,7 +82,10 @@ jobs:
           fi
 
           sudo apt-get update
-          sudo apt-get install -y fpc
+          # The FCL and OpenSSL units build LWPT; InstantFPC runs its bootstrap
+          # and the consumer's Pascal hooks.
+          sudo apt-get install -y --no-install-recommends \
+            fp-compiler fp-units-fcl fp-units-net fp-utils
           lwpt_source="$RUNNER_TEMP/lwpt-src"
           git init "$lwpt_source"
           git -C "$lwpt_source" remote add origin https://github.com/frostney/lwpt.git

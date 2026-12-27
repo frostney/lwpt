@@ -292,11 +292,12 @@ guide.
 diagnostic mode) runs the repository-level checks that need only one platform,
 then tests the bootstrapped dev-mode binary, which is built with range, stack
 and assertion checks (`-Ct -Cr -Sa`) that the test legs' release binary lacks.
-It deliberately uses the distro FPC (the same as the install instructions in
-`README.md`), so a regression that only shows up with the system FPC's slightly
-older RTL gets caught, and `bootstrap.sh` gets a cold build:
+It deliberately uses the distro FPC, so a regression that only shows up with the
+system FPC's slightly older RTL gets caught, and `bootstrap.sh` gets a cold
+build:
 
-1. Install FPC via `apt`
+1. Install FPC via `apt`, only the packages the job uses: the compiler, the FCL
+   and OpenSSL units, and InstantFPC
 2. `./bootstrap.sh` — cold build of `build/lwpt` from a fresh clone
 3. `instantfpc -Fu./source -Fi./source scripts/update-test-inventory.pas --check` (the generated test-inventory documentation is current)
 4. `./build/lwpt install --frozen`, then `./build/lwpt install`

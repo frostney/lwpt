@@ -240,11 +240,16 @@ jobs:
         if: matrix.fpc-install == 'macos'
         run: .github/ci/install-macos-fpc.sh "${{ matrix.target }}"
 
+      # Not the fpc metapackage: it brings GTK, SDL and VLC, and on a slow
+      # mirror that download alone used most of the job's time limit. The
+      # tests need the FCL, the OpenSSL unit (fp-units-net) and InstantFPC
+      # (fp-utils).
       - name: Install FPC (apt)
         if: matrix.fpc-install == 'apt'
         run: |
           sudo apt-get update
-          sudo apt-get install -y fpc
+          sudo apt-get install -y --no-install-recommends \
+            fp-compiler fp-units-fcl fp-units-net fp-utils
           fpc -iV
 
       # The argument selects the compiler for test programs: the official
@@ -485,9 +490,8 @@ jobs:
           retention-days: 7
 
   # The repository-level checks that need one platform. The distro FPC is
-  # deliberate (the same as the install instructions in README.md): a
-  # regression that only shows up with the system FPC's slightly older RTL
-  # gets caught here, and bootstrap.sh gets a cold build.
+  # deliberate: a regression that only shows up with the system FPC's
+  # slightly older RTL gets caught here, and bootstrap.sh gets a cold build.
   native:
     needs: validate-inputs
     if: needs.validate-inputs.outputs.diagnostic != 'true'
@@ -506,7 +510,8 @@ jobs:
       - name: Install FPC (apt)
         run: |
           sudo apt-get update
-          sudo apt-get install -y fpc
+          sudo apt-get install -y --no-install-recommends \
+            fp-compiler fp-units-fcl fp-units-net fp-utils
           fpc -iV
 
       - name: Bootstrap (cold build of build/lwpt)
