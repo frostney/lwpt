@@ -58,9 +58,8 @@ identity. See [Mirrors](#mirrors).
 | [`healthcheck.sh`](../examples/registry/healthcheck.sh) | Reads `registry.toml` and fetches `<base-url>/.well-known/lwpt-registry` from the local listener. TLS is verified against the real host name. |
 | [`nginx.conf`](../examples/registry/nginx.conf) | A TLS-terminating proxy that re-encrypts to the registry. |
 
-Build it from a release that includes the `registry` command family; 0.8.0
-is the first. The Dockerfile's defaults pin 0.8.0 and its published digests,
-so `docker build -t lwpt-registry:0.8.0 docs/examples/registry` needs no
+The Dockerfile's defaults pin LWPT 1.0.0 and its published digests, so
+`docker build -t lwpt-registry:1.0.0 docs/examples/registry` needs no
 arguments. For another release, override all three, taking the digests from
 that release's `lwpt-<version>-checksums.txt`:
 
@@ -427,8 +426,8 @@ a client must read. An origin checks that the current proof fits before
 saving a new URL. Reopen any local writer after reconfiguration.
 
 **Image requirement.** Use an image built with a CLI that lists `--full`
-in `lwpt registry --help`. The example image pinned to 0.8.0 and releases
-through 0.11.0 lack this option. Use the same compatible build for the
+in `lwpt registry --help`, as the example image does. Releases through 0.11.0
+lack this option. Use the same compatible build for the
 offline check and the restored service. Replace `<version>` below with
 its tag. Mount the restored volume writable so recovery can rebuild indexes.
 

@@ -27,13 +27,13 @@
 ARG BASE_IMAGE=debian:bookworm-slim
 
 FROM ${BASE_IMAGE} AS fetch
-ARG LWPT_VERSION="0.8.0"
-ARG LWPT_SHA256_LINUX_X64="b9b7989f3e3be67c354f9c9767964fe68fd9a42e13bdac634dd24d95393cc9a2"
-ARG LWPT_SHA256_LINUX_ARM64="533696b4903d0b887b63829338b987c66d87cf7023d1ee7b2c827866c414e33b"
+ARG LWPT_VERSION="1.0.0"
+ARG LWPT_SHA256_LINUX_X64="541f71e67a31984e8b7e91e20c32f9b7cbd20ebfff387e7527b1d82f073d7037"
+ARG LWPT_SHA256_LINUX_ARM64="c11e8af75be8f0de783337bfa6b5f03239efe528d39767c7e39e13441a87ae08"
 # CI overrides this with a loopback server holding a release-shaped archive
 # of the exact commit under test; the checksum pin is the integrity check.
 ARG LWPT_RELEASE_BASE_URL=https://github.com/frostney/lwpt/releases/download
-# Release tags are the bare version (0.8.0); set this only for a v-prefixed tag.
+# Release tags are the bare version (1.0.0); set this only for a v-prefixed tag.
 ARG LWPT_RELEASE_TAG=""
 ARG TARGETARCH
 RUN apt-get update \
