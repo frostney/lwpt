@@ -12,9 +12,9 @@ All notable changes to LWPT are documented in this file. The format follows [Kee
 - **Library build entries need `kind = "library"`.** An entry whose source is a `library` stops without it. The published file then gets its platform's name: `output = "build/engine"` becomes `build/libengine.so` on Linux. Leave `lib` out of `output`, or give the full file name with its extension (#643).
 - **`lwpt test` compiles with development checks.** Range checks, stack checks and assertions are on by default, so a test can fail on an error that went unnoticed. To turn only the checks off, set `-Cr-`, `-Ct-` and `-Sa-` in `[test] flags`. `--mode release` also optimizes and defines `PRODUCTION` (#684).
 - **Each test program has its own temporary directory.** A program that hands files to another one through the system's temporary directory needs another place for them. The directory starts empty and is deleted when the program ends, so files that a hook or a CI step prepares or collects need another place too (#611).
-- **`lwpt test` refuses a target that this machine cannot run.** Unset `FPC_TARGET_CPU` and `FPC_TARGET_OS` for tests when they name one (#607).
+- **`lwpt test` refuses a target other than this machine's,** also one that would run through emulation. Unset `FPC_TARGET_CPU` and `FPC_TARGET_OS` for tests when they name one (#607).
 - **Version ranges follow node-semver.** `> 1.2.3` and `^1.5.0-rc.1` were misread, so a corrected range can select another version and a malformed one now fails. Run `lwpt install` when a frozen install reports an excluded version. The `semver` package follows the same rules, so in strict mode `V1.2.3` and `=1.2.3` are no longer versions (#615).
-- **`lwpt outdated` and `lwpt update` keep a pin that is ahead of the latest tag** or cannot be compared with it. `outdated` exits with 1 only when there is an update (#619).
+- **`lwpt outdated` and `lwpt update` keep a pin that is ahead of the latest tag** or cannot be compared with it. `outdated` no longer exits with 1 for such a pin (#619).
 - **Run `lwpt agents` once if your `AGENTS.md` has its generated block.** The block is now three lines, and `lwpt agents --check` reports the old one as stale (#580).
 - **Run `lwpt format` once.** `format --check` now also reports a conditional `inline` directive that is not on its routine's line. With `sort-uses = true`, units are now grouped by where they come from, so some move; review the diff and run your tests. `group-uses = false` sorts without grouping (#540, #681).
 - **Check a registry's data directory before you restart it.** An origin or mirror now refuses directories that another account owns or can write to. Follow [directory access](https://github.com/frostney/lwpt/blob/1.0.0/docs/user/registry-deployment.md#directory-access) (#568).
@@ -77,7 +77,6 @@ All notable changes to LWPT are documented in this file. The format follows [Kee
 
 ### Documentation
 
-- docs(changelog): name every step a 0.12.1 project takes to move to 1.0.0
 - docs(testing): remove the generated test total (#647)
 - docs: add Live verifier section with post-deploy docs check to DoD (#539)
 
