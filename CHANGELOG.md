@@ -1,6 +1,139 @@
 # Changelog
 
 All notable changes to LWPT are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the GitHub Release notes are published from the matching section below.
+## [1.0.0] - 2026-12-27
+
+### Upgrade notes
+
+- **The compatibility promise starts here.** What the [1.x contract](https://github.com/frostney/lwpt/blob/1.0.0/docs/contributor/compatibility.md) covers keeps working through 1.x. A complete lockfile written by 0.12.1 works unchanged, unless a dependency contains other packages or has a name that is no longer allowed (both below). 1.0 does not convert older files: turn a v3 lockfile into v4 with `lwpt repair` on 0.12.1 first. If a version before 0.5.0 wrote it, then also run `lwpt install --accept-moved-tags` on 0.12.1 and review the versions it selects. Put the project's name in `[package]`. The contract explains how to [read and restore generated state](https://github.com/frostney/lwpt/blob/1.0.0/docs/contributor/compatibility.md#reading-and-restoring-generated-state) (#543, #545).
+- **Refresh the generated response file once.** `lwpt.cfg` now lists several unit directories so that FPC searches the first declared one first, and a frozen install refuses the old order. Run `lwpt install --offline`, review and commit the result, and check it with `lwpt install --frozen`. Move the CLI on your machine and in CI together. If two directories contain a unit of the same name, check which one is used now (#542).
+- **Unknown manifest keys are errors.** A misspelled or unknown key in a known table of the root `lwpt.toml` stops every command until you correct or remove it. `health`, `lint` and `duplication` check workspace manifests the same way. LWPT also refuses `[[...]]` for its own tables (#545, #685).
+- **Package names contain only letters, digits, `-` and `_`.** This applies to every key in `[dependencies]` and `[dev-dependencies]` and to workspace packages, because each name becomes a directory. Rename others, such as `my.lib`, and delete their entry from `lwpt.lock` before you install. `lwpt registry publish` refuses such names too (#702).
+- **A downloaded package uses only its own directories.** Its local sources have to be inside it and spelled as the directories are named, and the directories in its `[package].units` have to stay below `.lwpt/modules`. In every dependency, `units` refuses `$` except for a compiler macro such as `$fpctarget`, and a space or comma at the start or end of a path part (#702).
+- **A dependency that contains other packages now passes `lwpt install --frozen`.** Run `lwpt install` once and commit `lwpt.lock` (#702).
+- **Rename `[patch]`, `[lint]` and `[registry]` run tasks.** All three are command names and are now reserved (#537, #541, #543).
+- **Library build entries need `kind = "library"`.** An entry whose source is a `library` stops without it. The published file then gets its platform's name: `output = "build/engine"` becomes `build/libengine.so` on Linux. Leave `lib` out of `output`, or give the full file name with its extension (#643).
+- **`lwpt test` compiles with development checks.** Range checks, stack checks and assertions are on by default, so a test can fail on an error that went unnoticed. To turn only the checks off, set `-Cr-`, `-Ct-` and `-Sa-` in `[test] flags`. `--mode release` also optimizes and defines `PRODUCTION` (#684).
+- **Each test program has its own temporary directory.** A program that hands files to another one through the system's temporary directory needs another place for them. The directory starts empty and is deleted when the program ends, so files that a hook or a CI step prepares or collects need another place too (#611).
+- **`lwpt test` refuses a target other than this machine's,** also one that would run through emulation. Unset `FPC_TARGET_CPU` and `FPC_TARGET_OS` for tests when they name one (#607).
+- **Version ranges follow node-semver.** `> 1.2.3` and `^1.5.0-rc.1` were misread, so a corrected range can select another version and a malformed one now fails. Run `lwpt install` when a frozen install reports an excluded version. The `semver` package follows the same rules, so in strict mode `V1.2.3` and `=1.2.3` are no longer versions (#615).
+- **`lwpt outdated` and `lwpt update` keep a pin that is ahead of the latest tag** or cannot be compared with it. `outdated` no longer exits with 1 for such a pin (#619).
+- **Run `lwpt agents` once if your `AGENTS.md` has its generated block.** The block is now three lines, and `lwpt agents --check` reports the old one as stale (#580).
+- **Run `lwpt format` once.** `format --check` now also reports a conditional `inline` directive that is not on its routine's line. With `sort-uses = true`, units are now grouped by where they come from, so some move; review the diff and run your tests. `group-uses = false` sorts without grouping (#540, #681).
+- **Check a registry's data directory before you restart it.** An origin or mirror now refuses directories that another account owns or can write to. Follow [directory access](https://github.com/frostney/lwpt/blob/1.0.0/docs/user/registry-deployment.md#directory-access) (#568).
+- **A server reached by IP address needs that address as an IP entry in its certificate.** A DNS entry with the same digits no longer counts (#549).
+- **Security: a dependency can no longer reach outside the project.** In every earlier version, `lwpt install` could replace a directory elsewhere on the machine or copy one into the project, because a dependency's manifest said so. See GHSA-g559-w2g5-wv2f (#702).
+- **Security: HTTPClient 0.15.3 protects credentials and request text.** `Authorization`, `Cookie` and `Proxy-Authorization` no longer follow a redirect to another scheme, host or port, so also not from `http` to `https`: request the final URL. A credential in any other header still follows it; set `MaximumRedirects` to 0 for such a request. Line breaks and other control characters in headers and URLs are refused, and so are URLs that programs read differently: a host that is percent-encoded or not in ASCII, a backslash before the path, or an invalid port or IPv6 address. `lwpt registry publish` was not affected. See GHSA-73gc-v6jc-cc5c (#699).
+- **HTTPClient 0.15.3 sends `lwpt-httpclient` as its default `User-Agent`**, not `GocciaScript/1.0`, and no longer has the unit `StringBuffer`. It also connects over IPv6, and resolves relative redirects as browsers do. On request it also offers HTTP/2 (with OpenSSL only), kept-open connections, compressed bodies and cancellation (#648, #649, #650, #691, #697).
+
+### Breaking Changes
+
+- feat(manifest)!: refuse an unknown key in the root manifest (#685)
+- feat(test)!: compile test programs with the flags of a build mode (#684)
+- feat(install)!: start 1.x with a single lock and manifest format (#545)
+
+### Bug Fixes
+
+- fix(install): keep every package inside the project's own directories (#702)
+- fix(httpclient): keep credentials on the first origin, and refuse control characters in requests (#699)
+- fix(build): give {item.output} the default output, and match the guides to what 1.0 does (#698)
+- fix(httpclient): send the package name instead of GocciaScript as the default User-Agent (#697)
+- fix(httpclient): compile for a target that is neither Unix nor Windows, and bracket an IPv6 host in connect errors (#694)
+- fix(httpclient): test HTTP/2 with UnicodeString and drop an unused StringBuffer (#691)
+- fix(hooks): give a script only its own arguments after InstantFPC options on Windows (#690)
+- fix(lint): give each rule its own work budget (#679)
+- fix(lint): accept an include that only an inactive branch reads (#678)
+- fix(lint): bound the syntax in memory, not the size of the project (#672)
+- fix(build): build a macOS library when an unread project-root file changes (#671)
+- fix(semver): read versions and ranges as node-semver does (#615)
+- fix(update): keep pins that are ahead of the latest tag (#619)
+- fix(lint): read noinline and bare procedure values in every build (#644)
+- fix(analysis): read FPC multi-line strings between apostrophes (#652)
+- fix(analysis): read FPC multi-line backtick strings (#640)
+- fix(cache): ignore project-root files that a compile cannot read (#638)
+- fix(cache): recompile only the units that read a changed include (#637)
+- fix(cache): store the resources that belong to compiled units (#636)
+- fix(cache): reuse builds that link a library by name (#635)
+- fix(cache): follow the comment mode that an include sets (#632)
+- fix(workers): keep used worker tokens from child processes on macOS 26 (#656)
+- fix(toml): refuse octal and binary integers beyond 64 bits (#614)
+- fix(duplication): keep analysis time in step with the token count (#617)
+- fix(lint): accept modifier words as names (#616)
+- fix(cache): rebuild on changed FPC inputs and clarify 1.0 upgrades (#587)
+- fix(cache): keep compiled units when a prerequisite's output is unchanged (#612)
+- fix(test): refuse a target set through FPC_TARGET_* before compiling (#607)
+- fix: hold Unix spawn guard until exec and report exec failures (#589)
+- fix(format): keep split routine parameters and nested comments intact (#586)
+- fix(cache): rebuild when a linked object or resource changes (#585)
+- fix(cli): initialize dynamic-array Result before SetLength (#578) (#579)
+- fix(core): keep backslashes in Unix file names (#575)
+- fix(cache): recognize FPC 3.3.1 include trace lines (#573)
+- fix(cache): keep producer-lease repair safe beside other repairs and producers (#571)
+- fix(build): join the Windows heartbeat before freeing it (#570)
+- fix(test): reuse a result published just before taking the cache lock (#569)
+- fix(registry): verify directory access and publish through open handles (#568)
+- fix(registry): stop retrying permanent publication failures (#567)
+- fix(httpclient): handle high socket numbers, peer resets and IP certificates (#549)
+- fix(format): follow comment modes in local Pascal includes (#546)
+- fix(testing): run fixture cleanup once after a failed test (#558)
+- fix(process): confirm macOS process group exit before reporting a signal error (#548)
+- fix(install): make a missing INSTALL_DIR without sudo (#550) (#551)
+- fix(compat): align compiler path priority and version dependency scans (#542)
+
+### Documentation
+
+- docs(testing): remove the generated test total (#647)
+- docs: add Live verifier section with post-deploy docs check to DoD (#539)
+
+### Internal
+
+- test(httpclient): skip the live trust test when the network drops midway (#688)
+- test: run the watch and test cache checks as two programs each (#665)
+- test(compiler-driver): start the 500 ms limit once the escaped process exists (#664)
+- ci(windows): give slow runners 30 minutes to finish the tests (#662)
+- test(cache): split the unit reuse tests into three programs (#660)
+- test(duplication): measure growth in processor time so a busy machine passes (#658)
+- test(gitignore): pass with Git before 2.52 (#655)
+- test(httpclient): finish a fixture connect that a signal interrupts (#627)
+- ci(macos): reject direct OpenSSL dependencies before upload (#584)
+- chore(skills): refresh project Agent Skills (#561)
+- test(git): keep the shared-deadline test independent of sleep length (#577)
+- test(scheduling): keep cached cancellation timing measurable (#566)
+- test(cache): recognize verified hits after lease takeover (#560)
+- test(httpclient): interrupt bounded TLS reads without a sender thread (#564)
+- test(httpclient): synchronize the bounded read with the signal sender (#555)
+- test(registry): allow concurrent readers of the verification fixtures (#556)
+- chore(skills): refresh project Agent Skills (#492)
+- chore(compat): define the 1.x contract and check packaged starters (#543)
+
+### New Features
+
+- feat(manifest): expand placeholders in a build entry's target (#683)
+- feat(build): leave an entry out of a plain build with default = false (#682)
+- feat(format): put {$IFDEF FPC}inline;{$ENDIF} on its routine's line (#681)
+- feat(cli): add option kinds, parse rules and a Unicode build (#646)
+- feat(build): build shared libraries as build entries (#643)
+- feat(cache): share test units when the compiler command is FPC itself (#639)
+- feat(cache): say in verbose output why nothing was reused (#634)
+- feat(httpclient): keep connections open and speak HTTP/2 on request (#650)
+- feat(httpclient): decode gzip, deflate and Brotli bodies on request (#649)
+- feat(httpclient): cover GocciaScript's requests with one client (#648)
+- feat(testing): add temp trees, code pages, error detail and silent runners (#642)
+- feat(test): run postbuild commands on linked test programs (#613)
+- feat(build): keep the linker map and object files for postbuild hooks (#620)
+- feat(test): limit test programs and give each its own temp directory (#611)
+- feat(hooks): tell build and test hooks the mode and target (#608)
+- feat(agents): point AGENTS.md at the installed help (#580)
+- feat(test): report where each test program spends its time (#552)
+- feat(lint): run local interpreted rules on selected Pascal syntax (#541)
+- feat(format): group units by compiler and project origin (#540)
+- feat(install): capture and replay local dependency patches (#537)
+- feat(format): select files, directories and globs (#536)
+
+### Performance
+
+- perf(build): speed up FPC tests and generate constant-only versions (#544)
+- perf(build): reuse verified FPC units after source edits (#538)
 ## [0.12.1] - 2026-12-20
 
 ### Bug Fixes
