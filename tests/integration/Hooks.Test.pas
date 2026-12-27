@@ -391,7 +391,7 @@ const
   { Fails to compile when an option does not reach the compiler, or an
     argument of the script does. }
   SCRIPT = 'program Arguments;'#10
-    + '{$IF NOT DEFINED(FIRST) OR NOT DEFINED(SECOND)}'#10
+    + '{$IF NOT (DEFINED(FIRST) AND DEFINED(SECOND) AND DEFINED(USERS))}'#10
     + '{$ERROR an option is missing}'#10
     + '{$ENDIF}'#10
     + '{$IFDEF THIRD}{$ERROR an argument reached the compiler}{$ENDIF}'#10
@@ -414,7 +414,8 @@ begin
     + 'unrun = ' + OPTIONS + '"--skip-run", ' + NAME + ', "-dTHIRD"] }'#10);
   WriteTextFile(FScratch + '/scripts/arguments.pas', SCRIPT);
   WriteTextFile(FScratch + '/arguments.txt', '');
-  R := RunLwpt(['build'], FScratch);
+  { The user's own options are kept. }
+  R := RunLwpt(['build'], FScratch, ['INSTANTFPCOPTIONS=-dUSERS']);
   Expect<Integer>(R.ExitCode).ToBe(0);
   Expect<string>(StringReplace(ReadBinaryFile(FScratch + '/arguments.txt'),
     #13, '', [rfReplaceAll])).ToBe('0'#10'3|-dTHIRD|--check|two words'#10);
