@@ -3485,9 +3485,9 @@ end;
   range check ({$R+}) detects the intermediate Int64-promoted sums
   exceeding Cardinal's range and raises EangeError. Disable range
   checking inside this function so the modular arithmetic runs as
-  written. The unit tests (NIST vectors) don't catch this because
-  the test compiler doesn't pass -Cr; lwpt's dev build does, and the
-  network-source archive-hash path was the first call site to hit
+  written. The unit tests (NIST vectors) did not catch this because
+  the test compiler did not pass -Cr then; lwpt's dev build does, and
+  the network-source archive-hash path was the first call site to hit
   it after the matching ADR. }
 {$PUSH}{$R-}{$Q-}
 procedure SHA256Transform(var AContext: TSHA256Context;

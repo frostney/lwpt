@@ -7,7 +7,7 @@
     lwpt build <a> <x>   where <x> names no entry: exits 1, names the
                          unknown entry on stderr, and builds NOTHING
                          (names are validated before any compile runs)
-    lwpt build           (no names) still builds every entry
+    lwpt build           (no names) builds every entry without `default = false`
 
     unit artefacts (.ppu/.o) live only in invocation-private sessions;
     completed binaries are atomically published to their manifest paths
@@ -46,6 +46,7 @@ type
     procedure TestTwoNamedEntriesBuildBoth;
     procedure TestUnknownEntryNameFailsBeforeBuildingAnything;
     procedure TestNoNamesStillBuildsAllEntries;
+    procedure TestEntriesOutsideAPlainBuild;
     procedure TestUnitArtefactsIsolatedPerEntryAndMode;
     procedure TestCleanLeavesEntryArtefactDirUntouched;
     procedure TestTraversalEntryNameRejectedAtLoad;
@@ -138,6 +139,48 @@ begin
     .ToBe(True);
   Expect<Boolean>(FileExists(ExpectedExe(FScratch + '/build/gamma')))
     .ToBe(True);
+end;
+
+procedure TBuildEntries.TestEntriesOutsideAPlainBuild;
+const
+  HEADER = '[package]'#10'name = "ondemand"'#10'version = "0.0.0"'#10'[build]'#10;
+var
+  Root: string;
+  R: TLwptResult;
+
+  function Built(const AName: string): Boolean;
+  begin
+    Result := FileExists(ExpectedExe(Root + '/build/' + AName));
+  end;
+
+begin
+  Root := FScratch + '/on-demand';
+  RecursiveDelete(Root);
+  WriteTextFile(Root + '/lwpt.toml', HEADER
+    + 'tool = { source = "tool.pas", output = "build/tool", default = false }'#10
+    + 'app = { source = "app.pas", output = "build/app", depends = ["tool"] }'#10
+    + 'extra = { source = "extra.pas", output = "build/extra", default = false }'#10);
+  WriteTextFile(Root + '/tool.pas', 'program tool;'#10'begin'#10'end.'#10);
+  WriteTextFile(Root + '/app.pas', 'program app;'#10'begin'#10'end.'#10);
+  WriteTextFile(Root + '/extra.pas', 'program extra;'#10'begin'#10'end.'#10);
+
+  R := RunLwpt(['build'], Root);
+  Expect<Integer>(R.ExitCode).ToBe(0);
+  Expect<Boolean>(Built('app')).ToBe(True);
+  Expect<Boolean>(Built('tool')).ToBe(True);
+  Expect<Boolean>(Built('extra')).ToBe(False);
+
+  R := RunLwpt(['build', 'extra'], Root);
+  Expect<Integer>(R.ExitCode).ToBe(0);
+  Expect<Boolean>(Built('extra')).ToBe(True);
+
+  RecursiveDelete(Root + '/build');
+  WriteTextFile(Root + '/lwpt.toml', HEADER
+    + 'extra = { source = "extra.pas", output = "build/extra", default = false }'#10);
+  R := RunLwpt(['build'], Root);
+  Expect<Integer>(R.ExitCode).ToBe(1);
+  Expect<Boolean>(Pos('name the entries to build', R.Stderr) > 0).ToBe(True);
+  Expect<Boolean>(Built('extra')).ToBe(False);
 end;
 
 procedure TBuildEntries.TestUnitArtefactsIsolatedPerEntryAndMode;
@@ -465,6 +508,8 @@ begin
     TestUnknownEntryNameFailsBeforeBuildingAnything);
   Test('build with no names builds every entry',
     TestNoNamesStillBuildsAllEntries);
+  Test('default = false entries are built only by name or for a dependent',
+    TestEntriesOutsideAPlainBuild);
   Test('unit artefacts remain session-private',
     TestUnitArtefactsIsolatedPerEntryAndMode);
   Test('--clean leaves shared entry artefact dirs untouched',

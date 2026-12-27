@@ -32,6 +32,7 @@ type
     procedure TestArguments;
     procedure TestEmptyAndTabArguments;
     procedure TestSingleAndSilent;
+    procedure TestDefaultEntry;
     procedure TestInvalidSelection;
     procedure TestBuildFailure;
     procedure TestReplacedOutput;
@@ -166,6 +167,26 @@ begin
   {$IFDEF MSWINDOWS}
   CheckWideArgument(FRoot);
   {$ENDIF}
+end;
+
+{ The one entry of a plain build is the program, wherever it stands and
+  whatever it needs. }
+procedure TLWPTBuildRun.TestDefaultEntry;
+var
+  Run: TLwptResult;
+begin
+  Install(StringReplace(Graph, 'output = "build/tools"',
+    'output = "build/tools", default = false', []));
+  Run := RunLwpt(['build', '--run'], FRoot);
+  if Run.ExitCode <> 0 then Fail(Run.Stdout + Run.Stderr);
+  Expect<string>(Trim(ReadBinaryFile(FRoot + '/ran.txt'))).ToBe(
+    ExpandFileName(ExpectedExe(FRoot + '/build/public')));
+  Expect<Boolean>(FileExists(ExpectedExe(FRoot + '/build/tools'))).ToBe(True);
+  SysUtils.DeleteFile(FRoot + '/ran.txt');
+  Install('app = { source = "src/main.pas", default = false }'#10);
+  Run := RunLwpt(['build', '--run'], FRoot);
+  NoLaunch(Run);
+  Expect<Boolean>(Pos('--run needs exactly one build entry', Run.Stderr) > 0).ToBe(True);
 end;
 
 procedure TLWPTBuildRun.TestSingleAndSilent;
@@ -325,6 +346,7 @@ procedure TLWPTBuildRun.SetupTests;
 begin
   Test('launches only the public entry with its arguments and streams', TestArguments);
   Test('preserves empty and tab-delimited arguments', TestEmptyAndTabArguments);
+  Test('launches the only entry of a plain build', TestDefaultEntry);
   Test('preserves alias, silent output and child status', TestSingleAndSilent);
   Test('refuses ambiguous and foreign entries before compilation', TestInvalidSelection);
   Test('compile and hook failures never launch old outputs', TestBuildFailure);

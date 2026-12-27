@@ -4,7 +4,7 @@ The contract LWPT's build system satisfies, the self-host pattern that makes `lw
 
 ## Executive Summary
 
-- **The contract:** single entry point from repo root (`./build/lwpt build`), a development build of every binary by default, named build entries as positional args, `--mode dev` (default) / `--mode release`, verified reusable results by default, `--clean` and `--no-cache` controls, and one public `build/` output directory.
+- **The contract:** single entry point from repo root (`./build/lwpt build`), a development build of every entry without `default = false` by default, named build entries as positional args, `--mode dev` (default) / `--mode release`, verified reusable results by default, `--clean` and `--no-cache` controls, and one public `build/` output directory.
 - **Self-host.** LWPT's own `lwpt.toml` declares `lwpt` as a `[build]` entry; `lwpt build` rebuilds the binary that just ran. See [ADR-0005](../adr/0005-self-host-build.md).
 - **Bootstrap once per fresh clone.** `scripts/bootstrap.pas` (via `bootstrap.sh` / `bootstrap.bat`) produces the first `build/lwpt`. The script's `fpc` flags must stay in sync with the dev translation in `TLWPTFPCCompilerDriver.BuildArguments`.
 - **Compiler output is invocation-private.** FPC executables and intermediates
@@ -173,8 +173,8 @@ every spelling of that name, including `[Affected]`, when any command
 loads the manifest.
 
 `lwpt affected` reports which programs may read a changed source file
-and which targets to run. Without selectors it inspects manifest builds
-and runnable tests. Give it the same build names, test selectors or
+and which targets to run. Without selectors it inspects the entries of a
+plain `lwpt build` and runnable tests. Give it the same build names, test selectors or
 explicit files as `lwpt deps` to limit the question.
 
 ```sh
@@ -306,7 +306,7 @@ Every project on this stack satisfies the build-system contract from `native-nos
 | Contract item | How LWPT satisfies it |
 | --- | --- |
 | Single entry point from repo root | `./build/lwpt build` |
-| Default development build | `lwpt build` selects all entries in dev mode and can reuse verified results or compiled FPC units. |
+| Default development build | `lwpt build` selects all entries without `default = false` in dev mode and can reuse verified results or compiled FPC units. |
 | Named build entries as positional args | `lwpt build cli` builds only `cli`; multiple entries are selected by passing more positionals |
 | Bounded parallelism | Ready entries overlap by default; `--jobs=<n>` sets the invocation ceiling and the machine worker budget may lower it |
 | Dev / prod distinction | `--mode dev` (default) / `--mode release` |
@@ -342,8 +342,8 @@ lwpt build server --run -- --port 8080
 lwpt run build server --run -- --help
 ```
 
-Name one build entry. You can omit its name when the manifest declares
-exactly one. Names must identify a single entry even when case is ignored.
+Name one build entry. You can omit its name when exactly one entry is without
+`default = false`; its prerequisites do not count. Names must identify a single entry even when case is ignored.
 LWPT checks explicit targets before setup. When a compiler needs a generated
 wrapper, LWPT lets its prerequisites and setup run before probing the actual
 target. Only host executables with no extra ABI or environment requirement
@@ -510,6 +510,12 @@ The full mode-flag sets are in
 | --- | --- |
 | `dev` (default) | `-O- -gw -godwarfsets -gl -Ct -Cr -Sa` |
 | `release` (`--mode release`) | `-O4 -dPRODUCTION -Xs -CX -XX -B` |
+
+`lwpt test` takes the same `--mode` and gives a test program the same flags,
+then [`[test] flags`](../contributor/testing.md). Only `-B` is left out in
+release mode, so that test programs share compiled units in both modes. A flag
+in `[test] flags` can undo one of the mode: `-Cr-` turns range checks off,
+`-Ct-` stack checks and `-Sa-` assertions.
 
 `--clean` does not delete shared paths. Every invocation already begins with
 empty private staging; clean additionally passes `-B` for dev mode (release
@@ -926,6 +932,7 @@ cli   = { source = "src/cli/main.pas" }           # output defaults to source pa
 app   = { source = "src/app/main.pas", depends = ["mybin", "cli"] }
 objc  = { source = "src/objc.pas", flags = ["-k-ld_classic"] }
 shortform = "src/quicktool.pas"                   # bare-string shorthand
+extra = { source = "src/extra.pas", default = false } # built only when asked for
 ```
 
 - `source` (required): the program/`.dpr`/`.pas` file FPC compiles.
@@ -935,6 +942,12 @@ shortform = "src/quicktool.pas"                   # bare-string shorthand
 - `depends` (optional): entries that must publish successfully before this
   entry starts. Named builds include transitive prerequisites; unknown names
   and cycles fail before build work.
+- `default` (optional): `false` leaves the entry out of a build that names no
+  entries. Naming it builds it, and so does a selected entry that lists it in
+  `depends`. The same selection holds for `--list`, `--watch` and `--run`, and
+  for `lwpt affected` without selectors. When every entry has
+  `default = false`, a build has to name one. The value is a boolean, and only
+  the root manifest's counts.
 - `flags` (optional): ordered compiler-driver arguments for this root-manifest
   entry. Each TOML string is passed as exactly one argument, so values are not
   shell-split and duplicates remain significant. The field must be an array of
@@ -1215,6 +1228,26 @@ publish step refreshes the probe and repeats the complete compatibility check;
 a changed compiler identity/version, compiler build (`-iW -iD`), target,
 output kind, or mode during compilation withholds the candidate.
 
+An entry with a `target` ignores both variables. A program that has to run on
+the build machine, such as a generator for another entry, names the host:
+
+```toml
+[build.recorder]
+source = "source/recorder.pas"
+target = { os = "{platform.os}", architecture = "{platform.arch}" }
+```
+
+Every string in `target` takes the placeholders of `source` and `output`.
+`{platform.os}` gives `darwin`, `linux`, `windows`, `freebsd`, `netbsd`,
+`openbsd`, `android`, `aix` or `solaris`, and `{platform.arch}` gives `x86_64`,
+`aarch64`, `x86`, `arm`, `powerpc64` or `powerpc`. The FPC driver reads
+`windows` with `x86` as `win32` and `i386`, `windows` with `x86_64` or
+`aarch64` as `win64`, and `x86` as `i386` on every system. The Delphi, Blaise
+and Lakon drivers compare the names with their own target list without
+translating them. Delphi therefore accepts these placeholders on Linux and
+macOS and needs `win32` and `i386`, or `win64` and `x86_64`, for Windows. An
+external driver receives the names as they are.
+
 `lwpt test` compiles for the same target and runs the programs it builds. It
 stops before compiling when the host cannot run that target, and names both.
 
@@ -1446,7 +1479,7 @@ Hooks of `lwpt build` and `lwpt test` receive these environment variables:
 
 | Variable | Value |
 | --- | --- |
-| `LWPT_BUILD_MODE` | `dev` or `release`; always `dev` for test hooks |
+| `LWPT_BUILD_MODE` | `dev` or `release`, the `--mode` of the command |
 | `LWPT_BUILD_TARGET_OS` | Target operating system |
 | `LWPT_BUILD_TARGET_ARCHITECTURE` | Target architecture |
 | `LWPT_BUILD_TARGET_ABI` | Target ABI, empty unless set |
@@ -1455,9 +1488,9 @@ Hooks of `lwpt build` and `lwpt test` receive these environment variables:
 Per-entry hooks get their entry's target. `[pretest]`, `[posttest]` and
 [`[test.postbuild]`](../contributor/testing.md#change-a-test-program-before-its-run)
 hooks get the target of the test programs. A target that the manifest declares
-is passed as written. Otherwise the names are the compiler's: `win32` and
-`i386`, where `{platform.os}` and `{platform.arch}` say `windows` and `x86` for
-the host. The target variables are empty in `[prebuild]` and `[postbuild]`, which
+is passed as written, after its placeholders are replaced: on 32-bit Windows,
+`{platform.os}` and `{platform.arch}` arrive as `windows` and `x86`. Without a
+declared target the names are the compiler's, there `win32` and `i386`. The target variables are empty in `[prebuild]` and `[postbuild]`, which
 cover every entry. A per-entry prebuild hook can run before its compiler
 exists. Each target variable that only that compiler could name is then empty.
 Per-entry postbuild hooks receive the entry's

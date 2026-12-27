@@ -218,6 +218,7 @@ type
     InstallName: string;           { library: recorded name on Darwin }
     SoName    : string;            { library: recorded name on ELF systems }
     Depends   : TStringArray;      { prerequisite entry names (ADR-0023) }
+    OnRequest : Boolean;           { default = false: not in a plain build }
     Flags     : TStringArray;      { ordered compiler-driver arguments }
     CompilerProfile: string;       { named root [compiler] profile }
     HasTarget : Boolean;
@@ -1930,6 +1931,14 @@ begin
       [APath, AEntry.SoName]);
 end;
 
+function IsBuiltOnRequest(const AEntry: TTOMLNode): Boolean;
+var
+  Node: TTOMLNode;
+begin
+  Node := TomlGet(AEntry, 'default');
+  Result := (Node <> nil) and (Node.ScalarText = 'false');
+end;
+
 procedure ParseBuildTarget(ANode: TTOMLNode; var AEntry: TLWPTBuildEntry);
 begin
   if ANode = nil then Exit;
@@ -2361,6 +2370,7 @@ begin
           Entry.Depends);
         if AIsRoot then
         begin
+          Entry.OnRequest := IsBuiltOnRequest(BuildNode);
           ReadValidatedNonEmptyStringArray(BuildNode, 'flags',
             Entry.Flags);
           Entry.CompilerProfile := TomlStr(BuildNode, 'compiler', '');
@@ -2393,6 +2403,7 @@ begin
             ReadValidatedStringArray(EntryNode, 'depends', Entry.Depends);
             if AIsRoot then
             begin
+              Entry.OnRequest := IsBuiltOnRequest(EntryNode);
               ReadValidatedNonEmptyStringArray(EntryNode, 'flags', Entry.Flags);
               Entry.CompilerProfile := TomlStr(EntryNode, 'compiler', '');
               ParseBuildKind(EntryNode, 'build.' + Entry.Name, Entry);
@@ -2577,6 +2588,18 @@ begin
         Result.BuildEntries[i].SoName :=
           ExpandPlaceholders(Result.BuildEntries[i].SoName,
             EntryCtx, EntryPath + '.soname');
+        Result.BuildEntries[i].Target.OS :=
+          ExpandPlaceholders(Result.BuildEntries[i].Target.OS,
+            EntryCtx, EntryPath + '.target.os');
+        Result.BuildEntries[i].Target.Architecture :=
+          ExpandPlaceholders(Result.BuildEntries[i].Target.Architecture,
+            EntryCtx, EntryPath + '.target.architecture');
+        Result.BuildEntries[i].Target.ABI :=
+          ExpandPlaceholders(Result.BuildEntries[i].Target.ABI,
+            EntryCtx, EntryPath + '.target.abi');
+        Result.BuildEntries[i].Target.Environment :=
+          ExpandPlaceholders(Result.BuildEntries[i].Target.Environment,
+            EntryCtx, EntryPath + '.target.environment');
         ValidateLibraryNames(Result.BuildEntries[i], EntryPath);
       end;
 

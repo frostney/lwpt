@@ -183,7 +183,7 @@ begin
       if AOptions.Kind = 'test' then
         Result := RunTestsWithReport(MANIFEST_FILE, AOptions.Jobs, AOptions.Bail,
           AOptions.Verbose, False, AOptions.Selectors, nil, UseCache,
-          AReport, AOptions.Priorities)
+          AReport, AOptions.Priorities, AOptions.Release)
       else
       begin
         Entries := AOptions.Entries;
@@ -372,7 +372,7 @@ begin
   end;
   if Watched = '' then
     if AOptions.Kind = 'test' then Watched := 'all tests'
-    else Watched := 'all build entries';
+    else Watched := 'default build entries';
   BeginWatch;
   try
     repeat

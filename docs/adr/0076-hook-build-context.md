@@ -1,5 +1,7 @@
 # Tell hooks the build mode and target
 
+> **Amended by [ADR-0089](./0089-test-programs-use-the-build-modes.md):** test hooks get the mode of the command, not always `dev`. An entry whose `target` uses `{platform.os}` or `{platform.arch}` passes the names those give, such as `windows`, not the compiler's.
+
 ## Executive Summary
 
 - Build and test hooks receive the mode and the target as environment

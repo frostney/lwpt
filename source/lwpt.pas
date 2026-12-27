@@ -48,6 +48,7 @@ uses
   CLI.Options,
   CLI.Parser,
   CLI.Subcommands,
+  LWPT.BuildRequest,
   LWPT.Command.Add,
   LWPT.Command.Agents,
   LWPT.Command.Build,
@@ -392,6 +393,20 @@ begin
     raise ELWPTError.Create('--list cannot be combined with --' + Other);
 end;
 
+{ False when the value is neither mode, which is then reported. }
+function ReadMode(const AOption: TOptionBase; const ACommand: string;
+  out ARelease: Boolean): Boolean;
+var
+  Mode: string;
+begin
+  Mode := LowerCase(TStringOption(AOption).ValueOr(BUILD_MODE_DEV));
+  ARelease := Mode = BUILD_MODE_RELEASE;
+  Result := ARelease or (Mode = BUILD_MODE_DEV);
+  if not Result then
+    WriteLn(ErrOutput, ErrPrefix(ACommand),
+      '--mode must be "dev" or "release", got "', Mode, '"');
+end;
+
 { --- build -------------------------------------------------------------- }
 function HandleBuild(const APositionals: TStringList;
   const AOptions: TOptionArray): Integer;
@@ -401,7 +416,6 @@ var
   Requested: TStringList;
   Release, Clean, JobsPresent, UseCache, Verbose : Boolean;
   Jobs : Integer;
-  ModeVal : string;
   EntryNames, Arguments: LWPT.Core.TStringArray;
   EntryCount: Integer;
   i : Integer;
@@ -429,19 +443,8 @@ begin
        and AOptions[i].Present then
       UseCache := False;
     if SameText(AOptions[i].LongName, 'mode')
-       and (AOptions[i] is TStringOption) then
-    begin
-      ModeVal := LowerCase(
-        TStringOption(AOptions[i]).ValueOr('dev'));
-      if ModeVal = 'release' then
-        Release := True
-      else if ModeVal <> 'dev' then
-      begin
-        WriteLn(ErrOutput, ErrPrefix('build'),
-          '--mode must be "dev" or "release", got "', ModeVal, '"');
-        Exit(1);
-      end;
-    end;
+       and not ReadMode(AOptions[i], 'build', Release) then
+      Exit(1);
     if SameText(AOptions[i].LongName, 'jobs')
        and (AOptions[i] is TIntegerOption) then
     begin
@@ -629,7 +632,7 @@ var
   Options: TLWPTWatchOptions;
   Priorities: TStrings;
   ReportPath: string;
-  Inventory, UseCache, Verbose : Boolean;
+  Inventory, Release, UseCache, Verbose : Boolean;
   Jobs, Bail, i : Integer;
 begin
   Priorities := nil;
@@ -637,6 +640,7 @@ begin
   HaveReport := False;
   ReportPath := '';
   Inventory := False;
+  Release := False;
   UseCache := True;
   Verbose := False;
   Jobs := 0;
@@ -660,6 +664,10 @@ begin
     else if SameText(AOptions[i].LongName, 'no-cache')
        and AOptions[i].Present then
       UseCache := False
+    else if SameText(AOptions[i].LongName, 'mode') then
+    begin
+      if not ReadMode(AOptions[i], 'test', Release) then Exit(1);
+    end
     else if SameText(AOptions[i].LongName, 'jobs')
        and (AOptions[i] is TIntegerOption) and AOptions[i].Present then
     begin
@@ -700,6 +708,7 @@ begin
       Options.Jobs := Jobs;
       Options.Bail := Bail;
       Options.Verbose := Verbose;
+      Options.Release := Release;
       Options.UseCache := UseCache;
       Options.ReportPath := ReportPath;
       Options.Priorities := Priorities;
@@ -708,7 +717,7 @@ begin
       Exit;
     end;
     Result := CmdTest(MANIFEST_FILE, Jobs, Bail, Verbose, Inventory,
-      APositionals, nil, UseCache, ReportPath, Priorities);
+      APositionals, nil, UseCache, ReportPath, Priorities, Release);
   except
     on E: Exception do
     begin
@@ -1324,7 +1333,7 @@ begin
       'Report manifest-scoped Pascal token clones', '[--json]',
       @HandleDuplication, DuplicationOpts));
 
-    SetLength(TestOpts, 10);
+    SetLength(TestOpts, 11);
     TestOpts[0] := TIntegerOption.Create('jobs',
       'Maximum concurrent test programs (default: shared machine budget)');
     TestOpts[1] := TIntegerOption.Create('bail',
@@ -1345,9 +1354,11 @@ begin
       'Claim this selected path early on parallel runs with bail disabled. Repeat for more paths');
     TestOpts[9] := TFlagOption.Create('watch',
       'Run immediately and rerun the selection after saves');
+    TestOpts[10] := TStringOption.Create('mode',
+      'Compile mode for the test programs: dev (default) or release');
     Registry.Add(TSubcommand.Create('test',
       'Discover and run *.Test.pas files',
-      '[--jobs N] [--bail N] [--verbose] '
+      '[--mode dev|release] [--jobs N] [--bail N] [--verbose] '
         + '[--inventory | [--report <file>] [--watch]] [--no-cache] [--priority PATH]',
       @HandleTest, TestOpts));
     AddAlternativeUsage('test', '[selector...] ', '--list');

@@ -8,9 +8,10 @@
 
   Every pass reads the file through LWPT.Analysis.Pascal's tokenizer, the
   mode-aware lexer `lwpt health` and `lwpt duplication` share, and rewrites
-  whole code tokens only. Text inside comments, compiler directives and
-  string literals is therefore never rewritten, and a file the tokenizer
-  cannot read is left exactly as it is. }
+  whole tokens only. Text inside comments and string literals is therefore
+  never rewritten, and a file the tokenizer cannot read is left exactly as
+  it is. The one compiler directive a pass moves and respells is a
+  conditional `inline` behind a routine declaration. }
 unit LWPT.Formatter;
 
 {$mode delphi}{$H+}
@@ -1976,13 +1977,116 @@ begin
 end;
 
 { ═══════════════════════════════════════════════════════════════════════════
+  Auto-Fix: Conditional Inline Placement
+  ═══════════════════════════════════════════════════════════════════════════ }
+
+const
+  ConditionalInline = '{$IFDEF FPC}inline;{$ENDIF}';
+  ConditionalInlineTokens = 4;
+
+{ The token behind a directive such as `overload;` or `deprecated 'text';`
+  that still belongs to the routine declaration before it. AIndex when
+  there is none. }
+function RoutineDirectiveEnd(const ASource: TSourceTokens; const AIndex: Integer): Integer;
+const
+  Directives: array[0..26] of string = (
+    'abstract', 'assembler', 'cdecl', 'cppdecl', 'deprecated', 'dynamic',
+    'experimental', 'export', 'far', 'forward', 'local', 'mwpascal', 'near',
+    'noreturn', 'nostackframe', 'overload', 'override', 'pascal', 'platform',
+    'register', 'reintroduce', 'safecall', 'static', 'stdcall',
+    'unimplemented', 'virtual', 'winapi');
+var
+  Last, Word: Integer;
+begin
+  Result := AIndex;
+  Last := AIndex + 1;
+  if ASource.NameIs(AIndex, 'deprecated') and (Last < ASource.Count)
+     and ASource.IsString(Last) then
+    Inc(Last);
+  if not ASource.IsText(Last, ';') then Exit;
+  for Word := Low(Directives) to High(Directives) do
+    if ASource.NameIs(AIndex, Directives[Word]) then Exit(Last + 1);
+end;
+
+{ True for this directive in braces that begin and end on one line. }
+function IsPlainDirective(const ASource: TSourceTokens; const AIndex: Integer;
+  const AName, AOperand: string): Boolean;
+var
+  Directive: TLWPTPascalDirective;
+  Spelling: string;
+begin
+  if (AIndex >= ASource.Count) or not ASource.IsDirective(AIndex) then Exit(False);
+  { A spelling ends with its first line. }
+  Spelling := ASource.Spelling(AIndex);
+  if (Spelling[1] <> '{') or (Spelling[Length(Spelling)] <> '}') then Exit(False);
+  Directive := ParsePascalDirective(ASource.FTokens[AIndex]);
+  Result := (Directive.Name = AName) and SameText(Directive.Operand, AOperand);
+end;
+
+{ True when the tokens from AFirst are a conditional inline directive, in
+  any letter case and spacing, with nothing but blanks between them. }
+function IsConditionalInline(const ASource: TSourceTokens; const AFirst: Integer): Boolean;
+var
+  TokenIndex: Integer;
+begin
+  Result := IsPlainDirective(ASource, AFirst, 'ifdef', 'fpc') and
+    ASource.IsText(AFirst + 1, 'inline') and ASource.IsText(AFirst + 2, ';') and
+    IsPlainDirective(ASource, AFirst + 3, 'endif', '');
+  for TokenIndex := AFirst + 1 to AFirst + ConditionalInlineTokens - 1 do
+    Result := Result and ASource.OnlyBlanksBetween(TokenIndex - 1, TokenIndex);
+end;
+
+{ Puts a conditional inline directive on the line that ends its routine's
+  declaration, one space behind the code there. The declaration includes
+  directives such as `overload;`. A comment before the inline directive
+  keeps its place, and so does the directive. ASource and AIndex describe
+  ALines as it was; when the result is True, tokenize it again. }
+function PlaceConditionalInline(const ALines: TStringList; const ASource: TSourceTokens;
+  const AIndex: TRoutineIndex): Boolean;
+var
+  RoutineIndex, First, Next, Last, Line, LastLine: Integer;
+  Text: string;
+begin
+  Result := False;
+  for RoutineIndex := AIndex.Count - 1 downto 0 do
+  begin
+    { A routine's header ends behind its semicolon, or with the file. }
+    Next := AIndex.Routine(RoutineIndex).HeaderEnd;
+    repeat
+      First := Next;
+      Next := RoutineDirectiveEnd(ASource, First);
+    until Next = First;
+    Line := ASource.LineIndex(First - 1);
+    if not IsConditionalInline(ASource, First) or
+       not ASource.OnlyBlanksBetween(First - 1, First) then
+      Continue;
+
+    Last := First + ConditionalInlineTokens - 1;
+    LastLine := ASource.LineIndex(Last);
+    { Blanks at the end stay: they can belong to a multi-line string. }
+    Text := Copy(ALines[Line], 1, ASource.Column(First - 1) - 1) +
+      ASource.Spelling(First - 1) + ' ' + ConditionalInline +
+      Copy(ALines[LastLine], ASource.Column(Last) +
+        Length(ASource.Spelling(Last)), MaxInt);
+    if (LastLine = Line) and (Text = ALines[Line]) then Continue;
+    ALines[Line] := Text;
+    while LastLine > Line do
+    begin
+      ALines.Delete(LastLine);
+      Dec(LastLine);
+    end;
+    Result := True;
+  end;
+end;
+
+{ ═══════════════════════════════════════════════════════════════════════════
   File Processing
   ═══════════════════════════════════════════════════════════════════════════ }
 
-(* The uses pass rewrites lines; the other three passes record token edits
-   against one tokenization of its result and apply them together. The
-   file is tokenized twice at most: once as read, and once more only when
-   the uses pass changed it. *)
+(* The uses pass and the conditional inline pass rewrite lines; the other
+   three passes record token edits against one tokenization of the result and
+   apply them together. The file is tokenized once as read, and once more
+   after each of the first two passes that changed it. *)
 function FormatFile(const AFilePath: string; const AMode: TRunMode;
   out ASkipReason: string; const ASortUses: Boolean;
   const AOrigins: TLWPTUnitOrigins; const AProjectRoot: string;
@@ -2019,6 +2123,13 @@ begin
         Source := TSourceTokens.Create(ResultLines, AFilePath, AProjectRoot, ASearch);
       end;
       Index := TRoutineIndex.Create(Source);
+      if PlaceConditionalInline(ResultLines, Source, Index) then
+      begin
+        FreeAndNil(Index);
+        FreeAndNil(Source);
+        Source := TSourceTokens.Create(ResultLines, AFilePath, AProjectRoot, ASearch);
+        Index := TRoutineIndex.Create(Source);
+      end;
       FixFuncNames(Source, Index);
       FixParamNames(Source, Index);
       if Assigned(AKeptParameters) then AKeptParameters^ := Source.FKeptParameters;

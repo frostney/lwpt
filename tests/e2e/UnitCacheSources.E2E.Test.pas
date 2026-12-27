@@ -297,16 +297,16 @@ begin
   Build(78, 1, 0);
   StoreResource(FRoot + '/src/page.res', 20);
   Build(68, 1, 1);
-  { FPC writes no object file for constants alone, and then it does not copy
-    the resource beside the unit either. }
+  { FPC writes no object file for constants alone without debug
+    information, and then it does not copy the resource beside the unit. }
   WriteTextFile(FRoot + '/src/Data.pas', 'unit Data; interface const Id = 1; implementation {$R page.res} end.'#10);
   WriteTextFile(FRoot + '/src/Data.Test.pas', 'program Consumer; {$mode delphi} uses Classes, Data, Bridge;'
     + ' var Page: TResourceStream; begin Page := TResourceStream.CreateFromID(HInstance, Id, PChar(10));'
     + ' WriteLn(''page='', Page.ReadByte + Mirror); Page.Free end.'#10);
-  Log := Invoke(['test', '--verbose']);
+  Log := Invoke(['test', '--verbose', '--mode', 'release']);
   Expect<Boolean>(Pos('page=68', Log) > 0).ToBe(True);
   Provider(49);
-  Log := Invoke(['test', '--verbose']);
+  Log := Invoke(['test', '--verbose', '--mode', 'release']);
   Expect<Boolean>(Pos('page=69', Log) > 0).ToBe(True);
   Compilations(Log, 'Provider.pas', 1);
   Compilations(Log, 'Bridge.pas', 0);

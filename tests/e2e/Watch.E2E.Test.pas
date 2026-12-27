@@ -22,6 +22,7 @@ type
   public
     procedure SetupTests; override;
     procedure Selection;
+    procedure DefaultEntries;
     procedure Recovery;
     procedure Batch;
     procedure Publication;
@@ -29,10 +30,27 @@ type
     procedure Joined;
     procedure Launcher;
     procedure Discovery;
+    procedure TestMode;
     procedure Supersede;
     procedure Restart;
     procedure Invocation;
   end;
+
+procedure TLWPTWatchTests.DefaultEntries;
+begin
+  Save(FManifest, Header
+    + 'tool = { source = "src/tool.pas", output = "out/tool", default = false }'#10
+    + 'app = { source = "src/main.pas", output = "out/app", depends = ["tool"] }'#10
+    + 'other = { source = "src/other.pas", output = "out/other", default = false }'#10);
+  Start(['build', '--watch', '--jobs=2']);
+  Await('#1 passed');
+  Expect<Boolean>(FileExists(FProject + '/out/tool' + ExecutableSuffix)).ToBe(True);
+  Save('src/other.pas', 'broken');
+  Idle('#2');
+  Save('src/tool.pas', 'program Tool; begin WriteLn(2) end.');
+  Await('#2 passed');
+  Expect<Boolean>(FileExists(FProject + '/out/other' + ExecutableSuffix)).ToBe(False);
+end;
 
 procedure TLWPTWatchTests.Selection;
 begin
@@ -205,6 +223,18 @@ begin
   Expect<Integer>(Pos('B.Test.pas', ReadBinaryFile(FProject + '/reports/results.json'))).ToBe(0);
 end;
 
+procedure TLWPTWatchTests.TestMode;
+const
+  RELEASE_ONLY = 'program A; begin {$IFNDEF PRODUCTION}Halt(3);{$ENDIF} end.';
+begin
+  Save('tests/A.Test.pas', RELEASE_ONLY);
+  Start(['test', 'tests', '--mode=release', '--watch']);
+  Await('#1 passed');
+  Save('tests/A.Test.pas', RELEASE_ONLY + ' { saved }');
+  Await('#2 passed');
+  Expect<Integer>(Pos('test mode: dev', FOutput)).ToBe(0);
+end;
+
 function SlowTest: string;
 begin
   Result := 'program Slow; uses SysUtils; var F: Text; begin '
@@ -318,6 +348,7 @@ end;
 procedure TLWPTWatchTests.SetupTests;
 begin
   Test('poll bytes, coalesce atomic saves and rebuild only selected dependents', Selection);
+  Test('watch only the entries of a plain build', DefaultEntries);
   Test('recover after transient manifest and compile errors', Recovery);
   Test('publish both independent outputs after fixing one build', Batch);
   Test('cancel a waiting publication before replacing the previous output', Publication);
@@ -325,6 +356,7 @@ begin
   Test('count completed and cancelled jobs after joining', Joined);
   Test('stop helpers when the launcher exits normally', Launcher);
   Test('refresh discovery, preserve selectors and replace a report', Discovery);
+  Test('compile the tests with the flags of the chosen mode in every cycle', TestMode);
   Test('retire a running test before the next silent cycle', Supersede);
   Test('restart a published program only after a successful rebuild', Restart);
   Test('reject invalid commands before waiting for saves', Invocation);
