@@ -248,7 +248,7 @@ begin
     FindClose(Search);
   end;
   Expect<Boolean>(Count > 0).ToBe(True);
-  { Not in source/ with the others, because it needs OpenSSL. }
+  { An end-to-end test, so not in source/ with the others. }
   ExpectPass(HTTP2_REQUESTS_PROGRAM);
 end;
 
