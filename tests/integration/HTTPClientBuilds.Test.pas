@@ -34,6 +34,8 @@ const
   REGISTERED_UNIT_MARKER = 'Registering new unit ';
   NO_SOCKETS_FLAG = '-dHTTPCLIENT_NO_SOCKETS';
   UNICODE_STRINGS_FLAG = '-dHTTPCLIENT_UNICODE_STRINGS';
+  HTTP2_REQUESTS_PROGRAM =
+    'packages/httpclient/tests/e2e/HTTP2Requests.E2E.Test.pas';
   TESTING_FLAG = '-dHTTPCLIENT_TESTING';
   { A define the package does not know. }
   DEFAULT_FLAG = '-dHTTPCLIENT_DEFAULT_BUILD';
@@ -219,26 +221,35 @@ end;
 
 procedure THTTPClientBuilds.TestProgramsWithUnicodeStrings;
 var
-  Count, ExitStatus: Integer;
-  Log: string;
+  Count: Integer;
   Search: TSearchRec;
+
+  procedure ExpectPass(const AProgram: string);
+  var
+    ExitStatus: Integer;
+    Log: string;
+  begin
+    ExitStatus := RunChildCommand('', Compile('unicode', AProgram,
+      [UNICODE_STRINGS_FLAG, TESTING_FLAG], Log), [], Log);
+    if ExitStatus <> 0 then
+      Fail(Format('%s failed (exit %d):'#10'%s',
+        [AProgram, ExitStatus, CapturedOutputTail(Log)]));
+  end;
+
 begin
   Count := 0;
   if FindFirst(HTTPCLIENT_SOURCE + '/*.Test.pas', faAnyFile, Search) = 0 then
   try
     repeat
       Inc(Count);
-      ExitStatus := RunChildCommand('', Compile('unicode',
-        HTTPCLIENT_SOURCE + '/' + Search.Name,
-        [UNICODE_STRINGS_FLAG, TESTING_FLAG], Log), [], Log);
-      if ExitStatus <> 0 then
-        Fail(Format('%s failed (exit %d):'#10'%s',
-          [Search.Name, ExitStatus, CapturedOutputTail(Log)]));
+      ExpectPass(HTTPCLIENT_SOURCE + '/' + Search.Name);
     until FindNext(Search) <> 0;
   finally
     FindClose(Search);
   end;
   Expect<Boolean>(Count > 0).ToBe(True);
+  { The requests over HTTP/2 need a server of their own. }
+  ExpectPass(HTTP2_REQUESTS_PROGRAM);
 end;
 
 procedure THTTPClientBuilds.SetupTests;
