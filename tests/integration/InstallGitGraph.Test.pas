@@ -53,7 +53,7 @@ type
     procedure TestInstallAfterManifestEditPrunesReplacedArchive;
     procedure TestUnchangedReinstallPrunesNothing;
     procedure TestInstallAfterManifestRemovalKeepsPackage;
-    procedure TestInstallIgnoresUnsafeKeyThatLeftTheLock;
+    procedure TestInstallRefusesUnsafeLockKey;
     procedure TestInstallPruneFailureRollsBack;
     procedure TestInterruptedInstallPruneIsRepaired;
     procedure TestInterruptedPruneOfAliasedArchiveIsRepaired;
@@ -88,6 +88,7 @@ type
     procedure TestLegacyTagCannotBecomeMovableBranch;
     procedure TestSurvivingTagWinsOverSameNamedBranch;
     procedure TestOfflineSharedCandidateIsCheckedBeforeExtraction;
+    procedure TestArchiveWorkspacesReinstall;
     procedure TestDeepProjectRootExtractsArchive;
     procedure TestLinkedCacheEntriesAreNeverFollowed;
   end;
@@ -1887,28 +1888,27 @@ begin
     + '/.lwpt/archives/shared-v1.0.0.tar.gz')).ToBe(ArchiveHash);
 end;
 
-procedure TInstallGitGraph.TestInstallIgnoresUnsafeKeyThatLeftTheLock;
+procedure TInstallGitGraph.TestInstallRefusesUnsafeLockKey;
 var
   Root, LockText, Body, ArchiveHash: string;
   Run: TLwptResult;
 begin
   Root := FScratch + '/install-unsafe-key';
   PrepareVersionBump(Root, '1.0.0');
-  { A crafted key in the committed lock never becomes a deletion path.
-    Plain install derives no path for a package that left the lock, so
-    such a key is dropped from the rewritten lock as before (ADR-0054). }
+  { A crafted key in the committed lock never becomes a path, also when its
+    package has left the manifest and plain install would drop it. }
   LockText := ReadBinaryFile(Root + '/lwpt.lock');
   Body := LockTableBody(LockText, '[package.shared]');
   Expect<Boolean>(Body <> '').ToBe(True);
-  WriteTextFile(Root + '/lwpt.lock',
-    LockText + #10'[package."../escape"]' + Body);
+  LockText := LockText + #10'[package."../escape"]' + Body;
+  WriteTextFile(Root + '/lwpt.lock', LockText);
+  LockText := ReadBinaryFile(Root + '/lwpt.lock');
   ArchiveHash := SHA256File(Root + '/.lwpt/archives/shared-v1.0.0.tar.gz');
 
   Run := RunInstall(Root, ['install']);
-  DumpRunFailure('install with an unsafe key that left the lock', Run, 0);
-  Expect<Integer>(Run.ExitCode).ToBe(0);
-  Expect<Integer>(Pos('escape', ReadBinaryFile(Root + '/lwpt.lock')))
-    .ToBe(0);
+  Expect<Boolean>(Run.ExitCode <> 0).ToBe(True);
+  Expect<Boolean>(Pos('"../escape" is not allowed', Run.Stderr) > 0).ToBe(True);
+  Expect<string>(ReadBinaryFile(Root + '/lwpt.lock')).ToBe(LockText);
   Expect<Integer>(Pos('pruned ', Run.Stdout)).ToBe(0);
   Expect<string>(SHA256File(Root
     + '/.lwpt/archives/shared-v1.0.0.tar.gz')).ToBe(ArchiveHash);
@@ -2135,6 +2135,51 @@ begin
   Expect<Integer>(Run.ExitCode).ToBe(0);
 end;
 
+{ #700: a Git dependency whose archive holds [workspaces]. }
+procedure TInstallGitGraph.TestArchiveWorkspacesReinstall;
+const KIT_COMMIT = '7777777777777777777777777777777777777777';
+var Root, LockText, Archive: string; Entries: TByteArrays; Run: TLwptResult;
+begin
+  FCacheRoot := FScratch + '/archive-workspaces-cache';
+  Root := FScratch + '/archive-workspaces';
+  WriteRoot(Root, 'archive-workspaces', 'kit = "fixture/kit@^1.0.0"'#10);
+  WriteRefs('kit', 'tag|v1.0.0|' + KIT_COMMIT + '|'#10);
+  SetLength(Entries, 3);
+  Entries[0] := MakeRegularFileEntry('kit-fixture/lwpt.toml', BytesOf(
+    '[package]'#10 + 'name = "kit"'#10 + 'version = "1.0.0"'#10
+    + 'units = ["packages/tools/source"]'#10
+    + '[workspaces]'#10 + 'include = ["packages/*"]'#10));
+  Entries[1] := MakeRegularFileEntry('kit-fixture/packages/tools/lwpt.toml',
+    BytesOf('[package]'#10 + 'name = "tools"'#10 + 'version = "1.0.0"'#10
+    + 'units = ["source"]'#10));
+  Entries[2] := MakeRegularFileEntry(
+    'kit-fixture/packages/tools/source/tools.pas', BytesOf('unit tools;'#10
+    + 'interface'#10 + 'implementation'#10 + 'end.'#10));
+  Archive := FFixtureRoot + '/archives/kit/' + KIT_COMMIT + '.tar.gz';
+  ForceDirectories(ExtractFileDir(Archive));
+  WriteBytesToFile(Archive, Gzip(BuildTar(Entries)));
+
+  Run := RunInstall(Root, ['install']);
+  DumpRunFailure('install of an archive with workspaces', Run, 0);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  LockText := ReadBinaryFile(Root + '/lwpt.lock');
+  Expect<Boolean>(Pos('sourceIdentity = "dependency|kit|packages/tools"',
+    LockText) > 0).ToBe(True);
+  Run := RunInstall(Root, ['install', '--frozen']);
+  DumpRunFailure('frozen install of an archive with workspaces', Run, 0);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+
+  { From the committed archive alone, as on a clone without modules. }
+  RecursiveDelete(Root + '/.lwpt/modules');
+  RecursiveDelete(FCacheRoot);
+  Run := RunInstall(Root, ['install', '--offline']);
+  DumpRunFailure('offline install of an archive with workspaces', Run, 0);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  Expect<Boolean>(FileExists(Root
+    + '/.lwpt/modules/tools/source/tools.pas')).ToBe(True);
+  Expect<string>(ReadBinaryFile(Root + '/lwpt.lock')).ToBe(LockText);
+end;
+
 procedure TInstallGitGraph.TestDeepProjectRootExtractsArchive;
 { Issue #309: archives were opened through paszlib's gzopen, whose
   shortstring path truncated anything over 255 characters, so every
@@ -2330,8 +2375,8 @@ begin
     TestUnchangedReinstallPrunesNothing);
   Test('plain install keeps a dependency removed from the manifest by hand',
     TestInstallAfterManifestRemovalKeepsPackage);
-  Test('plain install derives no path from an unsafe key that left the lock',
-    TestInstallIgnoresUnsafeKeyThatLeftTheLock);
+  Test('install refuses an unsafe lock key whose package left the manifest',
+    TestInstallRefusesUnsafeLockKey);
   Test('a failure after plain install pruned rolls every path back',
     TestInstallPruneFailureRollsBack);
   Test('repair restores what an interrupted plain install pruned',
@@ -2414,6 +2459,8 @@ begin
     'the fixture uses Unix symbolic links; object-store tests cover '
     + 'junctions');
   {$ENDIF}
+  Test('frozen and offline accept the workspace packages of an archive',
+    TestArchiveWorkspacesReinstall);
   {$IFDEF MSWINDOWS}
   Skip('a project root whose archive path exceeds 255 characters installs '
     + 'the same tree as a shallow root', TestDeepProjectRootExtractsArchive,

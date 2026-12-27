@@ -68,6 +68,10 @@ type
       Each names its origin identity explicitly; the record writer omits
       the publishing origin and sorts them in protocol order. }
     Dependencies: TLWPTRegistryDependencyArray;
+    { The globs of [workspaces], which select the directories whose
+      manifests a consumer also reads. }
+    WorkspaceIncludes: TStringArray;
+    WorkspaceExcludes: TStringArray;
   end;
 
   TLWPTPublicationArchive = record
@@ -83,8 +87,9 @@ function DetectArchiveKind(const AInput: TBytes): TLWPTArchiveKind;
 
 { Reads the publication identity and dependencies from lwpt.toml content.
   Raises archive_limit_exceeded past the manifest byte or TOML node budget,
-  invalid_archive when it does not parse, invalid_package_name or
-  invalid_version when the identity is not valid, and
+  invalid_archive when it does not parse, invalid_package_name when a name
+  in it is not one that consumers can install, invalid_version when the
+  version is not valid, and
   unsupported_dependencies when a dependency cannot become a record
   dependency. }
 function InspectPublicationManifest(
@@ -367,6 +372,78 @@ end;
   Manifest inspection
   --------------------------------------------------------------------------- }
 
+{ Parses the manifest AName. The caller frees the result. }
+function ParsePublicationManifest(const AContent: TBytes;
+  const ALimits: TLWPTArchiveLimits; const AName: string): TTOMLNode;
+var
+  Parser: TTOMLParser;
+  Text: UTF8String;
+begin
+  Result := nil;
+  RequireManifestSize(Length(AContent), ALimits);
+  SetLength(Text, Length(AContent));
+  if Length(AContent) > 0 then Move(AContent[0], Text[1], Length(AContent));
+  Parser := TTOMLParser.Create;
+  try
+    Parser.MaximumNodes := ALimits.MaximumManifestNodes;
+    try
+      Result := Parser.ParseDocument(Text);
+    except
+      on E: ETOMLLimitError do
+        raise ELWPTArchiveError.CreateStable(ARCHIVE_LIMIT_EXCEEDED,
+          AName + ' exceeds its parse budget: ' + E.Message);
+      on E: ETOMLParseError do
+        raise ELWPTArchiveError.CreateStable(ARCHIVE_INVALID,
+          AName + ' does not parse: ' + E.Message);
+    end;
+  finally
+    Parser.Free;
+  end;
+end;
+
+{ A consumer's manifest reader refuses these keys, so a package that has
+  one could be published but never installed. }
+procedure RequireDependencyNames(ARoot: TTOMLNode; const AManifest: string);
+var
+  Section: string;
+  Node: TTOMLNode;
+  Pair: TTOMLNodeMap.TKeyValuePair;
+begin
+  for Section in TStringArray.Create('dependencies', 'dev-dependencies') do
+  begin
+    Node := TomlGet(ARoot, Section);
+    if not TomlIsTable(Node) then Continue;
+    for Pair in Node.Children do
+      if not ValidPackageName(Pair.Key) then
+        raise ELWPTArchiveError.CreateStable(ARCHIVE_INVALID_PACKAGE_NAME,
+          '[' + Section + '] in ' + AManifest + ': '
+          + PackageNameProblem(Pair.Key));
+  end;
+end;
+
+{ The same for the manifest of a [workspaces] member. A consumer gives a
+  member without a name the default one. }
+procedure RequireMemberNames(const AContent: TBytes;
+  const ALimits: TLWPTArchiveLimits; const AManifest: string);
+var
+  Root, PackageNode: TTOMLNode;
+  Name: string;
+begin
+  Root := ParsePublicationManifest(AContent, ALimits, AManifest);
+  try
+    Name := '';
+    PackageNode := TomlGet(Root, 'package');
+    if TomlIsTable(PackageNode) then Name := TomlStr(PackageNode, 'name', '');
+    if (Name <> '') and not ValidPackageName(Name) then
+      raise ELWPTArchiveError.CreateStable(ARCHIVE_INVALID_PACKAGE_NAME,
+        '[package].name of workspace ' + AManifest + ': '
+        + PackageNameProblem(Name));
+    RequireDependencyNames(Root, AManifest);
+  finally
+    Root.Free;
+  end;
+end;
+
 function InspectPublicationManifest(
   const AContent: TBytes): TLWPTPublicationManifest;
 begin
@@ -376,32 +453,11 @@ end;
 function InspectPublicationManifest(const AContent: TBytes;
   const ALimits: TLWPTArchiveLimits): TLWPTPublicationManifest;
 var
-  Parser: TTOMLParser;
   Root, PackageNode, NameNode, VersionNode: TTOMLNode;
-  Text: UTF8String;
 begin
   Result := Default(TLWPTPublicationManifest);
-  RequireManifestSize(Length(AContent), ALimits);
-  SetLength(Text, Length(AContent));
-  if Length(AContent) > 0 then Move(AContent[0], Text[1], Length(AContent));
-  Root := nil;
-  Parser := TTOMLParser.Create;
-  try
-    Parser.MaximumNodes := ALimits.MaximumManifestNodes;
-    try
-      Root := Parser.ParseDocument(Text);
-    except
-      on E: ETOMLLimitError do
-        raise ELWPTArchiveError.CreateStable(ARCHIVE_LIMIT_EXCEEDED,
-          PUBLICATION_MANIFEST_NAME + ' exceeds its parse budget: '
-          + E.Message);
-      on E: ETOMLParseError do
-        raise ELWPTArchiveError.CreateStable(ARCHIVE_INVALID,
-          PUBLICATION_MANIFEST_NAME + ' does not parse: ' + E.Message);
-    end;
-  finally
-    Parser.Free;
-  end;
+  Root := ParsePublicationManifest(AContent, ALimits,
+    PUBLICATION_MANIFEST_NAME);
   try
     PackageNode := TomlGet(Root, 'package');
     NameNode := nil;
@@ -426,6 +482,11 @@ begin
     Result.Name := NameNode.ScalarText;
     Result.Version := VersionNode.ScalarText;
     Result.Dependencies := MapPublicationDependencies(Root, Result.Name);
+    RequireDependencyNames(Root, PUBLICATION_MANIFEST_NAME);
+    ReadGlobArray(TomlGet(Root, 'workspaces'), 'include',
+      Result.WorkspaceIncludes);
+    ReadGlobArray(TomlGet(Root, 'workspaces'), 'exclude',
+      Result.WorkspaceExcludes);
   finally
     Root.Free;
   end;
@@ -514,7 +575,13 @@ type
     FManifestSeen: Boolean;
     FTop: string;
     FHasTop: Boolean;
+    { Set for a second scan, which reads the members' manifests. }
+    FWorkspaces: TLWPTPublicationManifest;
+    FMemberManifest: string;
+    FMember: TBytesStream;
     procedure HeaderComplete;
+    procedure CaptureMember(const ARelName: string; const ASize: Int64);
+    procedure FinishEntry;
     procedure CheckEntry(const AName: string; const ATypeFlag: Byte;
       const ALinkName: string; const ASize: Int64);
     procedure EnterData(const ASize: Int64);
@@ -531,10 +598,12 @@ begin
   inherited Create;
   FLimits := ALimits;
   FManifest := TBytesStream.Create(nil);
+  FMember := TBytesStream.Create(nil);
 end;
 
 destructor TLWPTTarScanner.Destroy;
 begin
+  FMember.Free;
   FManifest.Free;
   inherited Destroy;
 end;
@@ -555,6 +624,46 @@ begin
       RaiseInvalid(Format('entry "%s" has a %d-byte name component; the '
         + 'limit is %d', [ARelName, Length(Parts[i]),
         ARCHIVE_NAME_COMPONENT_LIMIT]));
+end;
+
+{ Whether the globs select APath, a manifest's directory, as workspace
+  discovery does: it enters no directory whose name starts with a dot. }
+function SelectsWorkspace(const AManifest: TLWPTPublicationManifest;
+  const APath: string): Boolean;
+var
+  Glob: string;
+begin
+  Result := False;
+  if (APath = '') or (Pos('/.', '/' + APath) > 0) then Exit;
+  for Glob in AManifest.WorkspaceExcludes do
+    if MatchPathGlob(APath, Glob) then Exit;
+  for Glob in AManifest.WorkspaceIncludes do
+    if MatchPathGlob(APath, Glob) then Exit(True);
+end;
+
+procedure TLWPTTarScanner.CaptureMember(const ARelName: string;
+  const ASize: Int64);
+var
+  Path: string;
+begin
+  Path := StringReplace(ARelName, '\', '/', [rfReplaceAll]);
+  while Copy(Path, 1, 2) = './' do Delete(Path, 1, 2);
+  if (ExtractFileName(Path) <> PUBLICATION_MANIFEST_NAME)
+     or not SelectsWorkspace(FWorkspaces,
+       ExcludeTrailingPathDelimiter(ExtractFilePath(Path))) then Exit;
+  RequireManifestSize(ASize, FLimits);
+  FMemberManifest := Path;
+  FMember.Clear;
+  FCapture := True;
+end;
+
+procedure TLWPTTarScanner.FinishEntry;
+begin
+  FCapture := False;
+  if FMemberManifest = '' then Exit;
+  RequireMemberNames(System.Copy(FMember.Bytes, 0, FMember.Size), FLimits,
+    FMemberManifest);
+  FMemberManifest := '';
 end;
 
 procedure TLWPTTarScanner.CheckEntry(const AName: string;
@@ -620,6 +729,9 @@ begin
         FManifestSeen := True;
         FCapture := True;
       end;
+    mpkNone:
+      if (FWorkspaces.WorkspaceIncludes <> nil) and (TypeChar in ['0', #0]) then
+        CaptureMember(RelName, ASize);
   end;
 end;
 
@@ -629,7 +741,7 @@ begin
   FRemaining := ASize + (512 - ASize mod 512) mod 512;
   FCaptureRemaining := ASize;
   if FRemaining > 0 then FState := tssData
-  else FCapture := False;
+  else FinishEntry;
 end;
 
 procedure TLWPTTarScanner.HeaderComplete;
@@ -692,6 +804,7 @@ var
   Source: PByte;
   Left, Take: Integer;
   Pad: Int64;
+  Captured: TStream;
 begin
   Result := ACount;
   if ACount <= 0 then Exit;
@@ -745,10 +858,12 @@ begin
           if Take > FRemaining then Take := Integer(FRemaining);
           if FCapture and (FCaptureRemaining > 0) then
           begin
+            if FMemberManifest <> '' then Captured := FMember
+            else Captured := FManifest;
             if FCaptureRemaining < Take then
-              FManifest.WriteBuffer(Source^, Integer(FCaptureRemaining))
+              Captured.WriteBuffer(Source^, Integer(FCaptureRemaining))
             else
-              FManifest.WriteBuffer(Source^, Take);
+              Captured.WriteBuffer(Source^, Take);
             Dec(FCaptureRemaining, Take);
             if FCaptureRemaining < 0 then FCaptureRemaining := 0;
           end;
@@ -758,7 +873,7 @@ begin
           if FRemaining = 0 then
           begin
             FState := tssHeader;
-            FCapture := False;
+            FinishEntry;
           end;
         end;
     end;
@@ -774,8 +889,10 @@ begin
       + ' in its single top-level directory');
 end;
 
-function ScanTarGzipArchive(const AInput: TBytes;
-  const ALimits: TLWPTArchiveLimits): TLWPTPublicationManifest;
+{ One pass over AInput. AWorkspaces selects the members whose manifests it
+  also checks. }
+function ScanTarGzip(const AInput: TBytes; const ALimits: TLWPTArchiveLimits;
+  const AWorkspaces: TLWPTPublicationManifest): TLWPTPublicationManifest;
 var
   Source: TBytesStream;
   Scanner: TLWPTTarScanner;
@@ -789,6 +906,7 @@ begin
       'input is not a gzip stream');
   Source := TBytesStream.Create(AInput);
   Scanner := TLWPTTarScanner.Create(ALimits);
+  Scanner.FWorkspaces := AWorkspaces;
   try
     try
       GunzipStream(Source, Scanner);
@@ -803,6 +921,14 @@ begin
     Scanner.Free;
     Source.Free;
   end;
+end;
+
+function ScanTarGzipArchive(const AInput: TBytes;
+  const ALimits: TLWPTArchiveLimits): TLWPTPublicationManifest;
+begin
+  Result := ScanTarGzip(AInput, ALimits, Default(TLWPTPublicationManifest));
+  { The globs can follow the members in the archive. }
+  if Result.WorkspaceIncludes <> nil then ScanTarGzip(AInput, ALimits, Result);
 end;
 
 { ---------------------------------------------------------------------------
@@ -1380,6 +1506,7 @@ function PreparePublicationArchive(const AInput: TBytes;
 var
   Normalizer: TLWPTZipNormalizer;
   Output: TBytesStream;
+  OwnOutput: TLWPTArchiveLimits;
 begin
   Result := Default(TLWPTPublicationArchive);
   Result.Kind := DetectArchiveKind(AInput);
@@ -1397,6 +1524,16 @@ begin
     try
       Normalizer.Write(Output);
       Result.Archive := System.Copy(Output.Bytes, 0, Output.Size);
+      { The members' manifests are only decoded now. }
+      if Result.Manifest.WorkspaceIncludes <> nil then
+      begin
+        { The zip was within the limits. What tar adds to its files, and
+          what compressing them again changes, does not count. }
+        OwnOutput := ALimits;
+        OwnOutput.MaximumInputBytes := High(Int64);
+        OwnOutput.MaximumExpandedBytes := High(Int64);
+        ScanTarGzip(Result.Archive, OwnOutput, Result.Manifest);
+      end;
     finally
       Output.Free;
     end;

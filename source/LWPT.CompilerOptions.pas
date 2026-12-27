@@ -20,6 +20,11 @@ const
     an FPC macro such as $FPCTARGET. DEL is above the control characters
     that trimming an entry removes. }
   UNKNOWN_SEARCH_SEGMENT = #127;
+  { FPC 3.2's macros in a search path that name such a segment: a version,
+    date, CPU, OS, target, subarchitecture, ABI or memory model. }
+  SEARCH_SEGMENT_MACROS: array[0..8] of string = ('$FPCVERSION',
+    '$FPCFULLVERSION', '$FPCDATE', '$FPCCPU', '$FPCOS', '$FPCTARGET',
+    '$FPCSUBARCH', '$FPCABI', '$FPCMEMORYMODEL');
 
   { FPC's Interpret_file stops past 15 nested files. }
   MAXIMUM_OPTION_FILE_DEPTH = 16;
@@ -97,6 +102,9 @@ function CompilerSearch(const ARequest: TLWPTBuildRequest;
 function RebaseSearchOption(const AOption: string;
   const ARequest: TLWPTBuildRequest): string;
 
+{ AValue with each of SEARCH_SEGMENT_MACROS as UNKNOWN_SEARCH_SEGMENT. }
+function ReplaceSegmentMacros(const AValue: string): string;
+
 implementation
 
 uses
@@ -142,10 +150,19 @@ begin
   until False;
 end;
 
+function ReplaceSegmentMacros(const AValue: string): string;
+var
+  Macro: string;
+begin
+  Result := AValue;
+  for Macro in SEARCH_SEGMENT_MACROS do
+    ReplaceSearchMacro(Result, Macro, UNKNOWN_SEARCH_SEGMENT);
+end;
+
 { FPC 3.2's DefaultReplacements (compiler/globals.pas), which the compiler
-  applies to search options, -XR, #INCLUDE and #CFGDIR. Its $FPC* macros
-  name a version, date, CPU, OS, target, subarchitecture, ABI or memory
-  model: each becomes UNKNOWN_SEARCH_SEGMENT, a relative part of the path.
+  applies to search options, -XR, #INCLUDE and #CFGDIR. Each of
+  SEARCH_SEGMENT_MACROS becomes UNKNOWN_SEARCH_SEGMENT, a relative part of
+  the path.
   On Windows its special-folder macros become those folders, and on OpenBSD
   its base macros become their directories. Then each "$NAME$" whose
   environment variable is set, even to nothing, becomes its value, from the
@@ -155,9 +172,6 @@ end;
 function ExpandSearchMacros(const AValue: string;
   var AExhausted: Boolean): string;
 const
-  SEGMENT_MACROS: array[0..8] of string = ('$FPCVERSION', '$FPCFULLVERSION',
-    '$FPCDATE', '$FPCCPU', '$FPCOS', '$FPCTARGET', '$FPCSUBARCH', '$FPCABI',
-    '$FPCMEMORYMODEL');
   { A value that names itself cannot expand for good. }
   MAXIMUM_ENVIRONMENT_EXPANSIONS = 64;
   {$IFDEF MSWINDOWS}
@@ -221,12 +235,13 @@ const
   end;
 
 var
-  Expansions, i, Position: Integer;
+  Expansions, Position: Integer;
+  {$IFDEF MSWINDOWS}
+  i: Integer;
+  {$ENDIF}
   Name, Value: string;
 begin
-  Result := AValue;
-  for i := 0 to High(SEGMENT_MACROS) do
-    ReplaceSearchMacro(Result, SEGMENT_MACROS[i], UNKNOWN_SEARCH_SEGMENT);
+  Result := ReplaceSegmentMacros(AValue);
   {$IFDEF MSWINDOWS}
   for i := 0 to High(SPECIAL_FOLDER_NAMES) do
     if Pos(SPECIAL_FOLDER_NAMES[i], Result) > 0 then

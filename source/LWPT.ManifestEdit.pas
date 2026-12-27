@@ -55,7 +55,7 @@ begin
 end;
 
 { ValidPackageName lives in LWPT.Manifest — the name grammar is the
-  manifest's, shared with init's prompts and install's prune guard. }
+  manifest's, enforced where a manifest or lockfile is read. }
 
 { Default dependency name from a parsed source: the repo half of a
   git-host "owner/repo" slug, or the basename of a local path. URL and
