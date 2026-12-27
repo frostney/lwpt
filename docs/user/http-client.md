@@ -7,12 +7,13 @@ downloads dependencies and publishes packages with it. The
 [consumer guide](consumer-guide.md) shows how to add the package to a
 project.
 
-This page describes `httpclient` 0.15.3. Version 0.13.0 added `ContentDecoder`,
+This page describes `httpclient` 0.15.4. Version 0.13.0 added `ContentDecoder`,
 and version 0.14.0 added `Connections`. Version 0.15.0 removed the unit
 `StringBuffer`, which the client did not use. Version 0.15.1 compiles for
 targets that are neither Unix nor Windows with `HTTPCLIENT_NO_SOCKETS`.
-Version 0.15.2 sends its own name as the default `User-Agent`, and version
-0.15.3 is stricter about redirects, header text and URLs.
+Version 0.15.2 sends its own name as the default `User-Agent`, version 0.15.3
+is stricter about redirects, header text and URLs, and version 0.15.4 reads the
+system's certificates once with OpenSSL.
 
 ```pascal
 program Fetch;
@@ -245,6 +246,14 @@ differently:
 - a backslash before the path
 
 It sends a space in the path as `%20` and never sends the fragment.
+
+## Trusted certificates with OpenSSL
+
+On Linux and the BSDs a program reads the system's trusted certificates with its
+first HTTPS connection, and later connections share them. It reads them again
+when `SSL_CERT_FILE` or `SSL_CERT_DIR` changes, or when the file or directory
+they name is replaced. A connection with TLS options of its own shares nothing
+with others and reads the system's certificates itself when it needs them.
 
 ## Build variants
 

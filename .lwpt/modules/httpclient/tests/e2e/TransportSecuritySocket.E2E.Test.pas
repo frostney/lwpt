@@ -28,6 +28,9 @@ const
   PKCS12_PASSPHRASE = 'test-only';
   ROOT_CERTIFICATE_PATH =
     'packages/httpclient/source/fixtures/test-root-cert.pem';
+  UNRELATED_CERTIFICATE_PATH =
+    'packages/httpclient/source/fixtures/unrelated-root-cert.pem';
+  TRUST_DIRECTORY = 'build/tests/tmp/transport-security/trust';
   RECEIVE_FRAGMENT_SIZE = 3;
   SEND_FRAGMENT_SIZE = 7;
   MAX_REACTOR_STEPS = 20000;
@@ -112,16 +115,34 @@ type
     property SawShortWrite: Boolean read FSawShortWrite;
   end;
 
+  { One connection of its own to a server of its own. }
+  TLoopbackTLSClient = class(TThread)
+  private
+    FErrorMessage: string;
+    FOptions: TTransportSecurityClientOptions;
+    FServer: TLoopbackTLSServer;
+  protected
+    procedure Execute; override;
+  public
+    constructor Create(const AOptions: TTransportSecurityClientOptions);
+    destructor Destroy; override;
+    property ErrorMessage: string read FErrorMessage;
+  end;
+
   TTransportSecuritySocketE2ETests = class(TTestSuite)
   public
     procedure SetupTests; override;
     procedure TestHandshakeInputBudgetAbortsBeforeFeed;
     procedure TestLoopbackAcceptReadWriteClose;
+    procedure TestTrustIsReadOnce;
+    procedure TestTrustIsReadOnceAcrossThreads;
     procedure TestStalledHandshakeAbortsWithinDeadline;
   end;
 
 function SetEnvironmentVariable(const AName, AValue: PAnsiChar;
   const AOverwrite: Integer): Integer; cdecl; external 'c' name 'setenv';
+function UnsetEnvironmentVariable(const AName: PAnsiChar): Integer; cdecl;
+  external 'c' name 'unsetenv';
 
 procedure SetNonblocking(const ASocket: TSocket);
 var
@@ -741,6 +762,209 @@ begin
   end;
 end;
 
+constructor TLoopbackTLSClient.Create(
+  const AOptions: TTransportSecurityClientOptions);
+begin
+  inherited Create(True);
+  FOptions := AOptions;
+  FServer := TLoopbackTLSServer.Create;
+  FServer.Start;
+end;
+
+destructor TLoopbackTLSClient.Destroy;
+begin
+  WaitFor;
+  FServer.Free;
+  inherited Destroy;
+end;
+
+procedure TLoopbackTLSClient.Execute;
+var
+  Address: TInetSockAddr;
+  Buffer: array[0..255] of Byte;
+  ClientSocket: TSocket;
+  Connection: TTransportSecurityConnection;
+  Count, ReadCount: Integer;
+begin
+  FillChar(Connection, SizeOf(Connection), 0);
+  ClientSocket := FpSocket(AF_INET, SOCK_STREAM, 0);
+  try
+    try
+      FillChar(Address, SizeOf(Address), 0);
+      Address.sin_family := AF_INET;
+      Address.sin_port := HToNs(FServer.Port);
+      Address.sin_addr := StrToNetAddr('127.0.0.1');
+      if FpConnect(ClientSocket, @Address, SizeOf(Address)) <> 0 then
+        raise Exception.Create('client connect() failed');
+      StartTransportSecurity(Connection, ClientSocket, 'localhost', FOptions);
+      TransportSecurityWrite(Connection, @CLIENT_REQUEST[1],
+        Length(CLIENT_REQUEST));
+      Count := 0;
+      while Count < Length(SERVER_RESPONSE) do
+      begin
+        ReadCount := TransportSecurityRead(Connection, Buffer, Length(Buffer));
+        if ReadCount <= 0 then
+          raise Exception.Create('client read failed');
+        Inc(Count, ReadCount);
+      end;
+    except
+      on E: Exception do
+        FErrorMessage := E.Message;
+    end;
+  finally
+    CloseTransportSecurity(Connection);
+    CloseSocket(ClientSocket);
+  end;
+end;
+
+function FileBytes(const AFileName: string): TBytes;
+var
+  Stream: TFileStream;
+begin
+  Stream := TFileStream.Create(AFileName, fmOpenRead or fmShareDenyWrite);
+  try
+    SetLength(Result, Stream.Size);
+    Stream.ReadBuffer(Result[0], Length(Result));
+  finally
+    Stream.Free;
+  end;
+end;
+
+{ The error of one round trip, or ''. }
+function RoundTripError(
+  const AOptions: TTransportSecurityClientOptions): string;
+var
+  Client: TLoopbackTLSClient;
+begin
+  Client := TLoopbackTLSClient.Create(AOptions);
+  try
+    TThread(Client).Start;
+    Client.WaitFor;
+    Result := Client.ErrorMessage;
+  finally
+    Client.Free;
+  end;
+end;
+
+procedure SetTrustVariable(const AName, AValue: string);
+begin
+  if SetEnvironmentVariable(PAnsiChar(AnsiString(AName)),
+    PAnsiChar(AnsiString(AValue)), 1) <> 0 then
+    raise Exception.Create('setenv(' + AName + ') failed');
+end;
+
+{ Replaces AFile the way a package update does. }
+procedure InstallTrustFile(const ASource, AFile: string);
+var
+  Certificate: TStringList;
+begin
+  Certificate := TStringList.Create;
+  try
+    Certificate.LoadFromFile(ASource);
+    Certificate.SaveToFile(AFile + '.new');
+  finally
+    Certificate.Free;
+  end;
+  if not RenameFile(AFile + '.new', AFile) then
+    raise Exception.Create('could not replace ' + AFile);
+end;
+
+procedure TTransportSecuritySocketE2ETests.TestTrustIsReadOnce;
+var
+  Anchors, Defaults, Insecure: TTransportSecurityClientOptions;
+  Before: LongInt;
+  Bundle, Directory: string;
+
+  { How often the trust was read since the last call. }
+  function Reads: LongInt;
+  begin
+    Result := TransportSecurityTestTrustReads - Before;
+    Before := TransportSecurityTestTrustReads;
+  end;
+
+begin
+  Directory := ExpandFileName(TRUST_DIRECTORY);
+  ForceDirectories(Directory + '/empty');
+  Bundle := Directory + '/bundle.pem';
+  InstallTrustFile(ROOT_CERTIFICATE_PATH, Bundle);
+  Defaults := DefaultTransportSecurityClientOptions;
+  Insecure := Defaults;
+  Insecure.InsecureSkipVerify := True;
+  Anchors := Defaults;
+  Anchors.TrustMode := tstmSystemAndAnchors;
+  Anchors.TrustAnchors := FileBytes(UNRELATED_CERTIFICATE_PATH);
+  Before := TransportSecurityTestTrustReads;
+
+  SetTrustVariable('SSL_CERT_FILE', Bundle);
+  Expect<string>(RoundTripError(Defaults)).ToBe('');
+  Expect<LongInt>(Reads).ToBe(1);
+  Expect<string>(RoundTripError(Defaults)).ToBe('');
+  Expect<string>(RoundTripError(Defaults)).ToBe('');
+  Expect<LongInt>(Reads).ToBe(0);
+
+  { Connections with options leave the shared trust alone. }
+  Expect<string>(RoundTripError(Insecure)).ToBe('');
+  Expect<LongInt>(Reads).ToBe(0);
+  Expect<string>(RoundTripError(Anchors)).ToBe('');
+  Expect<LongInt>(Reads).ToBe(1);
+  Expect<string>(RoundTripError(Defaults)).ToBe('');
+  Expect<LongInt>(Reads).ToBe(0);
+
+  SetTrustVariable('SSL_CERT_DIR', Directory + '/empty');
+  Expect<string>(RoundTripError(Defaults)).ToBe('');
+  Expect<LongInt>(Reads).ToBe(1);
+
+  { The file changes under the same name. }
+  InstallTrustFile(UNRELATED_CERTIFICATE_PATH, Bundle);
+  Expect<string>(RoundTripError(Defaults)).ToBe(
+    'OpenSSL certificate verification failed');
+  Expect<LongInt>(Reads).ToBe(1);
+  { The anchor of an earlier connection is not trusted here. }
+  Expect<string>(RoundTripError(Defaults)).ToBe(
+    'OpenSSL certificate verification failed');
+  Expect<LongInt>(Reads).ToBe(0);
+
+  SetTrustVariable('SSL_CERT_FILE', ExpandFileName(ROOT_CERTIFICATE_PATH));
+  Expect<string>(RoundTripError(Defaults)).ToBe('');
+  Expect<LongInt>(Reads).ToBe(1);
+  UnsetEnvironmentVariable('SSL_CERT_DIR');
+  Expect<string>(RoundTripError(Defaults)).ToBe('');
+  Expect<LongInt>(Reads).ToBe(1);
+end;
+
+procedure TTransportSecuritySocketE2ETests.TestTrustIsReadOnceAcrossThreads;
+const
+  CLIENT_COUNT = 8;
+var
+  Before: LongInt;
+  Bundle: string;
+  Clients: array[1..CLIENT_COUNT] of TLoopbackTLSClient;
+  I: Integer;
+begin
+  Bundle := ExpandFileName(TRUST_DIRECTORY) + '/threads.pem';
+  ForceDirectories(ExtractFileDir(Bundle));
+  InstallTrustFile(ROOT_CERTIFICATE_PATH, Bundle);
+  SetTrustVariable('SSL_CERT_FILE', Bundle);
+  Before := TransportSecurityTestTrustReads;
+  FillChar(Clients, SizeOf(Clients), 0);
+  try
+    for I := 1 to CLIENT_COUNT do
+      Clients[I] := TLoopbackTLSClient.Create(
+        DefaultTransportSecurityClientOptions);
+    for I := 1 to CLIENT_COUNT do
+      TThread(Clients[I]).Start;
+    for I := 1 to CLIENT_COUNT do
+    begin
+      Clients[I].WaitFor;
+      Expect<string>(Clients[I].ErrorMessage).ToBe('');
+    end;
+  finally
+    for I := 1 to CLIENT_COUNT do
+      Clients[I].Free;
+  end;
+  Expect<LongInt>(TransportSecurityTestTrustReads - Before).ToBe(1);
+end;
+
 procedure TTransportSecuritySocketE2ETests.SetupTests;
 begin
   Test('nonblocking loopback accept-read-write-close handles fragments',
@@ -749,6 +973,10 @@ begin
     TestHandshakeInputBudgetAbortsBeforeFeed);
   Test('stalled handshake aborts within its deadline',
     TestStalledHandshakeAbortsWithinDeadline);
+  Test('connections share one reading of the trusted certificates',
+    TestTrustIsReadOnce);
+  Test('connections on several threads share one reading of the certificates',
+    TestTrustIsReadOnceAcrossThreads);
 end;
 
 begin
