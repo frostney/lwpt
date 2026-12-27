@@ -93,6 +93,7 @@ type
     procedure TestIncrementRefusesItsArguments;
     procedure TestCoerce;
     procedure TestCoerceFromTheRight;
+    procedure TestCoerceGeneratedTexts;
     procedure TestCoerceLongText;
     procedure TestSimplifyRangeSortsVersions;
   end;
@@ -745,6 +746,58 @@ begin
     ToBe('5.0.0-' + StringOfChar('a', 100) + '.6-b');
 end;
 
+{ The fingerprint of what Coerce gave for these texts while it still read every
+  prerelease and build anew for each number (semver 0.1.4). }
+procedure TSemverFunctions.TestCoerceGeneratedTexts;
+const
+  PARTS: array[0..15] of string = ('0', '1', '12', '.', '.', '-', '+', 'a',
+    'rc', 'x', #$C3#$A9, ' ', '1.2.3', '-a.', '+b.', '.1');
+  TEXTS = 40000;
+  FINGERPRINT = 3581339777;
+var
+  Hash, Seed: LongWord;
+  I, J, Mode: Integer;
+  Options: TSemverOptions;
+  Text: string;
+
+  function Next(const ALimit: Integer): Integer;
+  begin
+    Seed := LongWord((QWord(Seed) * 1103515245 + 12345) and $7FFFFFFF);
+    Result := Integer(Seed shr 8) mod ALimit;
+  end;
+
+  procedure AddToHash(const AText: string);
+  var
+    K: Integer;
+  begin
+    for K := 1 to Length(AText) do
+      Hash := LongWord((QWord(Hash xor Ord(AText[K])) * 16777619) and
+        $FFFFFFFF);
+  end;
+
+begin
+  Seed := 709;
+  Hash := 2166136261;
+  for I := 1 to TEXTS do
+  begin
+    Text := '';
+    for J := 0 to Next(18) do
+      if Next(60) = 0 then
+        { Around the longest identifier a version can have. }
+        Text := Text + StringOfChar('a', 245 + Next(15))
+      else
+        Text := Text + PARTS[Next(Length(PARTS))];
+    for Mode := 0 to 3 do
+    begin
+      Options := DefaultSemverOptions;
+      Options.RTL := Odd(Mode);
+      Options.IncludePrerelease := Mode >= 2;
+      AddToHash(Coerced(Text, Options) + #10);
+    end;
+  end;
+  Expect<Int64>(Hash).ToBe(FINGERPRINT);
+end;
+
 { Each number starts a version that reaches to the end of its list, so reading
   every list anew would take minutes. }
 procedure TSemverFunctions.TestCoerceLongText;
@@ -784,6 +837,7 @@ begin
     TestIncrementRefusesItsArguments);
   Test('coerce text to a version', TestCoerce);
   Test('coerce from the right', TestCoerceFromTheRight);
+  Test('coerce generated texts as before', TestCoerceGeneratedTexts);
   Test('coerce a long text from the right', TestCoerceLongText);
   Test('simplify a range over unsorted versions',
     TestSimplifyRangeSortsVersions);
