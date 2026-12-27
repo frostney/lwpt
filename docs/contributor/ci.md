@@ -533,13 +533,15 @@ The explicit E2E-path step runs these live-network programs on every platform (p
 - `InstallGitHub.E2E`, `InstallGitLab.E2E`, and `InstallBitbucket.E2E` install one commit-pinned dependency each through the real binary: `octocat/Hello-World @ 7fd1a60b…` from GitHub, `gitlab-examples/ci-debug-trace @ dd648b2e48ce6518303b0bb580b2ee32fadaf045` from GitLab, and `atlassian/atlaskit @ d7ac1acad54e…` from Bitbucket. Each install lists refs, proves the commit pin's reachability with git smart-HTTP upload-pack requests ([ADR-0047](../adr/0047-commit-pins-must-be-reachable.md)), and downloads the archive.
 - `InstallScript.E2E` runs the real `install.sh`, which queries the GitHub API for the latest release and downloads the release archive.
 - `InstallDirectArchivesWindows.E2E` (Windows only) fetches the GitHub and GitLab archives above as direct `https://` URLs, exercising the SChannel archive-body read path.
-- `TransportSecurityClientOptions.E2E` (in `packages/httpclient/`) makes one live request to `https://github.com/` through the platform trust store; its other cases use loopback servers.
+- `TransportSecurityClientOptions.E2E` (in `packages/httpclient/`) has one live case. It sends a request to `https://github.com/` in each of two trust modes, to show which one uses the platform trust store. Its other cases use loopback servers.
 
 The test programs require the repository-owned `LWPT_ENABLE_NETWORK=1` opt-in; omitting it keeps live access disabled. The unit program `LWPT.GitProtocol.Test` also carries a live reachability suite behind the same opt-in, but the ordinary pass that runs it does not set the variable.
 
 ### Transient host downtime skips, it does not fail
 
 A live-network E2E test validates LWPT's fetch → extract → lockfile pipeline against a real host. When the *host* is unreachable — a TCP connect failure or DNS resolution failure to `github.com` / `gitlab.com` / `bitbucket.org` — that is third-party infrastructure flakiness, **not** an LWPT defect, so the affected suite **skips** rather than fails. The detection (`IsNetworkUnavailable` in `tests/support/Tests.LwptSubprocess.pas`) is deliberately narrow: it matches only HTTPClient's two clean pre-transfer errors — `Failed to connect to <host>:<port>` and `Failed to resolve host: <host>` — both of which fire before any byte is fetched or parsed.
+
+The live case of `TransportSecurityClientOptions.E2E` calls HTTPClient itself and also allows for a deadline that passes. It skips only when a plain request to the same host fails too, so a trust mode that hangs still fails the case.
 
 Crucially, this is **not** a blanket "ignore e2e failures". An install that *connects* but then produces wrong output — a truncated chunked body, a missing header terminator, a hash mismatch, a missing extracted file — leaves the skip flag unset, so the assertions run and fail hard. That split is the whole point: third-party downtime is noise; an LWPT regression in the fetch/extract/verify path is a real failure that must turn the build red. (The `0.1.0-rc.1` cycle surfaced exactly this: an `i386-win32` runner intermittently failed to reach `bitbucket.org:443`, reddening an otherwise-green main for a reason that had nothing to do with LWPT.)
 

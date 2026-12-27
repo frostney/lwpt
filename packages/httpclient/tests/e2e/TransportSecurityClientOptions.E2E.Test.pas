@@ -3091,13 +3091,53 @@ end;
 
 { Live network: a publicly trusted host is the only way to show that
   anchors-only ignores the platform store while system-plus-anchors keeps
-  it. Self-skips unless LWPT_ENABLE_NETWORK=1, and on a clean resolve or
-  connect failure, like the other live-network programs. }
+  it. Self-skips unless LWPT_ENABLE_NETWORK=1, and when a plain request
+  cannot resolve, connect or finish before its deadline. }
 procedure TTransportSecurityClientOptionsE2ETests.TestLiveTrustModesDifferOnSystemStore;
 var
-  AnchorsOnlyError: string;
+  Error: string;
   Options: THTTPRequestOptions;
-  Unreachable: string;
+
+  { '' when the host answered. }
+  function Request(const ATLS: TTransportSecurityClientOptions): string;
+  begin
+    Result := '';
+    Options.TLS := ATLS;
+    try
+      HTTPHead(LIVE_HTTPS_URL, nil, Options);
+    except
+      on E: EHTTPError do Result := E.Message;
+    end;
+  end;
+
+  function IsUnreachable(const AError: string): Boolean;
+  begin
+    Result := Contains(AError, 'resolve') or Contains(AError, 'connect')
+      or Contains(AError, 'deadline');
+  end;
+
+  { The network can also fail after an earlier request succeeded. A plain
+    request then tells a dead network from a trust mode that hangs. The
+    mode has a second try, as the network can recover in between. }
+  function Reached(const ATLS: TTransportSecurityClientOptions; out AError: string): Boolean;
+  var
+    Attempt: Integer;
+    Plain: string;
+  begin
+    Result := True;
+    for Attempt := 1 to 2 do
+    begin
+      AError := Request(ATLS);
+      if not IsUnreachable(AError) then Exit;
+      Plain := Request(DefaultHTTPRequestOptions.TLS);
+      if IsUnreachable(Plain) then
+      begin
+        WriteLn('  [skip] ', LIVE_HTTPS_URL, ' unreachable: ', Plain);
+        Exit(False);
+      end;
+    end;
+  end;
+
 begin
   if GetEnvironmentVariable('LWPT_ENABLE_NETWORK') <> '1' then
   begin
@@ -3108,36 +3148,15 @@ begin
   Options := DefaultHTTPRequestOptions;
   Options.RequestTimeoutMilliseconds := 30000;
   Options.MaximumRedirects := 0;
-  Unreachable := '';
-  try
-    HTTPHead(LIVE_HTTPS_URL, nil, Options);
-  except
-    on E: EHTTPError do
-      if Contains(E.Message, 'resolve') or Contains(E.Message, 'connect') or
-         Contains(E.Message, 'deadline') then
-        Unreachable := E.Message
-      else
-        raise;
-  end;
-  if Unreachable <> '' then
+  if not Reached(SystemAndAnchors(UNRELATED_ROOT_PATH), Error) then
   begin
-    WriteLn('  [skip] ', LIVE_HTTPS_URL, ' unreachable: ', Unreachable);
     Expect<Boolean>(True).ToBe(True);
     Exit;
   end;
-
-  Options.TLS := SystemAndAnchors(UNRELATED_ROOT_PATH);
-  HTTPHead(LIVE_HTTPS_URL, nil, Options);
-
-  AnchorsOnlyError := '';
-  Options.TLS := AnchorsOnly(UNRELATED_ROOT_PATH);
-  try
-    HTTPHead(LIVE_HTTPS_URL, nil, Options);
-  except
-    on E: EHTTPError do
-      AnchorsOnlyError := E.Message;
-  end;
-  Expect<Boolean>(Contains(AnchorsOnlyError, 'verification')).ToBe(True);
+  Expect<string>(Error).ToBe('');
+  if Reached(AnchorsOnly(UNRELATED_ROOT_PATH), Error) then
+    Expect<Boolean>(Contains(Error, 'verification')).ToBe(True)
+  else Expect<Boolean>(True).ToBe(True);
 end;
 
 procedure TTransportSecurityClientOptionsE2ETests.TestHTTPClientSameOriginRedirectKeepsInsecureMode;
