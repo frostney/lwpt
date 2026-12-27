@@ -850,7 +850,7 @@ begin
   for I := 0 to High(Body) do
     if I mod 19 = 0 then Body[I] := 0
     else Body[I] := Byte(I and $ff);
-  SetLength(Headers, 5);
+  SetLength(Headers, 6);
   Headers[0].Name := 'Host';
   Headers[0].Value := 'example.invalid';
   Headers[1].Name := 'Content-Length';
@@ -861,6 +861,8 @@ begin
   Headers[3].Value := 'retained';
   Headers[4].Name := 'Transfer-Encoding';
   Headers[4].Value := 'chunked';
+  Headers[5].Name := 'user-agent';
+  Headers[5].Value := 'demo/1.0';
   Mock := TMockHTTPServer.Create(BuildSimpleResponse(nil));
   try
     Mock.Start;
@@ -872,10 +874,10 @@ begin
     ExpectedHeader := 'POST /x HTTP/1.1' + CRLF +
       'Host: 127.0.0.1:' + IntToStr(Mock.Port) + CRLF +
       'Connection: close' + CRLF +
-      'User-Agent: GocciaScript/1.0' + CRLF +
       'Content-Length: ' + IntToStr(Length(Body)) + CRLF +
       'Content-Type: application/octet-stream' + CRLF +
-      'X-Trace: retained' + CRLF + CRLF;
+      'X-Trace: retained' + CRLF +
+      'user-agent: demo/1.0' + CRLF + CRLF;
     Expect<string>(CapturedHeader).ToBe(ExpectedHeader);
     CapturedBody := RequestBody(Mock.ReceivedRequest);
     Expect<Integer>(Length(CapturedBody)).ToBe(Length(Body));
@@ -1020,7 +1022,7 @@ begin
       ExpectedHeader := Method + ' /x HTTP/1.1' + CRLF +
         'Host: 127.0.0.1:' + IntToStr(Mock.Port) + CRLF +
         'Connection: close' + CRLF +
-        'User-Agent: GocciaScript/1.0' + CRLF +
+        'User-Agent: lwpt-httpclient' + CRLF +
         'Content-Length: ' + IntToStr(Length(Body)) + CRLF +
         'Content-Type: application/gzip' + CRLF +
         'Authorization: Bearer retained' + CRLF + CRLF;
@@ -1200,7 +1202,7 @@ begin
       ExpectedHeader := Method + ' /x HTTP/1.1' + CRLF +
         'Host: 127.0.0.1:' + IntToStr(Mock.Port) + CRLF +
         'Connection: close' + CRLF +
-        'User-Agent: GocciaScript/1.0' + CRLF +
+        'User-Agent: lwpt-httpclient' + CRLF +
         'X-Preserve: yes' + CRLF + CRLF;
       Expect<string>(CapturedHeader).ToBe(ExpectedHeader);
       Expect<Integer>(Length(RequestBody(Mock.ReceivedRequest))).ToBe(0);
