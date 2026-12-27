@@ -265,8 +265,9 @@ output kind must record the request's `outputs.linked_name` in the library
 or report a failure.
 
 LWPT runs the profile's `command` with its `args` and then `probe` or
-`compile`. The driver reads one document from standard input, writes its answer
-to standard output and exits with 0.
+`compile`. The driver reads one document from standard input and writes its
+answer to standard output. It exits with 0, or with another code when the
+probe fails or the build result has `success = false`.
 
 | Document | Fields |
 | --- | --- |
