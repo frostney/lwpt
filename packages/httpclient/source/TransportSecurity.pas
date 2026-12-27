@@ -3178,12 +3178,16 @@ function FileStatusAt(ADirectoryDescriptor: cint; APath: PAnsiChar;
   external 'c' name 'fstatat';
 {$ENDIF}
 
-{$IFDEF LINUX}
+{$IFNDEF DARWIN}
+{ The C library's errno. fpgeterrno can be the run-time library's own, which a
+  function of the C library does not set. }
 type
   PCIntLWPT = ^cint;
 
-function LinuxErrnoLocation: PCIntLWPT; cdecl;
-  external 'c' name '__errno_location';
+function LibcErrnoLocation: PCIntLWPT; cdecl; external 'c' name
+  {$IF DEFINED(LINUX) OR DEFINED(DRAGONFLY)}'__errno_location'{$ENDIF}
+  {$IFDEF FREEBSD}'__error'{$ENDIF}
+  {$IF DEFINED(NETBSD) OR DEFINED(OPENBSD)}'__errno'{$ENDIF};
 {$ENDIF}
 
 const
@@ -3207,25 +3211,31 @@ const
   O_NOFOLLOW_LWPT = $00000100;
   O_NONBLOCK_LWPT = $00000004;
   {$ELSE}
-  { The BSDs. FPC's units do not declare all of these for them. }
+  {$IF DEFINED(FREEBSD) OR DEFINED(OPENBSD) OR DEFINED(NETBSD) OR
+    DEFINED(DRAGONFLY)}
+  { FPC's units do not declare all of these for the BSDs. }
   O_NOFOLLOW_LWPT = $00000100;
   O_NONBLOCK_LWPT = $00000004;
   {$IFDEF NETBSD}
   O_DIRECTORY_LWPT = $00200000;
-  {$ELSE}
+  {$ENDIF}
   {$IFDEF DRAGONFLY}
   O_DIRECTORY_LWPT = $08000000;
-  {$ELSE}
+  {$ENDIF}
+  {$IF DEFINED(FREEBSD) OR DEFINED(OPENBSD)}
   O_DIRECTORY_LWPT = $00020000;
   {$ENDIF}
+  {$ELSE}
+  { With values of another system, opening a file could follow a link. }
+  {$FATAL Define the flags of openat for this Unix target}
   {$ENDIF}
   {$ENDIF}
   {$ENDIF}
 
 function LastLibcError: cint; inline;
 begin
-  {$IFDEF LINUX}
-  Result := LinuxErrnoLocation^;
+  {$IFNDEF DARWIN}
+  Result := LibcErrnoLocation^;
   {$ELSE}
   Result := fpgeterrno;
   {$ENDIF}
