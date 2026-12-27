@@ -21,6 +21,13 @@ type
     Value: string;
   end;
 
+  { For a request, a name that is no token or a value with a control character
+    other than tab fails it before any connection. Once a redirect leaves the
+    origin (scheme, host and port) of the first URL, Authorization, Cookie and
+    Proxy-Authorization are sent on no later hop. Every other header still
+    is, so a caller that sends a credential in one of its own sets
+    MaximumRedirects to 0. A redirect that turns the request into a GET also
+    drops the headers that describe its content. }
   THTTPHeaders = array of THTTPHeader;
 
   THTTPResponse = record
@@ -189,7 +196,10 @@ type
       answer. }
     class function Resolve(const ABaseURL,
       ALocation: string): string; virtual;
-    { The parts of a URL one of the other two returned. }
+    { The parts of a URL one of the other two returned. The client refuses a
+      Host or Path with a space or control character, a Host that is not in
+      ASCII, a Scheme that is not exactly http or https and a Port outside 1
+      to 65535. }
     class function Parse(const AURL: string): THTTPParsedURL; virtual;
   end;
 
@@ -290,6 +300,9 @@ const
   { THTTPExchange.StepNanoseconds of a step the hop did not make. }
   HTTP_STEP_NOT_MADE = -1;
 
+  { The text of the error for a URL that HasHTTPControlCharacter refuses. }
+  CONTROL_CHARACTER_ERROR = 'HTTP request URL contains a control character';
+
   HTTP_STATUS_SWITCHING_PROTOCOLS = 101;
   HTTP_STATUS_NO_CONTENT = 204;
   HTTP_STATUS_RESET_CONTENT = 205;
@@ -313,6 +326,10 @@ function HTTPURLHost(const AURL: string): string;
   scope: the host, an IPv6 address in brackets, and a port that is not the
   scheme's own. }
 function HTTPDestinationScope(const AURL: THTTPParsedURL): string;
+{ True when AText has a character below a space or DEL. A tab is none with
+  AAllowsTab. Such a character could end a line of the request. }
+function HasHTTPControlCharacter(const AText: string;
+  const AAllowsTab: Boolean): Boolean;
 { True when both name the same scheme, host and port. }
 function IsSameHTTPOrigin(const AFirst, ASecond: THTTPParsedURL): Boolean;
 
@@ -331,6 +348,9 @@ function TryGetHTTPHeader(const AHeaders: THTTPHeaders; const AName: string;
   out AValue: string): Boolean;
 
 implementation
+
+uses
+  HTTPClient.NetworkAddress;
 
 const
   SCHEME_SEPARATOR = '://';
@@ -374,13 +394,106 @@ begin
     Result := HTTP_PORT;
 end;
 
+function HasHTTPControlCharacter(const AText: string;
+  const AAllowsTab: Boolean): Boolean;
+const
+  DELETE = #127;
+var
+  Character: Char;
+begin
+  for Character in AText do
+    if (Character < ' ') and not (AAllowsTab and (Character = #9)) or
+       (Character = DELETE) then
+      Exit(True);
+  Result := False;
+end;
+
+{ The position of the last ACharacter in AText, or 0. SysUtils' LastDelimiter
+  counts in UTF-8. }
+function LastPosition(const ACharacter: Char; const AText: string): Integer;
+begin
+  Result := Length(AText);
+  while (Result > 0) and (AText[Result] <> ACharacter) do
+    Dec(Result);
+end;
+
+{ SysUtils' StringReplace would take a UnicodeString through the system's code
+  page. }
+function EncodeSpaces(const AText: string): string;
+const
+  ENCODED_SPACE = '%20';
+var
+  Character: Char;
+  Position, SpaceCount: Integer;
+begin
+  SpaceCount := 0;
+  for Character in AText do
+    if Character = ' ' then
+      Inc(SpaceCount);
+  if SpaceCount = 0 then
+    Exit(AText);
+  { Sized once: a server chooses the text of a redirect. }
+  SetLength(Result, Length(AText) +
+    SpaceCount * (Length(ENCODED_SPACE) - 1));
+  Position := 1;
+  for Character in AText do
+    if Character = ' ' then
+    begin
+      Result[Position] := ENCODED_SPACE[1];
+      Result[Position + 1] := ENCODED_SPACE[2];
+      Result[Position + 2] := ENCODED_SPACE[3];
+      Inc(Position, Length(ENCODED_SPACE));
+    end
+    else
+    begin
+      Result[Position] := Character;
+      Inc(Position);
+    end;
+end;
+
+{ The characters of a registered name or an IPv4 address (RFC 3986 section
+  2.3). A percent-encoded or non-ASCII name would have more than one reading,
+  so a caller states such a host in its ASCII form. }
+function IsHostName(const AText: string): Boolean;
+var
+  Character: Char;
+begin
+  for Character in AText do
+    case Character of
+      'A'..'Z', 'a'..'z', '0'..'9', '-', '.', '_', '~':;
+    else
+      Exit(False);
+    end;
+  Result := AText <> '';
+end;
+
+{ The port that APort, the text after the colon, states: the scheme's own for
+  none (RFC 3986 section 3.2.3), and 0 for text that is no port. }
+function ParsePort(const APort, AScheme: string): Integer;
+var
+  Character: Char;
+begin
+  if APort = '' then
+    Exit(DefaultHTTPPort(AScheme));
+  Result := 0;
+  for Character in APort do
+  begin
+    if (Character < '0') or (Character > '9') then
+      Exit(0);
+    Result := Result * 10 + Ord(Character) - Ord('0');
+    if Result > High(Word) then
+      Exit(0);
+  end;
+end;
+
 function ParseHTTPURL(const AURL: string): THTTPParsedURL;
 var
-  Rest: string;
+  Authority, Rest: string;
   I: Integer;
+  Octets: TIPv6Octets;
 begin
-  Result.Port := 0;
-  Result.Path := '/';
+  if HasHTTPControlCharacter(AURL, False) then
+    raise EHTTPError.Create(CONTROL_CHARACTER_ERROR);
 
   I := Pos(SCHEME_SEPARATOR, AURL);
   if I = 0 then
@@ -390,43 +503,54 @@ begin
   if (Result.Scheme <> HTTP_SCHEME) and (Result.Scheme <> HTTPS_SCHEME) then
     raise EHTTPError.Create('Unsupported scheme: ' + Result.Scheme);
 
-  I := Pos('/', Rest);
+  { A fragment is never sent. }
+  I := Pos('#', Rest);
   if I > 0 then
-  begin
-    Result.Path := Copy(Rest, I, Length(Rest));
-    Rest := Copy(Rest, 1, I - 1);
-  end;
+    SetLength(Rest, I - 1);
+  I := 1;
+  while (I <= Length(Rest)) and (Rest[I] <> '/') and (Rest[I] <> '?') do
+    Inc(I);
+  Authority := Copy(Rest, 1, I - 1);
+  Result.Path := Copy(Rest, I, Length(Rest));
+  if (Result.Path = '') or (Result.Path[1] <> '/') then
+    Result.Path := '/' + Result.Path;
+  { A space would end the request target. }
+  Result.Path := EncodeSpaces(Result.Path);
 
-  I := Pos('@', Rest);
-  if I > 0 then
-    Rest := Copy(Rest, I + 1, Length(Rest));
+  { Browsers read a backslash as a slash, so the two would contact different
+    hosts. }
+  if Pos('\', Authority) > 0 then
+    raise EHTTPError.Create('Invalid URL: backslash before the path');
+  Authority := Copy(Authority, LastPosition('@', Authority) + 1,
+    Length(Authority));
 
-  if (Rest <> '') and (Rest[1] = '[') then
+  if (Authority <> '') and (Authority[1] = '[') then
   begin
-    I := Pos(']', Rest);
-    if I = 0 then
-      I := Length(Rest) + 1;
-    Result.Host := Copy(Rest, 2, I - 2);
-    Rest := Copy(Rest, I + 1, Length(Rest));
-    if (Rest <> '') and (Rest[1] = ':') then
-      Result.Port := StrToIntDef(Copy(Rest, 2, Length(Rest)), 0);
+    I := Pos(']', Authority);
+    Result.Host := Copy(Authority, 2, I - 2);
+    if (I = 0) or (Pos('[', Result.Host) > 0) or
+       not TryParseIPv6(Result.Host, Octets) then
+      raise EHTTPError.Create('Invalid URL: invalid IPv6 address');
+    Delete(Authority, 1, I);
+    if (Authority <> '') and (Authority[1] <> ':') then
+      raise EHTTPError.Create('Invalid URL: invalid host');
   end
   else
   begin
-    I := Pos(':', Rest);
-    if I > 0 then
-    begin
-      Result.Host := Copy(Rest, 1, I - 1);
-      Result.Port := StrToIntDef(Copy(Rest, I + 1, Length(Rest)), 0);
-    end
-    else
-      Result.Host := Rest;
+    I := Pos(':', Authority);
+    if I = 0 then
+      I := Length(Authority) + 1;
+    Result.Host := Copy(Authority, 1, I - 1);
+    if Result.Host = '' then
+      raise EHTTPError.Create('Invalid URL: empty host');
+    if not IsHostName(Result.Host) then
+      raise EHTTPError.Create('Invalid URL: invalid host');
+    Delete(Authority, 1, I - 1);
   end;
-
-  if Result.Host = '' then
-    raise EHTTPError.Create('Invalid URL: empty host');
+  Result.Port := ParsePort(Copy(Authority, 2, Length(Authority)),
+    Result.Scheme);
   if Result.Port = 0 then
-    Result.Port := DefaultHTTPPort(Result.Scheme);
+    raise EHTTPError.Create('Invalid URL: invalid port');
 end;
 
 function HTTPURLHost(const AURL: string): string;
@@ -455,19 +579,102 @@ begin
   Result := AURL;
 end;
 
+{ Whether AReference begins with a scheme (RFC 3986 section 3.1), whether or
+  not this client speaks it. }
+function HasScheme(const AReference: string): Boolean;
+var
+  I: Integer;
+begin
+  for I := 1 to Length(AReference) do
+    case AReference[I] of
+      'A'..'Z', 'a'..'z':;
+      '0'..'9', '+', '-', '.':
+        if I = 1 then
+          Exit(False);
+      ':':
+        Exit(I > 1);
+    else
+      Exit(False);
+    end;
+  Result := False;
+end;
+
+{ RFC 3986 section 5.2.4, for a path that begins with a slash. }
+function RemoveDotSegments(const APath: string): string;
+var
+  Position, SegmentEnd: Integer;
+  Segment: string;
+begin
+  Result := '';
+  Position := 1;
+  while Position <= Length(APath) do
+  begin
+    SegmentEnd := Position + 1;
+    while (SegmentEnd <= Length(APath)) and (APath[SegmentEnd] <> '/') do
+      Inc(SegmentEnd);
+    Segment := Copy(APath, Position, SegmentEnd - Position);
+    if Segment = '/..' then
+      SetLength(Result, LastPosition('/', Result) - 1)
+    else if Segment <> '/.' then
+      Result := Result + Segment;
+    { One at the end leaves the directory it names. }
+    if (SegmentEnd > Length(APath)) and
+       ((Segment = '/..') or (Segment = '/.')) then
+      Result := Result + '/';
+    Position := SegmentEnd;
+  end;
+end;
+
+{ RFC 3986 section 5.2.2. }
 class function THTTPURLParser.Resolve(const ABaseURL,
   ALocation: string): string;
 var
   Base: THTTPParsedURL;
+  BasePath, Path: string;
+  I, PathStart: Integer;
+
+  function PathEnds(const ACharacter: Char): Boolean;
+  begin
+    Result := (ACharacter = '?') or (ACharacter = '#');
+  end;
+
 begin
-  if (ALocation = '') or (Pos(SCHEME_SEPARATOR, ALocation) > 0) and
-     (ALocation[1] <> '/') then
+  if (ALocation = '') or HasScheme(ALocation) then
     Exit(ALocation);
   Base := Parse(ABaseURL);
+  if Copy(ALocation, 1, 2) = '//' then
+  begin
+    { The target has a host of its own, and its path is absolute. }
+    I := 3;
+    while (I <= Length(ALocation)) and not PathEnds(ALocation[I]) and
+      (ALocation[I] <> '/') do
+      Inc(I);
+    PathStart := I;
+    while (I <= Length(ALocation)) and not PathEnds(ALocation[I]) do
+      Inc(I);
+    Exit(Base.Scheme + ':' + Copy(ALocation, 1, PathStart - 1) +
+      RemoveDotSegments(Copy(ALocation, PathStart, I - PathStart)) +
+      Copy(ALocation, I, Length(ALocation)));
+  end;
+
   Result := Base.Scheme + SCHEME_SEPARATOR + HTTPDestinationScope(Base);
-  if ALocation[1] <> '/' then
-    Result := Result + '/';
-  Result := Result + ALocation;
+  if ALocation[1] = '#' then
+    Exit(Result + Base.Path + ALocation);
+  BasePath := Base.Path;
+  I := Pos('?', BasePath);
+  if I > 0 then
+    SetLength(BasePath, I - 1);
+  if ALocation[1] = '?' then
+    Exit(Result + BasePath + ALocation);
+
+  I := 1;
+  while (I <= Length(ALocation)) and not PathEnds(ALocation[I]) do
+    Inc(I);
+  Path := Copy(ALocation, 1, I - 1);
+  if Path[1] <> '/' then
+    Path := Copy(BasePath, 1, LastPosition('/', BasePath)) + Path;
+  Result := Result + RemoveDotSegments(Path) +
+    Copy(ALocation, I, Length(ALocation));
 end;
 
 class function THTTPURLParser.Parse(const AURL: string): THTTPParsedURL;

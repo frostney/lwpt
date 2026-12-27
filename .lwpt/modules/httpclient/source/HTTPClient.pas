@@ -152,6 +152,7 @@ uses
   HTTPClient.ResponseReader,
   TransportSecurity,
   {$ENDIF}
+  HTTPClient.Framing,
   HTTPClient.Hop,
   HTTPClient.Limits,
   HTTPClient.NetworkAddress,
@@ -171,8 +172,17 @@ type
     { The first hop's destination. }
     FOrigin: THTTPParsedURL;
     FRedirects: Integer;
+    { A hop went to another origin. It chose every URL since, so credential
+      headers meant for the first origin stay off later hops, also those back
+      to it. }
+    FHasLeftOrigin: Boolean;
+    { A redirect turned the request into a GET. }
+    FHasDroppedContent: Boolean;
 
     procedure ValidateOptions;
+    procedure ValidateHeaders;
+    { The parts of FURL, whichever parser read it. }
+    function ParseURL: THTTPParsedURL;
     procedure CheckScheme;
     procedure CheckHost;
     procedure RaiseDenied(const AIsMethodDenied: Boolean;
@@ -231,7 +241,8 @@ begin
   inherited Create;
   FURL := AURL;
   FContent := AContent;
-  FHeaders := AHeaders;
+  { A copy, so that every hop sends what ValidateHeaders saw. }
+  FHeaders := Copy(AHeaders);
   FOptions := AOptions;
   FURLParser := AOptions.URLParser;
   if not Assigned(FURLParser) then
@@ -290,6 +301,57 @@ begin
   {$ENDIF}
 end;
 
+{ Header text stands for bytes, one for each character. }
+procedure CheckHeaderText(const AText: string);
+{$IFDEF HTTPCLIENT_UNICODE_STRINGS}
+var
+  Character: Char;
+begin
+  for Character in AText do
+    if Ord(Character) > High(Byte) then
+      raise EHTTPError.CreateFmt(
+        'HTTP header text has a character above U+00FF: U+%.4x',
+        [Ord(Character)]);
+end;
+{$ELSE}
+begin
+end;
+{$ENDIF}
+
+{ The errors never quote a value, which can be a credential, and quote a name
+  only once it is known to be a token. }
+procedure THTTPRequester.ValidateHeaders;
+var
+  Header: THTTPHeader;
+begin
+  for Header in FHeaders do
+  begin
+    if not IsHTTPToken(Header.Name) then
+      raise EHTTPError.Create('HTTP request header name is invalid');
+    if HasHTTPControlCharacter(Header.Value, True) then
+      raise EHTTPError.Create('HTTP request header value is invalid: ' +
+        Header.Name);
+    CheckHeaderText(Header.Value);
+  end;
+  CheckHeaderText(FContent.ContentType);
+end;
+
+function THTTPRequester.ParseURL: THTTPParsedURL;
+begin
+  Result := FURLParser.Parse(FURL);
+  if HasHTTPControlCharacter(Result.Host, False) or
+     HasHTTPControlCharacter(Result.Path, False) then
+    raise EHTTPError.Create(CONTROL_CHARACTER_ERROR);
+  if (Pos(' ', Result.Host) > 0) or (Pos(' ', Result.Path) > 0) then
+    raise EHTTPError.Create('HTTP request URL contains a space');
+  { Exactly these: any other spelling of https would go out without TLS. }
+  if (Result.Scheme <> 'http') and (Result.Scheme <> 'https') then
+    raise EHTTPError.Create('HTTP request URL has an unsupported scheme');
+  { A connection takes 16 bits of it, a host check all of them. }
+  if (Result.Port < 1) or (Result.Port > High(Word)) then
+    raise EHTTPError.Create('HTTP request URL has an invalid port');
+end;
+
 procedure THTTPRequester.CheckScheme;
 begin
   if not FOptions.Destination.RequireHTTPS or
@@ -341,7 +403,10 @@ end;
 
 { The checks that need no address, so a refused host causes no lookup. }
 procedure THTTPRequester.CheckHost;
+const
+  HIGHEST_ASCII = 127;
 var
+  Character: Char;
   IsMethodDenied: Boolean;
   Reason: string;
 begin
@@ -350,6 +415,13 @@ begin
       [FDestination.Host]);
   if not IsPermitted('', Reason, IsMethodDenied) then
     RaiseDenied(IsMethodDenied, Reason);
+  { Last, because the program's own reason says more. A URLParser of the
+    program's can return such a host. Text beyond ASCII compares through a code
+    page and resolves as UTF-8, so two hosts could pass for one origin. }
+  for Character in FDestination.Host do
+    if Ord(Character) > HIGHEST_ASCII then
+      raise EHTTPError.Create('HTTP request URL has a host that is not in ' +
+        'ASCII');
 end;
 
 {$IFNDEF HTTPCLIENT_NO_SOCKETS}
@@ -492,12 +564,38 @@ begin
   FRecorder.EndStep;
 end;
 
+{ Credentials that must not follow a redirect to another origin. Fetch's
+  HTTP-redirect fetch removes Authorization; RFC 9110 section 15.4 names the
+  other two as well. AName is in lower case. }
+function IsCredentialHeader(const AName: string): Boolean;
+begin
+  Result := (AName = 'authorization') or (AName = 'cookie') or
+    (AName = 'proxy-authorization');
+end;
+
+{ Fields that describe the content which a redirect to GET discards: Fetch's
+  request-body-header names, the rest of RFC 9110 section 15.4's list, the
+  digests of RFC 9530 that replaced Digest and the older Content-MD5, and the
+  part and the disposition of the content. AName is in lower case. }
+function IsContentHeader(const AName: string): Boolean;
+begin
+  Result := (AName = 'content-type') or (AName = 'content-encoding') or
+    (AName = 'content-language') or (AName = 'content-location') or
+    (AName = 'digest') or (AName = 'content-digest') or
+    (AName = 'repr-digest') or (AName = 'last-modified') or
+    (AName = 'content-md5') or (AName = 'content-range') or
+    (AName = 'content-disposition');
+end;
+
 { Which of the caller's headers this hop sends, AName in lower case. The
   client states the destination and the length of what it sends itself. }
 function THTTPRequester.SendsHeader(const AName: string): Boolean;
 begin
   if (AName = 'host') or (AName = 'content-length') or
      (AName = 'transfer-encoding') then
+    Exit(False);
+  if FHasLeftOrigin and IsCredentialHeader(AName) or
+     FHasDroppedContent and IsContentHeader(AName) then
     Exit(False);
   Result := not FContent.HasContentType or (AName <> 'content-type');
 end;
@@ -513,23 +611,6 @@ begin
   Result := False;
 end;
 
-{ Header text stands for bytes, one for each character. }
-procedure CheckHeaderText(const AText: string);
-{$IFDEF HTTPCLIENT_UNICODE_STRINGS}
-var
-  Character: Char;
-begin
-  for Character in AText do
-    if Ord(Character) > High(Byte) then
-      raise EHTTPError.CreateFmt(
-        'HTTP header text has a character above U+00FF: U+%.4x',
-        [Ord(Character)]);
-end;
-{$ELSE}
-begin
-end;
-{$ENDIF}
-
 function THTTPRequester.Headers: THTTPHeaders;
 var
   Fields: THTTPHeaders;
@@ -537,7 +618,6 @@ var
 
   procedure Add(const AName, AValue: string);
   begin
-    CheckHeaderText(AName);
     CheckHeaderText(AValue);
     SetLength(Fields, Length(Fields) + 1);
     Fields[High(Fields)].Name := AName;
@@ -672,6 +752,7 @@ begin
   FContent.Method := 'GET';
   FContent.Body := nil;
   FContent.StatesLength := False;
+  FHasDroppedContent := True;
 end;
 
 { Whether AResponse is a redirect to follow, for which it prepares the next
@@ -741,10 +822,11 @@ var
   IsAnswer: Boolean;
 begin
   ValidateOptions;
+  ValidateHeaders;
   FLimits := THTTPRequestLimits.Create(FOptions.RequestTimeoutMilliseconds,
     FOptions.Cancellation);
   FURL := FURLParser.Normalize(FURL);
-  FOrigin := FURLParser.Parse(FURL);
+  FOrigin := ParseURL;
   FDestination := FOrigin;
   repeat
     { Each redirect is checked exactly like the first request, before
@@ -759,7 +841,11 @@ begin
       if IsAnswer then
         DecodeBody(Result)
       else
-        FDestination := FURLParser.Parse(FURL);
+      begin
+        FDestination := ParseURL;
+        FHasLeftOrigin := FHasLeftOrigin or
+          not IsSameHTTPOrigin(FOrigin, FDestination);
+      end;
     except
       on E: Exception do
       begin
@@ -822,9 +908,9 @@ function Submit(const AMethod, AURL: string; const ABody: TBytes;
 var
   Content: THTTPRequestContent;
 begin
-  if (Pos(#13, AContentType) > 0) or (Pos(#10, AContentType) > 0) then
+  if HasHTTPControlCharacter(AContentType, True) then
     raise EHTTPError.Create(
-      'HTTP content type must not contain carriage return or line feed');
+      'HTTP content type must not contain control characters');
   Content.Method := AMethod;
   Content.Body := ABody;
   Content.HasContentType := True;

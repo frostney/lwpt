@@ -40,6 +40,7 @@ uses
   HTTPClient,
   HTTPClient.Connection,
   HTTPClient.NetworkAddress,
+  HTTPClient.Types,
   Tests.HTTPMockServer;
 
 type
@@ -101,14 +102,31 @@ type
     procedure TestPostRedirect301And302BecomesGet;
     procedure TestPostRedirect303BecomesGet;
     procedure TestPostRedirect307And308PreservesBody;
-    procedure TestPostRejectsContentTypeLineBreaksBeforeConnect;
+    procedure TestPostRejectsContentTypeControlCharactersBeforeConnect;
     procedure TestPostSendsBinaryBodyAndOwnsEntityHeaders;
     procedure TestPutAndDeleteSendBinaryBodiesAndOwnEntityHeaders;
     procedure TestPutAndDeleteSendEmptyBodiesWithZeroLength;
-    procedure TestPutAndDeleteRejectContentTypeLineBreaksBeforeConnect;
+    procedure TestPutAndDeleteRejectContentTypeControlCharactersBeforeConnect;
     procedure TestPutRedirect301302307And308PreservesMethodAndBody;
     procedure TestPutAndDeleteRedirect303BecomesGet;
     procedure TestPutWithZeroRedirectBudgetReturnsTheRedirect;
+  end;
+
+  THTTPClientRequestHeaders = class(TTestSuite)
+  public
+    procedure SetupTests; override;
+    procedure TestSameOriginRedirectKeepsCredentials;
+    procedure TestCrossOriginRedirectDropsCredentials;
+    procedure TestOtherHostOnSamePortDropsCredentials;
+    procedure TestOriginIsSchemeHostAndPort;
+    procedure TestCredentialsStayDroppedAfterReturnToOrigin;
+    procedure TestMethodChangeDropsContentHeaders;
+    procedure TestPreservedMethodKeepsContentHeaders;
+    procedure TestInvalidHeaderNamesAreRefusedBeforeConnect;
+    procedure TestInvalidHeaderValuesAreRefusedBeforeConnect;
+    procedure TestValidHeaderCharactersAreSent;
+    procedure TestInvalidRequestURLIsRefusedBeforeConnect;
+    procedure TestInvalidRedirectTargetIsRefusedBeforeConnect;
   end;
 
   THTTPClientDestinationPolicy = class(TTestSuite)
@@ -490,12 +508,22 @@ begin
     'Content-Length: 0' + CRLF + 'Connection: close' + CRLF + CRLF);
 end;
 
-{ Sends one body-carrying request with AMethod through the public API. }
-function SendBodyRequest(const AMethod, AURL: string; const ABody: TBytes;
+function IsClientOwnedHeader(const AName: string): Boolean;
+begin
+  Result := SameText(AName, 'Content-Type') or
+    SameText(AName, 'Content-Length') or
+    SameText(AName, 'Transfer-Encoding');
+end;
+
+{ Sends one request with AMethod through the public API. GET ignores the body
+  and content type. }
+function SendRequest(const AMethod, AURL: string; const ABody: TBytes;
   const AContentType: string; const AHeaders: THTTPHeaders;
   const AOptions: THTTPRequestOptions): THTTPResponse;
 begin
-  if AMethod = 'POST' then
+  if AMethod = 'GET' then
+    Result := HTTPGet(AURL, AHeaders, AOptions)
+  else if AMethod = 'POST' then
     Result := HTTPPost(AURL, ABody, AContentType, AHeaders, AOptions)
   else if AMethod = 'PUT' then
     Result := HTTPPut(AURL, ABody, AContentType, AHeaders, AOptions)
@@ -507,7 +535,8 @@ end;
 
 function ServeBodyRedirectAndCapture(const AMethod: string;
   const AStatusCode: Integer; const ABody: TBytes;
-  const AContentType: string): TBytes; forward;
+  const AContentType: string; const AHeaders: THTTPHeaders = nil;
+  const ATargetHost: string = '127.0.0.1'): TBytes; forward;
 
 function ServePostRedirectAndCapture(const AStatusCode: Integer;
   const ABody: TBytes; const AContentType: string): TBytes;
@@ -518,9 +547,10 @@ end;
 
 function ServeBodyRedirectAndCapture(const AMethod: string;
   const AStatusCode: Integer; const ABody: TBytes;
-  const AContentType: string): TBytes;
+  const AContentType: string; const AHeaders: THTTPHeaders;
+  const ATargetHost: string): TBytes;
 var
-  NoHeaders: THTTPHeaders;
+  I: Integer;
   Options: THTTPRequestOptions;
   Origin, Target: TMockHTTPServer;
   Response: THTTPResponse;
@@ -529,20 +559,26 @@ begin
   Target := TMockHTTPServer.Create(BuildSimpleResponse(nil));
   try
     Target.Start;
-    TargetURL := 'http://127.0.0.1:' + IntToStr(Target.Port) + '/target';
+    TargetURL := 'http://' + ATargetHost + ':' + IntToStr(Target.Port) +
+      '/target';
     Origin := TMockHTTPServer.Create(RedirectResponse(AStatusCode, TargetURL));
     try
       Origin.Start;
-      NoHeaders := nil;
       Options := DefaultHTTPRequestOptions;
       Options.RequestTimeoutMilliseconds := 2000;
-      Response := SendBodyRequest(AMethod, MockURL(Origin.Port), ABody,
-        AContentType, NoHeaders, Options);
+      Response := SendRequest(AMethod, MockURL(Origin.Port), ABody,
+        AContentType, AHeaders, Options);
       Origin.WaitDone;
       Target.WaitDone;
       Expect<Integer>(Response.StatusCode).ToBe(200);
       Expect<Boolean>(Response.Redirected).ToBe(True);
       Expect<string>(Response.FinalURL).ToBe(TargetURL);
+      { The configured origin receives what the caller supplied, except the
+        fields the client owns for a request with content. }
+      for I := 0 to High(AHeaders) do
+        if (AMethod = 'GET') or not IsClientOwnedHeader(AHeaders[I].Name) then
+          Expect<Boolean>(Pos(AHeaders[I].Name + ': ' + AHeaders[I].Value,
+            RequestHeaderText(Origin.ReceivedRequest)) > 0).ToBe(True);
       Result := Target.ReceivedRequest;
     finally
       Origin.Free;
@@ -888,10 +924,10 @@ begin
 end;
 
 procedure THTTPClientRequestBodies.
-  TestPostRejectsContentTypeLineBreaksBeforeConnect;
+  TestPostRejectsContentTypeControlCharactersBeforeConnect;
 var
   Body: TBytes;
-  ContentTypes: array[0..1] of string;
+  ContentTypes: array[0..2] of string;
   Endpoint: TMockRefusedEndpoint;
   ErrorMessage, URL: string;
   I: Integer;
@@ -900,6 +936,7 @@ begin
   Body := MakeBytes([$00, $01]);
   ContentTypes[0] := 'text/plain' + #13 + 'X-Injected: yes';
   ContentTypes[1] := 'text/plain' + #10 + 'X-Injected: yes';
+  ContentTypes[2] := 'text/plain' + #0;
   Endpoint := TMockRefusedEndpoint.Create;
   try
     URL := 'http://' + Endpoint.Host + ':' + IntToStr(Endpoint.Port) + '/x';
@@ -913,7 +950,7 @@ begin
         on E: EHTTPError do ErrorMessage := E.Message;
       end;
       Expect<string>(ErrorMessage).ToBe(
-        'HTTP content type must not contain carriage return or line feed');
+        'HTTP content type must not contain control characters');
     end;
   finally
     Endpoint.Free;
@@ -1014,7 +1051,7 @@ begin
     Mock := TMockHTTPServer.Create(BuildSimpleResponse(nil));
     try
       Mock.Start;
-      Response := SendBodyRequest(Method, MockURL(Mock.Port), Body,
+      Response := SendRequest(Method, MockURL(Mock.Port), Body,
         'application/gzip', Headers, DefaultHTTPRequestOptions);
       Mock.WaitDone;
       Expect<Integer>(Response.StatusCode).ToBe(200);
@@ -1053,7 +1090,7 @@ begin
     Mock := TMockHTTPServer.Create(BuildSimpleResponse(nil));
     try
       Mock.Start;
-      Response := SendBodyRequest(Method, MockURL(Mock.Port), nil,
+      Response := SendRequest(Method, MockURL(Mock.Port), nil,
         'application/octet-stream', NoHeaders, DefaultHTTPRequestOptions);
       Mock.WaitDone;
       Expect<Integer>(Response.StatusCode).ToBe(200);
@@ -1070,7 +1107,7 @@ begin
 end;
 
 procedure THTTPClientRequestBodies.
-  TestPutAndDeleteRejectContentTypeLineBreaksBeforeConnect;
+  TestPutAndDeleteRejectContentTypeControlCharactersBeforeConnect;
 const
   METHODS: array[0..1] of string = ('PUT', 'DELETE');
 var
@@ -1086,14 +1123,14 @@ begin
     begin
       ErrorMessage := '';
       try
-        SendBodyRequest(Method, URL, MakeBytes([$00]),
+        SendRequest(Method, URL, MakeBytes([$00]),
           'text/plain' + #13#10 + 'X-Injected: yes', NoHeaders,
           DefaultHTTPRequestOptions);
       except
         on E: EHTTPError do ErrorMessage := E.Message;
       end;
       Expect<string>(ErrorMessage).ToBe(
-        'HTTP content type must not contain carriage return or line feed');
+        'HTTP content type must not contain control characters');
     end;
   finally
     Endpoint.Free;
@@ -1216,8 +1253,8 @@ procedure THTTPClientRequestBodies.SetupTests;
 begin
   Test('POST sends complete binary content and owns entity headers',
     TestPostSendsBinaryBodyAndOwnsEntityHeaders);
-  Test('POST rejects Content-Type line breaks before connecting',
-    TestPostRejectsContentTypeLineBreaksBeforeConnect);
+  Test('POST rejects Content-Type control characters before connecting',
+    TestPostRejectsContentTypeControlCharactersBeforeConnect);
   Test('POST redirects through 301 and 302 as bodyless GET',
     TestPostRedirect301And302BecomesGet);
   Test('POST redirects through 303 as bodyless GET',
@@ -1228,8 +1265,8 @@ begin
     TestPutAndDeleteSendBinaryBodiesAndOwnEntityHeaders);
   Test('PUT and DELETE send an empty body with a zero length',
     TestPutAndDeleteSendEmptyBodiesWithZeroLength);
-  Test('PUT and DELETE reject Content-Type line breaks before connecting',
-    TestPutAndDeleteRejectContentTypeLineBreaksBeforeConnect);
+  Test('PUT and DELETE reject Content-Type control characters before connecting',
+    TestPutAndDeleteRejectContentTypeControlCharactersBeforeConnect);
   Test('PUT redirects through 301, 302, 307, and 308 keep method and body',
     TestPutRedirect301302307And308PreservesMethodAndBody);
   Test('PUT and DELETE redirect through 303 as bodyless GET',
@@ -1238,6 +1275,397 @@ begin
     TestPutWithZeroRedirectBudgetReturnsTheRedirect);
   Test('GET and HEAD request bytes remain unchanged',
     TestGetAndHeadWireBehaviorIsUnchanged);
+end;
+
+{ ── THTTPClientRequestHeaders ────────────────────────────────────── }
+
+function MakeHeader(const AName, AValue: string): THTTPHeader;
+begin
+  Result.Name := AName;
+  Result.Value := AValue;
+end;
+
+{ Mixed case, because field names compare case-insensitively. }
+function CredentialHeaders: THTTPHeaders;
+begin
+  SetLength(Result, 4);
+  Result[0] := MakeHeader('AUTHORIZATION', 'Bearer secret-one');
+  Result[1] := MakeHeader('cookie', 'session=secret-two');
+  Result[2] := MakeHeader('Proxy-Authorization', 'Basic secret-three');
+  Result[3] := MakeHeader('X-Trace', 'kept');
+end;
+
+{ The header the target received after a redirect from another origin mock. }
+function RedirectAndCapture(const AMethod, ATargetHost: string;
+  const AStatusCode: Integer; const AHeaders: THTTPHeaders): string;
+begin
+  Result := RequestHeaderText(ServeBodyRedirectAndCapture(AMethod,
+    AStatusCode, MakeBytes([1, 2]), 'application/json', AHeaders,
+    ATargetHost));
+end;
+
+procedure THTTPClientRequestHeaders.TestSameOriginRedirectKeepsCredentials;
+var
+  Captured: string;
+  Mock: TMockHTTPServer;
+  Options: THTTPRequestOptions;
+begin
+  Options := DefaultHTTPRequestOptions;
+  Options.RequestTimeoutMilliseconds := 2000;
+  Mock := TMockHTTPServer.Create(RedirectResponse(302, '/next'));
+  try
+    Mock.FollowUpResponse := BuildSimpleResponse(nil);
+    Mock.Start;
+    HTTPGet(MockURL(Mock.Port), CredentialHeaders, Options);
+    Mock.WaitDone;
+    Captured := RequestHeaderText(Mock.ReceivedRequest);
+    Expect<Boolean>(Pos('GET /next ', Captured) = 1).ToBe(True);
+    Expect<Boolean>(Pos('secret-one', Captured) > 0).ToBe(True);
+    Expect<Boolean>(Pos('secret-two', Captured) > 0).ToBe(True);
+    Expect<Boolean>(Pos('secret-three', Captured) > 0).ToBe(True);
+  finally
+    Mock.Free;
+  end;
+end;
+
+procedure THTTPClientRequestHeaders.TestCrossOriginRedirectDropsCredentials;
+const
+  STATUS_CODES: array[0..4] of Integer = (301, 302, 303, 307, 308);
+var
+  Captured, Host, Method: string;
+  I, J: Integer;
+begin
+  for I := 0 to High(STATUS_CODES) do
+    for J := 0 to 1 do
+    begin
+      if J = 0 then
+      begin
+        { Another port alone is another origin. }
+        Method := 'GET';
+        Host := '127.0.0.1';
+      end
+      else
+      begin
+        Method := 'POST';
+        Host := 'localhost';
+      end;
+      Captured := RedirectAndCapture(Method, Host, STATUS_CODES[I],
+        CredentialHeaders);
+      Expect<Boolean>(Pos('secret-', Captured) > 0).ToBe(False);
+      Expect<Boolean>(Pos('authorization', LowerCase(Captured)) > 0)
+        .ToBe(False);
+      Expect<Boolean>(Pos('cookie', LowerCase(Captured)) > 0).ToBe(False);
+      Expect<Boolean>(Pos('X-Trace: kept', Captured) > 0).ToBe(True);
+    end;
+end;
+
+function HTTPURLsShareOrigin(const AFirstURL, ASecondURL: string): Boolean;
+begin
+  Result := IsSameHTTPOrigin(ParseHTTPURL(AFirstURL),
+    ParseHTTPURL(ASecondURL));
+end;
+
+procedure THTTPClientRequestHeaders.TestOriginIsSchemeHostAndPort;
+begin
+  Expect<Boolean>(HTTPURLsShareOrigin('https://h.example/a',
+    'HTTPS://user@H.Example:443/b')).ToBe(True);
+  Expect<Boolean>(HTTPURLsShareOrigin('https://h.example:443/',
+    'http://h.example:443/')).ToBe(False);
+  Expect<Boolean>(HTTPURLsShareOrigin('https://h.example/',
+    'https://sub.h.example/')).ToBe(False);
+  Expect<Boolean>(HTTPURLsShareOrigin('https://h.example/',
+    'https://h.example:8443/')).ToBe(False);
+end;
+
+procedure THTTPClientRequestHeaders.TestOtherHostOnSamePortDropsCredentials;
+var
+  Captured: string;
+  Mock: TMockHTTPServer;
+  Options: THTTPRequestOptions;
+begin
+  Options := DefaultHTTPRequestOptions;
+  Options.RequestTimeoutMilliseconds := 2000;
+  Mock := TMockHTTPServer.Create(nil);
+  try
+    Mock.Response := RedirectResponse(302,
+      'http://localhost:' + IntToStr(Mock.Port) + '/next');
+    Mock.FollowUpResponse := BuildSimpleResponse(nil);
+    Mock.Start;
+    HTTPGet(MockURL(Mock.Port), CredentialHeaders, Options);
+    Mock.WaitDone;
+    Captured := RequestHeaderText(Mock.ReceivedRequest);
+    Expect<Boolean>(Pos('GET /next ', Captured) = 1).ToBe(True);
+    Expect<Boolean>(Pos('secret-', Captured) > 0).ToBe(False);
+    Expect<Boolean>(Pos('X-Trace: kept', Captured) > 0).ToBe(True);
+  finally
+    Mock.Free;
+  end;
+end;
+
+procedure THTTPClientRequestHeaders.
+  TestCredentialsStayDroppedAfterReturnToOrigin;
+var
+  Captured: string;
+  Options: THTTPRequestOptions;
+  Origin, Other: TMockHTTPServer;
+begin
+  Options := DefaultHTTPRequestOptions;
+  Options.RequestTimeoutMilliseconds := 2000;
+  { Each response names the other mock's port, so the origin's is set once
+    both exist. }
+  Origin := nil;
+  Other := nil;
+  try
+    Origin := TMockHTTPServer.Create(BuildSimpleResponse(nil));
+    Other := TMockHTTPServer.Create(RedirectResponse(302,
+      'http://127.0.0.1:' + IntToStr(Origin.Port) + '/returned'));
+    Origin.Response := RedirectResponse(302, MockURL(Other.Port));
+    Origin.FollowUpResponse := BuildSimpleResponse(nil);
+    Origin.Start;
+    Other.Start;
+    HTTPGet(MockURL(Origin.Port), CredentialHeaders, Options);
+    Origin.WaitDone;
+    Other.WaitDone;
+    Captured := RequestHeaderText(Origin.ReceivedRequest);
+    Expect<Boolean>(Pos('GET /returned ', Captured) = 1).ToBe(True);
+    Expect<Boolean>(Pos('secret-', Captured) > 0).ToBe(False);
+    Expect<Boolean>(Pos('X-Trace: kept', Captured) > 0).ToBe(True);
+  finally
+    Other.Free;
+    Origin.Free;
+  end;
+end;
+
+function ContentHeaders: THTTPHeaders;
+begin
+  SetLength(Result, 11);
+  Result[0] := MakeHeader('X-Trace', 'kept');
+  Result[1] := MakeHeader('Content-Encoding', 'gzip');
+  Result[2] := MakeHeader('content-language', 'en');
+  Result[3] := MakeHeader('CONTENT-LOCATION', '/original');
+  Result[4] := MakeHeader('Digest', 'sha-256=old');
+  Result[5] := MakeHeader('Content-Digest', 'sha-256=:new:');
+  Result[6] := MakeHeader('Repr-Digest', 'sha-256=:new:');
+  Result[7] := MakeHeader('Last-Modified', 'Tue, 01 Dec 2026 00:00:00 GMT');
+  Result[8] := MakeHeader('Content-MD5', 'old');
+  Result[9] := MakeHeader('Content-Range', 'bytes 0-1/2');
+  Result[10] := MakeHeader('Content-Disposition', 'attachment');
+end;
+
+procedure THTTPClientRequestHeaders.TestMethodChangeDropsContentHeaders;
+var
+  Captured: string;
+  Headers: THTTPHeaders;
+  I: Integer;
+begin
+  { The client replaces the last three for a request with content; none may
+    reappear once that content is gone. }
+  Headers := ContentHeaders;
+  SetLength(Headers, Length(Headers) + 3);
+  Headers[High(Headers) - 2] := MakeHeader('Content-Type', 'text/plain');
+  Headers[High(Headers) - 1] := MakeHeader('Content-Length', '7');
+  Headers[High(Headers)] := MakeHeader('Transfer-Encoding', 'chunked');
+  Captured := LowerCase(RedirectAndCapture('POST', '127.0.0.1', 302,
+    Headers));
+  Expect<Boolean>(Pos('get /target ', Captured) = 1).ToBe(True);
+  Expect<Boolean>(Pos('x-trace: kept', Captured) > 0).ToBe(True);
+  for I := 1 to High(Headers) do
+    Expect<Boolean>(Pos(#10 + LowerCase(Headers[I].Name) + ':', Captured) > 0)
+      .ToBe(False);
+
+  { A 303 on a GET changes no method, so nothing is dropped. }
+  Headers := ContentHeaders;
+  Captured := RedirectAndCapture('GET', '127.0.0.1', 303, Headers);
+  for I := 0 to High(Headers) do
+    Expect<Boolean>(Pos(#10 + Headers[I].Name + ': ' + Headers[I].Value,
+      Captured) > 0).ToBe(True);
+end;
+
+procedure THTTPClientRequestHeaders.TestPreservedMethodKeepsContentHeaders;
+var
+  Captured: string;
+  Headers: THTTPHeaders;
+  I: Integer;
+begin
+  Headers := ContentHeaders;
+  Captured := RedirectAndCapture('POST', '127.0.0.1', 307, Headers);
+  Expect<Boolean>(Pos('POST /target ', Captured) = 1).ToBe(True);
+  for I := 0 to High(Headers) do
+    Expect<Boolean>(Pos(#10 + Headers[I].Name + ': ' + Headers[I].Value,
+      Captured) > 0).ToBe(True);
+  Expect<Boolean>(Pos('Content-Type: application/json', Captured) > 0)
+    .ToBe(True);
+end;
+
+{ The error a request to a refused endpoint fails with. A connection attempt
+  would fail with a connect error instead of a validation error. }
+function RefusedEndpointError(const APathSuffix: string;
+  const AHeaders: THTTPHeaders): string;
+var
+  Endpoint: TMockRefusedEndpoint;
+begin
+  Result := '';
+  Endpoint := TMockRefusedEndpoint.Create;
+  try
+    try
+      HTTPGet('http://' + Endpoint.Host + ':' + IntToStr(Endpoint.Port) +
+        '/x' + APathSuffix, AHeaders);
+    except
+      on E: EHTTPError do Result := E.Message;
+    end;
+  finally
+    Endpoint.Free;
+  end;
+end;
+
+procedure THTTPClientRequestHeaders.
+  TestInvalidHeaderNamesAreRefusedBeforeConnect;
+const
+  NAMES: array[0..9] of string = ('', 'X-A'#13#10'X-B', 'X-A'#10, #13'X-A',
+    'X-A'#0, 'X A', 'X-A:', 'X-A'#9, 'X-'#$C3#$A4, 'X(A)');
+var
+  Headers: THTTPHeaders;
+  I: Integer;
+begin
+  SetLength(Headers, 2);
+  Headers[0] := MakeHeader('X-Valid', 'yes');
+  for I := 0 to High(NAMES) do
+  begin
+    Headers[1] := MakeHeader(NAMES[I], 'value');
+    Expect<string>(RefusedEndpointError('', Headers)).ToBe(
+      'HTTP request header name is invalid');
+  end;
+end;
+
+procedure THTTPClientRequestHeaders.
+  TestInvalidHeaderValuesAreRefusedBeforeConnect;
+const
+  VALUES: array[0..5] of string = ('a'#13#10'X-Injected: yes', 'a'#10'b',
+    'a'#13'b', 'a'#0'b', 'a'#1'b', 'a'#127'b');
+var
+  Headers: THTTPHeaders;
+  I: Integer;
+begin
+  SetLength(Headers, 1);
+  for I := 0 to High(VALUES) do
+  begin
+    Headers[0] := MakeHeader('X-Name', VALUES[I]);
+    Expect<string>(RefusedEndpointError('', Headers)).ToBe(
+      'HTTP request header value is invalid: X-Name');
+  end;
+end;
+
+procedure THTTPClientRequestHeaders.TestValidHeaderCharactersAreSent;
+const
+  TOKEN_NAME = 'X!#$%&''*+-.^_`|~09aZ';
+  FIELD_VALUE = 'a b'#9'c'#$C3#$A4#$FF' (d); "e"';
+var
+  Captured: string;
+  Headers: THTTPHeaders;
+  Mock: TMockHTTPServer;
+begin
+  SetLength(Headers, 2);
+  Headers[0] := MakeHeader(TOKEN_NAME, FIELD_VALUE);
+  Headers[1] := MakeHeader('X-Empty', '');
+  Mock := TMockHTTPServer.Create(BuildSimpleResponse(nil));
+  try
+    Mock.Start;
+    HTTPGet(MockURL(Mock.Port), Headers);
+    Mock.WaitDone;
+    Captured := RequestHeaderText(Mock.ReceivedRequest);
+    Expect<Boolean>(Pos(#10 + TOKEN_NAME + ': ' + FIELD_VALUE + #13#10,
+      Captured) > 0).ToBe(True);
+    Expect<Boolean>(Pos(#10'X-Empty: '#13#10, Captured) > 0).ToBe(True);
+  finally
+    Mock.Free;
+  end;
+end;
+
+procedure THTTPClientRequestHeaders.
+  TestInvalidRequestURLIsRefusedBeforeConnect;
+const
+  SUFFIXES: array[0..3] of string = (' HTTP/1.1'#13#10'X-Injected: yes',
+    #10'X-Injected: yes', #0, #9);
+var
+  I: Integer;
+begin
+  for I := 0 to High(SUFFIXES) do
+    Expect<string>(RefusedEndpointError(SUFFIXES[I], nil)).ToBe(
+      'HTTP request URL contains a control character');
+end;
+
+procedure THTTPClientRequestHeaders.
+  TestInvalidRedirectTargetIsRefusedBeforeConnect;
+const
+  { The response parser splits fields on CRLF, so these bytes stay inside
+    the Location value. }
+  SEPARATORS: array[0..3] of string = (#10, #13, #0, #9);
+var
+  ErrorMessage: string;
+  I: Integer;
+  NoHeaders: THTTPHeaders;
+  Origin, Target: TMockHTTPServer;
+  Options: THTTPRequestOptions;
+begin
+  NoHeaders := nil;
+  Options := DefaultHTTPRequestOptions;
+  Options.RequestTimeoutMilliseconds := 2000;
+  for I := 0 to High(SEPARATORS) do
+  begin
+    Target := TMockHTTPServer.Create(BuildSimpleResponse(nil));
+    try
+      Target.Start;
+      Origin := TMockHTTPServer.Create(RedirectResponse(302,
+        MockURL(Target.Port) + ' HTTP/1.1' + SEPARATORS[I] +
+        'X-Injected: yes'));
+      try
+        Origin.Start;
+        ErrorMessage := '';
+        try
+          HTTPGet(MockURL(Origin.Port), NoHeaders, Options);
+        except
+          on E: EHTTPError do ErrorMessage := E.Message;
+        end;
+        Origin.WaitDone;
+        Expect<string>(ErrorMessage).ToBe(
+          'HTTP request URL contains a control character');
+        { The target still waits for its first connection. }
+        Expect<Boolean>(Target.WaitDone(200)).ToBe(False);
+      finally
+        Origin.Free;
+      end;
+    finally
+      Target.Free;
+    end;
+  end;
+end;
+
+procedure THTTPClientRequestHeaders.SetupTests;
+begin
+  Test('a same-origin redirect keeps credentials',
+    TestSameOriginRedirectKeepsCredentials);
+  Test('a redirect to another origin drops credentials',
+    TestCrossOriginRedirectDropsCredentials);
+  Test('a redirect to another host on the same port drops credentials',
+    TestOtherHostOnSamePortDropsCredentials);
+  Test('an origin is the scheme, host, and port together',
+    TestOriginIsSchemeHostAndPort);
+  Test('credentials stay dropped when a redirect returns to the origin',
+    TestCredentialsStayDroppedAfterReturnToOrigin);
+  Test('a redirect that changes the method drops content headers',
+    TestMethodChangeDropsContentHeaders);
+  Test('a redirect that keeps the method keeps content headers',
+    TestPreservedMethodKeepsContentHeaders);
+  Test('invalid header names are refused before connecting',
+    TestInvalidHeaderNamesAreRefusedBeforeConnect);
+  Test('invalid header values are refused before connecting',
+    TestInvalidHeaderValuesAreRefusedBeforeConnect);
+  Test('every valid header character is sent unchanged',
+    TestValidHeaderCharactersAreSent);
+  Test('a request URL with a control character is refused before connecting',
+    TestInvalidRequestURLIsRefusedBeforeConnect);
+  Test('a redirect target with a control character is refused before connecting',
+    TestInvalidRedirectTargetIsRefusedBeforeConnect);
 end;
 
 { ── THTTPClientByteFetch ──────────────────────────────────────────── }
@@ -1898,6 +2326,14 @@ begin
     on E: EHTTPError do Message := E.Message;
   end;
   Expect<string>(Message).ToBe('Unsupported scheme: ftp');
+  Message := '';
+  try
+    HTTPURLHost('https://host.example/x'#10);
+  except
+    on E: EHTTPError do Message := E.Message;
+  end;
+  Expect<string>(Message).ToBe(
+    'HTTP request URL contains a control character');
 end;
 
 procedure THTTPClientDestinationPolicy.
@@ -2326,6 +2762,8 @@ begin
     'HTTPClient: resource bounds'));
   TestRunnerProgram.AddSuite(THTTPClientRequestBodies.Create(
     'HTTPClient: request bodies'));
+  TestRunnerProgram.AddSuite(THTTPClientRequestHeaders.Create(
+    'HTTPClient: request headers'));
   TestRunnerProgram.AddSuite(THTTPClientDestinationPolicy.Create(
     'HTTPClient: destination policy'));
   TestRunnerProgram.Run;

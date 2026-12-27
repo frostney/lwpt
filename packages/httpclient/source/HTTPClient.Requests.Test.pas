@@ -46,6 +46,12 @@ type
       out AReason: string; out AMethodDenied: Boolean): Boolean;
   end;
 
+  { Lets every character through. }
+  TCarelessURLParser = class(THTTPURLParser)
+  public
+    class function Parse(const AURL: string): THTTPParsedURL; override;
+  end;
+
   TCancellingThread = class(TThread)
   private
     FCancellation: TNetworkCancellation;
@@ -95,6 +101,8 @@ type
     procedure TestExchanges;
     procedure TestFailedExchange;
     procedure TestURLParser;
+    procedure TestURLParserText;
+    procedure TestSeeOtherContentType;
     procedure TestIPv6;
     procedure TestLocalhost;
     procedure TestInvalidName;
@@ -174,6 +182,24 @@ class function TAliasURLParser.Resolve(const ABaseURL,
   ALocation: string): string;
 begin
   Result := Normalize(ALocation);
+end;
+
+{ TCarelessURLParser }
+
+class function TCarelessURLParser.Parse(const AURL: string): THTTPParsedURL;
+begin
+  Result := inherited Parse(StringReplace(AURL, LINE_END, '~', []));
+  Result.Path := StringReplace(Result.Path, '~', LINE_END, []);
+  Result.Path := StringReplace(Result.Path, '|', ' ', []);
+  Result.Host := StringReplace(Result.Host, '_', ' ', []);
+  Result.Host := StringReplace(Result.Host, '~', LINE_END, []);
+  { The URL as it was written, and a port beyond 16 bits. }
+  Result.Scheme := Copy(AURL, 1, Length(Result.Scheme));
+  if Result.Path = '/far' then
+    Inc(Result.Port, High(Word) + 1);
+  { Last, because StringReplace may go through a code page. }
+  if Copy(Result.Host, Length(Result.Host) - 1, 2) = '--' then
+    Result.Host := Copy(Result.Host, 1, Length(Result.Host) - 2) + Chr($E9);
 end;
 
 { THTTPRequestTests }
@@ -538,6 +564,49 @@ begin
     []))).ToBe('200 ' + FServer.URL('/target'));
 end;
 
+procedure THTTPRequestTests.TestURLParserText;
+const
+  REFUSAL = 'EHTTPError: HTTP request URL contains a control character';
+begin
+  FServer.Start;
+  FOptions.URLParser := TCarelessURLParser;
+  Expect<string>(Outcome(FServer.URL('/x' + LINE_END + 'X-A: b')))
+    .ToBe(REFUSAL);
+  Expect<string>(Outcome('http://h' + LINE_END + 'X-A/')).ToBe(REFUSAL);
+  Expect<string>(Outcome(FServer.URL('/x|HTTP/1.0')))
+    .ToBe('EHTTPError: HTTP request URL contains a space');
+  Expect<string>(Outcome('http://h_x/'))
+    .ToBe('EHTTPError: HTTP request URL contains a space');
+  Expect<string>(Outcome('http://h--/'))
+    .ToBe('EHTTPError: HTTP request URL has a host that is not in ASCII');
+  Expect<string>(Outcome('HTTPS://h/'))
+    .ToBe('EHTTPError: HTTP request URL has an unsupported scheme');
+  Expect<string>(Outcome(FServer.URL('/far')))
+    .ToBe('EHTTPError: HTTP request URL has an invalid port');
+  { The program's own check is asked before. }
+  FOptions.MethodHostCheck := FObserver.CheckMethodHost;
+  FObserver.RefusedMethod := 'GET';
+  Expect<Integer>(Pos('EHTTPDestinationDenied: ', Outcome('http://h--/')))
+    .ToBe(1);
+  Expect<Integer>(FServer.RequestCount).ToBe(0);
+end;
+
+procedure THTTPRequestTests.TestSeeOtherContentType;
+begin
+  ServeEach([Redirect('303', '/target'), ResponseText('200 OK', '', ''),
+    Redirect('303', '/target'), ResponseText('200 OK', '', '')]);
+  HTTPRequest('PATCH', FServer.URL('/x'), TBytes.Create(1),
+    Header('Content-Type', 'text/plain'), FOptions);
+  Expect<Boolean>(Pos('Content-Type: text/plain', FServer.Requests[0]) > 0)
+    .ToBe(True);
+  Expect<Integer>(Pos('Content-Type', FServer.Requests[1])).ToBe(0);
+  { A GET stays the same request. }
+  HTTPRequest('GET', FServer.URL('/x'), nil,
+    Header('Content-Type', 'text/plain'), FOptions);
+  Expect<Boolean>(Pos('Content-Type: text/plain', FServer.Requests[3]) > 0)
+    .ToBe(True);
+end;
+
 procedure THTTPRequestTests.TestIPv6;
 begin
   FreeAndNil(FServer);
@@ -577,7 +646,7 @@ begin
   Expect<string>(Outcome('http://a.invalid/')).ToBe('EHTTPError: Failed to ' +
     'resolve host: a.invalid (an .invalid name never resolves)');
   Expect<string>(Outcome('http://[1:2]/')).ToBe(
-    'EHTTPError: Invalid IPv6 address: 1:2');
+    'EHTTPError: Invalid URL: invalid IPv6 address');
 end;
 
 procedure THTTPRequestTests.TestSilentAddress;
@@ -634,6 +703,16 @@ begin
   end;
   Expect<string>(Error).ToBe(
     'HTTP header text has a character above U+00FF: U+20AC');
+  Error := '';
+  try
+    HTTPPost(FServer.URL('/x'), nil, 'text/plain' + WideChar($20AC), nil,
+      FOptions);
+  except
+    on E: EHTTPError do Error := E.Message;
+  end;
+  Expect<string>(Error).ToBe(
+    'HTTP header text has a character above U+00FF: U+20AC');
+  Expect<Integer>(FServer.RequestCount).ToBe(1);
   {$ENDIF}
 end;
 
@@ -662,6 +741,9 @@ begin
   Test('reports every hop with what it sent and received', TestExchanges);
   Test('reports the hop a request failed at', TestFailedExchange);
   Test('reads URLs with the program''s parser', TestURLParser);
+  Test('refuses text that a program''s parser lets through',
+    TestURLParserText);
+  Test('a 303 drops the caller''s content type', TestSeeOtherContentType);
   Test('connects to an IPv6 address', TestIPv6);
   Test('localhost is IPv4 first, then IPv6', TestLocalhost);
   Test('a name that never resolves is not looked up', TestInvalidName);

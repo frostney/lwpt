@@ -13,9 +13,9 @@
       Server.Free;
     end;
 
-  Tests.HTTPMockServer serves one connection and one response, with control
-  over how its bytes are written; this one is for requests that make several
-  hops or share a connection. }
+  Tests.HTTPMockServer serves one connection, or two in a row, with one
+  response each and control over how its bytes are written; this one is for
+  requests that make several hops or share a connection. }
 
 unit Tests.HTTPScriptedServer;
 
