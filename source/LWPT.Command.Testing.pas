@@ -2504,7 +2504,9 @@ begin
       begin
         Result := 'compilation failed';
         if AJob.ErrorMessage <> '' then
-          Result := Result + ': ' + AJob.ErrorMessage;
+          { Its further lines, what a linker wrote, are in the output too. }
+          Result := Result + ': ' + Copy(AJob.ErrorMessage, 1,
+            Pos(LineEnding, AJob.ErrorMessage + LineEnding) - 1);
         Output := AJob.CompileOutput;
       end;
     tjsRunFailed, tjsTimedOut:

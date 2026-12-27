@@ -601,8 +601,9 @@ function IsFPCProgress(const ALine: string): Boolean;
 const
   { -vq writes a message's number first, as in '(9015) Linking works'. }
   NUMBER_END = ') ';
-  PREFIXES: array[0..6] of string = ('Compiling ', 'Assembling ', 'Linking ',
-    'Closing script ', 'Target OS: ', 'Searching file ', 'Using ');
+  PREFIXES: array[0..9] of string = ('Compiling ', 'Assembling ', 'Linking ',
+    'Closing script ', 'Target OS: ', 'Searching file ', 'Using ',
+    'Executing ', 'Free Pascal Compiler version ', 'Copyright (c) ');
 var
   Number, NumberEnd: Integer;
   Prefix, Text: string;

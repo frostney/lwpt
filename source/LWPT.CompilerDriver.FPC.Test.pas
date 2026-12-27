@@ -1454,13 +1454,17 @@ end;
 procedure TLWPTFPCCompilerDriverTests.TestLinkerOutputIsBounded;
 const
   LINKER_LINES = 23;
-  { With -vt and -vq the compiler writes such lines. }
-  TRACE_LINE = 'Searching file /usr/lib/crti.o... found';
+  { With -vt, -vx, -l without -vi, and -vq the compiler writes such lines. }
+  COMPILER_LINES: array[0..3] of string = (
+    'Searching file /usr/lib/crti.o... found',
+    'Executing "/usr/bin/ld" with command line "-b elf64-x86-64"',
+    'Free Pascal Compiler version 3.2.4 [2026/12/20] for x86_64',
+    'Copyright (c) 1993-2026 by Florian Klaempfl and others');
   NUMBERED_ERROR = 'works.pas(3,16) Error: (9013) Error while linking';
 var
+  CompilerLine, Output: string;
   Driver: TLWPTFPCCompilerDriver;
   LineIndex: Integer;
-  Output: string;
 
   function ErrorText(const AOutput: string): string;
   begin
@@ -1483,10 +1487,11 @@ begin
       + 'ld: cannot find -lmissing' + LineEnding + NUMBERED_ERROR)).ToBe(
       'works.pas(3,16): (9013) Error while linking' + LineEnding
       + 'ld: cannot find -lmissing');
-    Expect<string>(ErrorText('Linking build/works' + LineEnding + TRACE_LINE
-      + LineEnding + 'ld: cannot find -lmissing' + LineEnding
-      + NUMBERED_ERROR)).ToBe('works.pas(3,16): (9013) Error while linking'
-      + LineEnding + 'ld: cannot find -lmissing');
+    for CompilerLine in COMPILER_LINES do
+      Expect<string>(ErrorText(CompilerLine + LineEnding
+        + 'ld: cannot find -lmissing' + LineEnding + NUMBERED_ERROR)).ToBe(
+        'works.pas(3,16): (9013) Error while linking' + LineEnding
+        + 'ld: cannot find -lmissing');
     { The linker wrote nothing. }
     Expect<string>(ErrorText('Linking build/works' + LineEnding
       + 'Error: Error while linking')).ToBe('Error while linking');
