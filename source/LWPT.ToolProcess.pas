@@ -21,6 +21,9 @@ type
     FPrepared: Boolean;
     FSessionRoot: string;
     function ScriptName: string;
+    {$IFDEF MSWINDOWS}
+    procedure JoinOptionsWithScript;
+    {$ENDIF}
   public
     procedure PrepareBeforeSpawn; override;
     procedure Execute; override;
@@ -147,6 +150,44 @@ begin
   end;
 end;
 
+{$IFDEF MSWINDOWS}
+{ InstantFPC drops only its own first parameter on Windows before it starts
+  the script, where on Unix it steps over every option to the script. So an
+  option in front becomes an argument of the script, or the script's own path
+  does. It splits the first parameter at spaces, the script included, so all
+  of them go into that one. }
+procedure TLWPTToolProcess.JoinOptionsWithScript;
+var
+  Index, ScriptIndex: Integer;
+  Joined: string;
+begin
+  ScriptIndex := 0;
+  while (ScriptIndex < Parameters.Count)
+    and ((Parameters[ScriptIndex] = '') or (Parameters[ScriptIndex][1] = '-')) do
+  begin
+    { Read from standard input, or the first parameter already holds it. }
+    if (Parameters[ScriptIndex] = '--') or ((ScriptIndex = 0)
+      and (Pos(' ', Parameters[0]) > 0)) then Exit;
+    Inc(ScriptIndex);
+  end;
+  if (ScriptIndex = 0) or (ScriptIndex = Parameters.Count) then Exit;
+
+  Joined := '';
+  for Index := 0 to ScriptIndex do
+  begin
+    if Pos(' ', Parameters[Index]) > 0 then
+      raise ELWPTError.CreateFmt('remove the space from "%s". On Windows, '
+        + 'InstantFPC options and the path of the script after them cannot '
+        + 'contain one.', [Parameters[Index]]);
+    if (Joined <> '') and (Parameters[Index] <> '') then
+      Joined := Joined + ' ';
+    Joined := Joined + Parameters[Index];
+  end;
+  Parameters[0] := Joined;
+  for Index := ScriptIndex downto 1 do Parameters.Delete(Index);
+end;
+{$ENDIF}
+
 procedure TLWPTToolProcess.PrepareBeforeSpawn;
 const
   { InstantFPC nests compiler output below __tmp<PID>. Include space
@@ -164,6 +205,9 @@ begin
       this at launch, after the scheduler has prepared the environment
       and only on cache misses that actually start a process. }
     Script := ScriptName;
+    {$IFDEF MSWINDOWS}
+    JoinOptionsWithScript;
+    {$ENDIF}
     Parent := FSessionRoot;
     if Parent = '' then Parent := TrustedTemporaryParent(GetTempDir(False));
     Candidate := MakeTmpPath(Parent, 'ifpc');
