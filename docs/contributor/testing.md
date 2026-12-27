@@ -8,7 +8,7 @@ How LWPT tests itself: repository-owned test groups, the mock HTTP server, the b
 - **E2E crosses a real process or operating-system boundary.** Root CLI tests spawn `./build/lwpt` without `uses LWPT.Core`; package E2E tests use only their package's published API against real operating-system resources.
 - **The single most important test** is the HTTPClient binary-fetch regression in `packages/httpclient/source/HTTPClient.Test.pas`. It uses the mock HTTP server (`packages/httpclient/source/Tests.HTTPMockServer.pas`) to inject `#0` bytes into response headers and chunked bodies, deterministically pinning that HTTPClient returns response bytes unchanged.
 - **TestingPascalLibrary is the framework.** Lives in the `testing` workspace package per [ADR-0015](../adr/0015-drop-export-testing-becomes-workspace-package.md) (an earlier embedded-blob model extruded via `lwpt export testing` is retired). Each `*.Test.pas` is a self-contained program; `lwpt test` discovers it, validates a compiler-neutral request, materializes a verified compiled artifact set or compiles through the selected project compiler profile, then runs the binary and reads its current exit code. Compilation may be cached; execution never is.
-- **Fixtures are committed for small inputs (<100 KB).** Large artefacts are generated at test-run time from a deterministic seed so the repo stays small.
+- **Fixtures are committed only where a test needs a file that another tool made or that must not change.** Tests build other inputs when they run. See [Fixture strategy](#fixture-strategy).
 - **Registry lifecycle coverage is offline and cross-platform.** RFC 8032
   vectors pin signing, store tests pin immutable publication and atomic
   recovery, and a black-box E2E test exercises CLI identity, restart,
@@ -249,10 +249,10 @@ var
   P: TProcess;
   ExitStatus: Integer;
 begin
-  SetCurrentDir('tests/e2e/fixtures/diamond/root');
+  SetCurrentDir('tests/fixtures/diamond/root');
   P := TProcess.Create(nil);
   try
-    P.Executable := ExpandFileName('../../../../../build/lwpt');
+    P.Executable := ExpandFileName('../../../../build/lwpt');
     P.Parameters.Add('install');
     P.Execute;
     ExitStatus := FinishChild(P);
@@ -261,8 +261,8 @@ begin
   end;
   Expect<Integer>(ExitStatus).ToBe(0);
   ExpectTrue(FileExists('lwpt.lock'), 'install must write lwpt.lock');
-  ExpectTrue(DirectoryExists('.lwpt/modules/leaf-a'),
-             'install must extract leaf-a');
+  ExpectTrue(DirectoryExists('.lwpt/modules/leaf-c'),
+             'install must extract leaf-c');
 end;
 ```
 
@@ -328,7 +328,7 @@ A child started with `ExecuteOwnedChild(P)` is owned together with its descendan
 
 The owning job or group is emergency cleanup, never evidence. A cancellation test asserts that LWPT itself ended its compiler, so a helper that silently killed survivors on return would let a regression pass. `OwnedChildSurvivors(P)` lists the members of an owned child's Job Object (Windows) or own process group (Linux) that still run once it has exited. `FinishChild` then raises `EChildProcessSurvivors`, and `RunLwpt` raises `ELwptRunSurvivors`, naming those PIDs with their images, before freeing the child would end them. Membership lags exit: Windows documents that a job's active-process count drops only once a terminated process has exited and its references are released. Native CI saw members still counted, or listed, just after an `lwpt` child that started nothing had returned; which processes they were is not established, which is why survivor reports now name each image. Members that have exited therefore never count, decided on Windows by the signalled process object rather than an exit code, since a process may exit with `STILL_ACTIVE` (259). Members that still run are polled for up to `OWNED_TREE_SETTLE_MILLISECONDS` (5 s) before they are reported; an empty tree answers at once. A descendant that outlives its parent by less than that period goes unreported, so cancellation fixtures keep their descendants running far longer. Darwin lists no group members, and Unix `RunLwpt` children, which stay in the runner's group, are not listed. `tests/integration/ProcessSupport.Test.pas` falsifies this with a child that returns while its descendant sleeps for 60 s, and checks the other side with a descendant that ends 0.5 s after its parent and must not be reported. Under Wine the Job Object case does not exercise native Windows job semantics, so native Windows CI is its evidence.
 
-The `lwpt test` runner itself still runs each test program without a deadline. A per-program deadline would be a product change to `lwpt test`, recorded in [#365](https://github.com/frostney/lwpt/issues/365) for a maintainer decision.
+The `lwpt test` runner ends a test program only when the project sets [`timeout-seconds`](#limit-a-test-program). LWPT's own manifest sets none, so every wait inside a test needs its own deadline.
 
 `tests/integration/ChildWaitGuard.Test.pas` is a heuristic tripwire for this rule, not a proof that every wait is bounded. It scans the same tree as the payload guard through `Tests.SourceScan`, generated fixture programs in string literals included, and fails the run on:
 
@@ -406,18 +406,18 @@ Both. The mock server is the regression net; the real artefact is the smoke test
 
 ## Fixture strategy
 
-| Fixture type | Path | Committed? |
-| --- | --- | --- |
-| Manifest TOML samples | `tests/fixtures/manifests/` | Yes |
-| Lockfile samples | `tests/fixtures/lockfiles/` | Yes |
-| Diamond-dep local source trees | `tests/fixtures/diamond/{root,a,b,c}/` | Yes |
-| Crafted tar archives (incl. >100-byte prefix-split paths, GNU long names, symlinks) | `tests/fixtures/archives/` | Yes |
-| Crafted HTTP response bodies (with `#0` traps) | `tests/fixtures/http/` | Yes |
-| Pinned Lakon 0.1.0 help, version, and argument contracts | `tests/fixtures/compiler-drivers/lakon/0.1.0/` | Yes |
-| Pinned Blaise v0.13.0 help and argument contracts | `tests/fixtures/compiler-drivers/blaise/v0.13.0/` | Yes |
-| Large test artefacts (>100 KB) | `tests/fixtures/archives/large/` | **No** — generated at test-run time from a deterministic seed |
+| Fixture | Path |
+| --- | --- |
+| Source trees with a diamond dependency | `tests/fixtures/diamond/{root,a,b,c}/` |
+| Archives made by Git, Info-ZIP, Python and 7-Zip | `tests/fixtures/archive-normalize/` |
+| Serialized build requests, schemas 1 and 2 | `tests/fixtures/build-request/{v1,v2}/` |
+| Commit packs and recorded upload-pack exchanges | `tests/fixtures/git-reachability/` |
+| Registry protocol vectors and a TLS identity | `tests/fixtures/registry/` |
+| Pinned Lakon 0.1.0 help, version, and argument contracts | `tests/fixtures/compiler-drivers/lakon/0.1.0/` |
+| Pinned Blaise v0.13.0 help and argument contracts | `tests/fixtures/compiler-drivers/blaise/v0.13.0/` |
+| TLS identities for the HTTP client | `packages/httpclient/source/fixtures/`, `packages/httpclient/tests/fixtures/` |
 
-The rule: anything ≤ 100 KB is committed; anything larger is seeded. Repo size matters; cleverness in commit messages doesn't.
+Other tests write their manifests and lockfiles themselves. `Tests.TarSynth` and `Tests.ZipSynth` build other archives, and `Tests.HTTPMockServer` serves the HTTP responses.
 
 ## Mock HTTP server
 

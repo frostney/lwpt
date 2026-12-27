@@ -343,7 +343,8 @@ whose result is a single outcome line: silent `registry publish` writes only its
 `published ...` or `already published ...` line, and silent `registry
 issue-token` only the token. On failure it replays the
 retained diagnostic and failed child output before one final failure line on
-stderr. `--silent` cannot be combined with `--verbose`; aliases such as
+stderr. `--silent` cannot be combined with `--verbose`, `--list`, `--preview`
+or `--schema`; aliases such as
 `lwpt run build --silent` report the resolved `build` identity. See the [non-interactive initialization
 rules](docs/contributor/tooling.md#command-completion-timing) for `lwpt init --silent`.
 

@@ -6,11 +6,13 @@ other program: the registry carries no host's name, description or policy.
 
 This page describes `cli` 0.15.0. `cli` 0.14.0 added the
 `ArgumentsAfterMarker` query while keeping positional arguments and existing
-handler signatures unchanged. LWPT 0.10.0 ships `cli` 0.13.0. LWPT 0.9.0 ships
+handler signatures unchanged. LWPT 1.0.0 ships `cli` 0.15.0, LWPT 0.12.0 and
+0.12.1 ship 0.14.0, and LWPT 0.10.0 to 0.11.0 ship 0.13.0. LWPT 0.9.0 ships
 `cli` 0.6.0, which lacks `StrictSingleDash`, `StrictTopLevelFlags`,
 `ExactCommandNames` and the other additions the notes below list for 0.7.0
 and later. LWPT 0.8.0 and 0.8.1 ship `cli` 0.5.1, and earlier releases ship
-older versions; none of them has the host settings below. The
+older versions. Of the host settings below, versions 0.5.0 and 0.5.1 have
+`OnCommandPrepared` and `OnCommandCompleted`, and older ones have none. The
 [consumer guide](consumer-guide.md) shows how to add the package to a
 project.
 
@@ -214,6 +216,8 @@ defaults column says.
 | `Registry.ParseRules` | none | The [parse rules](#parse-rules) every command's arguments are read under. `StrictSingleDash` is one of them under an older name. |
 | `Registry.StrictTopLevelFlags` | `False` | Makes any argument after a top-level flag or the built-in top-level help a usage error instead of ignoring it (see [Top-level flags](#top-level-flags)). |
 | `Registry.ExactCommandNames` | `False` | Matches command names only in the letter case they were registered in (see [Command names](#command-names)). |
+| `Registry.OnCommandPrepared` | none | Runs once a command's options are parsed, before its handler. A text it returns rejects the command as a usage error. |
+| `Registry.OnCommandCompleted` | none | Runs when a command has ended, with its name, exit code and duration. |
 | `TSubcommand.PassThrough` | `False` | Stops option parsing at the command's first positional. |
 | `TSubcommand.AliasesSubcommands` | `False` | Lets `<program> <command> <subcommand>` dispatch `<subcommand>`. |
 
@@ -471,7 +475,9 @@ from a config file uses these members of every option:
 - `CommandLineOnly` marks an option whose key the file may not set. The package
   stores the mark, and the program enforces it.
 - `ConfigName`, `MarkPresent` and `MarkFromCommandLine` keep the option's key,
-  a key without a value, and which values the command line set.
+  a key without a value, and which values the command line set. The parser does
+  not call `MarkFromCommandLine`: call it after parsing, before you apply a
+  file.
 - `Extension` holds one object of the program's own, for rules the package does
   not know, such as whether a key needs a trusted file. The option frees it.
   A class helper for `TOptionBase` can read and write it as properties.

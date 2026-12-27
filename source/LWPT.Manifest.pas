@@ -2627,7 +2627,7 @@ begin
         EntryCtx.HasItemFields := True;
         EntryCtx.ItemName      := Result.BuildEntries[i].Name;
         EntryCtx.ItemSource    := Result.BuildEntries[i].Source;
-        EntryCtx.ItemOutput    := Result.BuildEntries[i].Output;
+        EntryCtx.ItemOutput    := DeclaredOutputBase(Result.BuildEntries[i]);
         EntryPath := 'build.' + Result.BuildEntries[i].Name;
         ExpandHookArray(Result.BuildEntries[i].PreBuild,  EntryCtx,
           EntryPath + '.prebuild');

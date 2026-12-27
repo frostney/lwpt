@@ -105,8 +105,8 @@ line, and silent `registry issue-token` only the token, each instead of the
 completion line ([ADR-0049](../adr/0049-registry-remote-publication.md)). Silent
 failure suppresses ordinary progress, replays retained diagnostics and failed
 child output in event order, and ends with exactly one failed completion line
-on stderr. `--silent --verbose` is rejected because the two policies
-contradict each other. `init --silent` also requires `--yes`, `--adopt` or
+on stderr. `--silent` cannot be combined with `--verbose`, `--list`,
+`--preview` or `--schema`, whose output it would hide. `init --silent` also requires `--yes`, `--adopt` or
 `--from <program>` so an invisible prompt cannot block the invocation. Aliases follow the resolved identity, so
 `lwpt run build --silent` finishes as `lwpt build: ...`; there is deliberately
 no `lwpt --silent build`, short alias, or silent top-level help/version mode.
@@ -164,7 +164,7 @@ variables reserved for release and test tooling follow the table.
 | `FPC_TARGET_OS` | Requested compiler target operating system. A non-host value is probed and passed as `-T<value>`; unavailable targets fail without fallback. | unset (host OS) |
 | `LWPT_FPC` | Path to the FPC binary; overrides `PATH` lookup. The bare `FPC` variable is honoured as a fallback. | unset (`fpc` on `PATH`) |
 | `LWPT_INSTANTFPC` | See [Windows InstantFPC lookup](../user/build-system.md#hook-commands-and-freshness). | unset |
-| `LWPT_FPC_UNIT_PATHS` | Path-separator-delimited unit directories appended as `-Fu`/`-Fi` to every compile (CI uses it for non-standard FPC installs; see the prose below) | unset |
+| `LWPT_FPC_UNIT_PATHS` | Path-separator-delimited unit directories appended as `-Fu`/`-Fi` to every compile ([CI uses it](./ci.md) for non-standard FPC installs). It can change the [search order](../user/build-system.md#trace-units-and-includes) | unset |
 | `LWPT_COMPILER_TIMEOUT_MS` | Positive per-process compiler timeout in milliseconds, for each compile and each capability probe | 30 minutes |
 | `LWPT_TIMING_TESTS` | Set to `1` for [per-program test timings](../user/build-system.md#time-test-programs). The Intel macOS CI job enables them. | off |
 | `LWPT_HEARTBEAT_INTERVAL_MS` | Diagnostic tuning knob: build/test heartbeat interval; values are clamped to the default ceiling | `30000` |
