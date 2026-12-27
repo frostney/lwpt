@@ -46,8 +46,8 @@ max-hotspot-score = 75
 ```
 
 All values are optional non-negative integers. `max-hotspot-score` is bounded
-to `0..100`; unknown keys are rejected so a misspelled gate cannot silently
-become report-only. A workspace inherits the root health limits unless it declares its
+to `0..100`; unknown keys in the project's own manifest are rejected so a
+misspelled gate cannot silently become report-only. A workspace inherits the root health limits unless it declares its
 own `[health]` table, in which case that table replaces the inherited limits.
 A limit is violated only when the observed value is strictly greater than the
 configured maximum. Equality passes. LWPT reports every violation and exits
