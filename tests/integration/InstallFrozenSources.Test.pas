@@ -41,6 +41,8 @@ type
     procedure WritePackage(const ADirectory, AName, AManifestSuffix: string);
     function NewWorkspaceProject(const AName: string): string;
     function NewFilteredProject(const AName: string): string;
+    function NewContainedProject(const AName: string): string;
+    procedure ExpectReinstalls(const ARoot: string);
     procedure InstallOrFail(const ARoot, ALabel: string);
     function Snapshot(const ARoot: string): TCommittedState;
     procedure ExpectUnchanged(const ARoot: string;
@@ -70,6 +72,9 @@ type
     procedure TestIncludedLocalEditFails;
     procedure TestMissingLocalSourceFails;
     procedure TestOfflineRefusesEditedWorkspace;
+    procedure TestDependencyWorkspacesReinstall;
+    procedure TestTemporaryIdentityIsReplaced;
+    procedure TestRootWorkspaceIdentity;
     {$IFDEF UNIX}
     procedure TestBackslashNamesSurvive;
     {$ENDIF}
@@ -114,6 +119,37 @@ begin
   WriteTextFile(FScratch + '/' + AName + '/filtered/docs/notes.txt',
     'first');
   InstallOrFail(Result, AName);
+end;
+
+{ A root whose dependency kit has [workspaces] of its own: packages/tools is
+  installed as a package of its own too, from inside kit (#700). }
+function TInstallFrozenSources.NewContainedProject(
+  const AName: string): string;
+var Kit: string;
+begin
+  Result := FScratch + '/' + AName;
+  Kit := Result + '/vendor/kit';
+  WritePackage(Result, 'contained-root',
+    '[dependencies]'#10 + 'kit = "./vendor/kit"'#10);
+  WritePackage(Kit, 'kit',
+    '[workspaces]'#10 + 'include = ["packages/*"]'#10);
+  WritePackage(Kit + '/packages/tools', 'tools', '');
+  InstallOrFail(Result, AName);
+end;
+
+{ Frozen and offline installs accept what the install before them wrote. }
+procedure TInstallFrozenSources.ExpectReinstalls(const ARoot: string);
+var Before: TCommittedState; Run: TLwptResult;
+begin
+  Before := Snapshot(ARoot);
+  Run := RunFrozen(ARoot);
+  DumpRunFailure('frozen', Run, 0);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  ExpectUnchanged(ARoot, Before);
+  Run := RunLwpt(['install', '--offline'], ARoot);
+  DumpRunFailure('offline', Run, 0);
+  Expect<Integer>(Run.ExitCode).ToBe(0);
+  ExpectUnchanged(ARoot, Before);
 end;
 
 procedure TInstallFrozenSources.InstallOrFail(const ARoot, ALabel: string);
@@ -375,6 +411,50 @@ begin
   Expect<string>(ReadBinaryFile(Source + '/docs/guide')).ToBe('payload' + LineEnding);
 end;
 {$ENDIF}
+
+procedure TInstallFrozenSources.TestDependencyWorkspacesReinstall;
+var Root, Fresh, Lockfile: string;
+begin
+  Root := NewContainedProject('contained');
+  Lockfile := ReadBinaryFile(Root + '/lwpt.lock');
+  Expect<Boolean>(Pos('sourceIdentity = "dependency|kit|packages/tools"',
+    Lockfile) > 0).ToBe(True);
+  Expect<Boolean>(Pos('.lwpt/tmp', Lockfile) > 0).ToBe(False);
+  ExpectReinstalls(Root);
+
+  { The same project in another directory writes the same lockfile, so its
+    clone there passes too. }
+  Fresh := NewContainedProject('contained-elsewhere');
+  Expect<string>(ReadBinaryFile(Fresh + '/lwpt.lock')).ToBe(Lockfile);
+  ExpectReinstalls(Fresh);
+end;
+
+procedure TInstallFrozenSources.TestTemporaryIdentityIsReplaced;
+const IDENTITY = 'dependency|kit|packages/tools';
+var Root, Lockfile: string; Run: TLwptResult;
+begin
+  Root := NewContainedProject('contained-earlier');
+  Lockfile := ReadBinaryFile(Root + '/lwpt.lock');
+  { What an earlier LWPT wrote for the package. }
+  WriteTextFile(Root + '/lwpt.lock', StringReplace(Lockfile, IDENTITY,
+    'local|.lwpt/tmp/resolver-plan.1.2.3.tmp/modules/kit/packages/tools/', []));
+  Run := RunFrozen(Root);
+  Expect<Integer>(Run.ExitCode).ToBe(1);
+  Expect<Boolean>(Pos('source or extraction policy changed for "tools"',
+    Run.Stdout + Run.Stderr) > 0).ToBe(True);
+  InstallOrFail(Root, 'contained-earlier again');
+  Expect<string>(ReadBinaryFile(Root + '/lwpt.lock')).ToBe(Lockfile);
+  ExpectReinstalls(Root);
+end;
+
+procedure TInstallFrozenSources.TestRootWorkspaceIdentity;
+var Root: string;
+begin
+  { Existing lockfiles name the project's own packages this way. }
+  Root := NewWorkspaceProject('ws-identity');
+  Expect<Boolean>(Pos('sourceIdentity = "local|packages/shared/"',
+    ReadBinaryFile(Root + '/lwpt.lock')) > 0).ToBe(True);
+end;
 
 procedure TInstallFrozenSources.TestExactControlFile;
 var
@@ -701,6 +781,12 @@ begin
     TestMissingLocalSourceFails);
   Test('offline refuses to restore from an edited workspace source',
     TestOfflineRefusesEditedWorkspace);
+  Test('frozen and offline accept the workspace packages of a dependency',
+    TestDependencyWorkspacesReinstall);
+  Test('a plain install replaces a temporary path an earlier version locked',
+    TestTemporaryIdentityIsReplaced);
+  Test('the lockfile identity of the project''s own workspaces is unchanged',
+    TestRootWorkspaceIdentity);
   {$IFDEF UNIX}
   Test('install, frozen, repair, patch and remove keep names holding a backslash',
     TestBackslashNamesSurvive);

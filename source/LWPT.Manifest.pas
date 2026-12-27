@@ -24,6 +24,8 @@ const
     the default alias (reserved as an alias). }
   REGISTRY_SOURCE_PREFIX = 'registry';
   REGISTRY_DEFAULT_KEY = 'default';
+  { The source of a dependency that a manifest's [workspaces] adds. }
+  WORKSPACE_AUTO_SOURCE = 'workspace:auto';
   MANIFEST_DUPLICATION_MINIMUM_TOKEN_FLOOR = 25;
 
 type
@@ -148,6 +150,12 @@ type
       and the origin identity of a dependency read from a signed record. }
     RegistryAlias : string;
     RegistryOrigin : string;
+    { Set by install for a package of another dependency's [workspaces]: the
+      dependency that contains it, and its path there with '/' separators.
+      SrcLocator then points into that dependency's module directory, which
+      is a temporary one while the graph is resolved. }
+    ContainerName : string;
+    ContainerPath : string;
   end;
 
   { One root [registries.<alias>] declaration (ADR-0051). Identity is ''
@@ -2241,7 +2249,7 @@ begin
 
           D := Default(TDependency);
           D.Name          := Result.Workspaces[k].Name;
-          D.SrcOriginal   := 'workspace:auto';
+          D.SrcOriginal   := WORKSPACE_AUTO_SOURCE;
           D.SrcKind       := skLocal;
           D.SrcLocator    := Result.Workspaces[k].Path;
           D.VersionKind   := vkNone;

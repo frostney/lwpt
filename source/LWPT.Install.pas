@@ -2110,6 +2110,9 @@ begin
   case ADep.SrcKind of
     skLocal:
     begin
+      if ADep.ContainerName <> '' then
+        Exit('dependency|' + LowerCase(ADep.ContainerName) + '|'
+          + ADep.ContainerPath);
       LocalPath := ResolveProjectPath(AProjectRoot, ADep.SrcLocator);
       RootPath := ExpandFileName(AProjectRoot);
       { Workspace discovery normalizes its local paths to absolute paths.
@@ -2274,6 +2277,27 @@ begin
   { A member is a development root only when discovered by this project.
     Loading its manifest as a root would also enable unrelated root settings. }
   Result := AIsMember or (ADep.DeclaredIn <> dsDevDependencies);
+end;
+
+{ Loading a dependency's manifest gives each package of its [workspaces] an
+  absolute path below AUnitDir. Resolution stages that directory in scratch
+  and a frozen walk reads it under .lwpt/modules, so the package is
+  identified by the dependency that contains it (#700). }
+function ChildDependency(const ADep: TDependency;
+  const AContainer, AUnitDir: string): TDependency;
+var Path: string;
+begin
+  Result := ADep;
+  if (ADep.SrcKind <> skLocal) or (ADep.SrcOriginal <> WORKSPACE_AUTO_SOURCE)
+     or not IsPathInside(AUnitDir, ADep.SrcLocator) then Exit;
+  Path := ExtractRelativePath(IncludeTrailingPathDelimiter(
+    ExpandFileName(AUnitDir)), ExcludeTrailingPathDelimiter(
+    ExpandFileName(ADep.SrcLocator)));
+  Result.ContainerName := AContainer;
+  {$IFDEF MSWINDOWS}
+  Path := StringReplace(Path, '\', '/', [rfReplaceAll]);
+  {$ENDIF}
+  Result.ContainerPath := Path;
 end;
 
 function WorkspaceNames(const AWorkspaces: TWorkspaceArray): string;
@@ -3324,7 +3348,8 @@ begin
           if not FollowChildDependency(ChildMan.Deps[i], IsMember) then Continue;
           if not IsMember then
             RefuseNestedRegistryDependency(Item.Dep, ChildMan.Deps[i]);
-          Enqueue(ChildMan.Deps[i], Item.Dep.Name, ChildMan.CustomSources);
+          Enqueue(ChildDependency(ChildMan.Deps[i], Item.Dep.Name, UnitDir),
+            Item.Dep.Name, ChildMan.CustomSources);
         end;
       end;
     end;
@@ -4731,7 +4756,8 @@ begin
               if not IsMember then
                 RefuseNestedRegistryDependency(R.Nodes[idx].Dep,
                   ChildMan.Deps[i]);
-              j := AddRequirement(R, ChildMan.Deps[i], R.Nodes[idx].Name,
+              j := AddRequirement(R, ChildDependency(ChildMan.Deps[i],
+                R.Nodes[idx].Name, UnitDir), R.Nodes[idx].Name,
                 ChildMan.CustomSources);
               EnqueueNode(j);
             end;
