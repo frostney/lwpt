@@ -28,7 +28,7 @@ placing its executable on `PATH`. See the [platform support](../contributor/depl
 reference for supported targets.
 
 [The CLI and native test example](#scaffold-a-cli-with-a-native-test) uses
-released **0.8.0** packages. Documentation on `main` can
+released **1.0.0** packages. Documentation on `main` can
 describe newer commands; installed help and release tags identify the version
 you are using. Update dependency pins deliberately and regenerate the lockfile.
 
@@ -42,7 +42,7 @@ installed modules and verification archives described in the
 ```yaml
 - uses: frostney/setup-lwpt@7db1bcf0bea3964a19208bc980344cc20bf74359
   with:
-    version: '0.12.1'
+    version: '1.0.0'
 - run: lwpt --version
 - run: lwpt install --frozen
 - run: lwpt build
@@ -128,10 +128,10 @@ version = "0.1.0"
 units = ["source"]
 
 [dependencies]
-cli = { source = "frostney/lwpt", version = "0.8.0", include = ["packages/cli/**"] }
+cli = { source = "frostney/lwpt", version = "1.0.0", include = ["packages/cli/**"] }
 
 [dev-dependencies]
-testing = { source = "frostney/lwpt", version = "0.8.0", include = ["packages/testing/**"] }
+testing = { source = "frostney/lwpt", version = "1.0.0", include = ["packages/testing/**"] }
 
 [build]
 hello = { source = "source/hello.pas", output = "build/hello" }

@@ -29,9 +29,9 @@ We'll acknowledge the report within **7 days** and aim for a fix-or-decline deci
 | 0.x | No |
 | Prerelease tags | No |
 
-The 0.x releases get no security fixes once 1.0.0 is out. When 2.0.0 ships,
-this policy will specify the overlap period for security fixes on 1.x. Use the
-latest patch of a supported minor. The [1.x compatibility contract](./docs/contributor/compatibility.md)
+The 0.x releases get no security fixes. When 2.0.0 ships, this policy will
+specify the overlap period for security fixes on 1.x. Use the latest patch of a
+supported minor. The [1.x compatibility contract](./docs/contributor/compatibility.md)
 covers project and automation upgrades.
 
 ## In scope

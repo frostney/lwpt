@@ -308,6 +308,20 @@ for CI and release jobs that require a final pass or fail status.
    On Windows, use `python` and set `LWPT_FPC` if the default compiler
    targets a different architecture.
 
+8. **Move the documented version** to the release, in one pull request. The
+   package `version` lines are in [`README.md`](../../README.md), the
+   [contributor quick start](./quick-start.md) and the
+   [consumer guide](../user/consumer-guide.md), which also names the version in
+   its introduction and in its GitHub Actions example. The
+   [`cli` guide](../user/cli-package.md) gains the `cli` version that the
+   release ships. The
+   [registry image](../examples/registry/Dockerfile) names the version and its
+   two Linux digests, copied from `lwpt-<version>-checksums.txt`; the
+   [registry deployment guide](../user/registry-deployment.md#the-example-image)
+   names the same version. The version and digests in the
+   [Homebrew formula](https://github.com/frostney/homebrew-tap/blob/main/Formula/lwpt.rb)
+   move in that repository. A prerelease leaves all of them unchanged.
+
 There are no hand-built release artefacts. If `ci.yml` is broken at tag time, fix it first (the `ci.yml` push-to-main run validates the same flag set + matrix that `release.yml` uses).
 
 ## Hotfix releases
