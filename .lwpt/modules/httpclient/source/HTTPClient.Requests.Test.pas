@@ -553,6 +553,9 @@ begin
   Expect<Boolean>(Pos(LINE_END + 'Host: [::1]:' + IntToStr(FServer.Port) +
     LINE_END, FServer.Requests[0]) > 0).ToBe(True);
   Expect<string>(FObserver.Exchanges[0].RemoteAddress).ToBe('::1');
+  FreeAndNil(FServer);
+  Expect<Boolean>(Pos('EHTTPError: Failed to connect to [::1]:1 (',
+    Outcome('http://[::1]:1/')) = 1).ToBe(True);
 end;
 
 procedure THTTPRequestTests.TestLocalhost;

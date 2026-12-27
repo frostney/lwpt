@@ -21,6 +21,9 @@ uses
   {$ENDIF}
   {$IFDEF MSWINDOWS},
   Windows
+  {$ENDIF}
+  {$IF NOT DEFINED(UNIX) AND NOT DEFINED(MSWINDOWS)},
+  DateUtils
   {$ENDIF};
 
 const
@@ -62,6 +65,20 @@ end;
 function EpochNanoseconds: Int64;
 begin
   Result := ClockNanoseconds(REALTIME_CLOCK);
+end;
+{$ENDIF}
+
+{$IF NOT DEFINED(UNIX) AND NOT DEFINED(MSWINDOWS)}
+{ A host without sockets, such as WASI, times no exchange, so the run-time
+  library's milliseconds and seconds are enough. }
+function MonotonicNanoseconds: Int64;
+begin
+  Result := Int64(GetTickCount64) * 1000000;
+end;
+
+function EpochNanoseconds: Int64;
+begin
+  Result := DateTimeToUnix(Now, False) * NANOSECONDS_PER_SECOND;
 end;
 {$ENDIF}
 

@@ -203,7 +203,7 @@ header, and `Parse` returns the parts of what the other two returned. Raise
 | Define | Effect |
 | --- | --- |
 | `HTTPCLIENT_UNICODE_STRINGS` | `string` is `UnicodeString` in the package, for programs in `delphiunicode` mode. Header text holds one byte in each character |
-| `HTTPCLIENT_NO_SOCKETS` | No socket or TLS unit is linked and every request fails, for targets without sockets |
+| `HTTPCLIENT_NO_SOCKETS` | No socket or TLS unit is linked and every request fails, for targets without sockets, such as WASI |
 
 Define them for the whole program. A unit that only describes requests can
 use `HTTPClient.Types`, which links neither.
