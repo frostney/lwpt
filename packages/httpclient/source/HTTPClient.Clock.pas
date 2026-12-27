@@ -45,8 +45,9 @@ const
   {$ENDIF}
 
 type
-  TClockTime = record
-    Seconds: clong;
+  { OpenBSD counts 64-bit seconds on 32-bit processors too, unaligned. }
+  TClockTime = packed record
+    Seconds: {$IFDEF OPENBSD}Int64{$ELSE}clong{$ENDIF};
     Nanoseconds: clong;
   end;
 

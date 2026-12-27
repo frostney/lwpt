@@ -3174,11 +3174,12 @@ function OpenAt(ADirectoryDescriptor: cint; APath: PAnsiChar;
 {$FATAL Name the C library's errno and the flags of openat for this Unix target}
 {$ENDIF}
 
-{ Not on the BSDs. There the C library's stat record can be larger than FPC's,
-  as on FreeBSD since 12, and the call would write past the end of it.
-  TRANSPORT_SECURITY_NO_FSTATAT opens files elsewhere as on the BSDs, for the
-  tests. }
-{$IF (DEFINED(LINUX) OR DEFINED(ANDROID) OR DEFINED(DARWIN)) AND
+{ Only where the C library's stat record is laid out like FPC's. On the BSDs it
+  can be larger, as on FreeBSD since 12, and the call would write past the end
+  of it. On 32-bit Linux it can hold the inode in another place, and the file
+  opened below would never compare equal. TRANSPORT_SECURITY_NO_FSTATAT opens
+  files elsewhere as on those systems, for the tests. }
+{$IF ((DEFINED(LINUX) AND DEFINED(CPU64)) OR DEFINED(ANDROID) OR DEFINED(DARWIN)) AND
   NOT DEFINED(TRANSPORT_SECURITY_NO_FSTATAT)}
 {$DEFINE TRANSPORT_SECURITY_FSTATAT}
 {$ENDIF}
