@@ -4235,8 +4235,8 @@ end;
 procedure TLongPathHelpers.TestModificationStampSpansWideDates;
 const
   QuarterSecondNanoseconds = 250000000;
-  { FreeBSD reads -1 as a time that is not given. }
-  JustBeforeSeconds = {$IFDEF FREEBSD}-2{$ELSE}-1{$ENDIF};
+  { FreeBSD and other BSDs read -1 as a time that is not given. }
+  JustBeforeSeconds = {$IF DEFINED(BSD) AND NOT DEFINED(DARWIN)}-2{$ELSE}-1{$ENDIF};
 var
   Dir, Present, Future, PreEpoch, JustBefore, Epoch: string;
   PresentStamp, FutureStamp, PreEpochStamp, JustBeforeStamp,
@@ -5873,6 +5873,17 @@ begin
     Expect<string>(ReadBareFile('some.patch')).ToBe('initial');
     Expect<Boolean>(FileExists('some.patch.saved.1.a.1.tmp')).ToBe(False);
   end;
+  { Content that neither digest names came from an editor. Keep the journal
+    until the user has placed it. }
+  Expect<Boolean>(AtomicRetainPath('some.patch', FScratch, 'patch',
+    Backup, SHA256File('some.patch'))).ToBe(True);
+  WriteBareFile('some.patch', 'edited');
+  Expect<Boolean>(RenameFile('some.patch', 'some.patch.saved.1.a.2.tmp')).ToBe(True);
+  Expect<Boolean>(AtomicRestorePath(Backup, 'some.patch')).ToBe(False);
+  Expect<string>(ReadBareFile('some.patch.saved.1.a.2.tmp')).ToBe('edited');
+  Expect<Boolean>(RenameFile('some.patch.saved.1.a.2.tmp', 'some.patch')).ToBe(True);
+  Expect<Boolean>(AtomicRestorePath(Backup, 'some.patch')).ToBe(True);
+  Expect<string>(ReadBareFile('some.patch')).ToBe('edited');
 end;
 {$ENDIF}
 

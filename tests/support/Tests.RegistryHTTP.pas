@@ -57,13 +57,12 @@ function RawHTTPBytes(const AText: string): TBytes;
 
 implementation
 
-{$IFDEF UNIX}
 uses
-  BaseUnix;
+  {$IFDEF UNIX}
+  BaseUnix,
+  {$ENDIF}
 
-const
-  {$I LWPT.SocketFlags.inc}
-{$ENDIF}
+  HTTPClient.SocketSupport;
 
 {$IFDEF MSWINDOWS}
 var
@@ -196,12 +195,7 @@ begin
   end;
   while Offset < Length(ABytes) do
   begin
-    {$IFDEF UNIX}
-    Sent := fpSend(FSocket, @ABytes[Offset], Length(ABytes) - Offset,
-      SilentSendFlag);
-    {$ELSE}
-    Sent := WinSock2.send(FSocket, ABytes[Offset], Length(ABytes) - Offset, 0);
-    {$ENDIF}
+    Sent := SendSocketBytes(FSocket, @ABytes[Offset], Length(ABytes) - Offset);
     if Sent <= 0 then raise Exception.Create('raw HTTP send failed');
     Inc(Offset, Sent);
   end;

@@ -72,14 +72,15 @@ type
 
 implementation
 
-{$IFDEF UNIX}
 uses
-  BaseUnix;
-{$ENDIF}
+  {$IFDEF UNIX}
+  BaseUnix,
+  {$ENDIF}
+
+  HTTPClient.SocketSupport;
 
 const
   POLL_MILLISECONDS = 50;
-  {$I LWPT.SocketFlags.inc}
   {$IFDEF DARWIN}
   RELAY_SO_NOSIGPIPE = $1022;
   {$ENDIF}
@@ -273,11 +274,7 @@ begin
         InterlockedIncrement(FOwner.FSendStalls);
         Continue;
       end;
-      {$IFDEF UNIX}
-      Sent := fpSend(FTo, @Buffer[Offset], Received - Offset, SilentSendFlag);
-      {$ELSE}
-      Sent := WinSock2.send(FTo, Buffer[Offset], Received - Offset, 0);
-      {$ENDIF}
+      Sent := SendSocketBytes(FTo, @Buffer[Offset], Received - Offset);
       if (Sent < 0) and RelayWouldBlock then
       begin
         InterlockedIncrement(FOwner.FSendStalls);

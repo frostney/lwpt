@@ -93,15 +93,16 @@ function RegistryRoute(const APath, AMediaType: string;
 
 implementation
 
-{$IFDEF UNIX}
 uses
-  BaseUnix;
-{$ENDIF}
+  {$IFDEF UNIX}
+  BaseUnix,
+  {$ENDIF}
+
+  HTTPClient.SocketSupport;
 
 const
   CRLF = #13#10;
   CLIENT_IO_TIMEOUT_MS = 2000;
-  {$I LWPT.SocketFlags.inc}
   {$IFDEF DARWIN}
   TEST_SO_NOSIGPIPE = $1022;
   {$ENDIF}
@@ -226,13 +227,7 @@ begin
   while Offset < Length(ABytes) do
   begin
     if AOwner.StopRequested or (GetTickCount64 - Started >= CLIENT_IO_TIMEOUT_MS) then Exit(False);
-    {$IFDEF UNIX}
-    Sent := fpSend(ASocket, @ABytes[Offset], Length(ABytes) - Offset, SilentSendFlag);
-    {$ENDIF}
-    {$IFDEF MSWINDOWS}
-    Sent := WinSock2.send(ASocket, PAnsiChar(@ABytes[Offset]),
-      Length(ABytes) - Offset, 0);
-    {$ENDIF}
+    Sent := SendSocketBytes(ASocket, @ABytes[Offset], Length(ABytes) - Offset);
     if (Sent < 0) and RetrySocket then
     begin
       Sleep(1);

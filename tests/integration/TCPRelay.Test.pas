@@ -19,6 +19,7 @@ uses
   Classes,
   SysUtils,
 
+  HTTPClient.SocketSupport,
   TestingPascalLibrary,
   Tests.ProcessSupport,
   Tests.RegistryHTTP,
@@ -32,7 +33,6 @@ const
   TEARDOWN_BOUND_MILLISECONDS = 2000;
   FAILED_LISTENER_PROBE = '--failed-listener-probe';
   FAILED_LISTENER_TIMEOUT_MILLISECONDS = 5000;
-  {$I LWPT.SocketFlags.inc}
 
 type
   TTCPRelayTests = class(TTestSuite)
@@ -343,11 +343,7 @@ begin
   while not Terminated do
   begin
     if not PollSocket(FClient, True) then Continue;
-    {$IFDEF UNIX}
-    Sent := fpSend(FClient, @Chunk[0], SizeOf(Chunk), SilentSendFlag);
-    {$ELSE}
-    Sent := WinSock2.send(FClient, Chunk[0], SizeOf(Chunk), 0);
-    {$ENDIF}
+    Sent := SendSocketBytes(FClient, @Chunk[0], SizeOf(Chunk));
     { A closed relay gives EPIPE or a reset; stop flooding. }
     if Sent = 0 then Exit;
     if Sent < 0 then

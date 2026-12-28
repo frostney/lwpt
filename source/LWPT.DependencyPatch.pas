@@ -112,6 +112,9 @@ begin
   end;
   { PathContains reads a backslash in a Unix name as a separator. Only a
     patch target needs it: tree names have no other way out of the root. }
+  {$IF DEFINED(BSD) AND NOT DEFINED(DARWIN)}
+  if ATarget then RemoveLeftoverName(Result);
+  {$ENDIF}
   if (ATarget and not PathContains(ARoot, Result))
      or HasMultipleFileLinks(Result) then
     Invalid('expected an unlinked file inside its root');

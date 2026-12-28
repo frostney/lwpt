@@ -1635,7 +1635,6 @@ begin
   while (not AThread.Finished) and (GetTickCount64 < Deadline) do
     Sleep(5);
   Result := AThread.Finished;
-  if Result then AThread.WaitFor;
 end;
 
 constructor TOpenProtectedFileThread.Create(const APath: string);

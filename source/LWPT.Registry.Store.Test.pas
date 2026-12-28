@@ -34,6 +34,11 @@ uses
   Tests.ProcessSupport,
   Tests.Scratch;
 
+{$IFDEF FREEBSD}
+function PathLimit(APath: PAnsiChar; AName: LongInt): PtrInt; cdecl;
+  external 'c' name 'pathconf';
+{$ENDIF}
+
 const
   INITIAL_TIME = '2026-08-23T10:00:00Z';
   SECOND_TIME = '2026-08-23T11:00:00Z';
@@ -226,6 +231,9 @@ type
     procedure TestRegistryLeaseRetirement;
     procedure TestActivationRechecksDirectory;
     procedure TestRegistryDirectoryPermissions;
+    {$IFDEF FREEBSD}
+    procedure TestRegistryAccessListGrant;
+    {$ENDIF}
     procedure TestCanonicalURLValidation;
     procedure TestConfiguredEncodedBasePathRoutes;
     procedure TestUnsupportedListenerFamilyFailsDuringInitialization;
@@ -975,7 +983,27 @@ end;
 procedure TRegistryStoreContract.TestRegistryCreatePreservesExistingFile;
 var
   Target, Diagnostic: string;
+  {$IFDEF UNIX}
+  Stage: TLWPTRegistryStage;
+  {$ENDIF}
 begin
+  {$IFDEF UNIX}
+  { A new file that got a second name before its commit is refused. }
+  Stage := TLWPTRegistryStage.Open(FScratch, FScratch + '/tmp/linked');
+  try
+    MakeHardLink(FScratch + '/tmp/linked', FScratch + '/second');
+    Diagnostic := '';
+    try
+      Stage.Commit(FScratch + '/committed', False);
+    except
+      on E: ELWPTRegistryError do Diagnostic := E.Message;
+    end;
+    Expect<string>(RegistryErrorCode(Diagnostic)).ToBe('state_write_failed');
+    Expect<Boolean>(FileExists(FScratch + '/committed')).ToBe(False);
+  finally
+    Stage.Free;
+  end;
+  {$ENDIF}
   Target := FScratch + '/existing';
   RegistryWriteBytes(FScratch, Target, FScratch + '/tmp', BytesOf('first'), False);
   Diagnostic := '';
@@ -1126,33 +1154,41 @@ begin
   end;
 end;
 
+{$IFDEF FREEBSD}
+{ The mode is still 0700. An access list grant alone must stop init. }
+procedure TRegistryStoreContract.TestRegistryAccessListGrant;
+var
+  Change: TProcess;
+  Diagnostic: string;
+begin
+  Change := TProcess.Create(nil);
+  try
+    Change.Executable := '/bin/setfacl';
+    Change.Parameters.Add('-a');
+    Change.Parameters.Add('0');
+    Change.Parameters.Add('user:nobody:write_data::allow');
+    Change.Parameters.Add(FScratch);
+    Change.Execute;
+    Expect<Integer>(FinishChild(Change, CHILD_COMPLETION_TIMEOUT_MILLISECONDS,
+      'setfacl')).ToBe(0);
+  finally
+    Change.Free;
+  end;
+  Diagnostic := '';
+  try
+    InitializeStore.Free;
+  except
+    on E: ELWPTRegistryError do Diagnostic := E.Message;
+  end;
+  Expect<string>(RegistryErrorCode(Diagnostic)).ToBe('registry_directory_permissions');
+end;
+{$ENDIF}
+
 procedure TRegistryStoreContract.TestRegistryDirectoryPermissions;
 var
   Store: TLWPTRegistryStore;
   Nested, Suffix: string;
 
-  {$IFDEF FREEBSD}
-  { False on a file system without NFSv4 access lists. }
-  function ChangeGrant(const AAdd: Boolean): Boolean;
-  var
-    Change: TProcess;
-  begin
-    Change := TProcess.Create(nil);
-    try
-      Change.Executable := '/bin/setfacl';
-      if AAdd then Change.Parameters.Add('-a')
-      else Change.Parameters.Add('-x');
-      Change.Parameters.Add('0');
-      if AAdd then Change.Parameters.Add('user:nobody:write_data::allow');
-      Change.Parameters.Add(FScratch);
-      Change.Execute;
-      Result := FinishChild(Change, CHILD_COMPLETION_TIMEOUT_MILLISECONDS,
-        'setfacl') = 0;
-    finally
-      Change.Free;
-    end;
-  end;
-  {$ENDIF}
   {$IFDEF DARWIN}
   procedure ChangeGrant(const AAdd: Boolean);
   var
@@ -1208,15 +1244,6 @@ begin
   finally
     ChangeGrant(False);
   end;
-  {$ENDIF}
-  {$IFDEF FREEBSD}
-  if ChangeGrant(True) then
-  try
-    ExpectRefusal(True);
-  finally
-    Expect<Boolean>(ChangeGrant(False)).ToBe(True);
-  end
-  else WriteLn('access lists not checked: ', FScratch, ' has none of NFSv4''s');
   {$ENDIF}
   Store := InitializeStore;
   Store.Free;
@@ -2646,6 +2673,12 @@ begin
 end;
 
 procedure TRegistryStoreContract.SetupTests;
+{$IFDEF FREEBSD}
+const
+  NFS4_LISTS = 64; { _PC_ACL_NFS4 }
+var
+  Probe: string;
+{$ENDIF}
 begin
   Test('uncommitted rotations and keys stay hidden and recover for retry', TestRotationFailureDoesNotPublish);
   Test('rotation activation guards retries and reloads the active private seed', TestRotationActivationRetryAndSeedSelection);
@@ -2701,6 +2734,15 @@ begin
   Test('registry lease retirement preserves busy keys', TestRegistryLeaseRetirement);
   Test('a changed parent cannot redirect activation', TestActivationRechecksDirectory);
   Test('registry directories restrict ownership and writes', TestRegistryDirectoryPermissions);
+  {$IFDEF FREEBSD}
+  Probe := CreateScratchRoot('registry-store');
+  if PathLimit(PAnsiChar(Probe), NFS4_LISTS) = 1 then
+    Test('an access list grant stops initialization', TestRegistryAccessListGrant)
+  else
+    Skip('an access list grant stops initialization', TestRegistryAccessListGrant,
+      'the scratch file system has no NFSv4 access lists');
+  RecursiveDelete(Probe);
+  {$ENDIF}
   Test('canonical URL validation', TestCanonicalURLValidation);
   Test('configured encoded base path routes',
     TestConfiguredEncodedBasePathRoutes);

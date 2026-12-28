@@ -195,6 +195,11 @@ function  PathContains(const AParent, AChild: string): Boolean;
 { True when both paths resolve to the same filesystem object. }
 function  PathsReferToSameObject(const A, B: string): Boolean;
 function  HasMultipleFileLinks(const APath: string): Boolean;
+{$IF DEFINED(BSD) AND NOT DEFINED(DARWIN)}
+{ A move that must not replace a file gives it both names for a moment here.
+  If the process stopped then, remove the temporary name beside APath. }
+procedure RemoveLeftoverName(const APath: string);
+{$ENDIF}
 function  ResolvedDirectory(const ADirectory: string): string;
 { Resolve the deepest existing directory without creating any missing
   output parents. Preserve the final filename, which can be replaced. }
@@ -2265,7 +2270,10 @@ end;
 
 const
   FileDigestPrefix = 'file:';
+  CopyTag = 'copy';
   DisplacedTag = 'saved';
+  IncomingTag = 'incoming';
+  RollbackTag = 'rollback';
   DigestHexLength = 64;
 
 function SnapshotPathHash(const APath: string): string; forward;
@@ -2344,8 +2352,8 @@ end;
 function LinkAt(AFrom: cint; AName: PChar; ATo: cint; ATarget: PChar;
   AFlags: cint): cint; cdecl; external 'c' name 'linkat';
 
-{ The BSDs have no rename that refuses an existing destination. linkat and
-  mkdirat do refuse one. So a file has both names for a moment, and a
+{ FreeBSD before 15.1 and the other BSDs have no rename that refuses an
+  existing destination. linkat and mkdirat do refuse one. So a file has both names for a moment, and a
   directory replaces an empty one made just before it. rename refuses to
   replace a directory that something was put into meanwhile. }
 function RenameExclusiveAt(AFrom: LongInt; AName: PChar; ATo: LongInt; ATarget: PChar): Boolean;
@@ -2371,7 +2379,9 @@ begin
   end
   else if LinkAt(AFrom, AName, ATo, ATarget, 0) <> 0 then
     ErrorCode := InitC.cerrno
-  else Result := UnlinkAt(AFrom, AName, 0) = 0;
+  else
+    { RemoveLeftoverName in another process may have removed it already. }
+    Result := (UnlinkAt(AFrom, AName, 0) = 0) or (InitC.cerrno = ESysENOENT);
   if Result then Exit;
   if ErrorCode = 0 then
   begin
@@ -2381,6 +2391,30 @@ begin
   FpSetErrNo(ErrorCode);
 end;
 {$ENDIF}
+{$ENDIF}
+
+{$IF DEFINED(BSD) AND NOT DEFINED(DARWIN)}
+procedure RemoveLeftoverName(const APath: string);
+const
+  Tags: array[0..3] of string = (CopyTag, IncomingTag, RollbackTag, DisplacedTag);
+var
+  Directory, Tag, Other: string;
+  Entry: TLWPTDirectoryEntry;
+  Info, OtherInfo: BaseUnix.Stat;
+begin
+  if (FpLStat(APath, Info) <> 0) or not FpS_ISREG(Info.st_mode)
+    or (Info.st_nlink < 2) then Exit;
+  Directory := ExtractFileDir(APath);
+  if Directory = '' then Directory := '.';
+  for Tag in Tags do
+    for Entry in ListDirectoryEntries(Directory, ExtractFileName(APath)
+      + TmpPathDelimiter + Tag + TmpPathDelimiter + '*' + TmpPathExtension, faAnyFile) do
+    begin
+      Other := DirectoryPrefix(Directory) + Entry.Name;
+      if (FpLStat(Other, OtherInfo) = 0) and (OtherInfo.st_dev = Info.st_dev)
+        and (OtherInfo.st_ino = Info.st_ino) then LongPathDeleteFile(Other);
+    end;
+end;
 {$ENDIF}
 
 function AtomicCreatePath(const ASrc, ADst: string): Boolean;
@@ -2436,7 +2470,13 @@ begin
     Windows ReplaceFileW can leave the path briefly absent (see
     ReplaceFileInOneOperation). }
   if not PreviousStillCurrent then Exit(False);
+  {$IF DEFINED(BSD) AND NOT DEFINED(DARWIN)}
+  { Give a new file its second name only beside it, where RemoveLeftoverName
+    looks for one. }
+  if not ARequireAbsent and Publish(ASrc) then
+  {$ELSE}
   if Publish(ASrc) then
+  {$ENDIF}
   begin
     {$IFDEF INSTALL_TESTING}
     if (APreviousHash <> '') and (ExtractFileName(ADst) = MANIFEST_FILE)
@@ -2453,7 +2493,7 @@ begin
     A crash can leave the sibling or source behind. Readers never see a
     partial copy at the destination, but on Windows the path can briefly
     disappear during replacement. }
-  StagedCopy := MakeSiblingTmpPath(ADst, 'copy');
+  StagedCopy := MakeSiblingTmpPath(ADst, CopyTag);
   Result := False;
   try
     if not CopyFileContent(ASrc, StagedCopy) then Exit;
@@ -2630,7 +2670,7 @@ var
   Held: string;
   Unchanged: Boolean;
 begin
-  Held := MakeSiblingTmpPath(APath, 'rollback');
+  Held := MakeSiblingTmpPath(APath, RollbackTag);
   {$IFDEF INSTALL_TESTING}
   if TestSeamValue('SAVE_BEFORE_PATCH_ROLLBACK') = '1' then
     AtomicWriteBytes(APath, ExtractFileDir(APath), TBytes.Create(66));
@@ -2666,7 +2706,7 @@ begin
   Expected := FileDigestPrefix + AExpectedHash;
   AChanged := SnapshotPathHash(ADst) <> Expected;
   if AChanged then Exit;
-  Stage := MakeSiblingTmpPath(ADst, 'incoming');
+  Stage := MakeSiblingTmpPath(ADst, IncomingTag);
   Displaced := MakeSiblingTmpPath(ADst, DisplacedTag);
   if not CopyFileContent(ASrc, Stage) then Exit;
   Exchanged := False;
@@ -2716,22 +2756,32 @@ end;
 {$IF NOT DEFINED(LINUX) AND NOT DEFINED(DARWIN) AND NOT DEFINED(MSWINDOWS)}
 { The BSDs cannot swap two names, so a process that stops within
   ReplaceAuthoredPatch can leave ADestination absent and its last content
-  beside it. Give that file its name back. }
-procedure RestoreDisplaced(const ADestination, AExpected, APublished: string);
+  beside it. Give that file its name back. False when a file stays there that
+  only the user can place: an editor's save, or any on a file system without
+  hard links. }
+function RestoreDisplaced(const ADestination, AExpected, APublished: string): Boolean;
 var
-  Directory, Digest: string;
+  Directory, Digest, Saved, Retained: string;
   Entry: TLWPTDirectoryEntry;
 begin
+  Result := True;
   if PathExists(ADestination) then Exit;
+  Retained := '';
   Directory := ExtractFileDir(ADestination);
   if Directory = '' then Directory := '.';
   for Entry in ListDirectoryEntries(Directory, ExtractFileName(ADestination)
     + TmpPathDelimiter + DisplacedTag + TmpPathDelimiter + '*', faAnyFile) do
   begin
-    Digest := SnapshotPathHash(DirectoryPrefix(Directory) + Entry.Name);
+    Saved := DirectoryPrefix(Directory) + Entry.Name;
+    Digest := SnapshotPathHash(Saved);
     if ((Digest = AExpected) or (Digest = APublished))
-      and AtomicCreatePath(DirectoryPrefix(Directory) + Entry.Name, ADestination) then Exit;
+      and AtomicCreatePath(Saved, ADestination) then Exit;
+    Retained := Saved;
   end;
+  Result := Retained = '';
+  if not Result then
+    WriteLn(StdErr, 'warning: "', ADestination, '" is missing and "', Retained,
+      '" holds its last content. Rename that file back or remove it, then try again');
 end;
 {$ENDIF}
 
@@ -2789,7 +2839,7 @@ begin
   if Published <> '' then
   begin
     {$IF NOT DEFINED(LINUX) AND NOT DEFINED(DARWIN) AND NOT DEFINED(MSWINDOWS)}
-    RestoreDisplaced(ADestination, Expected, Published);
+    if not RestoreDisplaced(ADestination, Expected, Published) then Exit;
     {$ENDIF}
     { A partial transaction may never have published, or another
       writer may have saved or deleted the file since publication. }

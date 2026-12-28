@@ -311,12 +311,29 @@ begin
     [PROJECT_NAME + '_TEST_HALT_AFTER_MANIFEST=1']);
   if Child.ExitCode <> 90 then Fail(Child.Stderr);
   WriteTextFile(FRoot + '/' + MANIFEST_FILE, PreviousManifest);
+  {$IF DEFINED(BSD) AND NOT DEFINED(DARWIN)}
+  { There a stopped move can leave the patch a second, temporary name. }
+  MakeHardLink(FRoot + '/' + Patch, FRoot + '/' + Patch + '.copy.1.a.1.tmp');
+  {$ENDIF}
   Run(['repair']);
+  Expect<Boolean>(FileExists(FRoot + '/' + Patch + '.copy.1.a.1.tmp')).ToBe(False);
   Expect<Boolean>(FileExists(FRoot + '/' + Patch)).ToBe(False);
   Expect<string>(Read(LOCKFILE)).ToBe(PreviousLock);
   Expect<string>(Read(MANIFEST_FILE)).ToBe(PreviousManifest);
   Run(['patch', 'leaf', '--commit']);
   Run(['install', '--frozen']);
+  {$IF DEFINED(BSD) AND NOT DEFINED(DARWIN)}
+  MakeHardLink(FRoot + '/' + Patch, FRoot + '/' + Patch + '.incoming.1.a.1.tmp');
+  Run(['install', '--frozen']);
+  { A name that is not a temporary one stays and is still refused. }
+  MakeHardLink(FRoot + '/' + Patch, FRoot + '/' + Patch + '.copy');
+  Refuse(['install', '--frozen'], 'unlinked file');
+  Expect<Boolean>(DeleteFile(FRoot + '/' + Patch + '.copy')).ToBe(True);
+  { A stopped start leaves an empty edit directory. }
+  WipeDir(FRoot + '/' + EditRoot);
+  Expect<Boolean>(CreateDir(FRoot + '/' + EditRoot)).ToBe(True);
+  Run(['patch', 'leaf']);
+  {$ENDIF}
 end;
 
 procedure TDependencyPatches.TestIntegrity;
