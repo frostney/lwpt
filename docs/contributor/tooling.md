@@ -394,7 +394,7 @@ registry's approach.
 FreeBSD, OpenBSD, NetBSD and DragonFly cannot swap two names, so there
 `lwpt patch` moves your previous patch file aside before the new one takes
 its place, and the path is missing for a moment. If the process stops then,
-the next `lwpt install` gives the file its name back, or names the file that
+run `lwpt repair`. It gives the file its name back, or names the file that
 holds its last content.
 
 For directories the cross-filesystem fallback copies recursively and

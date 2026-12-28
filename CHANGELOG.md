@@ -11,7 +11,7 @@ All notable changes to LWPT are documented in this file. The format follows [Kee
 - **`lwpt` runs on FreeBSD and OpenBSD.** You build it from source, because there are no downloads for them, and no CI job covers them. On OpenBSD it was checked with Free Pascal 3.2.4; with 3.2.2 or 3.2.3 it cannot reach the network there. What was checked by hand on each BSD, and why DragonFly and NetBSD do not work yet, is in the [deployment guide](https://github.com/frostney/lwpt/blob/1.1.0/docs/contributor/deployment.md#platform-tier-matrix) (#724).
 - **`lwpt init` and the registry work on 32-bit Linux.** Both refused valid files there (#723).
 - **A failed link shows its reason.** The error of `lwpt build` now contains what the linker wrote, not only "Error while linking" (#696).
-- **HTTPClient 0.15.7 opens HTTPS connections faster on Linux.** It reads the system's certificates once, not for each connection: 100 requests on new connections took 0.14 s, where they took 1.1 s. It reads them again when they are replaced, or when `SSL_CERT_FILE` or `SSL_CERT_DIR` changes. Connections with TLS options of their own work as before (#719).
+- **HTTPClient 0.15.7 opens HTTPS connections faster on Linux.** It reads the system's certificates once, not for each connection: 100 requests on new connections took 0.14 s, where they took 1.1 s. It reads them again when the certificate file or directory in use is replaced, or when `SSL_CERT_FILE` or `SSL_CERT_DIR` changes. Connections with TLS options of their own work as before (#719).
 - **HTTPClient also compiles for FreeBSD, OpenBSD, NetBSD and DragonFly.** With `HTTPCLIENT_NO_SOCKETS`, it refuses a host that needs no lookup, such as a malformed address, with the same error as other builds (#713, #720).
 - **Semver 0.1.5 coerces a long text in time proportional to its length.** The results are the same (#716).
 
@@ -25,6 +25,7 @@ All notable changes to LWPT are documented in this file. The format follows [Kee
 
 ### Documentation
 
+- docs: name what changes for programs and workflows in 1.1.0, and how the BSDs replace files
 - docs: compare LWPT's packages only with the units GocciaScript still has (#722)
 - docs: use the 1.0.0 release in the examples and the registry image (#706)
 
