@@ -109,10 +109,10 @@ end;
 {$IFDEF UNIX}
 function CSetEnvironmentVariable(AName, AValue: PAnsiChar;
   AOverwrite: LongInt): LongInt; cdecl;
-  {$IFDEF LINUX}
-  external 'c' name 'setenv';
-  {$ELSE}
+  {$IFDEF DARWIN}
   external name 'setenv';
+  {$ELSE}
+  external 'c' name 'setenv';
   {$ENDIF}
 
 procedure TCanarySuite.TestConsumedVariableLeavesRuntimeEnvironment;

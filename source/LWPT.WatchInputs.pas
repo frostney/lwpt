@@ -535,7 +535,7 @@ var
     Directory := FpOpenDir(PChar(ADirectory));
     if Directory = nil then
     begin
-      Error := FpGetErrno;
+      Error := OpenDirectoryError(ADirectory);
       if Error in [ESysENOENT, ESysENOTDIR] then Exit;
       Refuse(Error);
     end;

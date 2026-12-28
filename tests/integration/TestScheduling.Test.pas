@@ -2697,8 +2697,8 @@ begin
   ControlPipe[1] := -1;
   Child := TProcess.Create(nil);
   try
-    if FpPipe(StatusPipe) <> 0 then RaiseLastOSError;
-    if FpPipe(ControlPipe) <> 0 then RaiseLastOSError;
+    if FpPipe(StatusPipe) = -1 then RaiseLastOSError;
+    if FpPipe(ControlPipe) = -1 then RaiseLastOSError;
     Marker := FScratch + '/control/direction-channel-probe';
     SetLength(Environment, 6);
     Environment[0] := ProcessTreeProxyModeEnvironment + '='
@@ -2746,7 +2746,7 @@ begin
   ControlPipe[0] := -1;
   ControlPipe[1] := -1;
   try
-    if FpPipe(ControlPipe) <> 0 then RaiseLastOSError;
+    if FpPipe(ControlPipe) = -1 then RaiseLastOSError;
     FpClose(ControlPipe[1]);
     ControlPipe[1] := -1;
     StartedAt := GetTickCount64;
@@ -2756,7 +2756,7 @@ begin
     FpClose(ControlPipe[0]);
     ControlPipe[0] := -1;
 
-    if FpPipe(ControlPipe) <> 0 then RaiseLastOSError;
+    if FpPipe(ControlPipe) = -1 then RaiseLastOSError;
     StartedAt := GetTickCount64;
     Expect<Boolean>(ReadAcknowledgementControlBefore(ControlPipe[0],
       StartedAt + 50)).ToBe(False);
@@ -3672,8 +3672,14 @@ begin
     TestSIGTERMTerminatesActiveProcessTree);
   Test('inherited acknowledgement channel rejects regular files',
     TestInheritedChannelRejectsRegularFiles);
+  {$IFDEF FREEBSD}
+  Skip('inherited acknowledgement channel rejects wrong pipe direction',
+    TestInheritedChannelRejectsWrongPipeDirection,
+    'both ends of a FreeBSD pipe can be read and written');
+  {$ELSE}
   Test('inherited acknowledgement channel rejects wrong pipe direction',
     TestInheritedChannelRejectsWrongPipeDirection);
+  {$ENDIF}
   Test('acknowledgement control read is bounded for EOF and no data',
     TestAcknowledgementControlReadIsBounded);
   Test('subprocess drain does not wait for inherited pipe EOF',

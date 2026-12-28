@@ -32,6 +32,7 @@ const
   TEARDOWN_BOUND_MILLISECONDS = 2000;
   FAILED_LISTENER_PROBE = '--failed-listener-probe';
   FAILED_LISTENER_TIMEOUT_MILLISECONDS = 5000;
+  {$I LWPT.SocketFlags.inc}
 
 type
   TTCPRelayTests = class(TTestSuite)
@@ -236,7 +237,7 @@ begin
 end;
 
 { Darwin raises SIGPIPE on a send to a closed peer unless the socket opts
-  out; Linux sends use MSG_NOSIGNAL instead. }
+  out; elsewhere sends use MSG_NOSIGNAL instead. }
 procedure PreventSigPipe(const ASocket: TSocket);
 {$IFDEF DARWIN}
 const
@@ -343,7 +344,7 @@ begin
   begin
     if not PollSocket(FClient, True) then Continue;
     {$IFDEF UNIX}
-    Sent := fpSend(FClient, @Chunk[0], SizeOf(Chunk), {$IFDEF LINUX}$4000{$ELSE}0{$ENDIF});
+    Sent := fpSend(FClient, @Chunk[0], SizeOf(Chunk), SilentSendFlag);
     {$ELSE}
     Sent := WinSock2.send(FClient, Chunk[0], SizeOf(Chunk), 0);
     {$ENDIF}

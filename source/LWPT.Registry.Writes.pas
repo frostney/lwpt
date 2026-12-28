@@ -204,6 +204,34 @@ begin
 end;
 {$ENDIF}
 
+{$IFDEF FREEBSD}
+function PathLimit(AFile, AName: cint): clong; cdecl; external 'c' name 'fpathconf';
+function GetAccessList(AFile, AType: cint): Pointer; cdecl; external 'c' name 'acl_get_fd_np';
+function AccessListIsTrivial(AList: Pointer; out ATrivial: cint): cint; cdecl;
+  external 'c' name 'acl_is_trivial_np';
+function FreeAccessData(AData: Pointer): cint; cdecl; external 'c' name 'acl_free';
+
+{ An NFSv4 access list, as on ZFS, can grant write access even on a mode 0700
+  directory. Accept only a list that says no more than the mode. }
+procedure CheckExtendedAccess(const ADirectory: THandle);
+const
+  SupportsNFS4Lists = 64; { _PC_ACL_NFS4 }
+  NFS4List = 4; { ACL_TYPE_NFS4 }
+var
+  List: Pointer;
+  Trivial: cint;
+begin
+  if PathLimit(ADirectory, SupportsNFS4Lists) <> 1 then Exit;
+  List := GetAccessList(ADirectory, NFS4List);
+  if List = nil then RefusePermissions;
+  try
+    if (AccessListIsTrivial(List, Trivial) <> 0) or (Trivial = 0) then RefusePermissions;
+  finally
+    FreeAccessData(List);
+  end;
+end;
+{$ENDIF}
+
 procedure CheckOwner(const AInfo: BaseUnix.Stat);
 begin
   if (AInfo.st_uid <> FpGetEUid) or ((AInfo.st_mode and SharedWriteMask) <> 0) then
@@ -235,7 +263,7 @@ begin
     if AOwned then
     begin
       CheckOwner(Opened);
-      {$IFDEF DARWIN}
+      {$IF DEFINED(DARWIN) OR DEFINED(FREEBSD)}
       CheckExtendedAccess(Result);
       {$ENDIF}
     end;

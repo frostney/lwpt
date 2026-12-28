@@ -371,12 +371,10 @@ When you add a new package under `packages/<name>/`, it's auto-discovered via `[
 
 Three idioms, each minted by a real defect (PR #105):
 
-- **After a libc external fails, read errno via libc's accessor**
-  (`__errno_location` on Linux and DragonFly, `__error` on macOS and FreeBSD,
-  `__errno` on Android, OpenBSD and NetBSD), never `FpGetErrNo`.
-  On Linux the RTL keeps its own errno threadvar for its raw-syscall
-  wrappers; reading it after a libc call returns a stale, unrelated code.
-  See `CErrnoLocation` in `LWPT.ProcessTree`.
+- **After a libc external fails, read errno through `InitC`'s `cerrno`**,
+  never `FpGetErrNo`. On Linux the RTL keeps its own errno threadvar for its
+  raw-syscall wrappers; reading it after a libc call returns a stale,
+  unrelated code. `cerrno` knows each system's name for libc's accessor.
 - **Process-environment sweeps go through `LWPT.Core.AppendProcessEnvironment`**,
   never a raw `1..GetEnvironmentVariableCount` loop. The RTL lazily
   initialises its count global without synchronisation, so concurrent

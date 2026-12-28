@@ -287,9 +287,10 @@ begin
     'timeout-seconds = 60', 'timeout-seconds = 20', []));
   AddProgram('Waiting', '');
   { The command and its child, which keeps writing, outlast the limit. On macOS
-    ParamStr(0) is the step's source file, so the child starts through
-    instantfpc there. Elsewhere it is the step's program. On Windows a second
-    instantfpc would try to replace that program while it runs, and fail. }
+    and the BSDs ParamStr(0) is the step's source file, so the child starts
+    through instantfpc there. Elsewhere it is the step's program. On Windows
+    a second instantfpc would try to replace that program while it runs, and
+    fail. }
   AddStep(
       'var Child: TProcess; Tick: Integer;'#10
     + 'begin'#10
@@ -306,7 +307,7 @@ begin
     + '    TFileStream.Create(''build/child.log'', fmCreate).Free;'#10
     + '    Child := TProcess.Create(nil);'#10
     + '    Child.Executable := ParamStr(0);'#10
-    + '    {$IFDEF DARWIN}'#10
+    + '    {$IF DEFINED(UNIX) AND NOT DEFINED(LINUX)}'#10
     + '    Child.Executable := ExeSearch(''instantfpc'','#10
     + '      GetEnvironmentVariable(''PATH''));'#10
     + '    Child.Parameters.Add(''scripts/step.pas'');'#10

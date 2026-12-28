@@ -60,6 +60,9 @@ implementation
 {$IFDEF UNIX}
 uses
   BaseUnix;
+
+const
+  {$I LWPT.SocketFlags.inc}
 {$ENDIF}
 
 {$IFDEF MSWINDOWS}
@@ -195,7 +198,7 @@ begin
   begin
     {$IFDEF UNIX}
     Sent := fpSend(FSocket, @ABytes[Offset], Length(ABytes) - Offset,
-      {$IFDEF LINUX}$4000{$ELSE}0{$ENDIF});
+      SilentSendFlag);
     {$ELSE}
     Sent := WinSock2.send(FSocket, ABytes[Offset], Length(ABytes) - Offset, 0);
     {$ENDIF}

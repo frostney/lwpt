@@ -1,5 +1,6 @@
 { Platform file-open flags missing from one or more FPC 3.2.2 targets. }
   {$IFDEF UNIX}
+  NonBlockingFlag = O_NONBLOCK;
   {$IFDEF LINUX}
   NoFollowStatusFlag = $00000100;
   RemoveDirectoryFlag = $00000200;
@@ -14,20 +15,34 @@
   DirectoryFlag = $00010000;
   NoFollowFlag = $00020000;
   {$ENDIF}
-  NonBlockingFlag = $00000800;
   {$ELSE}
   {$IFDEF DARWIN}
   NoFollowStatusFlag = $00000020;
   RemoveDirectoryFlag = $00000080;
   DirectoryFlag = $00100000;
   NoFollowFlag = $00000100;
-  NonBlockingFlag = $00000004;
   {$ELSE}
-  NoFollowStatusFlag = AT_SYMLINK_NOFOLLOW;
-  RemoveDirectoryFlag = AT_REMOVEDIR;
-  DirectoryFlag = O_DIRECTORY;
-  NoFollowFlag = O_NOFOLLOW;
-  NonBlockingFlag = O_NONBLOCK;
+  { FPC's units do not declare all of these for the BSDs. }
+  {$IF DEFINED(FREEBSD) OR DEFINED(NETBSD)}
+  NoFollowStatusFlag = $00000200;
+  RemoveDirectoryFlag = $00000800;
+  {$ENDIF}
+  {$IFDEF OPENBSD}
+  NoFollowStatusFlag = $00000002;
+  RemoveDirectoryFlag = $00000008;
+  {$ENDIF}
+  {$IFDEF DRAGONFLY}
+  NoFollowStatusFlag = $00000001;
+  RemoveDirectoryFlag = $00000002;
+  DirectoryFlag = $08000000;
+  {$ENDIF}
+  {$IF DEFINED(FREEBSD) OR DEFINED(OPENBSD)}
+  DirectoryFlag = $00020000;
+  {$ENDIF}
+  {$IFDEF NETBSD}
+  DirectoryFlag = $00200000;
+  {$ENDIF}
+  NoFollowFlag = $00000100;
   {$ENDIF}
   {$ENDIF}
   {$ENDIF}

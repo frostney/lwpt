@@ -189,11 +189,7 @@ const
   CLIENT_READ_TIMEOUT_MILLISECONDS = 10000;
   TLS_CIPHERTEXT_BUDGET_BYTES = 1024 * 1024;
   MAX_ACTIVE_CLIENTS = 32;
-  {$IFDEF LINUX}
-  REGISTRY_SOCKET_SEND_FLAGS = $4000; { Linux MSG_NOSIGNAL. }
-  {$ELSE}
-  REGISTRY_SOCKET_SEND_FLAGS = 0;
-  {$ENDIF}
+  {$I LWPT.SocketFlags.inc}
   {$IFDEF DARWIN}
   REGISTRY_SO_NOSIGPIPE = $1022;
   {$ENDIF}
@@ -343,7 +339,7 @@ begin
   {$IFDEF MSWINDOWS}
   Result := WinSock2.send(ASocket, ABuffer^, ALength, 0);
   {$ELSE}
-  Result := fpSend(ASocket, ABuffer, ALength, REGISTRY_SOCKET_SEND_FLAGS);
+  Result := fpSend(ASocket, ABuffer, ALength, SilentSendFlag);
   {$ENDIF}
 end;
 

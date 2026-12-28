@@ -1096,13 +1096,16 @@ begin
   Result := (ADigest <> '') and (Trim(Text) = ADigest);
 end;
 
-function FindFirstMeansNoEntry(const AResult: Integer): Boolean;
+{ ADirectory is where FindFirst searched. }
+function FindFirstMeansNoEntry(const AResult: Integer;
+  const ADirectory: string): Boolean;
 begin
   {$IFDEF MSWINDOWS}
   Result := AResult in [Windows.ERROR_FILE_NOT_FOUND,
     Windows.ERROR_PATH_NOT_FOUND, Windows.ERROR_NO_MORE_FILES];
   {$ELSE}
-  Result := (AResult = -1) and (FpGetErrNo = ESysENOENT);
+  Result := (AResult = -1)
+    and (OpenDirectoryError(ADirectory) = ESysENOENT);
   {$ENDIF}
 end;
 
@@ -1132,7 +1135,7 @@ begin
   Result := FindResult = 0;
   if Result then
     SysUtils.FindClose(Search)
-  else if not FindFirstMeansNoEntry(FindResult) then
+  else if not FindFirstMeansNoEntry(FindResult, ExtractFileDir(APath)) then
     raise ELWPTCacheLifecycleError.CreateFmt(
       'failed to verify removal of build-cache reference %s', [APath]);
 end;
@@ -1260,7 +1263,7 @@ begin
     faAnyFile or faSymLink, PrefixSearch);
   if FindResult <> 0 then
   begin
-    if not FindFirstMeansNoEntry(FindResult) then FComplete := False;
+    if not FindFirstMeansNoEntry(FindResult, Root) then FComplete := False;
     Exit;
   end;
   try
@@ -1283,7 +1286,7 @@ begin
         faAnyFile or faSymLink, EntrySearch);
       if FindResult <> 0 then
       begin
-        if not FindFirstMeansNoEntry(FindResult) then FComplete := False;
+        if not FindFirstMeansNoEntry(FindResult, PrefixPath) then FComplete := False;
         Continue;
       end;
       try
@@ -1386,7 +1389,7 @@ begin
     faAnyFile or faSymLink, PrefixSearch);
   if FindResult <> 0 then
   begin
-    if not FindFirstMeansNoEntry(FindResult) then
+    if not FindFirstMeansNoEntry(FindResult, Root) then
       raise ELWPTCacheLifecycleError.CreateFmt(
         'failed to enumerate build-cache references at %s', [Root]);
     Exit;
@@ -1409,7 +1412,7 @@ begin
         faAnyFile or faSymLink, EntrySearch);
       if FindResult <> 0 then
       begin
-        if not FindFirstMeansNoEntry(FindResult) then
+        if not FindFirstMeansNoEntry(FindResult, PrefixPath) then
           raise ELWPTCacheLifecycleError.CreateFmt(
             'failed to enumerate build-cache references at %s',
             [PrefixPath]);

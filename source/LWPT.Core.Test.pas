@@ -4231,6 +4231,8 @@ end;
 procedure TLongPathHelpers.TestModificationStampSpansWideDates;
 const
   QuarterSecondNanoseconds = 250000000;
+  { Not -1: FreeBSD reads that as a time that is not given. }
+  JustBeforeSeconds = -2;
 var
   Dir, Present, Future, PreEpoch, JustBefore, Epoch: string;
   PresentStamp, FutureStamp, PreEpochStamp, JustBeforeStamp,
@@ -4251,7 +4253,8 @@ begin
   SetFileModificationTime(Present, StampBaseSeconds, EarlierStampNanoseconds);
   SetFileModificationTime(Future, FarFutureUnixSeconds, 0);
   SetFileModificationTime(PreEpoch, PreEpochUnixSeconds, 0);
-  SetFileModificationTime(JustBefore, -1, QuarterSecondNanoseconds);
+  SetFileModificationTime(JustBefore, JustBeforeSeconds,
+    QuarterSecondNanoseconds);
   SetFileModificationTime(Epoch, 0, 0);
   Expect<Boolean>(LongPathModificationStamp(Present, PresentStamp))
     .ToBe(True);
@@ -4269,7 +4272,7 @@ begin
   Expect<Int64>(PreEpochStamp.Seconds).ToBe(PreEpochUnixSeconds);
   Expect<Integer>(CompareModificationStamps(PreEpochStamp, PresentStamp))
     .ToBe(-1);
-  Expect<Int64>(JustBeforeStamp.Seconds).ToBe(-1);
+  Expect<Int64>(JustBeforeStamp.Seconds).ToBe(JustBeforeSeconds);
   Expect<Int64>(JustBeforeStamp.Nanoseconds).ToBe(QuarterSecondNanoseconds);
   Expect<Integer>(CompareModificationStamps(JustBeforeStamp, EpochStamp))
     .ToBe(-1);

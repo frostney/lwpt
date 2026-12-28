@@ -67,6 +67,7 @@ implementation
 uses
   {$IFDEF UNIX}
   BaseUnix,
+  InitC,
   Unix,
   {$ELSE}
   Windows,
@@ -137,14 +138,6 @@ function CSignal(const ASignal: LongInt;
   external name 'signal';
   {$ENDIF}
 
-{ tcsetpgrp records its failure in libc, not the RTL syscall threadvar. }
-function TerminalErrno: PInteger; cdecl;
-  {$IFDEF LINUX}
-  external 'c' name '__errno_location';
-  {$ELSE}
-  external name '__error';
-  {$ENDIF}
-
 function TransferTerminal(const AGroup: LongInt): LongInt;
 var
   Blocked, Previous: SigSet_t;
@@ -155,7 +148,7 @@ begin
   if FpSigProcMask(SIG_BLOCK, @Blocked, @Previous) <> 0 then Exit(FpGetErrNo);
   Result := 0;
   if SetForegroundGroup(StdInputHandle, AGroup) <> 0 then
-    Result := TerminalErrno^;
+    Result := InitC.cerrno;
   if (FpSigProcMask(SIG_SETMASK, @Previous, nil) <> 0) and (Result = 0) then
     Result := FpGetErrNo;
 end;
@@ -244,7 +237,7 @@ begin
       FStartsInForeground := Foreground = FTerminalOwner;
     end;
   end;
-  if FpPipe(Ready) <> 0 then RaiseLastOSError;
+  if FpPipe(Ready) = -1 then RaiseLastOSError;
   try
     try
       if not PrepareExecPipeDescriptor(Ready[0])

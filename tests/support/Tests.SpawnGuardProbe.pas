@@ -58,8 +58,8 @@ function ChildInheritedFileCount(const APaths: array of string;
 const
   { Reporters fstat every descriptor below min(RLIMIT_NOFILE, this bound)
     directly, then take any higher descriptors from the per-process
-    descriptor directory. A report that cannot cover its whole limit is
-    invalid. }
+    descriptor directory. On the BSDs they fstat every one. A report that
+    cannot cover its whole limit is invalid. }
   SPAWN_GUARD_PROBE_DIRECT_SCAN_LIMIT = 65536;
 {$ENDIF}
 
@@ -612,8 +612,12 @@ begin
       { Darwin reports an unlimited soft limit as a huge positive value. }
       OpenLimit := QWord(Limit.rlim_cur);
       ScanLimit := OpenLimit;
+      { On the BSDs /dev/fd can list only the first three, and the limit is
+        never that high. Scan it all there. }
+      {$IF DEFINED(LINUX) OR DEFINED(DARWIN)}
       if ScanLimit > SPAWN_GUARD_PROBE_DIRECT_SCAN_LIMIT then
         ScanLimit := SPAWN_GUARD_PROBE_DIRECT_SCAN_LIMIT;
+      {$ENDIF}
       for Descriptor := 0 to LongInt(ScanLimit) - 1 do
         ReportDescriptor(Report, Descriptor);
       if (OpenLimit > ScanLimit)

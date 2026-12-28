@@ -220,6 +220,10 @@ function  AtomicMoveFile(const ASrc, ADst: string): Boolean;
 function  AtomicMoveFileIfUnchanged(const ASrc, ADst, APreviousHash: string;
   out AChanged: Boolean; const ARequireAbsent: Boolean = False): Boolean;
 {$IFDEF UNIX}
+{ The error of a failed FpOpenDir, or of FindFirst, which calls it. Free
+  Pascal records -1 on the BSDs when a directory cannot be opened. Opening it
+  again gives the error. }
+function  OpenDirectoryError(const ADirectory: string): cint;
 { Unix directory-relative operations shared by the registry and scaffold.
   Like openat, these C calls report failure through the C library's errno. }
 function  MakeDirectoryAt(ADirectory: cint; APath: PChar; AMode: mode_t): cint;
@@ -230,10 +234,11 @@ function  RenameAt(AFrom: cint; AName: PChar; ATo: cint; ATarget: PChar): cint;
   cdecl; external 'c' name 'renameat';
 { Callers compare this status with FpFStat's, so both must fill the same
   record. On 32-bit Linux, C libraries lay out theirs differently from the
-  kernel's, which Free Pascal declares; there this asks the kernel. }
+  kernel's, which Free Pascal declares. FreeBSD 12 changed its record, and
+  Free Pascal 3.2.2 declares the earlier one. There this asks the kernel. }
 function  StatusAt(ADirectory: cint; AName: PChar; var AInfo: BaseUnix.Stat;
   AFlags: cint): cint;
-  {$IF NOT DEFINED(LINUX) OR DEFINED(CPU64)}
+  {$IF NOT DEFINED(FREEBSD) AND (NOT DEFINED(LINUX) OR DEFINED(CPU64))}
   cdecl; external 'c' name 'fstatat';
   {$ENDIF}
 { Unlike the direct C calls, this wrapper reports errors via FpGetErrNo. }
@@ -568,7 +573,7 @@ implementation
 
 uses
   {$IFDEF UNIX}
-  {$IFDEF LINUX}
+  {$IF DEFINED(LINUX) OR DEFINED(FREEBSD)}
   Syscall,
   {$ENDIF}
   InitC
@@ -1123,6 +1128,24 @@ end;
   index on Windows. False when either path does not resolve. This is
   the stat-level complement to the lexical PathContains. }
 {$IFDEF UNIX}
+function OpenDirectoryError(const ADirectory: string): cint;
+{$IF NOT DEFINED(LINUX) AND NOT DEFINED(DARWIN)}
+var
+  Descriptor: cint;
+{$ENDIF}
+begin
+  Result := FpGetErrNo;
+  {$IF NOT DEFINED(LINUX) AND NOT DEFINED(DARWIN)}
+  if Result <> -1 then Exit;
+  Descriptor := FpOpen(PChar(ADirectory), O_RDONLY);
+  Result := FpGetErrNo;
+  if Descriptor < 0 then Exit;
+  { Something else changed meanwhile. The caller still got no listing. }
+  FpClose(Descriptor);
+  Result := ESysEIO;
+  {$ENDIF}
+end;
+
 function PathsReferToSameObject(const A, B: string): Boolean;
 var SA, SB: BaseUnix.Stat;
 begin
@@ -2248,7 +2271,9 @@ function SnapshotPathHash(const APath: string): string; forward;
 
 {$IFDEF UNIX}
 const
-  CurrentDirectoryFD = {$IFDEF DARWIN}-2{$ELSE}-100{$ENDIF};  { AT_FDCWD }
+  { AT_FDCWD }
+  CurrentDirectoryFD = {$IF DEFINED(DARWIN)}-2{$ELSEIF DEFINED(DRAGONFLY)}-328243{$ELSE}-100{$ENDIF};
+  {$IF DEFINED(LINUX) OR DEFINED(DARWIN)}
   ExchangeFlag = 2;  { RENAME_SWAP on macOS, RENAME_EXCHANGE on Linux }
   { The destination must be absent at the instant of the rename. }
   {$IFDEF DARWIN}
@@ -2279,18 +2304,23 @@ function RenameWithFlags(AFrom: cint; AName: PChar; ATo: cint; ATarget: PChar;
   AFlags: cuint): cint; cdecl; external 'c' name 'renameat2';
   {$ENDIF}
   {$ENDIF}
+  {$ENDIF}
 
-{$IF DEFINED(LINUX) AND NOT DEFINED(CPU64)}
+{$IF DEFINED(FREEBSD) OR (DEFINED(LINUX) AND NOT DEFINED(CPU64))}
 function StatusAt(ADirectory: cint; AName: PChar; var AInfo: BaseUnix.Stat;
   AFlags: cint): cint;
 const
-  { Free Pascal's name for the fstatat64 call differs between processors. }
+  { Free Pascal's name for the call differs between processors. Its 3.2.2 for
+    FreeBSD has none and reads the record of FreeBSD 11, which this call
+    fills. }
   {$IF DECLARED(syscall_nr_fstatat64)}
   StatusNumber = syscall_nr_fstatat64;
   {$ELSEIF DECLARED(syscall_nr_sys_fstatat64)}
   StatusNumber = syscall_nr_sys_fstatat64;
-  {$ELSE}
+  {$ELSEIF DECLARED(syscall_nr_fstatat)}
   StatusNumber = syscall_nr_fstatat;
+  {$ELSEIF DEFINED(FREEBSD)}
+  StatusNumber = 493;
   {$ENDIF}
 begin
   Result := Do_SysCall(StatusNumber, ADirectory, TSysParam(AName),
@@ -2300,6 +2330,7 @@ begin
 end;
 {$ENDIF}
 
+{$IF DEFINED(LINUX) OR DEFINED(DARWIN)}
 function RenameExclusiveAt(AFrom: LongInt; AName: PChar; ATo: LongInt; ATarget: PChar): Boolean;
 begin
   Result := RenameWithFlags(AFrom, AName, ATo, ATarget, NoReplaceFlag) = 0;
@@ -2308,6 +2339,47 @@ begin
   if not Result then FpSetErrNo(InitC.cerrno);
   {$ENDIF}
 end;
+{$ELSE}
+function LinkAt(AFrom: cint; AName: PChar; ATo: cint; ATarget: PChar;
+  AFlags: cint): cint; cdecl; external 'c' name 'linkat';
+
+{ The BSDs have no rename that refuses an existing destination. linkat and
+  mkdirat do refuse one. So a file has both names for a moment, and a
+  directory replaces an empty one made just before it. rename refuses to
+  replace a directory that something was put into meanwhile. }
+function RenameExclusiveAt(AFrom: LongInt; AName: PChar; ATo: LongInt; ATarget: PChar): Boolean;
+const
+  {$I LWPT.FileFlags.inc}
+  PlaceholderMode = &700;
+var
+  ErrorCode: LongInt;
+  Info: BaseUnix.Stat;
+  RemoveFlag: cint;
+begin
+  Result := False;
+  ErrorCode := 0;
+  RemoveFlag := 0;
+  if StatusAt(AFrom, AName, Info, NoFollowStatusFlag) <> 0 then
+    ErrorCode := InitC.cerrno
+  else if FpS_ISDIR(Info.st_mode) then
+  begin
+    RemoveFlag := RemoveDirectoryFlag;
+    if MakeDirectoryAt(ATo, ATarget, PlaceholderMode) <> 0 then
+      ErrorCode := InitC.cerrno
+    else Result := RenameAt(AFrom, AName, ATo, ATarget) = 0;
+  end
+  else if LinkAt(AFrom, AName, ATo, ATarget, 0) <> 0 then
+    ErrorCode := InitC.cerrno
+  else Result := UnlinkAt(AFrom, AName, 0) = 0;
+  if Result then Exit;
+  if ErrorCode = 0 then
+  begin
+    ErrorCode := InitC.cerrno;
+    UnlinkAt(ATo, ATarget, RemoveFlag);
+  end;
+  FpSetErrNo(ErrorCode);
+end;
+{$ENDIF}
 {$ENDIF}
 
 function AtomicCreatePath(const ASrc, ADst: string): Boolean;
@@ -2594,16 +2666,20 @@ begin
        or (ARecovery and (TestSeamValue('SAVE_DURING_PATCH') = 'rollback')) then
       AtomicWriteBytes(ADst, ExtractFileDir(ADst), TBytes.Create(68));
     {$ENDIF}
-    {$IFDEF UNIX}
+    {$IF DEFINED(LINUX) OR DEFINED(DARWIN)}
     { The swapped-out path now contains the exact object we displaced. }
     Displaced := Stage;
     Exchanged := RenameWithFlags(CurrentDirectoryFD, PChar(Stage),
       CurrentDirectoryFD, PChar(ADst), ExchangeFlag) = 0;
-    {$ENDIF}
+    {$ELSE}
     {$IFDEF MSWINDOWS}
     Exchanged := LWPTReplaceFileW(PWideChar(WindowsExtendedPath(ADst)),
       PWideChar(WindowsExtendedPath(Stage)), PWideChar(WindowsExtendedPath(Displaced)),
       0, nil, nil);
+    {$ELSE}
+    { The BSDs cannot swap two names. }
+    Exchanged := AtomicCreatePath(ADst, Displaced) and AtomicCreatePath(Stage, ADst);
+    {$ENDIF}
     if not Exchanged and PathExists(Displaced) then
       if not AtomicCreatePath(Displaced, ADst) then
         WriteLn(StdErr, 'warning: retained displaced file at ', Displaced);

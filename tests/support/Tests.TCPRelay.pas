@@ -79,11 +79,7 @@ uses
 
 const
   POLL_MILLISECONDS = 50;
-  {$IFDEF LINUX}
-  RELAY_SEND_FLAGS = $4000; { MSG_NOSIGNAL }
-  {$ELSE}
-  RELAY_SEND_FLAGS = 0;
-  {$ENDIF}
+  {$I LWPT.SocketFlags.inc}
   {$IFDEF DARWIN}
   RELAY_SO_NOSIGPIPE = $1022;
   {$ENDIF}
@@ -278,7 +274,7 @@ begin
         Continue;
       end;
       {$IFDEF UNIX}
-      Sent := fpSend(FTo, @Buffer[Offset], Received - Offset, RELAY_SEND_FLAGS);
+      Sent := fpSend(FTo, @Buffer[Offset], Received - Offset, SilentSendFlag);
       {$ELSE}
       Sent := WinSock2.send(FTo, Buffer[Offset], Received - Offset, 0);
       {$ENDIF}

@@ -32,6 +32,8 @@ const
   BuildOS = 'windows';
   {$ELSEIF DEFINED(FREEBSD)}
   BuildOS = 'freebsd';
+  {$ELSEIF DEFINED(DRAGONFLY)}
+  BuildOS = 'dragonfly';
   {$ELSEIF DEFINED(NETBSD)}
   BuildOS = 'netbsd';
   {$ELSEIF DEFINED(OPENBSD)}
