@@ -582,7 +582,7 @@ var
       if FPool.WaitCount > WaitCount then
         Result := Result + ', waits';
       if ATimeoutMilliseconds < HTTP_NO_TIMEOUT then
-        Second.WaitFor;
+        while not Second.Finished do Sleep(1);
       FPool.Opened(ORIGIN, AHasOwnConnections);
       Second.WaitFor;
       if Second.IsOpener then

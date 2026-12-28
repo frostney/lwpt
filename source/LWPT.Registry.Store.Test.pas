@@ -2008,11 +2008,7 @@ begin
       .ToBe(True);
   finally
     if not FileExists(ReleasePath) then WriteTextFile(ReleasePath, 'release');
-    if Assigned(Recovery) then
-    begin
-      Recovery.WaitFor;
-      Recovery.Free;
-    end;
+    Recovery.Free;
     SetRegistryRecoveryBarrierForTesting('', '');
     SysUtils.DeleteFile(ReadyPath);
     SysUtils.DeleteFile(ReleasePath);
@@ -2076,11 +2072,7 @@ begin
     end;
   finally
     if not FileExists(ReleasePath) then WriteTextFile(ReleasePath, 'release');
-    if Assigned(Publisher) then
-    begin
-      Publisher.WaitFor;
-      Publisher.Free;
-    end;
+    Publisher.Free;
     SetRegistryPublicationBarrierForTesting('', '');
     SysUtils.DeleteFile(ReadyPath);
     SysUtils.DeleteFile(ReleasePath);

@@ -194,7 +194,6 @@ begin
     Expect<Boolean>(ProcessIsRunning(GrandchildPID)).ToBe(False);
   finally
     Runner.Cancel;
-    Worker.WaitFor;
     Worker.Free;
     Runner.Free;
     RecursiveDelete(Scratch);

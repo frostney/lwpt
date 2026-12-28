@@ -446,15 +446,12 @@ begin
     FHookRelease.SetEvent;
     if Assigned(Admission) then
     begin
-      Admission.WaitFor;
+      { Not WaitFor: a thread can be joined only once. }
+      while not Admission.Finished do Sleep(1);
       Admission.Upload.Free;
       Admission.Free;
     end;
-    if Assigned(Completion) then
-    begin
-      Completion.WaitFor;
-      Completion.Free;
-    end;
+    Completion.Free;
     Upload.Free;
     Incoming.Free;
   end;
@@ -601,16 +598,8 @@ begin
       .ToBe(False);
   finally
     FHookRelease.SetEvent;
-    if Assigned(Sweeper) then
-    begin
-      Sweeper.WaitFor;
-      Sweeper.Free;
-    end;
-    if Assigned(Completion) then
-    begin
-      Completion.WaitFor;
-      Completion.Free;
-    end;
+    Sweeper.Free;
+    Completion.Free;
     Upload.Free;
     Incoming.Free;
   end;

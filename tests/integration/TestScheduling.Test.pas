@@ -2111,7 +2111,6 @@ begin
             Windows.TerminateProcess(ChildProcessHandle, 1);
           {$ENDIF}
         end;
-      WaitThread.WaitFor;
       WaitThread.Free;
       WaitThread := nil;
     end
@@ -2182,8 +2181,9 @@ begin
     Expect<Boolean>(PayloadIsReadable(Marker)).ToBe(True);
   finally
     Blocker.Release;
-    if BlockerThreadStarted then BlockerThread.WaitFor;
-    if ManagedThreadStarted then ManagedThread.WaitFor;
+    { Not WaitFor: a thread can be joined only once. }
+    while BlockerThreadStarted and not BlockerThread.Finished do Sleep(1);
+    while ManagedThreadStarted and not ManagedThread.Finished do Sleep(1);
     if ManagedThreadStarted then
       EndChildProcessTree(ManagedTree, ManagedProcess);
     BlockerThread.Free;
