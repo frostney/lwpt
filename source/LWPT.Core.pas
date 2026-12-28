@@ -2353,9 +2353,10 @@ function LinkAt(AFrom: cint; AName: PChar; ATo: cint; ATarget: PChar;
   AFlags: cint): cint; cdecl; external 'c' name 'linkat';
 
 { FreeBSD before 15.1 and the other BSDs have no rename that refuses an
-  existing destination. linkat and mkdirat do refuse one. So a file has both names for a moment, and a
-  directory replaces an empty one made just before it. rename refuses to
-  replace a directory that something was put into meanwhile. }
+  existing destination. linkat and mkdirat do refuse one. So a file has both
+  names for a moment, and a directory replaces an empty one made just before
+  it. rename refuses to replace a directory that something was put into
+  meanwhile. }
 function RenameExclusiveAt(AFrom: LongInt; AName: PChar; ATo: LongInt; ATarget: PChar): Boolean;
 const
   {$I LWPT.FileFlags.inc}
