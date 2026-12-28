@@ -25,7 +25,6 @@ All notable changes to LWPT are documented in this file. The format follows [Kee
 
 ### Documentation
 
-- docs: name what changes for programs and workflows in 1.1.0, and how the BSDs replace files
 - docs: compare LWPT's packages only with the units GocciaScript still has (#722)
 - docs: use the 1.0.0 release in the examples and the registry image (#706)
 
