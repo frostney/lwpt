@@ -113,24 +113,23 @@ results. These differences stay, all on unusual input:
 
 ## Units GocciaScript keeps its own copy of
 
-[GocciaScript's ADR 0355](https://github.com/frostney/GocciaScript/blob/main/docs/adr/0355-gocciascript-is-an-lwpt-package.md) records why
-these stay: its TOML parser builds the engine's own data tree, and its shared
-units carry the prefix `Goccia.` so that they do not clash with the units LWPT's
-packages bundle. LWPT's units are the ones its packages ship; neither side has to
-follow the other. That departs from
-[ADR-0017](../adr/0017-packages-lwpt-canonical.md), which had GocciaScript drop
-its TOML parser and move its shared units into packages. Compared with GocciaScript `main` at
+[GocciaScript's ADR 0355](https://github.com/frostney/GocciaScript/blob/main/docs/adr/0355-gocciascript-is-an-lwpt-package.md)
+records why its TOML parser stays: it builds the engine's own data tree. It also
+records why the shared units carry the prefix `Goccia.`: LWPT's packages bundle
+units of the same names. [ADR-0017](../adr/0017-packages-lwpt-canonical.md) had
+expected LWPT's units to replace all of these. Neither side has to follow the
+other, except in the platform names. Compared with GocciaScript `main` at
 [`09c4f5ae`](https://github.com/frostney/GocciaScript/tree/09c4f5ae) (2026-12-28):
 
 | GocciaScript path | LWPT path | How they differ |
 |------|---------------------|-------|
 | `source/shared/Goccia.FileUtils.pas` | `packages/httpclient/source/FileUtils.pas` | GocciaScript's has far more: host paths, symbolic links, reads and writes of whole files, and `ReplaceHostFile`, an atomic replace. LWPT's finds files by extension, handles UTF-8 paths and reads UTF-8 text. |
 | `source/shared/Goccia.StringBuffer.pas` | `packages/cli/source/StringBuffer.pas` | GocciaScript's stores `UnicodeString` and also has `ReplaceChar` and `AppendLine`. LWPT's stores the build's `string`, which is `UnicodeString` under `CLI_UNICODE_STRINGS`. |
-| `source/shared/Goccia.OrderedStringMap.pas` | `packages/toml/source/OrderedStringMap.pas` | GocciaScript's reports the storage it is about to take and compares keys as UTF-16. LWPT's compares them as native strings. |
+| `source/shared/Goccia.OrderedStringMap.pas` | `packages/toml/source/OrderedStringMap.pas` | GocciaScript's reports the storage it is about to take, compares keys as UTF-16 and hashes them with a seed each process chooses. LWPT's compares native strings and has a fixed hash. |
 | `source/shared/Goccia.BaseMap.pas` | `packages/toml/source/BaseMap.pas` | Only the unit's name, its include and the `{$IFDEF FPC}` around `inline`. |
 | `source/units/Goccia.Platform.pas` | `source/Platform.pas` | The same names for systems and processors, which `Goccia.build.os` and `Goccia.build.arch` share with `{platform.os}` and `{platform.arch}`. A new platform goes into both. |
-| `source/units/Goccia.TOML.pas` | `packages/toml/source/TOML.pas` | GocciaScript's builds the engine's data tree, with Temporal values. LWPT's returns its own nodes and limits the depth and number of nodes for untrusted documents. |
-| `source/shared/Goccia.inc` | `source/Shared.inc` and each package's copy | GocciaScript's selects `delphiunicode` and defines `GOCCIA_CPU_*` symbols. LWPT's selects `delphi` (the `cli` package's selects `delphiunicode` under `CLI_UNICODE_STRINGS`, the `httpclient` package's under `HTTPCLIENT_UNICODE_STRINGS`) and toggles runtime checks by `PRODUCTION`. |
+| `source/units/Goccia.TOML.pas` | `packages/toml/source/TOML.pas` | GocciaScript's builds the engine's data tree, with Temporal values. LWPT's returns its own nodes. Both limit how deep a document nests; LWPT's can also limit the number of nodes. |
+| `source/shared/Goccia.inc` | `source/Shared.inc` and each package's copy | GocciaScript's selects `delphiunicode` and defines `GOCCIA_CPU_*` symbols. LWPT's selects `delphi` (the `cli` package's selects `delphiunicode` under `CLI_UNICODE_STRINGS`, the `httpclient` package's under `HTTPCLIENT_UNICODE_STRINGS`). |
 
 ## Bootstrap chicken-and-egg
 

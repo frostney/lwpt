@@ -350,8 +350,8 @@ rules](docs/contributor/tooling.md#command-completion-timing) for `lwpt init --s
 ## Notable canonical-version choices
 
 Per [ADR-0017](./docs/adr/0017-packages-lwpt-canonical.md), LWPT is
-the canonical source for every workspace package. The units came from
-GocciaScript, and these are the places where LWPT's version was
+the canonical source for every workspace package. Most of the
+units came from GocciaScript, and these are the places where LWPT's version was
 deliberately made different:
 
 - **`packages/httpclient/source/HTTPClient.ResponseReader.pas`** — collects
