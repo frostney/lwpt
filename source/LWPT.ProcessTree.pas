@@ -1186,7 +1186,8 @@ begin
   FControlWriteHandle := -1;
   FChildControlReadHandle := -1;
   {$IFDEF UNIX}
-  { On DragonFly, FpPipe returns the first descriptor instead of 0. }
+  { On FreeBSD and DragonFly, FpPipe can return the first descriptor
+    instead of 0. }
   if FpPipe(StatusPipe) = -1 then RaiseLastOSError;
   FStatusReadHandle := StatusPipe[0];
   FChildStatusWriteHandle := StatusPipe[1];

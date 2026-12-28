@@ -16,8 +16,11 @@ Version 0.15.2 sends its own name as the default `User-Agent`, and version
 a build with `HTTPCLIENT_NO_SOCKETS` refuses a host such as `a.invalid` with
 the same error as other builds. Version 0.15.5 reads the system's certificates
 once with OpenSSL, and version 0.15.6 compiles for FreeBSD, OpenBSD, NetBSD and
-DragonFly. Of these four it can connect only on FreeBSD: for the others, Free
-Pascal's `Sockets` unit leaves the length byte out of a socket address.
+DragonFly. With Free Pascal 3.2.2 and 3.2.3 it can connect only on FreeBSD of
+these four: for the others, their `Sockets` unit leaves the length byte out of
+a socket address. Free Pascal 3.2.4 adds it for OpenBSD, where requests then
+work. OpenBSD's own TLS library, LibreSSL, lacks functions that some TLS options
+need, so a request with its own trust anchors or client identity fails there.
 
 ```pascal
 program Fetch;

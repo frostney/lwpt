@@ -3672,10 +3672,10 @@ begin
     TestSIGTERMTerminatesActiveProcessTree);
   Test('inherited acknowledgement channel rejects regular files',
     TestInheritedChannelRejectsRegularFiles);
-  {$IFDEF FREEBSD}
+  {$IF DEFINED(FREEBSD) OR DEFINED(DRAGONFLY) OR DEFINED(OPENBSD)}
   Skip('inherited acknowledgement channel rejects wrong pipe direction',
     TestInheritedChannelRejectsWrongPipeDirection,
-    'both ends of a FreeBSD pipe can be read and written');
+    'both ends of a pipe can be read and written here');
   {$ELSE}
   Test('inherited acknowledgement channel rejects wrong pipe direction',
     TestInheritedChannelRejectsWrongPipeDirection);

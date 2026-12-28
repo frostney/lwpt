@@ -5,6 +5,7 @@ program LWPT.Registry.Incoming.Test;
 uses
   {$IFDEF UNIX}
   cthreads,
+  BaseUnix,
   {$ENDIF}
   Classes,
   SyncObjs,
@@ -589,6 +590,11 @@ begin
     Expect<Boolean>(FileExists(Incoming.CompletedPath(Old))).ToBe(False);
     Expect<Boolean>(FileExists(Incoming.CompletedPath(Fresh))).ToBe(True);
     Expect<Boolean>(Completion.Outcome = ruoCreated).ToBe(True);
+    {$IF DEFINED(BSD) AND NOT DEFINED(DARWIN)}
+    { A move that stopped halfway leaves the file its old name too. }
+    Expect<Integer>(FpLink(PAnsiChar(Incoming.CompletedPath(HexOf('hello'))),
+      PAnsiChar(FScratch + '/held'))).ToBe(0);
+    {$ENDIF}
     Incoming.Adopt(HexOf('hello'));
     Expect<Boolean>(FileExists(Incoming.ObjectPath(HexOf('hello')))).ToBe(True);
     Expect<Boolean>(FileExists(Incoming.CompletedPath(HexOf('hello'))))

@@ -95,7 +95,8 @@ the directory group-writable.
 If the CLI or the origin log reports `registry_directory_permissions`,
 stop the service and check the root **and its subdirectories**. Restore the
 service account as owner. On Unix remove group and other write permission
-and check ACLs for additional write grants. On Windows remove write grants
+and check ACLs for additional write grants. FreeBSD accepts an NFSv4 access
+list, as on ZFS, only when it says no more than the mode. On Windows remove write grants
 to other accounts. The registry permits the service identity, owner rights,
 SYSTEM and local administrators. LWPT does not fix permissions automatically.
 

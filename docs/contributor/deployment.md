@@ -28,8 +28,8 @@ No CI job covers the BSDs. They were checked by hand on x86-64:
 | System | Free Pascal | Result |
 |--------|-------------|--------|
 | FreeBSD 14.4 | 3.2.3, from packages | `lwpt` works. The unit, integration and end-to-end tests pass, except the ones for `install.sh`, since no FreeBSD download is published, and for shared libraries, which Free Pascal 3.2.3 builds without symbols that a C program needs to link them. |
-| DragonFly 6.4 | 3.2.3, from packages | `init`, `build` and `test` work. Nothing that uses the network does, because Free Pascal's `Sockets` unit leaves the length byte out of a socket address there. |
-| NetBSD 10.2 | 3.2.2, from packages | `lwpt` compiles but does not work. Free Pascal's `FpPipe` returns no descriptors there, so no child process can be started. |
+| DragonFly 6.4 | 3.2.3, from packages | `lwpt` builds itself and creates and builds a new project, and the process-tree tests pass. It is not reliable: after files are deleted from a directory, Free Pascal's directory listing leaves out files that are still there. Nothing that uses the network works, because its `Sockets` unit leaves the length byte out of a socket address. |
+| NetBSD 10.2 | 3.2.2, from packages | `lwpt` compiles but does not work. Free Pascal's `FpPipe` returns no descriptors there, so no child process can be started. Its file status record is also older than the one the C library fills, so the sizes and other fields that `lwpt` reads through a directory are wrong. |
 | OpenBSD | none | `lwpt` compiles when cross-built from Linux with 3.2.2. It was never run: OpenBSD 7.8 and later have no Free Pascal package. |
 
 On the systems where the tests run, `LWPT.TestInventory.Test.pas` fails and `lwpt test` ends with an error after the results, because the test inventory declares only the platforms that CI tests.

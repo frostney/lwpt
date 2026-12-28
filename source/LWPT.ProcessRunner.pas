@@ -178,6 +178,7 @@ procedure TLWPTPipeWriter.Execute;
 {$IFDEF UNIX}
 var
   ErrorCode, InputFlags, InputHandle, Offset, WriteCount, Written: Integer;
+  Space: TPollFd;
 {$ENDIF}
 {$IFDEF MSWINDOWS}
 var
@@ -210,7 +211,14 @@ begin
           ErrorCode := FpGetErrNo;
           if (ErrorCode = ESysEAGAIN) or (ErrorCode = ESysEWOULDBLOCK)
              or (ErrorCode = ESysEINTR) then
-            Sleep(PROCESS_RUNNER_POLL_MILLISECONDS)
+          begin
+            { Returns as soon as the child has read. A fixed sleep per full
+              pipe took 20 seconds for 16 MiB where a pipe holds 16 KiB. }
+            Space.fd := InputHandle;
+            Space.events := POLLOUT;
+            Space.revents := 0;
+            FpPoll(@Space, 1, PROCESS_RUNNER_POLL_MILLISECONDS);
+          end
           else if ErrorCode = ESysEPIPE then
             { The child closed its input before consuming all of it. That is
               the child's decision, not a write failure: its exit status and

@@ -2265,6 +2265,7 @@ end;
 
 const
   FileDigestPrefix = 'file:';
+  DisplacedTag = 'saved';
   DigestHexLength = 64;
 
 function SnapshotPathHash(const APath: string): string; forward;
@@ -2610,6 +2611,17 @@ begin
     if not (AValue[i] in ['0'..'9', 'a'..'f']) then Exit(False);
 end;
 
+{ ATarget is a new name that nothing else uses. The BSDs' exclusive rename
+  is not one step, and could remove a file saved in between. }
+function MoveAside(const APath, ATarget: string): Boolean;
+begin
+  {$IF DEFINED(LINUX) OR DEFINED(DARWIN) OR DEFINED(MSWINDOWS)}
+  Result := AtomicCreatePath(APath, ATarget);
+  {$ELSE}
+  Result := FpRename(APath, ATarget) = 0;
+  {$ENDIF}
+end;
+
 { Claim the candidate before checking its bytes. If an editor saved
   between the journal check and the rename, return that exact object
   without replacing anything that arrived afterwards. }
@@ -2623,7 +2635,7 @@ begin
   if TestSeamValue('SAVE_BEFORE_PATCH_ROLLBACK') = '1' then
     AtomicWriteBytes(APath, ExtractFileDir(APath), TBytes.Create(66));
   {$ENDIF}
-  if not AtomicCreatePath(APath, Held) then Exit(not PathExists(APath));
+  if not MoveAside(APath, Held) then Exit(not PathExists(APath));
   Result := False;
   Unchanged := False;
   try
@@ -2655,7 +2667,7 @@ begin
   AChanged := SnapshotPathHash(ADst) <> Expected;
   if AChanged then Exit;
   Stage := MakeSiblingTmpPath(ADst, 'incoming');
-  Displaced := MakeSiblingTmpPath(ADst, 'saved');
+  Displaced := MakeSiblingTmpPath(ADst, DisplacedTag);
   if not CopyFileContent(ASrc, Stage) then Exit;
   Exchanged := False;
   try
@@ -2678,7 +2690,7 @@ begin
       0, nil, nil);
     {$ELSE}
     { The BSDs cannot swap two names. }
-    Exchanged := AtomicCreatePath(ADst, Displaced) and AtomicCreatePath(Stage, ADst);
+    Exchanged := MoveAside(ADst, Displaced) and AtomicCreatePath(Stage, ADst);
     {$ENDIF}
     if not Exchanged and PathExists(Displaced) then
       if not AtomicCreatePath(Displaced, ADst) then
@@ -2700,6 +2712,28 @@ begin
     if not Exchanged and LongPathFileExists(Stage) then LongPathDeleteFile(Stage);
   end;
 end;
+
+{$IF NOT DEFINED(LINUX) AND NOT DEFINED(DARWIN) AND NOT DEFINED(MSWINDOWS)}
+{ The BSDs cannot swap two names, so a process that stops within
+  ReplaceAuthoredPatch can leave ADestination absent and its last content
+  beside it. Give that file its name back. }
+procedure RestoreDisplaced(const ADestination, AExpected, APublished: string);
+var
+  Directory, Digest: string;
+  Entry: TLWPTDirectoryEntry;
+begin
+  if PathExists(ADestination) then Exit;
+  Directory := ExtractFileDir(ADestination);
+  if Directory = '' then Directory := '.';
+  for Entry in ListDirectoryEntries(Directory, ExtractFileName(ADestination)
+    + TmpPathDelimiter + DisplacedTag + TmpPathDelimiter + '*', faAnyFile) do
+  begin
+    Digest := SnapshotPathHash(DirectoryPrefix(Directory) + Entry.Name);
+    if ((Digest = AExpected) or (Digest = APublished))
+      and AtomicCreatePath(DirectoryPrefix(Directory) + Entry.Name, ADestination) then Exit;
+  end;
+end;
+{$ENDIF}
 
 function ReadRetainedPath(const ABackupPath: string;
   out ADestination, AExpected, APublished: string): Boolean;
@@ -2754,6 +2788,9 @@ begin
     or (Destination <> ADestination) then Exit;
   if Published <> '' then
   begin
+    {$IF NOT DEFINED(LINUX) AND NOT DEFINED(DARWIN) AND NOT DEFINED(MSWINDOWS)}
+    RestoreDisplaced(ADestination, Expected, Published);
+    {$ENDIF}
     { A partial transaction may never have published, or another
       writer may have saved or deleted the file since publication. }
     if SnapshotPathHash(ADestination) <> Published then

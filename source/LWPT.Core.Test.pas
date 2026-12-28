@@ -508,7 +508,11 @@ type
     procedure SetupTests; override;
     procedure TestSiblingOfBareFilenameStaysRelative;
     procedure TestMoveFileReplacesExistingBareDestination;
+    procedure TestExclusiveMoveKeepsWhatExists;
     procedure TestConditionalRollback;
+    {$IF DEFINED(BSD) AND NOT DEFINED(DARWIN)}
+    procedure TestRollbackFindsDisplacedPatch;
+    {$ENDIF}
     procedure TestMoveDirReplacesExistingBareDestination;
     procedure TestRetiredExecutableSweepMatchesOnlyRetiredImages;
     procedure TestRetiredExecutableSweepStaysInsideOwnerRoot;
@@ -4231,8 +4235,8 @@ end;
 procedure TLongPathHelpers.TestModificationStampSpansWideDates;
 const
   QuarterSecondNanoseconds = 250000000;
-  { Not -1: FreeBSD reads that as a time that is not given. }
-  JustBeforeSeconds = -2;
+  { FreeBSD reads -1 as a time that is not given. }
+  JustBeforeSeconds = {$IFDEF FREEBSD}-2{$ELSE}-1{$ENDIF};
 var
   Dir, Present, Future, PreEpoch, JustBefore, Epoch: string;
   PresentStamp, FutureStamp, PreEpochStamp, JustBeforeStamp,
@@ -5827,6 +5831,51 @@ begin
   Expect<Integer>(CountDirEntries('.')).ToBe(1);
 end;
 
+procedure TAtomicMoveBareDestination.TestExclusiveMoveKeepsWhatExists;
+begin
+  WriteBareFile('incoming.tmp', 'new');
+  WriteBareFile('kept', 'old');
+  Expect<Boolean>(AtomicCreatePath('incoming.tmp', 'kept')).ToBe(False);
+  Expect<string>(ReadBareFile('kept')).ToBe('old');
+  Expect<string>(ReadBareFile('incoming.tmp')).ToBe('new');
+  Expect<Boolean>(AtomicCreatePath('incoming.tmp', 'created')).ToBe(True);
+  Expect<string>(ReadBareFile('created')).ToBe('new');
+  Expect<Boolean>(FileExists('incoming.tmp')).ToBe(False);
+
+  ForceDirectories('incoming');
+  WriteBareFile('incoming/content', 'new');
+  ForceDirectories('empty');
+  Expect<Boolean>(AtomicCreatePath('incoming', 'empty')).ToBe(False);
+  Expect<Boolean>(DirectoryExists('empty')).ToBe(True);
+  Expect<string>(ReadBareFile('incoming/content')).ToBe('new');
+  Expect<Boolean>(AtomicCreatePath('incoming', 'moved')).ToBe(True);
+  Expect<string>(ReadBareFile('moved/content')).ToBe('new');
+  Expect<Boolean>(DirectoryExists('incoming')).ToBe(False);
+end;
+
+{$IF DEFINED(BSD) AND NOT DEFINED(DARWIN)}
+procedure TAtomicMoveBareDestination.TestRollbackFindsDisplacedPatch;
+var
+  Backup: string;
+  AfterPublication: Boolean;
+begin
+  { ReplaceAuthoredPatch stopped with the old name free: first while it
+    published, then while a rollback put the old content back. }
+  for AfterPublication := False to True do
+  begin
+    WriteBareFile('some.patch', 'initial');
+    WriteBareFile('incoming.tmp', 'publish');
+    Expect<Boolean>(AtomicRetainPath('some.patch', FScratch, 'patch',
+      Backup, SHA256File('incoming.tmp'))).ToBe(True);
+    if AfterPublication then WriteBareFile('some.patch', 'publish');
+    Expect<Boolean>(RenameFile('some.patch', 'some.patch.saved.1.a.1.tmp')).ToBe(True);
+    Expect<Boolean>(AtomicRestorePath(Backup, 'some.patch')).ToBe(True);
+    Expect<string>(ReadBareFile('some.patch')).ToBe('initial');
+    Expect<Boolean>(FileExists('some.patch.saved.1.a.1.tmp')).ToBe(False);
+  end;
+end;
+{$ENDIF}
+
 procedure TAtomicMoveBareDestination.TestConditionalRollback;
 var
   Backup, Expected, Marker, Proposed: string;
@@ -6247,7 +6296,13 @@ begin
     TestSiblingOfBareFilenameStaysRelative);
   Test('bare-filename destination with existing file is replaced',
     TestMoveFileReplacesExistingBareDestination);
+  Test('an exclusive move keeps an existing file or directory',
+    TestExclusiveMoveKeepsWhatExists);
   Test('malformed publication marker retains recovery evidence', TestConditionalRollback);
+  {$IF DEFINED(BSD) AND NOT DEFINED(DARWIN)}
+  Test('rollback finds a patch whose name was given up',
+    TestRollbackFindsDisplacedPatch);
+  {$ENDIF}
   Test('bare-dirname destination with existing directory is replaced',
     TestMoveDirReplacesExistingBareDestination);
   Test('retired-image sweep removes only retired executable images',

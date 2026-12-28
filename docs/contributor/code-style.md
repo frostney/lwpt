@@ -375,6 +375,8 @@ Three idioms, each minted by a real defect (PR #105):
   never `FpGetErrNo`. On Linux the RTL keeps its own errno threadvar for its
   raw-syscall wrappers; reading it after a libc call returns a stale,
   unrelated code. `cerrno` knows each system's name for libc's accessor.
+  `httpclient` calls the accessor itself, because `InitC` would change where
+  `FpGetErrNo` reads in every program that uses the package.
 - **Process-environment sweeps go through `LWPT.Core.AppendProcessEnvironment`**,
   never a raw `1..GetEnvironmentVariableCount` loop. The RTL lazily
   initialises its count global without synchronisation, so concurrent

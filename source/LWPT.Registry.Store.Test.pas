@@ -8,7 +8,7 @@ uses
   {$ENDIF}
   Classes,
   SysUtils,
-  {$IF DEFINED(MSWINDOWS) OR DEFINED(DARWIN)}
+  {$IF DEFINED(MSWINDOWS) OR DEFINED(DARWIN) OR DEFINED(FREEBSD)}
   Process,
   {$ENDIF}
   {$IFDEF MSWINDOWS}
@@ -1131,6 +1131,28 @@ var
   Store: TLWPTRegistryStore;
   Nested, Suffix: string;
 
+  {$IFDEF FREEBSD}
+  { False on a file system without NFSv4 access lists. }
+  function ChangeGrant(const AAdd: Boolean): Boolean;
+  var
+    Change: TProcess;
+  begin
+    Change := TProcess.Create(nil);
+    try
+      Change.Executable := '/bin/setfacl';
+      if AAdd then Change.Parameters.Add('-a')
+      else Change.Parameters.Add('-x');
+      Change.Parameters.Add('0');
+      if AAdd then Change.Parameters.Add('user:nobody:write_data::allow');
+      Change.Parameters.Add(FScratch);
+      Change.Execute;
+      Result := FinishChild(Change, CHILD_COMPLETION_TIMEOUT_MILLISECONDS,
+        'setfacl') = 0;
+    finally
+      Change.Free;
+    end;
+  end;
+  {$ENDIF}
   {$IFDEF DARWIN}
   procedure ChangeGrant(const AAdd: Boolean);
   var
@@ -1186,6 +1208,15 @@ begin
   finally
     ChangeGrant(False);
   end;
+  {$ENDIF}
+  {$IFDEF FREEBSD}
+  if ChangeGrant(True) then
+  try
+    ExpectRefusal(True);
+  finally
+    Expect<Boolean>(ChangeGrant(False)).ToBe(True);
+  end
+  else WriteLn('access lists not checked: ', FScratch, ' has none of NFSv4''s');
   {$ENDIF}
   Store := InitializeStore;
   Store.Free;
@@ -1938,6 +1969,11 @@ begin
   Store := InitializeStore;
   Store.Free;
   WriteTextFile(FScratch + '/tmp/incomplete/publication', 'partial');
+  {$IF DEFINED(BSD) AND NOT DEFINED(DARWIN)}
+  { A move that stopped halfway leaves a file with two names there. }
+  Expect<Integer>(FpLink(PAnsiChar(FScratch + '/tmp/incomplete/publication'),
+    PAnsiChar(FScratch + '/held'))).ToBe(0);
+  {$ENDIF}
   Store := TLWPTRegistryStore.Create(FScratch);
   try
     Expect<Boolean>(FileExists(FScratch + '/tmp/incomplete/publication'))

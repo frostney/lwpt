@@ -306,7 +306,8 @@ working but forfeits cross-worktree budget sharing. An explicit
 effective budget is the first invocation's configured `LWPT_WORKER_BUDGET`, or
 the logical processor count when unset. Free Pascal 3.2.2 can report only one
 processor through `TThread.ProcessorCount`, so LWPT asks the OS directly: on
-macOS it reads `hw.logicalcpu`, and on Linux `sysconf(_SC_NPROCESSORS_ONLN)`.
+macOS it reads `hw.logicalcpu`, and on Linux and the BSDs
+`sysconf(_SC_NPROCESSORS_ONLN)`.
 If the OS query fails, LWPT falls back to the runtime count with a minimum of
 one. Later invocations adopt that active
 budget until all current requests finish. A request cannot hold more than its
