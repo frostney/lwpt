@@ -33,10 +33,9 @@ type
   TScriptedHTTPServer = class(TThread)
   private
     FListener: TSocket;
-    { These two keep other programs from the port on the other loopback
-      address: FHeld has it and is connected to FHeldPeer. A connection to it
-      is refused. macOS, OpenBSD and NetBSD would ignore one to a socket that
-      is only bound. }
+    { FHeld has the port on the other loopback address and is connected to
+      FHeldPeer. A connection to that port is refused. macOS, OpenBSD and
+      NetBSD would ignore one to a socket that is only bound. }
     FHeld: TSocket;
     FHeldPeer: TSocket;
     FJoined: Boolean;
@@ -57,9 +56,10 @@ type
   protected
     procedure Execute; override;
   public
-    { Listens on a free port, on ::1 with AIsIPv6. Nothing can listen on that
-      port on the other loopback address, and connections to it there are
-      refused. }
+    { Listens on a free port, on ::1 with AIsIPv6, and holds that port on the
+      other loopback address: connections to it there are refused, and no
+      other program gets it. One that sets SO_REUSEADDR can still take it on
+      macOS and the BSDs. Without the other address there is no hold. }
     constructor Create(const AIsIPv6: Boolean = False);
     destructor Destroy; override;
     { The next connection reads one request for each of AResponses and sends
