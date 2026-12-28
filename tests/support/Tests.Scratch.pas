@@ -967,6 +967,9 @@ function TrySetModificationTime(const APath: string;
 var
   Times: array[0..1] of TTimeVal;
 begin
+  { A 32-bit system's record holds no time after January 2038. }
+  if (AUnixSeconds < Low(Times[0].tv_sec))
+    or (AUnixSeconds > High(Times[0].tv_sec)) then Exit(ESysEOVERFLOW);
   Times[0].tv_sec := AUnixSeconds;
   Times[0].tv_usec := ANanoseconds div NanosecondsPerMicrosecond;
   Times[1] := Times[0];

@@ -228,8 +228,14 @@ function  UnlinkAt(ADirectory: cint; APath: PChar; AFlags: cint): cint;
   cdecl; external 'c' name 'unlinkat';
 function  RenameAt(AFrom: cint; AName: PChar; ATo: cint; ATarget: PChar): cint;
   cdecl; external 'c' name 'renameat';
+{ Callers compare this status with FpFStat's, so both must fill the same
+  record. On 32-bit Linux, C libraries lay out theirs differently from the
+  kernel's, which Free Pascal declares; there this asks the kernel. }
 function  StatusAt(ADirectory: cint; AName: PChar; var AInfo: BaseUnix.Stat;
-  AFlags: cint): cint; cdecl; external 'c' name 'fstatat';
+  AFlags: cint): cint;
+  {$IF NOT DEFINED(LINUX) OR DEFINED(CPU64)}
+  cdecl; external 'c' name 'fstatat';
+  {$ENDIF}
 { Unlike the direct C calls, this wrapper reports errors via FpGetErrNo. }
 function  RenameExclusiveAt(AFrom: LongInt; AName: PChar; ATo: LongInt; ATarget: PChar): Boolean;
 {$ENDIF}
@@ -2274,6 +2280,26 @@ function RenameWithFlags(AFrom: cint; AName: PChar; ATo: cint; ATarget: PChar;
   {$ENDIF}
   {$ENDIF}
 
+{$IF DEFINED(LINUX) AND NOT DEFINED(CPU64)}
+function StatusAt(ADirectory: cint; AName: PChar; var AInfo: BaseUnix.Stat;
+  AFlags: cint): cint;
+const
+  { Free Pascal's name for the fstatat64 call differs between processors. }
+  {$IF DECLARED(syscall_nr_fstatat64)}
+  StatusNumber = syscall_nr_fstatat64;
+  {$ELSEIF DECLARED(syscall_nr_sys_fstatat64)}
+  StatusNumber = syscall_nr_sys_fstatat64;
+  {$ELSE}
+  StatusNumber = syscall_nr_fstatat;
+  {$ENDIF}
+begin
+  Result := Do_SysCall(StatusNumber, ADirectory, TSysParam(AName),
+    TSysParam(@AInfo), AFlags);
+  { Callers read the error where the other C calls leave it. }
+  if Result <> 0 then InitC.cerrno := FpGetErrNo;
+end;
+{$ENDIF}
+
 function RenameExclusiveAt(AFrom: LongInt; AName: PChar; ATo: LongInt; ATarget: PChar): Boolean;
 begin
   Result := RenameWithFlags(AFrom, AName, ATo, ATarget, NoReplaceFlag) = 0;
@@ -3193,6 +3219,14 @@ function OpenAt(ADirectory: cint; APath: PChar; AFlags: cint): cint;
 
 function OpenProtectedDescriptorAt(const ADirectory: LongInt;
   const APath: string; const AFlags, APermissions: LongInt): LongInt;
+const
+  { On 32-bit Linux, open fails for a file over 2 GiB without this flag.
+    FpOpen adds it itself. }
+  {$IF DEFINED(LINUX) AND NOT DEFINED(CPU64)}
+  LargeFileFlag = O_LARGEFILE;
+  {$ELSE}
+  LargeFileFlag = 0;
+  {$ENDIF}
 var
   ErrorCode: LongInt;
 begin
@@ -3203,7 +3237,8 @@ begin
         Result := FpOpen(PChar(APath), AFlags, APermissions)
       else
       begin
-        Result := OpenAt(ADirectory, PChar(APath), AFlags, APermissions);
+        Result := OpenAt(ADirectory, PChar(APath), AFlags or LargeFileFlag,
+          APermissions);
         { The libc call and the RTL have different errno storage on Linux. }
         if Result < 0 then FpSetErrNo(InitC.cerrno);
       end;

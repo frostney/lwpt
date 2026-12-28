@@ -19,11 +19,13 @@ Platform support tiers, the per-platform TLS backend story, the release process,
 | **Tier 1** | `x86_64-linux`, `aarch64-linux`, `x86_64-win64`, `aarch64-darwin`, `x86_64-darwin` | Full LWPT self-test on every pull request and every push to `main` (`ci.yml` runs the repository's ordinary and E2E path selectors natively on each without repeating programs). Pre-built binaries published per release tag. |
 | **Tier 1 (32-bit Windows)** | `i386-win32` | Cross-built and then tested natively on a `windows-latest` runner alongside `x86_64-win64`: `ci.yml` runs the same ordinary and E2E path selectors as the other Tier 1 targets. The 32-bit binary is published per release. |
 | **Tier 2** | Other Win64 SKUs (server, arm64) | CI is x86_64 only at the Windows runner level; arm64-windows would need separate runners. |
-| **Tier 3** | FreeBSD, OpenBSD, NetBSD, DragonFly, Linux ARM32, others | Documented as "should work, no automation". Issues accepted but not blocking. No published binaries. PRs to elevate to Tier 1 welcome. |
+| **Tier 3** | FreeBSD, OpenBSD, NetBSD, DragonFly, 32-bit Linux, others | Documented as "should work, no automation". Issues accepted but not blocking. No published binaries. PRs to elevate to Tier 1 welcome. |
 
 The Tier 1 set matches the six-target cross-build matrix in `toolchain.yml` + `ci.yml` + `release.yml`. If a real user need elevates a Tier 2 / Tier 3 platform, follow [Adding a new target](./ci.md#adding-a-new-target).
 
 On the four BSDs only the `httpclient` package is known to compile, checked by hand for x86-64 with FPC 3.2.2 and 3.3.1. CI has no check for it, because its cross toolchain would need a run-time library for each of them. `lwpt` itself does not compile there ([#715](https://github.com/frostney/lwpt/issues/715)).
+
+No CI job covers 32-bit Linux. It was checked by hand with FPC 3.2.2: the unit, integration and registry end-to-end tests on x86, and the `init` and registry tests on emulated ARM. On x86, `LWPT.SHA1.Test.pas` and `LWPT.GitPack.Test.pas` fail because they compare with Free Pascal's own `sha1` unit, whose 3.2.2 assembler version gives wrong digests there. `lwpt` does not use that unit.
 
 ## TLS backends per platform
 
