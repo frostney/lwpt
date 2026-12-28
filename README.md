@@ -166,7 +166,7 @@ json         = "registry:json@^1.2.0"                   # signed registry record
 
 [dev-dependencies]
 # The library author needs this package for tests. Consumers can choose their own.
-testing = { source = "frostney/lwpt", version = "1.0.0", include = ["packages/testing/**"] }
+testing = { source = "frostney/lwpt", version = "1.1.0", include = ["packages/testing/**"] }
 
 [sources]
 # Per-project custom prefix definitions. Each entry is an inline

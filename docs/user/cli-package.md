@@ -6,15 +6,15 @@ other program: the registry carries no host's name, description or policy.
 
 This page describes `cli` 0.15.0. `cli` 0.14.0 added the
 `ArgumentsAfterMarker` query while keeping positional arguments and existing
-handler signatures unchanged. LWPT 1.0.0 ships `cli` 0.15.0, LWPT 0.12.0 and
-0.12.1 ship 0.14.0, and LWPT 0.10.0 to 0.11.0 ship 0.13.0. LWPT 0.9.0 ships
-`cli` 0.6.0, which lacks `StrictSingleDash`, `StrictTopLevelFlags`,
-`ExactCommandNames` and the other additions the notes below list for 0.7.0
-and later. LWPT 0.8.0 and 0.8.1 ship `cli` 0.5.1, and earlier releases ship
-older versions. Of the host settings below, versions 0.5.0 and 0.5.1 have
-`OnCommandPrepared` and `OnCommandCompleted`, and older ones have none. The
-[consumer guide](consumer-guide.md) shows how to add the package to a
-project.
+handler signatures unchanged. LWPT 1.0.0 and 1.1.0 ship `cli` 0.15.0, LWPT
+0.12.0 and 0.12.1 ship 0.14.0, and LWPT 0.10.0 to 0.11.0 ship 0.13.0. LWPT
+0.9.0 ships `cli` 0.6.0, which lacks `StrictSingleDash`,
+`StrictTopLevelFlags`, `ExactCommandNames` and the other additions the notes
+below list for 0.7.0 and later. LWPT 0.8.0 and 0.8.1 ship `cli` 0.5.1, and
+earlier releases ship older versions. Of the host settings below, versions
+0.5.0 and 0.5.1 have `OnCommandPrepared` and `OnCommandCompleted`, and older
+ones have none. The [consumer guide](consumer-guide.md) shows how to add the
+package to a project.
 
 A host that moves from 0.14.1 to 0.15.0 without changing its code parses every
 command line as before. One call that parsing never makes differs:

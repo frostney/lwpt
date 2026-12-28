@@ -58,8 +58,8 @@ identity. See [Mirrors](#mirrors).
 | [`healthcheck.sh`](../examples/registry/healthcheck.sh) | Reads `registry.toml` and fetches `<base-url>/.well-known/lwpt-registry` from the local listener. TLS is verified against the real host name. |
 | [`nginx.conf`](../examples/registry/nginx.conf) | A TLS-terminating proxy that re-encrypts to the registry. |
 
-The Dockerfile's defaults pin LWPT 1.0.0 and its published digests, so
-`docker build -t lwpt-registry:1.0.0 docs/examples/registry` needs no
+The Dockerfile's defaults pin LWPT 1.1.0 and its published digests, so
+`docker build -t lwpt-registry:1.1.0 docs/examples/registry` needs no
 arguments. For another release (0.8.0 or later, the first with the `registry`
 commands), override all three, taking the digests from that release's
 `lwpt-<version>-checksums.txt`:
