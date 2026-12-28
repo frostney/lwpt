@@ -17,6 +17,7 @@ program Semver.Test;
 {$mode delphi}{$H+}
 
 uses
+  StrUtils,
   SysUtils,
 
   Semver,
@@ -93,6 +94,8 @@ type
     procedure TestIncrementRefusesItsArguments;
     procedure TestCoerce;
     procedure TestCoerceFromTheRight;
+    procedure TestCoerceGeneratedTexts;
+    procedure TestCoerceLongText;
     procedure TestSimplifyRangeSortsVersions;
   end;
 
@@ -720,6 +723,101 @@ begin
   Expect<string>(Coerced('1.2.3.4-rc.x', Options)).ToBe('2.3.4-rc.x');
   { "é" is one character, so the version before it ends the text. }
   Expect<string>(Coerced('2-12rc'#$C3#$A9, Options)).ToBe('2.0.0-12rc');
+
+  { Versions within the prerelease or the build of an earlier one. }
+  Expect<string>(Coerced('1-a.2-b.3-c', Options)).ToBe('1.0.0-a.2-b.3-c');
+  Expect<string>(Coerced('1-a.2-b.3-c!', Options)).ToBe('1.0.0-a.2-b.3-c');
+  Expect<string>(Coerced('1-a.2-b.3-c.x!4', Options)).ToBe('4.0.0');
+  Expect<string>(Coerced('1-a.2-b..3-c!', Options)).ToBe('3.0.0-c');
+  Expect<string>(Coerced('1-a.2.x!', Options)).ToBe('1.0.0-a.2.x');
+  Expect<string>(Coerced('1-a.2.x!!', Options)).ToBe('2.0.0');
+  Expect<string>(Coerced('1-a.2+b.3+c.d!', Options)).ToBe('3.0.0');
+  Expect<string>(Coerced('1-a.2-b.01', Options)).ToBe('');
+  Expect<string>(Coerced('5-' + StringOfChar('a', 100) + '.6-b', Options)).
+    ToBe('5.0.0-' + StringOfChar('a', 100) + '.6-b');
+end;
+
+{ The fingerprint of what Coerce gave for these texts while it still read every
+  prerelease and build anew for each number (semver 0.1.4). }
+procedure TSemverFunctions.TestCoerceGeneratedTexts;
+const
+  PARTS: array[0..15] of string = ('0', '1', '12', '.', '.', '-', '+', 'a',
+    'rc', 'x', #$C3#$A9, ' ', '1.2.3', '-a.', '+b.', '.1');
+  TEXTS = 40000;
+  { A linear congruential generator, so that every compiler makes the same
+    texts. }
+  GENERATOR_SEED = 709;
+  GENERATOR_MULTIPLIER = 1103515245;
+  GENERATOR_INCREMENT = 12345;
+  GENERATOR_MASK = $7FFFFFFF;
+  { FNV-1a with 32 bits. }
+  FNV_OFFSET_BASIS = 2166136261;
+  FNV_PRIME = 16777619;
+  FINGERPRINT = 325759717;
+var
+  Hash, Seed: LongWord;
+  I, J, Mode: Integer;
+  Options: TSemverOptions;
+  Text: string;
+  Version: TSemver;
+
+  function Next(const ALimit: Integer): Integer;
+  begin
+    Seed := LongWord((QWord(Seed) * GENERATOR_MULTIPLIER +
+      GENERATOR_INCREMENT) and GENERATOR_MASK);
+    Result := Integer(Seed shr 8) mod ALimit;
+  end;
+
+  procedure AddToHash(const AText: string);
+  var
+    K: Integer;
+  begin
+    for K := 1 to Length(AText) do
+      Hash := LongWord((QWord(Hash xor Ord(AText[K])) * FNV_PRIME) and
+        High(LongWord));
+  end;
+
+begin
+  Seed := GENERATOR_SEED;
+  Hash := FNV_OFFSET_BASIS;
+  for I := 1 to TEXTS do
+  begin
+    Text := '';
+    for J := 0 to Next(18) do
+      if Next(60) = 0 then
+        { Around the longest identifier a version can have. }
+        Text := Text + StringOfChar('a', 245 + Next(15))
+      else
+        Text := Text + PARTS[Next(Length(PARTS))];
+    for Mode := 0 to 3 do
+    begin
+      Options := DefaultSemverOptions;
+      Options.RTL := Odd(Mode);
+      Options.IncludePrerelease := Mode >= 2;
+      if Coerce(Text, Options, Version) then
+        AddToHash(SemverToString(Version));
+      AddToHash(#10);
+    end;
+  end;
+  Expect<Int64>(Hash).ToBe(FINGERPRINT);
+end;
+
+{ Each number starts a version whose prerelease, build or last character reaches
+  to the end of the repeated text, so reading that anew would take minutes. }
+procedure TSemverFunctions.TestCoerceLongText;
+const
+  VERSIONS = 250000;
+var
+  Options: TSemverOptions;
+begin
+  Options := PrereleaseOptions;
+  Options.RTL := True;
+  Expect<string>(Coerced(DupeString('1-a.', VERSIONS) + '! 4.5.6', Options)).
+    ToBe('4.5.6');
+  Expect<string>(Coerced(DupeString('1-a.', VERSIONS) + 'a+' +
+    DupeString('b.', VERSIONS) + '! 4.5.6', Options)).ToBe('4.5.6');
+  Expect<string>(Coerced(DupeString('1-a.', VERSIONS) +
+    StringOfChar(#$80, VERSIONS) + ' 4.5.6', Options)).ToBe('4.5.6');
 end;
 
 procedure TSemverFunctions.TestSimplifyRangeSortsVersions;
@@ -743,6 +841,8 @@ begin
     TestIncrementRefusesItsArguments);
   Test('coerce text to a version', TestCoerce);
   Test('coerce from the right', TestCoerceFromTheRight);
+  Test('coerce generated texts as before', TestCoerceGeneratedTexts);
+  Test('coerce a long text from the right', TestCoerceLongText);
   Test('simplify a range over unsorted versions',
     TestSimplifyRangeSortsVersions);
 end;
