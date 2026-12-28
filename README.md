@@ -110,10 +110,9 @@ The five workspace packages live under `packages/<name>/` (per
 the root manifest auto-discovers them via `[workspaces]
 include = ["packages/*"]`. Per
 [ADR-0017](./docs/adr/0017-packages-lwpt-canonical.md), LWPT is the
-canonical source for every package — and GocciaScript (a sister project
-under the same owner) is the first named consumer, committed to Path A
-adoption (full toolchain migration to `lwpt build / install / test /
-format`). Phase 2 graduates individual packages to standalone repos
+canonical source for every package, and GocciaScript, a sister project
+under the same owner, builds with LWPT and takes four of them from its
+releases. Phase 2 graduates individual packages to standalone repos
 when warranted; the per-package roadmap lives in
 [`docs/contributor/packages.md`](./docs/contributor/packages.md).
 
@@ -351,10 +350,9 @@ rules](docs/contributor/tooling.md#command-completion-timing) for `lwpt init --s
 ## Notable canonical-version choices
 
 Per [ADR-0017](./docs/adr/0017-packages-lwpt-canonical.md), LWPT is
-the canonical source for every workspace package; the older
-GocciaScript copies of these units are frozen pending Path A
-adoption. The places where the LWPT-canonical version meaningfully
-differs from GocciaScript's older copy:
+the canonical source for every workspace package. Most of the
+units came from GocciaScript, and these are the places where LWPT's version was
+deliberately made different:
 
 - **`packages/httpclient/source/HTTPClient.ResponseReader.pas`** — collects
   a response in a byte buffer. `Copy(PAnsiChar(...))` truncates
@@ -379,8 +377,8 @@ differs from GocciaScript's older copy:
 - **`source/Platform.pas`** — renamed from `Goccia.Platform`.
 
 See [`docs/contributor/packages.md`](./docs/contributor/packages.md) for the complete
-package set + per-file divergence table + bootstrap chicken-and-egg
-story.
+package set, the units GocciaScript keeps its own copy of, and the
+bootstrap chicken-and-egg story.
 
 ## Documentation
 

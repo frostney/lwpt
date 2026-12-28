@@ -36,7 +36,7 @@ Building, testing, and releasing LWPT itself. Landing page: [`contributor/`](./c
 | [`deployment.md`](./contributor/deployment.md) | Platform tier matrix, release process, per-platform TLS backend (SChannel / SecureTransport / OpenSSL), macOS quarantine, codesigning policy |
 | [`ci.md`](./contributor/ci.md) | CI workflow shape (`ci.yml` / `release.yml` / `toolchain.yml`), trigger split, cross-build toolchain cache, install scripts |
 | [`testing.md`](./contributor/testing.md) | Repository-owned test groups, selector policy, fixture strategy, mock HTTP server, the binary-fetch regression, test inventory |
-| [`packages.md`](./contributor/packages.md) | The package set, divergence vs GocciaScript-older-copies, bootstrap chicken-and-egg, graduation roadmap (per [ADR-0017](./adr/0017-packages-lwpt-canonical.md)) |
+| [`packages.md`](./contributor/packages.md) | The package set, the units GocciaScript keeps its own copy of, bootstrap chicken-and-egg, graduation roadmap (per [ADR-0017](./adr/0017-packages-lwpt-canonical.md)) |
 
 ## Decision records
 
@@ -60,7 +60,7 @@ Building, testing, and releasing LWPT itself. Landing page: [`contributor/`](./c
 | [0014](./adr/0014-packages-extraction.md) | Workspace packages under `packages/<name>/` for HTTPClient / CLI / Semver / TOML (extended by ADR-0015 to add `testing`); `[workspaces]` auto-discovery; monorepo symlink/junction install |
 | [0015](./adr/0015-drop-export-testing-becomes-workspace-package.md) | `lwpt export` retired; `TestingPascalLibrary` graduates to the `testing` workspace package; subcommand surface 8 → 7 |
 | [0016](./adr/0016-tls-backend-per-platform.md) | TLS backend is platform-native (SChannel on Windows, SecureTransport on macOS, OpenSSL on Linux); CI guard prevents OpenSSL DLL dependency on Windows |
-| [0017](./adr/0017-packages-lwpt-canonical.md) | Packages are LWPT-canonical workspace projects; GocciaScript is the first named adopter committed to Path A (full toolchain adoption); supersedes [0003](./adr/0003-vendored-permanent-fork-graduation.md) |
+| [0017](./adr/0017-packages-lwpt-canonical.md) | Packages are LWPT-canonical workspace projects; names GocciaScript as the first adopter of the full toolchain; supersedes [0003](./adr/0003-vendored-permanent-fork-graduation.md) |
 | [0018](./adr/0018-install-transaction-module.md) | Install transaction moves behind a dedicated `LWPT.Install` module; hooks stay outside, frozen remains verification-only, and lockfile/cfg commits are owned by the transaction seam; the install lock is shared with `lwpt repair` since [0053](./adr/0053-install-lock-ownership-and-reclamation.md) |
 | [0019](./adr/0019-add-remove-subcommands.md) | `lwpt add` + `lwpt remove` as manifest-editing frontends to the install transaction; install-before-write ordering; lockfile-diff pruning of orphaned modules + archives (plain `install` prunes replaced archives since [0054](./adr/0054-install-prunes-replaced-archives.md)); subcommand surface 7 → 9 |
 | [0020](./adr/0020-isolated-build-sessions.md) | Invocation-private compiler staging, revalidated short-lock publication, session-safe clean, and repair reclamation |
