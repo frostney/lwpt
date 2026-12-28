@@ -1254,7 +1254,7 @@ target = { os = "{platform.os}", architecture = "{platform.arch}" }
 
 Every string in `target` takes the [placeholders](#placeholders) of `source` and `output`.
 `{platform.os}` gives `darwin`, `linux`, `windows`, `freebsd`, `netbsd`,
-`openbsd`, `android`, `aix` or `solaris`, and `{platform.arch}` gives `x86_64`,
+`openbsd`, `dragonfly`, `android`, `aix` or `solaris`, and `{platform.arch}` gives `x86_64`,
 `aarch64`, `x86`, `arm`, `powerpc64` or `powerpc`. The FPC driver reads
 `windows` with `x86` as `win32` and `i386`, `windows` with `x86_64` or
 `aarch64` as `win64`, and `x86` as `i386` on every system. The Delphi, Blaise

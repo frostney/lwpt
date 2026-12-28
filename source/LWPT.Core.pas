@@ -195,6 +195,11 @@ function  PathContains(const AParent, AChild: string): Boolean;
 { True when both paths resolve to the same filesystem object. }
 function  PathsReferToSameObject(const A, B: string): Boolean;
 function  HasMultipleFileLinks(const APath: string): Boolean;
+{$IF DEFINED(BSD) AND NOT DEFINED(DARWIN)}
+{ A move that must not replace a file gives it both names for a moment here.
+  If the process stopped then, remove the temporary name beside APath. }
+procedure RemoveLeftoverName(const APath: string);
+{$ENDIF}
 function  ResolvedDirectory(const ADirectory: string): string;
 { Resolve the deepest existing directory without creating any missing
   output parents. Preserve the final filename, which can be replaced. }
@@ -220,6 +225,10 @@ function  AtomicMoveFile(const ASrc, ADst: string): Boolean;
 function  AtomicMoveFileIfUnchanged(const ASrc, ADst, APreviousHash: string;
   out AChanged: Boolean; const ARequireAbsent: Boolean = False): Boolean;
 {$IFDEF UNIX}
+{ The error of a failed FpOpenDir, or of FindFirst, which calls it. Free
+  Pascal records -1 on the BSDs when a directory cannot be opened. Opening it
+  again gives the error. }
+function  OpenDirectoryError(const ADirectory: string): cint;
 { Unix directory-relative operations shared by the registry and scaffold.
   Like openat, these C calls report failure through the C library's errno. }
 function  MakeDirectoryAt(ADirectory: cint; APath: PChar; AMode: mode_t): cint;
@@ -230,10 +239,11 @@ function  RenameAt(AFrom: cint; AName: PChar; ATo: cint; ATarget: PChar): cint;
   cdecl; external 'c' name 'renameat';
 { Callers compare this status with FpFStat's, so both must fill the same
   record. On 32-bit Linux, glibc lays out its record differently from the
-  kernel's, which Free Pascal declares; there this asks the kernel. }
+  kernel's, which Free Pascal declares. FreeBSD 12 changed its record, and
+  Free Pascal 3.2.2 declares the earlier one. There this asks the kernel. }
 function  StatusAt(ADirectory: cint; AName: PChar; var AInfo: BaseUnix.Stat;
   AFlags: cint): cint;
-  {$IF NOT DEFINED(LINUX) OR DEFINED(CPU64)}
+  {$IF NOT DEFINED(FREEBSD) AND (NOT DEFINED(LINUX) OR DEFINED(CPU64))}
   cdecl; external 'c' name 'fstatat';
   {$ENDIF}
 { Unlike the direct C calls, this wrapper reports errors via FpGetErrNo. }
@@ -568,7 +578,7 @@ implementation
 
 uses
   {$IFDEF UNIX}
-  {$IFDEF LINUX}
+  {$IF DEFINED(LINUX) OR DEFINED(FREEBSD)}
   Syscall,
   {$ENDIF}
   InitC
@@ -1123,6 +1133,24 @@ end;
   index on Windows. False when either path does not resolve. This is
   the stat-level complement to the lexical PathContains. }
 {$IFDEF UNIX}
+function OpenDirectoryError(const ADirectory: string): cint;
+{$IF NOT DEFINED(LINUX) AND NOT DEFINED(DARWIN)}
+var
+  Descriptor: cint;
+{$ENDIF}
+begin
+  Result := FpGetErrNo;
+  {$IF NOT DEFINED(LINUX) AND NOT DEFINED(DARWIN)}
+  if Result <> -1 then Exit;
+  Descriptor := FpOpen(PChar(ADirectory), O_RDONLY);
+  Result := FpGetErrNo;
+  if Descriptor < 0 then Exit;
+  { Something else changed meanwhile. The caller still got no listing. }
+  FpClose(Descriptor);
+  Result := ESysEIO;
+  {$ENDIF}
+end;
+
 function PathsReferToSameObject(const A, B: string): Boolean;
 var SA, SB: BaseUnix.Stat;
 begin
@@ -2242,13 +2270,19 @@ end;
 
 const
   FileDigestPrefix = 'file:';
+  CopyTag = 'copy';
+  DisplacedTag = 'saved';
+  IncomingTag = 'incoming';
+  RollbackTag = 'rollback';
   DigestHexLength = 64;
 
 function SnapshotPathHash(const APath: string): string; forward;
 
 {$IFDEF UNIX}
 const
-  CurrentDirectoryFD = {$IFDEF DARWIN}-2{$ELSE}-100{$ENDIF};  { AT_FDCWD }
+  { AT_FDCWD }
+  CurrentDirectoryFD = {$IF DEFINED(DARWIN)}-2{$ELSEIF DEFINED(DRAGONFLY)}-328243{$ELSE}-100{$ENDIF};
+  {$IF DEFINED(LINUX) OR DEFINED(DARWIN)}
   ExchangeFlag = 2;  { RENAME_SWAP on macOS, RENAME_EXCHANGE on Linux }
   { The destination must be absent at the instant of the rename. }
   {$IFDEF DARWIN}
@@ -2279,18 +2313,23 @@ function RenameWithFlags(AFrom: cint; AName: PChar; ATo: cint; ATarget: PChar;
   AFlags: cuint): cint; cdecl; external 'c' name 'renameat2';
   {$ENDIF}
   {$ENDIF}
+  {$ENDIF}
 
-{$IF DEFINED(LINUX) AND NOT DEFINED(CPU64)}
+{$IF DEFINED(FREEBSD) OR (DEFINED(LINUX) AND NOT DEFINED(CPU64))}
 function StatusAt(ADirectory: cint; AName: PChar; var AInfo: BaseUnix.Stat;
   AFlags: cint): cint;
 const
-  { Free Pascal's name for the fstatat64 call differs between processors. }
+  { Free Pascal's name for the call differs between processors. Its 3.2.2 for
+    FreeBSD has none and reads the record of FreeBSD 11, which this call
+    fills. }
   {$IF DECLARED(syscall_nr_fstatat64)}
   StatusNumber = syscall_nr_fstatat64;
   {$ELSEIF DECLARED(syscall_nr_sys_fstatat64)}
   StatusNumber = syscall_nr_sys_fstatat64;
-  {$ELSE}
+  {$ELSEIF DECLARED(syscall_nr_fstatat)}
   StatusNumber = syscall_nr_fstatat;
+  {$ELSEIF DEFINED(FREEBSD)}
+  StatusNumber = 493;
   {$ENDIF}
 begin
   Result := Do_SysCall(StatusNumber, ADirectory, TSysParam(AName),
@@ -2300,6 +2339,7 @@ begin
 end;
 {$ENDIF}
 
+{$IF DEFINED(LINUX) OR DEFINED(DARWIN)}
 function RenameExclusiveAt(AFrom: LongInt; AName: PChar; ATo: LongInt; ATarget: PChar): Boolean;
 begin
   Result := RenameWithFlags(AFrom, AName, ATo, ATarget, NoReplaceFlag) = 0;
@@ -2307,6 +2347,74 @@ begin
   { The Linux syscall above already sets the RTL errno. }
   if not Result then FpSetErrNo(InitC.cerrno);
   {$ENDIF}
+end;
+{$ELSE}
+function LinkAt(AFrom: cint; AName: PChar; ATo: cint; ATarget: PChar;
+  AFlags: cint): cint; cdecl; external 'c' name 'linkat';
+
+{ FreeBSD before 15.1 and the other BSDs have no rename that refuses an
+  existing destination. linkat and mkdirat do refuse one. So a file has both
+  names for a moment, and a directory replaces an empty one made just before
+  it. rename refuses to replace a directory that something was put into
+  meanwhile. }
+function RenameExclusiveAt(AFrom: LongInt; AName: PChar; ATo: LongInt; ATarget: PChar): Boolean;
+const
+  {$I LWPT.FileFlags.inc}
+  PlaceholderMode = &700;
+var
+  ErrorCode: LongInt;
+  Info: BaseUnix.Stat;
+  RemoveFlag: cint;
+begin
+  Result := False;
+  ErrorCode := 0;
+  RemoveFlag := 0;
+  if StatusAt(AFrom, AName, Info, NoFollowStatusFlag) <> 0 then
+    ErrorCode := InitC.cerrno
+  else if FpS_ISDIR(Info.st_mode) then
+  begin
+    RemoveFlag := RemoveDirectoryFlag;
+    if MakeDirectoryAt(ATo, ATarget, PlaceholderMode) <> 0 then
+      ErrorCode := InitC.cerrno
+    else Result := RenameAt(AFrom, AName, ATo, ATarget) = 0;
+  end
+  else if LinkAt(AFrom, AName, ATo, ATarget, 0) <> 0 then
+    ErrorCode := InitC.cerrno
+  else
+    { RemoveLeftoverName in another process may have removed it already. }
+    Result := (UnlinkAt(AFrom, AName, 0) = 0) or (InitC.cerrno = ESysENOENT);
+  if Result then Exit;
+  if ErrorCode = 0 then
+  begin
+    ErrorCode := InitC.cerrno;
+    UnlinkAt(ATo, ATarget, RemoveFlag);
+  end;
+  FpSetErrNo(ErrorCode);
+end;
+{$ENDIF}
+{$ENDIF}
+
+{$IF DEFINED(BSD) AND NOT DEFINED(DARWIN)}
+procedure RemoveLeftoverName(const APath: string);
+const
+  Tags: array[0..3] of string = (CopyTag, IncomingTag, RollbackTag, DisplacedTag);
+var
+  Directory, Tag, Other: string;
+  Entry: TLWPTDirectoryEntry;
+  Info, OtherInfo: BaseUnix.Stat;
+begin
+  if (FpLStat(APath, Info) <> 0) or not FpS_ISREG(Info.st_mode)
+    or (Info.st_nlink < 2) then Exit;
+  Directory := ExtractFileDir(APath);
+  if Directory = '' then Directory := '.';
+  for Tag in Tags do
+    for Entry in ListDirectoryEntries(Directory, ExtractFileName(APath)
+      + TmpPathDelimiter + Tag + TmpPathDelimiter + '*' + TmpPathExtension, faAnyFile) do
+    begin
+      Other := DirectoryPrefix(Directory) + Entry.Name;
+      if (FpLStat(Other, OtherInfo) = 0) and (OtherInfo.st_dev = Info.st_dev)
+        and (OtherInfo.st_ino = Info.st_ino) then LongPathDeleteFile(Other);
+    end;
 end;
 {$ENDIF}
 
@@ -2363,7 +2471,13 @@ begin
     Windows ReplaceFileW can leave the path briefly absent (see
     ReplaceFileInOneOperation). }
   if not PreviousStillCurrent then Exit(False);
+  {$IF DEFINED(BSD) AND NOT DEFINED(DARWIN)}
+  { Give a new file its second name only beside it, where RemoveLeftoverName
+    looks for one. }
+  if not ARequireAbsent and Publish(ASrc) then
+  {$ELSE}
   if Publish(ASrc) then
+  {$ENDIF}
   begin
     {$IFDEF INSTALL_TESTING}
     if (APreviousHash <> '') and (ExtractFileName(ADst) = MANIFEST_FILE)
@@ -2380,7 +2494,7 @@ begin
     A crash can leave the sibling or source behind. Readers never see a
     partial copy at the destination, but on Windows the path can briefly
     disappear during replacement. }
-  StagedCopy := MakeSiblingTmpPath(ADst, 'copy');
+  StagedCopy := MakeSiblingTmpPath(ADst, CopyTag);
   Result := False;
   try
     if not CopyFileContent(ASrc, StagedCopy) then Exit;
@@ -2538,6 +2652,17 @@ begin
     if not (AValue[i] in ['0'..'9', 'a'..'f']) then Exit(False);
 end;
 
+{ ATarget is a new name that nothing else uses. The BSDs' exclusive rename
+  is not one step, and could remove a file saved in between. }
+function MoveAside(const APath, ATarget: string): Boolean;
+begin
+  {$IF DEFINED(LINUX) OR DEFINED(DARWIN) OR DEFINED(MSWINDOWS)}
+  Result := AtomicCreatePath(APath, ATarget);
+  {$ELSE}
+  Result := FpRename(APath, ATarget) = 0;
+  {$ENDIF}
+end;
+
 { Claim the candidate before checking its bytes. If an editor saved
   between the journal check and the rename, return that exact object
   without replacing anything that arrived afterwards. }
@@ -2546,12 +2671,12 @@ var
   Held: string;
   Unchanged: Boolean;
 begin
-  Held := MakeSiblingTmpPath(APath, 'rollback');
+  Held := MakeSiblingTmpPath(APath, RollbackTag);
   {$IFDEF INSTALL_TESTING}
   if TestSeamValue('SAVE_BEFORE_PATCH_ROLLBACK') = '1' then
     AtomicWriteBytes(APath, ExtractFileDir(APath), TBytes.Create(66));
   {$ENDIF}
-  if not AtomicCreatePath(APath, Held) then Exit(not PathExists(APath));
+  if not MoveAside(APath, Held) then Exit(not PathExists(APath));
   Result := False;
   Unchanged := False;
   try
@@ -2582,8 +2707,8 @@ begin
   Expected := FileDigestPrefix + AExpectedHash;
   AChanged := SnapshotPathHash(ADst) <> Expected;
   if AChanged then Exit;
-  Stage := MakeSiblingTmpPath(ADst, 'incoming');
-  Displaced := MakeSiblingTmpPath(ADst, 'saved');
+  Stage := MakeSiblingTmpPath(ADst, IncomingTag);
+  Displaced := MakeSiblingTmpPath(ADst, DisplacedTag);
   if not CopyFileContent(ASrc, Stage) then Exit;
   Exchanged := False;
   try
@@ -2594,16 +2719,20 @@ begin
        or (ARecovery and (TestSeamValue('SAVE_DURING_PATCH') = 'rollback')) then
       AtomicWriteBytes(ADst, ExtractFileDir(ADst), TBytes.Create(68));
     {$ENDIF}
-    {$IFDEF UNIX}
+    {$IF DEFINED(LINUX) OR DEFINED(DARWIN)}
     { The swapped-out path now contains the exact object we displaced. }
     Displaced := Stage;
     Exchanged := RenameWithFlags(CurrentDirectoryFD, PChar(Stage),
       CurrentDirectoryFD, PChar(ADst), ExchangeFlag) = 0;
-    {$ENDIF}
+    {$ELSE}
     {$IFDEF MSWINDOWS}
     Exchanged := LWPTReplaceFileW(PWideChar(WindowsExtendedPath(ADst)),
       PWideChar(WindowsExtendedPath(Stage)), PWideChar(WindowsExtendedPath(Displaced)),
       0, nil, nil);
+    {$ELSE}
+    { The BSDs cannot swap two names. }
+    Exchanged := MoveAside(ADst, Displaced) and AtomicCreatePath(Stage, ADst);
+    {$ENDIF}
     if not Exchanged and PathExists(Displaced) then
       if not AtomicCreatePath(Displaced, ADst) then
         WriteLn(StdErr, 'warning: retained displaced file at ', Displaced);
@@ -2624,6 +2753,38 @@ begin
     if not Exchanged and LongPathFileExists(Stage) then LongPathDeleteFile(Stage);
   end;
 end;
+
+{$IF NOT DEFINED(LINUX) AND NOT DEFINED(DARWIN) AND NOT DEFINED(MSWINDOWS)}
+{ The BSDs cannot swap two names, so a process that stops within
+  ReplaceAuthoredPatch can leave ADestination absent and its last content
+  beside it. Give that file its name back. False when a file stays there that
+  only the user can place: an editor's save, or any on a file system without
+  hard links. }
+function RestoreDisplaced(const ADestination, AExpected, APublished: string): Boolean;
+var
+  Directory, Digest, Saved, Retained: string;
+  Entry: TLWPTDirectoryEntry;
+begin
+  Result := True;
+  if PathExists(ADestination) then Exit;
+  Retained := '';
+  Directory := ExtractFileDir(ADestination);
+  if Directory = '' then Directory := '.';
+  for Entry in ListDirectoryEntries(Directory, ExtractFileName(ADestination)
+    + TmpPathDelimiter + DisplacedTag + TmpPathDelimiter + '*', faAnyFile) do
+  begin
+    Saved := DirectoryPrefix(Directory) + Entry.Name;
+    Digest := SnapshotPathHash(Saved);
+    if ((Digest = AExpected) or (Digest = APublished))
+      and AtomicCreatePath(Saved, ADestination) then Exit;
+    Retained := Saved;
+  end;
+  Result := Retained = '';
+  if not Result then
+    WriteLn(StdErr, 'warning: "', ADestination, '" is missing and "', Retained,
+      '" holds its last content. Rename that file back or remove it, then try again');
+end;
+{$ENDIF}
 
 function ReadRetainedPath(const ABackupPath: string;
   out ADestination, AExpected, APublished: string): Boolean;
@@ -2678,6 +2839,9 @@ begin
     or (Destination <> ADestination) then Exit;
   if Published <> '' then
   begin
+    {$IF NOT DEFINED(LINUX) AND NOT DEFINED(DARWIN) AND NOT DEFINED(MSWINDOWS)}
+    if not RestoreDisplaced(ADestination, Expected, Published) then Exit;
+    {$ENDIF}
     { A partial transaction may never have published, or another
       writer may have saved or deleted the file since publication. }
     if SnapshotPathHash(ADestination) <> Published then

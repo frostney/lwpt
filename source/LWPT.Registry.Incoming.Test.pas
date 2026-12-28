@@ -5,6 +5,7 @@ program LWPT.Registry.Incoming.Test;
 uses
   {$IFDEF UNIX}
   cthreads,
+  BaseUnix,
   {$ENDIF}
   Classes,
   SyncObjs,
@@ -445,15 +446,12 @@ begin
     FHookRelease.SetEvent;
     if Assigned(Admission) then
     begin
-      Admission.WaitFor;
+      { Not WaitFor: a thread can be joined only once. }
+      while not Admission.Finished do Sleep(1);
       Admission.Upload.Free;
       Admission.Free;
     end;
-    if Assigned(Completion) then
-    begin
-      Completion.WaitFor;
-      Completion.Free;
-    end;
+    Completion.Free;
     Upload.Free;
     Incoming.Free;
   end;
@@ -589,22 +587,19 @@ begin
     Expect<Boolean>(FileExists(Incoming.CompletedPath(Old))).ToBe(False);
     Expect<Boolean>(FileExists(Incoming.CompletedPath(Fresh))).ToBe(True);
     Expect<Boolean>(Completion.Outcome = ruoCreated).ToBe(True);
+    {$IF DEFINED(BSD) AND NOT DEFINED(DARWIN)}
+    { A move that stopped halfway leaves the file its old name too. }
+    Expect<Integer>(FpLink(PAnsiChar(Incoming.CompletedPath(HexOf('hello'))),
+      PAnsiChar(FScratch + '/held'))).ToBe(0);
+    {$ENDIF}
     Incoming.Adopt(HexOf('hello'));
     Expect<Boolean>(FileExists(Incoming.ObjectPath(HexOf('hello')))).ToBe(True);
     Expect<Boolean>(FileExists(Incoming.CompletedPath(HexOf('hello'))))
       .ToBe(False);
   finally
     FHookRelease.SetEvent;
-    if Assigned(Sweeper) then
-    begin
-      Sweeper.WaitFor;
-      Sweeper.Free;
-    end;
-    if Assigned(Completion) then
-    begin
-      Completion.WaitFor;
-      Completion.Free;
-    end;
+    Sweeper.Free;
+    Completion.Free;
     Upload.Free;
     Incoming.Free;
   end;

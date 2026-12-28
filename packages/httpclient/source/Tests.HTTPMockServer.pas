@@ -63,6 +63,7 @@ type
     FBytesPerWrite: Integer;
     FInitialDelayMilliseconds: Integer;
     FThread: TThread;
+    FThreadJoined: Boolean;
     FWriteDelayMilliseconds: Integer;
     FResponse: TBytes;
     FReceivedRequest: TBytes;
@@ -71,6 +72,7 @@ type
     {$IFDEF MSWINDOWS}
     FWinSockStarted: Boolean;
     {$ENDIF}
+    procedure JoinThread;
   public
     constructor Create(const ARawResponse: TBytes); overload;
     constructor Create(const ARawResponse: TBytes;
@@ -757,7 +759,7 @@ begin
   if Assigned(FThread) then
   begin
     TMockServerThread(FThread).Stop;
-    FThread.WaitFor;
+    JoinThread;
     FThread.Free;
   end;
   {$IF DEFINED(UNIX) OR DEFINED(MSWINDOWS)}
@@ -794,6 +796,14 @@ begin
   {$ENDIF}
 end;
 
+{ POSIX leaves a second join of a thread undefined. OpenBSD can wait forever. }
+procedure TMockHTTPServer.JoinThread;
+begin
+  if FThreadJoined then Exit;
+  FThread.WaitFor;
+  FThreadJoined := True;
+end;
+
 procedure TMockHTTPServer.WaitForAccepted;
 begin
   {$IF DEFINED(UNIX) OR DEFINED(MSWINDOWS)}
@@ -826,7 +836,7 @@ begin
     end;
     Sleep(1);
   end;
-  FThread.WaitFor;
+  JoinThread;
   FReceivedRequest := TMockServerThread(FThread).ReceivedRequest;
   Result := True;
 end;

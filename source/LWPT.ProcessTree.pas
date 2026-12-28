@@ -294,6 +294,7 @@ uses
   LWPT.WatchState,
   {$IFDEF UNIX}
   BaseUnix,
+  InitC,
   Termio
   {$ENDIF}
   {$IFDEF MSWINDOWS}
@@ -498,18 +499,6 @@ function CRaise(const ASignal: LongInt): LongInt; cdecl;
   external name 'raise';
   {$ENDIF}
 
-{ Failures of the libc externals above land in libc's errno. On Linux that
-  is a different threadvar from the one FpGetErrNo reads (the RTL maintains
-  its own for its raw-syscall wrappers), so libc errors must be read
-  through libc's accessor -- FpGetErrNo there returns whatever stale code
-  the last RTL call left behind. }
-function CErrnoLocation: PInteger; cdecl;
-  {$IFDEF LINUX}
-  external 'c' name '__errno_location';
-  {$ELSE}
-  external name '__error';
-  {$ENDIF}
-
 function SignalHandlerFailed(const AHandler: Pointer): Boolean; inline;
 begin
   Result := PtrUInt(AHandler) = High(PtrUInt);
@@ -532,10 +521,14 @@ function CSelect(const ADescriptorCount: LongInt; const AReadSet, AWriteSet,
   external name 'select';
   {$ENDIF}
 
+type
+  { id_t, which holds the process ID that waitid takes. }
+  TLWPTWaitID = {$IF DEFINED(FREEBSD) OR DEFINED(DRAGONFLY)}Int64{$ELSE}LongInt{$ENDIF};
+
 { waitid(2) with WSTOPPED|WNOHANG|WNOWAIT detects a child stopped before exec
   without reaping an exited or signalled child whose status TProcess owns. }
-function CWaitID(const AIdType, AId: LongInt; const ASigInfo: Pointer;
-  const AOptions: LongInt): LongInt; cdecl;
+function CWaitID(const AIdType: LongInt; const AId: TLWPTWaitID;
+  const ASigInfo: Pointer; const AOptions: LongInt): LongInt; cdecl;
   {$IFDEF LINUX}
   external 'c' name 'waitid';
   {$ELSE}
@@ -543,27 +536,43 @@ function CWaitID(const AIdType, AId: LongInt; const ASigInfo: Pointer;
   {$ENDIF}
 
 const
-  WaitIDProcessType = 1; { POSIX P_PID }
-  {$IFDEF DARWIN}
+  { P_PID, WSTOPPED and WNOWAIT, whose values each system chooses. }
+  {$IF DEFINED(DARWIN)}
+  WaitIDProcessType = 1;
   WaitIDStoppedFlag = $00000008;
   WaitIDNoWaitFlag = $00000020;
-  {$ELSE}
-  {$IFDEF LINUX}
+  {$ELSEIF DEFINED(LINUX)}
+  WaitIDProcessType = 1;
   WaitIDStoppedFlag = $00000002;
   WaitIDNoWaitFlag = $01000000;
+  {$ELSEIF DEFINED(FREEBSD) OR DEFINED(DRAGONFLY)}
+  WaitIDProcessType = 0;
+  WaitIDStoppedFlag = $00000002;
+  WaitIDNoWaitFlag = $00000008;
+  {$ELSEIF DEFINED(OPENBSD)}
+  WaitIDProcessType = 2;
+  WaitIDStoppedFlag = $00000002;
+  WaitIDNoWaitFlag = $00000010;
+  {$ELSEIF DEFINED(NETBSD)}
+  WaitIDProcessType = 1;
+  WaitIDStoppedFlag = $00000002;
+  WaitIDNoWaitFlag = $00010000;
   {$ELSE}
-  {$ERROR Define waitid WSTOPPED and WNOWAIT constants for this Unix target}
+  {$ERROR Define waitid P_PID, WSTOPPED and WNOWAIT constants for this Unix target}
   {$ENDIF}
+  {$IFDEF DRAGONFLY}
+  ChildStoppedCode = 5; { CLD_STOPPED }
   {$ENDIF}
   ExecWaitPollMilliseconds = 10;
   ExecFailureReapGraceMilliseconds = 100;
 
 type
-  { Zeroed buffer large enough for siginfo_t on every Unix target; si_signo is
-    the first LongInt on both Linux and Darwin. }
+  { Zeroed buffer large enough for siginfo_t on every Unix target. si_signo is
+    the first LongInt on all of them. DragonFly leaves it zero for a stopped
+    child and sets only si_code, the third. }
   TLWPTWaitIDSigInfo = record
-    Signo: LongInt;
-    Padding: array[0..63] of LongInt;
+    Signo, ErrorNumber, Code: LongInt;
+    Padding: array[0..61] of LongInt;
   end;
 
 function ChildIsStoppedBeforeExec(const AChildPID: LongInt): Boolean;
@@ -577,8 +586,9 @@ begin
   repeat
     WaitResult := CWaitID(WaitIDProcessType, AChildPID, @Info,
       WaitIDStoppedFlag or WNOHANG or WaitIDNoWaitFlag);
-  until (WaitResult >= 0) or (CErrnoLocation()^ <> ESysEINTR);
-  Result := (WaitResult = 0) and (Info.Signo = SIGCHLD);
+  until (WaitResult >= 0) or (InitC.cerrno <> ESysEINTR);
+  Result := (WaitResult = 0)
+    and {$IFDEF DRAGONFLY}(Info.Code = ChildStoppedCode){$ELSE}(Info.Signo = SIGCHLD){$ENDIF};
 end;
 
 { Waits on the non-blocking close-on-exec guard pipe until the child closes it
@@ -685,7 +695,7 @@ begin
   begin
     if Script^.RejectionTakesEffect then
       CSetProcessGroup(APID, AProcessGroupID);
-    CErrnoLocation()^ := ESysEPERM;
+    InitC.cerrno := ESysEPERM;
     Exit(-1);
   end;
   {$ENDIF}
@@ -739,7 +749,7 @@ begin
   begin
     if Attempt > 1 then PauseBeforeGroupSetupRetryAfterFork;
     if SetProcessGroup(0, 0) = 0 then Exit(True);
-    if CErrnoLocation()^ <> ESysEPERM then Exit(False);
+    if InitC.cerrno <> ESysEPERM then Exit(False);
     if LeadsOwnProcessGroup then Exit(True);
   end;
   Result := False;
@@ -757,7 +767,7 @@ begin
     <= ProcessTreeParentGroupScript.ScriptedQueries then
   begin
     if ProcessTreeParentGroupScript.QueryResult = LibcCallFailed then
-      CErrnoLocation()^ := ProcessTreeParentGroupScript.QueryErrorCode;
+      InitC.cerrno := ProcessTreeParentGroupScript.QueryErrorCode;
     Exit(ProcessTreeParentGroupScript.QueryResult);
   end;
   {$ENDIF}
@@ -773,7 +783,7 @@ begin
   if ProcessGroupID = APID then Exit(pgqLeader);
   if ProcessGroupID = LibcCallFailed then
   begin
-    ErrorCode := CErrnoLocation()^;
+    ErrorCode := InitC.cerrno;
     { Darwin cannot query an exited child. Its exit status still reaches
       the caller through the ordinary wait. }
     if ErrorCode = ESysESRCH then Exit(pgqExited);
@@ -804,7 +814,7 @@ begin
       the benign post-exec EACCES race reads as a stale unrelated code and
       kills a healthy child. EACCES proves the child has passed the pre-exec
       fork handler; ESRCH means it has already exited. }
-    AErrorCode := CErrnoLocation()^;
+    AErrorCode := InitC.cerrno;
     if AErrorCode in [ESysEACCES, ESysESRCH] then Exit(True);
     if AErrorCode <> ESysEPERM then Exit(False);
     if QueryChildProcessGroup(APID) in [pgqLeader, pgqExited] then
@@ -1176,11 +1186,13 @@ begin
   FControlWriteHandle := -1;
   FChildControlReadHandle := -1;
   {$IFDEF UNIX}
-  if FpPipe(StatusPipe) <> 0 then RaiseLastOSError;
+  { On FreeBSD and DragonFly, FpPipe can return the first descriptor
+    instead of 0. }
+  if FpPipe(StatusPipe) = -1 then RaiseLastOSError;
   FStatusReadHandle := StatusPipe[0];
   FChildStatusWriteHandle := StatusPipe[1];
   try
-    if FpPipe(ControlPipe) <> 0 then RaiseLastOSError;
+    if FpPipe(ControlPipe) = -1 then RaiseLastOSError;
     FChildControlReadHandle := ControlPipe[0];
     FControlWriteHandle := ControlPipe[1];
     if (FpFcntl(FStatusReadHandle, F_SetFD, FD_CLOEXEC) < 0)
@@ -1818,7 +1830,7 @@ end;
 
 procedure TLWPTUnixExecGuard.ForkWithExecPipe;
 begin
-  if FpPipe(FExecPipe) <> 0 then RaiseLastOSError;
+  if FpPipe(FExecPipe) = -1 then RaiseLastOSError;
   try
     if not PrepareExecPipeDescriptor(FExecPipe[0])
        or not PrepareExecPipeDescriptor(FExecPipe[1])
@@ -3171,7 +3183,7 @@ begin
   PreviousPipeHandler := CSignal(SIGPIPE, Pointer(1));
   if SignalHandlerFailed(PreviousPipeHandler) then RaiseLastOSError;
   try
-    if FpPipe(SignalPipe) <> 0 then
+    if FpPipe(SignalPipe) = -1 then
     begin
       ErrorCode := FpGetErrNo;
       raise EOSError.CreateFmt(

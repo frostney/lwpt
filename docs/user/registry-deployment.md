@@ -95,7 +95,8 @@ the directory group-writable.
 If the CLI or the origin log reports `registry_directory_permissions`,
 stop the service and check the root **and its subdirectories**. Restore the
 service account as owner. On Unix remove group and other write permission
-and check ACLs for additional write grants. On Windows remove write grants
+and check ACLs for additional write grants. FreeBSD accepts an NFSv4 access
+list, as on ZFS, only when it says no more than the mode. On Windows remove write grants
 to other accounts. The registry permits the service identity, owner rights,
 SYSTEM and local administrators. LWPT does not fix permissions automatically.
 
@@ -587,15 +588,17 @@ retention or checkpointed-history design would need a protocol change.
   listener and TLS there, but this guide covers only Linux containers. A
   hard-killed Windows server can leave its CNG key container behind. A
   macOS server recovers its temporary keychain at the next start.
-- **Storage.** The data directory must be on a local file system that
-  supports atomic rename, including exclusive rename that refuses to replace
-  an existing file, and operating-system advisory locks. Keep the staging
-  and destination directories on the same file system. Use paths without
-  symbolic links or reparse points. LWPT refuses staged files with more
-  than one hard link. Network and shared file systems are not supported.
-  Private files rely on POSIX mode `0600` or a Windows owner ACL. Restore a
-  data directory onto the same operating system family. Cross-OS moves
-  are untested.
+- **Storage.** The data directory must be on a local file system that supports
+  atomic rename, including exclusive rename that refuses to replace an existing
+  file, and operating-system advisory locks. FreeBSD, OpenBSD, NetBSD and
+  DragonFly make that rename from a hard link, so there the file system must
+  support hard links too. Keep the staging and destination directories on the
+  same file system. Use paths without symbolic links or reparse points. LWPT
+  refuses staged files with more than one hard link. On those four systems it
+  accepts two on a file staged earlier, because a rename that stopped halfway
+  leaves the second. Network and shared file systems are not supported. Private
+  files rely on POSIX mode `0600` or a Windows owner ACL. Restore a data
+  directory onto the same operating system family. Cross-OS moves are untested.
 - **Time.** Run a synchronized UTC clock. Origins refuse to commit while
   their clock is behind the active checkpoint, and mirrors refuse to sync
   while theirs is behind the accepted clock floor. Containers share the

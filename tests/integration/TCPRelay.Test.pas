@@ -19,6 +19,7 @@ uses
   Classes,
   SysUtils,
 
+  HTTPClient.SocketSupport,
   TestingPascalLibrary,
   Tests.ProcessSupport,
   Tests.RegistryHTTP,
@@ -236,7 +237,7 @@ begin
 end;
 
 { Darwin raises SIGPIPE on a send to a closed peer unless the socket opts
-  out; Linux sends use MSG_NOSIGNAL instead. }
+  out; elsewhere sends use MSG_NOSIGNAL instead. }
 procedure PreventSigPipe(const ASocket: TSocket);
 {$IFDEF DARWIN}
 const
@@ -342,11 +343,7 @@ begin
   while not Terminated do
   begin
     if not PollSocket(FClient, True) then Continue;
-    {$IFDEF UNIX}
-    Sent := fpSend(FClient, @Chunk[0], SizeOf(Chunk), {$IFDEF LINUX}$4000{$ELSE}0{$ENDIF});
-    {$ELSE}
-    Sent := WinSock2.send(FClient, Chunk[0], SizeOf(Chunk), 0);
-    {$ENDIF}
+    Sent := SendSocketBytes(FClient, @Chunk[0], SizeOf(Chunk));
     { A closed relay gives EPIPE or a reset; stop flooding. }
     if Sent = 0 then Exit;
     if Sent < 0 then

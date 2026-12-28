@@ -291,7 +291,6 @@ begin
       Sleep(5);
     if Worker.Finished then
     begin
-      Worker.WaitFor;
       Worker.CleanupChild;
       Worker.Free;
     end

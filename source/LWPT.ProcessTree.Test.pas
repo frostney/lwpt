@@ -1561,7 +1561,7 @@ function CreateCloseOnExecPipe(out APipe: TFilDes): Boolean;
 begin
   APipe[0] := -1;
   APipe[1] := -1;
-  if FpPipe(APipe) <> 0 then Exit(False);
+  if FpPipe(APipe) = -1 then Exit(False);
   if (FpFcntl(APipe[0], F_SetFD, PipeCloseOnExecFlag) < 0)
      or (FpFcntl(APipe[1], F_SetFD, PipeCloseOnExecFlag) < 0) then
   begin
@@ -1635,7 +1635,6 @@ begin
   while (not AThread.Finished) and (GetTickCount64 < Deadline) do
     Sleep(5);
   Result := AThread.Finished;
-  if Result then AThread.WaitFor;
 end;
 
 constructor TOpenProtectedFileThread.Create(const APath: string);

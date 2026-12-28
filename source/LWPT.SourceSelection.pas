@@ -99,7 +99,7 @@ begin
   Dir := FpOpenDir(PChar(ADir));
   if Dir = nil then
   begin
-    Error := FpGetErrno;
+    Error := OpenDirectoryError(ADir);
     if Error in [ESysENOENT, ESysENOTDIR] then Exit;
     Refuse(Error);
   end;

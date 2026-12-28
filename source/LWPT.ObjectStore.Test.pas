@@ -1188,11 +1188,7 @@ begin
     ProtectedOpenBeforeProtectionTestHook := nil;
     ProcessTreeBeforeUnmanagedSpawnLockTestHook := nil;
     if Assigned(ProtectedStageSpawner) then
-    begin
-      ProtectedStageSpawner.WaitFor;
-      ProtectedStageSpawner.Free;
-      ProtectedStageSpawner := nil;
-    end;
+      FreeAndNil(ProtectedStageSpawner);
     if Assigned(ProtectedStageChild) then
     begin
       { The spawn under test is unmanaged, so only the direct shell is

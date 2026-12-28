@@ -922,7 +922,7 @@ begin
   Directory := FpOpenDir(PChar(ADirectory));
   if Directory = nil then
   begin
-    Error := FpGetErrno;
+    Error := OpenDirectoryError(ADirectory);
     if not (Error in [ESysENOENT, ESysENOTDIR]) then AUnreadable := True;
     Exit;
   end;
@@ -1772,7 +1772,7 @@ begin
       an older include. Distinguish end-of-directory from read errors. }
     {$IFDEF UNIX}
     Directory := FpOpenDir(PChar(AProjectRoot));
-    if Directory = nil then Refuse(FpGetErrno);
+    if Directory = nil then Refuse(OpenDirectoryError(AProjectRoot));
     try
       repeat
         FpSetErrno(0);

@@ -310,7 +310,7 @@ begin
   Directory := fpOpenDir(PChar(ADirectory));
   if Directory = nil then
   begin
-    Error := fpgeterrno;
+    Error := OpenDirectoryError(ADirectory);
     AError := ADirectory + ' cannot be listed (error ' + IntToStr(Error) + ')';
     Exit;
   end;

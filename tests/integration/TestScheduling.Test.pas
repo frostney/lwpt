@@ -2111,7 +2111,6 @@ begin
             Windows.TerminateProcess(ChildProcessHandle, 1);
           {$ENDIF}
         end;
-      WaitThread.WaitFor;
       WaitThread.Free;
       WaitThread := nil;
     end
@@ -2182,8 +2181,9 @@ begin
     Expect<Boolean>(PayloadIsReadable(Marker)).ToBe(True);
   finally
     Blocker.Release;
-    if BlockerThreadStarted then BlockerThread.WaitFor;
-    if ManagedThreadStarted then ManagedThread.WaitFor;
+    { Not WaitFor: a thread can be joined only once. }
+    while BlockerThreadStarted and not BlockerThread.Finished do Sleep(1);
+    while ManagedThreadStarted and not ManagedThread.Finished do Sleep(1);
     if ManagedThreadStarted then
       EndChildProcessTree(ManagedTree, ManagedProcess);
     BlockerThread.Free;
@@ -2697,8 +2697,8 @@ begin
   ControlPipe[1] := -1;
   Child := TProcess.Create(nil);
   try
-    if FpPipe(StatusPipe) <> 0 then RaiseLastOSError;
-    if FpPipe(ControlPipe) <> 0 then RaiseLastOSError;
+    if FpPipe(StatusPipe) = -1 then RaiseLastOSError;
+    if FpPipe(ControlPipe) = -1 then RaiseLastOSError;
     Marker := FScratch + '/control/direction-channel-probe';
     SetLength(Environment, 6);
     Environment[0] := ProcessTreeProxyModeEnvironment + '='
@@ -2746,7 +2746,7 @@ begin
   ControlPipe[0] := -1;
   ControlPipe[1] := -1;
   try
-    if FpPipe(ControlPipe) <> 0 then RaiseLastOSError;
+    if FpPipe(ControlPipe) = -1 then RaiseLastOSError;
     FpClose(ControlPipe[1]);
     ControlPipe[1] := -1;
     StartedAt := GetTickCount64;
@@ -2756,7 +2756,7 @@ begin
     FpClose(ControlPipe[0]);
     ControlPipe[0] := -1;
 
-    if FpPipe(ControlPipe) <> 0 then RaiseLastOSError;
+    if FpPipe(ControlPipe) = -1 then RaiseLastOSError;
     StartedAt := GetTickCount64;
     Expect<Boolean>(ReadAcknowledgementControlBefore(ControlPipe[0],
       StartedAt + 50)).ToBe(False);
@@ -3672,8 +3672,14 @@ begin
     TestSIGTERMTerminatesActiveProcessTree);
   Test('inherited acknowledgement channel rejects regular files',
     TestInheritedChannelRejectsRegularFiles);
+  {$IF DEFINED(FREEBSD) OR DEFINED(DRAGONFLY) OR DEFINED(OPENBSD)}
+  Skip('inherited acknowledgement channel rejects wrong pipe direction',
+    TestInheritedChannelRejectsWrongPipeDirection,
+    'both ends of a pipe can be read and written here');
+  {$ELSE}
   Test('inherited acknowledgement channel rejects wrong pipe direction',
     TestInheritedChannelRejectsWrongPipeDirection);
+  {$ENDIF}
   Test('acknowledgement control read is bounded for EOF and no data',
     TestAcknowledgementControlReadIsBounded);
   Test('subprocess drain does not wait for inherited pipe EOF',

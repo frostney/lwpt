@@ -3211,7 +3211,6 @@ function LibcErrnoLocation: PCIntLWPT; cdecl; external 'c' name
 const
   {$IF DEFINED(LINUX) OR DEFINED(ANDROID)}
   AT_SYMLINK_NOFOLLOW_LWPT = $00000100;
-  O_NONBLOCK_LWPT = $00000800;
   { Linux gives these processors its own directory and no-follow bits. FPC
     3.2.2 declares the generic values for AArch64, so the values here follow
     the kernel's headers and not the run-time library. }
@@ -3228,11 +3227,9 @@ const
   AT_SYMLINK_NOFOLLOW_LWPT = $00000020;
   O_DIRECTORY_LWPT = $00100000;
   O_NOFOLLOW_LWPT = $00000100;
-  O_NONBLOCK_LWPT = $00000004;
   {$ELSE}
   { FPC's units do not declare all of these for the BSDs. }
   O_NOFOLLOW_LWPT = $00000100;
-  O_NONBLOCK_LWPT = $00000004;
   {$IFDEF NETBSD}
   O_DIRECTORY_LWPT = $00200000;
   {$ENDIF}
@@ -3320,7 +3317,7 @@ begin
       {$ENDIF}
       { Refuses a link itself, and anything but a directory where one has to
         be. }
-      OpenFlags := O_RDONLY or O_NOFOLLOW_LWPT or O_NONBLOCK_LWPT;
+      OpenFlags := O_RDONLY or O_NOFOLLOW_LWPT or O_NONBLOCK;
       if not IsFinal then
         OpenFlags := OpenFlags or O_DIRECTORY_LWPT;
       NextDescriptor := OpenAt(CurrentDescriptor, PAnsiChar(AnsiString(Component)),

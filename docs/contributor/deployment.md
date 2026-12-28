@@ -19,11 +19,20 @@ Platform support tiers, the per-platform TLS backend story, the release process,
 | **Tier 1** | `x86_64-linux`, `aarch64-linux`, `x86_64-win64`, `aarch64-darwin`, `x86_64-darwin` | Full LWPT self-test on every pull request and every push to `main` (`ci.yml` runs the repository's ordinary and E2E path selectors natively on each without repeating programs). Pre-built binaries published per release tag. |
 | **Tier 1 (32-bit Windows)** | `i386-win32` | Cross-built and then tested natively on a `windows-latest` runner alongside `x86_64-win64`: `ci.yml` runs the same ordinary and E2E path selectors as the other Tier 1 targets. The 32-bit binary is published per release. |
 | **Tier 2** | Other Win64 SKUs (server, arm64) | CI is x86_64 only at the Windows runner level; arm64-windows would need separate runners. |
-| **Tier 3** | FreeBSD, OpenBSD, NetBSD, DragonFly, 32-bit Linux, others | Documented as "should work, no automation". Issues accepted but not blocking. No published binaries. PRs to elevate to Tier 1 welcome. |
+| **Tier 3** | FreeBSD, OpenBSD, NetBSD, DragonFly, 32-bit Linux, others | No automation. What is known to work was checked by hand, as described below. Issues accepted but not blocking. No published binaries. PRs to elevate to Tier 1 welcome. |
 
 The Tier 1 set matches the six-target cross-build matrix in `toolchain.yml` + `ci.yml` + `release.yml`. If a real user need elevates a Tier 2 / Tier 3 platform, follow [Adding a new target](./ci.md#adding-a-new-target).
 
-On the four BSDs only the `httpclient` package is known to compile, checked by hand for x86-64 with FPC 3.2.2 and 3.3.1. CI has no check for it, because its cross toolchain would need a run-time library for each of them. `lwpt` itself does not compile there ([#715](https://github.com/frostney/lwpt/issues/715)).
+No CI job covers the BSDs. They were checked by hand on x86-64:
+
+| System | Free Pascal | Result |
+|--------|-------------|--------|
+| FreeBSD 14.4 | 3.2.3, from packages | `lwpt` works. The unit, integration and end-to-end tests pass, except the ones for `install.sh`, since no FreeBSD download is published, and for shared libraries, which Free Pascal 3.2.3 builds without symbols that a C program needs to link them. |
+| OpenBSD 8.0 snapshot | 3.2.4, from packages | `lwpt` works. With a UTF-8 locale the tests pass, except those for `install.sh` and those that need OpenSSL functions that OpenBSD's own LibreSSL lacks or IPv6. So `lwpt` cannot serve a registry over HTTPS or use its own trust anchors or client identity there. IPv6 fails because Free Pascal's `Sockets` unit has the wrong number for it. The 64-bit x86 releases of OpenBSD, unlike its snapshots, have no Free Pascal package. |
+| DragonFly 6.4 | 3.2.3, from packages | `lwpt` builds itself and creates and builds a new project, and the process-tree tests pass. It is not reliable: after files are deleted from a directory, Free Pascal's directory listing leaves out files that are still there. Nothing that uses the network works, because its `Sockets` unit leaves the length byte out of a socket address. |
+| NetBSD 10.2 | 3.2.2, from packages | `lwpt` compiles but does not work. Free Pascal's `FpPipe` returns no descriptors there, so no child process can be started. Its file status record is also older than the one the C library fills, so the sizes and other fields that `lwpt` reads through a directory are wrong. |
+
+On the systems where the tests run, `LWPT.TestInventory.Test.pas` fails and `lwpt test` ends with an error after the results, because the test inventory declares only the platforms that CI tests.
 
 No CI job covers 32-bit Linux. It was checked by hand with FPC 3.2.2: the source, package, integration and registry end-to-end tests on x86, and the `LWPT.Core`, `init` and registry tests on emulated ARM. All passed, except on x86:
 

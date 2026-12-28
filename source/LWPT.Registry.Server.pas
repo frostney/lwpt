@@ -176,6 +176,7 @@ uses
   {$IFDEF DARWIN}
   LWPT.Registry.Server.NetworkFramework,
   {$ENDIF}
+  HTTPClient.SocketSupport,
   LWPT.Registry.Audit,
   LWPT.Registry.Crypto,
   LWPT.Registry.Filesystem,
@@ -189,11 +190,6 @@ const
   CLIENT_READ_TIMEOUT_MILLISECONDS = 10000;
   TLS_CIPHERTEXT_BUDGET_BYTES = 1024 * 1024;
   MAX_ACTIVE_CLIENTS = 32;
-  {$IFDEF LINUX}
-  REGISTRY_SOCKET_SEND_FLAGS = $4000; { Linux MSG_NOSIGNAL. }
-  {$ELSE}
-  REGISTRY_SOCKET_SEND_FLAGS = 0;
-  {$ENDIF}
   {$IFDEF DARWIN}
   REGISTRY_SO_NOSIGPIPE = $1022;
   {$ENDIF}
@@ -340,11 +336,7 @@ begin
     Exit;
   end;
   {$ENDIF}
-  {$IFDEF MSWINDOWS}
-  Result := WinSock2.send(ASocket, ABuffer^, ALength, 0);
-  {$ELSE}
-  Result := fpSend(ASocket, ABuffer, ALength, REGISTRY_SOCKET_SEND_FLAGS);
-  {$ENDIF}
+  Result := SendSocketBytes(ASocket, ABuffer, ALength);
 end;
 
 function RegistryPrepareSocketNoSigPipe(const ASocket: TSocket): Boolean;

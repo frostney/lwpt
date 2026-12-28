@@ -22,6 +22,9 @@ type
     FRoot, FPath, FLeaf: string;
     FParent: THandle;
     FOwned: Boolean;
+    {$IFDEF UNIX}
+    FLinkLimit: Integer;
+    {$ENDIF}
     procedure FlushWrites(const APrivate: Boolean);
   public
     class function Open(const ARoot, APath: string;
@@ -204,6 +207,34 @@ begin
 end;
 {$ENDIF}
 
+{$IFDEF FREEBSD}
+function PathLimit(AFile, AName: cint): clong; cdecl; external 'c' name 'fpathconf';
+function GetAccessList(AFile, AType: cint): Pointer; cdecl; external 'c' name 'acl_get_fd_np';
+function AccessListIsTrivial(AList: Pointer; out ATrivial: cint): cint; cdecl;
+  external 'c' name 'acl_is_trivial_np';
+function FreeAccessData(AData: Pointer): cint; cdecl; external 'c' name 'acl_free';
+
+{ An NFSv4 access list, as on ZFS, can grant write access even on a mode 0700
+  directory. Accept only a list that says no more than the mode. }
+procedure CheckExtendedAccess(const ADirectory: THandle);
+const
+  SupportsNFS4Lists = 64; { _PC_ACL_NFS4 }
+  NFS4List = 4; { ACL_TYPE_NFS4 }
+var
+  List: Pointer;
+  Trivial: cint;
+begin
+  if PathLimit(ADirectory, SupportsNFS4Lists) = 0 then Exit;
+  List := GetAccessList(ADirectory, NFS4List);
+  if List = nil then RefusePermissions;
+  try
+    if (AccessListIsTrivial(List, Trivial) <> 0) or (Trivial = 0) then RefusePermissions;
+  finally
+    FreeAccessData(List);
+  end;
+end;
+{$ENDIF}
+
 procedure CheckOwner(const AInfo: BaseUnix.Stat);
 begin
   if (AInfo.st_uid <> FpGetEUid) or ((AInfo.st_mode and SharedWriteMask) <> 0) then
@@ -235,7 +266,7 @@ begin
     if AOwned then
     begin
       CheckOwner(Opened);
-      {$IFDEF DARWIN}
+      {$IF DEFINED(DARWIN) OR DEFINED(FREEBSD)}
       CheckExtendedAccess(Result);
       {$ENDIF}
     end;
@@ -253,24 +284,30 @@ begin
     and (L.st_dev = R.st_dev) and (L.st_ino = R.st_ino);
 end;
 
+const
+  { On the BSDs, RenameExclusiveAt gives a file both names for a moment. A
+    process that stops there leaves them, and the registry must still be able
+    to remove or move that file. }
+  ExistingLinkLimit = {$IF DEFINED(LINUX) OR DEFINED(DARWIN)}1{$ELSE}2{$ENDIF};
+
 function SameFile(const AParent: THandle; const ALeaf: string;
-  const AHandle: THandle): Boolean;
+  const AHandle: THandle; const ALinkLimit: Integer = 1): Boolean;
 var
   Entry, Opened: BaseUnix.Stat;
 begin
   Result := (StatusAt(AParent, PChar(ALeaf), Entry, NoFollowStatusFlag) = 0)
-    and FpS_ISREG(Entry.st_mode) and (Entry.st_nlink = 1)
+    and FpS_ISREG(Entry.st_mode) and (Entry.st_nlink <= ALinkLimit)
     and (FpFStat(AHandle, Opened) = 0)
     and (Opened.st_dev = Entry.st_dev) and (Opened.st_ino = Entry.st_ino);
 end;
 
 function OpenStage(const AParent: THandle; const ALeaf: string;
-  const AExisting: Boolean): THandle;
+  const ALinkLimit: Integer; const AExisting: Boolean): THandle;
 begin
   if AExisting then Result := OpenChild(AParent, ALeaf, O_RDONLY)
   else Result := OpenChild(AParent, ALeaf, O_RDWR or O_CREAT or O_EXCL);
   if Result = NoHandle then FailWrite;
-  if not SameFile(AParent, ALeaf, Result) then
+  if not SameFile(AParent, ALeaf, Result, ALinkLimit) then
   begin
     CloseOwned(Result);
     FailWrite;
@@ -294,7 +331,7 @@ end;
 
 function TLWPTRegistryStage.Discard: Boolean;
 begin
-  Result := FOwned and SameFile(FParent, FLeaf, Handle)
+  Result := FOwned and SameFile(FParent, FLeaf, Handle, FLinkLimit)
     and (UnlinkAt(FParent, PChar(FLeaf), 0) = 0);
   FOwned := False;
 end;
@@ -733,14 +770,26 @@ class function TLWPTRegistryStage.Open(const ARoot, APath: string;
 var
   Parent, StreamHandle: THandle;
   Path, Leaf: string;
+  {$IFDEF UNIX}
+  LinkLimit: Integer;
+  {$ENDIF}
 begin
   Path := ExpandFileName(APath);
   Leaf := LeafName(Path);
   Parent := OpenDirectory(ARoot, ExtractFileDir(Path), not AExisting);
   StreamHandle := NoHandle;
   try
+    {$IFDEF UNIX}
+    LinkLimit := 1;
+    if AExisting then LinkLimit := ExistingLinkLimit;
+    StreamHandle := OpenStage(Parent, Leaf, LinkLimit, AExisting);
+    {$ELSE}
     StreamHandle := OpenStage(Parent, Leaf, AExisting);
+    {$ENDIF}
     Result := TLWPTRegistryStage.Create(StreamHandle);
+    {$IFDEF UNIX}
+    Result.FLinkLimit := LinkLimit;
+    {$ENDIF}
     Result.FParent := Parent;
     Result.FOwned := True;
     Parent := NoHandle;
@@ -801,7 +850,7 @@ begin
     finally
       CloseOwned(Check);
     end;
-    if not SameFile(FParent, FLeaf, Handle) then FailWrite;
+    if not SameFile(FParent, FLeaf, Handle, FLinkLimit) then FailWrite;
     if (StatusAt(Target, PChar(TargetLeaf), Existing, NoFollowStatusFlag) = 0)
       and FpS_ISLNK(Existing.st_mode) then RefuseRegistryLink;
     {$ENDIF}

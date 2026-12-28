@@ -243,6 +243,7 @@ type
     FListener: cint;
     FStreamsMaximum: Integer;
     FIsStopping: Boolean;
+    FJoined: Boolean;
     FSession: PSSL;
     FTogether: array of Integer;
     FHasRefused, FHasExcluded, FHasLost: Boolean;
@@ -346,7 +347,10 @@ end;
 procedure THTTP2TestServer.Stop;
 begin
   FIsStopping := True;
+  { A thread can be joined only once. }
+  if FJoined then Exit;
   WaitFor;
+  FJoined := True;
 end;
 
 function THTTP2TestServer.ReadBytes(const ALength: Integer;

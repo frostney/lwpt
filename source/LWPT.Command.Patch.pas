@@ -13,6 +13,9 @@ procedure CmdPatch(const AManifestPath, AName: string; const ACommit: Boolean);
 implementation
 
 uses
+  {$IFDEF UNIX}
+  BaseUnix,
+  {$ENDIF}
   Classes,
   SysUtils,
 
@@ -38,6 +41,11 @@ procedure StartEdit(const AModule: TResolved; const ADir, ATmp, ABase: string);
 var
   Scratch, Files: string;
 begin
+  {$IF DEFINED(BSD) AND NOT DEFINED(DARWIN)}
+  { AtomicCreatePath first makes an empty directory here. If it stopped then,
+    no edit started. This removes only an empty directory. }
+  FpRmDir(ADir);
+  {$ENDIF}
   if LongPathDirectoryExists(ADir) or LongPathFileExists(ADir) then
     raise EManifestError.CreateFmt('edit already exists at "%s". Commit it with `%s patch %s --commit` '
       + 'or move it aside first', [ADir, PROGRAM_NAME, AModule.Name]);

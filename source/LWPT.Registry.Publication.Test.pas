@@ -1522,7 +1522,6 @@ begin
     ExpectConsistentHead(2);
   finally
     if not FileExists(Release) then WriteTextFile(Release, 'release');
-    Publisher.WaitFor;
     Publisher.Free;
   end;
 end;

@@ -759,12 +759,15 @@ function CSysCtlByName(AName: PAnsiChar; AOldValue: Pointer;
   cdecl; external name 'sysctlbyname';
 {$ENDIF}
 
-{$IFDEF LINUX}
+{$IF DEFINED(UNIX) AND NOT DEFINED(DARWIN)}
 const
-  { glibc and musl both number _SC_NPROCESSORS_ONLN 84. }
-  SC_NPROCESSORS_ONLN_LINUX = 84;
+  { _SC_NPROCESSORS_ONLN. glibc and musl both number it 84. }
+  SC_NPROCESSORS_ONLN_LWPT = {$IF DEFINED(LINUX)}84
+    {$ELSEIF DEFINED(FREEBSD) OR DEFINED(DRAGONFLY)}58
+    {$ELSEIF DEFINED(OPENBSD)}503
+    {$ELSEIF DEFINED(NETBSD)}1002{$ENDIF};
 
-{ C long is pointer-sized on the supported Linux targets. }
+{ C long is pointer-sized on the supported targets. }
 function CSysConf(AName: LongInt): PtrInt; cdecl; external 'c' name 'sysconf';
 {$ENDIF}
 
@@ -775,7 +778,7 @@ var
   ProcessorCount : LongInt;
   ValueSize : PtrUInt;
   {$ENDIF}
-  {$IFDEF LINUX}
+  {$IF DEFINED(UNIX) AND NOT DEFINED(DARWIN)}
   OnlineCount : PtrInt;
   {$ENDIF}
 begin
@@ -798,10 +801,10 @@ begin
     and (ValueSize = SizeOf(ProcessorCount)) and (ProcessorCount > 0) then
     Exit(ProcessorCount);
   {$ENDIF}
-  {$IFDEF LINUX}
-  { FPC 3.2.2 also reports one processor through TThread on Linux, whatever
+  {$IF DEFINED(UNIX) AND NOT DEFINED(DARWIN)}
+  { FPC 3.2.2 also reports one processor through TThread here, whatever
     the core count. Ask libc for the online processor count first. }
-  OnlineCount := CSysConf(SC_NPROCESSORS_ONLN_LINUX);
+  OnlineCount := CSysConf(SC_NPROCESSORS_ONLN_LWPT);
   if OnlineCount > 0 then
     Exit(Integer(OnlineCount));
   {$ENDIF}
