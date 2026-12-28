@@ -7,13 +7,15 @@ downloads dependencies and publishes packages with it. The
 [consumer guide](consumer-guide.md) shows how to add the package to a
 project.
 
-This page describes `httpclient` 0.15.4. Version 0.13.0 added `ContentDecoder`,
+This page describes `httpclient` 0.15.5. Version 0.13.0 added `ContentDecoder`,
 and version 0.14.0 added `Connections`. Version 0.15.0 removed the unit
 `StringBuffer`, which the client did not use. Version 0.15.1 compiles for
 targets that are neither Unix nor Windows with `HTTPCLIENT_NO_SOCKETS`.
-Version 0.15.2 sends its own name as the default `User-Agent`, version 0.15.3
-is stricter about redirects, header text and URLs, and version 0.15.4 reads the
-system's certificates once with OpenSSL.
+Version 0.15.2 sends its own name as the default `User-Agent`, and version
+0.15.3 is stricter about redirects, header text and URLs. Since version 0.15.4
+a build with `HTTPCLIENT_NO_SOCKETS` refuses a host such as `a.invalid` with
+the same error as other builds. Version 0.15.5 reads the system's certificates
+once with OpenSSL.
 
 ```pascal
 program Fetch;
@@ -260,7 +262,7 @@ with others and reads the system's certificates itself when it needs them.
 | Define | Effect |
 | --- | --- |
 | `HTTPCLIENT_UNICODE_STRINGS` | `string` is `UnicodeString` in the package, for programs in `delphiunicode` mode. Header text holds one byte in each character |
-| `HTTPCLIENT_NO_SOCKETS` | No socket or TLS unit is linked and every request fails, for targets without sockets, such as WASI |
+| `HTTPCLIENT_NO_SOCKETS` | No socket or TLS unit is linked and every request fails, for targets without sockets, such as WASI. A host that needs no lookup to be refused, such as `a.invalid` or an address the policy denies, gets the error of other builds |
 
 Define them for the whole program. A unit that only describes requests can
 use `HTTPClient.Types`, which links neither.
