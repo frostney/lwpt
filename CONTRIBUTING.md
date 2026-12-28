@@ -66,7 +66,7 @@ If any are missing, skip it. Most PRs do not produce an ADR. Format is in `.agen
 
 ## Workspace packages
 
-LWPT ships five workspace packages under `packages/<name>/` — `httpclient`, `cli`, `semver`, `toml`, `testing`. Each is a standalone Object Pascal project (own `lwpt.toml`, own `source/`, own tests, own version). Per [ADR-0017](./docs/adr/0017-packages-lwpt-canonical.md), **LWPT is the canonical source** for every package (no upstream to defer to; GocciaScript is a sister project committed to Path A adoption, not an authority).
+LWPT ships five workspace packages under `packages/<name>/` — `httpclient`, `cli`, `semver`, `toml`, `testing`. Each is a standalone Object Pascal project (own `lwpt.toml`, own `source/`, own tests, own version). Per [ADR-0017](./docs/adr/0017-packages-lwpt-canonical.md), **LWPT is the canonical source** for every package (no upstream to defer to; GocciaScript is a sister project that consumes them, not an authority).
 
 The Hard Constraint is **"Packages own their contents"** — the root LWPT manifest discovers each package via `[workspaces]` and consumes its published API; each package owns its versioning, lifecycle hooks, test policy, and public surface. **Format scope follows the root-owns-by-default rule**: the root's `[format]` walks workspace packages too (the LWPT root's `[format].include` covers `packages/**/*.pas` + `packages/**/*.inc`), and the root leaves a package out through its own `[format].exclude`. A package's own `[format]` section applies only when `lwpt format` runs inside that package.
 
@@ -76,7 +76,7 @@ If you need to change a package:
 2. **Do not add patch markers.** No `{ [gpm patch] }` / `{ [LWPT patch] }` syntax. Git history is the canonical record; inline Pascal comments explain non-obvious *why*.
 3. Bump the package's `[package].version` in its `lwpt.toml` per semver 2.0.0 if the change is consumer-visible.
 4. Update the package's own `*.Test.pas` files in the same change if the public surface shifts.
-5. If the change widens the LWPT-canonical-vs-GocciaScript-older-copy delta, add a row to the divergence table in [`docs/contributor/packages.md`](./docs/contributor/packages.md).
+5. If you change a unit GocciaScript keeps its own copy of, update [the comparison in `docs/contributor/packages.md`](./docs/contributor/packages.md#units-gocciascript-keeps-its-own-copy-of).
 
 Per the graduation roadmap in ADR-0017, individual packages will graduate to standalone repos when warranted. If your change touches HTTPClient or CLI substantially, mention the graduation context in the PR description.
 
