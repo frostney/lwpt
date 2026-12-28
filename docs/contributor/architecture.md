@@ -12,7 +12,7 @@ How LWPT is shaped: the through-line that ties every subcommand to the manifest,
   path when its lockfile proves the identity. See
   [ADR-0036](../adr/0036-per-user-dependency-archive-cas.md).
 - **Self-hosting from day one.** LWPT builds LWPT through `lwpt build` against the repo's own manifest; the one-time `scripts/bootstrap.pas` resolves the chicken-and-egg. See [ADR-0005](../adr/0005-self-host-build.md).
-- **FPC libraries and LWPT-canonical packages.** The CLI links the RTL and bundled FCL units, including `fcl-passrc` for lint. HTTPS is `HTTPClient` from LWPT's `packages/httpclient/`. Per [ADR-0017](../adr/0017-packages-lwpt-canonical.md), LWPT is the canonical source for HTTPClient, CLI, Semver, TOML, and TestingPascalLibrary — all consumed as workspace packages via the root manifest's `[workspaces]` glob (Phase 1 done per ADR-0014 + ADR-0015). GocciaScript is the first named consumer and commits to Path A adoption; Phase 2 graduates individual packages to standalone repos when warranted.
+- **FPC libraries and LWPT-canonical packages.** The CLI links the RTL and bundled FCL units, including `fcl-passrc` for lint. HTTPS is `HTTPClient` from LWPT's `packages/httpclient/`. Per [ADR-0017](../adr/0017-packages-lwpt-canonical.md), LWPT is the canonical source for HTTPClient, CLI, Semver, TOML, and TestingPascalLibrary — all consumed as workspace packages via the root manifest's `[workspaces]` glob (Phase 1 done per ADR-0014 + ADR-0015). GocciaScript takes `httpclient`, `cli`, `semver` and `testing` from an LWPT release; Phase 2 graduates individual packages to standalone repos when warranted.
 - **The registry origin is self-hosted.** `lwpt registry init|serve` owns stable
   identity, content-addressed archives and metadata, atomically activated
   snapshots under signed checkpoints, crash recovery, and the foreground HTTP/TLS lifecycle per
@@ -542,7 +542,7 @@ live under `packages/<name>/` per
 Pascal project with its own `lwpt.toml`, `source/`, tests, version, and bundled
 `Shared.inc`; LWPT's root manifest auto-discovers them via `[workspaces]
 include = ["packages/*"]`. [`packages.md`](./packages.md) is the table of the
-package set, the divergence vs GocciaScript's older copies, the bootstrap
+package set, the units GocciaScript keeps its own copy of, the bootstrap
 chicken-and-egg story, and the graduation roadmap. The Hard Constraint in
 `AGENTS.md` is "Packages own their contents" — each package owns its versioning,
 lifecycle hooks, tests, and public surface. Formatting is the explicit exception:
@@ -573,4 +573,4 @@ The production gaps the spike's handoff flagged + the current status of each:
 | CI on the platform tier matrix | Done | Tier 1 cross-build and native-test coverage ships for Linux, Windows, and macOS (see [`deployment.md`](./deployment.md)). Windows install locking (`LockFileEx`), subprocess paths, and WinSock-backed HTTP mock-server regressions run natively. |
 | Release artifacts | Done | Each [release archive](./deployment.md#platform-tier-matrix) includes the CLI and nine documents. Windows and macOS provide TLS through the OS. Linux uses the distribution's libssl per [ADR-0016](../adr/0016-tls-backend-per-platform.md). |
 | Embedded testing library refresh wired into `lwpt build` | Retired per [ADR-0015](../adr/0015-drop-export-testing-becomes-workspace-package.md) | The embedded blob is gone; the testing framework is the workspace `testing` package, consumed via `lwpt install` like any other dep. |
-| GocciaScript adopts LWPT-canonical packages | Direction set per [ADR-0017](../adr/0017-packages-lwpt-canonical.md); migration on the GocciaScript side | LWPT is now canonical for the shared packages; GocciaScript commits to Path A (full toolchain adoption). Until adoption lands, GocciaScript's older copies are frozen; backports only for P0 bugs. |
+| GocciaScript adopts LWPT-canonical packages | Done | [frostney/GocciaScript#3671](https://github.com/frostney/GocciaScript/pull/3671) moved it to `lwpt` 1.0.0 and to its `httpclient`, `cli`, `semver` and `testing` packages. [`packages.md`](./packages.md#units-gocciascript-keeps-its-own-copy-of) lists the units it keeps. |
