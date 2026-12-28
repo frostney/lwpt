@@ -108,8 +108,10 @@ results. These differences stay, all on unusual input:
   `SimplifyRange`.
 - `Coerce` can read less from a prerelease identifier of over 250 characters,
   and from the right it takes a version that ends before an emoji.
-- A range alternative without versions is a subset of every range, also when
-  node-semver's cache holds the same alternative twice.
+- `IsSubset` says that `1.0.0 2.0.0 || 1.1.0 2.1.0`, which no version matches, is
+  a subset of `1.0.0 2.0.0 || 3.x`. node-semver says no: both ranges have the
+  alternative `1.0.0 2.0.0`, and its cache then treats that one as if a version
+  could match it.
 
 ## Units GocciaScript keeps its own copy of
 
