@@ -125,6 +125,7 @@ type
     FProcessTree: TLWPTProcessTree;
     FErrorMessage: string;
     FDone: Boolean;
+    FJoined: Boolean;
     FStarted: Boolean;
     FCriticalSection: TRTLCriticalSection;
   protected
@@ -394,7 +395,7 @@ end;
 destructor TLWPTProcessTerminationThread.Destroy;
 begin
   try
-    if FStarted then WaitFor
+    if FStarted then WaitForCompletion
     else Terminate;
     inherited Destroy;
   finally
@@ -449,9 +450,12 @@ begin
   end;
 end;
 
+{ POSIX leaves a second join of a thread undefined. OpenBSD can wait forever. }
 procedure TLWPTProcessTerminationThread.WaitForCompletion;
 begin
-  if FStarted then WaitFor;
+  if FJoined or not FStarted then Exit;
+  WaitFor;
+  FJoined := True;
 end;
 
 function TLWPTProcessTerminationThread.ErrorMessage: string;

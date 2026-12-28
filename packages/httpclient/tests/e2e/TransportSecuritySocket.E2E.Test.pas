@@ -78,6 +78,7 @@ type
     FRequest: string;
     FScenario: TServerScenario;
     FStarted: Boolean;
+    FJoined: Boolean;
     FSawFragmentedInput: Boolean;
     FSawShortWrite: Boolean;
     function FlushOneCiphertextFragment(const ASocket: TSocket;
@@ -94,6 +95,7 @@ type
     procedure DriveWrite(const ASocket: TSocket;
       var AConnection: TTransportSecurityConnection);
     procedure Stop;
+    procedure JoinOnce;
     function WaitUntilFinished(const ATimeoutMilliseconds: QWord): Boolean;
   protected
     procedure Execute; override;
@@ -244,7 +246,7 @@ begin
       WriteLn(ErrOutput, 'TLS server thread failed to stop during cleanup');
       Halt(1);
     end;
-    WaitFor;
+    JoinOnce;
   end
   else if FListenSocket >= 0 then
     CloseOwnedSocket(FListenSocket);
@@ -288,18 +290,26 @@ begin
   Result := Finished;
 end;
 
+{ A thread can be joined only once. }
+procedure TLoopbackTLSServer.JoinOnce;
+begin
+  if FJoined then Exit;
+  WaitFor;
+  FJoined := True;
+end;
+
 procedure TLoopbackTLSServer.WaitForCompletion(
   const ATimeoutMilliseconds: QWord);
 begin
   if WaitUntilFinished(ATimeoutMilliseconds) then
   begin
-    WaitFor;
+    JoinOnce;
     Exit;
   end;
   Stop;
   if not WaitUntilFinished(SERVER_STOP_TIMEOUT_MILLISECONDS) then
     raise Exception.Create('TLS server thread failed to stop after timeout');
-  WaitFor;
+  JoinOnce;
   raise Exception.Create('TLS server thread exceeded its completion deadline');
 end;
 

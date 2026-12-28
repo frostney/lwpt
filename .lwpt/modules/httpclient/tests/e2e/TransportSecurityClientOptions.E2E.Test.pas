@@ -136,6 +136,7 @@ type
     FResults: array of TServedConnection;
     FServed: Integer;
     FStarted: Boolean;
+    FJoined: Boolean;
     FTiming: TLoopbackTiming;
     FSplitState: LongInt;
     procedure Flush(const ASocket: TSocket;
@@ -566,7 +567,7 @@ begin
   if FStarted then
   begin
     Terminate;
-    WaitFor;
+    if not FJoined then WaitFor;
   end;
   CloseTestSocket(FListenSocket);
   CloseTransportSecurityServerContext(FContext);
@@ -587,7 +588,9 @@ begin
     end;
     Sleep(1);
   end;
-  WaitFor;
+  { A thread can be joined only once. }
+  if not FJoined then WaitFor;
+  FJoined := True;
 end;
 
 procedure TLoopbackTLSServer.WaitServed(const ACount: Integer);

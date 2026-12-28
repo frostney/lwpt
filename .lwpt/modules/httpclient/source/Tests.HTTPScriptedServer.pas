@@ -33,6 +33,7 @@ type
   TScriptedHTTPServer = class(TThread)
   private
     FListener: TSocket;
+    FJoined: Boolean;
     FHost: string;
     FPort: Word;
     FConnections: array of array of AnsiString;
@@ -185,9 +186,11 @@ end;
 procedure TScriptedHTTPServer.Stop;
 begin
   Terminate;
-  if Suspended then
+  { A thread can be joined only once. }
+  if Suspended or FJoined then
     Exit;
   WaitFor;
+  FJoined := True;
 end;
 
 function TScriptedHTTPServer.URL(const APath, AHost: string): string;
