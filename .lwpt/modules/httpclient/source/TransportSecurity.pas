@@ -3171,26 +3171,52 @@ end;
 {$IFDEF UNIX}
 function OpenAt(ADirectoryDescriptor: cint; APath: PAnsiChar;
   AFlags: cint): cint; cdecl; external 'c' name 'openat';
+
+{$IF NOT DEFINED(LINUX) AND NOT DEFINED(ANDROID) AND NOT DEFINED(DARWIN) AND
+  NOT DEFINED(FREEBSD) AND NOT DEFINED(OPENBSD) AND NOT DEFINED(NETBSD) AND
+  NOT DEFINED(DRAGONFLY)}
+{ With values of another system, opening a file could follow a link. }
+{$FATAL Name the C library's errno and the flags of openat for this Unix target}
+{$ENDIF}
+
+{ Only where the C library's stat record is laid out like FPC's. On the BSDs it
+  can be larger, as on FreeBSD since 12, and the call would write past the end
+  of it. On 32-bit Linux it can hold the inode in another place, and the file
+  opened below would never compare equal. TRANSPORT_SECURITY_NO_FSTATAT opens
+  files elsewhere as on those systems, for the tests. }
+{$IF ((DEFINED(LINUX) AND DEFINED(CPU64)) OR DEFINED(ANDROID) OR DEFINED(DARWIN)) AND
+  NOT DEFINED(TRANSPORT_SECURITY_NO_FSTATAT)}
+{$DEFINE TRANSPORT_SECURITY_FSTATAT}
+{$ENDIF}
+{$IFDEF TRANSPORT_SECURITY_FSTATAT}
 function FileStatusAt(ADirectoryDescriptor: cint; APath: PAnsiChar;
   var AFileStatus: BaseUnix.Stat; AFlags: cint): cint; cdecl;
   external 'c' name 'fstatat';
+{$ENDIF}
 
-{$IFDEF LINUX}
+{$IFNDEF DARWIN}
+{ The C library's errno. fpgeterrno can be the run-time library's own, which a
+  function of the C library does not set. }
 type
   PCIntLWPT = ^cint;
 
-function LinuxErrnoLocation: PCIntLWPT; cdecl;
-  external 'c' name '__errno_location';
+function LibcErrnoLocation: PCIntLWPT; cdecl; external 'c' name
+  {$IF DEFINED(LINUX) OR DEFINED(DRAGONFLY)}'__errno_location'{$ENDIF}
+  {$IFDEF FREEBSD}'__error'{$ENDIF}
+  {$IF DEFINED(ANDROID) OR DEFINED(NETBSD) OR DEFINED(OPENBSD)}
+  '__errno'
+  {$ENDIF};
 {$ENDIF}
 
 const
-  {$IFDEF LINUX}
+  {$IF DEFINED(LINUX) OR DEFINED(ANDROID)}
   AT_SYMLINK_NOFOLLOW_LWPT = $00000100;
   O_NONBLOCK_LWPT = $00000800;
-  { Linux AArch64 overrides the asm-generic directory and no-follow bits.
-    FPC 3.2.2 exposes the asm-generic values on that target, so these values
-    must follow the target UAPI rather than the RTL constants. }
-  {$IFDEF CPUAARCH64}
+  { Linux gives these processors its own directory and no-follow bits. FPC
+    3.2.2 declares the generic values for AArch64, so the values here follow
+    the kernel's headers and not the run-time library. }
+  {$IF DEFINED(CPUAARCH64) OR DEFINED(CPUARM) OR DEFINED(CPUPOWERPC) OR
+    DEFINED(CPUM68K)}
   O_DIRECTORY_LWPT = $00004000;
   O_NOFOLLOW_LWPT = $00008000;
   {$ELSE}
@@ -3204,17 +3230,25 @@ const
   O_NOFOLLOW_LWPT = $00000100;
   O_NONBLOCK_LWPT = $00000004;
   {$ELSE}
-  AT_SYMLINK_NOFOLLOW_LWPT = AT_SYMLINK_NOFOLLOW;
-  O_DIRECTORY_LWPT = O_DIRECTORY;
-  O_NOFOLLOW_LWPT = O_NOFOLLOW;
-  O_NONBLOCK_LWPT = O_NONBLOCK;
+  { FPC's units do not declare all of these for the BSDs. }
+  O_NOFOLLOW_LWPT = $00000100;
+  O_NONBLOCK_LWPT = $00000004;
+  {$IFDEF NETBSD}
+  O_DIRECTORY_LWPT = $00200000;
+  {$ENDIF}
+  {$IFDEF DRAGONFLY}
+  O_DIRECTORY_LWPT = $08000000;
+  {$ENDIF}
+  {$IF DEFINED(FREEBSD) OR DEFINED(OPENBSD)}
+  O_DIRECTORY_LWPT = $00020000;
+  {$ENDIF}
   {$ENDIF}
   {$ENDIF}
 
 function LastLibcError: cint; inline;
 begin
-  {$IFDEF LINUX}
-  Result := LinuxErrnoLocation^;
+  {$IFNDEF DARWIN}
+  Result := LibcErrnoLocation^;
   {$ELSE}
   Result := fpgeterrno;
   {$ENDIF}
@@ -3226,7 +3260,9 @@ var
   CurrentDescriptor: cint;
   ErrorCode: cint;
   IsFinal: Boolean;
+  {$IFDEF TRANSPORT_SECURITY_FSTATAT}
   LinkInfo: BaseUnix.Stat;
+  {$ENDIF}
   NextDescriptor: cint;
   OpenFlags: cint;
   OpenInfo: BaseUnix.Stat;
@@ -3258,6 +3294,7 @@ begin
       while (Position <= Length(APath)) and (APath[Position] = '/') do
         Inc(Position);
       IsFinal := Position > Length(APath);
+      {$IFDEF TRANSPORT_SECURITY_FSTATAT}
       if FileStatusAt(CurrentDescriptor, PAnsiChar(AnsiString(Component)), LinkInfo,
         AT_SYMLINK_NOFOLLOW_LWPT) <> 0 then
       begin
@@ -3276,16 +3313,16 @@ begin
         if (LinkInfo.st_mode and S_IFMT) <> S_IFREG then
           raise ETransportSecurityError.Create(
             'Configured TLS PKCS#12 identity must be a regular file');
-        OpenFlags := O_RDONLY or O_NOFOLLOW_LWPT or O_NONBLOCK_LWPT;
       end
-      else
-      begin
-        if (LinkInfo.st_mode and S_IFMT) <> S_IFDIR then
-          raise ETransportSecurityError.Create(
-            'Failed to open configured TLS PKCS#12 identity without following links');
-        OpenFlags := O_RDONLY or O_NOFOLLOW_LWPT or O_NONBLOCK_LWPT or
-          O_DIRECTORY_LWPT;
-      end;
+      else if (LinkInfo.st_mode and S_IFMT) <> S_IFDIR then
+        raise ETransportSecurityError.Create(
+          'Failed to open configured TLS PKCS#12 identity without following links');
+      {$ENDIF}
+      { Refuses a link itself, and anything but a directory where one has to
+        be. }
+      OpenFlags := O_RDONLY or O_NOFOLLOW_LWPT or O_NONBLOCK_LWPT;
+      if not IsFinal then
+        OpenFlags := OpenFlags or O_DIRECTORY_LWPT;
       NextDescriptor := OpenAt(CurrentDescriptor, PAnsiChar(AnsiString(Component)),
         OpenFlags);
       if NextDescriptor < 0 then
@@ -3297,10 +3334,13 @@ begin
         raise ETransportSecurityError.Create(
           'Failed to open configured TLS PKCS#12 identity without following links');
       end;
-      if (fpFStat(NextDescriptor, OpenInfo) <> 0) or
-         (OpenInfo.st_dev <> LinkInfo.st_dev) or
-         (OpenInfo.st_ino <> LinkInfo.st_ino) or
-         ((OpenInfo.st_mode and S_IFMT) <> (LinkInfo.st_mode and S_IFMT)) then
+      if (fpFStat(NextDescriptor, OpenInfo) <> 0)
+         {$IFDEF TRANSPORT_SECURITY_FSTATAT}
+         or (OpenInfo.st_dev <> LinkInfo.st_dev)
+         or (OpenInfo.st_ino <> LinkInfo.st_ino)
+         or ((OpenInfo.st_mode and S_IFMT) <> (LinkInfo.st_mode and S_IFMT))
+         {$ENDIF}
+      then
       begin
         fpClose(NextDescriptor);
         raise ETransportSecurityError.Create(
@@ -4181,9 +4221,11 @@ begin
   if AExists then
     Result := Result + Format('%d:%d:%d:%d.%d:%d.%d', [Int64(Info.st_dev),
       Int64(Info.st_ino), Int64(Info.st_size), Int64(Info.st_mtime),
-      Int64(Info.{$IFDEF LINUX}st_mtime_nsec{$ELSE}st_mtimensec{$ENDIF}),
+      Int64(Info.{$IF DEFINED(LINUX) OR DEFINED(ANDROID)}st_mtime_nsec
+        {$ELSE}st_mtimensec{$ENDIF}),
       Int64(Info.st_ctime),
-      Int64(Info.{$IFDEF LINUX}st_ctime_nsec{$ELSE}st_ctimensec{$ENDIF})]);
+      Int64(Info.{$IF DEFINED(LINUX) OR DEFINED(ANDROID)}st_ctime_nsec
+        {$ELSE}st_ctimensec{$ENDIF})]);
   Result := Result + #0;
 end;
 
@@ -4662,7 +4704,7 @@ begin
   end;
 end;
 
-{$IFDEF LINUX}
+{$IF DEFINED(UNIX) AND NOT DEFINED(DARWIN)}
 { SSL_set_fd writes through write(2), including during the handshake and
   shutdown. Keep OpenSSL's socket reader but send every record through a
   non-owning write BIO. This leaves the application's SIGPIPE policy alone. }
@@ -4883,7 +4925,7 @@ begin
         TLSEXT_NAMETYPE_host_name, PAnsiChar(AnsiString(AHost))) <> 1) then
       raise ETransportSecurityError.Create('Failed to set TLS server name');
 
-    {$IFDEF LINUX}
+    {$IF DEFINED(UNIX) AND NOT DEFINED(DARWIN)}
     AttachClientSocket(Data.SSL, AConnection.Socket);
     {$ELSE}
     SslSetFd(Data.SSL, AConnection.Socket);
@@ -11319,7 +11361,7 @@ initialization
   InitCriticalSection(OpenSSLLoadLock);
   InitCriticalSection(SharedOpenSSLContextLock);
   {$ENDIF}
-  {$IFDEF LINUX}
+  {$IF DEFINED(UNIX) AND NOT DEFINED(DARWIN)}
   InitCriticalSection(ClientWriteMethodLock);
   {$ENDIF}
   {$IFDEF TRANSPORT_SECURITY_SECURE_TRANSPORT_SERVER}
@@ -11331,7 +11373,7 @@ initialization
   {$ENDIF}
 
 finalization
-  {$IFDEF LINUX}
+  {$IF DEFINED(UNIX) AND NOT DEFINED(DARWIN)}
   if Assigned(ClientWriteMethod) and IsSSLloaded then
     ClientBIO.FreeMethod(ClientWriteMethod);
   DoneCriticalSection(ClientWriteMethodLock);
