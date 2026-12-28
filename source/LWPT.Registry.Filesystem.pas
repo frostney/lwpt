@@ -117,7 +117,8 @@ begin
       IsFinal := Position > Length(APath);
       if StatusAt(CurrentDescriptor, PChar(Component), LinkInfo,
         NoFollowStatusFlag) <> 0 then
-        { fstatat is a direct libc call. Its errno can differ from fpGetErrno. }
+        { StatusAt reports an error through the C library's errno, which can
+          differ from fpGetErrno. }
         raise LookupFailure('registry file component could not be inspected safely',
           InitC.cerrno in [ESysENOENT, ESysENOTDIR]);
       if (LinkInfo.st_mode and S_IFMT) = S_IFLNK then

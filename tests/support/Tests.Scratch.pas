@@ -959,7 +959,8 @@ const
 function CUtimes(APath: PChar; ATimes: PTimeVal): cint; cdecl;
   external 'c' name 'utimes';
 
-{ The libc errno of a failed utimes, or 0. utimes is a libc call, so its
+{ The libc errno of a failed utimes, ESysEOVERFLOW for a time that the record
+  cannot hold, or 0. utimes is a libc call, so its
   error is libc's errno, not the RTL's syscall errno that fpGetErrno reads
   on Linux. }
 function TrySetModificationTime(const APath: string;
@@ -967,9 +968,11 @@ function TrySetModificationTime(const APath: string;
 var
   Times: array[0..1] of TTimeVal;
 begin
+  {$IFNDEF CPU64}
   { A 32-bit system's record holds no time after January 2038. }
   if (AUnixSeconds < Low(Times[0].tv_sec))
     or (AUnixSeconds > High(Times[0].tv_sec)) then Exit(ESysEOVERFLOW);
+  {$ENDIF}
   Times[0].tv_sec := AUnixSeconds;
   Times[0].tv_usec := ANanoseconds div NanosecondsPerMicrosecond;
   Times[1] := Times[0];

@@ -233,7 +233,7 @@ function  UnlinkAt(ADirectory: cint; APath: PChar; AFlags: cint): cint;
 function  RenameAt(AFrom: cint; AName: PChar; ATo: cint; ATarget: PChar): cint;
   cdecl; external 'c' name 'renameat';
 { Callers compare this status with FpFStat's, so both must fill the same
-  record. On 32-bit Linux, C libraries lay out theirs differently from the
+  record. On 32-bit Linux, glibc lays out its record differently from the
   kernel's, which Free Pascal declares. FreeBSD 12 changed its record, and
   Free Pascal 3.2.2 declares the earlier one. There this asks the kernel. }
 function  StatusAt(ADirectory: cint; AName: PChar; var AInfo: BaseUnix.Stat;
