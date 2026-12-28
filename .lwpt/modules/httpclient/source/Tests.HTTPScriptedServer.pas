@@ -33,7 +33,7 @@ type
   TScriptedHTTPServer = class(TThread)
   private
     FListener: TSocket;
-    { Keeps the port of an IPv6 listener free of listeners on 127.0.0.1. }
+    { Keeps other programs from the port on the other loopback address. }
     FReserved: TSocket;
     FJoined: Boolean;
     FHost: string;
@@ -53,8 +53,9 @@ type
   protected
     procedure Execute; override;
   public
-    { Listens on a free port, on ::1 with AIsIPv6. Raises ESocketUnavailable
-      where the machine has no such address. }
+    { Listens on a free port, on ::1 with AIsIPv6, which needs
+      HasIPv6Loopback. Nothing else can listen on that port on the other
+      loopback address. }
     constructor Create(const AIsIPv6: Boolean = False);
     destructor Destroy; override;
     { The next connection reads one request for each of AResponses and sends
@@ -73,14 +74,14 @@ type
     property AcceptedCount: Integer read FAcceptedCount;
   end;
 
-  ESocketUnavailable = class(Exception);
-
 const
   LINE_END = #13#10;
 
 { A response with a Content-Length of its own. AFields ends with a line end,
   or is empty. }
 function ResponseText(const AStatus, AFields, ABody: string): AnsiString;
+{ Whether the machine has ::1. }
+function HasIPv6Loopback: Boolean;
 
 implementation
 
@@ -91,7 +92,7 @@ const
   { How often the server looks whether it was stopped. }
   STOP_POLL_MILLISECONDS = 20;
   LISTEN_BACKLOG = 16;
-  { For a port that is free on ::1 and on 127.0.0.1. }
+  { For a port that is free on 127.0.0.1 and on ::1. }
   PORT_ATTEMPTS = 50;
   NO_SOCKET = {$IFDEF UNIX}-1{$ELSE}INVALID_SOCKET{$ENDIF};
 
@@ -171,13 +172,32 @@ begin
   end;
 end;
 
+function HasIPv6Loopback: Boolean;
+var
+  Port: Word;
+  Probe: TSocket;
+  {$IFDEF MSWINDOWS}
+  Data: TWSAData;
+  {$ENDIF}
+begin
+  {$IFDEF MSWINDOWS}
+  WSAStartup($0202, Data);
+  {$ENDIF}
+  Port := 0;
+  Result := BindLoopback(True, Port, Probe);
+  CloseServerSocket(Probe);
+  {$IFDEF MSWINDOWS}
+  WinSock2.WSACleanup;
+  {$ENDIF}
+end;
+
 constructor TScriptedHTTPServer.Create(const AIsIPv6: Boolean);
 var
   Attempts: Integer;
   {$IFDEF MSWINDOWS}
   Data: TWSAData;
   {$ENDIF}
-  IsListening: Boolean;
+  HasBothAddresses, IsReady: Boolean;
 begin
   inherited Create(True);
   FListener := NO_SOCKET;
@@ -188,27 +208,26 @@ begin
   FHost := '127.0.0.1';
   if AIsIPv6 then
     FHost := '[::1]';
+  HasBothAddresses := HasIPv6Loopback;
+  { A client that is given localhost tries both addresses, and another program
+    can have the port on the one this server is not on. Then take another
+    port. }
   Attempts := 0;
   repeat
     Inc(Attempts);
     CloseServerSocket(FListener);
     FPort := 0;
-    IsListening := BindLoopback(AIsIPv6, FPort, FListener);
-    { Another program can have the same port on 127.0.0.1, where a client that
-      tries both addresses would reach it first. Then take another port. }
-  until not IsListening or not AIsIPv6 or
-    BindLoopback(False, FPort, FReserved) or (Attempts = PORT_ATTEMPTS);
-  if AIsIPv6 and (FReserved = NO_SOCKET) then
-    IsListening := False;
+    IsReady := BindLoopback(AIsIPv6, FPort, FListener) and
+      (not HasBothAddresses or BindLoopback(not AIsIPv6, FPort, FReserved));
+  until IsReady or (Attempts = PORT_ATTEMPTS);
   {$IFDEF UNIX}
-  IsListening := IsListening and (fpListen(FListener, LISTEN_BACKLOG) = 0);
+  IsReady := IsReady and (fpListen(FListener, LISTEN_BACKLOG) = 0);
   {$ENDIF}
   {$IFDEF MSWINDOWS}
-  IsListening := IsListening and
-    (WinSock2.listen(FListener, LISTEN_BACKLOG) = 0);
+  IsReady := IsReady and (WinSock2.listen(FListener, LISTEN_BACKLOG) = 0);
   {$ENDIF}
-  if not IsListening then
-    raise ESocketUnavailable.Create('no loopback listener on ' + FHost);
+  if not IsReady then
+    raise Exception.Create('no loopback listener on ' + FHost);
 end;
 
 destructor TScriptedHTTPServer.Destroy;

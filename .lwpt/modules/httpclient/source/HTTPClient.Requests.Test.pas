@@ -406,7 +406,7 @@ begin
   ServeEach([Redirect('302', FServer.URL('/target', 'localhost'))]);
   FOptions.HostCheck := FObserver.CheckHost;
   FObserver.RefusedAddress := '127.0.0.1';
-  { That leaves ::1, where nothing listens. }
+  { That leaves ::1, where the server keeps its port and nothing listens. }
   Expect<string>(Copy(Outcome(FServer.URL('/x', 'localhost')), 1, 42)).ToBe(
     'EHTTPError: Failed to connect to localhost');
   FObserver.Asked := '';
@@ -611,12 +611,7 @@ end;
 procedure THTTPRequestTests.TestIPv6;
 begin
   FreeAndNil(FServer);
-  try
-    FServer := TScriptedHTTPServer.Create(True);
-  except
-    { A machine without IPv6 has nothing to ask. }
-    on ESocketUnavailable do Exit;
-  end;
+  FServer := TScriptedHTTPServer.Create(True);
   ServeEach([ResponseText('200 OK', '', '')]);
   FOptions.OnExchange := FObserver.AddExchange;
   Expect<string>(Outcome(FServer.URL('/x'))).ToBe('200 ' + FServer.URL('/x'));
@@ -630,14 +625,10 @@ end;
 procedure THTTPRequestTests.TestLocalhost;
 begin
   FreeAndNil(FServer);
-  try
-    FServer := TScriptedHTTPServer.Create(True);
-  except
-    on ESocketUnavailable do Exit;
-  end;
+  FServer := TScriptedHTTPServer.Create(True);
   ServeEach([ResponseText('200 OK', '', '')]);
-  { It tries 127.0.0.1 first. The server keeps its port there, so that nothing
-    can listen on it. }
+  { It tries 127.0.0.1 first, where the server keeps its port and nothing
+    listens. }
   Expect<string>(Outcome(FServer.URL('/x', 'a.LocalHost.'))).ToBe('200 ' +
     FServer.URL('/x', 'a.LocalHost.'));
 end;
@@ -719,6 +710,10 @@ begin
 end;
 
 procedure THTTPRequestTests.SetupTests;
+const
+  IPV6_CASE = 'connects to an IPv6 address';
+  LOCALHOST_CASE = 'localhost is IPv4 first, then IPv6';
+  NO_IPV6_REASON = 'this machine has no IPv6 loopback address';
 begin
   Test('sends every method it knows, in upper case only', TestMethods);
   Test('states the length of its content itself', TestContentLength);
@@ -746,8 +741,16 @@ begin
   Test('refuses text that a program''s parser lets through',
     TestURLParserText);
   Test('a 303 drops the caller''s content type', TestSeeOtherContentType);
-  Test('connects to an IPv6 address', TestIPv6);
-  Test('localhost is IPv4 first, then IPv6', TestLocalhost);
+  if HasIPv6Loopback then
+  begin
+    Test(IPV6_CASE, TestIPv6);
+    Test(LOCALHOST_CASE, TestLocalhost);
+  end
+  else
+  begin
+    Skip(IPV6_CASE, TestIPv6, NO_IPV6_REASON);
+    Skip(LOCALHOST_CASE, TestLocalhost, NO_IPV6_REASON);
+  end;
   Test('a name that never resolves is not looked up', TestInvalidName);
   Test('an address that is silent does not hold up the next',
     TestSilentAddress);
