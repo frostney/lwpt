@@ -240,6 +240,11 @@ function TransportSecurityReadBounded(
   var AConnection: TTransportSecurityConnection; var ABuffer: array of Byte;
   const ALength: Integer; const ATimeoutMilliseconds: Integer;
   out ATimedOut: Boolean): Integer;
+{$IF DEFINED(TRANSPORT_SECURITY_OPENSSL) AND DEFINED(HTTPCLIENT_TESTING)}
+var
+  { How often OpenSSL was told to read the system's certificates. }
+  TransportSecurityTestTrustReads: LongInt;
+{$ENDIF}
 { The zero-valued options record: system trust, full verification, no client
   certificate. }
 function DefaultTransportSecurityClientOptions: TTransportSecurityClientOptions;
@@ -3576,6 +3581,7 @@ end;
 type
   TOpenSSLData = class
   public
+    { nil when the connection uses SharedOpenSSLContext. }
     Context: PSSL_CTX;
     SSL: PSSL;
   end;
@@ -4075,6 +4081,9 @@ procedure ConfigureOpenSSLSystemTrust(const AContext: PSSL_CTX);
 var
   SetDefaultVerifyPaths: TSSLSetDefaultVerifyPaths;
 begin
+  {$IFDEF HTTPCLIENT_TESTING}
+  InterlockedIncrement(TransportSecurityTestTrustReads);
+  {$ENDIF}
   SetDefaultVerifyPaths := TSSLSetDefaultVerifyPaths(GetProcedureAddress(
     SSLLibHandle, 'SSL_CTX_set_default_verify_paths'));
   if not Assigned(SetDefaultVerifyPaths) or (SetDefaultVerifyPaths(AContext) <> 1) then
@@ -4101,6 +4110,154 @@ begin
   begin
     SslCtxFree(Result);
     raise ETransportSecurityError.Create('Failed to set minimum OpenSSL TLS version');
+  end;
+end;
+
+{ How many certificates and revocation lists AContext holds. Without the
+  functions to count them it is 0. }
+function OpenSSLStoredTrustCount(const AContext: PSSL_CTX): Integer;
+type
+  TGetStore = function(AContext: PSSL_CTX): Pointer; cdecl;
+  TGetObjects = function(AStore: Pointer): Pointer; cdecl;
+var
+  GetCount: TOpenSSLStackNum;
+  GetObjects: TGetObjects;
+  GetStore: TGetStore;
+begin
+  GetStore := TGetStore(GetProcedureAddress(SSLLibHandle,
+    'SSL_CTX_get_cert_store'));
+  GetObjects := TGetObjects(GetProcedureAddress(SSLUtilHandle,
+    'X509_STORE_get0_objects'));
+  GetCount := TOpenSSLStackNum(GetProcedureAddress(SSLUtilHandle,
+    'OPENSSL_sk_num'));
+  { LibreSSL has kept the older name. }
+  if not Assigned(GetCount) then
+    GetCount := TOpenSSLStackNum(GetProcedureAddress(SSLUtilHandle, 'sk_num'));
+  if Assigned(GetStore) and Assigned(GetObjects) and Assigned(GetCount) then
+    Result := GetCount(GetObjects(GetStore(AContext)))
+  else
+    Result := 0;
+end;
+
+{ The context that connections without options share, so that OpenSSL reads the
+  system's certificates once and not for each connection. OpenSSL keeps no
+  client session on it, so connections share nothing else. }
+var
+  SharedOpenSSLContext: PSSL_CTX;
+  { What the certificates of SharedOpenSSLContext were read from. }
+  SharedOpenSSLTrust: string;
+  SharedOpenSSLContextLock: TRTLCriticalSection;
+
+{ RTL's GetEnvironmentVariable reads the environment the program started with;
+  OpenSSL asks the C library. }
+function LibCGetEnv(AName: PAnsiChar): PAnsiChar; cdecl;
+  external 'c' name 'getenv';
+
+function OpenSSLDefaultPath(const AFunctionName: string): string;
+type
+  TDefaultPathGetter = function: PAnsiChar; cdecl;
+var
+  GetPath: TDefaultPathGetter;
+begin
+  GetPath := TDefaultPathGetter(GetProcedureAddress(SSLUtilHandle,
+    AFunctionName));
+  if Assigned(GetPath) then
+    Result := string(AnsiString(GetPath()))
+  else
+    Result := '';
+end;
+
+{ Names the file or directory and its present state, so that replacing it
+  changes the text. }
+function OpenSSLTrustPathState(const APath: string;
+  out AExists: Boolean): string;
+var
+  Info: TStat;
+begin
+  Result := APath + #0;
+  AExists := FpStat(APath, Info) = 0;
+  { The time of the last status change also tells of an overwrite that kept the
+    size and restored the time of the last write. }
+  if AExists then
+    Result := Result + Format('%d:%d:%d:%d.%d:%d.%d', [Int64(Info.st_dev),
+      Int64(Info.st_ino), Int64(Info.st_size), Int64(Info.st_mtime),
+      Int64(Info.{$IFDEF LINUX}st_mtime_nsec{$ELSE}st_mtimensec{$ENDIF}),
+      Int64(Info.st_ctime),
+      Int64(Info.{$IFDEF LINUX}st_ctime_nsec{$ELSE}st_ctimensec{$ENDIF})]);
+  Result := Result + #0;
+end;
+
+{ What SSL_CTX_set_default_verify_paths would read now. SSL_CERT_DIR can list
+  several directories. }
+function OpenSSLSystemTrustState(out AFileExists: Boolean): string;
+var
+  Directory, Path: string;
+  DirectoryExists: Boolean;
+  Index: Integer;
+  Value: PAnsiChar;
+begin
+  Value := LibCGetEnv('SSL_CERT_FILE');
+  if Assigned(Value) then
+    Path := string(AnsiString(Value))
+  else
+    Path := OpenSSLDefaultPath('X509_get_default_cert_file');
+  Result := OpenSSLTrustPathState(Path, AFileExists);
+
+  Value := LibCGetEnv('SSL_CERT_DIR');
+  if Assigned(Value) then
+    Path := string(AnsiString(Value))
+  else
+    Path := OpenSSLDefaultPath('X509_get_default_cert_dir');
+  { FPC 3.2.2 has no Split for a UnicodeString. }
+  while Path <> '' do
+  begin
+    Index := Pos(PathSeparator, Path);
+    if Index = 0 then
+      Index := Length(Path) + 1;
+    Directory := Copy(Path, 1, Index - 1);
+    Delete(Path, 1, Index);
+    Result := Result + OpenSSLTrustPathState(Directory, DirectoryExists);
+  end;
+end;
+
+{ A session on the shared context. The session keeps its context alive, so
+  another thread can replace the shared one meanwhile.
+  OpenSSL reports success also when it could not read the certificate file, for
+  example without a free file descriptor. Such a context serves this session
+  only, so that the next connection reads the file again. }
+function CreateSharedOpenSSLSession: PSSL;
+var
+  Context: PSSL_CTX;
+  FileExists: Boolean;
+  Trust: string;
+begin
+  EnterCriticalSection(SharedOpenSSLContextLock);
+  try
+    Trust := OpenSSLSystemTrustState(FileExists);
+    if not Assigned(SharedOpenSSLContext) or (Trust <> SharedOpenSSLTrust) then
+    begin
+      Context := CreateOpenSSLContext;
+      try
+        ConfigureOpenSSLSystemTrust(Context);
+      except
+        SslCtxFree(Context);
+        raise;
+      end;
+      SslCtxSetVerify(Context, SSL_VERIFY_PEER, TSSLCTXVerifyCallback(nil));
+      if FileExists and (OpenSSLStoredTrustCount(Context) = 0) then
+      begin
+        Result := SslNew(Context);
+        SslCtxFree(Context);
+        Exit;
+      end;
+      if Assigned(SharedOpenSSLContext) then
+        SslCtxFree(SharedOpenSSLContext);
+      SharedOpenSSLContext := Context;
+      SharedOpenSSLTrust := Trust;
+    end;
+    Result := SslNew(SharedOpenSSLContext);
+  finally
+    LeaveCriticalSection(SharedOpenSSLContextLock);
   end;
 end;
 
@@ -4707,16 +4864,14 @@ begin
   Data.Context := nil;
   Data.SSL := nil;
   try
-    Data.Context := CreateOpenSSLContext;
     if AUseOptions then
-      ConfigureOpenSSLClientOptions(Data.Context, AOptions)
-    else
     begin
-      ConfigureOpenSSLSystemTrust(Data.Context);
-      SslCtxSetVerify(Data.Context, SSL_VERIFY_PEER, TSSLCTXVerifyCallback(nil));
-    end;
-
-    Data.SSL := SslNew(Data.Context);
+      Data.Context := CreateOpenSSLContext;
+      ConfigureOpenSSLClientOptions(Data.Context, AOptions);
+      Data.SSL := SslNew(Data.Context);
+    end
+    else
+      Data.SSL := CreateSharedOpenSSLSession;
     if not Assigned(Data.SSL) then
       raise ETransportSecurityError.Create('Failed to create OpenSSL session');
 
@@ -11162,6 +11317,7 @@ end;
 initialization
   {$IFDEF TRANSPORT_SECURITY_OPENSSL}
   InitCriticalSection(OpenSSLLoadLock);
+  InitCriticalSection(SharedOpenSSLContextLock);
   {$ENDIF}
   {$IFDEF LINUX}
   InitCriticalSection(ClientWriteMethodLock);
@@ -11181,6 +11337,9 @@ finalization
   DoneCriticalSection(ClientWriteMethodLock);
   {$ENDIF}
   {$IFDEF TRANSPORT_SECURITY_OPENSSL}
+  if Assigned(SharedOpenSSLContext) and IsSSLloaded then
+    SslCtxFree(SharedOpenSSLContext);
+  DoneCriticalSection(SharedOpenSSLContextLock);
   DoneCriticalSection(OpenSSLLoadLock);
   {$ENDIF}
   {$IFDEF TRANSPORT_SECURITY_SECURE_TRANSPORT_SERVER}
