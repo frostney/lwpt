@@ -959,7 +959,8 @@ const
 function CUtimes(APath: PChar; ATimes: PTimeVal): cint; cdecl;
   external 'c' name 'utimes';
 
-{ The libc errno of a failed utimes, or 0. utimes is a libc call, so its
+{ The libc errno of a failed utimes, ESysEOVERFLOW for a time that the record
+  cannot hold, or 0. utimes is a libc call, so its
   error is libc's errno, not the RTL's syscall errno that fpGetErrno reads
   on Linux. }
 function TrySetModificationTime(const APath: string;

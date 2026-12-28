@@ -25,7 +25,10 @@ The Tier 1 set matches the six-target cross-build matrix in `toolchain.yml` + `c
 
 On the four BSDs only the `httpclient` package is known to compile, checked by hand for x86-64 with FPC 3.2.2 and 3.3.1. CI has no check for it, because its cross toolchain would need a run-time library for each of them. `lwpt` itself does not compile there ([#715](https://github.com/frostney/lwpt/issues/715)).
 
-No CI job covers 32-bit Linux. It was checked by hand with FPC 3.2.2: the unit, integration and registry end-to-end tests on x86, and the `init` and registry tests on emulated ARM. On x86, `LWPT.SHA1.Test.pas` and `LWPT.GitPack.Test.pas` fail because they compare with Free Pascal's own `sha1` unit, whose 3.2.2 assembler version gives wrong digests there. `lwpt` does not use that unit.
+No CI job covers 32-bit Linux. It was checked by hand with FPC 3.2.2: the source, package, integration and registry end-to-end tests on x86, and the `LWPT.Core`, `init` and registry tests on emulated ARM. All passed, except on x86:
+
+- `LWPT.SHA1.Test.pas` and `LWPT.GitPack.Test.pas` compare with Free Pascal's own `sha1` unit, whose 3.2.2 assembler version gives wrong digests there. `lwpt` does not use that unit.
+- `LWPT.TestInventory.Test.pas` fails because the test inventory lists no 32-bit Linux platform. For the same reason `lwpt test` reports each program's result and then ends with an error there.
 
 ## TLS backends per platform
 
@@ -350,4 +353,4 @@ and runs the container smoke.
 
 ## Self-hosted runners (Tier 3 path)
 
-Tier 1 / Tier 2 use GitHub-hosted runners (free for public repos; the platforms above are all supported on hosted runners as of 2025). Promoting a Tier 3 platform (FreeBSD, NetBSD, Linux ARM32) to Tier 1 requires a self-hosted runner — practical but a permanent operational cost. Not in scope for v1.
+Tier 1 / Tier 2 use GitHub-hosted runners (free for public repos; the platforms above are all supported on hosted runners as of 2025). Promoting a Tier 3 platform (FreeBSD, NetBSD, 32-bit Linux) to Tier 1 requires a self-hosted runner — practical but a permanent operational cost. Not in scope for v1.
