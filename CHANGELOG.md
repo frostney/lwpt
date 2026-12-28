@@ -5,12 +5,14 @@ All notable changes to LWPT are documented in this file. The format follows [Kee
 
 ### Upgrade notes
 
-- **Nothing to change when you come from 1.0.0.** Your manifest, `lwpt.lock` and `lwpt.cfg` stay as they are.
-- **`lwpt` runs on FreeBSD and OpenBSD.** You build it from source, because there are no downloads for them, and no CI job covers them. OpenBSD needs Free Pascal 3.2.4. What was checked by hand on each BSD, and why DragonFly and NetBSD do not work yet, is in the [deployment guide](https://github.com/frostney/lwpt/blob/1.1.0/docs/contributor/deployment.md#platform-tier-matrix) (#724).
+- **Moving the `lwpt` program from 1.0.0 needs no change in a project.** Your manifest, `lwpt.lock` and `lwpt.cfg` stay as they are. Two cases outside the program do need one, and follow here.
+- **Pascal programs that name `THTTPAddress` or `THTTPAddresses`** now find them in the unit `HTTPClient.Addresses`, no longer in `HTTPClient.Connection`. This applies once you take HTTPClient 0.15.4 or later; the unit `HTTPClient` itself is unchanged (#713).
+- **Repositories that call the `lwpt-update.yml` workflow** get fewer Free Pascal packages when it has to build `lwpt` itself: the RTL, FCL and OpenSSL units and InstantFPC. An install hook that needs another package, such as `fp-units-db`, has to install it. This applies at once if you call the workflow at `@main` (#704).
+- **`lwpt` runs on FreeBSD and OpenBSD.** You build it from source, because there are no downloads for them, and no CI job covers them. On OpenBSD it was checked with Free Pascal 3.2.4; with 3.2.2 or 3.2.3 it cannot reach the network there. What was checked by hand on each BSD, and why DragonFly and NetBSD do not work yet, is in the [deployment guide](https://github.com/frostney/lwpt/blob/1.1.0/docs/contributor/deployment.md#platform-tier-matrix) (#724).
 - **`lwpt init` and the registry work on 32-bit Linux.** Both refused valid files there (#723).
 - **A failed link shows its reason.** The error of `lwpt build` now contains what the linker wrote, not only "Error while linking" (#696).
 - **HTTPClient 0.15.7 opens HTTPS connections faster on Linux.** It reads the system's certificates once, not for each connection: 100 requests on new connections took 0.14 s, where they took 1.1 s. It reads them again when they are replaced, or when `SSL_CERT_FILE` or `SSL_CERT_DIR` changes. Connections with TLS options of their own work as before (#719).
-- **HTTPClient also compiles for FreeBSD, OpenBSD, NetBSD and DragonFly.** With `HTTPCLIENT_NO_SOCKETS`, it refuses an invalid host with the same error as other builds (#713, #720).
+- **HTTPClient also compiles for FreeBSD, OpenBSD, NetBSD and DragonFly.** With `HTTPCLIENT_NO_SOCKETS`, it refuses a host that needs no lookup, such as a malformed address, with the same error as other builds (#713, #720).
 - **Semver 0.1.5 coerces a long text in time proportional to its length.** The results are the same (#716).
 
 ### Bug Fixes
