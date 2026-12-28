@@ -33,6 +33,8 @@ type
   TScriptedHTTPServer = class(TThread)
   private
     FListener: TSocket;
+    { Keeps the port of an IPv6 listener free of listeners on 127.0.0.1. }
+    FReserved: TSocket;
     FJoined: Boolean;
     FHost: string;
     FPort: Word;
@@ -89,6 +91,9 @@ const
   { How often the server looks whether it was stopped. }
   STOP_POLL_MILLISECONDS = 20;
   LISTEN_BACKLOG = 16;
+  { For a port that is free on ::1 and on 127.0.0.1. }
+  PORT_ATTEMPTS = 50;
+  NO_SOCKET = {$IFDEF UNIX}-1{$ELSE}INVALID_SOCKET{$ENDIF};
 
 function ResponseText(const AStatus, AFields, ABody: string): AnsiString;
 begin
@@ -98,6 +103,8 @@ end;
 
 procedure CloseServerSocket(const ASocket: TSocket);
 begin
+  if ASocket = NO_SOCKET then
+    Exit;
   {$IFDEF UNIX}
   CloseSocket(ASocket);
   {$ENDIF}
@@ -106,7 +113,11 @@ begin
   {$ENDIF}
 end;
 
-constructor TScriptedHTTPServer.Create(const AIsIPv6: Boolean);
+{ Binds a new socket to the family's loopback address. APort is the port, or 0
+  for a free one, whose number it then returns. A bound socket that does not
+  listen refuses connections and keeps others from its port. }
+function BindLoopback(const AIsIPv6: Boolean; var APort: Word;
+  out ASocket: TSocket): Boolean;
 const
   LOOPBACK_IPV4: array[0..3] of Byte = (127, 0, 0, 1);
 var
@@ -120,15 +131,12 @@ var
   Address4: TSockAddrIn absolute Bytes;
   Address6: TSockAddrIn6 absolute Bytes;
   Size: LongInt;
-  Data: TWSAData;
   {$ENDIF}
   Family: Integer;
 begin
-  inherited Create(True);
   FillChar(Bytes, SizeOf(Bytes), 0);
   if AIsIPv6 then
   begin
-    FHost := '[::1]';
     Family := AF_INET6;
     Size := SizeOf(Address6);
     Address6.sin6_family := Family;
@@ -136,36 +144,78 @@ begin
   end
   else
   begin
-    FHost := '127.0.0.1';
     Family := AF_INET;
     Size := SizeOf(Address4);
     Address4.sin_family := Family;
     Move(LOOPBACK_IPV4, Address4.sin_addr, SizeOf(LOOPBACK_IPV4));
   end;
+  { Both families keep it in the same place. }
+  Address4.sin_port := htons(APort);
   {$IFDEF UNIX}
-  FListener := fpSocket(Family, SOCK_STREAM, 0);
-  if (FListener < 0) or (fpBind(FListener, @Bytes, Size) <> 0) or
-     (fpListen(FListener, LISTEN_BACKLOG) <> 0) or
-     (fpGetSockName(FListener, @Bytes, @Size) <> 0) then
-    raise ESocketUnavailable.Create('no loopback listener on ' + FHost);
+  ASocket := fpSocket(Family, SOCK_STREAM, 0);
+  Result := (ASocket >= 0) and (fpBind(ASocket, @Bytes, Size) = 0) and
+    (fpGetSockName(ASocket, @Bytes, @Size) = 0);
   {$ENDIF}
   {$IFDEF MSWINDOWS}
-  WSAStartup($0202, Data);
-  FListener := WinSock2.socket(Family, SOCK_STREAM, 0);
-  if (FListener = INVALID_SOCKET) or
-     (WinSock2.bind(FListener, PSockAddr(@Bytes), Size) <> 0) or
-     (WinSock2.listen(FListener, LISTEN_BACKLOG) <> 0) or
-     (WinSock2.getsockname(FListener, PSockAddr(@Bytes)^, Size) <> 0) then
-    raise ESocketUnavailable.Create('no loopback listener on ' + FHost);
+  ASocket := WinSock2.socket(Family, SOCK_STREAM, 0);
+  Result := (ASocket <> INVALID_SOCKET) and
+    (WinSock2.bind(ASocket, PSockAddr(@Bytes), Size) = 0) and
+    (WinSock2.getsockname(ASocket, PSockAddr(@Bytes)^, Size) = 0);
   {$ENDIF}
-  { Both families keep it in the same place. }
-  FPort := ntohs(Address4.sin_port);
+  if Result then
+    APort := ntohs(Address4.sin_port)
+  else
+  begin
+    CloseServerSocket(ASocket);
+    ASocket := NO_SOCKET;
+  end;
+end;
+
+constructor TScriptedHTTPServer.Create(const AIsIPv6: Boolean);
+var
+  Attempts: Integer;
+  {$IFDEF MSWINDOWS}
+  Data: TWSAData;
+  {$ENDIF}
+  IsListening: Boolean;
+begin
+  inherited Create(True);
+  FListener := NO_SOCKET;
+  FReserved := NO_SOCKET;
+  {$IFDEF MSWINDOWS}
+  WSAStartup($0202, Data);
+  {$ENDIF}
+  FHost := '127.0.0.1';
+  if AIsIPv6 then
+    FHost := '[::1]';
+  Attempts := 0;
+  repeat
+    Inc(Attempts);
+    CloseServerSocket(FListener);
+    FPort := 0;
+    IsListening := BindLoopback(AIsIPv6, FPort, FListener);
+    { Another program can have the same port on 127.0.0.1, where a client that
+      tries both addresses would reach it first. Then take another port. }
+  until not IsListening or not AIsIPv6 or
+    BindLoopback(False, FPort, FReserved) or (Attempts = PORT_ATTEMPTS);
+  if AIsIPv6 and (FReserved = NO_SOCKET) then
+    IsListening := False;
+  {$IFDEF UNIX}
+  IsListening := IsListening and (fpListen(FListener, LISTEN_BACKLOG) = 0);
+  {$ENDIF}
+  {$IFDEF MSWINDOWS}
+  IsListening := IsListening and
+    (WinSock2.listen(FListener, LISTEN_BACKLOG) = 0);
+  {$ENDIF}
+  if not IsListening then
+    raise ESocketUnavailable.Create('no loopback listener on ' + FHost);
 end;
 
 destructor TScriptedHTTPServer.Destroy;
 begin
   Stop;
   CloseServerSocket(FListener);
+  CloseServerSocket(FReserved);
   {$IFDEF MSWINDOWS}
   WinSock2.WSACleanup;
   {$ENDIF}

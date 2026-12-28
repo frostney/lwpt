@@ -636,7 +636,8 @@ begin
     on ESocketUnavailable do Exit;
   end;
   ServeEach([ResponseText('200 OK', '', '')]);
-  { Nothing listens on 127.0.0.1, which it tries first. }
+  { It tries 127.0.0.1 first. The server keeps its port there, so that nothing
+    can listen on it. }
   Expect<string>(Outcome(FServer.URL('/x', 'a.LocalHost.'))).ToBe('200 ' +
     FServer.URL('/x', 'a.LocalHost.'));
 end;
