@@ -77,8 +77,7 @@ HTTP/2: `HTTPClient.HTTP2Connection` shares a connection between threads,
 `HTTPClient.HTTP2Session` reads and writes its frames without a socket, and
 `HTTPClient.HPACK` compresses the headers.
 
-On Linux and macOS the client sets `MSG_NOSIGNAL` on individual HTTP and
-TLS sends. That includes handshake, application and shutdown records. A TLS write
+On Unix the client sets `MSG_NOSIGNAL` on individual HTTP and TLS sends. That includes handshake, application and shutdown records. A TLS write
 to a reset connection reports `ETransportSecurityError`. The caller keeps
 ownership of the socket and its process-wide `SIGPIPE` policy.
 
