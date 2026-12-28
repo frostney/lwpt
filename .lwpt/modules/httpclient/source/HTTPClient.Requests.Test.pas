@@ -106,6 +106,7 @@ type
     procedure TestSeeOtherContentType;
     procedure TestIPv6;
     procedure TestLocalhost;
+    procedure TestHeldPort;
     procedure TestInvalidName;
     procedure TestSilentAddress;
     procedure TestHeaderBytes;
@@ -406,7 +407,7 @@ begin
   ServeEach([Redirect('302', FServer.URL('/target', 'localhost'))]);
   FOptions.HostCheck := FObserver.CheckHost;
   FObserver.RefusedAddress := '127.0.0.1';
-  { That leaves ::1, where the server keeps its port and nothing listens. }
+  { That leaves ::1, where the server's port refuses connections. }
   Expect<string>(Copy(Outcome(FServer.URL('/x', 'localhost')), 1, 42)).ToBe(
     'EHTTPError: Failed to connect to localhost');
   FObserver.Asked := '';
@@ -627,10 +628,29 @@ begin
   FreeAndNil(FServer);
   FServer := TScriptedHTTPServer.Create(True);
   ServeEach([ResponseText('200 OK', '', '')]);
-  { It tries 127.0.0.1 first, where the server keeps its port and nothing
-    listens. }
+  { It tries 127.0.0.1 first, where the server's port refuses connections. }
   Expect<string>(Outcome(FServer.URL('/x', 'a.LocalHost.'))).ToBe('200 ' +
     FServer.URL('/x', 'a.LocalHost.'));
+end;
+
+procedure THTTPRequestTests.TestHeldPort;
+
+  procedure ExpectHeld(const AIsIPv6: Boolean; const AHost: string);
+  var
+    Port: string;
+  begin
+    Port := IntToStr(FServer.Port);
+    Expect<Boolean>(CanBindLoopback(AIsIPv6, FServer.Port)).ToBe(False);
+    Expect<string>(Copy(Outcome('http://' + AHost + ':' + Port + '/'), 1,
+      Length('EHTTPError: Failed to connect to ' + AHost + ':' + Port)))
+      .ToBe('EHTTPError: Failed to connect to ' + AHost + ':' + Port);
+  end;
+
+begin
+  ExpectHeld(True, '[::1]');
+  FreeAndNil(FServer);
+  FServer := TScriptedHTTPServer.Create(True);
+  ExpectHeld(False, '127.0.0.1');
 end;
 
 procedure THTTPRequestTests.TestInvalidName;
@@ -713,6 +733,7 @@ procedure THTTPRequestTests.SetupTests;
 const
   IPV6_CASE = 'connects to an IPv6 address';
   LOCALHOST_CASE = 'localhost is IPv4 first, then IPv6';
+  HELD_PORT_CASE = 'the scripted server has its port on both addresses';
   NO_IPV6_REASON = 'this machine has no IPv6 loopback address';
 begin
   Test('sends every method it knows, in upper case only', TestMethods);
@@ -741,15 +762,17 @@ begin
   Test('refuses text that a program''s parser lets through',
     TestURLParserText);
   Test('a 303 drops the caller''s content type', TestSeeOtherContentType);
-  if HasIPv6Loopback then
+  if CanBindLoopback(True) then
   begin
     Test(IPV6_CASE, TestIPv6);
     Test(LOCALHOST_CASE, TestLocalhost);
+    Test(HELD_PORT_CASE, TestHeldPort);
   end
   else
   begin
     Skip(IPV6_CASE, TestIPv6, NO_IPV6_REASON);
     Skip(LOCALHOST_CASE, TestLocalhost, NO_IPV6_REASON);
+    Skip(HELD_PORT_CASE, TestHeldPort, NO_IPV6_REASON);
   end;
   Test('a name that never resolves is not looked up', TestInvalidName);
   Test('an address that is silent does not hold up the next',

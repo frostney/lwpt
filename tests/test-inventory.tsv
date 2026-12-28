@@ -20,7 +20,7 @@ program	*	packages/httpclient/source/HTTPClient.Connections.Test.pas	1	21
 program	*	packages/httpclient/source/HTTPClient.HPACK.Test.pas	2	19
 program	*	packages/httpclient/source/HTTPClient.HTTP2Session.Test.pas	1	23
 program	*	packages/httpclient/source/HTTPClient.NetworkAddress.Test.pas	1	8
-program	*	packages/httpclient/source/HTTPClient.Requests.Test.pas	1	25
+program	*	packages/httpclient/source/HTTPClient.Requests.Test.pas	1	26
 program	*	packages/httpclient/source/HTTPClient.URLs.Test.pas	1	9
 program	*	packages/httpclient/source/TransportSecurity.Test.pas	2	57
 program	*	packages/httpclient/tests/e2e/HTTP2Requests.E2E.Test.pas	0	0
