@@ -1,6 +1,46 @@
 # Changelog
 
 All notable changes to LWPT are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the GitHub Release notes are published from the matching section below.
+## [1.1.0] - 2026-12-28
+
+### Upgrade notes
+
+- **Nothing to change when you come from 1.0.0.** Your manifest, `lwpt.lock` and `lwpt.cfg` stay as they are.
+- **`lwpt` runs on FreeBSD and OpenBSD.** You build it from source, because there are no downloads for them, and no CI job covers them. OpenBSD needs Free Pascal 3.2.4. What was checked by hand on each BSD, and why DragonFly and NetBSD do not work yet, is in the [deployment guide](https://github.com/frostney/lwpt/blob/1.1.0/docs/contributor/deployment.md#platform-tier-matrix) (#724).
+- **`lwpt init` and the registry work on 32-bit Linux.** Both refused valid files there (#723).
+- **A failed link shows its reason.** The error of `lwpt build` now contains what the linker wrote, not only "Error while linking" (#696).
+- **HTTPClient 0.15.7 opens HTTPS connections faster on Linux.** It reads the system's certificates once, not for each connection: 100 requests on new connections took 0.14 s, where they took 1.1 s. It reads them again when they are replaced, or when `SSL_CERT_FILE` or `SSL_CERT_DIR` changes. Connections with TLS options of their own work as before (#719).
+- **HTTPClient also compiles for FreeBSD, OpenBSD, NetBSD and DragonFly.** With `HTTPCLIENT_NO_SOCKETS`, it refuses an invalid host with the same error as other builds (#713, #720).
+- **Semver 0.1.5 coerces a long text in time proportional to its length.** The results are the same (#716).
+
+### Bug Fixes
+
+- fix: let init and the registry open their own files on 32-bit Linux (#723)
+- fix(httpclient): compile for the BSDs, and open an identity file there without fstatat (#720)
+- fix: refuse links and open directories with the right flags on 32-bit ARM, PowerPC and m68k Linux (#717)
+- fix(httpclient): refuse a host in a build without sockets as other builds do (#713)
+- fix(build): show the linker's own message when a link fails (#696)
+
+### Documentation
+
+- docs: compare LWPT's packages only with the units GocciaScript still has (#722)
+- docs: use the 1.0.0 release in the examples and the registry image (#706)
+
+### Internal
+
+- test(httpclient): keep the localhost tests off ports other programs use (#727)
+- test(httpclient): see a waiting request by what it does, not after a fixed time (#712)
+- ci(release): try every published download on its own system (#707)
+- ci: the Linux jobs download only the FPC packages they use, so a slow Ubuntu mirror no longer uses up their time (#704)
+
+### New Features
+
+- feat: run lwpt on FreeBSD and OpenBSD (#724)
+
+### Performance
+
+- perf(httpclient): read the system's certificates once with OpenSSL, not for each connection (#719)
+- perf(semver): coerce long text in time proportional to its length (#716)
 ## [1.0.0] - 2026-12-27
 
 ### Upgrade notes
