@@ -57,11 +57,15 @@ type
     FProbeOutput: string;
     FBareProbeOutput: string;
     FDispatchedProbeOutput: string;
+    FDirectCompiler: Boolean;
     FLastArguments: LWPT.Core.TStringArray;
   protected
     function ExecuteProbe(const AArguments: LWPT.Core.TStringArray;
       out AOutput: string): Integer; override;
+    function StartsLauncher: Boolean; override;
   public
+    property DirectCompiler: Boolean read FDirectCompiler
+      write FDirectCompiler;
     property BareProbeOutput: string read FBareProbeOutput
       write FBareProbeOutput;
     property DispatchedProbeOutput: string read FDispatchedProbeOutput
@@ -272,6 +276,11 @@ begin
   if (ARequest.Target.OS = 'windows') or (ARequest.Target.OS = 'win32')
      or (ARequest.Target.OS = 'win64') then
     if ExtractFileExt(Result) = '' then Result := Result + '.exe';
+end;
+
+function TMockFPCCompilerDriver.StartsLauncher: Boolean;
+begin
+  Result := not FDirectCompiler;
 end;
 
 function TMockFPCCompilerDriver.ExecuteProbe(
@@ -1184,7 +1193,8 @@ end;
 procedure TLWPTFPCCompilerDriverTests.TestReleaseKeepsStripping;
 
   function Refusal(const AMode: string; const AFlags: array of string;
-    const AOS: string = ''; const AArchitecture: string = ''): string;
+    const AOS: string = ''; const AArchitecture: string = '';
+    const ADirectCompiler: Boolean = False): string;
   var
     Driver: TMockFPCCompilerDriver;
     FlagIndex: Integer;
@@ -1205,6 +1215,7 @@ procedure TLWPTFPCCompilerDriverTests.TestReleaseKeepsStripping;
       Request.Inputs.ExtraArguments[FlagIndex] := AFlags[FlagIndex];
     Driver := TMockFPCCompilerDriver.Create('fpc-under-test');
     try
+      Driver.DirectCompiler := ADirectCompiler;
       Driver.BareProbeOutput := FixtureProbeOutput('3.2.2', NativeTarget);
       Driver.DispatchedProbeOutput := FixtureProbeOutput('3.2.2',
         Request.Target);
@@ -1256,9 +1267,14 @@ begin
     '-XLAc=c-alias', '-Xp/opt/fpc-bin'])).ToBe('');
   Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-XX-', '-Xp/opt/tools']))
     .ToBe(Expected('-XX-'));
-  { Inside the option FPC skips a "p". }
+  { The compiler skips a "p", also at the start when no launcher reads it. }
   Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-XXp-'])).ToBe(Expected('-XXp-'));
   Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-XX-ps'])).ToBe('');
+  Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-Xp-'], '', '', True))
+    .ToBe(Expected('-Xp-'));
+  Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-XX-', '-Xps'], '', '', True))
+    .ToBe('');
+  Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-Xp-'])).ToBe('');
   { A dev build adds no -Xs. }
   Expect<string>(Refusal(BUILD_MODE_DEV, ['-CX-', '-XX-'])).ToBe('');
 end;

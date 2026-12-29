@@ -37,6 +37,10 @@ type
   protected
     function ExecuteProbe(const AArguments: LWPT.Core.TStringArray;
       out AOutput: string): Integer; virtual;
+    { The fpc launcher reads every argument before the compiler and keeps
+      -Xp<directory> for itself; a ppc* compiler started directly does not.
+      A wrapper LWPT cannot read counts as starting the launcher. }
+    function StartsLauncher: Boolean; virtual;
   public
     function CanChangeOptions: Boolean; override;
     constructor Create(const AExecutableName: string = '';
@@ -450,16 +454,17 @@ type
   letter that takes no "+" or "-" of its own, is the option -X-: it turns
   stripping, the link map and -Xt off and restores the default link type, so
   -XX- is -XX followed by -X-. A letter that takes a value ends the option.
-  The fpc launcher takes -Xp<directory> for itself; inside the option FPC
-  skips a "p". "u" takes a sign only on FPC's UF2 targets. }
+  The fpc launcher takes -Xp<directory> for itself, and the compiler skips
+  a "p". "u" takes a sign only on FPC's UF2 targets. }
 function LastStripChange(const AArgument: string;
-  const AUF2Target: Boolean): TLWPTFPCStripChange;
+  const AUF2Target, ALauncher: Boolean): TLWPTFPCStripChange;
 var
   Index: Integer;
   Signed: Boolean;
 begin
   Result := fscNone;
-  if not StartsStr('-X', AArgument) or StartsStr('-Xp', AArgument) then Exit;
+  if not StartsStr('-X', AArgument)
+     or (ALauncher and StartsStr('-Xp', AArgument)) then Exit;
   Index := 3;
   while Index <= Length(AArgument) do
   begin
@@ -492,7 +497,7 @@ begin
 end;
 
 procedure AddExtraArguments(const ARequest: TLWPTBuildRequest;
-  const AArguments: TStrings);
+  const AArguments: TStrings; const ALauncher: Boolean);
 var
   ArgumentIndex: Integer;
   Change, LastChange: TLWPTFPCStripChange;
@@ -518,7 +523,7 @@ begin
         [FPC_COMPILER_ID, ARequest.Inputs.ExtraArguments[ArgumentIndex],
          PROJECT_NAME]);
     Change := LastStripChange(ARequest.Inputs.ExtraArguments[ArgumentIndex],
-      UF2Target);
+      UF2Target, ALauncher);
     if Change <> fscNone then
     begin
       LastChange := Change;
@@ -1209,7 +1214,7 @@ end;
 
 function TranslateArguments(const ARequest: TLWPTBuildRequest;
   const AOptions: TLWPTCompilerInvocationOptions;
-  const ADispatch: Boolean): LWPT.Core.TStringArray;
+  const ADispatch, ALauncher: Boolean): LWPT.Core.TStringArray;
 var
   Arguments: TStringList;
   ArgumentIndex, PathIndex: Integer;
@@ -1247,7 +1252,7 @@ begin
       Arguments.Add(FPC_FORCE_REBUILD_FLAG);
     { Before the entry's flags, whose own -k-install_name then wins. }
     AddLinkedNameArguments(ARequest, Arguments);
-    AddExtraArguments(ARequest, Arguments);
+    AddExtraArguments(ARequest, Arguments, ALauncher);
     Arguments.Add(FPC_OUTPUT_FLAG + ARequest.Outputs.Artifact);
     Arguments.Add(ARequest.Inputs.EntryPoint);
     SetLength(Result, Arguments.Count);
@@ -1264,7 +1269,7 @@ function TLWPTFPCCompilerDriver.InputArguments(
   LWPT.Core.TStringArray;
 begin
   ValidateBuildRequest(ARequest);
-  Result := TranslateArguments(ARequest, AOptions, False);
+  Result := TranslateArguments(ARequest, AOptions, False, StartsLauncher);
 end;
 
 function TLWPTFPCCompilerDriver.BuildArguments(
@@ -1273,7 +1278,13 @@ function TLWPTFPCCompilerDriver.BuildArguments(
   LWPT.Core.TStringArray;
 begin
   ValidateBuildRequest(ARequest);
-  Result := TranslateArguments(ARequest, AOptions, TargetRequiresDispatch(ARequest.Target));
+  Result := TranslateArguments(ARequest, AOptions,
+    TargetRequiresDispatch(ARequest.Target), StartsLauncher);
+end;
+
+function TLWPTFPCCompilerDriver.StartsLauncher: Boolean;
+begin
+  Result := CompilerExecutableKind(FExecutableName) <> cxFPCCompiler;
 end;
 
 function TLWPTFPCCompilerDriver.ExecutableName: string;
