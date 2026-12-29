@@ -1179,26 +1179,35 @@ begin
   end;
 end;
 
-{ FPC reads -XX- as -XX followed by -X-, which resets every linker option:
-  the release build then kept its symbol table. }
+{ FPC reads -XX- as -XX followed by -X-, which clears stripping: the release
+  build then kept its symbol table. }
 procedure TLWPTFPCCompilerDriverTests.TestReleaseKeepsStripping;
 
-  function Refusal(const AMode: string;
-    const AFlags: array of string): string;
+  function Refusal(const AMode: string; const AFlags: array of string;
+    const AOS: string = ''; const AArchitecture: string = ''): string;
   var
     Driver: TMockFPCCompilerDriver;
     FlagIndex: Integer;
+    NativeTarget: TLWPTTarget;
     Request: TLWPTBuildRequest;
   begin
     Result := '';
     Request := FixtureRequest('source/app.pas', 'session/bin/app');
+    NativeTarget := Request.Target;
+    if AOS <> '' then
+    begin
+      Request.Target.OS := AOS;
+      Request.Target.Architecture := AArchitecture;
+    end;
     Request.Mode := AMode;
     SetLength(Request.Inputs.ExtraArguments, Length(AFlags));
     for FlagIndex := 0 to High(AFlags) do
       Request.Inputs.ExtraArguments[FlagIndex] := AFlags[FlagIndex];
     Driver := TMockFPCCompilerDriver.Create('fpc-under-test');
     try
-      Driver.ProbeOutput := FixtureProbeOutput('3.2.2', Request.Target);
+      Driver.BareProbeOutput := FixtureProbeOutput('3.2.2', NativeTarget);
+      Driver.DispatchedProbeOutput := FixtureProbeOutput('3.2.2',
+        Request.Target);
       try
         Driver.BuildArguments(Request,
           BuildCompilerInvocationOptions('', False));
@@ -1212,10 +1221,10 @@ procedure TLWPTFPCCompilerDriverTests.TestReleaseKeepsStripping;
 
   function Expected(const AFlag: string): string;
   begin
-    Result := 'compiler "fpc" extra argument "' + AFlag + '" resets every '
-      + 'linker option, the -Xs of a release build among them, because FPC '
-      + 'reads its "-" as the option -X-; write -XS to link without smart '
-      + 'linking, or -Xs- to keep the symbol table';
+    Result := 'compiler "fpc" extra argument "' + AFlag + '" turns off the '
+      + '-Xs of a release build, because FPC reads its "-" as the option -X-, '
+      + 'which clears stripping and restores the default link type; write -XS '
+      + 'to link without smart linking, or -Xs- to keep the symbol table';
   end;
 
 begin
@@ -1236,13 +1245,20 @@ begin
   Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-Xm-'])).ToBe('');
   Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-Xe-'])).ToBe('');
   Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-Xs+'])).ToBe('');
-  { FPC takes a sign after "u" only on embedded targets. }
+  { FPC takes a sign after "u" only on its UF2 targets. }
   Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-Xu-'])).ToBe(Expected('-Xu-'));
-  { A value is not read as letters. }
+  Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-Xu-'], 'embedded', 'arm'))
+    .ToBe('');
+  Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-XX-'], 'embedded', 'arm'))
+    .ToBe(Expected('-XX-'));
+  { A value is not read as letters, and the launcher takes -Xp for itself. }
   Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-XRsys-root', '-XMmain-',
     '-XLAc=c-alias', '-Xp/opt/fpc-bin'])).ToBe('');
   Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-XX-', '-Xp/opt/tools']))
     .ToBe(Expected('-XX-'));
+  { Inside the option FPC skips a "p". }
+  Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-XXp-'])).ToBe(Expected('-XXp-'));
+  Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-XX-ps'])).ToBe('');
   { A dev build adds no -Xs. }
   Expect<string>(Refusal(BUILD_MODE_DEV, ['-CX-', '-XX-'])).ToBe('');
 end;

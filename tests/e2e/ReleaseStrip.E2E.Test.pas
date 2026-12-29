@@ -1,11 +1,10 @@
 { ReleaseStrip.E2E.Test — a release build keeps its -Xs through the public CLI.
-  FPC reads -XX- as -XX followed by -X-, which resets every linker option. }
+  FPC reads -XX- as -XX followed by -X-, which clears stripping. }
 program ReleaseStrip.E2E.Test;
 
 {$mode delphi}{$H+}
 
 uses
-  Classes,
   SysUtils,
 
   TestingPascalLibrary,
@@ -60,9 +59,8 @@ procedure TLWPTReleaseStrip.ExpectRefusal(const ARun: TLwptResult;
   const AFlag: string);
 begin
   Expect<Boolean>(ARun.ExitCode <> 0).ToBe(True);
-  Expect<Boolean>(Pos('extra argument "' + AFlag + '" resets every linker '
-    + 'option, the -Xs of a release build among them', ARun.Stdout
-    + ARun.Stderr) > 0).ToBe(True);
+  Expect<Boolean>(Pos('extra argument "' + AFlag + '" turns off the -Xs of '
+    + 'a release build', ARun.Stdout + ARun.Stderr) > 0).ToBe(True);
   Expect<Boolean>(Pos('write -XS to link without smart linking, or -Xs- to '
     + 'keep the symbol table', ARun.Stdout + ARun.Stderr) > 0).ToBe(True);
 end;
@@ -70,19 +68,8 @@ end;
 { An ELF section-name table names .symtab only while the symbol table is
   there. }
 function KeepsSymbolTable(const APath: string): Boolean;
-var
-  Bytes: TBytesStream;
-  Content: RawByteString;
 begin
-  Bytes := TBytesStream.Create;
-  try
-    Bytes.LoadFromFile(APath);
-    SetLength(Content, Bytes.Size);
-    if Bytes.Size > 0 then Move(Bytes.Bytes[0], Content[1], Bytes.Size);
-  finally
-    Bytes.Free;
-  end;
-  Result := Pos('.symtab', Content) > 0;
+  Result := Pos('.symtab', ReadBinaryFile(APath)) > 0;
 end;
 
 procedure TLWPTReleaseStrip.TestBuild;
@@ -102,7 +89,7 @@ begin
   Expect<Boolean>(KeepsSymbolTable(FRoot + '/build/app')).ToBe(False);
 
   { -Xs- still keeps the symbol table on purpose. }
-  Save('"-CX-", "-XX-", "-Xs-"', '');
+  Save('"-CX-", "-XS", "-Xs-"', '');
   Run := RunLwpt(['build', '--mode', 'release'], FRoot);
   if Run.ExitCode <> 0 then Fail(Run.Stdout + Run.Stderr);
   Expect<Boolean>(KeepsSymbolTable(FRoot + '/build/app')).ToBe(True);

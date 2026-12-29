@@ -517,9 +517,10 @@ release mode, so that test programs share compiled units in both modes. A flag
 in `[test] flags` can undo one of the mode: `-Cr-` turns range checks off,
 `-Ct-` stack checks and `-Sa-` assertions.
 
-FPC has no `-XX-`: it reads it as `-XX` followed by `-X-`, which resets every
-linker option, `-Xs` among them. A release build therefore refuses `[build]`
-or `[test]` flags that leave the `-X-` reset as the last word on stripping.
+FPC has no `-XX-`: it reads it as `-XX` followed by `-X-`, which clears
+stripping, the link map and `-Xt`, and restores the default link type. A
+release build therefore refuses `[build]` or `[test]` flags that leave `-X-`
+as the last word on stripping.
 Write `-XS` to link without smart linking, alongside `-CX-` to leave out
 smart-linkable units, and `-Xs-` to keep the symbol table.
 
