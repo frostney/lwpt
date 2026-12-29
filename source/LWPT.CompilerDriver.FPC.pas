@@ -442,14 +442,15 @@ begin
 end;
 
 type
-  TFPCStripChange = (fscNone, fscStrip, fscKeep, fscReset);
+  TLWPTFPCStripChange = (fscNone, fscStrip, fscKeep, fscReset);
 
 { FPC reads the letters after -X one by one and goes on after each. "s"
   strips and "s-" keeps the symbol table. A "-" after -X itself, or after a
   letter that takes no "+" or "-" of its own, is the option -X-, which resets
   every linker option, -Xs among them: -XX- is -XX followed by -X-. A letter
-  that takes a value ends the option. }
-function LastStripChange(const AArgument: string): TFPCStripChange;
+  that takes a value ends the option; -Xp<directory> is the fpc launcher's.
+  "u" takes a sign only on embedded targets, which LWPT does not build for. }
+function LastStripChange(const AArgument: string): TLWPTFPCStripChange;
 var
   Index: Integer;
   Signed: Boolean;
@@ -469,11 +470,11 @@ begin
           Result := fscKeep
         else
           Result := fscStrip;
-      'l', 'L', 'M', 'P', 'r', 'R':
+      'l', 'L', 'M', 'p', 'P', 'r', 'R':
         Exit;
     end;
     if Signed and (AArgument[Index] in
-       ['9', 'a', 'e', 'g', 'i', 'm', 'n', 's', 'u', 'v', 'V']) then
+       ['9', 'a', 'e', 'g', 'i', 'm', 'n', 's', 'v', 'V']) then
       Inc(Index);
     Inc(Index);
   end;
@@ -483,7 +484,7 @@ procedure AddExtraArguments(const ARequest: TLWPTBuildRequest;
   const AArguments: TStrings);
 var
   ArgumentIndex: Integer;
-  Change, LastChange: TFPCStripChange;
+  Change, LastChange: TLWPTFPCStripChange;
   LastStripArgument: string;
 begin
   LastChange := fscNone;

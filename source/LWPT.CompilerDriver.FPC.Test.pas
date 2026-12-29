@@ -1233,11 +1233,16 @@ begin
   Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-XX-', '-Xs'])).ToBe('');
   Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-XX-s'])).ToBe('');
   Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-XX-', '-Xs-'])).ToBe('');
-  Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-Xm-', '-Xe-', '-Xs+']))
-    .ToBe('');
+  Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-Xm-'])).ToBe('');
+  Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-Xe-'])).ToBe('');
+  Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-Xs+'])).ToBe('');
+  { FPC takes a sign after "u" only on embedded targets. }
+  Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-Xu-'])).ToBe(Expected('-Xu-'));
   { A value is not read as letters. }
   Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-XRsys-root', '-XMmain-',
-    '-XLAc=c-alias'])).ToBe('');
+    '-XLAc=c-alias', '-Xp/opt/fpc-bin'])).ToBe('');
+  Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-XX-', '-Xp/opt/tools']))
+    .ToBe(Expected('-XX-'));
   { A dev build adds no -Xs. }
   Expect<string>(Refusal(BUILD_MODE_DEV, ['-CX-', '-XX-'])).ToBe('');
 end;
