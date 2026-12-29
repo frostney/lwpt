@@ -57,11 +57,15 @@ type
     FProbeOutput: string;
     FBareProbeOutput: string;
     FDispatchedProbeOutput: string;
+    FDirectCompiler: Boolean;
     FLastArguments: LWPT.Core.TStringArray;
   protected
     function ExecuteProbe(const AArguments: LWPT.Core.TStringArray;
       out AOutput: string): Integer; override;
+    function StartsLauncher: Boolean; override;
   public
+    property DirectCompiler: Boolean read FDirectCompiler
+      write FDirectCompiler;
     property BareProbeOutput: string read FBareProbeOutput
       write FBareProbeOutput;
     property DispatchedProbeOutput: string read FDispatchedProbeOutput
@@ -144,6 +148,7 @@ type
     procedure TestCapabilitiesAreDefensiveAndDoNotAdvertiseUnits;
     procedure TestBuildArgumentsPreserveBuildFlagSet;
     procedure TestExtraArgumentValidation;
+    procedure TestReleaseKeepsStripping;
     procedure TestLibraryArguments;
     procedure TestBuildArgumentsPreserveTestCompileFlagSet;
     procedure TestIncompatibleVersionNamesCompilerAndRequirement;
@@ -271,6 +276,11 @@ begin
   if (ARequest.Target.OS = 'windows') or (ARequest.Target.OS = 'win32')
      or (ARequest.Target.OS = 'win64') then
     if ExtractFileExt(Result) = '' then Result := Result + '.exe';
+end;
+
+function TMockFPCCompilerDriver.StartsLauncher: Boolean;
+begin
+  Result := not FDirectCompiler;
 end;
 
 function TMockFPCCompilerDriver.ExecuteProbe(
@@ -1178,6 +1188,97 @@ begin
   end;
 end;
 
+{ FPC reads -XX- as -XX followed by -X-, which clears stripping: the release
+  build then kept its symbol table. }
+procedure TLWPTFPCCompilerDriverTests.TestReleaseKeepsStripping;
+
+  function Refusal(const AMode: string; const AFlags: array of string;
+    const AOS: string = ''; const AArchitecture: string = '';
+    const ADirectCompiler: Boolean = False): string;
+  var
+    Driver: TMockFPCCompilerDriver;
+    FlagIndex: Integer;
+    NativeTarget: TLWPTTarget;
+    Request: TLWPTBuildRequest;
+  begin
+    Result := '';
+    Request := FixtureRequest('source/app.pas', 'session/bin/app');
+    NativeTarget := Request.Target;
+    if AOS <> '' then
+    begin
+      Request.Target.OS := AOS;
+      Request.Target.Architecture := AArchitecture;
+    end;
+    Request.Mode := AMode;
+    SetLength(Request.Inputs.ExtraArguments, Length(AFlags));
+    for FlagIndex := 0 to High(AFlags) do
+      Request.Inputs.ExtraArguments[FlagIndex] := AFlags[FlagIndex];
+    Driver := TMockFPCCompilerDriver.Create('fpc-under-test');
+    try
+      Driver.DirectCompiler := ADirectCompiler;
+      Driver.BareProbeOutput := FixtureProbeOutput('3.2.2', NativeTarget);
+      Driver.DispatchedProbeOutput := FixtureProbeOutput('3.2.2',
+        Request.Target);
+      try
+        Driver.BuildArguments(Request,
+          BuildCompilerInvocationOptions('', False));
+      except
+        on E: ELWPTCompilerDriverError do Result := E.Message;
+      end;
+    finally
+      Driver.Free;
+    end;
+  end;
+
+  function Expected(const AFlag: string): string;
+  begin
+    Result := 'compiler "fpc" extra argument "' + AFlag + '" turns off the '
+      + '-Xs of a release build, because FPC reads its "-" as the option -X-, '
+      + 'which clears stripping and restores the default link type; write -XS '
+      + 'to link without smart linking, or -Xs- to keep the symbol table';
+  end;
+
+begin
+  Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-CX-', '-XX-']))
+    .ToBe(Expected('-XX-'));
+  Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-X-'])).ToBe(Expected('-X-'));
+  Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-XD-'])).ToBe(Expected('-XD-'));
+  Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-Xs', '-XtX-']))
+    .ToBe(Expected('-XtX-'));
+  Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-Xs-', '-XX-']))
+    .ToBe(Expected('-XX-'));
+
+  { The way to leave smart linking out, a later -Xs and an explicit -Xs-. }
+  Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-CX-', '-XS'])).ToBe('');
+  Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-XX-', '-Xs'])).ToBe('');
+  Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-XX-s'])).ToBe('');
+  Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-XX-', '-Xs-'])).ToBe('');
+  Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-Xm-'])).ToBe('');
+  Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-Xe-'])).ToBe('');
+  Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-Xs+'])).ToBe('');
+  { FPC takes a sign after "u" only on its UF2 targets. }
+  Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-Xu-'])).ToBe(Expected('-Xu-'));
+  Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-Xu-'], 'embedded', 'arm'))
+    .ToBe('');
+  Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-XX-'], 'embedded', 'arm'))
+    .ToBe(Expected('-XX-'));
+  { A value is not read as letters, and the launcher takes -Xp for itself. }
+  Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-XRsys-root', '-XMmain-',
+    '-XLAc=c-alias', '-Xp/opt/fpc-bin'])).ToBe('');
+  Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-XX-', '-Xp/opt/tools']))
+    .ToBe(Expected('-XX-'));
+  { The compiler skips a "p", also at the start when no launcher reads it. }
+  Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-XXp-'])).ToBe(Expected('-XXp-'));
+  Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-XX-ps'])).ToBe('');
+  Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-Xp-'], '', '', True))
+    .ToBe(Expected('-Xp-'));
+  Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-XX-', '-Xps'], '', '', True))
+    .ToBe('');
+  Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-Xp-'])).ToBe('');
+  { A dev build adds no -Xs. }
+  Expect<string>(Refusal(BUILD_MODE_DEV, ['-CX-', '-XX-'])).ToBe('');
+end;
+
 procedure TLWPTFPCCompilerDriverTests.
   TestBuildArgumentsPreserveTestCompileFlagSet;
 begin
@@ -1700,6 +1801,8 @@ begin
     TestBuildArgumentsPreserveBuildFlagSet);
   Test('extra arguments cannot replace driver-owned request fields',
     TestExtraArgumentValidation);
+  Test('a release build refuses flags that reset its -Xs',
+    TestReleaseKeepsStripping);
   Test('a library records the requested name, not its private path',
     TestLibraryArguments);
   Test('build argument translation preserves the test-compile flag set',

@@ -37,6 +37,10 @@ type
   protected
     function ExecuteProbe(const AArguments: LWPT.Core.TStringArray;
       out AOutput: string): Integer; virtual;
+    { The fpc launcher reads every argument before the compiler and keeps
+      -Xp<directory> for itself; a ppc* compiler started directly does not.
+      A wrapper LWPT cannot read counts as starting the launcher. }
+    function StartsLauncher: Boolean; virtual;
   public
     function CanChangeOptions: Boolean; override;
     constructor Create(const AExecutableName: string = '';
@@ -102,6 +106,7 @@ const
   FPC_OS_WINDOWS = 'windows';
   FPC_OS_WIN32 = 'win32';
   FPC_OS_WIN64 = 'win64';
+  FPC_OS_EMBEDDED = 'embedded';
   FPC_PROCESSOR_FLAG = '-P';
   FPC_OPERATING_SYSTEM_FLAG = '-T';
   FPC_PROBE_VERSION_FLAG = '-iV';
@@ -441,11 +446,67 @@ begin
     or StartsStr('-FW', AArgument);
 end;
 
+type
+  TLWPTFPCStripChange = (fscNone, fscStrip, fscKeep, fscReset);
+
+{ FPC reads the letters after -X one by one and goes on after each. "s"
+  strips and "s-" keeps the symbol table. A "-" after -X itself, or after a
+  letter that takes no "+" or "-" of its own, is the option -X-: it turns
+  stripping, the link map and -Xt off and restores the default link type, so
+  -XX- is -XX followed by -X-. A letter that takes a value ends the option.
+  The fpc launcher takes -Xp<directory> for itself, and the compiler skips
+  a "p". "u" takes a sign only on FPC's UF2 targets. }
+function LastStripChange(const AArgument: string;
+  const AUF2Target, ALauncher: Boolean): TLWPTFPCStripChange;
+var
+  Index: Integer;
+  Signed: Boolean;
+begin
+  Result := fscNone;
+  if not StartsStr('-X', AArgument)
+     or (ALauncher and StartsStr('-Xp', AArgument)) then Exit;
+  Index := 3;
+  while Index <= Length(AArgument) do
+  begin
+    Signed := (Index < Length(AArgument))
+      and (AArgument[Index + 1] in ['+', '-']);
+    case AArgument[Index] of
+      '-':
+        Result := fscReset;
+      's':
+        if Signed and (AArgument[Index + 1] = '-') then
+          Result := fscKeep
+        else
+          Result := fscStrip;
+      'l', 'L', 'M', 'P', 'r', 'R':
+        Exit;
+    end;
+    if Signed and ((AArgument[Index] in
+       ['9', 'a', 'e', 'g', 'i', 'm', 'n', 's', 'v', 'V'])
+       or (AUF2Target and (AArgument[Index] = 'u'))) then
+      Inc(Index);
+    Inc(Index);
+  end;
+end;
+
+{ FPC's systems_support_uf2. }
+function IsFPCUF2Target(const ATarget: TLWPTTarget): Boolean;
+begin
+  Result := (ATarget.OS = FPC_OS_EMBEDDED)
+    and AnsiMatchStr(ATarget.Architecture, ['arm', 'avr', 'mipsel', 'xtensa']);
+end;
+
 procedure AddExtraArguments(const ARequest: TLWPTBuildRequest;
-  const AArguments: TStrings);
+  const AArguments: TStrings; const ALauncher: Boolean);
 var
   ArgumentIndex: Integer;
+  Change, LastChange: TLWPTFPCStripChange;
+  LastStripArgument: string;
+  UF2Target: Boolean;
 begin
+  UF2Target := IsFPCUF2Target(ARequest.Target);
+  LastChange := fscNone;
+  LastStripArgument := '';
   for ArgumentIndex := 0 to High(ARequest.Inputs.ExtraArguments) do
   begin
     if ARequest.Inputs.ExtraArguments[ArgumentIndex][1] <> '-' then
@@ -461,8 +522,23 @@ begin
         + 'compiler outputs',
         [FPC_COMPILER_ID, ARequest.Inputs.ExtraArguments[ArgumentIndex],
          PROJECT_NAME]);
+    Change := LastStripChange(ARequest.Inputs.ExtraArguments[ArgumentIndex],
+      UF2Target, ALauncher);
+    if Change <> fscNone then
+    begin
+      LastChange := Change;
+      LastStripArgument := ARequest.Inputs.ExtraArguments[ArgumentIndex];
+    end;
     AArguments.Add(ARequest.Inputs.ExtraArguments[ArgumentIndex]);
   end;
+  { A release build strips, and only -Xs- may keep the symbol table. }
+  if (ARequest.Mode = BUILD_MODE_RELEASE) and (LastChange = fscReset) then
+    raise ELWPTCompilerDriverError.CreateFmt(
+      'compiler "%s" extra argument "%s" turns off the -Xs of a release '
+      + 'build, because FPC reads its "-" as the option -X-, which clears '
+      + 'stripping and restores the default link type; write -XS to link '
+      + 'without smart linking, or -Xs- to keep the symbol table',
+      [FPC_COMPILER_ID, LastStripArgument]);
 end;
 
 { FPC gives the Darwin linker no install name, which then becomes the private
@@ -1138,7 +1214,7 @@ end;
 
 function TranslateArguments(const ARequest: TLWPTBuildRequest;
   const AOptions: TLWPTCompilerInvocationOptions;
-  const ADispatch: Boolean): LWPT.Core.TStringArray;
+  const ADispatch, ALauncher: Boolean): LWPT.Core.TStringArray;
 var
   Arguments: TStringList;
   ArgumentIndex, PathIndex: Integer;
@@ -1176,7 +1252,7 @@ begin
       Arguments.Add(FPC_FORCE_REBUILD_FLAG);
     { Before the entry's flags, whose own -k-install_name then wins. }
     AddLinkedNameArguments(ARequest, Arguments);
-    AddExtraArguments(ARequest, Arguments);
+    AddExtraArguments(ARequest, Arguments, ALauncher);
     Arguments.Add(FPC_OUTPUT_FLAG + ARequest.Outputs.Artifact);
     Arguments.Add(ARequest.Inputs.EntryPoint);
     SetLength(Result, Arguments.Count);
@@ -1193,7 +1269,7 @@ function TLWPTFPCCompilerDriver.InputArguments(
   LWPT.Core.TStringArray;
 begin
   ValidateBuildRequest(ARequest);
-  Result := TranslateArguments(ARequest, AOptions, False);
+  Result := TranslateArguments(ARequest, AOptions, False, StartsLauncher);
 end;
 
 function TLWPTFPCCompilerDriver.BuildArguments(
@@ -1202,7 +1278,13 @@ function TLWPTFPCCompilerDriver.BuildArguments(
   LWPT.Core.TStringArray;
 begin
   ValidateBuildRequest(ARequest);
-  Result := TranslateArguments(ARequest, AOptions, TargetRequiresDispatch(ARequest.Target));
+  Result := TranslateArguments(ARequest, AOptions,
+    TargetRequiresDispatch(ARequest.Target), StartsLauncher);
+end;
+
+function TLWPTFPCCompilerDriver.StartsLauncher: Boolean;
+begin
+  Result := CompilerExecutableKind(FExecutableName) <> cxFPCCompiler;
 end;
 
 function TLWPTFPCCompilerDriver.ExecutableName: string;
