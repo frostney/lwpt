@@ -144,6 +144,7 @@ type
     procedure TestCapabilitiesAreDefensiveAndDoNotAdvertiseUnits;
     procedure TestBuildArgumentsPreserveBuildFlagSet;
     procedure TestExtraArgumentValidation;
+    procedure TestReleaseKeepsStripping;
     procedure TestLibraryArguments;
     procedure TestBuildArgumentsPreserveTestCompileFlagSet;
     procedure TestIncompatibleVersionNamesCompilerAndRequirement;
@@ -1178,6 +1179,69 @@ begin
   end;
 end;
 
+{ FPC reads -XX- as -XX followed by -X-, which resets every linker option:
+  the release build then kept its symbol table. }
+procedure TLWPTFPCCompilerDriverTests.TestReleaseKeepsStripping;
+
+  function Refusal(const AMode: string;
+    const AFlags: array of string): string;
+  var
+    Driver: TMockFPCCompilerDriver;
+    FlagIndex: Integer;
+    Request: TLWPTBuildRequest;
+  begin
+    Result := '';
+    Request := FixtureRequest('source/app.pas', 'session/bin/app');
+    Request.Mode := AMode;
+    SetLength(Request.Inputs.ExtraArguments, Length(AFlags));
+    for FlagIndex := 0 to High(AFlags) do
+      Request.Inputs.ExtraArguments[FlagIndex] := AFlags[FlagIndex];
+    Driver := TMockFPCCompilerDriver.Create('fpc-under-test');
+    try
+      Driver.ProbeOutput := FixtureProbeOutput('3.2.2', Request.Target);
+      try
+        Driver.BuildArguments(Request,
+          BuildCompilerInvocationOptions('', False));
+      except
+        on E: ELWPTCompilerDriverError do Result := E.Message;
+      end;
+    finally
+      Driver.Free;
+    end;
+  end;
+
+  function Expected(const AFlag: string): string;
+  begin
+    Result := 'compiler "fpc" extra argument "' + AFlag + '" resets every '
+      + 'linker option, the -Xs of a release build among them, because FPC '
+      + 'reads its "-" as the option -X-; write -XS to link without smart '
+      + 'linking, or -Xs- to keep the symbol table';
+  end;
+
+begin
+  Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-CX-', '-XX-']))
+    .ToBe(Expected('-XX-'));
+  Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-X-'])).ToBe(Expected('-X-'));
+  Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-XD-'])).ToBe(Expected('-XD-'));
+  Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-Xs', '-XtX-']))
+    .ToBe(Expected('-XtX-'));
+  Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-Xs-', '-XX-']))
+    .ToBe(Expected('-XX-'));
+
+  { The way to leave smart linking out, a later -Xs and an explicit -Xs-. }
+  Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-CX-', '-XS'])).ToBe('');
+  Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-XX-', '-Xs'])).ToBe('');
+  Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-XX-s'])).ToBe('');
+  Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-XX-', '-Xs-'])).ToBe('');
+  Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-Xm-', '-Xe-', '-Xs+']))
+    .ToBe('');
+  { A value is not read as letters. }
+  Expect<string>(Refusal(BUILD_MODE_RELEASE, ['-XRsys-root', '-XMmain-',
+    '-XLAc=c-alias'])).ToBe('');
+  { A dev build adds no -Xs. }
+  Expect<string>(Refusal(BUILD_MODE_DEV, ['-CX-', '-XX-'])).ToBe('');
+end;
+
 procedure TLWPTFPCCompilerDriverTests.
   TestBuildArgumentsPreserveTestCompileFlagSet;
 begin
@@ -1700,6 +1764,8 @@ begin
     TestBuildArgumentsPreserveBuildFlagSet);
   Test('extra arguments cannot replace driver-owned request fields',
     TestExtraArgumentValidation);
+  Test('a release build refuses flags that reset its -Xs',
+    TestReleaseKeepsStripping);
   Test('a library records the requested name, not its private path',
     TestLibraryArguments);
   Test('build argument translation preserves the test-compile flag set',

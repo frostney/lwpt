@@ -441,11 +441,53 @@ begin
     or StartsStr('-FW', AArgument);
 end;
 
+type
+  TFPCStripChange = (fscNone, fscStrip, fscKeep, fscReset);
+
+{ FPC reads the letters after -X one by one and goes on after each. "s"
+  strips and "s-" keeps the symbol table. A "-" after -X itself, or after a
+  letter that takes no "+" or "-" of its own, is the option -X-, which resets
+  every linker option, -Xs among them: -XX- is -XX followed by -X-. A letter
+  that takes a value ends the option. }
+function LastStripChange(const AArgument: string): TFPCStripChange;
+var
+  Index: Integer;
+  Signed: Boolean;
+begin
+  Result := fscNone;
+  if not StartsStr('-X', AArgument) then Exit;
+  Index := 3;
+  while Index <= Length(AArgument) do
+  begin
+    Signed := (Index < Length(AArgument))
+      and (AArgument[Index + 1] in ['+', '-']);
+    case AArgument[Index] of
+      '-':
+        Result := fscReset;
+      's':
+        if Signed and (AArgument[Index + 1] = '-') then
+          Result := fscKeep
+        else
+          Result := fscStrip;
+      'l', 'L', 'M', 'P', 'r', 'R':
+        Exit;
+    end;
+    if Signed and (AArgument[Index] in
+       ['9', 'a', 'e', 'g', 'i', 'm', 'n', 's', 'u', 'v', 'V']) then
+      Inc(Index);
+    Inc(Index);
+  end;
+end;
+
 procedure AddExtraArguments(const ARequest: TLWPTBuildRequest;
   const AArguments: TStrings);
 var
   ArgumentIndex: Integer;
+  Change, LastChange: TFPCStripChange;
+  LastStripArgument: string;
 begin
+  LastChange := fscNone;
+  LastStripArgument := '';
   for ArgumentIndex := 0 to High(ARequest.Inputs.ExtraArguments) do
   begin
     if ARequest.Inputs.ExtraArguments[ArgumentIndex][1] <> '-' then
@@ -461,8 +503,21 @@ begin
         + 'compiler outputs',
         [FPC_COMPILER_ID, ARequest.Inputs.ExtraArguments[ArgumentIndex],
          PROJECT_NAME]);
+    Change := LastStripChange(ARequest.Inputs.ExtraArguments[ArgumentIndex]);
+    if Change <> fscNone then
+    begin
+      LastChange := Change;
+      LastStripArgument := ARequest.Inputs.ExtraArguments[ArgumentIndex];
+    end;
     AArguments.Add(ARequest.Inputs.ExtraArguments[ArgumentIndex]);
   end;
+  { A release build strips, and only -Xs- may keep the symbol table. }
+  if (ARequest.Mode = BUILD_MODE_RELEASE) and (LastChange = fscReset) then
+    raise ELWPTCompilerDriverError.CreateFmt(
+      'compiler "%s" extra argument "%s" resets every linker option, the -Xs '
+      + 'of a release build among them, because FPC reads its "-" as the '
+      + 'option -X-; write -XS to link without smart linking, or -Xs- to '
+      + 'keep the symbol table', [FPC_COMPILER_ID, LastStripArgument]);
 end;
 
 { FPC gives the Darwin linker no install name, which then becomes the private

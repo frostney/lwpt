@@ -517,6 +517,12 @@ release mode, so that test programs share compiled units in both modes. A flag
 in `[test] flags` can undo one of the mode: `-Cr-` turns range checks off,
 `-Ct-` stack checks and `-Sa-` assertions.
 
+FPC has no `-XX-`: it reads it as `-XX` followed by `-X-`, which resets every
+linker option, `-Xs` among them. A release build therefore refuses `[build]`
+or `[test]` flags that leave the `-X-` reset as the last word on stripping.
+Write `-XS` to link without smart linking, alongside `-CX-` to leave out
+smart-linkable units, and `-Xs-` to keep the symbol table.
+
 `--clean` does not delete shared paths. Every invocation already begins with
 empty private staging; clean additionally passes `-B` for dev mode (release
 already includes it) to force recompilation. The last successful executable,
