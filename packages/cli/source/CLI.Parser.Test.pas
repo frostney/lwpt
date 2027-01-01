@@ -611,8 +611,17 @@ begin
   try
     Expect<Integer>(Pos(REFUSAL, Fixture.ParseError(['first', Lone]))).ToBe(1);
     Expect<Integer>(Pos(REFUSAL, Fixture.ParseError(['--', Lone]))).ToBe(1);
+    Expect<Integer>(Pos('usage: ' + REFUSAL, Fixture.ParseError(
+      ['first', Lone], [prRejectionsAreUsageErrors]))).ToBe(1);
+    Expect<Integer>(Pos('usage: ' + REFUSAL, Fixture.ParseError(
+      ['--', Lone], [prRejectionsAreUsageErrors]))).ToBe(1);
+    Expect<Integer>(Pos('usage: ' + REFUSAL, Fixture.ParseError(
+      ['first', Lone], [prRejectionsAreUsageErrors,
+      prStopAtFirstPositional]))).ToBe(1);
     Expect<Integer>(Pos('Invalid value for --define: a',
       Fixture.ParseError(['--define', Lone]))).ToBe(1);
+    Expect<Integer>(Pos('Invalid value for --define: a', Fixture.ParseError(
+      ['--define', Lone], [prRejectionsAreUsageErrors]))).ToBe(1);
     Expect<string>(Fixture.ParseError(['--output', Lone, 'first'])).ToBe('');
     Expect<Boolean>(Fixture.Output.Value = Lone).ToBe(True);
   finally

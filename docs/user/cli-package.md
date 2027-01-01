@@ -4,7 +4,7 @@ The `cli` package gives a program subcommands, options, help and usage errors
 from one registry. `lwpt` builds its own command line on it, and so can any
 other program: the registry carries no host's name, description or policy.
 
-This page describes `cli` 0.16.0. `cli` 0.14.0 added the
+This page describes `cli` 0.17.0. `cli` 0.14.0 added the
 `ArgumentsAfterMarker` query while keeping positional arguments and existing
 handler signatures unchanged. LWPT 1.0.0 and 1.1.0 ship `cli` 0.15.0, LWPT
 0.12.0 and 0.12.1 ship 0.14.0, and LWPT 0.10.0 to 0.11.0 ship 0.13.0. LWPT
@@ -15,6 +15,12 @@ earlier releases ship older versions. Of the host settings below, versions
 0.5.0 and 0.5.1 have `OnCommandPrepared` and `OnCommandCompleted`, and older
 ones have none. The [consumer guide](consumer-guide.md) shows how to add the
 package to a project.
+
+A host that moves from 0.16.0 to 0.17.0 without changing its code parses every
+command line as before. Only a scope list that is given without the scope it
+requires differs: the error is a `TCLIUsageError` now, which is still a
+`TParseError`. The [parse rule](#parse-rules) `prRejectionsAreUsageErrors` is
+new.
 
 A host that moves from 0.15.0 to 0.16.0 without changing its code sees a
 difference only in a [Unicode build](#unicode-strings): an argument that a
@@ -397,7 +403,7 @@ Pass the same set to each, because it decides which argument is a value.
 | `prFlagsTakeNoValue` | `--verify=yes` sets the flag and ignores the value; `-V=1` is an unknown single-dash argument | Both are usage errors (`TCLIUsageError`): `--verify does not take a value; got "yes"` |
 | `prSeparateValueUnlessOption` | After a long option an argument that begins with `-` is not its value; after a short option every argument is | After either, every argument is its value except one that reads as an option: `--offset -5` and `--output -tmp` have a value, `-o --verify` and `-o -v` lack one |
 | `prAttachedShortValueAfterEquals` | `-j=2` gives `-j` the value `=2` | `-j=2` gives `2`, as `-j2` does |
-| `prRejectionsAreUsageErrors` | An unknown option and an option without its value are a `TParseError` | Both are usage errors (`TCLIUsageError`). A value that an option refuses stays a `TParseError`. Only a program that parses without a registry needs it: a registry returns `UsageExitCode` for either |
+| `prRejectionsAreUsageErrors` | An unknown option, an option without its value and a positional that the [returned list would change](#unicode-strings) are a `TParseError` | Each is a usage error (`TCLIUsageError`). A value that an option refuses stays a `TParseError`. Only a program that parses without a registry needs it: a registry returns `UsageExitCode` for either |
 | `prStrictSingleDash` | `-verify` is a positional | It is a usage error (see [Strict single-dash parsing](#strict-single-dash-parsing)) |
 | `prStopAtFirstPositional` | Options are read up to `--` | Option parsing ends at the first positional, as in a pass-through command. `--help` and `-h` then count only before it, and the word `help` never |
 
@@ -589,9 +595,9 @@ dispatch that `OnCommandPrepared` rejects, a bare invocation under
 under `StrictTopLevelFlags`. Each returns `UsageExitCode`. A program that
 parses without a registry catches `TParseError`; `TCLIUsageError`, a subclass,
 marks a removed option, a scope list without the scope it requires, a value
-given to a flag under `prFlagsTakeNoValue`, an unknown option or a missing
-value under `prRejectionsAreUsageErrors`, and what the program raises for rules
-of its own. A failing handler's
+given to a flag under `prFlagsTakeNoValue`, what the parser itself refuses
+under `prRejectionsAreUsageErrors`, and what the program raises for rules of
+its own. A failing handler's
 own exit code is returned unchanged, so a host that sets a code its handlers
 never return can tell the two apart. The conventional choice is 2,
 `EXIT_CODE_USAGE`. A handler
