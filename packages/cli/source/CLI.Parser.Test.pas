@@ -89,6 +89,7 @@ type
     procedure TestFlagsTakeNoValue;
     procedure TestSeparateValueUnlessOption;
     procedure TestAttachedShortValueAfterEquals;
+    procedure TestRejectionsAreUsageErrors;
     procedure TestRulesNameTheOlderParameters;
     procedure TestScansReadUnderTheSameRules;
   end;
@@ -1248,6 +1249,42 @@ begin
   end;
 end;
 
+procedure TCLIParserRulesSuite.TestRejectionsAreUsageErrors;
+const
+  RULES = [prRejectionsAreUsageErrors];
+var
+  Fixture: TParserFixture;
+  Jobs: TIntegerOption;
+begin
+  Fixture := TParserFixture.Create;
+  Jobs := TIntegerOption.Create('jobs', 'how many at once');
+  try
+    SetLength(Fixture.Options, 4);
+    Fixture.Options[3] := Jobs;
+    Expect<string>(Fixture.ParseError(['--bogus'], RULES)).ToBe(
+      'usage: Unknown option: --bogus');
+    Expect<string>(Fixture.ParseError(['-x'], RULES)).ToBe(
+      'usage: Unknown option: -x');
+    Expect<string>(Fixture.ParseError(['--output'], RULES)).ToBe(
+      'usage: --output requires a value');
+    Expect<string>(Fixture.ParseError(['-o'], RULES)).ToBe(
+      'usage: -o requires a value');
+    { With the rule that makes more dash words unknown }
+    Expect<string>(Fixture.ParseError(['-verify'],
+      RULES + [prStrictSingleDash])).ToBe('usage: Unknown option: -verify');
+    { A value that the option refuses is no such error. }
+    Expect<string>(Fixture.ParseError(['--jobs=two'], RULES)).ToBe(
+      'Invalid integer value for --jobs: two');
+    Expect<string>(Fixture.ParseError(['--jobs', 'two'], RULES)).ToBe(
+      'Invalid integer value for --jobs: two');
+    Expect<string>(Fixture.ParseError(['--bogus'], [])).ToBe(
+      'Unknown option: --bogus');
+  finally
+    Jobs.Free;
+    Fixture.Free;
+  end;
+end;
+
 procedure TCLIParserRulesSuite.TestRulesNameTheOlderParameters;
 var
   Fixture: TParserFixture;
@@ -1299,6 +1336,8 @@ begin
     TestSeparateValueUnlessOption);
   Test('prAttachedShortValueAfterEquals drops the `=` of `-j=2`',
     TestAttachedShortValueAfterEquals);
+  Test('prRejectionsAreUsageErrors makes the parser''s own refusals usage errors',
+    TestRejectionsAreUsageErrors);
   Test('two rules stand for the older Boolean parameters',
     TestRulesNameTheOlderParameters);
   Test('the scans read a line under the rules it is parsed with',

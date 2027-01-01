@@ -554,12 +554,12 @@ begin
   try
     Expect<string>(FFI.FormatForHelp).ToBe('--allow-ffi=<library>,...');
     Expect<string>(ApplyError(FFI, '', False)).ToBe(
-      '--allow-ffi needs a scope: name each library');
+      'usage: --allow-ffi needs a scope: name each library');
     Expect<string>(ApplyError(FFI, '')).ToBe(
-      '--allow-ffi needs a scope: name each library');
+      'usage: --allow-ffi needs a scope: name each library');
     Expect<string>(CheckError(FFI, '')).ToBe(
-      '--allow-ffi needs a scope: name each library');
-    Expect<string>(ApplyError(Plain, '')).ToBe('--plain needs a scope');
+      'usage: --allow-ffi needs a scope: name each library');
+    Expect<string>(ApplyError(Plain, '')).ToBe('usage: --plain needs a scope');
     Expect<string>(ApplyError(FFI, 'libm')).ToBe('');
     Expect<Boolean>(FFI.Unscoped).ToBe(False);
   finally

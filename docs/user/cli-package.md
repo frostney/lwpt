@@ -397,6 +397,7 @@ Pass the same set to each, because it decides which argument is a value.
 | `prFlagsTakeNoValue` | `--verify=yes` sets the flag and ignores the value; `-V=1` is an unknown single-dash argument | Both are usage errors (`TCLIUsageError`): `--verify does not take a value; got "yes"` |
 | `prSeparateValueUnlessOption` | After a long option an argument that begins with `-` is not its value; after a short option every argument is | After either, every argument is its value except one that reads as an option: `--offset -5` and `--output -tmp` have a value, `-o --verify` and `-o -v` lack one |
 | `prAttachedShortValueAfterEquals` | `-j=2` gives `-j` the value `=2` | `-j=2` gives `2`, as `-j2` does |
+| `prRejectionsAreUsageErrors` | An unknown option and an option without its value are a `TParseError` | Both are usage errors (`TCLIUsageError`). A value that an option refuses stays a `TParseError`. Only a program that parses without a registry needs it: a registry returns `UsageExitCode` for either |
 | `prStrictSingleDash` | `-verify` is a positional | It is a usage error (see [Strict single-dash parsing](#strict-single-dash-parsing)) |
 | `prStopAtFirstPositional` | Options are read up to `--` | Option parsing ends at the first positional, as in a pass-through command. `--help` and `-h` then count only before it, and the word `help` never |
 
@@ -587,8 +588,10 @@ dispatch that `OnCommandPrepared` rejects, a bare invocation under
 `biUsageError`, and an argument after a top-level flag or the top-level help
 under `StrictTopLevelFlags`. Each returns `UsageExitCode`. A program that
 parses without a registry catches `TParseError`; `TCLIUsageError`, a subclass,
-marks a removed option, a value given to a flag under `prFlagsTakeNoValue`, and
-what the program raises for rules of its own. A failing handler's
+marks a removed option, a scope list without the scope it requires, a value
+given to a flag under `prFlagsTakeNoValue`, an unknown option or a missing
+value under `prRejectionsAreUsageErrors`, and what the program raises for rules
+of its own. A failing handler's
 own exit code is returned unchanged, so a host that sets a code its handlers
 never return can tell the two apart. The conventional choice is 2,
 `EXIT_CODE_USAGE`. A handler

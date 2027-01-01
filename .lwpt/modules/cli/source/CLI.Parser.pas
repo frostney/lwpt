@@ -40,7 +40,13 @@ type
     { An attached short value may be spelled with `=`, which is not part of
       it: `-j=2` gives `2`, as `-j2` does. Otherwise it gives `=2`. Both
       need AllowAttachedShortValue on the option. }
-    prAttachedShortValueAfterEquals);
+    prAttachedShortValueAfterEquals,
+    { An argument that names no option (`--bogus`), and an option without
+      the value it needs (`--output` at the end of the line), is a
+      TCLIUsageError. Otherwise it is a TParseError, which a program that
+      parses without a registry cannot tell from a value that an option
+      refuses. }
+    prRejectionsAreUsageErrors);
   TParseRules = set of TParseRule;
 
 { Parses AArguments against the given option definitions. Returns a
@@ -490,7 +496,7 @@ begin
       Reading := ReadArgument(AArguments, I, AOptions, ARules);
       case Reading.Kind of
         akRejected:
-          if Reading.UsageError then
+          if Reading.UsageError or (prRejectionsAreUsageErrors in ARules) then
             raise TCLIUsageError.Create(Reading.Rejection)
           else
             raise TParseError.Create(Reading.Rejection);
