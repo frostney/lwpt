@@ -65,6 +65,9 @@ type
     procedure TestScopeListRejectsEmptyScopes;
     procedure TestScopeListRequiringAScope;
     procedure TestRemovedOption;
+    {$IFDEF CLI_UNICODE_STRINGS}
+    procedure TestListOptionsRefuseAnUnpairedSurrogate;
+    {$ENDIF}
   end;
 
   TTestColor = (tcRed, tcGreen);
@@ -584,6 +587,46 @@ begin
   end;
 end;
 
+{$IFDEF CLI_UNICODE_STRINGS}
+{ The list holds 8-bit text, which has no unpaired surrogate: the value would
+  come back with another character in its place, and name another file. }
+procedure TOptionKindSuite.TestListOptionsRefuseAnUnpairedSurrogate;
+var
+  Allowed: TScopeListOption;
+  Define: TRepeatableOption;
+  Output: TStringOption;
+  Lone, Refusal: string;
+begin
+  Allowed := TScopeListOption.Create('allow-read', 'Allow reads', '<path>');
+  Define := TRepeatableOption.Create('define', 'Define a name');
+  Output := TStringOption.Create('output', 'Output path');
+  try
+    { at run time: a constant is converted by the compiler }
+    Lone := './k';
+    Lone := Lone + Char($D800) + '.txt';
+    Refusal := ApplyError(Allowed, 'a,' + Lone);
+    Expect<Integer>(Pos('Invalid value for --allow-read: a,./k', Refusal)).ToBe(1);
+    Expect<Boolean>(Pos('(' + NOT_KEPT_REASON + ')', Refusal) > 0).ToBe(True);
+    Expect<Boolean>(CheckError(Allowed, Lone) <> '').ToBe(True);
+    Expect<Integer>(Allowed.Scopes.Count).ToBe(0);
+    Expect<Boolean>(Allowed.Present).ToBe(False);
+    Expect<Integer>(Pos('Invalid value for --define: ./k',
+      ApplyError(Define, Lone))).ToBe(1);
+    Expect<Boolean>(CheckError(Define, Lone) <> '').ToBe(True);
+    Expect<Boolean>(CheckError(Define, Char($DC00) + 'x') <> '').ToBe(True);
+    Expect<Integer>(Define.Values.Count).ToBe(0);
+    Expect<Boolean>(Define.Present).ToBe(False);
+    { An option with one value keeps it in the program's own string type. }
+    Expect<string>(ApplyError(Output, Lone)).ToBe('');
+    Expect<Boolean>(Output.Value = Lone).ToBe(True);
+  finally
+    Output.Free;
+    Define.Free;
+    Allowed.Free;
+  end;
+end;
+{$ENDIF}
+
 procedure TOptionKindSuite.SetupTests;
 begin
   Test('sizes, durations and counts read their units', TestUnitValues);
@@ -595,6 +638,10 @@ begin
     TestScopeListRejectsEmptyScopes);
   Test('a scope list can require a scope', TestScopeListRequiringAScope);
   Test('a removed option names its replacement', TestRemovedOption);
+  {$IFDEF CLI_UNICODE_STRINGS}
+  Test('an option that keeps a list refuses an unpaired surrogate',
+    TestListOptionsRefuseAnUnpairedSurrogate);
+  {$ENDIF}
 end;
 
 begin

@@ -492,6 +492,14 @@ Values that pass through the runtime library's own types, such as
 `TStringList` and exception messages, are still converted to the system code
 page; `cwstring` and a UTF-8 code page keep them intact on Unix.
 
+The positionals, `Values` and `Scopes` are such lists. An argument that the
+conversion would change is a `TParseError` there instead of another text: an
+unpaired surrogate, which a Windows argument can hold, or any character the
+code page lacks. `--allow-read=` and such an argument fail with `Invalid value
+for --allow-read: ...`, a positional with `Invalid argument: ...`.
+`StringListKeeps` in `CLI.Options` is the check, for a program with lists of
+its own. A `TStringOption` keeps its value in the program's string type.
+
 ## Options with an optional value
 
 `TOptionalStringOption` is an option whose value may be left out. Its help
