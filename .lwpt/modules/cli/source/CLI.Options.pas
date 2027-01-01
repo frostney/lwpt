@@ -282,7 +282,7 @@ type
     procedure RefuseMissingScope;
   public
     { AScopePlaceholder stands for a scope in help (`--name[=<path>,...]`).
-      ARequiresScope refuses `--name` without a scope.
+      ARequiresScope refuses `--name` without a scope, as a TCLIUsageError.
       AUnscopedMeaning ends the error for `--name=`: `omit "=" to ...`.
       AScopeRequirement ends the error for a missing scope: `--name needs a
       scope: ...`. }
@@ -790,9 +790,9 @@ begin
   if not FRequiresScope then
     Exit;
   if FScopeRequirement <> '' then
-    raise TParseError.CreateFmt('--%s needs a scope: %s',
+    raise TCLIUsageError.CreateFmt('--%s needs a scope: %s',
       [LongName, FScopeRequirement]);
-  raise TParseError.CreateFmt('--%s needs a scope', [LongName]);
+  raise TCLIUsageError.CreateFmt('--%s needs a scope', [LongName]);
 end;
 
 procedure TScopeListOption.Apply(const AValue: string);

@@ -95,6 +95,7 @@ type
     procedure TestFlagsTakeNoValue;
     procedure TestSeparateValueUnlessOption;
     procedure TestAttachedShortValueAfterEquals;
+    procedure TestRejectionsAreUsageErrors;
     procedure TestRulesNameTheOlderParameters;
     procedure TestScansReadUnderTheSameRules;
   end;
@@ -338,17 +339,22 @@ end;
 function RawCommandLineTail: UnicodeString;
 begin
   Result := 'it''s.pas --mode=release test "" "C:\O''Neil\my dir\\" C:\dir\ '
-    + '''a b'' "say \"hi\"" "' + WideText + '" last';
+    + '''a b'' "say \"hi\"" "' + WideText + '" last "--it''s \"new\""';
 end;
 
 function RunRawCommandLineScenario: Integer;
 const
   FIRST_ARGUMENT = 3;
   WIDE_ARGUMENT = 9;
-  EXPECTED: array[0..10] of string = ('it''s.pas', '--mode=release', 'test',
-    '', 'C:\O''Neil\my dir\', 'C:\dir\', '''a', 'b''', 'say "hi"', '', 'last');
+  UNKNOWN_OPTION = 11;
+  EXPECTED: array[0..11] of string = ('it''s.pas', '--mode=release', 'test',
+    '', 'C:\O''Neil\my dir\', 'C:\dir\', '''a', 'b''', 'say "hi"', '', 'last',
+    '--it''s "new"');
+  REJECTION = 'Unknown option: --it''s "new"';
 var
   Arguments: TCommandLineArguments;
+  Fixture: TParserFixture;
+  Plain, Usage: string;
   Wanted: UnicodeString;
   I: Integer;
 begin
@@ -368,6 +374,16 @@ begin
   end;
   if GetCommandLineArguments(0)[0] <> ParamStr(0) then
     Exit(ScenarioFailure('position 0 is not the program''s path'));
+  Fixture := TParserFixture.Create;
+  try
+    Plain := Fixture.ParseError([Arguments[UNKNOWN_OPTION]], []);
+    Usage := Fixture.ParseError([Arguments[UNKNOWN_OPTION]],
+      [prRejectionsAreUsageErrors]);
+  finally
+    Fixture.Free;
+  end;
+  if (Plain <> REJECTION) or (Usage <> 'usage: ' + REJECTION) then
+    Exit(ScenarioFailure('rejected as ' + Plain + ' and ' + Usage));
   Result := 0;
 end;
 {$ENDIF}
@@ -687,8 +703,17 @@ begin
   try
     Expect<Integer>(Pos(REFUSAL, Fixture.ParseError(['first', Lone]))).ToBe(1);
     Expect<Integer>(Pos(REFUSAL, Fixture.ParseError(['--', Lone]))).ToBe(1);
+    Expect<Integer>(Pos('usage: ' + REFUSAL, Fixture.ParseError(
+      ['first', Lone], [prRejectionsAreUsageErrors]))).ToBe(1);
+    Expect<Integer>(Pos('usage: ' + REFUSAL, Fixture.ParseError(
+      ['--', Lone], [prRejectionsAreUsageErrors]))).ToBe(1);
+    Expect<Integer>(Pos('usage: ' + REFUSAL, Fixture.ParseError(
+      ['first', Lone], [prRejectionsAreUsageErrors,
+      prStopAtFirstPositional]))).ToBe(1);
     Expect<Integer>(Pos('Invalid value for --define: a',
       Fixture.ParseError(['--define', Lone]))).ToBe(1);
+    Expect<Integer>(Pos('Invalid value for --define: a', Fixture.ParseError(
+      ['--define', Lone], [prRejectionsAreUsageErrors]))).ToBe(1);
     Expect<string>(Fixture.ParseError(['--output', Lone, 'first'])).ToBe('');
     Expect<Boolean>(Fixture.Output.Value = Lone).ToBe(True);
   finally
@@ -1325,6 +1350,42 @@ begin
   end;
 end;
 
+procedure TCLIParserRulesSuite.TestRejectionsAreUsageErrors;
+const
+  RULES = [prRejectionsAreUsageErrors];
+var
+  Fixture: TParserFixture;
+  Jobs: TIntegerOption;
+begin
+  Fixture := TParserFixture.Create;
+  Jobs := TIntegerOption.Create('jobs', 'how many at once');
+  try
+    SetLength(Fixture.Options, 4);
+    Fixture.Options[3] := Jobs;
+    Expect<string>(Fixture.ParseError(['--bogus'], RULES)).ToBe(
+      'usage: Unknown option: --bogus');
+    Expect<string>(Fixture.ParseError(['-x'], RULES)).ToBe(
+      'usage: Unknown option: -x');
+    Expect<string>(Fixture.ParseError(['--output'], RULES)).ToBe(
+      'usage: --output requires a value');
+    Expect<string>(Fixture.ParseError(['-o'], RULES)).ToBe(
+      'usage: -o requires a value');
+    { With the rule that makes more dash words unknown }
+    Expect<string>(Fixture.ParseError(['-verify'],
+      RULES + [prStrictSingleDash])).ToBe('usage: Unknown option: -verify');
+    { A value that the option refuses is no such error. }
+    Expect<string>(Fixture.ParseError(['--jobs=two'], RULES)).ToBe(
+      'Invalid integer value for --jobs: two');
+    Expect<string>(Fixture.ParseError(['--jobs', 'two'], RULES)).ToBe(
+      'Invalid integer value for --jobs: two');
+    Expect<string>(Fixture.ParseError(['--bogus'], [])).ToBe(
+      'Unknown option: --bogus');
+  finally
+    Jobs.Free;
+    Fixture.Free;
+  end;
+end;
+
 procedure TCLIParserRulesSuite.TestRulesNameTheOlderParameters;
 var
   Fixture: TParserFixture;
@@ -1376,6 +1437,8 @@ begin
     TestSeparateValueUnlessOption);
   Test('prAttachedShortValueAfterEquals drops the `=` of `-j=2`',
     TestAttachedShortValueAfterEquals);
+  Test('prRejectionsAreUsageErrors makes the parser''s own refusals usage errors',
+    TestRejectionsAreUsageErrors);
   Test('two rules stand for the older Boolean parameters',
     TestRulesNameTheOlderParameters);
   Test('the scans read a line under the rules it is parsed with',

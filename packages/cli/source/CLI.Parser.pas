@@ -43,7 +43,13 @@ type
     { An attached short value may be spelled with `=`, which is not part of
       it: `-j=2` gives `2`, as `-j2` does. Otherwise it gives `=2`. Both
       need AllowAttachedShortValue on the option. }
-    prAttachedShortValueAfterEquals);
+    prAttachedShortValueAfterEquals,
+    { An argument that names no option (`--bogus`), an option without the
+      value it needs (`--output` at the end of the line), and a positional
+      that the returned list would change is a TCLIUsageError. Otherwise it
+      is a TParseError, which a program that parses without a registry
+      cannot tell from a value that an option refuses. }
+    prRejectionsAreUsageErrors);
   TParseRules = set of TParseRule;
 
 { Parses AArguments against the given option definitions. Returns a
@@ -498,11 +504,20 @@ begin
     RulesOf(AStopAtFirstPositional, AStrictSingleDash));
 end;
 
-procedure AddPositional(const APositionals: TStrings; const AArgument: string);
+procedure RaiseRejection(const AMessage: string; const AUsageError: Boolean);
+begin
+  if AUsageError then
+    raise TCLIUsageError.Create(AMessage)
+  else
+    raise TParseError.Create(AMessage);
+end;
+
+procedure AddPositional(const APositionals: TStrings;
+  const AArgument: string; const ARules: TParseRules);
 begin
   if not StringListKeeps(AArgument) then
-    raise TParseError.CreateFmt('Invalid argument: %s (%s)',
-      [AArgument, NOT_KEPT_REASON]);
+    RaiseRejection(Format('Invalid argument: %s (%s)',
+      [AArgument, NOT_KEPT_REASON]), prRejectionsAreUsageErrors in ARules);
   APositionals.Add(AArgument);
 end;
 
@@ -521,10 +536,8 @@ begin
       Reading := ReadArgument(AArguments, I, AOptions, ARules);
       case Reading.Kind of
         akRejected:
-          if Reading.UsageError then
-            raise TCLIUsageError.Create(Reading.Rejection)
-          else
-            raise TParseError.Create(Reading.Rejection);
+          RaiseRejection(Reading.Rejection, Reading.UsageError or
+            (prRejectionsAreUsageErrors in ARules));
         akOption:
           Reading.Option.ApplyExplicit(Reading.Value, Reading.HasEquals);
         akEndOfOptions:
@@ -538,13 +551,13 @@ begin
             if prStopAtFirstPositional in ARules then
               VerbatimFrom := I
             else
-              AddPositional(Result, AArguments[I]);
+              AddPositional(Result, AArguments[I], ARules);
           end;
       end;
       Inc(I, Reading.Width);
     end;
     for I := VerbatimFrom to High(AArguments) do
-      AddPositional(Result, AArguments[I]);
+      AddPositional(Result, AArguments[I], ARules);
   except
     Result.Free;
     raise;
