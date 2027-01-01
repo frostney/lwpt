@@ -170,18 +170,16 @@ function RunWithSourceSelectors(const ACommand, AManifestPath: string;
 var
   AnsiPage, FilePage, RTLPage, OutputPage: TSystemCodePage;
   Manifest: UnicodeString;
-  NativeCommand: RawByteString;
+  CommandLine: UnicodeString;
   Selectors: array of UnicodeString;
   Choices: TStringList;
   I: Integer;
 begin
-  { The registry obtains ParamStr from the ANSI command line. Never
-    interpret a replacement '?' as a wildcard, or a best-fit replacement
-    as a different literal filename. }
-  NativeCommand := Windows.GetCommandLineA;
-  SetCodePage(NativeCommand, Windows.GetACP, False);
-  if UnicodeString(NativeCommand) <> UnicodeString(Windows.GetCommandLineW) then
-    raise ELWPTError.Create(ACommand + ' selector cannot be represented by the current Windows code page');
+  { A selector keeps every character that UTF-8 can hold. Never interpret the
+    replacement of an unpaired surrogate as a wildcard. }
+  CommandLine := Windows.GetCommandLineW;
+  if UTF8Decode(UTF8Encode(CommandLine)) <> CommandLine then
+    raise ELWPTError.Create(ACommand + ' selector has an unpaired surrogate');
   { Keep discovery, comparison and file access in the same encoding.
     A DBCS directory name can end in a backslash byte in the native
     code page. Convert the caller's arguments before changing pages. }

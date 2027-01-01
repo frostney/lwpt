@@ -653,8 +653,8 @@ begin
   R := RunLwpt(['format', 'src'], Dir);
   Expect<Boolean>(Pos('does not exist', R.Stderr) > 0).ToBe(True);
   {$ELSE}
-  { A missing Unicode literal must not become a one-character wildcard
-    when Windows constructs the ANSI command line. }
+  { A missing name that the code page cannot hold must not become a
+    one-character wildcard. }
   WriteTextFile(Manifest, Header + 'units = ["src"]'#10);
   Child := TProcess.Create(nil);
   try
