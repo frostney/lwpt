@@ -55,6 +55,9 @@ type
     procedure SetupTests; override;
     procedure TestOptionsAreReadAfterPositionalsByDefault;
     procedure TestEndOfOptionsMarkerMakesTheRestPositional;
+    {$IFDEF CLI_UNICODE_STRINGS}
+    procedure TestAnUnpairedSurrogateIsRefused;
+    {$ENDIF}
     procedure TestEndOfOptionsMarkerIsNotAPositional;
     procedure TestEndOfOptionsMarkerInValuePosition;
     procedure TestEndOfOptionsIndexFollowsTheParser;
@@ -589,6 +592,33 @@ begin
     Fixture.Free;
   end;
 end;
+
+{$IFDEF CLI_UNICODE_STRINGS}
+{ The positionals are 8-bit text, which has no unpaired surrogate: the
+  argument would come back naming another file. }
+procedure TCLIParserArgumentsSuite.TestAnUnpairedSurrogateIsRefused;
+const
+  REFUSAL = 'Invalid argument: a';
+var
+  Fixture: TParserFixture;
+  Lone: string;
+begin
+  { at run time: a constant is converted by the compiler }
+  Lone := 'a';
+  Lone := Lone + Char($D800) + '.js';
+  Fixture := TParserFixture.Create;
+  try
+    Expect<Integer>(Pos(REFUSAL, Fixture.ParseError(['first', Lone]))).ToBe(1);
+    Expect<Integer>(Pos(REFUSAL, Fixture.ParseError(['--', Lone]))).ToBe(1);
+    Expect<Integer>(Pos('Invalid value for --define: a',
+      Fixture.ParseError(['--define', Lone]))).ToBe(1);
+    Expect<string>(Fixture.ParseError(['--output', Lone, 'first'])).ToBe('');
+    Expect<Boolean>(Fixture.Output.Value = Lone).ToBe(True);
+  finally
+    Fixture.Free;
+  end;
+end;
+{$ENDIF}
 
 procedure TCLIParserArgumentsSuite.TestEndOfOptionsMarkerIsNotAPositional;
 var
@@ -1281,6 +1311,10 @@ begin
     TestOptionsAreReadAfterPositionalsByDefault);
   Test('the end-of-options marker makes every later argument positional',
     TestEndOfOptionsMarkerMakesTheRestPositional);
+  {$IFDEF CLI_UNICODE_STRINGS}
+  Test('an unpaired surrogate is refused where a list would keep it',
+    TestAnUnpairedSurrogateIsRefused);
+  {$ENDIF}
   Test('the end-of-options marker itself is not a positional',
     TestEndOfOptionsMarkerIsNotAPositional);
   Test('the marker is a short option''s value but never a long option''s',

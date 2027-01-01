@@ -69,6 +69,9 @@ type
   (`-5`, `-1.5`) and a lone `-` stay positionals, and a value a valued
   option consumes is unaffected (`-o -verify`).
 
+  Under CLI_UNICODE_STRINGS an argument that the returned list would change
+  (StringListKeeps) is a TParseError.
+
   The overload that takes ARules reads the arguments under those rules. An
   unusable argument is a TParseError, and a TCLIUsageError where TParseRule
   says so. }
@@ -464,6 +467,14 @@ begin
     RulesOf(AStopAtFirstPositional, AStrictSingleDash));
 end;
 
+procedure AddPositional(const APositionals: TStrings; const AArgument: string);
+begin
+  if not StringListKeeps(AArgument) then
+    raise TParseError.CreateFmt('Invalid argument: %s (%s)',
+      [AArgument, NOT_KEPT_REASON]);
+  APositionals.Add(AArgument);
+end;
+
 function ParseArguments(const AArguments: array of string;
   const AOptions: TOptionArray; const ARules: TParseRules): TStringList;
 var
@@ -496,13 +507,13 @@ begin
             if prStopAtFirstPositional in ARules then
               VerbatimFrom := I
             else
-              Result.Add(AArguments[I]);
+              AddPositional(Result, AArguments[I]);
           end;
       end;
       Inc(I, Reading.Width);
     end;
     for I := VerbatimFrom to High(AArguments) do
-      Result.Add(AArguments[I]);
+      AddPositional(Result, AArguments[I]);
   except
     Result.Free;
     raise;

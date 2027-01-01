@@ -4,7 +4,7 @@ The `cli` package gives a program subcommands, options, help and usage errors
 from one registry. `lwpt` builds its own command line on it, and so can any
 other program: the registry carries no host's name, description or policy.
 
-This page describes `cli` 0.15.0. `cli` 0.14.0 added the
+This page describes `cli` 0.16.0. `cli` 0.14.0 added the
 `ArgumentsAfterMarker` query while keeping positional arguments and existing
 handler signatures unchanged. LWPT 1.0.0 and 1.1.0 ship `cli` 0.15.0, LWPT
 0.12.0 and 0.12.1 ship 0.14.0, and LWPT 0.10.0 to 0.11.0 ship 0.13.0. LWPT
@@ -15,6 +15,10 @@ earlier releases ship older versions. Of the host settings below, versions
 0.5.0 and 0.5.1 have `OnCommandPrepared` and `OnCommandCompleted`, and older
 ones have none. The [consumer guide](consumer-guide.md) shows how to add the
 package to a project.
+
+A host that moves from 0.15.0 to 0.16.0 without changing its code sees a
+difference only in a [Unicode build](#unicode-strings): an argument that a
+list would change is an error there. `StringListKeeps` is new.
 
 A host that moves from 0.14.1 to 0.15.0 without changing its code parses every
 command line as before. One call that parsing never makes differs:
@@ -491,6 +495,14 @@ then, because its `string` is another type. Compile the whole build with
 Values that pass through the runtime library's own types, such as
 `TStringList` and exception messages, are still converted to the system code
 page; `cwstring` and a UTF-8 code page keep them intact on Unix.
+
+The positionals, `Values` and `Scopes` are such lists. An argument that the
+conversion would change is a `TParseError` there instead of another text: an
+unpaired surrogate, which a Windows argument can hold, or any character the
+code page lacks. `--allow-read=` and such an argument fail with `Invalid value
+for --allow-read: ...`, a positional with `Invalid argument: ...`.
+`StringListKeeps` in `CLI.Options` is the check, for a program with lists of
+its own. A `TStringOption` keeps its value in the program's string type.
 
 ## Options with an optional value
 
