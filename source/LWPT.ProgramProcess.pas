@@ -74,39 +74,44 @@ uses
   {$ENDIF}
   SysUtils,
 
+  {$IFDEF MSWINDOWS}
+  CLI.Parser,
+  {$ENDIF}
   LWPT.Command.Common,
   LWPT.WatchState;
 
 function ForwardedProgramTail(const ACount: Integer): UnicodeString;
 {$IFDEF MSWINDOWS}
 var
-  Cursor: PWideChar;
-  Index: Integer;
-  Quoted: Boolean;
+  Line: UnicodeString;
+  Arguments, Front: TWindowsArguments;
+  Marker, Start: Integer;
+
+  function SeparatesArguments(const ACharacter: WideChar): Boolean;
+  begin
+    Result := (ACharacter = ' ') or (ACharacter = #9);
+  end;
 {$ENDIF}
+
 begin
   Result := '';
   {$IFDEF MSWINDOWS}
   if ACount = 0 then Exit;
-  if (ACount >= ParamCount) or (ParamStr(ParamCount - ACount) <> '--') then
-    raise EArgumentException.Create('cannot identify forwarded arguments');
-  { Match the FPC startup token boundaries without converting the tail
-    through the ANSI code page. A doubled quote leaves quote state intact. }
-  Cursor := Windows.GetCommandLineW;
-  for Index := 0 to ParamCount - ACount do
-  begin
-    while (Cursor^ <> #0) and (Cursor^ <= ' ') do Inc(Cursor);
-    Quoted := False;
-    while (Cursor^ <> #0) and (Quoted or (Cursor^ > ' ')) do
-    begin
-      if Cursor^ = '"' then Quoted := not Quoted;
-      Inc(Cursor);
-    end;
-  end;
-  while (Cursor^ <> #0) and (Cursor^ <= ' ') do Inc(Cursor);
-  if Cursor^ = #0 then
-    raise EArgumentException.Create('missing forwarded arguments');
-  Result := Cursor;
+  Line := Windows.GetCommandLineW;
+  Arguments := SplitCommandLine(Line);
+  Marker := High(Arguments) - ACount;
+  if (Marker >= 1) and (Arguments[Marker] = END_OF_OPTIONS_MARKER) then
+    { The tail begins at the first word before which the line splits into the
+      arguments up to the marker. The system splits it, so the quoting rules
+      are the ones that the arguments were read with. }
+    for Start := 2 to Length(Line) do
+      if SeparatesArguments(Line[Start - 1]) and not SeparatesArguments(Line[Start]) then
+      begin
+        Front := SplitCommandLine(Copy(Line, 1, Start - 1));
+        if (High(Front) = Marker) and (Front[Marker] = END_OF_OPTIONS_MARKER) then
+          Exit(Copy(Line, Start, MaxInt));
+      end;
+  raise EArgumentException.Create('cannot identify forwarded arguments');
   {$ENDIF}
 end;
 

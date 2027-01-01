@@ -8,8 +8,8 @@ uses
   cthreads,
   BaseUnix,
   Classes,
-  Process,
   {$ENDIF}
+  Process,
   SysUtils,
 
   LWPT.BuildRequest,
@@ -38,8 +38,17 @@ type
     procedure TestStartup;
     {$IFDEF UNIX}
     procedure TestStoppedBeforeExecResumesCleanly;
+    {$ELSE}
+    procedure TestForwardedTail;
     {$ENDIF}
   end;
+
+{$IFDEF MSWINDOWS}
+const
+  { What follows `--` on the command line of the `forwarded` child. }
+  FORWARDED_TAIL = '"a  b" \"c "" it''s  last';
+  FORWARDED_COUNT = 5;
+{$ENDIF}
 
 procedure IgnoreOutput(const AData: RawByteString; const AStandardError: Boolean);
 begin
@@ -300,6 +309,37 @@ begin
 end;
 {$ENDIF}
 
+{$IFDEF MSWINDOWS}
+{ The child finds its tail behind arguments that the runtime's own splitter
+  reads as other ones: with it, `it's` swallows what follows (#732). }
+procedure TLWPTProgramOwner.TestForwardedTail;
+
+  function ForwardedExit(const AFront: string): Integer;
+  var
+    Child: TProcess;
+  begin
+    Child := TProcess.Create(nil);
+    try
+      {$PUSH}
+      {$WARN SYMBOL_DEPRECATED OFF}
+      Child.CommandLine := '"' + ExpandFileName(ParamStr(0)) + '" forwarded '
+        + AFront + FORWARDED_TAIL;
+      {$POP}
+      Child.Execute;
+      Result := FinishChild(Child, 5000, 'forwarded tail');
+    finally
+      Child.Free;
+    end;
+  end;
+
+begin
+  Expect<Integer>(ForwardedExit('-- ')).ToBe(0);
+  Expect<Integer>(ForwardedExit('it''s "" "x \" -- y" "C:\my dir\\"'#9'"--"  ')).ToBe(0);
+  { Without the marker before the tail there is nothing to forward. }
+  Expect<Integer>(ForwardedExit('it''s ')).ToBe(1);
+end;
+{$ENDIF}
+
 procedure TLWPTProgramOwner.SetupTests;
 begin
   Test('cancel and destroy join the direct child with or without pipes', TestCancellation);
@@ -307,6 +347,9 @@ begin
   {$IFDEF UNIX}
   Test('stopped child before exec resumes cleanly without SIGPIPE',
     TestStoppedBeforeExecResumesCleanly);
+  {$ELSE}
+  Test('find the forwarded arguments behind quotes, apostrophes and backslashes',
+    TestForwardedTail);
   {$ENDIF}
 end;
 
@@ -320,6 +363,14 @@ begin
   end;
   if ParamStr(1) = 'return-0' then Halt(0);
   if ParamStr(1) = 'return-127' then Halt(127);
+  {$IFDEF MSWINDOWS}
+  if ParamStr(1) = 'forwarded' then
+  try
+    Halt(Ord(ForwardedProgramTail(FORWARDED_COUNT) <> FORWARDED_TAIL) * 2);
+  except
+    on EArgumentException do Halt(1);
+  end;
+  {$ENDIF}
   if ParamStr(1) = 'stay' then
   begin
     PublishReadablePayload(ExpandFileName('ready'), IntToStr(GetProcessID));

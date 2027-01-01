@@ -4,7 +4,7 @@ The `cli` package gives a program subcommands, options, help and usage errors
 from one registry. `lwpt` builds its own command line on it, and so can any
 other program: the registry carries no host's name, description or policy.
 
-This page describes `cli` 0.17.0. `cli` 0.14.0 added the
+This page describes `cli` 0.18.0. `cli` 0.14.0 added the
 `ArgumentsAfterMarker` query while keeping positional arguments and existing
 handler signatures unchanged. LWPT 1.0.0 and 1.1.0 ship `cli` 0.15.0, LWPT
 0.12.0 and 0.12.1 ship 0.14.0, and LWPT 0.10.0 to 0.11.0 ship 0.13.0. LWPT
@@ -16,11 +16,16 @@ earlier releases ship older versions. Of the host settings below, versions
 ones have none. The [consumer guide](consumer-guide.md) shows how to add the
 package to a project.
 
-A host that moves from 0.16.0 to 0.17.0 without changing its code parses every
+A host that moves from 0.17.0 to 0.18.0 without changing its code parses every
 command line as before. Only a scope list that is given without the scope it
 requires differs: the error is a `TCLIUsageError` now, which is still a
 `TParseError`. The [parse rule](#parse-rules) `prRejectionsAreUsageErrors` is
 new.
+
+A host that moves from 0.16.0 to 0.17.0 without changing its code sees a
+difference only on Windows: the [arguments](#arguments-on-windows) are the ones
+Windows gives, where `ParamStr` splits the command line differently. There
+`SplitCommandLine` is new.
 
 A host that moves from 0.15.0 to 0.16.0 without changing its code sees a
 difference only in a [Unicode build](#unicode-strings): an argument that a
@@ -492,6 +497,25 @@ from a config file uses these members of every option:
 - `Extension` holds one object of the program's own, for rules the package does
   not know, such as whether a key needs a trusted file. The option frees it.
   A class helper for `TOptionBase` can read and write it as properties.
+
+## Arguments on Windows
+
+`GetCommandLineArguments`, `ParseCommandLine` and `TSubcommandRegistry.Run`
+read the command line as Windows programs do, with `CommandLineToArgvW`. The
+runtime library's `ParamStr` splits it by rules of its own:
+
+| Command line | Arguments | With `ParamStr` |
+| --- | --- | --- |
+| `app it's.pas --fast` | `it's.pas`, `--fast` | `its.pas --fast` |
+| `app "" x` | an empty argument, `x` | `"`, `x` |
+| `app "C:\my dir\\" x` | `C:\my dir\`, `x` | `C:\my dir\\`, `x` |
+| `app "say \"hi\""` | `say "hi"` | `say \hi\"` |
+
+So read an argument with `GetCommandLineArguments`, not with `ParamStr` at the
+same position. `SplitCommandLine` splits another command line by the same
+rules. Without `CLI_UNICODE_STRINGS`, an argument that the system code page
+cannot hold is a UTF-8 string, marked as one. Converted to `UnicodeString`, or
+passed to a file routine of `SysUtils`, it is still the same name.
 
 ## Unicode strings
 
