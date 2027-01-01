@@ -1,6 +1,6 @@
 { CLI.Parser.Test — option syntax over real argv and over argument arrays.
 
-  ParseCommandLine reads ParamStr / ParamCount directly, so each of its
+  ParseCommandLine reads the process's own arguments, so each of its
   tests spawns this binary in child mode with the argv shape under test.
   The child registers a representative option table, parses its own argv,
   and checks the resulting option objects and positionals.
@@ -27,6 +27,9 @@ uses
 
 const
   CHILD_MODE = '--child';
+  {$IFDEF MSWINDOWS}
+  RAW_COMMAND_LINE_SCENARIO = 'raw-command-line';
+  {$ENDIF}
   { Each child parses its argv and exits at once. }
   CHILD_TIMEOUT_MILLISECONDS = 60000;
 
@@ -48,6 +51,9 @@ type
     procedure TestLongEqualsValueUnchanged;
     procedure TestLongSeparatedValueUnchanged;
     procedure TestCommandLineArgumentsStartAtTheGivenPosition;
+    {$IFDEF MSWINDOWS}
+    procedure TestCommandLineIsReadAsWindowsReadsIt;
+    {$ENDIF}
   end;
 
   TCLIParserArgumentsSuite = class(TTestSuite)
@@ -320,6 +326,52 @@ begin
   Result := 0;
 end;
 
+{$IFDEF MSWINDOWS}
+{ U+6E90 and U+1F389 together are in no Windows code page but UTF-8. }
+function WideText: UnicodeString;
+begin
+  Result := 'a ';
+  Result := Result + WideChar($6E90) + WideChar($D83C) + WideChar($DF89);
+end;
+
+{ What the parent of the scenario below writes after the scenario's name. }
+function RawCommandLineTail: UnicodeString;
+begin
+  Result := 'it''s.pas --mode=release test "" "C:\O''Neil\my dir\\" C:\dir\ '
+    + '''a b'' "say \"hi\"" "' + WideText + '" last';
+end;
+
+function RunRawCommandLineScenario: Integer;
+const
+  FIRST_ARGUMENT = 3;
+  WIDE_ARGUMENT = 9;
+  EXPECTED: array[0..10] of string = ('it''s.pas', '--mode=release', 'test',
+    '', 'C:\O''Neil\my dir\', 'C:\dir\', '''a', 'b''', 'say "hi"', '', 'last');
+var
+  Arguments: TCommandLineArguments;
+  Wanted: UnicodeString;
+  I: Integer;
+begin
+  Arguments := GetCommandLineArguments(FIRST_ARGUMENT);
+  if Length(Arguments) <> Length(EXPECTED) then
+    Exit(ScenarioFailure('wrong argument count: '
+      + IntToStr(Length(Arguments))));
+  for I := 0 to High(EXPECTED) do
+  begin
+    if I = WIDE_ARGUMENT then
+      Wanted := WideText
+    else
+      Wanted := UnicodeString(EXPECTED[I]);
+    if UnicodeString(Arguments[I]) <> Wanted then
+      Exit(ScenarioFailure('argument ' + IntToStr(I) + ' is '
+        + Arguments[I]));
+  end;
+  if GetCommandLineArguments(0)[0] <> ParamStr(0) then
+    Exit(ScenarioFailure('position 0 is not the program''s path'));
+  Result := 0;
+end;
+{$ENDIF}
+
 function RunParserScenario(const AScenario: string): Integer;
 var
   Options: TOptionArray;
@@ -560,6 +612,31 @@ begin
   Expect<Integer>(RunChild('command-line-arguments',
     ['first', '--', '-last'])).ToBe(0);
 end;
+
+{$IFDEF MSWINDOWS}
+{ ParamStr gives `its.pas --mode=release test ...` for this line (#732). The
+  child gets the line as it stands: TProcess puts quotes of its own around a
+  parameter. }
+procedure TCLIParserSuite.TestCommandLineIsReadAsWindowsReadsIt;
+var
+  Child: TProcess;
+  Line: RawByteString;
+begin
+  Child := TProcess.Create(nil);
+  try
+    Line := UTF8Encode(UnicodeString('"' + ExpandFileName(ParamStr(0)) + '" '
+      + CHILD_MODE + ' ' + RAW_COMMAND_LINE_SCENARIO + ' ') + RawCommandLineTail);
+    {$PUSH}
+    {$WARN SYMBOL_DEPRECATED OFF}
+    Child.CommandLine := Line;
+    {$POP}
+    Child.Execute;
+    Expect<Integer>(FinishChildWithin(Child, CHILD_TIMEOUT_MILLISECONDS)).ToBe(0);
+  finally
+    Child.Free;
+  end;
+end;
+{$ENDIF}
 
 procedure TCLIParserArgumentsSuite.TestOptionsAreReadAfterPositionalsByDefault;
 var
@@ -1383,6 +1460,10 @@ begin
     TestLongSeparatedValueUnchanged);
   Test('GetCommandLineArguments returns argv from the given position',
     TestCommandLineArgumentsStartAtTheGivenPosition);
+  {$IFDEF MSWINDOWS}
+  Test('apostrophes, empty arguments and backslashes are read as Windows reads them',
+    TestCommandLineIsReadAsWindowsReadsIt);
+  {$ENDIF}
 end;
 
 begin
@@ -1390,6 +1471,10 @@ begin
   begin
     if ParamStr(2) = 'command-line-arguments' then
       ExitCode := RunCommandLineArgumentsScenario
+    {$IFDEF MSWINDOWS}
+    else if ParamStr(2) = RAW_COMMAND_LINE_SCENARIO then
+      ExitCode := RunRawCommandLineScenario
+    {$ENDIF}
     else
       ExitCode := RunParserScenario(ParamStr(2));
     Exit;

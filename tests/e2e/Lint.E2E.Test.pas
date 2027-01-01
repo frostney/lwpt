@@ -247,12 +247,37 @@ procedure TLWPTLintE2E.TestSelectorEncoding;
 var
   Text: string;
   {$IFDEF MSWINDOWS}
-  Child: TProcess;
   Bytes: RawByteString;
-  Stdout, Stderr: string;
+  Stdout: string;
   Handle: THandle;
   WideName: UnicodeString;
   Written: DWORD;
+
+  { Runs `lint --json` with a selector that no single code page need hold. }
+  function LintWide(const ASelector: UnicodeString; out AStdout: string): Integer;
+  var
+    Child: TProcess;
+    Line: RawByteString;
+    Errors: string;
+  begin
+    Child := TProcess.Create(nil);
+    try
+      Child.CurrentDirectory := FRoot;
+      Child.Options := [poUsePipes];
+      Line := UTF8Encode('"' + UnicodeString(LwptBinaryPath)
+        + '" lint --json "' + ASelector + '"');
+      {$PUSH}
+      {$WARN SYMBOL_DEPRECATED OFF}
+      Child.CommandLine := Line;
+      {$POP}
+      ConfigureLwptChildEnvironment(Child, []);
+      ExecuteOwnedChild(Child);
+      Result := FinishChild(Child, AStdout, Errors, 30000, 'wide selector');
+    finally
+      Child.Free;
+    end;
+  end;
+
   {$ELSE}
   Doc: TJSONData;
   Run: TLwptResult;
@@ -263,23 +288,9 @@ begin
   Expect<Boolean>(Pos('src/a.pas', Text) > 0).ToBe(True);
   {$IFDEF MSWINDOWS}
   { A replacement question mark must never select the existing a.pas. }
-  Child := TProcess.Create(nil);
-  try
-    Child.CurrentDirectory := FRoot;
-    Child.Options := [poUsePipes];
-    Bytes := UTF8Encode('"' + UnicodeString(LwptBinaryPath)
-      + '" lint "src/' + WideChar($4F60) + '.pas"');
-    {$PUSH}
-    {$WARN SYMBOL_DEPRECATED OFF}
-    Child.CommandLine := Bytes;
-    {$POP}
-    ConfigureLwptChildEnvironment(Child, []);
-    ExecuteOwnedChild(Child);
-    Expect<Integer>(FinishChild(Child, Stdout, Stderr, 30000, 'wide selector')).ToBe(1);
-    Expect<Integer>(Pos('src/a.pas', Stdout)).ToBe(0);
-  finally
-    Child.Free;
-  end;
+  Expect<Integer>(LintWide(UnicodeString('src/') + WideChar($4F60) + '.pas',
+    Stdout)).ToBe(1);
+  Expect<Integer>(Pos('src/a.pas', Stdout)).ToBe(0);
   WideName := UnicodeString(FRoot) + '\src\caf' + WideChar($00E9) + WideChar($732B) + '.pas';
   Handle := CreateFileW(PWideChar(WideName), GENERIC_WRITE, 0, nil,
     CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
@@ -299,6 +310,11 @@ begin
     Text := Query(['lint', '--json', 'src/caf*.pas']);
     Expect<Boolean>(Pos('"path":"src/caf'#$C3#$A9#$E7#$8C#$AB'.pas"', Text) > 0).ToBe(True);
     Expect<Boolean>(Pos('"message":"caf'#$C3#$A9#$E7#$8C#$AB'.pas"', Text) > 0).ToBe(True);
+    { Selected by its own name, which holds a character that most Windows
+      code pages lack. }
+    Expect<Integer>(LintWide(UnicodeString('src/caf') + WideChar($00E9)
+      + WideChar($732B) + '.pas', Stdout)).ToBe(0);
+    Expect<Boolean>(Pos('"path":"src/caf'#$C3#$A9#$E7#$8C#$AB'.pas"', Stdout) > 0).ToBe(True);
   finally
     DeleteFileW(PWideChar(WideName));
   end;

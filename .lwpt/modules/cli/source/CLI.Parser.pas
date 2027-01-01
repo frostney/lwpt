@@ -16,6 +16,9 @@ const
 
 type
   TCommandLineArguments = array of string;
+  {$IFDEF MSWINDOWS}
+  TWindowsArguments = array of UnicodeString;
+  {$ENDIF}
 
   { How ParseArguments reads a line where programs differ. None applies
     unless the program asks for it. }
@@ -137,9 +140,25 @@ function EndOfOptionsIndex(const AArguments: array of string;
   const AOptions: TOptionArray; const ARules: TParseRules): Integer;
   overload;
 
-{ The process's own arguments from position AStartArg onward. }
+{ The process's own arguments from position AStartArg onward.
+
+  On Windows they are SplitCommandLine's, where ParamStr comes from the RTL's
+  own splitter. That one takes an apostrophe for a quote character, a
+  backslash before a quote for an ordinary character and `""` for a quote.
+  Unless CLI_UNICODE_STRINGS is set, an argument that the system code page
+  cannot hold is a UTF-8 string, marked as one, so that a conversion to
+  UnicodeString gives the argument back. An unpaired surrogate has no UTF-8
+  form either, and becomes the code page's replacement, usually `?`. }
 function GetCommandLineArguments(
   const AStartArg: Integer = 1): TCommandLineArguments;
+
+{$IFDEF MSWINDOWS}
+{ Splits a command line as the system does (CommandLineToArgvW). The first
+  item is the program's name as ACommandLine spells it. Raises EOSError when
+  the system cannot split it. }
+function SplitCommandLine(
+  const ACommandLine: UnicodeString): TWindowsArguments;
+{$ENDIF}
 
 { ParseArguments over the process's own arguments.
 
@@ -157,7 +176,19 @@ function ParseCommandLine(const AOptions: TOptionArray;
 implementation
 
 uses
+  {$IFDEF MSWINDOWS}
+  Windows,
+  {$ENDIF}
   SysUtils;
+
+{$IFDEF MSWINDOWS}
+type
+  PWideCharPointer = ^PWideChar;
+
+function CommandLineToArgvW(ACommandLine: PWideChar;
+  AArgumentCount: PInteger): PWideCharPointer; stdcall;
+  external 'shell32' name 'CommandLineToArgvW';
+{$ENDIF}
 
 const
   LONG_FLAG_PREFIX = '--';
@@ -603,6 +634,69 @@ begin
   end;
 end;
 
+{$IFDEF MSWINDOWS}
+function SplitCommandLine(
+  const ACommandLine: UnicodeString): TWindowsArguments;
+var
+  Arguments, Argument: PWideCharPointer;
+  Count, I: Integer;
+begin
+  Result := nil;
+  Arguments := CommandLineToArgvW(PWideChar(ACommandLine), @Count);
+  if Arguments = nil then
+    RaiseLastOSError;
+  try
+    SetLength(Result, Count);
+    Argument := Arguments;
+    for I := 0 to High(Result) do
+    begin
+      Result[I] := UnicodeString(Argument^);
+      Inc(Argument);
+    end;
+  finally
+    LocalFree(HLOCAL(Arguments));
+  end;
+end;
+
+{ AArgument in the program's string type. }
+function ArgumentText(const AArgument: UnicodeString): string;
+{$IFDEF CLI_UNICODE_STRINGS}
+begin
+  Result := AArgument;
+end;
+{$ELSE}
+var
+  Bytes: RawByteString;
+begin
+  Result := string(AArgument);
+  if UnicodeString(Result) = AArgument then
+    Exit;
+  Bytes := UTF8Encode(AArgument);
+  { Assigned from a RawByteString, the text keeps its code page. }
+  if UTF8Decode(Bytes) = AArgument then
+    Result := Bytes;
+end;
+{$ENDIF}
+
+function GetCommandLineArguments(
+  const AStartArg: Integer = 1): TCommandLineArguments;
+var
+  Arguments: TWindowsArguments;
+  I: Integer;
+begin
+  Result := nil;
+  Arguments := SplitCommandLine(GetCommandLineW);
+  if AStartArg > High(Arguments) then
+    Exit;
+  SetLength(Result, Length(Arguments) - AStartArg);
+  for I := AStartArg to High(Arguments) do
+    { ParamStr(0) is the program's full path. }
+    if I < 1 then
+      Result[I - AStartArg] := ParamStr(I)
+    else
+      Result[I - AStartArg] := ArgumentText(Arguments[I]);
+end;
+{$ELSE}
 function GetCommandLineArguments(
   const AStartArg: Integer = 1): TCommandLineArguments;
 var
@@ -615,6 +709,7 @@ begin
   for I := AStartArg to ParamCount do
     Result[I - AStartArg] := ParamStr(I);
 end;
+{$ENDIF}
 
 function ParseCommandLine(const AOptions: TOptionArray;
   AStartArg: Integer = 1;
