@@ -19,7 +19,8 @@ package to a project.
 A host that moves from 0.18.0 to 0.18.1 without changing its code sees a
 difference only on Windows, when quotes cover a part of the program's own path,
 as in `"C:\my dir"\app.exe build`. Versions 0.17.0 and 0.18.0 read `\app.exe` as
-the first argument there.
+the first argument there. `SplitCommandLine('')` gives one empty item now,
+where it gave the running program's path.
 
 A host that moves from 0.17.0 to 0.18.0 without changing its code parses every
 command line as before. Only a scope list that is given without the scope it

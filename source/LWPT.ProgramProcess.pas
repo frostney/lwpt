@@ -102,8 +102,8 @@ begin
   Marker := High(Arguments) - ACount;
   if (Marker >= 1) and (Arguments[Marker] = END_OF_OPTIONS_MARKER) then
     { The tail begins at the first word before which the line splits into the
-      arguments up to the marker. The system splits it, so the quoting rules
-      are the ones that the arguments were read with. }
+      arguments up to the marker. SplitCommandLine splits it, so the quoting
+      rules are the ones that the arguments were read with. }
     for Start := 2 to Length(Line) do
       if SeparatesArguments(Line[Start - 1]) and not SeparatesArguments(Line[Start]) then
       begin

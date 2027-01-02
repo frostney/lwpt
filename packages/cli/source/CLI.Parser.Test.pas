@@ -632,8 +632,8 @@ end;
 {$IFDEF MSWINDOWS}
 { In FPC 3.3.1, ParamStr gives `its.pas --mode=release test ...` for this line
   (#732). The child gets the line as it stands: TProcess puts quotes of its own
-  around a parameter. A batch file that calls `"%~dp0"app.exe` quotes only the front of
-  the program's path. }
+  around a parameter. A batch file that calls `"%~dp0"app.exe` quotes only the
+  front of the program's path. }
 procedure TCLIParserSuite.TestCommandLineIsReadAsWindowsReadsIt;
 
   procedure ExpectRead(const AProgram: string);
