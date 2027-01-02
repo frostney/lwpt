@@ -311,7 +311,7 @@ end;
 
 {$IFDEF MSWINDOWS}
 { The child finds its tail behind arguments that the runtime's own splitter
-  reads as other ones: with it, `it's` swallows what follows (#732). }
+  reads as other ones: with FPC 3.3.1's, `it's` swallows what follows (#732). }
 procedure TLWPTProgramOwner.TestForwardedTail;
 
   function ForwardedExit(const AFront: string): Integer;

@@ -149,8 +149,9 @@ function EndOfOptionsIndex(const AArguments: array of string;
 { The process's own arguments from position AStartArg onward.
 
   On Windows they are SplitCommandLine's, where ParamStr comes from the RTL's
-  own splitter. That one takes an apostrophe for a quote character, a
-  backslash before a quote for an ordinary character and `""` for a quote.
+  own splitter. That one takes a backslash before a quote for an ordinary
+  character. In FPC 3.3.1 it also takes an apostrophe for a quote character
+  and `""` for a quote.
   Unless CLI_UNICODE_STRINGS is set, an argument that the system code page
   cannot hold is a UTF-8 string, marked as one, so that a conversion to
   UnicodeString gives the argument back. An unpaired surrogate has no UTF-8
@@ -159,9 +160,11 @@ function GetCommandLineArguments(
   const AStartArg: Integer = 1): TCommandLineArguments;
 
 {$IFDEF MSWINDOWS}
-{ Splits a command line as the system does (CommandLineToArgvW). The first
-  item is the program's name as ACommandLine spells it. Raises EOSError when
-  the system cannot split it. }
+{ Splits a command line as Windows programs do. The first item is the
+  program's name as ACommandLine spells it, without its quotes. As in the C
+  runtime, the name ends at the first space or tab outside quotes, so
+  `"C:\my dir"\app.exe` is one name. What follows is split as
+  CommandLineToArgvW does. Raises EOSError when the system cannot split it. }
 function SplitCommandLine(
   const ACommandLine: UnicodeString): TWindowsArguments;
 {$ENDIF}
@@ -650,12 +653,31 @@ end;
 {$IFDEF MSWINDOWS}
 function SplitCommandLine(
   const ACommandLine: UnicodeString): TWindowsArguments;
+const
+  PROGRAM_PLACEHOLDER = 'program';
 var
   Arguments, Argument: PWideCharPointer;
-  Count, I: Integer;
+  Name, Rest: UnicodeString;
+  InQuotes: Boolean;
+  Count, I, NameEnd: Integer;
 begin
   Result := nil;
-  Arguments := CommandLineToArgvW(PWideChar(ACommandLine), @Count);
+  Name := '';
+  InQuotes := False;
+  NameEnd := 1;
+  while (NameEnd <= Length(ACommandLine)) and (InQuotes
+    or ((ACommandLine[NameEnd] <> ' ') and (ACommandLine[NameEnd] <> #9))) do
+  begin
+    if ACommandLine[NameEnd] = '"' then
+      InQuotes := not InQuotes
+    else
+      Name := Name + ACommandLine[NameEnd];
+    Inc(NameEnd);
+  end;
+  { CommandLineToArgvW ends a quoted name at its second quote and would read
+    the rest of the name as an argument, so it gets a plain one. }
+  Rest := PROGRAM_PLACEHOLDER + Copy(ACommandLine, NameEnd, MaxInt);
+  Arguments := CommandLineToArgvW(PWideChar(Rest), @Count);
   if Arguments = nil then
     RaiseLastOSError;
   try
@@ -666,6 +688,7 @@ begin
       Result[I] := UnicodeString(Argument^);
       Inc(Argument);
     end;
+    Result[0] := Name;
   finally
     LocalFree(HLOCAL(Arguments));
   end;
