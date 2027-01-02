@@ -507,9 +507,9 @@ from a config file uses these members of every option:
 
 `GetCommandLineArguments`, `ParseCommandLine` and `TSubcommandRegistry.Run`
 read the command line as Windows programs do. The program's path ends at the
-first space outside quotes, so `"C:\my dir"\app.exe build` has one argument, and
-`CommandLineToArgvW` splits the rest. The runtime library's `ParamStr` splits it
-by rules of its own, shown here for Free Pascal 3.3.1:
+first space or tab outside quotes, so `"C:\my dir"\app.exe build` has one
+argument, and `CommandLineToArgvW` splits the rest. The runtime library's
+`ParamStr` splits it by rules of its own, shown here for Free Pascal 3.3.1:
 
 | Command line | Arguments | With `ParamStr` in Free Pascal 3.3.1 |
 | --- | --- | --- |

@@ -630,9 +630,9 @@ begin
 end;
 
 {$IFDEF MSWINDOWS}
-{ ParamStr gives `its.pas --mode=release test ...` for this line (#732). The
-  child gets the line as it stands: TProcess puts quotes of its own around a
-  parameter. A batch file that calls `"%~dp0"app.exe` quotes only the front of
+{ In FPC 3.3.1, ParamStr gives `its.pas --mode=release test ...` for this line
+  (#732). The child gets the line as it stands: TProcess puts quotes of its own
+  around a parameter. A batch file that calls `"%~dp0"app.exe` quotes only the front of
   the program's path. }
 procedure TCLIParserSuite.TestCommandLineIsReadAsWindowsReadsIt;
 
@@ -681,6 +681,8 @@ begin
   ExpectSplit('C:\my" "dir\app.exe'#9'build ', 'C:\my dir\app.exe|build');
   ExpectSplit('"C:\my dir\app.exe" "" x', 'C:\my dir\app.exe||x');
   ExpectSplit('app.exe', 'app.exe');
+  ExpectSplit('"C:\my dir\app.exe build', 'C:\my dir\app.exe build');
+  ExpectSplit(' app.exe build', '|app.exe|build');
 end;
 {$ENDIF}
 
@@ -1554,7 +1556,7 @@ begin
   Test('GetCommandLineArguments returns argv from the given position',
     TestCommandLineArgumentsStartAtTheGivenPosition);
   {$IFDEF MSWINDOWS}
-  Test('apostrophes, empty arguments and backslashes are read as Windows reads them',
+  Test('the program''s path, apostrophes, empty arguments and backslashes are read as Windows reads them',
     TestCommandLineIsReadAsWindowsReadsIt);
   {$ENDIF}
 end;
