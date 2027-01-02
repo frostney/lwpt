@@ -6,15 +6,16 @@ other program: the registry carries no host's name, description or policy.
 
 This page describes `cli` 0.18.1. `cli` 0.14.0 added the
 `ArgumentsAfterMarker` query while keeping positional arguments and existing
-handler signatures unchanged. LWPT 1.0.0 and 1.1.0 ship `cli` 0.15.0, LWPT
-0.12.0 and 0.12.1 ship 0.14.0, and LWPT 0.10.0 to 0.11.0 ship 0.13.0. LWPT
-0.9.0 ships `cli` 0.6.0, which lacks `StrictSingleDash`,
-`StrictTopLevelFlags`, `ExactCommandNames` and the other additions the notes
-below list for 0.7.0 and later. LWPT 0.8.0 and 0.8.1 ship `cli` 0.5.1, and
-earlier releases ship older versions. Of the host settings below, versions
-0.5.0 and 0.5.1 have `OnCommandPrepared` and `OnCommandCompleted`, and older
-ones have none. The [consumer guide](consumer-guide.md) shows how to add the
-package to a project.
+handler signatures unchanged. LWPT 1.2.0 ships `cli` 0.18.1, LWPT 1.0.0 and
+1.1.0 ship 0.15.0, LWPT 0.12.0 and 0.12.1 ship 0.14.0, and LWPT 0.10.0 to
+0.11.0 ship 0.13.0. LWPT 0.9.0 ships `cli` 0.6.0, which lacks
+`StrictSingleDash`, `StrictTopLevelFlags`, `ExactCommandNames` and the other
+additions the notes below list for 0.7.0 and later. LWPT 0.8.0 and 0.8.1 ship
+`cli` 0.5.1, and earlier releases ship older versions. Of the host settings
+below, versions 0.5.0 and 0.5.1 have `OnCommandPrepared` and
+`OnCommandCompleted`, and older ones have none. The
+[consumer guide](consumer-guide.md) shows how to add the package to a
+project.
 
 A host that moves from 0.18.0 to 0.18.1 without changing its code sees a
 difference only on Windows, when quotes cover a part of the program's own path,
@@ -33,9 +34,11 @@ difference only on Windows: the [arguments](#arguments-on-windows) are the ones
 Windows gives, where `ParamStr` splits the command line differently. There
 `SplitCommandLine` is new.
 
-A host that moves from 0.15.0 to 0.16.0 without changing its code sees a
-difference only in a [Unicode build](#unicode-strings): an argument that a
-list would change is an error there. `StringListKeeps` is new.
+A host that moves from 0.15.0 to 0.16.0 without changing its code sees two
+differences. In a [Unicode build](#unicode-strings), an argument that a list
+would change is an error. In every build, `TRepeatableOption.Apply` calls
+`CheckValue` first, so a subclass that overrides only `CheckValue` now has that
+check run while the command line is parsed. `StringListKeeps` is new.
 
 A host that moves from 0.14.1 to 0.15.0 without changing its code parses every
 command line as before. One call that parsing never makes differs:
