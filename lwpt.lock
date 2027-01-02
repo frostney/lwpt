@@ -8,7 +8,7 @@ resolvedCommit = ""
 sourceIdentity = "local|packages/cli/"
 constraintFingerprint = "sha256:ebe789efbbee1de9efe362ed426d9b22acb99c6336bdf8368db8cac56ac86ebb"
 resolvedURL = ""
-computedHash = "sha256-tree2:a51fd26cb39d5b6ef6396dfecc2e0166e83375f41cc269cac045f75906177c03"
+computedHash = "sha256-tree2:125223e585968cc878a61403cdb5c7a815e554a9dfff9aaab611108383b24c59"
 archiveHash = ""
 
 [package.httpclient]

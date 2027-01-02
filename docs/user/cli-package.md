@@ -4,7 +4,7 @@ The `cli` package gives a program subcommands, options, help and usage errors
 from one registry. `lwpt` builds its own command line on it, and so can any
 other program: the registry carries no host's name, description or policy.
 
-This page describes `cli` 0.18.0. `cli` 0.14.0 added the
+This page describes `cli` 0.18.1. `cli` 0.14.0 added the
 `ArgumentsAfterMarker` query while keeping positional arguments and existing
 handler signatures unchanged. LWPT 1.0.0 and 1.1.0 ship `cli` 0.15.0, LWPT
 0.12.0 and 0.12.1 ship 0.14.0, and LWPT 0.10.0 to 0.11.0 ship 0.13.0. LWPT
@@ -15,6 +15,11 @@ earlier releases ship older versions. Of the host settings below, versions
 0.5.0 and 0.5.1 have `OnCommandPrepared` and `OnCommandCompleted`, and older
 ones have none. The [consumer guide](consumer-guide.md) shows how to add the
 package to a project.
+
+A host that moves from 0.18.0 to 0.18.1 without changing its code sees a
+difference only on Windows, when quotes cover a part of the program's own path,
+as in `"C:\my dir"\app.exe build`. Versions 0.17.0 and 0.18.0 read `\app.exe` as
+the first argument there.
 
 A host that moves from 0.17.0 to 0.18.0 without changing its code parses every
 command line as before. Only a scope list that is given without the scope it
@@ -501,15 +506,21 @@ from a config file uses these members of every option:
 ## Arguments on Windows
 
 `GetCommandLineArguments`, `ParseCommandLine` and `TSubcommandRegistry.Run`
-read the command line as Windows programs do, with `CommandLineToArgvW`. The
-runtime library's `ParamStr` splits it by rules of its own:
+read the command line as Windows programs do. The program's path ends at the
+first space outside quotes, so `"C:\my dir"\app.exe build` has one argument, and
+`CommandLineToArgvW` splits the rest. The runtime library's `ParamStr` splits it
+by rules of its own, shown here for Free Pascal 3.3.1:
 
-| Command line | Arguments | With `ParamStr` |
+| Command line | Arguments | With `ParamStr` in Free Pascal 3.3.1 |
 | --- | --- | --- |
 | `app it's.pas --fast` | `it's.pas`, `--fast` | `its.pas --fast` |
 | `app "" x` | an empty argument, `x` | `"`, `x` |
 | `app "C:\my dir\\" x` | `C:\my dir\`, `x` | `C:\my dir\\`, `x` |
 | `app "say \"hi\""` | `say "hi"` | `say \hi\"` |
+
+In Free Pascal 3.2.2, `ParamStr` agrees with Windows on the first two rows. An
+apostrophe is an ordinary character there, and an empty argument stays empty. A
+backslash before a quote is an ordinary character in both versions.
 
 So read an argument with `GetCommandLineArguments`, not with `ParamStr` at the
 same position. `SplitCommandLine` splits another command line by the same

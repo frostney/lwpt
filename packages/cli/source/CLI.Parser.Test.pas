@@ -632,25 +632,55 @@ end;
 {$IFDEF MSWINDOWS}
 { ParamStr gives `its.pas --mode=release test ...` for this line (#732). The
   child gets the line as it stands: TProcess puts quotes of its own around a
-  parameter. }
+  parameter. A batch file that calls `"%~dp0"app.exe` quotes only the front of
+  the program's path. }
 procedure TCLIParserSuite.TestCommandLineIsReadAsWindowsReadsIt;
-var
-  Child: TProcess;
-  Line: RawByteString;
-begin
-  Child := TProcess.Create(nil);
-  try
-    Line := UTF8Encode(UnicodeString('"' + ExpandFileName(ParamStr(0)) + '" '
-      + CHILD_MODE + ' ' + RAW_COMMAND_LINE_SCENARIO + ' ') + RawCommandLineTail);
-    {$PUSH}
-    {$WARN SYMBOL_DEPRECATED OFF}
-    Child.CommandLine := Line;
-    {$POP}
-    Child.Execute;
-    Expect<Integer>(FinishChildWithin(Child, CHILD_TIMEOUT_MILLISECONDS)).ToBe(0);
-  finally
-    Child.Free;
+
+  procedure ExpectRead(const AProgram: string);
+  var
+    Child: TProcess;
+    Line: RawByteString;
+  begin
+    Child := TProcess.Create(nil);
+    try
+      Line := UTF8Encode(UnicodeString(AProgram + ' ' + CHILD_MODE + ' '
+        + RAW_COMMAND_LINE_SCENARIO + ' ') + RawCommandLineTail);
+      {$PUSH}
+      {$WARN SYMBOL_DEPRECATED OFF}
+      Child.ApplicationName := ExpandFileName(ParamStr(0));
+      Child.CommandLine := Line;
+      {$POP}
+      Child.Execute;
+      Expect<Integer>(FinishChildWithin(Child,
+        CHILD_TIMEOUT_MILLISECONDS)).ToBe(0);
+    finally
+      Child.Free;
+    end;
   end;
+
+  procedure ExpectSplit(const ALine, AItems: string);
+  var
+    Items: TWindowsArguments;
+    Joined: UnicodeString;
+    I: Integer;
+  begin
+    Items := SplitCommandLine(UnicodeString(ALine));
+    Joined := Items[0];
+    for I := 1 to High(Items) do
+      Joined := Joined + '|' + Items[I];
+    Expect<string>(string(Joined)).ToBe(AItems);
+  end;
+
+begin
+  ExpectRead('"' + ExpandFileName(ParamStr(0)) + '"');
+  ExpectRead('"' + ExtractFilePath(ExpandFileName(ParamStr(0))) + '"'
+    + ExtractFileName(ParamStr(0)));
+
+  ExpectSplit('"C:\my dir"\app.exe build "a b"', 'C:\my dir\app.exe|build|a b');
+  ExpectSplit('"C:\my dir\"app.exe build', 'C:\my dir\app.exe|build');
+  ExpectSplit('C:\my" "dir\app.exe'#9'build ', 'C:\my dir\app.exe|build');
+  ExpectSplit('"C:\my dir\app.exe" "" x', 'C:\my dir\app.exe||x');
+  ExpectSplit('app.exe', 'app.exe');
 end;
 {$ENDIF}
 
