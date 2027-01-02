@@ -1,6 +1,35 @@
 # Changelog
 
 All notable changes to LWPT are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the GitHub Release notes are published from the matching section below.
+## [1.2.0] - 2027-01-02
+
+### Upgrade notes
+
+- **Moving the `lwpt` program from 1.1.0 needs no change in a project, apart from two cases.** Your manifest, `lwpt.lock` and `lwpt.cfg` stay as they are. The two cases follow here.
+- **A release build refuses flags that would keep its symbol table by accident.** Free Pascal reads a `-` at the end of a flag such as `-XX-` as the flag `-X-`, which undoes the stripping. If `-X-`, alone or at the end of another flag, is the last word on stripping in the flags of a `[build]` entry or of `[test]`, `lwpt build --mode release` and `lwpt test --mode release` now stop. Write `-XS` to link without smart linking, `-Xs-` to keep the symbol table, or both for the program that 1.1.0 built. Development builds are unchanged (#731).
+- **On Windows, `lwpt` reads its arguments as Windows gives them.** A quoted path that ends in a backslash now needs two: write `"C:\my dir\\"`, because in `"C:\my dir\"` Windows reads `\"` as a quote character. In a batch file, `"%~dp0"` as an argument is such a path; write `"%~dp0."`. Before, a backslash before a quote was an ordinary character. Inside quoted text, `""` is now a quote character that ends the quoted part, where it was dropped before; write `\"` for a quote (#734).
+- **On Windows, `lwpt format` and `lwpt lint` accept file names that the system code page cannot hold**, such as `源.pas` under code page 1252. A name with an unpaired surrogate is still refused (#734).
+- **A program that depends on the `cli` package gets version 0.18.1, after 0.15.0, once it moves that dependency to LWPT 1.2.0.** The [guide](https://github.com/frostney/lwpt/blob/1.2.0/docs/user/cli-package.md) lists what each version changes. Four points can matter without a change in your code:
+  - On Windows, the arguments are the ones Windows gives, as for `lwpt`. In a program built with Free Pascal 3.3.1, an apostrophe is no longer a quote character either, and an empty argument is no longer `"`. Read the arguments with `GetCommandLineArguments`, not with `ParamStr` at the same position. The new `SplitCommandLine` splits another command line by the same rules (#734).
+  - In a build with `CLI_UNICODE_STRINGS`, a positional argument, a value of a repeatable option or a scope is an error when it has a character that the system code page lacks. The error names the argument. Before, it was read as another text, so a program could open a different file than the one given (#733).
+  - A subclass of `TRepeatableOption` that overrides `CheckValue` now has that check run while the command line is parsed, on the value that reaches the inherited `Apply` (#733).
+  - A scope list without the scope it requires is a `TCLIUsageError`, which is still a `TParseError`. A program that already handles `TCLIUsageError` separately may now exit with a different code (#735).
+- **A program that parses without a command registry can tell an unusable command line from a bad value.** With the new parse rule `prRejectionsAreUsageErrors`, an unknown option, an option without its value and a positional argument that the returned list would change are a `TCLIUsageError`. The rule is off by default (#735).
+
+### Bug Fixes
+
+- fix(cli): on Windows, read a program path that is quoted only in part as one path (#737)
+- fix(cli): on Windows, lwpt and programs on its cli package read the arguments as Windows gives them (#734)
+- fix(cli): refuse an argument that the option lists would change, instead of reading it as another text (#733)
+- fix(build): refuse flags that drop a release build's -Xs (#731)
+
+### Documentation
+
+- docs: use the 1.1.0 release in the examples and the registry image (#730)
+
+### New Features
+
+- feat(cli): a program can tell an unusable command line from a bad value, and exit with its usage code (#735)
 ## [1.1.0] - 2026-12-28
 
 ### Upgrade notes

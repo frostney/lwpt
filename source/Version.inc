@@ -1,2 +1,2 @@
 { Auto-generated. Do not hand-edit. }
-  PROGRAM_VERSION = '1.1.0';
+  PROGRAM_VERSION = '1.2.0';
